@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU tests for serving_grammar_api_swarm.patch:
 //   grammar      GBNF parsing / matching (literals, classes, UTF-8, repetition, recursion, refusals), JSON Schema ->
 //                GBNF acceptance, full-vocabulary masks (trie + loop regions + cache) equal to per-token checks at

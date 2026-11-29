@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Send ONE variant to a resident warm engine (`vegajet bench ... --interactive-fifo FIFO`, weights stay loaded) and
 # print one line:  tok/s | target bucket ms (GPU0/1/2) | parity | ECC / TMem.
 #   scripts/fast_bench.sh "<ENV=VAL ... flags>" [bucket]     bucket: SUPER-PROFILE key, e.g. MoEDn+PP, GU_DOT8, AR

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "ops/ornith_mega_launch.hpp"
 #include "tests/test_common.hpp"
 #include <array>

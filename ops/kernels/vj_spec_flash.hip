@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // 16:1 head-packed Split-KV FlashDecoding for gfx906 (M = 1 decode and small-M verify), a drop-in for
 // ornith_attn_flash_quant_kernel (same q_all / gate_all / KV-cache / out_q8 / out_ds layouts).
 //

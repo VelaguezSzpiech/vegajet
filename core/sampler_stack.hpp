@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Full deterministic sampler chain (host side), in llama.cpp's default order:
 //
 //   logit bias -> repetition / presence / frequency penalties -> DRY -> top-k -> typical-p -> top-p -> min-p -> XTC

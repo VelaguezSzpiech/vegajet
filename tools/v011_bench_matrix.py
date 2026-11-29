@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Reproducible v0.1.1 comparison matrix from VegaJet bench logs (stdlib only).
 
   v011_bench_matrix.py MANIFEST [--json OUT.json] [--md OUT.md]

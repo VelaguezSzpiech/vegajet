@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Bare-metal gfx906 (MI50) kernels for Ornith-1.5-122B-DFlash2 block-diffusion speculative drafter:
 //   - Target hidden-state tap capture (8 layers -> [M, 8*D] contiguous FP32)
 //   - Block embedding init (slot 0 from Q8_0 token_embd, slots 1..B-1 from exact BF16->FP32 mask_embedding)

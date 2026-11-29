@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU coverage for the opt-in 240-WG router + shared Gate/Up kernel pair
 // (ops/kernels/vj_ornith_router_s240.hip, core/router_s240_layout.hpp, core/router_s240_pack.hpp).
 //

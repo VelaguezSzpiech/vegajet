@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU model, production-decoder cross-check and edge/coverage oracle for the dequant-once-to-LDS
 // routed MoE prefill kernels (ops/kernels/vj_prefill_moe_iq_lds.hip):
 //   * the requested single 64x64x64 work item: 64 expert rows x 64 routed tokens x K step 64 in one

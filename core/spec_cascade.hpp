@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Zero-Tax Cascade Hybrid Router (host only, 0 B VRAM).
 //
 // Per speculative cycle the runner asks one question: is the CPU suffix draft good enough to skip the GPU

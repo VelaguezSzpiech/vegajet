@@ -1,5 +1,7 @@
 # VegaJet
 
+**VegaJet is a free, open-source (AGPL-3.0) inference engine for large language models on retired AMD datacenter GPUs, with no CUDA, no NVIDIA hardware and no cloud.** It gives second-hand AMD Instinct MI50 cards, which sell used for a fraction of a new GPU, a second life as a private AI server for a 122B-parameter model.
+
 I had two 32 GB AMD Instinct MI50s and wanted to know how fast they could run a 122B model in my own machine. That question turned into VegaJet. It talks directly to the Linux GPU driver through `/dev/kfd`, without the ROCm runtime in the inference path. It repacks GGUF weights into native `gfx906` layouts (`VJ_Q8_DP4A`, `VJ_Q4_DOT8`, `VJ_IQ_PACKED`) and serves Ornith-122B to OpenAI- and Anthropic-compatible clients. My tuned two-card runs hit **165.22 tok/s raw** at 100 dispatches per token and **357.07 tok/s with Hybrid** on repeated code.
 
 | Ornith-122B on 2× MI50 32 GB | Recorded result | Build / workload |
@@ -32,13 +34,22 @@ v0.1.1 is a source release that adds a third MI50 32 GB card (`--tp 3`). On thre
 
 **[Download the Linux bundle](https://github.com/VelaguezSzpiech/vegajet/releases/download/v0.1.0-alpha.1/vegajet-0.1.0-alpha.1-linux-x86_64.tar.gz) · [Two-command quickstart](#quickstart-install-and-serve-a-local-bundle) · [Full benchmarks and parity](#full-benchmarks)**
 
+## Why it matters
+
+**Digital sovereignty.** Capable local AI today mostly means NVIDIA hardware and the proprietary CUDA stack, or a cloud API. VegaJet uses neither. It drives the GPU through the open Linux kernel driver (`/dev/kfd`) with its own `gfx906` kernels, and it does not need the ROCm runtime in the inference path. It serves the OpenAI and Anthropic APIs, so existing tools can move from a cloud provider to your own hardware without code changes. The code is AGPL-3.0, so improvements to a hosted VegaJet server stay open too.
+
+**Hardware sustainability.** AMD has deprecated the MI50 (Vega 20, `gfx906`) in current ROCm releases, and retired cards are common on the used market. They still have 32 GB of HBM2 and about 1 TB/s of memory bandwidth each. VegaJet turns that would-be e-waste into a useful inference rig: three used MI50s run a 122B model at 175 tok/s raw decode (measured, below). The engine also enforces power and temperature limits on every run.
+
+**Accessible, private AI.** Students, journalists, researchers, small organisations and anyone else who cannot or will not send their data to a cloud service can run a large open-weight model on a machine they own. Prompts and replies never leave that machine, and the request log never records prompt or reply text.
+
 ## Why I built it
 
 I came to this through PC hardware, then 3D and software, then local inference. I like getting everything I can out of hardware I already own. With 64 GB of HBM2 across the pair, I could fit a local 122B MoE. Finding out how fast it could *generate* took more than fitting the weights. I wrote persistent `gfx906` kernels, repacked weights at load time, and measured how much time the two cards spent exchanging results over their 32 GiB BAR0 peer link. I built the server so you can install it, point your own harness at a streaming endpoint, and try the same model without changing clients.
 
-> **License: PolyForm Noncommercial 1.0.0.** VegaJet is *source-available, not open source*. You may use, modify
-> and share it for noncommercial purposes under [`LICENSE`](LICENSE). Commercial use needs a separate license from
-> the copyright holders. Third-party material is listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+> **License: GNU Affero General Public License v3.0 (`AGPL-3.0-only`).** VegaJet is free and open-source software
+> (OSI-approved license). You may use, study, modify and share it under [`LICENSE`](LICENSE). If you run a modified
+> version as a network service, you must offer its users the corresponding source code. Copyright (c) 2026 The
+> VegaJet contributors. Third-party material is listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Supported configuration
 

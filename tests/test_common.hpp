@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal test helpers + a synthetic GGUF writer shared by the CPU unit tests.
 #pragma once
 

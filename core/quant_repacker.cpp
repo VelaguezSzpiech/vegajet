@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Block decoders follow the public ggml block layouts (MIT, see THIRD_PARTY_NOTICES.md) and keep the
 // reference arithmetic order so results are bit-identical to ggml's dequantize_row_* functions.
 #include "core/quant_repacker.hpp"

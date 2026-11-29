@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU reference for the expert-grouped routed MoE Down (ops/kernels/vj_moe_down_grouped.hip[h]):
 //   * moe_route_group_ref        : the routing-group outputs (counting sort by expert, stable in route index).
 //   * moe_down_*_ref             : bit-level CPU models of the device float arithmetic of

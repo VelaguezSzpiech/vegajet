@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """tools/swarm_router.py against in-process fake N=1 workers (and, when VJ_MOCK_SERVE points at the vj_mock_serve
 binary, three real HEAD OpenAiServer + MockEngine processes). Everything binds 127.0.0.1 with ephemeral ports."""
 import http.client

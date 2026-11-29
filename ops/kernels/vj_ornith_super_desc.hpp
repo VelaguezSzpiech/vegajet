@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared Host/Device Layer Descriptor Structs for VegaJet M=1 Persistent Super-Kernels
 // (2 super-kernels/layer -> <=100 dispatches/token on 48L Ornith-122B, <=48 B kernargs!).
 #pragma once

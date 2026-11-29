@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Expert-grouped routed MoE Down for multi-token batches (M = 2..512). Design, exactness and byte budget:
 // ops/kernels/vj_moe_down_grouped.hiph. CPU reference + arithmetic model: core/moe_route_group.*.
 #include <hip/hip_runtime.h>

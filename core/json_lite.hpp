@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal JSON value, parser and string escaper (RFC 8259 subset: no duplicate-key semantics, depth-limited).
 // Header-only, zero dependencies. Used by the OpenAI server and its tests.
 #pragma once

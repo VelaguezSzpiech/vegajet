@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "core/raw_token_reference.hpp"
 #include "tests/test_common.hpp"
 #include <algorithm>

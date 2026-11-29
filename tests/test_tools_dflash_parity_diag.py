@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Unit tests for tools/dflash_parity_diag.py (standard library only, synthetic logs and dumps)."""
 import contextlib
 import io

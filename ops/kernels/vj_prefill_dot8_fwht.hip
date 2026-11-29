@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VegaJet opt-in W4A4 prefill: block-64 orthonormal FWHT tile for the dense v_dot8_i32_i4 GEMM.
 //
 // Enabled with --prefill-dot8 --dot8-fwht. The default W4A8 prefill and the plain (unrotated) W4A4 path are

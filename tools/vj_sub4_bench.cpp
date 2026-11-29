@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // GPU benchmark: BUILD ONLY during CPU/offline development. Never a ctest.
 #include "core/kfd_runtime.hpp"
 #include "core/quant_repacker.hpp"

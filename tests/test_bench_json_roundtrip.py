@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """vegajet.bench.v1 round trip: test_bench_json (C++, core/bench_json) writes scorecards from a bench log printed with
 the engine's own format strings; this test feeds them to tools/regression_gate.py (a healthy candidate passes, a
 degraded one fails on exactly the injected regressions) and to tools/scorecard.py (the README cells and the filled

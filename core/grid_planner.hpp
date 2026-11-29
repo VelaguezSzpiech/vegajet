@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Code-object introspection + CU-aware launch planning for gfx906.
 //  * parse_code_object(): ELF64 reader for AMDGPU code objects; decodes the NT_AMDGPU_METADATA note
 //    (MessagePack, `amdhsa.kernels`) into per-kernel register / segment / workgroup metadata.

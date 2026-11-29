@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Production input producer for the sealed GDN tree-WY verifier.
 //
 // The normal engine's GDN conv kernel writes one interleaved token row per verified token:

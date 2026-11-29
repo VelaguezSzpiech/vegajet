@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // MODEL_TEMPLATE (declarative): a plugin that only translates GGUF metadata into an ops::ModelDesc and lets
 // ops::build_step_plan() emit every op graph. Copy to models/<name>/, rename the namespace and kArchitecture, then
 // follow agent/ONBOARD_MODEL.md. Nothing here may hardcode a model dimension: every number comes from GGUF keys.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Measured-bandwidth VRAM promotion planner (namespace vram; independent of quant::VramBudgetPlanner in HEAD,
 // which scores promotions with a VALU roofline model).
 //

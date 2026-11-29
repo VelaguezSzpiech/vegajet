@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // A2 reference: CPU emulation of the selectable Split-V=8 GDN ConvRec
 // (ops/kernels/vj_ornith_gdn_sv8.hip, two ordered dispatches) against
 //   1. the current Split-V=4 fused kernel (ornith_gdn_conv_recur_splitv_quant_m1_kernel),

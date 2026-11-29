@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU oracle for multi-token gated-delta-net verification (M = 5..12) against the sequential recurrence:
 //   S_t = a_t S_{t-1} (I - b_t k_t k_t^T) + b_t v_t k_t^T,   o_t = S_t q_t        (S: dv x dk, keys L2-normalized)
 // Chunked WY form (one pass over the M tokens, float):

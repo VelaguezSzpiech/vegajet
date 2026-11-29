@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // FR-Spec draft shortlist: 256-row granularity, coverage, determinism, remap round trip, TP split, the
 // exact full-vocab argmax tie rule (CPU simulation of ornith_vocab_argmax_q8_kernel + host merge), the
 // gather plan, and a draft that misses because the true argmax is outside the shortlist.

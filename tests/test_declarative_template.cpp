@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // The declarative MODEL_TEMPLATE on synthetic GGUF headers: a dense GQA file and a hybrid GDN+GQA MoE file must
 // describe(), dry-run load() on 1 and 2 GPUs, and emit decode / verify / prefill graphs with the expected AllReduce
 // counts. No real model files are involved.

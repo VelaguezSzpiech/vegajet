@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // One-shot host gather of per-layer embeddings (PLE): for a step of M tokens, every layer's embedding row of every
 // token is dequantized into ONE contiguous FP32 buffer, so the device receives a single upload per step instead of
 // n_layers x M small copies. OpenMP parallel over (layer, token) when compiled with -fopenmp; serial otherwise.

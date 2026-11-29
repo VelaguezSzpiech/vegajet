@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/prefix_cache (radix tree, refcounts, LRU eviction, snapshots, O(L) match) and core/cont_batch (B = 1..8
 // continuous batching, chunked prefill, priority preemption, cancellation without leaks).
 //

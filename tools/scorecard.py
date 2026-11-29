@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bench-log scorecard: parse `vegajet bench` output, account for host overhead, fill the README performance table.
 
 Standard library only. Reads one or more log files (or stdin with "-"), never the GPU.

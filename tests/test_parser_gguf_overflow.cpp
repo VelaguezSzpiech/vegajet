@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-B1: file-controlled tensor offsets must not wrap the `data_offset + offset + n_bytes` sum,
 // and tensor_data() must re-validate the range instead of handing out an out-of-mapping pointer.
 #include "core/gguf_reader.hpp"

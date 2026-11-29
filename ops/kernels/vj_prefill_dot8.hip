@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VegaJet Stage 3D: Opt-in W4A4 (v_dot8_i32_i4, 53.6 TOPS/GPU) batched prefill kernels for gfx906.
 // Strictly gated on held-out KLD <= 0.045 via --prefill-dot8 (lossless W4A8 remains default).
 //

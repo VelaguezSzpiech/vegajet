@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU reference for ops/kernels/vj_spec_flash.hip (16:1 head-packed Split-KV FlashDecoding).
 //   * seq   : the sequential online softmax of ornith_attn_flash_quant_kernel (position by position, FP32)
 //   * split : a lane-level emulation of vj_spec_flash_partial_kernel + vj_spec_flash_merge_quant_kernel

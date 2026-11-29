@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Constrained decoding: GBNF grammars (llama.cpp dialect) and JSON Schema, matched over the bytes of vocabulary
 // tokens, producing logit masks on the CPU.
 //

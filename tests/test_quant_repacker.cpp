@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Exhaustive CPU tests for the universal repacker.
 //   * Every supported GGUF type: deterministic synthetic blocks -> decode -> golden FNV-1a hash of the FP32
 //     output (hashes were cross-checked bit-for-bit against the ggml reference dequantizers).

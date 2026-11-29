@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet soak`: HBM2 arena diagnostic. Fills N x 512 MiB arena chunks per GPU with a deterministic pattern,
 // then streams them back through a verify kernel that timestamps every workgroup with s_memrealtime().
 //   test A: one 512 MiB chunk read repeatedly          (small VA footprint)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // cli/serve_cmd + core/engine_factory without starting a server: `vegajet serve` argument parsing (every option,
 // ranges, conflicts), the engine registry (CPU-only message, unknown architecture, a registered provider, a failing
 // provider), MockBatchEngine reproducing MockEngine's reply token for token through the real request scheduler

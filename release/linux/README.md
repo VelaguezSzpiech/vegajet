@@ -173,4 +173,4 @@ For a GPU bundle, add `--gpu-build --rocm-prefix <prefix>` to step 1; the maker 
   `source_epoch` is `unset` unless `SOURCE_DATE_EPOCH` was provided to the maker.
 - The CPU executable reads no asset files; its only optional runtime asset is `share/vegajet/hsaco` for GPU
   execution. Licenses and docs are included for redistribution compliance.
-- `LICENSE` (PolyForm Noncommercial 1.0.0) and `THIRD_PARTY_NOTICES.md` are part of every bundle.
+- `LICENSE` (GNU AGPL v3.0) and `THIRD_PARTY_NOTICES.md` are part of every bundle.

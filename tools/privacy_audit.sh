@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Release leak audit: fails if the working tree or the full git history (git log -p) contains personal
 # identifiers, private mount paths, PCI addresses, firmware/model file references or copyleft headers.
 # Patterns are assembled from fragments so this script does not match itself.
@@ -13,7 +13,7 @@ bdf='(^|[^[:xdigit:]])[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]([^[
 models='(^|[^[:alnum:]_./-])/mod''els([/"'"'"' ]|$)'
 rom='\.r''om([^[:alnum:]]|$)'
 gguf='\.gg''uf([^[:alnum:]]|$)'
-copyleft_header='SPDX-License-Identifier:.*(A?G''PL|LG''PL)-'
+copyleft_header='SPDX-License-Identifier:.*(LG''PL|(^|[^A])G''PL)-'
 re="${home}|${mount}|${models}|${bdf}|${rom}|${gguf}|${copyleft_header}"
 # Materialize inputs so a Git failure or SIGPIPE cannot masquerade as a clean scan.
 tmp=$(mktemp -d)

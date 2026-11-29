@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Code-object gates end to end on synthetic gfx906 ELF files (no GPU, no toolchain needed):
 //  * HEAD core/hsaco_gate + core/grid_planner: amdhsa.kernels MessagePack note -> 0 B scratch, VGPR class limit,
 //    < 24576 B per kernel;

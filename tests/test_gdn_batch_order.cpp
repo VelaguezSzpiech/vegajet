@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU arithmetic/layout model, not a GPU or end-to-end parity test.
 // Reference: vj_ornith_super.hip's 32 four-row FMA partials, XOR 32/16/8,
 // then (wave0+wave1)+(wave2+wave3). Candidate: the 1024-thread verifier.

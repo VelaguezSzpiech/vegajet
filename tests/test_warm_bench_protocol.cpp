@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for warm bench interactive protocol, sweep spec parsing, env scoping, and hot-reload lifecycle.
 #include "core/kfd_runtime.hpp"
 #include "core/warm_bench.hpp"

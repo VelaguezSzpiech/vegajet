@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/evict_controller: unique-expert counting vs a naive set, the K = 3..12 fan-out table, exact prefix choice on
 // chains (vs brute force), greedy pruning on trees (vs exhaustive search over ancestor-closed subsets), the hard
 // inflation cap, unrouted chains, depth adaptation, and input validation.

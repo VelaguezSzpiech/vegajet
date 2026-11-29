@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/request_scheduler on the CPU with a deterministic mock model: the next token depends only on the previous
 // token and its position, so every request has one reference continuation no matter how it is batched, drafted,
 // chunked, preempted and recomputed. Checked after every planned step: scheduler + PagedKv invariants, the step

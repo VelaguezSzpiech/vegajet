@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Unit tests for tools/build_fr_spec_table.py (standard library only, synthetic data only).
 
 Run from the repo root:  python3 -m unittest discover -s tests -p 'test_tools*.py'

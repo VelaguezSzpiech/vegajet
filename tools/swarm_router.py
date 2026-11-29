@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """HTTP/SSE load balancer for parallel coding sub-agents in front of independent N=1 `vegajet serve` workers.
 
     swarm_router.py --listen 127.0.0.1:8090 --worker http://127.0.0.1:8081 --worker http://127.0.0.1:8082 \\

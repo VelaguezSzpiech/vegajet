@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/moe_slot_budget: real per-card DOT8 slot bytes (all layers, Gate+Up and optional Down), allocation
 // overhead, the 30.50 GiB ceiling and the ONE reading of the 2.70 GiB figure: total available headroom,
 // which includes the 1.1 GiB draft reserve, leaving ~1.60 GiB for the cache. Also pins the production-site

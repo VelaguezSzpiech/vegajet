@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Ornith plugin: dry-run metadata load, knapsack repack plan, TP sharding, KV/state planning and op-graph
 // construction. Always runs on a synthetic miniature qwen35moe GGUF; additionally runs against real files
 // when VEGAJET_ORNITH_GGUF (target) and VEGAJET_ORNITH_DRAFT_GGUF (DFlash draft) point to them.

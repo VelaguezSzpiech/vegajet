@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // FR-Spec (HEAD core/fr_spec) at 32K / 64K rows on a 248,320-token, 2-rank split:
 //  * every shortlist is padded to a multiple of 256 rows per rank and in total, must-include tokens are present,
 //    row <-> token maps are exact inverses; a non-multiple row count is refused;

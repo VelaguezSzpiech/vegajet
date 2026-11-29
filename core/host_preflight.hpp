@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Alpha host preflight: the checks a first-time user needs before anything opens /dev/kfd.
 //
 //  * VRAM budget: every GPU runner reserves a fixed per-GPU arena (Ornith-122B: 30.0-30.5 GiB on each of 2 GPUs).

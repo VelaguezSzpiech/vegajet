@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Host launcher + opt-in switch for the separate 240-WG router / shared Gate+Up kernel pair
 // (ops/kernels/vj_ornith_router_s240.hip). Header-only so the engine integration stays a call site.
 //

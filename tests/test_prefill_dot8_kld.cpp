@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU reference verification for Stage 3D W4A4 prefill math (v_dot8_i32_i4):
 //   1. Exact VJ_Q4_A8 nibble deinterleave + ^ 0x88888888 + exact +8*sum(x_q4) affine undo (0.0 ULP error)
 //   2. Exact IQ2_S grid {8,25,43} -> {1,3,5} mapping (b >> 3), SQNR >= 33.9 dB, and carry-free apply_8signs_i4x8

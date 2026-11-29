@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VJ_Q4_DOT8 lossless re-code (core/q4_dot8_repack.*): random IQ3_XXS / IQ2_S blocks built from the real ggml
 // tables -> repack -> device-identical CPU decode (v_perm model) must equal the IQ integers exactly, the float
 // weights must equal the ggml reference decoder bit for bit, and the emulated 9b / 9c row sums must equal the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU-only qualification of the host launch/scratch/selection layer for the sealed GDN tree-WY
 // verify/commit pair (ops/kernels/vj_gdn_treewy_verify.hiph).
 //

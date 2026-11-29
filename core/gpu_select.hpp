@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Per-process GPU selection: `--gpu <spec>` on the command line or VJ_GPU_DEVICES in the environment.
 //
 // A spec is "all" (or empty), one index "1", a list "0,2", a range "1-2", or a mix "0,2-3". Indices are positions

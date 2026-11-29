@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // models/model_blueprints on synthetic GGUF files (tiny dims; no real model files): metadata -> layer pattern for
 // qwen3.8-flash-next (GDN/GQA 3:1, MoE + shared, PLE), hy4-flash (12 MLA + 30 SWA, LatentMoE 512 / top-16, leading
 // dense block, Engram) and qwen3.8-27b (dense GQA); full tensor maps checked against files generated from them,

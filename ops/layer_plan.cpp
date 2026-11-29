@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Model-agnostic: this file must not contain model dimensions. tests/test_opgraph_multi_arch.cpp scans it and fails
 // on any integer literal above 2.
 #include "ops/layer_plan.hpp"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Zero-Tax Suffix-First Hybrid speculation policy + online acceptance governor + lossless EVICT planning.
 // Pure host logic: no GPU types, no device addresses. The engine loop asks this module what to draft, how
 // much of it to verify and how to resynchronise the neural drafter's KV cache, then reports the result.

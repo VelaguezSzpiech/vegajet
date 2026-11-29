@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Launch interfaces for the per-layer hot-expert VJ_Q4_DOT8 cache on gfx906 (host side, no device types).
 //
 // These builders turn the host LRU decision (core/moe_lru_cache.hpp) into the exact descriptors the sealed

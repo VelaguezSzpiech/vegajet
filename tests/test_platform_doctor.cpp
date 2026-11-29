@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // M9 platform/OS rules on a synthetic CPU fixture: the Linux 7.0 gate, /proc/cmdline amdgpu vm_block_size / vm_size
 // / noretry, and the stat-only /dev/kfd presence + read+write permission verdict with an injected identity.
 // Every path lives under a fresh temp directory; nothing reads or opens the real /proc, /sys or /dev, and no device

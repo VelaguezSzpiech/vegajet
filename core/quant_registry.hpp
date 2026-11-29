@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Universal quantization unpacker registry: one small hook per GGUF disk format that converts its blocks into one
 // of the three native gfx906 targets.
 //

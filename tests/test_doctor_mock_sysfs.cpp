@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/doctor_rules against synthetic /proc + /sys trees built in a temp directory: every rule is driven to PASS,
 // WARN and FAIL (kernel release, cmdline flags, KFD topology and device node, PCIe Gen1 / x8 / Gen2-cap host links,
 // power1_cap N-aware limits, power1_input rolling mean and peak, HBM2 TMem bands, 6-block RAS, pp_dpm_mclk level 0,

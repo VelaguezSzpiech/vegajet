@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // gfx906 code-object gates shared by the build (tools/hsaco_gate_main.cpp) and the KFD loader:
 //   private_segment_fixed_size == 0, vgpr_count <= 48 (stream) / 64 (tiled), kernel code < 24576 B.
 // The per-kernel table is generated at configure time from ops/kernels/hsaco_gates.txt.

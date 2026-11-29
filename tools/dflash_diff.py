@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """DFlash drafter conditioning diff (standard library only; numpy is not required).
 
 Diagnoses the three places where an engine-side DFlash drafter usually diverges from its reference:

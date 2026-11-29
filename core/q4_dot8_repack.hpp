@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VJ_Q4_DOT8: lossless 4-bit re-code of IQ3_XXS / IQ2_S GGUF blocks for M=1 decode on gfx906.
 //
 // NOTE: this is not vegajet::quant::NativeFormat::VJ_Q4_DOT8 (core/quant_repacker.hpp), which is a lossy

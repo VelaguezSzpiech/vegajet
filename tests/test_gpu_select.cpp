@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/gpu_select: --gpu / VJ_GPU_DEVICES parsing (lists, ranges, all, whitespace, every malformed form), --gpu over
 // environment over default, canonical round trip, picking against the device count (out of range names the source),
 // the header template filter applied to a kfd::DeviceInfo-like struct exactly as kfd::Runtime::init does, the

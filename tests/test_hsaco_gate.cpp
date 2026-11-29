@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Code-object gate decisions (class limits, waiver ratchet, stale waiver, unlisted kernel, code size, spill),
 // the live PCIe link classifier and its sysfs string parsers. Pure logic, no GPU toolchain.
 #include "core/doctor.hpp"

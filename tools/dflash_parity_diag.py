@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """DFlash2 acceptance parity diagnosis for Issue #152 (standard library only).
 
 Compares the engine's speculative verify cycles with the CPU reference drafter's on the same prompt and says where

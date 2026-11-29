@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal KV footprint calculator and mixed-tier paged KV planner (Q8_0 / Q4_0 / TQ3).
 #pragma once
 

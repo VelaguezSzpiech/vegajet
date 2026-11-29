@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "core/kfd_runtime.hpp"
 #include "core/gpu_select.hpp"
 #include "core/hsaco_gate.hpp"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Normal-engine caller/state machine for the sealed GDN tree-WY verify/commit pair.
 //
 // This is the missing production-side caller, not another kernel implementation. It consumes the

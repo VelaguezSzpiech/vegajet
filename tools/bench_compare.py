@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Diff two VegaJet bench JSON scorecards and gate regressions (stdlib only).
 
   bench_compare.py BASELINE CANDIDATE [--max-drop PCT] [--kld-max X] [--tmem-max C] [--json]

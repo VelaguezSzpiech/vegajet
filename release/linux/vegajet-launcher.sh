@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Relocatable launcher for an installed VegaJet bundle. The bundle creator installs this script as
 # <bundle>/bin/vegajet, next to the packaged executable at <bundle>/libexec/vegajet/vegajet. A per-user install

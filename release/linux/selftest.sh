@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # Acceptance checks for a staged VegaJet bundle. Read-only with respect to the bundle: every check runs on a
 # throwaway copy, so this is safe to point at an installed tree. It does not build or download anything.

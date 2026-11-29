@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // C++17 CPU algebra/rounding verification, not device-kernel parity evidence.
 // Requires chronological absolute error <= 1e-5 and exact durable commits
 // after clearing/poisoning temporary sources, for every accepted prefix.

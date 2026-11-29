@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Bare-metal /dev/kfd runtime interface for VegaJet (gfx906 / Vega 20).
 // Under VEGAJET_CPU_ONLY=1 every entry point is a clean stub that never opens a device node;
 // under VEGAJET_CPU_ONLY=0 this implements the full hardened Linux 7.0 KFD runtime:

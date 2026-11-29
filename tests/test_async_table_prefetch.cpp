@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/async_table_prefetch against a temporary table file: FP8 / F16 / Q4 row decoding (E4M3 exhaustively vs an
 // independent formula), dedup + run coalescing into vectored reads, LRU eviction, cache hits, short reads beyond
 // EOF, out-of-range rows, slot exhaustion, the sync / thread-pool / io_uring backends giving identical bytes (io_uring

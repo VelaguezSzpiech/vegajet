@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU qualification of the normal-engine tree-WY caller (core/gdn_treewy_engine.*) and its
 // Ornith adapter (models/ornith/ornith_treewy.*).
 //

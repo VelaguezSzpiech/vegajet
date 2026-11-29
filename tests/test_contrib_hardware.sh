@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # release/contrib/hardware scripts against a synthetic fixture tree ONLY. ROOT always points into a fresh temp
 # directory; the real /sys, /proc and /dev are never read or written by this test.
 set -euo pipefail

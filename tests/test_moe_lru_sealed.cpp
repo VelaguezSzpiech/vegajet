@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Sealed cache path tests: the exact symbols in ops/kernels/vj_moe_lru_refill_dot8.hiph, their cache
 // layout (linear code rows + separate Scale rows), the dispatch/refill descriptors, and the host
 // generation/pending ledger that keeps a hit dispatch away from a slot being refilled or evicted.

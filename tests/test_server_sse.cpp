@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Loopback integration test for core/server (OpenAI-compatible HTTP/1.1 + SSE), CPU only.
 // Boots the server on an ephemeral 127.0.0.1 port with a mock token generator and checks: /health, /v1/models,
 // non-streaming JSON, SSE chunk parsing (UTF-8 split across tokens), stop sequences (incl. ones spanning tokens),

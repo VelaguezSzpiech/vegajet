@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // dflash_ref: exact CPU reference of the z-lab DFlash block-diffusion drafter (arXiv 2602.06036,
 // github.com/z-lab/dflash, HF "DFlashDraftModel", model_type qwen3) for measuring draft acceptance
 // against hidden-state dumps from the VegaJet target. No GPU, no llama.cpp.

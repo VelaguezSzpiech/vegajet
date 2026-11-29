@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Alpha portability: verdicts that keep `vegajet doctor` informative on rigs other than the reference 2x MI50 / 32 GiB
 // BAR0 / capped-PSU box, a device-access probe that says exactly why /dev/kfd or a render node is unusable, and a
 // fit check that refuses a model before any VRAM arena is allocated when the selected GPUs cannot hold it.

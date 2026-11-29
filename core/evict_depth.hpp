@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // EVICT prefix-depth controller: an advisory draft-prefix length for a target verifier whose cost grows with
 // the union of routed MoE experts.  This is the small, replayable interface that sits in front of a speculative
 // decoder; the full expert-union planner lives in core/evict_controller.hpp.

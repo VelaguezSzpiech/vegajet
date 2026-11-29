@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet plan <model-file> --gpus N --vram 16|32`: CPU-only rig estimator. Reads the GGUF header only (no tensor
 // payload, no device) and answers "does this model run on this rig, and how":
 //

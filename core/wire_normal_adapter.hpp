@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Normal-engine adapter for the sealed gfx906 Q8_0/Q4_0 Split-KV pair.
 //
 // It owns no device memory and performs no allocation: the engine allocates the wire Q, wire K/V

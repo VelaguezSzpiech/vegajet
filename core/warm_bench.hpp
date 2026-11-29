@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Warm interactive / multi-variant sweep protocol for VegaJet (`vegajet bench --interactive` & `--sweep`).
 // Pure host logic (zero GPU/KFD dependency) so it is unit-tested in both CPU-only and GPU builds.
 #pragma once

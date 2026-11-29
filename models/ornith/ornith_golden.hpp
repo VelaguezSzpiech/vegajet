@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Tier-1 llama.cpp greedy references for Ornith-122B-AD-D4 (temperature 0, top_k 1, no BOS, 32 new tokens),
 // recorded from llama-server /completion with the prompt given as token ids on the same GGUF.
 #pragma once

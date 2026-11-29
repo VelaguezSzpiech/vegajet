@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """CPU-only Ornith TP3 ring-verify dispatch/traffic census; no model or device I/O.
 
 Useful load bytes before L2, rather than measured HBM transactions. The baseline

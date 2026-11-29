@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-B4: the tokenizer loader reserved file-controlled array counts, so a 40-byte GGUF threw
 // std::length_error out of load_from_gguf() and aborted the process.
 #include "core/tokenizer.hpp"

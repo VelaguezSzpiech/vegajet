@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Host side of the blk.48 MTP draft path (v0.1.1): launch descriptors for K chained draft steps with no host wait
 // between them, the drafter-cache bookkeeping around verify, FR-Spec draft ids, the >= 4-token suffix bypass and the
 // per-cycle statistics the bench prints.

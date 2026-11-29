@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // C2 macro-batch prefill scheduler (core/prefill_sched): M = 256 / 512 macro batches with ordered GDN sub-chunks of
 // C = 16 / 32. For every boundary (C - 1, C, C + 1, M - 1, M, M + 1, 2M +- 1) plus pp512 and pp2048, from position 0
 // and from a cached prefix, the schedule passes verify_schedule() and an exact CPU model run in schedule order

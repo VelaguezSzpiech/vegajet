@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VegaJet Big Lever 3: LDS-tiled W4A8 prefill GEMMs for gfx906 (v_dot4_i32_i8), lossless VJ_Q4_A8.
 //
 //   y[m][row] = sum_b  wd[row][b] * xd[m][b] * dp(row, m, b)  +  wm[row][b] * xs[m][b]

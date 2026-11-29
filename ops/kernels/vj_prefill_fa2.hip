@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VegaJet Big Lever 3: Br=16 / Bc=32 head-packed FlashAttention-2 for batched GQA prefill (gfx906).
 //
 // Drop-in replacement for ornith_attn_flash_quant_kernel on the M > 1 path (same kernargs, same outputs:

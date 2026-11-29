@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // b=32 largest-remainder asymmetric TP sharding (N = 1..4), GQA boundary KV replication, MLA fallback,
 // GDN group split, plus the KV-tier and ReplaySSM planners that consume the shard geometry.
 #include "core/kv_cache.hpp"

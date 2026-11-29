@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Ring-full flush (aql_wait_space) on a CPU mock AQL ring; no device access. A consumer thread plays the CP: it
 // only sees packets up to the published write_ptr, requires a valid header on every packet it consumes, records
 // the order, invalidates the slot and advances read_ptr. The writer mirrors Runtime::enqueue_kernel (wait for 2

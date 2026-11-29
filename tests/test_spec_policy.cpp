@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Suffix-first hybrid policy, acceptance governor, EVICT planning and drafter-KV resync bookkeeping on
 // synthetic acceptance traces. A deterministic toy "target model" checks that every policy decision leaves
 // the greedy output stream unchanged (lossless) while EVICT reduces verified-but-rejected work.

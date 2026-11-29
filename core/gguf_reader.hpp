@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Zero-copy GGUF v2/v3 header + tensor-metadata reader.
 //
 // The header is parsed with buffered pread() (bounded heap: metadata only). Tensor payloads are never

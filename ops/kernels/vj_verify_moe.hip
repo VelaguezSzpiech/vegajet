@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Exact pair reuse for Q3 speculative verification. Default kernels stay unchanged.
 #include <hip/hip_runtime.h>
 #include <stdint.h>

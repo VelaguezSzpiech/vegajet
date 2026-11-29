@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Test fixture: writes a miniature qwen35moe ("Ornith") GGUF that the Ornith plugin plans in dry-run mode, with a
 // byte-level GPT-2 tokenizer (256 byte symbols, ChatML specials, filler up to the 512-row embedding) and a
 // Qwen3-style chat template. Used by the CLI end-to-end tests: `vegajet plan`, `vegajet bench --json-out`,

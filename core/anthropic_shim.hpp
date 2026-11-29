@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Anthropic Messages API (POST /v1/messages) on top of the OpenAI-shaped serving core (core/server).
 //
 //   parse_request()  Messages request -> serve::GenerateRequest: "system" (string or text blocks), "messages" with

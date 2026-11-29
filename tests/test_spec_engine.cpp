@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // SuffixDecoding tree insertion / lookup / draft trees and the adaptive MoE K* governor.
 #include "core/spec_engine.hpp"
 #include "tests/test_common.hpp"

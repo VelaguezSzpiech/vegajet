@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/paged_kv: block accounting, prefix-hash reuse across sequences (shared system prompt), multi-sequence
 // sharing with refcounts, copy-on-write on fork / truncate, LRU eviction of cached blocks only, all-or-nothing
 // append on OOM, hash-collision safety, and a randomized fuzz against a token-level reference model.

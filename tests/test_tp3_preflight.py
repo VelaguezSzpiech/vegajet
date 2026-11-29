@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Unit tests for tools/vj_tp3_preflight.py: synthetic GGUF headers (no weights), the exact split and DOT8 layout
 arithmetic (sizes cross-checked against core/q4_dot8_repack.cpp), the TP=3 plan, and swarm manifests validated with
 the repository's own tools/swarm_router.py. Standard library only; nothing outside a temporary directory is

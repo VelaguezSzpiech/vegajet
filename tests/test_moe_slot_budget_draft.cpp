@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Combined allocator test: deployed DFlash2 drafter footprint + M3 hot-expert cache budget, CPU only.
 //
 // Two stacks, one per-card budget:

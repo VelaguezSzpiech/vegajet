@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Maps a GGUF file to the plugin that can load it (general.architecture + tensor layout via can_load).
 #pragma once
 

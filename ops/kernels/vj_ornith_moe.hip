@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "ops/kernels/vj_ornith_common.hiph"
 #include "core/acceptmoe.hpp"
 

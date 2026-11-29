@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Host launch contract for the sealed gfx906 Q8_0 / Q4_0 Split-KV FlashDecoding pair in
 // ops/kernels/vj_flash_decode_splitkv.hiph:
 //   vj_flash_decode_q8_partition, vj_flash_decode_q4_partition, vj_flash_decode_merge.

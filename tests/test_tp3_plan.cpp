@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/tp3_plan: pure TP=3 sharding of a hybrid GDN/GQA MoE and a dense GQA descriptor (31.7/34.1/34.1 shares,
 // balance, VRAM), power-cap rules, and the direct / ring all-reduce schedules: exact CPU simulation (bit-identical
 // ranks, canonical order for direct), chunk coverage, malformed schedules, and the cost model.

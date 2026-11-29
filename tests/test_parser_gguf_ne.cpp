@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-M1: GGUF tensor geometry must be validated (no wrapping element/byte counts, no zero-sized
 // axes, no block-misaligned rows) so an impossible tensor can never reach the loaders.
 #include "core/gguf_reader.hpp"

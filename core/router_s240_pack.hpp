@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Host-side matching packer/reader for core/router_s240_layout.hpp.
 //
 //   * pack_plane_rows() writes exactly the bytes the 240-WG kernel reads: logical 256-B tile kt of row r

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # VegaJet Fast-Build, Hot-Reload & Layered Testing Framework
 
 VegaJet uses a permanent 3-tier testing workflow backed by modular `.hsaco` compilation, zero-reload executable code-object hot-reloading, a 1-layer golden hardware fixture, and a standardized multi-agent handoff contract.

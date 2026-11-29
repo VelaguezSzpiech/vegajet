@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU oracle for the arithmetic whose scheduling changes in Wave 2. No runtime/GPU use.
 #include "core/quant_repacker.hpp"
 #include "tests/test_common.hpp"

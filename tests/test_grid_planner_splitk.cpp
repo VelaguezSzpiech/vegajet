@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Residency-aware launch planning (core/launch_planner) on 60-CU (MI50) and 64-CU (MI60) gfx906:
 //  * exhaustive split-K S in {1,2,4,8} x rows-per-WG x resident cap: the planner's choice equals an independent
 //    brute-force optimum, every K chunk is a multiple of 32 and covers K exactly;

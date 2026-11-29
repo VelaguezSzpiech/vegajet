@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tier-2 warm 48-layer benchmark controller:
 # Sends reload / run / parity / sweep commands to a live `vegajet bench --interactive-fifo <fifo>` process
 # (keeping 42 GiB weights resident in VRAM across edits) and prints the compact delta scorecard.

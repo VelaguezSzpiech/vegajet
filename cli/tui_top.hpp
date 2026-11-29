@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet top`: a zero-dependency ANSI dashboard for a running `vegajet serve` (its GET /metrics) and / or the local
 // GPUs' sysfs telemetry. Read-only by construction: it issues HTTP GETs and reads sysfs files, never writes either.
 //

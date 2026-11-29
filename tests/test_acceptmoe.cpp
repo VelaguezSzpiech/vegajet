@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "core/acceptmoe.hpp"
 #include "core/moe_offload.hpp"
 #include "core/spec_cycle.hpp"

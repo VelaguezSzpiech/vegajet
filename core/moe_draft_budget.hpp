@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Physical footprint of the DEPLOYED external DFlash2 drafter, and the per-card draft reserve that the
 // M3 hot-expert cache planner should use instead of the flat 1.1 GiB/card policy floor.
 //

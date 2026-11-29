@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Summarize one warm-engine variant (stdin = its log lines) as a single line for scripts/fast_bench.sh."""
 import json
 import re

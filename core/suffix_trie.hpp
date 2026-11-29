@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // O(1)-amortized suffix index for the Zero-Tax Cascade Hybrid drafter (host, per committed token).
 //
 // HEAD's spec::SuffixTree inserts every window up to max_depth per token (depth-bounded trie, map per node).

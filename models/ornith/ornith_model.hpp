@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Ornith / Qwen3.5-MoE hybrid plugin (GGUF architecture "qwen35moe").
 //
 // Layout read from GGUF metadata (never hardcoded): N trunk blocks with a recurrent pattern

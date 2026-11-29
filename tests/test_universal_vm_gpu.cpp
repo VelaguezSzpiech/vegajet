@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Live gfx906 MI50 GPU sanity check for Codex's 3-kernel zero-spill universal VM:
 //   - vj_vm_aux_block  (RmsF32)
 //   - vj_vm_attn_block (ArResRmsQ8)

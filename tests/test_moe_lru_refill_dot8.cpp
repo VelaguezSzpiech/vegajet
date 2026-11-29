@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Standalone C++17: use pristine source root as the include directory.
 // CPU-only model of the device re-code; no host production refill path.
 #include "ops/kernels/vj_moe_lru_refill_dot8.hiph"

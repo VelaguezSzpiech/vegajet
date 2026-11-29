@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Cross-module invariants of the host-side planners and codecs, pure CPU (no device, no model file):
 //   1. core/q4_dot8_repack.hpp   merged IQ2_S Gate+Up re-code is exact against an independent IQ2_S dequantizer
 //                                (embedded and separate scale planes, TP column slices, partial row ranges), and

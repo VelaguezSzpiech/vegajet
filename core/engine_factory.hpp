@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Engine providers for `vegajet serve <model-file>`.
 //
 // A provider turns a model file + GPU selection into an IEngine (single-sequence streaming) and, optionally, a

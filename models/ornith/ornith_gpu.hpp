@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Bare-metal 2x MI50 (gfx906) GPU Executor for Ornith-122B (qwen35moe).
 // Uses hardened vegajet::kfd::Runtime, Roofline Knapsack + TCC L2 deswizzling,
 // exact lossless IQ2_S/IQ3_XXS routed MoE experts, C=16 WY/Neumann GDN prefill,

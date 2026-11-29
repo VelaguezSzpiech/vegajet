@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Bandwidth-proportional asymmetric tensor parallelism. Work is apportioned in b=32-row units by the
 // largest-remainder (Hamilton) method so faster GPUs get proportionally more rows, experts or heads.
 #pragma once

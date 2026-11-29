@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Descriptor-driven step planner: ModelDesc + TpDesc + StepDesc -> per-GPU OpDesc sequence with barrier bits.
 //
 // Every dimension comes from ModelDesc (filled from GGUF metadata by a plugin). Sharding uses core/sharder

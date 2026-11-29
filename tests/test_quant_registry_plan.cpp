@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/quant_registry (unpacker hooks -> 3 native targets, round-trip cosine vs the FP32 decode) and
 // core/rig_planner (crossover law, per-GPU VRAM breakdown, context headroom, MoE offload, rig matrix).
 #include "core/quant_registry.hpp"

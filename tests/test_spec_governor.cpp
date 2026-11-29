@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Measured-cost depth governor (v1.2 C7+S1): per-M verify time measured by the decode loop + live acceptance
 // -> proposal depth. Pure host math, so the depth law is checked here without a GPU.
 #include "core/spec_policy.hpp"

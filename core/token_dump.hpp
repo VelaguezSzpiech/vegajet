@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Generated token-id dumps: `vegajet bench --dump-tokens FILE` writes the ids the greedy driver emitted, and
 // tools/token_compare.py diffs two dumps (reference vs candidate) for the all-off / per-toggle parity check.
 // Format: '#' comment lines, then one decimal token id per line. Host-only, header-only so the writer and the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Golden FNV-1a hashes of decoded FP32 (8 x 1024 synthetic elements, seed 1000 + type id).
 // Each was checked bit-for-bit against ggml dequantize_row_* before being recorded.
 {DiskQuantType::F32, 0x225ee34359288a40ull},

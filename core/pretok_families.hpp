@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Pre-tokenizer families beyond gpt2 / llama3 / qwen2 (core/bpe_tokenizer), dispatched from tokenizer.ggml.pre and
 // tokenizer.ggml.model, plus the SentencePiece (SPM) path used by Gemma and pre-Tekken Mistral / Llama-2 vocabularies.
 //

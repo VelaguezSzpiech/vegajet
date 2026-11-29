@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/sampler: greedy fast path and tie-breaking, determinism per seed, top-k / top-p / min-p / repeat penalty,
 // empirical distribution at T=1, counter-based RNG formula, and full-vocab vs device candidate-list equivalence.
 #include "core/sampler.hpp"

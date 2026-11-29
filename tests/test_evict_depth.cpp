@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // EVICT prefix-depth controller: range invariants, cold start, first-token rejection with target-only progress,
 // full acceptance, unique-expert pressure, and the code/prose replay used by the Claude trace contract.
 #include "core/evict_depth.hpp"

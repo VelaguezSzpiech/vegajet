@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // The frozen 5-method model-plugin contract. A plugin turns GGUF metadata into a load plan and,
 // per step, into an ops::OpGraph that the runtime executes. Plugins never touch devices directly.
 #pragma once

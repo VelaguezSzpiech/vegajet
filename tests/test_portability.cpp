@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/portability: the relaxed doctor verdicts (small / high BAR0, missing P2P links, single GPU and stock power
 // caps are WARN, the reference rig stays PASS), the stat()-only device-access probe against a synthetic /dev tree
 // (missing /dev/kfd, wrong group with the exact usermod fix, owner / group / other / root access, missing and

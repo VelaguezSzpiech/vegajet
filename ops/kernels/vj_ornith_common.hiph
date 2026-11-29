@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 // High-Bandwidth Bare-Metal gfx906 (Vega 20) Kernels for Ornith-122B (Qwen3.5-MoE Hybrid)
 //   - Strictly 0 B private register spill (private_seg_size == 0) enforced at build & load time!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Alpha host preflight (core/host_preflight): VRAM budget messages for the hosts a first-time user actually has
 // (2x 32 GB MI50, 1x 32 GB, 2x 16 GB MI50 / Radeon VII, mixed), soak arena sizing, the KFD topology VRAM scan, and
 // the doctor host checks (kernel, amdgpu/KFD, ROCm toolchain, supported configuration) on synthetic root trees.

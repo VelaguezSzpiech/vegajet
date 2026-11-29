@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Read-only KFD P2P topology + RAS ECC report for gfx906 nodes. Exit 2 if any uncorrectable error is reported.
 set -euo pipefail
 nodes=/sys/class/kfd/kfd/topology/nodes

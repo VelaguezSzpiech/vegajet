@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Loopback SSE / JSON tests for function calling and reasoning in core/server (server_tool_calls.patch), CPU only.
 // A scripted generator streams model text in 1-3 byte pieces (tags split mid-tag) and the test checks the OpenAI
 // wire format: reasoning_content deltas, tool_calls deltas (header with id / type / name, then argument fragments,

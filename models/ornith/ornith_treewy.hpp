@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Normal-engine (non-super) adapter for the sealed GDN tree-WY caller.
 //
 // The engine's existing `--spec-gdn` path verifies one chronological batch with

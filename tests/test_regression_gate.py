@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """tools/regression_gate.py through its CLI: exit codes, JSON and text scorecards, every gate rule at and around
 its threshold, missing / new metrics, unusable input, --json output, and the release-readiness marker check
 (including that release/docs/OPERATIONS.md itself carries no unfilled marker)."""

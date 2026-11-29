@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU contract and independent-reference test for the normal-engine sealed-wire Q/KV producer.
 //
 // It does not run device code. It proves, byte for byte or within the declared quantizer error:

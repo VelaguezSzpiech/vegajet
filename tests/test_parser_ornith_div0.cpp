@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-B3: metadata-driven divisors (attention.head_count, full_attention_interval) were used as-is,
 // so a crafted GGUF raised SIGFPE instead of returning a LoadReport error.
 #include "models/ornith/ornith_model.hpp"

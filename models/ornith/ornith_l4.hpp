@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/kfd_runtime.hpp"
 #include "ops/kvq_launch.hpp"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU reference for the opt-in block-64 FWHT W4A4 prefill tile (--prefill-dot8 --dot8-fwht):
 //   ops/kernels/vj_prefill_dot8_fwht.hip  (activation packer)
 //   models/ornith/ornith_gpu.cpp          (upload_fused_q4a8_tcc fwht_out: rotated VJ_Q4_A8 weight copies)

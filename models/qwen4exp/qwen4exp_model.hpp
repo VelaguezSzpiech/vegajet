@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Qwen4Exp placeholder plugin: reads hyper-parameters through the shared GGUF reader so the registry can
 // identify the architecture. The full port (hyper-connections, PLE, GDN) lives outside this repository
 // until it is rebuilt on the core/ chassis; step functions therefore emit empty graphs.

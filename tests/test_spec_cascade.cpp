@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/spec_cascade: suffix continuation degrees vs brute force, the confidence-gated SUFFIX_ONLY / NEURAL_DRAFTER
 // decision and its env toggle, EVICT expert-union dedup + exact budget truncation (hand example and brute force at
 // Ornith shapes: 48 MoE layers, 256 experts, top-8), a lossless greedy verify loop on repetitive code / prose /

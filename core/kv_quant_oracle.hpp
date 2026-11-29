@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU reference (pack / unpack / score) and error oracles for two quantized KV-cache formats on gfx906.
 //
 // q4_0 in the v_dot8 layout (18 B per 32 values, same size and rounding as ggml Q4_0):

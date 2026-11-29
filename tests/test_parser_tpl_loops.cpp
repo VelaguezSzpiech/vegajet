@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-M5: nested range() loops had no iteration budget, so a 90-byte template could keep the renderer
 // busy for hours. A single render now stops at a bounded number of loop iterations.
 #include "core/chat_template.hpp"

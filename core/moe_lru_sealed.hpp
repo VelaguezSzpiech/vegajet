@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Launch interfaces for the SEALED cache kernels in ops/kernels/vj_moe_lru_refill_dot8.hiph (host side).
 //
 // This is a different cache payload from the ACTIVE production path:

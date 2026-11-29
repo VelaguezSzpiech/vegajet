@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // TCC helpers that sit on top of quant::select_tcc_layout (core/quant_repacker.hpp):
 //  * per-plane layouts for split weight formats: the scale plane needs its own layout (a 4096-column VJ_Q4_A8 dm
 //    plane is 512 B = 2 tiles, which camps on 8 of 16 channels when stored at its natural stride);

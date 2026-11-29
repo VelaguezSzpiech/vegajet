@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # CPU regression on every push / pull request (tools/ci_regression.py --cpu-only: -O3 -Werror ctest, ASan + UBSan
 # ctest, tool self-tests, privacy audit), and the nightly GPU matrix on a self-hosted gfx906 runner
 # (tools/ci_regression.py --gpu-matrix 1,2,3: 0 B spill, 0 UE / DE, 32/32 + 129/129 parity, throughput vs baseline).

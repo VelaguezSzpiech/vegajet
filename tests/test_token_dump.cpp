@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet bench --dump-tokens` writer (core/token_dump.hpp): the format tools/token_compare.py parses, and the
 // fail-closed behaviour when the path is not writable. Host-only, so it is checked without a GPU.
 #include "core/token_dump.hpp"

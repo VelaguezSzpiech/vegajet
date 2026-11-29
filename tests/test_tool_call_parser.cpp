@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/tool_call_parser: tojson-style serialization, tools / tool_choice / message validation, the Hermes prompt
 // (golden strings for Qwen3 and Qwen2.5, byte-identity with bpe::apply_chat_template when no tools are involved), and
 // the streaming parser: every scripted model output is fed whole, split at every byte (two pieces) and in 300 random

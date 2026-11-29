@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // One-layer parity for the SEALED hot-expert cache path:
 //   vj_moe_lru_refill_dot8  (IQ2_S / IQ3_XXS -> linear code plane + separate Scale plane)
 //   vj_moe_lru_hit_dot4     (signed int8 activations, v_dot4_i32_i8)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // B4 route-union evidence: identical top-k / layer / token metadata must not imply an identical routed-expert
 // count.  The same-shaped traces below differ only in whether tokens re-read the same expert ids (repeated) or
 // touch disjoint ids (disjoint).  The exact producer, bounded failure modes, one-shot feedback, and the

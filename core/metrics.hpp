@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Serving observability: a lock-free Prometheus registry, a JSONL request log, and read-only GPU sysfs telemetry.
 //
 //   Registry        counters / gauges / histograms on relaxed atomics (no lock on any hot path; a scrape reads

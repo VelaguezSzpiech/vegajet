@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // gfx906 machine-code scanner for code objects (.hsaco). It complements core/hsaco_gate (HEAD), which already
 // enforces the metadata gates (0 B scratch, VGPR class limits, < 24576 B per kernel) from amdhsa.kernels and
 // ELF symbol sizes, but cannot see instructions.

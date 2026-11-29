@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """VegaJet regression runner for CI (stdlib only).
 
   ci_regression.py --cpu-only [--stages patches,opt,san,selftests,privacy] [--patch P ...] [--jobs N]

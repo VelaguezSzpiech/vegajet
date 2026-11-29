@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VJ_Q4_DOT8 M=1 routed-MoE tile bodies for gfx906: lossless 4-bit re-code of IQ3_XXS (Down) and IQ2_S
 // (Gate+Up), decoded in registers with v_perm_b32 + v_dot4_i32_i8. No codebook in LDS, no LDS gather.
 // Format, exactness proof and host layout: core/q4_dot8_repack.hpp.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Host-side paged KV block allocator with a prefix-hash cache (the device stores K/V in blocks; this class owns
 // which block holds which tokens). No device types: the engine applies the CopyOps and uploads block tables.
 //

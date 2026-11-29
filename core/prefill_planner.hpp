@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Big Lever 3 batched-prefill planner (model-agnostic, CPU only).
 //  * Decouples the dense + MoE macro-batch M (256..512 tokens) from the GDN sub-chunk C (16 / 32) and from the
 //    FlashAttention-2 tile schedule (Br = 16 head-packed rows, Bc = 32 keys).

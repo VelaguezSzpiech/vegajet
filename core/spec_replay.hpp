@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Deterministic host replay of the speculative draft -> verify -> commit cycle (v0.1.1 DFlash2 acceptance track).
 //
 // The engine's DFlash2 loop (models/ornith/ornith_gpu.cpp, run_greedy_dflash2) keeps five pieces of host state in

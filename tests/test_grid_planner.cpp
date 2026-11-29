@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // MessagePack .amdhsa.kernels ELF note parser, private_segment_fixed_size == 0 gate, gfx906 occupancy and
 // 60-CU vs 64-CU 2D Split-K grid selection. The code object is synthesized in-memory (no GPU toolchain).
 #include "core/grid_planner.hpp"

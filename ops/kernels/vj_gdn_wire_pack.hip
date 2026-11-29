@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Independent production-input packer for the sealed GDN tree-WY verifier.
 //
 // This is a value-preserving strided copy, not arithmetic:

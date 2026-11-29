@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU numerical oracle for persistent MoE Top8 and its 64-byte WG0 publication contract.
 // This does not validate HIP cache coherence, rendezvous progress, __expf accuracy, or GPU parity.
 #include "tests/test_common.hpp"

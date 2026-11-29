@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Per-layer routed-expert cache controller (host side, no device types).
 //
 // Every routed expert always has a base copy in VRAM (e.g. IQ2_S Gate/Up). A cache of `slots` per layer (44 by

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet bench` / `vegajet run`: plan a model (dry-run load through its plugin), build the step graphs,
 // validate GPU code objects against them, then hand the graphs to the KFD runtime. CPU-only builds stop
 // after planning and validation.

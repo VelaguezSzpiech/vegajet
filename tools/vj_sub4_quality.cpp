@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU only: deterministic sampled-row weight error and synthetic activation KL proxies.
 #include "core/gguf_reader.hpp"
 #include "core/quant_repacker.hpp"

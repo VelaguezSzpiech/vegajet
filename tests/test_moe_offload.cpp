@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/moe_offload against a synthetic 48-layer x 256-expert table written to a temporary file under the current
 // directory: byte-exact reads through the pinned staging pool, prefetch hits / dedupe / LRU eviction, run
 // coalescing into vectored reads, the io_uring and preadv backends, ring/tag wrap over many short batches,

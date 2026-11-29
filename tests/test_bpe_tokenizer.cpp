@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/bpe_tokenizer: pre-tokenizer cases derived by hand from the published gpt2 / llama3 / qwen2 patterns, BPE
 // merges vs a naive O(n^2) reference on a vocabulary trained here, byte-exact round trips on random UTF-8 and raw
 // bytes, atomic special tokens, GGUF metadata loading (synthetic file, truncation, garbage), agreement with HEAD's

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VJ_Q4_DOT8 lossless IQ3_XXS / IQ2_S re-code + VRAM promotion planner. See core/q4_dot8_repack.hpp.
 // IQ block layouts follow the public ggml definitions (MIT, see THIRD_PARTY_NOTICES.md).
 #include "core/q4_dot8_repack.hpp"

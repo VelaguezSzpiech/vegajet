@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/moe_lru_cache: 44-slot/layer LRU with frequency-gated admission, per-step upload budget, loading slots that
 // are never hits before commit(), pinning, shrink/grow, pressure-driven rebalance, and a Zipf routing simulation
 // compared against a static top-44 oracle.

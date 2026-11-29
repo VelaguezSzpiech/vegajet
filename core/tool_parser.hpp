@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Streaming tool-call parser for the three common open-weight tool formats, with malformed-JSON recovery.
 //
 //   Qwen / Hermes   <tool_call>{"name": .., "arguments": {..}}</tool_call>               (one or more)

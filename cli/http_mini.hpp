@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal blocking HTTP/1.1 client for the CLI front ends (vegajet top, vegajet chat): plain http:// only,
 // Connection: close, Content-Length or chunked bodies, body delivered incrementally (SSE streams print as they
 // arrive). Standard sockets, no dependencies.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Built-in plugin table. Adding a model = one ModelRegistration here (see agent/ONBOARD_MODEL.md).
 #include "models/qwen4exp/qwen4exp_model.hpp"
 #include "models/registry.hpp"

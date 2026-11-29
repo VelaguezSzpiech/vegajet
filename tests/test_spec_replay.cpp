@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Deterministic draft -> verify -> commit replay (core/spec_replay) for DFlash2 B = 8, K = 7:
 //   * first-token rejection, partial and full acceptance, the p_min early stop and the n_gen tail clamp, on code
 //     and prose streams, with the GDN ring and with --spec-gdn, with and without the suffix cascade: engine and

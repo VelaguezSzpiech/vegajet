@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Live GPU tool. BUILD ONLY during offline development; never registered in ctest.
 #include "core/kfd_runtime.hpp"
 #include "core/kv_quant_oracle.hpp"

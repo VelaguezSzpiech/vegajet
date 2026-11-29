@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Multi-instance swarm router core: N independent workers (each an N=1 `vegajet serve`, one GPU or TP group each),
 // one bounded queue, least-busy + prefix-affinity routing, per-request cancellation. Transport-free (the HTTP relay
 // in tools/swarm_router.py or an embedding front end drives it); thread-safe.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "core/offload/cuda.hpp"
 #include "core/offload/cuda_wire.hpp"
 #include <dlfcn.h>

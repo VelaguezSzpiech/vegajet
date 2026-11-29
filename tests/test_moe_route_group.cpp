@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Expert-grouped routed MoE Down (ops/kernels/vj_moe_down_grouped.hip[h], core/moe_route_group.*), pure CPU:
 //   1. moe_route_group_ref invariants, and a lane-level emulation of vj_moe_route_group_kernel (4 waves,
 //      8-ballot equal-peer masks, mbcnt ranks, packed 13/9/10-bit scan) must reproduce it word for word.

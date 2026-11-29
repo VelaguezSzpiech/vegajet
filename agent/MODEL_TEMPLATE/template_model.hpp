@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // MODEL_TEMPLATE: compiling skeleton for a new plugin. Copy to models/<name>/, rename the namespace, class and
 // architecture string, then follow agent/ONBOARD_MODEL.md steps 3-5. This copy is built in CI so it stays in
 // sync with the VegaJetModel contract.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Standalone A/B test kernels for the VJ_Q4_DOT8 routed-MoE tile bodies (ops/kernels/vj_moe_dot8.hiph).
 // Same launch geometry, LDS staging and outputs as kernels 9b / 9c in vj_ornith_ops.hip, plus the new weight
 // pointers / strides. Output buffers must match 9b / 9c bit for bit on the same inputs.

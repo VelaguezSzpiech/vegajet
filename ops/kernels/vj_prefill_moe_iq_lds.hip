@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Selectable dequant-once-to-LDS routed MoE prefill for gfx906 on ACTUAL IQ2_S / IQ3_XXS packed bytes
 // (the production merged Gate+Up plane and the compact Down split plane, both lossless re-layouts of
 // ggml block bytes; see ops/kernels/vj_prefill_iq_lds_math.hpp).

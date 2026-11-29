@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal bare-metal /dev/kfd DMA helper kernels (gfx906, 0 B private spill).
 #include <hip/hip_runtime.h>
 #include <stdint.h>

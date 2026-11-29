@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Bandwidth-proportional sharding (core/sharder) for N = 1..4, including measured-style 840/972 GB/s (N=2) and
 // 840/972/972 GB/s (N=3) ratios:
 //  * row splits: b=32 aligned boundaries, contiguous, zero lost / duplicated rows, each share within one unit of quota;

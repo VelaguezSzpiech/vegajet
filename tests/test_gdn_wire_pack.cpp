@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU qualification of the sealed GDN production-input producer (ops/gdn_wire_pack.hpp) and of
 // the numerical contract it serves.
 //

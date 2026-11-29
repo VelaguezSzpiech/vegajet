@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/kv_quant_oracle: fp16 conversion, the v_dot8_i32_i4 model, q4_0 / v_dot8 packing against an independent ggml
 // Q4_0 reference (bit-exact both ways), the integer score paths, turbo3 rotation / bit planes / Lloyd-Max distortion,
 // and the attention-score error + KLD oracles for head_dim 128 and 256 (with and without outlier channels).

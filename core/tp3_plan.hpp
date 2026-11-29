@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Pure TP=3 planner: every layer split across three gfx906 GPUs (no pipeline stages), asymmetric shares
 // (default 31.7 / 34.1 / 34.1 %: the GPU behind the slower link gets less work), power-cap checks, and a P2P
 // all-reduce schedule (direct all-to-all or ring) with a cost model and an exact CPU simulation.

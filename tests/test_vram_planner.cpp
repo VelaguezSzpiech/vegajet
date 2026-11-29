@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/vram_planner: the bw_new/bw_old > bpw_new/bpw_old rule (strict), the IQ2_S -> VJ_Q4_A8 M=1 ban, routed
 // IQ3_XXS MoE Down promoted first, per-layer partial promotion inside the budget, the >= 2 GiB/GPU reserve, and the
 // `vegajet plan` dry-run report. Synthetic hybrid-MoE geometry, two GPUs at 840 / 972 GB/s.

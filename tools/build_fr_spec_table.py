@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build an FR-Spec token frequency table from already-tokenized corpora (standard library only).
 
 Reads token-id streams and writes the text table that core/fr_spec.cpp (load_frequency_table) parses:

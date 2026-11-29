@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Normal-engine Q and KV wire producer/adaptor for the sealed gfx906 Q8_0 / Q4_0 Split-KV pair.
 //
 // The sealed pair (ops/kernels/vj_flash_decode_splitkv.hiph, host contract

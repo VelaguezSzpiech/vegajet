@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Unit tests for tools/dflash_diff.py and tools/scorecard.py (standard library only, synthetic data only).
 
 Run from the sidecar root:  python3 -m unittest discover -s tests -p 'test_tools*.py'

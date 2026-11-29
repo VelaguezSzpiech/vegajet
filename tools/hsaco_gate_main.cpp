@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Build-time gate: vj_hsaco_gate <file.hsaco>...   (exit 1 on any violation)
 #include "core/hsaco_gate.hpp"
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fail-closed verifier for the A2 Split-V=8 matched sweep.
 
 The pair runs one engine load with two `--sweep` variants on the same model:

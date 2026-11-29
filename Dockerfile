@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Multi-stage build.
 #   docker build --target cpu-ci .   -> CPU-only build + full ctest + privacy audit (no ROCm, no devices)
 #   docker build --target rocm .     -> build inside a ROCm development image for gfx906 hosts

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Big Lever 3 CPU numerical references for the new prefill kernels (no GPU):
 //  1. FA2 (vj_prefill_fa2.hip): the wave reduce-scatter lane mapping, the INT8 -> FP16 magic conversion, and the
 //     Br=16 / Bc=32 tiled online softmax (FP16 Q, INT8-exact K/V, per-tile rescale) vs the per-position online

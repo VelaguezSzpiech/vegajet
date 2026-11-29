@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Inert template: nothing in the VegaJet tree installs, enables or starts this unit. Copy by hand after review.
 #
 # Read-only anti-wedge preflight: journal the kernel release and the amdgpu command line once, so a later hang or

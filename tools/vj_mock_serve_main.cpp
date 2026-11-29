@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // HEAD's OpenAiServer bound to HEAD's CPU MockEngine (no model file, no GPU, no /dev/kfd). Test fixture for
 // tools/api_stress_test.py and tools/swarm_router.py; same HTTP surface as `vegajet serve`.
 //   vj_mock_serve [--host 127.0.0.1] [--port 0] [--max-queue 16] [--model-id vegajet-mock]

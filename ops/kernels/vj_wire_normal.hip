@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Normal-engine Q and KV wire producer + attention epilogue for the sealed gfx906 Q8_0 / Q4_0
 // Split-KV pair. Host contract and byte layout: ops/wire_normal_launch.hpp.
 //

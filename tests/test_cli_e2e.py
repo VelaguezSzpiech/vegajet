@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """End-to-end tests of the `vegajet` binary (CPU-only build): help / version / exit codes, `plan` on a miniature
 qwen35moe GGUF, `serve <model-file>` failing cleanly with exit 3 when no engine exists (never opening a device),
 `serve --mock` single-sequence and with 4 scheduler slots (identical replies, tools accepted, SIGTERM -> 0, the

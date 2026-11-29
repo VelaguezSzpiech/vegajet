@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tier-3 once-per-commit full validation gate:
 #   1) Build build-gpu + build-cpu (auto-reconfiguring Ninja if available)
 #   2) Run ctest --output-on-failure on BOTH build-gpu and build-cpu

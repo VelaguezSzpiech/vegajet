@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // ReplaySSM: recurrent (gated-delta-net) state rollback for speculative decoding without keeping one
 // state copy per draft token. A checkpoint of the full state is taken every kReplayWindow tokens, and the
 // last kReplayWindow token inputs are kept in a ring; rolling back r tokens restores the checkpoint and

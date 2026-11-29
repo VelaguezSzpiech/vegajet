@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Universal topology planner for 1..8 GPUs on one node (16/32 GiB cards, 60/64 CU).
 //
 // The planner answers one question: given the hardware profile and a model footprint, how should the model be

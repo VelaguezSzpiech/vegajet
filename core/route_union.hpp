@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Exact, bounded dedup of routed MoE experts for the EVICT depth controller.
 //
 // The only admissible source for EvictDepth::choose()'s `unique_experts` argument is the distinct set of

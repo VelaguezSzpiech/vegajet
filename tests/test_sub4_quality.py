@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bounded CPU end-to-end GGUF quality fixture, no model or runtime needed."""
 import math
 import pathlib

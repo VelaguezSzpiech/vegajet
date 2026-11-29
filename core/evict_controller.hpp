@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // EVICT: expert-union-aware online truncation of speculative drafts for MoE targets, plus an adaptive draft depth.
 //
 // Verifying K draft tokens in one pass costs (on a bandwidth-bound gfx906 MoE decode) roughly

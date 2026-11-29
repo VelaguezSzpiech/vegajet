@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Byte-level BPE tokenizer read straight from GGUF metadata, plus OpenAI messages[] chat templates.
 //
 //   * read_gguf_vocab(): streams only the GGUF KV section (bounded reads, never the tensor data) and collects

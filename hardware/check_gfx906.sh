@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Read-only listing of Vega 20 (gfx906) devices from sysfs. Never writes, never opens device nodes.
 set -euo pipefail
 found=0

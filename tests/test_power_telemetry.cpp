@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU only: exact timestamps and observations, no sysfs, clocks, sleeps or GPU.
 #include "core/power_telemetry.hpp"
 #include "core/bench_json.hpp"

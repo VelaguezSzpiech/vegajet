@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Continuous batching scheduler for B = 1..8 concurrent sequences over core/prefix_cache (radix prefix cache,
 // refcounted KV blocks, recurrent-state snapshots). Pure CPU: it plans engine steps, the engine executes them.
 //

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Fast offline check: incremental build of one target (hsaco targets run the 0 B spill / VGPR / .text / ISA gate as
 # part of the build), then the matching CPU tests with /dev/kfd and render nodes masked (no GPU is ever opened).
 #   scripts/fast_check.sh <cmake-target> [ctest-regex]      e.g. scripts/fast_check.sh hsaco_vj_ornith_super_x super

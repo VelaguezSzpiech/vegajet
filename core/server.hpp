@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Zero-dependency OpenAI-compatible HTTP/1.1 server (Linux epoll), decoupled from any model through GenerateFn.
 //
 //   GET  /health                 {"status":"ok", ...}

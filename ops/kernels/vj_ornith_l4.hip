@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "ops/kernels/vj_ornith_common.hiph"
 extern "C" __global__ __launch_bounds__(256, 4)
 void vj_l4_prep_kernel(

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Unit tests for tools/token_compare.py (standard library only, synthetic dumps only).
 
 Covers the four shapes the parity gate cares about: equal sequences, a strict prefix (different length), a first

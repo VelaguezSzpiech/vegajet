@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // DFlash2 host-side parity diagnostics (Issue #152: engine acceptance far below the reference drafter's).
 //
 // An independent CPU reference for the four places where an engine-side DFlash drafter silently diverges from the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VegaJet Wave 2: Persistent Block-Fused M=1 Megakernels for Ornith-122B TP=3 (gfx906).
 //   1. ornith_m1_gdn_moe_loop_q3_kernel : runs 3 consecutive (GDN + MoE Q3) layers in 1 dispatch -> 12 dispatches!
 //   2. ornith_m1_gqa_moe_q3_kernel      : runs 1 (GQA + MoE Q3) layer (+ optional Final AR) in 1 dispatch -> 12 dispatches!

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Pillar 5: Zero-friction multi-agent HANDOFF.json consumer.
 # Validates status=="READY", runs git apply --check on declared patches, copies declared files,
 # and prints a concise 5-line apply status report.

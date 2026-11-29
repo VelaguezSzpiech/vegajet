@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Pillar 3: 1-Layer Golden Tensor Test Harness (`vegajet_layer_test`, <2s GPU kernel verification).
 // Loads a 2-layer golden fixture (Layer 0 GDN+MoE + Layer 3 GQA, captured via `--dump-golden-layers`)
 // from `--golden-dir <dir>` or `$VEGAJET_GOLDEN_DIR`, executes selected GPU kernels for requested M values,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU emulation of ops/kernels/vj_spec_gdn.hip (single-write Split-V verify GDN + recompute-on-reject),
 // using the kernel's own buffer layouts, strides and per-column arithmetic order, checked against the
 // ring-slot semantics of ornith_gdn_recur_quant_kernel (state after every token):

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Opt-in 240-WG deterministic Split-K router + shared Gate/Up front (separate from the fused
 // ornith_p2p_ar_moe_m1_front_s240_kernel and from ornith_moe_m1_router_shared_kernel). Used by the
 // per-layer M=1 path when VEGAJET_ROUTER_S240=1 (engine A/B: also VEGAJET_ENABLE_SUPER=0).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Universal GGUF -> gfx906 repacker: "many formats on disk, three native formats in VRAM".
 //
 //  * Pluggable CPU block decoders (ggml type id -> decode to FP32), bit-exact with the ggml reference.

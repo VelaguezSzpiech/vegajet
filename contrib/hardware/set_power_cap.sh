@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Set hwmon power1_cap on every gfx906 GPU, within the PSU-safe ceiling for the number of GPUs.
 #   ROOT=<fixture root> ./set_power_cap.sh <watts> [--apply]     (default ROOT=/, default mode: dry run)
 # Ceilings: <= 200 W per GPU with 1-2 GPUs, <= 150 W with 3 or more (shared PSU budget). Requests above the ceiling,

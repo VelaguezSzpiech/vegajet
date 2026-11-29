@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // C2 macro-batch prefill scheduler (v0.1.1, host side).
 //
 // Dense and MoE prefill run on macro batches of M = 256 or 512 tokens; the GDN mixer advances through each macro

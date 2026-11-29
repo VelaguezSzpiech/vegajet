@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU oracle for the block-64 FWHT + W4A4 path (HEAD quant::fwht64_inplace + pack_f32_to_vj_q4_dot8):
 //  1. fwht64 equals the explicit Sylvester Hadamard matrix / 8, is orthonormal and self-inverse;
 //  2. the integer W4A4 dot (s4 x s4 per block of 32, int32 accumulate, FP16 x FP32 scales) equals the dequantized

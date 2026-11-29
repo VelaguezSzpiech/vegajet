@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 // Acceptance-aware speculative/raw gate. Model- and drafter-agnostic: it only sees per-cycle timings and the
 // number of tokens each cycle emitted. Speculation pays only while (tokens per speculative cycle) / (cycle time)

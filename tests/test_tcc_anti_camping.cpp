@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // TCC L2 anti-camping (16 channels x 256 B): every quantized plane of every native format must spread 16 rows that
 // read the same logical tile over all 16 channels, for K in {1536 .. 8192}.
 //  * qs and scale planes laid out with quant::select_tcc_layout (scale planes included: a 4096-column VJ_Q4_A8 dm

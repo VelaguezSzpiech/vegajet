@@ -60,7 +60,7 @@ The tuned 129-token code comparison matched raw decode exactly (`first_diff=-1`)
 
 This is an evaluation alpha for exactly two MI50 32 GB cards, not a production serving release.
 
-- **License:** PolyForm Noncommercial 1.0.0. VegaJet is source-available, not open source. See [`LICENSE`](../LICENSE).
+- **License:** GNU AGPL v3.0 (`AGPL-3.0-only`), an OSI-approved open-source license. See [`LICENSE`](../LICENSE).
 - **Binary version string:** `vegajet 0.1.0-alpha.1`; the CMake project version is
   `0.1.0`.
 - **Third-party material:** see [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).

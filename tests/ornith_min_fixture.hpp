@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal qwen35moe GGUF that reaches OrnithModel::parse_hparams() with caller-chosen numbers.
 // Only the metadata `parse_hparams()` reads plus the two tensors `can_load()` looks for.
 #pragma once

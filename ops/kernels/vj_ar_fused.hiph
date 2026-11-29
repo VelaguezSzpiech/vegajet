@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 // In-band readiness: each aligned dword contains one half and its 16-bit epoch.
 // No assumption that dwordx4 is indivisible.

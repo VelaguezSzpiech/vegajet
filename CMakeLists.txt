@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 cmake_minimum_required(VERSION 3.18)  # find_program(... REQUIRED), file(CONFIGURE)
 project(VegaJet VERSION 0.1.2 LANGUAGES CXX)
 

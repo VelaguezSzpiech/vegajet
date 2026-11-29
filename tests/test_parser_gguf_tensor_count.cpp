@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-M2: the tensor count from the header must not drive an allocation directly; it has to fit the
 // remaining bytes of tensor-info metadata before the table is reserved.
 #include "core/gguf_reader.hpp"

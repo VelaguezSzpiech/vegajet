@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // DFlash2 host diagnostics (core/dflash_host): tap extraction and the off-by-one detector, the four
 // fc / hidden_norm orders, block masks around the SWA = 4096 boundary (z-lab causal-on-SWA vs all-bidirectional,
 // q - k < W vs <= W), masked attention, the Issue #152 acceptance gate and first-divergence localisation down to

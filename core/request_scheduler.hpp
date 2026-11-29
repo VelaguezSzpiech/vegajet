@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Continuous-batching request scheduler (pure CPU): many requests share one engine step, KV lives in core/paged_kv
 // (prefix-cache reuse), speculative draft depth comes from core/evict_controller.
 //

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU-only gfx906 code-object bundle qualification (no ROCm, no <elf.h>, no GPU access):
 //  * text manifest `<sha256> <bytes> <relative path>`: fail-closed parser, path sanitization, standalone
 //    FIPS 180-4 SHA-256 verification against a bundle root;

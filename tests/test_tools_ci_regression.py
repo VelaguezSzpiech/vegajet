@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """tools/ci_regression.py (ci_regression_suite.patch): argument handling, the GPU-matrix gates on synthetic
 scorecards (pass, and each gate failing on its own), --dry-run never executing anything, the stacked patch
 apply-check stage on a scratch repository (in-order stacking, a conflicting patch stops the stack), the tool

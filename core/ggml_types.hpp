@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // GGML tensor type ids and block geometry (ids/sizes follow the public GGUF/ggml format, MIT).
 #pragma once
 

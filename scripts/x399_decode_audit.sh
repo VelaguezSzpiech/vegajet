@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Read-only X399 / MI50 decode-fabric audit. It never writes sysfs, PCI config, GRUB or daemons, and runs no
 # tuning tool. Without root, lspci hides extended capabilities; those checks then print UNKNOWN.
 set -u

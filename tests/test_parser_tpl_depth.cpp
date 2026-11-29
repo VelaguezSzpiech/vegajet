@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-M4: the Jinja-subset parser recursed per nesting level in both the expression parser (nested
 // parentheses / calls / literals) and the statement parser (nested {% if %} / {% for %}), so a
 // crafted tokenizer.chat_template overflowed the stack. Both are depth-limited now.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/hw_profile + core/topology_planner on CPU mocks only (no device node is opened):
 //   * schema-1 JSON round trip, alias keys for the legacy roofline reader, version/malformed/invalid rejection;
 //   * first-boot calibration through an injectable backend, cache hit, forced recalibration, estimate fallback;

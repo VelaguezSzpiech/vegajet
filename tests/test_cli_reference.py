@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """release/docs/CLI_REFERENCE.md must match the code, in both directions:
 
 * per subcommand, the flags its parser compares against (`a == "--x"`) vs the flag rows of its doc section;

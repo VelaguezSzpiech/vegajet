@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // A2: separate, selectable Split-V=8 fused GDN ConvRec for the current symmetric head split
 // (nk = 8, nv = 32; one value head = 8 WGs x 16 columns of S), emitted as TWO ORDERED DISPATCHES.
 //

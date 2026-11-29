@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Asynchronous row prefetcher for embedding-style tables kept on NVMe / page cache instead of VRAM: per-layer
 // embeddings (PLE, one row per token id) and Engram-style hashed n-gram memories (one row per hash bucket).
 //

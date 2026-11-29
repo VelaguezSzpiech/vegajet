@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Binds an IEngine (core/engine_interface.hpp: the GPU engine or the CPU MockEngine) to the OpenAI server's
 // GenerateFn. Header-only so `vegajet serve` can use it without new link dependencies.
 //   make_engine_generate_fn(engine)                       prompt = engine.format_chat() + engine.tokenizer()

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/ple_pregather: the OpenMP one-shot gather (48 layers x M tokens into one contiguous buffer) is bitwise equal
 // to the serial element-by-element reference for F32 / F16 / Q8_0 rows and both layouts; bad input is rejected
 // without writing; FP16 conversion is exact (normals, subnormals, inf, signed zero); throughput is reported.

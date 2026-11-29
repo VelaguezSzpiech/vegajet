@@ -1,8 +1,9 @@
 # Third-Party Notices
 
-VegaJet is licensed under the PolyForm Noncommercial License 1.0.0 (see `LICENSE`, including its `Required Notice:` line).
-The third-party material listed below remains under its own license; nothing in this file relicenses it, and the
-PolyForm terms do not apply to it.
+VegaJet is licensed under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`, see `LICENSE`).
+Copyright (c) 2026 The VegaJet contributors.
+The third-party material listed below remains under its own license; nothing in this file relicenses it. Each of
+those licenses is compatible with distribution as part of an AGPL-3.0 work.
 
 Every item below was checked against the code that ships in this repository (see `evidence/legal.md` in the release
 staging area for the comparison commands, source hashes and the remaining open questions).
@@ -136,10 +137,10 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR TH
 OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## No copyleft code
+## No third-party copyleft code
 
-This audit found no reciprocal copyleft-licensed code in the repository. First-party sources are licensed under
-`PolyForm-Noncommercial-1.0.0`, and `core/ggml_iq_tables.hpp` carries an `MIT` SPDX header; build files, docs, CI
+This audit found no third-party reciprocal copyleft-licensed code in the repository. First-party sources are licensed
+under `AGPL-3.0-only`, and `core/ggml_iq_tables.hpp` carries an `MIT` SPDX header; build files, docs, CI
 configuration and any remaining first-party sources without an explicit header are covered by the repository
 `LICENSE` and this notice. The Python tooling imports only the standard library, and a token-level overlap scan
 against the ggml/llama.cpp sources matched only the material described above. Build and test container images

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/suffix_trie: suffix-automaton longest earlier match vs brute force, draft continuation, the zero-tax cascade
 // gate (>= 4 matched tokens and >= 4 continuation tokens skip the GPU drafter), a lossless verify loop, and the
 // per-token latency budget (< 0.1 ms p99 at 64K history) next to HEAD's depth-bounded spec::SuffixTree.

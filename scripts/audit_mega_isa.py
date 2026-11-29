@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Read-only gfx906 ISA audit; counts static instructions, never opens a GPU.
 
 Example: audit_mega_isa.py --objdump /path/to/llvm-objdump old.hsaco new.hsaco

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU tests for cli_observability_chat.patch:
 //   exposition   Prometheus text format: every family has HELP + TYPE before its samples, histograms cumulative with
 //                le="+Inf" == _count, counters >= 0; the validator rejects each kind of violation; quantiles.

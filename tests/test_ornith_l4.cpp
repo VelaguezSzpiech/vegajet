@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 #include "models/ornith/ornith_l4.hpp"
 #include "core/kv_quant_oracle.hpp"
 #include "ops/wire_normal_launch.hpp"

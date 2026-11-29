@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Versioned hardware profile for the topology planner: per-GPU CU count, VRAM capacity, memory kind and
 // theoretical bus, calibrated HBM2 streaming ceiling, sustained SCLK/MCLK, power cap, and the P2P link matrix.
 //

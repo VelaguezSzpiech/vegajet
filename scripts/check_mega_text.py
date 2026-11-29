@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Conservative mega instruction footprint: kernel symbol + ALL shared device functions.
 
 The normal hsaco gate checks kernel ELF symbol sizes. Wave 2 also uses out-of-line

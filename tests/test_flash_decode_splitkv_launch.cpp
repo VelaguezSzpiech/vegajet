@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU contract coverage for ops/flash_decode_splitkv_launch.hpp: the host launch interface of
 // the sealed Q8_0/Q4_0 Split-KV FlashDecoding pair.
 //

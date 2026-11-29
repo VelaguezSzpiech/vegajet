@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Host side of the blk.48 MTP draft path (core/mtp_draft): chained launch descriptors (one host wait per K steps),
 // FR-Spec 32K / 64K argmax-id mapping against the engine's formula, the MTP cache ledger around verify (first-token
 // rejection, partial, full acceptance, suffix cycles), the >= 4-token suffix bypass and the bench statistics line.

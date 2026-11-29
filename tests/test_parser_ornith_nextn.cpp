@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-B2: `nextn_predict_layers > block_count` underflowed n_trunk (and 64-bit counts were truncated
 // to uint32), so recurrent[] was written far past its end. Both must be refused by parse_hparams().
 #include "models/ornith/ornith_model.hpp"

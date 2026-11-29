@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // gfx906 execution descriptors. Model plugins emit a flat OpDesc sequence per step; the GPU backend
 // binds each OpKind to a code-object kernel symbol (see kernel_symbol()). Pure data: CPU-compilable.
 #pragma once

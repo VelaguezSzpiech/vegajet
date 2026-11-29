@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Hot-tensor VA clustering in KfdArena (CPU only, no device access):
 //  * arena_chunk_sizes: exact 512 MiB chunks plus one tail, sums to the arena;
 //  * untiered arenas allocate exactly like the original bump allocator (randomized, with quarantine);

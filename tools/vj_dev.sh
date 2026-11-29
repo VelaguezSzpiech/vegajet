@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tier-1 5-second GPU inner-loop runner:
 #   1) Compiles ONLY the requested .hsaco CMake target (incremental ~2-4s)
 #   2) Runs vj_hsaco_gate + vj_isa_scan on that single .hsaco

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet chat`: an interactive REPL against any OpenAI-compatible server (a running `vegajet serve`, the swarm
 // router, ...). Replies stream as they are generated (reasoning dimmed on a terminal).
 //

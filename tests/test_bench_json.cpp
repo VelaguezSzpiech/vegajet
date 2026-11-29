@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/bench_json: every engine bench line (printed here with the engine's own printf format strings, copied from
 // models/ornith/ornith_gpu.cpp) parsed into the record; the vegajet.bench.v1 JSON (key names, nulls for metrics a
 // run did not produce, no bus addresses, file names only); JSON -> record -> JSON idempotence; merging a W4A8 run

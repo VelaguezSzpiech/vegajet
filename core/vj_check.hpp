@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Always-on runtime check macro (never compiles out under -DNDEBUG).
 #pragma once
 

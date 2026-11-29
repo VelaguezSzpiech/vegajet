@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Production ledger regression: measured draft residency is in used(), not a second allocation.
 // Offline fixtures only; no device, model file or environment access.
 #include "core/moe_draft_budget.hpp"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Declarative model blueprints: GGUF metadata -> per-layer structure (mixer / FFN kind), the full expected tensor
 // map with shapes, offloadable embedding tables, and a lowering to HEAD's ops::ModelDesc for the step planner.
 //

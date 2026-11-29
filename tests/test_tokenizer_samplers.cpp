@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Pre-tokenizer families (parity with the published llama.cpp regexes), SentencePiece encode / decode, the Jinja
 // chat template engine (parity with the hand-written ChatML / Qwen3 formatters, tools, reasoning), and the sampler
 // stack (reference parity, penalties, DRY, XTC, Mirostat v2, logprobs, determinism, 248K-vocabulary latency).

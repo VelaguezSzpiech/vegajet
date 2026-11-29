@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // MoE expert offload: fixed, page-locked host staging for experts that do not fit in VRAM, a deterministic
 // hot/cold split, and one- or two-card VRAM watermarks.
 //

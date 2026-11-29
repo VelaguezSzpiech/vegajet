@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Residency-aware launch geometry for gfx906 (reference for the "planned grids" phase).
 //
 // planner::plan_gemv_splitk() in core/grid_planner.hpp scores fill as if each CU ran one workgroup at a time.

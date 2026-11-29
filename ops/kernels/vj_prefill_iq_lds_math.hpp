@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Shared host/device scalar math for the 64x64x64 dequant-once-to-LDS routed MoE prefill kernels
 // (ops/kernels/vj_prefill_moe_iq_lds.hip) and its CPU model (tests/test_prefill_moe_iq_lds.cpp).
 //

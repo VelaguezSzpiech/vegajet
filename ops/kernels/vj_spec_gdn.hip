@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Single-write Split-V GDN recurrence for speculative verification (M = 1..12) on gfx906.
 //
 // Today (ornith_gdn_recur_quant_kernel with use_ring=1) a verify batch of M tokens writes the full 128x128

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // FR-Spec draft-vocabulary shortlist (model-agnostic, host only).
 //
 // The neural drafter (e.g. a nextn/MTP head) pays a full-vocab LM head pass per draft step. FR-Spec scores

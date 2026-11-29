@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // core/moe_slot_launch: dispatch/refill/eviction descriptors for the sealed DOT8 hot-expert kernels, the
 // expert->slot table patch + upload contract, and a CPU LRU simulation that keeps the host cache, the
 // per-card slot tables and the launch kernargs mutually consistent under a budget-granted slot count.

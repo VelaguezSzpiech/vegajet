@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # G-SF-12 preflight, read-only: is it safe to write the power-play table (pp_table / upp) right now?
 #   ROOT=<fixture root> ./gsf12_preflight.sh [--post]    (default ROOT=/)
 # Checks (never stops, starts or queries services; never opens a device node):

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU-only qualification tests, synthesized in memory (no GPU, no ROCm, no code-object toolchain):
 //  * core/hsaco_bundle: SHA-256 vectors, fail-closed manifest parsing/path sanitization, mirror digest+size
 //    verification against a temp bundle root, strict AMDGPU ELF note (MessagePack) parsing and the gfx906

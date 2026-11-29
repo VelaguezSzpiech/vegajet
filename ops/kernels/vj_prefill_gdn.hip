@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VegaJet Big Lever 3: batched GDN prefill kernels with >= 128 WGs per GPU (the current WY prefill kernel runs
 // 32 WGs, one per V head). Two candidates for A/B; both write the same outputs as ornith_gdn_recur_quant_kernel
 // (kernel 5b): out_q8[m][nv][128] INT8 and out_ds[m][nv][4] = {d, sum} of the gated RMSNorm output, and leave the

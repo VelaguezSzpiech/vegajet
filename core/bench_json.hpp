@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet bench --json-out <path>`: machine-readable bench scorecard, schema "vegajet.bench.v1".
 //
 // Sources, in order of trust:

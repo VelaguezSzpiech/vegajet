@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Offline bring-up planner for a third MI50 (N = 3, 3 x 32 GB, 150 W per card). CPU only, standard library only.
 It never opens a device node, never reads /sys and never writes outside the paths it is given.
 

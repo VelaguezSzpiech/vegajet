@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Minimal dense-transformer plugin skeleton (GQA attention + SwiGLU FFN). Replace the TODOs for a real model.
 #include "agent/MODEL_TEMPLATE/template_model.hpp"
 

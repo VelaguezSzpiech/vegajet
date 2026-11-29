@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // vj_isa_scan <file.hsaco>...        : fails (exit 1) if any kernel contains buffer_load_dwordx{2,3,4} ... lds or cannot
 //                                      be decoded. Companion of vj_hsaco_gate (metadata gates).
 // vj_isa_scan --text <listing>...    : the same rule over `llvm-objdump -d` text listings.

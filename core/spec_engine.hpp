@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU speculative-decoding helpers:
 //  * SuffixTree: model-free SuffixDecoding drafts. Every window of the token history (prompt + output) is
 //    inserted into a depth-bounded suffix trie; the longest suffix of the live context that matches is

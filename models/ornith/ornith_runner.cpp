@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Op-graph emission for Ornith prefill / decode / draft steps.
 #include "core/grid_planner.hpp"
 #include "models/ornith/ornith_model.hpp"

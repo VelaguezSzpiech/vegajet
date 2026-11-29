@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Zero-root, read-only host fabric preflight (VEGAJET_DECODE_FABRIC=1 / `vegajet doctor`).
 // Never writes sysfs or PCI config. PCIe config space beyond the first 64 bytes is root-only on Linux, so the
 // Relaxed Ordering / MaxPayload / ACS checks report "unknown" for unprivileged runs instead of guessing.

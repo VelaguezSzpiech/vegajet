@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet inspect <file>`: header-only GGUF inspection (metadata, tensor patterns, per-type breakdown,
 // projected native VRAM footprint). Reads metadata with pread(); never touches tensor payloads.
 #include "cli/inspect.hpp"

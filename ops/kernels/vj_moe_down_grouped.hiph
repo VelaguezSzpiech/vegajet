@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Expert-grouped routed MoE Down (VJ_Q4_DOT8, IQ3_XXS-sourced, cols = 512) for multi-token batches on gfx906.
 //
 // Pipeline (three dispatches, all deterministic, no float atomics):

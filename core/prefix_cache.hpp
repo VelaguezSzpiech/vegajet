@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Radix-tree prefix cache over refcounted paged-KV blocks, with GDN / SSM recurrent-state snapshots.
 //
 // Agent workloads resend the same 10K-40K token system prompt and tool schemas with every request. The cache maps

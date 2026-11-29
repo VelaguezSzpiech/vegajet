@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Allocation budget for the per-layer hot-expert VJ_Q4_DOT8 cache (host side, no device types).
 //
 // The engine keeps `slots_per_layer` exact-DOT8 copies of the hottest routed experts of every MoE layer on

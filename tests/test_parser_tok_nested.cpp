@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // P-B5: an unknown metadata key whose value is an ARRAY of ARRAY of ... recursed once per nesting
 // level in skip_val(), so ~400 000 levels (4.8 MB) overflowed the stack. Depth is now capped.
 #include "core/tokenizer.hpp"

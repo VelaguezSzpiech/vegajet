@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 # Read-only boot sanity for gfx906 hosts: kernel release and amdgpu kernel command line.
 #   ROOT=<fixture root> ./check_boot_flags.sh     (default ROOT=/)
 # Exit 0 = no FAIL (WARNs allowed), 1 = at least one FAIL. Reads two text files; writes nothing.

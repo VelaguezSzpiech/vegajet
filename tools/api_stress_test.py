@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: AGPL-3.0-only
 """Stress and determinism harness for an OpenAI-compatible VegaJet server (stdlib only).
 
     api_stress_test.py --url http://127.0.0.1:8080 [--clients 24] [--rounds 3] [--json]

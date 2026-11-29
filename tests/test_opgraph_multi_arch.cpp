@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Declarative OpGraph plans (ops/layer_plan) for three model families, N = 1..4 GPUs, decode / verify / prefill:
 //   1. hybrid GDN + GQA MoE with a shared expert,
 //   2. pure MoE (shared-less split-FF, and whole-expert parallel with 8 experts / top-2),

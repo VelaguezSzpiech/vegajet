@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU oracle: independent grouping, signed Q3 dot products, FP32 per-lane
 // accumulation, sum16 tree and b32 quantization for both members of each pair.
 #include "ops/verify_routes.hpp"

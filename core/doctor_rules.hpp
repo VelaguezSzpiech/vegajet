@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Root-relative doctor rule engine: the same read-only checks as `vegajet doctor`, evaluated against any filesystem
 // root, so every rule can be unit-tested on a synthetic /proc + /sys tree. It only stats and reads small text files
 // and readlink()s /proc/<pid>/fd entries; it never opens /dev/kfd, /dev/dri, pp_table or any device node, and never

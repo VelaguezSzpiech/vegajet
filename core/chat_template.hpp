@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Zero-dependency Jinja-subset chat template engine (the `tokenizer.chat_template` of a GGUF file), with the
 // Hugging Face rendering environment: trim_blocks + lstrip_blocks, `{%-` / `-%}` / `{{-` / `-}}` whitespace control.
 //

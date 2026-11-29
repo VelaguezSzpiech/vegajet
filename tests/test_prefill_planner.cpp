@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // Big Lever 3 prefill planner: scratch sizing, GDN / attention / AllReduce schedules, and the exact CPU reference
 // of the block-32 INT8 AllReduce wire (pack / unpack / accumulate, error bound, rank commutativity).
 #include "core/prefill_planner.hpp"

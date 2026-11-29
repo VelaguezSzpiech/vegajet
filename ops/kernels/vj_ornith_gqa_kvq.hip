@@ -1,5 +1,5 @@
 // Isolated L4 copy of the baseline GQA super-kernel and its device helpers.
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // VegaJet Wave 5 Persistent M=1 Super-Kernels for gfx906 (2x MI50):
 //   - Collapses 291 -> 100 dispatches/token (<=104 target): 2 super-kernels/layer!
 //   - Strictly 0 B private spill, <= 64 VGPRs (4 WGs/CU = 240 resident WGs), < 24,576 B .text, lds_dword = 0.

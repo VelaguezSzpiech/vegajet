@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: AGPL-3.0-only
 // CPU oracle: row scheduling, cross-WG packet ownership, fixed-order expert reduction,
 // and critical endpoints with a deliberately slow nonzero WG. No device access.
 #include "tests/test_common.hpp"
