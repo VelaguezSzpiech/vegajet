@@ -50,6 +50,7 @@ I came to this through PC hardware, then 3D and software, then local inference. 
 > (OSI-approved license). You may use, study, modify and share it under [`LICENSE`](LICENSE). If you run a modified
 > version as a network service, you must offer its users the corresponding source code. Copyright (c) 2026 The
 > VegaJet contributors. Third-party material is listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+> Commercial licensing outside the AGPL-3.0 terms is available on request.
 
 ## Supported configuration
 

@@ -8,3 +8,6 @@ runs/*.csv
 runs/*.log
 runs/*.bin
 runs/.*_isa.json
+
+# private grant application drafts (never commit)
+.grant_prep/
