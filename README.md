@@ -297,7 +297,19 @@ The optimistic raw-decode scenarios for three cards reach 530+ tok/s for Qwen3.8
 
 ## What I’m working on next
 
-v0.1.1 got the three-card engine to **174.25 tok/s raw** and **390.50 tok/s Hybrid**. That is short of the ~200 tok/s raw target I set for this release. This release didn't touch prefill, so the 2,000+ tok/s prefill target is still open. Next:
+v0.1.2 got the three-card engine to **175.6 tok/s raw** and **418.2 / 412.0 tok/s Hybrid** (128 / 512 tokens, 129/129 against raw decode). That is still short of the ~200 tok/s raw target, and the 2,000+ tok/s prefill target is still open.
+
+Roadmap for the next phase (goals, not measured results):
+
+- **Hardware breadth:** single-card (`--tp 1`) mode, 16 GB MI50 / Radeon VII / MI60 profiles, and four-card
+  scaling (`--tp 4`, 128 GiB HBM2).
+- **Model-agnostic GGUF support:** metadata-driven GGUF graph lowering instead of per-model loaders.
+- **Large MoE models (155B–552B):** zero-LUT `VJQ3_DOT8` / `VJQ2_DOT8` repacking, offline RAZOR expert pruning
+  (planned `tools/prune_moe_razor.py`), `io_uring` NVMe Engram lookups, and NUMA-aware DDR4 activation-shipping
+  offload, aimed at HY4-Flash, ERNIE-5.5-Flash, GLM-5.3-Flash and DeepSeek-V4.1-Flash.
+- **Turnkey packaging:** Linux packages, a Docker image, and `vegajet doctor` diagnostics.
+
+Current engine work:
 
 - Raw `M=1` decode on three cards. The critical path is about 5.7 ms/token: MoE Gate+Up ~0.8 ms, MoE Down ~0.7 ms
   and about 0.9 ms of AllReduce across the 48 layers.
