@@ -4,6 +4,12 @@ VegaJet is licensed under the **GNU Affero General Public License v3.0** (`AGPL-
 (inbound = outbound). Do not submit code you cannot license that way, and keep third-party material listed in
 `THIRD_PARTY_NOTICES.md`.
 
+**Relicensing provenance.** Before the relicensing commit `3362577` (PolyForm Noncommercial 1.0.0 to
+`AGPL-3.0-only`), Velaguez Szpiech was the only human author of the first-party code. Commits with the author names
+`OMP Assistant` and `VegaJet contributors`, and `Co-authored-by` AI trailers, come from AI coding tools that he
+operated. No outside contribution was merged before `3362577`. As the sole copyright holder, he relicensed the
+codebase under `AGPL-3.0-only`. Third-party material keeps its own license (see `THIRD_PARTY_NOTICES.md`).
+
 Read [`release/ALPHA_NOTES.md`](release/ALPHA_NOTES.md) for the supported configuration before proposing a GPU
 change. GPU execution in this alpha is limited to the Ornith backend on two 32 GB gfx906 cards; other GPU
 configurations and live GPU serving are roadmap material.

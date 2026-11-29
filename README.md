@@ -221,7 +221,11 @@ The zero-override scorecard below is from benchmark build `496e61b`, not a new b
 
 Measured on dual AMD Instinct MI50 32 GB (`gfx906`, Linux 7.0, TheRock / ROCm 7.12.0, `512/512` MoE split,
 `120192/128128` bandwidth-proportional LM-head split, `<= 200 W` cap, PCIe Gen3 x8 + Gen3 x16 host links, dual
-32 GiB BAR0 P2P, `0 B` private spill across all 21 `.hsaco` modules):
+32 GiB BAR0 P2P, `0 B` private spill across all 21 `.hsaco` modules of benchmark build `496e61b`):
+
+Inventory by release: the shipped `v0.1.0-alpha.1` bundle contains **22** `.hsaco` modules. In `v0.1.2`, the gate
+manifest [`ops/kernels/hsaco_gates.txt`](ops/kernels/hsaco_gates.txt) lists **199** kernels, and the GPU build gates
+each of them on `0 B` private spill.
 
 | Metric | 2× MI50 32 GB (Measured) | Notes / Flags |
 | :--- | :--- | :--- |
