@@ -30,9 +30,9 @@ See [`CHANGELOG.md`](CHANGELOG.md).
 
 ### New in v0.1.1: three cards
 
-v0.1.1 is a source release that adds a third MI50 32 GB card (`--tp 3`). On three cards with the new defaults, Ornith-122B decodes at **174.25 tok/s raw** and **390.50 tok/s with Hybrid** on repeated code (**383.96 tok/s** over 512 tokens). The Hybrid output matched raw decode on all 129 compared tokens, and the six RAS blocks recorded **0 UE / 0 DE**. Three lossless speculative-decode changes are now on by default: the zero-tax suffix cascade, the LumoTree GDN verifier and `VERIFY_FAST` expert-weight reuse in the verify step. On the same three cards they took Hybrid from 338.9 to 390.5 tok/s. The [three-card scorecard](#recorded-3-mi50-32-gb-scorecard-v011) lists the commands, ablations and the levers that were measured and left off. The downloadable binary below is still `v0.1.0-alpha.1` (two cards); build v0.1.1 [from source](#build-from-source).
+v0.1.1 is a source release that adds a third MI50 32 GB card (`--tp 3`). On three cards with the new defaults, Ornith-122B decodes at **174.25 tok/s raw** and **390.50 tok/s with Hybrid** on repeated code (**383.96 tok/s** over 512 tokens). The Hybrid output matched raw decode on all 129 compared tokens, and the six RAS blocks recorded **0 UE / 0 DE**. Three lossless speculative-decode changes are now on by default: the zero-tax suffix cascade, the LumoTree GDN verifier and `VERIFY_FAST` expert-weight reuse in the verify step. On the same three cards they took Hybrid from 338.9 to 390.5 tok/s. The [three-card scorecard](#recorded-3-mi50-32-gb-scorecard-v011) lists the commands, ablations and the levers that were measured and left off. Build it [from source](#build-from-source).
 
-**[Download the Linux bundle](https://github.com/VelaguezSzpiech/vegajet/releases/download/v0.1.0-alpha.1/vegajet-0.1.0-alpha.1-linux-x86_64.tar.gz) · [Two-command quickstart](#quickstart-install-and-serve-a-local-bundle) · [Full benchmarks and parity](#full-benchmarks)**
+**[Build from source](#build-from-source) · [Two-command quickstart](#quickstart-install-and-serve-a-local-bundle) · [Full benchmarks and parity](#full-benchmarks)**
 
 ## Why it matters
 
@@ -68,11 +68,12 @@ CPU-tooling targets in this alpha.
 
 ## Quickstart: install and serve a local bundle
 
-Download the [Linux bundle](https://github.com/VelaguezSzpiech/vegajet/releases/download/v0.1.0-alpha.1/vegajet-0.1.0-alpha.1-linux-x86_64.tar.gz) and its [SHA-256 checksum](https://github.com/VelaguezSzpiech/vegajet/releases/download/v0.1.0-alpha.1/vegajet-0.1.0-alpha.1-linux-x86_64.tar.gz.sha256). With the tarball `vegajet-0.1.0-alpha.1-linux-x86_64.tar.gz` in your current directory (outside any source
-checkout), installing and serving a local model is two commands (no `sudo` required):
+No prebuilt bundle is published: the `v0.1.0-alpha.1` bundle was withdrawn when VegaJet moved to `AGPL-3.0-only`.
+Package a bundle from your own build with `release/linux/make-bundle.sh` (see [Build from source](#build-from-source)).
+With the resulting tarball in your current directory (outside any source checkout), installing and serving a local model is two commands (no `sudo` required):
 
 ```sh
-tar -xzf vegajet-0.1.0-alpha.1-linux-x86_64.tar.gz && ./vegajet-0.1.0-alpha.1-linux-x86_64/install.sh --prefix "$HOME/.local"
+tar -xzf vegajet-<version>-linux-x86_64.tar.gz && ./vegajet-<version>-linux-x86_64/install.sh --prefix "$HOME/.local"
 "$HOME/.local/bin/vegajet" serve "/path/to/your/Ornith-model" --tp 2 --port 8080
 ```
 

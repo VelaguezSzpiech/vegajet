@@ -49,7 +49,7 @@ I ran Ornith-122B on the two **32 GB AMD Instinct MI50s** in my machine. My raw 
 
 On `d7bc240`, the DFlash2 drafter ran on GPU 1 while the target used both cards: **217.60 tok/s** solo and **350.72 tok/s** with Hybrid. On `71cd00e`, batched prefill reached **1,264.57 / 1,344.55 tok/s** for 512 / 2,048 input tokens; ~1,700 tok/s is a separate tiled W4A8 target. All **22 shipped gfx906 code objects** passed the zero-private-spill and direct-to-LDS vector-load checks.
 
-[Download the Linux bundle](https://github.com/VelaguezSzpiech/vegajet/releases/download/v0.1.0-alpha.1/vegajet-0.1.0-alpha.1-linux-x86_64.tar.gz), bring a compatible local Ornith GGUF, and follow the [two-command quickstart](https://github.com/VelaguezSzpiech/vegajet#quickstart-install-and-serve-a-local-bundle). The server streams to OpenAI- and Anthropic-compatible clients. Here’s what the external harness got back from the installed binary:
+The alpha's Linux bundle was withdrawn when VegaJet moved to `AGPL-3.0-only`; build from source, bring a compatible local Ornith GGUF, and follow the [two-command quickstart](https://github.com/VelaguezSzpiech/vegajet#quickstart-install-and-serve-a-local-bundle). The server streams to OpenAI- and Anthropic-compatible clients. Here’s what the external harness got back from the installed binary:
 
 ```text
 POST /v1/chat/completions SSE -> deltas=7 finish=stop done=True elapsed=0.13s
