@@ -801,6 +801,16 @@ in-flight pointers or borrow KV storage without an explicit lease and event fenc
 
 ### 5.5 VJ-201 — AutoPack solve, cache and serve wiring
 
+**Done in branch `p/vj201` (CPU metadata only):** internal tensor-source row
+placement, explicit RAM expert slices, per-card capacity refusal and version-2
+CPU `.vjpack` placement section; `plan --write-pack` emits and reads back that
+metadata envelope. Constants, tests and contract gaps are recorded in
+`TECH_PLANNER_AUTOCUT_CORE.md` under “VJ-201 CPU placement”. No public contract,
+production PackFormat, payload repacking or serving readiness is implied.
+**Exact next step:** approved IR/native-layout adapter plus content/ABI-validated
+streaming materializer, then OFF-by-default serve wiring and the queued
+`ops/rig_jobs/VJ-201.sh` mixed-card measured prediction comparison.
+
 Add `core/autopack.{hpp,cpp}` and `core/pack_cache.{hpp,cpp}`. Integrate with
 VJ-200's approved `core/plan/solver.{hpp,cpp}` (**proposed location; reconcile
 with its lane before adding**). Adapt `rig::ModelSummary`, exact IR memory,

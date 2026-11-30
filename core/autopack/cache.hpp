@@ -7,19 +7,25 @@
 
 namespace vegajet::pack::cache {
 // CPU cache envelope, not the PackFormat materialization/serve ABI.
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr uint32_t kPlannerVersion = 20001;
 constexpr uint64_t kAlignment = 2ull << 20;
 constexpr uint64_t kMaxFileBytes = 256ull << 20;
 struct Identity {
     std::string model_hash, hardware_hash, plan_json;
     uint32_t planner_version = kPlannerVersion;
+    std::string placement_hash = {}; // empty only for envelopes without placement
 };
 struct Shard {
     std::string card_digest, isa;
     std::vector<uint8_t> bytes;
 };
-struct Pack { Identity identity; std::vector<Shard> ranks; };
+struct Pack {
+    Identity identity;
+    std::vector<Shard> ranks;
+    // Canonical metadata placement, not weight blobs or an executable serving ABI.
+    std::string placement_json = "{}";
+};
 enum class Lookup { Hit, Miss, Stale, Corrupt, IoError };
 std::string digest(const std::string& bytes);
 // Hashes every raw metadata/table byte, including skipped tokenizer arrays; no weights.

@@ -59,7 +59,7 @@ bool bounded_json(std::string_view text, json::Value& out) {
 void identity_valid(const Identity& i) {
     json::Value v;
     if (!hex(i.model_hash) || !hex(i.hardware_hash) || i.planner_version != kPlannerVersion ||
-        i.plan_json.size() > max_json || !bounded_json(i.plan_json, v) || !v.is_object())
+        (!i.placement_hash.empty() && !hex(i.placement_hash)) || i.plan_json.size() > max_json || !bounded_json(i.plan_json, v) || !v.is_object())
         invalid("Invalid cache identity, planner version or plan JSON object");
 }
 const json::Value& member(const json::Value& v, const char* name, json::Value::Type type) {
@@ -110,7 +110,7 @@ std::string key(const Identity& i) {
     identity_valid(i);
     std::string s = "VJ cache key";
     put(s, kVersion, 4); put(s, i.planner_version, 4);
-    field(s, i.model_hash); field(s, i.hardware_hash); field(s, i.plan_json);
+    field(s, i.model_hash); field(s, i.hardware_hash); field(s, i.plan_json); field(s, i.placement_hash);
     return digest(s);
 }
 std::string directory(const std::string& override_dir) {
@@ -125,14 +125,19 @@ std::string path(const Identity& i, const std::string& dir) { return (std::files
 void write(const std::string& target, const Pack& pack) {
     identity_valid(pack.identity);
     if (pack.ranks.empty() || pack.ranks.size() > hw::kMaxGpus) invalid("Invalid cache rank count");
+    json::Value placement;
+    if (pack.placement_json.size() > max_json || !bounded_json(pack.placement_json, placement) || !placement.is_object())
+        invalid("Invalid placement JSON object");
+    if (pack.placement_json == "{}" ? !pack.identity.placement_hash.empty() :
+        digest(pack.placement_json) != pack.identity.placement_hash) invalid("Placement identity mismatch");
     using json::quote;
     std::string manifest = "{\"model_hash\":" + quote(pack.identity.model_hash) + ",\"hardware_hash\":" + quote(pack.identity.hardware_hash)
-        + ",\"plan_json\":" + quote(pack.identity.plan_json) + ",\"ranks\":[";
+        + ",\"plan_json\":" + quote(pack.identity.plan_json) + ",\"placement_json\":" + quote(pack.placement_json) + ",\"ranks\":[";
     // Fixed first payload boundary leaves space for the bounded manifest.
     uint64_t offset = align(header_size + max_json);
     std::vector<uint64_t> offsets;
     for (const auto& rank : pack.ranks) {
-        if (!hex(rank.card_digest) || rank.isa.empty() || rank.isa.size() > 64 || rank.bytes.empty() ||
+        if (!hex(rank.card_digest) || rank.isa.empty() || rank.isa.size() > 64 || (rank.bytes.empty() && pack.placement_json == "{}") ||
             rank.bytes.size() > kMaxFileBytes - checksum_size || offset > kMaxFileBytes - rank.bytes.size() - checksum_size)
             invalid("Invalid or oversized cache shard");
         offsets.push_back(offset);
@@ -197,15 +202,19 @@ Lookup read(const std::string& filename, const Identity& expected, Pack& out, st
         json::Value manifest;
         if (!bounded_json(std::string_view(bytes.data() + header_size, size_t(len)), manifest) || !manifest.is_object()) invalid("Invalid manifest JSON");
         Pack parsed;
-        parsed.identity = {str(manifest, "model_hash"), str(manifest, "hardware_hash"), str(manifest, "plan_json"), uint32_t(get(bytes, 12, 4))};
+        parsed.identity = {str(manifest, "model_hash"), str(manifest, "hardware_hash"), str(manifest, "plan_json"), uint32_t(get(bytes, 12, 4)), {}};
         identity_valid(parsed.identity);
+        parsed.placement_json = str(manifest, "placement_json");
+        if (parsed.placement_json != "{}") parsed.identity.placement_hash = digest(parsed.placement_json);
+        json::Value placement;
+        if (!bounded_json(parsed.placement_json, placement) || !placement.is_object()) invalid("Invalid placement JSON object");
         const auto& ranks = member(manifest, "ranks", json::Value::Type::Array).arr;
         if (ranks.empty() || ranks.size() > hw::kMaxGpus) invalid("Invalid manifest rank count");
         uint64_t previous_end = header_size + len;
         for (const auto& rank : ranks) {
             Shard shard{str(rank, "card_digest"), str(rank, "isa"), {}};
             const auto offset = integer(rank, "offset"), size = integer(rank, "bytes");
-            if (!hex(shard.card_digest) || shard.isa.empty() || shard.isa.size() > 64 || !size || offset % kAlignment ||
+            if (!hex(shard.card_digest) || shard.isa.empty() || shard.isa.size() > 64 || (!size && parsed.placement_json == "{}") || offset % kAlignment ||
                 offset < previous_end || offset > end || size > end - offset) invalid("Invalid shard bounds/identity/alignment");
             if (hash(reinterpret_cast<const uint8_t*>(bytes.data() + offset), size) != str(rank, "sha256")) invalid("Shard checksum mismatch");
             shard.bytes.assign(bytes.begin() + offset, bytes.begin() + offset + size);
