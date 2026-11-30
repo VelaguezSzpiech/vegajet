@@ -35,6 +35,7 @@ static void dense() {
         }
         auto bad = b; bad[0].f32.pop_back(); fails([&]{ interpret(g,bad,state); });
         bad = b; bad[0].f32[0] = std::numeric_limits<float>::quiet_NaN(); fails([&]{ interpret(g,bad,state); });
+        bad = b; bad[0].f32[0] = std::numeric_limits<float>::max(); fails([&]{ interpret(g,bad,state); });
         bad = b; bad[99] = b[0]; fails([&]{ interpret(g,bad,state); });
         bad = b; bad.erase(1); fails([&]{ interpret(g,bad,state); });
     }

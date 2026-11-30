@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/graph.hpp"
+#include "include/vegajet/ir.hpp"
+static_assert(static_cast<int>(universal::OpKind::Linear) == 0);
+static_assert(static_cast<int>(universal::OpKind::GridBarrier) == 14);
 #include <functional>
 #include <iostream>
 #include <stdexcept>

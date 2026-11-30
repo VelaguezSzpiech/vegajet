@@ -70,6 +70,7 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
             size_t d = shape[1]; const auto& w = input(1).f32; float eps = std::get<NormAttrs>(n.attrs).epsilon;
             for (size_t t = 0; t < shape[0]; ++t) {
                 float sum = 0; for (size_t j = 0; j < d; ++j) sum += x[t*d+j] * x[t*d+j];
+                if (!std::isfinite(sum)) throw std::invalid_argument("RMSNorm accumulator overflow at node " + std::to_string(n.id));
                 float inv = 1 / std::sqrt(sum / static_cast<float>(d) + eps);
                 for (size_t j = 0; j < d; ++j) y[t*d+j] = (x[t*d+j] * inv) * w[j];
             } break;
