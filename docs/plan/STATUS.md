@@ -72,7 +72,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-300 | Code-complete, awaiting bridge | XGMI topology parser, ring selection, injectable peer transport, f32/f16 collectives, fake-KFD tests | Runtime adapter; qualification when the bridge exists (SKIP in MANUAL_RUN) |
 | VJ-302 | Partial (CPU core) | Suffix decoding pool + governor, default OFF |
 | VJ-308 | Code-complete, awaiting image build + rig boot | mkosi recipe `live/`, `tools/live_build.sh`, 34 static tests | Build with mkosi, boot on the rig (SKIP in MANUAL_RUN) |
-| VJ-309 | Partial | Vulkan slice + lavapipe CI in progress |
+| VJ-309 | Partial (first slice) | dlopen Vulkan device layer, 5 kernels (f32/Q8_0 GEMV, RMSNorm, SwiGLU, softmax) match `ir/cpu.cpp` on lavapipe, `vulkan.yml` CI | RADV run, more kernels (SKIP in MANUAL_RUN) |
 | VJ-311 | Code-complete (CPU), awaiting engine wiring + 2-box run | TCP + loopback transport, stage scheduler, emulated 10GbE, conformance suite | Engine stage wiring (C311-5), then a two-rig run (SKIP in MANUAL_RUN) |
 | VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
 | VJ-303–306, 310, 313 | Plan | `TECH_PHASE_C.md` |
