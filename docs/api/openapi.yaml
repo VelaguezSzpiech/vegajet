@@ -76,6 +76,35 @@ paths:
         `data: <ChatCompletionChunk JSON>` followed by a blank line; the final
         event is `data: [DONE]`. Tool calls are parsed when `tools` are offered
         and `tool_choice` is not `none`.
+
+        **`logprobs` / `top_logprobs` are accepted and ignored.** No response
+        field carries token logprobs yet: the GPU decode path samples on the
+        device with an argmax reduction over the vocabulary and returns a token
+        id, so there is no host-side distribution to serialise at sampling
+        time. Sending the fields is not an error, and the response never
+        contains a `logprobs` object. Reference distributions for KLD come from
+        the two dump producers documented in `x-vegajet-logprobs` instead; the
+        format is the record shape `eval/kld.py` reads.
+      x-vegajet-logprobs:
+        wire: unsupported
+        request_fields: [logprobs, top_logprobs]
+        request_fields_behaviour: accepted and ignored
+        producers:
+          - name: bench-vjlg
+            description: >-
+              `vegajet bench MODEL --dump-logits FILE` writes the VJLG v1
+              binary (magic VJLG, version 1, n_pos, V_tot, then n_pos rows of
+              V_tot float32 last-position logits for the held-out prompts).
+              `python3 -m eval.vj_eval kld --ref golden.vjlg --cand cand.vjlg`
+              reads it directly.
+          - name: sampler-jsonl
+            description: >-
+              `VEGAJET_LOGITS_DUMP=FILE` makes the host sampler chain
+              (core/sampler_stack) append one JSON object per sampled position
+              with `top_logprobs` (VEGAJET_LOGITS_DUMP_TOPK, 1..20, default 20;
+              VEGAJET_LOGITS_DUMP_ID sets the record id prefix). Same record
+              shape as the eval dump.
+        status: tracked as VJ-203 in docs/plan/TECH_EVAL_API.md
       requestBody:
         required: true
         content:
@@ -417,6 +446,19 @@ components:
         reasoning_format:
           type: string
           description: Any value other than `none` enables reasoning parsing.
+        logprobs:
+          type: boolean
+          default: false
+          description: >-
+            Accepted and ignored (see the operation description): the response
+            never contains a `logprobs` object.
+        top_logprobs:
+          type: integer
+          minimum: 0
+          maximum: 20
+          description: >-
+            Accepted and ignored; the OpenAI bound is 0..20. Use the dump
+            producers in `x-vegajet-logprobs` for reference distributions.
         n:
           type: integer
           const: 1

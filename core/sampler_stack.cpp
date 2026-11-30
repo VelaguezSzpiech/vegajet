@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <iomanip>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -164,7 +167,46 @@ double sum_exp_shifted(const float* x, size_t n, float m, float inv_t, int threa
 }
 
 
-SamplerStack::SamplerStack(StackParams p) : p_(std::move(p)) { reset(); }
+SamplerStack::SamplerStack(StackParams p) : p_(std::move(p)) {
+    reset();
+    // Debug logprob dump: env-gated, off unless VEGAJET_LOGITS_DUMP names a file. The record format is one JSON
+    // object per sampled position, the shape eval/kld.py reads (top_logprobs, natural logs, temperature 1).
+    if (const char* path = std::getenv("VEGAJET_LOGITS_DUMP"); path && path[0]) {
+        dump_path_ = path;
+        int32_t k = 20;
+        if (const char* t = std::getenv("VEGAJET_LOGITS_DUMP_TOPK"); t && t[0]) k = std::atoi(t);
+        dump_topk_ = std::max(1, std::min(20, k));
+        if (const char* id = std::getenv("VEGAJET_LOGITS_DUMP_ID"); id && id[0]) dump_id_ = id;
+        else dump_id_ = "pos";
+    }
+}
+
+void SamplerStack::debug_dump(const SampleResult& res) {
+    if (!dump_file_.is_open()) {
+        dump_file_.open(dump_path_, std::ios::out | std::ios::app);
+        if (!dump_file_) {
+            std::fprintf(stderr, "[logits-dump] cannot open %s: dump disabled\n", dump_path_.c_str());
+            dump_path_.clear();
+            return;
+        }
+        if (dump_file_.tellp() == std::streampos(0))
+            dump_file_ << "# vegajet logits dump v1: one JSON object per sampled position; top_logprobs are natural-log\n"
+                          "# probabilities of the temperature-1 distribution after logit bias / penalties / DRY, in\n"
+                          "# the shape eval/kld.py reads. Written only while VEGAJET_LOGITS_DUMP is set.\n";
+        dump_file_ << std::setprecision(9);  // 9 significant digits round-trip every float exactly
+    }
+    char seq[32];
+    std::snprintf(seq, sizeof seq, "%s%06llu", dump_id_.c_str(), static_cast<unsigned long long>(dump_seq_));
+    dump_file_ << "{\"schema\":\"vegajet.logits_dump.v1\",\"id\":\"" << seq << "\",\"step\":" << step_
+               << ",\"chosen\":" << res.id << ",\"chosen_logprob\":" << res.logprob << ",\"top_logprobs\":[";
+    for (size_t i = 0; i < res.top.size(); ++i) {
+        if (i) dump_file_ << ',';
+        dump_file_ << "{\"token\":\"tok:" << res.top[i].id << "\",\"logprob\":" << res.top[i].logprob << '}';
+    }
+    dump_file_ << "]}\n";
+    dump_file_.flush();
+    ++dump_seq_;
+}
 
 void SamplerStack::reset() {
     hist_.clear();
@@ -411,7 +453,9 @@ SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
     }
 
     // ---- candidates + normalizers
-    const size_t n_lp = static_cast<size_t>(std::max(0, std::min(20, P.n_logprobs)));
+    // A debug dump records the distribution, so it forces the same top-k the dump records (never more than 20).
+    const int32_t lp_want = std::max(p_.n_logprobs, dump_topk_);
+    const size_t n_lp = static_cast<size_t>(std::max(0, std::min(20, lp_want)));
     size_t k = P.top_k > 0 && P.mirostat != 2 ? static_cast<size_t>(P.top_k) : std::max<size_t>(P.candidate_cap, 1);
     k = std::max(k, n_lp);
     std::vector<Cand> c;
@@ -532,6 +576,7 @@ SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
         if (z1 == 0.0) z1 = full_z(1.0f);
         res.logprob = static_cast<float>(static_cast<double>(l) - m - std::log(z1));
     }
+    if (!dump_path_.empty()) debug_dump(res);
     return res;
 }
 

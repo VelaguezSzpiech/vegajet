@@ -10,7 +10,7 @@ rig*. Nothing below claims a rig number that has not been produced.
 |---|---|---|
 | VJ-202 harness | **code-complete** | `eval/`, `tools/vj_eval.py`, 19 CPU tests, ctest target `vj_eval_cpu` |
 | VJ-202 rig validation | pending | needs a served model and the reference JSON from VJ-203 |
-| VJ-203 reference runs | pending | procedure and file layout fixed below |
+| VJ-203 reference runs | **producer code-complete** (`bench --dump-logits` VJLG v1 read natively by `eval/kld.py`; sampler JSONL dump; OpenAPI states the wire gap) | one capture on the rig: `python3 tools/golden_capture.py --model MODEL --cards 0,1,2` |
 | VJ-206 `.vjscore` / `q(p)` | pending | format fixed here; producer needs VJ-203 + a scoring entry point |
 | VJ-221 spec/client/header/recipes | **code-complete** | `docs/api/openapi.yaml`, `clients/python/`, `include/vegajet/c_api.h`, `docs/api/ROUTER_RECIPES.md` |
 | VJ-221 router smoke | pending | needs a running 1-card endpoint (three recipes) |
@@ -89,6 +89,10 @@ Full-vocabulary records are also accepted:
 {"id": "item-07#12", "logits": [0.1, -1.2, 0.7], "tokens": [" the", " a", " of"]}
 ```
 
+`python3 -m eval.vj_eval kld --ref/--cand` also takes the VJLG v1 binary that
+`vegajet bench MODEL --dump-logits FILE` writes (see §3.2 "Done in this branch"),
+so a rig KLD is a two-file command with no conversion step.
+
 Top-k comparison uses the union of both top-k sets and keeps the remaining
 probability mass as one shared tail bucket per side. This is mass-correct and
 avoids the usual error of renormalising each truncated distribution to 1, which
@@ -111,6 +115,47 @@ Two acceptable producers, in order of preference:
 
 Until one lands, `kld` is fully testable on CPU with synthetic dumps, but a rig
 KLD number cannot be produced. This is tracked as the first open item.
+
+**Done in this branch.** Option 1 turned out not to be small: the GPU decode path
+samples on the device (`models/ornith/ornith_gpu.cpp` argmax reduction over the
+vocabulary) and returns one token id, so there is no host-side distribution at
+sampling time, and `core/sampler_stack`'s `n_logprobs` is not on that path. Adding
+wire `logprobs` would need a device top-k logits kernel plus a `TokenEvent` and
+SSE plumbing change, i.e. an oracle edit — so this branch ships the dump side and
+records the gap in the API contract instead:
+
+```bash
+# A. rig producer (already existed, now a first-class KLD input): full-vocabulary
+#    last-position logits of the held-out prompts, VJLG v1 binary
+python3 tools/golden_capture.py --model MODEL --cards 0,1,2          # writes logits.vjlg
+python3 -m eval.vj_eval kld --ref rig-results/golden/D1/logits.vjlg \
+                            --cand rig-results/golden/D2/logits.vjlg --threshold 0.045
+
+# B. debug producer at the host sampler: one JSON object per sampled position
+VEGAJET_LOGITS_DUMP=run.jsonl VEGAJET_LOGITS_DUMP_TOPK=20 <the run that samples>
+python3 -m eval.vj_eval kld --ref run.jsonl --cand run2.jsonl
+```
+
+* `eval/kld.py::load_dump` detects the `VJLG` magic and decodes the binary
+  directly (`array('f')`, little-endian, byte-swapped on big-endian hosts): no
+  converter, no JSON blow-up for a 248K vocabulary. Size, version and magic are
+  validated; a truncated dump raises instead of silently comparing garbage.
+* `core/sampler_stack` writes the JSONL when `VEGAJET_LOGITS_DUMP` names a file
+  (`VEGAJET_LOGITS_DUMP_TOPK` 1..20, default 20; `VEGAJET_LOGITS_DUMP_ID` prefixes
+  the record ids). Records are `{"id","chosen","chosen_logprob","top_logprobs":
+  [{"token":"tok:<id>","logprob"}]}`, i.e. the record shape above with stable
+  per-vocabulary token keys; the file is appended to, so delete it before a run.
+  It is inert without the environment variable.
+* `docs/api/openapi.yaml` now says the request fields are accepted and ignored,
+  and names both producers (`x-vegajet-logprobs`), so no client can believe the
+  wire supports them.
+* CPU tests: `tests/test_sampler_logits_dump.cpp` (dump format, top-k bound,
+  equality with `n_logprobs`, inert without the env) and
+  `tests/test_golden_tools.py::VjlgKldTest` (VJLG reader, KLD identity, rejection
+  of bad dumps). Registered by `cmake/lanes/golden.cmake`.
+
+Remaining for a *rig* KLD number: run the capture (A) twice, or once against a
+llama.cpp reference that dumps the same held-out prompts.
 
 ### 3.3 Suite
 

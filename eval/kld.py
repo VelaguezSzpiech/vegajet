@@ -8,7 +8,9 @@ One JSON record is one token position.  Supported shapes::
     {"id": "prompt-7#12", "logits": [0.1, -1.2, ...], "tokens": [" a", " b", ...]}
 
 ``logprob`` values are natural logarithms, as in the OpenAI API.  Files may be
-a JSON array, a JSON object with ``records``/``data``, or JSONL.
+a JSON array, a JSON object with ``records``/``data``, or JSONL.  ``load_dump``
+also accepts a ``vegajet bench --dump-logits`` VJLG v1 binary directly (magic
+``VJLG``, then n_pos rows of float32 full-vocabulary logits).
 
 Top-k dumps are an approximation of the full distribution.  Each side's
 top-k probabilities are used as-is and the remaining mass is kept as a single
@@ -19,18 +21,60 @@ softmax over the supplied vocabulary.
 
 from __future__ import annotations
 
+import array
 import json
 import math
 import random
+import struct
+import sys
 
 LN2 = math.log(2.0)
 PROB_FLOOR = 1e-12
 
+# `vegajet bench --dump-logits FILE` writes the VJLG v1 binary: 4 little-endian u32 (magic, version, n_pos, V_tot)
+# followed by n_pos x V_tot float32 logits, one full-vocabulary row per held-out prompt (last position). Reading it
+# here keeps rig KLD a two-file command with no converter step:
+#   python3 -m eval.vj_eval kld --ref golden/logits.vjlg --cand candidate.vjlg --threshold 0.045
+VJLG_MAGIC = 0x474C4A56
+VJLG_HEADER = struct.Struct("<4I")
+VJLG_VERSION = 1
+
+
+def _load_vjlg(raw, path):
+    """Decodes a VJLG v1 dump into one full-logits record per dumped position."""
+    if len(raw) < VJLG_HEADER.size:
+        raise ValueError("%s: truncated VJLG header" % path)
+    magic, version, n_pos, v_tot = VJLG_HEADER.unpack_from(raw, 0)
+    if magic != VJLG_MAGIC:
+        raise ValueError("%s: not a VJLG dump (magic %#010x)" % (path, magic))
+    if version != VJLG_VERSION:
+        raise ValueError("%s: unsupported VJLG version %d" % (path, version))
+    if n_pos == 0 or v_tot == 0:
+        raise ValueError("%s: VJLG dump declares %d positions x %d vocabulary" % (path, n_pos, v_tot))
+    row_bytes = v_tot * 4
+    expected = VJLG_HEADER.size + n_pos * row_bytes
+    if len(raw) != expected:
+        raise ValueError("%s: VJLG size %d, expected %d (%d x %d float32)" % (path, len(raw), expected, n_pos, v_tot))
+    records = []
+    for index in range(n_pos):
+        row = array.array("f")
+        row.frombytes(raw[VJLG_HEADER.size + index * row_bytes: VJLG_HEADER.size + (index + 1) * row_bytes])
+        if sys.byteorder != "little":
+            row.byteswap()
+        records.append({"id": "vjlg#%d" % index, "position": index, "logits": row})
+    return records
+
 
 def load_dump(path):
-    """Read a JSON/JSONL logprob dump into a list of records."""
-    with open(path, "r", encoding="utf-8") as handle:
-        text = handle.read()
+    """Read a JSON/JSONL logprob dump or a VJLG v1 binary logits dump into a list of records."""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    if raw[:4] == b"VJLG":
+        return _load_vjlg(raw, path)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("%s: not UTF-8 JSON/JSONL and not a VJLG dump (%s)" % (path, exc)) from None
     try:
         data = json.loads(text)
     except ValueError:
@@ -118,7 +162,7 @@ def _tail_kl(reference, candidate):
 def _logits_kl(reference, candidate):
     ref = reference.get("logits")
     cand = candidate.get("logits")
-    if not isinstance(ref, list) or not isinstance(cand, list):
+    if not isinstance(ref, (list, array.array)) or not isinstance(cand, (list, array.array)):
         raise ValueError("logits records need list-valued 'logits'")
     if len(ref) != len(cand):
         raise ValueError("logits length mismatch: %d vs %d" % (len(ref), len(cand)))
@@ -132,7 +176,8 @@ def _logits_kl(reference, candidate):
 
 
 def _is_logits(record):
-    return isinstance(record.get("logits"), list)
+    # A VJLG row is an array.array('f'); a JSON dump gives a list. Both are full-vocabulary records.
+    return isinstance(record.get("logits"), (list, array.array))
 
 
 def _top1(record):
