@@ -13,7 +13,7 @@ resource use, ECC, or the complete CI matrix.
 | --- | --- | --- |
 | VJ-101 | Exact integration map below; no standalone repository-map claim | Separate `REPO_MAP.md`, at most 25 file:line refactor items, owner review |
 | VJ-102 | No unrelated hygiene edits | Licensing/branches/Discussions/DCO/metrics and full-history privacy acceptance |
-| VJ-105 | Plan only | Publish actual rig artifacts under `rig-results/golden` |
+| VJ-105 | **Tooling done**: `tools/golden_capture.py` (one rig command per capture, every GPU step through `tools/rig_queue.sh`, `--dry-run` on CPU) and `tools/golden_compare.py` (parity / KLD / perf / hw gates, documented tolerances); CPU tests in `cmake/lanes/golden.cmake` | Publish actual rig artifacts under `rig-results/golden` (needs the rig) |
 | VJ-106 | Shared config, stable errors and leveled logger; common CLI initialization and serve wiring; CPU tests | Incremental migration of legacy per-command diagnostics is intentionally not an oracle rewrite |
 | VJ-107 | Existing telemetry, queue and code-object gates inspected, not changed | Actual 10,000-dispatch soak and deliberately bad code-object refusal on rig |
 | VJ-108 | Advisory kernel-range rule, localhost default retained, explicit LAN opt-in, bearer authentication and live mock HTTP tests | Deployment / external-network exercise on rig; TLS belongs at a trusted proxy |
@@ -108,6 +108,43 @@ performance scorecards and hardware-profile snapshots. Publish sanitized inputs,
 revision/toolchain/architecture, hashes and exact flags with artifacts in
 `rig-results/golden`. Do not replace missing GPU measurements with CPU mocks.
 The current benchmark outputs are not automatically a new golden reference.
+
+**Done in this branch (tooling; the artifacts still need the rig).** One command
+per capture, and one command to compare a later capture against it:
+
+```bash
+# 1. print the plan on any host (no GPU, no device node, no directory created)
+python3 tools/golden_capture.py --model MODEL --dry-run
+
+# 2. capture on the rig: every GPU step goes through tools/rig_queue.sh
+python3 tools/golden_capture.py --model MODEL --cards 0,1,2 --vegajet build/vegajet
+python3 tools/golden_capture.py --model MODEL --rig --priority 1 --timeout 5400   # whole rig
+
+# 3. later capture, compared against the golden one
+python3 tools/golden_compare.py rig-results/golden/2026-12-01 rig-results/golden/2026-12-04
+python3 tools/golden_compare.py GOLDEN CANDIDATE --kld-max 0.02 --max-drop-pct 2 --json
+```
+
+Each capture directory holds `perf.json` (`vegajet bench --json-out`, schema
+`vegajet.bench.v1`), `parity_code.tokens` (the 129-token greedy code-prompt
+vector of `--dump-tokens`, the same vector the nightly gate compares),
+`logits.vjlg` (full-vocabulary held-out logits, VJLG v1), a sanitized
+`hw_profile.sanitized.json` and `doctor.json` (PCI addresses, unique ids,
+firmware strings and command lines masked with `<masked>`), one `<step>.log` per
+step, and `manifest.json`: SHA-256 and size of every artifact, git commit /
+branch / dirty flag, toolchain (`cc --version`, `vegajet --version`), host shape,
+and the exact argv and duration of every step. A failed step does not abort the
+capture — the manifest is still written with `"ok": false` and the process exits 1,
+so a partial set is never mistaken for a complete one.
+
+`tools/golden_compare.py` gates, with the numbers documented in its docstring:
+exact parity (0 tolerance), mean KLD ≤ 0.045 nats plus top-1 agreement ≥ 0.99 on
+the full-vocabulary logits (`eval/kld.py` reads VJLG directly), no throughput
+metric down more than 2% with spill 0 B / UE 0 / DE 0 / TMem < 65 °C (reuses
+`tools/bench_compare.py`), and identical hardware identity (CUs, memory kind,
+clocks, power cap; calibrated bandwidth may drift 3%). Blocked on the rig: a real
+capture. CPU coverage is `golden_tools_cpu` and `test_sampler_logits_dump`
+(`cmake/lanes/golden.cmake`).
 
 ### VJ-106 / VJ-108 — host-only integration, implemented above
 

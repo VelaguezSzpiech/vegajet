@@ -14,10 +14,15 @@
 // with a fixed chunk order (bit-identical results for any thread count). When top-k is off and a
 // truncation stage would need tokens beyond the candidate set (`candidate_cap`), the set grows 8x and the step is
 // redone (exactly, up to the whole vocabulary), so results never depend on the cap.
+// Host-side sampler chain (dense reference / test path). A GPU engine samples on device; this chain is what
+// `VEGAJET_LOGITS_DUMP=<file>` instruments for the debug per-position logprob dump (see debug_dump()).
+//
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -84,6 +89,8 @@ public:
 private:
     bool run_chain(std::vector<Cand>& c, double tail, double m, int32_t& chosen, bool& need_full);
     void collect(const float* logits, size_t n_vocab, size_t k, std::vector<Cand>& out, float& raw_max);
+    // Debug only: one JSON line per sampled position (top-k logprobs) when VEGAJET_LOGITS_DUMP is set.
+    void debug_dump(const SampleResult& res);
     StackParams p_;
     std::vector<int32_t> hist_;
     std::vector<std::pair<int32_t, float>> overrides_;  // (id, adjusted logit)
@@ -92,6 +99,12 @@ private:
     uint32_t epoch_ = 0;
     float mu_ = 10.0f;
     uint64_t step_ = 0;
+    // Debug logprob dump (VEGAJET_LOGITS_DUMP / VEGAJET_LOGITS_DUMP_TOPK / VEGAJET_LOGITS_DUMP_ID).
+    std::string dump_path_;
+    std::string dump_id_;
+    int32_t dump_topk_ = 0;
+    uint64_t dump_seq_ = 0;
+    std::ofstream dump_file_;
 };
 
 // Sum of exp(inv_t * (x[i] - m)) over n values (x <= m): SIMD polynomial exp (relative error ~1e-7 per term), fixed
