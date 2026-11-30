@@ -193,6 +193,48 @@ Three workloads, 5 warm runs each, medians compared: (a) prose (a long article p
 | Duplicate drafts from two trees inflate the verify union (expensive on MoE) | Dedup by token path before `evict::EvictController::decide()`; union cap from `moe_draft_budget` |
 | `spec_tree` merge conflict with `v13/tree-gpu` | Land C302-1..3 on `main`'s API (no tree API change), then cherry-pick `spec_tree` separately with relicensing |
 
+### 1.8 Status: done in branch `w2/suffix` (CPU part), code-complete, default OFF
+
+Implemented and CPU-proven (no GPU, no `/dev/kfd`):
+
+| Piece | File | Notes |
+|---|---|---|
+| `sfx::SuffixPool`, `sfx::DraftTree`, `DraftLimits`, `PoolStats` | `core/suffix_pool.hpp/.cpp` | per-request trie over prompt + generated tokens, bounded global trie over past outputs, frequency scored candidate tree, token/node caps with rebuild eviction |
+| `spec::SuffixGovernor`, `spec::SuffixDraftRouter` | `core/suffix_governor.hpp/.cpp` | `MAX_SPEC(p)=clamp(α·p,k_min,k_max)`, measured-efficiency on/off hysteresis, prose cool-down, τ score handoff, drafter adapter |
+| Tests | `tests/test_suffix_pool.cpp`, `tests/test_suffix_governor.cpp` | D(N) vs an independent `std::map` n-gram oracle, limits, incremental update, global isolation, eviction, governor traces |
+| Micro-benchmark | `tools/suffix_decoding_bench.cpp` | update / extract latency |
+| Build | `cmake/lanes/suffix.cmake` | static `vj_suffix`, does not link `vegajet_core` |
+
+Deviation from §1.3, deliberate: transition counts live on the trie nodes inside `SuffixPool` instead of being added
+to `sfx::SuffixIndex` (the suffix automaton). `core/suffix_trie.hpp/.cpp` and its callers are byte-identical, so the
+existing `spec_engine`/`spec_cascade`/`mtp_draft::SuffixBypass` paths cannot regress. The trie additionally stores
+`kTreeHeadroom = 16` continuation levels above `PoolLimits::max_depth`, so a maximum-depth match still yields a full
+draft tree; without that headroom a 24-token match could only propose one token.
+
+CPU measurement on this branch (Release, 200 k synthetic tokens, 512-symbol vocabulary with a recurring 8-token
+scaffold; `./build-lane/vj_suffix_bench 200000 5000`): update 6.32 µs/token (~0.11 % of a 6.0 ms decode step),
+extract 0.89 µs/draft, mean 7.7 nodes, 100 % match rate on the scaffold, peak RSS ~0.30 GB for both pools at the
+default caps. This is a synthetic CPU micro-benchmark, **not** rig evidence, and it does not carry the plan's 4 M-token
+global-tree budget by itself. Because a trie adds up to `max_depth + kTreeHeadroom` nodes per token of fresh text,
+the node caps (`request_node_cap`, `global_node_cap`), not the token caps, are the binding memory limit in practice;
+raise them together with measured RSS, not independently.
+
+Still open (the rig-gated part): engine wiring (C302-4), `--spec=auto` default + IR `DraftRouter` (C302-5), and the
+perf A/B on Ornith (C302-6). `spec::RouterConfig::enabled` is therefore `false` in code. Flip it to `true` only when
+the §1.5 rig gate below passes; the adapter is the `SuffixDraftRouter` in `core/suffix_governor.hpp`.
+
+Exact rig step for the flip (1 card, the queue JSON is the evidence; no GPU was touched in this branch):
+
+```bash
+tools/rig_queue.sh --cards 0 --label spec-suffix -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
+  --tp 1 --spec=auto --json-out results/spec_auto.json
+tools/rig_queue.sh --cards 0 --label spec-legacy -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
+  --tp 1 --spec=legacy --json-out results/spec_legacy.json
+```
+
+Pass before flipping: prose `tok/s(auto) ≥ 0.99 × tok/s(legacy)` with identical tokens, code `≥ 1.05×`, repeated
+agent loop `≥ 1.10×`, `spec_suffix_accept ≥ 0.55` on the loop and `≤ 0.15` on prose.
+
 **Sources:** https://arxiv.org/abs/2411.04975 · https://arxiv.org/html/2411.04975v3 (§"Adaptive Speculation
 Lengths", `MAX_SPEC(p)=αp`, α∈[1,4]) · https://github.com/snowflakedb/ArcticInference
 
