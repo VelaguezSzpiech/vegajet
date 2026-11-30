@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Signed model catalog publishing (VJ-214). Two jobs on one workflow:
+#   discovery — hourly at :23, Hugging Face API -> candidates.json PR (unsigned, review only);
+#   scores    — daily 04:41 UTC, score feed -> catalog.json, re-signed, PR with catalog.json + .sig.
+# Neither job pushes to the catalog default branch; both open/update a PR that a bot plus one human
+# review. The Ed25519 private key comes from the CATALOG_SIGNING_KEY secret, is piped into
+# `catalog_sign.py sign --key -` on stdin and is never written inside either checkout.
+# Repository variables: CATALOG_REPO (owner/vegajet-catalog), CATALOG_SCORE_FEED (URL of the feed).
+# Repository secrets:   CATALOG_REPO_TOKEN (can open PRs in the catalog repo), CATALOG_SIGNING_KEY
+#                       (the key JSON produced offline by `catalog_sign.py keygen`).
+name: Catalog
+on:
+  schedule:
+    - cron: "23 * * * *"   # hourly discovery
+    - cron: "41 4 * * *"   # daily scores + publish
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Which catalog job to run"
+        type: choice
+        options: [both, discovery, scores]
+        default: both
+permissions:
+  contents: read
+env:
+  CATALOG_DIR: catalog-repo
+  TOOLS_DIR: vegajet
+jobs:
+  discovery:
+    if: >-
+      github.event.schedule == '23 * * * *' ||
+      (github.event_name == 'workflow_dispatch' && inputs.job != 'scores')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: catalog-discovery
+      cancel-in-progress: false
+    steps:
+      - name: Checkout tools (this repository)
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.TOOLS_DIR }}
+      - name: Checkout the catalog repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CATALOG_REPO }}
+          token: ${{ secrets.CATALOG_REPO_TOKEN }}
+          path: ${{ env.CATALOG_DIR }}
+          fetch-depth: 1
+      - name: Discover new model repositories
+        run: |
+          python3 "$TOOLS_DIR/catalog/tools/discover.py" \
+            --families "$TOOLS_DIR/catalog/families.json" \
+            --state  "$CATALOG_DIR/candidates.json" \
+            --out    "$CATALOG_DIR/candidates.json" \
+            --limit 20 --json | tee "$RUNNER_TEMP/discovery.json"
+      - name: Open or update the candidates PR
+        env:
+          GH_TOKEN: ${{ secrets.CATALOG_REPO_TOKEN }}
+          CATALOG_REPO: ${{ vars.CATALOG_REPO }}
+        run: |
+          set -euo pipefail
+          cd "$CATALOG_DIR"
+          if git diff --quiet -- candidates.json && [ -z "$(git status --porcelain -- candidates.json)" ]; then
+            echo "no new candidates; nothing to open"
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/pr.md" <<'EOF'
+          Hourly discovery run. `candidates.json` gains repositories of tracked families.
+
+          Review before promotion: licence allow-list, IR support, GGUF sanity, and a pinned
+          revision URL in every file entry. Candidates are not part of the signed catalog.
+          EOF
+          git config user.name "vegajet-catalog-bot"
+          git config user.email "catalog-bot@users.noreply.github.com"
+          git checkout -B bot/catalog-discovery
+          git add candidates.json
+          git commit -m "catalog: hourly discovery $(date -u +%Y-%m-%dT%H:%MZ)" -m "Agent: catalog-bot"
+          git push --force origin bot/catalog-discovery
+          if gh pr view bot/catalog-discovery --repo "$CATALOG_REPO" >/dev/null 2>&1; then
+            gh pr edit bot/catalog-discovery --repo "$CATALOG_REPO" --body-file "$RUNNER_TEMP/pr.md"
+          else
+            gh pr create --repo "$CATALOG_REPO" --base main --head bot/catalog-discovery \
+              --title "catalog: discovered models $(date -u +%Y-%m-%d)" \
+              --body-file "$RUNNER_TEMP/pr.md"
+          fi
+
+  scores:
+    if: >-
+      github.event.schedule == '41 4 * * *' ||
+      (github.event_name == 'workflow_dispatch' && inputs.job != 'discovery')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: catalog-scores
+      cancel-in-progress: false
+    steps:
+      - name: Checkout tools (this repository)
+        uses: actions/checkout@v4
+        with:
+          path: ${{ env.TOOLS_DIR }}
+      - name: Checkout the catalog repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CATALOG_REPO }}
+          token: ${{ secrets.CATALOG_REPO_TOKEN }}
+          path: ${{ env.CATALOG_DIR }}
+          fetch-depth: 1
+      - name: Fetch the score feed
+        env:
+          FEED: ${{ vars.CATALOG_SCORE_FEED }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FEED" ]; then
+            echo "::error::set the CATALOG_SCORE_FEED repository variable (URL of the vj-eval score feed)"
+            exit 1
+          fi
+          curl -fsSL --retry 3 --max-time 60 "$FEED" -o "$RUNNER_TEMP/feed.json"
+      - name: Apply the score feed (source + date on every number)
+        run: |
+          python3 "$TOOLS_DIR/catalog/tools/scores.py" \
+            --catalog "$CATALOG_DIR/catalog.json" \
+            --feed "$RUNNER_TEMP/feed.json" \
+            --out "$CATALOG_DIR/catalog.json" --json | tee "$RUNNER_TEMP/scores.json"
+      # The key is piped on stdin: it is never a file, never an argv, never in the tree or a log.
+      - name: Sign the catalog
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CATALOG_SIGNING_KEY" ]; then
+            echo "::error::the CATALOG_SIGNING_KEY secret is empty"
+            exit 1
+          fi
+          printf '%s' "$CATALOG_SIGNING_KEY" | python3 "$TOOLS_DIR/tools/catalog_sign.py" sign \
+            --catalog "$CATALOG_DIR/catalog.json" \
+            --key - \
+            --out "$CATALOG_DIR/catalog.json.sig"
+          if grep -rqIF -- "$CATALOG_SIGNING_KEY" "$CATALOG_DIR" "$TOOLS_DIR"; then
+            echo "::error::signing key material appears in a checked-out file"
+            exit 1
+          fi
+      - name: Self-check the new signature
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$CATALOG_SIGNING_KEY" \
+            | python3 "$TOOLS_DIR/tools/catalog_sign.py" pubkey --key - > "$RUNNER_TEMP/pub.json"
+          printf '{"schema":"vegajet-catalog-keys/1","keys":[%s]}' "$(cat "$RUNNER_TEMP/pub.json")" \
+            > "$RUNNER_TEMP/self-keys.json"
+          python3 "$TOOLS_DIR/tools/catalog_sign.py" verify \
+            --catalog "$CATALOG_DIR/catalog.json" \
+            --sig "$CATALOG_DIR/catalog.json.sig" \
+            --keyring "$RUNNER_TEMP/self-keys.json"
+      # Trust, not just self-consistency: the client pins key ids, so the release key must be pinned.
+      - name: Check the pinned keyring trusts this key
+        run: |
+          set -euo pipefail
+          if grep -q '"placeholder": true' "$TOOLS_DIR/catalog/keys/pinned.json"; then
+            echo "::warning::catalog/keys/pinned.json still holds the placeholder key; the catalog was self-checked but not checked against a pinned key"
+          else
+            python3 "$TOOLS_DIR/tools/catalog_sign.py" verify \
+              --catalog "$CATALOG_DIR/catalog.json" \
+              --sig "$CATALOG_DIR/catalog.json.sig" \
+              --keyring "$TOOLS_DIR/catalog/keys/pinned.json"
+          fi
+      - name: Open or update the scores PR
+        env:
+          GH_TOKEN: ${{ secrets.CATALOG_REPO_TOKEN }}
+          CATALOG_REPO: ${{ vars.CATALOG_REPO }}
+        run: |
+          set -euo pipefail
+          cd "$CATALOG_DIR"
+          changed=$(git status --porcelain | awk '{print $2}' | sort)
+          if [ -z "$changed" ]; then
+            echo "no score changes; nothing to publish"
+            exit 0
+          fi
+          unexpected=$(printf '%s\n' "$changed" | grep -vE '^(catalog\.json|catalog\.json\.sig)$' || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::unexpected files changed by the scores job: $unexpected"
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/pr.md" <<'EOF'
+          Daily score refresh from the vj-eval feed. Every changed number carries its source and
+          date (MODEL_ADVISOR.md accuracy rule 1); cells the feed did not mention are untouched.
+          `catalog.json.sig` is regenerated with the current signing key.
+          EOF
+          git config user.name "vegajet-catalog-bot"
+          git config user.email "catalog-bot@users.noreply.github.com"
+          git checkout -B bot/catalog-scores
+          git add catalog.json catalog.json.sig
+          git commit -m "catalog: daily scores $(date -u +%Y-%m-%d)" -m "Agent: catalog-bot"
+          git push --force origin bot/catalog-scores
+          if gh pr view bot/catalog-scores --repo "$CATALOG_REPO" >/dev/null 2>&1; then
+            gh pr edit bot/catalog-scores --repo "$CATALOG_REPO" --body-file "$RUNNER_TEMP/pr.md"
+          else
+            gh pr create --repo "$CATALOG_REPO" --base main --head bot/catalog-scores \
+              --title "catalog: daily scores $(date -u +%Y-%m-%d)" \
+              --body-file "$RUNNER_TEMP/pr.md"
+          fi

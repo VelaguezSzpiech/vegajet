@@ -12,19 +12,27 @@ acceptance evidence exists. Sections 4.3 and 5.3 list the exact next commands.
 - [x] `tools/vegajet_fit.py` — `vegajet fit` advisor: hw profile (schema 1) or
   `--cards mi50-32:3`, catalog JSON, ranked table and `--json`; imports the
   solver from `tools/vegajet_plan.py` (no copy); explains every non-fit.
-- [x] Catalog integrity: detached SHA-256 manifest (sha256sum line or JSON
-  `files` map), `--sha256`, `--require-signature`, stdlib `hashlib` only.
-  Ed25519 is explicitly deferred (Section 3.2).
-- [x] Stable error codes `VJ-E0001..VJ-E0040` in `docs/errors.json` plus
+- [x] Catalog integrity and authenticity: detached SHA-256 manifest
+  (sha256sum line or JSON `files` map), `--sha256`, `--require-signature`, and
+  a detached Ed25519 signature (`--sig`, or `<catalog>.sig` next to the file)
+  against the pinned keyring `catalog/keys/pinned.json`. Stdlib only
+  (Section 3.2).
+- [x] Stable error codes `VJ-E0001..VJ-E0041` in `docs/errors.json` plus
   generated `docs/ERRORS.md`; messages collected from `core/` and `cli/`.
 - [x] CPU tests `tests/python/test_vegajet_fit.py` (20 cases, fixtures in
   `tests/fixtures/fit/`), registered as `test_vegajet_fit` by
-  `cmake/lanes/fit.cmake`.
+  `cmake/lanes/fit.cmake`; `tests/python/test_catalog_sign.py` (42 cases,
+  RFC 8032 vectors + jobs) as `test_catalog_sign` by `cmake/lanes/vj214.cmake`.
+- [x] Catalog publishing pipeline: `catalog/` (schema, families, pinned keys,
+  `tools/discover.py`, `tools/scores.py`) and
+  `.github/workflows/catalog.yml` — hourly discovery and daily scores, both
+  opening a PR to the catalog repo and signing with a repository secret.
 - [x] `vegajet fit` handles catalog entries that are not in the planner's
   built-in table by registering their dimensions from the catalog.
 
-Not done yet: the C++ `vegajet fit` subcommand, catalog repo/CI, Ed25519,
-packaging, wizard, `doctor --fix`, `vegajet bench`, auto defaults, docs runs.
+Not done yet: the C++ `vegajet fit` subcommand, the live catalog repo, the
+real signed catalog (the pinned key is still a placeholder), packaging,
+wizard, `doctor --fix`, `vegajet bench`, auto defaults, docs runs.
 
 ## 2. Fastest integration order
 
@@ -83,24 +91,52 @@ catalog.json + .sha256 ─────┘        │
 
 ### 3.2 Catalog trust
 
-- Shipped now: SHA-256 over the exact catalog bytes. The manifest is detached
+- Integrity: SHA-256 over the exact catalog bytes. The manifest is detached
   (`.sha256`), so a compromised mirror must also replace the manifest, which
   the client only accepts from the pinned trust root. `sha256sum -c` can
   verify the same file out of band.
-- Next step (not implemented): detached Ed25519 over the catalog bytes, with
-  the public key compiled into the binary or pinned in the package. The repo
-  has no `cryptography` dependency, so the options are, in order:
-  1. vendor a ~200-line pure-Python Ed25519 verifier (RFC 8032, `hashlib`);
-  2. link libsodium in the C++ client only (runtime path unchanged);
-  3. accept a `cryptography` build-time dependency for the catalog CI only.
-  Decide when the catalog repo exists; do not block VJ-214 on it.
-- Catalog repo CI: hourly Hugging Face discovery for the curated org list,
-  daily score refresh, one human + bot review before `recommended`, publish
-  JSON + `.sha256` (and later `.sig`).
+- Authenticity (done): detached Ed25519 (RFC 8032) over the **canonical JSON
+  bytes** (sorted keys, `","`/`":"` separators, UTF-8). Implemented in
+  `tools/catalog_sign.py` with `hashlib.sha512` only — the repo still has no
+  `cryptography` dependency, and the verifier is ~100 lines of group
+  arithmetic, so the C++ client can port it or link libsodium without
+  changing the runtime path.
+  - Detached envelope `catalog.json.sig`
+    (`vegajet-signature/1`): `key_id`, `alg`, `signed_at`,
+    `catalog_sha256` of the canonical bytes, 128 hex chars of signature.
+  - The client pins key ids in `catalog/keys/pinned.json`; `vegajet fit`
+    verifies `<catalog>.sig` automatically, refuses any pinned-key failure
+    with `VJ-E0041`, and `--require-signature` now accepts either a manifest
+    or a signature (`VJ-E0039` when neither is supplied).
+  - Key rotation: add the new id to the keyring in a client release, then sign
+    with it. The shipped keyring is a **placeholder** until the release key
+    is pinned; while it is, every signature is refused (fail closed).
+  - Rotation/placeholder/mismatch/unknown-id cases and RFC 8032 section 7.1
+    tests 1–3 are in `tests/python/test_catalog_sign.py`.
+- Publishing pipeline (done, `.github/workflows/catalog.yml`):
+  - hourly (`:23`) `catalog/tools/discover.py` queries the Hugging Face API
+    for tracked orgs/families (`catalog/families.json`), records candidate
+    entries with file sizes, pinned revisions and LFS SHA-256s, and opens or
+    updates a candidates PR; candidates are never signed.
+  - daily (`04:41 UTC`) `catalog/tools/scores.py` merges a vj-eval score feed,
+    refusing any number without source + date and any `measured` cell without
+    a community `vj_eval` entry, then re-signs `catalog.json` and opens a PR.
+  - signing uses the `CATALOG_SIGNING_KEY` repository secret piped into
+    `catalog_sign.py sign --key -` on stdin; no private key is written to the
+    checkout (the job greps both trees for the secret and fails if it leaks).
+  - one human + bot review still gates `status: recommended`; the signature
+    protects the published values, not the review decision.
+- Next step (owner): generate the real key offline, pin its public half, and
+  create the catalog repo — then delete `"placeholder": true` from
+  `catalog/keys/pinned.json` and set the two secrets
+  (`CATALOG_REPO_TOKEN`, `CATALOG_SIGNING_KEY`) plus the `CATALOG_REPO` /
+  `CATALOG_SCORE_FEED` variables.
 
 ### 3.3 Acceptance
 
-- Signature/manifest verified in tests (done).
+- Signature/manifest verified in tests (done): RFC 8032 vectors, tamper,
+  rotation, placeholder-key refusal, and the `vegajet fit` CLI refusing a
+  bad catalog with `VJ-E0041`.
 - Predictions within ±10% on the reference rig: compare `--json` tok/s with a
   measured `vegajet bench` run for two models; attach both JSON files to the
   PR. Until then the solver's roofline is labelled a placeholder.
@@ -356,9 +392,10 @@ Never open `/dev/kfd` directly: every rig job goes through
 
 - Python `vegajet fit` vs the C++ subcommand: keep one JSON contract and a
   golden diff; do not fork the ranking rule.
-- Ed25519 is deferred; SHA-256 alone detects corruption, not a compromised
-  mirror that can rewrite the manifest. Pin the trust root before the catalog
-  goes live.
+- Ed25519 and SHA-256 are both wired; SHA-256 alone detects corruption, not a
+  compromised mirror that can rewrite the manifest, so the pinned Ed25519 key
+  is the trust root. It is a placeholder until the owner generates the real
+  key offline — the client refuses every signature while it is (fail closed).
 - `hw_profile.json` has no host RAM/bandwidth fields; `vegajet fit` needs
   `--ram-gb/--ram-bw` until calibration records them (small schema-1
   extension, contract PR).

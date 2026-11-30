@@ -15,9 +15,13 @@ Catalog trust
   SHA-256 manifest (``<catalog>.sha256`` or --manifest): either a
   ``sha256sum``-style line ``<hex>  <name>`` or a JSON manifest
   ``{"schema":"vegajet-catalog-sha256/1","files":{"<name>":"<hex>"}}``.
-  A trusted detached Ed25519 signature (minisign/sigstore) is the documented
-  next step; the repo does not depend on `cryptography`, so it is not
-  implemented here -- see docs/plan/TECH_ADVISOR_QOL.md.
+  Authenticity is checked with a detached Ed25519 signature
+  (``<catalog>.sig`` or --sig) against the pinned keyring
+  ``catalog/keys/pinned.json`` (override with --keys). The signature covers
+  the canonical JSON bytes; any failure refuses the catalog with VJ-E0041.
+  A present signature is always verified, and ``--require-signature`` fails
+  when neither a manifest nor a signature was supplied. See
+  docs/specs/MODEL_ADVISOR.md and catalog/README.md.
 
 Examples
   python3 tools/vegajet_fit.py --cards mi50-32:3 --ram-gb 128 --ram-bw 40 \\
@@ -57,6 +61,11 @@ def _load_planner():
 
 plan_mod = _load_planner()
 plan = plan_mod.plan
+
+# Pinned catalog signing keys shipped with this build (key rotation = a new
+# release with one more entry here; a catalog signed by an unknown id is
+# refused). See catalog/README.md.
+_PINNED_KEYRING = os.path.join(_ROOT, "catalog", "keys", "pinned.json")
 
 # A detected card is matched to a planner GPU key by (CU count, VRAM GiB).
 # pro-vii / radeon-vii share the mi50-16 planner row (same CU/VRAM/bandwidth).
@@ -106,13 +115,62 @@ def read_manifest(path, catalog_path):
     raise FitError("VJ-E0038", "manifest %s has no SHA-256 digest" % path)
 
 
-def verify_catalog(catalog_path, manifest_path=None, expected=None, required=False):
-    """Verify the catalog against a detached SHA-256 manifest.
+def _load_catalog_sign():
+    path = os.path.join(_HERE, "catalog_sign.py")
+    spec = importlib.util.spec_from_file_location("catalog_sign", path)
+    if spec is None or spec.loader is None:
+        raise FitError("VJ-E0041", "catalog signing tool is missing: %s" % path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-    Returns a dict for machine output. Raises FitError on a mismatch or when a
-    signature is required but no manifest/digest was supplied.
+
+def verify_catalog_signature(catalog_path, sig_path, keys_path=None, document=None):
+    """Verify the detached Ed25519 signature, or raise FitError (VJ-E0041)."""
+    if not os.path.exists(keys_path or _PINNED_KEYRING):
+        raise FitError("VJ-E0041", "pinned keyring %s does not exist"
+                       % (keys_path or _PINNED_KEYRING))
+    keyring = keys_path or _PINNED_KEYRING
+    if document is None:
+        try:
+            with open(catalog_path, "r", encoding="utf-8") as f:
+                document = json.load(f)
+        except OSError as e:
+            raise FitError("VJ-E0037", "cannot read catalog %s: %s"
+                           % (catalog_path, e.strerror or e))
+        except ValueError as e:
+            raise FitError("VJ-E0037", "catalog %s is not valid JSON: %s" % (catalog_path, e))
+    sign_mod = _load_catalog_sign()
+    try:
+        envelope = sign_mod.load_signature(sig_path)
+        info = sign_mod.verify_catalog(document, envelope, sign_mod.load_keyring(keyring))
+    except sign_mod.SignError as e:
+        raise FitError(e.code, e.message)
+    info["path"] = sig_path
+    info["keyring"] = keyring
+    return info
+
+
+def verify_catalog(catalog_path, manifest_path=None, expected=None, required=False,
+                   sig_path=None, keys_path=None, document=None, auto_sig=True):
+    """Verify the catalog against a detached SHA-256 manifest and signature.
+
+    Returns a dict for machine output. Raises FitError on a mismatch, on a
+    signature that does not verify, or when --require-signature was given and
+    neither a manifest nor a signature was supplied. A signature file next to
+    the catalog (``<catalog>.sig``) is verified automatically.
     """
     actual = sha256_file(catalog_path)
+    sig = None
+    cand_sig = sig_path
+    if cand_sig is None and auto_sig:
+        default_sig = catalog_path + ".sig"
+        if os.path.exists(default_sig):
+            cand_sig = default_sig
+    if cand_sig is not None:
+        if not os.path.exists(cand_sig):
+            raise FitError("VJ-E0041", "signature %s does not exist" % cand_sig)
+        sig = verify_catalog_signature(catalog_path, cand_sig, keys_path, document)
     want = (expected or "").lower() or None
     used_manifest = None
     if want is None:
@@ -127,21 +185,31 @@ def verify_catalog(catalog_path, manifest_path=None, expected=None, required=Fal
             want = read_manifest(cand, catalog_path)
             used_manifest = cand
     if want is None:
+        if sig is not None:
+            return {"path": catalog_path, "sha256": actual, "verified": True,
+                    "manifest": None, "signature": sig,
+                    "detail": "Ed25519 signature by %s (key id %s)"
+                              % (sig["alg"], sig["key_id"])}
         if required:
             raise FitError(
                 "VJ-E0039",
-                "catalog signature required but no SHA-256 manifest was supplied "
-                "(--manifest or %s.sha256)" % os.path.basename(catalog_path),
+                "catalog signature required but no SHA-256 manifest or Ed25519 "
+                "signature was supplied (--manifest, --sha256, --sig or %s.sig)"
+                % os.path.basename(catalog_path),
             )
         return {"path": catalog_path, "sha256": actual, "verified": False,
-                "manifest": None, "detail": "no manifest supplied (unsigned catalog)"}
+                "manifest": None, "signature": None,
+                "detail": "no manifest or signature supplied (unverified catalog)"}
     if want != actual:
         raise FitError(
             "VJ-E0038",
             "catalog SHA-256 mismatch: manifest says %s, file is %s" % (want, actual),
         )
+    detail = "SHA-256 manifest matches"
+    if sig is not None:
+        detail += " + Ed25519 signature by %s (key id %s)" % (sig["alg"], sig["key_id"])
     return {"path": catalog_path, "sha256": actual, "verified": True,
-            "manifest": used_manifest, "detail": "SHA-256 manifest matches"}
+            "manifest": used_manifest, "signature": sig, "detail": detail}
 
 
 def card_key(cu, vram_bytes):
@@ -424,8 +492,10 @@ def parse_args(argv=None):
                      help="catalog JSON (default: docs/specs/catalog.example.json)")
     adv.add_argument("--manifest", help="detached SHA-256 manifest (default: <catalog>.sha256 if present)")
     adv.add_argument("--sha256", help="expected catalog SHA-256 (overrides a manifest)")
+    adv.add_argument("--sig", help="detached Ed25519 signature (default: <catalog>.sig if present)")
+    adv.add_argument("--keys", help="pinned keyring (default: catalog/keys/pinned.json)")
     adv.add_argument("--require-signature", action="store_true",
-                     help="fail when no SHA-256 manifest/digest is supplied")
+                     help="fail when no SHA-256 manifest/digest or Ed25519 signature is supplied")
     adv.add_argument("--goal", default="coding",
                      choices=["coding", "chat", "reasoning", "long-context", "overall"])
     adv.add_argument("--ctx", type=int, default=None,
@@ -460,7 +530,8 @@ def main(argv=None):
         if ctx is None:
             ctx = 131072 if a.goal == "long-context" else 32768
         catalog = load_catalog(a.catalog)
-        info = verify_catalog(a.catalog, a.manifest, a.sha256, a.require_signature)
+        info = verify_catalog(a.catalog, a.manifest, a.sha256, a.require_signature,
+                              sig_path=a.sig, keys_path=a.keys, document=catalog)
         rows = build_rows(catalog, cards, a.ram_gb, a.ram_bw, ctx, a.goal,
                           a.speed_floor, a.quality)
         # Measured-ness is per catalog entry; stash it for the text renderer.
@@ -489,7 +560,8 @@ def main(argv=None):
                 "speed_floor_tok_s": a.speed_floor,
                 "quality_floor": a.quality,
                 "rig": rig,
-                "catalog": {k: info[k] for k in ("path", "sha256", "verified", "manifest", "detail")},
+                "catalog": {k: info[k] for k in ("path", "sha256", "verified", "manifest",
+                                                 "signature", "detail")},
                 "models": [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
             }
             print(json.dumps(doc, indent=2, sort_keys=False))

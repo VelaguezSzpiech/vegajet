@@ -1,0 +1,44 @@
+{
+  "schema": "vegajet-catalog-families/1",
+  "description": "Orgs and model families the hourly discovery job tracks. A repository is a candidate when its name matches a family regex for its org and it publishes at least one GGUF file. Patterns are matched case-insensitively against the repository name without the org prefix.",
+  "orgs": [
+    {
+      "org": "Qwen",
+      "families": [
+        {"name": "qwen3", "match": "^qwen3([-_.]|$)"},
+        {"name": "qwen2.5", "match": "^qwen2\\.5([-_.]|$)"}
+      ]
+    },
+    {
+      "org": "zai-org",
+      "families": [
+        {"name": "glm", "match": "^glm[-_.]?(4|4\\.[0-9])"}
+      ]
+    },
+    {
+      "org": "deepseek-ai",
+      "families": [
+        {"name": "deepseek-v3", "match": "^deepseek[-_.]?v3"},
+        {"name": "deepseek-r1", "match": "^deepseek[-_.]?r1"}
+      ]
+    },
+    {
+      "org": "openai",
+      "families": [
+        {"name": "gpt-oss", "match": "^gpt-oss"}
+      ]
+    },
+    {
+      "org": "meta-llama",
+      "families": [
+        {"name": "llama-3", "match": "^llama[-_.]?3"}
+      ]
+    },
+    {
+      "org": "NousResearch",
+      "families": [
+        {"name": "hermes", "match": "^hermes[-_.]?[34]"}
+      ]
+    }
+  ]
+}

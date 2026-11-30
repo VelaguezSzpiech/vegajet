@@ -1,0 +1,14 @@
+{
+  "schema": "vegajet-catalog-keys/1",
+  "description": "Pinned Ed25519 public keys for the signed model catalog. The client (tools/vegajet_fit.py) refuses any catalog whose detached .sig names a key id that is absent here. The placeholder below must be replaced by the real public key generated offline before the first signed release; while placeholder is true every signature is rejected with VJ-E0041, which is the safe default.",
+  "keys": [
+    {
+      "key_id": "vj-catalog-2026-01",
+      "alg": "ed25519",
+      "public_key": "0000000000000000000000000000000000000000000000000000000000000000",
+      "placeholder": true,
+      "not_before": "2026-12-01",
+      "note": "PLACEHOLDER: run tools/catalog_sign.py pubkey --key <offline private key> and paste the public_key value here before release."
+    }
+  ]
+}
