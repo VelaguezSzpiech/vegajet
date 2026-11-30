@@ -1,0 +1,34 @@
+{
+  "schema": "vegajet-catalog/1",
+  "generated_at": "2026-11-30T03:00:00Z",
+  "signature": "minisign:RW...(detached .minisig alongside)",
+  "models": [
+    {
+      "id": "qwen3-235b-a22b",
+      "display_name": "Qwen3-235B-A22B",
+      "family": "moe-gqa",
+      "ir_supported_since": "0.2.0",
+      "params_total_b": 235,
+      "params_active_b": 22,
+      "layers": 94,
+      "experts": 128,
+      "top_k": 8,
+      "routed_expert_fraction": 0.94,
+      "kv_kib_per_token_q8": 188,
+      "license": "apache-2.0",
+      "source_precision": "bf16",
+      "gguf": [
+        {"quant": "Q4_K_M", "bytes": 142000000000, "url": "https://huggingface.co/<org>/<repo>/resolve/<rev>/<file>.GGUF", "sha256": "<sha256>"}
+      ],
+      "vjscore": {"url": "https://<catalog-host>/scores/qwen3-235b-a22b.vjscore", "sha256": "<sha256>", "prune_curve": "measured"},
+      "scores": {
+        "coding":    {"value": null, "source": "<benchmark name + version>", "date": "<YYYY-MM-DD>", "kind": "public"},
+        "reasoning": {"value": null, "source": "<benchmark name + version>", "date": "<YYYY-MM-DD>", "kind": "public"},
+        "chat":      {"value": null, "source": "<benchmark name + version>", "date": "<YYYY-MM-DD>", "kind": "public"}
+      },
+      "community_vj_eval": [],
+      "status": "recommended",
+      "reviewed_by": ["catalog-bot", "<maintainer>"]
+    }
+  ]
+}

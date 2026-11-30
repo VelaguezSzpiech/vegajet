@@ -1,0 +1,11 @@
+<section id="physics" class="night">
+<p class="eyebrow">The finding that shapes AutoCut</p>
+<h2 style="max-width:1500px">RAM bandwidth, not pruning, decides whether you keep 90% speed</h2>
+<div class="bars">
+<div class="bar rise d1"><p>3× MI50 + dual-channel DDR4 (40 GB/s) · <span class="redtxt">64%, misses target</span></p><div class="track"><div class="fill miss" style="width:64%"></div></div></div>
+<div class="bar rise d2"><p>3× MI50 + 8-channel EPYC (150 GB/s) · 94%, no pruning</p><div class="track"><div class="fill" style="width:94%"></div></div></div>
+<div class="bar rise d3"><p>4× MI50 + dual-channel DDR4 · 90%, 15% pruned</p><div class="track"><div class="fill" style="width:90%"></div></div></div>
+</div>
+<p class="small">Qwen3-235B-A22B at a 98% quality floor. Planner prototype; quality curves are placeholders until vj-eval measures them.</p>
+<aside>When a model spills into RAM, cold experts are computed on the CPU. To hold 90% speed, the CPU must finish while the GPUs work: miss rate × routed bytes ÷ RAM bandwidth must stay under GPU time. On a desktop with dual-channel RAM that leaves very little room. AutoCut should say this and suggest the fix (another card or more memory channels) instead of quietly degrading.</aside>
+</section>

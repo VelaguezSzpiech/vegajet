@@ -1,0 +1,85 @@
+$ python3 vegajet_plan.py fit --gpus mi50-32:3 --ram-bw 40
+Rig: 3 card(s) [mi50-32:3]  usable VRAM 91.2 GB  agg BW 2370 GB/s  RAM 128 GB @ 40.0 GB/s
+
+model                            plan           prune  offload  tok/s  speed quality
+gpt-oss-120b                     VJ_Q4_DOT8        0%    0.0GB    277   100%   98.5%
+Qwen3-30B-A3B                    Q6_K              0%    0.0GB    235    90%   99.7%
+GLM-4.5-Air 106B-A12B            VJ_Q4_DOT8        0%    0.0GB    163   100%   98.5%
+Ornith-122B (A10B hybrid)        Q5_K              0%    0.0GB    158    90%   99.4%
+Qwen3-32B (dense)                VJ_Q4_DOT8        0%    0.0GB     78   100%   98.5%
+Qwen3-235B-A22B                  VJ_Q4_DOT8       10%   31.7GB     54    64%   98.3%  (below speed floor)
+Llama-3.3-70B (dense)            VJ_Q4_DOT8        0%    0.0GB     41   100%   98.5%
+DeepSeek-V3 671B-A37B            does not fit  
+
+quality = placeholder retention vs. the unquantized model; replace with vj-eval data.
+
+$ python3 vegajet_plan.py fit --gpus mi50-16:2 --ram-gb 64 --ram-bw 35
+Rig: 2 card(s) [mi50-16:2]  usable VRAM 28.8 GB  agg BW 1580 GB/s  RAM 64.0 GB @ 35.0 GB/s
+
+model                            plan           prune  offload  tok/s  speed quality
+Qwen3-30B-A3B                    Q5_K              0%    0.0GB    238    93%   99.4%
+Qwen3-32B (dense)                VJ_Q4_DOT8        0%    0.0GB     60   100%   98.5%
+gpt-oss-120b                     VJ_Q4_DOT8       10%   32.0GB     44    18%   98.3%  (below speed floor)
+Ornith-122B (A10B hybrid)        VJ_Q4_DOT8       10%   33.8GB     21    14%   98.3%  (below speed floor)
+GLM-4.5-Air 106B-A12B            VJ_Q4_DOT8       10%   28.5GB     19    14%   98.3%  (below speed floor)
+Qwen3-235B-A22B                  does not fit  
+DeepSeek-V3 671B-A37B            does not fit  
+Llama-3.3-70B (dense)            does not fit  
+
+quality = placeholder retention vs. the unquantized model; replace with vj-eval data.
+
+$ python3 vegajet_plan.py fit --gpus mi50-32:4,mi60:4 --ram-gb 512 --ram-bw 150
+Rig: 8 card(s) [mi50-32:4,mi60:4]  usable VRAM 243.2 GB  agg BW 6400 GB/s  RAM 512.0 GB @ 150.0 GB/s
+
+model                            plan           prune  offload  tok/s  speed quality
+gpt-oss-120b                     VJ_Q4_DOT8        0%    0.0GB    258   100%   98.5%
+Qwen3-30B-A3B                    VJ_Q8_DP4A        0%    0.0GB    196    94%   99.9%
+Ornith-122B (A10B hybrid)        Q6_K              0%    0.0GB    167    92%   99.7%
+GLM-4.5-Air 106B-A12B            Q6_K              0%    0.0GB    164    91%   99.7%
+Qwen3-32B (dense)                Q5_K              0%    0.0GB    100    93%   99.4%
+DeepSeek-V3 671B-A37B            VJ_Q4_DOT8       10%   99.2GB    100    95%   98.3%
+Qwen3-235B-A22B                  Q6_K              0%    0.0GB     83    91%   99.7%
+Llama-3.3-70B (dense)            Q5_K              0%    0.0GB     61    90%   99.4%
+
+quality = placeholder retention vs. the unquantized model; replace with vj-eval data.
+
+$ python3 vegajet_plan.py plan --model ornith-122b --gpus mi50-32:3
+Rig     : 3 card(s) [mi50-32:3]  usable VRAM 91.2 GB  agg BW 2370 GB/s  host RAM 128 GB @ 40 GB/s
+Model   : Ornith-122B (A10B hybrid)   context 32768 tok
+Plan    : Q5_K (5.5 bpw)  prune 0% of routed experts
+Memory  : weights 83.9 GB  KV 0.4 GB  offload to RAM 0.0 GB  cold-hit rate 0.00%
+Predict : 158 tok/s raw decode = 90% of all-VRAM speed   quality 99.4% of reference   [OK ]
+Note    : quality figures are placeholder curves until vj-eval measures this model.
+
+$ python3 vegajet_plan.py plan --model qwen3-235b-a22b --gpus mi50-32:3 --ram-gb 128 --ram-bw 40
+Rig     : 3 card(s) [mi50-32:3]  usable VRAM 91.2 GB  agg BW 2370 GB/s  host RAM 128.0 GB @ 40.0 GB/s
+Model   : Qwen3-235B-A22B   context 32768 tok
+Plan    : VJ_Q4_DOT8 (4.5 bpw)  prune 10% of routed experts
+Memory  : weights 119.8 GB  KV 3.1 GB  offload to RAM 31.7 GB  cold-hit rate 6.14%
+Predict : 54 tok/s raw decode = 64% of all-VRAM speed   quality 98.3% of reference   [MISS]
+Note    : quality figures are placeholder curves until vj-eval measures this model.
+
+$ python3 vegajet_plan.py plan --model qwen3-235b-a22b --gpus mi50-32:3 --ram-gb 256 --ram-bw 150
+Rig     : 3 card(s) [mi50-32:3]  usable VRAM 91.2 GB  agg BW 2370 GB/s  host RAM 256.0 GB @ 150.0 GB/s
+Model   : Qwen3-235B-A22B   context 32768 tok
+Plan    : VJ_Q4_DOT8 (4.5 bpw)  prune 0% of routed experts
+Memory  : weights 132.2 GB  KV 3.1 GB  offload to RAM 44.1 GB  cold-hit rate 10.24%
+Predict : 79 tok/s raw decode = 94% of all-VRAM speed   quality 98.5% of reference   [OK ]
+Note    : quality figures are placeholder curves until vj-eval measures this model.
+
+$ python3 vegajet_plan.py plan --model qwen3-235b-a22b --gpus mi50-32:4 --ram-gb 128 --ram-bw 40
+Rig     : 4 card(s) [mi50-32:4]  usable VRAM 121.6 GB  agg BW 3160 GB/s  host RAM 128.0 GB @ 40.0 GB/s
+Model   : Qwen3-235B-A22B   context 32768 tok
+Plan    : Q5_K (5.5 bpw)  prune 15% of routed experts
+Memory  : weights 138.8 GB  KV 3.1 GB  offload to RAM 20.3 GB  cold-hit rate 1.67%
+Predict : 82 tok/s raw decode = 90% of all-VRAM speed   quality 98.9% of reference   [OK ]
+Note    : quality figures are placeholder curves until vj-eval measures this model.
+
+$ python3 vegajet_plan.py plan --model deepseek-v3-671b --gpus mi50-32:8 --ram-gb 512 --ram-bw 150
+Rig     : 8 card(s) [mi50-32:8]  usable VRAM 243.2 GB  agg BW 6320 GB/s  host RAM 512.0 GB @ 150.0 GB/s
+Model   : DeepSeek-V3 671B-A37B   context 32768 tok
+Plan    : VJ_Q4_DOT8 (4.5 bpw)  prune 10% of routed experts
+Memory  : weights 341.2 GB  KV 1.2 GB  offload to RAM 99.2 GB  cold-hit rate 7.22%
+Predict : 100 tok/s raw decode = 95% of all-VRAM speed   quality 98.3% of reference   [OK ]
+Note    : quality figures are placeholder curves until vj-eval measures this model.
+

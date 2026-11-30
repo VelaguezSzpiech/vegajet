@@ -1,0 +1,10 @@
+<section id="docking" class="steel">
+<h2>Docking: the contract other projects build on</h2>
+<div class="row">
+<div class="cell rise"><h3>Network API</h3><p class="txt">OpenAI and Anthropic endpoints plus exact logprobs, plan, fit and hot-swap. The licence-clean boundary.</p></div>
+<div class="cell rise d1"><h3>C ABI</h3><p class="txt">libvegajet with Python and Rust bindings, drafted Dec 14, frozen as sdk-v1 with v1.0.</p></div>
+<div class="cell rise d2"><h3>Plugins</h3><p class="txt">Model ops, samplers and grammars, schedulers, transports, telemetry.</p></div>
+</div>
+<div class="cell rise d3" style="flex:none;background:#14171a;color:#eef1f3"><p class="tag" style="color:#ff5a4f">Licensing decision on Day 1</p><p style="font-size:32px">Keep the engine AGPL; make the client SDKs MIT/Apache so permissive projects can dock. Use a DCO instead of a CLA unless you plan to dual-license.</p></div>
+<aside>Linking libvegajet makes the combined program AGPL; talking to vegajet serve over HTTP does not. Decide now, because every docking project will ask.</aside>
+</section>

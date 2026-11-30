@@ -1,0 +1,270 @@
+<title>VegaJet Roadmap v2</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering roadmap + audit read by the maintainer and contributors
+   IDEA a control-room board: one dominant schedule readout, thin status strips beside it
+   PICTURE lane-by-lane Gantt Dec 2026 to Aug 2027, red ticks where you asked vs where it lands
+   COLOUR steel panel, black ink, white cards, alarm red for misses and asks
+   TYPE Inter Tight 600 display + Inter text
+   LAYOUT laptop: title + key figures row, full-width Gantt; phone: stacked, Gantt scrolls inside its box */
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#ffffff,#1f2327);--ink:light-dark(#0b0c0d,#eef1f3);--mute:light-dark(#4a535b,#9aa5ae);--line:light-dark(#b7c0c7,#333a40);--red:#e8251a;--ok:light-dark(#0b0c0d,#eef1f3);--bar:light-dark(#0b0c0d,#dfe4e8);--bar2:light-dark(#7d8a94,#6b7780);--chip:light-dark(#eef1f3,#262b30)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px);max-width:16ch}
+h2{font-size:clamp(24px,2.6vw,32px);margin-bottom:14px;max-width:34ch}
+h3{font-size:18px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.top{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;align-items:end;margin-bottom:28px}
+.lede{font-size:17px;color:var(--mute);margin-top:14px}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;background:var(--line);border:1px solid var(--line)}
+.fig1{background:var(--panel);padding:14px 16px}
+.fig1 b{display:block;font:600 clamp(26px,3vw,36px)/1 "Inter Tight",sans-serif;letter-spacing:-.02em;white-space:nowrap}
+.fig1 span{font-size:13px;color:var(--mute)}
+.fig1.alarm b{color:var(--red)}
+.board{background:var(--panel);border:1px solid var(--line);padding:18px 18px 14px}
+.gscroll{overflow-x:auto}
+.gantt{min-width:760px;position:relative}
+.months{display:grid;grid-template-columns:190px 1fr;font-size:13px;color:var(--mute);border-bottom:1px solid var(--line);padding-bottom:6px}
+.mrow{position:relative;height:18px}
+.mrow span{position:absolute;top:0;white-space:nowrap}
+.lane{display:grid;grid-template-columns:190px 1fr;align-items:center;border-bottom:1px solid var(--line);min-height:44px}
+.lane>b{font:600 14px "Inter Tight",sans-serif}
+.track{position:relative;height:44px}
+.seg{position:absolute;top:9px;height:26px;border-right:2px solid var(--panel);background:var(--bar);color:var(--panel);font-size:12px;font-weight:600;padding:0 7px;display:flex;align-items:center;white-space:nowrap;overflow:hidden}
+.seg.soft{background:var(--bar2)}
+.ask{position:absolute;top:4px;width:0;height:36px;border-left:2px dashed var(--red)}
+.ask i{position:absolute;top:-2px;left:-6px;width:10px;height:10px;background:var(--red);transform:rotate(45deg)}
+.today{position:absolute;top:0;bottom:0;border-left:1px solid var(--red);pointer-events:none}
+.legend{display:flex;flex-wrap:wrap;gap:18px;font-size:13px;color:var(--mute);margin-top:12px}
+.legend em{font-style:normal;display:inline-block;width:14px;height:10px;background:var(--bar);margin-right:6px;vertical-align:middle}
+.legend em.s{background:var(--bar2)}.legend em.r{background:none;border-left:2px dashed var(--red);width:2px;height:14px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;background:var(--line);border:1px solid var(--line)}
+.cell{background:var(--panel);padding:16px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;background:var(--panel)}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-size:13px;color:var(--mute)}
+.g{font:600 15px "Inter Tight",sans-serif;white-space:nowrap}
+.bad{color:var(--red);font-weight:600}
+.nw{white-space:nowrap}
+ul{margin:0;padding-left:18px}li{margin-bottom:6px}
+.planner{display:grid;grid-template-columns:minmax(0,320px) minmax(0,1fr);gap:24px;align-items:start}
+.ctl{background:var(--panel);border:1px solid var(--line);padding:16px;display:grid;gap:12px}
+.ctl label{font-size:14px;font-weight:500;display:grid;gap:4px}
+.ctl .row{display:grid;grid-template-columns:1fr 70px;gap:8px;align-items:center}
+input[type=number],select{font:16px Inter,sans-serif;padding:7px 8px;border:1px solid var(--line);background:var(--chip);color:var(--ink);width:100%}
+input[type=range]{width:100%;accent-color:var(--red)}
+.rig{font-size:13px;color:var(--mute)}
+.res td.sp{width:38%}
+.spbar{height:10px;background:var(--chip);position:relative}
+.spbar i{position:absolute;inset:0 auto 0 0;background:var(--bar)}
+.spbar i.low{background:var(--red)}
+.spbar b{position:absolute;top:-2px;bottom:-2px;left:90%;border-left:2px solid var(--red)}
+.note{font-size:13px;color:var(--mute);margin-top:10px}
+.callout{border-left:4px solid var(--red);background:var(--panel);padding:16px 18px}
+.callout p:last-child{margin:0}
+.dark{background:#0b0c0d;color:#eef1f3}
+.dark .lede,.dark .note{color:#9aa5ae}
+.foot{font-size:13px;color:var(--mute)}
+@media(max-width:860px){.top,.grid2,.planner{grid-template-columns:minmax(0,1fr)}.grid3{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 4px}.stack td::before{content:attr(data-l);color:var(--mute);font-size:12px;flex:none}}
+</style>
+
+<section class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>VegaJet sprint: clean, then your features, then everything</h1>
+      <p class="lede">One conductor and six worker sessions pull tasks from a shared git board. Days 1–2 clean up. Your features ship Dec 11, everything else is code-complete Dec 18, and v1.0-rc lands Dec 21. The limits are a 58 agent-hour critical path and the rig’s hours, not the number of agents.</p>
+    </div>
+    <div class="figs">
+      <div class="fig1"><b>175.6</b><span>tok/s raw decode, v0.1.2 (measured)</span></div>
+      <div class="fig1"><b>Dec 2</b><span>clean + hardened, v0.1.3</span></div>
+      <div class="fig1"><b>Dec 11</b><span>your features ship, v0.2.0</span></div>
+      <div class="fig1 alarm"><b>Dec 21</b><span>v1.0-rc; hardware-gated items qualify on arrival</span></div>
+    </div>
+  </div>
+
+  <div class="board">
+    <h3>Critical-path sprint, Dec 1 → Dec 21. The critical path runs through the IR and AutoCut lanes</h3>
+    <div class="gscroll"><div class="gantt" id="gantt"></div></div>
+    <div class="legend"><span><em></em>Code-complete and qualified on the reference rig</span><span><em class="s"></em>Waits on hardware you don’t own yet, or community testers</span><span><em class="r"></em>Phase gate</span></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap grid2">
+  <div>
+    <h2>Summary: the engine is real; the plan needs focus</h2>
+    <p>VegaJet bypasses ROCm entirely and drives AMD's retired gfx906 cards through the Linux <code>/dev/kfd</code> driver. On 3× MI50 it decodes a 122B MoE at 175.6 tok/s (≈3.8× llama.cpp) with 129/129 bit-exact parity and zero ECC errors.</p>
+    <p>The Milky Way plan has four pillars: clean up, make it universal, run moonshots (XGMI, megakernels, 552B models, clusters), then go beyond chat (RL, diffusion, FP64, speech, vector search). The measured base and the arithmetic check out. Scope, three projections and sourcing don't.</p>
+  </div>
+  <div class="callout">
+    <h3>The finding that shapes AutoCut</h3>
+    <p>When a model spills into system RAM, <b>RAM bandwidth decides whether 90% speed is possible, not the pruning percentage</b>. With a 98% quality floor, Q4 already costs about 1.5 points, which leaves room for only 10–15% expert pruning.</p>
+    <p>Qwen3-235B on 3× MI50: <b class="bad">64%</b> speed on dual-channel DDR4 (40 GB/s), <b>94%</b> on 8-channel EPYC (150 GB/s), <b>90%</b> with a 4th card. AutoCut should say this plainly instead of overpromising.</p>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Audit scorecard</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Area</th><th>Grade</th><th>Why</th></tr></thead>
+    <tbody id="grades"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap grid2">
+  <div>
+    <h2>Fix before publishing</h2>
+    <ul id="errors"></ul>
+  </div>
+  <div>
+    <h2>Verify before citing</h2>
+    <ul id="verify"></ul>
+    <h3 style="margin-top:20px">Gaps the plan leaves open (your additions fill them)</h3>
+    <ul id="gaps"></ul>
+  </div>
+</div></section>
+
+<section class="band dark"><div class="wrap">
+  <h2>Try the planner: what fits, how fast, how smart</h2>
+  <p class="lede" style="margin-bottom:20px">This is the same model as <code>tools/vegajet_plan.py</code>. Throughput is a roofline calibrated to the measured 175.6 tok/s point. Quality comes from placeholder curves until vj-eval measures each model.</p>
+  <div class="planner">
+    <form class="ctl" id="ctl" style="color:var(--ink)">
+      <label>MI50 32 GB <div class="row"><input type="range" id="g_mi50-32" min="0" max="8" value="3"><output id="o_mi50-32">3</output></div></label>
+      <label>MI50 16 GB / Pro VII / Radeon VII <div class="row"><input type="range" id="g_mi50-16" min="0" max="8" value="0"><output id="o_mi50-16">0</output></div></label>
+      <label>MI60 32 GB <div class="row"><input type="range" id="g_mi60" min="0" max="8" value="0"><output id="o_mi60">0</output></div></label>
+      <label>Host RAM (GB) <input type="number" id="ram" value="128" min="0" step="16"></label>
+      <label>Host RAM bandwidth <select id="rambw"><option value="40">Dual-channel DDR4 · ~40 GB/s</option><option value="70">Dual-channel DDR5 · ~70 GB/s</option><option value="150">8-channel EPYC DDR4 · ~150 GB/s</option><option value="300">16-channel dual EPYC · ~300 GB/s</option></select></label>
+      <label>Quality floor <select id="qf"><option value="0.98">98% (your target)</option><option value="0.95">95%</option><option value="0.90">90% (capacity mode)</option></select></label>
+      <div class="rig" id="rig"></div>
+    </form>
+    <div class="scroll"><table class="res stack" style="color:var(--ink)">
+      <thead><tr><th>Model</th><th>Plan</th><th class="nw">RAM offload</th><th class="nw">tok/s</th><th>Speed vs all-VRAM (red line = 90%)</th><th>Quality</th></tr></thead>
+      <tbody id="res"></tbody>
+    </table></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Your order: clean first, then your features, then the rest</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Item</th><th>Phase</th><th>Dates</th><th>How</th></tr></thead>
+    <tbody id="asks"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Silicon tiers: the ISA decides the effort, not the name</h2>
+  <div class="grid3" id="tiers"></div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap grid2">
+  <div>
+    <h2>Windows: three honest paths</h2>
+    <p>Windows has no <code>/dev/kfd</code>, and Instinct cards ship no Windows driver. "VegaJet on Windows" therefore means:</p>
+    <div class="scroll"><table class="stack"><thead><tr><th>Path</th><th>Cards</th><th>When</th></tr></thead><tbody id="win"></tbody></table></div>
+  </div>
+  <div>
+    <h2>Docking: the platform contract</h2>
+    <ul>
+      <li><b>Network API</b>: OpenAI + Anthropic <code>/v1/messages</code> + VegaJet extras (exact logprobs, plan, fit, hot-swap). The licence-clean boundary for any project.</li>
+      <li><b>C ABI <code>libvegajet</code></b> with Python/Rust bindings, semver-drafted Dec 10, frozen at <code>sdk-v1</code> with v1.0.</li>
+      <li><b>Plugins</b>: model ops, samplers/grammars, schedulers, transports, telemetry.</li>
+      <li><b>Licensing decision (Day 1):</b> keep the engine AGPL and make the client SDKs MIT/Apache, so permissive projects can dock. Use a DCO instead of a CLA unless you plan to dual-license.</li>
+    </ul>
+  </div>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>The fleet: who leads which lane</h2>
+  <div class="scroll"><table class="stack"><thead><tr><th>Plan</th><th>Role</th><th>Leads</th></tr></thead><tbody id="fleet"></tbody></table></div>
+  <p class="note">Agents pull tasks from a git board with atomic claims and 90-minute leases (tools/board.py). No agent approves its own vendor’s PR. Green PRs merge continuously; the conductor bisects and reverts overnight regressions. You read one report at 08:00.</p>
+</div></section>
+
+<section class="band" style="padding-top:0"><div class="wrap">
+  <h2>Gates every tag must pass</h2>
+  <p>0 B private spill · bit-exact parity on the reference set · 0 UE / 0 DE across 6 RAS blocks · privacy audit exit 0 · <b>new:</b> published vj-eval delta for any default that changes weights · <b>new:</b> <code>vegajet fit</code> prediction within ±10% of measured tok/s.</p>
+  <p class="foot">Source: Milky Way Masterplan (state as of 2026-11-29), audited 2026-11-30. Deliverables: 01_EXECUTIVE_SUMMARY.md, 02_AUDIT.md, 03_ROADMAP_v3_SPRINT.md (v3.1), 04_HARNESS_RUNBOOK.md, conductor/worker prompts, tools/board.py, orchestration playbook + AGENTS.md + 10 lane briefs, six specs, 54-task board seed, tools/vegajet_plan.py, tools/rig_queue.sh.</p>
+</div></section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const T0=Date.UTC(2026,11,1),T1=Date.UTC(2026,11,23),SPAN=T1-T0;
+const pos=d=>{const [y,m,dd]=d.split('-').map(Number);return Math.max(0,Math.min(100,(Date.UTC(y,m-1,dd)-T0)/SPAN*100))};
+const LANES=[
+ ["Phases · all",[["2026-12-01","2026-12-03","A"],["2026-12-03","2026-12-11","B your features"],["2026-12-11","2026-12-19","C"],["2026-12-19","2026-12-22","D"]],["2026-12-03","2026-12-11","2026-12-19","2026-12-22"]],
+ ["Universal IR · Codex",[["2026-12-02","2026-12-07","Ornith parity"],["2026-12-07","2026-12-10","families"]]],
+ ["AutoCut · Claude",[["2026-12-03","2026-12-09","solver · CPU path · score"],["2026-12-09","2026-12-11","general"],["2026-12-11","2026-12-16","v2"]]],
+ ["AutoPack · Codex",[["2026-12-02","2026-12-06","planner · .vjpack"],["2026-12-08","2026-12-15","VJQ3/2"]]],
+ ["vj-eval · Gemini B",[["2026-12-01","2026-12-05","harness · refs"]]],
+ ["Hardware · mixed",[["2026-12-02","2026-12-11","gfx906 · USERPTR · MI100 code"],["2026-12-11","2026-12-19","MI100 qual",1]]],
+ ["Easy run · OpenCode/Gemini",[["2026-12-01","2026-12-11","installer · setup · docs"]]],
+ ["Advisor · UI · API · Gemini",[["2026-12-01","2026-12-10","fit · UI · docking"]]],
+ ["Windows · mixed",[["2026-12-06","2026-12-10","client"],["2026-12-10","2026-12-17","Live USB · Vulkan"],["2026-12-17","2026-12-19","Win qual",1]]],
+ ["Speed · Claude/Codex",[["2026-12-03","2026-12-10","Suffix · XGMI code"],["2026-12-11","2026-12-19","MonoMoE · spec · PP"]]],
+ ["Frontier + v1.0",[["2026-12-15","2026-12-22","552B · SDK freeze"]]],
+];
+const TICKS=["2026-12-01","2026-12-04","2026-12-07","2026-12-10","2026-12-13","2026-12-16","2026-12-19","2026-12-22"];
+const MN=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+let h='<div class="months"><span></span><div class="mrow">'+TICKS.map(t=>{const [y,m,d]=t.split('-').map(Number);return `<span style="left:${pos(t)}%">${MN[m-1]} ${d}</span>`}).join('')+'</div></div>';
+h+=LANES.map(([n,segs,asks])=>`<div class="lane"><b>${esc(n)}</b><div class="track">${segs.map(([a,b,l,s])=>`<div class="seg${s?' soft':''}" style="left:${pos(a)}%;width:${pos(b)-pos(a)}%" title="${esc(l)}">${esc(l)}</div>`).join('')}${(asks||[]).map(a=>`<div class="ask" style="left:${pos(a)}%" title="You asked: ${a}"><i></i></div>`).join('')}</div></div>`).join('');
+document.getElementById('gantt').innerHTML=h;
+
+const G=[["Measured results v0.1.0–v0.1.2","A","Internally consistent; every number I recomputed reproduces"],["Pillar 1: hygiene + KFD hardening","A−","Concrete and correctly first; add HTTP auth"],["Pillar 2: universal plug-and-play","B+","Right direction; too much for weeks 2–6"],["Pillar 3: moonshots","C+","8× dual-hive still crosses PCIe; 1,000 tok/s needs its workload stated"],["Pillar 4: beyond chat","C","Flux target needs 97% of INT8 peak; HPC lacks a way for existing apps to call it"],["Sourcing + presentation","C−","Citation padding, [span_] export corruption, unverified 2026 papers"]];
+document.getElementById('grades').innerHTML=G.map(r=>`<tr><td data-l="Area">${esc(r[0])}</td><td data-l="Grade" class="g">${esc(r[1])}</td><td data-l="Why">${esc(r[2])}</td></tr>`).join('');
+const E=["Flux.1-dev 2.42 s/it needs 51.9 TOPS sustained, 97% of the 53.6 TOPS peak. Realistic: 3.6–4.7 s/it on 1× MI50.","An XGMI hive tops out at 4 cards, so 8× MI50 is two hives over PCIe. Use TP=4 × 2 replicas, or TP=4 × PP=2.","A 25–35% RAZOR default conflicts with a 98% quality floor. Only ~10–15% pruning fits.","Activation shipping leaves out per-layer GPU↔CPU round trips (0.5–1.4 ms/tok when misses are common).","Radeon Pro VII is listed with ECC 'Off'; AMD markets it with ECC.","XGMI: quote AMD's 'up to 184 GB/s P2P', not 2 × 100 GB/s. Hive prices leave out the bridge and the chassis.","FP64 for OpenFOAM/GROMACS needs a BLAS/FFTW-compatible shim to reach existing codes."];
+document.getElementById('errors').innerHTML=E.map(x=>`<li>${esc(x)}</li>`).join('');
+const V=["arXiv 2609.04244 (MonoMoE), 2609.19969 (DeepSeek-V4.1-Flash), 2609.30465 (RAZOR), 2608.02989 (AcceptMoE), 2605.10453 (SlimSpec)","'ROCm 10.0 changelog': ROCm 7.0 shipped Sep 2025, so check the version","DeepSeek-V4.1-Flash '8B active in prefill, 16B in decode' is unusual","Linux 7.0 vm_block_size / vm_size hazards: reproduce before doctor flags them"];
+document.getElementById('verify').innerHTML=V.map(x=>`<li>${esc(x)}</li>`).join('');
+const GP=["Quality harness (vj-eval): needed to prove 98%","Model advisor: 'what can I run?'","UI","Windows","Stable docking API + licence boundary"];
+document.getElementById('gaps').innerHTML=GP.map(x=>`<li>${esc(x)}</li>`).join('');
+const A=[["Cleanup + hardening (no hand refactor of code the IR replaces)","Phase A","Dec 1–2","Contracts by noon Day 1; your approval is the only blocking human step"],["Quant packaging for any card mix","Phase B","Dec 2–6","Shared planner, CPU-tested; rig only for perf"],["Auto expert cutting + RAM offload, 90% / 98%","Phase B","Dec 3–10","Prune curves by bisection: 3.2 h instead of 11.2 h on Ornith"],["Any model, plug and play","Phase B","Dec 2–10","Critical path: Ornith parity on IR, then families"],["MI60, Pro VII, Radeon VII, MI100","Phase B","Dec 2–10","Code-complete; claimable for qualification the moment hardware is detected"],["Easy run on any Linux MI50 box","Phase B","Dec 1–10","Starts Day 1: needs no rig"],["Advisor, UI, Windows client, docking API","Phase B","Dec 1–10","Starts Day 1: needs no rig"],["Everything else","Phase C","Dec 3–18","Fills idle capacity from Day 3, never ahead of your features"],["552B, platform, SDK freeze","Phase D","Dec 15–21","Then RL / fine-tuning"]];
+document.getElementById('asks').innerHTML=A.map(r=>`<tr><td data-l="Ask"><b>${esc(r[0])}</b></td><td data-l="Wanted" class="nw">${esc(r[1])}</td><td data-l="Scheduled">${esc(r[2])}</td><td data-l="Why">${esc(r[3])}</td></tr>`).join('');
+const TI=[["Tier 1 · gfx906 · Dec 2–10","MI50 16/32 GB, MI60, Radeon Pro VII, Radeon VII. Shared kernels; work is profiles (60 vs 64 CU grids, 16 GB caps, RAS→WARN, USERPTR without large BAR)."],["Tier 2 · gfx908 · code Dec 14","MI100: 120 CUs, 1.23 TB/s, MFMA matrix cores. Port code-complete Dec 10; parity + MFMA prefill once the card arrives (~Dec 28). Different ISA, so it never shares a TP group with MI50."],["Tier 3 · gfx900 · Phase 3, community","MI25, Vega 56/64: no dot-product instructions, ~45% of MI50 bandwidth. Fallback kernels, small models. Polaris (RX 580, MI8) is out of scope."]];
+document.getElementById('tiers').innerHTML=TI.map(t=>`<div class="cell"><h3>${esc(t[0])}</h3><p style="margin:0">${esc(t[1])}</p></div>`).join('');
+const W=[["1 · Windows client (UI + advisor) driving a Linux node","all","Dec 10"],["2 · Live USB / appliance, managed from a Windows browser","all","Dec 17"],["3 · Native Vulkan compute backend, ~50–70% speed","Radeon VII, Pro VII","Beta Dec 18 + Windows card"]];
+document.getElementById('win').innerHTML=W.map(r=>`<tr><td data-l="Path">${esc(r[0])}</td><td data-l="Cards">${esc(r[1])}</td><td data-l="When" class="nw">${esc(r[2])}</td></tr>`).join('');
+
+const F=[["Claude 5x","Architect, integrator, rig operator","Contracts, KFD runtime, transports, AutoCut, merge trains"],["Codex 5x","Heavy implementer","Runner refactor, Universal IR, AutoPack, MI100 port, megakernels"],["Gemini Pro A","Long-context analyst","Repo map, hardware profiles, model advisor + catalog, setup wizard, docs"],["Gemini Pro B","Product surface","vj-eval, web UI, docking API + Python client, Vulkan backend"],["OpenCode Go","Bulk + hygiene","Cleanup, CMake/lint, installer + packages, Windows client, Live USB"],["You","Owner","Contracts, licensing, hardware orders, gate reports, releases"]];
+document.getElementById('fleet').innerHTML=F.map(r=>`<tr><td data-l="Plan" class="nw"><b>${esc(r[0])}</b></td><td data-l="Role">${esc(r[1])}</td><td data-l="Leads">${esc(r[2])}</td></tr>`).join('');
+// ---- planner (port of tools/vegajet_plan.py) ----
+const GPUS={"mi50-32":[32,790],"mi50-16":[16,790],"mi60":[32,810]};
+const AR={1:0,2:7.72,3:11.78,4:15.5,5:19,6:22,7:25,8:28};
+const MODELS=[["Ornith-122B (A10B)",122,10,48,256,8,.93,24,99],["Qwen3-235B-A22B",235,22,94,128,8,.94,188,99],["DeepSeek-V3 671B",671,37,61,256,8,.96,70,99],["GLM-4.5-Air 106B",106,12,46,128,8,.90,184,99],["gpt-oss-120b",117,5.1,36,128,4,.95,72,4.25],["Qwen3-30B-A3B",30,3.3,48,128,8,.90,96,99],["Llama-3.3-70B dense",70,70,80,0,0,0,320,99],["Qwen3-32B dense",32,32,64,0,0,0,256,99]];
+const Q=[["Q8",8.5,.999],["Q6_K",6.56,.997],["Q5_K",5.5,.994],["Q4 DOT8",4.5,.985],["IQ packed",3.5,.965],["VJQ3",3.25,.955],["VJQ2",2.35,.90]];
+const pq=p=>1-.24*p*p, cold=c=>c**2.2;
+function dms(act,L,n,bw){return act/(bw*.85)*1000+2*L*(AR[n]??28)/1000+L*.037}
+function plan(m,vram,bw,n,ram,rbw,qf){
+ const [,tot,act,L,E,k,ef,kv,cap]=m,dense=E===0,kvg=kv*32768/1048576*.53,bud=vram-kvg;
+ const lad=Q.filter(q=>q[1]<=cap+.3&&q[2]>=qf);if(!lad.length||n===0)return null;
+ const tb=dms(act*Math.min(...lad.map(q=>q[1]))/8,L,n,bw);let best=null;
+ for(const [qn,bpw,qr] of lad){const size=tot*bpw/8,a=act*bpw/8;
+  const steps=dense?[0]:Array.from({length:13},(_,i)=>i*.05);
+  for(const p of steps){const q=qr*pq(p);if(q<qf)break;const kept=size*(1-ef*p),of=Math.max(0,kept-bud);
+   if(dense&&of>0)break;if(of>ram*.85)continue;const eg=dense?kept:kept*ef,cf=eg?Math.min(1,of/eg):0,mi=cold(cf);
+   const tc=mi?mi*a*ef/rbw*1000:0,ts=mi?L*(1-(1-mi)**Math.max(k,1))*.015:0,t=Math.max(dms(a,L,n,bw),tc)+ts,sp=tb/t;
+   const c={qn,p,q,of,tok:1000/t,sp},ok=sp>=.9,sc=[ok?1:0,ok?q:sp,-p];
+   if(!best||sc[0]>best.sc[0]||(sc[0]===best.sc[0]&&(sc[1]>best.sc[1]||(sc[1]===best.sc[1]&&sc[2]>best.sc[2]))))best={sc,c};
+   if(ok)break;}}
+ return best&&best.c;}
+function run(){
+ let vram=0,bw=0,n=0;
+ for(const g in GPUS){const v=+document.getElementById('g_'+g).value;document.getElementById('o_'+g).textContent=v;n+=v;vram+=v*(GPUS[g][0]-1.6);bw+=v*GPUS[g][1];}
+ const ram=+document.getElementById('ram').value||0,rbw=+document.getElementById('rambw').value,qf=+document.getElementById('qf').value;
+ document.getElementById('rig').textContent=n?`${n} card${n>1?'s':''} · ${vram.toFixed(1)} GB usable VRAM · ${bw} GB/s aggregate`:'Add at least one card.';
+ const rows=MODELS.map(m=>[m[0],n?plan(m,vram,bw,Math.min(n,8),ram,rbw,qf):null]).sort((a,b)=>(b[1]?b[1].tok:-1)-(a[1]?a[1].tok:-1));
+ document.getElementById('res').innerHTML=rows.map(([nm,c])=>c?`<tr><td data-l="Model">${esc(nm)}</td><td data-l="Plan" class="nw">${esc(c.qn)}${c.p?` · prune ${Math.round(c.p*100)}%`:''}</td><td data-l="RAM offload" class="nw">${c.of.toFixed(1)} GB</td><td data-l="tok/s" class="nw"><b>${Math.round(c.tok)}</b></td><td data-l="Speed" class="sp"><div class="spbar"><i class="${c.sp<.9?'low':''}" style="width:${Math.min(100,c.sp*100)}%"></i><b></b></div><span class="nw" style="font-size:12px">${Math.round(c.sp*100)}%</span></td><td data-l="Quality" class="nw">${(c.q*100).toFixed(1)}%</td></tr>`:`<tr><td data-l="Model">${esc(nm)}</td><td data-l="Plan" colspan="5" class="bad">Does not fit at this quality floor</td></tr>`).join('');
+}
+document.getElementById('ctl').addEventListener('input',run);
+document.getElementById('ctl').addEventListener('submit',e=>e.preventDefault());
+run();
+}
+</script>

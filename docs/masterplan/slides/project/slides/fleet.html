@@ -1,0 +1,13 @@
+<section id="fleet" class="steel">
+<h2>One conductor, six workers, one board</h2>
+<table style="font-size:26px">
+<tr><th style="width:24%">Session</th><th style="width:26%">Plan</th><th>Does</th></tr>
+<tr><td>conductor</td><td>Claude 5x</td><td>Gates, reverts, splits, re-plans, 08:00 report</td></tr>
+<tr><td>claude-w</td><td>Claude 5x</td><td>Runtime, transports, AutoCut</td></tr>
+<tr><td>codex-1, codex-2</td><td>Codex 5x</td><td>Universal IR, planner, AutoPack, MI100</td></tr>
+<tr><td>gemini-a, gemini-b</td><td>Gemini Pro ×2</td><td>Advisor, setup, docs · eval, UI, API</td></tr>
+<tr><td>opencode-1</td><td>OpenCode Go</td><td>Hygiene, CI, installer, Windows client</td></tr>
+</table>
+<p class="small">Agents claim the highest-priority ready task from a git board · claims are atomic · 90-minute leases free stalled tasks · no agent approves its own vendor’s PR · green PRs merge continuously</p>
+<aside>The board is a branch of the repo with one file per task. Claims go through git push, so two agents can never take the same task; this was race-tested with six simultaneous agents. Paste-ready conductor and worker prompts are in 04_HARNESS_RUNBOOK.md.</aside>
+</section>

@@ -1,0 +1,43 @@
+:root{--ink:#121518;--soft:#4a535b;--steel:#d5dbe0;--paper:#f4f6f7;--red:#e8251a;--night:#14171a;--nightsoft:#a9b3bb;--line:#b7c0c7}
+section{padding:128px;background:#f4f6f7;color:#121518;font-family:'Inter',Arial,sans-serif;display:flex;flex-direction:column;gap:40px;counter-increment:page}
+section.steel{background:#d5dbe0}
+section.night{background:#14171a;color:#eef1f3}
+h1,h2,h3{font-family:'Inter Tight',Arial,sans-serif;letter-spacing:-0.02em;margin:0}
+h1{font-size:120px;font-weight:700;line-height:1.02}
+h2{font-size:72px;font-weight:600;line-height:1.06}
+h3{font-size:44px;font-weight:600;line-height:1.1}
+p{margin:0;font-size:32px;line-height:1.4}
+.sub{font-size:44px;line-height:1.25;color:#4a535b}
+.night .sub{color:#a9b3bb}
+.small{font-size:24px;color:#4a535b}
+.night .small{color:#a9b3bb}
+.eyebrow{font-size:24px;font-weight:600;color:#c41c12}
+.night .eyebrow{color:#ff5a4f}
+.row{display:flex;gap:2px;background:#b7c0c7;border:2px solid #b7c0c7}
+.cell{flex:1;background:#ffffff;padding:36px 36px 40px;display:flex;flex-direction:column;gap:14px}
+.steel .cell{background:#f4f6f7}
+.cell .big{font-family:'Inter Tight',Arial,sans-serif;font-size:96px;font-weight:700;line-height:1;letter-spacing:-0.02em}
+.cell .lbl{font-size:28px;line-height:1.35;color:#4a535b}
+.cell .txt{font-size:28px;line-height:1.4;color:#4a535b}
+.cell .tag{font-size:24px;font-weight:600;color:#c41c12}
+.redtxt{color:#c41c12}
+.night .redtxt{color:#ff5a4f}
+table{width:100%;font-size:28px;color:#121518}
+.bars{display:flex;flex-direction:column;gap:34px}
+.bar{display:flex;flex-direction:column;gap:12px}
+.bar p{font-size:28px;color:#eef1f3}
+.track{height:44px;background:#2a2f34;display:flex}
+.fill{height:44px;background:#eef1f3}
+.fill.miss{background:#ff5a4f}
+.grow{flex:1}
+.footer{position:absolute;left:128px;bottom:64px;width:1664px;font-size:24px;color:#4a535b}
+.night .footer{color:#a9b3bb}
+.lane{display:flex;gap:2px}
+.stop{flex:1;display:flex;flex-direction:column;gap:12px;border-top:8px solid #121518;padding-top:22px}
+.stop.hot{border-top:8px solid #e8251a}
+.stop .d{font-family:'Inter Tight',Arial,sans-serif;font-size:44px;font-weight:700;letter-spacing:-0.02em}
+.stop .w{font-size:24px;line-height:1.35;color:#4a535b}
+.cover-title{max-width:1500px}
+@keyframes rise{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:translateY(0)}}
+.rise{animation:rise 520ms ease-out both}
+.d1{animation-delay:120ms}.d2{animation-delay:240ms}.d3{animation-delay:360ms}.d4{animation-delay:480ms}

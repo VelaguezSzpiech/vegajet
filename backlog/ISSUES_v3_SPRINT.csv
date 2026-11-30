@@ -1,0 +1,55 @@
+id,title,phase,priority,caps,preferred,lead_agent,reviewer,deps,est_h,rig,start_day,due_day,acceptance
+VJ-100,Freeze CONTRACTS.md + headers + CODEOWNERS (by 12:00),A,0,systems;cpp,claude,Claude,Codex,,4,none,1,1,headers compile; every lane brief references its header
+VJ-101,Repo map + refactor list (REPO_MAP.md),A,1,analysis,gemini,Gemini A,Claude,,4,none,1,1,<=25 PR-sized items with file:line
+VJ-102,Hygiene sweep: branches/AGPL release/PolyForm/PR#1/Discussions/METRICS_MANIFEST/DCO,A,1,bulk,opencode,OpenCode,Claude,,4,none,1,1,CI green; privacy audit 0
+VJ-103,OWNER: licensing decision + express-order MI100 / MI60 or Pro VII / XGMI bridge / 2nd test box,A,0,owner,owner,Owner,-,,1,none,1,1,LICENSING.md merged; orders placed
+VJ-104,OWNER: approve contracts (only blocking human step),A,0,owner,owner,Owner,-,VJ-100,1,none,1,1,contract PR merged by 14:00
+VJ-105,Golden references: logits dumps + parity vectors + perf baseline + hw_profile (cached artifacts),A,0,systems,claude,Claude,Codex,,3,night,1,1,artifacts published to rig-results/golden
+VJ-106,Unified config + error type + logger,A,1,cpp,codex,Codex,Claude,VJ-104,5,none,2,2,all CLI paths use it
+VJ-107,T-25 power fix + AQL deadlock patch + ELF zero-spill assert in load_hsaco,A,1,systems;kernels,claude,Claude,Codex,VJ-104,6,card,2,2,10k-dispatch soak no hang; bad hsaco refused
+VJ-108,doctor Linux 6.12-7.0 checks + API keys / localhost default,A,1,cpp;bulk,opencode,OpenCode,Claude,VJ-104,4,none,2,2,WARN-not-FAIL; 401 without key
+VJ-109,CMake presets + format/lint + CI gfx906/gfx908 matrix + CPU reference test harness,A,1,bulk;cpp,opencode,OpenCode,Codex,,6,none,1,2,CI matrix green; CPU tests run without GPU
+VJ-110,Freeze ornith_gpu.cpp as legacy oracle; merge staged sidecar/Codex code behind flags (no hand refactor of code the IR replaces),A,1,cpp,codex,Codex,Claude,VJ-101,4,none,2,2,flags default OFF; CI green
+VJ-111,Phase A gate -> tag v0.1.3,A,0,conductor,claude,Claude,Owner,VJ-105;VJ-106;VJ-107;VJ-108;VJ-109;VJ-110,1,night,2,2,175.6 tok/s ±1%; 129/129; 0 spill; 0 ECC
+VJ-200,Shared planner core in C++ (AutoPack + AutoCut + fit use one solver) with CPU tests vs vegajet_plan.py,B,0,cpp,codex,Codex,Claude,VJ-104,8,none,2,3,matches prototype on 50 fixtures
+VJ-201,AutoPack: BW-proportional sharding + .vjpack cache + serve wiring,B,1,cpp;systems,codex,Codex,Claude,VJ-200,10,card,3,5,>=175 tok/s; cold start <=60 s; ±10% prediction
+VJ-202,vj-eval harness (KLD + 6-task suite; screening mode 100 items),B,1,python;eval,gemini,Gemini B,Claude,,8,none,1,3,reruns ±0.3 pt; runs against any /v1 endpoint
+VJ-203,vj-eval reference runs (Ornith night; 30B-A3B + gpt-oss on 1-card lanes by day),B,0,eval,gemini,Gemini B,Claude,VJ-202;VJ-111,4,night,3,4,reference JSON published
+VJ-204,Universal IR: Ornith on IR with bit-exact parity (CRITICAL PATH),B,0,cpp;kernels,codex,Codex,Claude,VJ-104;VJ-105,24,card,2,6,129/129 parity; <=1% perf loss
+VJ-205,Universal IR: dense + MoE + gpt-oss (MXFP4) families (CRITICAL PATH),B,0,cpp;kernels,codex,Codex,Claude,VJ-204,18,card,6,9,logit cosine >=0.9999 x4 families
+VJ-206,vegajet score -> .vjscore; q(p) by bisection (3 screens + 1 full),B,0,systems;eval,claude,Claude,Gemini B,VJ-203,8,night,4,6,measured curves for 2 models
+VJ-207,AutoCut solver + refusal/explain on shared planner,B,1,cpp,claude,Claude,Codex,VJ-200,6,none,3,4,matches prototype; refusal fires
+VJ-208,Cold-expert CPU path: pinned ring + AVX2/512 VJ unpack + SDMA return,B,0,systems;cpp,claude,Claude,Codex,VJ-104,20,card,3,8,measured tok/s ±10% of plan
+VJ-209,AutoCut general via IR + capacity mode (CRITICAL PATH),B,0,systems;cpp,claude,Claude,Codex,VJ-205;VJ-206;VJ-207;VJ-208,10,night,9,10,>=2 MoE models pass measured gates
+VJ-210,gfx906 family profiles + recorded sysfs fixtures,B,1,cpp;bulk,opencode,OpenCode,Gemini A,VJ-104,6,none,2,4,fixture tests pass
+VJ-211,USERPTR staging transport (no large BAR),B,1,systems,codex,Codex,Claude,VJ-104,12,card,3,6,parity with peer BAR disabled
+VJ-212,gfx908 (MI100) build + port code-complete,B,2,cpp;kernels,codex,Codex,Claude,VJ-109,16,none,4,10,CI gfx908 build 0 spill
+VJ-213,doctor --report + vegajet qualify (community qualification),B,2,cpp;bulk,opencode,OpenCode,Claude,VJ-108,6,none,3,5,anonymised report validated
+VJ-214,vegajet fit + signed catalog repo (hourly discovery / daily scores),B,1,python;analysis,gemini,Gemini A,Claude,,10,none,1,4,signature verified; ±10% on rig
+VJ-215,Embedded Web UI (Rig/Advisor/Plan/Chat/API/Logs),B,1,frontend,gemini,Gemini B,Claude,,20,none,1,8,end-to-end without CLI
+VJ-216,Windows client vegajet.exe (remote node),B,2,frontend;packaging,opencode,OpenCode,Gemini B,VJ-215,10,none,6,9,connects to rig over LAN
+VJ-217,Installer + AppImage + deb/rpm/OCI with SHA-256 hsaco bundle,B,1,packaging,opencode,OpenCode,Claude,,12,none,1,5,installs with zero ROCm on 3 distros
+VJ-218,vegajet setup wizard + doctor --fix + models + service,B,1,cpp;python,gemini,Gemini A,Claude,VJ-217;VJ-214,14,card,4,8,fresh box to first token <10 min
+VJ-219,vegajet bench + error-message catalogue + auto defaults,B,1,cpp;bulk,opencode,OpenCode,Codex,VJ-111,10,card,4,8,every KFD error maps to a fix
+VJ-220,Quickstart + Troubleshooting docs tested on 3 distros,B,2,docs,gemini,Gemini A,OpenCode,VJ-218,6,none,8,10,scripted test passes
+VJ-221,OpenAPI spec + Python client (MIT) + C ABI draft + router recipes,B,1,python;docs,gemini,Gemini B,Claude,VJ-104,12,card,4,9,3 recipes pass smoke tests
+VJ-222,Phase B gate -> tag v0.2.0 Plug & Play,B,0,conductor,claude,Claude,Owner,VJ-201;VJ-209;VJ-210;VJ-211;VJ-212;VJ-213;VJ-214;VJ-215;VJ-216;VJ-218;VJ-219;VJ-220;VJ-221,1,night,10,10,all Phase B acceptance met
+VJ-300,XGMI 2.0 KFD transport (code; qualification waits for bridge),C,3,systems,claude,Claude,Codex,VJ-211,14,none,5,12,unit + loopback tests pass
+VJ-301,XGMI qualification,C,3,systems,claude,Claude,Codex,VJ-300,4,hw:xgmi-bridge,12,14,3x MI50 >205 tok/s raw
+VJ-302,SuffixDecoding default-ON (CPU-side suffix trees + adaptive governor),C,3,cpp,claude,Claude,Codex,VJ-104,12,card,3,9,lossless; no slowdown on prose
+VJ-303,SlimSpec draft head + DSpark/D-Loop drafter + opt-in AcceptMoE,C,3,cpp;kernels,claude,Claude,Codex,VJ-205,20,card,11,16,lossless default; opt-in documented
+VJ-304,VJQ3_DOT8 / VJQ2_DOT8 formats + AutoPack integration,C,3,kernels;cpp,codex,Codex,Claude,VJ-201,16,card,8,14,0 spill; measured vj-eval quality
+VJ-305,MonoMoE weight-major persistent megakernels,C,3,kernels,codex,Codex,Claude,VJ-205,24,card,11,16,+10% decode on MoE
+VJ-306,AutoCut v2 runtime hot-expert LRU promoter,C,3,systems,claude,Claude,Codex,VJ-209,12,card,11,15,+10% on skewed workloads
+VJ-307,MI100 qualification + MFMA prefill,C,3,kernels,codex,Codex,Claude,VJ-212,16,hw:mi100,11,18,parity; prefill >=2x MI50
+VJ-308,VegaJet Live USB appliance,C,3,packaging,opencode,OpenCode,Gemini A,VJ-217,12,none,5,12,boots on 3 boards
+VJ-309,Vulkan compute backend (Windows-native) for Radeon VII/Pro VII: code + CI,C,3,kernels;cpp,gemini,Gemini B,Codex,VJ-205,30,none,6,17,passes Vulkan CI on Linux RADV
+VJ-310,Vulkan backend Windows qualification (beta),C,3,kernels,gemini,Gemini B,Codex,VJ-309,6,hw:radeon-vii-windows,17,18,>=50% of KFD tok/s
+VJ-311,Pipeline parallel over 10GbE,C,3,systems,codex,Codex,Claude,VJ-205,12,card,12,17,PP=2 adds <0.2 ms/tok (loopback ok)
+VJ-312,gfx900 fallback kernels (community),C,4,kernels;bulk,opencode,OpenCode,Codex,VJ-205,16,hw:gfx900,10,18,serves 30B MoE on MI25
+VJ-313,Phase C gate -> tag v0.3.0,C,0,conductor,claude,Claude,Owner,VJ-302;VJ-303;VJ-304;VJ-305;VJ-306;VJ-308;VJ-309;VJ-311,1,night,18,18,code-complete items pass gates; hw items qualified or flagged
+VJ-400,552B-class capacity mode: io_uring Engram loader + DDR activation shipping at scale,D,4,systems,claude,Claude,Codex,VJ-209;VJ-304,20,night,15,20,interactive >=20 tok/s on 4-8 cards (or emulated)
+VJ-401,RoCEv2 multi-node transport,D,4,systems,codex,Codex,Claude,VJ-311,16,hw:roce-nics,17,21,2-node TP AR <6 us
+VJ-402,Disaggregated prefill/decode + radix prefix cache,D,4,cpp,gemini,Gemini B,Claude,VJ-221,16,card,15,21,shared-prefix reuse measured
+VJ-403,Extract libvegajet-kfd + freeze sdk-v1,D,4,cpp,codex,Codex,Claude,VJ-221,12,none,17,21,ABI checker in CI
+VJ-404,v1.0-rc gate,D,0,conductor,claude,Claude,Owner,VJ-400;VJ-402;VJ-403;VJ-313,1,night,21,21,all gates; release notes

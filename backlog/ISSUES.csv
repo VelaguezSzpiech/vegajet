@@ -1,0 +1,39 @@
+id,title,train,due,area,estimate_days,depends_on,acceptance
+VJ-001,Verify/delete 6 leaked remote branches (git ls-remote),v0.1.3,2026-12-02,hygiene,0.5,,ls-remote shows only main + release tags
+VJ-002,Publish AGPL-3.0-only GitHub Releases v0.1.2/v0.1.3; purge PolyForm text,v0.1.3,2026-12-03,legal,0.5,,gh release list shows AGPL; grep PolyForm = 0
+VJ-003,Decide CLA vs DCO and SDK licence boundary (LICENSING.md),v0.1.3,2026-12-03,legal,0.5,,LICENSING.md merged
+VJ-004,Close stale PR #1; enable Discussions; open 4 roadmap issues + gfx906 tester call,v0.1.3,2026-12-02,community,0.25,,Discussions live
+VJ-005,Fix T-25 rolling power telemetry 0.0 W,v0.1.3,2026-12-04,runtime,1,,power > 0 W under load on all cards
+VJ-006,Merge fix_aql_ring_deadlock.patch + AQL header-last invariant test,v0.1.3,2026-12-04,runtime,1,,10k-dispatch soak no hang
+VJ-007,ELF .amdhsa.kernels note parser in load_hsaco: assert 0 spill / gfx906 / VGPR/LDS caps,v0.1.3,2026-12-05,runtime,1.5,,bad hsaco refused with clear error
+VJ-008,vegajet doctor: Linux 7.0 amdgpu param + group membership checks (WARN not FAIL),v0.1.3,2026-12-05,cli,1,,doctor output on 6.12 and 7.0
+VJ-009,contrib/os sanitized systemd/udev/sysctl templates; split personal vs default power policy,v0.1.3,2026-12-06,os,0.5,,privacy_audit.sh 0 hits
+VJ-010,METRICS_MANIFEST.json + README counts generated from it,v0.1.3,2026-12-06,docs,0.5,,CI fails on count drift
+VJ-011,HTTP API keys + bind 127.0.0.1 default,v0.1.3,2026-12-06,server,1,,remote request without key -> 401
+VJ-012,vegajet fit (port tools/vegajet_plan.py; bundled catalog snapshot),v0.1.3,2026-12-07,advisor,1.5,,prediction within ±3% of 175.6 tok/s on ref rig
+VJ-020,AutoPack budget + knapsack planner in C++,v0.1.4,2026-12-09,autopack,2,VJ-012,plan printed for 5 rig configs
+VJ-021,BW-proportional shard snapping (largest remainder; b=32),v0.1.4,2026-12-10,autopack,1,VJ-020,>=95% of sum measured BW on mixed rig
+VJ-022,.vjpack writer/reader + cache invalidation by unique_id,v0.1.4,2026-12-11,autopack,1.5,VJ-020,cold start <=60 s for 122B
+VJ-023,vj-eval v1: KLD + 6-task mini suite + per-task delta report,v0.1.4,2026-12-14,eval,3,,reproducible scores ±0.3 pt across runs
+VJ-024,AutoPack qualification on 3x MI50-32 and 2x MI50-16 (masked),v0.1.4,2026-12-13,qa,1,VJ-022,129/129 parity; >=175 tok/s
+VJ-030,gfx906 family profiles: MI50-16 / MI60 / Pro VII / Radeon VII,v0.1.5,2026-12-19,hardware,3,VJ-020,community-verified on >=1 card each
+VJ-031,USERPTR COHERENT-WC staging transport (no large BAR),v0.1.5,2026-12-19,transport,3,,AR works with BAR0=256MB
+VJ-032,vegajet score: router stats + expert scoring -> .vjscore,v0.1.5,2026-12-20,autocut,3,VJ-023,.vjscore for Ornith + Qwen3-30B-A3B
+VJ-033,Measured q(p) prune curves via vj-eval,v0.1.5,2026-12-22,autocut,2,VJ-032,curve replaces placeholder
+VJ-034,Cold-expert CPU path: pinned ring + AVX2 VJ unpack + SDMA return,v0.1.5,2026-12-30,autocut,5,VJ-032,measured tok/s within ±10% of planner
+VJ-035,AutoCut refusal/explain messages,v0.1.5,2026-12-30,autocut,0.5,VJ-034,fires on infeasible rig
+VJ-036,Web UI MVP (Rig / Advisor / Plan / Chat / API / Logs),v0.1.5,2027-01-03,ui,6,VJ-011,usable end-to-end without CLI
+VJ-037,vegajet-catalog repo: hourly discovery + daily signed publish,v0.1.5,2026-12-23,advisor,3,VJ-012,signature verified by client
+VJ-038,Windows client vegajet.exe (UI + advisor + remote node),v0.1.5,2027-01-04,windows,3,VJ-036,connects to Linux node on LAN
+VJ-040,Universal Micro-IR + Fusion PassManager to production,v0.2.0,2027-01-18,ir,10,,4 families zero model-specific .hip
+VJ-041,2-block bytecode VM (<24 KiB .text; <=64 VGPR; 0 spill),v0.2.0,2027-01-25,ir,8,VJ-040,no regression vs v0.1.4
+VJ-042,AutoCut general via IR (all MoE families),v0.2.0,2027-01-28,autocut,4,VJ-040;VJ-034,3 MoE families pass
+VJ-043,Docking SDK v1: OpenAPI + C ABI header + plugin hooks,v0.2.0,2027-01-30,sdk,6,,sdk-v1 tag; 3 reference docks in CI
+VJ-044,Zero-ROCm AppImage / .deb / OCI with SHA-256 hsaco bundle,v0.2.0,2027-01-30,packaging,4,,install->serve <60 s on stock Ubuntu/Fedora
+VJ-050,MI100 gfx908 rebuild + parity,v0.3.0,2027-02-22,hardware,10,VJ-041,parity + >= MI50 tok/s
+VJ-051,MI100 MFMA prefill GEMMs,v0.3.0,2027-03-22,hardware,12,VJ-050,prefill >=2x MI50
+VJ-052,VegaJet Live USB appliance image,v0.3.0,2027-03-15,windows,8,VJ-044,boots on 3 motherboards; UI reachable from Windows
+VJ-053,XGMI 2.0 KFD transport,v0.3.0,2027-03-29,transport,10,,3x MI50 >205 tok/s raw
+VJ-054,AutoCut v2 runtime hot-expert LRU promoter,v0.3.0,2027-03-29,autocut,6,VJ-042,+10% tok/s on skewed workloads
+VJ-060,Windows Vulkan compute backend beta (Radeon VII/Pro VII),v0.4.0,2027-05-31,windows,25,VJ-041,>=50% of KFD path tok/s
+VJ-061,gfx900 fallback kernels (community),v0.4.0,2027-05-31,hardware,15,VJ-041,MI25 serves 30B MoE

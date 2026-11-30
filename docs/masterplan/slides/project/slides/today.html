@@ -1,0 +1,13 @@
+<section id="today" class="steel">
+<h2>v0.1.2 is a measured result, not a promise</h2>
+<div class="row">
+<div class="cell rise"><p class="big">175.6</p><p class="lbl">tok/s raw single-stream decode, 122B MoE on 3× MI50 (≈3.8× llama.cpp)</p></div>
+<div class="cell rise d1"><p class="big">412–418</p><p class="lbl">tok/s lossless Hybrid speculative decode on repeated-code work</p></div>
+</div>
+<div class="row">
+<div class="cell rise d2"><p class="big">129/129</p><p class="lbl">bit-exact parity; 149/149 ctests</p></div>
+<div class="cell rise d3"><p class="big">0 B</p><p class="lbl">private spill across 199 gated kernels</p></div>
+<div class="cell rise d4"><p class="big">0 / 0</p><p class="lbl">UE / DE across six HBM2/SRAM RAS blocks</p></div>
+</div>
+<aside>Everything on this slide is measured on the reference rig: three MI50 32 GB cards, no ROCm, straight to /dev/kfd. Note the speculative figure is on a repeated-code workload; always say that when quoting it.</aside>
+</section>

@@ -1,0 +1,9 @@
+<section id="tiers" class="steel">
+<h2>Silicon tiers: the ISA decides the effort</h2>
+<div class="row" style="flex:1">
+<div class="cell rise"><p class="tag">Tier 1 · gfx906 · Dec 4–14</p><h3>MI50, MI60, Pro VII, Radeon VII</h3><p class="txt">Shared kernels. Work is profiles: 60 vs 64 CU grids, 16 GB caps, RAS warnings, a fallback for boards without large BAR.</p></div>
+<div class="cell rise d1"><p class="tag">Tier 2 · gfx908 · code Dec 14</p><h3>MI100</h3><p class="txt">120 CUs, 1.23 TB/s, MFMA matrix cores. Port code-complete Dec 14; parity and MFMA prefill when the card arrives. Never mixed into one TP group with MI50.</p></div>
+<div class="cell rise d2"><p class="tag">Tier 3 · gfx900 · Phase C, community</p><h3>MI25, Vega 56/64</h3><p class="txt">No dot-product instructions, ~45% of MI50 bandwidth. Fallback kernels for small models. Polaris stays out of scope.</p></div>
+</div>
+<aside>Ask the community to qualify cards we don’t own: vegajet doctor --report, opt-in upload, three independent passes earns a community-verified badge. Buying one used MI100 for development is worth it.</aside>
+</section>
