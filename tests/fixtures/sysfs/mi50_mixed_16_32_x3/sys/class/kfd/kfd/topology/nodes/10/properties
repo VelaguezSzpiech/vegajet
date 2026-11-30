@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+gfx_target_version 90006
+simd_count 240
+device_id 26273
+vendor_id 4098
+drm_render_minor 137

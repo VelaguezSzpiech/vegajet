@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Hardware lane technical plan
 
-Status: planning only; no GPU qualification is implied. VJ-104 remains a formal
+Status: VJ-210 and the CPU part of VJ-213 done in branch; no GPU qualification
+is implied. VJ-104 remains a formal
 integration gate; the owner authorized branch-only preparatory work before it.
 Existing `hw::Profile` and `hw::Gpu` remain the inventory contract. Never expose
 hardware identifiers or location in a community report; no card is supported
@@ -127,8 +128,7 @@ registered names):
 ```sh
 cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-lane -j2 --target test_gpu_family vegajet
-ctest --test-dir build-lane -R '^(hwprof_.*|vegajet_cli_help|vegajet_doctor_dry_run)$' --output-on-failure
-bash tools/privacy_audit.sh
+ctest --test-dir build-lane -R '^(test_gpu_family|test_hardware_report|vegajet_cli_help|vegajet_doctor_dry_run|test_cli_reference)$' --output-on-failure
 ```
 
 Run the existing tests of every modified target as well. On a suitable rig,
@@ -141,7 +141,72 @@ then queue the smallest hardware test and attach its observed evidence.
 
 ## Done in this branch
 
-This document records the plan only. The VJ-210 and VJ-213 implementations,
-CPU test results, privacy audit and commit status must be recorded from actual
-execution; they are not established by this document. No GPU or bridge test,
-remote CI, approval, qualification, parity or performance result is claimed.
+VJ-210 and CPU VJ-213 are **done in branch**, not hardware-supported:
+
+- `vj_gpu_family` is a standalone CPU static library (no `vegajet_core` link).
+  `core/gpu_family.*` classifies six nominal variants, separates exact byte/CU
+  inventory from SKU defaults, and keeps unknown/mixed-ISA cases explicit.
+  Revision -1 means no validated revision selector; byte revisions are accepted
+  but conflicting KFD/DRM revisions fail closed. Shared IDs use CU/memory and,
+  for Pro VII, its AMD subsystem discriminator. Up to 256 MiB reserved VRAM below
+  nominal is tolerated for SKU matching; actual bytes are never rounded in output.
+- Seven synthetic fixture trees cover the five requested cases plus Pro VII and
+  unknown. CPU tests cover malformed/missing properties, wrong vendor/device/ISA,
+  revision mismatch, duplicate DRM mapping, numeric node sorting, local memory
+  summation/overflow, exact reserved bytes, and mixed-ISA warnings.
+- `doctor --report [--root DIR]` prints versioned anonymized JSON;
+  `qualify [--root DIR] [--out FILE]` exclusively creates a CPU skeleton (default
+  `qualification.json`). Absent KFD gives `needs-rig`, present KFD gives `not-run`:
+  neither claims GPU execution. No GPU device is opened or selected. CLI tests
+  parse both JSON outputs, check destination/symlink refusal and identifiers.
+- `cmake/lanes/hwprof.cmake` adds only this lane's library/tests and CLI linkage.
+  No public contract, runtime selection, calibrated profile or top-level CMake
+  was modified. `release/docs/CLI_REFERENCE.md` documents all fields/units and
+  the existing CLI reference test now includes `qualify`. Four previously
+  undocumented sampler/loader environment variables were documented to repair
+  the pre-existing reference drift observed in that test.
+- Release Ninja configuration and the targeted `test_gpu_family vegajet -j2`
+  build succeeded; the anchored five-test command above passed all five tests.
+  The branch diff privacy scan is the required gate here; the full-history
+  privacy audit is known to fail on history unrelated to this branch.
+
+### Exact remaining rig sequence (not executed here)
+
+1. On each SKU, first run the CPU-built inventory binary, inspect family/CU/exact
+   bytes against local inventory, and ensure the exported JSON has no identity:
+   `build-lane/vegajet doctor --report > inventory.json`.
+   Run `build-lane/vegajet qualify --out qualification.json` once in a new results
+   directory. With KFD present its steps must remain `not-run`, not passed.
+2. The owner supplies a GPU-enabled binary (`RIG_BIN`), matching code objects
+   (`HSACO_DIR`), an approved model (`MODEL`) and golden capture (`GOLDEN_DIR`).
+   For each selected single card, use the following exact commands; card zero
+   is an example selection, not an instruction to reserve all cards:
+
+   ```sh
+   tools/rig_queue.sh --cards 0 --timeout 1800 --label hwprof-soak -- \
+     "$RIG_BIN" soak --gpu 0 --seconds 600 --gib 12 --hsaco-dir "$HSACO_DIR"
+   VEGAJET_HSACO_DIR="$HSACO_DIR" python3 tools/golden_capture.py --model "$MODEL" --vegajet "$RIG_BIN" \
+     --tp 1 --cards 0 --decode-tokens 129 --out rig-results/hwprof-candidate
+   python3 tools/golden_compare.py "$GOLDEN_DIR" rig-results/hwprof-candidate \
+     --max-drop-pct 1 --json
+   python3 tools/token_compare.py "$GOLDEN_DIR/parity_code.tokens" \
+     rig-results/hwprof-candidate/parity_code.tokens --json
+   ```
+
+   `golden_capture.py` reserves its own jobs through `rig_queue.sh`; do not nest
+   the wrapper. A reference for the same SKU is required; do not waive hardware
+   mismatch or missing artifacts. The explicit `--gpu 0` prevents multi-card
+   initialization during soak. Twelve GiB fits the smallest 16 GiB SKU; this is
+   a diagnostic subset, not full-capacity qualification. MI100 runtime/ISA gating
+   remains VJ-212/VJ-307 work; do not bypass refusals to run these examples.
+3. Capture before/after counters for all six RAS blocks under the same rig
+   reservation, require 0 UE/DE delta and retain the queue JSON plus raw private
+   rig evidence. The existing soak only observes UMC CE and cannot certify that
+   gate alone. Require 129/129 exact reference parity, 0 B private segment/spill
+   from the load/ISA gates, and no greater than 1% perf regression. Failed or
+   unavailable gates stay pending; CPU JSON cannot set them to passed.
+4. Review sanitized evidence before manually attaching any qualification record.
+   No automatic GPU qualification runner or uploader is implemented here. Three
+   independent accepted community runs remain necessary for community verified
+   status. USERPTR, XGMI, MFMA performance, remote CI, owner contract approval
+   and all actual support declarations are still open, not implied by this work.

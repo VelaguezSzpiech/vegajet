@@ -18,6 +18,7 @@ vegajet --version | -v
 | `autocut` | Shared-planner estimate/refusal with `--explain`; no pruning or offload execution | no |
 | `bench` | `plan`, then the GPU bench (tg128 raw, pp512 / pp2048, speculative modes, parity, telemetry) | yes |
 | `run` | Tokenize the prompt, plan, execute | yes |
+| `qualify` | Write anonymized CPU qualification skeleton, not GPU evidence | no |
 | `doctor` | Read-only host pre-flight (kernel, firmware, PCIe, power, RAS); optional live link check | no (`--live-link`, `--bench`: yes) |
 | `soak` | HBM2 arena pattern soak and bandwidth audit; `--p2p` peer-to-peer variant | yes |
 | `serve` | OpenAI-compatible HTTP server (chat completions, SSE, tools, reasoning, continuous batching) | yes (except `--mock`) |
@@ -206,16 +207,51 @@ reference rig's strict rule set.
 
 | Flag | Meaning |
 | :--- | :--- |
-| `--json` | Machine-readable report. |
+| `--json` | Machine-readable legacy report. |
+| `--report` | Versioned anonymized family inventory on stdout; no GPU selection, device opens or measurements. Only combines with `--root`. |
 | `--bench` | Calibrate and save the hardware roofline profile (`$HOME/.config/vegajet/hw_profile.json`; GPU). |
 | `--dry-run` | Accepted for symmetry; doctor never writes hardware state. |
 | `--gsf12` | G-SF-12 preflight: zero GPU jobs, guard / fan services stopped. |
 | `--os` | Rules-only OS report: Linux >= 7.0, `amdgpu` `vm_block_size` / `vm_size` / `noretry` on `/proc/cmdline`, and stat-only `/dev/kfd` access; never opens a device node. |
-| `--root DIR` | With `--os`: evaluate the rules against a fixture filesystem root instead of `/`. |
+| `--root DIR` | With `--os` or `--report`: evaluate against a fixture filesystem root instead of `/`. |
 | `--live-link` | Sample the PCIe host link while a GPU kernel runs (idle downclock vs a stuck 2.5 GT/s). |
 | `--seconds N` | Live-link sampling window (default 10, at most 3600). |
 
 Exit codes: 0 no failing check, 1 a check failed or the profile could not be written, 2 unknown option.
+
+## `vegajet qualify`
+
+`vegajet qualify [--root DIR] [--out FILE]` writes a CPU-only qualification skeleton.
+It does not execute GPU jobs or upload anything; existing destinations (including
+symlinks) are refused, not overwritten. New reports use owner-only permissions.
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--root DIR` | Filesystem root for KFD/DRM inventory, kernel release and the existence check for `/dev/kfd`; default `/`. |
+| `--out FILE` | Destination JSON; default `qualification.json` in the current directory. |
+
+Exit codes: 0 report written (not qualified), 1 write/create error, 2 usage error.
+
+### Inventory report schema (version 1)
+
+`doctor --report` emits one JSON object with `schema_version: 1`, `host.kernel`
+(the root's kernel release, or `unknown`), `cards[]` and human-readable `warnings[]`.
+Cards contain `family` (`unknown` when identity is ambiguous), `gfx_target`
+(`gfx906`, `gfx908` or `unknown`), `cu` (actual SIMD count / 4; zero if unknown),
+`vram_bytes` (sum of local banks; zero if unknown) and `nominal` (null if unknown).
+Nominal fields are `source` (always `SKU estimate, not measured`), `vram_gib`
+(binary GiB), `hbm_gbs` (decimal GB/s peak), `cu`, `pcie_gen` (supported generation,
+not trained), `xgmi_capable`, `large_bar_expected` and `default_power_cap_w` (watts,
+not configured). No UID, node number, bus address, hostname, serial, firmware ID
+or machine path is serialized. Missing inventory is an empty array plus warnings,
+not evidence of support or a successful qualification. Report generation exits 0;
+usage errors exit 2 and stdout write errors exit 1.
+
+Qualification uses the same fields and adds `qualified: false` and `gpu_steps[]`
+(`name`, `status`). Steps `parity`, `soak-600s`, `ecc-delta` are `needs-rig` when
+the root has no `/dev/kfd`, otherwise `not-run`. Presence is never execution.
+Mixed-ISA inventories are warned, never converted into one TP profile.
+These reports bypass runtime GPU selection, including `VJ_GPU_DEVICES`.
 
 ## `vegajet soak`
 
@@ -327,6 +363,10 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 | `VEGAJET_PORT` | Shared configuration / server | Port 0..65535; overrides CLI and file. |
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
 | `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
+| `VEGAJET_LOGITS_DUMP` | CPU sampler | Optional debug per-position logprob dump file; unset disables it. |
+| `VEGAJET_LOGITS_DUMP_TOPK` | CPU sampler | Debug dump top-k, clamped to 1..20; default 20. |
+| `VEGAJET_LOGITS_DUMP_ID` | CPU sampler | Debug dump position label; default `pos`. |
+| `VJ_ALLOW_SPILLS` | Code-object loader | `1` waives only nonzero scratch/spill counts, never malformed or missing metadata; default off. Never use for qualification. |
 | `VJ_GPU_DEVICES` | CLI, KFD runtime | GPU selection, same syntax as `--gpu` (`--gpu` wins). |
 | `VJ_SYSFS_ROOT` | `--gpu list`, GPU selection | Alternative root for the KFD topology scan (tests use a synthetic tree). |
 | `VJ_IO_URING` | table prefetch | `0` forces the thread-pool `preadv` backend instead of io_uring. |
