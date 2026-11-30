@@ -78,6 +78,7 @@ for arch in "${ARCHES[@]}"; do
             cmake --build --preset "hsaco-upstream-$2" --target hsaco_upstream_audit' \
         _ "$SRC" "$arch" > "$OUT/build-$arch.log" 2>&1
     cp "$SRC/build/hsaco-upstream-$arch/hsaco/$arch/audit-$arch.json" "$OUT/hsaco/"
+    cp "$SRC/build/hsaco-upstream-$arch/hsaco/$arch/targets.txt" "$OUT/hsaco/targets-$arch.txt"
     ( cd "$SRC/build/hsaco-upstream-$arch/hsaco/$arch" && sha256sum ./*.hsaco ) \
         > "$OUT/hsaco/sha256-$arch.txt"
     echo "OK $arch: $(grep -c 'Building upstream-clang' "$OUT/build-$arch.log") objects built, " \

@@ -152,6 +152,14 @@ add_custom_target(hsaco_upstream_audit
 
 list(LENGTH VJ212_NAMES vj212_built)
 list(LENGTH VJ212_SKIPPED vj212_skipped)
+
+# The explicit list the job compiles, written next to the objects so CI, the nightly archive
+# and a reviewer can read which targets this arch built and which were skipped.
+string(REPLACE ";" "\n" vj212_targets_text "${VJ212_NAMES}")
+string(REPLACE ";" " " vj212_skipped_text "${VJ212_SKIPPED}")
+file(WRITE "${VJ212_OUT_DIR}/targets.txt"
+     "# VJ-212 upstream-clang targets (${VEGAJET_GFX_ARCH}): ${vj212_built} built, "
+     "${vj212_skipped} skipped\n# skipped: ${vj212_skipped_text}\n${vj212_targets_text}\n")
 message(STATUS "VJ-212 upstream hsaco: ${VJ212_CLANG_VERSION}")
 message(STATUS "VJ-212 upstream hsaco: ${vj212_built} targets for ${VEGAJET_GFX_ARCH} in "
                "${VJ212_OUT_DIR}")

@@ -117,6 +117,7 @@ jobs:
           name: hsaco-upstream-${{ matrix.arch }}
           path: |
             build/hsaco-upstream-${{ matrix.arch }}/hsaco/${{ matrix.arch }}/audit-${{ matrix.arch }}.json
+            build/hsaco-upstream-${{ matrix.arch }}/hsaco/${{ matrix.arch }}/targets.txt
             build/hsaco-upstream-${{ matrix.arch }}/hsaco/${{ matrix.arch }}/*.hsaco
             ${{ runner.temp }}/hsaco-audit-${{ matrix.arch }}.md
           if-no-files-found: error
