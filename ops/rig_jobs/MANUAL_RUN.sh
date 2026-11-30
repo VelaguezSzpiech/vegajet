@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# ============================================================================================
+# VegaJet MANUAL RIG RUN: every GPU check of the sprint, in order. The owner starts it by hand.
+#
+#   Set only:  export VEGAJET_MODEL_PATH=<Ornith model file>  VEGAJET_ROCM_PATH=<TheRock 7.12 prefix>
+#   Run:       tmux new -s rig "bash ops/rig_jobs/MANUAL_RUN.sh 2>&1 | tee /data/vegajet/manual_run.log"
+#   Return:    /data/vegajet/rig-results.tgz (weights excluded). Never commit results to git.
+# ============================================================================================
+# Rules: refuses to start without /var/lock/vegajet or when another program holds /dev/kfd; stops at the
+# first failure; writes only under /data/vegajet; never uses sudo, never kills processes, never touches
+# power, clocks, VBIOS or amdgpu settings. Checks that need a harness or hardware that does not exist yet
+# are listed as SKIP with the reason in SUMMARY.txt (they are not failures).
+# Maintainers: when a lane adds a GPU check, add a step here (and keep its ops/rig_jobs/<id>.sh as the spec).
+set -euo pipefail
+: "${VEGAJET_MODEL_PATH:?set VEGAJET_MODEL_PATH}" "${VEGAJET_ROCM_PATH:?set VEGAJET_ROCM_PATH}"
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+
+ROOT=/data/vegajet
+LOCK_DIR=/var/lock/vegajet
+die() { echo "STOP: $*" >&2; echo "FAIL  $CUR: $*" >> "$SUMMARY" 2>/dev/null || true; exit 1; }
+if [[ ! -d $LOCK_DIR || ! -w $LOCK_DIR ]]; then
+    echo "STOP: $LOCK_DIR is missing or not writable. Run once:" >&2
+    echo "  sudo mkdir -p $LOCK_DIR $ROOT && sudo chown $(id -un) $LOCK_DIR $ROOT" >&2
+    exit 2
+fi
+[[ -d $ROOT && -w $ROOT ]] || { echo "STOP: $ROOT is missing or not writable (see the line above)" >&2; exit 2; }
+command -v fuser >/dev/null || { echo "STOP: fuser not found (install package psmisc)" >&2; exit 2; }
+
+DAY=$(date +%F)
+RUN=$ROOT/rig-results/$DAY
+G=$RUN/golden
+L=$G/layers
+B=build/gpu-gfx906
+SUMMARY=$RUN/SUMMARY.txt
+mkdir -p "$L"
+export RIG_RESULTS=$RUN/queue      # tools/rig_queue.sh appends its JSON lines here, not under $HOME
+CUR=preflight
+{ echo "VegaJet manual rig run $DAY"; echo "git $(git rev-parse --short=12 HEAD) ($(git rev-parse --abbrev-ref HEAD))"; } > "$SUMMARY"
+
+kfd_free() {   # our queue holds no /dev/kfd handle between jobs, so any holder is a foreign program
+    local h; h=$(fuser /dev/kfd 2>/dev/null | tr -s ' ' || true)
+    [[ -z ${h// /} ]] || { ps -o pid,user,etime,cmd -p "$(echo $h | tr ' ' ',')" >&2 || true; die "/dev/kfd in use by PID(s):$h (not killing anything)"; }
+}
+step() { CUR=$1; shift; echo; echo "=== $CUR: $* ($(date +%T))"; kfd_free; }
+ok()   { echo "PASS  $CUR" >> "$SUMMARY"; }
+skip() { echo "SKIP  $1: $2" >> "$SUMMARY"; echo "--- SKIP $1: $2"; }
+q()    { tools/rig_queue.sh "$@" || die "job failed (rc=$?)"; }
+
+kfd_free
+
+# ---- J0: GPU build with the qualified toolchain (no device access) --------------------------------------
+step J0 "build gfx906 (hsaco gate: 0 B spill/scratch)"
+cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="$VEGAJET_ROCM_PATH" > "$RUN/J0-configure.log" 2>&1 || die "configure, see $RUN/J0-configure.log"
+cmake --build --preset gpu-gfx906 > "$RUN/J0-build.log" 2>&1 || die "build, see $RUN/J0-build.log"
+ok
+
+# ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
+step VJ-212 "hsaco metadata/ISA audit of the TheRock build"
+python3 tools/hsaco_audit.py "$B"/hsaco/*.hsaco > "$RUN/VJ-212-hsaco-audit.txt" 2>&1 || die "audit, see $RUN/VJ-212-hsaco-audit.txt"
+ok
+
+# ---- J1: golden references (VJ-105) ----------------------------------------------------------------------
+step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
+python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --cards 0 --priority 0 --out "$G" \
+    > "$RUN/J1.log" 2>&1 || die "golden capture, see $RUN/J1.log"
+[[ -s $G/manifest.json ]] || die "no $G/manifest.json"
+ok
+
+# ---- J2: baseline gate on the frozen oracle, TP 1,2,3 ----------------------------------------------------
+step J2 "baseline gate TP 1,2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
+q --rig --priority 0 --label J2-baseline -- \
+    python3 tools/ci_regression.py --gpu-matrix 1,2,3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix"
+ok
+
+# ---- J3: Ornith layer dumps from the frozen oracle (VJ-204) ----------------------------------------------
+step J3 "Ornith layer dumps (L0 MoE, L3 attention, warm position 64)"
+q --rig --priority 0 --label J3-dump -- "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$L"
+[[ -s $L/manifest.txt ]] || die "J3 wrote no $L/manifest.txt"
+ok
+
+# ---- J4: per-stage kernel microtest against the dumps ----------------------------------------------------
+step J4 "layer microtest vs dumps, M=1,5,16,128,512"
+q --cards 0 --priority 0 --label J4-layer -- \
+    bash -c '"$0" --golden-dir "$1" --stage all --m 1,5,16,128,512 --json > "$2"' "$B/vegajet_layer_test" "$L" "$G/layer_test.json"
+ok
+
+# ---- J5: universal VM smoke on GPU -----------------------------------------------------------------------
+step J5 "universal VM GPU smoke"
+q --cards 0 --priority 0 --label J5-vm -- "$B/test_universal_vm_gpu" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
+ok
+
+# ---- VJ-201: AutoPack prediction on real metadata (serving the pack needs the IR adapter) ----------------
+step VJ-201 "vegajet plan --write-pack on the real model (prediction only)"
+q --cards 0 --label VJ-201-plan -- bash -c '"$0" plan "$1" --cards mi50-32:3 --json --write-pack "$2" > "$3"' \
+    "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" "$RUN/VJ-201-prediction.json"
+ok
+skip VJ-201-measure "pack serving adapter not implemented yet (see ops/rig_jobs/VJ-201.sh)"
+
+# ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) ------
+if cmake --build --preset gpu-gfx906 --target help 2>/dev/null | grep -q 'test_cpu_ring_backend'; then
+    step VJ-208 "cold-expert ring backend tests + host GB/s on the rig CPU"
+    cmake --build --preset gpu-gfx906 --target test_cpu_ring_backend test_cold_unpack vj_cold_bench > "$RUN/VJ-208-build.log" 2>&1 || die "build, see log"
+    q --cards 0 --label VJ-208-host -- bash -c '"$0"/test_cpu_ring_backend && "$0"/test_cold_unpack && "$0"/vj_cold_bench > "$1"' "$B" "$RUN/VJ-208-cold-bench.txt"
+    ok
+else
+    skip VJ-208 "ring backend not merged in this checkout"
+fi
+skip VJ-208-kfd-sdma "needs the KFD/SDMA qualifier harness (VJ208_RIG_HARNESS), not written yet"
+
+# ---- VJ-211: USERPTR staging needs a small-BAR host; never change BAR settings here ---------------------
+skip VJ-211 "needs an owner-confirmed small-BAR host (see ops/rig_jobs/VJ-211.sh); run it separately"
+
+# ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
+skip VJ-205 "real-model IR parity jobs need the GGUF adapter + GPU schema-2 binding (in progress)"
+skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu.cpp pending)"
+
+# ---- VJ-221: serve smoke through the documented OpenAI/Anthropic recipes --------------------------------
+step VJ-221 "serve the real model on card 0 and run the SDK/curl recipes"
+q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
+    set -euo pipefail
+    "$0" serve "$1" --host 127.0.0.1 --port 8080 > "$2/VJ-221-serve.log" 2>&1 & srv=$!
+    trap "kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true" EXIT
+    for _ in $(seq 300); do curl -sf http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
+    curl -sf http://127.0.0.1:8080/health
+    curl -sf http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
+      -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hi.\"}],\"max_tokens\":16,\"temperature\":0}" \
+      | python3 -c "import json,sys; assert json.load(sys.stdin)[\"choices\"][0][\"message\"][\"content\"]; print(\"chat: ok\")"
+    if python3 -c "import openai" 2>/dev/null; then VEGAJET_BASE_URL=http://127.0.0.1:8080 python3 docs/api/recipes/openai_sdk.py; fi
+    if python3 -c "import anthropic" 2>/dev/null; then VEGAJET_BASE_URL=http://127.0.0.1:8080 python3 docs/api/recipes/anthropic_sdk.py; fi
+' "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN" > "$RUN/VJ-221.log" 2>&1
+grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
+ok
+
+# ---- Pack (weights excluded) ------------------------------------------------------------------------------
+CUR=pack
+TGZ=$ROOT/rig-results.tgz
+tar -C "$ROOT/rig-results" --exclude='*/weights/*' --exclude='*.vjpack' -czf "$TGZ" "$DAY"
+echo "DONE  all steps" >> "$SUMMARY"
+cat "$SUMMARY"
+ls -l "$TGZ"
+echo "Send $TGZ back (not via git)."

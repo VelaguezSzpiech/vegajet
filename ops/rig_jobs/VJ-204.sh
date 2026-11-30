@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # VJ-204 rig job list (critical path: Ornith on the universal IR, bit-exact vs the frozen oracle).
+# Superseded for runs by ops/rig_jobs/MANUAL_RUN.sh (one sitting, all GPU checks). Kept as the VJ-204 spec.
 #
 # The ONLY things you set:
 #   export VEGAJET_MODEL_PATH=<the Ornith model file>
