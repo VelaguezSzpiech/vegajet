@@ -31,6 +31,7 @@
 
 #include "core/spec_engine.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <vector>
