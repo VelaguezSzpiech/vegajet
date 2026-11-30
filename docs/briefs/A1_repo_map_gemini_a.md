@@ -2,6 +2,8 @@
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 
+**Frozen interface references:** `include/vegajet/planner.hpp`, `include/vegajet/ir.hpp`. See `docs/CONTRACTS.md`; REST stub: `docs/contracts.openapi.json`.
+
 **Goal:** give the refactor a factual map, read from the whole repository at once.
 
 **Deliver `docs/REPO_MAP.md`:**

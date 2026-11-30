@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "vegajet/planner.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <tuple>
+
+namespace vegajet::planning {
+namespace {
+struct Quant { const char* name; double bpw, quality; };
+constexpr Quant quants[] = {
+    {"VJ_Q8_DP4A", 8.5, .999}, {"Q6_K", 6.56, .997}, {"Q5_K", 5.5, .994},
+    {"VJ_Q4_DOT8", 4.5, .985}, {"VJ_IQ_PACKED", 3.5, .965},
+    {"VJQ3_DOT8", 3.25, .955}, {"VJQ2_DOT8", 2.35, .900}
+};
+bool positive(double v) { return std::isfinite(v) && v > 0; }
+bool fraction(double v) { return std::isfinite(v) && v >= 0 && v <= 1; }
+bool valid_cards(const HwProfile& hw) {
+    if (hw.gpus.empty() || hw.gpus.size() > hw::kMaxGpus) return false;
+    double total_bw = 0;
+    for (const auto& g : hw.gpus) {
+        if (g.vram_bytes <= 1600000000ull || !positive(g.bw_gbs)) return false;
+        total_bw += g.bw_gbs;
+    }
+    return positive(total_bw);
+}
+double decode_ms(double active, uint32_t layers, size_t n, double bw) {
+    constexpr double ar[] = {28, 0, 7.72, 11.78, 15.5, 19, 22, 25, 28};
+    return active / (bw * .85) * 1000 + 2.0 * layers * ar[n] / 1000 + layers * .037;
+}
+} // namespace
+
+Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
+    Plan out;
+    if (!valid_cards(hw) || !positive(m.total_billion) || !positive(m.active_billion) ||
+        m.active_billion > m.total_billion || !m.layers || !fraction(m.expert_fraction) ||
+        !std::isfinite(m.kv_kib_per_token) || m.kv_kib_per_token < 0 ||
+        !positive(m.source_max_bpw) || (m.experts == 0 && (m.topk || m.expert_fraction != 0)) ||
+        (m.experts && (!m.topk || m.topk > m.experts || m.expert_fraction == 0)) ||
+        !std::isfinite(o.ram_gb) || o.ram_gb < 0 || !positive(o.ram_bw_gbs) ||
+        !o.context_tokens || !fraction(o.quality_floor) || !positive(o.speed_floor) || o.speed_floor > 1) {
+        out.error = {ErrorCode::InvalidInput, "Invalid model, card inventory, context, RAM or target."};
+        return out;
+    }
+    for (const auto& g : hw.gpus) {
+        out.usable_vram_gb += static_cast<double>(g.vram_bytes) / 1e9 - 1.6;
+        out.aggregate_bw_gbs += g.bw_gbs;
+    }
+    if (!positive(out.aggregate_bw_gbs) || !positive(m.total_billion * quants[0].bpw)) {
+        out.error = {ErrorCode::InvalidInput, "Numeric overflow in model or bandwidth budget."};
+        return out;
+    }
+    for (const auto& g : hw.gpus) out.rank_share.push_back(g.bw_gbs / out.aggregate_bw_gbs);
+    const double kv = m.kv_kib_per_token * o.context_tokens / 1024 / 1024 * .53;
+    const double budget = out.usable_vram_gb - kv;
+    // Deliberate safety boundary outside the prototype's valid capacity domain.
+    if (budget < 0) {
+        out.error = {ErrorCode::NoPlan, "KV exceeds usable VRAM; reduce context or add cards."};
+        return out;
+    }
+    double ref_bpw = std::numeric_limits<double>::infinity();
+    for (const auto& q : quants)
+        if (q.bpw <= m.source_max_bpw + .3 && q.quality >= o.quality_floor)
+            ref_bpw = std::min(ref_bpw, q.bpw);
+    if (!std::isfinite(ref_bpw)) {
+        out.error = {ErrorCode::NoPlan, "Source precision cannot meet quality floor; use a higher-precision source or lower the target."};
+        return out;
+    }
+    const double base = decode_ms(m.active_billion * ref_bpw / 8, m.layers,
+                                  hw.gpus.size(), out.aggregate_bw_gbs);
+    if (!positive(base)) {
+        out.error = {ErrorCode::InvalidInput, "Numeric overflow in reference decode time."};
+        return out;
+    }
+    std::tuple<bool, double, double> best;
+    for (const auto& quant : quants) {
+        if (quant.bpw > m.source_max_bpw + .3 || quant.quality < o.quality_floor) continue;
+        const double size = m.total_billion * quant.bpw / 8;
+        const double act = m.active_billion * quant.bpw / 8;
+        for (int step = 0; step <= (m.experts ? 60 : 0); step += 5) {
+            const double prune = step / 100.0;
+            const double quality = quant.quality * (1 - .24 * prune * prune);
+            if (quality < o.quality_floor) break;
+            const double kept = size * (1 - m.expert_fraction * prune);
+            const double overflow = std::max(0.0, kept - budget);
+            if (!m.experts && overflow > 0) break;
+            if (overflow > o.ram_gb * .85) continue;
+            const double expert_gb = m.experts ? kept * m.expert_fraction : kept;
+            const double cold = expert_gb ? std::min(1.0, overflow / expert_gb) : 0;
+            const double miss = std::pow(cold, 2.2);
+            const double cpu = miss ? miss * (act * m.expert_fraction) / o.ram_bw_gbs * 1000 : 0;
+            const double layer_miss = miss ? 1 - std::pow(1 - miss, std::max(m.topk, 1u)) : 0;
+            const double sync = m.layers * layer_miss * .015;
+            const double time = std::max(decode_ms(act, m.layers, hw.gpus.size(), out.aggregate_bw_gbs), cpu) + sync;
+            const double speed = base / time;
+            const bool ok = speed >= o.speed_floor;
+            const auto score = std::make_tuple(ok, ok ? quality : speed, -prune);
+            if (!out.prediction || score > best) {
+                best = score;
+                out.prediction = Prediction{quant.name, quant.bpw, prune, quality, kept,
+                    std::min(kept, budget) + kv, overflow, miss, 1000 / time, speed, kv};
+            }
+            if (ok) break;
+        }
+    }
+    if (!out.prediction)
+        out.error = {ErrorCode::NoPlan, "No plan meets quality and memory limits. Add cards/RAM or lower quality; dense offload is unsupported."};
+    else if (out.prediction->speed < o.speed_floor)
+        out.error = {ErrorCode::SpeedFloor, "Cannot meet speed floor at the requested quality. Add cards or increase host RAM bandwidth."};
+    return out;
+}
+
+std::string Plan::explain() const {
+    std::ostringstream s;
+    s << (error ? error.message : "Estimated targets met.");
+    if (prediction) {
+        const auto& c = *prediction;
+        s << " " << c.quant << ", prune " << c.prune * 100 << "% of routed experts, "
+          << c.offload << " GB in RAM, " << c.tok_s << " tok/s, speed " << c.speed
+          << ", quality " << c.quality << ".";
+    }
+    s << " Quality is a placeholder until measured by vj-eval; not an executable placement.";
+    return s.str();
+}
+
+std::vector<shard::Range> shard_rows(uint64_t rows, const HwProfile& hw) {
+    // Hamilton uses doubles; keep integer units exact and avoid weight-product overflow.
+    if (!valid_cards(hw) || rows > (1ull << 53))
+        throw std::invalid_argument("Invalid sharding inventory or row count");
+    double total = 0;
+    for (const auto& g : hw.gpus) total += g.bw_gbs;
+    std::vector<double> bw;
+    for (const auto& g : hw.gpus) bw.push_back(g.bw_gbs / total);
+    return shard::split_rows(rows, bw);
+}
+} // namespace vegajet::planning

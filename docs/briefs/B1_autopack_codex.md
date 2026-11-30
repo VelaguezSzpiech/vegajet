@@ -2,6 +2,8 @@
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 
+**Frozen interface references:** `include/vegajet/planner.hpp`, `include/vegajet/autopack.hpp`. See `docs/CONTRACTS.md`; REST stub: `docs/contracts.openapi.json`.
+
 **Spec:** `specs/AUTOPACK.md`. **Reference model:** `tools/vegajet_plan.py` (port its planner math 1:1 first, then improve).
 **Contracts:** `HwProfile`, `Plan`, `PackFormat`. **Owned paths:** `core/autopack/**`, `cli/plan.cpp`, `cli/pack.cpp`.
 
