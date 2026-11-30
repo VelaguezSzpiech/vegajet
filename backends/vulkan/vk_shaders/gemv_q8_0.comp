@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Q8_0 GEMV: one f32 row per invocation, d(batch) * sum(q_i * x_i) over 32-element blocks.
+//
+// The 34-byte block (fp16 scale + 32 int8 codes) is read through a word array so the shader needs
+// no 8-bit storage extension: byte b of the buffer is (wq[b >> 2] >> ((b & 3) * 8)).
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Quant { uint wq[]; };
+layout(std430, binding = 1) readonly buffer Vector { float x[]; };
+layout(std430, binding = 2) writeonly buffer Result { float y[]; };
+
+layout(push_constant) uniform Params {
+    uint rows;
+    uint cols;
+    uint aux;      // blocks per row (cols / 32)
+    uint reserved;
+    float param;
+} p;
+
+uint byte_at(uint offset) {
+    return (wq[offset >> 2u] >> ((offset & 3u) * 8u)) & 0xFFu;
+}
+
+// IEEE-754 binary16 -> binary32 without float16 arithmetic (no shader extension required).
+float half_to_float(uint bits) {
+    uint sign = (bits >> 15u) & 1u;
+    uint exponent = (bits >> 10u) & 0x1Fu;
+    uint mantissa = bits & 0x3FFu;
+    uint encoded;
+    if (exponent == 0u) {
+        if (mantissa == 0u) {
+            encoded = sign << 31u;
+        } else {
+            uint shift = 0u;
+            while ((mantissa & 0x400u) == 0u) { mantissa <<= 1u; ++shift; }
+            mantissa &= 0x3FFu;
+            encoded = (sign << 31u) | ((127u - 15u + 1u - shift) << 23u) | (mantissa << 13u);
+        }
+    } else if (exponent == 0x1Fu) {
+        encoded = (sign << 31u) | 0x7F800000u | (mantissa << 13u);
+    } else {
+        encoded = (sign << 31u) | ((exponent - 15u + 127u) << 23u) | (mantissa << 13u);
+    }
+    return uintBitsToFloat(encoded);
+}
+
+float signed_code(uint offset) {
+    float value = float(byte_at(offset));
+    return value < 128.0 ? value : value - 256.0;
+}
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= p.rows) return;
+    float acc = 0.0;
+    for (uint block = 0; block < p.aux; ++block) {
+        uint offset = (row * p.aux + block) * 34u;
+        float scale = half_to_float(byte_at(offset) | (byte_at(offset + 1u) << 8u));
+        float block_dot = 0.0;
+        for (uint i = 0; i < 32u; ++i) block_dot += signed_code(offset + 2u + i) * x[block * 32u + i];
+        acc += scale * block_dot;
+    }
+    y[row] = acc;
+}

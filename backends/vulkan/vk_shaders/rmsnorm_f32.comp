@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// RMSNorm: one 64-lane workgroup per token row; shared-memory reduction, no subgroup shuffle.
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) readonly buffer Weight { float w[]; };
+layout(std430, binding = 2) writeonly buffer Output { float y[]; };
+
+layout(push_constant) uniform Params {
+    uint rows;
+    uint cols;
+    uint aux;
+    uint reserved;
+    float epsilon;
+} p;
+
+shared float reduce_buf[64];
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= p.rows) return;
+    uint lane = gl_LocalInvocationID.x;
+    uint base = row * p.cols;
+    float acc = 0.0;
+    for (uint c = lane; c < p.cols; c += 64u) {
+        float v = x[base + c];
+        acc += v * v;
+    }
+    reduce_buf[lane] = acc;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) reduce_buf[lane] += reduce_buf[lane + stride];
+        barrier();
+    }
+    float inv = inversesqrt(reduce_buf[0] / float(p.cols) + p.epsilon);
+    for (uint c = lane; c < p.cols; c += 64u) y[base + c] = x[base + c] * inv * w[c];
+}

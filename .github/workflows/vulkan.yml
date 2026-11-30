@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Vulkan compute backend (VJ-309). Separate from CPU checks: it needs a SPIR-V compiler and a Vulkan
+# ICD, and it runs the whole kernel set on Mesa's lavapipe software driver -- no GPU, no RADV.
+#
+# Two jobs:
+#   lavapipe  -- build with -DVEGAJET_VULKAN=ON, validate every module with spirv-val, then run the
+#                oracle test. A skipped oracle fails the job: on this runner a skip means lavapipe
+#                did not load, and a green job that ran nothing is worse than a red one.
+#   default   -- the KFD build must not change: no Vulkan target, no Vulkan test, option OFF.
+name: Vulkan compute
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lavapipe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (SPIR-V compiler, validator, lavapipe, vulkaninfo)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ glslang-tools spirv-tools mesa-vulkan-drivers vulkan-tools
+      - name: Configure (Vulkan backend ON, warnings are errors)
+        run: >
+          cmake -S . -B build-vk -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DVEGAJET_CPU_ONLY=ON -DVEGAJET_VULKAN=ON -DCMAKE_CXX_FLAGS=-Werror
+      - name: Build backend and oracle test
+        run: cmake --build build-vk -j"$(nproc)" --target vj_vk test_vk_ops
+      - name: Device inventory (recorded, not asserted)
+        continue-on-error: true
+        run: vulkaninfo --summary
+      - name: SPIR-V validation (Vulkan 1.2 target)
+        run: ctest --test-dir build-vk -R '^test_vk_spirv_val_' --output-on-failure
+      - name: Kernel oracles on lavapipe (skip is a failure here)
+        run: |
+          set -euo pipefail
+          icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          echo "ICD: $icd"
+          set +e
+          VK_ICD_FILENAMES="$icd" ./build-vk/test_vk_ops
+          rc=$?
+          set -e
+          if [ "$rc" -eq 77 ]; then
+            echo "::error::test_vk_ops skipped: lavapipe is not usable in this job (see the ICD line above)"
+            exit 1
+          fi
+          exit "$rc"
+      - name: ctest report for the rest of the suite
+        if: always()
+        continue-on-error: true
+        run: ctest --test-dir build-vk -R 'test_vk' --output-on-failure
+  default-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: sudo apt-get install -y --no-install-recommends cmake ninja-build g++
+      - name: Default build stays KFD-only
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-default -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+          grep -q 'VEGAJET_VULKAN:BOOL=OFF' build-default/CMakeCache.txt
+          if ninja -C build-default -t targets | grep -q 'vj_vk\|test_vk_ops'; then
+            echo "::error::Vulkan targets must not exist in the default build"
+            exit 1
+          fi
+          if ctest --test-dir build-default -N | grep -q 'test_vk'; then
+            echo "::error::Vulkan tests must not be registered in the default build"
+            exit 1
+          fi
+          echo "default build: no Vulkan targets, no Vulkan tests, option OFF"
