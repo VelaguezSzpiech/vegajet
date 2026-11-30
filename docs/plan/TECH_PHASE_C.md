@@ -871,6 +871,63 @@ because each boot costs a physical action. Kernel/firmware bumps are their own P
 **Sources:** https://github.com/systemd/mkosi · https://manpages.debian.org/live-build ·
 https://docs.kernel.org/gpu/amdgpu/ · https://github.com/PJ-Singh-001/Cubic · `docs/specs/UI_AND_WINDOWS.md`
 
+### 6.8 Done in branch `p/vj308` (CPU; no image built here)
+
+The recipe is in `live/` — the file names moved from `packaging/live/` because the lane owns a new top-level
+directory, which keeps the CPack `packaging/` tree untouched.
+
+| Piece | What it does |
+|---|---|
+| `live/mkosi.conf` | Debian trixie, `Snapshot=` pin, `Format=disk` + `Bootable=yes` + `systemd-boot`, `ImageId=vegajet-live`, `RemovePackages=` the toolchain/DKMS |
+| `live/mkosi.conf.d/10-gpu.conf` | `linux-image-amd64` (6.12.x from the pin, inside the doctor-supported 6.12-7.0 range), `linux-firmware`, `mesa-vulkan-drivers`, `KernelInitrdModules=amdgpu`, cmdline `amdgpu.vm_fragment_size=9` |
+| `live/mkosi.conf.d/20-vegajet.conf` | payload packages, `PostInstallationScripts=mkosi.postinst.chroot` |
+| `live/mkosi.repart/` | ESP (UKI, `CopyFiles=/boot:/` + `/efi:/` — the generated defaults are replaced, not merged), verity `root-x86-64` (squashfs, `CopyFiles=/`), `VEGAJET-DATA` (ext4, grows) |
+| `live/mkosi.postinst.chroot` | `dpkg -i` the staged CPack DEB, wizard + catalog install, `vegajet` system user, `SYSTEMD_OFFLINE=1` enable |
+| `live/mkosi.extra/` | `vegajet-firstboot.service` (oneshot, `ConditionPathExists=!…firstboot.done`), `vegajet-serve.service` (local 127.0.0.1:8080, `EnvironmentFile` key), `firstboot.sh`, `serve.sh` (model launcher), `fstab`, avahi record |
+| `tools/live_build.sh` | mkosi/root/debootstrap preflight, stages the DEB at `live/stage/`, builds into git-ignored `live/out/`, prints SHA-256 of image + DEB |
+| `tests/python/test_live_config.py` | static recipe tests (see below) |
+
+Decisions that differ from §6.2/§6.3 — each is a reviewable one-liner, not a silent drift:
+
+- **root A is single-slot.** §6.2 wants an A/B pair in the first image; `10-root.conf` carries one verity root and
+  the comment names the copy to `11-root-b.conf` that C308-5 does. Shipping a second unused 2-4 GiB slot on a USB
+  stick buys nothing until `systemd-sysupdate` has a signed metadata path.
+- **squashfs, not erofs**, to stay with the plan's wording; `Verity=data` is the repart-native path either way.
+- **`vegajet setup` is still the VJ-218 python tool.** `firstboot.sh` calls `/usr/lib/vegajet/vegajet_setup.py`:
+  dry run (no `--yes`, prints the plan), then `--yes`, then `vegajet doctor --report`. When the C++ CLI grows a
+  `setup` subcommand the only change is dropping the `python3` prefix.
+- **The ESP definition carries its own `CopyFiles=`.** A `mkosi.repart/` directory replaces mkosi's generated
+  partition defaults instead of merging with them, so `00-esp.conf` copies `/boot` and `/efi` onto the ESP itself;
+  without those two lines the ESP is built empty and the stick does not boot. `test_esp_receives_the_bootloader`
+  locks that in.
+- **localhost bind is enforced twice** (unit `ExecStart --host 127.0.0.1` and the wizard's `--host`); LAN mode stays
+  an explicit owner drop-in, as §6.2 asks.
+- **`serve` starts through `serve.sh`, not a bare `ExecStart`.** `vegajet serve` takes the model as a positional
+  argument and the image ships no weights, so the unit cannot name one at build time; the launcher resolves
+  `$VEGAJET_MODEL` or the newest model in `VEGAJET-DATA/models` at start time and pins the loopback bind. It exits 0
+  when no model is present, so `Restart=on-failure` does not spin on a fresh stick.
+- **`firstboot.sh` falls back to tmpfs** for its state directory when `VEGAJET-DATA` did not mount (`nofail`), so the
+  console wizard still comes up on a wiped partition; nothing persists in that case, which is stated in the README.
+
+CPU verification (no mkosi, no root, no GPU):
+
+```bash
+python3 -m unittest discover -s tests/python -p 'test_live_config*.py' -v
+ctest --test-dir build-lane -R '^live_config$' --output-on-failure
+```
+
+The test parses every mkosi/repart file as INI, checks the package set (kernel, distro firmware, payload present;
+no DKMS/toolchain/proprietary blob), the localhost bind, the dry-run→apply→report order, `bash -n` on every script
+(shellcheck only when installed), and scans for secrets, home/mount paths and PCI BDFs.
+
+**Exact next step:** on a host with `mkosi >= 25` + `mmdebstrap`, with a CPack DEB built
+(`cpack --config build/CPackConfig.cmake -G DEB`), run
+`tools/live_build.sh --deb build/vegajet-<ver>-x86_64.deb` and then
+`mkosi --directory live --output-dir live/out qemu`, expecting `vegajet-live: installed <ver>` in the journal
+within 90 s. Nothing in this branch proves an image boots: `which mkosi` was empty on the CPU host, so no image was
+built. Then `ops/rig_jobs/VJ-308.sh` on three boards (ReBAR on / ReBAR off + Above-4G / IOMMU on) fills the board
+matrix in `live/README.md`, which is the remaining half of the "boots on 3 boards" acceptance.
+
 ---
 
 ## 7. VJ-309 / VJ-310 — Vulkan compute backend (Radeon VII / Pro VII) + qualification
