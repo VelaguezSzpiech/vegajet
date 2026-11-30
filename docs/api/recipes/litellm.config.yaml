@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# LiteLLM proxy in front of a local `vegajet serve` (OpenAI-compatible route).
+#   litellm --config docs/api/recipes/litellm.config.yaml --port 4000
+# Then point any OpenAI client at http://127.0.0.1:4000/v1 with model `vegajet`.
+#
+# `drop_params: true` is needed because LiteLLM forwards provider fields
+# (e.g. `presence_penalty`, `response_format`) that VegaJet does not implement.
+# VegaJet ignores unknown fields, but dropping them keeps traffic honest.
+model_list:
+  - model_name: vegajet
+    litellm_params:
+      model: openai/vegajet
+      api_base: http://127.0.0.1:8080/v1
+      api_key: dummy
+      drop_params: true
+
+litellm_settings:
+  # VegaJet has no embeddings route; keep the proxy from advertising one.
+  drop_params: true
+  request_timeout: 300

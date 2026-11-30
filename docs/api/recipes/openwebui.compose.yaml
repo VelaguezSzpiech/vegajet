@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# OpenWebUI compose file for a local VegaJet server.
+#   docker compose -f docs/api/recipes/openwebui.compose.yaml up -d
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    # Host networking is the least surprising way to reach 127.0.0.1:8080.
+    network_mode: host
+    environment:
+      - OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1
+      - OPENAI_API_KEY=dummy
+    volumes:
+      - open-webui:/app/backend/data
+
+volumes:
+  open-webui:

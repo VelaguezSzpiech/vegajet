@@ -9,6 +9,10 @@ one of those can use it with no glue code. The model id is whatever
 VEGAJET_URL=http://127.0.0.1:8080
 ```
 
+Ready-to-use files live in [`recipes/`](recipes/), one copy-paste config per
+tool: LiteLLM, OpenWebUI, Continue, Aider, the OpenAI and Anthropic Python
+SDKs, and a curl script. All assume the server below.
+
 Start the server first:
 
 ```bash
@@ -24,22 +28,11 @@ front of it.
 ## 1. LiteLLM
 
 LiteLLM gives one OpenAI-compatible gateway in front of VegaJet, so tools that
-already speak LiteLLM keep working.
-
-`litellm-config.yaml`:
-
-```yaml
-model_list:
-  - model_name: vegajet
-    litellm_params:
-      model: openai/vegajet
-      api_base: http://127.0.0.1:8080/v1
-      api_key: dummy
-      drop_params: true
-```
+already speak LiteLLM keep working. The config is
+[`recipes/litellm.config.yaml`](recipes/litellm.config.yaml):
 
 ```bash
-litellm --config litellm-config.yaml --port 4000
+litellm --config docs/api/recipes/litellm.config.yaml --port 4000
 curl -s http://127.0.0.1:4000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"vegajet","messages":[{"role":"user","content":"Say hi"}],"temperature":0,"max_tokens":16}'
@@ -52,13 +45,14 @@ with `include_usage` is supported.
 
 ## 2. OpenWebUI
 
-OpenWebUI reads the standard OpenAI environment variables. On Linux, host
-networking is the least surprising way to reach a server bound to loopback:
+OpenWebUI reads the standard OpenAI environment variables. Copy
+[`recipes/openwebui.env`](recipes/openwebui.env) or use
+[`recipes/openwebui.compose.yaml`](recipes/openwebui.compose.yaml). On Linux,
+host networking is the least surprising way to reach a server bound to
+loopback:
 
 ```bash
-docker run --rm --network=host \
-  -e OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1 \
-  -e OPENAI_API_KEY=dummy \
+docker run --rm --network=host --env-file docs/api/recipes/openwebui.env \
   -v open-webui:/app/backend/data \
   ghcr.io/open-webui/open-webui:main
 ```
@@ -76,25 +70,21 @@ curl -s http://127.0.0.1:8080/v1/models | python3 -m json.tool
 
 ## 3. Continue
 
-Continue's `config.yaml` (in the Continue config directory, not the repository):
+Continue's `config.yaml` (in the Continue config directory, not the repository)
+is [`recipes/continue.config.yaml`](recipes/continue.config.yaml):
 
 ```yaml
-name: vegajet
-version: 1.0.0
-schema: v1
 models:
   - name: VegaJet
     provider: openai
     model: vegajet
     apiBase: http://127.0.0.1:8080/v1
     apiKey: dummy
-    roles:
-      - chat
-      - edit
-      - apply
 ```
 
-The older JSON form is equivalent:
+The older JSON form is
+[`recipes/continue.config.json`](recipes/continue.config.json), equivalent in
+every field:
 
 ```json
 {
@@ -113,9 +103,24 @@ The older JSON form is equivalent:
 Continue sends `stream: true` for chat. VegaJet streams `chat.completion.chunk`
 frames and terminates with `data: [DONE]`.
 
-## Anthropic-shaped clients
+## 4. Aider
 
-Tools that speak the Anthropic Messages API can use `/v1/messages` directly:
+[`recipes/aider.env`](recipes/aider.env) sets the endpoint and model id:
+
+```bash
+set -a; . docs/api/recipes/aider.env; set +a
+aider --model openai/vegajet --openai-api-base "$OPENAI_API_BASE"
+```
+
+The `openai/` prefix means "OpenAI-compatible endpoint"; the name after the
+slash is what `GET /v1/models` reports. VegaJet serves no embeddings route, so
+Aider builds its repo map without embeddings.
+
+## 5. Anthropic-shaped clients
+
+Tools that speak the Anthropic Messages API can use `/v1/messages` directly.
+The base URL is the server root, without `/v1`, because the SDK appends
+`/v1/messages` itself:
 
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8080
@@ -126,8 +131,29 @@ export ANTHROPIC_MODEL=vegajet
 The shim translates text, tool use and tool results; image and document blocks
 return 400. Streaming uses the Anthropic event sequence (`message_start`,
 `content_block_delta`, `message_delta`, `message_stop`).
+[`recipes/anthropic_sdk.py`](recipes/anthropic_sdk.py) is a minimal `anthropic`
+SDK program; it reads `VEGAJET_BASE_URL` and `VEGAJET_MODEL`.
 
-## Using the MIT Python client
+## 6. OpenAI SDK and curl
+
+[`recipes/openai_sdk.py`](recipes/openai_sdk.py) does one blocking
+`chat.completions.create` and one streaming call, reading `VEGAJET_BASE_URL`,
+`VEGAJET_MODEL` and `OPENAI_API_KEY`:
+
+```bash
+pip install openai
+python3 docs/api/recipes/openai_sdk.py
+```
+
+[`recipes/curl.sh`](recipes/curl.sh) hits `/health`, `/v1/models`, chat
+(non-streaming and SSE with usage) and `/v1/messages`; the CPU test replays its
+bodies byte-for-byte against the mock:
+
+```bash
+VEGAJET_URL=http://127.0.0.1:8080 bash docs/api/recipes/curl.sh
+```
+
+## 7. Using the MIT Python client
 
 ```python
 import sys
@@ -145,7 +171,15 @@ for piece in client.stream_text("Count from one to five.", max_tokens=32):
 
 ## Smoke status
 
-The three recipes above are configuration documents checked in CPU CI for
-shape (base URL, route, model id). End-to-end smoke through LiteLLM,
-OpenWebUI and Continue needs a running endpoint and is part of the VJ-221
-acceptance run on a 1-card rig; it is not claimed here as already measured.
+`tests/python/test_router_recipes.py` (ctest target `router_recipes_cpu`) runs
+on CPU CI: it parses every config in `recipes/`, asserts the base URLs, routes
+and model ids against `docs/api/openapi.yaml` and the `clients/python`
+defaults, and replays all five curl requests against
+`tests/mock_v1_server.py`. The OpenAI and Anthropic SDK scripts run against the
+same mock when those packages are importable and skip with a visible message
+otherwise; the YAML parse alone is skipped when PyYAML is absent. This
+validates request and response shape, not model quality.
+
+End-to-end smoke through LiteLLM and a real model is
+[`ops/rig_jobs/VJ-221.sh`](../../ops/rig_jobs/VJ-221.sh) on a 1-card rig (pass
+criterion in the file header); it is not claimed as measured here.
