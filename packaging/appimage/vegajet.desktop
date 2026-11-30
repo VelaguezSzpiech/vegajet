@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=VegaJet
+GenericName=Local LLM inference server
+Comment=gfx906 (MI50/MI60) inference without ROCm
+Exec=vegajet serve
+Icon=vegajet
+Terminal=true
+Categories=Development;Utility;
+Keywords=LLM;GPU;AMD;gfx906;

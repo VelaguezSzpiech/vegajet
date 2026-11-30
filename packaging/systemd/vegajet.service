@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# systemd *user* unit for the VegaJet server (VJ-218).
+#
+# Install: `python3 tools/vegajet_setup.py --install-unit --yes` (copies this file to
+# $XDG_CONFIG_HOME/systemd/user/ and can rewrite ExecStart for a packaged binary), then
+#   systemctl --user daemon-reload && systemctl --user enable --now vegajet
+#   loginctl enable-linger $USER   # start at boot without an interactive login
+#
+# Default bind: 127.0.0.1 (config file host= or --host). LAN serving needs an explicit
+# --host 0.0.0.0 and VEGAJET_API_KEY in the EnvironmentFile below. Neither is set here.
+# /dev/kfd is used read-write by the runtime; this unit never sets PrivateDevices=yes.
+
+[Unit]
+Description=VegaJet inference server (gfx906, no ROCm)
+Documentation=https://github.com/VelaguezSzpiech/vegajet
+After=default.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/vegajet/vegajet.env
+ExecStart=%h/.local/bin/vegajet serve --config %h/.config/vegajet/vegajet.toml
+Restart=on-failure
+RestartSec=2
+LimitMEMLOCK=infinity
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+CacheDirectory=vegajet
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

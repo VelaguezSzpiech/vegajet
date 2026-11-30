@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Technical plan — Advisor + easy-run QoL (VJ-214, VJ-217, VJ-218, VJ-219, VJ-220)
 
-Status: **CPU half of VJ-214 and the VJ-219 error catalogue are done** (this lane).
-The packaging, wizard, GPU bench and distro-doc items below are planned, not
-claimable as done until their acceptance evidence exists.
+Status: **CPU half of VJ-214, the VJ-219 error catalogue and the CPU halves of
+VJ-217 (packaging) and VJ-218 (setup wizard + user unit) are done.** The GPU
+bench, the distro acceptance runs, the AppImage/OCI builds and the interactive
+parts of the wizard below are planned, not claimable as done until their
+acceptance evidence exists. Sections 4.3 and 5.3 list the exact next commands.
 
 ## 1. What is already done (this branch)
 
@@ -37,11 +39,15 @@ VJ-220 ← VJ-218. Do not serialize the CPU work behind packaging:
    and refuses a message without a code, then the `vegajet bench` scorecard.
 3. **VJ-218 wizard CPU paths** — `setup` checks, `models` download/verify,
    `service` unit, `doctor --fix` allow-list. This unblocks VJ-220 and can be
-   developed against the mock sysfs/doctor backend without a GPU.
+   developed against the mock sysfs/doctor backend without a GPU. *CPU skeleton
+   landed in `w2/packaging`: host checks, card detection, advisor call, config
+   file and the user unit; `--fix`, download and prompts are still open.*
 4. **VJ-217 packaging** — install script and OCI image first (they exercise
    the same file layout and SHA-256 hsaco bundle), then AppImage, then
    deb/rpm. Everything is CPU-buildable; the GPU path is only exercised on
-   the rig.
+   the rig. *Lane, CPack config, hsaco manifest tool and the AppImage/OCI
+   recipes landed in `w2/packaging`; the three `cpack` runs still need a built
+   binary, so they are rig/pack-host steps (4.3).*
 5. **VJ-219 bench + auto defaults (rig)** — the only part that needs the rig;
    land the JSON schema and scorecard renderer on CPU, then fill the measured
    numbers on the 1-card lane.
@@ -130,6 +136,80 @@ podman run --rm --device=/dev/kfd --device=/dev/dri \
 - Acceptance: installs and `vegajet doctor --os` passes on fresh Ubuntu 24.04,
   Ubuntu 26.04 and Fedora containers; the rig run adds the GPU path.
 
+### 4.1 Done in branch `w2/packaging` (CPU, verified here)
+
+- [x] `cmake/lanes/packaging.cmake` — install rules and the CPack configuration,
+  active only when the `vegajet` target exists and `-DVEGAJET_ENABLE_PACKAGING=ON`
+  (default):
+  - `install()` for `bin/vegajet`, `lib/systemd/user/vegajet.service`,
+    `share/doc/vegajet` (`README.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`,
+    `docs/ERRORS.md`, `release/docs/*`) and — GPU builds only —
+    `share/vegajet/hsaco/*.hsaco` plus a `SHA256SUMS` written at install time
+    over the staged files by `tools/hsaco_manifest.py` (DESTDIR-aware).
+  - `CPACK_GENERATOR "TGZ;DEB;RPM"`, `CPACK_PACKAGING_INSTALL_PREFIX /usr`,
+    version/contact/summary/license from `project()`, `DEB-DEFAULT`/`RPM-DEFAULT`
+    file names, section `utils`, priority `optional`.
+  - Runtime dependencies only: DEB `libc6 (>= 2.35), libstdc++6 (>= 12), libgomp1`;
+    RPM `glibc >= 2.35, libstdc++, libgomp`. No HIP, no ROCm — asserted by a test.
+  - `cpack --config build-lane/CPackConfig.cmake -G TGZ` reaches the install
+    step and stops at `file INSTALL cannot find build-lane/vegajet`; that is the
+    expected CPU-only outcome (no target is built in this lane) and the full
+    command is in 4.3.
+- [x] `tools/hsaco_manifest.py` — writes and verifies the manifest the loader
+  already parses (`<sha256> <bytes> <name>`, `core/hsaco_bundle.cpp`
+  `parse_manifest`) and a `sha256sum -c` form (`--format sha256sum`);
+  `--verify`, `--strict-extra`, `--json`, stdlib `hashlib` only. Fail-closed on
+  missing/resized/modified files, unsafe paths, duplicate lines, bad hex.
+- [x] `packaging/appimage/` — `build-appimage.sh` (linuxdeploy + appimagetool,
+  `--appimage-extract-and-run` for FUSE-less hosts, hsaco manifest staged into
+  the AppDir) with `vegajet.desktop` and `vegajet.svg`. Recipe only; not run here.
+- [x] `packaging/oci/README.md` — build/verify/run commands (`--device=/dev/kfd
+  --device=/dev/dri --group-add video --group-add render`) and the published
+  `runtime` stage in the repo `Dockerfile`: binary + verified code objects +
+  user unit, no ROCm, no toolchain. Image is unqualified until the rig run.
+- [x] Tests (CPU, no target built): `test_packaging_hsaco_manifest` (13 cases),
+  `test_packaging_cpack_config` (reads the generated `CPackConfig.cmake` and
+  `cmake_install.cmake`; runs `cpack -G TGZ` and inspects the tarball only when
+  a binary is present), `test_packaging_setup_wizard` (see 5.1). Registered in
+  `cmake/lanes/packaging.cmake` with `Python3::Interpreter`.
+
+### 4.2 Not done (needs a pack host / rig)
+
+- The three `cpack` runs, the AppImage build and `podman build --target runtime`
+  have not been executed (no built binary here, no `rpmbuild`, no GPU).
+- `CPACK_DEBIAN_PACKAGE_SHLIBDEPS` stays OFF: the explicit dependency list is
+  the contract; turning it on needs `dpkg-shlibdeps` on the pack host.
+- `release/linux/install.sh` still writes its own `SHA256SUMS`; unify it on
+  `tools/hsaco_manifest.py` when the bundle script is next touched.
+- No distro acceptance run (Ubuntu 24.04/26.04, Fedora) for the installed tree.
+
+### 4.3 Exact next steps
+
+```sh
+# on the pack host (no GPU needed for deb/rpm/tgz)
+cmake -S . -B build -G Ninja -DVEGAJET_CPU_ONLY=OFF -DVEGAJET_ROCM_PATH=/opt/rocm
+cmake --build build -j"$(nproc)"
+python3 tools/hsaco_manifest.py --root build/hsaco --verify
+cpack --config build/CPackConfig.cmake -G TGZ
+cpack --config build/CPackConfig.cmake -G DEB      # dpkg-deb
+cpack --config build/CPackConfig.cmake -G RPM      # needs rpmbuild installed
+dpkg -c build/vegajet-*.deb                        # /usr/bin/vegajet, unit, docs
+# container acceptance (fresh, no ROCm)
+docker run --rm -v "$PWD":/w -w /w ubuntu:24.04 sh -c \
+  'apt-get update && apt-get install -y ./build/vegajet-*_amd64.deb && vegajet doctor --os'
+# AppImage
+packaging/appimage/build-appimage.sh --build-dir build --out dist
+./dist/vegajet-*-x86_64.AppImage --appimage-extract-and-run --version
+# OCI (runtime stage)
+podman build --target runtime -t vegajet:0.2.0 -f Dockerfile .
+podman run --rm --device=/dev/kfd --device=/dev/dri --group-add video --group-add render \
+  vegajet:0.2.0 vegajet doctor
+```
+
+Then record the acceptance result (install + `vegajet doctor --os` on Ubuntu
+24.04, Ubuntu 26.04, Fedora) and the rig GPU pass through
+`tools/rig_queue.sh --cards 0 -- vegajet doctor`.
+
 ## 5. VJ-218 — setup wizard, doctor --fix, models, service
 
 - `vegajet setup` state machine: kernel release → amdgpu/KFD → groups → udev
@@ -149,6 +229,69 @@ podman run --rm --device=/dev/kfd --device=/dev/dri \
   cache path; `loginctl enable-linger` documented for boot-time start.
 - Acceptance: fresh box to first token < 10 min, timed in CI on the rig's
   1-card lane.
+
+### 5.1 Done in branch `w2/packaging` (CPU, verified here)
+
+- [x] `packaging/systemd/vegajet.service` — systemd **user** unit:
+  `ExecStart=%h/.local/bin/vegajet serve --config %h/.config/vegajet/vegajet.toml`,
+  `EnvironmentFile=-%h/.config/vegajet/vegajet.env` (holds `VEGAJET_API_KEY`),
+  `Restart=on-failure`, `RestartSec=2`, `LimitMEMLOCK=infinity`,
+  `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=read-only`,
+  `CacheDirectory=vegajet`, `PrivateTmp=yes`. No `PrivateDevices=` (the runtime
+  needs `/dev/kfd`), no `0.0.0.0` in any active directive: the bind default stays
+  `127.0.0.1` in the config file.
+- [x] `tools/vegajet_setup.py` — the wizard's CPU paths, ordered and idempotent:
+  host checks from `vegajet doctor --json` (`host.kernel`, `host.amdgpu_kfd`,
+  `kfd.access`, `dri.render_access`, `kernel.cmdline.unsafe_vm`, each with the
+  `VJ-E` code and the exact fix command) → cards (`--cards`, else
+  `hw_profile.json` schema 1, else the doctor JSON device ids) → model
+  (`tools/vegajet_fit.py`, `--model-id` must fit) → config file in the
+  `core/config.cpp` flat subset (`host`, `port`, `log_level`; **no** `api_key`)
+  → optional unit install (`--install-unit`, `--binary` rewrites `ExecStart`).
+  Dry run by default; `--yes` is the non-interactive apply path; refuses to
+  overwrite an existing config without `--force`; `--json` for machine output.
+  Exit 0 plan/apply, 2 input/write failure (`E_USAGE`/`E_INPUT`/`E_EXISTS`/…),
+  3 when a host check fails (the config is still written).
+- [x] `tests/python/test_vegajet_setup.py` — 18 cases in `tempfile` sandboxes
+  (`HOME`/`XDG_CONFIG_HOME` redirected): dry run writes nothing, `--yes` writes
+  a loader-valid config without a key, no clobber without `--force`, unit
+  install and `--binary` rewrite, doctor/hw-profile/`--cards` precedence,
+  unknown device id (`VJ-E0036`), no card source (`VJ-E0003`), failing check
+  (`VJ-E0001` + `usermod -aG render,video`) exit 3, unknown `--model-id`
+  (`VJ-E0040`), and the committed unit's directives.
+
+### 5.2 Not done (needs C++ work, a network path or the rig)
+
+- `doctor --fix` does not exist yet: `cli/main.cpp` rejects it as an unknown
+  doctor option. Groups/udev/file-mode fixes must print the exact command and
+  apply only with `--yes`; the forbidden list (VBIOS, power caps, `pp_table`,
+  `amdgpu` module parameters, kernel command line, reboots) is unchanged.
+- No udev rule installer, no calibration call inside the wizard (it reads the
+  existing `hw_profile.json` instead of running `vegajet doctor --calibrate`).
+- No model download (`Range` resume, streamed SHA-256, `.part` + atomic rename)
+  and no `vegajet models list|pull|rm`.
+- No interactive (tty) prompts: the plan is computed first, so prompts are a
+  presentation layer over the same structure.
+- `vegajet setup` is not yet a C++ subcommand: the Python tool is the reference
+  implementation and the flag names above are the contract to port.
+- No `systemctl --user` acceptance run (needs a real user session).
+
+### 5.3 Exact next steps
+
+```sh
+# the wizard's CPU path, as verified in this branch
+python3 tools/vegajet_setup.py --doctor-json doctor.json --json            # plan only
+python3 tools/vegajet_setup.py --doctor-json doctor.json --yes --install-unit
+systemctl --user daemon-reload && systemctl --user enable --now vegajet
+journalctl --user -u vegajet -n 50
+# acceptance on the 1-card rig lane
+tools/rig_queue.sh --cards 0 -- vegajet doctor --json > doctor.json
+tools/rig_queue.sh --cards 0 -- /usr/bin/time -f '%e s' vegajet serve --config "$HOME/.config/vegajet/vegajet.toml"
+```
+
+Then: add `doctor --fix` (allow-list) in `cli/main.cpp` + `core/doctor_rules.cpp`,
+wire calibration into the wizard, implement `vegajet models pull` (HTTPS `Range` +
+streamed SHA-256), and time fresh-box→first-token on the rig (VJ-220 records it).
 
 ## 6. VJ-219 — bench, error catalogue, auto defaults
 

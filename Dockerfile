@@ -30,5 +30,21 @@ COPY . .
 # Host tools and planners; GPU code objects are built by the hsaco_* targets (see README "GPU handoff").
 # linux-libc-dev is explicit: core/kfd_runtime.cpp includes <linux/kfd_ioctl.h>, and build-essential only
 # *recommends* it, which --no-install-recommends drops.
-RUN cmake -S . -B build-rocm -G Ninja -DVEGAJET_CPU_ONLY=OFF && cmake --build build-rocm -j
+RUN cmake -S . -B build-rocm -G Ninja -DVEGAJET_CPU_ONLY=OFF && cmake --build build-rocm -j && \
+    python3 tools/hsaco_manifest.py --root build-rocm/hsaco
 ENTRYPOINT ["/src/build-rocm/vegajet"]
+
+# Publishable image: binary + gated code objects + user unit, no ROCm, no toolchain.
+# Recipe only (not built by CI, no qualification record yet); see packaging/oci/README.md.
+FROM ubuntu:24.04 AS runtime
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libstdc++6 libgomp1 libdrm2 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=rocm /src/build-rocm/vegajet /usr/bin/vegajet
+COPY --from=rocm /src/build-rocm/hsaco/ /usr/share/vegajet/hsaco/
+COPY packaging/systemd/vegajet.service /usr/lib/systemd/user/vegajet.service
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/vegajet/
+COPY docs/ERRORS.md release/docs/ /usr/share/doc/vegajet/
+EXPOSE 8080
+ENTRYPOINT ["/usr/bin/vegajet"]
