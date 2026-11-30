@@ -11,6 +11,8 @@ This is a source-contract revision, not SDK ABI, IR schema or pack-schema versio
 
 ### Changelog — revision 2
 
+- IR RopeAttrs gains scaling type/fields (additive, schema 2)
+
 - Promote canonical schema-2 Graph; version and append-only op rules, SSA lowering.
 - Replace synchronous host transport with typed device buffers, copy/sum submission,
   issuer-tagged tickets, timeout/status, capability and lifetime rules.
@@ -146,6 +148,20 @@ contract review; consumers reject unsupported kinds, never reinterpret them.
 Legacy `ModelGraph` (= `universal::Model`), `Op`, and `Options` source aliases are
 retained only for existing draft consumers, **not** the executable graph contract.
 No legacy lowering/dispatch support for new kinds is implied.
+
+`RopeAttrs` retains `rotary_dim`, `base` and `split_half` and appends
+`RopeScalingParams scaling`. `RopeScalingType` is append-only: `None` (0),
+`Linear` (1), `Yarn` (2), `Llama3` (3), `LongRope` (4). Default `None` preserves
+unscaled rotation. Parameters are `factor` (default 1), `original_context_length`
+(absolute token count), `beta_fast`/`beta_slow` (32/1), `attention_factor` (0 means
+infer), `mscale`/`mscale_all_dim` (0 disables the YaRN ratio),
+`low_freq_factor`/`high_freq_factor` (1/4), `short_factor`/`long_factor` (one positive
+finite divisor per rotary pair), and `truncate` (true). The CPU follows HF
+transformers v4.57.1 initialization equations; LongRoPE selects long factors when
+max absolute position + 1 exceeds the original context, for the whole invocation.
+Invalid types, nonfinite/range-invalid parameters, missing original context or
+wrong factor-vector lengths are rejected. This is additive schema 2, not a
+serialized replay ABI or GPU implementation claim.
 
 `Registry` is still draft, without an implementation or plugin/VM ABI. Its
 `Lowering` callback now receives `(const Node&, Graph&)`. Reject duplicate kinds
