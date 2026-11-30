@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "arch": "gfx906",
+  "source": "mock",
+  "generated_at": "",
+  "measured": false,
+  "gpus": [
+    {"index": 0, "id": "gpu0", "cu": 60, "n_cu": 60, "vram_bytes": 34359738368, "mem": "HBM2", "bus_bits": 4096, "mem_clock_mhz": 1000, "mclk_mhz": 1000, "sclk_ghz": 1.7, "bw_gbs": 790, "bw_hbm_gbs": 790, "power_cap_w": 300, "eta": 0.55, "p2p": []},
+    {"index": 1, "id": "gpu1", "cu": 60, "n_cu": 60, "vram_bytes": 34359738368, "mem": "HBM2", "bus_bits": 4096, "mem_clock_mhz": 1000, "mclk_mhz": 1000, "sclk_ghz": 1.7, "bw_gbs": 790, "bw_hbm_gbs": 790, "power_cap_w": 300, "eta": 0.55, "p2p": []},
+    {"index": 2, "id": "gpu2", "cu": 60, "n_cu": 60, "vram_bytes": 34359738368, "mem": "HBM2", "bus_bits": 4096, "mem_clock_mhz": 1000, "mclk_mhz": 1000, "sclk_ghz": 1.7, "bw_gbs": 790, "bw_hbm_gbs": 790, "power_cap_w": 300, "eta": 0.55, "p2p": []}
+  ]
+}

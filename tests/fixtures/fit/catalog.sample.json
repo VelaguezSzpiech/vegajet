@@ -1,0 +1,127 @@
+{
+  "schema": "vegajet-catalog/1",
+  "generated_at": "2026-11-30T03:00:00Z",
+  "signature": "sha256-manifest: catalog.sample.json.sha256",
+  "models": [
+    {
+      "id": "ornith-122b",
+      "display_name": "Ornith-122B (A10B hybrid)",
+      "family": "moe-gqa",
+      "params_total_b": 122,
+      "params_active_b": 10.0,
+      "layers": 48,
+      "experts": 256,
+      "top_k": 8,
+      "routed_expert_fraction": 0.93,
+      "kv_kib_per_token_q8": 24,
+      "license": "apache-2.0",
+      "source_precision": "bf16",
+      "gguf": [
+        {"quant": "Q5_K", "bytes": 83900000000, "url": "https://catalog.invalid/ornith/q5.GGUF", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "scores": {
+        "coding":    {"value": 69, "source": "swe-bench-lite 2026-01", "date": "2026-01-15", "kind": "public"},
+        "reasoning": {"value": 75, "source": "gpqa-diamond 2026-01", "date": "2026-01-15", "kind": "public"},
+        "chat":      {"value": 72, "source": "arena-elo 2026-01", "date": "2026-01-15", "kind": "public"}
+      },
+      "community_vj_eval": [{"quant": "Q5_K", "rig": "mi50-32:3", "score": 74}],
+      "status": "recommended"
+    },
+    {
+      "id": "glm-4.5-air",
+      "display_name": "GLM-4.5-Air 106B-A12B",
+      "family": "moe-gqa",
+      "params_total_b": 106,
+      "params_active_b": 12.0,
+      "layers": 46,
+      "experts": 128,
+      "top_k": 8,
+      "routed_expert_fraction": 0.90,
+      "kv_kib_per_token_q8": 184,
+      "license": "mit",
+      "source_precision": "bf16",
+      "gguf": [
+        {"quant": "VJ_Q4_DOT8", "bytes": 59600000000, "url": "https://catalog.invalid/glm/q4.GGUF", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "scores": {
+        "coding":    {"value": 71, "source": "swe-bench-lite 2026-01", "date": "2026-01-15", "kind": "public"},
+        "reasoning": {"value": 70, "source": "gpqa-diamond 2026-01", "date": "2026-01-15", "kind": "public"},
+        "chat":      {"value": 73, "source": "arena-elo 2026-01", "date": "2026-01-15", "kind": "public"}
+      },
+      "community_vj_eval": [],
+      "status": "recommended"
+    },
+    {
+      "id": "gpt-oss-120b",
+      "display_name": "gpt-oss-120b",
+      "family": "moe-gqa",
+      "params_total_b": 117,
+      "params_active_b": 5.1,
+      "layers": 36,
+      "experts": 128,
+      "top_k": 4,
+      "routed_expert_fraction": 0.95,
+      "kv_kib_per_token_q8": 72,
+      "license": "apache-2.0",
+      "source_precision": "mxfp4",
+      "gguf": [
+        {"quant": "VJ_Q4_DOT8", "bytes": 66000000000, "url": "https://catalog.invalid/gpt-oss/q4.GGUF", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "scores": {
+        "coding":    {"value": 66, "source": "swe-bench-lite 2026-01", "date": "2026-01-15", "kind": "public"},
+        "reasoning": {"value": 68, "source": "gpqa-diamond 2026-01", "date": "2026-01-15", "kind": "public"},
+        "chat":      {"value": 70, "source": "arena-elo 2026-01", "date": "2026-01-15", "kind": "public"}
+      },
+      "community_vj_eval": [],
+      "status": "recommended"
+    },
+    {
+      "id": "qwen3-235b-a22b",
+      "display_name": "Qwen3-235B-A22B",
+      "family": "moe-gqa",
+      "params_total_b": 235,
+      "params_active_b": 22.0,
+      "layers": 94,
+      "experts": 128,
+      "top_k": 8,
+      "routed_expert_fraction": 0.94,
+      "kv_kib_per_token_q8": 188,
+      "license": "apache-2.0",
+      "source_precision": "bf16",
+      "gguf": [
+        {"quant": "VJ_Q4_DOT8", "bytes": 142000000000, "url": "https://catalog.invalid/qwen3-235b/q4.GGUF", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "scores": {
+        "coding":    {"value": 75, "source": "swe-bench-lite 2026-01", "date": "2026-01-15", "kind": "public"},
+        "reasoning": {"value": 78, "source": "gpqa-diamond 2026-01", "date": "2026-01-15", "kind": "public"},
+        "chat":      {"value": 74, "source": "arena-elo 2026-01", "date": "2026-01-15", "kind": "public"}
+      },
+      "community_vj_eval": [],
+      "status": "recommended"
+    },
+    {
+      "id": "deepseek-v3-671b",
+      "display_name": "DeepSeek-V3 671B-A37B",
+      "family": "moe-gqa",
+      "params_total_b": 671,
+      "params_active_b": 37.0,
+      "layers": 61,
+      "experts": 256,
+      "top_k": 8,
+      "routed_expert_fraction": 0.96,
+      "kv_kib_per_token_q8": 70,
+      "license": "deepseek-license",
+      "source_precision": "fp8",
+      "gguf": [
+        {"quant": "VJ_Q4_DOT8", "bytes": 404000000000, "url": "https://catalog.invalid/deepseek/q4.GGUF", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "scores": {
+        "coding":    {"value": 80, "source": "swe-bench-lite 2026-01", "date": "2026-01-15", "kind": "public"},
+        "reasoning": {"value": 82, "source": "gpqa-diamond 2026-01", "date": "2026-01-15", "kind": "public"},
+        "chat":      {"value": 79, "source": "arena-elo 2026-01", "date": "2026-01-15", "kind": "public"}
+      },
+      "community_vj_eval": [],
+      "status": "recommended"
+    }
+  ]
+}
