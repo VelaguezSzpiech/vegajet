@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Zero-dependency OpenAI-compatible HTTP/1.1 server (Linux epoll), decoupled from any model through GenerateFn.
 //
+//   GET  /                       embedded web UI (ui/index.html; see cmake/lanes/ui_embed.cmake)
+//   GET  /ui/*                   embedded ui/app.js and ui/style.css (public: no API key needed)
 //   GET  /health                 {"status":"ok", ...}
 //   GET  /v1/models              one model entry (ServerOptions::model_id)
 //   POST /v1/chat/completions    JSON, or Server-Sent Events when "stream": true

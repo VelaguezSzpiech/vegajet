@@ -2,6 +2,7 @@
 #include "core/server.hpp"
 #include "core/api_auth.hpp"
 #include "core/vj_error.hpp"
+#include "ui_assets.hpp"  // generated at build time from ui/ by cmake/lanes/ui_embed.cmake
 
 #include "core/anthropic_shim.hpp"
 
@@ -482,6 +483,54 @@ struct OpenAiServer::Impl {
     void route(int fd, const HttpRequest& req) {
         std::string path = req.target.substr(0, req.target.find('?'));
         const bool ka = req.keep_alive;
+        // VJ-215: embedded static UI. Assets carry no data and no secrets, so they are served before the API
+        // key check: a browser address bar cannot send `Authorization`, and gating the code would break the
+        // page itself. The data routes (/health, /v1/*, /metrics) stay behind the key exactly as before.
+        // Only exact matches from a compile-time table are served; nothing is opened from the request path,
+        // so an unknown /ui/* path is a 404, never a read.
+        if (path == "/" || path.rfind("/ui/", 0) == 0 || path == "/ui" || path == "/app.js" ||
+            path == "/style.css" || path == "/index.html") {
+            if (req.method != "GET" && req.method != "HEAD") {
+                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET, HEAD\r\n"), ka);
+                return;
+            }
+            for (const auto& asset : ui::kAssets) {
+                if (path != asset.path) continue;
+                const std::string etag = std::string("\"") + ui::kEtag + "\"";
+                std::string if_none_match;
+                for (const auto& h : req.headers)
+                    if (h.first == "if-none-match") if_none_match = h.second;
+                if (if_none_match == etag) {
+                    // 304 carries the validator only: no Content-Length and no body.
+                    respond(fd, "HTTP/1.1 304 Not Modified\r\nConnection: " +
+                                    std::string(ka ? "keep-alive" : "close") + "\r\nETag: " + etag +
+                                    "\r\nCache-Control: no-cache\r\n\r\n",
+                            ka);
+                    return;
+                }
+                const std::string extra =
+                    "Cache-Control: no-cache\r\n"
+                    "ETag: " + etag + "\r\n"
+                    "X-Content-Type-Options: nosniff\r\n"
+                    "Referrer-Policy: no-referrer\r\n"
+                    "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; "
+                    "img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; "
+                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
+                const std::string_view body(reinterpret_cast<const char*>(asset.data), asset.size);
+                std::string resp = http_response(200, asset.ctype, body, ka, extra);
+                if (req.method == "HEAD") resp.resize(resp.size() - body.size());  // headers keep the real length
+                respond(fd, std::move(resp), ka);
+                return;
+            }
+            respond(fd, error_response(404, "not found", ka), ka);
+            return;
+        }
+        if (path == "/favicon.ico") {
+            if (req.method == "GET" || req.method == "HEAD") {
+                respond(fd, http_response(204, "", "", ka), ka);
+                return;
+            }
+        }
         std::string_view authorization;
         size_t auth_headers = 0;
         for (const auto& h : req.headers) if (h.first == "authorization") {
