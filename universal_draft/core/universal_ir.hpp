@@ -5,7 +5,8 @@
 #include <string>
 #include <vector>
 namespace universal {
-enum class OpKind { Linear, RMSNorm, ResidualAdd, AllReduce, RoPE, QKNorm, PagedKVWrite, AttentionGQA, AttentionMLA, SSMRecurrence, MoERouter, MoEFFN, ActMul, Quantize, GridBarrier };
+// Branch-only schema-2 additions are appended; preserve the first fifteen ordinals.
+enum class OpKind { Linear, RMSNorm, ResidualAdd, AllReduce, RoPE, QKNorm, PagedKVWrite, AttentionGQA, AttentionMLA, SSMRecurrence, MoERouter, MoEFFN, ActMul, Quantize, GridBarrier, Softmax, SiLU, ExpertLinear, ExpertCombine, StateRead, StateWrite };
 enum class Family { DenseGQA, PureMoE, HybridGDNMoE, SparseMLAMoE };
 enum class CachePolicy { Default, Temporal, Streaming };
 struct Shape { std::vector<uint64_t> dims; uint64_t elements() const; };

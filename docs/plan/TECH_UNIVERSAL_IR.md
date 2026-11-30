@@ -902,6 +902,100 @@ refusal and explicit capacity opt-in. Restricted CPU affinity is not proof of
 a specific RAM bandwidth: measure the resulting bandwidth and use that value.
 Do not complete VJ-209 using only one Ornith legacy result.
 
+## Done in branch — VJ-204 CPU pre-integration
+
+This section records **branch-only implementation**, not VJ-104 approval, GPU
+parity, production registration, or completion of all three opening PRs.
+`ornith_gpu.cpp` remains untouched. `vj_ir` is a static CPU library registered in
+`cmake/lanes/ir.cmake`; it does not link `vegajet_core` or the draft descriptor VM.
+
+Implemented opening-PR subsets:
+
+- `ir/graph.{hpp,cpp}`: schema-2 SSA values (F32, U32, opaque effect), explicit
+  input/output tables, F32 weight bindings with checked byte extents, state
+  descriptors/version dependencies, typed attrs, node/layer/role diagnostics,
+  builder and fail-closed shape/dtype/SSA validator. Shapes are concrete, nonzero,
+  contiguous row-major; no implicit broadcasts. Reuses the existing `Family`
+  and `OpKind`; six kinds are appended without changing legacy ordinals or
+  `Model`/`Op` layouts. No Registry/device backend implementation is implied.
+- `ir/cpu.{hpp,cpp}`: ordered FP32 linear `[M,K] x [N,K]` (including GEMV), RMSNorm,
+  partial/interleaved or split-half RoPE with explicit U32 positions, last-axis
+  softmax, SiLU, SwiGLU (`ActMul`), residual add, stable top-k routing (lower ID
+  breaks ties), optional selected-probability normalization, expert projections
+  `[E,N,K]`, weighted route-slot combine, small causal/noncausal GQA, and explicit
+  state read/write. Inputs/weights are owned, validated CPU tensors; state updates
+  commit only after successful execution. FMA contraction is disabled; this is
+  **not** the quantized Ornith arithmetic path or a GPU bit-exact reference.
+- `ir/replay.{hpp,cpp}` and `vj_ir_replay`: strict raw dump loading, library replay
+  of stateless graphs, mandatory goldens for every node output (including routing
+  IDs), execution-order first mismatch with node/layer/role/index and error stats.
+  F32 uses `abs(actual-expected) <= atol + rtol*abs(expected)` or exact IEEE bits;
+  U32 always compares exactly. Invalid lengths, NaN/Inf, missing goldens and
+  negative/nonfinite tolerances fail closed. CLI exit codes: 0 pass, 1 mismatch,
+  2 malformed capture/unsupported execution. The CLI currently builds only the
+  synthetic dense pre-norm FFN in `ir/layers.hpp`, not a full Ornith layer.
+- CPU tests compare tiny dense M=1/M=3 and routed MoE blocks against independent
+  scalar references, plus GQA/RoPE/state and malformed graph/binding cases.
+  Replay tests use synthetic files, never relabelled captured rig evidence.
+
+### CPU commands and capture format
+
+```sh
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-lane --target vj_ir_graph_test vj_ir_cpu_test vj_ir_replay_test vj_ir_replay -j2
+ctest --test-dir build-lane -R '^vj_ir_' --output-on-failure
+# Test-generated independent synthetic fixture, not a rig capture:
+./build-lane/vj_ir_replay dense build-lane/ir-replay-cli exact
+```
+
+A dense capture directory has `capture.txt` containing exactly
+`VJIR_DENSE_FFN 2 M D F EPSILON` (numeric dimensions and epsilon, whitespace
+separated), and these headerless little-endian IEEE F32 files:
+
+| Files | Logical shape |
+|---|---|
+| `input.bin`, `norm.bin`, `down.bin`, `output.bin` | `[M,D]` |
+| `norm_weight.bin` | `[D]` |
+| `gate_weight.bin`, `up_weight.bin` | `[F,D]` |
+| `down_weight.bin` | `[D,F]` |
+| `gate.bin`, `up.bin`, `act.bin` | `[M,F]` |
+
+Every file must be exactly `4 * product(shape)` bytes; matrices are row-major
+mathematical axes, **not** packed quantization planes. The generic library also
+reads little-endian U32 route IDs with graph-declared shape; effect tokens are
+not capture payloads. Captures/weights stay outside version control.
+
+### Exact next step on the rig
+
+First preserve the frozen oracle's existing capture, without editing it:
+
+```sh
+tools/rig_queue.sh --rig -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$VEGAJET_GOLDEN_DIR"
+tools/rig_queue.sh --cards 0 -- ./build-gpu/vegajet_layer_test --golden-dir "$VEGAJET_GOLDEN_DIR" --stage all --m 1,5,16,128,512 --json
+```
+
+Those existing files are `m<M>_<tag>.bin`, `weights/<name>.bin`, and
+`manifest.txt` (L0 GDN+MoE / first GQA layer, warm position 64). They include
+packed Q4/IQ2/DOT8/F16 planes and **cannot be renamed into this F32 dense format**.
+The next implementation is a checked capture/weight-layout adapter plus an
+Ornith subgraph builder, starting with independently dequantized small GQA/MoE
+boundaries. Retain source revision, model hash, layer, M, position, rank and
+kernel settings with each capture. Then exercise the library replay on those
+actual boundaries; no such rig capture has been run here. For a separately
+exported matching dense F32 fixture, the runnable replay command is:
+
+```sh
+./build-lane/vj_ir_replay dense "$VEGAJET_IR_CAPTURE_DIR" tolerance 1e-5 1e-5
+# Use exact only when arithmetic and reference capture warrant that criterion:
+./build-lane/vj_ir_replay dense "$VEGAJET_IR_CAPTURE_DIR" exact
+```
+
+Still open from PRs 1–3: golden metadata/hash exporter and full trace schema,
+packed-weight adapters, Ornith emitters, KV append/paging and recurrent/GDN/MLA
+semantics, stateful capture replay, GPU replay, and measured rig parity. The
+current whole-state read/write is not a KV cache allocator. There is no TP,
+collective, quantization, offload, optimizer, or performance qualification here.
+
 ## 6. PR-sized integration sequence (each at most 600 changed lines)
 
 Line budgets include implementation, tests, build edits and documentation; they
