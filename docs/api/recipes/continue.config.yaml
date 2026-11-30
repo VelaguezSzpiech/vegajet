@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Continue config for a local VegaJet server.
+# Copy to ~/.continue/config.yaml (or the IDE's Continue config directory);
+# this is a client-side config, not part of the repository runtime.
+name: vegajet
+version: 1.0.0
+schema: v1
+models:
+  - name: VegaJet
+    provider: openai
+    model: vegajet
+    apiBase: http://127.0.0.1:8080/v1
+    apiKey: dummy
+    roles:
+      - chat
+      - edit
+      - apply
+    defaultCompletionOptions:
+      # VegaJet exposes prompt + completion tokens only; no embeddings.
+      contextLength: 4096
+      maxTokens: 1024

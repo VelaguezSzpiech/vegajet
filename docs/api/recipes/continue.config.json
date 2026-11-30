@@ -1,0 +1,12 @@
+{
+  "models": [
+    {
+      "title": "VegaJet",
+      "provider": "openai",
+      "model": "vegajet",
+      "apiBase": "http://127.0.0.1:8080/v1",
+      "apiKey": "dummy",
+      "roles": ["chat", "edit", "apply"]
+    }
+  ]
+}

@@ -471,11 +471,28 @@ boundary until the `sdk-v1` tag.
 
 ### 6.4 Router recipes
 
-`docs/api/ROUTER_RECIPES.md` gives complete configs for LiteLLM, OpenWebUI and
-Continue, plus the Anthropic environment for `/v1/messages` clients. CPU CI
-checks the files for the expected route, base URL and model id. The three
-end-to-end smoke tests (acceptance: “3 recipes pass smoke tests”) need a live
-1-card endpoint and are recorded in the VJ-221 rig run, not faked here.
+`docs/api/ROUTER_RECIPES.md` documents the docking surface and
+`docs/api/recipes/` carries the copy-paste files: `litellm.config.yaml`,
+`openwebui.env` + `openwebui.compose.yaml`, `continue.config.yaml` +
+`continue.config.json`, `aider.env`, `openai_sdk.py`, `anthropic_sdk.py` and
+`curl.sh`. CPU CI (`tests/python/test_router_recipes.py`, ctest
+`router_recipes_cpu`) parses every config, asserts base URL, route and model id
+against `docs/api/openapi.yaml` and the `clients/python` defaults, and replays
+the five curl bodies against `tests/mock_v1_server.py` (chat, SSE with usage,
+`/v1/messages`). The OpenAI/Anthropic SDK scripts execute against the mock
+when those packages are installed (skipped with a message otherwise); the YAML
+parse is skipped only when PyYAML is absent, matching §6.1. That is shape
+coverage, not model quality.
+
+End-to-end smoke through LiteLLM against a real model is the optional rig job
+`ops/rig_jobs/VJ-221.sh` (1 card; starts `vegajet serve`, a LiteLLM proxy on
+:4000, then the curl and SDK recipes; pass criterion in the file header). It is
+not claimed as measured here.
+
+Done in branch: recipes split into standalone files, request replay + SDK smoke
+in CPU CI, rig job added. Exact next step: run `ops/rig_jobs/VJ-221.sh` on the
+rig and attach the log to VJ-221; an OpenWebUI/Continue UI smoke still needs a
+human session.
 
 ## 7. Fastest integration order
 
