@@ -1,7 +1,7 @@
 # Tech plan — Embedded web UI (VJ-215), Windows client (VJ-216), Phase B gate (VJ-222)
 
-**Status:** first UI slice implemented; server embedding, advisor/plan/log routes, and the Windows client are
-specified here and not yet built.
+**Status:** first UI slice implemented and **served by the binary** (`GET /`, `GET /ui/*`, VJ-215 step 2, branch
+`w3/uiserve`); advisor/plan/log routes and the Windows client are specified here and not yet built.
 **Scope:** VJ-215, VJ-216, VJ-222. VJ-203 (reference eval runs) is owned elsewhere and is not covered.
 **Inputs:** `docs/specs/UI_AND_WINDOWS.md`, `docs/specs/DOCKING_SDK.md`,
 `docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/masterplan/03_ROADMAP_v3_SPRINT.md`,
@@ -35,7 +35,8 @@ Other facts that matter for the UI:
   `data: [DONE]` (`core/server.cpp:723-870`).
 - The request log is a JSONL file (`--request-log`), not an HTTP route. `vegajet doctor --json` exists but is not
   served either.
-- The server has no gzip, no TLS, no static-file handler, and no directory reads.
+- The server has no gzip, no TLS and no static-file handler. The web UI is compiled in as byte arrays and served
+  from an exact-match table (§1.2), so no request path is ever opened or joined.
 
 **Consequence:** the UI is possible today for Rig (health/models/metrics), Chat, API examples, and a raw metrics
 Logs page. Advisor selection/download and the Plan memory split need new JSON routes owned by the advisor and
@@ -79,118 +80,89 @@ against the current server. A5-A7 remain gated on backend routes.
 The relative asset URLs in `index.html` are `style.css` and `app.js`; served at `/` they resolve to `/style.css`
 and `/app.js`, so the table above matches the files with no HTML change.
 
-**Files to change**
+**Landed files**
 
-1. `ui/index.html`, `ui/app.js`, `ui/style.css` — already in this branch (plain files, no build step).
-2. `cmake/ui_assets.hpp.in` (new) — template for the generated header.
-3. `CMakeLists.txt` — after `add_library(vegajet_core ...)`: read the three assets, `configure_file` the header
-   into `${CMAKE_CURRENT_BINARY_DIR}/generated/`, add that directory to `vegajet_core`'s include path, and append
-   the three `ui/` files to `CMAKE_CONFIGURE_DEPENDS` so editing an asset re-runs CMake.
-4. `core/server.cpp` — include the generated header, add an exact-match asset lookup before the `/metrics`
-   branch (`core/server.cpp:489`) with a header-only 304 branch.
-5. `core/server.hpp` — no new option required. Optional `bool serve_ui = true;` if a build wants the bytes out;
-   default on is simpler and matches "embedded".
-6. `tests/python/test_ui_static.py` — add an embed-safety test (raw-string delimiter and `@VAR@` sentinels absent
-   from the assets). See §1.6.
+1. `ui/index.html`, `ui/app.js`, `ui/style.css` — the assets (unchanged by the serving work; plain files, no
+   build step of their own).
+2. `cmake/lanes/ui_embed.cmake` (new) — lane wiring: a build-time custom command generates
+   `${CMAKE_BINARY_DIR}/generated/ui_assets.hpp`, lists it as a source of `vegajet_core` (that is the build edge
+   into `core/server.cpp`), and registers the route test `test_server_ui`.
+3. `cmake/generate_ui_assets.cmake` (new) — the `cmake -P` generator: `file(READ ... HEX)` per asset, emitted as
+   `inline constexpr unsigned char kN[]` byte arrays, the `Asset kAssets[]` table and `kEtag`.
+4. `core/server.cpp` — includes the generated header and serves assets from an exact-match table **before** the
+   API-key check, with a header-only 304 branch.
+5. `core/server.hpp` — no new option; the asset table is compile-time.
+6. `tests/test_server_ui.cpp` (new, ctest `test_server_ui`) — loopback route test, CPU only, no model.
 
-**Embedding method.** `configure_file(..., @ONLY)` with a raw string literal per asset is the smallest method:
-the generated header is readable, the compiler sees one translation unit, and there is no `xxd` or Python build
-dependency. The delimiter is `VJASSET`; a test rejects assets containing `)VJASSET"` or `@VJ_UI_`. If a future
-asset trips that guard, switch the generator to `file(READ ... HEX)` and emit a byte array — same interface,
-no server change.
+**Embedding method.** Byte arrays from `file(READ ... HEX)`, not `configure_file` raw strings. No delimiter can
+collide with an asset, the emitted bytes are exactly the file bytes, the encoding of the asset never matters, and
+the header is only rewritten when its content changes (an unrelated edit does not rebuild `server.cpp`). The
+generator uses nothing but CMake: no `xxd`, no Python, no new build dependency. The earlier raw-string variant is
+dropped, so the "asset trips the delimiter" risk in §7 is gone rather than mitigated.
 
-`cmake/ui_assets.hpp.in`:
+Generated header (shape, abridged):
 
 ```cpp
-// SPDX-License-Identifier: AGPL-3.0-only
-// Generated from ui/ by CMake. Do not edit.
-#pragma once
-#include <cstddef>
-
+// ${CMAKE_BINARY_DIR}/generated/ui_assets.hpp  — generated, do not edit
 namespace vegajet::ui {
 
 struct Asset {
-    const char* path;
+    const char* path;                // exact request path, no globs
     const char* ctype;
-    const char* data;
+    const unsigned char* data;
     std::size_t size;
 };
 
-inline constexpr char kIndexHtml[] = R"VJASSET(@VJ_UI_INDEX@)VJASSET";
-inline constexpr char kAppJs[]     = R"VJASSET(@VJ_UI_APP@)VJASSET";
-inline constexpr char kStyleCss[]  = R"VJASSET(@VJ_UI_CSS@)VJASSET";
-inline constexpr char kEtag[]      = "@VJ_UI_ETAG@";
+inline constexpr unsigned char kIndexHtml[] = { 0x3c, 0x21, 0x44, /* ... */ };
+inline constexpr unsigned char kAppJs[]     = { 0x2f, 0x2a, 0x20, /* ... */ };
+inline constexpr unsigned char kStyleCss[]  = { 0x2f, 0x2a, 0x20, /* ... */ };
+inline constexpr char kEtag[] = "ui-<short sha>";
 
 inline constexpr Asset kAssets[] = {
-    {"/",           "text/html; charset=utf-8",        kIndexHtml, sizeof(kIndexHtml) - 1},
-    {"/app.js",     "text/javascript; charset=utf-8",  kAppJs,     sizeof(kAppJs) - 1},
-    {"/style.css",  "text/css; charset=utf-8",         kStyleCss,  sizeof(kStyleCss) - 1},
+    {"/",               "text/html; charset=utf-8",        kIndexHtml, sizeof(kIndexHtml)},
+    {"/index.html",     "text/html; charset=utf-8",        kIndexHtml, sizeof(kIndexHtml)},
+    {"/ui/",            "text/html; charset=utf-8",        kIndexHtml, sizeof(kIndexHtml)},
+    {"/ui/index.html",  "text/html; charset=utf-8",        kIndexHtml, sizeof(kIndexHtml)},
+    {"/app.js",         "text/javascript; charset=utf-8",  kAppJs,     sizeof(kAppJs)},
+    {"/ui/app.js",      "text/javascript; charset=utf-8",  kAppJs,     sizeof(kAppJs)},
+    {"/style.css",      "text/css; charset=utf-8",         kStyleCss,  sizeof(kStyleCss)},
+    {"/ui/style.css",   "text/css; charset=utf-8",         kStyleCss,  sizeof(kStyleCss)},
 };
 
 }  // namespace vegajet::ui
 ```
 
-CMake side (sketch; `VJ_UI_ETAG` from `git rev-parse --short HEAD`, fallback `dev`):
+The `#include` is `"ui_assets.hpp"`; `${CMAKE_BINARY_DIR}/generated` is already a private include directory of
+`vegajet_core`, so no target change is needed. The alias rows exist because the task's contract is `GET /` and
+`GET /ui/*` while `index.html` loads the relative `style.css` / `app.js`, which resolves to the root paths.
 
-```cmake
-set(VJ_UI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ui")
-file(READ "${VJ_UI_DIR}/index.html" VJ_UI_INDEX)
-file(READ "${VJ_UI_DIR}/app.js"     VJ_UI_APP)
-file(READ "${VJ_UI_DIR}/style.css"  VJ_UI_CSS)
-execute_process(COMMAND git rev-parse --short HEAD
-                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-                OUTPUT_VARIABLE VJ_UI_GIT OUTPUT_STRIP_TRAILING_WHITESPACE
-                ERROR_QUIET RESULT_VARIABLE VJ_UI_GIT_RC)
-if(NOT VJ_UI_GIT_RC EQUAL 0 OR VJ_UI_GIT STREQUAL "")
-    set(VJ_UI_GIT "dev")
-endif()
-set(VJ_UI_ETAG "ui-${VJ_UI_GIT}")
-set(VJ_UI_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
-file(MAKE_DIRECTORY "${VJ_UI_GENERATED}")
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_assets.hpp.in"
-               "${VJ_UI_GENERATED}/ui_assets.hpp" @ONLY)
-# must run after add_library(vegajet_core ...), which is where core/server.cpp is compiled
-target_include_directories(vegajet_core PRIVATE "${VJ_UI_GENERATED}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-             "${VJ_UI_DIR}/index.html" "${VJ_UI_DIR}/app.js" "${VJ_UI_DIR}/style.css")
-```
-
-**Server dispatch.** In `process_input`, after the `OPTIONS` branch and before `/metrics`:
+**Server dispatch.** `OpenAiServer::Impl::route`, immediately after the path is split off the target and before
+the API-key block:
 
 ```cpp
-if (req.method == "GET" || req.method == "HEAD") {
+if (path == "/" || path.rfind("/ui/", 0) == 0 || path == "/ui" || path == "/app.js" ||
+    path == "/style.css" || path == "/index.html") {
+    if (req.method != "GET" && req.method != "HEAD") { 405 Allow: GET, HEAD }
     for (const auto& asset : ui::kAssets) {
         if (path != asset.path) continue;
-        const bool unchanged = header_value(req.headers, "if-none-match") == std::string("\"") + ui::kEtag + "\"";
-        const std::string extra =
-            "Cache-Control: no-cache\r\n"
-            "ETag: \"" + std::string(ui::kEtag) + "\"\r\n"
-            "X-Content-Type-Options: nosniff\r\n"
-            "Referrer-Policy: no-referrer\r\n"
-            "Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' data:; "
-            "style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n";
-        if (unchanged) {
-            // 304 carries validators only: no body, no Content-Length.
-            respond(fd, "HTTP/1.1 304 Not Modified\r\nConnection: " +
-                        std::string(ka ? "keep-alive" : "close") +
-                        "\r\nETag: \"" + ui::kEtag + "\"\r\nCache-Control: no-cache\r\n\r\n", ka);
-        } else {
-            respond(fd, http_response(200, asset.ctype,
-                                      req.method == "HEAD" ? "" : asset.data, ka, extra), ka);
-        }
-        return;
+        // If-None-Match == ETag -> 304 with no Content-Length and no body
+        // else 200 with Cache-Control: no-cache, ETag, X-Content-Type-Options: nosniff,
+        //      Referrer-Policy: no-referrer and the CSP below; HEAD keeps the length, drops the bytes
     }
-    if (path == "/favicon.ico") {
-        respond(fd, http_response(204, "", "", ka), ka);
-        return;
-    }
+    respond(fd, error_response(404, "not found", ka), ka);  // unknown /ui/* path
 }
 ```
 
-`header_value` is a three-line helper over `req.headers` (names are already lower-cased,
-`core/server.cpp:129-131`). Do **not** reuse `http_response` for the 304: it always writes `Content-Length`,
-which a 304 must not carry. `304` needs a `reason_phrase` case only if the status line is built through it; the
-literal above does not.
+CSP actually sent (stricter than the first draft: `default-src 'none'`, no `'self'` fallback for anything not
+listed, plus `object-src`, `form-action`):
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self';
+font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+```
+
+`/favicon.ico` answers 204 for GET/HEAD. A 304 is written as a literal status line, never through
+`http_response` (which always emits `Content-Length`).
 
 **Cache policy.** All three files are embedded, so the rollout unit is the binary. `Cache-Control: no-cache` plus
 a strong `ETag` derived from the git revision gives correct revalidation with one 304 per asset after the first
@@ -206,6 +178,9 @@ No compression: the payload is roughly 40 KB uncompressed, and adding zlib would
 - **Static assets are public by design.** They contain no data and no secrets; gating them behind a bearer token
   would break browser navigation (a URL bar cannot send `Authorization`). Gate the data routes, not the code.
   If a deployment wants the UI itself hidden, it binds loopback or puts it behind a reverse proxy with auth.
+  **Implemented that way:** the asset branch runs before the API-key check, and `/health`, `/v1/models`,
+  `/v1/chat/completions`, `/v1/messages` and `/metrics` stay exactly as gated as before. `test_server_ui` pins
+  both halves (assets 200 without a key, `/health` 401 without one and 200 with it).
 - **Data routes:** same key as the API. When the key field is non-empty the UI adds an `Authorization` header
   whose value is the word `Bearer`, one space, and the session key. The key lives in `sessionStorage` only, never
   `localStorage`, never a query string (query strings leak through `Referer`, history, and proxy logs), never a
@@ -346,8 +321,10 @@ no dependencies, no external requests.
   `prefers-color-scheme`; keyboard navigation, skip link, labelled controls, `aria-live` for connection and chat.
 - **Explicitly unavailable:** Advisor catalog/download and Plan breakdown, both stating which CLI command is
   authoritative and why. They do not show fake numbers.
-- **Not wired:** the C++ server does not serve the files yet; opening `ui/index.html` from disk (or any static
-  server) works and defaults to `http://127.0.0.1:8080`, which is the CORS-permitted case today.
+- **Served now:** `vegajet serve` answers `GET /` (app shell) and `GET /ui/*` (plus the root `/app.js`,
+  `/style.css` aliases) from the bytes embedded at build time, with `Cache-Control: no-cache`, an `ETag` from the
+  git revision, `nosniff`, `no-referrer` and the strict CSP of §1.2. Opening `ui/index.html` from disk still works
+  for UI work without a rebuild.
 - **Not included:** settings persistence beyond node URL and session key, multi-node tabs, i18n, TLS, any chart
   library.
 
@@ -364,8 +341,12 @@ no dependencies, no external requests.
   exists as a string in `core/server.cpp`, and the four routes the UI promises are all used;
 - the stylesheet has both color schemes, `:focus-visible`, and reduced-motion handling.
 
-Add one test with the embedding work: reject `)VJASSET"` and `@VJ_UI_` in the assets. The test runs without a
-compiler, so it is the cheapest guard in the gate.
+`tests/test_server_ui.cpp` (registered as ctest `test_server_ui` by `cmake/lanes/ui_embed.cmake`) is the route
+test, CPU only and model-free: it boots `core/server` on an ephemeral loopback port with a stub `GenerateFn` and
+checks `GET /` is HTML with the CSP (no `http:`/`https:`/`*` source), `GET /ui/app.js` and `/app.js` are the same
+JavaScript with `text/javascript`, `/style.css` is CSS, `/ui/missing.js` and `/ui/../CMakeLists.txt` are 404,
+`HEAD /` keeps `Content-Length` and drops the body, a matching `If-None-Match` is 304 without `Content-Length`, a
+`POST` to an asset is 405, and the assets stay reachable without the API key while `/health` still answers 401.
 
 Browser smoke (manual, five minutes, no GPU): run `python3 -m http.server` in `ui/` plus any static mock of the
 four routes, then check Rig, a chat turn with `stream: true`, copied snippets, Logs refresh, and keyboard-only
@@ -375,7 +356,7 @@ navigation. Do this before every UI commit; the static test cannot catch a broke
 
 | A | State after this branch | Remaining work |
 |---|---|---|
-| A1 | no (files exist, server route not wired) | §1.2 patch |
+| A1 | yes (`GET /` and `GET /ui/*` served from the binary; `test_server_ui`) | none |
 | A2 | yes against current server; GPU rows need `--metrics-hw` | `/vj/v1/rig` optional |
 | A3 | yes | none |
 | A4 | yes | none |
@@ -383,9 +364,9 @@ navigation. Do this before every UI commit; the static test cannot catch a broke
 | A6 | no (honest empty state) | VJ-214 + advisor routes |
 | A7 | no (honest empty state) | planner route |
 | A8 | yes (static test + smoke) | axe/contrast audit in the gate |
-| A9 | yes | CSP once served |
+| A9 | yes (strict CSP on every asset response; no external source) | none |
 
-VJ-215 can be marked done only when A1-A9 are all observed. A2/A3/A4/A8/A9 are close; A5/A6/A7 are the real work
+VJ-215 can be marked done only when A1-A9 are all observed. A1/A2/A3/A4/A8/A9 are close; A5/A6/A7 are the real work
 and they are backend-dependent, which is why the integration order in §4 starts the routes before the polish.
 
 ---
@@ -712,7 +693,7 @@ already handles loading/empty/error.
 | # | Work | Why now | Depends |
 |---|---|---|---|
 | 1 | Static UI shell + test + ctest lane (this branch) | unblocks review and gives every later route a home | — |
-| 2 | Server serves `ui/` (§1.2) | makes A1 true; 80-120 lines, one test | 1 |
+| 2 | Server serves `ui/` (§1.2) — **done in `w3/uiserve`** | makes A1 true; `cmake/lanes/ui_embed.cmake` + `core/server.cpp` + `test_server_ui` | 1 |
 | 3 | Auth/bind enforcement + CORS tightening (VJ-108) | cannot ship a LAN UI without it; also fixes the wildcard | server patch |
 | 4 | `/vj/v1/logs` + `/vj/v1/doctor` | fills Logs; mostly wiring an existing ring buffer and doctor JSON | 3 |
 | 5 | `/vj/v1/rig` | optional; removes Prometheus parsing from the UI | 3 |
@@ -732,7 +713,8 @@ speaks the existing HTTP routes. Do not serialize the Windows client behind the 
 | Check | Where | GPU? | Command / method |
 |---|---|---|---|
 | UI static test | any CPU box | no | `python3 -m unittest tests.python.test_ui_static` |
-| UI browser smoke | any CPU box + mock routes | no | static server + mock (§1.6) |
+| UI browser smoke | any CPU box + `vegajet serve` | no | `vegajet serve` in CPU/mock mode (route mock no longer needed) |
+| Embedded UI routes | CPU | no | `ctest --test-dir build-gate -R '^test_server_ui$'` |
 | Server route tests | CPU | no | `ctest --test-dir build-gate -R test_server_sse` and `-R test_observability_chat` |
 | Windows client transport | Windows CI | no | mock SSE server + `vegajet.exe chat --once` |
 | Cross-compile | Linux CI | no | MinGW build of `vegajet_client` |
@@ -785,7 +767,7 @@ handoff note listing open items and the exact command that reproduces the curren
 | MinGW binary behaves differently from MSVC | only one path tested | keep both CI jobs; LAN test on a real Windows box |
 | No TLS in v1 | credential/data exposure on WAN | LAN-only wording; reverse proxy documented; client refuses silent downgrade |
 | Windows firewall confusion | "it doesn't connect" | client prints URL + OS error + inbound-rule hint; docs tested (VJ-220) |
-| Raw-string embedding trips on an asset | build break | static test rejects the delimiter; hex fallback documented |
+| Embedding a new asset breaks the build | build break | not applicable: the generator emits hex byte arrays, so no delimiter or encoding can collide; a missing or empty asset fails the build with a clear message |
 | Gate night discovers a missing acceptance | slip | dry-run the gate commands weekly from step 4 onward |
 
 ---
@@ -800,6 +782,13 @@ handoff note listing open items and the exact command that reproduces the curren
 - `tests/python/test_ui_static.py` (+ `tests/__init__.py`, `tests/python/__init__.py`) — asset, CSP, labelling,
   route-existence and color-scheme checks.
 - `cmake/lanes/ui.cmake` — registers `test_ui_static` with ctest.
+- `cmake/lanes/ui_embed.cmake` (new) — VJ-215 step 2: build-time asset embed into `vegajet_core`, plus ctest
+  `test_server_ui`.
+- `cmake/generate_ui_assets.cmake` (new) — `file(READ ... HEX)` generator for `generated/ui_assets.hpp`.
+- `core/server.cpp` — serves `GET /` and `GET /ui/*` (root aliases too) from `vegajet::ui::kAssets` before the
+  API-key check, with `ETag`/304, `no-cache`, `nosniff`, `no-referrer` and the strict CSP; `/favicon.ico` 204;
+  unknown `/ui/*` 404; 405 for non-GET/HEAD. No new `ServerOptions` field.
+- `tests/test_server_ui.cpp` (new) — CPU route test for the embedded UI.
 
 Observed in this branch:
 
@@ -815,11 +804,19 @@ $ cmake -S . -B build-lane -G Ninja
 $ ctest --test-dir build-lane -R test_ui_static --output-on-failure
 1/1 Test #150: test_ui_static ...................   Passed    0.10 sec
 100% tests passed, 0 tests failed out of 1
+
+$ ninja -C build-lane -j2 test_server_ui      # builds vegajet_core + the generated header
+[3/3] Linking CXX executable test_server_ui
+
+$ ctest --test-dir build-lane -R '^(test_server_ui|test_server_sse|test_server_tools)$' --output-on-failure
+1/3 Test  #60: test_server_sse ..................   Passed    0.02 sec
+2/3 Test  #97: test_server_tools ................   Passed    0.72 sec
+3/3 Test #171: test_server_ui ...................   Passed    0.01 sec
+100% tests passed, 0 tests failed out of 3
 ```
 
-Not done here: serving the UI from the binary (§1.2), the `/vj/v1/*` routes, the Windows port and CI, the gate run.
-The static files can be reviewed and exercised today against a running `vegajet serve` (or a mock of its routes);
-they do not require the C++ changes to be useful.
+Not done here: the `/vj/v1/*` routes, the Windows port and CI, the gate run. The UI is now served by the binary,
+so the browser smoke in §1.6 can run against a real `vegajet serve` (CPU/mock mode) instead of a static mock.
 
 ---
 
@@ -827,8 +824,10 @@ they do not require the C++ changes to be useful.
 
 1. **Advisor route owner and freeze date.** The UI shape in §1.4 needs VJ-214 to agree before the download job
    API is implemented; otherwise the page ships with a permanent empty state.
-2. **Auth ordering.** Serve static assets unauthenticated (recommended) vs. cookie-based gate. The former is
-   simpler and keeps the CSP clean; the latter needs CSRF work.
+2. **Auth ordering — decided.** Static assets are served unauthenticated (before the API-key check); every data
+   route stays behind the key. A cookie gate would need CSRF work and buys nothing: the assets are public code.
+   Revisit only if a deployment must hide the UI itself, which a loopback bind or a reverse proxy already does.
+   Still open from VJ-108: dropping the unconditional `Access-Control-Allow-Origin: *` when a key is set.
 3. **CORS policy.** Same-origin only (recommended) vs. an explicit origin allow-list for a separately hosted UI.
 4. **Plan endpoint latency budget.** Synchronous re-plan on slider movement needs a sub-200 ms budget; if the
    solver is slower, cache plans by `(model, tp, ctx, kv_bits)` and debounce harder.
