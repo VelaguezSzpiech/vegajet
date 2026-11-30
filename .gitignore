@@ -9,5 +9,8 @@ runs/*.log
 runs/*.bin
 runs/.*_isa.json
 
+# eval/reference outputs are produced on the rig, never committed
+rig-results/
+
 # private grant application drafts (never commit)
 .grant_prep/

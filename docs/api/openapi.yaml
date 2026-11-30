@@ -1,0 +1,769 @@
+openapi: 3.1.0
+info:
+  title: VegaJet HTTP API
+  version: 0.1.2
+  summary: OpenAI-compatible chat, Anthropic Messages, model discovery, health and metrics.
+  description: |
+    This document describes the HTTP surface implemented by `vegajet serve`
+    (`core/server.cpp`, `core/anthropic_shim.cpp`). It is deliberately limited
+    to routes that exist today:
+
+    * `GET /health`
+    * `GET /v1/models`
+    * `POST /v1/chat/completions` (JSON or SSE)
+    * `POST /v1/messages` (Anthropic Messages, JSON or SSE)
+    * `GET /metrics` (Prometheus text when metrics are enabled)
+
+    `POST /v1/completions` and `POST /v1/embeddings` are roadmap items from
+    the docking spec and are **not** served by this version. The MIT Python
+    client ships a `completions()` helper that maps a prompt onto the chat
+    route; see `docs/api/ROUTER_RECIPES.md`.
+
+    Unknown request fields are ignored. `n` must be 1. The server has no
+    account system: `Authorization: Bearer ...` is accepted and ignored, so
+    the same endpoint works behind an authenticating proxy.
+  license:
+    name: AGPL-3.0-only
+    url: https://www.gnu.org/licenses/agpl-3.0.html
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local `vegajet serve` default
+tags:
+  - name: health
+  - name: models
+  - name: chat
+  - name: anthropic
+  - name: metrics
+security:
+  - bearerAuth: []
+  - {}
+paths:
+  /health:
+    get:
+      tags: [health]
+      operationId: getHealth
+      summary: Liveness and queue depth
+      responses:
+        "200":
+          description: Server is accepting requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/models:
+    get:
+      tags: [models]
+      operationId: listModels
+      summary: List the served model
+      responses:
+        "200":
+          description: OpenAI-style model list with one entry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelList"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/chat/completions:
+    post:
+      tags: [chat]
+      operationId: createChatCompletion
+      summary: OpenAI-compatible chat completion
+      description: |
+        Streams Server-Sent Events when `stream` is true. Each event is
+        `data: <ChatCompletionChunk JSON>` followed by a blank line; the final
+        event is `data: [DONE]`. Tool calls are parsed when `tools` are offered
+        and `tool_choice` is not `none`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCompletionRequest"
+      responses:
+        "200":
+          description: A completion, or an SSE stream when `stream` is true.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatCompletionResponse"
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  SSE frames. Delta chunks use `object: chat.completion.chunk`.
+                  With `stream_options.include_usage` a final usage-only chunk
+                  carries `usage` and `timings`, then `data: [DONE]`.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "503":
+          $ref: "#/components/responses/ServerBusy"
+  /v1/messages:
+    post:
+      tags: [anthropic]
+      operationId: createAnthropicMessage
+      summary: Anthropic Messages API
+      description: |
+        Anthropic-shaped request and response on the same queue and generator
+        as the OpenAI route. System prompts, text/tool_use/tool_result/thinking
+        blocks, tools and tool_choice are translated. Image and document blocks
+        are refused with 400.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnthropicMessageRequest"
+      responses:
+        "200":
+          description: A Message object, or Anthropic SSE events when `stream` is true.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnthropicMessageResponse"
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  Event sequence: message_start, ping, content_block_start,
+                  content_block_delta (thinking_delta / text_delta /
+                  input_json_delta), content_block_stop, message_delta,
+                  message_stop.
+        "400":
+          $ref: "#/components/responses/AnthropicBadRequest"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "503":
+          $ref: "#/components/responses/AnthropicServerBusy"
+  /metrics:
+    get:
+      tags: [metrics]
+      operationId: getMetrics
+      summary: Prometheus metrics
+      description: Available only when the server was started with metrics enabled.
+      responses:
+        "200":
+          description: Prometheus text exposition format.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Optional; a local server accepts and ignores it.
+  responses:
+    BadRequest:
+      description: Invalid request body or parameter.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AnthropicBadRequest:
+      description: Invalid Anthropic request body or parameter.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AnthropicErrorResponse"
+    MethodNotAllowed:
+      description: Wrong HTTP method for this route.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PayloadTooLarge:
+      description: Request body exceeds the server limit.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ServerBusy:
+      description: Queue is full or the server is shutting down.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    AnthropicServerBusy:
+      description: Queue is full or the server is shutting down.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AnthropicErrorResponse"
+    NotFound:
+      description: Route not found or disabled.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    Health:
+      type: object
+      required: [status, model, in_flight, max_queue]
+      properties:
+        status:
+          type: string
+          const: ok
+        model:
+          type: string
+        in_flight:
+          type: integer
+          minimum: 0
+        max_queue:
+          type: integer
+          minimum: 1
+    Model:
+      type: object
+      required: [id, object, created, owned_by]
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          const: model
+        created:
+          type: integer
+          description: Unix timestamp.
+        owned_by:
+          type: string
+          const: vegajet
+        context_length:
+          type: integer
+          description: Present when the server knows the context size.
+    ModelList:
+      type: object
+      required: [object, data]
+      properties:
+        object:
+          type: string
+          const: list
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Model"
+    TextPart:
+      type: object
+      required: [type, text]
+      properties:
+        type:
+          type: string
+          const: text
+        text:
+          type: string
+    ToolFunction:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        parameters:
+          type: object
+          additionalProperties: true
+          description: JSON Schema for the arguments.
+    Tool:
+      type: object
+      required: [type, function]
+      properties:
+        type:
+          type: string
+          const: function
+        function:
+          $ref: "#/components/schemas/ToolFunction"
+    ToolChoice:
+      oneOf:
+        - type: string
+          enum: [none, auto, required]
+        - type: object
+          required: [type, function]
+          properties:
+            type:
+              type: string
+              const: function
+            function:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+    ToolCall:
+      type: object
+      required: [id, type, function]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          const: function
+        function:
+          type: object
+          required: [name, arguments]
+          properties:
+            name:
+              type: string
+            arguments:
+              type: string
+              description: JSON text.
+    ChatMessage:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          description: Typically system, user, assistant or tool.
+        content:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                $ref: "#/components/schemas/TextPart"
+            - type: "null"
+        reasoning_content:
+          type: string
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        tool_call_id:
+          type: string
+        name:
+          type: string
+    StreamOptions:
+      type: object
+      properties:
+        include_usage:
+          type: boolean
+          default: false
+    ChatCompletionRequest:
+      type: object
+      required: [messages]
+      additionalProperties: true
+      properties:
+        model:
+          type: string
+          description: Echoed in the response; defaults to the served model id.
+        messages:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+        max_tokens:
+          type: integer
+          minimum: 1
+        max_completion_tokens:
+          type: integer
+          minimum: 1
+          description: Alias for max_tokens.
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 100
+          default: 1
+        top_p:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          default: 1
+        top_k:
+          type: integer
+          minimum: 0
+          default: 0
+        min_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
+        repeat_penalty:
+          type: number
+          exclusiveMinimum: 0
+          default: 1
+        seed:
+          type: integer
+          minimum: 0
+          default: 0
+        stop:
+          oneOf:
+            - type: string
+            - type: array
+              maxItems: 16
+              items:
+                type: string
+        stream:
+          type: boolean
+          default: false
+        stream_options:
+          $ref: "#/components/schemas/StreamOptions"
+        tools:
+          type: array
+          items:
+            $ref: "#/components/schemas/Tool"
+        tool_choice:
+          $ref: "#/components/schemas/ToolChoice"
+        parallel_tool_calls:
+          type: boolean
+          default: true
+        reasoning_format:
+          type: string
+          description: Any value other than `none` enables reasoning parsing.
+        n:
+          type: integer
+          const: 1
+    Usage:
+      type: object
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens:
+          type: integer
+        completion_tokens:
+          type: integer
+        total_tokens:
+          type: integer
+    Timings:
+      type: object
+      required: [prefill_ms, decode_ms, prompt_tok_per_s, decode_tok_per_s]
+      properties:
+        prefill_ms:
+          type: number
+        decode_ms:
+          type: number
+        prompt_tok_per_s:
+          type: number
+        decode_tok_per_s:
+          type: number
+    AssistantMessage:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          const: assistant
+        content:
+          oneOf:
+            - type: string
+            - type: "null"
+        reasoning_content:
+          type: string
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+    ChatChoice:
+      type: object
+      required: [index, message, finish_reason]
+      properties:
+        index:
+          type: integer
+          const: 0
+        message:
+          $ref: "#/components/schemas/AssistantMessage"
+        finish_reason:
+          type: string
+          enum: [stop, length, cancelled, error, tool_calls]
+    ChatCompletionResponse:
+      type: object
+      required: [id, object, created, model, choices, usage, timings]
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          const: chat.completion
+        created:
+          type: integer
+        model:
+          type: string
+        choices:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatChoice"
+        usage:
+          $ref: "#/components/schemas/Usage"
+        timings:
+          $ref: "#/components/schemas/Timings"
+    DeltaToolCall:
+      type: object
+      properties:
+        index:
+          type: integer
+        id:
+          type: string
+        type:
+          type: string
+          const: function
+        function:
+          type: object
+          properties:
+            name:
+              type: string
+            arguments:
+              type: string
+    Delta:
+      type: object
+      properties:
+        role:
+          type: string
+        content:
+          type: string
+        reasoning_content:
+          type: string
+        tool_calls:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeltaToolCall"
+    ChatCompletionChunk:
+      type: object
+      required: [id, object, created, model, choices]
+      properties:
+        id:
+          type: string
+        object:
+          type: string
+          const: chat.completion.chunk
+        created:
+          type: integer
+        model:
+          type: string
+        choices:
+          type: array
+          description: Empty on the usage-only chunk.
+          items:
+            type: object
+            required: [index, delta, finish_reason]
+            properties:
+              index:
+                type: integer
+              delta:
+                $ref: "#/components/schemas/Delta"
+              finish_reason:
+                oneOf:
+                  - type: string
+                    enum: [stop, length, cancelled, error, tool_calls]
+                  - type: "null"
+        usage:
+          $ref: "#/components/schemas/Usage"
+        timings:
+          $ref: "#/components/schemas/Timings"
+    ErrorBody:
+      type: object
+      required: [message, type, param, code]
+      properties:
+        message:
+          type: string
+        type:
+          type: string
+          enum: [invalid_request_error, server_busy, server_error]
+        param:
+          type: "null"
+        code:
+          type: "null"
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    AnthropicTextBlock:
+      type: object
+      required: [type, text]
+      properties:
+        type:
+          type: string
+          const: text
+        text:
+          type: string
+    AnthropicThinkingBlock:
+      type: object
+      required: [type, thinking]
+      properties:
+        type:
+          type: string
+          const: thinking
+        thinking:
+          type: string
+    AnthropicToolUseBlock:
+      type: object
+      required: [type, id, name, input]
+      properties:
+        type:
+          type: string
+          const: tool_use
+        id:
+          type: string
+        name:
+          type: string
+        input:
+          type: object
+          additionalProperties: true
+    AnthropicToolResultBlock:
+      type: object
+      required: [type, tool_use_id, content]
+      properties:
+        type:
+          type: string
+          const: tool_result
+        tool_use_id:
+          type: string
+        content:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                $ref: "#/components/schemas/AnthropicTextBlock"
+    AnthropicContentBlock:
+      oneOf:
+        - $ref: "#/components/schemas/AnthropicTextBlock"
+        - $ref: "#/components/schemas/AnthropicThinkingBlock"
+        - $ref: "#/components/schemas/AnthropicToolUseBlock"
+        - $ref: "#/components/schemas/AnthropicToolResultBlock"
+    AnthropicMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                $ref: "#/components/schemas/AnthropicContentBlock"
+    AnthropicTool:
+      type: object
+      required: [name, input_schema]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        input_schema:
+          type: object
+          additionalProperties: true
+    AnthropicToolChoice:
+      oneOf:
+        - type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              enum: [auto, any, none]
+            disable_parallel_tool_use:
+              type: boolean
+        - type: object
+          required: [type, name]
+          properties:
+            type:
+              type: string
+              const: tool
+            name:
+              type: string
+    AnthropicMessageRequest:
+      type: object
+      required: [messages]
+      properties:
+        model:
+          type: string
+        max_tokens:
+          type: integer
+          minimum: 1
+          description: Required by Anthropic; VegaJet applies a default when omitted.
+        system:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                $ref: "#/components/schemas/AnthropicTextBlock"
+        messages:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/AnthropicMessage"
+        tools:
+          type: array
+          items:
+            $ref: "#/components/schemas/AnthropicTool"
+        tool_choice:
+          $ref: "#/components/schemas/AnthropicToolChoice"
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 1
+        top_p:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+        top_k:
+          type: integer
+          minimum: 0
+        stop_sequences:
+          type: array
+          items:
+            type: string
+        stream:
+          type: boolean
+          default: false
+    AnthropicUsage:
+      type: object
+      required: [input_tokens, output_tokens]
+      properties:
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+    AnthropicMessageResponse:
+      type: object
+      required: [id, type, role, model, content, stop_reason, usage]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          const: message
+        role:
+          type: string
+          const: assistant
+        model:
+          type: string
+        content:
+          type: array
+          items:
+            $ref: "#/components/schemas/AnthropicContentBlock"
+        stop_reason:
+          type: string
+          enum: [end_turn, max_tokens, stop_sequence, tool_use]
+        stop_sequence:
+          oneOf:
+            - type: string
+            - type: "null"
+        usage:
+          $ref: "#/components/schemas/AnthropicUsage"
+    AnthropicErrorDetail:
+      type: object
+      required: [type, message]
+      properties:
+        type:
+          type: string
+          enum: [invalid_request_error, not_found_error, overloaded_error, api_error]
+        message:
+          type: string
+    AnthropicErrorResponse:
+      type: object
+      required: [type, error]
+      properties:
+        type:
+          type: string
+          const: error
+        error:
+          $ref: "#/components/schemas/AnthropicErrorDetail"
