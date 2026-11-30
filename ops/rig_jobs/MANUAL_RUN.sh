@@ -118,6 +118,16 @@ skip VJ-311 "PP over 10GbE needs two rigs and the engine stage wiring (C311-5); 
 skip VJ-205 "real-model IR parity jobs need the GGUF adapter + GPU schema-2 binding (in progress)"
 skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu.cpp pending)"
 
+# ---- VJ-220: the quickstart's GPU half (numbers the docs show) -------------------------------------------
+step VJ-220 "quickstart GPU half: doctor, TP=2 bench, time to first token"
+q --cards 0 --priority 2 --timeout 600 --label VJ-220-doctor -- bash -c '"$0" doctor > "$1" 2>&1' "$B/vegajet" "$RUN/VJ-220-doctor.txt"
+q --cards 0,1 --priority 3 --timeout 3600 --label VJ-220-bench-tp2 -- \
+    "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx 8192 --n-predict 32 --json-out "$RUN/VJ-220-bench-tp2.json"
+q --cards 0,1 --priority 3 --timeout 1800 --label VJ-220-ttft -- \
+    bash -c 'time -p "$0" run "$1" --tp 2 --ctx 8192 -n 1 --prompt "Write one sentence about a desktop workstation with two Instinct cards." > "$2" 2>&1' \
+    "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-220-ttft.txt"
+ok
+
 # ---- VJ-221: serve smoke through the documented OpenAI/Anthropic recipes --------------------------------
 step VJ-221 "serve the real model on card 0 and run the SDK/curl recipes"
 q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
