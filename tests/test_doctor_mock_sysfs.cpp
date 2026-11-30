@@ -140,7 +140,7 @@ int main() {
         f.put("proc/sys/kernel/osrelease", "6.8.0-generic\n");
         f.put("proc/cmdline", "ro amdgpu.vm_block_size=11 amdgpu.noretry=1 amdgpu.vm_fragment_size=90\n");
         const Report r = run_on(f);
-        VJ_CHECK(st(r, "kernel.osrelease") == Status::Fail);
+        VJ_CHECK(st(r, "kernel.osrelease") == Status::Warn);
         VJ_CHECK(st(r, "kernel.cmdline.unsafe_vm") == Status::Fail && detail_has(r, "kernel.cmdline.unsafe_vm", "vm_block_size=11"));
         VJ_CHECK(st(r, "kernel.cmdline.noretry") == Status::Warn);
         VJ_CHECK(st(r, "kernel.cmdline.vm_fragment_size") == Status::Warn);  // "=90" is not "=9"
@@ -148,7 +148,7 @@ int main() {
         f.put("proc/cmdline", "ro amdgpu.vm_size=2048 amdgpu.vm_fragment_size=9 iommu=pt\n");
         VJ_CHECK(st(run_on(f), "kernel.cmdline.unsafe_vm") == Status::Fail);
         f.put("proc/sys/kernel/osrelease", "7.2.1\n");
-        VJ_CHECK(st(run_on(f), "kernel.osrelease") == Status::Pass);
+        VJ_CHECK(st(run_on(f), "kernel.osrelease") == Status::Warn);
     }
     // ---- KFD
     {

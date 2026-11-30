@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+Checks: '-*,bugprone-*,performance-*,portability-*,-bugprone-easily-swappable-parameters,-performance-enum-size'
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'core/(config|log|vj_error|api_auth)\.(hpp|cpp)$'

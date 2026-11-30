@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/server.hpp"
+#include "core/api_auth.hpp"
+#include "core/vj_error.hpp"
 
 #include "core/anthropic_shim.hpp"
 
@@ -204,6 +206,7 @@ const char* reason_phrase(int status) {
         case 200: return "OK";
         case 204: return "No Content";
         case 400: return "Bad Request";
+        case 401: return "Unauthorized";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 413: return "Payload Too Large";
@@ -479,6 +482,21 @@ struct OpenAiServer::Impl {
     void route(int fd, const HttpRequest& req) {
         std::string path = req.target.substr(0, req.target.find('?'));
         const bool ka = req.keep_alive;
+        std::string_view authorization;
+        size_t auth_headers = 0;
+        for (const auto& h : req.headers) if (h.first == "authorization") {
+            authorization = h.second;
+            ++auth_headers;
+        }
+        if (!opt.api_key.empty() &&
+            (auth_headers != 1 || !api_key_authorized(opt.api_key, authorization))) {
+            const std::string body = "{\"error\":{\"code\":" +
+                json::quote(error_code_name(ErrorCode::Unauthorized)) +
+                ",\"message\":\"Invalid or missing API key\",\"type\":\"authentication_error\"}}";
+            respond(fd, http_response(401, "application/json", body, ka,
+                                      "WWW-Authenticate: Bearer\r\n"), ka);
+            return;
+        }
         if (req.method == "OPTIONS") {
             respond(fd, http_response(204, "", "", ka,
                                       "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
@@ -931,6 +949,7 @@ bool OpenAiServer::start(std::string* err) {
         return false;
     };
     if (s.started) return fail("already started");
+    if (s.opt.host.empty()) return fail("listen address must not be empty");
     if (!s.gen) return fail("no GenerateFn");
     errno = 0;
     addrinfo hints{};

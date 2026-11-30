@@ -1,6 +1,8 @@
 #include "cli/inspect.hpp"
 #include "cli/plan_rig.hpp"
 #include "cli/serve_cmd.hpp"
+#include "core/config.hpp"
+#include "core/vj_error.hpp"
 #include "core/doctor.hpp"
 #include "core/doctor_rules.hpp"
 #include "core/hw_preflight.hpp"
@@ -31,6 +33,8 @@ void print_usage(const char* prog) {
         "  %s chat [--url URL] [--system TEXT] ...             Interactive chat REPL (/stats /clear /save /load)\n"
         "  %s --help | -h                                      Show this help message\n"
         "  %s --version | -v                                   Show version\n\n"
+        "Common configuration: [--config FILE] [--log-level debug|info|warn|error|off]\n"
+        "  [--host ADDR] [--port N] [--api-key KEY] (server settings); env > CLI > vegajet.toml.\n"
         "GPU selection (plan, bench, run, doctor, soak, serve):\n"
         "  --gpu IDX[,IDX|A-B]...|all|list   GPUs this process may use; `--gpu list` prints the enumeration\n"
         "Environment: VJ_GPU_DEVICES (same syntax as --gpu), VJ_IO_URING=0 (table prefetch without io_uring),\n"
@@ -126,7 +130,7 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int run_cli(int argc, char** argv) {
     if (argc < 2) {
         print_usage(argv[0]);
         return 1;
@@ -142,6 +146,11 @@ int main(int argc, char** argv) {
         return 0;
     }
     std::vector<std::string> args(argv + 2, argv + argc);
+    auto common_args = args;
+    const auto config = vegajet::load_config(common_args);
+    vegajet::set_log_level(config.log_level);
+    // Serve consumes the same common configuration into its typed options.
+    if (cmd != "serve") args.swap(common_args);
 
     if (cmd == "inspect") {
         return vegajet::cli::run_inspect(args);
@@ -166,7 +175,7 @@ int main(int argc, char** argv) {
     vegajet::gpusel::Selection gpus;
     if (vegajet::cli::extract_gpu_option(args, gpu_spec, gpu_given, &gerr) != 0 ||
         vegajet::cli::apply_gpu_option(gpu_given ? &gpu_spec : nullptr, gpus, &listed, &gerr) != 0) {
-        std::fprintf(stderr, "[vegajet] %s\n", gerr.c_str());
+        vegajet::log(vegajet::LogLevel::Error, std::string("VJ_USAGE: ") + gerr);
         return 2;
     }
     if (listed) return 0;
@@ -193,4 +202,11 @@ int main(int argc, char** argv) {
 
     vegajet::ornith::register_ornith_serve_engine();
     return vegajet::cli::run_serve(args, gpus);
+}
+int main(int argc, char** argv) {
+    try { return run_cli(argc, argv); }
+    catch (const vegajet::Error& e) {
+        vegajet::log(vegajet::LogLevel::Error, std::string(vegajet::error_code_name(e.code())) + ": " + e.what());
+        return e.code() == vegajet::ErrorCode::Io ? 1 : 2;
+    }
 }

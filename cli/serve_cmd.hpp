@@ -19,6 +19,7 @@
 #pragma once
 
 #include "core/gpu_select.hpp"
+#include "core/config.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -27,12 +28,10 @@
 
 namespace vegajet::cli {
 
-struct ServeConfig {
+struct ServeConfig : Config {
     std::string model_path;       // positional (or --model)
     bool mock = false;
     std::string tokenizer_gguf;   // --gguf: tokenizer + chat template for --mock
-    std::string host = "127.0.0.1";
-    uint16_t port = 8080;
     std::string model_id;         // default: "vegajet-mock-gfx906" (mock) or the model file name
     uint32_t slots = 1;
     uint32_t max_queue = 16;

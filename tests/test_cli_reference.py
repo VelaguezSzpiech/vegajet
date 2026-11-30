@@ -145,10 +145,14 @@ def code_model():
         text = src(path)
         m["flags"][sec] = parsed_flags(body(text, sig), var) - HELP
         m["usage"][sec] = flags_in_text(usage_literals(text, marker)) - HELP
+    # Common options moved into the shared loader; retain exhaustive parser/doc checks.
+    common = parsed_flags(body(src("core/config.cpp"), "Config load_config("))
+    m["flags"]["`vegajet serve`"] |= common
     main = src("cli/main.cpp")
     serve = src("cli/serve_cmd.cpp")
     m["global"] = {f for f in re.findall(r'\bcmd\s*==\s*"(--?[a-z]+)"', main)} | set(
         re.findall(r'args\[i\]\s*==\s*"(--[a-z]+)"', body(serve, "int extract_gpu_option(")))
+    m["global"] |= common
     m["subcommands"] = {s for s in re.findall(r'\bcmd\s*==\s*"([a-z]+)"', main)}
     env, opaque, values = set(), [], {}
     for d in ENV_DIRS:
@@ -223,7 +227,8 @@ class CliReference(unittest.TestCase):
         self.assertGreaterEqual(len(m["flags"]["`vegajet bench` and `vegajet run`"]), 50)
         self.assertIn("--json-out", m["flags"]["`vegajet bench` and `vegajet run`"])
         self.assertIn("--mock", m["flags"]["`vegajet serve`"])
-        self.assertEqual(m["global"], {"--help", "-h", "--version", "-v", "--gpu"})
+        self.assertEqual(m["global"], {"--help", "-h", "--version", "-v", "--gpu",
+                                             "--config", "--host", "--port", "--api-key", "--log-level"})
         self.assertEqual(m["subcommands"], {"plan", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat"})
         self.assertIn("--request-log", m["flags"]["`vegajet serve`"])
         self.assertEqual(m["flags"]["`vegajet chat`"], {"--url", "--model", "--system", "--max-tokens", "--temperature", "--no-stream"})

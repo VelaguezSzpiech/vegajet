@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/doctor_rules.hpp"
+#include "core/host_preflight.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -145,6 +146,16 @@ std::string json_escape(const std::string& s) {
 
 } // namespace
 
+Check kernel_range_check(const std::string& release) {
+    const auto host = preflight::kernel_check(release);
+    const auto version = preflight::parse_kernel_release(release);
+    const bool in_range = version.ok && ((version.major == 6 && version.minor >= 12) ||
+                                         (version.major == 7 && version.minor == 0));
+    return {"kernel.osrelease", host.level == preflight::Level::Pass ? Status::Pass : Status::Warn,
+            host.detail + (in_range ? " Within the Linux 6.12-7.0 compatibility range; qualification still required."
+                                    : " Outside the Linux 6.12-7.0 compatibility range (or unknown); advisory only.")};
+}
+
 bool parse_osrelease(const std::string& s, int& major, int& minor) {
     return std::sscanf(s.c_str(), "%d.%d", &major, &minor) == 2;
 }
@@ -214,13 +225,9 @@ Report run(const Options& opt) {
     // ---- kernel
     {
         std::string rel;
-        int ma = 0, mi = 0;
-        if (!read_line(join(R, "proc/sys/kernel/osrelease"), rel) || !parse_osrelease(rel, ma, mi))
-            add("kernel.osrelease", Status::Warn, "kernel release unreadable");
-        else if (ma >= 7)
-            add("kernel.osrelease", Status::Pass, "Linux " + rel + " (>= 7.0 KFD baseline)");
-        else
-            add("kernel.osrelease", Status::Fail, "Linux " + rel + " is older than the 7.0 KFD baseline this engine targets");
+        read_line(join(R, "proc/sys/kernel/osrelease"), rel);
+        const auto check = kernel_range_check(rel);
+        add(check.name, check.status, check.detail);
     }
     {
         std::string cl;

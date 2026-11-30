@@ -106,6 +106,7 @@ std::string format_text(const Report& r);
 std::string to_json(const Report& r);
 
 // Pure helpers.
+Check kernel_range_check(const std::string& release);
 bool parse_osrelease(const std::string& s, int& major, int& minor);   // "7.0.0-43-generic" -> 7, 0
 double parse_link_speed_gts(const std::string& s);                    // "8.0 GT/s PCIe" -> 8.0, 0 on error
 std::vector<std::string> split_cmdline(const std::string& s);
