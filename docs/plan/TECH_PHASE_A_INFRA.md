@@ -319,3 +319,18 @@ release-hygiene blocker, not evidence that the full-history audit is clean.
 The lane does not alter that shared file or weaken the audit. Review modified
 and added files separately, keep build/lint tooling untracked, and let VJ-102
 resolve the baseline audit behavior.
+
+## VJ-114 — io_uring race in `test_async_table_prefetch` (P3)
+
+- **Current state:** the test fails about 1 in 20 runs on clean `origin/main` (2 of 40 runs of the baseline binary).
+  It is quarantined: `cmake/lanes/quarantine.cmake` disables the original test and registers
+  `test_async_table_prefetch_retry` (up to 2 attempts, `cmake/vj_retry_test.cmake`).
+- **Files:** `core/async_table_prefetch.cpp` (io_uring backend: `IORING_REGISTER_BUFFERS`, `READ_FIXED`,
+  resubmit path, completion reaping), `tests/test_async_table_prefetch.cpp` (the hit-rate and eviction checks).
+- **Steps:** (1) reproduce: `for i in $(seq 500); do ./build-cpu/test_async_table_prefetch >/dev/null || echo fail $i; done`;
+  (2) run under `-fsanitize=thread` and under `taskset -c 0` to change the timing; (3) inspect CQE reaping vs
+  slot reuse after a short read resubmit (the failing runs show `33 resubmits` and a lower hit rate), and whether the
+  hit-rate assertion assumes completion order; (4) fix the root cause in the backend, or make the assertion
+  order-independent if the backend is correct.
+- **Test / acceptance:** 0 failures in 500 runs under `ctest -j8`; remove the quarantine entry and the retry wrapper.
+- **Rig:** none (CPU only).
