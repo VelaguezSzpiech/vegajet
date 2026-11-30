@@ -47,7 +47,7 @@ def mxfp4_roundtrip(weight, rng):
     return decoded.reshape(weight.shape), packed.tobytes()
 
 
-def reference(c, w, tokens, positions):
+def reference(c, w, tokens, positions, removed=None):
     h, kh, d = c['num_attention_heads'], c['num_key_value_heads'], c['head_dim']
     x = w['token_embd.weight'][tokens].copy()
     seq = len(tokens)
@@ -92,6 +92,10 @@ def reference(c, w, tokens, positions):
             router = z @ w[p + 'ffn_gate_inp.weight'].T
             if p + 'ffn_gate_inp.bias' in w:
                 router += w[p + 'ffn_gate_inp.bias']
+            # Independent mask oracle: retain original expert indices and set
+            # removed logits to -inf before BOTH normalization and selection.
+            if removed:
+                router[:, removed.get(layer, [])] = -np.inf
             # Stable tie policy is explicit in the fixture ABI (ascending expert ID).
             ids = np.argsort(-router, axis=-1, kind='stable')[:, :c['num_experts_per_tok']]
             if c['model_type'] == 'gpt_oss':
@@ -198,6 +202,15 @@ def generate(root, name, seed):
     tokens.tofile(directory / 'tokens.bin')
     positions.tofile(directory / 'positions.bin')
     logits.tofile(directory / 'logits.bin')
+    if moe:
+        removed = {0: [1], 1: [0, 3]}
+        masked = reference(c, w, tokens, positions, removed).astype('<f4')
+        if np.max(np.abs(masked - logits)) <= 1e-4:
+            raise ValueError('cut fixture fails to distinguish removed experts')
+        masked.tofile(directory / 'logits_cut.bin')
+        if name == 'qwen3moe':
+            reference(dict(c, norm_topk_prob=True), w, tokens, positions, removed).astype('<f4').tofile(
+                directory / 'logits_cut_renorm.bin')
     if name == 'qwen3moe':
         normalized = dict(c, norm_topk_prob=True)
         reference(normalized, w, tokens, positions).astype('<f4').tofile(directory / 'logits_renorm.bin')

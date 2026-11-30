@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/cpu.hpp"
+#include "ir/autocut.hpp"
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -37,6 +38,10 @@ void softmax(const float* x, float* y, size_t width) {
 }
 } // namespace
 CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& state) {
+    return detail::interpret_cold(g, bindings, state, {}, nullptr);
+}
+CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, CpuState& state,
+                                   const std::vector<ColdFfn>& cold, vegajet::cut::OffloadBackend* backend) {
     validate_graph(g);
     CpuBindings values;
     size_t expected = g.inputs.size() + g.weights.size();
@@ -147,6 +152,17 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
             const auto& ids = input(1).u32; const auto& w = input(2); size_t k = w.shape[2], rows = w.shape[1], slots = input(1).shape[1];
             for (size_t t = 0; t < shape[0]; ++t) for (size_t j = 0; j < slots; ++j) {
                 auto expert = ids[t*slots+j]; if (expert >= w.shape[0]) throw std::invalid_argument("expert ID out of range at node " + std::to_string(n.id));
+                const ColdFfn* offload = nullptr;
+                for (const auto& f : cold) if ((n.id == f.gate || n.id == f.up || n.id == f.down) &&
+                    std::find(f.cold_ids.begin(),f.cold_ids.end(),expert) != f.cold_ids.end()) { offload = &f; break; }
+                if (offload) {
+                    if (n.id == offload->down) {
+                        if (!backend) throw std::invalid_argument("cold execution requires OffloadBackend");
+                        detail::offload_ffn(*backend,*offload,expert,values,
+                            values.at(offload->hidden).f32.data()+t*rows,y.data()+(t*slots+j)*rows);
+                    }
+                    continue; // Cold gate/up are executed by the full-FFN backend, never locally.
+                }
                 size_t start = (shape.size() == 2 ? t : t*slots+j)*k;
                 for (size_t r = 0; r < rows; ++r) {
                     float sum = 0; for (size_t c = 0; c < k; ++c) sum += x[start+c]*w.f32[(expert*rows+r)*k+c];

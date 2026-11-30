@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "vegajet/planner.hpp"
+#include "planner/autocut.hpp"
+#include <set>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -34,6 +36,9 @@ double decode_ms(double active, uint32_t layers, size_t n, double bw) {
 } // namespace
 
 Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
+    return solve_autocut(m,hw,o,{});
+}
+Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, const AutoCutOptions& policy) {
     Plan out;
     if (!valid_cards(hw) || !positive(m.total_billion) || !positive(m.active_billion) ||
         m.active_billion > m.total_billion || !m.layers || !fraction(m.expert_fraction) ||
@@ -44,6 +49,25 @@ Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
         !o.context_tokens || !fraction(o.quality_floor) || !positive(o.speed_floor) || o.speed_floor > 1) {
         out.error = {ErrorCode::InvalidInput, "Invalid model, card inventory, context, RAM or target."};
         return out;
+    }
+    auto experts = policy.experts;
+    if (policy.capacity_mode) {
+        std::set<std::pair<uint32_t,uint32_t>> ids;
+        double parameters = 0;
+        bool valid = m.experts && experts.size() == uint64_t(m.layers)*m.experts;
+        for (const auto& e : experts) {
+            valid = valid && e.id.layer < m.layers && e.id.expert < m.experts && e.parameters &&
+                    std::isfinite(e.traffic) && e.traffic >= 0 && ids.emplace(e.id.layer,e.id.expert).second;
+            parameters += double(e.parameters);
+        }
+        double expected = m.total_billion*1e9*m.expert_fraction;
+        if (!valid || !std::isfinite(parameters) || std::abs(parameters-expected) > std::max(1.0,expected)*1e-8) {
+            out.error = {ErrorCode::InvalidInput,"Capacity mode needs a complete, unique expert parameter/traffic inventory matching the model budget."};
+            return out;
+        }
+        std::sort(experts.begin(),experts.end(),[](const auto& a, const auto& b) {
+            return std::tie(a.traffic,a.id.layer,a.id.expert) < std::tie(b.traffic,b.id.layer,b.id.expert);
+        });
     }
     for (const auto& g : hw.gpus) {
         out.usable_vram_gb += static_cast<double>(g.vram_bytes) / 1e9 - 1.6;
@@ -80,12 +104,26 @@ Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
         if (quant.bpw > m.source_max_bpw + .3 || quant.quality < o.quality_floor) continue;
         const double size = m.total_billion * quant.bpw / 8;
         const double act = m.active_billion * quant.bpw / 8;
-        for (int step = 0; step <= (m.experts ? 60 : 0); step += 5) {
+        for (int step = 0; step <= (m.experts && !policy.capacity_mode ? 60 : 0); step += 5) {
             const double prune = step / 100.0;
             const double quality = quant.quality * (1 - .24 * prune * prune);
             if (quality < o.quality_floor) break;
             const double kept = size * (1 - m.expert_fraction * prune);
-            const double overflow = std::max(0.0, kept - budget);
+            double overflow = std::max(0.0, kept - budget);
+            std::vector<ExpertId> host;
+            if (policy.capacity_mode && overflow > 0) {
+                // Non-routed weights cannot be made cold. Round overflow UP to
+                // whole experts and use that actual estimate in RAM/cost checks.
+                if (size*(1-m.expert_fraction) > budget) continue;
+                double moved = 0;
+                for (const auto& e : experts) {
+                    if (moved >= overflow) break;
+                    moved += double(e.parameters)*quant.bpw/8/1e9;
+                    host.push_back(e.id);
+                }
+                if (moved < overflow) continue;
+                overflow = moved;
+            }
             if (!m.experts && overflow > 0) break;
             if (overflow > o.ram_gb * .85) continue;
             const double expert_gb = m.experts ? kept * m.expert_fraction : kept;
@@ -100,8 +138,9 @@ Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
             const auto score = std::make_tuple(ok, ok ? quality : speed, -prune);
             if (!out.prediction || score > best) {
                 best = score;
+                out.host_experts = std::move(host);
                 out.prediction = Prediction{quant.name, quant.bpw, prune, quality, kept,
-                    std::min(kept, budget) + kv, overflow, miss, 1000 / time, speed, kv};
+                    (policy.capacity_mode ? kept-overflow : std::min(kept, budget)) + kv, overflow, miss, 1000 / time, speed, kv};
             }
             if (ok) break;
         }
@@ -110,6 +149,10 @@ Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
         out.error = {ErrorCode::NoPlan, "No plan meets quality and memory limits. Add cards/RAM or lower quality; dense offload is unsupported."};
     else if (out.prediction->speed < o.speed_floor)
         out.error = {ErrorCode::SpeedFloor, "Cannot meet speed floor at the requested quality. Add cards or increase host RAM bandwidth."};
+    if (policy.capacity_mode && out.error) {
+        out.host_experts.clear();
+        out.error.message = "Capacity mode (offload, no cuts): " + out.error.message;
+    }
     return out;
 }
 

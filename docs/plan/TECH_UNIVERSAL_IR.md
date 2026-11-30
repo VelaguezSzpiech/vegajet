@@ -950,6 +950,53 @@ refusal and explicit capacity opt-in. Restricted CPU affinity is not proof of
 a specific RAM bandwidth: measure the resulting bandwidth and use that value.
 Do not complete VJ-209 using only one Ornith legacy result.
 
+#### Done in branch — VJ-209 CPU specialization
+
+`ir/autocut.{hpp,cpp}` applies explicit `Plan::cut_experts` / `host_experts`
+transactionally to a lowered graph and decoded immutable weights. No public
+contract or schema-2 op/attribute changes. A one-hot Linear projection removes
+cut router columns **before** softmax/top-k; expert banks and indexed biases are
+compacted in the same ascending original-ID order. `AutoCutGraph::original_ids`
+preserves the semantic-ID map; router tensors use compact local indices, while
+OffloadBackend receives original `(layer, expert)` IDs. Shared/dense experts are
+not touched. Cut counts below top-k, unknown/duplicate/conflicting IDs, refused
+plans, fraction-only decisions and malformed weights fail closed.
+
+Normalization remains the lowered family policy: Mixtral renormalizes selected
+top-k mass; Qwen3-MoE obeys `norm_topk_prob` (when false, softmax covers all
+**remaining** experts without top-k renormalization); gpt-oss retains its selected
+softmax/renormalization policy. NumPy uses independent original-ID `-inf` masking,
+not the C++ compaction algorithm. Fixtures remove expert 1 in layer 0 and experts
+0/3 in layer 1, check full logits for M=7/M=1, and distinguish Qwen's policies.
+
+Cold unbiased SwiGLU paths bypass local gate/up computation and dispatch the
+complete FFN via the frozen `OffloadBackend` interface. Requests complete in
+(token, top-k-slot) order before unchanged `ExpertCombine` weights/sums them.
+The lease, weight views and activation/output storage survive Pending waits;
+release follows terminal completion, and backend failures stop interpretation.
+All-cold/mixed-hot, cut+cold, deterministic replay and lifecycle failures are
+tested with a minimal asynchronous F32 fake (one Pending before terminal wait).
+PR #8's concrete ring backend is absent from this worktree. This is **not** pinned
+memory, quantized cold-kernel, performance or device evidence.
+
+`planner/autocut.hpp::solve_autocut` shares the existing estimate solver. Explicit
+capacity opt-in disables pruning and ranks a complete expert inventory by traffic
+then original IDs. Whole-expert estimated bytes are rounded up and checked against
+host RAM; nonexpert VRAM, quality and speed constraints still refuse. Public
+`solve` behavior and Python parity fixtures remain unchanged. No readiness or
+measured-quality flags are set; this mode waives no thresholds.
+
+Contract gaps / exact next step: review a public capacity policy/result field,
+source-bound score/identity metadata and GPU-visible compact-to-original mapping;
+then wire real-file/schema-2 GPU lowering plus the VJ-208 backend. The frozen
+`WeightsView` expresses only unbiased SwiGLU, so gpt-oss cold execution explicitly
+refuses (its cut-only graph is supported). The CPU view uses decoded F32 banks;
+a source-quantized cold-weight adapter is still needed. Aggregate bpw byte estimates
+are not per-rank pack capacity proofs. Serving/scoring, measured strict 90/98,
+waiver metadata and real-model qualification remain unimplemented here.
+`ops/rig_jobs/VJ-209.sh` records the deferred Ornith/Qwen3 matrix, and MANUAL_RUN
+explicitly skips it until schema-2 GPU binding exists.
+
 ## Done in branch — VJ-204 CPU pre-integration
 
 This section records **branch-only implementation**, not VJ-104 approval, GPU
