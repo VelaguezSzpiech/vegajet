@@ -1,18 +1,31 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # VJ-204 rig job list (critical path: Ornith on the universal IR, bit-exact vs the frozen oracle).
-# Run the jobs IN ORDER on the rig host from a checkout of sprint/v0.2-base. Each job is one
-# tools/rig_queue.sh line; GPU jobs never run outside the queue. Do not wait at the terminal:
-# the queue serialises them. A failed job becomes a fix task (post the queue JSON + log).
 #
-# Set before running:
-#   VEGAJET_MODEL_PATH  the Ornith model file
-#   VEGAJET_ROCM_PATH   the TheRock / ROCm 7.12 prefix (qualified toolchain)
+# The ONLY things you set:
+#   export VEGAJET_MODEL_PATH=<the Ornith model file>
+#   export VEGAJET_ROCM_PATH=<the TheRock / ROCm 7.12 prefix>
+# Optional: VEGAJET_RESULTS_ROOT (default /data/vegajet).
+#
+# Run from a checkout of sprint/v0.2-base, in tmux:
+#   tmux new -s vj204 'bash ops/rig_jobs/VJ-204.sh 2>&1 | tee vj204.log'
+# It stops at the first failure, never uses sudo, never kills processes, and never touches power,
+# clocks, VBIOS or amdgpu settings. Results go back as the tarball printed at the end, NEVER via git
+# (the queue JSON contains local paths).
 set -euo pipefail
 : "${VEGAJET_MODEL_PATH:?set VEGAJET_MODEL_PATH}" "${VEGAJET_ROCM_PATH:?set VEGAJET_ROCM_PATH}"
+
+LOCK_DIR=/var/lock/vegajet
+if [[ ! -d $LOCK_DIR || ! -w $LOCK_DIR ]]; then
+    echo "STOP: $LOCK_DIR is missing or not writable. Run once, then start this script again:" >&2
+    echo "  sudo mkdir -p $LOCK_DIR && sudo chown $(id -un) $LOCK_DIR" >&2
+    exit 2
+fi
+
 DAY=$(date +%F)
 B=build/gpu-gfx906
-G=rig-results/golden/$DAY
+RESULTS="${VEGAJET_RESULTS_ROOT:-/data/vegajet}/rig-results"
+G=$RESULTS/golden/$DAY
 L=$G/layers
 mkdir -p "$L"
 
@@ -26,6 +39,15 @@ python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vega
 
 # J2 baseline gate on the frozen oracle, TP 1,2,3 (whole rig). Pass: 32/32 code + 129/129 spec parity,
 # 0 B spill, 0 UE/DE, throughput recorded as the golden baseline.
+# First: nothing outside our queue may hold /dev/kfd (the queue holds no handle between jobs).
+command -v fuser >/dev/null || { echo "STOP: fuser not found (package psmisc); cannot check /dev/kfd users" >&2; exit 3; }
+holders=$(fuser /dev/kfd 2>/dev/null | tr -s ' ' || true)
+if [[ -n ${holders// /} ]]; then
+    echo "STOP: /dev/kfd is in use by PID(s):$holders" >&2
+    ps -o pid,user,etime,cmd -p "$(echo $holders | tr ' ' ',')" >&2 || true
+    echo "Not killing anything. Stop those processes yourself, then rerun." >&2
+    exit 3
+fi
 tools/rig_queue.sh --rig --priority 0 --label VJ-204-baseline -- \
     python3 tools/ci_regression.py --gpu-matrix 1,2,3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix"
 
@@ -33,17 +55,20 @@ tools/rig_queue.sh --rig --priority 0 --label VJ-204-baseline -- \
 # Pass: $L/manifest.txt plus m<M>_<tag>.bin and weights/*.bin exist.
 tools/rig_queue.sh --rig --priority 0 --label VJ-204-dump -- \
     "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$L"
+[[ -s $L/manifest.txt ]] || { echo "STOP: J3 wrote no $L/manifest.txt" >&2; exit 4; }
 
 # J4 per-stage kernel microtest against the dumps (1 card). Pass: every stage/M reports match in the JSON.
 tools/rig_queue.sh --cards 0 --priority 0 --label VJ-204-layer -- \
-    "$B/vegajet_layer_test" --golden-dir "$L" --stage all --m 1,5,16,128,512 --json
+    "$B/vegajet_layer_test" --golden-dir "$L" --stage all --m 1,5,16,128,512 --json > "$G/layer_test.json"
 
 # J5 universal VM smoke on GPU (1 card). Pass: exit 0.
 tools/rig_queue.sh --cards 0 --priority 0 --label VJ-204-vm -- \
     "$B/test_universal_vm_gpu" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
 
-# J6 (CPU, no queue) IR replay of the dumps. Needs the Ornith capture adapter (task VJ-204-capture-adapter):
-# the J3 files hold packed Q4/IQ2/DOT8/F16 planes, not the dense F32 replay format. When it lands:
-#   build-lane/vj_ir_replay ornith "$L" tolerance 1e-5 1e-5     # then: exact
-# Copy $L (without weights if size is a problem) back for the CPU agents; it stays out of git.
-echo "J0-J5 queued/finished. Send $G (queue JSON, logs, manifest.json) back for J6."
+# Pack the results without weights. Send the tarball back; never commit it.
+TGZ=$RESULTS/vj204-results-$DAY.tgz
+tar -C "$RESULTS" --exclude='*/weights/*' -czf "$TGZ" "golden/$DAY"
+ls -l "$TGZ"
+echo "DONE J0-J5. Send $TGZ back (not via git)."
+# J6 (CPU side, no queue): Ornith capture adapter (lane p/vj204-capture), then
+#   build-lane/vj_ir_replay ornith <unpacked>/golden/<date>/layers tolerance 1e-5 1e-5   # then: exact
