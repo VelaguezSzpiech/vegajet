@@ -11,7 +11,7 @@ rig*. Nothing below claims a rig number that has not been produced.
 | VJ-202 harness | **code-complete** | `eval/`, `tools/vj_eval.py`, 19 CPU tests, ctest target `vj_eval_cpu` |
 | VJ-202 rig validation | pending | needs a served model and the reference JSON from VJ-203 |
 | VJ-203 reference runs | **producer code-complete** (`bench --dump-logits` VJLG v1 read natively by `eval/kld.py`; sampler JSONL dump; OpenAPI states the wire gap) | one capture on the rig: `python3 tools/golden_capture.py --model MODEL --cards 0,1,2` |
-| VJ-206 `.vjscore` / `q(p)` | pending | format fixed here; producer needs VJ-203 + a scoring entry point |
+| VJ-206 `.vjscore` / `q(p)` | code-complete (driver) | `.vjscore` v1 writer+validator, 3-screen bisection + 1 full run, resume, CPU tests (§5.4); rig curves still need `serve` to honour `VJ_AUTOCUT_P` |
 | VJ-221 spec/client/header/recipes | **code-complete** | `docs/api/openapi.yaml`, `clients/python/`, `include/vegajet/c_api.h`, `docs/api/ROUTER_RECIPES.md` |
 | VJ-221 router smoke | pending | needs a running 1-card endpoint (three recipes) |
 
@@ -287,85 +287,155 @@ run, but the KLD half cannot. Do this before the first reference night.
 
 ### 5.1 `.vjscore` format
 
-Small JSON (KBs), inspectable, one file per model/quant. Proposed schema:
+Small JSON (a few KB), inspectable, one file per model/quant. Implemented by
+`eval/score.py` (`write_score`/`score_problems`); `tools/vegajet_score.py
+validate` is the checker. `--seed-from` carries the expert/traffic statistics
+from an earlier producer into a new file, so the C++ `vegajet score` path and
+this Python driver write the same document:
 
 ```json
 {
   "schema": "vegajet.vjscore.v1",
   "model": {"id": "ornith-122b", "sha256": "<file-hash>", "layers": 0, "experts": 0},
   "calib": {"name": "default-mix", "tokens": 2000000, "domains": ["code", "chat", "math"]},
-  "experts": {
-    "activation_freq": [[0.0]],
-    "gate_mass": [[0.0]],
-    "razor": [[0.0]]
-  },
+  "hw": {"rig": "mi50x3", "cards": 3},
+  "experts": {"activation_freq": [[0.0]], "gate_mass": [[0.0]], "razor": [[0.0]]},
   "traffic_skew": {"cold_fraction": [0.0], "traffic_share": [0.0]},
   "quality_curve": {
     "metric": "suite_score_ratio",
+    "threshold": 0.98, "max_kld": 0.02, "p_max": 50.0,
+    "chosen_p": 12.5, "chosen_source": "interpolated", "predicted_q": 0.98,
+    "status": "complete",
     "points": [
-      {"p": 0,  "q": 1.0,  "ci95": [1.0, 1.0],
-       "mode": "full", "items": 0, "kld_mean": 0.0},
-      {"p": 15, "q": 0.0,  "ci95": [0.0, 0.0],
-       "mode": "screen", "items": 100}
-    ]
+      {"p": 0.0, "mode": "screen", "score": 1.0, "q": 1.0, "q_fit": 1.0,
+       "n": 100, "passed": 100, "ci95": [0.963, 1.0], "kld": null,
+       "kld_p99": null, "kld_ci95": null, "kld_positions": 0,
+       "tasks": {"arithmetic": {"score": 1.0, "passed": 20, "total": 20}},
+       "decoding": {"temperature": 0.0, "seed": 0, "max_tokens": 128},
+       "generated_at": "2026-11-30T22:40:35+00:00", "seconds": 0.86},
+      {"p": 12.5, "mode": "full", "score": 0.981818, "q": 0.981818, "q_fit": 0.98,
+       "n": 110, "passed": 108, "ci95": [0.936, 0.995], "kld": 0.006,
+       "kld_p99": 0.006, "kld_ci95": [0.006, 0.006], "kld_positions": 1,
+       "tasks": {}, "decoding": {}, "generated_at": "2026-11-30T22:40:37+00:00",
+       "seconds": 0.58}
+    ],
+    "fit": {"method": "isotonic-decreasing-pava", "isotonic_applied": false,
+            "knots": [[0.0, 1.0], [12.5, 0.98], [25.0, 0.94]]}
   },
+  "gate": {"pass": true, "checks": {"q": true, "kld": true}, "q": 0.981818,
+           "kld": 0.006, "prediction_error": 0.001818, "task_drops": {}},
   "provenance": {
-    "created": "YYYY-MM-DD",
-    "git": "<sha>",
-    "rig": "3x MI50",
-    "commands": ["python3 -m eval.vj_eval suite --screen 100"]
+    "created": "2026-11-30T22:40:34+00:00", "updated": "2026-11-30T22:40:37+00:00",
+    "vj_eval_version": "0.1.0", "git": "<sha>", "launcher": "<template>",
+    "screen_items": 100,
+    "runs": [{"p": 0.0, "mode": "screen", "generated_at": "...", "seconds": 0.86}]
   }
 }
 ```
 
-Rules: `p` is percent of experts pruned; `q` is the suite score relative to
-`p = 0`; `ci95` comes from the Wilson interval; `kld_mean` is present on full
-points. The planner reads only `quality_curve`, `traffic_skew` and the expert
-statistics; everything else is provenance.
+Rules: `p` is percent of experts pruned; `score` is the raw suite score, `q` is
+that score relative to `p = 0`; `q_fit` is the monotone curve evaluated at `p`
+(for a full point this is the prediction the curve made); `ci95` is the Wilson
+interval; `n` is the item count (`100` screen / `110` full for the built-in
+corpus, overridden by `--screen-items` for the screen). `kld*` is present only
+when `--kld-ref`/`--kld-cmd` are supplied. A point's `mode` is `screen` or
+`full`, and `(p, mode)` is unique; a complete curve has exactly three screen
+points and one full point. `validate` rejects an out-of-order point, a
+non-monotone `q_fit`/`knots`, a duplicated `(p, mode)`, a timestamp that does
+not parse, or a `complete` claim without 3+1 points. The planner reads
+`quality_curve`, `traffic_skew` and the expert statistics; everything else is
+provenance.
 
 ### 5.2 `q(p)` by bisection — 3 screens + 1 full
 
 A 7-point sweep is 11.2 h on the primary model; the sprint budget is 3.2 h.
-Use:
+The driver (`eval/score.py`, `CurveDriver`) measures exactly four points:
 
-1. **Screen A** at `p = 0` (sanity; must be 1.0 relative to itself).
-2. **Screen B** at `p = 15`.
-3. **Screen C** at `p = 35`.
+1. **Screen A** at `p = 0` (baseline for the ratio; `q(0) = 1` by construction).
+2. **Screen B** at `p_max / 2` (default `p_max = 50`, so `p = 25`).
+3. **Screen C** at the midpoint of the half interval that contains the budget:
+   `(p_max/2, p_max)` if the midpoint still passes, else `(0, p_max/2)`.
 
-Each screen is 100 items, stratified, temperature 0. Fit a monotone piecewise
-linear `q(p)` through the three points (a fourth point at `p = 50` replaces
-one screen if both 15 and 35 are still above 0.98). Solve `q(p*) = 0.98`:
+Each screen is `--screen-items` items (100), stratified, temperature 0. The
+three points are fitted with a monotone piecewise-linear `q(p)`; a measured
+rise with `p` is noise, so a pool-adjacent-violators (isotonic) pass flattens
+the offending neighbours before interpolation. Solve `q(p*) = threshold`:
 
 ```
-p* = p_lo + (0.98 - q_lo) * (p_hi - p_lo) / (q_hi - q_lo)
+p* = p_lo + (threshold - q_lo) * (p_hi - p_lo) / (q_hi - q_lo)
 ```
 
-Clamp to the tested interval. Then run **one full suite** at `p*` to confirm
+Clamped to the tested interval: `clamped_top` returns the last screened `p`
+when the budget is never crossed, `clamped_zero` returns 0 when even the
+unpruned screen is below budget. Then run **one full suite** at `p*` to confirm
 the curve and record KLD. Three screens cost minutes; the full run is the
-3.2 h item. This is exactly the roadmap rule “3 screening runs (100 items) + 1
-full run per model”.
+3.2 h item.
 
-Quality gate for a plan: `q(p*) >= 0.98` **and** mean KLD ≤ 0.02 **and** no
-task drops more than 4 pt versus `p = 0`.
+Quality gate for a plan: `q(p*) >= 0.98` **and** mean KLD ≤ 0.02. The 4 pt
+per-task rule is recorded in `gate.task_drops` (full run versus the `p = 0`
+screen) as information only: a 10-item task there is quantised at 10 pt, so it
+is enforced by `vj_eval compare` against a real full baseline, not by the
+screen.
+
+Resume: every point is written atomically as soon as it finishes. Re-running the
+same command reads the points already in the file, recomputes the schedule from
+their measured `q`, and measures only the missing ones — which is what makes a
+queue timeout harmless. `--max-runs N` stops deliberately after N new points
+and exits 3.
 
 ### 5.3 Commands and integration
 
-Planned producer:
+The Python driver that produces the file today:
 
 ```bash
-./build/vegajet score <model>.GGUF --calib mix.jsonl \
-  --screens 0,15,35 --screen-items 100 --out <model>.vjscore
+python3 tools/vegajet_score.py curve \
+  --launcher "./build/vegajet serve --model model.GGUF --ctx 8192 --port {port}" \
+  --model ornith-122b --rig mi50x3 --cards 3 \
+  --p-max 50 --min-q 0.98 --max-kld 0.02 \
+  --out rig-results/ornith-122b.vjscore
+
+python3 tools/vegajet_score.py validate rig-results/ornith-122b.vjscore
+python3 tools/vegajet_score.py show rig-results/ornith-122b.vjscore
 ```
 
-The C++ command is not in this lane. Until it exists, drive the same procedure
-from Python: run `vj_eval suite --screen 100` at each `p`, then one full run,
-and assemble the `.vjscore` with a small writer. The planner (`q(p)`) and
-`vj_eval compare` share the ratios, so the curve is reproducible before the
-C++ port.
+`{p}` and `{port}` are substituted in `--launcher`; the child also receives
+`VJ_AUTOCUT_P`, `VJ_EVAL_PORT`, `VJ_EVAL_BASE_URL`, `VJ_EVAL_MODE` and
+`VJ_EVAL_SCREEN_ITEMS`, so a server that reads the prune fraction from the
+environment or from a flag both work. Exit codes: 0 gate passed, 1 gate
+failed, 2 error, 3 stopped early and resumable. `--kld-ref` plus `--kld-cmd`
+(invoked once per point with `{p}`, `{port}` and `{out}`) add the KLD budget.
+
+The C++ `vegajet score <model>.GGUF --calib mix.jsonl --screens 0,25,12.5
+--screen-items 100 --out <model>.vjscore` is the eventual port of the same
+procedure; it must write this document, not a new one. Until it exists the
+Python driver produces the file, and `--seed-from` merges the router/traffic
+statistics a C++ producer already wrote.
 
 Acceptance: measured curves for two models; `vegajet score` output is
 deterministic for the same inputs; AutoCut predicts within 0.5 pt of the
 measured full run.
+
+### 5.4 Done in branch `p/vj206` (CPU; rig work listed, not run)
+
+- `eval/score.py` — `.vjscore` writer/validator (`vegajet.vjscore.v1`),
+  monotone `q(p)` fit with the isotonic fix, threshold solve,
+  `plan_screens`, `CurveDriver` (launch → wait `/health` → screen/full suite →
+  optional KLD → atomic write → resume), gate evaluation.
+- `tools/vegajet_score.py` — `curve` / `validate` / `show`, exit codes 0/1/2/3.
+- `tests/test_vj_score.py` — 22 CPU tests: isotope/noise, interpolation and
+  clamping, both bisection halves, schema rejection, and end-to-end driver runs
+  against a subprocess mock whose quality is an injected function of `p`
+  (`VJ_MOCK_Q_BASE`/`VJ_MOCK_Q_LINEAR`/`VJ_MOCK_Q_QUAD`). The quadratic case
+  `q(p) = 1 - 0.001p - 0.00005p²` crosses 0.98 at `p = 12.36`; the driver
+  screens `0 / 25 / 12.5`, chooses `12.5` (error 0.14 pt) with exactly 3
+  screens + 1 full run, and the resumed half-run measures no point twice.
+  `cmake/lanes/vj206.cmake` registers the ctest target `vj_score_cpu`.
+- `ops/rig_jobs/VJ-206.sh` — the Ornith and 1-card 30B-A3B / gpt-oss job lines
+  with pass criteria.
+
+Exact next step: wire `serve` to honour `VJ_AUTOCUT_P` (AutoCut load-time
+pruning) so the launcher in the rig jobs actually changes the model, then run
+`ops/rig_jobs/VJ-206.sh`; the curves are the last input the planner needs.
 
 ## 6. VJ-221 — docking surface
 
