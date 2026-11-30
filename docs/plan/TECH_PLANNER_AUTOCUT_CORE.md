@@ -265,12 +265,66 @@ jobs; never open the device directly. Required gates:
 - VJ-207 estimate-only facade, failure reason and retained best candidate; not the
   full measured product acceptance or illustrative two-alternative explanation.
 
+### VJ-201 CPU placement — done in branch `p/vj201`
+
+- Internal `core/autopack/placement.{hpp,cpp}` walks the source tensor table in
+  file order, retaining name/type/dimensions, layer/expert identity, row ranges,
+  relative source offsets and exact source bytes. Classifies embeddings,
+  attention, dense FFN/router, per-layer expert banks, norms and output tensors.
+  Unknown roles/layouts fail closed. Matrices use the shared BW-proportional,
+  32-row largest-remainder sharder; norm/vector payloads are replicated.
+  Quant blocks must fit whole source rows. No requantization is claimed.
+- Explicit host/cut expert identities move whole expert matrices to RAM. Cut
+  payloads remain recoverable with `cut:true`; this is not routing execution or
+  permission to substitute CPU evaluation for pruning. The solver's fractional
+  prune/offload estimates without concrete IDs are refused, not guessed.
+- Each card is independently checked: source weights + page-rounded
+  `kv::kv_bytes` (context, batch, selected F16/Q8/Q4/TQ3 tier and stored local GQA
+  heads) + activations + workspace + reserve <= inventory VRAM. MQA sequence
+  sharding conservatively reserves full KV per card. MLA/hybrid/GDN metadata
+  requires an IR adapter and is refused. Integer sums/products are checked.
+  A refusal lists each offending card rank/index and its exact overflow bytes.
+- Documented CPU estimates: activations are eight FP32 scratch vectors at the
+  largest matrix dimension per batch item (`32 * max_dimension * batch` bytes);
+  workspace is 256 MiB/card and code/runtime/safety reserve is 512 MiB/card.
+  These are decode-oriented estimates, not measured prefill/IR lifetime bounds.
+  Internal options can override the two fixed byte budgets. Inventory VRAM is
+  physical capacity; reserve is subtracted by including it on the demand side.
+- Cache envelope version 2 persists canonical `placement_json`, hashes it into
+  the expected cache identity, permits empty rank blobs for metadata envelopes,
+  and rejects old version 1. Existing non-placement CPU envelopes still work.
+  Header/table (not tensor payload) model identity and the bounded single-file
+  cache are deliberately NOT production source-content/materialization claims.
+- `plan model.GGUF --cards mi50-16,mi50-32 --context N --batch N --kv-type q8_0
+  --write-pack model.vjpack` prints the per-card table, writes the metadata
+  envelope only if it fits, then reads that exact target back. `--json` includes
+  the placement. Scoring still uses the shared solver's FP16 assumptions; the
+  final capacity check uses the explicitly selected KV tier and source bytes.
+- CPU proof: `test_autopack_placement` covers mixed capacities/BW, quant row
+  byte conservation, replication, exact 17-byte overflow, explicit RAM experts,
+  KV/batch accounting, deterministic JSON/hash/cache bytes, version rejection,
+  identity staleness and the real CLI table/write/read-back adapter. Existing
+  `test_vjpack`, `test_vjpack_cli`, `planner_unit`, `planner_python_parity` pass.
+- Contract gaps kept internal (no `include/vegajet/*` changes): source tensor
+  slices, per-rank memory components, batch/KV policy, conservative reserve,
+  source/native format distinction and placement digest. Public PackPlan/IR
+  translation, concrete scored expert masks, legal kernel-specific head/column
+  layouts, production content/ABI validation and streaming materialization
+  remain integration work. `placement_ready` is still false for serving.
+- Exact next step: bind these internal slices/budgets to the approved IR and
+  source-content/ABI-validated materializer, then integrate OFF-by-default serve
+  consumption. `ops/rig_jobs/VJ-201.sh` queues mixed-card packing and a genuine
+  serve/completion/VRAM-delta comparison (<=10% per card). Its second job needs
+  the integration owner's real pack-serving adapter argv; no unsupported CLI
+  flag or GPU result is invented. No GPU is present in this CPU lane.
+
 ## Remaining
 
 - Owner approval and cross-vendor review; no approval or PR merge is claimed.
-- VJ-201 exact tensor ROI/knapsack and per-rank capacity materialization, production
-  directory manifest/streaming weight cache, and pack/serve/fit CLI wiring. The CPU
-  envelope and plan/AutoCut explanation CLI are implemented, not serving.
+- VJ-201 exact tensor ROI/knapsack, production directory manifest/streaming weight
+  cache, and pack/serve/fit runtime wiring remain. CPU passthrough per-tensor
+  placement/capacity and `plan --write-pack FILE` are done in branch `p/vj201`;
+  the envelope is metadata-only, not serving.
 - **Exact next GPU step: serve wiring (OFF by default).** After reviewed exact
   per-tensor placement and production source-content/ABI validation exist, add the
   adapter in `cli/serve_cmd.cpp`, `core/engine_factory.{hpp,cpp}` and

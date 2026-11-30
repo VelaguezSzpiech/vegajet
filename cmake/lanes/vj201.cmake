@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+add_library(vj_placement STATIC core/autopack/placement.cpp core/kv_cache.cpp)
+target_include_directories(vj_placement PUBLIC ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+target_compile_features(vj_placement PUBLIC cxx_std_17)
+target_compile_options(vj_placement PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(vj_placement PUBLIC vj_planner vjpack)
+target_link_libraries(vegajet PRIVATE vj_placement)
+add_executable(test_autopack_placement tests/test_autopack_placement.cpp cli/reference_plan.cpp)
+target_compile_options(test_autopack_placement PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(test_autopack_placement PRIVATE vj_placement)
+add_test(NAME test_autopack_placement COMMAND test_autopack_placement)
+set_tests_properties(test_autopack_placement PROPERTIES TIMEOUT 60)
