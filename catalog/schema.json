@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/VelaguezSzpiech/vegajet/blob/sprint/v0.2-base/catalog/schema.json",
+  "title": "VegaJet model catalog",
+  "description": "Shape of the published model catalog. The catalog is distributed as catalog.json plus a detached catalog.json.sig (see tools/catalog_sign.py); the signature covers the canonical JSON bytes, not this schema.",
+  "type": "object",
+  "required": ["schema", "generated_at", "models"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {"const": "vegajet-catalog/1"},
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC timestamp of the last content change (scores job or a reviewed promotion)."
+    },
+    "key_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9.-]{2,63}$",
+      "description": "Key id of the Ed25519 key that signed this revision. Must be pinned in the client keyring. The detached .sig envelope must name the same id."
+    },
+    "signature": {
+      "type": "string",
+      "description": "Legacy free-form note from the pre-Ed25519 draft; ignored by the client. The detached .sig envelope is authoritative."
+    },
+    "models": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/model"}
+    }
+  },
+  "$defs": {
+    "model": {
+      "type": "object",
+      "required": ["id", "display_name", "family", "license", "gguf", "scores", "status", "reviewed_by"],
+      "additionalProperties": true,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
+        "display_name": {"type": "string"},
+        "family": {"type": "string"},
+        "ir_supported_since": {"type": "string"},
+        "params_total_b": {"type": "number", "minimum": 0},
+        "params_active_b": {"type": "number", "minimum": 0},
+        "layers": {"type": "integer", "minimum": 1},
+        "experts": {"type": "integer", "minimum": 1},
+        "top_k": {"type": "integer", "minimum": 1},
+        "routed_expert_fraction": {"type": "number", "minimum": 0, "maximum": 1},
+        "kv_kib_per_token_q8": {"type": "number", "minimum": 0},
+        "license": {
+          "type": "string",
+          "description": "SPDX identifier of the model licence; the bot checks it against an allow-list before a model can be recommended."
+        },
+        "source_precision": {"type": "string"},
+        "gguf": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/gguf"}
+        },
+        "vjscore": {"$ref": "#/$defs/vjscore"},
+        "scores": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "coding": {"$ref": "#/$defs/score"},
+            "reasoning": {"$ref": "#/$defs/score"},
+            "chat": {"$ref": "#/$defs/score"}
+          }
+        },
+        "community_vj_eval": {
+          "type": "array",
+          "items": {"type": "object"},
+          "description": "Measured results from community vj-eval runs; an entry here is what lets a column say 'meas'."
+        },
+        "status": {"enum": ["recommended", "experimental", "deprecated"]},
+        "reviewed_by": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+      }
+    },
+    "gguf": {
+      "type": "object",
+      "required": ["quant", "bytes", "url", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "quant": {"type": "string"},
+        "bytes": {"type": "integer", "minimum": 1},
+        "url": {"type": "string", "format": "uri", "description": "Pinned resolve URL with a commit revision; a moving ref such as 'main' is rejected in review."},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "vjscore": {
+      "type": "object",
+      "required": ["url", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "url": {"type": "string", "format": "uri"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "prune_curve": {"enum": ["measured", "estimated"]}
+      }
+    },
+    "score": {
+      "type": "object",
+      "required": ["value", "source", "date", "kind"],
+      "additionalProperties": false,
+      "description": "A benchmark number is never published without its source and date (MODEL_ADVISOR.md accuracy rule 1).",
+      "properties": {
+        "value": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "source": {"type": "string", "minLength": 1},
+        "date": {"type": "string", "format": "date"},
+        "kind": {"enum": ["public", "measured"]},
+        "suite": {"type": "string"}
+      }
+    }
+  }
+}

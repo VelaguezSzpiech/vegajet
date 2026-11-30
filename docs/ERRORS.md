@@ -325,9 +325,9 @@ kernel module parameters or the kernel command line.
 
 ### `VJ-E0039` — Catalog signature required but absent
 
-- **Message:** `catalog signature required but no SHA-256 manifest was supplied`
-- **Cause:** Strict verification was requested without a manifest or an expected digest.
-- **Fix:** Pass --manifest <catalog>.sha256 or --sha256 <hex>; use --offline with a bundled snapshot if the network is unavailable.
+- **Message:** `catalog signature required but no SHA-256 manifest or Ed25519 signature was supplied`
+- **Cause:** Strict verification was requested without a manifest, an expected digest, or a detached signature.
+- **Fix:** Pass --manifest <catalog>.sha256, --sha256 <hex> or --sig <catalog>.sig; use --offline with a bundled snapshot if the network is unavailable.
 - **Source:** `tools/vegajet_fit.py`
 
 ### `VJ-E0040` — Catalog model is missing planner dimensions
@@ -336,3 +336,10 @@ kernel module parameters or the kernel command line.
 - **Cause:** A new catalog entry omitted layers, experts, active parameters, or KV bytes per token.
 - **Fix:** Fix the catalog entry (see docs/specs/catalog.example.json) or wait for a planner release that knows the model.
 - **Source:** `tools/vegajet_fit.py`
+
+### `VJ-E0041` — Catalog Ed25519 signature verification failed
+
+- **Message:** `catalog Ed25519 signature does not verify (<detail>)`
+- **Cause:** The catalog or its detached signature was modified, the signature names a key id that is not pinned in this build, the key is still the shipped placeholder, or the signature file is malformed.
+- **Fix:** Do not use the file. Re-download catalog.json and catalog.json.sig from the trusted mirror, and check `vegajet fit --keys <keyring>` names the pinned key id; a new key id needs a client release that pins it (see catalog/README.md).
+- **Source:** `tools/vegajet_fit.py + tools/catalog_sign.py`

@@ -210,7 +210,7 @@ class ErrorCatalogueTest(unittest.TestCase):
         self.assertEqual(self.doc["schema"], "vegajet-errors/1")
         codes = self.doc["codes"]
         self.assertGreaterEqual(len(codes), 20)
-        self.assertLessEqual(len(codes), 40)
+        self.assertLessEqual(len(codes), 48)
         wanted = ["VJ-E%04d" % i for i in range(1, len(codes) + 1)]
         self.assertEqual([e["code"] for e in codes], wanted)
 
