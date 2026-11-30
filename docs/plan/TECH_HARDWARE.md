@@ -48,6 +48,79 @@ cover partial mapping and cleanup before relying on it. CPU-injected ioctl tests
 exercise every failure boundary; rig parity and ordering require reserved cards
 with peer BAR disabled. Do not modify the kernel driver or machine configuration.
 
+### VJ-211 done in branch (`p/vj211`, stacked on contract PR #6)
+
+`core/transport/userptr_staging.{hpp,cpp}` implements the draft async
+`Transport` without changing public headers or existing runtime paths. Explicit
+`Config::enabled` defaults off. `initialize()` registers two page-sized-multiple
+payload slots, each using anonymous page-aligned host VA as GPU VA, checked
+pinning, USERPTR|WRITABLE|COHERENT|UNCACHED allocation, and mapping to the selected
+KFD GPU ID. This is the existing runtime's USERPTR ioctl sequence isolated behind
+`KfdOps`, not a replacement allocator for `Runtime`. No model-name/BAR-size guess
+selects it; the caller must select it after its aperture/capability check.
+
+One accepted H2D/D2H operation owns the ring; concurrent submission returns Busy.
+Submit only copies descriptors. Wait drives two outstanding exact-byte copies,
+retires a slot before reuse, and publishes D2H bytes only after copy-engine
+completion. Out-of-order completion cannot overwrite a pending slot. Timeout
+(including zero poll) retains work and registrations; failed work drains other
+in-flight copies before returning Failed. Issuer-local monotonic tickets reject
+foreign/unknown identities and retain repeatable terminal results. Rank count is
+one; capabilities report USERPTR only for initialized host/selected-device pairs.
+All contract dtypes pass through unchanged, without conversion. Packed dtypes
+map explicitly to existing GGML block traits; extents, offsets and transfer sizes
+must include complete blocks and metadata. Internal byte-copy chunks may split
+blocks, but only the complete operation is published as terminal.
+
+`KfdOps` injects ioctl, pin/unpin and a `CopyEngine`. CPU tests record and validate
+VA/size/flags/device arrays and implement exact-byte GPU copies using memcpy.
+They cover odd tails, both directions, out-of-order double buffering, EINVAL /
+ENOMEM / EFAULT allocation and mapping failures, partial mapping rollback,
+pinning failure, enqueue/poll failure draining, cleanup retry, dtype, descriptor
+validation, ticket identity and finite/infinite waits. `close()` rejects live
+work and retains registered/locked memory on unmap/free failure for explicit
+retry. Destruction requires drained work and successful close; persistent cleanup
+failure deliberately retains pages rather than risking DMA use-after-free.
+
+The non-CPU `IoctlKfdOps` borrows a caller-owned `/dev/kfd` fd and delegates actual
+GPU copies to a supplied queue engine. That engine must perform exact-byte copies,
+be nonthrowing, reject enqueue without side effects, and report terminal completion
+only after quiescence and system visibility. Neither adapter nor transport opens
+a device or changes machine configuration. Payload cache flags match the existing
+runtime, but are **not** a verified write-combining policy; no control flags share
+the payload slots. Existing `Runtime::alloc_userptr_pinned` remains unchanged.
+
+CPU verification:
+
+```sh
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane -j2 --target test_userptr_staging test_userptr_staging_real_adapter vj211_real_adapter_syntax
+ctest --test-dir build-lane -R '^test_userptr_staging(_real_adapter)?$' --output-on-failure
+```
+
+The fake suite also links and runs with the real ioctl adapter compiled in,
+without opening a device. Cleanup tests cover both pinning boundaries, short
+unmap results, successful unmap prefixes returned alongside errors, and retry
+following failed initialization rollback; completed unmaps are not issued twice.
+The syntax target compiles both real ioctl adapter and GPU diagnostic harness
+without CPU stubs, even in a CPU-only build. GPU builds also expose `vj211_rig`
+from the same test source, linked to the unchanged runtime. The diagnostic engine
+uses existing `kfd_memcpy_u32` dispatch and intentionally serializes GPU copies;
+it requires word-aligned transfers and does **not** qualify asynchronous overlap
+or hardware byte tails. Production callers must supply an exact-byte queue engine.
+
+**Exact next step:** owner approval of contract PR #6, then on a reserved rig
+build `vj211_rig` and audited code objects in `build-gpu`, set
+`VEGAJET_HSACO_DIR`, and run `ops/rig_jobs/VJ-211.sh userptr` on the small-BAR
+host and `ops/rig_jobs/VJ-211.sh bar` for the BAR baseline. These jobs require explicit
+owner-confirmed small-BAR and BAR-baseline preconditions, respectively; use
+separate runs/hosts if needed, without changing firmware or driver settings.
+The script does not itself prove aperture size. Its harness checks bit-exact
+1 GiB H2D/D2H, measures directional GiB/s and refuses unavailable BAR mappings;
+the job checks fresh kernel errors/faults/resets/timeouts and the queue's ECC
+record must also be reviewed. No GPU execution, bandwidth, dmesg cleanliness,
+byte-tail hardware correctness or support qualification is claimed by CPU tests.
+
 ## VJ-212: gfx908 build and port, separate PR
 
 `CMakeLists.txt` already passes `--offload-arch=${VEGAJET_GFX_ARCH}` and has a
