@@ -1,0 +1,44 @@
+VJIR_REF 1 gpt_oss 32 64 2 4 2 8 128 4 2 1e-05 150000.0 1 0 1 0 4
+7
+41
+blk.0.attn_k.bias 0 1 16 64
+blk.0.attn_k.weight 0 2 16 32 2048
+blk.0.attn_norm.weight 0 1 32 128
+blk.0.attn_output.bias 0 1 32 128
+blk.0.attn_output.weight 0 2 32 32 4096
+blk.0.attn_q.bias 0 1 32 128
+blk.0.attn_q.weight 0 2 32 32 4096
+blk.0.attn_sinks 0 1 4 16
+blk.0.attn_v.bias 0 1 16 64
+blk.0.attn_v.weight 0 2 16 32 2048
+blk.0.ffn_down_exps.bias 0 2 4 32 512
+blk.0.ffn_down_exps.weight 39 3 4 32 64 4352
+blk.0.ffn_gate_exps.bias 0 2 4 64 1024
+blk.0.ffn_gate_exps.weight 39 3 4 64 32 4352
+blk.0.ffn_gate_inp.bias 0 1 4 16
+blk.0.ffn_gate_inp.weight 0 2 4 32 512
+blk.0.ffn_norm.weight 0 1 32 128
+blk.0.ffn_up_exps.bias 0 2 4 64 1024
+blk.0.ffn_up_exps.weight 39 3 4 64 32 4352
+blk.1.attn_k.bias 0 1 16 64
+blk.1.attn_k.weight 0 2 16 32 2048
+blk.1.attn_norm.weight 0 1 32 128
+blk.1.attn_output.bias 0 1 32 128
+blk.1.attn_output.weight 0 2 32 32 4096
+blk.1.attn_q.bias 0 1 32 128
+blk.1.attn_q.weight 0 2 32 32 4096
+blk.1.attn_sinks 0 1 4 16
+blk.1.attn_v.bias 0 1 16 64
+blk.1.attn_v.weight 0 2 16 32 2048
+blk.1.ffn_down_exps.bias 0 2 4 32 512
+blk.1.ffn_down_exps.weight 39 3 4 32 64 4352
+blk.1.ffn_gate_exps.bias 0 2 4 64 1024
+blk.1.ffn_gate_exps.weight 39 3 4 64 32 4352
+blk.1.ffn_gate_inp.bias 0 1 4 16
+blk.1.ffn_gate_inp.weight 0 2 4 32 512
+blk.1.ffn_norm.weight 0 1 32 128
+blk.1.ffn_up_exps.bias 0 2 4 64 1024
+blk.1.ffn_up_exps.weight 39 3 4 64 32 4352
+output.weight 0 2 128 32 16384
+output_norm.weight 0 1 32 128
+token_embd.weight 0 2 128 32 16384
