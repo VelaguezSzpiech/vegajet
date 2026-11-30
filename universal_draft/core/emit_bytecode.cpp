@@ -23,6 +23,12 @@ const char* kind_name(OpKind kind) {
     case OpKind::ActMul: return "ActMul";
     case OpKind::Quantize: return "Quantize";
     case OpKind::GridBarrier: return "GridBarrier";
+    case OpKind::Softmax: return "Softmax";
+    case OpKind::SiLU: return "SiLU";
+    case OpKind::ExpertLinear: return "ExpertLinear";
+    case OpKind::ExpertCombine: return "ExpertCombine";
+    case OpKind::StateRead: return "StateRead";
+    case OpKind::StateWrite: return "StateWrite";
     }
     return "Unknown";
 }

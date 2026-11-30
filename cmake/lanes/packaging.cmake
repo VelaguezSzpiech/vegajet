@@ -42,8 +42,8 @@ if(VEGAJET_ENABLE_PACKAGING AND TARGET vegajet)
     if(NOT VEGAJET_CPU_ONLY)
         install(DIRECTORY "${VEGAJET_HSACO_DIR}/"
                 DESTINATION share/vegajet/hsaco
-                FILES_MATCHING PATTERN "*.hsaco"
-                COMPONENT runtime)
+                COMPONENT runtime
+                FILES_MATCHING PATTERN "*.hsaco")
         # The manifest is written over the files actually staged (DESTDIR-aware), so it
         # always describes this package, not the build tree.
         if(Python3_FOUND)
