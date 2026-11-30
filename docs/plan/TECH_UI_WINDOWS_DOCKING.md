@@ -1,0 +1,841 @@
+# Tech plan — Embedded web UI (VJ-215), Windows client (VJ-216), Phase B gate (VJ-222)
+
+**Status:** first UI slice implemented; server embedding, advisor/plan/log routes, and the Windows client are
+specified here and not yet built.
+**Scope:** VJ-215, VJ-216, VJ-222. VJ-203 (reference eval runs) is owned elsewhere and is not covered.
+**Inputs:** `docs/specs/UI_AND_WINDOWS.md`, `docs/specs/DOCKING_SDK.md`,
+`docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/masterplan/03_ROADMAP_v3_SPRINT.md`,
+`backlog/ISSUES_v3_SPRINT.csv`, and the current server in `core/server.cpp` / `core/server.hpp`.
+
+---
+
+## 0. What the server does today
+
+`vegajet serve` is a zero-dependency HTTP/1.1 server. The routes below are the whole public surface; anything the
+UI shows must be derived from them or from a route added in this plan.
+
+| Route | Method | Source | Response |
+|---|---|---|---|
+| `/health` | GET | `core/server.cpp:500-520` | JSON `{status, model, in_flight, max_queue}` |
+| `/v1/models` | GET | same branch | OpenAI list with one entry: `id`, `object`, `created`, `owned_by`, `context_length` when non-zero |
+| `/v1/chat/completions` | POST | `core/server.cpp:522` | JSON completion, or `text/event-stream` when `"stream": true` |
+| `/v1/messages` | POST | same branch | Anthropic-compatible request/response through `core/anthropic_shim` |
+| `/metrics` | GET | `core/server.cpp:489-498` | Prometheus text when `ServerOptions::metrics_text` is set (`vegajet serve` always sets it; `--metrics-hw` adds GPU telemetry) |
+| any other path | — | end of dispatch | 404 JSON error |
+
+Other facts that matter for the UI:
+
+- Default bind is `127.0.0.1:8080` (`core/server.hpp:69-70`). `--host` exists but there is **no API-key check
+  yet**; that is VJ-108. Treat "key required off loopback" as a hard prerequisite, not as something the UI invents.
+- Every response carries `Access-Control-Allow-Origin: *` (`core/server.cpp:225`), and `OPTIONS` returns 204 with
+  `Allow-Methods: GET, POST, OPTIONS` (`core/server.cpp:482-487`). This makes a UI on another origin (or opened
+  from disk) able to call the API today. It also means any web page can call a keyless loopback node.
+- SSE chunks are OpenAI-shaped: `choices[0].delta.content`, `delta.reasoning_content`, `delta.tool_calls`, a final
+  `choices[0].finish_reason`, an optional usage-only chunk when `stream_options.include_usage` is true, then
+  `data: [DONE]` (`core/server.cpp:723-870`).
+- The request log is a JSONL file (`--request-log`), not an HTTP route. `vegajet doctor --json` exists but is not
+  served either.
+- The server has no gzip, no TLS, no static-file handler, and no directory reads.
+
+**Consequence:** the UI is possible today for Rig (health/models/metrics), Chat, API examples, and a raw metrics
+Logs page. Advisor selection/download and the Plan memory split need new JSON routes owned by the advisor and
+planner backends.
+
+---
+
+## 1. VJ-215 — embedded web UI
+
+### 1.1 Acceptance, decomposed
+
+Issue acceptance: **"end-to-end without CLI"** (a fresh user picks, downloads and chats with a model from the UI
+only). Split it so progress is measurable:
+
+| ID | Criterion | Depends on |
+|---|---|---|
+| A1 | `vegajet serve` serves the UI at `/` with no extra process, no npm, no CDN | this plan §1.2 |
+| A2 | Rig shows model, queue, engine counters; with hardware metrics, per-card temp/power/ECC | `/health`, `/v1/models`, `/metrics` |
+| A3 | Chat streams tokens, shows tool calls and usage, can stop mid-generation | `/v1/chat/completions` |
+| A4 | API page shows base URL, model and copy-paste curl/SDK snippets | `/v1/models` |
+| A5 | Logs shows recent structured events and doctor warnings without reading files | new `/vj/v1/logs`, `/vj/v1/doctor` |
+| A6 | Advisor filters the catalog by goal and starts download+pack+serve with one action | VJ-214 + new advisor routes |
+| A7 | Plan draws the per-card split and re-plans on a quality/speed slider | VJ-200/VJ-201 + new plan route |
+| A8 | Keyboard-only operation, visible focus, light/dark from `prefers-color-scheme`, readable contrast | static UI |
+| A9 | No external network requests from the page; works on a LAN with no internet | static UI + CSP |
+
+A1, A8, A9 are delivered by the static slice in this branch except for the server route (A1). A2/A3/A4 work
+against the current server. A5-A7 remain gated on backend routes.
+
+### 1.2 Serving the UI from the binary
+
+**Route map (exact match only; no filesystem path is ever joined from the request):**
+
+| Path | Asset | Content-Type | Notes |
+|---|---|---|---|
+| `/` | `ui/index.html` | `text/html; charset=utf-8` | app shell |
+| `/app.js` | `ui/app.js` | `text/javascript; charset=utf-8` | no modules, classic script |
+| `/style.css` | `ui/style.css` | `text/css; charset=utf-8` | |
+| `/favicon.ico` | none | — | 204, avoids a 404 in every browser tab |
+
+The relative asset URLs in `index.html` are `style.css` and `app.js`; served at `/` they resolve to `/style.css`
+and `/app.js`, so the table above matches the files with no HTML change.
+
+**Files to change**
+
+1. `ui/index.html`, `ui/app.js`, `ui/style.css` — already in this branch (plain files, no build step).
+2. `cmake/ui_assets.hpp.in` (new) — template for the generated header.
+3. `CMakeLists.txt` — after `add_library(vegajet_core ...)`: read the three assets, `configure_file` the header
+   into `${CMAKE_CURRENT_BINARY_DIR}/generated/`, add that directory to `vegajet_core`'s include path, and append
+   the three `ui/` files to `CMAKE_CONFIGURE_DEPENDS` so editing an asset re-runs CMake.
+4. `core/server.cpp` — include the generated header, add an exact-match asset lookup before the `/metrics`
+   branch (`core/server.cpp:489`) with a header-only 304 branch.
+5. `core/server.hpp` — no new option required. Optional `bool serve_ui = true;` if a build wants the bytes out;
+   default on is simpler and matches "embedded".
+6. `tests/python/test_ui_static.py` — add an embed-safety test (raw-string delimiter and `@VAR@` sentinels absent
+   from the assets). See §1.6.
+
+**Embedding method.** `configure_file(..., @ONLY)` with a raw string literal per asset is the smallest method:
+the generated header is readable, the compiler sees one translation unit, and there is no `xxd` or Python build
+dependency. The delimiter is `VJASSET`; a test rejects assets containing `)VJASSET"` or `@VJ_UI_`. If a future
+asset trips that guard, switch the generator to `file(READ ... HEX)` and emit a byte array — same interface,
+no server change.
+
+`cmake/ui_assets.hpp.in`:
+
+```cpp
+// SPDX-License-Identifier: AGPL-3.0-only
+// Generated from ui/ by CMake. Do not edit.
+#pragma once
+#include <cstddef>
+
+namespace vegajet::ui {
+
+struct Asset {
+    const char* path;
+    const char* ctype;
+    const char* data;
+    std::size_t size;
+};
+
+inline constexpr char kIndexHtml[] = R"VJASSET(@VJ_UI_INDEX@)VJASSET";
+inline constexpr char kAppJs[]     = R"VJASSET(@VJ_UI_APP@)VJASSET";
+inline constexpr char kStyleCss[]  = R"VJASSET(@VJ_UI_CSS@)VJASSET";
+inline constexpr char kEtag[]      = "@VJ_UI_ETAG@";
+
+inline constexpr Asset kAssets[] = {
+    {"/",           "text/html; charset=utf-8",        kIndexHtml, sizeof(kIndexHtml) - 1},
+    {"/app.js",     "text/javascript; charset=utf-8",  kAppJs,     sizeof(kAppJs) - 1},
+    {"/style.css",  "text/css; charset=utf-8",         kStyleCss,  sizeof(kStyleCss) - 1},
+};
+
+}  // namespace vegajet::ui
+```
+
+CMake side (sketch; `VJ_UI_ETAG` from `git rev-parse --short HEAD`, fallback `dev`):
+
+```cmake
+set(VJ_UI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ui")
+file(READ "${VJ_UI_DIR}/index.html" VJ_UI_INDEX)
+file(READ "${VJ_UI_DIR}/app.js"     VJ_UI_APP)
+file(READ "${VJ_UI_DIR}/style.css"  VJ_UI_CSS)
+execute_process(COMMAND git rev-parse --short HEAD
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                OUTPUT_VARIABLE VJ_UI_GIT OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET RESULT_VARIABLE VJ_UI_GIT_RC)
+if(NOT VJ_UI_GIT_RC EQUAL 0 OR VJ_UI_GIT STREQUAL "")
+    set(VJ_UI_GIT "dev")
+endif()
+set(VJ_UI_ETAG "ui-${VJ_UI_GIT}")
+set(VJ_UI_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${VJ_UI_GENERATED}")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ui_assets.hpp.in"
+               "${VJ_UI_GENERATED}/ui_assets.hpp" @ONLY)
+# must run after add_library(vegajet_core ...), which is where core/server.cpp is compiled
+target_include_directories(vegajet_core PRIVATE "${VJ_UI_GENERATED}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${VJ_UI_DIR}/index.html" "${VJ_UI_DIR}/app.js" "${VJ_UI_DIR}/style.css")
+```
+
+**Server dispatch.** In `process_input`, after the `OPTIONS` branch and before `/metrics`:
+
+```cpp
+if (req.method == "GET" || req.method == "HEAD") {
+    for (const auto& asset : ui::kAssets) {
+        if (path != asset.path) continue;
+        const bool unchanged = header_value(req.headers, "if-none-match") == std::string("\"") + ui::kEtag + "\"";
+        const std::string extra =
+            "Cache-Control: no-cache\r\n"
+            "ETag: \"" + std::string(ui::kEtag) + "\"\r\n"
+            "X-Content-Type-Options: nosniff\r\n"
+            "Referrer-Policy: no-referrer\r\n"
+            "Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' data:; "
+            "style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'\r\n";
+        if (unchanged) {
+            // 304 carries validators only: no body, no Content-Length.
+            respond(fd, "HTTP/1.1 304 Not Modified\r\nConnection: " +
+                        std::string(ka ? "keep-alive" : "close") +
+                        "\r\nETag: \"" + ui::kEtag + "\"\r\nCache-Control: no-cache\r\n\r\n", ka);
+        } else {
+            respond(fd, http_response(200, asset.ctype,
+                                      req.method == "HEAD" ? "" : asset.data, ka, extra), ka);
+        }
+        return;
+    }
+    if (path == "/favicon.ico") {
+        respond(fd, http_response(204, "", "", ka), ka);
+        return;
+    }
+}
+```
+
+`header_value` is a three-line helper over `req.headers` (names are already lower-cased,
+`core/server.cpp:129-131`). Do **not** reuse `http_response` for the 304: it always writes `Content-Length`,
+which a 304 must not carry. `304` needs a `reason_phrase` case only if the status line is built through it; the
+literal above does not.
+
+**Cache policy.** All three files are embedded, so the rollout unit is the binary. `Cache-Control: no-cache` plus
+a strong `ETag` derived from the git revision gives correct revalidation with one 304 per asset after the first
+load and avoids the stale-asset trap that hashed filenames solve in a bundler setup. Do **not** use
+`max-age=31536000, immutable` unless the asset URLs are content-hashed; they are not.
+No compression: the payload is roughly 40 KB uncompressed, and adding zlib would break the zero-dependency rule.
+
+**Security model**
+
+- **Bind:** loopback by default. A non-loopback bind must require an API key; until VJ-108 lands, reject
+  `--host` values that are not loopback in `serve_cmd` option finalization (exit 2 with a clear message). This is
+  a prerequisite for shipping the UI, not a UI feature.
+- **Static assets are public by design.** They contain no data and no secrets; gating them behind a bearer token
+  would break browser navigation (a URL bar cannot send `Authorization`). Gate the data routes, not the code.
+  If a deployment wants the UI itself hidden, it binds loopback or puts it behind a reverse proxy with auth.
+- **Data routes:** same key as the API. When the key field is non-empty the UI adds an `Authorization` header
+  whose value is the word `Bearer`, one space, and the session key. The key lives in `sessionStorage` only, never
+  `localStorage`, never a query string (query strings leak through `Referer`, history, and proxy logs), never a
+  cookie (cookies plus the current wildcard CORS would create CSRF exposure).
+- **CORS:** remove the unconditional `Access-Control-Allow-Origin: *` when a key is configured; the embedded UI is
+  same-origin and needs no CORS. If cross-origin UI hosting is required, allow an explicit origin list. This is a
+  security fix that should land with VJ-108, not after v0.2.0.
+- **CSP:** `script-src 'self'`, no inline script or style, no `eval`, no external CDN. The page therefore works on
+  an air-gapped LAN and cannot exfiltrate through a third-party script.
+- **XSS:** every server-derived string is inserted with `textContent`/`createTextNode`; the page contains no
+  `innerHTML`, `insertAdjacentHTML` or `document.write`. Model ids, log lines and error bodies are untrusted
+  input. The no-`innerHTML` rule is enforced by review; the static test rejects inline handlers, which removes
+  the easiest injection sink.
+- **Path traversal / directory listing:** only exact matches in a compile-time table; there is no `open()` on a
+  request path. Adding a file to `ui/` without regenerating the binary produces a 404, not a read.
+- **DNS rebinding:** when the bind is loopback this is moot (a remote origin cannot reach 127.0.0.1 through the
+  browser's DNS). For non-loopback binds, validate `Host` against the configured listen address and an optional
+  `--public-host` allow-list before serving the UI or the API.
+- **TLS:** not in scope for the embedded server. A LAN deployment is plain HTTP; a WAN deployment is a reverse
+  proxy with TLS. Say so in the UI footer and in the release notes. The Windows client inherits the same rule.
+
+### 1.3 Page-by-page data sources
+
+**Rig**
+
+| Field | Route | JSON field / metric |
+|---|---|---|
+| Node alive, model name, in-flight, queue limit | `GET /health` | `status`, `model`, `in_flight`, `max_queue` |
+| Model id, context length, owner | `GET /v1/models` | `data[0].id`, `.context_length`, `.owned_by` |
+| Requests, failures, cancellations | `GET /metrics` | `vegajet_requests_total`, `vegajet_requests_failed_total`, `vegajet_requests_cancelled_total` |
+| Token counters | `GET /metrics` | `vegajet_prompt_tokens_total`, `vegajet_generated_tokens_total` |
+| Live concurrency | `GET /metrics` | `vegajet_active_requests`, `vegajet_queue_depth`, `vegajet_batch_size` |
+| Latency | `GET /metrics` | `vegajet_ttft_seconds_{sum,count}`, `vegajet_tpot_seconds_{sum,count}` (average in the UI) |
+| Cache/spec efficiency | `GET /metrics` | `vegajet_prefix_cache_hit_ratio`, `vegajet_moe_lru_hit_ratio`, `vegajet_spec_acceptance_ratio`, `vegajet_spec_mean_accept` |
+| Per-card temperature | `GET /metrics` with `--metrics-hw` | `vegajet_gpu_temperature_celsius{card,sensor}` (`edge`, `junction`, `mem`) |
+| Per-card power | same | `vegajet_gpu_power_watts{card}` |
+| ECC | same | `vegajet_gpu_ras_errors_total{card,type}` (`ue`, `ce`) |
+
+Prometheus text is a stable scrape format but not a UI contract: label sets can change and histograms need
+assembly. The first version parses the names above defensively (a missing family renders `—`). The durable fix is
+`GET /vj/v1/rig` (see §1.4) returning one JSON object; the UI then drops the parser. Keep the parser until that
+route exists so the Rig page does not depend on a backend lane.
+
+**Advisor**
+
+- Current server: only `GET /v1/models` (the model already loaded). The page must say so instead of inventing a
+  catalog; this branch does exactly that.
+- Target: `vegajet fit --goal ... --json` (VJ-214) projected over `GET /vj/v1/advisor`. The UI needs
+  `id, family, quant, file_size_bytes, min_cards, predicted_tok_s, score, source, source_date, measured`.
+- Download/pack progress: `POST /vj/v1/advisor/jobs`, then `GET /vj/v1/advisor/jobs/{id}`. The UI shows a
+  progress row per job, refreshes every 2 s, and never blocks the page.
+- Scores must carry source + date + measured/estimated, per the advisor spec; the UI renders the badge rather
+  than hiding provenance.
+
+**Plan**
+
+- Current server: nothing. The page shows model/context and states that `vegajet plan` in the CLI is
+  authoritative.
+- Target: `POST /vj/v1/plan` with `{model, tp, ctx, kv_bits, goal}` returning
+  `{cards: [{index, weights_bytes, kv_bytes, workspace_bytes, host_offload_bytes}], tok_s, warnings}`.
+  The slider debounces 150 ms and re-posts; a response that arrives after a newer request is discarded by
+  sequence number.
+- The chart is a stacked bar per card (weights / KV / workspace / offload). No chart library: CSS grid with
+  percentage widths, plus a table for exact bytes (the table is the accessible source of truth).
+
+**Chat**
+
+- `POST /v1/chat/completions`, body `{model, messages, stream: true, max_tokens, temperature?, tools?,
+  stream_options: {include_usage: true}}`.
+- Stream: append `choices[0].delta.content`; put `reasoning_content` in a collapsible block; accumulate
+  `delta.tool_calls[i].function.{name,arguments}` and show them in a `<details>` viewer; read the usage-only chunk
+  for `prompt_tokens`/`completion_tokens`; stop on `[DONE]`.
+- Stop button aborts the fetch (`AbortController`); the server already cancels generation on disconnect.
+- Errors: show status and the JSON `error.message`; keep the user message in the transcript so retry is cheap.
+- Multi-turn history is client-side; no server session. That matches the server's stateless request model.
+
+**API**
+
+- Base URL, model and context from `/health` + `/v1/models`; snippets are generated in the browser from those
+  values, so a copied command always matches the node the page is pointing at.
+- Snippets: chat completion, streaming, health/models/metrics, Anthropic messages, OpenAI Python SDK.
+- The key is never embedded in a snippet automatically; the snippet says `YOUR_KEY` so a screenshot or a shared
+  page does not leak it.
+
+**Logs**
+
+- Current server: raw `/metrics` text. Useful counters, not request events.
+- Target: `GET /vj/v1/logs?since=<seq>&limit=200` -> `{next, entries: [{ts, level, event, request_id, status,
+  ttft_ms, tpot_ms, prompt_tokens, completion_tokens}]}`. Never include prompt or reply text (the existing JSONL
+  logger already omits it; keep that invariant).
+- Doctor: `GET /vj/v1/doctor` returns the same JSON as `vegajet doctor --json` (VJ-213). The UI renders warnings
+  as a list with a copy button.
+- Retention: server keeps a bounded ring (for example 2000 entries) in memory; the JSONL file remains the durable
+  record. The UI must not promise history the server does not have.
+
+### 1.4 New routes (contracts the UI codes against)
+
+All under `/vj/v1/` so the OpenAI-compatible surface stays untouched (Docking SDK §"Network API"). These are
+owned by the backend lanes; the UI can land first with the "unavailable" states already implemented.
+
+```jsonc
+// GET /vj/v1/rig
+{"model":"...","cards":[{"index":0,"name":"...","isa":"gfx906","vram_total_bytes":34359738368,
+  "vram_used_bytes":0,"temp_c":41,"power_w":143.5,"ecc":{"ue":0,"ce":2}}]}
+
+// GET /vj/v1/advisor?goal=coding&limit=20
+{"catalog_version":"...","generated_at":"...","entries":[{"id":"...","family":"...","quant":"...",
+  "file_size_bytes":0,"min_cards":1,"predicted_tok_s":0,"score":0,"source":"...","source_date":"...",
+  "measured":true}]}
+
+// POST /vj/v1/advisor/jobs  {"entry_id":"..."} -> {"job_id":"...","state":"queued"}
+// GET  /vj/v1/advisor/jobs/{id} -> {"state":"running","progress":0.4,"error":null,"model_id":null}
+
+// POST /vj/v1/plan
+{"model":"...","tp":3,"ctx":8192,"kv_bits":8,"goal":"coding"}
+// -> {"cards":[{"index":0,"weights_bytes":0,"kv_bytes":0,"workspace_bytes":0,"host_offload_bytes":0}],
+//     "tok_s":0,"warnings":[]}
+
+// GET /vj/v1/logs?since=0&limit=200
+{"next":200,"entries":[{"ts":"...","level":"info","event":"request","request_id":"...",
+  "status":200,"ttft_ms":0,"tpot_ms":0,"prompt_tokens":0,"completion_tokens":0}]}
+
+// GET /vj/v1/doctor -> the `vegajet doctor --json` object (schema owned by VJ-213)
+```
+
+Rules: JSON only, `Cache-Control: no-store`, same auth as `/v1/*`; unknown query parameters ignored; errors use
+the existing `{"error":{"message","type"}}` shape. Add each route to `core/server.cpp` behind its feature, not as
+a stub returning fake data.
+
+### 1.5 First version in this branch
+
+`ui/` is a three-file SPA with hash routes (`#rig`, `#advisor`, `#plan`, `#chat`, `#api`, `#logs`), no build step,
+no dependencies, no external requests.
+
+- **Works now:** Rig from `/health` + `/v1/models` + `/metrics` (engine cards, GPU table, model facts); Chat with
+  SSE streaming, reasoning, tool-call viewer, usage and stop; API snippets generated from the connected node; Logs
+  as raw Prometheus text with auto-refresh; node URL + optional key in the header; light/dark via
+  `prefers-color-scheme`; keyboard navigation, skip link, labelled controls, `aria-live` for connection and chat.
+- **Explicitly unavailable:** Advisor catalog/download and Plan breakdown, both stating which CLI command is
+  authoritative and why. They do not show fake numbers.
+- **Not wired:** the C++ server does not serve the files yet; opening `ui/index.html` from disk (or any static
+  server) works and defaults to `http://127.0.0.1:8080`, which is the CORS-permitted case today.
+- **Not included:** settings persistence beyond node URL and session key, multi-node tabs, i18n, TLS, any chart
+  library.
+
+### 1.6 Tests
+
+`tests/python/test_ui_static.py` (registered as ctest `test_ui_static` by `cmake/lanes/ui.cmake`) checks:
+
+- assets exist, are non-empty, carry `SPDX-License-Identifier: AGPL-3.0-only`;
+- `index.html` references both assets, has `lang`, viewport, skip link and `<main>`;
+- no external `src`/`href`, no inline `<script>`/`<style>`, no `on*=` handlers (CSP safety);
+- every `input`/`textarea`/`select` has an id and a matching `<label for>`;
+- every `$("id")` used by `app.js` exists in `index.html`;
+- every route literal in `app.js` (`/health`, `/v1/models`, `/v1/chat/completions`, `/v1/messages`, `/metrics`)
+  exists as a string in `core/server.cpp`, and the four routes the UI promises are all used;
+- the stylesheet has both color schemes, `:focus-visible`, and reduced-motion handling.
+
+Add one test with the embedding work: reject `)VJASSET"` and `@VJ_UI_` in the assets. The test runs without a
+compiler, so it is the cheapest guard in the gate.
+
+Browser smoke (manual, five minutes, no GPU): run `python3 -m http.server` in `ui/` plus any static mock of the
+four routes, then check Rig, a chat turn with `stream: true`, copied snippets, Logs refresh, and keyboard-only
+navigation. Do this before every UI commit; the static test cannot catch a broken event handler.
+
+### 1.7 Acceptance mapping
+
+| A | State after this branch | Remaining work |
+|---|---|---|
+| A1 | no (files exist, server route not wired) | §1.2 patch |
+| A2 | yes against current server; GPU rows need `--metrics-hw` | `/vj/v1/rig` optional |
+| A3 | yes | none |
+| A4 | yes | none |
+| A5 | partial (raw metrics only) | `/vj/v1/logs`, `/vj/v1/doctor` |
+| A6 | no (honest empty state) | VJ-214 + advisor routes |
+| A7 | no (honest empty state) | planner route |
+| A8 | yes (static test + smoke) | axe/contrast audit in the gate |
+| A9 | yes | CSP once served |
+
+VJ-215 can be marked done only when A1-A9 are all observed. A2/A3/A4/A8/A9 are close; A5/A6/A7 are the real work
+and they are backend-dependent, which is why the integration order in §4 starts the routes before the polish.
+
+---
+
+## 2. VJ-216 — Windows client `vegajet.exe`
+
+### 2.1 The constraint, stated once
+
+The engine talks to Linux `/dev/kfd` through raw AQL queues. That device does not exist on Windows; MI50/MI60/MI100
+have no AMD Windows compute driver, and WSL2 does not expose the device for these cards. Therefore the Windows
+artifact is **a client**, not an engine: UI shell + advisor view + CLI, all over HTTP to a VegaJet node on the LAN
+or in a Linux VM on the same box. It never opens a GPU, never loads weights, and must say so if asked to.
+
+Do not recommend VBIOS cross-flashing; do not ship VBIOS images. The UI and client copy must not imply native
+MI50 acceleration.
+
+### 2.2 What is portable
+
+| Source | Uses | Verdict | Work |
+|---|---|---|---|
+| `core/json_lite.hpp` | stdlib only | portable | none |
+| `cli/chat_repl.cpp` | POSIX `isatty`/`STDIN_FILENO` (`:313-317`), ANSI escapes | portable logic | console shim: `_isatty`, `_fileno`, enable VT processing |
+| `cli/http_mini.cpp` | `netdb.h`, `sys/socket.h`, `unistd.h`, `close`/`send`/`recv` | portable logic, POSIX transport | Winsock implementation behind the same `http::request/get` API; `WSAStartup`, `closesocket`, `WSAGetLastError`, `SO_RCVTIMEO` as `DWORD` |
+| `cli/tui_top.cpp` | `sys/ioctl.h`, `TIOCGWINSZ`, `isatty` | optional in v1 | `GetConsoleScreenBufferInfo` shim, or exclude `top` from the first client build |
+| `cli/inspect.cpp` + `core/gguf_reader.*` | stdio file reads, endian helpers | portable | `_setmode(_fileno(stdin), _O_BINARY)` for piped input |
+| `cli/plan_rig.cpp` + `core/rig_planner.*` | stdlib math + GGUF parsing | portable | can be used locally for offline plan estimates; no device |
+| `cli/serve_cmd.cpp`, `core/server.cpp`, `core/kfd_*` | epoll, eventfd, `/dev/kfd`, ioctls | **not portable** | excluded from the Windows build |
+| `cli/main.cpp` | pulls `models/ornith`, doctor, KFD | not portable | new `cli/client_main.cpp` with `chat`, `ui`, `inspect`, `plan` only |
+
+New files: `cli/net.hpp` (the small socket interface), `cli/http_win.cpp` and `cli/http_posix.cpp` (the two
+implementations), `cli/console.hpp` plus `cli/console_win.cpp` / `cli/console_posix.cpp`, `cli/client_main.cpp`,
+`cmake/toolchains/mingw-w64-x86_64.cmake`, and a `VEGAJET_CLIENT_ONLY` branch in the top-level CMake.
+
+`cli/net.hpp` stays tiny:
+
+```cpp
+namespace vegajet::cli::net {
+bool startup(std::string* err);              // WSAStartup on Windows, no-op on POSIX
+int  connect_tcp(const std::string& host, uint16_t port, int timeout_ms, std::string* err);
+int  send_all(int fd, const char* data, std::size_t n, std::string* err);
+int  recv_some(int fd, char* buf, std::size_t n, std::string* err);
+void close_socket(int fd);
+}
+```
+
+`http_mini.cpp` keeps URL parsing, chunked decoding and SSE callbacks; only the socket calls move. That keeps
+the Windows path testable on Linux by compiling the POSIX implementation, and the Winsock code has no protocol
+logic to get wrong.
+
+### 2.3 Build path: MinGW cross-compile vs MSVC
+
+| | MinGW-w64 from Linux | MSVC on Windows |
+|---|---|---|
+| Build host | existing Linux CI / dev box | windows-latest runner or a Windows machine |
+| Output | one static `.exe` (`-static -static-libgcc -static-libstdc++`) | `.exe` plus VC runtime unless `/MT` |
+| Reproducibility | same compiler family and flags as the Linux CI | second toolchain to keep green |
+| POSIX headers | present, so more of the current code compiles unchanged | stricter; catches non-portable includes |
+| Debugging | gdb/lldb cross setup is awkward | native debugger, better crash dumps |
+| Recommendation | **release artifact** | **compatibility gate in CI** |
+
+Ship the MinGW build: it cross-compiles from the same tree, produces a single file with no redistributable, and
+does not add a Windows machine to the release loop. Keep an MSVC job because it is the best detector of accidental
+POSIX assumptions and because some users will build with Visual Studio.
+
+Toolchain file:
+
+```cmake
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER x86_64-w64-mingw32-gcc)
+set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)
+set(CMAKE_RC_COMPILER x86_64-w64-mingw32-windres)
+set(CMAKE_FIND_ROOT_PATH /usr/x86_64-w64-mingw32)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+```
+
+CMake target:
+
+`VEGAJET_CLIENT_ONLY` must exclude every GPU/server target and GPU test from configuration. Do this by wrapping
+the existing target/test block in `if(NOT VEGAJET_CLIENT_ONLY) ... endif()` rather than returning early from
+`CMakeLists.txt` (an early return would skip `enable_testing` and the lane includes). The client target itself:
+
+```cmake
+if(WIN32)
+    set(VJ_CLIENT_PLATFORM cli/http_win.cpp cli/console_win.cpp)
+else()
+    set(VJ_CLIENT_PLATFORM cli/http_posix.cpp cli/console_posix.cpp)
+endif()
+
+add_executable(vegajet_client
+    cli/client_main.cpp cli/chat_repl.cpp cli/http_mini.cpp
+    cli/inspect.cpp cli/plan_rig.cpp core/gguf_reader.cpp core/rig_planner.cpp
+    ${VJ_CLIENT_PLATFORM})
+target_include_directories(vegajet_client PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(vegajet_client PRIVATE cxx_std_20)
+if(WIN32)
+    target_link_libraries(vegajet_client PRIVATE ws2_32)
+    target_compile_definitions(vegajet_client PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(vegajet_client PROPERTIES OUTPUT_NAME "vegajet")
+```
+
+`http_mini.cpp` keeps the protocol and calls the socket functions implemented by `http_win.cpp` /
+`http_posix.cpp`; `console_*` provides `isatty`, the standard-input descriptor, terminal width and ANSI
+enablement. `VEGAJET_CLIENT_ONLY=ON` is the switch the Windows CI uses.
+
+### 2.4 Client behaviour
+
+```
+vegajet ui    [--node URL] [--api-key-env VAR]      open the node's web UI in the default browser
+vegajet chat  [--node URL] [--model NAME] [--system TEXT] [--once "PROMPT"]
+vegajet top   [--node URL]                          optional in v1
+vegajet inspect FILE                                local GGUF metadata, no device
+vegajet plan  FILE --tp N --ctx T                   local estimate, no device
+```
+
+- `--node` default `http://127.0.0.1:8080`; config at `%APPDATA%\vegajet\client.json` stores recent nodes,
+  last model, and UI preferences. The key is read from `VEGAJET_API_KEY` (or the variable named by
+  `--api-key-env`) and is **not** written to the config by default. Command-line keys appear in process listings
+  and shell history; accept `--api-key` for compatibility but print a warning.
+- Startup probe: `GET /health`; if it fails, print the URL tried, the OS error, and a firewall hint. A Windows
+  first run triggers a Defender Firewall prompt only for inbound listeners; the client is outbound, so no rule is
+  needed for it. The node may need an inbound rule.
+- `vegajet ui` opens `http://<node>/` in the default browser. If the node predates the embedded UI, it explains
+  that the node needs a newer build and prints the API base URL.
+- TLS: v1 is plain HTTP on a trusted LAN. For WAN, require a TLS-terminating reverse proxy and document the URL
+  shape; do not add a second TLS stack to v1. The client must not silently downgrade a configured `https://` URL.
+- No auto-update in v1; publish a SHA-256 next to the `.exe` and sign it when a certificate exists (code signing
+  is a release decision, not a build blocker).
+
+### 2.5 Windows CI
+
+New workflow `.github/workflows/windows-client.yml`:
+
+```yaml
+name: Windows client
+on:
+  push:
+  pull_request:
+jobs:
+  mingw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++-mingw-w64-x86-64
+      - run: >-
+          cmake -S . -B build-mingw -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DVEGAJET_CLIENT_ONLY=ON
+          -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake
+      - run: cmake --build build-mingw --target vegajet_client
+      - run: python3 tests/python/test_ui_static.py
+  msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build-msvc -A x64 -DVEGAJET_CLIENT_ONLY=ON
+      - run: cmake --build build-msvc --config Release --target vegajet_client
+      - run: build-msvc/Release/vegajet.exe --version
+      - run: python tests/client/test_windows_client.py build-msvc/Release/vegajet.exe
+```
+
+`tests/client/test_windows_client.py` (stdlib only) starts a mock `/health` + `/v1/chat/completions` SSE server on
+`127.0.0.1:0`, runs `vegajet.exe chat --node http://127.0.0.1:<port> --once "hi"`, and asserts the streamed text
+and exit code. That exercises the Winsock path without a GPU or a Linux node; the LAN test stays manual.
+
+### 2.6 Acceptance mapping (VJ-216)
+
+"Connects to rig over LAN" is observed by: run `vegajet serve` on the rig, copy the printed URL, run
+`vegajet.exe chat --node http://<rig>:8080 --once "hello"` on a Windows machine on the same LAN, and open
+`vegajet.exe ui --node http://<rig>:8080`. Record the Windows version, the exe SHA-256, and the server's
+`/health` output in the gate evidence. No GPU work on Windows is expected or allowed.
+
+---
+
+## 3. VJ-222 — Phase B gate to `v0.2.0`
+
+### 3.1 Entry criteria and freeze
+
+- All dependencies closed: VJ-201, VJ-209, VJ-210, VJ-211, VJ-212, VJ-213, VJ-214, VJ-215, VJ-216, VJ-218,
+  VJ-219, VJ-220, VJ-221.
+- Gate starts on a clean tree, on the gate commit, with no uncommitted lane work. Freeze merges for the gate
+  window except reverts.
+- Rig idle: no bench/eval jobs, GPUs at idle temperature, ECC counters captured before and after.
+- Version bumped in `project(VegaJet VERSION ...)`, `CHANGELOG.md` updated, release notes drafted.
+
+### 3.2 Checklist with exact commands
+
+Run from the repo root of the gate checkout. Every step prints its own evidence; a red step stops the gate.
+
+**1. CPU, warnings, sanitizers, privacy**
+
+```bash
+cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-gate -j "$(nproc)"
+python3 tools/ci_regression.py --cpu-only --jobs "$(nproc)" --report ci-report.json
+tools/privacy_audit.sh
+```
+
+Pass: `ci-report.json` shows `opt`, `san`, `selftests`, `privacy` all passing; the privacy script prints
+`PRIVACY AUDIT: PASS`. The CPU stages never open a device.
+
+Known blocker in this tree: `tools/privacy_audit.sh` stops at the tracked `CLAUDE.md` and `GEMINI.md` symlinks
+with `unexpected non-file`. Fix the audit (allow a symlink whose target is a tracked regular file) or replace the
+links before the gate; the UI lane did not change the security tooling.
+
+**2. UI static test**
+
+```bash
+python3 -m unittest tests.python.test_ui_static
+cmake -S . -B build-lane -G Ninja
+ctest --test-dir build-lane -R test_ui_static --output-on-failure
+```
+
+Pass: `OK` from unittest and `100% tests passed` from ctest.
+
+**3. API smoke (no GPU, mock engine)**
+
+```bash
+build-gate/vegajet serve --mock --port 8080 &
+VJ_PID=$!
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/v1/models
+curl -fsS http://127.0.0.1:8080/ | head -5
+curl -fsS -N http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"mock","messages":[{"role":"user","content":"hi"}],"stream":true}' \
+  | grep -m1 '^data: \[DONE\]'
+kill "$VJ_PID"
+```
+
+Pass: health `status: ok`, model list has one entry, `/` returns the UI html, and the stream contains a
+`data: [DONE]` line.
+A 401 without a key (once VJ-108 is in the gate build) is expected on non-loopback binds; loopback may stay
+keyless. Record which policy this build enforces.
+
+**4. UI acceptance (manual, scripted)**
+
+On a machine on the LAN with only a browser:
+
+1. Open `http://<rig>:8080/`; Rig shows model, queue and engine counters.
+2. Tab through the header and all pages; focus is always visible; no control is reachable only by mouse.
+3. Send a chat turn with streaming; text appears incrementally; Stop aborts; usage appears.
+4. Open API, copy the curl snippet, run it in a terminal; it works unchanged.
+5. Logs shows request counters and doctor warnings (or clearly says which route is unavailable).
+6. Advisor: filter by goal, pick a model, start download; progress reaches "served".
+7. Plan: move the slider; the bar and table re-plan without a page reload.
+8. Toggle OS light/dark; reload; the page follows `prefers-color-scheme`.
+9. Disconnect the network (keep LAN): the page still loads, no external request fails silently.
+10. Repeat 1-7 with the browser at 400 px width; no horizontal scroll except code blocks.
+
+Pass: all ten, with screenshots/notes in the evidence bundle. Any failure on 1-5 is a UI bug; 6-7 fail back to
+the advisor/planner lane.
+
+**5. GPU matrix and parity (rig)**
+
+```bash
+cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-gate -j "$(nproc)"
+build-gate/vegajet doctor --json > gate-doctor.json
+python3 tools/ci_regression.py --gpu-matrix 1,2,3 --preflight \
+  --vegajet build-gate/vegajet --model "$VJ_MODEL" \
+  --baseline-dir rig-results/baseline --report gate.json
+```
+
+`rig-results/baseline` holds the last accepted `tp1.json`, `tp2.json`, `tp3.json` scorecards (copy them from the
+previous release gate; the directory is evidence, not a build product).
+
+Pass: every TP size reports 0 B spill, 0 uncorrectable and 0 deferred ECC, a complete 32/32 code parity and a
+complete 129/129 speculative parity, and throughput within the configured drop (default 2%). The preflight must
+exit 0.
+
+**6. Advisor accuracy and Windows client**
+
+- VJ-214's report: predicted vs measured for at least two models, both within ±10%; attach the JSON.
+- Windows: the CI artifacts from §2.5, plus one LAN run as in §2.6, with exe SHA-256 and Windows version.
+
+**7. Install and first token on three distros**
+
+```bash
+./vegajet setup
+vegajet doctor
+vegajet models
+```
+
+Pass: a fresh supported box reaches a token in under 10 minutes (VJ-218's acceptance), no ROCm install, no
+manual driver step. Test the three distros named in the release notes, not a fourth "similar" one.
+
+**8. Evidence bundle and tag**
+
+```bash
+mkdir -p gate-evidence
+cp ci-report.json gate.json gate-doctor.json gate-evidence/
+sha256sum gate-evidence/* > gate-evidence/SHA256SUMS
+git status --porcelain          # must be empty
+git tag -s v0.2.0 -m "VegaJet v0.2.0 Plug & Play"
+```
+
+The tag push and the release publication are the owner's action; a lane never pushes. Attach `gate-evidence/`,
+the Windows exe and its checksum, and the release notes to the draft release.
+
+### 3.3 Failure handling
+
+| Failure | Action |
+|---|---|
+| CPU test or sanitizer red | stop; fix or revert the offending merge; re-run stage 1 |
+| UI manual step red (1-5) | stop; fix in the UI lane; re-run steps 2-4 |
+| Advisor ±10% miss | stop; no tag with a known prediction regression |
+| Spill / ECC / parity red | stop; hardware or kernel regression, not a doc fix |
+| Throughput > 2% drop | stop; compare against baseline, decide revert vs accepted regression in writing |
+| Install > 10 min | stop; VJ-218 acceptance is not met |
+| Windows LAN connect fails | stop; VJ-216 acceptance is not met |
+
+A failed gate is not "tag with known issues" unless the owner explicitly downgrades a criterion in writing.
+
+---
+
+## 4. Fastest integration order
+
+The critical path is backend routes, not pixels. Build UI states first so each route lands into a page that
+already handles loading/empty/error.
+
+| # | Work | Why now | Depends |
+|---|---|---|---|
+| 1 | Static UI shell + test + ctest lane (this branch) | unblocks review and gives every later route a home | — |
+| 2 | Server serves `ui/` (§1.2) | makes A1 true; 80-120 lines, one test | 1 |
+| 3 | Auth/bind enforcement + CORS tightening (VJ-108) | cannot ship a LAN UI without it; also fixes the wildcard | server patch |
+| 4 | `/vj/v1/logs` + `/vj/v1/doctor` | fills Logs; mostly wiring an existing ring buffer and doctor JSON | 3 |
+| 5 | `/vj/v1/rig` | optional; removes Prometheus parsing from the UI | 3 |
+| 6 | Advisor routes (VJ-214) | unlocks A6 and the "pick/download" half of VJ-215 | 3 |
+| 7 | Plan route (VJ-200/201) | unlocks A7 and the slider | 3 |
+| 8 | Windows socket shim + `client_main` | can start in parallel with 4-7; no dependency on them | 2 |
+| 9 | Windows CI + mock chat test | makes the client mergeable | 8 |
+| 10 | Rig validation and gate dry-run | finds gate failures early | 2-9 |
+
+Parallelism: 4, 5, 6, 7 are independent once auth lands; 8 is independent of all backend routes because it only
+speaks the existing HTTP routes. Do not serialize the Windows client behind the advisor.
+
+---
+
+## 5. CPU vs rig test plan
+
+| Check | Where | GPU? | Command / method |
+|---|---|---|---|
+| UI static test | any CPU box | no | `python3 -m unittest tests.python.test_ui_static` |
+| UI browser smoke | any CPU box + mock routes | no | static server + mock (§1.6) |
+| Server route tests | CPU | no | `ctest --test-dir build-gate -R test_server_sse` and `-R test_observability_chat` |
+| Windows client transport | Windows CI | no | mock SSE server + `vegajet.exe chat --once` |
+| Cross-compile | Linux CI | no | MinGW build of `vegajet_client` |
+| Metrics fields (`--metrics-hw`) | rig | yes | start serve, scrape `/metrics`, compare with sysfs readings |
+| Rig page accuracy | rig + browser | yes | model, temp, power, ECC visible and plausible |
+| Advisor ±10% | rig | yes | VJ-214 report |
+| Plan prediction | rig | yes | VJ-201 acceptance, ±10% |
+| Parity / spill / ECC / throughput | rig | yes | `ci_regression.py --gpu-matrix 1,2,3` |
+
+Rule: never debug UI layout on the rig. The rig is for device data and performance only. Never run two GPU jobs
+at once; use the rig queue wrapper for every command.
+
+---
+
+## 6. Iteration loop
+
+One page or one route per loop, 30-45 minutes:
+
+1. Pick the next open acceptance item (A1-A9).
+2. Change only `ui/`, the test, or the one server branch; keep the diff reviewable.
+3. `node --check ui/app.js` (syntax), then `python3 -m unittest tests.python.test_ui_static`.
+4. For a served change: `cmake -S . -B build-lane -G Ninja` (only after CMake edits) and
+   `ctest --test-dir build-lane -R test_ui_static`.
+5. Browser smoke against the mock; keyboard-only pass; light and dark.
+6. Commit with the SPDX header on new files and the trailer:
+
+```
+ui: <what changed>
+
+<why, one paragraph>
+
+Agent: deepseek
+```
+
+Definition of done per loop: the acceptance item is observable, the test covers the regression that would
+silently break it, and no new external request or inline script was introduced. At the end of a session, leave a
+handoff note listing open items and the exact command that reproduces the current state.
+
+---
+
+## 7. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Advisor route shape churns while the UI is written | rework | freeze the JSON in §1.4 before UI work; UI already degrades when absent |
+| Prometheus metric names change | Rig blanks | defensive parser; move to `/vj/v1/rig` when it exists |
+| Synchronous plan POST is slow on big models | UI stalls | timeout, cancel previous request, show last good plan with a "stale" badge |
+| API key UX in a browser | users paste keys into URLs | sessionStorage only; never put the key in snippets; warn on non-loopback bind |
+| Wildcard CORS survives to release | any site can drive a local node | tighten with VJ-108; add a gate check for `Access-Control-Allow-Origin: *` when a key is set |
+| MinGW binary behaves differently from MSVC | only one path tested | keep both CI jobs; LAN test on a real Windows box |
+| No TLS in v1 | credential/data exposure on WAN | LAN-only wording; reverse proxy documented; client refuses silent downgrade |
+| Windows firewall confusion | "it doesn't connect" | client prints URL + OS error + inbound-rule hint; docs tested (VJ-220) |
+| Raw-string embedding trips on an asset | build break | static test rejects the delimiter; hex fallback documented |
+| Gate night discovers a missing acceptance | slip | dry-run the gate commands weekly from step 4 onward |
+
+---
+
+## 8. Done in this branch
+
+- `docs/plan/TECH_UI_WINDOWS_DOCKING.md` — this plan.
+- `ui/index.html`, `ui/app.js`, `ui/style.css` — first VJ-215 slice: hash-routed Rig / Advisor / Plan / Chat / API /
+  Logs; `/health`, `/v1/models`, `/metrics`, `/v1/chat/completions` and `/v1/messages`; SSE streaming with
+  reasoning, tool calls, usage and stop; copyable API snippets; raw metrics log view; node URL + optional key;
+  light/dark; labelled controls and keyboard navigation; no external requests.
+- `tests/python/test_ui_static.py` (+ `tests/__init__.py`, `tests/python/__init__.py`) — asset, CSP, labelling,
+  route-existence and color-scheme checks.
+- `cmake/lanes/ui.cmake` — registers `test_ui_static` with ctest.
+
+Observed in this branch:
+
+```
+$ python3 -m unittest tests.python.test_ui_static
+Ran 10 tests in 0.005s
+OK
+
+$ cmake -S . -B build-lane -G Ninja
+-- Configuring done
+-- Generating done
+
+$ ctest --test-dir build-lane -R test_ui_static --output-on-failure
+1/1 Test #150: test_ui_static ...................   Passed    0.10 sec
+100% tests passed, 0 tests failed out of 1
+```
+
+Not done here: serving the UI from the binary (§1.2), the `/vj/v1/*` routes, the Windows port and CI, the gate run.
+The static files can be reviewed and exercised today against a running `vegajet serve` (or a mock of its routes);
+they do not require the C++ changes to be useful.
+
+---
+
+## 9. Open decisions
+
+1. **Advisor route owner and freeze date.** The UI shape in §1.4 needs VJ-214 to agree before the download job
+   API is implemented; otherwise the page ships with a permanent empty state.
+2. **Auth ordering.** Serve static assets unauthenticated (recommended) vs. cookie-based gate. The former is
+   simpler and keeps the CSP clean; the latter needs CSRF work.
+3. **CORS policy.** Same-origin only (recommended) vs. an explicit origin allow-list for a separately hosted UI.
+4. **Plan endpoint latency budget.** Synchronous re-plan on slider movement needs a sub-200 ms budget; if the
+   solver is slower, cache plans by `(model, tp, ctx, kv_bits)` and debounce harder.
+5. **Log retention.** In-memory ring size and whether `/vj/v1/logs` may read the JSONL file on demand. The
+   privacy invariant (no prompt/reply text) is not negotiable.
+6. **Windows signing.** Sign the exe when a certificate exists; until then publish SHA-256 and document
+   SmartScreen's first-run warning.
+7. **Privacy-audit symlinks.** The audit currently rejects the tracked `CLAUDE.md`/`GEMINI.md` links, so the gate
+   cannot pass step 1 as written. Decide whether to teach the audit about symlinks or drop the links; this blocks
+   the gate evidence, not the UI.
