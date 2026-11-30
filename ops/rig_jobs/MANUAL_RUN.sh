@@ -111,6 +111,7 @@ skip VJ-208-kfd-sdma "needs the KFD/SDMA qualifier harness (VJ208_RIG_HARNESS), 
 # ---- VJ-211: USERPTR staging needs a small-BAR host; never change BAR settings here ---------------------
 skip VJ-211 "needs an owner-confirmed small-BAR host (see ops/rig_jobs/VJ-211.sh); run it separately"
 skip VJ-300/301 "XGMI bridge not installed; runtime map/copy adapter not written (see ops/rig_jobs/VJ-300.sh, VJ-301.sh)"
+skip VJ-308 "boot the Live USB image on the rig separately (ops/rig_jobs/VJ-308.sh); image build needs mkosi"
 
 # ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
 skip VJ-205 "real-model IR parity jobs need the GGUF adapter + GPU schema-2 binding (in progress)"

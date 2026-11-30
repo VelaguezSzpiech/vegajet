@@ -71,7 +71,7 @@ Running it about once a day keeps GPU regressions small.
 |---|---|---|
 | VJ-300 | Code-complete, awaiting bridge | XGMI topology parser, ring selection, injectable peer transport, f32/f16 collectives, fake-KFD tests | Runtime adapter; qualification when the bridge exists (SKIP in MANUAL_RUN) |
 | VJ-302 | Partial (CPU core) | Suffix decoding pool + governor, default OFF |
-| VJ-308 | Partial | Live USB recipe in progress |
+| VJ-308 | Code-complete, awaiting image build + rig boot | mkosi recipe `live/`, `tools/live_build.sh`, 34 static tests | Build with mkosi, boot on the rig (SKIP in MANUAL_RUN) |
 | VJ-309 | Partial | Vulkan slice + lavapipe CI in progress |
 | VJ-311 | Partial | TCP transport + PP loopback emulation in progress |
 | VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
