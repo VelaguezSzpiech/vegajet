@@ -369,10 +369,6 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 | `VJ_ALLOW_SPILLS` | Code-object loader | `1` waives only nonzero scratch/spill counts, never malformed or missing metadata; default off. Never use for qualification. |
 | `VJ_GPU_DEVICES` | CLI, KFD runtime | GPU selection, same syntax as `--gpu` (`--gpu` wins). |
 | `VJ_SYSFS_ROOT` | `--gpu list`, GPU selection | Alternative root for the KFD topology scan (tests use a synthetic tree). |
-| `VEGAJET_LOGITS_DUMP` | sampler (debug) | File path; when set, writes one JSON line of top-k logprobs per sampled position (read by `eval/kld.py`). |
-| `VEGAJET_LOGITS_DUMP_TOPK` | sampler (debug) | Top-k count for the logprob dump. |
-| `VEGAJET_LOGITS_DUMP_ID` | sampler (debug) | Run id written into each logprob dump record. |
-| `VJ_ALLOW_SPILLS` | code-object loader | `1` loads kernels with register spills or scratch (diagnostic only; default refuses them). |
 | `VJ_IO_URING` | table prefetch | `0` forces the thread-pool `preadv` backend instead of io_uring. |
 | `VEGAJET_MILO` | SUB4 load / offline API | `0` (default) off; `1` fits rank-16 INT3 residual factors at load, only when SUB4 is on. Adds V*x and y+=U*tmp GPU launches for M=1..8 using original Q8 activations. Offline fit_milo also supports rank32 and FP16 storage. Lossy; potentially expensive load-time CPU fit. |
 | `VEGAJET_SUB4_DOT8` | Ornith load / standalone dense dispatch | Unset (default) off; `q3` / `q2` decode source Q4_K to float via DecoderRegistry and pack VJ_Q3_DOT8 / VJ_Q2_DOT8, group64. M=1..8 uses non-FWHT Q8-to-Q4 activations. Forces the existing VEGAJET_ENABLE_SUPER=0 behavior and disables peer epilogue prepush. Loses persistent fusion; Q4 fallback remains for larger batches and fused consumers, so sidecars increase arena VRAM (reported per matrix). Load-time option: reload engine to change. |
