@@ -2,6 +2,8 @@
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 
+**Frozen interface references:** `include/vegajet/planner.hpp`, `include/vegajet/autocut.hpp`. See `docs/CONTRACTS.md`; REST stub: `docs/contracts.openapi.json`.
+
 **Goal:** measure "intelligence" so AutoCut and new quants can claim numbers honestly.
 
 - `tools/vj-eval/`: runs against any `/v1` endpoint (so it also benchmarks llama.cpp for comparison).

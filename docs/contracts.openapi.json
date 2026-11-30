@@ -1,0 +1,140 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "VegaJet lane contract stub",
+    "version": "0.1.0",
+    "description": "Design-only endpoint reservation. No handlers implemented by this contract. B9 owns request/response schemas and compatibility qualification."
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/models": {
+      "get": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/v1/completions": {
+      "post": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/vj/v1/plan": {
+      "post": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/vj/v1/fit": {
+      "post": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/vj/v1/metrics": {
+      "get": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/vj/v1/hot-swap": {
+      "post": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    },
+    "/vj/v1/logprobs": {
+      "post": {
+        "summary": "Reserved contract; request and response schemas deferred to B9",
+        "responses": {
+          "501": {
+            "description": "Not implemented by this contract stub"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

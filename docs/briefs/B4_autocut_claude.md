@@ -2,6 +2,8 @@
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 
+**Frozen interface references:** `include/vegajet/planner.hpp`, `include/vegajet/autocut.hpp`. See `docs/CONTRACTS.md`; REST stub: `docs/contracts.openapi.json`.
+
 **Spec:** `specs/AUTOCUT.md`. **Contracts:** `Plan`, `OffloadBackend`. **Owned:** `core/autocut/**`, `core/offload/**`, `cli/score.cpp`.
 
 1. `vegajet score` → `.vjscore`: router frequency + gate mass per expert, RAZOR-style score (verify the paper first; REAP-style fallback), traffic-skew curve `T(c)`, and measured `q(p)` via vj-eval **by bisection**: 3 screening runs (100 items) to locate the 98% crossing, then 1 full confirm run. Not a 7-point sweep (11.2 h vs 3.2 h on Ornith).

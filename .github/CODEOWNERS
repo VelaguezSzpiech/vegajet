@@ -1,0 +1,20 @@
+# Lane ownership; human approval remains required for contract changes.
+* @VelaguezSzpiech
+# A0 contracts / shared planner
+/include/vegajet/ @VelaguezSzpiech
+/docs/CONTRACTS.md @VelaguezSzpiech
+/planner/ @VelaguezSzpiech
+/cmake/lanes/planner.cmake @VelaguezSzpiech
+/tests/fixtures/planner/ @VelaguezSzpiech
+# B1 packing
+/core/autopack/ @VelaguezSzpiech
+/cli/pack.cpp @VelaguezSzpiech
+# B3 IR
+/universal_draft/ @VelaguezSzpiech
+# B4 cutting and offload
+/core/autocut/ @VelaguezSzpiech
+/core/offload/ @VelaguezSzpiech
+# B5 hardware; B6/B7/B9 advisor and APIs
+/core/hw_profile* @VelaguezSzpiech
+/cli/ @VelaguezSzpiech
+/docs/briefs/ @VelaguezSzpiech

@@ -2,6 +2,8 @@
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 
+**Frozen interface references:** `include/vegajet/planner.hpp`, `include/vegajet/autopack.hpp`, `include/vegajet/autocut.hpp`, `include/vegajet/ir.hpp`, `include/vegajet/transport.hpp`, `include/vegajet/error.hpp`. See `docs/CONTRACTS.md`; REST stub: `docs/contracts.openapi.json`.
+
 **Goal:** freeze the interfaces every Phase B lane codes against, so 5 agents can build in parallel without colliding.
 
 **Write `docs/CONTRACTS.md` + headers under `include/vegajet/`:**

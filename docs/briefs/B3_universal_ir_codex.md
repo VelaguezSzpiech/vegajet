@@ -2,6 +2,8 @@
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 
+**Frozen interface references:** `include/vegajet/ir.hpp`, `include/vegajet/planner.hpp`. See `docs/CONTRACTS.md`; REST stub: `docs/contracts.openapi.json`.
+
 **Goal:** any GGUF model runs without model-specific `.hip`: "plug and play any model".
 
 Order: (1) Ornith on the IR with bit-exact parity and ≤ 1% perf loss **before anything else**; (2) dense GQA (Llama/Qwen dense); (3) pure MoE (Qwen3-MoE, gpt-oss with MXFP4 unpack); (4) MLA+MoE stub behind a flag.
