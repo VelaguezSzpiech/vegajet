@@ -93,6 +93,87 @@ collective results to a CPU oracle and collect sanitized throughput and ECC logs
 The backlog's three-card raw throughput target is >205 tok/s; an absent bridge
 is a skip, not a pass.
 
+### VJ-300 done in branch (`p/vj300`, rebased onto merged contract PR #6)
+
+- `core/transport/xgmi_topology.*` reads numeric KFD nodes, decimal `gpu_id`,
+  node `hive_id` and directional `io_links/*/properties`. Link constants and
+  flags are verified against Linux `include/uapi/linux/kfd_sysfs.h`:
+  <https://github.com/torvalds/linux/blob/master/include/uapi/linux/kfd_sysfs.h>
+  (`HSA_IOLINK_TYPE_XGMI=11`, PCIEXPRESS=2, ENABLED=1,
+  NO_PEER_TO_PEER_DMA=16). This detects an XGMI link, not its trained generation
+  or XGMI 2.0 performance. SKU capability alone never creates an edge. Unknown,
+  malformed, disabled, duplicate, no-peer-DMA and cross-hive links fail closed.
+- `Peer` reuses `hw::P2pLink`; min/max bandwidth and weight remain raw sysfs
+  inventory fields, not calibrated GB/s (`link.gbs` stays zero). Numeric-node
+  ordering defines the supplied device inventory. Hives exclude unknown ID zero.
+  Ring selection requires a homogeneous ISA and a directed Hamiltonian cycle
+  over the complete supplied inventory (2–8 GPUs); maximizes minimum advertised
+  bandwidth, then minimizes total weight, then lexicographic ordinal order.
+  Larger inventories or a mixed/partial hive require caller-side group selection;
+  the probe deliberately refuses to infer connectivity through CPU/PCIe hops.
+- `core/transport/xgmi_peer.*` implements the unchanged `Transport` contract.
+  One `PeerGroup` owns communicator progress, one `PeerTransport` per rank;
+  descriptors are copied at submit, callbacks execute only during positive waits.
+  One pending operation per rank returns Busy on saturation. Tickets have unique
+  live-instance issuers and monotonically increasing IDs; terminal waits repeat.
+  Collective participants submit matching f32/f16 counts/dtypes; incomplete
+  participation blocks an infinite wait until another rank instance submits;
+  finite waits return Pending/Timeout, never cancellation. Group state and backend
+  callbacks are serialized internally. Zero timeout polls without side effects. Wait deadlines are
+  checked between quiescent backend actions, not inside a callback; adapters must
+  bound callback execution. Caller must drain every rank before destruction.
+- Borrowed payload and equally sized disjoint scratch regions carry real KFD
+  allocation handles. The local `KfdOps` seam maps each handle to the complete
+  KFD GPU-ID vector and reports a successful prefix, including failure/throw.
+  Partial mappings roll back only that prefix. `close()` rejects pending work,
+  reports unmap failures for retry, and must be checked before freeing storage;
+  after teardown starts, partially unmapped groups refuse new work and capabilities;
+  destructor cleanup is best effort. Mapping callbacks acquire only mappings
+  this group owns; do not pass an allocation with pre-existing borrowed mappings
+  unless the future adapter preserves those registrations. A failed constructor
+  rollback explicitly requires caller recovery before releasing allocations.
+- Ring scheduling partitions uneven chunks without padding; each chunk travels
+  along n-1 peer-copy/reduce hops then n-1 peer-copy broadcasts. `add` is a backend
+  operation, not a CPU dereference of GPU memory. f16 accumulation rounds at each
+  hop; no bit-exact equivalence to a different reduction order is asserted.
+  Copy/add errors or exceptions become terminal ExecutionFailed on all collective
+  tickets, only after backend accesses quiesce. No automatic retry or fallback.
+  `preferred_link()` is a separate policy query; absent XGMI permits explicit
+  Bar0P2p selection only with an observed PCIe cycle and successful peer mapping.
+- Synthetic two-/four-card hive and PCIe fixtures have no device location strings.
+  CPU fake tests exercise f32/f16 sums on 2/3/4 ranks, empty/short/uneven chunks,
+  exact ring-edge schedule, asymmetric/invalid links, bounds, tickets, finite
+  waits (including missing-rank infinite waits), copy/add failures and exceptions,
+  partial mapping rollback on failure/throw, teardown retry and explicit PCIe selection.
+  `cmake/lanes/vj300.cmake` builds only the standalone `vj_xgmi`, `test_xgmi`
+  and read-only sanitized `vj_xgmi_links` inventory probe. The probe respects
+  rig_queue's comma-separated ordinal card mask; fixtures verify subgroup selection.
+  No runtime selection,
+  public contract, legacy mailbox/kernel or frozen oracle path is changed.
+
+Exact CPU checks:
+
+```sh
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane --target test_xgmi vj_xgmi_links -j2
+ctest --test-dir build-lane -R '^vj300_' --output-on-failure
+```
+
+**Exact next step:** reconcile the local `KfdOps` seam with merged VJ-211
+(the CPU XGMI backend currently retains its own injectable seam), then implement the
+real runtime map/copy/add adapter using checked `Runtime::map_to_gpus` semantics
+and a no-spill reduction kernel. No hardware adapter or new live runtime dispatch
+is claimed by this CPU lane. Once that adapter and the physical bridge exist,
+install direct executable hardware runners specified by
+`ops/rig_jobs/VJ-300.sh` and `VJ-301.sh`. They consume `PCIE_GOLDEN` and the queue's
+`VEGAJET_CARD_MASK`, must propagate failures and produce sanitized artifacts;
+no invented CLI switches or fake GPU results stand in for those runners. The job
+lists fail closed if runner variables are absent; absent XGMI exits 77 (skip),
+not success. Run them with bash from the repository root, supplying ascending
+`RIG_CARDS` and `XGMI_CARD_COUNT`. Preserve queue JSON, six-block ECC deltas,
+bandwidth, latency vs PCIe golden and 129/129 reference parity before any support
+claim. GPU execution and VJ-301 qualification remain pending.
+
 ## VJ-307: MI100 MFMA prefill
 
 After gfx908 correctness, add gfx908-specific MFMA prefill kernels beside
