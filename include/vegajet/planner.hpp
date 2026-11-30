@@ -4,7 +4,10 @@
 #include "core/sharder.hpp"
 #include "core/gguf_reader.hpp"
 #include "vegajet/error.hpp"
+#include <cstdint>
 #include <optional>
+#include <string>
+#include <vector>
 namespace vegajet {
 using HwProfile = hw::Profile;
 // Optional probe facts absent from hw::Gpu; indexed in Profile::gpus order.
@@ -22,11 +25,13 @@ struct ModelBudget {
     uint32_t layers = 0, experts = 0, topk = 0;
     double expert_fraction = 0, kv_kib_per_token = 0, source_max_bpw = 99;
 };
+// Decimal GB and GB/s (_gbs), not GiB or gigabits/s. See CONTRACTS for KV exception.
 struct Options {
     double ram_gb = 128, ram_bw_gbs = 40;
     uint32_t context_tokens = 32768;
     double quality_floor = .98, speed_floor = .90;
 };
+// Legacy size/vram_used/offload fields are decimal GB; prune/miss/quality/speed are ratios.
 struct Prediction {
     std::string quant;
     double bpw = 0, prune = 0, quality = 0, size = 0, vram_used = 0;

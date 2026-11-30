@@ -13,13 +13,6 @@ target_link_libraries(vj_planner_test PRIVATE vj_planner)
 add_test(NAME planner_unit COMMAND vj_planner_test)
 add_executable(vj_planner_probe ${PROJECT_SOURCE_DIR}/tests/planner_probe.cpp)
 target_link_libraries(vj_planner_probe PRIVATE vj_planner)
-# Each public contract must compile alone (not just through incidental includes).
-foreach(header error planner autopack autocut ir transport)
-    set(source "${CMAKE_CURRENT_BINARY_DIR}/planner_contract_${header}.cpp")
-    file(GENERATE OUTPUT "${source}" CONTENT "#include <vegajet/${header}.hpp>
-")
-    target_sources(vj_planner_test PRIVATE "${source}")
-endforeach()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME planner_python_parity COMMAND ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/planner_fixtures.py --probe $<TARGET_FILE:vj_planner_probe>)

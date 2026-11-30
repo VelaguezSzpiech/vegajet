@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# No runtime, HIP, or planner linkage: every public header compiles in isolation.
+add_executable(vj_contract_headers_test tests/test_contract_headers.cpp)
+target_include_directories(vj_contract_headers_test PRIVATE "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}")
+target_compile_features(vj_contract_headers_test PRIVATE cxx_std_17)
+target_compile_options(vj_contract_headers_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+file(GLOB contract_headers CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/include/vegajet/*.hpp" "${PROJECT_SOURCE_DIR}/include/vegajet/*.h")
+foreach(header IN LISTS contract_headers)
+    get_filename_component(name "${header}" NAME)
+    set(source "${CMAKE_CURRENT_BINARY_DIR}/contract_${name}.cpp")
+    file(GENERATE OUTPUT "${source}" CONTENT "#include <vegajet/${name}>\n#include <vegajet/${name}>\n")
+    target_sources(vj_contract_headers_test PRIVATE "${source}")
+endforeach()
+add_test(NAME vj_contract_headers_test COMMAND vj_contract_headers_test)
+set_tests_properties(vj_contract_headers_test PROPERTIES TIMEOUT 30)
