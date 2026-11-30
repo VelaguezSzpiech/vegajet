@@ -5,6 +5,8 @@
 #include <sstream>
 
 namespace vegajet::planning {
+using status::Error;
+using status::ErrorCode;
 std::optional<ModelBudget> catalog_model(const std::string& key) {
     struct Entry { const char* key; ModelBudget model; };
     static const Entry entries[] = {

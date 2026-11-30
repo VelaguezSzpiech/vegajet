@@ -20,6 +20,7 @@ int main() {
     try {
         using namespace vegajet;
         using namespace vegajet::planning;
+        using status::ErrorCode;
         static_assert(std::is_same<HwProfile, hw::Profile>::value, "reuse hardware type");
         static_assert(std::is_same<ir::ModelGraph, universal::Model>::value, "reuse IR");
         HwProfile hw;

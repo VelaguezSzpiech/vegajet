@@ -9,11 +9,11 @@ using Op = ::universal::Op;
 using OpKind = ::universal::OpKind;
 using Options = ::universal::Options;
 // Later-phase lowering registration boundary, not a VM/plugin ABI.
-using Lowering = Error (*)(const Op&, ModelGraph&);
+using Lowering = status::Error (*)(const Op&, ModelGraph&);
 class Registry {
 public:
     virtual ~Registry() = default;
     // Duplicate kinds are rejected; registration must finish before compilation.
-    virtual Error register_lowering(OpKind kind, Lowering lower) = 0;
+    virtual status::Error register_lowering(OpKind kind, Lowering lower) = 0;
 };
 } // namespace vegajet::ir

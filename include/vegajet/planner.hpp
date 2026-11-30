@@ -39,7 +39,7 @@ struct TensorPlacement {
 };
 struct ExpertId { uint32_t layer = 0, expert = 0; };
 struct Plan {
-    Error error;
+    status::Error error;
     std::optional<Prediction> prediction; // may exist on SpeedFloor refusal
     double usable_vram_gb = 0, aggregate_bw_gbs = 0;
     std::vector<double> rank_share;
@@ -55,7 +55,7 @@ struct Plan {
 Plan solve(const ModelBudget&, const HwProfile&, const Options& = {});
 std::optional<ModelBudget> catalog_model(const std::string& key);
 // Reference inventory is estimated, not hardware qualification. No mixed ISA TP.
-Error inventory(const std::string& spec, HwProfile& out);
+status::Error inventory(const std::string& spec, HwProfile& out);
 // Reuses the 32-row Hamilton sharder; invalid profile or rows > 2^53 throws invalid_argument.
 std::vector<shard::Range> shard_rows(uint64_t rows, const HwProfile&);
 } // namespace planning

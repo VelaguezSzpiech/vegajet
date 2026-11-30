@@ -8,6 +8,7 @@
 #include <tuple>
 
 namespace vegajet::planning {
+using status::ErrorCode;
 namespace {
 struct Quant { const char* name; double bpw, quality; };
 constexpr Quant quants[] = {

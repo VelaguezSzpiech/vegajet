@@ -9,10 +9,10 @@ struct Request {
     std::vector<uint32_t> experts;
     std::vector<float> hidden;
 };
-struct Result { Error error; std::vector<float> hidden; };
+struct Result { status::Error error; std::vector<float> hidden; };
 // VJ-208 async adapter contract; existing offload::ExpertExecutor remains synchronous.
 // submit takes ownership; future completion releases resources. Backend outlives futures.
-// Unsupported tiers must return ErrorCode::Unsupported, never silently fall back.
+// Unsupported tiers must return status::ErrorCode::Unsupported, never silently fall back.
 class OffloadBackend {
 public:
     virtual ~OffloadBackend() = default;

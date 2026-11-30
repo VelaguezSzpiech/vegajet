@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "cli/reference_plan.hpp"
 #include "cli/inspect.hpp"
 #include "cli/plan_rig.hpp"
 #include "cli/serve_cmd.hpp"
@@ -33,6 +35,7 @@ void print_usage(const char* prog) {
         "  %s chat [--url URL] [--system TEXT] ...             Interactive chat REPL (/stats /clear /save /load)\n"
         "  %s --help | -h                                      Show this help message\n"
         "  %s --version | -v                                   Show version\n\n"
+        "CPU reference estimates: vegajet plan <model> [--cards mi50-32:3] [--json]; vegajet autocut --explain.\n"
         "Common configuration: [--config FILE] [--log-level debug|info|warn|error|off]\n"
         "  [--host ADDR] [--port N] [--api-key KEY] (server settings); env > CLI > vegajet.toml.\n"
         "GPU selection (plan, bench, run, doctor, soak, serve):\n"
@@ -44,7 +47,9 @@ void print_usage(const char* prog) {
 }
 
 void print_plan_usage() {
-    std::printf("Usage: vegajet plan <model-file> [--tp N] [--vram-gib G] [--bw-gbs B[,B...]] [--ctx T] [--reuse R]\n"
+    std::printf("CPU reference: vegajet plan <model> [--cards mi50-32:3] [--json] [--context N]\n"
+                "AutoCut estimate: vegajet autocut --explain [<model> | --model catalog-key]\n"
+                "Legacy dry-run Usage: vegajet plan <model-file> [--tp N] [--vram-gib G] [--bw-gbs B[,B...]] [--ctx T] [--reuse R]\n"
                 "                    [--draft <draft-file>] [--hsaco <code-object>]... [--prompt TEXT] [--gpu SPEC]\n"
                 "  Dry-run load through the model plugin, per-GPU footprint, graph summary and code-object validation.\n"
                 "  Never opens /dev/kfd. Same options as `vegajet bench` (bench --dry-run).\n"
@@ -151,6 +156,9 @@ int run_cli(int argc, char** argv) {
     vegajet::set_log_level(config.log_level);
     // Serve consumes the same common configuration into its typed options.
     if (cmd != "serve") args.swap(common_args);
+
+    if (cmd == "autocut" || (cmd == "plan" && !vegajet::cli::wants_rig_plan(args) && vegajet::cli::reference_plan_args(args)))
+        return vegajet::cli::run_reference_plan(cmd, args);
 
     if (cmd == "inspect") {
         return vegajet::cli::run_inspect(args);
