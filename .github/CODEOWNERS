@@ -5,12 +5,15 @@
 /docs/CONTRACTS.md @VelaguezSzpiech
 /planner/ @VelaguezSzpiech
 /cmake/lanes/planner.cmake @VelaguezSzpiech
+/cmake/lanes/contract.cmake @VelaguezSzpiech
+/tests/test_contract_headers.cpp @VelaguezSzpiech
 /tests/fixtures/planner/ @VelaguezSzpiech
 # B1 packing
 /core/autopack/ @VelaguezSzpiech
 /cli/pack.cpp @VelaguezSzpiech
 # B3 IR
 /universal_draft/ @VelaguezSzpiech
+/ir/ @VelaguezSzpiech
 # B4 cutting and offload
 /core/autocut/ @VelaguezSzpiech
 /core/offload/ @VelaguezSzpiech

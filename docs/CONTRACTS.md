@@ -6,6 +6,23 @@ implemented by `vj_planner`; abstract later-phase interfaces have no backend her
 Owner: **@VelaguezSzpiech**. Ownership paths are in `.github/CODEOWNERS`.
 Every lane brief links its exact public headers.
 
+**Contract revision: 2** (previous unnumbered VJ-100 proposal is revision 1).
+This is a source-contract revision, not SDK ABI, IR schema or pack-schema version.
+
+### Changelog — revision 2
+
+- Promote canonical schema-2 Graph; version and append-only op rules, SSA lowering.
+- Replace synchronous host transport with typed device buffers, copy/sum submission,
+  issuer-tagged tickets, timeout/status, capability and lifetime rules.
+- Replace future offload proposal with fixed byte-slot ring lifecycle and cold-path mapping.
+- Clarify value errors versus runtime exceptions; append Busy/Timeout/ExecutionFailed
+  and extend the CLI error-name switch so the new enum remains warning-clean.
+- Add explicit unit constants/comments, direct standard includes and namespace fix;
+  preserve legacy aliases, mark drafts and superseded plan sketches explicitly.
+- Move/expand isolated header checks into the dedicated contract lane; add integration
+  assertions and ownership for the canonical IR and new contract tests.
+
+
 ## Inventory and planning — `include/vegajet/planner.hpp`
 
 B5 produces `HwProfile`, an alias of **`hw::Profile`**, not a second hardware schema.
@@ -68,62 +85,153 @@ serialization/validation and atomic publication. It is not the materialized
 `PackFormat` directory ABI and is never consumed by serving; see
 `docs/plan/TECH_PLANNER_AUTOCUT_CORE.md` for its limits and invalidation rules.
 
-## Cut/offload — `include/vegajet/autocut.hpp`
+## Cut/offload — `include/vegajet/autocut.hpp`, `offload.hpp`
 
-B4's `cut::estimate` calls the same solver as pack/fit. It implements the VJ-207
-prototype refusal path, not measured production AutoCut. Later-phase
-`cut::OffloadBackend::submit(Request)` takes owning FP32 hidden state plus layer
-and expert IDs; its future yields an owning summed hidden-width FP32 result and
-an `Error`. Backend lifetime extends beyond all outstanding futures. Unsupported
-tiers return `Unsupported`; do not fabricate results or silently switch tiers.
-The current `offload::ExpertExecutor` remains the synchronous executor; a future
-adapter must preserve its error semantics. No async CPU/NVMe/GPU backend is added.
+B4's `cut::estimate` remains the estimate-only VJ-207 facade. The draft VJ-208
+`cut::OffloadBackend` replaces the unimplemented owning-request/future interface.
+Construction by the backend's factory allocates/registers a fixed `slot_count`
+of fixed `slot_bytes` each once. Both must be positive; overflow, invalid alignment
+and pin/register failure are hard initialization errors with full rollback. The
+interface does not prescribe a factory or allocator. No ring resize, per-request
+slot allocation or silent pageable fallback is permitted. Backend scratch is
+separate from the fixed ring; do not claim allocation-free `cold::ffn` execution.
+
+`acquire_slot` is nonblocking: exhaustion returns `Busy` and an invalid lease.
+A lease is `(issuer, index, generation)`; cross-backend/stale/double releases fail.
+`fill(slot, expert, weights)` binds `(layer, expert)` and borrowed contiguous
+row-major gate/up/down matrices shaped `[F,D]`, `[F,D]`, `[D,F]`. Packed rows must
+contain whole GGML blocks and metadata; bytes must cover their declared shapes.
+Weights stay alive/immutable until release. Fill does not copy an entire expert
+into an activation slot. Errors leave the slot acquired and retryable.
+
+`compute(slot, inputs/outputs)` accepts one D-element vector and issues a
+Transport-compatible `Submission`; output is the unweighted SwiGLU FFN vector.
+The caller performs routing-weight application and expert combination. Backends
+validate dtype, exact logical shape, extent, no input/output aliasing and ring
+capacity before acceptance. A slot must fit the input plus output payload and
+backend-required padding; an oversized request is `InvalidInput`, never a resize.
+Rejected compute leaves Filled; successful compute moves to InFlight. Terminal
+wait makes output visible (or invalid on failure); only then can release recycle
+the slot. A timeout is not cancellation. Release also allows abandoning
+Acquired/Filled slots, but returns `Busy` on InFlight without changing state.
+Finish downstream transport reads before release. Calls are externally serialized,
+non-reentrant, and the backend outlives all slots, weights and outstanding work.
+
+The existing path is **`core/offload/cold_executor.{hpp,cpp}`**, not `core/` directly.
+An adapter can translate `MatrixView` Q4_K/Q8_0/Q4_0 to `cold::Matrix`/`GgmlType`,
+use host F32 activations with `cold::ffn`, and publish already-completed tickets.
+Its bounded `PinnedRing` takes element counts: validate divisibility and convert
+byte sizes explicitly. Its `return_one` callback's true means copy **completed**;
+false/throw retains the head. Async transport adapters must wait for terminal
+success before returning true. CPU `mlock` is not KFD USERPTR registration.
+The cold kernels, synchronous `offload::ExpertExecutor`, and existing FIFO stay
+unchanged; no backend adapter or device qualification is claimed by this PR.
 
 ## IR — `include/vegajet/ir.hpp`
 
-B3 owns aliases to **`universal::Model`, `Op`, `OpKind`, `Options`** in the existing
-`universal_draft/core/universal_ir.hpp`. Its fifteen kinds remain Linear, RMSNorm,
-ResidualAdd, AllReduce, RoPE, QKNorm, PagedKVWrite, AttentionGQA, AttentionMLA,
-SSMRecurrence, MoERouter, MoEFFN, ActMul, Quantize and GridBarrier.
-`Registry::register_lowering` is a minimal, later-phase registration boundary:
-register before compilation; reject duplicate kinds and null callbacks. Adding
-an op extends the existing enum under contract review, not a second graph family.
-There is no registry implementation, plugin ABI or VM in this branch.
+The executable contract **is `vegajet::ir::Graph`, an alias of `universal::Graph`
+from `ir/graph.hpp`**, not a duplicate type. GraphBuilder, Node, ValueId, ValueDesc,
+DType, WeightRef, StateDesc, OpAttrs and validate_graph expose the same definitions.
+Typed SSA values include shape/dtype; weights carry named bindings; state reads
+and writes carry explicit effects; routing produces expert IDs and weights.
+`Graph::schema_version` defaults to **2**. Readers must reject unknown versions;
+changes to existing serialized meaning/layout require a schema bump and replay
+cache invalidation. The lane-contract revision below is independent of this schema.
 
-Branch-only VJ-204 pre-integration: `ir/graph.hpp` adds a schema-2 typed SSA
-`universal::Graph` alongside the legacy `Model`; `ir/cpu.hpp` supplies an isolated
-CPU reference interpreter, not a registered device backend. It reuses `Family`
-and `OpKind`. Six appended kinds (Softmax, SiLU, ExpertLinear, ExpertCombine,
-StateRead, StateWrite) preserve the first fifteen ordinals and legacy structs.
-These additions are authorized for branch work, not an approved SDK contract;
-legacy lowering/dispatch does not gain support for them. Graphs are contiguous
-F32/U32 with explicit opaque state effects; weights are owned CPU bindings,
-not mapped payload pointers. Unsupported ops, malformed shapes and bindings
-throw `std::invalid_argument` before execution. See the plan's “Done in branch”
-section for the supported subset and replay limitations.
+OpKind remains the canonical enum in `universal_draft/core/universal_ir.hpp`,
+included by `ir/graph.hpp`. The original fifteen ordinals are preserved; Softmax,
+SiLU, ExpertLinear, ExpertCombine, StateRead and StateWrite are appended. Kinds
+are append-only: never reorder, renumber or reuse one. Adding a kind requires
+contract review; consumers reject unsupported kinds, never reinterpret them.
+Legacy `ModelGraph` (= `universal::Model`), `Op`, and `Options` source aliases are
+retained only for existing draft consumers, **not** the executable graph contract.
+No legacy lowering/dispatch support for new kinds is implied.
+
+`Registry` is still draft, without an implementation or plugin/VM ABI. Its
+`Lowering` callback now receives `(const Node&, Graph&)`. Reject duplicate kinds
+and null callbacks; register before compilation. The isolated CPU interpreter
+supports contiguous F32/U32 tensors and owned CPU weight bindings. Graph
+validation and CPU execution retain `std::invalid_argument` refusal semantics;
+the value-error registration boundary does not change those implementation APIs.
 
 ## Transport — `include/vegajet/transport.hpp`
 
-B5 owns the later-phase `Transport` adapter. Kinds: None, Bar0P2p, Sdma,
-UserptrStaging, Xgmi. Calls complete synchronously and borrow FP32 host buffers.
-Allreduce sums in place; allgather writes rank-ordered `rank_count * count` values.
-The caller allocates sufficient storage and calls collectives in the same order
-on every rank. None is valid only for a single rank. Device/runtime adapters,
-validation, synchronization and failure propagation remain B5 work.
+B5's draft `transport::Transport` is a device-buffer async source interface.
+Root `vegajet::Transport` / `TransportKind` are aliases, not duplicate definitions.
+`DeviceBuffer` holds a local device index (-1 = host), VA or opaque registered
+handle selected by AddressKind, accessible bytes, dtype, and guaranteed power-of-two
+alignment in bytes. Registration/pinning lifetime belongs to the backend/caller;
+this descriptor does not allocate, register, own, or make remote addresses local.
+For network copies, handles are resolved in the specified endpoint rank's
+registration table. A VA is usable only within the owning process. Remote
+endpoints must exchange registered handles via backend setup, never raw pointers.
+
+DType includes F32, F16, BF16, I8, U8, Q8_0, Q4_K, MXFP4, Q4_0, U32. These IDs
+are not GGML type IDs: adapters map them explicitly. Copy transfers exact bytes,
+not numeric conversion; source/destination dtype must match, offsets/extents must
+fit without overflow, and packed formats require complete blocks including their
+metadata. H2D/D2H/D2D/peer plus H2H enable device paths and CPU loopback. Peer
+means distinct devices or ranks. H2D/D2H device residency and rank roles must be
+validated; overlapping copy ranges are rejected, not treated as memmove.
+AllReduce sums in place using buffer.dtype, count_elements and offset_bytes.
+Every communicator rank calls collectives in the same order with matching count
+and dtype; packed quantized reduction is `Unsupported` unless the backend
+explicitly implements it. Unknown/unsupported dtypes or operations are refused
+before submission. This is not a guarantee of any backend's arithmetic support.
+
+`submit(Operation)` copies descriptors and returns a ticket or an immediate error;
+rejection performs no work. Queue saturation is `Busy`, not a hidden wait.
+Tickets contain issuer and sequence identities; zero is invalid and identities
+must not be reused during the process lifetime. Wait is on the issuing instance.
+`wait(ticket, nanoseconds)` returns Complete/None, Pending/Timeout, or Failed/error.
+Zero timeout polls; max waits indefinitely; negative durations are InvalidInput.
+Invalid/foreign tickets return Failed/InvalidInput without touching other work.
+Timeout does not cancel: buffers and registrations remain alive until a terminal
+wait. Failed is terminal only after hardware/network access has quiesced; failed
+outputs are unusable. Terminal results are repeatable until instance destruction.
+Complete guarantees destination visibility (including required device fences).
+Callers must drain before destruction. Calls are serialized and non-reentrant;
+wait must drive or arrange progress, not require concurrent calls on that instance.
+
+Kinds are None (one rank only), Bar0P2p, Sdma, UserptrStaging, Xgmi, Loopback,
+Tcp and Roce. Directional capability queries report usable peer access, USERPTR
+and XGMI, with false covering unknown/unverified. They do not prove bandwidth,
+a hive link, residency, pinning success or hardware qualification. No implicit
+fallback: explicit backend selection must report refusal instead of success.
+VJ-211 reuses existing KFD USERPTR allocation/map rollback; VJ-300 reuses peer
+mapping/topology checks; VJ-311/401 can register pinned staging once for TCP/RoCE.
+This supersedes the older synchronous host-float methods and design sketches in
+TECH_HARDWARE/TECH_PHASE_D (ITransport/reg/fence and future submit); those are
+implementation planning notes, not additional frozen public interfaces.
 
 ## Errors — `include/vegajet/error.hpp`
 
-A2 owns `status::ErrorCode` and `status::Error` plus owned message text.
-Branch-only pre-integration moved these reference value types into `vegajet::status`
-to resolve their same-name ODR collision with VJ-106 runtime `vegajet::ErrorCode`
-and `vegajet::Error` exceptions. This changes proposed source-level names, not an
-approved ABI: owning lane/owner review remains required; no compatibility alias
-is installed in the root namespace. Runtime exceptions and common CLI config
-remain VJ-106-owned and unchanged. `None` is success. Invalid inputs,
-unsupported execution, no feasible candidate, speed-floor refusal and unmeasured
-quality are distinct codes. Ordinary solver refusal does not throw. Allocation
-failure remains a standard C++ exception; the API does not claim `noexcept`.
-This is the reference boundary, not a migration of all legacy runtime errors.
+`vegajet::status::ErrorCode` and `Error` are owned-message **value** errors.
+`None` means success; bool(Error) is true on failure. InvalidInput, Unsupported,
+NoPlan, SpeedFloor and Unmeasured retain their values; Busy, Timeout and
+ExecutionFailed are appended for backpressure, waits and accepted-work failures.
+They are unrelated to `vegajet::ErrorCode` and `vegajet::Error` **exceptions** in
+`core/vj_error.hpp`: no root aliases or numeric casts are permitted. Both headers
+can coexist in one translation unit without ODR/name collision. An adapter must
+translate runtime/standard exceptions into a meaningful status at an async
+boundary; initialization failure must release partially acquired resources.
+Allocation failure may still throw standard C++ exceptions (no noexcept promise).
+Planner shard_rows and existing IR/cold helpers keep their documented exceptions;
+this is not a migration of legacy runtime APIs or a C exception boundary.
+
+## Header and unit rules
+
+All public headers have guards/pragma once and are tested independently, twice
+included per translation unit, without HIP or runtime linkage by
+`vj_contract_headers_test`. It also checks schema/type identity, appended op
+ordinals, async signatures and value/exception coexistence. This verifies the
+contract surface, **not** backend conformance, device parity or qualification.
+`c_api.h` remains a separate unimplemented C ABI draft at its existing version.
+Names ending `_bytes` are exact bytes; `_gbs` is decimal **GB/s**, never Gb/s.
+Legacy Prediction size/vram_used/offload are decimal GB; tok_s is tokens/s,
+bpw bits/weight, and prune/miss/quality/speed are ratios. Preserve the documented
+kv_gb reference exception. Pack constants now have Bytes suffixes; old names
+remain aliases with unchanged values. No planner math or pack schema changed.
 
 ## REST — `docs/contracts.openapi.json`
 

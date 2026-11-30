@@ -77,6 +77,9 @@ const char* code(status::ErrorCode e) {
     case status::ErrorCode::NoPlan:return "NoPlan";
     case status::ErrorCode::SpeedFloor:return "SpeedFloor";
     case status::ErrorCode::Unmeasured:return "Unmeasured";
+    case status::ErrorCode::Busy:return "Busy";
+    case status::ErrorCode::Timeout:return "Timeout";
+    case status::ErrorCode::ExecutionFailed:return "ExecutionFailed";
     }
     return "Unknown";
 }

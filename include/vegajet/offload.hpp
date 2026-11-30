@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "vegajet/transport.hpp"
+#include <cstddef>
+#include <cstdint>
+
+namespace vegajet::cut {
+// Draft VJ-208 adapter contract. No CPU/KFD/NVMe backend is implemented here.
+struct RingConfig {
+    size_t slot_count = 0;
+    uint64_t slot_bytes = 0, alignment_bytes = 1;
+};
+struct Slot {
+    size_t index = 0;
+    uint64_t generation = 0; // zero invalid; changes on reacquisition, rejects stale leases
+    uint64_t issuer = 0; // nonzero backend identity; rejects cross-instance leases
+};
+struct Acquisition { Slot slot; status::Error error; };
+struct ExpertId { uint32_t layer = 0, expert = 0; };
+struct MatrixView {
+    const void* data = nullptr; // borrowed host weights, never owned by the backend
+    uint64_t bytes = 0, rows = 0, cols = 0;
+    transport::DType dtype = transport::DType::Q4_K;
+};
+struct WeightsView { MatrixView gate, up, down; }; // [F,D], [F,D], [D,F]
+struct Compute {
+    transport::DeviceBuffer inputs, outputs; // one hidden-width vector each
+    uint64_t hidden_elements = 0;
+};
+// Allocate/register slot_count slots of slot_bytes ONCE at backend creation.
+// Both values must be nonzero; reject overflow/alignment/pinning failures.
+// Config is immutable: no ring growth, replacement or pageable fallback on exhaustion.
+// Lifecycle: Free -> Acquired -> Filled -> InFlight -> Completed/Failed -> Free.
+// acquire_slot never blocks: Busy means no slot and no state change.
+// fill records borrowed weights + expert identity (not a copy of the full weights).
+// Weight views remain alive/immutable until release. A failed fill leaves Acquired.
+// compute accepts Filled only; rejection leaves Filled, success issues a ticket.
+// inputs/outputs stay alive and inputs immutable until terminal wait; no aliasing.
+// Output is unweighted SwiGLU FFN, not a routed-expert sum; caller combines results.
+// Pending/timeout retains the slot. Failed completion permits explicit release;
+// output is invalid on failure. release rejects InFlight (Busy), foreign/stale
+// leases (InvalidInput); it also permits abandoning Acquired/Filled leases.
+// Before releasing completed slots, caller must finish any downstream transport
+// reading their data. Tickets have Transport's issuer-local/wait semantics but
+// are waited on THIS backend, never passed to an unrelated Transport instance.
+// Calls are externally serialized/non-reentrant; drain and release before destruction.
+class OffloadBackend {
+public:
+    virtual ~OffloadBackend() = default;
+    virtual RingConfig config() const = 0;
+    virtual Acquisition acquire_slot() = 0;
+    virtual status::Error fill(Slot slot, ExpertId expert, const WeightsView& weights) = 0;
+    virtual transport::Submission compute(Slot slot, const Compute& request) = 0;
+    virtual transport::WaitStatus wait(transport::Ticket ticket, transport::Timeout timeout) = 0;
+    virtual status::Error release(Slot slot) = 0;
+};
+} // namespace vegajet::cut
