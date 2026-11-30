@@ -95,7 +95,7 @@ void parse_metadata(const uint8_t* d, size_t n, CodeObjectInfo& co) {
     Mp r{d, n};
     size_t top = 0;
     if (!r.map_len(top)) { co.error = "metadata is not a MessagePack map"; return; }
-    for (size_t i = 0; i < top && r.ok(); ++i) {
+    for (size_t i = 0; i < top && !r.bad; ++i) {
         std::string key;
         if (!r.str(key)) break;
         if (key == "amdhsa.target") {
@@ -103,12 +103,12 @@ void parse_metadata(const uint8_t* d, size_t n, CodeObjectInfo& co) {
         } else if (key == "amdhsa.kernels") {
             size_t nk = 0;
             if (!r.arr_len(nk)) break;
-            for (size_t k = 0; k < nk && r.ok(); ++k) {
+            for (size_t k = 0; k < nk && !r.bad; ++k) {
                 size_t nf = 0;
                 if (!r.map_len(nf)) break;
                 KernelMeta km;
                 std::string sym;
-                for (size_t f = 0; f < nf && r.ok(); ++f) {
+                for (size_t f = 0; f < nf && !r.bad; ++f) {
                     std::string fk;
                     if (!r.str(fk)) break;
                     uint64_t v = 0;
@@ -117,7 +117,17 @@ void parse_metadata(const uint8_t* d, size_t n, CodeObjectInfo& co) {
                     else if (fk == ".vgpr_count") { if (r.uint(v)) km.vgpr_count = static_cast<uint32_t>(v); }
                     else if (fk == ".sgpr_count") { if (r.uint(v)) km.sgpr_count = static_cast<uint32_t>(v); }
                     else if (fk == ".group_segment_fixed_size") { if (r.uint(v)) km.group_segment_fixed_size = static_cast<uint32_t>(v); }
-                    else if (fk == ".private_segment_fixed_size") { if (r.uint(v)) km.private_segment_fixed_size = static_cast<uint32_t>(v); }
+                    else if (fk == ".private_segment_fixed_size") {
+                        if (!r.uint(v) || v > UINT32_MAX) r.bad = true;
+                        else { km.private_segment_fixed_size = std::max(km.private_segment_fixed_size, static_cast<uint32_t>(v)); km.has_spill_metadata = true; }
+                    }
+                    else if (fk == ".sgpr_spill_count" || fk == ".vgpr_spill_count") {
+                        if (!r.uint(v)) r.bad = true;
+                        else {
+                            auto& count = fk == ".sgpr_spill_count" ? km.sgpr_spill_count : km.vgpr_spill_count;
+                            count = std::max(count, v);
+                        }
+                    }
                     else if (fk == ".kernarg_segment_size") { if (r.uint(v)) km.kernarg_segment_size = static_cast<uint32_t>(v); }
                     else if (fk == ".wavefront_size") { if (r.uint(v)) km.wavefront_size = static_cast<uint32_t>(v); }
                     else if (fk == ".max_flat_workgroup_size") { if (r.uint(v)) km.max_flat_workgroup_size = static_cast<uint32_t>(v); }
@@ -125,7 +135,8 @@ void parse_metadata(const uint8_t* d, size_t n, CodeObjectInfo& co) {
                 }
                 if (km.name.empty() && sym.size() > 3 && sym.compare(sym.size() - 3, 3, ".kd") == 0)
                     km.name = sym.substr(0, sym.size() - 3);
-                if (!km.name.empty()) co.kernels.push_back(km);
+                if (km.name.empty()) r.bad = true;
+                else co.kernels.push_back(std::move(km));
             }
         } else {
             r.skip();
@@ -142,9 +153,9 @@ void parse_notes(const uint8_t* d, size_t n, CodeObjectInfo& co, bool& found) {
         std::memcpy(&descsz, d + off + 4, 4);
         std::memcpy(&type, d + off + 8, 4);
         const size_t name_off = off + 12;
-        const size_t desc_off = name_off + ((namesz + 3u) & ~3u);
-        const size_t next = desc_off + ((descsz + 3u) & ~3u);
-        if (next > n || desc_off + descsz > n) break;
+        const size_t desc_off = name_off + ((size_t(namesz) + 3u) & ~size_t(3u));
+        const size_t next = desc_off + ((size_t(descsz) + 3u) & ~size_t(3u));
+        if (next > n || desc_off + descsz > n) { co.error = "truncated ELF note"; return; }
         if (type == 32 && namesz >= 6 && std::memcmp(d + name_off, "AMDGPU", 6) == 0) {  // NT_AMDGPU_METADATA
             found = true;
             parse_metadata(d + desc_off, descsz, co);
@@ -162,7 +173,7 @@ const KernelMeta* CodeObjectInfo::find(const std::string& name) const {
 
 CodeObjectInfo parse_code_object(const uint8_t* d, size_t n) {
     CodeObjectInfo co;
-    if (n < 64 || std::memcmp(d, "\x7f" "ELF", 4) != 0) { co.error = "not an ELF file"; return co; }
+    if (!d || n < 64 || std::memcmp(d, "\x7f" "ELF", 4) != 0) { co.error = "not an ELF file"; return co; }
     if (d[4] != 2 || d[5] != 1) { co.error = "expected little-endian ELF64"; return co; }
     uint16_t machine;
     std::memcpy(&machine, d + 18, 2);
@@ -172,7 +183,7 @@ CodeObjectInfo parse_code_object(const uint8_t* d, size_t n) {
     std::memcpy(&shoff, d + 40, 8);
     std::memcpy(&shentsize, d + 58, 2);
     std::memcpy(&shnum, d + 60, 2);
-    if (shentsize < 64 || shoff + uint64_t(shnum) * shentsize > n) { co.error = "bad section header table"; return co; }
+    if (shentsize < 64 || shoff > n || uint64_t(shnum) * shentsize > n - shoff) { co.error = "bad section header table"; return co; }
     bool found = false;
     for (uint16_t i = 0; i < shnum; ++i) {
         const uint8_t* sh = d + shoff + uint64_t(i) * shentsize;
@@ -182,7 +193,7 @@ CodeObjectInfo parse_code_object(const uint8_t* d, size_t n) {
         std::memcpy(&off, sh + 24, 8);
         std::memcpy(&size, sh + 32, 8);
         if (type != 7) continue;  // SHT_NOTE
-        if (off + size > n) { co.error = "note section out of bounds"; return co; }
+        if (off > n || size > n - off) { co.error = "note section out of bounds"; return co; }
         parse_notes(d + off, size, co, found);
     }
     if (!found && co.error.empty()) co.error = "no NT_AMDGPU_METADATA note";
@@ -198,12 +209,23 @@ CodeObjectInfo parse_code_object_file(const std::string& path) {
 }
 
 bool validate_no_scratch(const CodeObjectInfo& co, std::string* err) {
+    if (!co.ok || co.kernels.empty()) {
+        if (err) *err = co.ok ? "no kernels in metadata" : co.error;
+        return false;
+    }
     std::string bad;
-    for (const auto& k : co.kernels)
-        if (k.private_segment_fixed_size != 0)
-            bad += (bad.empty() ? "" : ", ") + k.name + "=" + std::to_string(k.private_segment_fixed_size) + "B";
-    if (!bad.empty() && err) *err = "kernels use scratch (private_segment_fixed_size != 0): " + bad;
-    return co.ok && bad.empty();
+    for (const auto& k : co.kernels) {
+        if (!k.has_spill_metadata) {
+            if (err) *err = "missing private_segment_fixed_size for " + k.name;
+            return false;
+        }
+        if (k.private_segment_fixed_size || k.sgpr_spill_count || k.vgpr_spill_count)
+            bad += (bad.empty() ? "" : ", ") + k.name + "=" + std::to_string(k.private_segment_fixed_size) +
+                   "B sgpr_spill_count=" + std::to_string(k.sgpr_spill_count) +
+                   " vgpr_spill_count=" + std::to_string(k.vgpr_spill_count);
+    }
+    if (!bad.empty() && err) *err = "kernels use scratch/spills: " + bad;
+    return bad.empty();
 }
 
 static uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }

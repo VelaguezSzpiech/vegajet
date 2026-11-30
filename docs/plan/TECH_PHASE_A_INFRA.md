@@ -122,6 +122,36 @@ That lane also adds the new sources to `vegajet_core`; top-level CMake is untouc
 
 ### VJ-107 — three independent safety changes, then one soak
 
+**CPU zero-spill preflight done in branch `w2/cold-unpack`.**
+`load_hsaco_staged` (shared by initial load and reload) now calls
+`gate::validate_load_no_spill` before GPU allocation. It reuses the bounded
+ELF64/AMDGPU MessagePack reader in `grid_planner`, requires per-kernel private
+segment metadata, and rejects nonzero private segment, SGPR spill or VGPR spill
+counts. Missing/truncated metadata, overflowing ELF note/section bounds and
+non-AMDGPU objects fail closed. Only exact `VJ_ALLOW_SPILLS=1` waives spill
+counts/size, with a warning; it never waives malformed metadata, code-size,
+VGPR/occupancy or other ISA gates. It is a **load-only diagnostic override**:
+dispatch still refuses scratch kernels and this change adds no scratch backing.
+Synthetic ELF CPU tests cover clean, each spill field, strict override values,
+missing metadata, wrong machine, malformed/truncated notes and wrapping offsets.
+Power/clock settings and telemetry collectors are untouched.
+
+**Exact rig step (not run here):** with the existing GPU build and owner-provided
+`CLEAN_VM_HSACO`, `SPILL_VM_HSACO` (a valid deliberately spilling VM object), and
+`BASE_HSACO` paths, execute:
+
+```sh
+tools/rig_queue.sh --cards 0 -- env -u VJ_ALLOW_SPILLS build-gpu/test_universal_vm_gpu "$CLEAN_VM_HSACO" "$BASE_HSACO"
+tools/rig_queue.sh --cards 0 -- env -u VJ_ALLOW_SPILLS build-gpu/test_universal_vm_gpu "$SPILL_VM_HSACO" "$BASE_HSACO"
+```
+
+Require clean load/parity PASS (not SKIP), and spilling load exit 1 with
+`zero-spill preflight` before module publication. Also exercise staged reload of
+that spilling object while retaining the prior module, then the existing 10,000
+dispatch soak and 129/129 oracle parity; attach queue JSON, zero scratch and zero
+ECC deltas. This CPU branch does not supply or claim a live-reload/soak harness.
+The power/AQL portions and whole-rig acceptance below are not marked complete.
+
 * Power/T-25: `core/power_telemetry.hpp::PowerWindow::{add,avg_w}` and
   `Card::{observe,verdict}`, `summarize`, `report`; retain timestamp-weighted
   windows, cutoff clipping, missing/incomplete telemetry and cap-drift failures.

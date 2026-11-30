@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "core/hsaco_gate.hpp"
+#include <cassert>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+using namespace vegajet;
+namespace {
+struct Mp {
+    std::vector<uint8_t> v;
+    void str(const std::string& s) { assert(s.size()<32);v.push_back(0xa0|s.size());v.insert(v.end(),s.begin(),s.end()); }
+    void field(const char* key,uint8_t value) {str(key);v.push_back(value);}
+};
+void put(std::vector<uint8_t>& v,size_t at,uint64_t value,size_t bytes) {
+    for(size_t i=0;i<bytes;++i) v.at(at+i)=uint8_t(value>>(i*8));
+}
+std::vector<uint8_t> elf(uint8_t scratch,uint8_t sgpr,uint8_t vgpr,bool omit=false) {
+    Mp m; m.v.push_back(0x81);m.str("amdhsa.kernels");m.v.push_back(0x91);m.v.push_back(omit?0x83:0x84);
+    m.str(".name");m.str("cold_test");
+    if(!omit) m.field(".private_segment_fixed_size",scratch);
+    m.field(".sgpr_spill_count",sgpr);m.field(".vgpr_spill_count",vgpr);
+    size_t note_size=(20+m.v.size()+3)&~size_t(3), shoff=64+note_size;
+    std::vector<uint8_t> v(shoff+128);
+    std::memcpy(v.data(),"\177ELF",4);v[4]=2;v[5]=1;put(v,18,224,2);
+    put(v,40,shoff,8);put(v,58,64,2);put(v,60,2,2);
+    put(v,64,7,4);put(v,68,m.v.size(),4);put(v,72,32,4);std::memcpy(v.data()+76,"AMDGPU",7);
+    std::memcpy(v.data()+84,m.v.data(),m.v.size());
+    put(v,shoff+64+4,7,4);put(v,shoff+64+24,64,8);put(v,shoff+64+32,note_size,8);
+    return v;
+}
+bool check(const std::vector<uint8_t>& e,std::string& why) {
+    why.clear(); return gate::validate_load_no_spill(e.data(),e.size(),&why);
+}
+}
+int main() {
+    unsetenv("VJ_ALLOW_SPILLS");std::string why;
+    auto clean=elf(0,0,0); assert(check(clean,why));
+    for(auto spilling:{elf(16,0,0),elf(0,2,0),elf(0,0,1)}) {
+        assert(!check(spilling,why) && why.find("cold_test")!=std::string::npos);
+        setenv("VJ_ALLOW_SPILLS","true",1); assert(!check(spilling,why));
+        setenv("VJ_ALLOW_SPILLS","1",1); assert(check(spilling,why));
+        unsetenv("VJ_ALLOW_SPILLS");
+    }
+    // Missing/truncated metadata, wrong machine, wrapping section offsets and
+    // maximum note lengths must refuse even with the spill override enabled.
+    setenv("VJ_ALLOW_SPILLS","1",1);
+    assert(!check(elf(0,0,0,true),why));
+    auto broken=clean;broken.resize(80);assert(!check(broken,why));
+    broken=clean;put(broken,40,UINT64_MAX,8);assert(!check(broken,why));
+    broken=clean;put(broken,64,UINT32_MAX,4);assert(!check(broken,why));
+    broken=clean;put(broken,18,62,2);assert(!check(broken,why));
+    // Claim a second map field after exact metadata end: no silent partial map.
+    broken=clean;broken[84]=0x82;assert(!check(broken,why));
+    unsetenv("VJ_ALLOW_SPILLS");
+    std::cout<<"PASS zero-spill ELF preflight, SGPR/VGPR/scratch, strict override, malformed ELF\n";
+}

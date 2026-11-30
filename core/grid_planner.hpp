@@ -19,6 +19,8 @@ struct KernelMeta {
     uint32_t sgpr_count = 0;
     uint32_t group_segment_fixed_size = 0;    // LDS bytes
     uint32_t private_segment_fixed_size = 0;  // scratch bytes per work-item (must be 0)
+    uint64_t sgpr_spill_count = 0, vgpr_spill_count = 0;
+    bool has_spill_metadata = false;
     uint32_t kernarg_segment_size = 0;
     uint32_t wavefront_size = 64;
     uint32_t max_flat_workgroup_size = 256;
@@ -34,7 +36,7 @@ struct CodeObjectInfo {
 
 CodeObjectInfo parse_code_object(const uint8_t* data, size_t size);
 CodeObjectInfo parse_code_object_file(const std::string& path);
-// Fails if any kernel spills to scratch (private_segment_fixed_size != 0); lists offenders in `err`.
+// Fails closed on missing private-segment metadata or nonzero scratch/spill counts.
 bool validate_no_scratch(const CodeObjectInfo& co, std::string* err);
 
 struct OccupancyInfo {

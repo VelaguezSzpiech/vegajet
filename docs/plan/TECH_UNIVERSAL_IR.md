@@ -643,6 +643,44 @@ the concrete onboarding deliverable required by `docs/briefs/B3_universal_ir_cod
 
 ### 5.4 VJ-208 — full cold-expert path, rings and asynchronous transport
 
+**CPU subset done in branch `w2/cold-unpack`.**
+`core/offload/cold_executor.{hpp,cpp}` provides a borrowed row-major tensor view,
+scalar-reference and CPUID/OS-state-dispatched AVX2/AVX-512 dequant-dot for Q4_K,
+Q8_0 and Q4_0, and a complete gate/up/SwiGLU/down FFN. `MoeOffload` stages
+opaque expert bytes without a quant tag; the existing synchronous CPU executor
+uses Q4_0/Dot8Iq3Sub32, so callers must select actual per-tensor GGML types, not
+infer a type from the file or repacked GPU payload. This sidecar does not change
+that executor's int8 activation boundary or any frozen interface.
+
+Scalar accumulation uses double; SIMD uses bounded 1024-element FP32 partials
+then double reduction. Dot tolerance is `2e-5 * sum(abs(weight * activation))`
+for finite non-overflowing inputs (plus test absolute floor `1e-8`). FFN tests
+propagate this bound through 1.1-Lipschitz SiLU and the down projection, rather
+than using relative error near cancellation zeros. No strict GPU parity is claimed.
+The AVX-512 target compiles without global ISA flags and skips execution on CPUs
+without avx512f. `vj_cold_bench` reports compressed-weight and weight+activation
+GB/s separately; these are CPU/cache measurements, not SDMA bandwidth.
+
+The bounded `PinnedRing` owns mlock'ed pages and refuses pinning failure. A full
+FIFO returns backpressure; failed/throwing synchronous return callbacks retain
+the head for retry. A successful callback means the return copy has completed;
+no slot is recycled on mere submission. This is a single-threaded host primitive,
+not KFD registration, device visibility fences or asynchronous overlap. FFN uses
+owning vectors; preallocated scratch/worker integration remains future work.
+CPU tests and benchmark are registered in `cmake/lanes/cold_unpack.cmake`.
+
+**Exact rig follow-up (not run here):** build the CPU lane on the rig and run
+`tools/rig_queue.sh --cards 0 -- build-lane/vj_cold_bench`, then
+`tools/rig_queue.sh --cards 0 -- build-lane/test_cold_unpack`; save queue JSON and
+ISA/BW output. Run the latter on an avx512f host as well (no SKIP permitted for
+that ISA qualification). After the approved KFD return adapter exists, register
+the ring once, perform 10,000 gate/up/down requests with at least two ring wraps,
+force queue-full and failed-copy retries, and compare returned unweighted
+per-route outputs against scalar before oracle-order combination. Record H2D
+completion-before-reuse and unchanged 129/129 parity, <=1% performance regression,
+and zero ECC deltas. There is deliberately no invented SDMA executable/claim in
+this CPU-only branch; that adapter and its rig harness remain outstanding.
+
 Add `core/offload/cold_executor.{hpp,cpp}` and
 `core/offload/activation_ring.{hpp,cpp}`; extend `host.{hpp,cpp}` for unpack/
 compute feature dispatch and `executor.{hpp,cpp}` for an explicit CPU-only policy.
