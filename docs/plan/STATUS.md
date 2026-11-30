@@ -50,7 +50,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-206 | Partial (CPU) | 3 screens + 1 full bisection, `.vjscore` v1, isotonic `q(p)` | `serve` must apply `VJ_AUTOCUT_P` (Owner) |
 | VJ-207 | Partial | AutoCut estimate/refusal, `vegajet autocut --explain` | Measured curves (VJ-206) |
 | VJ-208 | Code-complete (host), awaiting manual rig run | Cold-expert AVX2 path + fixed-slot ring OffloadBackend (PR #8) | MANUAL_RUN VJ-208; KFD/SDMA qualifier harness still to write |
-| VJ-209 | Plan | `TECH_UNIVERSAL_IR.md`, `TECH_PLANNER_AUTOCUT_CORE.md` | After VJ-205/206 |
+| VJ-209 | Partial (CPU) | `ir/autocut.*`: cut experts masked before routing (family normalization kept), cold experts via `OffloadBackend`, capacity mode (offload before cut, explained refusal); numpy refs max error 7.2e-7 | Concrete quantized cold backend (PR #8), gpt-oss cold path (biases/clamp not in `WeightsView`), schema-2 GPU binding |
 | VJ-210 | Done (CPU) | `core/gpu_family.*`, 7 sysfs fixtures | Real sysfs via MANUAL_RUN J1 doctor |
 | VJ-211 | Code-complete, awaiting manual rig run | USERPTR staging transport, injectable KFD ops (PR #7) | Needs an owner-confirmed small-BAR host (SKIP in MANUAL_RUN) |
 | VJ-212 | Partial | Upstream-clang hsaco CI job in progress | MANUAL_RUN VJ-212 audits the TheRock build |
