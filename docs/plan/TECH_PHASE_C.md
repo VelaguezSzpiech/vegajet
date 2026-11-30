@@ -1175,6 +1175,33 @@ Pass: single-stream `tok/s(PP=2)` within 0.2 ms/tok of the same model on one car
 `1/tok_s(PP2) − 1/tok_s(PP1) ≤ 0.2 ms`); `[pp] hop_us` p50 ≤ 120 µs on loopback and ≤ 250 µs across a 10GbE switch;
 at `B=4` throughput ≥ 1.8 × single card; 129/129 tokens identical to single-card; zero CRC errors in 10 k steps.
 
+### 8.5.1 Done in branch `p/vj311` (CPU; rig work listed, not run)
+
+Landed the wire and the scheduler, plus a conformance suite that runs the *same* checks against both links:
+
+- `core/transport/tcp_transport.{hpp,cpp}` — 64 B frame codec with CRC-32C and truncation-tolerant parsing;
+  `pp::TcpTransport` (non-blocking socket, 64 B header stream reassembly, ring backpressure, heartbeat/Ack/Nack
+  control frames, hello exchange of the registration table, `corrupt_next_frame_for_test`); `pp::LinkMeter`
+  token-bucket 10GbE emulation; and `pp::make_loopback_pair` — an in-memory link that runs the same codec, ring,
+  CRC and schedule without sockets. Both implement `transport::Transport` (Copy + refusals) and the `pp::Link`
+  send/poll faces.
+- `core/pp/pipeline.{hpp,cpp}` — `plan_stages` (largest-remainder contiguous layer blocks, same apportionment as
+  `core/sharder`), `stage_imbalance`, and `Pipeline`: one thread per stage, prefill micro-batches through a
+  ring_depth-bounded window, end-of-stream wound down through every stage, per-stage compute timing and hop stats.
+  `Pipeline` is the §8.2 `StageExecutor` shape (host-side state machine, slot per in-flight micro-batch) without the
+  `.vjpack`/CLI wiring; it is not yet driven by real kernels.
+- `tests/test_pp_transport.cpp` — codec/CRC/wire-model checks; roundtrip, ticket contract, backpressure, CRC
+  failure, emulated 10GbE hop, 40 ms latency and the Copy face run unchanged on loopback and TCP; plus a
+  two-process TCP check (child listens/connects, parent sends 4 frames, byte count and checksum over a pipe).
+- `tests/test_pp_pipeline.cpp` — stage split/imbalance/refusals; 2- and 3-stage pipelines over loopback and TCP
+  (results match an in-process reference, frames/wall/hop stats, restart-after-stop); a throwing stage surfaces
+  `ExecutionFailed` to `run()`.
+- `cmake/lanes/vj311.cmake` — `vj_pp` static lib plus `test_pp_transport` and `test_pp_pipeline`, CPU only.
+
+Exact next step: C311-4/C311-5 — feed `plan_stages` from measured per-layer bytes (`.vjpack` `pp_stages`), drive
+`Pipeline` stage callbacks with real kernel calls, then run the rig job in §8.5 to measure `hop_us` p50/p99 and
+the ≤ 0.2 ms/tok added-latency acceptance. Real 10GbE across two boxes is still untested; loopback only.
+
 ### 8.6 Iteration loop
 
 Frame + executor on the in-memory transport (CPU, no sockets at all) → loopback TCP with synthetic tensors (CPU) →
