@@ -643,6 +643,60 @@ the concrete onboarding deliverable required by `docs/briefs/B3_universal_ir_cod
 
 ### 5.4 VJ-208 — full cold-expert path, rings and asynchronous transport
 
+**Fixed-slot adapter done in branch `p/vj208` (stacked on `p/contract`, PR #6).**
+`core/offload/cpu_ring_backend.{hpp,cpp}` implements the frozen
+`cut::OffloadBackend` without public-header changes. One persistent FIFO worker
+runs the existing full `cold::ffn`, with scalar/AVX2/AVX-512 dispatch unchanged.
+Fixed page-aligned mlock-backed input/output slots and queue metadata are allocated
+once; full slots return `Busy`, never grow or overwrite. This adapter uses its
+own arena because `cold::PinnedRing` exposes only FIFO push/return, not the
+lease-addressed input+output storage required by the contract. Weight views are
+borrowed and validated at fill; they are not copied into activation slots.
+
+Host F32 input is copied into its slot at acceptance. Input+output must fit
+`slot_bytes`; dimensions, packed extents, dtype, device/address kind, alignment,
+overflow, and aliasing are checked before issuing a ticket. Issuer/generation
+checks reject foreign/stale leases. A single mutex serializes client calls,
+allowing a client thread pool beyond the public externally-serialized minimum.
+Timeout is not cancellation; terminal success/failure retains the slot until
+explicit release. Terminal ticket history survives slot reuse as required by
+Transport semantics (small records grow until destruction, payloads do not).
+FFN scratch still uses owning vectors: this is not allocation-free execution.
+
+The default return is host memcpy only. Optional once-only arena registration
+hooks and a worker-thread `return_copy` hook provide integration seams, not GPU
+support claims. Copy true means destination visibility, not mere submission;
+false/throw fails the ticket, without silent fallback or automatic retry. Hooks
+must retire any outstanding source access before returning/throwing. Destructor
+drains the worker before unregistering/unlocking; registration failure refuses
+construction, and partial registration rollback belongs to the failing hook.
+
+`tests/test_cpu_ring_backend.cpp` and `cmake/lanes/vj208.cmake` cover lifecycle,
+FIFO ordering, deterministic pending/backpressure, thread-pool submissions,
+all three quant formats versus scalar FFN across available ISAs, non-square
+hidden/intermediate-width FFNs, invalid leases, double release, overflow,
+malformed buffers/weights, registration/copy failures
+and repeated terminal waits, pinning refusal without pageable fallback, and
+drain-before-unregister. Release CPU tests pass (3/3 including `cold_unpack` and
+`cold_spill`). A separate GCC Debug build with `-fsanitize=thread
+-fno-omit-frame-pointer -g` passes `cpu_ring_backend` under
+`setarch x86_64 -R ctest --test-dir build-vj208-tsan -R '^cpu_ring_backend$'
+--output-on-failure` (1/1). Without ASLR disabling this host's TSan runtime fails
+at startup with `unexpected memory mapping`; this is not a race-clean result.
+TSan intercepts mlock as a successful no-op, so only its pin-refusal subtest is
+explicitly skipped there; the ordinary build verifies actual mlock refusal.
+AVX-512 is unavailable on this host and is explicitly skipped in both builds.
+
+**Exact next step / rig blocker:** approve the stacked contract, then supply a
+reviewed KFD register-borrowed-arena adapter and real SDMA completion qualifier.
+The current runtime exposes `alloc_userptr_pinned` (allocation, not registration
+of this arena), and blocking upload/download, not a public SDMA queue API.
+`ops/rig_jobs/VJ-208.sh` is a fail-closed job list requiring the external
+`VJ208_RIG_HARNESS` and `VJ208_GOLDEN` artifact; its mode contracts specify
+once-only KFD registration, 10,000 FFNs/wraps/Busy/failures, real SDMA visibility,
+GB/s versus golden, 129/129 strict parity and zero ECC deltas. No GPU, real SDMA,
+strict CPU/GPU parity or performance qualification was observed on this CPU host.
+
 **CPU subset done in branch `w2/cold-unpack`.**
 `core/offload/cold_executor.{hpp,cpp}` provides a borrowed row-major tensor view,
 scalar-reference and CPUID/OS-state-dispatched AVX2/AVX-512 dequant-dot for Q4_K,
