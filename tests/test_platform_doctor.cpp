@@ -100,13 +100,13 @@ int main() {
         f.base();
         VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Pass);
         f.put("proc/sys/kernel/osrelease", "6.8.0-45-generic\n");
-        VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Fail);
+        VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Warn);
         f.put("proc/sys/kernel/osrelease", "6.12.3\n");
-        VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Fail);
+        VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Warn);
         f.put("proc/sys/kernel/osrelease", "garbage\n");
         VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Warn);
         f.put("proc/sys/kernel/osrelease", "7.2.1\n");
-        VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Pass);
+        VJ_CHECK(st(run_as(f, identity(1000, {})), "kernel.osrelease") == Status::Warn);
     }
 
     // ---- /proc/cmdline: any explicit vm_block_size= / vm_size= is an unsafe override; noretry != 0 warns

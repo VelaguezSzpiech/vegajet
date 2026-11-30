@@ -67,6 +67,7 @@ using GenerateFn = std::function<GenerateResult(const GenerateRequest&, const To
 
 struct ServerOptions {
     std::string host = "127.0.0.1";
+    std::string api_key;               // empty: authentication disabled; never log this value
     uint16_t port = 8080;               // 0: ephemeral (read it back with port())
     std::string model_id = "vegajet";
     uint32_t context_length = 0;        // reported in /v1/models when non-zero

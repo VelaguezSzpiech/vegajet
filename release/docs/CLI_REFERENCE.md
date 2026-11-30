@@ -35,6 +35,20 @@ complete.
 | `--help`, `-h` | Top-level usage (exit 0). Each subcommand also takes `--help` / `-h`. |
 | `--version`, `-v` | Prints `vegajet 0.1.0-alpha.1` (exit 0). |
 | `--gpu SPEC` | GPU selection for `plan`, `bench`, `run`, `doctor`, `soak`, `serve`; see below. Also `--gpu=SPEC`. |
+| `--config FILE` | Flat TOML common configuration; default `vegajet.toml` in the current directory. |
+| `--log-level LEVEL` | debug/info/warn/error/off; default info. |
+| `--host ADDR` | Server bind address; loopback by default. LAN requires explicit `--host 0.0.0.0`. |
+| `--port N` | Server port, 0..65535; default 8080. |
+| `--api-key KEY` | Optional server bearer key; prefer environment over process-list-visible arguments. |
+
+Operational commands initialize common configuration before their own parsers.
+Precedence is environment > CLI > file > defaults (GPU selection retains its
+separate existing precedence below). Help/version are config-independent.
+File fields: `host`, `port`, `api_key`, `log_level`; strings must be double quoted.
+When a key is set every HTTP route requires `Authorization: Bearer KEY`; invalid,
+missing or duplicate authorization headers receive a 401 JSON `VJ_UNAUTHORIZED`
+error. Empty key disables auth. TLS must be provided separately on untrusted networks.
+See `docs/plan/TECH_PHASE_A_INFRA.md` for the supported TOML subset and error codes.
 
 ### GPU selection (`--gpu`, `VJ_GPU_DEVICES`)
 
@@ -221,7 +235,10 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | `--model FILE` | Model file (instead of the positional argument). |
 | `--mock` | CPU mock engine (no model, no GPU). |
 | `--gguf FILE` | Tokenizer / chat-template source for `--mock`. |
-| `--host ADDR` | Bind address (default 127.0.0.1). |
+| `--host ADDR` | Bind address (default 127.0.0.1); LAN requires explicit `--host 0.0.0.0`. |
+| `--config FILE` | Shared flat TOML configuration (environment > CLI > file). |
+| `--api-key KEY` | Optional bearer key for every HTTP route; prefer `VEGAJET_API_KEY`. |
+| `--log-level LEVEL` | Shared stderr threshold: debug/info/warn/error/off. |
 | `--port N` | Port, 0..65535 (default 8080; 0 picks a free port, printed in the listening line). |
 | `--model-id NAME` | Model name reported by `/v1/models` and in responses. |
 | `--slots N` | Concurrent sequences, 1..64 (continuous batching; needs an engine with a batch path, e.g. `--mock`). |
@@ -285,6 +302,10 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 
 | Variable | Read by | Meaning |
 | :--- | :--- | :--- |
+| `VEGAJET_HOST` | Shared configuration / server | Bind address; non-loopback still requires explicit CLI LAN opt-in. |
+| `VEGAJET_PORT` | Shared configuration / server | Port 0..65535; overrides CLI and file. |
+| `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
+| `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
 | `VJ_GPU_DEVICES` | CLI, KFD runtime | GPU selection, same syntax as `--gpu` (`--gpu` wins). |
 | `VJ_SYSFS_ROOT` | `--gpu list`, GPU selection | Alternative root for the KFD topology scan (tests use a synthetic tree). |
 | `VJ_IO_URING` | table prefetch | `0` forces the thread-pool `preadv` backend instead of io_uring. |

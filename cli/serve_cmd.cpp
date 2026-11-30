@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "cli/serve_cmd.hpp"
+#include "core/vj_error.hpp"
 
 #include "core/bpe_tokenizer.hpp"
 #include "core/engine_factory.hpp"
@@ -54,7 +55,8 @@ void print_serve_usage(std::FILE* f) {
                  "Usage: vegajet serve <model-file>|--model FILE [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--ctx T]\n"
                  "                     [--slots N] [--hsaco-dir DIR] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
-                 "  common: [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16]\n"
+                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16]\n"
+                 "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
                  "          [--request-log FILE] [--metrics-hw]\n"
                  "  --gpu       GPUs this process may use (positions in `vegajet serve --gpu list`); overrides VJ_GPU_DEVICES\n"
@@ -66,11 +68,17 @@ void print_serve_usage(std::FILE* f) {
 
 int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::string* err) {
     auto fail = [&](const std::string& m) { if (err) *err = m; return 2; };
-    for (size_t i = 0; i < args.size(); ++i) {
-        const std::string& a = args[i];
+    auto remaining = args;
+    try {
+        static_cast<Config&>(c) = load_config(remaining);
+    } catch (const Error& e) {
+        return fail(std::string(error_code_name(e.code())) + ": " + e.what());
+    }
+    for (size_t i = 0; i < remaining.size(); ++i) {
+        const std::string& a = remaining[i];
         auto value = [&](std::string& v) -> bool {
-            if (i + 1 >= args.size()) return false;
-            v = args[++i];
+            if (i + 1 >= remaining.size()) return false;
+            v = remaining[++i];
             return true;
         };
         std::string v;
@@ -78,8 +86,6 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         if (a == "--help" || a == "-h") { c.help = true; return 0; }
         else if (a == "--mock") c.mock = true;
         else if (a == "--enable-thinking") c.enable_thinking = true;
-        else if (a == "--host") { if (!value(c.host) || c.host.empty()) return fail("--host needs an address"); }
-        else if (a == "--port") { if (!value(v) || !parse_uint(v, 0, 65535, n)) return fail("--port takes 0..65535"); c.port = static_cast<uint16_t>(n); }
         else if (a == "--model-id") { if (!value(c.model_id) || c.model_id.empty()) return fail("--model-id needs a name"); }
         else if (a == "--gguf") { if (!value(c.tokenizer_gguf)) return fail("--gguf needs a file"); }
         else if (a == "--model") { if (!value(c.model_path)) return fail("--model needs a file"); }
@@ -241,6 +247,7 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     // ---- server
     serve::ServerOptions so;
     so.host = c.host;
+    so.api_key = c.api_key;
     so.port = c.port;
     so.model_id = c.model_id.empty() ? "vegajet-mock-gfx906" : c.model_id;
     so.context_length = c.ctx;

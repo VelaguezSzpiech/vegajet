@@ -1,0 +1,103 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "cpu-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpu-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VEGAJET_CPU_ONLY": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "cpu-asan",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/cpu-asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "VEGAJET_CPU_ONLY": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
+    },
+    {
+      "name": "gpu-gfx906",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gpu-gfx906",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VEGAJET_CPU_ONLY": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "VEGAJET_GFX_ARCH": "gfx906"
+      }
+    },
+    {
+      "name": "gpu-gfx908",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/gpu-gfx908",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VEGAJET_CPU_ONLY": "OFF",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "VEGAJET_GFX_ARCH": "gfx908"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "cpu-release",
+      "configurePreset": "cpu-release",
+      "jobs": 2
+    },
+    {
+      "name": "cpu-asan",
+      "configurePreset": "cpu-asan",
+      "jobs": 2
+    },
+    {
+      "name": "gpu-gfx906",
+      "configurePreset": "gpu-gfx906",
+      "jobs": 2
+    },
+    {
+      "name": "gpu-gfx908",
+      "configurePreset": "gpu-gfx908",
+      "jobs": 2
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "cpu-release",
+      "configurePreset": "cpu-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 2
+      }
+    },
+    {
+      "name": "cpu-asan",
+      "configurePreset": "cpu-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 2
+      }
+    }
+  ],
+  "vendor": {
+    "vegajet.org/metadata": {
+      "license": "SPDX-License-Identifier: AGPL-3.0-only"
+    }
+  }
+}
