@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>VegaJet</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">VJ</span>
+      <span class="brand-name">VegaJet</span>
+      <span class="brand-tag">local inference node</span>
+    </div>
+
+    <nav class="tabs" aria-label="Sections">
+      <a href="#rig" data-route="rig">Rig</a>
+      <a href="#advisor" data-route="advisor">Advisor</a>
+      <a href="#plan" data-route="plan">Plan</a>
+      <a href="#chat" data-route="chat">Chat</a>
+      <a href="#api" data-route="api">API</a>
+      <a href="#logs" data-route="logs">Logs</a>
+    </nav>
+
+    <form class="connect" id="connect-form" autocomplete="off">
+      <div class="field">
+        <label for="base-url">Node URL</label>
+        <input id="base-url" name="base-url" type="url" inputmode="url" spellcheck="false"
+               placeholder="http://127.0.0.1:8080">
+      </div>
+      <div class="field">
+        <label for="api-key">API key <span class="hint">(optional)</span></label>
+        <input id="api-key" name="api-key" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <button type="submit" class="btn">Connect</button>
+    </form>
+
+    <p class="conn-status" id="conn-status" role="status" aria-live="polite">Not connected</p>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <noscript>
+      <p class="notice">This page needs JavaScript. The same data is available over the HTTP API:
+        <code>/health</code>, <code>/v1/models</code>, <code>/metrics</code>.</p>
+    </noscript>
+
+    <!-- Rig -->
+    <section class="page" id="page-rig" data-page="rig" aria-labelledby="rig-title" hidden>
+      <div class="page-head">
+        <h1 id="rig-title">Rig</h1>
+        <button type="button" class="btn" id="rig-refresh">Refresh</button>
+      </div>
+      <p class="lede">Live view of the node: model, queue, engine counters and, when the server runs with
+        hardware metrics, per-card temperature, power and ECC.</p>
+
+      <div class="cards" id="rig-health"></div>
+
+      <h2>Model</h2>
+      <div class="table-wrap">
+        <table id="rig-model">
+          <caption class="visually-hidden">Model reported by the node</caption>
+          <thead>
+            <tr><th scope="col">Field</th><th scope="col">Value</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <h2>GPU telemetry</h2>
+      <p class="hint" id="rig-hw-note"></p>
+      <div class="table-wrap">
+        <table id="rig-gpus">
+          <caption class="visually-hidden">Per-card telemetry from the metrics endpoint</caption>
+          <thead>
+            <tr>
+              <th scope="col">Card</th>
+              <th scope="col">Edge °C</th>
+              <th scope="col">Junction °C</th>
+              <th scope="col">Memory °C</th>
+              <th scope="col">Power W</th>
+              <th scope="col">ECC UE</th>
+              <th scope="col">ECC CE</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <h2>Engine</h2>
+      <div class="table-wrap">
+        <table id="rig-engine">
+          <caption class="visually-hidden">Engine counters from the metrics endpoint</caption>
+          <thead>
+            <tr><th scope="col">Metric</th><th scope="col">Value</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="hint" id="rig-error" role="alert"></p>
+    </section>
+
+    <!-- Advisor -->
+    <section class="page" id="page-advisor" data-page="advisor" aria-labelledby="advisor-title" hidden>
+      <div class="page-head">
+        <h1 id="advisor-title">Advisor</h1>
+      </div>
+      <p class="lede">Which model fits this rig, at which quantization, and what it will cost in memory and speed.</p>
+      <div class="notice" role="status">
+        <strong>Catalog browsing is not exposed by this server build.</strong>
+        The signed catalog, scoring and one-click download land with the advisor backend. Until then the CLI is
+        authoritative: <code>vegajet fit --goal coding</code> prints the recommendation for this rig.
+      </div>
+      <h2>Served model</h2>
+      <div class="table-wrap">
+        <table id="advisor-model">
+          <caption class="visually-hidden">Model currently served by the node</caption>
+          <thead>
+            <tr><th scope="col">Field</th><th scope="col">Value</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Plan -->
+    <section class="page" id="page-plan" data-page="plan" aria-labelledby="plan-title" hidden>
+      <div class="page-head">
+        <h1 id="plan-title">Plan</h1>
+      </div>
+      <p class="lede">Per-card memory split: weights, KV cache, workspace and host offload, plus the quality and speed
+        trade-offs of the current plan.</p>
+      <div class="notice" role="status">
+        <strong>Planning data is not exposed by this server build.</strong>
+        The planner runs in the CLI today: <code>vegajet plan &lt;model-file&gt; --tp N --ctx T</code>. The live
+        re-plan slider arrives with the plan endpoint.
+      </div>
+      <h2>Node facts</h2>
+      <div class="table-wrap">
+        <table id="plan-facts">
+          <caption class="visually-hidden">Facts reported by the node</caption>
+          <thead>
+            <tr><th scope="col">Field</th><th scope="col">Value</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Chat -->
+    <section class="page" id="page-chat" data-page="chat" aria-labelledby="chat-title" hidden>
+      <div class="page-head">
+        <h1 id="chat-title">Chat</h1>
+        <button type="button" class="btn btn-quiet" id="chat-clear">Clear conversation</button>
+      </div>
+
+      <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-relevant="additions text">
+        <p class="chat-empty" id="chat-empty">No messages yet. Ask something below.</p>
+      </div>
+
+      <form class="chat-form" id="chat-form" autocomplete="off">
+        <div class="chat-meta">
+          <div class="field">
+            <label for="chat-model">Model</label>
+            <input id="chat-model" name="chat-model" type="text" spellcheck="false" placeholder="server default">
+          </div>
+          <div class="field field-narrow">
+            <label for="chat-max-tokens">Max tokens</label>
+            <input id="chat-max-tokens" name="chat-max-tokens" type="number" min="1" max="32768" step="1" value="256">
+          </div>
+          <div class="field field-check">
+            <input id="chat-stream" name="chat-stream" type="checkbox" checked>
+            <label for="chat-stream">Stream reply</label>
+          </div>
+        </div>
+        <div class="field">
+          <label for="chat-prompt">Message</label>
+          <textarea id="chat-prompt" name="chat-prompt" rows="3" required></textarea>
+        </div>
+        <div class="chat-actions">
+          <button type="submit" class="btn" id="chat-send">Send</button>
+          <button type="button" class="btn btn-quiet" id="chat-stop" disabled>Stop</button>
+          <span class="hint" id="chat-stats" role="status" aria-live="polite"></span>
+        </div>
+        <p class="hint" id="chat-error" role="alert"></p>
+      </form>
+    </section>
+
+    <!-- API -->
+    <section class="page" id="page-api" data-page="api" aria-labelledby="api-title" hidden>
+      <div class="page-head">
+        <h1 id="api-title">API</h1>
+        <button type="button" class="btn" id="api-refresh">Refresh</button>
+      </div>
+      <p class="lede">The node speaks the OpenAI chat API and, on the same port, an Anthropic-compatible messages
+        route. Point any OpenAI SDK at the base URL below.</p>
+
+      <div class="cards" id="api-facts"></div>
+
+      <h2>Chat completion (curl)</h2>
+      <div class="snippet">
+        <pre><code id="snippet-chat"></code></pre>
+        <button type="button" class="btn btn-small" data-copy="snippet-chat">Copy</button>
+      </div>
+
+      <h2>Streaming (curl)</h2>
+      <div class="snippet">
+        <pre><code id="snippet-stream"></code></pre>
+        <button type="button" class="btn btn-small" data-copy="snippet-stream">Copy</button>
+      </div>
+
+      <h2>Models and health</h2>
+      <div class="snippet">
+        <pre><code id="snippet-meta"></code></pre>
+        <button type="button" class="btn btn-small" data-copy="snippet-meta">Copy</button>
+      </div>
+
+      <h2>Anthropic messages (curl)</h2>
+      <div class="snippet">
+        <pre><code id="snippet-messages"></code></pre>
+        <button type="button" class="btn btn-small" data-copy="snippet-messages">Copy</button>
+      </div>
+
+      <h2>OpenAI SDK (Python)</h2>
+      <div class="snippet">
+        <pre><code id="snippet-python"></code></pre>
+        <button type="button" class="btn btn-small" data-copy="snippet-python">Copy</button>
+      </div>
+      <p class="hint">A key entered above is sent as <code>Authorization: Bearer …</code>. The current server accepts
+        requests without a key on loopback; builds with API-key enforcement reject requests without it.</p>
+      <p class="hint" id="api-error" role="alert"></p>
+    </section>
+
+    <!-- Logs -->
+    <section class="page" id="page-logs" data-page="logs" aria-labelledby="logs-title" hidden>
+      <div class="page-head">
+        <h1 id="logs-title">Logs</h1>
+        <div class="page-actions">
+          <label class="inline-check" for="logs-auto"><input id="logs-auto" type="checkbox" checked> Auto-refresh</label>
+          <button type="button" class="btn" id="logs-refresh">Refresh</button>
+        </div>
+      </div>
+      <p class="lede">Prometheus text from the metrics route: request counters, latency histograms and, with hardware
+        metrics enabled, GPU telemetry. The structured request log is written to a file by the server, not served
+        over HTTP.</p>
+      <p class="hint" id="logs-updated" role="status" aria-live="polite"></p>
+      <pre class="logs" id="logs-output" tabindex="0" aria-label="Metrics text"></pre>
+      <p class="hint" id="logs-error" role="alert"></p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>VegaJet · AGPL-3.0-only</span>
+    <span>Local by default. Do not expose a node to an untrusted network without a key and a TLS proxy.</span>
+  </footer>
+</body>
+</html>
