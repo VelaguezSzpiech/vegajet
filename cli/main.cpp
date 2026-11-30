@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "cli/reference_plan.hpp"
+#include "cli/hardware_report.hpp"
+#include <algorithm>
 #include "cli/inspect.hpp"
 #include "cli/plan_rig.hpp"
 #include "cli/serve_cmd.hpp"
@@ -29,6 +31,7 @@ void print_usage(const char* prog) {
         "  %s bench <model-file> [--tp N] [--json-out F] ...   Plan, validate code objects, run the GPU bench (GPU builds)\n"
         "  %s run <model-file> --prompt TEXT [--tp N] ...       Tokenize, plan and execute (GPU builds)\n"
         "  %s doctor [--json] [--dry-run] [--gsf12|--os] [--live-link]  Read-only CPU hardware/kernel pre-flight\n"
+        "  %s qualify [--root DIR] [--out FILE]               Write CPU qualification skeleton (no GPU jobs)\n"
         "  %s soak [--seconds 60] [--gib 28.5]                 HBM2 arena pattern soak + bandwidth audit (GPU builds)\n"
         "  %s serve <model-file> | --mock [--slots N] ...      OpenAI-compatible HTTP server (tools, reasoning, batching)\n"
         "  %s top [--url URL] [--sysfs] [--once]               Live dashboard of a server's /metrics and GPU telemetry\n"
@@ -43,7 +46,7 @@ void print_usage(const char* prog) {
         "Environment: VJ_GPU_DEVICES (same syntax as --gpu), VJ_IO_URING=0 (table prefetch without io_uring),\n"
         "  VEGAJET_ENABLE_SUPER=0|1 (Ornith super-kernels off / on), VEGAJET_HSACO_DIR; see release/docs/CLI_REFERENCE.md.\n"
         "Exit codes: 0 ok, 1 check/plan/load failure, 2 usage error, 3 GPU backend or engine unavailable / execution failure.\n",
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 void print_plan_usage() {
@@ -58,12 +61,14 @@ void print_plan_usage() {
 }
 
 int run_doctor(const std::vector<std::string>& args, const char* prog) {
+    bool report = false;
     bool as_json = false, do_bench = false, live_link = false, gsf12 = false, os_rules = false, root_given = false;
     std::string root = "/";
     double live_seconds = 10.0;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
-        if (arg == "--json") as_json = true;
+        if (arg == "--report") report = true;
+        else if (arg == "--json") as_json = true;
         else if (arg == "--bench") do_bench = true;
         else if (arg == "--live-link") live_link = true;
         else if (arg == "--gsf12") gsf12 = true;
@@ -74,7 +79,7 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
             // doctor is strictly read-only
         } else if (arg == "--help" || arg == "-h") {
             std::printf("Usage: %s doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]]\n"
-                        "                    [--live-link [--seconds N]] [--gpu SPEC]\n"
+                        "                    [--live-link [--seconds N]] [--gpu SPEC] [--report]\n"
                         "  --gsf12      run read-only G-SF-12 preflight (zero GPU jobs, guard/fan services stopped)\n"
                         "  --os         rules-only OS report (kernel >= 7.0, amdgpu cmdline VM flags, /dev/kfd access);\n"
                         "               read-only, never opens a device node; --root runs it against a fixture tree\n"
@@ -85,6 +90,7 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
             return 2;
         }
     }
+    if (report) return vegajet::cli::run_hardware_report("doctor", args);
     if (os_rules && (gsf12 || live_link)) {
         std::fprintf(stderr, "--os cannot be combined with --gsf12 / --live-link\n");
         return 2;
@@ -169,6 +175,11 @@ int run_cli(int argc, char** argv) {
     if (cmd == "chat") {
         return vegajet::cli::run_chat(args);
     }
+
+    // Inventory reports bypass gfx906-only runtime selection and its environment.
+    if (cmd == "qualify") return vegajet::cli::run_hardware_report(cmd, args);
+    if (cmd == "doctor" && std::find(args.begin(), args.end(), "--report") != args.end())
+        return run_doctor(args, argv[0]);
 
     const bool known = cmd == "plan" || cmd == "bench" || cmd == "run" || cmd == "soak" || cmd == "doctor" || cmd == "serve";
     if (!known) {

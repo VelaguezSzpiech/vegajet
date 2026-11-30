@@ -145,6 +145,10 @@ def code_model():
         text = src(path)
         m["flags"][sec] = parsed_flags(body(text, sig), var) - HELP
         m["usage"][sec] = flags_in_text(usage_literals(text, marker)) - HELP
+    # qualify shares the inventory parser; --report is explicitly doctor-only.
+    hardware = src("cli/hardware_report.cpp")
+    m["flags"]["`vegajet qualify`"] = parsed_flags(hardware) - HELP - {"--report"}
+    m["usage"]["`vegajet qualify`"] = flags_in_text(usage_literals(hardware, "Usage: vegajet qualify")) - HELP
     # Common options moved into the shared loader; retain exhaustive parser/doc checks.
     common = parsed_flags(body(src("core/config.cpp"), "Config load_config("))
     m["flags"]["`vegajet serve`"] |= common
@@ -229,7 +233,7 @@ class CliReference(unittest.TestCase):
         self.assertIn("--mock", m["flags"]["`vegajet serve`"])
         self.assertEqual(m["global"], {"--help", "-h", "--version", "-v", "--gpu",
                                              "--config", "--host", "--port", "--api-key", "--log-level"})
-        self.assertEqual(m["subcommands"], {"plan", "autocut", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat"})
+        self.assertEqual(m["subcommands"], {"plan", "autocut", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat", "qualify"})
         self.assertIn("--request-log", m["flags"]["`vegajet serve`"])
         self.assertEqual(m["flags"]["`vegajet chat`"], {"--url", "--model", "--system", "--max-tokens", "--temperature", "--no-stream"})
         for v in ("VEGAJET_ENABLE_SUPER", "VJ_IO_URING", "VJ_GPU_DEVICES"):
@@ -262,7 +266,7 @@ class CliReference(unittest.TestCase):
         for s in self.m["subcommands"] | {"--gpu", "VJ_GPU_DEVICES", "VJ_IO_URING", "VEGAJET_ENABLE_SUPER", "Exit codes"}:
             self.assertIn(s, top)
         for sub, sec in (("inspect", "`vegajet inspect`"), ("doctor", "`vegajet doctor`"), ("serve", "`vegajet serve`"),
-                         ("top", "`vegajet top`"), ("chat", "`vegajet chat`")):
+                         ("top", "`vegajet top`"), ("chat", "`vegajet chat`"), ("qualify", "`vegajet qualify`")):
             self.assertEqual(flags_in_text(help_of(sub)) - HELP - {"--gpu"}, self.m["flags"][sec], sub)
         self.assertIn("bench --dry-run", help_of("plan"))
 
