@@ -109,11 +109,43 @@ capacity can invalidate a proportional rank assignment even when total VRAM fits
    experts and top-k feasibility. Load versioned `.vjscore` data bound to source,
    quant and calibration identities; refuse missing/stale curves at the measured
    98% gate. Require KLD <= 0.02 and per-task loss <= 4 points, not only mean score.
-8. Add explicit capacity mode for pruning above 15%; never silently turn it on.
+8. The proposed product capacity policy needs explicit consent for threshold
+   waivers/pruning above 15%; never silently turn it on. The VJ-209 CPU subset
+   below deliberately implements **offload without pruning or threshold waivers**.
    An execution-policy contract must prevent placeholder or excessive pruning
    from passing the normal serve path. Adapt the existing synchronous
    `offload::ExpertExecutor` to the owning async request contract only after fixed
    pinned buffers, NUMA policy, error propagation and return synchronization work.
+
+## Done in branch — VJ-209 CPU capacity subset
+
+`planner/autocut.hpp` adds an internal `AutoCutOptions::capacity_mode` and complete
+`ExpertCandidate` inventory (layer/expert, parameter count, traffic rank).
+`solve_autocut` calls the same quant/cost search used by `solve`; mode=false is
+reference-compatible. With explicit mode=true, prune is fixed at zero. Select
+whole experts by ascending `(traffic, layer, expert)` until estimated overflow
+is covered, recompute actual rounded cold bytes/cost, and refuse if host RAM,
+nonexpert VRAM, requested quality or requested speed cannot fit. Fractions alone
+never become execution identities. Invalid/incomplete/duplicate inventories refuse;
+capacity refusals return no host IDs, and explain offload/no-cut policy.
+
+This produces estimate-only `Plan::host_experts`, consumed by
+`universal::apply_autocut`; it does not set `placement_ready` or `quality_measured`.
+Inventory byte estimates derive from parameter counts and selected bpw, not exact
+quant blocks or per-rank placements. Existing `pack::place` retains final exact
+capacity responsibility. Explicit cut decisions remain a separate scored input
+and cannot be combined with this no-cut capacity mode.
+
+CPU tests cover a normally prunable plan that capacity mode refuses rather than
+cutting, whole-expert RAM rounding, all-hot fit, offload choice, nonexpert overflow,
+speed refusal, malformed inventory and deterministic traffic ties. Existing
+planner unit/Python reference tests remain required.
+
+**Exact next step / contract gap:** public Options/Plan lack capacity consent and
+waiver metadata; review that contract before exposing this mode through CLI/serve.
+Bind the inventory to source/quant/calibration identities and measured traffic,
+then run exact placement and the deferred VJ-209 rig matrix. No public headers
+were changed and no strict 90/98 or measured-capacity claim is made.
 
 ## CPU cache envelope and CLI (VJ-201 pre-integration)
 

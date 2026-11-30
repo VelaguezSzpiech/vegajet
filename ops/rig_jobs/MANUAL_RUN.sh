@@ -108,6 +108,9 @@ else
 fi
 skip VJ-208-kfd-sdma "needs the KFD/SDMA qualifier harness (VJ208_RIG_HARNESS), not written yet"
 
+# ---- VJ-209: CPU specialization is not schema-2 GPU qualification --------------------------------------
+skip VJ-209 "needs schema-2 GPU binding + concrete cold backend adapter; CPU fake parity only (see ops/rig_jobs/VJ-209.sh)"
+
 # ---- VJ-211: USERPTR staging needs a small-BAR host; never change BAR settings here ---------------------
 skip VJ-211 "needs an owner-confirmed small-BAR host (see ops/rig_jobs/VJ-211.sh); run it separately"
 skip VJ-300/301 "XGMI bridge not installed; runtime map/copy adapter not written (see ops/rig_jobs/VJ-300.sh, VJ-301.sh)"

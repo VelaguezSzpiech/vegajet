@@ -57,6 +57,22 @@ If no plan meets both targets, AutoCut **does not silently degrade**. It prints 
 
 Full output: `tools/sample_output.txt`.
 
+## VJ-209 CPU application boundary (not serving qualification)
+
+The internal `apply_autocut` pass consumes explicit per-layer cut/cold IDs.
+Removed logits are excluded before top-k and softmax by compacting the routing
+axis and expert banks; an explicit compact-to-original map preserves identities.
+Mixtral renormalizes selected mass; Qwen3-MoE obeys `norm_topk_prob` over remaining
+experts; gpt-oss keeps its lowered selected-softmax policy. A cut must leave at
+least top-k experts. Cold SwiGLU results combine once, in routing-slot order.
+
+Internal capacity opt-in chooses whole cold experts and **never cuts or waives
+requested floors**; insufficient host/nonexpert capacity or speed yields an
+explained refusal. This narrow CPU subset is not the proposed product waiver mode.
+It retains estimate-only planner labels and does not authorize pack/serve.
+Frozen offload views cannot represent biased/clamped gpt-oss FFNs: cold placement
+there refuses pending contract review; cut-only CPU parity is supported.
+
 ## Acceptance (preview)
 - Ornith-122B and one Qwen3-MoE: measured `vj-eval` within 0.5 pt of planner prediction after `.vjscore` exists.
 - Measured tok/s within ±10% of prediction on 3× MI50 at two RAM bandwidths (use `numactl` channel restriction to emulate).
