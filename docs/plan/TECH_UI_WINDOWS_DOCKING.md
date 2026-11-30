@@ -1,7 +1,8 @@
 # Tech plan — Embedded web UI (VJ-215), Windows client (VJ-216), Phase B gate (VJ-222)
 
 **Status:** first UI slice implemented and **served by the binary** (`GET /`, `GET /ui/*`, VJ-215 step 2, branch
-`w3/uiserve`); advisor/plan/log routes and the Windows client are specified here and not yet built.
+`w3/uiserve`); the Windows client is **built** (VJ-216, branch `p/vj216`, §2.7); advisor/plan/log routes are
+specified here and not yet built.
 **Scope:** VJ-215, VJ-216, VJ-222. VJ-203 (reference eval runs) is owned elsewhere and is not covered.
 **Inputs:** `docs/specs/UI_AND_WINDOWS.md`, `docs/specs/DOCKING_SDK.md`,
 `docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/masterplan/03_ROADMAP_v3_SPRINT.md`,
@@ -540,6 +541,63 @@ and exit code. That exercises the Winsock path without a GPU or a Linux node; th
 `vegajet.exe chat --node http://<rig>:8080 --once "hello"` on a Windows machine on the same LAN, and open
 `vegajet.exe ui --node http://<rig>:8080`. Record the Windows version, the exe SHA-256, and the server's
 `/health` output in the gate evidence. No GPU work on Windows is expected or allowed.
+
+### 2.7 Done in branch `p/vj216`
+
+Landed: a portable C++17 client, `vegajet_remote` installed as `vegajet` (`vegajet.exe` on Windows), with
+`health`, `models`, `chat` (streaming SSE) and `status`, against a server URL plus an optional API key.
+
+| File | Role |
+|---|---|
+| `client/win/net.hpp` | the socket interface: `startup`, `connect_tcp`, `send_all`, `recv_some`, `close_socket`, one `intptr_t` handle for both platforms |
+| `client/win/net_posix.cpp` | BSD sockets (`getaddrinfo`, `SO_RCVTIMEO` as `timeval`, `MSG_NOSIGNAL`, `EINTR`) |
+| `client/win/net_win.cpp` | Winsock2 (`WSAStartup`, `closesocket`, `WSAGetLastError`, `SO_RCVTIMEO` as `DWORD`) |
+| `client/win/http.cpp`, `http.hpp` | URL parsing, request framing, `Content-Length`/chunked decoding, incremental body sink; no platform code |
+| `client/win/sse.hpp` | line splitting that survives arbitrary TCP chunk boundaries |
+| `client/win/client_main.cpp` | subcommands, flag parsing, JSON output via `core/json_lite.hpp` (header-only, stdlib only) |
+| `client/win/CMakeLists.txt` | own project: one target, no `vegajet_core`, no KFD, no HIP; drops `test_remote_client` on native builds |
+| `cmake/lanes/vj216.cmake` | adds that subproject as `vegajet_remote` with `EXCLUDE_FROM_ALL`, so the GPU build is untouched |
+| `cmake/toolchains/mingw-w64.cmake` | MinGW-w64 cross toolchain, single static `.exe` (`-static -static-libgcc -static-libstdc++`) |
+| `.github/workflows/windows.yml` | MSVC job on `windows-latest` + MinGW cross job on `ubuntu-latest`, both non-blocking |
+| `tests/client/test_remote_client.py` | 14 stdlib tests of the built binary against `tests/mock_v1_server.py` |
+
+Decisions worth knowing:
+
+- **One protocol implementation.** `http.cpp` only calls `net::*`; the Winsock file has no HTTP or SSE logic, so
+  the CPU tests on Linux cover the framing that Windows ships.
+- **`https://` is rejected, never downgraded.** The message names the two supported routes (TLS-terminating
+  reverse proxy, or `clients/python/vegajet_client`), per §2.4. Exit code 2, so a script can tell a
+  configuration error from an unreachable node (exit 1).
+- **Key source.** `VEGAJET_API_KEY` (or the variable named by `--api-key-env`) wins; `--api-key` is accepted and
+  prints a warning because a flag is visible in the process list and shell history. Nothing is written to disk.
+- **`chat` sends `stream: true` and `stream_options.include_usage`.** Deltas go to stdout as they arrive; the
+  token counts go to stderr after the trailing newline. Without `--once` it reads one user turn per stdin line
+  and keeps the history client-side, matching the server's stateless request model.
+- **`status`** is one screen: node URL, health plus round-trip milliseconds, model, queue, context (from
+  `/health`, falling back to `/v1/models`), auth mode and client build.
+- **Reuse, not a copy:** `core/json_lite.hpp` is included as a header only; the client target links no
+  VegaJet library.
+- **MinGW is not installed on the Linux box** (`which x86_64-w64-mingw32-g++` prints nothing) and the lane rules
+  forbid a system-wide install, so no cross build was produced locally; `windows.yml` installs
+  `g++-mingw-w64-x86-64` on the runner and is the place the artifact is proven. The toolchain file also works
+  from a machine that has the package.
+
+Verification observed on this box (CPU, no GPU, no model):
+
+```
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane --target vegajet_remote -j2
+ctest --test-dir build-lane -R '^test_remote_client$' --output-on-failure
+  → 1/1 Test #178: test_remote_client ... Passed   1.18 sec   100% tests passed
+python3 tests/client/test_remote_client.py build-lane/client-win/vegajet
+  → Ran 14 tests ... OK
+```
+
+Exact next step: push the branch, run `.github/workflows/windows.yml` once; when both jobs are green, delete the
+two `continue-on-error: true` lines and make the workflow required. Then do the manual LAN acceptance of §2.6
+(Windows machine, `vegajet.exe chat --node http://<rig>:8080 --once "hello"`) and record the Windows build
+number, the exe SHA-256 and `/health`. Remaining open decision for the owner: whether to sign the `.exe` (release
+decision, not a build blocker).
 
 ---
 

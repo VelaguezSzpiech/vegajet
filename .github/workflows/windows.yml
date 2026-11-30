@@ -1,0 +1,70 @@
+name: Windows client
+
+# VJ-216: build only the portable remote-node client (client/win/), never the GPU engine.
+# Both jobs are non-blocking on purpose: they carry `continue-on-error: true` until the first fully green
+# run on the sprint branch. Then remove those two lines and make this workflow required.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mingw:
+    name: MinGW-w64 cross build (ubuntu)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          x86_64-w64-mingw32-g++ --version | head -1
+      - name: Configure
+        run: >
+          cmake -S client/win -B build-mingw -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DVEGAJET_REMOTE_WERROR=ON
+          -DCMAKE_TOOLCHAIN_FILE="${{ github.workspace }}/cmake/toolchains/mingw-w64.cmake"
+      - name: Build
+        run: cmake --build build-mingw --target vegajet_remote -j 2
+      - name: Inspect the artifact
+        run: |
+          set -eu
+          file build-mingw/vegajet.exe
+          sha256sum build-mingw/vegajet.exe
+          echo "imports:"
+          x86_64-w64-mingw32-objdump -p build-mingw/vegajet.exe | grep -E 'DLL Name' | sort
+          # The client must stay a plain Winsock program: no GPU, OpenCL, HIP or Vulkan runtime.
+          if x86_64-w64-mingw32-objdump -p build-mingw/vegajet.exe | grep -Eiq 'amdadl|opencl|hip|rocm|vulkan'; then
+            echo "::error::unexpected GPU runtime import in vegajet.exe"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vegajet-client-mingw
+          path: build-mingw/vegajet.exe
+          if-no-files-found: error
+
+  msvc:
+    name: MSVC build + mock-server test (windows-latest)
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S client/win -B build-msvc -A x64 -DVEGAJET_REMOTE_WERROR=ON
+      - name: Build
+        run: cmake --build build-msvc --config Release --target vegajet_remote
+      - name: Version
+        run: build-msvc/Release/vegajet.exe --version
+      - name: Mock-server test (Winsock path, no GPU)
+        run: python tests/client/test_remote_client.py build-msvc/Release/vegajet.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vegajet-client-msvc
+          path: build-msvc/Release/vegajet.exe
+          if-no-files-found: error
