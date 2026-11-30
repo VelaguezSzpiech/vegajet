@@ -32,9 +32,26 @@ void check_node(const Graph& g, const Node& n) {
         typed(in(0), DType::F32, 2); typed(in(1), DType::F32, 2); typed(out(0), DType::F32, 2);
         require(in(0).shape[1] == in(1).shape[1] && out(0).shape == Dims{in(0).shape[0], in(1).shape[0]}, "linear axes [M,K] x [N,K]");
         break;
+    case OpKind::Embed:
+        arity(2, 1); attr<NoAttrs>(n);
+        typed(in(0), DType::U32, 1); typed(in(1), DType::F32, 2); typed(out(0), DType::F32, 2);
+        require(out(0).shape == Dims{in(0).shape[0], in(1).shape[1]}, "embedding axes"); break;
+    case OpKind::View:
+        arity(1, 1); attr<NoAttrs>(n);
+        require(in(0).dtype != DType::Effect && in(0).dtype == out(0).dtype && element_count(in(0).shape) == element_count(out(0).shape), "view element count/dtype"); break;
+    case OpKind::Bias:
+        require(n.inputs.size() == 2 || n.inputs.size() == 3, "bias arity");
+        arity(n.inputs.size(), 1); attr<NoAttrs>(n); same(in(0), out(0));
+        require(in(0).dtype == DType::F32 && in(1).dtype == DType::F32 && in(0).shape.back() == in(1).shape.back(), "bias width/dtype");
+        if (n.inputs.size() == 2) typed(in(1), DType::F32, 1);
+        else {
+            typed(in(0), DType::F32, 3); typed(in(1), DType::F32, 2); typed(in(2), DType::U32, 2);
+            require(in(2).shape == Dims{in(0).shape[0], in(0).shape[1]}, "expert bias slots");
+        }
+        break;
     case OpKind::RMSNorm:
-        arity(2, 1); typed(in(0), DType::F32, 2); typed(in(1), DType::F32, 1); same(in(0), out(0));
-        require(in(0).shape[1] == in(1).shape[0], "norm scale width");
+        arity(2, 1); require(in(0).dtype == DType::F32, "norm dtype"); typed(in(1), DType::F32, 1); same(in(0), out(0));
+        require(in(0).shape.back() == in(1).shape[0], "norm scale width");
         require(std::isfinite(attr<NormAttrs>(n).epsilon) && attr<NormAttrs>(n).epsilon > 0, "norm epsilon");
         break;
     case OpKind::RoPE: {
@@ -47,6 +64,13 @@ void check_node(const Graph& g, const Node& n) {
     case OpKind::SiLU:
         arity(1, 1); attr<NoAttrs>(n); require(in(0).dtype == DType::F32, "float input"); same(in(0), out(0)); break;
     case OpKind::ActMul:
+        arity(2, 1); require(in(0).dtype == DType::F32, "float input"); same(in(0), in(1)); same(in(0), out(0));
+        if (!std::holds_alternative<NoAttrs>(n.attrs)) {
+            const auto& a = attr<ActivationAttrs>(n);
+            require(a.kind == Activation::SwiGLU || a.kind == Activation::GptOss, "activation kind");
+            require(std::isfinite(a.alpha) && a.alpha > 0 && std::isfinite(a.limit) && a.limit > 0, "activation alpha/limit");
+        }
+        break;
     case OpKind::ResidualAdd:
         arity(2, 1); attr<NoAttrs>(n); require(in(0).dtype == DType::F32, "float input"); same(in(0), in(1)); same(in(0), out(0)); break;
     case OpKind::MoERouter: {
@@ -65,8 +89,13 @@ void check_node(const Graph& g, const Node& n) {
         arity(2, 1); attr<NoAttrs>(n); typed(in(0), DType::F32, 3); typed(in(1), DType::F32, 2); typed(out(0), DType::F32, 2);
         require(in(1).shape == Dims{in(0).shape[0], in(0).shape[1]} && out(0).shape == Dims{in(0).shape[0], in(0).shape[2]}, "combine axes"); break;
     case OpKind::AttentionGQA: {
-        arity(3, 1); typed(in(0), DType::F32, 3); typed(in(1), DType::F32, 3); same(in(1), in(2)); same(in(0), out(0));
         const auto& a = attr<AttentionAttrs>(n);
+        arity(a.sinks ? 4 : 3, 1); typed(in(0), DType::F32, 3); typed(in(1), DType::F32, 3); same(in(1), in(2)); same(in(0), out(0));
+        require(!a.window || a.causal, "window requires causal attention");
+        if (a.sinks) {
+            typed(in(3), DType::F32, 1);
+            require(in(3).shape[0] == in(0).shape[1], "attention sink heads");
+        }
         require(in(0).shape[1] % in(1).shape[1] == 0 && in(0).shape[2] == in(1).shape[2], "GQA heads/dim");
         require(std::isfinite(a.scale) && a.scale > 0, "attention scale");
         require(a.position_offset <= in(1).shape[0] && in(0).shape[0] <= in(1).shape[0] - a.position_offset, "attention positions"); break;

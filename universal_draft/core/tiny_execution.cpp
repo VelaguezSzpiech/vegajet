@@ -187,7 +187,7 @@ bool bind(const Op& op, size_t index, VjVmOpDesc& d, void* opaque) {
     case OpKind::GridBarrier: d.opcode = GridBarrier; break;
     case OpKind::AllReduce: return false; // TP1 graphs must elide collectives before binding.
     // Schema-2 kinds run only in the CPU interpreter in ir/; the legacy VM has no opcode for them.
-    case OpKind::Softmax: case OpKind::SiLU: case OpKind::ExpertLinear: case OpKind::ExpertCombine: case OpKind::StateRead: case OpKind::StateWrite:
+    case OpKind::Softmax: case OpKind::SiLU: case OpKind::ExpertLinear: case OpKind::ExpertCombine: case OpKind::StateRead: case OpKind::StateWrite: case OpKind::Embed: case OpKind::View: case OpKind::Bias:
         return false;
     }
     return true;
@@ -331,7 +331,7 @@ void reference(Execution& e) {
         case OpKind::GridBarrier: break;
         case OpKind::AllReduce: y = x; break; // unsharded reference: identity
         // Unreachable: the binder above rejects schema-2 kinds before execution.
-        case OpKind::Softmax: case OpKind::SiLU: case OpKind::ExpertLinear: case OpKind::ExpertCombine: case OpKind::StateRead: case OpKind::StateWrite:
+        case OpKind::Softmax: case OpKind::SiLU: case OpKind::ExpertLinear: case OpKind::ExpertCombine: case OpKind::StateRead: case OpKind::StateWrite: case OpKind::Embed: case OpKind::View: case OpKind::Bias:
             break;
         }
     }
