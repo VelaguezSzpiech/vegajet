@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Offline gfx906 metadata/ISA audit. No GPU runtime, third-party modules or waivers."""
+"""Offline gfx906/gfx908 metadata/ISA audit. No GPU runtime, third-party modules or waivers."""
 import argparse
 import collections
+import json
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,11 @@ def metadata(text):
         if 'name' not in fields or any(k not in fields for k in required):
             raise AuditError('incomplete kernel metadata')
         row = {'name': fields['name'].strip().strip('\"\'')}
+        # Optional per-arch counters, reported in the JSON but not gated: .agpr_count exists
+        # on gfx908+ and .vgpr_spill_count also counts v_accvgpr (register-to-register) moves
+        # there, so only a nonzero private segment means memory spill.
+        for key in ('agpr_count', 'vgpr_spill_count'):
+            row[key] = int(fields[key], 0) if key in fields else 0
         for key in required:
             try:
                 row[key] = int(fields[key], 0)
@@ -144,6 +150,98 @@ def manifest(path):
     return result
 
 
+BASELINE_SCHEMA = 'vegajet-hsaco-baseline/1'
+
+
+def findings(rows):
+    """The gated findings only: private-segment bytes plus the failed rule names."""
+    return {r['name']: {'private': r['private_segment_fixed_size'],
+                        'failures': sorted(set(r['failures']))}
+            for r in rows if r['private_segment_fixed_size'] or r['failures']}
+
+
+def load_baseline(path, arch):
+    """Read the pinned findings for one arch. Missing/malformed baseline is an error, not a pass."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise AuditError('unreadable baseline: ' + Path(path).name) from exc
+    if not isinstance(data, dict) or data.get('schema') != BASELINE_SCHEMA:
+        raise AuditError('unknown baseline schema')
+    entry = data.get('arches', {}).get(arch) if isinstance(data.get('arches'), dict) else None
+    if not isinstance(entry, dict):
+        raise AuditError('baseline has no entry for ' + arch)
+    objects = entry.get('code_objects')
+    kernels = entry.get('kernels')
+    if not isinstance(objects, int) or objects <= 0 or not isinstance(kernels, dict):
+        raise AuditError('invalid baseline for ' + arch)
+    pinned = {}
+    for name, item in kernels.items():
+        if (not isinstance(item, dict) or set(item) != {'private', 'failures'}
+                or not isinstance(item['private'], int) or item['private'] < 0
+                or not isinstance(item['failures'], list)
+                or any(not isinstance(f, str) or not f for f in item['failures'])
+                or (item['private'] == 0 and not item['failures'])):
+            raise AuditError('invalid baseline entry for ' + name)
+        pinned[name] = {'private': item['private'], 'failures': list(item['failures'])}
+    if len(pinned) != len(kernels):
+        raise AuditError('duplicate baseline entries for ' + arch)
+    return objects, pinned
+
+
+def write_baseline(path, arch, objects, rows):
+    """Record the measured findings for one arch, keeping the other arch's entry."""
+    path = Path(path)
+    data = {'schema': BASELINE_SCHEMA,
+            'comment': 'Pinned VJ-212 upstream-clang (no ROCm) findings: measured, never waived. '
+                       'Any new finding, any growth, or a changed code-object count fails the gate; '
+                       'regenerate after an intended change with --write-baseline.',
+            'arches': {}}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text())
+        except ValueError as exc:
+            raise AuditError('unreadable baseline') from exc
+        if not isinstance(data, dict) or data.get('schema') != BASELINE_SCHEMA:
+            raise AuditError('unknown baseline schema')
+        if not isinstance(data.get('arches'), dict):
+            raise AuditError('invalid baseline')
+    data['arches'][arch] = {'code_objects': objects, 'kernels': findings(rows)}
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
+
+
+def gate(rows, objects, pinned_objects, pinned):
+    """Compare measured findings against the pin: anything new, worse or vanished fails."""
+    regressions = []
+    improved = []
+    if objects != pinned_objects:
+        regressions.append(f'code-object count {pinned_objects} -> {objects}: the compile set changed '
+                           'and a skipped object is not a pass')
+    measured = {r['name']: r for r in rows}
+    for name in sorted(measured):
+        row = measured[name]
+        now = sorted(set(row['failures']))
+        private = row['private_segment_fixed_size']
+        base = pinned.get(name)
+        if base is None:
+            if now or private:
+                regressions.append(f'{name}: new finding {now or ["private segment/spill"]} '
+                                   f'({private} B private) on a kernel the baseline holds clean')
+            continue
+        added = sorted(set(now) - set(base['failures']))
+        if added:
+            regressions.append(f'{name}: new rule failure {added}')
+        if private > base['private']:
+            regressions.append(f'{name}: private segment {base["private"]} -> {private} B')
+        if not added and private <= base['private'] and (
+                private < base['private'] or len(now) < len(base['failures'])):
+            improved.append(name)
+    stale = sorted(set(pinned) - set(measured))
+    for name in stale:
+        regressions.append(f'{name}: pinned kernel is gone (renamed or dropped); regenerate the baseline')
+    return {'pinned': len(pinned), 'regressions': regressions, 'improved': improved, 'stale': stale}
+
+
 def run(tool, *args):
     proc = subprocess.run([tool, *args], capture_output=True, text=True, timeout=180)
     if proc.returncode:
@@ -151,11 +249,11 @@ def run(tool, *args):
     return proc.stdout
 
 
-def audit(path, objdump, readobj, classes, default_class=None):
+def audit(path, objdump, readobj, classes, default_class=None, arch='gfx906'):
     notes = run(readobj, '--notes', str(path))
-    if not re.search(r'amdhsa\.target:.*gfx906\b', notes):
-        raise AuditError('code object is not gfx906')
-    dump = run(objdump, '-h', '-t', '-d', '--mcpu=gfx906', str(path))
+    if not re.search(r'amdhsa\.target:.*' + re.escape(arch) + r'\b', notes):
+        raise AuditError('code object is not ' + arch)
+    dump = run(objdump, '-h', '-t', '-d', '--mcpu=' + arch, str(path))
     sizes = symbol_sizes(dump)
     rows = []
     for row in metadata(notes):
@@ -213,7 +311,44 @@ def self_test():
             pass
         else:
             raise AssertionError('malformed metadata accepted')
+    baseline_check()
     print('hsaco_audit self-test: PASS')
+
+
+def baseline_check():
+    """A pin passes on itself, fails on growth, a new finding, a missing object or a stale name."""
+    import tempfile
+    base_row = {'name': 'known', 'vgpr_count': 64, 'sgpr_count': 32, 'agpr_count': 0,
+                'vgpr_spill_count': 0, 'group_segment_fixed_size': 0,
+                'private_segment_fixed_size': 8, 'wavefront_size': 64}
+    dirty = analyze(base_row, ['s_endpgm'], 16, 'tiled')
+    clean = analyze(dict(base_row, name='other', private_segment_fixed_size=0), ['s_endpgm'], 16, 'tiled')
+    rows = [dirty, clean]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'baseline.json'
+        write_baseline(path, 'gfx906', 2, rows)
+        objects, pinned = load_baseline(path, 'gfx906')
+        assert objects == 2 and set(pinned) == {'known'}
+        assert gate(rows, 2, objects, pinned)['regressions'] == []
+        assert gate(rows, 2, objects, pinned)['improved'] == []
+        grown = [dict(dirty, private_segment_fixed_size=16), rows[1]]
+        assert gate(grown, 2, objects, pinned)['regressions']
+        extra = [dict(dirty, failures=['private segment/spill', 'VGPR ceiling']), rows[1]]
+        assert gate(extra, 2, objects, pinned)['regressions']
+        new = [dirty, dict(clean, name='new', private_segment_fixed_size=4)]
+        assert gate(new, 2, objects, pinned)['regressions']
+        assert gate(rows[:1], 1, objects, pinned)['regressions']
+        better = [dict(dirty, private_segment_fixed_size=0, failures=[]), rows[1]]
+        assert not gate(better, 2, objects, pinned)['regressions']
+        assert gate(better, 2, objects, pinned)['improved'] == ['known']
+        for bad in ('{}', '{"schema": "x"}', '{"schema": "%s", "arches": {}}' % BASELINE_SCHEMA):
+            (Path(tmp) / 'bad.json').write_text(bad)
+            try:
+                load_baseline(Path(tmp) / 'bad.json', 'gfx906')
+            except AuditError:
+                pass
+            else:
+                raise AssertionError('malformed baseline accepted')
 
 
 def main():
@@ -223,11 +358,23 @@ def main():
     parser.add_argument('--readobj', default=os.environ.get('LLVM_READOBJ', 'llvm-readobj'))
     parser.add_argument('--manifest')
     parser.add_argument('--default-class', choices=('stream', 'tiled', 'super'))
+    parser.add_argument('--arch', default='gfx906', choices=('gfx906', 'gfx908'))
+    parser.add_argument('--json', type=Path,
+                        help='also write the per-kernel result as machine-readable JSON')
+    parser.add_argument('--baseline', type=Path,
+                        help='pinned findings JSON: fail only on new or worse findings for --arch')
+    parser.add_argument('--write-baseline', type=Path,
+                        help='record the measured findings for --arch in this file (keeps the other arch), '
+                             'then gate against what was just written')
     parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()
     if args.self_test:
         self_test()
         return 0
+    baseline_path = args.write_baseline or args.baseline
+    pinned_objects = pinned = None
+    if baseline_path and not args.write_baseline:
+        pinned_objects, pinned = load_baseline(baseline_path, args.arch)
     files = sorted({f for p in args.paths for f in (p.rglob('*.hsaco') if p.is_dir() else [p])})
     if not files:
         raise AuditError('no code objects: audit is not a pass')
@@ -236,15 +383,47 @@ def main():
             raise AuditError('LLVM tool unavailable')
     classes = manifest(args.manifest)
     failed = False
+    audited = []
+    report = {'schema': 'vegajet-hsaco-audit/1', 'arch': args.arch, 'code_objects': []}
     for index, path in enumerate(files, 1):
         print(f'\n## Code object {index}\n')
+        entry = {'path': str(path), 'kernels': [], 'ok': False}
         try:
-            rows = audit(path, args.objdump, args.readobj, classes, args.default_class)
+            rows = audit(path, args.objdump, args.readobj, classes, args.default_class, args.arch)
             print(table(rows))
             failed |= any(r['failures'] for r in rows)
+            audited += rows
+            entry['kernels'] = [{k: r[k] for k in
+                                 ('name', 'klass', 'vgpr_count', 'sgpr_count', 'agpr_count',
+                                  'vgpr_spill_count', 'group_segment_fixed_size',
+                                  'private_segment_fixed_size', 'text_bytes', 'waves', 'dots',
+                                  'lds_bad', 'failures')} for r in rows]
+            entry['ok'] = not any(r['failures'] for r in rows)
         except (AuditError, OSError, subprocess.TimeoutExpired) as exc:
             print('FAIL: ' + (str(exc) if isinstance(exc, AuditError) else 'tool/file failure'))
             failed = True
+            entry['error'] = str(exc) if isinstance(exc, AuditError) else 'tool/file failure'
+        report['code_objects'].append(entry)
+    report['strict_ok'] = not failed
+    if args.write_baseline:
+        write_baseline(args.write_baseline, args.arch, len(files), audited)
+        pinned_objects, pinned = load_baseline(args.write_baseline, args.arch)
+        print(f'\nwrote {len(pinned)} pinned findings for {args.arch} to {args.write_baseline}')
+    if pinned is not None:
+        result = gate(audited, len(files), pinned_objects, pinned)
+        for line in result['regressions']:
+            print('REGRESSION: ' + line)
+        for name in result['improved']:
+            print('improved since the pin (tighten the baseline): ' + name)
+        verdict = 'FAIL' if result['regressions'] else 'PASS'
+        print(f'\nbaseline gate ({args.arch}): {len(pinned)} pinned, '
+              f'{len(result["regressions"])} regression(s), {len(result["improved"])} improved, '
+              f'{len(result["stale"])} stale -> {verdict}')
+        report['gate'] = result
+        failed = bool(result['regressions'])
+    report['ok'] = not failed
+    if args.json:
+        args.json.write_text(json.dumps(report, indent=2) + '\n')
     return int(failed)
 
 
