@@ -1,0 +1,9 @@
+type 11
+version_major 2
+version_minor 0
+node_from 5
+node_to 8
+weight 10
+min_bandwidth 46000
+max_bandwidth 46000
+flags 1
