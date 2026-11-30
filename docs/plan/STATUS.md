@@ -69,7 +69,7 @@ Running it about once a day keeps GPU regressions small.
 
 | ID | Status | Notes |
 |---|---|---|
-| VJ-300 | Partial | XGMI topology + peer transport in progress |
+| VJ-300 | Code-complete, awaiting bridge | XGMI topology parser, ring selection, injectable peer transport, f32/f16 collectives, fake-KFD tests | Runtime adapter; qualification when the bridge exists (SKIP in MANUAL_RUN) |
 | VJ-302 | Partial (CPU core) | Suffix decoding pool + governor, default OFF |
 | VJ-308 | Partial | Live USB recipe in progress |
 | VJ-309 | Partial | Vulkan slice + lavapipe CI in progress |
