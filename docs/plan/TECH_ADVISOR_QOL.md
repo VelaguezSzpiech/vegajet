@@ -347,17 +347,50 @@ streamed SHA-256), and time fresh-box→first-token on the rig (VJ-220 records i
 
 ## 7. VJ-220 — Quickstart and Troubleshooting on three distros
 
-- Quickstart: install → `vegajet setup` → `vegajet fit` → `vegajet serve` →
-  first request. Troubleshooting is indexed by `VJ-E` code and by `doctor`
-  check name.
-- Test matrix in containers (CPU/install path), no GPU required:
-  Ubuntu 24.04, Ubuntu 26.04, Fedora 42 (`podman run --rm -v $PWD:/src`).
-  The script runs `install.sh`, `vegajet --version`, `vegajet doctor --os`,
-  `vegajet fit --cards mi50-32:3 --catalog <fixture>` and asserts exit 0.
-- GPU path is recorded once on the rig (1-card lane), with the time-to-first-
-  token number and the exact `doctor` output pasted into the doc.
-- Acceptance: scripted test passes on all three distros; the rig lane records
-  download-to-first-token.
+- Quickstart: hardware/kernel prerequisites → build from source (presets) → `vegajet doctor` →
+  `vegajet doctor --report` → the fit advisor → `vegajet plan` → `vegajet serve` (localhost default,
+  API key) → embedded web UI → Python client → router recipes link.
+- Troubleshooting: one entry per `VJ-E` code in `docs/errors.json` (message, cause, check
+  command, fix), grouped by area, plus the non-`VJ-E` 401 / bind-refusal answers.
+- Test matrix in containers (CPU side, no GPU required): Ubuntu 24.04, Fedora 41, Debian 12
+  (`tools/docs_distro_test.sh`; podman or docker, auto-detected). The script extracts the
+  `<!-- run: cpu -->` blocks from the quickstart in document order and runs them in one container per
+  distro: package install, `cmake --preset cpu-release`, `--target vegajet`, `vegajet --version`,
+  `vegajet doctor` (expect 1 without cards), `vegajet doctor --report`, the fit advisor, `vegajet plan`
+  against a miniature fixture, `vegajet serve --mock` with the API key, the `/` web UI and the Python
+  client. GPU blocks are skipped, not faked.
+- GPU path is recorded once on the rig (1-card lane), with the time-to-first-token number and the exact
+  `doctor` output pasted into the doc.
+
+### 7.1 Done in branch `p/vj220` (CPU, no GPU needed)
+
+- `docs/QUICKSTART.md` — 14 tagged blocks (8 `cpu`, 6 `gpu`); the `cpu` ones are executed by the matrix.
+- `docs/TROUBLESHOOTING.md` — one entry per code in `docs/errors.json` (41 at this commit), checked in both
+  directions by `tests/python/test_docs_commands.py`. Code `VJ-E0041` (catalog Ed25519 signature
+  verification) arrived with the signed-catalog lane while this branch was open; its entry was added
+  when the branch was rebased onto `sprint/v0.2-base`.
+- `tools/docs_distro_test.sh` — podman/docker detection, `--distro/--runtime/--jobs/--dry-run/--keep`,
+  `SKIP` + instructions with exit 0 when neither runtime exists.
+- `tests/python/test_docs_commands.py` + `cmake/lanes/vj220.cmake` — 13 tests: block tags, every
+  `vegajet` subcommand/flag/environment variable against `release/docs/CLI_REFERENCE.md`, every code
+  against `docs/errors.json` (both directions), entry completeness, titles.
+- Two commands the plan names are **not** in this build and are documented as planned, not runnable:
+  the C++ `vegajet fit` subcommand (ships as `tools/vegajet_fit.py`) and `vegajet doctor --fix`.
+  The test keeps them in `PLANNED_SUBCOMMANDS` / `PLANNED_FLAGS` and fails when either lands in the
+  CLI reference, so the docs get updated in the same PR.
+- Deviation from the plan text above: the matrix is Ubuntu 24.04 / Fedora 41 / Debian 12 (not
+  Ubuntu 26.04 / Fedora 42) and builds from source with the presets instead of running `install.sh`,
+  because no installer is packaged for the CPU build.
+- Portability fix the matrix found (five lines outside the lane's file list): `core/spec_engine.hpp`,
+  `core/spec_policy.hpp`, `core/suffix_trie.hpp`, `core/spec_cascade.hpp` and `models/ornith/ornith_golden.hpp`
+  used `size_t` without including `<cstddef>`. GCC 13 + libstdc++ 13 pull it in transitively, so Ubuntu 24.04
+  and Fedora 41 built; Debian 12's GCC 12 did not. Nothing else in the `vegajet` CPU build failed there; the
+  existing `test_spec_*` and `test_ornith_golden` tests still pass.
+- Exact next step: record the GPU half on the rig — 1-card lane, `vegajet doctor` pasted verbatim plus
+  time-to-first-token for `vegajet bench` (the only GPU path this release can execute, `serve
+  <model-file>` still exits 3), then add the recorded numbers to §6 of the quickstart. The job list is
+  `ops/rig_jobs/VJ-220.sh` (doctor output, `bench --tp 2 --ctx 8192` scorecard, and a one-token `run`
+  under `time -p` for the time-to-first-token datapoint).
 
 ## 8. CPU vs rig test plan
 
@@ -366,7 +399,7 @@ streamed SHA-256), and time fresh-box→first-token on the rig (VJ-220 records i
 | `vegajet fit` ranking + JSON contract | yes (this lane) | ±10% tok/s spot check |
 | Catalog manifest / tamper rejection | yes | — |
 | Error catalogue sync + codes | yes | — |
-| Installer on 3 distros (container) | yes | package install smoke |
+| Quickstart `cpu` blocks on 3 distros (container) | yes (`tools/docs_distro_test.sh`) | GPU blocks recorded once on the 1-card lane |
 | `doctor --os` / mock sysfs | yes | real `doctor`, `doctor --fix` |
 | `setup` wizard CPU steps | yes | calibration + model download |
 | `vegajet bench`, auto defaults | JSON schema only | measured scorecard |

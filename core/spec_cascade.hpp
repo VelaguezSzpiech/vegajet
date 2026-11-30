@@ -28,6 +28,7 @@
 
 #include "core/suffix_trie.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
