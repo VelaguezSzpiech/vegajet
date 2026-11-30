@@ -17,7 +17,7 @@ int main() {
         GraphBuilder b;
         auto x = b.value("x", DType::F32, {2,3}, Storage::Input);
         auto w = b.weight("w", {4,3}); auto y = b.value("y", DType::F32, {2,4});
-        b.node(SemanticOp::Linear, {x,w}, {y}, NoAttrs{}, "projection");
+        b.node(OpKind::Linear, {x,w}, {y}, NoAttrs{}, "projection");
         Graph good = b.finish({y}); validate_graph(good);
         auto bad = good; bad.values[y].shape = {2,3}; reject(bad, "linear axes");
         bad = good; bad.values[x].dtype = DType::U32; reject(bad, "dtype/rank");
@@ -35,14 +35,14 @@ int main() {
         bad = good; bad.weights[0].source_bytes -= 4; reject(bad, "payload extent");
         bad = good; bad.weights.clear(); reject(bad, "missing producer");
         bad = good; bad.nodes[0].attrs = NormAttrs{}; reject(bad, "attribute type");
-        bad = good; bad.nodes[0].kind = static_cast<SemanticOp>(999); reject(bad, "unsupported");
+        bad = good; bad.nodes[0].kind = static_cast<OpKind>(999); reject(bad, "unsupported");
         bad = good; bad.schema_version = 3; reject(bad, "schema");
         bad = good; bad.values[1].debug_name = "x"; reject(bad, "duplicate/empty");
         bad = good; bad.values[0].id = 5; reject(bad, "ID/table");
         GraphBuilder r;
         auto scores = r.value("scores", DType::F32, {2,4}, Storage::Input);
         auto ids = r.value("ids", DType::U32, {2,2}); auto probs = r.value("probs", DType::F32, {2,2});
-        r.node(SemanticOp::Router, {scores}, {ids,probs}, RouterAttrs{2});
+        r.node(OpKind::MoERouter, {scores}, {ids,probs}, RouterAttrs{2});
         auto route = r.finish({ids,probs});
         bad = route; bad.nodes[0].attrs = RouterAttrs{0}; reject(bad, "top-k");
         bad = route; bad.nodes[0].attrs = RouterAttrs{5}; reject(bad, "top-k");
@@ -52,8 +52,8 @@ int main() {
         auto state = s.state("cache", {2,3}); auto initial = s.graph.states[state].initial_effect;
         auto data = s.value("data", DType::F32, {2,3}, Storage::Input);
         auto effect = s.value("written", DType::Effect, {1}); auto read = s.value("read", DType::F32, {2,3});
-        s.node(SemanticOp::StateWrite, {data,initial}, {effect}, StateAttrs{state});
-        s.node(SemanticOp::StateRead, {effect}, {read}, StateAttrs{state});
+        s.node(OpKind::StateWrite, {data,initial}, {effect}, StateAttrs{state});
+        s.node(OpKind::StateRead, {effect}, {read}, StateAttrs{state});
         auto states = s.finish({read});
         bad = states; bad.nodes[1].inputs = {initial}; reject(bad, "stale");
         bad = states; bad.nodes[0].attrs = StateAttrs{3}; reject(bad, "state ID");

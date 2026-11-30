@@ -27,53 +27,53 @@ void check_node(const Graph& g, const Node& n) {
         require(a.dtype == b.dtype && a.shape == b.shape, "shape/dtype mismatch");
     };
     switch (n.kind) {
-    case SemanticOp::Linear:
+    case OpKind::Linear:
         arity(2, 1); attr<NoAttrs>(n);
         typed(in(0), DType::F32, 2); typed(in(1), DType::F32, 2); typed(out(0), DType::F32, 2);
         require(in(0).shape[1] == in(1).shape[1] && out(0).shape == Dims{in(0).shape[0], in(1).shape[0]}, "linear axes [M,K] x [N,K]");
         break;
-    case SemanticOp::RMSNorm:
+    case OpKind::RMSNorm:
         arity(2, 1); typed(in(0), DType::F32, 2); typed(in(1), DType::F32, 1); same(in(0), out(0));
         require(in(0).shape[1] == in(1).shape[0], "norm scale width");
         require(std::isfinite(attr<NormAttrs>(n).epsilon) && attr<NormAttrs>(n).epsilon > 0, "norm epsilon");
         break;
-    case SemanticOp::RoPE: {
+    case OpKind::RoPE: {
         arity(2, 1); typed(in(0), DType::F32, 3); typed(in(1), DType::U32, 1); same(in(0), out(0));
         const auto& a = attr<RopeAttrs>(n);
         require(in(1).shape[0] == in(0).shape[0] && a.rotary_dim > 0 && a.rotary_dim % 2 == 0 && a.rotary_dim <= in(0).shape[2], "rope dimensions");
         require(std::isfinite(a.base) && a.base > 0, "rope base"); break;
     }
-    case SemanticOp::Softmax:
-    case SemanticOp::SiLU:
+    case OpKind::Softmax:
+    case OpKind::SiLU:
         arity(1, 1); attr<NoAttrs>(n); require(in(0).dtype == DType::F32, "float input"); same(in(0), out(0)); break;
-    case SemanticOp::ActMul:
-    case SemanticOp::ResidualAdd:
+    case OpKind::ActMul:
+    case OpKind::ResidualAdd:
         arity(2, 1); attr<NoAttrs>(n); require(in(0).dtype == DType::F32, "float input"); same(in(0), in(1)); same(in(0), out(0)); break;
-    case SemanticOp::Router: {
+    case OpKind::MoERouter: {
         arity(1, 2); typed(in(0), DType::F32, 2); typed(out(0), DType::U32, 2); typed(out(1), DType::F32, 2);
         auto k = attr<RouterAttrs>(n).top_k;
         require(k && k <= in(0).shape[1] && in(0).shape[1] <= UINT32_MAX, "top-k range");
         require(out(0).shape == Dims{in(0).shape[0], k} && out(1).shape == out(0).shape, "route tuple shape"); break;
     }
-    case SemanticOp::ExpertLinear:
+    case OpKind::ExpertLinear:
         arity(3, 1); attr<NoAttrs>(n); typed(in(1), DType::U32, 2); typed(in(2), DType::F32, 3); typed(out(0), DType::F32, 3);
         require(in(0).dtype == DType::F32 && (in(0).shape.size() == 2 || in(0).shape.size() == 3), "expert input rank");
         require(in(0).shape[0] == in(1).shape[0] && in(0).shape.back() == in(2).shape[2], "expert axes");
         require(in(0).shape.size() == 2 || in(0).shape[1] == in(1).shape[1], "route slots");
         require(in(2).shape[0] <= UINT32_MAX && out(0).shape == Dims{in(1).shape[0], in(1).shape[1], in(2).shape[1]}, "expert output axes"); break;
-    case SemanticOp::ExpertCombine:
+    case OpKind::ExpertCombine:
         arity(2, 1); attr<NoAttrs>(n); typed(in(0), DType::F32, 3); typed(in(1), DType::F32, 2); typed(out(0), DType::F32, 2);
         require(in(1).shape == Dims{in(0).shape[0], in(0).shape[1]} && out(0).shape == Dims{in(0).shape[0], in(0).shape[2]}, "combine axes"); break;
-    case SemanticOp::AttentionGQA: {
+    case OpKind::AttentionGQA: {
         arity(3, 1); typed(in(0), DType::F32, 3); typed(in(1), DType::F32, 3); same(in(1), in(2)); same(in(0), out(0));
         const auto& a = attr<AttentionAttrs>(n);
         require(in(0).shape[1] % in(1).shape[1] == 0 && in(0).shape[2] == in(1).shape[2], "GQA heads/dim");
         require(std::isfinite(a.scale) && a.scale > 0, "attention scale");
         require(a.position_offset <= in(1).shape[0] && in(0).shape[0] <= in(1).shape[0] - a.position_offset, "attention positions"); break;
     }
-    case SemanticOp::StateRead:
-    case SemanticOp::StateWrite: {
-        bool write = n.kind == SemanticOp::StateWrite; arity(write ? 2 : 1, 1);
+    case OpKind::StateRead:
+    case OpKind::StateWrite: {
+        bool write = n.kind == OpKind::StateWrite; arity(write ? 2 : 1, 1);
         const auto s = attr<StateAttrs>(n).state; require(s < g.states.size(), "state ID");
         typed(in(write ? 1 : 0), DType::Effect, 1);
         const auto& data = write ? in(0) : out(0);
@@ -133,10 +133,10 @@ void validate_graph(const Graph& g) {
             std::set<ValueId> outputs;
             for (auto id : n.outputs) require(id < g.values.size() && !defined[id] && g.values[id].storage == Storage::Temporary && outputs.insert(id).second, "duplicate producer/output");
             check_node(g, n);
-            if (n.kind == SemanticOp::StateRead || n.kind == SemanticOp::StateWrite) {
+            if (n.kind == OpKind::StateRead || n.kind == OpKind::StateWrite) {
                 auto s = std::get<StateAttrs>(n.attrs).state;
                 require(n.inputs.back() == versions[s], "stale or foreign state effect");
-                if (n.kind == SemanticOp::StateWrite) versions[s] = n.outputs[0];
+                if (n.kind == OpKind::StateWrite) versions[s] = n.outputs[0];
             }
             for (auto id : n.outputs) defined[id] = true;
         } catch (const std::invalid_argument& e) {
@@ -166,7 +166,7 @@ StateId GraphBuilder::state(std::string name, Dims shape) {
     auto id = static_cast<StateId>(graph.states.size());
     graph.states.push_back({id, DType::F32, std::move(shape), effect, std::move(name)}); return id;
 }
-void GraphBuilder::node(SemanticOp op, std::vector<ValueId> inputs, std::vector<ValueId> outputs, OpAttrs attrs, std::string role, int32_t layer) {
+void GraphBuilder::node(OpKind op, std::vector<ValueId> inputs, std::vector<ValueId> outputs, OpAttrs attrs, std::string role, int32_t layer) {
     graph.nodes.push_back({static_cast<NodeId>(graph.nodes.size()), layer, op, std::move(inputs), std::move(outputs), std::move(attrs), std::move(role)});
 }
 Graph GraphBuilder::finish(std::vector<ValueId> outputs) {

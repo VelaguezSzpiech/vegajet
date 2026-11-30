@@ -4,7 +4,7 @@
 #include <variant>
 
 namespace universal {
-// Additive semantic schema; the legacy Model/Op and fifteen-op ABI are unchanged.
+// Additive semantic schema; legacy Model/Op layouts and first fifteen op ordinals are unchanged.
 using ValueId = uint32_t;
 using StateId = uint32_t;
 using WeightId = uint32_t;
@@ -12,10 +12,6 @@ using NodeId = uint32_t;
 using Dims = std::vector<uint64_t>;
 enum class DType { F32, U32, Effect };
 enum class Storage { Input, Weight, Temporary };
-enum class SemanticOp {
-    Linear, RMSNorm, RoPE, Softmax, SiLU, ActMul, ResidualAdd, Router,
-    ExpertLinear, ExpertCombine, AttentionGQA, StateRead, StateWrite
-};
 struct ValueDesc {
     ValueId id;
     DType dtype;
@@ -47,7 +43,7 @@ using OpAttrs = std::variant<NoAttrs, NormAttrs, RopeAttrs, RouterAttrs, Attenti
 struct Node {
     NodeId id;
     int32_t layer;
-    SemanticOp kind;
+    OpKind kind;
     std::vector<ValueId> inputs, outputs;
     OpAttrs attrs;
     std::string role;
@@ -72,7 +68,7 @@ public:
     ValueId value(std::string name, DType, Dims, Storage = Storage::Temporary);
     ValueId weight(std::string name, Dims);
     StateId state(std::string name, Dims);
-    void node(SemanticOp, std::vector<ValueId> inputs, std::vector<ValueId> outputs,
+    void node(OpKind, std::vector<ValueId> inputs, std::vector<ValueId> outputs,
               OpAttrs = NoAttrs{}, std::string role = {}, int32_t layer = 0);
     Graph finish(std::vector<ValueId> outputs);
 };

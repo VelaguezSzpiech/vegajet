@@ -87,6 +87,18 @@ register before compilation; reject duplicate kinds and null callbacks. Adding
 an op extends the existing enum under contract review, not a second graph family.
 There is no registry implementation, plugin ABI or VM in this branch.
 
+Branch-only VJ-204 pre-integration: `ir/graph.hpp` adds a schema-2 typed SSA
+`universal::Graph` alongside the legacy `Model`; `ir/cpu.hpp` supplies an isolated
+CPU reference interpreter, not a registered device backend. It reuses `Family`
+and `OpKind`. Six appended kinds (Softmax, SiLU, ExpertLinear, ExpertCombine,
+StateRead, StateWrite) preserve the first fifteen ordinals and legacy structs.
+These additions are authorized for branch work, not an approved SDK contract;
+legacy lowering/dispatch does not gain support for them. Graphs are contiguous
+F32/U32 with explicit opaque state effects; weights are owned CPU bindings,
+not mapped payload pointers. Unsupported ops, malformed shapes and bindings
+throw `std::invalid_argument` before execution. See the plan's “Done in branch”
+section for the supported subset and replay limitations.
+
 ## Transport — `include/vegajet/transport.hpp`
 
 B5 owns the later-phase `Transport` adapter. Kinds: None, Bar0P2p, Sdma,
