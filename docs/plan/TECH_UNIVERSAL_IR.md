@@ -1,0 +1,1213 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# Universal IR: production implementation and parity plan
+
+**Scope:** VJ-204 (critical path), VJ-205, VJ-208, VJ-209, VJ-201 and VJ-110.
+**Source baseline:** `b962a2c43f026bc5d7e67f9a0a6b340792fb8a2f`.
+**Status:** implementation proposal grounded in that tree, not implementation or rig evidence.
+All line references below refer to that baseline. New files, types, flags, test targets
+and commands explicitly labelled **proposed** do not exist yet.
+
+## 1. Decisions, dependencies and acceptance
+
+1. First execute an Ornith layer graph using **the oracle's existing kernels, packed
+   weights, launch dimensions and numerical order**. Do not simultaneously replace
+   kernels, alter quantization, change TP partitioning and replace the runner.
+2. Keep the semantic graph separate from physical storage and dispatch selection.
+   The same graph must support a slow CPU interpreter, existing optimized GPU
+   bindings, and the draft descriptor VM. The VM is not a prerequisite for the
+   first exact layer replay.
+3. VJ-204 closes only after the entire Ornith path, not just a synthetic graph or
+   one layer, passes 129/129 token parity and the performance gate. Intermediate
+   byte comparisons are stronger diagnostics, not substitutes for that gate.
+4. AutoPack, AutoCut and `fit` consume **one VJ-200 solver result**. Do not grow a
+   second solver in the universal runner. Existing estimators are adapters until
+   they are reconciled with VJ-200.
+5. A cold expert is a placement decision; a pruned expert is a semantic change.
+   They must never share a zero-expert sentinel or an ambiguous routing ID.
+6. Unsupported layouts, missing kernels, absent scores and unqualified transport
+   produce explicit errors, never identity ops, fabricated predictions or a quiet
+   fallback that is reported as an IR success.
+
+### 1.1 Required gates, not aspirational benchmark claims
+
+| Task | Acceptance to preserve | Evidence required |
+|---|---|---|
+| VJ-110 | Flags default OFF; CI green | Default/opt-in build matrix; unchanged oracle output; staged-code inventory |
+| VJ-204 | 129/129 parity; at most 1% performance loss | Full reference token dumps, exact-layer reports, matched golden performance JSON, ELF audit |
+| VJ-205 | Logit cosine at least 0.9999 across four families | Full-vocabulary, teacher-forced logits against independent references; model and quant digests |
+| VJ-208 | Measured tok/s within ±10% of plan | Forced-cold correctness plus measured activation shipping, unpack, compute and return costs |
+| VJ-209 | At least two MoE models pass measured gates | Ornith plus conventional Qwen3-MoE, measured quality/speed, refusal and capacity-mode results |
+| VJ-201 | At least 175 tok/s; cold start at most 60 s; prediction ±10% | Ornith reference rig; separate cache-miss and cache-hit timings; plan versus measured report |
+
+Sources: `backlog/ISSUES_v3_SPRINT.csv:12-23`. Additional spec obligations remain:
+AutoPack Ornith 129/129, a two-card 16-GiB-class Qwen3-30B-A3B load, and mixed-card
+aggregate bandwidth at least 95% of measured sum (`docs/specs/AUTOPACK.md:47-51`).
+AutoCut requires speed at least 90% of the quality-qualified fully resident
+counterfactual; quality at least 98% of the BF16/Q8 reference, mean KLD at most
+0.02, and no task drop over four points (`docs/specs/AUTOCUT.md:8-12,60-67`).
+Measured speed must be within ±10% of prediction at two measured RAM bandwidths;
+quality prediction error must be within 0.5 points after scoring exists.
+
+Every changed kernel: **0 B private segment/scratch spill**; every rig job:
+**0 UE / 0 DE delta in all six RAS blocks**. At most 1% throughput loss unless
+explicitly approved by the owner (`AGENTS.md:12-18`). Use `--max-drop 1.0`, not
+the regression tool's looser 2% default. A pack that changes weight values needs
+quality evaluation as well as correctness tests. No new runtime ROCm dependency.
+
+The critical dependency chain is contracts → VJ-204 → VJ-205 → VJ-209
+(`docs/masterplan/03_ROADMAP_v3_SPRINT.md:21-27`). VJ-201 follows VJ-200;
+VJ-209 additionally waits for measured scores VJ-206, solver VJ-207 and CPU path
+VJ-208. CPU-path development can proceed beside VJ-204 without modifying its math.
+
+### 1.2 Prerequisites that are missing or ambiguous in this tree
+
+* `AGENTS.md:8-10` requires `docs/CONTRACTS.md` and `CODEOWNERS`; neither is tracked
+  at the inspected baseline. Before production code changes, land VJ-100/VJ-104
+  and obtain lane ownership. Signatures in this plan are proposals for that
+  review, **not permission to change frozen contracts**. Existing model and engine
+  interfaces remain unchanged wherever possible.
+* `AGENTS.md:17` names `scripts/privacy_audit.sh`, but the actual tracked audit is
+  `tools/privacy_audit.sh`. Use the latter; fix the policy pointer separately.
+  The full audit currently stops at `unexpected non-file: CLAUDE.md`: that tracked
+  entry is a symlink, which the script rejects (`tools/privacy_audit.sh:38-40`).
+  This is a pre-existing gate blocker, not a document privacy finding. Audit the
+  new document separately and report the full-audit failure; do not modify an
+  unrelated tracked link merely to force a green result.
+* The model interface comment calls it a five-method contract, but the actual
+  virtual surface includes `name()` (`core/model_interface.hpp:48-61`). Preserve
+  the actual header, not its abbreviated description.
+* Brief B3 requests a two-block VM and four-family correctness, while the actual
+  draft has attention/FFN/**aux** entries and an MLA implementation. Keep the aux
+  entry as an explicitly experimental correctness vehicle; reaching the brief's
+  two-block resource target is a separate measured optimization, not a renaming.
+* To avoid weakening “four families”, qualify the four existing structural
+  families (DenseGQA, PureMoE, HybridGDNMoE, SparseMLAMoE), **plus** a gpt-oss
+  MXFP4 case within PureMoE. If MLA remains a flag-only stub, report VJ-205 as
+  incomplete for the structural four-family gate; do not count a second pure-MoE
+  model as a completed MLA family. Obtain an explicit contract clarification if
+  the owner intends a different acceptance matrix.
+
+## 2. Current implementation: what can actually be reused
+
+### 2.1 VJ-204 / VJ-205: IR, VM and model execution
+
+| Source | Current behavior | Consequence |
+|---|---|---|
+| `universal_draft/core/universal_ir.hpp:8-16` | Fifteen abstract op kinds; four family tags; weight tensors have name, shape and disk type; ops have numeric value IDs, tags and launch hints | No activation type table, tensor-role binding, layer ID, state effects, explicit routing tuple or physical layout |
+| `universal_draft/core/universal_ir.cpp:13-29` | Validates some metadata and tensor-role substrings; infers family from names | Not a schema-complete architecture parser; substring matching cannot establish semantics |
+| `universal_draft/core/universal_ir.cpp:30-41` | Emits a repeating skeleton, including per-layer post-norm/quant; attention consumes `qkv` plus KV output; no embedding/output head or explicit attention output projection | Do not treat the skeleton as the Ornith graph; resolve Q after RoPE explicitly and import the actual residual/norm order |
+| `universal_draft/core/emit_bytecode.cpp:29-71,94-125` | Binder callback supplies actual addresses; op/opcode checks and fused tags exist; AR must be host-decomposed | Useful descriptor infrastructure, but no real-model binder; local fused AR opcode is not cross-rank communication |
+| `universal_draft/core/emit_bytecode.cpp:74-91` | Separate attention, FFN and aux opcode ownership | Preserve ownership checks and reject unsupported opcodes rather than falling through |
+| `universal_draft/ops/vj_universal_vm.hip:278-335` | Ordered one-op launches provide inter-workgroup ordering; separate VM entries implement subsets | Not a safe arbitrary-length persistent interpreter; a host barrier is not a device-wide spin barrier |
+| `universal_draft/ops/vj_vm_cpu.cpp:57-306` | CPU descriptor interpreter includes F32, packed GEMV, routing, GDN, attention, KV and combination cases | Reuse low-level reference routines, but add independent semantic-graph checks, real shapes and state fixtures |
+| `universal_draft/core/tiny_execution.cpp:44-91,106-188,336-399` | Synthetic weights/data and private binding; executes bytecode and compares a separate tiny reference, including routing/state | Real numeric CPU coverage, not execution of model tensor payloads |
+| `universal_draft/core/tiny_execution.cpp:403-539` | Small sharded execution with host reductions and wrong-slice negative control | Good collective test pattern; not production TP ownership or a throughput claim |
+| `universal_draft/core/workspace_packer.cpp:9-24` | Checked interval placement, 256-byte local alignment and final arena alignment; graph overload assigns hidden-width F32 requests and attention scratch | Reuse interval packing, replace guessed buffer sizes and add event-completion lifetimes |
+| `universal_draft/tests/test_plug_and_play_e2e.cpp:33-129` | Tiny metadata fixtures, budget/shard checks and synthetic numeric tests | These do not establish any real-model logits or 129-token reference parity |
+| `tests/test_universal_vm_gpu.cpp:29-191` | Device microtests for descriptors using KFD; environment can return skip | Not end-to-end Ornith execution; successful CTest with a skipped GPU test is not evidence |
+| `CMakeLists.txt:586-627` | `vegajet_universal`, four CPU test executables and GPU VM test already build from the draft | Extend these targets; avoid copying a second draft library |
+
+The production model plugin is `models/ornith/ornith_model.hpp`, loader is
+`models/ornith/ornith_loader.cpp`, graph emitter is
+`models/ornith/ornith_runner.cpp`. `OrnithModel::load` classifies tensors, selects
+attention/GDN shards and budgets KV/state (`ornith_loader.cpp:216-307`); it is
+not a replacement for the live runner's packed-weight ABI. Its coarse graph
+uses `ops::OpGraph` (`ornith_runner.cpp:20-150`), whose descriptors have dimensions,
+rank and a weight name but no SSA buffers or state ownership (`ops/op_desc.hpp:40-52`).
+
+The actual GPU oracle is `models/ornith/ornith_gpu.cpp`: live load/run begins at
+line 949, kernel handles at 302-456, fused Q4-A8 upload at 469-505. It contains
+important numerical and layout choices that a generic repacker must not silently
+replace. It also **already has a serving engine**: `generate` at 9581-9608 and
+`register_ornith_serve_engine` at 9639-9666. The “no streaming engine exists”
+comment in `core/engine_factory.hpp:8-11` is stale; do not build a second worker
+just because that comment says so. CPU-only registration is intentionally empty
+at `ornith_gpu.cpp:88`.
+
+### 2.2 VJ-110: oracle and fixtures
+
+Existing layer capture writes selected stage boundaries for layer 0 and the GQA
+layer (`ornith_gpu.cpp:3760-3778,4229-4241,4273-4279,4753-4760`); fixture generation
+and its manifest are at `6187-6287`. Hidden-state dumping is at `7029-7068`.
+These are useful capture points, not a complete every-layer, every-state trace.
+The checked-in built-in reference is only a gated 32-token code sample, with a
+32-token prose sample explicitly informational
+(`models/ornith/ornith_golden.hpp:2-21`). It cannot prove the required 129/129.
+VJ-105 must supply and freeze the exact 129-token/case manifest and legacy dumps;
+the new wrapper must reject the built-in 32/32 as insufficient rather than silently
+promote it to a full reference gate.
+`docs/TESTING_FRAMEWORK.md:19-58` describes CPU, module and full-commit tiers.
+Freeze numerical behavior, not an imaginary absence of instrumentation.
+
+### 2.3 VJ-208: existing host/offload primitives and limitations
+
+* `core/moe_offload.hpp:5-24` describes expert-file staging/placement; arena pinning
+  uses `mlock` (`core/moe_offload.cpp:678-733`), and `fetch` reads expert blobs
+  (`1104` onward). This is **weight staging**, not hidden-state shipping with CPU
+  execution and asynchronous GPU return.
+* `core/offload/host.cpp:29-46,67-109,128-145` already has NUMA/pinning setup,
+  AVX2 integer-dot unpack, scalar reference, CPU feature dispatch and worker rings.
+  Extend it. Do not advertise AVX-512 as present. SIMD packing must agree with
+  `Matrix` strides/format, not assume a contiguous source tensor.
+* `core/offload/executor.cpp:14-46` tries hot/fetch/L2/L3 backends and can instantiate
+  a CUDA tier; `end_step` adjusts frequency every eight steps (`48-59`). New AMD
+  execution must select a CPU-only backend explicitly, not inherit CUDA environment
+  fallback. `TableExecutor` consumes a fetched row synchronously (`90-100`).
+* `models/ornith/ornith_offload.hpp:9-79` is an experimental **Down-only** path:
+  hard-coded 256 experts, 48 layers and top-8; remaps cold IDs to a zero expert,
+  downloads intermediate quantized activations and adds a CPU correction. Its
+  comments require drained queues. This is neither generic full-FFN offload nor
+  the future overlap protocol. Reuse its numerical test cases, not its indexing.
+* `core/moe_lru_cache.cpp:50-137,210-250` implements admission, route-to-slot
+  mapping, commit/pin/unpin and resize/rebalance. Slot residency/eviction is
+  separate from semantic expert IDs; VJ-306's adaptive promoter must not become
+  a hidden dependency of VJ-208.
+* `core/kfd_runtime.hpp:280-359` exposes initialization, module loading, userptr
+  pinning and synchronous/asynchronous **kernel dispatch**, plus blocking upload
+  and download. `alloc_userptr_pinned` is at 334. There is no public asynchronous
+  SDMA-copy completion API here. `mlock` alone does not establish a GPU mapping.
+
+### 2.4 VJ-201 / VJ-209: planning, sharding, repacking and serving
+
+* `core/sharder.cpp:10-48` implements largest-remainder apportionment, row snapping
+  and expert splitting; attention/GDN helpers begin at `57` and `89`. Reuse these
+  legal-unit boundaries, but validate capacities per rank after rounding.
+* `core/quant_repacker.hpp:2-6` defines decoder/native pack concepts and the
+  roofline intent; its implementation and registry are production host machinery.
+  The draft's MXFP4 decoder is separate
+  (`universal_draft/core/universal_quant.cpp:9-28`): 32 values in 17 bytes,
+  exponent byte and split-nibble E2M1 payload. Register a validated bridge rather
+  than introduce another incompatible decoder.
+* `core/rig_planner.hpp:37-96` already has a metadata summary, **homogeneous**
+  `RigSpec`, per-type decisions and a fit/offload estimate. It is not yet a
+  heterogeneous VJ-200 quality/traffic/latency solver. `plan_rig` and draft
+  `onboard::plan` cannot independently decide AutoCut policy.
+* `core/model_interface.hpp:22-60` separates device-free load/graph emission from
+  execution; preserve it. `core/engine_interface.hpp:48-56` is the streaming
+  interface to preserve, including callback cancellation.
+* `core/engine_factory.cpp:13-16` overwrites providers by architecture. Register
+  exactly one dispatching provider per architecture; do not let static-init order
+  decide between legacy and IR. `create` verifies a nonempty engine (`30-58`).
+* `cli/serve_cmd.cpp:220-227` fills `EngineSpec` and creates the provider; it
+  currently has model/architecture/GPU indices/TP/context/module directory, not
+  AutoPack/AutoCut policy (`core/engine_factory.hpp:26-33`). This is the wiring seam.
+
+## 3. Typed semantic graph (VJ-204 foundation, reusable by all tasks)
+
+### 3.1 Format and ownership
+
+Extend `universal_draft/core/universal_ir.hpp` in namespace `universal`; do not
+serialize raw C++ objects, `std::variant`, pointers or `size_t`. The in-memory
+schema is version 2. A canonical JSON **debug representation** is stored in
+`graph.ir.json`; it is not executable input from an untrusted cache. Production
+load reconstructs and validates the graph from GGUF metadata plus an approved
+plan. Use fixed-width IDs and stable op strings in debug files.
+
+Proposed core types (their complete declarations belong in the indicated header):
+
+```cpp
+using ValueId = uint32_t;
+using WeightId = uint32_t;
+using StateId = uint32_t;
+using NodeId = uint32_t;
+enum class DType { F32, F16, I8, I32, U32, Q8Blocks, Route, Effect };
+enum class Storage { Input, Constant, Temporary, Persistent, HostPinned };
+struct ValueDesc {
+    ValueId id;
+    DType dtype;
+    std::vector<uint64_t> shape;       // specialized concrete dimensions
+    std::vector<uint64_t> byte_strides;
+    Storage storage;
+    std::string debug_name;
+};
+struct WeightRef {
+    WeightId id;
+    std::string tensor_name;
+    uint32_t source_type;
+    std::vector<uint64_t> source_shape;
+    uint64_t source_offset, source_bytes;
+};
+struct Node {
+    NodeId id;
+    int32_t layer;                    // -1 for embedding/head
+    SemanticOp kind;
+    std::vector<ValueId> inputs, outputs;
+    std::vector<WeightId> weights;
+    std::vector<StateId> reads, writes;
+    OpAttrs attrs;                    // typed variant described below
+};
+struct Graph {
+    uint32_t schema_version = 2;
+    Family family;
+    std::vector<ValueDesc> values;
+    std::vector<WeightRef> weights;
+    std::vector<StateDesc> states;
+    std::vector<Node> nodes;
+    std::vector<ValueId> inputs, outputs;
+};
+```
+
+`SemanticOp` is the op set in §3.2. `OpAttrs` is a closed variant of
+`EmbedAttrs`, `NormAttrs`, `LinearAttrs`, `RopeAttrs`, `AttentionAttrs`,
+`GdnAttrs`, `RouterAttrs`, `ExpertAttrs`, `CollectiveAttrs`, `QuantAttrs`,
+`ViewAttrs` and `NoAttrs`, not a string-keyed bag. `StateDesc` contains ID,
+kind (`KV`, `GdnMatrix`, `ConvHistory`, `Position`, `Replay`), dtype, shape,
+slot count and lifetime policy. Runtime sequence/slot IDs select a state instance;
+weights and immutable graph may be shared, mutable state may not.
+
+IDs refer to tables, never to addresses; ID 0 is an ordinary declared value,
+not an implicit input/output sentinel. Each value has one producer or is declared
+as an input/constant. Each node has a stable `(layer, role, ordinal)` debug key
+that survives fusion via an origin list. Weight axes follow explicit GGUF
+`ne[]` interpretation; record mathematical `[out,in]` versus disk axes instead
+of reversing dimensions heuristically. Preserve tied embedding/head references.
+
+Example debug node, after specialization to a tiny case:
+
+```json
+{
+  "id": 17, "layer": 0, "op": "ExpertGateUp",
+  "inputs": [12, 15, 16], "outputs": [18, 19], "weights": [31, 32],
+  "attrs": {"top_k": 2, "expert_count": 4, "activation": "silu",
+            "accumulation": "oracle", "route_order": "selected_slot"},
+  "origin": ["0.ffn.gate", "0.ffn.up"]
+}
+```
+
+Here 15 is IDs `[M,K]`, 16 is probabilities `[M,K]`; placement is not encoded by
+changing either ID. The CPU interpreter can execute the node without device VAs.
+No shape is inferred from its role string.
+
+### 3.2 Minimum semantic op set and attributes
+
+| Op | Inputs → outputs and checks | Required attributes/state |
+|---|---|---|
+| `Embed` | token IDs `[M]` → hidden `[M,D]` | vocabulary, source weight, tied-head mapping |
+| `RMSNorm` | x `[M,D]`, optional residual → normalized `[M,D]` | exact epsilon, scale, norm domain, cast point; do not assume RMSNorm for LayerNorm models |
+| `Linear` / `BiasAdd` | x `[M,K]`, W `[N,K]` → y `[M,N]` | bias optional, accumulation/order, explicit row/column axes and partial-sum status |
+| `Split` / `Concat` / `View` | typed shape/stride transform | axis, ranges; checked alias lifetime; no implicit copying |
+| `QKNorm` | Q/K per head → Q/K | separate weights/epsilon and Q versus K head counts |
+| `RoPE` | Q/K and positions → rotated Q/K | rotary dimension, base, scaling/YaRN parameters, interleaved versus split-half, positional offset |
+| `KVWrite` | K/V, positions, state → effect | page geometry, quant dtype, slot map, bounds; exactly one owner writes each page region |
+| `AttentionGQA` | rotated Q, KV state and mask → context | Q/KV heads, head dims, scale, causal/sliding window, sink/bias semantics if present; state-write dependency |
+| `GdnConv` / `GdnStep` / `GdnChunk` | projected streams/gates, conv/matrix state → mixed output and state effect | groups, heads, dimensions, conv width, gate transforms, checkpoint/replay order |
+| `Router` | normalized x and gate W → IDs `[M,K]`, probabilities `[M,K]` | expert count, top-k, softmax/sigmoid policy, pre/post-top-k normalization, correction bias, deterministic tie break |
+| `ExpertGateUp` | x, IDs, probabilities → gate/up `[M,K,F]` | gate/up expert axes; both tensors refer to identical semantic expert IDs |
+| `ActMul` | gate/up → activated `[M,K,F]` or dense `[M,F]` | SiLU/SwiGLU or model-defined activation/clamp; rounding/quantization point |
+| `ExpertDown` | activated, IDs → per-route outputs `[M,K,D]` | down weight, local shard range; **not** pre-summed completion-order output |
+| `ExpertCombine` | per-route outputs, probabilities, optional shared output → `[M,D]` | selected-slot reduction order, exactly-once weighting, shared gate policy |
+| `ResidualAdd` | two equal shapes → sum | operand order, dtype and cast; distinguish pre/post norm |
+| `AllReduce` / `AllGather` | local partial → replicated/global value | group/rank layout, algorithm and deterministic accumulation order; TP1 identity only where proven |
+| `Quantize` / `Convert` | typed float → quant payload plus scales, or cast | block size, rounding, saturation, scale dtype, asymmetric offset and packed layout |
+| `FinalNorm` / `LmHead` / `Sample` | hidden → full or sharded logits → token | norm math, vocab offset, deterministic argmax ties and sampling seed/state |
+| `AttentionMLA` | Q/latent/rotary streams → context | latent ranks, projection weights and latent cache layout; experimental until real logits pass |
+
+`FinalNorm` and `LmHead` may canonicalize to `RMSNorm` and `Linear`, but retain
+model-level debug origins. Sampling is a host step, not a fake GEMV output.
+A physical `Barrier`/`EventWait` is introduced only after scheduling; do not emit
+an arbitrary semantic `GridBarrier` for every layer.
+
+The frontend must read every supported architecture's actual math: separate
+Q/K/V and attention output projection, optional QK norm, optional shared experts,
+router normalization, GDN versus GQA layer schedule, final norm and vocab head.
+The current blanket post-norm/quant in the draft is **not** a specification.
+
+### 3.3 Graph validation before packing or dispatch
+
+Implement checked element/byte arithmetic; reject zero/overflow dimensions,
+out-of-range IDs, duplicate producers, use-before-definition, cycles, incompatible
+broadcasts, incorrect matrix axes, invalid top-k, and inconsistent expert axes.
+Validate head counts/head dimensions and rotary dimensions per layer, not only
+`hidden / heads`. Every state write has an effect edge; each reader must consume
+the correct state version. Reject unsupported bias/window/activation semantics
+rather than silently omitting them. Validate source byte ranges against tensor
+payload extent before any mmap pointer is formed.
+
+`Quantize` has two outputs (payload and scales); `Router` has two outputs; state
+updates have explicit effect outputs. A single hidden-width output per op cannot
+represent these. Reject sharding decisions that mix route-slot IDs with expert IDs.
+
+## 4. Lowering, binding, workspace and first exact Ornith execution
+
+### 4.1 Ordered passes and their contracts
+
+The compiler is a sequence of pure, individually testable transformations:
+
+1. **Parse metadata + resolve tensor roles.** `build_ornith_graph` reads the real
+   loader's hparams/roles but emits full SSA and state effects. Required/optional
+   roles are architecture tables, not global substring scans. No tensor payload
+   reads during dry-run. Emit an error naming architecture/layer/role.
+2. **Verify and specialize.** Bind `(M, context capacity, phase, slot geometry)`;
+   materialize shapes for M=1, verify batches and prefill. The current draft's
+   M restrictions (`universal_ir.cpp:14`, `workspace_packer.cpp:9`) are not universal
+   model limits. Unsupported shapes must get a supported chunk schedule or fail.
+3. **Choose layouts/quant policy.** Consume the approved VJ-200 plan. For the
+   initial exact backend, use the oracle's existing packed blobs and scale planes
+   unchanged. Record strides, padding, swizzle, block width, offset and alignment.
+4. **Shard.** Apply row/column/head/group/expert ranges. Insert reductions after
+   column-partial projections (attention output and FFN down where required),
+   not a generic unconditional AllReduce once per layer. Shared experts keep their
+   own TP policy. TP1 removes only true identity collectives.
+5. **Recognize exact fusions.** AR→Residual→RMS→Quant;
+   QKV→QKNorm→RoPE→KVWrite; Router/shared→GateUp→ActMul→Down. Match by def-use,
+   exact attrs, dtype, single-use/alias checks and effects, not adjacent tags.
+   Retain origin lists and an unfused debug mode. Fusion cannot change reduction
+   order or discard a tensor needed by a debug tap. Ordinary attention output
+   projection remains explicit even when fused into a larger launch.
+6. **Schedule effects and resources.** Produce ordered GPU dispatch, CPU job,
+   copy, collective and event-wait nodes. Host-to-device and cross-rank effects
+   are not “implemented” by the local VM AR opcode. Prohibit device-wide spinning
+   barriers whose participants exceed residency.
+7. **Plan storage.** Derive intervals from scheduled uses and completion events;
+   reserve persistent state, weights, host rings and transport scratch separately.
+8. **Select kernel + bind args.** Resolve code object/symbol and ABI; validate
+   shapes, rank-local ranges, alignment, grid/workgroup/LDS/split-K and resources.
+   Fill pointers only after the plan is complete. Fail closed if no exact binding.
+9. **Validate executable plan.** All reads initialized, all effects dominated by
+   required waits, no cross-request state alias, every kernel audited, all copies
+   within mapped regions, all outputs defined. Then allocate/upload/execute.
+
+Proposed functions in `universal_draft/core/compiler.hpp` and small matching
+implementation files (`validate.cpp`, `specialize.cpp`, `lower.cpp`):
+
+```cpp
+bool validate_graph(const Graph&, Diagnostic&);
+bool specialize_graph(const Graph&, const StepShape&, Graph&, Diagnostic&);
+bool lower_graph(const Graph&, const CompileOptions&, const PlacementPlan&,
+                 LoweredPlan&, Diagnostic&);
+bool validate_plan(const LoweredPlan&, Diagnostic&);
+```
+
+`Diagnostic` has code, layer, node, rank, role and message (no tensor contents or
+private device identifiers). `StepShape` has phase, M, context capacity and slots.
+`CompileOptions` has backend, fusion policy, oracle numerical policy and ISA.
+`PlacementPlan` is the approved solver result adapted to graph IDs. `LoweredPlan`
+contains layout records, scheduled steps, workspace requests, bindings and origins.
+These definitions belong in `compiler.hpp`/`lowered_plan.hpp`; use an explicit
+error return, not a “valid iff ops nonempty” convention for every stage.
+
+Keep the current draft `Model lower_gguf(...)` API for its existing synthetic
+consumers during migration; it must not be silently reinterpreted as this typed
+schema. Add `bool lower_gguf_graph(const GgufFile&, const LoadOptions&, Graph&,
+Diagnostic&)` in `compiler.hpp`, delegating to the reviewed architecture builder.
+Migrate callers one test target at a time; remove the compatibility model only
+in a later, separately reviewed API change.
+
+Add `universal_draft/core/cpu_interpreter.{hpp,cpp}` with
+`bool interpret(const Graph&, CpuBindings&, CpuState&, CpuTrace*, Diagnostic&)`.
+`CpuBindings` maps declared graph inputs and weight IDs to typed host spans and
+validated packed-layout views. `CpuState` owns slot-indexed KV/GDN/conv storage;
+`CpuTrace` receives the same node-origin keys as the GPU trace. Every op validates
+its spans before execution. Use scalar, explicitly ordered implementations as
+the semantic reference, selectively reusing checked decoder helpers from
+`vj_vm_cpu.cpp`, not its device descriptor binding. Implement the whole supported
+tiny-layer op set, including embedding/head, projections, attention masks, router,
+shared/routed FFN and recurrent state; reject an unsupported op, never return its
+input unchanged. The CPU evaluator is slow by design and never opens a device.
+
+### 4.2 Kernel registry and executor
+
+Add `universal_draft/core/kernel_registry.{hpp,cpp}` and
+`universal_draft/core/executor.{hpp,cpp}`. Keep the existing descriptor VM intact
+while building the independent dispatch backend. Proposed boundary:
+
+```cpp
+struct KernelKey { SemanticOp op; Backend backend; uint32_t layout_id;
+                   Phase phase; uint32_t numerical_policy; };
+struct KernelBinding {
+    std::string module, symbol;
+    uint32_t abi_version, kernarg_bytes, alignment;
+    LaunchShape launch;
+    std::vector<NodeId> origins;
+};
+bool select_kernel(const LoweredNode&, const KernelCatalog&,
+                   KernelBinding&, Diagnostic&);
+bool bind_kernel_args(const KernelBinding&, const BindingContext&,
+                      void* args, size_t capacity, Diagnostic&);
+bool execute(const ExecutablePlan&, ExecutionContext&, TraceSink*, Diagnostic&);
+```
+
+`KernelCatalog` owns audited `kfd::LoadedKernel` handles, code digests and legal
+shape predicates. `BindingContext` resolves weight/value/state IDs to mapped
+allocations for one rank/slot. `LaunchShape` contains grid, workgroup and dynamic
+LDS. `ExecutablePlan` owns immutable bindings and arg templates; `ExecutionContext`
+owns runtime, sequence state, scratch, events and cancellation state. Arg blocks
+use explicit ABI PODs plus `static_assert` size/offset tests; never memcpy `Node`.
+
+Initial catalog entries reuse modules in `docs/TESTING_FRAMEWORK.md:8-15`:
+`vj_ornith_ar`, `vj_ornith_gemm`, `vj_ornith_attn`, `vj_ornith_moe`,
+`vj_ornith_moe_m1`, `vj_ornith_vocab`. Build a checked-in symbol/ABI table from
+the actual `ornith_gpu.cpp:302-456` handle set and its load calls; use exact
+existing symbols, never generate a symbol by concatenating an op name. Reuse
+kernel arg declarations under `ops/kernels/`; if a POD currently lives inside the
+oracle, duplicate only the immutable ABI declaration into a reviewed shared
+header with static layout tests, not the numerical orchestration code.
+
+For VM-backed entries, bridge `DescriptorBinder` in
+`universal_draft/core/emit_bytecode.hpp:11-16`; preserve validation in
+`emit_bytecode.cpp:50-70`. Upload the descriptor and auxiliary POD payloads to
+GPU-accessible allocations; CPU addresses in tiny tests cannot be copied to a
+GPU descriptor. Use `plan_device_segments` and ordered dispatch boundaries;
+never dispatch a host-only barrier to a device kernel. Preserve descriptor ABI
+version separately from graph schema and cache schema.
+
+Resource targets for a future two-entry VM remain per B3: text below 24 KiB,
+at most 64 VGPR and zero spill. Do not add all GDN/MLA/CPU-copy handling to a
+single giant device switch merely to satisfy the name “two-block”. During VJ-204,
+exact optimized-kernel bindings may be enabled while VM lowering stays opt-in;
+this closes the real-model IR runner, **not** the final zero-model-specific-kernel
+migration. Record that remaining B3 work explicitly. Default selection changes
+only after the full performance gate.
+
+### 4.3 Workspace planning that matches execution
+
+Retain interval packing in `workspace_packer.cpp:9-14`, replace its graph-overload
+request derivation at `16-22`. Add:
+
+```cpp
+bool derive_buffer_requests(const LoweredPlan&, const StepShape&,
+                            std::vector<BufferRequest>&, Diagnostic&);
+bool plan_memory(const LoweredPlan&, const MemoryBudgets&,
+                 MemoryPlan&, Diagnostic&);
+```
+
+`MemoryPlan` records allocation class, rank, offset, bytes, alignment, birth event,
+last-consumer completion, alias group and persistent owner for every buffer.
+Calculate bytes from dtype/block geometry and padded strides, not `hidden * 4`.
+Separate Q/K/V widths, intermediate FFN size, selected-expert dimension, router
+IDs/probabilities, split-K partials, KV scratch, logits and collective flags.
+
+* Weights and `.vjpack` offsets are immutable, with stable tensor/rank mapping.
+* KV pages, GDN matrix/conv history, replay/checkpoints and position counters
+  persist across steps. They are never interval-colored against transient values.
+* A debug output stays live through the trace download completion. Cold input
+  stays live through D2H completion and CPU consumption; cold result through H2D
+  completion and GPU combination. Reuse at host enqueue time is a use-after-free.
+* Local scratch is at least the existing 256-byte alignment; DMA/cache regions
+  follow their own stronger requirements. Round final arenas, pack shards and
+  pinned slot regions to their recorded alignment (pack shard alignment 2 MiB).
+* Budget weights + exact scratch + KV/state + code/kernargs/signals + transport
+  buffers + reserve **per card**. Uneven BW partitioning does not excuse a card
+  exceeding capacity. Feed exact memory requirements back to the shared solver;
+  use a bounded, deterministic re-plan, fail if no feasible fixed point.
+* CPU tests walk every lifetime boundary, inject overflow/aliases, and prove
+  no simultaneously live overlapping ranges except approved views.
+
+### 4.4 Fastest path to the first bit-exact parity result
+
+Do **not** begin with a new universal GEMM. Use a golden-stage adapter:
+
+1. Pin the oracle commit, build flags, modules, token input and all run flags.
+   Capture existing layer-0 GDN+MoE and GQA fixtures, including packed weights.
+2. Add `tests/test_ir_layer_gpu.cpp` (**proposed**) which loads those bytes into
+   KFD allocations, constructs one typed layer graph, binds the existing kernels
+   and compares every named output to the fixture. The first target is M=1 on
+   one card, no pruning, no cold experts, no draft and no changed quant layout.
+3. Validate norm/quant bytes first, then projection, GDN or GQA, router IDs/weights,
+   expert mid/down, residual, and next-layer input. Match oracle fusion boundaries
+   before comparing finer unfused operations; fused and unfused math may round
+   differently even if mathematically equivalent.
+4. Expand capture to a typed manifest and all layer boundaries with a small,
+   default-disabled trace hook. Replay a chosen layer with the **oracle input and
+   pre-state**, compare post-state too. Teacher forcing prevents an earlier
+   token error from poisoning every subsequent layer.
+5. Add embedding/final norm/head and replay the whole stack at TP1. Then use the
+   same rank layouts and reduction schedule as the oracle at TP2/TP3; start with
+   the first divergent rank before debugging the collective.
+6. Expand M through 1, 5, 16, 128, 512; exercise long-context page transitions,
+   GDN state advance/reset and verification/replay. Preserve tree/draft behavior
+   before claiming parity for those modes; keep unimplemented modes disabled.
+7. Run the actual reference sequence gate, then performance. Only now evaluate
+   replacing any catalog entry by the generic VM one at a time.
+
+A layer-capture-only test is an intermediate milestone. The final 129/129 gate
+must exercise loading, graph construction, state evolution, sampling and output.
+
+## 5. Task-specific implementation contracts
+
+### 5.1 VJ-110 — freeze the oracle; flags and controlled staging
+
+Add `docs/plan/ORNITH_ORACLE.md` and an artifact manifest with source commit,
+compiler/build options, module hashes, model digest, tokenizer metadata, exact
+input IDs, generation settings and numerical environment. Keep weights and
+activation dumps out of git. Record the **actual** oracle kernel choices, including
+M-dependent paths. A stale benchmark label must not stand in for these choices.
+
+Proposed CMake options, all default OFF:
+
+* `VEGAJET_ENABLE_IR_RUNNER`: compile experimental real-model IR dispatch.
+* `VEGAJET_ENABLE_IR_VM`: permit generic descriptor VM bindings.
+* `VEGAJET_ENABLE_AUTOPACK_SERVE`: allow the VJ-200 plan/cache loader in serving.
+* `VEGAJET_ENABLE_AUTOCUT`: compile graph-level placement/pruning.
+* `VEGAJET_ENABLE_CPU_COLD`: compile the activation-shipping path.
+
+Proposed explicit runtime `--engine legacy|ir`, default `legacy`. Reject `ir`
+when not compiled; report the selected backend in each result. Do not overload
+an old experimental environment variable with a different meaning. Staged
+sidecar imports need base commit, file inventory, diff review and test evidence;
+a file named READY or an old handoff report is not new-tree evidence.
+
+Leave `ornith_gpu.cpp` monolithic. Allowed edits are narrow backend selection or
+trace/provider seams, independently reviewed and default-disabled; no math,
+layout or scheduling cleanup. Prefer a wrapper outside it. Trace hooks must
+first reproduce the old output byte-for-byte; never regenerate golden data from
+the candidate to make a test pass. CI builds default and opt-in combinations.
+
+### 5.2 VJ-204 — Ornith frontend and engine adapter
+
+Add `models/ornith/ornith_ir.{hpp,cpp}` for metadata-only graph construction:
+
+```cpp
+bool build_ornith_graph(const GgufFile&, const LoadOptions&,
+                       universal::Graph&, universal::Diagnostic&);
+```
+
+Translate `OrnithModel` roles and hparams; do not infer layers by a fixed
+`layer % interval` when per-layer metadata exists. Represent the convolution
+history, GDN recurrent matrix and replay state explicitly. Separate routed and
+shared expert branches and reproduce the oracle's placement of weights/gates.
+Use `ornith_loader.cpp:231-307` as a shape/shard cross-check, not authority to
+change oracle partitioning in the first parity PR.
+
+Add `models/universal/universal_engine.{hpp,cpp}`. Implement `IEngine` methods
+unchanged (`core/engine_interface.hpp:48-56`) and a device-free
+`models/universal/universal_model.{hpp,cpp}` adapter implementing every existing
+`VegaJetModel` virtual, including `name()`. Proposed factory:
+
+```cpp
+bool create_universal_engine(const serve::EngineSpec&,
+                             const UniversalServeOptions&,
+                             serve::EngineHandle&, std::string* err);
+```
+
+`UniversalServeOptions` is a new sidecar configuration with engine mode,
+pack/cache policy, AutoCut mode and score path. Contract review decides whether
+`EngineSpec` holds it or whether one outer provider captures it; do not add pure
+virtual methods to `IEngine`. The legacy provider stays selectable; the dispatch
+provider registers once, and only its create function may open the runtime.
+
+Start single-sequence; preserve tokenizer/chat formatting, EOS, callbacks,
+cancellation and teardown. Each generated token must correspond to completed
+state updates. Reject unsupported continuous batching rather than alias sequence
+state or claim a batch engine exists. Later implement `sched::BatchEngine`
+with per-request slot tables and graph specialization. Dry-run never opens KFD.
+
+### 5.3 VJ-205 — family adapters and MXFP4 without false support claims
+
+Add `models/universal/family_schema.{hpp,cpp}` containing checked metadata/tensor
+role tables and `models/universal/dense_ir.cpp`, `moe_ir.cpp`, `gpt_oss_ir.cpp`,
+`mla_ir.cpp`. They register semantics, not new model-specific HIP files.
+
+```cpp
+bool build_family_graph(const GgufFile&, const LoadOptions&,
+                        universal::Graph&, universal::Diagnostic&);
+bool register_mxfp4_decoder(quant::DecoderRegistry&, std::string* err);
+```
+
+The decoder bridge belongs in `core/quant_mxfp4.{hpp,cpp}` and uses the existing
+registry's actual callback ABI after contract review. Do not change the on-disk
+type number by guessing from enum order. Validate GGUF type-ID mapping and
+block bytes against the reader/registry. Add fixed independent reference vectors
+for every exponent/sign/nibble position, zero and signed zero, tail rejection,
+nonfinite/reserved scale behavior and malformed lengths. The draft's
+`ldexp(1, exponent-127)` and 17-byte block are implementation evidence, not proof
+of all special-case upstream semantics. Resolve those cases against the canonical
+format reference before registering support.
+
+For initial gpt-oss correctness, decode MXFP4 losslessly to F32 for tiny CPU
+layers; for real GPU use either source-preserving native kernels or a validated
+lossless expansion with correct memory cost. A generic Q4 re-quantization is not
+lossless MXFP4 support. Preserve model-specific attention windows/sinks, biases,
+activation variant/clamping, router policy and rope metadata from the actual
+fixture. Reject any unimplemented feature with its layer/role. Expansion to Q8
+cannot invent source precision; an optional lossy repack needs its own evaluation.
+
+Qualification matrix:
+
+| Family / model class | CPU prerequisite | Rig prerequisite |
+|---|---|---|
+| DenseGQA, Llama/Qwen dense | Tiny multi-layer attention+FFN, causal mask, tied head | Full logits versus pinned independent reference |
+| PureMoE, Qwen3-MoE | Top-k ties, shared branch if present, expert axes, no double weighting | Logits plus forced expert routes |
+| HybridGDNMoE, Ornith | GDN conv/matrix state, mixed GQA schedule, replay | VJ-204 129/129 remains mandatory |
+| PureMoE, gpt-oss MXFP4 | Independent blocks plus model-specific attention/FFN semantics | Full source-quant reference logits, cosine at least 0.9999 |
+| SparseMLAMoE | Latent projection/cache/state and masking reference | Real MLA logits; stays experimental until this passes |
+
+Compare the complete vocabulary at fixed token positions, not just argmax or a
+small top-k. Record maximum/mean error alongside cosine; nonfinite or zero-norm
+unexpected vectors fail. A dummy tensor-name fixture cannot satisfy this table.
+Add `agent/ONBOARD_MODEL.md` with the role-table registration, required op/attrs,
+shape/state checks, CPU fixture, independent logits reference, catalog bindings
+and exact qualification commands. Onboarding must require no new model-specific
+HIP file; an unsupported semantic op becomes a reviewed shared op first. This is
+the concrete onboarding deliverable required by `docs/briefs/B3_universal_ir_codex.md:10`.
+
+### 5.4 VJ-208 — full cold-expert path, rings and asynchronous transport
+
+Add `core/offload/cold_executor.{hpp,cpp}` and
+`core/offload/activation_ring.{hpp,cpp}`; extend `host.{hpp,cpp}` for unpack/
+compute feature dispatch and `executor.{hpp,cpp}` for an explicit CPU-only policy.
+Keep existing `MoeOffload` file staging usable behind a separate interface.
+
+Graph-side placement table:
+
+```cpp
+enum class ExpertPlace { HotGpu, ColdCpu, Pruned };
+struct ExpertKey { uint32_t layer, expert; };
+struct ExpertPlacement {
+    ExpertKey key;
+    ExpertPlace place;
+    uint32_t owner_rank, packed_layout;
+    uint64_t weight_offset, weight_bytes;
+};
+struct RouteBatch {
+    uint64_t request, step, generation;
+    uint32_t layer, rank, m, top_k;
+    const int32_t* ids;
+    const float* probabilities;
+};
+```
+
+Hot/cold split is computed from measured statistics at load, not from slot
+availability halfway through a token. A pruned model first applies a measured,
+versioned routing-mask/remapping policy, with its own normalization rules;
+physical hot/cold placement happens **after** that semantic routing decision.
+Keep original IDs for trace output. Never route a cold expert to a zero matrix
+and forget its correction.
+
+Proposed host API:
+
+```cpp
+bool ColdExecutor::initialize(const ColdConfig&, const PackedExpertTable&,
+                              kfd::Runtime&, Diagnostic&);
+bool ColdExecutor::enqueue(const RouteBatch&, const DeviceActivation&,
+                           ColdTicket&, Diagnostic&);
+PollResult ColdExecutor::poll(ColdTicket&, DeviceExpertResults&, Diagnostic&);
+bool ColdExecutor::drain(Diagnostic&);
+```
+
+`ColdConfig` specifies bounded slot count, maximum M/K/D/F, permitted CPU ISA,
+NUMA/worker affinity and timeouts. `ColdTicket` includes slot, generation and
+completion handles. `DeviceExpertResults` exposes `[M,K,D]` slots plus readiness,
+not a pre-summed correction; `PollResult` distinguishes pending, complete, failed
+and cancelled. `PackedExpertTable` owns gate/up/down layouts and validated byte
+ranges for all cold experts; it is not a pointer into an evictable temporary row.
+
+Add `core/offload/transport.{hpp,cpp}` and approved KFD implementation changes in
+`core/kfd_runtime.{hpp,cpp}`. **Proposed**, not an existing SDMA API:
+
+```cpp
+struct CopyTicket { uint64_t id, generation; };
+bool enqueue_copy(uint32_t rank, uint64_t dst_va, uint64_t src_va,
+                  uint64_t bytes, CopyTicket&, Diagnostic&);
+PollResult poll_copy(const CopyTicket&, Diagnostic&);
+bool wait_copy(const CopyTicket&, uint64_t timeout_ns, Diagnostic&);
+```
+
+The transport is owned by runtime, with explicit mapped-buffer bounds, queue
+capacity, submit ordering, completion signals, timeouts and teardown. Start with
+a blocking-copy implementation **labelled blocking** for correctness. Real SDMA
+queue/packet submission and dependency fences require the KFD lane's contract
+review. Do not claim async overlap or planner performance until actual SDMA and
+completion instrumentation exist. Chunking and bounds must preserve the existing
+4-MiB maximum transfer discipline noted in `kfd_runtime.hpp:6`.
+
+Ring protocol (fixed-size metadata cache lines, fixed preallocated payloads):
+
+```text
+FREE → RESERVED → D2H_PENDING → CPU_READY → CPU_RUNNING
+     → H2D_PENDING → GPU_READY → CONSUMED → FREE
+                           ↘ FAILED / CANCELLED → drain → FREE
+```
+
+* At initialization allocate/prefault/NUMA-bind/pin all payloads and register GPU
+  mappings once using runtime userptr support. Both pinning and mapping must
+  succeed. Metadata atomics use acquire/release; HSA/SDMA visibility uses the
+  required device/system fences, not C++ atomics alone. Align cache lines to
+  prevent producer/consumer false sharing. Reserve a generation per reuse.
+* GPU router produces the original IDs/probabilities. Partition routes into hot
+  and cold work lists without changing selected-slot order. If no cold route,
+  skip copies entirely. D2H ships each needed token input once plus compact
+  route metadata, not one full expert weight blob per miss.
+* CPU workers execute **gate + up + activation + down** for full cold experts in
+  the same approved packed formats. The Down-only legacy adapter is an initial
+  diagnostic/fallback, not completion of this task. Avoid per-token heap allocation,
+  mmap, mlock, expert file reads or thread creation. If RAM cannot hold the table,
+  refuse this mode; an Engram/disk tier is a separately measured capacity path.
+* Extend scalar and AVX2 unpack first; add isolated target-specific AVX-512
+  functions and runtime CPUID/OS-save-state checks. Do not compile the whole
+  library with `-mavx512*`. Never use saturating packed dot instructions that
+  overflow the legal code range. Preserve blockwise integer sums, scale casts,
+  affine offsets and FP32 accumulation order; prove SIMD matches scalar for all
+  supported formats. Keep a portable scalar fallback and report its predicted cost.
+* H2D returns unweighted per-route outputs into disjoint slots. GPU hot work and
+  CPU cold work may overlap; combine waits for both and reduces in oracle route
+  order, applying each probability exactly once. Shared expert is combined once.
+  If an approved fused kernel expects a different rounding boundary, preserve
+  that boundary or reject the strict binding until a byte-exact variant exists.
+* Attention for the next layer needs this layer's residual. Contrary to the
+  speculative sentence in `AUTOCUT.md:45`, do not launch it early without an
+  explicitly proven independent input; ordinary serial decoder layers cannot
+  bypass that dependency. Overlap independent hot/shared work or other requests.
+* Full ring means bounded backpressure, not overwrite/drop. Cancellation retires
+  copies/jobs before slot reuse. Teardown drains work before unmapping host pages.
+  Timeouts fail the request with ticket/layer/rank diagnostics, never emit zeros.
+
+CPU transcendental/reduction behavior can differ from GPU ISA even with equal
+weights. Reuse quantized boundaries, test adversarial rounding and retain strict
+129/129 gating for runtime changes. A tolerance-passing CPU FFN is not evidence
+of bit-exact Ornith offload; keep strict mode on a proven path if it fails.
+
+VJ-306 adaptive promotion remains OFF for this release: use fixed load-time
+placement. Existing LRU slot machinery may cache weights, but do not invalidate
+in-flight pointers or borrow KV storage without an explicit lease and event fence.
+
+### 5.5 VJ-201 — AutoPack solve, cache and serve wiring
+
+Add `core/autopack.{hpp,cpp}` and `core/pack_cache.{hpp,cpp}`. Integrate with
+VJ-200's approved `core/plan/solver.{hpp,cpp}` (**proposed location; reconcile
+with its lane before adding**). Adapt `rig::ModelSummary`, exact IR memory,
+quant candidates and heterogeneous device profiles into that solver. Do not
+retain independent decision-making in `rig::plan_rig` and `onboard::plan`.
+
+```cpp
+bool make_pack_plan(const GgufFile&, const HardwareProfile&,
+                    const PackOptions&, PackPlan&, Diagnostic&);
+bool write_pack(const GgufFile&, const PackPlan&, const std::string& directory,
+                Diagnostic&);
+CacheLookup read_pack(const std::string& directory, const PackKey&,
+                      ValidatedPack&, Diagnostic&);
+bool load_pack(kfd::Runtime&, const ValidatedPack&, LoadedWeights&, Diagnostic&);
+```
+
+`CacheLookup` distinguishes hit, miss, stale and corrupt. Only miss/stale may
+rebuild automatically; corrupt is reported and quarantined or explicitly rebuilt,
+never interpreted as valid. `PackOptions` includes preference/context/batch and
+numerical policy. `PackPlan` contains per-tensor native format, quant policy,
+rank ranges, layout/stride/swizzle, exact bytes and prediction provenance.
+
+Policy and solve order:
+
+1. Read GGUF source type/shape/offsets and measured per-card capacity/BW/CU/ISA.
+2. Reserve exact code/runtime, IR workspace, KV/state, transport and safety slack.
+3. Enumerate source-compatible candidates. Lossless re-layout is distinct from
+   lossy quantization; never imply an MXFP4 source became BF16-quality by expanding.
+4. Apply shared quality/budget/roofline policy. For initial exact Ornith mode,
+   constrain the solver to the oracle's approved bytes/layout choices.
+5. Allocate rows/columns by BW using `shard::split_rows`, snapped to all applicable
+   quant/tile units (not just a generic 32). Use whole legal GQA groups and GDN
+   groups; place whole experts where chosen. Deterministic largest-remainder ties
+   use rank order. Verify conservation/no gaps/no overlaps and per-rank capacity.
+6. Emit the plan and pack it. `plan` and serving must print identical decisions
+   given identical inputs. Mixed-card kernel/resource limits are per rank.
+
+Directory layout follows `AUTOPACK.md:29-37`:
+
+```text
+model.vjpack/
+  manifest.json
+  shard.0.bin
+  shard.1.bin
+  plan.txt
+```
+
+Manifest fields: cache schema, GGUF content digest, canonical plan hash, graph/
+layout/descriptor ABI versions, tool version and packer digest, ISA list,
+**ordered rank-to-card mapping**, private local device identity digests, tensor
+names/source ranges/native types/shard slices/strides/swizzles/offsets/byte lengths,
+per-blob digest and alignment, numerical policy, KV/context/batch envelope and
+prediction provenance. Never store runtime VAs or publish private identifiers.
+
+Use the spec's source digest + plan hash + sorted identity set + ISA key, augmented
+with ordered rank mapping and ABI/layout versions. A sorted card set alone does
+not detect rank permutation. If swapping one card preserves every other rank's
+slice/layout/ISA/plan subhash, reuse those shards; if the global solver changes
+all slice boundaries, invalidate all affected shards. Do not promise partial
+reuse when the plan itself changed.
+
+Write into a same-filesystem temporary directory, bounded exclusive writer lock,
+fsync blobs and manifest, then atomic publish. Validate sizes, hashes, offsets,
+alignment, no overlapping tensor extents or overflow, no path traversal/symlink
+escape before mmap/upload. A truncated source hash or mtime-only match is not a
+hit. Bound manifest lengths and rank/tensor counts. Hashing large sources counts
+in cold-start timing unless a separately trusted digest already exists.
+
+Serve wiring in `cli/serve_cmd.cpp`, `core/engine_factory.{hpp,cpp}` and
+`models/universal/universal_engine.cpp`: parse explicit pack/cut options → read
+metadata/profile → shared solve → validate/read or build cache → allocate mapped
+buffers → chunked upload → bind graph → create engine. A failed plan must not
+open devices first. Keep automatic serving pack use behind its OFF-by-default
+flag until measured; no hidden re-quantization or stale-cache fallback.
+
+### 5.6 VJ-209 — general AutoCut, measurable quality and capacity mode
+
+Add `core/autocut.{hpp,cpp}` and `core/score_file.{hpp,cpp}`; consume the VJ-200
+solver and graph expert metadata, not Ornith-specific constants.
+
+```cpp
+bool read_score(const std::string&, const ModelFingerprint&, ScoreFile&, Diagnostic&);
+bool make_cut_plan(const universal::Graph&, const ScoreFile&,
+                   const HardwareProfile&, const CutOptions&, CutPlan&, Diagnostic&);
+bool apply_cut_plan(const universal::Graph&, const CutPlan&,
+                    universal::Graph&, PlacementPlan&, Diagnostic&);
+```
+
+Score schema contains source model/quant/tokenizer/calibration/evaluation digests,
+layer/expert axes, frequency and gate mass, measured prune-quality points,
+traffic-skew curve, confidence/sample counts, and full reference score/KLD.
+Missing, mismatched or extrapolated curves cannot certify 90/98. Non-monotonic
+measured points require conservative screening/full evaluation, not blind bisection.
+Use VJ-206's three screens plus one full run where monotonicity is justified.
+
+`CutOptions.mode` is `Strict` by default, `Capacity` only by explicit opt-in.
+A strict plan enforces score ratio ≥0.98, KLD ≤0.02, task loss ≤4 points,
+load-time capacity, predicted speed ≥0.90 of reference and measured validation.
+Reference is the same model at the smallest quality-qualified quant as if fully
+resident on this rig, not the already-slow offloaded candidate.
+
+Predict with measured costs consistent with `AUTOCUT.md:25-33`:
+
+```text
+t_token = max(t_gpu_hot, t_cpu_cold) + t_sync
+t_cpu_cold = cold_traffic_bytes / measured_RAM_BW + measured_unpack_compute
+```
+
+Include D2H/H2D payload/batch cost and per-layer cold-hit probability, queueing,
+route dispatch, CPU NUMA contention and combine overhead. The audit explicitly
+identifies omitted per-layer round trips and unmeasured pruning quality as
+blocking assumptions (`docs/masterplan/02_AUDIT.md:43-44,94-108`); its example
+quality/speed tables remain projections, not calibration evidence.
+Do not confuse a cold
+fraction of experts with the fraction of traffic they receive. Fit coefficients
+from VJ-208 measurements, use held-out validation and record predicted/measured
+ratios. Do not double-count unpack time if it is already included in measured
+effective CPU throughput.
+
+Apply pruning via explicit expert mask/logit normalization and preserved original
+IDs, then use `ExpertPlacement` for hot/cold decisions. CPU and GPU must execute
+the same masked graph; no special model-index arithmetic. Shared experts are
+kept unless explicitly supported by measured scoring. `p=0,cold=0` must reduce
+to the original graph and exact parity. `p=0,cold>0` changes placement, not math.
+
+Infeasible strict plans return a structured refusal: failed quality/speed/capacity
+constraint, best quality-first and speed-first alternatives, measured versus
+estimated labels, and hardware changes that would close the gap. Do not silently
+turn on pruning/capacity. Explicit capacity mode records waived thresholds and
+measured quality/speed in plan, logs and API metadata; numerical safety, memory
+bounds, ECC and zero-spill gates are never waived. If scores do not exist, label
+quality unknown and require explicit experimental capacity consent, never “98%”.
+
+Final measured matrix: Ornith and Qwen3-MoE, fully resident / forced cold /
+pruned-plus-cold, two measured RAM bandwidth configurations; infeasible strict
+refusal and explicit capacity opt-in. Restricted CPU affinity is not proof of
+a specific RAM bandwidth: measure the resulting bandwidth and use that value.
+Do not complete VJ-209 using only one Ornith legacy result.
+
+## 6. PR-sized integration sequence (each at most 600 changed lines)
+
+Line budgets include implementation, tests, build edits and documentation; they
+are **ceilings**, not permission to hide generated tests or imports. Inspect
+`git diff --numstat` before review; if a row overruns, split at its stated seam.
+No bulk migration of the draft or hand-splitting of `ornith_gpu.cpp`. The rows
+below are merge units, not an assertion that the whole effort fits one sprint.
+Each kernel family/format/transport seam gets another sub-PR if necessary.
+
+| PR | Task / dependency | Exact files to add or change | Deliverable, check and ceiling |
+|---|---|---|---|
+| 01 | VJ-110, contracts/ownership first | `CMakeLists.txt`, `cli/bench.cpp`, `cli/serve_cmd.cpp`, `docs/plan/ORNITH_ORACLE.md`, `tests/test_ir_feature_flags.cpp` | Default-OFF flags, explicit backend rejection, oracle manifest/fixtures contract; no math edits; 350 lines |
+| 02 | VJ-204, after 01 | `universal_draft/core/universal_ir.hpp`, new `compiler.hpp`, `lowered_plan.hpp`, `validate.cpp`, `tests/test_ir_validate.cpp`, `CMakeLists.txt` | Typed value/weight/state schema, checked SSA/shape validation and negative tests; 550 lines |
+| 03 | VJ-204, after 02 | new `models/ornith/ornith_ir.hpp`, `ornith_ir.cpp`, `tests/test_ornith_ir_graph.cpp`, `CMakeLists.txt` | One GDN+MoE and one GQA layer graphs from actual roles, metadata-only; no generic fake post-norm; 550 lines |
+| 04 | VJ-204, after 03 | new `universal_draft/core/cpu_interpreter.hpp`, `cpu_interpreter.cpp`, `tests/test_ir_cpu_dense.cpp`, `CMakeLists.txt` | Semantic F32 norm/linear/residual/activation/quant reference, ordered arithmetic; 500 lines |
+| 05 | VJ-204, after 04 | same interpreter, new `tests/test_ir_cpu_state.cpp`, `tests/test_ir_cpu_moe.cpp` | Routing/state/attention reference extensions; split attention and GDN if needed; 550 lines per sub-PR |
+| 06 | VJ-204, after 03 | new `kernel_registry.hpp`, `kernel_registry.cpp`, `tests/test_ir_binding.cpp`, `CMakeLists.txt` | Catalog and ABI validation for norm/projection; exact kernel choices; 500 lines |
+| 07 | VJ-204, after 06 | new `executor.hpp`, `executor.cpp`, `tests/test_ir_layer_gpu.cpp`, `CMakeLists.txt` | Existing golden inputs/packed weights, M=1 norm/projection byte parity; 550 lines |
+| 08 | VJ-204, after 07 | `kernel_registry.cpp`, `models/ornith/ornith_ir.cpp`, `tests/test_ir_layer_gpu.cpp` | GDN and GQA bindings as separate sub-PRs, state-inclusive exact layer results; 500 lines each |
+| 09 | VJ-204, after 08 | same catalog/graph/test files | Router/shared/gate-up/activation/down bindings, preserve route order; separate front/back sub-PRs; 550 lines each |
+| 10 | VJ-204 / VJ-110 | new `trace.hpp`, `trace.cpp`, `tools/ir_tensor_compare.py`; narrow trace hook in `models/ornith/ornith_gpu.cpp`; `tests/test_ir_trace.cpp` | Versioned all-layer capture/replay schema and byte comparer; hook and comparer split if needed; 500 lines per sub-PR |
+| 11 | VJ-204, after 09 | new `specialize.cpp`, `lower.cpp`, `tests/test_ir_lower.cpp`; `workspace_packer.{hpp,cpp}` | Shard/effect lowering and exact lifetime requests in separate sub-PRs; 550 lines each |
+| 12 | VJ-204, after 10–11 | new `models/universal/universal_model.{hpp,cpp}`, `universal_engine.{hpp,cpp}`; `core/engine_factory.cpp`, `cli/bench.cpp`, `cli/serve_cmd.cpp`, `CMakeLists.txt` | Plugin/load adapter, single-sequence engine, provider selection in separate sub-PRs; full TP1 stack, then TP and M variants; 550 lines each |
+| 13 | VJ-204 gate | new `tools/ir_parity_gate.py`, `tests/test_ir_parity_gate.py`; `tools/regression_gate.py` if schema completeness needs support | Exact reference runner, non-skipping schema/perf/ECC assertions; 129/129 and ≤1% loss; 500 lines |
+| 14 | VJ-205, only after VJ-204 gate | new `models/universal/family_schema.{hpp,cpp}`, `dense_ir.cpp`, `moe_ir.cpp`, `tests/test_ir_families.cpp` | Dense then pure-MoE adapters in separate PRs with independent numeric fixtures; 550 lines each |
+| 15 | VJ-205 | new `core/quant_mxfp4.{hpp,cpp}`, `tests/test_mxfp4_reference.cpp`; `core/quant_registry.cpp`, `models/universal/gpt_oss_ir.cpp`, `CMakeLists.txt` | Decoder bridge/reference blocks first; model adapter second; 500 lines each |
+| 16 | VJ-205 | new `models/universal/mla_ir.cpp`, `tests/test_ir_logits_gpu.cpp`, `tools/ir_logits_gate.py`, `agent/ONBOARD_MODEL.md`; catalog/VM files only as needed | MLA numeric path, full-logit gates and onboarding in separate PRs; four structural families plus gpt-oss; 550 lines each |
+| 17 | VJ-204/205 VM follow-up | `fusion_pass.{hpp,cpp}`, `emit_bytecode.{hpp,cpp}`, `ops/vj_vm_desc.hpp`, `ops/vj_vm_cpu.cpp`, `ops/vj_universal_vm.hip` under `universal_draft/`, plus focused tests | One fusion/opcode at a time, independent resource and parity gates; 500 lines each; do not block first exact existing-kernel backend |
+| 18 | VJ-201, VJ-200 API ready | new `core/autopack.{hpp,cpp}`, `tests/test_autopack_plan.cpp`; `core/sharder.cpp`, VJ-200 adapter | Heterogeneous exact-size plan, conservation/capacity tests and 50 prototype fixtures; 550 lines |
+| 19 | VJ-201, after 18 | new `core/pack_cache.{hpp,cpp}`, `tests/test_pack_cache.cpp`, `CMakeLists.txt` | Writer/atomic publication first, reader/invalidation second; corruption/rank-permutation tests; 550 lines each |
+| 20 | VJ-201, after 19 | `cli/serve_cmd.cpp`, `core/engine_factory.{hpp,cpp}`, `models/universal/universal_engine.cpp`, new `tests/test_pack_serve.cpp` | Plan/cache/upload/provider wiring, mock CPU seams then rig start/parity/perf; 550 lines |
+| 21 | VJ-208, parallel after 02 | new `activation_ring.{hpp,cpp}`, `tests/test_activation_ring.cpp` under core/offload and tests; `CMakeLists.txt` | Bounded generation-tagged slot protocol, fake-copy cancellation/backpressure; 500 lines |
+| 22 | VJ-208 | `core/offload/host.{hpp,cpp}`, new `tests/test_offload_vj_formats.cpp` | Complete scalar/AVX2 formats, then AVX-512 feature dispatch in a separate PR; 500 lines each |
+| 23 | VJ-208 | new `core/offload/transport.{hpp,cpp}`, `tests/test_offload_copy.cpp`; `core/kfd_runtime.{hpp,cpp}` | Reviewed copy API, blocking backend first; real SDMA submission/completion split by seam; 550 lines each |
+| 24 | VJ-208, after 21–23 | new `core/offload/cold_executor.{hpp,cpp}`, `tests/test_cold_executor.cpp`, `tests/test_cold_executor_gpu.cpp`; `core/offload/executor.{hpp,cpp}` | Full expert FFN/route slots, then schedule overlap/ordered combine; CPU-only policy; 550 lines each |
+| 25 | VJ-209, VJ-206/207 and 24 ready | new `core/score_file.{hpp,cpp}`, `core/autocut.{hpp,cpp}`, `tests/test_autocut.cpp`, `tests/test_score_file.cpp` | Score validation, graph mask/placement and strict/capacity refusal as separate PRs; 550 lines each |
+| 26 | VJ-209, after VJ-205 and 25 | `universal_draft/core/lower.cpp`, `executor.cpp`, `models/universal/universal_engine.cpp`, `cli/serve_cmd.cpp`, new `tests/test_autocut_gpu.cpp` | Generic scheduler integration; two-model/two-bandwidth measured gates and capacity metadata; 550 lines |
+
+Rows 18–24 run beside the critical path after their contracts are ready. They
+must not disturb its initial oracle-equivalent bindings. PR 17 is deliberately
+incremental: compile-time and dynamic-VM optimization is not an excuse to delay
+an exact model graph or to claim the final two-block brief is already delivered.
+
+### First three PRs: review checklist
+
+* **PR 01:** [ ] VJ-100/VJ-104 and ownership resolved; [ ] oracle commit/build/run
+  manifest; [ ] existing fixtures captured; [ ] flags OFF and unsupported IR
+  rejected; [ ] no oracle math/layout changes; [ ] default CI remains green.
+* **PR 02:** [ ] typed values/weights/state and versioned debug schema;
+  [ ] graph input/output IDs explicit; [ ] checked shapes/bytes;
+  [ ] missing producers/state hazards rejected; [ ] CPU-only target has no KFD;
+  [ ] independent malformed-graph tests; [ ] changed lines at most 600.
+* **PR 03:** [ ] true Ornith GDN and GQA layer schedules;
+  [ ] gate/up/down/shared weight roles and route outputs explicit;
+  [ ] residual/quant boundaries match oracle; [ ] no weight reads in dry-run;
+  [ ] deterministic graph snapshot; [ ] engineer can bind its first norm/projection
+  directly to the captured fixture; [ ] changed lines at most 600.
+
+## 7. Tests and exact commands
+
+Run commands from the repository root. Artifacts below are repository-relative
+examples; put real weights/dumps in operator-provided gitignored storage and never
+commit them. The illustrative model name is `model.GGUF`. GPU jobs must use
+`tools/rig_queue.sh`; never run a GPU binary directly outside a reserved job.
+A nested wrapper may deadlock: reserve once around the complete job.
+
+### 7.1 Existing CPU targets: runnable before implementation
+
+```bash
+cmake -S . -B build-cpu -DVEGAJET_CPU_ONLY=ON
+cmake --build build-cpu --target test_universal_compiler test_universal_quant test_universal_vm test_plug_and_play_e2e test_quant_repacker test_sharder test_moe_lru_cache test_moe_offload test_offload_executor
+ctest --test-dir build-cpu --output-on-failure -R '^(test_universal_compiler|test_universal_quant|test_universal_vm|test_plug_and_play_e2e|test_quant_repacker|test_sharder|test_moe_lru_cache|test_moe_offload|test_offload_executor)$'
+python3 tools/regression_gate.py --self-test
+bash tools/privacy_audit.sh
+```
+
+These prove existing CPU infrastructure, not the proposed plan's completion.
+The draft targets are registered at `CMakeLists.txt:606-610`; offload targets at
+`688-719`. Run all CPU CTest cases before merging; the regex is an inner loop.
+
+### 7.2 Proposed CPU targets and deterministic fixture coverage
+
+Each PR must register its target before using these commands. Proposed commands:
+
+```bash
+cmake --build build-cpu --target test_ir_validate test_ornith_ir_graph test_ir_cpu_dense test_ir_cpu_state test_ir_cpu_moe test_ir_binding test_ir_lower test_ir_trace
+ctest --test-dir build-cpu --output-on-failure -R '^(test_ir_validate|test_ornith_ir_graph|test_ir_cpu_dense|test_ir_cpu_state|test_ir_cpu_moe|test_ir_binding|test_ir_lower|test_ir_trace)$'
+cmake --build build-cpu --target test_autopack_plan test_pack_cache test_activation_ring test_offload_vj_formats test_cold_executor test_autocut test_score_file
+ctest --test-dir build-cpu --output-on-failure -R '^(test_autopack_plan|test_pack_cache|test_activation_ring|test_offload_vj_formats|test_cold_executor|test_autocut|test_score_file)$'
+```
+
+CPU responsibilities, with no `/dev/kfd` access:
+
+* Build graphs from tiny valid and malformed metadata; snapshot exact roles,
+  tensor axes, layer schedule, weights, state versions and final logits shape.
+* Independently interpret semantic ops using actual tiny weight payloads. Validate
+  dense/MoE layers, causal masks, multi-step GDN/conv, rope, router ties and shared
+  gate policy. Compare unfused/fused lowering at the approved numerical boundary.
+* Check quant payload bytes/scales, MXFP4 reference vectors and all native cold
+  formats. SIMD is byte/FP-bit exact to scalar where integer/scale-order contract
+  requires it; approximate agreement must be explicitly classified separately.
+* Verify every shard is conserved and capacity-safe under uneven BW/VRAM,
+  zero-head ranks and legal quant/GQA/GDN group snapping. VJ-200 needs 50 fixtures
+  against `tools/vegajet_plan.py`; fixed expected solver fields, not display text.
+* Use a fake runtime/copy backend to delay/reorder completions and inject mapping
+  failure, pin failure, full ring, CPU job failure, timeout, cancellation, stale
+  generation and shutdown. Assert no freed/reused payload is accessed.
+* Tamper cache manifest, source digest, blob bytes/size/offset, rank order,
+  code/ABI/layout version, concurrent writer and atomic-publish boundary.
+* Score-file mismatch, missing q(p), out-of-domain traffic, infeasible strict
+  plan and explicit capacity mode; p=0/cold=0 must be identity on graph semantics.
+
+Sanitizer lane (**proposed test filter**, ordinary CMake compiler flags):
+
+```bash
+cmake -S . -B build-ir-asan -DVEGAJET_CPU_ONLY=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -ffp-contract=off' -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined'
+cmake --build build-ir-asan
+ctest --test-dir build-ir-asan --output-on-failure -R '(ir_|autopack|pack_cache|activation_ring|cold_executor|autocut|score_file|mxfp4)'
+```
+
+Run ring synchronization tests separately under TSan; do not combine TSan and
+ASan. Assert that matching tests exist (`ctest -N`) before accepting a regex run.
+No CPU result qualifies real SDMA ordering, GPU bit parity, spill or performance.
+
+### 7.3 Existing rig commands: capture, microtest and resources
+
+A GPU compiler/toolchain must already be configured; it is build-time only.
+These commands do not change clocks/power/firmware. Build is rig-free; execution
+is queued. Validate the runtime's zero-private-segment load gate as well as ELF.
+
+```bash
+cmake -S . -B build-gpu -DVEGAJET_CPU_ONLY=OFF -DVEGAJET_GFX_ARCH=gfx906
+cmake --build build-gpu --target vegajet vegajet_layer_test test_universal_vm_gpu vj_universal_vm_hsaco vj_kfd_base_hsaco vj_hsaco_gate vj_isa_scan
+./build-gpu/vj_hsaco_gate build-gpu/hsaco/vj_universal_vm.hsaco
+./build-gpu/vj_isa_scan build-gpu/hsaco/vj_universal_vm.hsaco
+tools/rig_queue.sh --cards 0 -- ./build-gpu/test_universal_vm_gpu build-gpu/hsaco/vj_universal_vm.hsaco build-gpu/hsaco/vj_kfd_base.hsaco
+tools/rig_queue.sh --rig -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$VEGAJET_GOLDEN_DIR"
+tools/rig_queue.sh --cards 0 -- ./build-gpu/vegajet_layer_test --golden-dir "$VEGAJET_GOLDEN_DIR" --stage all --m 1,5,16,128,512 --json
+tools/rig_queue.sh --cards 0 -- tools/vj_dev.sh vj_ornith_moe_m1 --stage moe --m 1,5,16
+```
+
+`VEGAJET_MODEL_PATH` must name the operator's `model.GGUF`; the golden directory
+must be initialized and gitignored. Existing capture can disable fusions, so
+record its exact kernel mode and do not assume its perf equals production mode.
+`vj_dev.sh:62-88` accepts a layer SKIP and converts it into an overall success;
+for qualification inspect the layer result and require **actual PASS**. A missing
+fixture or exit 77 is incomplete, not success. The direct VM binary also has skip
+paths; capture its actual result. Resource checks must cover **every executed
+module**, not only the generic VM artifact shown above.
+
+### 7.4 Proposed exact-layer harness CLI (implement with PRs 07–13)
+
+Contract for `test_ir_layer_gpu`: `--golden-dir`, `--backend oracle-kernels|vm`,
+`--layer N`, `--stage norm|projection|gdn|gqa|moe|all`, `--m CSV`, `--exact`,
+`--trace-dir`, `--json-out`. Require fixtures, return nonzero on missing stage,
+shape mismatch or unequal bytes; no skip-success in qualification mode.
+
+```bash
+tools/rig_queue.sh --cards 0 -- ./build-gpu/test_ir_layer_gpu --golden-dir "$VEGAJET_GOLDEN_DIR" --backend oracle-kernels --layer 0 --stage all --m 1 --exact --trace-dir artifacts/ir/layer0 --json-out artifacts/ir/layer0.json
+tools/rig_queue.sh --cards 0 -- ./build-gpu/test_ir_layer_gpu --golden-dir "$VEGAJET_GOLDEN_DIR" --backend oracle-kernels --layer 3 --stage all --m 1,5,16,128,512 --exact --trace-dir artifacts/ir/layer3 --json-out artifacts/ir/layer3.json
+python3 tools/ir_tensor_compare.py --reference artifacts/oracle/manifest.json --candidate artifacts/ir/manifest.json --mode exact --first-mismatch --json-out artifacts/ir/compare.json
+```
+
+Layer 3 is the existing fixture's ordinary GQA example, not a universal frontend
+rule; read the actual capture manifest's layer kind and fail if it differs.
+The proposed comparer accepts typed manifests, verifies byte lengths/digests,
+and reports node/layer/rank/shape/dtype/first unequal offset and numerical metrics.
+
+Full-gate proposed wrapper `tools/ir_parity_gate.py`: takes a binary, reference
+artifact directory, model, backend, expected token count, maximum perf drop and
+output directory. It drives one bench run per variant, requires artifact schema
+completeness, never invents missing metrics, and keeps raw outputs.
+
+```bash
+tools/rig_queue.sh --rig -- python3 tools/ir_parity_gate.py --binary build-gpu/vegajet --model "$VEGAJET_MODEL_PATH" --reference rig-results/golden --backend ir --expect-tokens 129 --max-drop 1.0 --output artifacts/ir/full
+python3 tools/token_compare.py artifacts/ir/full/reference.tokens.json artifacts/ir/full/candidate.tokens.json --json
+python3 tools/regression_gate.py artifacts/ir/full/reference.perf.json artifacts/ir/full/candidate.perf.json --max-drop 1.0 --json
+```
+
+Existing `token_compare.py:90-116` accepts two dump paths and `--json`; it compares
+sequence equality, but equal short/empty dumps do not prove **129** tokens. The
+wrapper must assert the declared and enumerated token count is exactly 129, IDs
+are valid, no missing prompt/case, and both runs use the same reference input.
+Do not generate an arbitrary prompt with 129 outputs and label it the reference set.
+`regression_gate.py:24` reports absent metrics rather than inferring them; require
+throughput, case coverage, spill and all six before/after ECC pairs explicitly.
+
+The full-gate output must include layer/state exactness reports, token count,
+logit diagnostics, module audits, perf baseline/candidate, actual device-profile
+fingerprints (sanitized), timings and rig queue JSON. Golden baseline is VJ-105's
+matched workload, not an unrelated historical tok/s quote.
+
+### 7.5 Proposed VJ-205 / 208 / 209 / 201 rig checks
+
+Proposed executable/CLI contracts introduced in their owning PRs:
+
+```bash
+tools/rig_queue.sh --cards 0 -- ./build-gpu/test_ir_logits_gpu --cases artifacts/ir/family_cases.json --cosine-min 0.9999 --require-families DenseGQA,PureMoE,HybridGDNMoE,SparseMLAMoE --require-case gpt-oss-mxfp4 --json-out artifacts/ir/families.json
+tools/rig_queue.sh --cards 0 -- ./build-gpu/test_cold_executor_gpu --cases artifacts/cold/cases.json --force-cold --exact --require-transport sdma --json-out artifacts/cold/results.json
+tools/rig_queue.sh --rig -- ./build-gpu/test_autocut_gpu --cases artifacts/cut/two_models_two_bandwidths.json --require-models 2 --max-prediction-error 0.10 --require-quality-ratio 0.98 --max-kld 0.02 --min-speed-ratio 0.90 --json-out artifacts/cut/results.json
+tools/rig_queue.sh --rig -- ./build-gpu/test_pack_serve --model "$VEGAJET_MODEL_PATH" --cache artifacts/pack/model.vjpack --measure-miss-and-hit --max-startup-seconds 60 --min-tok-s 175 --max-prediction-error 0.10 --json-out artifacts/pack/results.json
+```
+
+Register a GPU-only `test_pack_serve` driver separately from the CPU fixture target
+if the build cannot share the same executable; keep its command contract explicit.
+Case files name model/reference digests, prompts/teacher-forced token positions,
+profiles, cold/prune masks, bandwidth measurements and expected outcomes. Reject
+missing model/bandwidth combinations; “at least two” is a parsed distinct model
+count, not two runs of Ornith. Add all-hot/all-cold/mixed, top-k ties, M batching,
+NUMA, input cancellation and long-run reuse. Audit 0 B spill, 0 UE/DE and matched
+performance for every enabled combination. Warm-layer microbench latency does
+not replace cold-start end-to-end measurement.
+
+`tools/vj_commit_gate.sh` is a broad rig operation per the testing framework;
+run only inside the reserved whole-rig job after inspecting its current behavior.
+For this documentation change, run privacy/diff/reference checks, not unrequested
+hardware jobs. No hardware qualification is claimed by this document.
+
+## 8. Fast debugging loop and tolerance rules
+
+### 8.1 Artifact contract
+
+Proposed `trace.{hpp,cpp}` API:
+
+```cpp
+bool dump_tensor(const TensorView&, const TraceKey&, TraceWriter&, Diagnostic&);
+bool capture_state(const StateView&, const TraceKey&, TraceWriter&, Diagnostic&);
+```
+
+`TraceKey` includes model/build/plan/graph/module digests, request, step, token
+position, layer, node origin, rank, route slot and stage. Manifest entry includes
+dtype/endian, logical shape, physical strides/layout/quant scales, valid byte
+ranges, state pre/post, payload digest and source/candidate label. Store `.bin`
+payloads plus JSON manifest in external gitignored artifacts. Exclude padding
+from semantic comparisons unless its initialization is contractual; compare
+packed payload and scale bytes separately. Never dump uninitialized padding or
+private addresses into a public report. Tracing is OFF normally and completion-
+ordered when enabled; don't measure traced runs as production throughput.
+
+### 8.2 Iteration: bisect the first bad boundary, not the final token
+
+1. Reproduce with fixed input IDs, sampling settings, source weights, pack/graph
+   hashes, TP and kernel options. Disable pruning/cold/draft/cache changes first.
+2. Compare embedding and layer-boundary outputs using oracle inputs and pre-state.
+   Find the **earliest** unequal boundary. Binary-search layer prefixes only when
+   intermediate agreement is checked: later layers can mask an earlier error.
+3. Replay that layer in isolation from the captured input/KV/GDN pre-state.
+   Split attention versus FFN, then norm/quant, projection, rope/KV or GDN,
+   router, gate-up, activation, down, combine and residual. Use fusion-boundary
+   outputs first; disable only the candidate fusion under investigation.
+4. For TP: compare per-rank pre-reduction partials, rank ranges and collective
+   flags/epochs before the reduced result. For MoE: compare IDs, probabilities,
+   original-to-physical mapping and each selected slot before its weighted sum.
+5. For cold work: force one known expert cold; compare payload/scales, CPU scalar
+   versus SIMD, returned per-slot tensor, then GPU combine. Inspect ticket
+   generations and copy completion before blaming arithmetic.
+6. Print first offset, expected/actual bit patterns, absolute/relative error,
+   ULP distance, finite counts and cosine. Archive the failing small fixture.
+   Fix the earliest mismatch, run that target, then layer, then whole model.
+7. Rebuild only the changed module/host target; reuse captured weights and
+   activations. Re-run the exactness gate before perf, then nightly full parity.
+   Hot reload is allowed only with runtime queue drain and re-audited modules
+   (`docs/TESTING_FRAMEWORK.md:51`); outstanding cold-copy tickets must drain too.
+
+### 8.3 Tolerances are evidence categories, not escape hatches
+
+| Comparison | Rule |
+|---|---|
+| IDs, shapes, routes, quant bytes, scale bytes, offsets, masks, state counters | Exact equality; no tolerance |
+| Same Ornith kernel/layout/arithmetic policy replay | Bitwise F32/F16 equality at defined outputs/state; distinguish signed zero if the oracle does; reject unexpected NaN/Inf |
+| Independent CPU semantic reference | Default diagnostic bound `abs <= 1e-5 + 1e-5 * abs(reference)` for ordinary F32 tiny layers; choose and document tighter/op-specific bounds before tests; this is **not** the VJ-204 release gate |
+| Reductions/softmax/SiLU versus independent math library | Report ULP/max error and predeclared op-specific bound; preserve exact route IDs; do not promote tolerance pass to strict parity |
+| VJ-205 independent model logits | Cosine at least 0.9999 for every required case/position, all values finite, full vocab and correct shape; report max/mean error too |
+| VJ-204 final reference sequence | Exactly 129 valid IDs in order, 129/129; never accept “within tolerance” token IDs |
+| VJ-208 SIMD versus scalar packed path | Exact integer dots and approved scale/accumulation contract; adversarial blocks and tails; CPU/GPU strictness proven separately |
+| Pruned/changed-quant model quality | Measured score/KLD/per-task limits, not token parity against an unpruned model; retain exact parity for the p=0/no-change baseline |
+
+The CPU interpreter must be numerically independent enough to catch lowering
+mistakes: do not compare two invocations of the same binder. Keep the existing
+tiny synthetic VM tests as additional regression tests, not the only oracle.
+
+## 9. Risks, explicit fallback and handoff
+
+| Risk / trigger | Response | What remains unproven |
+|---|---|---|
+| VJ-204 has no end-to-end exact PR by sprint Day 6 | Freeze new VM optimization; narrow to exact existing-kernel graph replay and per-pass reviews | No claim that VJ-205/VJ-209 are complete |
+| IR parity slips | Ship AutoCut **Ornith-only on the legacy path**, default-disabled/preview, using the same solver/score validation and explicit CPU capability limits | General IR AutoCut moves to follow-up; at least-two-model gate stays open |
+| Legacy fallback needs full CPU FFN but only Down-only adapter is proven | Keep full experts GPU-resident or refuse strict fit; do not advertise the Down adapter as general CPU expert execution | Full cold-expert speed/quality and overlap |
+| New generic kernels exceed 1% regression or spill/resource limits | Keep the exact optimized binding selected; generic VM remains opt-in | Two-block/generic-kernel migration |
+| CPU FP order differs or fused combine rounds differently | Preserve original quant boundaries, ordered slots; keep strict path on verified backend until corrected | CPU cold-path strict parity |
+| SDMA/mapping/NUMA/pinning unsupported or memory lock limit too low | Fail clearly or use an explicitly labelled blocking experimental backend with a remeasured prediction | Async SDMA qualification and expected throughput |
+| Measured RAM BW cannot meet 90% | Refuse strict plan; offer explicit capacity choice and concrete hardware alternatives | Never assert placeholder quality/speed as measured |
+| Scores missing/stale or calibration distribution changed | Reject strict AutoCut, preserve original model, require rescore/full eval | Quality floor |
+| Capacity pruning damages task behavior | Per-task reports, max four-point strict drop; capacity waiver visible; never disable safety gates | General quality guarantee in waived mode |
+| Pack rank permutation/corruption/ABI drift | Validate before use; invalidate affected shards or rebuild explicitly | Cache-hit startup until rebuilt |
+| Missing frozen contracts or lane ownership | Documentation can proceed; code work waits for VJ-100/VJ-104 review | Compatibility/ownership approval |
+
+The Day-6 Ornith-only fallback is explicitly allowed by
+`docs/masterplan/03_ROADMAP_v3_SPRINT.md:79-86`; it must not be relabelled
+“general AutoCut” or satisfy VJ-209. No new agent sessions are needed to follow
+this plan. Parallel work is by independently reviewed PR seams, not concurrent
+ownership of the same rig device.
+
+Every PR handoff records base and patch commits, exact files, changed-line count,
+flag defaults, contract dependency, CPU commands/results, captured fixture
+fingerprints, rig queue result, byte/token parity, spill/ECC, before/after perf,
+remaining unsupported modes and the next smallest failing case. An unrun gate
+is marked **not run**, a missing fixture **blocked**, and a prepared design
+**proposed**. Only observed results can close a task.
