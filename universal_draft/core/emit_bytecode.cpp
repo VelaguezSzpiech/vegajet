@@ -29,6 +29,9 @@ const char* kind_name(OpKind kind) {
     case OpKind::ExpertCombine: return "ExpertCombine";
     case OpKind::StateRead: return "StateRead";
     case OpKind::StateWrite: return "StateWrite";
+    case OpKind::Embed: return "Embed";
+    case OpKind::View: return "View";
+    case OpKind::Bias: return "Bias";
     }
     return "Unknown";
 }
@@ -50,6 +53,7 @@ bool compatible(OpKind kind, uint32_t opcode) {
     case OpKind::MoERouter: return opcode == MoeRouterTopK;
     case OpKind::ActMul: return opcode == ActMulQ8 || opcode == ActMulF32;
     case OpKind::GridBarrier: return opcode == GridBarrier;
+    case OpKind::Embed: case OpKind::View: case OpKind::Bias: return false;
     default: return false;
     }
 }

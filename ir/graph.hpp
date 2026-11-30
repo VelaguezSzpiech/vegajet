@@ -37,9 +37,16 @@ struct NoAttrs {};
 struct NormAttrs { float epsilon = 1e-6f; };
 struct RopeAttrs { uint32_t rotary_dim; float base = 10000; bool split_half = false; };
 struct RouterAttrs { uint32_t top_k; bool renormalize = true; };
-struct AttentionAttrs { float scale; bool causal = true; uint32_t position_offset = 0; };
+// Window is a token count including the current position; zero means full attention.
+// An optional fourth F32 [query_heads] input holds sink logits (zero-valued extra key).
+struct AttentionAttrs {
+    float scale; bool causal = true; uint32_t position_offset = 0;
+    uint32_t window = 0; bool sinks = false;
+};
+enum class Activation { SwiGLU, GptOss };
+struct ActivationAttrs { Activation kind = Activation::SwiGLU; float alpha = 1.702f, limit = 7.f; };
 struct StateAttrs { StateId state; };
-using OpAttrs = std::variant<NoAttrs, NormAttrs, RopeAttrs, RouterAttrs, AttentionAttrs, StateAttrs>;
+using OpAttrs = std::variant<NoAttrs, NormAttrs, RopeAttrs, RouterAttrs, AttentionAttrs, StateAttrs, ActivationAttrs>;
 struct Node {
     NodeId id;
     int32_t layer;

@@ -1044,6 +1044,78 @@ semantics, stateful capture replay, GPU replay, and measured rig parity. The
 current whole-state read/write is not a KV cache allocator. There is no TP,
 collective, quantization, offload, optimizer, or performance qualification here.
 
+## Done in branch — VJ-205 CPU family lowering
+
+Branch `p/vj205` adds `ir/lower/model.{hpp,cpp}` and `quant.cpp`, exposed as
+`universal::lower::lower_model(ModelDesc, sequence)`. This is a **CPU reference
+prefill path**, not a production registration or a completion claim for VJ-205.
+The GGUF-like boundary uses GGUF tensor-role names, per-tensor GGML IDs, checked
+byte extents, and explicit mathematical row-major axes (`[out,in]`,
+`[expert,out,in]`). A caller must reverse GGUF `ne[]` axes and separate any fused
+interleaved gate/up source tensors before constructing the description. Unknown
+roles, wrong shapes/bytes, missing weights and unsupported RoPE scaling fail
+closed; there is no raw-file layout adapter hidden in this API.
+
+Implemented/tested semantics:
+
+- Llama/Qwen2 dense GQA: token embedding, pre-norm residual blocks, split-half
+  RoPE with explicit positions/theta, causal attention, SiLU-gated FFN, final
+  norm and full-vocabulary tied/untied head. Qwen2 includes Q/K/V biases.
+- Qwen3-MoE: per-head Q/K RMSNorm, softmax top-k experts, explicit configurable
+  selected-probability normalization (fixture exercises **no renormalization**).
+  Mixtral exercises selected-probability renormalization. Expert weights have
+  non-square axes; routes are combined exactly once. Stable equal-logit ties
+  use ascending expert ID, as in the existing IR router contract.
+- GPT-OSS: source MXFP4 experts decoded losslessly to F32, expert/router/attention
+  biases, attention sink logits, explicit full/sliding schedule, and the
+  asymmetric-clamped `gate * sigmoid(1.702*gate) * (up+1)` activation. The tiny
+  fixture uses default RoPE at theta 150000, **not production YaRN**.
+- `decode_tensor` reuses existing unpackers (including Q8_0 and Q4_K). Its local
+  MXFP4 decoder uses the reader's type 39 and 17-byte/32-element blocks; E8M0
+  0 is a subnormal scale, 255 is rejected, signed zero is preserved, and
+  nonfinite decoded results/unaligned rows/truncated or extra payloads fail.
+- Approved additive shared edits append `Embed`, `View`, `Bias` after all old
+  `OpKind` ordinals; extend `ir/graph.{hpp,cpp}` attrs/validation and `ir/cpu.cpp`
+  semantics; and explicitly reject the new kinds in the legacy draft binder/
+  opcode compatibility switches. No `include/vegajet` or frozen oracle edits.
+
+`tools/ir_ref_gen.py` independently implements the HF modeling equations in
+NumPy, with no C++ imports, torch, GPU or network dependency. Five deterministic
+synthetic fixtures in `tests/fixtures/ir_ref` occupy **830736 bytes total**:
+32 hidden, 64 intermediate, 2 layers, 4 query/2 KV heads, vocabulary 128,
+7 tokens, 4 experts/top-2 where applicable. `config.json` records reference
+configuration; `model.txt` is a checked text manifest of role/type/rank/shape/
+byte counts; `weights.bin` concatenates sorted-role source payloads;
+`tokens.bin`/`positions.bin` are LE U32 and `logits.bin` LE F32. These are random
+synthetic test weights, not pretrained model assets.
+
+Observed Release CPU gate (`-Werror`, `-j2`): all 10 `^vj_ir_` tests and all four
+legacy `test_universal_compiler|universal_quant|universal_vm|plug_and_play_e2e`
+tests pass. Full-vocabulary maximum absolute errors: Llama `7.77654e-7`,
+Qwen2 `5.36442e-7`, Qwen3-MoE `6.55651e-7`, Mixtral `5.36442e-7`,
+GPT-OSS `5.36442e-7`, all below `1e-4`. Tests also cover M=1, future-token
+causality, malformed descriptions, every MXFP4 nibble/position and finite scale,
+window/sink ablations, boundary masks and activation clamping. Qwen3-MoE also
+compares a second NumPy golden (`logits_renorm.bin`) with renormalization on.
+All 10 IR tests also pass with AddressSanitizer + UndefinedBehaviorSanitizer.
+The full-history privacy audit still exits 1 on pre-existing history matches;
+its working-tree section contains no findings.
+
+```sh
+python3 tools/ir_ref_gen.py --check
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON -DCMAKE_CXX_FLAGS=-Werror
+cmake --build build-lane --target vj_ir_lower_families_test vj_ir_lower_quant_test vj_ir_graph_test vj_ir_cpu_test vj_ir_replay_test vj_ir_replay test_universal_compiler test_universal_quant test_universal_vm test_plug_and_play_e2e -j2
+ctest --test-dir build-lane -R '^vj_ir_' --output-on-failure
+ctest --test-dir build-lane -R '^test_(universal_compiler|universal_quant|universal_vm|plug_and_play_e2e)$' --output-on-failure
+```
+
+**Exact next step:** implement the checked real-model tensor-layout/config
+adapter (including production RoPE scaling) and schema-2 GPU binding, then
+supply the three executable parity jobs required by `ops/rig_jobs/VJ-205.sh`.
+That fail-closed queue list records real-model/legacy parity criteria; it is not
+a supplied GPU harness. No GPU job, real-model parity, KV-cache decode, GDN,
+MLA, shared-expert branch, TP, performance or ECC qualification is claimed.
+
 ## 6. PR-sized integration sequence (each at most 600 changed lines)
 
 Line budgets include implementation, tests, build edits and documentation; they

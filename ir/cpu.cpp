@@ -66,9 +66,28 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
                 y[t*rows+r] = sum;
             } break;
         }
+        case OpKind::Embed: {
+            const auto& w = input(1); size_t d = w.shape[1];
+            for (size_t t = 0; t < input(0).u32.size(); ++t) {
+                auto id = input(0).u32[t];
+                if (id >= w.shape[0]) throw std::invalid_argument("embedding token out of range");
+                std::copy_n(w.f32.data() + id*d, d, y.data() + t*d);
+            } break;
+        }
+        case OpKind::View:
+            if (dst.dtype == DType::F32) y = x; else dst.u32 = input(0).u32;
+            break;
+        case OpKind::Bias: {
+            const auto& bias = input(1); size_t d = shape.back();
+            for (size_t row = 0; row < x.size()/d; ++row) {
+                size_t id = n.inputs.size() == 3 ? input(2).u32[row] : 0;
+                if (n.inputs.size() == 3 && id >= bias.shape[0]) throw std::invalid_argument("expert bias ID out of range");
+                for (size_t c = 0; c < d; ++c) y[row*d+c] = x[row*d+c] + bias.f32[id*d+c];
+            } break;
+        }
         case OpKind::RMSNorm: {
-            size_t d = shape[1]; const auto& w = input(1).f32; float eps = std::get<NormAttrs>(n.attrs).epsilon;
-            for (size_t t = 0; t < shape[0]; ++t) {
+            size_t d = shape.back(); const auto& w = input(1).f32; float eps = std::get<NormAttrs>(n.attrs).epsilon;
+            for (size_t t = 0; t < x.size()/d; ++t) {
                 float sum = 0; for (size_t j = 0; j < d; ++j) sum += x[t*d+j] * x[t*d+j];
                 if (!std::isfinite(sum)) throw std::invalid_argument("RMSNorm accumulator overflow at node " + std::to_string(n.id));
                 float inv = 1 / std::sqrt(sum / static_cast<float>(d) + eps);
@@ -96,9 +115,18 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
         case OpKind::SiLU:
             for (size_t i = 0; i < x.size(); ++i) y[i] = silu(x[i]);
             break;
-        case OpKind::ActMul:
-            for (size_t i = 0; i < x.size(); ++i) y[i] = silu(x[i]) * input(1).f32[i];
-            break;
+        case OpKind::ActMul: {
+            const auto* a = std::get_if<ActivationAttrs>(&n.attrs);
+            for (size_t i = 0; i < x.size(); ++i) {
+                if (a && a->kind == Activation::GptOss) {
+                    float gate = std::min(x[i], a->limit);
+                    float up = std::clamp(input(1).f32[i], -a->limit, a->limit);
+                    // Stable gate * sigmoid(alpha * gate), with asymmetric gate clamp.
+                    float sigmoid = gate >= 0 ? 1/(1+std::exp(-a->alpha*gate)) : std::exp(a->alpha*gate)/(1+std::exp(a->alpha*gate));
+                    y[i] = gate * sigmoid * (up + 1);
+                } else y[i] = silu(x[i]) * input(1).f32[i];
+            } break;
+        }
         case OpKind::ResidualAdd:
             for (size_t i = 0; i < x.size(); ++i) y[i] = x[i] + input(1).f32[i];
             break;
@@ -136,15 +164,18 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
         case OpKind::AttentionGQA: {
             const auto& a = std::get<AttentionAttrs>(n.attrs); const auto& k = input(1); const auto& v = input(2);
             size_t tokens = k.shape[0], kh = k.shape[1], heads = shape[1], d = shape[2];
-            std::vector<float> scores(tokens), probs(tokens);
+            std::vector<float> scores(tokens + 1), probs(tokens + 1);
             for (size_t t = 0; t < shape[0]; ++t) for (size_t h = 0; h < heads; ++h) {
                 size_t count = a.causal ? t + a.position_offset + 1 : tokens, head = h / (heads/kh);
-                for (size_t s = 0; s < count; ++s) {
+                size_t start = a.window && count > a.window ? count - a.window : 0;
+                size_t visible = count - start;
+                for (size_t s = start; s < count; ++s) {
                     float sum = 0; for (size_t c = 0; c < d; ++c) sum += x[(t*heads+h)*d+c] * k.f32[(s*kh+head)*d+c];
-                    scores[s] = sum * a.scale;
+                    scores[s-start] = sum * a.scale;
                 }
-                softmax(scores.data(), probs.data(), count);
-                for (size_t c = 0; c < d; ++c) for (size_t s = 0; s < count; ++s) y[(t*heads+h)*d+c] += probs[s] * v.f32[(s*kh+head)*d+c];
+                if (a.sinks) scores[visible] = input(3).f32[h];
+                softmax(scores.data(), probs.data(), visible + (a.sinks ? 1 : 0));
+                for (size_t c = 0; c < d; ++c) for (size_t s = start; s < count; ++s) y[(t*heads+h)*d+c] += probs[s-start] * v.f32[(s*kh+head)*d+c];
             } break;
         }
         case OpKind::StateRead:
