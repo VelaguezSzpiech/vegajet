@@ -1006,6 +1006,73 @@ gives a stack-free deterministic repro.
 | Vulkan SDK absent on a build machine | Backend is optional in CMake; KFD builds are unaffected (`-DVEGAJET_VULKAN=OFF` default until C309-7) |
 | Windows CI unavailable | Qualification is a manual, recorded run (like every other hardware claim in this repo); CI covers RADV + lavapipe only |
 
+### 7.8 Done in branch `p/vj309` (CPU + lavapipe; rig jobs listed, not run)
+
+First slice of the Vulkan backend: the device layer and the five kernels a decode step needs before
+any tiling work, each checked against `ir/cpu.cpp` rather than against a hand-written formula.
+
+* `backends/vulkan/vk_api.hpp` / `vk_api.cpp` — the Vulkan 1.0 ABI subset the backend uses, declared
+  in-tree so it builds with no Vulkan SDK and no `libvulkan` link dependency (`dlopen` + a resolved
+  entry-point table). The struct sizes and offsets were diffed against the real `vulkan_core.h`
+  during development: `VkPhysicalDeviceProperties` is read through a prefix struct over an oversized
+  buffer, and `limits` starts at offset 296 because it is 8-byte aligned.
+* `backends/vulkan/vk_backend.cpp` — instance/device/queue selection (discrete first, then CPU, so a
+  laptop falls back to lavapipe), host-visible coherent storage buffers, one descriptor set per
+  pipeline, push-constant parameter block, one command buffer per dispatch. Deliberately not the fast
+  path: no suballocation, no staging, no pipelining — that is C309-4+.
+* `backends/vulkan/vk_shaders/*.comp` — `gemv_f32`, `gemv_q8_0`, `rmsnorm_f32`, `swiglu`, `softmax`.
+  `local_size_x = 64` everywhere (gfx906 is wave64-only), shared-memory reductions instead of
+  subgroup shuffles, and a hand-written fp16 decode in `gemv_q8_0` (no 8/16-bit storage extension:
+  the Q8_0 blocks are read through 32-bit words).
+* `cmake/lanes/vulkan.cmake` — `option(VEGAJET_VULKAN ... OFF)`, `glslc`/`glslangValidator` rule,
+  SPIR-V embedding, optional `spirv-val` gate, `test_vk_ops`. Without a shader compiler the backend
+  still builds and its test skips; the default build has no Vulkan target at all.
+* `tests/test_vk_ops.cpp` — the oracle: every kernel against `universal::interpret` on a small graph
+  (rows 17 / width 96 for GEMV, width 80 over 3 tokens for RMSNorm, 25x8 SwiGLU, 4x37 softmax, and a
+  Q8_0 fixture whose block scales are a normal, a negative and a **subnormal** power of two). Exits
+  77 (CTest `SKIP_RETURN_CODE`) with the reason when the machine has no loader/ICD/device or the
+  build embedded no SPIR-V.
+* `.github/workflows/vulkan.yml` — separate workflow: `glslang-tools` + `spirv-tools` +
+  `mesa-vulkan-drivers`, `-Werror`, `spirv-val --target-env vulkan1.2` on all five modules, and the
+  oracle on lavapipe where **a skip fails the job** (a green run that executed nothing is worse than
+  a red one). A second job asserts the default build has no Vulkan target and no Vulkan test.
+* `ops/rig_jobs/VJ-309.sh` — RADV oracle on card 0 and on card 1 (MI50, same ISA) plus a capability
+  capture; `ops/rig_jobs/VJ-310.sh` — the qualification record, currently a guard that refuses to
+  queue until `vk_bench`/`--backend vulkan` exist (C309-6/7).
+
+Observed here (no GPU; lavapipe 24.0.5 + LLVM 17, glslangValidator 15.1, spirv-tools 2025.1):
+
+```
+$ cmake -S . -B build-lane-vk -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON -DVEGAJET_VULKAN=ON
+-- VEGAJET_VULKAN: SPIR-V via glslangValidator (...)
+$ cmake --build build-lane-vk --target test_vk_ops -j2      # -Werror clean
+$ ctest --test-dir build-lane-vk -R 'test_vk' --output-on-failure
+100% tests passed, 0 tests failed out of 6        # 5 spirv-val + test_vk_ops
+$ VK_ICD_FILENAMES=<lvp> ./build-lane-vk/test_vk_ops
+vk device: llvmpipe (LLVM 17.0.6, 256 bits) (api 1.3.274, driver 1, vendor 0x10005)
+vk caps: max_push_constants=256 max_storage_range=134217728 wave64_only=1 coopmat=0
+ok: 5 kernels match ir/cpu.cpp
+$ ./build-lane-vk/test_vk_ops          # same binary, no ICD configured
+SKIP test_vk_ops: vkCreateInstance failed: no Vulkan ICD for this process (set VK_ICD_FILENAMES)
+# and with no glslc on PATH: "SKIP test_vk_ops: no SPIR-V embedded (glslc/glslangValidator absent at build time)"
+```
+
+The same binary also runs on the newer lavapipe here (Mesa 25.2.8, api 1.4.318, LLVM 20.1), which is
+a second, independent SPIR-V front end for the same modules.
+
+Two bugs this oracle caught before the rig: the embedding script emitted the SPIR-V words
+byte-swapped, which made `vkCreateComputePipelines` die inside the driver's compiler rather than
+return an error (the backend now checks the module magic itself and fails cleanly instead of handing
+a driver garbage); and the Q8_0 weight upload was not padded to a 32-bit word, so the last block's
+final word read past the buffer and the driver's robustness rules zero-filled it.
+
+Exact next step: C309-4 — `mv_q4_dot8` with `dot4add_i8packed` plus the IMAD fallback. The two
+pipelines are selected by probing `VK_KHR_shader_integer_dot_product` (and the
+`shaderIntegerDotProduct` feature bit) at device creation, the oracle is exact int32 equality on 4 k
+random blocks, and the caps table (`Caps::int_dot`) gets its first real consumer. `test_vk_caps`
+landing with that step should also assert that a device with `coopmat=false` never selects a
+cooperative-matrix pipeline.
+
 **Sources:** https://www.phoronix.com/news/RADV-VK_KHR_cooperative_matrix (coopmat on RDNA3 WMMA) ·
 https://vulkan.gpuinfo.org/ · https://github.com/ggml-org/llama.cpp/tree/master/ggml/src/ggml-vulkan (per-op SPIR-V
 variants, pipeline cache, capability-driven variant selection) · `docs/specs/UI_AND_WINDOWS.md` Part B path 3

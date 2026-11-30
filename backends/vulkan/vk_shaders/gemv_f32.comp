@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// y[r] = dot(w[r,:], x) for one f32 weight row per invocation.
+// 64-lane workgroups: gfx906 is wave64-only, so local_size_x is a multiple of 64 everywhere.
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Weights { float w[]; };
+layout(std430, binding = 1) readonly buffer Vector { float x[]; };
+layout(std430, binding = 2) writeonly buffer Result { float y[]; };
+
+layout(push_constant) uniform Params {
+    uint rows;
+    uint cols;
+    uint aux;
+    uint reserved;
+    float param;
+} p;
+
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= p.rows) return;
+    uint base = row * p.cols;
+    float acc = 0.0;
+    for (uint c = 0; c < p.cols; ++c) acc += w[base + c] * x[c];
+    y[row] = acc;
+}
