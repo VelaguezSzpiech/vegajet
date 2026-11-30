@@ -16,7 +16,8 @@ measurements, and additional cards cannot erase host-bandwidth/synchronization c
 | VJ-200 | `planner/catalog.cpp` | Python model budgets and card inventory; accepts measured profiles separately |
 | VJ-200 | `cmake/lanes/planner.cmake` | Small `vj_planner` static library plus independent CPU test targets |
 | VJ-200 | `tests/planner_test.cpp`, `tests/planner_probe.cpp`, `tests/planner_fixtures.py`, `tests/fixtures/planner/reference.json` | Release-active unit checks, JSON adapter, reproducible reference fixtures and parity |
-| VJ-201, next | `core/autopack/materialize.cpp`, `core/autopack/manifest.cpp`, `core/autopack/cache.cpp`, `cli/plan.cpp`, `cli/pack.cpp` | Tensor budgets, per-rank capacity validation, manifest I/O/cache; proposed new files, not implemented |
+| VJ-201 CPU | `core/autopack/cache.{hpp,cpp}`, `cli/reference_plan.{hpp,cpp}`, `cmake/lanes/vjpack.cmake`, `tests/test_vjpack{,_cli}.cpp` | Versioned CPU envelope, metadata/table and ordered hardware identity, atomic writer, validating reader, shared-planner CLI; implemented |
+| VJ-201, next | `core/autopack/materialize.cpp`, `core/autopack/manifest.cpp`, `cli/pack.cpp` | Exact tensor placement and production materialized directory ABI; not implemented |
 | VJ-207 | `include/vegajet/autocut.hpp`, `planner/planner.cpp` | Shared estimate facade, retained best candidate and explicit refusal; implemented prototype scope |
 | VJ-209, next | `core/autocut/score_curve.cpp`, `core/autocut/materialize.cpp`, `cli/score.cpp` | Measured curves, IR expert mapping and opt-in capacity policy; proposed new files |
 | Consumers, next | `cli/fit.cpp`, existing serve entry point | Adapter calls only; no copied solver math |
@@ -75,7 +76,8 @@ capacity can invalidate a proportional rank assignment even when total VRAM fits
 
 1. Owner approves VJ-100 (VJ-104). Land VJ-200 and its fixtures first; downstream
    lanes can immediately call one function without waiting for GPU availability.
-2. Wire `cli/plan.cpp` and `cli/fit.cpp` to metadata/catalog adapters and `solve`.
+2. `cli/reference_plan.cpp` now wires positional `plan` and `autocut --explain`
+   to metadata/catalog adapters and `solve`; `cli/fit.cpp` remains next.
    `fit` repeats the same call per catalog model, ranks by the user's goal outside
    the solver and keeps source/date plus estimated/measured labels. Catalog
    signature verification remains the advisor lane. No duplicated quant search.
@@ -113,6 +115,86 @@ capacity can invalidate a proportional rank assignment even when total VRAM fits
    `offload::ExpertExecutor` to the owning async request contract only after fixed
    pinned buffers, NUMA policy, error propagation and return synchronization work.
 
+## CPU cache envelope and CLI (VJ-201 pre-integration)
+
+`core/autopack/cache.hpp` exposes `write`, validating `read`, `validate`, `key`,
+`directory`, `path`, and metadata/hardware SHA-256 helpers. It reuses the existing
+bundle SHA-256 implementation, `GgufFile`, `hw::Profile`, JSON parser and VJ-106
+I/O/config exceptions. It does not duplicate the solver or quantization policy.
+
+The schema-1 single-file `.vjpack` CPU envelope is little-endian, not a dumped
+C++ struct. This is separate from the production `PackFormat` directory layout:
+
+| Offset | Field |
+|---|---|
+| 0 | Eight-byte magic `VJPACK` followed by CR/LF |
+| 8 | uint32 cache schema, currently 1 |
+| 12 | uint32 planner revision, currently 20001; bump when decisions change |
+| 16 | uint64 manifest JSON byte length |
+| 24 | UTF-8 manifest JSON: metadata/table hash, ordered hardware hash, plan JSON string, ordered ranks (card digest, ISA, offset, length, blob hash) |
+| aligned payload extents | Raw per-rank shard bytes, zero-padded between extents |
+| final 32 bytes | SHA-256 of all preceding bytes, including header, manifest and padding |
+
+All hashes are full SHA-256, not mtimes or truncated prefixes. Model identity
+hashes the exact raw header/metadata/tensor-table prefix, including skipped
+large tokenizer arrays and alignment padding. It deliberately does **not** hash
+weight payloads: modifying only weights does not change this metadata identity.
+A source must remain unchanged during the metadata read; this is not a trusted
+content identity and must never authorize serving/reuse of packed real weights.
+The hardware hash includes ordered cards, indices, private unique identities,
+ISA, CU/VRAM/memory/clock/power/BW/efficiency values and the ordered link matrix;
+it excludes display labels, paths and timestamps. Only digests are serialized.
+Estimated same-SKU cards without unique identities cannot identify a physical
+card swap; measured ordered identities remain required for production reuse.
+
+Keys hash a domain tag, cache schema, planner revision, model hash, hardware hash
+and length-delimited exact plan JSON bytes. Callers should use deterministic plan
+serialization; harmless whitespace changes safely miss rather than alias. Rank
+blob hashes/bounds bind the shard table and bytes against accidental corruption.
+Checksums provide integrity detection, not authenticity against a malicious writer.
+Cache directory precedence is explicit API override, `VEGAJET_CACHE_DIR`,
+`XDG_CACHE_HOME` plus `vegajet/packs`, then the user cache directory from `HOME`.
+Files are named `<full-key>.vjpack`.
+
+The reader rejects malformed/truncated files, checksum/hash mismatch, unknown
+schema/planner versions, invalid JSON/types/numbers, overlapping/misaligned or
+out-of-bounds extents, excess ranks, trailing bytes and symlink targets. Nested
+JSON is limited to 64 levels. Lookup distinguishes hit/miss/stale/corrupt/I/O;
+failed reads leave caller output untouched. Corruption is reported, not silently
+rebuilt. CPU limits are eight ranks, 4 MiB manifest, 64 MiB source metadata prefix
+and 256 MiB complete envelope. Every rank begins on a 2 MiB boundary. Publication
+uses an exclusive same-directory temporary file, file fsync, atomic rename and
+directory fsync; failed pre-publication writes preserve the old file and remove
+the temporary file. Concurrent writers can atomically replace complete files,
+never expose partial bytes. Large streaming packs, writer coordination and
+per-tensor layout/ABI validation belong to the production backend, not this
+bounded CPU fixture envelope. CLI planning does not publish cache files yet.
+
+`plan` reads only GGUF metadata/table (no `tensor_data`/mmap or device probe),
+derives total/routed/active parameters and standard full-attention FP16 KV,
+then calls `planning::solve`. Missing geometry, unrecognized routed layouts,
+hybrid/MLA KV and uncalibrated source precision are explicit refusals, not guessed
+budgets. The new JSON path labels all quality/performance as estimates and
+`placement_ready=false`. `autocut --explain` calls `cut::estimate`; without a
+model it identifies the `ornith-122b` catalog example. Exit 0 means estimated
+targets met, 1 means planner refusal or I/O error, 2 means usage/config error.
+Legacy explicit dry-run/rig options retain their existing paths. Common CLI
+configuration still flows through VJ-106 before dispatch.
+
+CPU verification for this integration (no HIP/kernel targets):
+
+```sh
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-lane --target vegajet test_vjpack test_vjpack_cli vj_planner_test vj_planner_probe vj_mini_gguf -j2
+ctest --test-dir build-lane -R '^(test_vjpack|test_vjpack_cli|planner_unit|planner_python_parity|vegajet_cli_help|test_cli_reference|test_cli_e2e|test_tp3_preflight)$' --output-on-failure
+bash tools/privacy_audit.sh
+```
+
+Tests use the existing `tests/test_common.hpp` synthetic GGUF writer. The CLI
+test executes the actual binary, checks metadata-derived solver parity and typed
+refusal/errors, with invalid GPU-selection environment to catch accidental probing.
+No real model files are required.
+
 ## CPU test plan and iteration loop
 
 ```sh
@@ -122,7 +204,7 @@ ctest --test-dir build-lane -R '^planner_' --output-on-failure
 python3 tests/planner_fixtures.py --probe build-lane/vj_planner_probe
 ```
 
-Only planner targets are built; the static library compiles its two implementation
+The planner-only command above builds only planner targets; the static library compiles its two implementation
 files plus existing `core/sharder.cpp`. `vj_test` is intentionally not used because
 it links the model library. No top-level CMake changes are needed. The anchored
 regex is important: plain `planner` also selects unrelated unbuilt runtime tests.
@@ -172,21 +254,40 @@ jobs; never open the device directly. Required gates:
 - VJ-200 independent static library with model/card inventory, byte-budget search,
   quant/prune/keep/offload estimates, bandwidth shares and reused row sharder.
 - Generated Python oracle fixtures and CPU parity tests; no runtime linkage.
+- VJ-201 CPU cache envelope writer/reader/validator/key/directory API and corruption,
+  version, ordering, atomic-replacement/failure-cleanup, path, bounds and metadata tests.
+- Metadata-only `plan <model> [--cards mi50-32:3] [--json]` and
+  `autocut --explain`, preserving explicit legacy dry-run/rig modes and common config.
+  Both call the existing solver. No GPU selection/probing happens on these new paths.
+- Proposed value-error namespace correction to `vegajet::status` resolves the
+  VJ-100/VJ-106 ODR collision; combined-header compile is tested. This is branch-only
+  pre-integration, not owner approval of the source-level contract change.
 - VJ-207 estimate-only facade, failure reason and retained best candidate; not the
   full measured product acceptance or illustrative two-alternative explanation.
 
 ## Remaining
 
 - Owner approval and cross-vendor review; no approval or PR merge is claimed.
-- VJ-201 tensor ROI/knapsack, per-rank capacity materialization, manifest I/O/cache,
-  and actual plan/pack/serve/fit CLI wiring.
+- VJ-201 exact tensor ROI/knapsack and per-rank capacity materialization, production
+  directory manifest/streaming weight cache, and pack/serve/fit CLI wiring. The CPU
+  envelope and plan/AutoCut explanation CLI are implemented, not serving.
+- **Exact next GPU step: serve wiring (OFF by default).** After reviewed exact
+  per-tensor placement and production source-content/ABI validation exist, add the
+  adapter in `cli/serve_cmd.cpp`, `core/engine_factory.{hpp,cpp}` and
+  `models/universal/universal_engine.cpp`: parse explicit pack/cut policy, read
+  GGUF metadata plus calibrated ordered hardware profile, call the same solver,
+  print explanation, reject any error or `placement_ready=false` before device
+  open, validate/build the production pack, then bounded 4 MiB upload and graph
+  binding. The metadata-only CPU envelope is not a trusted serving cache. Require
+  explicit AutoCut consent and measured quality gates for prune/offload decisions;
+  do not execute the solver's retained failing candidate. Queue the one-card smoke
+  first via `tools/rig_queue.sh`, then the listed whole-rig parity/performance gates.
 - VJ-209 measured curve schema/gating, expert identity selection, capacity-mode
   opt-in and IR/offload integration. The fixed prototype quality curve cannot prove
   98% retention; the current result is intentionally non-executable.
 - Implement the reserved IR registry, transport and async backend adapters in their
   lanes. Complete/validate OpenAPI request/response semantics in B9.
-- Add CPU corruption/cache tests and recorded metadata tests alongside those
-  implementations, then run the rig gates above.
-- `scripts/privacy_audit.sh` is absent in this checkout; use a scoped diff scan here
-  and restore the repository audit via the hygiene lane. Do not claim that absent
-  script ran or that the full runtime suite passed.
+- Extend the synthetic CPU corruption/cache/metadata tests for the production
+  streaming/IR adapter, then run the rig gates above.
+- Run the existing `bash tools/privacy_audit.sh`; report its real outcome separately
+  from a scoped diff scan and do not claim the full runtime suite passed.

@@ -14,7 +14,8 @@ vegajet --version | -v
 | Subcommand | What it does | Needs a GPU build |
 | :--- | :--- | :--- |
 | `inspect` | Header-only GGUF report: metadata, tensor patterns, per-type sizes, projected footprints for TP=1..4 | no |
-| `plan` | Load through the model plugin, per-GPU footprint, graph summary, code-object validation (`bench --dry-run`) | no |
+| `plan` | CPU shared-planner metadata estimate; legacy bench flags retain `bench --dry-run` | no |
+| `autocut` | Shared-planner estimate/refusal with `--explain`; no pruning or offload execution | no |
 | `bench` | `plan`, then the GPU bench (tg128 raw, pp512 / pp2048, speculative modes, parity, telemetry) | yes |
 | `run` | Tokenize the prompt, plan, execute | yes |
 | `doctor` | Read-only host pre-flight (kernel, firmware, PCIe, power, RAS); optional live link check | no (`--live-link`, `--bench`: yes) |
@@ -76,6 +77,14 @@ Exit codes: 0 report printed, 1 file unreadable or not GGUF, 2 missing model arg
 
 ## `vegajet plan`
 
+`vegajet plan <model-file> [--cards mi50-32:3] [--json] [--context N]` calls the CPU shared planner.
+The default inventory is an estimate, not a hardware probe. It reads GGUF metadata/table only,
+uses standard full-attention FP16 KV geometry, and refuses missing geometry, hybrid/MLA KV or
+uncalibrated source types rather than claiming exact budgets. JSON labels quality as unmeasured,
+placement as not ready and the model identity as metadata/table only (not a content digest).
+The default context is 32768 tokens. It does not write or consume cache entries yet.
+
+For compatibility, explicit legacy bench flags without CPU-planner flags retain the older path:
 `vegajet plan <model-file> [bench options] [--json-out FILE] [--gpu SPEC]`. Identical to `vegajet bench --dry-run`:
 takes every `bench` option, plans and validates, and never constructs the KFD runtime (on any build). With
 `--json-out` it writes a `vegajet.bench.v1` scorecard with `meta.command = "plan"`, `meta.executed = false` and the
@@ -93,6 +102,16 @@ always), the per-GPU VRAM breakdown for TP=N (dense, routed experts, embedding /
 
 Exit codes: 0 plan fits and code objects validate, 1 model unreadable, plan does not fit, tokenizer or code-object
 validation failure, 2 usage error.
+
+## `vegajet autocut`
+
+`vegajet autocut --explain [<model-file> | --model catalog-key] [--cards mi50-32:3] [--json] [--context N]`.
+Calls the same C++ reference solver as `plan`. Without a model, prints the labelled
+`ornith-122b` catalog example; this is not a measurement of a local model. Requires
+`--explain`; no router modification, quantization, pruning or expert offload is enabled.
+Common configuration is handled by the existing loader.
+
+Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usage or unsupported metadata.
 
 ## `vegajet bench` and `vegajet run`
 
@@ -302,6 +321,8 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 
 | Variable | Read by | Meaning |
 | :--- | :--- | :--- |
+| `VEGAJET_CACHE_DIR` | CPU pack-cache API | Optional cache directory override; CLI planning does not publish cache files. |
+| `XDG_CACHE_HOME` | CPU pack-cache API | Cache base; uses `vegajet/packs` below it. Otherwise uses the user cache directory derived from `HOME`. Explicit API directory takes priority over both variables. |
 | `VEGAJET_HOST` | Shared configuration / server | Bind address; non-loopback still requires explicit CLI LAN opt-in. |
 | `VEGAJET_PORT` | Shared configuration / server | Port 0..65535; overrides CLI and file. |
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |

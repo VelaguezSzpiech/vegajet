@@ -63,7 +63,10 @@ The manifest is a value description, **not** a packed binary C++ ABI. B1 will ad
 serialization, validation and source-precision-aware per-tensor selection.
 Blobs are 2 MiB aligned; upload chunks are 4 MiB. Cache identity combines source,
 plan, card identities and ISA; validation must preserve rank-to-card association
-rather than merely matching an unordered identity set. No pack I/O is implemented.
+rather than merely matching an unordered identity set. The branch-only CPU cache envelope in `core/autopack/cache.hpp` now has bounded
+serialization/validation and atomic publication. It is not the materialized
+`PackFormat` directory ABI and is never consumed by serving; see
+`docs/plan/TECH_PLANNER_AUTOCUT_CORE.md` for its limits and invalidation rules.
 
 ## Cut/offload — `include/vegajet/autocut.hpp`
 
@@ -110,7 +113,13 @@ validation, synchronization and failure propagation remain B5 work.
 
 ## Errors — `include/vegajet/error.hpp`
 
-A2 owns `ErrorCode` plus owned message text. `None` is success. Invalid inputs,
+A2 owns `status::ErrorCode` and `status::Error` plus owned message text.
+Branch-only pre-integration moved these reference value types into `vegajet::status`
+to resolve their same-name ODR collision with VJ-106 runtime `vegajet::ErrorCode`
+and `vegajet::Error` exceptions. This changes proposed source-level names, not an
+approved ABI: owning lane/owner review remains required; no compatibility alias
+is installed in the root namespace. Runtime exceptions and common CLI config
+remain VJ-106-owned and unchanged. `None` is success. Invalid inputs,
 unsupported execution, no feasible candidate, speed-floor refusal and unmeasured
 quality are distinct codes. Ordinary solver refusal does not throw. Allocation
 failure remains a standard C++ exception; the API does not claim `noexcept`.

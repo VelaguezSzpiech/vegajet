@@ -12,7 +12,7 @@ public:
     virtual ~Transport() = default;
     virtual TransportKind kind() const = 0;
     virtual size_t rank_count() const = 0;
-    virtual Error allreduce(float* values, size_t count) = 0;
-    virtual Error allgather(const float* local, size_t count, float* gathered) = 0;
+    virtual status::Error allreduce(float* values, size_t count) = 0;
+    virtual status::Error allgather(const float* local, size_t count, float* gathered) = 0;
 };
 } // namespace vegajet

@@ -229,7 +229,7 @@ class CliReference(unittest.TestCase):
         self.assertIn("--mock", m["flags"]["`vegajet serve`"])
         self.assertEqual(m["global"], {"--help", "-h", "--version", "-v", "--gpu",
                                              "--config", "--host", "--port", "--api-key", "--log-level"})
-        self.assertEqual(m["subcommands"], {"plan", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat"})
+        self.assertEqual(m["subcommands"], {"plan", "autocut", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat"})
         self.assertIn("--request-log", m["flags"]["`vegajet serve`"])
         self.assertEqual(m["flags"]["`vegajet chat`"], {"--url", "--model", "--system", "--max-tokens", "--temperature", "--no-stream"})
         for v in ("VEGAJET_ENABLE_SUPER", "VJ_IO_URING", "VJ_GPU_DEVICES"):
