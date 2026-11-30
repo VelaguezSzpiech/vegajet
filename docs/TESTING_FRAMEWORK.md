@@ -76,3 +76,18 @@ tools/apply_handoff.sh <sidecar_dir> --dry-run --require-base-sha "$(git rev-par
 tools/apply_handoff.sh <sidecar_dir>
 ```
 `status` must be `"READY"` (otherwise `apply_handoff.sh` exits non-zero without touching the working tree).
+
+## 4. Quarantined Tests
+
+A test with a known, pre-existing race stays in the build and keeps running, but one unlucky run must not turn a green
+branch red. Entries live in `cmake/lanes/quarantine.cmake`:
+
+- `test_async_table_prefetch` (VJ-114): the io_uring backend fails in roughly 5% of runs (2 of 40 on a clean main
+  tree). The original registration is disabled and labelled `quarantine`; the same target is re-registered as
+  `test_async_table_prefetch_retry`, which runs `cmake/vj_retry_test.cmake` and passes on the first of up to two
+  attempts. Nothing extra is needed: plain `ctest` (also `ctest -j8`) gets the retry.
+
+Rules: quarantine only a test that fails on the base commit too, record the observed failure rate, and open a backlog
+task to fix the race. When the fix lands, delete the entry and the two-attempt wrapper, so the test is registered
+exactly once again. List the affected tests with `ctest --test-dir build-lane -N -L quarantine`; the disabled original
+shows as `(Disabled)` and is the only one skipped.

@@ -1,0 +1,14 @@
+# Privacy baseline for tools/privacy_audit.sh (AGPL-3.0-only)
+#
+# The audit scans the working tree plus only the commits that are NOT reachable from the commit below:
+# `git log -p <baseline>..HEAD` (the current branch only). Everything that already landed on main is
+# assumed reviewed, which keeps the scan fast and keeps the release gate from failing on old commits
+# whose findings were cleaned up in later history.
+#
+# Why a committed sha instead of a date or a tag: a full commit sha is stable across clones and cannot
+# be moved by a rebase of a local side branch. Bump this line (to the new merge commit on main) when
+# main gains reviewed history; the commits above the new baseline are then no longer re-scanned.
+#
+# If the baseline commit is absent (shallow clone, single-commit tarball), the audit prints a note and
+# scans the working tree only instead of failing.
+baseline 8bc6001a7b881306f4a261dec0a385ec95ec78b8

@@ -53,3 +53,4 @@ VJ-401,RoCEv2 multi-node transport,D,4,systems,codex,Codex,Claude,VJ-311,16,hw:r
 VJ-402,Disaggregated prefill/decode + radix prefix cache,D,4,cpp,gemini,Gemini B,Claude,VJ-221,16,card,15,21,shared-prefix reuse measured
 VJ-403,Extract libvegajet-kfd + freeze sdk-v1,D,4,cpp,codex,Codex,Claude,VJ-221,12,none,17,21,ABI checker in CI
 VJ-404,v1.0-rc gate,D,0,conductor,claude,Claude,Owner,VJ-400;VJ-402;VJ-403;VJ-313,1,night,21,21,all gates; release notes
+VJ-114,Find and fix the io_uring race in test_async_table_prefetch,A,3,systems;cpp,codex,,claude,,3,none,,,0 failures in 500 runs under ctest -j8; quarantine removed

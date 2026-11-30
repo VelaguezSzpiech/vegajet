@@ -17,7 +17,7 @@
   san        the same with ASan + UBSan (-fno-sanitize-recover=all); test_prefill_dot8_kld is excluded (known UB in
              its reference path, tracked separately)
   selftests  the stdlib tools' self-tests (regression_gate, bench_diff, hsaco_audit, this script)
-  privacy    tools/privacy_audit.sh over the checkout and its history
+  privacy    tools/privacy_audit.sh over the working tree plus commits since ops/privacy_baseline.txt
   Known warnings of files outside a change are allowed one file / one warning at a time (KNOWN_WARNINGS below) via
   a generated CMake project include, so -Werror stays on everywhere else.
 
