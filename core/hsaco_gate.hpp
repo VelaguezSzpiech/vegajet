@@ -37,6 +37,11 @@ GateResult evaluate(const GateEntry* entry, const std::string& kernel, uint32_t 
 const std::vector<GateEntry>& manifest();
 const GateEntry* find_entry(const std::string& kernel);
 
+// Loader preflight: malformed/missing metadata is never waived. Explicit env
+// VJ_ALLOW_SPILLS=1 waives only nonzero scratch/spill counts, not other gates.
+bool allow_spills();
+bool validate_load_no_spill(const uint8_t* data, size_t size, std::string* why);
+
 // ELF64 helper: kernel entry function name -> st_size, from .symtab/.dynsym.
 std::unordered_map<std::string, uint64_t> elf_function_sizes(const uint8_t* data, size_t size);
 

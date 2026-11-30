@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 
@@ -41,6 +42,25 @@ const std::vector<GateEntry> kManifest = {
 };
 
 } // namespace
+
+bool allow_spills() {
+    const char* v = std::getenv("VJ_ALLOW_SPILLS");
+    return v && std::strcmp(v, "1") == 0;
+}
+bool validate_load_no_spill(const uint8_t* data, size_t size, std::string* why) {
+    if (why) why->clear();
+    auto co = planner::parse_code_object(data, size);
+    if (!co.ok || co.kernels.empty()) {
+        if (why) *why = co.ok ? "no kernels in metadata" : co.error;
+        return false;
+    }
+    for (const auto& k : co.kernels) if (!k.has_spill_metadata) {
+        if (why) *why = "missing private_segment_fixed_size for " + k.name;
+        return false;
+    }
+    if (planner::validate_no_scratch(co, why)) return true;
+    return allow_spills();
+}
 
 GateResult evaluate(const GateEntry* entry, const std::string& kernel, uint32_t vgpr_count,
                     uint32_t private_segment_fixed_size, uint64_t code_bytes, std::string* why) {

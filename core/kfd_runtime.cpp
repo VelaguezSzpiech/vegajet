@@ -1127,6 +1127,14 @@ bool Runtime::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
         if (err) *err = hsaco_path + " is not a valid unbundled ELF .hsaco";
         return false;
     }
+    // VJ-107: fail before GPU allocation, including initial load and staged reload.
+    std::string spill_reason;
+    if (!gate::validate_load_no_spill(elf.data(), elf.size(), &spill_reason)) {
+        if (err) *err = "FATAL: zero-spill preflight: " + spill_reason;
+        return false;
+    }
+    if (!spill_reason.empty())
+        std::fprintf(stderr, "WARNING: VJ_ALLOW_SPILLS=1: %s\n", spill_reason.c_str());
     const auto* ehdr  = reinterpret_cast<const Elf64_Ehdr*>(elf.data());
     const auto* phdrs = reinterpret_cast<const Elf64_Phdr*>(elf.data() + ehdr->e_phoff);
 
@@ -1367,7 +1375,7 @@ bool Runtime::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
                 ? (why = "kernel '" + kname + "': no function symbol (cannot check code size)", gate::GateResult::Fail)
                 : (lk.vgpr_count == 0u)
                 ? (why = "kernel '" + kname + "': no vgpr_count metadata (cannot check occupancy)", gate::GateResult::Fail)
-                : gate::evaluate(gate::find_entry(kname), kname, lk.vgpr_count, lk.private_segment_fixed_size, fs->second, &why);
+                : gate::evaluate(gate::find_entry(kname), kname, lk.vgpr_count, gate::allow_spills() ? 0u : lk.private_segment_fixed_size, fs->second, &why);
             if (gr == gate::GateResult::Fail) {
                 if (err) *err = "FATAL: code-object gate: " + why + " in " + hsaco_path;
                 free_buffer(cbuf);
