@@ -101,8 +101,9 @@ class TgzBuildTest(unittest.TestCase):
         archives = [f for f in os.listdir(out) if f.endswith(".tar.gz")]
         self.assertEqual(len(archives), 1, proc.stdout)
         with tarfile.open(os.path.join(out, archives[0])) as tar:
-            names = set(tar.getnames())
-        for member in ("./usr/bin/vegajet", "./usr/lib/systemd/user/vegajet.service"):
+            # CPack TGZ puts everything under one top-level <name>-<version>-<arch>/ directory.
+            names = {n.split("/", 1)[1] for n in tar.getnames() if "/" in n}
+        for member in ("usr/bin/vegajet", "usr/lib/systemd/user/vegajet.service"):
             self.assertIn(member, names)
 
 
