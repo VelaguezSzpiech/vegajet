@@ -29,7 +29,7 @@ Then follow the "Needs rig" items in order: VJ-105 → VJ-107 → VJ-204 → VJ-
 | VJ-106 | Done (CPU) | `core/config.*`, `core/vj_error.hpp`, `core/log.*`, env > CLI > file | Wider adoption in CLI |
 | VJ-107 | Partial, Needs rig | Zero-spill/scratch preflight in `load_hsaco` (`VJ_ALLOW_SPILLS=1` override) | T-25 power fix + AQL deadlock patch on rig |
 | VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key (constant-time), kernel 6.12–7.0 doctor rule | — |
-| VJ-109 | Done (CPU), CI unverified | `CMakePresets.json`, `.clang-format`, `.clang-tidy`, lint target, `unit-cpu` + gfx906/gfx908 CI jobs | First GitHub Actions run |
+| VJ-109 | Done (CPU) | `CMakePresets.json`, `.clang-format`, `.clang-tidy`, lint target, `unit-cpu` + gfx906/gfx908 CI jobs | `unit-cpu` passes in GitHub CI. The gfx906/gfx908 compile jobs are non-blocking: the CI ROCm 6.4.3 image fails the hsaco gate (60 B scratch in `vj_gemm_q8_dp4a_tiled_32x32x128_splitk_kernel`, stale VGPR waiver on gfx908). Switch the job to a TheRock 7.12 image, then make gfx906 blocking |
 | VJ-110 | Plan | `TECH_UNIVERSAL_IR.md` (oracle freeze; `ornith_gpu.cpp` untouched) | Merge staged branches behind flags |
 | VJ-111 | Plan | Gate list in `TECH_PHASE_A_INFRA.md` | Gate night |
 
