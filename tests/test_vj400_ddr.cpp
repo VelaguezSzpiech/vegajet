@@ -128,7 +128,8 @@ CapacityPlan plan_for(const Geometry& g) {
     card.bw_gbs = 850;
     HwProfile cards;
     cards.gpus.push_back(card);
-    in.reserved_vram.assign(1, card.vram_bytes - g.vram_free); // not `= {x}`: GCC 13 -Warray-bounds false positive under ASan
+    in.reserved_vram.assign(1, card.vram_bytes -
+                                   g.vram_free); // not `= {x}`: GCC 13 -Warray-bounds false positive under ASan
     in.stream_window_bytes = 8ull << 20;
     in.stream_row_bytes = 4ull << 20;
     in.host_reserved_bytes = 4ull << 20;
@@ -388,11 +389,14 @@ void contract_path(const std::string& dir, const Geometry& g) {
           "compute on a released slot accepted");
     reference(file.expert(ddr), file.expert(ddr) + f * d, file.expert(ddr) + 2 * f * d, x.data(), expected.data(), d,
               f);
+    // Hold the worker so the job is provably still in flight for the Busy/Pending checks (no timing race).
+    backend.hold_compute(true);
     const auto submission = backend.compute(acquired.slot, {host_f32(x.data(), d * 4), host_f32(got.data(), d * 4), d});
     check(!submission.error, "compute refused");
     check(backend.release(acquired.slot).code == st::ErrorCode::Busy, "release during compute accepted");
     const auto pending = backend.wait(submission.ticket, tr::Timeout::zero());
     check(pending.completion == tr::Completion::Pending, "zero-timeout wait spun to completion");
+    backend.hold_compute(false);
     const auto done = backend.wait(submission.ticket, tr::Timeout::max());
     check(done.completion == tr::Completion::Complete, "compute failed");
     equal_output(expected, got, "borrowed-weight output differs from the reference");
@@ -428,10 +432,13 @@ void queued_in_flight(const std::string& dir, const Geometry& g) {
     std::vector<float> x(size_t(g.hidden), 0.25f), out(size_t(g.hidden), 0.f), out2(size_t(g.hidden), 0.f);
     const auto a = backend.acquire_slot(), b = backend.acquire_slot();
     check(!backend.fill_from_loader(a.slot, {0, ddr}) && !backend.fill_from_loader(b.slot, {0, ddr}), "fill refused");
+    backend.hold_compute(true); // both jobs stay queued until released below
     const auto first = backend.compute(a.slot, {host_f32(x.data(), d * 4), host_f32(out.data(), d * 4), d});
     const auto second = backend.compute(b.slot, {host_f32(x.data(), d * 4), host_f32(out2.data(), d * 4), d});
     check(!first.error && !second.error, "queued compute refused");
+    check(backend.stats().in_flight == 2, "both computes in flight");
     check(backend.release(b.slot).code == st::ErrorCode::Busy, "queued slot released while in flight");
+    backend.hold_compute(false);
     check(backend.wait(first.ticket, tr::Timeout::max()).completion == tr::Completion::Complete, "first compute");
     check(backend.wait(second.ticket, tr::Timeout::max()).completion == tr::Completion::Complete, "second compute");
     check(!backend.release(a.slot) && !backend.release(b.slot), "release refused");

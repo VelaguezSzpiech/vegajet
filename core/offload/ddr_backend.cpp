@@ -70,6 +70,7 @@ struct DdrBackend::Impl {
     std::deque<Job> jobs;
     std::thread worker;
     bool stop = false;
+    bool held = false; // test hook: queued jobs stay in flight while held
     uint64_t generation = 0;
     DdrStats totals;
     uint64_t ddr_resident_bytes = 0;
@@ -165,7 +166,7 @@ struct DdrBackend::Impl {
             Job job;
             {
                 std::unique_lock<std::mutex> lock(mutex);
-                cv.wait(lock, [this] { return stop || !jobs.empty(); });
+                cv.wait(lock, [this] { return stop || (!held && !jobs.empty()); });
                 if (jobs.empty()) return;
                 job = jobs.front();
                 jobs.pop_front();
@@ -213,6 +214,14 @@ DdrBackend::DdrBackend(const planning::CapacityPlan& plan, const std::vector<Exp
                        cut::RingConfig config)
     : impl_(std::make_unique<Impl>(plan, mapping, std::move(loader), hidden, intermediate, config)) {}
 DdrBackend::~DdrBackend() = default;
+
+void DdrBackend::hold_compute(bool on) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->held = on;
+    }
+    impl_->cv.notify_all();
+}
 cut::RingConfig DdrBackend::config() const {
     return impl_->config;
 }

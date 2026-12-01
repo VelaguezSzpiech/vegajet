@@ -45,6 +45,8 @@ class DdrBackend final : public cut::OffloadBackend {
     transport::WaitStatus wait(transport::Ticket, transport::Timeout) override;
     status::Error release(cut::Slot) override;
     DdrStats stats() const;
+    // Test hook: while held, submitted computes stay in flight (deterministic Busy/Pending checks).
+    void hold_compute(bool on);
 
   private:
     struct Impl;
