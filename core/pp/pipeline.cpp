@@ -286,16 +286,27 @@ void Pipeline::forward(Frame f, uint32_t stage, std::deque<Ticket>& outstanding)
             }
             outstanding.pop_front();
         }
+        // Count the frame and stamp its submit instant BEFORE send(): the receiver can see the frame
+        // (and the last stage can finish the run) before send() returns, so recording afterwards
+        // races stats() and close_hop(). A failed or busy send undoes both.
+        // Hop instrumentation: the receiving stage closes the interval when the frame becomes
+        // visible to it. Control frames carry no hidden state.
+        const bool timed = f.kind == FrameKind::Hidden || f.kind == FrameKind::Logits;
+        const uint64_t key = hop_key(stage, f.tensor_id);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            ++stats_.frames;
+            if (timed) hop_sent_[key] = Clock::now();
+        }
         const auto sub = link->send(f); // copies the payload
         if (!sub.error) {
             outstanding.push_back(sub.ticket);
-            std::lock_guard<std::mutex> lk(mu_);
-            ++stats_.frames;
-            // Hop instrumentation: stamp the submit instant; the receiving stage closes the interval
-            // when the frame becomes visible to it. Control frames carry no hidden state.
-            if (f.kind == FrameKind::Hidden || f.kind == FrameKind::Logits)
-                hop_sent_[hop_key(stage, f.tensor_id)] = Clock::now();
             return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            --stats_.frames;
+            if (timed) hop_sent_.erase(key);
         }
         if (sub.error.code != ErrorCode::Busy) {
             fail(sub.error);
