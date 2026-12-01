@@ -13,9 +13,12 @@ inline Fixture fp32_dense() {
     std::vector<float> input(24); for(size_t i=0;i<input.size();++i) input[i]=.2f*std::sin(float(i+1));
     bindings.emplace(x,CpuTensor::floats({3,8},input));
     auto weight=[&](const std::string& name,Dims shape,bool norm=false) {
-        auto id=b.weight(name,shape); std::vector<float> f(element_count(shape));
+        std::vector<float> f(element_count(shape));
         for(size_t i=0;i<f.size();++i) f[i]=norm?1.f:.125f*std::cos(float(i+name.size()));
-        bindings.emplace(id,CpuTensor::floats(shape,f)); return id;
+        // Build both Dims from iterators, not by copying `shape`: GCC 13 -O3 reports a
+        // -Warray-bounds false positive on the inlined copy of a one-element vector.
+        auto id=b.weight(name,Dims(shape.begin(),shape.end()));
+        bindings.emplace(id,CpuTensor::floats(std::move(shape),std::move(f))); return id;
     };
     auto norm=weight("norm",{8},true), gate=weight("gate",{12,8}), up=weight("up",{12,8});
     auto down=weight("down",{8,12}), output=weight("output",{7,8});
