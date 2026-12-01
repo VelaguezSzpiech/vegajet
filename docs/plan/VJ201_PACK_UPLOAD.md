@@ -119,15 +119,28 @@ same byte stream, so it can be uploaded straight from the pack.
   (`sub4_integration::upload`, `:607-615`) reads the host `qs`/`dm` vectors, so a packed build either disables
   SUB4 or keeps the host copy.
 
+## Rig result (2026-12-01, cards 0+2, TP=2)
+
+- Real model: `vj_pack_write ... --tp 2 --bw 841.2,839.7` wrote `tp=2 weights=324 groups=1122 packed=4384555008`
+  in 152 s (4.2 GB peak RSS); `--verify` against the source: OK.
+- The pack is bound to the runner's split. The frozen runner takes its bandwidths from
+  `$HOME/.config/vegajet/hw_profile.json` (line-based reader: one GPU object per line), NOT from
+  `bench --hw-profile`, and at TP>=3 it live-probes unless `VEGAJET_TRUST_HW_PROFILE=1`. A first run against an
+  unpinned profile was refused, as designed: `row split mismatch, rank 0, LM-head (vocab) row split: pack
+  0/124256 vs runner 0/133664`. Run with a HOME whose profile is the one the pack was written for.
+- A/B, both arms pinned (`TP=2 (841.2 / 839.7 GB/s)`): every result line identical apart from timing - Tier-1
+  32/32, MTP 129/129, Hybrid 129/129 (117/117 and 469/469 acceptance), same pp512 first token. **Lossless.**
+- **Coverage is small:** `[vjpack] ... groups_used=2/2 uploaded_from_pack=833.6 MiB` - only the LM head (one group
+  per rank) is served; attn_output and the shared experts still repack, so the load took 140.5 s vs 129.6 s
+  without the pack. Widening the served calls is the remaining VJ-201 work; the load-time win is not delivered.
+
 ## What is GPU-unverified
 
-- No pack has been uploaded to a device by this lane: `upload_vjpack` is covered by `test_vjpack_upload` with a
-  CPU `DeviceUploadSink` only, and `vj_pack_write` never opens a device.
+- `upload_vjpack` (the streaming uploader) is covered by `test_vjpack_upload` with a CPU `DeviceUploadSink` only.
 - The claim "the pack is what the runner would have built" is a CPU byte identity against the oracle's own code
   at the frozen hash. It says nothing about kernel behaviour, Vram layout, TCC anti-camping actually improving,
   or SUB4/DOT8 interactions.
-- Token-level equivalence (same logits with and without a pack) needs the owner hook above and a real rig run;
-  it is not part of this lane.
+- Token-level equivalence is verified only for the LM-head groups the hook serves today (above).
 
 ## Reproduce
 
