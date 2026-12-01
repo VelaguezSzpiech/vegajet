@@ -227,11 +227,31 @@ skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu
 step VJ-220 "quickstart GPU half: doctor, TP=2 bench, time to first token"
 q --cards 0 --priority 2 --timeout 600 --label VJ-220-doctor -- bash -c '"$0" doctor > "$1" 2>&1' "$B/vegajet" "$RUN/VJ-220-doctor.txt"
 # VJ-219: --report writes the same vegajet.bench.v1 JSON as --json-out plus the human summary the docs quote.
-q --cards "${VJ_TP2_CARDS:-0,2}" --priority 3 --timeout 3600 --label VJ-220-bench-tp2 -- \
-    env VJ_GPU_DEVICES="${VJ_TP2_CARDS:-0,2}" "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx 8192 --n-predict 32 --report "$RUN/VJ-220-bench-tp2.json"
-q --cards "${VJ_TP2_CARDS:-0,2}" --priority 3 --timeout 1800 --label VJ-220-ttft -- \
-    env VJ_GPU_DEVICES="${VJ_TP2_CARDS:-0,2}" bash -c 'time -p "$0" run "$1" --tp 2 --ctx 8192 -n 1 --prompt "Write one sentence about a desktop workstation with two Instinct cards." > "$2" 2>&1' \
-    "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-220-ttft.txt"
+# --ctx: the documented 8192 is NOT accepted by the runner at TP=2 on the 30.5 GiB arena, even though bench's own
+# "== bench plan ... -> fits" line says it fits: that line is the plugin plan against the nominal --vram-gib
+# (32 GiB/GPU, uniform 800 GB/s), while the GPU runner re-plans with its own 30500 MiB/GPU budget, the hw-profile
+# split and max_ctx=min(ctx,8192), and refused with "gpu0 needs 29.82 GiB > 29.79 GiB VRAM" (2026-12-01, 0.03 s,
+# before any load). A refused plan costs nothing, so probe the documented context first and step down; the context
+# the engine actually accepted is recorded in SUMMARY.txt. VJ220_CTXS overrides the probe list.
+VJ220_CTXS=${VJ220_CTXS:-8192 4096 2048}
+VJ220_CTX=
+for c in $VJ220_CTXS; do
+    if tools/rig_queue.sh --cards "${VJ_TP2_CARDS:-0,2}" --priority 3 --timeout 3600 --label "VJ-220-bench-tp2-ctx$c" -- \
+           env VJ_GPU_DEVICES="${VJ_TP2_CARDS:-0,2}" "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx "$c" \
+               --n-predict 32 --report "$RUN/VJ-220-bench-tp2.json" > "$RUN/VJ-220-bench-tp2-ctx$c.log" 2>&1; then
+        VJ220_CTX=$c
+        break
+    fi
+    grep -q 'GiB > .* GiB VRAM' "$RUN/VJ-220-bench-tp2-ctx$c.log" \
+        || die "VJ-220 bench at ctx $c, see $RUN/VJ-220-bench-tp2-ctx$c.log"
+    echo "VJ-220: the runner refused ctx=$c (see $RUN/VJ-220-bench-tp2-ctx$c.log), trying a smaller context"
+done
+[[ -n $VJ220_CTX ]] || die "VJ-220 bench fits none of the contexts: $VJ220_CTXS (set VJ220_CTXS)"
+echo "VJ-220: TP=2 bench accepted ctx=$VJ220_CTX (quickstart documents 8192)" | tee -a "$SUMMARY"
+tools/rig_queue.sh --cards "${VJ_TP2_CARDS:-0,2}" --priority 3 --timeout 1800 --label VJ-220-ttft -- \
+    env VJ_GPU_DEVICES="${VJ_TP2_CARDS:-0,2}" bash -c 'time -p "$0" run "$1" --tp 2 --ctx "$3" -n 1 --prompt "Write one sentence about a desktop workstation with two Instinct cards." > "$2" 2>&1' \
+    "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-220-ttft.txt" "$VJ220_CTX" \
+    || die "VJ-220 TTFT at ctx $VJ220_CTX, see $RUN/VJ-220-ttft.txt"
 ok
 
 # ---- VJ-221: serve smoke through the documented OpenAI/Anthropic recipes --------------------------------

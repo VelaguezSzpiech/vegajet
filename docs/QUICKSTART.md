@@ -205,6 +205,14 @@ In this alpha no streaming GPU engine is registered, so `serve <model-file>` val
 and `--tp`, then exits 3 naming the architecture (`VJ-E0018` on a CPU-only build). The GPU path you can run today is
 `vegajet bench` / `vegajet run`; see `release/docs/OPERATIONS.md`.
 
+Context sizing on a 32 GiB card: the GPU runner plans each card against its own budget, roughly a 30.5 GiB arena
+minus the runtime reserve (29.79 GiB on the MI50 rig), while the `== bench plan ... -> fits` line is only the plugin
+plan against the nominal `--vram-gib` (32 GiB default) and falls back to card/RAM defaults when the planner metadata
+cannot describe hybrid/MLA KV. The two can disagree: the 122B reference model at `--tp 2 --ctx 8192` prints
+`-> fits` and is then refused in 0.03 s with `gpu0 needs 29.82 GiB > 29.79 GiB VRAM`. Start from the documented
+context and step down (`--ctx 4096`, then `2048`) until the runner accepts the plan; a refused plan is cheap, it
+fails before any weight is loaded.
+
 ## 7. The web UI
 
 The binary serves the UI itself — there is no separate asset directory and no Node toolchain. Open
