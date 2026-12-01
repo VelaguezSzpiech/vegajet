@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "cli/serve_cmd.hpp"
+#include "cli/ui_api.hpp"
 #include "core/vj_error.hpp"
 
 #include "core/bpe_tokenizer.hpp"
@@ -309,6 +310,10 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         if (srv_ptr) t += metrics::server_exposition(srv_ptr->stats());
         return t;
     };
+    // VJ-215: JSON data routes for the web UI pages. The sources live in cli/ui_api so vegajet_core keeps no
+    // planner/hardware dependency. --mock has no model file, so /vj/v1/plan answers 404 with that reason.
+    so.rig_json = rig_handler(gpusel::sysfs_root(), so.model_id);
+    so.plan_json = plan_handler(c.model_path, so.model_id);
     serve::OpenAiServer srv(so, gen);
     srv_ptr = &srv;
     if (!srv.start(&err)) {
@@ -324,7 +329,8 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
                 gpusel::canonical(gpus).c_str());
     std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s  API_KEY=vegajet-local\n"
                 "[vegajet]   Anthropic API: ANTHROPIC_BASE_URL=http://%s:%u  MODEL=%s\n"
-                "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/messages  GET /metrics\n",
+                "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/messages  GET /metrics\n"
+                "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET /vj/v1/plan?cards=SPEC  GET /vj/v1/logs?since=SEQ\n",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str(),
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str());
     std::fflush(stdout);

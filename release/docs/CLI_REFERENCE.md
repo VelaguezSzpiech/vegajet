@@ -277,6 +277,12 @@ Ornith-122B (`qwen35moe` / `qwen3_5_moe` / `ornith`) backend live on 2× 32 GB g
 `POST /v1/chat/completions` (JSON or SSE, `tools` / `tool_choice`, `reasoning_content`), `POST /v1/messages`
 (Anthropic Messages API on the same queue and generator: JSON or SSE events, `tool_use` / `tool_result` / `thinking`
 blocks, `stop_sequences`, Anthropic error bodies), and `GET /metrics` (Prometheus text exposition).
+The embedded web UI at `GET /` reads four JSON data routes on the same API key: `GET /vj/v1/rig` (the
+`doctor --report` inventory for `VJ_SYSFS_ROOT`, plus the served model id), `GET /vj/v1/plan?cards=mi50-32:3`
+(the CPU planner over the served model's GGUF metadata plus the metadata-only placement; 404 on a `--mock`
+server, 422 when the metadata is outside the reference solver), `GET /vj/v1/advisor` (501 until the VJ-214
+signed catalog is served) and `GET /vj/v1/logs?since=SEQ&limit=N` (the in-memory log tail, 512 records, with
+`Bearer` tokens and `api_key`/`token`/`secret`/`password` values redacted). See `docs/api/openapi.yaml`.
 The model path is a positional argument or `--model`. The tokenizer and chat template come from the GGUF; `--mock`
 answers with a canned reply and needs no model (a GGUF given with `--gguf` supplies the tokenizer).
 

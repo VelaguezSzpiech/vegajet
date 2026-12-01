@@ -276,6 +276,9 @@ pre.logs {
 }
 
 .inline-check { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; }
+.inline-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; }
+.inline-form label { font-size: 13px; font-weight: 600; color: var(--fg-muted); }
+.inline-form input { width: 12rem; font-family: var(--mono); }
 .visually-hidden {
   position: absolute;
   width: 1px; height: 1px;

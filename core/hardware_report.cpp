@@ -18,7 +18,7 @@ std::string quote(const std::string& value) {
     out << '"';
     return out.str();
 }
-std::string report(const std::string& root, bool qualification) {
+std::string report(const std::string& root, bool qualification, const std::string& model) {
     auto detection = detect(root);
     std::string kernel;
     std::ifstream input(std::filesystem::path(root) / "proc/sys/kernel/osrelease");
@@ -27,7 +27,9 @@ std::string report(const std::string& root, bool qualification) {
         detection.warnings.push_back("Host kernel release unavailable");
     }
     std::ostringstream out;
-    out << "{\"schema_version\":1,\"host\":{\"kernel\":" << quote(kernel) << "},\"cards\":[";
+    out << "{\"schema_version\":1";
+    if (!model.empty()) out << ",\"model\":" << quote(model);
+    out << ",\"host\":{\"kernel\":" << quote(kernel) << "},\"cards\":[";
     bool first = true;
     for (const auto& card : detection.cards) {
         if (!first) out << ',';
@@ -68,6 +70,6 @@ std::string report(const std::string& root, bool qualification) {
     return out.str();
 }
 } // namespace
-std::string doctor_report_json(const std::string& root) { return report(root, false); }
-std::string qualification_report_json(const std::string& root) { return report(root, true); }
+std::string doctor_report_json(const std::string& root, const std::string& model) { return report(root, false, model); }
+std::string qualification_report_json(const std::string& root) { return report(root, true, {}); }
 } // namespace vegajet::gpu_family
