@@ -175,4 +175,130 @@ std::string Placement::table() const {
     if (!fits) s<<"Placement refused: "<<error<<'\n';
     return s.str();
 }
+
+const char* sub4_mode_name(Sub4Mode m) {
+    switch (m) {
+        case Sub4Mode::Off: return "off";
+        case Sub4Mode::Q3: return "q3";
+        case Sub4Mode::Q2Capacity: return "q2-capacity";
+    }
+    return "off";
+}
+
+Sub4Plan plan_sub4(const Placement& p, Sub4Mode mode) {
+    // The card picture is always reported (fits mirrors the source placement until weights change).
+    Sub4Plan r; r.mode=mode; r.cards=p.cards; r.fits=p.fits;
+    if (mode==Sub4Mode::Off) { r.error="sub4 fallback disabled"; return r; }
+    if (p.fits) { r.error="source-byte placement already fits; VJQ3/VJQ2 not needed"; return r; }
+    if (p.error.find("overflow")==std::string::npos) {
+        r.error="placement error is not a capacity overflow: "+p.error;
+        return r;
+    }
+    if (p.slices.empty() || p.cards.empty()) { r.error="empty placement"; return r; }
+    r.tight=true;
+    r.capacity_mode = mode==Sub4Mode::Q2Capacity;
+    const auto fmt = r.capacity_mode ? quant::NativeFormat::VJ_Q2_DOT8 : quant::NativeFormat::VJ_Q3_DOT8;
+    const char* name = r.capacity_mode ? "VJ_Q2_DOT8" : "VJ_Q3_DOT8";
+    auto fail = [&r](const std::string& e) {
+        r.error=e; r.choices.clear(); r.cards.clear(); r.fits=false; r.applied=false;
+        return r;
+    };
+    try {
+        for (auto& c:r.cards) c.weights=0;
+        for (const auto& s:p.slices) {
+            uint64_t bytes=s.bytes;
+            // Only on-card routed experts change format: host/cut experts stay on disk, and no other
+            // tensor class is allowed to lose precision silently.
+            if (s.rank>=0 && s.role=="experts") {
+                const uint64_t cols=s.source.ne[0], rows=s.rows.end-s.rows.begin;
+                const uint32_t group=quant::sub4_group_for(rows,cols);
+                if (!group)
+                    return fail("VJQ3/2 unsupported for "+s.source.name+": cols "+std::to_string(cols)+
+                                " is not a multiple of 64");
+                if (!quant::sub4_source_supported(static_cast<quant::DiskQuantType>(s.source.type)) ||
+                    !ggml_row_bytes(s.source.type,cols))
+                    return fail("VJQ3/2 unsupported for "+s.source.name+": source type "+
+                                ggml_type_name(s.source.type)+" has no CPU decoder");
+                const uint64_t planned=quant::sub4_tensor_bytes(fmt,rows,cols,group);
+                if (!planned) return fail("VJQ3/2 unsupported geometry for "+s.source.name);
+                r.choices.push_back({s.source.name,s.role,name,quant::sub4_bits(fmt),group,s.bytes,planned});
+                if (s.bytes>planned) r.saved_bytes=add(r.saved_bytes,s.bytes-planned);
+                bytes=planned;
+            }
+            if (s.rank<0) continue;
+            if (static_cast<size_t>(s.rank)>=r.cards.size()) throw std::invalid_argument("slice rank out of range");
+            r.cards[size_t(s.rank)].weights=add(r.cards[size_t(s.rank)].weights,bytes);
+        }
+        if (r.choices.empty()) return fail("no routed expert slice to repack");
+        r.fits=true;
+        for (size_t i=0;i<r.cards.size();++i) {
+            auto& c=r.cards[i];
+            c.total=add(add(add(add(c.weights,c.kv),c.activations),c.workspace),c.reserve);
+            if (c.total>c.capacity) {
+                r.fits=false;
+                if (!r.error.empty()) r.error+=';';
+                r.error+=" card rank "+std::to_string(i)+" overflow "+std::to_string(c.total-c.capacity)+
+                    " bytes with "+name;
+            }
+        }
+        // Fail closed: a refused plan carries no applicable choice list.
+        if (!r.fits) r.choices.clear();
+        else r.applied=true;
+    } catch (const std::invalid_argument& e) { return fail(e.what()); }
+    return r;
+}
+
+std::string Sub4Plan::table() const {
+    std::ostringstream s;
+    s<<"Sub-4-bit fallback ("<<sub4_mode_name(mode);
+    if (capacity_mode) s<<", capacity mode";
+    s<<"): source bytes fit: "<<(tight?"no":"yes")<<" applied: "<<(applied?"yes":"no");
+    if (capacity_mode && applied) s<<" [capacity mode: quality floor relaxed]";
+    s<<'\n';
+    if (!choices.empty()) {
+        s<<"tensor role format group bits source_bytes planned_bytes\n";
+        for (const auto& c:choices)
+            s<<c.tensor<<' '<<c.role<<' '<<c.format<<' '<<c.group<<' '<<c.bits<<' '
+             <<c.source_bytes<<' '<<c.planned_bytes<<'\n';
+    }
+    if (!cards.empty()) {
+        s<<"rank capacity weights KV activations workspace reserve total\n";
+        for (size_t r=0;r<cards.size();++r) {
+            const auto& c=cards[r];
+            s<<r<<' '<<c.capacity<<' '<<c.weights<<' '<<c.kv<<' '<<c.activations<<' '<<c.workspace<<' '
+             <<c.reserve<<' '<<c.total<<'\n';
+        }
+    }
+    s<<"saved bytes: "<<saved_bytes<<'\n';
+    if (!error.empty()) {
+        // A refusal is only a refusal once the fallback was actually attempted on a tight placement.
+        if (tight && !fits) s<<"Sub4 refused: "<<error<<'\n';
+        else s<<"Sub4: "<<error<<'\n';
+    }
+    return s.str();
+}
+
+std::string Sub4Plan::to_json() const {
+    std::ostringstream s;
+    s<<"{\"mode\":"<<json::quote(sub4_mode_name(mode))<<",\"capacity_mode\":"<<(capacity_mode?"true":"false")
+     <<",\"tight\":"<<(tight?"true":"false")<<",\"fits\":"<<(fits?"true":"false")
+     <<",\"applied\":"<<(applied?"true":"false")<<",\"error\":"<<json::quote(error)
+     <<",\"saved_bytes\":"<<saved_bytes<<",\"choices\":[";
+    for (size_t i=0;i<choices.size();++i) {
+        if (i) s<<',';
+        const auto& c=choices[i];
+        s<<"{\"tensor\":"<<json::quote(c.tensor)<<",\"role\":"<<json::quote(c.role)
+         <<",\"format\":"<<json::quote(c.format)<<",\"group\":"<<c.group<<",\"bits\":"<<c.bits
+         <<",\"source_bytes\":"<<c.source_bytes<<",\"planned_bytes\":"<<c.planned_bytes<<'}';
+    }
+    s<<"],\"cards\":[";
+    for (size_t i=0;i<cards.size();++i) {
+        if (i) s<<',';
+        const auto& c=cards[i];
+        s<<"{\"rank\":"<<i<<",\"capacity\":"<<c.capacity<<",\"weights\":"<<c.weights<<",\"kv\":"<<c.kv
+         <<",\"activations\":"<<c.activations<<",\"workspace\":"<<c.workspace<<",\"reserve\":"<<c.reserve
+         <<",\"total\":"<<c.total<<'}';
+    }
+    s<<"]}"; return s.str();
+}
 } // namespace vegajet::pack

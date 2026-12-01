@@ -29,7 +29,8 @@ using planreport::plan_json;
 bool reference_plan_args(const std::vector<std::string>& args) {
     // Retain legacy dry-run/rig modes; the plain positional-model path is the CPU solver.
     for(const auto& a:args) {
-        if(a=="--cards" || a=="--json" || a=="--context" || a=="--write-pack" || a=="--batch" || a=="--kv-type") return true;
+        if(a=="--cards" || a=="--json" || a=="--context" || a=="--write-pack" || a=="--batch" ||
+           a=="--kv-type" || a=="--sub4") return true;
     }
     for(const auto& a:args) {
         if(!a.empty() && a[0]=='-') return false;
@@ -39,13 +40,15 @@ bool reference_plan_args(const std::vector<std::string>& args) {
 int run_reference_plan(const std::string& command,const std::vector<std::string>& args) {
     bool cut=command=="autocut", explain=false, as_json=false;
     std::string model,catalog,cards="mi50-32:3",write_pack;
+    pack::Sub4Mode sub4_mode=pack::Sub4Mode::Off;
     pack::PlacementOptions placement_options;
     planning::Options options;
     for(size_t j=0;j<args.size();++j) {
         const auto& a=args[j];
         auto value=[&]() { if(++j==args.size() || args[j].empty() || args[j][0]=='-') usage("Missing value for "+a); return args[j]; };
         if(a=="--help" || a=="-h") {
-            std::cout<<"vegajet plan <model> [--cards mi50-32:3] [--json] [--context N] [--batch N] [--kv-type f16|q8_0|q4_0|tq3] [--write-pack FILE]\n"
+            std::cout<<"vegajet plan <model> [--cards mi50-32:3] [--json] [--context N] [--batch N] [--kv-type f16|q8_0|q4_0|tq3] [--sub4 q3|q2-capacity] [--write-pack FILE]\n"
+                     <<"  --sub4  VJQ3_DOT8/VJQ2_DOT8 on routed experts when source bytes overflow; q2-capacity prints capacity mode.\n"
                      <<"vegajet autocut --explain [<model> | --model catalog-key] [--cards SKU:count] [--json]\n"
                      <<"CPU metadata/reference estimate only; default cards are estimated, not probed.\n"
                      <<"AutoCut without a model uses the explicitly labelled ornith-122b catalog example.\n";
@@ -61,6 +64,14 @@ int run_reference_plan(const std::string& command,const std::vector<std::string>
             else if(v=="q4_0") placement_options.kv_type=kv::KvTier::Q4_0;
             else if(v=="tq3") placement_options.kv_type=kv::KvTier::TQ3;
             else usage("Unknown KV type");
+        }
+        else if(a=="--sub4") {
+            if(cut) usage("--sub4 applies to plan, not autocut");
+            const auto v=value();
+            if(v=="off") sub4_mode=pack::Sub4Mode::Off;
+            else if(v=="q3") sub4_mode=pack::Sub4Mode::Q3;
+            else if(v=="q2-capacity") sub4_mode=pack::Sub4Mode::Q2Capacity;
+            else usage("Unknown sub4 mode (q3|q2-capacity|off)");
         }
         else if(a=="--write-pack" && !cut) write_pack=value();
         else if(a=="--model" && cut) catalog=value();
@@ -91,6 +102,10 @@ int run_reference_plan(const std::string& command,const std::vector<std::string>
     pack::Placement placement;
     const bool materialize=!cut && !model.empty();
     if(materialize) placement=pack::place(file,hw,result,placement_options);
+    // Per-tensor sub-4-bit fallback: offered only when the source-byte placement overflows, and every
+    // unpacksable class or an unclosed gap is reported instead of being passed through.
+    const bool want_sub4=materialize && sub4_mode!=pack::Sub4Mode::Off;
+    const auto sub4=want_sub4 ? pack::plan_sub4(placement,sub4_mode) : pack::Sub4Plan{};
     if(!write_pack.empty()) {
         if(!placement.fits) throw Error(ErrorCode::Config,"Cannot write pack: "+placement.error);
         pack::cache::Pack envelope;
@@ -109,13 +124,15 @@ int run_reference_plan(const std::string& command,const std::vector<std::string>
         std::cout<<"{\"planner_version\":"<<pack::cache::kPlannerVersion<<",\"model_identity_kind\":"
           <<json::quote(model.empty()?"catalog-example":"metadata-and-tensor-table-not-content")
           <<",\"model_hash\":"<<json::quote(model_hash)<<",\"catalog\":"<<json::quote(catalog)
-          <<",\"hardware_hash\":"<<json::quote(pack::cache::hardware_identity(hw))<<",\"cards_estimated\":true,\"plan\":"<<plan_json(result)<<",\"placement\":"<<(materialize?placement.to_json():"null")<<"}\n";
+          <<",\"hardware_hash\":"<<json::quote(pack::cache::hardware_identity(hw))<<",\"cards_estimated\":true,\"plan\":"<<plan_json(result)<<",\"placement\":"<<(materialize?placement.to_json():"null")
+          <<",\"sub4\":"<<(want_sub4?sub4.to_json():"null")<<"}\n";
     } else {
         if(model.empty()) std::cout<<"Catalog example: "<<catalog<<'\n';
         std::cout<<"CPU-only reference estimate; estimated card inventory; solver uses FP16 KV, placement uses selected KV type.\n"<<result.explain()<<'\n';
         if(materialize) std::cout<<placement.table();
+        if(want_sub4) std::cout<<sub4.table();
         if(!write_pack.empty()) std::cout<<"Wrote metadata-only placement envelope: "<<write_pack<<'\n';
     }
-    return result.meets_estimated_targets() && (!materialize || placement.fits)?0:1;
+    return result.meets_estimated_targets() && (!materialize || placement.fits || sub4.applied)?0:1;
 }
 } // namespace vegajet::cli
