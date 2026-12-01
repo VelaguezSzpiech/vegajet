@@ -21,6 +21,15 @@ int main(int argc, char** argv) {
         b.f32[0] += .001f; auto c = compare_tensor(v,a,b,{}); CHECK(!c.equal && c.first_index == 0 && c.max_abs > 0);
         CHECK(compare_tensor(v,a,b,{false,.002,0}).equal);
         fails([&]{ compare_tensor(v,a,b,{false,-1,0}); });
+        // norm_rtol: a cancelling element (expected ~0) passes against the row's magnitude, a real error does not.
+        ValueDesc rv{0,DType::F32,{2,3},Storage::Input,"rows"};
+        auto ra = CpuTensor::floats({2,3},{1.0f,2.5e-5f,-0.5f, 2.0f,1.0f,0.0f});
+        auto re = CpuTensor::floats({2,3},{1.0f,0.0f,-0.5f, 2.0f,1.0f,0.0f});
+        CHECK(!compare_tensor(rv,ra,re,{}).equal);
+        CHECK(compare_tensor(rv,ra,re,{false,1e-5,1e-5,1e-3}).equal);
+        ra.f32[1] = 2e-3f; CHECK(!compare_tensor(rv,ra,re,{false,1e-5,1e-5,1e-3}).equal);
+        CHECK(!compare_tensor(rv,ra,re,{true,1e-5,1e-5,1e-3}).equal);
+        fails([&]{ compare_tensor(rv,ra,re,{false,1e-5,1e-5,-1}); });
         save_tensor(v,a,dir/"sample.bin"); auto roundtrip = load_tensor(v,dir/"sample.bin");
         CHECK(compare_tensor(v,a,roundtrip,{true}).equal);
         std::ifstream bytes(dir/"sample.bin",std::ios::binary); unsigned char raw[8]; bytes.read(reinterpret_cast<char*>(raw),8);

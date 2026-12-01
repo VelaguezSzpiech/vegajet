@@ -154,6 +154,78 @@ bool compare(Result& r, const CpuTensor& actual, const CpuTensor& expected,
      <<" max_abs="<<c.max_abs<<" max_relative="<<c.max_relative<<" rms="<<c.rms;
     r.replay.first_mismatch=s.str(); return false;
 }
+// A locally re-quantized boundary (CPU round_q8 of a CPU-computed float vs the GPU's own q8 of its float) is compared
+// as what q8 stores: per 32-block scale and int8 codes. CPU and GPU reduce attention in different orders, so a value
+// that straddles a rounding edge lands one code apart, and the block max (hence the scale) moves by float noise
+// (J6 2026-12-01: 0.1 % of elements one code apart at M=128/512, one element at M=16). Pass when every scale agrees
+// within 5e-3 relative (plus 1e-5 of the row's largest scale for near-empty blocks; a 1 % block error fails) and
+// every code within one, and at most 1 % of codes differ; any 2-code step, scale drift or
+// mass disagreement fails. bit_exact demands identical codes and scales.
+bool compare_q8(Result& r, const CpuTensor& actual, const CpuTensor& expected, const std::vector<float>& block_scale,
+                size_t row_width, CompareOptions options, int layer, const std::string& name) {
+    require(actual.f32.size() == expected.f32.size() && block_scale.size()*32 == actual.f32.size(), "q8 compare shape");
+    require(row_width && row_width%32 == 0 && actual.f32.size()%row_width == 0, "q8 compare row width");
+    ++r.replay.compared;
+    size_t flips = 0, bad = SIZE_MAX; std::string why;
+    const size_t blocks_per_row = row_width/32;
+    for (size_t blk = 0; blk < block_scale.size() && bad == SIZE_MAX; ++blk) {
+        const float* av = actual.f32.data() + blk*32; const float* ev = expected.f32.data() + blk*32;
+        float amax = 0; for (int j = 0; j < 32; ++j) amax = std::max(amax, std::abs(av[j]));
+        const double s_cpu = amax/127.0, s_gpu = block_scale[blk];
+        // Scale noise is float noise of the row's values: bound it relative to the row's largest scale, so a block
+        // whose max is tiny is not judged on its own (noise-dominated) relative error.
+        double row_max = 0; const size_t row0 = (blk/blocks_per_row)*blocks_per_row;
+        for (size_t k = row0; k < row0 + blocks_per_row; ++k) row_max = std::max<double>(row_max, block_scale[k]);
+        const double scale_tol = options.bit_exact ? 0.0 : 5e-3*std::max(s_cpu, s_gpu) + 1e-5*row_max + 1e-30;
+        if (!std::isfinite(s_cpu) || !std::isfinite(s_gpu) || std::abs(s_cpu - s_gpu) > scale_tol) {
+            bad = blk*32; why = "block scale cpu " + std::to_string(s_cpu) + " vs captured " + std::to_string(s_gpu); break;
+        }
+        for (int j = 0; j < 32; ++j) {
+            const long qa = s_cpu > 0 ? std::lround(av[j]/s_cpu) : 0, qe = s_gpu > 0 ? std::lround(ev[j]/s_gpu) : 0;
+            const long dq = std::labs(qa - qe);
+            if (dq == 0) continue;
+            if (dq == 1 && !options.bit_exact) { ++flips; continue; }
+            bad = blk*32 + j; why = "codes " + std::to_string(qa) + " vs " + std::to_string(qe); break;
+        }
+    }
+    const size_t limit = actual.f32.size()/100;
+    std::ostringstream note;
+    note << name << ": " << flips << " of " << actual.f32.size() << " q8 codes one apart (limit " << limit << ")";
+    if (bad == SIZE_MAX && flips <= limit) {
+        if (flips) r.diagnostic += (r.diagnostic.empty() ? "" : "; ") + note.str();
+        return true;
+    }
+    if (bad == SIZE_MAX) { bad = 0; why = "too many one-code flips"; }
+    r.replay.equal = false; std::ostringstream o;
+    o << std::setprecision(9) << "first mismatch: tensor=" << name << " layer=" << layer << " index=" << bad
+      << " actual=" << actual.f32[bad] << " expected=" << expected.f32[bad] << " " << why << " (" << note.str() << ")";
+    r.replay.first_mismatch = o.str(); return false;
+}
+// Float block sums of a re-computed attention output: bound |cpu - gpu| by 1e-3 of the block's absolute mass
+// (sum |x|) plus the absolute tolerance - a fixed 1e-5 cannot hold across reduction orders for blocks whose terms
+// cancel (J6 M=128: 5.8e-5 on -0.155). bit_exact demands equality.
+bool compare_block_sums(Result& r, const CpuTensor& actual, const CpuTensor& expected, const std::vector<float>& abs_mass,
+                        CompareOptions options, int layer, const std::string& name) {
+    require(actual.f32.size() == expected.f32.size() && abs_mass.size() == actual.f32.size(), "block sum shape");
+    ++r.replay.compared;
+    for (size_t i = 0; i < actual.f32.size(); ++i) {
+        const double d = std::abs(double(actual.f32[i]) - double(expected.f32[i]));
+        const double tol = options.bit_exact ? 0.0 : options.atol + 1e-3*abs_mass[i];
+        if (std::isfinite(actual.f32[i]) && std::isfinite(expected.f32[i]) && d <= tol) continue;
+        r.replay.equal = false; std::ostringstream o;
+        o << std::setprecision(9) << "first mismatch: tensor=" << name << " layer=" << layer << " index=" << i
+          << " actual=" << actual.f32[i] << " expected=" << expected.f32[i] << " |d|=" << d << " > " << tol
+          << " (1e-3 of block |x| mass " << abs_mass[i] << ")";
+        r.replay.first_mismatch = o.str(); return false;
+    }
+    return true;
+}
+std::vector<float> captured_scales(const Capture& c,uint32_t m,const std::string& tag,uint32_t width,uint32_t extent) {
+    auto b=bytes(data_path(c,m,tag),uint64_t(m)*(extent/32)*8);
+    std::vector<float> out(uint64_t(m)*(width/32));
+    for (size_t j=0;j<out.size();++j) out[j]=f32(b.data()+j*8);  // same block order as quantized()
+    return out;
+}
 CpuTensor row(const CpuTensor& t, uint32_t m) {
     size_t width=element_count(t.shape)/t.shape[0];
     return CpuTensor::floats({1,width},{t.f32.begin()+m*width,t.f32.begin()+(m+1)*width});
@@ -214,11 +286,13 @@ Result attention(const Capture& c, uint32_t m, CompareOptions o) {
     node(s,OpKind::AttentionGQA,{qi,ki,vi},q.shape,3,"gqa.attention",AttentionAttrs{0.0625f,true,c.integer("pos0")});
     auto mid=run(s); for (size_t i=0;i<mid.f32.size();++i) mid.f32[i]*=sigmoid(gates[i]);
     auto mid_sums=CpuTensor::floats({m,nq*8},sums(mid));
+    std::vector<float> mid_abs_mass(mid_sums.f32.size());
+    for (size_t b=0;b<mid_abs_mass.size();++b) for (size_t j=0;j<32;++j) mid_abs_mass[b]+=std::abs(mid.f32[b*32+j]);
     auto expected_sums=CpuTensor::floats({m,nq*8},captured_sums(c,m,"gqa_mid_ds",nq*256,4096));
     round_q8(mid); mid.shape={m,nq*256};
     auto captured_mid=quantized(c,m,"gqa_mid_q8","gqa_mid_ds",nq*256,4096);
-    if (!compare(r,mid,captured_mid,o,3,"gqa_mid_dequant") ||
-        !compare(r,mid_sums,expected_sums,o,3,"gqa_mid_sum")) return r;
+    if (!compare_q8(r,mid,captured_mid,captured_scales(c,m,"gqa_mid_ds",nq*256,4096),nq*256,o,3,"gqa_mid_dequant") ||
+        !compare_block_sums(r,mid_sums,expected_sums,mid_abs_mass,o,3,"gqa_mid_sum")) return r;
     auto out=affine_project(c,captured_mid,"l3_gqa_o","gqa_o",captured_sums(c,m,"gqa_mid_ds",nq*256,4096),3);
     compare(r,out,data(c,m,"gqa_partial_out",d),o,3,"gqa_partial_out"); return r;
 }
@@ -230,6 +304,11 @@ Result moe(const Capture& c, uint32_t m, CompareOptions o) {
     auto wr=bytes(weight_path(c,"l0_router_f16"),256ULL*3200*2);
     std::vector<float> wf(256ULL*d);
     for (size_t e=0;e<256;++e) for(size_t j=0;j<d;++j) wf[e*d+j]=half(wr.data()+(e*3200+j)*2);
+    // The engine's prefill router (vj_prefill_router_fp16_tiled_kernel; the captured M=16 dump still used the fp32
+    // router, M=128/512 the tiled one - vegajet_layer_test launches it at M >= 32) rounds the
+    // normed activations to fp16 (__float22half2_rn) before the fp16 x fp16 dot; model that so the replay compares
+    // like with like (J6 2026-12-01: fp32 reference 4.5e-4 relative off at M=128/512).
+    if (m > 16) for (auto& v : xn.f32) v = quant::fp16_to_f32(quant::f32_to_fp16(v));
     auto logits=run(linear_subgraph(xn,CpuTensor::floats({256,d},std::move(wf)),0,"moe.router_logits"));
     if (!compare(r,logits,data(c,m,"moe_router_logits",256),o,0,"moe_router_logits")) return r;
     Subgraph router; auto l=bind(router,logits,Storage::Input,"logits");

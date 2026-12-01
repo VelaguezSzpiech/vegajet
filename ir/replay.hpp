@@ -4,7 +4,9 @@
 #include <filesystem>
 
 namespace universal {
-struct CompareOptions { bool bit_exact = false; double atol = 1e-5, rtol = 1e-5; };
+// norm_rtol > 0 also accepts |a-e| <= norm_rtol * max|e| over the element's row (first dimension): the bound for
+// comparing two implementations whose reductions run in different orders (cancelling terms make |e| meaningless).
+struct CompareOptions { bool bit_exact = false; double atol = 1e-5, rtol = 1e-5, norm_rtol = 0; };
 struct Comparison {
     bool equal = true;
     uint64_t first_index = 0;

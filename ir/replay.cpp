@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <algorithm>
+#include <vector>
 #include "ir/replay.hpp"
 #include <cmath>
 #include <cstring>
@@ -16,7 +18,8 @@ void disk_type(const ValueDesc& v) {
     if (v.dtype == DType::Effect) throw std::invalid_argument("effect tokens are not capture tensors");
 }
 void options(CompareOptions o) {
-    if (!std::isfinite(o.atol) || !std::isfinite(o.rtol) || o.atol < 0 || o.rtol < 0)
+    if (!std::isfinite(o.atol) || !std::isfinite(o.rtol) || !std::isfinite(o.norm_rtol) || o.atol < 0 || o.rtol < 0 ||
+        o.norm_rtol < 0)
         throw std::invalid_argument("invalid comparison tolerance");
 }
 uint32_t bits(float f) { uint32_t u; std::memcpy(&u,&f,4); return u; }
@@ -50,13 +53,18 @@ void save_tensor(const ValueDesc& v, const CpuTensor& t, const std::filesystem::
 Comparison compare_tensor(const ValueDesc& v, const CpuTensor& actual, const CpuTensor& expected, CompareOptions o) {
     options(o); validate_tensor(v,actual); validate_tensor(v,expected); Comparison result;
     double squares = 0;
-    for (size_t i = 0; i < element_count(v.shape); ++i) {
+    const size_t n = element_count(v.shape), rows = v.shape.empty() ? 1 : std::max<size_t>(1, v.shape[0]);
+    const size_t row_len = rows ? n / rows : n;
+    std::vector<double> row_max(o.norm_rtol > 0 && v.dtype == DType::F32 ? rows : 0, 0.0);
+    for (size_t i = 0; i < row_max.size()*row_len; ++i)
+        row_max[i/row_len] = std::max(row_max[i/row_len], double(std::abs(expected.f32[i])));
+    for (size_t i = 0; i < n; ++i) {
         double a = v.dtype == DType::F32 ? double(actual.f32[i]) : double(actual.u32[i]);
         double e = v.dtype == DType::F32 ? double(expected.f32[i]) : double(expected.u32[i]);
         double diff = std::abs(a-e); bool equal;
         if (v.dtype != DType::F32) equal = actual.u32[i] == expected.u32[i];
         else if (o.bit_exact) equal = bits(actual.f32[i]) == bits(expected.f32[i]);
-        else equal = diff <= o.atol + o.rtol * std::abs(e);
+        else equal = diff <= o.atol + o.rtol * std::abs(e) || (!row_max.empty() && diff <= o.norm_rtol * row_max[i/row_len]);
         if (!equal && result.equal) { result.equal = false; result.first_index = i; result.actual = a; result.expected = e; }
         result.max_abs = std::max(result.max_abs,diff);
         result.max_relative = std::max(result.max_relative,diff / std::max(std::abs(e),double(std::numeric_limits<float>::min())));
