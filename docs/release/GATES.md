@@ -12,9 +12,14 @@ reported by `docs/plan/STATUS.md`, and what the owner does at the end. Sources:
 
 **State vocabulary.** `MET (CPU)` = the check is a CPU check and passes on this branch.
 `NEEDS RIG` = the check needs the GPU rig (or two hosts / a Windows box) and has a step in
-`ops/rig_jobs/MANUAL_RUN.sh` or a job list in `ops/rig_jobs/`. `NEEDS OWNER` = a human decision,
-signature, or tag. `NOT MET` = a prerequisite is still partial on the branch. No agent creates a
-tag, pushes, or connects to the rig (`AGENTS.md`, `LANE_RULES.md`).
+`ops/rig_jobs/MANUAL_RUN.sh` or a job list in `ops/rig_jobs/`. `NEEDS OWNER` = a human decision or
+signature. `NEEDS INTEGRATOR` = the release commit itself (version line, `CHANGELOG.md`, notes, tag).
+`NOT MET` = a prerequisite is still partial on the branch. **Tag policy (owner, 2026-12-01 —
+`docs/NEEDS_DECISION.md` DEC-004 supersedes "owner-only signed tags"):** the integrator cuts the tag,
+but **only after the gate's evidence passes** — `GATE_NIGHT.sh A|B` exit 0, every rig row below
+recorded with its artifact in `gate-evidence/<gate>/` (`tools/gate_evidence.py`), privacy `rc=0`, the
+oracle freeze check PASS, and a clean tree. No lane tags or bumps; nobody connects to the rig from
+an agent session (`AGENTS.md`, `LANE_RULES.md`).
 
 **CPU half of every gate.** `bash ops/rig_jobs/GATE_NIGHT.sh A|B|C|rc` runs the CPU rows below,
 prints a PASS/FAIL/SKIP table, and exits non-zero on any failure (3 when a row was skipped, so a
@@ -76,30 +81,36 @@ prerequisite evidence on file. The throughput tolerance is set explicitly to 1 %
 | A2 | CPU CI stages (`opt`, `san`, `selftests`, `privacy`) | `python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report-a.json` | **MET (CPU) 2026-12-01** on `90010dc`: `CI cpu-only: PASS (5 stage(s), 0 failing)` — `opt` 250/250, `san` 249/249, `selftests` 4, `privacy` PASS (GCC 13.3, 24-core rig host). The earlier `san` failure in `test_transport_roce` was two defects: `d147383` fixed the `pump_loop` iterator, and the delivery-time write into a deregistered (freed) peer region is fixed on `wip/fakeverbs-1201` (`tests/fake_verbs.hpp`, `land_local`) — 240 loaded runs, 0 sanitizer reports |
 | A3 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | MET (CPU) |
 | A4 | Tool self-tests (regression gate, bench diff, hsaco audit) | `python3 tools/ci_regression.py --self-test` | MET (CPU) |
-| A5 | Golden capture on the frozen oracle | `MANUAL_RUN.sh` step **J1** (`tools/golden_capture.py`, writes `manifest.json`) | NEEDS RIG |
-| A6 | GPU matrix TP **2,3** with **1 %** tolerance (TP=1 cannot hold Ornith-122B-AD-D4: 42.8 GiB/GPU > 32 GiB) | `python3 tools/ci_regression.py --gpu-matrix 2,3 --max-drop 1 --baseline-dir rig-results/baseline --model "$VEGAJET_MODEL_PATH" --vegajet build/gpu-gfx906/vegajet --out-dir rig-results/gpu-matrix` — this is `MANUAL_RUN.sh` step **J2** with `--max-drop 1` added; J2 itself runs the 2 % helper default and does **not** satisfy A6 on its own | NEEDS RIG |
-| A7 | 175.6 tok/s ±1 % | inside A6: `tp3.json` throughput vs baseline, `--max-drop 1`; baseline scorecard in `rig-results/baseline` | NEEDS RIG |
-| A8 | 129/129 exact parity | inside A6: `parity` stage of `ci_regression.py` (32/32 code + 129/129 speculative, complete). **DEC-010 (owner, 2026-12-01):** TP=2 gates every metric; TP=3 gates 32/32 + Hybrid 129/129 at the split pinned by `VJ_TP3_HW_PROFILE`, MTP-K4 at TP=3 is reported, not gated (known limitation) | NEEDS RIG |
-| A9 | Zero spill | inside A6: `spill` stage, every `private_segment` = 0 B and reported | NEEDS RIG |
-| A10 | Zero ECC delta | inside A6 (`ue`/`de` stages) plus `tools/vj_commit_gate.sh` step 5 (`COMMIT_GATE_ECC: UE=0 DE=0`) | NEEDS RIG |
-| A11 | Power/thermal limits | `MANUAL_RUN.sh` step **J1** `vegajet doctor` + `hw_profile` capture; no power/clocks/VBIOS change anywhere | NEEDS RIG |
-| A12 | Prerequisite evidence on file | `docs/plan/STATUS.md` Phase A rows: VJ-105 (J1), VJ-107, VJ-109 (GPU compile job = VJ-212) | NEEDS RIG — VJ-107 is code-complete (CPU): AQL header-last publish, write-index-before-doorbell, bounded waits, negative-signal fix and T-25 power tests are merged; its 10k-dispatch soak and power-under-load run are `MANUAL_RUN` steps, so A12 closes when those artifacts land |
-| A13 | Archive sanitized logs + manifests | `gate-evidence/A1..A12` + `sha256sum gate-evidence/* > gate-evidence/SHA256SUMS` | NEEDS OWNER |
+| A5 | Golden capture on the frozen oracle | `MANUAL_RUN.sh` step **J1** (`tools/golden_capture.py`, writes `manifest.json`) | **MET (rig 2026-12-01)** — J1 golden capture PASS, with the current `--tp 2 --cards 0,1` form of J1 (rig-results/2026-12-01) |
+| A6 | GPU matrix TP **2,3** with **1 %** tolerance (TP=1 cannot hold Ornith-122B-AD-D4: 42.8 GiB/GPU > 32 GiB) | `python3 tools/ci_regression.py --gpu-matrix 2,3 --max-drop 1 --baseline-dir rig-results/baseline --model "$VEGAJET_MODEL_PATH" --vegajet build/gpu-gfx906/vegajet --out-dir rig-results/gpu-matrix` — this is `MANUAL_RUN.sh` step **J2** with `--max-drop 1` added; J2 itself runs the 2 % helper default and does **not** satisfy A6 on its own | **NEEDS RIG (one part)** — J2 PASS on 2026-12-01 (rig-results/2026-12-01) covers the matrix and every parity, spill and ECC stage at TP=2 and TP=3 under DEC-010, but it ran at the helper's 2 % (`--max-drop 2`). A6's own 1 % threshold is a re-score of the recorded `tp2.json`/`tp3.json` through `regression_gate.py --max-drop 1`, which is not in the results; and the TP=2 half cannot meet a 1 % band against a TP=3 baseline (baseline dir has no `tp2.json`), so the gateable part of A6 is the TP=3 row of A7 |
+| A7 | 175.6 tok/s ±1 % | inside A6: `tp3.json` throughput vs baseline, `--max-drop 1`; baseline scorecard in `rig-results/baseline` | **NEEDS RIG (measurement on file, not a gate verdict)** — raw TP=3 decode on 2026-12-01 measured ~178 tok/s against the 175.6 ±1 % baseline (172.8-177.3), i.e. outside the band by ~0.4 %, and that J1 perf step also recorded Hybrid code parity 29/129 before the sharder fix. A clean `--max-drop 1` run of the current build is what closes this row; do not quote 178 as a pass (rig-results/2026-12-01) |
+| A8 | 129/129 exact parity | inside A6: `parity` stage of `ci_regression.py` (32/32 code + 129/129 speculative, complete). **DEC-010 (owner, 2026-12-01):** TP=2 gates every metric; TP=3 gates 32/32 + Hybrid 129/129 at the split pinned by `VJ_TP3_HW_PROFILE`, MTP-K4 at TP=3 is reported, not gated (known limitation) | **MET (rig 2026-12-01)** — TP=2: Tier-1 32/32, MTP-K4 129/129, Hybrid 129/129; TP=3 pinned (MoE 352/320/352, GDN 5/5/6): Tier-1 32/32 + Hybrid 129/129, MTP-K4 4/129 reported as the DEC-010 limitation (rig-results/2026-12-01) |
+| A9 | Zero spill | inside A6: `spill` stage, every `private_segment` = 0 B and reported | **MET (rig 2026-12-01)** — every `private_segment` 0 B and reported at TP=2 and TP=3 (rig-results/2026-12-01) |
+| A10 | Zero ECC delta | inside A6 (`ue`/`de` stages) plus `tools/vj_commit_gate.sh` step 5 (`COMMIT_GATE_ECC: UE=0 DE=0`) | **MET (rig 2026-12-01)** — UE=0 DE=0 in the J2 stages at TP=2 and TP=3 (rig-results/2026-12-01); the `vj_commit_gate.sh` step 5 block is gate C work (C1/C6) |
+| A11 | Power/thermal limits | `MANUAL_RUN.sh` step **J1** `vegajet doctor` + `hw_profile` capture; no power/clocks/VBIOS change anywhere | **MET (rig 2026-12-01)** — J1 `doctor --json` 30 PASS / 0 WARN / 0 FAIL on 3 cards, RAS 0, 150 W caps untouched; no power, clock or VBIOS write in any job (rig-results/2026-12-01). Fans stay host-managed (DEC-002) |
+| A12 | Prerequisite evidence on file | `docs/plan/STATUS.md` Phase A rows: VJ-105 (J1), VJ-107, VJ-109 (GPU compile job = VJ-212) | **NEEDS RIG (VJ-107 only)** — on 2026-12-01 the rig closed VJ-105 (J1) and VJ-109 (GPU compile PASS, 42/42 code objects; rig-results/2026-12-01). VJ-107 is code-complete (CPU); its 10k-dispatch AQL soak and power-under-load run are still `MANUAL_RUN` steps with no artifact |
+| A13 | Archive sanitized logs + manifests | `python3 tools/gate_evidence.py --gate A --rig-results <rig-results> --ci-report build-gate-night/ci-report-A.json --gate-night build-gate-night/A --version 0.1.3` → `gate-evidence/A/` with `MANIFEST.json` + `SHA256SUMS`; `--verify gate-evidence/A` re-checks the sums and that no private path survived | NEEDS INTEGRATOR — `tools/gate_evidence.py` and its self-test are on the branch; the bundle is built once A5-A12 are settled |
 
-Blocking gaps: A5–A11 have never run on the rig; A12 needs the VJ-107 rig soak rather than more code. A
-gate with an unrun prerequisite is not "tag with known issues" unless the owner downgrades it in
-writing in the release notes.
+Blocking gaps at 2026-12-01: A7 needs a clean `--max-drop 1` run on the current build (the recorded
+~178 tok/s TP=3 number is outside the 1 % band and comes from a run whose Hybrid was not yet
+129/129); A6 inherits that, and A12 still needs the VJ-107 soak. A gate with an unrun prerequisite is
+not "tag with known issues" unless the downgrade is written in the release notes.
 
 Packaging is not a Phase A criterion: `v0.1.3` is a source release. The first packaged artifact is
 gate B (row B4b), and both later gates re-use those packages.
 
-Owner tag (after A1–A13 are green or explicitly downgraded):
+Tag (by the integrator, after A1–A13 are green or downgraded in writing in `release/ALPHA_NOTES.md`):
 
 ```bash
 git switch sprint/v0.2-base && git pull --ff-only
-git status --porcelain            # must be empty
-git tag -s v0.1.3 -m "VegaJet v0.1.3"
-git push origin v0.1.3            # owner only; agents never push
+python3 -B tools/check_oracle_freeze.py          # PASS
+python3 tools/gate_evidence.py --gate A --rig-results <rig-results> \
+    --ci-report build-gate-night/ci-report-A.json --gate-night build-gate-night/A \
+    --version 0.1.3 --allow-missing <rows you downgraded>
+bash tools/privacy_audit.sh; echo rc=$?          # rc=0
+git status --porcelain                           # must be empty
+git tag -a v0.1.3 -m "VegaJet v0.1.3"            # -s when a signing key is configured
+git push origin v0.1.3
 ```
 
 ---
@@ -112,32 +123,43 @@ Entry (`TECH_UI_WINDOWS_DOCKING.md` §3.1): dependencies VJ-201/209/210/211/212/
 
 | # | Check | Exact command | State |
 |---|---|---|---|
-| B0 | Entry: version bumped, `CHANGELOG.md` updated, notes drafted | `grep -n 'project(VegaJet VERSION 0.2.0' CMakeLists.txt` (owner edit, not a lane edit), `CHANGELOG.md`, `docs/release/NOTES_v0.2.0.md` | NEEDS OWNER |
-| B1 | CPU build + CI report | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report.json` — pass: `opt`, `san`, `selftests`, `privacy` all passing | **NOT MET at HEAD** — the `san` failure A2 describes (`test_transport_roce`, VJ-401 test fake) is fixed on `wip/fakeverbs-1201` (`tests/fake_verbs.hpp` `land_local`: the delivery callback no longer writes into a deregistered, freed peer region); re-run the row once that lane lands |
-| B2 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | MET (CPU) |
-| B3 | UI static test (both ways) | `python3 -m unittest tests.python.test_ui_static` and `ctest --test-dir build-gate -R '^test_ui_static$' --output-on-failure` | MET (CPU) |
-| B4 | Mock API smoke (no GPU) | `build-gate/vegajet serve --mock --port 8080 &` then `curl -fsS :8080/health`, `/v1/models`, `/`, one streamed chat turn ending in `data: [DONE]`; pass: health `status: ok`, one model, UI html, DONE line | MET (CPU) |
-| B4b | Packaging: TGZ/DEB/RPM + hsaco manifest + wizard wiring | `ctest --test-dir build-gate -R '^test_packaging_' --output-on-failure` then `cpack --config build-gate/CPackConfig.cmake -B gate-evidence/packages`; pass: three package formats built, the TGZ lists a `.hsaco` bundle, `test_packaging_hsaco_manifest` and `test_packaging_setup_wizard` green | MET (CPU) — install test on the three distros is B9 |
+| B0 | Entry: version bumped, `CHANGELOG.md` updated, notes drafted | `grep -n 'project(VegaJet VERSION 0.2.0' CMakeLists.txt` (the integrator's release commit, not a lane edit — `docs/NEEDS_DECISION.md` DEC-009), `CHANGELOG.md`, `release/docs/NOTES_v0.2.0.md` (the draft lives there; `docs/release/` holds the gate docs) | NEEDS INTEGRATOR (one commit after the gate evidence) |
+| B1 | CPU build + CI report | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report.json` — pass: `opt`, `san`, `selftests`, `privacy` all passing | **MET (CPU) 2026-12-01** — `GATE_NIGHT.sh B` on this branch: `ci-cpu` PASS (`opt` 264/264, `san` 263/263, `selftests` 4, `privacy` PASS), build `-Werror` clean, `ctest` 265 registered with the two GPU-only skips. The old `test_transport_roce` use-after-free is gone: `land_local()` drops a write into a deregistered region |
+| B2 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | **MET (CPU) 2026-12-01** — `bash tools/privacy_audit.sh` `rc=0` (`PRIVACY AUDIT: PASS` over the tree and the commit range since `8bc6001`) |
+| B3 | UI static test (both ways) | `python3 -m unittest tests.python.test_ui_static` and `ctest --test-dir build-gate -R '^test_ui_static$' --output-on-failure` | **MET (CPU) 2026-12-01** — both ways: `python3 -m unittest tests.python.test_ui_static` PASS and `ctest -R '^test_ui_static$'` PASS (row `ui-static` / `ui-ctest` in `GATE_NIGHT.sh B`) |
+| B4 | Mock API smoke (no GPU) | `build-gate/vegajet serve --mock --port 8080 &` then `curl -fsS :8080/health`, `/v1/models`, `/`, one streamed chat turn ending in `data: [DONE]`; pass: health `status: ok`, one model, UI html, DONE line | **MET (CPU) 2026-12-01** — `vegajet serve --mock` on a random port: `/health` `ok`, `/v1/models` returns one model, `/` is the UI html, a streamed chat turn ends in `data: [DONE]` (row `api-mock`) |
+| B4b | Packaging: TGZ/DEB/RPM + hsaco manifest + wizard wiring | `ctest --test-dir build-gate -R '^test_packaging_' --output-on-failure` then `cpack --config build-gate/CPackConfig.cmake -B gate-evidence/packages`; pass: three package formats built, the TGZ lists a `.hsaco` bundle, `test_packaging_hsaco_manifest` and `test_packaging_setup_wizard` green | **MET (CPU) 2026-12-01** — `test_packaging_*` green and `cpack` builds the TGZ/DEB/RPM (row `packaging` / `cpack`); the install test on the three distros is B9 |
 | B5 | UI acceptance, ten scripted manual steps | `TECH_UI_WINDOWS_DOCKING.md` §3.2 step 4 (LAN browser; focus, streaming, stop, API snippet, logs, advisor, plan slider, color scheme, offline, 400 px) | NEEDS OWNER (browser + screenshots) |
-| B6 | GPU matrix + parity + preflight, TP 1,2,3 | `build-gate/vegajet doctor --json > gate-doctor.json` then `python3 tools/ci_regression.py --gpu-matrix 1,2,3 --preflight --vegajet build-gate/vegajet --model "$VJ_MODEL" --baseline-dir rig-results/baseline --report gate.json` — pass: 0 B spill, 0 UE/DE, 32/32 + 129/129 complete, throughput within `--max-drop 2` (default), preflight exits 0 | NEEDS RIG |
-| B7 | Advisor accuracy ±10 % | VJ-214 report: predicted vs measured for ≥2 models, both within ±10 %; attach the JSON | NEEDS RIG |
-| B8 | Windows client LAN run | CI artifacts from §2.5 + one LAN run (§2.6) with exe SHA-256 and Windows version | NEEDS RIG (Windows box) |
-| B9 | Install and first token on three distros | `./vegajet setup && vegajet doctor && vegajet models` — pass: token in <10 min, no ROCm install, no manual driver step; the three distros named in the notes | NEEDS RIG (3 distros) |
-| B10 | Evidence bundle + clean tree | `mkdir -p gate-evidence && cp ci-report.json gate.json gate-doctor.json gate-evidence/ && sha256sum gate-evidence/* > gate-evidence/SHA256SUMS && git status --porcelain` (empty) | NEEDS OWNER |
+| B6 | GPU matrix + parity + preflight, TP 1,2,3 | `build-gate/vegajet doctor --json > gate-doctor.json` then `python3 tools/ci_regression.py --gpu-matrix 1,2,3 --preflight --vegajet build-gate/vegajet --model "$VJ_MODEL" --baseline-dir rig-results/baseline --report gate.json` — pass: 0 B spill, 0 UE/DE, 32/32 + 129/129 complete, throughput within `--max-drop 2` (default), preflight exits 0 | **NEEDS RIG (not covered by rig-results/2026-12-01)** — the 2026-12-01 rig run (J2) covered TP=2 and TP=3 only: TP=1 cannot hold Ornith-122B-AD-D4 (42.8 GiB/GPU > 32 GiB), so the TP 1,2,3 matrix of this row cannot be produced on this model; TP=2 and TP=3 parity/spill/ECC are the A8/A9/A10 evidence. The `--preflight` doctor block on the rig and a 2 % `--max-drop` score are still missing |
+| B7 | Advisor accuracy ±10 % | VJ-214 report: predicted vs measured for ≥2 models, both within ±10 %; attach the JSON | **NEEDS RIG** — the VJ-214 predicted-vs-measured report for two models (JSON) is not in rig-results/2026-12-01; nothing in that run measured advisor accuracy |
+| B8 | Windows client LAN run | CI artifacts from §2.5 + one LAN run (§2.6) with exe SHA-256 and Windows version | **NEEDS RIG (Windows box)** — no Windows hardware record in rig-results/2026-12-01; CI builds the client (windows.yml green, `ebcb0bc`/`9732a2b`), the LAN run with exe SHA-256 and Windows version is missing. Also VJ-216 only lacks that hardware run |
+| B9 | Install and first token on three distros | `./vegajet setup && vegajet doctor && vegajet models` — pass: token in <10 min, no ROCm install, no manual driver step; the three distros named in the notes | **NEEDS RIG (3 distros)** — PARTIAL on 2026-12-01: VJ-220 PASS and VJ-403-devices PASS on the rig, and the packaging CI installs on Debian 12 and Ubuntu 24.04, but no three-distro first-token run on the rig is on file (Fedora 41 has CPU blocks only, not a `vegajet setup` + token run) |
+| B10 | Evidence bundle + clean tree | `python3 tools/gate_evidence.py --gate B --rig-results <rig-results> --ci-report build-gate-night/ci-report-B.json --gate-night build-gate-night/B --version 0.2.0 --allow-missing <rows named in the notes>` then `python3 tools/gate_evidence.py --verify gate-evidence/B` and `git status --porcelain` (empty) | **NEEDS INTEGRATOR** — `tools/gate_evidence.py` writes `MANIFEST.json` + `SHA256SUMS` and refuses to call a bundle complete while a row has no artifact; the bundle is built at tag time, from the artifacts the rows above name |
 
 Known gaps from `STATUS.md` at this commit: VJ-206 is **Partial** (`serve` still does not apply
 `VJ_AUTOCUT_P` — owner decision), VJ-207 and VJ-209 are **code-complete on draft PRs #9 and #10,
 awaiting contract approval** (AutoCut contract rev 3 and the cold-expert/gpt-oss split), and VJ-215
 serves `/vj/v1/advisor` from the in-binary planner catalog while the *signed* VJ-214 catalog and the
 advisor job route are still the owner's. VJ-216 is code-complete with green Windows CI
-(`ebcb0bc`, `9732a2b`, PR #8) and only lacks the hardware run. B6/B7/B8 fail closed until the rig
-runs and the two contracts are approved; the gate is deferred rather than tagged.
+(`ebcb0bc`, `9732a2b`, PR #8) and only lacks the hardware run.
 
-Owner tag:
+Rig evidence on file (rig-results/2026-12-01): J1 PASS, J2 PASS, VJ-213 PASS, VJ-217 PASS, VJ-220
+PASS, VJ-221 PASS, VJ-403-devices PASS; VJ-208 and VJ-206 are still partial. What that run does
+**not** contain is B5 (browser screenshots), B7 (advisor accuracy), B8 (Windows LAN run) and B9
+(three-distro first token), and B6's TP=1 arm is impossible on this model. The gate is therefore
+deferred rather than tagged, and `release/docs/NOTES_v0.2.0.md` names each missing row.
+
+Tag (by the integrator, after every row above is green or named in `release/docs/NOTES_v0.2.0.md`
+as a known limitation):
 
 ```bash
-git status --porcelain            # must be empty
-git tag -s v0.2.0 -m "VegaJet v0.2.0 Plug & Play"
+python3 -B tools/check_oracle_freeze.py          # PASS
+python3 tools/gate_evidence.py --gate B --rig-results <rig-results> \
+    --ci-report build-gate-night/ci-report-B.json --gate-night build-gate-night/B \
+    --version 0.2.0 --allow-missing <rows named in the notes>
+bash tools/privacy_audit.sh; echo rc=$?          # rc=0
+git status --porcelain                           # must be empty
+git tag -a v0.2.0 -m "VegaJet v0.2.0 Plug & Play"   # -s when a signing key is configured
 git push origin v0.2.0
 ```
 
@@ -146,7 +168,7 @@ git push origin v0.2.0
 ## 3. VJ-313 — Phase C gate → `v0.3.0`
 
 The gate is a checklist artifact, not a tag: output `release/docs/PHASE_C_GATE.md` plus a JSON
-scorecard under `results/`; the owner tags. Every item is **green or explicitly flagged** with a
+scorecard under `results/`; the integrator tags after the checklist is green (DEC-004). Every item is **green or explicitly flagged** with a
 follow-up issue id — nothing in between.
 
 | # | Check | Exact command | State |
@@ -177,10 +199,10 @@ Item table (from `TECH_PHASE_C.md` §9; states from `STATUS.md`):
 Pass: every row green or flagged with an issue id; privacy 0 hits; `0 UE / 0 DE`; no perf
 regression > 1 % vs `v0.2.0`; CLI reference updated for every new default and env var.
 
-Owner tag:
+Tag:
 
 ```bash
-git tag -s v0.3.0 -m "VegaJet v0.3.0"
+git tag -a v0.3.0 -m "VegaJet v0.3.0"     # after the checklist is green or flagged
 git push origin v0.3.0
 ```
 
@@ -210,14 +232,14 @@ Entry: VJ-400, VJ-402, VJ-403 and VJ-313 green; `main` CI green on every ref; `g
 | RC13b | Packages from the release build | `cpack --config build-rc/CPackConfig.cmake -B gate-evidence/packages` + the three-distro install from those files | each package installs and reaches a token | NEEDS RIG |
 
 Release mechanics: cut `release/v1.0-rc` from `main`, freeze merges to it, run RC1–RC13b in order
-(any failure stops the sequence — no partial gate), owner reviews the report, then tags and
-publishes with the AGPL text and the "code-complete vs qualified" table. Rollback is `v0.3.0`;
+(any failure stops the sequence — no partial gate), the integrator tags only after the report is
+complete, and the release is published with the AGPL text and the "code-complete vs qualified" table. Rollback is `v0.3.0`;
 the rc branch is deleted if the gate fails twice.
 
-Owner tag:
+Tag:
 
 ```bash
-git tag -s v1.0-rc -m "VegaJet v1.0-rc"
+git tag -a v1.0-rc -m "VegaJet v1.0-rc"   # after RC1-RC13b, any red stops the sequence
 git push origin v1.0-rc
 ```
 
