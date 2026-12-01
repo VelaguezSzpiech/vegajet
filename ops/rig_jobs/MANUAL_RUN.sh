@@ -41,6 +41,7 @@ HEAVY_TIER_STEPS=(
     J4
     VJ-201
     VJ-201-pack-verify
+    VJ-201-ab
     VJ-400
     VJ-400-cpu
     VJ-208
@@ -75,6 +76,7 @@ Environment variables:
   VJ_TP2_CARDS              Card pair for TP=2 steps (default: 0,2)
   VJ205_DENSE_LAYER         Reference-model block used by VJ205_DENSE (default: 0)
   VJ205_MOE_LAYER           Reference-model routed block used by VJ205_MOE (default: 0)
+  VJ_PACK_HW_PROFILE        hw_profile.json (one GPU per line) shared by the VJ-201 pack and both bench arms
   VJ_TP3_HW_PROFILE         hw_profile.json (one GPU per line) pinning the TP=3 split for J2 (DEC-010; unset = warned)
   VJ205_TOKENS              Teacher-forced token ids for both VJ-205 jobs (default: 1,5,9,13,17,23,29,41)
   VJ205_DENSE_MODEL         llama/qwen2 GGUF for VJ205_DENSE (default: VEGAJET_MODEL_PATH, which must then be one)
@@ -279,11 +281,15 @@ if include("heavy"):
         },
         {
             "id": "VJ-201",
-            "cmd": f"tools/rig_queue.sh --cards 0 --label VJ-201-plan -- bash -c 'plan' {bdir}/vegajet {heavy_model} {rdir}/VJ-201.vjpack > {rdir}/VJ-201-prediction.json",
+            "cmd": f"{bdir}/vj_pack_write {heavy_model} {rdir}/VJ-201.vjpack --tp 2 --bw 841.2,839.7",
         },
         {
             "id": "VJ-201-pack-verify",
-            "cmd": f"{bdir}/vj_pack_verify {heavy_model} {rdir}/VJ-201.vjpack",
+            "cmd": f"{bdir}/vj_pack_write --verify {rdir}/VJ-201.vjpack {heavy_model}",
+        },
+        {
+            "id": "VJ-201-ab",
+            "cmd": f"tools/rig_queue.sh --cards {tp2_cards} --label VJ-201-pack -- {bdir}/vegajet bench {heavy_model} --tp 2 --gpu {tp2_cards} --pack {rdir}/VJ-201.vjpack --json-out {rdir}/VJ-201-pack.json",
         },
         {
             "id": "VJ-400",
@@ -537,18 +543,49 @@ q --cards 0 --priority 0 --timeout 2400 --label VJ205_MOE -- \
 ok
 fi
 
-# ---- VJ-201: AutoPack metadata prediction, then CPU verification of the real weights [heavy] ------------
+# ---- VJ-201: .vjpack from the real model, verified, then a GPU A/B with and without the pack [heavy] ----------
+# The pack is bound to the runner's row split, and the frozen Ornith runner takes its bandwidths ONLY from
+# $HOME/.config/vegajet/hw_profile.json (line-based: one GPU object per line), never from --hw-profile. So the pack is
+# written with the bandwidths of VJ_PACK_HW_PROFILE and both bench arms run with a private HOME holding that file
+# (rig 2026-12-01: an unpinned arm was refused, as designed: "row split mismatch ... pack 0/124256 vs runner 0/133664").
+# The old `vegajet plan --write-pack` (AutoPack prediction) refuses this model: its planner has no calibrated quality
+# ceiling for the qwen35moe IQ2_S/IQ3_XXS source.
 if tier_includes heavy; then
-step VJ-201 "vegajet plan --write-pack on the real model (prediction only)"
-q --cards 0 --label VJ-201-plan -- bash -c '"$0" plan "$1" --cards mi50-32:3 --json --write-pack "$2" > "$3"' \
-    "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" "$RUN/VJ-201-prediction.json"
+step VJ-201 "vj_pack_write on the real model at the pinned TP=2 split"
+: "${VJ_PACK_HW_PROFILE:?VJ-201 needs VJ_PACK_HW_PROFILE (hw_profile.json, one GPU per line) shared by the pack and the runner}"
+vj201_cards=${VJ_TP2_CARDS:-0,2}
+vj201_bw=$(python3 - "$VJ_PACK_HW_PROFILE" "$vj201_cards" <<'PYEOF'
+import json, sys
+gpus = json.load(open(sys.argv[1]))["gpus"]
+print(",".join(str(gpus[int(i)]["bw_hbm_gbs"]) for i in sys.argv[2].split(",")))
+PYEOF
+)
+rm -f "$RUN/VJ-201.vjpack"
+"$B/vj_pack_write" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" --tp 2 --bw "$vj201_bw" > "$RUN/VJ-201-write.txt" 2>&1 \
+    || die "vj_pack_write, see $RUN/VJ-201-write.txt"
 ok
-step VJ-201-pack-verify "CPU-materialize the real model with the VJ-201 pack; rank/host bytes and checksums"
-# CPU-only: no queue/device access. Uses the exact pack written above, not a fresh solve.
-"$B/vj_pack_verify" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" \
-    > "$RUN/VJ-201-pack-verify.txt" 2>&1 || die "pack-verify, see $RUN/VJ-201-pack-verify.txt"
+step VJ-201-pack-verify "verify every group of the pack against the source model"
+"$B/vj_pack_write" --verify "$RUN/VJ-201.vjpack" "$VEGAJET_MODEL_PATH" > "$RUN/VJ-201-pack-verify.txt" 2>&1 \
+    || die "pack verify, see $RUN/VJ-201-pack-verify.txt"
 ok
-skip VJ-201-measure "GPU upload/pack serving adapter not implemented yet (see ops/rig_jobs/VJ-201.sh)"
+step VJ-201-ab "TP=2 bench with and without the pack at the same pinned split: identical results"
+vj201_home="$RUN/vj201-home"
+mkdir -p "$vj201_home/.config/vegajet" && cp "$VJ_PACK_HW_PROFILE" "$vj201_home/.config/vegajet/hw_profile.json"
+q --cards "$vj201_cards" --label VJ-201-nopack -- env "HOME=$vj201_home" VEGAJET_TRUST_HW_PROFILE=1 \
+    "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --gpu "$vj201_cards" --json-out "$RUN/VJ-201-nopack.json" \
+    > "$RUN/VJ-201-nopack.log" 2>&1 || die "VJ-201 no-pack bench, see $RUN/VJ-201-nopack.log"
+q --cards "$vj201_cards" --label VJ-201-pack -- env "HOME=$vj201_home" VEGAJET_TRUST_HW_PROFILE=1 \
+    "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --gpu "$vj201_cards" --pack "$RUN/VJ-201.vjpack" \
+    --json-out "$RUN/VJ-201-pack.json" > "$RUN/VJ-201-pack.log" 2>&1 || die "VJ-201 pack bench, see $RUN/VJ-201-pack.log"
+grep '^\[vjpack\] pack=' "$RUN/VJ-201-pack.log" > "$RUN/VJ-201-served.txt" || die "the pack arm did not use the pack"
+for arm in nopack pack; do
+    grep -E '^\[(PARITY|BENCH)' "$RUN/VJ-201-$arm.log" \
+        | sed -E 's/[0-9.]+ tok\/s//g; s/\([0-9.]+ ms\/tok\)//; s/\([0-9.]+x[^)]*\)//; s/eff_HBM2=.*//; s/first_tok=[0-9]+//' \
+        > "$RUN/VJ-201-$arm.norm"
+done
+diff "$RUN/VJ-201-nopack.norm" "$RUN/VJ-201-pack.norm" > "$RUN/VJ-201-ab.diff" || die "pack changed results, see $RUN/VJ-201-ab.diff"
+grep -q '32/32 exact greedy tokens -> PASS' "$RUN/VJ-201-pack.log" || die "pack arm Tier-1 parity, see $RUN/VJ-201-pack.log"
+ok
 
 # ---- VJ-400: CPU/disk loader bandwidth; no GPU queue or device access [heavy] ----------------------------
 CUR=VJ-400; echo; echo "=== VJ-400: CPU/disk loader GB/s (no GPU queue) ($(date +%T))"
@@ -774,13 +811,21 @@ fi
 
 # ---- J6: IR replay of the J3 dumps on the rig CPU (weights never leave the rig) [heavy] ------------------
 # Captured rank-0 subgraphs only (L3 attention, L0 MoE); L3 FFN and GDN are not captured by the frozen writer.
-# Runs LAST so a CPU replay mismatch cannot hide GPU results. Diagnostic tolerance 1e-5; results go into the tarball. M=128/512 MoE replay is slow on CPU.
+# Runs LAST so a CPU replay mismatch cannot hide GPU results. Tolerance 1e-5 (abs and rel) for every M; M > 16 runs
+# the prefill kernels (tiled router with fp16 activations, FA2 attention, tiled MoE Down), whose reductions run in a
+# different order than the CPU's, so those also accept 2e-3 of the row's max |expected|. The MoE replay re-quantizes
+# each expert's intermediate on the CPU with no captured boundary to restart from, so one-code flips there reach the
+# output (rig 2026-12-01: worst row relative RMS 1.4e-3 at M=128). So at M > 16 the MoE replay detects only errors
+# above ~0.2 % of a row's magnitude (a 1 % error on one expert, ~0.2 % after routing, is at that floor); exactness
+# of those kernels is J4 (GPU vs GPU, bit-exact). Attention keeps its captured boundaries and catches a 1 % block. Re-quantized q8 boundaries are compared as codes (one code apart allowed, <= 1 %) and scales
+# (5e-3). GPU-vs-GPU bit exactness of the same kernels is J4. Results go into the tarball. M=128/512 MoE is slow on CPU.
 if tier_includes heavy; then
 CUR=J6; echo; echo "=== J6: IR replay of the dumps (CPU) ($(date +%T))"
 if [[ -x $B/vj_ir_replay ]]; then
     for stage in attention moe; do
         for m in 1 5 16 128 512; do
-            "$B/vj_ir_replay" ornith "$L" "$stage" "$m" tolerance 1e-5 1e-5 > "$RUN/J6-$stage-m$m.txt" 2>&1 \
+            j6_norm=(); (( m > 16 )) && j6_norm=(2e-3)
+            "$B/vj_ir_replay" ornith "$L" "$stage" "$m" tolerance 1e-5 1e-5 "${j6_norm[@]}" > "$RUN/J6-$stage-m$m.txt" 2>&1 \
                 || die "J6 $stage M=$m, see $RUN/J6-$stage-m$m.txt"
         done
     done
