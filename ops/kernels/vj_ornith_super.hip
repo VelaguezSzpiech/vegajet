@@ -1918,6 +1918,7 @@ void ornith_m1_moe_super_q3_kernel(
             if (wg >= 16u && wg < 60u)      sh_tile = wg - 16u;
             else if (wg >= 76u && wg < 96u) sh_tile = 44u + (wg - 76u);
         }
+        sh_tile = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(sh_tile));
         asm volatile("" : "+s"(sh_tile));
         if (sh_tile < 64u) {
             const uint32_t n_blk = local_ff >> 5;
