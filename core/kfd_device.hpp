@@ -90,6 +90,10 @@ enum class AllReduceTransport {
 
 constexpr uint32_t kMaxGpus = 4;
 
+// SDMA copy engine: rotating 32-bit fence slots in one 4 KiB VRAM page, and the bounded wait for a fence.
+constexpr uint32_t kSdmaFenceSlots = 16;
+constexpr uint64_t kSdmaTimeoutUs = 5000000ULL; // 5 s: a stuck SDMA queue is reset, never waited on forever
+
 constexpr uint64_t kArFlagPeerBytes = 4096ULL; // 64 x 64 B isolated MTYPE_UC flag lines per src_rank
 constexpr uint64_t kArFlagGpuBytes =
     kMaxGpus * kArFlagPeerBytes; // 16 KiB per dst_rank (indexed by [src_rank][slot & 63])
@@ -111,6 +115,8 @@ struct DeviceInfo {
     uint32_t gpu_id = 0;
     uint32_t drm_render_minor = 0;
     uint32_t gfx_target_version = 0; // 90006 for gfx906
+    // SDMA v4.0 copy engine firmware version from topology (bits 23:8 of sdma_fw_version; 0 = none reported).
+    uint32_t sdma_fw_version = 0;
     uint32_t n_cu = 0;
     uint32_t simd_count = 0;
     uint32_t domain = 0;
@@ -251,6 +257,34 @@ struct KfdAqlQueue {
     uint64_t forced_flushes = 0;    // ring-full publishes done by aql_wait_space (see below)
 };
 
+// SDMA copy queue (KFD_IOC_QUEUE_TYPE_SDMA). Unlike an AQL ring this is a BYTE ring: write/read pointers and
+// the doorbell count bytes, and the ring holds SDMA v4.0 packets (core/sdma_packets.hpp) terminated by a fence
+// packet the host polls. Created on the first sdma_copy() of a device, never at normal engine init.
+struct KfdSdmaQueue {
+    uint32_t gpu_idx = 0;
+    uint32_t queue_id = 0;
+    bool queue_active = false;
+    uint32_t ring_bytes = 0;    // kernel ring size (power of two, >= KFD_MIN_QUEUE_RING_SIZE)
+    uint32_t max_packet = 0;    // largest copy packet the engine accepts (bytes)
+    KfdBuffer ring_buf;         // ring pages (host-visible USERPTR, GPU ring_base_address)
+    KfdBuffer rw_ptr_buf;       // wptr @0x38, rptr @0x78
+    KfdBuffer fence_buf;        // 4 KiB VRAM page: 32-bit fence words, dword `slot` per submission
+    // One cached 4 MiB USERPTR bounce BO: host staging -> VRAM for buffers that are not GPU-visible.
+    KfdBuffer bounce_buf;
+    void* bounce_host = nullptr;
+    std::vector<bool> bounce_page_h2d; // per bounce page: the current content came from the host (H2D)
+    volatile uint64_t* write_ptr = nullptr;
+    volatile uint64_t* read_ptr = nullptr;
+    volatile uint64_t* doorbell = nullptr;
+    void* doorbell_map = nullptr;
+    size_t doorbell_map_size = 0;
+    uint64_t write_cursor = 0;   // bytes ever written (wrapped value goes to write_ptr/doorbell)
+    uint64_t fence_seq = 0;      // submissions so far; the fence word of slot s carries seq values
+    uint32_t fence_slot = 0;     // next fence word (rotating 16 slots)
+    uint64_t copies = 0;         // completed sdma_copy calls
+    uint64_t copy_bytes = 0;     // bytes moved by completed sdma_copy calls
+};
+
 // Ring-full guard (host-memory logic only, no ioctl; shared by Runtime and the CPU mock-ring test).
 // Waits until fewer than ring_packets - keep_free packets are outstanding (bounded by timeout_us). If the ring is
 // full of packets that were written but never published (write_ptr/doorbell not yet advanced, e.g. a long token
@@ -349,6 +383,35 @@ class Device {
     bool upload_to_vram(size_t gpu_idx, uint64_t dst_vram_va, const void* src, size_t bytes);
     bool download_from_vram(size_t gpu_idx, void* dst, uint64_t src_vram_va, size_t bytes);
 
+    // ---- SDMA copy queue (gfx906 SDMA v4.0) ----------------------------------------------------------------
+    // The queue is created on the first sdma_copy() and lives until shutdown()/~Device; nothing else in the
+    // runtime creates or depends on it. Engine copies are synchronous: the call returns after the queue's fence
+    // packet has been observed, so stale bytes are flushed for every later transfer.
+    // sdma_copy: engine copy [src_va, src_va+bytes) -> [dst_va, dst_va+bytes); `src_host`/`dst_host` are the host
+    // addresses of those ranges when they are pinned USERPTR arena pages (nullptr = pure VRAM/GTT VA). bytes must be
+    // a multiple of 4; hosts without an SDMA ring, unaligned ranges and timeouts return false with `err`.
+    bool sdma_available() const { return !sdma_.empty() && sdma_[0].queue_active; }
+    // The device error why the SDMA queue could not be created, or "no SDMA queue yet" before the first sdma_copy.
+    const std::string& sdma_unavailable_reason() const;
+    bool sdma_copy(size_t gpu_idx, uint64_t dst_va, uint64_t src_va, uint64_t bytes, const void* src_host = nullptr,
+                   void* dst_host = nullptr, std::string* err = nullptr);
+    // Upload `bytes` from host memory `src` into GPU VA `dst_va` through the SDMA engine (host staging buffer when
+    // `src` is not registered GPU-visible). Returns false when no SDMA queue can be created.
+    bool sdma_upload(size_t gpu_idx, uint64_t dst_va, const void* src, uint64_t bytes, std::string* err = nullptr);
+    bool sdma_download(size_t gpu_idx, void* dst, uint64_t src_va, uint64_t bytes, std::string* err = nullptr);
+    // Established engine sizes: @c max_packet is the largest single copy packet, @c ring_bytes the byte ring.
+    // Both 0 when no queue exists. Exposed for the bench's JSON and the VJ-400 upload adapter.
+    struct SdmaInfo {
+        bool created = false;
+        uint32_t ring_bytes = 0;
+        uint32_t max_packet = 0;
+        uint32_t fence_slots = 0;
+        uint64_t copies = 0;
+        uint64_t copy_bytes = 0;
+        std::string error;
+    };
+    SdmaInfo sdma_info(size_t gpu_idx = 0) const;
+
   private:
     friend class Runtime; // internal executor facade; never part of the shared ABI
     struct LoadedModule {
@@ -362,6 +425,14 @@ class Device {
     uint64_t reserve_va(uint64_t size, uint64_t align = 0x200000ULL);
     bool create_aql_queue(size_t gpu_idx);
     void destroy_aql_queue(size_t gpu_idx);
+    bool create_sdma_queue(size_t gpu_idx);
+    void destroy_sdma_queue(size_t gpu_idx);
+    // Makes [va, va+bytes) host-visible: true when the range is already GPU-visible (paste it directly).
+    // Otherwise copies through the queue's bounce BO in chunks and sets the bounce offsets to transfer.
+    bool sdma_stage_in(size_t gpu_idx, uint64_t va, const void* host, uint64_t bytes, uint64_t& bounce_src,
+                       uint64_t& bounce_dst, uint64_t& bounce_bytes, std::string* err);
+    bool sdma_squash(size_t gpu_idx, uint64_t dst_va, uint64_t src_va, uint64_t bytes, const void* src_host,
+                     void* dst_host, std::string* err);
     bool setup_allreduce_mailbox();
     bool load_hsaco_staged(size_t gpu_idx, const std::string& path, KfdBuffer& out_buf,
                            std::unordered_map<std::string, LoadedKernel>& out_kernels, std::string* err);
@@ -376,6 +447,8 @@ class Device {
     std::vector<uint32_t> all_gpu_ids_;
     std::vector<KfdArena> vram_arenas_;
     std::vector<KfdAqlQueue> queues_;
+    std::vector<KfdSdmaQueue> sdma_;         // per GPU, created on demand by the first sdma_copy()
+    std::vector<std::string> sdma_errors_;   // per GPU: why create_sdma_queue() failed ("" = not attempted/fine)
     std::vector<KfdBuffer> code_buffers_;
     std::vector<LoadedModule> loaded_modules_;
     std::string last_hsaco_dir_;
