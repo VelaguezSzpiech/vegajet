@@ -32,6 +32,9 @@ after this point require a new major version, not a patch.
   two-host run: no latency or bandwidth number is quoted here.
 - Capacity mode is CPU-modelled; the emulated plan's 0.90 efficiency bar is a gate item, not a
   result.
+- The AutoCut contract rev 3 (draft PR #9, VJ-207) and the gpt-oss cold-expert split (draft PR #10,
+  VJ-209) are **awaiting contract approval** and are not merged, so nothing in this API freeze
+  depends on them; approving either after the rc is a new minor version, not a patch.
 - gfx900 and MI100 hardware support is not part of `v1.0`; the scripts for those cards refuse to
   run without the hardware.
 

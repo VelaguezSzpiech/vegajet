@@ -174,7 +174,7 @@ case $GATE in
         note_row golden-capture RIG "MANUAL_RUN J1 (VJ-105 goldens)"
         note_row gpu-matrix RIG "MANUAL_RUN J2: TP 1,2,3, --max-drop 1, 129/129, 0 B spill"
         note_row ecc-power RIG "MANUAL_RUN J1/J2: 0 UE/DE, power/thermal inside limits"
-        note_row prerequisite-evidence OWNER "VJ-107 is Partial: A12 is not met"
+        note_row prerequisite-evidence RIG "VJ-107 is code-complete (CPU): its 10k-dispatch soak + power-under-load run (MANUAL_RUN) is what A12 still needs"
         note_row tag OWNER "git tag -s v0.1.3 after A5-A13 are green"
         ;;
     B)

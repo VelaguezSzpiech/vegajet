@@ -5,7 +5,7 @@
 # What is proven on CPU: the scalar oracles and the explicit ISA dispatch/refusal are C312 CPU
 # work; they do not prove gfx900 code objects run. This job list is the rig half.
 #
-# Refusal: exits 77 (skip, NOT success) unless a KFD node with gfx_target_version 589824 (gfx900)
+# Refusal: exits 77 (skip, NOT success) unless a KFD node with gfx_target_version 90000 (gfx900)
 # and simd_count > 0 is present. Read-only sysfs probe; no power, clocks, VBIOS or module changes.
 #
 # Preconditions: TheRock 7.12 toolchain (VEGAJET_ROCM_PATH), VEGAJET_MODEL_PATH (a real 30B MoE
@@ -26,7 +26,7 @@ BUILD=${VJ312_BUILD:-$REPO/build/gpu-gfx900}
 OUT=${VJ312_OUT:-$REPO/rig-results/vj312}
 MODEL=${VEGAJET_MODEL_PATH:-}
 
-want=589824   # gfx900 = (9 << 16) | 0
+want=90000    # gfx900 = 9.00.0, the decimal form the kernel prints in gfx_target_version
 TOPO=${VJ_KFD_TOPOLOGY:-/sys/class/kfd/kfd/topology}
 nodes=()
 for p in "$TOPO"/nodes/*/properties; do

@@ -18,15 +18,33 @@ tag, pushes, or connects to the rig (`AGENTS.md`, `LANE_RULES.md`).
 
 **CPU half of every gate.** `bash ops/rig_jobs/GATE_NIGHT.sh A|B|C|rc` runs the CPU rows below,
 prints a PASS/FAIL/SKIP table, and exits non-zero on any failure (3 when a row was skipped, so a
-green table is never mistaken for a closed gate). `--dry-run` prints the commands only.
+green table is never mistaken for a closed gate). `--dry-run` prints the commands only. Budget
+**~40 min** for gate A on a 6-core box with `GATE_JOBS=2` (configure 3 s + build 227 s, `ctest` 188 s,
+`ci-cpu` ~36 min: `opt` 547 s, `san` 1589 s including its own build), so run it under
+`timeout 3600`; gates B/C/rc add packages and the CLI/ABI checks on top.
 
-**Current CPU state at HEAD (this is why A1/B1 say NOT MET).** Full CTest is red on one test:
-`test_vegajet_fit` fails because `docs/errors.json` grew to 52 codes (VJ-401 added `VJ-E0049..0052`)
-while `tests/python/test_vegajet_fit.py` still asserts `len(codes) <= 48` and `docs/ERRORS.md` was
-not regenerated for the four new codes. Reproduce with
-`ctest --test-dir build-gate -R '^test_vegajet_fit$' --output-on-failure`. The fix belongs to the
-lane that merged VJ-401 (raise/split the cap, regenerate `docs/ERRORS.md`); the gate does not ship
-around it and no lane may edit the test to make the gate green.
+**Current CPU state at HEAD** (measured on 2026-12-01, `GATE_JOBS=2`). Two different results, so read
+both. The plain Release build is green: `ctest --test-dir build-gate` reports **250 registered, 248
+passed, 2 skipped** (the GPU-only `vegajet_layer_test` and `vj300_links_pcie`), 0 failures, 188 s.
+The ASan+UBSan stage of `ci_regression.py` is **red on one test**: `test_transport_roce` trips
+`AddressSanitizer: heap-use-after-free` (243 tests, 1 failed). The trace points at
+`vjfake::FakeVerbs::pump_loop()` (`tests/fake_verbs.hpp:447`): it copies one `Due` out of `sched_[key]`,
+`erase`s it, **unlocks** `mu_`, runs the delivery callback, then re-locks and keeps iterating through
+the iterator it took before the unlock. The callback goes on to post the next send, so `schedule()`
+(`tests/fake_verbs.hpp:434`) `push_back`s into that same vector while the lock is released; a
+reallocation frees the buffer, and the resumed loop reads `f->at` from freed memory. The fix is to
+restart the walk over `list` after re-locking (or index instead of iterating), and it belongs to the
+VJ-401 test fake — no lane may edit the fake or drop the stage to go green.
+
+It is **load-dependent, not deterministic**: 5/5 standalone runs and 3/3 `ctest --repeat until-fail`
+runs pass on an idle box; 24 runs with eight in parallel reproduced it once (1/24). Reproduce with
+`for i in $(seq 8); do ./build-ci/ci-san/test_transport_roce & done; wait` on a loaded machine, or
+`ctest --test-dir build-ci/ci-san -R '^test_transport_roce$' --output-on-failure`. A red row here is
+a real defect in the VJ-401 fake, **not** a runner bug: the gate does not ship around it.
+
+The previous red row (`test_vegajet_fit`: `docs/errors.json` at 52 codes vs a 48-code assertion) was
+also real and is fixed on the sprint branch by the four-digit `VJ-Exxxx` catalogue and a regenerated
+`docs/ERRORS.md`.
 
 **Privacy.** `tools/privacy_audit.sh` returns `rc=0` on this branch (`PRIVACY AUDIT: PASS` over the
 working tree and the commit range since `8bc6001`). The GEMINI/CLAUDE symlink failures quoted in the
@@ -44,8 +62,8 @@ prerequisite evidence on file. The throughput tolerance is set explicitly to 1 %
 
 | # | Check | Exact command | State |
 |---|---|---|---|
-| A1 | Release CPU build, `-Werror`, full CTest | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && ctest --test-dir build-gate --output-on-failure` | **NOT MET at HEAD** — build green (606 targets), CTest red on `test_vegajet_fit` (see the note above) |
-| A2 | CPU CI stages (`opt`, `san`, `selftests`, `privacy`) | `python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report-a.json` | **NOT MET at HEAD** — `selftests` and `privacy` pass; `opt`/`san` run CTest and inherit the `test_vegajet_fit` failure |
+| A1 | Release CPU build, `-Werror`, full CTest | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && ctest --test-dir build-gate --output-on-failure` | MET (CPU) — configure + build green, `ctest`: 250 registered, 248 passed, 2 skipped (GPU-only), 0 failed |
+| A2 | CPU CI stages (`opt`, `san`, `selftests`, `privacy`) | `python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report-a.json` | **NOT MET at HEAD** — `opt` (244 tests), `selftests`, `privacy` green; `san` red: 1 of 243 failed, `test_transport_roce`, ASan heap-use-after-free in `tests/fake_verbs.hpp` (pump loop keeps its iterator across the unlocked delivery callback) — load-dependent, see above |
 | A3 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | MET (CPU) |
 | A4 | Tool self-tests (regression gate, bench diff, hsaco audit) | `python3 tools/ci_regression.py --self-test` | MET (CPU) |
 | A5 | Golden capture on the frozen oracle | `MANUAL_RUN.sh` step **J1** (`tools/golden_capture.py`, writes `manifest.json`) | NEEDS RIG |
@@ -55,12 +73,12 @@ prerequisite evidence on file. The throughput tolerance is set explicitly to 1 %
 | A9 | Zero spill | inside A6: `spill` stage, every `private_segment` = 0 B and reported | NEEDS RIG |
 | A10 | Zero ECC delta | inside A6 (`ue`/`de` stages) plus `tools/vj_commit_gate.sh` step 5 (`COMMIT_GATE_ECC: UE=0 DE=0`) | NEEDS RIG |
 | A11 | Power/thermal limits | `MANUAL_RUN.sh` step **J1** `vegajet doctor` + `hw_profile` capture; no power/clocks/VBIOS change anywhere | NEEDS RIG |
-| A12 | Prerequisite evidence on file | `docs/plan/STATUS.md` Phase A rows: VJ-105 (J1), VJ-107, VJ-109 (GPU compile job = VJ-212) | NEEDS OWNER — VJ-107 is **Partial** (T-25 power fix, AQL deadlock patch), so A12 is **NOT MET** |
+| A12 | Prerequisite evidence on file | `docs/plan/STATUS.md` Phase A rows: VJ-105 (J1), VJ-107, VJ-109 (GPU compile job = VJ-212) | NEEDS RIG — VJ-107 is code-complete (CPU): AQL header-last publish, write-index-before-doorbell, bounded waits, negative-signal fix and T-25 power tests are merged; its 10k-dispatch soak and power-under-load run are `MANUAL_RUN` steps, so A12 closes when those artifacts land |
 | A13 | Archive sanitized logs + manifests | `gate-evidence/A1..A12` + `sha256sum gate-evidence/* > gate-evidence/SHA256SUMS` | NEEDS OWNER |
 
-Blocking gaps: A5–A11 have never run on the rig; A12 fails because VJ-107 is partial. A gate with
-a partial prerequisite is not "tag with known issues" unless the owner downgrades it in writing in
-the release notes.
+Blocking gaps: A5–A11 have never run on the rig; A12 needs the VJ-107 rig soak rather than more code. A
+gate with an unrun prerequisite is not "tag with known issues" unless the owner downgrades it in
+writing in the release notes.
 
 Packaging is not a Phase A criterion: `v0.1.3` is a source release. The first packaged artifact is
 gate B (row B4b), and both later gates re-use those packages.
@@ -85,7 +103,7 @@ Entry (`TECH_UI_WINDOWS_DOCKING.md` §3.1): dependencies VJ-201/209/210/211/212/
 | # | Check | Exact command | State |
 |---|---|---|---|
 | B0 | Entry: version bumped, `CHANGELOG.md` updated, notes drafted | `grep -n 'project(VegaJet VERSION 0.2.0' CMakeLists.txt` (owner edit, not a lane edit), `CHANGELOG.md`, `docs/release/NOTES_v0.2.0.md` | NEEDS OWNER |
-| B1 | CPU build + CI report | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-gate -j2 && python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report.json` — pass: `opt`, `san`, `selftests`, `privacy` all passing | **NOT MET at HEAD** — `selftests`/`privacy` pass, the full CTest stage inherits the `test_vegajet_fit` failure |
+| B1 | CPU build + CI report | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report.json` — pass: `opt`, `san`, `selftests`, `privacy` all passing | **NOT MET at HEAD** — same `san` failure as A2 (`test_transport_roce`, VJ-401 test fake) |
 | B2 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | MET (CPU) |
 | B3 | UI static test (both ways) | `python3 -m unittest tests.python.test_ui_static` and `ctest --test-dir build-gate -R '^test_ui_static$' --output-on-failure` | MET (CPU) |
 | B4 | Mock API smoke (no GPU) | `build-gate/vegajet serve --mock --port 8080 &` then `curl -fsS :8080/health`, `/v1/models`, `/`, one streamed chat turn ending in `data: [DONE]`; pass: health `status: ok`, one model, UI html, DONE line | MET (CPU) |
@@ -97,9 +115,13 @@ Entry (`TECH_UI_WINDOWS_DOCKING.md` §3.1): dependencies VJ-201/209/210/211/212/
 | B9 | Install and first token on three distros | `./vegajet setup && vegajet doctor && vegajet models` — pass: token in <10 min, no ROCm install, no manual driver step; the three distros named in the notes | NEEDS RIG (3 distros) |
 | B10 | Evidence bundle + clean tree | `mkdir -p gate-evidence && cp ci-report.json gate.json gate-doctor.json gate-evidence/ && sha256sum gate-evidence/* > gate-evidence/SHA256SUMS && git status --porcelain` (empty) | NEEDS OWNER |
 
-Known gaps from `STATUS.md`: VJ-215 and VJ-216 are **Partial** (advisor route answers 501; first
-Windows CI run pending), VJ-209 is partial on the cold path. B6/B7/B8 fail closed while those are
-partial; the gate is deferred rather than tagged.
+Known gaps from `STATUS.md` at this commit: VJ-206 is **Partial** (`serve` still does not apply
+`VJ_AUTOCUT_P` — owner decision), VJ-207 and VJ-209 are **code-complete on draft PRs #9 and #10,
+awaiting contract approval** (AutoCut contract rev 3 and the cold-expert/gpt-oss split), and VJ-215
+serves `/vj/v1/advisor` from the in-binary planner catalog while the *signed* VJ-214 catalog and the
+advisor job route are still the owner's. VJ-216 is code-complete with green Windows CI
+(`ebcb0bc`, `9732a2b`, PR #8) and only lacks the hardware run. B6/B7/B8 fail closed until the rig
+runs and the two contracts are approved; the gate is deferred rather than tagged.
 
 Owner tag:
 
@@ -132,14 +154,14 @@ Item table (from `TECH_PHASE_C.md` §9; states from `STATUS.md`):
 
 | Item | Code-complete evidence | Qualified evidence | State now | If unqualified |
 |---|---|---|---|---|
-| VJ-302 | C302-1..5 merged, `--spec=auto` | 3-workload table, 129/129 | CPU seam merged; frozen-oracle draft hook not applied → NEEDS OWNER | ship `auto` with prose guard only if the 3-workload test passes, else default `legacy` |
-| VJ-303 | sidecar + SlimSpec kernel + schedule, default lossless | acceptance/tok-s table | **Plan** (owner hidden-state hook) → NOT MET | stays opt-in (`--draft-mode full` default) |
-| VJ-304 | formats in planner/registry/pack, 0 spill in CI | KLD + `vj-eval` per plan, tok/s | CPU formats merged (Q3/Q2 encoder, AutoPack fallback); GPU kernels pending → NEEDS RIG | Q3 only for routed experts; Q2 stays capacity-mode opt-in |
+| VJ-302 | C302-1..5 merged, `--spec=auto` | 3-workload table, 129/129 | code-complete (host): suffix pool + governor in the batch speculation seam (`--spec off\|suffix\|auto`), lossless on the mock engine; frozen-oracle `n_draft` hook not applied → NEEDS OWNER | ship `auto` with prose guard only if the 3-workload test passes, else default `legacy` |
+| VJ-303 | sidecar + SlimSpec kernel + schedule, default lossless | acceptance/tok-s table | code-complete (CPU): `VJSLIMH1` sidecar, `sched::Drafter` adapter, `--spec slimspec` (default off), DSpark/D-Loop policy, opt-in AcceptMoE budget; lossless vs spec-off on the mock engine → NEEDS OWNER (frozen-engine hidden-state hook, trained head) | stays opt-in (`--spec off` default) |
+| VJ-304 | formats in planner/registry/pack, 0 spill in CI | KLD + `vj-eval` per plan, tok/s | code-complete (CPU): VJQ3/VJQ2_DOT8 formats, AutoPack `plan_sub4()`, `plan --sub4 --write-pack`, sub4 planes in the streaming materializer + `vj_pack_verify`, default-off promotion gate; GPU kernels pending → NEEDS RIG | Q3 only for routed experts; Q2 stays capacity-mode opt-in |
 | VJ-305 | plan builder + kernel merged, default off | +10 % on MoE or stays off | CPU plan + reference executor proven; HIP kernel pending → NEEDS RIG | documented experiment, no claim |
 | VJ-306 | promoter + stage merged, default off | +10 % skew / −1 % uniform | CPU promoter proven; GPU refill pending → NEEDS RIG | default off, flag stays |
-| VJ-308 | image builds, qemu boot green | 3-board boot matrix | static tests only; mkosi build + boot pending → NEEDS RIG | code-complete only, no "supported" claim |
-| VJ-309 | Vulkan CI green on RADV + lavapipe | RADV on the rig | lavapipe slice merged; RADV e2e pending → NEEDS RIG | beta flag, `--backend kfd` default |
-| VJ-310 | caps probe logic | Windows record ≥ 50 % | Vulkan slice shares VJ-309; no Windows record → NEEDS RIG | flag `hw:radeon-vii-windows` |
+| VJ-308 | image builds, qemu boot green | 3-board boot matrix | code-complete (static): mkosi `live/` recipe + `tools/live_build.sh`, 34 static tests; image build + board boot pending → NEEDS RIG | code-complete only, no "supported" claim |
+| VJ-309 | Vulkan CI green on RADV + lavapipe | RADV on the rig | code-complete (CPU/lavapipe): Vulkan layer + kernels (GEMV f32/Q8_0/Q4, RMSNorm, SwiGLU, softmax, embed, add/mul, RoPE, GQA attention + KV append), IR executor, dense decoder prefill + 5 decode steps match `ir/cpu.cpp` per tensor; RADV/gfx906 e2e pending → NEEDS RIG | beta flag, `--backend kfd` default |
+| VJ-310 | caps probe logic | Windows record ≥ 50 % | code-complete (scripts): Windows qualification script + offline rejection tests, `MANUAL_RUN` skip `hw:radeon-vii-windows`; no Windows record → NEEDS RIG | flag `hw:radeon-vii-windows` |
 | VJ-311 | frame/executor/TCP merged | PP=2 ≤ 0.2 ms/tok added | CPU loopback merged; 2-rig run pending → NEEDS RIG | flag; PP stays experimental |
 
 Pass: every row green or flagged with an issue id; privacy 0 hits; `0 UE / 0 DE`; no perf
@@ -169,7 +191,7 @@ Entry: VJ-400, VJ-402, VJ-403 and VJ-313 green; `main` CI green on every ref; `g
 | RC5 | Zero spill | ELF audit + load-time assert (`scripts/isa_audit.py` report) | 0 B private segment on every kernel | NEEDS RIG |
 | RC6 | ECC | six RAS blocks during the gate job | 0 UE / 0 DE delta | NEEDS RIG |
 | RC7 | Privacy | `bash tools/privacy_audit.sh; echo rc=$?` | `rc=0`, no findings | MET (CPU) |
-| RC8 | ABI | `ctest --test-dir build-rc -R '^test_kfd_abi_(gate|symbols)$' --output-on-failure` plus `tools/abi_check.sh build-rc/libvegajet-kfd.so.1` | exit 0, `nm` whitelist exact | MET (CPU) — the plan's `./scripts/abi_gate.sh` does not exist in this tree; the two CTest targets are the same check |
+| RC8 | ABI | `ctest --test-dir build-rc -R '^test_kfd_abi_(gate\|symbols)$' --output-on-failure` plus `tools/abi_check.sh build-rc/libvegajet-kfd.so.1` | exit 0, `nm` whitelist exact | MET (CPU) — the plan's `./scripts/abi_gate.sh` does not exist in this tree; the two CTest targets are the same check |
 | RC9 | Capacity mode | `vj_capacity_bench` emulated plan | efficiency ≥ 0.90, prediction ±10 % **or** documented refusal | NEEDS RIG |
 | RC10 | Disagg | `vj_disagg_bench` 200 requests | 0 failures, 0 rejects, TTFT gate | NEEDS RIG (2 nodes) |
 | RC11 | Transport | 2-node AR matrix | §3.3 table, or "code-complete, unqualified" label | NEEDS RIG (2 hosts, RoCE NICs; `ops/rig_jobs/VJ-401.sh`) |
@@ -198,8 +220,10 @@ hardware while these are unqualified.
 
 | Task | Hardware | Script | State |
 |---|---|---|---|
-| VJ-307 | MI100 / gfx908 (`hw:mi100`) | `ops/rig_jobs/VJ-307.sh` | needs MI100 card; MFMA prefill kernels not written → NOT MET |
-| VJ-312 | MI25 / gfx900 (`hw:gfx900`) | `ops/rig_jobs/VJ-312.sh` | needs MI25 card; fallback kernels not written → NOT MET |
+| VJ-307 | MI100 / gfx908 (`hw:mi100`) | `ops/rig_jobs/VJ-307.sh` | needs an MI100 card; the MFMA prefill kernels are still C307 work (STATUS: Plan) → NOT MET |
+| VJ-312 | MI25 / gfx900 (`hw:gfx900`) | `ops/rig_jobs/VJ-312.sh` | needs an MI25 card; the fallback kernels are still C312 work (STATUS: Plan) → NOT MET |
 
-Both scripts refuse to run when the matching `gfx_target_version` is absent from
-`/sys/class/kfd/kfd/topology/nodes/*/properties`, and both are SKIP rows in `MANUAL_RUN.sh`.
+Both scripts refuse with exit 77 (skip, not success) unless a KFD node with `simd_count > 0` and
+`gfx_target_version 90008` (gfx908) or `90000` (gfx900) is present in
+`/sys/class/kfd/kfd/topology/nodes/*/properties` — the decimal `major.minor.stepping` form the
+kernel prints, the same value `core/gpu_family.cpp` parses. Both are SKIP rows in `MANUAL_RUN.sh`.

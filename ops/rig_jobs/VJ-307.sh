@@ -6,7 +6,7 @@
 # scalar/tail oracles are VJ-212/VJ-307 code work; the CPU half of the family dispatch is
 # `test_gpu_family`. This job list is the rig half and claims no card by itself.
 #
-# Refusal: exits 77 (skip, NOT success) unless a KFD node with gfx_target_version 589832 (gfx908)
+# Refusal: exits 77 (skip, NOT success) unless a KFD node with gfx_target_version 90008 (gfx908)
 # and simd_count > 0 is present. Read-only sysfs probe; no power, clocks, VBIOS or module changes.
 #
 # Preconditions: TheRock 7.12 toolchain (VEGAJET_ROCM_PATH), VEGAJET_MODEL_PATH, the MI50 prefill
@@ -28,7 +28,7 @@ BIN=${VJ307_BIN:-$REPO/build/gpu-gfx908/vegajet}
 OUT=${VJ307_OUT:-$REPO/rig-results/vj307}
 MODEL=${VEGAJET_MODEL_PATH:-}
 
-want=589832   # gfx908 = (9 << 16) | 6
+want=90008    # gfx908 = 9.00.8, the decimal form the kernel prints in gfx_target_version
 TOPO=${VJ_KFD_TOPOLOGY:-/sys/class/kfd/kfd/topology}
 nodes=()
 for p in "$TOPO"/nodes/*/properties; do
