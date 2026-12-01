@@ -197,7 +197,7 @@ code-object validation failure, 2 usage error, 3 no GPU backend (`--bench-ar`, `
 
 ## `vegajet doctor`
 
-`vegajet doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC]`. Read-only.
+`vegajet doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]] [--fix [--yes] [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC]`. Read-only unless `--fix --yes` writes user-level files.
 
 Rig-specific properties are reported as WARN, not FAIL, so other hosts get an informative report: a BAR0 smaller than
 32 GiB or above the 44-bit ceiling, fewer KFD P2P links than N-1, a single GPU, and a power cap above the reference
@@ -214,11 +214,13 @@ reference rig's strict rule set.
 | `--dry-run` | Accepted for symmetry; doctor never writes hardware state. |
 | `--gsf12` | G-SF-12 preflight: zero GPU jobs, guard / fan services stopped. |
 | `--os` | Rules-only OS report: Linux >= 7.0, `amdgpu` `vm_block_size` / `vm_size` / `noretry` on `/proc/cmdline`, and stat-only `/dev/kfd` access; never opens a device node. |
-| `--root DIR` | With `--os` or `--report`: evaluate against a fixture filesystem root instead of `/`. |
+| `--fix` | Print the safe fix for every failed doctor rule with its `VJ-E` code. Dry run by default; `--yes` applies only user-level files (config, cache directory, systemd user unit). Root-level fixes (groups, module load, udev rule) are printed as `run as root: ...` and never executed. The kernel command line, VBIOS, power caps, `pp_table`, `amdgpu` module parameters and reboots are never touched. |
+| `--yes` | With `--fix`, apply the user-level fixes. Without `--fix` it is a usage error. |
+| `--root DIR` | With `--os`, `--fix` or `--report`: evaluate against a fixture filesystem root instead of `/`. |
 | `--live-link` | Sample the PCIe host link while a GPU kernel runs (idle downclock vs a stuck 2.5 GT/s). |
 | `--seconds N` | Live-link sampling window (default 10, at most 3600). |
 
-Exit codes: 0 no failing check, 1 a check failed or the profile could not be written, 2 unknown option.
+Exit codes: 0 no failing check and nothing left to fix, 1 a check failed or a fix is still pending / could not be written, 2 unknown option.
 
 ## `vegajet qualify`
 
@@ -360,7 +362,8 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 | Variable | Read by | Meaning |
 | :--- | :--- | :--- |
 | `VEGAJET_CACHE_DIR` | CPU pack-cache API | Optional cache directory override; CLI planning does not publish cache files. |
-| `XDG_CACHE_HOME` | CPU pack-cache API | Cache base; uses `vegajet/packs` below it. Otherwise uses the user cache directory derived from `HOME`. Explicit API directory takes priority over both variables. |
+| `XDG_CACHE_HOME` | CPU pack-cache API, `doctor --fix` | Cache base; uses `vegajet/packs` below it. Otherwise uses the user cache directory derived from `HOME`. Explicit API directory takes priority over both variables. `doctor --fix` creates `vegajet/` below it. |
+| `XDG_CONFIG_HOME` | `doctor --fix`, `vegajet setup` | Config base; `doctor --fix` writes `vegajet/vegajet.toml` and `systemd/user/vegajet.service` below it. Unset: `HOME/.config`. |
 | `VEGAJET_HOST` | Shared configuration / server | Bind address; non-loopback still requires explicit CLI LAN opt-in. |
 | `VEGAJET_PORT` | Shared configuration / server | Port 0..65535; overrides CLI and file. |
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |

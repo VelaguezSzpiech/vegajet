@@ -59,7 +59,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-215 | Partial | `ui/` served on `GET /` and `/ui/*` with strict CSP | Advisor/Plan/Logs JSON routes |
 | VJ-216 | Partial | `client/win/` remote client, `windows.yml` (non-blocking) | First Windows CI run |
 | VJ-217 | Partial | CPack TGZ/DEB/RPM, `tools/hsaco_manifest.py`, AppImage/OCI recipes | Build packages on a GPU build |
-| VJ-218 | Partial | `tools/vegajet_setup.py`, systemd user unit | `doctor --fix`, model download |
+| VJ-218 | Done (CPU) | `vegajet doctor --fix` (dry run default, user-level fixes only), `tools/vegajet_models.py` signed-catalog pull with resume + SHA-256, wizard wiring | Consent prompt for root fixes; `models rm` |
 | VJ-219 | Partial | `docs/ERRORS.md` + `docs/errors.json` | `vegajet bench`, auto defaults |
 | VJ-220 | Code-complete, awaiting manual rig run | `docs/QUICKSTART.md`, `docs/TROUBLESHOOTING.md`, 13 doc tests, CPU blocks PASS on Debian 12, Ubuntu 24.04, Fedora 41 | MANUAL_RUN VJ-220 (GPU half) |
 | VJ-221 | Code-complete, awaiting manual rig run | OpenAPI, MIT client, C ABI draft, tested recipes | MANUAL_RUN VJ-221 |

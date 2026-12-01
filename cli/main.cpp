@@ -9,6 +9,7 @@
 #include "core/vj_error.hpp"
 #include "core/doctor.hpp"
 #include "core/doctor_rules.hpp"
+#include "core/doctor_fix.hpp"
 #include "core/hw_preflight.hpp"
 #include "core/gpu_select.hpp"
 #include "cli/chat_repl.hpp"
@@ -63,6 +64,7 @@ void print_plan_usage() {
 int run_doctor(const std::vector<std::string>& args, const char* prog) {
     bool report = false;
     bool as_json = false, do_bench = false, live_link = false, gsf12 = false, os_rules = false, root_given = false;
+    bool fix = false, assume_yes = false;
     std::string root = "/";
     double live_seconds = 10.0;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -73,16 +75,21 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
         else if (arg == "--live-link") live_link = true;
         else if (arg == "--gsf12") gsf12 = true;
         else if (arg == "--os") os_rules = true;
+        else if (arg == "--fix") fix = true;
+        else if (arg == "--yes") assume_yes = true;
         else if (arg == "--root" && i + 1 < args.size()) { root = args[++i]; root_given = true; }
         else if (arg == "--seconds" && i + 1 < args.size()) live_seconds = std::atof(args[++i].c_str());
         else if (arg == "--dry-run") {
             // doctor is strictly read-only
         } else if (arg == "--help" || arg == "-h") {
             std::printf("Usage: %s doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]]\n"
-                        "                    [--live-link [--seconds N]] [--gpu SPEC] [--report]\n"
+                        "                    [--fix [--yes] [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC] [--report]\n"
                         "  --gsf12      run read-only G-SF-12 preflight (zero GPU jobs, guard/fan services stopped)\n"
                         "  --os         rules-only OS report (kernel >= 7.0, amdgpu cmdline VM flags, /dev/kfd access);\n"
                         "               read-only, never opens a device node; --root runs it against a fixture tree\n"
+                        "  --fix        print the safe fixes for failed doctor rules with their VJ-E code; dry run by\n"
+                        "               default, --yes applies only user-level fixes (config, cache dir, user unit),\n"
+                        "               root-level ones are printed as 'run as root: ...'; never edits hardware state\n"
                         "  --live-link  sample the PCIe host link while a GPU kernel runs (idle downclock vs stuck 2.5 GT/s)\n", prog);
             return 0;
         } else {
@@ -90,14 +97,42 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
             return 2;
         }
     }
+    if (report && fix) {
+        std::fprintf(stderr, "--fix cannot be combined with --report\n");
+        return 2;
+    }
     if (report) return vegajet::cli::run_hardware_report("doctor", args);
+    if (fix && (os_rules || gsf12 || live_link || do_bench)) {
+        std::fprintf(stderr, "--fix cannot be combined with --os / --gsf12 / --live-link / --bench\n");
+        return 2;
+    }
+    if (assume_yes && !fix) {
+        std::fprintf(stderr, "--yes is only valid with --fix\n");
+        return 2;
+    }
     if (os_rules && (gsf12 || live_link)) {
         std::fprintf(stderr, "--os cannot be combined with --gsf12 / --live-link\n");
         return 2;
     }
-    if (root_given && !os_rules) {
-        std::fprintf(stderr, "--root is only valid with --os\n");
+    if (root_given && !os_rules && !fix) {
+        std::fprintf(stderr, "--root is only valid with --os or --fix\n");
         return 2;
+    }
+    if (fix) {
+        vegajet::doctor_rules::Options opt;
+        opt.root = root;
+        opt.mode = vegajet::doctor_rules::Mode::Normal;
+        opt.power_samples = 1;  // no rolling-mean sleeps in a fix plan
+        const auto rep = vegajet::doctor_rules::run(opt);
+        vegajet::doctor_fix::Options fx;
+        fx.root = root;
+        fx.apply = assume_yes;
+        auto plan = vegajet::doctor_fix::plan(rep, fx);
+        if (assume_yes) vegajet::doctor_fix::apply(plan, fx);
+        const std::string out = as_json ? vegajet::doctor_fix::to_json(plan, rep)
+                                        : vegajet::doctor_fix::format_text(plan, rep);
+        std::fwrite(out.data(), 1, out.size(), stdout);
+        return plan.ok() ? 0 : 1;
     }
     if (os_rules) {
         vegajet::doctor_rules::Options opt;

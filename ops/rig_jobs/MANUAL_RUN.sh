@@ -113,6 +113,7 @@ skip VJ-302 "suffix host seam wired and CPU-proven (--spec off|suffix|auto); the
 skip VJ-308 "boot the Live USB image on the rig separately (ops/rig_jobs/VJ-308.sh); image build needs mkosi"
 skip VJ-311 "PP over 10GbE needs two rigs and the engine stage wiring (C311-5); CPU loopback tests cover the transport"
 skip VJ-309/310 "Vulkan backend runs on RADV (Linux) or the AMD Windows driver with -DVEGAJET_VULKAN=ON; see ops/rig_jobs/VJ-309.sh and VJ-310.sh"
+skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests + fixtures); nothing to run on the rig"
 
 # ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
 skip VJ-205 "GGUF adapter + CPU vj_ir_run are done; GPU parity needs the schema-2 GPU binding and dense/MoE/gpt-oss parity jobs (see ops/rig_jobs/VJ-205.sh)"
