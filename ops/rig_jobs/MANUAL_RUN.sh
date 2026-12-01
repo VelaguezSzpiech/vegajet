@@ -149,6 +149,22 @@ q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
 grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
 ok
 
+# ---- J6: IR replay of the J3 dumps on the rig CPU (weights never leave the rig) --------------------------
+# Captured rank-0 subgraphs only (L3 attention, L0 MoE); L3 FFN and GDN are not captured by the frozen writer.
+# Runs LAST so a CPU replay mismatch cannot hide GPU results. Diagnostic tolerance 1e-5; results go into the tarball. M=128/512 MoE replay is slow on CPU.
+CUR=J6; echo; echo "=== J6: IR replay of the dumps (CPU) ($(date +%T))"
+if [[ -x $B/vj_ir_replay ]]; then
+    for stage in attention moe; do
+        for m in 1 5 16 128 512; do
+            "$B/vj_ir_replay" ornith "$L" "$stage" "$m" tolerance 1e-5 1e-5 > "$RUN/J6-$stage-m$m.txt" 2>&1 \
+                || die "J6 $stage M=$m, see $RUN/J6-$stage-m$m.txt"
+        done
+    done
+    ok
+else
+    skip J6 "vj_ir_replay not built in $B"
+fi
+
 # ---- Pack (weights excluded) ------------------------------------------------------------------------------
 CUR=pack
 TGZ=$ROOT/rig-results.tgz
