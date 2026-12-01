@@ -2,6 +2,8 @@
 #include "backends/vulkan/vk_backend.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 
@@ -81,20 +83,29 @@ bool Backend::init() {
     if ((result != api::VK_SUCCESS && result != api::VK_INCOMPLETE) || device_count == 0)
         return skip("vkEnumeratePhysicalDevices returned no device");
 
-    // Pick the first discrete device, else the first CPU device (lavapipe), else device 0. A
-    // prefix-sized buffer: drivers write the whole VkPhysicalDeviceProperties into it.
+    // Pick the device VJ_VK_DEVICE names, else the first discrete device, then the first CPU device
+    // (lavapipe), else device 0. A prefix-sized buffer: drivers write the whole
+    // VkPhysicalDeviceProperties into it.
     alignas(16) unsigned char properties_storage[1024] = {};
     auto properties = reinterpret_cast<api::VkPhysicalDevicePropertiesPrefix*>(properties_storage);
-    physical_ = devices[0];
-    for (auto candidate : devices) {
+    auto describe = [&](api::VkPhysicalDevice candidate) {
         std::memset(properties_storage, 0, sizeof(properties_storage));
         fn_.GetPhysicalDeviceProperties(candidate, properties);
-        if (properties->deviceType == api::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-            physical_ = candidate;
-            break;
-        }
-        if (properties->deviceType == api::VK_PHYSICAL_DEVICE_TYPE_CPU) physical_ = candidate;
-    }
+        DeviceEntry entry;
+        entry.name = properties->deviceName;
+        entry.device_type = properties->deviceType;
+        return entry;
+    };
+    std::vector<DeviceEntry> enumerated;
+    enumerated.reserve(devices.size());
+    for (auto candidate : devices)
+        enumerated.push_back(describe(candidate));
+    const char* requested = std::getenv("VJ_VK_DEVICE");
+    const std::string requested_spec = requested == nullptr ? std::string() : std::string(requested);
+    std::string selection_error;
+    const int chosen = select_device(enumerated, requested_spec, selection_error);
+    if (chosen < 0) return skip(selection_error);
+    physical_ = devices[static_cast<size_t>(chosen)];
     std::memset(properties_storage, 0, sizeof(properties_storage));
     fn_.GetPhysicalDeviceProperties(physical_, properties);
     caps_.device_name = properties->deviceName;

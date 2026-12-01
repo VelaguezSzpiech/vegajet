@@ -6,6 +6,17 @@
 # backend still compiles and reports "no SPIR-V embedded", so the tests skip instead of failing.
 option(VEGAJET_VULKAN "Build the Vulkan compute backend (dlopen loader, optional SPIR-V at build time)" OFF)
 
+# VJ_VK_DEVICE selection is pure logic and needs no loader, ICD or GPU, so it is built and tested in
+# every configuration of this repo (VEGAJET_VULKAN=OFF included). The rig enumerates an NVIDIA display
+# card before its MI50s, and that ordering must stay testable where no RADV driver exists.
+add_executable(test_vk_device_select "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_device_select.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_device_select.cpp")
+target_include_directories(test_vk_device_select PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+                               "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_options(test_vk_device_select PRIVATE ${VJ_WARN} -Werror -UNDEBUG)
+add_test(NAME test_vk_device_select COMMAND test_vk_device_select)
+set_tests_properties(test_vk_device_select PROPERTIES TIMEOUT 60)
+
 if(VEGAJET_VULKAN)
     set(VJ_VK_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_shaders")
     set(VJ_VK_SHADERS gemv_f32 gemv_q8_0 rmsnorm_f32 swiglu softmax
@@ -60,6 +71,7 @@ if(VEGAJET_VULKAN)
     add_library(vj_vk STATIC
         "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_api.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_backend.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_device_select.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_executor.cpp")
     add_dependencies(vj_vk vj_vk_embed)
     target_include_directories(vj_vk PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"

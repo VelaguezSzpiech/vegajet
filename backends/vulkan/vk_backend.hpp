@@ -77,6 +77,23 @@ struct Caps {
     bool cooperative_matrix = false;
 };
 
+// One enumerated physical device, reduced to what VJ_VK_DEVICE selection needs. device_type holds a
+// VkPhysicalDeviceType value (4 is VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU).
+struct DeviceEntry {
+    std::string name;
+    uint32_t device_type = 0;
+};
+
+// Device order on a mixed machine is not the gfx906 order: the first discrete device is often an
+// NVIDIA display card and the MI50s follow as RADV ones. VJ_VK_DEVICE picks a device explicitly.
+//   ""          no override: first discrete device, else the first CPU device, else index 0.
+//   "2"         index 2 among the enumerated physical devices.
+//   "radv"      first device whose name contains "radv" (case-insensitive).
+//   "RADV#1"    second such match; '#' starts the occurrence suffix ('\#' matches a literal '#').
+// Returns the index into devices, or -1 with a human-readable reason in error naming VJ_VK_DEVICE.
+// A set-but-unmatched VJ_VK_DEVICE is an error, never a fallback.
+int select_device(const std::vector<DeviceEntry>& devices, const std::string& spec, std::string& error);
+
 // True when the build embedded SPIR-V (glslc or glslangValidator was present at build time).
 bool shaders_embedded();
 // Name of the shader source -> SPIR-V translator used at build time, or "" when unavailable.
