@@ -278,6 +278,8 @@ std::vector<std::string> Device::loaded_module_names() const { return {}; }
 const LoadedKernel* Device::get_kernel(size_t, const std::string&) const { return nullptr; }
 void Device::reset_allreduce_mailboxes() {}
 bool Device::alloc_userptr_pinned(uint64_t, KfdBuffer&, bool) { return false; }
+bool Device::alloc_vram(size_t, uint64_t, uint32_t, KfdBuffer&, bool) { return false; }
+bool Device::map_to_gpus(const KfdBuffer&, const std::vector<uint32_t>&) { return false; }
 void Device::free_buffer(KfdBuffer&) {}
 bool Device::enqueue_kernel(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
                              uint32_t, uint32_t, uint32_t, const void*, size_t, bool, uint32_t) { return false; }

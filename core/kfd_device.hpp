@@ -303,6 +303,9 @@ public:
 
     const KfdBuffer& host_pinned_arena() const { return host_pinned_arena_; }
     bool alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_gpus = true);
+    // Device primitives; callers validate indices and keep buffers alive through queue completion.
+    bool alloc_vram(size_t gpu_idx, uint64_t size, uint32_t extra_flags, KfdBuffer& out, bool map_all_gpus = false);
+    bool map_to_gpus(const KfdBuffer& buf, const std::vector<uint32_t>& gpu_ids);
     void free_buffer(KfdBuffer& buf);
 
     // AQL kernel dispatch
@@ -340,8 +343,6 @@ private:
 
 #ifndef VEGAJET_CPU_ONLY
     uint64_t reserve_va(uint64_t size, uint64_t align = 0x200000ULL);
-    bool alloc_vram(size_t gpu_idx, uint64_t size, uint32_t extra_flags, KfdBuffer& out, bool map_all_gpus = false);
-    bool map_to_gpus(const KfdBuffer& buf, const std::vector<uint32_t>& gpu_ids);
     bool create_aql_queue(size_t gpu_idx);
     void destroy_aql_queue(size_t gpu_idx);
     bool setup_allreduce_mailbox();
