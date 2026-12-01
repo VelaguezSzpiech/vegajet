@@ -13,7 +13,7 @@ Compact, compaction-proof snapshot of active blockers, proven facts, refuted hyp
 | **TP=2 Golden Recapture (`VJ-105`)** | First PASS ran at TP=3 despite TP=2 label (`bench --tp` GPU-visibility bug now fixed) | Recapture J1 at true `--tp 2 --cards 0,1` on rig |
 | **Hybrid Code-Lossless Drift** | TP=3 hybrid tg128 hit 190.83 tok/s but code-lossless was 29/129 vs claimed 129/129 | Evidence-gated investigation (CPU/micro-model check first) |
 | **Card 45 Status (`DEC-003`)** | Lower measured HBM stream / stability watchlist on one rig card | Owner decision on soft quarantine (`docs/NEEDS_DECISION.md`) |
-| **Open Policy Decisions (`DEC-002..005`)** | Fan policy, release tags, merge-to-`main` criteria | Owner quick-approve in `docs/NEEDS_DECISION.md` |
+| **Open Policy & Contract Decisions (`DEC-002..008`)** | Fan policy, release tags, merge-to-`main` criteria, PR #9 (`VJ-207`), PR #10 (`VJ-209`), CI strictness/glibc floor & `VJ-102` hygiene | Owner quick-approve in `docs/NEEDS_DECISION.md` |
 
 ---
 
@@ -24,6 +24,15 @@ Compact, compaction-proof snapshot of active blockers, proven facts, refuted hyp
 - **Sysfs & Calibration:** `doctor --json` passes **30 PASS / 0 WARN / 0 FAIL** on 3 real MI50s (RAS 0); `doctor --bench` HBM stream (`s_memrealtime`) calibrated at **841.2 / 746.3 / 839.7 GB/s**.
 - **Baseline Perf & Parity (TP=3):** Raw tg128 **177.56 tok/s**, Tier-1 code parity **32/32 PASS**; standalone C ABI consumer (`VJ-403-devices`) PASS (1 device, 240 SIMD, 32 GiB).
 - **CPU Gate:** `sprint/v0.2-base` passes **250/250 ctest**, `tools/ci_regression.py --cpu-only --stages opt` 249/249, and `tools/privacy_audit.sh` `rc=0`.
+- **Wave 2 Structural Speedups (`lane/infra/structural-speedups`):**
+  - `ccache` auto-detection in CMake for fast incremental rebuilds across worktrees.
+  - `MANUAL_RUN.sh --tier fast|heavy` to split rapid daytime smoke/parity checks from heavy multi-card/full-matrix runs.
+  - 2-layer micro-model workflow for fast local/rig parity iteration without full-model load overhead.
+  - `RuntimeAdapter` shared load/transport seam unifying model loading and transport wiring across entrypoints.
+- **`gpuq` Card-Subset Locking Finding:**
+  - `gpuq` is strictly a **single-rig global lock** (`holder` is a single object mirrored to one global lease file); `--cards N` exists only on `gpuq load` and `gpuq await-free` as a free-card count check, and `run`/`acquire` do not accept `--cards`.
+  - Preflight checks VRAM across all detected cards and rejects if any process is attached to KFD, preventing concurrent disjoint-card jobs.
+  - A clean future patch would replace scalar `holder` with per-card/card-set leases, accept `--cards <idx-list>` on `run`/`acquire` (exporting `HIP_VISIBLE_DEVICES`/`ROCR_VISIBLE_DEVICES`), and scope VRAM/KFD preflight and RAS polling to the leased subset.
 
 ---
 

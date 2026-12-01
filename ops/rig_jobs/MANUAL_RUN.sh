@@ -4,7 +4,9 @@
 # VegaJet MANUAL RIG RUN: every GPU check of the sprint, in order. The owner starts it by hand.
 #
 #   Set only:  export VEGAJET_MODEL_PATH=<Ornith model file>  VEGAJET_ROCM_PATH=<TheRock 7.12 prefix>
+#   Optional:  export VEGAJET_MICRO_MODEL_PATH=<1-card micro model>  VEGAJET_MANUAL_TIER=fast|heavy|all
 #   Run:       tmux new -s rig "bash ops/rig_jobs/MANUAL_RUN.sh 2>&1 | tee /data/vegajet/manual_run.log"
+#   Fast tier: bash ops/rig_jobs/MANUAL_RUN.sh --tier fast --preflight
 #   Return:    /data/vegajet/rig-results.tgz (weights excluded). Never commit results to git.
 # ============================================================================================
 # Rules: refuses to start without /var/lock/vegajet or when another program holds /dev/kfd; stops at the
@@ -13,8 +15,304 @@
 # are listed as SKIP with the reason in SUMMARY.txt (they are not failures).
 # Maintainers: when a lane adds a GPU check, add a step here (and keep its ops/rig_jobs/<id>.sh as the spec).
 set -euo pipefail
-: "${VEGAJET_MODEL_PATH:?set VEGAJET_MODEL_PATH}" "${VEGAJET_ROCM_PATH:?set VEGAJET_ROCM_PATH}"
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+
+# ---- Tier definitions (disjoint; --tier all runs both in canonical order) --------------------------------
+FAST_TIER_STEPS=(
+    J0
+    VJ-403-abi
+    VJ-403-devices
+    VJ-217
+    VJ-107-aql
+    J5
+    J5a
+    VJ-220
+    VJ-221
+    VJ-213
+    VJ-212
+)
+
+HEAVY_TIER_STEPS=(
+    J1
+    J2
+    J3
+    J4
+    VJ-201
+    VJ-201-pack-verify
+    VJ-400
+    VJ-400-cpu
+    VJ-208
+    J6
+)
+
+TIER="${VEGAJET_MANUAL_TIER:-all}"
+DO_PREFLIGHT=0
+PREFLIGHT_ONLY=0
+LIST_TIERS=0
+
+usage() {
+    cat <<'EOF'
+Usage: bash ops/rig_jobs/MANUAL_RUN.sh [OPTIONS]
+
+Run VegaJet manual rig checks in order. With no flags, runs all tiers
+(backward compatible with previous invocations).
+
+Options:
+  --tier <fast|heavy|all>  Select step tier to run (default: all, or VEGAJET_MANUAL_TIER)
+  --list-tiers             Print steps belonging to fast vs heavy tiers and exit 0
+  --preflight              Run tools/campaign_preflight.py on selected tier before hardware
+  --preflight-only         Run preflight validation and exit without running GPU jobs
+  -h, --help               Show this help message and exit 0
+
+Environment variables:
+  VEGAJET_MODEL_PATH        Full reference model path (required for heavy/all tiers)
+  VEGAJET_MICRO_MODEL_PATH  Optional 1-card/micro model path for fast tier (falls back to VEGAJET_MODEL_PATH)
+  VEGAJET_ROCM_PATH         Qualified ROCm/TheRock toolchain prefix (required when running jobs)
+  VEGAJET_MANUAL_TIER       Default tier when --tier is not given (fast|heavy|all)
+  VEGAJET_SKIP_PREFLIGHT=1  Opt out of campaign_preflight.py validation
+  VJ_TP2_CARDS              Card pair for TP=2 steps (default: 0,2)
+EOF
+}
+
+list_tiers() {
+    local s
+    echo "fast:"
+    for s in "${FAST_TIER_STEPS[@]}"; do
+        echo "  $s"
+    done
+    echo "heavy:"
+    for s in "${HEAVY_TIER_STEPS[@]}"; do
+        echo "  $s"
+    done
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --tier)
+            [[ $# -ge 2 ]] || { echo "STOP: --tier requires an argument (fast|heavy|all)" >&2; exit 2; }
+            TIER="$2"
+            shift 2
+            ;;
+        --tier=*)
+            TIER="${1#--tier=}"
+            shift
+            ;;
+        --list-tiers)
+            LIST_TIERS=1
+            shift
+            ;;
+        --preflight)
+            DO_PREFLIGHT=1
+            shift
+            ;;
+        --preflight-only)
+            DO_PREFLIGHT=1
+            PREFLIGHT_ONLY=1
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "STOP: unknown option: $1 (try --help)" >&2
+            exit 2
+            ;;
+    esac
+done
+
+case "$TIER" in
+    fast|heavy|all) ;;
+    *)
+        echo "STOP: invalid tier '$TIER' (expected fast, heavy, or all)" >&2
+        exit 2
+        ;;
+esac
+
+if [[ $LIST_TIERS -eq 1 ]]; then
+    list_tiers
+    exit 0
+fi
+
+tier_includes() {
+    local want=$1
+    [[ "$TIER" == "all" || "$TIER" == "$want" ]]
+}
+
+B=build/gpu-gfx906
+FAST_MODEL="${VEGAJET_MICRO_MODEL_PATH:-${VEGAJET_MODEL_PATH:-}}"
+
+run_preflight() {
+    if [[ "${VEGAJET_SKIP_PREFLIGHT:-0}" == "1" ]]; then
+        echo "NOTE: skipping campaign preflight (VEGAJET_SKIP_PREFLIGHT=1)"
+        return 0
+    fi
+    local pf_tmp pf_json pf_rc=0 pf_run pf_fast_model pf_heavy_model tp2_cards llvm_dir=""
+    pf_tmp=$(mktemp -d)
+    pf_json="$pf_tmp/manual_run_steps.json"
+    pf_run="$pf_tmp/run"
+    pf_fast_model="${FAST_MODEL:-$pf_tmp/micro_model.bin}"
+    pf_heavy_model="${VEGAJET_MODEL_PATH:-$pf_tmp/full_model.bin}"
+    tp2_cards="${VJ_TP2_CARDS:-0,2}"
+
+    if [[ -n "${VEGAJET_ROCM_PATH:-}" ]]; then
+        if [[ -d "$VEGAJET_ROCM_PATH/lib/llvm/bin" ]]; then
+            llvm_dir="$VEGAJET_ROCM_PATH/lib/llvm/bin"
+        elif [[ -d "$VEGAJET_ROCM_PATH/llvm/bin" ]]; then
+            llvm_dir="$VEGAJET_ROCM_PATH/llvm/bin"
+        fi
+    fi
+
+    python3 - "$pf_json" "$TIER" "$B" "$pf_run" "$pf_fast_model" "$pf_heavy_model" "$tp2_cards" "${VEGAJET_MICRO_MODEL_PATH:+1}" <<'PYEOF'
+import json
+import sys
+
+out_path, tier, bdir, rdir, fast_model, heavy_model, tp2_cards, has_micro = sys.argv[1:9]
+gdir = rdir + "/golden"
+ldir = gdir + "/layers"
+steps = []
+fast_vram_extra = {"model_vram_gib": 2.0} if has_micro else {}
+
+def include(want: str) -> bool:
+    return tier in ("all", want)
+
+if include("fast"):
+    steps.extend([
+        {
+            "id": "J0",
+            "cmd": "cmake --preset gpu-gfx906",
+            "outputs": [
+                bdir + "/hsaco/vj_kfd_base.hsaco",
+                bdir + "/hsaco/vj_universal_vm.hsaco",
+            ],
+        },
+        {
+            "id": "VJ-403-abi",
+            "cmd": f"bash tools/abi_check.sh {bdir}/libvegajet-kfd.so.1",
+        },
+        {
+            "id": "VJ-403-devices",
+            "cmd": f"tools/rig_queue.sh --cards 0 --label VJ-403-devices -- env VJ_GPU_DEVICES=0 {bdir}/vj_kfd_devices --expect 1",
+        },
+        {
+            "id": "VJ-217",
+            "cmd": f"cpack --config {bdir}/CPackConfig.cmake -G TGZ -B {rdir}/pkg",
+        },
+        {
+            "id": "VJ-107-aql",
+            "cmd": f"tools/rig_queue.sh --cards 0 --label VJ-107-aql -- env VJ_GPU_DEVICES=0 {bdir}/vj107_aql_soak {bdir}/hsaco/vj_kfd_base.hsaco",
+        },
+        {
+            "id": "J5",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --label J5-vm -- {bdir}/test_universal_vm_gpu {bdir}/hsaco/vj_universal_vm.hsaco {bdir}/hsaco/vj_kfd_base.hsaco",
+        },
+        {
+            "id": "J5a",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --label J5a-ir-bind -- {bdir}/test_ir_gpu_bind {bdir}/hsaco/vj_universal_vm.hsaco {bdir}/hsaco/vj_kfd_base.hsaco",
+        },
+        {
+            "id": "VJ-220-doctor",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 2 --timeout 600 --label VJ-220-doctor -- {bdir}/vegajet doctor --out {rdir}/VJ-220-doctor.txt",
+        },
+        {
+            "id": "VJ-220-bench-tp2",
+            "cmd": f"tools/rig_queue.sh --cards {tp2_cards} --priority 3 --timeout 3600 --label VJ-220-bench-tp2 -- env VJ_GPU_DEVICES={tp2_cards} {bdir}/vegajet bench {fast_model} --tp 2 --ctx 8192 --n-predict 32 --json-out {rdir}/VJ-220-bench-tp2.json",
+            **fast_vram_extra,
+        },
+        {
+            "id": "VJ-220-ttft",
+            "cmd": f"tools/rig_queue.sh --cards {tp2_cards} --priority 3 --timeout 1800 --label VJ-220-ttft -- env VJ_GPU_DEVICES={tp2_cards} {bdir}/vegajet run {fast_model} --tp 2 --ctx 8192 -n 1 --prompt test",
+            **fast_vram_extra,
+        },
+        {
+            "id": "VJ-221",
+            "cmd": f"tools/rig_queue.sh --cards 0 --timeout 1800 --label VJ-221 -- {bdir}/vegajet serve {fast_model} --host 127.0.0.1 --port 8080",
+        },
+        {
+            "id": "VJ-213",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 1 --timeout 5400 --label VJ-213-qualify -- bash -c 'qualify' {bdir}/vegajet {fast_model}",
+        },
+        {
+            "id": "VJ-212",
+            "cmd": f"python3 tools/hsaco_audit.py {bdir}/hsaco/vj_kfd_base.hsaco",
+        },
+    ])
+
+if include("heavy"):
+    steps.extend([
+        {
+            "id": "J1",
+            "cmd": f"VJ_GPU_DEVICES={tp2_cards} python3 tools/golden_capture.py --model {heavy_model} --vegajet {bdir}/vegajet --tp 2 --cards {tp2_cards} --priority 0 --out {gdir}",
+        },
+        {
+            "id": "J2-tp2",
+            "cmd": f"tools/rig_queue.sh --rig --priority 0 --label J2-baseline-tp2 -- env VJ_GPU_DEVICES={tp2_cards} python3 tools/ci_regression.py --gpu-matrix 2 --model {heavy_model} --vegajet {bdir}/vegajet --out-dir {gdir}/gpu-matrix-tp2",
+        },
+        {
+            "id": "J2-tp3",
+            "cmd": f"tools/rig_queue.sh --rig --priority 0 --label J2-baseline-tp3 -- python3 tools/ci_regression.py --gpu-matrix 3 --model {heavy_model} --vegajet {bdir}/vegajet --out-dir {gdir}/gpu-matrix-tp3",
+        },
+        {
+            "id": "J3",
+            "cmd": f"tools/rig_queue.sh --rig --priority 0 --label J3-dump -- {bdir}/vegajet bench {heavy_model} --out {ldir}/manifest.txt",
+        },
+        {
+            "id": "J4",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --label J4-layer -- {bdir}/vegajet_layer_test --golden-dir {ldir} --stage all --m 1,5,16,128,512 --json",
+        },
+        {
+            "id": "VJ-201",
+            "cmd": f"tools/rig_queue.sh --cards 0 --label VJ-201-plan -- bash -c 'plan' {bdir}/vegajet {heavy_model} {rdir}/VJ-201.vjpack > {rdir}/VJ-201-prediction.json",
+        },
+        {
+            "id": "VJ-201-pack-verify",
+            "cmd": f"{bdir}/vj_pack_verify {heavy_model} {rdir}/VJ-201.vjpack",
+        },
+        {
+            "id": "VJ-400",
+            "cmd": f"bash ops/rig_jobs/VJ-400.sh {bdir}/vj_loader_bench {rdir}/VJ-400-loader.txt",
+        },
+        {
+            "id": "VJ-400-cpu",
+            "cmd": f"{bdir}/test_vj400_upload {rdir}",
+        },
+        {
+            "id": "VJ-208",
+            "cmd": f"tools/rig_queue.sh --cards 0 --label VJ-208-host -- {bdir}/vj_cold_bench",
+        },
+        {
+            "id": "J6",
+            "cmd": f"{bdir}/vj_ir_replay ornith {ldir} attention 1 tolerance 1e-5 1e-5",
+        },
+    ])
+
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump({"steps": steps}, fh, indent=2)
+PYEOF
+
+    local pf_args=()
+    [[ -x "$B/vegajet" ]] || pf_args+=(--relaxed)
+    [[ -n "$llvm_dir" ]] && pf_args+=(--llvm-bin-dir "$llvm_dir")
+    python3 tools/campaign_preflight.py "$pf_json" "${pf_args[@]}" || pf_rc=$?
+    rm -rf -- "$pf_tmp"
+    return "$pf_rc"
+}
+
+if [[ $DO_PREFLIGHT -eq 1 ]]; then
+    if [[ $PREFLIGHT_ONLY -eq 1 ]]; then
+        run_preflight
+        exit $?
+    fi
+    run_preflight || { echo "STOP: campaign preflight failed (set VEGAJET_SKIP_PREFLIGHT=1 to opt out)" >&2; exit 1; }
+fi
+
+: "${VEGAJET_ROCM_PATH:?set VEGAJET_ROCM_PATH}"
+if tier_includes heavy; then
+    : "${VEGAJET_MODEL_PATH:?set VEGAJET_MODEL_PATH}"
+fi
+if tier_includes fast; then
+    : "${FAST_MODEL:?set VEGAJET_MODEL_PATH (or VEGAJET_MICRO_MODEL_PATH for --tier fast)}"
+fi
 
 ROOT=/data/vegajet
 LOCK_DIR=/var/lock/vegajet
@@ -50,13 +348,14 @@ q()    { tools/rig_queue.sh "$@" || die "job failed (rc=$?)"; }
 
 kfd_free
 
-# ---- J0: GPU build with the qualified toolchain (no device access) --------------------------------------
+# ---- J0: GPU build with the qualified toolchain (no device access) [fast] -------------------------------
+if tier_includes fast; then
 step J0 "build gfx906 (hsaco gate: 0 B spill/scratch)"
 cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="$VEGAJET_ROCM_PATH" > "$RUN/J0-configure.log" 2>&1 || die "configure, see $RUN/J0-configure.log"
 cmake --build --preset gpu-gfx906 > "$RUN/J0-build.log" 2>&1 || die "build, see $RUN/J0-build.log"
 ok
 
-# ---- VJ-403: device-only SDK build/ABI check (CPU-only tooling, uses J0 output) ---------------------------
+# ---- VJ-403: device-only SDK build/ABI check (CPU-only tooling, uses J0 output) [fast] ------------------
 step VJ-403-abi "build libvegajet-kfd and standalone C consumer; inspect ABI without device access"
 cmake --build "$B" --target vegajet_kfd vj_kfd_devices -j2 > "$RUN/VJ-403-build.log" 2>&1 || die "KFD SDK build, see $RUN/VJ-403-build.log"
 bash tools/abi_check.sh "$B/libvegajet-kfd.so.1" > "$RUN/VJ-403-abi.log" 2>&1 || die "KFD ABI, see $RUN/VJ-403-abi.log"
@@ -65,7 +364,7 @@ step VJ-403-devices "standalone C consumer enumerates exactly one selected card"
 q --cards 0 --label VJ-403-devices -- env VJ_GPU_DEVICES=0 "$B/vj_kfd_devices" --expect 1
 ok
 
-# ---- VJ-217: GPU package (TGZ) from the J0 build + its hsaco manifest ------------------------------------
+# ---- VJ-217: GPU package (TGZ) from the J0 build + its hsaco manifest [fast] ----------------------------
 # Cheap: reuses the J0 build tree. Proves the packaged layout on the real code objects (a CPU package
 # ships none) and that the install-time SHA256SUMS covers exactly them.
 step VJ-217 "cpack TGZ of the GPU build; hsaco manifest written + verified in the package"
@@ -92,8 +391,10 @@ pkg_objs=$(wc -l < "$RUN/VJ-217-pkg-manifest.txt" | tr -d ' ')
 cpack --config "$B/CPackConfig.cmake" -G DEB -B "$RUN/pkg" >> "$RUN/VJ-217-cpack.log" 2>&1 \
     || die "cpack DEB, see $RUN/VJ-217-cpack.log"
 ok
+fi
 
-# ---- J1: golden references (VJ-105) ----------------------------------------------------------------------
+# ---- J1: golden references (VJ-105) [heavy] --------------------------------------------------------------
+if tier_includes heavy; then
 step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
 # --tp 2: the reference model (Ornith-122B-AD-D4) needs 42.8 GiB per GPU at TP=1 and does not fit one 32 GiB card;
 # golden_capture defaults to --tp 1, which made every bench step refuse in 0.1 s on the rig (2026-12-01).
@@ -106,7 +407,7 @@ VJ_GPU_DEVICES=${VJ_TP2_CARDS:-0,2} python3 tools/golden_capture.py --model "$VE
 [[ -s $G/manifest.json ]] || die "no $G/manifest.json"
 ok
 
-# ---- J2: baseline gate on the frozen oracle, TP 1,2,3 ----------------------------------------------------
+# ---- J2: baseline gate on the frozen oracle, TP 1,2,3 [heavy] --------------------------------------------
 # TP=1 is not in the matrix: the reference model (Ornith-122B-AD-D4) needs 42.8 GiB per GPU at TP=1 and does not
 # fit one 32 GiB MI50 (bench refuses the plan), so a TP=1 row could only ever fail (rig run 2026-12-01).
 step J2 "baseline gate TP 2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
@@ -118,14 +419,18 @@ q --rig --priority 0 --label J2-baseline-tp2 -- env VJ_GPU_DEVICES=${VJ_TP2_CARD
 q --rig --priority 0 --label J2-baseline-tp3 -- \
     python3 tools/ci_regression.py --gpu-matrix 3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp3"
 ok
+fi
 
-# ---- VJ-107: real AQL publication / completion soak, after baseline telemetry and parity ----------------
+# ---- VJ-107: real AQL publication / completion soak, after baseline telemetry and parity [fast] ---------
+if tier_includes fast; then
 step VJ-107-aql "10000 dispatches; ring-full flush, bounded signal wait and every output verified"
 cmake --build "$B" --target vj107_aql_soak -j2 > "$RUN/VJ-107-build.log" 2>&1 || die "AQL soak build, see log"
 q --cards 0 --label VJ-107-aql -- env VJ_GPU_DEVICES=0 "$B/vj107_aql_soak" "$B/hsaco/vj_kfd_base.hsaco"
 ok
+fi
 
-# ---- J3: Ornith layer dumps from the frozen oracle (VJ-204) ----------------------------------------------
+# ---- J3: Ornith layer dumps from the frozen oracle (VJ-204) [heavy] --------------------------------------
+if tier_includes heavy; then
 step J3 "Ornith layer dumps (L0 MoE, L3 attention, warm position 64)"
 # The frozen writer dumps <dir>/weights/*.bin plus the activation dumps, but it skips a plane whose VA is 0.
 # With auto DOT8 promotion (in-place whenever TP>=3, or TP=2 with raw-only VRAM) the routed Gate+Up IQ2_S plane is
@@ -139,18 +444,20 @@ q --rig --priority 0 --label J3-dump -- env VEGAJET_NO_AUTO_DOT8=1 "$B/vegajet" 
 [[ -s $L/weights/l0_gu_iq2s.bin ]] || die "J3 wrote no $L/weights/l0_gu_iq2s.bin (auto DOT8 promotion frees the IQ2_S Gate+Up plane; keep VEGAJET_NO_AUTO_DOT8=1)"
 ok
 
-# ---- J4: per-stage kernel microtest against the dumps ----------------------------------------------------
+# ---- J4: per-stage kernel microtest against the dumps [heavy] --------------------------------------------
 step J4 "layer microtest vs dumps, M=1,5,16,128,512"
 q --cards 0 --priority 0 --label J4-layer -- \
     bash -c '"$0" --golden-dir "$1" --stage all --m 1,5,16,128,512 --json > "$2"' "$B/vegajet_layer_test" "$L" "$G/layer_test.json"
 ok
+fi
 
-# ---- J5: universal VM smoke on GPU -----------------------------------------------------------------------
+# ---- J5: universal VM smoke on GPU [fast] ----------------------------------------------------------------
+if tier_includes fast; then
 step J5 "universal VM GPU smoke"
 q --cards 0 --priority 0 --label J5-vm -- "$B/test_universal_vm_gpu" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
 ok
 
-# ---- J5a: schema-2 graph -> planned VM descriptors -> KFD executor --------------------------------------
+# ---- J5a: schema-2 graph -> planned VM descriptors -> KFD executor [fast] --------------------------------
 # Pass: finite FP32 logits, max absolute error <=1e-3 vs schema-2 CPU interpreter,
 # all-FP32 dense FFN first, then dense transformer with explicit FP16 KV; two
 # invocations each. The existing GQA VM has no F32 cache.
@@ -159,8 +466,10 @@ step J5a "schema-2 IR GPU binding: synthetic dense logits <=1e-3"
 q --cards 0 --priority 0 --label J5a-ir-bind -- \
     "$B/test_ir_gpu_bind" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
 ok
-# ---- VJ-201: AutoPack metadata prediction, then CPU verification of the real weights -------------------
+fi
 
+# ---- VJ-201: AutoPack metadata prediction, then CPU verification of the real weights [heavy] ------------
+if tier_includes heavy; then
 step VJ-201 "vegajet plan --write-pack on the real model (prediction only)"
 q --cards 0 --label VJ-201-plan -- bash -c '"$0" plan "$1" --cards mi50-32:3 --json --write-pack "$2" > "$3"' \
     "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" "$RUN/VJ-201-prediction.json"
@@ -172,7 +481,7 @@ step VJ-201-pack-verify "CPU-materialize the real model with the VJ-201 pack; ra
 ok
 skip VJ-201-measure "GPU upload/pack serving adapter not implemented yet (see ops/rig_jobs/VJ-201.sh)"
 
-# ---- VJ-400: CPU/disk loader bandwidth; no GPU queue or device access ----------------------------------
+# ---- VJ-400: CPU/disk loader bandwidth; no GPU queue or device access [heavy] ----------------------------
 CUR=VJ-400; echo; echo "=== VJ-400: CPU/disk loader GB/s (no GPU queue) ($(date +%T))"
 cmake --build --preset gpu-gfx906 --target vj_loader_bench -j2 > "$RUN/VJ-400-build.log" 2>&1 \
     || die "loader build, see $RUN/VJ-400-build.log"
@@ -187,7 +496,7 @@ cmake --build --preset gpu-gfx906 --target test_vj400_upload test_vj400_ddr -j2 
 ok
 skip VJ-400-upload-h2d "no KFD/SDMA H2D upload adapter in this branch: test_vj400_upload proves the host-lease protocol against a CPU mock device; a real adapter needs the rig and is described in ops/rig_jobs/VJ-400.sh"
 
-# ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) ------
+# ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) [heavy]
 if cmake --build --preset gpu-gfx906 --target help 2>/dev/null | grep -q 'test_cpu_ring_backend'; then
     step VJ-208 "cold-expert ring backend tests + host GB/s on the rig CPU"
     cmake --build --preset gpu-gfx906 --target test_cpu_ring_backend test_cold_unpack vj_cold_bench > "$RUN/VJ-208-build.log" 2>&1 || die "build, see log"
@@ -223,8 +532,10 @@ skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests 
 # ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
 skip VJ-205 "GGUF adapter + CPU vj_ir_run are done; J5a covers synthetic dense GPU binding; full-model dense/MoE/gpt-oss parity jobs and missing kernel semantics remain (see ops/rig_jobs/VJ-205.sh)"
 skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu.cpp pending)"
+fi
 
-# ---- VJ-220: the quickstart's GPU half (numbers the docs show) -------------------------------------------
+# ---- VJ-220: the quickstart's GPU half (numbers the docs show) [fast] ------------------------------------
+if tier_includes fast; then
 step VJ-220 "quickstart GPU half: doctor, TP=2 bench, time to first token"
 q --cards 0 --priority 2 --timeout 600 --label VJ-220-doctor -- bash -c '"$0" doctor > "$1" 2>&1' "$B/vegajet" "$RUN/VJ-220-doctor.txt"
 # VJ-219: --report writes the same vegajet.bench.v1 JSON as --json-out plus the human summary the docs quote.
@@ -263,7 +574,7 @@ step VJ-221 "serve the real model on card 0 and run the SDK/curl recipes"
 # serve log went to "<model path>/VJ-221-serve.log: Not a directory" (rig run 2026-12-01). Values are passed in the
 # environment instead of positional parameters, and the body holds no single quotes.
 q --cards 0 --timeout 1800 --label VJ-221 -- \
-    env VJ221_BIN="$B/vegajet" VJ221_MODEL="$VEGAJET_MODEL_PATH" VJ221_RUN="$RUN" bash -c '
+    env VJ221_BIN="$B/vegajet" VJ221_MODEL="$FAST_MODEL" VJ221_RUN="$RUN" bash -c '
     set -euo pipefail
     "$VJ221_BIN" serve "$VJ221_MODEL" --host 127.0.0.1 --port 8080 > "$VJ221_RUN/VJ-221-serve.log" 2>&1 & srv=$!
     trap "kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true" EXIT
@@ -283,18 +594,22 @@ q --cards 0 --timeout 1800 --label VJ-221 -- \
 ' > "$RUN/VJ-221.log" 2>&1
 grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
 ok
+fi
 
 # ---- VJ-402: disaggregated prefill/decode + radix prefix cache --------------------------------------------
 # Needs a second node of the same platform class and the serve peer endpoint (plan §4.10 next step). The CPU
 # half (role split, 48 B manifest, shipping, decode-node import, prefix reuse) runs as ctest in CI and in
 # ops/rig_jobs/VJ-402.sh.
+if tier_includes heavy; then
 skip VJ-402 "two-node prefill/decode KV handoff needs a second node (CPU half: test_kv_ship, test_scheduler_remote)"
+fi
 
-# ---- VJ-213: community qualification report on card 0 (parity + 600 s soak + RAS/ECC delta) --------------
+# ---- VJ-213: community qualification report on card 0 (parity + 600 s soak + RAS/ECC delta) [fast] -------
 # Nothing here changes power, clocks, VBIOS or amdgpu settings: qualify only spawns its own bench/soak/run
 # children and reads ras/*_err_count read-only. Pass = verdict "qualified" with all three steps passed, or a
 # parity step that is "not applicable" (the reference model needs more per-card VRAM than the runner's plan at
 # this TP) with the soak and the RAS delta passed.
+if tier_includes fast; then
 step VJ-213 "vegajet qualify on card 0: parity, 600 s soak, RAS delta"
 # --tp 2: the reference model needs 42.8 GiB per card at TP=1, so a TP=1 parity bench refuses the plan in 0.03 s
 # ("Bench parity exited without a result", rig run 2026-12-01). The bench child now runs at TP=2 on the even-split
@@ -317,7 +632,7 @@ print("unqualified:", ", ".join(n + "=" + s["status"] for n, s in steps.items())
 python3 tools/qualify_aggregate.py "$RUN/qualify.json" | tee "$RUN/VJ-213-aggregate.txt"
 ok
 
-# ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
+# ---- VJ-212: offline audit of the qualified code objects [fast] ------------------------------------------
 
 # Runs late: its strict rules are not yet re-derived for every toolchain, so it must not block the GPU checks.
 # (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
@@ -346,10 +661,12 @@ if python3 tools/hsaco_audit.py --manifest ops/kernels/hsaco_gates.txt "$B"/hsac
 else
     warn "$CUR" "strict hsaco findings (advisory): see VJ-212-hsaco-audit.txt"
 fi
+fi
 
-# ---- J6: IR replay of the J3 dumps on the rig CPU (weights never leave the rig) --------------------------
+# ---- J6: IR replay of the J3 dumps on the rig CPU (weights never leave the rig) [heavy] ------------------
 # Captured rank-0 subgraphs only (L3 attention, L0 MoE); L3 FFN and GDN are not captured by the frozen writer.
 # Runs LAST so a CPU replay mismatch cannot hide GPU results. Diagnostic tolerance 1e-5; results go into the tarball. M=128/512 MoE replay is slow on CPU.
+if tier_includes heavy; then
 CUR=J6; echo; echo "=== J6: IR replay of the dumps (CPU) ($(date +%T))"
 if [[ -x $B/vj_ir_replay ]]; then
     for stage in attention moe; do
@@ -382,11 +699,16 @@ skip VJ-216 "Windows client; GitHub windows.yml covers the build, run vegajet.ex
 skip VJ-222 "phase gate: run ops/rig_jobs/GATE_NIGHT.sh B after this script (docs/release/GATES.md)"
 skip VJ-313 "phase gate: run ops/rig_jobs/GATE_NIGHT.sh C after this script (docs/release/GATES.md)"
 skip VJ-114 "CPU-only (io_uring test fix); covered by ctest"
+fi
 # ---- Pack (weights excluded) ------------------------------------------------------------------------------
 CUR=pack
 TGZ=$ROOT/rig-results.tgz
 tar -C "$ROOT/rig-results" --exclude='*/weights/*' --exclude='*.vjpack' -czf "$TGZ" "$DAY"
-echo "DONE  all steps" >> "$SUMMARY"
+if [[ "$TIER" == "all" ]]; then
+    echo "DONE  all steps" >> "$SUMMARY"
+else
+    echo "DONE  tier=$TIER" >> "$SUMMARY"
+fi
 cat "$SUMMARY"
 ls -l "$TGZ"
 echo "Send $TGZ back (not via git)."

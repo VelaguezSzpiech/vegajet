@@ -11,10 +11,13 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 | **DEC-002** | Rig Fan Policy | **Option A:** Host-managed fans + VegaJet thermal-abort guardrail | OPEN |
 | **DEC-003** | Card 45 Quarantine / Status | **Option C:** Keep in rotation, RAS/ECC deltas on every job (rig shows the card is sound; TP=2 failure was the split) | OPEN |
 | **DEC-004** | Release Tags Policy | **Option A:** Owner-only signed tags after `GATE_NIGHT.sh` pass | OPEN |
-| **DEC-006** | Version bump location | **Option A:** owner bumps `project(VERSION)` in the tag commit | OPEN |
+| **DEC-009** | Version bump location | **Option A:** owner bumps `project(VERSION)` in the tag commit | OPEN |
 | **DEC-005** | Merge to `main` Criteria | **Option A:** Full CI + privacy + oracle freeze + cross-vendor review + rig smoke | OPEN |
+| **DEC-006** | Draft PR #9 (`VJ-207` AutoCut Contract rev 3) | **Option A:** Approve rev 3 (`q(p)` curve input) and mark PR #9 ready | OPEN |
+| **DEC-007** | Draft PR #10 (`VJ-209` `WeightsView` Contract rev 3) | **Option A:** Approve rev 3 (biases + activation clamp) and wire `FfnOptions` in PR #8 | OPEN |
+| **DEC-008** | CI Strictness, glibc Floor & `VJ-102` Hygiene | **Option A:** Flip `continue-on-error` off after first TheRock green; keep glibc 2.35 floor; run `HYGIENE_OWNER_CHECKLIST.md` | OPEN |
 
-> **Fast approval:** Reply with `Approve DEC-001..005 defaults` (or override individual IDs, e.g., `DEC-002: Option B`).
+> **Fast approval:** Reply with `Approve DEC-001..008 defaults` (or override individual IDs, e.g., `DEC-002: Option B`).
 
 ---
 
@@ -35,7 +38,7 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ---
 
-## DEC-006: Version bump location
+## DEC-009: Version bump location
 
 - **Context:** the version lives in `project(VegaJet VERSION 0.1.2)` in the top-level `CMakeLists.txt`, which agents may
   not edit (lane rule), so agents cannot bump the version for a release.
@@ -98,3 +101,39 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
   - **Option A (Recommended):** All 5 gates above + owner merge authority for `main`.
   - **Option B:** Same as Option A, except docs/tooling-only PRs (no runtime/kernel/contract files) may fast-track on CPU CI + privacy + 1 review.
   - **Option C:** Keep `main` frozen until Phase B gate (`v0.2.0`) and integrate everything on `sprint/v0.2-base` first.
+
+---
+
+## DEC-006: Draft PR #9 (`VJ-207` AutoCut Contract rev 3)
+
+- **Context:** Draft PR #9 (`VJ-207`) updates the AutoCut contract to rev 3 to accept measured `q(p)` quality-vs-prune curve inputs rather than fixed heuristics. Downstream AutoCut calibration and apply lanes are waiting on contract sign-off.
+- **Recommended Default (Option A):** Approve AutoCut contract rev 3 (measured `q(p)` curve input) and promote Draft PR #9 to ready-for-merge once CI + privacy checks pass.
+- **Options:**
+  - **Option A (Recommended):** Approve contract rev 3 as drafted in PR #9 and unblock downstream AutoCut lanes.
+  - **Option B:** Approve rev 3 schema but require a rig-captured `q(p)` fixture before merging PR #9.
+  - **Option C:** Hold on rev 2 until `DEC-001` (`VJ-206` route mask hook) lands first.
+
+---
+
+## DEC-007: Draft PR #10 (`VJ-209` `WeightsView` Contract rev 3)
+
+- **Context:** Draft PR #10 (`VJ-209`) extends the `WeightsView` contract to rev 3 with bias pointers and activation clamp options needed for `gpt-oss`. After approval, the PR #8 `OffloadBackend` adapter must pass `FfnOptions` to `cold::ffn`.
+- **Recommended Default (Option A):** Approve `WeightsView` contract rev 3 (biases + activation clamp for `gpt-oss`) and authorize the follow-up update to the PR #8 `OffloadBackend` adapter to forward `FfnOptions` into `cold::ffn`.
+- **Options:**
+  - **Option A (Recommended):** Approve rev 3 in PR #10 and wire `FfnOptions` through PR #8 `OffloadBackend`.
+  - **Option B:** Approve rev 3 in PR #10 with biases only; defer activation clamp until a `gpt-oss` rig parity run is scheduled.
+  - **Option C:** Defer PR #10 until Phase C (`v0.3.0`) and keep `WeightsView` at rev 2 for `v0.2.0`.
+
+---
+
+## DEC-008: CI `continue-on-error`, glibc Floor & `VJ-102` Hygiene Checklist
+
+- **Context:** Three owner-only repo/CI governance items remain from `docs/plan/STATUS.md`:
+  1. CI `build-gfx906/908` currently runs with `continue-on-error` because the ROCm 6.4.3 image fails the `hsaco` gate; TheRock passes it.
+  2. Linux packaging must lock a glibc floor: `2.35` (`ubuntu:22.04` packaging baseline) vs `2.38` (`ubuntu:24.04`).
+  3. `VJ-102` owner-only GitHub hygiene actions documented in `docs/HYGIENE_OWNER_CHECKLIST.md` (stale remote branches, AGPL release, PolyForm, PR #1, Discussions).
+- **Recommended Default (Option A):** Flip `continue-on-error` **off** for `build-gfx906/908` immediately after the first green run on TheRock; keep the **glibc 2.35 (`ubuntu:22.04`)** packaging floor for broad distro compatibility; execute `docs/HYGIENE_OWNER_CHECKLIST.md` in a single owner pass.
+- **Options:**
+  - **Option A (Recommended):** Flip `continue-on-error` off on first TheRock green + keep glibc 2.35 (`ubuntu:22.04`) floor + run `docs/HYGIENE_OWNER_CHECKLIST.md`.
+  - **Option B:** Same as Option A, but raise the packaging floor to glibc 2.38 (`ubuntu:24.04`) to drop older toolchain workarounds.
+  - **Option C:** Keep `build-gfx906/908` non-blocking (`continue-on-error: true`) until `v0.2.0` tag and defer `VJ-102` hygiene cleanup until release night.
