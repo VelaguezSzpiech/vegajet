@@ -677,6 +677,46 @@ tested with `tests/test_aql_ring_deadlock.cpp`-style host simulation first.
 **Sources:** https://arxiv.org/abs/2609.04244 · in-tree baseline `ops/kernels/vegajet_megakernel_vm.hip`,
 `ops/kernels/vj_ornith_moe_m1.hip`, README opt-in table (`VEGAJET_MEGA`, `VEGAJET_MOE_PREFETCH`)
 
+### 4.8 Done in branch `p/vj305` (host plan + CPU reference executor; kernel not written)
+
+| Piece | State |
+|---|---|
+| `core/moe_persistent_plan.hpp/.cpp` | `build_persistent_plan` (counting sort of routes by expert, ascending union, per-expert slices, contiguous work list), `validate_plan` (structural + budget re-check), `plan_imbalance`, `plan_cost_bound` |
+| `core/moe_persistent_plan.cpp` executors | `execute_plan_ref` (weight-major expert passes + fixed-order combine), `execute_token_major_ref` (baseline), `combine_routes` (`SlotAscending` / `ExpertAscending`) |
+| `tests/test_moe_persistent_plan.cpp` | union vs brute-force set on a 16×8 trace, rebuild determinism, bytes (< token-major on a repeating trace), balance bound over 200 random shapes, executor bit-exactness, M=1 / one-expert / 254-empty-expert / duplicate-slot edges, every rejection reason, corruption detection |
+| `cmake/lanes/vj305.cmake` | `vj305_moe_persistent` static lib + `test_moe_persistent_plan`, both `-ffp-contract=off` |
+| `ops/rig_jobs/VJ-305.sh` | gated A/B: `VEGAJET_MEGA=1` vs `VEGAJET_MOE_PERSISTENT=1`, 129/129 parity, raw tg128 ≥ 1.04× (Hybrid 1.10× is C305-6); MANUAL_RUN has the matching `skip` |
+
+**Reduction order (the exactness contract).** A route is one expert FFN pass with ascending-column float
+accumulation (`-ffp-contract=off`, same as `ir/cpu.cpp` Linear/ExpertLinear). The weight-major schedule visits
+routes grouped by expert, so it buffers one partial per route and `combine` replays the token-major chain:
+token ascending, slot ascending (`y += p[t][j] * partial[t][j]`, `ir/cpu.cpp` ExpertCombine). That makes the
+persistent executor **bit-identical** to the token-major reference, which the test asserts with `memcmp`.
+`combine_deviations` counts the tokens whose slot experts strictly descend — the only tokens where an
+expert-arrival accumulation (`Combine::ExpertAscending`) would change the addition order; that mode is
+checked to the fp32 tolerance only, as documented in the header.
+
+**Decisions.**
+
+- **Cost model** is `expert_bytes + count * route_units` per expert (`route_units = 0` prices bytes only), so a
+  wide expert can outweigh a hot one. The partition puts group boundaries on the cumulative `k·ceil(sum/N)`
+  thresholds with at least one expert per group; that is exactly the `plan_cost_bound()` ceiling
+  (`ceil(sum/N) + heaviest expert`), and the bound is asserted on every random shape in the test.
+- **LDS accounting** is `32 KiB` (double-buffered Gate+Up stage) `+ 4 B/route + 4 B per union entry + 4 B`;
+  a plan over `64 KiB`, over `M = 16`, or with `kPlanVregEstimate > 64` is rejected with a `why` string rather
+  than built and failed on the device.
+- **Route ids** are masked to the low byte like the device path; negatives and ids outside `shape.experts`
+  are rejected, so a plan cannot index past the expert table.
+- **The HIP skeleton was skipped, not stubbed.** The upstream-clang preset cannot configure on this machine
+  (`clang-offload-bundler` is not installed; the local clang is 18, the lane requires ≥ 19), and
+  `cmake/lanes/vj212.cmake` builds only kernels named by `vj_add_hsaco()` in the top-level `CMakeLists.txt`,
+  which this lane must not edit. A kernel file that no preset compiles would be untested text.
+
+**Next step:** C305-2 — persistent grid + barrier + device router/union table in
+`ops/kernels/vj_moe_persistent.hip`, registered in the top-level `CMakeLists.txt` by the parent with the
+`vj_add_hsaco` + text-size check; it must reproduce the existing router output bit for bit before any timing.
+
+
 ---
 
 ## 5. VJ-306 — AutoCut v2 runtime hot-expert LRU promoter
