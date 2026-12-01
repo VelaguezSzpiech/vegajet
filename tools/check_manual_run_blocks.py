@@ -96,6 +96,12 @@ def main():
             failures += 1
             first = rc.stderr.strip().splitlines()[0] if rc.stderr else "syntax error"
             print(f"FAIL {sid}: {first.split(': ', 1)[-1]}")
+        # Valid syntax, wrong program: a `\` continuation followed by a comment line joins the comment onto the
+        # command, so everything after it is dropped (VJ-221 2026-12-01: `q ... -- \` + comment -> q got no command).
+        for a, b in zip(block, block[1:]):
+            if a.rstrip().endswith("\\") and not a.lstrip().startswith("#") and b.lstrip().startswith("#"):
+                failures += 1
+                print(f"FAIL {sid}: line continuation into a comment: {a.strip()[:70]!r}")
     print(f"MANUAL_RUN blocks checked: {checked}, syntax failures: {failures}")
     return 1 if failures else 0
 

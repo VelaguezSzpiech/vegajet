@@ -671,12 +671,12 @@ step VJ-221 "serve the real model on the whole rig and run the SDK/curl recipes"
 # single quote ('%{http_code}') split the script text into several argv words, so $0/$1/$2 shifted by one and the
 # serve log went to "<model path>/VJ-221-serve.log: Not a directory" (rig run 2026-12-01). Values are passed in the
 # environment instead of positional parameters, and the body holds no single quotes.
-q --rig --timeout 1800 --label VJ-221 -- \
-    # The real model, never the micro one: the KFD Ornith engine is the frozen 48-layer runner (ornith_gpu.cpp loops
-    # il < 48), so serving a sliced micro GGUF fails at load ("Missing F32 tensor blk.2.attn_norm.weight", rig run
-    # 2026-12-01: that, not RAM pressure, is why the earlier VJ-221 runs died before /health). The full model does
+# The real model, never the micro one: the KFD Ornith engine is the frozen 48-layer runner (ornith_gpu.cpp loops
+# il < 48), so serving a sliced micro GGUF fails at load ("Missing F32 tensor blk.2.attn_norm.weight", rig run
+# 2026-12-01: that, not RAM pressure, is why the earlier VJ-221 runs died before /health). The full model does
 # not fit one 32 GiB card, so the job leases the whole rig (a --cards 0 lease exports VJ_GPU_DEVICES=0).
-    : "${VEGAJET_MODEL_PATH:?VJ-221 serves the full model: set VEGAJET_MODEL_PATH}"
+: "${VEGAJET_MODEL_PATH:?VJ-221 serves the full model: set VEGAJET_MODEL_PATH}"
+q --rig --timeout 1800 --label VJ-221 -- \
     env VJ221_BIN="$B/vegajet" VJ221_MODEL="$VEGAJET_MODEL_PATH" VJ221_RUN="$RUN" bash -c '
     set -euo pipefail
     "$VJ221_BIN" serve "$VJ221_MODEL" --host 127.0.0.1 --port 8080 > "$VJ221_RUN/VJ-221-serve.log" 2>&1 & srv=$!
