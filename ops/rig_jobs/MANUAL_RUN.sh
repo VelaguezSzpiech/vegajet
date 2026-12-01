@@ -110,6 +110,8 @@ ok
 # fit one 32 GiB MI50 (bench refuses the plan), so a TP=1 row could only ever fail (rig run 2026-12-01).
 step J2 "baseline gate TP 2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
 # One TP per call: TP=2 must be pinned to an even-split pair (see J1), TP=3 needs every card visible.
+# ci_regression now takes the first N entries of VJ_GPU_DEVICES for --gpu instead of the contiguous 0-(N-1) range,
+# so the TP=2 row really runs on the pinned pair rather than overriding it.
 q --rig --priority 0 --label J2-baseline-tp2 -- env VJ_GPU_DEVICES=${VJ_TP2_CARDS:-0,2} \
     python3 tools/ci_regression.py --gpu-matrix 2 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp2"
 q --rig --priority 0 --label J2-baseline-tp3 -- \

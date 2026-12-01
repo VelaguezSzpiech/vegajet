@@ -22,7 +22,7 @@
   a generated CMake project include, so -Werror stays on everywhere else.
 
 --gpu-matrix N[,N...] (nightly, self-hosted GPU runner): for every TP size N, `vegajet bench MODEL --tp N --gpu
-  0-(N-1) --json-out DIR/tpN.json`, then the gates on that scorecard:
+  <first N of VJ_GPU_DEVICES>` (else `0-(N-1)`) `--json-out DIR/tpN.json`, then the gates on that scorecard:
     spill      every spill / private_segment metric is 0 B, and at least one is reported
     ue / de    uncorrectable and deferred RAS counts are 0, and both are reported
     parity     a 32/32 code parity and a 129/129 speculative parity are reported, and every parity is complete
@@ -227,7 +227,44 @@ def cpu_only(a):
 
 
 # ------------------------------------------------------------------------------------------------ GPU matrix
-def gpu_spec(n):
+def parse_selection(text):
+    """'0,2' / '1-3' / 'all' -> device indices, or None when the value is not a device list.
+
+    Mirrors the engine's GPU selection syntax (core/gpu_select): comma separated indices or ranges, `all`/empty
+    meaning every visible card.
+    """
+    text = (text or "").strip()
+    if not text or text in ("all", "list"):
+        return None
+    ids = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            return None
+        if "-" in part:
+            lo, _, hi = part.partition("-")
+            if not (lo.strip().isdigit() and hi.strip().isdigit()):
+                return None
+            first, last = int(lo), int(hi)
+            if last < first or last - first > 31:
+                return None
+            ids.extend(range(first, last + 1))
+        elif part.isdigit():
+            ids.append(int(part))
+        else:
+            return None
+    return ids
+
+
+def gpu_spec(n, selection=None):
+    """--gpu value for TP=n: the first n of an explicit VJ_GPU_DEVICES list, else 0-(n-1).
+
+    The rig only has correct TP=2 parity on an even-split card pair (0,2 here) while 0,1 decodes garbage, so the
+    caller's device list must win over the default contiguous range.
+    """
+    ids = parse_selection(selection)
+    if ids:
+        return ",".join(str(i) for i in ids[:n])
     return "0" if n == 1 else "0-%d" % (n - 1)
 
 
@@ -299,6 +336,13 @@ def gpu_matrix(a):
     if not a.from_json and not a.dry_run:
         out_dir.mkdir(parents=True, exist_ok=True)
     runner = shlex.split(a.runner) if a.runner else []
+    selection = os.environ.get("VJ_GPU_DEVICES")
+    sel_ids = parse_selection(selection)
+    for n in sizes:
+        if sel_ids is not None and len(sel_ids) < n:
+            print("ci_regression: VJ_GPU_DEVICES=%s lists %d GPU(s), --gpu-matrix %d needs %d"
+                  % (selection, len(sel_ids), n, n), file=sys.stderr)
+            return None
     if a.preflight and not a.from_json:
         t0 = time.monotonic()
         rc, _, out = run(runner + [a.vegajet, "doctor", "--json"], dry=a.dry_run)
@@ -308,7 +352,10 @@ def gpu_matrix(a):
     for n in sizes:
         card = out_dir / ("tp%d.json" % n)
         if not a.from_json:
-            cmd = runner + [a.vegajet, "bench", a.model, "--tp", str(n), "--gpu", gpu_spec(n), "--json-out", str(card)] + a.bench_arg
+            cmd = runner + [a.vegajet, "bench", a.model, "--tp", str(n), "--gpu", gpu_spec(n, selection),
+                            "--json-out", str(card)] + a.bench_arg
+            if a.dry_run:
+                print("  TP=%d on GPU(s) %s (VJ_GPU_DEVICES=%s)" % (n, gpu_spec(n, selection), selection or "unset"))
             t0 = time.monotonic()
             rc, _, out = run(cmd, log=None if a.dry_run else out_dir / ("tp%d.log" % n), dry=a.dry_run)
             rep.add("bench tp%d" % n, rc == 0, time.monotonic() - t0, "dry run" if a.dry_run else "exit %d" % rc)
@@ -352,6 +399,12 @@ The following tests FAILED:
       5 - slow (Timeout)
 """) == ["failed", "crashed", "slow"]
     assert gpu_spec(1) == "0" and gpu_spec(3) == "0-2"
+    # The caller's device list wins (the rig's even-split pair is 0,2, not 0,1), and a range is expanded.
+    assert gpu_spec(2, "0,2") == "0,2" and gpu_spec(1, "0,2") == "0"
+    assert gpu_spec(3, "3,1,0") == "3,1,0" and gpu_spec(4, "3,1,0") == "3,1,0"
+    assert gpu_spec(2, "1-2") == "1,2" and gpu_spec(2, None) == "0-1" and gpu_spec(2, "all") == "0-1"
+    assert parse_selection("0,2") == [0, 2] and parse_selection("1-3") == [1, 2, 3]
+    assert parse_selection("all") is None and parse_selection("") is None and parse_selection("x") is None
     print("ci_regression self-test: PASS")
 
 

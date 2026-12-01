@@ -21,8 +21,12 @@ GOOD = {"commit": "abc1234", "throughput": {"decode_m1_tok_s": 50.0, "prefill_20
         "telemetry": {"tmem_c": 55.0, "ue": 0, "de": 0}}
 
 
-def run(*args, cwd=None):
+def run(*args, cwd=None, gpu_devices=None):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    # The rig exports VJ_GPU_DEVICES; every expectation below states its own selection explicitly.
+    env.pop("VJ_GPU_DEVICES", None)
+    if gpu_devices is not None:
+        env["VJ_GPU_DEVICES"] = gpu_devices
     return subprocess.run([sys.executable, str(CI), *map(str, args)], capture_output=True, text=True, env=env,
                           timeout=300, cwd=cwd)
 
@@ -93,6 +97,34 @@ class CiRegression(unittest.TestCase):
         empty.mkdir()
         p = run("--gpu-matrix", "2", "--from-json", empty, "--report", self.d / "r.json")
         self.assertEqual(p.returncode, 1)
+
+    def test_gpu_selection(self):
+        """--gpu must be the first N of VJ_GPU_DEVICES, not the contiguous 0-(N-1) range (J2 TP=2 on 0,2)."""
+        fake = self.d / "vegajet"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        out = self.d / "out"
+        p = run("--gpu-matrix", "2", "--model", "m.bin", "--vegajet", fake, "--dry-run", "--out-dir", out,
+                gpu_devices="0,2")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("--tp 2 --gpu 0,2 ", p.stdout)
+        self.assertIn("TP=2 on GPU(s) 0,2", p.stdout)
+        # a range is expanded, and a single-device matrix takes its first entry only
+        p = run("--gpu-matrix", "1,2", "--model", "m.bin", "--vegajet", fake, "--dry-run", "--out-dir", out,
+                gpu_devices="2-3")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("--tp 1 --gpu 2 ", p.stdout)
+        self.assertIn("--tp 2 --gpu 2,3 ", p.stdout)
+        # fewer selected cards than the requested TP is an environment error, never a silent fallback
+        p = run("--gpu-matrix", "3", "--model", "m.bin", "--vegajet", fake, "--dry-run", "--out-dir", out,
+                gpu_devices="0,2")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("VJ_GPU_DEVICES=0,2 lists 2 GPU(s), --gpu-matrix 3 needs 3", p.stderr)
+        # `all` keeps the default contiguous range
+        p = run("--gpu-matrix", "2", "--model", "m.bin", "--vegajet", fake, "--dry-run", "--out-dir", out,
+                gpu_devices="all")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("--tp 2 --gpu 0-1 ", p.stdout)
 
     def test_dry_run_executes_nothing(self):
         marker = self.d / "ran"
