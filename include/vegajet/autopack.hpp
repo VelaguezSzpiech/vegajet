@@ -44,6 +44,26 @@ inline bool parse_native_plane(const std::string& s, NativePlane& out) {
     return true;
 }
 inline bool parse_native_kind(const std::string& s, NativePlane& out) { return parse_native_plane(s, out); }
+// v3 (VJ-201 trunk coverage, pack format 3): a group stores ONE OR MORE column windows of its source row run
+// ("columns"), and a "fused" group stores a list of segments ("calls"): the concatenation of several upload
+// calls, in the runner's own call order, one segment per fused row source. Every segment carries its own source
+// tensor, row run / row list and column window, because that is exactly what the runner's staging rows are.
+//
+//   columns[]    {"tensor","cb","cols"} x n         (legacy single-window group: one entry, n == 1)
+//   calls[n]     used by "fused" groups, segment i covers local rows rows_off[i] .. rows_off[i] + rows[i)
+//                {"tensor","first","rows","columns":[{"cb","cols"}...]}
+//                "first"/"src_rows" describe the source run ("kind":"run") or the explicit source row list
+//                ("kind":"list", "src_rows":[...]) the segment gathers, in upload order.
+//                3-D stacks ("kind":"expert") keep the legacy first/rows form and never form a fused group.
+// A group is served only when a call asks for exactly its segments (plan "kind": fused / run / list / expert)
+// and every native plane stride is the one that call allocates.
+struct NativeGroupCall {
+    std::string tensor;                 // source tensor name
+    std::string kind = "run";           // "run" | "list" | "expert"
+    uint64_t first = 0, rows = 0;       // run: source row run; expert: expert index walk (unused by the hook)
+    std::vector<uint32_t> src_rows;     // list: explicit source rows, upload order
+    std::vector<std::pair<uint64_t, uint64_t>> columns; // (source column start, column count), packed in this order
+};
 struct NativeGroup {
     std::string tensor, kind, sha256;
     uint32_t source_type = 0, expert = 0, layer = UINT32_MAX;
@@ -51,6 +71,8 @@ struct NativeGroup {
     uint64_t qs_stride = 0, dm_stride = 0, expert_bytes = 0;
     std::vector<uint32_t> cols_list;
     std::string role, format; // writer metadata (harness role, native format name); not needed to insert
+    std::vector<NativeGroupCall> columns;   // per-segment column windows (v3); empty on v1/v2 entries
+    std::vector<NativeGroupCall> calls;     // fused segments (v3, kind "fused"); empty otherwise
 };
 inline const char* native_plane_name(NativePlane p) {
     switch (p) {
