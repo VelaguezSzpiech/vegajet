@@ -12,3 +12,7 @@ if(Python3_FOUND)
 else()
     message(STATUS "Python3 interpreter not found: vj-eval CPU tests are not registered")
 endif()
+
+# VJ-202: OpenAI-compatible logprobs/top_logprobs on the HTTP wire (moved from the top-level CMakeLists.txt,
+# lane rule; from lane/server/advisor-jobs-logprobs 0945759).
+vj_test(test_server_logprobs)
