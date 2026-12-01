@@ -2,6 +2,7 @@
 #include "cli/serve_cmd.hpp"
 #include "cli/ui_api.hpp"
 #include "core/auto_defaults.hpp"
+#include "core/cors.hpp"
 #include "core/error_catalog.hpp"
 #include "core/plan_report.hpp"
 #include "core/vj_error.hpp"
@@ -67,7 +68,7 @@ void print_serve_usage(std::FILE* f) {
                  "          [--role both|prefill|decode]\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
-                 "          [--request-log FILE] [--metrics-hw] [--spec-slimspec FILE]\n"
+                 "          [--request-log FILE] [--metrics-hw] [--spec-slimspec FILE] [--cors-origin ORIGIN]...\n"
                  "  --gpu       GPUs this process may use (positions in `vegajet serve --gpu list`); overrides VJ_GPU_DEVICES\n"
                  "  --slots     concurrent sequences (continuous batching; needs an engine with a batch path, e.g. --mock)\n"
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
@@ -77,6 +78,9 @@ void print_serve_usage(std::FILE* f) {
                  "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
                  "  --spec-slimspec FILE  SlimSpec head sidecar; resolved flag > VJ_SLIMSPEC_WEIGHTS > the\n"
                  "              `spec_slimspec_weights` config key\n"
+                 "  --cors-origin ORIGIN  allow one exact browser origin (https://host:port) to call this server; repeat\n"
+                 "              for more, or use VEGAJET_CORS_ORIGINS / the `cors_origins` config key. Default: no\n"
+                 "              CORS at all, the embedded UI is same-origin\n"
                  "  --dry-run      print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, then exit 0\n"
                  "  --role      node role in a disaggregated prefill/decode pair: both (default), prefill (hand the KV\n"
                  "              off after the first token), decode (wait for a shipped prefix, never prefill);\n"
@@ -114,6 +118,10 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--hsaco-dir") { if (!value(c.hsaco_dir)) return fail("--hsaco-dir needs a directory"); }
         else if (a == "--request-log") { if (!value(c.request_log) || c.request_log.empty()) return fail("--request-log needs a file"); }
         else if (a == "--spec-slimspec") { if (!value(c.spec_slimspec) || c.spec_slimspec.empty()) return fail("--spec-slimspec needs a head file"); }
+        else if (a == "--cors-origin") {
+            if (!value(v) || v.empty()) return fail("--cors-origin needs an origin such as https://ui.example:8443");
+            c.cors_origin_flags.push_back(v);
+        }
         else if (a == "--metrics-hw") c.metrics_hw = true;
         else if (a == "--dry-run") c.dry_run = true;
         else if (a == "--chat-format") {
@@ -185,6 +193,21 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         return 2;
     }
     if (c.help) { print_serve_usage(stdout); return 0; }
+
+    // ---- CORS allow-list (VJ-215): flag > VEGAJET_CORS_ORIGINS > vegajet.toml `cors_origins`. Empty everywhere is
+    // the default and means same-origin only: no Access-Control-Allow-Origin header is ever sent.
+    cors::Layers cors_layers;
+    for (const auto& origin : c.cors_origin_flags)
+        cors_layers.flag += (cors_layers.flag.empty() ? "" : ",") + origin;
+    if (const char* from_env = std::getenv("VEGAJET_CORS_ORIGINS")) cors_layers.env = from_env;
+    cors_layers.file = c.cors_origins;
+    std::vector<std::string> cors_origins;
+    std::string cors_source;
+    if (!cors::resolve(cors_layers, cors_origins, &cors_source, &err)) {
+        std::fprintf(stderr, "[vegajet] %s\n", err.c_str());
+        print_serve_usage(stderr);
+        return 2;
+    }
 
     if (c.dry_run) {
         std::string why;
@@ -446,8 +469,14 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     };
     // VJ-215: JSON data routes for the web UI pages. The sources live in cli/ui_api so vegajet_core keeps no
     // planner/hardware dependency. --mock has no model file, so /vj/v1/plan answers 404 with that reason.
+    // GET and POST /vj/v1/plan share one builder, so the two shapes cannot drift.
+    so.cors_origins = cors_origins;
     so.rig_json = rig_handler(gpusel::sysfs_root(), so.model_id);
-    so.plan_json = plan_handler(c.model_path, so.model_id);
+    so.plan_json = plan_handler(c.model_path, so.model_id, "mi50-32:3");
+    so.plan_post = plan_post_handler(c.model_path, so.model_id, "mi50-32:3");
+    // The advisor ranks the built-in catalog against the cards this process may use (a SKU estimate, not a probe).
+    const size_t advisor_cards = gpus.indices.empty() ? 3 : gpus.indices.size();
+    so.advisor_json = advisor_handler("mi50-32:" + std::to_string(advisor_cards));
     serve::OpenAiServer srv(so, gen);
     srv_ptr = &srv;
     if (!srv.start(&err)) {
@@ -464,9 +493,14 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s  API_KEY=vegajet-local\n"
                 "[vegajet]   Anthropic API: ANTHROPIC_BASE_URL=http://%s:%u  MODEL=%s\n"
                 "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/messages  GET /metrics\n"
-                "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET /vj/v1/plan?cards=SPEC  GET /vj/v1/logs?since=SEQ\n",
+                "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET|POST /vj/v1/plan  GET /vj/v1/advisor  GET /vj/v1/logs?since=SEQ\n",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str(),
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str());
+    if (cors_origins.empty())
+        std::printf("[vegajet]   CORS:         same-origin only (no Access-Control-Allow-Origin)\n");
+    else
+        std::printf("[vegajet]   CORS:         %zu allow-listed origin(s), from %s\n", cors_origins.size(),
+                    cors_source.c_str());
     std::fflush(stdout);
     srv.wait();
     g_server = nullptr;

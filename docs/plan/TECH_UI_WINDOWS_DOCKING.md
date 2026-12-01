@@ -2,8 +2,10 @@
 
 **Status:** first UI slice implemented and **served by the binary** (`GET /`, `GET /ui/*`, VJ-215 step 2, branch
 `w3/uiserve`); **step 3 on `p/vj215-api`** serves the page data as JSON (`GET /vj/v1/rig`, `/vj/v1/plan`,
-`/vj/v1/logs`, and `/vj/v1/advisor` as an explicit 501) and the Rig/Plan/Logs pages read those routes; the Windows
-client is **built** (VJ-216, branch `p/vj216`, §2.7); the advisor ranking route is still open (VJ-214).
+`/vj/v1/logs`); **step 4 on `p/vj215c`** adds `GET /vj/v1/advisor` (the reference catalog ranked by the CPU
+planner, with explanations), `POST /vj/v1/plan` (a validated `{"cards","context","tp"}` body), drops the wildcard
+CORS for an exact allow-list, and gives the Advisor pane its table; the Windows client is **built** (VJ-216,
+branch `p/vj216`, §2.7); the VJ-214 signed catalog, download jobs and `goal`/`kv_bits` sliders are still open.
 **Scope:** VJ-215, VJ-216, VJ-222. VJ-203 (reference eval runs) is owned elsewhere and is not covered.
 **Inputs:** `docs/specs/UI_AND_WINDOWS.md`, `docs/specs/DOCKING_SDK.md`,
 `docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/masterplan/03_ROADMAP_v3_SPRINT.md`,
@@ -186,10 +188,16 @@ No compression: the payload is roughly 40 KB uncompressed, and adding zlib would
 - **Data routes:** same key as the API. When the key field is non-empty the UI adds an `Authorization` header
   whose value is the word `Bearer`, one space, and the session key. The key lives in `sessionStorage` only, never
   `localStorage`, never a query string (query strings leak through `Referer`, history, and proxy logs), never a
-  cookie (cookies plus the current wildcard CORS would create CSRF exposure).
-- **CORS:** remove the unconditional `Access-Control-Allow-Origin: *` when a key is configured; the embedded UI is
-  same-origin and needs no CORS. If cross-origin UI hosting is required, allow an explicit origin list. This is a
-  security fix that should land with VJ-108, not after v0.2.0.
+  cookie (cookies plus an allow-listed cross-origin UI would create CSRF exposure — the reason the key never
+  travels in a cookie either).
+- **CORS — decided and implemented in step 4 (`p/vj215c`).** The unconditional `Access-Control-Allow-Origin: *`
+  is gone from `http_response` and from the SSE head. The embedded UI is same-origin and needs no CORS, so the
+  default is *no header at all*. A deployment that hosts the UI elsewhere lists exact origins:
+  `--cors-origin ORIGIN` (repeatable) > `VEGAJET_CORS_ORIGINS` (comma-separated) > the `cors_origins` config key,
+  one list wins as a whole, first layer that names one. Only a listed `Origin` gets the header (plus `Vary: Origin`);
+  `OPTIONS` is answered before the API-key check because a preflight carries no credentials, and it returns 204
+  with no CORS headers for an unlisted origin. Invalid entries (wildcard, path, non-http scheme) are exit 2 at
+  startup, so a typo cannot silently widen the policy.
 - **CSP:** `script-src 'self'`, no inline script or style, no `eval`, no external CDN. The page therefore works on
   an air-gapped LAN and cannot exfiltrate through a third-party script.
 - **XSS:** every server-derived string is inserted with `textContent`/`createTextNode`; the page contains no
@@ -289,17 +297,28 @@ owned by the backend lanes; the UI can land first with the "unavailable" states 
   "vram_used_bytes":0,"temp_c":41,"power_w":143.5,"ecc":{"ue":0,"ce":2}}]}
 
 // GET /vj/v1/advisor?goal=coding&limit=20
-{"catalog_version":"...","generated_at":"...","entries":[{"id":"...","family":"...","quant":"...",
-  "file_size_bytes":0,"min_cards":1,"predicted_tok_s":0,"score":0,"source":"...","source_date":"...",
-  "measured":true}]}
+// Step 4 (p/vj215c): the reference catalog ranked by the CPU planner — no signed catalog, so no provenance claim.
+{"source":"planner/catalog.cpp reference list ranked by the CPU planner; not the VJ-214 signed catalog ...",
+ "estimated":true,"measured":false,"scores_measured":false,"context":8192,
+ "hardware":{"cards":"mi50-32:3","arch":"gfx906","gpus":3,"vram_bytes":96000000000,
+             "aggregate_bw_gbs":2370,"ram_gb":128,"source":"estimated"},
+ "entries":[{"rank":1,"id":"qwen3-30b-a3b","family":"Qwen3-30B-A3B","fits":true,"quant":"Q6_K","prune":0,
+             "quality":0.997,"speed":0.90,"size_gb":24.6,"vram_gb":25.0,"offload_gb":0,"kv_gb":0.4,
+             "tok_s":235.3,"why":"fits on mi50-32:3 at 8192 ctx: Q6_K, ... (reference estimate, not measured)"},
+            {"rank":4,"id":"deepseek-v3-671b","family":"DeepSeek-V3 671B-A37B","fits":false,
+             "error":"...","why":"no plan on mi50-32:3: ..."}],
+ "recommended":"qwen3-30b-a3b","warnings":["every number is a CPU reference estimate ..."]}
+// Still open: the signed catalog with file sizes/scores/source dates, and POST /vj/v1/advisor/jobs.
 
 // POST /vj/v1/advisor/jobs  {"entry_id":"..."} -> {"job_id":"...","state":"queued"}
 // GET  /vj/v1/advisor/jobs/{id} -> {"state":"running","progress":0.4,"error":null,"model_id":null}
 
-// POST /vj/v1/plan
-{"model":"...","tp":3,"ctx":8192,"kv_bits":8,"goal":"coding"}
-// -> {"cards":[{"index":0,"weights_bytes":0,"kv_bytes":0,"workspace_bytes":0,"host_offload_bytes":0}],
-//     "tok_s":0,"warnings":[]}
+// POST /vj/v1/plan (step 4, p/vj215c) — the GET object, for a body the client chooses
+{"cards":"mi50-32:3","context":8192,"tp":3}
+// Every field optional. Unknown fields are a 400, so `goal` and `kv_bits` from the shape above are refused
+// rather than ignored: the reference solver derives tp from the card spec and plans FP16 KV only. A body over
+// 4096 bytes is a 413; `tp` must equal the card count of `cards` when both are present.
+// -> the same PlanReport as GET: {"model","cards","plan","placement","model_facts","warnings"}
 
 // GET /vj/v1/logs?since=0&limit=200
 {"next":200,"entries":[{"ts":"...","level":"info","event":"request","request_id":"...",
@@ -339,9 +358,16 @@ no dependencies, no external requests.
 - no external `src`/`href`, no inline `<script>`/`<style>`, no `on*=` handlers (CSP safety);
 - every `input`/`textarea`/`select` has an id and a matching `<label for>`;
 - every `$("id")` used by `app.js` exists in `index.html`;
-- every route literal in `app.js` (`/health`, `/v1/models`, `/v1/chat/completions`, `/v1/messages`, `/metrics`)
-  exists as a string in `core/server.cpp`, and the four routes the UI promises are all used;
+- every route literal in `app.js` (`/health`, `/v1/models`, `/v1/chat/completions`, `/v1/messages`, `/metrics`,
+  `/vj/v1/rig`, `/vj/v1/plan`, `/vj/v1/advisor`) exists as a string in `core/server.cpp`, and the routes the UI
+  promises are all used;
+- the Advisor pane renders a ranked table with the columns the route returns, a labelled cards/context form and
+  `role="status"`/`role="alert"` regions, and the Plan pane POSTs exactly `{cards, context}` — no inline handler;
 - the stylesheet has both color schemes, `:focus-visible`, and reduced-motion handling.
+
+`tests/python/test_advisor_catalog.py` (ctest `test_advisor_catalog`, registered by `cmake/lanes/ui_embed.cmake`)
+checks that the literal catalog key list in `cli/ui_api.cpp` and the entries of `planner/catalog.cpp` are the same
+keys in the same order, so a model added on one side cannot silently vanish from the ranking.
 
 `tests/test_server_ui.cpp` (registered as ctest `test_server_ui` by `cmake/lanes/ui_embed.cmake`) is the route
 test, CPU only and model-free: it boots `core/server` on an ephemeral loopback port with a stub `GenerateFn` and
@@ -885,7 +911,7 @@ Routes, all behind the existing API key (`api_key_authorized`, same rule as `/he
 |---|---|---|
 | `GET /vj/v1/rig` | `gpu_family::doctor_report_json(gpusel::sysfs_root(), model_id)` via `cli/ui_api.cpp` | Same object as `vegajet doctor --report` (schema_version 1, host.kernel, cards[].family/gfx_target/cu/vram_bytes/nominal, warnings) plus `model`. Inventory only. |
 | `GET /vj/v1/plan?cards=mi50-32:3` | `planning::inventory` + `planning::solve` + `pack::place` over the served model's GGUF metadata | 200 with `plan`/`placement`/`model_facts`; 400 bad SKU/spec; 404 no model (`--mock`); 422 metadata outside the reference solver; 501 no handler. `cards` default `mi50-32:3`. |
-| `GET /vj/v1/advisor?cards=…` | static body | **501 by decision**: ranking needs the VJ-214 signed catalog (file sizes, score provenance, source dates); the planner's built-in list is a labelled example, so ranking it would invent provenance. Body points at `tools/vegajet_fit.py` and `vegajet plan`. |
+| `GET /vj/v1/advisor?cards=…` | `cli/ui_api.cpp` `advisor_handler` (step 4) | Superseded in step 4: 200 with the reference catalog ranked by the CPU planner, one `why` per entry (§8 `p/vj215c`). The VJ-214 signed catalog stays the authority for measured scores. |
 | `GET /vj/v1/logs?since=SEQ&limit=N` | `core/log` ring (`vegajet::recent_logs`) | 512 records × 1 KiB cap, fed by the lines `log()` emits (same levels as stderr), `limit` clamped to the ring, `since` exclusive, `next` is the new cursor. `Bearer <token>` and `api_key`/`token`/`secret`/`password`/`authorization` values are replaced with `<redacted>` at retain time. |
 
 Decisions and why:
@@ -916,6 +942,72 @@ test_autopack_placement ... Passed # reference_plan still plans through the shar
 Not covered: the Plan page against a real GPU-served model (needs the rig), a real `--cards` sweep, and the
 advisor. Next step: `POST /vj/v1/plan` with `{model, cards, ctx, kv_bits}` (cached by that tuple) so the Plan page
 gets the slider, then the VJ-214 advisor ranking route.
+
+---
+
+### Done in branch `p/vj215c` (VJ-215 step 4: advisor, POST plan, CORS)
+
+What changed:
+
+| Area | Source | Notes |
+|---|---|---|
+| `GET /vj/v1/advisor?cards=&ctx=&limit=` | `cli/ui_api.cpp` (`advisor_handler`), `planning::catalog_model` + `planning::solve`, `autodef::host_ram_gb` | 200 with `source`/`hardware`/`entries`/`recommended`/`warnings`. One entry per `planner/catalog.cpp` model, `fits` first ordered by estimated quality then tok/s, refused entries after them with the solver's `error`. Every entry carries a one-sentence `why` built from the plan numbers. 400 for a bad card spec, `ctx` clamped to 512..1048576, `limit` to 1..20. `estimated/measured/scores_measured` say plainly that nothing was probed, downloaded or measured — this is **not** the VJ-214 signed catalog. |
+| `POST /vj/v1/plan` | `core/server.cpp` (`parse_plan_request`) + `cli/ui_api.cpp` (`plan_post_handler`) | Same object as the GET, from `{"cards","context","tp"}`. Validated server-side: body ≤ 4096 bytes (413), JSON object (400), unknown fields 400 (so `goal`/`kv_bits` are refused, not ignored), `context` 512..1048576 integer, `tp` 1..8 and equal to the card count of `cards`. GET and POST share `plan_body()`, so the two cannot drift. 501 without a handler, 404 on a `--mock` server. |
+| CORS | `core/cors.{hpp,cpp}` (new), `core/server.cpp`, `cli/serve_cmd.cpp`, `core/config.{hpp,cpp}` | The unconditional `Access-Control-Allow-Origin: *` is gone from `http_response` **and** the SSE head. Empty allow-list (default) = no header at all. `--cors-origin` (repeatable) > `VEGAJET_CORS_ORIGINS` > `cors_origins` file key, one list wins as a whole. Exact match only (`https://host:port`, no path, no wildcard — an invalid entry is exit 2 at startup). `Vary: Origin` on allowed responses; `OPTIONS` answered before the API-key check (a preflight carries no credentials) with 204 and CORS headers only for a listed origin. |
+| Advisor pane | `ui/index.html`, `ui/app.js`, `ui/style.css` | Cards + context form, a `#advisor-rank` table (rank, model, quant, VRAM, offload, tok/s, quality, why), the node's `source` line and `recommended` id, `role="status"`/`role="alert"` regions, no inline script or handler (CSP stays `script-src 'self'`). The Plan pane now POSTs `{cards, context}` and falls back to GET on 405/501. |
+| Tests | `tests/test_server_vj_api.cpp`, `tests/python/test_ui_static.py`, `tests/python/test_advisor_catalog.py` (new), `cmake/lanes/ui_embed.cmake` | See below. |
+
+Decisions and why:
+
+- **The advisor ranks the in-binary reference catalog, not `catalog/*.json`.** The C++ side has no reader for the
+  JSON catalog (no JSON dependency in `vegajet_core`, and `include/vegajet/planner.hpp` is frozen for this lane),
+  but `planning::catalog_model()` already carries the eight budgeted entries the planner itself uses. Ranking those
+  is the only version that cannot invent provenance, and the response says so in `source` and in `warnings`. A
+  literal key list in `cli/ui_api.cpp` mirrors `planner/catalog.cpp`; `test_advisor_catalog` fails if the two drift.
+- **`goal` and `kv_bits` are rejected, not ignored.** §1.4 lists them, but the reference solver derives `tp` from
+  the card spec and plans FP16 KV only. A silently ignored slider is worse than a documented 400 — the UI does not
+  send them, and the error names the accepted fields.
+- **`tp` is checked against `cards`.** `{"cards":"mi50-32:3","tp":2}` is a 400 with the card count in the message,
+  so the two numbers cannot disagree while both look authoritative.
+- **Preflight before the key, everything else after.** With an allow-list configured, a 401 on `OPTIONS` would make
+  every cross-origin UI unusable (browsers send no credentials on a preflight). `OPTIONS` returns no data, so
+  moving it above the key check leaks nothing; `GET`/`POST` keep the exact previous auth rule.
+- **One CORS list per deployment, not a merge.** Layers are chosen whole (flag, else env, else file) so a tightened
+  flag cannot be diluted by a stale file entry.
+- **The static assets stay CORS-free.** An allow-listed externally hosted UI loads its own copy of `ui/`; the
+  embedded one is same-origin by construction.
+
+Evidence (CPU, `build-lane`, `-DVEGAJET_CPU_ONLY=ON`):
+
+```
+$ ctest --test-dir build-lane -R '^(test_server_vj_api|test_server_ui|test_ui_static|test_advisor_catalog|infra_config|test_autopack_placement|test_gpu_family)$' --output-on-failure
+1/7 Test #159: test_gpu_family ..................   Passed    0.08 sec
+2/7 Test #163: infra_config .....................   Passed    0.01 sec
+3/7 Test #190: test_ui_static ...................   Passed    0.11 sec
+4/7 Test #191: test_server_ui ...................   Passed    0.01 sec
+5/7 Test #192: test_server_vj_api ...............   Passed    0.03 sec
+6/7 Test #193: test_advisor_catalog .............   Passed    0.09 sec
+7/7 Test #197: test_autopack_placement ..........   Passed    0.53 sec
+
+100% tests passed, 0 tests failed out of 7
+
+$ python3 tests/test_cli_reference.py
+Ran 4 tests in 0.104s
+OK (skipped=1)
+```
+
+`test_server_vj_api` now covers: GET plan/rig, POST plan 200 for `{cards,context}` and `{cards,tp}`, 400 for an
+unknown field / `goal` / `kv_bits` / `tp` mismatch / `context` out of range / a non-integer `context` / invalid
+JSON / an array body / an empty body, 413 for 5000 bytes, 404 on a `--mock` server for both verbs, 501 without a
+handler, advisor 200 with 8 ranked entries (fitting ranks contiguous from 1, quality never increasing down the
+list, `recommended` equal to the first entry, every entry explained), advisor 400 for a bad SKU, `limit` and `ctx`
+clamping, advisor POST 405, no `Access-Control-Allow-Origin` on any default response, an allow-list server that
+answers `Origin` and preflight (before the key check) only for the listed origin, and the `cors::` parse/precedence
+rules (wildcard, path, scheme, port rejected; flag > env > file).
+
+Not covered: the VJ-214 signed catalog, download/pack jobs (`POST /vj/v1/advisor/jobs`), the `goal`/`kv_bits`
+sliders, and a real GPU-served model. Next step: cache the plan by its `{cards,context,tp}` tuple so the Plan
+pane's slider does not re-read metadata, then serve the signed catalog and the job routes behind `--advisor-url`.
 
 ---
 

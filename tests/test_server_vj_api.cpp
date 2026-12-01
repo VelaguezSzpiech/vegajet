@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// VJ-215 step 3: the /vj/v1/* JSON routes the web UI pages read, on loopback, CPU only.
+// VJ-215 step 3/4: the /vj/v1/* JSON routes the web UI pages read, on loopback, CPU only.
 //
 // Boots core/server with the real route bodies (cli/ui_api.hpp) against the sysfs fixtures and a synthetic GGUF:
 // GET /vj/v1/rig returns the doctor --report object for the configured root plus the served model; GET /vj/v1/plan
-// answers from the model metadata (200, 400 on a bad cards spec, 422 on unreadable metadata, 404 without a model);
-// GET /vj/v1/advisor is an explicit 501 with the CLI pointer; GET /vj/v1/logs reads the core/log ring and never
-// returns a Bearer token or a key/token value. Every route stays behind the API key, HEAD has no body, POST is 405.
+// answers from the model metadata (200, 400 on a bad cards spec, 422 on unreadable metadata, 404 without a model)
+// and POST /vj/v1/plan answers the same object for a checked {"cards","context","tp"} body (400 unknown field,
+// 413 oversized, 501 no handler); GET /vj/v1/advisor ranks the built-in reference catalog with an explanation per
+// entry; GET /vj/v1/logs reads the core/log ring and never returns a Bearer token or a key/token value. CORS: no
+// wildcard, no header by default, an exact allow-list only. Every route stays behind the API key, HEAD has no body.
 #include "cli/ui_api.hpp"
+#include "core/cors.hpp"
 #include "core/json_lite.hpp"
 #include "core/log.hpp"
 #include "core/server.hpp"
@@ -74,10 +77,13 @@ std::string header(const Resp& r, const std::string& name) {
     return it == r.headers.end() ? std::string() : it->second;
 }
 
-Resp request(uint16_t port, const std::string& method, const std::string& path, const std::string& extra = "") {
+Resp request(uint16_t port, const std::string& method, const std::string& path, const std::string& extra = "",
+             const std::string& body = "") {
     const int fd = connect_local(port);
     VJ_CHECK(fd >= 0);
-    send_str(fd, method + " " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" + extra + "\r\n");
+    std::string req_head = method + " " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" + extra;
+    if (!body.empty()) req_head += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    send_str(fd, req_head + "\r\n" + body);
     std::string buf;
     char tmp[8192];
     size_t hdr_end;
@@ -102,23 +108,23 @@ Resp request(uint16_t port, const std::string& method, const std::string& path, 
         r.headers[k] = line.substr(line.find_first_not_of(' ', c + 1));
         pos = e;
     }
-    std::string body = buf.substr(hdr_end + 4);
+    std::string resp_body = buf.substr(hdr_end + 4);
     if (r.headers.count("content-length")) {
         const size_t len = std::stoul(r.headers["content-length"]);
-        while (body.size() < len) {
+        while (resp_body.size() < len) {
             const ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
             if (n <= 0) break;
-            body.append(tmp, static_cast<size_t>(n));
+            resp_body.append(tmp, static_cast<size_t>(n));
         }
-        body.resize(std::min(body.size(), len));
+        resp_body.resize(std::min(resp_body.size(), len));
     } else {  // close-delimited bodies
         while (true) {
             const ssize_t n = ::recv(fd, tmp, sizeof(tmp), 0);
             if (n <= 0) break;
-            body.append(tmp, static_cast<size_t>(n));
+            resp_body.append(tmp, static_cast<size_t>(n));
         }
     }
-    r.body = std::move(body);
+    r.body = std::move(resp_body);
     ::close(fd);
     return r;
 }
@@ -181,7 +187,9 @@ int main(int argc, char** argv) {
     opt.host = "127.0.0.1";
     opt.model_id = "test-model";
     opt.rig_json = cli::rig_handler(fixtures + "/mi50_32_x1", opt.model_id);
-    opt.plan_json = cli::plan_handler(model, opt.model_id);
+    opt.plan_json = cli::plan_handler(model, opt.model_id, "mi50-32:3");
+    opt.plan_post = cli::plan_post_handler(model, opt.model_id, "mi50-32:3");
+    opt.advisor_json = cli::advisor_handler("mi50-32:3");
     const uint16_t port = start_server(opt);
 
     // ---- GET /vj/v1/rig: the doctor report for the fixture root, plus the served model.
@@ -235,29 +243,179 @@ int main(int argc, char** argv) {
     no_model.port = 0;
     no_model.host = "127.0.0.1";
     no_model.model_id = "mock";
-    no_model.plan_json = cli::plan_handler("", no_model.model_id);
+    no_model.plan_json = cli::plan_handler("", no_model.model_id, "mi50-32:3");
+    no_model.plan_post = cli::plan_post_handler("", no_model.model_id, "mi50-32:3");
     const uint16_t nport = start_server(no_model);
     const Resp missing = request(nport, "GET", "/vj/v1/plan?cards=mi50-32:1");
     VJ_CHECK(missing.status == 404);
     VJ_CHECK(missing.body.find("no model loaded") != std::string::npos);
+    const Resp missing_post =
+        request(nport, "POST", "/vj/v1/plan", "Content-Type: application/json\r\n", "{\"cards\":\"mi50-32:1\"}");
+    VJ_CHECK(missing_post.status == 404);
+    VJ_CHECK(missing_post.body.find("no model loaded") != std::string::npos);
     // no rig handler on that server: an explicit 501, not a 404 from the router
     const Resp unconfigured = request(nport, "GET", "/vj/v1/rig");
     VJ_CHECK(unconfigured.status == 501);
     VJ_CHECK(unconfigured.body.find("not_implemented") != std::string::npos);
+    // no advisor handler: 501 rather than an empty table.
+    const Resp advisor_unconfigured = request(nport, "GET", "/vj/v1/advisor");
+    VJ_CHECK(advisor_unconfigured.status == 501);
+    VJ_CHECK(advisor_unconfigured.body.find("advisor") != std::string::npos);
 
-    // ---- GET /vj/v1/advisor: not built in this step; the body points at the CLI instead of pretending.
-    const Resp advisor = request(port, "GET", "/vj/v1/advisor?cards=mi50-32:3");
-    VJ_CHECK(advisor.status == 501);
-    VJ_CHECK(advisor.body.find("tools/vegajet_fit.py") != std::string::npos);
+    // ---- POST /vj/v1/plan: a checked body, same object as the GET, unknown fields refused.
+    const std::string json_ct = "Content-Type: application/json\r\n";
+    const Resp post_plan = request(port, "POST", "/vj/v1/plan", json_ct, "{\"cards\":\"mi50-32:1\",\"context\":4096}");
+    VJ_CHECK(post_plan.status == 200);
+    VJ_CHECK(header(post_plan, "cache-control") == "no-store");
+    const json::Value post_json = parse_body(post_plan);
+    VJ_CHECK(body_string(post_json, "cards") == "mi50-32:1");
+    VJ_CHECK(post_json.get("placement")->get("cards")->arr.size() == 1);
+    VJ_CHECK(post_json.get("model_facts")->get("context_tokens")->num == 4096.0);
+    VJ_CHECK(post_json.get("placement")->get("context")->num == 4096.0);
+    // tp must agree with the card count, and both tp-only and cards-only bodies work.
+    VJ_CHECK(request(port, "POST", "/vj/v1/plan", json_ct, "{\"cards\":\"mi50-32:3\",\"tp\":3}").status == 200);
+    const Resp tp_mismatch = request(port, "POST", "/vj/v1/plan", json_ct, "{\"cards\":\"mi50-32:3\",\"tp\":2}");
+    VJ_CHECK(tp_mismatch.status == 400);
+    VJ_CHECK(tp_mismatch.body.find("must equal the card count") != std::string::npos);
+    // Unknown and not-yet-implemented fields are refused instead of silently ignored.
+    for (const char* body : {"{\"goal\":\"coding\"}", "{\"kv_bits\":8}", "{\"cards\":\"mi50-32:3\",\"extra\":1}"}) {
+        const Resp unknown = request(port, "POST", "/vj/v1/plan", json_ct, body);
+        VJ_CHECK(unknown.status == 400);
+        VJ_CHECK(unknown.body.find("unknown field") != std::string::npos);
+    }
+    // Bounded inputs: odd JSON, empty body, an out-of-range context and an oversized body.
+    VJ_CHECK(request(port, "POST", "/vj/v1/plan", json_ct, "{").status == 400);
+    VJ_CHECK(request(port, "POST", "/vj/v1/plan", json_ct, "").status == 400);
+    VJ_CHECK(request(port, "POST", "/vj/v1/plan", json_ct, "[1,2]").status == 400);
+    VJ_CHECK(request(port, "POST", "/vj/v1/plan", json_ct, "{\"context\":1}").status == 400);
+    VJ_CHECK(request(port, "POST", "/vj/v1/plan", json_ct, "{\"context\":8192.5}").status == 400);
+    VJ_CHECK(request(port, "POST", "/vj/v1/plan", json_ct, "{\"cards\":\"h100:1\"}").status == 400);
+    const Resp too_big =
+        request(port, "POST", "/vj/v1/plan", json_ct, "{\"cards\":\"" + std::string(5000, 'a') + "\"}");
+    VJ_CHECK(too_big.status == 413);
+    VJ_CHECK(too_big.body.find("larger than 4096 bytes") != std::string::npos);
+    // An unknown route still refuses POST with an explicit Allow header.
+    const Resp post_rig = request(port, "POST", "/vj/v1/rig", "Content-Length: 0\r\n");
+    VJ_CHECK(post_rig.status == 405 && header(post_rig, "allow") == "GET, HEAD");
 
-    // ---- HEAD has headers only; POST and unknown paths are refused before any handler runs.
+    // ---- GET /vj/v1/advisor: the reference catalog ranked by the planner, explanations included.
+    const Resp advisor = request(port, "GET", "/vj/v1/advisor?cards=mi50-32:3&ctx=8192");
+    VJ_CHECK(advisor.status == 200);
+    VJ_CHECK(header(advisor, "content-type") == "application/json");
+    VJ_CHECK(header(advisor, "cache-control") == "no-store");
+    const json::Value advisor_json = parse_body(advisor);
+    VJ_CHECK(advisor_json.get("estimated") && advisor_json.get("estimated")->b);
+    VJ_CHECK(advisor_json.get("measured") && !advisor_json.get("measured")->b);
+    VJ_CHECK(advisor_json.get("hardware") && body_string(*advisor_json.get("hardware"), "cards") == "mi50-32:3");
+    VJ_CHECK(advisor_json.get("hardware")->get("gpus")->num == 3.0);
+    VJ_CHECK(advisor_json.get("context")->num == 8192.0);
+    const auto* entries = advisor_json.get("entries");
+    VJ_CHECK(entries && entries->is_array() && entries->arr.size() == 8); // the reference catalog size
+    size_t fitting = 0, refused = 0;
+    for (const auto& entry : entries->arr) {
+        VJ_CHECK(entry.get("id") && entry.get("id")->is_string());
+        VJ_CHECK(entry.get("why") && entry.get("why")->is_string() && !entry.get("why")->str.empty());
+        VJ_CHECK(entry.get("fits") && entry.get("fits")->is_bool());
+        if (entry.get("fits")->b) {
+            ++fitting;
+            VJ_CHECK(entry.get("quant") && entry.get("quant")->is_string());
+            VJ_CHECK(entry.get("tok_s") && entry.get("tok_s")->is_number());
+            VJ_CHECK(entry.get("quality") && entry.get("quality")->is_number());
+            VJ_CHECK(entry.get("rank")->num == static_cast<double>(fitting)); // fitting entries rank from 1
+        } else {
+            ++refused;
+            VJ_CHECK(entry.get("error") && entry.get("error")->is_string() && !entry.get("error")->str.empty());
+        }
+    }
+    VJ_CHECK(fitting >= 1 && fitting + refused == 8);
+    // Ranked: quality never increases down the list.
+    for (size_t i = 1; i < fitting; ++i)
+        VJ_CHECK(entries->arr[i - 1].get("quality")->num >= entries->arr[i].get("quality")->num);
+    VJ_CHECK(advisor_json.get("recommended") && advisor_json.get("recommended")->is_string());
+    VJ_CHECK(body_string(advisor_json, "recommended") == entries->arr[0].get("id")->str);
+    // Cards and context are bounded the same way as the plan route; limit caps the list.
+    VJ_CHECK(request(port, "GET", "/vj/v1/advisor?cards=h100:1").status == 400);
+    const json::Value limited = parse_body(request(port, "GET", "/vj/v1/advisor?limit=2"));
+    VJ_CHECK(limited.get("entries")->arr.size() == 2);
+    VJ_CHECK(parse_body(request(port, "GET", "/vj/v1/advisor?ctx=1")).get("context")->num == 512.0);
+    const Resp post_advisor = request(port, "POST", "/vj/v1/advisor");
+    VJ_CHECK(post_advisor.status == 405 && header(post_advisor, "allow") == "GET, HEAD");
+
+    // ---- CORS: no wildcard, same-origin only by default, an exact allow-list opts in.
+    const std::string evil_origin = "Origin: http://evil.test\r\n";
+    VJ_CHECK(header(request(port, "GET", "/health", evil_origin), "access-control-allow-origin").empty());
+    VJ_CHECK(header(request(port, "GET", "/vj/v1/rig"), "access-control-allow-origin").empty());
+    VJ_CHECK(request(port, "GET", "/health").body.find("*") == std::string::npos);
+    const Resp preflight_default = request(port, "OPTIONS", "/v1/chat/completions", evil_origin);
+    VJ_CHECK(preflight_default.status == 204);
+    VJ_CHECK(header(preflight_default, "access-control-allow-origin").empty());
+    VJ_CHECK(header(preflight_default, "access-control-allow-methods").find("POST") != std::string::npos);
+    // The old unconditional wildcard is gone: no response carries a CORS header unless the origin is listed.
+    VJ_CHECK(header(request(port, "GET", "/vj/v1/advisor"), "access-control-allow-origin").empty());
+
+    ServerOptions scoped;
+    scoped.port = 0;
+    scoped.host = "127.0.0.1";
+    scoped.model_id = "test-model";
+    scoped.api_key = "test-key";
+    scoped.cors_origins = {"http://ui.test:3000"};
+    scoped.rig_json = cli::rig_handler(fixtures + "/mi50_32_x1", scoped.model_id);
+    const uint16_t cport = start_server(scoped);
+    const std::string allowed_origin = "Origin: http://ui.test:3000\r\n";
+    const Resp allowed = request(cport, "GET", "/vj/v1/rig", allowed_origin + "Authorization: Bearer test-key\r\n");
+    VJ_CHECK(allowed.status == 200);
+    VJ_CHECK(header(allowed, "access-control-allow-origin") == "http://ui.test:3000");
+    VJ_CHECK(header(allowed, "vary").find("Origin") != std::string::npos);
+    const Resp other = request(cport, "GET", "/vj/v1/rig", evil_origin + "Authorization: Bearer test-key\r\n");
+    VJ_CHECK(other.status == 200);
+    VJ_CHECK(header(other, "access-control-allow-origin").empty());
+    // A preflight carries no credentials: it must be answered before the key check, for a listed origin only.
+    const Resp preflight = request(cport, "OPTIONS", "/v1/chat/completions", allowed_origin);
+    VJ_CHECK(preflight.status == 204);
+    VJ_CHECK(header(preflight, "access-control-allow-origin") == "http://ui.test:3000");
+    VJ_CHECK(header(preflight, "access-control-allow-headers").find("Authorization") != std::string::npos);
+    const Resp preflight_evil = request(cport, "OPTIONS", "/v1/chat/completions", evil_origin);
+    VJ_CHECK(preflight_evil.status == 204);
+    VJ_CHECK(header(preflight_evil, "access-control-allow-origin").empty());
+
+    // ---- cors::parse_list / resolve: exact origins only, flag > env > file.
+    {
+        std::vector<std::string> list;
+        std::string cerr;
+        VJ_CHECK(cors::parse_list(" https://a.test:8443 , https://a.test:8443,http://b.test/ ", list, &cerr));
+        VJ_CHECK(list.size() == 2 && list[0] == "https://a.test:8443" && list[1] == "http://b.test");
+        list.clear();
+        VJ_CHECK(cors::parse_list("", list, &cerr) && list.empty());
+        for (const char* bad : {"*", "https://a.test/path", "ftp://a.test", "https://a.test:0", "https://a.test:*"}) {
+            list.clear();
+            VJ_CHECK(!cors::parse_list(bad, list, &cerr) && !cerr.empty());
+        }
+        cors::Layers layers;
+        layers.file = "https://file.test";
+        layers.env = "https://env.test";
+        layers.flag = "https://flag.test";
+        std::string source;
+        VJ_CHECK(cors::resolve(layers, list, &source, &cerr) && source == "flag" && list.size() == 1 &&
+                 list[0] == "https://flag.test");
+        VJ_CHECK(cors::resolve(layers, list, &source, &cerr) && cors::allowed(list, "https://flag.test"));
+        VJ_CHECK(!cors::allowed(list, "https://flag.test.evil"));
+        layers.flag.clear();
+        VJ_CHECK(cors::resolve(layers, list, &source, &cerr) && source == "env" && list[0] == "https://env.test");
+        layers.env.clear();
+        VJ_CHECK(cors::resolve(layers, list, &source, &cerr) && source == "file");
+        layers.file.clear();
+        VJ_CHECK(cors::resolve(layers, list, &source, &cerr) && source.empty() && list.empty());
+        layers.flag = "not-an-origin";
+        VJ_CHECK(!cors::resolve(layers, list, &source, &cerr)); // a bad flag never falls through to the next layer
+    }
+
+    // ---- HEAD has headers only; unknown paths are refused before any handler runs.
     const Resp head = request(port, "HEAD", "/vj/v1/rig");
     VJ_CHECK(head.status == 200);
     VJ_CHECK(head.body.empty());
     VJ_CHECK(std::stoul(header(head, "content-length")) == rig.body.size());
-    const Resp post = request(port, "POST", "/vj/v1/rig");
-    VJ_CHECK(post.status == 405 && header(post, "allow") == "GET, HEAD");
     VJ_CHECK(request(port, "GET", "/vj/v1/nope").status == 404);
+    VJ_CHECK(request(port, "POST", "/vj/v1/nope", json_ct, "{}").status == 405);
 
     // ---- GET /vj/v1/logs: the retained tail, with secrets removed.
     const Resp first_logs = request(port, "GET", "/vj/v1/logs?since=0&limit=50");
@@ -325,15 +483,22 @@ int main(int argc, char** argv) {
     keyed.model_id = "test-model";
     keyed.api_key = "test-key";
     keyed.rig_json = cli::rig_handler(fixtures + "/mi50_32_x1", keyed.model_id);
-    keyed.plan_json = cli::plan_handler(model, keyed.model_id);
+    keyed.plan_json = cli::plan_handler(model, keyed.model_id, "mi50-32:3");
     const uint16_t kport = start_server(keyed);
     for (const char* path : {"/vj/v1/rig", "/vj/v1/plan?cards=mi50-32:1", "/vj/v1/advisor", "/vj/v1/logs"})
         VJ_CHECK(request(kport, "GET", path).status == 401);
+    // POST /vj/v1/plan with no handler configured is a 501, and the key check comes first.
+    VJ_CHECK(request(kport, "POST", "/vj/v1/plan", "Content-Type: application/json\r\n", "{}").status == 401);
     const std::string bearer = "Authorization: Bearer " + std::string("test-key") + "\r\n";
     VJ_CHECK(request(kport, "GET", "/vj/v1/rig", bearer).status == 200);
+    const Resp post_unset = request(kport, "POST", "/vj/v1/plan", bearer + "Content-Type: application/json\r\n",
+                                    "{\"cards\":\"mi50-32:1\"}");
+    VJ_CHECK(post_unset.status == 501);
+    VJ_CHECK(post_unset.body.find("plan data source is not configured") != std::string::npos);
     VJ_CHECK(request(kport, "GET", "/vj/v1/logs", "Authorization: Bearer wrong\r\n").status == 401);
 
-    std::printf("test_server_vj_api: ok (rig+plan 200 with fixtures, 404 no model, 400/422 errors, advisor 501, "
+    std::printf("test_server_vj_api: ok (rig 200, plan GET+POST with checked bodies (400/413/422/404/501), "
+                "advisor ranking with explanations, CORS allow-list without wildcard, "
                 "logs ring %zu with redaction, key-gated, HEAD/405/404)\n",
                 kLogRingCapacity);
     return 0;

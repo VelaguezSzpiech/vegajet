@@ -11,9 +11,14 @@
 //                                parser; Anthropic request / response / SSE event shapes and error bodies
 //   GET  /vj/v1/rig              hardware inventory for the Rig page (doctor --report JSON, ServerOptions::rig_json)
 //   GET  /vj/v1/plan?cards=SPEC  CPU planner result for the served model (ServerOptions::plan_json)
-//   GET  /vj/v1/advisor?cards=.. 501 until the VJ-214 signed catalog is served (see the body)
+//   POST /vj/v1/plan             same object for an explicit {"cards","context","tp"} body (ServerOptions::plan_post)
+//   GET  /vj/v1/advisor?cards=..  ranked catalog recommendations (ServerOptions::advisor_json)
 //   GET  /vj/v1/logs?since=SEQ&limit=N  retained log tail (core/log ring), secrets redacted
 // The /vj/v1/* data routes sit behind the same API key as /health, /v1/* and /metrics.
+//
+// CORS: no `Access-Control-Allow-Origin` header is sent by default (the embedded UI is same-origin). Set
+// ServerOptions::cors_origins to an exact origin allow-list to serve a separately hosted UI; a preflight from any
+// other origin is a 403 and no other response carries the header. The old unconditional `*` is gone.
 //
 // Threads: one epoll I/O thread (accept, parse, small responses, keep-alive) and one generation worker. A GPU engine
 // runs one sequence at a time, so requests queue FIFO (up to max_queue; beyond that 503 + Retry-After).
@@ -79,7 +84,24 @@ struct UiBody {
     int status = 200;
     std::string json;  // a complete JSON object; keep the error shape identical to the other routes
 };
-using UiHandler = std::function<UiBody(std::string_view query)>;
+// One /vj/v1/* request: the raw query string and, for POST, the request body (already size-checked by the caller).
+struct UiRequest {
+    std::string_view query;
+    std::string_view body;
+};
+using UiHandler = std::function<UiBody(const UiRequest&)>;
+
+// POST /vj/v1/plan body, parsed and validated by the server (see parse_plan_request in core/server.cpp):
+// `{"cards":"mi50-32:3","context":8192,"tp":3}` — every field optional, unknown fields are a 400, `tp` must equal
+// the card count of `cards` when both are given. `goal`/`kv_bits` from the UI contract are NOT accepted yet: the
+// reference solver derives tp from the card spec and plans FP16 KV only, so accepting them would be a no-op that
+// looks like a promise. The handler therefore only sees checked values.
+struct PlanRequest {
+    std::string cards;    // empty: the handler's default spec
+    uint32_t context = 0; // 0: the handler's default context
+    uint32_t tp = 0;      // 0: derived from `cards`
+};
+using PlanPostHandler = std::function<UiBody(const PlanRequest&)>;
 
 // Value of `name` in a raw query string; percent-decoded, empty when absent or malformed.
 inline std::string query_param(std::string_view query, std::string_view name) {
@@ -136,8 +158,12 @@ struct ServerOptions {
     bool parse_reasoning = true;        // split a leading <think>...</think> into reasoning_content
     size_t workers = 1;                 // concurrent generations (> 1 needs a GenerateFn that is safe to call concurrently)
     std::function<std::string()> metrics_text;  // set: GET /metrics serves it (Prometheus text, core/metrics)
+    // CORS allow-list: exact origins (`https://host:port`), empty by default = same-origin only, no CORS header.
+    std::vector<std::string> cors_origins;
     UiHandler rig_json;                         // set: GET /vj/v1/rig serves it; unset: 501
     UiHandler plan_json;                        // set: GET /vj/v1/plan serves it; unset: 501
+    PlanPostHandler plan_post;                  // set: POST /vj/v1/plan serves it; unset: 501
+    UiHandler advisor_json;                     // set: GET /vj/v1/advisor serves it; unset: 501
 };
 
 // Stop-sequence matcher with UTF-8 holdback (exposed for tests and for non-HTTP front ends).

@@ -13,7 +13,7 @@ info:
     * `POST /v1/chat/completions` (JSON or SSE)
     * `POST /v1/messages` (Anthropic Messages, JSON or SSE)
     * `GET /metrics` (Prometheus text when metrics are enabled)
-    * `GET /vj/v1/rig`, `GET /vj/v1/plan`, `GET /vj/v1/advisor`, `GET /vj/v1/logs`
+    * `GET /vj/v1/rig`, `GET|POST /vj/v1/plan`, `GET /vj/v1/advisor`, `GET /vj/v1/logs`
       (the web UI's data routes; same API key as the routes above)
 
     `POST /v1/completions` and `POST /v1/embeddings` are roadmap items from
@@ -267,25 +267,127 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "501":
           $ref: "#/components/responses/NotImplemented"
-  /vj/v1/advisor:
-    get:
+    post:
       tags: [ui]
-      operationId: getAdvisor
-      summary: Ranked catalog entries (not implemented in this build)
+      operationId: postPlan
+      summary: CPU planner result for an explicit request body
       description: |
-        Always `501` today. Ranking needs the signed VJ-214 catalog with file
-        sizes, score provenance and source dates; guessing it from the planner's
-        example list would invent provenance. The body names the CLI paths that do
-        answer the question (`tools/vegajet_fit.py`, `vegajet plan`).
+        The same object `GET /vj/v1/plan` returns, for a body the client chooses.
+        The body is validated before the planner runs: at most 4096 bytes (`413`
+        above), a JSON object (`400` otherwise), and only the fields below — an
+        unknown field is a `400`, so a misspelt or not-yet-implemented slider
+        (`goal`, `kv_bits`) is refused instead of silently ignored. `tp` must
+        equal the card count of `cards` when both are present: the reference
+        solver derives tensor parallelism from the card spec and plans FP16 KV
+        only. `Cache-Control: no-store`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanRequest"
+            examples:
+              threeMi50:
+                value: {"cards": "mi50-32:3", "context": 8192}
+              oneCardSmallContext:
+                value: {"cards": "mi50-32:1", "context": 4096, "tp": 1}
       responses:
-        "401":
-          description: An API key is configured and the request did not send it.
-        "501":
-          description: Not implemented; the error message points at the CLI.
+        "200":
+          description: Planner result, model facts and per-card placement.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanReport"
+        "400":
+          description: |
+            Invalid JSON, an unknown field, a malformed value, a bad card SKU, or
+            a `tp` that disagrees with `cards`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: An API key is configured and the request did not send it.
+        "404":
+          description: |
+            No model loaded (a `--mock` server): there is no metadata to plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: The request body is larger than 4096 bytes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The model metadata cannot be planned (unsupported KV layout, unknown tensor type).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /vj/v1/advisor:
+    get:
+      tags: [ui]
+      operationId: getAdvisor
+      summary: Reference catalog ranked for this rig
+      description: |
+        Ranks the built-in `planner/catalog.cpp` reference list with the same CPU
+        solver as `/vj/v1/plan`: one entry per catalog model, fitting entries
+        first by estimated quality then speed, the entries the solver refuses
+        after them with the reason. Each entry carries a one-sentence `why`.
+
+        Every number is an estimate over SKU tables (`estimated: true`,
+        `measured: false`, `scores_measured: false`): nothing is probed,
+        downloaded or measured. This is NOT the VJ-214 signed catalog — file
+        sizes, score provenance and source dates come from there once it is
+        served; until then `tools/vegajet_fit.py` and `vegajet plan` stay
+        authoritative. `Cache-Control: no-store`.
+      parameters:
+        - name: cards
+          in: query
+          required: false
+          description: |
+            SKU list, as on `/vj/v1/plan`; defaults to the cards this process may use.
+          schema:
+            type: string
+            default: mi50-32:3
+        - name: ctx
+          in: query
+          required: false
+          description: Context tokens, clamped to 512..1048576.
+          schema:
+            type: integer
+            default: 32768
+        - name: limit
+          in: query
+          required: false
+          description: Maximum entries returned, clamped to 1..20.
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Ranked entries plus the hardware the ranking used.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdvisorReport"
+        "400":
+          description: Unknown card SKU, malformed spec or more than eight cards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: An API key is configured and the request did not send it.
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
   /vj/v1/logs:
     get:
       tags: [ui]
@@ -1063,6 +1165,118 @@ components:
           type: array
           items:
             type: string
+    PlanRequest:
+      type: object
+      description: |
+        `POST /vj/v1/plan` body. Every field is optional; an unknown field is a
+        `400`. Fields from the UI contract that this solver cannot honour yet are
+        deliberately absent: `goal` (VJ-214 `vegajet fit --goal`) and `kv_bits`
+        (the reference solver plans FP16 KV only).
+      additionalProperties: false
+      properties:
+        cards:
+          type: string
+          maxLength: 96
+          description: Card spec, e.g. `mi50-32:3` or `mi50-16,mi50-32`.
+        context:
+          type: integer
+          minimum: 512
+          maximum: 1048576
+          description: Context tokens for the plan; absent keeps the planner default.
+        tp:
+          type: integer
+          minimum: 1
+          maximum: 8
+          description: |
+            Must equal the card count of `cards` when both are given; the solver
+            derives tensor parallelism from the card spec.
+    AdvisorReport:
+      type: object
+      required: [source, estimated, measured, context, hardware, entries, warnings]
+      properties:
+        source:
+          type: string
+          description: Which catalog was ranked and what it is not (the VJ-214 signed catalog).
+        estimated:
+          type: boolean
+          const: true
+        measured:
+          type: boolean
+          const: false
+        scores_measured:
+          type: boolean
+          const: false
+        context:
+          type: integer
+        hardware:
+          type: object
+          properties:
+            cards:
+              type: string
+            arch:
+              type: string
+            gpus:
+              type: integer
+            vram_bytes:
+              type: integer
+            aggregate_bw_gbs:
+              type: number
+            ram_gb:
+              type: number
+            source:
+              type: string
+        recommended:
+          description: Id of the best fitting entry, or null when nothing fits.
+          oneOf:
+            - type: string
+            - type: "null"
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdvisorEntry"
+        warnings:
+          type: array
+          items:
+            type: string
+    AdvisorEntry:
+      type: object
+      required: [rank, id, family, fits, why]
+      properties:
+        rank:
+          type: integer
+          description: 1-based among fitting entries, in display order.
+        id:
+          type: string
+        family:
+          type: string
+        fits:
+          type: boolean
+        quant:
+          type: string
+          description: Present when `fits`; the quant the solver chose for this rig.
+        prune:
+          type: number
+        quality:
+          type: number
+          description: Estimated quality ratio, 0..1 (never measured).
+        speed:
+          type: number
+        size_gb:
+          type: number
+        vram_gb:
+          type: number
+        offload_gb:
+          type: number
+        kv_gb:
+          type: number
+        tok_s:
+          type: number
+        error:
+          type: string
+          description: Present when `fits` is false; why the solver refused this model.
+        why:
+          type: string
+          description: One sentence built from the plan numbers.
     PlannerResult:
       type: object
       description: |

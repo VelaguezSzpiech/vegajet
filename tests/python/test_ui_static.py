@@ -23,7 +23,8 @@ SERVER = ROOT / "core" / "server.cpp"
 
 # Quotes around a path literal: "/health", '/v1/models', `/metrics`.
 ROUTE_LITERAL = re.compile(r"""(['"`])(/[A-Za-z0-9][^'"`\s]*)\1""")
-REQUIRED_ROUTES = {"/health", "/v1/models", "/v1/chat/completions", "/metrics"}
+REQUIRED_ROUTES = {"/health", "/v1/models", "/v1/chat/completions", "/metrics",
+                   "/vj/v1/rig", "/vj/v1/plan", "/vj/v1/advisor"}
 
 
 class UiAssetsTest(unittest.TestCase):
@@ -83,6 +84,37 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn("prefers-color-scheme: dark", css)
         self.assertIn(":focus-visible", css)
         self.assertIn("prefers-reduced-motion", css)
+
+    def test_advisor_pane_renders_the_ranked_catalog(self):
+        html = (UI / "index.html").read_text(encoding="utf-8")
+        js = (UI / "app.js").read_text(encoding="utf-8")
+        pane = html[html.index('id="page-advisor"') : html.index('id="page-plan"')]
+        # A table the script fills, a form it submits, and a live region for the node's answer.
+        self.assertIn('id="advisor-rank"', pane)
+        self.assertIn("<thead>", pane)
+        for heading in ("Rank", "Model", "Quant", "VRAM GB", "tok/s", "Why"):
+            self.assertIn(f">{heading}</th>", pane)
+        self.assertIn('id="advisor-form"', pane)
+        self.assertIn('id="advisor-cards"', pane)
+        self.assertIn('id="advisor-ctx"', pane)
+        self.assertIn('role="status"', pane)
+        self.assertIn('role="alert"', pane)
+        # The pane reads the route and builds its query without inline script.
+        self.assertIn("ROUTES.advisor", js)
+        self.assertRegex(js, r"advisor-rank")
+        self.assertNotRegex(html, r"\son[a-z]+\s*=", "inline event handler breaks the CSP")
+
+    def test_plan_pane_posts_a_bounded_body(self):
+        js = (UI / "app.js").read_text(encoding="utf-8")
+        html = (UI / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="plan-ctx"', html)
+        start = js.index("async function loadPlan()")
+        block = js[start : js.index("async function ", start + 10)]
+        self.assertIn('method: "POST"', block)
+        self.assertIn("ROUTES.plan", block)
+        # Only the fields the server accepts: a stray key would be a 400, not a silent no-op.
+        self.assertIn("JSON.stringify({ cards: cards, context: Number(ctx) })", block)
+        self.assertIn('headers: { "Content-Type": "application/json" }', block)
 
 
 class UiRoutesTest(unittest.TestCase):

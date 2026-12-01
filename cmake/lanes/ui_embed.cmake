@@ -46,6 +46,7 @@ set_tests_properties(test_server_ui PROPERTIES TIMEOUT 120)
 # cli/ui_api.cpp so vegajet_core keeps no planner/hardware dependency: vj_planner, vj_gpu_family and the
 # metadata-only placement are linked into vegajet_cli (and therefore into this route test) instead.
 target_sources(vegajet_cli PRIVATE ${CMAKE_SOURCE_DIR}/cli/ui_api.cpp)
+target_sources(vegajet_core PRIVATE ${CMAKE_SOURCE_DIR}/core/cors.cpp)
 target_link_libraries(vegajet_cli PUBLIC vj_planner vj_gpu_family vj_placement)
 
 add_executable(test_server_vj_api tests/test_server_vj_api.cpp)
@@ -53,3 +54,13 @@ target_link_libraries(test_server_vj_api PRIVATE vegajet_cli Threads::Threads)
 target_compile_options(test_server_vj_api PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_server_vj_api COMMAND test_server_vj_api ${CMAKE_SOURCE_DIR}/tests/fixtures/sysfs)
 set_tests_properties(test_server_vj_api PROPERTIES TIMEOUT 120)
+
+# The advisor ranks the reference catalog from a literal key list; this keeps it in step with planner/catalog.cpp.
+if(Python3_FOUND)
+    add_test(NAME test_advisor_catalog
+             COMMAND Python3::Interpreter -m unittest tests.python.test_advisor_catalog
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(test_advisor_catalog PROPERTIES
+                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1"
+                         LABELS "ui")
+endif()

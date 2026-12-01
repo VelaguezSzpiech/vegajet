@@ -279,6 +279,10 @@ pre.logs {
 .inline-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; }
 .inline-form label { font-size: 13px; font-weight: 600; color: var(--fg-muted); }
 .inline-form input { width: 12rem; font-family: var(--mono); }
+.inline-form input[type="number"] { width: 8rem; }
+/* Advisor: the "why" column carries a sentence, so cap it instead of letting it stretch the table, and keep it
+   wide enough to read (the wrapper scrolls horizontally on narrow screens). */
+#advisor-rank td:last-child { min-width: 24ch; max-width: 44ch; }
 .visually-hidden {
   position: absolute;
   width: 1px; height: 1px;
