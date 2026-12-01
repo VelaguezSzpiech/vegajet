@@ -821,6 +821,11 @@ bool calibrate_and_save_hw_profile(const std::string& out_path) {
                     }
                 }
             }
+            if (!ok)
+                std::fprintf(stderr, "[WARN] roofline calibration: HBM stream dispatch failed; using sysfs estimates\n");
+        } else {
+            std::fprintf(stderr, "[WARN] roofline calibration: KFD runtime unavailable (%s); using sysfs estimates\n",
+                         kerr.empty() ? "no GPU" : kerr.c_str());
         }
     }
 #endif
