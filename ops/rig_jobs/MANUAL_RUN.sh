@@ -535,16 +535,42 @@ cmake --build --preset gpu-gfx906 --target test_vj400_upload test_vj400_ddr -j2 
 ok
 skip VJ-400-upload-h2d "no KFD/SDMA H2D upload adapter in this branch: test_vj400_upload proves the host-lease protocol against a CPU mock device; a real adapter needs the rig and is described in ops/rig_jobs/VJ-400.sh"
 
-# ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) [heavy]
+# ---- VJ-208: cold-expert ring backend -- host CPU legs + KFD/SDMA return-path qualifier [heavy] ----------
 if cmake --build --preset gpu-gfx906 --target help 2>/dev/null | grep -q 'test_cpu_ring_backend'; then
     step VJ-208 "cold-expert ring backend tests + host GB/s on the rig CPU"
-    cmake --build --preset gpu-gfx906 --target test_cpu_ring_backend test_cold_unpack vj_cold_bench > "$RUN/VJ-208-build.log" 2>&1 || die "build, see log"
+    cmake --build --preset gpu-gfx906 --target test_cpu_ring_backend test_cold_unpack vj_cold_bench vj208_offload_bench > "$RUN/VJ-208-build.log" 2>&1 || die "build, see log"
     q --cards 0 --label VJ-208-host -- bash -c '"$0"/test_cpu_ring_backend && "$0"/test_cold_unpack && "$0"/vj_cold_bench > "$1"' "$B" "$RUN/VJ-208-cold-bench.txt"
     ok
+    # 10,000 full FFNs through the real backend with a GPU in the return path: the
+    # harness checks ring leases, P99 slot latency, bandwidth and the RAS UE/DE delta,
+    # and vj208_offload_bench checks every returned vector against the CPU reference.
+    # vj208_offload_bench exits 77 on a host with no usable device; that is a SKIP with
+    # the printed reason, never a pass.
+    step VJ-208-kfd-sdma "KFD/SDMA return path: leases, P99 slot latency, GB/s, RAS delta, CPU parity"
+    rc=0
+    q --cards 0 --label VJ-208-kfd-sdma -- env VJ_GPU_DEVICES=0 VJ208_REQUESTS=10000 \
+        python3 tools/vj208_qualify_harness.py --bench-bin "$B/vj208_offload_bench" \
+        --requests 10000 --json-out "$RUN/VJ-208-kfd-sdma.json" > "$RUN/VJ-208-kfd-sdma.txt" 2>&1 || rc=$?
+    if [[ $rc -eq 0 ]]; then ok
+    elif [[ $rc -eq 77 ]]; then skip VJ-208-kfd-sdma "vj208_offload_bench skipped: no usable device on this host (see $RUN/VJ-208-kfd-sdma.txt)"
+    else die "KFD/SDMA qualifier failed (rc=$rc), see $RUN/VJ-208-kfd-sdma.txt"
+    fi
+    # Same card/ISA/requests as the golden artifact; compares returned GB/s to it.
+    step VJ-208-golden-perf "return-path GB/s versus the same-rig golden measurement"
+    rc=0
+    q --cards 0 --label VJ-208-golden-perf -- env VJ_GPU_DEVICES=0 VJ208_REQUESTS=10000 \
+        python3 tools/vj208_qualify_harness.py --bench-bin "$B/vj208_offload_bench" \
+        --requests 10000 --mode golden-perf --json-out "$RUN/VJ-208-golden-perf.json" \
+        > "$RUN/VJ-208-golden-perf.txt" 2>&1 || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        [[ -n "${VJ208_GOLDEN:-}" ]] || die "golden comparison ran without VJ208_GOLDEN; set it (see ops/rig_jobs/VJ-208.sh)"
+        ok
+    elif [[ $rc -eq 77 ]]; then skip VJ-208-golden-perf "vj208_offload_bench skipped: no usable device on this host (see $RUN/VJ-208-golden-perf.txt)"
+    else die "golden comparison failed (rc=$rc), see $RUN/VJ-208-golden-perf.txt"
+    fi
 else
     skip VJ-208 "ring backend not merged in this checkout"
 fi
-skip VJ-208-kfd-sdma "needs the KFD/SDMA qualifier harness (VJ208_RIG_HARNESS), not written yet"
 
 # ---- VJ-209: CPU specialization is not schema-2 GPU qualification --------------------------------------
 skip VJ-209 "J5a covers schema-2 binding smoke; concrete cold backend adapter + real cold parity still missing (see ops/rig_jobs/VJ-209.sh)"
@@ -677,7 +703,7 @@ print("unqualified:", ", ".join(n + "=" + s["status"] for n, s in steps.items())
 python3 tools/qualify_aggregate.py "$RUN/qualify.json" | tee "$RUN/VJ-213-aggregate.txt"
 ok
 
-# ---- VJ-212: offline audit of the qualified code objects [fast] ------------------------------------------
+# ---- VJ-212-audit: the advisory hsaco audit body (runs inside the VJ-212 block) -------------------------
 
 # Runs late: its strict rules are not yet re-derived for every toolchain, so it must not block the GPU checks.
 # (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
