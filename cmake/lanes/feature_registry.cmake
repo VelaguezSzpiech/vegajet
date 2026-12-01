@@ -37,7 +37,10 @@ target_link_libraries(vegajet_core PUBLIC vj_planner)
 # on TARGET vj_vk_kernels: the lane files are included in glob order, so that target does not exist
 # yet when this file is read.
 if(VEGAJET_VULKAN)
-    target_link_libraries(test_feature_registry PRIVATE vj_vk_kernels vj_ir)
+    # detect_vulkan() (feature_registry.cpp) and the VJ-309 adapter (runtime_adapter.cpp) live in vegajet_core and
+    # call vj::vk::Backend / shaders_embedded(), so every binary that links vegajet_core needs the Vulkan objects,
+    # not only test_feature_registry (test_serve_cli and others failed to link with -DVEGAJET_VULKAN=ON).
+    target_link_libraries(vegajet_core PUBLIC vj_vk_kernels vj_ir)
     # core/feature_registry.cpp reaches vj::vk::Backend through detect_vulkan() only when its own
     # compilation sees VEGAJET_VULKAN_DETECT, so the definition must reach vegajet_core too.
     target_compile_definitions(vegajet_core PUBLIC VEGAJET_VULKAN_DETECT=1)
