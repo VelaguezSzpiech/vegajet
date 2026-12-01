@@ -37,6 +37,10 @@ DEFAULT_CHUNK_CAP_BYTES = 4 * 1024 * 1024  # 4 MiB chunk cap from VJ-208 contrac
 EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
+# vj208_offload_bench exits 77 when the host has no usable KFD device (same code as
+# the *_gpu ctests). The harness reports that as SKIP and passes 77 through, so
+# MANUAL_RUN's own 77 handling records a skip with the bench's reason.
+BENCH_SKIP_EXIT = 77
 
 
 def utc_now_iso() -> str:
@@ -584,14 +588,19 @@ def run_bench_binary(
     drm_root: Path,
     use_cuda: bool = False,
     timeout: float = 120.0,
-) -> Tuple[int, Dict[str, Any], Dict[str, Any], str]:
-    """Execute the offload bench binary and capture pre/post RAS ECC snapshots."""
+) -> Tuple[int, Dict[str, Any], Dict[str, Any], str, str]:
+    """Execute the offload bench binary and capture pre/post RAS ECC snapshots.
+
+    Returns (returncode, parsed metrics, RAS delta, stdout, stderr). The mode reaches
+    the bench the way its usage documents it - as the first positional argument - and
+    is also exported as VJ208_MODE for benches that only read the environment
+    (vj_offload_bench / vj_cold_bench); both spell the same kfd-sdma|golden-perf."""
     ras_before = read_ras_snapshot(drm_root)
     env = dict(os.environ)
     env.setdefault("VEGAJET_OFFLOAD_L3_CPU", "1")
     env["VJ208_MODE"] = mode
     env["VJ208_REQUESTS"] = str(requests)
-    cmd = [str(bench_bin)]
+    cmd = [str(bench_bin), mode]
     if use_cuda:
         env.setdefault("VEGAJET_OFFLOAD_L2_CUDA", "1")
         cmd.append("--cuda")
@@ -606,12 +615,42 @@ def run_bench_binary(
     ras_after = read_ras_snapshot(drm_root)
     ras_delta = compute_ras_delta(ras_before, ras_after, source=str(drm_root))
     parsed = parse_bench_output(proc.stdout, default_slot_count=slot_count, default_requests=requests)
-    return proc.returncode, parsed, ras_delta, (proc.stdout + proc.stderr).strip()
+    return proc.returncode, parsed, ras_delta, proc.stdout, proc.stderr
+
+
+BENCH_TAIL_LINES = 20
+
+
+def bench_output_tail(stdout: str, stderr: str, lines: int = BENCH_TAIL_LINES) -> List[str]:
+    """Last `lines` of the bench's own stdout+stderr, labelled by stream.
+
+    A failing bench explains itself on stderr (e.g. `VJ208 bench FAIL: ...`) and may
+    have printed a partial JSON object on stdout; both must survive into the report,
+    so a reader of the .txt/.json never has to re-run the bench to learn why it died.
+    """
+    out: List[str] = []
+    for stream, text in (("[stdout]", stdout), ("[stderr]", stderr)):
+        body = [ln for ln in (text or "").splitlines() if ln.strip()]
+        if not body:
+            continue
+        out.extend(f"{stream} {ln}" for ln in body[-lines:])
+    return out
 
 
 def run_self_test() -> Dict[str, Any]:
     """Verify pass and all four failure modes in-process with zero GPU usage."""
     cases: List[Dict[str, Any]] = []
+
+    # 0. Failure output retention (no subprocess): the tail keeps both streams, and a
+    # bench that failed cannot be turned into a pass by its own partial JSON.
+    _stdout = '{\n  "schema": "vj208_bench_v1",\n'
+    _stderr = "extra line\nVJ208 bench FAIL: VRAM allocation failed: EFAULT\n"
+    _tail = bench_output_tail(_stdout, _stderr)
+    if not (_tail and _tail[-1] == "[stderr] VJ208 bench FAIL: VRAM allocation failed: EFAULT"):
+        raise AssertionError(f"bench tail lost the failure line: {_tail!r}")
+    if not any(line.startswith("[stdout] ") for line in _tail):
+        raise AssertionError(f"bench tail lost stdout: {_tail!r}")
+    cases.append({"case": "bench_failure_tail_retained", "passed": True, "lines": len(_tail)})
 
     # 1. Nominal mock pass
     mock_data = simulate_mock_run(requests=200, slot_count=16, seed=208)
@@ -750,7 +789,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return EXIT_USAGE
         drm_root = args.drm_root if args.drm_root is not None else Path("/sys/class/drm")
         try:
-            rc, run_data, ras_delta, output = run_bench_binary(
+            rc, run_data, ras_delta, bench_stdout, bench_stderr = run_bench_binary(
                 bench_bin,
                 mode=args.mode,
                 requests=args.requests,
@@ -773,12 +812,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         report["bench_bin"] = str(bench_bin)
         report["bench_returncode"] = rc
+        bench = (run_data.get("raw_metrics") or {}) if run_data.get("source") == "bench_json" else {}
+        # The bench's honest scope labels, carried through unchanged when it prints them.
+        for key in ("return_engine", "sdma_qualified"):
+            if key in bench:
+                report[key] = bench[key]
+        report["parity"] = {
+            "worst_abs_error": bench.get("worst_abs_error"),
+            "engine": bench.get("engine"),
+        }
         if rc != 0:
-            report["passed"] = False
-            report["verdict"] = "FAIL"
-            report["failures"].insert(0, f"bench binary exited with code {rc}")
-            if output:
-                report["bench_output_tail"] = output.splitlines()[-10:]
+            # Keep the bench's own words in the report: the .txt tail is often the only
+            # record of why a rig run failed (JSON is dropped if the bench died midway).
+            tail = bench_output_tail(bench_stdout, bench_stderr)
+            if tail:
+                report["bench_output_tail"] = tail
+            if rc == BENCH_SKIP_EXIT:
+                # The bench declares "no usable device here": a SKIP with its reason,
+                # never a pass and never a rig failure (MANUAL_RUN maps 77 to skip).
+                report["passed"] = False
+                report["verdict"] = "SKIP"
+                report["failures"].insert(0, f"bench binary skipped (exit {rc}): no usable device")
+            else:
+                report["passed"] = False
+                report["verdict"] = "FAIL"
+                report["failures"].insert(0, f"bench binary exited with code {rc}")
 
     if args.json_out is not None:
         write_json_out(args.json_out, report)
@@ -795,11 +853,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             f"leases={ring['acquired']}/{ring['released']} leaked={ring['leaked_leases']} wraps={ring['wraps']} | "
             f"p99={lat['p99']:.2f}us (<= {args.max_slot_us:.2f}us) | "
             f"bw={bw['gb_s']:.3f} GB/s (>= {args.min_gb_s:.3f} GB/s) | "
-            f"RAS delta UE={ras['ue_delta']} DE={ras['de_delta']}"
+            f"RAS delta UE={ras['ue_delta']} DE={ras['de_delta']} | "
+            f"parity max_abs_err={report['parity']['worst_abs_error']} "
+            f"return_engine={report.get('return_engine', 'n/a')} sdma_qualified={report.get('sdma_qualified', 'n/a')}"
         )
         for reason in report["failures"]:
             print(f"  FAIL: {reason}", file=sys.stderr)
+        tail = report.get("bench_output_tail") or []
+        if tail:
+            print(f"  bench output (last {BENCH_TAIL_LINES} lines per stream):", file=sys.stderr)
+            for line in tail:
+                print(f"    {line}", file=sys.stderr)
 
+    if report.get("bench_returncode") == BENCH_SKIP_EXIT:
+        return BENCH_SKIP_EXIT
     return EXIT_OK if report["passed"] else EXIT_FAIL
 
 

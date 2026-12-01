@@ -48,7 +48,8 @@ class TestVj208QualifyHarness(unittest.TestCase):
         doc = json.loads(proc.stdout)
         self.assertEqual(doc["tool"], "vj208_qualify_harness")
         self.assertEqual(doc["status"], "SELF_TEST_PASS")
-        self.assertEqual(len(doc["cases"]), 5)
+        self.assertEqual(len(doc["cases"]), 6)
+        self.assertEqual(doc["cases"][0]["case"], "bench_failure_tail_retained")
 
     def test_mock_mode_pass_and_json_out(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vj208-test-") as td:
@@ -106,6 +107,7 @@ class TestVj208QualifyHarness(unittest.TestCase):
                 "assert os.environ.get('VEGAJET_OFFLOAD_L3_CPU') == '1'\n"
                 "assert os.environ.get('VJ208_MODE') == 'kfd-sdma'\n"
                 "assert os.environ.get('VJ208_REQUESTS') == '64'\n"
+                "assert sys.argv[1] == 'kfd-sdma', sys.argv\n"
                 "print('L3 queued us/expert=92.5 rows=512 cols=4096 hugetlb=0 numa_bound=1 affinity=1')\n"
                 "print('L3 GEMV us/expert=81.2')\n",
             )
@@ -212,6 +214,55 @@ class TestVj208QualifyHarness(unittest.TestCase):
             gold_doc = json.loads(proc_gold.stdout)
             self.assertFalse(gold_doc["passed"])
             self.assertFalse(gold_doc["checks"]["golden_regression"]["passed"])
+
+    def test_bench_failure_tail_kept_in_report(self) -> None:
+        """A failing bench's stdout+stderr tail must reach the JSON report and the .txt."""
+        with tempfile.TemporaryDirectory(prefix="vj208-tail-") as td:
+            tmp = Path(td)
+            bench = write_executable(
+                tmp / "failing_bench.py",
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "assert sys.argv[1] == 'kfd-sdma', sys.argv\n"
+                "print('{\"schema\": \"vj208_bench_v1\",')\n"
+                "print('VJ208 bench FAIL: hipSetDevice failed', file=sys.stderr)\n"
+                "sys.exit(1)\n",
+            )
+            json_out = tmp / "report.json"
+            proc = run_harness("--bench-bin", str(bench), "--drm-root", str(tmp / "no_drm"),
+                               "--json-out", str(json_out))
+            self.assertEqual(proc.returncode, 1)
+            doc = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertEqual(doc["verdict"], "FAIL")
+            self.assertEqual(doc["bench_returncode"], 1)
+            tail = doc["bench_output_tail"]
+            self.assertTrue(any("hipSetDevice failed" in line for line in tail), tail)
+            self.assertTrue(any(line.startswith("[stderr] ") for line in tail), tail)
+            self.assertTrue(any(line.startswith("[stdout] ") for line in tail), tail)
+            self.assertTrue(any("schema" in line for line in tail), tail)
+            # The .txt path (stdout=verdict, stderr=FAIL reason + tail) keeps the text.
+            self.assertIn("VJ-208 [kfd-sdma]: FAIL", proc.stdout)
+            self.assertIn("hipSetDevice failed", proc.stderr)
+
+    def test_bench_skip_exit_is_skip_not_fail(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vj208-skip-") as td:
+            tmp = Path(td)
+            bench = write_executable(
+                tmp / "skip_bench.py",
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "print('VJ208 bench SKIP: no KFD device', file=sys.stderr)\n"
+                "sys.exit(77)\n",
+            )
+            json_out = tmp / "report.json"
+            proc = run_harness("--bench-bin", str(bench), "--drm-root", str(tmp / "no_drm"),
+                               "--json-out", str(json_out))
+            self.assertEqual(proc.returncode, 77)
+            doc = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertEqual(doc["verdict"], "SKIP")
+            self.assertFalse(doc["passed"])
+            self.assertTrue(any("no usable device" in f for f in doc["failures"]), doc["failures"])
+            self.assertIn("no KFD device", proc.stderr)
 
     def test_usage_errors_return_exit_2(self) -> None:
         proc_missing = run_harness()
