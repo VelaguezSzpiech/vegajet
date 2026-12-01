@@ -235,6 +235,51 @@ Allocation failure may still throw standard C++ exceptions (no noexcept promise)
 Planner shard_rows and existing IR/cold helpers keep their documented exceptions;
 this is not a migration of legacy runtime APIs or a C exception boundary.
 
+## AutoCut — rev 3 proposal (VJ-207, owner review pending)
+
+This additive **proposal**, not an approved execution/SDK contract, extends only
+`include/vegajet/autocut.hpp`. Existing `cut::estimate`, `planning::Options`,
+`Prediction`, `Plan` and exported signatures/layouts are unchanged. New
+`QualityPoint`, `MeasuredQualityCurve`, `QualitySource`, `SolveResult`,
+`cut::read_score` and `cut::solve` are independent types/symbols.
+
+- `cut::solve(model, hw, options, optional_curve)` uses the shared solver.
+  Without a curve its primary plan is identical to `cut::estimate`. When present,
+  measured **retention** q(p) takes precedence over (replaces) the placeholder
+  `1 - .24 * prune^2`; candidate quality is `quant_quality * q(p)`. Quant quality,
+  speed and memory remain estimates. Thus `Plan::quality_measured` stays false;
+  `SolveResult::quality_source` and `explain()` label the retention source.
+- Public p and VJ-206 p are percentages `[0,100]`; `Prediction::prune` remains a
+  ratio. A supplied curve needs at least two finite knots, strictly increasing p
+  starting at zero, and finite nonnegative, non-increasing q. Ratios above one
+  are allowed by VJ-206. Interpolate sparse knots linearly, never extrapolate;
+  candidates beyond the last measured knot are excluded, not estimated. The
+  existing solver's 0..60 percent / 5 percent candidate grid is unchanged.
+- `read_score` reads `vegajet.vjscore.v1`, `quality_curve.metric` equal to
+  `suite_score_ratio`, complete status, three screen points and one full point,
+  and `quality_curve.fit.knots` (the isotonic fit produced by VJ-206). Screen
+  locations must match the knots; each point has a finite p and nonnegative q,
+  and the full point lies inside the measured domain. Raw q may contain noise;
+  monotonicity applies to the fit, not the unfitted measurements. The fit is the
+  authoritative retention input; `chosen_p` is not a forced solver decision.
+- Unsupported schema/metric, partial/missing data, malformed/nonfinite numbers,
+  non-monotone q, unordered/duplicate knots or out-of-range p return the value
+  error `InvalidInput`; read failure does too. `read_score` leaves output
+  unchanged on error. Supplied invalid curves **never** trigger fallback.
+  Valid curves that cannot satisfy the requested floors retain `NoPlan` or
+  `SpeedFloor`. Absence alone enables the estimate fallback.
+- `SolveResult::explain()` labels the source and prints distinct **quality-first**
+  (highest quality at the requested quality floor, waiving the speed floor) and
+  **speed-first** (highest speed at the requested speed floor, waiving the quality
+  floor) counterfactuals, or their refusal. Memory/source/curve coverage limits
+  remain in force. These advisory plans never replace the requested-floor plan.
+- CLI: `vegajet autocut --score FILE [--explain]` consumes a curve;
+  `autocut --explain` retains the estimate-only example. Neither executes cuts.
+  Text and JSON explain identify source/counterfactuals. A file's `model.id` is
+  provenance only: no content/quant/calibration identity, KLD or per-task gate is
+  certified. Those checks and traffic curves remain execution-consumer work;
+  this proposal must not unlock serving or `placement_ready`.
+
 ## Header and unit rules
 
 All public headers have guards/pragma once and are tested independently, twice
