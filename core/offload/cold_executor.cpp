@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/offload/cold_executor.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -22,6 +23,14 @@ void validate(Matrix m) {
     size_t rb = row_bytes(m.type, m.cols);
     if (!m.data || !m.rows || m.rows > m.bytes / rb)
         throw std::invalid_argument("cold tensor bounds");
+}
+const float* validate_bias(cut::BiasView b, size_t width) {
+    if (b.dtype != transport::DType::F32) throw std::invalid_argument("unsupported cold bias dtype");
+    if (!b.data && !b.bytes && !b.elements) return nullptr;
+    if (!b.data || b.elements != width || b.elements > b.bytes / sizeof(float) ||
+        reinterpret_cast<uintptr_t>(b.data) % alignof(float))
+        throw std::invalid_argument("cold bias bounds/alignment");
+    return static_cast<const float*>(b.data);
 }
 float half(const uint8_t* p) { uint16_t h; std::memcpy(&h,p,2); return quant::fp16_to_f32(h); }
 // Produce 32 integer values and their affine scale. For Q4_K, each group
@@ -130,18 +139,42 @@ void gemv(Matrix m,const float* x,float* y,Isa isa) {
     size_t rb=row_bytes(m.type,m.cols);
     for(size_t r=0;r<m.rows;++r) y[r]=dot(m.type,m.data+r*rb,rb,x,m.cols,isa);
 }
-std::vector<float> ffn(Matrix gate,Matrix up,Matrix down,const std::vector<float>& x,Isa isa) {
+std::vector<float> ffn(Matrix gate, Matrix up, Matrix down, const std::vector<float>& x, Isa isa,
+                       const FfnOptions& options) {
     validate(gate); validate(up); validate(down);
     if(gate.cols!=x.size() || up.rows!=gate.rows || up.cols!=gate.cols ||
        down.cols!=gate.rows || down.rows!=gate.cols) throw std::invalid_argument("cold FFN shape");
+    const auto* gb = validate_bias(options.gate_bias, gate.rows);
+    const auto* ub = validate_bias(options.up_bias, up.rows);
+    const auto* db = validate_bias(options.down_bias, down.rows);
+    const auto& a = options.activation;
+    if (a.kind != cut::ActivationKind::SwiGLU && a.kind != cut::ActivationKind::GptOss)
+        throw std::invalid_argument("unsupported cold activation");
+    if (a.kind == cut::ActivationKind::GptOss &&
+        (!std::isfinite(a.alpha) || a.alpha <= 0 || !std::isfinite(a.limit) || a.limit <= 0))
+        throw std::invalid_argument("cold activation parameters");
     std::vector<float> g(gate.rows),u(up.rows),y(down.rows);
     gemv(gate,x.data(),g.data(),isa); gemv(up,x.data(),u.data(),isa);
     for(size_t i=0;i<g.size();++i) {
+        if (gb) g[i] += gb[i];
+        if (ub) u[i] += ub[i];
         float v=g[i]; // Stable sigmoid for large negative inputs.
-        float sigmoid=v>=0 ? 1/(1+std::exp(-v)) : std::exp(v)/(1+std::exp(v));
-        g[i]=v*sigmoid*u[i];
+        if (a.kind == cut::ActivationKind::GptOss) {
+            v = std::min(v, a.limit); // Deliberately no lower gate clamp.
+            float up_value = std::clamp(u[i], -a.limit, a.limit);
+            float sigmoid =
+                v >= 0 ? 1 / (1 + std::exp(-a.alpha * v)) : std::exp(a.alpha * v) / (1 + std::exp(a.alpha * v));
+            g[i] = v * sigmoid * (up_value + 1);
+        } else {
+            float sigmoid = v >= 0 ? 1 / (1 + std::exp(-v)) : std::exp(v) / (1 + std::exp(v));
+            g[i] = v * sigmoid * u[i];
+        }
     }
-    gemv(down,g.data(),y.data(),isa); return y;
+    gemv(down, g.data(), y.data(), isa);
+    if (db)
+        for (size_t i = 0; i < y.size(); ++i)
+            y[i] += db[i];
+    return y;
 }
 PinnedRing::PinnedRing(size_t slots,size_t elements):slots_(slots),elements_(elements),bytes_(0) {
     if(!slots || !elements || elements>SIZE_MAX/sizeof(float)/slots)

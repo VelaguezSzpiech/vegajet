@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/quant_unpackers.hpp"
+#include "vegajet/offload.hpp"
 #include <functional>
 #include <vector>
 
@@ -21,9 +22,16 @@ struct Matrix {
 float dot(GgmlType type, const void* weights, size_t bytes, const float* x,
           size_t cols, Isa isa = Isa::Auto);
 void gemv(Matrix matrix, const float* x, float* y, Isa isa = Isa::Auto);
-// Owning result; gate/up: [F,D], down: [D,F]. SwiGLU = silu(gate)*up.
-std::vector<float> ffn(Matrix gate, Matrix up, Matrix down,
-                       const std::vector<float>& x, Isa isa = Isa::Auto);
+// Borrowed biases and activation follow the revision-3 WeightsView proposal.
+struct FfnOptions {
+    cut::BiasView gate_bias{}, up_bias{}, down_bias{};
+    cut::ActivationDesc activation{};
+};
+// Owning, unweighted result; gate/up: [F,D], down: [D,F]. Default SwiGLU
+// preserves the old arithmetic. Optional down bias is added BEFORE route weighting.
+// Malformed/unsupported options throw invalid_argument, like matrix validation.
+std::vector<float> ffn(Matrix gate, Matrix up, Matrix down, const std::vector<float>& x, Isa isa = Isa::Auto,
+                       const FfnOptions& options = {});
 
 // Single-threaded, non-reentrant bounded FIFO. Owns mlock'ed pages (no silent pageable fallback).
 // CPU pinning is NOT KFD registration. Return callback is synchronous: true means

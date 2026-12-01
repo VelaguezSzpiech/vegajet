@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Cold expert CPU-only lane; never requires a GPU or HIP compiler.
 target_sources(vegajet_core PRIVATE core/offload/cold_executor.cpp)
+# The cold helper accepts the public bias/activation views.
+target_include_directories(vegajet_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set_source_files_properties(core/offload/cold_executor.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 foreach(t cold_unpack cold_spill)
     add_executable(test_${t} tests/test_${t}.cpp)

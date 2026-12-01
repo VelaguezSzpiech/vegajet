@@ -6,6 +6,7 @@
 #include "planner/autocut.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -46,6 +47,16 @@ public:
         if (fail == Fail::Fill) return {ErrorCode::Unsupported,"injected format"};
         CHECK(w.gate.dtype == tr::DType::F32 && w.up.dtype == tr::DType::F32 && w.down.dtype == tr::DType::F32);
         CHECK(w.gate.rows == w.up.rows && w.gate.cols == w.up.cols && w.down.cols == w.gate.rows && w.down.rows == w.gate.cols);
+        auto bias_shape = [](cut::BiasView bias, size_t width) {
+            CHECK(bias.dtype == tr::DType::F32);
+            if (bias.data)
+                CHECK(bias.elements == width && bias.bytes == width * sizeof(float));
+            else
+                CHECK(bias.elements == 0 && bias.bytes == 0);
+        };
+        bias_shape(w.gate_bias, w.gate.rows);
+        bias_shape(w.up_bias, w.up.rows);
+        bias_shape(w.down_bias, w.down.rows);
         weights = w; seen.emplace_back(e.layer,e.expert); phase = 2; return {};
     }
     tr::Submission compute(cut::Slot s, const cut::Compute& r) override {
@@ -72,10 +83,25 @@ public:
         for (size_t r = 0; r < f; ++r) {
             float g = 0, u = 0;
             for (size_t c = 0; c < d; ++c) { g += gate[r*d+c]*x[c]; u += up[r*d+c]*x[c]; }
-            act[r] = (g >= 0 ? g/(1+std::exp(-g)) : g*std::exp(g)/(1+std::exp(g))) * u;
+            if (weights.gate_bias.data) g += static_cast<const float*>(weights.gate_bias.data)[r];
+            if (weights.up_bias.data) u += static_cast<const float*>(weights.up_bias.data)[r];
+            if (weights.activation.kind == cut::ActivationKind::GptOss) {
+                const auto& a = weights.activation;
+                g = std::min(g, a.limit);
+                u = std::clamp(u, -a.limit, a.limit);
+                float sigmoid =
+                    g >= 0 ? 1 / (1 + std::exp(-a.alpha * g)) : std::exp(a.alpha * g) / (1 + std::exp(a.alpha * g));
+                act[r] = g * sigmoid * (u + 1);
+            } else {
+                act[r] = (g >= 0 ? g / (1 + std::exp(-g)) : g * std::exp(g) / (1 + std::exp(g))) * u;
+            }
         }
         for (size_t r = 0; r < d; ++r) {
-            float sum = 0; for (size_t c = 0; c < f; ++c) sum += down[r*f+c]*act[c]; y[r] = sum;
+            float sum = 0;
+            for (size_t c = 0; c < f; ++c)
+                sum += down[r * f + c] * act[c];
+            if (weights.down_bias.data) sum += static_cast<const float*>(weights.down_bias.data)[r];
+            y[r] = sum;
         }
         return {tr::Completion::Complete,{}};
     }
@@ -90,6 +116,68 @@ static double difference(const CpuTensor& a, const CpuTensor& b) {
         max = std::max(max,std::abs(double(a.f32[i])-b.f32[i]));
     }
     return max;
+}
+static void gptoss_cut_cold() {
+    GraphBuilder b;
+    b.graph.family = Family::PureMoE;
+    auto x = b.value("x", DType::F32, {2, 2}, Storage::Input);
+    auto scores = b.value("scores", DType::F32, {2, 3}, Storage::Input);
+    auto ids = b.value("ids", DType::U32, {2, 2}), probs = b.value("probs", DType::F32, {2, 2});
+    b.node(OpKind::MoERouter, {scores}, {ids, probs}, RouterAttrs{2, true});
+    CpuBindings weights;
+    auto projection = [&](ValueId input, const std::string& name, size_t rows, size_t cols,
+                          const std::vector<float>& biases) {
+        auto w = b.weight(name + ".weight", {3, rows, cols});
+        auto bias = b.weight(name + ".bias", {3, rows});
+        auto raw = b.value(name + ".raw", DType::F32, {2, 2, rows});
+        auto out = b.value(name, DType::F32, {2, 2, rows});
+        std::vector<float> data(3 * rows * cols);
+        for (size_t i = 0; i < data.size(); ++i)
+            data[i] = .125f * (int(i % 7) - 3);
+        weights[w] = CpuTensor::floats({3, rows, cols}, data);
+        weights[bias] = CpuTensor::floats({3, rows}, biases);
+        b.node(OpKind::ExpertLinear, {input, ids, w}, {raw});
+        b.node(OpKind::Bias, {raw, bias, ids}, {out});
+        return out;
+    };
+    // Non-default alpha/limit, upper-only gate clamp, both up clamp boundaries,
+    // and distinct expert biases expose wrong bank compaction and double bias.
+    auto gate = projection(x, "gate", 4, 2, {8, -8, .5f, -.5f, 4, -4, .2f, -.2f, -9, 9, -.7f, .7f});
+    auto up = projection(x, "up", 4, 2, {7, -7, .3f, -.3f, 3, -3, .1f, -.1f, -8, 8, -.4f, .4f});
+    auto act = b.value("act", DType::F32, {2, 2, 4});
+    b.node(OpKind::ActMul, {gate, up}, {act}, ActivationAttrs{Activation::GptOss, .8f, 1.25f});
+    auto down = projection(act, "down", 2, 4, {.7f, -.3f, 9, -9, -.2f, .9f});
+    auto out = b.value("out", DType::F32, {2, 2});
+    b.node(OpKind::ExpertCombine, {down, probs}, {out});
+    auto graph = b.finish({out});
+    CpuBindings inputs{{x, CpuTensor::floats({2, 2}, {1, -.5f, -.5f, 1})},
+                       {scores, CpuTensor::floats({2, 3}, {2, -20, 1, 1, -20, 3})}};
+    CpuBindings bindings = weights;
+    bindings.insert(inputs.begin(), inputs.end());
+    CpuState state;
+    auto reference = interpret(graph, bindings, state).at(out);
+    vegajet::planning::Plan plan;
+    plan.cut_experts = {{0, 1}};
+    for (bool all : {false, true}) {
+        plan.host_experts = {{0, 2}};
+        if (all) plan.host_experts.push_back({0, 0});
+        auto program = apply_autocut(graph, weights, plan);
+        Fake backend;
+        auto result = interpret(program, inputs, state, &backend).at(out);
+        CHECK(difference(result, reference) < 1e-6);
+        CHECK(backend.calls == (all ? 4u : 2u));
+        CHECK(program.cold[0].activation.alpha == .8f && program.cold[0].activation.limit == 1.25f);
+        for (const auto& id : backend.seen)
+            CHECK(id.second != 1);
+        // Pre-bias intermediates must not leak the backend's complete FFN output.
+        for (const auto& node : graph.nodes)
+            if (node.kind == OpKind::ExpertLinear || node.kind == OpKind::ActMul) {
+                auto observed = graph;
+                observed.outputs.push_back(node.outputs[0]);
+                rejects([&] { apply_autocut(observed, weights, plan); }, "cold intermediate is a graph output");
+            }
+    }
+    std::cout << "PASS GPT-OSS synthetic cut+cold vs uncut CPU < 1e-6; routed biases/custom clamps\n";
 }
 static void capacity() {
     using namespace vegajet::planning;
@@ -132,7 +220,9 @@ static void capacity() {
 }
 int main(int argc, char** argv) {
     try {
-        CHECK(argc == 2); capacity();
+        CHECK(argc == 2);
+        capacity();
+        gptoss_cut_cold();
         std::filesystem::path dir(argv[1]); uint32_t sequence = 0;
         auto model = read_model(dir,sequence); auto l = lower_model(model,sequence);
         CpuBindings inputs{{l.tokens,load_tensor(l.graph.values[l.tokens],dir/"tokens.bin")},
@@ -179,10 +269,7 @@ int main(int argc, char** argv) {
         invalid = {}; invalid.error = {ErrorCode::NoPlan,"refused"};
         rejects([&]{ apply_autocut(l.graph,l.weights,invalid); },"refused planner");
         double cold_error = 0;
-        if (model.config.model_type == "gpt_oss") {
-            plan.host_experts = {{0,0}};
-            rejects([&]{ apply_autocut(l.graph,l.weights,plan); },"unbiased SwiGLU only");
-        } else {
+        {
             // All-cold and mixed hot/cold, both unpruned and pruned. Original
             // semantic IDs must reach the backend even after graph compaction.
             for (bool masked : {false,true}) for (bool all : {false,true}) {
@@ -196,6 +283,10 @@ int main(int argc, char** argv) {
                 auto result = interpret(cold,inputs,state,&backend).at(l.logits);
                 cold_error = std::max(cold_error,difference(result,masked ? actual : baseline));
                 CHECK(cold_error < 1e-5);
+                if (model.config.model_type != "gpt_oss") {
+                    const auto& reference = masked ? actual : baseline;
+                    CHECK(std::memcmp(result.f32.data(), reference.f32.data(), result.f32.size() * sizeof(float)) == 0);
+                }
                 CHECK(backend.calls > 0 && backend.phase == 0 && backend.calls == backend.releases);
                 if (all) CHECK(backend.calls == sequence*2*2);
                 for (auto id : backend.seen) CHECK(std::any_of(cold_plan.host_experts.begin(),cold_plan.host_experts.end(),[&](auto e){return e.layer == id.first && e.expert == id.second;}));
@@ -245,7 +336,6 @@ int main(int argc, char** argv) {
             for (size_t t = 0; t < sequence; ++t) { CHECK(ids[t*2] == 0 && ids[t*2+1] == 1); }
         }
         std::cout << "PASS " << model.config.model_type << " cut NumPy M=7/M=1 max_abs=" << error
-                  << " < 1e-5; cold_max_abs=" << cold_error
-                  << " (gpt-oss cold unsupported); determinism/refusals checked\n";
+                  << " < 1e-5; cold_max_abs=" << cold_error << "; cold parity/determinism/refusals checked\n";
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

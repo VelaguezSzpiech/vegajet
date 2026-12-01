@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/offload/cold_executor.hpp"
+#include <algorithm>
 #include <cassert>
+#include <limits>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -23,7 +25,108 @@ static std::vector<uint8_t> weights(GgmlType type,size_t n) {
 template<class F> void invalid(F fn) {
     bool caught=false; try { fn(); } catch(const std::invalid_argument&) {caught=true;} assert(caught);
 }
+static void biased_gptoss() {
+    constexpr size_t D = 32, F = 64;
+    auto g = weights(GgmlType::Q8_0, D * F), u = weights(GgmlType::Q8_0, D * F), d = weights(GgmlType::Q8_0, F * D);
+    Matrix gm{GgmlType::Q8_0, g.data(), g.size(), F, D}, um{GgmlType::Q8_0, u.data(), u.size(), F, D},
+        dm{GgmlType::Q8_0, d.data(), d.size(), D, F};
+    std::vector<float> x(D), gb(F), ub(F), db(D);
+    for (size_t i = 0; i < D; ++i) {
+        x[i] = .01f * (int(i % 9) - 4);
+        db[i] = .07f * (int(i % 5) - 2);
+    }
+    for (size_t i = 0; i < F; ++i) {
+        gb[i] = (i % 2 ? -9.f : 9.f);
+        ub[i] = (i % 3 ? -4.f : 4.f);
+    }
+    auto view = [](const std::vector<float>& b) {
+        return cut::BiasView{b.data(), b.size() * sizeof(float), b.size(), transport::DType::F32};
+    };
+    std::vector<float> gw(F * D), uw(F * D), dw(D * F);
+    assert(quant::unpack_quantized(GgmlType::Q8_0, g.data(), g.size(), gw.data(), gw.size(), gw.size()));
+    assert(quant::unpack_quantized(GgmlType::Q8_0, u.data(), u.size(), uw.data(), uw.size(), uw.size()));
+    assert(quant::unpack_quantized(GgmlType::Q8_0, d.data(), d.size(), dw.data(), dw.size(), dw.size()));
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        FfnOptions options{mask & 1 ? view(gb) : cut::BiasView{},
+                           mask & 2 ? view(ub) : cut::BiasView{},
+                           mask & 4 ? view(db) : cut::BiasView{},
+                           {cut::ActivationKind::GptOss, .8f, 1.25f}};
+        // Independent double reference, decoded weights; no cold activation helper.
+        std::vector<double> act(F);
+        for (size_t r = 0; r < F; ++r) {
+            double gate = 0, up = 0;
+            for (size_t c = 0; c < D; ++c) {
+                gate += gw[r * D + c] * double(x[c]);
+                up += uw[r * D + c] * double(x[c]);
+            }
+            if (mask & 1) gate += gb[r];
+            if (mask & 2) up += ub[r];
+            gate = std::min(gate, 1.25);
+            up = std::clamp(up, -1.25, 1.25);
+            act[r] = gate / (1 + std::exp(-.8 * gate)) * (up + 1);
+        }
+        for (auto isa : {Isa::Scalar, Isa::Avx2, Isa::Avx512}) {
+            if (!available(isa)) continue;
+            auto got = ffn(gm, um, dm, x, isa, options);
+            for (size_t r = 0; r < D; ++r) {
+                double expected = 0;
+                for (size_t c = 0; c < F; ++c)
+                    expected += dw[r * F + c] * act[c];
+                if (mask & 4) expected += db[r];
+                assert(std::abs(got[r] - expected) < 1e-4 * (1 + std::abs(expected)));
+            }
+        }
+    }
+    auto rejects = [&](FfnOptions options) {
+        try {
+            (void)ffn(gm, um, dm, x, Isa::Scalar, options);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
+        assert(false && "expected invalid cold FFN options");
+    };
+    FfnOptions bad;
+    bad.gate_bias = view(gb);
+    --bad.gate_bias.bytes;
+    rejects(bad);
+    bad = {};
+    bad.up_bias = view(ub);
+    --bad.up_bias.elements;
+    rejects(bad);
+    bad = {};
+    bad.down_bias = view(db);
+    bad.down_bias.data = nullptr;
+    rejects(bad);
+    bad = {};
+    bad.gate_bias.dtype = transport::DType::F16;
+    rejects(bad);
+    bad = {};
+    bad.activation.kind = static_cast<cut::ActivationKind>(255);
+    rejects(bad);
+    for (float value : {0.f, -1.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        bad = {};
+        bad.activation = {cut::ActivationKind::GptOss, value, 1};
+        rejects(bad);
+        bad.activation = {cut::ActivationKind::GptOss, 1, value};
+        rejects(bad);
+    }
+    // Omitted options preserve the original unbiased SwiGLU operation sequence.
+    std::vector<float> gv(F), uv(F), legacy(D);
+    gemv(gm, x.data(), gv.data(), Isa::Scalar);
+    gemv(um, x.data(), uv.data(), Isa::Scalar);
+    for (size_t i = 0; i < F; ++i) {
+        float v = gv[i], s = v >= 0 ? 1 / (1 + std::exp(-v)) : std::exp(v) / (1 + std::exp(v));
+        gv[i] = v * s * uv[i];
+    }
+    gemv(dm, gv.data(), legacy.data(), Isa::Scalar);
+    auto default_result = ffn(gm, um, dm, x, Isa::Scalar);
+    assert(std::memcmp(default_result.data(), legacy.data(), D * sizeof(float)) == 0);
+    std::puts(
+        "PASS GPT-OSS cold FFN: 8 bias masks/custom clamp/ISA parity; invalid options refused; default bit-exact");
+}
 int main() {
+    biased_gptoss();
+    rng.seed(208); // Keep the pre-existing unbiased fixture stream unchanged.
     for(auto type:{GgmlType::Q4_K,GgmlType::Q8_0,GgmlType::Q4_0}) {
         for(size_t n:{size_t(256),size_t(512),size_t(4096),size_t(1<<20)}) for(int rep=0;rep<(n>4096?1:30);++rep) {
             auto w=weights(type,n); std::vector<float> x(n),decoded(n);
