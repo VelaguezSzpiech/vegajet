@@ -131,6 +131,27 @@ class TestCampaignPreflight(unittest.TestCase):
         self.assertIn(MOD.D_CARDS_TP_MISMATCH, self._codes(rep))
         self.assertEqual(len([f for f in rep["findings"] if f["code"] == MOD.D_CARDS_TP_MISMATCH]), 2)
 
+    def test_shell_lines_validate_the_primary_command(self):
+        # gpuq --file steps are shell lines: `cd`, redirections and `|| echo` fallbacks must not hide or fake errors.
+        ok = [{"id": "S1", "cmd": "cd . && build/vegajet bench weights/micro.bin --tp 2 --gpu 0,2 --ctx 2048 "
+                                   "> out/s1.log 2>&1 || echo \"s1 rc=$?\""},
+              {"id": "S2", "cmd": "mkdir -p out/g"}]
+        rep = MOD.validate_campaign(ok, repo_root=self.root)
+        self.assertTrue(rep["ok"], rep["findings"])
+        bad = [{"id": "S3", "cmd": "cd . && build/vegajet bench weights/micro.bin --tp 1 --gpu 0,1 > out/s3.log 2>&1 "
+                                    "|| echo \"s3 rc=$?\""}]
+        rep = MOD.validate_campaign(bad, repo_root=self.root)
+        self.assertIn(MOD.D_TP1_MULTICARD_MODEL, self._codes(rep))
+
+    def test_engine_gpu_selection_counts_for_tp(self):
+        # The engine's own selection (--gpu, VJ_GPU_DEVICES) decides the TP group, not rig_queue --cards.
+        steps = [{"id": "G1", "cmd": "build/vegajet bench weights/micro.bin --tp 2 --gpu 0,1,2 --ctx 2048"},
+                 {"id": "G2", "cmd": "VJ_GPU_DEVICES=0,1,2 build/vegajet bench weights/micro.bin --tp 2 --ctx 2048"},
+                 {"id": "G3", "cmd": "VJ_GPU_DEVICES=0,2 build/vegajet bench weights/micro.bin --tp 2 --ctx 2048"}]
+        rep = MOD.validate_campaign(steps, repo_root=self.root)
+        bad = {f["step"] for f in rep["findings"] if f["code"] == MOD.D_CARDS_TP_MISMATCH}
+        self.assertEqual(bad, {"G1", "G2"})
+
     def test_defect_05_tp1_multicard_model(self):
         steps = [
             {

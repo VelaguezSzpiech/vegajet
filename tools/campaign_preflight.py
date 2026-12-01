@@ -371,6 +371,31 @@ def _parse_cards_spec(spec: str, rig_cards: int) -> Tuple[Optional[List[int]], O
     return cards, None
 
 
+_SHELL_CONTROL = ("&&", "||", ";", "|")
+_SETUP_COMMANDS = ("cd", "pushd", "mkdir", "export", "set", ":", "true")
+
+
+def _primary_command(tokens: List[str]) -> List[str]:
+    """The command a gpuq steps line exists to run.
+
+    gpuq --file steps are shell lines (`cd repo && vegajet bench ... > log 2>&1 || echo "x rc=$?"`). Split on the
+    control operators, skip leading setup commands (cd, mkdir, export, ...) and ignore everything after the first
+    real command: what follows `||` or `;` is a fallback or report, not the job being validated.
+    """
+    segments: List[List[str]] = [[]]
+    for t in tokens:
+        if t in _SHELL_CONTROL:
+            segments.append([])
+        else:
+            segments[-1].append(t)
+    for seg in segments:
+        if seg and seg[0] not in _SETUP_COMMANDS:
+            return seg
+    # Only setup commands (e.g. a lone `mkdir -p dir`): validate the last one as-is.
+    real = [s for s in segments if s]
+    return real[-1] if real else []
+
+
 def load_steps_from_file(path: str) -> List[Dict[str, Any]]:
     """Load campaign steps from a JSON file or newline-delimited command file."""
     text = Path(path).read_text(encoding="utf-8")
@@ -685,6 +710,17 @@ def validate_campaign(
             step_summaries.append({"id": step_id, "ok": False})
             continue
 
+        tokens = _primary_command(tokens)
+        if not tokens:
+            findings.append({
+                "step": step_id,
+                "code": D_MALFORMED_COMMAND,
+                "severity": "error",
+                "detail": "no command left after removing shell control operators",
+            })
+            step_summaries.append({"id": step_id, "ok": False})
+            continue
+
         tokens, redir_outputs = _split_redirections(tokens)
         for ro in redir_outputs:
             np = _norm_path(ro, base_dir)
@@ -935,6 +971,14 @@ def validate_campaign(
                 cmd_cards = c_list
         if "--rig" in bools:
             cmd_cards = list(range(rig_cards))
+        # The engine's own GPU selection (bench/run/serve --gpu, else VJ_GPU_DEVICES) is what actually decides the
+        # TP group; rig_queue --cards only locks cards. On 2026-12-01 a `--tp 2` run picked GPUs 0,1 that way while
+        # the step meant 0,2, so a selection that disagrees with --tp is an error here too.
+        gpu_sel = vals["--gpu"][-1] if "--gpu" in vals else (_env_vars or {}).get("VJ_GPU_DEVICES")
+        if gpu_sel and gpu_sel != "all":
+            g_list, err = _parse_cards_spec(gpu_sel, rig_cards)
+            if not err:
+                cmd_cards = g_list
 
         effective_cards = cmd_cards if cmd_cards is not None else allocated_cards
         tp_val: Optional[int] = None
