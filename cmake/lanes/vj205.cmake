@@ -27,6 +27,6 @@ foreach(family dense moe)
     # GPU result.
     if(NOT VEGAJET_CPU_ONLY)
         target_compile_definitions(test_vj205_${family}_gpu PRIVATE VJ205_DEVICE)
-        target_link_libraries(test_vj205_${family}_gpu PRIVATE vj_ir_gpu_exec vegajet_core Threads::Threads)
+        target_link_libraries(test_vj205_${family}_gpu PRIVATE vegajet_core Threads::Threads)
     endif()
 endforeach()
