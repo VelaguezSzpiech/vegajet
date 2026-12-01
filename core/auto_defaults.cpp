@@ -103,6 +103,7 @@ hw::Profile resolve_profile(const std::string& forced_path, std::string* source_
     hw::Profile out;
     out.arch = det.cards.empty() ? "gfx906" : det.cards.front().capabilities.isa;
     out.source = "estimated";
+    out.host_ram_gb = hw::probe_host_ram_gb();
     for (const auto& c : det.cards) {
         hw::Gpu g;
         g.index = c.actual.index;

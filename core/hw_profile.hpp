@@ -75,6 +75,8 @@ struct Profile {
     std::string source = "unknown";  // "measured", "estimated", "cached", "mock", ...
     std::string generated_at;        // free text; empty when the writer does not stamp a time
     bool measured = false;
+    double host_ram_gb = 0.0;     // optional host RAM capacity (decimal GB); 0 = unknown/absent
+    double host_ram_bw_gbs = 0.0; // optional host DDR streaming bandwidth (GB/s); 0 = unknown/absent
     std::vector<Gpu> gpus;
 
     size_t size() const { return gpus.size(); }
@@ -113,6 +115,8 @@ constexpr const char* kForcedProfileEnv = "VEGAJET_HW_PROFILE";
 std::string forced_profile_path(const std::string& cli_override = {});
 
 double estimate_stream_gbs(double mem_clock_mhz, uint32_t bus_bits);
+// Probe Linux /proc/meminfo MemTotal as decimal GB (0.0 if unavailable or unreadable).
+double probe_host_ram_gb(const char* meminfo_path = "/proc/meminfo");
 
 // Machine probe. Implemented outside this module (a device backend in production, a mock in tests).
 class MeasurementBackend {
@@ -130,6 +134,9 @@ public:
     }
     // Optional: ISA string stored in the profile. Defaults to the gfx906 target of this build.
     virtual std::string arch() const { return "gfx906"; }
+    // Optional: host RAM capacity (decimal GB) and streaming bandwidth (GB/s); 0 = probe or unknown.
+    virtual double host_ram_gb() const { return 0.0; }
+    virtual double host_ram_bw_gbs() const { return 0.0; }
 };
 
 struct CalibrationConfig {

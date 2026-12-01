@@ -215,6 +215,12 @@ bool Profile::valid(std::string* why) const {
         return set_err(why, "unsupported schema " + std::to_string(schema) + " (expected " +
                                 std::to_string(kSchemaVersion) + ")");
     }
+    if (!std::isfinite(host_ram_gb) || host_ram_gb < 0.0) {
+        return set_err(why, "invalid host_ram_gb");
+    }
+    if (!std::isfinite(host_ram_bw_gbs) || host_ram_bw_gbs < 0.0) {
+        return set_err(why, "invalid host_ram_bw_gbs");
+    }
     if (gpus.empty()) return set_err(why, "profile contains no GPUs");
     if (gpus.size() > kMaxGpus) {
         return set_err(why, "profile has " + std::to_string(gpus.size()) + " GPUs, at most " +
@@ -262,6 +268,8 @@ std::string to_json(const Profile& in) {
     o << "  \"source\": " << json::quote(p.source) << ",\n";
     o << "  \"generated_at\": " << json::quote(p.generated_at) << ",\n";
     o << "  \"measured\": " << (p.measured ? "true" : "false") << ",\n";
+    if (p.host_ram_gb > 0.0) o << "  \"host_ram_gb\": " << num(p.host_ram_gb) << ",\n";
+    if (p.host_ram_bw_gbs > 0.0) o << "  \"host_ram_bw_gbs\": " << num(p.host_ram_bw_gbs) << ",\n";
     o << "  \"gpus\": [";
     for (size_t i = 0; i < p.gpus.size(); ++i) {
         const Gpu& g = p.gpus[i];
@@ -320,6 +328,14 @@ bool from_json(const std::string& text, Profile& out, std::string* err) {
     f = root.get("measured");
     if (f && (!f->is_bool())) return set_err(err, "invalid \"measured\"");
     if (f) p.measured = f->b;
+    f = root.get("host_ram_gb");
+    if (f && (!f->is_number() || !std::isfinite(f->num) || f->num < 0.0))
+        return set_err(err, "invalid \"host_ram_gb\"");
+    if (f) p.host_ram_gb = f->num;
+    f = root.get("host_ram_bw_gbs");
+    if (f && (!f->is_number() || !std::isfinite(f->num) || f->num < 0.0))
+        return set_err(err, "invalid \"host_ram_bw_gbs\"");
+    if (f) p.host_ram_bw_gbs = f->num;
 
     const json::Value* ga = root.get("gpus");
     if (!ga || !ga->is_array() || ga->arr.empty()) return set_err(err, "missing non-empty \"gpus\" array");
@@ -466,6 +482,25 @@ double estimate_stream_gbs(double mem_clock_mhz, uint32_t bus_bits) {
     return mem_clock_mhz * 2.0 * (static_cast<double>(bus_bits) / 8.0) / 1000.0 * kEstimatedPeakFraction;
 }
 
+double probe_host_ram_gb(const char* meminfo_path) {
+    if (!meminfo_path || !meminfo_path[0]) return 0.0;
+    std::ifstream ifs(meminfo_path);
+    if (!ifs.is_open()) return 0.0;
+    std::string line;
+    while (std::getline(ifs, line)) {
+        if (line.rfind("MemTotal:", 0) != 0) continue;
+        const char* p = line.c_str() + 9;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p < '0' || *p > '9') return 0.0;
+        char* end = nullptr;
+        const unsigned long long kb = std::strtoull(p, &end, 10);
+        if (end == p || kb == 0) return 0.0;
+        // Linux /proc/meminfo reports KiB ("kB"); convert to decimal GB to match planner::Options::ram_gb.
+        return static_cast<double>(kb) * 1024.0 / 1e9;
+    }
+    return 0.0;
+}
+
 const char* calibration_status_name(CalibrationStatus s) {
     switch (s) {
         case CalibrationStatus::Cached: return "cached";
@@ -551,6 +586,10 @@ CalibrationResult calibrate_and_cache(MeasurementBackend& backend, const Calibra
     p.source = all_measured ? "measured" : "estimated";
     p.generated_at = cfg.generated_at;
     p.measured = all_measured;
+    const double backend_ram = backend.host_ram_gb();
+    p.host_ram_gb = (std::isfinite(backend_ram) && backend_ram > 0.0) ? backend_ram : probe_host_ram_gb();
+    const double backend_ram_bw = backend.host_ram_bw_gbs();
+    p.host_ram_bw_gbs = (std::isfinite(backend_ram_bw) && backend_ram_bw > 0.0) ? backend_ram_bw : 0.0;
     p.gpus = std::move(gpus);
     p.normalize();
 
@@ -619,7 +658,10 @@ CalibrationResult load_or_calibrate(MeasurementBackend& backend, const Calibrati
 std::string format_profile(const Profile& p) {
     std::ostringstream o;
     o << "hw_profile schema=" << p.schema << " arch=" << p.arch << " gpus=" << p.gpus.size()
-      << " source=" << p.source << " measured=" << (p.measured ? "yes" : "no") << "\n";
+      << " source=" << p.source << " measured=" << (p.measured ? "yes" : "no");
+    if (p.host_ram_gb > 0.0) o << " host_ram_gb=" << num(p.host_ram_gb);
+    if (p.host_ram_bw_gbs > 0.0) o << " host_ram_bw_gbs=" << num(p.host_ram_bw_gbs);
+    o << "\n";
     char b[320];
     for (const auto& g : p.gpus) {
         std::snprintf(b, sizeof(b),

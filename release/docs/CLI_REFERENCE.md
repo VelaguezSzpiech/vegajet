@@ -519,6 +519,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VEGAJET_HW_PROFILE` | `bench` / `run` / hardware profile loader | Path to a pinned hardware profile JSON; bypasses live bandwidth probing and fails closed on calibration/load errors. |
 | `VJ_SLIMSPEC_WEIGHTS` | `serve --spec slimspec` | SlimSpec head sidecar path; overrides the `spec_slimspec_weights` config key and loses to `--spec-slimspec`. |
 | `VEGAJET_CORS_ORIGINS` | `serve` (web UI routes) | Comma-separated CORS origin allow-list (`https://host:port`), e.g. `https://ui.example:8443`. Overrides the `cors_origins` config key and loses to `--cors-origin`; unset everywhere means same-origin only, with no `Access-Control-Allow-Origin` header. |
+| `VEGAJET_CATALOG_PATH` | `serve` (`/vj/v1/advisor`) | Optional path to a `VJ-214` model catalog JSON file (and optional `<path>.sha256` manifest); unset or unreadable falls back to the built-in reference catalog (`catalog_source: "builtin"`). |
 | `VJ_SLIMSPEC_MODE` | `serve --spec slimspec` | Draft loop policy `slim` (default; one parallel pass), `slim_dspark` (parallel backbone + sequential tail) or `slim_dloop` (a second pass when the cycle cost model pays). Unknown values are a usage error. |
 | `VEGAJET_CTX` | `plan` / `bench` / `run` auto defaults | Context tokens when `--ctx` is absent; overrides the planner tier. |
 | `VEGAJET_BATCH` | `plan` / `bench` / `run` auto defaults | Prefill chunk when `--prefill-chunk` is absent. |

@@ -4,6 +4,7 @@
 #include "core/auto_defaults.hpp"
 #include "core/autopack/placement.hpp"
 #include "core/gpu_family.hpp"
+#include "core/hsaco_bundle.hpp"
 #include "core/json_lite.hpp"
 #include "core/log.hpp"
 #include "core/plan_report.hpp"
@@ -11,7 +12,13 @@
 #include "vegajet/planner.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 #include <utility>
 
@@ -145,12 +152,227 @@ const char* const kAdvisorCatalog[] = {"ornith-122b",  "qwen3-235b-a22b", "deeps
                                        "gpt-oss-120b", "qwen3-30b-a3b",   "llama-3.3-70b",    "qwen3-32b"};
 
 struct AdvisorRow {
-    const char* key = "";
+    std::string key;
     planning::ModelBudget budget;
     planning::Plan plan;
     bool fits = false;
+    bool scores_measured = false;
+    std::string status;
     std::string why;
 };
+
+struct CatalogItem {
+    std::string id;
+    planning::ModelBudget budget;
+    bool scores_measured = false;
+    std::string status;
+};
+
+constexpr size_t kMaxCatalogBytes = 4u << 20;
+
+std::string env_catalog_path() {
+    const char* v = std::getenv("VEGAJET_CATALOG_PATH");
+    return (v && v[0]) ? std::string(v) : std::string();
+}
+
+bool read_bounded_file(const std::string& path, std::string& out, std::string& why) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        why = "cannot open catalog file";
+        return false;
+    }
+    in.seekg(0, std::ios::end);
+    const std::streamoff sz = in.tellg();
+    if (sz < 0 || static_cast<size_t>(sz) > kMaxCatalogBytes) {
+        why = "catalog file exceeds 4 MiB limit";
+        return false;
+    }
+    in.seekg(0, std::ios::beg);
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (out.size() > kMaxCatalogBytes) {
+        why = "catalog file exceeds 4 MiB limit";
+        return false;
+    }
+    return true;
+}
+
+bool is_hex64(const std::string& s) {
+    if (s.size() != 64) return false;
+    for (unsigned char c : s) {
+        if (!std::isxdigit(c)) return false;
+    }
+    return true;
+}
+
+std::string to_lower_ascii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool parse_manifest_digest(const std::string& manifest_text, const std::string& catalog_name, std::string& want_hex) {
+    json::Value doc;
+    if (json::parse(manifest_text, doc) && doc.is_object()) {
+        const auto* files = doc.get("files");
+        if (files && files->is_object()) {
+            const json::Value* entry = files->get(catalog_name);
+            if (!entry) entry = files->get("*");
+            if (entry && entry->is_string() && is_hex64(entry->str)) {
+                want_hex = to_lower_ascii(entry->str);
+                return true;
+            }
+            return false;
+        }
+    }
+    std::istringstream iss(manifest_text);
+    std::string tok;
+    while (iss >> tok) {
+        if (is_hex64(tok)) {
+            want_hex = to_lower_ascii(tok);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool verify_sha256_manifest(const std::string& catalog_path, const std::string& bytes, bool& verified,
+                            std::string& why) {
+    verified = false;
+    const std::string manifest_path = catalog_path + ".sha256";
+    std::error_code ec;
+    if (!std::filesystem::exists(manifest_path, ec)) return true;
+    std::string mtext;
+    if (!read_bounded_file(manifest_path, mtext, why)) {
+        why = "cannot read catalog manifest";
+        return false;
+    }
+    const std::string base = std::filesystem::path(catalog_path).filename().string();
+    std::string want_hex;
+    if (!parse_manifest_digest(mtext, base, want_hex)) {
+        why = "catalog SHA-256 manifest has no digest for " + base;
+        return false;
+    }
+    const auto digest = bundle::sha256(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    const std::string actual = bundle::to_hex(digest);
+    if (actual != want_hex) {
+        why = "catalog SHA-256 mismatch";
+        return false;
+    }
+    verified = true;
+    return true;
+}
+
+bool read_pos_num(const json::Value& obj, const char* key, double& out) {
+    const auto* v = obj.get(key);
+    if (!v || !v->is_number() || !std::isfinite(v->num) || v->num <= 0.0) return false;
+    out = v->num;
+    return true;
+}
+
+bool read_nonneg_num(const json::Value& obj, const char* key, double& out) {
+    const auto* v = obj.get(key);
+    if (!v || !v->is_number() || !std::isfinite(v->num) || v->num < 0.0) return false;
+    out = v->num;
+    return true;
+}
+
+bool read_u32(const json::Value& obj, const char* key, uint32_t& out) {
+    const auto* v = obj.get(key);
+    if (!v || !v->is_number() || !std::isfinite(v->num) || v->num < 0.0 || v->num > 1e9 || std::floor(v->num) != v->num)
+        return false;
+    out = static_cast<uint32_t>(v->num);
+    return true;
+}
+
+bool entry_has_measured_scores(const json::Value& entry) {
+    if (const auto* cv = entry.get("community_vj_eval"); cv && cv->is_array() && !cv->arr.empty()) return true;
+    if (const auto* scores = entry.get("scores"); scores && scores->is_object()) {
+        for (const char* k : {"coding", "reasoning", "chat"}) {
+            const auto* s = scores->get(k);
+            const auto* kind = s && s->is_object() ? s->get("kind") : nullptr;
+            if (kind && kind->is_string() && kind->str == "measured") return true;
+        }
+    }
+    return false;
+}
+
+bool model_budget_from_json(const json::Value& entry, const std::string& id, planning::ModelBudget& out) {
+    if (const auto known = planning::catalog_model(id)) {
+        out = *known;
+        if (const auto* dn = entry.get("display_name"); dn && dn->is_string() && !dn->str.empty())
+            out.name = dn->str;
+        return true;
+    }
+    planning::ModelBudget b;
+    if (const auto* dn = entry.get("display_name"); dn && dn->is_string() && !dn->str.empty())
+        b.name = dn->str;
+    else
+        b.name = id;
+    if (!read_pos_num(entry, "params_total_b", b.total_billion)) return false;
+    if (!read_pos_num(entry, "params_active_b", b.active_billion) || b.active_billion > b.total_billion) return false;
+    if (!read_u32(entry, "layers", b.layers) || b.layers == 0) return false;
+    if (!read_nonneg_num(entry, "kv_kib_per_token_q8", b.kv_kib_per_token)) return false;
+    uint32_t experts = 0;
+    if (entry.get("experts") && !read_u32(entry, "experts", experts)) return false;
+    b.experts = experts;
+    if (b.experts > 0) {
+        if (!read_u32(entry, "top_k", b.topk) || b.topk == 0 || b.topk > b.experts) return false;
+        if (!read_pos_num(entry, "routed_expert_fraction", b.expert_fraction) || b.expert_fraction > 1.0) return false;
+    } else {
+        b.topk = 0;
+        b.expert_fraction = 0.0;
+    }
+    b.source_max_bpw = 99.0;
+    if (const auto* sp = entry.get("source_precision"); sp && sp->is_string() && to_lower_ascii(sp->str) == "mxfp4")
+        b.source_max_bpw = 4.25;
+    out = std::move(b);
+    return true;
+}
+
+bool load_external_catalog(const std::string& path, std::vector<CatalogItem>& items, bool& verified,
+                           std::string& generated_at, bool& any_scores_measured, std::string& why) {
+    items.clear();
+    verified = false;
+    generated_at.clear();
+    any_scores_measured = false;
+    std::string text;
+    if (!read_bounded_file(path, text, why)) return false;
+    if (!verify_sha256_manifest(path, text, verified, why)) return false;
+
+    json::Value root;
+    if (!json::parse(text, root) || !root.is_object()) {
+        why = "catalog is not a JSON object";
+        return false;
+    }
+    if (const auto* schema = root.get("schema")) {
+        if (!schema->is_string() || schema->str != "vegajet-catalog/1") {
+            why = "unsupported catalog schema";
+            return false;
+        }
+    }
+    if (const auto* ga = root.get("generated_at"); ga && ga->is_string()) generated_at = ga->str;
+    const auto* models = root.get("models");
+    if (!models || !models->is_array()) {
+        why = "catalog has no \"models\" array";
+        return false;
+    }
+    for (const auto& entry : models->arr) {
+        if (!entry.is_object()) continue;
+        const auto* idv = entry.get("id");
+        if (!idv || !idv->is_string() || idv->str.empty()) continue;
+        CatalogItem item;
+        item.id = idv->str;
+        if (!model_budget_from_json(entry, item.id, item.budget)) continue;
+        item.scores_measured = entry_has_measured_scores(entry);
+        if (item.scores_measured) any_scores_measured = true;
+        if (const auto* st = entry.get("status"); st && st->is_string()) item.status = st->str;
+        items.push_back(std::move(item));
+    }
+    if (items.empty()) {
+        why = "external catalog has no plannable models";
+        return false;
+    }
+    return true;
+}
 
 } // namespace
 
@@ -182,8 +404,9 @@ serve::PlanPostHandler plan_post_handler(std::string model_path, std::string mod
     };
 }
 
-serve::UiHandler advisor_handler(std::string default_cards) {
-    return [default_cards = std::move(default_cards)](const serve::UiRequest& req) -> serve::UiBody {
+serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_path) {
+    return [default_cards = std::move(default_cards),
+            catalog_path = std::move(catalog_path)](const serve::UiRequest& req) -> serve::UiBody {
         PlanTarget target;
         serve::UiBody bad;
         if (!plan_target_from_query(req.query, default_cards, target, bad)) return bad;
@@ -201,13 +424,43 @@ serve::UiHandler advisor_handler(std::string default_cards) {
         options.context_tokens = target.context;
         options.ram_gb = autodef::host_ram_gb();
 
+        const std::string effective_path = !catalog_path.empty() ? catalog_path : env_catalog_path();
+        std::vector<CatalogItem> catalog;
+        bool is_external = false;
+        bool catalog_verified = false;
+        bool any_scores_measured = false;
+        std::string catalog_generated_at;
+        std::string fallback_warning;
+        if (!effective_path.empty()) {
+            std::string load_why;
+            if (load_external_catalog(effective_path, catalog, catalog_verified, catalog_generated_at,
+                                      any_scores_measured, load_why)) {
+                is_external = true;
+            } else {
+                catalog.clear();
+                fallback_warning =
+                    "external catalog unavailable (" + load_why + "); using built-in reference catalog";
+                log(LogLevel::Warn, fallback_warning);
+            }
+        }
+        if (!is_external) {
+            for (const char* key : kAdvisorCatalog) {
+                const auto budget = planning::catalog_model(key);
+                if (!budget) continue; // catalog and planner disagree: skipped, never invented
+                CatalogItem item;
+                item.id = key;
+                item.budget = *budget;
+                catalog.push_back(std::move(item));
+            }
+        }
+
         std::vector<AdvisorRow> rows;
-        for (const char* key : kAdvisorCatalog) {
+        for (const auto& item : catalog) {
             AdvisorRow row;
-            row.key = key;
-            const auto budget = planning::catalog_model(key);
-            if (!budget) continue; // catalog and planner disagree: skipped, never invented
-            row.budget = *budget;
+            row.key = item.id;
+            row.budget = item.budget;
+            row.scores_measured = item.scores_measured;
+            row.status = item.status;
             row.plan = planning::solve(row.budget, hw, options);
             row.fits = row.plan.meets_estimated_targets();
             if (row.fits) {
@@ -222,7 +475,8 @@ serve::UiHandler advisor_handler(std::string default_cards) {
                 else
                     why << ", fully in VRAM";
                 if (p.prune > 0) why << ", " << p.prune * 100.0 << "% of tensors pruned";
-                why << " (reference estimate, not measured)";
+                why << (is_external ? " (VJ-214 catalog estimate, not measured)"
+                                    : " (reference estimate, not measured)");
                 row.why = why.str();
             } else {
                 row.why = "no plan on " + target.cards + ": " +
@@ -241,15 +495,26 @@ serve::UiHandler advisor_handler(std::string default_cards) {
             return pa.size < pb.size;
         });
 
-        std::string body = "{\"source\":\"planner/catalog.cpp reference list ranked by the CPU planner; not the "
-                           "VJ-214 signed catalog (no file sizes, scores or provenance)\","
-                           "\"estimated\":true,\"measured\":false,\"scores_measured\":false,\"context\":" +
+        const std::string source_desc =
+            is_external ? std::string("VJ-214 external catalog ranked by the CPU planner") +
+                              (catalog_verified ? " (SHA-256 manifest verified)" : " (unverified)")
+                        : std::string("planner/catalog.cpp reference list ranked by the CPU planner; not the "
+                                      "VJ-214 signed catalog (no file sizes, scores or provenance)");
+        std::string body = "{\"source\":" + json::quote(source_desc) + ",\"catalog_source\":" +
+                           json::quote(is_external ? "external" : "builtin") +
+                           ",\"catalog_verified\":" + (catalog_verified ? "true" : "false") +
+                           ",\"estimated\":true,\"measured\":false,\"scores_measured\":" +
+                           (any_scores_measured ? "true" : "false") + ",\"context\":" +
                            std::to_string(options.context_tokens) +
                            ",\"hardware\":{\"cards\":" + json::quote(target.cards) +
                            ",\"arch\":" + json::quote(hw.arch) + ",\"gpus\":" + std::to_string(hw.size()) +
                            ",\"vram_bytes\":" + std::to_string(hw.total_vram_bytes()) +
                            ",\"aggregate_bw_gbs\":" + number(hw.aggregate_bw_gbs()) +
                            ",\"ram_gb\":" + number(options.ram_gb) + ",\"source\":\"estimated\"},\"entries\":[";
+        if (is_external && !catalog_generated_at.empty()) {
+            const size_t pos = body.rfind(",\"entries\":[");
+            body.insert(pos, ",\"catalog_generated_at\":" + json::quote(catalog_generated_at));
+        }
         const size_t shown = std::min(limit, rows.size());
         for (size_t i = 0; i < shown; ++i) {
             const AdvisorRow& row = rows[i];
@@ -266,13 +531,24 @@ serve::UiHandler advisor_handler(std::string default_cards) {
             } else {
                 body += ",\"error\":" + json::quote(row.plan.error ? row.plan.error.message : "solver refused");
             }
+            if (is_external) {
+                body += ",\"scores_measured\":" + std::string(row.scores_measured ? "true" : "false");
+                if (!row.status.empty()) body += ",\"status\":" + json::quote(row.status);
+            }
             body += ",\"why\":" + json::quote(row.why) + "}";
         }
         body += "],\"recommended\":";
         body += rows.empty() || !rows.front().fits ? "null" : json::quote(rows.front().key);
         body += ",\"warnings\":[\"every number is a CPU reference estimate over SKU tables; nothing was probed, "
-                "downloaded or measured\",\"the VJ-214 signed catalog (file sizes, score provenance, source dates) "
-                "is still the authority for measured scores\"]}";
+                "downloaded or measured\"";
+        if (!is_external) {
+            body += ",\"the VJ-214 signed catalog (file sizes, score provenance, source dates) is still the "
+                    "authority for measured scores\"";
+        }
+        if (!fallback_warning.empty()) {
+            body += "," + json::quote(fallback_warning);
+        }
+        body += "]}";
         return serve::UiBody{200, std::move(body)};
     };
 }

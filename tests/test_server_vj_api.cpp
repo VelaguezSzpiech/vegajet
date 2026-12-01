@@ -10,6 +10,7 @@
 // wildcard, no header by default, an exact allow-list only. Every route stays behind the API key, HEAD has no body.
 #include "cli/ui_api.hpp"
 #include "core/cors.hpp"
+#include "core/hsaco_bundle.hpp"
 #include "core/json_lite.hpp"
 #include "core/log.hpp"
 #include "core/server.hpp"
@@ -304,6 +305,7 @@ int main(int argc, char** argv) {
     VJ_CHECK(header(advisor, "content-type") == "application/json");
     VJ_CHECK(header(advisor, "cache-control") == "no-store");
     const json::Value advisor_json = parse_body(advisor);
+    VJ_CHECK(body_string(advisor_json, "catalog_source") == "builtin");
     VJ_CHECK(advisor_json.get("estimated") && advisor_json.get("estimated")->b);
     VJ_CHECK(advisor_json.get("measured") && !advisor_json.get("measured")->b);
     VJ_CHECK(advisor_json.get("hardware") && body_string(*advisor_json.get("hardware"), "cards") == "mi50-32:3");
@@ -340,6 +342,89 @@ int main(int argc, char** argv) {
     VJ_CHECK(parse_body(request(port, "GET", "/vj/v1/advisor?ctx=1")).get("context")->num == 512.0);
     const Resp post_advisor = request(port, "POST", "/vj/v1/advisor");
     VJ_CHECK(post_advisor.status == 405 && header(post_advisor, "allow") == "GET, HEAD");
+
+    // ---- GET /vj/v1/advisor with external VJ-214 catalog (parameter + VEGAJET_CATALOG_PATH + fallback).
+    {
+        const std::string ext_path = "/tmp/vegajet_test_catalog_" + std::to_string(getpid()) + ".json";
+        const std::string ext_sha = ext_path + ".sha256";
+        const std::string ext_body =
+            "{\n"
+            "  \"schema\": \"vegajet-catalog/1\",\n"
+            "  \"generated_at\": \"2026-12-01T00:00:00Z\",\n"
+            "  \"models\": [\n"
+            "    {\"id\": \"ornith-122b\", \"display_name\": \"Ornith-122B (A10B hybrid)\",\n"
+            "     \"community_vj_eval\": [{\"quant\": \"Q5_K\", \"score\": 74}], \"status\": \"recommended\"},\n"
+            "    {\"id\": \"custom-moe-40b\", \"display_name\": \"Custom-MoE-40B\", \"params_total_b\": 40,\n"
+            "     \"params_active_b\": 6, \"layers\": 32, \"experts\": 64, \"top_k\": 4,\n"
+            "     \"routed_expert_fraction\": 0.90, \"kv_kib_per_token_q8\": 48, \"status\": \"experimental\"}\n"
+            "  ]\n"
+            "}\n";
+        {
+            FILE* f = std::fopen(ext_path.c_str(), "wb");
+            VJ_CHECK(f != nullptr);
+            VJ_CHECK(std::fwrite(ext_body.data(), 1, ext_body.size(), f) == ext_body.size());
+            std::fclose(f);
+        }
+        const std::string digest_hex =
+            bundle::to_hex(bundle::sha256(reinterpret_cast<const uint8_t*>(ext_body.data()), ext_body.size()));
+        {
+            const std::string line = digest_hex + "  vegajet_test_catalog_" + std::to_string(getpid()) + ".json\n";
+            FILE* f = std::fopen(ext_sha.c_str(), "wb");
+            VJ_CHECK(f != nullptr);
+            VJ_CHECK(std::fwrite(line.data(), 1, line.size(), f) == line.size());
+            std::fclose(f);
+        }
+
+        ServerOptions ext_opt;
+        ext_opt.port = 0;
+        ext_opt.host = "127.0.0.1";
+        ext_opt.model_id = "test-model";
+        ext_opt.advisor_json = cli::advisor_handler("mi50-32:3", ext_path);
+        const uint16_t eport = start_server(ext_opt);
+        const Resp ext_resp = request(eport, "GET", "/vj/v1/advisor?cards=mi50-32:3&ctx=8192");
+        VJ_CHECK(ext_resp.status == 200);
+        const json::Value ext_json = parse_body(ext_resp);
+        VJ_CHECK(body_string(ext_json, "catalog_source") == "external");
+        VJ_CHECK(ext_json.get("catalog_verified") && ext_json.get("catalog_verified")->b);
+        VJ_CHECK(ext_json.get("scores_measured") && ext_json.get("scores_measured")->b);
+        VJ_CHECK(body_string(ext_json, "catalog_generated_at") == "2026-12-01T00:00:00Z");
+        const auto* ext_entries = ext_json.get("entries");
+        VJ_CHECK(ext_entries && ext_entries->is_array() && ext_entries->arr.size() == 2);
+        bool saw_custom = false, saw_ornith = false;
+        for (const auto& e : ext_entries->arr) {
+            if (body_string(e, "id") == "custom-moe-40b") saw_custom = true;
+            if (body_string(e, "id") == "ornith-122b") {
+                saw_ornith = true;
+                VJ_CHECK(e.get("scores_measured") && e.get("scores_measured")->b);
+            }
+        }
+        VJ_CHECK(saw_custom && saw_ornith);
+
+        // Tampered .sha256 manifest refuses external catalog and falls back cleanly to builtin.
+        {
+            const std::string bad_line = std::string(64, '0') + "  bad.json\n";
+            FILE* f = std::fopen(ext_sha.c_str(), "wb");
+            VJ_CHECK(f != nullptr);
+            VJ_CHECK(std::fwrite(bad_line.data(), 1, bad_line.size(), f) == bad_line.size());
+            std::fclose(f);
+        }
+        const json::Value tampered_json = parse_body(request(eport, "GET", "/vj/v1/advisor?cards=mi50-32:3"));
+        VJ_CHECK(body_string(tampered_json, "catalog_source") == "builtin");
+        VJ_CHECK(tampered_json.get("entries") && tampered_json.get("entries")->arr.size() == 8);
+
+        // VEGAJET_CATALOG_PATH env var works without explicit parameter, and unsetting falls back to builtin.
+        std::remove(ext_sha.c_str());
+        ::setenv("VEGAJET_CATALOG_PATH", ext_path.c_str(), 1);
+        const json::Value env_ext = parse_body(request(port, "GET", "/vj/v1/advisor?cards=mi50-32:3"));
+        VJ_CHECK(body_string(env_ext, "catalog_source") == "external");
+        VJ_CHECK(env_ext.get("catalog_verified") && !env_ext.get("catalog_verified")->b);
+        VJ_CHECK(env_ext.get("entries") && env_ext.get("entries")->arr.size() == 2);
+        ::unsetenv("VEGAJET_CATALOG_PATH");
+        const json::Value env_unset = parse_body(request(port, "GET", "/vj/v1/advisor?cards=mi50-32:3"));
+        VJ_CHECK(body_string(env_unset, "catalog_source") == "builtin");
+        VJ_CHECK(env_unset.get("entries") && env_unset.get("entries")->arr.size() == 8);
+        std::remove(ext_path.c_str());
+    }
 
     // ---- CORS: no wildcard, same-origin only by default, an exact allow-list opts in.
     const std::string evil_origin = "Origin: http://evil.test\r\n";

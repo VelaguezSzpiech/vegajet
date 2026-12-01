@@ -220,6 +220,46 @@ void test_hw_profile_json() {
     const std::string rep = hw::format_profile(p);
     VJ_CHECK(rep.find("gpus=2") != std::string::npos && rep.find("bw=") != std::string::npos);
     VJ_CHECK(rep.find("0->1=xgmi/50.0 GB/s") != std::string::npos);
+
+    // Optional host RAM fields: old JSON without them defaults to 0.0; populated values round-trip cleanly.
+    VJ_CHECK(q.host_ram_gb == 0.0 && q.host_ram_bw_gbs == 0.0);
+    VJ_CHECK(js.find("host_ram_gb") == std::string::npos && js.find("host_ram_bw_gbs") == std::string::npos);
+    {
+        hw::Profile with_ram = p;
+        with_ram.host_ram_gb = 256.5;
+        with_ram.host_ram_bw_gbs = 85.25;
+        VJ_CHECK(with_ram.valid(&why));
+        const std::string rjs = hw::to_json(with_ram);
+        VJ_CHECK(rjs.find("\"host_ram_gb\": 256.5") != std::string::npos);
+        VJ_CHECK(rjs.find("\"host_ram_bw_gbs\": 85.25") != std::string::npos);
+        hw::Profile parsed_ram;
+        VJ_CHECK(hw::from_json(rjs, parsed_ram, &why));
+        VJ_CHECK(std::fabs(parsed_ram.host_ram_gb - 256.5) < 1e-12);
+        VJ_CHECK(std::fabs(parsed_ram.host_ram_bw_gbs - 85.25) < 1e-12);
+        VJ_CHECK(hw::format_profile(parsed_ram).find("host_ram_gb=256.5") != std::string::npos);
+
+        // Negative host RAM fields are rejected.
+        hw::Profile neg = p;
+        neg.host_ram_gb = -1.0;
+        VJ_CHECK(!neg.valid(&why));
+        std::string bad_ram = rjs;
+        const size_t hp = bad_ram.find("256.5");
+        VJ_CHECK(hp != std::string::npos);
+        bad_ram.replace(hp, 5, "-8.0");
+        VJ_CHECK(!hw::from_json(bad_ram, parsed_ram, &why));
+    }
+
+    // Synthetic /proc/meminfo parsing converts kB (KiB) to decimal GB and fails closed on missing/malformed files.
+    {
+        const std::string meminfo = "/tmp/vegajet_test_meminfo_" + std::to_string(getpid()) + ".txt";
+        write_file(meminfo, "MemTotal:       131072000 kB\nMemFree:        1000000 kB\n");
+        const double gb = hw::probe_host_ram_gb(meminfo.c_str());
+        VJ_CHECK(std::fabs(gb - 131072000.0 * 1024.0 / 1e9) < 1e-9);
+        write_file(meminfo, "MemFree: 1000 kB\n");
+        VJ_CHECK(hw::probe_host_ram_gb(meminfo.c_str()) == 0.0);
+        std::remove(meminfo.c_str());
+        VJ_CHECK(hw::probe_host_ram_gb(meminfo.c_str()) == 0.0);
+    }
 }
 
 void test_calibration() {
@@ -239,6 +279,9 @@ void test_calibration() {
     VJ_CHECK(backend.topology_calls == 1 && backend.stream_calls == 2 && backend.link_calls == 1);
     VJ_CHECK(std::fabs(r.profile.gpus[1].bw_gbs - kPiBw2) < 1e-9);
     VJ_CHECK(r.profile.link(0, 1).kind == hw::LinkKind::Xgmi);
+    const double live_ram_gb = hw::probe_host_ram_gb();
+    VJ_CHECK(std::fabs(r.profile.host_ram_gb - live_ram_gb) < 1e-9);
+    if (live_ram_gb > 0.0) VJ_CHECK(r.profile.host_ram_gb > 0.0);
 
     // Second boot: cache hit, no probe.
     hw::Profile cached;

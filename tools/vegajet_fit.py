@@ -33,6 +33,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import sys
 
@@ -251,6 +252,20 @@ def cards_from_profile(doc):
             )
         cards.append(card_key(cu, vram))
     return cards
+
+
+def ram_from_profile(doc):
+    """Extract optional positive host_ram_gb and host_ram_bw_gbs from hw_profile JSON."""
+    if not isinstance(doc, dict):
+        return None, None
+    out = []
+    for key in ("host_ram_gb", "host_ram_bw_gbs"):
+        val = doc.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0.0:
+            out.append(float(val))
+        else:
+            out.append(None)
+    return out[0], out[1]
 
 
 def load_catalog(path):
@@ -485,8 +500,10 @@ def parse_args(argv=None):
     src = ap.add_argument_group("hardware")
     src.add_argument("--profile", help="hw_profile.json (schema 1) from core/hw_profile.hpp")
     src.add_argument("--cards", help="card shorthand, e.g. mi50-32:3 or mi50-16:2,mi60:1")
-    src.add_argument("--ram-gb", type=float, default=128.0, help="host RAM (default 128)")
-    src.add_argument("--ram-bw", type=float, default=40.0, help="sustained host DDR GB/s (default 40)")
+    src.add_argument("--ram-gb", type=float, default=None,
+                     help="host RAM in GB (default: hw_profile host_ram_gb, else 128)")
+    src.add_argument("--ram-bw", type=float, default=None,
+                     help="sustained host DDR GB/s (default: hw_profile host_ram_bw_gbs, else 40)")
     adv = ap.add_argument_group("advisor")
     adv.add_argument("--catalog", default=os.path.join(_ROOT, "docs", "specs", "catalog.example.json"),
                      help="catalog JSON (default: docs/specs/catalog.example.json)")
@@ -513,6 +530,7 @@ def main(argv=None):
     try:
         if a.profile and a.cards:
             raise FitError("VJ-E0037", "pass --profile or --cards, not both")
+        profile = None
         if a.profile:
             try:
                 with open(a.profile, "r", encoding="utf-8") as f:
@@ -526,13 +544,16 @@ def main(argv=None):
             cards = plan_mod.parse_gpus(a.cards or "mi50-32:3")
         if not cards:
             raise FitError("VJ-E0036", "no cards detected")
+        prof_ram_gb, prof_ram_bw = ram_from_profile(profile)
+        ram_gb = a.ram_gb if a.ram_gb is not None else (prof_ram_gb if prof_ram_gb is not None else 128.0)
+        ram_bw = a.ram_bw if a.ram_bw is not None else (prof_ram_bw if prof_ram_bw is not None else 40.0)
         ctx = a.ctx
         if ctx is None:
             ctx = 131072 if a.goal == "long-context" else 32768
         catalog = load_catalog(a.catalog)
         info = verify_catalog(a.catalog, a.manifest, a.sha256, a.require_signature,
                               sig_path=a.sig, keys_path=a.keys, document=catalog)
-        rows = build_rows(catalog, cards, a.ram_gb, a.ram_bw, ctx, a.goal,
+        rows = build_rows(catalog, cards, ram_gb, ram_bw, ctx, a.goal,
                           a.speed_floor, a.quality)
         # Measured-ness is per catalog entry; stash it for the text renderer.
         by_id = {e["id"]: e for e in catalog["models"] if isinstance(e, dict) and e.get("id")}
@@ -549,8 +570,8 @@ def main(argv=None):
             "n_cards": n,
             "usable_vram_gb": round(vram, 2),
             "aggregate_bw_gbs": round(float(bw), 1),
-            "ram_gb": a.ram_gb,
-            "ram_bw_gbs": a.ram_bw,
+            "ram_gb": ram_gb,
+            "ram_bw_gbs": ram_bw,
         }
         if a.json:
             doc = {
@@ -567,7 +588,7 @@ def main(argv=None):
             print(json.dumps(doc, indent=2, sort_keys=False))
         else:
             print(render_text(_fmt_gpus(cards), rows, a.goal, a.speed_floor, ctx,
-                              a.ram_gb, a.ram_bw, info))
+                              ram_gb, ram_bw, info))
         return 0
     except FitError as e:
         print("vegajet fit: %s: %s" % (e.code, e.message), file=sys.stderr)

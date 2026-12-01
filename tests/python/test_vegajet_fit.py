@@ -73,6 +73,33 @@ class ProfileTest(unittest.TestCase):
             fit.cards_from_profile({"schema": 99, "gpus": []})
         self.assertEqual(ctx.exception.code, "VJ-E0026")
 
+    def test_profile_host_ram_auto_detection_and_override(self):
+        with open(PROFILE, "r", encoding="utf-8") as f:
+            base = json.load(f)
+        # Profile without host RAM fields falls back to existing defaults (128 GB, 40 GB/s).
+        doc_default = run_json(["--profile", PROFILE, "--catalog", CATALOG])
+        self.assertEqual(doc_default["rig"]["ram_gb"], 128.0)
+        self.assertEqual(doc_default["rig"]["ram_bw_gbs"], 40.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prof_path = os.path.join(tmp, "hw_profile.json")
+            with_ram = dict(base)
+            with_ram["host_ram_gb"] = 256.0
+            with_ram["host_ram_bw_gbs"] = 85.0
+            with open(prof_path, "w", encoding="utf-8") as f:
+                json.dump(with_ram, f)
+
+            # Auto-consumed when --ram-gb / --ram-bw are omitted.
+            doc_auto = run_json(["--profile", prof_path, "--catalog", CATALOG])
+            self.assertEqual(doc_auto["rig"]["ram_gb"], 256.0)
+            self.assertEqual(doc_auto["rig"]["ram_bw_gbs"], 85.0)
+
+            # Explicit CLI flags override profile values.
+            doc_override = run_json(["--profile", prof_path, "--ram-gb", "64", "--ram-bw", "30",
+                                     "--catalog", CATALOG])
+            self.assertEqual(doc_override["rig"]["ram_gb"], 64.0)
+            self.assertEqual(doc_override["rig"]["ram_bw_gbs"], 30.0)
+
 
 class CatalogVerifyTest(unittest.TestCase):
     def test_detached_manifest_verifies(self):

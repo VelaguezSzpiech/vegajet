@@ -23,10 +23,10 @@ serve::UiHandler plan_handler(std::string model_path, std::string model_id, std:
 // validates that body (unknown fields are a 400) and calls this handler only with checked values.
 serve::PlanPostHandler plan_post_handler(std::string model_path, std::string model_id, std::string default_cards);
 
-// GET /vj/v1/advisor?cards=SPEC&ctx=N&limit=N: the built-in reference catalog (planner/catalog.cpp) ranked by the
-// same CPU solver the Plan page uses. `default_cards` is the detected profile's spec, or the reference 3x MI50-32
-// inventory when no gfx906 card is visible. Everything is an estimate: no download, no measurement, no provenance
-// claim (the VJ-214 signed catalog is still the source for measured scores).
-serve::UiHandler advisor_handler(std::string default_cards);
+// GET /vj/v1/advisor?cards=SPEC&ctx=N&limit=N: ranks the external VJ-214 catalog when configured
+// (`catalog_path` or `VEGAJET_CATALOG_PATH`), falling back to the built-in reference catalog
+// (planner/catalog.cpp) when unset or unreadable. Exposes `catalog_source` ("external" vs "builtin").
+// Everything is an estimate: no download, no measurement, no provenance claim beyond optional manifest check.
+serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_path = {});
 
 } // namespace vegajet::cli

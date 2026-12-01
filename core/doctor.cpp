@@ -1,4 +1,5 @@
 #include "core/doctor.hpp"
+#include "core/hw_profile.hpp"
 #include "core/portability.hpp"
 #ifndef VEGAJET_CPU_ONLY
 #include "core/kfd_runtime.hpp"
@@ -841,7 +842,10 @@ bool calibrate_and_save_hw_profile(const std::string& out_path) {
     if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);
     std::ofstream ofs(path);
     if (!ofs.is_open()) return false;
-    ofs << "{\n  \"gpus\": [\n";
+    const double host_ram_gb = hw::probe_host_ram_gb();
+    ofs << "{\n";
+    if (host_ram_gb > 0.0) ofs << "  \"host_ram_gb\": " << host_ram_gb << ",\n";
+    ofs << "  \"gpus\": [\n";
     std::printf("\n=== VegaJet Roofline Calibration (--bench -> %s) ===\n", path.c_str());
     for (size_t i = 0; i < rep.gpus.size(); ++i) {
         const auto& g = rep.gpus[i];
