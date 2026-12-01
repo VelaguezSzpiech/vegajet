@@ -17,6 +17,7 @@
 #include "models/ornith/ornith_gpu.hpp"
 #include "models/registry.hpp"
 
+#include <filesystem>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -456,6 +457,22 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         }
         for (const auto& s : symbols)
             if (!exported.count(s)) { std::printf("  MISSING kernel symbol: %s\n", s.c_str()); rc = 1; }
+    } else if (kfd::Runtime::compiled_with_gpu() && !dry_only) {
+        // Report the spill metric for the code objects the runtime will actually load (same directory resolution),
+        // so the bench JSON's spill.private_segment_bytes_max is never null on a GPU run. The CI gpu-matrix "spill"
+        // gate needs a reported 0 B; before this it was only filled with an explicit --hsaco list (rig 2026-12-01).
+        std::error_code ec;
+        const std::string dir = kfd::resolve_hsaco_dir();
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+            if (e.path().extension() != ".hsaco") continue;
+            const auto co = planner::parse_code_object_file(e.path().string());
+            if (!co.ok) continue;
+            for (const auto& k : co.kernels)
+                rec.spill_bytes_max = std::max<uint64_t>(rec.spill_bytes_max.value_or(0), k.private_segment_fixed_size);
+        }
+        if (rec.spill_bytes_max)
+            std::printf("  spill: %llu B max private segment over %s\n",
+                        static_cast<unsigned long long>(*rec.spill_bytes_max), dir.c_str());
     }
 
     if (kfd::Runtime::compiled_with_gpu() && !dry_only && model->name() == "ornith") {

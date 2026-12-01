@@ -382,7 +382,9 @@ cpack --config "$B/CPackConfig.cmake" -G TGZ -B "$RUN/pkg" > "$RUN/VJ-217-cpack.
 tar -tzf "$RUN"/pkg/vegajet-*.tar.gz > "$RUN/VJ-217-tar-list.txt" 2>&1 || die "tar list, see $RUN/VJ-217-tar-list.txt"
 grep -q 'usr/share/vegajet/hsaco/SHA256SUMS' "$RUN/VJ-217-tar-list.txt" || die "package has no hsaco/SHA256SUMS"
 grep -q 'usr/share/vegajet/hsaco/.*\.hsaco' "$RUN/VJ-217-tar-list.txt" || die "package ships no .hsaco"
-tar -xzOf "$RUN"/pkg/vegajet-*.tar.gz usr/share/vegajet/hsaco/SHA256SUMS > "$RUN/VJ-217-pkg-manifest.txt" 2>> "$RUN/VJ-217-tar-list.txt" \
+# cpack prefixes every entry with the package directory (vegajet-<version>-<arch>/), so extract by the listed name.
+pkg_sums=$(grep -m1 'usr/share/vegajet/hsaco/SHA256SUMS$' "$RUN/VJ-217-tar-list.txt")
+tar -xzOf "$RUN"/pkg/vegajet-*.tar.gz "$pkg_sums" > "$RUN/VJ-217-pkg-manifest.txt" 2>> "$RUN/VJ-217-tar-list.txt" \
     || die "cannot read the packaged hsaco/SHA256SUMS"
 # One manifest line per code object, so the counts must agree with the build tree.
 pkg_objs=$(wc -l < "$RUN/VJ-217-pkg-manifest.txt" | tr -d ' ')
@@ -578,7 +580,13 @@ q --cards 0 --timeout 1800 --label VJ-221 -- \
     set -euo pipefail
     "$VJ221_BIN" serve "$VJ221_MODEL" --host 127.0.0.1 --port 8080 > "$VJ221_RUN/VJ-221-serve.log" 2>&1 & srv=$!
     trap "kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true" EXIT
-    for _ in $(seq 300); do curl -sf http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
+    # A full 48-layer load plus the DOT8 repack outlasted the old 300 s wait (rig 2026-12-01: killed at 36/48
+    # layers). Wait up to 900 s, and stop waiting at once if the server has exited.
+    for _ in $(seq 900); do
+        curl -sf http://127.0.0.1:8080/health >/dev/null && break
+        kill -0 "$srv" 2>/dev/null || { echo "serve exited before /health answered"; exit 1; }
+        sleep 1
+    done
     curl -sf http://127.0.0.1:8080/health
     # VJ-215: the web UI data routes. The rig inventory must always parse; the CPU plan is metadata-only and may
     # legitimately answer 422 when the served model is outside the reference solver (hybrid/MLA KV), so only a
