@@ -162,7 +162,8 @@ public:
         }
         if (!rt_.load_hsaco(0, base, &err_)) return false;
         if (!rt_.get_kernel(0, kMemcpyKernel)) { err_ = std::string("code object lacks ") + kMemcpyKernel; return false; }
-        vram_va_ = rt_.vram_arena(0).alloc(kWidth * sizeof(float), 4096);
+        // The bulk bandwidth measurement stages up to two 4 MiB chunks in VRAM beside the slot buffer.
+        vram_va_ = rt_.vram_arena(0).alloc(kWidth * sizeof(float) + 2 * kChunkCap, 4096);
         if (vram_va_ == 0) { err_ = "VRAM allocation failed"; return false; }
         return true;
     }
@@ -227,27 +228,113 @@ public:
     unsigned unregistrations() const { return unregistrations_; }
     double vram_gib() const { return vram_gib_; }
 
-    // H2D: the arena half at `src` -> VRAM through the runtime's kfd_memcpy_u32.
-    void upload(const void* src, size_t n) {
+    // H2D: the arena half at `src` -> VRAM. SDMA linear copy when the engine path is up, else the
+    // runtime's kfd_memcpy_u32 on the AQL queue. `used_sdma` tells the caller which engine ran.
+    void upload(const void* src, size_t n, bool* used_sdma = nullptr) {
         if (!arena_.host_ptr || n > kChunkCap) throw std::runtime_error("upload outside the registered arena or over the chunk cap");
         const uint64_t off = reinterpret_cast<uintptr_t>(src) - reinterpret_cast<uintptr_t>(arena_.host_ptr);
         if (off > arena_.size || n > arena_.size - off) throw std::runtime_error("upload source outside the registered arena");
-        copy(vram_va_, arena_.va + off, n, "H2D");  // copy(dst, src): VRAM <- arena
+        transfer(vram_va_ + kWidth * sizeof(float), arena_.va + off, n, src, nullptr, "H2D", used_sdma);
     }
     // D2H: VRAM -> the arena half at `dst`. Synchronous on success, and the hook returns
     // true only after this call, so no slot is recycled before the copy completes.
-    bool download(void* dst, size_t n) {
+    bool download(void* dst, size_t n, bool* used_sdma = nullptr) {
         if (!arena_.host_ptr) return false;
         const size_t bytes = n * sizeof(float);
         if (bytes > kChunkCap) return false;
         const uint64_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(arena_.host_ptr);
         if (off > arena_.size || bytes > arena_.size - off) return false;
-        copy(arena_.va + off, vram_va_, bytes, "D2H");  // copy(dst, src): arena <- VRAM
+        transfer(arena_.va + off, vram_va_ + kWidth * sizeof(float), bytes, nullptr, dst, "D2H", used_sdma);
         return true;
+    }
+    // Engine actually used by the last transfer leg: true when the SDMA copy queue ran it.
+    bool sdma_legs_used() const { return sdma_legs_used_; }
+    const std::string& sdma_status() const { return sdma_status_; }
+    kfd::Device::SdmaInfo sdma_info() const { return rt_.sdma_info(0); }
+    // Offset inside the registered arena where the bulk payload lives, or ~0 when the arena is too small.
+    uint64_t host_scratch_offset(uint64_t bytes) const {
+        if (!arena_.host_ptr || bytes > arena_.size) return ~uint64_t(0);
+        return 0;
+    }
+    // Bulk measurement payload: one copy_max_bytes chunk (4 MiB), the harness's chunk cap.
+    static uint64_t bulk_size() { return uint64_t(kChunkCap); }
+
+    // Bulk-transfer bandwidth: `bytes` of registered-arena payload copied through VRAM 4 MiB (copy_max_bytes)
+    // chunks, both legs back to back, for `iters` iterations; the reported GB/s is payload x 2 directions /
+    // wall-clock on whichever engine transfer() uses. A transfer-bandwidth measurement, not per-request
+    // latency (see p99_slot_us for that).
+
+    struct BulkResult {
+        bool ok = false;
+        bool used_sdma = false;
+        double gb_s = 0.0;
+        std::string error;
+    };
+    BulkResult bulk_bandwidth(uint64_t bytes, unsigned iters) {
+        BulkResult r;
+        const uint64_t cap = kChunkCap & ~uint64_t(3);
+        if (!arena_.host_ptr || bytes == 0 || bytes % cap != 0 || iters == 0) {
+            r.error = "bulk size must be a positive multiple of the 4 MiB chunk cap";
+            return r;
+        }
+        // The payload sits at the start of the registered arena: those pages are the GPU-visible staging leg,
+        // so no host-side staging copy is charged to the measurement (the VJ208 contract's chunk cap).
+        const uint64_t host_src = host_scratch_offset(bytes);
+        if (host_src > arena_.size || bytes > arena_.size - host_src) {
+            r.error = "bulk buffer is not inside the registered arena";
+            return r;
+        }
+        bool sdma_ran = false;
+        const double t0 = now_s();
+        try {
+            for (unsigned it = 0; it < iters; ++it) {
+                for (uint64_t off = 0; off < bytes; off += cap) {
+                    bool leg_sdma = false;
+                    transfer(vram_va_ + kWidth * sizeof(float) + off, arena_.va + host_src + off,
+                             static_cast<size_t>(cap), nullptr, nullptr, "bulk-H2D", &leg_sdma);
+                    sdma_ran = sdma_ran || leg_sdma;
+                    transfer(arena_.va + host_src + off, vram_va_ + kWidth * sizeof(float) + off,
+                             static_cast<size_t>(cap), nullptr, nullptr, "bulk-D2H", &leg_sdma);
+                    sdma_ran = sdma_ran || leg_sdma;
+                }
+            }
+        } catch (const std::exception& e) {
+            r.error = e.what();
+            return r;
+        }
+        const double dt = now_s() - t0;
+        r.ok = dt > 0;
+        r.used_sdma = sdma_ran;
+        r.gb_s = r.ok ? double(bytes) * 2.0 * double(iters) / dt / 1e9 : 0.0;
+        return r;
     }
 
 private:
     static constexpr const char* kMemcpyKernel = "kfd_memcpy_u32";
+    // One leg, dst <- src, on the SDMA copy queue when it is up and the range is GPU-addressable, else on the
+    // compute copy. A leg that the SDMA engine accepted counts as SDMA; any SDMA refusal falls back to compute
+    // copy and says why on stderr once.
+    void transfer(uint64_t dst, uint64_t src, size_t bytes, const void* src_host, void* dst_host, const char* leg,
+                  bool* used_sdma) {
+        if (sdma_ok_) {
+            std::string why;
+            if (rt_.sdma_copy(0, dst, src, bytes, src_host, dst_host, &why)) {
+                sdma_legs_used_ = true;
+                if (used_sdma) *used_sdma = true;
+                return;
+            }
+            if (used_sdma) *used_sdma = false;
+            if (sdma_status_.empty()) {
+                sdma_status_ = std::string(leg) + ": SDMA copy refused (" + why + "); using compute-copy";
+                std::fprintf(stderr, "VJ208 bench: %s\n", sdma_status_.c_str());
+            }
+            // A queue that failed to be created stays failed; an I/O error on one copy is retried next leg.
+            if (rt_.sdma_info(0).error.empty() || !rt_.sdma_info(0).created) sdma_ok_ = false;
+        } else if (used_sdma) {
+            *used_sdma = false;
+        }
+        copy(dst, src, bytes, leg);
+    }
     // kfd_memcpy_u32(dst, src, n_u32): one work item per u32, 256 per workgroup.
     void copy(uint64_t dst, uint64_t src, size_t bytes, const char* leg) {
         const kfd::LoadedKernel* k = rt_.get_kernel(0, kMemcpyKernel);
@@ -272,7 +359,21 @@ private:
     std::string err_;
     bool opened_ = true;
     unsigned registrations_ = 0, unregistrations_ = 0;
+    bool sdma_ok_ = true;         // the SDMA copy queue has not refused a leg yet
+    bool sdma_legs_used_ = false; // at least one leg ran on the SDMA engine
+    std::string sdma_status_;     // why the engine path fell back (empty while SDMA runs)
 };
+
+// JSON string escape for the few free-form fields (engine status text).
+std::string escaped(const std::string& in) {
+    std::string out;
+    for (char c : in) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (c == '\n') { out += "\\n"; continue; }
+        out += c;
+    }
+    return out;
+}
 
 struct Stats {
     uint64_t acquired = 0, released = 0;
@@ -312,9 +413,10 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
             const size_t bytes = n * sizeof(float);
             float* half = const_cast<float*>(src);  // the backend's pinned slot, ours until the hook returns
             pre_first = half[0];
-            arena.upload(half, bytes);                                                // arena -> VRAM
+            bool leg_sdma = false;
+            arena.upload(half, bytes, &leg_sdma);                                     // arena -> VRAM
             std::fill(half, half + n, std::numeric_limits<float>::quiet_NaN());
-            if (!arena.download(half, n)) return false;                               // VRAM -> arena
+            if (!arena.download(half, n, &leg_sdma)) return false;                    // VRAM -> arena
             std::memcpy(staged.data(), half, bytes);
             tags[arena.slot_index(src)] = kReturned;
         } catch (const std::exception& e) {
@@ -392,6 +494,16 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
     // arena (KfdArena) is counted once, its unregistration once it goes away.
     // Registration counts are final here: the backend has drained and unregistered its
     // arena in its destructor above, and VRAM is ours to free.
+    // The bulk transfer measurement runs first: the register/unregister counts below are final only after the
+    // backend destructor, which is what the ring contract checks.
+
+    // Bulk transfer bandwidth (engine the numbers in `bandwidth_gb_s` measure): copy_max_bytes
+    // (4 MiB) chunks through VRAM, N iterations, both legs timed together with their host memcpys.
+    const uint64_t bulk_bytes = arena.bulk_size();
+    const uint64_t bulk_iters = env_u64("VJ208_BULK_ITERS", 32);
+    KfdArena::BulkResult bulk = arena.bulk_bandwidth(bulk_bytes, static_cast<unsigned>(bulk_iters));
+    const bool sdma_ran = arena.sdma_legs_used() || bulk.used_sdma;
+    const auto info = arena.sdma_info();
     backend.reset();  // drain, unregister the arena, munlock: the counts below are final only after this
     const unsigned reg = arena.registrations(), unreg = arena.unregistrations();
     std::sort(st.latency_us.begin(), st.latency_us.end());
@@ -399,9 +511,13 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
     std::printf("{\n");
     std::printf("  \"schema\": \"vj208_bench_v1\",\n");
     std::printf("  \"mode\": \"%s\",\n", mode.c_str());
-    std::printf("  \"engine\": \"kfd-userptr-aql-h2d-d2h\",\n");
-    std::printf("  \"return_engine\": \"compute-copy\",\n");
-    std::printf("  \"sdma_qualified\": false,\n");
+    // engine/return_engine name the leg that actually ran for the ring's return path. sdma_qualified is true
+    // only when the SDMA copy queue created on demand ran those legs; the compute-copy fallback reports false.
+    std::printf("  \"engine\": \"%s\",\n", sdma_ran ? "kfd-sdma-copy" : "kfd-userptr-aql-h2d-d2h");
+    std::printf("  \"return_engine\": \"%s\",\n", sdma_ran ? "sdma" : "compute-copy");
+    std::printf("  \"sdma_qualified\": %s,\n", sdma_ran ? "true" : "false");
+    std::printf("  \"sdma_queue\": {\"created\": %s, \"ring_bytes\": %u, \"max_copy_packet_bytes\": %u, \"status\": \"%s\"},\n",
+                info.created ? "true" : "false", info.ring_bytes, info.max_packet, escaped(arena.sdma_status()).c_str());
     std::printf("  \"card\": \"gfx906\",\n");
     std::printf("  \"vram_gib\": %.1f,\n", arena.vram_gib());
     std::printf("  \"slot_count\": %zu,\n", slots);
@@ -417,7 +533,16 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
     std::printf("  \"max_slot_us\": %.3f,\n", pct(1.0));
     std::printf("  \"worst_abs_error\": %.9g,\n", st.worst_error);
     std::printf("  \"returned_bytes\": %llu,\n", static_cast<unsigned long long>(st.returned_bytes));
-    std::printf("  \"bandwidth_gb_s\": %.6f,\n", elapsed > 0 ? st.returned_bytes / elapsed / 1e9 : 0.0);
+    std::printf("  \"bandwidth_gb_s\": %.6f,\n", bulk.ok ? bulk.gb_s : 0.0);
+    // What bandwidth_gb_s measures, precisely: `bulk_bytes` payload per direction per iteration, both
+    // directions per chunk, `bulk_iters` iterations, timed together with the host memcpy each leg pays.
+    // Not per-request latency; compare p99_slot_us for that.
+    std::printf("  \"bandwidth_measurement\": {\"kind\": \"bulk-duplex\", \"chunk_bytes\": %llu, \"iterations\": %llu, "
+                "\"bytes_per_iteration\": %llu, \"engine\": \"%s\", \"ok\": %s, \"error\": \"%s\"},\n",
+                static_cast<unsigned long long>(bulk_bytes), static_cast<unsigned long long>(bulk_iters),
+                static_cast<unsigned long long>(bulk_bytes * 2u), bulk.used_sdma ? "sdma" : "compute-copy",
+                bulk.ok ? "true" : "false", escaped(bulk.error).c_str());
+    std::printf("  \"round_trip_elapsed_s\": %.6f,\n", elapsed);
     std::printf("  \"slot_latencies_us\": [");
     for (size_t i = 0; i < st.latency_us.size() && i < 256; ++i) std::printf("%s%.3f", i ? ", " : "", st.latency_us[i]);
     std::printf("]\n}\n");
