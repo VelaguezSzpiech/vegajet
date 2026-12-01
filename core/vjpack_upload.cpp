@@ -144,7 +144,95 @@ struct RankExtent {
     uint64_t bytes = 0;
     std::string sha256;
     uint64_t tensor_count = 0;
+    // Native weight groups (PackGroupV2). Present when the writer shipped pre-packed planes; every entry
+    // must be self-consistent (strides x rows == bytes, 256-byte aligned, inside the rank payload).
+    std::vector<NativeGroup> native;
 };
+
+bool parse_cols_list(const json::Value& tv, std::vector<uint32_t>& out, std::string& err) {
+    const auto* c = tv.get("cols_list");
+    if (!c) return true;
+    if (!c->is_array()) {
+        err = "Invalid cols_list in tensor entry";
+        return false;
+    }
+    uint64_t prev = 0;
+    bool first = true;
+    for (const auto& x : c->arr) {
+        if (!x.is_number() || !std::isfinite(x.num) || x.num < 0.0 || std::floor(x.num) != x.num ||
+            x.num > double(UINT32_MAX)) {
+            err = "Invalid cols_list element in tensor entry";
+            return false;
+        }
+        const uint64_t v = uint64_t(x.num);
+        if (!first && v <= prev) {
+            err = "cols_list must be strictly ascending";
+            return false;
+        }
+        first = false;
+        prev = v;
+        out.push_back(uint32_t(v));
+    }
+    return true;
+}
+
+// One rank's native weight groups: offsets relative to the rank payload, 256-byte aligned, ascending and
+// non-overlapping. Each group's own digest is checked while it is copied; sizes must match the native
+// row strides so a copy can never overrun the staging buffer.
+bool parse_native_groups(const json::Value& tv, uint64_t rank_bytes, std::vector<NativeGroup>& out,
+                         std::string& err) {
+    NativeGroup g;
+    uint64_t u64[3] = {}; // expert/layer/source_type are uint32 fields: parse wide, range-check below.
+    if (!parse_str(tv, "kind", g.kind, err) || !parse_str(tv, "tensor", g.tensor, err) ||
+        !parse_str(tv, "sha256", g.sha256, err) || !parse_u64(tv, "offset", g.offset, err) ||
+        !parse_u64(tv, "bytes", g.bytes, err) || !parse_u64(tv, "first", g.first, err) ||
+        !parse_u64(tv, "rows", g.rows, err) || !parse_u64(tv, "cb", g.cb, err) ||
+        !parse_u64(tv, "cols", g.cols, err) || !parse_u64(tv, "qs_stride", g.qs_stride, err) ||
+        !parse_u64(tv, "dm_stride", g.dm_stride, err) || !parse_u64(tv, "expert_bytes", g.expert_bytes, err) ||
+        !parse_u64(tv, "expert", u64[0], err) || !parse_u64(tv, "layer", u64[1], err) ||
+        !parse_u64(tv, "source_type", u64[2], err)) {
+        return false;
+    }
+    NativePlane plane;
+    if (!parse_native_plane(g.kind, plane)) {
+        err = "Unknown native plane kind: " + g.kind;
+        return false;
+    }
+    if (u64[0] > UINT32_MAX || u64[1] > UINT32_MAX || u64[2] > UINT32_MAX) {
+        err = "Native group field exceeds uint32";
+        return false;
+    }
+    g.expert = uint32_t(u64[0]);
+    g.layer = uint32_t(u64[1]);
+    g.source_type = uint32_t(u64[2]);
+    if (!is_hex64(g.sha256)) {
+        err = "Invalid native group sha256";
+        return false;
+    }
+    if (!parse_cols_list(tv, g.cols_list, err)) return false;
+    const uint64_t ncols = g.cols_list.empty() ? g.cols : g.cols_list.size();
+    uint64_t expect = 0;
+    switch (plane) {
+        case NativePlane::Q4A8:
+        case NativePlane::Q8: expect = g.rows * (g.qs_stride + g.dm_stride); break;
+        case NativePlane::Iq: expect = g.rows * g.qs_stride; break;
+        case NativePlane::Source: expect = g.rows * g.qs_stride; break;
+    }
+    if (!g.rows || !g.cols || !ncols || g.bytes != expect) {
+        err = "Native group size disagrees with its row strides: " + g.tensor;
+        return false;
+    }
+    if (g.offset % kTensorAlignmentBytes != 0) {
+        err = "Unaligned native group offset (must align to 256 B)";
+        return false;
+    }
+    if (g.offset > rank_bytes || g.bytes > rank_bytes - g.offset) {
+        err = "Native group outside the rank payload";
+        return false;
+    }
+    out.push_back(std::move(g));
+    return true;
+}
 
 struct RollbackGuard {
     DeviceUploadSink& sink;
@@ -339,6 +427,18 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
                     return fail("Invalid or overlapping tensor bounds in rank blob");
                 }
                 prev_t_end = t_off + t_bytes;
+                if (tv.get("kind")) {
+                    if (!parse_native_groups(tv, ext.bytes, ext.native, err)) return fail(err);
+                }
+            }
+            if (!ext.native.empty()) {
+                std::sort(ext.native.begin(), ext.native.end(),
+                          [](const NativeGroup& a, const NativeGroup& b) { return a.offset < b.offset; });
+                uint64_t prev = 0;
+                for (const auto& g : ext.native) {
+                    if (g.offset < prev) return fail("Overlapping native groups in rank blob");
+                    prev = g.offset + g.bytes;
+                }
             }
             ext.tensor_count = tensors_val->arr.size();
         } else if (has_slices && slice_counts[r] > 0) {
@@ -390,17 +490,18 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
 
         bundle::Sha256 rank_sha;
         uint64_t dst_off = 0;
-        while (dst_off < rank.bytes) {
-            const size_t chunk = size_t(std::min<uint64_t>(staging.size(), rank.bytes - dst_off));
-            if (!read_exact(fd.n, staging.data(), chunk, rank.offset + dst_off, out_err)) {
-                return false;
-            }
-            if (cfg.verify_sha256) {
-                rank_sha.update(staging.data(), chunk);
-                if (file_sha) file_sha->update(staging.data(), chunk);
-            }
+        // Per-group digests cover exactly the groups' bytes; every other byte of the rank payload (padding)
+        // is covered by the rank digest only, so both branches below hash each byte once.
+        std::vector<bundle::Sha256> group_sha(rank.native.size());
+        std::vector<uint64_t> group_seen(rank.native.size(), 0);
+        const auto group_at = [&](uint64_t off) -> std::optional<size_t> {
+            for (size_t i = 0; i < rank.native.size(); ++i)
+                if (off >= rank.native[i].offset && off < rank.native[i].offset + rank.native[i].bytes) return i;
+            return std::nullopt;
+        };
+        const auto write_chunk = [&](uint64_t offset, uint64_t bytes) -> bool {
             try {
-                if (!sink.copy_chunk(r, dst_off, staging.data(), chunk)) {
+                if (!sink.copy_chunk(r, offset, staging.data(), bytes)) {
                     out_err = "Sink failed to copy chunk for rank " + std::to_string(r);
                     return false;
                 }
@@ -411,7 +512,53 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
                 out_err = "Sink copy_chunk threw unknown exception for rank " + std::to_string(r);
                 return false;
             }
+            return true;
+        };
+        // One contiguous copy per native group (a group never spans a read chunk boundary because it is
+        // staged whole), so a pre-packed plane is inserted in place at (payload, offset).
+        size_t next_group = 0;
+        while (dst_off < rank.bytes) {
+            const size_t chunk = size_t(std::min<uint64_t>(staging.size(), rank.bytes - dst_off));
+            if (!read_exact(fd.n, staging.data(), chunk, rank.offset + dst_off, out_err)) {
+                return false;
+            }
+            if (cfg.verify_sha256) {
+                rank_sha.update(staging.data(), chunk);
+                if (file_sha) file_sha->update(staging.data(), chunk);
+                uint64_t pos = 0;
+                while (pos < chunk) {
+                    const uint64_t abs = dst_off + pos;
+                    const auto gi = group_at(abs);
+                    if (!gi) {
+                        // Padding up to the next group.
+                        const uint64_t next = next_group < rank.native.size() ? rank.native[next_group].offset
+                                                                               : rank.bytes;
+                        pos += std::min<uint64_t>(chunk - pos, next - abs);
+                        continue;
+                    }
+                    const auto& g = rank.native[*gi];
+                    const uint64_t take = std::min<uint64_t>(chunk - pos, g.offset + g.bytes - abs);
+                    group_sha[*gi].update(staging.data() + pos, take);
+                    group_seen[*gi] += take;
+                    pos += take;
+                }
+            }
+            if (!write_chunk(dst_off, chunk)) return false;
             dst_off += chunk;
+        }
+        while (next_group < rank.native.size() && rank.native[next_group].offset + rank.native[next_group].bytes <= dst_off)
+            ++next_group;
+        if (cfg.verify_sha256) {
+            for (size_t i = 0; i < rank.native.size(); ++i) {
+                if (group_seen[i] != rank.native[i].bytes) {
+                    out_err = "Native group not covered by the payload: " + rank.native[i].tensor;
+                    return false;
+                }
+                if (bundle::to_hex(group_sha[i].finish()) != rank.native[i].sha256) {
+                    out_err = "Native group SHA-256 mismatch: " + rank.native[i].tensor;
+                    return false;
+                }
+            }
         }
 
         if (cfg.verify_sha256) {

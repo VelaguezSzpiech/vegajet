@@ -31,6 +31,8 @@ class Sha256 {
 public:
     Sha256();
     void update(const uint8_t* data, size_t size);
+    // Non-destructive digest so callers can audit a stream and keep hashing it.
+    Digest peek() const;
     Digest finish();
 
 private:

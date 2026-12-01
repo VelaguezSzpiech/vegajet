@@ -667,27 +667,34 @@ void Sha256::update(const uint8_t* data, size_t size) {
     }
 }
 
-Digest Sha256::finish() {
+Digest Sha256::peek() const {
+    uint32_t state[8];
+    std::memcpy(state, state_, sizeof(state));
     uint8_t tail[128] = {0};
     if (buffer_len_ != 0) std::memcpy(tail, buffer_, buffer_len_);
     tail[buffer_len_] = 0x80;
     const size_t tail_len = buffer_len_ < 56 ? 64 : 128;
     const uint64_t bits = total_bytes_ * 8u;
-    for (int i = 0; i < 8; ++i) {
-        tail[tail_len - 1 - size_t(i)] = uint8_t(bits >> (8u * unsigned(i)));
-    }
-    sha256_compress(state_, tail);
-    if (tail_len == 128) sha256_compress(state_, tail + 64);
+    for (int i = 0; i < 8; ++i) tail[tail_len - 1 - size_t(i)] = uint8_t(bits >> (8u * unsigned(i)));
+    sha256_compress(state, tail);
+    if (tail_len == 128) sha256_compress(state, tail + 64);
     Digest out{};
     for (int i = 0; i < 8; ++i) {
-        out[size_t(4 * i)] = uint8_t(state_[i] >> 24);
-        out[size_t(4 * i + 1)] = uint8_t(state_[i] >> 16);
-        out[size_t(4 * i + 2)] = uint8_t(state_[i] >> 8);
-        out[size_t(4 * i + 3)] = uint8_t(state_[i]);
+        out[size_t(4 * i)] = uint8_t(state[i] >> 24);
+        out[size_t(4 * i + 1)] = uint8_t(state[i] >> 16);
+        out[size_t(4 * i + 2)] = uint8_t(state[i] >> 8);
+        out[size_t(4 * i + 3)] = uint8_t(state[i]);
     }
     return out;
 }
 
+Digest Sha256::finish() {
+    Digest out = peek();
+    std::memset(state_, 0, sizeof(state_)); // finished: further updates would be meaningless
+    total_bytes_ = 0;
+    buffer_len_ = 0;
+    return out;
+}
 Digest sha256(const uint8_t* data, size_t size) {
     Sha256 ctx;
     ctx.update(data, size);
