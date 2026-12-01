@@ -62,6 +62,10 @@ kernel module parameters or the kernel command line.
 | `VJ-E0046` | User-level VegaJet files are missing | `core/doctor_fix.cpp` |
 | `VJ-E0047` | Bench report file cannot be read or written | `cli/bench.cpp + core/bench_json.cpp` |
 | `VJ-E0048` | Model file cannot be opened | `cli/bench.cpp + core/gguf_reader.cpp` |
+| `VJ-E0049` | RoCE verbs library is unavailable | `core/transport/verbs.cpp` |
+| `VJ-E0050` | No RDMA device for the RoCE transport | `core/transport/roce_transport.cpp + core/transport/verbs.cpp` |
+| `VJ-E0051` | No RoCEv2 GID on the RDMA port | `core/transport/roce_transport.cpp` |
+| `VJ-E0052` | RoCE path MTU mismatch | `core/transport/roce_transport.cpp` |
 
 ## Details
 
@@ -403,3 +407,31 @@ kernel module parameters or the kernel command line.
 - **Fix:** Check the path and file permissions, re-download the model and verify its SHA-256;
   `vegajet inspect <file>` shows the GGUF header when it opens.
 - **Source:** `cli/bench.cpp + core/gguf_reader.cpp`
+
+### `VJ-E0049` — RoCE verbs library is unavailable
+
+- **Message:** `dlopen(libibverbs.so.1) failed: <dlerror>`
+- **Cause:** rdma-core is not installed on this host, the library is not on the loader path, or the process is 32-bit on a 64-bit-only install.
+- **Fix:** Install rdma-core (package `libibverbs1`, headers optional: VegaJet dlopens the library), or run that stage link on TCP instead.
+- **Source:** `core/transport/verbs.cpp`
+
+### `VJ-E0050` — No RDMA device for the RoCE transport
+
+- **Message:** `no RDMA device for the RoCE link: <detail>`
+- **Cause:** The host has no RoCE-capable NIC, its driver module is not loaded, the configured device name does not exist, or soft-RoCE was never created.
+- **Fix:** `rdma link show` lists the ports; load the NIC driver (for example `modprobe mlx5_core`), or as root add a soft-RoCE port (`rdma link add rxe0 type rxe netdev <if>`), or name the device the transport should use.
+- **Source:** `core/transport/roce_transport.cpp + core/transport/verbs.cpp`
+
+### `VJ-E0051` — No RoCEv2 GID on the RDMA port
+
+- **Message:** `no RoCEv2 GID on <device> port <n>`
+- **Cause:** The port is an InfiniBand port (not RoCE), its GID table only holds RoCEv1 link-local entries, or the configured GID index is not the RoCEv2 (IPv4-mapped) entry.
+- **Fix:** `show_gids` prints the table per device/port: use an Ethernet/RoCE port and its IPv4-mapped RoCEv2 index (the transport auto-selects it when the index is left unset).
+- **Source:** `core/transport/roce_transport.cpp`
+
+### `VJ-E0052` — RoCE path MTU mismatch
+
+- **Message:** `path MTU mismatch: local <n> B, peer <m> B`
+- **Cause:** The two ends configured different path MTUs, or the port negotiated an MTU smaller than the transport asked for (switch or NIC link MTU below 4096 B for a 4 KiB path).
+- **Fix:** Run both ranks with the same `--mtu` (256/512/1024/2048/4096) and make sure the link MTU supports it; the transport refuses instead of fragmenting.
+- **Source:** `core/transport/roce_transport.cpp`
