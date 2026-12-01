@@ -76,6 +76,9 @@ Environment variables:
   VJ205_DENSE_LAYER         Reference-model block used by VJ205_DENSE (default: 0)
   VJ205_MOE_LAYER           Reference-model routed block used by VJ205_MOE (default: 0)
   VJ205_TOKENS              Teacher-forced token ids for both VJ-205 jobs (default: 1,5,9,13,17,23,29,41)
+  VJ205_DENSE_MODEL         llama/qwen2 GGUF for VJ205_DENSE (default: VEGAJET_MODEL_PATH, which must then be one)
+  VJ205_MOE_MODEL           qwen3moe GGUF (or a 1-layer slice) for VJ205_MOE (default: VEGAJET_MODEL_PATH)
+  VJ205_MAX_TENSOR_MIB / VJ205_MAX_TOTAL_MIB   IR adapter F32 decode bounds (default: 4096 / 16384)
 EOF
 }
 
@@ -217,11 +220,11 @@ if include("fast"):
         },
         {
             "id": "VJ205_DENSE",
-            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --timeout 2400 --label VJ205_DENSE -- env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR={bdir}/hsaco {bdir}/test_vj205_dense_gpu --model {heavy_model} --layer ${{VJ205_DENSE_LAYER:-0}} --tokens ${{VJ205_TOKENS:-1,5,9,13,17,23,29,41}} --report {rdir}/VJ205_DENSE.json",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --timeout 2400 --label VJ205_DENSE -- env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR={bdir}/hsaco {bdir}/test_vj205_dense_gpu --model ${{VJ205_DENSE_MODEL:-{heavy_model}}} --max-tensor-mib ${{VJ205_MAX_TENSOR_MIB:-4096}} --max-total-mib ${{VJ205_MAX_TOTAL_MIB:-16384}} --layer ${{VJ205_DENSE_LAYER:-0}} --tokens ${{VJ205_TOKENS:-1,5,9,13,17,23,29,41}} --report {rdir}/VJ205_DENSE.json",
         },
         {
             "id": "VJ205_MOE",
-            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --timeout 2400 --label VJ205_MOE -- env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR={bdir}/hsaco {bdir}/test_vj205_moe_gpu --model {heavy_model} --layer ${{VJ205_MOE_LAYER:-0}} --tokens ${{VJ205_TOKENS:-1,5,9,13,17,23,29,41}} --report {rdir}/VJ205_MOE.json",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --timeout 2400 --label VJ205_MOE -- env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR={bdir}/hsaco {bdir}/test_vj205_moe_gpu --model ${{VJ205_MOE_MODEL:-{heavy_model}}} --max-tensor-mib ${{VJ205_MAX_TENSOR_MIB:-4096}} --max-total-mib ${{VJ205_MAX_TOTAL_MIB:-16384}} --layer ${{VJ205_MOE_LAYER:-0}} --tokens ${{VJ205_TOKENS:-1,5,9,13,17,23,29,41}} --report {rdir}/VJ205_MOE.json",
         },
         {
             "id": "VJ-220-doctor",
@@ -493,16 +496,23 @@ ok
 # and its routed MoE layer; a block of the wrong family fails closed before
 # lowering, so the rig never reports the wrong layer. Never a fallback: a GPU
 # refusal is a failure, not the CPU result.
+# The IR adapter has no hybrid GDN architecture (Ornith is qwen35moe: VJ-204 covers it), so these jobs take
+# conventional models: VJ205_DENSE_MODEL (llama/qwen2, e.g. Qwen2.5-0.5B) and VJ205_MOE_MODEL (qwen3moe; slice a
+# large model to its compared layer with tools/gguf_slice.py --layers 1). The adapter decodes every tensor to F32,
+# bounded by --max-tensor-mib/--max-total-mib (measured 2026-12-01 host half: Qwen2.5-0.5B 8.1 GB RSS, 1-layer
+# Qwen3-30B-A3B 15.4 GB RSS).
 step VJ205_DENSE "IR dense trunk layer vs CPU IR: full-vocab cosine >= 0.9999 on one card"
 q --cards 0 --priority 0 --timeout 2400 --label VJ205_DENSE -- \
     env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR="$B/hsaco" "$B/test_vj205_dense_gpu" \
-        --model "$VEGAJET_MODEL_PATH" --layer "${VJ205_DENSE_LAYER:-0}" \
+        --model "${VJ205_DENSE_MODEL:-$VEGAJET_MODEL_PATH}" --layer "${VJ205_DENSE_LAYER:-0}" \
+        --max-tensor-mib "${VJ205_MAX_TENSOR_MIB:-4096}" --max-total-mib "${VJ205_MAX_TOTAL_MIB:-16384}" \
         --tokens "${VJ205_TOKENS:-1,5,9,13,17,23,29,41}" --report "$RUN/VJ205_DENSE.json"
 ok
 step VJ205_MOE "IR routed MoE layer vs CPU IR: full-vocab cosine >= 0.9999 on one card"
 q --cards 0 --priority 0 --timeout 2400 --label VJ205_MOE -- \
     env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR="$B/hsaco" "$B/test_vj205_moe_gpu" \
-        --model "$VEGAJET_MODEL_PATH" --layer "${VJ205_MOE_LAYER:-0}" \
+        --model "${VJ205_MOE_MODEL:-$VEGAJET_MODEL_PATH}" --layer "${VJ205_MOE_LAYER:-0}" \
+        --max-tensor-mib "${VJ205_MAX_TENSOR_MIB:-4096}" --max-total-mib "${VJ205_MAX_TOTAL_MIB:-16384}" \
         --tokens "${VJ205_TOKENS:-1,5,9,13,17,23,29,41}" --report "$RUN/VJ205_MOE.json"
 ok
 fi

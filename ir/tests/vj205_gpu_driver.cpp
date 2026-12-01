@@ -50,6 +50,11 @@ struct Options {
     double cosine_min = kCosineMin;
     double arena_mb = 8192;
     uint32_t host_pinned_mb = 64;
+    // The GGUF adapter's decode bounds (F32 expansion per tensor / in total). Its 1 GiB / 2 GiB defaults stop
+    // even a 0.5B model or one Qwen3-30B-A3B block (output.weight alone is 1.2 GB in F32), so a real-model run
+    // names its budget explicitly. Use a 1-layer slice (tools/gguf_slice.py) for large models.
+    uint64_t max_tensor_mib = 1024;
+    uint64_t max_total_mib = 2048;
 };
 
 uint32_t number(const std::string& s, const char* what) {
@@ -89,7 +94,7 @@ void usage() {
     std::cout << "usage: " << (kMoe ? "test_vj205_moe_gpu" : "test_vj205_dense_gpu")
               << " --model FILE --layer N --tokens 1,2,3 [--positions 0,1,2]\n"
                  "       --report out.json [--reference f32.bin] [--cosine-min 0.9999]\n"
-                 "       [--arena-mb 8192] [--host-pinned-mb 64]\n"
+                 "       [--arena-mb 8192] [--host-pinned-mb 64] [--max-tensor-mib 1024] [--max-total-mib 2048]\n"
                  "Compares the independent CPU IR reference against the schema-2 KFD executor for one\n"
                  "block of --model: logit cosine >= --cosine-min at every position and absolute\n"
                  "tolerance " << kAbsoluteTolerance << "; full vocabulary, finite, shape-checked.\n"
@@ -114,6 +119,8 @@ Options parse(int argc, char** argv) {
         else if (a == "--cosine-min") o.cosine_min = ratio(v, "--cosine-min");
         else if (a == "--arena-mb") o.arena_mb = megabytes(v, "--arena-mb", 256, 60000);
         else if (a == "--host-pinned-mb") o.host_pinned_mb = megabytes(v, "--host-pinned-mb", 1, 4096);
+        else if (a == "--max-tensor-mib") o.max_tensor_mib = megabytes(v, "--max-tensor-mib", 1, 49152);
+        else if (a == "--max-total-mib") o.max_total_mib = megabytes(v, "--max-total-mib", 1, 49152);
         else throw std::invalid_argument("unknown option: " + a);
     }
     if (o.tokens.empty()) throw std::invalid_argument("--tokens is required");
@@ -157,7 +164,12 @@ struct Prepared {
 Prepared prepare(const Options& o, Report& report) {
     Prepared p;
     if (o.model.empty()) p.model = fixture::model(kMoe);
-    else p.model = lower::load_gguf(o.model);
+    else {
+        lower::GgufLoadOptions lo;
+        lo.max_tensor_bytes = o.max_tensor_mib << 20;
+        lo.max_total_bytes = o.max_total_mib << 20;
+        p.model = lower::load_gguf(o.model, lo);
+    }
     auto& c = p.model.config;
     std::cout << kJob << ": " << (o.model.empty() ? "synthetic " + std::string(kMoe ? "MoE" : "dense") + " fixture" : "reference model")
               << " model_type=" << c.model_type << " layers=" << c.num_hidden_layers << " hidden=" << c.hidden_size
