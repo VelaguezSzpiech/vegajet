@@ -386,6 +386,38 @@
       "cause": "The model path is wrong, the file is not readable by this user, or the download did not finish.",
       "fix": "Check the path and file permissions, re-download the model and verify its SHA-256; `vegajet inspect <file>` shows the GGUF header when it opens.",
       "source": "cli/bench.cpp + core/gguf_reader.cpp"
+    },
+    {
+      "code": "VJ-E0049",
+      "title": "RoCE verbs library is unavailable",
+      "message": "dlopen(libibverbs.so.1) failed: <dlerror>",
+      "cause": "rdma-core is not installed on this host, the library is not on the loader path, or the process is 32-bit on a 64-bit-only install.",
+      "fix": "Install rdma-core (package `libibverbs1`, headers optional: VegaJet dlopens the library), or run that stage link on TCP instead.",
+      "source": "core/transport/verbs.cpp"
+    },
+    {
+      "code": "VJ-E0050",
+      "title": "No RDMA device for the RoCE transport",
+      "message": "no RDMA device for the RoCE link: <detail>",
+      "cause": "The host has no RoCE-capable NIC, its driver module is not loaded, the configured device name does not exist, or soft-RoCE was never created.",
+      "fix": "`rdma link show` lists the ports; load the NIC driver (for example `modprobe mlx5_core`), or as root add a soft-RoCE port (`rdma link add rxe0 type rxe netdev <if>`), or name the device the transport should use.",
+      "source": "core/transport/roce_transport.cpp + core/transport/verbs.cpp"
+    },
+    {
+      "code": "VJ-E0051",
+      "title": "No RoCEv2 GID on the RDMA port",
+      "message": "no RoCEv2 GID on <device> port <n>",
+      "cause": "The port is an InfiniBand port (not RoCE), its GID table only holds RoCEv1 link-local entries, or the configured GID index is not the RoCEv2 (IPv4-mapped) entry.",
+      "fix": "`show_gids` prints the table per device/port: use an Ethernet/RoCE port and its IPv4-mapped RoCEv2 index (the transport auto-selects it when the index is left unset).",
+      "source": "core/transport/roce_transport.cpp"
+    },
+    {
+      "code": "VJ-E0052",
+      "title": "RoCE path MTU mismatch",
+      "message": "path MTU mismatch: local <n> B, peer <m> B",
+      "cause": "The two ends configured different path MTUs, or the port negotiated an MTU smaller than the transport asked for (switch or NIC link MTU below 4096 B for a 4 KiB path).",
+      "fix": "Run both ranks with the same `--mtu` (256/512/1024/2048/4096) and make sure the link MTU supports it; the transport refuses instead of fragmenting.",
+      "source": "core/transport/roce_transport.cpp"
     }
   ]
 }
