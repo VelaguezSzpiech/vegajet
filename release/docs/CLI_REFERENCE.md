@@ -240,16 +240,45 @@ Exit codes: 0 no failing check and nothing left to fix, 1 a check failed or a fi
 
 ## `vegajet qualify`
 
-`vegajet qualify [--root DIR] [--out FILE]` writes a CPU-only qualification skeleton.
-It does not execute GPU jobs or upload anything; existing destinations (including
-symlinks) are refused, not overwritten. New reports use owner-only permissions.
+`vegajet qualify [--root DIR] [--model FILE] [--hsaco-dir DIR] [--soak-seconds N]
+[--soak-gib GiB] [--out FILE] [--validate FILE]` writes one anonymised qualification
+report, or checks an existing one. Nothing is uploaded; publishing is an explicit
+user action, and existing destinations (including symlinks) are refused, never
+overwritten. New reports use owner-only permissions.
+
+With a KFD device node under `--root` and a `--model`, three real commands run and
+their evidence is recorded. Children are pinned to the measured card through
+`VJ_GPU_DEVICES`; the measured card is the first card of the `--gpu` /
+`VJ_GPU_DEVICES` selection (index 0 by default), and `card_index` names it.
+
+- `parity`: `vegajet bench --suffix-decode` for the reference Ornith model
+  (GGUF `general.architecture` `ornith`, `qwen35moe` or `qwen3_5_moe`): the
+  32/32 greedy code capture and the 129/129 speculative capture must both match
+  the built-in Tier-1 references. Any other model runs one deterministic prompt
+  twice and requires byte-identical greedy token dumps (self-consistency).
+- `soak-600s`: `vegajet soak --seconds 600 --gib 12`; every reported pass must
+  have zero data-pattern mismatches and the process must exit 0.
+- `ecc-delta`: `ras/*_err_count` under the card's DRM device read before and after
+  the run; CE, UE and DE deltas must all be zero. A card that exposes no RAS
+  counter block is `skip`, which cannot qualify.
+
+`verdict` is `qualified` only when every step passed, `needs-rig` when there is no
+KFD node or no `--model` (nothing is executed), and `unqualified` otherwise. Step
+`status` is one of `pass`, `fail`, `skip`, `needs-rig`, `not-run`; each step also
+carries `duration_s` (wall seconds) and step-specific `metrics`. Child output is
+parsed for numbers and never copied into the report.
 
 | Flag | Meaning |
 | :--- | :--- |
-| `--root DIR` | Filesystem root for KFD/DRM inventory, kernel release and the existence check for `/dev/kfd`; default `/`. |
+| `--root DIR` | Filesystem root for KFD/DRM inventory, kernel release, the RAS counters and the existence check for `/dev/kfd`; default `/`. |
+| `--model FILE` | Model file for the parity step. Without it no GPU step is executed. |
+| `--hsaco-dir DIR` | Code-object directory passed to the soak child. |
+| `--soak-seconds N` | Requested soak duration in seconds (default 600). Anything below 600 fails the step instead of passing it. |
+| `--soak-gib GiB` | Soak arena size per card, 1–30 (default 12, which fits a 16 GiB SKU). |
 | `--out FILE` | Destination JSON; default `qualification.json` in the current directory. |
+| `--validate FILE` | Check an existing report against the schema and the anonymity gate instead of running steps. |
 
-Exit codes: 0 report written (not qualified), 1 write/create error, 2 usage error.
+Exit codes: 0 report written or report valid, 1 write error or report rejected by the anonymity gate, 2 usage error.
 
 ### Inventory report schema (version 1)
 
@@ -266,11 +295,25 @@ or machine path is serialized. Missing inventory is an empty array plus warnings
 not evidence of support or a successful qualification. Report generation exits 0;
 usage errors exit 2 and stdout write errors exit 1.
 
-Qualification uses the same fields and adds `qualified: false` and `gpu_steps[]`
-(`name`, `status`). Steps `parity`, `soak-600s`, `ecc-delta` are `needs-rig` when
-the root has no `/dev/kfd`, otherwise `not-run`. Presence is never execution.
-Mixed-ISA inventories are warned, never converted into one TP profile.
-These reports bypass runtime GPU selection, including `VJ_GPU_DEVICES`.
+### Qualification report schema (version 2)
+
+`qualify` emits `schema: "vegajet.qualify.v1"`, `schema_version: 2`,
+`generated_utc`, `verdict`, `qualified` (true exactly when `verdict` is
+`qualified`), `card_index` (0–63), `sku`, `cards[]` (the same inventory objects as
+`doctor --report`), `gpu_steps[]` (`name`, `status`, `duration_s`, `metrics`,
+`reason`), `throughput` (`parity_tok_s`, `soak_host_wall_gbs`) and `warnings[]`.
+`hashed_id` is present only when the card exposes a KFD `unique_id` and a random
+salt was available: it is `sha256:` plus the hex SHA-256 of a per-report random
+salt and the id, and the salt is never stored, so two reports about one card
+cannot be linked. An unsalted hash is never written. No hostname, serial, PCI
+address, model path, machine path or raw identifier is serialized; `reason` is
+fixed process text, never child output.
+
+The JSON Schema is `docs/schemas/qualify-report.schema.json`; the same anonymity
+gate is enforced by `qualify --validate` and by `tools/qualify_aggregate.py`, which
+counts distinct qualified reports per SKU and marks a SKU community-verified at
+three or more. Mixed-ISA inventories are warned, never converted into one TP
+profile.
 
 ## `vegajet soak`
 

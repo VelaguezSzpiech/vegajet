@@ -21,3 +21,10 @@ Actual KFD VRAM bytes are preserved; up to 256 MiB below nominal is allowed for
 reserved memory when selecting a profile, never more than nominal. Heap types
 1/2 are local framebuffer, 0 is system memory; absent heap type is accepted for
 older fixture/kernel formats. Nominal PCIe/XGMI/BAR/power values are not probes.
+
+`unique_id` is present only on the MI50 32 GB tree: it exists solely so the
+qualification report can prove a per-report salted hash never carries the raw
+value. `mi50_32_x1` and `mi60_x1` carry synthetic `device/ras/*_err_count`
+blocks (three and two) for the read-only RAS/ECC delta parser; `radeon_vii_x1`
+has none, standing in for a card that exposes no ECC counters.
+

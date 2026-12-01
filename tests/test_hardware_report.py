@@ -63,16 +63,20 @@ with tempfile.TemporaryDirectory(prefix="vj-report-") as temp:
     dest = temp / "present.json"
     run("qualify", "--root", root, "--out", dest)
     q = json.loads(dest.read_text())
-    assert not q["qualified"] and all(s["status"] == "not-run" for s in q["gpu_steps"])
+    # A present marker is not a GPU run: without a model nothing is executed and no step may pass.
+    assert not q["qualified"] and q["verdict"] == "needs-rig"
+    assert [s["name"] for s in q["gpu_steps"]] == ["parity", "soak-600s", "ecc-delta"]
+    assert [s["status"] for s in q["gpu_steps"]] == ["skip", "not-run", "not-run"]
+    run("qualify", "--validate", dest)
     kernel = 'fixture-"kernel\\test\tvalue'
     (root / "proc/sys/kernel/osrelease").write_text(kernel + "\n")
     props = root / "sys/class/kfd/kfd/topology/nodes/1/properties"
-    props.write_text(props.read_text() + "unique_id 123456789\nlocation_id 654321\n")
+    props.write_text(props.read_text() + "location_id 654321\n")
     (root / "etc").mkdir()
     (root / "etc/hostname").write_text("do-not-export-hostname\n")
     raw = run("doctor", "--report", "--root", root).stdout
     assert json.loads(raw)["host"]["kernel"] == kernel
-    for secret in [str(root), "123456789", "654321", "do-not-export-hostname"]:
+    for secret in [str(root), "712345678901", "654321", "do-not-export-hostname"]:
         assert secret not in raw
     missing = json.loads(run("doctor", "--report", "--root", temp / "missing").stdout)
     assert not missing["cards"] and missing["host"]["kernel"] == "unknown" and missing["warnings"]
