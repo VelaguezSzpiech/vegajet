@@ -83,7 +83,11 @@ ok
 step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
 # --tp 2: the reference model (Ornith-122B-AD-D4) needs 42.8 GiB per GPU at TP=1 and does not fit one 32 GiB card;
 # golden_capture defaults to --tp 1, which made every bench step refuse in 0.1 s on the rig (2026-12-01).
-python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --tp 2 --cards 0,1 --priority 0 --out "$G" \
+# Cards 0,2: on the 2026-12-01 rig TP=2 decoded garbage (1/32 parity) on 0,1 and 1,2 (uneven GQA split
+# Q=15/17 KV=1/2) and was exact on 0,2 (even split). rig_queue --cards only locks cards, so select them with
+# VJ_GPU_DEVICES as well; bench --tp N otherwise takes the first N visible cards.
+VJ_GPU_DEVICES=${VJ_TP2_CARDS:-0,2} python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" \
+    --tp 2 --cards "${VJ_TP2_CARDS:-0,2}" --priority 0 --out "$G" \
     > "$RUN/J1.log" 2>&1 || die "golden capture, see $RUN/J1.log"
 [[ -s $G/manifest.json ]] || die "no $G/manifest.json"
 ok
@@ -92,8 +96,11 @@ ok
 # TP=1 is not in the matrix: the reference model (Ornith-122B-AD-D4) needs 42.8 GiB per GPU at TP=1 and does not
 # fit one 32 GiB MI50 (bench refuses the plan), so a TP=1 row could only ever fail (rig run 2026-12-01).
 step J2 "baseline gate TP 2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
-q --rig --priority 0 --label J2-baseline -- \
-    python3 tools/ci_regression.py --gpu-matrix 2,3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix"
+# One TP per call: TP=2 must be pinned to an even-split pair (see J1), TP=3 needs every card visible.
+q --rig --priority 0 --label J2-baseline-tp2 -- env VJ_GPU_DEVICES=${VJ_TP2_CARDS:-0,2} \
+    python3 tools/ci_regression.py --gpu-matrix 2 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp2"
+q --rig --priority 0 --label J2-baseline-tp3 -- \
+    python3 tools/ci_regression.py --gpu-matrix 3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp3"
 ok
 
 # ---- VJ-107: real AQL publication / completion soak, after baseline telemetry and parity ----------------
@@ -197,10 +204,10 @@ skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu
 step VJ-220 "quickstart GPU half: doctor, TP=2 bench, time to first token"
 q --cards 0 --priority 2 --timeout 600 --label VJ-220-doctor -- bash -c '"$0" doctor > "$1" 2>&1' "$B/vegajet" "$RUN/VJ-220-doctor.txt"
 # VJ-219: --report writes the same vegajet.bench.v1 JSON as --json-out plus the human summary the docs quote.
-q --cards 0,1 --priority 3 --timeout 3600 --label VJ-220-bench-tp2 -- \
-    "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx 8192 --n-predict 32 --report "$RUN/VJ-220-bench-tp2.json"
-q --cards 0,1 --priority 3 --timeout 1800 --label VJ-220-ttft -- \
-    bash -c 'time -p "$0" run "$1" --tp 2 --ctx 8192 -n 1 --prompt "Write one sentence about a desktop workstation with two Instinct cards." > "$2" 2>&1' \
+q --cards "${VJ_TP2_CARDS:-0,2}" --priority 3 --timeout 3600 --label VJ-220-bench-tp2 -- \
+    env VJ_GPU_DEVICES="${VJ_TP2_CARDS:-0,2}" "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx 8192 --n-predict 32 --report "$RUN/VJ-220-bench-tp2.json"
+q --cards "${VJ_TP2_CARDS:-0,2}" --priority 3 --timeout 1800 --label VJ-220-ttft -- \
+    env VJ_GPU_DEVICES="${VJ_TP2_CARDS:-0,2}" bash -c 'time -p "$0" run "$1" --tp 2 --ctx 8192 -n 1 --prompt "Write one sentence about a desktop workstation with two Instinct cards." > "$2" 2>&1' \
     "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-220-ttft.txt"
 ok
 
