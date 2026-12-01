@@ -26,6 +26,8 @@ FAST_TIER_STEPS=(
     VJ-107-aql
     J5
     J5a
+    VJ205_DENSE
+    VJ205_MOE
     VJ-220
     VJ-221
     VJ-213
@@ -71,6 +73,9 @@ Environment variables:
   VEGAJET_MANUAL_TIER       Default tier when --tier is not given (fast|heavy|all)
   VEGAJET_SKIP_PREFLIGHT=1  Opt out of campaign_preflight.py validation
   VJ_TP2_CARDS              Card pair for TP=2 steps (default: 0,2)
+  VJ205_DENSE_LAYER         Reference-model block used by VJ205_DENSE (default: 0)
+  VJ205_MOE_LAYER           Reference-model routed block used by VJ205_MOE (default: 0)
+  VJ205_TOKENS              Teacher-forced token ids for both VJ-205 jobs (default: 1,5,9,13,17,23,29,41)
 EOF
 }
 
@@ -209,6 +214,14 @@ if include("fast"):
         {
             "id": "J5a",
             "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --label J5a-ir-bind -- {bdir}/test_ir_gpu_bind {bdir}/hsaco/vj_universal_vm.hsaco {bdir}/hsaco/vj_kfd_base.hsaco",
+        },
+        {
+            "id": "VJ205_DENSE",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --timeout 2400 --label VJ205_DENSE -- env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR={bdir}/hsaco {bdir}/test_vj205_dense_gpu --model {heavy_model} --layer ${{VJ205_DENSE_LAYER:-0}} --tokens ${{VJ205_TOKENS:-1,5,9,13,17,23,29,41}} --report {rdir}/VJ205_DENSE.json",
+        },
+        {
+            "id": "VJ205_MOE",
+            "cmd": f"tools/rig_queue.sh --cards 0 --priority 0 --timeout 2400 --label VJ205_MOE -- env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR={bdir}/hsaco {bdir}/test_vj205_moe_gpu --model {heavy_model} --layer ${{VJ205_MOE_LAYER:-0}} --tokens ${{VJ205_TOKENS:-1,5,9,13,17,23,29,41}} --report {rdir}/VJ205_MOE.json",
         },
         {
             "id": "VJ-220-doctor",
@@ -468,6 +481,30 @@ step J5a "schema-2 IR GPU binding: synthetic dense logits <=1e-3"
 q --cards 0 --priority 0 --label J5a-ir-bind -- \
     "$B/test_ir_gpu_bind" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
 ok
+
+# ---- VJ-205: real-model IR parity, dense trunk and routed MoE (ops/rig_jobs/VJ-205.sh) [fast] ------------
+# One card per job. Each job loads only its compared block of the reference model
+# (the other FFN family's expert banks are dropped before lowering), runs the
+# independent CPU IR reference and the same schema-2 graph through the KFD executor,
+# and compares FULL-vocabulary logits at every teacher-forced token position:
+# cosine >= 0.9999 and max_abs <= 1e-5 at every position, finite, shape-checked.
+# The JSON report keeps every position's numbers plus the model digest.
+# VJ205_DENSE_LAYER / VJ205_MOE_LAYER name the reference model's dense trunk layer
+# and its routed MoE layer; a block of the wrong family fails closed before
+# lowering, so the rig never reports the wrong layer. Never a fallback: a GPU
+# refusal is a failure, not the CPU result.
+step VJ205_DENSE "IR dense trunk layer vs CPU IR: full-vocab cosine >= 0.9999 on one card"
+q --cards 0 --priority 0 --timeout 2400 --label VJ205_DENSE -- \
+    env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR="$B/hsaco" "$B/test_vj205_dense_gpu" \
+        --model "$VEGAJET_MODEL_PATH" --layer "${VJ205_DENSE_LAYER:-0}" \
+        --tokens "${VJ205_TOKENS:-1,5,9,13,17,23,29,41}" --report "$RUN/VJ205_DENSE.json"
+ok
+step VJ205_MOE "IR routed MoE layer vs CPU IR: full-vocab cosine >= 0.9999 on one card"
+q --cards 0 --priority 0 --timeout 2400 --label VJ205_MOE -- \
+    env VJ_GPU_DEVICES=0 VEGAJET_HSACO_DIR="$B/hsaco" "$B/test_vj205_moe_gpu" \
+        --model "$VEGAJET_MODEL_PATH" --layer "${VJ205_MOE_LAYER:-0}" \
+        --tokens "${VJ205_TOKENS:-1,5,9,13,17,23,29,41}" --report "$RUN/VJ205_MOE.json"
+ok
 fi
 
 # ---- VJ-201: AutoPack metadata prediction, then CPU verification of the real weights [heavy] ------------
@@ -531,8 +568,8 @@ skip VJ-309 "RADV hardware parity remains pending; see ops/rig_jobs/VJ-309.sh (l
 skip VJ-310 "hw:radeon-vii-windows: run ops/rig_jobs/VJ-310.ps1 locally on the owner Windows Radeon VII/Pro VII; native e2e engine and real KFD comparison/600s soak records required"
 skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests + fixtures); nothing to run on the rig"
 
-# ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
-skip VJ-205 "GGUF adapter + CPU vj_ir_run are done; J5a covers synthetic dense GPU binding; full-model dense/MoE/gpt-oss parity jobs and missing kernel semantics remain (see ops/rig_jobs/VJ-205.sh)"
+# ---- VJ-205 / VJ-206: VJ-205's dense and MoE rig jobs now run above [heavy] -------------------------------
+skip VJ-205 "GPU jobs VJ205_DENSE and VJ205_MOE run in the fast tier after J5a; gpt-oss stays a documented SKIP: no gpt-oss model on disk, and the VM refuses source MXFP4, attention sinks/windows, its activation and routed bias (see ops/rig_jobs/VJ-205.sh)"
 skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu.cpp pending)"
 fi
 

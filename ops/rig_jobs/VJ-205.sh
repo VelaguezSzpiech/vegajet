@@ -6,6 +6,18 @@
 # Linear overrides, lifetime-planned arena and synchronous KFD executor.
 # MANUAL_RUN.sh J5a / VJ-204-ir-bind queues a no-model synthetic dense GPU smoke
 # (finite FP32 logits max_abs_err <=1e-3). GPU execution is not yet observed.
+# The two real-model executables named below now exist as build outputs of the
+# gfx906 build (cmake/lanes/vj205.cmake):
+#   VJ205_DENSE -> build/gpu-gfx906/test_vj205_dense_gpu
+#   VJ205_MOE   -> build/gpu-gfx906/test_vj205_moe_gpu
+# MANUAL_RUN.sh runs both through `q --cards 0 ...` with VJ_GPU_DEVICES=0 after
+# J5a (steps VJ205_DENSE and VJ205_MOE). Each driver loads only its compared block
+# of $VEGAJET_MODEL_PATH, runs the independent CPU IR reference, binds the same
+# schema-2 graph through the KFD executor, and compares FULL-vocabulary logits at
+# every teacher-forced token position: cosine >= 0.9999 and max_abs <= 1e-5 at
+# every position, all finite, shapes checked. The JSON report keeps every
+# position's numbers and the model digest. Nothing here observed a GPU run yet;
+# no result of these jobs is claimed.
 # Attention explicitly opts into FP16 KV; CPU dense fixture F32 drift is 0.00108057,
 # so this is not a claim of full-model FP32 or frozen-oracle bit-exact parity.
 # Missing GPU semantics still reject: scaled/partial RoPE, sinks/windows, GPT-OSS
@@ -36,4 +48,7 @@ tools/rig_queue.sh --cards 0 --label VJ-205-dense -- "$VJ205_DENSE_JOB"
 tools/rig_queue.sh --cards 0 --label VJ-205-moe -- "$VJ205_MOE_JOB"
 # GPT-OSS: source MXFP4 (no Q4/Q8 repack), real RoPE scaling, attention sinks,
 # and full/sliding layers with positions before/at/after the window boundary.
+# VJ205_GPTOSS stays a documented SKIP: there is no gpt-oss model on disk, and the
+# schema-2 VM refuses source MXFP4, attention sinks/sliding windows, the gpt-oss
+# activation and routed expert bias, so a job could only fail closed today.
 tools/rig_queue.sh --cards 0 --label VJ-205-gptoss -- "$VJ205_GPTOSS_JOB"
