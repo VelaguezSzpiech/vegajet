@@ -27,20 +27,30 @@ green table is never mistaken for a closed gate). `--dry-run` prints the command
 both. The plain Release build is green: `ctest --test-dir build-gate` reports **250 registered, 248
 passed, 2 skipped** (the GPU-only `vegajet_layer_test` and `vj300_links_pcie`), 0 failures, 188 s.
 The ASan+UBSan stage of `ci_regression.py` is **red on one test**: `test_transport_roce` trips
-`AddressSanitizer: heap-use-after-free` (243 tests, 1 failed). The trace points at
-`vjfake::FakeVerbs::pump_loop()` (`tests/fake_verbs.hpp:447`): it copies one `Due` out of `sched_[key]`,
-`erase`s it, **unlocks** `mu_`, runs the delivery callback, then re-locks and keeps iterating through
-the iterator it took before the unlock. The callback goes on to post the next send, so `schedule()`
-(`tests/fake_verbs.hpp:434`) `push_back`s into that same vector while the lock is released; a
-reallocation frees the buffer, and the resumed loop reads `f->at` from freed memory. The fix is to
-restart the walk over `list` after re-locking (or index instead of iterating), and it belongs to the
-VJ-401 test fake — no lane may edit the fake or drop the stage to go green.
+`AddressSanitizer: heap-use-after-free` (243 tests, 1 failed). There were **two** defects behind
+that row, and only the first was fixed by `d147383`: that commit stopped `pump_loop()`
+(`tests/fake_verbs.hpp`) from keeping a `sched_` iterator across the unlocked delivery callback, so
+the "iterator" half is gone. The row stayed red on the other half, which `d147383` never touched: the
+delivery callback still `memcpy`'d the staged payload into the peer's **raw** destination address at
+delivery time. `backpressure()` (`tests/transport_conformance.hpp`, 200 ms hop) posts sends, then
+`vjconf::Pair::~Pair` runs `RoceTransport::Impl::teardown()` (`core/transport/roce_transport.cpp:823`),
+which `dereg_mr`s and `free`s the pages while those sends are still airborne; the pump thread fires
+later and writes into freed memory:
+`WRITE of size 320 ... in post_send::{lambda}() ... tests/fake_verbs.hpp:333`, `#4 pump_loop()
+tests/fake_verbs.hpp:459`, freed by `teardown()`. A real HCA cannot write an address that is no longer
+in a registered region, so the fake now checks the destination against the live MR table under `mu_`
+at delivery (`land_local()`) and drops the transfer if the range is unregistered or out of bounds.
+Test-fake only; no lane may edit it or drop the stage to go green.
 
-It is **load-dependent, not deterministic**: 5/5 standalone runs and 3/3 `ctest --repeat until-fail`
-runs pass on an idle box; 24 runs with eight in parallel reproduced it once (1/24). Reproduce with
-`for i in $(seq 8); do ./build-ci/ci-san/test_transport_roce & done; wait` on a loaded machine, or
-`ctest --test-dir build-ci/ci-san -R '^test_transport_roce$' --output-on-failure`. A red row here is
-a real defect in the VJ-401 fake, **not** a runner bug: the gate does not ship around it.
+It is **load-dependent, not deterministic**: 200 sequential runs pass; eight pinned copies plus
+synthetic CPU/memory load reproduce it (pre-fix: 2/240 sanitizer reports in one round, 1/200 in
+another; post-fix: 0/240, 0/240, 0/200). Reproduce with
+`for i in $(seq 8); do taskset -c $i ./build-ci/ci-san/test_transport_roce & done; wait` on a loaded
+machine, or `ctest --test-dir build-ci/ci-san -R '^test_transport_roce$' --output-on-failure`. A red
+row here is a real defect in the VJ-401 fake, **not** a runner bug: the gate does not ship around it.
+Separately, `emulated_hop()` (`tests/transport_conformance.hpp`, `hop <= 20000.0`) is a wall-clock
+ceiling that trips when the host is oversubscribed by other tenants — it fails the same way on an
+unmodified tree and is not a defect.
 
 The previous red row (`test_vegajet_fit`: `docs/errors.json` at 52 codes vs a 48-code assertion) was
 also real and is fixed on the sprint branch by the four-digit `VJ-Exxxx` catalogue and a regenerated
@@ -63,7 +73,7 @@ prerequisite evidence on file. The throughput tolerance is set explicitly to 1 %
 | # | Check | Exact command | State |
 |---|---|---|---|
 | A1 | Release CPU build, `-Werror`, full CTest | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && ctest --test-dir build-gate --output-on-failure` | MET (CPU) — configure + build green, `ctest`: 250 registered, 248 passed, 2 skipped (GPU-only), 0 failed |
-| A2 | CPU CI stages (`opt`, `san`, `selftests`, `privacy`) | `python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report-a.json` | **MET (CPU) 2026-12-01** on `90010dc`: `CI cpu-only: PASS (5 stage(s), 0 failing)` — `opt` 250/250, `san` 249/249, `selftests` 4, `privacy` PASS (GCC 13.3, 24-core rig host). Earlier `san` failure in `test_transport_roce` (fake_verbs iterator) fixed in `d147383` |
+| A2 | CPU CI stages (`opt`, `san`, `selftests`, `privacy`) | `python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report-a.json` | **MET (CPU) 2026-12-01** on `90010dc`: `CI cpu-only: PASS (5 stage(s), 0 failing)` — `opt` 250/250, `san` 249/249, `selftests` 4, `privacy` PASS (GCC 13.3, 24-core rig host). The earlier `san` failure in `test_transport_roce` was two defects: `d147383` fixed the `pump_loop` iterator, and the delivery-time write into a deregistered (freed) peer region is fixed on `wip/fakeverbs-1201` (`tests/fake_verbs.hpp`, `land_local`) — 240 loaded runs, 0 sanitizer reports |
 | A3 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | MET (CPU) |
 | A4 | Tool self-tests (regression gate, bench diff, hsaco audit) | `python3 tools/ci_regression.py --self-test` | MET (CPU) |
 | A5 | Golden capture on the frozen oracle | `MANUAL_RUN.sh` step **J1** (`tools/golden_capture.py`, writes `manifest.json`) | NEEDS RIG |
@@ -103,7 +113,7 @@ Entry (`TECH_UI_WINDOWS_DOCKING.md` §3.1): dependencies VJ-201/209/210/211/212/
 | # | Check | Exact command | State |
 |---|---|---|---|
 | B0 | Entry: version bumped, `CHANGELOG.md` updated, notes drafted | `grep -n 'project(VegaJet VERSION 0.2.0' CMakeLists.txt` (owner edit, not a lane edit), `CHANGELOG.md`, `docs/release/NOTES_v0.2.0.md` | NEEDS OWNER |
-| B1 | CPU build + CI report | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report.json` — pass: `opt`, `san`, `selftests`, `privacy` all passing | **NOT MET at HEAD** — same `san` failure as A2 (`test_transport_roce`, VJ-401 test fake) |
+| B1 | CPU build + CI report | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report.json` — pass: `opt`, `san`, `selftests`, `privacy` all passing | **NOT MET at HEAD** — the `san` failure A2 describes (`test_transport_roce`, VJ-401 test fake) is fixed on `wip/fakeverbs-1201` (`tests/fake_verbs.hpp` `land_local`: the delivery callback no longer writes into a deregistered, freed peer region); re-run the row once that lane lands |
 | B2 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | MET (CPU) |
 | B3 | UI static test (both ways) | `python3 -m unittest tests.python.test_ui_static` and `ctest --test-dir build-gate -R '^test_ui_static$' --output-on-failure` | MET (CPU) |
 | B4 | Mock API smoke (no GPU) | `build-gate/vegajet serve --mock --port 8080 &` then `curl -fsS :8080/health`, `/v1/models`, `/`, one streamed chat turn ending in `data: [DONE]`; pass: health `status: ok`, one model, UI html, DONE line | MET (CPU) |

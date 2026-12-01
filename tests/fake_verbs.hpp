@@ -283,6 +283,8 @@ class FakeVerbs final : public vegajet::transport::roce::Verbs {
         return true;
     }
 
+    // Deregistering an MR leaves its address valid but unowned: a transfer that has not landed yet
+    // must not write there (a real HCA fails it, or never even retires it into the peer's memory).
     void dereg_mr(int mr) override {
         std::lock_guard<std::mutex> lk(mu_);
         if (mrs_.erase(static_cast<uint32_t>(mr)) != 0) ++deregistrations_;
@@ -327,10 +329,12 @@ class FakeVerbs final : public vegajet::transport::roce::Verbs {
             const int peer_cq = peer->second.cq;
             const uint64_t peer_wr = recv.wr_id;
             const uint64_t dst = recv.sge.addr;
+            const uint32_t peer_key = recv.sge.lkey;
             const size_t len = staged.size();
             complete_local(it->second, Wc{wr.wr_id, static_cast<uint32_t>(len), true, 0, false});
-            schedule(kCqKey + static_cast<uint64_t>(peer_cq), at, [this, dst, staged, len, peer_cq, peer_wr] {
-                if (dst != 0 && len != 0) std::memcpy(reinterpret_cast<void*>(dst), staged.data(), len);
+            schedule(kCqKey + static_cast<uint64_t>(peer_cq), at,
+                     [this, dst, peer_key, staged, len, peer_cq, peer_wr] {
+                if (dst != 0 && len != 0) land_local(dst, peer_key, staged.data(), len);
                 std::lock_guard<std::mutex> g(mu_);
                 auto c = cqs_.find(peer_cq);
                 if (c != cqs_.end())
@@ -347,11 +351,12 @@ class FakeVerbs final : public vegajet::transport::roce::Verbs {
         }
         const auto at = meter_.deliver_at(wr.sge.length, now);
         const uint64_t dst = wr.remote_addr;
+        const uint32_t rkey = wr.rkey;
         const size_t len = staged.size();
         const int cq = it->second.cq;
         const uint64_t id = wr.wr_id;
-        schedule(kCqKey + static_cast<uint64_t>(cq), at, [this, dst, staged, len, cq, id] {
-            if (len != 0) std::memcpy(reinterpret_cast<void*>(dst), staged.data(), len);
+        schedule(kCqKey + static_cast<uint64_t>(cq), at, [this, dst, rkey, staged, len, cq, id] {
+            if (len != 0) land_local(dst, rkey, staged.data(), len);
             std::lock_guard<std::mutex> g(mu_);
             auto c = cqs_.find(cq);
             if (c != cqs_.end()) c->second.entries.push_back(Wc{id, 0, true, 0, false});
@@ -417,6 +422,17 @@ class FakeVerbs final : public vegajet::transport::roce::Verbs {
     }
 
     int next_handle() { return ++handle_; }
+
+    // The DMA lands only while the destination MR is still registered over the whole range. An MR
+    // deregistered since the WR was posted means the caller may have freed that region already, so
+    // the drop is the honest outcome -- and the driver owns the decision under mu_, not the caller.
+    // Takes mu_ itself: the delivery callbacks run unlocked.
+    void land_local(uint64_t dst, uint32_t key, const uint8_t* src, size_t len) {
+        std::lock_guard<std::mutex> lk(mu_);
+        const auto m = mrs_.find(key);
+        if (m == mrs_.end() || dst < m->second.addr || len > m->second.addr + m->second.bytes - dst) return;
+        std::memcpy(reinterpret_cast<void*>(dst), src, len);
+    }
 
     void complete_local(Qp& q, Wc w) {
         auto c = cqs_.find(q.cq);
