@@ -42,7 +42,7 @@ Running it about once a day keeps GPU regressions small.
 | ID | Status | What is on the branch | Next step |
 |---|---|---|---|
 | VJ-200 | Done (CPU) | `planner/` (`vj_planner`), 160 fixtures match `tools/vegajet_plan.py` | — |
-| VJ-201 | Code-complete (prediction), awaiting manual rig run | `.vjpack` v2, per-tensor placement + per-card capacity, `vegajet plan --write-pack` | MANUAL_RUN VJ-201; pack serving adapter still to write |
+| VJ-201 | Code-complete (CPU), awaiting manual rig run | `.vjpack` v2, per-tensor placement + per-card capacity, `vegajet plan --write-pack`, streaming CPU materialization (bounded memory, repack, per-rank SHA-256) + `vj_pack_verify` | MANUAL_RUN VJ-201 (plan + pack-verify on the real model); GPU upload + serving wiring next |
 | VJ-202 | Done (CPU) | `eval/` vj-eval: KLD, 6-task suite, `--screen 100`, compare | — |
 | VJ-203 | Code-complete, awaiting manual rig run | Logprob dump `VEGAJET_LOGITS_DUMP`; KLD reads it | MANUAL_RUN J1 logits |
 | VJ-204 | Code-complete (CPU), awaiting manual rig run | `ir/` graph, validator, CPU interpreter; `ir/ornith_capture.*` reads the frozen dump format (IQ2, DOT8, Q4_A8, F16, Q8) and replays L3 attention + L0 MoE (`vj_ir_replay ornith`) | MANUAL_RUN J3 + J6 (J6 runs on the rig CPU; weights stay local). Full-layer parity needs the owner-approved trace hook |
