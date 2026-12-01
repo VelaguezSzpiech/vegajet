@@ -179,7 +179,7 @@ void write(const std::string& target, const Pack& pack) {
         if (dir.n < 0 || ::fsync(dir.n)) io("Cannot sync cache directory");
     } catch (...) { ::unlink(tmp.c_str()); throw; }
 }
-Lookup read(const std::string& filename, const Identity& expected, Pack& out, std::string& why) {
+static Lookup read_impl(const std::string& filename, const Identity* expected, Pack& out, std::string& why) {
     why.clear();
     Fd fd{::open(filename.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
     if (fd.n < 0) { why = "Cannot open cache"; return errno == ENOENT ? Lookup::Miss : Lookup::IoError; }
@@ -194,7 +194,7 @@ Lookup read(const std::string& filename, const Identity& expected, Pack& out, st
         const size_t end = bytes.size() - checksum_size;
         const auto checksum = bundle::sha256(reinterpret_cast<const uint8_t*>(bytes.data()), end);
         if (std::memcmp(checksum.data(), bytes.data() + end, checksum_size)) invalid("Cache checksum mismatch");
-        if (get(bytes, 8, 4) != kVersion || get(bytes, 12, 4) != expected.planner_version) {
+        if (get(bytes, 8, 4) != kVersion || get(bytes, 12, 4) != (expected ? expected->planner_version : kPlannerVersion)) {
             why = "Cache or planner version mismatch"; return Lookup::Stale;
         }
         const uint64_t len = get(bytes, 16, 8);
@@ -222,10 +222,16 @@ Lookup read(const std::string& filename, const Identity& expected, Pack& out, st
             previous_end = offset + size;
         }
         if (previous_end != end) invalid("Trailing cache data");
-        if (key(parsed.identity) != key(expected)) { why = "Model, hardware or plan identity mismatch"; return Lookup::Stale; }
+        if (expected && key(parsed.identity) != key(*expected)) { why = "Model, hardware or plan identity mismatch"; return Lookup::Stale; }
         out = std::move(parsed);
         return Lookup::Hit;
     } catch (const Error& e) { why = e.what(); return e.code() == ErrorCode::Io ? Lookup::IoError : Lookup::Corrupt; }
+}
+Lookup read(const std::string& filename, const Identity& expected, Pack& out, std::string& why) {
+    return read_impl(filename, &expected, out, why);
+}
+Lookup inspect(const std::string& filename, Pack& out, std::string& why) {
+    return read_impl(filename, nullptr, out, why);
 }
 Lookup validate(const std::string& filename, const Identity& expected, std::string& why) {
     Pack ignored;
