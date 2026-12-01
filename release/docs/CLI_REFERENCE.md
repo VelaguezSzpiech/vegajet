@@ -121,13 +121,29 @@ validation failure, 2 usage error.
 
 ## `vegajet autocut`
 
-`vegajet autocut --explain [<model-file> | --model catalog-key] [--cards mi50-32:3] [--json] [--context N]`.
+`vegajet autocut --explain [<model-file> | --model catalog-key] [--cards mi50-32:3] [--score FILE] [--json] [--context N]`.
 Calls the same C++ reference solver as `plan`. Without a model, prints the labelled
 `ornith-122b` catalog example; this is not a measurement of a local model. Requires
-`--explain`; no router modification, quantization, pruning or expert offload is enabled.
+`--explain` or `--score`; no router modification, quantization, pruning or expert offload is enabled.
 Common configuration is handled by the existing loader.
 
-Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usage or unsupported metadata.
+| Flag | Meaning |
+| :--- | :--- |
+| `--score FILE` | Read a complete VJ-206 `vegajet.vjscore.v1` `.vjscore` file. Its monotone `quality_curve.fit.knots` replaces the estimated pruning-retention polynomial; quantization quality, speed and memory remain estimates. |
+| `--explain` | Identify measured/estimate retention and show the requested-floor result, quality-first (speed floor waived) and speed-first (quality floor waived) counterfactuals or refusals. Counterfactuals never replace the requested result. |
+| `--json` | Emit `autocut.quality_source` (`measured` or `estimate`), `autocut.model_id` provenance, explanation and separate `quality_first`/`speed_first` plans alongside the original `plan`. |
+
+Sparse curve points are linearly interpolated, never extrapolated. Without `--score`,
+the existing reference estimate is unchanged. An explicitly supplied invalid/unreadable
+score is an error, never a fallback: unsupported schema/metric, partial or missing
+points, non-monotone fitted retention, duplicate/unordered p and p outside [0,100]
+are rejected. Raw noisy observations may rise if the fitted curve is monotone.
+`chosen_p` is not a forced cut decision. Model ID is provenance only, not a
+content/quant/calibration identity check; KLD/per-task gates are unverified.
+`quality_measured` and `placement_ready` remain false even with measured retention.
+
+Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usage,
+unsupported metadata or invalid/unreadable score.
 
 ## `vegajet bench` and `vegajet run`
 

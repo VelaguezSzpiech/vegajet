@@ -13,14 +13,19 @@
 namespace vegajet::planning {
 using status::ErrorCode;
 namespace {
-struct Quant { const char* name; double bpw, quality; };
-constexpr Quant quants[] = {
-    {"VJ_Q8_DP4A", 8.5, .999}, {"Q6_K", 6.56, .997}, {"Q5_K", 5.5, .994},
-    {"VJ_Q4_DOT8", 4.5, .985}, {"VJ_IQ_PACKED", 3.5, .965},
-    {"VJQ3_DOT8", 3.25, .955}, {"VJQ2_DOT8", 2.35, .900}
+struct Quant {
+    const char* name;
+    double bpw, quality;
 };
-bool positive(double v) { return std::isfinite(v) && v > 0; }
-bool fraction(double v) { return std::isfinite(v) && v >= 0 && v <= 1; }
+constexpr Quant quants[] = {{"VJ_Q8_DP4A", 8.5, .999}, {"Q6_K", 6.56, .997},        {"Q5_K", 5.5, .994},
+                            {"VJ_Q4_DOT8", 4.5, .985}, {"VJ_IQ_PACKED", 3.5, .965}, {"VJQ3_DOT8", 3.25, .955},
+                            {"VJQ2_DOT8", 2.35, .900}};
+bool positive(double v) {
+    return std::isfinite(v) && v > 0;
+}
+bool fraction(double v) {
+    return std::isfinite(v) && v >= 0 && v <= 1;
+}
 bool valid_cards(const HwProfile& hw) {
     if (hw.gpus.empty() || hw.gpus.size() > hw::kMaxGpus) return false;
     double total_bw = 0;
@@ -73,34 +78,39 @@ uint64_t compute_runtime_headroom_bytes(const HwProfile& hw, const Options& o) {
 }
 
 Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
-    return solve_autocut(m,hw,o,{});
+    return solve_autocut(m, hw, o, {});
 }
 Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, const AutoCutOptions& policy) {
     Plan out;
     if (!valid_cards(hw) || !positive(m.total_billion) || !positive(m.active_billion) ||
         m.active_billion > m.total_billion || !m.layers || !fraction(m.expert_fraction) ||
         !std::isfinite(m.kv_kib_per_token) || m.kv_kib_per_token < 0 || !std::isfinite(m.fixed_state_kib) ||
-        m.fixed_state_kib < 0 ||
-        !positive(m.source_max_bpw) || (m.experts == 0 && (m.topk || m.expert_fraction != 0)) ||
-        (m.experts && (!m.topk || m.topk > m.experts || m.expert_fraction == 0)) ||
-        !std::isfinite(o.ram_gb) || o.ram_gb < 0 || !positive(o.ram_bw_gbs) ||
-        !o.context_tokens || !fraction(o.quality_floor) || !positive(o.speed_floor) || o.speed_floor > 1) {
+        m.fixed_state_kib < 0 || !positive(m.source_max_bpw) || (m.experts == 0 && (m.topk || m.expert_fraction != 0)) ||
+        (m.experts && (!m.topk || m.topk > m.experts || m.expert_fraction == 0)) || !std::isfinite(o.ram_gb) ||
+        o.ram_gb < 0 || !positive(o.ram_bw_gbs) || !o.context_tokens || !fraction(o.quality_floor) ||
+        !positive(o.speed_floor) || o.speed_floor > 1) {
         out.error = {ErrorCode::InvalidInput, "Invalid model, card inventory, context, RAM or target."};
         return out;
     }
+    if (policy.measured_quality) {
+        out.error = validate_quality_curve(*policy.measured_quality);
+        if (out.error) return out;
+    }
     auto experts = policy.experts;
     if (policy.capacity_mode) {
-        std::set<std::pair<uint32_t,uint32_t>> ids;
+        std::set<std::pair<uint32_t, uint32_t>> ids;
         double parameters = 0;
-        bool valid = m.experts && experts.size() == uint64_t(m.layers)*m.experts;
+        bool valid = m.experts && experts.size() == uint64_t(m.layers) * m.experts;
         for (const auto& e : experts) {
             valid = valid && e.id.layer < m.layers && e.id.expert < m.experts && e.parameters &&
-                    std::isfinite(e.traffic) && e.traffic >= 0 && ids.emplace(e.id.layer,e.id.expert).second;
+                    std::isfinite(e.traffic) && e.traffic >= 0 && ids.emplace(e.id.layer, e.id.expert).second;
             parameters += double(e.parameters);
         }
-        double expected = m.total_billion*1e9*m.expert_fraction;
-        if (!valid || !std::isfinite(parameters) || std::abs(parameters-expected) > std::max(1.0,expected)*1e-8) {
-            out.error = {ErrorCode::InvalidInput,"Capacity mode needs a complete, unique expert parameter/traffic inventory matching the model budget."};
+        double expected = m.total_billion * 1e9 * m.expert_fraction;
+        if (!valid || !std::isfinite(parameters) || std::abs(parameters - expected) > std::max(1.0, expected) * 1e-8) {
+            out.error = {
+                ErrorCode::InvalidInput,
+                "Capacity mode needs a complete, unique expert parameter/traffic inventory matching the model budget."};
             return out;
         }
         std::sort(experts.begin(), experts.end(), colder_expert<ExpertCandidate>);
@@ -118,7 +128,8 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
         out.error = {ErrorCode::InvalidInput, "Numeric overflow in model or bandwidth budget."};
         return out;
     }
-    for (const auto& g : hw.gpus) out.rank_share.push_back(g.bw_gbs / out.aggregate_bw_gbs);
+    for (const auto& g : hw.gpus)
+        out.rank_share.push_back(g.bw_gbs / out.aggregate_bw_gbs);
     const double kv = m.kv_kib_per_token * o.context_tokens / 1024 / 1024 * .53;
     // Per-sequence recurrent (SSM/GDN) state: allocated once per planned sequence on the ranks that
     // hold its layers, so it is charged once here, against every rank's share of free VRAM (the
@@ -130,28 +141,43 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
         out.error = {ErrorCode::NoPlan, "KV, recurrent state and runtime headroom exceed usable VRAM; reduce context or add cards."};
         return out;
     }
+    const double baseline_retention = policy.measured_quality ? policy.measured_quality->points.front().q : 1.0;
     double ref_bpw = std::numeric_limits<double>::infinity();
+    const double reference_floor = policy.reference_quality_floor.value_or(o.quality_floor);
     for (const auto& q : quants)
-        if (q.bpw <= m.source_max_bpw + .3 && q.quality >= o.quality_floor)
+        if (q.bpw <= m.source_max_bpw + .3 && q.quality * baseline_retention >= reference_floor)
             ref_bpw = std::min(ref_bpw, q.bpw);
+    // If even p=0 cannot meet the original quality floor, the speed-first
+    // counterfactual still needs a source-compatible decode reference.
+    if (!std::isfinite(ref_bpw) && policy.goal == SearchGoal::SpeedFirst)
+        for (const auto& q : quants)
+            if (q.bpw <= m.source_max_bpw + .3) ref_bpw = std::min(ref_bpw, q.bpw);
     if (!std::isfinite(ref_bpw)) {
-        out.error = {ErrorCode::NoPlan, "Source precision cannot meet quality floor; use a higher-precision source or lower the target."};
+        out.error = {ErrorCode::NoPlan,
+                     "Source precision cannot meet quality floor; use a higher-precision source or lower the target."};
         return out;
     }
-    const double base = decode_ms(m.active_billion * ref_bpw / 8, m.layers,
-                                  hw.gpus.size(), out.aggregate_bw_gbs);
+    const double base = decode_ms(m.active_billion * ref_bpw / 8, m.layers, hw.gpus.size(), out.aggregate_bw_gbs);
     if (!positive(base)) {
         out.error = {ErrorCode::InvalidInput, "Numeric overflow in reference decode time."};
         return out;
     }
     std::tuple<bool, double, double> best;
     for (const auto& quant : quants) {
-        if (quant.bpw > m.source_max_bpw + .3 || quant.quality < o.quality_floor) continue;
+        if (quant.bpw > m.source_max_bpw + .3 || quant.quality * baseline_retention < o.quality_floor) continue;
         const double size = m.total_billion * quant.bpw / 8;
         const double act = m.active_billion * quant.bpw / 8;
         for (int step = 0; step <= (m.experts && !policy.capacity_mode ? 60 : 0); step += 5) {
             const double prune = step / 100.0;
-            const double quality = quant.quality * (1 - .24 * prune * prune);
+            const auto retention = policy.measured_quality ? measured_retention(*policy.measured_quality, step)
+                                                           : std::optional<double>(1 - .24 * prune * prune);
+            if (!retention) break; // no measured coverage; never extrapolate/fallback
+            const double quality = quant.quality * *retention;
+            if (!std::isfinite(quality)) {
+                out.error = {ErrorCode::InvalidInput, "Numeric overflow in measured quality."};
+                out.prediction.reset();
+                return out;
+            }
             if (quality < o.quality_floor) break;
             const double kept = size * (1 - m.expert_fraction * prune);
             double overflow = std::max(0.0, kept - budget);
@@ -159,11 +185,11 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
             if (policy.capacity_mode && overflow > 0) {
                 // Non-routed weights cannot be made cold. Round overflow UP to
                 // whole experts and use that actual estimate in RAM/cost checks.
-                if (size*(1-m.expert_fraction) > budget) continue;
+                if (size * (1 - m.expert_fraction) > budget) continue;
                 double moved = 0;
                 for (const auto& e : experts) {
                     if (moved >= overflow) break;
-                    moved += double(e.parameters)*quant.bpw/8/1e9;
+                    moved += double(e.parameters) * quant.bpw / 8 / 1e9;
                     host.push_back(e.id);
                 }
                 if (moved < overflow) continue;
@@ -180,20 +206,36 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
             const double time = std::max(decode_ms(act, m.layers, hw.gpus.size(), out.aggregate_bw_gbs), cpu) + sync;
             const double speed = base / time;
             const bool ok = speed >= o.speed_floor;
-            const auto score = std::make_tuple(ok, ok ? quality : speed, -prune);
+            auto score = std::make_tuple(ok, ok ? quality : speed, -prune);
+            switch (policy.goal) {
+            case SearchGoal::Reference:
+                break;
+            case SearchGoal::QualityFirst:
+                score = std::make_tuple(true, quality, speed);
+                break;
+            case SearchGoal::SpeedFirst:
+                score = std::make_tuple(ok, speed, quality);
+                break;
+            }
             if (!out.prediction || score > best) {
                 best = score;
                 out.host_experts = std::move(host);
-                out.prediction = Prediction{quant.name, quant.bpw, prune, quality, kept,
-                    (policy.capacity_mode ? kept-overflow : std::min(kept, budget)) + kv, overflow, miss, 1000 / time, speed, kv};
+                out.prediction = Prediction{
+                    quant.name, quant.bpw, prune,
+                    quality,    kept,      (policy.capacity_mode ? kept - overflow : std::min(kept, budget)) + kv,
+                    overflow,   miss,      1000 / time,
+                    speed,      kv};
             }
-            if (ok) break;
+            if (ok && policy.goal == SearchGoal::Reference) break;
         }
     }
     if (!out.prediction)
-        out.error = {ErrorCode::NoPlan, "No plan meets quality and memory limits. Add cards/RAM or lower quality; dense offload is unsupported."};
+        out.error = {
+            ErrorCode::NoPlan,
+            "No plan meets quality and memory limits. Add cards/RAM or lower quality; dense offload is unsupported."};
     else if (out.prediction->speed < o.speed_floor)
-        out.error = {ErrorCode::SpeedFloor, "Cannot meet speed floor at the requested quality. Add cards or increase host RAM bandwidth."};
+        out.error = {ErrorCode::SpeedFloor,
+                     "Cannot meet speed floor at the requested quality. Add cards or increase host RAM bandwidth."};
     if (policy.capacity_mode && out.error) {
         out.host_experts.clear();
         out.error.message = "Capacity mode (offload, no cuts): " + out.error.message;
@@ -206,9 +248,8 @@ std::string Plan::explain() const {
     s << (error ? error.message : "Estimated targets met.");
     if (prediction) {
         const auto& c = *prediction;
-        s << " " << c.quant << ", prune " << c.prune * 100 << "% of routed experts, "
-          << c.offload << " GB in RAM, " << c.tok_s << " tok/s, speed " << c.speed
-          << ", quality " << c.quality << ".";
+        s << " " << c.quant << ", prune " << c.prune * 100 << "% of routed experts, " << c.offload << " GB in RAM, "
+          << c.tok_s << " tok/s, speed " << c.speed << ", quality " << c.quality << ".";
     }
     s << " Quality is a placeholder until measured by vj-eval; not an executable placement.";
     return s.str();
@@ -216,12 +257,13 @@ std::string Plan::explain() const {
 
 std::vector<shard::Range> shard_rows(uint64_t rows, const HwProfile& hw) {
     // Hamilton uses doubles; keep integer units exact and avoid weight-product overflow.
-    if (!valid_cards(hw) || rows > (1ull << 53))
-        throw std::invalid_argument("Invalid sharding inventory or row count");
+    if (!valid_cards(hw) || rows > (1ull << 53)) throw std::invalid_argument("Invalid sharding inventory or row count");
     double total = 0;
-    for (const auto& g : hw.gpus) total += g.bw_gbs;
+    for (const auto& g : hw.gpus)
+        total += g.bw_gbs;
     std::vector<double> bw;
-    for (const auto& g : hw.gpus) bw.push_back(g.bw_gbs / total);
+    for (const auto& g : hw.gpus)
+        bw.push_back(g.bw_gbs / total);
     return shard::split_rows(rows, bw);
 }
 } // namespace vegajet::planning
