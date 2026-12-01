@@ -43,6 +43,11 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ## DEC-010: What "129/129 lossless" means at TP=3 (Gate A6/A8)
 
+- **DECIDED 2026-12-01 by the owner: Option A.** Implemented in `tools/ci_regression.py` (at TP >= 3 the MTP-K4
+  parity is reported as informational; Tier-1 32/32 and Hybrid 129/129 stay gated; TP <= 2 gates every metric) and
+  in MANUAL_RUN J2 (TP=3 pinned via `VJ_TP3_HW_PROFILE`, warned when unset). Kernel lane for batch-invariant M>1
+  GDN/GEMM remains open.
+
 - **Context (rig evidence 2026-12-01, campaigns G/H, E4, E5, X4; one binary, `e0eff13`/`74059f5`):** the speculative
   "lossless" check compares spec output with the same run's raw M=1 greedy (`models/ornith/ornith_gpu.cpp:7413`),
   while the spec arm runs the M>1 kernel chain (verify GEMM, split-KV flash, M>1 GDN norm/recurrence) whose
@@ -60,6 +65,22 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
   (needs the batch-invariant kernel lane first; speed cost unknown) · **C** redefine lossless at TP=3 as "token
   differs only where the raw top-2 logit margin < epsilon" (needs a logit-margin trace in the frozen oracle =
   oracle-staging batch) · **D** ship TP=3 with spec off by default (raw 178 tok/s) until A/B lands.
+
+---
+
+## DEC-011: VJ-205 GPU parity tolerance
+
+- **DECIDED 2026-12-01 by the owner:** gate on the masterplan criterion, full-vocabulary logit cosine >= 0.9999 at
+  every position; `max_abs` is reported, not gated (the GPU VM keeps an FP16 KV cache; J5a's GPU bound for the same
+  VM is 1e-3). A strict run remains available: `test_vj205_*_gpu --max-abs X`; CPU-vs-CPU checks stay at 1e-5.
+  Measured 2026-12-01 (card 0): Qwen2.5-0.5B cosine 0.999998, max_abs <= 2.2e-2; 1-layer Qwen3-30B-A3B cosine 1.0,
+  max_abs <= 3.1e-3.
+
+## DEC-012: VJ-201 frozen-oracle `.vjpack` loader hook
+
+- **DECIDED 2026-12-01 by the owner: approved** - add the minimal hook described in
+  `docs/plan/VJ201_PACK_UPLOAD.md` (default off) and refresh `tools/oracle_freeze.sha256` in the same commit.
+  Merged only after a GPU run shows identical tokens with and without the pack.
 
 ---
 
