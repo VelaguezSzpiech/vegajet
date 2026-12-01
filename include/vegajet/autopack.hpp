@@ -60,6 +60,7 @@ inline bool parse_native_kind(const std::string& s, NativePlane& out) { return p
 struct NativeGroupCall {
     std::string tensor;                 // source tensor name
     std::string kind = "run";           // "run" | "list" | "expert"
+    std::string seg = "run";            // the manifest's segment kind ("run" | "list")
     uint64_t first = 0, rows = 0;       // run: source row run; expert: expert index walk (unused by the hook)
     std::vector<uint32_t> src_rows;     // list: explicit source rows, upload order
     std::vector<std::pair<uint64_t, uint64_t>> columns; // (source column start, column count), packed in this order
