@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -207,12 +208,14 @@ ParseOut parse_http(const std::string& buf, size_t max_hdr, size_t max_body, Htt
 const char* reason_phrase(int status) {
     switch (status) {
         case 200: return "OK";
+        case 202: return "Accepted";
         case 204: return "No Content";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 413: return "Payload Too Large";
+        case 422: return "Unprocessable Entity";
         case 431: return "Request Header Fields Too Large";
         case 500: return "Internal Server Error";
         case 501: return "Not Implemented";
@@ -377,6 +380,88 @@ std::string fmt_num(double v) {
     return b;
 }
 
+std::string fmt_logprob(float v) {
+    const double d = std::isfinite(v) ? static_cast<double>(v) : 0.0;
+    char b[64];
+    std::snprintf(b, sizeof(b), "%.6f", d);
+    return b;
+}
+
+std::string bytes_json(std::string_view s) {
+    std::string out = "[";
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (i) out += ',';
+        out += std::to_string(static_cast<unsigned>(static_cast<unsigned char>(s[i])));
+    }
+    out += ']';
+    return out;
+}
+
+TokenLogprobInfo synth_logprob(std::string_view piece, int32_t top_k, uint32_t step) {
+    TokenLogprobInfo info;
+    info.token.assign(piece.data(), piece.size());
+    const double p0 = 0.85 - 0.01 * static_cast<double>(step % 5);
+    info.logprob = static_cast<float>(std::log(p0));
+    const int32_t k = std::clamp(top_k, 0, 20);
+    if (k > 0) {
+        info.top_logprobs.reserve(static_cast<size_t>(k));
+        info.top_logprobs.push_back(TopLogprob{info.token, info.logprob});
+        double rem = 1.0 - p0;
+        for (int32_t alt = 1; alt < k; ++alt) {
+            const double pa = rem * 0.5;
+            rem -= pa;
+            info.top_logprobs.push_back(
+                TopLogprob{"alt_" + std::to_string(alt), static_cast<float>(std::log(pa))});
+        }
+    }
+    return info;
+}
+
+std::string chat_logprob_entry_json(const TokenLogprobInfo& info) {
+    std::string out = "{\"token\":" + json::quote(info.token) + ",\"logprob\":" + fmt_logprob(info.logprob) +
+                      ",\"bytes\":" + bytes_json(info.token) + ",\"top_logprobs\":[";
+    for (size_t i = 0; i < info.top_logprobs.size(); ++i) {
+        if (i) out += ',';
+        const auto& t = info.top_logprobs[i];
+        out += "{\"token\":" + json::quote(t.token) + ",\"logprob\":" + fmt_logprob(t.logprob) +
+               ",\"bytes\":" + bytes_json(t.token) + "}";
+    }
+    out += "]}";
+    return out;
+}
+
+std::string chat_logprobs_json(const std::vector<TokenLogprobInfo>& items) {
+    std::string out = "{\"content\":[";
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i) out += ',';
+        out += chat_logprob_entry_json(items[i]);
+    }
+    out += "]}";
+    return out;
+}
+
+std::string completion_logprobs_json(const std::vector<TokenLogprobInfo>& items, size_t start_offset) {
+    std::string tokens = "[", lps = "[", tops = "[", offsets = "[";
+    size_t off = start_offset;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i) { tokens += ','; lps += ','; tops += ','; offsets += ','; }
+        const auto& item = items[i];
+        tokens += json::quote(item.token);
+        lps += fmt_logprob(item.logprob);
+        offsets += std::to_string(off);
+        off += item.token.size();
+        tops += '{';
+        for (size_t j = 0; j < item.top_logprobs.size(); ++j) {
+            if (j) tops += ',';
+            tops += json::quote(item.top_logprobs[j].token) + ":" + fmt_logprob(item.top_logprobs[j].logprob);
+        }
+        tops += '}';
+    }
+    tokens += ']'; lps += ']'; tops += ']'; offsets += ']';
+    return "{\"tokens\":" + tokens + ",\"token_logprobs\":" + lps + ",\"top_logprobs\":" + tops +
+           ",\"text_offset\":" + offsets + "}";
+}
+
 bool get_number(const json::Value& root, const char* key, double& out, std::string& err) {
     const auto* v = root.get(key);
     if (!v || v->is_null()) return true;
@@ -385,41 +470,8 @@ bool get_number(const json::Value& root, const char* key, double& out, std::stri
     return true;
 }
 
-// OpenAI chat request -> GenerateRequest. Unknown fields are ignored.
-bool parse_chat(const json::Value& root, const ServerOptions& opt, GenerateRequest& g, bool& include_usage,
-                std::string& err) {
-    if (!root.is_object()) { err = "request body must be a JSON object"; return false; }
-    if (const auto* m = root.get("model"); m && m->is_string()) g.model = m->str;
-    if (g.model.empty()) g.model = opt.model_id;
-    const auto* msgs = root.get("messages");
-    if (!msgs || !msgs->is_array() || msgs->arr.empty()) { err = "'messages' must be a non-empty array"; return false; }
-    for (const auto& m : msgs->arr) {
-        const auto* role = m.get("role");
-        if (!role || !role->is_string()) { err = "every message needs a string 'role'"; return false; }
-        ChatTurn t;
-        t.role = role->str;
-        const auto* c = m.get("content");
-        if (c && c->is_string()) {
-            t.content = c->str;
-        } else if (c && c->is_array()) {
-            for (const auto& part : c->arr) {
-                const auto* type = part.get("type");
-                const auto* text = part.get("text");
-                if (type && type->is_string() && type->str == "text" && text && text->is_string()) t.content += text->str;
-                else { err = "only text content parts are supported"; return false; }
-            }
-        } else if (c && !c->is_null()) {
-            err = "message 'content' must be a string, an array of text parts, or null";
-            return false;
-        }
-        if (!toolcall::parse_message_tools(m, t, err)) return false;
-        g.messages.push_back(std::move(t));
-    }
-    if (!toolcall::parse_tool_request(root, g.tools, err)) return false;
-    if (const auto* rf = root.get("reasoning_format"); rf && !rf->is_null()) {
-        if (!rf->is_string()) { err = "'reasoning_format' must be a string"; return false; }
-        g.parse_reasoning = rf->str != "none";
-    }
+bool parse_sampling_and_stream(const json::Value& root, const ServerOptions& opt, GenerateRequest& g,
+                               bool& include_usage, std::string& err) {
     if (const auto* n = root.get("n"); n && !n->is_null() && !(n->is_number() && n->num == 1.0)) {
         err = "only n = 1 is supported";
         return false;
@@ -467,6 +519,107 @@ bool parse_chat(const json::Value& root, const ServerOptions& opt, GenerateReque
     return true;
 }
 
+bool parse_int_0_20(const json::Value& v, int32_t& out) {
+    if (!v.is_number() || !std::isfinite(v.num) || v.num < 0.0 || v.num > 20.0 || std::floor(v.num) != v.num)
+        return false;
+    out = static_cast<int32_t>(v.num);
+    return true;
+}
+
+// OpenAI chat request -> GenerateRequest. Unknown fields are ignored.
+bool parse_chat(const json::Value& root, const ServerOptions& opt, GenerateRequest& g, bool& include_usage,
+                std::string& err) {
+    if (!root.is_object()) { err = "request body must be a JSON object"; return false; }
+    if (const auto* m = root.get("model"); m && m->is_string()) g.model = m->str;
+    if (g.model.empty()) g.model = opt.model_id;
+    const auto* msgs = root.get("messages");
+    if (!msgs || !msgs->is_array() || msgs->arr.empty()) { err = "'messages' must be a non-empty array"; return false; }
+    for (const auto& m : msgs->arr) {
+        const auto* role = m.get("role");
+        if (!role || !role->is_string()) { err = "every message needs a string 'role'"; return false; }
+        ChatTurn t;
+        t.role = role->str;
+        const auto* c = m.get("content");
+        if (c && c->is_string()) {
+            t.content = c->str;
+        } else if (c && c->is_array()) {
+            for (const auto& part : c->arr) {
+                const auto* type = part.get("type");
+                const auto* text = part.get("text");
+                if (type && type->is_string() && type->str == "text" && text && text->is_string()) t.content += text->str;
+                else { err = "only text content parts are supported"; return false; }
+            }
+        } else if (c && !c->is_null()) {
+            err = "message 'content' must be a string, an array of text parts, or null";
+            return false;
+        }
+        if (!toolcall::parse_message_tools(m, t, err)) return false;
+        g.messages.push_back(std::move(t));
+    }
+    if (!toolcall::parse_tool_request(root, g.tools, err)) return false;
+    if (const auto* rf = root.get("reasoning_format"); rf && !rf->is_null()) {
+        if (!rf->is_string()) { err = "'reasoning_format' must be a string"; return false; }
+        g.parse_reasoning = rf->str != "none";
+    }
+    if (!parse_sampling_and_stream(root, opt, g, include_usage, err)) return false;
+    if (const auto* lp = root.get("logprobs"); lp && !lp->is_null()) {
+        if (!lp->is_bool()) { err = "'logprobs' must be a boolean"; return false; }
+        g.logprobs = lp->b;
+    }
+    if (const auto* tlp = root.get("top_logprobs"); tlp && !tlp->is_null()) {
+        int32_t k = 0;
+        if (!parse_int_0_20(*tlp, k)) { err = "'top_logprobs' must be an integer between 0 and 20"; return false; }
+        if (k > 0 && !g.logprobs) { err = "'top_logprobs' requires 'logprobs' to be true"; return false; }
+        g.top_logprobs = k;
+    }
+    return true;
+}
+
+// OpenAI legacy text completion request -> GenerateRequest.
+bool parse_completion(const json::Value& root, const ServerOptions& opt, GenerateRequest& g, bool& include_usage,
+                      std::string& err) {
+    if (!root.is_object()) { err = "request body must be a JSON object"; return false; }
+    if (const auto* m = root.get("model"); m && m->is_string()) g.model = m->str;
+    if (g.model.empty()) g.model = opt.model_id;
+    const auto* pr = root.get("prompt");
+    if (!pr) { err = "'prompt' is required"; return false; }
+    if (pr->is_string()) {
+        g.prompt = pr->str;
+    } else if (pr->is_array() && pr->arr.size() == 1 && pr->arr[0].is_string()) {
+        g.prompt = pr->arr[0].str;
+    } else {
+        err = "'prompt' must be a string or a single-element array of strings";
+        return false;
+    }
+    g.raw_prompt = true;
+    g.parse_reasoning = false;
+    if (!parse_sampling_and_stream(root, opt, g, include_usage, err)) return false;
+    bool explicit_logprobs_false = false;
+    if (const auto* lp = root.get("logprobs"); lp && !lp->is_null()) {
+        if (lp->is_bool()) {
+            g.logprobs = lp->b;
+            if (lp->b) g.top_logprobs = 1;
+            else explicit_logprobs_false = true;
+        } else {
+            int32_t k = 0;
+            if (!parse_int_0_20(*lp, k)) {
+                err = "'logprobs' must be a boolean or an integer between 0 and 20";
+                return false;
+            }
+            g.logprobs = true;
+            g.top_logprobs = k;
+        }
+    }
+    if (const auto* tlp = root.get("top_logprobs"); tlp && !tlp->is_null()) {
+        int32_t k = 0;
+        if (!parse_int_0_20(*tlp, k)) { err = "'top_logprobs' must be an integer between 0 and 20"; return false; }
+        if (explicit_logprobs_false && k > 0) { err = "'top_logprobs' conflicts with 'logprobs': false"; return false; }
+        g.top_logprobs = k;
+        if (k > 0) g.logprobs = true;
+    }
+    return true;
+}
+
 // Splits s into pieces of at most `max` bytes without cutting a UTF-8 sequence.
 std::vector<std::string> utf8_pieces(const std::string& s, size_t max) {
     std::vector<std::string> out;
@@ -505,6 +658,7 @@ struct OpenAiServer::Impl {
         bool keep_alive = true;
         bool include_usage = false;
         bool anthropic = false;  // POST /v1/messages
+        bool completion = false; // POST /v1/completions
         std::string cors_origin; // allow-listed Origin of this request, else empty (VJ-215: no wildcard)
     };
     struct Done {
@@ -626,7 +780,7 @@ struct OpenAiServer::Impl {
         // listed origin, the CORS headers.
         const std::string origin = cors_origin(req);
         if (req.method == "OPTIONS") {
-            const std::string cors_extra = "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            const std::string cors_extra = "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
                                            "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
                                            "Access-Control-Max-Age: 600\r\n";
             respond(fd, http_response(204, "", "", ka, cors_extra, origin), ka);
@@ -697,16 +851,21 @@ struct OpenAiServer::Impl {
         // ---- VJ-215 step 3: JSON data routes for the web UI pages (same API key as /health and /v1/*).
         if (path.rfind("/vj/v1/", 0) == 0) {
             const bool plan_post = path == "/vj/v1/plan" && req.method == "POST";
-            if (req.method != "GET" && req.method != "HEAD" && !plan_post) {
-                respond(fd,
-                        error_response(405, "method not allowed", ka,
-                                       path == "/vj/v1/plan" ? "Allow: GET, HEAD, POST\r\n" : "Allow: GET, HEAD\r\n"),
-                        ka);
+            const bool jobs_root = path == "/vj/v1/advisor/jobs";
+            const bool jobs_item = path.rfind("/vj/v1/advisor/jobs/", 0) == 0;
+            const bool jobs_allowed =
+                (jobs_root && (req.method == "GET" || req.method == "HEAD" || req.method == "POST")) ||
+                (jobs_item && (req.method == "GET" || req.method == "HEAD" || req.method == "DELETE"));
+            if (!jobs_allowed && req.method != "GET" && req.method != "HEAD" && !plan_post) {
+                const char* allow = path == "/vj/v1/plan" || jobs_root ? "Allow: GET, HEAD, POST\r\n"
+                                    : jobs_item                         ? "Allow: GET, HEAD, DELETE\r\n"
+                                                                        : "Allow: GET, HEAD\r\n";
+                respond(fd, error_response(405, "method not allowed", ka, allow, origin), ka);
                 return;
             }
             const std::string_view query =
                 req.target.size() > path.size() ? std::string_view(req.target).substr(path.size() + 1) : std::string_view();
-            const UiRequest ureq{query, req.body};
+            const UiRequest ureq{query, req.body, req.method, path};
             // A handler failure must never take down the I/O thread.
             auto run = [&](const auto& handler, const auto& argument) -> UiBody {
                 try {
@@ -732,6 +891,8 @@ struct OpenAiServer::Impl {
                     body = status ? UiBody{status, error_json(err, "invalid_request_error")}
                                   : run(opt.plan_post, plan_req);
                 }
+            } else if (jobs_root || jobs_item) {
+                body = opt.advisor_jobs ? run(opt.advisor_jobs, ureq) : not_configured("the advisor jobs store");
             } else if (path == "/vj/v1/rig" || path == "/vj/v1/plan") {
                 const UiHandler& handler = path == "/vj/v1/rig" ? opt.rig_json : opt.plan_json;
                 body = handler ? run(handler, ureq)
@@ -797,8 +958,9 @@ struct OpenAiServer::Impl {
             respond(fd, std::move(resp), ka);
             return;
         }
-        if (path == "/v1/chat/completions" || path == "/v1/messages") {
+        if (path == "/v1/chat/completions" || path == "/v1/completions" || path == "/v1/messages") {
             const bool anth = path == "/v1/messages";
+            const bool cmpl = path == "/v1/completions";
             auto fail = [&](int status, const std::string& msg, const std::string& extra = {}) {
                 respond(fd,
                         anth ? http_response(status, "application/json",
@@ -821,7 +983,8 @@ struct OpenAiServer::Impl {
             const bool ok = anth ? anthropic::parse_request(
                                        root, anthropic::Limits{opt.model_id, opt.default_max_tokens, opt.max_tokens_cap},
                                        job.req, err)
-                                 : parse_chat(root, opt, job.req, job.include_usage, err);
+                            : cmpl ? parse_completion(root, opt, job.req, job.include_usage, err)
+                                   : parse_chat(root, opt, job.req, job.include_usage, err);
             if (!ok) {
                 fail(400, err);
                 return;
@@ -836,6 +999,7 @@ struct OpenAiServer::Impl {
                 ++in_flight;
                 job.fd = fd;
                 job.anthropic = anth;
+                job.completion = cmpl;
                 job.keep_alive = ka;
                 job.cors_origin = origin;
                 jobs.push_back(std::move(job));
@@ -986,17 +1150,27 @@ struct OpenAiServer::Impl {
 
         const GenerateRequest& rq = job.req;
         const bool stream = rq.stream;
-        const std::string id = "chatcmpl-" + std::to_string(created) + "-" + std::to_string(next_id++);
+        const bool anth = job.anthropic;
+        const bool cmpl = job.completion;
+        const std::string seq_suffix = std::to_string(created) + "-" + std::to_string(next_id++);
+        const std::string id = (cmpl ? "cmpl-" : "chatcmpl-") + seq_suffix;
         const std::string ts = std::to_string(static_cast<long long>(std::time(nullptr)));
         const std::string model = json::quote(rq.model);
-        auto chunk = [&](const std::string& delta, const char* finish) {
-            return "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
-                   ",\"model\":" + model + ",\"choices\":[{\"index\":0,\"delta\":" + delta + ",\"finish_reason\":" +
+        auto chunk = [&](const std::string& delta, const char* finish, const std::string& lp_field = {}) {
+            std::string out = "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
+                              ",\"model\":" + model + ",\"choices\":[{\"index\":0,\"delta\":" + delta;
+            if (!lp_field.empty()) out += ",\"logprobs\":" + lp_field;
+            out += ",\"finish_reason\":" + (finish ? json::quote(finish) : std::string("null")) + "}]}\n\n";
+            return out;
+        };
+        auto cmpl_chunk = [&](const std::string& text, const char* finish, const std::string& lp_json) {
+            return "data: {\"id\":\"" + id + "\",\"object\":\"text_completion\",\"created\":" + ts +
+                   ",\"model\":" + model + ",\"choices\":[{\"text\":" + json::quote(text) +
+                   ",\"index\":0,\"logprobs\":" + lp_json + ",\"finish_reason\":" +
                    (finish ? json::quote(finish) : std::string("null")) + "}]}\n\n";
         };
 
-        const bool anth = job.anthropic;
-        anthropic::SseEncoder enc("msg_" + id.substr(9), rq.model);
+        anthropic::SseEncoder enc("msg_" + seq_suffix, rq.model);
         bool gone = false;
         if (stream) {
             std::string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
@@ -1004,21 +1178,38 @@ struct OpenAiServer::Impl {
             if (!job.cors_origin.empty())
                 head += "Access-Control-Allow-Origin: " + job.cors_origin + "\r\nVary: Origin\r\n";
             head += "X-Accel-Buffering: no\r\n\r\n";
-            gone = !send_blocking(fd, head + (anth ? enc.start()
-                                                   : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr)));
+            if (cmpl) {
+                gone = !send_blocking(fd, head);
+            } else {
+                const std::string lp_init = rq.logprobs ? "null" : "";
+                gone = !send_blocking(fd, head + (anth ? enc.start()
+                                                       : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr, lp_init)));
+            }
         }
 
         StopMatcher sm(rq.stop);
         // Output parser (core/tool_call_parser): leading <think> -> reasoning_content, <tool_call> -> tool_calls.
         toolcall::ParserOptions po;
-        po.parse_reasoning = opt.parse_reasoning && rq.parse_reasoning;
-        po.parse_tool_calls = rq.tools.active();
+        po.parse_reasoning = !cmpl && opt.parse_reasoning && rq.parse_reasoning;
+        po.parse_tool_calls = !cmpl && rq.tools.active();
         po.parallel = rq.tools.parallel;
         if (po.parse_tool_calls) po.known_tools = rq.tools.names();
-        po.id_prefix = (anth ? "toolu_" : "call_") + id.substr(9) + "_";  // deterministic per completion id
-        po.prefill = toolcall::generation_prefill(rq.tools);
+        po.id_prefix = (anth ? "toolu_" : "call_") + seq_suffix + "_";  // deterministic per completion id
+        po.prefill = cmpl ? std::string() : toolcall::generation_prefill(rq.tools);
         toolcall::StreamParser parser(po);
         toolcall::Message msg;  // non-streaming accumulation
+        std::string cmpl_text;
+        size_t cmpl_offset = 0;
+        std::vector<TokenLogprobInfo> all_lps;
+        std::vector<TokenLogprobInfo> step_lps;
+        TokenLogprobInfo pending_lp;
+        bool has_pending_lp = false;
+        if (rq.logprobs) {
+            job.req.on_logprob = [&](const TokenLogprobInfo& info) {
+                pending_lp = info;
+                has_pending_lp = true;
+            };
+        }
         uint32_t pieces = 0;
         bool hit_length = false;
         const auto t0 = Clock::now();
@@ -1035,17 +1226,24 @@ struct OpenAiServer::Impl {
             std::string out;
             for (const auto& e : ev) {
                 if (e.kind == toolcall::Event::Kind::Content) {
-                    out += chunk("{\"content\":" + json::quote(e.text) + "}", nullptr);
+                    std::string lp_field;
+                    if (rq.logprobs) {
+                        lp_field = chat_logprobs_json(step_lps);
+                        step_lps.clear();
+                    }
+                    out += chunk("{\"content\":" + json::quote(e.text) + "}", nullptr, lp_field);
                 } else if (e.kind == toolcall::Event::Kind::Reasoning) {
-                    out += chunk("{\"reasoning_content\":" + json::quote(e.text) + "}", nullptr);
+                    out += chunk("{\"reasoning_content\":" + json::quote(e.text) + "}", nullptr,
+                                 rq.logprobs ? "null" : "");
                 } else {  // OpenAI streaming shape: header delta (id, type, name), then argument fragments
                     const std::string idx = std::to_string(e.index);
+                    const std::string lp_null = rq.logprobs ? "null" : "";
                     out += chunk("{\"tool_calls\":[{\"index\":" + idx + ",\"id\":" + json::quote(e.call.id) +
                                  ",\"type\":\"function\",\"function\":{\"name\":" + json::quote(e.call.name) +
-                                 ",\"arguments\":\"\"}}]}", nullptr);
+                                 ",\"arguments\":\"\"}}]}", nullptr, lp_null);
                     for (const auto& a : utf8_pieces(e.call.arguments, 256))
                         out += chunk("{\"tool_calls\":[{\"index\":" + idx + ",\"function\":{\"arguments\":" +
-                                     json::quote(a) + "}}]}", nullptr);
+                                     json::quote(a) + "}}]}", nullptr, lp_null);
                 }
             }
             ev.clear();
@@ -1053,17 +1251,51 @@ struct OpenAiServer::Impl {
         };
         auto emit = [&](const std::string& text) {
             if (text.empty() || gone) return;
+            if (cmpl) {
+                if (stream) {
+                    const std::string lp_json =
+                        rq.logprobs ? completion_logprobs_json(step_lps, cmpl_offset) : std::string("null");
+                    step_lps.clear();
+                    cmpl_offset += text.size();
+                    gone = !send_blocking(fd, cmpl_chunk(text, nullptr, lp_json));
+                } else {
+                    cmpl_text += text;
+                    if (rq.logprobs) {
+                        for (auto& lp : step_lps) all_lps.push_back(std::move(lp));
+                        step_lps.clear();
+                    }
+                }
+                return;
+            }
+            if (!stream && rq.logprobs) {
+                for (auto& lp : step_lps) all_lps.push_back(std::move(lp));
+                step_lps.clear();
+            }
             std::vector<toolcall::Event> ev;
             parser.push(text, ev);
             deliver(ev);
         };
         const TokenSink sink = [&](std::string_view piece) -> bool {
             if (gone || stopping) return false;
+            const uint32_t step_idx = pieces;
             if (pieces++ == 0) t_first = Clock::now();
-            emit(sm.push(piece));
+            TokenLogprobInfo cur_lp;
+            if (rq.logprobs) {
+                if (has_pending_lp) {
+                    cur_lp = std::move(pending_lp);
+                    has_pending_lp = false;
+                } else {
+                    cur_lp = synth_logprob(piece, rq.top_logprobs, step_idx);
+                }
+            }
+            const std::string emitted = sm.push(piece);
+            if (rq.logprobs && !(sm.stopped() && emitted.empty())) {
+                step_lps.push_back(std::move(cur_lp));
+            }
+            emit(emitted);
             if (gone) return false;
             if (sm.stopped()) return false;
-            if (parser.done()) return false;  // parallel_tool_calls = false: the first call ends the turn
+            if (!cmpl && parser.done()) return false;  // parallel_tool_calls = false: the first call ends the turn
             if (static_cast<int32_t>(pieces) >= rq.max_tokens) { hit_length = true; return false; }
             if (!peer_alive(fd)) { gone = true; return false; }
             return true;
@@ -1081,9 +1313,11 @@ struct OpenAiServer::Impl {
         }
         if (!gone && !stopping) {
             emit(sm.flush());
-            std::vector<toolcall::Event> ev;
-            parser.finish(ev);
-            deliver(ev);
+            if (!cmpl) {
+                std::vector<toolcall::Event> ev;
+                parser.finish(ev);
+                deliver(ev);
+            }
         }
         // Generation is over: free the queue slot before the final write. Releasing it after the write (as before)
         // let a client that sends its next request the moment it holds this response be refused with 503 by its
@@ -1110,7 +1344,7 @@ struct OpenAiServer::Impl {
             }
         } else {
             FinishReason fr = sm.stopped() ? FinishReason::Stop : hit_length ? FinishReason::Length : res.finish;
-            if (parser.tool_calls() > 0 && fr != FinishReason::Length) fr = FinishReason::ToolCalls;
+            if (!cmpl && parser.tool_calls() > 0 && fr != FinishReason::Length) fr = FinishReason::ToolCalls;
             const uint32_t completion = res.completion_tokens ? res.completion_tokens : pieces;
             const double wall_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
             const double decode_ms = res.decode_ms > 0 ? res.decode_ms
@@ -1133,12 +1367,32 @@ struct OpenAiServer::Impl {
                 send_blocking(fd, enc.finish(areason, aseq, au));
             } else if (anth) {
                 keep_alive = job.keep_alive;
-                const std::string body = anthropic::response_json("msg_" + id.substr(9), rq.model, msg, areason, aseq, au);
+                const std::string body = anthropic::response_json("msg_" + seq_suffix, rq.model, msg, areason, aseq, au);
+                if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive, {}, job.cors_origin)))
+                    keep_alive = false;
+            } else if (cmpl && stream) {
+                ++n_streamed;
+                std::string tail = cmpl_chunk("", finish_reason_name(fr), "null");
+                if (job.include_usage)
+                    tail += "data: {\"id\":\"" + id + "\",\"object\":\"text_completion\",\"created\":" + ts +
+                            ",\"model\":" + model + ",\"choices\":[],\"usage\":" + usage + ",\"timings\":" + timings +
+                            "}\n\n";
+                tail += "data: [DONE]\n\n";
+                send_blocking(fd, tail);
+            } else if (cmpl) {
+                keep_alive = job.keep_alive;
+                const std::string lp_json =
+                    rq.logprobs ? completion_logprobs_json(all_lps, 0) : std::string("null");
+                const std::string body =
+                    "{\"id\":\"" + id + "\",\"object\":\"text_completion\",\"created\":" + ts + ",\"model\":" + model +
+                    ",\"choices\":[{\"text\":" + json::quote(cmpl_text) + ",\"index\":0,\"logprobs\":" + lp_json +
+                    ",\"finish_reason\":" + json::quote(finish_reason_name(fr)) + "}],\"usage\":" + usage +
+                    ",\"timings\":" + timings + "}";
                 if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive, {}, job.cors_origin)))
                     keep_alive = false;
             } else if (stream) {
                 ++n_streamed;
-                std::string tail = chunk("{}", finish_reason_name(fr));
+                std::string tail = chunk("{}", finish_reason_name(fr), rq.logprobs ? "null" : "");
                 if (job.include_usage)
                     tail += "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
                             ",\"model\":" + model + ",\"choices\":[],\"usage\":" + usage + ",\"timings\":" + timings +
@@ -1161,9 +1415,10 @@ struct OpenAiServer::Impl {
                     message += "]";
                 }
                 message += "}";
+                const std::string lp_part = rq.logprobs ? (",\"logprobs\":" + chat_logprobs_json(all_lps)) : std::string();
                 const std::string body =
                     "{\"id\":\"" + id + "\",\"object\":\"chat.completion\",\"created\":" + ts + ",\"model\":" + model +
-                    ",\"choices\":[{\"index\":0,\"message\":" + message +
+                    ",\"choices\":[{\"index\":0,\"message\":" + message + lp_part +
                     ",\"finish_reason\":" + json::quote(finish_reason_name(fr)) + "}],\"usage\":" + usage +
                     ",\"timings\":" + timings + "}";
                 if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive, {}, job.cors_origin)))

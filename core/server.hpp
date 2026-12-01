@@ -53,6 +53,17 @@ using ChatTurn = toolcall::Turn;
 enum class FinishReason : uint8_t { Stop = 0, Length = 1, Cancelled = 2, Error = 3, ToolCalls = 4 };
 const char* finish_reason_name(FinishReason f);
 
+struct TopLogprob {
+    std::string token;
+    float logprob = 0.0f;
+};
+
+struct TokenLogprobInfo {
+    std::string token;
+    float logprob = 0.0f;
+    std::vector<TopLogprob> top_logprobs;
+};
+
 struct GenerateRequest {
     std::string model;
     std::vector<ChatTurn> messages;
@@ -62,6 +73,12 @@ struct GenerateRequest {
     bool stream = false;
     toolcall::ToolRequest tools;    // render with toolcall::format_chat(); it appends generation_prefill(tools)
     bool parse_reasoning = true;    // false: "reasoning_format": "none"
+    bool logprobs = false;          // true: include per-token logprobs in response
+    int32_t top_logprobs = 0;       // 0..20: top alternative logprobs per token
+    bool raw_prompt = false;        // true: /v1/completions (encode `prompt` directly, no chat template)
+    std::string prompt;             // raw prompt string when raw_prompt == true
+    // Optional per-token logprob callback set by the server when logprobs == true; called right before TokenSink.
+    std::function<void(const TokenLogprobInfo&)> on_logprob;
 };
 
 struct GenerateResult {
@@ -84,10 +101,12 @@ struct UiBody {
     int status = 200;
     std::string json;  // a complete JSON object; keep the error shape identical to the other routes
 };
-// One /vj/v1/* request: the raw query string and, for POST, the request body (already size-checked by the caller).
+// One /vj/v1/* request: the raw query string, optional body, HTTP method, and request path.
 struct UiRequest {
     std::string_view query;
     std::string_view body;
+    std::string_view method = {};
+    std::string_view path = {};
 };
 using UiHandler = std::function<UiBody(const UiRequest&)>;
 
@@ -164,6 +183,7 @@ struct ServerOptions {
     UiHandler plan_json;                        // set: GET /vj/v1/plan serves it; unset: 501
     PlanPostHandler plan_post;                  // set: POST /vj/v1/plan serves it; unset: 501
     UiHandler advisor_json;                     // set: GET /vj/v1/advisor serves it; unset: 501
+    UiHandler advisor_jobs;                     // set: /vj/v1/advisor/jobs[/*] serves it; unset: 501
 };
 
 // Stop-sequence matcher with UTF-8 holdback (exposed for tests and for non-HTTP front ends).

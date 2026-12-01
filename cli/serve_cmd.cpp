@@ -424,13 +424,15 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         h.eos = eos;
         if (have_tok) {
             h.encode = [&tok, fmt, chat_opt](const serve::GenerateRequest& r) {
-                return tok.encode(serve::format_request(r, fmt, chat_opt), tok.add_bos());
+                const std::string text = r.raw_prompt ? r.prompt : serve::format_request(r, fmt, chat_opt);
+                return tok.encode(text, tok.add_bos());
             };
             h.decode = [&tok](int32_t id) { return tok.is_special(id) ? std::string() : tok.token_bytes(id); };
         } else {  // mock vocabulary
             const BpeTokenizer& mt = engine->tokenizer();
             h.encode = [&mt](const serve::GenerateRequest& r) {
-                return mt.encode(serve::format_request(r, bpe::ChatFormat::ChatML), mt.add_bos_default());
+                const std::string text = r.raw_prompt ? r.prompt : serve::format_request(r, bpe::ChatFormat::ChatML);
+                return mt.encode(text, mt.add_bos_default());
             };
             h.decode = [&mt](int32_t id) { return mt.decode_token(id, true); };
         }
@@ -538,7 +540,9 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     so.plan_post = plan_post_handler(c.model_path, so.model_id, "mi50-32:3");
     // The advisor ranks the built-in catalog against the cards this process may use (a SKU estimate, not a probe).
     const size_t advisor_cards = gpus.indices.empty() ? 3 : gpus.indices.size();
-    so.advisor_json = advisor_handler("mi50-32:" + std::to_string(advisor_cards));
+    const std::string advisor_spec = "mi50-32:" + std::to_string(advisor_cards);
+    so.advisor_json = advisor_handler(advisor_spec);
+    so.advisor_jobs = advisor_jobs_handler(advisor_spec);
     serve::OpenAiServer srv(so, gen);
     srv_ptr = &srv;
     if (!srv.start(&err)) {
@@ -554,8 +558,8 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
                 gpusel::canonical(gpus).c_str());
     std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s  API_KEY=vegajet-local\n"
                 "[vegajet]   Anthropic API: ANTHROPIC_BASE_URL=http://%s:%u  MODEL=%s\n"
-                "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/messages  GET /metrics\n"
-                "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET|POST /vj/v1/plan  GET /vj/v1/advisor  GET /vj/v1/logs?since=SEQ\n",
+                "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/completions  POST /v1/messages  GET /metrics\n"
+                "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET|POST /vj/v1/plan  GET /vj/v1/advisor  GET|POST|DELETE /vj/v1/advisor/jobs  GET /vj/v1/logs?since=SEQ\n",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str(),
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str());
     if (cors_origins.empty())

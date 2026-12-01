@@ -6,7 +6,14 @@
 
 #include "core/server.hpp"
 
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace vegajet::cli {
 
@@ -28,5 +35,39 @@ serve::PlanPostHandler plan_post_handler(std::string model_path, std::string mod
 // (planner/catalog.cpp) when unset or unreadable. Exposes `catalog_source` ("external" vs "builtin").
 // Everything is an estimate: no download, no measurement, no provenance claim beyond optional manifest check.
 serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_path = {});
+
+// VJ-215: Thread-safe bounded in-memory store for `/vj/v1/advisor/jobs` (POST/GET/list/DELETE).
+struct AdvisorJob {
+    std::string id;
+    std::string action;     // "plan" | "pull" | "bench"
+    std::string model_id;
+    std::string status;     // "completed" | "queued" | "failed" | "cancelled"
+    int64_t created_ms = 0;
+    std::string result_json = "null"; // JSON value string ("null" or object)
+};
+
+class AdvisorJobStore {
+public:
+    explicit AdvisorJobStore(std::string default_cards, size_t max_jobs = 64);
+
+    serve::UiBody handle(const serve::UiRequest& req);
+    size_t size() const;
+
+private:
+    serve::UiBody create_job(std::string_view body);
+    serve::UiBody list_jobs() const;
+    serve::UiBody get_job(std::string_view id) const;
+    serve::UiBody delete_job(std::string_view id);
+    static std::string job_to_json(const AdvisorJob& j);
+
+    std::string default_cards_;
+    size_t max_jobs_ = 64;
+    mutable std::mutex mu_;
+    uint64_t next_seq_ = 1;
+    std::deque<AdvisorJob> jobs_;
+};
+
+serve::UiHandler advisor_jobs_handler(std::string default_cards,
+                                      std::shared_ptr<AdvisorJobStore> store = nullptr);
 
 } // namespace vegajet::cli

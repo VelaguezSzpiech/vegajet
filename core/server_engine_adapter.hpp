@@ -28,6 +28,8 @@ inline GenerateResult run_engine(IEngine& engine, const std::vector<int32_t>& pr
     gp.top_p = r.sampling.top_p;
     gp.seed = r.sampling.seed;
     gp.stream = r.stream;
+    gp.logprobs = r.logprobs;
+    gp.top_logprobs = r.top_logprobs;
     // Stop sequences stay in the server's StopMatcher (it also handles pieces that straddle tokens).
     GenerateResult res;
     res.prompt_tokens = static_cast<uint32_t>(prompt.size());
@@ -38,7 +40,18 @@ inline GenerateResult run_engine(IEngine& engine, const std::vector<int32_t>& pr
         res.prefill_ms = ev.prefill_ms;
         res.decode_ms = ev.decode_ms;
         const bool eos_token = ev.token_id >= 0 && ev.token_id == eos_id;
-        if (!ev.text.empty() && !eos_token && !sink(ev.text)) return false;
+        if (!ev.text.empty() && !eos_token) {
+            if (r.logprobs && r.on_logprob && ev.has_logprob) {
+                TokenLogprobInfo info;
+                info.token = ev.text;
+                info.logprob = ev.logprob;
+                info.top_logprobs.reserve(ev.top_logprobs.size());
+                for (const auto& t : ev.top_logprobs)
+                    info.top_logprobs.push_back(TopLogprob{t.token, t.logprob});
+                r.on_logprob(info);
+            }
+            if (!sink(ev.text)) return false;
+        }
         if (ev.is_eos) {
             res.finish = (!eos_token && static_cast<int32_t>(ev.completion_tokens) >= r.max_tokens) ? FinishReason::Length
                                                                                                    : FinishReason::Stop;
@@ -70,7 +83,9 @@ inline GenerateFn make_engine_generate_fn(IEngine& engine) {
         std::lock_guard<std::mutex> lk(*mu);
         const BpeTokenizer& tok = engine.tokenizer();
         std::string text;
-        if (detail::uses_tools(r)) {
+        if (r.raw_prompt) {
+            text = r.prompt;
+        } else if (detail::uses_tools(r)) {
             text = toolcall::format_chat(bpe::ChatFormat::ChatML, r.messages, r.tools);
         } else {
             std::vector<ChatMessage> msgs;
@@ -89,7 +104,8 @@ inline GenerateFn make_engine_generate_fn(IEngine& engine, const bpe::Tokenizer&
     auto mu = std::make_shared<std::mutex>();
     return [&engine, &tok, fmt, opt, mu](const GenerateRequest& r, const TokenSink& sink) {
         std::lock_guard<std::mutex> lk(*mu);
-        const std::vector<int32_t> prompt = tok.encode(format_request(r, fmt, opt), tok.add_bos());
+        const std::string text = r.raw_prompt ? r.prompt : format_request(r, fmt, opt);
+        const std::vector<int32_t> prompt = tok.encode(text, tok.add_bos());
         return detail::run_engine(engine, prompt, tok.eos(), r, sink);
     };
 }

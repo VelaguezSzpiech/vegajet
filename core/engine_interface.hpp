@@ -3,7 +3,9 @@
 
 #include "core/tokenizer.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -23,6 +25,13 @@ struct GenerationParams {
     std::vector<std::string> stop;
     bool stream = false;
     uint64_t seed = 42;
+    bool logprobs = false;
+    int32_t top_logprobs = 0;
+};
+
+struct TopTokenLogprob {
+    std::string token;
+    float logprob = 0.0f;
 };
 
 struct TokenEvent {
@@ -33,6 +42,9 @@ struct TokenEvent {
     uint32_t completion_tokens = 0;
     double prefill_ms = 0.0;
     double decode_ms = 0.0;
+    bool has_logprob = false;
+    float logprob = 0.0f;
+    std::vector<TopTokenLogprob> top_logprobs;
 };
 
 struct ModelInfo {
@@ -148,6 +160,28 @@ public:
             ev.prefill_ms = prefill_ms;
             ev.decode_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - t0).count();
+            if (params.logprobs) {
+                ev.has_logprob = true;
+                // Deterministic valid log-probabilities: chosen token has p ~= 0.85 - 0.01 * (i % 5),
+                // alternatives share the remaining mass in strictly decreasing order.
+                const double p0 = 0.85 - 0.01 * static_cast<double>(i % 5);
+                ev.logprob = static_cast<float>(std::log(p0));
+                const int32_t k = std::clamp(params.top_logprobs, 0, 20);
+                if (k > 0) {
+                    ev.top_logprobs.reserve(static_cast<size_t>(k));
+                    ev.top_logprobs.push_back(TopTokenLogprob{piece, ev.logprob});
+                    double rem = 1.0 - p0;
+                    const int32_t vocab_n = static_cast<int32_t>(tok_.vocab_size());
+                    for (int32_t alt = 1; alt < k; ++alt) {
+                        int32_t alt_id = 3 + ((tid - 3 + alt + i) % std::max(1, vocab_n - 3));
+                        if (alt_id == tid) alt_id = (alt_id + 1 < vocab_n) ? alt_id + 1 : 3;
+                        const double pa = rem * 0.5;
+                        rem -= pa;
+                        ev.top_logprobs.push_back(
+                            TopTokenLogprob{tok_.decode_token(alt_id, true), static_cast<float>(std::log(pa))});
+                    }
+                }
+            }
             if (!on_token(ev) || ev.is_eos) return;
         }
     }

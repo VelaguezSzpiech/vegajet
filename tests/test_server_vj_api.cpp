@@ -191,6 +191,7 @@ int main(int argc, char** argv) {
     opt.plan_json = cli::plan_handler(model, opt.model_id, "mi50-32:3");
     opt.plan_post = cli::plan_post_handler(model, opt.model_id, "mi50-32:3");
     opt.advisor_json = cli::advisor_handler("mi50-32:3");
+    opt.advisor_jobs = cli::advisor_jobs_handler("mi50-32:3");
     const uint16_t port = start_server(opt);
 
     // ---- GET /vj/v1/rig: the doctor report for the fixture root, plus the served model.
@@ -569,21 +570,117 @@ int main(int argc, char** argv) {
     keyed.api_key = "test-key";
     keyed.rig_json = cli::rig_handler(fixtures + "/mi50_32_x1", keyed.model_id);
     keyed.plan_json = cli::plan_handler(model, keyed.model_id, "mi50-32:3");
+    keyed.advisor_jobs = cli::advisor_jobs_handler("mi50-32:3");
     const uint16_t kport = start_server(keyed);
-    for (const char* path : {"/vj/v1/rig", "/vj/v1/plan?cards=mi50-32:1", "/vj/v1/advisor", "/vj/v1/logs"})
+    for (const char* path : {"/vj/v1/rig", "/vj/v1/plan?cards=mi50-32:1", "/vj/v1/advisor", "/vj/v1/advisor/jobs", "/vj/v1/logs"})
         VJ_CHECK(request(kport, "GET", path).status == 401);
+    VJ_CHECK(request(kport, "POST", "/vj/v1/advisor/jobs", "Content-Type: application/json\r\n",
+                     "{\"action\":\"pull\",\"model_id\":\"ornith-122b\"}")
+                 .status == 401);
     // POST /vj/v1/plan with no handler configured is a 501, and the key check comes first.
     VJ_CHECK(request(kport, "POST", "/vj/v1/plan", "Content-Type: application/json\r\n", "{}").status == 401);
     const std::string bearer = "Authorization: Bearer " + std::string("test-key") + "\r\n";
     VJ_CHECK(request(kport, "GET", "/vj/v1/rig", bearer).status == 200);
+    VJ_CHECK(request(kport, "GET", "/vj/v1/advisor/jobs", bearer).status == 200);
+    const Resp keyed_job = request(kport, "POST", "/vj/v1/advisor/jobs", bearer + "Content-Type: application/json\r\n",
+                                   "{\"action\":\"pull\",\"model_id\":\"ornith-122b\"}");
+    VJ_CHECK(keyed_job.status == 202);
     const Resp post_unset = request(kport, "POST", "/vj/v1/plan", bearer + "Content-Type: application/json\r\n",
                                     "{\"cards\":\"mi50-32:1\"}");
     VJ_CHECK(post_unset.status == 501);
     VJ_CHECK(post_unset.body.find("plan data source is not configured") != std::string::npos);
     VJ_CHECK(request(kport, "GET", "/vj/v1/logs", "Authorization: Bearer wrong\r\n").status == 401);
 
+    // ---- VJ-215: /vj/v1/advisor/jobs (POST/GET/list/DELETE, 400/404/405/413/501, bounded 64 history).
+    {
+        // Unconfigured server returns 501.
+        VJ_CHECK(request(nport, "GET", "/vj/v1/advisor/jobs").status == 501);
+
+        // Empty list initially.
+        const Resp list0 = request(port, "GET", "/vj/v1/advisor/jobs");
+        VJ_CHECK(list0.status == 200);
+        VJ_CHECK(header(list0, "cache-control") == "no-store");
+        const json::Value list0_json = parse_body(list0);
+        VJ_CHECK(list0_json.get("jobs") && list0_json.get("jobs")->is_array() && list0_json.get("jobs")->arr.empty());
+
+        // POST plan job executes immediately via C++ planner -> 202 Accepted, status "completed".
+        const Resp plan_job = request(port, "POST", "/vj/v1/advisor/jobs", json_ct,
+                                      "{\"action\":\"plan\",\"model_id\":\"ornith-122b\",\"cards\":\"mi50-32:3\",\"context\":8192}");
+        VJ_CHECK(plan_job.status == 202);
+        const json::Value pj = parse_body(plan_job);
+        const std::string pj_id = body_string(pj, "id");
+        VJ_CHECK(pj_id == "advjob-1");
+        VJ_CHECK(body_string(pj, "action") == "plan");
+        VJ_CHECK(body_string(pj, "model_id") == "ornith-122b");
+        VJ_CHECK(body_string(pj, "status") == "completed");
+        VJ_CHECK(pj.get("created_ms") && pj.get("created_ms")->is_number() && pj.get("created_ms")->num > 0);
+        VJ_CHECK(pj.get("result") && pj.get("result")->is_object());
+        VJ_CHECK(pj.get("result")->get("plan") && pj.get("result")->get("plan")->is_object());
+
+        // POST pull & bench jobs -> 202 Accepted, status "queued", deterministic IDs.
+        const Resp pull_job = request(port, "POST", "/vj/v1/advisor/jobs", json_ct,
+                                      "{\"action\":\"pull\",\"model_id\":\"qwen3-32b\",\"params\":{\"cards\":\"mi50-32:1\"}}");
+        VJ_CHECK(pull_job.status == 202);
+        const json::Value pullj = parse_body(pull_job);
+        VJ_CHECK(body_string(pullj, "id") == "advjob-2");
+        VJ_CHECK(body_string(pullj, "status") == "queued");
+        VJ_CHECK(pullj.get("result") && pullj.get("result")->is_null());
+
+        const Resp bench_job = request(port, "POST", "/vj/v1/advisor/jobs", json_ct,
+                                       "{\"action\":\"bench\",\"model_id\":\"llama-3.3-70b\"}");
+        VJ_CHECK(bench_job.status == 202);
+        VJ_CHECK(body_string(parse_body(bench_job), "id") == "advjob-3");
+        VJ_CHECK(body_string(parse_body(bench_job), "status") == "queued");
+
+        // GET list returns all 3 jobs.
+        const Resp list3 = request(port, "GET", "/vj/v1/advisor/jobs");
+        VJ_CHECK(list3.status == 200);
+        VJ_CHECK(parse_body(list3).get("jobs")->arr.size() == 3);
+
+        // GET single job by id + 404 for unknown id.
+        const Resp get1 = request(port, "GET", "/vj/v1/advisor/jobs/" + pj_id);
+        VJ_CHECK(get1.status == 200);
+        VJ_CHECK(body_string(parse_body(get1), "id") == pj_id);
+        VJ_CHECK(request(port, "GET", "/vj/v1/advisor/jobs/does-not-exist").status == 404);
+
+        // DELETE removes job and returns 200; subsequent GET/DELETE return 404.
+        const Resp del2 = request(port, "DELETE", "/vj/v1/advisor/jobs/advjob-2");
+        VJ_CHECK(del2.status == 200);
+        const json::Value del2_json = parse_body(del2);
+        VJ_CHECK(body_string(del2_json, "status") == "cancelled");
+        VJ_CHECK(del2_json.get("deleted") && del2_json.get("deleted")->b);
+        VJ_CHECK(request(port, "GET", "/vj/v1/advisor/jobs/advjob-2").status == 404);
+        VJ_CHECK(request(port, "DELETE", "/vj/v1/advisor/jobs/advjob-2").status == 404);
+
+        // Validation errors -> 400 / 405 / 413.
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{\"action\":\"nuke\",\"model_id\":\"x\"}").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{\"action\":\"plan\"}").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{\"action\":\"plan\",\"model_id\":\"\"}").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{\"action\":\"plan\",\"model_id\":\"ornith-122b\",\"cards\":\"h100:1\"}").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{\"action\":\"plan\",\"model_id\":\"ornith-122b\",\"context\":10}").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{\"action\":\"plan\",\"model_id\":\"ornith-122b\",\"extra\":1}").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "").status == 400);
+        VJ_CHECK(request(port, "POST", "/vj/v1/advisor/jobs", json_ct, "{\"action\":\"pull\",\"model_id\":\"" + std::string(5000, 'x') + "\"}").status == 413);
+        const Resp del_root = request(port, "DELETE", "/vj/v1/advisor/jobs");
+        VJ_CHECK(del_root.status == 405 && header(del_root, "allow") == "GET, HEAD, POST");
+        const Resp post_item = request(port, "POST", "/vj/v1/advisor/jobs/advjob-1", json_ct, "{}");
+        VJ_CHECK(post_item.status == 405 && header(post_item, "allow") == "GET, HEAD, DELETE");
+
+        // Bounded history: pushing 70 jobs keeps at most 64.
+        for (int i = 0; i < 70; ++i) {
+            const Resp r = request(port, "POST", "/vj/v1/advisor/jobs", json_ct,
+                                   "{\"action\":\"bench\",\"model_id\":\"qwen3-32b\"}");
+            VJ_CHECK(r.status == 202);
+        }
+        const Resp list_bounded = request(port, "GET", "/vj/v1/advisor/jobs");
+        VJ_CHECK(list_bounded.status == 200);
+        VJ_CHECK(parse_body(list_bounded).get("jobs")->arr.size() == 64);
+        VJ_CHECK(request(port, "GET", "/vj/v1/advisor/jobs/advjob-1").status == 404); // evicted
+    }
+
     std::printf("test_server_vj_api: ok (rig 200, plan GET+POST with checked bodies (400/413/422/404/501), "
-                "advisor ranking with explanations, CORS allow-list without wildcard, "
+                "advisor ranking + advisor/jobs CRUD/bounded-64, CORS allow-list without wildcard, "
                 "logs ring %zu with redaction, key-gated, HEAD/405/404)\n",
                 kLogRingCapacity);
     return 0;

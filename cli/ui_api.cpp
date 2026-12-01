@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <exception>
@@ -551,6 +552,213 @@ serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_
         }
         body += "]}";
         return serve::UiBody{200, std::move(body)};
+    };
+}
+
+// ---- VJ-215: /vj/v1/advisor/jobs bounded in-memory job store ----
+
+AdvisorJobStore::AdvisorJobStore(std::string default_cards, size_t max_jobs)
+    : default_cards_(std::move(default_cards)), max_jobs_(std::max<size_t>(1, max_jobs)) {}
+
+size_t AdvisorJobStore::size() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return jobs_.size();
+}
+
+std::string AdvisorJobStore::job_to_json(const AdvisorJob& j) {
+    return "{\"id\":" + json::quote(j.id) + ",\"action\":" + json::quote(j.action) +
+           ",\"model_id\":" + json::quote(j.model_id) + ",\"status\":" + json::quote(j.status) +
+           ",\"created_ms\":" + std::to_string(j.created_ms) + ",\"result\":" + j.result_json + "}";
+}
+
+serve::UiBody AdvisorJobStore::handle(const serve::UiRequest& req) {
+    constexpr std::string_view kBase = "/vj/v1/advisor/jobs";
+    if (req.path == kBase) {
+        if (req.method == "POST") return create_job(req.body);
+        if (req.method == "GET" || req.method == "HEAD") return list_jobs();
+        return error_body(405, "method not allowed", "invalid_request_error");
+    }
+    if (req.path.size() > kBase.size() + 1 && req.path.rfind("/vj/v1/advisor/jobs/", 0) == 0) {
+        const std::string_view id = req.path.substr(kBase.size() + 1);
+        if (id.find('/') != std::string_view::npos)
+            return error_body(404, "advisor job not found", "not_found");
+        if (req.method == "GET" || req.method == "HEAD") return get_job(id);
+        if (req.method == "DELETE") return delete_job(id);
+        return error_body(405, "method not allowed", "invalid_request_error");
+    }
+    return error_body(404, "not found", "not_found");
+}
+
+serve::UiBody AdvisorJobStore::create_job(std::string_view body) {
+    constexpr size_t kJobBodyLimit = 4096;
+    if (body.size() > kJobBodyLimit) {
+        return error_body(413, "advisor job request body is larger than 4096 bytes", "invalid_request_error");
+    }
+    if (body.empty() || body.find_first_not_of(" \t\r\n") == std::string_view::npos) {
+        return error_body(400, "advisor job request body is empty", "invalid_request_error");
+    }
+    json::Value root;
+    if (!json::parse(body, root) || !root.is_object()) {
+        return error_body(400, "advisor job request body must be a valid JSON object", "invalid_request_error");
+    }
+
+    std::string action;
+    std::string model_id;
+    std::string cards = default_cards_;
+    uint32_t context = kPlanContextDefault;
+    bool cards_set = false;
+    bool context_set = false;
+
+    auto parse_context_val = [&](const json::Value& v, uint32_t& out) -> bool {
+        if (!v.is_number() || !std::isfinite(v.num) || v.num < static_cast<double>(kPlanContextMin) ||
+            v.num > static_cast<double>(kPlanContextMax) || std::floor(v.num) != v.num)
+            return false;
+        out = static_cast<uint32_t>(v.num);
+        return true;
+    };
+
+    for (const auto& field : root.obj) {
+        const std::string& k = field.first;
+        const json::Value& v = field.second;
+        if (k == "action") {
+            if (!v.is_string()) return error_body(400, "\"action\" must be a string", "invalid_request_error");
+            action = v.str;
+        } else if (k == "model_id") {
+            if (!v.is_string() || v.str.empty() || v.str.size() > 128)
+                return error_body(400, "\"model_id\" must be a non-empty string (<= 128 chars)", "invalid_request_error");
+            for (unsigned char c : v.str) {
+                if (c < 0x20 || c == 0x7f)
+                    return error_body(400, "\"model_id\" contains invalid control characters", "invalid_request_error");
+            }
+            model_id = v.str;
+        } else if (k == "cards") {
+            if (!v.is_string() || v.str.empty() || v.str.size() > 96)
+                return error_body(400, "\"cards\" must be a non-empty card spec string", "invalid_request_error");
+            cards = v.str;
+            cards_set = true;
+        } else if (k == "context") {
+            if (!parse_context_val(v, context)) {
+                return error_body(400,
+                                  "\"context\" must be an integer between " + std::to_string(kPlanContextMin) +
+                                      " and " + std::to_string(kPlanContextMax),
+                                  "invalid_request_error");
+            }
+            context_set = true;
+        } else if (k == "params") {
+            if (!v.is_object()) return error_body(400, "\"params\" must be a JSON object", "invalid_request_error");
+            if (!cards_set) {
+                if (const auto* pc = v.get("cards"); pc && !pc->is_null()) {
+                    if (!pc->is_string() || pc->str.empty() || pc->str.size() > 96)
+                        return error_body(400, "\"params.cards\" must be a non-empty card spec string",
+                                          "invalid_request_error");
+                    cards = pc->str;
+                }
+            }
+            if (!context_set) {
+                if (const auto* pctx = v.get("context"); pctx && !pctx->is_null()) {
+                    if (!parse_context_val(*pctx, context)) {
+                        return error_body(400,
+                                          "\"params.context\" must be an integer between " +
+                                              std::to_string(kPlanContextMin) + " and " +
+                                              std::to_string(kPlanContextMax),
+                                          "invalid_request_error");
+                    }
+                }
+            }
+        } else {
+            return error_body(400, "unknown field \"" + k + "\" in advisor job request", "invalid_request_error");
+        }
+    }
+
+    if (action != "plan" && action != "pull" && action != "bench") {
+        return error_body(400, "\"action\" must be one of \"plan\", \"pull\", or \"bench\"", "invalid_request_error");
+    }
+    if (model_id.empty()) {
+        return error_body(400, "\"model_id\" is required", "invalid_request_error");
+    }
+
+    std::string status = "queued";
+    std::string result_json = "null";
+
+    if (action == "plan") {
+        HwProfile hw;
+        if (const auto inv_err = planning::inventory(cards, hw)) {
+            return error_body(400, inv_err.message, "invalid_request_error");
+        }
+        const auto budget = planning::catalog_model(model_id);
+        if (budget) {
+            planning::Options options;
+            options.context_tokens = context;
+            options.ram_gb = autodef::host_ram_gb();
+            const planning::Plan plan = planning::solve(*budget, hw, options);
+            status = "completed";
+            result_json = "{\"model_id\":" + json::quote(model_id) + ",\"cards\":" + json::quote(cards) +
+                          ",\"context\":" + std::to_string(context) +
+                          ",\"estimated\":true,\"measured\":false,\"plan\":" + planreport::plan_json(plan) + "}";
+        } else {
+            status = "failed";
+            result_json = "{\"error\":" + json::quote("unknown catalog model_id: " + model_id) + "}";
+        }
+    }
+
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+
+    AdvisorJob job;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        job.id = "advjob-" + std::to_string(next_seq_++);
+        job.action = std::move(action);
+        job.model_id = std::move(model_id);
+        job.status = std::move(status);
+        job.created_ms = now_ms;
+        job.result_json = std::move(result_json);
+        if (jobs_.size() >= max_jobs_) jobs_.pop_front();
+        jobs_.push_back(job);
+    }
+    return serve::UiBody{202, job_to_json(job)};
+}
+
+serve::UiBody AdvisorJobStore::list_jobs() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::string out = "{\"jobs\":[";
+    for (size_t i = 0; i < jobs_.size(); ++i) {
+        if (i) out += ',';
+        out += job_to_json(jobs_[i]);
+    }
+    out += "]}";
+    return serve::UiBody{200, std::move(out)};
+}
+
+serve::UiBody AdvisorJobStore::get_job(std::string_view id) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& j : jobs_) {
+        if (j.id == id) return serve::UiBody{200, job_to_json(j)};
+    }
+    return error_body(404, "advisor job not found", "not_found");
+}
+
+serve::UiBody AdvisorJobStore::delete_job(std::string_view id) {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto it = jobs_.begin(); it != jobs_.end(); ++it) {
+        if (it->id == id) {
+            AdvisorJob removed = std::move(*it);
+            jobs_.erase(it);
+            removed.status = "cancelled";
+            std::string body = "{\"id\":" + json::quote(removed.id) + ",\"action\":" + json::quote(removed.action) +
+                               ",\"model_id\":" + json::quote(removed.model_id) +
+                               ",\"status\":\"cancelled\",\"deleted\":true}";
+            return serve::UiBody{200, std::move(body)};
+        }
+    }
+    return error_body(404, "advisor job not found", "not_found");
+}
+
+serve::UiHandler advisor_jobs_handler(std::string default_cards, std::shared_ptr<AdvisorJobStore> store) {
+    if (!store) store = std::make_shared<AdvisorJobStore>(std::move(default_cards));
+    return [store = std::move(store)](const serve::UiRequest& req) -> serve::UiBody {
+        return store->handle(req);
     };
 }
 
