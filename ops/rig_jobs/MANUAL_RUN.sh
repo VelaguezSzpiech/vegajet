@@ -55,13 +55,6 @@ cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="$VEGAJET_ROCM_PATH" > "$RUN/J0-co
 cmake --build --preset gpu-gfx906 > "$RUN/J0-build.log" 2>&1 || die "build, see $RUN/J0-build.log"
 ok
 
-# ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
-# (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
-#  ops/rig_jobs/VJ-212-nightly.sh, which the owner may schedule separately.)
-step VJ-212 "hsaco metadata/ISA audit of the TheRock build"
-python3 tools/hsaco_audit.py "$B"/hsaco/*.hsaco > "$RUN/VJ-212-hsaco-audit.txt" 2>&1 || die "audit, see $RUN/VJ-212-hsaco-audit.txt"
-ok
-
 # ---- J1: golden references (VJ-105) ----------------------------------------------------------------------
 step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
 python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --cards 0 --priority 0 --out "$G" \
@@ -149,6 +142,14 @@ q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
     if python3 -c "import anthropic" 2>/dev/null; then VEGAJET_BASE_URL=http://127.0.0.1:8080 python3 docs/api/recipes/anthropic_sdk.py; fi
 ' "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN" > "$RUN/VJ-221.log" 2>&1
 grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
+ok
+
+# ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
+# Runs late: its strict rules are not yet re-derived for every toolchain, so it must not block the GPU checks.
+# (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
+#  ops/rig_jobs/VJ-212-nightly.sh, which the owner may schedule separately.)
+step VJ-212 "hsaco metadata/ISA audit of the TheRock build"
+python3 tools/hsaco_audit.py "$B"/hsaco/*.hsaco > "$RUN/VJ-212-hsaco-audit.txt" 2>&1 || die "audit, see $RUN/VJ-212-hsaco-audit.txt"
 ok
 
 # ---- J6: IR replay of the J3 dumps on the rig CPU (weights never leave the rig) --------------------------
