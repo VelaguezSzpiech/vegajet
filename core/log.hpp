@@ -18,10 +18,10 @@ constexpr size_t kLogRingCapacity = 512;
 constexpr size_t kLogMessageMax = 1024;
 
 struct LogRecord {
-    uint64_t seq = 0;  // 1-based, monotonic; survives a full ring
-    int64_t ts = 0;    // Unix seconds, UTC
+    uint64_t seq = 0; // 1-based, monotonic; survives a full ring
+    int64_t ts = 0;   // Unix seconds, UTC
     LogLevel level = LogLevel::Info;
-    std::string message;  // secrets redacted (see redact_secrets), truncated to kLogMessageMax
+    std::string message; // secrets redacted (see redact_secrets), truncated to kLogMessageMax
 };
 
 // "debug", "info", "warn", "error", "off" (lower case; never nullptr).

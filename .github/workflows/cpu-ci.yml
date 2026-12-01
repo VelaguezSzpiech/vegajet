@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0   # the privacy audit also reads the history
       - name: Toolchain
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++ python3
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++ python3 python3-numpy
       - name: CPU regression (-O3 -Werror + ASan/UBSan ctest, self-tests, privacy)
         run: python3 tools/ci_regression.py --cpu-only --jobs 4 --report ci-report.json
         env:

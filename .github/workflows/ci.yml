@@ -11,7 +11,7 @@ jobs:
         with:
           fetch-depth: 0   # full history for the git log -p leak audit
       - name: Install toolchain
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++ clang-format-18 clang-tidy-18
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++ clang-format-18 clang-tidy-18 python3-numpy
       - name: Configure (CPU only)
         run: cmake -S . -B build-cpu -G Ninja -DVEGAJET_CPU_ONLY=ON
       - name: Build

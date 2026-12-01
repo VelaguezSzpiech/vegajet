@@ -11,7 +11,7 @@ struct Config {
     uint16_t port = 8080;
     std::string api_key;
     LogLevel log_level = LogLevel::Info;
-    std::string spec = "off";  // speculative draft source: off | suffix | auto (default off)
+    std::string spec = "off"; // speculative draft source: off | suffix | auto (default off)
 };
 using ConfigEnv = std::function<const char*(const char*)>;
 // Flat TOML subset: host, port, api_key, log_level, spec. Env > CLI > file > defaults.
