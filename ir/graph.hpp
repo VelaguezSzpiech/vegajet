@@ -35,7 +35,23 @@ struct StateDesc {
 };
 struct NoAttrs {};
 struct NormAttrs { float epsilon = 1e-6f; };
-struct RopeAttrs { uint32_t rotary_dim; float base = 10000; bool split_half = false; };
+// HF transformers v4.57.1 modeling_rope_utils initialization semantics.
+enum class RopeScalingType { None, Linear, Yarn, Llama3, LongRope };
+struct RopeScalingParams {
+    RopeScalingType type = RopeScalingType::None;
+    float factor = 1;
+    uint32_t original_context_length = 0;
+    float beta_fast = 32, beta_slow = 1;
+    float attention_factor = 0; // zero means infer from factor (YaRN/LongRoPE)
+    float mscale = 0, mscale_all_dim = 0; // both nonzero enables YaRN ratio
+    float low_freq_factor = 1, high_freq_factor = 4;
+    std::vector<float> short_factor, long_factor;
+    bool truncate = true;
+};
+struct RopeAttrs {
+    uint32_t rotary_dim; float base = 10000; bool split_half = false;
+    RopeScalingParams scaling{};
+};
 struct RouterAttrs { uint32_t top_k; bool renormalize = true; };
 // Window is a token count including the current position; zero means full attention.
 // An optional fourth F32 [query_heads] input holds sink logits (zero-valued extra key).

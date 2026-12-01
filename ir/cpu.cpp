@@ -101,12 +101,57 @@ CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, 
         }
         case OpKind::RoPE: {
             const auto& a = std::get<RopeAttrs>(n.attrs); y = x;
+            const auto& s = a.scaling;
+            constexpr double pi = 3.14159265358979323846;
+            float amplitude = 1;
+            auto mscale = [&](float m) { return s.factor <= 1 ? 1.f : 1 + .1f*m*std::log(s.factor); };
+            if (s.type == RopeScalingType::Yarn)
+                amplitude = s.attention_factor > 0 ? s.attention_factor :
+                    (s.mscale && s.mscale_all_dim ? mscale(s.mscale)/mscale(s.mscale_all_dim) : mscale(1));
+            if (s.type == RopeScalingType::LongRope)
+                amplitude = s.attention_factor > 0 ? s.attention_factor :
+                    std::sqrt(1 + std::log(s.factor)/std::log(float(s.original_context_length)));
+            // LongRoPE switches the entire invocation, not individual rows, at max(position)+1.
+            uint32_t max_position = *std::max_element(input(1).u32.begin(),input(1).u32.end());
+            std::vector<float> inv(a.rotary_dim/2);
+            for (size_t j = 0; j < inv.size(); ++j) {
+                float freq = 1/std::pow(a.base,float(2*j)/a.rotary_dim);
+                switch (s.type) {
+                case RopeScalingType::None: break;
+                case RopeScalingType::Linear: freq /= s.factor; break;
+                case RopeScalingType::Yarn: {
+                    auto correction = [&](float rotations) {
+                        return a.rotary_dim*std::log(s.original_context_length/(rotations*2*pi))/(2*std::log(a.base));
+                    };
+                    double low = correction(s.beta_fast), high = correction(s.beta_slow);
+                    if (s.truncate) { low = std::floor(low); high = std::ceil(high); }
+                    low = std::max(low,0.); high = std::min(high,double(a.rotary_dim-1));
+                    if (low == high) high += .001;
+                    float ramp = static_cast<float>(std::clamp((j-low)/(high-low),0.,1.));
+                    freq = freq/s.factor*ramp + freq*(1-ramp); break;
+                }
+                case RopeScalingType::Llama3: {
+                    double wavelength = 2*pi/freq;
+                    if (wavelength > s.original_context_length/s.low_freq_factor) freq /= s.factor;
+                    else if (wavelength >= s.original_context_length/s.high_freq_factor) {
+                        float smooth = static_cast<float>((s.original_context_length/wavelength-s.low_freq_factor)/
+                                                         (s.high_freq_factor-s.low_freq_factor));
+                        freq = (1-smooth)*freq/s.factor + smooth*freq;
+                    }
+                    break;
+                }
+                case RopeScalingType::LongRope:
+                    freq /= (uint64_t(max_position)+1 > s.original_context_length ? s.long_factor : s.short_factor)[j];
+                    break;
+                }
+                inv[j] = freq;
+            }
             for (size_t t = 0; t < shape[0]; ++t) for (size_t h = 0; h < shape[1]; ++h) {
                 size_t start = (t*shape[1]+h)*shape[2];
                 for (size_t j = 0; j < a.rotary_dim / 2; ++j) {
                     size_t lo = a.split_half ? j : 2*j, hi = a.split_half ? j+a.rotary_dim/2 : 2*j+1;
-                    float angle = static_cast<float>(input(1).u32[t]) / std::pow(a.base, static_cast<float>(2*j)/a.rotary_dim);
-                    float c = std::cos(angle), s = std::sin(angle);
+                    float angle = static_cast<float>(input(1).u32[t]) * inv[j];
+                    float c = std::cos(angle)*amplitude, s = std::sin(angle)*amplitude;
                     y[start+lo] = x[start+lo]*c - x[start+hi]*s;
                     y[start+hi] = x[start+lo]*s + x[start+hi]*c;
                 }

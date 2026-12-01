@@ -1265,11 +1265,66 @@ ctest --test-dir build-lane -R '^vj_ir_' --output-on-failure
 ctest --test-dir build-lane -R '^test_(universal_compiler|universal_quant|universal_vm|plug_and_play_e2e)$' --output-on-failure
 ```
 
-**Exact next step:** implement the checked real-model tensor-layout/config
-adapter (including production RoPE scaling) and schema-2 GPU binding, then
-supply the three executable parity jobs required by `ops/rig_jobs/VJ-205.sh`.
-That fail-closed queue list records real-model/legacy parity criteria; it is not
-a supplied GPU harness. No GPU job, real-model parity, KV-cache decode, GDN,
+### Done in branch `p/vj205-gguf` — checked files and RoPE
+
+The additive schema-2 `RopeAttrs::scaling` contract is in `docs/CONTRACTS.md`.
+The CPU implements none, linear, YaRN, Llama3 and LongRoPE using HF v4.57.1
+initialization equations. NumPy fixtures include absolute positions beyond the
+original context, LongRoPE boundary transitions and YaRN amplitude variants.
+
+`ir/lower/gguf_adapter.{hpp,cpp}` reuses `core/gguf_reader` for single-file
+little-endian GGUF v2/v3 and returns an owning, validated `ModelDesc`. Supported
+architecture IDs are `llama` (including Mixtral when expert_count is present),
+`qwen2`, `qwen3moe`, and `gpt-oss`. The boundary reverses GGUF ne[] to mathematical
+axes, undoes Llama/Mixtral adjacent-pair Q/K row permutations, normalizes GPT-OSS
+post-attention norm and sink roles, and accepts split experts or GPT-OSS
+interleaved fused gate/up rows (including source MXFP4; no lossy repacking).
+Missing output weights explicitly select tied embeddings. Qwen3-MoE defaults
+to normalized selected-expert weights; an explicit BOOL metadata value can
+override this. GPT-OSS's source-architecture alternating sliding/full schedule
+is materialized explicitly; BOOL-array or positive-integer window-pattern
+metadata can override it. Unknown architecture-prefixed metadata and unconsumed
+tensors fail closed rather than silently selecting approximate semantics.
+
+RoPE metadata supports the five types, factor/original context, YaRN betas,
+amplitude/truncation, and explicit Llama3/LongRoPE factors. Standard precomputed
+`rope_freqs.weight` divisors are represented losslessly as equal short/long
+LongRoPE vectors with amplitude 1 (not scaled twice). LongRoPE factor tensors
+are accepted only with complete nonconflicting original-context/scaling
+metadata. Unsupported partial rotary dimensions, multi-file models, conflicting
+factors, duplicate keys/roles, overlapping/unaligned ranges, invalid extents,
+nonfinite tensors and unsupported quant formats are diagnostic errors.
+Default source/decoded weight bounds are 1 GiB per tensor and 2 GiB total;
+these are weight budgets, not a process-RSS promise. CPU reference layers and
+sequence length are capped at 4096. This is intentionally not a large-model
+streaming/placement loader.
+
+`vj_ir_run` is **stateless CPU prefill**, not a tokenizer, generation server,
+KV-cache decode loop or GPU runner. It accepts explicit token/position IDs and
+writes raw LE F32 `[tokens,vocab]` logits; `--expect` requires max absolute
+full-logit error <=1e-4. Example (budget flags can be raised explicitly):
+
+```sh
+build-lane/vj_ir_run --model model.GGUF --tokens 1,2,3 --positions 128,129,130 --output logits.bin --expect reference.bin
+ctest --test-dir build-lane -R '^vj_ir_' --output-on-failure
+python3 tools/ir_ref_gen.py --check
+VJ205_CPU_ONLY=1 bash ops/rig_jobs/VJ-205.sh
+```
+
+`vj_ir_gguf_cli` generates tiny files only in the build tree. Its independent
+NumPy full-logit checks cover all five family fixtures at prefill and M=1,
+tied heads, mixed per-tensor F16/BF16/Q8_0 (regardless of general.file_type),
+MXFP4 split/fused experts, default/explicit routing and window policies, all
+RoPE fixtures and precomputed factor tensors. It also checks malformed files,
+resource limits and CLI refusal paths. Release and GCC ASan+UBSan IR suites
+pass; no pretrained-weight or GPU result is inferred from this synthetic CPU
+parity evidence.
+
+**Exact next step:** implement schema-2 GPU binding and supply the three
+executable real-model/legacy parity jobs required by `ops/rig_jobs/VJ-205.sh`.
+The script now runs the tiny GGUF + RoPE CPU preflight and supports
+`VJ205_CPU_ONLY=1`; GPU jobs still require explicit external executables and
+fail closed when absent. No GPU job, real-model parity, KV-cache decode, GDN,
 MLA, shared-expert branch, TP, performance or ECC qualification is claimed.
 
 ## 6. PR-sized integration sequence (each at most 600 changed lines)

@@ -29,13 +29,44 @@ def rms(x, weight, eps):
     return x * (1 / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + F32(eps))) * weight
 
 
-def rotary(x, positions, theta):
+def rotary(x, positions, theta, scaling=None):
     dim = x.shape[-1]
     inv = F32(1) / F32(theta) ** (np.arange(0, dim, 2, dtype=F32) / F32(dim))
+    # Independent vectorized HF v4.57.1 rope init equations (no C++ imports).
+    amplitude = 1.
+    if scaling:
+        s = scaling
+        kind, factor, original = s['type'], s['factor'], s['original_context_length']
+        if kind == 'linear':
+            inv /= factor
+        elif kind == 'yarn':
+            bounds = dim * np.log(original / (np.array([s['beta_fast'], s['beta_slow']]) * 2*np.pi)) / (2*np.log(theta))
+            if s['truncate']:
+                bounds = np.array([np.floor(bounds[0]), np.ceil(bounds[1])])
+            low, high = max(bounds[0], 0), min(bounds[1], dim-1)
+            if low == high:
+                high += .001
+            ramp = np.clip((np.arange(dim//2, dtype=F32)-low)/(high-low), 0, 1)
+            inv = inv/factor*ramp + inv*(1-ramp)
+            def mscale(m):
+                return 1 if factor <= 1 else 1 + .1*m*np.log(factor)
+            amplitude = s['attention_factor'] or (mscale(s['mscale'])/mscale(s['mscale_all_dim'])
+                         if s['mscale'] and s['mscale_all_dim'] else mscale(1))
+        elif kind == 'llama3':
+            wavelength = 2*np.pi/inv
+            smooth = (original/wavelength-s['low_freq_factor'])/(s['high_freq_factor']-s['low_freq_factor'])
+            inv = np.where(wavelength > original/s['low_freq_factor'], inv/factor,
+                           np.where(wavelength < original/s['high_freq_factor'], inv,
+                                    (1-smooth)*inv/factor+smooth*inv))
+        elif kind == 'longrope':
+            ext = s['long_factor'] if int(positions.max())+1 > original else s['short_factor']
+            inv /= np.asarray(ext, dtype=F32)
+            amplitude = s['attention_factor'] or np.sqrt(1+np.log(factor)/np.log(original))
     angle = positions.astype(F32)[:, None, None] * inv[None, None, :]
     lo, hi = np.split(x, 2, axis=-1)
-    return np.concatenate((lo * np.cos(angle) - hi * np.sin(angle),
-                           hi * np.cos(angle) + lo * np.sin(angle)), axis=-1)
+    cosine, sine = np.cos(angle)*F32(amplitude), np.sin(angle)*F32(amplitude)
+    return np.concatenate((lo * cosine - hi * sine,
+                           hi * cosine + lo * sine), axis=-1)
 
 
 def mxfp4_roundtrip(weight, rng):
@@ -65,8 +96,8 @@ def reference(c, w, tokens, positions, removed=None):
         if c['qk_norm']:
             q = rms(q, w[p + 'attn_q_norm.weight'], c['rms_norm_eps'])
             k = rms(k, w[p + 'attn_k_norm.weight'], c['rms_norm_eps'])
-        q = rotary(q, positions, c['rope_theta'])
-        k = rotary(k, positions, c['rope_theta'])
+        q = rotary(q, positions, c['rope_theta'], c['rope_scaling'])
+        k = rotary(k, positions, c['rope_theta'], c['rope_scaling'])
         # HF repeat_kv repeats each KV head, not the entire head table.
         k, v = np.repeat(k, h // kh, axis=1), np.repeat(v, h // kh, axis=1)
         scores = np.einsum('thd,shd->hts', q, k) * F32(d ** -.5)
@@ -211,6 +242,30 @@ def generate(root, name, seed):
         if name == 'qwen3moe':
             reference(dict(c, norm_topk_prob=True), w, tokens, positions, removed).astype('<f4').tofile(
                 directory / 'logits_cut_renorm.bin')
+    if name == 'dense':
+        # Reuse source weights; only store additional tiny full-logit goldens.
+        out = root / 'rope'
+        out.mkdir(parents=True, exist_ok=True)
+        cases = []
+        for kind in ('none', 'linear', 'yarn', 'llama3', 'longrope'):
+            s = dict(type=kind, factor=4., original_context_length=128,
+                     beta_fast=4., beta_slow=.25, attention_factor=0., mscale=0., mscale_all_dim=0.,
+                     low_freq_factor=1., high_freq_factor=4., short_factor=[1., 1.1, 1.2, 1.3],
+                     long_factor=[2., 3., 4., 5.], truncate=True)
+            cases.append((kind, s, np.array([129, 150, 180, 210, 310, 400, 500], dtype='<u4')))
+        for name2, updates in [('yarn_mscale', dict(mscale=1.5, mscale_all_dim=.7)),
+                               ('yarn_attention', dict(attention_factor=1.3, truncate=False)),
+                               ('yarn_equal', dict(beta_fast=1., beta_slow=1.))]:
+            cases.append((name2, dict(cases[2][1], **updates), cases[2][2]))
+        for last in (127, 128):
+            cases.append((f'longrope_boundary_{last}', cases[4][1],
+                          np.array([1, 5, 17, 40, 60, 90, last], dtype='<u4')))
+        manifest = []
+        for label, scaling, pos in cases:
+            reference(dict(c, rope_scaling=scaling), w, tokens, pos).astype('<f4').tofile(out / (label+'.bin'))
+            pos.tofile(out / (label+'_positions.bin'))
+            manifest.append(dict(name=label, **scaling))
+        (out / 'config.json').write_text(json.dumps(manifest, indent=2)+'\n')
     if name == 'qwen3moe':
         normalized = dict(c, norm_topk_prob=True)
         reference(normalized, w, tokens, positions).astype('<f4').tofile(directory / 'logits_renorm.bin')

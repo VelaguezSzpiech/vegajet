@@ -58,7 +58,29 @@ void check_node(const Graph& g, const Node& n) {
         arity(2, 1); typed(in(0), DType::F32, 3); typed(in(1), DType::U32, 1); same(in(0), out(0));
         const auto& a = attr<RopeAttrs>(n);
         require(in(1).shape[0] == in(0).shape[0] && a.rotary_dim > 0 && a.rotary_dim % 2 == 0 && a.rotary_dim <= in(0).shape[2], "rope dimensions");
-        require(std::isfinite(a.base) && a.base > 0, "rope base"); break;
+        require(std::isfinite(a.base) && a.base > 0, "rope base");
+        const auto& s = a.scaling;
+        auto positive = [](float f) { return std::isfinite(f) && f > 0; };
+        require(positive(s.factor) && s.factor >= 1 && std::isfinite(s.attention_factor) &&
+                s.attention_factor >= 0 && std::isfinite(s.mscale) && s.mscale >= 0 &&
+                std::isfinite(s.mscale_all_dim) && s.mscale_all_dim >= 0, "rope scaling factors");
+        switch (s.type) {
+        case RopeScalingType::None: case RopeScalingType::Linear: break;
+        case RopeScalingType::Yarn:
+            require(a.base > 1 && s.original_context_length && positive(s.beta_fast) &&
+                    positive(s.beta_slow) && s.beta_fast >= s.beta_slow, "rope yarn parameters"); break;
+        case RopeScalingType::Llama3:
+            require(s.original_context_length && positive(s.low_freq_factor) &&
+                    positive(s.high_freq_factor) && s.high_freq_factor > s.low_freq_factor, "rope llama3 parameters"); break;
+        case RopeScalingType::LongRope:
+            require(s.original_context_length > 1 && s.short_factor.size() == a.rotary_dim/2 &&
+                    s.long_factor.size() == a.rotary_dim/2, "rope longrope dimensions/context");
+            for (float f : s.short_factor) require(positive(f), "rope short factor");
+            for (float f : s.long_factor) require(positive(f), "rope long factor");
+            break;
+        default: throw std::invalid_argument("rope scaling type");
+        }
+        break;
     }
     case OpKind::Softmax:
     case OpKind::SiLU:
