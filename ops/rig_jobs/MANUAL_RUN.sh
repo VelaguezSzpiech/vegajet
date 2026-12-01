@@ -537,8 +537,9 @@ skip VJ-400-upload-h2d "no KFD/SDMA H2D upload adapter in this branch: test_vj40
 
 # ---- VJ-208: cold-expert ring backend -- host CPU legs + KFD/SDMA return-path qualifier [heavy] ----------
 # Ninja's 'help' target lists only phony aliases, never test_cpu_ring_backend, so the old probe always skipped
-# VJ-208 on the rig (2026-12-01). Ask Ninja for the real target list of the configured tree instead.
-if ninja -C "$B" -t targets all 2>/dev/null | grep -q '^test_cpu_ring_backend:'; then
+# VJ-208 on the rig (2026-12-01). Ask Ninja for the real target list of the configured tree instead. No grep -q:
+# under pipefail an early-exiting grep makes ninja die of SIGPIPE (141) and the probe reads as "not found".
+if ninja -C "$B" -t targets all 2>/dev/null | grep '^test_cpu_ring_backend:' > /dev/null; then
     step VJ-208 "cold-expert ring backend tests + host GB/s on the rig CPU"
     cmake --build --preset gpu-gfx906 --target test_cpu_ring_backend test_cold_unpack vj_cold_bench vj208_offload_bench > "$RUN/VJ-208-build.log" 2>&1 || die "build, see log"
     q --cards 0 --label VJ-208-host -- bash -c '"$0"/test_cpu_ring_backend && "$0"/test_cold_unpack && "$0"/vj_cold_bench > "$1"' "$B" "$RUN/VJ-208-cold-bench.txt"
