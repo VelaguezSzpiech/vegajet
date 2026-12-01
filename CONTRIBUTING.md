@@ -14,6 +14,21 @@ Read [`release/ALPHA_NOTES.md`](release/ALPHA_NOTES.md) for the supported config
 change. GPU execution in this alpha is limited to the Ornith backend on two 32 GB gfx906 cards; other GPU
 configurations and live GPU serving are roadmap material.
 
+## Developer Certificate of Origin (DCO)
+
+Commits submitted after the relicensing commit `3362577` must carry a
+`Signed-off-by: Full Name <name@example.org>` trailer. Use `git commit -s` (or
+`git commit --amend -s --no-edit` for the last commit). The sign-off certifies the
+Developer Certificate of Origin 1.1: you created the contribution, or have the
+right to submit it under `AGPL-3.0-only`. It is not a copyright assignment.
+Merge commits do not need a trailer; the commits they merge do. Commits made
+before `3362577` are covered by the provenance note above and are not re-signed.
+AI-assisted changes are allowed, but the human submitting the pull request signs
+off and is responsible for them; an `Agent:` trailer does not replace that
+sign-off. The full policy, including the DCO text and the enforcement status, is
+in [`DCO.md`](DCO.md). A DCO CI check is not enabled yet; reviewers verify the
+trailer by hand until the owner adds it.
+
 ## Ground rules
 
 - **CPU first.** Every change must build and pass with `-DVEGAJET_CPU_ONLY=ON`. Planners, packers, op graphs, the

@@ -11,8 +11,8 @@ resource use, ECC, or the complete CI matrix.
 
 | Ticket | Branch result | Remaining gate |
 | --- | --- | --- |
-| VJ-101 | Exact integration map below; no standalone repository-map claim | Separate `REPO_MAP.md`, at most 25 file:line refactor items, owner review |
-| VJ-102 | No unrelated hygiene edits | Licensing/branches/Discussions/DCO/metrics and full-history privacy acceptance |
+| VJ-101 | `docs/REPO_MAP.md`: integration map, build/test targets, 25 ranked file:line refactor items | Owner review; GPU/rig parity is not certified by a map |
+| VJ-102 | In-repo artifacts: `METRICS_MANIFEST.md`, `DCO.md`, DCO section in `CONTRIBUTING.md`, `docs/HYGIENE_OWNER_CHECKLIST.md` | Owner actions (branches, releases, Discussions, DCO bot, branch protection, PolyForm wording, METRICS json generator) |
 | VJ-105 | **Tooling done**: `tools/golden_capture.py` (one rig command per capture, every GPU step through `tools/rig_queue.sh`, `--dry-run` on CPU) and `tools/golden_compare.py` (parity / KLD / perf / hw gates, documented tolerances); CPU tests in `cmake/lanes/golden.cmake` | Publish actual rig artifacts under `rig-results/golden` (needs the rig) |
 | VJ-106 | Shared config, stable errors and leveled logger; common CLI initialization and serve wiring; CPU tests | Incremental migration of legacy per-command diagnostics is intentionally not an oracle rewrite |
 | VJ-107 | Existing telemetry, queue and code-object gates inspected, not changed | Actual 10,000-dispatch soak and deliberately bad code-object refusal on rig |
@@ -88,6 +88,14 @@ Record at most 25 PR-sized items with file:line references from the integration
 revision. Separate extraction candidates from frozen code and note CPU vs rig
 ownership. Do not equate this technical plan with that ticket's separate artifact.
 
+**Done in this branch.** `docs/REPO_MAP.md` maps all 30 top-level directories and
+the named subsystems (with `cli/main.cpp:180`, `core/kfd_runtime.cpp`,
+`core/engine_factory.cpp:8`, `models/registry.cpp:22`, `ops/layer_plan.cpp:213`,
+`core/server.cpp:386`, `tools/ci_regression.py`), the principal build targets and
+the ctest inventory per `cmake/lanes/*.cmake`, and ranks 25 refactor items with
+`wc -l` or file:line evidence, marking the frozen Ornith oracle and every item
+that needs a rig run. Exact next step: owner review; no code was refactored.
+
 ### VJ-102 — release hygiene, not bulk source churn
 
 Inspect `LICENSE`, `README.md`, `.github/workflows/ci.yml`,
@@ -98,6 +106,18 @@ hand-updating benchmark claims. Check approved licensing decisions before
 removing obsolete notices; preserve AGPL provenance. Add DCO checks independently
 of runtime jobs. Branch cleanup, PR/Discussions changes and release policy require
 owner review; no history rewriting or remote mutation in this lane.
+
+**Done in this branch (in-repo artifacts only).** `METRICS_MANIFEST.md` lists the
+bench scorecard, Prometheus, JSONL and golden-capture fields with units and
+source line references. `DCO.md` carries the DCO 1.1 text and policy, and
+`CONTRIBUTING.md` gained a short DCO section with the `git commit -s` rule and the
+pre-`3362577` exception. `docs/HYGIENE_OWNER_CHECKLIST.md` lists the owner-only
+actions with exact commands and observed state: branches, the AGPL release
+cleanup, PolyForm wording, PR #1, Discussions, DCO CI/branch protection,
+`METRICS_MANIFEST.json` generator and the history-scan decision. No branch,
+release, tag, GitHub setting or workflow was changed. Exact next step: owner
+runs the checklist in its stated order; the `METRICS_MANIFEST.json` generator is
+a code/CI follow-up.
 
 ### VJ-105 — golden references before runtime hardening
 
