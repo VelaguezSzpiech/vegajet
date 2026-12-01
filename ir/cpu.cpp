@@ -92,7 +92,18 @@ CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, 
             for (size_t row = 0; row < x.size()/d; ++row) {
                 size_t id = n.inputs.size() == 3 ? input(2).u32[row] : 0;
                 if (n.inputs.size() == 3 && id >= bias.shape[0]) throw std::invalid_argument("expert bias ID out of range");
-                for (size_t c = 0; c < d; ++c) y[row*d+c] = x[row*d+c] + bias.f32[id*d+c];
+                bool already_biased = false;
+                for (const auto& f : cold)
+                    if (n.id == f.down_bias_node) {
+                        // Full-FFN backend output includes down bias before routing.
+                        // Resident/promoted rows still execute the ordinary Bias op.
+                        already_biased = runtime
+                                             ? !batches.at(f.layer).data(row)
+                                             : std::find(f.cold_ids.begin(), f.cold_ids.end(), id) != f.cold_ids.end();
+                        break;
+                    }
+                for (size_t c = 0; c < d; ++c)
+                    y[row * d + c] = already_biased ? x[row * d + c] : x[row * d + c] + bias.f32[id * d + c];
             } break;
         }
         case OpKind::RMSNorm: {

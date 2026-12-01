@@ -13,6 +13,9 @@ struct ColdFfn {
     uint32_t layer;
     // Compact routing index -> original semantic ID. Cuts never become cold IDs.
     std::vector<uint32_t> original_ids, cold_ids;
+    ValueId gate_bias = UINT32_MAX, up_bias = UINT32_MAX, down_bias = UINT32_MAX;
+    NodeId down_bias_node = UINT32_MAX;
+    vegajet::cut::ActivationDesc activation{};
 };
 struct AutoCutGraph {
     Graph graph;

@@ -1160,8 +1160,8 @@ softmax/renormalization policy. NumPy uses independent original-ID `-inf` maskin
 not the C++ compaction algorithm. Fixtures remove expert 1 in layer 0 and experts
 0/3 in layer 1, check full logits for M=7/M=1, and distinguish Qwen's policies.
 
-Cold unbiased SwiGLU paths bypass local gate/up computation and dispatch the
-complete FFN via the frozen `OffloadBackend` interface. Requests complete in
+Cold SwiGLU and gpt-oss paths bypass local gate/up computation and dispatch the
+complete FFN via the proposed revision-3 `WeightsView` contract. Requests complete in
 (token, top-k-slot) order before unchanged `ExpertCombine` weights/sums them.
 The lease, weight views and activation/output storage survive Pending waits;
 release follows terminal completion, and backend failures stop interpretation.
@@ -1180,9 +1180,23 @@ measured-quality flags are set; this mode waives no thresholds.
 Contract gaps / exact next step: review a public capacity policy/result field,
 source-bound score/identity metadata and GPU-visible compact-to-original mapping;
 then wire real-file/schema-2 GPU lowering plus the VJ-208 backend. The frozen
-`WeightsView` expresses only unbiased SwiGLU, so gpt-oss cold execution explicitly
-refuses (its cut-only graph is supported). The CPU view uses decoded F32 banks;
-a source-quantized cold-weight adapter is still needed. Aggregate bpw byte estimates
+revision-3 `WeightsView` proposal still needs contract-owner approval. Branch-only
+gpt-oss cold execution now carries routed gate/up/down biases and alpha/limit;
+CPU interpretation avoids adding the complete backend's down bias twice, while
+resident/promoted rows retain ordinary Bias execution. The CPU cold helper accepts
+`FfnOptions` and preserves default unbiased SwiGLU arithmetic. Tests cover a
+synthetic cut+cold graph versus uncut CPU, non-default clamps, distinct expert
+biases, all/mixed cold, promotion transitions, and bit-exact Qwen3-MoE/Mixtral
+regressions. A decoded Q8_0 independent double oracle checks all eight bias-presence
+masks and available scalar/SIMD paths; invalid options refuse.
+
+Exact adapter integration after PR #8 merges: validate the new bias extents/dtypes
+and activation descriptor, retain their borrowed storage through terminal wait,
+and pass `FfnOptions{weights.gate_bias, weights.up_bias, weights.down_bias,
+weights.activation}` to `cold::ffn` alongside the existing matrices/input/ISA.
+Translate invalid/unsupported options into backend error statuses; do not silently
+fall back to SwiGLU or add down bias after route weighting. The IR CPU view still
+uses decoded F32 banks; a source-quantized cold-weight adapter is still needed. Aggregate bpw byte estimates
 are not per-rank pack capacity proofs. Serving/scoring, measured strict 90/98,
 waiver metadata and real-model qualification remain unimplemented here.
 `ops/rig_jobs/VJ-209.sh` records the deferred Ornith/Qwen3 matrix, and MANUAL_RUN

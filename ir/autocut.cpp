@@ -116,28 +116,61 @@ AutoCutGraph apply_autocut(const Graph& graph, const CpuBindings& weights,
             require(!combine, "ambiguous expert combine"); combine = &n;
         }
         require(combine, "missing expert combine");
-        const auto& down = producer(out.graph,combine->inputs[0]);
-        require(down.kind == OpKind::ExpertLinear, "cold backend supports unbiased SwiGLU only");
+        const auto ids = entry.second->outputs[0];
+        std::vector<std::pair<ValueId, NodeId>> edges;
+        // Peel only routed immutable biases. A dense/shared bias is not an expert bank.
+        auto projection = [&](ValueId value, NodeId consumer, ValueId& bias, NodeId& bias_node) -> const Node& {
+            const Node* node = &producer(out.graph, value);
+            if (node->kind == OpKind::Bias) {
+                require(node->inputs.size() == 3 && node->inputs[2] == ids &&
+                            out.graph.values[node->inputs[1]].storage == Storage::Weight,
+                        "cold bias must be a routed immutable bank");
+                bias = node->inputs[1];
+                bias_node = node->id;
+                edges.emplace_back(node->outputs[0], consumer);
+                consumer = node->id;
+                node = &producer(out.graph, node->inputs[0]);
+            }
+            require(node->kind == OpKind::ExpertLinear, "cold FFN requires expert projections");
+            edges.emplace_back(node->outputs[0], consumer);
+            return *node;
+        };
+        ValueId gate_bias = UINT32_MAX, up_bias = UINT32_MAX, down_bias = UINT32_MAX;
+        NodeId gate_bias_node = UINT32_MAX, up_bias_node = UINT32_MAX, down_bias_node = UINT32_MAX;
+        const auto& down = projection(combine->inputs[0], combine->id, down_bias, down_bias_node);
         const auto& act = producer(out.graph,down.inputs[0]);
         const auto* attrs = std::get_if<ActivationAttrs>(&act.attrs);
-        require(act.kind == OpKind::ActMul && (!attrs || attrs->kind == Activation::SwiGLU), "cold backend supports unbiased SwiGLU only");
-        const auto& gate = producer(out.graph,act.inputs[0]);
-        const auto& up = producer(out.graph,act.inputs[1]);
-        auto ids = entry.second->outputs[0];
+        require(act.kind == OpKind::ActMul &&
+                    (!attrs || attrs->kind == Activation::SwiGLU || attrs->kind == Activation::GptOss),
+                "cold FFN activation unsupported");
+        const auto& gate = projection(act.inputs[0], act.id, gate_bias, gate_bias_node);
+        const auto& up = projection(act.inputs[1], act.id, up_bias, up_bias_node);
         require(gate.kind == OpKind::ExpertLinear && up.kind == OpKind::ExpertLinear &&
-                gate.inputs[0] == up.inputs[0] && gate.inputs[1] == ids && up.inputs[1] == ids && down.inputs[1] == ids,
-                "cold backend supports unbiased SwiGLU only");
+                    gate.inputs[0] == up.inputs[0] && gate.inputs[1] == ids && up.inputs[1] == ids &&
+                    down.inputs[1] == ids,
+                "cold FFN routing mismatch");
         require(out.graph.values[gate.inputs[0]].shape.size() == 2 &&
                 out.graph.values[down.inputs[2]].shape[1] == out.graph.values[gate.inputs[0]].shape[1], "cold hidden shape");
         // Bypassing these intermediates is legal only for this closed FFN chain.
-        for (auto edge : {std::make_pair(gate.outputs[0],act.id),std::make_pair(up.outputs[0],act.id),
-                          std::make_pair(act.outputs[0],down.id)}) {
+        edges.emplace_back(act.outputs[0], down.id);
+        // The final FFN value is valid to observe; only internal values change
+        // when dispatch replaces the chain (including the pre-bias down value).
+        edges.erase(edges.begin());
+        for (auto edge : edges) {
             require(std::find(out.graph.outputs.begin(),out.graph.outputs.end(),edge.first) == out.graph.outputs.end(), "cold intermediate is a graph output");
             for (const auto& n : out.graph.nodes)
                 if (std::find(n.inputs.begin(),n.inputs.end(),edge.first) != n.inputs.end())
                     require(n.id == edge.second, "cold intermediate has another consumer");
         }
-        out.cold.push_back({gate.id,up.id,down.id,gate.inputs[0],ids,gate.inputs[2],up.inputs[2],down.inputs[2],layer,keep,selected});
+        ColdFfn f{gate.id,      up.id,          down.id, gate.inputs[0], ids,     gate.inputs[2],
+                  up.inputs[2], down.inputs[2], layer,   keep,           selected};
+        f.gate_bias = gate_bias;
+        f.up_bias = up_bias;
+        f.down_bias = down_bias;
+        f.down_bias_node = down_bias_node;
+        if (attrs && attrs->kind == Activation::GptOss)
+            f.activation = {vegajet::cut::ActivationKind::GptOss, attrs->alpha, attrs->limit};
+        out.cold.push_back(std::move(f));
     }
     return out;
 }
@@ -157,7 +190,14 @@ void offload_ffn(vegajet::cut::OffloadBackend& backend, const ColdFfn& f, uint32
         const auto& w = values.at(id); auto rows = w.shape[1], cols = w.shape[2];
         return cut::MatrixView{w.f32.data()+expert*rows*cols,rows*cols*sizeof(float),rows,cols,transport::DType::F32};
     };
-    cut::WeightsView weights{matrix(f.gate_weight),matrix(f.up_weight),matrix(f.down_weight)};
+    auto bias = [&](ValueId id) -> cut::BiasView {
+        if (id == UINT32_MAX) return {};
+        const auto& b = values.at(id);
+        auto width = b.shape[1];
+        return {b.f32.data() + expert * width, width * sizeof(float), width, transport::DType::F32};
+    };
+    cut::WeightsView weights{matrix(f.gate_weight), matrix(f.up_weight), matrix(f.down_weight), bias(f.gate_bias),
+                             bias(f.up_bias),       bias(f.down_bias),   f.activation};
     auto d = weights.gate.cols;
     auto buffer = [d](const float* p) { return transport::DeviceBuffer{transport::host_device,
         reinterpret_cast<uintptr_t>(p),d*sizeof(float),transport::DType::F32,alignof(float),transport::AddressKind::VirtualAddress}; };
