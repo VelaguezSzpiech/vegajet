@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -299,7 +300,7 @@ int main() {
             VJ_CHECK(r.at(1) == -EBADF && r.at(2) == 0 && r.at(3) == 0);
         }
         // ---- 4 submitter + 2 reaper threads sharing one ring (or its fallback)
-        {
+        for (const bool delay_submitter : {false, true}) {
             IoUringOptions o;
             o.entries = 16;
             o.max_bytes_per_sqe = 4096;
@@ -314,6 +315,10 @@ int main() {
             std::vector<std::thread> ts;
             for (uint32_t th = 0; th < 4; ++th)
                 ts.emplace_back([&, th] {
+                    // Regression: the ring may become idle while one producer is descheduled.
+                    // The old 20000-poll budget expired before this producer submitted any reads.
+                    if (delay_submitter && th == 3)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     std::mt19937 rng(th);
                     auto& ops = sets[th].ops;
                     for (size_t i = 0; i < ops.size();) {
@@ -327,13 +332,17 @@ int main() {
             for (int rp = 0; rp < 2; ++rp)
                 ts.emplace_back([&] {
                     std::vector<Completion> c;
-                    for (int spins = 0; spins < 20000; ++spins) {
+                    // An idle ring returns immediately, even with wait_ms > 0. A poll-count
+                    // budget can expire before a submitter runs; wait for completions, not polls.
+                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                    while (std::chrono::steady_clock::now() < deadline) {
                         {
                             std::lock_guard<std::mutex> lk(mu);
                             if (got.size() == 1000) return;
                         }
                         c.clear();
                         io->reap(c, 5);
+                        if (c.empty()) std::this_thread::yield();  // let submitters acquire the ring mutex
                         std::lock_guard<std::mutex> lk(mu);
                         for (const auto& x : c) if (!got.emplace(x.user_data, x.result).second) dup = true;
                     }
@@ -343,7 +352,8 @@ int main() {
             for (uint32_t th = 0; th < 4; ++th)
                 for (size_t i = 0; i < copies[th].size(); ++i)
                     VJ_CHECK(check_op(copies[th][i], got.at(copies[th][i].user_data), sets[th].want[i], rb));
-            std::printf("  %s: 4 submitters + 2 reapers, 1000 ops, every completion exactly once and byte-exact\n", io->name());
+            std::printf("  %s: 4 submitters + 2 reapers%s, 1000 ops, every completion exactly once and byte-exact\n",
+                        io->name(), delay_submitter ? " (delayed submitter)" : "");
         }
         // ---- destruction with reads in flight waits for every CQE (buffers outlive the backend)
         if (have_uring) {

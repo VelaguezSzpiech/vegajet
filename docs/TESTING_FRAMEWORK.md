@@ -77,17 +77,61 @@ tools/apply_handoff.sh <sidecar_dir>
 ```
 `status` must be `"READY"` (otherwise `apply_handoff.sh` exits non-zero without touching the working tree).
 
-## 4. Quarantined Tests
+## 4. Async Prefetch Stress (VJ-114; quarantine removed)
 
-A test with a known, pre-existing race stays in the build and keeps running, but one unlucky run must not turn a green
-branch red. Entries live in `cmake/lanes/quarantine.cmake`:
+`test_async_table_prefetch` runs directly, exactly once, without retries or a
+`DISABLED` property. Its quarantine entry and sole-use retry script are removed;
+the independent privacy audit self-test remains registered in the lane file.
 
-- `test_async_table_prefetch` (VJ-114): the io_uring backend fails in roughly 5% of runs (2 of 40 on a clean main
-  tree). The original registration is disabled and labelled `quarantine`; the same target is re-registered as
-  `test_async_table_prefetch_retry`, which runs `cmake/vj_retry_test.cmake` and passes on the first of up to two
-  attempts. Nothing extra is needed: plain `ctest` (also `ctest -j8`) gets the retry.
+The flake was a test scheduling assumption, not a lost io_uring completion: both
+reapers could exhaust 20,000 immediate empty polls before a submitter ran.
+`reap(wait_ms)` returns immediately when the ring has no pending operations. The
+concurrent check now uses a 30-second monotonic deadline and yields on empty polls.
+It still requires all 1,000 unique completions and byte-exact results, for both
+normal submission and a deliberately delayed producer (100 ms).
 
-Rules: quarantine only a test that fails on the base commit too, record the observed failure rate, and open a backlog
-task to fix the race. When the fix lands, delete the entry and the two-attempt wrapper, so the test is registered
-exactly once again. List the affected tests with `ctest --test-dir build-lane -N -L quarantine`; the disabled original
-shows as `(Disabled)` and is the only one skipped.
+VJ-114 CPU evidence: baseline 22/500 failures, CPU-0 baseline 3/500. Instrumentation
+caught 12 premature exits in 500 runs; a post-join drain recovered all 1,000 unique,
+byte-exact completions in each. Delaying one producer reproduced 20/20 failures
+with the old loop, versus 0/20 with the fix. Final Release runs had 0/500 failures
+normally, 0/500 on CPU 0, and 0/504 under eight concurrent CTest copies (63
+repetitions each). The target-only TSan build passed 20/20 runs without race
+reports. All these runs used real io_uring, not its thread-pool fallback.
+
+```bash
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane --target test_async_table_prefetch -j2
+for i in $(seq 500); do ./build-lane/test_async_table_prefetch || exit 1; done
+for i in $(seq 500); do taskset -c 0 ./build-lane/test_async_table_prefetch || exit 1; done
+ctest --test-dir build-lane -R '^test_async_table_prefetch$' -j8 --repeat until-fail:500 --output-on-failure
+```
+
+CTest cannot run one registration concurrently with itself. For genuine `-j8`
+stress without adding permanent duplicate registrations (504 executions):
+
+```bash
+stress_dir=$(mktemp -d)
+binary=$(realpath build-lane/test_async_table_prefetch)
+for slot in $(seq 0 7); do
+    printf 'add_test(prefetch_stress_%s "%s")\n' "$slot" "$binary"
+done > "$stress_dir/CTestTestfile.cmake"
+ctest --test-dir "$stress_dir" -j8 --repeat until-fail:63 --output-on-failure
+```
+
+Target-only TSan configuration and invocation:
+
+```bash
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DVEGAJET_CPU_ONLY=ON \
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer -g' \
+  -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
+cmake --build build-tsan --target test_async_table_prefetch -j2
+for i in $(seq 20); do
+    setarch "$(uname -m)" -R ./build-tsan/test_async_table_prefetch || exit 1
+done
+```
+
+On the verification host, GCC TSan otherwise failed before `main` with
+`unexpected memory mapping`; `setarch -R` disables ASLR for that child process
+only. No sanitizer suppression was used. If io_uring setup is blocked, the test
+can pass through its documented fallback; inspect the backend output before
+claiming io_uring stress coverage.
