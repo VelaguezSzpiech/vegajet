@@ -151,11 +151,11 @@ int main() {
             }
         }
     }
-    // 840/972 with 16:1 GQA (32 q, 2 kv): the slower rank gets fewer q heads and the straddled KV head is replicated.
+    // One whole KV group per rank; bandwidth must not create an oversized O projection.
     {
         const auto p = plan_attention(32, 2, {840.0, 972.0});
-        VJ_CHECK(p.gpus[0].q_heads.size() == 15 && p.gpus[1].q_heads.size() == 17);
-        VJ_CHECK(p.gpus[1].kv_heads.size() == 2 && p.gpus[1].replicated_kv == 1 && p.total_kv_heads_stored() == 3);
+        VJ_CHECK(p.gpus[0].q_heads.size() == 16 && p.gpus[1].q_heads.size() == 16);
+        VJ_CHECK(p.gpus[1].kv_heads.begin == 1 && p.gpus[1].replicated_kv == 0 && p.total_kv_heads_stored() == 2);
     }
 
     // N=1 AllReduce bypass and per-layer AllReduce count for N>1, through the step planner.

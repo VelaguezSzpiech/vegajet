@@ -72,7 +72,11 @@ AttnShardPlan plan_attention(uint32_t n_q, uint32_t n_kv, const std::vector<doub
         }
         return p;
     }
-    const auto q = to_ranges(apportion(n_q, bw), 1, n_q);
+    // The persistent Ornith O projection stages at most 16 heads per rank.
+    const bool bounded = n_q == 32 && n_kv == 2 && n > 1;
+    const auto sizes = bounded ? apportion(n_q, std::vector<double>(n, 1.0))
+                               : apportion(n_q, bw);
+    const auto q = to_ranges(sizes, 1, n_q);
     std::vector<uint32_t> owners(n_kv, 0);
     for (size_t i = 0; i < n; ++i) {
         p.gpus[i].q_heads = q[i];
@@ -88,7 +92,14 @@ AttnShardPlan plan_attention(uint32_t n_q, uint32_t n_kv, const std::vector<doub
 
 std::vector<GdnShard> plan_gdn(uint32_t n_k_groups, uint32_t n_v_heads, const std::vector<double>& bw) {
     const uint32_t per = n_k_groups ? n_v_heads / n_k_groups : 0;
-    const auto g = to_ranges(apportion(n_k_groups, bw), 1, n_k_groups);
+    auto sizes = apportion(n_k_groups, bw);
+    // The corresponding persistent SSM output stages at most 32 V heads.
+    if (n_k_groups == 16 && n_v_heads == 64 && bw.size() > 1 &&
+        std::any_of(sizes.begin(), sizes.end(), [](uint64_t k) {
+            return k == 0 || k > 8;
+        }))
+        sizes = apportion(n_k_groups, std::vector<double>(bw.size(), 1.0));
+    const auto g = to_ranges(sizes, 1, n_k_groups);
     std::vector<GdnShard> out(g.size());
     for (size_t i = 0; i < g.size(); ++i) out[i] = {g[i], {g[i].begin * per, g[i].end * per}};
     return out;

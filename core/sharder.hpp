@@ -40,8 +40,9 @@ struct AttnShardPlan {
     uint32_t total_kv_heads_stored() const;
 };
 
-// GQA: q heads are apportioned by bandwidth; a KV head whose query group straddles a GPU boundary is
-// replicated on both GPUs. is_mla (or n_kv_heads == 1 with more than one GPU) selects sequence sharding.
+// GQA: split by bandwidth, except that multi-rank 32Q/2KV is balanced for persistent projection.
+// Replicate a KV head wherever its query group crosses a boundary. MLA (or one KV head with
+// multiple GPUs) selects sequence sharding.
 AttnShardPlan plan_attention(uint32_t n_q_heads, uint32_t n_kv_heads, const std::vector<double>& bw,
                              bool is_mla = false);
 

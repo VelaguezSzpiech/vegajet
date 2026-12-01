@@ -17,3 +17,7 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME planner_python_parity COMMAND ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/planner_fixtures.py --probe $<TARGET_FILE:vj_planner_probe>)
 set_tests_properties(planner_unit planner_python_parity PROPERTIES TIMEOUT 60)
+
+add_executable(ornith_split_test ${PROJECT_SOURCE_DIR}/tests/ornith_split_test.cpp)
+target_link_libraries(ornith_split_test PRIVATE vj_planner)
+add_test(NAME ornith_split_geometry COMMAND ornith_split_test)
