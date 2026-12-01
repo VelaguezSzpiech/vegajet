@@ -31,24 +31,29 @@ void* operator new(size_t n) {
     }
     return p + 1;
 }
-// Keep the allocator header implementation opaque to GCC's caller object-size analysis.
-__attribute__((noinline)) void operator delete(void* ptr) noexcept {
+// Every delete form calls this helper, never ::operator delete: GCC 13 -O3 otherwise pairs the
+// forwarding call with the caller's allocation and fails -Werror=mismatched-new-delete.
+// noinline keeps the allocator header opaque to GCC's caller object-size analysis.
+__attribute__((noinline)) static void release(void* ptr) noexcept {
     if (!ptr) return;
     auto* p = static_cast<Allocation*>(ptr) - 1;
     if (p->tracked) live_bytes -= p->bytes;
     std::free(p);
 }
+void operator delete(void* ptr) noexcept {
+    release(ptr);
+}
 void* operator new[](size_t n) {
     return ::operator new(n);
 }
 void operator delete[](void* p) noexcept {
-    ::operator delete(p);
+    release(p);
 }
 void operator delete(void* p, size_t) noexcept {
-    ::operator delete(p);
+    release(p);
 }
 void operator delete[](void* p, size_t) noexcept {
-    ::operator delete(p);
+    release(p);
 }
 // libstdc++ stable_sort uses nothrow new for its temporary buffer. Route it
 // through the same header/accounting as throwing new, including under ASan.
@@ -63,10 +68,10 @@ void* operator new[](size_t n, const std::nothrow_t&) noexcept {
     return ::operator new(n, std::nothrow);
 }
 void operator delete(void* p, const std::nothrow_t&) noexcept {
-    ::operator delete(p);
+    release(p);
 }
 void operator delete[](void* p, const std::nothrow_t&) noexcept {
-    ::operator delete(p);
+    release(p);
 }
 namespace v = vegajet;
 namespace c = v::pack::cache;
