@@ -2,10 +2,11 @@
 # Technical plan — Advisor + easy-run QoL (VJ-214, VJ-217, VJ-218, VJ-219, VJ-220)
 
 Status: **CPU half of VJ-214, the VJ-219 error catalogue and the CPU halves of
-VJ-217 (packaging) and VJ-218 (setup wizard + user unit) are done.** The GPU
-bench, the distro acceptance runs, the AppImage/OCI builds and the interactive
-parts of the wizard below are planned, not claimable as done until their
-acceptance evidence exists. Sections 4.3 and 5.3 list the exact next commands.
+VJ-217 (packaging) and VJ-218 (setup wizard, user unit, `doctor --fix`, verified
+model download) are done.** The GPU bench, the distro acceptance runs, the
+AppImage/OCI builds and the interactive parts of the wizard below are planned,
+not claimable as done until their acceptance evidence exists. Sections 4.3 and
+5.4 list the exact next commands.
 
 ## 1. What is already done (this branch)
 
@@ -17,7 +18,7 @@ acceptance evidence exists. Sections 4.3 and 5.3 list the exact next commands.
   a detached Ed25519 signature (`--sig`, or `<catalog>.sig` next to the file)
   against the pinned keyring `catalog/keys/pinned.json`. Stdlib only
   (Section 3.2).
-- [x] Stable error codes `VJ-E0001..VJ-E0041` in `docs/errors.json` plus
+- [x] Stable error codes `VJ-E0001..VJ-E0046` in `docs/errors.json` plus
   generated `docs/ERRORS.md`; messages collected from `core/` and `cli/`.
 - [x] CPU tests `tests/python/test_vegajet_fit.py` (20 cases, fixtures in
   `tests/fixtures/fit/`), registered as `test_vegajet_fit` by
@@ -31,8 +32,9 @@ acceptance evidence exists. Sections 4.3 and 5.3 list the exact next commands.
   built-in table by registering their dimensions from the catalog.
 
 Not done yet: the C++ `vegajet fit` subcommand, the live catalog repo, the
-real signed catalog (the pinned key is still a placeholder), packaging,
-wizard, `doctor --fix`, `vegajet bench`, auto defaults, docs runs.
+real signed catalog (the pinned key is still a placeholder), packaging builds,
+the C++ `vegajet setup` command, the wizard's interactive consent prompts,
+`vegajet bench`, auto defaults, docs runs.
 
 ## 2. Fastest integration order
 
@@ -296,38 +298,81 @@ Then record the acceptance result (install + `vegajet doctor --os` on Ubuntu
   (`VJ-E0001` + `usermod -aG render,video`) exit 3, unknown `--model-id`
   (`VJ-E0040`), and the committed unit's directives.
 
-### 5.2 Not done (needs C++ work, a network path or the rig)
+### 5.2 Done in branch `p/vj218` (CPU, verified here)
 
-- `doctor --fix` does not exist yet: `cli/main.cpp` rejects it as an unknown
-  doctor option. Groups/udev/file-mode fixes must print the exact command and
-  apply only with `--yes`; the forbidden list (VBIOS, power caps, `pp_table`,
-  `amdgpu` module parameters, kernel command line, reboots) is unchanged.
-- No udev rule installer, no calibration call inside the wizard (it reads the
-  existing `hw_profile.json` instead of running `vegajet doctor --calibrate`).
-- No model download (`Range` resume, streamed SHA-256, `.part` + atomic rename)
-  and no `vegajet models list|pull|rm`.
+- [x] `core/doctor_fix.{hpp,cpp}` + `vegajet doctor --fix [--yes] [--root DIR]`:
+  the allow-list is a mapping from failed rules to exact fixes — `kfd.device_node`
+  → `sudo modprobe amdgpu` (`VJ-E0002`); `kfd.access` → `sudo usermod -aG
+  <owning-group> "$USER"` + re-login (`VJ-E0001`) when the node grants group
+  read+write, else the exact `/etc/udev/rules.d/70-vegajet-kfd.rules` content
+  and the `udevadm` reload; missing user config / cache directory / systemd
+  user unit → `VJ-E0046`. Dry run by default. `--yes` applies only user-level
+  files (atomic write, never overwriting an existing config/unit; cache dir
+  0700) and still prints root-level fixes as `run as root: ...`; nothing runs
+  `sudo`, `modprobe`, `udevadm` or `systemctl`. Kernel command-line checks
+  (`VJ-E0033`) are listed as manual-only and never edited, as are VBIOS, power
+  caps, `pp_table` and module parameters. `--root DIR` runs it against a fixture
+  tree; `--json` emits `vegajet-doctor-fix/1`. Exit 0 when nothing is left,
+  1 while a fix is pending or a write failed.
+- [x] `tests/test_doctor_fix.cpp` — fixture roots and an injected access
+  identity: missing node (modprobe), non-member on a group-rw node (usermod),
+  group bits absent (udev rule), unsafe cmdline manual-only, and `--yes`
+  applying config + cache + unit under the fixture root while the root fix
+  stays pending; a second plan is empty (idempotent).
+- [x] `tools/vegajet_models.py` — `list`, `pull <catalog-key>`, `verify <file>`.
+  The catalog must carry a detached Ed25519 signature: unsigned is refused
+  (`VJ-E0039`), tampered is refused (`VJ-E0041`/`VJ-E0038`). URLs must be HTTPS
+  (plain HTTP only on loopback), free disk space is checked before the first
+  byte (`VJ-E0042`), downloads resume with an HTTP `Range` request into
+  `<file>.part`, the catalog SHA-256 and byte size are verified (`VJ-E0043`
+  deletes the partial file so a bad transfer is never resumed), then the file
+  is renamed atomically. `VJ-E0044` covers network/HTTP failure, `VJ-E0045` a
+  key that is not in the catalog. Exit 0/1/2/3 (ok, IO, usage, refused).
+- [x] `tests/python/test_vegajet_models.py` — 12 cases against a local HTTP
+  server with real Range support: unsigned and tampered catalogs, dry-run,
+  full download + atomic rename, a pre-seeded `.part` resuming at byte 5,
+  SHA mismatch deleting the part, `verify`, non-loopback HTTP refusal, the
+  disk-space guard and JSON output. No real model or network is used.
+- [x] `tools/vegajet_setup.py` wiring — `--doctor-fix/--no-doctor-fix`
+  (default on when a `vegajet` binary is found; `--vegajet-bin` overrides) runs
+  `vegajet doctor --fix --json` and includes the plan; `--pull-model` plans the
+  selected catalog artifact (with `--pull-quant`, `--models-dir`, `--keys`,
+  `--pull-sig`) and downloads it only with `--yes`. Four new sandboxed tests
+  use a fake binary and a local server.
+- [x] Docs: `QUICKSTART.md` (doctor --fix and the models commands),
+  `TROUBLESHOOTING.md` (`VJ-E0042`…`VJ-E0046`), `CLI_REFERENCE.md` (`--fix`,
+  `--yes`, `--root`, `XDG_CONFIG_HOME`), `docs/errors.json` (five new codes).
+
+### 5.3 Not done (needs C++ setup work, a network path or the rig)
+
+- No consent prompt / udev **installer** inside the wizard: `doctor --fix` prints
+  the exact rule, the wizard has no tty step that asks before a root install.
+- No calibration call inside the wizard (it reads the existing `hw_profile.json`
+  instead of running `vegajet doctor --calibrate`).
+- No `vegajet models rm`; `list|pull|verify` shipped, removal stays manual.
 - No interactive (tty) prompts: the plan is computed first, so prompts are a
   presentation layer over the same structure.
 - `vegajet setup` is not yet a C++ subcommand: the Python tool is the reference
   implementation and the flag names above are the contract to port.
 - No `systemctl --user` acceptance run (needs a real user session).
 
-### 5.3 Exact next steps
+### 5.4 Exact next steps
 
 ```sh
 # the wizard's CPU path, as verified in this branch
-python3 tools/vegajet_setup.py --doctor-json doctor.json --json            # plan only
+python3 tools/vegajet_setup.py --doctor-json doctor.json --vegajet-bin ./build-lane/vegajet --json
 python3 tools/vegajet_setup.py --doctor-json doctor.json --yes --install-unit
-systemctl --user daemon-reload && systemctl --user enable --now vegajet
-journalctl --user -u vegajet -n 50
+# a signed-catalog download, verified against the catalog SHA-256
+python3 tools/vegajet_models.py list --catalog catalog.json --keys catalog/keys/pinned.json
+python3 tools/vegajet_models.py pull <catalog-key> --catalog catalog.json --keys catalog/keys/pinned.json
 # acceptance on the 1-card rig lane
 tools/rig_queue.sh --cards 0 -- vegajet doctor --json > doctor.json
 tools/rig_queue.sh --cards 0 -- /usr/bin/time -f '%e s' vegajet serve --config "$HOME/.config/vegajet/vegajet.toml"
 ```
 
-Then: add `doctor --fix` (allow-list) in `cli/main.cpp` + `core/doctor_rules.cpp`,
-wire calibration into the wizard, implement `vegajet models pull` (HTTPS `Range` +
-streamed SHA-256), and time fresh-box→first-token on the rig (VJ-220 records it).
+Then: add the wizard's consent prompt for the udev rule, call
+`vegajet doctor --calibrate` from the wizard, implement `vegajet models rm`, and
+time fresh-box→first-token on the rig (VJ-220 records it).
 
 ## 6. VJ-219 — bench, error catalogue, auto defaults
 

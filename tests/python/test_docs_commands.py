@@ -36,7 +36,7 @@ DISTRO_SCRIPT = os.path.join(ROOT, "tools", "docs_distro_test.sh")
 # reference the test fails, which is the reminder to drop it from here and
 # document it as runnable.
 PLANNED_SUBCOMMANDS = {"fit"}
-PLANNED_FLAGS = {"--fix"}
+PLANNED_FLAGS = set()
 
 TAG_RE = re.compile(r"^<!-- run: (cpu|gpu)(?: (expect=(\d)))? -->$")
 FENCE_RE = re.compile(r"^```")

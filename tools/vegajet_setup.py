@@ -22,14 +22,18 @@ Dry run by default -- nothing is written without --yes. There are no prompts:
   python3 tools/vegajet_setup.py --doctor-json doctor.json --yes --install-unit
 
 Stable diagnostic names: E_USAGE, E_INPUT, E_CONFIG, E_UNIT, E_WRITE, E_EXISTS,
-E_VERIFY (filesystem/wizard side) and the VJ-E codes carried by HOST_CODES.
-Exit codes: 0 plan/apply OK, 2 input or write failure, 3 a host check failed.
+E_VERIFY (filesystem/wizard side) and the VJ-E codes carried by HOST_CODES, the
+doctor --fix plan and the signed model pull.
+Exit codes: 0 plan/apply OK, 1 model download I/O failure, 2 input or write
+failure, 3 a host check failed or a trust/integrity refusal.
 """
 import argparse
 import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -86,6 +90,59 @@ def _load_fit():
 
 
 fit = _load_fit()
+
+
+def _load_models():
+    path = TOOLS / "vegajet_models.py"
+    spec = importlib.util.spec_from_file_location("vegajet_models", str(path))
+    if spec is None or spec.loader is None:
+        raise SetupError("E_INPUT", "cannot load the model downloader from %s" % path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def resolve_vegajet(args, env):
+    return args.vegajet_bin or shutil.which("vegajet", path=env.get("PATH"))
+
+
+def doctor_fix_plan(args, env):
+    """Dry-run `vegajet doctor --fix --json`: the wizard never applies root fixes."""
+    if not args.doctor_fix:
+        return {"status": "disabled"}
+    binary = resolve_vegajet(args, env)
+    if not binary:
+        return {"status": "skipped", "reason": "vegajet binary not found; pass --vegajet-bin"}
+    cmd = [binary, "doctor", "--fix", "--json"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"status": "error", "command": cmd, "error": str(e)}
+    if proc.returncode not in (0, 1):
+        return {"status": "error", "command": cmd, "exit": proc.returncode,
+                "error": (proc.stderr or "").strip()[:400]}
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        return {"status": "error", "command": cmd, "exit": proc.returncode,
+                "error": "doctor --fix did not print JSON"}
+    return {"status": "ok", "command": cmd, "exit": proc.returncode, "plan": doc}
+
+
+def pull_summary(args, model):
+    """Plan one catalog model download; --yes performs it in apply_plan()."""
+    if not args.pull_model:
+        return {"status": "disabled"}
+    models = _load_models()
+    try:
+        plan = models.plan_pull(model["id"], args.pull_quant, args.models_dir or models.default_models_dir(),
+                                args.catalog, args.pull_sig, args.keys, resume=True)
+    except models.ModelsError as e:
+        raise SetupError(e.code, e.message, e.rc)
+    return {"status": "present" if plan["present"] else "planned",
+            "model": plan["model"].get("id"), "quant": plan["artifact"].get("quant"),
+            "file": plan["file"], "bytes": plan["bytes"], "sha256": plan["sha256"],
+            "resume_from": plan["resume_from"], "download": not plan["present"]}
 
 
 # ---- inputs -------------------------------------------------------------------------------------
@@ -198,7 +255,8 @@ def worst_status(steps):
 def choose_model(args, cards):
     catalog = fit.load_catalog(args.catalog)
     try:
-        info = fit.verify_catalog(args.catalog, None, None, args.require_signature)
+        info = fit.verify_catalog(args.catalog, None, None, args.require_signature,
+                                  sig_path=args.pull_sig, keys_path=args.keys)
     except fit.FitError as e:
         raise SetupError("E_INPUT", "%s: %s" % (e.code, e.message))
     ctx = args.ctx if args.ctx is not None else (131072 if args.goal == "long-context" else 32768)
@@ -321,6 +379,16 @@ def parse_args(argv=None):
     m.add_argument("--ram-gb", type=float, default=128.0)
     m.add_argument("--ram-bw", type=float, default=40.0)
     m.add_argument("--require-signature", action="store_true")
+    m.add_argument("--pull-model", action="store_true",
+                   help="also plan (and with --yes download) the selected model from the signed catalog")
+    m.add_argument("--pull-quant", help="artifact quant for --pull-model (default: the catalog's first)")
+    m.add_argument("--pull-sig", help="detached catalog signature for --pull-model (default: <catalog>.sig)")
+    m.add_argument("--models-dir", help="download directory (default: $XDG_DATA_HOME/vegajet/models)")
+    m.add_argument("--keys", help="catalog keyring for --pull-model (default: the pinned keyring)")
+    h = ap.add_argument_group("doctor fix")
+    h.add_argument("--doctor-fix", action=argparse.BooleanOptionalAction, default=True,
+                   help="plan `vegajet doctor --fix` (dry run) before the wizard's own steps")
+    h.add_argument("--vegajet-bin", help="vegajet binary for `doctor --fix` (default: found on PATH)")
     w = ap.add_argument_group("output")
     w.add_argument("--config", help="config path; default: $XDG_CONFIG_HOME/vegajet/vegajet.toml")
     w.add_argument("--host", default="127.0.0.1", help="bind address (default: 127.0.0.1)")
@@ -371,6 +439,8 @@ def build_plan(args, env):
         "unit": {"path": str(unit_dir / UNIT_TEMPLATE.name),
                  "install": bool(args.install_unit),
                  "content": render_unit(args.binary) if args.install_unit else ""},
+        "doctor_fix": doctor_fix_plan(args, env),
+        "pull": pull_summary(args, model["selected"]),
         "next_steps": [
             "vegajet --config %s serve" % config_path,
             "systemctl --user daemon-reload && systemctl --user enable --now vegajet",
@@ -390,6 +460,18 @@ def apply_plan(plan, args):
     if plan["unit"]["install"]:
         atomic_write(plan["unit"]["path"], plan["unit"]["content"], args.force)
         applied.append(plan["unit"]["path"])
+    if plan["pull"].get("status") == "planned" and plan["pull"].get("download"):
+        models = _load_models()
+        try:
+            task = models.plan_pull(plan["pull"]["model"], args.pull_quant,
+                                    args.models_dir or models.default_models_dir(),
+                                    args.catalog, args.pull_sig, args.keys, resume=True)
+            task = models.execute_pull(task)
+        except models.ModelsError as e:
+            raise SetupError(e.code, e.message, e.rc)
+        plan["pull"].update({"status": "present", "download": False, "file": task["file"],
+                             "bytes": task["bytes"], "sha256": task["sha256"]})
+        applied.append(task["file"])
     return applied
 
 
@@ -415,6 +497,26 @@ def render_text(plan, applied):
     if plan["unit"]["install"]:
         out.append("unit  : %s%s" % (plan["unit"]["path"],
                                      "" if not plan["dry_run"] else "  (would write)"))
+    dfix = plan.get("doctor_fix") or {"status": "disabled"}
+    if dfix.get("status") == "ok":
+        doc = dfix.get("plan") or {}
+        fixes = doc.get("fixes") or []
+        out.append("doctor fix (dry run): %d fix(es), %d need root"
+                   % (len(fixes), doc.get("pending_root", 0)))
+        for fix in fixes:
+            if fix.get("scope") == "root":
+                action = "run as root: %s" % (fix.get("command") or ("write " + str(fix.get("path"))))
+            else:
+                action = "user-level: %s" % fix.get("path")
+            out.append("  [%s] %-14s %s" % (fix.get("code"), fix.get("check"), action))
+    elif dfix.get("status") in ("skipped", "error"):
+        out.append("doctor fix: %s (%s)" % (dfix.get("status"), dfix.get("reason") or dfix.get("error")))
+    pull = plan.get("pull") or {"status": "disabled"}
+    if pull.get("status") != "disabled":
+        out.append("pull  : %s %s -> %s%s"
+                   % (pull.get("model"), pull.get("quant"), pull.get("file"),
+                      "  (present)" if pull.get("status") == "present"
+                      else "  (would download)" if plan["dry_run"] else ""))
     if applied:
         out.append("wrote : %s" % ", ".join(applied))
     out.append("next:")

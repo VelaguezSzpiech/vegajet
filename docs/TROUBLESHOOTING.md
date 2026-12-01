@@ -7,11 +7,12 @@ it may gain detail between releases. The machine-readable source of truth is
 `tests/python/test_docs_commands.py`, so a code cannot appear here without existing there, or exist there without an
 entry here.
 
-**Always start with `vegajet doctor`.** It turns most of these into a named check with a verdict. The allow-listed
-`vegajet doctor --fix` action is planned, not shipped; until then `doctor` prints the exact `usermod`/`modprobe` line
-and you run it. Nothing in VegaJet touches VBIOS, power tables, `pp_table`, kernel module parameters or the kernel
-command line for you. `vegajet doctor --json` gives the same verdicts to a script, and
-`vegajet doctor --report` writes the anonymized inventory.
+**Always start with `vegajet doctor`.** It turns most of these into a named check with a verdict. `vegajet doctor
+--fix` prints the exact fix for every failed rule that has one (dry run by default); `--yes` applies only user-level
+files (config, cache directory, systemd user unit) and prints root-level fixes as `run as root: ...`. Nothing in
+VegaJet touches VBIOS, power tables, `pp_table`, kernel module parameters or the kernel command line for you.
+`vegajet doctor --json` gives the same verdicts to a script, and `vegajet doctor --report` writes the anonymized
+inventory.
 
 | Group | Codes |
 | :--- | :--- |
@@ -23,6 +24,7 @@ command line for you. `vegajet doctor --json` gives the same verdicts to a scrip
 | Model file (GGUF) | `VJ-E0022`, `VJ-E0023`, `VJ-E0024`, `VJ-E0025`, `VJ-E0026` |
 | Hardware profile cache | `VJ-E0027`, `VJ-E0028`, `VJ-E0029` |
 | Catalog and advisor | `VJ-E0037`, `VJ-E0038`, `VJ-E0039`, `VJ-E0040`, `VJ-E0041` |
+| Model download and doctor fix | `VJ-E0042`, `VJ-E0043`, `VJ-E0044`, `VJ-E0045`, `VJ-E0046` |
 
 ## Host, kernel and driver
 
@@ -353,6 +355,42 @@ command line for you. `vegajet doctor --json` gives the same verdicts to a scrip
 - **Fix:** Do not use the file. Re-download `catalog.json` and `catalog.json.sig` from the trusted mirror and retry; a
   new key id needs a client release that pins it (see `catalog/README.md`). While the shipped key is the placeholder,
   every signature is rejected on purpose, so verify with `--sha256` or `--manifest` until the real key is pinned.
+
+### `VJ-E0042` — Not enough disk space for the model download
+
+- **Message:** `not enough disk space in <dir>: need <n> GiB + margin, free <m> GiB`
+- **Cause:** The destination filesystem cannot hold the remaining artifact bytes plus the fixed safety margin.
+- **Check:** `df -h <dir>`; the download only starts after this check passes, so nothing was written.
+- **Fix:** Free space or pass `--dest` / `--models-dir` on a larger filesystem, then re-run the pull.
+
+### `VJ-E0043` — Downloaded model failed SHA-256 verification
+
+- **Message:** `SHA-256 mismatch for <file>: catalog says <sha>, file is <sha>`
+- **Cause:** The transfer was corrupted, a mirror served a different revision, or the catalog entry and the file disagree.
+- **Check:** `sha256sum <file>` against the `sha256` field of the signed catalog entry.
+- **Fix:** The partial file is deleted so a bad transfer is never resumed. Re-run `python3 tools/vegajet_models.py pull <key>`;
+  do not use the file.
+
+### `VJ-E0044` — Model download failed
+
+- **Message:** `GET <url> failed: <detail>`
+- **Cause:** Network, proxy or HTTP error, an unexpected status, or a short read from the mirror.
+- **Check:** `curl -I <url>` (range support: `Accept-Ranges: bytes`) and the proxy settings.
+- **Fix:** Re-run the pull: it resumes from the `.part` file with an HTTP Range request.
+
+### `VJ-E0045` — Model is not in the signed catalog
+
+- **Message:** `model '<key>' is not in the signed catalog`
+- **Cause:** The model id is misspelled, the local catalog is older than the model, or `--catalog` points at the wrong file.
+- **Check:** `python3 tools/vegajet_models.py list --catalog <catalog> --keys <keyring>`.
+- **Fix:** Use a listed id, or update the signed catalog when the model is missing from it.
+
+### `VJ-E0046` — User-level VegaJet files are missing
+
+- **Message:** `no user config at <path> / cache directory missing / systemd user unit not installed`
+- **Cause:** First run on this account: the config file, cache directory or systemd user unit has not been created yet.
+- **Check:** `vegajet doctor --fix` (dry run) lists the missing paths and their content.
+- **Fix:** `vegajet doctor --fix --yes` creates the user-level files; existing files are never overwritten.
 
 ## Not a `VJ-E` code
 

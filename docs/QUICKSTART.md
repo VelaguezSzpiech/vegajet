@@ -105,10 +105,11 @@ vegajet doctor --report > inventory.json
 python3 -m json.tool inventory.json
 ```
 
-The `vegajet doctor --fix` action that would apply the allow-listed fixes (group membership and module load hints) is
-planned, not shipped: today `doctor` prints the exact `usermod`/`modprobe` line and you run it. Whenever it lands, it
-stays bound to that allow-list — it never touches VBIOS, power tables, `pp_table`, kernel module parameters or the
-kernel command line. Those are yours to change and re-check.
+The `vegajet doctor --fix` action prints the exact fix for every failed rule that has one, with the rule's `VJ-E`
+code. It is a dry run by default; `--yes` applies only user-level files (the config, the cache directory and the
+systemd user unit) and leaves root-level fixes printed as `run as root: ...`. It never runs `sudo` itself and never
+touches VBIOS, power tables, `pp_table`, kernel module parameters or the kernel command line. Those are yours to
+change and re-check.
 
 ## 4. Pick a model: the fit advisor
 
@@ -124,6 +125,19 @@ python3 tools/vegajet_fit.py --cards mi50-32:3 --goal coding
 `--cards` takes `mi50-32`, `mi50-16`, `mi60`, `pro-vii`, `radeon-vii`, `mi100` and `mi25`, with a `:N` count.
 `--goal` is one of `coding`, `chat`, `reasoning`, `long-context`, `overall`. `--json` emits the same ranking for a
 script, and `--catalog`/`--manifest`/`--sha256` pin the catalog you trust (`VJ-E0038`, `VJ-E0039`).
+
+Download the chosen artifact from the same signed catalog. `pull` refuses an unsigned or tampered catalog, checks free
+disk space, resumes a `.part` file with an HTTP Range request, verifies the catalog SHA-256 and renames atomically:
+
+<!-- run: cpu -->
+```sh
+python3 tools/vegajet_models.py list --catalog catalog.json --keys catalog/keys/pinned.json
+python3 tools/vegajet_models.py pull <catalog-key> --catalog catalog.json --keys catalog/keys/pinned.json
+python3 tools/vegajet_models.py verify <file> --catalog catalog.json --keys catalog/keys/pinned.json
+```
+
+`python3 tools/vegajet_setup.py` calls `doctor --fix` (dry run) and, with `--pull-model`, the same verified download
+before it writes the config.
 
 ## 5. Plan the placement
 

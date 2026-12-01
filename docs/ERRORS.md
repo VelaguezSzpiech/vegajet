@@ -54,6 +54,12 @@ kernel module parameters or the kernel command line.
 | `VJ-E0038` | Catalog SHA-256 mismatch | `tools/vegajet_fit.py` |
 | `VJ-E0039` | Catalog signature required but absent | `tools/vegajet_fit.py` |
 | `VJ-E0040` | Catalog model is missing planner dimensions | `tools/vegajet_fit.py` |
+| `VJ-E0041` | Catalog Ed25519 signature verification failed | `tools/vegajet_fit.py + tools/catalog_sign.py` |
+| `VJ-E0042` | Not enough disk space for the model download | `tools/vegajet_models.py` |
+| `VJ-E0043` | Downloaded model failed SHA-256 verification | `tools/vegajet_models.py` |
+| `VJ-E0044` | Model download failed | `tools/vegajet_models.py` |
+| `VJ-E0045` | Model is not in the signed catalog | `tools/vegajet_models.py` |
+| `VJ-E0046` | User-level VegaJet files are missing | `core/doctor_fix.cpp` |
 
 ## Details
 
@@ -343,3 +349,38 @@ kernel module parameters or the kernel command line.
 - **Cause:** The catalog or its detached signature was modified, the signature names a key id that is not pinned in this build, the key is still the shipped placeholder, or the signature file is malformed.
 - **Fix:** Do not use the file. Re-download catalog.json and catalog.json.sig from the trusted mirror, and check `vegajet fit --keys <keyring>` names the pinned key id; a new key id needs a client release that pins it (see catalog/README.md).
 - **Source:** `tools/vegajet_fit.py + tools/catalog_sign.py`
+
+### `VJ-E0042` — Not enough disk space for the model download
+
+- **Message:** `not enough disk space in <dir>: need <n> GiB + margin, free <m> GiB`
+- **Cause:** The destination filesystem cannot hold the remaining artifact bytes plus the fixed safety margin.
+- **Fix:** Free space or pass --dest / --models-dir on a larger filesystem; the download starts only after this check.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0043` — Downloaded model failed SHA-256 verification
+
+- **Message:** `SHA-256 mismatch for <file>: catalog says <sha>, file is <sha>`
+- **Cause:** The transfer was corrupted, a mirror served a different revision, or the catalog entry and the file disagree.
+- **Fix:** The partial file is deleted so a bad transfer is never resumed. Re-run `python3 tools/vegajet_models.py pull <key>` and do not use the file.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0044` — Model download failed
+
+- **Message:** `GET <url> failed: <detail>`
+- **Cause:** Network, proxy or HTTP error, an unexpected status, or a short read from the mirror.
+- **Fix:** Re-run the pull: it resumes from the .part file with an HTTP Range request. Check the URL and proxy settings if the error repeats.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0045` — Model is not in the signed catalog
+
+- **Message:** `model '<key>' is not in the signed catalog`
+- **Cause:** The model id is misspelled, the local catalog is older than the model, or --catalog points at the wrong file.
+- **Fix:** Run `python3 tools/vegajet_models.py list` for the catalog ids and update the signed catalog if the model is missing.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0046` — User-level VegaJet files are missing
+
+- **Message:** `no user config at <path> / cache directory missing / systemd user unit not installed`
+- **Cause:** First run on this account: the config file, cache directory or systemd user unit has not been created yet.
+- **Fix:** `vegajet doctor --fix --yes` creates the missing user-level files; existing files are never overwritten.
+- **Source:** `core/doctor_fix.cpp`
