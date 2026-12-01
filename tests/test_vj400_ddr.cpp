@@ -128,7 +128,7 @@ CapacityPlan plan_for(const Geometry& g) {
     card.bw_gbs = 850;
     HwProfile cards;
     cards.gpus.push_back(card);
-    in.reserved_vram = {card.vram_bytes - g.vram_free};
+    in.reserved_vram.assign(1, card.vram_bytes - g.vram_free); // not `= {x}`: GCC 13 -Warray-bounds false positive under ASan
     in.stream_window_bytes = 8ull << 20;
     in.stream_row_bytes = 4ull << 20;
     in.host_reserved_bytes = 4ull << 20;
