@@ -144,6 +144,13 @@ cmake --build --preset gpu-gfx906 --target vj_loader_bench -j2 > "$RUN/VJ-400-bu
 bash ops/rig_jobs/VJ-400.sh "$B/vj_loader_bench" "$RUN/VJ-400-loader.txt" \
     || die "loader bandwidth, see $RUN/VJ-400-loader.txt"
 ok
+step VJ-400-cpu "DDR offload backend + upload-lease CPU tests (no GPU queue, CPU mock device)"
+cmake --build --preset gpu-gfx906 --target test_vj400_upload test_vj400_ddr -j2 > "$RUN/VJ-400-cpu-build.log" 2>&1 \
+    || die "cold CPU test build, see $RUN/VJ-400-cpu-build.log"
+"$B/test_vj400_upload" "$RUN" > "$RUN/VJ-400-upload.txt" 2>&1 || die "upload leases, see $RUN/VJ-400-upload.txt"
+"$B/test_vj400_ddr" "$RUN" > "$RUN/VJ-400-ddr.txt" 2>&1 || die "DDR backend, see $RUN/VJ-400-ddr.txt"
+ok
+skip VJ-400-upload-h2d "no KFD/SDMA H2D upload adapter in this branch: test_vj400_upload proves the host-lease protocol against a CPU mock device; a real adapter needs the rig and is described in ops/rig_jobs/VJ-400.sh"
 
 # ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) ------
 if cmake --build --preset gpu-gfx906 --target help 2>/dev/null | grep -q 'test_cpu_ring_backend'; then

@@ -171,11 +171,82 @@ ctest --test-dir build-lane -R '^planner_(unit|python_parity)$' --output-on-fail
 bash ops/rig_jobs/VJ-400.sh
 ```
 
-**Exact next step:** owner runs the CPU/disk job on the rig and records GB/s, then
-D400-4 adds registered upload with explicit downstream slot lifetime, and the
-capacity contract/DDR backend follow after contract approval and CPU-ring merge.
-No CLI serving integration, GPU upload, DDR OffloadBackend, GPU queue run, serving
-parity, ECC or rig-throughput qualification is claimed by this CPU slice.
+**Exact next step:** owner runs the CPU/disk job on the rig and records GB/s; then
+D400-5 implements the KFD/SDMA H2D upload adapter behind the same `UploadQueue`
+lease protocol (registering host buffers itself; the lease, not `mlock`, is what
+holds a row) and wires `DdrBackend` into the cold-expert dispatch
+(`detail::offload_ffn`) for a real-model A/B. No CLI serving integration, GPU
+upload, GPU queue run, serving parity, ECC or rig-throughput qualification is
+claimed by the CPU slices.
+
+### 2.1b Done in branch `p/vj400b` (upload leases + DDR offload backend, CPU only)
+
+* `core/weight_loader.*`: exclusive `RowLease` on top of the existing loader.
+  `lease()` returns `LoaderBusy` instead of blocking when the row is already
+  leased, leased slots are never chosen for eviction, `release()` validates
+  issuer, generation and index, and `wait_idle()` refuses a queue that can never
+  drain because every slot is leased. Ordinary `fetch()` views keep their old
+  "valid until the next mutating call" semantics; the lease is the only
+  guarantee an upstream device can rely on.
+* `core/load_upload.*`: `UploadQueue` owns the loader and an injectable
+  `transport::Transport`. `submit()` leases the row, issues one H2D copy (H2H
+  when the caller passes a host destination) and returns a generation-checked
+  token; `wait()` drives the device and releases the host lease only on a
+  terminal completion, so Pending, a timeout or a throwing `wait()` keep the row
+  borrowed. Tokens are issuer-local; stale/foreign/double releases are refused.
+  Entries are fixed at construction (bounded in-flight uploads), a full entry
+  table or an all-leased loader returns `Busy` instead of blocking, device
+  submit rejection and asynchronous failure both give the lease back, and
+  destruction drains accepted uploads before the loader dies. Best-effort
+  `mlock`/io_uring registration is explicitly **not** device registration: a
+  real adapter must register the host buffers itself.
+* `core/offload/ddr_backend.*`: `DdrBackend` implements the frozen
+  `vegajet::cut::OffloadBackend` over an accepted `planning::CapacityPlan` and an
+  explicit expert→loader-row mapping. VRAM experts are refused, DDR experts are
+  copied once into owned host storage bounded by `plan.ddr_bytes` (later fills
+  are cache hits), and disk experts keep one bounded loader lease until
+  `release()`; the single loader slot count therefore bounds concurrent disk
+  experts with `Busy` rather than unbounded staging. Compute is one fixed worker
+  running the same F32 unbiased SwiGLU as `ir/cpu.cpp` (columns ascending,
+  `silu(gate)*up`, then the down projection), so outputs are bit-identical to
+  the CPU reference under `-ffp-contract=off`. Tickets are issuer-local and
+  repeatable until release; `release()` refuses an in-flight slot; borrowed
+  `fill(WeightsView)` and `fill_from_loader()` are separate entry points.
+* `tests/test_vj400_upload.cpp`: an asynchronous CPU mock device (bounded queue,
+  hold gate, injectable submit refusal and copy failure) copies every row, so a
+  host buffer released early shows up as a corrupted destination. Covers the
+  turn-taking rules (release during flight, Pending is not cancellation,
+  repeatable terminal waits, stale generations), destination/submit validation,
+  failure propagation with lease recovery, destruction draining and a 4-thread ×
+  60-upload concurrency run with byte-exact destinations.
+  `tests/test_vj400_ddr.cpp`: Qwen3MoE-shaped (hidden 512, intermediate 2048) and
+  Mixtral-shaped (256/1024) synthetic experts with a real capacity plan that
+  places experts in all three tiers; every expert is served through
+  `fill_from_loader` and compared bit-for-bit with an independent reference,
+  plus DDR preload-once / disk re-read-after-eviction, bounded disk leases,
+  borrowed-`fill` equality, refusals (VRAM, dtype, geometry, hidden width,
+  aliasing, stale slots, foreign tickets) and queued in-flight release guards.
+* CPU verification: Release `-Werror` build; `test_vj400_loader`,
+  `test_vj400_capacity`, `test_vj400_upload`, `test_vj400_ddr` pass (0.4–3.3 s
+  each). The upload test also runs clean under ThreadSanitizer
+  (`-DVJ400_TSAN=ON`, `setarch -R` needed on kernels where TSan reports
+  "unexpected memory mapping"). TSan is a race detector, not proof of device
+  ordering.
+* Rig: `ops/rig_jobs/VJ-400.sh` now also runs the two CPU test binaries next to
+  the bench; MANUAL_RUN adds `VJ-400-cpu` and skips the H2D uploader
+  (`VJ-400-upload-h2d`) because no KFD adapter exists in this branch.
+
+Reproduce this slice:
+
+```bash
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane --target test_vj400_upload test_vj400_ddr -j2
+ctest --test-dir build-lane -R '^test_vj400_(upload|ddr)$' --output-on-failure
+# TSan, optional:
+cmake -S . -B build-lane-tsan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVEGAJET_CPU_ONLY=ON -DVJ400_TSAN=ON
+cmake --build build-lane-tsan --target test_vj400_upload -j2
+setarch $(uname -m) -R ./build-lane-tsan/test_vj400_upload build-lane-tsan
+```
 
 ### 2.2 Target design
 

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/weight_loader.hpp"
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <stdexcept>
 
 namespace vegajet::load {
 namespace {
+std::atomic<uint64_t> next_issuer{1};
 size_t rounded_stride(size_t bytes) {
     if (!bytes || bytes > size_t(INT32_MAX) - 4095) throw std::invalid_argument("arena: slot size");
     return (bytes + 4095) & ~size_t(4095);
@@ -37,7 +39,8 @@ void* RegisteredArena::slot(uint32_t index) const {
 }
 WeightLoader::WeightLoader(std::unique_ptr<RowSource> source, LoaderOptions options)
     : source_(std::move(source)), options_(options),
-      arena_(source_stride(source_), options.slots, options.pin), slots_(options.slots) {
+      arena_(source_stride(source_), options.slots, options.pin), slots_(options.slots),
+      issuer_(next_issuer.fetch_add(1)) {
     if (!options.iodepth || options.iodepth > 128 || !options.queue_capacity || options.queue_capacity > 65535)
         throw std::invalid_argument("loader: invalid I/O depth or bounded queue");
     options_.iodepth = std::min(options_.iodepth, options_.slots);
@@ -65,6 +68,7 @@ prefetch::IoUringStats WeightLoader::io_stats() const { return io_ ? io_->stats(
 int WeightLoader::available() const {
     int oldest = -1;
     for (uint32_t i = 0; i < slots_.size(); ++i) {
+        if (slots_[i].leased) continue;
         if (slots_[i].state == State::Empty) return int(i);
         if (slots_[i].state != State::Reading && (oldest < 0 || slots_[i].age < slots_[size_t(oldest)].age))
             oldest = int(i);
@@ -129,7 +133,11 @@ size_t WeightLoader::prefetch(const uint64_t* rows, size_t count) {
 }
 void WeightLoader::poll() { reap(0); pump(); }
 void WeightLoader::wait_idle() {
-    while (in_flight_ || !queue_.empty()) { pump(); reap(10); }
+    while (in_flight_ || !queue_.empty()) {
+        pump();
+        if (!in_flight_ && !queue_.empty() && available() < 0) throw LoaderBusy();
+        reap(10);
+    }
 }
 RowView WeightLoader::fetch(uint64_t row) {
     if (row >= source_->rows()) throw std::out_of_range("loader: fetch row");
@@ -143,7 +151,10 @@ RowView WeightLoader::fetch(uint64_t row) {
     // that could evict the demanded completion before returning its view.
     queue_.erase(std::remove(queue_.begin(), queue_.end(), row), queue_.end());
     if (found == resident_.end()) {
-        while (in_flight_ >= options_.iodepth || available() < 0) reap(10);
+        while (in_flight_ >= options_.iodepth || available() < 0) {
+            if (!in_flight_) throw LoaderBusy();
+            reap(10);
+        }
         issue(row, uint32_t(available()), false);
     }
     const uint32_t index = resident_.at(row);
@@ -152,5 +163,23 @@ RowView WeightLoader::fetch(uint64_t row) {
     if (s.state != State::Ready) throw std::runtime_error(s.error);
     s.age = ++clock_;
     return {s.read.data, size_t(source_->row_bytes())};
+}
+RowLease WeightLoader::lease(uint64_t row) {
+    if (generation_ == UINT64_MAX) throw std::overflow_error("loader: lease generation exhausted");
+    const auto found = resident_.find(row);
+    if (found != resident_.end() && slots_[found->second].leased) throw LoaderBusy();
+    const auto view = fetch(row);
+    const auto index = resident_.at(row);
+    auto& slot = slots_[index];
+    slot.leased = true;
+    slot.generation = ++generation_;
+    return {index, slot.generation, issuer_, view};
+}
+bool WeightLoader::release(RowLease lease) {
+    if (lease.issuer != issuer_ || !lease.generation || lease.index >= slots_.size()) return false;
+    auto& slot = slots_[lease.index];
+    if (!slot.leased || slot.generation != lease.generation) return false;
+    slot.leased = false;
+    return true;
 }
 } // namespace vegajet::load
