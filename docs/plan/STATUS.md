@@ -49,7 +49,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-205 | Code-complete (CPU) | Dense, MoE, gpt-oss lowering; RoPE scaling none/linear/YaRN/Llama3/LongRoPE; GGUF v2/v3 adapter; `vj_ir_run`; 32 parity + 33 rejection cases, worst logit error 8.3e-7 | Schema-2 GPU binding, then real-model parity jobs |
 | VJ-206 | Partial (CPU) | 3 screens + 1 full bisection, `.vjscore` v1, isotonic `q(p)` | `serve` must apply `VJ_AUTOCUT_P` (Owner) |
 | VJ-207 | Partial | AutoCut estimate/refusal, `vegajet autocut --explain` | Measured curves (VJ-206) |
-| VJ-208 | Code-complete (host), awaiting manual rig run | Cold-expert AVX2 path + fixed-slot ring OffloadBackend (PR #8) | MANUAL_RUN VJ-208; KFD/SDMA qualifier harness still to write |
+| VJ-208 | Code-complete (host), awaiting manual rig run | Cold-expert AVX2 path + fixed-slot ring OffloadBackend (PR #8, merged as 0407f11) | MANUAL_RUN VJ-208; KFD/SDMA qualifier harness still to write |
 | VJ-209 | Partial (CPU) | `ir/autocut.*`: cut experts masked before routing (family normalization kept), cold experts via `OffloadBackend`, capacity mode (offload before cut, explained refusal); numpy refs max error 7.2e-7 | Concrete quantized cold backend (PR #8), gpt-oss cold path (biases/clamp not in `WeightsView`), schema-2 GPU binding |
 | VJ-210 | Done (CPU) | `core/gpu_family.*`, 7 sysfs fixtures | Real sysfs via MANUAL_RUN J1 doctor |
 | VJ-211 | Code-complete, awaiting manual rig run | USERPTR staging transport, injectable KFD ops (PR #7) | Needs an owner-confirmed small-BAR host (SKIP in MANUAL_RUN) |
@@ -57,7 +57,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-213 | Code-complete (CPU), awaiting manual rig run | `vegajet qualify` real steps (parity, 10-min soak, RAS/ECC delta), anonymised report (hashed id, validator), aggregator (community-verified at 3) | MANUAL_RUN qualify step on the rig |
 | VJ-214 | Done (CPU) | `vegajet_fit.py`, Ed25519 catalog signing, `catalog/`, `catalog.yml` | Owner: real public key, secrets |
 | VJ-215 | Partial | `ui/` served with strict CSP; JSON routes `/vj/v1/rig`, `/vj/v1/plan`, `/vj/v1/logs` (redacted ring buffer); `/vj/v1/advisor` returns 501 by design | Advisor route after the catalog is served; POST plan shape; CORS wildcard (VJ-108) |
-| VJ-216 | Partial | `client/win/` remote client, `windows.yml` (non-blocking) | First Windows CI run |
+| VJ-216 | Code-complete, awaiting Windows hardware run | `client/win/` remote client; `windows.yml` MSVC build + mock-server test and MinGW cross build green on GitHub (ebcb0bc, 9732a2b, PR #8) | Run `vegajet.exe` against a real node (owner) |
 | VJ-217 | Code-complete, awaiting manual rig run | CPack TGZ/DEB/RPM (built in ubuntu:22.04 for the glibc floor), `packaging.yml` CI (install test on Debian 12 + Ubuntu 24.04, hsaco bundle with SHA-256 manifest), fixed user unit path | MANUAL_RUN GPU package step; make packaging.yml blocking after first green; AppImage/OCI |
 | VJ-218 | Done (CPU) | `vegajet doctor --fix` (dry run default, user-level fixes only), `tools/vegajet_models.py` signed-catalog pull with resume + SHA-256, wizard wiring | Consent prompt for root fixes; `models rm` |
 | VJ-219 | Done (CPU) | Auto serve/bench defaults from the GPU profile + planner (flag > env > auto), `vegajet bench --report/--compare`, VJ-E codes in CLI errors (48 codes) | Real-rig check of the auto defaults via MANUAL_RUN VJ-220 |
