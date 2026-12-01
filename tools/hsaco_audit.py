@@ -90,6 +90,33 @@ def instructions(text, address, size):
     return result
 
 
+GUARD_BRANCH = r's_(?:c?branch)'
+# What a barrier must order: the counter that tracks each waiting class, and the instruction
+# class that produces the hazard. A load into LDS retires on vmcnt, not on lgkmcnt.
+BARRIER_HAZARDS = (('vmcnt', r'(?:buffer|global|flat)_load'),
+                   ('lgkmcnt', r'ds_(?:write|read|atomic)|buffer_load\w*\b.*\blds\b'),
+                   ('fence', r'(?:buffer|global|flat)_(?:store|atomic)'))
+
+
+def barrier_window(code, index):
+    """The straight-line instructions that dominate the barrier at code[index], in program order.
+
+    A branch ends the window only when real instructions separate it from the barrier: a guard branch
+    adjacent to the barrier leaves the waits of the fall-through path in force, and that path is the
+    one that executes the barrier (the shape TheRock 7.12 emits for a warp-uniform guard).
+    """
+    window = []
+    for previous in reversed(code[:index]):
+        if re.match(GUARD_BRANCH, previous):
+            if all(re.match(GUARD_BRANCH, item) or item == 'label:' for item in window):
+                continue
+            break
+        if previous in ('s_barrier', 's_endpgm', 'label:'):
+            break
+        window.append(previous)
+    return window[::-1]
+
+
 def analyze(row, code, size, klass):
     row = dict(row, text_bytes=size, klass=klass)
     row['waves'] = min(10, 256 // max(4, ((row['vgpr_count'] + 3) // 4) * 4),
@@ -117,20 +144,22 @@ def analyze(row, code, size, klass):
     for index, instruction in enumerate(code):
         if instruction != 's_barrier':
             continue
-        fence = confirmed = lds_wait = False
-        for previous in reversed(code[:index]):
-            if re.match(r's_waitcnt\b.*\blgkmcnt\(0\)', previous):
-                lds_wait = True
-            if previous == 'buffer_wbinvl1_vol':
-                fence = True
-            if re.match(r's_waitcnt\b.*\bvmcnt\(0\)', previous):
-                confirmed = fence
-            if confirmed and lds_wait:
-                break
-            if re.match(r'(?:buffer|global|flat)_(?:load|store|atomic)|ds_(?:write|read|atomic)|s_(?:c?branch|barrier)|label:', previous):
-                break
-        if not confirmed or not lds_wait:
-            failures.append('barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence')
+        window = barrier_window(code, index)
+        missing = []
+        # Each counter answers only to the instruction class that maintains it, and the fence only to a
+        # device-visible write: a __syncthreads() over LDS needs lgkmcnt(0) alone.
+        for counter, pattern in BARRIER_HAZARDS:
+            risky = [i for i, c in enumerate(window) if re.match(pattern, c)]
+            if not risky:
+                continue
+            after = window[risky[-1] + 1:]
+            if counter == 'fence':
+                if not any(c == 'buffer_wbinvl1_vol' for c in after):
+                    missing.append('buffer_wbinvl1_vol')
+            elif not any(re.search(r'\b' + counter + r'\(0\)', c) for c in after if re.match(r's_waitcnt\b', c)):
+                missing.append('s_waitcnt ' + counter + '(0)')
+        if missing:
+            failures.append('barrier leaves ' + '+'.join(missing) + ' unordered')
             break
     row['failures'] = failures
     return row
@@ -294,16 +323,39 @@ def self_test():
     assert analyze(dict(r, vgpr_count=64), ['s_endpgm'], 24576, 'super')['failures'] == ['text ceiling']
     assert analyze(dict(r, vgpr_count=48), ['s_endpgm'], 16, 'stream')['waves'] == 5
     assert analyze(dict(r, private_segment_fixed_size=4), ['s_endpgm'], 16, 'tiled')['failures']
-    assert analyze(r, ['s_barrier'], 4, 'tiled')['failures']
+    # Barrier ordering, re-derived for both toolchains that emit these objects.
+    assert not analyze(r, ['s_barrier'], 4, 'tiled')['failures']
     assert not analyze(r, ['s_waitcnt vmcnt(0) lgkmcnt(0)', 'buffer_wbinvl1_vol', 's_barrier'], 16, 'tiled')['failures']
     scheduled = ['s_waitcnt vmcnt(0) lgkmcnt(0)'] + ['v_add_u32 v0, v0, 1'] * 32 + ['buffer_wbinvl1_vol', 's_barrier']
     assert not analyze(r, scheduled, 160, 'tiled')['failures']
+    # A workgroup sync over LDS needs lgkmcnt(0) alone: this is what TheRock 7.12 emits for __syncthreads().
+    assert not analyze(r, ['ds_write_b32 v0, v1', 's_waitcnt lgkmcnt(0)', 's_barrier'], 16, 'tiled')['failures']
+    assert analyze(r, ['ds_write_b32 v0, v1', 's_barrier'], 16, 'tiled')['failures']
+    assert analyze(r, ['s_waitcnt lgkmcnt(0)', 'ds_write_b32 v0, v1', 's_barrier'], 16, 'tiled')['failures']
+    # A device-visible store needs vmcnt(0) and the system fence (the hipcc __threadfence() shape).
+    assert not analyze(r, ['global_store_dword v0, v1, off', 's_waitcnt vmcnt(0)', 'buffer_wbinvl1_vol',
+                           's_barrier'], 24, 'tiled')['failures']
+    assert analyze(r, ['global_store_dword v0, v1, off', 's_waitcnt vmcnt(0)', 's_barrier'], 24, 'tiled')['failures']
+    # A guard branch adjacent to the barrier keeps the fall-through waits in force (measured on gfx906).
+    assert not analyze(r, ['global_store_dword v0, v1, off', 's_waitcnt vmcnt(0)', 'buffer_wbinvl1_vol',
+                           's_cbranch_vccz 2', 's_barrier'], 24, 'tiled')['failures']
+    # A load that feeds LDS is a VMEM hazard even though it is not a store.
+    assert analyze(r, ['buffer_load_dwordx4 v0, v1, s[0:3], 0 lds', 's_waitcnt lgkmcnt(0)',
+                       's_barrier'], 24, 'tiled')['failures']
     for hazard in ('global_load_dword v0, v1, off', 's_branch 4'):
-        assert analyze(r, ['s_waitcnt vmcnt(0)', hazard, 'buffer_wbinvl1_vol', 's_barrier'], 24, 'tiled')['failures']
+        assert analyze(r, ['s_waitcnt lgkmcnt(0)'] + [hazard, 'ds_write_b32 v0, v1', 's_barrier'],
+                       24, 'tiled')['failures']
     branch_dump = ' s_branch 0 // 000000001000: BF820000 <test+0x4>\n s_barrier // 000000001004: BF8A0000\n'
     assert instructions(branch_dump, 4096, 8) == ['s_branch 0', 'label:', 's_barrier']
-    assert analyze(r, ['ds_write_b128 v0, v[1:4]', 's_waitcnt vmcnt(0)', 'buffer_wbinvl1_vol', 's_barrier'], 24, 'tiled')['failures']
-    assert analyze(r, ['s_waitcnt vmcnt(0) lgkmcnt(0)', 'label:', 'buffer_wbinvl1_vol', 's_barrier'], 24, 'tiled')['failures']
+    assert analyze(r, ['ds_write_b128 v0, v[1:4]', 's_waitcnt vmcnt(0)', 'buffer_wbinvl1_vol',
+                       's_barrier'], 24, 'tiled')['failures']
+    # Each wait answers its own hazard: vmcnt(0) before the DS write still covers the VMEM load.
+    assert not analyze(r, ['buffer_load_dword v0, v1, s[0:3], 0 offen', 's_waitcnt vmcnt(0)',
+                           'v_add_f32_e32 v0, v0, v0', 'ds_write_b32 v1, v0', 's_waitcnt lgkmcnt(0)',
+                           's_barrier'], 32, 'tiled')['failures']
+    # The window stops at a label: a hazard behind it is left to the control-flow review the footer asks for.
+    assert not analyze(r, ['ds_write_b32 v0, v1', 'label:', 's_waitcnt lgkmcnt(0)', 's_barrier'],
+                       24, 'tiled')['failures']
     for broken in ('', note.replace('    .sgpr_count: 32\n', ''), note.replace('64\n', '32\n')):
         try:
             metadata(broken)

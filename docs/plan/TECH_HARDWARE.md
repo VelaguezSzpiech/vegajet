@@ -198,11 +198,21 @@ kernels allocate them, so 26 of the 27 gfx906 spill sites stop spilling entirely
 those still issue four `v_accvgpr` register-to-register moves); only
 `ornith_vocab_argmax_q4a8_batch16` keeps a private segment on gfx908 (252 B vs 560 B).
 
-The 111 barrier-sequence failures are a toolchain-shaped rule, not a regression: clang
-21 lowers `fence release workgroup` + `s_barrier` to `s_waitcnt lgkmcnt(0)` without the
-`buffer_wbinvl1_vol` that the hipcc-built objects carry, and `core/hsaco_gate.cpp` (and
-this audit) require that sequence. The rule has to be re-derived per toolchain before it
-can gate an upstream-clang build.
+The barrier-sequence failures are a toolchain-shaped rule, not a regression: a workgroup
+sync over LDS lowers to `s_waitcnt lgkmcnt(0)` + `s_barrier` (no `buffer_wbinvl1_vol`),
+which is complete for DS traffic. The sequence is enforced only in `tools/hsaco_audit.py`
+— `core/hsaco_gate.cpp` checks private segment, the per-class VGPR ceiling and code size,
+and does not disassemble — so the earlier claim that the runtime gate required it was
+wrong. The rule has been re-derived: each wait must follow the hazard class it retires
+(`vmcnt` for VMEM, `lgkmcnt` for DS and LDS-targeting loads) and the system fence only
+follows a device-visible store; a guard branch adjacent to the barrier no longer hides the
+waits it protects. Measured on the TheRock 7.12 gfx906 set (42 objects, 199 kernels,
+0 B private on every kernel): 127 flags before the re-derivation, 2 after, and both are
+stores that are this kernel's output and are never re-read before the barrier
+(`ornith_moe_group_sort_kernel`, `ornith_gdn_conv_recur_splitv_quant_m1_kernel`).
+The rule cannot distinguish such an output from a cross-wave handoff, so those two stay
+review items rather than gate failures, and the five VGPR waivers in
+`ops/kernels/hsaco_gates.txt` remain measured findings in the strict view.
 
 Four targets are blocked, documented in `cmake/lanes/vj212.cmake`
 (`VJ212_UPSTREAM_BLOCKED`). Each was reproduced with the exact lane flags
