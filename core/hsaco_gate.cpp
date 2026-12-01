@@ -58,6 +58,17 @@ bool validate_load_no_spill(const uint8_t* data, size_t size, std::string* why) 
         if (why) *why = "missing private_segment_fixed_size for " + k.name;
         return false;
     }
+    // Lane-only SGPR spill waiver. With a 0 B private segment and no VGPR spill, gfx9 spills SGPRs into VGPR
+    // lanes (v_writelane/v_readlane): no scratch and no memory traffic, which is what the build-time gate
+    // enforces. Only kernels listed here get it; any scratch or VGPR spill on them is still refused.
+    // ornith_vocab_argmax_q4a8_batch16_kernel: frozen-oracle Q4 verify argmax (vj_w75_vocab_q4a8.hip), 100 SGPR /
+    // 57 VGPR / 0 B private under TheRock 7.12; the same code object produced the v0.1.2 129/129 parity results.
+    static const char* const kLaneSgprSpillWaived[] = {"ornith_vocab_argmax_q4a8_batch16_kernel"};
+    for (auto& k : co.kernels) {
+        if (!k.sgpr_spill_count || k.private_segment_fixed_size || k.vgpr_spill_count) continue;
+        for (const char* name : kLaneSgprSpillWaived)
+            if (k.name == name) { k.sgpr_spill_count = 0; break; }
+    }
     if (planner::validate_no_scratch(co, why)) return true;
     return allow_spills();
 }

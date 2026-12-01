@@ -8,15 +8,19 @@ using namespace vegajet;
 namespace {
 struct Mp {
     std::vector<uint8_t> v;
-    void str(const std::string& s) { assert(s.size()<32);v.push_back(0xa0|s.size());v.insert(v.end(),s.begin(),s.end()); }
+    void str(const std::string& s) {
+        assert(s.size()<256);
+        if(s.size()<32) v.push_back(0xa0|s.size()); else {v.push_back(0xd9);v.push_back(uint8_t(s.size()));}
+        v.insert(v.end(),s.begin(),s.end());
+    }
     void field(const char* key,uint8_t value) {str(key);v.push_back(value);}
 };
 void put(std::vector<uint8_t>& v,size_t at,uint64_t value,size_t bytes) {
     for(size_t i=0;i<bytes;++i) v.at(at+i)=uint8_t(value>>(i*8));
 }
-std::vector<uint8_t> elf(uint8_t scratch,uint8_t sgpr,uint8_t vgpr,bool omit=false) {
+std::vector<uint8_t> elf(uint8_t scratch,uint8_t sgpr,uint8_t vgpr,bool omit=false,const char* name="cold_test") {
     Mp m; m.v.push_back(0x81);m.str("amdhsa.kernels");m.v.push_back(0x91);m.v.push_back(omit?0x83:0x84);
-    m.str(".name");m.str("cold_test");
+    m.str(".name");m.str(name);
     if(!omit) m.field(".private_segment_fixed_size",scratch);
     m.field(".sgpr_spill_count",sgpr);m.field(".vgpr_spill_count",vgpr);
     size_t note_size=(20+m.v.size()+3)&~size_t(3), shoff=64+note_size;
@@ -41,6 +45,13 @@ int main() {
         setenv("VJ_ALLOW_SPILLS","1",1); assert(check(spilling,why));
         unsetenv("VJ_ALLOW_SPILLS");
     }
+    // Lane-only SGPR spill waiver: only the named frozen-oracle kernel, and only with 0 B scratch and no VGPR spill.
+    const char* waived="ornith_vocab_argmax_q4a8_batch16_kernel";
+    assert(check(elf(0,100,0,false,waived),why));
+    assert(!check(elf(4,100,0,false,waived),why) && why.find(waived)!=std::string::npos);
+    assert(!check(elf(0,100,1,false,waived),why));
+    assert(!check(elf(16,0,0,false,waived),why));
+    assert(!check(elf(0,100,0,false,"ornith_vocab_argmax_q4a8_batch16"),why));
     // Missing/truncated metadata, wrong machine, wrapping section offsets and
     // maximum note lengths must refuse even with the spill override enabled.
     setenv("VJ_ALLOW_SPILLS","1",1);
@@ -52,5 +63,5 @@ int main() {
     // Claim a second map field after exact metadata end: no silent partial map.
     broken=clean;broken[84]=0x82;assert(!check(broken,why));
     unsetenv("VJ_ALLOW_SPILLS");
-    std::cout<<"PASS zero-spill ELF preflight, SGPR/VGPR/scratch, strict override, malformed ELF\n";
+    std::cout<<"PASS zero-spill ELF preflight, SGPR/VGPR/scratch, strict override, lane-only SGPR waiver, malformed ELF\n";
 }
