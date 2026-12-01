@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "core/kfd_runtime.hpp"
+#include "core/kfd_device.hpp"
 #include "core/gpu_select.hpp"
 #include "core/hsaco_gate.hpp"
 
@@ -140,7 +140,7 @@ std::string resolve_hsaco_dir(const std::string& cli_override) {
     return "./hsaco";
 }
 
-std::vector<DeviceInfo> Runtime::scan_gfx906_topology() {
+std::vector<DeviceInfo> Device::scan_gfx906_topology() {
     std::vector<DeviceInfo> out;
     namespace fs = std::filesystem;
     std::error_code ec;
@@ -229,7 +229,7 @@ std::vector<DeviceInfo> Runtime::scan_gfx906_topology() {
     return out;
 }
 
-Runtime::~Runtime() {
+Device::~Device() {
     shutdown();
 }
 
@@ -253,51 +253,43 @@ bool aql_wait_space(KfdAqlQueue& q, uint32_t keep_free, uint64_t timeout_us) {
 
 #ifdef VEGAJET_CPU_ONLY
 
-bool Runtime::compiled_with_gpu() { return false; }
-bool Runtime::open(std::string* err) {
+bool Device::compiled_with_gpu() { return false; }
+bool Device::open(std::string* err) {
     if (err) *err = "VegaJet was built with VEGAJET_CPU_ONLY=ON; the KFD runtime is disabled";
     return false;
 }
-bool Runtime::init(double, size_t, std::string* err) { return open(err); }
-void Runtime::shutdown() { open_ = false; }
-bool Runtime::load_code_object(const std::string&, std::string* err) {
+bool Device::init(double, size_t, std::string* err) { return open(err); }
+void Device::shutdown() { open_ = false; }
+bool Device::load_code_object(const std::string&, std::string* err) {
     if (err) *err = "code objects cannot be loaded in a CPU-only build";
     return false;
 }
-bool Runtime::load_hsaco(size_t, const std::string&, std::string* err) { return load_code_object("", err); }
-bool Runtime::load_hsaco_dir(const std::string&, std::string* err) { return load_code_object("", err); }
-bool Runtime::reload_hsaco(const std::string& module_name, std::string* err) {
+bool Device::load_hsaco(size_t, const std::string&, std::string* err) { return load_code_object("", err); }
+bool Device::load_hsaco_dir(const std::string&, std::string* err) { return load_code_object("", err); }
+bool Device::reload_hsaco(const std::string& module_name, std::string* err) {
     if (err) *err = "cannot reload '" + module_name + "' in a CPU-only build (runtime not open)";
     return false;
 }
-bool Runtime::reload_all_hsacos(std::string* err) {
+bool Device::reload_all_hsacos(std::string* err) {
     if (err) *err = "cannot reload code objects in a CPU-only build (runtime not open)";
     return false;
 }
-std::vector<std::string> Runtime::loaded_module_names() const { return {}; }
-const LoadedKernel* Runtime::get_kernel(size_t, const std::string&) const { return nullptr; }
-bool Runtime::execute(const ops::OpGraph&, std::string* err) {
-    if (err) *err = "op graphs cannot execute in a CPU-only build";
-    return false;
-}
-bool Runtime::execute_plan(const ops::StepPlan&, const OpBinderFn&, bool, ExecuteStats*, std::string* err) {
-    if (err) *err = "step plans cannot execute in a CPU-only build";
-    return false;
-}
-void Runtime::reset_allreduce_mailboxes() {}
-bool Runtime::alloc_userptr_pinned(uint64_t, KfdBuffer&, bool) { return false; }
-void Runtime::free_buffer(KfdBuffer&) {}
-bool Runtime::enqueue_kernel(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
+std::vector<std::string> Device::loaded_module_names() const { return {}; }
+const LoadedKernel* Device::get_kernel(size_t, const std::string&) const { return nullptr; }
+void Device::reset_allreduce_mailboxes() {}
+bool Device::alloc_userptr_pinned(uint64_t, KfdBuffer&, bool) { return false; }
+void Device::free_buffer(KfdBuffer&) {}
+bool Device::enqueue_kernel(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
                              uint32_t, uint32_t, uint32_t, const void*, size_t, bool, uint32_t) { return false; }
-bool Runtime::submit_batch(size_t) { return false; }
-void Runtime::ring_doorbell(size_t) {}
-bool Runtime::wait_idle(size_t, uint64_t) { return false; }
-bool Runtime::dispatch_async(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
+bool Device::submit_batch(size_t) { return false; }
+void Device::ring_doorbell(size_t) {}
+bool Device::wait_idle(size_t, uint64_t) { return false; }
+bool Device::dispatch_async(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
                              uint32_t, uint32_t, uint32_t, const void*, size_t, uint32_t) { return false; }
-bool Runtime::dispatch_sync(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
+bool Device::dispatch_sync(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
                             uint32_t, uint32_t, uint32_t, const void*, size_t, uint32_t) { return false; }
-bool Runtime::upload_to_vram(size_t, uint64_t, const void*, size_t) { return false; }
-bool Runtime::download_from_vram(size_t, void*, uint64_t, size_t) { return false; }
+bool Device::upload_to_vram(size_t, uint64_t, const void*, size_t) { return false; }
+bool Device::download_from_vram(size_t, void*, uint64_t, size_t) { return false; }
 
 #else  // !VEGAJET_CPU_ONLY
 
@@ -311,20 +303,20 @@ int kfd_ioctl(int fd, unsigned long req, void* arg) {
 }
 } // namespace
 
-bool Runtime::compiled_with_gpu() { return true; }
+bool Device::compiled_with_gpu() { return true; }
 
-uint64_t Runtime::reserve_va(uint64_t size, uint64_t align) {
+uint64_t Device::reserve_va(uint64_t size, uint64_t align) {
     const uint64_t addr = align_up(va_cursor_, align);
     if (addr + size > va_limit_) return 0;
     va_cursor_ = addr + size;
     return addr;
 }
 
-bool Runtime::open(std::string* err) {
+bool Device::open(std::string* err) {
     return init(30.5, 64, err);
 }
 
-bool Runtime::init(double vram_arena_gib, size_t host_pinned_mb, std::string* err) {
+bool Device::init(double vram_arena_gib, size_t host_pinned_mb, std::string* err) {
     if (const char* dl = std::getenv("VEGAJET_DISPATCH_LOG"); dl && dl[0] && dlog_fd_ < 0)
         dlog_fd_ = ::open(dl, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (open_) return true;
@@ -524,7 +516,7 @@ bool Runtime::init(double vram_arena_gib, size_t host_pinned_mb, std::string* er
     return true;
 }
 
-void Runtime::reset_allreduce_mailboxes() {
+void Device::reset_allreduce_mailboxes() {
     if (!p2p_flag_slices_.empty()) {
         for (auto& b : p2p_flag_slices_) if (b.host_ptr) std::memset(b.host_ptr, 0, b.size);
     } else if (mailbox_flag_buf_.host_ptr) {
@@ -538,7 +530,7 @@ void Runtime::reset_allreduce_mailboxes() {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
-bool Runtime::setup_allreduce_mailbox() {
+bool Device::setup_allreduce_mailbox() {
     if (devices_.size() <= 1) {
         transport_ = AllReduceTransport::None;
         return true;
@@ -621,7 +613,7 @@ bool Runtime::setup_allreduce_mailbox() {
     return true;
 }
 
-bool Runtime::alloc_vram(size_t gpu_idx, uint64_t size, uint32_t extra_flags, KfdBuffer& out, bool map_all_gpus) {
+bool Device::alloc_vram(size_t gpu_idx, uint64_t size, uint32_t extra_flags, KfdBuffer& out, bool map_all_gpus) {
     size = align_up(size, 4096ULL);
     const uint64_t va = reserve_va(size, (size >= 0x200000ULL) ? 0x200000ULL : 4096ULL);
     if (!va) return false;
@@ -642,7 +634,7 @@ bool Runtime::alloc_vram(size_t gpu_idx, uint64_t size, uint32_t extra_flags, Kf
     return true;
 }
 
-bool Runtime::alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_gpus) {
+bool Device::alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_gpus) {
     size = align_up(size, 4096ULL);
     void* host_mem = nullptr;
     if (posix_memalign(&host_mem, 4096, size) != 0 || !host_mem) return false;
@@ -679,7 +671,7 @@ bool Runtime::alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_g
     return true;
 }
 
-bool Runtime::map_to_gpus(const KfdBuffer& buf, const std::vector<uint32_t>& gpu_ids) {
+bool Device::map_to_gpus(const KfdBuffer& buf, const std::vector<uint32_t>& gpu_ids) {
     if (gpu_ids.empty()) return true;
     kfd_ioctl_map_memory_to_gpu_args margs{};
     margs.handle               = buf.handle;
@@ -688,7 +680,7 @@ bool Runtime::map_to_gpus(const KfdBuffer& buf, const std::vector<uint32_t>& gpu
     return kfd_ioctl(kfd_fd_, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &margs) == 0 && margs.n_success == margs.n_devices;
 }
 
-void Runtime::free_buffer(KfdBuffer& buf) {
+void Device::free_buffer(KfdBuffer& buf) {
     if (buf.handle != 0 && kfd_fd_ >= 0) {
         kfd_ioctl_unmap_memory_from_gpu_args uargs{};
         uargs.handle               = buf.handle;
@@ -707,7 +699,7 @@ void Runtime::free_buffer(KfdBuffer& buf) {
     buf = KfdBuffer{};
 }
 
-bool Runtime::create_aql_queue(size_t gpu_idx) {
+bool Device::create_aql_queue(size_t gpu_idx) {
     auto& q = queues_[gpu_idx];
     q.gpu_idx      = static_cast<uint32_t>(gpu_idx);
     q.ring_packets = 2048u;
@@ -836,7 +828,7 @@ bool Runtime::create_aql_queue(size_t gpu_idx) {
     return true;
 }
 
-void Runtime::destroy_aql_queue(size_t gpu_idx) {
+void Device::destroy_aql_queue(size_t gpu_idx) {
     auto& q = queues_[gpu_idx];
     if (q.doorbell_map) {
         munmap(q.doorbell_map, q.doorbell_map_size);
@@ -857,7 +849,7 @@ void Runtime::destroy_aql_queue(size_t gpu_idx) {
     free_buffer(q.ring_buf);
 }
 
-void Runtime::shutdown() {
+void Device::shutdown() {
     for (size_t i = 0; i < queues_.size(); ++i) destroy_aql_queue(i);
     queues_.clear();
     for (auto& m : loaded_modules_) {
@@ -891,7 +883,7 @@ void Runtime::shutdown() {
     open_ = false;
 }
 
-std::vector<std::string> Runtime::loaded_module_names() const {
+std::vector<std::string> Device::loaded_module_names() const {
     std::vector<std::string> names;
     names.reserve(loaded_modules_.size());
     for (const auto& m : loaded_modules_) names.push_back(m.name);
@@ -899,7 +891,7 @@ std::vector<std::string> Runtime::loaded_module_names() const {
     return names;
 }
 
-bool Runtime::load_code_object(const std::string& path, std::string* err) {
+bool Device::load_code_object(const std::string& path, std::string* err) {
     if (!open_) {
         if (err) *err = "Runtime is not open";
         return false;
@@ -935,7 +927,7 @@ bool Runtime::load_code_object(const std::string& path, std::string* err) {
     return true;
 }
 
-bool Runtime::reload_hsaco(const std::string& module_name, std::string* err) {
+bool Device::reload_hsaco(const std::string& module_name, std::string* err) {
     if (!open_) {
         if (err) *err = "Runtime is not open";
         return false;
@@ -1008,7 +1000,7 @@ bool Runtime::reload_hsaco(const std::string& module_name, std::string* err) {
     return true;
 }
 
-bool Runtime::reload_all_hsacos(std::string* err) {
+bool Device::reload_all_hsacos(std::string* err) {
     if (!open_) {
         if (err) *err = "Runtime is not open";
         return false;
@@ -1026,7 +1018,7 @@ bool Runtime::reload_all_hsacos(std::string* err) {
     return true;
 }
 
-bool Runtime::load_hsaco_dir(const std::string& hsaco_dir, std::string* err) {
+bool Device::load_hsaco_dir(const std::string& hsaco_dir, std::string* err) {
     namespace fs = std::filesystem;
     const std::string dir = resolve_hsaco_dir(hsaco_dir);
     last_hsaco_dir_ = dir;
@@ -1098,7 +1090,7 @@ bool Runtime::load_hsaco_dir(const std::string& hsaco_dir, std::string* err) {
     return true;
 }
 
-bool Runtime::load_hsaco(size_t gpu_idx, const std::string& hsaco_path, std::string* err) {
+bool Device::load_hsaco(size_t gpu_idx, const std::string& hsaco_path, std::string* err) {
     KfdBuffer cbuf{};
     std::unordered_map<std::string, LoadedKernel> staged;
     if (!load_hsaco_staged(gpu_idx, hsaco_path, cbuf, staged, err)) return false;
@@ -1107,7 +1099,7 @@ bool Runtime::load_hsaco(size_t gpu_idx, const std::string& hsaco_path, std::str
     return true;
 }
 
-bool Runtime::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
+bool Device::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
                                 KfdBuffer& out_buf,
                                 std::unordered_map<std::string, LoadedKernel>& out_kernels,
                                 std::string* err) {
@@ -1397,120 +1389,13 @@ bool Runtime::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
     return true;
 }
 
-const LoadedKernel* Runtime::get_kernel(size_t gpu_idx, const std::string& name) const {
+const LoadedKernel* Device::get_kernel(size_t gpu_idx, const std::string& name) const {
     if (gpu_idx >= kernels_.size()) return nullptr;
     auto it = kernels_[gpu_idx].find(name);
     return (it == kernels_[gpu_idx].end()) ? nullptr : &it->second;
 }
 
-bool Runtime::execute(const ops::OpGraph& graph, std::string* err) {
-    if (!open_) {
-        if (err) *err = "Runtime is not open";
-        return false;
-    }
-    const size_t ng = devices_.size();
-    for (const auto& op : graph) {
-        const char* sym = ops::kernel_symbol(op.kind);
-        if (!sym || !sym[0]) {
-            if (err) *err = "Missing kernel symbol for op " + std::string(ops::op_name(op.kind));
-            return false;
-        }
-        if (op.kind == ops::OpKind::AllReduce) {
-            if (ng <= 1) continue; // N == 1 cleanly bypasses AllReduce
-            for (size_t g = 0; g < ng; ++g) {
-                if ((op.gpu & (1u << g)) == 0u) continue;
-                if (g >= kernels_.size()) {
-                    if (err) *err = "AllReduce rank out of range";
-                    return false;
-                }
-            }
-        } else if (op.gpu >= ng) {
-            if (err) *err = "Op " + std::string(ops::op_name(op.kind)) + " targets invalid GPU rank " + std::to_string(op.gpu);
-            return false;
-        }
-    }
-    return true;
-}
-
-bool Runtime::execute_plan(const ops::StepPlan& plan, const OpBinderFn& binder,
-                           bool submit_and_wait, ExecuteStats* stats, std::string* err) {
-    if (!open_) {
-        if (err) *err = "Runtime is not open";
-        return false;
-    }
-    if (!binder) {
-        if (err) *err = "Runtime::execute_plan requires a non-null OpBinderFn";
-        return false;
-    }
-    ExecuteStats st{};
-    const size_t ng = devices_.size();
-    auto dispatch_one = [&](size_t g, const ops::PlannedOp& pop) -> bool {
-        if (g >= ng) {
-            if (err) *err = "StepPlan rank " + std::to_string(g) + " >= num_gpus (" + std::to_string(ng) + ")";
-            return false;
-        }
-        OpDispatchSpec spec{};
-        if (!binder(g, pop, spec, err)) return false;
-        if (spec.skip) {
-            ++st.ops_skipped;
-            return true;
-        }
-        if (!spec.kernel || spec.grid_x == 0u) {
-            if (err) *err = "OpBinder returned null kernel or zero grid_x for " + std::string(ops::op_name(pop.op.kind));
-            return false;
-        }
-        if (spec.kernel->private_segment_fixed_size != 0u) {
-            if (err) *err = "FATAL: refusing to dispatch spilled kernel '" + spec.kernel->name + "'";
-            return false;
-        }
-        if (!enqueue_kernel(g, *spec.kernel, spec.grid_x, spec.grid_y, spec.grid_z,
-                            spec.block_x, spec.block_y, spec.block_z,
-                            spec.kernargs, spec.kernarg_bytes, pop.barrier, spec.dynamic_lds_bytes)) {
-            if (err) *err = "enqueue_kernel failed for " + spec.kernel->name;
-            return false;
-        }
-        ++st.ops_enqueued;
-        st.gpus_touched_mask |= (1u << g);
-        return true;
-    };
-
-    for (const auto& pop : plan.ops) {
-        if (pop.op.kind == ops::OpKind::AllReduce) {
-            if (ng <= 1u) {
-                ++st.ops_skipped;
-                continue;
-            }
-            ++st.allreduce_ops;
-            for (size_t g = 0; g < ng; ++g) {
-                if ((pop.op.gpu & (1u << g)) == 0u) continue;
-                if (!dispatch_one(g, pop)) return false;
-            }
-        } else {
-            if (!dispatch_one(pop.op.gpu, pop)) return false;
-        }
-    }
-
-    if (submit_and_wait) {
-        for (size_t g = 0; g < ng; ++g) {
-            if ((st.gpus_touched_mask & (1u << g)) == 0u) continue;
-            if (!submit_batch(g)) {
-                if (err) *err = "submit_batch failed on GPU " + std::to_string(g);
-                return false;
-            }
-        }
-        for (size_t g = 0; g < ng; ++g) {
-            if ((st.gpus_touched_mask & (1u << g)) == 0u) continue;
-            if (!wait_idle(g)) {
-                if (err) *err = "wait_idle failed on GPU " + std::to_string(g);
-                return false;
-            }
-        }
-    }
-    if (stats) *stats = st;
-    return true;
-}
-
-bool Runtime::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
+bool Device::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
                              uint32_t grid_x, uint32_t grid_y, uint32_t grid_z,
                              uint32_t block_x, uint32_t block_y, uint32_t block_z,
                              const void* kernargs, size_t kernarg_bytes,
@@ -1584,7 +1469,7 @@ bool Runtime::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
     return true;
 }
 
-bool Runtime::submit_batch(size_t gpu_idx) {
+bool Device::submit_batch(size_t gpu_idx) {
     if (g_vj_drain_requested) {
         // Exit only at a step boundary: with TP=2 a rank-0 batch already in flight spins on peer flags that only
         // rank 1's batch writes, so exiting mid-step would leave waves resident. Defer until every queue is idle.
@@ -1622,14 +1507,14 @@ bool Runtime::submit_batch(size_t gpu_idx) {
     return true;
 }
 
-void Runtime::ring_doorbell(size_t gpu_idx) {
+void Device::ring_doorbell(size_t gpu_idx) {
     auto& q = queues_[gpu_idx];
     if (q.next_write_idx == 0) return;
     __atomic_store_n(q.write_ptr, q.next_write_idx, __ATOMIC_RELEASE);
     __atomic_store_n(q.doorbell, q.next_write_idx - 1u, __ATOMIC_RELEASE);
 }
 
-bool Runtime::dispatch_async(size_t gpu_idx, const LoadedKernel& kernel,
+bool Device::dispatch_async(size_t gpu_idx, const LoadedKernel& kernel,
                              uint32_t grid_x, uint32_t grid_y, uint32_t grid_z,
                              uint32_t block_x, uint32_t block_y, uint32_t block_z,
                              const void* kernargs, size_t kernarg_bytes,
@@ -1639,7 +1524,7 @@ bool Runtime::dispatch_async(size_t gpu_idx, const LoadedKernel& kernel,
     return submit_batch(gpu_idx);
 }
 
-bool Runtime::wait_idle(size_t gpu_idx, uint64_t timeout_us) {
+bool Device::wait_idle(size_t gpu_idx, uint64_t timeout_us) {
     auto& q = queues_[gpu_idx];
     auto t0 = std::chrono::steady_clock::now();
     uint32_t spins = 0;
@@ -1673,7 +1558,7 @@ bool Runtime::wait_idle(size_t gpu_idx, uint64_t timeout_us) {
     return true;
 }
 
-bool Runtime::dispatch_sync(size_t gpu_idx, const LoadedKernel& kernel,
+bool Device::dispatch_sync(size_t gpu_idx, const LoadedKernel& kernel,
                             uint32_t grid_x, uint32_t grid_y, uint32_t grid_z,
                             uint32_t block_x, uint32_t block_y, uint32_t block_z,
                             const void* kernargs, size_t kernarg_bytes,
@@ -1683,7 +1568,7 @@ bool Runtime::dispatch_sync(size_t gpu_idx, const LoadedKernel& kernel,
     return wait_idle(gpu_idx);
 }
 
-bool Runtime::upload_to_vram(size_t gpu_idx, uint64_t dst_vram_va, const void* src, size_t bytes) {
+bool Device::upload_to_vram(size_t gpu_idx, uint64_t dst_vram_va, const void* src, size_t bytes) {
     const auto* k = get_kernel(gpu_idx, "kfd_memcpy_u32");
     if (!k) return false;
     const size_t chunk_cap = std::min<size_t>(host_pinned_arena_.size, 4ULL * 1024ULL * 1024ULL);
@@ -1700,7 +1585,7 @@ bool Runtime::upload_to_vram(size_t gpu_idx, uint64_t dst_vram_va, const void* s
     return true;
 }
 
-bool Runtime::download_from_vram(size_t gpu_idx, void* dst, uint64_t src_vram_va, size_t bytes) {
+bool Device::download_from_vram(size_t gpu_idx, void* dst, uint64_t src_vram_va, size_t bytes) {
     const auto* k = get_kernel(gpu_idx, "kfd_memcpy_u32");
     if (!k) return false;
     const size_t chunk_cap = std::min<size_t>(host_pinned_arena_.size, 4ULL * 1024ULL * 1024ULL);
