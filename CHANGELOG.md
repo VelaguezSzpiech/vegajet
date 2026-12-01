@@ -15,7 +15,8 @@ First contact with the 3× MI50 rig for the v0.2 branch (TheRock 7.12 toolchain,
 - **VJ-208 has no SDMA return path**: the KFD runtime has no SDMA queue, so the (now KFD-only) bench returns through
   a compute copy and `kfd-sdma` fails by rule. Ring, latency (p99 451 us) and parity (1.2e-7) pass on an MI50.
 - **`test_vk_dense` fails on RADV (MI50)** by 1.3e-4 at one element; it passes on llvmpipe.
-- **MTP-K4 speculative decoding is not exactly lossless at TP=3** (DEC-010). The M>1 verify kernels are not
+- **MTP-K4 speculative decoding is not exactly lossless at TP=3** (DEC-010; J2 passes under it on a7032d4: TP=2
+  32/32 + 129/129 + 129/129, TP=3 pinned 32/32 + Hybrid 129/129, MTP 4/129 informational). The M>1 verify kernels are not
   batch-invariant with M=1 decode, and at TP=3 a near-tied token flips with the GDN/MoE split or kernel variant
   (measured 3-62/129 on the prose trace). TP=2 is exact on every metric; at TP=3 Hybrid is gated at 129/129 on a
   pinned split and raw decode is exact. A batch-invariant kernel lane is open.
@@ -24,7 +25,8 @@ First contact with the 3× MI50 rig for the v0.2 branch (TheRock 7.12 toolchain,
 - **J4 layer microtest (`max_err 1.029e+12`)**: J3 dumped at TP=3 while the test is the TP=2 rank-0 shard, and the
   tiled MoE Down kernel was launched without its `lff`/`is_sub32` arguments. Rig: J4 PASS 20/20, bit-exact.
 - **VJ-221 serve smoke** loaded the 2-layer micro model into the 48-layer runner (`Missing F32 tensor
-  blk.2.attn_norm.weight`); it now serves the full model on the whole rig (rig rerun pending).
+  blk.2.attn_norm.weight`); it now serves the full model on the whole rig. Rig 1a7841c: VJ-221 PASS (chat, stream,
+  OpenAI and Anthropic SDK recipes).
 - **VJ-208 bench** linked the HIP runtime (`hipSetDevice failed`); it is KFD-only, with in-place USERPTR
   registration and five verification bugs fixed.
 - **`.vjpack` writer on the real model**: `attn_output` geometry and `n_ff_exp` from metadata.
