@@ -4,9 +4,9 @@
   "source": {
     "commit": "74d343c3c9434bbe5edb3500180e06f4523f9e51",
     "path": "models/ornith/ornith_gpu.cpp",
-    "sha256": "38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05",
-    "previous_sha256": "d65a6aab6f92cbdd8fb0ad98cf452f5b25c855a49b43edfc8688886646ceba5c",
-    "refreshed": "2026-12-01, owner-approved VJ-201 pack loader hook (default OFF; tools/oracle_freeze.sha256 refreshed in the same commit)"
+    "sha256": "d3943a5f0a26aca75627b9fa6526e2613fd66a2610a1586ac789b6480d488144",
+    "previous_sha256": "38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05",
+    "refreshed": "2026-12-02, owner decision DEC-012 (widen the VJ-201 pack hook to the dense trunk: fused multi-source, row-list and column-window groups; pack format 3); tools/oracle_freeze.sha256 refreshed in the same commit"
   },
   "cpu_sidecar_validation": {
     "compiler": "GNU C++ 13.3.0",

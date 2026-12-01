@@ -194,6 +194,9 @@ bool parse_native_groups(const json::Value& tv, uint64_t rank_bytes, std::vector
         return false;
     }
     NativePlane plane;
+    // A fused group (several upload segments joined in the runner's call order) is a VJ_Q4_A8 plane: the parser
+    // only needs its class, and the hook reads its segments from the manifest.
+    if (g.kind == "fused") g.kind = "q4a8";
     if (!parse_native_plane(g.kind, plane)) {
         err = "Unknown native plane kind: " + g.kind;
         return false;
@@ -304,8 +307,9 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
     }
     const uint64_t version = get_le(header + 8, 4);
     const uint64_t planner_version = get_le(header + 12, 4);
-    if (version != cache::kVersion) {
-        return fail("Unsupported .vjpack version: " + std::to_string(version));
+    if (version != 3) {
+        return fail("Unsupported .vjpack version: " + std::to_string(version) +
+                    " (this build reads format 3; rewrite the pack with vj_pack_write)");
     }
     if (planner_version != cache::kPlannerVersion) {
         return fail("Planner version mismatch: " + std::to_string(planner_version));

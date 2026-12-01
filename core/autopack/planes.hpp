@@ -44,16 +44,32 @@ enum class Target : uint32_t {
 const char* target_name(Target);
 bool parse_target(const std::string&, Target&);
 
-// One staging group, as one upload call would stage it: rows [first, first+rows) of `tensor`, packed as
-// `format` from `source_type`. `cb/cn` is the source column window (cn == 0: every column); `col_list`
-// (strictly ascending, contiguous runs only) overrides it with explicit columns.
-struct Group {
+// One segment of a group: one upload call's row source, exactly as the runner stages it. A run segment is rows
+// [first, first+rows) of `tensor`; a list segment is the explicit source rows `src_rows`, in upload order.
+// `cb/cn` is this source's column window (cn == 0: every column); `col_list` (strictly ascending, contiguous runs
+// only) overrides it with explicit columns. `pos` is the segment's destination row inside the call's staging array.
+struct Segment {
     std::string tensor;
+    uint32_t source_type = 0;
+    int rank = -1;
+    uint64_t first = 0, rows = 0, cb = 0, cn = 0, pos = 0;
+    std::vector<uint32_t> src_rows;   // empty: a run, else the explicit row list
+    std::vector<uint32_t> col_list;
+    bool list() const { return !src_rows.empty(); }
+};
+
+// One staging group, as one upload call stages it: one segment (a plain call) or several (a fused call: the
+// joined `sources` of upload_fused_q4a8_tcc, in call order). `format` is the native plane class of the call; the
+// legacy fields mirror segment 0. Every segment of one group shares the group's column width, because the runner
+// packs one column count per upload call.
+struct Group {
+    std::string tensor;             // first segment's tensor
     NativeFormat format = NativeFormat::VjQ4A8;
     uint32_t source_type = 0, expert = 0;
     int rank = -1;
     uint64_t first = 0, rows = 0, cb = 0, cn = 0, bytes = 0;
     std::vector<uint32_t> col_list;
+    std::vector<Segment> segs;      // at least one; segs[0] mirrors tensor/first/rows/cb/cn
 };
 
 struct Weight {

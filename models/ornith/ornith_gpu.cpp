@@ -504,25 +504,42 @@ bool upload_fused_q4a8_tcc(kfd::Runtime& rt,
     // For C=512 (256B), 3072 (1536->1792B), 4096 (2048->2304B), select_tcc_layout gives odd-256B with xor_en=0!
     const uint32_t stride_b = (lay.mode == quant::TccLayoutMode::XorTileSwizzle) ? (raw_rb + 256u) : lay.stride_bytes;
 
-    // VJ-201: a pack covers this call only as ONE contiguous source-row run with a plain column window (the qs planes
-    // the pack stores). Its planes must be exactly this call's layout: same qs stride, dm = C/32 x 4 bytes per row.
-    if (packed && !col_indices && !fwht_out && sources.size() == 1u) {
-        const auto& src = sources.front();
-        const pack::vjload::Plan pp = pack::vjload::plan_call(*packed, g_pack_mode, static_cast<uint32_t>(rank), src.tensor_name,
-                                    src.row_indices.empty() ? 0u : src.row_indices.front(), src.row_indices.size(), col_start,
-                                    C, false, false, false);
+    // VJ-201: the pack serves this call as one group whose segments are exactly these sources, in this order, with
+    // this call's column count. Every source packs to the same row stride (C is the first source's count, and the
+    // caller passes one col_start/col_count for the whole call), so the group's planes ARE the staging arrays this
+    // function would build: one read, two uploads. The group is looked up with the sources as the runner holds them
+    // (explicit row lists included); a call with an explicit column list (ssm_out) or a rotated twin keeps repacking.
+    if (packed) {
+        std::vector<pack::vjload::Source> srcs;
+        srcs.reserve(sources.size());
+        for (const auto& s : sources) {
+            pack::vjload::Source x;
+            x.tensor = s.tensor_name;
+            x.first = s.row_indices.empty() ? 0u : uint64_t(s.row_indices.front());
+            x.rows = s.row_indices.size();
+            x.cols = C;
+            x.cb = col_start;  // the pack records a call's own window; a source's window is the call's
+            x.row_list = s.row_indices;
+            srcs.push_back(std::move(x));
+        }
+        const pack::vjload::Plan pp = pack::vjload::plan_call(*packed, g_pack_mode, static_cast<uint32_t>(rank), srcs,
+                                                              false, fwht_out != nullptr, false, col_indices != nullptr);
         if (pp.skip == pack::vjload::Skip::Ok) {
-            VJ_CHECK(pp.qs_stride == stride_b && pp.dm_stride == (C / 32u) * 4u &&
-                     src.row_indices.front() + src.row_indices.size() - 1u == src.row_indices.back());
+            // The plan served only if every group's planes are exactly this call's layout; check again here.
+            VJ_CHECK(pp.qs_stride == stride_b && pp.dm_stride == (C / 32u) * 4u && pp.rows == total_rows);
             const uint64_t qs_bytes = uint64_t(total_rows) * stride_b, dm_bytes = uint64_t(total_rows) * (C / 32u) * 4u;
-            const auto& pg = packed->ranks[static_cast<size_t>(rank)];
-            const pack::vjload::Loaded::Group* group = nullptr;
-            for (const auto& x : pg) if (x.tensor == src.tensor_name && x.first == src.row_indices.front()) group = &x;
-            VJ_CHECK(group != nullptr);
-            // One read of the group's stored planes (qs || dm). The digest check is off here: the pack was bound and
-            // accounted when it opened, so the load path only reads the bytes it already trusts.
-            std::vector<uint8_t> native(size_t(qs_bytes + dm_bytes));
-            VJ_CHECK(pack::vjload::read_group(*packed, static_cast<uint32_t>(rank), *group, native.data(), native.size()));
+            std::vector<uint8_t> native;
+            native.reserve(size_t(qs_bytes + dm_bytes));
+            for (uint32_t gi : pp.group) {
+                const pack::vjload::Loaded::Group& group = packed->ranks[static_cast<size_t>(rank)][gi];
+                const size_t at = native.size();
+                native.resize(at + size_t(group.bytes()));
+                // One read of the group's stored planes (qs || dm). The digest check is off here: the pack was bound
+                // and accounted when it opened, so the load path only reads the bytes it already trusts.
+                VJ_CHECK(pack::vjload::read_group(*packed, static_cast<uint32_t>(rank), group, native.data() + at,
+                                                  group.bytes()));
+            }
+            VJ_CHECK(native.size() == size_t(qs_bytes + dm_bytes));
             out.rows = total_rows; out.cols = C; out.row_stride_bytes = stride_b;
             out.qs_va = rt.vram_arena(rank).alloc(qs_bytes, 4096);
             out.dm_va = rt.vram_arena(rank).alloc(dm_bytes, 256);
@@ -534,13 +551,11 @@ bool upload_fused_q4a8_tcc(kfd::Runtime& rt,
             }
             // The pack's planes carry no SUB4 / TCC-xor / FWHT sidecar (plan_call refuses those modes), so the source
             // re-decode copy this function keeps for them is never built here.
-            g_pack_report.note(pp, 0);
+            g_pack_report.note(pp);
             return true;
-        } else if (packed) {
-            g_pack_report.note(pp, 0);  // counted as repacked, not served
         }
-    } else if (packed) {
-        g_pack_report.note(pack::vjload::Plan{}, 0);
+        // Counted once per call: how the pack served it, or why not and how many bytes the source path will build.
+        g_pack_report.note(pp, uint64_t(total_rows) * (stride_b + (C / 32u) * 4u));
     }
 
     std::vector<uint8_t>  qs(static_cast<size_t>(total_rows) * stride_b, 0);
@@ -684,17 +699,20 @@ bool upload_q8_tcc(kfd::Runtime& rt, size_t rank, GgufFile& f, const std::string
     const uint32_t stride_b = lay.stride_bytes;
 
     // VJ-201: the pack's VJ_Q8_DP4A group for this exact row run, at this call's layout (qs stride, fp16 ds = C/32 x 2).
-    const pack::vjload::Plan pp = packed
-        ? pack::vjload::plan_call(*packed, g_pack_mode, static_cast<uint32_t>(rank), name, row_start, row_count, 0, C,
-                                  true, false, false)
-        : pack::vjload::Plan{};
+    pack::vjload::Plan pp;
+    if (packed) {
+        pack::vjload::Source s;
+        s.tensor = name;
+        s.first = row_start;
+        s.rows = row_count;
+        s.cols = C;
+        pp = pack::vjload::plan_call(*packed, g_pack_mode, static_cast<uint32_t>(rank), {s}, true, false, false, false);
+    }
     if (pp.skip == pack::vjload::Skip::Ok) {
         {
             const uint64_t qs_bytes = uint64_t(row_count) * stride_b, ds_bytes = uint64_t(row_count) * (C / 32u) * 2u;
-            const pack::vjload::Loaded::Group* group = nullptr;
-            for (const auto& x : packed->ranks[static_cast<size_t>(rank)])
-                if (x.tensor == name && x.first == row_start) group = &x;
-            VJ_CHECK(group != nullptr);
+            VJ_CHECK(pp.group.size() == 1u && pp.rows == row_count);
+            const pack::vjload::Loaded::Group* group = &packed->ranks[static_cast<size_t>(rank)][pp.group.front()];
             VJ_CHECK(pp.qs_stride == stride_b && pp.dm_stride == (C / 32u) * 2u);
             // One read of the group's stored planes (qs || ds). The digest check is off here: the pack was bound and
             // accounted when it opened, so the load path only reads the bytes it already trusts.
@@ -709,12 +727,11 @@ bool upload_q8_tcc(kfd::Runtime& rt, size_t rank, GgufFile& f, const std::string
                 if (err) *err = "upload_to_vram failed (packed)";
                 return false;
             }
-            g_pack_report.note(pp, 0);
+            g_pack_report.note(pp);
             return true;
         }
-    } else if (packed) {
-        g_pack_report.note(pp, 0);
     }
+    if (packed) g_pack_report.note(pp, uint64_t(row_count) * (stride_b + (C / 32u) * 2u));
 
     std::vector<int8_t>   qs(static_cast<size_t>(row_count) * stride_b, 0);
     std::vector<uint16_t> ds(static_cast<size_t>(row_count) * (C / 32u), 0);
@@ -1933,7 +1950,8 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                     g_pack_ready ? &g_pack : nullptr)) return res;
                 if (!upload_fused_q4a8_tcc(rt, g, f, {{p + "ssm_out.weight", all_D_rows}},
                                            0, 0, &gdn_v_rows[g], lw.w_ssm_out, &res.error,
-                                           (fwht_dense && il < fwht_layer_cap) ? &lw.w_ssm_out_fwht : nullptr)) return res;
+                                           (fwht_dense && il < fwht_layer_cap) ? &lw.w_ssm_out_fwht : nullptr,
+                                           g_pack_ready ? &g_pack : nullptr)) return res;
                 if (!upload_f32_rows(rt, g, f, p + "ssm_conv1d.weight", &gdn_qkv_rows[g], lw.ssm_conv_w_va, &res.error)) return res;
                 if (!upload_f32_rows(rt, g, f, p + "ssm_a", &gdn_v_heads[g], lw.ssm_a_va, &res.error)) return res;
                 if (!upload_f32_rows(rt, g, f, p + "ssm_dt.bias", &gdn_v_heads[g], lw.ssm_dt_va, &res.error)) return res;
@@ -1944,7 +1962,8 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                         {p + "attn_k.weight", iota_range(gqa_kv_off[g] * 256u, gqa_nkv[g] * 256u)},
                         {p + "attn_v.weight", iota_range(gqa_kv_off[g] * 256u, gqa_nkv[g] * 256u)}
                     }, 0, D, nullptr, lw.w_attn_qkv, &res.error,
-                    (fwht_dense && il < fwht_layer_cap) ? &lw.w_attn_qkv_fwht : nullptr)) return res;
+                    (fwht_dense && il < fwht_layer_cap) ? &lw.w_attn_qkv_fwht : nullptr,
+                    g_pack_ready ? &g_pack : nullptr)) return res;
                 if (!upload_fused_q4a8_tcc(rt, g, f, {{p + "attn_output.weight", all_D_rows}},
                                            gqa_q_off[g] * 256u, gqa_nq[g] * 256u, nullptr, lw.w_o, &res.error,
                                            (fwht_dense && il < fwht_layer_cap) ? &lw.w_o_fwht : nullptr,

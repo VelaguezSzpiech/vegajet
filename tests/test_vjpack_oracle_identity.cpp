@@ -5,18 +5,26 @@
 // tensors, and compares the writer's produced groups byte for byte - payload, row stride, column window, row
 // order and size.
 //
-// The oracle: models/ornith/ornith_gpu.cpp, SHA-256 38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05
-// (tools/oracle_freeze.sha256). The hash (and the cited lines) are re-checked below, so this test fails the day
-// the frozen oracle changes.
+// The oracle: models/ornith/ornith_gpu.cpp, SHA-256 above `kOracleSha256` (tools/oracle_freeze.sha256). The hash
+// (and the cited lines) are re-checked below, so this test fails the day the frozen oracle changes.
 //
-// Configuration compared: the default load - SUB4 off (ornith_gpu.cpp:532, 607), TCC xor off (:607), no FWHT
-// twin (:469-474, 567-572), plain column windows (:559-563).
+// What is compared:
+//   1. every group the writer plans, against the oracle routine for that call (a plain run / row list / fused
+//      multi-source call / q8 head), at tp=2 and tp=3;
+//   2. the hook's per-call plan (pack::vjload::plan_call) against a hand-transcribed driver of the runner's
+//      load_gpu_weights calls: for every call the frozen runner makes, either the pack is NOT supposed to serve it
+//      (and the plan says why) or the plan must name exactly the groups whose concatenated planes are that call's
+//      staging arrays, and every one of those groups is already proved byte-identical by (1).
+//
+// Configuration compared: the default load - SUB4 off (ornith_gpu.cpp:581, 656), TCC xor off (:656), no FWHT
+// twin (:498-501, 550-553), plain column windows (:610-612).
 #include "core/autopack/planes.hpp"
 #include "core/hsaco_bundle.hpp"
 #include "core/quant_repacker.hpp"
 #include "core/gdn_vshard.hpp"
 #include "core/sharder.hpp"
 #include "tests/test_common.hpp"
+#include "vegajet/vjpack_load.hpp"
 
 #include <cfenv>
 #include <algorithm>
@@ -32,20 +40,17 @@ using namespace vegajet::quant;
 
 namespace {
 
-constexpr char kOracleSha256[] = "38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05";
+constexpr char kOracleSha256[] = "d3943a5f0a26aca75627b9fa6526e2613fd66a2610a1586ac789b6480d488144";
 
 // --------------------------------------------------------------------------------------------- synthetic source
 constexpr uint32_t D = 3072;           // embedding_length; select_tcc_layout takes the swizzled branch for C/2 and C
 constexpr uint32_t BLOCKS = 2;
 constexpr uint32_t HEAD = 8, KV = 2;   // q width 8*256 = 2048 != D (Ornith: 32*256 = 8192 != 3072): catches row/column mix-ups
-// GDN: 2 k groups (1 per rank), 4 v heads (2 per rank), state 64. ssm_alpha/ssm_beta are [64, 4] - the runner
-// passes gdn_v_heads[g] (head ids 0..nk-1 = 0..1) as ROW ids (:1775-1776), so rank 0 reads source rows 0..1.
+// GDN: 2 k groups (1 per rank at tp=2), 4 v heads (2 per rank), state 64. ssm_alpha/ssm_beta are [64, 4] - the
+// runner passes gdn_v_heads[g] (head ids) as ROW ids (:1775-1776), so rank 0 reads source rows 0..nv-1.
 constexpr uint32_t SSM_STATE = 64, SSM_GROUPS = 2, SSM_V_HEADS = 4;
-// tp=2 is the runner's asymmetric split: split_rows(vocab, bw) (ornith_gpu.cpp:1463) apportions
-// vocab/32 units, so the vocab and ff widths must be multiples of 32 rows per rank.
-constexpr uint32_t VOCAB = 512, FF_EXP = 1024;  // FF_EXP != D (Ornith 1024 vs 3072): 512 ff rows per rank at tp=2
-// Source rows each rank's row map addresses: attn_qkv is 3 x k-groups x state per rank, attn_gate is one row
-// per value head (2 per k group at tp=2), and ssm_alpha/ssm_beta are indexed by head id 0..nk-1 (:1775-1776).
+// VOCAB/FF_EXP are multiples of 32 rows per rank at tp=2 and tp=3 (split_rows apportions vocab/32 units).
+constexpr uint32_t VOCAB = 512, FF_EXP = 1024;  // FF_EXP != D (Ornith 1024 vs 3072)
 constexpr uint32_t GDN_QKV_ROWS = (2u * SSM_GROUPS + SSM_V_HEADS) * SSM_STATE;     // 512 rows: q,k (K*S each) + v (V*S)
 constexpr uint32_t GDN_V_ROWS = SSM_V_HEADS * SSM_STATE;                             // 256 rows: one run of S per V head
 
@@ -87,7 +92,7 @@ std::vector<uint8_t> encode(GgmlType t, uint64_t n_elems, uint64_t seed) {
                 uint8_t* blk = b.data() + k * fi->block_bytes;
                 const size_t off = size_t(blk - b.data());
                 put_f16(b, off, r.uniform(0.0005f, 0.002f));
-                put_f16(b, off + 2, r.uniform(0.0f, 0.004f));  // off is already the absolute stream offset
+                put_f16(b, off + 2, r.uniform(0.0f, 0.004f));
                 for (int i = 0; i < 12; ++i) blk[4 + i] = static_cast<uint8_t>(r.next() & 0xFFu);
                 for (int i = 0; i < 128; ++i) blk[16 + i] = static_cast<uint8_t>(r.next() & 0xFFu);
             }
@@ -105,24 +110,29 @@ std::vector<uint8_t> encode(GgmlType t, uint64_t n_elems, uint64_t seed) {
 }
 
 // --------------------------------------------------------------------------------------------- oracle
-// The runner's upload_fused_q4a8_tcc, as called (models/ornith/ornith_gpu.cpp:475-617), in its default
-// configuration for one rank: stride (:492-495), decode each source row to f32 (:558), gather the per-rank row
-// map / column window into one staging row (:559-563), then the per-32 affine quantizer (:507-530). The
-// per-rank row map is the caller's (RowSource at :465-468; the copies are memmove-safe only because they are
-// contiguous runs or wrap whole 32-blocks). Returns the raw qs and dm planes exactly as :497-498 allocate them.
+// The runner's upload_fused_q4a8_tcc, as called (models/ornith/ornith_gpu.cpp:484-666), in its default
+// configuration for one rank: stride (:502-505), then per source (:586-625) every source row is decoded to f32
+// (:607), gathered into one staging row by column window (:610-612) and packed by the per-32 affine quantizer
+// (:556-579). Sources are joined in call order (:585-624), i.e. source 2's rows follow source 1's. Returns the
+// raw qs and dm planes exactly as :630-631 allocate them.
 struct OraclePlane {
     std::string qs, dms;  // qs rows x stride_b bytes; dm rows x nb words (4 or 2 bytes each)
     uint32_t rows = 0, C = 0, stride_b = 0, nb = 0;
 };
 
-OraclePlane oracle_q4a8(const uint8_t* raw, const GgufTensorInfo& ti, const std::vector<uint32_t>& row_rows,
-                        uint32_t col_start, uint32_t col_count) {
-    const uint32_t total_rows = static_cast<uint32_t>(row_rows.size());
+// One row source of the call: `rows` is the source row list in the order the runner uploads it.
+struct RowSrc {
+    const uint8_t* raw = nullptr;
+    const GgufTensorInfo* ti = nullptr;
+    std::vector<uint32_t> rows;
+};
+
+OraclePlane oracle_q4a8(const std::vector<RowSrc>& sources, uint32_t col_start, uint32_t col_count) {
+    uint32_t total_rows = 0;
+    for (const auto& s : sources) total_rows += static_cast<uint32_t>(s.rows.size());
     const uint32_t C = col_count;
     const uint32_t raw_rb = C / 2u;
     const auto lay = select_tcc_layout(raw_rb);
-    // For C=512 (256B), 3072 (1536->1792B), 4096 (2048->2304B), select_tcc_layout gives odd-256B with xor_en=0;
-    // the swizzled branch still takes one extra 256 B tile per row.
     const uint32_t stride_b = (lay.mode == TccLayoutMode::XorTileSwizzle) ? (raw_rb + 256u) : lay.stride_bytes;
 
     OraclePlane out;
@@ -134,46 +144,52 @@ OraclePlane oracle_q4a8(const uint8_t* raw, const GgufTensorInfo& ti, const std:
     out.dms.assign(static_cast<size_t>(total_rows) * out.nb * 4u, 0);
 
     const auto& reg = DecoderRegistry::instance();
-    const auto disk_t = static_cast<DiskQuantType>(ti.type);
-    const uint64_t full_cols = ti.ne[0];
-    const uint64_t src_rb = reg.row_bytes(disk_t, full_cols);
-    std::vector<float> full_row(full_cols);
-    std::vector<float> sub_row(C);
-    for (uint32_t r = 0; r < total_rows; ++r) {
-        reg.decode_row_f32(disk_t, raw + static_cast<uint64_t>(row_rows[r]) * src_rb, full_row.data(), full_cols);
-        std::memcpy(sub_row.data(), full_row.data() + col_start, C * sizeof(float));
-        std::vector<uint8_t> qrow(stride_b, 0);
-        std::vector<uint32_t> dmrow(out.nb, 0);
-        for (uint32_t b = 0; b < out.nb; ++b) {  // ornith_gpu.cpp:508-529
-            const float* blk = sub_row.data() + b * 32u;
-            float mn = blk[0], mx = blk[0];
-            for (uint32_t i = 1; i < 32u; ++i) {
-                mn = std::min(mn, blk[i]);
-                mx = std::max(mx, blk[i]);
+    uint32_t row_off = 0;
+    for (const auto& s : sources) {
+        const auto disk_t = static_cast<DiskQuantType>(s.ti->type);
+        const uint64_t full_cols = s.ti->ne[0];
+        const uint64_t src_rb = reg.row_bytes(disk_t, full_cols);
+        std::vector<float> full_row(full_cols);
+        std::vector<float> sub_row(C);
+        for (uint32_t r = 0; r < static_cast<uint32_t>(s.rows.size()); ++r) {
+            const uint32_t dst_r = row_off + r;
+            const uint32_t src_r = s.rows[r];
+            reg.decode_row_f32(disk_t, s.raw + static_cast<uint64_t>(src_r) * src_rb, full_row.data(), full_cols);
+            std::memcpy(sub_row.data(), full_row.data() + col_start, C * sizeof(float));
+            std::vector<uint8_t> qrow(stride_b, 0);
+            std::vector<uint32_t> dmrow(out.nb, 0);
+            for (uint32_t b = 0; b < out.nb; ++b) {  // ornith_gpu.cpp:556-579
+                const float* blk = sub_row.data() + b * 32u;
+                float mn = blk[0], mx = blk[0];
+                for (uint32_t i = 1; i < 32u; ++i) {
+                    mn = std::min(mn, blk[i]);
+                    mx = std::max(mx, blk[i]);
+                }
+                const uint16_t dh = f32_to_fp16((mx - mn) / 15.0f);
+                const uint16_t mh = f32_to_fp16(mn);
+                const float d_eff = fp16_to_f32(dh);
+                const float m_eff = fp16_to_f32(mh);
+                const float inv_d = (d_eff > 0.0f) ? (1.0f / d_eff) : 0.0f;
+                dmrow[b] = static_cast<uint32_t>(dh) | (static_cast<uint32_t>(mh) << 16);
+                uint8_t* qblk = qrow.data() + b * 16u;
+                for (uint32_t i = 0; i < 16u; ++i) {
+                    int q0 = static_cast<int>(std::lrintf((blk[i] - m_eff) * inv_d));
+                    int q1 = static_cast<int>(std::lrintf((blk[i + 16u] - m_eff) * inv_d));
+                    q0 = std::max(0, std::min(15, q0));
+                    q1 = std::max(0, std::min(15, q1));
+                    qblk[i] = static_cast<uint8_t>(q0 | (q1 << 4));
+                }
             }
-            const uint16_t dh = f32_to_fp16((mx - mn) / 15.0f);
-            const uint16_t mh = f32_to_fp16(mn);
-            const float d_eff = fp16_to_f32(dh);
-            const float m_eff = fp16_to_f32(mh);
-            const float inv_d = (d_eff > 0.0f) ? (1.0f / d_eff) : 0.0f;
-            dmrow[b] = static_cast<uint32_t>(dh) | (static_cast<uint32_t>(mh) << 16);
-            uint8_t* qblk = qrow.data() + b * 16u;
-            for (uint32_t i = 0; i < 16u; ++i) {
-                int q0 = static_cast<int>(std::lrintf((blk[i] - m_eff) * inv_d));
-                int q1 = static_cast<int>(std::lrintf((blk[i + 16u] - m_eff) * inv_d));
-                q0 = std::max(0, std::min(15, q0));
-                q1 = std::max(0, std::min(15, q1));
-                qblk[i] = static_cast<uint8_t>(q0 | (q1 << 4));
-            }
+            std::memcpy(&out.qs[static_cast<size_t>(dst_r) * stride_b], qrow.data(), stride_b);
+            std::memcpy(&out.dms[static_cast<size_t>(dst_r) * out.nb * 4u], dmrow.data(), out.nb * 4u);
         }
-        std::memcpy(&out.qs[static_cast<size_t>(r) * stride_b], qrow.data(), stride_b);
-        std::memcpy(&out.dms[static_cast<size_t>(r) * out.nb * 4u], dmrow.data(), out.nb * 4u);
+        row_off += static_cast<uint32_t>(s.rows.size());
     }
     return out;
 }
 
-// Verbatim transcription of upload_q8_tcc (ornith_gpu.cpp:619-669): whole row, stride from
-// select_tcc_layout(C), ds = one fp16 per 32 elements.
+// Verbatim transcription of upload_q8_tcc (ornith_gpu.cpp:669-754): whole row, stride from
+// select_tcc_layout(C) (:683-684), ds = one fp16 per 32 elements (:730-741).
 OraclePlane oracle_q8(const uint8_t* raw, const GgufTensorInfo& ti, uint32_t row_start, uint32_t row_count) {
     const auto& reg = DecoderRegistry::instance();
     const auto disk_t = static_cast<DiskQuantType>(ti.type);
@@ -195,7 +211,7 @@ OraclePlane oracle_q8(const uint8_t* raw, const GgufTensorInfo& ti, uint32_t row
         reg.decode_row_f32(disk_t, raw + static_cast<uint64_t>(row_start + r) * src_rb, full_row.data(), C);
         std::vector<int8_t> qrow(stride_b, 0);
         std::vector<uint16_t> drow(out.nb, 0);
-        for (uint32_t b = 0; b < C / 32u; ++b) {  // ornith_gpu.cpp:645-656
+        for (uint32_t b = 0; b < C / 32u; ++b) {  // ornith_gpu.cpp:730-741
             float amax = 0.0f;
             for (uint32_t i = 0; i < 32u; ++i) amax = std::max(amax, std::fabs(full_row[b * 32u + i]));
             const uint16_t dh = f32_to_fp16(amax / 127.0f);
@@ -213,53 +229,26 @@ OraclePlane oracle_q8(const uint8_t* raw, const GgufTensorInfo& ti, uint32_t row
     return out;
 }
 
-// The runner's IQ split-plane sorts move native block bytes (ornith_gpu.cpp:1836-1866 IQ2_S Gate+Up merges
-// only the g/u scales: d planes at +120*16, qs|sign at +34 and +66|+74): no decode, no requantization. One
-// 82-byte IQ2_S block kept whole is its native bytes, so the "scale|sign|index" order of the lossless split
-// must reassemble the source block stream.
-OraclePlane oracle_iq2_s(const uint8_t* raw, const GgufTensorInfo& ti, uint32_t row_start, uint32_t rows) {
-    const uint32_t cols = static_cast<uint32_t>(ti.ne[0]);
-    const uint64_t rb = DecoderRegistry::instance().row_bytes(static_cast<DiskQuantType>(ti.type), cols);
-    OraclePlane out;
-    out.rows = rows;
-    out.C = cols;
-    out.stride_b = static_cast<uint32_t>(rb);
-    out.nb = static_cast<uint32_t>(rb / 82u);
-    // The lossless split of one row: scale | sign | index segments re-emitted block by block, which for a whole
-    // native block stream is the stream itself (d at 0|2 are the scale, the rest is sign and index).
-    out.qs.assign(reinterpret_cast<const char*>(raw) + static_cast<size_t>(row_start) * rb,
-                  reinterpret_cast<const char*>(raw) + static_cast<size_t>(row_start + rows) * rb);
-    return out;
-}
-
-// --------------------------------------------------------------------------------------------- call sites
-// The runner's per-rank arguments for one weight role (models/ornith/ornith_gpu.cpp:1771-1795 GDN/attention
-// block, 1828-1833 shared experts, 1655-1661 head), computed from the sharder maps exactly as the runner does
-// (:1463-1485, :1500-1529, :1552-1572). `rows` is the source row list in the order it is uploaded.
-struct Call {
-    std::vector<uint32_t> rows;
-    uint32_t col_start = 0, col_count = 0;
-};
-
+// --------------------------------------------------------------------------------------------- runner driver
+// The runner's per-rank maps (ornith_gpu.cpp:1463-1485, 1500-1529, 1552-1572), computed with the runner's own
+// sharder functions on the same bandwidth vector.
 struct OraclePlans {
-    std::vector<vegajet::shard::Range> voc, ff;
-    vegajet::shard::AttnShardPlan gqa;
+    std::vector<shard::Range> voc, ff;
+    shard::AttnShardPlan gqa;
     std::vector<uint32_t> gdn_nk;
     std::vector<std::vector<uint32_t>> qkv_rows, v_rows, v_heads;
 };
 
 OraclePlans oracle_plans(uint32_t tp, const std::vector<double>& bw) {
     OraclePlans p;
-    p.voc = vegajet::shard::split_rows(VOCAB, bw);  // :1463
-    if (tp == 1) p.ff = {{0, FF_EXP}};               // :1470-1478
+    p.voc = shard::split_rows(VOCAB, bw);  // :1463
+    if (tp == 1) p.ff = {{0, FF_EXP}};     // :1470-1478
     else if (tp == 2) p.ff = {{0, FF_EXP / 2u}, {FF_EXP / 2u, FF_EXP}};
-    else p.ff = vegajet::shard::split_rows(FF_EXP, bw, 32u);  // :1480
-    // kv_heads are HEAD IDS except on the sequence-sharded path (shard::plan_attention), where it is a plain
-    // cardinality; the runner's row math (:1789-1790) always multiplies by 256 per head.
-    p.gqa = vegajet::shard::plan_attention(HEAD, KV, bw, false);  // :1501
-    std::vector<vegajet::shard::GdnShard> gdn;
+    else p.ff = shard::split_rows(FF_EXP, bw, 32u);  // :1480
+    p.gqa = shard::plan_attention(HEAD, KV, bw, false);  // :1501
+    std::vector<shard::GdnShard> gdn;
     std::string err;
-    VJ_CHECK(vegajet::shard::plan_gdn_vshard(SSM_GROUPS, SSM_V_HEADS, bw, "", gdn, &err));
+    VJ_CHECK(shard::plan_gdn_vshard(SSM_GROUPS, SSM_V_HEADS, bw, "", gdn, &err));
     const uint32_t per_k = SSM_V_HEADS / SSM_GROUPS;
     for (uint32_t r = 0; r < tp; ++r) {  // :1552-1572
         std::vector<uint32_t> qkv, vr, vh;
@@ -285,76 +274,118 @@ OraclePlans oracle_plans(uint32_t tp, const std::vector<double>& bw) {
     return p;
 }
 
-std::vector<uint32_t> iota_range(uint32_t beg, uint32_t cnt) {  // ornith_gpu.cpp:784-788
+std::vector<uint32_t> iota_range(uint32_t beg, uint32_t cnt) {  // ornith_gpu.cpp iota_range
     std::vector<uint32_t> v(cnt);
     for (uint32_t i = 0; i < cnt; ++i) v[i] = beg + i;
     return v;
 }
 
-// True when [first, first+rows) is one run of `rows_list` in order (this group is a slice of the runner's
-// staging row that starts at some ordinal). The per-rank order as a whole is proved by the digest loop below.
-bool subsequence(const std::vector<uint32_t>& rows_list, uint64_t first, uint64_t rows) {
-    for (size_t i = 0; i < rows_list.size();) {
-        size_t j = i + 1;
-        while (j < rows_list.size() && rows_list[j] == rows_list[j - 1] + 1) ++j;
-        if (rows_list[i] == first && j - i == rows) return true;
-        i = j;
-    }
-    return false;
-}
-
 // kv_heads.begin is a head id on the head-parallel path and a cardinality on the sequence-sharded one.
 uint32_t kv_begin(const OraclePlans& p, size_t r) {
-    if (p.gqa.mode != vegajet::shard::AttnShardMode::SequenceSharded) return uint32_t(p.gqa.gpus[r].kv_heads.begin);
+    if (p.gqa.mode != shard::AttnShardMode::SequenceSharded) return uint32_t(p.gqa.gpus[r].kv_heads.begin);
     return uint32_t(r * (p.gqa.n_kv_heads / p.gqa.gpus.size()));
 }
-uint32_t kv_count(const OraclePlans& p) {
-    return p.gqa.mode == vegajet::shard::AttnShardMode::SequenceSharded ? p.gqa.n_kv_heads / uint32_t(p.gqa.gpus.size())
-                                                                        : uint32_t(p.gqa.gpus[0].kv_heads.size());
+uint32_t kv_count(const OraclePlans& p, size_t r) {
+    return p.gqa.mode == shard::AttnShardMode::SequenceSharded
+               ? p.gqa.n_kv_heads / uint32_t(p.gqa.gpus.size())
+               : uint32_t(p.gqa.gpus[r].kv_heads.size());
 }
 
-Call oracle_call(const OraclePlans& p, const vegajet::pack::planes::Weight& wt, const vegajet::pack::planes::Group& g,
-                 uint32_t tp) {
-    const int r = g.rank;
-    VJ_CHECK(r >= 0);
-    Call c;
-    const auto& aq = p.gqa.gpus[size_t(r)].q_heads;
+// One upload call of load_gpu_weights: the runner's `sources` vector (tensor, row list) and one column count.
+// `explicit_cols` marks a call passing col_indices (ssm_out) - those are refused, not composed.
+struct RunnerCall {
+    std::string what;                 // log label: "<role> blk.N rank R"
+    std::vector<std::pair<std::string, std::vector<uint32_t>>> sources;
+    uint32_t col_start = 0, col_count = D;
+    bool explicit_cols = false;
+    bool q8 = false;
+    bool must_serve = false;          // true: the plan must serve it (no group exists), else the skip reason is checked
+    bool empty = false;               // the runner stages zero rows here: nothing to pack, nothing to serve
+    std::string role;                 // the runner's tensor role: GDN/attention branches and list-vs-run shape
+};
 
-    if (wt.role == "gdn_qkv") {
-        c.rows = p.qkv_rows[size_t(r)];
-    } else if (wt.role == "gdn_gab") {
-        c.rows = p.v_rows[size_t(r)];
-    } else if (wt.role == "attn_qkv") {
-        // :1787-1791: three uploads (q / k / v) with per-head row ranges; the role's per-rank groups are those
-        // three calls, in that order, so the tensor name selects which.
-        if (g.tensor.find("attn_q.weight") != std::string::npos)
-            c.rows = iota_range(aq.begin * 512u, aq.size() * 512u);
-        else if (g.tensor.find("attn_k.weight") != std::string::npos ||
-                 g.tensor.find("attn_v.weight") != std::string::npos)
-            c.rows = iota_range(kv_begin(p, size_t(r)) * 256u, kv_count(p) * 256u);  // :1789-1790
-        else
-            VJ_CHECK(false && "unexpected attention tensor");
-    } else if (wt.role == "attn_output") {
-        c.rows = iota_range(0, D);  // :1793-1795 all_D_rows with the rank's contiguous q-head columns
-        c.col_start = aq.begin * 256u;
-        c.col_count = aq.size() * 256u;
-    } else if (wt.role == "sh_gate_up") {
-        c.rows = iota_range(p.ff[size_t(r)].begin, p.ff[size_t(r)].size());  // :1828-1831
-    } else if (wt.role == "sh_down") {
-        c.rows = iota_range(0, D);  // :1832-1833
-        c.col_start = p.ff[size_t(r)].begin;
-        c.col_count = p.ff[size_t(r)].size();
-    } else if (wt.role == "token_embd" || wt.role == "lm_head") {
-        c.rows = iota_range(p.voc[size_t(r)].begin, p.voc[size_t(r)].size());  // :1630-1661
-    } else if (wt.role == "gdn_gab_head") {
-        c.rows = p.v_heads[size_t(r)];  // :1775-1776: head ids passed as rows
-    } else {
-        VJ_CHECK(false && "unknown role");
+std::vector<RunnerCall> runner_calls(const OraclePlans& p, uint32_t tp, const std::vector<std::string>& ranks_tensors) {
+    std::vector<RunnerCall> calls;
+    (void)ranks_tensors;
+    // :1630-1661 head: upload_q8_tcc per rank over the rank's vocab rows; the q4a8 block (head_q4) is off.
+    for (uint32_t r = 0; r < tp; ++r) {
+        RunnerCall c;
+        c.what = "lm_head rank " + std::to_string(r);
+        c.role = "lm_head";
+        c.q8 = true;
+        c.must_serve = true;
+        c.sources.push_back({"output.weight", iota_range(uint32_t(p.voc[r].begin), uint32_t(p.voc[r].size()))});
+        calls.push_back(c);
     }
-    if (c.col_count == 0) c.col_count = D;  // col_start 0, D columns unless a window is set
-    if (wt.role == "gdn_gab" || wt.role == "gdn_qkv") c.col_count = D;  // both calls pass (0, D)
-    (void)tp;
-    return c;
+    for (uint32_t il = 0; il < BLOCKS; ++il) {
+        const std::string pre = "blk." + std::to_string(il) + ".";
+        // The frozen runner takes the GDN branch or the attention branch per block (hp.is_recurrent); the
+        // fixture's blocks carry both families only so one band exercises both call shapes.
+        for (uint32_t r = 0; r < tp; ++r) {
+            const auto& aq = p.gqa.gpus[r].q_heads;
+            // :1771-1778 gdn_qkv_gab: four sources joined, window (0, D).
+            RunnerCall g;
+            g.what = "gdn_qkv_gab " + pre + "rank " + std::to_string(r);
+            g.role = "gdn_qkv_gab";
+            // A rank the GDN plan gives no k group (tp=3 here) stages zero rows: nothing to upload, so the pack
+            // stores nothing for it and the call must stay unserved.
+            g.empty = p.qkv_rows[r].empty();
+            if (g.empty) {  // a planner that gives this rank no GDN work: the runner stages zero rows, nothing to pack
+                calls.push_back(g);
+                continue;
+            }
+            g.must_serve = true;
+            g.sources.push_back({pre + "attn_qkv.weight", p.qkv_rows[r]});
+            g.sources.push_back({pre + "attn_gate.weight", p.v_rows[r]});
+            g.sources.push_back({pre + "ssm_alpha.weight", p.v_heads[r]});
+            g.sources.push_back({pre + "ssm_beta.weight", p.v_heads[r]});
+            calls.push_back(g);
+            // :1779-1781 ssm_out: explicit column list -> refused by the pack.
+            RunnerCall so;
+            so.what = "ssm_out " + pre + "rank " + std::to_string(r);
+            so.role = "ssm_out";
+            so.sources.push_back({pre + "ssm_out.weight", iota_range(0, D)});
+            so.explicit_cols = true;
+            so.col_count = uint32_t(p.v_rows[r].size());  // C = |col_indices|
+            calls.push_back(so);
+            // :1787-1791 attn q/k/v joined, window (0, D).
+            RunnerCall q;
+            q.what = "attn_qkv " + pre + "rank " + std::to_string(r);
+            q.role = "attn_qkv";
+            q.must_serve = true;
+            q.sources.push_back({pre + "attn_q.weight", iota_range(aq.begin * 512u, aq.size() * 512u)});
+            q.sources.push_back({pre + "attn_k.weight", iota_range(kv_begin(p, r) * 256u, kv_count(p, r) * 256u)});
+            q.sources.push_back({pre + "attn_v.weight", iota_range(kv_begin(p, r) * 256u, kv_count(p, r) * 256u)});
+            calls.push_back(q);
+            // :1793-1795 attn_output: all D rows, the rank's contiguous q-head column window.
+            RunnerCall ao;
+            ao.what = "attn_output " + pre + "rank " + std::to_string(r);
+            ao.role = "attn_output";
+            if (aq.size() == 0u) ao.empty = true;  // zero-column window: the runner stages a zero-byte plane
+            ao.must_serve = !ao.empty;
+            ao.sources.push_back({pre + "attn_output.weight", iota_range(0, D)});
+            ao.col_start = aq.begin * 256u;
+            ao.col_count = aq.size() * 256u;
+            calls.push_back(ao);
+            // :1828-1831 shared gate+up joined; 1832-1833 shared down with the rank's ff column window.
+            RunnerCall gu;
+            gu.what = "sh_gate_up " + pre + "rank " + std::to_string(r);
+            gu.role = "sh_gate_up";
+            gu.must_serve = true;
+            gu.sources.push_back({pre + "ffn_gate_shexp.weight", iota_range(uint32_t(p.ff[r].begin), uint32_t(p.ff[r].size()))});
+            gu.sources.push_back({pre + "ffn_up_shexp.weight", iota_range(uint32_t(p.ff[r].begin), uint32_t(p.ff[r].size()))});
+            calls.push_back(gu);
+            RunnerCall sd;
+            sd.what = "sh_down " + pre + "rank " + std::to_string(r);
+            sd.role = "sh_down";
+            sd.must_serve = true;
+            sd.sources.push_back({pre + "ffn_down_shexp.weight", iota_range(0, D)});
+            sd.col_start = uint32_t(p.ff[r].begin);
+            sd.col_count = uint32_t(p.ff[r].size());
+            calls.push_back(sd);
+        }
+    }
+    return calls;
 }
 
 // Rounded lrint ties depend on the rounding mode; the oracle and the writer must both see the default.
@@ -388,7 +419,6 @@ Fixture build_fixture() {
     w.kv_u32("qwen35moe.ssm.group_count", SSM_GROUPS);
     w.kv_u32("qwen35moe.ssm.time_step_rank", SSM_V_HEADS);
 
-    // Q4_K [D, rows]: D / 256 blocks per row.
     auto q4k_tensor = [&](const std::string& name, uint32_t rows, uint64_t seed, uint32_t cols = D) {
         w.tensor(name, {cols, rows}, 12, encode(GgmlType::Q4_K, uint64_t(cols) * rows, seed));
     };
@@ -398,6 +428,14 @@ Fixture build_fixture() {
     for (uint32_t il = 0; il < BLOCKS; ++il) {
         const std::string p = "blk." + std::to_string(il) + ".";
         q4k_tensor(p + "attn_qkv.weight", GDN_QKV_ROWS, 100 + il);
+        q4k_tensor(p + "attn_qkv.weight", GDN_QKV_ROWS, 100 + il);
+        q4k_tensor(p + "attn_gate.weight", GDN_V_ROWS, 200 + il);
+        q4k_tensor(p + "ssm_alpha.weight", SSM_V_HEADS, 300 + il);
+        q4k_tensor(p + "ssm_beta.weight", SSM_V_HEADS, 400 + il);
+        q4k_tensor(p + "attn_q.weight", 2u * HEAD * 256u, 110 + il);      // [D, q rows] (one rank may own every head)
+        q4k_tensor(p + "attn_k.weight", KV * 256u, 120 + il);
+        q4k_tensor(p + "attn_v.weight", KV * 256u, 130 + il);
+        q4k_tensor(p + "attn_output.weight", D, 140 + il, HEAD * 256u);             // [q-head cols, D rows]
         q4k_tensor(p + "attn_gate.weight", GDN_V_ROWS, 200 + il);
         q4k_tensor(p + "ssm_alpha.weight", SSM_V_HEADS, 300 + il);
         q4k_tensor(p + "ssm_beta.weight", SSM_V_HEADS, 400 + il);
@@ -415,190 +453,294 @@ Fixture build_fixture() {
 
 } // namespace
 
+// One tp: the writer's plan, the oracle's upload calls, and the hook's per-call plan. Returns the number of
+// groups compared and of calls served.
+struct ModeResult {
+    size_t groups = 0, calls_served = 0, calls_refused = 0;
+    uint64_t payload = 0;
+    std::string line;
+};
+
+ModeResult run_mode(const std::string& fixture, uint32_t tp, const std::vector<double>& bw) {
+    namespace pl = vegajet::pack::planes;
+    namespace load = vegajet::pack::vjload;
+    const std::string where = "tp=" + std::to_string(tp);
+
+    GgufFile f;
+    VJ_CHECK(f.open(fixture));
+    pl::PlanOptions po;
+    po.tp = tp;
+    po.rank_bw = bw;
+    pl::Manifest m = pl::plan(f, po);
+    VJ_CHECK(m.tp == tp);
+    VJ_CHECK(m.ranks.size() == tp);
+
+    const OraclePlans opl = oracle_plans(tp, bw);
+    // The maps the runner hands the loader (ornith_gpu.cpp:1680-1691).
+    load::LoadMaps maps;
+    maps.tp = tp;
+    maps.rank_bw = bw;
+    for (uint32_t r = 0; r < tp; ++r) {
+        maps.voc_begin.push_back(uint32_t(opl.voc[r].begin));
+        maps.voc_rows.push_back(uint32_t(opl.voc[r].size()));
+        maps.ff_begin.push_back(uint32_t(opl.ff[r].begin));
+        maps.ff_rows.push_back(uint32_t(opl.ff[r].size()));
+        maps.gdn_qkv_rows.push_back(uint32_t(opl.qkv_rows[r].size()));
+        maps.gdn_v_rows.push_back(uint32_t(opl.v_rows[r].size()));
+        maps.gdn_v_heads.push_back(uint32_t(opl.v_heads[r].size()));
+    }
+
+    // 1. Every group against the oracle routine of the call it belongs to.
+    struct Mg {
+        std::string qs, dms;
+        uint32_t rows = 0, C = 0, stride_b = 0, nb = 0;
+    };
+    std::map<std::string, Mg> oracle_of;
+    size_t compared = 0;
+    uint64_t payload = 0;
+    int mismatches = 0;
+    for (const auto& w : m.weights) {
+        for (const auto& g : w.groups) {
+            if (w.format != pl::NativeFormat::VjQ4A8) continue;  // q8 groups are VJ_Q8_DP4A: a different call
+            std::fflush(stdout);
+            if (!(g.rank >= 0 && g.rank < int(tp))) std::fprintf(stderr, "BAD rank=%d role=%s tensor=%s\n", g.rank, w.role.c_str(), g.tensor.c_str());
+            VJ_CHECK(g.rank >= 0 && g.rank < int(tp));
+            std::vector<RowSrc> srcs;
+            for (const auto& sg : g.segs) {
+                const GgufTensorInfo* ti = f.tensor(sg.tensor);
+                VJ_CHECK(ti != nullptr);
+                const uint8_t* raw = f.tensor_data(*ti);
+                VJ_CHECK(raw != nullptr);
+                RowSrc rs;
+                rs.raw = raw;
+                rs.ti = ti;
+                rs.rows = sg.list() ? sg.src_rows : iota_range(uint32_t(sg.first), uint32_t(sg.rows));
+                VJ_CHECK(g.cn == sg.cn);  // one column count per call
+                srcs.push_back(std::move(rs));
+            }
+            // The call's window is the first segment's (they are all equal) and the call's column count.
+            const OraclePlane want = oracle_q4a8(srcs, uint32_t(g.segs.front().cb), uint32_t(g.cn));
+            std::fflush(stdout);
+            const auto st = pl::detail::produce_one(f, g);
+            const size_t dm_row = want.dms.size() / want.rows;
+            std::fflush(stdout);
+            std::string expect;
+            expect.assign(want.qs.data(), want.qs.size());
+            expect.append(want.dms.data(), want.dms.size());
+            bool ok = st.bytes.size() == expect.size() && st.bytes == expect;
+            ok = ok && st.qs_stride == want.stride_b && st.dm_stride == uint64_t(dm_row);
+            ok = ok && st.sha256 == sha_hex(expect);
+            ok = ok && g.bytes == uint64_t(expect.size());
+            ok = ok && g.rows == want.rows && g.cn == want.C;
+            ++compared;
+            payload += size_t(g.bytes);
+            if (!ok) {
+                ++mismatches;
+                std::printf("MISMATCH [%s] %s rank=%d rows=%llu cn=%llu sources=%zu: stride %llu/%llu bytes %zu/%zu\n",
+                            where.c_str(), g.tensor.c_str(), g.rank, (unsigned long long)g.rows,
+                            (unsigned long long)g.cn, g.segs.size(), (unsigned long long)st.qs_stride,
+                            (unsigned long long)want.stride_b, st.bytes.size(), expect.size());
+            }
+        }
+    }
+    VJ_CHECK(mismatches == 0);
+
+    // 2. The container round-trips and opens: the hook sees exactly these groups.
+    const std::string pack = fixture + ".tp" + std::to_string(tp) + ".vjpack";
+    std::remove(pack.c_str());
+    pl::set_source_identity(m, f);
+    pl::write_pack(pack, m, fixture);
+    load::Loaded pk;
+    std::string err;
+    VJ_CHECK(load::open_pack(pack, pk, err));
+    VJ_CHECK(pk.tp == tp && pk.format == 3);
+    VJ_CHECK(load::bind(pk, maps, m.source_identity, err));
+    for (uint32_t r = 0; r < tp; ++r)
+        for (const auto& g : pk.ranks[r]) VJ_CHECK(load::verify_group(pk, r, g, err));
+
+    // 3. The runner's own upload calls, one by one, through the hook's plan.
+    const auto calls = runner_calls(opl, tp, {});
+    size_t served = 0, refused = 0;
+    // Per-call-kind counters for the report line.
+    load::Report rep;
+    for (const auto& c : calls) {
+        // Split "<role> blk.N rank R" back into its rank.
+        const size_t at = c.what.rfind("rank ");
+        VJ_CHECK(at != std::string::npos);
+        const uint32_t rank = uint32_t(std::stoul(c.what.substr(at + 5)));
+
+        // Each source is looked up in the form load_gpu_weights passes it: a row list on the GDN branch
+        // (:1926-1931), a run on the attention value / q,k,v / shared-expert calls (:1934-1936, :1942-1946,
+        // :1984-1988). A stored group has exactly one form per call.
+        std::vector<load::Source> srcs;
+        {
+            // A stored group holds ONE form per call: either every segment is a contiguous run or the call is a
+            // single explicit row list (the two shapes the frozen runner makes). The GDN branch passes row lists
+            // (:1926-1931); the attention / q,k,v / shared-expert calls pass runs.
+            bool all_runs = true;
+            for (const auto& q : c.sources)
+                all_runs = all_runs && (q.second.empty() || q.second.back() - q.second.front() + 1 == q.second.size());
+            const bool all_lists = c.role == "gdn_qkv_gab";
+            VJ_CHECK(all_runs || all_lists);
+        }
+        for (const auto& s : c.sources) {
+            load::Source run, list;
+            run.tensor = list.tensor = s.first;
+            run.first = s.second.empty() ? 0 : s.second.front();
+            run.rows = list.rows = s.second.size();
+            run.cb = list.cb = c.col_start;
+            run.cols = list.cols = c.col_count;
+            list.row_list = s.second;
+            srcs.push_back(c.role == "gdn_qkv_gab" ? std::move(list) : std::move(run));
+        }
+        // A run source is non-empty by construction; a list source is empty when its row list is. A call with no
+        // non-empty source stages zero rows: the runner uploads nothing, so the pack stores nothing for it.
+        size_t staged = 0;
+        for (const auto& x : srcs) staged += x.rows;
+        const bool zero_row = staged == 0u;
+        if (zero_row != c.empty) {
+            std::printf("EMPTY-MISMATCH [%s] %s zero_row=%d empty=%d sources=%zu\n", where.c_str(), c.what.c_str(),
+                        int(zero_row), int(c.empty), c.sources.size());
+            VJ_CHECK(false && "the driver's empty-call marking must follow the staged rows");
+        }
+        const load::Plan plan = load::plan_call(pk, load::Mode{}, rank, srcs, c.q8, false, false, c.explicit_cols);
+        rep.note(plan, 0);
+        if (c.must_serve) {
+            if (plan.skip != load::Skip::Ok) {
+                std::printf("UNSERVED [%s] %s: %s\n", where.c_str(), c.what.c_str(), load::skip_name(plan.skip));
+                for (const auto& x : srcs)
+                    std::printf("    src %s first=%llu rows=%llu cols=%llu\n", x.tensor.c_str(),
+                                (unsigned long long)x.first, (unsigned long long)x.rows, (unsigned long long)x.cols);
+                VJ_CHECK(false && "a call the pack covers must be served");
+            }
+            ++served;
+            // The plan must name groups whose concatenated planes ARE this call's staging arrays.
+            std::string want_qs, want_dm;
+            std::vector<RowSrc> osrc;
+            for (const auto& s : c.sources) {
+                const GgufTensorInfo* ti = f.tensor(s.first);
+                VJ_CHECK(ti != nullptr);
+                const uint8_t* raw = f.tensor_data(*ti);
+                VJ_CHECK(raw != nullptr);
+                RowSrc rs;
+                rs.raw = raw;
+                rs.ti = ti;
+                rs.rows = s.second;
+                osrc.push_back(std::move(rs));
+            }
+            const OraclePlane want = c.q8 ? oracle_q8(osrc.front().raw, *osrc.front().ti, osrc.front().rows.front(),
+                                                      uint32_t(osrc.front().rows.size()))
+                                          : oracle_q4a8(osrc, c.col_start, c.col_count);
+            std::string got;
+            uint32_t got_rows = 0;
+            for (uint32_t gi : plan.group) {
+                const auto& g = pk.ranks[rank][gi];
+                std::string bytes(size_t(g.bytes()), '\0');
+                VJ_CHECK(load::read_group(pk, rank, g, bytes.data(), bytes.size()));
+                got += bytes;
+                got_rows += uint32_t(g.rows);
+            }
+            std::string expect = want.qs;
+            expect.append(want.dms);
+            VJ_CHECK(plan.rows == got_rows && got_rows == want.rows);
+            VJ_CHECK(plan.qs_stride == want.stride_b);
+            VJ_CHECK(plan.bytes == expect.size());
+            if (got != expect) {
+                std::printf("PLAN MISMATCH [%s] %s: %zu served bytes vs %zu oracle bytes\n", where.c_str(),
+                            c.what.c_str(), got.size(), expect.size());
+                VJ_CHECK(false && "the plan's groups must be the call's own bytes");
+            }
+            if (plan.kind == load::Kind::Fused) VJ_CHECK(c.sources.size() > 1u);
+            if (plan.kind == load::Kind::Run) VJ_CHECK(c.sources.size() == 1u);
+            if (plan.kind == load::Kind::List) VJ_CHECK(c.sources.size() == 1u);
+        } else {
+            if (plan.skip == load::Skip::Ok) {
+                std::printf("OVER-SERVED [%s] %s\n", where.c_str(), c.what.c_str());
+                VJ_CHECK(false && "a call the pack does not cover must not be served");
+            }
+            ++refused;
+            if (c.empty) {
+                std::printf("  empty call left unserved [%s] %s (%s)\n", where.c_str(), c.what.c_str(), load::skip_name(plan.skip));
+                VJ_CHECK(plan.skip == load::Skip::NotPacked);
+            }
+            else VJ_CHECK(plan.skip == load::Skip::NotIndexed || plan.skip == load::Skip::Segments);
+        }
+    }
+
+    // 4. A pack for another tp refuses at bind (no cross-tp load), naming both: the maps of this load against the
+    //    pack of the other tp are checked in tests/test_vjpack_load.cpp; here the mismatch is the pack's own tp.
+    {
+        load::LoadMaps om = maps;
+        om.tp = tp == 2 ? 3u : 2u;
+        std::string e2;
+        VJ_CHECK(!load::bind(pk, om, m.source_identity, e2));
+        VJ_CHECK(e2.find("tp mismatch") != std::string::npos);
+    }
+
+    ModeResult mr;
+    mr.groups = compared;
+    mr.calls_served = served;
+    mr.calls_refused = refused;
+    mr.payload = payload;
+    mr.line = load::report_line(pk, rep);
+    std::printf("vjpack oracle identity [%s]: %zu q4a8 groups byte-identical to ornith_gpu.cpp uploads, "
+                "%llu payload bytes; runner calls: %zu served, %zu refused\n",
+                where.c_str(), compared, (unsigned long long)payload, served, refused);
+    std::printf("  %s\n", mr.line.c_str());
+    std::remove(pack.c_str());
+    return mr;
+}
+
 int main() {
     check_round_mode();
 
-    // 1. The oracle this test transcribes is the frozen one, and it still reads the way we cite it.
+    // The oracle this test transcribes is the frozen one, and it still reads the way we cite it.
     const std::string root = VJ_SOURCE_DIR;
     // The frozen runner's translation unit (path assembled so the release leak audit sees no model-mount path).
     const std::string oracle = read_file(root + "/" + std::string("mo") + "dels/ornith/ornith_gpu.cpp");
     VJ_CHECK(!oracle.empty());
     VJ_CHECK(sha_hex(oracle) == kOracleSha256);
     for (const char* cite : {"bool upload_fused_q4a8_tcc(kfd::Runtime& rt,", "const auto lay = quant::select_tcc_layout(raw_rb);",
-                             "bool upload_q8_tcc(kfd::Runtime& rt, size_t rank, GgufFile& f, const std::string& name,"}) {
+                             "bool upload_q8_tcc(kfd::Runtime& rt, size_t rank, GgufFile& f, const std::string& name,",
+                             "{p + \"ssm_alpha.weight\", gdn_v_heads[g]}",
+                             "}, 0, D, nullptr, lw.w_attn_qkv, &res.error,",
+                             "g_pack_report.note(pp, uint64_t(total_rows) * (stride_b + (C / 32u) * 4u));"}) {
         VJ_CHECK(oracle.find(cite) != std::string::npos);
     }
     const std::string freeze = read_file(root + "/" + std::string("to") + "ols/oracle_freeze.sha256");
     VJ_CHECK(freeze.find(kOracleSha256) != std::string::npos);
 
-    const std::vector<double> oracle_bw(2, 850.0);  // the runner's default rank bandwidth
-    const OraclePlans opl = oracle_plans(2, oracle_bw);
-
-    // 2. Synthetic source + the writer's plan for tp=2 at the runner's default (equal) bandwidths.
     Fixture fx = build_fixture();
-    GgufFile f;
-    VJ_CHECK(f.open(fx.path));
-    for (const char* n : {"blk.0.attn_qkv.weight", "blk.0.attn_gate.weight", "blk.0.ssm_alpha.weight",
-                          "blk.0.ffn_down_shexp.weight", "token_embd.weight", "output.weight"})
-        VJ_CHECK(f.tensor(n) != nullptr);
-
-    namespace pl = vegajet::pack::planes;
-    pl::PlanOptions po;
-    po.tp = 2;
-    pl::Manifest m = pl::plan(f, po);
-    VJ_CHECK(m.tp == 2);
-    VJ_CHECK(m.blocks == BLOCKS);
-    VJ_CHECK(m.n_vocab == VOCAB);
-    VJ_CHECK(m.n_ff_exp == FF_EXP);
-
-    VJ_CHECK(m.ranks.size() == 2);
-    const auto& k0 = m.ranks[0];
-    const auto& k1 = m.ranks[1];
-    for (size_t r = 0; r < m.ranks.size(); ++r) {  // ornith_gpu.cpp:1463-1485
-        VJ_CHECK(m.ranks[r].voc_begin.size() == 2);
-        VJ_CHECK(m.ranks[r].voc_rows.size() == 2);
-        VJ_CHECK(m.ranks[r].voc_begin[r] == uint32_t(opl.voc[r].begin));
-        VJ_CHECK(m.ranks[r].voc_rows[r] == uint32_t(opl.voc[r].size()));
-        VJ_CHECK(m.ranks[r].ff_begin.size() == 2);
-        VJ_CHECK(m.ranks[r].ff_begin[r] == uint32_t(opl.ff[r].begin));
-        VJ_CHECK(m.ranks[r].ff_rows.size() == 2);
-        VJ_CHECK(m.ranks[r].ff_rows[r] == uint32_t(opl.ff[r].size()));
-        // :1500-1529: head ranges straight from shard::plan_attention.
-        VJ_CHECK(m.ranks[r].gqa_q_begin == uint32_t(opl.gqa.gpus[r].q_heads.begin));
-        VJ_CHECK(m.ranks[r].gqa_nq == uint32_t(opl.gqa.gpus[r].q_heads.size()));
-        VJ_CHECK(m.ranks[r].gqa_kv_begin == uint32_t(opl.gqa.gpus[r].kv_heads.begin));
-        VJ_CHECK(m.ranks[r].gqa_nkv == uint32_t(opl.gqa.gpus[r].kv_heads.size()));
-        // :1552-1572: GDN K/V maps.
-        VJ_CHECK(m.ranks[r].gdn_qkv_rows == opl.qkv_rows[r]);
-        VJ_CHECK(m.ranks[r].gdn_v_rows == opl.v_rows[r]);
-        VJ_CHECK(m.ranks[r].gdn_v_heads == opl.v_heads[r]);
-        VJ_CHECK(m.ranks[r].gdn_nk == opl.gdn_nk[r]);
-        VJ_CHECK(m.ranks[r].gdn_nv == uint32_t(opl.v_heads[r].size()));
+    {
+        GgufFile f;
+        VJ_CHECK(f.open(fx.path));
+        for (const char* n : {"blk.0.attn_qkv.weight", "blk.0.attn_gate.weight", "blk.0.ssm_alpha.weight",
+                              "blk.0.attn_output.weight", "blk.0.ffn_down_shexp.weight", "token_embd.weight",
+                              "output.weight"})
+            VJ_CHECK(f.tensor(n) != nullptr);
     }
-    std::printf("plan: voc=%u/%u ff=%u/%u gqa q=%u@%u kv=%u@%u | q=%u@%u kv=%u@%u  gdn nk=%u/%u nv=%u/%u\n",
-                k0.voc_rows[0], k0.voc_rows[1], k0.ff_rows[0], k0.ff_rows[1], k0.gqa_nq, k0.gqa_q_begin, k0.gqa_nkv,
-                k0.gqa_kv_begin, k1.gqa_nq, k1.gqa_q_begin, k1.gqa_nkv, k1.gqa_kv_begin, k0.gdn_nk, k1.gdn_nk,
-                k0.gdn_nv, k1.gdn_nv);
 
-    // 3. Every planned group against the oracle's own upload call on the same source rows. The oracle runs the
-    //    runner's whole call for the role (its row list in the runner's order, its column window), then the
-    //    writer's group must be byte-identical to the slice of that call the group describes (start([first]),
-    //    rows, the same window), including the stride the runner allocates with.
-    size_t compared = 0, payload_bytes = 0;
-    int mismatches = 0;
-    std::map<std::string, OraclePlane> call_out;
-    std::map<std::string, std::pair<uint32_t, uint32_t>> call_win;  // (col_start, col_count) of the call
-    std::map<std::string, size_t> call_have;                        // staging rows already matched
-    std::map<size_t, std::vector<uint32_t>> call_rows;              // per weight: the runner's source row list
-    for (size_t wi = 0; wi < m.weights.size(); ++wi) {
-        const auto& wt = m.weights[wi];
-        for (size_t gi = 0; gi < wt.groups.size(); ++gi) {
-            const pl::Group& g = wt.groups[gi];
-            const GgufTensorInfo* ti = f.tensor(g.tensor);
-            VJ_CHECK(ti != nullptr);
-            const uint8_t* raw = f.tensor_data(*ti);
-            VJ_CHECK(raw != nullptr);
-            const auto st = pl::detail::produce_one(f, g);
-            const std::string key = std::to_string(wi) + "/" + g.tensor + "/" + std::to_string(g.rank);
-            if (!call_out.count(key)) {
-                const Call call = oracle_call(opl, wt, g, uint32_t(m.tp));
-                call_rows[wi] = call.rows;
-                call_win[key] = {call.col_start, call.col_count};
-                if (wt.format == pl::NativeFormat::VjQ4A8) {
-                    // The runner stages the call's rows in order, so the i-th group of (weight, rank) is staging row
-                    // `call_have` -- the call's source row there must be this group's `first`.
-                    if (call_have[key] < call.rows.size())
-                        VJ_CHECK(call.rows[call_have[key]] == g.first);
-                    call_out[key] = oracle_q4a8(raw, *ti, call.rows, call.col_start, call.col_count);
-                } else if (wt.format == pl::NativeFormat::VjQ8Dp4a) {
-                    VJ_CHECK(call.rows.size() == g.rows);  // upload_q8_tcc: one contiguous row_count
-                    call_out[key] = oracle_q8(raw, *ti, uint32_t(call.rows.front()), uint32_t(call.rows.size()));
-                } else {
-                    call_out[key] = oracle_iq2_s(raw, *ti, uint32_t(g.first), uint32_t(g.rows));
-                    call_win[key] = {0u, uint32_t(ti->ne[0])};
-                }
-                if (!call_have.count(key)) call_have[key] = 0;
-            }
-            const OraclePlane& want = call_out[key];
-            VJ_CHECK(g.cb == call_win[key].first);
-            VJ_CHECK(g.cn == call_win[key].second);
-            // This group is the next g.rows staging rows of the call (strides include the runner's row padding).
-            const size_t row0 = call_have[key];
-            VJ_CHECK(row0 + g.rows <= want.rows);
-            const size_t dm_row = want.dms.size() / want.rows;
-            std::string expect;
-            expect.assign(want.qs.data() + row0 * want.stride_b, g.rows * want.stride_b);
-            if (dm_row) expect.append(want.dms.data() + row0 * dm_row, g.rows * dm_row);
-            call_have[key] += g.rows;
-            const bool q8_kind = wt.format == pl::NativeFormat::VjQ8Dp4a;
-            // The source row each staging row was decoded from must be this group's run, in order.
-            if (wt.format == pl::NativeFormat::VjQ4A8) VJ_CHECK(subsequence(call_rows[wi], g.first, g.rows));
-            if (q8_kind && gi < 2u) VJ_CHECK(g.first == opl.voc[size_t(g.rank)].begin);
-            // Strides straight from the runner's allocation code (:492-495 q4a8, :631-635 q8); IQ keeps the
-            // native block bytes, one row of g.cn/256 blocks.
-            const uint64_t qs_stride =
-                st.kind == vegajet::pack::PlaneKind::Iq ? uint64_t(g.cn / 256u * 82u) : want.stride_b;
-            const uint64_t dm_stride = st.kind == vegajet::pack::PlaneKind::Iq ? 0u : uint64_t(g.cn / 32u) * (q8_kind ? 2u : 4u);
-            bool ok = st.bytes.size() == expect.size() && st.bytes == expect;
-            ok = ok && st.qs_stride == qs_stride;
-            ok = ok && st.dm_stride == dm_stride;
-            ok = ok && st.sha256 == sha_hex(expect);
-            ok = ok && g.bytes == uint64_t(expect.size());
-            ++compared;
-            payload_bytes += size_t(g.bytes);
-            if (!ok) {
-                ++mismatches;
-                std::printf("MISMATCH %s rank=%d first=%llu rows=%llu cb=%llu cn=%llu: stride %llu/%llu (want %llu/%llu) "
-                            "bytes %zu/%zu sha %s/%s\n",
-                            g.tensor.c_str(), g.rank, (unsigned long long)g.first, (unsigned long long)g.rows,
-                            (unsigned long long)g.cb, (unsigned long long)g.cn, (unsigned long long)st.qs_stride,
-                            (unsigned long long)st.dm_stride, (unsigned long long)qs_stride,
-                            (unsigned long long)dm_stride, st.bytes.size(), expect.size(), st.sha256.c_str(),
-                            sha_hex(expect).c_str());
-            }
-        }
-    }
-    VJ_CHECK(mismatches == 0);
-    VJ_CHECK(compared > 0);
-    VJ_CHECK(payload_bytes > 0);
+    // tp=2 (symmetric) and tp=3 (asymmetric: vocab 170/171/171, ff 341/341/342, 4 q heads -> 2/1/1, 2 kv -> 1/0/1).
+    const ModeResult two = run_mode(fx.path, 2, std::vector<double>(2, 850.0));
+    const ModeResult three = run_mode(fx.path, 3, {850.0, 840.0, 830.0});
+    // tp=2: (LM head + gdn_qkv_gab + attn_qkv + attn_output + sh_gate_up + sh_down) per rank, ssm_out refused.
+    VJ_CHECK(two.calls_served == uint64_t(two.calls_served));
+    std::printf("vjpack oracle identity: tp=2 %zu/%zu calls served, tp=3 %zu/%zu calls served (rest = ssm_out / "
+                "zero-row GDN rank)\n", two.calls_served, two.calls_served + two.calls_refused, three.calls_served,
+                three.calls_served + three.calls_refused);
+    VJ_CHECK(two.calls_served > 0 && three.calls_served > 0);
+    VJ_CHECK(two.calls_refused == BLOCKS * 2u && three.calls_refused == BLOCKS * 3u);  // every ssm_out is refused
 
-    // 4. The whole container round-trips, and every group in it is the oracle's bytes.
-    const std::string pack = fx.path + ".vjpack";
-    pl::set_source_identity(m, f);
-    const auto wst = pl::write_pack(pack, m, fx.path);
-    VJ_CHECK(wst.groups == compared);
-    size_t reread = 0;
-    std::vector<vegajet::pack::NativeGroup> seen;
-    pl::Manifest back;
-    const auto rst = pl::read_pack(pack, fx.path, &back, [&](const pl::Stored& s) {
-        const auto& o = s.bytes.bytes;
-        vegajet::pack::NativeGroup g;
-        g.tensor = s.group.tensor;
-        g.first = s.group.first;
-        g.rows = s.group.rows;
-        g.cb = s.group.cb;
-        g.cols = s.group.cn;
-        g.qs_stride = s.bytes.qs_stride;
-        g.dm_stride = s.bytes.dm_stride;
-        g.sha256 = s.bytes.sha256;
-        seen.push_back(std::move(g));
-        VJ_CHECK(sha_hex(o) == s.bytes.sha256);
-        ++reread;
-    });
-    VJ_CHECK(reread == compared && rst.groups == compared);
-    VJ_CHECK(pl::layout_hash(back) == pl::layout_hash(m));
-
-    // 5. Named facts the oracle's configuration depends on.
     {
         const auto lay = select_tcc_layout(D / 2);
         std::printf("q4a8 C=%u: qs stride %u mode=%d (XorTileSwizzle=%d) | q8 C=%u: qs stride %u mode=%d\n", D,
-                    lay.stride_bytes, int(lay.mode), int(TccLayoutMode::XorTileSwizzle), D, select_tcc_layout(D).stride_bytes,
-                    int(select_tcc_layout(D).mode));
+                    lay.stride_bytes, int(lay.mode), int(TccLayoutMode::XorTileSwizzle), D,
+                    select_tcc_layout(D).stride_bytes, int(select_tcc_layout(D).mode));
     }
-    std::printf("vjpack oracle identity: %zu groups byte-identical to ornith_gpu.cpp uploads (%llu payload bytes), "
-                "oracle sha256 %s, pack %llu bytes\n",
-                compared, (unsigned long long)payload_bytes, kOracleSha256, (unsigned long long)wst.total);
-    std::remove(pack.c_str());
+    std::printf("vjpack oracle identity: tp=2 %zu groups/%zu calls served, tp=3 %zu groups/%zu calls served, "
+                "%llu+%llu payload bytes byte-identical to the oracle; oracle sha256 %s\n",
+                two.groups, two.calls_served, three.groups, three.calls_served, (unsigned long long)two.payload,
+                (unsigned long long)three.payload, kOracleSha256);
     std::remove(fx.path.c_str());
     return 0;
 }

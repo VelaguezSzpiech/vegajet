@@ -31,6 +31,9 @@ using V = json::Value;
 using QT = quant::DiskQuantType;
 
 constexpr char kMagic[] = "VJPACK\r\n";
+// VJ-201 pack format 3: a group may join several upload segments ("calls"); format 2 packs are refused, never
+// reinterpreted.
+constexpr uint32_t kPackFormat = 3;
 constexpr size_t kHeaderBytes = 24;
 constexpr size_t kShaBytes = bundle::kSha256Bytes;
 constexpr uint64_t kMaxManifestBytes = 64ull << 20;
@@ -223,9 +226,12 @@ uint64_t packed_row(NativeFormat f, uint32_t type, uint64_t cols) {
 }
 
 // --------------------------------------------------------------------------------------------- builder
+// One Weight per upload CALL family (head row run, GDN qkv+gab fused call, GQA q/k/v fused call, ssm_out,
+// shared gate+up fused call, shared down, LM head); each Weight's groups are that call's groups, one per rank.
 struct B {
     Weight w;
     const GgufTensorInfo* t = nullptr;
+    int rank = -1;
 
     B(const GgufTensorInfo& tensor, Target target, NativeFormat f, const std::string& role,
       uint32_t layer = UINT32_MAX)
@@ -235,40 +241,76 @@ struct B {
         w.role = role;
         w.layer = layer;
     }
-    // One group == one oracle upload call: `tensor` rows [first, first+rows) gathered in exactly the order
-    // the runner passes them, packed over the whole source row (`cn` 0 = every column) or the contiguous
-    // source column window [cb, cb+cn).
-    void one(int rank, uint64_t first, uint64_t row_count, uint64_t cb = 0, uint64_t cn = 0) {
+    // One segment of this call: rows [first, first+rows) of the builder's tensor over window [cb, cb+cn)
+    // (cn 0: every column).
+    Segment run(uint64_t first, uint64_t row_count, uint64_t cb = 0, uint64_t cn = 0) const {
+        Segment sg;
+        sg.tensor = t->name;
+        sg.source_type = t->type;
+        sg.rank = rank;
+        sg.first = first;
+        sg.rows = row_count;
+        sg.cb = cb;
+        sg.cn = cn ? cn : t->ne[0];
+        if (!row_count) refuse("empty segment for " + t->name + " first=" + std::to_string(first));
+        if (!sg.cn) refuse("empty column window for " + t->name);
+        return sg;
+    }
+    // The same rows as an explicit list, in the runner's upload order.
+    Segment list(const std::vector<uint32_t>& idx, uint64_t cb = 0, uint64_t cn = 0) const {
+        // An empty list is the runner's zero-row source (a rank the plan gives no GDN work): a real segment with
+        // no rows, recorded so the call matches exactly.
+        if (idx.empty()) {
+            Segment sg;
+            sg.tensor = t->name;
+            sg.source_type = t->type;
+            sg.rank = rank;
+            sg.cn = cn ? cn : t->ne[0];
+            return sg;
+        }
+        Segment sg = run(idx.front(), idx.size(), cb, cn);
+        sg.src_rows = idx;
+        return sg;
+    }
+    // One group = one upload call: the call's segments in call order, packed as the weight's format over each
+    // segment's window. The runner allocates ONE column count per upload call (C is the first source's), so every
+    // segment of a group must carry the same width; a mixed-width call is refused here, never half-packed.
+    void emit(std::vector<Segment> segs) {
+        if (segs.empty()) refuse("group without a segment in " + w.role);
         Group g;
-        g.tensor = t->name;
-        g.format = w.format;
-        g.source_type = t->type;
         g.rank = rank;
-        g.first = first;
-        g.rows = row_count;
-        g.cb = cb;
-        g.cn = cn ? cn : t->ne[0];
-        if (!row_count) refuse("empty group for " + t->name + " rank=" + std::to_string(rank) + " first=" +
-                          std::to_string(first) + " cn=" + std::to_string(g.cn));
-        g.bytes = mul(row_count, packed_row(w.format, t->type, g.cn));
+        g.format = w.format;
+        g.tensor = segs.front().tensor;
+        g.source_type = segs.front().source_type;
+        g.cn = segs.front().cn;
+        g.col_list = segs.front().col_list;
+        uint64_t rows = 0, bytes = 0, pos = 0;
+        for (auto& sg : segs) {
+            if (!sg.cn) refuse("empty column window in " + w.role);
+            if (sg.cn != g.cn) refuse("mixed column widths in one upload call for " + w.role);
+            sg.pos = pos;
+            pos += sg.rows;
+            rows += sg.rows;
+            bytes = add(bytes, mul(sg.rows, packed_row(w.format, sg.source_type, sg.cn)));
+        }
+        if (!rows) refuse("group without rows in " + w.role);
+        g.first = segs.front().first;
+        g.rows = rows;
+        g.cb = segs.front().cb;
+        g.bytes = bytes;
+        g.segs = std::move(segs);
         w.rank_bytes = add(w.rank_bytes, g.bytes);
         w.groups.push_back(std::move(g));
     }
-    // A row list the oracle passes as one concatenation (gdn_v_heads: cardinality values, gdn_v_rows /
-    // gdn_qkv_rows / gqa head ranges / the shared-expert rows of one rank) is staged as run groups: consecutive
-    // source rows become one group, so the runner copies each run into consecutive destination rows.
-    void push_rows(const std::vector<uint32_t>& idx, int rank) {
-        for (size_t i = 0; i < idx.size();) {
-            size_t j = i + 1;
-            while (j < idx.size() && idx[j] == idx[j - 1] + 1) ++j;
-            if (j - i > 1) {  // a run the runner's copy holds contiguously
-                one(rank, idx[i], j - i);
-                i = j;
-            } else {
-                one(rank, idx[i], 1);  // single row: keep the per-row provenance (deterministic plan order)
-                ++i;
-            }
-        }
+    // A plain call: one segment.
+    void one(int r, uint64_t first, uint64_t row_count, uint64_t cb = 0, uint64_t cn = 0) {
+        rank = r;
+        emit({run(first, row_count, cb, cn)});
+    }
+    // A row list the runner stages in order (gdn_qkv_rows / gdn_v_rows / gdn_v_heads) is one list segment.
+    void push_rows(const std::vector<uint32_t>& idx, int r) {
+        rank = r;
+        emit({list(idx)});
     }
     Weight finish() { return std::move(w); }
 };
@@ -291,9 +333,11 @@ std::vector<uint8_t> recurrence(const GgufFile& f, uint32_t blocks) {
     std::vector<uint8_t> out(blocks, 0);
     for (uint32_t il = 0; il < blocks; ++il) {
         const std::string p = "blk." + std::to_string(il) + ".";
+        // GDN-only or attention-only blocks; a block carrying BOTH families (the identity fixture keeps one of each
+        // in every block so one band holds both call shapes) is planned as GDN and also gets its attention calls.
         const bool gdn = f.tensor(p + "ssm_alpha.weight") != nullptr;
         const bool attn = f.tensor(p + "attn_q.weight") != nullptr;
-        if (gdn == attn) refuse("block " + std::to_string(il) + " must be GDN-only or attention-only");
+        if (!gdn && !attn) refuse("block " + std::to_string(il) + " has neither a GDN nor an attention block");
         out[il] = gdn ? 1 : 0;
     }
     return out;
@@ -352,78 +396,77 @@ Split Split::compute(const Manifest& m) {
     return s;
 }
 
-Weight concat(std::vector<Weight> parts) {
-    if (parts.empty()) refuse("empty weight");
-    Weight out = std::move(parts[0]);
-    for (size_t i = 1; i < parts.size(); ++i) {
-        out.groups.insert(out.groups.end(), parts[i].groups.begin(), parts[i].groups.end());
-        out.rank_bytes = add(out.rank_bytes, parts[i].rank_bytes);
-    }
-    return out;
-}
-
-StoredGroup produce_one(GgufFile& f, const Group& g) {
-    const auto* t = need(f, g.tensor);
+namespace {
+// One source row decoded to f32 and cut to [cb, cb+cn), the staging row every producer starts from.
+void decode_window(GgufFile& f, const std::string& tensor, uint64_t row, uint64_t cb, uint64_t cn, std::vector<float>& out) {
+    const auto* t = need(f, tensor);
+    if (!t->ne[0] || cb + cn > t->ne[0]) refuse("column window outside " + tensor);
+    if (row >= t->ne[1]) refuse("row id outside " + tensor + ": " + std::to_string(row));
     const auto* base = f.tensor_data(*t);
     if (!base) refuse(f.error());
     const uint64_t rb = row_bytes_source(*t);
-    const uint64_t n = mul(g.rows, rb), off = mul(g.first, rb);
-    const uint8_t* src = base + off;
-    struct Release {
-        GgufFile& f;
-        const uint8_t* p;
-        uint64_t n;
-        ~Release() { f.release(p, n); }
-    } release{f, src, n};
+    std::vector<float> full(uint32_t(t->ne[0]));
+    struct Release { GgufFile& f; const uint8_t* p; uint64_t n; ~Release() { f.release(p, n); } } release{f, base + row * rb, rb};
+    quant::DecoderRegistry::instance().decode_row_f32(static_cast<QT>(t->type), base + row * rb, full.data(),
+                                                      uint64_t(t->ne[0]));
+    out.assign(full.begin() + int64_t(cb), full.begin() + int64_t(cb + cn));
+}
+} // namespace
+
+// One group's planes, exactly as the runner's upload call allocates them: row r of the staging array is the row
+// of the segment covering r (segs[k].pos .. + rows), decoded to f32 and cut to that segment's column window.
+// Segments of different tensors decode from their own tensor; the group has one column width, so one stride.
+StoredGroup produce_one(GgufFile& f, const Group& g) {
+    if (g.segs.empty()) refuse("group without a segment for " + g.tensor);
     if (g.rows > UINT32_MAX || g.cn > UINT32_MAX || g.cb > UINT32_MAX) refuse("group geometry exceeds uint32");
-    if (g.rows == 0 || g.cn == 0) refuse("empty group for " + g.tensor);
-    // Every read path below decodes one full source row (whole columns), so the column window must lie inside it.
-    if (!t->ne[0] || g.cn > t->ne[0] || g.cb > t->ne[0] - g.cn)
-        refuse("column window outside " + g.tensor + " cb=" + std::to_string(g.cb) + " cn=" + std::to_string(g.cn) +
-               " ne0=" + std::to_string(t->ne[0]));
-    const auto rows = uint32_t(g.rows), cols = uint32_t(g.cn);
-    const QT type = static_cast<QT>(t->type);
-    if (uint64_t(g.cb) + g.cn > t->ne[0]) refuse("column window outside " + g.tensor);
+    const uint32_t rows = uint32_t(g.rows), cols = uint32_t(g.cn);
+    if (!rows || !cols) refuse("empty group for " + g.tensor);
+    if (g.format == NativeFormat::VjIqPacked) {
+        // The runner's split-plane sorts move native block bytes (ornith_gpu.cpp:1836-1866, 2038-2100): no
+        // decode, no requantization. Only a single contiguous run is meaningful.
+        if (g.segs.size() != 1u || g.segs.front().list()) refuse("IQ group must be one contiguous run: " + g.tensor);
+        const auto* t = need(f, g.tensor);
+        const auto* base = f.tensor_data(*t);
+        if (!base) refuse(f.error());
+        const uint64_t rb = row_bytes_source(*t), off = mul(g.first, rb), n = mul(rows, rb);
+        struct Release { GgufFile& f; const uint8_t* p; uint64_t n; ~Release() { f.release(p, n); } } release{f, base + off, n};
+        const auto iq = quant::repack_to_vj_iq(static_cast<QT>(t->type), base + off, rows, cols);
+        StoredGroup out = store_iq(iq.scale_plane, iq.sign_plane, iq.index_plane, rows);
+        if (out.bytes.size() != g.bytes) refuse("packed size mismatch for " + g.tensor);
+        return out;
+    }
+    const uint32_t nb = cols / 32u;
+    const uint32_t qs_stride = uint32_t(g.format == NativeFormat::VjQ4A8 ? q4a8_qs_stride(cols) : q8_qs_stride(cols));
+    std::vector<uint8_t> qs(size_t(rows) * qs_stride, 0);
+    std::vector<float> sub;
+    std::vector<uint32_t> seg_rows;
+    seg_rows.reserve(g.segs.size());
     StoredGroup out;
-    switch (g.format) {
-        case NativeFormat::VjQ4A8: {
-            // upload_fused_q4a8_tcc (ornith_gpu.cpp:490-576), default configuration: every source row is
-            // decoded to f32, cut to the source column window, then requantized per 32-element block.
-            const uint32_t qs_stride = uint32_t(q4a8_qs_stride(cols)), nb = uint32_t(q4a8_dm_row_u32(cols));
-            std::vector<uint8_t> qs(size_t(rows) * qs_stride, 0);
-            std::vector<uint32_t> dm(size_t(rows) * nb, 0);
-            std::vector<float> row(uint32_t(t->ne[0]));  // decoded full source row, then windowed
-            for (uint32_t r = 0; r < rows; ++r) {
-                quant::DecoderRegistry::instance().decode_row_f32(
-                    type, src + uint64_t(r) * rb, row.data(), uint64_t(t->ne[0]));
-                quant::quantize_q4a8_row(row.data() + g.cb, qs.data() + size_t(r) * qs_stride,
-                                         dm.data() + size_t(r) * nb, cols);
+    if (g.format == NativeFormat::VjQ4A8) {
+        std::vector<uint32_t> dm(size_t(rows) * nb, 0);
+        for (const auto& sg : g.segs) {
+            seg_rows.push_back(uint32_t(sg.rows));
+            for (uint32_t i = 0; i < uint32_t(sg.rows); ++i) {
+                const uint64_t sr = sg.list() ? uint64_t(sg.src_rows[i]) : sg.first + i;
+                decode_window(f, sg.tensor, sr, sg.cb, cols, sub);
+                const uint32_t dst = uint32_t(sg.pos + i);
+                quant::quantize_q4a8_row(sub.data(), qs.data() + size_t(dst) * qs_stride, dm.data() + size_t(dst) * nb, cols);
             }
-            out = store_q4a8(qs, dm, rows);
-            break;
         }
-        case NativeFormat::VjQ8Dp4a: {
-            // upload_q8_tcc (ornith_gpu.cpp:620-669): whole row, symmetric int8 per 32-element block.
-            const uint32_t qs_stride = uint32_t(q8_qs_stride(cols)), nb = uint32_t(cols / 32u);
-            std::vector<int8_t> qs(size_t(rows) * qs_stride, 0);
-            std::vector<uint16_t> ds(size_t(rows) * nb, 0);
-            std::vector<float> row(uint32_t(t->ne[0]));  // decoded full source row, then windowed
-            for (uint32_t r = 0; r < rows; ++r) {
-                quant::DecoderRegistry::instance().decode_row_f32(
-                    type, src + uint64_t(r) * rb, row.data(), uint64_t(t->ne[0]));
-                quant::quantize_q8_row(row.data() + g.cb, reinterpret_cast<int8_t*>(qs.data() + size_t(r) * qs_stride),
-                                       ds.data() + size_t(r) * nb, cols);
+        out = store_q4a8(qs, dm, rows, g.segs.size() > 1 ? seg_rows : std::vector<uint32_t>{});
+    } else {
+        std::vector<int8_t> qs8(size_t(rows) * qs_stride, 0);
+        std::vector<uint16_t> ds(size_t(rows) * nb, 0);
+        for (const auto& sg : g.segs) {
+            seg_rows.push_back(uint32_t(sg.rows));
+            for (uint32_t i = 0; i < uint32_t(sg.rows); ++i) {
+                const uint64_t sr = sg.list() ? uint64_t(sg.src_rows[i]) : sg.first + i;
+                decode_window(f, sg.tensor, sr, sg.cb, cols, sub);
+                const uint32_t dst = uint32_t(sg.pos + i);
+                quant::quantize_q8_row(sub.data(), qs8.data() + size_t(dst) * qs_stride, ds.data() + size_t(dst) * nb, cols);
             }
-            out = store_q8(qs, ds, rows);
-            break;
         }
-        case NativeFormat::VjIqPacked: {
-            // The runner's split-plane sorts (ornith_gpu.cpp:1836-1866 for IQ2_S Gate+Up, 2038-2100 for
-            // IQ3_XXS Down) move native block bytes, never re-quantize: the lossless split.
-            auto p = quant::repack_to_vj_iq(type, src, rows, cols);
-            out = store_iq(p.scale_plane, p.sign_plane, p.index_plane, rows);
-            break;
-        }
+        out = store_q8(qs8, ds, rows, g.segs.size() > 1 ? seg_rows : std::vector<uint32_t>{});
     }
     if (out.bytes.size() != g.bytes) refuse("packed size mismatch for " + g.tensor);
     return out;
@@ -535,43 +578,56 @@ Manifest plan(const GgufFile& f, const PlanOptions& po) {
         for (uint32_t il = 0; il < m.blocks; ++il) {
             const std::string p = "blk." + std::to_string(il) + ".";
             const bool gdn = m.recurrent[il] != 0;
+            const bool attn = f.tensor(p + "attn_q.weight") != nullptr;
             for (uint32_t r = 0; r < m.tp; ++r) {
                 const int rank = int(r);
                 const auto& aq = sp.gqa.gpus[r].q_heads;
                 // ornith_gpu.cpp:1789-1790: kv_heads.begin is a head id on the head-parallel path and a plain
                 // cardinality on the sequence-sharded one; the row math multiplies by 256 heads either way.
                 const bool kv_seq = sp.gqa.mode == shard::AttnShardMode::SequenceSharded;
+                // ornith_gpu.cpp:1628-1631 -> :1961-1963: the rank's own kv_heads range, whatever its q range is.
                 const uint32_t kv_beg = kv_seq ? uint32_t(r * (m.n_head_kv / m.tp)) : uint32_t(sp.gqa.gpus[r].kv_heads.begin);
                 const uint32_t kv_n = kv_seq ? (m.n_head_kv / m.tp) : uint32_t(sp.gqa.gpus[r].kv_heads.size());
                 if (gdn) {
-                    // ornith_gpu.cpp:1771-1778: one upload per (rank, layer): attn_qkv rows, then the attn_gate
-                    // rows. ssm_alpha / ssm_beta take gdn_v_heads[g] as ROW ids (:1775-1776), i.e. rows 0..nk-1
-                    // of ssm_alpha / ssm_beta instead of the rank's head rows (v_heads[g]); the pack stores what
-                    // the runner builds, not what it meant.
-                    std::vector<Weight> parts;
-                    {
-                        const auto& t = *need(f, p + "attn_qkv.weight");
-                        if (t.ne[0] != D) refuse(p + "attn_qkv.weight is not D wide");
-                        check_decoder(t.type, D, t.name);
-                        B b(t, Target::Trunk, NativeFormat::VjQ4A8, "gdn_qkv", il);
-                        b.push_rows(sp.qkv_rows[r], rank);
-                        parts.push_back(b.finish());
+                    // ornith_gpu.cpp:1771-1778: ONE upload call per (rank, layer) with four sources joined in call
+                    // order: the rank's attn_qkv rows, the attn_gate rows, then ssm_alpha / ssm_beta as plain row
+                    // lists. ssm_alpha / ssm_beta take gdn_v_heads[g] as ROW ids (:1775-1776), i.e. rows 0..nv-1
+                    // of each tensor; the pack stores what the runner builds, not what it meant.
+                    const auto& tq = *need(f, p + "attn_qkv.weight");
+                    const auto& tg = *need(f, p + "attn_gate.weight");
+                    const auto& ta = *need(f, p + "ssm_alpha.weight");
+                    const auto& tb = *need(f, p + "ssm_beta.weight");
+                    for (const auto* t : {&tq, &tg, &ta, &tb}) {
+                        if (t->ne[0] != D) refuse(p + t->name + " is not D wide");
+                        check_decoder(t->type, D, t->name);
                     }
-                    {
-                        const auto& t = *need(f, p + "attn_gate.weight");
-                        if (t.ne[0] != D) refuse(p + "attn_gate.weight is not D wide");
-                        check_decoder(t.type, D, t.name);
-                        B b(t, Target::Trunk, NativeFormat::VjQ4A8, "gdn_gab", il);
-                        b.push_rows(sp.v_rows[r], rank);
-                        parts.push_back(b.finish());
+                    // A rank this plan gives no GDN k group reaches the same call with every row list empty: the
+                    // runner stages zero rows, so the call has nothing to upload and nothing to pack. It stays on
+                    // the source path (plan_call reports "not-in-pack" for it); nothing is half-packed.
+                    if (sp.qkv_rows[r].empty()) {
+                        if (!sp.v_rows[r].empty()) refuse("gdn rank " + std::to_string(r) + " has V rows but no K rows");
+                        const auto& so = *need(f, p + "ssm_out.weight");
+                        check_decoder(so.type, D, so.name);
+                        continue;
                     }
-                    owned.push_back(concat(std::move(parts)));
+                    std::vector<Segment> segs;
+                    { B b(tq, Target::Trunk, NativeFormat::VjQ4A8, "gdn_qkv", il); b.rank = rank; segs.push_back(b.list(sp.qkv_rows[r])); }
+                    { B b(tg, Target::Trunk, NativeFormat::VjQ4A8, "gdn_gab", il); b.rank = rank; segs.push_back(b.list(sp.v_rows[r])); }
+                    { B b(ta, Target::Trunk, NativeFormat::VjQ4A8, "gdn_alpha", il); b.rank = rank; segs.push_back(b.list(sp.v_heads[r])); }
+                    { B b(tb, Target::Trunk, NativeFormat::VjQ4A8, "gdn_beta", il); b.rank = rank; segs.push_back(b.list(sp.v_heads[r])); }
+                    B call(tq, Target::Trunk, NativeFormat::VjQ4A8, "gdn_qkv_gab", il);
+                    call.rank = rank;
+                    call.emit(std::move(segs));
+                    owned.push_back(call.finish());
                     // ornith_gpu.cpp:1779-1781: ssm_out takes all D rows with the rank's explicit head column
-                    // list, which is not a contiguous window.
+                    // list, which is not a contiguous window (the pack refuses the call rather than guess).
                     const auto& so = *need(f, p + "ssm_out.weight");
                     check_decoder(so.type, D, so.name);
-                } else {
-                    std::vector<Weight> parts;
+                }
+                if (attn) {
+                    // ornith_gpu.cpp:1787-1791: ONE upload call per (rank, layer) with q, k, v joined.
+                    if (aq.size() == 0u && kv_n == 0u) continue;  // no q, no kv: zero rows, nothing to pack
+                    std::vector<Segment> segs;
                     for (int w = 0; w < 3; ++w) {
                         const char* name = w == 0 ? "attn_q.weight" : w == 1 ? "attn_k.weight" : "attn_v.weight";
                         const auto& t = *need(f, p + name);
@@ -579,11 +635,15 @@ Manifest plan(const GgufFile& f, const PlanOptions& po) {
                         check_decoder(t.type, D, t.name);
                         const uint32_t per_head = w == 0 ? 512u : 256u;
                         B b(t, Target::Trunk, NativeFormat::VjQ4A8, "attn_qkv", il);
-                        if (w == 0) b.one(rank, aq.begin * per_head, aq.size() * per_head);
-                        else b.one(rank, kv_beg * per_head, kv_n * per_head);
-                        parts.push_back(b.finish());
+                        b.rank = rank;
+                        if (w == 0) segs.push_back(b.run(aq.begin * per_head, aq.size() * per_head));
+                        else segs.push_back(b.run(kv_beg * per_head, kv_n * per_head));
                     }
-                    owned.push_back(concat(std::move(parts)));
+                    const auto& tq = *need(f, p + "attn_q.weight");
+                    B call(tq, Target::Trunk, NativeFormat::VjQ4A8, "attn_qkv", il);
+                    call.rank = rank;
+                    call.emit(std::move(segs));
+                    owned.push_back(call.finish());
                     // ornith_gpu.cpp:1793-1795: attn_output takes all D rows with the rank's contiguous q-head
                     // column window.
                     const auto& ao = *need(f, p + "attn_output.weight");
@@ -593,23 +653,30 @@ Manifest plan(const GgufFile& f, const PlanOptions& po) {
                     if (uint64_t(aq.begin + aq.size()) * 256u > ao.ne[0])
                         refuse(p + "attn_output.weight is narrower than the rank's q-head window");
                     check_decoder(ao.type, ao.ne[0], ao.name);
+                    // attn_output takes the rank's contiguous q-head window: a rank with no q head (tp=3 here) asks
+                    // for zero columns, and the frozen runner stages a zero-byte plane for it - nothing to store.
+                    if (aq.size() == 0u) continue;
                     B b(ao, Target::Trunk, NativeFormat::VjQ4A8, "attn_output", il);
                     b.one(rank, 0, D, aq.begin * 256u, aq.size() * 256u);
                     owned.push_back(b.finish());
                 }
                 {
-                    // ornith_gpu.cpp:1828-1831: shared gate+up rows of this rank; 1832-1833: ffn_down takes all D
-                    // rows with this rank's shared-expert column window [ff_begin, ff_begin + ff_rows).
-                    std::vector<Weight> parts;
-                    for (const char* name : {"ffn_gate_shexp.weight", "ffn_up_shexp.weight"}) {
-                        const auto& t = *need(f, p + name);
-                        if (t.ne[0] != D) refuse(std::string(p) + name + " is not D wide");
-                        check_decoder(t.type, D, t.name);
-                        B b(t, Target::Trunk, NativeFormat::VjQ4A8, "sh_gate_up", il);
-                        b.one(rank, sp.ff[r].begin, sp.ff[r].size());
-                        parts.push_back(b.finish());
+                    // ornith_gpu.cpp:1828-1831: ONE upload call with the shared gate and up rows of this rank
+                    // joined; 1832-1833: ffn_down takes all D rows with this rank's shared-expert column window.
+                    const auto& tg = *need(f, p + "ffn_gate_shexp.weight");
+                    const auto& tu = *need(f, p + "ffn_up_shexp.weight");
+                    for (const auto* t : {&tg, &tu}) {
+                        if (t->ne[0] != D) refuse(p + t->name + " is not D wide");
+                        check_decoder(t->type, D, t->name);
                     }
-                    owned.push_back(concat(std::move(parts)));
+                    // Both sources are the runner's iota_range of the rank's shared rows (:1985-1986): run segments.
+                    std::vector<Segment> segs;
+                    { B b(tg, Target::Trunk, NativeFormat::VjQ4A8, "sh_gate_up", il); b.rank = rank; segs.push_back(b.run(sp.ff[r].begin, sp.ff[r].size())); }
+                    { B b(tu, Target::Trunk, NativeFormat::VjQ4A8, "sh_gate_up", il); b.rank = rank; segs.push_back(b.run(sp.ff[r].begin, sp.ff[r].size())); }
+                    B call(tg, Target::Trunk, NativeFormat::VjQ4A8, "sh_gate_up", il);
+                    call.rank = rank;
+                    call.emit(std::move(segs));
+                    owned.push_back(call.finish());
                     const auto& sd = *need(f, p + "ffn_down_shexp.weight");
                     check_decoder(sd.type, sd.ne[0], sd.name);
                     B b(sd, Target::Trunk, NativeFormat::VjQ4A8, "sh_down", il);
@@ -806,7 +873,7 @@ std::string render_manifest(const Manifest& m, const std::vector<PayloadPlan>& p
     const std::string layout = layout_hash(m);
     Os o;
     o.raw("{");
-    o.key("schema").num(2);
+    o.key("schema").num(3);
     o.key("model_hash").str(m.source_identity);
     o.key("hardware_hash").str(layout); // rank identity is bound by targets + tp + layout_hash
     o.key("plan_json").str("{}");
@@ -836,6 +903,7 @@ std::string render_manifest(const Manifest& m, const std::vector<PayloadPlan>& p
             NativeGroup ng;
             ng.tensor = g.tensor;
             ng.kind = pl[r].kind[i];
+            if (g.segs.size() > 1u) ng.kind = "fused";
             ng.source_type = g.source_type;
             ng.expert = g.expert;
             ng.offset = pl[r].offsets[i];
@@ -848,6 +916,18 @@ std::string render_manifest(const Manifest& m, const std::vector<PayloadPlan>& p
             ng.qs_stride = pl[r].qs_stride[i];
             ng.dm_stride = pl[r].dm_stride[i];
             ng.sha256 = pl[r].sha[i];
+            for (const auto& sg : g.segs) {
+                NativeGroupCall c;
+                c.tensor = sg.tensor;
+                c.kind = sg.list() ? "list" : "run";
+                c.seg = c.kind;
+                c.first = sg.first;
+                c.rows = sg.rows;
+                c.src_rows = sg.src_rows;
+                c.columns.emplace_back(sg.cb, sg.cn);
+                ng.calls.push_back(c);
+            }
+            ng.columns.assign(1, ng.calls.front());
             if (i) o.s += ',';
             append_group_json(o.s, ng);
             o.open_ = false; // append_group_json wrote a value: the next key needs a separator
@@ -879,7 +959,10 @@ Reader open_pack(const std::string& path) {
     uint8_t hdr[kHeaderBytes];
     pread_full(r.fd.n, hdr, sizeof(hdr), 0);
     if (std::memcmp(hdr, kMagic, 8) != 0) refuse("invalid .vjpack magic");
-    if (get_le(hdr + 8, 4) != 2) refuse("unsupported .vjpack version");
+    const uint64_t format = get_le(hdr + 8, 4);
+    if (format != kPackFormat)
+        refuse("pack format " + std::to_string(format) + " is not supported by this build (format " +
+               std::to_string(kPackFormat) + "); rewrite it with vj_pack_write");
     if (get_le(hdr + 12, 4) != cache::kPlannerVersion) refuse("planner version mismatch");
     const uint64_t mlen = get_le(hdr + 16, 8);
     if (!mlen || mlen > kMaxManifestBytes || mlen > end - kHeaderBytes) refuse("invalid manifest length");
@@ -990,7 +1073,7 @@ PackStats write_pack(const std::string& out_path, Manifest& m, const std::string
     }
     std::vector<char> head;
     head.insert(head.end(), kMagic, kMagic + 8);
-    put_le(head, 2, 4);
+    put_le(head, kPackFormat, 4);
     put_le(head, cache::kPlannerVersion, 4);
     put_le(head, manifest.size(), 8);
     head.insert(head.end(), manifest.begin(), manifest.end());

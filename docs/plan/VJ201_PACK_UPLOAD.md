@@ -1,41 +1,52 @@
 # VJ-201: .vjpack weight planes - what exists, and the one oracle hook left
 
-Status: the CPU side is complete and proved against the frozen runner. No GPU has executed a pack: every
-claim below is a CPU byte comparison plus the existing upload-bridge unit tests.
+Status: the CPU side is complete and proved against the frozen runner, and the hook serves the dense trunk.
+No GPU has executed a pack since the trunk widening: every claim below is a CPU byte comparison plus the
+upload-bridge unit tests. A rig A/B of the widened pack is the remaining VJ-201 evidence.
 
 ## What exists
 
 | Piece | Where | State |
 | --- | --- | --- |
-| Writer | `tools/vj_pack_write.cpp`, `core/autopack/planes.{hpp,cpp}`, `core/vjpack_write.cpp` | Writes `.vjpack` v2 (2 MiB rank blobs, 256-byte group offsets, trailing sha256, atomic rename). `--self-check` repacks every group twice; `--verify` re-reads a pack. |
+| Writer | `tools/vj_pack_write.cpp`, `core/autopack/planes.{hpp,cpp}`, `core/vjpack_write.cpp` | Writes `.vjpack` format 3 (2 MiB rank blobs, 256-byte group offsets, trailing sha256, atomic rename). Format 2 packs are refused by name. `--self-check` repacks every group twice; `--verify` re-reads a pack. |
 | Plane producers | `core/quant_repacker.{hpp,cpp}` (`quantize_q4a8_row`, `quantize_q8_row`), `repack_to_vj_iq` | Verbatim transcriptions of the runner's per-row quantizers (`ornith_gpu.cpp:507-530`, `:645-656`), compiled with `-ffp-contract=off`. |
-| Identity proof | `tests/test_vjpack_oracle_identity.cpp` (lane `cmake/lanes/vj201_pack.cmake`) | Re-runs the oracle's upload calls on real GGML Q4_K/Q8_0/IQ2_S blocks; 40/40 groups byte-identical, 45,481,984 payload bytes. Fails on any oracle change (`tools/oracle_freeze.sha256`, `d65a6aab...e6ceba5c`). |
+| Identity proof | `tests/test_vjpack_oracle_identity.cpp` (lane `cmake/lanes/vj201_pack.cmake`) | Re-runs the oracle's upload routines (multi-source fused calls, row lists, windows) on real GGML Q4_K/Q8_0/IQ2_S blocks at TP=2 and TP=3 (asymmetric); 20 groups per tp byte-identical, and every runner call the hook serves is re-checked against its plan's groups. Fails on any oracle change (`tools/oracle_freeze.sha256`). |
 | Verifier | `core/autopack/planes.cpp` (`read_pack`, `vj_pack_write --verify`) | Re-derives model identity and layout hash from the source GGUF, then every group digest. |
 | Streaming uploader | `core/vjpack_upload.cpp`, `include/vegajet/vjpack_upload.hpp` (`upload_vjpack`) | Bounded, chunked copy into a `DeviceUploadSink`, per-group and per-rank digest checks. |
 
 ### What the pack covers (and what it does not)
 
-Packed, each with the runner's own call geometry:
+One pack group is one runner upload call. A call that joins several `sources` (`gdn_qkv_gab`: attn_qkv +
+attn_gate + ssm_alpha + ssm_beta; `attn_qkv`: q + k + v; shared `ffn_gate_shexp` + `ffn_up_shexp`) is ONE "fused"
+group whose segments are those sources in call order, each recording its own tensor, row run or explicit row
+list, and column window. A call whose rows are a gathered list (the GDN branch passes `row_indices` lists) is one
+"list" group; a contiguous run is a "run" group.
 
-- **Trunk** - `attn_qkv` / `attn_q|k|v`, `attn_gate`, `ffn_gate_shexp`+`ffn_up_shexp`, `attn_output`
-  (q-head column window), `ffn_down_shexp` (shared-expert column window), as VJ_Q4_A8.
+Packed, each with the runner's own call geometry (`core/autopack/planes.cpp`):
+
+- **Trunk** - the GDN fused call, the GQA q/k/v fused call, `attn_output` (q-head column window),
+  `ssm_out` is NOT packed (explicit column list), the shared gate+up fused call and `ffn_down_shexp`
+  (shared-expert column window), all as VJ_Q4_A8.
 - **Head** - `token_embd` and `output.weight` per-rank vocab rows, as VJ_Q8_DP4A (the runner requires a
-  Q8_0 embedding table, `ornith_gpu.cpp:1616-1629`).
-- **GDN alpha/beta** - staged with the row ids the runner builds (head ids used as row ids, `:1775-1776`):
-  the pack stores what the runner uploads, not what it meant to upload. Fixing the oracle bug changes the
-  bytes; the identity test then fails until the writer follows.
+  Q8_0 embedding table, `ornith_gpu.cpp:1736-1751`).
+- **GDN alpha/beta** - part of the GDN fused call, staged with the row ids the runner builds (head ids used as
+  row ids, `:1929-1930`): the pack stores what the runner uploads, not what it meant to upload.
+
+A rank the planner gives no GDN work or no attention head stages zero rows for some of these calls; those calls
+are left unserved ("not-in-pack") and the report counts them.
 
 Left on the source path (refused, not half-packed):
 
-- `ssm_out` (explicit, non-contiguous head column list), `ssm_a`/`ssm_dt`/`ssm_conv1d`/norms/routers (F32/F16
-  copies), the nextn (`blk.48`) block, and every DOT8 / SUB4 / FWHT / `--dot8-ab` sidecar the runner derives
-  itself.
+- `ssm_out` (explicit, non-contiguous head column list - `Skip::NotIndexed`), the FR-Spec indexed LM head,
+  `ssm_a`/`ssm_dt`/`ssm_conv1d`/norms/routers (F32/F16 copies), the nextn (`blk.48`) block, and every DOT8 /
+  SUB4 / FWHT / `--dot8-ab` sidecar the runner derives itself.
 - `--targets experts`: the routed-expert stacks (`ffn_{gate,up}_exps` IQ2_S merged g/u, `ffn_down_exps`
   IQ3_XXS) go through the runner's own merged split-planar repacks (`q3_repack_gu_iq2s_rows`,
-  `dot8_repack_iq3xxs_rows*`), which interleave gate and up and depend on per-rank tile layout; there is no
-  oracle upload to be identical to yet. The plan refuses the target with that reason.
-- The whole plan refuses `ssm_alpha`/`ssm_beta` mapping to head ids it cannot address, `tp != 1..8`, unaligned
-  rows, and any source type without a runtime decoder.
+  `dot8_repack_iq3xxs_rows*`), which interleave gate and up and depend on per-rank tile layout; the plan refuses
+  the target with that reason.
+- Never mis-loaded: a call is served only when its sources match one group's segments exactly (tensors, order,
+  row run or row list, column window) AND the group's native strides are the ones the call allocates; anything
+  else is `Skip::Stride` / `Skip::Segments` / `Skip::NotPacked` and repacks from the GGUF.
 
 ## The minimal oracle hook (owner-approved 2026-12-01)
 
@@ -44,9 +55,15 @@ Left on the source path (refused, not half-packed):
 > planning), the two upload helpers take an optional `pack::vjload::Loaded*`, and `tools/oracle_freeze.sha256` was
 > refreshed in the same commit. Default OFF: without `--pack <file>` / `VEGAJET_PACK` every uploaded byte is the
 > repack path below. CPU tests: `tests/test_vjpack_load.cpp`; the writer identity proof stays
-> `tests/test_vjpack_oracle_identity.cpp`. The default configuration still repacks
-> `ssm_alpha`/`ssm_beta` inside the `gdn_qkv_gab` call (that call is multi-run, so the pack serves none of it), and
-> `attn_qkv`/`ssm_out`/the nextn block stay on the source path: their row lists are not one contiguous run.
+> `tests/test_vjpack_oracle_identity.cpp`.
+>
+> **Widened 2026-12-01/02 (owner decision DEC-012).** The hook now serves the whole dense trunk, not just the LM
+> head: fused multi-source calls, GDN row-list calls and column-window calls are one group each, pack format 3.
+> The report line is per call kind and byte total with a skip histogram, e.g.
+> `[vjpack] ... groups_used=22/26 uploaded_from_pack=48.9 MiB repacked=0.0 MiB
+> kind[served/repacked]={fused=12+0/33.0MiB run=10+4/16.0MiB} skip={explicit-rows=4} layout=...`.
+> `tests/test_vjpack_oracle_identity.cpp` now also drives every call `load_gpu_weights` makes at TP=2 and TP=3
+> through `plan_call` and checks that the plan's groups concatenate to the oracle's own bytes.
 
 The text below is the pre-implementation proposal, kept as the design record.
 
@@ -130,9 +147,14 @@ same byte stream, so it can be uploaded straight from the pack.
   0/124256 vs runner 0/133664`. Run with a HOME whose profile is the one the pack was written for.
 - A/B, both arms pinned (`TP=2 (841.2 / 839.7 GB/s)`): every result line identical apart from timing - Tier-1
   32/32, MTP 129/129, Hybrid 129/129 (117/117 and 469/469 acceptance), same pp512 first token. **Lossless.**
-- **Coverage is small:** `[vjpack] ... groups_used=2/2 uploaded_from_pack=833.6 MiB` - only the LM head (one group
-  per rank) is served; attn_output and the shared experts still repack, so the load took 140.5 s vs 129.6 s
-  without the pack. Widening the served calls is the remaining VJ-201 work; the load-time win is not delivered.
+- **Coverage was small at that run:** `[vjpack] ... groups_used=2/2 uploaded_from_pack=833.6 MiB` - only the LM
+  head (one group per rank) was served; the trunk still repacked, so the load took 140.5 s vs 129.6 s without
+  the pack. The trunk widening (DEC-012, format 3) is the answer to that line; it is proved only on the CPU
+  (`tests/test_vjpack_oracle_identity.cpp`: every trunk call served, its plan's groups byte-identical to the
+  oracle's own staging arrays at TP=2 and TP=3) and needs a new rig A/B to claim the load-time win.
+- The format-3 pack writes fused groups (one per fused call) instead of per-source runs: same payload for the
+  single-run calls, one fewer boundary for the fused ones. A pack written by the previous writer refuses. The
+  next rig run should rewrite the pack (`vj_pack_write --tp 2 --self-check`) before the A/B.
 
 ## What is GPU-unverified
 

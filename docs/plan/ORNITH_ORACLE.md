@@ -17,6 +17,18 @@ e99785e6a2ee1c6b59328c8e060435037ba0b7518e726c03e4bfe715bdbcb596
 38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05
 ```
 
+**Refreshed 2026-12-02 (owner decision DEC-012, VJ-201 trunk coverage):** the pack hook in
+`models/ornith/ornith_gpu.cpp` widened from "one contiguous run, no column list" to every dense-trunk upload
+call the loader makes: `upload_fused_q4a8_tcc` now hands its whole `sources` vector (GDN qkv+gate+alpha+beta,
+attn q/k/v, shared gate+up) and its column window to `pack::vjload::plan_call`, which serves a call only from
+one stored group whose segments are exactly that call's sources at that call's strides. `upload_q8_tcc` uses the
+same entry point. Default OFF is unchanged: with no `--pack`/`VEGAJET_PACK` every uploaded byte is the repack path
+below, byte for byte. Current frozen SHA-256:
+
+```text
+d3943a5f0a26aca75627b9fa6526e2613fd66a2610a1586ac789b6480d488144
+```
+
 **Refreshed 2026-12-01 (owner decision, VJ-201 oracle hook):** the VJ-201 `.vjpack` load hook was approved by the
 owner: the frozen runner gains default-OFF calls into `include/vegajet/vjpack_load.hpp` (selection, validation,
 call planning), the two upload helpers take an optional `pack::vjload::Loaded*` that serves a call from the pack's

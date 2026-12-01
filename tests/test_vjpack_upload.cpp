@@ -95,7 +95,7 @@ uint64_t align_up(uint64_t n, uint64_t align) {
 }
 
 std::vector<uint8_t> build_vjpack_v2(const std::vector<TestRankBlob>& ranks,
-                                     const std::string& placement_json = "{}") {
+                                     const std::string& placement_json = "{}", uint32_t format = 3) {
     constexpr size_t kHeaderSize = 24;
     constexpr size_t kMaxManifestReserve = 4ull << 20;
     uint64_t offset = align_up(kHeaderSize + kMaxManifestReserve, kAlign2M);
@@ -136,7 +136,7 @@ std::vector<uint8_t> build_vjpack_v2(const std::vector<TestRankBlob>& ranks,
     std::vector<uint8_t> out;
     const char magic[] = "VJPACK\r\n";
     out.insert(out.end(), magic, magic + 8);
-    put_le(out, 2, 4);                  // kVersion = 2
+    put_le(out, format, 4);             // pack format (3 = segments; 2 = the pre-VJ-201-trunk layout, stale)
     put_le(out, 20001, 4);              // kPlannerVersion = 20001
     put_le(out, manifest.size(), 8);    // manifest_len
     out.insert(out.end(), manifest.begin(), manifest.end());
@@ -202,7 +202,18 @@ int main() {
     const fs::path pack_path = dir / "valid.vjpack";
     save_bytes(pack_path, valid_pack);
 
-    // 1. Streaming upload of valid .vjpack v2 with bounded chunk size smaller than tensor size.
+    // 0. A format-2 pack (written before the trunk coverage) is refused by name, never half-read.
+    {
+        const fs::path old_path = dir / "format2.vjpack";
+        save_bytes(old_path, build_vjpack_v2(ranks, "{}", 2));
+        MockUploadSink sink;
+        const vp::UploadReport rep = vp::upload_vjpack(old_path.string(), sink);
+        VJ_CHECK(!rep.ok());
+        VJ_CHECK(rep.error.find("Unsupported .vjpack version: 2") != std::string::npos);
+        VJ_CHECK(rep.error.find("rewrite the pack with vj_pack_write") != std::string::npos);
+    }
+
+    // 1. Streaming upload of a valid .vjpack (format 3) with bounded chunk size smaller than tensor size.
     {
         MockUploadSink sink;
         vp::UploadConfig cfg;

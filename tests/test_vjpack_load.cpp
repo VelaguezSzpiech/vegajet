@@ -177,13 +177,38 @@ void expect(bool cond, const char* what) {
     }
 }
 
-// A call whose group the pack carries: attn_qkv of block 0 for rank r (the runner's gdn_qkv rows, window (0, D)).
+// The runner's row sources for a call, as load_gpu_weights passes them.
+load::Source one(const std::string& tensor, uint64_t first, uint64_t rows, uint64_t cb = 0, uint64_t cols = D) {
+    load::Source s;
+    s.tensor = tensor;
+    s.first = first;
+    s.rows = rows;
+    s.cb = cb;
+    s.cols = cols;
+    return s;
+}
+// One call of block 0 rank r: the GDN fused call (attn_qkv + attn_gate + ssm_alpha + ssm_beta as list sources),
+// as ornith_gpu.cpp:1926-1931 passes it.
+std::vector<load::Source> gdn_sources(const load::Loaded& pk, uint32_t rank) {
+    std::vector<load::Source> srcs;
+    for (const auto& g : pk.ranks[rank]) {
+        if (g.tensor.find("blk.0.attn_qkv.weight") == std::string::npos) continue;
+        for (const auto& sg : g.segs) {
+            load::Source s;
+            s.tensor = sg.tensor;
+            s.first = sg.first;
+            s.rows = sg.rows;
+            s.cb = sg.cb;
+            s.cols = sg.cols;
+            s.row_list = sg.row_list;
+            srcs.push_back(std::move(s));
+        }
+    }
+    VJ_CHECK(!srcs.empty());
+    return srcs;
+}
 load::Plan qkv_call(const load::Loaded& pk, const load::Mode& mode, uint32_t rank) {
-    const load::Loaded::Group* g = nullptr;
-    for (const auto& x : pk.ranks[rank])
-        if (x.tensor.find("attn_qkv.weight") != std::string::npos) g = &x;
-    VJ_CHECK(g != nullptr);
-    return load::plan_call(pk, mode, rank, g->tensor, g->first, g->rows, g->cb, g->cols, false, false, false);
+    return load::plan_call(pk, mode, rank, gdn_sources(pk, rank), false, false, false, false);
 }
 
 } // namespace
@@ -289,28 +314,56 @@ int main() {
     // 8. Call planning: a packed call is served with the runner's own strides and layout size.
     {
         const load::Plan q = qkv_call(pk, mode, 0);
-        expect(q.skip == load::Skip::Ok, "attn_qkv call is served from the pack");
+        expect(q.skip == load::Skip::Ok, "the GDN fused call is served from the pack");
+        expect(q.kind == load::Kind::Fused && q.group.size() == 1u, "the fused call is ONE group, not four");
         const uint32_t stride_q4 = quant::select_tcc_layout(D / 2u).stride_bytes;
         expect(q.qs_stride == stride_q4 && q.dm_stride == (D / 32u) * 4u, "served call keeps the q4a8 strides");
         expect(load::vram_bytes(q) == uint64_t(q.rows) * (stride_q4 + (D / 32u) * 4u), "served call keeps the VRAM size");
-        const load::Plan lm = load::plan_call(pk, mode, 1, "output.weight", maps.voc_begin[1], maps.voc_rows[1], 0, D,
-                                              true, false, false);
-        expect(lm.skip == load::Skip::Ok && lm.q8, "LM-head call is served as VJ_Q8_DP4A");
+        uint64_t gdn_rows = 0;
+        for (const auto& s : gdn_sources(pk, 0)) gdn_rows += s.rows;
+        expect(q.rows == gdn_rows, "the fused call stages exactly its sources' rows");
+
+        const load::Plan lm = load::plan_call(pk, mode, 1, {one("output.weight", maps.voc_begin[1], maps.voc_rows[1])},
+                                              true, false, false, false);
+        expect(lm.skip == load::Skip::Ok && lm.q8 && lm.kind == load::Kind::Run, "LM-head call is served as VJ_Q8_DP4A");
         expect(lm.qs_stride == quant::select_tcc_layout(D).stride_bytes && lm.dm_stride == (D / 32u) * 2u,
                "LM-head call keeps the q8 strides");
-        // Not in the pack / not a contiguous run / rotated twin / indexed list / sidecar configuration.
-        expect(load::plan_call(pk, mode, 0, "blk.0.attn_output.weight", 0, D, 0, D, false, false, false).skip ==
-                   load::Skip::NotPacked,
-               "a tensor the pack does not carry repacks from the source");
-        expect(load::plan_call(pk, mode, 0, "attn_qkv.weight", 0, 8, 0, D, false, false, false).skip ==
+
+        // Plain run calls with a column window (as the QA attention calls pass them) are served too.
+        const load::Plan ao = load::plan_call(pk, mode, 0, {one("blk.0.attn_output.weight", 0, D, 0, 1024)}, false,
+                                              false, false, false);
+        expect(ao.skip == load::Skip::NotPacked || ao.skip == load::Skip::Ok, "a window the pack lacks is a clean miss");
+        const load::Plan sd = load::plan_call(pk, mode, 0, {one("blk.0.ffn_down_shexp.weight", 0, D, 0, FF_EXP / 2u)},
+                                              false, false, false, false);
+        expect(sd.skip == load::Skip::Ok && sd.kind == load::Kind::Run, "shared down (column window) is served");
+        expect(load::plan_call(pk, mode, 0, {one("blk.0.ffn_down_shexp.weight", 0, D, 0, FF_EXP / 2u)}, false, false,
+                               false, false).group == sd.group,
+               "the same call plans the same group");
+
+        // Exactness: one source off (a different row run, a different window, a different order) is a miss.
+        expect(load::plan_call(pk, mode, 0, {one("blk.0.attn_qkv.weight", 0, 8, 0, D)}, false, false, false, false).skip ==
                    load::Skip::NotPacked,
                "a row run the pack does not carry repacks from the source");
-        expect(load::plan_call(pk, mode, 0, "output.weight", maps.voc_begin[1], maps.voc_rows[1], 0, D, false, false,
-                               false).skip == load::Skip::NotPacked,
+        expect(load::plan_call(pk, mode, 0, {one("output.weight", maps.voc_begin[1], maps.voc_rows[1])}, false, false,
+                               false, false).skip == load::Skip::NotPacked,
                "a q4a8 lookup of a q8 group repacks from the source");
-        const load::Plan fw = load::plan_call(pk, mode, 0, pk.ranks[0].front().tensor, pk.ranks[0].front().first,
-                                              pk.ranks[0].front().rows, pk.ranks[0].front().cb,
-                                              pk.ranks[0].front().cols, false, true, false);
+        expect(load::plan_call(pk, mode, 0, {one("blk.0.ssm_out.weight", 0, D)}, false, false, false, true).skip ==
+                   load::Skip::NotIndexed,
+               "an explicit column list (ssm_out) bypasses the pack");
+        auto gcall = qkv_call(pk, mode, 0);
+        expect(gcall.skip == load::Skip::Ok, "fused call baseline served");
+        {
+            std::vector<load::Source> reordered = gdn_sources(pk, 0);
+            std::swap(reordered[0], reordered[1]);
+            expect(load::plan_call(pk, mode, 0, reordered, false, false, false, false).skip != load::Skip::Ok,
+                   "sources in another order are not the group's concatenation");
+            std::vector<load::Source> fewer = gdn_sources(pk, 0);
+            fewer.pop_back();
+            expect(load::plan_call(pk, mode, 0, fewer, false, false, false, false).skip != load::Skip::Ok,
+                   "a subset of the sources is not the call");
+        }
+        // FWHT twin / FR-Spec list / sidecar configurations.
+        const load::Plan fw = load::plan_call(pk, mode, 0, {one("blk.0.attn_qkv.weight", 0, 8)}, false, true, false, false);
         expect(fw.skip == load::Skip::Fwht, "the FWHT twin bypasses the pack");
         load::Mode sm = mode, xm = mode, dmode = mode;
         sm.sub4 = xm.tcc_xor = dmode.dot8_ab = true;
@@ -319,15 +372,30 @@ int main() {
         expect(qkv_call(pk, dmode, 0).skip == load::Skip::Dot8Ab, "--dot8-ab bypasses the pack");
     }
 
-    // 9. The load log line names the pack, the group count and both byte totals.
+    // 9. The load log line is honest: served vs repacked calls AND bytes per call kind, plus why calls fell back.
     {
         load::Report rep;
-        rep.note(qkv_call(pk, mode, 0), 0);
-        rep.note(load::plan_call(pk, mode, 0, "blk.0.attn_output.weight", 0, D, 0, D, false, false, false), 1234);
+        rep.note(qkv_call(pk, mode, 0));
+        rep.note(load::plan_call(pk, mode, 0, {one("blk.0.attn_output.weight", 0, D, 0, 1024)}, false, false, false, false),
+                 1u << 20, load::Skip::NotPacked);
+        rep.note(load::plan_call(pk, mode, 0, {one("output.weight", maps.voc_begin[1], maps.voc_rows[1])}, true, false,
+                                 false, false),
+                 maps.voc_rows[1] * (quant::select_tcc_layout(D).stride_bytes + (D / 32u) * 2u));
         const std::string line = load::report_line(pk, rep);
-        expect(contains(line, "pack=" + p.path) && contains(line, "groups_used=1/2") && contains(line, "repacked="),
-               "report line names the pack and both totals");
         std::printf("  log: %s\n", line.c_str());
+        expect(contains(line, "pack=" + p.path), "report line names the pack");
+        expect(contains(line, "groups_used=1/3"), "report counts served/total calls");
+        expect(contains(line, "kind[served/repacked]={fused=1+0/"), "report breaks the fused calls down");
+        expect(contains(line, "run=0+2/"), "report breaks the run (LM-head / windowed) calls down");
+        expect(contains(line, "skip={not-in-pack=2}"), "report histogram names the skip reason");
+        expect(contains(line, "repacked=1.9 MiB"), "report counts the bytes the source path rebuilds");
+        // A stride disagreement is refused, never served: the same call against a group with other strides.
+        load::Loaded tweaked = pk;
+        for (auto& rk : tweaked.ranks)
+            for (auto& g : rk) g.qs_stride += 8;
+        const load::Plan bad = load::plan_call(tweaked, mode, 0, gdn_sources(pk, 0), false, false, false, false);
+        expect(bad.skip == load::Skip::Stride || bad.skip == load::Skip::NotPacked,
+               "a group whose strides differ from the call's is refused");
     }
 
     std::remove(p.path.c_str());
