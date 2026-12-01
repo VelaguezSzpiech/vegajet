@@ -268,7 +268,7 @@ struct KfdSdmaQueue {
     uint32_t max_packet = 0;    // largest copy packet the engine accepts (bytes)
     KfdBuffer ring_buf;         // ring pages (host-visible USERPTR, GPU ring_base_address)
     KfdBuffer rw_ptr_buf;       // wptr @0x38, rptr @0x78
-    KfdBuffer fence_buf;        // 4 KiB VRAM page: 32-bit fence words, dword `slot` per submission
+    KfdBuffer fence_buf;        // host page (GPU-visible USERPTR): 32-bit fence words, dword `slot` per submission
     // One cached 4 MiB USERPTR bounce BO: host staging -> VRAM for buffers that are not GPU-visible.
     KfdBuffer bounce_buf;
     void* bounce_host = nullptr;
@@ -278,7 +278,7 @@ struct KfdSdmaQueue {
     volatile uint64_t* doorbell = nullptr;
     void* doorbell_map = nullptr;
     size_t doorbell_map_size = 0;
-    uint64_t write_cursor = 0;   // bytes ever written (wrapped value goes to write_ptr/doorbell)
+    uint64_t write_cursor = 0;   // bytes ever written: published unwrapped to write_ptr and the doorbell (sdma_v4_0)
     uint64_t fence_seq = 0;      // submissions so far; the fence word of slot s carries seq values
     uint32_t fence_slot = 0;     // next fence word (rotating 16 slots)
     uint64_t copies = 0;         // completed sdma_copy calls

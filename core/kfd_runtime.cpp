@@ -920,14 +920,6 @@ uint64_t sdma_page_bytes() {
     const long page = ::sysconf(_SC_PAGESIZE);
     return page > 0 ? static_cast<uint64_t>(page) : 4096ULL;
 }
-// Bytes of [addr, addr+left) that end on a page boundary within `want`, capped at `want` (want > 0).
-uint64_t page_chunk(uint64_t addr, uint64_t left, uint64_t want) {
-    const uint64_t page = sdma_page_bytes();
-    uint64_t n = want < left ? want : left;
-    const uint64_t to_boundary = page - (addr % page);
-    if (n > to_boundary) n = to_boundary;
-    return n;
-}
 } // namespace
 
 bool Device::create_sdma_queue(size_t gpu_idx) {
@@ -943,11 +935,10 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
     q = KfdSdmaQueue{};
     q.gpu_idx = static_cast<uint32_t>(gpu_idx);
     const uint64_t page = sdma_page_bytes();
-    const uint32_t fw = devices_[gpu_idx].sdma_fw_version;
-    // gfx906 (Vega 20) carries SDMA v4.0; v4.2's linear copy spells extents/count' differently, so it is
-    // refused here instead of encoding packets the firmware would misread.
-    if (fw >> 8 != 4u) return fail("device does not report an SDMA v4 firmware", "sdma_fw_version bits 23:8 = " + std::to_string(fw));
-    if ((fw & 0xFFu) != 0u) return fail("SDMA v4 firmware minor is not v4.0 (packet layout differs)", "fw minor " + std::to_string(fw & 0xFFu));
+    // The packets in core/sdma_packets.hpp are the gfx9 (SDMA v4.x) layouts of sdma_v4_0.c. Topology's
+    // sdma_fw_version is a firmware revision (145 on the MI50s), not the IP version, so the gate is the gfx family.
+    const uint32_t gfx = devices_[gpu_idx].gfx_target_version;
+    if (gfx / 10000u != 9u) return fail("SDMA packets are encoded for gfx9 (SDMA v4) only", "gfx_target_version " + std::to_string(gfx));
 
     auto alloc_iso = [&](uint64_t bytes, KfdBuffer& out) -> bool {
         const uint64_t va = reserve_va(bytes, 0x200000ULL);
@@ -980,12 +971,9 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
         if (!map_to_gpus(out, {devices_[gpu_idx].gpu_id})) { free_buffer(out); return false; }
         return true;
     };
-    // 1. Byte ring: 64 KiB (>= KFD_MIN_QUEUE_RING_SIZE, a power of two). It is pre-filled with encoded 4-byte
-    //    self-copies (below) rather than zeros: an advanced wptr over unwritten ring must never read as a random
-    //    command, and a zero-count linear copy is the cheapest well-formed filler. Every packet the host submits
-    //    is written before the wptr publishes it, so the filler is never executed.
+    // 1. Byte ring: 64 KiB (>= KFD_MIN_QUEUE_RING_SIZE, a power of two), zero-filled: a zero dword is SDMA_OP_NOP.
     q.ring_bytes = 65536u;
-    q.max_packet = sdma::kMaxCopyBytes; // SDMA_PKT_COPY_LINEAR count is 10 bits and holds bytes-1: 1024 B per packet
+    q.max_packet = static_cast<uint32_t>(sdma::kMaxCopyBytes); // COPY_LINEAR count holds bytes - 1 in 22 bits: 4 MiB
     if (!alloc_iso(q.ring_bytes, q.ring_buf)) return fail("SDMA ring allocation failed");
 
     // 2. wptr (0x38) and rptr (0x78) in one isolated page, both zero: the engine starts at ring byte 0.
@@ -996,9 +984,9 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
     *q.write_ptr = 0;
     *q.read_ptr  = 0;
 
-    // 3. 4 KiB VRAM page of 32-bit fence words, one per rotating slot, zero-initialized (0 = not done).
-    if (!alloc_vram(gpu_idx, 4096ULL, KFD_IOC_ALLOC_MEM_FLAGS_COHERENT, q.fence_buf, false))
-        return fail("SDMA fence buffer allocation failed");
+    // 3. One host page of 32-bit fence words (GPU-visible, uncached USERPTR like the pointers): the engine writes
+    //    it, the host polls it.
+    if (!alloc_iso(page, q.fence_buf)) return fail("SDMA fence page allocation failed");
 
     // 4. 4 MiB pinned bounce BO for host ranges that are not GPU-visible (alloc_userptr_pinned: coherent, uncached).
     if (!alloc_userptr_pinned(4ULL * 1024ULL * 1024ULL, q.bounce_buf, false)) return fail("SDMA bounce buffer allocation failed");
@@ -1031,8 +1019,6 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
     q.write_cursor = 0;
     q.fence_seq = 0;
     q.fence_slot = 0;
-    for (uint32_t off = 0; off < q.ring_bytes; off += static_cast<uint32_t>(sdma::kCopyLinearBytes))
-        (void) sdma::encode_copy_linear(reinterpret_cast<uint8_t*>(q.ring_buf.host_ptr) + off, 4u, 0, 0);
     sdma_errors_[gpu_idx].clear();
     return true;
 }
@@ -1833,115 +1819,55 @@ Device::SdmaInfo Device::sdma_info(size_t gpu_idx) const {
     return info;
 }
 
-namespace {
-// True when [va, va+bytes) lies inside one registered GPU-visible buffer: every VA the runtime hands out is a
-// USERPTR, GTT or VRAM BO the device can address.
-bool kv_is_gpu_buffer(const KfdBuffer& b, uint64_t va, uint64_t bytes) {
-    return b.handle != 0 && va >= b.va && bytes <= b.size && va - b.va <= b.size - bytes;
-}
-} // namespace
-
 bool Device::sdma_squash(size_t gpu_idx, uint64_t dst_va, uint64_t src_va, uint64_t bytes, const void* src_host,
                          void* dst_host, std::string* err) {
-    (void) dst_host; // engine writes need no host-side flush: every runtime mapping is uncached USERPTR/VRAM
+    (void) src_host;
+    (void) dst_host; // every runtime mapping the engine touches is uncached USERPTR or VRAM: no host flush
     auto& q = sdma_[gpu_idx];
     auto fail = [&](const std::string& why) {
         if (err) *err = why;
         return false;
     };
     if (bytes == 0) return true;
-    if ((bytes % sdma::kAlignedMinCopyBytes) != 0)
-        return fail("SDMA copy length " + std::to_string(bytes) + " is not a multiple of 4");
-    if (((dst_va | src_va) & 3u) != 0) return fail("SDMA copy addresses are not 4-byte aligned");
-    // The source must be a VA inside one known runtime range (a registered BO or the queue's own ring/pointer/
-    // fence/bounce buffers). KFD validates addresses anyway; this rejects a wrong pointer before a wedged engine
-    // costs a 5 s fence timeout.
-    if (!src_host) {
-        const bool known = kv_is_gpu_buffer(q.ring_buf, src_va, bytes) ||
-                           kv_is_gpu_buffer(q.rw_ptr_buf, src_va, bytes) ||
-                           kv_is_gpu_buffer(q.fence_buf, src_va, bytes) ||
-                           kv_is_gpu_buffer(q.bounce_buf, src_va, bytes);
-        if (!known) return fail("SDMA copy source VA is not a known device range: " + std::to_string(src_va));
-    }
-    const uint32_t ring32 = q.ring_bytes;
-    const uint64_t ring = ring32;
-    constexpr uint64_t kMaxPieces = sdma::kMaxTransferBytes / sdma::kMaxCopyBytes + 1;
-    if (bytes > kMaxPieces * uint64_t(q.max_packet))
-        return fail("SDMA copy over " + std::to_string(kMaxPieces * q.max_packet) + " bytes in one call");
-
-    std::vector<sdma::Piece> pieces(static_cast<size_t>(std::min<uint64_t>((bytes + q.max_packet - 1) / q.max_packet, kMaxPieces)));
-    size_t n = 0;
-    uint32_t tx_bytes = 0;
-    uint32_t pad_before = 0;
+    if (bytes > sdma::max_submission_bytes(q.ring_bytes))
+        return fail("SDMA submission of " + std::to_string(bytes) + " bytes exceeds the ring");
+    // One submission at a time (the caller waits on its fence), so the ring is drained here: the whole
+    // submission fits without checking rptr.
+    auto* ring = static_cast<uint32_t*>(q.ring_buf.host_ptr);
     uint64_t cursor = q.write_cursor;
-
-    // Fence placement: a fence must never straddle the ring end. When the transaction does not fit from the
-    // current offset, leave a short mapping (cursor jumps to the next ring start) and re-plan from byte 0, which
-    // the engine sees as complete. plan_copy() pads a non-aligned start, so plan once at the aligned start.
-    {
-        size_t n0 = 0;
-        uint32_t total0 = 0;
-        const uint32_t w0 = sdma::ring_wrap(cursor, ring32);
-        const uint32_t probe_at = sdma::first_packet_offset(w0);
-        if (!sdma::plan_copy(dst_va, src_va, bytes, q.max_packet, probe_at, pieces.data(), pieces.size(), n0, total0))
-            return fail("SDMA copy does not fit a single packet plan");
-        if (uint64_t(probe_at) + total0 > ring) cursor += (ring - w0); // short mapping: restart at ring byte 0
-    }
-    const uint32_t at = sdma::ring_wrap(cursor, ring32);
-    if (!sdma::plan_copy(dst_va, src_va, bytes, q.max_packet, at, pieces.data(), pieces.size(), n, tx_bytes))
-        return fail("SDMA copy plan failed");
-    pad_before = pieces[0].ring_off - at;
-    if (uint64_t(pieces[0].ring_off) + tx_bytes > ring) return fail("SDMA transaction does not fit the ring");
-
-    // Write the packets, then the fence. A 32-byte packet never straddles the ring end: placements are 32-byte
-    // aligned inside a ring that is a multiple of 32.
-    auto* ringhost = static_cast<uint8_t*>(q.ring_buf.host_ptr);
-    for (size_t i = 0; i < n; ++i) {
-        uint8_t pkt[sdma::kCopyLinearBytes];
-        if (!sdma::encode_copy_linear(pkt, pieces[i].bytes, pieces[i].dst_va, pieces[i].src_va))
-            return fail("SDMA packet encode rejected");
-        if (uint64_t(pieces[i].ring_off) + sdma::kCopyLinearBytes > ring)
-            return fail("SDMA packet placement crossed the ring end");
-        std::memcpy(ringhost + pieces[i].ring_off, pkt, sdma::kCopyLinearBytes);
+    for (uint64_t done = 0; done < bytes;) {
+        const uint64_t n = std::min<uint64_t>(bytes - done, sdma::kMaxCopyBytes);
+        uint32_t pkt[sdma::kCopyLinearDwords];
+        if (!sdma::encode_copy_linear(pkt, n, dst_va + done, src_va + done)) return fail("SDMA packet encode rejected");
+        cursor = sdma::ring_write(ring, q.ring_bytes, cursor, pkt, sdma::kCopyLinearDwords);
+        done += n;
     }
     const uint32_t slot = q.fence_slot;
     auto* fence_word = reinterpret_cast<volatile uint32_t*>(q.fence_buf.host_ptr) + slot;
     const uint32_t seq = static_cast<uint32_t>(q.fence_seq + 1);
-    // Pre-arm the word with the previous sequence (0 on the first use) so it cannot read as done early.
-    __atomic_store_n(fence_word, static_cast<uint32_t>(q.fence_seq), __ATOMIC_RELEASE);
-    uint8_t fence_pkt[sdma::kFenceBytes];
-    if (!sdma::encode_fence(fence_pkt, q.fence_buf.va + uint64_t(slot) * 4u, seq))
-        return fail("SDMA fence encode rejected");
-    const uint32_t fence_off = pieces[n - 1].ring_off + static_cast<uint32_t>(sdma::kCopyLinearBytes);
-    if (uint64_t(fence_off) + sdma::kFenceBytes > ring) return fail("SDMA fence placement crossed the ring end");
-    std::memcpy(ringhost + fence_off, fence_pkt, sdma::kFenceBytes);
+    __atomic_store_n(fence_word, static_cast<uint32_t>(q.fence_seq), __ATOMIC_RELEASE); // cannot read as done early
+    uint32_t fence[sdma::kFenceDwords];
+    if (!sdma::encode_fence(fence, q.fence_buf.va + uint64_t(slot) * 4u, seq)) return fail("SDMA fence encode rejected");
+    cursor = sdma::ring_write(ring, q.ring_bytes, cursor, fence, sdma::kFenceDwords);
 
-    // Publish the wrapped end cursor: wptr first (the engine reads it when it sees the doorbell move), doorbell
-    // second. The write-back check re-does both stores if the doorbell store did not retire before we looked. The
-    // engine is idle here, so a cursor equal to rptr publishes the transaction (the engine treats an equal
-    // wptr/rptr as work to fetch when the doorbell moves for this queue).
-    const uint64_t new_cursor = cursor + pad_before + tx_bytes;
-    const uint32_t db = sdma::doorbell_for(new_cursor, ring32);
-    for (int attempt = 0; attempt < 8; ++attempt) {
-        __atomic_store_n(q.write_ptr, static_cast<uint64_t>(sdma::ring_wrap(new_cursor, ring32)), __ATOMIC_RELEASE);
-        __atomic_store_n(q.doorbell, static_cast<uint64_t>(db), __ATOMIC_RELEASE);
-        if (__atomic_load_n(q.doorbell, __ATOMIC_ACQUIRE) == db) break; // the write landed before the read-back
-    }
-    q.write_cursor = new_cursor;
+    // Publish exactly as sdma_v4_0_ring_set_wptr: the monotonic byte count to the wptr write-back, then the same
+    // value through the 64-bit doorbell.
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    __atomic_store_n(q.write_ptr, cursor, __ATOMIC_RELEASE);
+    __atomic_store_n(q.doorbell, cursor, __ATOMIC_RELEASE);
+    q.write_cursor = cursor;
     q.fence_seq += 1;
     q.fence_slot = (slot + 1u) % kSdmaFenceSlots;
 
-    // Poll the fence slot: the engine stamps it with `seq` once every earlier packet completed.
     const auto t0 = std::chrono::steady_clock::now();
     for (uint32_t spins = 0;; ++spins) {
         if (__atomic_load_n(fence_word, __ATOMIC_ACQUIRE) == seq) break;
         if ((spins & 1023u) == 0u) {
             const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
             if (static_cast<uint64_t>(us) >= kSdmaTimeoutUs) {
-                // FIFO order guarantees the wedged transaction is the oldest one: resynchronize from scratch so the
-                // next copy does not inherit a stalled queue, and report the failure to this caller.
-                std::fprintf(stderr, "VJSDMA: GPU %zu SDMA fence timeout after %llu us; resetting the queue\n", gpu_idx,
-                             static_cast<unsigned long long>(kSdmaTimeoutUs));
+                std::fprintf(stderr, "VJSDMA: GPU %zu SDMA fence timeout after %llu us (wptr %llu rptr %llu); resetting the queue\n",
+                             gpu_idx, static_cast<unsigned long long>(kSdmaTimeoutUs),
+                             static_cast<unsigned long long>(cursor), static_cast<unsigned long long>(*q.read_ptr));
                 destroy_sdma_queue(gpu_idx);
                 if (!create_sdma_queue(gpu_idx))
                     std::fprintf(stderr, "VJSDMA: SDMA queue recreate failed: %s\n",
@@ -1959,29 +1885,6 @@ bool Device::sdma_squash(size_t gpu_idx, uint64_t dst_va, uint64_t src_va, uint6
     q.copy_bytes += bytes;
     return true;
 }
-
-namespace {
-// Engine copy of [src_va, src_va+bytes) -> [dst_va, dst_va+bytes), never crossing a 4 KiB page on either side
-// (one packet, so every USERPTR page the packet touches is the page its own VA names).
-bool sdma_page_run(Device& dev, size_t gpu_idx, uint64_t dst_va, uint64_t src_va, uint64_t bytes, uint64_t max_packet,
-                   std::string* err) {
-    while (bytes > 0) {
-        uint64_t n = bytes < max_packet ? bytes : max_packet;
-        n &= ~uint64_t(3);
-        if (n == 0) {
-            if (err) *err = "SDMA copy chunk smaller than 4 bytes";
-            return false;
-        }
-        n = page_chunk(src_va, n, n);
-        n = page_chunk(dst_va, n, n);
-        if (!dev.sdma_copy(gpu_idx, dst_va, src_va, n, nullptr, nullptr, err)) return false;
-        dst_va += n;
-        src_va += n;
-        bytes -= n;
-    }
-    return true;
-}
-} // namespace
 
 bool Device::sdma_copy(size_t gpu_idx, uint64_t dst_va, uint64_t src_va, uint64_t bytes, const void* src_host,
                        void* dst_host, std::string* err) {
@@ -2004,7 +1907,14 @@ bool Device::sdma_copy(size_t gpu_idx, uint64_t dst_va, uint64_t src_va, uint64_
         if (err) *err = gpu_idx < sdma_errors_.size() ? sdma_errors_[gpu_idx] : "no SDMA queue";
         return false;
     }
-    return sdma_page_run(*this, gpu_idx, dst_va, src_va, bytes, sdma_[gpu_idx].max_packet, err);
+    // Ring-sized submissions, each waiting on its own fence.
+    const uint64_t per_submit = sdma::max_submission_bytes(sdma_[gpu_idx].ring_bytes);
+    for (uint64_t done = 0; done < bytes;) {
+        const uint64_t n = std::min<uint64_t>(bytes - done, per_submit);
+        if (!sdma_squash(gpu_idx, dst_va + done, src_va + done, n, nullptr, nullptr, err)) return false;
+        done += n;
+    }
+    return true;
 }
 
 bool Device::sdma_upload(size_t gpu_idx, uint64_t dst_va, const void* src, uint64_t bytes, std::string* err) {
@@ -2014,18 +1924,11 @@ bool Device::sdma_upload(size_t gpu_idx, uint64_t dst_va, const void* src, uint6
     }
     auto& q = sdma_[gpu_idx];
     const auto* s = static_cast<const uint8_t*>(src);
-    auto* bounce = static_cast<uint8_t*>(q.bounce_host);
-    const uint64_t cap = q.bounce_buf.size & ~uint64_t(3);
-    uint64_t done = 0;
-    while (done < bytes) {
-        uint64_t n = bytes - done;
-        if (n > cap) n = cap;
-        if (n == bytes - done) n = (n + 3) & ~uint64_t(3); // final partial dword is zero-padded in the bounce copy
-        if (n > cap) n = cap;
-        std::memset(bounce, 0, static_cast<size_t>(n));
-        std::memcpy(bounce, s + done, static_cast<size_t>((bytes - done) < n ? (bytes - done) : n));
-        if (!sdma_page_run(*this, gpu_idx, dst_va + done, q.bounce_buf.va, n, q.max_packet, err)) return false;
-        done += (bytes - done) < n ? (bytes - done) : n;
+    for (uint64_t done = 0; done < bytes;) {
+        const uint64_t n = std::min<uint64_t>(bytes - done, q.bounce_buf.size);
+        std::memcpy(q.bounce_host, s + done, static_cast<size_t>(n));
+        if (!sdma_squash(gpu_idx, dst_va + done, q.bounce_buf.va, n, nullptr, nullptr, err)) return false;
+        done += n;
     }
     return true;
 }
@@ -2037,17 +1940,11 @@ bool Device::sdma_download(size_t gpu_idx, void* dst, uint64_t src_va, uint64_t 
     }
     auto& q = sdma_[gpu_idx];
     auto* d = static_cast<uint8_t*>(dst);
-    auto* bounce = static_cast<uint8_t*>(q.bounce_host);
-    const uint64_t cap = q.bounce_buf.size & ~uint64_t(3);
-    uint64_t done = 0;
-    while (done < bytes) {
-        uint64_t n = bytes - done;
-        if (n > cap) n = cap;
-        n = (n + 3) & ~uint64_t(3);
-        if (n > cap) n = cap;
-        if (!sdma_page_run(*this, gpu_idx, q.bounce_buf.va, src_va + done, n, q.max_packet, err)) return false;
-        std::memcpy(d + done, bounce, static_cast<size_t>((bytes - done) < n ? (bytes - done) : n));
-        done += (bytes - done) < n ? (bytes - done) : n;
+    for (uint64_t done = 0; done < bytes;) {
+        const uint64_t n = std::min<uint64_t>(bytes - done, q.bounce_buf.size);
+        if (!sdma_squash(gpu_idx, q.bounce_buf.va, src_va + done, n, nullptr, nullptr, err)) return false;
+        std::memcpy(d + done, q.bounce_host, static_cast<size_t>(n));
+        done += n;
     }
     return true;
 }
