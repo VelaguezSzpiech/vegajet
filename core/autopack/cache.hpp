@@ -41,6 +41,9 @@ std::string path(const Identity&, const std::string& override_dir = {});
 // Throws core/vj_error.hpp Error on invalid input or I/O; no partial publication.
 void write(const std::string& path, const Pack& pack);
 Lookup read(const std::string& path, const Identity& expected, Pack& out, std::string& why);
+// CPU inspection only: validates the envelope without authorizing any hardware/plan.
+// A materializer must additionally compare model_identity before touching weights.
+Lookup inspect(const std::string& path, Pack& out, std::string& why);
 // Performs identical validation without returning shard ownership.
 Lookup validate(const std::string& path, const Identity& expected, std::string& why);
 } // namespace vegajet::pack::cache

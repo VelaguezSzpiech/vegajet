@@ -93,7 +93,7 @@ public:
             if (c.qk_norm) {
                 q = norm(q,p+"attn_q_norm",qs,c.head_dim); k = norm(k,p+"attn_k_norm",ks,c.head_dim);
             }
-            RopeAttrs rope{c.head_dim,c.rope_theta,true};
+            RopeAttrs rope{c.head_dim,c.rope_theta,true,c.rope};
             q = op(OpKind::RoPE,{q,result.positions},qs,p+"q.rope",rope);
             k = op(OpKind::RoPE,{k,result.positions},ks,p+"k.rope",rope);
             AttentionAttrs attention{1/std::sqrt(float(c.head_dim)),true,0,

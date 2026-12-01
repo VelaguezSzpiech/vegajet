@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# VJ-217 packaging: the CPU packages (TGZ / DEB / RPM), the clean-container install
+# test of the DEB, and the .hsaco bundle with its SHA-256 manifest.
+#
+# NON-BLOCKING until one green run is recorded: every job is `continue-on-error:
+# true`, so a failure is visible in the checks list but does not block a merge.
+# Flip the three `continue-on-error` lines to false (and drop this paragraph's
+# "non-blocking" wording) once the first full run is green — the acceptance
+# record lives in docs/plan/TECH_ADVISOR_QOL.md section 4.4.
+#
+# Scope: CPU only. The GPU path (gated TheRock code objects, the rig acceptance
+# run) is ops/rig_jobs/MANUAL_RUN.sh on the rig, not this workflow.
+name: packaging
+on:
+  push:
+    branches: ["sprint/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---- CPU packages: TGZ, DEB, RPM (CPack) ---------------------------------------------------
+  packages:
+    name: packages (tgz, deb, rpm)
+    runs-on: ubuntu-24.04
+    # Non-blocking until the first green run; see the header.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host tools (dpkg, rpm, binutils for the checks below)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg rpm binutils
+      - name: Build TGZ + DEB + RPM in the oldest supported userland (ubuntu:22.04, gcc 12)
+        # The declared Depends floor is glibc 2.35 / libstdc++ 12. A build on the
+        # newer runner image links GLIBC_2.38 / GLIBCXX_3.4.32: that DEB installs on
+        # Debian 12 and then dies at startup ("GLIBC_2.38 not found"). Building in
+        # ubuntu:22.04 is what makes the dependency list in packaging.cmake true.
+        # The source is mounted read-only and the build/config output goes to the
+        # two other mounts; nothing is copied (a copy into /work would recurse,
+        # because build-pkg/ and dist/ live inside the workspace).
+        run: |
+          set -euo pipefail
+          mkdir -p dist build-pkg
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" -v "$PWD/build-pkg:/work" -w /work ubuntu:22.04 sh -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends \
+              cmake ninja-build g++ python3 rpm file ca-certificates
+            cmake -S /src -B /work/b -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+            cmake --build /work/b --target vegajet -j"$(nproc)"
+            /work/b/vegajet --version
+            cpack --config /work/b/CPackConfig.cmake -G TGZ -B /dist
+            cpack --config /work/b/CPackConfig.cmake -G DEB -B /dist
+            cpack --config /work/b/CPackConfig.cmake -G RPM -B /dist
+          '
+          ls -l dist
+      - name: Smoke the packaged binary
+        run: |
+          set -euo pipefail
+          build-pkg/b/vegajet --version
+          # No `--help | head`: pipefail + SIGPIPE would fail the step.
+          docker run --rm -v "$PWD/build-pkg/b:/b:ro" ubuntu:22.04 /b/vegajet --help > "$RUNNER_TEMP/help.txt"
+          head -n 5 "$RUNNER_TEMP/help.txt"
+          grep -q 'doctor' "$RUNNER_TEMP/help.txt"
+      - name: Assert the artifact matches the declared dependency floor (glibc 2.35, GLIBCXX 3.4.30)
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          out = subprocess.run(["objdump", "-T", "build-pkg/b/vegajet"],
+                               capture_output=True, text=True).stdout
+          def top(prefix):
+              vers = re.findall(prefix + r"_([0-9]+\.[0-9]+(?:\.[0-9]+)?)", out)
+              return max(vers, key=lambda v: tuple(int(x) for x in v.split("."))) if vers else None
+          def tup(v):
+              return tuple(int(x) for x in v.split("."))
+          glibc, glibcxx = top("GLIBC"), top("GLIBCXX")
+          print("requires GLIBC <= %s, GLIBCXX <= %s" % (glibc, glibcxx))
+          ok = True
+          if not glibc or tup(glibc) > tup("2.35"):
+              print("FAIL: binary needs GLIBC %s but the DEB declares libc6 (>= 2.35)" % glibc)
+              ok = False
+          if not glibcxx or tup(glibcxx) > tup("3.4.30"):
+              print("FAIL: binary needs GLIBCXX %s but the DEB declares libstdc++6 (>= 12)" % glibcxx)
+              ok = False
+          sys.exit(0 if ok else 1)
+          PY
+      - name: Inspect the DEB (control fields + file list)
+        run: |
+          set -euo pipefail
+          # DEB-DEFAULT names the file vegajet_<version>_<arch>.deb (underscores); the
+          # TGZ/RPM use dashes. Keep the two patterns distinct.
+          deb=$(ls dist/vegajet_*.deb)
+          dpkg-deb -f "$deb" Package Version Architecture Depends
+          dpkg-deb -c "$deb" | tee "$RUNNER_TEMP/deb-contents.txt"
+          # The package carries the binary, the user unit and the docs; a CPU build
+          # ships no .hsaco, a GPU build adds share/vegajet/hsaco with its manifest.
+          grep -q 'usr/bin/vegajet' "$RUNNER_TEMP/deb-contents.txt"
+          grep -q 'usr/lib/systemd/user/vegajet.service' "$RUNNER_TEMP/deb-contents.txt"
+          grep -q 'usr/share/doc/vegajet' "$RUNNER_TEMP/deb-contents.txt"
+          grep -q 'ExecStart=/usr/bin/vegajet' build-pkg/b/packaging/vegajet.service
+      - name: Inspect the RPM
+        run: |
+          set -euo pipefail
+          rpm -qp --requires dist/vegajet-*.rpm
+          rpm -qpl dist/vegajet-*.rpm
+      - name: Checksums for every artifact
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum vegajet-*.tar.gz vegajet_*.deb vegajet-*.rpm > SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: vegajet-cpu-packages
+          path: |
+            dist/vegajet-*.tar.gz
+            dist/vegajet_*.deb
+            dist/vegajet-*.rpm
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  # ---- Install the DEB in a clean container and run it ---------------------------------------
+  install-deb:
+    name: install-deb (${{ matrix.image }})
+    needs: packages
+    runs-on: ubuntu-24.04
+    # Non-blocking until the first green run; see the header.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "ubuntu:24.04"]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vegajet-cpu-packages
+          path: dist
+      - name: Put the downloaded DEB where the container can see it
+        run: |
+          set -euo pipefail
+          ls -l dist
+          mkdir -p pkg && cp dist/vegajet_*.deb pkg/
+      - name: Install and run in ${{ matrix.image }} (no GPU, no ROCm)
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/pkg:/pkg:ro" "${{ matrix.image }}" sh -euc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq /pkg/vegajet_*.deb
+            # The dependency list must be satisfiable with no ROCm repo present.
+            dpkg -s vegajet | sed -n "1,12p"
+            vegajet --version
+            vegajet --help | head -n 5
+            # doctor --dry-run is read-only and must run without /dev/kfd. In a
+            # container there is no gfx906 card, so exit code 1 (pre-flight
+            # findings) is the expected outcome; 0 is fine too, anything else
+            # is a broken package.
+            set +e
+            vegajet doctor --dry-run --json > /tmp/doctor.json
+            rc=$?
+            set -e
+            echo "doctor rc=$rc"
+            test "$rc" -le 1
+            test -s /tmp/doctor.json
+            head -c 400 /tmp/doctor.json; echo
+            # The user unit and the docs are installed by the package.
+            test -f /usr/lib/systemd/user/vegajet.service
+            test -d /usr/share/doc/vegajet
+            echo "install + run OK in ${{ matrix.image }}"
+          '
+
+  # ---- .hsaco bundle with its SHA-256 manifest (upstream clang, no ROCm) --------------------
+  hsaco-bundle:
+    name: hsaco bundle (gfx906)
+    runs-on: ubuntu-24.04
+    # Non-blocking until the first green run; see the header.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install upstream LLVM 21 (apt.llvm.org)
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-tools-21
+          clang-21 --version
+          clang-offload-bundler --version || /usr/lib/llvm-21/bin/clang-offload-bundler --version
+      - name: Configure (hsaco-upstream preset, no ROCm)
+        run: cmake --preset hsaco-upstream-gfx906
+      - name: Compile the .hsaco code objects
+        run: cmake --build --preset hsaco-upstream-gfx906 --target hsaco_upstream
+      - name: Write the SHA-256 manifest, then verify it (fail-closed)
+        run: |
+          set -euo pipefail
+          root=build/hsaco-upstream-gfx906/hsaco/gfx906
+          ls -l "$root"
+          # Loader form: '<sha256> <bytes> <name>' (core/hsaco_bundle.cpp parse_manifest).
+          python3 tools/hsaco_manifest.py --root "$root" | tee "$RUNNER_TEMP/manifest-write.txt"
+          python3 tools/hsaco_manifest.py --root "$root" --verify --strict-extra
+          # coreutils form for install.sh and hosts without the loader.
+          python3 tools/hsaco_manifest.py --root "$root" --format sha256sum \
+            --output "$root/SHA256SUMS.sha256sum"
+          (cd "$root" && sha256sum -c SHA256SUMS.sha256sum)
+      - name: Package the bundle (code objects + both manifests)
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^project(VegaJet VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          root=build/hsaco-upstream-gfx906/hsaco/gfx906
+          name="vegajet-hsaco-gfx906-${version}"
+          mkdir -p "dist/${name}/hsaco"
+          cp "$root"/*.hsaco "$root"/SHA256SUMS "$root"/SHA256SUMS.sha256sum "dist/${name}/hsaco/"
+          # Deterministic order and ownership so the tarball digest is reproducible.
+          tar --sort=name --owner=0 --group=0 --numeric-owner -C dist -czf "dist/${name}.tar.gz" "$name"
+          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256" && cat "${name}.tar.gz.sha256")
+      - name: Verify the tarball end to end (digest, extract, manifest)
+        run: |
+          set -euo pipefail
+          tgz=$(ls dist/vegajet-hsaco-gfx906-*.tar.gz)
+          (cd dist && sha256sum -c "$(basename "$tgz").sha256")
+          tmp=$(mktemp -d)
+          tar -C "$tmp" -xzf "$tgz"
+          python3 tools/hsaco_manifest.py --root "$tmp"/vegajet-hsaco-gfx906-*/hsaco --verify --strict-extra
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### hsaco bundle"
+            echo '```'
+            ls -l dist || true
+            echo '```'
+            [ -f "$RUNNER_TEMP/manifest-write.txt" ] && cat "$RUNNER_TEMP/manifest-write.txt" || true
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the hsaco bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: vegajet-hsaco-bundle-gfx906
+          path: |
+            dist/vegajet-hsaco-gfx906-*.tar.gz
+            dist/vegajet-hsaco-gfx906-*.tar.gz.sha256
+          if-no-files-found: error

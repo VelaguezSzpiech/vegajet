@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone='no'?><!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Advertises the node as vegajet.local (the hostname) on the LAN. The server
+     itself still binds 127.0.0.1 until the owner enables LAN mode; the record is
+     what the Windows client browses for. -->
+<service-group>
+  <name replace-wildcards="yes">VegaJet on %h</name>
+  <service>
+    <type>_http._tcp</type>
+    <port>8080</port>
+    <txt-record>path=/</txt-record>
+    <txt-record>vendor=vegajet</txt-record>
+    <txt-record>gpu=gfx906</txt-record>
+  </service>
+</service-group>

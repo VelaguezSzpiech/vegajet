@@ -693,4 +693,124 @@ std::string StdoutTee::end() {
     return buf_;
 }
 
+namespace {
+CompareCheck check(const std::string& metric, const std::string& kind, bool ok, const std::string& detail,
+                   std::optional<double> base = std::nullopt, std::optional<double> candidate = std::nullopt) {
+    CompareCheck c;
+    c.metric = metric;
+    c.kind = kind;
+    c.ok = ok;
+    c.detail = detail;
+    c.base = base;
+    c.candidate = candidate;
+    return c;
+}
+std::string row(const CompareCheck& c) {
+    std::string s = (c.ok ? "ok   " : "FAIL ") + c.metric;
+    if (c.base) s += " base=" + num(*c.base);
+    if (c.candidate) s += " candidate=" + num(*c.candidate);
+    if (c.base && c.candidate) {
+        const double drop = *c.base > 0 ? (*c.base - *c.candidate) / *c.base * 100.0 : 0.0;
+        s += " delta=" + num(-drop) + "%";
+    }
+    if (!c.detail.empty()) s += " (" + c.detail + ")";
+    return s;
+}
+} // namespace
+
+Comparison compare(const Record& base, const Record& candidate, const CompareLimits& limits) {
+    Comparison out;
+    out.limits = limits;
+    auto& v = out.checks;
+
+    v.push_back(check("meta.model", "identity", base.model == candidate.model,
+                      base.model == candidate.model ? "" : "baseline and candidate are different models"));
+    v.push_back(check("meta.tp", "identity", base.tp == candidate.tp,
+                      base.tp == candidate.tp ? "" : "TP degree differs; compare like with like", base.tp, candidate.tp));
+    if (base.parity_total && candidate.parity_total)
+        v.push_back(check("parity.code_vs_tier1", "quality", *candidate.parity_match == *candidate.parity_total,
+                          std::to_string(*candidate.parity_match) + "/" + std::to_string(*candidate.parity_total) + " exact",
+                          *base.parity_match, *candidate.parity_match));
+
+    auto throughput = [&](const std::string& name, const std::optional<double>& b, const std::optional<double>& c) {
+        if (!b) return;
+        if (!c) {
+            v.push_back(check(name, "throughput", false, "metric missing in candidate", *b, std::nullopt));
+            return;
+        }
+        const double drop = *b > 0 ? (*b - *c) / *b * 100.0 : 0.0;
+        v.push_back(check(name, "throughput", drop <= limits.max_drop_pct,
+                          "drop " + num(drop) + "% <= " + num(limits.max_drop_pct) + "%", *b, *c));
+    };
+    throughput("throughput.raw_m1_tok_s", base.raw_tok_s, candidate.raw_tok_s);
+    for (const auto& [key, b] : base.prefill) {
+        auto c = candidate.prefill.find(key);
+        throughput("throughput." + key, b, c == candidate.prefill.end() ? std::nullopt : std::optional<double>(c->second));
+    }
+    for (const auto& s : base.spec) {
+        const Spec* c = nullptr;
+        for (const auto& x : candidate.spec)
+            if (x.key == s.key) c = &x;
+        if (s.tok_s > 0)
+            throughput("throughput.spec." + s.key, s.tok_s, c && c->tok_s > 0 ? std::optional<double>(c->tok_s) : std::nullopt);
+        if (s.first_diff || (c && c->first_diff)) {
+            const std::optional<int32_t> cf = c ? c->first_diff : std::nullopt;
+            const bool ok = cf && (*cf == -1 || (*s.first_diff != -1 && *cf <= *s.first_diff));
+            v.push_back(check("first_diff." + s.key, "quality", ok, "must not diverge earlier than the baseline",
+                              s.first_diff ? std::optional<double>(*s.first_diff) : std::nullopt,
+                              cf ? std::optional<double>(*cf) : std::nullopt));
+        }
+    }
+    if (base.dot8_kld)
+        v.push_back(check("kld.dot8_prefill_kld", "quality", candidate.dot8_kld && *candidate.dot8_kld <= limits.kld_max,
+                          candidate.dot8_kld ? "<= " + num(limits.kld_max) : "KLD missing in candidate", *base.dot8_kld,
+                          candidate.dot8_kld));
+    if (base.spill_bytes_max)
+        v.push_back(check("spill.private_segment_bytes_max", "health",
+                          candidate.spill_bytes_max.value_or(UINT64_MAX) == 0, "must stay 0 B",
+                          double(*base.spill_bytes_max),
+                          candidate.spill_bytes_max ? std::optional<double>(double(*candidate.spill_bytes_max)) : std::nullopt));
+    if (base.tmem_max_c)
+        v.push_back(check("telemetry.tmem_max_c", "telemetry",
+                          candidate.tmem_max_c && *candidate.tmem_max_c < limits.tmem_max_c,
+                          "< " + num(limits.tmem_max_c) + " C", *base.tmem_max_c, candidate.tmem_max_c));
+    for (const auto& g : candidate.gpus_after)
+        for (const auto& b : g.ras)
+            if (b.available && (b.ue || b.de))
+                v.push_back(check("ras." + g.id + "." + b.block, "health", false,
+                                  "UE/DE counters moved during the run", std::nullopt, double(b.ue + b.de)));
+    out.ok = true;
+    for (const auto& c : v) out.ok = out.ok && c.ok;
+    return out;
+}
+
+std::string Comparison::text() const {
+    std::string s = "bench compare: ";
+    size_t fails = 0;
+    for (const auto& c : checks) fails += c.ok ? 0 : 1;
+    s += ok ? "PASS" : "FAIL";
+    s += " (" + std::to_string(checks.size()) + " checks, " + std::to_string(fails) + " failed; max drop " +
+         num(limits.max_drop_pct) + "%, KLD <= " + num(limits.kld_max) + ", TMem < " + num(limits.tmem_max_c) + " C)\n";
+    for (const auto& c : checks) s += "  " + row(c) + "\n";
+    return s;
+}
+
+std::string Comparison::to_json() const {
+    std::ostringstream s;
+    s << "{\"schema\":\"vegajet.bench.compare.v1\",\"ok\":" << (ok ? "true" : "false")
+      << ",\"thresholds\":{\"max_drop_pct\":" << limits.max_drop_pct << ",\"kld_max\":" << limits.kld_max
+      << ",\"tmem_max_c\":" << limits.tmem_max_c << "},\"checks\":[";
+    for (size_t i = 0; i < checks.size(); ++i) {
+        const auto& c = checks[i];
+        if (i) s << ',';
+        s << "{\"metric\":" << json::quote(c.metric) << ",\"kind\":" << json::quote(c.kind)
+          << ",\"ok\":" << (c.ok ? "true" : "false");
+        if (c.base) s << ",\"base\":" << *c.base;
+        if (c.candidate) s << ",\"candidate\":" << *c.candidate;
+        s << ",\"detail\":" << json::quote(c.detail) << '}';
+    }
+    s << "]}";
+    return s.str();
+}
+
 }  // namespace vegajet::benchjson

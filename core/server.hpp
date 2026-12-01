@@ -6,8 +6,14 @@
 //   GET  /health                 {"status":"ok", ...}
 //   GET  /v1/models              one model entry (ServerOptions::model_id)
 //   POST /v1/chat/completions    JSON, or Server-Sent Events when "stream": true
+//   GET  /metrics                ServerOptions::metrics_text() (Prometheus text, core/metrics) when it is set
 //   POST /v1/messages            Anthropic Messages API (core/anthropic_shim): same queue, generator and output
 //                                parser; Anthropic request / response / SSE event shapes and error bodies
+//   GET  /vj/v1/rig              hardware inventory for the Rig page (doctor --report JSON, ServerOptions::rig_json)
+//   GET  /vj/v1/plan?cards=SPEC  CPU planner result for the served model (ServerOptions::plan_json)
+//   GET  /vj/v1/advisor?cards=.. 501 until the VJ-214 signed catalog is served (see the body)
+//   GET  /vj/v1/logs?since=SEQ&limit=N  retained log tail (core/log ring), secrets redacted
+// The /vj/v1/* data routes sit behind the same API key as /health, /v1/* and /metrics.
 //
 // Threads: one epoll I/O thread (accept, parse, small responses, keep-alive) and one generation worker. A GPU engine
 // runs one sequence at a time, so requests queue FIFO (up to max_queue; beyond that 503 + Retry-After).
@@ -67,6 +73,52 @@ struct GenerateResult {
 using TokenSink = std::function<bool(std::string_view piece)>;
 using GenerateFn = std::function<GenerateResult(const GenerateRequest&, const TokenSink&)>;
 
+// VJ-215: one JSON document for a /vj/v1/* page. The server owns routing, the API key, framing and the log tail;
+// the caller supplies the data so vegajet_core keeps no planner/hardware dependency (see cli/ui_api.hpp).
+struct UiBody {
+    int status = 200;
+    std::string json;  // a complete JSON object; keep the error shape identical to the other routes
+};
+using UiHandler = std::function<UiBody(std::string_view query)>;
+
+// Value of `name` in a raw query string; percent-decoded, empty when absent or malformed.
+inline std::string query_param(std::string_view query, std::string_view name) {
+    std::string value;
+    size_t pos = 0;
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    auto decode = [&](std::string_view raw) {
+        for (size_t i = 0; i < raw.size(); ++i) {
+            const char c = raw[i];
+            if (c == '+') { value.push_back(' '); continue; }
+            if (c == '%' && i + 2 < raw.size()) {
+                const int hi = hex(raw[i + 1]), lo = hex(raw[i + 2]);
+                if (hi >= 0 && lo >= 0) { value.push_back(static_cast<char>(hi * 16 + lo)); i += 2; continue; }
+            }
+            value.push_back(c);
+        }
+    };
+    while (pos <= query.size()) {
+        size_t end = query.find('&', pos);
+        if (end == std::string_view::npos) end = query.size();
+        const std::string_view pair = query.substr(pos, end - pos);
+        const size_t eq = pair.find('=');
+        const std::string_view key = eq == std::string_view::npos ? pair : pair.substr(0, eq);
+        if (key == name) {
+            value.clear();
+            if (eq != std::string_view::npos) decode(pair.substr(eq + 1));
+            return value;
+        }
+        if (end == query.size()) break;
+        pos = end + 1;
+    }
+    return {};
+}
+
 struct ServerOptions {
     std::string host = "127.0.0.1";
     std::string api_key;               // empty: authentication disabled; never log this value
@@ -84,6 +136,8 @@ struct ServerOptions {
     bool parse_reasoning = true;        // split a leading <think>...</think> into reasoning_content
     size_t workers = 1;                 // concurrent generations (> 1 needs a GenerateFn that is safe to call concurrently)
     std::function<std::string()> metrics_text;  // set: GET /metrics serves it (Prometheus text, core/metrics)
+    UiHandler rig_json;                         // set: GET /vj/v1/rig serves it; unset: 501
+    UiHandler plan_json;                        // set: GET /vj/v1/plan serves it; unset: 501
 };
 
 // Stop-sequence matcher with UTF-8 holdback (exposed for tests and for non-HTTP front ends).

@@ -1,0 +1,64 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# mkosi post-installation script (runs inside the image root, as root, after the
+# package set is installed). Installs the VegaJet payload and arms first boot:
+#
+#   1. dpkg -i the CPack DEB that tools/live_build.sh staged at live/stage/
+#   2. install the first-boot wizard (VJ-218 setup tool) as /usr/lib/vegajet/
+#   3. create the unprivileged service account and the persistence mountpoint
+#   4. enable the node units (systemd is offline: SYSTEMD_OFFLINE=1)
+#
+# No repository package is added here: the runtime dependencies (libc,
+# libstdc++, libgomp) are in the base set, so dpkg alone resolves the DEB.
+
+set -euo pipefail
+
+DEB="${SRCDIR:?mkosi must set SRCDIR}/stage/vegajet.deb"
+if [ ! -f "$DEB" ]; then
+    echo "mkosi.postinst.chroot: $DEB is missing;" \
+         "build the DEB with cpack and run tools/live_build.sh" >&2
+    exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+
+# The .deb carries bin/vegajet, share/doc and the *user* unit (VJ-218). The image
+# runs a system unit instead (mkosi.extra/etc/systemd/system/vegajet-serve.service);
+# the user unit is left in place, unused, so a desktop flavour can still use it.
+dpkg -i "$DEB"
+
+# Wizard: `vegajet setup` is not a CLI subcommand yet (VJ-218 shipped the tool),
+# so firstboot.sh calls this script. vegajet_fit.py is its advisor import.
+install -Dm0755 "$SRCDIR/../tools/vegajet_setup.py" /usr/lib/vegajet/vegajet_setup.py
+install -Dm0755 "$SRCDIR/../tools/vegajet_fit.py" /usr/lib/vegajet/vegajet_fit.py
+install -Dm0755 "$SRCDIR/mkosi.extra/usr/lib/vegajet/firstboot.sh" \
+    /usr/lib/vegajet/firstboot.sh
+# Copied in by mkosi.extra; assert the mode so the unit's ExecStart always works.
+chmod 0755 /usr/lib/vegajet/serve.sh
+# The wizard needs a catalog: ship the example one (no weights, no licences) as
+# the seed the owner replaces on VEGAJET-DATA.
+install -Dm0644 "$SRCDIR/../docs/specs/catalog.example.json" /usr/lib/vegajet/catalog.json
+
+# Service account: /dev/kfd and /dev/dri need render+video, never root.
+getent group render >/dev/null || groupadd --system render
+getent group video >/dev/null || groupadd --system video
+if ! getent passwd vegajet >/dev/null; then
+    useradd --system --user-group --home-dir /var/lib/vegajet \
+            --shell /usr/sbin/nologin --comment "VegaJet node" vegajet
+fi
+usermod -aG render,video vegajet
+
+# The persistence partition mounts here; the directory has to exist in the image
+# because the root is read-only.
+install -d -m 0755 /var/lib/vegajet /var/lib/vegajet/models
+
+export SYSTEMD_OFFLINE=1
+systemctl enable vegajet-firstboot.service
+systemctl enable vegajet-serve.service
+systemctl enable avahi-daemon.service
+
+# Evidence for the qemu smoke: the marker is greppable from the journal and from
+# /usr/lib/vegajet/version at any later point.
+vegajet --version > /usr/lib/vegajet/version
+echo "vegajet-live: installed $(cat /usr/lib/vegajet/version)"

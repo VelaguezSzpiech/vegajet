@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/cpu.hpp"
+#include "ir/autocut.hpp"
+#include "ir/promoter.hpp"
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -37,7 +40,14 @@ void softmax(const float* x, float* y, size_t width) {
 }
 } // namespace
 CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& state) {
+    return detail::interpret_cold(g, bindings, state, {}, nullptr);
+}
+CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, CpuState& state,
+                                   const std::vector<ColdFfn>& cold, vegajet::cut::OffloadBackend* backend, AutoCutRuntime* runtime) {
     validate_graph(g);
+    if (runtime && !runtime->active()) runtime = nullptr;
+    const uint64_t step = runtime ? runtime->begin_step() : 0;
+    std::map<uint32_t, vegajet::promo::TransferStage::Batch> batches;
     CpuBindings values;
     size_t expected = g.inputs.size() + g.weights.size();
     if (bindings.size() != expected) throw std::invalid_argument("missing or extra bindings");
@@ -96,12 +106,57 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
         }
         case OpKind::RoPE: {
             const auto& a = std::get<RopeAttrs>(n.attrs); y = x;
+            const auto& s = a.scaling;
+            constexpr double pi = 3.14159265358979323846;
+            float amplitude = 1;
+            auto mscale = [&](float m) { return s.factor <= 1 ? 1.f : 1 + .1f*m*std::log(s.factor); };
+            if (s.type == RopeScalingType::Yarn)
+                amplitude = s.attention_factor > 0 ? s.attention_factor :
+                    (s.mscale && s.mscale_all_dim ? mscale(s.mscale)/mscale(s.mscale_all_dim) : mscale(1));
+            if (s.type == RopeScalingType::LongRope)
+                amplitude = s.attention_factor > 0 ? s.attention_factor :
+                    std::sqrt(1 + std::log(s.factor)/std::log(float(s.original_context_length)));
+            // LongRoPE switches the entire invocation, not individual rows, at max(position)+1.
+            uint32_t max_position = *std::max_element(input(1).u32.begin(),input(1).u32.end());
+            std::vector<float> inv(a.rotary_dim/2);
+            for (size_t j = 0; j < inv.size(); ++j) {
+                float freq = 1/std::pow(a.base,float(2*j)/a.rotary_dim);
+                switch (s.type) {
+                case RopeScalingType::None: break;
+                case RopeScalingType::Linear: freq /= s.factor; break;
+                case RopeScalingType::Yarn: {
+                    auto correction = [&](float rotations) {
+                        return a.rotary_dim*std::log(s.original_context_length/(rotations*2*pi))/(2*std::log(a.base));
+                    };
+                    double low = correction(s.beta_fast), high = correction(s.beta_slow);
+                    if (s.truncate) { low = std::floor(low); high = std::ceil(high); }
+                    low = std::max(low,0.); high = std::min(high,double(a.rotary_dim-1));
+                    if (low == high) high += .001;
+                    float ramp = static_cast<float>(std::clamp((j-low)/(high-low),0.,1.));
+                    freq = freq/s.factor*ramp + freq*(1-ramp); break;
+                }
+                case RopeScalingType::Llama3: {
+                    double wavelength = 2*pi/freq;
+                    if (wavelength > s.original_context_length/s.low_freq_factor) freq /= s.factor;
+                    else if (wavelength >= s.original_context_length/s.high_freq_factor) {
+                        float smooth = static_cast<float>((s.original_context_length/wavelength-s.low_freq_factor)/
+                                                         (s.high_freq_factor-s.low_freq_factor));
+                        freq = (1-smooth)*freq/s.factor + smooth*freq;
+                    }
+                    break;
+                }
+                case RopeScalingType::LongRope:
+                    freq /= (uint64_t(max_position)+1 > s.original_context_length ? s.long_factor : s.short_factor)[j];
+                    break;
+                }
+                inv[j] = freq;
+            }
             for (size_t t = 0; t < shape[0]; ++t) for (size_t h = 0; h < shape[1]; ++h) {
                 size_t start = (t*shape[1]+h)*shape[2];
                 for (size_t j = 0; j < a.rotary_dim / 2; ++j) {
                     size_t lo = a.split_half ? j : 2*j, hi = a.split_half ? j+a.rotary_dim/2 : 2*j+1;
-                    float angle = static_cast<float>(input(1).u32[t]) / std::pow(a.base, static_cast<float>(2*j)/a.rotary_dim);
-                    float c = std::cos(angle), s = std::sin(angle);
+                    float angle = static_cast<float>(input(1).u32[t]) * inv[j];
+                    float c = std::cos(angle)*amplitude, s = std::sin(angle)*amplitude;
                     y[start+lo] = x[start+lo]*c - x[start+hi]*s;
                     y[start+hi] = x[start+lo]*s + x[start+hi]*c;
                 }
@@ -141,15 +196,53 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
                 for (size_t j = 0; j < a.top_k; ++j) {
                     dst.u32[t*a.top_k+j] = ids[j]; prob[t*a.top_k+j] = p[ids[j]] / (a.renormalize ? sum : 1);
                 }
-            } break;
+            }
+            if (runtime) for (const auto& f : cold) if (f.ids == n.outputs[0])
+                batches.emplace(f.layer,runtime->route(f,dst.u32,step));
+            break;
         }
         case OpKind::ExpertLinear: {
             const auto& ids = input(1).u32; const auto& w = input(2); size_t k = w.shape[2], rows = w.shape[1], slots = input(1).shape[1];
             for (size_t t = 0; t < shape[0]; ++t) for (size_t j = 0; j < slots; ++j) {
                 auto expert = ids[t*slots+j]; if (expert >= w.shape[0]) throw std::invalid_argument("expert ID out of range at node " + std::to_string(n.id));
+                const ColdFfn* offload = nullptr;
+                const std::vector<uint8_t>* resident = nullptr;
+                size_t resident_offset = 0;
+                for (const auto& f : cold) if (n.id == f.gate || n.id == f.up || n.id == f.down) {
+                    if (runtime) {
+                        resident = batches.at(f.layer).data(t*slots+j);
+                        if (!resident) offload = &f;
+                        else {
+                            const auto& gate = values.at(f.gate_weight);
+                            const auto& up = values.at(f.up_weight);
+                            if (n.id != f.gate) resident_offset += gate.shape[1]*gate.shape[2]*sizeof(float);
+                            if (n.id == f.down) resident_offset += up.shape[1]*up.shape[2]*sizeof(float);
+                        }
+                    } else if (std::find(f.cold_ids.begin(),f.cold_ids.end(),expert) != f.cold_ids.end()) offload = &f;
+                    break;
+                }
+                if (offload) {
+                    if (n.id == offload->down) {
+                        if (!backend) throw std::invalid_argument("cold execution requires OffloadBackend");
+                        detail::offload_ffn(*backend,*offload,expert,values,
+                            values.at(offload->hidden).f32.data()+t*rows,y.data()+(t*slots+j)*rows);
+                    }
+                    continue; // Cold gate/up are executed by the full-FFN backend, never locally.
+                }
                 size_t start = (shape.size() == 2 ? t : t*slots+j)*k;
                 for (size_t r = 0; r < rows; ++r) {
-                    float sum = 0; for (size_t c = 0; c < k; ++c) sum += x[start+c]*w.f32[(expert*rows+r)*k+c];
+                    float sum = 0;
+                    for (size_t c = 0; c < k; ++c) {
+                        float weight;
+                        if (resident) {
+                            // Byte payloads need not be float-aligned; preserve the
+                            // CPU reference's multiply/add order without aliasing UB.
+                            const size_t offset = resident_offset+(r*k+c)*sizeof(float);
+                            if (offset+sizeof(float)>resident->size()) throw std::logic_error("promoter payload bounds");
+                            std::memcpy(&weight,resident->data()+offset,sizeof(float));
+                        } else weight = w.f32[(expert*rows+r)*k+c];
+                        sum += x[start+c]*weight;
+                    }
                     y[(t*slots+j)*rows+r] = sum;
                 }
             } break;
@@ -188,6 +281,8 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
         }
         for (auto id : n.outputs) validate_tensor(g.values[id], values.at(id));
     }
+    batches.clear(); // Terminal CPU batches release before any refill reservation.
+    if (runtime) runtime->finish(step);
     state = std::move(next); return values;
 }
 } // namespace universal

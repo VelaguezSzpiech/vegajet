@@ -320,17 +320,34 @@ The lane does not alter that shared file or weaken the audit. Review modified
 and added files separately, keep build/lint tooling untracked, and let VJ-102
 resolve the baseline audit behavior.
 
-## VJ-114 — io_uring race in `test_async_table_prefetch` (P3)
+## VJ-114 — io_uring prefetch test flake (P3)
 
-- **Current state:** the test fails about 1 in 20 runs on clean `origin/main` (2 of 40 runs of the baseline binary).
-  It is quarantined: `cmake/lanes/quarantine.cmake` disables the original test and registers
-  `test_async_table_prefetch_retry` (up to 2 attempts, `cmake/vj_retry_test.cmake`).
-- **Files:** `core/async_table_prefetch.cpp` (io_uring backend: `IORING_REGISTER_BUFFERS`, `READ_FIXED`,
-  resubmit path, completion reaping), `tests/test_async_table_prefetch.cpp` (the hit-rate and eviction checks).
-- **Steps:** (1) reproduce: `for i in $(seq 500); do ./build-cpu/test_async_table_prefetch >/dev/null || echo fail $i; done`;
-  (2) run under `-fsanitize=thread` and under `taskset -c 0` to change the timing; (3) inspect CQE reaping vs
-  slot reuse after a short read resubmit (the failing runs show `33 resubmits` and a lower hit rate), and whether the
-  hit-rate assertion assumes completion order; (4) fix the root cause in the backend, or make the assertion
-  order-independent if the backend is correct.
-- **Test / acceptance:** 0 failures in 500 runs under `ctest -j8`; remove the quarantine entry and the retry wrapper.
-- **Rig:** none (CPU only).
+- **Done in branch `p/vj114` (CPU):** fixed premature reaper termination in
+  `tests/test_async_table_prefetch.cpp`; removed its quarantine entry and unused
+  retry script, preserving the independent privacy self-test in the lane file.
+  The original CTest registration is enabled exactly once.
+- **Root cause:** the two concurrent reapers counted 20,000 polls, not elapsed
+  time. `IoUringBackend::reap()` returns immediately on an idle ring, even with
+  `wait_ms > 0`, so both could exit while a submitter was still descheduled.
+  This was not a hit-rate assertion, missing CQE, or slot reuse after a resubmit.
+  The failing fixture does not register fixed buffers; `33 resubmits` belongs
+  to an earlier, passing check.
+- **Evidence:** baseline failed 22/500 runs, and 3/500 on CPU 0. Instrumented
+  polling failed early in 12/500 runs (for example 326/326 completed/submitted
+  at reaper exit); after joining producers, a diagnostic drain recovered all
+  1,000 unique completions with byte-exact results in every case. A 100 ms
+  delayed producer forced 20/20 old-loop failures, versus 0/20 after the fix.
+  Inspection confirmed CQ harvest, resubmit, and pending-operation lifetime
+  are serialized by the backend mutex; no backend change was warranted.
+- **Fix / regression:** replace the poll budget with a 30-second steady-clock
+  deadline and yield after empty reaps. Check both immediate and delayed
+  producers, preserving the 1,000-completion, no-duplicates, byte-exact checks.
+- **Verification:** target-only Release and TSan builds with `-j2`; 0/500 direct
+  failures; 0/500 with `taskset -c 0`; 0/504 under genuine `ctest -j8` stress
+  (eight temporary registrations, each repeated 63 times). TSan: 20/20 clean
+  runs, including both producer schedules, with real io_uring. GCC TSan needed
+  process-local ASLR disabling (`setarch -R`) to avoid its pre-main unexpected
+  memory mapping error. No race suppressions. Reproduction commands are in
+  `docs/TESTING_FRAMEWORK.md`.
+- **Exact next step:** merge the branch and run the integration CPU suite;
+  update the parent-owned STATUS entry. No GPU work or rig job is needed.

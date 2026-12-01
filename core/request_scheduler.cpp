@@ -18,6 +18,22 @@ const char* end_reason_name(EndReason r) {
     return "none";
 }
 
+const char* role_name(Role r) {
+    switch (r) {
+        case Role::Both: return "both";
+        case Role::Prefill: return "prefill";
+        case Role::Decode: return "decode";
+    }
+    return "both";
+}
+
+bool parse_role(const std::string& name, Role& out) {
+    if (name == "both") { out = Role::Both; return true; }
+    if (name == "prefill") { out = Role::Prefill; return true; }
+    if (name == "decode") { out = Role::Decode; return true; }
+    return false;
+}
+
 namespace {
 SchedulerConfig sanitize(SchedulerConfig c) {
     c.max_slots = std::max<uint32_t>(1, c.max_slots);
@@ -44,6 +60,32 @@ uint64_t RequestScheduler::submit(std::vector<int32_t> prompt, uint32_t max_toke
     return id;
 }
 
+uint64_t RequestScheduler::submit_remote(std::vector<int32_t> prompt, int32_t first_token, uint32_t max_tokens,
+                                         int32_t eos) {
+    Req r;
+    r.id = next_id_++;
+    r.prompt = std::move(prompt);
+    r.max_tokens = std::max<uint32_t>(1, max_tokens);
+    r.eos = eos;
+    r.remote = true;
+    r.out.push_back(first_token);  // sampled by the prefill node together with the prompt's last KV
+    r.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(cfg_.ship_timeout_ms);
+    const uint64_t id = r.id;
+    reqs_.emplace(id, std::move(r));
+    awaiting_prefix_.insert(id);
+    ++st_.prefix_waits;
+    return id;
+}
+
+void RequestScheduler::prefix_ready(uint64_t id, uint32_t tokens) {
+    auto it = reqs_.find(id);
+    if (it == reqs_.end() || awaiting_prefix_.count(id) == 0) return;
+    Req& r = it->second;
+    r.prefix_ready = std::max(r.prefix_ready, std::min<uint32_t>(tokens, static_cast<uint32_t>(r.prompt.size())));
+    awaiting_prefix_.erase(id);
+    waiting_.insert(std::lower_bound(waiting_.begin(), waiting_.end(), id), id);
+}
+
 void RequestScheduler::cancel(uint64_t id) {
     std::lock_guard<std::mutex> lk(cancel_mu_);
     cancel_.insert(id);
@@ -60,6 +102,7 @@ std::vector<int32_t> RequestScheduler::ctx_of(const Req& r) const {
 void RequestScheduler::finish(Req& r, EndReason why, std::vector<Delivery>& out, const std::string& err) {
     if (r.has_seq) kv_.release(r.seq);
     running_.erase(r.id);
+    awaiting_prefix_.erase(r.id);
     const auto w = std::lower_bound(waiting_.begin(), waiting_.end(), r.id);
     if (w != waiting_.end() && *w == r.id) waiting_.erase(w);
     switch (why) {
@@ -126,6 +169,25 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
         auto it = reqs_.find(id);
         if (it != reqs_.end()) finish(it->second, EndReason::Cancelled, out);
     }
+    // 1b. decode role: hand a request whose prefix never arrived to local prefill (disaggregation must never be the
+    // reason a request fails), and report the ones still waiting.
+    if (!awaiting_prefix_.empty()) {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = awaiting_prefix_.begin(); it != awaiting_prefix_.end();) {
+            Req& r = reqs_.at(*it);
+            if (now < r.deadline) {
+                ++it;
+                continue;
+            }
+            r.prefix_ready = 0;
+            r.out.clear();  // the shipped first token is not usable without its KV
+            ++st_.prefix_fallbacks;
+            const uint64_t id = *it;
+            it = awaiting_prefix_.erase(it);
+            waiting_.insert(std::lower_bound(waiting_.begin(), waiting_.end(), id), id);
+        }
+        for (uint64_t id : awaiting_prefix_) plan.awaiting_prefix.push_back(id);
+    }
     // 2. admission, FCFS
     const uint64_t capacity = cfg_.sequence_context ? cfg_.sequence_context : uint64_t(cfg_.kv_blocks) * cfg_.block_tokens;
     while (running_.size() < cfg_.max_slots && !waiting_.empty()) {
@@ -148,9 +210,25 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
         r.has_seq = true;
         running_.insert(r.id);
         const std::vector<int32_t> ctx = ctx_of(r);
-        const uint32_t covered = cfg_.prefix_reuse ? kv_.attach_prefix(r.seq, ctx.data(), static_cast<uint32_t>(ctx.size())) : 0;
-        if (covered == ctx.size() && covered > 0) kv_.truncate(r.seq, covered - 1);  // the last token must be recomputed
+        if (cfg_.prefix_reuse) kv_.attach_prefix(r.seq, ctx.data(), static_cast<uint32_t>(ctx.size()));
         st_.prefix_hit_tokens += kv_.length(r.seq);
+        // VJ-402: tokens shipped from the prefill node are already resident; declaring them in the block table is
+        // what lets the sequence start decoding instead of prefilling. A prefix that does not fit falls back.
+        const uint32_t prompt_n = static_cast<uint32_t>(r.prompt.size());
+        if (r.remote && r.prefix_ready > kv_.length(r.seq)) {
+            const uint32_t have = kv_.length(r.seq);
+            const uint32_t want = std::min<uint32_t>(r.prefix_ready, prompt_n);
+            if (!kv_.append(r.seq, ctx.data() + have, want - have)) {
+                r.prefix_ready = 0;
+                r.out.clear();  // no room for the shipped prefix: prefill locally
+            } else {
+                st_.shipped_prefix_tokens += want - have;
+            }
+        }
+        // A partial shipment cannot produce the shipped first token: prefill the rest and resample.
+        if (r.remote && kv_.length(r.seq) < prompt_n) r.out.clear();
+        // The last token's KV is never reusable: a decode needs it as input to sample the next token.
+        if (kv_.length(r.seq) == ctx.size() && !ctx.empty()) kv_.truncate(r.seq, static_cast<uint32_t>(ctx.size()) - 1);
     }
     st_.max_active = std::max<uint32_t>(st_.max_active, static_cast<uint32_t>(running_.size()));
     budget_ = cfg_.step_token_budget;
@@ -185,6 +263,7 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
         w.n_draft = static_cast<uint32_t>(inputs.size() - 1);
         w.tokens = std::move(inputs);
         w.sample = w.decode = true;
+        w.prefix_ready_tokens = L;
         budget_ -= static_cast<int64_t>(w.tokens.size());
         st_.drafts_proposed += w.n_draft;
         plan.items.push_back(std::move(w));
@@ -210,6 +289,9 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
         w.pos0 = L;
         w.tokens = std::move(toks);
         w.sample = L + n == r.ctx_len();
+        w.prefix_ready_tokens = L;
+        // Decode role: the prompt's last token plus the first sample is a decode step, never a prefill chunk.
+        w.decode = cfg_.role == Role::Decode && w.sample && n == 1;
         budget_ -= n;
         plan.items.push_back(std::move(w));
         scheduled.insert(id);
@@ -273,6 +355,8 @@ void RequestScheduler::commit(const StepPlan& plan, const std::vector<StepOutput
             if (t == r.eos && r.eos >= 0) { end = EndReason::Eos; break; }
             if (r.out.size() >= r.max_tokens) { end = EndReason::Length; break; }
         }
+        // A prefill node's job ends with the first token: the KV goes to the decode node, which continues.
+        if (end == EndReason::None && !w.decode && cfg_.role == Role::Prefill) end = EndReason::Length;
         out.push_back(std::move(d));
         if (end != EndReason::None) finish(r, end, out);
     }
@@ -288,13 +372,16 @@ bool RequestScheduler::check_invariants(std::string* why) const {
         holders += r.has_seq;
         if (r.has_seq != (running_.count(r.id) == 1)) return bad("running set out of sync");
         const bool queued = std::binary_search(waiting_.begin(), waiting_.end(), r.id);
-        if (r.has_seq == queued) return bad("request both / neither running and waiting");
+        const bool awaiting = awaiting_prefix_.count(r.id) == 1;
+        if (r.has_seq == (queued || awaiting)) return bad("request both / neither running and waiting");
+        if (queued && awaiting) return bad("request both waiting and awaiting a prefix");
         // Between steps the KV never runs ahead of the context; during a step it also holds the draft tokens.
         if (r.has_seq && kv_.length(r.seq) > r.ctx_len() + (in_step_ ? cfg_.step_token_budget : 0))
             return bad("KV longer than the context");
         if (r.out.size() > r.max_tokens) return bad("more tokens than max_tokens");
     }
-    if (holders != running_.size() || waiting_.size() + running_.size() != reqs_.size()) return bad("request accounting");
+    if (holders != running_.size() || waiting_.size() + running_.size() + awaiting_prefix_.size() != reqs_.size())
+        return bad("request accounting");
     if (!std::is_sorted(waiting_.begin(), waiting_.end())) return bad("waiting queue out of order");
     if (reqs_.empty() && kv_.stats().used != 0) return bad("KV blocks still referenced with no requests");
     return true;
@@ -320,7 +407,11 @@ void ServeLoop::post(std::vector<Delivery>& d) {
         auto it = mail_.find(x.req);
         if (it == mail_.end()) continue;
         it->second.tokens.insert(it->second.tokens.end(), x.tokens.begin(), x.tokens.end());
-        if (x.end != EndReason::None) { it->second.end = x.end; it->second.error = x.error; }
+        if (x.end != EndReason::None) {
+            it->second.end = x.end;
+            it->second.error = x.error;
+            if (hooks_.request_finished) hooks_.request_finished(x.req);
+        }
     }
     if (!d.empty()) mail_cv_.notify_all();
     d.clear();

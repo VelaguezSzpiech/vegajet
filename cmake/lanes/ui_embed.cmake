@@ -41,3 +41,15 @@ target_link_libraries(test_server_ui PRIVATE vegajet_core Threads::Threads)
 target_compile_options(test_server_ui PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_server_ui COMMAND test_server_ui)
 set_tests_properties(test_server_ui PROPERTIES TIMEOUT 120)
+
+# VJ-215 step 3: the /vj/v1/* JSON routes (rig, plan, advisor placeholder, logs). The bodies live in
+# cli/ui_api.cpp so vegajet_core keeps no planner/hardware dependency: vj_planner, vj_gpu_family and the
+# metadata-only placement are linked into vegajet_cli (and therefore into this route test) instead.
+target_sources(vegajet_cli PRIVATE ${CMAKE_SOURCE_DIR}/cli/ui_api.cpp)
+target_link_libraries(vegajet_cli PUBLIC vj_planner vj_gpu_family vj_placement)
+
+add_executable(test_server_vj_api tests/test_server_vj_api.cpp)
+target_link_libraries(test_server_vj_api PRIVATE vegajet_cli Threads::Threads)
+target_compile_options(test_server_vj_api PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_server_vj_api COMMAND test_server_vj_api ${CMAKE_SOURCE_DIR}/tests/fixtures/sysfs)
+set_tests_properties(test_server_vj_api PROPERTIES TIMEOUT 120)

@@ -42,11 +42,13 @@ complete.
 | `--host ADDR` | Server bind address; loopback by default. LAN requires explicit `--host 0.0.0.0`. |
 | `--port N` | Server port, 0..65535; default 8080. |
 | `--api-key KEY` | Optional server bearer key; prefer environment over process-list-visible arguments. |
+| `--spec off\|suffix\|auto` | Speculative draft source for `serve`, default `off`; `VJ_SPEC` and the `spec` file key override it. |
+| `--role both\|prefill\|decode` | Node role in a disaggregated prefill/decode pair for `serve`, default `both`; `VJ_ROLE` and the `role` file key override it. |
 
 Operational commands initialize common configuration before their own parsers.
 Precedence is environment > CLI > file > defaults (GPU selection retains its
 separate existing precedence below). Help/version are config-independent.
-File fields: `host`, `port`, `api_key`, `log_level`; strings must be double quoted.
+File fields: `host`, `port`, `api_key`, `log_level`, `spec`, `role`; strings must be double quoted.
 When a key is set every HTTP route requires `Authorization: Bearer KEY`; invalid,
 missing or duplicate authorization headers receive a 401 JSON `VJ_UNAUTHORIZED`
 error. Empty key disables auth. TLS must be provided separately on untrusted networks.
@@ -79,11 +81,21 @@ Exit codes: 0 report printed, 1 file unreadable or not GGUF, 2 missing model arg
 ## `vegajet plan`
 
 `vegajet plan <model-file> [--cards mi50-32:3] [--json] [--context N]` calls the CPU shared planner.
-The default inventory is an estimate, not a hardware probe. It reads GGUF metadata/table only,
-uses standard full-attention FP16 KV geometry, and refuses missing geometry, hybrid/MLA KV or
-uncalibrated source types rather than claiming exact budgets. JSON labels quality as unmeasured,
+Without `--cards` it uses the calibrated `hw_profile.json` when present, else the read-only GPU-family probe,
+and falls back to the estimated `mi50-32:3` inventory only when no card is visible; it never opens a device.
+It reads GGUF metadata/table only, uses standard full-attention FP16 KV geometry, and refuses missing geometry,
+hybrid/MLA KV or uncalibrated source types rather than claiming exact budgets. JSON labels quality as unmeasured,
 placement as not ready and the model identity as metadata/table only (not a content digest).
-The default context is 32768 tokens. It does not write or consume cache entries yet.
+Context, batch and KV dtype default through the auto-defaults planner (card count for TP, the largest fitting
+context tier, q8_0/q4_0 by VRAM headroom) and one `value -- why` line per field is printed unless `--json`;
+`--context`, `--batch`, `--kv-type` and `VEGAJET_TP/CTX/BATCH/KV/SPEC` override it. It does not write or consume
+cache entries yet.
+
+`--sub4 q3|q2-capacity` adds the VJQ3_DOT8 / VJQ2_DOT8 fallback for routed-expert tensors when the
+source-byte placement overflows: the plan then prints the per-tensor choice, the repacked byte sizes and
+the new card totals, and refuses (exit 1, reason printed) when a class cannot be packed. `q2-capacity`
+is the only way to get the 2-bit format and prints `capacity mode`; `--json` carries the same data under
+`sub4`. Nothing is repacked while the source layout fits. Layout: `docs/specs/VJQ_SUB4.md`.
 
 For compatibility, explicit legacy bench flags without CPU-planner flags retain the older path:
 `vegajet plan <model-file> [bench options] [--json-out FILE] [--gpu SPEC]`. Identical to `vegajet bench --dry-run`:
@@ -133,6 +145,11 @@ Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usa
 | `--n-predict N`, `-n N` | Tokens to decode (default 32). |
 | `--dry-run` | Plan and validate only (what `plan` does). |
 | `--json-out FILE` | Write the `vegajet.bench.v1` scorecard; merges into an existing file of the same model and commit. Not with `--interactive`, `--interactive-fifo` or `--sweep` (a scorecard records one configuration; exit 2). |
+| `--report FILE` | Write the same `vegajet.bench.v1` scorecard plus a human summary on stdout. Not with `--json-out` (exit 2). |
+| `--compare GOLDEN CANDIDATE` | CPU-only comparison of two scorecards (no model, no device): throughput drop, KLD, TMem, spill, parity, first divergence, RAS. Exit 0 pass, 1 regression. |
+| `--max-drop PCT` | `--compare`: allowed throughput drop, default 2%. |
+| `--kld-max X` | `--compare`: maximum `kld.dot8_prefill_kld`, default 0.02. |
+| `--tmem-max C` | `--compare`: maximum TMem, default 65 C. |
 | `--ar-wire fp16\|int8` | All-reduce wire format. |
 | `--fuse-router`, `--no-fuse-router` | Fused MoE router kernel (default on). |
 | `--gdn-splitv`, `--no-gdn-splitv` | Split-V GatedDeltaNet decode (default on). |
@@ -196,7 +213,7 @@ code-object validation failure, 2 usage error, 3 no GPU backend (`--bench-ar`, `
 
 ## `vegajet doctor`
 
-`vegajet doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC]`. Read-only.
+`vegajet doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]] [--fix [--yes] [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC]`. Read-only unless `--fix --yes` writes user-level files.
 
 Rig-specific properties are reported as WARN, not FAIL, so other hosts get an informative report: a BAR0 smaller than
 32 GiB or above the 44-bit ceiling, fewer KFD P2P links than N-1, a single GPU, and a power cap above the reference
@@ -213,24 +230,55 @@ reference rig's strict rule set.
 | `--dry-run` | Accepted for symmetry; doctor never writes hardware state. |
 | `--gsf12` | G-SF-12 preflight: zero GPU jobs, guard / fan services stopped. |
 | `--os` | Rules-only OS report: Linux >= 7.0, `amdgpu` `vm_block_size` / `vm_size` / `noretry` on `/proc/cmdline`, and stat-only `/dev/kfd` access; never opens a device node. |
-| `--root DIR` | With `--os` or `--report`: evaluate against a fixture filesystem root instead of `/`. |
+| `--fix` | Print the safe fix for every failed doctor rule with its `VJ-E` code. Dry run by default; `--yes` applies only user-level files (config, cache directory, systemd user unit). Root-level fixes (groups, module load, udev rule) are printed as `run as root: ...` and never executed. The kernel command line, VBIOS, power caps, `pp_table`, `amdgpu` module parameters and reboots are never touched. |
+| `--yes` | With `--fix`, apply the user-level fixes. Without `--fix` it is a usage error. |
+| `--root DIR` | With `--os`, `--fix` or `--report`: evaluate against a fixture filesystem root instead of `/`. |
 | `--live-link` | Sample the PCIe host link while a GPU kernel runs (idle downclock vs a stuck 2.5 GT/s). |
 | `--seconds N` | Live-link sampling window (default 10, at most 3600). |
 
-Exit codes: 0 no failing check, 1 a check failed or the profile could not be written, 2 unknown option.
+Exit codes: 0 no failing check and nothing left to fix, 1 a check failed or a fix is still pending / could not be written, 2 unknown option.
 
 ## `vegajet qualify`
 
-`vegajet qualify [--root DIR] [--out FILE]` writes a CPU-only qualification skeleton.
-It does not execute GPU jobs or upload anything; existing destinations (including
-symlinks) are refused, not overwritten. New reports use owner-only permissions.
+`vegajet qualify [--root DIR] [--model FILE] [--hsaco-dir DIR] [--soak-seconds N]
+[--soak-gib GiB] [--out FILE] [--validate FILE]` writes one anonymised qualification
+report, or checks an existing one. Nothing is uploaded; publishing is an explicit
+user action, and existing destinations (including symlinks) are refused, never
+overwritten. New reports use owner-only permissions.
+
+With a KFD device node under `--root` and a `--model`, three real commands run and
+their evidence is recorded. Children are pinned to the measured card through
+`VJ_GPU_DEVICES`; the measured card is the first card of the `--gpu` /
+`VJ_GPU_DEVICES` selection (index 0 by default), and `card_index` names it.
+
+- `parity`: `vegajet bench --suffix-decode` for the reference Ornith model
+  (GGUF `general.architecture` `ornith`, `qwen35moe` or `qwen3_5_moe`): the
+  32/32 greedy code capture and the 129/129 speculative capture must both match
+  the built-in Tier-1 references. Any other model runs one deterministic prompt
+  twice and requires byte-identical greedy token dumps (self-consistency).
+- `soak-600s`: `vegajet soak --seconds 600 --gib 12`; every reported pass must
+  have zero data-pattern mismatches and the process must exit 0.
+- `ecc-delta`: `ras/*_err_count` under the card's DRM device read before and after
+  the run; CE, UE and DE deltas must all be zero. A card that exposes no RAS
+  counter block is `skip`, which cannot qualify.
+
+`verdict` is `qualified` only when every step passed, `needs-rig` when there is no
+KFD node or no `--model` (nothing is executed), and `unqualified` otherwise. Step
+`status` is one of `pass`, `fail`, `skip`, `needs-rig`, `not-run`; each step also
+carries `duration_s` (wall seconds) and step-specific `metrics`. Child output is
+parsed for numbers and never copied into the report.
 
 | Flag | Meaning |
 | :--- | :--- |
-| `--root DIR` | Filesystem root for KFD/DRM inventory, kernel release and the existence check for `/dev/kfd`; default `/`. |
+| `--root DIR` | Filesystem root for KFD/DRM inventory, kernel release, the RAS counters and the existence check for `/dev/kfd`; default `/`. |
+| `--model FILE` | Model file for the parity step. Without it no GPU step is executed. |
+| `--hsaco-dir DIR` | Code-object directory passed to the soak child. |
+| `--soak-seconds N` | Requested soak duration in seconds (default 600). Anything below 600 fails the step instead of passing it. |
+| `--soak-gib GiB` | Soak arena size per card, 1–30 (default 12, which fits a 16 GiB SKU). |
 | `--out FILE` | Destination JSON; default `qualification.json` in the current directory. |
+| `--validate FILE` | Check an existing report against the schema and the anonymity gate instead of running steps. |
 
-Exit codes: 0 report written (not qualified), 1 write/create error, 2 usage error.
+Exit codes: 0 report written or report valid, 1 write error or report rejected by the anonymity gate, 2 usage error.
 
 ### Inventory report schema (version 1)
 
@@ -247,11 +295,25 @@ or machine path is serialized. Missing inventory is an empty array plus warnings
 not evidence of support or a successful qualification. Report generation exits 0;
 usage errors exit 2 and stdout write errors exit 1.
 
-Qualification uses the same fields and adds `qualified: false` and `gpu_steps[]`
-(`name`, `status`). Steps `parity`, `soak-600s`, `ecc-delta` are `needs-rig` when
-the root has no `/dev/kfd`, otherwise `not-run`. Presence is never execution.
-Mixed-ISA inventories are warned, never converted into one TP profile.
-These reports bypass runtime GPU selection, including `VJ_GPU_DEVICES`.
+### Qualification report schema (version 2)
+
+`qualify` emits `schema: "vegajet.qualify.v1"`, `schema_version: 2`,
+`generated_utc`, `verdict`, `qualified` (true exactly when `verdict` is
+`qualified`), `card_index` (0–63), `sku`, `cards[]` (the same inventory objects as
+`doctor --report`), `gpu_steps[]` (`name`, `status`, `duration_s`, `metrics`,
+`reason`), `throughput` (`parity_tok_s`, `soak_host_wall_gbs`) and `warnings[]`.
+`hashed_id` is present only when the card exposes a KFD `unique_id` and a random
+salt was available: it is `sha256:` plus the hex SHA-256 of a per-report random
+salt and the id, and the salt is never stored, so two reports about one card
+cannot be linked. An unsalted hash is never written. No hostname, serial, PCI
+address, model path, machine path or raw identifier is serialized; `reason` is
+fixed process text, never child output.
+
+The JSON Schema is `docs/schemas/qualify-report.schema.json`; the same anonymity
+gate is enforced by `qualify --validate` and by `tools/qualify_aggregate.py`, which
+counts distinct qualified reports per SKU and marks a SKU community-verified at
+three or more. Mixed-ISA inventories are warned, never converted into one TP
+profile.
 
 ## `vegajet soak`
 
@@ -270,13 +332,19 @@ dispatch or verify failure.
 
 ## `vegajet serve`
 
-`vegajet serve <model-file> [--gpu SPEC] [--tp N] [--ctx T] [--slots N] [--hsaco-dir DIR] [common]` or
+`vegajet serve <model-file> [--gpu SPEC] [--tp N] [--ctx T] [--slots N] [--hsaco-dir DIR] [--dry-run] [common]` or
 `vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common]`. On GPU builds, `serve <model-file>` serves the
 Ornith-122B (`qwen35moe` / `qwen3_5_moe` / `ornith`) backend live on 2× 32 GB gfx906 (single-slot greedy GPU argmax);
 `--slots > 1` continuous batching is active on `--mock`. Endpoints: `GET /health`, `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or SSE, `tools` / `tool_choice`, `reasoning_content`), `POST /v1/messages`
 (Anthropic Messages API on the same queue and generator: JSON or SSE events, `tool_use` / `tool_result` / `thinking`
 blocks, `stop_sequences`, Anthropic error bodies), and `GET /metrics` (Prometheus text exposition).
+The embedded web UI at `GET /` reads four JSON data routes on the same API key: `GET /vj/v1/rig` (the
+`doctor --report` inventory for `VJ_SYSFS_ROOT`, plus the served model id), `GET /vj/v1/plan?cards=mi50-32:3`
+(the CPU planner over the served model's GGUF metadata plus the metadata-only placement; 404 on a `--mock`
+server, 422 when the metadata is outside the reference solver), `GET /vj/v1/advisor` (501 until the VJ-214
+signed catalog is served) and `GET /vj/v1/logs?since=SEQ&limit=N` (the in-memory log tail, 512 records, with
+`Bearer` tokens and `api_key`/`token`/`secret`/`password` values redacted). See `docs/api/openapi.yaml`.
 The model path is a positional argument or `--model`. The tokenizer and chat template come from the GGUF; `--mock`
 answers with a canned reply and needs no model (a GGUF given with `--gguf` supplies the tokenizer).
 
@@ -288,6 +356,7 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | Flag | Meaning |
 | :--- | :--- |
 | `--model FILE` | Model file (instead of the positional argument). |
+| `--dry-run` | Print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, never read the tokenizer or open a device; exits 0. |
 | `--mock` | CPU mock engine (no model, no GPU). |
 | `--gguf FILE` | Tokenizer / chat-template source for `--mock`. |
 | `--host ADDR` | Bind address (default 127.0.0.1); LAN requires explicit `--host 0.0.0.0`. |
@@ -306,6 +375,8 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | `--reasoning-format F` | `auto` (split `<think>` into `reasoning_content`) or `none`. |
 | `--request-log FILE` | Append one JSON line per request (`ts`, `id`, `status`, `finish`, token counts, `ttft_ms`, `tpot_ms`, `e2e_ms`, `cancelled`); never prompt or reply text. File created 0600. |
 | `--metrics-hw` | Add read-only GPU sysfs telemetry to `GET /metrics`: edge / junction / memory temperature, power, RAS UE / CE counts of umc, sdma, gfx, mmhub, pcie_bif, hdp. |
+| `--spec MODE` | Speculative draft source: `off` (default), `suffix` (always draft from the request's suffix tree and the shared cross-request tree), `auto` (the per-step governor decides). Needs `--slots > 1` on a batch path; the target verifies every draft, so output tokens are identical to `off`. `VJ_SPEC` / `spec` override. |
+| `--role ROLE` | Node role: `both` (default: prefill and decode locally), `prefill` (prefill the prompt, sample its first token, hand the KV to a decode node) or `decode` (never prefill: wait for a shipped prefix, then decode). Needs `--slots > 1` on a batch path; without one the server notes it and runs as `both`. `VJ_ROLE` / `role` override. |
 
 `GET /metrics` (always on) serves the Prometheus text format: request / failure / cancellation and token counters,
 TTFT, TPOT and end-to-end histograms, active batch and queue gauges, prefix-cache and MoE LRU hit rates,
@@ -353,16 +424,51 @@ conversation, keep the system prompt), `/save FILE` / `/load FILE` (the conversa
 
 Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` fails at start), 2 usage error.
 
+## `vj_promoter_trace` (CPU experiment)
+
+Standalone trace replay, **not** a `vegajet bench`/`serve` option and not GPU throughput evidence.
+The AutoCut CPU embedding API in `ir/promoter.hpp` uses the same mode resolver. Both default to `off`;
+explicit flag beats environment, which beats file, which beats the default (unlike shared server config).
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--trace FILE` | Required text input, one unsigned `step expert` row per line; steps strictly increase and IDs are original semantic IDs. |
+| `--promoter auto\|off` | Enable the CPU policy/cache adapter or retain static placement. |
+| `--config FILE` | Mode-only file containing exactly `promoter auto` or `promoter off`; malformed files fail even when a higher-priority mode is present. |
+| `--experts N` | Expert count, default 256. |
+| `--slots N` | One-layer slot count, default 16; initially holds experts `[0,N)`. |
+| `--expert-bytes N` | Payload bytes per expert, default 64; trace payloads are synthetic. |
+| `--budget-bytes N` | Resident **plus pending** byte cap, default slots times expert bytes. |
+| `--help` | Usage without reading config or trace. |
+
+Prints actual replay route/hit/promotion counts and a checked budget/ledger verdict. No model or device access.
+AutoCut CPU integration instead caches copies of the real gate/up/down F32 expert banks, maintains original IDs
+after structural cuts, and uses the existing terminal-wait cold backend on misses. Its supplied byte budget is
+separate from the immutable CPU model bindings; it is not a bound on total host RAM. The stage also accepts
+VJ-400 `WeightLoader` demand rows, copying a borrowed row before another loader mutation.
+GPU decode/serving integration, asynchronous DMA/repack, calibrated slack and performance qualification remain pending.
+
+Exit codes: 0 replay/help passed, 1 malformed arguments/config/trace, I/O error or invariant failure.
+
 ## Environment variables
 
 | Variable | Read by | Meaning |
 | :--- | :--- | :--- |
+| `VEGAJET_PROMOTER` | CPU AutoCut runtime / `vj_promoter_trace` only | `auto` or `off`, default `off`; explicit CPU mode flag > this environment value > mode-file setting. Unknown values fail closed unless overridden by a valid flag. Frozen GPU decode and serving do not consume it. |
 | `VEGAJET_CACHE_DIR` | CPU pack-cache API | Optional cache directory override; CLI planning does not publish cache files. |
-| `XDG_CACHE_HOME` | CPU pack-cache API | Cache base; uses `vegajet/packs` below it. Otherwise uses the user cache directory derived from `HOME`. Explicit API directory takes priority over both variables. |
+| `XDG_CACHE_HOME` | CPU pack-cache API, `doctor --fix` | Cache base; uses `vegajet/packs` below it. Otherwise uses the user cache directory derived from `HOME`. Explicit API directory takes priority over both variables. `doctor --fix` creates `vegajet/` below it. |
+| `XDG_CONFIG_HOME` | `doctor --fix`, `vegajet setup` | Config base; `doctor --fix` writes `vegajet/vegajet.toml` and `systemd/user/vegajet.service` below it. Unset: `HOME/.config`. |
 | `VEGAJET_HOST` | Shared configuration / server | Bind address; non-loopback still requires explicit CLI LAN opt-in. |
 | `VEGAJET_PORT` | Shared configuration / server | Port 0..65535; overrides CLI and file. |
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
 | `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
+| `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto`; overrides `--spec` and the `spec` file key. |
+| `VJ_ROLE` | Shared configuration / `serve` | Node role `both` / `prefill` / `decode`; overrides `--role` and the `role` file key. |
+| `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
+| `VEGAJET_CTX` | `plan` / `bench` / `run` auto defaults | Context tokens when `--ctx` is absent; overrides the planner tier. |
+| `VEGAJET_BATCH` | `plan` / `bench` / `run` auto defaults | Prefill chunk when `--prefill-chunk` is absent. |
+| `VEGAJET_KV` | `plan` / `bench` / `run` auto defaults | `f16`, `q8_0` or `q4_0`; overrides the KV dtype recommendation (advisory in this alpha). |
+| `VEGAJET_SPEC` | `plan` / `bench` / `run` auto defaults | `off`, `suffix` or `auto`; overrides the measured-acceptance speculation choice. |
 | `VEGAJET_LOGITS_DUMP` | CPU sampler | Optional debug per-position logprob dump file; unset disables it. |
 | `VEGAJET_LOGITS_DUMP_TOPK` | CPU sampler | Debug dump top-k, clamped to 1..20; default 20. |
 | `VEGAJET_LOGITS_DUMP_ID` | CPU sampler | Debug dump position label; default `pos`. |

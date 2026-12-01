@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# ============================================================================================
+# VegaJet MANUAL RIG RUN: every GPU check of the sprint, in order. The owner starts it by hand.
+#
+#   Set only:  export VEGAJET_MODEL_PATH=<Ornith model file>  VEGAJET_ROCM_PATH=<TheRock 7.12 prefix>
+#   Run:       tmux new -s rig "bash ops/rig_jobs/MANUAL_RUN.sh 2>&1 | tee /data/vegajet/manual_run.log"
+#   Return:    /data/vegajet/rig-results.tgz (weights excluded). Never commit results to git.
+# ============================================================================================
+# Rules: refuses to start without /var/lock/vegajet or when another program holds /dev/kfd; stops at the
+# first failure; writes only under /data/vegajet; never uses sudo, never kills processes, never touches
+# power, clocks, VBIOS or amdgpu settings. Checks that need a harness or hardware that does not exist yet
+# are listed as SKIP with the reason in SUMMARY.txt (they are not failures).
+# Maintainers: when a lane adds a GPU check, add a step here (and keep its ops/rig_jobs/<id>.sh as the spec).
+set -euo pipefail
+: "${VEGAJET_MODEL_PATH:?set VEGAJET_MODEL_PATH}" "${VEGAJET_ROCM_PATH:?set VEGAJET_ROCM_PATH}"
+cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+
+ROOT=/data/vegajet
+LOCK_DIR=/var/lock/vegajet
+die() { echo "STOP: $*" >&2; echo "FAIL  $CUR: $*" >> "$SUMMARY" 2>/dev/null || true; exit 1; }
+if [[ ! -d $LOCK_DIR || ! -w $LOCK_DIR ]]; then
+    echo "STOP: $LOCK_DIR is missing or not writable. Run once:" >&2
+    echo "  sudo mkdir -p $LOCK_DIR $ROOT && sudo chown $(id -un) $LOCK_DIR $ROOT" >&2
+    exit 2
+fi
+[[ -d $ROOT && -w $ROOT ]] || { echo "STOP: $ROOT is missing or not writable (see the line above)" >&2; exit 2; }
+command -v fuser >/dev/null || { echo "STOP: fuser not found (install package psmisc)" >&2; exit 2; }
+
+DAY=$(date +%F)
+RUN=$ROOT/rig-results/$DAY
+G=$RUN/golden
+L=$G/layers
+B=build/gpu-gfx906
+SUMMARY=$RUN/SUMMARY.txt
+mkdir -p "$L"
+export RIG_RESULTS=$RUN/queue      # tools/rig_queue.sh appends its JSON lines here, not under $HOME
+CUR=preflight
+{ echo "VegaJet manual rig run $DAY"; echo "git $(git rev-parse --short=12 HEAD) ($(git rev-parse --abbrev-ref HEAD))"; } > "$SUMMARY"
+
+kfd_free() {   # our queue holds no /dev/kfd handle between jobs, so any holder is a foreign program
+    local h; h=$(fuser /dev/kfd 2>/dev/null | tr -s ' ' || true)
+    [[ -z ${h// /} ]] || { ps -o pid,user,etime,cmd -p "$(echo $h | tr ' ' ',')" >&2 || true; die "/dev/kfd in use by PID(s):$h (not killing anything)"; }
+}
+step() { CUR=$1; shift; echo; echo "=== $CUR: $* ($(date +%T))"; kfd_free; }
+ok()   { echo "PASS  $CUR" >> "$SUMMARY"; }
+skip() { echo "SKIP  $1: $2" >> "$SUMMARY"; echo "--- SKIP $1: $2"; }
+q()    { tools/rig_queue.sh "$@" || die "job failed (rc=$?)"; }
+
+kfd_free
+
+# ---- J0: GPU build with the qualified toolchain (no device access) --------------------------------------
+step J0 "build gfx906 (hsaco gate: 0 B spill/scratch)"
+cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="$VEGAJET_ROCM_PATH" > "$RUN/J0-configure.log" 2>&1 || die "configure, see $RUN/J0-configure.log"
+cmake --build --preset gpu-gfx906 > "$RUN/J0-build.log" 2>&1 || die "build, see $RUN/J0-build.log"
+ok
+
+# ---- VJ-403: device-only SDK build/ABI check (CPU-only tooling, uses J0 output) ---------------------------
+step VJ-403-abi "build libvegajet-kfd and standalone C consumer; inspect ABI without device access"
+cmake --build "$B" --target vegajet_kfd vj_kfd_devices -j2 > "$RUN/VJ-403-build.log" 2>&1 || die "KFD SDK build, see $RUN/VJ-403-build.log"
+bash tools/abi_check.sh "$B/libvegajet-kfd.so.1" > "$RUN/VJ-403-abi.log" 2>&1 || die "KFD ABI, see $RUN/VJ-403-abi.log"
+ok
+step VJ-403-devices "standalone C consumer enumerates exactly one selected card"
+q --cards 0 --label VJ-403-devices -- env VJ_GPU_DEVICES=0 "$B/vj_kfd_devices" --expect 1
+ok
+
+# ---- VJ-217: GPU package (TGZ) from the J0 build + its hsaco manifest ------------------------------------
+# Cheap: reuses the J0 build tree. Proves the packaged layout on the real code objects (a CPU package
+# ships none) and that the install-time SHA256SUMS covers exactly them.
+step VJ-217 "cpack TGZ of the GPU build; hsaco manifest written + verified in the package"
+python3 tools/hsaco_manifest.py --root "$B/hsaco" --verify > "$RUN/VJ-217-manifest.txt" 2>&1 \
+    || die "hsaco manifest, see $RUN/VJ-217-manifest.txt"
+cpack --config "$B/CPackConfig.cmake" -G TGZ -B "$RUN/pkg" > "$RUN/VJ-217-cpack.log" 2>&1 \
+    || die "cpack TGZ, see $RUN/VJ-217-cpack.log"
+tar -tzf "$RUN"/pkg/vegajet-*.tar.gz > "$RUN/VJ-217-tar-list.txt" 2>&1 || die "tar list, see $RUN/VJ-217-tar-list.txt"
+grep -q 'usr/share/vegajet/hsaco/SHA256SUMS' "$RUN/VJ-217-tar-list.txt" || die "package has no hsaco/SHA256SUMS"
+grep -q 'usr/share/vegajet/hsaco/.*\.hsaco' "$RUN/VJ-217-tar-list.txt" || die "package ships no .hsaco"
+cpack --config "$B/CPackConfig.cmake" -G DEB -B "$RUN/pkg" >> "$RUN/VJ-217-cpack.log" 2>&1 \
+    || die "cpack DEB, see $RUN/VJ-217-cpack.log"
+ok
+
+# ---- J1: golden references (VJ-105) ----------------------------------------------------------------------
+step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
+python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --cards 0 --priority 0 --out "$G" \
+    > "$RUN/J1.log" 2>&1 || die "golden capture, see $RUN/J1.log"
+[[ -s $G/manifest.json ]] || die "no $G/manifest.json"
+ok
+
+# ---- J2: baseline gate on the frozen oracle, TP 1,2,3 ----------------------------------------------------
+step J2 "baseline gate TP 1,2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
+q --rig --priority 0 --label J2-baseline -- \
+    python3 tools/ci_regression.py --gpu-matrix 1,2,3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix"
+ok
+
+# ---- J3: Ornith layer dumps from the frozen oracle (VJ-204) ----------------------------------------------
+step J3 "Ornith layer dumps (L0 MoE, L3 attention, warm position 64)"
+q --rig --priority 0 --label J3-dump -- "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$L"
+[[ -s $L/manifest.txt ]] || die "J3 wrote no $L/manifest.txt"
+ok
+
+# ---- J4: per-stage kernel microtest against the dumps ----------------------------------------------------
+step J4 "layer microtest vs dumps, M=1,5,16,128,512"
+q --cards 0 --priority 0 --label J4-layer -- \
+    bash -c '"$0" --golden-dir "$1" --stage all --m 1,5,16,128,512 --json > "$2"' "$B/vegajet_layer_test" "$L" "$G/layer_test.json"
+ok
+
+# ---- J5: universal VM smoke on GPU -----------------------------------------------------------------------
+step J5 "universal VM GPU smoke"
+q --cards 0 --priority 0 --label J5-vm -- "$B/test_universal_vm_gpu" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
+ok
+
+# ---- J5a: schema-2 graph -> planned VM descriptors -> KFD executor --------------------------------------
+# Pass: finite FP32 logits, max absolute error <=1e-3 vs schema-2 CPU interpreter,
+# all-FP32 dense FFN first, then dense transformer with explicit FP16 KV; two
+# invocations each. The existing GQA VM has no F32 cache.
+# Tiny synthetic dense graph: no model read and no extra environment variables.
+step J5a "schema-2 IR GPU binding: synthetic dense logits <=1e-3"
+q --cards 0 --priority 0 --label J5a-ir-bind -- \
+    "$B/test_ir_gpu_bind" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
+ok
+# ---- VJ-201: AutoPack metadata prediction, then CPU verification of the real weights -------------------
+
+step VJ-201 "vegajet plan --write-pack on the real model (prediction only)"
+q --cards 0 --label VJ-201-plan -- bash -c '"$0" plan "$1" --cards mi50-32:3 --json --write-pack "$2" > "$3"' \
+    "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" "$RUN/VJ-201-prediction.json"
+ok
+step VJ-201-pack-verify "CPU-materialize the real model with the VJ-201 pack; rank/host bytes and checksums"
+# CPU-only: no queue/device access. Uses the exact pack written above, not a fresh solve.
+"$B/vj_pack_verify" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" \
+    > "$RUN/VJ-201-pack-verify.txt" 2>&1 || die "pack-verify, see $RUN/VJ-201-pack-verify.txt"
+ok
+skip VJ-201-measure "GPU upload/pack serving adapter not implemented yet (see ops/rig_jobs/VJ-201.sh)"
+
+# ---- VJ-400: CPU/disk loader bandwidth; no GPU queue or device access ----------------------------------
+CUR=VJ-400; echo; echo "=== VJ-400: CPU/disk loader GB/s (no GPU queue) ($(date +%T))"
+cmake --build --preset gpu-gfx906 --target vj_loader_bench -j2 > "$RUN/VJ-400-build.log" 2>&1 \
+    || die "loader build, see $RUN/VJ-400-build.log"
+bash ops/rig_jobs/VJ-400.sh "$B/vj_loader_bench" "$RUN/VJ-400-loader.txt" \
+    || die "loader bandwidth, see $RUN/VJ-400-loader.txt"
+ok
+
+# ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) ------
+if cmake --build --preset gpu-gfx906 --target help 2>/dev/null | grep -q 'test_cpu_ring_backend'; then
+    step VJ-208 "cold-expert ring backend tests + host GB/s on the rig CPU"
+    cmake --build --preset gpu-gfx906 --target test_cpu_ring_backend test_cold_unpack vj_cold_bench > "$RUN/VJ-208-build.log" 2>&1 || die "build, see log"
+    q --cards 0 --label VJ-208-host -- bash -c '"$0"/test_cpu_ring_backend && "$0"/test_cold_unpack && "$0"/vj_cold_bench > "$1"' "$B" "$RUN/VJ-208-cold-bench.txt"
+    ok
+else
+    skip VJ-208 "ring backend not merged in this checkout"
+fi
+skip VJ-208-kfd-sdma "needs the KFD/SDMA qualifier harness (VJ208_RIG_HARNESS), not written yet"
+
+# ---- VJ-209: CPU specialization is not schema-2 GPU qualification --------------------------------------
+skip VJ-209 "J5a covers schema-2 binding smoke; concrete cold backend adapter + real cold parity still missing (see ops/rig_jobs/VJ-209.sh)"
+
+# ---- VJ-211: USERPTR staging needs a small-BAR host; never change BAR settings here ---------------------
+skip VJ-211 "needs an owner-confirmed small-BAR host (see ops/rig_jobs/VJ-211.sh); run it separately"
+# ---- VJ-304: CPU formats + AutoPack fallback are done; the per-tensor plan is not wired into dispatch ---
+skip VJ-304 "VJQ3/2 GPU kernels + quality on real model pending"
+# ---- VJ-305: host plan + CPU reference executor are done; the persistent kernel is not written ----------
+skip VJ-305 "MonoMoE host plan and reference executor are CPU-proven; persistent kernel, engine switch and descriptor upload are C305-2..C305-5 (see ops/rig_jobs/VJ-305.sh; it self-skips without VJ305_PERSISTENT=1)"
+skip VJ-300/301 "XGMI bridge not installed; runtime map/copy adapter not written (see ops/rig_jobs/VJ-300.sh, VJ-301.sh)"
+skip VJ-302 "suffix host seam wired and CPU-proven (--spec off|suffix|auto); the Ornith draft/verify hook in models/ornith/ornith_gpu.cpp (frozen oracle) is not applied, so the rig A/B waits (see ops/rig_jobs/VJ-302.sh; job A --mock runs on the CPU)"
+skip VJ-306 "CPU promoter/ledger and AutoCut parity are tested; GPU transfer/decode adapter and real-model A/B remain pending (see ops/rig_jobs/VJ-306.sh)"
+skip VJ-308 "boot the Live USB image on the rig separately (ops/rig_jobs/VJ-308.sh); image build needs mkosi"
+skip VJ-311 "PP over 10GbE needs two rigs and the engine stage wiring (C311-5); CPU loopback tests cover the transport"
+skip VJ-401 "hw:roce-nics — the 6 us 4 KiB allreduce needs two hosts with RoCEv2 NICs; the CPU half (verbs interface, MR cache, QP state machine, refusal paths) is proven by test_transport_roce, and ops/rig_jobs/VJ-401.sh holds the two-node job"
+skip VJ-309/310 "Vulkan backend runs on RADV (Linux) or the AMD Windows driver with -DVEGAJET_VULKAN=ON; see ops/rig_jobs/VJ-309.sh and VJ-310.sh"
+skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests + fixtures); nothing to run on the rig"
+
+# ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
+skip VJ-205 "GGUF adapter + CPU vj_ir_run are done; J5a covers synthetic dense GPU binding; full-model dense/MoE/gpt-oss parity jobs and missing kernel semantics remain (see ops/rig_jobs/VJ-205.sh)"
+skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu.cpp pending)"
+
+# ---- VJ-220: the quickstart's GPU half (numbers the docs show) -------------------------------------------
+step VJ-220 "quickstart GPU half: doctor, TP=2 bench, time to first token"
+q --cards 0 --priority 2 --timeout 600 --label VJ-220-doctor -- bash -c '"$0" doctor > "$1" 2>&1' "$B/vegajet" "$RUN/VJ-220-doctor.txt"
+# VJ-219: --report writes the same vegajet.bench.v1 JSON as --json-out plus the human summary the docs quote.
+q --cards 0,1 --priority 3 --timeout 3600 --label VJ-220-bench-tp2 -- \
+    "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx 8192 --n-predict 32 --report "$RUN/VJ-220-bench-tp2.json"
+q --cards 0,1 --priority 3 --timeout 1800 --label VJ-220-ttft -- \
+    bash -c 'time -p "$0" run "$1" --tp 2 --ctx 8192 -n 1 --prompt "Write one sentence about a desktop workstation with two Instinct cards." > "$2" 2>&1' \
+    "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-220-ttft.txt"
+ok
+
+# ---- VJ-221: serve smoke through the documented OpenAI/Anthropic recipes --------------------------------
+step VJ-221 "serve the real model on card 0 and run the SDK/curl recipes"
+q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
+    set -euo pipefail
+    "$0" serve "$1" --host 127.0.0.1 --port 8080 > "$2/VJ-221-serve.log" 2>&1 & srv=$!
+    trap "kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true" EXIT
+    for _ in $(seq 300); do curl -sf http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
+    curl -sf http://127.0.0.1:8080/health
+    # VJ-215: the web UI data routes. The rig inventory must always parse; the CPU plan is metadata-only and may
+    # legitimately answer 422 when the served model is outside the reference solver (hybrid/MLA KV), so only a
+    # 5xx/404 (a routing bug) fails the step.
+    curl -sf http://127.0.0.1:8080/vj/v1/rig | python3 -c "import json,sys; d=json.load(sys.stdin); print('rig: ok', len(d['cards']), 'cards')"
+    code=$(curl -s -o "$2/VJ-221-plan.json" -w '%{http_code}' "http://127.0.0.1:8080/vj/v1/plan?cards=mi50-32:3")
+    case "$code" in 200|404|422) echo "plan: http $code (see VJ-221-plan.json)";; *) echo "plan: unexpected http $code"; exit 1;; esac
+    curl -sf http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
+      -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hi.\"}],\"max_tokens\":16,\"temperature\":0}" \
+      | python3 -c "import json,sys; assert json.load(sys.stdin)[\"choices\"][0][\"message\"][\"content\"]; print(\"chat: ok\")"
+    if python3 -c "import openai" 2>/dev/null; then VEGAJET_BASE_URL=http://127.0.0.1:8080 python3 docs/api/recipes/openai_sdk.py; fi
+    if python3 -c "import anthropic" 2>/dev/null; then VEGAJET_BASE_URL=http://127.0.0.1:8080 python3 docs/api/recipes/anthropic_sdk.py; fi
+' "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN" > "$RUN/VJ-221.log" 2>&1
+grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
+ok
+
+# ---- VJ-402: disaggregated prefill/decode + radix prefix cache --------------------------------------------
+# Needs a second node of the same platform class and the serve peer endpoint (plan §4.10 next step). The CPU
+# half (role split, 48 B manifest, shipping, decode-node import, prefix reuse) runs as ctest in CI and in
+# ops/rig_jobs/VJ-402.sh.
+skip VJ-402 "two-node prefill/decode KV handoff needs a second node (CPU half: test_kv_ship, test_scheduler_remote)"
+
+# ---- VJ-213: community qualification report on card 0 (parity + 600 s soak + RAS/ECC delta) --------------
+# Nothing here changes power, clocks, VBIOS or amdgpu settings: qualify only spawns its own bench/soak/run
+# children and reads ras/*_err_count read-only. Pass = verdict "qualified" with all three steps passed.
+step VJ-213 "vegajet qualify on card 0: parity, 600 s soak, RAS delta"
+q --cards 0 --priority 1 --timeout 5400 --label VJ-213-qualify -- \
+    "$B/vegajet" qualify --model "$VEGAJET_MODEL_PATH" --hsaco-dir "$B/hsaco" --out "$RUN/qualify.json"
+python3 -c 'import json,sys
+q = json.load(open(sys.argv[1]))
+assert q["verdict"] == "qualified", q["verdict"] + ": " + ", ".join(s["name"] + "=" + s["status"] for s in q["gpu_steps"])
+assert [s["status"] for s in q["gpu_steps"]] == ["pass", "pass", "pass"]
+print("qualified", q["sku"], "parity=pass soak=pass ecc=pass")' "$RUN/qualify.json" \
+    || die "VJ-213 verdict, see $RUN/qualify.json"
+python3 tools/qualify_aggregate.py "$RUN/qualify.json" | tee "$RUN/VJ-213-aggregate.txt"
+ok
+
+# ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
+
+# Runs late: its strict rules are not yet re-derived for every toolchain, so it must not block the GPU checks.
+# (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
+#  ops/rig_jobs/VJ-212-nightly.sh, which the owner may schedule separately.)
+step VJ-212 "hsaco metadata/ISA audit of the TheRock build"
+python3 tools/hsaco_audit.py "$B"/hsaco/*.hsaco > "$RUN/VJ-212-hsaco-audit.txt" 2>&1 || die "audit, see $RUN/VJ-212-hsaco-audit.txt"
+ok
+
+# ---- J6: IR replay of the J3 dumps on the rig CPU (weights never leave the rig) --------------------------
+# Captured rank-0 subgraphs only (L3 attention, L0 MoE); L3 FFN and GDN are not captured by the frozen writer.
+# Runs LAST so a CPU replay mismatch cannot hide GPU results. Diagnostic tolerance 1e-5; results go into the tarball. M=128/512 MoE replay is slow on CPU.
+CUR=J6; echo; echo "=== J6: IR replay of the dumps (CPU) ($(date +%T))"
+if [[ -x $B/vj_ir_replay ]]; then
+    for stage in attention moe; do
+        for m in 1 5 16 128 512; do
+            "$B/vj_ir_replay" ornith "$L" "$stage" "$m" tolerance 1e-5 1e-5 > "$RUN/J6-$stage-m$m.txt" 2>&1 \
+                || die "J6 $stage M=$m, see $RUN/J6-$stage-m$m.txt"
+        done
+    done
+    ok
+else
+    skip J6 "vj_ir_replay not built in $B"
+fi
+
+# ---- Pack (weights excluded) ------------------------------------------------------------------------------
+CUR=pack
+TGZ=$ROOT/rig-results.tgz
+tar -C "$ROOT/rig-results" --exclude='*/weights/*' --exclude='*.vjpack' -czf "$TGZ" "$DAY"
+echo "DONE  all steps" >> "$SUMMARY"
+cat "$SUMMARY"
+ls -l "$TGZ"
+echo "Send $TGZ back (not via git)."

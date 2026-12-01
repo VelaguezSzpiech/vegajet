@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# VEGAJET-DATA: the persistence partition. nofail + a device timeout so a
+# reprovisioned or damaged data partition still reaches the wizard on tty1.
+# Do not move this mountpoint: firstboot.sh and vegajet-serve.service assume it.
+LABEL=VEGAJET-DATA /var/lib/vegajet ext4 defaults,nofail,noatime,x-systemd.device-timeout=10 0 2

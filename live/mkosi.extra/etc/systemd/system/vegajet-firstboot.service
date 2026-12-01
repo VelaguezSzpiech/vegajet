@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# VegaJet first boot (VJ-308 / C308-3): oneshot, runs once per persisted data
+# partition. --yes/--force live in firstboot.sh, not here.
+[Unit]
+Description=VegaJet first-boot wizard (doctor, node config, console block)
+Documentation=https://github.com/VelaguezSzpiech/vegajet
+ConditionPathExists=!/var/lib/vegajet/firstboot.done
+After=local-fs.target avahi-daemon.service
+Wants=avahi-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+ExecStart=/usr/lib/vegajet/firstboot.sh
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

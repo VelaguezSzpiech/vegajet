@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # VJ-205 hardware follow-up, NOT evidence of a schema-2 GPU backend.
-# CPU ModelDesc lowering is implemented. A checked real-file/layout adapter and
-# schema-2 GPU binding must land before these jobs can qualify real models.
+# Checked GGUF-to-ModelDesc adaptation + stateless CPU prefill are implemented.
+# Schema-2 binding now exists in ir/gpu: F32 dense/MoE, explicit packed Q8/Q4
+# Linear overrides, lifetime-planned arena and synchronous KFD executor.
+# MANUAL_RUN.sh J5a / VJ-204-ir-bind queues a no-model synthetic dense GPU smoke
+# (finite FP32 logits max_abs_err <=1e-3). GPU execution is not yet observed.
+# Attention explicitly opts into FP16 KV; CPU dense fixture F32 drift is 0.00108057,
+# so this is not a claim of full-model FP32 or frozen-oracle bit-exact parity.
+# Missing GPU semantics still reject: scaled/partial RoPE, sinks/windows, GPT-OSS
+# activation/routed bias, native MXFP4 and persistent KV/state. Real-model jobs
+# below must not skip those operations or substitute a successful CPU run.
 # Supply executable job scripts from the rig integration harness; each script
 # must load its real model, lower through universal::lower::lower_model, compare
 # teacher-forced full-vocabulary logits at identical token positions against the
 # frozen legacy engine, and exit nonzero on any failed criterion below.
 set -euo pipefail
+build="${VJ205_BUILD:-build-lane}"
+# CPU preflight must pass: five RoPE types beyond original context and tiny
+# GGUF files -> CLI -> full NumPy logits (absolute error <= 1e-4).
+ctest --test-dir "$build" -R '^(vj_ir_rope_scaling|vj_ir_gguf_cli)$' --output-on-failure --no-tests=error
+[[ "${VJ205_CPU_ONLY:-0}" == 1 ]] && exit 0
 : "${VJ205_DENSE_JOB:?set executable dense real-model lowering/parity job}"
 : "${VJ205_MOE_JOB:?set executable MoE real-model lowering/parity job}"
 : "${VJ205_GPTOSS_JOB:?set executable source-MXFP4 real-model lowering/parity job}"

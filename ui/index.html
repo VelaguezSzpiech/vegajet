@@ -57,7 +57,8 @@
         <button type="button" class="btn" id="rig-refresh">Refresh</button>
       </div>
       <p class="lede">Live view of the node: model, queue, engine counters and, when the server runs with
-        hardware metrics, per-card temperature, power and ECC.</p>
+        hardware metrics, per-card temperature, power and ECC. Card inventory comes from the node's
+        <code>GET /vj/v1/rig</code> (the same object as <code>vegajet doctor --report</code>).</p>
 
       <div class="cards" id="rig-health"></div>
 
@@ -72,20 +73,20 @@
         </table>
       </div>
 
-      <h2>GPU telemetry</h2>
+      <h2>Cards and telemetry</h2>
       <p class="hint" id="rig-hw-note"></p>
       <div class="table-wrap">
         <table id="rig-gpus">
-          <caption class="visually-hidden">Per-card telemetry from the metrics endpoint</caption>
+          <caption class="visually-hidden">Per-card inventory from /vj/v1/rig and telemetry from the metrics endpoint</caption>
           <thead>
             <tr>
               <th scope="col">Card</th>
+              <th scope="col">Family</th>
+              <th scope="col">VRAM GiB</th>
+              <th scope="col">CU</th>
               <th scope="col">Edge °C</th>
-              <th scope="col">Junction °C</th>
-              <th scope="col">Memory °C</th>
               <th scope="col">Power W</th>
-              <th scope="col">ECC UE</th>
-              <th scope="col">ECC CE</th>
+              <th scope="col">ECC UE / CE</th>
             </tr>
           </thead>
           <tbody></tbody>
@@ -112,9 +113,10 @@
       </div>
       <p class="lede">Which model fits this rig, at which quantization, and what it will cost in memory and speed.</p>
       <div class="notice" role="status">
-        <strong>Catalog browsing is not exposed by this server build.</strong>
-        The signed catalog, scoring and one-click download land with the advisor backend. Until then the CLI is
-        authoritative: <code>vegajet fit --goal coding</code> prints the recommendation for this rig.
+        <strong id="advisor-note">Ranked catalog entries are not served by this build.</strong>
+        <span id="advisor-detail">The signed catalog, scoring and one-click download land with the advisor backend.
+        Until then the CLI is authoritative: <code>vegajet fit --goal coding</code> prints the recommendation for
+        this rig, and <code>python3 tools/vegajet_fit.py --help</code> lists its inputs.</span>
       </div>
       <h2>Served model</h2>
       <div class="table-wrap">
@@ -134,22 +136,43 @@
         <h1 id="plan-title">Plan</h1>
       </div>
       <p class="lede">Per-card memory split: weights, KV cache, workspace and host offload, plus the quality and speed
-        trade-offs of the current plan.</p>
-      <div class="notice" role="status">
-        <strong>Planning data is not exposed by this server build.</strong>
-        The planner runs in the CLI today: <code>vegajet plan &lt;model-file&gt; --tp N --ctx T</code>. The live
-        re-plan slider arrives with the plan endpoint.
-      </div>
-      <h2>Node facts</h2>
+        trade-offs of the current plan. The numbers come from the node's <code>GET /vj/v1/plan</code>: the CPU
+        planner over the served model's metadata, with an estimated (never measured) card inventory.</p>
+      <form class="inline-form" id="plan-form">
+        <label for="plan-cards">Cards</label>
+        <input id="plan-cards" type="text" value="mi50-32:3" spellcheck="false" autocomplete="off">
+        <button type="submit" class="btn" id="plan-run">Plan</button>
+      </form>
+      <h2>Plan</h2>
       <div class="table-wrap">
         <table id="plan-facts">
-          <caption class="visually-hidden">Facts reported by the node</caption>
+          <caption class="visually-hidden">Planner result and facts reported by the node</caption>
           <thead>
             <tr><th scope="col">Field</th><th scope="col">Value</th></tr>
           </thead>
           <tbody></tbody>
         </table>
       </div>
+      <h2>Per-card split</h2>
+      <div class="table-wrap">
+        <table id="plan-cards-table">
+          <caption class="visually-hidden">Bytes per card from the metadata-only placement</caption>
+          <thead>
+            <tr>
+              <th scope="col">Rank</th>
+              <th scope="col">Weights</th>
+              <th scope="col">KV cache</th>
+              <th scope="col">Activations</th>
+              <th scope="col">Workspace</th>
+              <th scope="col">Reserve</th>
+              <th scope="col">Total</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="hint" id="plan-note"></p>
+      <p class="hint" id="plan-error" role="alert"></p>
     </section>
 
     <!-- Chat -->
@@ -245,11 +268,11 @@
           <button type="button" class="btn" id="logs-refresh">Refresh</button>
         </div>
       </div>
-      <p class="lede">Prometheus text from the metrics route: request counters, latency histograms and, with hardware
-        metrics enabled, GPU telemetry. The structured request log is written to a file by the server, not served
-        over HTTP.</p>
+      <p class="lede">The server's in-memory log tail from <code>GET /vj/v1/logs</code>: the same lines it writes to
+        stderr, kept in a bounded ring (no file read, no prompt text). Credentials are redacted before a line is
+        retained.</p>
       <p class="hint" id="logs-updated" role="status" aria-live="polite"></p>
-      <pre class="logs" id="logs-output" tabindex="0" aria-label="Metrics text"></pre>
+      <pre class="logs" id="logs-output" tabindex="0" aria-label="Server log lines"></pre>
       <p class="hint" id="logs-error" role="alert"></p>
     </section>
   </main>

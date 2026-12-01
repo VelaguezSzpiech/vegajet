@@ -27,14 +27,15 @@ podman run --rm \
     -p 127.0.0.1:8080:8080 \
     vegajet:0.2.0 vegajet doctor
 
-# 4. serve (binds 127.0.0.1 inside the container; publish it explicitly)
+# 4. serve. Inside the container it must bind 0.0.0.0, or the published port cannot reach it;
+#    the -p line publishes it on the host loopback only.
 podman run --rm \
     --device=/dev/kfd --device=/dev/dri \
     --group-add video --group-add render \
     -p 127.0.0.1:8080:8080 \
     -e VEGAJET_API_KEY \
-    -v vegajet-models:/models:ro \
-    vegajet:0.2.0 vegajet serve --config /etc/vegajet/vegajet.toml
+    -v vegajet-models:/var/lib/vegajet/models:ro \
+    vegajet:0.2.0 vegajet serve /var/lib/vegajet/models/<model-file> --host 0.0.0.0 --port 8080
 ```
 
 `docker` is command-compatible for all of the above (`--device`, `--group-add`).

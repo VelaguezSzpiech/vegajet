@@ -100,6 +100,29 @@ void merge(Record& into, const Record& run);  // `run`'s measured values win; te
 // Writes `r` to path (merging with an existing compatible file). false + err on I/O failure.
 bool write_file(const std::string& path, const Record& r, std::string* err, bool* merged = nullptr);
 
+// `vegajet bench --compare GOLDEN CANDIDATE`: the CPU side of tools/bench_compare.py on two scorecards.
+struct CompareLimits {
+    double max_drop_pct = 2.0;
+    double kld_max = 0.02;
+    double tmem_max_c = 65.0;
+};
+struct CompareCheck {
+    std::string metric, kind;  // kind: throughput | quality | telemetry | health | identity
+    std::optional<double> base, candidate;
+    bool ok = true;
+    std::string detail;
+};
+struct Comparison {
+    bool ok = false;
+    CompareLimits limits;
+    std::vector<CompareCheck> checks;
+    std::string text() const;
+    std::string to_json() const;
+};
+// Both records must already be parsed from schema vegajet.bench.v1 JSON. No device, no sysfs, no clock.
+Comparison compare(const Record& base, const Record& candidate, const CompareLimits& limits = {});
+
+
 // Read-only snapshot of every gfx906 under <root>/sys/bus/pci/devices (TMem, power cap, 6-block RAS counters).
 std::vector<GpuState> snapshot(const std::string& root);
 // "a/b/model-file" -> "model-file"; arguments containing '/' are reduced the same way in meta.flags.

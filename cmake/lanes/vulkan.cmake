@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Lane: vj309 (Vulkan compute backend, first slice: device layer + f32/Q8_0 GEMV, RMSNorm,
+# SwiGLU, softmax). Default OFF: the KFD build is unchanged and never sees this code.
+#
+# SPIR-V is embedded only when glslc or glslangValidator exists at configure time; without one the
+# backend still compiles and reports "no SPIR-V embedded", so the tests skip instead of failing.
+option(VEGAJET_VULKAN "Build the Vulkan compute backend (dlopen loader, optional SPIR-V at build time)" OFF)
+
+if(VEGAJET_VULKAN)
+    set(VJ_VK_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_shaders")
+    set(VJ_VK_SHADERS gemv_f32 gemv_q8_0 rmsnorm_f32 swiglu softmax)
+    set(VJ_VK_SPV_DIR "${CMAKE_CURRENT_BINARY_DIR}/vk_shaders")
+    set(VJ_VK_SPV_FILES "")
+    set(VJ_VK_GLSL_NAME "")
+
+    find_program(VJ_VK_GLSL_COMPILER NAMES glslc glslangValidator)
+    if(VJ_VK_GLSL_COMPILER)
+        get_filename_component(VJ_VK_GLSL_NAME "${VJ_VK_GLSL_COMPILER}" NAME)
+        file(MAKE_DIRECTORY "${VJ_VK_SPV_DIR}")
+        foreach(shader IN LISTS VJ_VK_SHADERS)
+            set(spv "${VJ_VK_SPV_DIR}/${shader}.spv")
+            if(VJ_VK_GLSL_NAME STREQUAL "glslc")
+                add_custom_command(OUTPUT "${spv}"
+                    COMMAND "${VJ_VK_GLSL_COMPILER}" --target-env=vulkan1.2 -O -o "${spv}"
+                            "${VJ_VK_SHADER_DIR}/${shader}.comp"
+                    DEPENDS "${VJ_VK_SHADER_DIR}/${shader}.comp"
+                    COMMENT "glslc: ${shader}.comp -> ${shader}.spv")
+            else()
+                add_custom_command(OUTPUT "${spv}"
+                    COMMAND "${VJ_VK_GLSL_COMPILER}" -V --target-env vulkan1.2 -o "${spv}"
+                            "${VJ_VK_SHADER_DIR}/${shader}.comp"
+                    DEPENDS "${VJ_VK_SHADER_DIR}/${shader}.comp"
+                    COMMENT "glslangValidator: ${shader}.comp -> ${shader}.spv")
+            endif()
+            list(APPEND VJ_VK_SPV_FILES "${spv}")
+        endforeach()
+        message(STATUS "VEGAJET_VULKAN: SPIR-V via ${VJ_VK_GLSL_NAME} (${VJ_VK_GLSL_COMPILER})")
+    else()
+        message(STATUS "VEGAJET_VULKAN: no glslc/glslangValidator; the backend builds without SPIR-V "
+                       "and its tests skip")
+    endif()
+
+    set(VJ_VK_GEN_HEADER "${CMAKE_CURRENT_BINARY_DIR}/vk_spirv_gen.h")
+    set(VJ_VK_EMBED_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/cmake/embed_spirv.cmake")
+    if(VJ_VK_SPV_FILES)
+        add_custom_command(OUTPUT "${VJ_VK_GEN_HEADER}"
+            COMMAND ${CMAKE_COMMAND} -DSPV_DIR=${VJ_VK_SPV_DIR} -DOUT=${VJ_VK_GEN_HEADER}
+                    -DTOOL=${VJ_VK_GLSL_NAME} -P ${VJ_VK_EMBED_SCRIPT}
+            DEPENDS ${VJ_VK_SPV_FILES} "${VJ_VK_EMBED_SCRIPT}"
+            COMMENT "Embedding Vulkan SPIR-V into vk_spirv_gen.h")
+    else()
+        add_custom_command(OUTPUT "${VJ_VK_GEN_HEADER}"
+            COMMAND ${CMAKE_COMMAND} -DSPV_DIR= -DOUT=${VJ_VK_GEN_HEADER} -DTOOL= -P ${VJ_VK_EMBED_SCRIPT}
+            DEPENDS "${VJ_VK_EMBED_SCRIPT}"
+            COMMENT "Writing vk_spirv_gen.h without SPIR-V")
+    endif()
+    add_custom_target(vj_vk_embed DEPENDS "${VJ_VK_GEN_HEADER}")
+
+    add_library(vj_vk STATIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_api.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_backend.cpp")
+    add_dependencies(vj_vk vj_vk_embed)
+    target_include_directories(vj_vk PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+                               PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(vj_vk PRIVATE ${VJ_WARN})
+    target_link_libraries(vj_vk PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+
+    # Oracle test: every kernel against the ir/cpu.cpp reference; returns 77 (CTest SKIP) when the
+    # machine has no Vulkan device or the build embedded no SPIR-V.
+    add_executable(test_vk_ops "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_ops.cpp")
+    target_link_libraries(test_vk_ops PRIVATE vj_vk)
+    if(TARGET vj_ir)
+        target_link_libraries(test_vk_ops PRIVATE vj_ir)
+    endif()
+    target_include_directories(test_vk_ops PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
+                                     "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(test_vk_ops PRIVATE ${VJ_WARN} -UNDEBUG -ffp-contract=off)
+    add_test(NAME test_vk_ops COMMAND test_vk_ops)
+    set_tests_properties(test_vk_ops PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+
+    # spirv-val gate: every module must validate for the Vulkan 1.2 target.
+    find_program(VJ_VK_SPIRV_VAL NAMES spirv-val)
+    if(VJ_VK_SPIRV_VAL AND VJ_VK_SPV_FILES)
+        foreach(shader IN LISTS VJ_VK_SHADERS)
+            add_test(NAME test_vk_spirv_val_${shader}
+                     COMMAND "${VJ_VK_SPIRV_VAL}" --target-env vulkan1.2 "${VJ_VK_SPV_DIR}/${shader}.spv")
+            set_tests_properties(test_vk_spirv_val_${shader} PROPERTIES TIMEOUT 60)
+        endforeach()
+    endif()
+endif()

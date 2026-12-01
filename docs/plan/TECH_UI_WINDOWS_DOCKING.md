@@ -1,8 +1,9 @@
 # Tech plan — Embedded web UI (VJ-215), Windows client (VJ-216), Phase B gate (VJ-222)
 
 **Status:** first UI slice implemented and **served by the binary** (`GET /`, `GET /ui/*`, VJ-215 step 2, branch
-`w3/uiserve`); the Windows client is **built** (VJ-216, branch `p/vj216`, §2.7); advisor/plan/log routes are
-specified here and not yet built.
+`w3/uiserve`); **step 3 on `p/vj215-api`** serves the page data as JSON (`GET /vj/v1/rig`, `/vj/v1/plan`,
+`/vj/v1/logs`, and `/vj/v1/advisor` as an explicit 501) and the Rig/Plan/Logs pages read those routes; the Windows
+client is **built** (VJ-216, branch `p/vj216`, §2.7); the advisor ranking route is still open (VJ-214).
 **Scope:** VJ-215, VJ-216, VJ-222. VJ-203 (reference eval runs) is owned elsewhere and is not covered.
 **Inputs:** `docs/specs/UI_AND_WINDOWS.md`, `docs/specs/DOCKING_SDK.md`,
 `docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/masterplan/03_ROADMAP_v3_SPRINT.md`,
@@ -753,10 +754,10 @@ already handles loading/empty/error.
 | 1 | Static UI shell + test + ctest lane (this branch) | unblocks review and gives every later route a home | — |
 | 2 | Server serves `ui/` (§1.2) — **done in `w3/uiserve`** | makes A1 true; `cmake/lanes/ui_embed.cmake` + `core/server.cpp` + `test_server_ui` | 1 |
 | 3 | Auth/bind enforcement + CORS tightening (VJ-108) | cannot ship a LAN UI without it; also fixes the wildcard | server patch |
-| 4 | `/vj/v1/logs` + `/vj/v1/doctor` | fills Logs; mostly wiring an existing ring buffer and doctor JSON | 3 |
-| 5 | `/vj/v1/rig` | optional; removes Prometheus parsing from the UI | 3 |
-| 6 | Advisor routes (VJ-214) | unlocks A6 and the "pick/download" half of VJ-215 | 3 |
-| 7 | Plan route (VJ-200/201) | unlocks A7 and the slider | 3 |
+| 4 | `/vj/v1/logs` (+ doctor JSON behind `/vj/v1/rig`) — **done in `p/vj215-api`** | fills Logs; a `core/log` ring feeds it | 3 |
+| 5 | `/vj/v1/rig` — **done in `p/vj215-api`** | removes Prometheus parsing from the UI for card inventory | 3 |
+| 6 | Advisor routes (VJ-214) | unlocks A6 and the "pick/download" half of VJ-215; `/vj/v1/advisor` answers 501 until then | 3 |
+| 7 | Plan route (VJ-200/201) — **done in `p/vj215-api`** (`?cards=`, `GET`, not the `POST` shape in §1.4) | unlocks A7; the slider still needs the `POST` shape | 3 |
 | 8 | Windows socket shim + `client_main` | can start in parallel with 4-7; no dependency on them | 2 |
 | 9 | Windows CI + mock chat test | makes the client mergeable | 8 |
 | 10 | Rig validation and gate dry-run | finds gate failures early | 2-9 |
@@ -873,8 +874,48 @@ $ ctest --test-dir build-lane -R '^(test_server_ui|test_server_sse|test_server_t
 100% tests passed, 0 tests failed out of 3
 ```
 
-Not done here: the `/vj/v1/*` routes, the Windows port and CI, the gate run. The UI is now served by the binary,
-so the browser smoke in §1.6 can run against a real `vegajet serve` (CPU/mock mode) instead of a static mock.
+Not done here: the Windows port and CI, the gate run, the advisor ranking route.
+
+### Done in branch `p/vj215-api` (VJ-215 step 3)
+
+Routes, all behind the existing API key (`api_key_authorized`, same rule as `/health`), `Cache-Control: no-store`,
+`GET`/`HEAD` only, JSON bodies in `docs/api/openapi.yaml`:
+
+| Route | Source | Notes |
+|---|---|---|
+| `GET /vj/v1/rig` | `gpu_family::doctor_report_json(gpusel::sysfs_root(), model_id)` via `cli/ui_api.cpp` | Same object as `vegajet doctor --report` (schema_version 1, host.kernel, cards[].family/gfx_target/cu/vram_bytes/nominal, warnings) plus `model`. Inventory only. |
+| `GET /vj/v1/plan?cards=mi50-32:3` | `planning::inventory` + `planning::solve` + `pack::place` over the served model's GGUF metadata | 200 with `plan`/`placement`/`model_facts`; 400 bad SKU/spec; 404 no model (`--mock`); 422 metadata outside the reference solver; 501 no handler. `cards` default `mi50-32:3`. |
+| `GET /vj/v1/advisor?cards=…` | static body | **501 by decision**: ranking needs the VJ-214 signed catalog (file sizes, score provenance, source dates); the planner's built-in list is a labelled example, so ranking it would invent provenance. Body points at `tools/vegajet_fit.py` and `vegajet plan`. |
+| `GET /vj/v1/logs?since=SEQ&limit=N` | `core/log` ring (`vegajet::recent_logs`) | 512 records × 1 KiB cap, fed by the lines `log()` emits (same levels as stderr), `limit` clamped to the ring, `since` exclusive, `next` is the new cursor. `Bearer <token>` and `api_key`/`token`/`secret`/`password`/`authorization` values are replaced with `<redacted>` at retain time. |
+
+Decisions and why:
+- **No new dependency in `vegajet_core`.** The data sources live in `cli/ui_api.{hpp,cpp}`; the core server takes
+  `ServerOptions::rig_json` / `plan_json` handlers (`serve::UiBody`), so `vj_planner`, `vj_gpu_family` and
+  `vj_placement` are linked into `vegajet_cli` and the route test only — the ~20 tests that link `vegajet_core`
+  stay unchanged.
+- **One serializer per number.** GGUF→`ModelBudget` and `Plan`→JSON moved to `core/plan_report.hpp` (header-only)
+  and `cli/reference_plan.cpp` now calls it, so the CLI and the route cannot drift.
+- **Plan route is `GET ?cards=`, not the `POST {model,tp,ctx,kv_bits}` shape in §1.4.** The model is the one the
+  server has loaded, and a `GET` needs no JSON body or CSRF story. The `POST` shape (goal, kv_bits, slider) is the
+  next step and is additive.
+- **Logs read memory, never a file** (open decision 5 is now settled for this step): a bounded ring avoids the
+  JSONL rotation/secret problem entirely, at the cost of losing lines after a restart.
+- **`doctor_report_json` gained an optional `model` argument** (default empty, `cli/hardware_report.cpp` unchanged
+  in behaviour) so the Rig page gets one object instead of two.
+
+Evidence (CPU, `build-lane`):
+
+```
+$ ctest --test-dir build-lane -R '^(test_server_vj_api|test_server_ui|test_ui_static|infra_config|test_autopack_placement|test_gpu_family|test_hardware_report|planner_unit|planner_python_parity)$' --output-on-failure
+test_server_vj_api ... Passed      # rig+plan from fixtures, 400/404/422, advisor 501, redaction, ring bound, auth, HEAD/405/404
+test_server_ui ... Passed          # assets still public, data routes still gated
+test_ui_static ... Passed          # every route app.js uses exists in core/server.cpp
+test_autopack_placement ... Passed # reference_plan still plans through the shared header
+```
+
+Not covered: the Plan page against a real GPU-served model (needs the rig), a real `--cards` sweep, and the
+advisor. Next step: `POST /vj/v1/plan` with `{model, cards, ctx, kv_bits}` (cached by that tuple) so the Plan page
+gets the slider, then the VJ-214 advisor ranking route.
 
 ---
 
@@ -887,10 +928,13 @@ so the browser smoke in §1.6 can run against a real `vegajet serve` (CPU/mock m
    Revisit only if a deployment must hide the UI itself, which a loopback bind or a reverse proxy already does.
    Still open from VJ-108: dropping the unconditional `Access-Control-Allow-Origin: *` when a key is set.
 3. **CORS policy.** Same-origin only (recommended) vs. an explicit origin allow-list for a separately hosted UI.
-4. **Plan endpoint latency budget.** Synchronous re-plan on slider movement needs a sub-200 ms budget; if the
-   solver is slower, cache plans by `(model, tp, ctx, kv_bits)` and debounce harder.
-5. **Log retention.** In-memory ring size and whether `/vj/v1/logs` may read the JSONL file on demand. The
-   privacy invariant (no prompt/reply text) is not negotiable.
+4. **Plan endpoint latency budget — measured, not solved.** `GET /vj/v1/plan` re-reads the model header and re-runs
+   the solver per request: metadata only (no payload), so it is milliseconds on a local disk. The slider's `POST`
+   shape still needs the sub-200 ms budget and a cache keyed by `(model, cards, ctx, kv_bits)`.
+5. **Log retention — settled for step 3.** `/vj/v1/logs` reads a 512-record in-memory ring in `core/log` and never
+   the JSONL file: no rotation handling, no path in the response, lines are lost on restart. Raising the size is a
+   constant (`kLogRingCapacity`), not a new mechanism. The privacy invariant (no prompt/reply text) is not
+   negotiable, and secrets are redacted before a line enters the ring.
 6. **Windows signing.** Sign the exe when a certificate exists; until then publish SHA-256 and document
    SmartScreen's first-run warning.
 7. **Privacy-audit symlinks.** The audit currently rejects the tracked `CLAUDE.md`/`GEMINI.md` links, so the gate

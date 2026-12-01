@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "cli/serve_cmd.hpp"
+#include "cli/ui_api.hpp"
+#include "core/auto_defaults.hpp"
+#include "core/error_catalog.hpp"
+#include "core/plan_report.hpp"
 #include "core/vj_error.hpp"
 
 #include "core/bpe_tokenizer.hpp"
 #include "core/engine_factory.hpp"
+#include "core/evict_controller.hpp"
 #include "core/metrics.hpp"
 #include "core/request_scheduler.hpp"
 #include "core/server.hpp"
 #include "core/server_engine_adapter.hpp"
+#include "core/spec_suffix_wire.hpp"
 #include "core/tool_call_parser.hpp"
 
 #include <algorithm>
@@ -53,9 +59,10 @@ std::string base_name(const std::string& p) {
 void print_serve_usage(std::FILE* f) {
     std::fprintf(f,
                  "Usage: vegajet serve <model-file>|--model FILE [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--ctx T]\n"
-                 "                     [--slots N] [--hsaco-dir DIR] [common options]\n"
+                 "                     [--slots N] [--hsaco-dir DIR] [--dry-run] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
-                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16]\n"
+                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--spec off|suffix|auto]\n"
+                 "          [--role both|prefill|decode]\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
                  "          [--request-log FILE] [--metrics-hw]\n"
@@ -63,6 +70,12 @@ void print_serve_usage(std::FILE* f) {
                  "  --slots     concurrent sequences (continuous batching; needs an engine with a batch path, e.g. --mock)\n"
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
                  "  --metrics-hw   add read-only GPU sysfs telemetry (temperatures, power, RAS ECC) to GET /metrics\n"
+                "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides);\n"
+                 "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
+                 "  --dry-run      print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, then exit 0\n"
+                 "  --role      node role in a disaggregated prefill/decode pair: both (default), prefill (hand the KV\n"
+                 "              off after the first token), decode (wait for a shipped prefix, never prefill);\n"
+                 "              VJ_ROLE overrides it, vegajet.toml key `role`; needs --slots > 1 on the batch path\n"
                  "  Exit codes: 0 ok, 1 model/tokenizer/request-log unreadable, 2 usage error, 3 engine unavailable or bind failure.\n");
 }
 
@@ -89,13 +102,14 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--model-id") { if (!value(c.model_id) || c.model_id.empty()) return fail("--model-id needs a name"); }
         else if (a == "--gguf") { if (!value(c.tokenizer_gguf)) return fail("--gguf needs a file"); }
         else if (a == "--model") { if (!value(c.model_path)) return fail("--model needs a file"); }
-        else if (a == "--slots") { if (!value(v) || !parse_uint(v, 1, 64, n)) return fail("--slots takes 1..64"); c.slots = static_cast<uint32_t>(n); }
+        else if (a == "--slots") { if (!value(v) || !parse_uint(v, 1, 64, n)) return fail("--slots takes 1..64"); c.slots = static_cast<uint32_t>(n); c.slots_given = true; }
         else if (a == "--max-queue") { if (!value(v) || !parse_uint(v, 1, 4096, n)) return fail("--max-queue takes 1..4096"); c.max_queue = static_cast<uint32_t>(n); }
         else if (a == "--tp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--tp takes 1..8"); c.tp = static_cast<uint32_t>(n); }
-        else if (a == "--ctx") { if (!value(v) || !parse_uint(v, 256, 1u << 20, n)) return fail("--ctx takes 256..1048576"); c.ctx = static_cast<uint32_t>(n); }
+        else if (a == "--ctx") { if (!value(v) || !parse_uint(v, 256, 1u << 20, n)) return fail("--ctx takes 256..1048576"); c.ctx = static_cast<uint32_t>(n); c.ctx_given = true; }
         else if (a == "--hsaco-dir") { if (!value(c.hsaco_dir)) return fail("--hsaco-dir needs a directory"); }
         else if (a == "--request-log") { if (!value(c.request_log) || c.request_log.empty()) return fail("--request-log needs a file"); }
         else if (a == "--metrics-hw") c.metrics_hw = true;
+        else if (a == "--dry-run") c.dry_run = true;
         else if (a == "--chat-format") {
             bpe::ChatFormat f;
             if (!value(v) || (v != "auto" && !chat_format_from(v, f))) return fail("--chat-format takes auto|chatml|qwen25|qwen3|ornith");
@@ -165,6 +179,38 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         return 2;
     }
     if (c.help) { print_serve_usage(stdout); return 0; }
+
+    if (c.dry_run) {
+        std::string why;
+        const hw::Profile profile = autodef::detected_profile(&why);
+        planning::ModelBudget budget;
+        bool have_model = false;
+        if (!c.mock && !c.model_path.empty()) {
+            GgufFile f;
+            if (f.open(c.model_path)) {
+                try {
+                    budget = planreport::model_budget(f);
+                    have_model = true;
+                } catch (const Error& e) {
+                    std::fprintf(stderr, "[vegajet] %s\n", err::line("VJ-E0026", e.what()).c_str());
+                }
+            }
+        }
+        autodef::Explicit ex;
+        if (c.ctx_given) ex.ctx = c.ctx;
+        if (c.slots_given) ex.batch = c.slots;
+        if (c.tp > 0) ex.tp = c.tp;
+        const autodef::Decision d =
+            autodef::pick(autodef::Mode::Serve, profile, autodef::host_ram_gb(), have_model ? &budget : nullptr, ex);
+        if (!c.ctx_given) c.ctx = d.ctx;
+        if (!c.slots_given) c.slots = d.batch;
+        std::printf("== serve dry-run %s\n  hardware profile: %s\n"
+                    "  auto defaults (profile + RAM + GGUF metadata + planner, serve mode):\n%s\n"
+                    "  would serve TP=%s ctx=%u slots=%u\n",
+                    c.mock ? "--mock" : c.model_path.c_str(), why.c_str(), autodef::format(d).c_str(),
+                    c.tp ? std::to_string(c.tp).c_str() : "one per selected GPU", c.ctx, c.slots);
+        return 0;
+    }
 
     if (!c.mock) {
         const char* value=std::getenv("VEGAJET_GPU_BATCH");
@@ -243,8 +289,17 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         std::fprintf(stderr, "[vegajet] note: this engine has no batch path; --slots %u -> 1\n", c.slots);
         c.slots = 1;
     }
+    // VJ-402 role split: the role only changes how the request scheduler admits work, so it needs the batch path.
+    sched::Role role = sched::Role::Both;
+    if (!sched::parse_role(c.role, role)) role = sched::Role::Both;  // load_config already validated the value
+    if (role != sched::Role::Both && (!batch || c.slots < 2)) {
+        std::fprintf(stderr, "[vegajet] note: --role %s needs the batch path (--slots > 1); serving as both\n",
+                     c.role.c_str());
+        role = sched::Role::Both;
+    }
 
     // ---- server
+    metrics::Registry registry;
     serve::ServerOptions so;
     so.host = c.host;
     so.api_key = c.api_key;
@@ -254,6 +309,9 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     so.max_queue = std::max<uint32_t>(c.max_queue, c.slots);
     so.parse_reasoning = c.parse_reasoning;
     so.workers = c.slots;
+    // Declared before `loop`: ServeLoop holds raw pointers to both, so they must outlive it (reverse-order destroy).
+    std::unique_ptr<evict::EvictController> spec_ctl;
+    std::unique_ptr<spec::SuffixSpecDrafter> spec_drafter;
     std::unique_ptr<sched::ServeLoop> loop;
     serve::GenerateFn gen;
     if (batch && c.slots > 1) {
@@ -269,6 +327,8 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         }
         sc.kv_blocks = std::max<uint32_t>(64, c.ctx * c.slots / 16 + c.slots);
         sc.block_tokens = 16;
+        sc.role = role;
+        if (role == sched::Role::Decode) sc.speculative = false;  // decode-only: drafts come from the prompt's own tree
         sched::ServeHooks h;
         h.eos = eos;
         if (have_tok) {
@@ -287,14 +347,49 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
             const BpeTokenizer& mt = engine->tokenizer();
             h.decode = [&mt](int32_t id) { return mt.decode_token(id, true); };
         }
-        loop = std::make_unique<sched::ServeLoop>(sc, *batch, h);
+        // VJ-302: install the suffix drafter on the batch speculation seam. The target verifies every draft, so
+        // the reply is identical with --spec on and off; the governor only decides how many tokens to propose.
+        if (c.spec != "off") {
+            spec::SpecMode mode = spec::SpecMode::kOff;
+            if (!spec::parse_spec_mode(c.spec, mode)) {
+                std::fprintf(stderr, "[vegajet] --spec takes off|suffix|auto\n");
+                return 2;
+            }
+            if (!c.mock) {
+                std::fprintf(stderr,
+                             "[vegajet] note: --spec %s needs the model engine's draft/verify hook "
+                             "(models/ornith/ornith_gpu.cpp, frozen oracle); serving unchanged\n",
+                             c.spec.c_str());
+            } else {
+                spec::SuffixWireConfig wc;
+                wc.mode = mode;
+                wc.on_cycle = [&registry](const spec::CycleReport& rep) {
+                    if (rep.drafted) registry.add_spec(rep.proposed, rep.accepted, 1);  // real verify cycles only
+                    registry.set_spec_governor(rep.governor_enabled, rep.governor_k);
+                };
+                spec_drafter = std::make_unique<spec::SuffixSpecDrafter>(wc);
+                spec::SuffixSpecDrafter* d = spec_drafter.get();
+                h.drafter = [d](uint64_t req, const std::vector<int32_t>& ctx, uint32_t k) {
+                    return d->propose(req, ctx, k);
+                };
+                h.request_finished = [d](uint64_t req) { d->finish(req); };
+                spec_ctl = std::make_unique<evict::EvictController>(evict::ControllerConfig{}, evict::CostModel{});
+                std::printf("[vegajet] suffix speculation: --spec %s (%s), global cap %u tokens, request cap %u\n",
+                            c.spec.c_str(),
+                            mode == spec::SpecMode::kAuto ? "governor decides per step" : "always draft",
+                            wc.router.pool.global_token_cap, wc.router.pool.request_token_cap);
+            }
+        }
+        loop = std::make_unique<sched::ServeLoop>(sc, *batch, h, spec_ctl.get());
         gen = loop->generate_fn();
     } else {
         so.workers = 1;
         gen = have_tok ? serve::make_engine_generate_fn(*engine, tok, fmt, chat_opt) : serve::make_engine_generate_fn(*engine);
+        if (c.spec != "off")
+            std::fprintf(stderr, "[vegajet] note: --spec %s needs --slots > 1 on a batch engine; no drafts\n",
+                         c.spec.c_str());
     }
     // ---- observability: GET /metrics (+ read-only GPU sysfs telemetry) and the JSONL request log
-    metrics::Registry registry;
     metrics::JsonlLogger request_log;
     if (!c.request_log.empty() && !request_log.open(c.request_log, &err)) {
         std::fprintf(stderr, "[vegajet] %s\n", err.c_str());
@@ -309,6 +404,10 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         if (srv_ptr) t += metrics::server_exposition(srv_ptr->stats());
         return t;
     };
+    // VJ-215: JSON data routes for the web UI pages. The sources live in cli/ui_api so vegajet_core keeps no
+    // planner/hardware dependency. --mock has no model file, so /vj/v1/plan answers 404 with that reason.
+    so.rig_json = rig_handler(gpusel::sysfs_root(), so.model_id);
+    so.plan_json = plan_handler(c.model_path, so.model_id);
     serve::OpenAiServer srv(so, gen);
     srv_ptr = &srv;
     if (!srv.start(&err)) {
@@ -324,7 +423,8 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
                 gpusel::canonical(gpus).c_str());
     std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s  API_KEY=vegajet-local\n"
                 "[vegajet]   Anthropic API: ANTHROPIC_BASE_URL=http://%s:%u  MODEL=%s\n"
-                "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/messages  GET /metrics\n",
+                "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/messages  GET /metrics\n"
+                "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET /vj/v1/plan?cards=SPEC  GET /vj/v1/logs?since=SEQ\n",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str(),
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str());
     std::fflush(stdout);

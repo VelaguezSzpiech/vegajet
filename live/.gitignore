@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Build outputs of tools/live_build.sh; the image is a multi-GB artifact.
+out/
+stage/
+mkosi.cache/
+mkosi.builddir/
+mkosi.output/
+mkosi.packages/

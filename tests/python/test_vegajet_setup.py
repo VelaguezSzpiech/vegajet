@@ -9,11 +9,15 @@ Run from the repository root:
   python3 -m unittest discover -s tests/python -p 'test_vegajet_setup*.py' -v
 """
 import json
+import hashlib
+import importlib.util
+import http.server
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -208,6 +212,115 @@ class DetectionTest(WizardCase):
         rc, _, err = self.run_setup(*(self.base_args() + ["--model-id", "no-such-model"]))
         self.assertEqual(rc, 2)
         self.assertIn("VJ-E0040", err)
+
+
+class SetupWiringTest(WizardCase):
+    """The wizard calls `vegajet doctor --fix` (dry run) and the signed model pull."""
+
+    def _sign_catalog(self, mutate=None):
+        spec = importlib.util.spec_from_file_location("catalog_sign_setup",
+                                                      os.path.join(TOOLS, "catalog_sign.py"))
+        sign = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sign)
+        with open(CATALOG, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+        if mutate:
+            mutate(doc)
+        seed = bytes.fromhex("24" * 32)
+        key_id = "setup-test-key"
+        keys = os.path.join(self.tmp, "keys.json")
+        with open(keys, "w", encoding="utf-8") as f:
+            json.dump({"schema": sign.KEYRING_SCHEMA,
+                       "keys": [sign.keyring_entry(seed, key_id)]}, f)
+        path = os.path.join(self.tmp, "signed.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        with open(path + ".sig", "w", encoding="utf-8") as f:
+            json.dump(sign.sign_catalog(doc, seed, key_id), f)
+        return path, keys
+
+    def _fake_vegajet(self):
+        path = os.path.join(self.tmp, "vegajet-fake")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("""#!/usr/bin/env python3
+import json, sys
+assert sys.argv[1:] == ["doctor", "--fix", "--json"], sys.argv
+print(json.dumps({"schema": "vegajet-doctor-fix/1",
+                  "fixes": [{"code": "VJ-E0002", "check": "kfd.device_node", "scope": "root",
+                             "command": "sudo modprobe amdgpu", "path": "", "applied": False}],
+                  "pending_root": 1, "manual": [], "ok": False}))
+sys.exit(1)
+""")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_doctor_fix_is_planned_by_default(self):
+        binary = self._fake_vegajet()
+        rc, out, err = self.run_setup(*(self.base_args() + ["--vegajet-bin", binary, "--json"]))
+        self.assertEqual(rc, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc["doctor_fix"]["status"], "ok")
+        self.assertEqual(doc["doctor_fix"]["plan"]["fixes"][0]["code"], "VJ-E0002")
+        self.assertIn("doctor", doc["doctor_fix"]["command"])
+        rc, out, err = self.run_setup(*(self.base_args() + ["--vegajet-bin", binary]))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("doctor fix (dry run)", out)
+        self.assertIn("run as root: sudo modprobe amdgpu", out)
+
+    def test_no_doctor_fix_disables_the_step(self):
+        rc, out, err = self.run_setup(*(self.base_args() + ["--no-doctor-fix", "--json"]))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out)["doctor_fix"]["status"], "disabled")
+
+    def test_pull_model_is_planned_without_network(self):
+        catalog, keys = self._sign_catalog()
+        rc, out, err = self.run_setup("--doctor-json", self.doctor, "--catalog", catalog,
+                                      "--keys", keys, "--cards", "mi50-32:1",
+                                      "--model-id", "ornith-122b", "--pull-model", "--json")
+        self.assertEqual(rc, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc["pull"]["status"], "planned")
+        self.assertEqual(doc["pull"]["model"], "ornith-122b")
+        self.assertFalse(os.path.exists(doc["pull"]["file"]))
+
+    def test_pull_model_downloads_with_yes(self):
+        payload = b"tiny setup model file\n" * 3
+        digest = hashlib.sha256(payload).hexdigest()
+
+        class Blob(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Blob)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = "http://127.0.0.1:%d/model.GGUF" % server.server_address[1]
+
+        def mutate(doc):
+            for model in doc["models"]:
+                if model["id"] == "ornith-122b":
+                    model["gguf"][0].update({"bytes": len(payload), "url": url, "sha256": digest})
+
+        catalog, keys = self._sign_catalog(mutate)
+        dest = os.path.join(self.tmp, "models")
+        rc, out, err = self.run_setup("--doctor-json", self.doctor, "--catalog", catalog,
+                                      "--keys", keys, "--cards", "mi50-32:1",
+                                      "--model-id", "ornith-122b", "--pull-model",
+                                      "--models-dir", dest, "--yes")
+        self.assertEqual(rc, 0, err)
+        final = os.path.join(dest, "model.GGUF")
+        with open(final, "rb") as f:
+            self.assertEqual(f.read(), payload)
+        self.assertFalse(os.path.exists(final + ".part"))
+        self.assertIn("wrote :", out)
 
 
 class UnitTemplateTest(unittest.TestCase):

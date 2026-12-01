@@ -1,0 +1,1408 @@
+{
+  "arches": {
+    "gfx906": {
+      "code_objects": 38,
+      "kernels": {
+        "ornith_attn_flash_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_attn_prep_flash_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_attn_qkv_prep_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_conv_l2_gate_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_conv_recur_splitv8_recur_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_conv_recur_splitv_quant_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_recur_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 16
+        },
+        "ornith_gdn_recur_splitv_quant_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_wy_prefill_quant_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 76
+        },
+        "ornith_gemm_q4a8_m12_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_m12_x_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_m16_l2_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 16
+        },
+        "ornith_gemm_q4a8_m8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_tcc_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 12
+        },
+        "ornith_gemv_q4a8_m1_w32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemv_q4a8_m1_w32_stag_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemv_q4a8_m1_w32_xor_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_m1_gdn_moe_loop_q3_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 16
+        },
+        "ornith_m1_gqa_moe_q3_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 32
+        },
+        "ornith_m1_gqa_super_kvq_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_d8_sh_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_iq3xxs_grouped_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_iq3xxs_split_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_q4a8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_group_sort_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_grouped_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 56
+        },
+        "ornith_moe_gu_iq2s_m1_16r_g32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 8
+        },
+        "ornith_moe_gu_iq2s_m1_16r_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_m1_8r_g32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 8
+        },
+        "ornith_moe_gu_iq2s_m1_8r_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_merged_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_q4a8_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_back_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_back_s224_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_back_s240_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_router_shared_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_mtp_eh_norm_cat_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_i8_res_rms_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_moe_m1_front_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_moe_m1_front_s240_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_n_fp16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_prepush_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_ref_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_ts_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_rms_quant_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q4a8_batch16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 560
+        },
+        "ornith_vocab_argmax_q4a8_w75_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_batch12_l2_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_batch16_l2_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_batch6_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_mubuf_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_logits_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vegajet_megakernel_vm": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_dflash2_attn_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_dflash2_kv_inject_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_dflash2_vocab_topk16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 20
+        },
+        "vj_flash_decode_mixed_kv_kernel": {
+          "failures": [
+            "private segment/spill"
+          ],
+          "private": 48
+        },
+        "vj_flash_splitkv_any_partial_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gdn_treewy_verify_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_f16_fdot2_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_q4_dot8_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_q8_dp4a_tiled_32x32x128_splitk_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 60
+        },
+        "vj_gemm_q8_dp4a_tiled_64x32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_q8_dp4a_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemv_q4a8_w64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_kvq_append_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_kvq_grouped_partial_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_l4_prep_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_combine_dp_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_combine_f32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 8
+        },
+        "vj_moe_down_dot8_prepush_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_dot8_sub32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_grouped_dp_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_grouped_f32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_gu_dot8_cached_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 40
+        },
+        "vj_moe_gu_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 40
+        },
+        "vj_moe_gu_dot8_lru_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_gu_q3_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 8
+        },
+        "vj_moe_route_group_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_fa2_quant_f32q_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 20
+        },
+        "vj_prefill_fa2_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 64
+        },
+        "vj_prefill_gdn_128wg": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gdn_conv_l2_gate_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gdn_splitv_batch_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gdn_wy_split_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a4_64x128_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a4_64x64_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a8_64x128_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a8_64x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 20
+        },
+        "vj_prefill_gqa_fa2": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_down_dot8_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 60
+        },
+        "vj_prefill_moe_down_iq3_lds32x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_down_iq3_lds64x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_down_iq3_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 28
+        },
+        "vj_prefill_moe_gu_dot8_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 28
+        },
+        "vj_prefill_moe_gu_iq2s_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 36
+        },
+        "vj_prefill_moe_gu_iq2s_lds32x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 216
+        },
+        "vj_prefill_moe_gu_iq2s_lds64x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 80
+        },
+        "vj_prefill_moe_gu_iq2s_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 48
+        },
+        "vj_prefill_router_fp16_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_spec_flash_partial_kernel": {
+          "failures": [
+            "VGPR ceiling"
+          ],
+          "private": 0
+        },
+        "vj_spec_gdn_verify_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_splitk_reduce_prepush_f32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_ssm_wy_neumann_chunk16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_verify_gu_q3_pair_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vm_attn_block": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vm_aux_block": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vm_ffn_block": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vocab_q8_dp4a_argmax_batch_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vocab_q8_dp4a_argmax_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        }
+      }
+    },
+    "gfx908": {
+      "code_objects": 38,
+      "kernels": {
+        "ornith_attn_flash_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_attn_prep_flash_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_attn_qkv_prep_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_conv_l2_gate_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_conv_recur_splitv8_recur_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_conv_recur_splitv_quant_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_recur_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_recur_splitv_quant_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gdn_wy_prefill_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_m12_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_m12_x_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_m16_l2_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_m8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemm_q4a8_tcc_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemv_q4a8_m1_w32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemv_q4a8_m1_w32_stag_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_gemv_q4a8_m1_w32_xor_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_m1_gdn_moe_loop_q3_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_m1_gqa_moe_q3_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_m1_gqa_super_kvq_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_d8_sh_m1_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_iq3xxs_grouped_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_iq3xxs_split_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_down_q4a8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_group_sort_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_grouped_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_m1_16r_g32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_m1_16r_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_m1_8r_g32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_m1_8r_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_iq2s_merged_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_gu_q4a8_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_back_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_back_s224_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_back_s240_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_moe_m1_router_shared_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_mtp_eh_norm_cat_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_i8_res_rms_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_moe_m1_front_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_moe_m1_front_s240_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_n_fp16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_prepush_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_ref_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_p2p_ar_res_rms_quant_ts_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_rms_quant_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q4a8_batch16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence",
+            "private segment/spill"
+          ],
+          "private": 252
+        },
+        "ornith_vocab_argmax_q4a8_w75_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_batch12_l2_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_batch16_l2_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_batch6_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_argmax_q8_mubuf_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "ornith_vocab_logits_q8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vegajet_megakernel_vm": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_dflash2_attn_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_dflash2_kv_inject_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_dflash2_vocab_topk16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_flash_splitkv_any_partial_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gdn_treewy_verify_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_f16_fdot2_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_q4_dot8_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_q8_dp4a_tiled_32x32x128_splitk_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_q8_dp4a_tiled_64x32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemm_q8_dp4a_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_gemv_q4a8_w64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_kvq_append_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_kvq_grouped_partial_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_l4_prep_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_combine_dp_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_combine_f32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_dot8_prepush_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_dot8_sub32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_grouped_dp_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_down_grouped_f32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_gu_dot8_cached_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_gu_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_gu_dot8_lru_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_gu_q3_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_moe_route_group_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_fa2_quant_f32q_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_fa2_quant_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gdn_128wg": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gdn_conv_l2_gate_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gdn_splitv_batch_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gdn_wy_split_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a4_64x128_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a4_64x64_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a8_64x128_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gemm_q4a8_64x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_gqa_fa2": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_down_dot8_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_down_iq3_lds32x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_down_iq3_lds64x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_down_iq3_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_gu_dot8_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_gu_iq2s_dot8_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_gu_iq2s_lds32x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_gu_iq2s_lds64x64_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_moe_gu_iq2s_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_prefill_router_fp16_tiled_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_spec_flash_partial_kernel": {
+          "failures": [
+            "VGPR ceiling"
+          ],
+          "private": 0
+        },
+        "vj_spec_gdn_verify_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_splitk_reduce_prepush_f32_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_ssm_wy_neumann_chunk16_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_verify_gu_q3_pair_kernel": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vm_attn_block": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vm_aux_block": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vm_ffn_block": {
+          "failures": [
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vocab_q8_dp4a_argmax_batch_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        },
+        "vj_vocab_q8_dp4a_argmax_kernel": {
+          "failures": [
+            "VGPR ceiling",
+            "barrier lacks local vmcnt(0)/lgkmcnt(0)/system-fence sequence"
+          ],
+          "private": 0
+        }
+      }
+    }
+  },
+  "comment": "Pinned VJ-212 upstream-clang (no ROCm) findings: measured, never waived. Any new finding, any growth, or a changed code-object count fails the gate; regenerate after an intended change with --write-baseline.",
+  "schema": "vegajet-hsaco-baseline/1"
+}

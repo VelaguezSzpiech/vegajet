@@ -1,54 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-#include "ir/lower/model.hpp"
-#include "ir/replay.hpp"
-#include <algorithm>
-#include <cmath>
-#include <fstream>
-#include <functional>
-#include <iostream>
-#include <stdexcept>
-
-using namespace universal;
-using namespace universal::lower;
-#define CHECK(x) do { if (!(x)) throw std::runtime_error(#x); } while (false)
-static void rejects(const std::function<void()>& f, const std::string& part) {
-    try { f(); } catch (const std::invalid_argument& e) {
-        CHECK(std::string(e.what()).find(part) != std::string::npos); return;
-    }
-    throw std::runtime_error("expected rejection: " + part);
-}
-static ModelDesc read_model(const std::filesystem::path& dir, uint32_t& sequence) {
-    ModelDesc m; auto& c = m.config;
-    std::ifstream in(dir/"model.txt"), bytes(dir/"weights.bin",std::ios::binary);
-    std::string magic; unsigned version = 0;
-    in >> magic >> version >> c.model_type >> c.hidden_size >> c.intermediate_size >> c.num_hidden_layers
-       >> c.num_attention_heads >> c.num_key_value_heads >> c.head_dim >> c.vocab_size
-       >> c.num_local_experts >> c.num_experts_per_tok >> c.rms_norm_eps >> c.rope_theta
-       >> c.norm_topk_prob >> c.qk_norm >> c.attention_bias >> c.tie_word_embeddings >> c.sliding_window;
-    CHECK(magic == "VJIR_REF" && version == 1);
-    if (c.model_type == "gpt_oss") c.sliding_layers = {true,false};
-    size_t count = 0; in >> sequence >> count; CHECK(in && bytes && count < 1000);
-    for (size_t i = 0; i < count; ++i) {
-        std::string name; TensorSource src; size_t rank = 0, length = 0;
-        in >> name >> src.type >> rank; CHECK(rank && rank <= 3);
-        src.shape.resize(rank); for (auto& d : src.shape) in >> d;
-        in >> length; CHECK(in && length <= 1000000);
-        src.bytes.resize(length); bytes.read(reinterpret_cast<char*>(src.bytes.data()),length); CHECK(bytes);
-        CHECK(m.tensors.emplace(name,std::move(src)).second);
-    }
-    std::string extra; CHECK(!(in >> extra)); CHECK(bytes.peek() == std::char_traits<char>::eof()); return m;
-}
-static CpuTensor run(const Lowered& l, const CpuTensor& tokens, const CpuTensor& positions, const Graph* graph = nullptr) {
-    auto bindings = l.weights; bindings.emplace(l.tokens,tokens); bindings.emplace(l.positions,positions);
-    CpuState state; return interpret(graph ? *graph : l.graph,bindings,state).at(l.logits);
-}
-static double max_error(const CpuTensor& a, const CpuTensor& b) {
-    CHECK(a.shape == b.shape); double maximum = 0;
-    for (size_t i = 0; i < a.f32.size(); ++i) {
-        CHECK(std::isfinite(a.f32[i]) && std::isfinite(b.f32[i]));
-        maximum = std::max(maximum,std::abs(double(a.f32[i])-b.f32[i]));
-    } return maximum;
-}
+#include "ir/tests/fixture_model.hpp"
 int main(int argc, char** argv) {
     try {
         CHECK(argc == 2); std::filesystem::path dir(argv[1]); uint32_t sequence = 0;

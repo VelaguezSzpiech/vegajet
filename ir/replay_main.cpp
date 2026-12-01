@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/replay.hpp"
 #include "ir/layers.hpp"
+#include "ir/ornith_capture.hpp"
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -13,6 +15,28 @@ static double number(const char* text) {
 }
 int main(int argc, char** argv) {
     try {
+        if (argc > 1 && std::string(argv[1]) == "ornith") {
+            if (argc != 6 && argc != 8)
+                throw std::invalid_argument("usage: vj_ir_replay ornith DIR attention|moe|ffn|gdn M exact | tolerance ATOL RTOL");
+            CompareOptions opts;
+            if (std::string(argv[5]) == "exact" && argc == 6) opts.bit_exact = true;
+            else if (std::string(argv[5]) == "tolerance" && argc == 8) { opts.atol=number(argv[6]); opts.rtol=number(argv[7]); }
+            else throw std::invalid_argument("expected exact or tolerance ATOL RTOL");
+            if (!std::isfinite(opts.atol) || !std::isfinite(opts.rtol) || opts.atol<0 || opts.rtol<0)
+                throw std::invalid_argument("invalid tolerance");
+            std::string text=argv[4];
+            if (text.empty() || text.find_first_not_of("0123456789")!=std::string::npos)
+                throw std::invalid_argument("invalid M");
+            auto m=std::stoull(text); if (!m || m>512) throw std::invalid_argument("invalid M");
+            auto capture=ornith::open_capture(argv[2]);
+            auto result=ornith::replay_capture(capture,argv[3],static_cast<uint32_t>(m),opts);
+            if (!result.supported) { std::cerr<<result.diagnostic<<'\n'; return 3; }
+            if (!result.replay.equal) { std::cerr<<result.replay.first_mismatch<<'\n'; return 1; }
+            std::cout<<"PASS ornith captured-boundary replay: stage="<<argv[3]<<" M="<<m
+                     <<" compared="<<result.replay.compared<<" ("<<(opts.bit_exact?"bit-exact":"tolerance")
+                     <<"); NOT full-layer/TP/GPU parity\n";
+            return 0;
+        }
         if ((argc != 4 && argc != 6) || std::string(argv[1]) != "dense")
             throw std::invalid_argument("usage: vj_ir_replay dense DUMP_DIR exact | tolerance ATOL RTOL");
         CompareOptions opts;

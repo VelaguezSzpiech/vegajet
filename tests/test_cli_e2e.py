@@ -253,6 +253,57 @@ class Cli(unittest.TestCase):
         self.assertEqual(run("plan", self.model, "--json-out", "--tp", "2")[0], 2)
         self.assertEqual(sorted(p.name for p in Path.cwd().glob("-*")), [])
 
+    # ---- VJ-219: auto defaults in the serve dry-run (nothing is served, no device opened)
+    def test_serve_dry_run_defaults(self):
+        self.need_gguf()
+        rc, stdout, err = run("serve", self.model, "--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("auto defaults", stdout)
+        self.assertIn("would serve", stdout)
+        self.assertNotIn("listening on", stdout)
+        rc, stdout, err = run("serve", self.model, "--dry-run", env={"VEGAJET_CTX": "4096"})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ctx=4096", stdout)
+        rc, stdout, err = run("serve", self.model, "--dry-run", "--ctx", "2048")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ctx=2048", stdout)
+
+    # ---- VJ-219: --report (JSON + human summary) and --compare (CPU comparison of two scorecards)
+    def test_bench_report_and_compare(self):
+        self.need_gguf()
+        out = self.d / "report.json"
+        rc, stdout, err = run("plan", self.model, "--report", out)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("auto defaults", stdout)
+        self.assertIn("bench report", stdout)
+        doc = json.loads(out.read_text())
+        self.assertEqual(doc["schema"], "vegajet.bench.v1")
+        self.assertTrue(out.read_text().lstrip().startswith("{"))
+
+        cmp_json = self.d / "compare.json"
+        rc, stdout, err = run("bench", "--compare", out, out, "--report", cmp_json)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("bench compare: PASS", stdout)
+        cmp = json.loads(cmp_json.read_text())
+        self.assertEqual(cmp["schema"], "vegajet.bench.compare.v1")
+        self.assertTrue(cmp["ok"])
+
+        # The comparison logic needs no model: a wrong second file is a VJ-E-coded I/O failure.
+        rc, stdout, err = run("bench", "--compare", out, self.d / "missing.json")
+        self.assertEqual(rc, 1)
+        self.assertIn("VJ-E0047", err)
+        self.assertIn("fix:", err)
+
+        # --report accepts the same JSON --json-out writes, and an unwritable path prints its VJ-E code.
+        rc, _, err = run("plan", self.model, "--report", self.d / "no-such-dir" / "x.json")
+        self.assertEqual(rc, 1)
+        self.assertIn("VJ-E0047", err)
+        self.assertIn("fix:", err)
+
+        rc, _, err = run("bench", self.model, "--no-such-option")
+        self.assertEqual(rc, 2)
+        self.assertIn("VJ-E0035", err)
+
 
 if __name__ == "__main__":
     unittest.main()

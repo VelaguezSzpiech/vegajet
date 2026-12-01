@@ -10,6 +10,10 @@
     chat: "/v1/chat/completions",
     messages: "/v1/messages",
     metrics: "/metrics",
+    rig: "/vj/v1/rig",
+    plan: "/vj/v1/plan",
+    advisor: "/vj/v1/advisor",
+    logs: "/vj/v1/logs",
   });
 
   const DEFAULT_BASE = "http://127.0.0.1:8080";
@@ -25,6 +29,7 @@
     controller: null,
     timer: null,
     lastModel: "",
+    logs: { seq: 0, lines: [] },
   };
 
   // ---------------------------------------------------------------- helpers
@@ -221,10 +226,16 @@
 
     let models = null;
     let metrics = null;
+    let inventory = null;
     try {
       models = await requestJson(ROUTES.models);
     } catch (err) {
       errBox.textContent = err.message;
+    }
+    try {
+      inventory = await requestJson(ROUTES.rig);
+    } catch (err) {
+      errBox.textContent = (errBox.textContent ? errBox.textContent + " " : "") + "Card inventory unavailable: " + err.message;
     }
     try {
       metrics = parseMetrics(await (await request(ROUTES.metrics)).text());
@@ -233,9 +244,14 @@
     }
 
     const modelEntry = models && models.data && models.data[0] ? models.data[0] : null;
-    setText("rig-hw-note", metrics && metrics.series.some((s) => s.name === "vegajet_gpu_temperature_celsius")
-      ? "Hardware telemetry from the node's sysfs, sampled when the metrics route is scraped."
-      : "No GPU telemetry in this scrape. Start the server with hardware metrics to see temperatures, power and ECC.");
+    const hasTelemetry = metrics && metrics.series.some((s) => s.name === "vegajet_gpu_temperature_celsius");
+    const inventoryCards = inventory && Array.isArray(inventory.cards) ? inventory.cards : [];
+    setText("rig-hw-note", (inventoryCards.length
+      ? "Inventory from GET /vj/v1/rig (doctor --report): SKU estimate, not a measured card. "
+      : "The node reported no card inventory (GET /vj/v1/rig returned none). ")
+      + (hasTelemetry
+        ? "Temperatures, power and ECC come from the metrics route."
+        : "No GPU telemetry in this scrape: start the server with hardware metrics for temperatures, power and ECC."));
 
     const cards = [];
     if (metrics) {
@@ -283,15 +299,37 @@
       }
     }
     const gpuRows = [];
-    for (const [cardId, gpu] of gpus) {
-      gpuRows.push([
-        "card " + cardId,
-        fmt(gpu.edge, 1), fmt(gpu.junction, 1), fmt(gpu.mem, 1), fmt(gpu.power, 1),
-        gpu.rasSet ? fmt(gpu.ue || 0) : "—", gpu.rasSet ? fmt(gpu.ce || 0) : "—",
-      ]);
+    if (inventoryCards.length) {
+      inventoryCards.forEach((entry, index) => {
+        const telemetry = gpus.get(String(index)) || {};
+        gpuRows.push([
+          "card " + index,
+          entry.family || "unknown",
+          typeof entry.vram_bytes === "number" ? fmt(entry.vram_bytes / 1073741824, 1) : "—",
+          fmt(entry.cu),
+          fmt(telemetry.edge, 1),
+          fmt(telemetry.power, 1),
+          telemetry.rasSet ? fmt(telemetry.ue || 0) + " / " + fmt(telemetry.ce || 0) : "—",
+        ]);
+      });
+    } else {
+      for (const [cardId, gpu] of gpus) {
+        gpuRows.push([
+          "card " + cardId,
+          "—",
+          "—",
+          "—",
+          fmt(gpu.edge, 1),
+          fmt(gpu.power, 1),
+          gpu.rasSet ? fmt(gpu.ue || 0) + " / " + fmt(gpu.ce || 0) : "—",
+        ]);
+      }
     }
     tableRows($("rig-gpus").tBodies[0], gpuRows.length ? gpuRows : [["no cards reported", "—", "—", "—", "—", "—", "—"]]);
-    if (!sawRas && gpuRows.length) $("rig-hw-note").textContent += " ECC counters are reported only with RAS telemetry.";
+    if (!sawRas && (gpuRows.length || inventoryCards.length)) $("rig-hw-note").textContent += " ECC counters are reported only with RAS telemetry.";
+    if (inventory && Array.isArray(inventory.warnings) && inventory.warnings.length) {
+      $("rig-hw-note").textContent += " " + inventory.warnings.join(" · ");
+    }
 
     const engineRows = [];
     if (metrics) {
@@ -338,19 +376,58 @@
     } catch (err) {
       tableRows($("advisor-model").tBodies[0], [["Unavailable", err.message]]);
     }
+    // The node answers 501 until VJ-214 serves the signed catalog; show its reason instead of a fake table.
+    try {
+      const ranked = await requestJson(ROUTES.advisor);
+      setText("advisor-note", "Ranked catalog entries");
+      setText("advisor-detail", (ranked.entries || []).length + " entries from " + (ranked.source || "the node"));
+    } catch (err) {
+      setText("advisor-note", "Ranked catalog entries are not served by this node.");
+      setText("advisor-detail", err.message);
+    }
+  }
+
+  function planFacts(plan) {
+    const p = plan.plan || {};
+    const pred = p.prediction || {};
+    const facts = plan.model_facts || {};
+    const placement = plan.placement || {};
+    const percent = (v) => (typeof v === "number" ? fmt(v * 100, 1) + "%" : "—");
+    return [
+      ["Model", plan.model || state.lastModel || "—"],
+      ["Cards", plan.cards || "—"],
+      ["Layers / experts", facts.layers === undefined ? "—" : fmt(facts.layers) + " / " + fmt(facts.experts || 0)],
+      ["Parameters (B)", facts.total_billion === undefined ? "—" : fmt(facts.total_billion, 3)],
+      ["Quant", pred.quant || "—"],
+      ["Weights (GB)", pred.size === undefined ? "—" : fmt(pred.size, 2)],
+      ["VRAM used (GB)", pred.vram_used === undefined ? "—" : fmt(pred.vram_used, 2)],
+      ["Predicted tok/s", pred.tok_s === undefined ? "—" : fmt(pred.tok_s, 1)],
+      ["Quality / speed", percent(pred.quality) + " / " + percent(pred.speed)],
+      ["Placement fits", placement.fits === undefined ? "—" : placement.fits ? "yes" : "no — " + (placement.error || "does not fit")],
+      ["Host offload (GiB)", placement.ram_bytes === undefined ? "—" : fmt(placement.ram_bytes / 1073741824, 2)],
+      ["Context / KV", placement.context === undefined ? "—" : fmt(placement.context) + " / " + (placement.kv_type || "—")],
+      ["Planner verdict", p.message || (p.meets_estimated_targets ? "meets the estimated targets" : "no plan")],
+    ].concat(plan.placement_error ? [["Placement refused", plan.placement_error]] : []);
   }
 
   async function loadPlan() {
+    setText("plan-error", "");
+    const input = $("plan-cards");
+    const cards = (input && input.value.trim()) || "mi50-32:3";
+    const query = "?" + new URLSearchParams({ cards: cards }).toString();
     try {
-      const facts = await modelFacts();
-      tableRows($("plan-facts").tBodies[0], [
-        ["Model id", facts.entry ? facts.entry.id : facts.health.model],
-        ["Context length", facts.entry && facts.entry.context_length ? fmt(facts.entry.context_length) : "not reported"],
-        ["Queue limit", fmt(facts.health.max_queue)],
-        ["In flight", fmt(facts.health.in_flight)],
+      const plan = await requestJson(ROUTES.plan + query);
+      tableRows($("plan-facts").tBodies[0], planFacts(plan));
+      const rows = ((plan.placement && plan.placement.cards) || []).map((c) => [
+        "rank " + c.rank, fmt(c.weights), fmt(c.kv), fmt(c.activations), fmt(c.workspace), fmt(c.reserve), fmt(c.total),
       ]);
+      tableRows($("plan-cards-table").tBodies[0], rows.length ? rows : [["no placement", "—", "—", "—", "—", "—", "—"]]);
+      setText("plan-note", (plan.warnings || []).join(" · "));
     } catch (err) {
       tableRows($("plan-facts").tBodies[0], [["Unavailable", err.message]]);
+      tableRows($("plan-cards-table").tBodies[0], [["no placement", "—", "—", "—", "—", "—", "—"]]);
+      setText("plan-note", "");
+      setText("plan-error", err.message);
     }
   }
 
@@ -615,14 +692,25 @@
 
   // ---------------------------------------------------------------- Logs
 
-  async function loadLogs() {
+  async function loadLogs(reset) {
     setText("logs-error", "");
+    if (reset) {
+      state.logs.seq = 0;
+      state.logs.lines = [];
+    }
+    const query = "?" + new URLSearchParams({ since: String(state.logs.seq), limit: "200" }).toString();
     try {
-      const res = await request(ROUTES.metrics);
-      const text = await res.text();
-      $("logs-output").textContent = text || "(empty metrics body)";
+      const data = await requestJson(ROUTES.logs + query);
+      const entries = data.entries || [];
+      for (const entry of entries) {
+        state.logs.lines.push((entry.ts || "") + "  " + String(entry.level || "").toUpperCase().padEnd(5) + "  " + (entry.message || ""));
+      }
+      if (state.logs.lines.length > 500) state.logs.lines = state.logs.lines.slice(-500);
+      if (entries.length) state.logs.seq = data.next || state.logs.seq;
+      $("logs-output").textContent = state.logs.lines.join("\n") || "(no log lines retained by the node)";
       const now = new Date();
-      setText("logs-updated", "Updated " + now.toLocaleTimeString() + " · " + text.split("\n").length + " lines");
+      setText("logs-updated", "Updated " + now.toLocaleTimeString() + " · " + state.logs.lines.length + " lines · next seq " +
+        state.logs.seq + (typeof data.retained === "number" ? " · ring holds " + data.retained : ""));
     } catch (err) {
       setText("logs-error", err.message);
     }
@@ -661,8 +749,8 @@
       if (!$("chat-model").value) probe();
     } else if (route === "api") loadApi();
     else if (route === "logs") {
-      loadLogs();
-      state.timer = setInterval(() => { if ($("logs-auto").checked) loadLogs(); }, 5000);
+      loadLogs(true);
+      state.timer = setInterval(() => { if ($("logs-auto").checked) loadLogs(false); }, 5000);
     }
     $("main").focus({ preventScroll: true });
   }
@@ -680,7 +768,11 @@
 
     $("rig-refresh").addEventListener("click", () => loadRig(true));
     $("api-refresh").addEventListener("click", loadApi);
-    $("logs-refresh").addEventListener("click", loadLogs);
+    $("logs-refresh").addEventListener("click", () => loadLogs(true));
+    $("plan-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      loadPlan();
+    });
 
     $("chat-form").addEventListener("submit", sendChat);
     $("chat-clear").addEventListener("click", () => {

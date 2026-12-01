@@ -22,7 +22,15 @@ void assign(Config& c, const std::string& key, const std::string& value) {
         c.api_key = value;
     else if (key == "log_level")
         c.log_level = parse_log_level(value);
-    else if (key == "port") {
+    else if (key == "spec") {
+        if (value != "off" && value != "suffix" && value != "auto")
+            throw Error(ErrorCode::Config, "spec must be off|suffix|auto");
+        c.spec = value;
+    } else if (key == "role") {
+        if (value != "both" && value != "prefill" && value != "decode")
+            throw Error(ErrorCode::Config, "role must be both|prefill|decode");
+        c.role = value;
+    } else if (key == "port") {
         if (value.empty() || value.size() > 5 || value.find_first_not_of("0123456789") != std::string::npos ||
             std::stoul(value) > 65535)
             throw Error(ErrorCode::Config, "port must be 0..65535");
@@ -40,6 +48,8 @@ Config load_config(std::vector<std::string>& args, ConfigEnv env) {
             if (name == "VEGAJET_PORT") return std::getenv("VEGAJET_PORT");
             if (name == "VEGAJET_API_KEY") return std::getenv("VEGAJET_API_KEY");
             if (name == "VEGAJET_LOG_LEVEL") return std::getenv("VEGAJET_LOG_LEVEL");
+            if (name == "VJ_SPEC") return std::getenv("VJ_SPEC");
+            if (name == "VJ_ROLE") return std::getenv("VJ_ROLE");
             return nullptr;
         };
     std::string path = "vegajet.toml";
@@ -49,7 +59,8 @@ Config load_config(std::vector<std::string>& args, ConfigEnv env) {
     std::vector<std::string> rest;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& a = args[i];
-        if (a == "--config" || a == "--host" || a == "--port" || a == "--api-key" || a == "--log-level") {
+        if (a == "--config" || a == "--host" || a == "--port" || a == "--api-key" || a == "--log-level" ||
+            a == "--spec" || a == "--role") {
             if (i + 1 == args.size()) throw Error(ErrorCode::Usage, a + " needs a value");
             const std::string value = args[++i];
             if (a == "--config") {
@@ -105,7 +116,9 @@ Config load_config(std::vector<std::string>& args, ConfigEnv env) {
     for (const auto& kv : std::map<std::string, const char*>{{"host", "VEGAJET_HOST"},
                                                              {"port", "VEGAJET_PORT"},
                                                              {"api_key", "VEGAJET_API_KEY"},
-                                                             {"log_level", "VEGAJET_LOG_LEVEL"}})
+                                                             {"log_level", "VEGAJET_LOG_LEVEL"},
+                                                             {"spec", "VJ_SPEC"},
+                                                             {"role", "VJ_ROLE"}})
         if (const char* value = env(kv.second)) assign(c, kv.first, value);
     if (c.host != "127.0.0.1" && c.host != "localhost" && c.host != "::1" && !(c.host == "0.0.0.0" && lan_explicit))
         throw Error(ErrorCode::Config, "LAN serving requires explicit --host 0.0.0.0");

@@ -106,6 +106,77 @@ owned), and semver from `sdk-v1`.
   `Matrix`/`Activation`). The GPU never reads activations out of DDR; `host_pinned_arena()` and
   `alloc_userptr_pinned()` exist (`kfd_runtime.cpp:645`) but are used only for AllReduce mailboxes.
 
+### 2.1a Done in branch `p/vj400` (CPU slice)
+
+* `core/row_source.*`: immutable fixed-row model-file view, table-window mmap or
+  O_DIRECT reads into aligned slots. Unaligned tensor offsets use covering reads;
+  short tails/errors retry the logical row via buffered `preadv_full`. Direct mode
+  and source fallbacks are reported, not silently hidden. The file must remain
+  immutable while mapped/in flight; no model parsing or quantization is implied.
+* `core/weight_loader.*`: reuses `offload::HostArena` (2 MiB alignment, best-effort
+  mlock) and the existing raw-syscall `prefetch::IoUringBackend`. Slots are registered
+  once in approximately 2 MiB regions without splitting a row. Registered-region
+  containment selects existing READ_FIXED; unavailable rings use existing inline
+  preadv. No second ring implementation. Fixed slots, bounded prefetch queue,
+  demand priority, completion validation, resident-expert LRU and accounting.
+  Views expire on the next mutating call: this is **not** a GPU upload lease.
+* `core/capacity_plan.*`: internal exact-byte planning API, no SDK/header change.
+  Reuses planner inventory validation, Hamilton sharding and VJ-209 cold ordering.
+  Deterministic hot-first residency (VRAM, DDR, then optional disk), explicit per-card
+  KV/scratch/runtime reserves and host reserve/staging budget. This is a byte-level
+  placement estimate, not tensor-row executable placement or a globally optimal
+  knapsack. Bandwidth inputs are caller-supplied measurements, not probed here.
+  Refuses invalid inventories, dense overflow, exhausted reserves, disk-disabled
+  overflow, unmeasured used tiers, and traffic above RAM_BW/(GPU_BW * 0.85).
+  `capacity_fits` distinguishes byte fit from `accepted()`; any refusal gives zero
+  predicted tok/s. Accepted tok/s is an optimistic bandwidth roofline, not a
+  measured serving, latency or quality promise.
+* Arithmetic: 552e9 * (13/4) / 8 = **224250000000 bytes = 224.25 decimal GB**.
+  **26.11 GiB/card is the eight-card division, not three-card division.** For the
+  three MI50-32 fixture (32 GiB physical/card, explicit 2 GiB/card reserve,
+  4.25 GB dense + 220 synthetic 1 GB experts), VRAM weights are 96.25 GB,
+  DDR weights 128.00 GB and disk 0; host RAM is 256 decimal GB, with a 16 GB
+  reserve and 64 MiB staging window. At uniform expert touches and 850 GB/s/card,
+  40 GB/s DDR: cold fraction 0.581818 > cap 0.0184544, so memory fits but bandwidth
+  **refuses**, with tok/s=0. Synthetic bytes are not a claim about a real model's
+  expert geometry or routing. The eight-card decimal-32-GB fixture separately
+  verifies the original 3.96875 GB/card headroom arithmetic.
+* `tests/test_vj400_loader.cpp`: regular-file and tmpfs byte parity vs independent
+  pread (512 B, 4 KiB, unaligned rows/offsets/tails and 1 MiB rows), direct-error
+  repair, truncation refusal, overflow/invalid geometry, fixed arena/queue/depth,
+  LRU eviction and a 400-route trace (100% ready prefetch hits vs 0% without
+  prefetch). Real registered io_uring plus runtime-degradation test; return 77
+  cleanly skips if setup/registration is refused. `test_vj400_capacity.cpp` checks
+  the arithmetic and 40 card/RAM fixtures plus refusal and unequal-card bounds.
+* CPU verification: Release `-Werror` build, all three `test_vj400_*` tests pass
+  locally (real io_uring available, no skip); existing `planner_unit` and
+  `planner_python_parity` pass. Local synthetic file of 67,108,900 bytes including
+  an unaligned tail: direct registered / forced preadv / mmap bandwidth was
+  0.128 / 0.624 / 0.961 GB/s with four slots; the default 32-slot rig-wrapper
+  smoke recorded 1.018 GB/s. These are VM-local observations, not rig results or
+  a comparison with fio; cache and queue depth materially affect the numbers.
+* `vj_loader_bench --model FILE --load-only [--slots N] [--mmap|--fallback]`
+  reports decimal GB/s, exact bytes including the tail, backend/direct/pinning/
+  registration flags and peak fixed-arena bytes. It is a microbenchmark, not a test.
+  `ops/rig_jobs/VJ-400.sh` runs it against `VEGAJET_MODEL_PATH` with **no GPU queue**;
+  MANUAL_RUN runs it after VJ-201 verification and records `VJ-400-loader.txt`.
+
+Reproduce the CPU gate (only lane targets, `-j2`):
+
+```bash
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane --target test_vj400_loader test_vj400_capacity vj_loader_bench vj_planner_test vj_planner_probe -j2
+ctest --test-dir build-lane -R '^test_vj400_' --output-on-failure
+ctest --test-dir build-lane -R '^planner_(unit|python_parity)$' --output-on-failure
+bash ops/rig_jobs/VJ-400.sh
+```
+
+**Exact next step:** owner runs the CPU/disk job on the rig and records GB/s, then
+D400-4 adds registered upload with explicit downstream slot lifetime, and the
+capacity contract/DDR backend follow after contract approval and CPU-ring merge.
+No CLI serving integration, GPU upload, DDR OffloadBackend, GPU queue run, serving
+parity, ECC or rig-throughput qualification is claimed by this CPU slice.
+
 ### 2.2 Target design
 
 ```
@@ -532,6 +603,50 @@ tools/rig_queue.sh --rig -- ./build/vj_ar_bench --transport xgmi --ranks 8 --gro
 * Disaggregated-KV transport that made the same choices (RDMA, multi-NIC, DRAM/VRAM targets) —
   <https://kvcache-ai.github.io/Mooncake/design/architecture.html>
 
+### 3.11 Done in branch `p/vj401` (CPU, verified here)
+
+Landed against the *shipped* transport contract (`include/vegajet/transport.hpp` + the VJ-311
+`pp::Link` frame ring), not the `ITransport` sketch in §3.4 — that sketch is not what the tree
+builds, and the frozen header is owned elsewhere.
+
+* `core/transport/verbs.hpp` — injectable verbs interface (`roce::Verbs`): device/GID discovery,
+  PD/CQ/QP, `modify_qp` state transitions, MR registration, `post_send`/`post_recv`/`poll_cq`, all
+  in VegaJet's own POD vocabulary. `roce::system_verbs()` resolves `libibverbs.so.1` with
+  `dlopen`; `core/transport/verbs.cpp` mirrors the rdma-core 34 ABI locally (no rdma-core headers
+  at build time) and compile-asserts it against `<infiniband/verbs.h>` wherever those headers
+  exist. The fast-path verbs (`ibv_post_send`, `ibv_post_recv`, `ibv_poll_cq`) are `static inline`
+  in rdma-core ≥ 17 and are *not* exported symbols, so the provider dispatch table
+  (`ibv_context::ops`) is mirrored and called instead.
+* `core/transport/roce_transport.{hpp,cpp}` — `RoceTransport : pp::Link`. Frames travel as RDMA
+  SEND into a posted receive ring; the contract Copy face travels as single-sided RDMA WRITE into
+  the peer's registered buffer and completes on the local CQ entry. A control TCP socket carries
+  the QP parameters and registration table at `start()` and, after that, the small ACK/NACK that
+  makes a SEND ticket mean "the peer has the frame" as the contract requires. MR registration
+  cache keyed by (address, length); QP driven RESET→INIT→RTR→RTS; `wait()` reaps the CQ inline so a
+  single WRITE stays inside the microsecond budget.
+* Refusals carry new VJ-E codes: `VJ-E0049` (libibverbs unavailable), `VJ-E0050` (no device),
+  `VJ-E0051` (no RoCEv2 GID), `VJ-E0052` (path MTU mismatch — local port or peer). Codes are in
+  `docs/errors.json`, `core/error_catalog_data.inc` is regenerated, and `docs/TROUBLESHOOTING.md`
+  has the four entries.
+* Tests: `tests/fake_verbs.hpp` (in-process verbs backend with the VJ-311 `LinkModel` as its wire)
+  plus `tests/test_transport_roce.cpp`, which runs the *same* suite the loopback and TCP links run
+  (`tests/transport_conformance.hpp`, extracted from `tests/test_pp_transport.cpp`) and adds the
+  RoCE-specific checks: the QP transition trace, MR cache reuse/deregistration, a direct RDMA
+  WRITE, and the refusal paths. On a host with libibverbs but no port (like this VM) the dlopen
+  path itself is exercised and `VJ-E0050` is asserted.
+* `tools/vj_roce_ar_bench.cpp` — two-rank allreduce over RDMA WRITE (ring of receive slots, tag
+  last). `--fake` proves it on CPU; `ops/rig_jobs/VJ-401.sh` carries the rig job with the < 6 µs
+  4 KiB gate, and `MANUAL_RUN.sh` skips it as `hw:roce-nics`.
+
+Not done here, by design: soft-RoCE was not created (needs root) so no rxe run happened; the
+allreduce is a two-rank bench, not the D401-3 hierarchical collective in the engine; and
+GPUDirect/dma-buf registration is still VJ-402/VJ-403 work.
+
+Exact next step: on a host with two RoCE ports (or one `rxe` pair created as root), run job A from
+`ops/rig_jobs/VJ-401.sh` with rank 1 on the second host; the gate is `avg_us < 6.0` at `--bytes
+4096` with zero retries. After that, wire `RoceTransport` into the pipeline stage loop in place of
+`TcpTransport` for the cross-node stage boundary and re-run `test_pp_pipeline`.
+
 ---
 
 ## 4. VJ-402 — disaggregated prefill/decode + radix prefix cache
@@ -719,7 +834,56 @@ tools/rig_queue.sh --cards 2 -- python3 tools/vj_batch_client.py --url http://12
 | Decode node dies holding imported refs | refcounts are local; a new node re-prefills. No cross-process ownership |
 | Prefix cache thrashes at 32 K × 8 slots | `evict_blocks()` exists; expose `--kv-blocks` and report the planned pool in `/vj/v1/plan` |
 
-### 4.10 Sources
+### 4.10 Done in branch (CPU part)
+
+Landed on `p/vj402`, CPU only (no GPU on the lane). The GPU two-node run stays open; see the next step.
+
+* **Role split, one binary.** `Config::role` (`--role both|prefill|decode`, `VJ_ROLE`, `role` file key; default
+  `both`, validated in `core/config.cpp`) maps to `sched::Role`. `SchedulerConfig` gains `role` and
+  `ship_timeout_ms`; `WorkItem` gains `prefix_ready_tokens`; `StepPlan` gains
+  `awaiting_prefix`; `SchedulerStats` gains `prefix_waits`, `prefix_fallbacks`, `shipped_prefix_tokens`.
+  `serve` keeps the role on the batch path and notes + runs as `both` without one.
+* **Prefill role**: prefills, samples the first token, then finishes with `length` — it never decodes, because the
+  KV belongs to the decode node.
+* **Decode role**: `submit_remote(prompt, first_token, max)` parks the request in `wait_prefix` (listed in
+  `plan.awaiting_prefix`, `awaiting_prefix()`); `prefix_ready(id, n)` with `n == |prompt|` makes it schedulable
+  and it decodes from KV it never computed (no prefill chunk, `prefill_tokens == 0`). A partial prefix or a
+  `ship_timeout_ms` expiry drops the shipped token and prefills locally, so disaggregation never fails a request.
+* **`core/kv_ship.{hpp,cpp}`** — the 48 B manifest (`sizeof`/offset `static_assert`s) with request id, layer
+  range (`layer_first`/`layer_last`), token range (`token_first`/`token_count`), `dtype` (the `kv::KvTier` the
+  pages are stored in), `page_size`, `n_pages` and a CRC-32C `checksum` over the pages (plus magic/version/flags).
+  This is the field set the lane brief names; §4.2(b)'s earlier sketch carried `token_hash`/`snap_bytes` instead,
+  and identity is the token array, not a hash. `Geometry::page_bytes()` derives the receiver's expected page from
+  its own layout, `validate()` rejects a magic/version/tier/page-size/range mismatch before any page is copied,
+  `receive()` recomputes the CRC and refuses a bad payload.
+* **Shipping** rides `transport::pp::Link` (the TCP and loopback endpoints of the contract): one frame per page,
+  `FrameKind::Hidden` — a `Tensor` frame is resolved into a pre-registered destination buffer by the transport and
+  never reaches `poll()`. The sender takes the pages from a `paged_kv` block table (so a non-contiguous table needs
+  no gather), retries `Busy` until the deadline and reports `busy_retries`; a peer that stops draining ends in a
+  `Timeout`, never a silent partial import.
+* **Import**: `receive()` places a shipment only at the end of the prefix the decode node's `RadixCache` already
+  holds (`match().tokens == token_first`), allocates from the `BlockPool` (evicting unpinned leaves when tight) and
+  inserts the assembled prefix. Blocks of an already resident prefix are reused, so a second request with the same
+  prefix allocates nothing and the prefill node ships only `[covered, |prompt|)`.
+* **Tests** (`cmake/lanes/vj402.cmake`): `test_kv_ship` (manifest layout/validation, CRC agreement with
+  `pp::crc32c`, page transfer over the real loopback link, suffix-only shipment behind a resident prefix, a
+  corrupted manifest and a corrupted page — both rejected with nothing imported, an untrusted gap, an idempotent
+  re-ship, `Busy` retries then a `Timeout`, an undersized page store) and `test_scheduler_remote` (mock model whose
+  KV bytes are a pure function of token and position and whose next token depends on the stored prefix, so decode
+  output equality is evidence: prefill role stops after one token, shipped pages equal both the source and a
+  single-node local computation byte for byte, decode output equals the single-node continuation, second request
+  ships fewer bytes and reuses 8 prefix blocks, timeout fallback reproduces the reference without the shipped
+  token, cancel while waiting). Observed: `4 tests passed` for
+  `ctest -R '^(test_kv_ship|test_scheduler_remote|test_request_scheduler|test_serve_cli)$'`.
+
+**Exact next step (owner/GPU lane):** add the peer endpoint to `cli/serve_cmd.cpp` (`--kv-ship=prefill|decode` +
+`--kv-peer HOST:PORT`, `--kv-ship-timeout-ms`, `--kv-ship=off` default) that drives, outside the engine step:
+prefill node → after the request finishes, `kvship::ship()` of its block table; decode node → `kvship::receive()`
+into a `BlockPool`/`RadixCache` sized by `--kv-blocks`, then `prefix_ready(id, |prompt|)`. Then queue
+`ops/rig_jobs/VJ-402.sh` (two boxes, same model, `--role prefill` / `--role decode`) and compare TTFT/tok-per-s on
+the pair against the single-node run at 32 K and 8 K prompts.
+
+### 4.11 Sources
 
 * DistServe (goodput, phase interference, placement by bandwidth) — <https://arxiv.org/abs/2401.09670>,
   <https://www.usenix.org/conference/osdi24/presentation/zhong-yinmin>
@@ -939,6 +1103,42 @@ tools/rig_queue.sh --cards 0 -- LD_LIBRARY_PATH=build ./build/sdk_example_dispat
   <https://developers.redhat.com/blog/2020/04/02/how-to-write-an-abi-compliance-checker-using-libabigail>
 * abi-compliance-checker / abi-dumper stack (secondary check) — <https://abicheck.github.io/abicheck/reference/examples/case13_symbol_versioning>
 * Docking contract that this ABI implements — `docs/specs/DOCKING_SDK.md`
+
+### 5.10 Done in branch — VJ-403
+
+* `core/kfd_device.hpp` is ops-free; the existing device implementation remains
+  in `core/kfd_runtime.cpp`, with device method bodies moved mechanically to
+  `kfd::Device`. `core/kfd_runtime.hpp` retains the source-compatible inherited
+  facade. `core/kfd_execute.cpp` keeps both executor bodies in `vegajet_core`,
+  never in the shared object. Existing callers, including the frozen oracle,
+  are unchanged. GPU behavior is not yet qualified.
+* `cmake/lanes/vj403.cmake` adds real `vegajet_kfd` only for GPU builds and an
+  always-available CPU `vegajet_kfd_stub`; hidden visibility, explicit version
+  map `VEGAJET_KFD_1`, SONAME 1, no undefined symbols, and install rules.
+* The task brief's v1 surface is `include/vegajet/kfd.h`: owned opaque context,
+  buffer and queue handles; init/devices/alloc/map/free/load/launch/wait, sized
+  descriptors, fixed error values and TLS errors. The larger engine draft in
+  `c_api.h` stays draft. This implements the brief's surface rather than every
+  illustrative future method in §5.2 (dma-buf export is not part of this v1).
+* `abi/vegajet_kfd.symbols` and the generated public-only libabigail baseline
+  freeze exports/layouts. `tools/abi_check.sh` always checks nm, optionally checks
+  abidw/abidiff, or explicitly prints SKIP. C tests assert layouts and CPU errors;
+  a fake device backend tests wrapper ownership/dispatch/timeout/retry without
+  claiming GPU execution. Negative ABI tests reject unexpected symbols and a
+  changed descriptor size. Independent fixtures also isolate one added export
+  and one removed export while preserving all remaining symbol versions. Header
+  dependency and symbol checks enforce layering. New C++ is clang-formatted.
+* Rebased onto the current integration branch; retained VJ-217 packaging while
+  keeping the VJ-403 build/ABI/enumeration steps directly after J0.
+* `sdk/examples/kfd_devices.c` links only the shared library. MANUAL_RUN runs
+  its build and the device-free ABI gate immediately after J0, then enumerates
+  exactly one selected device through the queue. Standalone spec:
+  `ops/rig_jobs/VJ-403.sh`. Policy: `docs/sdk/ABI_POLICY.md`.
+
+**Exact next step:** owner runs `ops/rig_jobs/MANUAL_RUN.sh`, returns the
+VJ-403 ABI/enumeration logs plus J2 parity/performance/ECC evidence, reviews the
+new C contract, and only then creates the `sdk-v1` tag. No GPU run or tag was
+performed by this branch.
 
 ---
 

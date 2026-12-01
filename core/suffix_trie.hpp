@@ -12,6 +12,7 @@
 // drafter runs. Verification is unchanged, so the cascade is lossless by construction.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>

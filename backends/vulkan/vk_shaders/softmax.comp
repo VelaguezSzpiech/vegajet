@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Row softmax with max subtraction: one 64-lane workgroup per row, two shared reductions.
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) readonly buffer Unused { float aux_in[]; };
+layout(std430, binding = 2) writeonly buffer Output { float y[]; };
+
+layout(push_constant) uniform Params {
+    uint rows;
+    uint cols;     // row width
+    uint aux;
+    uint reserved;
+    float param;
+} p;
+
+shared float reduce_buf[64];
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= p.rows) return;
+    uint lane = gl_LocalInvocationID.x;
+    uint base = row * p.cols;
+
+    float acc = -3.402823466e+38;
+    for (uint c = lane; c < p.cols; c += 64u) acc = max(acc, x[base + c]);
+    reduce_buf[lane] = acc;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) reduce_buf[lane] = max(reduce_buf[lane], reduce_buf[lane + stride]);
+        barrier();
+    }
+    float max_value = reduce_buf[0];
+    barrier();
+
+    float sum = 0.0;
+    for (uint c = lane; c < p.cols; c += 64u) sum += exp(x[base + c] - max_value);
+    reduce_buf[lane] = sum;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) reduce_buf[lane] += reduce_buf[lane + stride];
+        barrier();
+    }
+    float total = reduce_buf[0];
+    for (uint c = lane; c < p.cols; c += 64u) y[base + c] = exp(x[base + c] - max_value) / total;
+}

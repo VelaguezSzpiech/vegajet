@@ -23,6 +23,12 @@ struct Card {
     CardCapabilities capabilities; // SKU/ISA only; measured capabilities remain unknown.
     const Family* family = nullptr; // Static table entry; nullptr means unknown.
     std::string message;
+    // Qualification-only facts (VJ-213). Never serialised: unique_id is hashed with a per-report salt and
+    // dropped; the render minor locates the card's RAS counters under sys/class/drm.
+    bool has_unique_id = false;
+    uint64_t unique_id = 0;
+    bool has_render_node = false;
+    uint32_t drm_render_minor = 0;
 };
 struct Detection {
     std::vector<Card> cards;
@@ -31,7 +37,9 @@ struct Detection {
 // CPU read-only probe; root is a filesystem root, never a sysfs subdirectory.
 // Numeric KFD node order; CPU nodes ignored. No device opens, clocks or links probed.
 Detection detect(const std::string& root = "/");
+// One anonymised inventory card object, shared by every report.
+std::string card_json(const Card& card);
 // Versioned anonymized JSON; inventory is NOT a calibrated hw::Profile or TP group.
-std::string doctor_report_json(const std::string& root = "/");
-std::string qualification_report_json(const std::string& root = "/");
+// `model` (optional) is echoed as "model" for the web UI's GET /vj/v1/rig; the CLI passes nothing.
+std::string doctor_report_json(const std::string& root = "/", const std::string& model = {});
 } // namespace vegajet::gpu_family

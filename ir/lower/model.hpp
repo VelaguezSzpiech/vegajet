@@ -25,7 +25,8 @@ struct Config {
     // requires an explicit schedule. No implicit parity-based layer guessing.
     std::vector<bool> sliding_layers;
     ActivationAttrs activation;
-    std::string rope_scaling = "default"; // unsupported scaling fails closed
+    std::string rope_scaling = "default"; // legacy guard; use typed rope parameters below
+    RopeScalingParams rope{};
 };
 struct ModelDesc { Config config; std::map<std::string, TensorSource> tensors; };
 struct Lowered {

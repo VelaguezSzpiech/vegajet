@@ -54,6 +54,18 @@ kernel module parameters or the kernel command line.
 | `VJ-E0038` | Catalog SHA-256 mismatch | `tools/vegajet_fit.py` |
 | `VJ-E0039` | Catalog signature required but absent | `tools/vegajet_fit.py` |
 | `VJ-E0040` | Catalog model is missing planner dimensions | `tools/vegajet_fit.py` |
+| `VJ-E0041` | Catalog Ed25519 signature verification failed | `tools/vegajet_fit.py + tools/catalog_sign.py` |
+| `VJ-E0042` | Not enough disk space for the model download | `tools/vegajet_models.py` |
+| `VJ-E0043` | Downloaded model failed SHA-256 verification | `tools/vegajet_models.py` |
+| `VJ-E0044` | Model download failed | `tools/vegajet_models.py` |
+| `VJ-E0045` | Model is not in the signed catalog | `tools/vegajet_models.py` |
+| `VJ-E0046` | User-level VegaJet files are missing | `core/doctor_fix.cpp` |
+| `VJ-E0047` | Bench report file cannot be read or written | `cli/bench.cpp + core/bench_json.cpp` |
+| `VJ-E0048` | Model file cannot be opened | `cli/bench.cpp + core/gguf_reader.cpp` |
+| `VJ-E0049` | RoCE verbs library is unavailable | `core/transport/verbs.cpp` |
+| `VJ-E0050` | No RDMA device for the RoCE transport | `core/transport/roce_transport.cpp + core/transport/verbs.cpp` |
+| `VJ-E0051` | No RoCEv2 GID on the RDMA port | `core/transport/roce_transport.cpp` |
+| `VJ-E0052` | RoCE path MTU mismatch | `core/transport/roce_transport.cpp` |
 
 ## Details
 
@@ -343,3 +355,83 @@ kernel module parameters or the kernel command line.
 - **Cause:** The catalog or its detached signature was modified, the signature names a key id that is not pinned in this build, the key is still the shipped placeholder, or the signature file is malformed.
 - **Fix:** Do not use the file. Re-download catalog.json and catalog.json.sig from the trusted mirror, and check `vegajet fit --keys <keyring>` names the pinned key id; a new key id needs a client release that pins it (see catalog/README.md).
 - **Source:** `tools/vegajet_fit.py + tools/catalog_sign.py`
+
+### `VJ-E0042` — Not enough disk space for the model download
+
+- **Message:** `not enough disk space in <dir>: need <n> GiB + margin, free <m> GiB`
+- **Cause:** The destination filesystem cannot hold the remaining artifact bytes plus the fixed safety margin.
+- **Fix:** Free space or pass --dest / --models-dir on a larger filesystem; the download starts only after this check.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0043` — Downloaded model failed SHA-256 verification
+
+- **Message:** `SHA-256 mismatch for <file>: catalog says <sha>, file is <sha>`
+- **Cause:** The transfer was corrupted, a mirror served a different revision, or the catalog entry and the file disagree.
+- **Fix:** The partial file is deleted so a bad transfer is never resumed. Re-run `python3 tools/vegajet_models.py pull <key>` and do not use the file.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0044` — Model download failed
+
+- **Message:** `GET <url> failed: <detail>`
+- **Cause:** Network, proxy or HTTP error, an unexpected status, or a short read from the mirror.
+- **Fix:** Re-run the pull: it resumes from the .part file with an HTTP Range request. Check the URL and proxy settings if the error repeats.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0045` — Model is not in the signed catalog
+
+- **Message:** `model '<key>' is not in the signed catalog`
+- **Cause:** The model id is misspelled, the local catalog is older than the model, or --catalog points at the wrong file.
+- **Fix:** Run `python3 tools/vegajet_models.py list` for the catalog ids and update the signed catalog if the model is missing.
+- **Source:** `tools/vegajet_models.py`
+
+### `VJ-E0046` — User-level VegaJet files are missing
+
+- **Message:** `no user config at <path> / cache directory missing / systemd user unit not installed`
+- **Cause:** First run on this account: the config file, cache directory or systemd user unit has not been created yet.
+- **Fix:** `vegajet doctor --fix --yes` creates the missing user-level files; existing files are never overwritten.
+- **Source:** `core/doctor_fix.cpp`
+
+### `VJ-E0047` — Bench report file cannot be read or written
+
+- **Message:** `--report/--compare: cannot read|write <path>: <strerror>`
+- **Cause:** The path does not exist, its directory is not writable, or `--compare` was given a file that is not a
+  `vegajet.bench.v1` JSON scorecard.
+- **Fix:** Check the path and permissions; `--report` writes one JSON scorecard and `--compare` reads two. Run again
+  from a writable directory.
+- **Source:** `cli/bench.cpp + core/bench_json.cpp`
+
+### `VJ-E0048` — Model file cannot be opened
+
+- **Message:** `cannot open model file <name>: <strerror>`
+- **Cause:** The model path is wrong, the file is not readable by this user, or the download did not finish.
+- **Fix:** Check the path and file permissions, re-download the model and verify its SHA-256;
+  `vegajet inspect <file>` shows the GGUF header when it opens.
+- **Source:** `cli/bench.cpp + core/gguf_reader.cpp`
+
+### `VJ-E0049` — RoCE verbs library is unavailable
+
+- **Message:** `dlopen(libibverbs.so.1) failed: <dlerror>`
+- **Cause:** rdma-core is not installed on this host, the library is not on the loader path, or the process is 32-bit on a 64-bit-only install.
+- **Fix:** Install rdma-core (package `libibverbs1`, headers optional: VegaJet dlopens the library), or run that stage link on TCP instead.
+- **Source:** `core/transport/verbs.cpp`
+
+### `VJ-E0050` — No RDMA device for the RoCE transport
+
+- **Message:** `no RDMA device for the RoCE link: <detail>`
+- **Cause:** The host has no RoCE-capable NIC, its driver module is not loaded, the configured device name does not exist, or soft-RoCE was never created.
+- **Fix:** `rdma link show` lists the ports; load the NIC driver (for example `modprobe mlx5_core`), or as root add a soft-RoCE port (`rdma link add rxe0 type rxe netdev <if>`), or name the device the transport should use.
+- **Source:** `core/transport/roce_transport.cpp + core/transport/verbs.cpp`
+
+### `VJ-E0051` — No RoCEv2 GID on the RDMA port
+
+- **Message:** `no RoCEv2 GID on <device> port <n>`
+- **Cause:** The port is an InfiniBand port (not RoCE), its GID table only holds RoCEv1 link-local entries, or the configured GID index is not the RoCEv2 (IPv4-mapped) entry.
+- **Fix:** `show_gids` prints the table per device/port: use an Ethernet/RoCE port and its IPv4-mapped RoCEv2 index (the transport auto-selects it when the index is left unset).
+- **Source:** `core/transport/roce_transport.cpp`
+
+### `VJ-E0052` — RoCE path MTU mismatch
+
+- **Message:** `path MTU mismatch: local <n> B, peer <m> B`
+- **Cause:** The two ends configured different path MTUs, or the port negotiated an MTU smaller than the transport asked for (switch or NIC link MTU below 4096 B for a 4 KiB path).
+- **Fix:** Run both ranks with the same `--mtu` (256/512/1024/2048/4096) and make sure the link MTU supports it; the transport refuses instead of fragmenting.
+- **Source:** `core/transport/roce_transport.cpp`

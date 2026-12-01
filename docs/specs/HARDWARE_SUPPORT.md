@@ -22,10 +22,24 @@ Instruction set (ISA), not marketing name, decides the effort. Cards in the same
 - `bar0_size < VRAM` → no direct peer writes → USERPTR staging transport.
 
 ## Qualification program (we don't own every card)
-1. `vegajet doctor --report` writes an anonymised JSON (no hostnames, no serials, hashed `unique_id`).
-2. The user opts in to upload it to a GitHub Discussion thread or the catalog repo.
-3. A card is marked **"Community-verified"** after 3 independent passes of `vegajet qualify` (parity + 10-minute soak + 0 ECC delta).
-4. Buy one used MI100 for Tier 2 development; budget about $500–900.
+1. `vegajet doctor --report` writes an anonymised JSON (no hostnames, no serials, no bus addresses, no
+   machine paths; a raw `unique_id` is never serialised).
+2. `vegajet qualify --model model.GGUF` runs the three steps on one card: parity (32/32 reference code and
+   129/129 speculative captures for the reference model, otherwise two identical greedy runs), a 600 s
+   soak with zero data-pattern mismatches, and a zero CE/UE/DE delta read from the card's `ras/*_err_count`
+   counters before and after. It writes one `vegajet.qualify.v1` report
+   (`docs/schemas/qualify-report.schema.json`); its `hashed_id` is a SHA-256 of a per-report random salt
+   plus the KFD `unique_id`, with the salt never stored. `qualify --validate` rejects any report that
+   carries an identifying field, bus address, path or raw identifier, and so does the aggregator.
+3. The user opts in to upload it to a GitHub Discussion thread or the catalog repo. Upload is always a
+   manual action; nothing is sent by the tool.
+4. `python3 tools/qualify_aggregate.py <dir>` counts distinct qualified reports per SKU, deduplicates by
+   `hashed_id`, and marks a card **"Community-verified"** at three or more accepted reports (parity +
+   10-minute soak + 0 ECC delta). Because every report carries a fresh salt, two reports cannot be linked
+   to one machine; "three independent passes" therefore means three distinct submissions for that SKU,
+   and re-uploading one file counts once.
+5. Buy one used MI100 for Tier 2 development; budget about $500–900.
+
 
 ## Verify before publishing the matrix
 - Radeon Pro VII ECC support (AMD markets it with ECC; the Milky Way table says "Off").

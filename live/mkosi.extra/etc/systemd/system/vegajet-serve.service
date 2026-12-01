@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# VegaJet node server (system unit for the appliance).
+#
+# Localhost only, by design: the appliance is managed through an SSH tunnel or a
+# Windows browser on the same box until the owner opts into the LAN with
+# `vegajet-enable-lan` (README). ExecStart is a wrapper because `vegajet serve`
+# takes the model as a positional argument and the image never ships weights;
+# the wrapper resolves it from VEGAJET-DATA/models and pins --host 127.0.0.1.
+# The API key is read from the EnvironmentFile that firstboot.sh generates -- core/config.cpp gives the environment precedence
+# over vegajet.toml, so no key ever lands in a config file inside the image.
+[Unit]
+Description=VegaJet inference server (gfx906, no ROCm)
+Documentation=https://github.com/VelaguezSzpiech/vegajet
+After=vegajet-firstboot.service local-fs.target var-lib-vegajet.mount
+Wants=vegajet-firstboot.service
+ConditionPathExists=/var/lib/vegajet/vegajet.toml
+# /dev/kfd is the only special file the runtime opens read-write (it never touches
+# DRM render nodes): the device-namespace sandbox is deliberately not enabled.
+
+[Service]
+Type=simple
+User=vegajet
+Group=vegajet
+SupplementaryGroups=render video
+EnvironmentFile=-/var/lib/vegajet/vegajet.env
+ExecStart=/usr/lib/vegajet/serve.sh
+Restart=on-failure
+RestartSec=2
+LimitMEMLOCK=infinity
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/vegajet
+
+[Install]
+WantedBy=multi-user.target

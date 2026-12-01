@@ -2,88 +2,101 @@
 
 Base: `origin/main` @ `8bc6001` (v0.1.2). Built and tested on a CPU-only machine (no GPU).
 Nothing on this branch has run on the rig. Every "done" below means **code + CPU tests pass**;
-GPU behaviour is unverified until the rig commands in the linked plan pass.
+GPU behaviour is unverified until the owner runs `ops/rig_jobs/MANUAL_RUN.sh` and returns `rig-results.tgz`.
 
-Legend: **Done (CPU)** = implemented, CPU tests pass · **Partial** = first steps implemented ·
-**Plan** = technical plan only · **Owner** = needs a human decision · **Needs rig** = next step is GPU work.
+Legend: **Done (CPU)** = implemented, CPU tests pass · **Code-complete, awaiting manual rig run** = all CPU work
+done, the GPU check is a step in `MANUAL_RUN.sh` · **Partial** = first steps implemented · **Plan** = technical
+plan only · **Owner** = needs a human decision. No task is "blocked" on the rig: agents never connect to it.
 
-## How to pick this up on the rig PC
+## Manual rig run (owner, one sitting)
 
 ```bash
-git fetch origin && git switch sprint/v0.2-base
-cmake --preset cpu-release && cmake --build --preset cpu-release && ctest --preset cpu-release   # CPU gate
-cmake --preset gpu-gfx906 && cmake --build --preset gpu-gfx906                                     # GPU build
-python3 tools/golden_capture.py --model <model-file> --dry-run   # then without --dry-run (VJ-105)
+cd <vegajet checkout> && git fetch && git switch sprint/v0.2-base && git pull
+sudo mkdir -p /var/lock/vegajet /data/vegajet && sudo chown "$USER" /var/lock/vegajet /data/vegajet   # once
+export VEGAJET_MODEL_PATH=<Ornith model file> VEGAJET_ROCM_PATH=<TheRock 7.12 prefix>
+tmux new -s rig "bash ops/rig_jobs/MANUAL_RUN.sh 2>&1 | tee /data/vegajet/manual_run.log"
 ```
-Then follow the "Needs rig" items in order: VJ-105 → VJ-107 → VJ-204 → VJ-201/208/210.
+Return `/data/vegajet/rig-results.tgz`. Every failed step becomes a fix task; then J6 (IR replay of the dumps) runs.
+Running it about once a day keeps GPU regressions small.
 
 ## Phase A
 
 | ID | Status | What is on the branch | Next step |
 |---|---|---|---|
-| VJ-100 | Done (CPU), Owner | `include/vegajet/{planner,autopack,autocut,ir,transport,error,c_api}.hpp`, `docs/CONTRACTS.md`, `.github/CODEOWNERS`. Error value types live in `vegajet::status` (avoids an ODR clash with VJ-106 exceptions). | Owner review = VJ-104 |
+| VJ-100 | Done (CPU) | Contract revision 2 merged (PR #6, `3a79744`): schema-2 Graph IR, device Transport (dtype, submit/wait), fixed-slot `offload.hpp` | — |
 | VJ-101 | Plan | `TECH_PHASE_A_INFRA.md` | Repo map |
 | VJ-102 | Plan | `TECH_PHASE_D.md` (hygiene section) | Owner actions |
-| VJ-103/104 | Owner | `TECH_PHASE_D.md` (owner procedures) | Decide licensing, order hardware, approve contracts |
-| VJ-105 | Done (CPU), Needs rig | `tools/golden_capture.py` (dry-run tested), `tools/golden_compare.py` (unit tests) | Run capture on the rig |
-| VJ-106 | Done (CPU) | `core/config.*`, `core/vj_error.hpp`, `core/log.*`, env > CLI > file | Wider adoption in CLI |
-| VJ-107 | Partial, Needs rig | Zero-spill/scratch preflight in `load_hsaco` (`VJ_ALLOW_SPILLS=1` override) | T-25 power fix + AQL deadlock patch on rig |
-| VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key (constant-time), kernel 6.12–7.0 doctor rule | — |
-| VJ-109 | Done (CPU) | `CMakePresets.json`, `.clang-format`, `.clang-tidy`, lint target, `unit-cpu` + gfx906/gfx908 CI jobs | `unit-cpu` passes in GitHub CI. The gfx906/gfx908 compile jobs are non-blocking: the CI ROCm 6.4.3 image fails the hsaco gate (60 B scratch in `vj_gemm_q8_dp4a_tiled_32x32x128_splitk_kernel`, stale VGPR waiver on gfx908). Switch the job to a TheRock 7.12 image, then make gfx906 blocking |
-| VJ-110 | Plan | `TECH_UNIVERSAL_IR.md` (oracle freeze; `ornith_gpu.cpp` untouched) | Merge staged branches behind flags |
+| VJ-103 | Owner | `TECH_PHASE_D.md` | Licensing decision, hardware order |
+| VJ-104 | Done | Owner approved contract PR #6 | — |
+| VJ-105 | Code-complete, awaiting manual rig run | `tools/golden_capture.py`, `tools/golden_compare.py` | MANUAL_RUN J1 |
+| VJ-106 | Done (CPU) | `core/config.*`, `core/vj_error.hpp`, `core/log.*` | Wider adoption in CLI |
+| VJ-107 | Partial | Zero-spill/scratch preflight in `load_hsaco` | T-25 power fix + AQL deadlock patch |
+| VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key, kernel 6.12–7.0 doctor rule | — |
+| VJ-109 | Done (CPU) | Presets, lint, `unit-cpu` CI | GPU compile job: see VJ-212 |
+| VJ-110 | Plan | `TECH_UNIVERSAL_IR.md` | Merge staged branches behind flags |
 | VJ-111 | Plan | Gate list in `TECH_PHASE_A_INFRA.md` | Gate night |
+| VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
 
 ## Phase B
 
 | ID | Status | What is on the branch | Next step |
 |---|---|---|---|
-| VJ-200 | Done (CPU) | `planner/` (`vj_planner`), 160 fixtures match `tools/vegajet_plan.py` exactly | — |
-| VJ-201 | Partial, Needs rig | `.vjpack` v2 cache, per-tensor placement + per-card capacity check (`core/autopack/placement.*`), `vegajet plan <model> [--cards] [--json] [--write-pack]` | Serve wiring + tensor materialization (`ops/rig_jobs/VJ-201.sh`) |
+| VJ-200 | Done (CPU) | `planner/` (`vj_planner`), 160 fixtures match `tools/vegajet_plan.py` | — |
+| VJ-201 | Code-complete (CPU), awaiting manual rig run | `.vjpack` v2, per-tensor placement + per-card capacity, `vegajet plan --write-pack`, streaming CPU materialization (bounded memory, repack, per-rank SHA-256) + `vj_pack_verify` | MANUAL_RUN VJ-201 (plan + pack-verify on the real model); GPU upload + serving wiring next |
 | VJ-202 | Done (CPU) | `eval/` vj-eval: KLD, 6-task suite, `--screen 100`, compare | — |
-| VJ-203 | Partial, Needs rig | Logprob dump `VEGAJET_LOGITS_DUMP` in sampler; KLD reads it | Reference runs on rig |
-| VJ-204 | Partial (critical path), Needs rig | `ir/`: typed SSA graph, validator, CPU interpreter, tensor-dump replay `vj_ir_replay` | Capture Ornith layer dumps from the oracle; replay layer by layer |
-| VJ-205 | Partial (CPU) | `ir/lower/`: dense, MoE, gpt-oss (MXFP4, sinks, sliding window) lowered to Graph; 5 numpy reference fixtures, max logit error 7.8e-7 | GGUF file adapter (running), GPU binding (`ops/rig_jobs/VJ-205.sh`) |
-| VJ-206 | Partial (CPU) | `eval/score.py`, `tools/vegajet_score.py`: 3 screens + 1 full bisection, `.vjscore` v1, isotonic `q(p)` | `serve` must apply `VJ_AUTOCUT_P` (parked: needs owner OK to edit frozen `ornith_gpu.cpp`) |
-| VJ-207 | Partial | AutoCut estimate/refusal facade on the planner, `vegajet autocut --explain` | Measured curves (VJ-206) |
-| VJ-208 | Partial, Needs rig | CPU cold-expert path: scalar/AVX2/AVX-512 Q4_K/Q8_0/Q4_0 dot, SwiGLU FFN, pinned ring | KFD registration + SDMA adapter |
-| VJ-209 | Plan | `TECH_UNIVERSAL_IR.md`, `TECH_PLANNER_AUTOCUT_CORE.md` | After VJ-205/206 |
-| VJ-210 | Done (CPU) | `core/gpu_family.*` (MI50-16/32, MI60, Radeon VII, Pro VII, MI100), 7 sysfs fixtures | Check on real sysfs |
-| VJ-211 | Plan | USERPTR design in `TECH_HARDWARE.md` | Rig |
-| VJ-212 | Plan | `TECH_HARDWARE.md` | gfx908 compile in CI |
-| VJ-213 | Partial | `vegajet doctor --report`, `vegajet qualify` (GPU steps = `needs-rig`) | Rig steps |
-| VJ-214 | Done (CPU) | `tools/vegajet_fit.py`, Ed25519 catalog signing (`tools/catalog_sign.py`, RFC 8032 vectors), `catalog/`, `.github/workflows/catalog.yml` | Owner: pin the real public key, set catalog secrets |
-| VJ-215 | Partial | `ui/` (6 pages), served on `GET /` and `/ui/*` with strict CSP | Advisor/Plan/Logs JSON routes |
-| VJ-216 | Partial | `client/win/` remote client (`health`, `models`, `chat` SSE, `status`), Linux test vs mock, `.github/workflows/windows.yml` (non-blocking) | First Windows CI run |
-| VJ-217 | Partial | CPack TGZ/DEB/RPM, install rules, `tools/hsaco_manifest.py`, AppImage/OCI recipes | Build packages on a GPU build |
-| VJ-218 | Partial | `tools/vegajet_setup.py` (dry-run default), `packaging/systemd/vegajet.service` | `doctor --fix`, model download |
-| VJ-219 | Partial | `docs/ERRORS.md` + `docs/errors.json` (40 codes) | `vegajet bench`, auto defaults |
-| VJ-220 | Plan | `TECH_ADVISOR_QOL.md` | Distro container tests |
-| VJ-221 | Done (CPU) | `docs/api/openapi.yaml`, MIT Python client, C ABI draft, tested router recipe configs in `docs/api/recipes/` | Rig smoke (`ops/rig_jobs/VJ-221.sh`) |
+| VJ-203 | Code-complete, awaiting manual rig run | Logprob dump `VEGAJET_LOGITS_DUMP`; KLD reads it | MANUAL_RUN J1 logits |
+| VJ-204 | Code-complete (CPU), awaiting manual rig run | `ir/` graph, validator, CPU interpreter; `ir/ornith_capture.*` reads the frozen dump format (IQ2, DOT8, Q4_A8, F16, Q8); `ir/gpu/bind.*` + `ir/gpu/exec.*` bind schema-2 graphs to planned VM descriptors and a KFD executor (CPU-verified, GPU step J5a) and replays L3 attention + L0 MoE (`vj_ir_replay ornith`) | MANUAL_RUN J3 + J6 (J6 runs on the rig CPU; weights stay local). Full-layer parity needs the owner-approved trace hook |
+| VJ-205 | Code-complete (CPU) | Dense, MoE, gpt-oss lowering; RoPE scaling none/linear/YaRN/Llama3/LongRoPE; GGUF v2/v3 adapter; `vj_ir_run`; 32 parity + 33 rejection cases, worst logit error 8.3e-7 | Schema-2 GPU binding, then real-model parity jobs |
+| VJ-206 | Partial (CPU) | 3 screens + 1 full bisection, `.vjscore` v1, isotonic `q(p)` | `serve` must apply `VJ_AUTOCUT_P` (Owner) |
+| VJ-207 | Partial | AutoCut estimate/refusal, `vegajet autocut --explain` | Measured curves (VJ-206) |
+| VJ-208 | Code-complete (host), awaiting manual rig run | Cold-expert AVX2 path + fixed-slot ring OffloadBackend (PR #8) | MANUAL_RUN VJ-208; KFD/SDMA qualifier harness still to write |
+| VJ-209 | Partial (CPU) | `ir/autocut.*`: cut experts masked before routing (family normalization kept), cold experts via `OffloadBackend`, capacity mode (offload before cut, explained refusal); numpy refs max error 7.2e-7 | Concrete quantized cold backend (PR #8), gpt-oss cold path (biases/clamp not in `WeightsView`), schema-2 GPU binding |
+| VJ-210 | Done (CPU) | `core/gpu_family.*`, 7 sysfs fixtures | Real sysfs via MANUAL_RUN J1 doctor |
+| VJ-211 | Code-complete, awaiting manual rig run | USERPTR staging transport, injectable KFD ops (PR #7) | Needs an owner-confirmed small-BAR host (SKIP in MANUAL_RUN) |
+| VJ-212 | Code-complete, awaiting manual rig run | Blocking `hsaco-upstream` CI (gfx906 + gfx908, upstream clang, minimal HIP shim) with a pinned 113-kernel audit baseline; 4 kernels excluded with documented compiler errors; `ops/rig_jobs/VJ-212-nightly.sh` | MANUAL_RUN VJ-212 audits the TheRock build; fix the 4 excluded kernels (readfirstlane) |
+| VJ-213 | Code-complete (CPU), awaiting manual rig run | `vegajet qualify` real steps (parity, 10-min soak, RAS/ECC delta), anonymised report (hashed id, validator), aggregator (community-verified at 3) | MANUAL_RUN qualify step on the rig |
+| VJ-214 | Done (CPU) | `vegajet_fit.py`, Ed25519 catalog signing, `catalog/`, `catalog.yml` | Owner: real public key, secrets |
+| VJ-215 | Partial | `ui/` served with strict CSP; JSON routes `/vj/v1/rig`, `/vj/v1/plan`, `/vj/v1/logs` (redacted ring buffer); `/vj/v1/advisor` returns 501 by design | Advisor route after the catalog is served; POST plan shape; CORS wildcard (VJ-108) |
+| VJ-216 | Partial | `client/win/` remote client, `windows.yml` (non-blocking) | First Windows CI run |
+| VJ-217 | Code-complete, awaiting manual rig run | CPack TGZ/DEB/RPM (built in ubuntu:22.04 for the glibc floor), `packaging.yml` CI (install test on Debian 12 + Ubuntu 24.04, hsaco bundle with SHA-256 manifest), fixed user unit path | MANUAL_RUN GPU package step; make packaging.yml blocking after first green; AppImage/OCI |
+| VJ-218 | Done (CPU) | `vegajet doctor --fix` (dry run default, user-level fixes only), `tools/vegajet_models.py` signed-catalog pull with resume + SHA-256, wizard wiring | Consent prompt for root fixes; `models rm` |
+| VJ-219 | Done (CPU) | Auto serve/bench defaults from the GPU profile + planner (flag > env > auto), `vegajet bench --report/--compare`, VJ-E codes in CLI errors (48 codes) | Real-rig check of the auto defaults via MANUAL_RUN VJ-220 |
+| VJ-220 | Code-complete, awaiting manual rig run | `docs/QUICKSTART.md`, `docs/TROUBLESHOOTING.md`, 13 doc tests, CPU blocks PASS on Debian 12, Ubuntu 24.04, Fedora 41 | MANUAL_RUN VJ-220 (GPU half) |
+| VJ-221 | Code-complete, awaiting manual rig run | OpenAPI, MIT client, C ABI draft, tested recipes | MANUAL_RUN VJ-221 |
 | VJ-222 | Plan | Gate checklist in `TECH_UI_WINDOWS_DOCKING.md` | Gate night |
 
 ## Phase C / D
 
 | ID | Status | Notes |
 |---|---|---|
-| VJ-302 | Partial (CPU core) | `core/suffix_pool.*`, `core/suffix_governor.*`, default OFF; engine wiring + rig A/B open |
-| VJ-300, 301, 307, 312 | Plan | `TECH_HARDWARE.md` |
-| VJ-303–306, 308–311, 313 | Plan | `TECH_PHASE_C.md` |
-| VJ-400–404 | Plan | `TECH_PHASE_D.md` |
+| VJ-300 | Code-complete, awaiting bridge | XGMI topology parser, ring selection, injectable peer transport, f32/f16 collectives, fake-KFD tests | Runtime adapter; qualification when the bridge exists (SKIP in MANUAL_RUN) |
+| VJ-302 | Code-complete (host), awaiting frozen-oracle hook | Suffix pool + governor wired into the batch speculation seam (`--spec off\|suffix\|auto`, default off); lossless on the mock engine | Owner decision: a `n_draft` branch in the frozen engine step() |
+| VJ-308 | Code-complete, awaiting image build + rig boot | mkosi recipe `live/`, `tools/live_build.sh`, 34 static tests | Build with mkosi, boot on the rig (SKIP in MANUAL_RUN) |
+| VJ-309 | Partial (first slice) | dlopen Vulkan device layer, 5 kernels (f32/Q8_0 GEMV, RMSNorm, SwiGLU, softmax) match `ir/cpu.cpp` on lavapipe, `vulkan.yml` CI | RADV run, more kernels (SKIP in MANUAL_RUN) |
+| VJ-311 | Code-complete (CPU), awaiting engine wiring + 2-box run | TCP + loopback transport, stage scheduler, emulated 10GbE, conformance suite | Engine stage wiring (C311-5), then a two-rig run (SKIP in MANUAL_RUN) |
+| VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
+| VJ-304 | Partial (CPU) | VJQ3_DOT8 / VJQ2_DOT8 encoder, decoder, reference dot (`core/quant_repacker.*`, `docs/specs/VJQ_SUB4.md`), AutoPack `plan_sub4()`, `vegajet plan --sub4` | `.vjpack` sub4 planes (lane p/vj304-mat); GPU kernels + vj-eval quality |
+| VJ-303 | Plan (CPU part on branch p/vj303, rebase pending) | `TECH_PHASE_C.md` §2.8 | Frozen-engine hidden-state draft hook (owner) |
+| VJ-305 | Code-complete (CPU), awaiting kernel | Weight-major union MoE schedule `core/moe_persistent_plan.*`, bit-exact CPU reference vs token-major, balance + bytes tests | HIP kernel (needs upstream clang toolchain), rig A/B `VJ-305.sh` |
+| VJ-306 | Code-complete (CPU), awaiting GPU refill path | Decayed hot-expert promoter with hysteresis + budget, leased sealed-ledger swaps, AutoCut CPU integration; Zipf +44 pp hit rate, uniform 0 churn | GPU DMA/repack refill + rig A/B `VJ-306.sh` |
+| VJ-310, 313 | Plan | `TECH_PHASE_C.md` |
+| VJ-400 | Partial (CPU) | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming expert loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner | MANUAL_RUN loader bandwidth on the rig; GPU upload + DDR OffloadBackend |
+| VJ-401 | Code-complete (CPU), awaiting RoCE NICs | `RoceTransport` over dlopen'ed libibverbs, fake-verbs conformance suite, VJ-E0049..0052 | 2-host RoCEv2 allreduce <6 us (`hw:roce-nics`) |
+| VJ-402 | Code-complete (CPU), awaiting 2-node run | `--role prefill|decode|both`, 48 B `kv_ship` manifest with CRC-32C, KV page shipping over `pp::Link` into the radix cache (use-after-free fixed) | Serve flag that ships KV + 2-node GPU run |
+| VJ-403 | Code-complete (CPU), awaiting manual rig run | `libvegajet-kfd` C ABI (`include/vegajet/kfd.h`), hidden visibility, version script `VEGAJET_KFD_1`, nm + abidiff ABI gates, C consumer | Real-KFD build in MANUAL_RUN, tag `sdk-v1` |
+| VJ-404 | Plan | `TECH_PHASE_D.md` |
 
 ## Checks run on this branch (CPU)
 
 - Baseline `origin/main`: 149/149 CPU tests pass (1 GPU test skipped).
-- This branch: 187/187 CPU tests pass (`ctest --test-dir build-cpu -j3`); the flaky test runs via a 1-retry wrapper.
-- GPU jobs for your PC: `ops/rig_jobs/*.sh` (run with `tools/rig_queue.sh`).
-- `test_async_table_prefetch` (io_uring) is flaky on clean `origin/main` too: 2 failures in 40 runs of the
-  baseline binary. This branch does not change it. Fix it in a separate PR.
-- `tools/privacy_audit.sh`: PASS. It scans the working tree plus commits after the reviewed baseline in
-  `ops/privacy_baseline.txt` (`origin/main` @ 8bc6001). Old history before the baseline is not rescanned.
+- This branch: 187/187 CPU tests pass at the last full gate; the flaky test runs via a 1-retry wrapper.
+- `tools/privacy_audit.sh`: PASS (working tree + commits after the baseline in `ops/privacy_baseline.txt`).
 
 ## Known issues for the owner
 
-1. Contract revision 2 is PR #6 (`p/contract`): approve or reject (VJ-104). VJ-208/211/300/311 are stacked on it.
-2. `logprobs` on the HTTP wire is not implemented (device-side argmax sampler); the debug dump replaces it for KLD.
+1. Owner decision: may agents add narrow, flag-gated edits to frozen `ornith_gpu.cpp` for (a) the AutoCut route mask
+   (`VJ_AUTOCUT_P`, percent 0..90) and (b) a trace hook for full-layer VJ-204 capture? The current dump has only
+   L0 MoE and L3 attention.
+2. `logprobs` on the HTTP wire is not implemented; the debug dump replaces it for KLD.
 3. The `.vjpack` cache identity uses metadata and the tensor table, not a hash of the weight content.
-5. Flaky `test_async_table_prefetch` (pre-existing).
 4. `vegajet_fit.py` needs `--ram-gb/--ram-bw` because `hw_profile.json` has no host RAM fields yet.

@@ -193,7 +193,7 @@ Three workloads, 5 warm runs each, medians compared: (a) prose (a long article p
 | Duplicate drafts from two trees inflate the verify union (expensive on MoE) | Dedup by token path before `evict::EvictController::decide()`; union cap from `moe_draft_budget` |
 | `spec_tree` merge conflict with `v13/tree-gpu` | Land C302-1..3 on `main`'s API (no tree API change), then cherry-pick `spec_tree` separately with relicensing |
 
-### 1.8 Status: done in branch `w2/suffix` (CPU part), code-complete, default OFF
+### 1.8 Status: CPU core merged; host serving seam wired behind `--spec` (default OFF); Ornith hook pending
 
 Implemented and CPU-proven (no GPU, no `/dev/kfd`):
 
@@ -201,9 +201,11 @@ Implemented and CPU-proven (no GPU, no `/dev/kfd`):
 |---|---|---|
 | `sfx::SuffixPool`, `sfx::DraftTree`, `DraftLimits`, `PoolStats` | `core/suffix_pool.hpp/.cpp` | per-request trie over prompt + generated tokens, bounded global trie over past outputs, frequency scored candidate tree, token/node caps with rebuild eviction |
 | `spec::SuffixGovernor`, `spec::SuffixDraftRouter` | `core/suffix_governor.hpp/.cpp` | `MAX_SPEC(p)=clamp(α·p,k_min,k_max)`, measured-efficiency on/off hysteresis, prose cool-down, τ score handoff, drafter adapter |
-| Tests | `tests/test_suffix_pool.cpp`, `tests/test_suffix_governor.cpp` | D(N) vs an independent `std::map` n-gram oracle, limits, incremental update, global isolation, eviction, governor traces |
+| Host serving adapter | `core/spec_suffix_wire.hpp/.cpp` | `spec::SuffixSpecDrafter` on the real `sched::Drafter` seam: per-request pool created/committed/dropped (ServeLoop `request_finished` hook), shared cross-request tree with the pool's token/node caps, accepted count inferred from committed context growth, `off`/`suffix`/`auto` modes, `CycleReport` sink for /metrics |
+| Flag + metrics | `core/config.*`, `cli/serve_cmd.cpp`, `core/metrics.*`, `core/request_scheduler.*` | `--spec off|suffix|auto` through `load_config` (env `VJ_SPEC` > CLI > file `spec` > default `off`); `vegajet_spec_governor_enabled` / `..._governor_k` gauges plus the existing drafted/accepted/verify-step counters; explicit `ServeHooks::request_finished` |
+| Tests | `tests/test_suffix_pool.cpp`, `tests/test_suffix_governor.cpp`, `tests/test_spec_suffix_wire.cpp` | D(N) vs an independent `std::map` n-gram oracle, limits, eviction, governor traces; and the seam: IDENTICAL tokens spec on/off on repetitive and random text, acceptance > 0 on repetitive text, governor gates random text off, a shared-tree draft, and `--spec`/`VJ_SPEC`/file precedence |
 | Micro-benchmark | `tools/suffix_decoding_bench.cpp` | update / extract latency |
-| Build | `cmake/lanes/suffix.cmake` | static `vj_suffix`, does not link `vegajet_core` |
+| Build | `cmake/lanes/suffix.cmake` | static `vj_suffix` (pool, governor, wire adapter), does not link `vegajet_core`; `vegajet_cli` links it |
 
 Deviation from §1.3, deliberate: transition counts live on the trie nodes inside `SuffixPool` instead of being added
 to `sfx::SuffixIndex` (the suffix automaton). `core/suffix_trie.hpp/.cpp` and its callers are byte-identical, so the
@@ -219,21 +221,40 @@ global-tree budget by itself. Because a trie adds up to `max_depth + kTreeHeadro
 the node caps (`request_node_cap`, `global_node_cap`), not the token caps, are the binding memory limit in practice;
 raise them together with measured RSS, not independently.
 
-Still open (the rig-gated part): engine wiring (C302-4), `--spec=auto` default + IR `DraftRouter` (C302-5), and the
-perf A/B on Ornith (C302-6). `spec::RouterConfig::enabled` is therefore `false` in code. Flip it to `true` only when
-the §1.5 rig gate below passes; the adapter is the `SuffixDraftRouter` in `core/suffix_governor.hpp`.
+C302-4/C302-5 status on this branch: the host seam is complete and CPU-proven. `--spec off|suffix|auto` reaches
+`spec::SuffixSpecDrafter` through `serve --mock --slots N`, per-request and shared pools honour the `PoolLimits`
+caps, and `/metrics` exposes drafted/accepted plus the governor state. `spec::RouterConfig::enabled` stays `false`
+in code: the default is still `off`, and nothing flips it automatically.
 
-Exact rig step for the flip (1 card, the queue JSON is the evidence; no GPU was touched in this branch):
+Remaining, frozen-file gated (C302-4 on the real model): `models/ornith/ornith_gpu.cpp` is the frozen oracle.
+`OrnithLiveEngine` (≈ line 9403) advertises a `sched::BatchEngine` through `sched::SlotBatchEngine`, whose
+`step()` rejects any item with `tokens.size() != 1` ("slot batching requires greedy decode"); the model's own
+speculation runs inside `run_greedy_dflash2` / `run_greedy_suffix`, not through the host `Drafter`. So on the real
+model the host drafter is never consulted. The narrowest hook is one branch in that file's batch `step()`:
+
+* accept `w.n_draft > 0`: run the existing multi-token greedy forward over `w.tokens` (the same left-to-right
+  acceptance `run_greedy_dflash2` already implements), commit the accepted KV positions, and return accepted
+  drafts + one bonus token in `StepOutput` (the shape `RequestScheduler::commit` expects);
+* then in `cli/serve_cmd.cpp` drop the `if (!c.mock)` guard around the adapter install and keep
+  `sc.speculative = true`. No other host change is needed: the drafter, `EvictController`, lifecycle hook and
+  metrics are already wired.
+* alternative (plugin-side, no scheduler): call `spec::SuffixDraftRouter` / `spec::SuffixSpecDrafter` from
+  `run_greedy_suffix` and feed it the committed tokens — same governor, same losslessness rule.
+
+Rig A/B (C302-6) is written in `ops/rig_jobs/VJ-302.sh`: job A runs the mock seam on the node CPU today (identical
+reply off vs suffix, drafts accepted > 0); job B is queued only with `VJ302_ORNITH_HOOK=1` after the hook above,
+and asserts identical 129-token text plus `tok/s(suffix) ≥ 0.99 × tok/s(off)`. MANUAL_RUN.sh carries a `skip`
+line until then, so the owner never queues a known-failing job. Flipping the default to `--spec=auto` still needs
+the §1.5 three-workload table (prose ≥ 0.99×, code ≥ 1.05×, agent loop ≥ 1.10×, accept ≥ 0.55 on the loop and
+≤ 0.15 on prose).
 
 ```bash
 tools/rig_queue.sh --cards 0 --label spec-suffix -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
-  --tp 1 --spec=auto --json-out results/spec_auto.json
-tools/rig_queue.sh --cards 0 --label spec-legacy -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
-  --tp 1 --spec=legacy --json-out results/spec_legacy.json
+  --tp 1 --dump-tokens results/spec_auto.dump --json-out results/spec_auto.json
+tools/rig_queue.sh --cards 0 --label spec-off -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
+  --tp 1 --dump-tokens results/spec_off.dump --json-out results/spec_off.json
+python3 tools/token_compare.py results/spec_off.dump results/spec_auto.dump   # 129/129 once --spec reaches bench
 ```
-
-Pass before flipping: prose `tok/s(auto) ≥ 0.99 × tok/s(legacy)` with identical tokens, code `≥ 1.05×`, repeated
-agent loop `≥ 1.10×`, `spec_suffix_accept ≥ 0.55` on the loop and `≤ 0.15` on prose.
 
 **Sources:** https://arxiv.org/abs/2411.04975 · https://arxiv.org/html/2411.04975v3 (§"Adaptive Speculation
 Lengths", `MAX_SPEC(p)=αp`, α∈[1,4]) · https://github.com/snowflakedb/ArcticInference
@@ -511,6 +532,33 @@ manifest records `quality_estimate` so the gate can tell which claim is being ma
 **Sources:** the measurement table is `README.md` (opt-in levers) · `docs/specs/AUTOPACK.md` (pack/plan contract) ·
 `v13/dot8-planner` (`tests/test_v13_dot8_promo.cpp` for the measured-bandwidth law)
 
+### 3.8 Done in branch `p/vj304` (CPU; no rig run)
+
+Format layer, quality gate and the AutoPack per-tensor fallback are implemented; nothing was imported from
+`feat/v1.3-tpn` / `v13/dot8-planner` — its lossless IQ3_XXS/IQ2_S re-code is a different layout from the affine
+group-64 formats here, and the branch still carries pre-relicence headers, so the anti-camping pieces were taken
+from this tree's existing TCC layer instead (`pack_tcc_deswizzled`, `repack_tcc_xor`).
+
+| Piece | Where | What it does |
+|---|---|---|
+| Layout spec | `docs/specs/VJQ_SUB4.md` | bytes/block, bit fields, FP16 `(scale, zero)` per 64, guard words, XOR variant and why rows stay dense, exact byte formulas |
+| Byte geometry | `core/quant_repacker.hpp` (inline) | `sub4_bits`, `sub4_bpw`, `sub4_group_for`, `sub4_row_bytes`, `sub4_tensor_bytes` (`== total_bytes()`), `sub4_source_supported` |
+| Encoder | `core/quant_repacker.cpp` | `repack_to_vj_sub4(disk, …)` = `DecoderRegistry` row decode → `pack_f32_to_vj_sub4`, bit-identical to decode-then-pack for Q8_0/Q4_K |
+| Decoder / dot | `core/quant_repacker.cpp` | `dequantize_vj_sub4`, `dot_row_vj_sub4` (FP32 reference, double accumulate), `gemv_vj_sub4` (integer path the kernels mirror) |
+| AutoPack | `core/autopack/placement.*` | `plan_sub4(placement, Sub4Mode::{Off,Q3,Q2Capacity})`: routed experts only, triggered by a source-byte overflow, packed byte accounting, `capacity mode` in text+JSON, fail-closed refusals |
+| Tests | `tests/test_sub4_quality.cpp`, `tests/test_sub4_autopack.cpp`, `cmake/lanes/vj304.cmake` | per-group error bounds (uniform/gaussian/heavy-tailed/spiked/offset), Q3<Q2, registry cross-check, dot vs dequant, XOR round trip, refusals; planner byte sizes 112/80 B per 256-wide row, 7184/5136 B per 64-row expert, refusals |
+
+Exact next step (C304-1/2 remainder, still CPU):
+
+1. `quant_registry`: `NativeTensor` gains a `PackedVjSub4` member + `convert_requant_sub4`, and
+   `UnpackerRegistry` accepts the two formats as hook targets — then `pack::materialize` can emit
+   `qs`/`dm` planes and the `.vjpack` tensor record can carry `{fmt, group, xor, bits}` while the placement
+   JSON stays source-byte-accounted (`pack::materialize` refuses any other format today).
+2. Take the measured-bandwidth promotion law from `v13/dot8-planner` (`plan_dot8_promotion`,
+   `tests/test_v13_dot8_promo.cpp`) as the *when*, and `plan_sub4` here as the *if it does not fit* fallback.
+3. Rig (C304-5/6): `vj_sub4_quality` on the real model per routed role (KLD + `vj-eval`), then the e2e A/B —
+   `ops/rig_jobs/MANUAL_RUN.sh` carries `skip VJ-304` until then.
+
 ---
 
 ## 4. VJ-305 — MonoMoE weight-major persistent megakernels
@@ -628,6 +676,46 @@ tested with `tests/test_aql_ring_deadlock.cpp`-style host simulation first.
 
 **Sources:** https://arxiv.org/abs/2609.04244 · in-tree baseline `ops/kernels/vegajet_megakernel_vm.hip`,
 `ops/kernels/vj_ornith_moe_m1.hip`, README opt-in table (`VEGAJET_MEGA`, `VEGAJET_MOE_PREFETCH`)
+
+### 4.8 Done in branch `p/vj305` (host plan + CPU reference executor; kernel not written)
+
+| Piece | State |
+|---|---|
+| `core/moe_persistent_plan.hpp/.cpp` | `build_persistent_plan` (counting sort of routes by expert, ascending union, per-expert slices, contiguous work list), `validate_plan` (structural + budget re-check), `plan_imbalance`, `plan_cost_bound` |
+| `core/moe_persistent_plan.cpp` executors | `execute_plan_ref` (weight-major expert passes + fixed-order combine), `execute_token_major_ref` (baseline), `combine_routes` (`SlotAscending` / `ExpertAscending`) |
+| `tests/test_moe_persistent_plan.cpp` | union vs brute-force set on a 16×8 trace, rebuild determinism, bytes (< token-major on a repeating trace), balance bound over 200 random shapes, executor bit-exactness, M=1 / one-expert / 254-empty-expert / duplicate-slot edges, every rejection reason, corruption detection |
+| `cmake/lanes/vj305.cmake` | `vj305_moe_persistent` static lib + `test_moe_persistent_plan`, both `-ffp-contract=off` |
+| `ops/rig_jobs/VJ-305.sh` | gated A/B: `VEGAJET_MEGA=1` vs `VEGAJET_MOE_PERSISTENT=1`, 129/129 parity, raw tg128 ≥ 1.04× (Hybrid 1.10× is C305-6); MANUAL_RUN has the matching `skip` |
+
+**Reduction order (the exactness contract).** A route is one expert FFN pass with ascending-column float
+accumulation (`-ffp-contract=off`, same as `ir/cpu.cpp` Linear/ExpertLinear). The weight-major schedule visits
+routes grouped by expert, so it buffers one partial per route and `combine` replays the token-major chain:
+token ascending, slot ascending (`y += p[t][j] * partial[t][j]`, `ir/cpu.cpp` ExpertCombine). That makes the
+persistent executor **bit-identical** to the token-major reference, which the test asserts with `memcmp`.
+`combine_deviations` counts the tokens whose slot experts strictly descend — the only tokens where an
+expert-arrival accumulation (`Combine::ExpertAscending`) would change the addition order; that mode is
+checked to the fp32 tolerance only, as documented in the header.
+
+**Decisions.**
+
+- **Cost model** is `expert_bytes + count * route_units` per expert (`route_units = 0` prices bytes only), so a
+  wide expert can outweigh a hot one. The partition puts group boundaries on the cumulative `k·ceil(sum/N)`
+  thresholds with at least one expert per group; that is exactly the `plan_cost_bound()` ceiling
+  (`ceil(sum/N) + heaviest expert`), and the bound is asserted on every random shape in the test.
+- **LDS accounting** is `32 KiB` (double-buffered Gate+Up stage) `+ 4 B/route + 4 B per union entry + 4 B`;
+  a plan over `64 KiB`, over `M = 16`, or with `kPlanVregEstimate > 64` is rejected with a `why` string rather
+  than built and failed on the device.
+- **Route ids** are masked to the low byte like the device path; negatives and ids outside `shape.experts`
+  are rejected, so a plan cannot index past the expert table.
+- **The HIP skeleton was skipped, not stubbed.** The upstream-clang preset cannot configure on this machine
+  (`clang-offload-bundler` is not installed; the local clang is 18, the lane requires ≥ 19), and
+  `cmake/lanes/vj212.cmake` builds only kernels named by `vj_add_hsaco()` in the top-level `CMakeLists.txt`,
+  which this lane must not edit. A kernel file that no preset compiles would be untested text.
+
+**Next step:** C305-2 — persistent grid + barrier + device router/union table in
+`ops/kernels/vj_moe_persistent.hip`, registered in the top-level `CMakeLists.txt` by the parent with the
+`vj_add_hsaco` + text-size check; it must reproduce the existing router output bit for bit before any timing.
+
 
 ---
 
@@ -753,6 +841,49 @@ transfer stage is proven on the in-memory stub including a simulated eviction ra
 **Sources:** `docs/specs/AUTOCUT.md` (definitions, v2 residency), `docs/EVICT_DEPTH.md` (controller semantics),
 `core/moe_lru_sealed.hpp` (generation protocol), README (`VEGAJET_MOE_PREFETCH` negative result)
 
+### 5.8 CPU slice — Done in branch `p/vj306`
+
+Implemented the opt-in CPU policy and transfer owner in `core/hot_promoter.*` and `core/promoter_stage.*`,
+registered only through `cmake/lanes/vj306.cmake`. Routing counts decay lazily per original expert ID;
+priors fade, byte-weighted selection uses a ratio margin, two eligible windows and minimum residency,
+and LRU breaks equal-score eviction ties. Initial/pinned placement, resident **plus pending** byte limits,
+per-step byte/admission caps, one admission per layer/step and request-end deadline gates are checked.
+Policy calls are externally serialized; transfer-stage acquisition/completion supports concurrent batches.
+
+The stage exclusively owns the existing sealed `SlotLedger`. Reservation atomically checks target and
+cross-layer demotion generations and read leases before invalidation. Layer-wide RAII leases conservatively
+retain layer-stamped snapshots until the last in-flight batch releases; pending/failed/stale completions
+cannot publish a payload as a hit. VJ-400 demand rows are copied before their borrowed loader view expires.
+`ir/promoter.*` connects this to the existing CPU AutoCut cold path: actual copied F32 gate/up/down payloads
+serve hits; misses retain the existing terminal-wait offload protocol and exact combine order. Neither graph
+schema nor the frozen GPU oracle changed. Structural cuts remain cuts, not cache candidates.
+
+`vj_promoter_trace` provides a real CPU `--promoter auto|off` flag, `VEGAJET_PROMOTER`, and mode-only config
+file, with **flag > env > file > off** precedence; the environment row and CPU-only scope are documented in
+`release/docs/CLI_REFERENCE.md`. This is not a new `vegajet bench`/`serve` option.
+
+Observed CPU evidence (Release, targeted `-j2`):
+
+- Fixed-seed 30,000-route Zipf(1.1) request shifted away from the offline initial placement, 256 experts,
+  16 slots, 1,024-byte resident cap; after 1,000 warm-up routes: hit rate `0.454552` versus static `0.0148966`,
+  gain `0.439655` (43.9655 percentage points), six promotions. Deterministic replay matched expert IDs/generations.
+- Same-size stationary uniform trace: hit rate `0.0635517` for both policies, **zero promotions**.
+- Tests enforce pending/resident and per-step byte budgets, cross-layer variable-size eviction, pinned experts,
+  free-slot preference, two-window hysteresis, zero/oversized budgets, prior decay and short-request exclusion.
+- Two simultaneous in-flight batch threads block refill until **both** release; 10,000 racing dispatch acquisitions
+  retain matching payloads/generations. Invalid generations, duplicate completion and failed payload/read are tested.
+- Qwen3MoE and Mixtral CPU AutoCut logits are bit-identical with/without the promoter, including cached payload
+  execution and default-off behavior. Existing GPT-OSS cold execution remains explicitly unsupported.
+- `ctest --test-dir build-lane -R '^(test_autocut_promoter|test_promoter_cli|vj_ir_.*)$' --output-on-failure`:
+  **20/20 passed**. CLI-reference tests pass (one pre-existing optional live-binary skip).
+- AddressSanitizer/UndefinedBehaviorSanitizer runs of the policy/ledger test, CLI and AutoCut cases passed.
+
+**Exact next step:** implement a separately owned GPU DMA/repack/dispatch adapter with a terminal device
+completion lease, consume the existing VJ-400 capacity/slack plan, then queue the same-build on/off rig A/B
+and parity/RAS gates from §5.5. No GPU runtime integration or performance is claimed by this CPU slice.
+`ops/rig_jobs/VJ-306.sh` runs the executable CPU qualification and prints the explicit GPU skip;
+`MANUAL_RUN.sh` also records that skip. There is deliberately no pretend GPU job with unimplemented flags.
+
 ---
 
 ## 6. VJ-308 — VegaJet Live USB appliance
@@ -870,6 +1001,63 @@ because each boot costs a physical action. Kernel/firmware bumps are their own P
 
 **Sources:** https://github.com/systemd/mkosi · https://manpages.debian.org/live-build ·
 https://docs.kernel.org/gpu/amdgpu/ · https://github.com/PJ-Singh-001/Cubic · `docs/specs/UI_AND_WINDOWS.md`
+
+### 6.8 Done in branch `p/vj308` (CPU; no image built here)
+
+The recipe is in `live/` — the file names moved from `packaging/live/` because the lane owns a new top-level
+directory, which keeps the CPack `packaging/` tree untouched.
+
+| Piece | What it does |
+|---|---|
+| `live/mkosi.conf` | Debian trixie, `Snapshot=` pin, `Format=disk` + `Bootable=yes` + `systemd-boot`, `ImageId=vegajet-live`, `RemovePackages=` the toolchain/DKMS |
+| `live/mkosi.conf.d/10-gpu.conf` | `linux-image-amd64` (6.12.x from the pin, inside the doctor-supported 6.12-7.0 range), `linux-firmware`, `mesa-vulkan-drivers`, `KernelInitrdModules=amdgpu`, cmdline `amdgpu.vm_fragment_size=9` |
+| `live/mkosi.conf.d/20-vegajet.conf` | payload packages, `PostInstallationScripts=mkosi.postinst.chroot` |
+| `live/mkosi.repart/` | ESP (UKI, `CopyFiles=/boot:/` + `/efi:/` — the generated defaults are replaced, not merged), verity `root-x86-64` (squashfs, `CopyFiles=/`), `VEGAJET-DATA` (ext4, grows) |
+| `live/mkosi.postinst.chroot` | `dpkg -i` the staged CPack DEB, wizard + catalog install, `vegajet` system user, `SYSTEMD_OFFLINE=1` enable |
+| `live/mkosi.extra/` | `vegajet-firstboot.service` (oneshot, `ConditionPathExists=!…firstboot.done`), `vegajet-serve.service` (local 127.0.0.1:8080, `EnvironmentFile` key), `firstboot.sh`, `serve.sh` (model launcher), `fstab`, avahi record |
+| `tools/live_build.sh` | mkosi/root/debootstrap preflight, stages the DEB at `live/stage/`, builds into git-ignored `live/out/`, prints SHA-256 of image + DEB |
+| `tests/python/test_live_config.py` | static recipe tests (see below) |
+
+Decisions that differ from §6.2/§6.3 — each is a reviewable one-liner, not a silent drift:
+
+- **root A is single-slot.** §6.2 wants an A/B pair in the first image; `10-root.conf` carries one verity root and
+  the comment names the copy to `11-root-b.conf` that C308-5 does. Shipping a second unused 2-4 GiB slot on a USB
+  stick buys nothing until `systemd-sysupdate` has a signed metadata path.
+- **squashfs, not erofs**, to stay with the plan's wording; `Verity=data` is the repart-native path either way.
+- **`vegajet setup` is still the VJ-218 python tool.** `firstboot.sh` calls `/usr/lib/vegajet/vegajet_setup.py`:
+  dry run (no `--yes`, prints the plan), then `--yes`, then `vegajet doctor --report`. When the C++ CLI grows a
+  `setup` subcommand the only change is dropping the `python3` prefix.
+- **The ESP definition carries its own `CopyFiles=`.** A `mkosi.repart/` directory replaces mkosi's generated
+  partition defaults instead of merging with them, so `00-esp.conf` copies `/boot` and `/efi` onto the ESP itself;
+  without those two lines the ESP is built empty and the stick does not boot. `test_esp_receives_the_bootloader`
+  locks that in.
+- **localhost bind is enforced twice** (unit `ExecStart --host 127.0.0.1` and the wizard's `--host`); LAN mode stays
+  an explicit owner drop-in, as §6.2 asks.
+- **`serve` starts through `serve.sh`, not a bare `ExecStart`.** `vegajet serve` takes the model as a positional
+  argument and the image ships no weights, so the unit cannot name one at build time; the launcher resolves
+  `$VEGAJET_MODEL` or the newest model in `VEGAJET-DATA/models` at start time and pins the loopback bind. It exits 0
+  when no model is present, so `Restart=on-failure` does not spin on a fresh stick.
+- **`firstboot.sh` falls back to tmpfs** for its state directory when `VEGAJET-DATA` did not mount (`nofail`), so the
+  console wizard still comes up on a wiped partition; nothing persists in that case, which is stated in the README.
+
+CPU verification (no mkosi, no root, no GPU):
+
+```bash
+python3 -m unittest discover -s tests/python -p 'test_live_config*.py' -v
+ctest --test-dir build-lane -R '^live_config$' --output-on-failure
+```
+
+The test parses every mkosi/repart file as INI, checks the package set (kernel, distro firmware, payload present;
+no DKMS/toolchain/proprietary blob), the localhost bind, the dry-run→apply→report order, `bash -n` on every script
+(shellcheck only when installed), and scans for secrets, home/mount paths and PCI BDFs.
+
+**Exact next step:** on a host with `mkosi >= 25` + `mmdebstrap`, with a CPack DEB built
+(`cpack --config build/CPackConfig.cmake -G DEB`), run
+`tools/live_build.sh --deb build/vegajet-<ver>-x86_64.deb` and then
+`mkosi --directory live --output-dir live/out qemu`, expecting `vegajet-live: installed <ver>` in the journal
+within 90 s. Nothing in this branch proves an image boots: `which mkosi` was empty on the CPU host, so no image was
+built. Then `ops/rig_jobs/VJ-308.sh` on three boards (ReBAR on / ReBAR off + Above-4G / IOMMU on) fills the board
+matrix in `live/README.md`, which is the remaining half of the "boots on 3 boards" acceptance.
 
 ---
 
@@ -1006,6 +1194,73 @@ gives a stack-free deterministic repro.
 | Vulkan SDK absent on a build machine | Backend is optional in CMake; KFD builds are unaffected (`-DVEGAJET_VULKAN=OFF` default until C309-7) |
 | Windows CI unavailable | Qualification is a manual, recorded run (like every other hardware claim in this repo); CI covers RADV + lavapipe only |
 
+### 7.8 Done in branch `p/vj309` (CPU + lavapipe; rig jobs listed, not run)
+
+First slice of the Vulkan backend: the device layer and the five kernels a decode step needs before
+any tiling work, each checked against `ir/cpu.cpp` rather than against a hand-written formula.
+
+* `backends/vulkan/vk_api.hpp` / `vk_api.cpp` — the Vulkan 1.0 ABI subset the backend uses, declared
+  in-tree so it builds with no Vulkan SDK and no `libvulkan` link dependency (`dlopen` + a resolved
+  entry-point table). The struct sizes and offsets were diffed against the real `vulkan_core.h`
+  during development: `VkPhysicalDeviceProperties` is read through a prefix struct over an oversized
+  buffer, and `limits` starts at offset 296 because it is 8-byte aligned.
+* `backends/vulkan/vk_backend.cpp` — instance/device/queue selection (discrete first, then CPU, so a
+  laptop falls back to lavapipe), host-visible coherent storage buffers, one descriptor set per
+  pipeline, push-constant parameter block, one command buffer per dispatch. Deliberately not the fast
+  path: no suballocation, no staging, no pipelining — that is C309-4+.
+* `backends/vulkan/vk_shaders/*.comp` — `gemv_f32`, `gemv_q8_0`, `rmsnorm_f32`, `swiglu`, `softmax`.
+  `local_size_x = 64` everywhere (gfx906 is wave64-only), shared-memory reductions instead of
+  subgroup shuffles, and a hand-written fp16 decode in `gemv_q8_0` (no 8/16-bit storage extension:
+  the Q8_0 blocks are read through 32-bit words).
+* `cmake/lanes/vulkan.cmake` — `option(VEGAJET_VULKAN ... OFF)`, `glslc`/`glslangValidator` rule,
+  SPIR-V embedding, optional `spirv-val` gate, `test_vk_ops`. Without a shader compiler the backend
+  still builds and its test skips; the default build has no Vulkan target at all.
+* `tests/test_vk_ops.cpp` — the oracle: every kernel against `universal::interpret` on a small graph
+  (rows 17 / width 96 for GEMV, width 80 over 3 tokens for RMSNorm, 25x8 SwiGLU, 4x37 softmax, and a
+  Q8_0 fixture whose block scales are a normal, a negative and a **subnormal** power of two). Exits
+  77 (CTest `SKIP_RETURN_CODE`) with the reason when the machine has no loader/ICD/device or the
+  build embedded no SPIR-V.
+* `.github/workflows/vulkan.yml` — separate workflow: `glslang-tools` + `spirv-tools` +
+  `mesa-vulkan-drivers`, `-Werror`, `spirv-val --target-env vulkan1.2` on all five modules, and the
+  oracle on lavapipe where **a skip fails the job** (a green run that executed nothing is worse than
+  a red one). A second job asserts the default build has no Vulkan target and no Vulkan test.
+* `ops/rig_jobs/VJ-309.sh` — RADV oracle on card 0 and on card 1 (MI50, same ISA) plus a capability
+  capture; `ops/rig_jobs/VJ-310.sh` — the qualification record, currently a guard that refuses to
+  queue until `vk_bench`/`--backend vulkan` exist (C309-6/7).
+
+Observed here (no GPU; lavapipe 24.0.5 + LLVM 17, glslangValidator 15.1, spirv-tools 2025.1):
+
+```
+$ cmake -S . -B build-lane-vk -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON -DVEGAJET_VULKAN=ON
+-- VEGAJET_VULKAN: SPIR-V via glslangValidator (...)
+$ cmake --build build-lane-vk --target test_vk_ops -j2      # -Werror clean
+$ ctest --test-dir build-lane-vk -R 'test_vk' --output-on-failure
+100% tests passed, 0 tests failed out of 6        # 5 spirv-val + test_vk_ops
+$ VK_ICD_FILENAMES=<lvp> ./build-lane-vk/test_vk_ops
+vk device: llvmpipe (LLVM 17.0.6, 256 bits) (api 1.3.274, driver 1, vendor 0x10005)
+vk caps: max_push_constants=256 max_storage_range=134217728 wave64_only=1 coopmat=0
+ok: 5 kernels match ir/cpu.cpp
+$ ./build-lane-vk/test_vk_ops          # same binary, no ICD configured
+SKIP test_vk_ops: vkCreateInstance failed: no Vulkan ICD for this process (set VK_ICD_FILENAMES)
+# and with no glslc on PATH: "SKIP test_vk_ops: no SPIR-V embedded (glslc/glslangValidator absent at build time)"
+```
+
+The same binary also runs on the newer lavapipe here (Mesa 25.2.8, api 1.4.318, LLVM 20.1), which is
+a second, independent SPIR-V front end for the same modules.
+
+Two bugs this oracle caught before the rig: the embedding script emitted the SPIR-V words
+byte-swapped, which made `vkCreateComputePipelines` die inside the driver's compiler rather than
+return an error (the backend now checks the module magic itself and fails cleanly instead of handing
+a driver garbage); and the Q8_0 weight upload was not padded to a 32-bit word, so the last block's
+final word read past the buffer and the driver's robustness rules zero-filled it.
+
+Exact next step: C309-4 — `mv_q4_dot8` with `dot4add_i8packed` plus the IMAD fallback. The two
+pipelines are selected by probing `VK_KHR_shader_integer_dot_product` (and the
+`shaderIntegerDotProduct` feature bit) at device creation, the oracle is exact int32 equality on 4 k
+random blocks, and the caps table (`Caps::int_dot`) gets its first real consumer. `test_vk_caps`
+landing with that step should also assert that a device with `coopmat=false` never selects a
+cooperative-matrix pipeline.
+
 **Sources:** https://www.phoronix.com/news/RADV-VK_KHR_cooperative_matrix (coopmat on RDNA3 WMMA) ·
 https://vulkan.gpuinfo.org/ · https://github.com/ggml-org/llama.cpp/tree/master/ggml/src/ggml-vulkan (per-op SPIR-V
 variants, pipeline cache, capability-driven variant selection) · `docs/specs/UI_AND_WINDOWS.md` Part B path 3
@@ -1117,6 +1372,33 @@ tools/rig_queue.sh --cards 0,1 --label pp2 -- ./build-gpu/vegajet bench "$VEGAJE
 Pass: single-stream `tok/s(PP=2)` within 0.2 ms/tok of the same model on one card (i.e.
 `1/tok_s(PP2) − 1/tok_s(PP1) ≤ 0.2 ms`); `[pp] hop_us` p50 ≤ 120 µs on loopback and ≤ 250 µs across a 10GbE switch;
 at `B=4` throughput ≥ 1.8 × single card; 129/129 tokens identical to single-card; zero CRC errors in 10 k steps.
+
+### 8.5.1 Done in branch `p/vj311` (CPU; rig work listed, not run)
+
+Landed the wire and the scheduler, plus a conformance suite that runs the *same* checks against both links:
+
+- `core/transport/tcp_transport.{hpp,cpp}` — 64 B frame codec with CRC-32C and truncation-tolerant parsing;
+  `pp::TcpTransport` (non-blocking socket, 64 B header stream reassembly, ring backpressure, heartbeat/Ack/Nack
+  control frames, hello exchange of the registration table, `corrupt_next_frame_for_test`); `pp::LinkMeter`
+  token-bucket 10GbE emulation; and `pp::make_loopback_pair` — an in-memory link that runs the same codec, ring,
+  CRC and schedule without sockets. Both implement `transport::Transport` (Copy + refusals) and the `pp::Link`
+  send/poll faces.
+- `core/pp/pipeline.{hpp,cpp}` — `plan_stages` (largest-remainder contiguous layer blocks, same apportionment as
+  `core/sharder`), `stage_imbalance`, and `Pipeline`: one thread per stage, prefill micro-batches through a
+  ring_depth-bounded window, end-of-stream wound down through every stage, per-stage compute timing and hop stats.
+  `Pipeline` is the §8.2 `StageExecutor` shape (host-side state machine, slot per in-flight micro-batch) without the
+  `.vjpack`/CLI wiring; it is not yet driven by real kernels.
+- `tests/test_pp_transport.cpp` — codec/CRC/wire-model checks; roundtrip, ticket contract, backpressure, CRC
+  failure, emulated 10GbE hop, 40 ms latency and the Copy face run unchanged on loopback and TCP; plus a
+  two-process TCP check (child listens/connects, parent sends 4 frames, byte count and checksum over a pipe).
+- `tests/test_pp_pipeline.cpp` — stage split/imbalance/refusals; 2- and 3-stage pipelines over loopback and TCP
+  (results match an in-process reference, frames/wall/hop stats, restart-after-stop); a throwing stage surfaces
+  `ExecutionFailed` to `run()`.
+- `cmake/lanes/vj311.cmake` — `vj_pp` static lib plus `test_pp_transport` and `test_pp_pipeline`, CPU only.
+
+Exact next step: C311-4/C311-5 — feed `plan_stages` from measured per-layer bytes (`.vjpack` `pp_stages`), drive
+`Pipeline` stage callbacks with real kernel calls, then run the rig job in §8.5 to measure `hop_us` p50/p99 and
+the ≤ 0.2 ms/tok added-latency acceptance. Real 10GbE across two boxes is still untested; loopback only.
 
 ### 8.6 Iteration loop
 

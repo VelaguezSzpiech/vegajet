@@ -3,6 +3,7 @@
 // recorded from llama-server /completion with the prompt given as token ids on the same GGUF.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
