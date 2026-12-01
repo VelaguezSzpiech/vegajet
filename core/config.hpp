@@ -15,10 +15,15 @@ struct Config {
     std::string role = "both"; // VJ-402 node role: both | prefill | decode (default both)
     // File layer only: the SlimSpec head sidecar. `--spec-slimspec` / VJ_SLIMSPEC_WEIGHTS layer over it.
     std::string spec_slimspec_weights;
+    // File layer only: comma-separated CORS origin allow-list. `--cors-origin` / VEGAJET_CORS_ORIGINS layer over
+    // it (flag > env > file); empty = same-origin only, no Access-Control-Allow-Origin at all.
+    std::string cors_origins;
 };
 using ConfigEnv = std::function<const char*(const char*)>;
-// Flat TOML subset: host, port, api_key, log_level, spec, role, spec_slimspec_weights. Env > CLI > file > defaults.
-// (The SlimSpec head file is the exception: `vegajet serve` resolves it flag > env > file, see core/slim_spec_config.)
+// Flat TOML subset: host, port, api_key, log_level, spec, role, spec_slimspec_weights, cors_origins.
+// Env > CLI > file > defaults.
+// (Two exceptions resolved by their owners as flag > env > file: the SlimSpec head file, see core/slim_spec_config,
+// and the CORS allow-list, see core/cors + cli/serve_cmd.)
 // Consumes only common flags; preserves subcommand options and positional arguments.
 Config load_config(std::vector<std::string>& args, ConfigEnv env = {});
 } // namespace vegajet

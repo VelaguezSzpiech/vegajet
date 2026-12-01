@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/server.hpp"
 #include "core/api_auth.hpp"
+#include "core/cors.hpp"
 #include "core/vj_error.hpp"
 #include "ui_assets.hpp"  // generated at build time from ui/ by cmake/lanes/ui_embed.cmake
 
@@ -222,12 +223,17 @@ const char* reason_phrase(int status) {
 }
 
 std::string http_response(int status, std::string_view ctype, std::string_view body, bool keep_alive,
-                          const std::string& extra = {}) {
+                          const std::string& extra = {}, std::string_view allow_origin = {}) {
     std::string h = "HTTP/1.1 " + std::to_string(status) + " " + reason_phrase(status) + "\r\n";
     if (!ctype.empty()) h += "Content-Type: " + std::string(ctype) + "\r\n";
     h += "Content-Length: " + std::to_string(body.size()) + "\r\n";
     h += keep_alive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
-    h += "Access-Control-Allow-Origin: *\r\n";
+    // Only an allow-listed origin gets the header (VJ-215: no wildcard). `Vary` keeps caches honest when the
+    // same response is fetched by the embedded same-origin page and by an allowed external one.
+    if (!allow_origin.empty()) {
+        h += "Access-Control-Allow-Origin: " + std::string(allow_origin) + "\r\n";
+        h += "Vary: Origin\r\n";
+    }
     h += extra;
     h += "\r\n";
     h.append(body.data(), body.size());
@@ -239,9 +245,10 @@ std::string error_json(std::string_view msg, std::string_view type) {
            ",\"param\":null,\"code\":null}}";
 }
 
-std::string error_response(int status, std::string_view msg, bool keep_alive, const std::string& extra = {}) {
+std::string error_response(int status, std::string_view msg, bool keep_alive, const std::string& extra = {},
+                           std::string_view allow_origin = {}) {
     const char* type = status == 503 ? "server_busy" : status >= 500 ? "server_error" : "invalid_request_error";
-    return http_response(status, "application/json", error_json(msg, type), keep_alive, extra);
+    return http_response(status, "application/json", error_json(msg, type), keep_alive, extra, allow_origin);
 }
 
 // VJ-215: bounded non-negative integer from a query string; `fallback` when absent or malformed.
@@ -252,6 +259,105 @@ size_t query_uint(std::string_view query, std::string_view name, size_t fallback
     if (v < lo) return lo;
     if (v > hi) return hi;
     return static_cast<size_t>(v);
+}
+
+// ---- VJ-215: POST /vj/v1/plan body (docs/api/openapi.yaml, PlanRequest). Bounded and explicit: only
+// "cards", "context" and "tp" are accepted, so a misspelt or not-yet-implemented field ("goal", "kv_bits") is a
+// 400 instead of a silently ignored slider.
+constexpr size_t kPlanBodyLimit = 4096;
+constexpr uint32_t kPlanContextMin = 512;
+constexpr uint32_t kPlanContextMax = 1048576;
+
+// Card count of a "mi50-32:3,mi50-16" spec; 0 when the spec is not understood (the planner reports the detail).
+uint32_t plan_spec_cards(std::string_view spec) {
+    uint32_t total = 0;
+    size_t pos = 0;
+    while (pos <= spec.size()) {
+        size_t end = spec.find(',', pos);
+        if (end == std::string_view::npos) end = spec.size();
+        const std::string_view part = spec.substr(pos, end - pos);
+        const size_t colon = part.find(':');
+        uint32_t count = 1;
+        if (colon != std::string_view::npos) {
+            const std::string_view digits = part.substr(colon + 1);
+            if (digits.empty() || digits.size() > 3 || digits.find_first_not_of("0123456789") != std::string_view::npos)
+                return 0;
+            count = 0;
+            for (const char c : digits)
+                count = count * 10 + static_cast<uint32_t>(c - '0');
+        }
+        total += count;
+        if (end == spec.size()) break;
+        pos = end + 1;
+    }
+    return total;
+}
+
+// 0 on success, else the HTTP status (400/413) and a message for the standard error body.
+int parse_plan_request(std::string_view body, PlanRequest& out, std::string& error) {
+    if (body.size() > kPlanBodyLimit) {
+        error = "plan request body is larger than " + std::to_string(kPlanBodyLimit) + " bytes";
+        return 413;
+    }
+    if (body.empty() || body.find_first_not_of(" \t\r\n") == std::string_view::npos) {
+        error = "plan request body is empty: send {\"cards\":\"mi50-32:3\",\"context\":8192}";
+        return 400;
+    }
+    json::Value root;
+    if (!json::parse(body, root)) {
+        error = "plan request body is not valid JSON";
+        return 400;
+    }
+    if (!root.is_object()) {
+        error = "plan request body must be a JSON object";
+        return 400;
+    }
+    PlanRequest req;
+    for (const auto& field : root.obj) {
+        const json::Value& v = field.second;
+        if (field.first == "cards") {
+            if (!v.is_string() || v.str.empty() || v.str.size() > 96) {
+                error = "\"cards\" must be a card spec string such as \"mi50-32:3\"";
+                return 400;
+            }
+            req.cards = v.str;
+        } else if (field.first == "context") {
+            if (!v.is_number() || v.num < 0 || v.num > static_cast<double>(kPlanContextMax) ||
+                v.num != static_cast<double>(static_cast<uint64_t>(v.num))) {
+                error = "\"context\" must be an integer between " + std::to_string(kPlanContextMin) + " and " +
+                        std::to_string(kPlanContextMax);
+                return 400;
+            }
+            req.context = static_cast<uint32_t>(v.num);
+            if (req.context < kPlanContextMin) {
+                error = "\"context\" must be an integer between " + std::to_string(kPlanContextMin) + " and " +
+                        std::to_string(kPlanContextMax);
+                return 400;
+            }
+        } else if (field.first == "tp") {
+            if (!v.is_number() || v.num < 1 || v.num > 8 ||
+                v.num != static_cast<double>(static_cast<uint32_t>(v.num))) {
+                error = "\"tp\" must be an integer between 1 and 8";
+                return 400;
+            }
+            req.tp = static_cast<uint32_t>(v.num);
+        } else {
+            error = "unknown field \"" + field.first +
+                    "\": this build accepts only \"cards\", \"context\" and \"tp\" (the reference solver derives "
+                    "tp from the card spec and plans FP16 KV only)";
+            return 400;
+        }
+    }
+    if (req.tp != 0 && !req.cards.empty()) {
+        const uint32_t cards = plan_spec_cards(req.cards);
+        if (cards != 0 && cards != req.tp) {
+            error = "\"tp\" (" + std::to_string(req.tp) + ") must equal the card count of \"cards\" (" +
+                    std::to_string(cards) + "); tensor parallelism is derived from the card spec";
+            return 400;
+        }
+    }
+    out = std::move(req);
+    return 0;
 }
 
 // UTC "2026-01-31T12:00:00Z" for a Unix timestamp (the UI parses it with Date()).
@@ -399,6 +505,7 @@ struct OpenAiServer::Impl {
         bool keep_alive = true;
         bool include_usage = false;
         bool anthropic = false;  // POST /v1/messages
+        std::string cors_origin; // allow-listed Origin of this request, else empty (VJ-215: no wildcard)
     };
     struct Done {
         int fd = -1;
@@ -502,9 +609,29 @@ struct OpenAiServer::Impl {
         }
     }
 
+    // The allow-listed Origin of this request: "" when no allow-list is configured, the header is absent, or the
+    // origin is not listed. There is no wildcard fallback — an unknown origin gets no CORS header at all.
+    std::string cors_origin(const HttpRequest& req) const {
+        if (opt.cors_origins.empty()) return {};
+        for (const auto& h : req.headers)
+            if (h.first == "origin") return cors::allowed(opt.cors_origins, h.second) ? h.second : std::string();
+        return {};
+    }
+
     void route(int fd, const HttpRequest& req) {
         std::string path = req.target.substr(0, req.target.find('?'));
         const bool ka = req.keep_alive;
+        // VJ-215: preflight before the API-key check. A browser sends no credentials on a preflight, so answering
+        // it with 401 would break every allow-listed cross-origin UI. It returns no data: a 204 and, only for a
+        // listed origin, the CORS headers.
+        const std::string origin = cors_origin(req);
+        if (req.method == "OPTIONS") {
+            const std::string cors_extra = "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                                           "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
+                                           "Access-Control-Max-Age: 600\r\n";
+            respond(fd, http_response(204, "", "", ka, cors_extra, origin), ka);
+            return;
+        }
         // VJ-215: embedded static UI. Assets carry no data and no secrets, so they are served before the API
         // key check: a browser address bar cannot send `Authorization`, and gating the code would break the
         // page itself. The data routes (/health, /v1/*, /metrics) stay behind the key exactly as before.
@@ -513,7 +640,7 @@ struct OpenAiServer::Impl {
         if (path == "/" || path.rfind("/ui/", 0) == 0 || path == "/ui" || path == "/app.js" ||
             path == "/style.css" || path == "/index.html") {
             if (req.method != "GET" && req.method != "HEAD") {
-                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET, HEAD\r\n"), ka);
+                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET, HEAD\r\n", origin), ka);
                 return;
             }
             for (const auto& asset : ui::kAssets) {
@@ -549,7 +676,7 @@ struct OpenAiServer::Impl {
         }
         if (path == "/favicon.ico") {
             if (req.method == "GET" || req.method == "HEAD") {
-                respond(fd, http_response(204, "", "", ka), ka);
+                respond(fd, http_response(204, "", "", ka, {}, origin), ka);
                 return;
             }
         }
@@ -564,48 +691,53 @@ struct OpenAiServer::Impl {
             const std::string body = "{\"error\":{\"code\":" +
                 json::quote(error_code_name(ErrorCode::Unauthorized)) +
                 ",\"message\":\"Invalid or missing API key\",\"type\":\"authentication_error\"}}";
-            respond(fd, http_response(401, "application/json", body, ka,
-                                      "WWW-Authenticate: Bearer\r\n"), ka);
-            return;
-        }
-        if (req.method == "OPTIONS") {
-            respond(fd, http_response(204, "", "", ka,
-                                      "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-                                      "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"),
-                    ka);
+            respond(fd, http_response(401, "application/json", body, ka, "WWW-Authenticate: Bearer\r\n", origin), ka);
             return;
         }
         // ---- VJ-215 step 3: JSON data routes for the web UI pages (same API key as /health and /v1/*).
         if (path.rfind("/vj/v1/", 0) == 0) {
-            if (req.method != "GET" && req.method != "HEAD") {
-                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET, HEAD\r\n"), ka);
+            const bool plan_post = path == "/vj/v1/plan" && req.method == "POST";
+            if (req.method != "GET" && req.method != "HEAD" && !plan_post) {
+                respond(fd,
+                        error_response(405, "method not allowed", ka,
+                                       path == "/vj/v1/plan" ? "Allow: GET, HEAD, POST\r\n" : "Allow: GET, HEAD\r\n"),
+                        ka);
                 return;
             }
             const std::string_view query =
                 req.target.size() > path.size() ? std::string_view(req.target).substr(path.size() + 1) : std::string_view();
-            UiBody body;
-            if (path == "/vj/v1/rig" || path == "/vj/v1/plan") {
-                const UiHandler& handler = path == "/vj/v1/rig" ? opt.rig_json : opt.plan_json;
-                if (!handler) {
-                    body = UiBody{501, error_json("the " + path.substr(7) +
-                                                      " data source is not configured on this server; use the CLI "
-                                                      "for the same numbers",
-                                                  "not_implemented")};
-                } else {
-                    try {
-                        body = handler(query);
-                    } catch (const std::exception& e) {
-                        // A handler failure must never take down the I/O thread.
-                        log(LogLevel::Error, std::string("ui route ") + path + " failed: " + e.what());
-                        body = UiBody{500, error_json(e.what(), "server_error")};
-                    }
+            const UiRequest ureq{query, req.body};
+            // A handler failure must never take down the I/O thread.
+            auto run = [&](const auto& handler, const auto& argument) -> UiBody {
+                try {
+                    return handler(argument);
+                } catch (const std::exception& e) {
+                    log(LogLevel::Error, std::string("ui route ") + path + " failed: " + e.what());
+                    return UiBody{500, error_json(e.what(), "server_error")};
                 }
-            } else if (path == "/vj/v1/advisor") {
-                body = UiBody{501, error_json("the advisor route is not implemented in this build: ranked catalog "
-                                              "entries, scores and their source dates come from VJ-214. Run "
-                                              "`python3 tools/vegajet_fit.py --help` or `vegajet plan <model> "
-                                              "--cards <spec> --json` for the CPU estimates meanwhile.",
+            };
+            auto not_configured = [&](const char* what) {
+                return UiBody{501, error_json(std::string(what) + " is not configured on this server; use the CLI "
+                                                                  "for the same numbers",
                                               "not_implemented")};
+            };
+            UiBody body;
+            if (plan_post) {
+                if (!opt.plan_post) {
+                    body = not_configured("the plan data source");
+                } else {
+                    PlanRequest plan_req;
+                    std::string err;
+                    const int status = parse_plan_request(req.body, plan_req, err);
+                    body = status ? UiBody{status, error_json(err, "invalid_request_error")}
+                                  : run(opt.plan_post, plan_req);
+                }
+            } else if (path == "/vj/v1/rig" || path == "/vj/v1/plan") {
+                const UiHandler& handler = path == "/vj/v1/rig" ? opt.rig_json : opt.plan_json;
+                body = handler ? run(handler, ureq)
+                               : not_configured(path == "/vj/v1/rig" ? "the rig data source" : "the plan data source");
+            } else if (path == "/vj/v1/advisor") {
+                body = opt.advisor_json ? run(opt.advisor_json, ureq) : not_configured("the advisor data source");
             } else if (path == "/vj/v1/logs") {
                 const size_t since = query_uint(query, "since", 0, 0, UINT64_MAX);
                 const size_t limit = query_uint(query, "limit", 200, 1, kLogRingCapacity);
@@ -623,29 +755,29 @@ struct OpenAiServer::Impl {
                 logs += "]}";
                 body = UiBody{200, std::move(logs)};
             } else {
-                respond(fd, error_response(404, "not found", ka), ka);
+                respond(fd, error_response(404, "not found", ka, {}, origin), ka);
                 return;
             }
-            std::string resp = http_response(body.status, "application/json", body.json, ka,
-                                             "Cache-Control: no-store\r\n");
+            std::string resp =
+                http_response(body.status, "application/json", body.json, ka, "Cache-Control: no-store\r\n", origin);
             if (req.method == "HEAD") resp.resize(resp.size() - body.json.size());
             respond(fd, std::move(resp), ka);
             return;
         }
         if (path == "/metrics" && opt.metrics_text) {
             if (req.method != "GET" && req.method != "HEAD") {
-                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET\r\n"), ka);
+                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET\r\n", origin), ka);
                 return;
             }
             const std::string body = opt.metrics_text();
-            std::string resp = http_response(200, "text/plain; version=0.0.4; charset=utf-8", body, ka);
+            std::string resp = http_response(200, "text/plain; version=0.0.4; charset=utf-8", body, ka, {}, origin);
             if (req.method == "HEAD") resp.resize(resp.size() - body.size());
             respond(fd, std::move(resp), ka);
             return;
         }
         if (path == "/health" || path == "/v1/models") {
             if (req.method != "GET" && req.method != "HEAD") {
-                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET\r\n"), ka);
+                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET\r\n", origin), ka);
                 return;
             }
             std::string body;
@@ -660,7 +792,7 @@ struct OpenAiServer::Impl {
                 if (opt.context_length) body += ",\"context_length\":" + std::to_string(opt.context_length);
                 body += "}]}";
             }
-            std::string resp = http_response(200, "application/json", body, ka);
+            std::string resp = http_response(200, "application/json", body, ka, {}, origin);
             if (req.method == "HEAD") resp.resize(resp.size() - body.size());
             respond(fd, std::move(resp), ka);
             return;
@@ -670,8 +802,9 @@ struct OpenAiServer::Impl {
             auto fail = [&](int status, const std::string& msg, const std::string& extra = {}) {
                 respond(fd,
                         anth ? http_response(status, "application/json",
-                                             anthropic::error_json(anthropic::error_type(status), msg), ka, extra)
-                             : error_response(status, msg, ka, extra),
+                                             anthropic::error_json(anthropic::error_type(status), msg), ka, extra,
+                                             origin)
+                             : error_response(status, msg, ka, extra, origin),
                         ka);
             };
             if (req.method != "POST") {
@@ -704,6 +837,7 @@ struct OpenAiServer::Impl {
                 job.fd = fd;
                 job.anthropic = anth;
                 job.keep_alive = ka;
+                job.cors_origin = origin;
                 jobs.push_back(std::move(job));
             }
             auto it = conns.find(fd);
@@ -712,7 +846,7 @@ struct OpenAiServer::Impl {
             cv.notify_one();
             return;
         }
-        respond(fd, error_response(404, "not found", ka), ka);
+        respond(fd, error_response(404, "not found", ka, {}, origin), ka);
     }
 
     void on_readable(int fd) {
@@ -865,9 +999,11 @@ struct OpenAiServer::Impl {
         anthropic::SseEncoder enc("msg_" + id.substr(9), rq.model);
         bool gone = false;
         if (stream) {
-            const std::string head =
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
-                "Connection: close\r\nAccess-Control-Allow-Origin: *\r\nX-Accel-Buffering: no\r\n\r\n";
+            std::string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+                               "Connection: close\r\n";
+            if (!job.cors_origin.empty())
+                head += "Access-Control-Allow-Origin: " + job.cors_origin + "\r\nVary: Origin\r\n";
+            head += "X-Accel-Buffering: no\r\n\r\n";
             gone = !send_blocking(fd, head + (anth ? enc.start()
                                                    : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr)));
         }
@@ -968,8 +1104,9 @@ struct OpenAiServer::Impl {
             } else {
                 keep_alive = job.keep_alive;
                 send_blocking(fd, anth ? http_response(500, "application/json",
-                                                       anthropic::error_json("api_error", res.error), keep_alive)
-                                       : error_response(500, res.error, keep_alive));
+                                                       anthropic::error_json("api_error", res.error), keep_alive, {},
+                                                       job.cors_origin)
+                                       : error_response(500, res.error, keep_alive, {}, job.cors_origin));
             }
         } else {
             FinishReason fr = sm.stopped() ? FinishReason::Stop : hit_length ? FinishReason::Length : res.finish;
@@ -997,7 +1134,8 @@ struct OpenAiServer::Impl {
             } else if (anth) {
                 keep_alive = job.keep_alive;
                 const std::string body = anthropic::response_json("msg_" + id.substr(9), rq.model, msg, areason, aseq, au);
-                if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive))) keep_alive = false;
+                if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive, {}, job.cors_origin)))
+                    keep_alive = false;
             } else if (stream) {
                 ++n_streamed;
                 std::string tail = chunk("{}", finish_reason_name(fr));
@@ -1028,7 +1166,8 @@ struct OpenAiServer::Impl {
                     ",\"choices\":[{\"index\":0,\"message\":" + message +
                     ",\"finish_reason\":" + json::quote(finish_reason_name(fr)) + "}],\"usage\":" + usage +
                     ",\"timings\":" + timings + "}";
-                if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive))) keep_alive = false;
+                if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive, {}, job.cors_origin)))
+                    keep_alive = false;
             }
         }
         {

@@ -32,6 +32,10 @@ void assign(Config& c, const std::string& key, const std::string& value) {
         c.role = value;
     } else if (key == "spec_slimspec_weights")
         c.spec_slimspec_weights = value;
+    else if (key == "cors_origins")
+        // File layer only: cli/serve_cmd resolves flag > VEGAJET_CORS_ORIGINS > this key, so it is deliberately
+        // absent from the env map below.
+        c.cors_origins = value;
     else if (key == "port") {
         if (value.empty() || value.size() > 5 || value.find_first_not_of("0123456789") != std::string::npos ||
             std::stoul(value) > 65535)

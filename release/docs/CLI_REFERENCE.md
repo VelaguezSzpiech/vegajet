@@ -48,7 +48,7 @@ complete.
 Operational commands initialize common configuration before their own parsers.
 Precedence is environment > CLI > file > defaults (GPU selection retains its
 separate existing precedence below). Help/version are config-independent.
-File fields: `host`, `port`, `api_key`, `log_level`, `spec`, `role`, `spec_slimspec_weights`; strings must be double quoted.
+File fields: `host`, `port`, `api_key`, `log_level`, `spec`, `role`, `spec_slimspec_weights`, `cors_origins`; strings must be double quoted.
 When a key is set every HTTP route requires `Authorization: Bearer KEY`; invalid,
 missing or duplicate authorization headers receive a 401 JSON `VJ_UNAUTHORIZED`
 error. Empty key disables auth. TLS must be provided separately on untrusted networks.
@@ -342,9 +342,17 @@ blocks, `stop_sequences`, Anthropic error bodies), and `GET /metrics` (Prometheu
 The embedded web UI at `GET /` reads four JSON data routes on the same API key: `GET /vj/v1/rig` (the
 `doctor --report` inventory for `VJ_SYSFS_ROOT`, plus the served model id), `GET /vj/v1/plan?cards=mi50-32:3`
 (the CPU planner over the served model's GGUF metadata plus the metadata-only placement; 404 on a `--mock`
-server, 422 when the metadata is outside the reference solver), `GET /vj/v1/advisor` (501 until the VJ-214
-signed catalog is served) and `GET /vj/v1/logs?since=SEQ&limit=N` (the in-memory log tail, 512 records, with
-`Bearer` tokens and `api_key`/`token`/`secret`/`password` values redacted). See `docs/api/openapi.yaml`.
+server, 422 when the metadata is outside the reference solver) and `POST /vj/v1/plan` for the same object with an
+explicit, validated body — `{"cards":"mi50-32:3","context":8192,"tp":3}`, every field optional, unknown fields a
+400 (`goal` and `kv_bits` are not accepted yet), bodies over 4096 bytes a 413, `tp` must equal the card count of
+`cards` — `GET /vj/v1/advisor?cards=mi50-32:3&ctx=8192&limit=20` (the built-in `planner/catalog.cpp` reference
+list ranked by the same CPU planner, one explanation per entry, refused entries kept with their reason; every
+number is an estimate, the VJ-214 signed catalog is still the authority for measured scores) and
+`GET /vj/v1/logs?since=SEQ&limit=N` (the in-memory log tail, 512 records, with `Bearer` tokens and
+`api_key`/`token`/`secret`/`password` values redacted). CORS is off by default (same-origin UI, no
+`Access-Control-Allow-Origin` header); `--cors-origin` / `VEGAJET_CORS_ORIGINS` / `cors_origins` allow exact
+origins, one list, flag > env > file, and only a listed origin gets the header (preflights are answered before the
+API-key check). See `docs/api/openapi.yaml`.
 The model path is a positional argument or `--model`. The tokenizer and chat template come from the GGUF; `--mock`
 answers with a canned reply and needs no model (a GGUF given with `--gguf` supplies the tokenizer).
 
@@ -378,6 +386,7 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | `--spec MODE` | Speculative draft source: `off` (default), `suffix` (always draft from the request's suffix tree and the shared cross-request tree), `auto` (the per-step governor decides), `slimspec` (the SlimSpec draft head, a low-rank F16 sidecar run on the IR CPU interpreter). Needs `--slots > 1` on a batch path; the target verifies every draft, so output tokens are identical to `off`. `VJ_SPEC` / `spec` override. `slimspec` also needs the head file below and, to propose anything, the frozen engine's hidden-state draft hook. |
 | `--spec-slimspec FILE` | SlimSpec head sidecar (magic `VJSLIMH1`, F16 `w1`/`w2`/`u`); resolved per field as flag > `VJ_SLIMSPEC_WEIGHTS` > the `spec_slimspec_weights` config key. Absent: `--spec slimspec` exits 2. Unreadable or inconsistent: exit 1. Only `slimspec` uses it. |
 | `--role ROLE` | Node role: `both` (default: prefill and decode locally), `prefill` (prefill the prompt, sample its first token, hand the KV to a decode node) or `decode` (never prefill: wait for a shipped prefix, then decode). Needs `--slots > 1` on a batch path; without one the server notes it and runs as `both`. `VJ_ROLE` / `role` override. |
+| `--cors-origin ORIGIN` | Allow one exact browser origin (`https://host:port`, no path, no wildcard) to call this server cross-origin; repeat the flag for more. Resolved as flag > `VEGAJET_CORS_ORIGINS` > the `cors_origins` config key, and the first layer that names a list wins as a whole. Default (empty): same-origin only, no `Access-Control-Allow-Origin` header is sent. An invalid entry (wildcard, path, non-http scheme) is exit 2. |
 
 `GET /metrics` (always on) serves the Prometheus text format: request / failure / cancellation and token counters,
 TTFT, TPOT and end-to-end histograms, active batch and queue gauges, prefix-cache and MoE LRU hit rates,
@@ -467,6 +476,7 @@ Exit codes: 0 replay/help passed, 1 malformed arguments/config/trace, I/O error 
 | `VJ_ROLE` | Shared configuration / `serve` | Node role `both` / `prefill` / `decode`; overrides `--role` and the `role` file key. |
 | `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
 | `VJ_SLIMSPEC_WEIGHTS` | `serve --spec slimspec` | SlimSpec head sidecar path; overrides the `spec_slimspec_weights` config key and loses to `--spec-slimspec`. |
+| `VEGAJET_CORS_ORIGINS` | `serve` (web UI routes) | Comma-separated CORS origin allow-list (`https://host:port`), e.g. `https://ui.example:8443`. Overrides the `cors_origins` config key and loses to `--cors-origin`; unset everywhere means same-origin only, with no `Access-Control-Allow-Origin` header. |
 | `VJ_SLIMSPEC_MODE` | `serve --spec slimspec` | Draft loop policy `slim` (default; one parallel pass), `slim_dspark` (parallel backbone + sequential tail) or `slim_dloop` (a second pass when the cycle cost model pays). Unknown values are a usage error. |
 | `VEGAJET_CTX` | `plan` / `bench` / `run` auto defaults | Context tokens when `--ctx` is absent; overrides the planner tier. |
 | `VEGAJET_BATCH` | `plan` / `bench` / `run` auto defaults | Prefill chunk when `--prefill-chunk` is absent. |

@@ -90,8 +90,8 @@
     return res;
   }
 
-  async function requestJson(path) {
-    return (await request(path)).json();
+  async function requestJson(path, options) {
+    return (await request(path, options)).json();
   }
 
   function setText(id, text) {
@@ -376,14 +376,45 @@
     } catch (err) {
       tableRows($("advisor-model").tBodies[0], [["Unavailable", err.message]]);
     }
-    // The node answers 501 until VJ-214 serves the signed catalog; show its reason instead of a fake table.
+    await rankCatalog();
+  }
+
+  // GET /vj/v1/advisor: the node ranks its built-in reference catalog with the CPU planner. Fits first, then the
+  // entries the solver refuses with the reason, so the table never shows invented numbers.
+  async function rankCatalog() {
+    const cardsInput = $("advisor-cards");
+    const ctxInput = $("advisor-ctx");
+    const cards = (cardsInput && cardsInput.value.trim()) || "mi50-32:3";
+    const ctx = (ctxInput && ctxInput.value.trim()) || "8192";
+    setText("advisor-error", "");
+    const query = "?" + new URLSearchParams({ cards: cards, ctx: ctx }).toString();
     try {
-      const ranked = await requestJson(ROUTES.advisor);
-      setText("advisor-note", "Ranked catalog entries");
-      setText("advisor-detail", (ranked.entries || []).length + " entries from " + (ranked.source || "the node"));
+      const ranked = await requestJson(ROUTES.advisor + query);
+      const entries = ranked.entries || [];
+      const rows = entries.map((entry) => [
+        entry.fits ? String(entry.rank) : "—",
+        entry.family || entry.id,
+        entry.fits ? entry.quant || "—" : "no plan",
+        entry.fits ? fmt(entry.vram_gb, 2) : "—",
+        entry.fits ? fmt(entry.offload_gb, 2) : "—",
+        entry.fits ? fmt(entry.tok_s, 1) : "—",
+        entry.fits ? fmt((entry.quality || 0) * 100, 1) + "%" : "—",
+        entry.why || "",
+      ]);
+      tableRows($("advisor-rank").tBodies[0],
+        rows.length ? rows : [["—", "no catalog entries", "—", "—", "—", "—", "—", "the node returned an empty catalog"]]);
+      const fits = entries.filter((entry) => entry.fits).length;
+      setText("advisor-note",
+        ranked.recommended ? "Recommended: " + ranked.recommended : "No catalog entry fits this rig");
+      setText("advisor-detail",
+        fits + " of " + entries.length + " entries fit " + (ranked.hardware ? ranked.hardware.cards : cards) +
+        " at " + fmt(ranked.context) + " ctx · " + (ranked.source || "reference catalog") +
+        " · estimates only, nothing measured");
     } catch (err) {
-      setText("advisor-note", "Ranked catalog entries are not served by this node.");
+      tableRows($("advisor-rank").tBodies[0], [["—", "Unavailable", "—", "—", "—", "—", "—", err.message]]);
+      setText("advisor-note", "The node did not rank a catalog.");
       setText("advisor-detail", err.message);
+      setText("advisor-error", err.message);
     }
   }
 
@@ -414,9 +445,22 @@
     setText("plan-error", "");
     const input = $("plan-cards");
     const cards = (input && input.value.trim()) || "mi50-32:3";
-    const query = "?" + new URLSearchParams({ cards: cards }).toString();
+    const ctxInput = $("plan-ctx");
+    const ctx = (ctxInput && ctxInput.value.trim()) || "8192";
+    // POST /vj/v1/plan carries the slider values; a node without that route (405/501) still answers the GET form.
+    const post = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cards: cards, context: Number(ctx) }),
+    };
     try {
-      const plan = await requestJson(ROUTES.plan + query);
+      let plan;
+      try {
+        plan = await requestJson(ROUTES.plan, post);
+      } catch (err) {
+        if (err.status !== 405 && err.status !== 501) throw err;
+        plan = await requestJson(ROUTES.plan + "?" + new URLSearchParams({ cards: cards, ctx: ctx }).toString());
+      }
       tableRows($("plan-facts").tBodies[0], planFacts(plan));
       const rows = ((plan.placement && plan.placement.cards) || []).map((c) => [
         "rank " + c.rank, fmt(c.weights), fmt(c.kv), fmt(c.activations), fmt(c.workspace), fmt(c.reserve), fmt(c.total),
@@ -772,6 +816,10 @@
     $("plan-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
       loadPlan();
+    });
+    $("advisor-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      rankCatalog();
     });
 
     $("chat-form").addEventListener("submit", sendChat);

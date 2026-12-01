@@ -111,13 +111,40 @@
       <div class="page-head">
         <h1 id="advisor-title">Advisor</h1>
       </div>
-      <p class="lede">Which model fits this rig, at which quantization, and what it will cost in memory and speed.</p>
+      <p class="lede">Which model fits this rig, at which quantization, and what it will cost in memory and speed.
+        The node ranks its built-in reference catalog with the same CPU planner as the Plan page: every number is an
+        estimate over SKU tables, nothing is downloaded, nothing is measured.</p>
+      <form class="inline-form" id="advisor-form">
+        <label for="advisor-cards">Cards</label>
+        <input id="advisor-cards" type="text" value="mi50-32:3" spellcheck="false" autocomplete="off">
+        <label for="advisor-ctx">Context</label>
+        <input id="advisor-ctx" type="number" value="8192" min="512" max="1048576" step="512" inputmode="numeric">
+        <button type="submit" class="btn" id="advisor-run">Rank catalog</button>
+      </form>
       <div class="notice" role="status">
-        <strong id="advisor-note">Ranked catalog entries are not served by this build.</strong>
-        <span id="advisor-detail">The signed catalog, scoring and one-click download land with the advisor backend.
-        Until then the CLI is authoritative: <code>vegajet fit --goal coding</code> prints the recommendation for
-        this rig, and <code>python3 tools/vegajet_fit.py --help</code> lists its inputs.</span>
+        <strong id="advisor-note">Ranking the reference catalog…</strong>
+        <span id="advisor-detail"></span>
       </div>
+      <h2>Recommendations</h2>
+      <div class="table-wrap">
+        <table id="advisor-rank">
+          <caption class="visually-hidden">Catalog entries ranked for this rig by the CPU planner</caption>
+          <thead>
+            <tr>
+              <th scope="col">Rank</th>
+              <th scope="col">Model</th>
+              <th scope="col">Quant</th>
+              <th scope="col">VRAM GB</th>
+              <th scope="col">Offload GB</th>
+              <th scope="col">tok/s</th>
+              <th scope="col">Quality</th>
+              <th scope="col">Why</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="hint" id="advisor-error" role="alert"></p>
       <h2>Served model</h2>
       <div class="table-wrap">
         <table id="advisor-model">
@@ -136,11 +163,14 @@
         <h1 id="plan-title">Plan</h1>
       </div>
       <p class="lede">Per-card memory split: weights, KV cache, workspace and host offload, plus the quality and speed
-        trade-offs of the current plan. The numbers come from the node's <code>GET /vj/v1/plan</code>: the CPU
-        planner over the served model's metadata, with an estimated (never measured) card inventory.</p>
+        trade-offs of the current plan. The numbers come from the node's <code>POST /vj/v1/plan</code> (the same
+        object <code>GET /vj/v1/plan?cards=</code> returns): the CPU planner over the served model's metadata, with
+        an estimated (never measured) card inventory.</p>
       <form class="inline-form" id="plan-form">
         <label for="plan-cards">Cards</label>
         <input id="plan-cards" type="text" value="mi50-32:3" spellcheck="false" autocomplete="off">
+        <label for="plan-ctx">Context</label>
+        <input id="plan-ctx" type="number" value="8192" min="512" max="1048576" step="512" inputmode="numeric">
         <button type="submit" class="btn" id="plan-run">Plan</button>
       </form>
       <h2>Plan</h2>

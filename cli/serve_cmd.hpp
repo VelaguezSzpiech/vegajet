@@ -43,6 +43,7 @@ struct ServeConfig : Config {
     std::string hsaco_dir;
     std::string request_log;      // --request-log: JSONL record per request (no prompt / completion text)
     std::string spec_slimspec;    // --spec-slimspec: SlimSpec head sidecar (flag layer of the head-file resolution)
+    std::vector<std::string> cors_origin_flags;  // --cors-origin, repeatable (flag layer of the CORS allow-list)
     bool metrics_hw = false;      // --metrics-hw: GPU sysfs telemetry (read-only) in GET /metrics
     bool dry_run = false;         // --dry-run: print auto defaults and exit before tokenizer/engine
     bool ctx_given = false, slots_given = false;
