@@ -551,7 +551,7 @@ manifest records `quality_estimate` so the gate can tell which claim is being ma
 **Sources:** the measurement table is `README.md` (opt-in levers) · `docs/specs/AUTOPACK.md` (pack/plan contract) ·
 `v13/dot8-planner` (`tests/test_v13_dot8_promo.cpp` for the measured-bandwidth law)
 
-### 3.8 Done in branch `p/vj304` (CPU; no rig run)
+### 3.8 Done in branches `p/vj304` and `p/vj304-mat` (CPU; no rig run)
 
 Format layer, quality gate and the AutoPack per-tensor fallback are implemented; nothing was imported from
 `feat/v1.3-tpn` / `v13/dot8-planner` — its lossless IQ3_XXS/IQ2_S re-code is a different layout from the affine
@@ -567,16 +567,49 @@ from this tree's existing TCC layer instead (`pack_tcc_deswizzled`, `repack_tcc_
 | AutoPack | `core/autopack/placement.*` | `plan_sub4(placement, Sub4Mode::{Off,Q3,Q2Capacity})`: routed experts only, triggered by a source-byte overflow, packed byte accounting, `capacity mode` in text+JSON, fail-closed refusals |
 | Tests | `tests/test_sub4_quality.cpp`, `tests/test_sub4_autopack.cpp`, `cmake/lanes/vj304.cmake` | per-group error bounds (uniform/gaussian/heavy-tailed/spiked/offset), Q3<Q2, registry cross-check, dot vs dequant, XOR round trip, refusals; planner byte sizes 112/80 B per 256-wide row, 7184/5136 B per 64-row expert, refusals |
 
-Exact next step (C304-1/2 remainder, still CPU):
+**Done in branch `p/vj304-mat`: CPU streaming follow-up.**
 
-1. `quant_registry`: `NativeTensor` gains a `PackedVjSub4` member + `convert_requant_sub4`, and
-   `UnpackerRegistry` accepts the two formats as hook targets — then `pack::materialize` can emit
-   `qs`/`dm` planes and the `.vjpack` tensor record can carry `{fmt, group, xor, bits}` while the placement
-   JSON stays source-byte-accounted (`pack::materialize` refuses any other format today).
-2. Take the measured-bandwidth promotion law from `v13/dot8-planner` (`plan_dot8_promotion`,
-   `tests/test_v13_dot8_promo.cpp`) as the *when*, and `plan_sub4` here as the *if it does not fit* fallback.
-3. Rig (C304-5/6): `vj_sub4_quality` on the real model per routed role (KLD + `vj-eval`), then the e2e A/B —
-   `ops/rig_jobs/MANUAL_RUN.sh` carries `skip VJ-304` until then.
+- `vegajet plan --sub4 q3|q2-capacity --write-pack model.vjpack` serializes an applied, fitting fallback
+  even when the source placement overflows. Source-fitting plans stay source-format; a fallback that still
+  overflows refuses the write. No automatic bandwidth promotion is enabled.
+- `Placement::to_json(&sub4)` keeps slice `bytes` / `source_offset` as source extents, but card `weights` /
+  `total` as packed residency. Each converted slice carries `format`, `group:64`, `bits:3|2`, `xor:false`,
+  and `planned_bytes`; the placement carries explicit `capacity_mode` for Q2. Host/cut experts retain source
+  bytes. This remains a v2 metadata/identity envelope, not an on-disk native-weight payload or serving ABI.
+- `pack::materialize` directly calls the existing row-wise sub4 encoder (no `NativeTensor` registry detour).
+  Its preflight checks geometry, role, group/bits/XOR, packed accounting and explicit Q2 capacity mode before
+  any sink call. Each bounded chunk emits dense `qs` and `dm` planes with offsets/lengths/row strides plus
+  group/bits/XOR metadata, per-buffer SHA-256 and per-rank FNV-1a. Each chunk has a 16-byte code guard;
+  residency counts **one guard per slice**, stream byte totals/checksums include **one per chunk**.
+  Consumers must assemble planes by row/stride, not concatenate whole chunks into a tensor.
+- `vj_pack_verify` uses `core/autopack/sub4_verify.hpp` to check SHA, plane geometry and zero guards, then
+  decode first/middle/last rows of every sub4 chunk against `DecoderRegistry` source rows. It enforces
+  the documented group-64 max-error and RMSE bounds in `docs/specs/VJQ_SUB4.md` §5 and prints
+  `sub4_sampled_rows`. The scratch is one decoded source row plus one decoded output row and packed row;
+  this is a sampled CPU quality gate, not full-model KLD, a content identity, GPU upload or authorization.
+- `promote_sub4_q3(q3_bw, q4_bw, kld, kld_budget, routed_expert, enabled=false)` is a pure, default-off gate:
+  finite positive measurements from the same shape/M bucket, strict ratio `> 3.5/4.5`, nonnegative finite
+  KLD/budget and `KLD <= budget`, routed experts only. No Q2 speed promotion and no fabricated bandwidth defaults.
+- `test_sub4_pack` exercises a synthetic, genuinely 32 MiB expert tensor through both CLI fallback modes,
+  pack serialization, streaming, the real verifier, malformed-field refusals before sinks, corrupted sampled
+  codes with recomputed SHA, guards/strides, and repeated byte/SHA/FNV stability. Global allocation tracking
+  includes throwing/array/nothrow new/delete pairs (ASan-safe); with a 1 MiB work budget, observed maximum
+  tracked live heap was 27,204 bytes and largest allocation 10,752 bytes. The verifier sampled 1,536 rows
+  per format. Release and ASan/UBSan CPU round trips passed; the requested existing pack/sub4 regressions
+  are run alongside the new test. No top-level CMake or serving-dispatch files were changed.
+
+Reproduce (CPU only, targeted build):
+
+```bash
+cmake --build build-lane --target test_sub4_pack test_pack_materialize test_vjpack test_vjpack_cli vj_test_sub4_quality vj_test_sub4_autopack -j2
+ctest --test-dir build-lane -R '^(test_sub4_pack|test_pack_materialize|test_vjpack|test_vjpack_cli|vj_test_sub4_quality_cpu|vj_test_sub4_autopack_cpu)$' --output-on-failure
+```
+
+Exact next step: collect measured Q3/Q4 bandwidth by routed shape/M bucket and calibrated KLD on the rig
+before connecting the default-off promotion gate to a candidate selector. Per-tensor serving/registry hooks,
+GPU uploads and fused dispatch remain C304-3/4 work; do not infer them from CPU pack verification.
+Rig (C304-5/6): `vj_sub4_quality` on the real model per routed role (KLD + `vj-eval`), then e2e A/B —
+`ops/rig_jobs/MANUAL_RUN.sh` retains the existing `skip VJ-304` until those paths are implemented.
 
 ---
 

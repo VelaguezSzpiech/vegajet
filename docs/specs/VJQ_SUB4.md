@@ -122,11 +122,18 @@ seed used in the test (24×256 weights, group 64):
 (The large relative error on spiked weights is inherent: the group range is set by the outliers. It is
 still inside the declared per-group bound, which is what the gate asserts.)
 
-## 6. Not covered by this spec
+## 6. CPU pack streaming and remaining work
 
-* The measured-bandwidth promotion law (`v13/dot8-planner`) decides *when* Q3 beats Q4 on a real rig;
-  the planner here only offers the fallback once VRAM is short.
-* `UnpackerRegistry` hooks and the `.vjpack` tensor record (`{fmt, group, xor, bits}`) so the pack writer
-  can materialise the plan: `pack::materialize` still refuses `VJ_Q3_DOT8`/`VJ_Q2_DOT8` slices and
-  accounts source bytes. Exact next step is recorded in `docs/plan/TECH_PHASE_C.md` §3.8.
-* KLD / `vj-eval` on the real model — that is the rig step (`ops/rig_jobs/MANUAL_RUN.sh` `skip VJ-304`).
+* `--write-pack` applies a fitting sub4 fallback. Slice `bytes` / `source_offset` stay source-accounted;
+  slice `planned_bytes` and card weights describe packed residency. Converted slices carry
+  `{format, group:64, xor:false, bits:3|2}`; Q2 requires placement `capacity_mode:true`.
+* `pack::materialize` emits bounded `qs`/`dm` chunks with row strides, group/bits/XOR, SHA-256 per buffer
+  and FNV-1a per rank. Each chunk has a 16-byte code guard; whole-slice residency counts only one guard.
+  Consumers assemble planes by row/stride, not by concatenating chunks. XOR emission is explicitly refused.
+* `vj_pack_verify` checks geometry, SHA and guards, then first/middle/last rows of every chunk against
+  the source reference decoder within §5 bounds. Its row scratch is bounded independently of tensor height.
+  The v2 envelope remains metadata-only; streaming/verification does not imply GPU upload or serving support.
+* The measured-bandwidth/KLD promotion law is implemented as pure `promote_sub4_q3`, default off; the CLI
+  still only offers the fallback once VRAM is short. Measured shape/M-bucket selection, `UnpackerRegistry`
+  serving hooks, fused dispatch and real-model KLD / `vj-eval` remain pending. Exact next step:
+  `docs/plan/TECH_PHASE_C.md` §3.8; `ops/rig_jobs/MANUAL_RUN.sh` retains `skip VJ-304`.
