@@ -34,6 +34,15 @@ using vegajet::transport::Ticket;
 using vegajet::transport::Timeout;
 namespace st = vegajet::status;
 
+// The wall-clock ceiling below is load-sensitive: under sanitizers or -O0 a busy host can push a
+// 207 us wire hop past 20 ms. Enforce them only in optimized, unloaded-capable builds and report
+// the latency instead (same policy as tests/test_spec_cascade.cpp and tests/test_suffix_trie.cpp).
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+inline constexpr bool kTimingBuild = true;
+#else
+inline constexpr bool kTimingBuild = false;  // sanitizers / -O0: latency is reported, not enforced
+#endif
+
 inline constexpr Timeout kWait = std::chrono::seconds(3);
 
 struct RegSpec {
@@ -238,10 +247,10 @@ inline void emulated_hop(const MakeFn& make, const char* name) {
     VJ_CHECK(f.payload.size() == 256 * 1024);
     VJ_CHECK(!p.a->wait(sub.ticket, kWait).error);
     const double hop = p.a->stats().last_hop_us;
-    std::fprintf(stderr, "[%s] 256KiB over emulated 10GbE: hop=%.0fus (wire floor 207us, arrive %.0fus)\n", name, hop,
-                 arrived_us);
+    std::fprintf(stderr, "[%s] 256KiB over emulated 10GbE: hop=%.0fus (wire floor 207us, arrive %.0fus)%s\n", name, hop,
+                 arrived_us, kTimingBuild ? "" : " [ceiling not enforced: sanitizer / unoptimized build]");
     VJ_CHECK(hop >= 190.0); // never faster than the wire allows
-    VJ_CHECK(hop <= 20000.0);
+    if (kTimingBuild) VJ_CHECK(hop <= 20000.0);
 }
 
 inline void latency_visible(const MakeFn& make) {
