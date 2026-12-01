@@ -306,6 +306,11 @@ def assemble(a):
     write_readme(out, manifest)
     write_sums(out)
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    # Integrator-owned inputs that cannot be verified mechanically: recorded, not judged.
+    for row in a.allow_missing:
+        if manifest["rows"][row]["state"] == "allowed-missing" and not (a.reason or "").strip():
+            print("gate_evidence: WARNING: --allow-missing %s has no --reason; the owner sign-off is unrecorded"
+                  % row, file=sys.stderr)
     # SHA256SUMS covers MANIFEST.json too, so it is written once more after the manifest exists.
     write_sums(out)
 
@@ -455,7 +460,7 @@ def self_test():
 
     def ns(**kw):
         base = dict(gate="B", rig_results="", ci_report=[], gate_night="", extra=[], out="", repo=".", label="",
-                    version="", allow_missing=[], force=False)
+                    version="", allow_missing=[], reason="", force=False)
         base.update(kw)
         # Allow-list semantics of argparse: "a b" after one flag lands in the last list entry.
         base["allow_missing"] = [r for item in base["allow_missing"] for r in str(item).split()]
@@ -491,7 +496,7 @@ def self_test():
         rc = assemble(ns(gate="B", rig_results=str(rig), ci_report=[str(ci)], gate_night=str(gn), out=str(out),
                          repo=tmp, label="self-test %s" % home, version="0.2.0",
                          extra=["%s:B5:ui-acceptance.md" % signoff],
-                         allow_missing=["B0", "B7", "B8", "B9"]))
+                         allow_missing=["B0", "B7", "B8", "B9"], reason="self-test fixtures"))
         check(rc == EXIT_OK, "complete bundle exits 0 (B7/B8/B9/B0 allowed missing)")
         check((out / "SHA256SUMS").is_file() and (out / "MANIFEST.json").is_file(), "bundle has SHA256SUMS + MANIFEST")
         check(not verify_dir(out), "no leak survives in any copied file")
@@ -521,7 +526,7 @@ def self_test():
         check(rc3 == EXIT_USAGE, "a non-empty bundle dir without --force is refused")
         man2 = tmp / "gate-evidence" / "A"
         n = assemble(ns(gate="A", rig_results=nobody, out=str(man2), repo=tmp, label=home,
-                        allow_missing=list(GATE_ROWS["A"])))
+                        allow_missing=list(GATE_ROWS["A"]), reason="self-test fixtures"))
         m = json.loads((man2 / "MANIFEST.json").read_text())
         check(n == EXIT_OK and not leak_in(json.dumps(m)) and m["rig_results"] == "<masked>"
               and m["label"] == "@HOME@alice/vegajet",
@@ -541,6 +546,7 @@ def main(argv=None):
     ap.add_argument("--gate-night", help="GATE_NIGHT output dir (per-check logs, packages)")
     ap.add_argument("--extra", action="append", default=[], help="PATH:ROW[:NAME] artifact or owner sign-off")
     ap.add_argument("--allow-missing", action="append", default=[], help="row the owner explicitly leaves open")
+    ap.add_argument("--reason", help="why the --allow-missing rows are open (recorded in MANIFEST.json / README)")
     ap.add_argument("--out", help="bundle dir (default: <repo>/gate-evidence/<gate>)")
     ap.add_argument("--repo", default=".", help="repository root (for git HEAD)")
     ap.add_argument("--label", help="free-text label for the manifest")
