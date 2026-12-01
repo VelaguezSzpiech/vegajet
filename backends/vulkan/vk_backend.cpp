@@ -530,9 +530,18 @@ bool Backend::rope(const std::vector<float>& x, const std::vector<float>& angles
         uint64_t(rows) * (rotary / 2) != angles.size())
         return fail("rope dimensions");
     y.resize(x.size());
+    // cos/sin are evaluated here, in float exactly as ir/cpu.cpp does (std::cos/std::sin of the float angle), and the
+    // shader only multiplies. GLSL sin()/cos() lower to the device's approximate transcendentals: on MI50/RADV
+    // (v_sin_f32/v_cos_f32) their absolute error grows with the argument, and RoPE angles reach position * 1 rad, so
+    // test_vk_dense failed at q.rope (1.3e-4 off at element 40) while llvmpipe (libm) passed.
+    std::vector<float> cs(angles.size() * 2);
+    for (size_t k = 0; k < angles.size(); ++k) {
+        cs[2 * k] = std::cos(angles[k]);
+        cs[2 * k + 1] = std::sin(angles[k]);
+    }
     PushParams p{rows, width, rotary, uint32_t(split), 1};
     p.heads = heads;
-    return run(Kernel::Rope, x.data(), x.size() * 4, angles.data(), angles.size() * 4, y.data(), y.size() * 4,
+    return run(Kernel::Rope, x.data(), x.size() * 4, cs.data(), cs.size() * 4, y.data(), y.size() * 4,
                uint32_t(y.size()), p);
 }
 bool Backend::attention(const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v,

@@ -4,9 +4,10 @@ layout(local_size_x = 64) in;
 layout(std430, binding = 0) readonly buffer A {
     float x[];
 };
-// Packed per-token angles, computed from the IR RoPE initialization rules on the host.
+// Per-token (cos, sin) pairs, evaluated on the host from the IR RoPE rules (no device transcendentals: their
+// precision is implementation-defined and poor on AMD for large angles).
 layout(std430, binding = 1) readonly buffer B {
-    float angles[];
+    float cs[];
 };
 layout(std430, binding = 2) writeonly buffer C {
     float y[];
@@ -37,8 +38,8 @@ void main() {
     uint first = p.reserved != 0 ? pair : 2 * pair;
     uint second = p.reserved != 0 ? first + p.aux / 2 : first + 1;
     uint base = i - d;
-    float angle = angles[(i / (p.heads * p.cols)) * (p.aux / 2) + pair];
-    float c = cos(angle), s = sin(angle);
+    uint k = (i / (p.heads * p.cols)) * (p.aux / 2) + pair;
+    float c = cs[2 * k], s = cs[2 * k + 1];
     y[i] = (d == first ? x[base + first] * c - x[base + second] * s : x[base + first] * s + x[base + second] * c) *
            p.param;
 }
