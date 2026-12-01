@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Lane: vj309 (Vulkan compute backend, first slice: device layer + f32/Q8_0 GEMV, RMSNorm,
-# SwiGLU, softmax). Default OFF: the KFD build is unchanged and never sees this code.
+# Lane: vj309 (Vulkan compute backend + dense decoder IR correctness baseline).
+# Default OFF: the KFD build is unchanged and never sees this code.
 #
 # SPIR-V is embedded only when glslc or glslangValidator exists at configure time; without one the
 # backend still compiles and reports "no SPIR-V embedded", so the tests skip instead of failing.
@@ -8,7 +8,8 @@ option(VEGAJET_VULKAN "Build the Vulkan compute backend (dlopen loader, optional
 
 if(VEGAJET_VULKAN)
     set(VJ_VK_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_shaders")
-    set(VJ_VK_SHADERS gemv_f32 gemv_q8_0 rmsnorm_f32 swiglu softmax)
+    set(VJ_VK_SHADERS gemv_f32 gemv_q8_0 rmsnorm_f32 swiglu softmax
+        elementwise embed rope attention kv_append gemv_q4)
     set(VJ_VK_SPV_DIR "${CMAKE_CURRENT_BINARY_DIR}/vk_shaders")
     set(VJ_VK_SPV_FILES "")
     set(VJ_VK_GLSL_NAME "")
@@ -58,13 +59,14 @@ if(VEGAJET_VULKAN)
 
     add_library(vj_vk STATIC
         "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_api.cpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_backend.cpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_backend.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_executor.cpp")
     add_dependencies(vj_vk vj_vk_embed)
     target_include_directories(vj_vk PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
                                PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
                                        "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_options(vj_vk PRIVATE ${VJ_WARN})
-    target_link_libraries(vj_vk PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    target_link_libraries(vj_vk PRIVATE ${CMAKE_DL_LIBS} Threads::Threads PUBLIC vj_ir)
 
     # Oracle test: every kernel against the ir/cpu.cpp reference; returns 77 (CTest SKIP) when the
     # machine has no Vulkan device or the build embedded no SPIR-V.
@@ -78,6 +80,25 @@ if(VEGAJET_VULKAN)
     target_compile_options(test_vk_ops PRIVATE ${VJ_WARN} -UNDEBUG -ffp-contract=off)
     add_test(NAME test_vk_ops COMMAND test_vk_ops)
     set_tests_properties(test_vk_ops PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+
+    add_executable(test_vk_dense "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_dense.cpp")
+    target_link_libraries(test_vk_dense PRIVATE vj_vk)
+    target_compile_options(test_vk_dense PRIVATE ${VJ_WARN} -UNDEBUG -ffp-contract=off)
+    add_test(NAME test_vk_dense COMMAND test_vk_dense)
+    set_tests_properties(test_vk_dense PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+
+    add_test(NAME test_vk_no_icd COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_no_icd.py"
+        "$<TARGET_FILE:test_vk_ops>" "$<TARGET_FILE:test_vk_dense>")
+    set_tests_properties(test_vk_no_icd PROPERTIES TIMEOUT 60)
+
+    find_program(VJ_PWSH NAMES pwsh)
+    if(VJ_PWSH)
+        add_test(NAME test_vk_windows_qualification_records
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vj310_script.py"
+                "${VJ_PWSH}" "${CMAKE_CURRENT_SOURCE_DIR}/ops/rig_jobs/VJ-310.ps1" "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(test_vk_windows_qualification_records PROPERTIES TIMEOUT 120)
+    endif()
 
     # spirv-val gate: every module must validate for the Vulkan 1.2 target.
     find_program(VJ_VK_SPIRV_VAL NAMES spirv-val)

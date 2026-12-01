@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build-vk -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DVEGAJET_CPU_ONLY=ON -DVEGAJET_VULKAN=ON -DCMAKE_CXX_FLAGS=-Werror
       - name: Build backend and oracle test
-        run: cmake --build build-vk -j"$(nproc)" --target vj_vk test_vk_ops
+        run: cmake --build build-vk -j2 --target vj_vk test_vk_ops test_vk_dense
       - name: Device inventory (recorded, not asserted)
         continue-on-error: true
         run: vulkaninfo --summary
@@ -41,15 +41,15 @@ jobs:
           set -euo pipefail
           icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           echo "ICD: $icd"
-          set +e
-          VK_ICD_FILENAMES="$icd" ./build-vk/test_vk_ops
-          rc=$?
-          set -e
-          if [ "$rc" -eq 77 ]; then
-            echo "::error::test_vk_ops skipped: lavapipe is not usable in this job (see the ICD line above)"
-            exit 1
-          fi
-          exit "$rc"
+          for test in test_vk_ops test_vk_dense; do
+            if VK_ICD_FILENAMES="$icd" "./build-vk/$test"; then
+              echo "$test executed on lavapipe"
+            else
+              rc=$?
+              echo "::error::$test failed or skipped on the required lavapipe runner (rc=$rc)"
+              exit 1
+            fi
+          done
       - name: ctest report for the rest of the suite
         if: always()
         continue-on-error: true

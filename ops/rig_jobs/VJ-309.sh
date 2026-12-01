@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# VJ-309 rig job list -- Vulkan compute backend, first slice (device layer + f32 GEMV, Q8_0 GEMV,
-# RMSNorm, SwiGLU, softmax).
+# VJ-309 rig job list -- kernel oracles plus full synthetic dense decoder IR/cache parity.
 #
 # The CPU/lavapipe half of VJ-309 is covered by CI (.github/workflows/vulkan.yml). These jobs are the
 # RADV half: the same oracles on the reference gfx906 cards through the real AMD driver, which is the
@@ -12,7 +11,7 @@
 #   * build once with the Vulkan backend on, from this checkout:
 #       cmake -S . -B build-vk -G Ninja -DCMAKE_BUILD_TYPE=Release \
 #             -DVEGAJET_CPU_ONLY=OFF -DVEGAJET_VULKAN=ON -DVEGAJET_GFX_ARCH=gfx906
-#       cmake --build build-vk -j"$(nproc)" --target test_vk_ops
+#       cmake --build build-vk -j2 --target test_vk_ops test_vk_dense
 #     (VEGAJET_CPU_ONLY=OFF is not required by the Vulkan backend itself; it builds the KFD side too
 #      so the RADV and KFD token comparisons in VJ-310 can use one binary tree.)
 #     Override the build directory with VJ309_BUILD=/path/to/build-vk.
@@ -33,8 +32,9 @@ set -euo pipefail
 REPO=${REPO:-$(cd "$(dirname "$0")/../.." && pwd)}
 BUILD=${VJ309_BUILD:-$REPO/build-vk}
 ORACLE=$BUILD/test_vk_ops
+DENSE=$BUILD/test_vk_dense
 
-if [[ ! -x $ORACLE ]]; then
+if [[ ! -x $ORACLE || ! -x $DENSE ]]; then
     echo "STOP: $ORACLE is not built. Configure with -DVEGAJET_VULKAN=ON (see the header) first." >&2
     exit 2
 fi
@@ -49,6 +49,12 @@ tools/rig_queue.sh --cards 0 --label vj309-oracle-card0 -- "$ORACLE"
 # of the two cards is a driver/queue artefact, not a kernel error, and must be recorded as such.
 # Pass: exit 0 with "ok: 5 kernels match ir/cpu.cpp" and an MI50 device line.
 tools/rig_queue.sh --cards 1 --label vj309-oracle-card1 -- "$ORACLE"
+
+# Dense decoder jobs -- full prefill, five cached decode steps, Q4 planner formats.
+# Pass: rc=0, "ok: Vulkan dense decoder suite passed", RADV device, 0 UE/DE (not lavapipe).
+tools/rig_queue.sh --cards 0 --label vj309-dense-card0 -- "$DENSE"
+# Pass: same dense parity suite on MI50; attach device line and queue JSON.
+tools/rig_queue.sh --cards 1 --label vj309-dense-card1 -- "$DENSE"
 
 # Job 3 -- capability record for the VJ-310 qualification file (device name, driver version, api
 # version, push-constant and storage-buffer limits that the backend asserts at init).

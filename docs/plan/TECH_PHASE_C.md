@@ -1306,7 +1306,43 @@ return an error (the backend now checks the module magic itself and fails cleanl
 a driver garbage); and the Q8_0 weight upload was not padded to a 32-bit word, so the last block's
 final word read past the buffer and the driver's robustness rules zero-filled it.
 
-Exact next step: C309-4 — `mv_q4_dot8` with `dot4add_i8packed` plus the IMAD fallback. The two
+### Done in branch — VJ-309 second correctness slice / VJ-310 owner job
+
+- Six additional portable shaders: add/mul (including dense bias), embedding gather,
+  partial/interleaved/split-half RoPE, stable causal GQA attention with position offset,
+  optional window/sinks, explicit KV append, and Q4 dequantizing GEMV.
+- `backends/vulkan/vk_executor.*` executes validated dense IR with complete SSA traces,
+  strict bindings and transactional IR state. Arithmetic dispatches Vulkan; there is no
+  CPU-interpreter fallback. Default and linear RoPE are supported; other scaling and MoE
+  fail closed. View/effect operations and transfers remain host bookkeeping.
+- Q4 upload adapters preserve Q4_0, native planner `PackedVjQ4Dot8` signed nibble order,
+  and padded `PackedVjQ4A8` code/scale planes. They use canonical 20-byte upload blocks,
+  not a new disk format. FWHT64 DOT8 is explicitly refused. Q4_K disk decoding and
+  integer-dot acceleration are not implemented here.
+- `test_vk_dense`: a complete synthetic embedding-to-probabilities decoder layer,
+  every intermediate vs `ir/cpu.cpp`, five incremental cached decode steps vs both CPU
+  decode and causal prefill, all three Q4 formats (32/64-wide rows), partial/linear RoPE,
+  attention masks/windows/sinks/offsets and invalid-binding/state-rollback checks.
+  Float tolerance is `3e-5 + 3e-4 * abs(reference)`, not a bit-exact token qualification.
+  The frozen IR has no append op: decode deliberately runs projection IR, explicit Vulkan
+  cache append, then attention/FFN IR with cache inputs. No IR contract was changed.
+- Observed on local Mesa lavapipe 25.2.8 / LLVM 20.1.2: old kernel oracle, dense suite
+  and all eleven SPIR-V modules pass. Build is Release CPU-only + Vulkan with `-Werror`,
+  targeted `-j2`; ordinary no-ICD execution returns skip 77. CI directly runs both
+  oracles and treats skip as failure on its mandatory lavapipe runner.
+- `ops/rig_jobs/VJ-309.sh` includes dense RADV parity jobs. `VJ-310.ps1` captures private
+  Windows caps/driver information, checks real 129-token KFD/Vulkan record identities,
+  >=50% decode rate, >=600-second soak and Windows reset events; missing native engine
+  or real records remains skip 77. Offline record validation is regression tested,
+  including malformed/failed evidence, and never qualifies hardware.
+  `MANUAL_RUN.sh` marks `hw:radeon-vii-windows` explicitly. No Windows/RADV execution,
+  performance, model-backed inference or hardware-support claim is made by this slice.
+
+Exact next step: wire model-backed dense decode/bench and a native Windows loader/build;
+run the queued RADV parity jobs before optimizing persistent device-resident buffers,
+integer-dot Q4 and tiled attention. Owner Windows qualification remains pending.
+
+Prior planned optimization: C309-4 — `mv_q4_dot8` with `dot4add_i8packed` plus the IMAD fallback. The two
 pipelines are selected by probing `VK_KHR_shader_integer_dot_product` (and the
 `shaderIntegerDotProduct` feature bit) at device creation, the oracle is exact int32 equality on 4 k
 random blocks, and the caps table (`Caps::int_dot`) gets its first real consumer. `test_vk_caps`

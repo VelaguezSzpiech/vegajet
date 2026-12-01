@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// First Vulkan compute slice: device layer plus the five core kernels (f32 GEMV, Q8_0 GEMV,
-// RMSNorm, SwiGLU, softmax).
+// Correctness-first Vulkan compute: core kernels plus dense decoder IR operations.
 //
-// Scope of this slice (VJ-309 / C309-2..C309-3): every buffer is host-visible and host-coherent,
+// Correctness slices (VJ-309): every buffer is host-visible and host-coherent,
 // one buffer object per operand, one dispatch per call, no pipeline cache persistence and no
 // tiled/persistent kernels. It is the correctness baseline a lavapipe oracle can check; the
 // bandwidth work (suballocation, staging, pipelined batches) belongs to C309-4+.
@@ -18,16 +17,47 @@
 namespace vj::vk {
 
 // Kernel order is the shader order in vk_spirv_gen.h; do not reorder one without the other.
-enum class Kernel : uint32_t { GemvF32 = 0, GemvQ8 = 1, RmsNorm = 2, SwiGlu = 3, Softmax = 4, Count = 5 };
+enum class Kernel : uint32_t {
+    GemvF32,
+    GemvQ8,
+    RmsNorm,
+    SwiGlu,
+    Softmax,
+    Elementwise,
+    Embed,
+    Rope,
+    Attention,
+    KvAppend,
+    GemvQ4,
+    Count
+};
 
 inline constexpr const char* kernel_name(Kernel k) {
     switch (k) {
-        case Kernel::GemvF32: return "gemv_f32";
-        case Kernel::GemvQ8: return "gemv_q8_0";
-        case Kernel::RmsNorm: return "rmsnorm_f32";
-        case Kernel::SwiGlu: return "swiglu";
-        case Kernel::Softmax: return "softmax";
-        case Kernel::Count: break;
+    case Kernel::GemvF32:
+        return "gemv_f32";
+    case Kernel::GemvQ8:
+        return "gemv_q8_0";
+    case Kernel::RmsNorm:
+        return "rmsnorm_f32";
+    case Kernel::SwiGlu:
+        return "swiglu";
+    case Kernel::Softmax:
+        return "softmax";
+    case Kernel::Elementwise:
+        return "elementwise";
+    case Kernel::Embed:
+        return "embed";
+    case Kernel::Rope:
+        return "rope";
+    case Kernel::Attention:
+        return "attention";
+    case Kernel::KvAppend:
+        return "kv_append";
+    case Kernel::GemvQ4:
+        return "gemv_q4";
+    case Kernel::Count:
+        break;
     }
     return "?";
 }
@@ -53,7 +83,7 @@ bool shaders_embedded();
 const char* shader_tool();
 
 class Backend {
-public:
+  public:
     Backend();
     ~Backend();
     Backend(const Backend&) = delete;
@@ -82,7 +112,23 @@ public:
     // Per-row softmax with max subtraction.
     bool softmax_f32(const float* x, float* y, uint32_t rows, uint32_t cols);
 
-private:
+    // Correctness-first dense helpers. All lengths are checked before dispatch.
+    bool elementwise(const std::vector<float>&, const std::vector<float>&, std::vector<float>&, bool multiply = false);
+    bool embed(const std::vector<uint32_t>&, const std::vector<float>&, std::vector<float>&, uint32_t vocab,
+               uint32_t width);
+    bool rope(const std::vector<float>&, const std::vector<float>& angles, std::vector<float>&, uint32_t rows,
+              uint32_t heads, uint32_t width, uint32_t rotary, bool split_half);
+    bool attention(const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v,
+                   std::vector<float>& y, uint32_t rows, uint32_t heads, uint32_t kv_heads, uint32_t width,
+                   uint32_t tokens, uint32_t offset, float scale, bool causal, uint32_t window = 0,
+                   const std::vector<float>& sinks = {});
+    bool kv_append(const std::vector<float>& old_data, const std::vector<float>& new_data, std::vector<float>&);
+    // Canonical upload blocks: fp16 d, fp16 m, 16 code bytes per 32 weights.
+    // format 0: Q4_0 low/high halves, 1: native signed DOT8 consecutive nibbles,
+    // 2: native Q4_A8 low/high halves (d*q + m). No activation quantization.
+    bool gemv_q4(const std::vector<uint8_t>&, const float* x, float* y, uint32_t rows, uint32_t cols, uint32_t format);
+
+  private:
     struct Buffer {
         api::VkBuffer handle = 0;
         api::VkDeviceMemory memory = 0;
@@ -95,6 +141,7 @@ private:
         uint32_t aux = 0;
         uint32_t reserved = 0;
         float param = 0.0f;
+        uint32_t heads = 0, kv_heads = 0, tokens = 0, offset = 0, window = 0, flags = 0;
     };
 
     bool fail(const std::string& why);
@@ -104,6 +151,9 @@ private:
     void destroy_buffer(Buffer& buffer);
     bool ensure_pipeline(Kernel kernel);
     bool dispatch(Kernel kernel, Buffer& a, Buffer& b, Buffer& c, uint32_t groups, const PushParams& params);
+
+    bool run(Kernel, const void* a, uint64_t a_bytes, const void* b, uint64_t b_bytes, void* y, uint64_t y_bytes,
+             uint32_t invocations, const PushParams&);
 
     api::Fn fn_{};
     void* library_ = nullptr;

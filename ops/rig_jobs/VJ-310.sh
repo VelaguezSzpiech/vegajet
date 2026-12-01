@@ -38,7 +38,7 @@ done
 if (( missing )); then
     echo "STOP: VJ-310 has nothing to queue yet -- see the prerequisite list in this file." >&2
     echo "      The Vulkan end-to-end path (C309-6/C309-7) and its bench binary are not in this branch:" >&2
-    echo "      VJ-309 landed the device layer and the five core kernels only." >&2
+    echo "      VJ-309 has synthetic dense IR parity, not a model-backed e2e bench or native Windows engine." >&2
     exit 2
 fi
 
