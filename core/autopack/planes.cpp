@@ -473,9 +473,14 @@ Manifest plan(const GgufFile& f, const PlanOptions& po) {
     m.n_embd = arch_u32(f, "embedding_length");
     m.n_head = arch_u32(f, "attention.head_count");
     m.n_head_kv = arch_u32(f, "attention.head_count_kv");
+    // The runner takes n_ff_exp from <arch>.expert_feed_forward_length (models/ornith/ornith_loader.cpp:121) and
+    // splits the shared expert by it too (ornith_gpu.cpp:1471-1485). ffn_gate_exps is [cols = D, rows = n_ff,
+    // n_expert], so the tensor's n_ff is ne[1] - not ne[0], which is D (the identity fixture had both equal).
     if (const auto* exps = f.tensor("blk.0.ffn_gate_exps.weight")) {
-        if (exps->n_dims != 3 || !exps->ne[0] || exps->ne[0] > UINT32_MAX) refuse("unsupported routed-expert stack");
-        m.n_ff_exp = uint32_t(exps->ne[0]);
+        if (exps->n_dims != 3 || !exps->ne[1] || exps->ne[1] > UINT32_MAX) refuse("unsupported routed-expert stack");
+        m.n_ff_exp = arch_u32(f, "expert_feed_forward_length", false);
+        if (!m.n_ff_exp) m.n_ff_exp = uint32_t(exps->ne[1]);
+        if (m.n_ff_exp != exps->ne[1]) refuse("expert_feed_forward_length disagrees with ffn_gate_exps rows");
     }
     m.ssm_state = arch_u32(f, "ssm.state_size", false);
     m.ssm_groups = arch_u32(f, "ssm.group_count", false);
@@ -582,8 +587,12 @@ Manifest plan(const GgufFile& f, const PlanOptions& po) {
                     // ornith_gpu.cpp:1793-1795: attn_output takes all D rows with the rank's contiguous q-head
                     // column window.
                     const auto& ao = *need(f, p + "attn_output.weight");
-                    if (ao.ne[0] != D) refuse(p + "attn_output.weight is not D wide");
-                    check_decoder(ao.type, D, ao.name);
+                    // [rows = D, cols = n_q_heads * head_dim]: in Ornith 3072 x 8192. The column window is the
+                    // rank's q heads, so the source row width is ne[0], not D (the identity fixture had both equal).
+                    if (ao.n_dims < 2 || ao.ne[1] != D) refuse(p + "attn_output.weight does not have D rows");
+                    if (uint64_t(aq.begin + aq.size()) * 256u > ao.ne[0])
+                        refuse(p + "attn_output.weight is narrower than the rank's q-head window");
+                    check_decoder(ao.type, ao.ne[0], ao.name);
                     B b(ao, Target::Trunk, NativeFormat::VjQ4A8, "attn_output", il);
                     b.one(rank, 0, D, aq.begin * 256u, aq.size() * 256u);
                     owned.push_back(b.finish());

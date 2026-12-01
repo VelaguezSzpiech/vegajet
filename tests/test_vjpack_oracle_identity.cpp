@@ -37,13 +37,13 @@ constexpr char kOracleSha256[] = "d65a6aab6f92cbdd8fb0ad98cf452f5b25c855a49b43ed
 // --------------------------------------------------------------------------------------------- synthetic source
 constexpr uint32_t D = 3072;           // embedding_length; select_tcc_layout takes the swizzled branch for C/2 and C
 constexpr uint32_t BLOCKS = 2;
-constexpr uint32_t HEAD = 12, KV = 4;  // 3 q heads per kv head: 6 q / 2 kv heads per rank at tp=2
+constexpr uint32_t HEAD = 8, KV = 2;   // q width 8*256 = 2048 != D (Ornith: 32*256 = 8192 != 3072): catches row/column mix-ups
 // GDN: 2 k groups (1 per rank), 4 v heads (2 per rank), state 64. ssm_alpha/ssm_beta are [64, 4] - the runner
 // passes gdn_v_heads[g] (head ids 0..nk-1 = 0..1) as ROW ids (:1775-1776), so rank 0 reads source rows 0..1.
 constexpr uint32_t SSM_STATE = 64, SSM_GROUPS = 2, SSM_V_HEADS = 4;
 // tp=2 is the runner's asymmetric split: split_rows(vocab, bw) (ornith_gpu.cpp:1463) apportions
 // vocab/32 units, so the vocab and ff widths must be multiples of 32 rows per rank.
-constexpr uint32_t VOCAB = 512, FF_EXP = 3072;  // 32 rows per 32-unit: 256 vocab rows / 1536 ff rows per rank at tp=2
+constexpr uint32_t VOCAB = 512, FF_EXP = 1024;  // FF_EXP != D (Ornith 1024 vs 3072): 512 ff rows per rank at tp=2
 // Source rows each rank's row map addresses: attn_qkv is 3 x k-groups x state per rank, attn_gate is one row
 // per value head (2 per k group at tp=2), and ssm_alpha/ssm_beta are indexed by head id 0..nk-1 (:1775-1776).
 constexpr uint32_t GDN_QKV_ROWS = (2u * SSM_GROUPS + SSM_V_HEADS) * SSM_STATE;     // 512 rows: q,k (K*S each) + v (V*S)
