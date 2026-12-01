@@ -686,6 +686,12 @@ at startup with `unexpected memory mapping`; this is not a race-clean result.
 TSan intercepts mlock as a successful no-op, so only its pin-refusal subtest is
 explicitly skipped there; the ordinary build verifies actual mlock refusal.
 AVX-512 is unavailable on this host and is explicitly skipped in both builds.
+ASan/UBSan with `ASAN_OPTIONS=detect_leaks=1` also passes `cpu_ring_backend`.
+ASan likewise intercepts mlock/munlock as successful no-ops; this test executable
+alone overrides those symbols with direct Linux syscalls in address-sanitized
+builds, preserving the real zero-memlock-limit refusal check. The child accepts
+only the backend's specific mlock failure, not an unrelated runtime error.
+Release `cpu_ring_backend`, `cold_unpack` and `cold_spill` remain the CPU gate.
 
 **Exact next step / rig blocker:** approve the stacked contract, then supply a
 reviewed KFD register-borrowed-arena adapter and real SDMA completion qualifier.

@@ -11,11 +11,24 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifndef __has_feature
 #define __has_feature(x) 0
+#endif
+#if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
+// ASan's mlock/munlock interceptors report success without touching the kernel.
+// Override them only in this test executable so the backend's actual pinning
+// call still exercises RLIMIT_MEMLOCK refusal, rather than skipping the check.
+extern "C" int mlock(const void* address, size_t bytes) noexcept {
+    return static_cast<int>(syscall(SYS_mlock, address, bytes));
+}
+extern "C" int munlock(const void* address, size_t bytes) noexcept {
+    return static_cast<int>(syscall(SYS_munlock, address, bytes));
+}
 #endif
 using namespace vegajet;
 using offload::CpuRingBackend;
@@ -234,7 +247,9 @@ void pin_refusal() {
         rlimit limit{0, 0};
         if (setrlimit(RLIMIT_MEMLOCK, &limit)) _exit(2);
         try { CpuRingBackend b({1, width * 8, 1}); }
-        catch (const std::runtime_error&) { _exit(0); }
+        catch (const std::runtime_error& error) {
+            _exit(std::strcmp(error.what(), "CPU ring mlock (no pageable fallback)") == 0 ? 0 : 4);
+        }
         _exit(3); // Pinning refusal must never degrade to pageable storage.
     }
     int result = 0;
