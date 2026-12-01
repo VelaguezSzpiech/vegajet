@@ -7,28 +7,42 @@
 // and checks every returned expert vector against the CPU scalar reference. The H2D
 // leg goes through the GPU (VRAM -> CPU is the D2H leg); neither is a host memcpy.
 //
-// Honest scope: the return leg is the runtime's transfer primitive, a compute-kernel
-// copy (kfd_memcpy_u32 on an AQL queue). The VJ-208 script forbids *calling* that
-// SDMA, so the JSON reports `"return_engine": "compute-copy"` and
-// `"sdma_qualified": false`. It never prints `sdma_return_gb_s`, so a qualifier that
-// reads bandwidth cannot mistake this for the SDMA number. A real SDMA queue
-// (AMDKFD_IOC_CREATE_QUEUE, KFD_IOC_QUEUE_TYPE_SDMA + SDMA packet format) is the
-// remaining gap and is a runtime change, not a bench change.
+// Everything device-side goes through VegaJet's own KFD runtime (core/kfd_device.hpp):
+// no HIP/ROCm runtime is linked or called (cmake/lanes/vj208.cmake refuses to build a
+// binary that needs one). The card is the first device of the runtime's enumeration,
+// i.e. first in the topology order core/gpu_select.cpp defines after VJ_GPU_DEVICES
+// filtering - the same selection `vegajet --gpu list` shows and every other KFD tool
+// uses. Host memory is the backend's mlock'ed arena registered through
+// Device::register_userptr_pinned (a USERPTR BO the runtime never takes ownership of),
+// VRAM is the runtime's arena, and both legs copy through the runtime's own transfer
+// primitive, kfd_memcpy_u32 of vj_kfd_base.hsaco, on the runtime's AQL queue.
+//
+// Honest scope: the return leg is that compute-kernel copy, not an SDMA queue. The
+// VJ-208 script forbids *calling* it SDMA, so the JSON reports
+// `"return_engine": "compute-copy"` and `"sdma_qualified": false`. It never prints
+// `sdma_return_gb_s`, so a qualifier that reads bandwidth cannot mistake this for the
+// SDMA number. A real SDMA queue (AMDKFD_IOC_CREATE_QUEUE, KFD_IOC_QUEUE_TYPE_SDMA +
+// SDMA packet format) is the remaining gap and is a runtime change, not a bench change.
 //
 // Output: one JSON object on stdout (the harness's bench_json path) with
 // acquired/released/registration_count/unregister_count, per-request slot latencies,
-// and bandwidth_gb_s for the returned bytes.
-#include "core/kfd_runtime.hpp"
+// and bandwidth_gb_s for the returned bytes. A failure prints one `VJ208 bench FAIL`
+// line on stderr and exits 1; a host without a usable KFD device prints
+// `VJ208 bench SKIP` and exits 77.
+//
+// Usage: vj208_offload_bench [<kfd-sdma|golden-perf>]   (default: $VJ208_MODE, else kfd-sdma)
+#include "core/gpu_select.hpp"
+#include "core/kfd_device.hpp"
 #include "core/offload/cpu_ring_backend.hpp"
-#include "include/vegajet/kfd.h"
 
 #include <algorithm>
+#include <limits>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <functional>
 #include <memory>
 #include <random>
@@ -38,14 +52,11 @@
 #include <unistd.h>
 #include <vector>
 
-#ifndef __HIP_PLATFORM_AMD__
-#define __HIP_PLATFORM_AMD__ 1
-#endif
-#include <hip/hip_runtime.h>
-
 namespace {
 namespace cut = vegajet::cut;
 namespace cold = vegajet::offload::cold;
+namespace kfd = vegajet::kfd;
+namespace gpusel = vegajet::gpusel;
 using vegajet::GgmlType;
 using vegajet::offload::CpuRingBackend;
 using vegajet::transport::Completion;
@@ -57,6 +68,7 @@ constexpr size_t kIntermediate = 256;
 constexpr size_t kSlotBytes = kWidth * sizeof(float) * 4; // in | out per slot
 constexpr size_t kChunkCap = 4ull * 1024ull * 1024ull;
 constexpr int kSkip = 77;
+constexpr const char* kUsage = "usage: %s <kfd-sdma|golden-perf>\n";
 
 std::string env(const char* name, const std::string& fallback = {}) {
     const char* v = std::getenv(name);
@@ -113,7 +125,7 @@ Expert make_expert(GgmlType type) {
     e.up = make_weight(type, kIntermediate, kWidth, rng);
     e.down = make_weight(type, kWidth, kIntermediate, rng);
     e.x.resize(kWidth);
-    for (auto& v : e.x) v = float(int(rng() % 2001) - 1000) / 10000;
+    for (auto& v : e.x) v = float(int(rng() % 2000) - 1000) / 10000;
     e.reference = cold::ffn(e.matrix(e.gate), e.matrix(e.up), e.matrix(e.down), e.x, cold::Isa::Scalar);
     return e;
 }
@@ -122,82 +134,143 @@ double now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// One pinned host arena, registered with the GPU once, plus a VRAM staging buffer.
-// The only GPU work is the transfer the ring's return path needs; weights stay host
-// resident (the point of the cold backend).
-class HipRing {
+// One KFD device through VegaJet's own runtime: the selected card, the backend's pinned
+// arena registered as one USERPTR BO, one VRAM staging buffer, and the AQL queue the
+// runtime created for that card. The only GPU work is the transfer the ring's return
+// path needs; weights stay host resident (the point of the cold backend).
+class KfdArena {
 public:
-    explicit HipRing(size_t slots) : slots_(slots) {
-        const std::string dev = env("VJ_GPU_DEVICES", "0");
-        std::string first = dev.substr(0, dev.find(','));
-        int device = first == "all" ? 0 : std::stoi(first);
-        if (hipSetDevice(device) != hipSuccess) throw std::runtime_error("hipSetDevice failed");
-        hipDeviceProp_t prop{};
-        if (hipGetDeviceProperties(&prop, device) != hipSuccess) throw std::runtime_error("hipGetDeviceProperties failed");
-        if (std::string(prop.gcnArchName).compare(0, 6, "gfx906") != 0)
-            throw std::runtime_error("not a gfx906 card: " + std::string(prop.gcnArchName));
-        vram_gib_ = double(prop.totalGlobalMem) / (1 << 30);
-        if (hipMalloc(reinterpret_cast<void**>(&vram_), kWidth * sizeof(float)) != hipSuccess)
-            throw std::runtime_error("hipMalloc failed");
+    explicit KfdArena(size_t slots) : slots_(slots) {}
+    ~KfdArena() { shutdown(); }
+    KfdArena(const KfdArena&) = delete;
+    KfdArena& operator=(const KfdArena&) = delete;
+
+    bool open() {
+        // The runtime scans topology, then keeps only the VJ_GPU_DEVICES selection
+        // (core/gpu_select.cpp), in its own enumeration order. A tiny arena and the
+        // minimal staging arena: this bench needs a device and a queue, not weights.
+        if (!rt_.init(0.5, 8, &err_)) return false;
+        if (rt_.num_gpus() < 1) { err_ = "no KFD device after VJ_GPU_DEVICES filtering"; return false; }
+        const auto& dev = rt_.devices().front();
+        vram_gib_ = double(dev.vram_bytes) / (1 << 30);
+        if (dev.gfx_target_version != 90006u) { err_ = "selected device is not gfx906"; return false; }
+        // The transfer primitive lives in the standard gfx906 code-object set.
+        const std::string base = kfd::resolve_hsaco_dir() + "/vj_kfd_base.hsaco";
+        if (::access(base.c_str(), R_OK) != 0) {
+            err_ = "transfer code object not readable: " + base + " (set VEGAJET_HSACO_DIR)";
+            return false;
+        }
+        if (!rt_.load_hsaco(0, base, &err_)) return false;
+        if (!rt_.get_kernel(0, kMemcpyKernel)) { err_ = std::string("code object lacks ") + kMemcpyKernel; return false; }
+        vram_va_ = rt_.vram_arena(0).alloc(kWidth * sizeof(float), 4096);
+        if (vram_va_ == 0) { err_ = "VRAM allocation failed"; return false; }
+        return true;
     }
-    ~HipRing() {
-        // The backend unregisters its arena on destruction (after drain); this object
-        // only releases its own VRAM. It must not unregister on the backend's behalf.
-        if (vram_) (void)hipFree(vram_);
+    void shutdown() {
+        // The backend unregisters its arena in its destructor (after drain) before this
+        // runs; this object never unregisters on the backend's behalf.
+        if (!opened_) return;
+        if (arena_.host_ptr) rt_.free_buffer(arena_);
+        arena_ = kfd::KfdBuffer{};
+        rt_.shutdown();
+        opened_ = false;
     }
-    HipRing(const HipRing&) = delete;
-    HipRing& operator=(const HipRing&) = delete;
+    const std::string& error() const { return err_; }
 
     // Called once by the backend with its own mlock'ed arena. Pages must cover whole
     // 4-MiB chunks (kChunkCap) so each DMA stays under the cap the script names.
-    bool register_backend_arena(void* p, size_t n) {
-        if (registered_) return false; // once per backend lifetime, never re-register
-        if (n > kChunkCap) return false;
-        if (hipHostRegister(p, n, hipHostRegisterMapped) != hipSuccess) return false;
-        registered_ = true;
-        arena_ = p;
-        arena_bytes_ = n;
+    // Registration = the runtime maps exactly those pages as one USERPTR BO on the
+    // selected card, locked by the backend's own mlock; the GPU reaches them through
+    // the runtime's VA and never takes ownership of them.
+    bool register_arena(void* p, size_t n) {
+        if (arena_.host_ptr) return false; // once per backend lifetime, never re-register
+        if (n == 0 || n > kChunkCap || n % page_size() != 0) return false;
+        if (reinterpret_cast<uintptr_t>(p) % page_size() != 0) return false;
+        kfd::KfdBuffer buf;
+        if (!rt_.register_userptr_pinned(p, n, buf, false)) {
+            err_ = "pinned USERPTR registration failed";
+            return false;
+        }
+        arena_ = buf;
         ++registrations_;
-        return hipHostGetDevicePointer(&device_ptr_, p, 0) == hipSuccess;
+        return true;
     }
-    void unregister_backend_arena(void* p, size_t n) {
-        if (!registered_ || p != arena_ || n != arena_bytes_) throw std::runtime_error("unregister mismatch");
-        (void)hipHostUnregister(p);
-        registered_ = false;
-        device_ptr_ = nullptr;
+    void unregister_arena(size_t n) {
+        if (!arena_.host_ptr || n != arena_.size) throw std::runtime_error("unregister mismatch");
+        // The run has drained here. free_buffer is the runtime's only unregister path
+        // and reports refusals only through its own state, so a failure surfaces as a
+        // live registration over pages about to be unmapped, never as a false count.
+        rt_.free_buffer(arena_);
+        arena_ = kfd::KfdBuffer{};
         ++unregistrations_;
     }
 
-    size_t arena_bytes() const { return arena_bytes_; }
-    float* slot(size_t index) const {
-        const size_t stride = (kSlotBytes + 4095) & ~size_t(4095);
-        if (!arena_ || (index + 1) * stride > arena_bytes_) throw std::runtime_error("slot outside the arena");
-        return reinterpret_cast<float*>(static_cast<uint8_t*>(arena_) + index * stride);
+    static size_t slot_stride() { return (kSlotBytes + 4095) & ~size_t(4095); }
+    // The slot's in | out halves. They are host addresses; the GPU never dereferences
+    // them: both legs below address the registered arena by the runtime's own VA.
+    bool slot(size_t index, float*& in, float*& out) const {
+        const size_t stride = slot_stride();
+        if (!arena_.host_ptr || index >= slots_ || (index + 1) * stride > arena_.size) return false;
+        auto* p = static_cast<uint8_t*>(arena_.host_ptr) + index * stride;
+        in = reinterpret_cast<float*>(p);
+        out = in + kWidth;
+        return true;
+    }
+    // Slot index of any host address inside a slot (the return hook gets the slot's out half); throws when outside.
+    size_t slot_index(const void* host) const {
+        if (!arena_.host_ptr) throw std::runtime_error("address outside the registered arena");
+        const uint64_t off = reinterpret_cast<uintptr_t>(host) - reinterpret_cast<uintptr_t>(arena_.host_ptr);
+        if (off >= arena_.size || off / slot_stride() >= slots_) throw std::runtime_error("address outside the registered arena");
+        return size_t(off / slot_stride());
     }
     unsigned registrations() const { return registrations_; }
     unsigned unregistrations() const { return unregistrations_; }
     double vram_gib() const { return vram_gib_; }
 
-    // H2D: registered arena -> VRAM, default stream.
+    // H2D: the arena half at `src` -> VRAM through the runtime's kfd_memcpy_u32.
     void upload(const void* src, size_t n) {
-        if (n > kChunkCap) throw std::runtime_error("upload exceeds chunk cap");
-        if (hipMemcpy(vram_, src, n, hipMemcpyHostToDevice) != hipSuccess) throw std::runtime_error("H2D failed");
+        if (!arena_.host_ptr || n > kChunkCap) throw std::runtime_error("upload outside the registered arena or over the chunk cap");
+        const uint64_t off = reinterpret_cast<uintptr_t>(src) - reinterpret_cast<uintptr_t>(arena_.host_ptr);
+        if (off > arena_.size || n > arena_.size - off) throw std::runtime_error("upload source outside the registered arena");
+        copy(vram_va_, arena_.va + off, n, "H2D");  // copy(dst, src): VRAM <- arena
     }
-    // D2H: VRAM -> registered arena half. Synchronous on success, and the hook returns
+    // D2H: VRAM -> the arena half at `dst`. Synchronous on success, and the hook returns
     // true only after this call, so no slot is recycled before the copy completes.
-    bool download(float* dst, size_t n) {
-        if (n > kChunkCap || !registered_) return false;
-        return hipMemcpy(dst, vram_, n * sizeof(float), hipMemcpyDeviceToHost) == hipSuccess;
+    bool download(void* dst, size_t n) {
+        if (!arena_.host_ptr) return false;
+        const size_t bytes = n * sizeof(float);
+        if (bytes > kChunkCap) return false;
+        const uint64_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(arena_.host_ptr);
+        if (off > arena_.size || bytes > arena_.size - off) return false;
+        copy(arena_.va + off, vram_va_, bytes, "D2H");  // copy(dst, src): arena <- VRAM
+        return true;
     }
 
 private:
+    static constexpr const char* kMemcpyKernel = "kfd_memcpy_u32";
+    // kfd_memcpy_u32(dst, src, n_u32): one work item per u32, 256 per workgroup.
+    void copy(uint64_t dst, uint64_t src, size_t bytes, const char* leg) {
+        const kfd::LoadedKernel* k = rt_.get_kernel(0, kMemcpyKernel);
+        if (!k) throw std::runtime_error(std::string(leg) + ": missing kernel " + kMemcpyKernel);
+        struct {
+            uint64_t dst, src, n_u32;
+        } ka{dst, src, (bytes + 3u) / 4u};
+        const uint32_t grid = static_cast<uint32_t>(((ka.n_u32 + 255u) / 256u) * 256u);
+        if (!rt_.dispatch_sync(0, *k, grid, 1, 1, 256, 1, 1, &ka, sizeof(ka), 0))
+            throw std::runtime_error(std::string(leg) + " copy failed on the runtime AQL queue");
+    }
+    static size_t page_size() {
+        const long page = ::sysconf(_SC_PAGESIZE);
+        return page > 0 ? static_cast<size_t>(page) : size_t(4096);
+    }
+
     size_t slots_;
-    void* arena_ = nullptr;
-    void* device_ptr_ = nullptr;
-    float* vram_ = nullptr;
-    size_t arena_bytes_ = 0;
+    kfd::Device rt_;
+    kfd::KfdBuffer arena_;
+    uint64_t vram_va_ = 0;
     double vram_gib_ = 0;
-    bool registered_ = false;
+    std::string err_;
+    bool opened_ = true;
     unsigned registrations_ = 0, unregistrations_ = 0;
 };
 
@@ -206,35 +279,61 @@ struct Stats {
     std::vector<double> latency_us;
     double worst_error = 0;
     uint64_t returned_bytes = 0;
+    uint64_t returned_requests = 0; // slots whose bytes completed the VRAM round trip
 };
 
+// VRAM residency proof: the slot's first word is a tag the GPU detour must see. It is
+// set before the request and cleared only on the way back (inside the return hook,
+// after the D2H leg), so a tag still set when the slot is next acquired means the VRAM
+// round trip did not happen; a tag that differs from the request means it was stale.
 void run(const std::string& mode, uint64_t requests, size_t slots) {
-    HipRing ring(slots);
+    KfdArena arena(slots);
+    if (!arena.open()) throw std::runtime_error(arena.error());
     Expert experts[3] = {make_expert(GgmlType::Q4_K), make_expert(GgmlType::Q8_0), make_expert(GgmlType::Q4_0)};
     Stats st;
     std::vector<float> staged(kWidth);
     CpuRingBackend::Hooks hooks;
     // The backend owns the pinned arena (mlock'ed mmap) and hands it to us exactly
-    // once. Import those exact pages for the device with hipHostRegister(MAPPED) and
-    // drop the mapping after the worker drains. This is the registration the VJ-208
-    // contract means; the pages are the backend's, not a buffer we allocated.
-    hooks.register_arena = [&ring](void* p, size_t n) { return ring.register_backend_arena(p, n); };
-    hooks.unregister_arena = [&ring](void* p, size_t n) { ring.unregister_backend_arena(p, n); };
+    // once. Register those exact pages with the runtime and drop the registration
+    // after the worker drains. This is the registration the VJ-208 contract means;
+    // the pages are the backend's, not a buffer we allocated.
+    hooks.register_arena = [&arena](void* p, size_t n) {
+        if (arena.register_arena(p, n)) return true;
+        throw std::runtime_error(arena.error().empty() ? std::string("arena registration failed") : arena.error());
+    };
+    hooks.unregister_arena = [&arena](void* /*p*/, size_t n) { arena.unregister_arena(n); };
+    constexpr uint64_t kReturned = ~uint64_t(0);
+    float pre_first = 0;  // the out half's first word as the FFN left it (failure diagnostics only)
+    std::vector<uint64_t> tags(slots, kReturned); // slot -> request in flight; kReturned once its VRAM round trip ran
     hooks.return_copy = [&](const float* src, size_t n, const DeviceBuffer&) {
-        ring.upload(src, n * sizeof(float));            // arena -> VRAM
-        if (!ring.download(staged.data(), n)) return false; // VRAM -> replay
+        try {
+            // Round trip through VRAM, both legs on registered arena pages: the out half goes up, the host copy is
+            // poisoned, and only the download from VRAM can restore it before it is staged for the check.
+            const size_t bytes = n * sizeof(float);
+            float* half = const_cast<float*>(src);  // the backend's pinned slot, ours until the hook returns
+            pre_first = half[0];
+            arena.upload(half, bytes);                                                // arena -> VRAM
+            std::fill(half, half + n, std::numeric_limits<float>::quiet_NaN());
+            if (!arena.download(half, n)) return false;                               // VRAM -> arena
+            std::memcpy(staged.data(), half, bytes);
+            tags[arena.slot_index(src)] = kReturned;
+        } catch (const std::exception& e) {
+            // The backend folds a throw into one fixed "FFN/return copy failed" text;
+            // keep the runtime's own reason on stderr before the ticket loses it.
+            std::fprintf(stderr, "VJ208 bench: return copy failed: %s\n", e.what());
+            return false;
+        }
         st.returned_bytes += n * sizeof(float);
+        ++st.returned_requests;
         return true;
     };
-    CpuRingBackend backend({slots, kSlotBytes, 64}, cold::Isa::Auto, hooks);
-    auto& backend_ref = backend;
+    auto backend = std::make_unique<CpuRingBackend>(cut::RingConfig{slots, kSlotBytes, 64}, cold::Isa::Auto, hooks);
+    auto& backend_ref = *backend;
     auto buffer = [](void* p, size_t n) {
-        return DeviceBuffer{0, reinterpret_cast<uint64_t>(p), n, vegajet::transport::DType::F32, alignof(float),
+        return DeviceBuffer{vegajet::transport::host_device, reinterpret_cast<uint64_t>(p), n,
+                            vegajet::transport::DType::F32, alignof(float),
                             vegajet::transport::AddressKind::VirtualAddress};
     };
-    // in | out live in the registered arena (slot-private halves), so both are device
-    // visible and the return copy never touches pageable host memory.
-    std::vector<float*> out_ptrs(slots);
     auto acquire = [&](size_t& index) {
         for (;;) {
             auto got = backend_ref.acquire_slot();
@@ -248,17 +347,25 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
         size_t index = 0;
         const auto tick = now_s();
         const auto slot = acquire(index);
-        float* in = ring.slot(index);
+        float* in = nullptr;
+        float* out = nullptr;
+        if (!arena.slot(index, in, out)) throw std::runtime_error("slot outside the registered arena");
+        if (tags[index] != kReturned)
+            throw std::runtime_error("slot " + std::to_string(index) + " re-acquired at request " + std::to_string(i) +
+                                     " before the VRAM round trip of request " + std::to_string(tags[index]));
+        const auto filled = backend_ref.fill(slot, {uint32_t(i % 64), uint32_t(i % 8)}, e.view());
+        if (filled.code != vegajet::status::ErrorCode::None) throw std::runtime_error("fill rejected");
         std::memcpy(in, e.x.data(), kWidth * sizeof(float)); // staging into the slot, not the return path
-        auto* out = in + kWidth;
-        out_ptrs[index] = out;
-        if (backend_ref.fill(slot, {uint32_t(i % 64), uint32_t(i % 8)}, e.view()).code != vegajet::status::ErrorCode::None)
-            throw std::runtime_error("fill rejected");
-        const auto submitted = backend_ref.compute(slot, cut::Compute{buffer(in, kWidth * sizeof(float)),
-                                                                      buffer(out, kWidth * sizeof(float)), kWidth});
+        tags[index] = i; // armed after fill copied the input: cleared only by the return hook
+        std::fill(staged.begin(), staged.end(), std::numeric_limits<float>::quiet_NaN());
+        // The FFN result lands in the host half of the slot; the hook below moves it
+        // through VRAM and back before the ticket completes.
+        cut::Compute req{buffer(in, kWidth * sizeof(float)), buffer(out, kWidth * sizeof(float)), kWidth};
+        const auto submitted = backend_ref.compute(slot, req);
         if (submitted.error) throw std::runtime_error("compute rejected: " + submitted.error.message);
         const auto waited = backend_ref.wait(submitted.ticket, Timeout::max());
         if (waited.completion != Completion::Complete) throw std::runtime_error("FFN failed: " + waited.error.message);
+        if (tags[index] != kReturned) throw std::runtime_error("request " + std::to_string(i) + " completed without its VRAM round trip");
         double worst = 0;
         bool ok = true;
         for (size_t k = 0; k < kWidth; ++k) {
@@ -266,7 +373,15 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
             worst = std::max(worst, d);
             ok = ok && std::isfinite(staged[k]) && d <= 1e-6 + 3e-4 * std::fabs(double(e.reference[k]));
         }
-        if (!ok) throw std::runtime_error("returned vector outside the CPU reference bound at request " + std::to_string(i));
+        if (!ok) {
+            size_t at = 0;
+            for (size_t k = 0; k < kWidth; ++k)
+                if (!(std::fabs(double(staged[k]) - double(e.reference[k])) <= std::fabs(double(staged[at]) - double(e.reference[at])))) at = k;
+            char why[192];
+            std::snprintf(why, sizeof why, " (worst [%zu]: returned %.9g, reference %.9g; [0] before the VRAM trip %.9g, after %.9g)",
+                          at, double(staged[at]), double(e.reference[at]), double(pre_first), double(staged[0]));
+            throw std::runtime_error("returned vector outside the CPU reference bound at request " + std::to_string(i) + why);
+        }
         st.worst_error = std::max(st.worst_error, worst);
         if (backend_ref.release(slot).code != vegajet::status::ErrorCode::None) throw std::runtime_error("release failed");
         ++st.released;
@@ -274,20 +389,21 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
     }
     const double elapsed = now_s() - t0;
     // The backend is destroyed here: drain, unregister, munlock. Registration of the
-    // arena (HipRing) is counted once, its unregistration once it goes away.
+    // arena (KfdArena) is counted once, its unregistration once it goes away.
     // Registration counts are final here: the backend has drained and unregistered its
     // arena in its destructor above, and VRAM is ours to free.
-    const unsigned reg = ring.registrations(), unreg = ring.unregistrations();
+    backend.reset();  // drain, unregister the arena, munlock: the counts below are final only after this
+    const unsigned reg = arena.registrations(), unreg = arena.unregistrations();
     std::sort(st.latency_us.begin(), st.latency_us.end());
     auto pct = [&](double p) { return st.latency_us.empty() ? 0.0 : st.latency_us[size_t(p * (st.latency_us.size() - 1))]; };
     std::printf("{\n");
     std::printf("  \"schema\": \"vj208_bench_v1\",\n");
     std::printf("  \"mode\": \"%s\",\n", mode.c_str());
-    std::printf("  \"engine\": \"hip-h2d-d2h\",\n");
+    std::printf("  \"engine\": \"kfd-userptr-aql-h2d-d2h\",\n");
     std::printf("  \"return_engine\": \"compute-copy\",\n");
     std::printf("  \"sdma_qualified\": false,\n");
     std::printf("  \"card\": \"gfx906\",\n");
-    std::printf("  \"vram_gib\": %.1f,\n", ring.vram_gib());
+    std::printf("  \"vram_gib\": %.1f,\n", arena.vram_gib());
     std::printf("  \"slot_count\": %zu,\n", slots);
     std::printf("  \"requests\": %llu,\n", static_cast<unsigned long long>(requests));
     std::printf("  \"acquired\": %llu,\n", static_cast<unsigned long long>(st.acquired));
@@ -310,24 +426,32 @@ void run(const std::string& mode, uint64_t requests, size_t slots) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc > 2) {
+            std::fprintf(stderr, kUsage, argv[0]);
+            return 2;
+        }
         const std::string mode = argc > 1 ? argv[1] : env("VJ208_MODE", "kfd-sdma");
         if (mode != "kfd-sdma" && mode != "golden-perf") {
-            std::fprintf(stderr, "usage: %s <kfd-sdma|golden-perf>\n", argv[0]);
+            std::fprintf(stderr, kUsage, argv[0]);
             return 2;
         }
         // Two independent checks, because vj_kfd_init succeeds on the CPU stub too:
         // this binary must have the device runtime compiled in, and the host must have
         // a device node. Otherwise there is nothing to measure: exit 77 like *_gpu.
-        if (!vegajet::kfd::Device::compiled_with_gpu() || ::access("/dev/kfd", R_OK | W_OK) != 0) {
-            std::puts("VJ208 bench SKIP: no KFD device (CPU build or host without an accessible /dev/kfd)");
+        if (!kfd::Device::compiled_with_gpu() || ::access("/dev/kfd", R_OK | W_OK) != 0) {
+            std::fprintf(stderr, "VJ208 bench SKIP: no KFD device (CPU build or host without an accessible /dev/kfd)\n");
             return kSkip;
         }
-        vj_kfd_context* ctx = nullptr;
-        if (vj_kfd_init(&ctx) != VJ_KFD_OK || !ctx) {
-            std::puts("VJ208 bench SKIP: KFD context init failed");
-            return kSkip;
+        // A malformed selection is a rig configuration error, not a skip: fail loudly.
+        // The index itself is applied by the runtime, which keeps only the selected
+        // devices in its enumeration order and leaves the chosen card at position 0.
+        gpusel::Selection sel;
+        std::string why;
+        const std::string dev = env("VJ_GPU_DEVICES", "all");
+        if (!gpusel::parse(dev, sel, &why)) {
+            std::fprintf(stderr, "VJ208 bench FAIL: VJ_GPU_DEVICES=%s: %s\n", dev.c_str(), why.c_str());
+            return 1;
         }
-        vj_kfd_shutdown(ctx);
         run(mode, env_u64("VJ208_REQUESTS", 10000), env_u64("VJ208_RING_SLOTS", 16));
         return 0;
     } catch (const std::exception& e) {

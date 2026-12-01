@@ -817,6 +817,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for key in ("return_engine", "sdma_qualified"):
             if key in bench:
                 report[key] = bench[key]
+        # VJ-208 is an SDMA return path. A bench that returned through another engine (compute-copy) measured the
+        # ring, not the deliverable: it cannot qualify kfd-sdma, whatever its other gates say.
+        if args.mode == "kfd-sdma" and bench.get("sdma_qualified") is False:
+            report.setdefault("failures", []).append(
+                f"return path is {bench.get('return_engine', 'not SDMA')}, not SDMA: the KFD runtime has no SDMA queue yet")
+            report["passed"] = False
+            report["verdict"] = "FAIL"
         report["parity"] = {
             "worst_abs_error": bench.get("worst_abs_error"),
             "engine": bench.get("engine"),

@@ -129,6 +129,37 @@ class TestVj208QualifyHarness(unittest.TestCase):
             self.assertGreater(doc["bandwidth"]["gb_s"], 5.0)
             self.assertTrue(doc["ras_ecc"]["delta_zero"])
 
+    def test_compute_copy_return_cannot_qualify_kfd_sdma(self) -> None:
+        # A bench that is green on every ring gate but returned through a compute copy (no SDMA queue) measured the
+        # ring, not VJ-208's SDMA return path: kfd-sdma must FAIL and say why.
+        with tempfile.TemporaryDirectory(prefix="vj208-bench-") as td:
+            tmp = Path(td)
+            drm = tmp / "drm"
+            ras = drm / "card0" / "device" / "ras"
+            ras.mkdir(parents=True)
+            (ras / "sdma_err_count").write_text("ue: 0\nde: 0\nce: 0\n", encoding="utf-8")
+            doc_json = json.dumps({
+                "schema": "vj208_bench_v1", "mode": "kfd-sdma", "engine": "kfd-userptr-aql-h2d-d2h",
+                "return_engine": "compute-copy", "sdma_qualified": False, "card": "gfx906", "slot_count": 16,
+                "requests": 8, "acquired": 8, "released": 8, "registration_count": 1, "unregister_count": 1,
+                "chunk_cap_bytes": 4194304, "p50_slot_us": 10.0, "p95_slot_us": 11.0, "p99_slot_us": 12.0,
+                "max_slot_us": 12.0, "worst_abs_error": 1e-7, "returned_bytes": 8 << 30, "bandwidth_gb_s": 50.0,
+                "slot_latencies_us": [10.0] * 8})
+            bench = write_executable(
+                tmp / "fake_offload_bench.py",
+                "#!/usr/bin/env python3\n"
+                f"print({doc_json!r})\n",
+            )
+            proc = run_harness(
+                "--bench-bin", str(bench), "--mode", "kfd-sdma", "--requests", "8",
+                "--max-slot-us", "200.0", "--min-gb-s", "1.0", "--drm-root", str(drm), "--json",
+            )
+            self.assertNotEqual(proc.returncode, 0, msg=proc.stdout)
+            doc = json.loads(proc.stdout)
+            self.assertFalse(doc["passed"])
+            self.assertEqual(doc["verdict"], "FAIL")
+            self.assertTrue(any("not SDMA" in f for f in doc["failures"]), doc["failures"])
+
     def test_bench_bin_leaked_lease_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="vj208-leak-") as td:
             tmp = Path(td)
