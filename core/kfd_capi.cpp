@@ -117,7 +117,9 @@ vj_kfd_status vj_kfd_alloc(vj_kfd_context* c, uint32_t index, uint64_t bytes,
                           uint32_t kind, vj_kfd_buffer** out) noexcept {
     if (out) *out = nullptr;
     return boundary([&]() -> vj_kfd_status {
-        if (!c || !out || !bytes || bytes > UINT64_MAX - 4095 ||
+        // Reject lengths that cannot fit a host object or safe VA/page arithmetic.
+        constexpr uint64_t max_bytes = static_cast<uint64_t>(std::numeric_limits<ptrdiff_t>::max()) - 0x200000ULL;
+        if (!c || !out || !bytes || bytes > max_bytes ||
             (kind != VJ_KFD_MEMORY_VRAM && kind != VJ_KFD_MEMORY_HOST_PINNED))
             return fail(VJ_KFD_INVALID_ARGUMENT, "invalid allocation arguments");
         auto rc = index_ok(c, index);

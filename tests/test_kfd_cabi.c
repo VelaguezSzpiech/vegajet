@@ -43,6 +43,7 @@ int main(void) {
     assert(buffer == NULL);
     bad(vj_kfd_alloc(ctx, 0, 0, VJ_KFD_MEMORY_VRAM, &buffer));
     bad(vj_kfd_alloc(ctx, 0, UINT64_MAX, VJ_KFD_MEMORY_VRAM, &buffer));
+    bad(vj_kfd_alloc(ctx, 0, UINT64_MAX - 4095, VJ_KFD_MEMORY_VRAM, &buffer));
     bad(vj_kfd_alloc(ctx, 0, 4096, 99, &buffer));
     bad(vj_kfd_alloc(ctx, 0, 4096, VJ_KFD_MEMORY_VRAM, NULL));
     assert(vj_kfd_alloc(ctx, 0, 4096, VJ_KFD_MEMORY_HOST_PINNED, &buffer) == VJ_KFD_UNAVAILABLE);

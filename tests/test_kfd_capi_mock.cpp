@@ -63,6 +63,7 @@ int main() {
     assert(vj_kfd_devices(c, info, 2, &count) == VJ_KFD_OK && count == 2 && info[0].gpu_id == 7);
     vj_kfd_buffer *b = nullptr, *host = nullptr;
     assert(vj_kfd_alloc(c, 9, 64, VJ_KFD_MEMORY_VRAM, &b) == VJ_KFD_INVALID_ARGUMENT);
+    assert(vj_kfd_alloc(c, 0, UINT64_MAX - 4095, VJ_KFD_MEMORY_VRAM, &b) == VJ_KFD_INVALID_ARGUMENT && !b);
     allocate_ok = false;
     assert(vj_kfd_alloc(c, 0, 64, VJ_KFD_MEMORY_VRAM, &b) == VJ_KFD_IO_ERROR && !b);
     allocate_ok = true;
