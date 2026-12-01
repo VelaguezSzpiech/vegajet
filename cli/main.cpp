@@ -22,7 +22,9 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -70,7 +72,7 @@ void print_plan_usage() {
 int run_doctor(const std::vector<std::string>& args, const char* prog) {
     bool report = false;
     bool as_json = false, do_bench = false, live_link = false, gsf12 = false, os_rules = false, root_given = false;
-    bool fix = false, assume_yes = false;
+    bool fix = false, assume_yes = false, allow_root = false;
     std::string root = "/";
     double live_seconds = 10.0;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -83,19 +85,22 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
         else if (arg == "--os") os_rules = true;
         else if (arg == "--fix") fix = true;
         else if (arg == "--yes") assume_yes = true;
+        else if (arg == "--allow-root") allow_root = true;
         else if (arg == "--root" && i + 1 < args.size()) { root = args[++i]; root_given = true; }
         else if (arg == "--seconds" && i + 1 < args.size()) live_seconds = std::atof(args[++i].c_str());
         else if (arg == "--dry-run") {
             // doctor is strictly read-only
         } else if (arg == "--help" || arg == "-h") {
             std::printf("Usage: %s doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]]\n"
-                        "                    [--fix [--yes] [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC] [--report]\n"
+                        "                    [--fix [--yes] [--allow-root] [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC] [--report]\n"
                         "  --gsf12      run read-only G-SF-12 preflight (zero GPU jobs, guard/fan services stopped)\n"
                         "  --os         rules-only OS report (kernel >= 7.0, amdgpu cmdline VM flags, /dev/kfd access);\n"
                         "               read-only, never opens a device node; --root runs it against a fixture tree\n"
                         "  --fix        print the safe fixes for failed doctor rules with their VJ-E code; dry run by\n"
                         "               default, --yes applies only user-level fixes (config, cache dir, user unit),\n"
                         "               root-level ones are printed as 'run as root: ...'; never edits hardware state\n"
+                        "  --allow-root with --fix, prompt on an interactive TTY ('Apply root fixes? [y/N]: ') before\n"
+                        "               running root-level fixes; defaults to No on empty/invalid/non-TTY input unless --yes\n"
                         "  --live-link  sample the PCIe host link while a GPU kernel runs (idle downclock vs stuck 2.5 GT/s)\n", prog);
             return 0;
         } else {
@@ -116,6 +121,10 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
         std::fprintf(stderr, "--yes is only valid with --fix\n");
         return 2;
     }
+    if (allow_root && !fix) {
+        std::fprintf(stderr, "--allow-root is only valid with --fix\n");
+        return 2;
+    }
     if (os_rules && (gsf12 || live_link)) {
         std::fprintf(stderr, "--os cannot be combined with --gsf12 / --live-link\n");
         return 2;
@@ -133,8 +142,12 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
         vegajet::doctor_fix::Options fx;
         fx.root = root;
         fx.apply = assume_yes;
+        fx.allow_root = allow_root;
+        fx.is_tty = ::isatty(STDIN_FILENO) != 0;
+        fx.prompt_in = &std::cin;
+        fx.prompt_out = &std::cerr;
         auto plan = vegajet::doctor_fix::plan(rep, fx);
-        if (assume_yes) vegajet::doctor_fix::apply(plan, fx);
+        if (assume_yes || allow_root) vegajet::doctor_fix::apply(plan, fx);
         const std::string out = as_json ? vegajet::doctor_fix::to_json(plan, rep)
                                         : vegajet::doctor_fix::format_text(plan, rep);
         std::fwrite(out.data(), 1, out.size(), stdout);

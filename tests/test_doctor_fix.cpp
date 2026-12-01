@@ -10,7 +10,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -230,6 +232,128 @@ void test_xdg_paths_are_respected() {
     VJ_CHECK(!fs::exists(f.root / "var/lib/vegajet-test/userdir/.config"));
 }
 
+void test_default_without_allow_root_explains_flag_and_never_runs() {
+    Fixture f;
+    const auto rep = rules(f, {});
+    auto o = denied_options(f);
+    o.apply = true;
+    o.allow_root = false;
+    int calls = 0;
+    o.root_runner = [&](const doctor_fix::Fix&, std::string&) {
+        ++calls;
+        return true;
+    };
+    auto p = doctor_fix::plan(rep, o);
+    doctor_fix::apply(p, o);
+    VJ_CHECK(calls == 0);
+    VJ_CHECK(p.pending_root > 0);
+    VJ_CHECK(!p.root_consent_granted);
+    const std::string text = doctor_fix::format_text(p, rep);
+    VJ_CHECK(text.find("run as root: sudo modprobe amdgpu") != std::string::npos);
+    VJ_CHECK(text.find("--allow-root") != std::string::npos);
+}
+
+void test_allow_root_refuses_on_no_empty_eof_and_non_tty() {
+    struct Case {
+        const char* input;
+        bool is_tty;
+    };
+    const Case cases[] = {
+        {"n\n", true},
+        {"NO\n", true},
+        {"\n", true},
+        {"maybe\n", true},
+        {"", true},      // EOF
+        {"y\n", false},  // non-TTY without --yes must refuse
+    };
+    for (const auto& tc : cases) {
+        Fixture f;
+        const auto rep = rules(f, {});
+        auto o = denied_options(f);
+        o.apply = false;
+        o.allow_root = true;
+        o.is_tty = tc.is_tty;
+        std::istringstream in(tc.input);
+        std::ostringstream out;
+        o.prompt_in = &in;
+        o.prompt_out = &out;
+        int calls = 0;
+        o.root_runner = [&](const doctor_fix::Fix&, std::string&) {
+            ++calls;
+            return true;
+        };
+        auto p = doctor_fix::plan(rep, o);
+        const int applied = doctor_fix::apply(p, o);
+        VJ_CHECK(applied == 0);
+        VJ_CHECK(calls == 0);
+        VJ_CHECK(!p.root_consent_granted);
+        VJ_CHECK(p.pending_root > 0);
+        VJ_CHECK(out.str().find("sudo modprobe amdgpu") != std::string::npos);
+        if (tc.is_tty) {
+            VJ_CHECK(p.root_consent_prompted);
+            VJ_CHECK(out.str().find("Apply root fixes? [y/N]: ") != std::string::npos);
+        } else {
+            VJ_CHECK(!p.root_consent_prompted);
+            VJ_CHECK(out.str().find("Non-interactive") != std::string::npos);
+        }
+        const std::string text = doctor_fix::format_text(p, rep);
+        VJ_CHECK(text.find("declined") != std::string::npos);
+    }
+}
+
+void test_allow_root_yes_tty_approves_and_invokes_runner() {
+    Fixture f;
+    const auto rep = rules(f, {});
+    auto o = denied_options(f);
+    o.apply = false;
+    o.allow_root = true;
+    o.is_tty = true;
+    std::istringstream in("y\n");
+    std::ostringstream out;
+    o.prompt_in = &in;
+    o.prompt_out = &out;
+    std::vector<std::string> executed;
+    o.root_runner = [&](const doctor_fix::Fix& fix, std::string&) {
+        executed.push_back(fix.command);
+        return true;
+    };
+    auto p = doctor_fix::plan(rep, o);
+    const int applied = doctor_fix::apply(p, o);
+    VJ_CHECK(applied == 1);
+    VJ_CHECK(p.root_consent_prompted);
+    VJ_CHECK(p.root_consent_granted);
+    VJ_CHECK(p.pending_root == 0);
+    VJ_CHECK(executed.size() == 1);
+    VJ_CHECK(executed[0] == "sudo modprobe amdgpu");
+    VJ_CHECK(out.str().find("Apply root fixes? [y/N]: ") != std::string::npos);
+    const std::string text = doctor_fix::format_text(p, rep);
+    VJ_CHECK(text.find("applied (root): sudo modprobe amdgpu") != std::string::npos);
+}
+
+void test_allow_root_with_yes_flag_approves_non_tty() {
+    Fixture f;
+    const auto rep = rules(f, {});
+    auto o = denied_options(f);
+    o.apply = true;       // --yes
+    o.allow_root = true;  // --allow-root
+    o.is_tty = false;
+    std::ostringstream out;
+    o.prompt_out = &out;
+    std::vector<std::string> executed;
+    o.root_runner = [&](const doctor_fix::Fix& fix, std::string&) {
+        executed.push_back(fix.command);
+        return true;
+    };
+    auto p = doctor_fix::plan(rep, o);
+    const int applied = doctor_fix::apply(p, o);
+    VJ_CHECK(applied >= 4);  // 3 user fixes + 1 root fix
+    VJ_CHECK(!p.root_consent_prompted);
+    VJ_CHECK(p.root_consent_granted);
+    VJ_CHECK(p.pending_root == 0);
+    VJ_CHECK(executed.size() == 1);
+    VJ_CHECK(executed[0] == "sudo modprobe amdgpu");
+}
+
 }  // namespace
 
 int main() {
@@ -241,6 +365,10 @@ int main() {
     test_unsafe_cmdline_is_manual_only();
     test_yes_applies_user_level_files_only();
     test_xdg_paths_are_respected();
-    std::printf("test_doctor_fix: device-node/group/udev fixes, cmdline manual-only, user-level apply OK\nPASS\n");
+    test_default_without_allow_root_explains_flag_and_never_runs();
+    test_allow_root_refuses_on_no_empty_eof_and_non_tty();
+    test_allow_root_yes_tty_approves_and_invokes_runner();
+    test_allow_root_with_yes_flag_approves_non_tty();
+    std::printf("test_doctor_fix: device-node/group/udev fixes, cmdline manual-only, user-level apply, root consent OK\nPASS\n");
     return 0;
 }

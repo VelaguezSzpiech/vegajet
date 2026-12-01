@@ -2,18 +2,22 @@
 #include "core/doctor_fix.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <istream>
+#include <ostream>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <grp.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -160,6 +164,92 @@ std::string json_escape(const std::string& s) {
     return out;
 }
 
+std::string shell_quote(const std::string& s) {
+    std::string out = "'";
+    for (char ch : s) {
+        if (ch == '\'') out += "'\\''";
+        else out += ch;
+    }
+    out += "'";
+    return out;
+}
+
+bool run_shell_command(const std::string& cmd, std::string& err) {
+    const int rc = std::system(cmd.c_str());
+    if (rc == -1) {
+        err = "failed to spawn command: " + cmd;
+        return false;
+    }
+    if (WIFEXITED(rc) && WEXITSTATUS(rc) == 0) return true;
+    err = "command exited with status " + std::to_string(WIFEXITED(rc) ? WEXITSTATUS(rc) : rc) + ": " + cmd;
+    return false;
+}
+
+bool default_root_runner(const Fix& f, const std::string& root, std::string& err) {
+    if (!root.empty() && root != "/") {
+        err = "refusing to execute real root commands against fixture root " + root;
+        return false;
+    }
+    if (!f.path.empty()) {
+        const std::string cmd = "sudo tee " + shell_quote(f.path) + " > /dev/null";
+        FILE* pipe = ::popen(cmd.c_str(), "w");
+        if (!pipe) {
+            err = "failed to spawn: " + cmd;
+            return false;
+        }
+        const size_t written = std::fwrite(f.content.data(), 1, f.content.size(), pipe);
+        const int rc = ::pclose(pipe);
+        if (written != f.content.size() || rc != 0) {
+            err = "failed to write root file " + f.path;
+            return false;
+        }
+    }
+    if (!f.command.empty()) return run_shell_command(f.command, err);
+    return true;
+}
+
+std::string trim_lower(const std::string& s) {
+    size_t b = 0;
+    while (b < s.size() && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    size_t e = s.size();
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    std::string out;
+    out.reserve(e - b);
+    for (size_t i = b; i < e; ++i) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
+    return out;
+}
+
+bool prompt_root_consent(const Plan& p, const Options& opt) {
+    if (opt.prompt_out != nullptr) {
+        *opt.prompt_out << "Root-level fixes to execute (--allow-root):\n";
+        for (const auto& f : p.fixes) {
+            if (f.scope != Scope::Root || f.applied) continue;
+            if (!f.path.empty()) {
+                *opt.prompt_out << "  - write " << f.path << "\n";
+                if (!f.command.empty()) *opt.prompt_out << "  - " << f.command << "\n";
+            } else {
+                *opt.prompt_out << "  - " << f.command << "\n";
+            }
+        }
+    }
+    if (opt.apply) return true;  // explicit --yes + --allow-root confirms without interactive prompt
+    if (!opt.is_tty || opt.prompt_in == nullptr) {
+        if (opt.prompt_out != nullptr) {
+            *opt.prompt_out << "Non-interactive input: refusing root fixes (pass --yes with --allow-root to confirm).\n";
+            opt.prompt_out->flush();
+        }
+        return false;
+    }
+    if (opt.prompt_out != nullptr) {
+        *opt.prompt_out << "Apply root fixes? [y/N]: ";
+        opt.prompt_out->flush();
+    }
+    std::string line;
+    if (!std::getline(*opt.prompt_in, line)) return false;
+    const std::string ans = trim_lower(line);
+    return ans == "y" || ans == "yes";
+}
+
 }  // namespace
 
 bool Plan::ok() const {
@@ -173,7 +263,8 @@ bool Plan::ok() const {
 Plan plan(const doctor_rules::Report& rep, const Options& opt) {
     Plan p;
     p.root = opt.root.empty() ? "/" : opt.root;
-    p.dry_run = !opt.apply;
+    p.allow_root = opt.allow_root;
+    p.dry_run = !opt.apply && !opt.allow_root;
 
     const doctor_rules::AccessIdentity who =
         opt.identity_explicit ? opt.identity : doctor_rules::current_access_identity();
@@ -300,23 +391,57 @@ Plan plan(const doctor_rules::Report& rep, const Options& opt) {
 }
 
 int apply(Plan& p, const Options& opt) {
-    if (!opt.apply) return 0;
+    if (!opt.apply && !opt.allow_root) return 0;
     int applied = 0;
-    for (auto& f : p.fixes) {
-        if (f.scope != Scope::User) continue;
-        const std::string target = in_root(p.root, f.path);
-        std::string err;
-        const bool ok = f.directory ? ensure_dir(target, err) : write_new_file(target, f.content, err);
-        if (ok) {
-            f.applied = true;
-            ++applied;
-        } else {
-            f.error = err;
+    if (opt.apply) {
+        for (auto& f : p.fixes) {
+            if (f.scope != Scope::User || f.applied) continue;
+            const std::string target = in_root(p.root, f.path);
+            std::string err;
+            const bool ok = f.directory ? ensure_dir(target, err) : write_new_file(target, f.content, err);
+            if (ok) {
+                f.applied = true;
+                ++applied;
+            } else {
+                f.error = err;
+            }
         }
     }
-    p.applied = applied;
-    p.pending_root = 0;
-    for (const auto& f : p.fixes) if (f.scope == Scope::Root && !f.applied) ++p.pending_root;
+
+    int root_pending_before = 0;
+    for (const auto& f : p.fixes) {
+        if (f.scope == Scope::Root && !f.applied) ++root_pending_before;
+    }
+
+    p.allow_root = opt.allow_root;
+    if (opt.allow_root && root_pending_before > 0) {
+        p.root_consent_prompted = !opt.apply && opt.is_tty && opt.prompt_in != nullptr;
+        const bool granted = prompt_root_consent(p, opt);
+        p.root_consent_granted = granted;
+        if (granted) {
+            for (auto& f : p.fixes) {
+                if (f.scope != Scope::Root || f.applied) continue;
+                std::string err;
+                const bool ok = opt.root_runner ? opt.root_runner(f, err)
+                                                : default_root_runner(f, p.root, err);
+                if (ok) {
+                    f.applied = true;
+                    ++applied;
+                } else {
+                    f.error = err.empty() ? "root command failed" : err;
+                }
+            }
+        }
+    }
+
+    int total_applied = 0;
+    int pending_root = 0;
+    for (const auto& f : p.fixes) {
+        if (f.applied) ++total_applied;
+        else if (f.scope == Scope::Root) ++pending_root;
+    }
+    p.applied = total_applied;
+    p.pending_root = pending_root;
     p.dry_run = false;
     return applied;
 }
@@ -335,6 +460,17 @@ std::string format_text(const Plan& p, const doctor_rules::Report& rep) {
         for (const auto& f : p.fixes) {
             out << "  [" << f.code << "] " << f.check << "  " << f.detail << "\n";
             if (f.scope == Scope::Root) {
+                if (f.applied) {
+                    if (f.path.empty()) out << "    applied (root): " << f.command << "\n";
+                    else out << "    applied (root): write " << f.path
+                             << (f.command.empty() ? "" : " && " + f.command) << "\n";
+                    if (f.needs_relogin) out << "    then: log out and back in (or reboot)\n";
+                    continue;
+                }
+                if (!f.error.empty()) {
+                    out << "    FAILED (root): " << f.error << "\n";
+                    continue;
+                }
                 if (f.path.empty()) {
                     out << "    run as root: " << f.command << "\n";
                 } else {
@@ -373,6 +509,13 @@ std::string format_text(const Plan& p, const doctor_rules::Report& rep) {
         << " user-level pending, " << pending_root << " root-level pending";
     if (failed) out << ", " << failed << " failed";
     out << "\n";
+    if (pending_root > 0) {
+        if (!p.allow_root) {
+            out << "note: root-level fixes were not executed; pass --allow-root to prompt for consent.\n";
+        } else if (!p.root_consent_granted) {
+            out << "note: root-level fixes were declined and not executed.\n";
+        }
+    }
     return out.str();
 }
 

@@ -268,7 +268,7 @@ effect: only the flag selects a backend, so a queued rig job cannot pick Vulkan 
 
 ## `vegajet doctor`
 
-`vegajet doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]] [--fix [--yes] [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC]`. Read-only unless `--fix --yes` writes user-level files.
+`vegajet doctor [--json] [--bench] [--dry-run] [--gsf12] [--os [--root DIR]] [--fix [--yes] [--allow-root] [--root DIR]] [--live-link [--seconds N]] [--gpu SPEC]`. Read-only unless `--fix --yes` writes user-level files or `--fix --allow-root` runs confirmed root-level fixes.
 
 Rig-specific properties are reported as WARN, not FAIL, so other hosts get an informative report: a BAR0 smaller than
 32 GiB or above the 44-bit ceiling, fewer KFD P2P links than N-1, a single GPU, and a power cap above the reference
@@ -285,8 +285,9 @@ reference rig's strict rule set.
 | `--dry-run` | Accepted for symmetry; doctor never writes hardware state. |
 | `--gsf12` | G-SF-12 preflight: zero GPU jobs, guard / fan services stopped. |
 | `--os` | Rules-only OS report: Linux >= 7.0, `amdgpu` `vm_block_size` / `vm_size` / `noretry` on `/proc/cmdline`, and stat-only `/dev/kfd` access; never opens a device node. |
-| `--fix` | Print the safe fix for every failed doctor rule with its `VJ-E` code. Dry run by default; `--yes` applies only user-level files (config, cache directory, systemd user unit). Root-level fixes (groups, module load, udev rule) are printed as `run as root: ...` and never executed. The kernel command line, VBIOS, power caps, `pp_table`, `amdgpu` module parameters and reboots are never touched. |
-| `--yes` | With `--fix`, apply the user-level fixes. Without `--fix` it is a usage error. |
+| `--fix` | Print the safe fix for every failed doctor rule with its `VJ-E` code. Dry run by default; `--yes` applies only user-level files (config, cache directory, systemd user unit). Root-level fixes (groups, module load, udev rule) are printed as `run as root: ...` and never executed without `--allow-root`. The kernel command line, VBIOS, power caps, `pp_table`, `amdgpu` module parameters and reboots are never touched. |
+| `--yes` | With `--fix`, apply user-level fixes (and with `--allow-root`, confirm root fixes without an interactive prompt). Without `--fix` it is a usage error. |
+| `--allow-root` | With `--fix`, display the exact root-level commands and prompt `Apply root fixes? [y/N]: ` on an interactive TTY before running them; defaults to No on empty, invalid, or non-TTY input unless `--yes` is also passed. Without `--fix` it is a usage error. |
 | `--root DIR` | With `--os`, `--fix` or `--report`: evaluate against a fixture filesystem root instead of `/`. |
 | `--live-link` | Sample the PCIe host link while a GPU kernel runs (idle downclock vs a stuck 2.5 GT/s). |
 | `--seconds N` | Live-link sampling window (default 10, at most 3600). |
