@@ -53,7 +53,7 @@ int Backend::memory_type(uint32_t type_bits, uint32_t required) const {
     return -1;
 }
 
-bool Backend::init() {
+bool Backend::init(const std::string& device_spec) {
     error_.clear();
     skippable_ = false;
     if (!shaders_embedded()) return skip("no SPIR-V embedded (glslc/glslangValidator absent at build time)");
@@ -101,10 +101,14 @@ bool Backend::init() {
     for (auto candidate : devices)
         enumerated.push_back(describe(candidate));
     const char* requested = std::getenv("VJ_VK_DEVICE");
-    const std::string requested_spec = requested == nullptr ? std::string() : std::string(requested);
+    const std::string requested_spec =
+        !device_spec.empty() ? device_spec : (requested == nullptr ? std::string() : std::string(requested));
     std::string selection_error;
     const int chosen = select_device(enumerated, requested_spec, selection_error);
-    if (chosen < 0) return skip(selection_error);
+    if (chosen < 0) {
+        if (!device_spec.empty()) return fail(selection_error);
+        return skip(selection_error);
+    }
     physical_ = devices[static_cast<size_t>(chosen)];
     std::memset(properties_storage, 0, sizeof(properties_storage));
     fn_.GetPhysicalDeviceProperties(physical_, properties);

@@ -126,9 +126,29 @@ if(VEGAJET_VULKAN)
     add_test(NAME test_vk_dense COMMAND test_vk_dense)
     set_tests_properties(test_vk_dense PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 
+    # VJ-309 Vulkan model runner: lowers a model file via vj_ir_gguf and executes prefill +
+    # KV-cached greedy decode on vj_vk without touching vegajet_core (no duplicate symbols).
+    add_library(vj_vk_model_runner STATIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_model_runner.cpp")
+    target_include_directories(vj_vk_model_runner PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+                               PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(vj_vk_model_runner PRIVATE ${VJ_WARN} -Werror -ffp-contract=off)
+    target_link_libraries(vj_vk_model_runner PUBLIC vj_vk vj_ir_gguf)
+
+    if(TARGET vj_ir_run)
+        target_link_libraries(vj_ir_run PRIVATE vj_vk_model_runner)
+        target_compile_definitions(vj_ir_run PRIVATE VEGAJET_VULKAN=1)
+    endif()
+
+    add_executable(test_vk_model_runner "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_model_runner.cpp")
+    target_link_libraries(test_vk_model_runner PRIVATE vj_vk_model_runner)
+    target_compile_options(test_vk_model_runner PRIVATE ${VJ_WARN} -Werror -UNDEBUG -ffp-contract=off)
+    add_test(NAME test_vk_model_runner COMMAND test_vk_model_runner)
+    set_tests_properties(test_vk_model_runner PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+
     add_test(NAME test_vk_no_icd COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_no_icd.py"
-        "$<TARGET_FILE:test_vk_ops>" "$<TARGET_FILE:test_vk_dense>")
+        "$<TARGET_FILE:test_vk_ops>" "$<TARGET_FILE:test_vk_dense>" "$<TARGET_FILE:test_vk_model_runner>")
     set_tests_properties(test_vk_no_icd PROPERTIES TIMEOUT 60)
 
     find_program(VJ_PWSH NAMES pwsh)

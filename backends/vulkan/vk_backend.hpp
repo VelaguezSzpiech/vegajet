@@ -108,7 +108,8 @@ class Backend {
 
     // Creates instance, device, queue and pipelines. Returns false with a human-readable reason in
     // error() when this machine has no usable Vulkan device or no embedded SPIR-V.
-    bool init();
+    // When device_spec is non-empty, it overrides VJ_VK_DEVICE for this call without mutating env.
+    bool init(const std::string& device_spec = {});
     void shutdown();
 
     bool available() const { return device_ != 0; }
