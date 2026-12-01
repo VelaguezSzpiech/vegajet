@@ -292,7 +292,8 @@ def assemble(a):
         if not hits and needed in DIR_INPUTS and supplied.get(DIRS.get(needed, "")):
             prefix = "rig-results/gpu-matrix/" if needed == "gpu-matrix" else DIRS[needed] + "/"
             hits = [n for n in bundle_files if n.startswith(prefix)]
-        manifest["rows"][row] = {"needs": needed, "files": sorted(set(hits))[:6],
+        # Every hit is named and --verify opens each one, so a placeholder cannot claim a row.
+        manifest["rows"][row] = {"needs": needed, "files": sorted(set(hits)),
                                  "state": "present" if hits else ""}
     for row in a.allow_missing:
         if row not in rows:
