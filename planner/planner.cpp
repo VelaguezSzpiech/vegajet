@@ -120,10 +120,14 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
     }
     for (const auto& g : hw.gpus) out.rank_share.push_back(g.bw_gbs / out.aggregate_bw_gbs);
     const double kv = m.kv_kib_per_token * o.context_tokens / 1024 / 1024 * .53;
-    const double budget = out.usable_vram_gb - kv;
+    // Per-sequence recurrent (SSM/GDN) state: allocated once per planned sequence on the ranks that
+    // hold its layers, so it is charged once here, against every rank's share of free VRAM (the
+    // solver places one sequence and does not size a batch). Zero for plain-attention and MLA models.
+    const double fixed_state_gb = m.fixed_state_kib / 1024 / 1024;
+    const double budget = out.usable_vram_gb - kv - fixed_state_gb;
     // Deliberate safety boundary outside the prototype's valid capacity domain.
     if (out.usable_vram_gb <= 0.0 || budget < 0) {
-        out.error = {ErrorCode::NoPlan, "KV and runtime headroom exceed usable VRAM; reduce context or add cards."};
+        out.error = {ErrorCode::NoPlan, "KV, recurrent state and runtime headroom exceed usable VRAM; reduce context or add cards."};
         return out;
     }
     double ref_bpw = std::numeric_limits<double>::infinity();

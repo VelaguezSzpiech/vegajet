@@ -4,11 +4,13 @@
 // loaders read, and the hybrid recurrent-state formula matches core/rig_planner.cpp.
 #include "core/plan_report.hpp"
 #include "tests/test_common.hpp"
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
 
 namespace v = vegajet;
+using v::Plan;
 using v::planning::ModelBudget;
 using v::planning::Options;
 
@@ -155,6 +157,91 @@ void mla() {
     std::remove(path.c_str());
 }
 
+// ---- recurrent state is budgeted by the solver, not only reported
+// Ornith-122B-AD-D4 geometry: 36 GDN layers hold 114,912 KiB (112.2 MiB) of recurrent state per
+// sequence, independent of the token count. Three 32 GiB cards with planted weights put the workload
+// on the edge of the plan, where 112.2 MiB decides whether a plan exists at all.
+void recurrent_state_is_budgeted() {
+    v::HwProfile hw;
+    VJ_CHECK(!v::planning::inventory("mi50-32:3", hw));
+    VJ_CHECK(hw.gpus.size() == 3);
+    Options o;
+    o.context_tokens = 32768;
+    o.speed_floor = 1e-6; // memory only: the planted weight total is far off the speed curve
+
+    const double fixed_kib = 36.0 * 3268608.0 / 1024.0; // 114,912 KiB
+    const double fixed_gb = fixed_kib / 1024.0 / 1024.0;
+    VJ_CHECK(std::abs(fixed_gb - 0.109588623046875) < 1e-9);
+
+    // 97% routed experts at the 4.5 bpw the VJ_Q4_DOT8 plan uses: 391.3B parameters is about the
+    // largest total that plans on this inventory.
+    ModelBudget plain;
+    plain.name = "recurrent-budget-probe";
+    plain.total_billion = 391.3;
+    plain.active_billion = 10.0;
+    plain.experts = 128;
+    plain.topk = 8;
+    plain.expert_fraction = 0.97;
+    plain.layers = 32;
+    plain.kv_kib_per_token = 24.0;
+    plain.source_max_bpw = 4.5;
+    ModelBudget hybrid = plain;
+    hybrid.fixed_state_kib = fixed_kib;
+
+    const Plan plain_plan = v::planning::solve(plain, hw, o);
+    const Plan hybrid_plan = v::planning::solve(hybrid, hw, o);
+    VJ_CHECK(plain_plan.prediction.has_value() && plain_plan.meets_estimated_targets());
+    VJ_CHECK(plain_plan.prediction->quant == "VJ_Q4_DOT8");
+    VJ_CHECK(close(plain_plan.usable_vram_gb, 3.0 * (32.0 - 1.6) -
+                                                  double(v::planning::compute_runtime_headroom_bytes(hw, o)) / 1e9));
+    // The same weights with one sequence of recurrent state no longer plan.
+    VJ_CHECK(!hybrid_plan.meets_estimated_targets());
+    VJ_CHECK(hybrid_plan.error.code == v::status::ErrorCode::NoPlan);
+    std::printf("recurrent-budget: plain %s fits at vram_used=%.4f, hybrid %s\n",
+                plain_plan.prediction->quant.c_str(), plain_plan.prediction->vram_used,
+                hybrid_plan.error ? "no plan" : "has a plan");
+
+    // 1% fewer weights (2.8B parameters) keep the same plan with the state charged, so the state is
+    // what turned the larger total into no plan.
+    ModelBudget roomy = plain;
+    roomy.total_billion = 381.4;
+    ModelBudget roomy_hybrid = roomy;
+    roomy_hybrid.fixed_state_kib = fixed_kib;
+    const Plan a = v::planning::solve(roomy, hw, o);
+    const Plan b = v::planning::solve(roomy_hybrid, hw, o);
+    VJ_CHECK(a.prediction.has_value() && b.prediction.has_value());
+    VJ_CHECK(a.meets_estimated_targets() && b.meets_estimated_targets());
+    const auto& pa = *a.prediction;
+    const auto& pb = *b.prediction;
+    // Same weights and quant: the only difference is the space the state takes out of HBM.
+    VJ_CHECK(pa.quant == pb.quant && pa.bpw == pb.bpw && pa.prune == pb.prune && pa.quality == pb.quality &&
+             pa.size == pb.size && pa.kv_gb == pb.kv_gb);
+    VJ_CHECK(std::abs((pa.vram_used - pb.vram_used) - fixed_gb) < 1e-9);
+    std::printf("recurrent-budget: worked workload vram_used %.4f -> %.4f at %s, offload %.4f -> %.4f\n", pa.vram_used,
+                pb.vram_used, pa.quant.c_str(), pa.offload, pb.offload);
+
+    // The charge scales with what is held: 46 sequences' worth still plan, 47 do not.
+    ModelBudget many = roomy;
+    many.fixed_state_kib = 46.0 * fixed_kib;
+    VJ_CHECK(v::planning::solve(many, hw, o).meets_estimated_targets());
+    many.fixed_state_kib = 47.0 * fixed_kib;
+    VJ_CHECK(!v::planning::solve(many, hw, o).meets_estimated_targets());
+
+    // Plain-attention GQA (fixed_state_kib == 0) plans byte-identically to before the subtraction.
+    ModelBudget gqa = roomy;
+    gqa.fixed_state_kib = 0.0;
+    const Plan gqa_plan = v::planning::solve(gqa, hw, o);
+    VJ_CHECK(gqa_plan.prediction.has_value());
+    const auto& pg = *gqa_plan.prediction;
+    VJ_CHECK(pg.quant == pa.quant && pg.bpw == pa.bpw && pg.prune == pa.prune && pg.quality == pa.quality &&
+             pg.size == pa.size && pg.vram_used == pa.vram_used && pg.offload == pa.offload &&
+             pg.miss == pa.miss && pg.tok_s == pa.tok_s && pg.speed == pa.speed && pg.kv_gb == pa.kv_gb);
+    VJ_CHECK(gqa_plan.usable_vram_gb == a.usable_vram_gb && gqa_plan.aggregate_bw_gbs == a.aggregate_bw_gbs &&
+             gqa_plan.runtime_headroom_bytes == a.runtime_headroom_bytes && gqa_plan.rank_share == a.rank_share &&
+             gqa_plan.explain() == a.explain());
+    std::printf("recurrent-budget: plain GQA plan byte-identical (vram_used=%.17g)\n", pg.vram_used);
+}
+
 // ---- plain GQA stays exactly where it was
 void plain_gqa() {
     vjtest::GgufWriter w;
@@ -250,6 +337,7 @@ void refusals() {
 int main() {
     hybrid_ornith();
     hybrid_recurrent_array();
+    recurrent_state_is_budgeted();
     mla();
     plain_gqa();
     refusals();
