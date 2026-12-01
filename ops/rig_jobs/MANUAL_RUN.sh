@@ -470,7 +470,11 @@ step J3 "Ornith layer dumps (L0 MoE, L3 attention, warm position 64)"
 # IQ2_S plane resident for the dump; the dump is a fixture capture, not a performance run, so the promotion only
 # costs load time. The dump also starts from an empty directory so no stale M= dump from an earlier run is reused.
 rm -rf "$L"; mkdir -p "$L"
-q --rig --priority 0 --label J3-dump -- env VEGAJET_NO_AUTO_DOT8=1 "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$L"
+# J4's kernels are the TP=2 rank-0 shard (vegajet_layer_test refuses any other manifest); a whole-rig bench defaults
+# to TP=3, whose dump (local_ff=352, GDN 5/20) made J4 report max_err 1e12 (rig run 2026-12-01). Dump at TP=2.
+q --cards "${VJ_J3_CARDS:-0,2}" --priority 0 --label J3-dump -- env VEGAJET_NO_AUTO_DOT8=1 "$B/vegajet" bench "$VEGAJET_MODEL_PATH" \
+    --tp 2 --dump-golden-layers "$L"
+grep -qx 'local_ff=512' "$L/manifest.txt" || die "J3 dump is not the TP=2 rank-0 shard J4 tests ($(grep local_ff "$L/manifest.txt"))"
 [[ -s $L/manifest.txt ]] || die "J3 wrote no $L/manifest.txt"
 [[ -s $L/weights/l0_gu_iq2s.bin ]] || die "J3 wrote no $L/weights/l0_gu_iq2s.bin (auto DOT8 promotion frees the IQ2_S Gate+Up plane; keep VEGAJET_NO_AUTO_DOT8=1)"
 ok

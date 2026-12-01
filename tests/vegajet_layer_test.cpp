@@ -212,6 +212,18 @@ int main(int argc, char** argv) {
     const uint32_t n_kv_local     = mf_u32("gqa_n_kv_local", 1u);
     const uint32_t rot_dim        = mf_u32("gqa_rot_dim", 64u);
 
+    // The GDN and MoE stages launch the TP=2 rank-0 shard's kernels with that geometry hard-coded (GDN nk=8 nv=32,
+    // conv dim 6144, qkv stride 10304 rows; M=1 MoE back kernel over local_ff=512). A dump taken at another TP
+    // (2026-12-01 rig: TP=3 rank 0, local_ff=352, gdn_qkv_rows=6440) is compared against the wrong shard and
+    // reports a meaningless max_err (1e12): refuse it instead.
+    if (gdn_qkv_rows != 10304u || local_ff != 512u || ssm_out_cols != 4096u) {
+        std::fprintf(stderr,
+                     "vegajet_layer_test: %s/manifest.txt is not a TP=2 rank-0 dump (gdn_qkv_rows=%u local_ff=%u "
+                     "ssm_out_cols=%u; this test needs 10304/512/4096). Re-run J3 with --tp 2.\n",
+                     golden_dir.c_str(), gdn_qkv_rows, local_ff, ssm_out_cols);
+        return 2;
+    }
+
     std::vector<uint32_t> m_list;
     {
         std::stringstream ss(m_arg);
@@ -755,8 +767,13 @@ int main(int argc, char** argv) {
                         struct GuTKA { uint64_t wgu, xq, xds, off, cnt, sms, mq, md, queue; uint32_t lff, D; };
                         const GuTKA gt{l0_gu_iq2s, xq8_va, xds_va, dgrp_off_va, dgrp_cnt_va, dgrp_rte_va, moe_q8_va, moe_d_va, pf_queue_va, local_ff, D};
                         VJ_CHECK(rt.enqueue_kernel(0, *k_pf_gu, 240u * 256u, 1, 1, 256, 1, 1, &gt, sizeof(gt), true));
-                        struct DnTKA { uint64_t wq, ws, mq, md, tw, off, cnt, sms, part, queue; uint32_t D, wst, sst; };
-                        const DnTKA dnt{l0_dn_d8_w, l0_dn_d8_s, moe_q8_va, moe_d_va, top_w_va, dgrp_off_va, dgrp_cnt_va, dgrp_rte_va, dgrp_buf_va, pf_queue_va, D, dn_d8_w_stride, dn_d8_s_stride};
+                        // Same kernarg block as the engine (ornith_gpu.cpp use_pf_down_tiled): lff and is_sub32 were added
+                        // to the kernel after this test was written, and without them the kernel read stale kernarg bytes
+                        // (J4 2026-12-01: cos 0.990 at every M >= 16). TP=2 rank 0 owns ff rows 0..511 of each expert, so
+                        // the down plane is the whole-512 layout (sub32 = 0), exactly as the engine picks it.
+                        struct DnTKA { uint64_t wq, ws, mq, md, tw, off, cnt, sms, part, queue; uint32_t D, wst, sst, lff, sub32; };
+                        const DnTKA dnt{l0_dn_d8_w, l0_dn_d8_s, moe_q8_va, moe_d_va, top_w_va, dgrp_off_va, dgrp_cnt_va, dgrp_rte_va, dgrp_buf_va, pf_queue_va,
+                                        D, dn_d8_w_stride, dn_d8_s_stride, local_ff, local_ff != 512u ? 1u : 0u};
                         VJ_CHECK(rt.enqueue_kernel(0, *k_pf_dn, 240u * 256u, 1, 1, 256, 1, 1, &dnt, sizeof(dnt), true));
                         struct CbAllKA { uint64_t part, shd, out; uint32_t M, D; };
                         const CbAllKA cba{dgrp_buf_va, sh_dn_va, partial_va, M, D};
