@@ -25,11 +25,24 @@ struct ModelBudget {
     uint32_t layers = 0, experts = 0, topk = 0;
     double expert_fraction = 0, kv_kib_per_token = 0, source_max_bpw = 99;
 };
+// Default per-GPU runtime overhead safety margin (MiB) reserved on top of the
+// 1.6 GB base driver/allocator reserve to absorb engine arenas, scratch buffers,
+// and runtime metadata so borderline models (~30 MB below raw capacity) never
+// slip past the planner as "fits".
+// Override via VEGAJET_PLANNER_HEADROOM_MIB (integer MiB, 0 disables) or Options::runtime_headroom_mib.
+inline constexpr uint64_t kDefaultRuntimeHeadroomMiB = 256;
+// Per-shard HBM2 arena / tensor alignment rounding slack (2 MiB per GPU shard).
+inline constexpr uint64_t kShardAlignmentBytes = 2ull << 20;
+
 // Decimal GB and GB/s (_gbs), not GiB or gigabits/s. See CONTRACTS for KV exception.
 struct Options {
     double ram_gb = 128, ram_bw_gbs = 40;
     uint32_t context_tokens = 32768;
     double quality_floor = .98, speed_floor = .90;
+    // Optional per-GPU runtime headroom override in MiB.
+    // Unset: reads VEGAJET_PLANNER_HEADROOM_MIB if set, else kDefaultRuntimeHeadroomMiB.
+    // Set to 0: disables extra runtime headroom and per-shard alignment slack.
+    std::optional<uint64_t> runtime_headroom_mib;
 };
 // Legacy size/vram_used/offload fields are decimal GB; prune/miss/quality/speed are ratios.
 struct Prediction {
@@ -47,6 +60,8 @@ struct Plan {
     status::Error error;
     std::optional<Prediction> prediction; // may exist on SpeedFloor refusal
     double usable_vram_gb = 0, aggregate_bw_gbs = 0;
+    // Total runtime overhead + per-shard alignment safety margin reserved across all GPUs (bytes).
+    uint64_t runtime_headroom_bytes = 0;
     std::vector<double> rank_share;
     // VJ-201/209 materialize these from tensor metadata and measured scores.
     bool placement_ready = false;
@@ -58,6 +73,10 @@ struct Plan {
 };
 // CPU-only, deterministic reference estimates; no probing, allocation or file I/O.
 Plan solve(const ModelBudget&, const HwProfile&, const Options& = {});
+// Resolve effective per-GPU runtime headroom in MiB (Options > VEGAJET_PLANNER_HEADROOM_MIB > default).
+uint64_t resolve_runtime_headroom_mib(const Options& = {});
+// Compute total runtime overhead + per-shard alignment safety margin (bytes) across hw.gpus.
+uint64_t compute_runtime_headroom_bytes(const HwProfile&, const Options& = {});
 std::optional<ModelBudget> catalog_model(const std::string& key);
 // Reference inventory is estimated, not hardware qualification. No mixed ISA TP.
 status::Error inventory(const std::string& spec, HwProfile& out);
