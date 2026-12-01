@@ -76,7 +76,8 @@ Running it about once a day keeps GPU regressions small.
 | VJ-311 | Code-complete (CPU), awaiting engine wiring + 2-box run | TCP + loopback transport, stage scheduler, emulated 10GbE, conformance suite | Engine stage wiring (C311-5), then a two-rig run (SKIP in MANUAL_RUN) |
 | VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
 | VJ-303–306, 310, 313 | Plan | `TECH_PHASE_C.md` |
-| VJ-400–404 | Plan | `TECH_PHASE_D.md` |
+| VJ-400 | Partial (CPU) | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming expert loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner | MANUAL_RUN loader bandwidth on the rig; GPU upload + DDR OffloadBackend |
+| VJ-401–404 | Plan | `TECH_PHASE_D.md` |
 
 ## Checks run on this branch (CPU)
 
