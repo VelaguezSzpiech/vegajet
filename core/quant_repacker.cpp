@@ -1214,13 +1214,6 @@ uint32_t tcc_channel_spread_count(uint32_t rows, const TccRowLayout& lay, uint32
 }
 
 
-namespace {
-uint32_t sub4_bits(NativeFormat f) {
-    if (f == NativeFormat::VJ_Q2_DOT8) return 2;
-    if (f == NativeFormat::VJ_Q3_DOT8) return 3;
-    throw std::invalid_argument("sub4 format must be Q2/Q3 DOT8");
-}
-}
 PackedVjSub4 pack_f32_to_vj_sub4(const float* src, uint32_t rows, uint32_t cols,
                                NativeFormat format, uint32_t group) {
     const uint32_t bits = sub4_bits(format), top = (1u<<bits)-1;
@@ -1290,6 +1283,33 @@ void gemv_vj_sub4(const PackedVjSub4& p,const int8_t* x,const float* scales,floa
         }
         y[size_t(m)*p.rows+r]=acc;
     }
+}
+PackedVjSub4 repack_to_vj_sub4(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols,
+                               NativeFormat fmt, uint32_t group) {
+    static_cast<void>(sub4_bits(fmt)); // validate the format id before the geometry checks
+    if (!src || !rows || !cols || (group != 64 && group != 128) || cols % group)
+        throw std::invalid_argument("sub4 repack: nonempty rows and cols divisible by group64/128");
+    const auto& decoders = DecoderRegistry::instance();
+    const uint64_t row_bytes = decoders.row_bytes(t, cols);
+    if (!row_bytes) throw std::invalid_argument("sub4 repack: no CPU decoder for the source type");
+    std::vector<float> f32(size_t(rows) * cols);
+    for (uint32_t r = 0; r < rows; ++r)
+        if (!decoders.decode_row_f32(t, src + size_t(r) * row_bytes, f32.data() + size_t(r) * cols, cols))
+            throw std::invalid_argument("sub4 repack: source row decode failed");
+    return pack_f32_to_vj_sub4(f32.data(), rows, cols, fmt, group);
+}
+double dot_row_vj_sub4(const PackedVjSub4& p, uint64_t row, const float* x) {
+    if (row >= p.rows || !p.cols) throw std::invalid_argument("sub4 dot: row out of range");
+    if (!x) throw std::invalid_argument("sub4 dot: null activations");
+    const size_t base = size_t(row) * p.cols, nb = p.cols / 32;
+    double acc = 0;
+    for (uint32_t c = 0; c < p.cols; ++c) {
+        const uint32_t dm = p.tcc_xor ? p.dm[size_t(row) * nb + ((c / 32) ^ (uint32_t(row) & 15u))]
+                                      : p.dm[(base + c) / p.group];
+        acc += double(fp16_to_f32(dm & 65535)) *
+               (double(sub4_code(p, base + c)) - double(fp16_to_f32(dm >> 16))) * double(x[c]);
+    }
+    return acc;
 }
 uint32_t sub4_dot8_bits() {
     const char* e=std::getenv("VEGAJET_SUB4_DOT8");

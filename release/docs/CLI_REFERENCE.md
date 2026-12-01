@@ -90,6 +90,12 @@ context tier, q8_0/q4_0 by VRAM headroom) and one `value -- why` line per field 
 `--context`, `--batch`, `--kv-type` and `VEGAJET_TP/CTX/BATCH/KV/SPEC` override it. It does not write or consume
 cache entries yet.
 
+`--sub4 q3|q2-capacity` adds the VJQ3_DOT8 / VJQ2_DOT8 fallback for routed-expert tensors when the
+source-byte placement overflows: the plan then prints the per-tensor choice, the repacked byte sizes and
+the new card totals, and refuses (exit 1, reason printed) when a class cannot be packed. `q2-capacity`
+is the only way to get the 2-bit format and prints `capacity mode`; `--json` carries the same data under
+`sub4`. Nothing is repacked while the source layout fits. Layout: `docs/specs/VJQ_SUB4.md`.
+
 For compatibility, explicit legacy bench flags without CPU-planner flags retain the older path:
 `vegajet plan <model-file> [bench options] [--json-out FILE] [--gpu SPEC]`. Identical to `vegajet bench --dry-run`:
 takes every `bench` option, plans and validates, and never constructs the KFD runtime (on any build). With

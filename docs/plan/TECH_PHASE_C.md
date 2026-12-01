@@ -532,6 +532,33 @@ manifest records `quality_estimate` so the gate can tell which claim is being ma
 **Sources:** the measurement table is `README.md` (opt-in levers) · `docs/specs/AUTOPACK.md` (pack/plan contract) ·
 `v13/dot8-planner` (`tests/test_v13_dot8_promo.cpp` for the measured-bandwidth law)
 
+### 3.8 Done in branch `p/vj304` (CPU; no rig run)
+
+Format layer, quality gate and the AutoPack per-tensor fallback are implemented; nothing was imported from
+`feat/v1.3-tpn` / `v13/dot8-planner` — its lossless IQ3_XXS/IQ2_S re-code is a different layout from the affine
+group-64 formats here, and the branch still carries pre-relicence headers, so the anti-camping pieces were taken
+from this tree's existing TCC layer instead (`pack_tcc_deswizzled`, `repack_tcc_xor`).
+
+| Piece | Where | What it does |
+|---|---|---|
+| Layout spec | `docs/specs/VJQ_SUB4.md` | bytes/block, bit fields, FP16 `(scale, zero)` per 64, guard words, XOR variant and why rows stay dense, exact byte formulas |
+| Byte geometry | `core/quant_repacker.hpp` (inline) | `sub4_bits`, `sub4_bpw`, `sub4_group_for`, `sub4_row_bytes`, `sub4_tensor_bytes` (`== total_bytes()`), `sub4_source_supported` |
+| Encoder | `core/quant_repacker.cpp` | `repack_to_vj_sub4(disk, …)` = `DecoderRegistry` row decode → `pack_f32_to_vj_sub4`, bit-identical to decode-then-pack for Q8_0/Q4_K |
+| Decoder / dot | `core/quant_repacker.cpp` | `dequantize_vj_sub4`, `dot_row_vj_sub4` (FP32 reference, double accumulate), `gemv_vj_sub4` (integer path the kernels mirror) |
+| AutoPack | `core/autopack/placement.*` | `plan_sub4(placement, Sub4Mode::{Off,Q3,Q2Capacity})`: routed experts only, triggered by a source-byte overflow, packed byte accounting, `capacity mode` in text+JSON, fail-closed refusals |
+| Tests | `tests/test_sub4_quality.cpp`, `tests/test_sub4_autopack.cpp`, `cmake/lanes/vj304.cmake` | per-group error bounds (uniform/gaussian/heavy-tailed/spiked/offset), Q3<Q2, registry cross-check, dot vs dequant, XOR round trip, refusals; planner byte sizes 112/80 B per 256-wide row, 7184/5136 B per 64-row expert, refusals |
+
+Exact next step (C304-1/2 remainder, still CPU):
+
+1. `quant_registry`: `NativeTensor` gains a `PackedVjSub4` member + `convert_requant_sub4`, and
+   `UnpackerRegistry` accepts the two formats as hook targets — then `pack::materialize` can emit
+   `qs`/`dm` planes and the `.vjpack` tensor record can carry `{fmt, group, xor, bits}` while the placement
+   JSON stays source-byte-accounted (`pack::materialize` refuses any other format today).
+2. Take the measured-bandwidth promotion law from `v13/dot8-planner` (`plan_dot8_promotion`,
+   `tests/test_v13_dot8_promo.cpp`) as the *when*, and `plan_sub4` here as the *if it does not fit* fallback.
+3. Rig (C304-5/6): `vj_sub4_quality` on the real model per routed role (KLD + `vj-eval`), then the e2e A/B —
+   `ops/rig_jobs/MANUAL_RUN.sh` carries `skip VJ-304` until then.
+
 ---
 
 ## 4. VJ-305 — MonoMoE weight-major persistent megakernels

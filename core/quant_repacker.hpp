@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -132,6 +133,64 @@ void dequantize_vj_sub4(const PackedVjSub4&, float*);
 // Integer dot and sum, then affine epilogue. Output [M,rows].
 void gemv_vj_sub4(const PackedVjSub4&, const int8_t* x, const float* scales,
                   float* y, uint32_t M = 1);
+
+// --- VJQ3_DOT8 / VJQ2_DOT8 format plumbing (layout: docs/specs/VJQ_SUB4.md) -------------------------
+// Codes: `bits` uint32 words per 32 weights (Q3: 3, Q2: 2). Metadata: one word per `group` (64 or 128)
+// weights = FP16 scale | FP16 zero point << 16; with the XOR tile swizzle one word per 32 weights, because
+// the permutation has to be materialisable per block. Four zero guard words close the code plane.
+// These are inline so metadata-only planners can size a plan without pulling the repacker into their target.
+inline uint32_t sub4_bits(NativeFormat f) {
+    if (f == NativeFormat::VJ_Q2_DOT8) return 2;
+    if (f == NativeFormat::VJ_Q3_DOT8) return 3;
+    throw std::invalid_argument("sub4 format must be Q2/Q3 DOT8");
+}
+// 3.5 / 2.5 bits per weight; 4.0 / 3.0 with the per-block XOR metadata expansion.
+inline double sub4_bpw(NativeFormat f, bool tcc_xor = false) {
+    const double codes = sub4_bits(f) * 4.0 / 32.0;
+    return 8.0 * (codes + (tcc_xor ? 4.0 / 32.0 : 4.0 / 64.0));
+}
+// 64 when the row is 64-aligned (the layout default); 0 = cannot be packed. A 128 group is only a coarser
+// variant (half the metadata, double the step), so it is never chosen automatically.
+inline uint32_t sub4_group_for(uint64_t rows, uint64_t cols) {
+    return rows && cols && cols % 64 == 0 ? 64u : 0u;
+}
+// Bytes of one row of codes plus its metadata share (the guard words belong to the whole tensor).
+inline uint64_t sub4_row_bytes(NativeFormat f, uint64_t cols, uint32_t group = 64, bool tcc_xor = false) {
+    if (!cols || (group != 64 && group != 128) || cols % group || cols % 32) return 0;
+    return cols / 32 * sub4_bits(f) * 4 + (tcc_xor ? cols / 32 : cols / group) * 4;
+}
+// Whole packed tensor, guard words included: equals PackedVjSub4::total_bytes().
+inline uint64_t sub4_tensor_bytes(NativeFormat f, uint64_t rows, uint64_t cols, uint32_t group = 64,
+                                  bool tcc_xor = false) {
+    const uint64_t row = sub4_row_bytes(f, cols, group, tcc_xor);
+    return row && rows ? rows * row + 16 : 0; // four zero guard words after the code plane
+}
+// Disk types a sub-4-bit encoding can be built from: exactly the set with a CPU block decoder
+// (core/quant_repacker.cpp DecoderRegistry; tests/test_sub4_quality.cpp cross-checks this list).
+inline bool sub4_source_supported(DiskQuantType t) {
+    switch (t) {
+        case DiskQuantType::F32: case DiskQuantType::F16: case DiskQuantType::BF16:
+        case DiskQuantType::F8_E4M3: case DiskQuantType::Q8_0: case DiskQuantType::Q8_1:
+        case DiskQuantType::Q6_K: case DiskQuantType::Q5_0: case DiskQuantType::Q5_1:
+        case DiskQuantType::Q5_K: case DiskQuantType::Q4_0: case DiskQuantType::Q4_1:
+        case DiskQuantType::Q4_K: case DiskQuantType::IQ4_NL: case DiskQuantType::IQ4_XS:
+        case DiskQuantType::Q3_K: case DiskQuantType::Q2_K: case DiskQuantType::Q2_0:
+        case DiskQuantType::IQ3_XXS: case DiskQuantType::IQ3_S: case DiskQuantType::IQ2_XXS:
+        case DiskQuantType::IQ2_XS: case DiskQuantType::IQ2_S: return true;
+        case DiskQuantType::Q8_K: case DiskQuantType::IQ1_S: case DiskQuantType::IQ1_M:
+        case DiskQuantType::I8: case DiskQuantType::I16: case DiskQuantType::I32:
+        case DiskQuantType::I64: case DiskQuantType::F64: case DiskQuantType::TQ1_0:
+        case DiskQuantType::TQ2_0: case DiskQuantType::MXFP4: case DiskQuantType::NVFP4:
+        case DiskQuantType::Q1_0: case DiskQuantType::COUNT: return false;
+    }
+    return false;
+}
+// Disk rows -> FP32 (bit-exact DecoderRegistry row decode) -> sub-4-bit pack. Throws std::invalid_argument
+// when the source has no CPU decoder, the row is not block aligned or `cols` is not a multiple of `group`.
+PackedVjSub4 repack_to_vj_sub4(DiskQuantType, const uint8_t* src, uint32_t rows, uint32_t cols,
+                               NativeFormat, uint32_t group = 64);
+// FP32 reference dot product of one row against `x` (double accumulation, no activation quantization).
+double dot_row_vj_sub4(const PackedVjSub4&, uint64_t row, const float* x);
 // Physical block mapping is involutive; requires complete 16-block tiles.
 PackedVjQ4A8 repack_tcc_xor(const PackedVjQ4A8&);
 PackedVjSub4 repack_tcc_xor(const PackedVjSub4&);
