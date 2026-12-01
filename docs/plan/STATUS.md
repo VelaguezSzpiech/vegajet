@@ -35,7 +35,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-109 | Done (CPU) | Presets, lint, `unit-cpu` CI | GPU compile job: see VJ-212 |
 | VJ-110 | Plan | `TECH_UNIVERSAL_IR.md` | Merge staged branches behind flags |
 | VJ-111 | Plan | Gate list in `TECH_PHASE_A_INFRA.md` | Gate night |
-| VJ-114 | Plan (P3) | io_uring race in `test_async_table_prefetch`; quarantined with 1 retry | — |
+| VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
 
 ## Phase B
 
@@ -75,7 +75,8 @@ Running it about once a day keeps GPU regressions small.
 | VJ-309 | Partial (first slice) | dlopen Vulkan device layer, 5 kernels (f32/Q8_0 GEMV, RMSNorm, SwiGLU, softmax) match `ir/cpu.cpp` on lavapipe, `vulkan.yml` CI | RADV run, more kernels (SKIP in MANUAL_RUN) |
 | VJ-311 | Code-complete (CPU), awaiting engine wiring + 2-box run | TCP + loopback transport, stage scheduler, emulated 10GbE, conformance suite | Engine stage wiring (C311-5), then a two-rig run (SKIP in MANUAL_RUN) |
 | VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
-| VJ-303–306, 310, 313 | Plan | `TECH_PHASE_C.md` |
+| VJ-304 | Partial (CPU) | VJQ3_DOT8 / VJQ2_DOT8 encoder, decoder, reference dot (`core/quant_repacker.*`, `docs/specs/VJQ_SUB4.md`), AutoPack `plan_sub4()`, `vegajet plan --sub4` | `.vjpack` sub4 planes (lane p/vj304-mat); GPU kernels + vj-eval quality |
+| VJ-303, 305, 306, 310, 313 | Plan | `TECH_PHASE_C.md` |
 | VJ-400 | Partial (CPU) | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming expert loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner | MANUAL_RUN loader bandwidth on the rig; GPU upload + DDR OffloadBackend |
 | VJ-401–404 | Plan | `TECH_PHASE_D.md` |
 
