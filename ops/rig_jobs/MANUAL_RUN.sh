@@ -164,6 +164,7 @@ skip VJ-302 "suffix host seam wired and CPU-proven (--spec off|suffix|auto); the
 skip VJ-306 "CPU promoter/ledger and AutoCut parity are tested; GPU transfer/decode adapter and real-model A/B remain pending (see ops/rig_jobs/VJ-306.sh)"
 skip VJ-308 "boot the Live USB image on the rig separately (ops/rig_jobs/VJ-308.sh); image build needs mkosi"
 skip VJ-311 "PP over 10GbE needs two rigs and the engine stage wiring (C311-5); CPU loopback tests cover the transport"
+skip VJ-401 "hw:roce-nics — the 6 us 4 KiB allreduce needs two hosts with RoCEv2 NICs; the CPU half (verbs interface, MR cache, QP state machine, refusal paths) is proven by test_transport_roce, and ops/rig_jobs/VJ-401.sh holds the two-node job"
 skip VJ-309/310 "Vulkan backend runs on RADV (Linux) or the AMD Windows driver with -DVEGAJET_VULKAN=ON; see ops/rig_jobs/VJ-309.sh and VJ-310.sh"
 skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests + fixtures); nothing to run on the rig"
 

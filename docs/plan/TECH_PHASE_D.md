@@ -603,6 +603,50 @@ tools/rig_queue.sh --rig -- ./build/vj_ar_bench --transport xgmi --ranks 8 --gro
 * Disaggregated-KV transport that made the same choices (RDMA, multi-NIC, DRAM/VRAM targets) —
   <https://kvcache-ai.github.io/Mooncake/design/architecture.html>
 
+### 3.11 Done in branch `p/vj401` (CPU, verified here)
+
+Landed against the *shipped* transport contract (`include/vegajet/transport.hpp` + the VJ-311
+`pp::Link` frame ring), not the `ITransport` sketch in §3.4 — that sketch is not what the tree
+builds, and the frozen header is owned elsewhere.
+
+* `core/transport/verbs.hpp` — injectable verbs interface (`roce::Verbs`): device/GID discovery,
+  PD/CQ/QP, `modify_qp` state transitions, MR registration, `post_send`/`post_recv`/`poll_cq`, all
+  in VegaJet's own POD vocabulary. `roce::system_verbs()` resolves `libibverbs.so.1` with
+  `dlopen`; `core/transport/verbs.cpp` mirrors the rdma-core 34 ABI locally (no rdma-core headers
+  at build time) and compile-asserts it against `<infiniband/verbs.h>` wherever those headers
+  exist. The fast-path verbs (`ibv_post_send`, `ibv_post_recv`, `ibv_poll_cq`) are `static inline`
+  in rdma-core ≥ 17 and are *not* exported symbols, so the provider dispatch table
+  (`ibv_context::ops`) is mirrored and called instead.
+* `core/transport/roce_transport.{hpp,cpp}` — `RoceTransport : pp::Link`. Frames travel as RDMA
+  SEND into a posted receive ring; the contract Copy face travels as single-sided RDMA WRITE into
+  the peer's registered buffer and completes on the local CQ entry. A control TCP socket carries
+  the QP parameters and registration table at `start()` and, after that, the small ACK/NACK that
+  makes a SEND ticket mean "the peer has the frame" as the contract requires. MR registration
+  cache keyed by (address, length); QP driven RESET→INIT→RTR→RTS; `wait()` reaps the CQ inline so a
+  single WRITE stays inside the microsecond budget.
+* Refusals carry new VJ-E codes: `VJ-E0049` (libibverbs unavailable), `VJ-E0050` (no device),
+  `VJ-E0051` (no RoCEv2 GID), `VJ-E0052` (path MTU mismatch — local port or peer). Codes are in
+  `docs/errors.json`, `core/error_catalog_data.inc` is regenerated, and `docs/TROUBLESHOOTING.md`
+  has the four entries.
+* Tests: `tests/fake_verbs.hpp` (in-process verbs backend with the VJ-311 `LinkModel` as its wire)
+  plus `tests/test_transport_roce.cpp`, which runs the *same* suite the loopback and TCP links run
+  (`tests/transport_conformance.hpp`, extracted from `tests/test_pp_transport.cpp`) and adds the
+  RoCE-specific checks: the QP transition trace, MR cache reuse/deregistration, a direct RDMA
+  WRITE, and the refusal paths. On a host with libibverbs but no port (like this VM) the dlopen
+  path itself is exercised and `VJ-E0050` is asserted.
+* `tools/vj_roce_ar_bench.cpp` — two-rank allreduce over RDMA WRITE (ring of receive slots, tag
+  last). `--fake` proves it on CPU; `ops/rig_jobs/VJ-401.sh` carries the rig job with the < 6 µs
+  4 KiB gate, and `MANUAL_RUN.sh` skips it as `hw:roce-nics`.
+
+Not done here, by design: soft-RoCE was not created (needs root) so no rxe run happened; the
+allreduce is a two-rank bench, not the D401-3 hierarchical collective in the engine; and
+GPUDirect/dma-buf registration is still VJ-402/VJ-403 work.
+
+Exact next step: on a host with two RoCE ports (or one `rxe` pair created as root), run job A from
+`ops/rig_jobs/VJ-401.sh` with rank 1 on the second host; the gate is `avg_us < 6.0` at `--bytes
+4096` with zero retries. After that, wire `RoceTransport` into the pipeline stage loop in place of
+`TcpTransport` for the cross-node stage boundary and re-run `test_pp_pipeline`.
+
 ---
 
 ## 4. VJ-402 — disaggregated prefill/decode + radix prefix cache

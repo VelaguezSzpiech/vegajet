@@ -26,6 +26,7 @@ inventory.
 | Catalog and advisor | `VJ-E0037`, `VJ-E0038`, `VJ-E0039`, `VJ-E0040`, `VJ-E0041` |
 | Model download and doctor fix | `VJ-E0042`, `VJ-E0043`, `VJ-E0044`, `VJ-E0045`, `VJ-E0046` |
 | Bench and reports | `VJ-E0047`, `VJ-E0048` |
+| Stage transport (RoCE) | `VJ-E0049`, `VJ-E0050`, `VJ-E0051`, `VJ-E0052` |
 
 ## Host, kernel and driver
 
@@ -408,6 +409,42 @@ inventory.
 - **Cause:** The model path is wrong, the file is not readable by this user, or the download did not finish.
 - **Check:** `ls -l <model>` and `vegajet inspect <model>`; the inspect command prints the GGUF header when it opens.
 - **Fix:** Check the path and file permissions, re-download the model and verify its SHA-256.
+
+### `VJ-E0049` — RoCE verbs library is unavailable
+
+- **Message:** `dlopen(libibverbs.so.1) failed: <dlerror>`
+- **Cause:** rdma-core is not installed, the library is not on the loader path, or the process is 32-bit on a
+  64-bit-only install. VegaJet resolves libibverbs at run time and never needs the rdma-core headers.
+- **Check:** `ldconfig -p | grep ibverbs` and `ldd --version` (same word size as the installed library).
+- **Fix:** Install `libibverbs1` from rdma-core, or keep that stage link on TCP; the transport refuses rather than silently changing the wire.
+
+### `VJ-E0050` — No RDMA device for the RoCE transport
+
+- **Message:** `no RDMA device for the RoCE link: <detail>`
+- **Cause:** No RoCE-capable NIC, the driver module is not loaded, the configured device name does not exist, or
+  soft-RoCE was never created.
+- **Check:** `rdma link show` and `ls /sys/class/infiniband` list the ports; the message names the devices the
+  provider did list.
+- **Fix:** Load the NIC driver (for example `modprobe mlx5_core`) or, as root, add a soft-RoCE port with
+  `rdma link add rxe0 type rxe netdev <if>`; otherwise run the stage link on TCP.
+
+### `VJ-E0051` — No RoCEv2 GID on the RDMA port
+
+- **Message:** `no RoCEv2 GID on <device> port <n>`
+- **Cause:** The port is InfiniBand (not RoCE), its GID table only holds RoCEv1 link-local entries, or the
+  configured GID index is not the RoCEv2 (IPv4-mapped) entry.
+- **Check:** `show_gids` prints the table per device and port; a RoCEv2 entry is IPv4-mapped (`10.x.y.z`).
+- **Fix:** Use an Ethernet/RoCE port and leave the GID index unset so the transport picks the RoCEv2 entry, or
+  select that index explicitly.
+
+### `VJ-E0052` — RoCE path MTU mismatch
+
+- **Message:** `path MTU mismatch: local <n> B, peer <m> B`
+- **Cause:** The two ranks configured different path MTUs, or the port negotiated less than the transport asked
+  for (for example a 1500 B link MTU with a 4 KiB request).
+- **Check:** Compare the `mtu=` in both ranks' startup line and the port's active MTU (`ibv_devinfo -v`).
+- **Fix:** Run both ranks with the same `--mtu` (256/512/1024/2048/4096) that the link supports; the transport
+  refuses instead of fragmenting.
 
 ## Not a `VJ-E` code
 

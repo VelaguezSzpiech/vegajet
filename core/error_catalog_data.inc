@@ -50,4 +50,8 @@
     {"VJ-E0046", "User-level VegaJet files are missing", "`vegajet doctor --fix --yes` creates the missing user-level files; existing files are never overwritten."},
     {"VJ-E0047", "Bench report file cannot be read or written", "Check the path and permissions; --report writes one JSON scorecard and --compare reads two. Run again from a writable directory."},
     {"VJ-E0048", "Model file cannot be opened", "Check the path and file permissions, re-download the model and verify its SHA-256; `vegajet inspect <file>` shows the GGUF header when it opens."},
+    {"VJ-E0049", "RoCE verbs library is unavailable", "Install rdma-core (package `libibverbs1`, headers optional: VegaJet dlopens the library), or run that stage link on TCP instead."},
+    {"VJ-E0050", "No RDMA device for the RoCE transport", "`rdma link show` lists the ports; load the NIC driver (for example `modprobe mlx5_core`), or as root add a soft-RoCE port (`rdma link add rxe0 type rxe netdev <if>`), or name the device the transport should use."},
+    {"VJ-E0051", "No RoCEv2 GID on the RDMA port", "`show_gids` prints the table per device/port: use an Ethernet/RoCE port and its IPv4-mapped RoCEv2 index (the transport auto-selects it when the index is left unset)."},
+    {"VJ-E0052", "RoCE path MTU mismatch", "Run both ranks with the same `--mtu` (256/512/1024/2048/4096) and make sure the link MTU supports it; the transport refuses instead of fragmenting."},
 // clang-format on
