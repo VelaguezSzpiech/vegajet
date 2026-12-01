@@ -56,6 +56,8 @@ cmake --build --preset gpu-gfx906 > "$RUN/J0-build.log" 2>&1 || die "build, see 
 ok
 
 # ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
+# (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
+#  ops/rig_jobs/VJ-212-nightly.sh, which the owner may schedule separately.)
 step VJ-212 "hsaco metadata/ISA audit of the TheRock build"
 python3 tools/hsaco_audit.py "$B"/hsaco/*.hsaco > "$RUN/VJ-212-hsaco-audit.txt" 2>&1 || die "audit, see $RUN/VJ-212-hsaco-audit.txt"
 ok

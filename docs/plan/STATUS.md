@@ -53,7 +53,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-209 | Partial (CPU) | `ir/autocut.*`: cut experts masked before routing (family normalization kept), cold experts via `OffloadBackend`, capacity mode (offload before cut, explained refusal); numpy refs max error 7.2e-7 | Concrete quantized cold backend (PR #8), gpt-oss cold path (biases/clamp not in `WeightsView`), schema-2 GPU binding |
 | VJ-210 | Done (CPU) | `core/gpu_family.*`, 7 sysfs fixtures | Real sysfs via MANUAL_RUN J1 doctor |
 | VJ-211 | Code-complete, awaiting manual rig run | USERPTR staging transport, injectable KFD ops (PR #7) | Needs an owner-confirmed small-BAR host (SKIP in MANUAL_RUN) |
-| VJ-212 | Partial | Upstream-clang hsaco CI job in progress | MANUAL_RUN VJ-212 audits the TheRock build |
+| VJ-212 | Code-complete, awaiting manual rig run | Blocking `hsaco-upstream` CI (gfx906 + gfx908, upstream clang, minimal HIP shim) with a pinned 113-kernel audit baseline; 4 kernels excluded with documented compiler errors; `ops/rig_jobs/VJ-212-nightly.sh` | MANUAL_RUN VJ-212 audits the TheRock build; fix the 4 excluded kernels (readfirstlane) |
 | VJ-213 | Partial | `vegajet doctor --report`, `vegajet qualify` | Rig steps |
 | VJ-214 | Done (CPU) | `vegajet_fit.py`, Ed25519 catalog signing, `catalog/`, `catalog.yml` | Owner: real public key, secrets |
 | VJ-215 | Partial | `ui/` served on `GET /` and `/ui/*` with strict CSP | Advisor/Plan/Logs JSON routes |
