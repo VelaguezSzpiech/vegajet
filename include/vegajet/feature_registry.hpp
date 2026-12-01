@@ -38,6 +38,10 @@ struct BackendDescriptor {
     std::string name;
     bool available = false;
     std::string reason;
+    // What `--backend <name>` reaches once resolved. "full" means the backend executes the model
+    // runners; anything else lists the CLI forms that are wired (e.g. "vk-smoke,
+    // bench --op <REGISTER>") so an unsupported path can name what is supported.
+    std::string scope = "full";
 };
 
 struct BackendResolution {
@@ -69,6 +73,12 @@ public:
 
     // Register or replace a backend descriptor keyed by `desc.name`. Returns false if `name` is empty.
     bool register_backend(BackendDescriptor desc);
+
+    // Detect the Vulkan backend on this machine and replace its descriptor: available only when the
+    // VJ-309 lane is compiled in, the loader could be opened, a device passed VJ_VK_DEVICE selection
+    // and no later init step failed. Safe to call on any build; the reason names the failing step.
+    // Returns the registered availability.
+    bool detect_vulkan();
 
     // Return all registered features in deterministic ID order.
     std::vector<FeatureDescriptor> list_features() const;
