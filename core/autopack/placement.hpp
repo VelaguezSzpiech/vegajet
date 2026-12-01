@@ -23,6 +23,7 @@ struct TensorSlice {
 struct CardCapacity {
     uint64_t capacity = 0, weights = 0, kv = 0, activations = 0, workspace = 0, reserve = 0, total = 0;
 };
+struct Sub4Plan;
 struct Placement {
     bool fits = false;
     std::string error;
@@ -30,7 +31,9 @@ struct Placement {
     std::vector<CardCapacity> cards;
     uint64_t ram_bytes = 0;
     PlacementOptions options;
-    std::string to_json() const;
+    // Optional applied fallback: source extents stay unchanged; card weights and
+    // planned_bytes describe the packed slices (one guard per slice).
+    std::string to_json(const Sub4Plan* = nullptr) const;
     std::string table() const;
 };
 // Passthrough source bytes; quant prediction is advisory until a repacker exists.
@@ -46,19 +49,19 @@ Placement place(const GgufFile&, const HwProfile&, const planning::Plan&, const 
 enum class Sub4Mode { Off, Q3, Q2Capacity };
 const char* sub4_mode_name(Sub4Mode);
 struct Sub4Choice {
-    std::string tensor, role, format;  // role "experts"; format "VJ_Q3_DOT8" / "VJ_Q2_DOT8"
+    std::string tensor, role, format; // role "experts"; format "VJ_Q3_DOT8" / "VJ_Q2_DOT8"
     uint32_t bits = 0, group = 0;
     uint64_t source_bytes = 0, planned_bytes = 0;
 };
 struct Sub4Plan {
     Sub4Mode mode = Sub4Mode::Off;
-    bool tight = false;        // the source-byte placement does not fit
-    bool fits = false;         // every card fits with the planned weights
-    bool applied = false;      // choices produced, every card fits
+    bool tight = false;   // the source-byte placement does not fit
+    bool fits = false;    // every card fits with the planned weights
+    bool applied = false; // choices produced, every card fits
     bool capacity_mode = false;
     std::string error;
     std::vector<Sub4Choice> choices;
-    std::vector<CardCapacity> cards;  // same KV/activation/workspace/reserve, planned weights/total
+    std::vector<CardCapacity> cards; // same KV/activation/workspace/reserve, planned weights/total
     uint64_t saved_bytes = 0;
     std::string table() const;
     std::string to_json() const;
@@ -66,4 +69,8 @@ struct Sub4Plan {
 // Refuses (error set, no choices) when the placement failed for a non-capacity reason, when no routed
 // expert slice exists, or when a class has no packable geometry/decoder.
 Sub4Plan plan_sub4(const Placement&, Sub4Mode = Sub4Mode::Q3);
+// Measured bandwidths must be for the same role/shape/M bucket. No environment
+// reads or estimated bandwidth defaults: Q3 only, routed experts only, opt-in.
+bool promote_sub4_q3(double q3_bw, double q4_bw, double kld, double kld_budget, bool routed_expert,
+                     bool enabled = false);
 } // namespace vegajet::pack

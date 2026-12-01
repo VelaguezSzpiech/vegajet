@@ -5,8 +5,11 @@
 
 namespace vegajet::pack {
 // Internal CPU stream, not PackFormat or a serving ABI. Omitted slice "format"
-// means "source"; explicit VJ_Q8_DP4A, VJ_Q4_DOT8, VJ_Q4_A8, VJ_IQ_PACKED use
-// the existing repackers. A true "fwht64" is valid only for VJ_Q4_DOT8.
+// means "source"; explicit VJ_Q8_DP4A, VJ_Q4_DOT8, VJ_Q4_A8, VJ_IQ_PACKED,
+// VJ_Q3_DOT8 and VJ_Q2_DOT8 use
+// the existing repackers. Sub4 slices require format/group/bits/xor/planned_bytes;
+// bytes/source_offset still describe source extents, cards count packed residency.
+// A true "fwht64" is valid only for VJ_Q4_DOT8.
 struct MaterializeOptions {
     uint32_t rows_per_buffer = 256;
     // Payload/repacker working-set bound, excluding metadata and caller retention.
@@ -23,6 +26,8 @@ struct HostBuffer {
     bool cut = false, fwht64 = false;
     uint64_t row_begin = 0, row_end = 0, cols = 0, source_offset = 0;
     uint32_t source_type = 0;
+    uint32_t group = 0, bits = 0;
+    bool tcc_xor = false;
     std::vector<uint8_t> bytes; // planes concatenated in the documented order
     std::vector<BufferPlane> planes;
     std::string sha256; // every byte, including native padding, covered
@@ -46,9 +51,10 @@ using BufferSink = std::function<void(const HostBuffer&)>;
 // Separate sinks let the consumer route host/cut experts to a host buffer list.
 // Native chunks are independently packed, NOT concatenatable into a full tensor's
 // multi-plane layout: use each chunk's rows and plane offsets when uploading.
+// Sub4 chunks each include a 16-byte code guard; planned_bytes counts ONE guard
+// per whole slice. Stream checksums/byte totals include duplicated chunk guards.
 // Assumes an immutable source file throughout the call. Identity is metadata/table
 // identity (v2 contract), NOT a content hash; emitted checksums cover actual weights.
-MaterializeReport materialize(const std::string& model, const cache::Pack& validated_pack,
-                              const BufferSink& rank_sink, const BufferSink& host_sink,
-                              const MaterializeOptions& = {});
+MaterializeReport materialize(const std::string& model, const cache::Pack& validated_pack, const BufferSink& rank_sink,
+                              const BufferSink& host_sink, const MaterializeOptions& = {});
 } // namespace vegajet::pack
