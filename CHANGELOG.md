@@ -4,6 +4,12 @@
 
 First contact with the 3× MI50 rig for the v0.2 branch (TheRock 7.12 toolchain, 42/42 code objects).
 
+### Known limitations
+- **MTP-K4 speculative decoding is not exactly lossless at TP=3** (DEC-010). The M>1 verify kernels are not
+  batch-invariant with M=1 decode, and at TP=3 a near-tied token flips with the GDN/MoE split or kernel variant
+  (measured 3-62/129 on the prose trace). TP=2 is exact on every metric; at TP=3 Hybrid is gated at 129/129 on a
+  pinned split and raw decode is exact. A batch-invariant kernel lane is open.
+
 ### Fixed
 - **TP=3 speculative decoding lost exactness on most rigs.** The GDN key-group split put the extra group on rank 0
   (6/5/5), and speculative verify was then lossless on only 15–29 of 129 code tokens. With the extra group on the last

@@ -291,17 +291,21 @@ def evaluate(card_path, n, gate_mod, baseline=None, max_drop=2.0, parity_require
         xs = numbers(k)
         out.append({"gate": k, "ok": bool(xs) and all(v == 0 for _, v in xs),
                     "detail": "not reported" if not xs else ", ".join("%s=%g" % (nm, v) for nm, v in xs)})
-    par = []
+    par, info = [], []
     for nm, vs in kinds.get("parity", []):
         for v in vs:
             p = gate_mod.parse_parity(v)
             if isinstance(p, tuple):
-                par.append((nm, p))
+                # DEC-010 (owner, 2026-12-01): at TP >= 3 the MTP-K4 prose trace is a known limitation (M>1 verify
+                # is not batch-invariant vs M=1 decode); it is reported, not gated. TP <= 2 gates every metric.
+                (info if n >= 3 and "mtp" in nm.lower() else par).append((nm, p))
     complete = all(a_ == b_ for _, (a_, b_) in par)
     have = {t for _, (a_, t) in par if a_ == t}
     missing = [t for t in parity_required if t not in have]
     out.append({"gate": "parity", "ok": bool(par) and complete and not missing,
                 "detail": (", ".join("%s=%d/%d" % (nm, a_, b_) for nm, (a_, b_) in par) or "not reported") +
+                          ("; informational (DEC-010, TP>=3): " + ", ".join("%s=%d/%d" % (nm, a_, b_) for nm, (a_, b_) in info)
+                           if info else "") +
                           ("; missing complete %s" % ", ".join("%d/%d" % (t, t) for t in missing) if missing else "")})
     if baseline is not None:
         if not Path(baseline).exists():
@@ -388,6 +392,13 @@ def self_test():
         assert not next(x for x in evaluate(card("p.json", bad), 1, gate_mod) if x["gate"] == "parity")["ok"]
         bad = dict(good, telemetry={"ue": 0, "de": 2})
         assert not next(x for x in evaluate(card("d.json", bad), 1, gate_mod) if x["gate"] == "de")["ok"]
+        # DEC-010: a non-lossless MTP-K4 trace is informational at TP>=3, still a failure at TP<=2; Hybrid gates everywhere.
+        mtp = dict(good, parity={"code_vs_tier1": "32/32", "mtp_k4_lossless": "17/129", "hybrid_lossless": "129/129"})
+        pg = lambda doc, nm, n: next(x for x in evaluate(card(nm, doc), n, gate_mod) if x["gate"] == "parity")
+        assert pg(mtp, "m3.json", 3)["ok"] and "informational" in pg(mtp, "m3i.json", 3)["detail"]
+        assert not pg(mtp, "m2.json", 2)["ok"]
+        hyb = dict(good, parity={"code_vs_tier1": "32/32", "mtp_k4_lossless": "129/129", "hybrid_lossless": "122/129"})
+        assert not pg(hyb, "h3.json", 3)["ok"]
         slow = dict(good, throughput={"decode_m1_tok_s": 45.0})
         assert not next(x for x in evaluate(card("t.json", slow), 1, gate_mod, card("b2.json", good)) if x["gate"] == "baseline")["ok"]
     assert ctest_failures("""The following tests did not run:

@@ -75,6 +75,7 @@ Environment variables:
   VJ_TP2_CARDS              Card pair for TP=2 steps (default: 0,2)
   VJ205_DENSE_LAYER         Reference-model block used by VJ205_DENSE (default: 0)
   VJ205_MOE_LAYER           Reference-model routed block used by VJ205_MOE (default: 0)
+  VJ_TP3_HW_PROFILE         hw_profile.json pinning the TP=3 split for J2 (DEC-010; unset = unpinned, warned)
   VJ205_TOKENS              Teacher-forced token ids for both VJ-205 jobs (default: 1,5,9,13,17,23,29,41)
   VJ205_DENSE_MODEL         llama/qwen2 GGUF for VJ205_DENSE (default: VEGAJET_MODEL_PATH, which must then be one)
   VJ205_MOE_MODEL           qwen3moe GGUF (or a 1-layer slice) for VJ205_MOE (default: VEGAJET_MODEL_PATH)
@@ -434,8 +435,20 @@ step J2 "baseline gate TP 2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
 # so the TP=2 row really runs on the pinned pair rather than overriding it.
 q --rig --priority 0 --label J2-baseline-tp2 -- env VJ_GPU_DEVICES=${VJ_TP2_CARDS:-0,2} \
     python3 tools/ci_regression.py --gpu-matrix 2 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp2"
+# DEC-010 (owner, 2026-12-01): TP=3 is gated at a PINNED split. The live bandwidth probe moves the MoE/vocab split
+# between loads, and the speculative traces are not batch-invariant across splits, so an unpinned run is not
+# reproducible. VJ_TP3_HW_PROFILE names the hw_profile.json the split is pinned to (bench --hw-profile).
+# MTP-K4 at TP=3 is reported, not gated (known limitation); Tier-1 32/32 and Hybrid 129/129 are gated.
+tp3_pin=()
+if [[ -n ${VJ_TP3_HW_PROFILE:-} ]]; then
+    [[ -s $VJ_TP3_HW_PROFILE ]] || die "VJ_TP3_HW_PROFILE=$VJ_TP3_HW_PROFILE is not a readable file"
+    tp3_pin=(--bench-arg=--hw-profile "--bench-arg=$VJ_TP3_HW_PROFILE")
+else
+    warn J2 "TP=3 split not pinned (set VJ_TP3_HW_PROFILE); the result is not the DEC-010 gate"
+fi
 q --rig --priority 0 --label J2-baseline-tp3 -- \
-    python3 tools/ci_regression.py --gpu-matrix 3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp3"
+    python3 tools/ci_regression.py --gpu-matrix 3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp3" \
+        "${tp3_pin[@]}"
 ok
 fi
 

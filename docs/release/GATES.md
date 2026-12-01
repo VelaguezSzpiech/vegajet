@@ -79,7 +79,7 @@ prerequisite evidence on file. The throughput tolerance is set explicitly to 1 %
 | A5 | Golden capture on the frozen oracle | `MANUAL_RUN.sh` step **J1** (`tools/golden_capture.py`, writes `manifest.json`) | NEEDS RIG |
 | A6 | GPU matrix TP **2,3** with **1 %** tolerance (TP=1 cannot hold Ornith-122B-AD-D4: 42.8 GiB/GPU > 32 GiB) | `python3 tools/ci_regression.py --gpu-matrix 2,3 --max-drop 1 --baseline-dir rig-results/baseline --model "$VEGAJET_MODEL_PATH" --vegajet build/gpu-gfx906/vegajet --out-dir rig-results/gpu-matrix` — this is `MANUAL_RUN.sh` step **J2** with `--max-drop 1` added; J2 itself runs the 2 % helper default and does **not** satisfy A6 on its own | NEEDS RIG |
 | A7 | 175.6 tok/s ±1 % | inside A6: `tp3.json` throughput vs baseline, `--max-drop 1`; baseline scorecard in `rig-results/baseline` | NEEDS RIG |
-| A8 | 129/129 exact parity | inside A6: `parity` stage of `ci_regression.py` (32/32 code + 129/129 speculative, complete) | NEEDS RIG |
+| A8 | 129/129 exact parity | inside A6: `parity` stage of `ci_regression.py` (32/32 code + 129/129 speculative, complete). **DEC-010 (owner, 2026-12-01):** TP=2 gates every metric; TP=3 gates 32/32 + Hybrid 129/129 at the split pinned by `VJ_TP3_HW_PROFILE`, MTP-K4 at TP=3 is reported, not gated (known limitation) | NEEDS RIG |
 | A9 | Zero spill | inside A6: `spill` stage, every `private_segment` = 0 B and reported | NEEDS RIG |
 | A10 | Zero ECC delta | inside A6 (`ue`/`de` stages) plus `tools/vj_commit_gate.sh` step 5 (`COMMIT_GATE_ECC: UE=0 DE=0`) | NEEDS RIG |
 | A11 | Power/thermal limits | `MANUAL_RUN.sh` step **J1** `vegajet doctor` + `hw_profile` capture; no power/clocks/VBIOS change anywhere | NEEDS RIG |
