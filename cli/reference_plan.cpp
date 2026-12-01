@@ -3,6 +3,7 @@
 #include "core/autopack/cache.hpp"
 #include "core/plan_report.hpp"
 #include "core/autopack/placement.hpp"
+#include "core/auto_defaults.hpp"
 #include "core/json_lite.hpp"
 #include "core/vj_error.hpp"
 #include "vegajet/autocut.hpp"
@@ -24,6 +25,15 @@ uint32_t integer(const std::string& text) {
 }
 using planreport::model_budget;
 using planreport::plan_json;
+const char* kv_name(kv::KvTier t) {
+    switch(t) {
+    case kv::KvTier::F16: return "f16";
+    case kv::KvTier::Q8_0: return "q8_0";
+    case kv::KvTier::Q4_0: return "q4_0";
+    case kv::KvTier::TQ3: return "tq3";
+    }
+    return "f16";
+}
 } // namespace
 
 bool reference_plan_args(const std::vector<std::string>& args) {
@@ -38,6 +48,7 @@ bool reference_plan_args(const std::vector<std::string>& args) {
 }
 int run_reference_plan(const std::string& command,const std::vector<std::string>& args) {
     bool cut=command=="autocut", explain=false, as_json=false;
+    bool cards_given=false, context_given=false, batch_given=false, kv_given=false;
     std::string model,catalog,cards="mi50-32:3",write_pack;
     pack::PlacementOptions placement_options;
     planning::Options options;
@@ -47,15 +58,16 @@ int run_reference_plan(const std::string& command,const std::vector<std::string>
         if(a=="--help" || a=="-h") {
             std::cout<<"vegajet plan <model> [--cards mi50-32:3] [--json] [--context N] [--batch N] [--kv-type f16|q8_0|q4_0|tq3] [--write-pack FILE]\n"
                      <<"vegajet autocut --explain [<model> | --model catalog-key] [--cards SKU:count] [--json]\n"
-                     <<"CPU metadata/reference estimate only; default cards are estimated, not probed.\n"
+                     <<"CPU metadata/reference estimate only; without --cards: calibrated profile or read-only probe, estimated mi50-32:3 fallback.\n"
                      <<"AutoCut without a model uses the explicitly labelled ornith-122b catalog example.\n";
             return 0;
         }
-        if(a=="--cards") cards=value();
-        else if(a=="--context") options.context_tokens=integer(value());
-        else if(a=="--batch") placement_options.batch=integer(value());
+        if(a=="--cards") { cards=value(); cards_given=true; }
+        else if(a=="--context") { options.context_tokens=integer(value()); context_given=true; }
+        else if(a=="--batch") { placement_options.batch=integer(value()); batch_given=true; }
         else if(a=="--kv-type") {
             const auto v=value();
+            kv_given=true;
             if(v=="f16") placement_options.kv_type=kv::KvTier::F16;
             else if(v=="q8_0") placement_options.kv_type=kv::KvTier::Q8_0;
             else if(v=="q4_0") placement_options.kv_type=kv::KvTier::Q4_0;
@@ -85,7 +97,30 @@ int run_reference_plan(const std::string& command,const std::vector<std::string>
         budget=*m;
     } else usage("plan requires a model file (metadata only)");
     HwProfile hw;
-    if(auto error=planning::inventory(cards,hw)) usage(error.message);
+    if(cards_given || cut) {
+        if(auto error=planning::inventory(cards,hw)) usage(error.message);
+    } else {
+        // No explicit inventory: use the calibrated profile or the read-only family probe; fall back to the
+        // documented estimated rig only when no card is visible (CPU-only host).
+        std::string why;
+        hw=autodef::detected_profile(&why);
+        if(hw.gpus.empty() && planning::inventory(cards,hw)) usage("No detectable card and the fallback inventory is invalid");
+    }
+    autodef::Decision defaults;
+    {
+        autodef::Explicit ex;
+        if(context_given) ex.ctx=options.context_tokens;
+        if(batch_given) ex.batch=placement_options.batch;
+        if(kv_given) ex.kv=kv_name(placement_options.kv_type);
+        defaults=autodef::pick(autodef::Mode::Bench,hw,autodef::host_ram_gb(),&budget,ex);
+        if(!context_given) options.context_tokens=defaults.ctx;
+        if(!batch_given) placement_options.batch=defaults.batch;
+        if(!kv_given) {
+            const std::string& k=defaults.kv;
+            placement_options.kv_type = k=="q8_0" ? kv::KvTier::Q8_0 : k=="q4_0" ? kv::KvTier::Q4_0 : kv::KvTier::F16;
+        }
+    }
+    if(!as_json) std::cout<<"Auto defaults (profile + RAM + GGUF metadata + planner):\n"<<autodef::format(defaults)<<'\n';
     const auto result=cut ? cut::estimate(budget,hw,options) : planning::solve(budget,hw,options);
     placement_options.context=options.context_tokens;
     pack::Placement placement;

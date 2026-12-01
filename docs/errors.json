@@ -370,6 +370,22 @@
       "cause": "First run on this account: the config file, cache directory or systemd user unit has not been created yet.",
       "fix": "`vegajet doctor --fix --yes` creates the missing user-level files; existing files are never overwritten.",
       "source": "core/doctor_fix.cpp"
+    },
+    {
+      "code": "VJ-E0047",
+      "title": "Bench report file cannot be read or written",
+      "message": "--report/--compare: cannot read|write <path>: <strerror>",
+      "cause": "The path does not exist, its directory is not writable, or --compare was given a file that is not a vegajet.bench.v1 JSON scorecard.",
+      "fix": "Check the path and permissions; --report writes one JSON scorecard and --compare reads two. Run again from a writable directory.",
+      "source": "cli/bench.cpp + core/bench_json.cpp"
+    },
+    {
+      "code": "VJ-E0048",
+      "title": "Model file cannot be opened",
+      "message": "cannot open model file <name>: <strerror>",
+      "cause": "The model path is wrong, the file is not readable by this user, or the download did not finish.",
+      "fix": "Check the path and file permissions, re-download the model and verify its SHA-256; `vegajet inspect <file>` shows the GGUF header when it opens.",
+      "source": "cli/bench.cpp + core/gguf_reader.cpp"
     }
   ]
 }

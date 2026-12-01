@@ -7,6 +7,7 @@
 #include "cli/serve_cmd.hpp"
 #include "core/config.hpp"
 #include "core/vj_error.hpp"
+#include "core/error_catalog.hpp"
 #include "core/doctor.hpp"
 #include "core/doctor_rules.hpp"
 #include "core/doctor_fix.hpp"
@@ -218,7 +219,7 @@ int run_cli(int argc, char** argv) {
 
     const bool known = cmd == "plan" || cmd == "bench" || cmd == "run" || cmd == "soak" || cmd == "doctor" || cmd == "serve";
     if (!known) {
-        std::fprintf(stderr, "Unknown subcommand: %s\n", cmd.c_str());
+        std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "unknown subcommand: " + cmd).c_str());
         print_usage(argv[0]);
         return 2;
     }

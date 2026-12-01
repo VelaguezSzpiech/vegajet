@@ -4,7 +4,11 @@
 // after planning and validation.
 #include "cli/inspect.hpp"
 
+#include "core/auto_defaults.hpp"
 #include "core/bench_json.hpp"
+#include "core/error_catalog.hpp"
+#include "core/plan_report.hpp"
+#include "core/vj_error.hpp"
 #include "core/grid_planner.hpp"
 #include "core/kfd_runtime.hpp"
 #include "core/portability.hpp"
@@ -15,6 +19,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -52,21 +58,48 @@ void usage(const char* cmd) {
                 "                    [--dump-golden-layers DIR]\n"
                 "                    | --bench-ar [--hsaco-dir DIR] | --bench-gemv [--hsaco-dir DIR]\n"
                 "  GPU selection:    [--gpu IDX[,IDX|A-B]...|all|list] (CLI-wide; overrides VJ_GPU_DEVICES)\n"
+                "  Reports:          [--report FILE] [--compare GOLDEN CANDIDATE [--max-drop PCT] [--kld-max X] [--tmem-max C]]\n"
                 "  Dry-run load through the model plugin, per-GPU footprint, decode/prefill graph summary and\n"
                 "  code-object validation (private_segment_fixed_size == 0, every graph kernel symbol exported).\n"
+                "  With no --tp/--ctx/--prefill-chunk/--suffix-decode, defaults come from the GPU family profile, host RAM\n"
+                "  and the GGUF metadata through the planner (VEGAJET_TP/CTX/BATCH/KV/SPEC override; --dry-run prints why).\n"
                 "  --json-out FILE writes the vegajet.bench.v1 scorecard (tools/regression_gate.py, tools/scorecard.py);\n"
-                "  an existing file for the same model + commit is merged (e.g. a W4A8 run and a --prefill-dot8 run).\n",
+                "  an existing file for the same model + commit is merged (e.g. a W4A8 run and a --prefill-dot8 run).\n"
+                "  --report FILE writes the same JSON plus a human summary; --compare runs only the CPU comparison of two\n"
+                "  scorecards (same checks as tools/bench_compare.py) and needs no model or device.\n",
                 cmd, std::string(cmd) == "run" ? "--prompt TEXT" : "[--prompt TEXT]");
+}
+
+void report_summary(const benchjson::Record& r, const std::string& path) {
+    std::printf("== bench report %s\n", path.c_str());
+    std::printf("  model=%s arch=%s TP=%u plan=%s executed=%s\n", r.model.c_str(), r.architecture.c_str(), r.tp,
+                r.plan_status.empty() ? "n/a" : r.plan_status.c_str(), r.executed ? "yes" : "no");
+    if (r.raw_tok_s) std::printf("  decode raw: %.2f tok/s (%.2f ms/token, %.1f GB/s effective)\n", *r.raw_tok_s,
+                                 r.raw_ms_per_tok.value_or(0.0), r.eff_hbm2_gbs.value_or(0.0));
+    for (const auto& [k, v] : r.prefill) std::printf("  prefill %s: %.2f tok/s\n", k.c_str(), v);
+    for (const auto& s : r.spec)
+        std::printf("  %-18s %.2f tok/s%s%s\n", s.label.c_str(), s.tok_s,
+                    s.speedup ? (" (" + std::to_string(*s.speedup) + "x)").c_str() : "",
+                    s.acceptance_pct ? (" acc " + std::to_string(static_cast<int>(*s.acceptance_pct)) + "%").c_str() : "");
+    if (r.parity_total) std::printf("  parity: %u/%u exact (%s)\n", *r.parity_match, *r.parity_total, r.parity_verdict.c_str());
+    if (r.dot8_kld) std::printf("  quality: dot8 prefill KLD %.5f\n", *r.dot8_kld);
+    if (r.spill_bytes_max) std::printf("  spill: %llu B private segment\n", static_cast<unsigned long long>(*r.spill_bytes_max));
+    if (r.tmem_max_c) std::printf("  thermal: max TMem %.1f C\n", *r.tmem_max_c);
+    if (r.power_avg_w) std::printf("  power: avg %.1f W over %.0f s (%s)\n", *r.power_avg_w, r.power_window_s.value_or(0.0),
+                                   r.telem_verdict.c_str());
+    if (!r.error.empty()) std::printf("  error: %s\n", r.error.c_str());
 }
 
 } // namespace
 
 int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     std::string model_path, draft, mask_embd, prompt, hsaco_dir, dump_hidden, dump_logits, json_out, dump_tokens;
-    std::string interactive_fifo, sweep_spec, dump_golden_layers_dir;
+    std::string interactive_fifo, sweep_spec, dump_golden_layers_dir, report_path, compare_golden;
     bool interactive = false;
     std::vector<std::string> hsaco;
     uint32_t tp = 1, ctx = 32768;
+    bool tp_set = false, ctx_set = false, chunk_set = false, suffix_set = false;
+    double max_drop_pct = 2.0, kld_max = 0.02, tmem_max_c = 65.0;
     double vram_gib = 32.0, reuse = 1.0;
     bool suffix_decode = false;
     bool fr_spec_cli = false;  // --fr-spec given; otherwise VEGAJET_FR_SPEC_ROWS decides
@@ -83,9 +116,9 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         const std::string& a = args[i];
         auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
         if (a == "--help" || a == "-h") { usage(cmd.c_str()); return 0; }
-        else if (a == "--tp") tp = static_cast<uint32_t>(std::atoi(next().c_str()));
+        else if (a == "--tp") { tp = static_cast<uint32_t>(std::atoi(next().c_str())); tp_set = true; }
         else if (a == "--vram-gib") vram_gib = std::atof(next().c_str());
-        else if (a == "--ctx") ctx = static_cast<uint32_t>(std::atoi(next().c_str()));
+        else if (a == "--ctx") { ctx = static_cast<uint32_t>(std::atoi(next().c_str())); ctx_set = true; }
         else if (a == "--reuse") reuse = std::atof(next().c_str());
         else if (a == "--draft" || a == "--draft-model") draft = next();
         else if (a == "--mask-embedding") mask_embd = next();
@@ -93,7 +126,7 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         else if (a == "--dflash-p-min") dflash_p_min = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--hsaco") hsaco.push_back(next());
         else if (a == "--hsaco-dir") hsaco_dir = next();
-        else if (a == "--suffix-decode") suffix_decode = true;
+        else if (a == "--suffix-decode") { suffix_decode = true; suffix_set = true; }
         else if (a == "--dry-run") dry_only = true;
         else if (a == "--bench-ar") bench_ar = true;
         else if (a == "--bench-gemv") bench_gemv = true;
@@ -133,7 +166,7 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         else if (a == "--gu-grp-verify") gu_grp_verify = true;
         else if (a == "--fr-spec") { const int v = std::atoi(next().c_str()); if (v < 0 || (v != 0 && (v % 512 != 0 || v > 131072))) { std::fprintf(stderr, "--fr-spec takes 0 or a multiple of 512 up to 131072 (e.g. 32768, 65536)\n"); return 2; } fr_spec = static_cast<uint32_t>(v); fr_spec_cli = true; }
         else if (a == "--mtp-k") { const int v = std::atoi(next().c_str()); if (v < 1 || v > 6) { std::fprintf(stderr, "--mtp-k takes 1..6\n"); return 2; } mtp_k = static_cast<uint32_t>(v); }
-        else if (a == "--prefill-chunk") { const int v = std::atoi(next().c_str()); if (v != 128 && v != 256 && v != 512 && v != 1024) { std::fprintf(stderr, "--prefill-chunk takes 128, 256, 512 or 1024\n"); return 2; } prefill_chunk = static_cast<uint32_t>(v); }
+        else if (a == "--prefill-chunk") { const int v = std::atoi(next().c_str()); if (v != 128 && v != 256 && v != 512 && v != 1024) { std::fprintf(stderr, "--prefill-chunk takes 128, 256, 512 or 1024\n"); return 2; } prefill_chunk = static_cast<uint32_t>(v); chunk_set = true; }
         else if (a == "--gu-dot8-layers") { const int v = std::atoi(next().c_str()); if (v < 0 || v > 48) { std::fprintf(stderr, "--gu-dot8-layers takes 0..48\n"); return 2; } gu_dot8_layers = static_cast<uint32_t>(v); }
         else if (a == "--pf-gemm") { const int v = std::atoi(next().c_str()); if (v != 0 && v != 64 && v != 128) { std::fprintf(stderr, "--pf-gemm takes 0, 64 or 128\n"); return 2; } pf_gemm = static_cast<uint32_t>(v); }
         else if (a == "--pf-gdn") { const int v = std::atoi(next().c_str()); if (v < 0 || v > 2) { std::fprintf(stderr, "--pf-gdn takes 0, 1 or 2\n"); return 2; } pf_gdn = static_cast<uint32_t>(v); }
@@ -159,6 +192,11 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         else if (a == "--n-predict" || a == "-n") decode_n = std::atoi(next().c_str());
         else if (a == "--prompt") prompt = next();
         else if (a == "--json-out") { json_out = next(); if (json_out.empty() || json_out[0] == '-') { std::fprintf(stderr, "--json-out needs a file\n"); return 2; } }
+        else if (a == "--report") { report_path = next(); if (report_path.empty() || report_path[0] == '-') { std::fprintf(stderr, "--report needs a file\n"); return 2; } }
+        else if (a == "--compare") { compare_golden = next(); if (compare_golden.empty() || compare_golden[0] == '-') { std::fprintf(stderr, "--compare needs a GOLDEN scorecard and a CANDIDATE\n"); return 2; } }
+        else if (a == "--max-drop") max_drop_pct = std::atof(next().c_str());
+        else if (a == "--kld-max") kld_max = std::atof(next().c_str());
+        else if (a == "--tmem-max") tmem_max_c = std::atof(next().c_str());
         else if (a == "--bw-gbs") {
             std::string s = next();
             for (size_t p = 0; p < s.size();) {
@@ -166,12 +204,15 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
                 bws.push_back(std::atof(s.substr(p, q - p).c_str()));
                 p = q == std::string::npos ? s.size() : q + 1;
             }
-        } else if (!a.empty() && a[0] == '-') { std::fprintf(stderr, "%s: unknown option %s\n", cmd.c_str(), a.c_str()); return 2; }
+        } else if (!a.empty() && a[0] == '-') {
+            std::fprintf(stderr, "%s\n", err::line("VJ-E0035", cmd + ": unknown option " + a).c_str());
+            return 2;
+        }
         else model_path = a;
     }
-    if (!json_out.empty() && (interactive || !sweep_spec.empty())) {
-        std::fprintf(stderr, "--json-out records one configuration: not with --interactive / --interactive-fifo / --sweep "
-                             "(run one bench --json-out per variant)\n");
+    if ((!json_out.empty() || !report_path.empty()) && (interactive || !sweep_spec.empty())) {
+        std::fprintf(stderr, "--json-out/--report record one configuration: not with --interactive / --interactive-fifo / --sweep "
+                             "(run one bench per variant)\n");
         return 2;
     }
     if (!dump_tokens.empty() && (interactive || !sweep_spec.empty())) {
@@ -179,21 +220,85 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
                              "(run one bench --dump-tokens per variant)\n");
         return 2;
     }
+    if (!compare_golden.empty()) {
+        if (model_path.empty()) {
+            std::fprintf(stderr, "%s\n",
+                         err::line("VJ-E0047", "--compare needs a CANDIDATE: vegajet bench --compare GOLDEN CANDIDATE")
+                             .c_str());
+            return 2;
+        }
+        auto read_card = [](const std::string& path, benchjson::Record& r) -> std::string {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) return "cannot open " + path;
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            std::string why;
+            if (!benchjson::from_json(text, r, &why)) return path + ": " + why;
+            return {};
+        };
+        benchjson::Record base, cand;
+        std::string why = read_card(compare_golden, base);
+        if (why.empty()) why = read_card(model_path, cand);
+        if (!why.empty()) { std::fprintf(stderr, "%s\n", err::line("VJ-E0047", "--compare: " + why).c_str()); return 1; }
+        benchjson::CompareLimits limits;
+        limits.max_drop_pct = max_drop_pct;
+        limits.kld_max = kld_max;
+        limits.tmem_max_c = tmem_max_c;
+        const benchjson::Comparison cmp = benchjson::compare(base, cand, limits);
+        std::printf("%s", cmp.text().c_str());
+        if (!report_path.empty()) {
+            std::ofstream out(report_path, std::ios::binary | std::ios::trunc);
+            out << cmp.to_json() << '\n';
+            if (!out) { std::fprintf(stderr, "%s\n", err::line("VJ-E0047", "--report: cannot write " + report_path).c_str()); return 1; }
+            std::printf("  compare json: %s\n", report_path.c_str());
+        }
+        return cmp.ok ? 0 : 1;
+    }
     if (bench_ar) {
-        if (!kfd::Runtime::compiled_with_gpu()) { std::fprintf(stderr, "--bench-ar: this build has no GPU backend\n"); return 3; }
+        if (!kfd::Runtime::compiled_with_gpu()) { std::fprintf(stderr, "%s\n", err::line("VJ-E0018", "--bench-ar").c_str()); return 3; }
         return ornith::run_ornith_ar_bench(hsaco_dir);
     }
     if (bench_gemv) {
-        if (!kfd::Runtime::compiled_with_gpu()) { std::fprintf(stderr, "--bench-gemv: this build has no GPU backend\n"); return 3; }
+        if (!kfd::Runtime::compiled_with_gpu()) { std::fprintf(stderr, "%s\n", err::line("VJ-E0018", "--bench-gemv").c_str()); return 3; }
         return ornith::run_ornith_gemv_ab_bench(hsaco_dir);
+    }
+    if (!json_out.empty() && !report_path.empty()) {
+        std::fprintf(stderr, "--report already writes the scorecard: drop --json-out\n");
+        return 2;
     }
     if (model_path.empty() || tp == 0) { usage(cmd.c_str()); return 2; }
 
     GgufFile f;
-    if (!f.open(model_path)) { std::fprintf(stderr, "%s\n", f.error().c_str()); return 1; }
+    if (!f.open(model_path)) { std::fprintf(stderr, "%s\n", err::line("VJ-E0048", f.error()).c_str()); return 1; }
     std::string err;
     auto model = ModelRegistry::instance().create_for(f, &err);
     if (!model) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
+    // Auto defaults: hardware profile + RAM + GGUF metadata through the planner. A flag (or VEGAJET_TP/CTX/BATCH/
+    // KV/SPEC) wins; the planner only fills what the user left open, and --dry-run explains every field.
+    autodef::Decision defaults;
+    {
+        planning::ModelBudget budget;
+        bool have_model = false;
+        try {
+            budget = planreport::model_budget(f);
+            have_model = true;
+        } catch (const Error& e) {
+            std::fprintf(stderr, "[vegajet] auto defaults: %s (falling back to card/RAM defaults)\n", e.what());
+        }
+        std::string hw_why;
+        const hw::Profile profile = autodef::detected_profile(&hw_why);
+        if (dry_only) std::printf("  hardware profile: %s\n", hw_why.c_str());
+        autodef::Explicit ex;
+        if (tp_set) ex.tp = tp;
+        if (ctx_set) ex.ctx = ctx;
+        if (chunk_set) ex.batch = prefill_chunk;
+        if (suffix_set) ex.spec = std::string("suffix");
+        defaults = autodef::pick(autodef::Mode::Bench, profile, autodef::host_ram_gb(), have_model ? &budget : nullptr, ex);
+        if (!tp_set) tp = defaults.tp;
+        if (!ctx_set) ctx = defaults.ctx;
+        if (!chunk_set) prefill_chunk = defaults.batch;
+        if (!suffix_set && defaults.spec == "suffix") suffix_decode = true;
+        if (dry_only) std::printf("  auto defaults (profile + RAM + GGUF metadata + planner):\n%s\n", autodef::format(defaults).c_str());
+    }
     LoadOptions opt;
     opt.gpus.assign(tp, GpuTarget{60, 800.0, 1.725, static_cast<uint64_t>(vram_gib * GiB)});
     for (size_t i = 0; i < bws.size() && i < tp; ++i) opt.gpus[i].bw_hbm_gbs = bws[i];
@@ -221,15 +326,17 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     rec.prefill_path = prefill_dot8 ? "dot8" : "w4a8";
     rec.plan_status = rep.ok ? "fits" : rep.error;
     rec.timestamp_utc = benchjson::utc_now();
+    const std::string card_path = report_path.empty() ? json_out : report_path;
     auto finish = [&](int code) {
-        if (json_out.empty()) return code;
+        if (card_path.empty()) return code;
         std::string jerr;
         bool merged = false;
-        if (!benchjson::write_file(json_out, rec, &jerr, &merged)) {
-            std::fprintf(stderr, "--json-out: %s\n", jerr.c_str());
+        if (!benchjson::write_file(card_path, rec, &jerr, &merged)) {
+            std::fprintf(stderr, "%s\n", err::line("VJ-E0047", (report_path.empty() ? "--json-out" : "--report") + std::string(": ") + jerr).c_str());
             return code ? code : 1;
         }
-        std::printf("  bench json: %s (%s)\n", json_out.c_str(), merged ? "merged" : "written");
+        std::printf("  bench json: %s (%s)\n", card_path.c_str(), merged ? "merged" : "written");
+        if (!report_path.empty()) report_summary(rec, card_path);
         return code;
     };
 
@@ -382,10 +489,10 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     // Only the Ornith runner executes on gfx906 in this alpha. Without this guard a GPU build opened the runtime for
     // any other plugin, "executed" the graph through symbol-name checks that dispatch nothing, and exited 0.
     if (kfd::Runtime::compiled_with_gpu()) {
-        std::fprintf(stderr,
-                     "[vegajet] no GPU executor for plugin \"%s\": this alpha runs only the Ornith-122B GPU runner "
-                     "(use --dry-run or `vegajet plan` to inspect other models)\n",
-                     model->name().c_str());
+        std::fprintf(stderr, "%s\n",
+                     err::line("VJ-E0019", "no GPU executor for plugin \"" + model->name() +
+                                               "\": this alpha runs only the Ornith-122B GPU runner")
+                         .c_str());
         return finish(3);
     }
 

@@ -141,8 +141,9 @@ skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu
 # ---- VJ-220: the quickstart's GPU half (numbers the docs show) -------------------------------------------
 step VJ-220 "quickstart GPU half: doctor, TP=2 bench, time to first token"
 q --cards 0 --priority 2 --timeout 600 --label VJ-220-doctor -- bash -c '"$0" doctor > "$1" 2>&1' "$B/vegajet" "$RUN/VJ-220-doctor.txt"
+# VJ-219: --report writes the same vegajet.bench.v1 JSON as --json-out plus the human summary the docs quote.
 q --cards 0,1 --priority 3 --timeout 3600 --label VJ-220-bench-tp2 -- \
-    "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx 8192 --n-predict 32 --json-out "$RUN/VJ-220-bench-tp2.json"
+    "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --tp 2 --ctx 8192 --n-predict 32 --report "$RUN/VJ-220-bench-tp2.json"
 q --cards 0,1 --priority 3 --timeout 1800 --label VJ-220-ttft -- \
     bash -c 'time -p "$0" run "$1" --tp 2 --ctx 8192 -n 1 --prompt "Write one sentence about a desktop workstation with two Instinct cards." > "$2" 2>&1' \
     "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-220-ttft.txt"

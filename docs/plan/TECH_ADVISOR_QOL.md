@@ -465,18 +465,43 @@ time fresh-box→first-token on the rig (VJ-220 records it).
 ## 6. VJ-219 — bench, error catalogue, auto defaults
 
 - [x] Error catalogue: `docs/errors.json` (machine) + `docs/ERRORS.md`
-  (human), 40 stable codes, each with cause and one-line fix.
-- [ ] `vegajet bench`: JSON scorecard (reuse `tools/bench_compare.py`
-  schema), shareable markdown/PNG card (render text in C++, PNG optional).
-- [ ] Wire the catalogue into C++: a `vj::err::Code` enum next to each
-  user-facing `*err =` site; the generator checks every message has a code.
-- [ ] Auto defaults:
-  - TP degree = number of same-ISA cards.
-  - KV quant by free VRAM after weights (q8_0 default, q4 when < 10% headroom).
-  - Context cap = largest power-of-two that fits KV + workspace.
-  - Speculation on when measured acceptance ≥ 0.6, off otherwise.
-- Acceptance: every KFD/ioctl/mmap failure maps to a code + fix; bench JSON
-  round-trips; defaults reproduce the reference plan on 1/3/8-card rigs.
+  (human), 41 stable codes, each with cause and one-line fix. Two bench
+  codes were added in `p/vj219`: VJ-E0047 (report/compare I/O) and VJ-E0048
+  (model file cannot be opened). They were written as VJ-E0042/E0043 on the
+  branch and renumbered on the rebase because VJ-218 merged VJ-E0042..E0046
+  first; merged codes keep their numbers.
+- [x] `vegajet bench`: JSON scorecard (reuse `tools/bench_compare.py`
+  schema) and `--report FILE` (same `vegajet.bench.v1` JSON + human summary).
+  `--compare GOLDEN CANDIDATE` runs the CPU comparison only (throughput
+  drop, KLD, TMem, spill, parity, first divergence, RAS) with no model or
+  device, mirroring `tools/bench_compare.py`. A PNG card is still open.
+- [x] Wire the catalogue into C++: `core/error_catalog.{hpp,cpp}` +
+  `core/error_catalog_data.inc`, generated from `docs/errors.json` by
+  `tools/gen_error_catalog.py` (`--check` is a ctest). The touched bench /
+  serve / main paths print `err::line("VJ-Exxxx", ...)` with the one-line fix;
+  `tests/python/test_error_catalog.py` proves every code the CLI prints exists
+  in `docs/errors.json` and the generated fix text matches.
+- [x] Auto defaults (`core/auto_defaults.{hpp,cpp}`), one function for both
+  serve and bench modes:
+  - TP degree = number of same-ISA cards, reduced until the planner fits.
+  - KV quant by free VRAM after weights (q8_0 default, q4_0 when < 10% headroom).
+  - Context cap = largest power-of-two tier that fits KV + workspace.
+  - Batch/prefill chunk by context tier; speculation on with measured
+    acceptance >= 60%, off otherwise.
+  - Precedence flag > `VEGAJET_TP/CTX/BATCH/KV/SPEC` > auto; `vegajet plan`
+    (`bench --dry-run`) and `vegajet serve --dry-run` print one "value -- why"
+    line per field (serve mode keeps its 8192-token base and one slot).
+  - CPU tests use estimated inventories (`mi50-32:3`, `mi50-16:1`) and a
+    synthetic 30B budget; reproducing the reference plan on 1/3/8-card rigs
+    is still a GPU check.
+- Acceptance: every KFD/ioctl/mmap failure maps to a code + fix (catalogue);
+  bench JSON round-trips; defaults reproduce the reference plan on 1/3/8-card
+  rigs (**not yet measured**).
+
+Next exact step: run `ops/rig_jobs/MANUAL_RUN.sh` (VJ-220 now uses
+`bench --report`), then compare the auto-chosen TP/ctx/KV lines in the
+`--dry-run` output with `tools/vegajet_fit.py` on the same 1/3/8-card
+inventories.
 
 ## 7. VJ-220 — Quickstart and Troubleshooting on three distros
 

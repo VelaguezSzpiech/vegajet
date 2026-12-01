@@ -80,11 +80,15 @@ Exit codes: 0 report printed, 1 file unreadable or not GGUF, 2 missing model arg
 ## `vegajet plan`
 
 `vegajet plan <model-file> [--cards mi50-32:3] [--json] [--context N]` calls the CPU shared planner.
-The default inventory is an estimate, not a hardware probe. It reads GGUF metadata/table only,
-uses standard full-attention FP16 KV geometry, and refuses missing geometry, hybrid/MLA KV or
-uncalibrated source types rather than claiming exact budgets. JSON labels quality as unmeasured,
+Without `--cards` it uses the calibrated `hw_profile.json` when present, else the read-only GPU-family probe,
+and falls back to the estimated `mi50-32:3` inventory only when no card is visible; it never opens a device.
+It reads GGUF metadata/table only, uses standard full-attention FP16 KV geometry, and refuses missing geometry,
+hybrid/MLA KV or uncalibrated source types rather than claiming exact budgets. JSON labels quality as unmeasured,
 placement as not ready and the model identity as metadata/table only (not a content digest).
-The default context is 32768 tokens. It does not write or consume cache entries yet.
+Context, batch and KV dtype default through the auto-defaults planner (card count for TP, the largest fitting
+context tier, q8_0/q4_0 by VRAM headroom) and one `value -- why` line per field is printed unless `--json`;
+`--context`, `--batch`, `--kv-type` and `VEGAJET_TP/CTX/BATCH/KV/SPEC` override it. It does not write or consume
+cache entries yet.
 
 For compatibility, explicit legacy bench flags without CPU-planner flags retain the older path:
 `vegajet plan <model-file> [bench options] [--json-out FILE] [--gpu SPEC]`. Identical to `vegajet bench --dry-run`:
@@ -134,6 +138,11 @@ Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usa
 | `--n-predict N`, `-n N` | Tokens to decode (default 32). |
 | `--dry-run` | Plan and validate only (what `plan` does). |
 | `--json-out FILE` | Write the `vegajet.bench.v1` scorecard; merges into an existing file of the same model and commit. Not with `--interactive`, `--interactive-fifo` or `--sweep` (a scorecard records one configuration; exit 2). |
+| `--report FILE` | Write the same `vegajet.bench.v1` scorecard plus a human summary on stdout. Not with `--json-out` (exit 2). |
+| `--compare GOLDEN CANDIDATE` | CPU-only comparison of two scorecards (no model, no device): throughput drop, KLD, TMem, spill, parity, first divergence, RAS. Exit 0 pass, 1 regression. |
+| `--max-drop PCT` | `--compare`: allowed throughput drop, default 2%. |
+| `--kld-max X` | `--compare`: maximum `kld.dot8_prefill_kld`, default 0.02. |
+| `--tmem-max C` | `--compare`: maximum TMem, default 65 C. |
 | `--ar-wire fp16\|int8` | All-reduce wire format. |
 | `--fuse-router`, `--no-fuse-router` | Fused MoE router kernel (default on). |
 | `--gdn-splitv`, `--no-gdn-splitv` | Split-V GatedDeltaNet decode (default on). |
@@ -273,7 +282,7 @@ dispatch or verify failure.
 
 ## `vegajet serve`
 
-`vegajet serve <model-file> [--gpu SPEC] [--tp N] [--ctx T] [--slots N] [--hsaco-dir DIR] [common]` or
+`vegajet serve <model-file> [--gpu SPEC] [--tp N] [--ctx T] [--slots N] [--hsaco-dir DIR] [--dry-run] [common]` or
 `vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common]`. On GPU builds, `serve <model-file>` serves the
 Ornith-122B (`qwen35moe` / `qwen3_5_moe` / `ornith`) backend live on 2× 32 GB gfx906 (single-slot greedy GPU argmax);
 `--slots > 1` continuous batching is active on `--mock`. Endpoints: `GET /health`, `GET /v1/models`,
@@ -297,6 +306,7 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | Flag | Meaning |
 | :--- | :--- |
 | `--model FILE` | Model file (instead of the positional argument). |
+| `--dry-run` | Print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, never read the tokenizer or open a device; exits 0. |
 | `--mock` | CPU mock engine (no model, no GPU). |
 | `--gguf FILE` | Tokenizer / chat-template source for `--mock`. |
 | `--host ADDR` | Bind address (default 127.0.0.1); LAN requires explicit `--host 0.0.0.0`. |
@@ -375,6 +385,11 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
 | `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
 | `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto`; overrides `--spec` and the `spec` file key. |
+| `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
+| `VEGAJET_CTX` | `plan` / `bench` / `run` auto defaults | Context tokens when `--ctx` is absent; overrides the planner tier. |
+| `VEGAJET_BATCH` | `plan` / `bench` / `run` auto defaults | Prefill chunk when `--prefill-chunk` is absent. |
+| `VEGAJET_KV` | `plan` / `bench` / `run` auto defaults | `f16`, `q8_0` or `q4_0`; overrides the KV dtype recommendation (advisory in this alpha). |
+| `VEGAJET_SPEC` | `plan` / `bench` / `run` auto defaults | `off`, `suffix` or `auto`; overrides the measured-acceptance speculation choice. |
 | `VEGAJET_LOGITS_DUMP` | CPU sampler | Optional debug per-position logprob dump file; unset disables it. |
 | `VEGAJET_LOGITS_DUMP_TOPK` | CPU sampler | Debug dump top-k, clamped to 1..20; default 20. |
 | `VEGAJET_LOGITS_DUMP_ID` | CPU sampler | Debug dump position label; default `pos`. |

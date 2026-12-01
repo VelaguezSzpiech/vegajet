@@ -25,6 +25,7 @@ inventory.
 | Hardware profile cache | `VJ-E0027`, `VJ-E0028`, `VJ-E0029` |
 | Catalog and advisor | `VJ-E0037`, `VJ-E0038`, `VJ-E0039`, `VJ-E0040`, `VJ-E0041` |
 | Model download and doctor fix | `VJ-E0042`, `VJ-E0043`, `VJ-E0044`, `VJ-E0045`, `VJ-E0046` |
+| Bench and reports | `VJ-E0047`, `VJ-E0048` |
 
 ## Host, kernel and driver
 
@@ -391,6 +392,22 @@ inventory.
 - **Cause:** First run on this account: the config file, cache directory or systemd user unit has not been created yet.
 - **Check:** `vegajet doctor --fix` (dry run) lists the missing paths and their content.
 - **Fix:** `vegajet doctor --fix --yes` creates the user-level files; existing files are never overwritten.
+
+### `VJ-E0047` — Bench report file cannot be read or written
+
+- **Message:** `--report/--compare: cannot read|write <path>: <strerror>`
+- **Cause:** The path does not exist, its directory is not writable, or `--compare` was given a file that is not a
+  `vegajet.bench.v1` JSON scorecard.
+- **Check:** `ls -l <path>` and the first bytes of the file: a scorecard starts with `{"schema":"vegajet.bench.v1"`.
+- **Fix:** Check the path and permissions; `--report` writes one JSON scorecard and `--compare` reads two. Run again
+  from a writable directory.
+
+### `VJ-E0048` — Model file cannot be opened
+
+- **Message:** `cannot open model file <name>: <strerror>`
+- **Cause:** The model path is wrong, the file is not readable by this user, or the download did not finish.
+- **Check:** `ls -l <model>` and `vegajet inspect <model>`; the inspect command prints the GGUF header when it opens.
+- **Fix:** Check the path and file permissions, re-download the model and verify its SHA-256.
 
 ## Not a `VJ-E` code
 

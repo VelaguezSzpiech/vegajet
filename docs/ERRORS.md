@@ -60,6 +60,8 @@ kernel module parameters or the kernel command line.
 | `VJ-E0044` | Model download failed | `tools/vegajet_models.py` |
 | `VJ-E0045` | Model is not in the signed catalog | `tools/vegajet_models.py` |
 | `VJ-E0046` | User-level VegaJet files are missing | `core/doctor_fix.cpp` |
+| `VJ-E0047` | Bench report file cannot be read or written | `cli/bench.cpp + core/bench_json.cpp` |
+| `VJ-E0048` | Model file cannot be opened | `cli/bench.cpp + core/gguf_reader.cpp` |
 
 ## Details
 
@@ -384,3 +386,20 @@ kernel module parameters or the kernel command line.
 - **Cause:** First run on this account: the config file, cache directory or systemd user unit has not been created yet.
 - **Fix:** `vegajet doctor --fix --yes` creates the missing user-level files; existing files are never overwritten.
 - **Source:** `core/doctor_fix.cpp`
+
+### `VJ-E0047` — Bench report file cannot be read or written
+
+- **Message:** `--report/--compare: cannot read|write <path>: <strerror>`
+- **Cause:** The path does not exist, its directory is not writable, or `--compare` was given a file that is not a
+  `vegajet.bench.v1` JSON scorecard.
+- **Fix:** Check the path and permissions; `--report` writes one JSON scorecard and `--compare` reads two. Run again
+  from a writable directory.
+- **Source:** `cli/bench.cpp + core/bench_json.cpp`
+
+### `VJ-E0048` — Model file cannot be opened
+
+- **Message:** `cannot open model file <name>: <strerror>`
+- **Cause:** The model path is wrong, the file is not readable by this user, or the download did not finish.
+- **Fix:** Check the path and file permissions, re-download the model and verify its SHA-256;
+  `vegajet inspect <file>` shows the GGUF header when it opens.
+- **Source:** `cli/bench.cpp + core/gguf_reader.cpp`

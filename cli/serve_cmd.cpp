@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "cli/serve_cmd.hpp"
 #include "cli/ui_api.hpp"
+#include "core/auto_defaults.hpp"
+#include "core/error_catalog.hpp"
+#include "core/plan_report.hpp"
 #include "core/vj_error.hpp"
 
 #include "core/bpe_tokenizer.hpp"
@@ -56,7 +59,7 @@ std::string base_name(const std::string& p) {
 void print_serve_usage(std::FILE* f) {
     std::fprintf(f,
                  "Usage: vegajet serve <model-file>|--model FILE [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--ctx T]\n"
-                 "                     [--slots N] [--hsaco-dir DIR] [common options]\n"
+                 "                     [--slots N] [--hsaco-dir DIR] [--dry-run] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
                  "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--spec off|suffix|auto]\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
@@ -66,8 +69,9 @@ void print_serve_usage(std::FILE* f) {
                  "  --slots     concurrent sequences (continuous batching; needs an engine with a batch path, e.g. --mock)\n"
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
                  "  --metrics-hw   add read-only GPU sysfs telemetry (temperatures, power, RAS ECC) to GET /metrics\n"
-                 "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides);\n"
-                 "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
+                "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides);\n"
+                "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
+                "  --dry-run      print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, then exit 0\n"
                  "  Exit codes: 0 ok, 1 model/tokenizer/request-log unreadable, 2 usage error, 3 engine unavailable or bind failure.\n");
 }
 
@@ -94,13 +98,14 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--model-id") { if (!value(c.model_id) || c.model_id.empty()) return fail("--model-id needs a name"); }
         else if (a == "--gguf") { if (!value(c.tokenizer_gguf)) return fail("--gguf needs a file"); }
         else if (a == "--model") { if (!value(c.model_path)) return fail("--model needs a file"); }
-        else if (a == "--slots") { if (!value(v) || !parse_uint(v, 1, 64, n)) return fail("--slots takes 1..64"); c.slots = static_cast<uint32_t>(n); }
+        else if (a == "--slots") { if (!value(v) || !parse_uint(v, 1, 64, n)) return fail("--slots takes 1..64"); c.slots = static_cast<uint32_t>(n); c.slots_given = true; }
         else if (a == "--max-queue") { if (!value(v) || !parse_uint(v, 1, 4096, n)) return fail("--max-queue takes 1..4096"); c.max_queue = static_cast<uint32_t>(n); }
         else if (a == "--tp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--tp takes 1..8"); c.tp = static_cast<uint32_t>(n); }
-        else if (a == "--ctx") { if (!value(v) || !parse_uint(v, 256, 1u << 20, n)) return fail("--ctx takes 256..1048576"); c.ctx = static_cast<uint32_t>(n); }
+        else if (a == "--ctx") { if (!value(v) || !parse_uint(v, 256, 1u << 20, n)) return fail("--ctx takes 256..1048576"); c.ctx = static_cast<uint32_t>(n); c.ctx_given = true; }
         else if (a == "--hsaco-dir") { if (!value(c.hsaco_dir)) return fail("--hsaco-dir needs a directory"); }
         else if (a == "--request-log") { if (!value(c.request_log) || c.request_log.empty()) return fail("--request-log needs a file"); }
         else if (a == "--metrics-hw") c.metrics_hw = true;
+        else if (a == "--dry-run") c.dry_run = true;
         else if (a == "--chat-format") {
             bpe::ChatFormat f;
             if (!value(v) || (v != "auto" && !chat_format_from(v, f))) return fail("--chat-format takes auto|chatml|qwen25|qwen3|ornith");
@@ -170,6 +175,38 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         return 2;
     }
     if (c.help) { print_serve_usage(stdout); return 0; }
+
+    if (c.dry_run) {
+        std::string why;
+        const hw::Profile profile = autodef::detected_profile(&why);
+        planning::ModelBudget budget;
+        bool have_model = false;
+        if (!c.mock && !c.model_path.empty()) {
+            GgufFile f;
+            if (f.open(c.model_path)) {
+                try {
+                    budget = planreport::model_budget(f);
+                    have_model = true;
+                } catch (const Error& e) {
+                    std::fprintf(stderr, "[vegajet] %s\n", err::line("VJ-E0026", e.what()).c_str());
+                }
+            }
+        }
+        autodef::Explicit ex;
+        if (c.ctx_given) ex.ctx = c.ctx;
+        if (c.slots_given) ex.batch = c.slots;
+        if (c.tp > 0) ex.tp = c.tp;
+        const autodef::Decision d =
+            autodef::pick(autodef::Mode::Serve, profile, autodef::host_ram_gb(), have_model ? &budget : nullptr, ex);
+        if (!c.ctx_given) c.ctx = d.ctx;
+        if (!c.slots_given) c.slots = d.batch;
+        std::printf("== serve dry-run %s\n  hardware profile: %s\n"
+                    "  auto defaults (profile + RAM + GGUF metadata + planner, serve mode):\n%s\n"
+                    "  would serve TP=%s ctx=%u slots=%u\n",
+                    c.mock ? "--mock" : c.model_path.c_str(), why.c_str(), autodef::format(d).c_str(),
+                    c.tp ? std::to_string(c.tp).c_str() : "one per selected GPU", c.ctx, c.slots);
+        return 0;
+    }
 
     if (!c.mock) {
         const char* value=std::getenv("VEGAJET_GPU_BATCH");

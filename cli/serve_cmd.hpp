@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // `vegajet serve` and the CLI-wide `--gpu` option.
 //
-//   vegajet serve <model-file> [--gpu SPEC] [--tp N] [--ctx T] [--slots N] [--hsaco-dir DIR] [common options]
+//   vegajet serve <model-file> [--gpu SPEC] [--tp N] [--ctx T] [--slots N] [--hsaco-dir DIR] [--dry-run] [common options]
 //   vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]
 //   common: [--host H] [--port P] [--model-id NAME] [--max-queue N] [--chat-format auto|chatml|qwen25|qwen3|ornith]
 //           [--enable-thinking] [--reasoning-format auto|none] [--spec off|suffix|auto]
@@ -43,6 +43,8 @@ struct ServeConfig : Config {
     std::string hsaco_dir;
     std::string request_log;      // --request-log: JSONL record per request (no prompt / completion text)
     bool metrics_hw = false;      // --metrics-hw: GPU sysfs telemetry (read-only) in GET /metrics
+    bool dry_run = false;         // --dry-run: print auto defaults and exit before tokenizer/engine
+    bool ctx_given = false, slots_given = false;
     bool help = false;
 };
 
