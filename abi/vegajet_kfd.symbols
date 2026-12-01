@@ -1,0 +1,15 @@
+VEGAJET_KFD_1
+vj_kfd_abi_version@@VEGAJET_KFD_1
+vj_kfd_alloc@@VEGAJET_KFD_1
+vj_kfd_devices@@VEGAJET_KFD_1
+vj_kfd_free@@VEGAJET_KFD_1
+vj_kfd_get_buffer_info@@VEGAJET_KFD_1
+vj_kfd_init@@VEGAJET_KFD_1
+vj_kfd_last_error@@VEGAJET_KFD_1
+vj_kfd_launch@@VEGAJET_KFD_1
+vj_kfd_load_code_object@@VEGAJET_KFD_1
+vj_kfd_map@@VEGAJET_KFD_1
+vj_kfd_queue_create@@VEGAJET_KFD_1
+vj_kfd_queue_destroy@@VEGAJET_KFD_1
+vj_kfd_shutdown@@VEGAJET_KFD_1
+vj_kfd_wait@@VEGAJET_KFD_1

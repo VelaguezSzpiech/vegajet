@@ -55,6 +55,15 @@ cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="$VEGAJET_ROCM_PATH" > "$RUN/J0-co
 cmake --build --preset gpu-gfx906 > "$RUN/J0-build.log" 2>&1 || die "build, see $RUN/J0-build.log"
 ok
 
+# ---- VJ-403: device-only SDK build/ABI check (CPU-only tooling, uses J0 output) ---------------------------
+step VJ-403-abi "build libvegajet-kfd and standalone C consumer; inspect ABI without device access"
+cmake --build "$B" --target vegajet_kfd vj_kfd_devices -j2 > "$RUN/VJ-403-build.log" 2>&1 || die "KFD SDK build, see $RUN/VJ-403-build.log"
+bash tools/abi_check.sh "$B/libvegajet-kfd.so.1" > "$RUN/VJ-403-abi.log" 2>&1 || die "KFD ABI, see $RUN/VJ-403-abi.log"
+ok
+step VJ-403-devices "standalone C consumer enumerates exactly one selected card"
+q --cards 0 --label VJ-403-devices -- env VJ_GPU_DEVICES=0 "$B/vj_kfd_devices" --expect 1
+ok
+
 # ---- VJ-217: GPU package (TGZ) from the J0 build + its hsaco manifest ------------------------------------
 # Cheap: reuses the J0 build tree. Proves the packaged layout on the real code objects (a CPU package
 # ships none) and that the install-time SHA256SUMS covers exactly them.
@@ -70,6 +79,7 @@ cpack --config "$B/CPackConfig.cmake" -G DEB -B "$RUN/pkg" >> "$RUN/VJ-217-cpack
     || die "cpack DEB, see $RUN/VJ-217-cpack.log"
 ok
 
+# ---- J1: golden references (VJ-105) ----------------------------------------------------------------------
 step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
 python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --cards 0 --priority 0 --out "$G" \
     > "$RUN/J1.log" 2>&1 || die "golden capture, see $RUN/J1.log"

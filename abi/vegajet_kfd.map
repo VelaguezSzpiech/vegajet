@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+VEGAJET_KFD_1 {
+    global:
+        vj_kfd_abi_version;
+        vj_kfd_alloc;
+        vj_kfd_devices;
+        vj_kfd_free;
+        vj_kfd_get_buffer_info;
+        vj_kfd_init;
+        vj_kfd_last_error;
+        vj_kfd_launch;
+        vj_kfd_load_code_object;
+        vj_kfd_map;
+        vj_kfd_queue_create;
+        vj_kfd_queue_destroy;
+        vj_kfd_shutdown;
+        vj_kfd_wait;
+    local: *;
+};

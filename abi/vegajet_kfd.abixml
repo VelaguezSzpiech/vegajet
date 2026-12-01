@@ -1,0 +1,193 @@
+<abi-corpus version='2.2' architecture='elf-amd-x86_64' soname='libvegajet_kfd_stub.so.1'>
+  <elf-function-symbols>
+    <elf-symbol name='vj_kfd_abi_version' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_alloc' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_devices' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_free' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_get_buffer_info' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_init' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_last_error' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_launch' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_load_code_object' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_map' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_queue_create' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_queue_destroy' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_shutdown' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+    <elf-symbol name='vj_kfd_wait' version='VEGAJET_KFD_1' is-default-version='yes' type='func-type' binding='global-binding' visibility='default-visibility' is-defined='yes'/>
+  </elf-function-symbols>
+  <abi-instr address-size='64' path='core/kfd_capi.cpp' language='LANG_C_plus_plus_14'>
+    <type-decl name='char' size-in-bits='8' id='type-id-1'/>
+    <type-decl name='int' size-in-bits='32' id='type-id-2'/>
+    <class-decl name='vj_kfd_buffer_info' size-in-bits='256' is-struct='yes' visibility='default' id='type-id-3'>
+      <data-member access='public' layout-offset-in-bits='0'>
+        <var-decl name='struct_size' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='32'>
+        <var-decl name='memory_kind' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='64'>
+        <var-decl name='address' type-id='type-id-5' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='128'>
+        <var-decl name='bytes' type-id='type-id-5' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='192'>
+        <var-decl name='host_address' type-id='type-id-6' visibility='default'/>
+      </data-member>
+    </class-decl>
+    <class-decl name='vj_kfd_device_info' size-in-bits='192' is-struct='yes' visibility='default' id='type-id-7'>
+      <data-member access='public' layout-offset-in-bits='0'>
+        <var-decl name='struct_size' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='32'>
+        <var-decl name='device_index' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='64'>
+        <var-decl name='gpu_id' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='96'>
+        <var-decl name='simd_count' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='128'>
+        <var-decl name='vram_bytes' type-id='type-id-5' visibility='default'/>
+      </data-member>
+    </class-decl>
+    <class-decl name='vj_kfd_dispatch' size-in-bits='448' is-struct='yes' visibility='default' id='type-id-8'>
+      <data-member access='public' layout-offset-in-bits='0'>
+        <var-decl name='struct_size' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='32'>
+        <var-decl name='reserved' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='64'>
+        <var-decl name='kernel_name' type-id='type-id-9' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='128'>
+        <var-decl name='kernarg' type-id='type-id-6' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='192'>
+        <var-decl name='kernarg_bytes' type-id='type-id-4' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='224'>
+        <var-decl name='grid' type-id='type-id-10' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='320'>
+        <var-decl name='block' type-id='type-id-10' visibility='default'/>
+      </data-member>
+      <data-member access='public' layout-offset-in-bits='416'>
+        <var-decl name='dynamic_lds_bytes' type-id='type-id-4' visibility='default'/>
+      </data-member>
+    </class-decl>
+    <typedef-decl name='__int32_t' type-id='type-id-2' id='type-id-11'/>
+    <typedef-decl name='__uint32_t' type-id='type-id-12' id='type-id-13'/>
+    <typedef-decl name='__uint64_t' type-id='type-id-14' id='type-id-15'/>
+    <typedef-decl name='int32_t' type-id='type-id-11' id='type-id-16'/>
+    <typedef-decl name='uint32_t' type-id='type-id-13' id='type-id-4'/>
+    <typedef-decl name='uint64_t' type-id='type-id-15' id='type-id-5'/>
+    <typedef-decl name='vj_kfd_buffer_info' type-id='type-id-3' id='type-id-17'/>
+    <typedef-decl name='vj_kfd_device_info' type-id='type-id-7' id='type-id-18'/>
+    <typedef-decl name='vj_kfd_dispatch' type-id='type-id-8' id='type-id-19'/>
+    <typedef-decl name='vj_kfd_status' type-id='type-id-16' id='type-id-20'/>
+    <array-type-def dimensions='1' type-id='type-id-4' size-in-bits='96' id='type-id-10'>
+      <subrange length='3' lower-bound='0' upper-bound='2' type-id='type-id-14' id='type-id-21'/>
+    </array-type-def>
+    <type-decl name='unsigned int' size-in-bits='32' id='type-id-12'/>
+    <type-decl name='unsigned long int' size-in-bits='64' id='type-id-14'/>
+    <qualified-type-def type-id='type-id-1' const='yes' id='type-id-22'/>
+    <pointer-type-def type-id='type-id-22' size-in-bits='64' id='type-id-9'/>
+    <qualified-type-def type-id='type-id-19' const='yes' id='type-id-23'/>
+    <pointer-type-def type-id='type-id-23' size-in-bits='64' id='type-id-24'/>
+    <pointer-type-def type-id='type-id-4' size-in-bits='64' id='type-id-25'/>
+    <pointer-type-def type-id='type-id-17' size-in-bits='64' id='type-id-26'/>
+    <pointer-type-def type-id='type-id-18' size-in-bits='64' id='type-id-27'/>
+    <pointer-type-def type-id='type-id-28' size-in-bits='64' id='type-id-29'/>
+    <pointer-type-def type-id='type-id-29' size-in-bits='64' id='type-id-30'/>
+    <pointer-type-def type-id='type-id-31' size-in-bits='64' id='type-id-32'/>
+    <pointer-type-def type-id='type-id-32' size-in-bits='64' id='type-id-33'/>
+    <pointer-type-def type-id='type-id-34' size-in-bits='64' id='type-id-35'/>
+    <pointer-type-def type-id='type-id-35' size-in-bits='64' id='type-id-36'/>
+    <class-decl name='vj_kfd_buffer' is-struct='yes' visibility='default' is-declaration-only='yes' id='type-id-37'/>
+    <class-decl name='vj_kfd_queue' is-struct='yes' visibility='default' is-declaration-only='yes' id='type-id-38'/>
+    <class-decl name='vj_kfd_context' is-struct='yes' visibility='default' is-declaration-only='yes' id='type-id-39'/>
+    <function-decl name='vj_kfd_abi_version' mangled-name='vj_kfd_abi_version' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_abi_version@@VEGAJET_KFD_1'>
+      <return type-id='type-id-4'/>
+    </function-decl>
+    <function-decl name='vj_kfd_last_error' mangled-name='vj_kfd_last_error' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_last_error@@VEGAJET_KFD_1'>
+      <return type-id='type-id-9'/>
+    </function-decl>
+    <function-decl name='vj_kfd_init' mangled-name='vj_kfd_init' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_init@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-33' name='out'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_shutdown' mangled-name='vj_kfd_shutdown' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_shutdown@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_devices' mangled-name='vj_kfd_devices' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_devices@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-27' name='infos'/>
+      <parameter type-id='type-id-4' name='capacity'/>
+      <parameter type-id='type-id-25' name='count'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_alloc' mangled-name='vj_kfd_alloc' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_alloc@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-4' name='index'/>
+      <parameter type-id='type-id-5' name='bytes'/>
+      <parameter type-id='type-id-4' name='kind'/>
+      <parameter type-id='type-id-30' name='out'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_map' mangled-name='vj_kfd_map' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_map@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-29' name='b'/>
+      <parameter type-id='type-id-4' name='index'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_get_buffer_info' mangled-name='vj_kfd_get_buffer_info' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_get_buffer_info@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-29' name='b'/>
+      <parameter type-id='type-id-26' name='info'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_free' mangled-name='vj_kfd_free' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_free@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-29' name='b'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_queue_create' mangled-name='vj_kfd_queue_create' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_queue_create@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-4' name='index'/>
+      <parameter type-id='type-id-36' name='out'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_queue_destroy' mangled-name='vj_kfd_queue_destroy' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_queue_destroy@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-35' name='q'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_load_code_object' mangled-name='vj_kfd_load_code_object' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_load_code_object@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-4' name='index'/>
+      <parameter type-id='type-id-9' name='path'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_launch' mangled-name='vj_kfd_launch' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_launch@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-35' name='q'/>
+      <parameter type-id='type-id-24' name='d'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <function-decl name='vj_kfd_wait' mangled-name='vj_kfd_wait' visibility='default' binding='global' size-in-bits='64' elf-symbol-id='vj_kfd_wait@@VEGAJET_KFD_1'>
+      <parameter type-id='type-id-32' name='c'/>
+      <parameter type-id='type-id-35' name='q'/>
+      <parameter type-id='type-id-5' name='timeout_ns'/>
+      <return type-id='type-id-20'/>
+    </function-decl>
+    <typedef-decl name='vj_kfd_context' type-id='type-id-39' id='type-id-31'/>
+    <typedef-decl name='vj_kfd_buffer' type-id='type-id-37' id='type-id-28'/>
+    <typedef-decl name='vj_kfd_queue' type-id='type-id-38' id='type-id-34'/>
+    <type-decl name='void' id='type-id-40'/>
+    <pointer-type-def type-id='type-id-40' id='type-id-6'/>
+  </abi-instr>
+</abi-corpus>
