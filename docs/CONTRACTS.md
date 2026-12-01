@@ -9,6 +9,39 @@ Every lane brief links its exact public headers.
 **Contract revision: 2** (previous unnumbered VJ-100 proposal is revision 1).
 This is a source-contract revision, not SDK ABI, IR schema or pack-schema version.
 
+### Revision 3 proposal — VJ-209 cold expert biases and activation
+
+**Proposed, not approved:** additive source extension of `offload.hpp` only;
+revision 2 remains the prior proposed baseline. Requires owner/cross-vendor contract
+review before merging the stacked implementation. No IR/pack schema bump or
+binary ABI compatibility is claimed; rebuild consumers together.
+
+`WeightsView` retains gate/up/down as its first members, then appends optional
+`BiasView gate_bias/up_bias/down_bias` and `ActivationDesc activation`. Existing
+three-matrix aggregate callers remain valid, with absent biases and ordinary
+SwiGLU. Absence means null data and zero bytes/elements; a present bias is a
+borrowed contiguous F32 vector of exactly F/F/D elements, respectively, with at
+least elements times sizeof(float) accessible bytes and float alignment. It is
+immutable and alive until release, like matrices; no weight copying or ring
+resize is implied. Absent bias skips the addition rather than adding zero.
+
+`ActivationKind::SwiGLU` preserves existing backend arithmetic and ignores alpha
+and limit. `GptOss` uses positive finite alpha (default 1.702) and limit (default
+7): add projected gate/up biases, upper-clamp gate to limit (no lower clamp),
+clamp up to [-limit,limit], then compute
+`gate * sigmoid(alpha * gate) * (up + 1)`. Add down bias after down projection,
+**before routing weighting**. Backend output remains unweighted; the caller
+combines it once. Nondefault parameters are forwarded, not replaced by defaults.
+
+At fill, malformed bias extents/alignment or GPT-OSS parameters return
+`InvalidInput`; unknown activation or unsupported bias dtype returns
+`Unsupported`, leaving the lease Acquired/retryable. Backends unable to implement
+these fields must explicitly refuse them, not silently produce unbiased output.
+Consumers: IR AutoCut (including its CPU interpreter and test backend), cold CPU
+FFN helpers, and the separately integrated VJ-208 ring backend. That backend must
+adopt validation and propagate the complete view; this proposal alone provides
+no quantized adapter, GPU qualification, performance or real-model parity proof.
+
 ### Changelog — revision 2
 
 - IR RopeAttrs gains scaling type/fields (additive, schema 2)

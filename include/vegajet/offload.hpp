@@ -13,16 +13,46 @@ struct RingConfig {
 struct Slot {
     size_t index = 0;
     uint64_t generation = 0; // zero invalid; changes on reacquisition, rejects stale leases
-    uint64_t issuer = 0; // nonzero backend identity; rejects cross-instance leases
+    uint64_t issuer = 0;     // nonzero backend identity; rejects cross-instance leases
 };
-struct Acquisition { Slot slot; status::Error error; };
-struct ExpertId { uint32_t layer = 0, expert = 0; };
+struct Acquisition {
+    Slot slot;
+    status::Error error;
+};
+struct ExpertId {
+    uint32_t layer = 0, expert = 0;
+};
 struct MatrixView {
     const void* data = nullptr; // borrowed host weights, never owned by the backend
     uint64_t bytes = 0, rows = 0, cols = 0;
     transport::DType dtype = transport::DType::Q4_K;
 };
-struct WeightsView { MatrixView gate, up, down; }; // [F,D], [F,D], [D,F]
+// Revision-3 proposal: optional borrowed, contiguous F32 expert bias vectors.
+// Absent iff data == nullptr and bytes == elements == 0; otherwise exact F/F/D
+// elements and sufficient bytes are required. Lifetime matches matrix weights.
+struct BiasView {
+    const void* data = nullptr;
+    uint64_t bytes = 0, elements = 0;
+    transport::DType dtype = transport::DType::F32;
+};
+enum class ActivationKind : uint8_t { SwiGLU, GptOss };
+struct ActivationDesc {
+    ActivationKind kind = ActivationKind::SwiGLU;
+    // Used only by GptOss: finite, strictly positive alpha and clamp limit.
+    float alpha = 1.702f, limit = 7.0f;
+};
+struct WeightsView {
+    MatrixView gate, up, down; // [F,D], [F,D], [D,F]; keep first for old aggregates
+    BiasView gate_bias{}, up_bias{}, down_bias{};
+    ActivationDesc activation{};
+};
+// Add gate/up biases AFTER projection, BEFORE activation. SwiGLU is unchanged.
+// GptOss: g=min(g,limit), u=clamp(u,-limit,limit),
+// h=g*sigmoid(alpha*g)*(u+1). Gate has NO lower clamp.
+// Return down*h + down_bias BEFORE the caller applies the routing probability.
+// Missing biases perform no additions (including no +0). Unknown activation or
+// unsupported bias dtype is Unsupported; malformed views/parameters InvalidInput.
+// fill must reject unsupported features, never silently ignore them.
 struct Compute {
     transport::DeviceBuffer inputs, outputs; // one hidden-width vector each
     uint64_t hidden_elements = 0;
@@ -59,7 +89,7 @@ struct Qualifiers {
 // are waited on THIS backend, never passed to an unrelated Transport instance.
 // Calls are externally serialized/non-reentrant; drain and release before destruction.
 class OffloadBackend {
-public:
+  public:
     virtual ~OffloadBackend() = default;
     virtual RingConfig config() const = 0;
     virtual Qualifiers qualifiers() const { return {}; } // not qualified unless a backend says so
