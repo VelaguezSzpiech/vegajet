@@ -192,7 +192,29 @@ q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
 grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
 ok
 
+# ---- VJ-402: disaggregated prefill/decode + radix prefix cache --------------------------------------------
+# Needs a second node of the same platform class and the serve peer endpoint (plan §4.10 next step). The CPU
+# half (role split, 48 B manifest, shipping, decode-node import, prefix reuse) runs as ctest in CI and in
+# ops/rig_jobs/VJ-402.sh.
+skip VJ-402 "two-node prefill/decode KV handoff needs a second node (CPU half: test_kv_ship, test_scheduler_remote)"
+
+# ---- VJ-213: community qualification report on card 0 (parity + 600 s soak + RAS/ECC delta) --------------
+# Nothing here changes power, clocks, VBIOS or amdgpu settings: qualify only spawns its own bench/soak/run
+# children and reads ras/*_err_count read-only. Pass = verdict "qualified" with all three steps passed.
+step VJ-213 "vegajet qualify on card 0: parity, 600 s soak, RAS delta"
+q --cards 0 --priority 1 --timeout 5400 --label VJ-213-qualify -- \
+    "$B/vegajet" qualify --model "$VEGAJET_MODEL_PATH" --hsaco-dir "$B/hsaco" --out "$RUN/qualify.json"
+python3 -c 'import json,sys
+q = json.load(open(sys.argv[1]))
+assert q["verdict"] == "qualified", q["verdict"] + ": " + ", ".join(s["name"] + "=" + s["status"] for s in q["gpu_steps"])
+assert [s["status"] for s in q["gpu_steps"]] == ["pass", "pass", "pass"]
+print("qualified", q["sku"], "parity=pass soak=pass ecc=pass")' "$RUN/qualify.json" \
+    || die "VJ-213 verdict, see $RUN/qualify.json"
+python3 tools/qualify_aggregate.py "$RUN/qualify.json" | tee "$RUN/VJ-213-aggregate.txt"
+ok
+
 # ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
+
 # Runs late: its strict rules are not yet re-derived for every toolchain, so it must not block the GPU checks.
 # (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
 #  ops/rig_jobs/VJ-212-nightly.sh, which the owner may schedule separately.)

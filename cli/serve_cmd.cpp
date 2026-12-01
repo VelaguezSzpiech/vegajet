@@ -62,6 +62,7 @@ void print_serve_usage(std::FILE* f) {
                  "                     [--slots N] [--hsaco-dir DIR] [--dry-run] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
                  "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--spec off|suffix|auto]\n"
+                 "          [--role both|prefill|decode]\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
                  "          [--request-log FILE] [--metrics-hw]\n"
@@ -70,8 +71,11 @@ void print_serve_usage(std::FILE* f) {
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
                  "  --metrics-hw   add read-only GPU sysfs telemetry (temperatures, power, RAS ECC) to GET /metrics\n"
                 "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides);\n"
-                "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
-                "  --dry-run      print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, then exit 0\n"
+                 "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
+                 "  --dry-run      print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, then exit 0\n"
+                 "  --role      node role in a disaggregated prefill/decode pair: both (default), prefill (hand the KV\n"
+                 "              off after the first token), decode (wait for a shipped prefix, never prefill);\n"
+                 "              VJ_ROLE overrides it, vegajet.toml key `role`; needs --slots > 1 on the batch path\n"
                  "  Exit codes: 0 ok, 1 model/tokenizer/request-log unreadable, 2 usage error, 3 engine unavailable or bind failure.\n");
 }
 
@@ -285,6 +289,14 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         std::fprintf(stderr, "[vegajet] note: this engine has no batch path; --slots %u -> 1\n", c.slots);
         c.slots = 1;
     }
+    // VJ-402 role split: the role only changes how the request scheduler admits work, so it needs the batch path.
+    sched::Role role = sched::Role::Both;
+    if (!sched::parse_role(c.role, role)) role = sched::Role::Both;  // load_config already validated the value
+    if (role != sched::Role::Both && (!batch || c.slots < 2)) {
+        std::fprintf(stderr, "[vegajet] note: --role %s needs the batch path (--slots > 1); serving as both\n",
+                     c.role.c_str());
+        role = sched::Role::Both;
+    }
 
     // ---- server
     metrics::Registry registry;
@@ -315,6 +327,8 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         }
         sc.kv_blocks = std::max<uint32_t>(64, c.ctx * c.slots / 16 + c.slots);
         sc.block_tokens = 16;
+        sc.role = role;
+        if (role == sched::Role::Decode) sc.speculative = false;  // decode-only: drafts come from the prompt's own tree
         sched::ServeHooks h;
         h.eos = eos;
         if (have_tok) {

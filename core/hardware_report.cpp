@@ -18,7 +18,7 @@ std::string quote(const std::string& value) {
     out << '"';
     return out.str();
 }
-std::string report(const std::string& root, bool qualification, const std::string& model) {
+std::string report(const std::string& root, const std::string& model) {
     auto detection = detect(root);
     std::string kernel;
     std::ifstream input(std::filesystem::path(root) / "proc/sys/kernel/osrelease");
@@ -30,37 +30,11 @@ std::string report(const std::string& root, bool qualification, const std::strin
     out << "{\"schema_version\":1";
     if (!model.empty()) out << ",\"model\":" << quote(model);
     out << ",\"host\":{\"kernel\":" << quote(kernel) << "},\"cards\":[";
-    bool first = true;
-    for (const auto& card : detection.cards) {
-        if (!first) out << ',';
-        first = false;
-        out << "{\"family\":" << quote(card.capabilities.sku)
-            << ",\"gfx_target\":" << quote(card.capabilities.isa)
-            << ",\"cu\":" << card.actual.cu << ",\"vram_bytes\":" << card.actual.vram_bytes
-            << ",\"nominal\":";
-        if (const auto* f = card.family) {
-            out << "{\"source\":\"SKU estimate, not measured\",\"vram_gib\":" << f->vram_gib
-                << ",\"hbm_gbs\":" << f->hbm_gbs << ",\"cu\":" << f->cu
-                << ",\"pcie_gen\":" << f->pcie_gen
-                << ",\"xgmi_capable\":" << (f->xgmi_capable ? "true" : "false")
-                << ",\"large_bar_expected\":" << (f->large_bar_expected ? "true" : "false")
-                << ",\"default_power_cap_w\":" << f->default_power_cap_w << '}';
-        } else out << "null";
-        out << '}';
+    for (size_t i = 0; i < detection.cards.size(); ++i) {
+        if (i) out << ',';
+        out << card_json(detection.cards[i]);
     }
     detection.warnings.push_back("Inventory only: no calibration, link, BAR aperture or qualification measurement");
-    if (qualification) {
-        std::error_code ec;
-        const bool kfd = std::filesystem::exists(std::filesystem::path(root) / "dev/kfd", ec);
-        const char* status = kfd && !ec ? "not-run" : "needs-rig";
-        out << "],\"qualified\":false,\"gpu_steps\":[";
-        const char* steps[] = {"parity", "soak-600s", "ecc-delta"};
-        for (size_t i = 0; i < 3; ++i) {
-            if (i) out << ',';
-            out << "{\"name\":" << quote(steps[i]) << ",\"status\":" << quote(status) << '}';
-        }
-        detection.warnings.push_back("CPU qualification skeleton only; GPU execution is not implemented");
-    }
     out << "],\"warnings\":[";
     for (size_t i = 0; i < detection.warnings.size(); ++i) {
         if (i) out << ',';
@@ -70,6 +44,24 @@ std::string report(const std::string& root, bool qualification, const std::strin
     return out.str();
 }
 } // namespace
-std::string doctor_report_json(const std::string& root, const std::string& model) { return report(root, false, model); }
-std::string qualification_report_json(const std::string& root) { return report(root, true, {}); }
+// The one card object shared by `doctor --report` and the qualification report: inventory plus the nominal
+// SKU estimate, labelled as an estimate. No identity, location or machine path is representable here.
+std::string card_json(const Card& card) {
+    std::ostringstream out;
+    out << "{\"family\":" << quote(card.capabilities.sku)
+        << ",\"gfx_target\":" << quote(card.capabilities.isa)
+        << ",\"cu\":" << card.actual.cu << ",\"vram_bytes\":" << card.actual.vram_bytes
+        << ",\"nominal\":";
+    if (const auto* f = card.family) {
+        out << "{\"source\":\"SKU estimate, not measured\",\"vram_gib\":" << f->vram_gib
+            << ",\"hbm_gbs\":" << f->hbm_gbs << ",\"cu\":" << f->cu
+            << ",\"pcie_gen\":" << f->pcie_gen
+            << ",\"xgmi_capable\":" << (f->xgmi_capable ? "true" : "false")
+            << ",\"large_bar_expected\":" << (f->large_bar_expected ? "true" : "false")
+            << ",\"default_power_cap_w\":" << f->default_power_cap_w << '}';
+    } else out << "null";
+    out << '}';
+    return out.str();
+}
+std::string doctor_report_json(const std::string& root, const std::string& model) { return report(root, model); }
 } // namespace vegajet::gpu_family

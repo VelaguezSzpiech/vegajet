@@ -91,6 +91,10 @@ Detection detect(const std::string& root) {
         card.actual.mem = hw::MemKind::Unknown;
         card.actual.bus_bits = 0;
         card.actual.index = static_cast<uint32_t>(out.cards.size());
+        if (auto unique = p.find("unique_id"); unique != p.end()) {
+            card.has_unique_id = true;
+            card.unique_id = unique->second;
+        }
         const auto simds = get("simd_count");
         if (simds % 4 == 0 && simds / 4 <= std::numeric_limits<uint32_t>::max())
             card.actual.cu = static_cast<uint32_t>(simds / 4);
@@ -139,6 +143,10 @@ Detection detect(const std::string& root) {
             scalar(dev / "subsystem_device", subdevice);
         }
         if (matches > 1 || (has_revision && revision > 255)) identity_ok = false;
+        if (matches == 1 && p.count("drm_render_minor")) {
+            card.has_render_node = true;
+            card.drm_render_minor = static_cast<uint32_t>(get("drm_render_minor"));
+        }
         if (identity_ok && card.actual.cu && card.actual.vram_bytes) {
             for (const auto& family : families()) {
                 if (family.device_id != get("device_id") || family.gfx_target != card.capabilities.isa ||

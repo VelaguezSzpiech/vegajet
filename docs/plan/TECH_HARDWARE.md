@@ -268,6 +268,52 @@ Upload is always an explicit user action. Qualification requires parity,
 ten-minute soak and zero ECC delta; community verification requires three
 independent accepted runs, not three reports from one run.
 
+### VJ-213 done in branch (real steps, anonymised report, aggregation)
+
+- `core/qualify.*` owns the qualification: three steps per card, each reported as
+  `{name, status, duration_s, metrics, reason}`. Every device read and child
+  process goes through a `Runner` seam, so the GPU path is proven on the CPU with
+  a fake runner (`tests/test_qualify.cpp`) and a step can never be claimed without
+  observing it.
+- `parity` spawns `vegajet bench --suffix-decode --json-out <tmp>` for the
+  reference Ornith model (`general.architecture` `ornith`/`qwen35moe`/
+  `qwen3_5_moe`) and requires the 32/32 greedy code capture plus a 129/129
+  `<mode>_lossless` speculative capture from the scorecard; any other model runs
+  the same deterministic prompt twice through `vegajet run --dump-tokens` and
+  requires byte-identical greedy tokens (self-consistency). `soak-600s` spawns
+  `vegajet soak --seconds 600` and requires exit 0, the single-chunk and full-arena
+  passes, and zero mismatches; a requested soak below 600 s fails instead of
+  passing. `ecc-delta` reads every `ras/*_err_count` block under the card's
+  `sys/class/drm/renderD<minor>/device` before and after the run (read-only) and
+  requires zero CE/UE/DE deltas; a card with no RAS block is `skip` and cannot
+  qualify. Children are pinned with `VJ_GPU_DEVICES` to the measured card, the
+  first card of the CLI selection.
+- Anonymity is a gate, not a convention: `qualify::validate_report` (and
+  `vegajet qualify --validate FILE`) rejects unknown or identifying fields, any
+  value containing a path separator, PCI addresses, 8+ digit identifiers and a
+  `qualified` verdict with a non-passing step. The report has no host, kernel,
+  model, node, render or bus field; `hashed_id` is SHA-256 over a per-report random
+  salt and the KFD `unique_id`, the salt is never stored, and the id is omitted
+  rather than hashed unsalted. `reason` is fixed process text, never child output.
+- `docs/schemas/qualify-report.schema.json` specifies the version-2 report and
+  `tools/qualify_aggregate.py` counts distinct qualified reports per SKU (dedupe
+  by `hashed_id`, `sku` must match the measured inventory card) and marks a SKU
+  community-verified at three. `ops/rig_jobs/MANUAL_RUN.sh` runs
+  `vegajet qualify --model … --hsaco-dir … --out $RUN/qualify.json` on card 0
+  before VJ-212/J6 with pass = `verdict == "qualified"`, and `ops/rig_jobs/VJ-213.sh`
+  is the job list; neither touches power, clocks, VBIOS or amdgpu settings.
+- CPU tests: `test_qualify` (fake runner: pass, 31/32, 128/129, soak mismatch,
+  bench exit, ECC delta, missing RAS, self-consistency match/divergence, no KFD,
+  no model, hash omission, validator rejections) and `test_qualify_report` (schema
+  key/enum/metric drift, `--validate`, parser boundaries, aggregation dedupe and
+  the three-pass threshold). `test_hardware_report` and `test_gpu_family` still
+  pass with the new fixture RAS counters and `unique_id`.
+
+Exact next step: run the VJ-213 step of `ops/rig_jobs/MANUAL_RUN.sh` once on a
+single MI50 and inspect `qualify.json`; a pass needs all three steps `pass` on the
+rig build, and the same SKU then needs two more independent submissions before
+`tools/qualify_aggregate.py` marks it community-verified.
+
 ## VJ-300/301: XGMI transport and rig qualification
 
 Build VJ-300 on VJ-211: parse topology I/O links and hive IDs, retaining unknown
@@ -446,8 +492,8 @@ VJ-210 and CPU VJ-213 are **done in branch**, not hardware-supported:
 1. On each SKU, first run the CPU-built inventory binary, inspect family/CU/exact
    bytes against local inventory, and ensure the exported JSON has no identity:
    `build-lane/vegajet doctor --report > inventory.json`.
-   Run `build-lane/vegajet qualify --out qualification.json` once in a new results
-   directory. With KFD present its steps must remain `not-run`, not passed.
+   Without `--model` the qualification steps execute nothing (`skip`/`not-run`);
+   the real run is the VJ-213 `MANUAL_RUN.sh` step with `--model` and `--hsaco-dir`.
 2. The owner supplies a GPU-enabled binary (`RIG_BIN`), matching code objects
    (`HSACO_DIR`), an approved model (`MODEL`) and golden capture (`GOLDEN_DIR`).
    For each selected single card, use the following exact commands; card zero

@@ -790,7 +790,56 @@ tools/rig_queue.sh --cards 2 -- python3 tools/vj_batch_client.py --url http://12
 | Decode node dies holding imported refs | refcounts are local; a new node re-prefills. No cross-process ownership |
 | Prefix cache thrashes at 32 K × 8 slots | `evict_blocks()` exists; expose `--kv-blocks` and report the planned pool in `/vj/v1/plan` |
 
-### 4.10 Sources
+### 4.10 Done in branch (CPU part)
+
+Landed on `p/vj402`, CPU only (no GPU on the lane). The GPU two-node run stays open; see the next step.
+
+* **Role split, one binary.** `Config::role` (`--role both|prefill|decode`, `VJ_ROLE`, `role` file key; default
+  `both`, validated in `core/config.cpp`) maps to `sched::Role`. `SchedulerConfig` gains `role` and
+  `ship_timeout_ms`; `WorkItem` gains `prefix_ready_tokens`; `StepPlan` gains
+  `awaiting_prefix`; `SchedulerStats` gains `prefix_waits`, `prefix_fallbacks`, `shipped_prefix_tokens`.
+  `serve` keeps the role on the batch path and notes + runs as `both` without one.
+* **Prefill role**: prefills, samples the first token, then finishes with `length` — it never decodes, because the
+  KV belongs to the decode node.
+* **Decode role**: `submit_remote(prompt, first_token, max)` parks the request in `wait_prefix` (listed in
+  `plan.awaiting_prefix`, `awaiting_prefix()`); `prefix_ready(id, n)` with `n == |prompt|` makes it schedulable
+  and it decodes from KV it never computed (no prefill chunk, `prefill_tokens == 0`). A partial prefix or a
+  `ship_timeout_ms` expiry drops the shipped token and prefills locally, so disaggregation never fails a request.
+* **`core/kv_ship.{hpp,cpp}`** — the 48 B manifest (`sizeof`/offset `static_assert`s) with request id, layer
+  range (`layer_first`/`layer_last`), token range (`token_first`/`token_count`), `dtype` (the `kv::KvTier` the
+  pages are stored in), `page_size`, `n_pages` and a CRC-32C `checksum` over the pages (plus magic/version/flags).
+  This is the field set the lane brief names; §4.2(b)'s earlier sketch carried `token_hash`/`snap_bytes` instead,
+  and identity is the token array, not a hash. `Geometry::page_bytes()` derives the receiver's expected page from
+  its own layout, `validate()` rejects a magic/version/tier/page-size/range mismatch before any page is copied,
+  `receive()` recomputes the CRC and refuses a bad payload.
+* **Shipping** rides `transport::pp::Link` (the TCP and loopback endpoints of the contract): one frame per page,
+  `FrameKind::Hidden` — a `Tensor` frame is resolved into a pre-registered destination buffer by the transport and
+  never reaches `poll()`. The sender takes the pages from a `paged_kv` block table (so a non-contiguous table needs
+  no gather), retries `Busy` until the deadline and reports `busy_retries`; a peer that stops draining ends in a
+  `Timeout`, never a silent partial import.
+* **Import**: `receive()` places a shipment only at the end of the prefix the decode node's `RadixCache` already
+  holds (`match().tokens == token_first`), allocates from the `BlockPool` (evicting unpinned leaves when tight) and
+  inserts the assembled prefix. Blocks of an already resident prefix are reused, so a second request with the same
+  prefix allocates nothing and the prefill node ships only `[covered, |prompt|)`.
+* **Tests** (`cmake/lanes/vj402.cmake`): `test_kv_ship` (manifest layout/validation, CRC agreement with
+  `pp::crc32c`, page transfer over the real loopback link, suffix-only shipment behind a resident prefix, a
+  corrupted manifest and a corrupted page — both rejected with nothing imported, an untrusted gap, an idempotent
+  re-ship, `Busy` retries then a `Timeout`, an undersized page store) and `test_scheduler_remote` (mock model whose
+  KV bytes are a pure function of token and position and whose next token depends on the stored prefix, so decode
+  output equality is evidence: prefill role stops after one token, shipped pages equal both the source and a
+  single-node local computation byte for byte, decode output equals the single-node continuation, second request
+  ships fewer bytes and reuses 8 prefix blocks, timeout fallback reproduces the reference without the shipped
+  token, cancel while waiting). Observed: `4 tests passed` for
+  `ctest -R '^(test_kv_ship|test_scheduler_remote|test_request_scheduler|test_serve_cli)$'`.
+
+**Exact next step (owner/GPU lane):** add the peer endpoint to `cli/serve_cmd.cpp` (`--kv-ship=prefill|decode` +
+`--kv-peer HOST:PORT`, `--kv-ship-timeout-ms`, `--kv-ship=off` default) that drives, outside the engine step:
+prefill node → after the request finishes, `kvship::ship()` of its block table; decode node → `kvship::receive()`
+into a `BlockPool`/`RadixCache` sized by `--kv-blocks`, then `prefix_ready(id, |prompt|)`. Then queue
+`ops/rig_jobs/VJ-402.sh` (two boxes, same model, `--role prefill` / `--role decode`) and compare TTFT/tok-per-s on
+the pair against the single-node run at 32 K and 8 K prompts.
+
+### 4.11 Sources
 
 * DistServe (goodput, phase interference, placement by bandwidth) — <https://arxiv.org/abs/2401.09670>,
   <https://www.usenix.org/conference/osdi24/presentation/zhong-yinmin>

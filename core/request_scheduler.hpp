@@ -28,6 +28,7 @@
 #include "core/paged_kv.hpp"
 #include "core/server.hpp"
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -42,6 +43,12 @@
 
 namespace vegajet::sched {
 
+// VJ-402 node role. Both = one node prefills and decodes (today); Prefill = prefill and hand the KV off after the
+// first sampled token; Decode = never prefill, wait for a shipped prefix and decode from there.
+enum class Role : uint8_t { Both = 0, Prefill = 1, Decode = 2 };
+const char* role_name(Role r);
+bool parse_role(const std::string& name, Role& out); // "both" | "prefill" | "decode"
+
 struct SchedulerConfig {
     uint32_t max_slots = 4;            // concurrently active (KV-holding) sequences
     uint32_t step_token_budget = 256;  // tokens per engine step (prefill chunks + decode inputs + drafts), >= max_slots
@@ -52,6 +59,8 @@ struct SchedulerConfig {
     uint32_t admit_reserve_blocks = 1; // admit only if this many blocks are free or evictable beyond the first chunk
     bool prefix_reuse = true;          // false for engines without physical prefix snapshots
     uint32_t sequence_context = 0;     // 0 = pool capacity; fixed-slot engines set their segment size
+    Role role = Role::Both;            // VJ-402: prefill / decode / both
+    uint32_t ship_timeout_ms = 2000;   // Decode: wait this long for a shipped prefix, then prefill locally
 };
 
 enum class EndReason : uint8_t { None = 0, Eos = 1, Length = 2, ContextFull = 3, Cancelled = 4, Failed = 5 };
@@ -65,12 +74,14 @@ struct WorkItem {
     uint32_t n_draft = 0;            // decode: trailing draft tokens in `tokens`
     bool sample = false;             // the engine must return sampled tokens (decode, or the last prefill chunk)
     bool decode = false;
+    uint32_t prefix_ready_tokens = 0; // tokens already resident before this item (local cache or shipped)
 };
 struct StepPlan {
     std::vector<WorkItem> items;
     uint32_t tokens = 0;
     std::vector<paged::CopyOp> copies;  // KV block copies (COW) the engine applies before the step
     std::vector<paged::SeqId> resident; // all physical sequences still live after planning
+    std::vector<uint64_t> awaiting_prefix; // Decode: requests waiting for a shipped prefix before admission
 };
 struct StepOutput {
     uint64_t req = 0;
@@ -88,6 +99,7 @@ struct SchedulerStats {
     uint64_t steps = 0, prefill_tokens = 0, decode_steps = 0, generated = 0;
     uint64_t drafts_proposed = 0, drafts_accepted = 0, prefix_hit_tokens = 0, preemptions = 0, draft_drops = 0;
     uint64_t finished = 0, cancelled = 0, failed = 0, context_full = 0;
+    uint64_t prefix_waits = 0, prefix_fallbacks = 0, shipped_prefix_tokens = 0; // VJ-402 role split
     uint32_t max_active = 0, max_step_tokens = 0, max_decode_batch = 0;
 };
 
@@ -99,6 +111,12 @@ public:
     explicit RequestScheduler(SchedulerConfig cfg, evict::EvictController* ctl = nullptr);
 
     uint64_t submit(std::vector<int32_t> prompt, uint32_t max_tokens, int32_t eos = -1);
+    // Decode role: `prompt`'s KV was computed by a prefill node and `first_token` is the token it sampled. The
+    // request waits (plan.awaiting_prefix) until prefix_ready(id, n) reports the whole prompt resident; after
+    // ship_timeout_ms it falls back to local prefill. A partial prefix discards the shipped token and prefills the rest.
+    uint64_t submit_remote(std::vector<int32_t> prompt, int32_t first_token, uint32_t max_tokens, int32_t eos = -1);
+    // Decode role: the shipped prefix for request `id` holds `tokens` resident tokens (block aligned).
+    void prefix_ready(uint64_t id, uint32_t tokens);
     void cancel(uint64_t id);  // thread-safe; applied at the next schedule()
     // Plans one step. `out` receives deliveries produced while planning (cancellations, failures, context-full).
     StepPlan schedule(const Drafter& drafter, std::vector<Delivery>& out);
@@ -109,6 +127,7 @@ public:
     bool idle() const { return reqs_.empty(); }
     size_t active() const;
     size_t waiting() const { return waiting_.size(); }
+    size_t awaiting_prefix() const { return awaiting_prefix_.size(); }
     const SchedulerStats& stats() const { return st_; }
     const paged::PagedKv& kv() const { return kv_; }
     const SchedulerConfig& config() const { return cfg_; }
@@ -123,6 +142,9 @@ private:
         bool has_seq = false;
         paged::SeqId seq = 0;
         uint32_t preempted = 0;
+        bool remote = false;                              // VJ-402: KV arrives from a prefill node
+        uint32_t prefix_ready = 0;                        // tokens the decode node holds for this prompt
+        std::chrono::steady_clock::time_point deadline{}; // wait_prefix deadline (then prefill locally)
         size_t ctx_len() const { return prompt.size() + out.size(); }
         int32_t at(size_t p) const { return p < prompt.size() ? prompt[p] : out[p - prompt.size()]; }
     };
@@ -138,6 +160,7 @@ private:
     paged::PagedKv kv_;
     std::map<uint64_t, Req> reqs_;    // id order == arrival order (ids increase)
     std::deque<uint64_t> waiting_;    // sorted by id
+    std::set<uint64_t> awaiting_prefix_; // Decode: ids submitted, prefix not resident yet (sorted by id)
     std::set<uint64_t> running_;      // ids holding a KV sequence
     uint64_t next_id_ = 1;
     std::mutex cancel_mu_;
