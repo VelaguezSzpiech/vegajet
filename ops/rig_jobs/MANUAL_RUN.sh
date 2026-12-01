@@ -92,6 +92,12 @@ q --rig --priority 0 --label J2-baseline -- \
     python3 tools/ci_regression.py --gpu-matrix 1,2,3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix"
 ok
 
+# ---- VJ-107: real AQL publication / completion soak, after baseline telemetry and parity ----------------
+step VJ-107-aql "10000 dispatches; ring-full flush, bounded signal wait and every output verified"
+cmake --build "$B" --target vj107_aql_soak -j2 > "$RUN/VJ-107-build.log" 2>&1 || die "AQL soak build, see log"
+q --cards 0 --label VJ-107-aql -- env VJ_GPU_DEVICES=0 "$B/vj107_aql_soak" "$B/hsaco/vj_kfd_base.hsaco"
+ok
+
 # ---- J3: Ornith layer dumps from the frozen oracle (VJ-204) ----------------------------------------------
 step J3 "Ornith layer dumps (L0 MoE, L3 attention, warm position 64)"
 q --rig --priority 0 --label J3-dump -- "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$L"

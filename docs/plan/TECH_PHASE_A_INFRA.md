@@ -206,8 +206,12 @@ Require clean load/parity PASS (not SKIP), and spilling load exit 1 with
 `zero-spill preflight` before module publication. Also exercise staged reload of
 that spilling object while retaining the prior module, then the existing 10,000
 dispatch soak and 129/129 oracle parity; attach queue JSON, zero scratch and zero
-ECC deltas. This CPU branch does not supply or claim a live-reload/soak harness.
-The power/AQL portions and whole-rig acceptance below are not marked complete.
+ECC deltas. The earlier ELF-only work did not supply a live-reload/soak harness.
+The timestamp-weighted power/T-25 logic and ring-full forced publication were
+already present at the VJ-107 continuation baseline; they are not new fixes in
+this branch. The continuation adds shared publication/completion primitives and
+CPU regression coverage (including those existing fixes). Whole-rig acceptance
+below is not marked complete.
 
 * Power/T-25: `core/power_telemetry.hpp::PowerWindow::{add,avg_w}` and
   `Card::{observe,verdict}`, `summarize`, `report`; retain timestamp-weighted
@@ -237,6 +241,40 @@ The power/AQL portions and whole-rig acceptance below are not marked complete.
 Existing implementations already contain hardening; verify their coverage before
 adding parallel mechanisms. Acceptance still requires 10,000 real dispatches
 without a hang, resource-refusal evidence and unchanged oracle outputs.
+
+**Done in branch (VJ-107 host continuation):**
+
+* `core/kfd_aql.hpp` supplies the exact header-last release store,
+  write-index-before-doorbell publication and bounded completion wait used by
+  the real `Device` path and the CPU mock. Negative signals are failures, not
+  successful completion. Failed waits retain kernarg ownership. Publication
+  handles the sequence counter wrapping through zero; malformed ring/free-space
+  requests fail closed instead of unsigned underflow or null dereference.
+* `test_kfd_vj107` holds a CP asleep behind an unnotified doorbell with six
+  staged packets in an eight-slot ring, demonstrates no progress, then calls the
+  live space guard and verifies 10,000 ordered payloads. Repeat across sequence
+  zero for 20,000 total, plus a paused header-last reader, no-consumer timeouts,
+  negative signal and no kernarg retirement from read-index progress alone.
+* T-25 was already timestamp-weighted in the shared policy; explicit positive
+  150 W observations from 1 ms through 25 s remain 150 W in reports, including
+  short windows. The existing N-aware cap thresholds remain read-only: 200 W
+  passes for two cards but fails for three. No GPU clock/cap writes or frozen
+  oracle edits are required or made.
+* `ops/rig_jobs/VJ-107.sh` and the VJ-107 step after J2 in `MANUAL_RUN.sh`
+  run `vj107_aql_soak`: 10,000 real memset dispatches in batches of at most
+  2047, forcing the reserved ring boundary before submission, checking every
+  output and bounding completion waits. CPU builds compile the harness but do
+  not execute device work. This harness covers AQL, not bad-object reload.
+* CPU checks: `cmake --build build-lane --target test_kfd_vj107 -j2` and
+  `ctest --test-dir build-lane -R '^test_kfd_vj107$' --output-on-failure`;
+  compile the same test and runtime with Clang `-fsanitize=thread` and run with
+  `TSAN_OPTIONS=halt_on_error=1`. Keep existing power/report, ring, arena and
+  ELF tests in the regression gate.
+
+**Exact next step:** owner runs `MANUAL_RUN.sh`, including the new AQL soak,
+then deliberately spilling-object refusal/reload and 129/129 parity, zero
+scratch, positive under-load per-card power, zero UE/DE and <=1% performance
+regression. None of those GPU observations are supplied by these CPU mocks.
 
 ### VJ-109 — repeatable build / reference checks, implemented here
 

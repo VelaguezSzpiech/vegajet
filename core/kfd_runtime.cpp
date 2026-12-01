@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/kfd_device.hpp"
+#include "core/kfd_aql.hpp"
 #include "core/gpu_select.hpp"
 #include "core/hsaco_gate.hpp"
 
@@ -234,18 +235,22 @@ Device::~Device() {
 }
 
 bool aql_wait_space(KfdAqlQueue& q, uint32_t keep_free, uint64_t timeout_us) {
+    if (!q.read_ptr || !q.write_ptr || !q.doorbell || keep_free >= q.ring_packets) return false;
     const uint64_t limit = static_cast<uint64_t>(q.ring_packets - keep_free);
-    auto has_space = [&] { return q.next_write_idx - __atomic_load_n(q.read_ptr, __ATOMIC_ACQUIRE) < limit; };
+    auto outstanding = [&] { return q.next_write_idx - __atomic_load_n(q.read_ptr, __ATOMIC_ACQUIRE); };
+    if (outstanding() > q.ring_packets) return false;
+    auto has_space = [&] { return outstanding() < limit; };
     if (has_space()) return true;
     if (__atomic_load_n(q.write_ptr, __ATOMIC_ACQUIRE) != q.next_write_idx) {
-        __atomic_store_n(q.write_ptr, q.next_write_idx, __ATOMIC_RELEASE);
-        __atomic_store_n(q.doorbell, q.next_write_idx - 1u, __ATOMIC_RELEASE);
+        if (!aql_publish_packets(q)) return false;
         ++q.forced_flushes;
     }
     const auto t0 = std::chrono::steady_clock::now();
     while (!has_space()) {
-        if (static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now() - t0).count()) >= timeout_us) return false;
+        if (static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()) >=
+            timeout_us)
+            return false;
         std::this_thread::yield();
     }
     return true;
@@ -1463,11 +1468,10 @@ bool Device::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
     pkt->kernel_object        = kernel.kd_gpu_va;
     pkt->kernarg_address      = ka_dst_va;
     pkt->reserved2            = 0;
-    pkt->completion_signal    = 0;
+    pkt->completion_signal = 0;
 
-    __atomic_thread_fence(__ATOMIC_RELEASE);
     const uint16_t hdr = make_aql_header(kPacketTypeKernelDispatch, barrier, kFenceScopeAgent, kFenceScopeAgent);
-    __atomic_store_n(&pkt->header, hdr, __ATOMIC_RELEASE);
+    aql_publish_header(&pkt->header, hdr);
     return true;
 }
 
@@ -1499,21 +1503,17 @@ bool Device::submit_batch(size_t gpu_idx) {
     for (int i = 1; i < 7; ++i) raw[i] = 0;
     raw[7] = q.rw_ptr_buf.va + 0x200;
 
-    __atomic_thread_fence(__ATOMIC_RELEASE);
     const uint16_t hdr = make_aql_header(kPacketTypeBarrierAnd, true, kFenceScopeSystem, kFenceScopeSystem);
-    __atomic_store_n(&raw16[0], hdr, __ATOMIC_RELEASE);
+    aql_publish_header(&raw16[0], hdr);
 
-    __atomic_store_n(q.write_ptr, q.next_write_idx, __ATOMIC_RELEASE);
-    __atomic_store_n(q.doorbell, idx, __ATOMIC_RELEASE);
+    if (!aql_publish_packets(q)) return false;
     q.kernarg_fence_end = q.next_write_idx;
     return true;
 }
 
 void Device::ring_doorbell(size_t gpu_idx) {
     auto& q = queues_[gpu_idx];
-    if (q.next_write_idx == 0) return;
-    __atomic_store_n(q.write_ptr, q.next_write_idx, __ATOMIC_RELEASE);
-    __atomic_store_n(q.doorbell, q.next_write_idx - 1u, __ATOMIC_RELEASE);
+    (void)aql_publish_packets(q);
 }
 
 bool Device::dispatch_async(size_t gpu_idx, const LoadedKernel& kernel,
@@ -1528,25 +1528,12 @@ bool Device::dispatch_async(size_t gpu_idx, const LoadedKernel& kernel,
 
 bool Device::wait_idle(size_t gpu_idx, uint64_t timeout_us) {
     auto& q = queues_[gpu_idx];
-    auto t0 = std::chrono::steady_clock::now();
-    uint32_t spins = 0;
-    while (__atomic_load_n(&q.completion_sig->value, __ATOMIC_ACQUIRE) > 0) {
-        if ((++spins & 1023u) == 0u) {
-            const auto el = std::chrono::duration_cast<std::chrono::microseconds>(
-                                std::chrono::steady_clock::now() - t0).count();
-            if (static_cast<uint64_t>(el) > timeout_us) {
-                std::fprintf(stderr, "[vegajet::kfd] TIMEOUT GPU %zu (sig=%lld rptr=%llu wptr=%llu)\n",
-                             gpu_idx, static_cast<long long>(q.completion_sig->value),
-                             static_cast<unsigned long long>(*q.read_ptr),
-                             static_cast<unsigned long long>(*q.write_ptr));
-                return false;
-            }
-        }
-#if defined(__x86_64__)
-        __builtin_ia32_pause();
-#else
-        std::this_thread::yield();
-#endif
+    if (!aql_wait_completion(q, timeout_us)) {
+        std::fprintf(stderr, "[vegajet::kfd] completion failed GPU %zu (sig=%lld rptr=%llu wptr=%llu)\n", gpu_idx,
+                     static_cast<long long>(__atomic_load_n(&q.completion_sig->value, __ATOMIC_ACQUIRE)),
+                     static_cast<unsigned long long>(__atomic_load_n(q.read_ptr, __ATOMIC_ACQUIRE)),
+                     static_cast<unsigned long long>(__atomic_load_n(q.write_ptr, __ATOMIC_ACQUIRE)));
+        return false;
     }
     if (dlog_fd_ >= 0) dprintf(dlog_fd_, "K rank=%zu slots=%u read=%llu fence_end=%llu next=%llu\n",
         gpu_idx, q.kernarg_slot, static_cast<unsigned long long>(__atomic_load_n(q.read_ptr, __ATOMIC_ACQUIRE)),
