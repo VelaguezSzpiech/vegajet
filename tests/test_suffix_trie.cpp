@@ -16,6 +16,12 @@ using namespace vegajet::sfx;
 
 namespace {
 
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+constexpr bool kTimingBuild = true;
+#else
+constexpr bool kTimingBuild = false;  // sanitizers / -O0: latency is reported, not enforced
+#endif
+
 // Longest L such that the last L tokens also occur ending at an earlier index; returns (L, first such end).
 std::pair<uint32_t, int64_t> brute(const std::vector<int32_t>& h) {
     const int64_t n = static_cast<int64_t>(h.size());
@@ -140,9 +146,12 @@ int main() {
             hus.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
         }
         std::printf("  per token (push + decide): SuffixIndex 64K history p50 %.2f us p99 %.2f us max %.1f us | "
-                    "HEAD SuffixTree(24) 16K history p50 %.2f us p99 %.2f us\n",
-                    pct(us, 0.5), pct(us, 0.99), pct(us, 1.0), pct(hus, 0.5), pct(hus, 0.99));
-        VJ_CHECK(pct(us, 0.99) < 100.0);
+                    "HEAD SuffixTree(24) 16K history p50 %.2f us p99 %.2f us%s\n",
+                    pct(us, 0.5), pct(us, 0.99), pct(us, 1.0), pct(hus, 0.5), pct(hus, 0.99),
+                    kTimingBuild ? "" : " [not enforced: sanitizer / unoptimized build]");
+        // Enforced in optimized builds only: under ASan on a loaded host the p99 reached 100 us once in six runs
+        // (CI san stage, 2026-12-01) with no sanitizer finding -- a timing gate, not a memory defect.
+        if (kTimingBuild) VJ_CHECK(pct(us, 0.99) < 100.0);
     }
     std::printf("test_suffix_trie: %llu brute-force checks, cascade gate, lossless loop, latency OK\nPASS\n",
                 static_cast<unsigned long long>(checks));
