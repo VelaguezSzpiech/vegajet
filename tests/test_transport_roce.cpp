@@ -8,6 +8,7 @@
 #include "tests/test_common.hpp"
 #include "tests/transport_conformance.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
