@@ -24,16 +24,16 @@ Running it about once a day keeps GPU regressions small.
 | ID | Status | What is on the branch | Next step |
 |---|---|---|---|
 | VJ-100 | Done (CPU) | Contract revision 2 merged (PR #6, `3a79744`): schema-2 Graph IR, device Transport (dtype, submit/wait), fixed-slot `offload.hpp` | — |
-| VJ-101 | Plan | `TECH_PHASE_A_INFRA.md` | Repo map |
-| VJ-102 | Plan | `TECH_PHASE_D.md` (hygiene section) | Owner actions |
+| VJ-101 | Done | `docs/REPO_MAP.md`: 30 top-level dirs, subsystems, entry points, targets, per-lane tests; 25 ranked refactor items with evidence | — |
+| VJ-102 | Partial (owner actions) | `METRICS_MANIFEST.md`, `DCO.md`, CONTRIBUTING DCO section, `docs/HYGIENE_OWNER_CHECKLIST.md` with exact commands | Owner: branch cleanup, AGPL release, PolyForm decision, PR #1, Discussions, DCO CI |
 | VJ-103 | Owner | `TECH_PHASE_D.md` | Licensing decision, hardware order |
 | VJ-104 | Done | Owner approved contract PR #6 | — |
 | VJ-105 | Code-complete, awaiting manual rig run | `tools/golden_capture.py`, `tools/golden_compare.py` | MANUAL_RUN J1 |
 | VJ-106 | Done (CPU) | `core/config.*`, `core/vj_error.hpp`, `core/log.*` | Wider adoption in CLI |
-| VJ-107 | Partial | Zero-spill/scratch preflight in `load_hsaco` | T-25 power fix + AQL deadlock patch |
+| VJ-107 | Code-complete (CPU), awaiting manual rig run | Zero-spill preflight; AQL header-last release publish, write-index-before-doorbell, bounded waits, negative-signal fix; T-25 power policy tests; mock deadlock regression (TSan clean); 10k-dispatch soak in MANUAL_RUN | Real AQL soak + power under load on the rig |
 | VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key, kernel 6.12–7.0 doctor rule | — |
 | VJ-109 | Done (CPU) | Presets, lint, `unit-cpu` CI | GPU compile job: see VJ-212 |
-| VJ-110 | Plan | `TECH_UNIVERSAL_IR.md` | Merge staged branches behind flags |
+| VJ-110 | Done (CPU) | Oracle `ornith_gpu.cpp` frozen by SHA-256 guard (`tools/oracle_freeze.sha256`); 21 staged refs classified in `docs/plan/VJ110_STAGED_BRANCHES.md`; selected sidecars imported behind 5 default-off flags | Hardware oracle capture (rig) |
 | VJ-111 | Plan | Gate list in `TECH_PHASE_A_INFRA.md` | Gate night |
 | VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
 
@@ -72,14 +72,15 @@ Running it about once a day keeps GPU regressions small.
 | VJ-300 | Code-complete, awaiting bridge | XGMI topology parser, ring selection, injectable peer transport, f32/f16 collectives, fake-KFD tests | Runtime adapter; qualification when the bridge exists (SKIP in MANUAL_RUN) |
 | VJ-302 | Code-complete (host), awaiting frozen-oracle hook | Suffix pool + governor wired into the batch speculation seam (`--spec off\|suffix\|auto`, default off); lossless on the mock engine | Owner decision: a `n_draft` branch in the frozen engine step() |
 | VJ-308 | Code-complete, awaiting image build + rig boot | mkosi recipe `live/`, `tools/live_build.sh`, 34 static tests | Build with mkosi, boot on the rig (SKIP in MANUAL_RUN) |
-| VJ-309 | Partial (first slice) | dlopen Vulkan device layer, 5 kernels (f32/Q8_0 GEMV, RMSNorm, SwiGLU, softmax) match `ir/cpu.cpp` on lavapipe, `vulkan.yml` CI | RADV run, more kernels (SKIP in MANUAL_RUN) |
+| VJ-309 | Code-complete (CPU/lavapipe), awaiting RADV | Vulkan layer + kernels (GEMV f32/Q8_0/Q4, RMSNorm, SwiGLU, softmax, embed, add/mul, RoPE, GQA attention + KV append), IR executor; synthetic dense decoder prefill + 5 decode steps match `ir/cpu.cpp` per tensor | RADV/gfx906 run, model-backed bench |
 | VJ-311 | Code-complete (CPU), awaiting engine wiring + 2-box run | TCP + loopback transport, stage scheduler, emulated 10GbE, conformance suite | Engine stage wiring (C311-5), then a two-rig run (SKIP in MANUAL_RUN) |
 | VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
-| VJ-304 | Partial (CPU) | VJQ3_DOT8 / VJQ2_DOT8 encoder, decoder, reference dot (`core/quant_repacker.*`, `docs/specs/VJQ_SUB4.md`), AutoPack `plan_sub4()`, `vegajet plan --sub4` | `.vjpack` sub4 planes (lane p/vj304-mat); GPU kernels + vj-eval quality |
-| VJ-303 | Plan (CPU part on branch p/vj303, rebase pending) | `TECH_PHASE_C.md` §2.8 | Frozen-engine hidden-state draft hook (owner) |
+| VJ-304 | Code-complete (CPU), awaiting GPU kernels | VJQ3/VJQ2_DOT8 formats, AutoPack `plan_sub4()`, `plan --sub4 --write-pack`, sub4 planes in the streaming materializer + `vj_pack_verify`, default-off bandwidth/KLD promotion gate | GPU sub4 kernels, vj-eval quality, measured bandwidth |
+| VJ-303 | Code-complete (CPU), awaiting frozen-engine hook | SlimSpec draft head as IR graph (`VJSLIMH1` sidecar), `sched::Drafter` adapter, `--spec slimspec` (default off), DSpark/D-Loop policy, opt-in AcceptMoE budget; lossless vs spec-off on mock engine | Owner: hidden-state draft hook in the frozen engine; trained head |
 | VJ-305 | Code-complete (CPU), awaiting kernel | Weight-major union MoE schedule `core/moe_persistent_plan.*`, bit-exact CPU reference vs token-major, balance + bytes tests | HIP kernel (needs upstream clang toolchain), rig A/B `VJ-305.sh` |
 | VJ-306 | Code-complete (CPU), awaiting GPU refill path | Decayed hot-expert promoter with hysteresis + budget, leased sealed-ledger swaps, AutoCut CPU integration; Zipf +44 pp hit rate, uniform 0 churn | GPU DMA/repack refill + rig A/B `VJ-306.sh` |
-| VJ-310, 313 | Plan | `TECH_PHASE_C.md` |
+| VJ-310 | Code-complete (scripts), awaiting hardware | Windows qualification script + offline rejection tests, MANUAL_RUN skip `hw:radeon-vii-windows` | Radeon VII on Windows (owner) |
+| VJ-313 | Plan | `TECH_PHASE_C.md` | Gate night |
 | VJ-400 | Partial (CPU) | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming expert loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner | MANUAL_RUN loader bandwidth on the rig; GPU upload + DDR OffloadBackend |
 | VJ-401 | Code-complete (CPU), awaiting RoCE NICs | `RoceTransport` over dlopen'ed libibverbs, fake-verbs conformance suite, VJ-E0049..0052 | 2-host RoCEv2 allreduce <6 us (`hw:roce-nics`) |
 | VJ-402 | Code-complete (CPU), awaiting 2-node run | `--role prefill|decode|both`, 48 B `kv_ship` manifest with CRC-32C, KV page shipping over `pp::Link` into the radix cache (use-after-free fixed) | Serve flag that ships KV + 2-node GPU run |
