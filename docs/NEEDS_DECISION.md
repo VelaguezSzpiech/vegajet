@@ -41,6 +41,28 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ---
 
+## DEC-010: What "129/129 lossless" means at TP=3 (Gate A6/A8)
+
+- **Context (rig evidence 2026-12-01, campaigns G/H, E4, E5, X4; one binary, `e0eff13`/`74059f5`):** the speculative
+  "lossless" check compares spec output with the same run's raw M=1 greedy (`models/ornith/ornith_gpu.cpp:7413`),
+  while the spec arm runs the M>1 kernel chain (verify GEMM, split-KV flash, M>1 GDN norm/recurrence) whose
+  reduction order differs from the M=1 kernels. At TP=2 both metrics are 129/129. At TP=3 the result flips with
+  any perturbation: GDN 5/5/6 129/129 but 6/5/5 15/129 (first_diff 12); 4/6/6 and 6/6/4 129/129, 5/6/5 48/129;
+  the same layout with `VEGAJET_TP3_EP=0` 129/129 at one MoE split and 18/129 with `VERIFY_GEMM_X=0` added at
+  another; MTP-K4 prose 3-62/129 in every TP=3 run. Forced rejections do not break a passing layout. Raw M=1 decode
+  is exact (32/32) everywhere. This is a near-tie at code token 12 flipped by FP32 reduction order, not an
+  indexing bug; `core/sharder.cpp`'s GDN order pins a lucky layout. Details:
+  rig session notes for 2026-12-01 (campaigns H, E4, E5, X4).
+- **Recommended Default (Option A):** close A8 at TP=2 (exact today) and gate TP=3 on raw M=1 parity 32/32 plus
+  Hybrid 129/129 *at a pinned `--hw-profile` split*, record MTP-K4 at TP=3 as a known limitation, and open a kernel
+  lane to make the M>1 GDN norm/recurrence and verify GEMM batch-invariant (rows reproduce M=1 arithmetic).
+- **Options:** **A** as above (recommended) · **B** block Gate A until TP=3 is bit-exact for both MTP and Hybrid
+  (needs the batch-invariant kernel lane first; speed cost unknown) · **C** redefine lossless at TP=3 as "token
+  differs only where the raw top-2 logit margin < epsilon" (needs a logit-margin trace in the frozen oracle =
+  oracle-staging batch) · **D** ship TP=3 with spec off by default (raw 178 tok/s) until A/B lands.
+
+---
+
 ## DEC-009: Version bump location
 
 - **Context:** the version lives in `project(VegaJet VERSION 0.1.2)` in the top-level `CMakeLists.txt`, which agents may
