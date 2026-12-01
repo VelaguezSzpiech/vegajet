@@ -131,6 +131,9 @@ struct KfdBuffer {
     uint64_t size = 0;
     uint64_t handle = 0;
     void* host_ptr = nullptr;
+    // The host pages belong to the caller (register_userptr_pinned): free_buffer releases the GPU BO and never
+    // munlocks, frees or unmaps them.
+    bool borrowed_host = false;
     uint32_t owner_gpu_id = 0;
     uint32_t flags = 0;
     bool is_userptr = false;
@@ -319,6 +322,10 @@ class Device {
 
     const KfdBuffer& host_pinned_arena() const { return host_pinned_arena_; }
     bool alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_gpus = true);
+    // Registers pages the caller already owns (page-aligned address, size rounded up to the page) IN PLACE as a USERPTR
+    // BO on the first open GPU, exactly as alloc_userptr_pinned registers its own pages: the host address stays valid
+    // and unchanged, the GPU reaches them at out.va. free_buffer releases the BO only. No side effects on failure.
+    bool register_userptr_pinned(void* address, uint64_t size, KfdBuffer& out, bool map_all_gpus = true);
     // Device primitives; callers validate indices and keep buffers alive through queue completion.
     bool alloc_vram(size_t gpu_idx, uint64_t size, uint32_t extra_flags, KfdBuffer& out, bool map_all_gpus = false);
     bool map_to_gpus(const KfdBuffer& buf, const std::vector<uint32_t>& gpu_ids);

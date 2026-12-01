@@ -283,6 +283,7 @@ std::vector<std::string> Device::loaded_module_names() const { return {}; }
 const LoadedKernel* Device::get_kernel(size_t, const std::string&) const { return nullptr; }
 void Device::reset_allreduce_mailboxes() {}
 bool Device::alloc_userptr_pinned(uint64_t, KfdBuffer&, bool) { return false; }
+bool Device::register_userptr_pinned(void*, uint64_t, KfdBuffer&, bool) { return false; }
 bool Device::alloc_vram(size_t, uint64_t, uint32_t, KfdBuffer&, bool) { return false; }
 bool Device::map_to_gpus(const KfdBuffer&, const std::vector<uint32_t>&) { return false; }
 void Device::free_buffer(KfdBuffer&) {}
@@ -678,6 +679,36 @@ bool Device::alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_gp
     return true;
 }
 
+bool Device::register_userptr_pinned(void* address, uint64_t size, KfdBuffer& out, bool map_all_gpus) {
+    const long page = ::sysconf(_SC_PAGESIZE);
+    if (!address || size == 0 || page <= 0 || reinterpret_cast<uintptr_t>(address) % uint64_t(page) != 0) return false;
+    size = align_up(size, uint64_t(page));
+    const uint64_t va = reserve_va(size, 4096ULL);
+    if (!va) return false;
+    kfd_ioctl_alloc_memory_of_gpu_args args{};
+    args.va_addr     = va;
+    args.size        = size;
+    args.mmap_offset = reinterpret_cast<uint64_t>(address);
+    args.gpu_id      = devices_[0].gpu_id;
+    args.flags       = KFD_IOC_ALLOC_MEM_FLAGS_USERPTR |
+                       KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
+                       KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
+                       KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED;
+    if (kfd_ioctl(kfd_fd_, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &args) != 0) return false;
+    out = KfdBuffer{};
+    out.va            = args.va_addr;
+    out.size          = args.size;
+    out.handle        = args.handle;
+    out.host_ptr      = address;
+    out.borrowed_host = true;
+    out.owner_gpu_id  = args.gpu_id;
+    out.flags         = args.flags;
+    out.is_userptr    = true;
+    const std::vector<uint32_t> targets = map_all_gpus ? all_gpu_ids_ : std::vector<uint32_t>{devices_[0].gpu_id};
+    if (!map_to_gpus(out, targets)) { free_buffer(out); return false; }
+    return true;
+}
+
 bool Device::map_to_gpus(const KfdBuffer& buf, const std::vector<uint32_t>& gpu_ids) {
     if (gpu_ids.empty()) return true;
     kfd_ioctl_map_memory_to_gpu_args margs{};
@@ -698,7 +729,7 @@ void Device::free_buffer(KfdBuffer& buf) {
         fargs.handle = buf.handle;
         (void) kfd_ioctl(kfd_fd_, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &fargs);
     }
-    if (buf.host_ptr) {
+    if (buf.host_ptr && !buf.borrowed_host) {  // borrowed pages (register_userptr_pinned) stay with their owner
         if (buf.is_hugetlb) munmap(buf.host_ptr, buf.size);
         else if (buf.is_userptr) { munlock(buf.host_ptr, buf.size); std::free(buf.host_ptr); }
         else munmap(buf.host_ptr, buf.size);
