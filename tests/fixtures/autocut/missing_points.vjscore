@@ -1,0 +1,77 @@
+{
+  "schema": "vegajet.vjscore.v1",
+  "model": {
+    "id": "synthetic-autocut-test",
+    "sha256": "",
+    "layers": 0,
+    "experts": 0
+  },
+  "calib": {
+    "name": "default-mix",
+    "tokens": 0,
+    "domains": []
+  },
+  "hw": {
+    "rig": "cpu",
+    "cards": 0
+  },
+  "experts": {
+    "activation_freq": [],
+    "gate_mass": [],
+    "razor": []
+  },
+  "traffic_skew": {
+    "cold_fraction": [],
+    "traffic_share": []
+  },
+  "quality_curve": {
+    "metric": "suite_score_ratio",
+    "threshold": 0.98,
+    "max_kld": 0.02,
+    "p_max": 60.0,
+    "chosen_p": 30.0,
+    "chosen_source": "interpolated",
+    "predicted_q": 1.0,
+    "status": "complete",
+    "points": [],
+    "fit": {
+      "method": "isotonic-decreasing-pava",
+      "isotonic_applied": false,
+      "knots": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          30.0,
+          1.0
+        ],
+        [
+          60.0,
+          1.0
+        ]
+      ]
+    }
+  },
+  "gate": {
+    "pass": true,
+    "checks": {
+      "q": true,
+      "kld": true
+    }
+  },
+  "provenance": {
+    "created": "2026-11-30T00:00:00+00:00",
+    "updated": "2026-11-30T00:10:00+00:00",
+    "vj_eval_version": "0.1.0",
+    "git": "deadbee",
+    "launcher": "mock --port {port}",
+    "screen_items": 100,
+    "runs": [
+      {
+        "p": 0.0,
+        "mode": "screen"
+      }
+    ]
+  }
+}

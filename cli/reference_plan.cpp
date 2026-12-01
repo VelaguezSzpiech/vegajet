@@ -57,7 +57,7 @@ bool reference_plan_args(const std::vector<std::string>& args) {
 int run_reference_plan(const std::string& command, const std::vector<std::string>& args) {
     bool cut = command == "autocut", explain = false, as_json = false;
     bool cards_given = false, context_given = false, batch_given = false, kv_given = false;
-    std::string model, catalog, cards = "mi50-32:3", write_pack;
+    std::string model, catalog, cards = "mi50-32:3", write_pack, score_file;
     pack::Sub4Mode sub4_mode = pack::Sub4Mode::Off;
     pack::PlacementOptions placement_options;
     planning::Options options;
@@ -72,7 +72,8 @@ int run_reference_plan(const std::string& command, const std::vector<std::string
                          "f16|q8_0|q4_0|tq3] [--sub4 q3|q2-capacity] [--write-pack FILE]\n"
                       << "  --sub4  VJQ3_DOT8/VJQ2_DOT8 on routed experts when source bytes overflow; q2-capacity "
                          "prints capacity mode.\n"
-                      << "vegajet autocut --explain [<model> | --model catalog-key] [--cards SKU:count] [--json]\n"
+                      << "vegajet autocut --explain [<model> | --model catalog-key] [--cards SKU:count] [--score FILE] "
+                         "[--json]\n"
                       << "CPU metadata/reference estimate only; without --cards: calibrated profile or read-only "
                          "probe, estimated mi50-32:3 fallback.\n"
                       << "AutoCut without a model uses the explicitly labelled ornith-122b catalog example.\n";
@@ -115,7 +116,10 @@ int run_reference_plan(const std::string& command, const std::vector<std::string
             write_pack = value();
         else if (a == "--model" && cut)
             catalog = value();
-        else if (a == "--json")
+        else if (a == "--score" && cut) {
+            score_file = value();
+            if (score_file.empty()) usage("--score requires a nonempty file path");
+        } else if (a == "--json")
             as_json = true;
         else if (a == "--explain" && cut)
             explain = true;
@@ -124,7 +128,8 @@ int run_reference_plan(const std::string& command, const std::vector<std::string
         else
             usage("Unknown planner argument: " + a);
     }
-    if (cut && !explain) usage("autocut currently requires --explain; no pruning or offload backend is enabled");
+    if (cut && !explain && score_file.empty())
+        usage("autocut requires --explain or --score; no pruning or offload backend is enabled");
     if (!catalog.empty() && !model.empty()) usage("Choose a model file or a catalog model, not both");
     GgufFile file;
     planning::ModelBudget budget;
@@ -169,7 +174,14 @@ int run_reference_plan(const std::string& command, const std::vector<std::string
     }
     if (!as_json)
         std::cout << "Auto defaults (profile + RAM + GGUF metadata + planner):\n" << autodef::format(defaults) << '\n';
-    const auto result = cut ? cut::estimate(budget, hw, options) : planning::solve(budget, hw, options);
+    std::optional<cut::MeasuredQualityCurve> measured;
+    if (!score_file.empty()) {
+        cut::MeasuredQualityCurve curve;
+        if (auto error = cut::read_score(score_file, curve)) usage(error.message);
+        measured = std::move(curve);
+    }
+    const auto autocut = cut ? cut::solve(budget, hw, options, measured) : cut::SolveResult{};
+    const auto result = cut ? autocut.plan : planning::solve(budget, hw, options);
     placement_options.context = options.context_tokens;
     pack::Placement placement;
     const bool materialize = !cut && !model.empty();
@@ -202,14 +214,24 @@ int run_reference_plan(const std::string& command, const std::vector<std::string
                   << json::quote(model.empty() ? "catalog-example" : "metadata-and-tensor-table-not-content")
                   << ",\"model_hash\":" << json::quote(model_hash) << ",\"catalog\":" << json::quote(catalog)
                   << ",\"hardware_hash\":" << json::quote(pack::cache::hardware_identity(hw))
-                  << ",\"cards_estimated\":true,\"plan\":" << plan_json(result)
-                  << ",\"placement\":" << (materialize ? placement.to_json() : "null")
+                  << ",\"cards_estimated\":true,\"plan\":" << plan_json(result) << ",\"autocut\":";
+        if (cut) {
+            std::cout << "{\"quality_source\":"
+                      << json::quote(autocut.quality_source == cut::QualitySource::Measured ? "measured" : "estimate")
+                      << ",\"model_id\":" << json::quote(measured ? measured->model_id : "")
+                      << ",\"explanation\":" << json::quote(autocut.explain())
+                      << ",\"quality_first\":" << plan_json(autocut.quality_first)
+                      << ",\"speed_first\":" << plan_json(autocut.speed_first) << '}';
+        } else
+            std::cout << "null";
+        std::cout << ",\"placement\":" << (materialize ? placement.to_json() : "null")
                   << ",\"sub4\":" << (want_sub4 ? sub4.to_json() : "null") << "}\n";
     } else {
         if (model.empty()) std::cout << "Catalog example: " << catalog << '\n';
+        if (measured) std::cout << "Measured curve model.id (unverified provenance): " << measured->model_id << '\n';
         std::cout << "CPU-only reference estimate; estimated card inventory; solver uses FP16 KV, placement uses "
                      "selected KV type.\n"
-                  << result.explain() << '\n';
+                  << (cut ? autocut.explain() : result.explain()) << '\n';
         if (materialize) std::cout << placement.table();
         if (want_sub4) std::cout << sub4.table();
         if (!write_pack.empty()) std::cout << "Wrote metadata-only placement envelope: " << write_pack << '\n';

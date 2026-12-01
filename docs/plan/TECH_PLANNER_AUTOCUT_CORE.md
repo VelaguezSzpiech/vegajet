@@ -413,6 +413,42 @@ jobs; never open the device directly. Required gates:
   `VJ-201-pack-verify.txt`. This lane only ran generated CPU fixtures, not the
   owner's real model. The real-model/manual and all GPU results remain pending.
 
+## Done in branch — VJ-207 measured retention (stacked proposal)
+
+- Contract proposal `d39d198` adds only the AutoCut facade; owner approval remains
+  pending. The implementation uses VJ-206's `eval/score.py` writer format (there is
+  no `core/*score*` implementation in this checkout), with no new dependencies.
+- `cut::read_score` reads complete `vegajet.vjscore.v1` fitted retention, validates
+  monotone finite knots and matching screening/full points, and leaves output
+  unchanged on error. Noisy raw q may rise; only the fitted q must decrease.
+  Point `q_fit` accepts VJ-206's six-decimal rounding. Malformed/duplicate-key JSON,
+  partial/missing data and invalid p/q refuse. Input is bounded to 16 MiB.
+- The shared solver uses measured q(p) in percent via linear interpolation, never
+  extrapolation or invalid-input fallback. Omitting a curve preserves the reference
+  algorithm and Python parity. Quantization quality, speed and memory remain
+  estimates. The existing five-percent search grid and 60% maximum are unchanged.
+- `autocut --score FILE [--explain]` prints the measured/estimate source and distinct
+  quality-first (speed floor waived) and speed-first (quality floor waived)
+  counterfactuals, or their refusals. The requested-floor result is never replaced.
+  Text/JSON label model ID as unverified provenance; `quality_measured` and
+  `placement_ready` stay false. CLI reference flag rows document this boundary.
+- CPU fixtures are explicitly synthetic, not quality evidence. Unit/CLI coverage
+  includes flat/declining curves, missing points, non-monotone fits, out-of-range p,
+  sparse interpolation, no extrapolation, malformed values, missing files, raw
+  noise/PAVA rounding, unchanged fallback and both counterfactual objectives.
+- Verification: CPU Release configure; `cmake --build build-lane --target vegajet
+  vj_autocut_test vj_planner_test vj_planner_probe vj_contract_headers_test
+  vj_ir_autocut_test test_vjpack test_vjpack_cli vj_mini_gguf -j2`.
+  `ctest --test-dir build-lane -R '^autocut_(unit|cli)$' --output-on-failure`:
+  **2/2 passed**. Full relevant lane regression regex:
+  `^(autocut_unit|autocut_cli|planner_unit|planner_python_parity|vj_contract_headers_test|vj_score_cpu|vj_ir_autocut_qwen3moe|vj_ir_autocut_mixtral|vj_ir_autocut_gptoss|test_vjpack|test_vjpack_cli|vegajet_cli_help|test_cli_reference|test_cli_e2e|test_tp3_preflight)$`:
+  **15/15 passed**, not the entire project/GPU suite. Clang-format 18.1.8,
+  `git diff --check` and `bash tools/privacy_audit.sh` are required final gates.
+- **Exact next step:** owner approval and cross-vendor review of the proposal and
+  stacked implementation. An execution consumer still must bind model/quant/calib
+  identity, measured traffic and KLD/task gates before any serving or placement
+  claim. This CPU-only metadata change needs no GPU job and enables no execution.
+
 ## Remaining
 
 - Owner approval and cross-vendor review; no approval or PR merge is claimed.
