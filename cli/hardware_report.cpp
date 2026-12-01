@@ -62,19 +62,21 @@ void write_exclusive(const std::string& path, const std::string& json) {
 int run_hardware_report(const std::string& command, const std::vector<std::string>& args) {
     const bool qualify = command == "qualify";
     std::string root = "/", output = "qualification.json", model, hsaco_dir, validate;
-    uint32_t soak_seconds = qualify::kSoakSeconds, soak_gib = 12;
+    uint32_t soak_seconds = qualify::kSoakSeconds, soak_gib = 12, parity_tp = 1;
     bool root_given = false, output_given = false, report_given = false;
     bool model_given = false, hsaco_given = false;
-    bool soak_given = false, gib_given = false, validate_given = false;
+    bool soak_given = false, gib_given = false, validate_given = false, tp_given = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& a = args[i];
         if (a == "--help" || a == "-h") {
             if (qualify)
                 std::printf("Usage: vegajet qualify [--root DIR] [--model FILE] [--hsaco-dir DIR] [--soak-seconds N]\n"
-                            "                      [--soak-gib GiB] [--out FILE] [--validate FILE]\n"
+                            "                      [--soak-gib GiB] [--tp N] [--out FILE] [--validate FILE]\n"
                             "Runs parity, a 600 s soak and a RAS/ECC delta as real commands when the KFD device\n"
                             "node exists, then writes one anonymised report. Without a model nothing is executed.\n"
-                            "Default report: qualification.json; never overwrites. --validate only checks a file.\n");
+                            "Parity runs on the first --tp cards of the selection (VJ_GPU_DEVICES); the soak and the\n"
+                            "RAS delta stay on the measured card. Default report: qualification.json; never\n"
+                            "overwrites. --validate only checks a file.\n");
             else
                 std::printf("Usage: vegajet doctor --report [--root DIR]\nRead-only anonymized inventory.\n");
             return 0;
@@ -87,7 +89,8 @@ int run_hardware_report(const std::string& command, const std::vector<std::strin
         const bool is_seconds = a == "--soak-seconds" && qualify && !soak_given;
         const bool is_gib = a == "--soak-gib" && qualify && !gib_given;
         const bool is_validate = a == "--validate" && qualify && !validate_given;
-        if (is_root || is_out || is_model || is_hsaco || is_seconds || is_gib || is_validate) {
+        const bool is_tp = a == "--tp" && qualify && !tp_given;
+        if (is_root || is_out || is_model || is_hsaco || is_seconds || is_gib || is_validate || is_tp) {
             if (i + 1 == args.size() || args[i + 1].empty() || args[i + 1].rfind("--", 0) == 0)
                 throw Error(ErrorCode::Usage, "Hardware report option requires a value");
             const auto value = args[++i];
@@ -97,6 +100,7 @@ int run_hardware_report(const std::string& command, const std::vector<std::strin
             else if (is_hsaco) { hsaco_dir = value; hsaco_given = true; }
             else if (is_seconds) { soak_seconds = parse_count(value, "--soak-seconds", 7u * 24u * 3600u); soak_given = true; }
             else if (is_gib) { soak_gib = parse_count(value, "--soak-gib", 30); gib_given = true; }
+            else if (is_tp) { parity_tp = parse_count(value, "--tp", 8); tp_given = true; }
             else { validate = value; validate_given = true; }
             continue;
         }
@@ -109,7 +113,7 @@ int run_hardware_report(const std::string& command, const std::vector<std::strin
         return 0;
     }
     if (validate_given) {
-        if (output_given || model_given || hsaco_given || soak_given || gib_given)
+        if (output_given || model_given || hsaco_given || soak_given || gib_given || tp_given)
             throw Error(ErrorCode::Usage, "--validate checks one file and accepts no execution options");
         std::string why;
         if (!qualify::validate_report(read_small_file(validate), &why)) {
@@ -126,6 +130,7 @@ int run_hardware_report(const std::string& command, const std::vector<std::strin
     options.hsaco_dir = hsaco_dir;
     options.soak_seconds = soak_seconds;
     options.soak_gib = soak_gib;
+    options.parity_tp = parity_tp;
     auto runner = qualify::system_runner();
     const auto report = qualify::run_qualification(options, *runner);
     std::string why;

@@ -59,6 +59,7 @@ struct Options {
     std::string exe;       // the vegajet binary used for the bench/soak/run children
     std::string hsaco_dir; // optional soak --hsaco-dir
     uint32_t gpu = 0;      // index in the inventory (and in the KFD enumeration)
+    uint32_t parity_tp = 1; // cards the parity bench runs on (the first N selected); soak stays on one card
     uint32_t soak_seconds = kSoakSeconds;
     uint32_t soak_gib = 12;
 };

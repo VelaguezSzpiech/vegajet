@@ -213,6 +213,71 @@ int main(int argc, char** argv) {
             }
             check(pinned, "every child is pinned to the measured card");
         }
+        // ---- Parity at TP=2: the bench child follows the pinned pair, the soak stays on the measured card.
+        {
+            FakeRunner fake;
+            fake.handler = rig_handler(fake, nullptr);
+            q::Options o = options_for(fixtures / "mi50_32_x1", reference_model);
+            o.parity_tp = 2;
+            setenv("VJ_GPU_DEVICES", "0,2", 1);
+            const q::Report report = q::run_qualification(o, fake);
+            unsetenv("VJ_GPU_DEVICES");
+            check(report.qualified, "TP=2 parity still qualifies");
+            const auto& bench = fake.calls.front().argv;
+            const auto tp_at = std::find(bench.begin(), bench.end(), "--tp");
+            const bool tp2 = tp_at != bench.end() && std::next(tp_at) != bench.end() && *std::next(tp_at) == "2";
+            check(bench.size() > 1 && bench[1] == "bench" && tp2, "bench runs at --tp 2");
+            check(std::find(bench.begin(), bench.end(), "0,2") != bench.end(), "bench pins the selected pair");
+            bool bench_pinned = false, soak_pinned = false;
+            for (const auto& kv : fake.calls[0].env) bench_pinned = bench_pinned || (kv.first == "VJ_GPU_DEVICES" && kv.second == "0,2");
+            for (const auto& kv : fake.calls[1].env) soak_pinned = soak_pinned || (kv.first == "VJ_GPU_DEVICES" && kv.second == "0");
+            check(bench_pinned, "parity child is pinned to the pair");
+            check(soak_pinned, "soak stays on the measured card");
+            check(report.json.find("\"tp\":2") != std::string::npos, "step metrics record the TP");
+            std::string why;
+            check(q::validate_report(report.json, &why), ("TP=2 report validates: " + why).c_str());
+        }
+        // ---- A model that does not fit the layout is "not applicable", not a failed parity (VJ-213 on a 32 GiB card).
+        {
+            FakeRunner fake;
+            fake.handler = rig_handler(fake, [](const std::vector<std::string>& argv) -> q::Command {
+                q::Command c;
+                if (argv.size() > 1 && argv[1] == "bench") {
+                    c.started = true;
+                    c.exit_code = 3;
+                    c.output = "== bench plan: plugin=ornith arch=qwen35moe TP=2 ctx=8192 reuse=1.0 -> fits\n"
+                               "[ornith::gpu] ERROR: gpu0 needs 29.82 GiB > 29.79 GiB VRAM\n";
+                }
+                return c;
+            });
+            q::Options o = options_for(fixtures / "mi50_32_x1", reference_model);
+            o.parity_tp = 2;
+            const q::Report report = q::run_qualification(o, fake);
+            check(!report.qualified, "an unobservable parity cannot qualify the card");
+            check(report.json.find("\"name\":\"parity\",\"status\":\"skip\"") != std::string::npos, "parity is a skip");
+            check(report.json.find("not applicable") != std::string::npos, "reason says not applicable");
+            check(report.json.find("\"needs_gib\":29.820") != std::string::npos, "the refusal numbers are kept");
+            check(report.json.find("\"status\":\"pass\"") != std::string::npos, "soak and ECC still run and pass");
+            std::string why;
+            check(q::validate_report(report.json, &why), ("not-applicable report validates: " + why).c_str());
+        }
+        // ---- A bench that fails for another reason is still a failure.
+        {
+            FakeRunner fake;
+            fake.handler = rig_handler(fake, [](const std::vector<std::string>& argv) -> q::Command {
+                q::Command c;
+                if (argv.size() > 1 && argv[1] == "bench") {
+                    c.started = true;
+                    c.exit_code = 3;
+                    c.output = "[vegajet] bench: kernel image missing\n";
+                }
+                return c;
+            });
+            const q::Report report =
+                q::run_qualification(options_for(fixtures / "mi50_32_x1", reference_model), fake);
+            check(report.json.find("\"name\":\"parity\",\"status\":\"fail\"") != std::string::npos,
+                  "a non-VRAM bench failure stays a fail");
+        }
         // ---- Failures: short code parity, short spec parity, soak mismatch, bench exit.
         for (int variant = 0; variant < 3; ++variant) {
             FakeRunner fake;

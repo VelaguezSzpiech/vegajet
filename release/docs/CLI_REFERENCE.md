@@ -241,7 +241,7 @@ Exit codes: 0 no failing check and nothing left to fix, 1 a check failed or a fi
 ## `vegajet qualify`
 
 `vegajet qualify [--root DIR] [--model FILE] [--hsaco-dir DIR] [--soak-seconds N]
-[--soak-gib GiB] [--out FILE] [--validate FILE]` writes one anonymised qualification
+[--soak-gib GiB] [--tp N] [--out FILE] [--validate FILE]` writes one anonymised qualification
 report, or checks an existing one. Nothing is uploaded; publishing is an explicit
 user action, and existing destinations (including symlinks) are refused, never
 overwritten. New reports use owner-only permissions.
@@ -256,6 +256,15 @@ their evidence is recorded. Children are pinned to the measured card through
   32/32 greedy code capture and the 129/129 speculative capture must both match
   the built-in Tier-1 references. Any other model runs one deterministic prompt
   twice and requires byte-identical greedy token dumps (self-consistency).
+  The bench child runs at `--tp N` on the first N cards of the selection, so a
+  reference model that does not fit one 32 GiB card can still be checked
+  (`VJ_GPU_DEVICES=0,2 vegajet qualify --tp 2 ...`); the soak and the RAS delta
+  stay on the measured card. When the engine refuses the plan for want of
+  per-card VRAM (`... needs X GiB > Y GiB VRAM`), the step is `skip` with
+  reason `Reference model does not fit the qualification layout; parity is not
+  applicable`, the two numbers go into `metrics` (`needs_gib`, `vram_gib`), and
+  a warning is appended: that is a capacity statement, not a card failure, and
+  such a report never reaches `qualified`.
 - `soak-600s`: `vegajet soak --seconds 600 --gib 12`; every reported pass must
   have zero data-pattern mismatches and the process must exit 0.
 - `ecc-delta`: `ras/*_err_count` under the card's DRM device read before and after
@@ -275,6 +284,7 @@ parsed for numbers and never copied into the report.
 | `--hsaco-dir DIR` | Code-object directory passed to the soak child. |
 | `--soak-seconds N` | Requested soak duration in seconds (default 600). Anything below 600 fails the step instead of passing it. |
 | `--soak-gib GiB` | Soak arena size per card, 1–30 (default 12, which fits a 16 GiB SKU). |
+| `--tp N` | Cards the parity bench runs on, 1–8 (default 1), taken from the front of the `VJ_GPU_DEVICES` selection; the soak and the RAS delta stay on the measured card. |
 | `--out FILE` | Destination JSON; default `qualification.json` in the current directory. |
 | `--validate FILE` | Check an existing report against the schema and the anonymity gate instead of running steps. |
 

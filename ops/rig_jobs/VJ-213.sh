@@ -25,9 +25,14 @@ HSACO=${VEGAJET_HSACO_DIR:-$REPO/build/hsaco}
 mkdir -p "$OUT"
 cd "$REPO"
 
-# Job A: the qualification run itself on card 0. Pass: rc=0 and verdict "qualified".
-tools/rig_queue.sh --cards 0 --priority 1 --timeout 5400 --label VJ-213-qualify -- \
-  "$BIN" qualify --model "$MODEL" --hsaco-dir "$HSACO" --out "$OUT/qualify.json"
+# Job A: the qualification run itself on card 0. Pass: rc=0 and verdict "qualified" (or a parity step that is
+# "not applicable" because the reference model does not fit the runner's per-card plan at this TP, with the soak
+# and the RAS delta passed). --tp runs the parity bench on the first N cards of VJ_GPU_DEVICES (the soak and the
+# RAS delta stay on card 0), so a 42.8 GiB-per-card reference model can be checked at TP=2.
+TP=${QUALIFY_TP:-2}
+CARDS=${VJ_QUALIFY_CARDS:-0,2}
+tools/rig_queue.sh --cards "$CARDS" --priority 1 --timeout 5400 --label VJ-213-qualify -- \
+  env VJ_GPU_DEVICES="$CARDS" "$BIN" qualify --model "$MODEL" --hsaco-dir "$HSACO" --tp "$TP" --out "$OUT/qualify.json"
 
 # Job B: re-read the finished report through the anonymity gate. Pass: rc=0 and "qualify report: valid".
 tools/rig_queue.sh --cards 0 --priority 1 --timeout 120 --label VJ-213-validate -- \

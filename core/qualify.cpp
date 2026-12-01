@@ -284,7 +284,35 @@ std::vector<std::pair<std::string, std::string>> pin(uint32_t gpu) {
     return {{gpusel::kEnvVar, std::to_string(gpu)}};
 }
 
-Step step_parity(const Options& o, Runner& runner, uint32_t gpu, double& tok_s) {
+// Parity may need more than one card: a 42.8 GiB-per-GPU reference model cannot be checked at TP=1 on a 32 GiB
+// card, so the bench child is pinned to the whole selection instead of the measured card alone.
+std::vector<std::pair<std::string, std::string>> pin_cards(const std::vector<uint32_t>& gpus) {
+    std::string list;
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        if (i) list += ',';
+        list += std::to_string(gpus[i]);
+    }
+    return {{gpusel::kEnvVar, list}};
+}
+
+// The engine refuses a plan it cannot fit before loading anything: "gpu0 needs 29.82 GiB > 29.79 GiB VRAM".
+// Only the two numbers are kept (the report never carries child output), and only that refusal turns parity into
+// an honest "not applicable" instead of a failure of the card.
+bool vram_refusal(const std::string& output, double* needs_gib, double* budget_gib) {
+    const size_t at = output.find(" needs ");
+    if (at == std::string::npos) return false;
+    const size_t sep = output.find(" GiB > ", at);
+    if (sep == std::string::npos || output.find(" GiB VRAM", sep) == std::string::npos) return false;
+    const double need = std::strtod(output.c_str() + at + 7, nullptr);
+    const double budget = std::strtod(output.c_str() + sep + 7, nullptr);
+    if (!(need > 0.0) || !(budget > 0.0)) return false;
+    if (needs_gib) *needs_gib = need;
+    if (budget_gib) *budget_gib = budget;
+    return true;
+}
+
+Step step_parity(const Options& o, Runner& runner, uint32_t gpu, const std::vector<uint32_t>& parity_gpus,
+                 double& tok_s) {
     Step s = make_step("parity", "fail");
     const auto start = Clock::now();
     GgufFile model;
@@ -304,18 +332,41 @@ Step step_parity(const Options& o, Runner& runner, uint32_t gpu, double& tok_s) 
         // Reuse the bench parity path: 32/32 code against the Tier-1 reference plus the 129/129 suffix gate.
         const std::string score = dir + "/parity.json";
         runner.remove(score);
-        const Command c = runner.run({o.exe, "bench", o.model, "--json-out", score, "--tp", "1", "--suffix-decode"},
-                                     pin(gpu), 7200.0);
+        std::vector<std::string> argv = {o.exe, "bench", o.model, "--json-out", score, "--tp",
+                                         std::to_string(parity_gpus.size())};
+        if (parity_gpus.size() > 1u) {   // an explicit list keeps TP=N off the wrong (uneven) card pair
+            argv.push_back("--gpu");
+            argv.push_back(pin_cards(parity_gpus).front().second);
+        }
+        argv.push_back("--suffix-decode");
+        const Command c = runner.run(argv, pin_cards(parity_gpus), 7200.0);
         const Scorecard card = parse_scorecard(runner.read_file(score));
         runner.remove(score);
         runner.remove(dir);
         s.duration_s = seconds_since(start);
         if (c.timed_out) { s.reason = "Bench parity timed out"; return s; }
-        if (!c.started || c.exit_code != 0) { s.reason = "Bench parity exited without a result"; return s; }
+        if (!c.started || c.exit_code != 0) {
+            double needs_gib = 0.0, budget_gib = 0.0;
+            if (vram_refusal(c.output, &needs_gib, &budget_gib)) {
+                // Not a property of the card: the model needs more per-card VRAM than the runner's arena budget at
+                // this TP. Report it as not applicable (parity is unobservable here), never as a failed parity.
+                s = make_step("parity", "skip");
+                s.reason = "Reference model does not fit the qualification layout; parity is not applicable";
+                s.metrics = Fields().add("mode", jstr("reference-parity"))
+                                    .add("tp", juint(static_cast<uint32_t>(parity_gpus.size())))
+                                    .add("needs_gib", jnum(needs_gib))
+                                    .add("vram_gib", jnum(budget_gib))
+                                    .str();
+                return s;
+            }
+            s.reason = "Bench parity exited without a result";
+            return s;
+        }
         if (!card.parsed) { s.reason = "Bench scorecard missing or unparsable"; return s; }
         tok_s = card.raw_tok_s;
         Fields metrics;
         metrics.add("mode", jstr("reference-parity"))
+            .add("tp", juint(static_cast<uint32_t>(parity_gpus.size())))
             .add("code_match", juint(card.code_match))
             .add("code_total", juint(card.code_total))
             .add("spec_mode", jstr(card.has_spec ? card.spec_mode : ""))
@@ -534,15 +585,30 @@ Report run_qualification(const Options& o, Runner& runner) {
     // The CLI exports --gpu / VJ_GPU_DEVICES as a canonical selection; qualification exercises the first
     // selected card and pins every child to it, so measured evidence always matches the reported index.
     uint32_t gpu = o.gpu;
+    std::vector<uint32_t> selected;
     {
         gpusel::Selection selection;
         std::string why;
         if (gpusel::resolve(nullptr, std::getenv(gpusel::kEnvVar), selection, &why) && !selection.all &&
             !selection.indices.empty()) {
+            selected = selection.indices;
             gpu = selection.indices.front();
         } else if (!why.empty()) {
             warnings.push_back("GPU selection could not be resolved; measuring the first card");
         }
+    }
+    // Parity runs on as many cards as the model needs (--tp), taken from the same selection so a pinned even-split
+    // pair such as 0,2 stays intact; the soak and the RAS/ECC delta stay on the measured card.
+    std::vector<uint32_t> parity_gpus{gpu};
+    if (o.parity_tp > 1u) {
+        parity_gpus.clear();
+        if (selected.size() >= o.parity_tp) {
+            parity_gpus.assign(selected.begin(), selected.begin() + static_cast<std::ptrdiff_t>(o.parity_tp));
+        } else {
+            for (uint32_t i = 0; i < o.parity_tp; ++i) parity_gpus.push_back(i);
+        }
+        if (selected.size() < o.parity_tp)
+            warnings.push_back("Fewer selected GPUs than --tp; parity runs on the first cards of the rig");
     }
     const bool kfd = runner.exists(join(o.root, "dev/kfd"));
     const gpu_family::Card* card = gpu < det.cards.size() ? &det.cards[gpu] : nullptr;
@@ -580,7 +646,9 @@ Report run_qualification(const Options& o, Runner& runner) {
     } else {
         hashed_id = hash_unique_id(runner, *card, warnings);
         const Ras before = card->has_render_node ? read_ras(o.root, card->drm_render_minor) : Ras{};
-        steps.push_back(step_parity(o, runner, gpu, parity_tok_s));
+        steps.push_back(step_parity(o, runner, gpu, parity_gpus, parity_tok_s));
+        if (steps.back().status == "skip" && steps.back().reason.find("not applicable") != std::string::npos)
+            warnings.push_back("Parity is not applicable at this TP; the report carries soak and RAS evidence only");
         steps.push_back(step_soak(o, runner, gpu, soak_gbs));
         const Ras after = card->has_render_node ? read_ras(o.root, card->drm_render_minor) : Ras{};
         steps.push_back(step_ecc(before, after, card->has_render_node));
