@@ -2,7 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # VJ-205 hardware follow-up, NOT evidence of a schema-2 GPU backend.
 # Checked GGUF-to-ModelDesc adaptation + stateless CPU prefill are implemented.
-# Schema-2 GPU binding must land before these jobs can qualify GPU execution.
+# Schema-2 binding now exists in ir/gpu: F32 dense/MoE, explicit packed Q8/Q4
+# Linear overrides, lifetime-planned arena and synchronous KFD executor.
+# MANUAL_RUN.sh J5a / VJ-204-ir-bind queues a no-model synthetic dense GPU smoke
+# (finite FP32 logits max_abs_err <=1e-3). GPU execution is not yet observed.
+# Attention explicitly opts into FP16 KV; CPU dense fixture F32 drift is 0.00108057,
+# so this is not a claim of full-model FP32 or frozen-oracle bit-exact parity.
+# Missing GPU semantics still reject: scaled/partial RoPE, sinks/windows, GPT-OSS
+# activation/routed bias, native MXFP4 and persistent KV/state. Real-model jobs
+# below must not skip those operations or substitute a successful CPU run.
 # Supply executable job scripts from the rig integration harness; each script
 # must load its real model, lower through universal::lower::lower_model, compare
 # teacher-forced full-vocabulary logits at identical token positions against the

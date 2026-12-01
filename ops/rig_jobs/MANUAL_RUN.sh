@@ -99,7 +99,17 @@ step J5 "universal VM GPU smoke"
 q --cards 0 --priority 0 --label J5-vm -- "$B/test_universal_vm_gpu" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
 ok
 
+# ---- J5a: schema-2 graph -> planned VM descriptors -> KFD executor --------------------------------------
+# Pass: finite FP32 logits, max absolute error <=1e-3 vs schema-2 CPU interpreter,
+# all-FP32 dense FFN first, then dense transformer with explicit FP16 KV; two
+# invocations each. The existing GQA VM has no F32 cache.
+# Tiny synthetic dense graph: no model read and no extra environment variables.
+step J5a "schema-2 IR GPU binding: synthetic dense logits <=1e-3"
+q --cards 0 --priority 0 --label J5a-ir-bind -- \
+    "$B/test_ir_gpu_bind" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
+ok
 # ---- VJ-201: AutoPack metadata prediction, then CPU verification of the real weights -------------------
+
 step VJ-201 "vegajet plan --write-pack on the real model (prediction only)"
 q --cards 0 --label VJ-201-plan -- bash -c '"$0" plan "$1" --cards mi50-32:3 --json --write-pack "$2" > "$3"' \
     "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" "$RUN/VJ-201-prediction.json"
@@ -131,7 +141,7 @@ fi
 skip VJ-208-kfd-sdma "needs the KFD/SDMA qualifier harness (VJ208_RIG_HARNESS), not written yet"
 
 # ---- VJ-209: CPU specialization is not schema-2 GPU qualification --------------------------------------
-skip VJ-209 "needs schema-2 GPU binding + concrete cold backend adapter; CPU fake parity only (see ops/rig_jobs/VJ-209.sh)"
+skip VJ-209 "J5a covers schema-2 binding smoke; concrete cold backend adapter + real cold parity still missing (see ops/rig_jobs/VJ-209.sh)"
 
 # ---- VJ-211: USERPTR staging needs a small-BAR host; never change BAR settings here ---------------------
 skip VJ-211 "needs an owner-confirmed small-BAR host (see ops/rig_jobs/VJ-211.sh); run it separately"
@@ -143,7 +153,7 @@ skip VJ-309/310 "Vulkan backend runs on RADV (Linux) or the AMD Windows driver w
 skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests + fixtures); nothing to run on the rig"
 
 # ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
-skip VJ-205 "GGUF adapter + CPU vj_ir_run are done; GPU parity needs the schema-2 GPU binding and dense/MoE/gpt-oss parity jobs (see ops/rig_jobs/VJ-205.sh)"
+skip VJ-205 "GGUF adapter + CPU vj_ir_run are done; J5a covers synthetic dense GPU binding; full-model dense/MoE/gpt-oss parity jobs and missing kernel semantics remain (see ops/rig_jobs/VJ-205.sh)"
 skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu.cpp pending)"
 
 # ---- VJ-220: the quickstart's GPU half (numbers the docs show) -------------------------------------------
