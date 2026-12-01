@@ -89,9 +89,11 @@ python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vega
 ok
 
 # ---- J2: baseline gate on the frozen oracle, TP 1,2,3 ----------------------------------------------------
-step J2 "baseline gate TP 1,2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
+# TP=1 is not in the matrix: the reference model (Ornith-122B-AD-D4) needs 42.8 GiB per GPU at TP=1 and does not
+# fit one 32 GiB MI50 (bench refuses the plan), so a TP=1 row could only ever fail (rig run 2026-12-01).
+step J2 "baseline gate TP 2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
 q --rig --priority 0 --label J2-baseline -- \
-    python3 tools/ci_regression.py --gpu-matrix 1,2,3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix"
+    python3 tools/ci_regression.py --gpu-matrix 2,3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix"
 ok
 
 # ---- VJ-107: real AQL publication / completion soak, after baseline telemetry and parity ----------------
