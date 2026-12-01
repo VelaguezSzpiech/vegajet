@@ -14,6 +14,7 @@ LOCK_DIR=${RIG_LOCK_DIR:-/var/lock/vegajet}
 RESULTS=${RIG_RESULTS:-$HOME/rig-results}
 N_CARDS=${RIG_N_CARDS:-3}
 cards="" ; whole=0 ; prio=3 ; timeout_s=1800 ; label=""
+caller_vj_gpu_devices=${VJ_GPU_DEVICES:-}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -55,6 +56,13 @@ rm -f "$ticket"
 
 start=$(date +%s)
 export VEGAJET_CARD_MASK="$cards"
+# The engine's selector is VJ_GPU_DEVICES; VEGAJET_CARD_MASK is kept for tools that read the lock list
+# (tools/rig_run.py, tests/xgmi_links.cpp). Export the locked cards as the default selection for a card
+# SUBSET only, and never over a caller's explicit value: a whole-rig (--rig) window exports nothing so
+# `vegajet bench --tp N` still pins itself to the first N cards.
+if [[ $whole -eq 0 && -z "$caller_vj_gpu_devices" ]]; then
+  export VJ_GPU_DEVICES="$cards"
+fi
 set +e
 timeout --signal=INT --kill-after=60 "$timeout_s" "$@"
 rc=$?
