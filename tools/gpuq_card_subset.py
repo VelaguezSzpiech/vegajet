@@ -1490,6 +1490,11 @@ def cmd_run(a) -> int:
     env["GPUQ_EXCLUSIVE"] = "1" if res["exclusive"] else "0"
     env["ROCR_VISIBLE_DEVICES"] = cards_csv
     env["HIP_VISIBLE_DEVICES"] = cards_csv
+    # VegaJet runs on its own KFD runtime and ignores ROCR/HIP_VISIBLE_DEVICES; its selector is VJ_GPU_DEVICES.
+    # Export it for SUBSET leases only (never override a caller's value): on a whole-rig window an explicit 0,1,2
+    # would stop `vegajet bench --tp N` from pinning itself to the first N cards.
+    if not res["exclusive"] and not env.get("VJ_GPU_DEVICES"):
+        env["VJ_GPU_DEVICES"] = cards_csv
     if campaign:
         env["GPUQ_CAMPAIGN"] = "1"
 
@@ -1760,6 +1765,8 @@ def cmd_acquire(a) -> int:
     print(f"GPUQ_CARDS={cards_csv}")
     print(f"ROCR_VISIBLE_DEVICES={cards_csv}")
     print(f"HIP_VISIBLE_DEVICES={cards_csv}")
+    if not res["exclusive"]:
+        print(f"VJ_GPU_DEVICES={cards_csv}")
     print(
         f"gpuq: manual window held by {session} cards=[{cards_csv}]"
         + (" exclusive" if res["exclusive"] else " subset")
