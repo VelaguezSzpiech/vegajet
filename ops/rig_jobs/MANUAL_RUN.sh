@@ -213,24 +213,30 @@ ok
 
 # ---- VJ-221: serve smoke through the documented OpenAI/Anthropic recipes --------------------------------
 step VJ-221 "serve the real model on card 0 and run the SDK/curl recipes"
-q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
+# The body below is a `bash -c` script that tools/rig_queue.sh runs under `timeout`, and the
+# ops/rig_jobs/MANUAL_RUN.sh blocks are also re-parsed with `eval` by the MR step runner. In both cases a nested
+# single quote ('%{http_code}') split the script text into several argv words, so $0/$1/$2 shifted by one and the
+# serve log went to "<model path>/VJ-221-serve.log: Not a directory" (rig run 2026-12-01). Values are passed in the
+# environment instead of positional parameters, and the body holds no single quotes.
+q --cards 0 --timeout 1800 --label VJ-221 -- \
+    env VJ221_BIN="$B/vegajet" VJ221_MODEL="$VEGAJET_MODEL_PATH" VJ221_RUN="$RUN" bash -c '
     set -euo pipefail
-    "$0" serve "$1" --host 127.0.0.1 --port 8080 > "$2/VJ-221-serve.log" 2>&1 & srv=$!
+    "$VJ221_BIN" serve "$VJ221_MODEL" --host 127.0.0.1 --port 8080 > "$VJ221_RUN/VJ-221-serve.log" 2>&1 & srv=$!
     trap "kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true" EXIT
     for _ in $(seq 300); do curl -sf http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
     curl -sf http://127.0.0.1:8080/health
     # VJ-215: the web UI data routes. The rig inventory must always parse; the CPU plan is metadata-only and may
     # legitimately answer 422 when the served model is outside the reference solver (hybrid/MLA KV), so only a
     # 5xx/404 (a routing bug) fails the step.
-    curl -sf http://127.0.0.1:8080/vj/v1/rig | python3 -c "import json,sys; d=json.load(sys.stdin); print('rig: ok', len(d['cards']), 'cards')"
-    code=$(curl -s -o "$2/VJ-221-plan.json" -w '%{http_code}' "http://127.0.0.1:8080/vj/v1/plan?cards=mi50-32:3")
+    curl -sf http://127.0.0.1:8080/vj/v1/rig | python3 -c "import json,sys; d=json.load(sys.stdin); print(\"rig: ok\", len(d[\"cards\"]), \"cards\")"
+    code=$(curl -s -o "$VJ221_RUN/VJ-221-plan.json" -w "%{http_code}" "http://127.0.0.1:8080/vj/v1/plan?cards=mi50-32:3")
     case "$code" in 200|404|422) echo "plan: http $code (see VJ-221-plan.json)";; *) echo "plan: unexpected http $code"; exit 1;; esac
     curl -sf http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
       -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hi.\"}],\"max_tokens\":16,\"temperature\":0}" \
       | python3 -c "import json,sys; assert json.load(sys.stdin)[\"choices\"][0][\"message\"][\"content\"]; print(\"chat: ok\")"
     if python3 -c "import openai" 2>/dev/null; then VEGAJET_BASE_URL=http://127.0.0.1:8080 python3 docs/api/recipes/openai_sdk.py; fi
     if python3 -c "import anthropic" 2>/dev/null; then VEGAJET_BASE_URL=http://127.0.0.1:8080 python3 docs/api/recipes/anthropic_sdk.py; fi
-' "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN" > "$RUN/VJ-221.log" 2>&1
+' > "$RUN/VJ-221.log" 2>&1
 grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
 ok
 
