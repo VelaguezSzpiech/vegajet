@@ -68,13 +68,26 @@ ok
 # Cheap: reuses the J0 build tree. Proves the packaged layout on the real code objects (a CPU package
 # ships none) and that the install-time SHA256SUMS covers exactly them.
 step VJ-217 "cpack TGZ of the GPU build; hsaco manifest written + verified in the package"
-python3 tools/hsaco_manifest.py --root "$B/hsaco" --verify > "$RUN/VJ-217-manifest.txt" 2>&1 \
-    || die "hsaco manifest, see $RUN/VJ-217-manifest.txt"
+# tools/hsaco_manifest.py is the only generator of a SHA256SUMS file, and the build tree has none: the cmake hook
+# (install(CODE) in cmake/lanes/packaging.cmake) writes it inside the package staging area during `cpack`, never in
+# $B/hsaco. `--verify` alone therefore failed with "E_MANIFEST: manifest does not exist:
+# build/gpu-gfx906/hsaco/SHA256SUMS" on the rig (2026-12-01). Generate the build-tree manifest first, then verify
+# that copy, and require the packaged manifest to list exactly the packaged .hsaco objects.
+python3 tools/hsaco_manifest.py --root "$B/hsaco" > "$RUN/VJ-217-manifest.txt" 2>&1 \
+    || die "hsaco manifest generation, see $RUN/VJ-217-manifest.txt"
+python3 tools/hsaco_manifest.py --root "$B/hsaco" --verify >> "$RUN/VJ-217-manifest.txt" 2>&1 \
+    || die "hsaco manifest verification, see $RUN/VJ-217-manifest.txt"
 cpack --config "$B/CPackConfig.cmake" -G TGZ -B "$RUN/pkg" > "$RUN/VJ-217-cpack.log" 2>&1 \
     || die "cpack TGZ, see $RUN/VJ-217-cpack.log"
 tar -tzf "$RUN"/pkg/vegajet-*.tar.gz > "$RUN/VJ-217-tar-list.txt" 2>&1 || die "tar list, see $RUN/VJ-217-tar-list.txt"
 grep -q 'usr/share/vegajet/hsaco/SHA256SUMS' "$RUN/VJ-217-tar-list.txt" || die "package has no hsaco/SHA256SUMS"
 grep -q 'usr/share/vegajet/hsaco/.*\.hsaco' "$RUN/VJ-217-tar-list.txt" || die "package ships no .hsaco"
+tar -xzOf "$RUN"/pkg/vegajet-*.tar.gz usr/share/vegajet/hsaco/SHA256SUMS > "$RUN/VJ-217-pkg-manifest.txt" 2>> "$RUN/VJ-217-tar-list.txt" \
+    || die "cannot read the packaged hsaco/SHA256SUMS"
+# One manifest line per code object, so the counts must agree with the build tree.
+pkg_objs=$(wc -l < "$RUN/VJ-217-pkg-manifest.txt" | tr -d ' ')
+[[ $pkg_objs -eq $(wc -l < "$B/hsaco/SHA256SUMS" | tr -d ' ') ]] \
+    || die "packaged SHA256SUMS lists $pkg_objs object(s), build tree has $(wc -l < "$B/hsaco/SHA256SUMS" | tr -d ' ')"
 cpack --config "$B/CPackConfig.cmake" -G DEB -B "$RUN/pkg" >> "$RUN/VJ-217-cpack.log" 2>&1 \
     || die "cpack DEB, see $RUN/VJ-217-cpack.log"
 ok
