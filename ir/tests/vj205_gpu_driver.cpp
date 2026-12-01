@@ -274,8 +274,14 @@ int run(int argc, char** argv) {
         vegajet::kfd::Runtime runtime;
         std::string error;
         if (!runtime.init(o.arena_mb / 1024, o.host_pinned_mb, &error)) throw std::runtime_error("KFD runtime init: " + error);
-        if (!runtime.load_hsaco(0, "vj_kfd_base.hsaco") || !runtime.load_hsaco(0, "vj_universal_vm.hsaco"))
-            throw std::runtime_error("base/VM module load or resource gate failed (set VEGAJET_HSACO_DIR)");
+        // load_hsaco takes a path: resolve the modules in VEGAJET_HSACO_DIR (or the runtime's default hsaco dir),
+        // not the working directory, and keep the loader's own reason.
+        const std::string hsaco_dir = vegajet::kfd::resolve_hsaco_dir("");
+        for (const char* module : {"vj_kfd_base.hsaco", "vj_universal_vm.hsaco"}) {
+            const std::string path = hsaco_dir + "/" + module;
+            if (!runtime.load_hsaco(0, path, &error))
+                throw std::runtime_error("load " + path + ": " + (error.empty() ? "module load or resource gate failed" : error));
+        }
         universal::gpu::Executor executor(runtime, 0, std::move(program));
         report.cases.push_back(compare_case(kMoe ? "moe" : "dense", layer, report.reference, kTarget, p.expected,
                                             executor.run(p.bindings).at(p.lowered.logits).f32,
