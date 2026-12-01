@@ -58,7 +58,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-214 | Done (CPU) | `vegajet_fit.py`, Ed25519 catalog signing, `catalog/`, `catalog.yml` | Owner: real public key, secrets |
 | VJ-215 | Partial | `ui/` served with strict CSP; JSON routes `/vj/v1/rig`, `/vj/v1/plan`, `/vj/v1/logs` (redacted ring buffer); `/vj/v1/advisor` returns 501 by design | Advisor route after the catalog is served; POST plan shape; CORS wildcard (VJ-108) |
 | VJ-216 | Partial | `client/win/` remote client, `windows.yml` (non-blocking) | First Windows CI run |
-| VJ-217 | Partial | CPack TGZ/DEB/RPM, `tools/hsaco_manifest.py`, AppImage/OCI recipes | Build packages on a GPU build |
+| VJ-217 | Code-complete, awaiting manual rig run | CPack TGZ/DEB/RPM (built in ubuntu:22.04 for the glibc floor), `packaging.yml` CI (install test on Debian 12 + Ubuntu 24.04, hsaco bundle with SHA-256 manifest), fixed user unit path | MANUAL_RUN GPU package step; make packaging.yml blocking after first green; AppImage/OCI |
 | VJ-218 | Done (CPU) | `vegajet doctor --fix` (dry run default, user-level fixes only), `tools/vegajet_models.py` signed-catalog pull with resume + SHA-256, wizard wiring | Consent prompt for root fixes; `models rm` |
 | VJ-219 | Partial | `docs/ERRORS.md` + `docs/errors.json` | `vegajet bench`, auto defaults |
 | VJ-220 | Code-complete, awaiting manual rig run | `docs/QUICKSTART.md`, `docs/TROUBLESHOOTING.md`, 13 doc tests, CPU blocks PASS on Debian 12, Ubuntu 24.04, Fedora 41 | MANUAL_RUN VJ-220 (GPU half) |

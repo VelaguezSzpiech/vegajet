@@ -82,6 +82,15 @@ class CpackConfigTest(unittest.TestCase):
         # (this test is registered from the CPU lane, so absence is expected).
         self.assertIsInstance(text, str)
 
+    def test_packaged_unit_starts_the_installed_binary(self):
+        """The package installs /usr/bin/vegajet, so its unit must not point at ~/.local/bin."""
+        unit = os.path.join(BUILD, "packaging", "vegajet.service")
+        self.assertTrue(os.path.isfile(unit), "configure step wrote no packaged systemd unit")
+        with open(unit, "r", encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("ExecStart=/usr/bin/vegajet", text)
+        self.assertNotIn("%h/.local/bin/vegajet", text)
+
 
 class TgzBuildTest(unittest.TestCase):
     """Runs the TGZ generator only when the binary exists (needs a full build)."""
