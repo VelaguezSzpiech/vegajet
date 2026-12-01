@@ -35,15 +35,17 @@ bool Runtime::execute(const ops::OpGraph& graph, std::string* err) {
                 }
             }
         } else if (op.gpu >= ng) {
-            if (err) *err = "Op " + std::string(ops::op_name(op.kind)) + " targets invalid GPU rank " + std::to_string(op.gpu);
+            if (err)
+                *err =
+                    "Op " + std::string(ops::op_name(op.kind)) + " targets invalid GPU rank " + std::to_string(op.gpu);
             return false;
         }
     }
     return true;
 }
 
-bool Runtime::execute_plan(const ops::StepPlan& plan, const OpBinderFn& binder,
-                           bool submit_and_wait, ExecuteStats* stats, std::string* err) {
+bool Runtime::execute_plan(const ops::StepPlan& plan, const OpBinderFn& binder, bool submit_and_wait,
+                           ExecuteStats* stats, std::string* err) {
     if (!open_) {
         if (err) *err = "Runtime is not open";
         return false;
@@ -66,16 +68,16 @@ bool Runtime::execute_plan(const ops::StepPlan& plan, const OpBinderFn& binder,
             return true;
         }
         if (!spec.kernel || spec.grid_x == 0u) {
-            if (err) *err = "OpBinder returned null kernel or zero grid_x for " + std::string(ops::op_name(pop.op.kind));
+            if (err)
+                *err = "OpBinder returned null kernel or zero grid_x for " + std::string(ops::op_name(pop.op.kind));
             return false;
         }
         if (spec.kernel->private_segment_fixed_size != 0u) {
             if (err) *err = "FATAL: refusing to dispatch spilled kernel '" + spec.kernel->name + "'";
             return false;
         }
-        if (!enqueue_kernel(g, *spec.kernel, spec.grid_x, spec.grid_y, spec.grid_z,
-                            spec.block_x, spec.block_y, spec.block_z,
-                            spec.kernargs, spec.kernarg_bytes, pop.barrier, spec.dynamic_lds_bytes)) {
+        if (!enqueue_kernel(g, *spec.kernel, spec.grid_x, spec.grid_y, spec.grid_z, spec.block_x, spec.block_y,
+                            spec.block_z, spec.kernargs, spec.kernarg_bytes, pop.barrier, spec.dynamic_lds_bytes)) {
             if (err) *err = "enqueue_kernel failed for " + spec.kernel->name;
             return false;
         }

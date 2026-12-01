@@ -12,42 +12,69 @@ bool allocate_ok = true, map_ok = true, submit_ok = true, wait_ok = true;
 bool loaded = false;
 unsigned allocations = 0, frees = 0, submissions = 0;
 vegajet::kfd::LoadedKernel kernel;
-}
+} // namespace
 namespace vegajet::kfd {
-Device::~Device() { shutdown(); }
-bool Device::compiled_with_gpu() { return true; }
+Device::~Device() {
+    shutdown();
+}
+bool Device::compiled_with_gpu() {
+    return true;
+}
 std::vector<DeviceInfo> Device::scan_gfx906_topology() {
     DeviceInfo d;
-    d.gpu_id = 7; d.simd_count = 60; d.vram_bytes = 32ULL << 30;
+    d.gpu_id = 7;
+    d.simd_count = 60;
+    d.vram_bytes = 32ULL << 30;
     return {d, d};
 }
-bool Device::init(double, size_t, std::string*) { devices_ = scan_gfx906_topology(); return true; }
-void Device::shutdown() { devices_.clear(); }
+bool Device::init(double, size_t, std::string*) {
+    devices_ = scan_gfx906_topology();
+    return true;
+}
+void Device::shutdown() {
+    devices_.clear();
+}
 bool Device::alloc_vram(size_t, uint64_t bytes, uint32_t, KfdBuffer& b, bool) {
     if (!allocate_ok) return false;
     b.host_ptr = new unsigned char[bytes];
-    b.va = reinterpret_cast<uint64_t>(b.host_ptr); b.size = bytes; ++allocations;
+    b.va = reinterpret_cast<uint64_t>(b.host_ptr);
+    b.size = bytes;
+    ++allocations;
     return true;
 }
 bool Device::alloc_userptr_pinned(uint64_t bytes, KfdBuffer& b, bool) {
     return alloc_vram(0, bytes, 0, b, true);
 }
-bool Device::map_to_gpus(const KfdBuffer&, const std::vector<uint32_t>&) { return map_ok; }
+bool Device::map_to_gpus(const KfdBuffer&, const std::vector<uint32_t>&) {
+    return map_ok;
+}
 void Device::free_buffer(KfdBuffer& b) {
-    if (b.host_ptr) { delete[] static_cast<unsigned char*>(b.host_ptr); ++frees; }
+    if (b.host_ptr) {
+        delete[] static_cast<unsigned char*>(b.host_ptr);
+        ++frees;
+    }
     b = {};
 }
 bool Device::load_hsaco(size_t, const std::string&, std::string*) {
-    loaded = true; kernel.max_flat_workgroup_size = 256; return true;
+    loaded = true;
+    kernel.max_flat_workgroup_size = 256;
+    return true;
 }
 const LoadedKernel* Device::get_kernel(size_t, const std::string& name) const {
     return loaded && name == "unit_test" ? &kernel : nullptr;
 }
-bool Device::enqueue_kernel(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t,
-                           uint32_t, uint32_t, uint32_t, const void*, size_t, bool, uint32_t) { return true; }
-bool Device::submit_batch(size_t) { ++submissions; return submit_ok; }
-bool Device::wait_idle(size_t, uint64_t) { return wait_ok; }
+bool Device::enqueue_kernel(size_t, const LoadedKernel&, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                            const void*, size_t, bool, uint32_t) {
+    return true;
 }
+bool Device::submit_batch(size_t) {
+    ++submissions;
+    return submit_ok;
+}
+bool Device::wait_idle(size_t, uint64_t) {
+    return wait_ok;
+}
+} // namespace vegajet::kfd
 int main() {
     unsetenv("VJ_GPU_DEVICES");
     vj_kfd_context *c = nullptr, *foreign = nullptr;
@@ -72,8 +99,12 @@ int main() {
     assert(vj_kfd_free(foreign, b) == VJ_KFD_INVALID_ARGUMENT);
     vj_kfd_buffer_info bi = {};
     assert(vj_kfd_get_buffer_info(c, b, &bi) == VJ_KFD_INVALID_ARGUMENT);
-    struct Extended { vj_kfd_buffer_info base; uint64_t sentinel; } extended{};
-    extended.base.struct_size = sizeof(extended); extended.sentinel = 123;
+    struct Extended {
+        vj_kfd_buffer_info base;
+        uint64_t sentinel;
+    } extended{};
+    extended.base.struct_size = sizeof(extended);
+    extended.sentinel = 123;
     assert(vj_kfd_get_buffer_info(c, b, &extended.base) == VJ_KFD_OK);
     assert(extended.base.bytes == 4096 && !extended.base.host_address && extended.sentinel == 123);
     map_ok = false;
@@ -91,18 +122,24 @@ int main() {
     assert(vj_kfd_wait(foreign, q, 0) == VJ_KFD_INVALID_ARGUMENT);
     vj_kfd_dispatch d{};
     assert(vj_kfd_launch(c, q, &d) == VJ_KFD_INVALID_ARGUMENT);
-    d.struct_size = sizeof(d); d.kernel_name = "unit_test";
-    d.grid[0] = 64; d.grid[1] = d.grid[2] = 1;
-    d.block[0] = 64; d.block[1] = d.block[2] = 1;
+    d.struct_size = sizeof(d);
+    d.kernel_name = "unit_test";
+    d.grid[0] = 64;
+    d.grid[1] = d.grid[2] = 1;
+    d.block[0] = 64;
+    d.block[1] = d.block[2] = 1;
     assert(vj_kfd_launch(c, q, &d) == VJ_KFD_NOT_FOUND);
     assert(vj_kfd_load_code_object(c, 0, "unit_test.hsaco") == VJ_KFD_OK);
     d.reserved = 1;
     assert(vj_kfd_launch(c, q, &d) == VJ_KFD_INVALID_ARGUMENT);
-    d.reserved = 0; d.block[0] = 512;
+    d.reserved = 0;
+    d.block[0] = 512;
     assert(vj_kfd_launch(c, q, &d) == VJ_KFD_INVALID_ARGUMENT);
-    d.block[0] = 64; d.kernarg_bytes = 1;
+    d.block[0] = 64;
+    d.kernarg_bytes = 1;
     assert(vj_kfd_launch(c, q, &d) == VJ_KFD_INVALID_ARGUMENT);
-    d.kernarg_bytes = 0; d.dynamic_lds_bytes = 65537;
+    d.kernarg_bytes = 0;
+    d.dynamic_lds_bytes = 65537;
     assert(vj_kfd_launch(c, q, &d) == VJ_KFD_INVALID_ARGUMENT);
     d.dynamic_lds_bytes = 0;
     assert(vj_kfd_launch(c, q, &d) == VJ_KFD_OK);

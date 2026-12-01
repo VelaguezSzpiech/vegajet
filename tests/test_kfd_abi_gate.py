@@ -20,6 +20,29 @@ with tempfile.TemporaryDirectory(prefix="vj403-abi-") as temporary:
     result = subprocess.run(["bash", str(gate), str(wrong)], capture_output=True, text=True)
     assert result.returncode != 0 and "unexpected_export" in result.stdout, result
     print("PASS nm gate rejects missing/versionless/unexpected exports")
+    # Isolate single-symbol changes: a wholly unrelated DSO alone cannot prove
+    # that the gate notices an otherwise compatible added or removed export.
+    exports = [line.split("@@")[0] for line in
+               (root / "abi/vegajet_kfd.symbols").read_text().splitlines()
+               if line.startswith("vj_kfd_")]
+    version_map = work / "exports.map"
+    version_map.write_text("VEGAJET_KFD_1 { global: *; };\n")
+    for label, names, changed_symbol in [
+        ("unchanged", exports, None),
+        ("added", exports + ["unexpected_export"], "unexpected_export"),
+        ("removed", exports[1:], exports[0]),
+    ]:
+        source.write_text("".join("int " + name + "(void) { return 0; }\n" for name in names))
+        subprocess.run([compiler, "-shared", "-fPIC", str(source),
+                        "-Wl,--version-script=" + str(version_map), "-o", str(wrong)], check=True)
+        result = subprocess.run(["bash", str(gate), str(wrong)], capture_output=True, text=True)
+        if label == "unchanged":
+            # This synthetic fixture tests nm, not the public type baseline.
+            assert "PASS nm exported symbols" in result.stdout, result
+        else:
+            assert result.returncode != 0 and changed_symbol in result.stdout, result
+            assert "PASS nm exported symbols" not in result.stdout, result
+            print("PASS nm gate rejects a single " + label + " export")
     if shutil.which("abidw") and shutil.which("abidiff"):
         baseline = ET.parse(root / "abi/vegajet_kfd.abixml")
         dispatch = next(n for n in baseline.iter("class-decl") if n.get("name") == "vj_kfd_dispatch")

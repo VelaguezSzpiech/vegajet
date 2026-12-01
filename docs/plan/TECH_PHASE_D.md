@@ -1032,7 +1032,11 @@ tools/rig_queue.sh --cards 0 -- LD_LIBRARY_PATH=build ./build/sdk_example_dispat
   abidw/abidiff, or explicitly prints SKIP. C tests assert layouts and CPU errors;
   a fake device backend tests wrapper ownership/dispatch/timeout/retry without
   claiming GPU execution. Negative ABI tests reject unexpected symbols and a
-  changed descriptor size. Header dependency and symbol checks enforce layering.
+  changed descriptor size. Independent fixtures also isolate one added export
+  and one removed export while preserving all remaining symbol versions. Header
+  dependency and symbol checks enforce layering. New C++ is clang-formatted.
+* Rebased onto the current integration branch; retained VJ-217 packaging while
+  keeping the VJ-403 build/ABI/enumeration steps directly after J0.
 * `sdk/examples/kfd_devices.c` links only the shared library. MANUAL_RUN runs
   its build and the device-free ABI gate immediately after J0, then enumerates
   exactly one selected device through the queue. Standalone spec:
