@@ -72,27 +72,33 @@ void metric_tests() {
     CHECK(exact.worst_cosine == 1.0 && exact.max_abs == 0 && exact.mean_abs == 0);
     // Positively scaled logits keep the direction: cosine 1 with a real error.
     // The largest |r| here is under 1, so the largest error is under 1e-3.
-    auto scaled = compare_case("dense", "blk.0", "fixture", "gpu", r, perturb(r, 1.0005, 0, vocab), seq, vocab);
+    auto scaled = compare_case("dense", "blk.0", "fixture", "gpu", r, perturb(r, 1.0005, 0, vocab), seq, vocab, kCosineMin, kAbsoluteTolerance);
     double biggest = 0;
     for (auto x : r) biggest = std::max(biggest, double(std::abs(x)));
     CHECK(scaled.worst_cosine > 0.9999999);
     CHECK(scaled.max_abs > 0.9 * biggest * 5e-4 && scaled.max_abs <= biggest * 5e-4 + 1e-6);
     CHECK(!scaled.pass && scaled.reason.rfind("position 0: max_abs ", 0) == 0);
     // A strict-enough direction with a small error passes both terms.
-    auto close = compare_case("dense", "blk.0", "fixture", "gpu", r, perturb(r, 1.0, 1e-6, vocab), seq, vocab);
+    auto close = compare_case("dense", "blk.0", "fixture", "gpu", r, perturb(r, 1.0, 1e-6, vocab), seq, vocab, kCosineMin, kAbsoluteTolerance);
     CHECK(close.pass && close.max_abs <= kAbsoluteTolerance && close.worst_cosine >= kCosineMin);
     // The absolute bound is an absolute decision: a shift that keeps the
     // direction perfect still fails once it exceeds the tolerance at every row.
-    auto offset = compare_case("moe", "blk.1", "fixture", "gpu", r, perturb(r, 1.0, 2e-3, vocab), seq, vocab);
+    auto offset = compare_case("moe", "blk.1", "fixture", "gpu", r, perturb(r, 1.0, 2e-3, vocab), seq, vocab, kCosineMin, kAbsoluteTolerance);
     CHECK(offset.worst_cosine > 0.9999);
     CHECK(offset.max_abs > kAbsoluteTolerance);
     CHECK(!offset.pass);
     CHECK(offset.reason.rfind("position 0: max_abs ", 0) == 0);
+    // Default (owner decision 2026-12-01): the gate is the masterplan cosine; max_abs is reported, not gated.
+    auto scaled_default = compare_case("dense", "blk.0", "fixture", "gpu", r, perturb(r, 1.0005, 0, vocab), seq, vocab);
+    CHECK(scaled_default.pass && scaled_default.max_abs == scaled.max_abs);
+    auto offset_default = compare_case("moe", "blk.1", "fixture", "gpu", r, perturb(r, 1.0, 2e-3, vocab), seq, vocab);
+    CHECK(offset_default.pass && offset_default.max_abs > kAbsoluteTolerance);
+    rejects([&] { compare_case("dense", "blk.0", "f", "g", r, r, seq, vocab, kCosineMin, 0.0); }, "max_abs limit");
     // Largest single deviation is reported, not a masked average.
     auto spike = r;
     const auto idx = size_t(1) * vocab + 5;
     spike[idx] += 1e-3f;
-    auto spiked = compare_case("dense", "blk.0", "fixture", "gpu", r, spike, seq, vocab);
+    auto spiked = compare_case("dense", "blk.0", "fixture", "gpu", r, spike, seq, vocab, kCosineMin, kAbsoluteTolerance);
     CHECK(spiked.max_abs > 9e-4 && spiked.max_abs < 1.1e-3);
     CHECK(spiked.positions[1].worst == 5 && spiked.positions[0].worst == 0);
     CHECK(!spiked.pass && spiked.reason.rfind("position 1: max_abs ", 0) == 0);
@@ -137,7 +143,7 @@ void metric_tests() {
     for (uint32_t t = 0; t < seq; ++t) gate[size_t(t) * vocab + t] = 2.f;
     auto scaled_gate = gate;
     for (auto& x : scaled_gate) x = float(x * (1 + 1e-5));
-    const auto drift = compare_case("dense", "blk.0", "fixture", "gpu", gate, scaled_gate, seq, vocab);
+    const auto drift = compare_case("dense", "blk.0", "fixture", "gpu", gate, scaled_gate, seq, vocab, kCosineMin, kAbsoluteTolerance);
     CHECK(drift.max_abs > kAbsoluteTolerance && drift.worst_cosine > kCosineMin && !drift.pass);
     CHECK(drift.reason.find("max_abs") != std::string::npos);
     // The masterplan minimum never accepts it, and the harness only relaxes when
@@ -178,7 +184,8 @@ void report_tests(const std::filesystem::path& work) {
     CHECK(json_string("x\n\xC3") == "\"x\\u000a\\u00c3\"");
     // The failing case is named first in the top-level reason.
     Report bad = report;
-    bad.cases[1] = compare_case("moe", "blk.0", "fixture", "gpu", r, perturb(r, 1, 5e-3, vocab), seq, vocab);
+    bad.cases[1] = compare_case("moe", "blk.0", "fixture", "gpu", r, perturb(r, 1, 5e-3, vocab), seq, vocab,
+                                kCosineMin, kAbsoluteTolerance);
     CHECK(!evaluate(bad));
     CHECK(bad.reason.rfind("moe/blk.0: position 0: max_abs ", 0) == 0);
     CHECK(field(to_json(bad), "reason").rfind("\"moe/blk.0", 0) == 0);

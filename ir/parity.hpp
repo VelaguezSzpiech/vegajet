@@ -3,6 +3,7 @@
 // real-model IR run agrees with its reference is made here, in CPU-only code,
 // so a synthetic test can prove the same logic the GPU job uses.
 #pragma once
+#include <limits>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -11,9 +12,12 @@
 namespace universal::parity {
 // Masterplan VJ-205: logit cosine at least 0.9999 at every compared position.
 constexpr double kCosineMin = 0.9999;
-// A 1e-4 bound would pass the CPU family fixtures (worst 8.3e-7), so this
-// tolerance cannot explain away a lowering mistake.
+// Optional strict absolute bound (compare_case max_abs_limit). A 1e-4 bound would pass the CPU family fixtures
+// (worst 8.3e-7), so this tolerance cannot explain away a lowering mistake; it is used for CPU-vs-CPU checks.
+// Owner decision 2026-12-01: the GPU gate is the masterplan cosine; max_abs is reported, not gated, because the
+// GPU VM keeps an FP16 KV cache (J5a's own GPU bound for the same VM is 1e-3).
 constexpr double kAbsoluteTolerance = 1e-5;
+constexpr double kNoAbsoluteLimit = std::numeric_limits<double>::infinity();
 
 struct PositionComparison {
     double cosine = 0, max_abs = 0, mean_abs = 0;
@@ -56,7 +60,7 @@ PositionComparison compare_position(const std::vector<float>& reference,
 CaseResult compare_case(const std::string& family, const std::string& layer, const std::string& source,
                         const std::string& target, const std::vector<float>& reference,
                         const std::vector<float>& actual, uint32_t sequence, uint32_t vocab,
-                        double cosine_min = kCosineMin);
+                        double cosine_min = kCosineMin, double max_abs_limit = kNoAbsoluteLimit);
 
 bool evaluate(Report&, double cosine_min = kCosineMin);
 

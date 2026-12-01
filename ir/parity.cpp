@@ -119,13 +119,15 @@ PositionComparison compare_position(const std::vector<float>& reference, const s
     out.mean_abs = sum / vocab;
     // A zero-norm row has no direction; it is a failure, never cosine 1.
     out.cosine = (rr > 0 && aa > 0) ? dot / std::sqrt(rr * aa) : 0;
-    out.pass = out.finite && rr > 0 && aa > 0 && out.cosine >= kCosineMin && out.max_abs <= kAbsoluteTolerance;
+    out.pass = out.finite && rr > 0 && aa > 0 && out.cosine >= kCosineMin; // max_abs: see compare_case
     return out;
 }
 
 CaseResult compare_case(const std::string& family, const std::string& layer, const std::string& source,
                         const std::string& target, const std::vector<float>& reference,
-                        const std::vector<float>& actual, uint32_t sequence, uint32_t vocab, double cosine_min) {
+                        const std::vector<float>& actual, uint32_t sequence, uint32_t vocab, double cosine_min,
+                        double max_abs_limit) {
+    if (!(max_abs_limit > 0)) throw std::invalid_argument("compare_case: max_abs limit must be positive");
     if (!(cosine_min >= kCosineMin && cosine_min <= 1))
         throw std::invalid_argument("compare_case: cosine minimum must be within [0.9999, 1]");
     CaseResult c;
@@ -137,7 +139,7 @@ CaseResult compare_case(const std::string& family, const std::string& layer, con
     double sum = 0;
     for (uint32_t t = 0; t < sequence; ++t) {
         auto p = compare_position(reference, actual, t, vocab);
-        p.pass = p.pass && p.cosine >= cosine_min;
+        p.pass = p.pass && p.cosine >= cosine_min && p.max_abs <= max_abs_limit;
         c.worst_cosine = std::min(c.worst_cosine, p.cosine);
         c.max_abs = std::max(c.max_abs, p.max_abs);
         sum += p.mean_abs;
@@ -147,7 +149,7 @@ CaseResult compare_case(const std::string& family, const std::string& layer, con
             s << "position " << t;
             if (!p.finite) s << ": nonfinite logit";
             else if (p.cosine < cosine_min) s << ": cosine " << std::setprecision(9) << p.cosine << " < " << cosine_min;
-            else s << ": max_abs " << std::setprecision(9) << p.max_abs << " > " << kAbsoluteTolerance;
+            else s << ": max_abs " << std::setprecision(9) << p.max_abs << " > " << max_abs_limit;
             c.reason = s.str();
         }
     }

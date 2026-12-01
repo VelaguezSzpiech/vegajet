@@ -48,6 +48,7 @@ struct Options {
     std::string reference_path;   // raw LE F32 [tokens,vocab]; defaults to the CPU IR run
     std::string report;
     double cosine_min = kCosineMin;
+    double max_abs = 0;           // 0: reported only (owner decision 2026-12-01); > 0 also gates on it
     double arena_mb = 8192;
     uint32_t host_pinned_mb = 64;
     // The GGUF adapter's decode bounds (F32 expansion per tensor / in total). Its 1 GiB / 2 GiB defaults stop
@@ -95,9 +96,11 @@ void usage() {
               << " --model FILE --layer N --tokens 1,2,3 [--positions 0,1,2]\n"
                  "       --report out.json [--reference f32.bin] [--cosine-min 0.9999]\n"
                  "       [--arena-mb 8192] [--host-pinned-mb 64] [--max-tensor-mib 1024] [--max-total-mib 2048]\n"
+                 "       [--max-abs X]\n"
                  "Compares the independent CPU IR reference against the schema-2 KFD executor for one\n"
-                 "block of --model: logit cosine >= --cosine-min at every position and absolute\n"
-                 "tolerance " << kAbsoluteTolerance << "; full vocabulary, finite, shape-checked.\n"
+                 "block of --model: logit cosine >= --cosine-min at every position (masterplan gate);\n"
+                 "max_abs is reported, and also gated only with --max-abs. Full vocabulary, finite,\n"
+                 "shape-checked.\n"
                  "Without --model it runs the synthetic " << (kMoe ? "MoE" : "dense") << " fixture (still on the GPU).\n"
                  "Exit: 0 pass, 1 parity/input failure, 2 usage, 77 no device.\n";
 }
@@ -117,6 +120,10 @@ Options parse(int argc, char** argv) {
         else if (a == "--reference") o.reference_path = v;
         else if (a == "--report") o.report = v;
         else if (a == "--cosine-min") o.cosine_min = ratio(v, "--cosine-min");
+        else if (a == "--max-abs") {
+            o.max_abs = std::strtod(v.c_str(), nullptr);
+            if (!(o.max_abs > 0)) throw std::invalid_argument("invalid --max-abs: " + v);
+        }
         else if (a == "--arena-mb") o.arena_mb = megabytes(v, "--arena-mb", 256, 60000);
         else if (a == "--host-pinned-mb") o.host_pinned_mb = megabytes(v, "--host-pinned-mb", 1, 4096);
         else if (a == "--max-tensor-mib") o.max_tensor_mib = megabytes(v, "--max-tensor-mib", 1, 49152);
@@ -215,7 +222,8 @@ Prepared prepare(const Options& o, Report& report) {
             throw std::runtime_error("--reference holds " + std::to_string(supplied.size()) + " F32, the CPU IR logits hold " +
                                      std::to_string(p.expected.size()));
         const auto check = compare_case(kMoe ? "moe" : "dense", "blk." + std::to_string(o.layer), "CPU IR", source,
-                                        p.expected, supplied, uint32_t(o.tokens.size()), c.vocab_size);
+                                        p.expected, supplied, uint32_t(o.tokens.size()), c.vocab_size,
+                                        kCosineMin, kAbsoluteTolerance);  // CPU vs CPU: stays strict
         if (!check.pass) throw std::runtime_error("--reference disagrees with the CPU IR up to the GPU tolerance: " + check.reason);
     }
     report.model_sha256 = external_sha256(o.model, report.model_digest_tool);
@@ -259,7 +267,8 @@ int run(int argc, char** argv) {
         if (kMoe && o.model.empty()) routing_coverage(p, o); // before any device work
 #ifndef VJ205_DEVICE
         report.cases.push_back(compare_case(kMoe ? "moe" : "dense", layer, report.reference, "CPU IR", p.expected,
-                                            p.expected, uint32_t(o.tokens.size()), vocab, o.cosine_min));
+                                            p.expected, uint32_t(o.tokens.size()), vocab, o.cosine_min,
+                                            o.max_abs > 0 ? o.max_abs : kNoAbsoluteLimit));
         if (!write_file(o.report, to_json(report))) throw std::runtime_error("cannot write " + o.report);
         std::cout << kJob << ": host half PASS (" << p.expected.size() << " logits, reference only, no device)\n";
         return evaluate(report, o.cosine_min) ? 0 : 1;
@@ -285,7 +294,8 @@ int run(int argc, char** argv) {
         universal::gpu::Executor executor(runtime, 0, std::move(program));
         report.cases.push_back(compare_case(kMoe ? "moe" : "dense", layer, report.reference, kTarget, p.expected,
                                             executor.run(p.bindings).at(p.lowered.logits).f32,
-                                            uint32_t(o.tokens.size()), vocab, o.cosine_min));
+                                            uint32_t(o.tokens.size()), vocab, o.cosine_min,
+                                            o.max_abs > 0 ? o.max_abs : kNoAbsoluteLimit));
         for (size_t i = 0; i < report.cases[0].positions.size(); ++i) {
             const auto& x = report.cases[0].positions[i];
             std::cout << "  position " << i << " cosine=" << x.cosine << " max_abs=" << x.max_abs
