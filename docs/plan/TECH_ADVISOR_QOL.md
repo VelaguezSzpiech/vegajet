@@ -2,7 +2,8 @@
 # Technical plan — Advisor + easy-run QoL (VJ-214, VJ-217, VJ-218, VJ-219, VJ-220)
 
 Status: **CPU half of VJ-214, the VJ-219 error catalogue and the CPU halves of
-VJ-217 (packaging) and VJ-218 (setup wizard + user unit) are done.** The GPU
+VJ-217 (packaging, plus the CI workflow and its install test) and VJ-218 (setup
+wizard + user unit) are done.** The GPU
 bench, the distro acceptance runs, the AppImage/OCI builds and the interactive
 parts of the wizard below are planned, not claimable as done until their
 acceptance evidence exists. Sections 4.3 and 5.3 list the exact next commands.
@@ -31,8 +32,9 @@ acceptance evidence exists. Sections 4.3 and 5.3 list the exact next commands.
   built-in table by registering their dimensions from the catalog.
 
 Not done yet: the C++ `vegajet fit` subcommand, the live catalog repo, the
-real signed catalog (the pinned key is still a placeholder), packaging,
-wizard, `doctor --fix`, `vegajet bench`, auto defaults, docs runs.
+real signed catalog (the pinned key is still a placeholder), the GPU package and
+the AppImage/OCI builds, wizard, `doctor --fix`, `vegajet bench`, auto defaults,
+docs runs.
 
 ## 2. Fastest integration order
 
@@ -54,8 +56,9 @@ VJ-220 ← VJ-218. Do not serialize the CPU work behind packaging:
    the same file layout and SHA-256 hsaco bundle), then AppImage, then
    deb/rpm. Everything is CPU-buildable; the GPU path is only exercised on
    the rig. *Lane, CPack config, hsaco manifest tool and the AppImage/OCI
-   recipes landed in `w2/packaging`; the three `cpack` runs still need a built
-   binary, so they are rig/pack-host steps (4.3).*
+   recipes landed in `w2/packaging`; the TGZ/DEB/RPM runs, the clean-container
+   install test and the hsaco bundle CI job landed in `p/vj217-ci` (4.4). The
+   GPU package from the J0 build is a MANUAL_RUN step (4.3).*
 5. **VJ-219 bench + auto defaults (rig)** — the only part that needs the rig;
    land the JSON schema and scorecard renderer on CPU, then fill the measured
    numbers on the 1-card lane.
@@ -155,8 +158,10 @@ Tooling, smallest-first:
 - The `.hsaco` bundle is installed with a `SHA256SUMS` manifest; `install.sh`
   and the loader run `sha256sum -c` before the first launch. The same digest
   set goes into the package `%files`/`debian` metadata and the OCI layer.
-- Zero ROCm at runtime: packages depend on libc/libstdc++/libdrm only; the
+- Zero ROCm at runtime: packages depend on libc/libstdc++/libgomp only; the
   build host needs clang/lld for `.hsaco`. Do not add HIP to `Requires`.
+  (`libdrm` is *not* a dependency: `readelf -d` on the built binary lists only
+  libstdc++/libm/libgcc_s/libc, and the runtime reads sysfs, not a DRM node.)
 - Exact commands:
 
 ```sh
@@ -187,10 +192,10 @@ podman run --rm --device=/dev/kfd --device=/dev/dri \
     file names, section `utils`, priority `optional`.
   - Runtime dependencies only: DEB `libc6 (>= 2.35), libstdc++6 (>= 12), libgomp1`;
     RPM `glibc >= 2.35, libstdc++, libgomp`. No HIP, no ROCm — asserted by a test.
-  - `cpack --config build-lane/CPackConfig.cmake -G TGZ` reaches the install
-    step and stops at `file INSTALL cannot find build-lane/vegajet`; that is the
-    expected CPU-only outcome (no target is built in this lane) and the full
-    command is in 4.3.
+  - `cpack --config build-lane/CPackConfig.cmake -G TGZ` in a lane without a
+    built binary reaches the install step and stops at
+    `file INSTALL cannot find build-lane/vegajet`; with a built binary all three
+    generators run (4.4, `cpu-release` and the CI `packages` job).
 - [x] `tools/hsaco_manifest.py` — writes and verifies the manifest the loader
   already parses (`<sha256> <bytes> <name>`, `core/hsaco_bundle.cpp`
   `parse_manifest`) and a `sha256sum -c` form (`--format sha256sum`);
@@ -211,30 +216,35 @@ podman run --rm --device=/dev/kfd --device=/dev/dri \
 
 ### 4.2 Not done (needs a pack host / rig)
 
-- The three `cpack` runs, the AppImage build and `podman build --target runtime`
-  have not been executed (no built binary here, no `rpmbuild`, no GPU).
+- The GPU package (`cpack` in the J0 build tree) is a MANUAL_RUN step, not yet
+  executed; the AppImage build and `podman build --target runtime` are still
+  unexecuted (no `linuxdeploy`, no GPU here). The CPU TGZ/DEB/RPM runs are done
+  locally and in CI (4.4).
 - `CPACK_DEBIAN_PACKAGE_SHLIBDEPS` stays OFF: the explicit dependency list is
-  the contract; turning it on needs `dpkg-shlibdeps` on the pack host.
+  the contract, and CI now asserts the artifact matches it (4.4). Turning it on
+  would need `dpkg-shlibdeps` on the pack host and would silently replace the
+  reviewed list.
 - `release/linux/install.sh` still writes its own `SHA256SUMS`; unify it on
   `tools/hsaco_manifest.py` when the bundle script is next touched.
-- No distro acceptance run (Ubuntu 24.04/26.04, Fedora) for the installed tree.
+- Distro acceptance is Debian 12 + Ubuntu 24.04 only (CPU, no GPU): Ubuntu 26.04
+  and Fedora are not covered, and no installed tree has run on a card yet.
 
 ### 4.3 Exact next steps
 
 ```sh
-# on the pack host (no GPU needed for deb/rpm/tgz)
-cmake -S . -B build -G Ninja -DVEGAJET_CPU_ONLY=OFF -DVEGAJET_ROCM_PATH=/opt/rocm
-cmake --build build -j"$(nproc)"
-python3 tools/hsaco_manifest.py --root build/hsaco --verify
-cpack --config build/CPackConfig.cmake -G TGZ
-cpack --config build/CPackConfig.cmake -G DEB      # dpkg-deb
-cpack --config build/CPackConfig.cmake -G RPM      # needs rpmbuild installed
-dpkg -c build/vegajet-*.deb                        # /usr/bin/vegajet, unit, docs
-# container acceptance (fresh, no ROCm)
-docker run --rm -v "$PWD":/w -w /w ubuntu:24.04 sh -c \
-  'apt-get update && apt-get install -y ./build/vegajet-*_amd64.deb && vegajet doctor --os'
+# CPU packages the way CI builds them (the dependency floor needs gcc 12 / glibc 2.35):
+docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" -v "$PWD/build-pkg:/work" -w /work \
+  ubuntu:22.04 sh -c 'apt-get update && apt-get install -y cmake ninja-build g++ python3 rpm \
+  && cp -a /src /work/src && cmake -S /work/src -B /work/b -G Ninja -DVEGAJET_CPU_ONLY=ON \
+  -DCMAKE_BUILD_TYPE=Release && cmake --build /work/b --target vegajet -j"$(nproc)" \
+  && cpack --config /work/b/CPackConfig.cmake -G TGZ -B /dist \
+  && cpack --config /work/b/CPackConfig.cmake -G DEB -B /dist \
+  && cpack --config /work/b/CPackConfig.cmake -G RPM -B /dist'
+# GPU package (on the rig, after J0): MANUAL_RUN step VJ-217 does exactly this
+python3 tools/hsaco_manifest.py --root build/gpu-gfx906/hsaco --verify
+cpack --config build/gpu-gfx906/CPackConfig.cmake -G TGZ -B dist/gpu
 # AppImage
-packaging/appimage/build-appimage.sh --build-dir build --out dist
+packaging/appimage/build-appimage.sh --build-dir build/gpu-gfx906 --out dist
 ./dist/vegajet-*-x86_64.AppImage --appimage-extract-and-run --version
 # OCI (runtime stage)
 podman build --target runtime -t vegajet:0.2.0 -f Dockerfile .
@@ -242,9 +252,89 @@ podman run --rm --device=/dev/kfd --device=/dev/dri --group-add video --group-ad
   vegajet:0.2.0 vegajet doctor
 ```
 
-Then record the acceptance result (install + `vegajet doctor --os` on Ubuntu
+Then record the GPU acceptance result (install + `vegajet doctor --os` on Ubuntu
 24.04, Ubuntu 26.04, Fedora) and the rig GPU pass through
 `tools/rig_queue.sh --cards 0 -- vegajet doctor`.
+
+### 4.4 Done in branch `p/vj217-ci` (packaging CI + local CPU proof)
+
+`packaging.yml` jobs, all `continue-on-error: true` until one green run is
+recorded (flip to blocking then):
+
+- `packages` — builds `vegajet` (CPU-only, Release) **inside `ubuntu:22.04`** and
+  runs `cpack -G TGZ`, `-G DEB`, `-G RPM` (`rpmbuild` from the `rpm` package);
+  asserts the DEB/RPM contents (`usr/bin/vegajet`, the user unit, `share/doc`),
+  asserts the packaged unit's `ExecStart`, and checks the linked symbol floor
+  (`GLIBC` <= 2.35, `GLIBCXX` <= 3.4.30) against the declared `Depends`.
+  Uploads the three packages plus `SHA256SUMS`.
+- `install-deb` — installs that DEB in clean `debian:12` and `ubuntu:24.04`
+  containers (no ROCm repo, no GPU) and runs `vegajet --version`,
+  `vegajet --help`, `vegajet doctor --dry-run --json`; `doctor` exits 1 there
+  (no gfx906 card), which the step allows, and the JSON must be non-empty.
+- `hsaco-bundle` — upstream LLVM 21 (the `hsaco-upstream-gfx906` preset and the
+  `hsaco_upstream` target from `ci.yml`), then `tools/hsaco_manifest.py` write +
+  `--verify --strict-extra` (loader form), a `sha256sum -c` form
+  (`SHA256SUMS.sha256sum`), a `vegajet-hsaco-gfx906-<version>.tar.gz` holding
+  `hsaco/*.hsaco` + both manifests, its own `.sha256`, and an end-to-end check
+  that re-extracts the tarball and re-verifies the manifest.
+
+Two packaging bugs this surfaced, both fixed in `cmake/lanes/packaging.cmake`,
+plus one in the workflow itself:
+
+1. **The packaged unit started the wrong binary.** `packaging/systemd/vegajet.service`
+   is written for an unprivileged install (`ExecStart=%h/.local/bin/vegajet`); the
+   package installs `/usr/bin/vegajet`, so `systemctl --user enable vegajet` from a
+   package pointed at a path it never creates. The build now rewrites that one
+   token into `build/packaging/vegajet.service` and installs that copy;
+   `test_packaging_cpack_config` asserts it.
+2. **The declared dependency floor was untrue for a host build.** A binary built
+   on Ubuntu 24.04 needs `GLIBC_2.38` and `GLIBCXX_3.4.32`: the DEB installs on
+   Debian 12 (libc 2.36) and then dies with "GLIBC_2.38 not found" even though
+   `Depends` says `libc6 (>= 2.35)`. The package is therefore built in
+   `ubuntu:22.04` (gcc 12) and CI asserts the floor. `libgomp1` stays: the GPU
+   build links it via the OpenMP pragmas in `models/ornith/ornith_gpu.cpp`
+   (the CPU-only binary drops it through `--as-needed`). `libdrm` is *not* linked
+   — the plan's table mentions it but the runtime only reads sysfs — so it stays
+   out of `Depends`.
+3. **`CPACK_DEBIAN_FILE_NAME DEB-DEFAULT` writes `vegajet_<version>_<arch>.deb`**
+   (underscores), not `vegajet-*.deb` like the TGZ and RPM. Running the workflow's
+   steps by hand caught `ls dist/vegajet-*.deb` finding nothing; every DEB pattern
+   is now `dist/vegajet_*.deb`.
+
+Local proof on this branch (no GPU, host `x86_64`, `cmake 3.28`):
+
+- `cmake --preset cpu-release && cmake --build --preset cpu-release --target vegajet -j2`
+  → `build/cpu-release/vegajet`, `--version` prints `vegajet 0.1.2`,
+  `--help` exits 0.
+- `cpack --config build/cpu-release/CPackConfig.cmake -G TGZ -B build/cpu-release/dist`
+  → `vegajet-0.1.2-x86_64.tar.gz` with `usr/bin/vegajet`,
+  `usr/lib/systemd/user/vegajet.service`, `usr/share/doc/vegajet/*`.
+- Host-built DEB: installs in `debian:12` but **fails to start** (`GLIBC_2.38`),
+  which is the finding above.
+- `ubuntu:22.04` build (`cpack -G TGZ -G DEB -G RPM`) → `GLIBC_2.34` /
+  `GLIBCXX_3.4.30`, `Depends: libc6 (>= 2.35), libstdc++6 (>= 12), libgomp1`;
+  installed in `debian:12` and `ubuntu:24.04`: `vegajet --version` = `vegajet 0.1.2`,
+  `--help` lists the subcommands, `doctor --dry-run --json` returns
+  `{"summary": {"pass": 1, "warn": 6, "fail": 3}}` with an empty `gpus` list and
+  exit code 1 (no card) in both images; the unit and `/usr/share/doc/vegajet`
+  are installed. RPM shows `glibc >= 2.35, libgomp, libstdc++`.
+- `ctest --test-dir build/cpu-release -R '^test_packaging'` → 3/3 passed;
+  `test_packaging_cpack.py` run standalone → 6 tests OK (the TGZ test executed
+  for real because the binary exists).
+- The bundle half of `hsaco-bundle` was exercised end to end on synthetic
+  `.hsaco` files (no LLVM 21 here): write → verify → `sha256sum -c` → tar →
+  `.sha256` → extract → verify, all pass. The real code objects come from the
+  workflow job.
+- Every shell `run:` block of `packages`, `install-deb` (both images) and
+  `hsaco-bundle` was executed verbatim in a simulated workspace (a source copy
+  with `dist/`, `build-pkg/` and a fake `build/hsaco-upstream-gfx906/hsaco/gfx906`).
+  That is how findings 2 and 3 were found; the only steps not run here are the
+  GitHub actions themselves and the LLVM 21 compile.
+
+Exact next step: push `p/vj217-ci`, watch the first `packaging` run, and flip the
+three `continue-on-error` lines to `false` once it is green; then run the
+MANUAL_RUN `VJ-217` step on the rig for the GPU package (code objects + manifest).
+
 
 ## 5. VJ-218 — setup wizard, doctor --fix, models, service
 

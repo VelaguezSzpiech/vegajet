@@ -55,7 +55,21 @@ cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="$VEGAJET_ROCM_PATH" > "$RUN/J0-co
 cmake --build --preset gpu-gfx906 > "$RUN/J0-build.log" 2>&1 || die "build, see $RUN/J0-build.log"
 ok
 
-# ---- J1: golden references (VJ-105) ----------------------------------------------------------------------
+# ---- VJ-217: GPU package (TGZ) from the J0 build + its hsaco manifest ------------------------------------
+# Cheap: reuses the J0 build tree. Proves the packaged layout on the real code objects (a CPU package
+# ships none) and that the install-time SHA256SUMS covers exactly them.
+step VJ-217 "cpack TGZ of the GPU build; hsaco manifest written + verified in the package"
+python3 tools/hsaco_manifest.py --root "$B/hsaco" --verify > "$RUN/VJ-217-manifest.txt" 2>&1 \
+    || die "hsaco manifest, see $RUN/VJ-217-manifest.txt"
+cpack --config "$B/CPackConfig.cmake" -G TGZ -B "$RUN/pkg" > "$RUN/VJ-217-cpack.log" 2>&1 \
+    || die "cpack TGZ, see $RUN/VJ-217-cpack.log"
+tar -tzf "$RUN"/pkg/vegajet-*.tar.gz > "$RUN/VJ-217-tar-list.txt" 2>&1 || die "tar list, see $RUN/VJ-217-tar-list.txt"
+grep -q 'usr/share/vegajet/hsaco/SHA256SUMS' "$RUN/VJ-217-tar-list.txt" || die "package has no hsaco/SHA256SUMS"
+grep -q 'usr/share/vegajet/hsaco/.*\.hsaco' "$RUN/VJ-217-tar-list.txt" || die "package ships no .hsaco"
+cpack --config "$B/CPackConfig.cmake" -G DEB -B "$RUN/pkg" >> "$RUN/VJ-217-cpack.log" 2>&1 \
+    || die "cpack DEB, see $RUN/VJ-217-cpack.log"
+ok
+
 step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
 python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --cards 0 --priority 0 --out "$G" \
     > "$RUN/J1.log" 2>&1 || die "golden capture, see $RUN/J1.log"

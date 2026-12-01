@@ -16,6 +16,15 @@
 #
 # Runtime dependencies are libc / libstdc++ / libgomp only: the engine is
 # ROCm-free at runtime, so HIP or ROCm must never appear in Requires/Depends.
+# libdrm is not linked (the runtime reads sysfs, it never opens a DRM node), so it
+# is deliberately absent even though the plan's table mentions it.
+#
+# The declared dependency floor (glibc 2.35 / libstdc++ from gcc 12) is only
+# truthful for a binary linked against those versions: build the packages on the
+# oldest supported distro (Ubuntu 22.04 / Debian 12, gcc 12). A build on a newer
+# host emits GLIBC_2.38 / GLIBCXX_3.4.32 symbols and installs on Debian 12 but
+# fails at startup -- .github/workflows/packaging.yml builds in ubuntu:22.04 and
+# asserts the symbol floor against these versions.
 
 option(VEGAJET_ENABLE_PACKAGING "Install rules and CPack config for deb/rpm/tgz (VJ-217)" ON)
 
@@ -25,7 +34,13 @@ if(VEGAJET_ENABLE_PACKAGING AND TARGET vegajet)
 
     # ---- install rules (the deb/rpm/tgz layout) -------------------------------------------------
     install(TARGETS vegajet RUNTIME DESTINATION bin COMPONENT runtime)
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/vegajet.service"
+    # The source-tree unit is written for an unprivileged install (%h/.local/bin/vegajet);
+    # the packaged copy must start the packaged binary, or `systemctl --user enable vegajet`
+    # from a package would point at a path the package never creates.
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/packaging/systemd/vegajet.service" VJ_UNIT_SRC)
+    string(REPLACE "%h/.local/bin/vegajet" "/usr/bin/vegajet" VJ_UNIT_PKG "${VJ_UNIT_SRC}")
+    file(WRITE "${CMAKE_BINARY_DIR}/packaging/vegajet.service" "${VJ_UNIT_PKG}")
+    install(FILES "${CMAKE_BINARY_DIR}/packaging/vegajet.service"
             DESTINATION lib/systemd/user COMPONENT runtime)
     install(FILES
                 "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
