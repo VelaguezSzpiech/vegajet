@@ -32,7 +32,7 @@ mkdir -p "$L"
 
 # J0 build (no GPU access). Pass: exit 0, hsaco gate clean (0 B spill/scratch).
 cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="$VEGAJET_ROCM_PATH"
-cmake --build --preset gpu-gfx906 --target vegajet vegajet_hsacos vegajet_layer_test test_universal_vm_gpu
+cmake --build --preset gpu-gfx906 --target vegajet vegajet_hsacos vegajet_layer_test test_universal_vm_gpu test_ir_gpu_bind
 
 # J1 golden references (VJ-105): doctor, hw_profile, perf, 32-token code parity, logits + manifest.
 # Pass: manifest.json written, every step rc 0. Later checks compare against these files.
@@ -65,6 +65,13 @@ tools/rig_queue.sh --cards 0 --priority 0 --label VJ-204-layer -- \
 # J5 universal VM smoke on GPU (1 card). Pass: exit 0.
 tools/rig_queue.sh --cards 0 --priority 0 --label VJ-204-vm -- \
     "$B/test_universal_vm_gpu" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
+
+# J5a schema-2 memory plan + descriptors + KFD executor, tiny synthetic dense graph.
+# Pass: finite FP32 logits max_abs_err <=1e-3 vs CPU on two invocations; 0 UE/DE.
+# All-FP32 dense FFN plus dense transformer with explicit FP16 KV; no model.
+# NOT full Ornith or TP parity.
+tools/rig_queue.sh --cards 0 --priority 0 --label VJ-204-ir-bind -- \
+    "$B/test_ir_gpu_bind" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
 
 # Pack the results without weights. Send the tarball back; never commit it.
 TGZ=$RESULTS/vj204-results-$DAY.tgz

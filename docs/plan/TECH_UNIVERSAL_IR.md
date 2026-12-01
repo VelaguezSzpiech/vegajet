@@ -493,6 +493,100 @@ IDs/probabilities, split-K partials, KV scratch, logits and collective flags.
 * CPU tests walk every lifetime boundary, inject overflow/aliases, and prove
   no simultaneously live overlapping ranges except approved views.
 
+### 4.3a Schema-2 GPU binding — done in branch `p/ir-gpu-bind`
+
+`ir/gpu/bind.{hpp,cpp}` lowers validated schema-2 `Graph` without changing the
+frozen SDK or legacy `Model`/`Op` contract. `Program` is compiler-owned in-memory
+state, not an untrusted executable serialization. It contains arena-relative SSA
+allocations, VM descriptors, nested ABI records, relocations and ordered kernel
+segments; no device addresses are persisted.
+
+**Memory plan:** 256-byte alignment, inclusive node lifetimes, first-fit reuse
+only after the previous live interval ends. View aliases extend their root's
+lifetime; graph outputs survive through completion. Inputs, weights and checked
+host-gathered embeddings are pinned for the invocation. Nested descriptors, FP16
+KV conversion buffers and packed-weight planes occupy appended persistent space.
+Bounds, overflow, live overlap and optional `max_arena_bytes` are checked. This
+is not an optimized cache/residency planner: each invocation uploads all weights,
+logical F32 weights are retained with packed overrides, and auxiliary scratch is
+not yet lifetime-recycled.
+
+| Schema-2 operation | Existing VM selection |
+|---|---|
+| Embed / View | Checked external-token/immutable-weight host gather / contiguous zero-copy alias |
+| F32 Linear | `GemvF32`, one descriptor per token |
+| Explicit packed Linear override | `QuantizeF32`, then `GemvQ8Dp4a` or `GemvQ4A8` |
+| RMSNorm, including Q/K normalization | `RmsF32` on flattened leading axes |
+| RoPE | `QkNormRopeKv` with `SkipRms`, patched external position per token |
+| AttentionGQA | Two `ConvertF32ToF16`, then per-query `FlashDecodeGqa` / `VjVmFlashDesc` |
+| MoERouter | `MoeRouterTopK`; selected-top-k normalization or full-top-E softmax with extra scratch for unnormalized selection |
+| ExpertLinear gate/up | `MoeGateUpF32` / `MoeF32Desc`, duplicate projection in an explicit second scratch plane |
+| ExpertLinear down | `MoeDownF32`, unit-mixture single-slot descriptors; real routing probabilities applied exactly once later |
+| ExpertCombine | `MoeExpertCombine` |
+| SwiGLU ActMul, residual, ordinary last-axis Bias | `ActMulF32`, `ResidualAddF32`, per-vector residual for Bias |
+
+`BindOptions::packed_weights` explicitly supplies **VM layouts**, not GGUF IDs or
+native-repacker layout guesses: contiguous signed Q8 or signed low-nibble-first
+Q4, FP16 scales per row/32, columns a multiple of 32. Preparation verifies their
+dequantization equals the logical F32 weights. Opting in also selects lossy Q8
+activation quantization. Schema 2 still has only F32/U32/Effect dtypes; standalone
+Quantize lacks layout/attributes and is refused, while inserted activation
+Quantize descriptors are fully specified.
+
+**Explicit refusals:** standalone Softmax/SiLU/Quantize; legacy QKNorm nodes
+(use schema-2 RMSNorm); Q4DOT8 activation packing; source-native MXFP4/IQ; effects,
+persistent state/paged KV writes, AllReduce, MLA, SSM/GDN and legacy MoEFFN;
+attention sinks/windows; GPT-OSS activation/routed Bias; nonexternal Embed sources
+or RoPE positions; partial/interleaved/scaled RoPE, theta other than 10000 or
+non-power-of-two head width/>256; GQA width >256; nonrepresentable VM integer
+shapes. Unsupported graphs fail before GPU submission, never silently skip work
+or fall back to CPU. Source-native GPT-OSS parity remains blocked.
+
+**Precision boundary:** GQA requires explicit `allow_f16_kv=true`, because the
+existing flash ABI has FP16 KV only. The planned-memory oracle executes each
+node with `ir/cpu.cpp` semantics and exactly matches direct CPU logits. A second
+test executes the actual relocated VM descriptors against an independent SSA
+interpreter with explicitly rounded FP16 KV:
+
+| CPU fixture | VM vs all-F32 max abs | VM vs FP16-KV reference |
+|---|---:|---:|
+| Synthetic dense | 4.66704e-5 | 5.96046e-8 |
+| Dense | 0.00108057 | 8.34465e-7 |
+| Qwen | 0.000429094 | 4.02331e-7 |
+| Qwen3 MoE | 0.000403583 | 3.57628e-7 |
+| Mixtral | 0.000365436 | 4.76837e-7 |
+
+Dense exceeds 1e-3 against all-F32; it is **not** relabeled as passing that gate.
+Tests additionally cover repeat invocation input/position changes, packed GEMV
+against an independently rounded-activation projection, router ties and both
+normalization policies, odd widths, retained aliases/outputs, overlap/bounds,
+budget and unsupported-operation refusals.
+
+`ir/gpu/exec.{hpp,cpp}` is gated by `NOT VEGAJET_CPU_ONLY`. It uses existing KFD
+arena/upload/dispatch/download methods, checks zero private segment, launches
+one descriptor synchronously (enough flash groups for all heads), and checks
+status before consuming outputs. A fixed caller-arena allocation is reused;
+failures poison the executor, requiring drain/runtime teardown before arena
+reuse, not rollback of potentially in-flight memory. The caller exclusively owns
+the runtime/arena. No generation loop, TP or serving CLI integration is claimed.
+
+**Verification / exact next step:** build `test_ir_gpu_bind_cpu` with `-j2`, then
+`ctest --test-dir build-lane -R '^ir_gpu_bind_cpu$' --output-on-failure`.
+GPU-enabled executor/test sources are also checked using C++17 host
+`-Wall -Wextra -Wpedantic -Werror -fsyntax-only` without the CPU-only macro.
+`hsaco-upstream-gfx906` was attempted but cannot configure here: no
+`clang-offload-bundler`, and installed clang 18 is below the lane's >=19 minimum.
+No device execution/resource/performance/ECC evidence is inferred from host tests.
+
+Next run **J5a immediately after J5** in `ops/rig_jobs/MANUAL_RUN.sh` (also queued
+in VJ-204.sh as `VJ-204-ir-bind`): `test_ir_gpu_bind` on one card through
+`q --cards 0`. Its two synthetic dense invocations need no model and add no
+user environment variables beyond `VEGAJET_MODEL_PATH` / `VEGAJET_ROCM_PATH`.
+Pass: finite logits, max absolute error <=1e-3 vs CPU for an all-FP32 dense FFN
+and additionally a dense transformer with explicitly FP16 KV (two runs each);
+preserve queue/ECC output. Real-model adapters/parity and missing kernel semantics
+remain before VJ-204/205/209 completion; VJ-209 also needs the cold backend adapter.
+
 ### 4.4 Fastest path to the first bit-exact parity result
 
 Do **not** begin with a new universal GEMM. Use a golden-stage adapter:
