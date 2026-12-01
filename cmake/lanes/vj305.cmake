@@ -12,3 +12,8 @@ target_compile_options(test_moe_persistent_plan PRIVATE -Wall -Wextra -Wpedantic
 
 add_test(NAME test_moe_persistent_plan COMMAND test_moe_persistent_plan)
 set_tests_properties(test_moe_persistent_plan PROPERTIES TIMEOUT 60)
+
+# VJ-305 weight-major MoE kernel (vj_moe_weight_major_f16). GPU builds only.
+if(NOT VEGAJET_CPU_ONLY)
+    vj_add_hsaco(vj_moe_weight_major ops/kernels/vj_moe_weight_major.hip)
+endif()

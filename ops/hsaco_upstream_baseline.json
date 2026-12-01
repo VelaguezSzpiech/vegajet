@@ -1,7 +1,7 @@
 {
   "arches": {
     "gfx906": {
-      "code_objects": 38,
+      "code_objects": 40,
       "kernels": {
         "ornith_attn_flash_quant_kernel": {
           "failures": [
@@ -718,7 +718,7 @@
       }
     },
     "gfx908": {
-      "code_objects": 38,
+      "code_objects": 40,
       "kernels": {
         "ornith_attn_flash_quant_kernel": {
           "failures": [

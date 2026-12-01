@@ -81,6 +81,14 @@ set(VJ212_UPSTREAM_BLOCKED
 
 # Read the kernel list from the top-level vj_add_hsaco(<name> <src> [flags...]) calls.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" VJ212_CMAKE_TEXT)
+# Lanes may register kernels too (vj_add_hsaco in cmake/lanes/*.cmake, e.g. VJ-304/305); scan them as well so a lane
+# kernel can never be silently missing from the upstream job.
+file(GLOB VJ212_LANE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lanes/*.cmake")
+foreach(_vj212_lane IN LISTS VJ212_LANE_FILES)
+    file(READ "${_vj212_lane}" _vj212_lane_text)
+    string(REGEX REPLACE "#[^\n]*" "" _vj212_lane_text "${_vj212_lane_text}")
+    string(APPEND VJ212_CMAKE_TEXT "\n${_vj212_lane_text}")
+endforeach()
 string(REGEX MATCHALL "vj_add_hsaco\\([^)]*\\)" VJ212_CALLS "${VJ212_CMAKE_TEXT}")
 if(NOT VJ212_CALLS)
     message(FATAL_ERROR "no vj_add_hsaco() call found in CMakeLists.txt")

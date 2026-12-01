@@ -227,3 +227,6 @@ ornith_m1_gdn_moe_loop_q3_kernel tiled
 ornith_m1_gqa_moe_q3_kernel tiled
 ornith_m1_gqa_super_kvq_kernel tiled
 vj_verify_gu_q3_pair_kernel tiled
+vj_moe_weight_major_f16 stream
+vj_sub4_q3_dot8_gemv stream
+vj_sub4_q2_dot8_gemv stream

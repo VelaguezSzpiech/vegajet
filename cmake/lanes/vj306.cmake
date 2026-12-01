@@ -17,3 +17,7 @@ target_compile_options(vj_promoter_trace PRIVATE -Wall -Wextra -Wpedantic -Werro
 add_test(NAME test_promoter_cli COMMAND ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/test_promoter_cli.py $<TARGET_FILE:vj_promoter_trace> ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(test_promoter_cli PROPERTIES TIMEOUT 60)
+
+# VJ-306 GPU DMA/repack hot-expert refill bridge (HotRefillBridge, injectable RepackFn/DmaCopyFn).
+target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/hot_refill.cpp)
+vj_test(test_hot_refill)

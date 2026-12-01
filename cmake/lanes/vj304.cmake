@@ -21,3 +21,9 @@ target_compile_options(test_sub4_pack PRIVATE -Wall -Wextra -Wpedantic -Werror -
 add_dependencies(test_sub4_pack vegajet vj_pack_verify)
 add_test(NAME test_sub4_pack COMMAND test_sub4_pack $<TARGET_FILE:vegajet> $<TARGET_FILE:vj_pack_verify>)
 set_tests_properties(test_sub4_pack PROPERTIES TIMEOUT 120)
+
+# VJ-304 wave64 sub4 DOT8 GEMV kernels (vj_sub4_q3_dot8_gemv / vj_sub4_q2_dot8_gemv). GPU builds only; vj_add_hsaco()
+# is defined by the top-level CMakeLists.txt before the lane files are included.
+if(NOT VEGAJET_CPU_ONLY)
+    vj_add_hsaco(vj_sub4_dot8_gemv ops/kernels/vj_sub4_dot8_gemv.hip)
+endif()
