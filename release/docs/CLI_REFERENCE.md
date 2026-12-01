@@ -195,6 +195,7 @@ Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usa
 | `--pp-stages` | Per-stage prefill timing. |
 | `--ar-timeline` | All-reduce timeline. |
 | `--dot8-ab` | DOT8 vs baseline A/B. |
+| `--pack FILE` | Serve the VJ-201 pre-packed per-rank weight planes from a `.vjpack` (written by `vj_pack_write` at the same `--tp` and bandwidth split) instead of repacking them from the GGUF; the pack is bound to this load's tp, per-rank row splits and model digest, and a mismatch is exit 1 naming both sides. Default off; a SUB4 / TCC-xor / `--dot8-ab` load bypasses the pack. |
 | `--ab-no-prepush` | A/B: disable the epilogue BAR0 prepush. |
 | `--dump-hidden FILE` | Dump hidden states. |
 | `--dump-logits FILE` | Dump logits. |
@@ -571,6 +572,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VJ_AUTOCUT_P` | Ornith GPU engine | AutoCut routed-expert route mask percentage `0..90` (`0` or unset = off); masks lowest router-norm experts per layer before top-8 routing while preserving softmax renormalization over kept experts. |
 | `VEGAJET_TRACE_DIR` | Ornith GPU engine | Output directory for default-off full-layer boundary trace dumps (`step_XXXX/` with pre/post mixer and MoE tensors plus `step_manifest.txt`); unset or empty disables tracing. |
 | `VJ_ROLE` | Shared configuration / `serve` | Node role `both` / `prefill` / `decode`; overrides `--role` and the `role` file key. |
+| `VEGAJET_PACK` | Ornith GPU engine | Optional `.vjpack` path: same as `--pack FILE` (the flag wins); unset or empty repacks every weight from the GGUF. |
 | `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
 | `VEGAJET_HW_PROFILE` | `bench` / `run` / hardware profile loader | Path to a pinned hardware profile JSON; bypasses live bandwidth probing and fails closed on calibration/load errors. |
 | `VJ_SLIMSPEC_WEIGHTS` | `serve --spec slimspec` | SlimSpec head sidecar path; overrides the `spec_slimspec_weights` config key and loses to `--spec-slimspec`. |

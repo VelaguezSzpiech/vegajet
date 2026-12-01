@@ -37,7 +37,18 @@ Left on the source path (refused, not half-packed):
 - The whole plan refuses `ssm_alpha`/`ssm_beta` mapping to head ids it cannot address, `tp != 1..8`, unaligned
   rows, and any source type without a runtime decoder.
 
-## The minimal oracle hook (owner decision: models/ornith/ornith_gpu.cpp is frozen)
+## The minimal oracle hook (owner-approved 2026-12-01)
+
+> **Approved and implemented 2026-12-01 ("VJ-201 oracle hook").** `models/ornith/ornith_gpu.cpp` carries the calls
+> into `include/vegajet/vjpack_load.hpp` / `core/vjpack_load.cpp` (selection, tp/split/identity binding, per-call
+> planning), the two upload helpers take an optional `pack::vjload::Loaded*`, and `tools/oracle_freeze.sha256` was
+> refreshed in the same commit. Default OFF: without `--pack <file>` / `VEGAJET_PACK` every uploaded byte is the
+> repack path below. CPU tests: `tests/test_vjpack_load.cpp`; the writer identity proof stays
+> `tests/test_vjpack_oracle_identity.cpp`. The default configuration still repacks
+> `ssm_alpha`/`ssm_beta` inside the `gdn_qkv_gab` call (that call is multi-run, so the pack serves none of it), and
+> `attn_qkv`/`ssm_out`/the nextn block stay on the source path: their row lists are not one contiguous run.
+
+The text below is the pre-implementation proposal, kept as the design record.
 
 `models/ornith/ornith_gpu.cpp` must not be edited by this lane. Consuming a pack is therefore one
 owner-signed change, listed here as exact file:line anchors and diff text.

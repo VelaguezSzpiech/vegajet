@@ -14,8 +14,16 @@ e99785e6a2ee1c6b59328c8e060435037ba0b7518e726c03e4bfe715bdbcb596
 `docs/ORACLE_STAGING_REVIEW.md`) were approved by the owner. Current frozen SHA-256:
 
 ```text
-d65a6aab6f92cbdd8fb0ad98cf452f5b25c855a49b43edfc8688886646ceba5c
+38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05
 ```
+
+**Refreshed 2026-12-01 (owner decision, VJ-201 oracle hook):** the VJ-201 `.vjpack` load hook was approved by the
+owner: the frozen runner gains default-OFF calls into `include/vegajet/vjpack_load.hpp` (selection, validation,
+call planning), the two upload helpers take an optional `pack::vjload::Loaded*` that serves a call from the pack's
+verbatim planes, and the loader opens/binds the pack from `--pack <file>` / `VEGAJET_PACK` only. With neither set
+every upload repacks from the GGUF exactly as before. The change is listed in `docs/plan/VJ201_PACK_UPLOAD.md`
+("The minimal oracle hook"); `tests/test_vjpack_oracle_identity.cpp` still proves the writer's planes are the
+runner's own bytes at this hash.
 
 The authoritative enforcement record is `tools/oracle_freeze.sha256`, one canonical
 SHA-256 entry naming the fixed repository-relative source. `tools/check_oracle_freeze.py`

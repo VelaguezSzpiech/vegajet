@@ -65,13 +65,15 @@ struct Plan {
     const struct Loaded* pack = nullptr;   // opaque owner; null when skip != Ok
 };
 
-// An opened, validated pack. `open` refuses (error set, empty object) on any identity/layout mismatch.
+// An opened, validated pack: its manifest records plus the per-rank group directory. `open_pack` refuses (error set,
+// false) when the container or its layout identity is unusable; `bind` (below) refuses when it does not match this
+// load.
 struct Loaded {
     std::string path;
     uint32_t tp = 0;
     std::vector<double> rank_bw;
     std::string model_hash, layout_hash;
-    // Packed native groups per rank, in the runner's upload order; `tensor` is the source tensor name and
+    // Native groups per rank, in the pack's (runner upload) order; `tensor` is the source tensor name and
     // first/rows the source row run, exactly as the pack's manifest records them.
     struct Group {
         std::string tensor;
@@ -81,7 +83,10 @@ struct Loaded {
         uint64_t payload_offset = 0; // rank-payload relative
     };
     std::vector<std::vector<Group>> ranks; // indexed by rank
+    std::vector<uint64_t> rank_offset, rank_bytes; // payload-relative base and blob size per rank
+    uint64_t payload_bytes(const Group& g) const { return g.rows * (g.qs_stride + g.dm_stride); }
 };
+bool open_pack(const std::string& path, Loaded& out, std::string& error);
 
 // True when the configuration lets a pack serve any call.
 bool usable(const Mode&);
@@ -107,5 +112,24 @@ Plan plan_call(const Loaded&, const Mode&, uint32_t rank, const std::string& ten
 
 // Bytes a call's planes occupy in VRAM (qs + dm/ds), the same size the runner allocates without a pack.
 uint64_t vram_bytes(const Plan&);
+
+// The upload of one group reads `g`'s bytes from the pack at abs_offset = rank_offset[rank] + g.payload_offset,
+// in one contiguous run, and hands them to the runner's two plane uploads. `verify_group` re-hashes a copy of those
+// bytes and refuses a pack whose payload no longer matches the group digest it recorded.
+uint64_t abs_offset(const Loaded&, uint32_t rank, const Loaded::Group&);
+// Read the group's qs||dm planes (payload_bytes(g) bytes) into `dst`: one pread of the pack at abs_offset. Returns
+// false on a short read or an out-of-range group.
+bool read_group(const Loaded&, uint32_t rank, const Loaded::Group&, void* dst, uint64_t bytes);
+std::string group_digest(const std::string& bytes); // hex SHA-256 of the group's qs||dm planes
+bool verify_group(const Loaded&, uint32_t rank, const Loaded::Group&, std::string& error);
+
+// Per-load accounting for the single log line the hook prints: how many calls the pack served, how many fell back,
+// and how many bytes each way.
+struct Report {
+    uint64_t served_calls = 0, fallback_calls = 0;
+    uint64_t served_bytes = 0, fallback_bytes = 0;
+    void note(const Plan&, uint64_t fallback_row_bytes); // served_bytes += vram_bytes(plan) when served
+};
+std::string report_line(const Loaded&, const Report&);
 
 } // namespace vegajet::pack::vjload

@@ -20,6 +20,7 @@ namespace vegajet::ornith {
 
 struct OrnithGpuOptions {
     std::string hsaco_dir;
+    std::string pack_path;                 // --pack <file>: load the VJ-201 pre-packed planes (empty: repack from the GGUF)
     std::string draft_gguf;
     std::string mask_embedding_path;       // DFlash2: BF16 [3072] mask_embedding.safetensors (auto-detected next to draft_gguf)
     uint32_t    dflash_k        = 7;       // DFlash2 draft tokens per cycle (1..15; verify batch M = dflash_k + 1 <= 16)

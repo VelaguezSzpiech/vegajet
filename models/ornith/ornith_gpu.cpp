@@ -18,6 +18,8 @@
 #include "core/token_dump.hpp"
 #include "core/q4_dot8_repack.hpp"
 #include "core/quant_repacker.hpp"
+#include "core/hsaco_bundle.hpp"
+#include "vegajet/vjpack_load.hpp"
 #include "core/spec_policy.hpp"
 #include "core/spec_cascade.hpp"
 #include "core/suffix_trie.hpp"
@@ -472,6 +474,13 @@ struct RowSource {
 // multiplied by the orthonormal 64-point Walsh-Hadamard (quant::fwht64_inplace) *before* requantization. The
 // matching activation packer (ops/kernels/vj_prefill_dot8_fwht.hip) rotates its 64-blocks the same way, so
 // sum_k (H w)_k (H a)_k = sum_k w_k a_k needs no rescale; see tests/test_prefill_dot8_fwht_kld.cpp.
+// VJ-201 pack hook (opt-in): `g_pack` is the pack this load opened (empty: every upload below repacks from the GGUF
+// exactly as it always did), `g_pack_mode` the load configuration that decides whether the pack may serve a call,
+// and `g_pack_report` the per-load accounting printed once by the loader.
+pack::vjload::Loaded  g_pack;
+pack::vjload::Mode    g_pack_mode;
+pack::vjload::Report  g_pack_report;
+
 bool upload_fused_q4a8_tcc(kfd::Runtime& rt,
                            size_t rank,
                            GgufFile& f,
@@ -481,7 +490,8 @@ bool upload_fused_q4a8_tcc(kfd::Runtime& rt,
                            const std::vector<uint32_t>* col_indices,
                            Q4A8WeightDev& out,
                            std::string* err,
-                           Q4A8WeightDev* fwht_out = nullptr) {
+                           Q4A8WeightDev* fwht_out = nullptr,
+                           pack::vjload::Loaded* packed = nullptr) {
     uint32_t total_rows = 0;
     for (const auto& s : sources) total_rows += static_cast<uint32_t>(s.row_indices.size());
     const uint32_t C = col_indices ? static_cast<uint32_t>(col_indices->size()) : col_count;
@@ -493,6 +503,45 @@ bool upload_fused_q4a8_tcc(kfd::Runtime& rt,
     const auto lay = quant::select_tcc_layout(raw_rb);
     // For C=512 (256B), 3072 (1536->1792B), 4096 (2048->2304B), select_tcc_layout gives odd-256B with xor_en=0!
     const uint32_t stride_b = (lay.mode == quant::TccLayoutMode::XorTileSwizzle) ? (raw_rb + 256u) : lay.stride_bytes;
+
+    // VJ-201: a pack covers this call only as ONE contiguous source-row run with a plain column window (the qs planes
+    // the pack stores). Its planes must be exactly this call's layout: same qs stride, dm = C/32 x 4 bytes per row.
+    if (packed && !col_indices && !fwht_out && sources.size() == 1u) {
+        const auto& src = sources.front();
+        const pack::vjload::Plan pp = pack::vjload::plan_call(*packed, g_pack_mode, static_cast<uint32_t>(rank), src.tensor_name,
+                                    src.row_indices.empty() ? 0u : src.row_indices.front(), src.row_indices.size(), col_start,
+                                    C, false, false, false);
+        if (pp.skip == pack::vjload::Skip::Ok) {
+            VJ_CHECK(pp.qs_stride == stride_b && pp.dm_stride == (C / 32u) * 4u &&
+                     src.row_indices.front() + src.row_indices.size() - 1u == src.row_indices.back());
+            const uint64_t qs_bytes = uint64_t(total_rows) * stride_b, dm_bytes = uint64_t(total_rows) * (C / 32u) * 4u;
+            const auto& pg = packed->ranks[static_cast<size_t>(rank)];
+            const pack::vjload::Loaded::Group* group = nullptr;
+            for (const auto& x : pg) if (x.tensor == src.tensor_name && x.first == src.row_indices.front()) group = &x;
+            VJ_CHECK(group != nullptr);
+            // One read of the group's stored planes (qs || dm). The digest check is off here: the pack was bound and
+            // accounted when it opened, so the load path only reads the bytes it already trusts.
+            std::vector<uint8_t> native(size_t(qs_bytes + dm_bytes));
+            VJ_CHECK(pack::vjload::read_group(*packed, static_cast<uint32_t>(rank), *group, native.data(), native.size()));
+            out.rows = total_rows; out.cols = C; out.row_stride_bytes = stride_b;
+            out.qs_va = rt.vram_arena(rank).alloc(qs_bytes, 4096);
+            out.dm_va = rt.vram_arena(rank).alloc(dm_bytes, 256);
+            if (!out.qs_va || !out.dm_va) { if (err) *err = "VRAM OOM (packed)"; return false; }
+            if (!rt.upload_to_vram(rank, out.qs_va, native.data(), qs_bytes) ||
+                !rt.upload_to_vram(rank, out.dm_va, native.data() + qs_bytes, dm_bytes)) {
+                if (err) *err = "upload_to_vram failed (packed)";
+                return false;
+            }
+            // The pack's planes carry no SUB4 / TCC-xor / FWHT sidecar (plan_call refuses those modes), so the source
+            // re-decode copy this function keeps for them is never built here.
+            g_pack_report.note(pp, 0);
+            return true;
+        } else if (packed) {
+            g_pack_report.note(pp, 0);  // counted as repacked, not served
+        }
+    } else if (packed) {
+        g_pack_report.note(pack::vjload::Plan{}, 0);
+    }
 
     std::vector<uint8_t>  qs(static_cast<size_t>(total_rows) * stride_b, 0);
     std::vector<uint32_t> dm(static_cast<size_t>(total_rows) * (C / 32u), 0);
@@ -618,7 +667,10 @@ bool upload_fused_q4a8_tcc(kfd::Runtime& rt,
 
 // High-precision VJ_Q8_DP4A uploader for Q6_K output.weight (LM Head)
 bool upload_q8_tcc(kfd::Runtime& rt, size_t rank, GgufFile& f, const std::string& name,
-                   uint32_t row_start, uint32_t row_count, Q8WeightDev& out, std::string* err) {
+                   uint32_t row_start, uint32_t row_count, Q8WeightDev& out, std::string* err,
+                   pack::vjload::Loaded* packed = nullptr) {
+    // The source is always resolved: a pack that declines this call (no group, other layout) falls through to the
+    // repack below, which needs the real tensor geometry and bytes.
     const GgufTensorInfo* ti = f.tensor(name);
     if (!ti) { if (err) *err = "Missing tensor " + name; return false; }
     const uint8_t* raw = f.tensor_data(*ti);
@@ -630,6 +682,39 @@ bool upload_q8_tcc(kfd::Runtime& rt, size_t rank, GgufFile& f, const std::string
     const uint64_t src_rb = reg.row_bytes(disk_t, C);
     const auto lay = quant::select_tcc_layout(C);
     const uint32_t stride_b = lay.stride_bytes;
+
+    // VJ-201: the pack's VJ_Q8_DP4A group for this exact row run, at this call's layout (qs stride, fp16 ds = C/32 x 2).
+    const pack::vjload::Plan pp = packed
+        ? pack::vjload::plan_call(*packed, g_pack_mode, static_cast<uint32_t>(rank), name, row_start, row_count, 0, C,
+                                  true, false, false)
+        : pack::vjload::Plan{};
+    if (pp.skip == pack::vjload::Skip::Ok) {
+        {
+            const uint64_t qs_bytes = uint64_t(row_count) * stride_b, ds_bytes = uint64_t(row_count) * (C / 32u) * 2u;
+            const pack::vjload::Loaded::Group* group = nullptr;
+            for (const auto& x : packed->ranks[static_cast<size_t>(rank)])
+                if (x.tensor == name && x.first == row_start) group = &x;
+            VJ_CHECK(group != nullptr);
+            VJ_CHECK(pp.qs_stride == stride_b && pp.dm_stride == (C / 32u) * 2u);
+            // One read of the group's stored planes (qs || ds). The digest check is off here: the pack was bound and
+            // accounted when it opened, so the load path only reads the bytes it already trusts.
+            std::vector<uint8_t> native(size_t(qs_bytes + ds_bytes));
+            VJ_CHECK(pack::vjload::read_group(*packed, static_cast<uint32_t>(rank), *group, native.data(), native.size()));
+            out.rows = row_count; out.cols = C; out.row_stride_bytes = stride_b;
+            out.qs_va = rt.vram_arena(rank).alloc(qs_bytes, 4096);
+            out.ds_va = rt.vram_arena(rank).alloc(ds_bytes, 256);
+            if (!out.qs_va || !out.ds_va) { if (err) *err = "VRAM OOM (packed)"; return false; }
+            if (!rt.upload_to_vram(rank, out.qs_va, native.data(), qs_bytes) ||
+                !rt.upload_to_vram(rank, out.ds_va, native.data() + qs_bytes, ds_bytes)) {
+                if (err) *err = "upload_to_vram failed (packed)";
+                return false;
+            }
+            g_pack_report.note(pp, 0);
+            return true;
+        }
+    } else if (packed) {
+        g_pack_report.note(pp, 0);
+    }
 
     std::vector<int8_t>   qs(static_cast<size_t>(row_count) * stride_b, 0);
     std::vector<uint16_t> ds(static_cast<size_t>(row_count) * (C / 32u), 0);
@@ -1570,6 +1655,71 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         }
     }
 
+    // VJ-201 pack hook (owner-approved 2026-12-01): an opt-in `.vjpack` (--pack <file> / VEGAJET_PACK) serves the
+    // trunk, shared-expert and LM-head uploads below from pre-packed per-rank planes. Unset: g_pack stays empty and
+    // every upload repacks from the GGUF exactly as it did before. The pack binds to THIS load's tp, per-rank row
+    // splits and source identity or the load is refused, never mis-loaded.
+    g_pack = pack::vjload::Loaded{};
+    g_pack_report = pack::vjload::Report{};
+    bool g_pack_ready = false;  // local: the pack opened by THIS load (the file-scope globals are per-run state)
+    {
+        // VEGAJET_PACK: pack::vjload::resolve_pack_path reads it (named literally above for the CLI drift check).
+        const std::string pack_path = pack::vjload::resolve_pack_path(std::getenv("VEGAJET_PACK"), opt.pack_path);
+        g_pack_mode.sub4 = sub4_on;
+        g_pack_mode.tcc_xor = tcc_xor_on;
+        g_pack_mode.dot8_ab = opt.dot8_ab;
+        if (!pack_path.empty()) {
+            pack::vjload::Loaded opened;
+            std::string perr;
+            if (!pack::vjload::open_pack(pack_path, opened, perr)) { res.error = perr; return res; }
+            // Every group's digest is checked once, now, while the file is opened: a corrupted or truncated pack is
+            // refused before any VRAM is reserved (plan_call then trusts the bytes at load time).
+            for (uint32_t pr = 0; pr < uint32_t(opened.ranks.size()); ++pr)
+                for (const auto& pg : opened.ranks[pr])
+                    if (!pack::vjload::verify_group(opened, pr, pg, perr)) { res.error = perr; return res; }
+            pack::vjload::LoadMaps maps;
+            maps.tp = static_cast<uint32_t>(N);
+            maps.rank_bw.assign(bw_vec.begin(), bw_vec.begin() + N);
+            for (size_t g = 0; g < N; ++g) {
+                maps.voc_begin.push_back(voc_off[g]);
+                maps.voc_rows.push_back(voc_rows[g]);
+                maps.ff_begin.push_back(local_ff_off[g]);
+                maps.ff_rows.push_back(local_ff_r[g]);
+                maps.gdn_qkv_rows.push_back(static_cast<uint32_t>(gdn_qkv_rows[g].size()));
+                maps.gdn_v_rows.push_back(static_cast<uint32_t>(gdn_v_rows[g].size()));
+                maps.gdn_v_heads.push_back(static_cast<uint32_t>(gdn_v_heads[g].size()));
+            }
+            const GgufTensorInfo* pk_te = f.tensor("token_embd.weight");
+            const uint8_t* pk_raw = pk_te ? f.tensor_data(*pk_te) : nullptr;
+            if (!pk_raw) { res.error = "VJ-201 pack: cannot read token_embd.weight to bind the pack's model identity"; return res; }
+            // The pack's model_hash is pack::cache::model_identity() of the source: the GGUF header and tensor table
+            // (never the tensor data), so hashing that prefix binds the pack to this exact file.
+            std::string pk_ident;
+            {
+                const uint64_t meta = f.data_offset();
+                if (!meta || meta > (64ull << 20)) { res.error = "VJ-201 pack: GGUF metadata exceeds 64 MiB"; return res; }
+                std::string header;
+                header.resize(static_cast<size_t>(meta));
+                std::FILE* fh = std::fopen(gguf_path.c_str(), "rb");
+                if (!fh || std::fread(header.data(), 1, header.size(), fh) != header.size()) {
+                    if (fh) std::fclose(fh);
+                    res.error = "VJ-201 pack: cannot read the GGUF header";
+                    return res;
+                }
+                std::fclose(fh);
+                pk_ident = bundle::to_hex(bundle::sha256(reinterpret_cast<const uint8_t*>(header.data()), header.size()));
+            }
+            f.release(pk_raw, pk_te->n_bytes());
+            if (!pack::vjload::bind(opened, maps, pk_ident, perr)) { res.error = perr; return res; }
+            if (pack::vjload::usable(g_pack_mode)) {
+                g_pack = std::move(opened);
+                g_pack_ready = true;
+            } else {
+                std::printf("[vjpack] %s: %s - pack bypassed, every upload repacks from the GGUF\n",
+                            pack_path.c_str(), "SUB4 / TCC xor / --dot8-ab load configuration");
+            }
+        }
+    }
     Q8WeightDev emb_w[kfd::kMaxGpus], out_w[kfd::kMaxGpus], fr_w[kfd::kMaxGpus];
     Q4A8WeightDev out_q4[kfd::kMaxGpus];
     std::vector<int32_t> fr_tok_map[kfd::kMaxGpus];
@@ -1657,7 +1807,8 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             VJ_CHECK(rt.upload_to_vram(g, emb_w[g].qs_va, eqs.data(), eqs.size()));
             VJ_CHECK(rt.upload_to_vram(g, emb_w[g].ds_va, eds.data(), eds.size() * 2u));
             if (!upload_f32_rows(rt, g, f, "output_norm.weight", nullptr, out_norm_va[g], &res.error)) return res;
-            if (!upload_q8_tcc(rt, g, f, "output.weight", voc_off[g], voc_rows[g], out_w[g], &res.error)) return res;
+            if (!upload_q8_tcc(rt, g, f, "output.weight", voc_off[g], voc_rows[g], out_w[g], &res.error,
+                               g_pack_ready ? &g_pack : nullptr)) return res;
             if (head_q4 && !upload_fused_q4a8_tcc(rt, g, f, {{"output.weight", iota_range(voc_off[g], voc_rows[g])}},
                                                   0, D, nullptr, out_q4[g], &res.error)) return res;
             if (use_fr_spec) {
@@ -1675,6 +1826,9 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         if (const auto* owi = f.tensor("output.weight")) f.release(f.tensor_data(*owi), owi->n_bytes());
     }
 
+    if (g_pack_ready) {
+        std::printf("%s\n", pack::vjload::report_line(g_pack, g_pack_report).c_str());
+    }
     std::vector<LayerWeightsDev> layers[kfd::kMaxGpus];
     for (size_t g = 0; g < N; ++g) layers[g].resize(48);
     // VJ-206: precompute per-layer expert masks when VJ_AUTOCUT_P > 0 (default 0/off = empty).
@@ -1775,7 +1929,8 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                         {p + "ssm_alpha.weight", gdn_v_heads[g]},
                         {p + "ssm_beta.weight",  gdn_v_heads[g]}
                     }, 0, D, nullptr, lw.w_gdn_qkv_gab, &res.error,
-                    (fwht_dense && il < fwht_layer_cap) ? &lw.w_gdn_qkv_gab_fwht : nullptr)) return res;
+                    (fwht_dense && il < fwht_layer_cap) ? &lw.w_gdn_qkv_gab_fwht : nullptr,
+                    g_pack_ready ? &g_pack : nullptr)) return res;
                 if (!upload_fused_q4a8_tcc(rt, g, f, {{p + "ssm_out.weight", all_D_rows}},
                                            0, 0, &gdn_v_rows[g], lw.w_ssm_out, &res.error,
                                            (fwht_dense && il < fwht_layer_cap) ? &lw.w_ssm_out_fwht : nullptr)) return res;
@@ -1792,7 +1947,8 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                     (fwht_dense && il < fwht_layer_cap) ? &lw.w_attn_qkv_fwht : nullptr)) return res;
                 if (!upload_fused_q4a8_tcc(rt, g, f, {{p + "attn_output.weight", all_D_rows}},
                                            gqa_q_off[g] * 256u, gqa_nq[g] * 256u, nullptr, lw.w_o, &res.error,
-                                           (fwht_dense && il < fwht_layer_cap) ? &lw.w_o_fwht : nullptr)) return res;
+                                           (fwht_dense && il < fwht_layer_cap) ? &lw.w_o_fwht : nullptr,
+                                           g_pack_ready ? &g_pack : nullptr)) return res;
                 if (!upload_f32_rows(rt, g, f, p + "attn_q_norm.weight", nullptr, lw.q_norm_va, &res.error)) return res;
                 if (!upload_f32_rows(rt, g, f, p + "attn_k_norm.weight", nullptr, lw.k_norm_va, &res.error)) return res;
             }
@@ -1828,9 +1984,11 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             if (!upload_fused_q4a8_tcc(rt, g, f, {
                     {p + "ffn_gate_shexp.weight", iota_range(local_ff_off[g], local_ff_r[g])},
                     {p + "ffn_up_shexp.weight",   iota_range(local_ff_off[g], local_ff_r[g])}
-                }, 0, D, nullptr, lw.w_sh_gu, &res.error)) return res;
+                }, 0, D, nullptr, lw.w_sh_gu, &res.error, nullptr,
+                g_pack_ready ? &g_pack : nullptr)) return res;
             if (!upload_fused_q4a8_tcc(rt, g, f, {{p + "ffn_down_shexp.weight", all_D_rows}},
-                                       local_ff_off[g], local_ff_r[g], nullptr, lw.w_sh_down, &res.error)) return res;
+                                       local_ff_off[g], local_ff_r[g], nullptr, lw.w_sh_down, &res.error, nullptr,
+                                       g_pack_ready ? &g_pack : nullptr)) return res;
         }
 
         // Pack Gate+Up IQ2_S into coalesced uint4 merged split-plane layout

@@ -5,7 +5,7 @@
 // tensors, and compares the writer's produced groups byte for byte - payload, row stride, column window, row
 // order and size.
 //
-// The oracle: models/ornith/ornith_gpu.cpp, SHA-256 d65a6aab6f92cbdd8fb0ad98cf452f5b25c855a49b43edfc8688886646ceba5c
+// The oracle: models/ornith/ornith_gpu.cpp, SHA-256 38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05
 // (tools/oracle_freeze.sha256). The hash (and the cited lines) are re-checked below, so this test fails the day
 // the frozen oracle changes.
 //
@@ -32,7 +32,7 @@ using namespace vegajet::quant;
 
 namespace {
 
-constexpr char kOracleSha256[] = "d65a6aab6f92cbdd8fb0ad98cf452f5b25c855a49b43edfc8688886646ceba5c";
+constexpr char kOracleSha256[] = "38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05";
 
 // --------------------------------------------------------------------------------------------- synthetic source
 constexpr uint32_t D = 3072;           // embedding_length; select_tcc_layout takes the swizzled branch for C/2 and C

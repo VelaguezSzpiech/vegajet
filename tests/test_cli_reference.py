@@ -171,8 +171,10 @@ def code_model():
             env |= set(re.findall(r'\bkEnvVar\s*=\s*"([A-Z0-9_]+)"', t))
             for name, ch in re.findall(r'getenv\(\s*"([A-Z0-9_]+)"\s*\)\s*\[0\]\s*==\s*\'(.)\'', t):
                 values.setdefault(name, set()).add(ch)
+            # A non-literal getenv(name) is fine only when the file names that variable literally too (e.g. a comment
+            # `// VEGAJET_PACK: ...`): the check still knows which variable the code reads.
             for name in re.findall(r'getenv\(\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)', t):
-                if name.split("::")[-1] != "kEnvVar":
+                if name.split("::")[-1] != "kEnvVar" and not re.search(r'//[^\n]*"[A-Z0-9_]*%s[A-Z0-9_]*"' % re.escape(name), t):
                     opaque.append("%s: getenv(%s)" % (f.relative_to(ROOT), name))
     m["env"], m["env_opaque"], m["env_values"] = env, opaque, values
     for path in list(EXIT_SECTIONS) + ["cli/main.cpp"]:

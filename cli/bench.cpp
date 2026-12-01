@@ -66,7 +66,7 @@ void usage(const char* cmd) {
                 "                    [--draft-model F] [--mask-embedding F] [--dflash-k 1..15] [--dflash-p-min P]\n"
                 "  Diagnostics:      [--profile-stages] [--pp-stages] [--ar-timeline] [--dot8-ab] [--ab-no-prepush]\n"
                 "                    [--dump-hidden FILE] [--dump-logits FILE] [--dump-tokens FILE] [--gdn-state-dump FILE] [--prefill-seq]\n"
-                "                    [--interactive] [--interactive-fifo PATH] [--sweep \"VAR_A ; VAR_B\"]\n"
+                "                    [--interactive] [--interactive-fifo PATH] [--sweep \"VAR_A ; VAR_B\"] [--pack FILE]\n"
                 "                    [--dump-golden-layers DIR]\n"
                 "                    | --bench-ar [--hsaco-dir DIR] | --bench-gemv [--hsaco-dir DIR]\n"
                 "  GPU selection:    [--gpu IDX[,IDX|A-B]...|all|list] [--cards SPEC] [--hw-profile FILE] (overrides VJ_GPU_DEVICES / VEGAJET_HW_PROFILE)\n"
@@ -108,6 +108,7 @@ void report_summary(const benchjson::Record& r, const std::string& path) {
 
 int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     std::string model_path, draft, mask_embd, prompt, hsaco_dir, dump_hidden, dump_logits, json_out, dump_tokens;
+    std::string pack_path;  // VJ-201 --pack: serve pre-packed weight planes (default: repack from the GGUF)
     std::string interactive_fifo, sweep_spec, dump_golden_layers_dir, report_path, compare_golden;
     std::string hw_profile_path, cards_arg;
     bool interactive = false;
@@ -139,6 +140,7 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         else if (a == "--ctx") { ctx = static_cast<uint32_t>(std::atoi(next().c_str())); ctx_set = true; }
         else if (a == "--reuse") reuse = std::atof(next().c_str());
         else if (a == "--draft" || a == "--draft-model") draft = next();
+        else if (a == "--pack") { pack_path = next(); if (pack_path.empty() || pack_path[0] == '-') { std::fprintf(stderr, "--pack needs a .vjpack file\n"); return 2; } }
         else if (a == "--mask-embedding") mask_embd = next();
         else if (a == "--dflash-k") { const int v = std::atoi(next().c_str()); if (v < 1 || v > 15) { std::fprintf(stderr, "--dflash-k takes 1..15\n"); return 2; } dflash_k = static_cast<uint32_t>(v); }
         else if (a == "--dflash-p-min") dflash_p_min = static_cast<float>(std::atof(next().c_str()));
@@ -564,6 +566,7 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         ornith::OrnithGpuOptions gopt;
         gopt.hsaco_dir       = hsaco_dir;
         gopt.draft_gguf      = draft;
+        gopt.pack_path       = pack_path;
         gopt.mask_embedding_path = mask_embd;
         gopt.dflash_k        = dflash_k;
         gopt.dflash_p_min    = dflash_p_min;
