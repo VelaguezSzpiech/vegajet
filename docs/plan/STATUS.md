@@ -49,7 +49,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key, kernel 6.12–7.0 doctor rule | — |
 | VJ-109 | Done (CPU); GPU compile PASS on rig (2026-12-01) | Presets, lint, `unit-cpu` CI; `gpu-gfx906` preset builds rc=0 with TheRock 7.12 | — |
 | VJ-110 | Done (CPU) | Oracle `ornith_gpu.cpp` frozen by SHA-256 guard (`tools/oracle_freeze.sha256`); 21 staged refs classified in `docs/plan/VJ110_STAGED_BRANCHES.md`; selected sidecars imported behind 5 default-off flags | Hardware oracle capture (rig) |
-| VJ-111 | Ready for gate night (owner) | Checklist + commands in `docs/release/GATES.md` §1; CPU rows via `bash ops/rig_jobs/GATE_NIGHT.sh A` | Owner: run gate A (CPU + MANUAL_RUN J1/J2), then `git tag -s v0.1.3` |
+| VJ-111 | Gate A: CPU rows green (2026-12-01), rig rows recorded | Checklist + commands in `docs/release/GATES.md` §1; `bash ops/rig_jobs/GATE_NIGHT.sh A` exits 0 on the 2026-12-01 branch; A5/A8-A11 MET (rig 2026-12-01) | A7 (clean `--max-drop 1` run; the recorded ~178 tok/s is outside the 175.6 ±1 % band) and A12 (VJ-107 soak) still need the rig; then the integrator's tag (DEC-004) |
 | VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
 
 ## Phase B
@@ -78,7 +78,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-219 | Done (CPU) | Auto serve/bench defaults from the GPU profile + planner (flag > env > auto), `vegajet bench --report/--compare`, VJ-E codes in CLI errors (48 codes) | Real-rig check of the auto defaults via MANUAL_RUN VJ-220 |
 | VJ-220 | Code-complete, awaiting manual rig run | `docs/QUICKSTART.md`, `docs/TROUBLESHOOTING.md`, 13 doc tests, CPU blocks PASS on Debian 12, Ubuntu 24.04, Fedora 41 | MANUAL_RUN VJ-220 (GPU half) |
 | VJ-221 | Code-complete, awaiting manual rig run | OpenAPI, MIT client, C ABI draft, tested recipes | MANUAL_RUN VJ-221 |
-| VJ-222 | Ready for gate night (owner) | `docs/release/GATES.md` §2, `GATE_NIGHT.sh B`, draft `docs/release/NOTES_v0.2.0.md` | Owner: gate B after rig results, PR #9/#10 decisions, tag `v0.2.0` |
+| VJ-222 | Gate B: CPU rows green (2026-12-01), four rig/owner rows open | `docs/release/GATES.md` §2, `GATE_NIGHT.sh B` (B1/B2/B3/B4/B4b MET), draft `release/docs/NOTES_v0.2.0.md` | B5 UI acceptance, B7 advisor accuracy, B8 Windows LAN run, B9 three-distro token; then the integrator's version bump + tag (DEC-009/DEC-004) |
 
 ## Phase C / D
 
@@ -97,12 +97,12 @@ Running it about once a day keeps GPU regressions small.
 | VJ-305 | Code-complete (CPU), awaiting kernel | Weight-major union MoE schedule `core/moe_persistent_plan.*`, bit-exact CPU reference vs token-major, balance + bytes tests | HIP kernel (needs upstream clang toolchain), rig A/B `VJ-305.sh` |
 | VJ-306 | Code-complete (CPU), awaiting GPU refill path | Decayed hot-expert promoter with hysteresis + budget, leased sealed-ledger swaps, AutoCut CPU integration; Zipf +44 pp hit rate, uniform 0 churn | GPU DMA/repack refill + rig A/B `VJ-306.sh` |
 | VJ-310 | Code-complete (scripts), awaiting hardware | Windows qualification script + offline rejection tests, MANUAL_RUN skip `hw:radeon-vii-windows` | Radeon VII on Windows (owner) |
-| VJ-313 | Ready for gate night (owner) | `docs/release/GATES.md` §3, `GATE_NIGHT.sh C`, draft `docs/release/NOTES_v0.3.0.md` | Owner: gate C after rig/hardware rows, tag `v0.3.0` |
+| VJ-313 | Ready for gate night | `docs/release/GATES.md` §3, `GATE_NIGHT.sh C`, draft `docs/release/NOTES_v0.3.0.md` | Gate C after the rig/hardware rows; the integrator tags `v0.3.0` (DEC-004) |
 | VJ-400 | Code-complete (CPU), awaiting manual rig run | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner, generation-checked upload leases, DDR OffloadBackend bit-exact vs CPU reference | MANUAL_RUN loader bandwidth + GPU upload on the rig |
 | VJ-401 | Code-complete (CPU), awaiting RoCE NICs | `RoceTransport` over dlopen'ed libibverbs, fake-verbs conformance suite, VJ-E0049..0052 | 2-host RoCEv2 allreduce <6 us (`hw:roce-nics`) |
 | VJ-402 | Code-complete (CPU), awaiting 2-node run | `--role prefill|decode|both`, 48 B `kv_ship` manifest with CRC-32C, KV page shipping over `pp::Link` into the radix cache (use-after-free fixed) | Serve flag that ships KV + 2-node GPU run |
 | VJ-403 | Code-complete (CPU); VJ-403-devices PASS on rig (2026-12-01) | `libvegajet-kfd` C ABI (`include/vegajet/kfd.h`), hidden visibility, version script `VEGAJET_KFD_1`, nm + abidiff ABI gates, C consumer | Real-KFD build in MANUAL_RUN, tag `sdk-v1` |
-| VJ-404 | Ready for gate night (owner) | `docs/release/GATES.md` §4, `GATE_NIGHT.sh rc`, draft `docs/release/NOTES_v1.0-rc.md` | Owner: rc gate after VJ-400/402/403 rig rows, tag `v1.0-rc` |
+| VJ-404 | Ready for gate night | `docs/release/GATES.md` §4, `GATE_NIGHT.sh rc`, draft `docs/release/NOTES_v1.0-rc.md` | rc gate after the VJ-400/402/403 rig rows; the integrator tags `v1.0-rc` (DEC-004) |
 
 ## Checks run on this branch (CPU)
 

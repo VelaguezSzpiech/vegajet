@@ -744,14 +744,18 @@ manual driver step. Test the three distros named in the release notes, not a fou
 **8. Evidence bundle and tag**
 
 ```bash
-mkdir -p gate-evidence
-cp ci-report.json gate.json gate-doctor.json gate-evidence/
-sha256sum gate-evidence/* > gate-evidence/SHA256SUMS
+# after the 2026-12-01 owner decision (docs/NEEDS_DECISION.md DEC-004) the integrator cuts the tag,
+# but only once every row above has an artifact in the bundle:
+python3 tools/gate_evidence.py --gate B --rig-results <rig-results> \
+    --ci-report ci-report.json --gate-night gate-night/B --version 0.2.0 \
+    --extra gate.json:B6 --extra gate-doctor.json:B6-preflight --allow-missing B5 --allow-missing B7 \
+    --allow-missing B8 --allow-missing B9
+python3 tools/gate_evidence.py --verify gate-evidence/B     # sums, unlisted files, leaks
 git status --porcelain          # must be empty
-git tag -s v0.2.0 -m "VegaJet v0.2.0 Plug & Play"
+git tag -a v0.2.0 -m "VegaJet v0.2.0 Plug & Play"
 ```
 
-The tag push and the release publication are the owner's action; a lane never pushes. Attach `gate-evidence/`,
+The integrator pushes the tag and publishes the release; a lane never pushes. Attach `gate-evidence/B/`,
 the Windows exe and its checksum, and the release notes to the draft release.
 
 ### 3.3 Failure handling

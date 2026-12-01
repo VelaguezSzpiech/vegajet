@@ -175,16 +175,16 @@ case $GATE in
         note_row gpu-matrix RIG "MANUAL_RUN J2: TP 1,2,3, --max-drop 1, 129/129, 0 B spill"
         note_row ecc-power RIG "MANUAL_RUN J1/J2: 0 UE/DE, power/thermal inside limits"
         note_row prerequisite-evidence RIG "VJ-107 is code-complete (CPU): its 10k-dispatch soak + power-under-load run (MANUAL_RUN) is what A12 still needs"
-        note_row tag OWNER "git tag -s v0.1.3 after A5-A13 are green"
+        note_row tag INTEGRATOR "integrated tag after A5-A13 are green or downgraded in release/ALPHA_NOTES.md, gate-evidence/A verified"
         ;;
     B)
-        note_row version-bump OWNER "project(VegaJet VERSION 0.2.0), CHANGELOG.md, NOTES_v0.2.0.md"
+        note_row version-bump INTEGRATOR "release commit: project(VegaJet VERSION 0.2.0), CHANGELOG.md, release/docs/NOTES_v0.2.0.md"
         note_row ui-acceptance OWNER "ten scripted browser steps, LAN box"
         note_row gpu-matrix RIG "MANUAL_RUN J2: TP 1,2,3 + preflight, --max-drop 2"
         note_row advisor-accuracy RIG "VJ-214 report, two models within +-10%"
         note_row windows-client RIG "CI artifacts + one LAN run, exe SHA-256"
         note_row install-3-distros RIG "./vegajet setup on the three named distros"
-        note_row tag OWNER "git tag -s v0.2.0 after all rows are green"
+        note_row tag INTEGRATOR "integrated tag after every row is green or named in the notes, gate-evidence/B verified"
         ;;
     C)
         note_row commit-gate RIG "tools/vj_commit_gate.sh needs the GPU build (TheRock 7.12)"
@@ -192,7 +192,7 @@ case $GATE in
         note_row gpu-regression RIG "ci_regression.py --gpu-matrix 1,2,3 --vegajet build-gpu/vegajet --report results/regression.json"
         note_row perf-1pct RIG "fast_bench.sh --tp 3, no drop > 1% vs v0.2.0"
         note_row item-table OWNER "VJ-302..311 green or flagged with an issue id"
-        note_row tag OWNER "git tag -s v0.3.0"
+        note_row tag INTEGRATOR "integrated tag after the checklist is green"
         ;;
     rc)
         note_row gpu-build RIG "second build of the matrix needs the GPU toolchain"
@@ -202,8 +202,8 @@ case $GATE in
         note_row ecc RIG "0 UE / 0 DE across six RAS blocks"
         note_row capacity-disagg RIG "vj_capacity_bench, vj_disagg_bench 200 requests"
         note_row transport RIG "2-node AR matrix (ops/rig_jobs/VJ-401.sh)"
-        note_row docs-sdk OWNER "scorecard-sourced README numbers, sdk-v1 tag, licensing"
-        note_row tag OWNER "git tag -s v1.0-rc"
+        note_row docs-sdk OWNER "scorecard-sourced README numbers, licensing decision (VJ-103)"
+        note_row tag INTEGRATOR "integrated tag after RC1-RC13b, any red stops the sequence"
         ;;
 esac
 
