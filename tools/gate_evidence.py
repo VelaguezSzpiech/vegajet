@@ -156,12 +156,14 @@ def is_private(path_str):
 
 # ------------------------------------------------------------------------------------------------ input walk
 def collect_source(path):
-    """A file -> [path]; a directory -> every regular file inside, sorted, skipping nothing."""
+    """A file -> [path]; a directory -> every regular file inside, sorted. A nested SHA256SUMS is
+    skipped: it describes the *source* tree and would be a stale second verifier inside the bundle."""
     if path.is_file():
         return [path]
     if not path.is_dir():
         return []
-    return sorted(p for p in path.rglob("*") if p.is_file())
+    return sorted(p for p in path.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+
 
 
 def copy_sanitized(src, dest, manifest, root):
