@@ -1,0 +1,31 @@
+{
+  "schema": "vegajet.oracle_source_freeze.v1",
+  "status": "source-frozen; hardware-artifacts-not-captured",
+  "source": {
+    "commit": "74d343c3c9434bbe5edb3500180e06f4523f9e51",
+    "path": "models/ornith/ornith_gpu.cpp",
+    "sha256": "e99785e6a2ee1c6b59328c8e060435037ba0b7518e726c03e4bfe715bdbcb596"
+  },
+  "cpu_sidecar_validation": {
+    "compiler": "GNU C++ 13.3.0",
+    "generator": "Ninja",
+    "build_type": "Release",
+    "VEGAJET_CPU_ONLY": true,
+    "build_parallelism": 2,
+    "float_contract": "off",
+    "staged_options_default": "OFF",
+    "staged_options_tested": "all OFF; all ON"
+  },
+  "hardware_oracle_capture": {
+    "compiler": null,
+    "build_options": null,
+    "module_sha256": null,
+    "model_sha256": null,
+    "tokenizer_metadata": null,
+    "input_ids": null,
+    "generation_settings": null,
+    "actual_kernel_choices_by_M": null,
+    "numerical_environment": null,
+    "parity_evidence": null
+  }
+}
