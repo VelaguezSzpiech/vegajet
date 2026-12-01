@@ -13,6 +13,7 @@
 #include "core/request_scheduler.hpp"
 #include "core/server.hpp"
 #include "core/server_engine_adapter.hpp"
+#include "core/slim_spec_config.hpp"
 #include "core/spec_suffix_wire.hpp"
 #include "core/tool_call_parser.hpp"
 
@@ -20,6 +21,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <memory>
+#include <stdexcept>
 
 namespace vegajet::cli {
 
@@ -61,17 +63,20 @@ void print_serve_usage(std::FILE* f) {
                  "Usage: vegajet serve <model-file>|--model FILE [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--ctx T]\n"
                  "                     [--slots N] [--hsaco-dir DIR] [--dry-run] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
-                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--spec off|suffix|auto]\n"
+                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--spec off|suffix|auto|slimspec]\n"
                  "          [--role both|prefill|decode]\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
-                 "          [--request-log FILE] [--metrics-hw]\n"
+                 "          [--request-log FILE] [--metrics-hw] [--spec-slimspec FILE]\n"
                  "  --gpu       GPUs this process may use (positions in `vegajet serve --gpu list`); overrides VJ_GPU_DEVICES\n"
                  "  --slots     concurrent sequences (continuous batching; needs an engine with a batch path, e.g. --mock)\n"
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
                  "  --metrics-hw   add read-only GPU sysfs telemetry (temperatures, power, RAS ECC) to GET /metrics\n"
-                "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides);\n"
+                 "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides),\n"
+                 "              slimspec (SlimSpec draft head on the CPU interpreter; needs --spec-slimspec);\n"
                  "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
+                 "  --spec-slimspec FILE  SlimSpec head sidecar; resolved flag > VJ_SLIMSPEC_WEIGHTS > the\n"
+                 "              `spec_slimspec_weights` config key\n"
                  "  --dry-run      print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, then exit 0\n"
                  "  --role      node role in a disaggregated prefill/decode pair: both (default), prefill (hand the KV\n"
                  "              off after the first token), decode (wait for a shipped prefix, never prefill);\n"
@@ -108,6 +113,7 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--ctx") { if (!value(v) || !parse_uint(v, 256, 1u << 20, n)) return fail("--ctx takes 256..1048576"); c.ctx = static_cast<uint32_t>(n); c.ctx_given = true; }
         else if (a == "--hsaco-dir") { if (!value(c.hsaco_dir)) return fail("--hsaco-dir needs a directory"); }
         else if (a == "--request-log") { if (!value(c.request_log) || c.request_log.empty()) return fail("--request-log needs a file"); }
+        else if (a == "--spec-slimspec") { if (!value(c.spec_slimspec) || c.spec_slimspec.empty()) return fail("--spec-slimspec needs a head file"); }
         else if (a == "--metrics-hw") c.metrics_hw = true;
         else if (a == "--dry-run") c.dry_run = true;
         else if (a == "--chat-format") {
@@ -349,10 +355,44 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         }
         // VJ-302: install the suffix drafter on the batch speculation seam. The target verifies every draft, so
         // the reply is identical with --spec on and off; the governor only decides how many tokens to propose.
-        if (c.spec != "off") {
+        // VJ-303: SlimSpec draft head on the CPU interpreter. The head is loaded and validated here; attaching it
+        // needs the frozen engine's draft hook (hidden states), so this path plans and reports only.
+        if (c.spec == "slimspec") {
+            draft::SlimSpecLayers layers;
+            layers.flag.weights = c.spec_slimspec;
+            if (const char* from_env = std::getenv("VJ_SLIMSPEC_WEIGHTS")) layers.env.weights = from_env;
+            if (const char* mode_env = std::getenv("VJ_SLIMSPEC_MODE")) layers.env.mode = mode_env;
+            layers.file.weights = c.spec_slimspec_weights;
+            draft::SlimSpecConfig sel;
+            std::string why;
+            if (!draft::resolve_slim_spec(layers, sel, &why)) {
+                std::fprintf(stderr, "[vegajet] --spec slimspec: %s\n", why.c_str());
+                return 2;
+            }
+            try {
+                const draft::SlimHead head = draft::SlimHead::load(sel.weights);
+                std::printf("[vegajet] slimspec head: k=%u d=%u r=%u V=%u (%llu B F16, full head %llu B F32), "
+                            "weights from %s, loop %s\n",
+                            head.positions(), head.spec().hidden, head.rank(), head.spec().vocab,
+                            static_cast<unsigned long long>(draft::slim_head_sidecar_bytes(head.spec())),
+                            static_cast<unsigned long long>(draft::slim_head_full_bytes(head.spec())),
+                            draft::slim_spec_source_name(sel.weights_source), draft::head_mode_name(sel.mode));
+            } catch (const std::invalid_argument& e) {
+                std::fprintf(stderr, "[vegajet] slimspec head %s: %s\n", sel.weights.c_str(), e.what());
+                return 1;
+            }
+            if (c.mock)
+                std::fprintf(stderr,
+                             "[vegajet] note: --spec slimspec validated the head; the mock batch path has no "
+                             "hidden-state hook, so no drafts are proposed\n");
+            else
+                std::fprintf(stderr,
+                             "[vegajet] note: --spec slimspec needs the frozen engine's draft hook (hidden states) "
+                             "plus a trained head; serving unchanged\n");
+        } else if (c.spec != "off") {
             spec::SpecMode mode = spec::SpecMode::kOff;
             if (!spec::parse_spec_mode(c.spec, mode)) {
-                std::fprintf(stderr, "[vegajet] --spec takes off|suffix|auto\n");
+                std::fprintf(stderr, "[vegajet] --spec takes off|suffix|auto|slimspec\n");
                 return 2;
             }
             if (!c.mock) {

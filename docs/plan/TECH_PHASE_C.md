@@ -394,6 +394,25 @@ Hybrid tok/s ≥ 1.03× (SlimSpec alone), ≥ 1.06× (DSpark on prose), and D-Lo
 https://docs.vllm.ai/projects/speculators/en/latest/user_guide/algorithms/dspark/ · https://arxiv.org/abs/2610.07659 ·
 https://arxiv.org/abs/2608.02989
 
+### 2.8 Done in branch `p/vj303` (CPU; rig jobs listed, not run)
+
+| Item | Where | State |
+|---|---|---|
+| C303-1 sidecar codec + IR head | `core/draft_sidecar.{hpp,cpp}`, `core/slim_head.{hpp,cpp}`, `tests/test_slim_head.cpp` | Done. Format `VJSLIMH1`: ASCII header (`version/dtype/hidden/ffn/rank/vocab/positions/vocab_sha256/tensors`) + F16 `w1[f*d]`, `w2[r*f]`, `u[V*r]`. The head is a 5-node IR graph (Linear·SiLU·Linear·Linear·Softmax) on `ir/cpu.cpp`, digit-for-digit equal to `SlimHead::ref_logits`; a hand-set copy head reproduces the fixture transition. |
+| C303-3 DSpark/D-Loop policy | `core/draft_schedule.{hpp,cpp}`, `tests/test_draft_schedule.cpp` | Done as a pure function: `plan_schedule(acceptance, cfg, cost)` → `{n_par, n_seq, loops}`; warm width below `min_samples`, tail below `seq_below`, second pass only above `min_loop_gain`. `plan_cycle` keeps a confidence prefix (p_min inclusive, NaN stops). |
+| C303-2/C303-5 drafter on the seam | `core/slim_drafter.{hpp,cpp}`, `core/slim_spec_config.{hpp,cpp}`, `tests/test_slim_drafter.cpp` | Done on `sched::Drafter` with a `HiddenFn` seam. Through the real `RequestScheduler` + deterministic CPU target: tokens identical for `slim`/`slim_dspark`/`slim_dloop`, accepted drafts > 0 with the copy head (148/148, 164/164). Head file resolves flag > env > file. |
+| C303-7 AcceptMoE opt-in | `core/acceptmoe_budget.hpp`, `tests/test_acceptmoe_budget.cpp` | Done. Default `off` (and `commitment == 0`) returns `top_k` at weight 1.0, i.e. `plain_equivalent`; opt-in shrinks monotonically with reach probability, floored/capped; `[lossy]` banner for `budget`/`commit`. |
+| CLI | `cli/serve_cmd.cpp`, `core/config.cpp`, `release/docs/CLI_REFERENCE.md` | `--spec slimspec` + `--spec-slimspec FILE` (env `VJ_SLIMSPEC_WEIGHTS`, `VJ_SLIMSPEC_MODE`, file key `spec_slimspec_weights`). Default off; validates the head (exit 2 without a file, 1 when unreadable) and reports the plan. It proposes nothing until the hidden-state hook exists. |
+| Rig | `ops/rig_jobs/VJ-303.sh`, `ops/rig_jobs/MANUAL_RUN.sh` | Job A = the four CPU checks on the node. Job B (Ornith A/B) gated on `VJ303_HOOK=1` + `VJ303_HEAD`; `MANUAL_RUN.sh` carries the SKIP line. |
+
+**Not done here:** the trained sidecar (`tools/slim_head_fit.py`), `ops/kernels/vj_slim_head.hip` + gates, the engine
+attach in `models/ornith/ornith_gpu.cpp` (frozen oracle), `cli/bench.cpp --draft-mode`, and the `PackFormat`/`Plan`
+contract fields.
+
+**Next step:** C303-3 (`tools/slim_head_fit.py`) to produce one SVD-init sidecar for Ornith's drafter, then C303-2
+(the HIP gemv) against `SlimHead::ref_logits`; attach the head in the frozen engine only after both pass, and run
+`ops/rig_jobs/VJ-303.sh` job B for the lossless/throughput gate.
+
 ---
 
 ## 3. VJ-304 — VJQ3_DOT8 / VJQ2_DOT8 formats + AutoPack integration

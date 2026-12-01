@@ -42,13 +42,13 @@ complete.
 | `--host ADDR` | Server bind address; loopback by default. LAN requires explicit `--host 0.0.0.0`. |
 | `--port N` | Server port, 0..65535; default 8080. |
 | `--api-key KEY` | Optional server bearer key; prefer environment over process-list-visible arguments. |
-| `--spec off\|suffix\|auto` | Speculative draft source for `serve`, default `off`; `VJ_SPEC` and the `spec` file key override it. |
+| `--spec off\|suffix\|auto\|slimspec` | Speculative draft source for `serve`, default `off`; `VJ_SPEC` and the `spec` file key override it. `slimspec` validates the head named by `--spec-slimspec`. |
 | `--role both\|prefill\|decode` | Node role in a disaggregated prefill/decode pair for `serve`, default `both`; `VJ_ROLE` and the `role` file key override it. |
 
 Operational commands initialize common configuration before their own parsers.
 Precedence is environment > CLI > file > defaults (GPU selection retains its
 separate existing precedence below). Help/version are config-independent.
-File fields: `host`, `port`, `api_key`, `log_level`, `spec`, `role`; strings must be double quoted.
+File fields: `host`, `port`, `api_key`, `log_level`, `spec`, `role`, `spec_slimspec_weights`; strings must be double quoted.
 When a key is set every HTTP route requires `Authorization: Bearer KEY`; invalid,
 missing or duplicate authorization headers receive a 401 JSON `VJ_UNAUTHORIZED`
 error. Empty key disables auth. TLS must be provided separately on untrusted networks.
@@ -375,7 +375,8 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | `--reasoning-format F` | `auto` (split `<think>` into `reasoning_content`) or `none`. |
 | `--request-log FILE` | Append one JSON line per request (`ts`, `id`, `status`, `finish`, token counts, `ttft_ms`, `tpot_ms`, `e2e_ms`, `cancelled`); never prompt or reply text. File created 0600. |
 | `--metrics-hw` | Add read-only GPU sysfs telemetry to `GET /metrics`: edge / junction / memory temperature, power, RAS UE / CE counts of umc, sdma, gfx, mmhub, pcie_bif, hdp. |
-| `--spec MODE` | Speculative draft source: `off` (default), `suffix` (always draft from the request's suffix tree and the shared cross-request tree), `auto` (the per-step governor decides). Needs `--slots > 1` on a batch path; the target verifies every draft, so output tokens are identical to `off`. `VJ_SPEC` / `spec` override. |
+| `--spec MODE` | Speculative draft source: `off` (default), `suffix` (always draft from the request's suffix tree and the shared cross-request tree), `auto` (the per-step governor decides), `slimspec` (the SlimSpec draft head, a low-rank F16 sidecar run on the IR CPU interpreter). Needs `--slots > 1` on a batch path; the target verifies every draft, so output tokens are identical to `off`. `VJ_SPEC` / `spec` override. `slimspec` also needs the head file below and, to propose anything, the frozen engine's hidden-state draft hook. |
+| `--spec-slimspec FILE` | SlimSpec head sidecar (magic `VJSLIMH1`, F16 `w1`/`w2`/`u`); resolved per field as flag > `VJ_SLIMSPEC_WEIGHTS` > the `spec_slimspec_weights` config key. Absent: `--spec slimspec` exits 2. Unreadable or inconsistent: exit 1. Only `slimspec` uses it. |
 | `--role ROLE` | Node role: `both` (default: prefill and decode locally), `prefill` (prefill the prompt, sample its first token, hand the KV to a decode node) or `decode` (never prefill: wait for a shipped prefix, then decode). Needs `--slots > 1` on a batch path; without one the server notes it and runs as `both`. `VJ_ROLE` / `role` override. |
 
 `GET /metrics` (always on) serves the Prometheus text format: request / failure / cancellation and token counters,
@@ -462,9 +463,11 @@ Exit codes: 0 replay/help passed, 1 malformed arguments/config/trace, I/O error 
 | `VEGAJET_PORT` | Shared configuration / server | Port 0..65535; overrides CLI and file. |
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
 | `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
-| `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto`; overrides `--spec` and the `spec` file key. |
+| `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto` / `slimspec`; overrides `--spec` and the `spec` file key. |
 | `VJ_ROLE` | Shared configuration / `serve` | Node role `both` / `prefill` / `decode`; overrides `--role` and the `role` file key. |
 | `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
+| `VJ_SLIMSPEC_WEIGHTS` | `serve --spec slimspec` | SlimSpec head sidecar path; overrides the `spec_slimspec_weights` config key and loses to `--spec-slimspec`. |
+| `VJ_SLIMSPEC_MODE` | `serve --spec slimspec` | Draft loop policy `slim` (default; one parallel pass), `slim_dspark` (parallel backbone + sequential tail) or `slim_dloop` (a second pass when the cycle cost model pays). Unknown values are a usage error. |
 | `VEGAJET_CTX` | `plan` / `bench` / `run` auto defaults | Context tokens when `--ctx` is absent; overrides the planner tier. |
 | `VEGAJET_BATCH` | `plan` / `bench` / `run` auto defaults | Prefill chunk when `--prefill-chunk` is absent. |
 | `VEGAJET_KV` | `plan` / `bench` / `run` auto defaults | `f16`, `q8_0` or `q4_0`; overrides the KV dtype recommendation (advisory in this alpha). |
