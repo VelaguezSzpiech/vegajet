@@ -56,7 +56,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-212 | Code-complete, awaiting manual rig run | Blocking `hsaco-upstream` CI (gfx906 + gfx908, upstream clang, minimal HIP shim) with a pinned 113-kernel audit baseline; 4 kernels excluded with documented compiler errors; `ops/rig_jobs/VJ-212-nightly.sh` | MANUAL_RUN VJ-212 audits the TheRock build; fix the 4 excluded kernels (readfirstlane) |
 | VJ-213 | Partial | `vegajet doctor --report`, `vegajet qualify` | Rig steps |
 | VJ-214 | Done (CPU) | `vegajet_fit.py`, Ed25519 catalog signing, `catalog/`, `catalog.yml` | Owner: real public key, secrets |
-| VJ-215 | Partial | `ui/` served on `GET /` and `/ui/*` with strict CSP | Advisor/Plan/Logs JSON routes |
+| VJ-215 | Partial | `ui/` served with strict CSP; JSON routes `/vj/v1/rig`, `/vj/v1/plan`, `/vj/v1/logs` (redacted ring buffer); `/vj/v1/advisor` returns 501 by design | Advisor route after the catalog is served; POST plan shape; CORS wildcard (VJ-108) |
 | VJ-216 | Partial | `client/win/` remote client, `windows.yml` (non-blocking) | First Windows CI run |
 | VJ-217 | Partial | CPack TGZ/DEB/RPM, `tools/hsaco_manifest.py`, AppImage/OCI recipes | Build packages on a GPU build |
 | VJ-218 | Done (CPU) | `vegajet doctor --fix` (dry run default, user-level fixes only), `tools/vegajet_models.py` signed-catalog pull with resume + SHA-256, wizard wiring | Consent prompt for root fixes; `models rm` |
