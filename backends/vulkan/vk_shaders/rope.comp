@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A {
+    float x[];
+};
+// Packed per-token angles, computed from the IR RoPE initialization rules on the host.
+layout(std430, binding = 1) readonly buffer B {
+    float angles[];
+};
+layout(std430, binding = 2) writeonly buffer C {
+    float y[];
+};
+layout(push_constant) uniform Params {
+    uint rows;
+    uint cols;
+    uint aux;
+    uint reserved;
+    float param;
+    uint heads;
+    uint kv_heads;
+    uint tokens;
+    uint offset;
+    uint window;
+    uint flags;
+}
+p;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.rows * p.heads * p.cols) return;
+    uint d = i % p.cols;
+    if (d >= p.aux) {
+        y[i] = x[i];
+        return;
+    }
+    uint pair = p.reserved != 0 ? d % (p.aux / 2) : d / 2;
+    uint first = p.reserved != 0 ? pair : 2 * pair;
+    uint second = p.reserved != 0 ? first + p.aux / 2 : first + 1;
+    uint base = i - d;
+    float angle = angles[(i / (p.heads * p.cols)) * (p.aux / 2) + pair];
+    float c = cos(angle), s = sin(angle);
+    y[i] = (d == first ? x[base + first] * c - x[base + second] * s : x[base + first] * s + x[base + second] * c) *
+           p.param;
+}

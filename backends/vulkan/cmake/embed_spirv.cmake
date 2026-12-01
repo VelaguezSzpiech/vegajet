@@ -4,7 +4,8 @@
 #
 # A missing .spv keeps its slot in kModules as a null entry, so the header always has one slot per
 # vj::vk::Kernel in declaration order.
-set(names gemv_f32 gemv_q8_0 rmsnorm_f32 swiglu softmax)
+set(names gemv_f32 gemv_q8_0 rmsnorm_f32 swiglu softmax
+    elementwise embed rope attention kv_append gemv_q4)
 
 set(body "")
 set(entries "")

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 
 #include <dlfcn.h>
 
@@ -14,15 +15,23 @@ constexpr uint32_t kApiVersion10 = (1u << 22);
 constexpr uint32_t kWorkgroupLanes = 64; // gfx906 is wave64-only
 constexpr size_t kKernelCount = static_cast<size_t>(Kernel::Count);
 
-uint32_t groups_for(uint32_t items, uint32_t lanes) { return (items + lanes - 1) / lanes; }
+uint32_t groups_for(uint32_t items, uint32_t lanes) {
+    return (items + lanes - 1) / lanes;
+}
 } // namespace
 
-bool shaders_embedded() { return VJ_VK_SPIRV_EMBEDDED != 0; }
-const char* shader_tool() { return VJ_VK_SHADER_TOOL; }
+bool shaders_embedded() {
+    return VJ_VK_SPIRV_EMBEDDED != 0;
+}
+const char* shader_tool() {
+    return VJ_VK_SHADER_TOOL;
+}
 
 Backend::Backend() = default;
 
-Backend::~Backend() { shutdown(); }
+Backend::~Backend() {
+    shutdown();
+}
 
 bool Backend::fail(const std::string& why) {
     if (error_.empty()) error_ = why;
@@ -80,7 +89,10 @@ bool Backend::init() {
     for (auto candidate : devices) {
         std::memset(properties_storage, 0, sizeof(properties_storage));
         fn_.GetPhysicalDeviceProperties(candidate, properties);
-        if (properties->deviceType == api::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { physical_ = candidate; break; }
+        if (properties->deviceType == api::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            physical_ = candidate;
+            break;
+        }
         if (properties->deviceType == api::VK_PHYSICAL_DEVICE_TYPE_CPU) physical_ = candidate;
     }
     std::memset(properties_storage, 0, sizeof(properties_storage));
@@ -141,8 +153,7 @@ bool Backend::init() {
         return fail("vkAllocateCommandBuffers failed");
     api::VkFenceCreateInfo fence_info{};
     fence_info.sType = api::VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    if (fn_.CreateFence(device_, &fence_info, nullptr, &fence_) != api::VK_SUCCESS)
-        return fail("vkCreateFence failed");
+    if (fn_.CreateFence(device_, &fence_info, nullptr, &fence_) != api::VK_SUCCESS) return fail("vkCreateFence failed");
 
     api::VkDescriptorSetLayoutBinding bindings[3] = {};
     for (uint32_t i = 0; i < 3; ++i) {
@@ -214,10 +225,11 @@ bool Backend::ensure_pipeline(Kernel kernel) {
     pipeline_info.sType = api::VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     pipeline_info.stage = stage;
     pipeline_info.layout = pipeline_layout_;
-    const api::VkResult created = fn_.CreateComputePipelines(device_, 0, 1, &pipeline_info, nullptr,
-                                                            &pipelines_[index]);
+    const api::VkResult created =
+        fn_.CreateComputePipelines(device_, 0, 1, &pipeline_info, nullptr, &pipelines_[index]);
     fn_.DestroyShaderModule(device_, module, nullptr);
-    if (created != api::VK_SUCCESS) return fail(std::string("vkCreateComputePipelines failed for ") + kernel_name(kernel));
+    if (created != api::VK_SUCCESS)
+        return fail(std::string("vkCreateComputePipelines failed for ") + kernel_name(kernel));
 
     api::VkDescriptorSetAllocateInfo allocate_info{};
     allocate_info.sType = api::VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -236,8 +248,7 @@ bool Backend::create_buffer(const void* data, uint64_t bytes, Buffer& out) {
     info.size = size;
     info.usage = api::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     info.sharingMode = api::VK_SHARING_MODE_EXCLUSIVE;
-    if (fn_.CreateBuffer(device_, &info, nullptr, &out.handle) != api::VK_SUCCESS)
-        return fail("vkCreateBuffer failed");
+    if (fn_.CreateBuffer(device_, &info, nullptr, &out.handle) != api::VK_SUCCESS) return fail("vkCreateBuffer failed");
     api::VkMemoryRequirements requirements{};
     fn_.GetBufferMemoryRequirements(device_, out.handle, &requirements);
     const int type = memory_type(requirements.memoryTypeBits,
@@ -277,8 +288,7 @@ void Backend::destroy_buffer(Buffer& buffer) {
     buffer.bytes = 0;
 }
 
-bool Backend::dispatch(Kernel kernel, Buffer& a, Buffer& b, Buffer& c, uint32_t groups,
-                       const PushParams& params) {
+bool Backend::dispatch(Kernel kernel, Buffer& a, Buffer& b, Buffer& c, uint32_t groups, const PushParams& params) {
     auto index = static_cast<size_t>(kernel);
     if (!ensure_pipeline(kernel)) return false;
 
@@ -439,7 +449,8 @@ void Backend::shutdown() {
             if (pipeline) fn_.DestroyPipeline(device_, pipeline, nullptr);
             pipeline = 0;
         }
-        for (auto& set : descriptor_sets_) set = 0;
+        for (auto& set : descriptor_sets_)
+            set = 0;
         if (descriptor_pool_) fn_.DestroyDescriptorPool(device_, descriptor_pool_, nullptr);
         descriptor_pool_ = 0;
         if (pipeline_layout_) fn_.DestroyPipelineLayout(device_, pipeline_layout_, nullptr);
@@ -468,4 +479,84 @@ void Backend::shutdown() {
     error_.clear();
 }
 
+bool Backend::run(Kernel kernel, const void* a_data, uint64_t a_bytes, const void* b_data, uint64_t b_bytes, void* y,
+                  uint64_t y_bytes, uint32_t invocations, const PushParams& params) {
+    if (!available() || !invocations || !a_bytes || !b_bytes || !y_bytes) return fail("invalid dense dispatch");
+    Buffer a, b, c;
+    bool ok = create_buffer(a_data, a_bytes, a) && create_buffer(b_data, b_bytes, b) &&
+              create_buffer(nullptr, y_bytes, c) && dispatch(kernel, a, b, c, (invocations - 1) / 64 + 1, params);
+    if (ok) std::memcpy(y, c.mapped, y_bytes);
+    destroy_buffer(c);
+    destroy_buffer(b);
+    destroy_buffer(a);
+    return ok;
+}
+bool Backend::elementwise(const std::vector<float>& a, const std::vector<float>& b, std::vector<float>& y, bool mul) {
+    if (a.empty() || b.empty() || a.size() > UINT32_MAX || a.size() % b.size()) return fail("elementwise dimensions");
+    y.resize(a.size());
+    PushParams p{uint32_t(a.size()), uint32_t(b.size()), uint32_t(mul)};
+    return run(Kernel::Elementwise, a.data(), a.size() * 4, b.data(), b.size() * 4, y.data(), y.size() * 4, p.rows, p);
+}
+bool Backend::embed(const std::vector<uint32_t>& ids, const std::vector<float>& w, std::vector<float>& y,
+                    uint32_t vocab, uint32_t width) {
+    if (!vocab || !width || ids.empty() || uint64_t(vocab) * width != w.size() || ids.size() > UINT32_MAX / width)
+        return fail("embedding dimensions");
+    for (auto id : ids)
+        if (id >= vocab) return fail("embedding token out of range");
+    y.resize(ids.size() * width);
+    PushParams p{uint32_t(ids.size()), width};
+    return run(Kernel::Embed, ids.data(), ids.size() * 4, w.data(), w.size() * 4, y.data(), y.size() * 4,
+               uint32_t(y.size()), p);
+}
+bool Backend::rope(const std::vector<float>& x, const std::vector<float>& angles, std::vector<float>& y, uint32_t rows,
+                   uint32_t heads, uint32_t width, uint32_t rotary, bool split) {
+    if (!rows || !heads || !width || !rotary || rotary % 2 || rotary > width ||
+        uint64_t(rows) * heads * width != x.size() || x.size() > UINT32_MAX ||
+        uint64_t(rows) * (rotary / 2) != angles.size())
+        return fail("rope dimensions");
+    y.resize(x.size());
+    PushParams p{rows, width, rotary, uint32_t(split), 1};
+    p.heads = heads;
+    return run(Kernel::Rope, x.data(), x.size() * 4, angles.data(), angles.size() * 4, y.data(), y.size() * 4,
+               uint32_t(y.size()), p);
+}
+bool Backend::attention(const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v,
+                        std::vector<float>& y, uint32_t rows, uint32_t heads, uint32_t kh, uint32_t width,
+                        uint32_t tokens, uint32_t offset, float scale, bool causal, uint32_t window,
+                        const std::vector<float>& sinks) {
+    if (!rows || !heads || !kh || heads % kh || !width || !tokens || offset > tokens || rows > tokens - offset ||
+        uint64_t(rows) * heads * width != q.size() || uint64_t(tokens) * kh * width != k.size() ||
+        k.size() != v.size() || q.size() > UINT32_MAX || k.size() > UINT32_MAX / 2 ||
+        (!sinks.empty() && sinks.size() != heads) || !(scale > 0) || !std::isfinite(scale) || (window && !causal))
+        return fail("attention dimensions/parameters");
+    std::vector<float> kv = k;
+    kv.insert(kv.end(), v.begin(), v.end());
+    kv.insert(kv.end(), sinks.begin(), sinks.end());
+    y.resize(q.size());
+    PushParams p{rows, width, 0, 0, scale};
+    p.heads = heads;
+    p.kv_heads = kh;
+    p.tokens = tokens;
+    p.offset = offset;
+    p.window = window;
+    p.flags = uint32_t(causal) | (sinks.empty() ? 0 : 2);
+    return run(Kernel::Attention, q.data(), q.size() * 4, kv.data(), kv.size() * 4, y.data(), y.size() * 4,
+               uint32_t(y.size()), p);
+}
+bool Backend::kv_append(const std::vector<float>& old_data, const std::vector<float>& new_data, std::vector<float>& y) {
+    if (new_data.empty() || old_data.size() > UINT32_MAX || new_data.size() > UINT32_MAX - old_data.size())
+        return fail("cache dimensions");
+    y.resize(old_data.size() + new_data.size());
+    PushParams p{uint32_t(old_data.size()), uint32_t(new_data.size())};
+    float dummy = 0;
+    return run(Kernel::KvAppend, old_data.empty() ? &dummy : old_data.data(), std::max(size_t(1), old_data.size()) * 4,
+               new_data.data(), new_data.size() * 4, y.data(), y.size() * 4, uint32_t(y.size()), p);
+}
+bool Backend::gemv_q4(const std::vector<uint8_t>& blocks, const float* x, float* y, uint32_t rows, uint32_t cols,
+                      uint32_t format) {
+    if (!rows || !cols || cols % 32 || format > 2 || uint64_t(rows) * (cols / 32) * 20 != blocks.size())
+        return fail("Q4 dimensions/format");
+    PushParams p{rows, cols, format};
+    return run(Kernel::GemvQ4, blocks.data(), blocks.size(), x, uint64_t(cols) * 4, y, uint64_t(rows) * 4, rows, p);
+}
 } // namespace vj::vk

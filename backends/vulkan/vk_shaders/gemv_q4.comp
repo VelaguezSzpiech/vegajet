@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A {
+    uint packed[];
+};
+layout(std430, binding = 1) readonly buffer B {
+    float x[];
+};
+layout(std430, binding = 2) writeonly buffer C {
+    float y[];
+};
+layout(push_constant) uniform Params {
+    uint rows;
+    uint cols;
+    uint aux;
+    uint reserved;
+    float param;
+    uint heads;
+    uint kv_heads;
+    uint tokens;
+    uint offset;
+    uint window;
+    uint flags;
+}
+p;
+uint byte_at(uint offset) {
+    return (packed[offset / 4] >> (8 * (offset % 4))) & 255u;
+}
+void main() {
+    uint row = gl_GlobalInvocationID.x;
+    if (row >= p.rows) return;
+    float acc = 0;
+    for (uint block = 0; block < p.cols / 32; ++block) {
+        // Canonical block upload: fp16 d, fp16 m, then 16 code bytes.
+        uint off = (row * (p.cols / 32) + block) * 20;
+        vec2 dm = unpackHalf2x16(packed[off / 4]);
+        for (uint j = 0; j < 32; ++j) {
+            uint code;
+            if (p.aux == 1)
+                code = (byte_at(off + 4 + j / 2) >> (4 * (j % 2))) & 15u;
+            else
+                code = (byte_at(off + 4 + j % 16) >> (j < 16 ? 0 : 4)) & 15u;
+            float w;
+            if (p.aux == 1)
+                w = dm.x * float(int(code >= 8 ? code - 16 : code));
+            else if (p.aux == 0)
+                w = dm.x * float(int(code) - 8);
+            else
+                w = dm.x * float(code) + dm.y;
+            acc += w * x[block * 32 + j];
+        }
+    }
+    y[row] = acc;
+}

@@ -59,6 +59,8 @@ jobs:
         run: cmake -S client/win -B build-msvc -A x64 -DVEGAJET_REMOTE_WERROR=ON
       - name: Build
         run: cmake --build build-msvc --config Release --target vegajet_remote
+      - name: VJ-310 qualification script offline evidence checks (no GPU claim)
+        run: python tests/test_vj310_script.py pwsh ops/rig_jobs/VJ-310.ps1 build-msvc
       - name: Version
         run: build-msvc/Release/vegajet.exe --version
       - name: Mock-server test (Winsock path, no GPU)
