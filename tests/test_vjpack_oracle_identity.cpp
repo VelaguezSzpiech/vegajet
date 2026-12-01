@@ -46,8 +46,8 @@ constexpr uint32_t SSM_STATE = 64, SSM_GROUPS = 2, SSM_V_HEADS = 4;
 constexpr uint32_t VOCAB = 512, FF_EXP = 3072;  // 32 rows per 32-unit: 256 vocab rows / 1536 ff rows per rank at tp=2
 // Source rows each rank's row map addresses: attn_qkv is 3 x k-groups x state per rank, attn_gate is one row
 // per value head (2 per k group at tp=2), and ssm_alpha/ssm_beta are indexed by head id 0..nk-1 (:1775-1776).
-constexpr uint32_t GDN_QKV_ROWS = 3u * SSM_GROUPS * SSM_STATE;                        // 384 rows: 3 runs of 128
-constexpr uint32_t GDN_V_ROWS = (SSM_V_HEADS / SSM_GROUPS) * SSM_STATE;               // 128 rows: 2 runs of 64
+constexpr uint32_t GDN_QKV_ROWS = (2u * SSM_GROUPS + SSM_V_HEADS) * SSM_STATE;     // 512 rows: q,k (K*S each) + v (V*S)
+constexpr uint32_t GDN_V_ROWS = SSM_V_HEADS * SSM_STATE;                             // 256 rows: one run of S per V head
 
 struct Rng {
     uint64_t s;
