@@ -111,6 +111,14 @@ step VJ-201-pack-verify "CPU-materialize the real model with the VJ-201 pack; ra
 ok
 skip VJ-201-measure "GPU upload/pack serving adapter not implemented yet (see ops/rig_jobs/VJ-201.sh)"
 
+# ---- VJ-400: CPU/disk loader bandwidth; no GPU queue or device access ----------------------------------
+CUR=VJ-400; echo; echo "=== VJ-400: CPU/disk loader GB/s (no GPU queue) ($(date +%T))"
+cmake --build --preset gpu-gfx906 --target vj_loader_bench -j2 > "$RUN/VJ-400-build.log" 2>&1 \
+    || die "loader build, see $RUN/VJ-400-build.log"
+bash ops/rig_jobs/VJ-400.sh "$B/vj_loader_bench" "$RUN/VJ-400-loader.txt" \
+    || die "loader bandwidth, see $RUN/VJ-400-loader.txt"
+ok
+
 # ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) ------
 if cmake --build --preset gpu-gfx906 --target help 2>/dev/null | grep -q 'test_cpu_ring_backend'; then
     step VJ-208 "cold-expert ring backend tests + host GB/s on the rig CPU"

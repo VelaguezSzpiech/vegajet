@@ -106,6 +106,77 @@ owned), and semver from `sdk-v1`.
   `Matrix`/`Activation`). The GPU never reads activations out of DDR; `host_pinned_arena()` and
   `alloc_userptr_pinned()` exist (`kfd_runtime.cpp:645`) but are used only for AllReduce mailboxes.
 
+### 2.1a Done in branch `p/vj400` (CPU slice)
+
+* `core/row_source.*`: immutable fixed-row model-file view, table-window mmap or
+  O_DIRECT reads into aligned slots. Unaligned tensor offsets use covering reads;
+  short tails/errors retry the logical row via buffered `preadv_full`. Direct mode
+  and source fallbacks are reported, not silently hidden. The file must remain
+  immutable while mapped/in flight; no model parsing or quantization is implied.
+* `core/weight_loader.*`: reuses `offload::HostArena` (2 MiB alignment, best-effort
+  mlock) and the existing raw-syscall `prefetch::IoUringBackend`. Slots are registered
+  once in approximately 2 MiB regions without splitting a row. Registered-region
+  containment selects existing READ_FIXED; unavailable rings use existing inline
+  preadv. No second ring implementation. Fixed slots, bounded prefetch queue,
+  demand priority, completion validation, resident-expert LRU and accounting.
+  Views expire on the next mutating call: this is **not** a GPU upload lease.
+* `core/capacity_plan.*`: internal exact-byte planning API, no SDK/header change.
+  Reuses planner inventory validation, Hamilton sharding and VJ-209 cold ordering.
+  Deterministic hot-first residency (VRAM, DDR, then optional disk), explicit per-card
+  KV/scratch/runtime reserves and host reserve/staging budget. This is a byte-level
+  placement estimate, not tensor-row executable placement or a globally optimal
+  knapsack. Bandwidth inputs are caller-supplied measurements, not probed here.
+  Refuses invalid inventories, dense overflow, exhausted reserves, disk-disabled
+  overflow, unmeasured used tiers, and traffic above RAM_BW/(GPU_BW * 0.85).
+  `capacity_fits` distinguishes byte fit from `accepted()`; any refusal gives zero
+  predicted tok/s. Accepted tok/s is an optimistic bandwidth roofline, not a
+  measured serving, latency or quality promise.
+* Arithmetic: 552e9 * (13/4) / 8 = **224250000000 bytes = 224.25 decimal GB**.
+  **26.11 GiB/card is the eight-card division, not three-card division.** For the
+  three MI50-32 fixture (32 GiB physical/card, explicit 2 GiB/card reserve,
+  4.25 GB dense + 220 synthetic 1 GB experts), VRAM weights are 96.25 GB,
+  DDR weights 128.00 GB and disk 0; host RAM is 256 decimal GB, with a 16 GB
+  reserve and 64 MiB staging window. At uniform expert touches and 850 GB/s/card,
+  40 GB/s DDR: cold fraction 0.581818 > cap 0.0184544, so memory fits but bandwidth
+  **refuses**, with tok/s=0. Synthetic bytes are not a claim about a real model's
+  expert geometry or routing. The eight-card decimal-32-GB fixture separately
+  verifies the original 3.96875 GB/card headroom arithmetic.
+* `tests/test_vj400_loader.cpp`: regular-file and tmpfs byte parity vs independent
+  pread (512 B, 4 KiB, unaligned rows/offsets/tails and 1 MiB rows), direct-error
+  repair, truncation refusal, overflow/invalid geometry, fixed arena/queue/depth,
+  LRU eviction and a 400-route trace (100% ready prefetch hits vs 0% without
+  prefetch). Real registered io_uring plus runtime-degradation test; return 77
+  cleanly skips if setup/registration is refused. `test_vj400_capacity.cpp` checks
+  the arithmetic and 40 card/RAM fixtures plus refusal and unequal-card bounds.
+* CPU verification: Release `-Werror` build, all three `test_vj400_*` tests pass
+  locally (real io_uring available, no skip); existing `planner_unit` and
+  `planner_python_parity` pass. Local synthetic file of 67,108,900 bytes including
+  an unaligned tail: direct registered / forced preadv / mmap bandwidth was
+  0.128 / 0.624 / 0.961 GB/s with four slots; the default 32-slot rig-wrapper
+  smoke recorded 1.018 GB/s. These are VM-local observations, not rig results or
+  a comparison with fio; cache and queue depth materially affect the numbers.
+* `vj_loader_bench --model FILE --load-only [--slots N] [--mmap|--fallback]`
+  reports decimal GB/s, exact bytes including the tail, backend/direct/pinning/
+  registration flags and peak fixed-arena bytes. It is a microbenchmark, not a test.
+  `ops/rig_jobs/VJ-400.sh` runs it against `VEGAJET_MODEL_PATH` with **no GPU queue**;
+  MANUAL_RUN runs it after VJ-201 verification and records `VJ-400-loader.txt`.
+
+Reproduce the CPU gate (only lane targets, `-j2`):
+
+```bash
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane --target test_vj400_loader test_vj400_capacity vj_loader_bench vj_planner_test vj_planner_probe -j2
+ctest --test-dir build-lane -R '^test_vj400_' --output-on-failure
+ctest --test-dir build-lane -R '^planner_(unit|python_parity)$' --output-on-failure
+bash ops/rig_jobs/VJ-400.sh
+```
+
+**Exact next step:** owner runs the CPU/disk job on the rig and records GB/s, then
+D400-4 adds registered upload with explicit downstream slot lifetime, and the
+capacity contract/DDR backend follow after contract approval and CPU-ring merge.
+No CLI serving integration, GPU upload, DDR OffloadBackend, GPU queue run, serving
+parity, ECC or rig-throughput qualification is claimed by this CPU slice.
+
 ### 2.2 Target design
 
 ```

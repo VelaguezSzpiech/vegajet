@@ -17,5 +17,12 @@ struct AutoCutOptions {
 };
 // Same quant/cost solver as solve(). Capacity mode preserves the requested floors
 // and refuses rather than silently cutting or relaxing them. No serving readiness.
+// Shared deterministic hot/cold ordering for estimated and exact-byte capacity
+// planners. Inventory validation belongs to the caller.
+template<class Expert> bool colder_expert(const Expert& a, const Expert& b) {
+    if (a.traffic != b.traffic) return a.traffic < b.traffic;
+    if (a.id.layer != b.id.layer) return a.id.layer < b.id.layer;
+    return a.id.expert < b.id.expert;
+}
 Plan solve_autocut(const ModelBudget&, const HwProfile&, const Options&, const AutoCutOptions&);
 } // namespace vegajet::planning

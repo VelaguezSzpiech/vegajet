@@ -65,9 +65,7 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
             out.error = {ErrorCode::InvalidInput,"Capacity mode needs a complete, unique expert parameter/traffic inventory matching the model budget."};
             return out;
         }
-        std::sort(experts.begin(),experts.end(),[](const auto& a, const auto& b) {
-            return std::tie(a.traffic,a.id.layer,a.id.expert) < std::tie(b.traffic,b.id.layer,b.id.expert);
-        });
+        std::sort(experts.begin(), experts.end(), colder_expert<ExpertCandidate>);
     }
     for (const auto& g : hw.gpus) {
         out.usable_vram_gb += static_cast<double>(g.vram_bytes) / 1e9 - 1.6;
