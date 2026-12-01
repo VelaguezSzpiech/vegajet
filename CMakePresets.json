@@ -49,6 +49,34 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "VEGAJET_GFX_ARCH": "gfx908"
       }
+    },
+    {
+      "name": "hsaco-upstream-gfx906",
+      "displayName": "Upstream clang .hsaco only (gfx906)",
+      "description": "Compile the code objects with llvm.org clang; no ROCm or hipcc. VJ-212.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/hsaco-upstream-gfx906",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VEGAJET_CPU_ONLY": "ON",
+        "VEGAJET_HSACO_ONLY": "ON",
+        "VEGAJET_GFX_ARCH": "gfx906",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "hsaco-upstream-gfx908",
+      "displayName": "Upstream clang .hsaco only (gfx908)",
+      "description": "Compile the code objects with llvm.org clang; no ROCm or hipcc. VJ-212.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/hsaco-upstream-gfx908",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "VEGAJET_CPU_ONLY": "ON",
+        "VEGAJET_HSACO_ONLY": "ON",
+        "VEGAJET_GFX_ARCH": "gfx908",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -70,6 +98,16 @@
     {
       "name": "gpu-gfx908",
       "configurePreset": "gpu-gfx908",
+      "jobs": 2
+    },
+    {
+      "name": "hsaco-upstream-gfx906",
+      "configurePreset": "hsaco-upstream-gfx906",
+      "jobs": 2
+    },
+    {
+      "name": "hsaco-upstream-gfx908",
+      "configurePreset": "hsaco-upstream-gfx908",
       "jobs": 2
     }
   ],

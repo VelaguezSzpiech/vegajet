@@ -47,3 +47,77 @@ jobs:
       - run: cmake --preset gpu-${{ matrix.arch }}
       - name: Compile host and code objects (no device access)
         run: cmake --build --preset gpu-${{ matrix.arch }} --target vegajet vegajet_hsacos
+  # Upstream-clang code objects: no ROCm, no hipcc, no AMD device bitcode. BLOCKING end to end:
+  #   * compile: every vj_add_hsaco() target except VJ212_UPSTREAM_BLOCKED (the four kernels
+  #     clang 21 cannot lower today, each with its exact error in cmake/lanes/vj212.cmake and
+  #     docs/plan/TECH_HARDWARE.md). A target that upstream clang stops compiling fails here.
+  #   * audit: zero-private-segment / VGPR-ceiling / ISA rules against the pinned measured
+  #     findings in ops/hsaco_upstream_baseline.json. Any new finding, any growth, or a
+  #     changed code-object count fails the job; improvements only print (and tighten the pin).
+  # TheRock 7.12 stays the qualification toolchain; this job proves the sources stay
+  # compilable and within budget with a stock llvm.org clang alone.
+  hsaco-upstream:
+    name: hsaco-upstream-${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [gfx906, gfx908]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install upstream LLVM 21 (apt.llvm.org)
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-21 lld-21 llvm-21 clang-tools-21
+          clang-21 --version
+          clang-offload-bundler --version || /usr/lib/llvm-21/bin/clang-offload-bundler --version
+      - name: Configure (upstream clang, no ROCm)
+        run: cmake --preset hsaco-upstream-${{ matrix.arch }}
+      - name: Compile .hsaco code objects (blocking, explicit kernel list)
+        run: cmake --build --preset hsaco-upstream-${{ matrix.arch }} --target hsaco_upstream
+      - name: Audit against the pinned baseline (blocking, no new spill/VGPR/ISA finding)
+        run: |
+          set -o pipefail
+          cmake --build --preset hsaco-upstream-${{ matrix.arch }} --target hsaco_upstream_audit \
+            2>&1 | tee "$RUNNER_TEMP/hsaco-audit-${{ matrix.arch }}.md"
+      - name: Summarize audit
+        if: always()
+        run: |
+          python3 - "${{ matrix.arch }}" <<'PY'
+          import json, sys, pathlib
+          arch = sys.argv[1]
+          path = pathlib.Path(f"build/hsaco-upstream-{arch}/hsaco/{arch}/audit-{arch}.json")
+          if not path.exists():
+              print(f"audit JSON missing: {path}")
+              sys.exit(0)
+          d = json.loads(path.read_text())
+          rows = [k for c in d["code_objects"] for k in c["kernels"]]
+          spill = [k for k in rows if k["private_segment_fixed_size"]]
+          vgpr = [k for k in rows if "VGPR ceiling" in k["failures"]]
+          gate = d.get("gate") or {}
+          print(f"{arch}: {len(d['code_objects'])} code objects, {len(rows)} kernels, "
+                f"{len(spill)} with private segment, {len(vgpr)} over the VGPR ceiling, "
+                f"strict {'PASS' if d.get('strict_ok') else 'FAIL'}, "
+                f"gate {'PASS' if d.get('ok') else 'FAIL'} "
+                f"({gate.get('pinned', 0)} pinned findings, "
+                f"{len(gate.get('regressions', []))} regression(s))")
+          for line in gate.get("regressions", []):
+              print("  regression: " + line)
+          for k in spill:
+              print(f"  spill {k['name']}: {k['private_segment_fixed_size']} B")
+          PY
+      - name: Publish audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hsaco-upstream-${{ matrix.arch }}
+          path: |
+            build/hsaco-upstream-${{ matrix.arch }}/hsaco/${{ matrix.arch }}/audit-${{ matrix.arch }}.json
+            build/hsaco-upstream-${{ matrix.arch }}/hsaco/${{ matrix.arch }}/targets.txt
+            build/hsaco-upstream-${{ matrix.arch }}/hsaco/${{ matrix.arch }}/*.hsaco
+            ${{ runner.temp }}/hsaco-audit-${{ matrix.arch }}.md
+          if-no-files-found: error
