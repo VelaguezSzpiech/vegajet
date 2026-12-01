@@ -60,7 +60,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-216 | Partial | `client/win/` remote client, `windows.yml` (non-blocking) | First Windows CI run |
 | VJ-217 | Code-complete, awaiting manual rig run | CPack TGZ/DEB/RPM (built in ubuntu:22.04 for the glibc floor), `packaging.yml` CI (install test on Debian 12 + Ubuntu 24.04, hsaco bundle with SHA-256 manifest), fixed user unit path | MANUAL_RUN GPU package step; make packaging.yml blocking after first green; AppImage/OCI |
 | VJ-218 | Done (CPU) | `vegajet doctor --fix` (dry run default, user-level fixes only), `tools/vegajet_models.py` signed-catalog pull with resume + SHA-256, wizard wiring | Consent prompt for root fixes; `models rm` |
-| VJ-219 | Partial | `docs/ERRORS.md` + `docs/errors.json` | `vegajet bench`, auto defaults |
+| VJ-219 | Done (CPU) | Auto serve/bench defaults from the GPU profile + planner (flag > env > auto), `vegajet bench --report/--compare`, VJ-E codes in CLI errors (48 codes) | Real-rig check of the auto defaults via MANUAL_RUN VJ-220 |
 | VJ-220 | Code-complete, awaiting manual rig run | `docs/QUICKSTART.md`, `docs/TROUBLESHOOTING.md`, 13 doc tests, CPU blocks PASS on Debian 12, Ubuntu 24.04, Fedora 41 | MANUAL_RUN VJ-220 (GPU half) |
 | VJ-221 | Code-complete, awaiting manual rig run | OpenAPI, MIT client, C ABI draft, tested recipes | MANUAL_RUN VJ-221 |
 | VJ-222 | Plan | Gate checklist in `TECH_UI_WINDOWS_DOCKING.md` | Gate night |
