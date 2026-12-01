@@ -8,6 +8,9 @@ Legend: **Done (CPU)** = implemented, CPU tests pass · **Code-complete, awaitin
 done, the GPU check is a step in `MANUAL_RUN.sh` · **Partial** = first steps implemented · **Plan** = technical
 plan only · **Owner** = needs a human decision. No task is "blocked" on the rig: agents never connect to it.
 
+Continue on your own PC: **`docs/plan/PLAYBOOK_OWNER_PC.md`** (pull, CPU gate, GPU run, gates, decisions,
+lane rules in `docs/plan/LANE_RULES.md`).
+
 ## Manual rig run (owner, one sitting)
 
 ```bash
@@ -34,7 +37,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key, kernel 6.12–7.0 doctor rule | — |
 | VJ-109 | Done (CPU) | Presets, lint, `unit-cpu` CI | GPU compile job: see VJ-212 |
 | VJ-110 | Done (CPU) | Oracle `ornith_gpu.cpp` frozen by SHA-256 guard (`tools/oracle_freeze.sha256`); 21 staged refs classified in `docs/plan/VJ110_STAGED_BRANCHES.md`; selected sidecars imported behind 5 default-off flags | Hardware oracle capture (rig) |
-| VJ-111 | Plan | Gate list in `TECH_PHASE_A_INFRA.md` | Gate night |
+| VJ-111 | Ready for gate night (owner) | Checklist + commands in `docs/release/GATES.md` §1; CPU rows via `bash ops/rig_jobs/GATE_NIGHT.sh A` | Owner: run gate A (CPU + MANUAL_RUN J1/J2), then `git tag -s v0.1.3` |
 | VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
 
 ## Phase B
@@ -63,7 +66,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-219 | Done (CPU) | Auto serve/bench defaults from the GPU profile + planner (flag > env > auto), `vegajet bench --report/--compare`, VJ-E codes in CLI errors (48 codes) | Real-rig check of the auto defaults via MANUAL_RUN VJ-220 |
 | VJ-220 | Code-complete, awaiting manual rig run | `docs/QUICKSTART.md`, `docs/TROUBLESHOOTING.md`, 13 doc tests, CPU blocks PASS on Debian 12, Ubuntu 24.04, Fedora 41 | MANUAL_RUN VJ-220 (GPU half) |
 | VJ-221 | Code-complete, awaiting manual rig run | OpenAPI, MIT client, C ABI draft, tested recipes | MANUAL_RUN VJ-221 |
-| VJ-222 | Plan | Gate checklist in `TECH_UI_WINDOWS_DOCKING.md` | Gate night |
+| VJ-222 | Ready for gate night (owner) | `docs/release/GATES.md` §2, `GATE_NIGHT.sh B`, draft `docs/release/NOTES_v0.2.0.md` | Owner: gate B after rig results, PR #9/#10 decisions, tag `v0.2.0` |
 
 ## Phase C / D
 
@@ -74,30 +77,49 @@ Running it about once a day keeps GPU regressions small.
 | VJ-308 | Code-complete, awaiting image build + rig boot | mkosi recipe `live/`, `tools/live_build.sh`, 34 static tests | Build with mkosi, boot on the rig (SKIP in MANUAL_RUN) |
 | VJ-309 | Code-complete (CPU/lavapipe), awaiting RADV | Vulkan layer + kernels (GEMV f32/Q8_0/Q4, RMSNorm, SwiGLU, softmax, embed, add/mul, RoPE, GQA attention + KV append), IR executor; synthetic dense decoder prefill + 5 decode steps match `ir/cpu.cpp` per tensor | RADV/gfx906 run, model-backed bench |
 | VJ-311 | Code-complete (CPU), awaiting 2-box run | TCP + loopback + RoCE transports, stage scheduler, conformance suite; 2/3-stage IR pipeline (`core/pp/*`, `vj_pp_stage`) bit-exact vs single graph over loopback and TCP, receiver-side `[pp] hop_us`, 2-slot micro-batching | Two-rig run over 10GbE (SKIP in MANUAL_RUN); GPU executor is single-rank |
-| VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
+| VJ-301 | Blocked: hardware (XGMI bridge) | `ops/rig_jobs/VJ-301.sh`; VJ-300 host code is done; MANUAL_RUN skip `VJ-300/301` | Install an XGMI bridge, then run `VJ-301.sh` |
+| VJ-307 | Blocked: hardware (MI100) | `ops/rig_jobs/VJ-307.sh` refuses without gfx908 (rc 77); MANUAL_RUN skip | MI100 card, then MFMA prefill work + qualification |
+| VJ-312 | Blocked: hardware (gfx900) | `ops/rig_jobs/VJ-312.sh` refuses without gfx900 (rc 77); MANUAL_RUN skip | gfx900 card (community), then fallback kernels |
 | VJ-304 | Code-complete (CPU), awaiting GPU kernels | VJQ3/VJQ2_DOT8 formats, AutoPack `plan_sub4()`, `plan --sub4 --write-pack`, sub4 planes in the streaming materializer + `vj_pack_verify`, default-off bandwidth/KLD promotion gate | GPU sub4 kernels, vj-eval quality, measured bandwidth |
 | VJ-303 | Code-complete (CPU), awaiting frozen-engine hook | SlimSpec draft head as IR graph (`VJSLIMH1` sidecar), `sched::Drafter` adapter, `--spec slimspec` (default off), DSpark/D-Loop policy, opt-in AcceptMoE budget; lossless vs spec-off on mock engine | Owner: hidden-state draft hook in the frozen engine; trained head |
 | VJ-305 | Code-complete (CPU), awaiting kernel | Weight-major union MoE schedule `core/moe_persistent_plan.*`, bit-exact CPU reference vs token-major, balance + bytes tests | HIP kernel (needs upstream clang toolchain), rig A/B `VJ-305.sh` |
 | VJ-306 | Code-complete (CPU), awaiting GPU refill path | Decayed hot-expert promoter with hysteresis + budget, leased sealed-ledger swaps, AutoCut CPU integration; Zipf +44 pp hit rate, uniform 0 churn | GPU DMA/repack refill + rig A/B `VJ-306.sh` |
 | VJ-310 | Code-complete (scripts), awaiting hardware | Windows qualification script + offline rejection tests, MANUAL_RUN skip `hw:radeon-vii-windows` | Radeon VII on Windows (owner) |
-| VJ-313 | Plan | `TECH_PHASE_C.md` | Gate night |
+| VJ-313 | Ready for gate night (owner) | `docs/release/GATES.md` §3, `GATE_NIGHT.sh C`, draft `docs/release/NOTES_v0.3.0.md` | Owner: gate C after rig/hardware rows, tag `v0.3.0` |
 | VJ-400 | Code-complete (CPU), awaiting manual rig run | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner, generation-checked upload leases, DDR OffloadBackend bit-exact vs CPU reference | MANUAL_RUN loader bandwidth + GPU upload on the rig |
 | VJ-401 | Code-complete (CPU), awaiting RoCE NICs | `RoceTransport` over dlopen'ed libibverbs, fake-verbs conformance suite, VJ-E0049..0052 | 2-host RoCEv2 allreduce <6 us (`hw:roce-nics`) |
 | VJ-402 | Code-complete (CPU), awaiting 2-node run | `--role prefill|decode|both`, 48 B `kv_ship` manifest with CRC-32C, KV page shipping over `pp::Link` into the radix cache (use-after-free fixed) | Serve flag that ships KV + 2-node GPU run |
 | VJ-403 | Code-complete (CPU), awaiting manual rig run | `libvegajet-kfd` C ABI (`include/vegajet/kfd.h`), hidden visibility, version script `VEGAJET_KFD_1`, nm + abidiff ABI gates, C consumer | Real-KFD build in MANUAL_RUN, tag `sdk-v1` |
-| VJ-404 | Plan | `TECH_PHASE_D.md` |
+| VJ-404 | Ready for gate night (owner) | `docs/release/GATES.md` §4, `GATE_NIGHT.sh rc`, draft `docs/release/NOTES_v1.0-rc.md` | Owner: rc gate after VJ-400/402/403 rig rows, tag `v1.0-rc` |
 
 ## Checks run on this branch (CPU)
 
 - Baseline `origin/main`: 149/149 CPU tests pass (1 GPU test skipped).
-- This branch: 187/187 CPU tests pass at the last full gate; the flaky test runs via a 1-retry wrapper.
-- `tools/privacy_audit.sh`: PASS (working tree + commits after the baseline in `ops/privacy_baseline.txt`).
+- This branch (local gate on the CPU VM): build + `lint` target + **250/250 ctest** + privacy audit rc 0 +
+  `tools/ci_regression.py --cpu-only --stages opt` 249/249. Expected skips: `vegajet_layer_test`, `vj300_links_pcie`.
+- GitHub CI: `ci`, `CPU checks`, `packaging`, `Vulkan compute`, `Windows client` all green on `9732a2b`; later heads
+  re-run the same workflows (check `gh run list --branch sprint/v0.2-base`).
+- Flakes fixed with proof: `test_async_table_prefetch` (VJ-114), `test_grammar_api_swarm` (CPU time, not wall time),
+  `api_stress_test` backpressure (gated mock), `test_pp_stage` frame count race, `test_scheduler_remote` use-after-free,
+  `fake_verbs` stale iterator under ASan.
 
 ## Known issues for the owner
 
-1. Owner decision: may agents add narrow, flag-gated edits to frozen `ornith_gpu.cpp` for (a) the AutoCut route mask
-   (`VJ_AUTOCUT_P`, percent 0..90) and (b) a trace hook for full-layer VJ-204 capture? The current dump has only
-   L0 MoE and L3 attention.
-2. `logprobs` on the HTTP wire is not implemented; the debug dump replaces it for KLD.
-3. The `.vjpack` cache identity uses metadata and the tensor table, not a hash of the weight content.
-4. `vegajet_fit.py` needs `--ram-gb/--ram-bw` because `hw_profile.json` has no host RAM fields yet.
+Decisions needed (agents cannot proceed without them):
+
+1. Frozen `ornith_gpu.cpp`: may agents add narrow, flag-gated edits for (a) the AutoCut route mask (`VJ_AUTOCUT_P`,
+   percent 0..90; VJ-206 `serve` apply) and (b) a full-layer trace hook for VJ-204 capture? The freeze guard
+   (`tools/oracle_freeze.sha256`, VJ-110) must be updated by the owner in the same commit.
+2. Draft PR #9 (VJ-207): approve the AutoCut contract rev 3 (measured q(p) curve input).
+3. Draft PR #10 (VJ-209): approve the `WeightsView` contract rev 3 (biases + activation clamp for gpt-oss). After
+   approval, the PR #8 OffloadBackend adapter must pass `FfnOptions` to `cold::ffn`.
+4. VJ-303 / VJ-302: the frozen engine needs a hidden-state draft hook before `--spec slimspec` / suffix decoding run.
+5. CI: flip `continue-on-error` off for `build-gfx906/908` after the first green run on TheRock (ROCm 6.4.3 image
+   fails the hsaco gate); glibc floor 2.35 (ubuntu:22.04 packaging) or 2.38.
+6. VJ-102 owner actions: see `docs/HYGIENE_OWNER_CHECKLIST.md` (branches, AGPL release, PolyForm, PR #1, Discussions).
+
+Other known gaps:
+
+1. `logprobs` on the HTTP wire is not implemented; the debug dump replaces it for KLD.
+2. The `.vjpack` cache identity uses metadata and the tensor table, not a hash of the weight content.
+3. `vegajet_fit.py` needs `--ram-gb/--ram-bw` because `hw_profile.json` has no host RAM fields yet.
