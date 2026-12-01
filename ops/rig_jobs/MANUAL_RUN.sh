@@ -111,8 +111,16 @@ ok
 
 # ---- J3: Ornith layer dumps from the frozen oracle (VJ-204) ----------------------------------------------
 step J3 "Ornith layer dumps (L0 MoE, L3 attention, warm position 64)"
-q --rig --priority 0 --label J3-dump -- "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$L"
+# The frozen writer dumps <dir>/weights/*.bin plus the activation dumps, but it skips a plane whose VA is 0.
+# With auto DOT8 promotion (in-place whenever TP>=3, or TP=2 with raw-only VRAM) the routed Gate+Up IQ2_S plane is
+# freed during upload, so l0_gu_iq2s.bin is never written and J4 fails with "MoE weight load failed: cannot open
+# <layers>/weights/l0_gu_iq2s.bin" (rig run 2026-12-01: activation dumps only). VEGAJET_NO_AUTO_DOT8=1 keeps the
+# IQ2_S plane resident for the dump; the dump is a fixture capture, not a performance run, so the promotion only
+# costs load time. The dump also starts from an empty directory so no stale M= dump from an earlier run is reused.
+rm -rf "$L"; mkdir -p "$L"
+q --rig --priority 0 --label J3-dump -- env VEGAJET_NO_AUTO_DOT8=1 "$B/vegajet" bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$L"
 [[ -s $L/manifest.txt ]] || die "J3 wrote no $L/manifest.txt"
+[[ -s $L/weights/l0_gu_iq2s.bin ]] || die "J3 wrote no $L/weights/l0_gu_iq2s.bin (auto DOT8 promotion frees the IQ2_S Gate+Up plane; keep VEGAJET_NO_AUTO_DOT8=1)"
 ok
 
 # ---- J4: per-stage kernel microtest against the dumps ----------------------------------------------------
