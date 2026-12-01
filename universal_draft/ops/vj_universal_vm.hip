@@ -188,8 +188,12 @@ __device__ void residual_rms_q8(const VjVmOpDesc& op,uint32_t tid) {
 }
 
 // QK norm + split-half RoPE; head vectors are FP32 and modified in place.
+// ptr3 (optional): FP32 inverse-frequency table [head_dim/2] built by the binder exactly as the CPU IR reference
+// does (1/pow(base, 2j/rotary_dim)), so any RoPE base works and angle = pos * inv[j] matches the reference bit for
+// bit; it is evaluated with precise sincosf. ptr3 == 0 keeps the original base-10000 fast path.
 __device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
     const auto* v=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
+    const auto* invf=reinterpret_cast<const float*>(op.ptr3);
     auto* out=reinterpret_cast<float*>(op.ptr2?op.ptr2:op.ptr0);const bool skip=(op.flags&SkipRms)!=0;
     const uint32_t wave=tid>>6,lane=tid&63u,hd=op.cols,half=hd>>1;
     for(uint32_t h=wg*4u+wave;h<op.rows;h+=nwg*4u) {
@@ -199,8 +203,9 @@ __device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
         const float theta=static_cast<float>(op.aux0);
         for(uint32_t p=lane;p<half;p+=64u) {
             const float a=vh[p]*inv*(skip?1.0f:g[p]), b=vh[p+half]*inv*(skip?1.0f:g[p+half]);
-            const float ang=theta*__powf(10000.0f,-2.0f*static_cast<float>(p)/hd);
-            float s,c;__sincosf(ang,&s,&c);out[static_cast<uint64_t>(h)*hd+p]=a*c-b*s;out[static_cast<uint64_t>(h)*hd+p+half]=a*s+b*c;
+            float s,c;
+            if(invf){sincosf(theta*invf[p],&s,&c);}
+            else{const float ang=theta*__powf(10000.0f,-2.0f*static_cast<float>(p)/hd);__sincosf(ang,&s,&c);}out[static_cast<uint64_t>(h)*hd+p]=a*c-b*s;out[static_cast<uint64_t>(h)*hd+p+half]=a*s+b*c;
         }
     }
 }

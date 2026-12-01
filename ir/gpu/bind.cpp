@@ -35,9 +35,9 @@ void supported(const Graph& g, const Node& n, const BindOptions& options) {
         require(n.inputs.size() == 2, "unsupported routed Bias"); break;
     case OpKind::RoPE: {
         const auto& a = std::get<RopeAttrs>(n.attrs);
-        require(a.split_half && a.rotary_dim == in(0).shape[2] && a.base == 10000 &&
+        require(a.split_half && a.rotary_dim == in(0).shape[2] && std::isfinite(a.base) && a.base > 1 &&
                 a.scaling.type == RopeScalingType::None,
-                "unsupported RoPE: VM requires full split-half, base 10000, no scaling");
+                "unsupported RoPE: VM requires full split-half, a finite base > 1, no scaling");
         const auto dim=in(0).shape[2];
         require(dim<=256 && (dim&(dim-1))==0,"unsupported RoPE head dimension: VM requires power-of-two <=256");
         require(in(1).storage == Storage::Input, "unsupported RoPE: positions must be external"); break;
@@ -179,11 +179,19 @@ public:
             } break;
         }
         case OpKind::RoPE:
+        {
             d.opcode=QkNormRopeKv; d.flags=SkipRms; d.rows=u32(v(0).shape[1]);
+            // Inverse-frequency table computed exactly as ir/cpu.cpp's RoPE (float pow, RopeScalingType::None),
+            // so the VM's angle pos*inv[j] is the reference's; ptr3 is otherwise unused by QkNormRopeKv.
+            const auto& ra=std::get<RopeAttrs>(n.attrs);
+            std::vector<float> inv(ra.rotary_dim/2);
+            for (size_t j=0;j<inv.size();++j) inv[j]=1/std::pow(ra.base,float(2*j)/ra.rotary_dim);
+            d.ptr3=blob(inv.data(),inv.size()*sizeof(float));
             for (uint64_t t=0;t<v(0).shape[0];++t) {
                 d.ptr0=x(0)+t*d.rows*d.cols*4; d.ptr2=y+t*d.rows*d.cols*4;
-                p.positions.push_back({p.ops.size(),n.inputs[1],size_t(t)}); op(n.id,d,5);
-            } break;
+                p.positions.push_back({p.ops.size(),n.inputs[1],size_t(t)}); op(n.id,d,13);
+            }
+        } break;
         case OpKind::MoERouter: {
             d.opcode=MoeRouterTopK; const auto& a=std::get<RouterAttrs>(n.attrs);
             d.aux0=a.renormalize?a.top_k:d.cols;

@@ -6,6 +6,7 @@
 #include "core/quant_repacker.hpp"
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <iostream>
 #include <set>
 using namespace universal;
@@ -120,7 +121,10 @@ void refusal_tests(const lower::Lowered& l) {
         rejects([&]{bind(g,o);},reason);
     };
     modify(OpKind::AttentionGQA,[](Node& n){std::get<AttentionAttrs>(n.attrs).window=2;},"sliding window");
-    modify(OpKind::RoPE,[](Node& n){std::get<RopeAttrs>(n.attrs).base=500000;},"unsupported RoPE");
+    // Any finite base > 1 binds (the binder builds the inverse-frequency table); degenerate bases are refused
+    // (base 1 by the binder; a non-finite base already by graph validation, "rope base").
+    modify(OpKind::RoPE,[](Node& n){std::get<RopeAttrs>(n.attrs).base=1.0f;},"unsupported RoPE");
+    modify(OpKind::RoPE,[](Node& n){std::get<RopeAttrs>(n.attrs).base=std::numeric_limits<float>::quiet_NaN();},"rope base");
     modify(OpKind::RoPE,[](Node& n){std::get<RopeAttrs>(n.attrs).split_half=false;},"unsupported RoPE");
     modify(OpKind::ActMul,[](Node& n){std::get<ActivationAttrs>(n.attrs).kind=Activation::GptOss;},"GPT-OSS");
     GraphBuilder b; auto x=b.value("x",DType::F32,{2,4},Storage::Input), y=b.value("y",DType::F32,{2,4});
@@ -222,17 +226,23 @@ int main(int argc,char** argv) {
         const auto fp32_error=test::error(fp32_ref.at(fp32.logits),fp32_vm.at(fp32.logits));
         CHECK(fp32_error<=1e-3);
         std::cout<<"all-FP32 dense: memory-plan exact; VM max_abs="<<fp32_error<<'\n';
-        auto tiny=test::dense(); compare(tiny,"synthetic-dense"); refusal_tests(tiny); edge_tests(); router_tests(); packed_tests();
+        auto tiny=test::dense(); compare(tiny,"synthetic-dense");
+        {
+            // Qwen2.5/Qwen3 use RoPE base 1e6: the VM must bind it and match the CPU IR, with the table in ptr3.
+            auto wide=test::dense();
+            for(auto& n:wide.graph.nodes) if(n.kind==OpKind::RoPE) std::get<RopeAttrs>(n.attrs).base=1000000.0f;
+            BindOptions wo; wo.allow_f16_kv=true; const auto bp=bind(wide.graph,wo); size_t tables=0;
+            for(const auto& d:bp.ops) if(d.opcode==QkNormRopeKv) { CHECK(d.ptr3!=0); ++tables; }
+            CHECK(tables>0);
+            compare(wide,"synthetic-dense rope-base-1e6");
+        } refusal_tests(tiny); edge_tests(); router_tests(); packed_tests();
         for(const auto* name:{"dense","qwen","qwen3moe","mixtral"}) {
             uint32_t sequence=0; auto model=lower::read_model(std::filesystem::path(argv[1])/name,sequence);
             auto l=lower::lower_model(model,sequence); compare(l,name);
         }
         uint32_t sequence=0; auto model=lower::read_model(std::filesystem::path(argv[1])/"gptoss",sequence);
         auto l=lower::lower_model(model,sequence); BindOptions options; options.allow_f16_kv=true;
-        rejects([&]{bind(l.graph,options);},"unsupported RoPE");
-        for(auto& n:l.graph.nodes) if(n.kind==OpKind::RoPE) {
-            auto& a=std::get<RopeAttrs>(n.attrs); a.base=10000; a.scaling={};
-        }
+        // Its RoPE (base 150000) now binds through the inverse-frequency table; attention sinks are still refused.
         rejects([&]{bind(l.graph,options);},"sinks");
         std::cout<<"ir_gpu_bind_cpu PASS: dense/MoE descriptors, live ranges, exact semantic memory oracle, VM emulation, packed GEMV, refusals\n";
         return 0;

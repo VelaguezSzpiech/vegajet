@@ -169,7 +169,9 @@ bool run_cpu(const VjVmOpDesc* program, size_t count, std::string* error) {
                 for (size_t i = 0; i < halfdim; ++i) {
                     const float a = vectors[h * hd + i] * inverse * (skip?1.0f:norm[i]);
                     const float b = vectors[h * hd + i + halfdim] * inverse * (skip?1.0f:norm[i + halfdim]);
-                    const float theta = static_cast<float>(op.aux0) * std::pow(10000.0f, -2.0f * static_cast<float>(i) / static_cast<float>(hd));
+                    // ptr3: binder-built inverse-frequency table (any RoPE base); 0 keeps the base-10000 formula.
+                    const float theta = op.ptr3 ? static_cast<float>(op.aux0) * ptr<const float>(op.ptr3)[i]
+                                                : static_cast<float>(op.aux0) * std::pow(10000.0f, -2.0f * static_cast<float>(i) / static_cast<float>(hd));
                     const float s = std::sin(theta), c = std::cos(theta);
                     output[h * hd + i] = a * c - b * s;
                     output[h * hd + i + halfdim] = a * s + b * c;
