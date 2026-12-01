@@ -54,7 +54,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-210 | Done (CPU) | `core/gpu_family.*`, 7 sysfs fixtures | Real sysfs via MANUAL_RUN J1 doctor |
 | VJ-211 | Code-complete, awaiting manual rig run | USERPTR staging transport, injectable KFD ops (PR #7) | Needs an owner-confirmed small-BAR host (SKIP in MANUAL_RUN) |
 | VJ-212 | Code-complete, awaiting manual rig run | Blocking `hsaco-upstream` CI (gfx906 + gfx908, upstream clang, minimal HIP shim) with a pinned 113-kernel audit baseline; 4 kernels excluded with documented compiler errors; `ops/rig_jobs/VJ-212-nightly.sh` | MANUAL_RUN VJ-212 audits the TheRock build; fix the 4 excluded kernels (readfirstlane) |
-| VJ-213 | Partial | `vegajet doctor --report`, `vegajet qualify` | Rig steps |
+| VJ-213 | Code-complete (CPU), awaiting manual rig run | `vegajet qualify` real steps (parity, 10-min soak, RAS/ECC delta), anonymised report (hashed id, validator), aggregator (community-verified at 3) | MANUAL_RUN qualify step on the rig |
 | VJ-214 | Done (CPU) | `vegajet_fit.py`, Ed25519 catalog signing, `catalog/`, `catalog.yml` | Owner: real public key, secrets |
 | VJ-215 | Partial | `ui/` served with strict CSP; JSON routes `/vj/v1/rig`, `/vj/v1/plan`, `/vj/v1/logs` (redacted ring buffer); `/vj/v1/advisor` returns 501 by design | Advisor route after the catalog is served; POST plan shape; CORS wildcard (VJ-108) |
 | VJ-216 | Partial | `client/win/` remote client, `windows.yml` (non-blocking) | First Windows CI run |
@@ -76,9 +76,15 @@ Running it about once a day keeps GPU regressions small.
 | VJ-311 | Code-complete (CPU), awaiting engine wiring + 2-box run | TCP + loopback transport, stage scheduler, emulated 10GbE, conformance suite | Engine stage wiring (C311-5), then a two-rig run (SKIP in MANUAL_RUN) |
 | VJ-301, 307, 312 | Plan | `TECH_HARDWARE.md` |
 | VJ-304 | Partial (CPU) | VJQ3_DOT8 / VJQ2_DOT8 encoder, decoder, reference dot (`core/quant_repacker.*`, `docs/specs/VJQ_SUB4.md`), AutoPack `plan_sub4()`, `vegajet plan --sub4` | `.vjpack` sub4 planes (lane p/vj304-mat); GPU kernels + vj-eval quality |
-| VJ-303, 305, 306, 310, 313 | Plan | `TECH_PHASE_C.md` |
+| VJ-303 | Plan (CPU part on branch p/vj303, rebase pending) | `TECH_PHASE_C.md` §2.8 | Frozen-engine hidden-state draft hook (owner) |
+| VJ-305 | Code-complete (CPU), awaiting kernel | Weight-major union MoE schedule `core/moe_persistent_plan.*`, bit-exact CPU reference vs token-major, balance + bytes tests | HIP kernel (needs upstream clang toolchain), rig A/B `VJ-305.sh` |
+| VJ-306 | Code-complete (CPU), awaiting GPU refill path | Decayed hot-expert promoter with hysteresis + budget, leased sealed-ledger swaps, AutoCut CPU integration; Zipf +44 pp hit rate, uniform 0 churn | GPU DMA/repack refill + rig A/B `VJ-306.sh` |
+| VJ-310, 313 | Plan | `TECH_PHASE_C.md` |
 | VJ-400 | Partial (CPU) | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming expert loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner | MANUAL_RUN loader bandwidth on the rig; GPU upload + DDR OffloadBackend |
-| VJ-401–404 | Plan | `TECH_PHASE_D.md` |
+| VJ-401 | Code-complete (CPU), awaiting RoCE NICs | `RoceTransport` over dlopen'ed libibverbs, fake-verbs conformance suite, VJ-E0049..0052 | 2-host RoCEv2 allreduce <6 us (`hw:roce-nics`) |
+| VJ-402 | Code-complete (CPU), awaiting 2-node run | `--role prefill|decode|both`, 48 B `kv_ship` manifest with CRC-32C, KV page shipping over `pp::Link` into the radix cache (use-after-free fixed) | Serve flag that ships KV + 2-node GPU run |
+| VJ-403 | Code-complete (CPU), awaiting manual rig run | `libvegajet-kfd` C ABI (`include/vegajet/kfd.h`), hidden visibility, version script `VEGAJET_KFD_1`, nm + abidiff ABI gates, C consumer | Real-KFD build in MANUAL_RUN, tag `sdk-v1` |
+| VJ-404 | Plan | `TECH_PHASE_D.md` |
 
 ## Checks run on this branch (CPU)
 
