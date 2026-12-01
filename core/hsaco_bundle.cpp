@@ -639,28 +639,59 @@ bool parse_note_section(const uint8_t* d, size_t n, bool& found, CodeObjectRepor
 
 } // namespace
 
-Digest sha256(const uint8_t* data, size_t size) {
-    uint32_t h[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-                     0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+Sha256::Sha256()
+    : state_{0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+             0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u} {}
+
+void Sha256::update(const uint8_t* data, size_t size) {
+    if (size == 0 || !data) return;
+    total_bytes_ += size;
     size_t off = 0;
-    for (; size - off >= 64; off += 64) sha256_compress(h, data + off);
+    if (buffer_len_ > 0) {
+        const size_t need = 64 - buffer_len_;
+        const size_t take = std::min(need, size);
+        std::memcpy(buffer_ + buffer_len_, data, take);
+        buffer_len_ += take;
+        off += take;
+        if (buffer_len_ == 64) {
+            sha256_compress(state_, buffer_);
+            buffer_len_ = 0;
+        }
+    }
+    for (; size - off >= 64; off += 64) {
+        sha256_compress(state_, data + off);
+    }
+    if (off < size) {
+        buffer_len_ = size - off;
+        std::memcpy(buffer_, data + off, buffer_len_);
+    }
+}
+
+Digest Sha256::finish() {
     uint8_t tail[128] = {0};
-    const size_t rem = size - off;
-    if (rem != 0) std::memcpy(tail, data + off, rem);
-    tail[rem] = 0x80;
-    const size_t tail_len = rem < 56 ? 64 : 128;
-    const uint64_t bits = uint64_t(size) * 8u;
-    for (int i = 0; i < 8; ++i) tail[tail_len - 1 - size_t(i)] = uint8_t(bits >> (8u * unsigned(i)));
-    sha256_compress(h, tail);
-    if (tail_len == 128) sha256_compress(h, tail + 64);
+    if (buffer_len_ != 0) std::memcpy(tail, buffer_, buffer_len_);
+    tail[buffer_len_] = 0x80;
+    const size_t tail_len = buffer_len_ < 56 ? 64 : 128;
+    const uint64_t bits = total_bytes_ * 8u;
+    for (int i = 0; i < 8; ++i) {
+        tail[tail_len - 1 - size_t(i)] = uint8_t(bits >> (8u * unsigned(i)));
+    }
+    sha256_compress(state_, tail);
+    if (tail_len == 128) sha256_compress(state_, tail + 64);
     Digest out{};
     for (int i = 0; i < 8; ++i) {
-        out[size_t(4 * i)] = uint8_t(h[i] >> 24);
-        out[size_t(4 * i + 1)] = uint8_t(h[i] >> 16);
-        out[size_t(4 * i + 2)] = uint8_t(h[i] >> 8);
-        out[size_t(4 * i + 3)] = uint8_t(h[i]);
+        out[size_t(4 * i)] = uint8_t(state_[i] >> 24);
+        out[size_t(4 * i + 1)] = uint8_t(state_[i] >> 16);
+        out[size_t(4 * i + 2)] = uint8_t(state_[i] >> 8);
+        out[size_t(4 * i + 3)] = uint8_t(state_[i]);
     }
     return out;
+}
+
+Digest sha256(const uint8_t* data, size_t size) {
+    Sha256 ctx;
+    ctx.update(data, size);
+    return ctx.finish();
 }
 
 std::string to_hex(const Digest& digest) {

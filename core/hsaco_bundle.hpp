@@ -26,6 +26,20 @@ constexpr uint64_t kMaxBundleFileBytes = 64ull << 20;
 
 using Digest = std::array<uint8_t, kSha256Bytes>;
 
+// Incremental FIPS 180-4 SHA-256 hasher for bounded-memory streaming verification.
+class Sha256 {
+public:
+    Sha256();
+    void update(const uint8_t* data, size_t size);
+    Digest finish();
+
+private:
+    uint32_t state_[8];
+    uint64_t total_bytes_ = 0;
+    uint8_t buffer_[64]{};
+    size_t buffer_len_ = 0;
+};
+
 Digest sha256(const uint8_t* data, size_t size);
 std::string to_hex(const Digest& digest);
 bool digest_from_hex(std::string_view hex, Digest& out);

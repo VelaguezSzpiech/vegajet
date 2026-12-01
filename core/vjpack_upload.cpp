@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "vegajet/vjpack_upload.hpp"
+#include "core/autopack/cache.hpp"
+#include "core/hsaco_bundle.hpp"
+#include "core/hw_profile.hpp"
+#include "core/json_lite.hpp"
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <exception>
+#include <fcntl.h>
+#include <limits>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+namespace vegajet::pack {
+namespace {
+
+constexpr char kMagic[] = "VJPACK\r\n";
+constexpr size_t kHeaderBytes = 24;
+constexpr size_t kChecksumBytes = bundle::kSha256Bytes;
+constexpr size_t kMaxManifestBytes = 4ull << 20;
+constexpr uint64_t kMaxExactJsonInt = 9007199254740991ull; // 2^53 - 1
+constexpr char kEmptySha256Hex[] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+static_assert(cache::kAlignment == kBlobAlignmentBytes, "pack blob alignment must match cache alignment");
+
+struct Fd {
+    int n = -1;
+    ~Fd() {
+        if (n >= 0) ::close(n);
+    }
+};
+
+bool is_power_of_two(uint64_t v) {
+    return v != 0 && (v & (v - 1)) == 0;
+}
+
+bool is_hex64(const std::string& s) {
+    return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+uint64_t get_le(const uint8_t* p, unsigned width) {
+    uint64_t v = 0;
+    for (unsigned i = 0; i < width; ++i) {
+        v |= uint64_t(p[i]) << (8u * i);
+    }
+    return v;
+}
+
+bool bounded_json(std::string_view text, json::Value& out) {
+    unsigned depth = 0;
+    bool quoted = false;
+    bool escaped = false;
+    for (char c : text) {
+        if (quoted) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                quoted = false;
+            }
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == '{' || c == '[') {
+            if (++depth > 64) return false;
+        } else if (c == '}' || c == ']') {
+            if (!depth) return false;
+            --depth;
+        }
+    }
+    return !depth && !quoted && json::parse(text, out);
+}
+
+bool parse_str(const json::Value& v, const char* name, std::string& out, std::string& err) {
+    const auto* p = v.get(name);
+    if (!p || p->type != json::Value::Type::String) {
+        err = std::string("Invalid or missing string manifest field: ") + name;
+        return false;
+    }
+    out = p->str;
+    return true;
+}
+
+bool parse_u64(const json::Value& v, const char* name, uint64_t& out, std::string& err) {
+    const auto* p = v.get(name);
+    if (!p || p->type != json::Value::Type::Number) {
+        err = std::string("Invalid or missing numeric manifest field: ") + name;
+        return false;
+    }
+    const double n = p->num;
+    if (!std::isfinite(n) || n < 0.0 || n > double(kMaxExactJsonInt) || std::floor(n) != n) {
+        err = std::string("Out-of-range or non-integer manifest field: ") + name;
+        return false;
+    }
+    out = uint64_t(n);
+    return true;
+}
+
+bool read_exact(int fd, uint8_t* dst, size_t n, uint64_t offset, std::string& err) {
+    while (n > 0) {
+        if (offset > uint64_t(std::numeric_limits<off_t>::max())) {
+            err = "File offset exceeds off_t range";
+            return false;
+        }
+        const ssize_t got = ::pread(fd, dst, n, off_t(offset));
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) {
+            err = std::string("I/O error reading pack file: ") + std::strerror(errno);
+            return false;
+        }
+        if (got == 0) {
+            err = "Unexpected EOF / truncated pack file";
+            return false;
+        }
+        dst += got;
+        n -= size_t(got);
+        offset += uint64_t(got);
+    }
+    return true;
+}
+
+bool stream_gap(int fd, uint64_t from, uint64_t to, std::vector<uint8_t>& staging,
+                bundle::Sha256* file_sha, std::string& err) {
+    if (!file_sha) return true;
+    uint64_t pos = from;
+    while (pos < to) {
+        const size_t chunk = size_t(std::min<uint64_t>(staging.size(), to - pos));
+        if (!read_exact(fd, staging.data(), chunk, pos, err)) return false;
+        file_sha->update(staging.data(), chunk);
+        pos += chunk;
+    }
+    return true;
+}
+
+struct RankExtent {
+    std::string card_digest;
+    std::string isa;
+    uint64_t offset = 0;
+    uint64_t bytes = 0;
+    std::string sha256;
+    uint64_t tensor_count = 0;
+};
+
+struct RollbackGuard {
+    DeviceUploadSink& sink;
+    std::vector<uint32_t> allocated;
+    bool committed = false;
+
+    ~RollbackGuard() {
+        if (committed) return;
+        for (auto it = allocated.rbegin(); it != allocated.rend(); ++it) {
+            try {
+                sink.free_rank_buffer(*it);
+            } catch (...) {
+                // Best-effort cleanup during rollback; never throw from destructor.
+            }
+        }
+    }
+};
+
+} // namespace
+
+UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
+                           const UploadConfig& cfg) {
+    using Clock = std::chrono::steady_clock;
+    const auto t_start = Clock::now();
+
+    UploadReport report;
+    auto fail = [&](const std::string& msg) -> UploadReport {
+        report.tensors_uploaded = 0;
+        report.bytes_uploaded = 0;
+        report.ranks_populated = 0;
+        report.sha256_verified = false;
+        report.gb_per_sec = 0.0;
+        report.elapsed_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
+        report.error = msg;
+        return report;
+    };
+
+    if (pack_path.empty()) return fail("Pack path is empty");
+    if (cfg.staging_chunk_bytes == 0) return fail("staging_chunk_bytes must be positive");
+    if (!is_power_of_two(cfg.tensor_alignment_bytes)) {
+        return fail("tensor_alignment_bytes must be a power of two");
+    }
+
+    Fd fd{::open(pack_path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+    if (fd.n < 0) {
+        return fail(std::string("Cannot open pack file: ") + std::strerror(errno));
+    }
+
+    struct stat st{};
+    if (::fstat(fd.n, &st) != 0) {
+        return fail(std::string("Cannot stat pack file: ") + std::strerror(errno));
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return fail("Pack path is not a regular file");
+    }
+    if (st.st_size < off_t(kHeaderBytes + kChecksumBytes)) {
+        return fail("Truncated pack file: smaller than header + checksum");
+    }
+    const uint64_t file_size = uint64_t(st.st_size);
+    const uint64_t end = file_size - kChecksumBytes;
+
+    std::string err;
+    uint8_t header[kHeaderBytes]{};
+    if (!read_exact(fd.n, header, kHeaderBytes, 0, err)) {
+        return fail(err);
+    }
+    if (std::memcmp(header, kMagic, 8) != 0) {
+        return fail("Invalid .vjpack magic");
+    }
+    const uint64_t version = get_le(header + 8, 4);
+    const uint64_t planner_version = get_le(header + 12, 4);
+    if (version != cache::kVersion) {
+        return fail("Unsupported .vjpack version: " + std::to_string(version));
+    }
+    if (planner_version != cache::kPlannerVersion) {
+        return fail("Planner version mismatch: " + std::to_string(planner_version));
+    }
+    const uint64_t manifest_len = get_le(header + 16, 8);
+    if (manifest_len == 0 || manifest_len > kMaxManifestBytes || manifest_len > end - kHeaderBytes) {
+        return fail("Invalid .vjpack manifest length");
+    }
+
+    std::string manifest_raw(size_t(manifest_len), '\0');
+    if (!read_exact(fd.n, reinterpret_cast<uint8_t*>(manifest_raw.data()), size_t(manifest_len),
+                    kHeaderBytes, err)) {
+        return fail(err);
+    }
+
+    json::Value manifest;
+    if (!bounded_json(manifest_raw, manifest) || !manifest.is_object()) {
+        return fail("Invalid manifest JSON");
+    }
+
+    std::string model_hash, hardware_hash, plan_str, placement_str;
+    if (!parse_str(manifest, "model_hash", model_hash, err) ||
+        !parse_str(manifest, "hardware_hash", hardware_hash, err) ||
+        !parse_str(manifest, "plan_json", plan_str, err) ||
+        !parse_str(manifest, "placement_json", placement_str, err)) {
+        return fail(err);
+    }
+    if (!is_hex64(model_hash) || !is_hex64(hardware_hash)) {
+        return fail("Invalid model_hash or hardware_hash in manifest");
+    }
+    json::Value plan_json, placement_json;
+    if (plan_str.size() > kMaxManifestBytes || !bounded_json(plan_str, plan_json) || !plan_json.is_object()) {
+        return fail("Invalid plan_json in manifest");
+    }
+    if (placement_str.size() > kMaxManifestBytes || !bounded_json(placement_str, placement_json) ||
+        !placement_json.is_object()) {
+        return fail("Invalid placement_json in manifest");
+    }
+
+    const auto* ranks_val = manifest.get("ranks");
+    if (!ranks_val || !ranks_val->is_array() || ranks_val->arr.empty() ||
+        ranks_val->arr.size() > hw::kMaxGpus) {
+        return fail("Invalid or out-of-range manifest ranks array");
+    }
+    const size_t num_ranks = ranks_val->arr.size();
+
+    // Optional placement slice counts per rank (if placement_json carries a "slices" array).
+    std::vector<uint64_t> slice_counts(num_ranks, 0);
+    bool has_slices = false;
+    if (const auto* slices_val = placement_json.get("slices")) {
+        if (!slices_val->is_array()) {
+            return fail("Invalid placement_json slices array");
+        }
+        has_slices = true;
+        for (const auto& s : slices_val->arr) {
+            if (!s.is_object()) return fail("Invalid slice entry in placement_json");
+            const auto* r_val = s.get("rank");
+            if (!r_val || !r_val->is_number() || !std::isfinite(r_val->num) ||
+                std::floor(r_val->num) != r_val->num) {
+                return fail("Invalid slice rank in placement_json");
+            }
+            if (r_val->num == -1.0) continue; // host/cut expert slice
+            if (r_val->num < 0.0 || r_val->num >= double(num_ranks)) {
+                return fail("Slice rank out of range in placement_json");
+            }
+            ++slice_counts[size_t(r_val->num)];
+        }
+    }
+
+    std::vector<RankExtent> ranks;
+    ranks.reserve(num_ranks);
+    uint64_t previous_end = kHeaderBytes + manifest_len;
+    for (size_t r = 0; r < num_ranks; ++r) {
+        const auto& rv = ranks_val->arr[r];
+        if (!rv.is_object()) return fail("Manifest rank entry is not an object");
+        RankExtent ext;
+        if (!parse_str(rv, "card_digest", ext.card_digest, err) ||
+            !parse_str(rv, "isa", ext.isa, err) ||
+            !parse_u64(rv, "offset", ext.offset, err) ||
+            !parse_u64(rv, "bytes", ext.bytes, err) ||
+            !parse_str(rv, "sha256", ext.sha256, err)) {
+            return fail(err);
+        }
+        if (!is_hex64(ext.card_digest) || ext.isa.empty() || ext.isa.size() > 64 || !is_hex64(ext.sha256)) {
+            return fail("Invalid rank identity or sha256 digest");
+        }
+        if (ext.bytes == 0 && placement_str == "{}") {
+            return fail("Empty rank blob in non-placement pack");
+        }
+        if (ext.offset % kBlobAlignmentBytes != 0) {
+            return fail("Unaligned rank blob offset (must align to 2 MiB)");
+        }
+        if (ext.offset < previous_end || ext.offset > end || ext.bytes > end - ext.offset) {
+            return fail("Invalid or overlapping rank extent bounds");
+        }
+        previous_end = ext.offset + ext.bytes;
+
+        // Validate optional per-rank tensor directory if present.
+        if (const auto* tensors_val = rv.get("tensors")) {
+            if (!tensors_val->is_array()) return fail("Invalid rank tensors array");
+            uint64_t prev_t_end = 0;
+            for (const auto& tv : tensors_val->arr) {
+                if (!tv.is_object()) return fail("Tensor entry is not an object");
+                uint64_t t_off = 0, t_bytes = 0;
+                if (!parse_u64(tv, "offset", t_off, err) ||
+                    !parse_u64(tv, "bytes", t_bytes, err)) {
+                    return fail(err);
+                }
+                uint64_t t_align = cfg.tensor_alignment_bytes;
+                if (tv.get("alignment")) {
+                    if (!parse_u64(tv, "alignment", t_align, err)) return fail(err);
+                    if (!is_power_of_two(t_align)) return fail("Invalid tensor alignment in manifest");
+                }
+                const uint64_t eff_align = std::max(t_align, cfg.tensor_alignment_bytes);
+                if (eff_align > 1 && (t_off % eff_align) != 0) {
+                    return fail("Unaligned tensor offset in rank blob");
+                }
+                if (t_off < prev_t_end || t_off > ext.bytes || t_bytes > ext.bytes - t_off) {
+                    return fail("Invalid or overlapping tensor bounds in rank blob");
+                }
+                prev_t_end = t_off + t_bytes;
+            }
+            ext.tensor_count = tensors_val->arr.size();
+        } else if (has_slices && slice_counts[r] > 0) {
+            ext.tensor_count = slice_counts[r];
+        } else if (ext.bytes > 0) {
+            ext.tensor_count = 1;
+        }
+
+        ranks.push_back(std::move(ext));
+    }
+    if (previous_end != end) {
+        return fail("Trailing data or payload truncation after last rank");
+    }
+
+    if (cfg.rank_filter.has_value() && *cfg.rank_filter >= ranks.size()) {
+        return fail("rank_filter out of range");
+    }
+
+    // Bound host staging allocation strictly to staging_chunk_bytes (and <= file payload size).
+    const size_t staging_cap = size_t(std::min<uint64_t>(
+        cfg.staging_chunk_bytes,
+        std::min<uint64_t>(std::numeric_limits<size_t>::max(), std::max<uint64_t>(1, end))));
+    std::vector<uint8_t> staging(staging_cap);
+
+    RollbackGuard guard{sink, {}, false};
+
+    auto upload_rank = [&](uint32_t r, const RankExtent& rank, bundle::Sha256* file_sha,
+                           std::string& out_err) -> bool {
+        if (rank.bytes == 0) {
+            if (cfg.verify_sha256 && rank.sha256 != kEmptySha256Hex) {
+                out_err = "Empty rank checksum mismatch on rank " + std::to_string(r);
+                return false;
+            }
+            return true;
+        }
+        try {
+            if (!sink.alloc_rank_buffer(r, rank.bytes)) {
+                out_err = "Sink failed to allocate buffer for rank " + std::to_string(r);
+                return false;
+            }
+        } catch (const std::exception& e) {
+            out_err = std::string("Sink allocation threw for rank ") + std::to_string(r) + ": " + e.what();
+            return false;
+        } catch (...) {
+            out_err = "Sink allocation threw unknown exception for rank " + std::to_string(r);
+            return false;
+        }
+        guard.allocated.push_back(r);
+
+        bundle::Sha256 rank_sha;
+        uint64_t dst_off = 0;
+        while (dst_off < rank.bytes) {
+            const size_t chunk = size_t(std::min<uint64_t>(staging.size(), rank.bytes - dst_off));
+            if (!read_exact(fd.n, staging.data(), chunk, rank.offset + dst_off, out_err)) {
+                return false;
+            }
+            if (cfg.verify_sha256) {
+                rank_sha.update(staging.data(), chunk);
+                if (file_sha) file_sha->update(staging.data(), chunk);
+            }
+            try {
+                if (!sink.copy_chunk(r, dst_off, staging.data(), chunk)) {
+                    out_err = "Sink failed to copy chunk for rank " + std::to_string(r);
+                    return false;
+                }
+            } catch (const std::exception& e) {
+                out_err = std::string("Sink copy_chunk threw for rank ") + std::to_string(r) + ": " + e.what();
+                return false;
+            } catch (...) {
+                out_err = "Sink copy_chunk threw unknown exception for rank " + std::to_string(r);
+                return false;
+            }
+            dst_off += chunk;
+        }
+
+        if (cfg.verify_sha256) {
+            const std::string actual_hex = bundle::to_hex(rank_sha.finish());
+            if (actual_hex != rank.sha256) {
+                out_err = "SHA-256 mismatch on rank " + std::to_string(r);
+                return false;
+            }
+        }
+
+        report.bytes_uploaded += rank.bytes;
+        ++report.ranks_populated;
+        report.tensors_uploaded += rank.tensor_count;
+        return true;
+    };
+
+    if (!cfg.rank_filter.has_value()) {
+        bundle::Sha256 file_sha;
+        if (cfg.verify_sha256) {
+            file_sha.update(header, kHeaderBytes);
+            file_sha.update(reinterpret_cast<const uint8_t*>(manifest_raw.data()), manifest_raw.size());
+        }
+        uint64_t pos = kHeaderBytes + manifest_len;
+        for (size_t r = 0; r < ranks.size(); ++r) {
+            if (!stream_gap(fd.n, pos, ranks[r].offset, staging,
+                            cfg.verify_sha256 ? &file_sha : nullptr, err)) {
+                return fail(err);
+            }
+            if (!upload_rank(uint32_t(r), ranks[r], cfg.verify_sha256 ? &file_sha : nullptr, err)) {
+                return fail(err);
+            }
+            pos = ranks[r].offset + ranks[r].bytes;
+        }
+        if (cfg.verify_sha256) {
+            uint8_t expected_checksum[kChecksumBytes]{};
+            if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) {
+                return fail(err);
+            }
+            const auto actual_checksum = file_sha.finish();
+            if (std::memcmp(actual_checksum.data(), expected_checksum, kChecksumBytes) != 0) {
+                return fail("Pack file trailing SHA-256 checksum mismatch");
+            }
+            report.sha256_verified = true;
+        }
+    } else {
+        const uint32_t r = *cfg.rank_filter;
+        if (!upload_rank(r, ranks[r], nullptr, err)) {
+            return fail(err);
+        }
+        if (cfg.verify_sha256) {
+            uint8_t expected_checksum[kChecksumBytes]{};
+            if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) {
+                return fail(err);
+            }
+            report.sha256_verified = true;
+        }
+    }
+
+    guard.committed = true;
+    report.elapsed_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
+    if (report.elapsed_ms > 0.0 && report.bytes_uploaded > 0) {
+        report.gb_per_sec = (double(report.bytes_uploaded) / 1e9) / (report.elapsed_ms / 1000.0);
+    }
+    return report;
+}
+
+} // namespace vegajet::pack
