@@ -43,11 +43,12 @@ complete.
 | `--port N` | Server port, 0..65535; default 8080. |
 | `--api-key KEY` | Optional server bearer key; prefer environment over process-list-visible arguments. |
 | `--spec off\|suffix\|auto` | Speculative draft source for `serve`, default `off`; `VJ_SPEC` and the `spec` file key override it. |
+| `--role both\|prefill\|decode` | Node role in a disaggregated prefill/decode pair for `serve`, default `both`; `VJ_ROLE` and the `role` file key override it. |
 
 Operational commands initialize common configuration before their own parsers.
 Precedence is environment > CLI > file > defaults (GPU selection retains its
 separate existing precedence below). Help/version are config-independent.
-File fields: `host`, `port`, `api_key`, `log_level`; strings must be double quoted.
+File fields: `host`, `port`, `api_key`, `log_level`, `spec`, `role`; strings must be double quoted.
 When a key is set every HTTP route requires `Authorization: Bearer KEY`; invalid,
 missing or duplicate authorization headers receive a 401 JSON `VJ_UNAUTHORIZED`
 error. Empty key disables auth. TLS must be provided separately on untrusted networks.
@@ -332,6 +333,7 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | `--request-log FILE` | Append one JSON line per request (`ts`, `id`, `status`, `finish`, token counts, `ttft_ms`, `tpot_ms`, `e2e_ms`, `cancelled`); never prompt or reply text. File created 0600. |
 | `--metrics-hw` | Add read-only GPU sysfs telemetry to `GET /metrics`: edge / junction / memory temperature, power, RAS UE / CE counts of umc, sdma, gfx, mmhub, pcie_bif, hdp. |
 | `--spec MODE` | Speculative draft source: `off` (default), `suffix` (always draft from the request's suffix tree and the shared cross-request tree), `auto` (the per-step governor decides). Needs `--slots > 1` on a batch path; the target verifies every draft, so output tokens are identical to `off`. `VJ_SPEC` / `spec` override. |
+| `--role ROLE` | Node role: `both` (default: prefill and decode locally), `prefill` (prefill the prompt, sample its first token, hand the KV to a decode node) or `decode` (never prefill: wait for a shipped prefix, then decode). Needs `--slots > 1` on a batch path; without one the server notes it and runs as `both`. `VJ_ROLE` / `role` override. |
 
 `GET /metrics` (always on) serves the Prometheus text format: request / failure / cancellation and token counters,
 TTFT, TPOT and end-to-end histograms, active batch and queue gauges, prefix-cache and MoE LRU hit rates,
@@ -391,6 +393,7 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
 | `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
 | `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto`; overrides `--spec` and the `spec` file key. |
+| `VJ_ROLE` | Shared configuration / `serve` | Node role `both` / `prefill` / `decode`; overrides `--role` and the `role` file key. |
 | `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
 | `VEGAJET_CTX` | `plan` / `bench` / `run` auto defaults | Context tokens when `--ctx` is absent; overrides the planner tier. |
 | `VEGAJET_BATCH` | `plan` / `bench` / `run` auto defaults | Prefill chunk when `--prefill-chunk` is absent. |

@@ -192,6 +192,12 @@ q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
 grep -q "chat: ok" "$RUN/VJ-221.log" || die "VJ-221 smoke, see $RUN/VJ-221.log"
 ok
 
+# ---- VJ-402: disaggregated prefill/decode + radix prefix cache --------------------------------------------
+# Needs a second node of the same platform class and the serve peer endpoint (plan §4.10 next step). The CPU
+# half (role split, 48 B manifest, shipping, decode-node import, prefix reuse) runs as ctest in CI and in
+# ops/rig_jobs/VJ-402.sh.
+skip VJ-402 "two-node prefill/decode KV handoff needs a second node (CPU half: test_kv_ship, test_scheduler_remote)"
+
 # ---- VJ-212: offline audit of the qualified code objects -------------------------------------------------
 # Runs late: its strict rules are not yet re-derived for every toolchain, so it must not block the GPU checks.
 # (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
