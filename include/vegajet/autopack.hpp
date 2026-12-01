@@ -21,4 +21,22 @@ constexpr uint64_t kUploadChunkBytes = 4ull << 20;
 // Legacy source aliases; values and pack schema are unchanged.
 constexpr uint64_t kBlobAlignment = kBlobAlignmentBytes;
 constexpr uint64_t kUploadChunk = kUploadChunkBytes;
+// VJ-201 v2 rank payload map (atomically appended: the streaming uploader parses it out of the same JSON
+// blob so no earlier field moves). Each entry names one native weight group of one rank:
+//   kind        "q4a8" | "q8" | "iq" | "source"  (native plane class, see include/vegajet/vjpack_upload.hpp)
+//   tensor      source tensor name; first/rows: source row run; e/layer: expert/layer of a 3-D stack
+//   cols/cb     packed column count and source column window start; cols_list: explicit source columns
+//   qs_stride   native qs row stride (bytes); dm_stride: native dm/ds row stride (bytes; 0 for "iq")
+//   expert_bytes one expert's packed bytes (3-D stacks) or 0
+//   sha256      digest of the group's native bytes (qs plane then dm plane, padding included)
+// offsets below are relative to the rank payload start; groups follow in listed order, each aligned to
+// kTensorAlignmentBytes, so inserting a pre-packed plane is one contiguous copy at (payload, offset).
+struct PackGroupV2 {
+    std::string tensor, kind, sha256;
+    uint32_t source_type = 0, expert = 0, layer = UINT32_MAX;
+    uint64_t offset = 0, bytes = 0, first = 0, rows = 0, cb = 0, cols = 0;
+    uint64_t qs_stride = 0, dm_stride = 0, expert_bytes = 0;
+    std::vector<uint32_t> cols_list;
+};
+constexpr uint64_t kTensorAlignmentBytes = 256;
 } // namespace vegajet::pack
