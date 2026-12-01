@@ -4,7 +4,7 @@
 //   vegajet serve <model-file> [--gpu SPEC] [--tp N] [--ctx T] [--slots N] [--hsaco-dir DIR] [common options]
 //   vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]
 //   common: [--host H] [--port P] [--model-id NAME] [--max-queue N] [--chat-format auto|chatml|qwen25|qwen3|ornith]
-//           [--enable-thinking] [--reasoning-format auto|none]
+//           [--enable-thinking] [--reasoning-format auto|none] [--spec off|suffix|auto]
 //
 // Wiring: GGUF tokenizer (core/bpe_tokenizer) + chat template + function calling (core/tool_call_parser, through
 // the patched OpenAiServer and server_engine_adapter) for every engine; the model engine comes from

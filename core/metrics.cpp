@@ -318,6 +318,11 @@ void Registry::add_spec(uint64_t drafted, uint64_t accepted, uint64_t steps) {
 void Registry::set_batch_size(uint32_t n) { batch_override_.store(n, std::memory_order_relaxed); }
 void Registry::set_queue_depth(uint32_t n) { queue_depth_.store(n, std::memory_order_relaxed); }
 
+void Registry::set_spec_governor(bool enabled, uint32_t k) {
+    spec_gov_enabled_.store(enabled ? 1 : 0, std::memory_order_relaxed);
+    spec_gov_k_.store(k, std::memory_order_relaxed);
+}
+
 std::string Registry::exposition(const std::vector<GpuHw>* hw) const {
     auto ld = [](const std::atomic<uint64_t>& a) { return a.load(std::memory_order_relaxed); };
     std::string o;
@@ -348,6 +353,14 @@ std::string Registry::exposition(const std::vector<GpuHw>* hw) const {
     scalar(o, "vegajet_spec_verify_steps_total", "counter", "Speculative verify steps.", static_cast<double>(ss));
     scalar(o, "vegajet_spec_mean_accept", "gauge", "Accepted draft tokens per verify step (mean_accept).", ratio(sa, ss));
     scalar(o, "vegajet_spec_acceptance_ratio", "gauge", "Accepted / drafted tokens.", ratio(sa, sd));
+    const int64_t ge = spec_gov_enabled_.load(std::memory_order_relaxed);
+    if (ge >= 0) {
+        scalar(o, "vegajet_spec_governor_enabled", "gauge",
+               "1 while the suffix governor drafts, 0 when it gated speculation off (last decision).",
+               static_cast<double>(ge));
+        scalar(o, "vegajet_spec_governor_k", "gauge", "Draft depth (MAX_SPEC k) of the last suffix-governor decision.",
+               static_cast<double>(ld(spec_gov_k_)));
+    }
     if (hw) {
         family(o, "vegajet_gpu_temperature_celsius", "gauge", "GPU temperature (sysfs hwmon, read-only): edge, junction, mem (TMem).");
         for (const auto& g : *hw) {

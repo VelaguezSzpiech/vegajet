@@ -42,6 +42,7 @@ complete.
 | `--host ADDR` | Server bind address; loopback by default. LAN requires explicit `--host 0.0.0.0`. |
 | `--port N` | Server port, 0..65535; default 8080. |
 | `--api-key KEY` | Optional server bearer key; prefer environment over process-list-visible arguments. |
+| `--spec off\|suffix\|auto` | Speculative draft source for `serve`, default `off`; `VJ_SPEC` and the `spec` file key override it. |
 
 Operational commands initialize common configuration before their own parsers.
 Precedence is environment > CLI > file > defaults (GPU selection retains its
@@ -306,6 +307,7 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | `--reasoning-format F` | `auto` (split `<think>` into `reasoning_content`) or `none`. |
 | `--request-log FILE` | Append one JSON line per request (`ts`, `id`, `status`, `finish`, token counts, `ttft_ms`, `tpot_ms`, `e2e_ms`, `cancelled`); never prompt or reply text. File created 0600. |
 | `--metrics-hw` | Add read-only GPU sysfs telemetry to `GET /metrics`: edge / junction / memory temperature, power, RAS UE / CE counts of umc, sdma, gfx, mmhub, pcie_bif, hdp. |
+| `--spec MODE` | Speculative draft source: `off` (default), `suffix` (always draft from the request's suffix tree and the shared cross-request tree), `auto` (the per-step governor decides). Needs `--slots > 1` on a batch path; the target verifies every draft, so output tokens are identical to `off`. `VJ_SPEC` / `spec` override. |
 
 `GET /metrics` (always on) serves the Prometheus text format: request / failure / cancellation and token counters,
 TTFT, TPOT and end-to-end histograms, active batch and queue gauges, prefix-cache and MoE LRU hit rates,
@@ -363,6 +365,7 @@ Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` 
 | `VEGAJET_PORT` | Shared configuration / server | Port 0..65535; overrides CLI and file. |
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
 | `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
+| `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto`; overrides `--spec` and the `spec` file key. |
 | `VEGAJET_LOGITS_DUMP` | CPU sampler | Optional debug per-position logprob dump file; unset disables it. |
 | `VEGAJET_LOGITS_DUMP_TOPK` | CPU sampler | Debug dump top-k, clamped to 1..20; default 20. |
 | `VEGAJET_LOGITS_DUMP_ID` | CPU sampler | Debug dump position label; default `pos`. |

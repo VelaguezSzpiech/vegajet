@@ -4,10 +4,12 @@
 
 #include "core/bpe_tokenizer.hpp"
 #include "core/engine_factory.hpp"
+#include "core/evict_controller.hpp"
 #include "core/metrics.hpp"
 #include "core/request_scheduler.hpp"
 #include "core/server.hpp"
 #include "core/server_engine_adapter.hpp"
+#include "core/spec_suffix_wire.hpp"
 #include "core/tool_call_parser.hpp"
 
 #include <algorithm>
@@ -55,7 +57,7 @@ void print_serve_usage(std::FILE* f) {
                  "Usage: vegajet serve <model-file>|--model FILE [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--ctx T]\n"
                  "                     [--slots N] [--hsaco-dir DIR] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
-                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16]\n"
+                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--spec off|suffix|auto]\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
                  "          [--request-log FILE] [--metrics-hw]\n"
@@ -63,6 +65,8 @@ void print_serve_usage(std::FILE* f) {
                  "  --slots     concurrent sequences (continuous batching; needs an engine with a batch path, e.g. --mock)\n"
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
                  "  --metrics-hw   add read-only GPU sysfs telemetry (temperatures, power, RAS ECC) to GET /metrics\n"
+                 "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides);\n"
+                 "              VJ_SPEC overrides it, vegajet.toml key `spec`; needs --slots > 1 on the batch path\n"
                  "  Exit codes: 0 ok, 1 model/tokenizer/request-log unreadable, 2 usage error, 3 engine unavailable or bind failure.\n");
 }
 
@@ -245,6 +249,7 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     }
 
     // ---- server
+    metrics::Registry registry;
     serve::ServerOptions so;
     so.host = c.host;
     so.api_key = c.api_key;
@@ -254,6 +259,9 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     so.max_queue = std::max<uint32_t>(c.max_queue, c.slots);
     so.parse_reasoning = c.parse_reasoning;
     so.workers = c.slots;
+    // Declared before `loop`: ServeLoop holds raw pointers to both, so they must outlive it (reverse-order destroy).
+    std::unique_ptr<evict::EvictController> spec_ctl;
+    std::unique_ptr<spec::SuffixSpecDrafter> spec_drafter;
     std::unique_ptr<sched::ServeLoop> loop;
     serve::GenerateFn gen;
     if (batch && c.slots > 1) {
@@ -287,14 +295,49 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
             const BpeTokenizer& mt = engine->tokenizer();
             h.decode = [&mt](int32_t id) { return mt.decode_token(id, true); };
         }
-        loop = std::make_unique<sched::ServeLoop>(sc, *batch, h);
+        // VJ-302: install the suffix drafter on the batch speculation seam. The target verifies every draft, so
+        // the reply is identical with --spec on and off; the governor only decides how many tokens to propose.
+        if (c.spec != "off") {
+            spec::SpecMode mode = spec::SpecMode::kOff;
+            if (!spec::parse_spec_mode(c.spec, mode)) {
+                std::fprintf(stderr, "[vegajet] --spec takes off|suffix|auto\n");
+                return 2;
+            }
+            if (!c.mock) {
+                std::fprintf(stderr,
+                             "[vegajet] note: --spec %s needs the model engine's draft/verify hook "
+                             "(models/ornith/ornith_gpu.cpp, frozen oracle); serving unchanged\n",
+                             c.spec.c_str());
+            } else {
+                spec::SuffixWireConfig wc;
+                wc.mode = mode;
+                wc.on_cycle = [&registry](const spec::CycleReport& rep) {
+                    if (rep.drafted) registry.add_spec(rep.proposed, rep.accepted, 1);  // real verify cycles only
+                    registry.set_spec_governor(rep.governor_enabled, rep.governor_k);
+                };
+                spec_drafter = std::make_unique<spec::SuffixSpecDrafter>(wc);
+                spec::SuffixSpecDrafter* d = spec_drafter.get();
+                h.drafter = [d](uint64_t req, const std::vector<int32_t>& ctx, uint32_t k) {
+                    return d->propose(req, ctx, k);
+                };
+                h.request_finished = [d](uint64_t req) { d->finish(req); };
+                spec_ctl = std::make_unique<evict::EvictController>(evict::ControllerConfig{}, evict::CostModel{});
+                std::printf("[vegajet] suffix speculation: --spec %s (%s), global cap %u tokens, request cap %u\n",
+                            c.spec.c_str(),
+                            mode == spec::SpecMode::kAuto ? "governor decides per step" : "always draft",
+                            wc.router.pool.global_token_cap, wc.router.pool.request_token_cap);
+            }
+        }
+        loop = std::make_unique<sched::ServeLoop>(sc, *batch, h, spec_ctl.get());
         gen = loop->generate_fn();
     } else {
         so.workers = 1;
         gen = have_tok ? serve::make_engine_generate_fn(*engine, tok, fmt, chat_opt) : serve::make_engine_generate_fn(*engine);
+        if (c.spec != "off")
+            std::fprintf(stderr, "[vegajet] note: --spec %s needs --slots > 1 on a batch engine; no drafts\n",
+                         c.spec.c_str());
     }
     // ---- observability: GET /metrics (+ read-only GPU sysfs telemetry) and the JSONL request log
-    metrics::Registry registry;
     metrics::JsonlLogger request_log;
     if (!c.request_log.empty() && !request_log.open(c.request_log, &err)) {
         std::fprintf(stderr, "[vegajet] %s\n", err.c_str());

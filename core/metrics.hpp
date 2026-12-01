@@ -105,6 +105,8 @@ public:
     void add_prefix_cache(uint64_t hit_tokens, uint64_t lookup_tokens);
     void add_moe_lru(uint64_t hits, uint64_t misses);
     void add_spec(uint64_t drafted, uint64_t accepted, uint64_t verify_steps);
+    // Last suffix-governor decision (VJ-302 --spec). Disabled until an adapter reports one.
+    void set_spec_governor(bool enabled, uint32_t k);
     void set_batch_size(uint32_t n);   // overrides the active-request count when an engine batches internally
     void set_queue_depth(uint32_t n);
     // Prometheus text; hardware samples appended when hw is given.
@@ -120,6 +122,8 @@ private:
     std::atomic<int64_t> active_{0}, batch_override_{-1}, queue_depth_{0};
     std::atomic<uint64_t> pc_hit_{0}, pc_lookup_{0}, moe_hit_{0}, moe_miss_{0};
     std::atomic<uint64_t> spec_drafted_{0}, spec_accepted_{0}, spec_steps_{0};
+    std::atomic<int64_t> spec_gov_enabled_{-1};  // -1: no suffix adapter reported yet
+    std::atomic<uint64_t> spec_gov_k_{0};
     Histogram ttft_, tpot_, e2e_;
 };
 

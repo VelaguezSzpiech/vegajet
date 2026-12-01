@@ -193,7 +193,7 @@ Three workloads, 5 warm runs each, medians compared: (a) prose (a long article p
 | Duplicate drafts from two trees inflate the verify union (expensive on MoE) | Dedup by token path before `evict::EvictController::decide()`; union cap from `moe_draft_budget` |
 | `spec_tree` merge conflict with `v13/tree-gpu` | Land C302-1..3 on `main`'s API (no tree API change), then cherry-pick `spec_tree` separately with relicensing |
 
-### 1.8 Status: done in branch `w2/suffix` (CPU part), code-complete, default OFF
+### 1.8 Status: CPU core merged; host serving seam wired behind `--spec` (default OFF); Ornith hook pending
 
 Implemented and CPU-proven (no GPU, no `/dev/kfd`):
 
@@ -201,9 +201,11 @@ Implemented and CPU-proven (no GPU, no `/dev/kfd`):
 |---|---|---|
 | `sfx::SuffixPool`, `sfx::DraftTree`, `DraftLimits`, `PoolStats` | `core/suffix_pool.hpp/.cpp` | per-request trie over prompt + generated tokens, bounded global trie over past outputs, frequency scored candidate tree, token/node caps with rebuild eviction |
 | `spec::SuffixGovernor`, `spec::SuffixDraftRouter` | `core/suffix_governor.hpp/.cpp` | `MAX_SPEC(p)=clamp(α·p,k_min,k_max)`, measured-efficiency on/off hysteresis, prose cool-down, τ score handoff, drafter adapter |
-| Tests | `tests/test_suffix_pool.cpp`, `tests/test_suffix_governor.cpp` | D(N) vs an independent `std::map` n-gram oracle, limits, incremental update, global isolation, eviction, governor traces |
+| Host serving adapter | `core/spec_suffix_wire.hpp/.cpp` | `spec::SuffixSpecDrafter` on the real `sched::Drafter` seam: per-request pool created/committed/dropped (ServeLoop `request_finished` hook), shared cross-request tree with the pool's token/node caps, accepted count inferred from committed context growth, `off`/`suffix`/`auto` modes, `CycleReport` sink for /metrics |
+| Flag + metrics | `core/config.*`, `cli/serve_cmd.cpp`, `core/metrics.*`, `core/request_scheduler.*` | `--spec off|suffix|auto` through `load_config` (env `VJ_SPEC` > CLI > file `spec` > default `off`); `vegajet_spec_governor_enabled` / `..._governor_k` gauges plus the existing drafted/accepted/verify-step counters; explicit `ServeHooks::request_finished` |
+| Tests | `tests/test_suffix_pool.cpp`, `tests/test_suffix_governor.cpp`, `tests/test_spec_suffix_wire.cpp` | D(N) vs an independent `std::map` n-gram oracle, limits, eviction, governor traces; and the seam: IDENTICAL tokens spec on/off on repetitive and random text, acceptance > 0 on repetitive text, governor gates random text off, a shared-tree draft, and `--spec`/`VJ_SPEC`/file precedence |
 | Micro-benchmark | `tools/suffix_decoding_bench.cpp` | update / extract latency |
-| Build | `cmake/lanes/suffix.cmake` | static `vj_suffix`, does not link `vegajet_core` |
+| Build | `cmake/lanes/suffix.cmake` | static `vj_suffix` (pool, governor, wire adapter), does not link `vegajet_core`; `vegajet_cli` links it |
 
 Deviation from §1.3, deliberate: transition counts live on the trie nodes inside `SuffixPool` instead of being added
 to `sfx::SuffixIndex` (the suffix automaton). `core/suffix_trie.hpp/.cpp` and its callers are byte-identical, so the
@@ -219,21 +221,40 @@ global-tree budget by itself. Because a trie adds up to `max_depth + kTreeHeadro
 the node caps (`request_node_cap`, `global_node_cap`), not the token caps, are the binding memory limit in practice;
 raise them together with measured RSS, not independently.
 
-Still open (the rig-gated part): engine wiring (C302-4), `--spec=auto` default + IR `DraftRouter` (C302-5), and the
-perf A/B on Ornith (C302-6). `spec::RouterConfig::enabled` is therefore `false` in code. Flip it to `true` only when
-the §1.5 rig gate below passes; the adapter is the `SuffixDraftRouter` in `core/suffix_governor.hpp`.
+C302-4/C302-5 status on this branch: the host seam is complete and CPU-proven. `--spec off|suffix|auto` reaches
+`spec::SuffixSpecDrafter` through `serve --mock --slots N`, per-request and shared pools honour the `PoolLimits`
+caps, and `/metrics` exposes drafted/accepted plus the governor state. `spec::RouterConfig::enabled` stays `false`
+in code: the default is still `off`, and nothing flips it automatically.
 
-Exact rig step for the flip (1 card, the queue JSON is the evidence; no GPU was touched in this branch):
+Remaining, frozen-file gated (C302-4 on the real model): `models/ornith/ornith_gpu.cpp` is the frozen oracle.
+`OrnithLiveEngine` (≈ line 9403) advertises a `sched::BatchEngine` through `sched::SlotBatchEngine`, whose
+`step()` rejects any item with `tokens.size() != 1` ("slot batching requires greedy decode"); the model's own
+speculation runs inside `run_greedy_dflash2` / `run_greedy_suffix`, not through the host `Drafter`. So on the real
+model the host drafter is never consulted. The narrowest hook is one branch in that file's batch `step()`:
+
+* accept `w.n_draft > 0`: run the existing multi-token greedy forward over `w.tokens` (the same left-to-right
+  acceptance `run_greedy_dflash2` already implements), commit the accepted KV positions, and return accepted
+  drafts + one bonus token in `StepOutput` (the shape `RequestScheduler::commit` expects);
+* then in `cli/serve_cmd.cpp` drop the `if (!c.mock)` guard around the adapter install and keep
+  `sc.speculative = true`. No other host change is needed: the drafter, `EvictController`, lifecycle hook and
+  metrics are already wired.
+* alternative (plugin-side, no scheduler): call `spec::SuffixDraftRouter` / `spec::SuffixSpecDrafter` from
+  `run_greedy_suffix` and feed it the committed tokens — same governor, same losslessness rule.
+
+Rig A/B (C302-6) is written in `ops/rig_jobs/VJ-302.sh`: job A runs the mock seam on the node CPU today (identical
+reply off vs suffix, drafts accepted > 0); job B is queued only with `VJ302_ORNITH_HOOK=1` after the hook above,
+and asserts identical 129-token text plus `tok/s(suffix) ≥ 0.99 × tok/s(off)`. MANUAL_RUN.sh carries a `skip`
+line until then, so the owner never queues a known-failing job. Flipping the default to `--spec=auto` still needs
+the §1.5 three-workload table (prose ≥ 0.99×, code ≥ 1.05×, agent loop ≥ 1.10×, accept ≥ 0.55 on the loop and
+≤ 0.15 on prose).
 
 ```bash
 tools/rig_queue.sh --cards 0 --label spec-suffix -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
-  --tp 1 --spec=auto --json-out results/spec_auto.json
-tools/rig_queue.sh --cards 0 --label spec-legacy -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
-  --tp 1 --spec=legacy --json-out results/spec_legacy.json
+  --tp 1 --dump-tokens results/spec_auto.dump --json-out results/spec_auto.json
+tools/rig_queue.sh --cards 0 --label spec-off -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" \
+  --tp 1 --dump-tokens results/spec_off.dump --json-out results/spec_off.json
+python3 tools/token_compare.py results/spec_off.dump results/spec_auto.dump   # 129/129 once --spec reaches bench
 ```
-
-Pass before flipping: prose `tok/s(auto) ≥ 0.99 × tok/s(legacy)` with identical tokens, code `≥ 1.05×`, repeated
-agent loop `≥ 1.10×`, `spec_suffix_accept ≥ 0.55` on the loop and `≤ 0.15` on prose.
 
 **Sources:** https://arxiv.org/abs/2411.04975 · https://arxiv.org/html/2411.04975v3 (§"Adaptive Speculation
 Lengths", `MAX_SPEC(p)=αp`, α∈[1,4]) · https://github.com/snowflakedb/ArcticInference
