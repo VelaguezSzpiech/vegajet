@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 namespace vegajet::pp {
 
@@ -21,15 +22,14 @@ double us_since(Clock::time_point t0) {
     return static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count()) / 1000.0;
 }
 
-Frame data_frame(uint64_t batch, uint64_t step, uint64_t token_index, const std::vector<float>& values) {
+Frame data_frame(uint64_t batch, uint64_t step, uint64_t token_index, const std::vector<uint8_t>& payload) {
     Frame f;
     f.kind = FrameKind::Hidden;
     f.dtype = DType::F32;
     f.tensor_id = batch;
     f.step = step;
     f.token_index = token_index;
-    const auto* p = reinterpret_cast<const uint8_t*>(values.data());
-    f.payload.assign(p, p + values.size() * sizeof(float));
+    f.payload = payload;
     return f;
 }
 } // namespace
@@ -92,6 +92,11 @@ Pipeline::Pipeline(PipelineConfig cfg, std::vector<StageCompute> stage_fns)
     stats_.stage_us.assign(cfg_.plan.stage_count(), 0.0);
 }
 
+Pipeline::Pipeline(PipelineConfig cfg, std::vector<StageBytes> stage_bytes)
+    : cfg_(std::move(cfg)), stage_bytes_(std::move(stage_bytes)) {
+    stats_.stage_us.assign(cfg_.plan.stage_count(), 0.0);
+}
+
 Pipeline::~Pipeline() { stop(); }
 
 status::Error Pipeline::start() {
@@ -99,7 +104,11 @@ status::Error Pipeline::start() {
     if (!cfg_.plan.ok) return cfg_.plan.error ? cfg_.plan.error : status::Error{ErrorCode::InvalidInput, "invalid stage plan"};
     const uint32_t stages = cfg_.plan.stage_count();
     if (stages < 2) return {ErrorCode::InvalidInput, "a pipeline needs at least two stages"};
-    if (stage_fns_.size() != stages) return {ErrorCode::InvalidInput, "one compute callback per stage is required"};
+    const bool bytes_mode = !stage_bytes_.empty();
+    if (bytes_mode == !stage_fns_.empty())
+        return {ErrorCode::InvalidInput, "exactly one of stage_fns / stage_bytes is required"};
+    if ((bytes_mode ? stage_bytes_.size() : stage_fns_.size()) != stages)
+        return {ErrorCode::InvalidInput, "one compute callback per stage is required"};
     if (cfg_.ring_depth == 0 || cfg_.ring_depth > transport::pp::kMaxRingFrames)
         return {ErrorCode::InvalidInput, "ring_depth must be 1.." + std::to_string(transport::pp::kMaxRingFrames)};
 
@@ -114,6 +123,8 @@ status::Error Pipeline::start() {
         done_.clear();
         batch_seq_ = 0;
         stats_ = PipelineStats{};
+        hops_ = HopSamples{};
+        hop_sent_.clear();
         stats_.stage_us.assign(stages, 0.0);
     }
 
@@ -240,6 +251,28 @@ Pipeline::Feed Pipeline::next_feed(Frame& f) {
     return Feed::Frame;
 }
 
+void Pipeline::HopSamples::add(double us) {
+    const double rounded = us < 0.0 ? 0.0 : us;
+    const auto bucket = static_cast<uint64_t>(rounded);
+    ++samples;
+    if (bucket >= kBuckets) ++overflow;
+    else if (count[bucket] != UINT32_MAX) ++count[bucket];
+    if (rounded > max_us) max_us = rounded;
+}
+
+double Pipeline::HopSamples::percentile(double p) const {
+    if (!samples) return 0.0;
+    const double clamped = p < 0.0 ? 0.0 : (p > 100.0 ? 100.0 : p);
+    // Nearest rank: the smallest bucket whose cumulative count reaches ceil(p/100 * samples).
+    const auto rank = static_cast<uint64_t>(std::ceil(clamped / 100.0 * static_cast<double>(samples)));
+    uint64_t seen = 0;
+    for (uint32_t i = 0; i < kBuckets; ++i) {
+        seen += count[i];
+        if (seen >= rank) return static_cast<double>(i);
+    }
+    return static_cast<double>(kBuckets); // the sample landed above the resolution range
+}
+
 void Pipeline::forward(Frame f, uint32_t stage, std::deque<Ticket>& outstanding) {
     auto* link = out_links_[stage].get();
     for (;;) {
@@ -258,6 +291,10 @@ void Pipeline::forward(Frame f, uint32_t stage, std::deque<Ticket>& outstanding)
             outstanding.push_back(sub.ticket);
             std::lock_guard<std::mutex> lk(mu_);
             ++stats_.frames;
+            // Hop instrumentation: stamp the submit instant; the receiving stage closes the interval
+            // when the frame becomes visible to it. Control frames carry no hidden state.
+            if (f.kind == FrameKind::Hidden || f.kind == FrameKind::Logits)
+                hop_sent_[hop_key(stage, f.tensor_id)] = Clock::now();
             return;
         }
         if (sub.error.code != ErrorCode::Busy) {
@@ -273,7 +310,19 @@ void Pipeline::forward(Frame f, uint32_t stage, std::deque<Ticket>& outstanding)
     }
 }
 
-void Pipeline::publish(uint64_t batch, std::vector<float> out) {
+void Pipeline::close_hop(uint32_t stage, const Frame& f) {
+    if (stage == 0) return;
+    const auto now = Clock::now();
+    std::lock_guard<std::mutex> lk(mu_);
+    const auto it = hop_sent_.find(hop_key(stage - 1, f.tensor_id));
+    if (it == hop_sent_.end()) return;
+    hops_.add(static_cast<double>(
+                  std::chrono::duration_cast<std::chrono::nanoseconds>(now - it->second).count()) /
+              1000.0);
+    hop_sent_.erase(it);
+}
+
+void Pipeline::publish(uint64_t batch, std::vector<uint8_t> out) {
     {
         std::lock_guard<std::mutex> lk(mu_);
         done_[batch] = std::move(out);
@@ -283,9 +332,9 @@ void Pipeline::publish(uint64_t batch, std::vector<float> out) {
 
 void Pipeline::stage_loop(uint32_t stage) {
     const uint32_t stages = cfg_.plan.stage_count();
-    const StageCompute& fn = stage_fns_[stage];
+    const bool bytes_mode = !stage_bytes_.empty();
     std::deque<Ticket> outstanding;
-    std::vector<float> out;
+    std::vector<uint8_t> out;
     for (;;) {
         if (aborted()) return;
         Frame f;
@@ -315,15 +364,24 @@ void Pipeline::stage_loop(uint32_t stage) {
             return;
         }
         if (f.kind != FrameKind::Hidden && f.kind != FrameKind::Logits) continue;
-        if (f.payload.empty() || f.payload.size() % sizeof(float) != 0) {
+        close_hop(stage, f);
+        if (!bytes_mode && (f.payload.empty() || f.payload.size() % sizeof(float) != 0)) {
             fail({ErrorCode::InvalidInput, "stage frame payload is not a whole number of F32 values"});
             return;
         }
-        const size_t n = f.payload.size() / sizeof(float);
-        out.assign(n, 0.0f);
+        out.clear();
         const auto t0 = Clock::now();
         try {
-            fn(stage, reinterpret_cast<const float*>(f.payload.data()), n, out.data());
+            if (bytes_mode) {
+                stage_bytes_[stage](stage, f.payload, out);
+            } else {
+                const size_t n = f.payload.size() / sizeof(float);
+                std::vector<float> fin(n), fout(n);
+                std::memcpy(fin.data(), f.payload.data(), f.payload.size());
+                stage_fns_[stage](stage, fin.data(), n, fout.data());
+                out.resize(fout.size() * sizeof(float));
+                std::memcpy(out.data(), fout.data(), out.size());
+            }
         } catch (const std::exception& e) {
             fail({ErrorCode::ExecutionFailed, std::string("stage ") + std::to_string(stage) + " threw: " + e.what()});
             return;
@@ -341,8 +399,8 @@ void Pipeline::stage_loop(uint32_t stage) {
     }
 }
 
-status::Error Pipeline::run(const std::vector<std::vector<float>>& batches,
-                            std::vector<std::vector<float>>& results) {
+status::Error Pipeline::run_feed(const std::vector<std::vector<uint8_t>>& batches,
+                                 std::vector<std::vector<uint8_t>>& results) {
     if (!started_) return {ErrorCode::InvalidInput, "pipeline is not started"};
     if (batches.empty()) return {ErrorCode::InvalidInput, "no micro-batches"};
     for (const auto& b : batches)
@@ -394,16 +452,38 @@ status::Error Pipeline::run(const std::vector<std::vector<float>>& batches,
     return {};
 }
 
-PipelineStats Pipeline::stats() const {
-    PipelineStats s;
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        s = stats_;
+status::Error Pipeline::run(const std::vector<std::vector<float>>& batches,
+                            std::vector<std::vector<float>>& results) {
+    std::vector<std::vector<uint8_t>> payloads(batches.size());
+    for (size_t i = 0; i < batches.size(); ++i) {
+        payloads[i].resize(batches[i].size() * sizeof(float));
+        if (!batches[i].empty()) std::memcpy(payloads[i].data(), batches[i].data(), payloads[i].size());
     }
-    for (const auto& l : in_links_)
-        if (l) s.hop_us_max = std::max(s.hop_us_max, l->stats().max_hop_us);
-    for (const auto& l : out_links_)
-        if (l) s.hop_us_max = std::max(s.hop_us_max, l->stats().max_hop_us);
+    std::vector<std::vector<uint8_t>> out;
+    if (status::Error err = run_feed(payloads, out)) return err;
+    results.clear();
+    results.reserve(out.size());
+    for (auto& payload : out) {
+        std::vector<float> values(payload.size() / sizeof(float));
+        if (!payload.empty()) std::memcpy(values.data(), payload.data(), payload.size());
+        results.push_back(std::move(values));
+    }
+    return {};
+}
+
+status::Error Pipeline::run_bytes(const std::vector<std::vector<uint8_t>>& batches,
+                                  std::vector<std::vector<uint8_t>>& results) {
+    return run_feed(batches, results);
+}
+
+PipelineStats Pipeline::stats() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    PipelineStats s = stats_;
+    // Hop samples are closed by the receiving stage, so every hop of a completed run is present
+    // regardless of when the peer's acknowledgement lands.
+    s.hop_us_p50 = hops_.percentile(50.0);
+    s.hop_us_p99 = hops_.percentile(99.0);
+    s.hop_us_max = hops_.max_us;
     return s;
 }
 
