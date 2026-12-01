@@ -38,6 +38,11 @@ and the plan section of your task in `docs/plan/TECH_*.md`.
   into tail/grep for the verdict). Its absolute-path rule also rejects `/models` after a quote or space, e.g.
   a quoted variable directly followed by a models directory; keep the whole path inside one quoted string.
 - Commit with a clear message and trailer `Agent: <your model alias>`. Do NOT push. Do NOT start Hermes sessions.
+- No tags, no version bump, no `release/*` edits from a lane. This is not a policy about agents in general: the integrator
+  session owns the release commit (owner decision 2026-12-01, `docs/NEEDS_DECISION.md` DEC-004/DEC-009) and cuts the tag
+  **only** after the gate's evidence passes (`GATE_NIGHT.sh A|B` exit 0, rig rows in `docs/release/GATES.md` with their
+  artifacts under `gate-evidence/`, privacy `rc=0`, oracle freeze PASS, clean tree). It edits the top-level
+  `CMakeLists.txt` version line in that one commit; every other lane keeps treating it as read-only.
 
 ## Final answer
 Commits (hash + subject), files, exact test commands with the observed result lines, rig job file path (if any),

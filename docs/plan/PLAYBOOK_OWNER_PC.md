@@ -54,8 +54,11 @@ J5/J5a IR binding (VJ-204) → VJ-201 pack verify → VJ-107 AQL soak → VJ-400
 
 `docs/release/GATES.md` lists every row of each gate with its command. `ops/rig_jobs/GATE_NIGHT.sh A|B|C|rc`
 runs the CPU rows (gate A needs about 36 minutes for `ci-cpu` on the VM; use `timeout 3600`). Rig rows come from
-`MANUAL_RUN.sh`. Draft release notes: `docs/release/NOTES_v0.2.0.md`, `NOTES_v0.3.0.md`, `NOTES_v1.0-rc.md`.
-Tags are owner-only (`git tag -s vX.Y.Z`); agents never create tags.
+`MANUAL_RUN.sh`. Draft release notes: `release/docs/NOTES_v0.2.0.md`, `NOTES_v0.3.0.md`, `NOTES_v1.0-rc.md`
+(`v0.1.3` is the last entry of `release/ALPHA_NOTES.md`, which keeps VJ-111's own naming).
+Tags are cut by the integrator session after the gate evidence passes (`git tag -a vX.Y.Z`, or `-s` when a signing
+key is configured); the owner decision of 2026-12-01 gives the agents that autonomy (`docs/NEEDS_DECISION.md`
+DEC-004/DEC-009). A lane never tags.
 
 ## 5. Decisions only you can make
 

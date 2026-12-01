@@ -24,7 +24,8 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
 - Attach the queue's JSON result to your PR.
 
 ## Never
-- Push to `main`, create tags or releases, force-push shared branches, delete others' branches.
+- Push to `main`, force-push shared branches, delete others' branches.
+- **Tags and the version line are the integrator's call, gated by evidence** (owner decision 2026-12-01, `docs/NEEDS_DECISION.md` DEC-004/DEC-009): a tag is cut only after the gate's evidence passes — `bash ops/rig_jobs/GATE_NIGHT.sh A|B` exit 0, the rig rows in `docs/release/GATES.md` with artifacts under `gate-evidence/`, privacy `rc=0`, oracle freeze PASS, clean tree — and the `project(VegaJet VERSION ...)` bump ships in the same commit as `CHANGELOG.md` and the release notes. Lanes never tag or bump; they land code, tests and notes.
 - Add ROCm/HIP runtime dependencies to the runtime path (build-time `clang`/`lld` for `.hsaco` only).
 - Commit model weights, VBIOS image files, credentials, or machine-specific config.
 - Mark hardware "supported" without a qualification record. Use "code-complete" instead.

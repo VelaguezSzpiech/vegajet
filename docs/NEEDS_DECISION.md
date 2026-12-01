@@ -1,8 +1,15 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Owner Decision Queue
 
+> **2026-12-01 (later):** the owner granted the agents full autonomy, including creating/pushing tags and bumping the
+> version. DEC-004 Option A ("owner-only signed tags") and DEC-009 Option A ("owner bumps the version") are
+> **SUPERSEDED**; see the DECIDED entries below. The condition that survives: a tag is cut by the integrator **only**
+> after the gate's evidence (`docs/release/GATES.md`) passes, and the version line + `CHANGELOG.md` move in the same
+> commit as the notes.
+>
 > **2026-12-01:** the owner approved the recommended defaults for DEC-001..008. DEC-001 is applied by the
-> oracle-staging merge commit (frozen SHA-256 `d65a6aab…ceba5c`). DEC-009 (version bump location) is still open.
+> oracle-staging merge commit (frozen SHA-256 `d65a6aab…ceba5c`). DEC-009 (version bump location) was open at that
+> point and is decided further down.
 
 Structured queue of currently open owner decisions. Each item includes a **Recommended Default** so the owner can review and approve all items in ~2 minutes.
 
@@ -13,8 +20,8 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 | **DEC-001** | Frozen Oracle Batch (`models/ornith/ornith_gpu.cpp`) | **Option A:** Approve `oracle-staging` single-PR batch workflow | APPROVED 2026-12-01 (recommended default) |
 | **DEC-002** | Rig Fan Policy | **Option A:** Host-managed fans + VegaJet thermal-abort guardrail | APPROVED 2026-12-01 (recommended default) |
 | **DEC-003** | Card 45 Quarantine / Status | **Option C:** Keep in rotation, RAS/ECC deltas on every job (rig shows the card is sound; TP=2 failure was the split) | APPROVED 2026-12-01 (recommended default) |
-| **DEC-004** | Release Tags Policy | **Option A:** Owner-only signed tags after `GATE_NIGHT.sh` pass | APPROVED 2026-12-01 (recommended default) |
-| **DEC-009** | Version bump location | **Option A:** owner bumps `project(VERSION)` in the tag commit | OPEN |
+| **DEC-004** | Release Tags Policy | **Option A:** Owner-only signed tags after `GATE_NIGHT.sh` pass | **DECIDED 2026-12-01: autonomy (Option A superseded)** — tags are cut by the integrator after the gate evidence passes |
+| **DEC-009** | Version bump location | **Option A:** owner bumps `project(VERSION)` in the tag commit | **DECIDED 2026-12-01: autonomy (Option A superseded)** — the integrator bumps the version in the release commit |
 | **DEC-005** | Merge to `main` Criteria | **Option A:** Full CI + privacy + oracle freeze + cross-vendor review + rig smoke | APPROVED 2026-12-01 (recommended default) |
 | **DEC-006** | Draft PR #9 (`VJ-207` AutoCut Contract rev 3) | **Option A:** Approve rev 3 (`q(p)` curve input) and mark PR #9 ready | APPROVED 2026-12-01 (recommended default) |
 | **DEC-007** | Draft PR #10 (`VJ-209` `WeightsView` Contract rev 3) | **Option A:** Approve rev 3 (biases + activation clamp) and wire `FfnOptions` in PR #8 | APPROVED 2026-12-01 (recommended default) |
@@ -86,12 +93,22 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ## DEC-009: Version bump location
 
-- **Context:** the version lives in `project(VegaJet VERSION 0.1.2)` in the top-level `CMakeLists.txt`, which agents may
-  not edit (lane rule), so agents cannot bump the version for a release.
-- **Recommended Default (Option A):** the owner bumps `project(... VERSION ...)` in the same signed commit that precedes
-  `git tag -s`; agents keep `CHANGELOG.md` "Unreleased" and `docs/release/NOTES_*.md` ready.
-- **Options:** **A** owner bumps at tag time (recommended) · **B** move the version into `cmake/version.cmake` once
-  (one owner-approved top-level edit) so agents can bump it.
+- **DECIDED 2026-12-01 by the owner: the agents bump the version.** Full autonomy supersedes Option A ("the owner
+  bumps `project(VERSION)`"); the integrator edits the top-level `project(VegaJet VERSION ...)` line in the same
+  commit that sets `CHANGELOG.md` to the release and adds `release/docs/NOTES_v*.md`, then tags that commit
+  (DEC-004). The oracle freeze guard covers `models/ornith/ornith_gpu.cpp` only, so the version line is not a
+  frozen artifact; `tools/check_oracle_freeze.py` and privacy must still pass in that commit.
+- **Superseded text (kept for history):** Option A below ("the owner bumps … in the same signed commit that precedes
+  `git tag -s`; agents keep `CHANGELOG.md` "Unreleased" …") is **no longer in force**. Option B (moving the version
+  into `cmake/version.cmake`) is moot but harmless.
+- **Context:** the version lives in `project(VegaJet VERSION 0.1.2)` in the top-level `CMakeLists.txt`, which lanes may
+  not edit (`docs/plan/LANE_RULES.md`); the lane rule stays for lanes, the integrator is exempt.
+- **~Superseded~ Recommended Default (Option A):** ~the owner bumps~ `project(... VERSION ...)` in the same ~signed~
+  commit that precedes `git tag`; ~agents keep `CHANGELOG.md` "Unreleased"~ — the integrator moves `CHANGELOG.md` to
+  the release heading and `docs/release/NOTES_*.md` at the same time.
+- **Options:** **A** ~owner bumps at tag time~ (superseded) · **B** move the version into `cmake/version.cmake` once
+  (one top-level edit) so lanes can read it without parsing `CMakeLists.txt`; not needed while the integrator edits
+  the line.
 
 ---
 
@@ -124,10 +141,19 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ## DEC-004: Release Tags Policy
 
+- **DECIDED 2026-12-01 by the owner: the agents have full autonomy, including creating and pushing tags.** This
+  supersedes Option A ("owner-only signed tags"): the integrator (the release session that runs the gate) cuts the
+  tag. The gate is unchanged — a tag is cut **only after** the gate's evidence passes: the CPU half
+  (`bash ops/rig_jobs/GATE_NIGHT.sh A|B` exit 0), the rig rows recorded in `docs/release/GATES.md` with their
+  artifacts in `gate-evidence/<gate>/` (`tools/gate_evidence.py`), privacy `rc=0`, the oracle freeze check, and a
+  clean tree. Annotated tags (`git tag -a`) from the integrator; `-s` when a signing key is configured. Rows that are
+  not green are named in the release notes as known limitations instead of being silently skipped.
+- **Superseded text (kept for history):** Option A below, "owner-only signed tags … Agents prepare draft release notes
+  and checklists but never create or push tags", was the 2026-12-01 default and is **no longer in force**.
 - **Context:** Multiple release milestones (`v0.1.3`, `v0.2.0`, `v0.3.0`, `sdk-v1`, `v1.0-rc`) have draft checklists and `GATE_NIGHT.sh` scripts ready.
-- **Recommended Default (Option A):** **Owner-only signed tags** (`git tag -s`), cut only after `GATE_NIGHT.sh <phase>` passes (CPU gate + `privacy_audit.sh` + rig results tarball for GPU rows). Agents prepare draft release notes and checklists but never create or push tags.
+- **~Superseded~ Recommended Default (Option A):** ~**Owner-only signed tags**~ (`git tag -s`), cut only after `GATE_NIGHT.sh <phase>` passes (CPU gate + `privacy_audit.sh` + rig results tarball for GPU rows). ~Agents prepare draft release notes and checklists but never create or push tags.~
 - **Options:**
-  - **Option A (Recommended):** Owner-only signed tags after full `GATE_NIGHT.sh` pass.
+  - **Option A (Recommended, superseded 2026-12-01):** ~Owner-only signed tags~ after full `GATE_NIGHT.sh` pass.
   - **Option B:** Allow unsigned `-rc` pre-release tags on CPU + 1-card smoke green; owner-only signed tags for final semver releases.
   - **Option C:** Skip `v0.1.3` and cut `v0.2.0` as the next signed tag once Phase B gate passes.
 
