@@ -1,0 +1,65 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# Frozen Ornith legacy oracle — VJ-110
+
+`models/ornith/ornith_gpu.cpp` is the numerical legacy reference, not a refactoring
+or cleanup target. This lane changes **none of its bytes**, including whitespace.
+The reviewed starting source is `74d343c3c9434bbe5edb3500180e06f4523f9e51` with SHA-256:
+
+```text
+e99785e6a2ee1c6b59328c8e060435037ba0b7518e726c03e4bfe715bdbcb596
+```
+
+The authoritative enforcement record is `tools/oracle_freeze.sha256`, one canonical
+SHA-256 entry naming the fixed repository-relative source. `tools/check_oracle_freeze.py`
+checks the file's raw bytes. It rejects missing files, malformed/duplicate records,
+wrong filenames and hash mismatches. It never writes a new record or runs an inference.
+The always-enabled `vj110_oracle_freeze` ctest/build target checks the tracked source;
+`vj110_oracle_freeze_contract` tests success and failure using disposable fixtures.
+
+## Intentional owner update only
+
+A hash match is a drift guard, **not** a signature, approval, or numerical parity
+proof: anyone who edits both files can change the baseline. Therefore an intentional
+update requires owner review of the exact source diff and fresh parity evidence.
+Agents must not refresh the checksum simply to make a failing test green.
+
+From the repository root, after explicit owner approval:
+
+1. Review `git diff -- models/ornith/ornith_gpu.cpp`, including layout, launch choice,
+   scheduling and numerical changes. Prefer an external sidecar or IR implementation.
+2. Preserve the previous source revision and golden outputs. Record compiler, model,
+   exact inputs, settings and actual dispatched kernel chain for the old and candidate
+   runs. Obtain the required parity/rig evidence; do not make new golden outputs from
+   the candidate merely to erase a mismatch.
+3. Only after acceptance, run:
+
+   ```sh
+   sha256sum models/ornith/ornith_gpu.cpp > tools/oracle_freeze.sha256
+   python3 -B tools/check_oracle_freeze.py
+   ctest --test-dir build-lane -L '^vj110$' --output-on-failure
+   ```
+
+4. Update this note and `oracle_artifact_manifest.json` with the reviewed source
+   revision, new source digest and evidence reference. Commit source, digest and
+   review note together. Changing the digest without the owner-reviewed explanation
+   is not an allowed repair.
+
+## What is and is not captured
+
+`oracle_artifact_manifest.json` records the source freeze and this lane's actual CPU
+build environment. GPU module hashes, model/tokenizer identity, exact input IDs,
+generation settings and actual M-dependent kernel selections are **not captured**
+on this CPU-only machine; corresponding manifest values are null, not invented.
+The source hash does not pin headers, kernel modules, compiler, model weights, or the
+runtime environment. This is not yet a reproducible hardware numerical-oracle bundle.
+The owner must capture those fields on the rig before using it as GPU parity evidence;
+never store model weights or activation dumps in git. No GPU runtime change in this
+lane requires a rig job, and no new hardware parity or performance claim is made.
+
+## Controlled sidecars
+
+See [VJ110_STAGED_BRANCHES.md](VJ110_STAGED_BRANCHES.md) for all staged-ref decisions,
+source provenance, flags, and test commands. All five options default OFF and build
+only independent CPU tools/tests. Turning them on cannot select a different legacy
+kernel chain or inference engine. Future IR/AutoPack/AutoCut engine flags remain owned
+by their respective lanes; this lane does not change those contracts or defaults.

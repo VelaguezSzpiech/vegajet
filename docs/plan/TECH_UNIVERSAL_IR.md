@@ -647,6 +647,23 @@ layout or scheduling cleanup. Prefer a wrapper outside it. Trace hooks must
 first reproduce the old output byte-for-byte; never regenerate golden data from
 the candidate to make a test pass. CI builds default and opt-in combinations.
 
+**Done in branch `p/vj110` (CPU/source-freeze scope):** the legacy file is
+byte-unchanged and pinned by `tools/oracle_freeze.sha256`, checked by the unconditional
+`vj110_oracle_freeze` ctest plus negative contract fixtures. The 21-ref classification,
+complete commit inventories, scoped import provenance and verification commands are
+in `VJ110_STAGED_BRANCHES.md`. Five default-off build options expose independent
+FP/DFlash, host-Q4, tree-plan, rank-timing and DOT8 reference sidecars only; none links
+into production inference. `ORNITH_ORACLE.md` describes owner-reviewed hash updates;
+`oracle_artifact_manifest.json` distinguishes the recorded source/CPU build from
+uncaptured hardware artifacts.
+
+**Exact next step:** the owner captures the frozen oracle's real module/model/tokenizer
+hashes, exact input IDs, generation settings, numerical environment and M-dependent
+kernel selections on the rig before claiming GPU numerical-oracle reproducibility.
+VJ-204/205 own production IR integration. Historical runtime/server safeguards require
+review in their current owning lanes, not replay into the frozen oracle. No hardware
+parity, performance or ECC result is claimed by this CPU-only lane.
+
 ### 5.2 VJ-204 — Ornith frontend and engine adapter
 
 Add `models/ornith/ornith_ir.{hpp,cpp}` for metadata-only graph construction:
