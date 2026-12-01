@@ -1011,6 +1011,38 @@ tools/rig_queue.sh --cards 0 -- LD_LIBRARY_PATH=build ./build/sdk_example_dispat
 * abi-compliance-checker / abi-dumper stack (secondary check) — <https://abicheck.github.io/abicheck/reference/examples/case13_symbol_versioning>
 * Docking contract that this ABI implements — `docs/specs/DOCKING_SDK.md`
 
+### 5.10 Done in branch — VJ-403
+
+* `core/kfd_device.hpp` is ops-free; the existing device implementation remains
+  in `core/kfd_runtime.cpp`, with device method bodies moved mechanically to
+  `kfd::Device`. `core/kfd_runtime.hpp` retains the source-compatible inherited
+  facade. `core/kfd_execute.cpp` keeps both executor bodies in `vegajet_core`,
+  never in the shared object. Existing callers, including the frozen oracle,
+  are unchanged. GPU behavior is not yet qualified.
+* `cmake/lanes/vj403.cmake` adds real `vegajet_kfd` only for GPU builds and an
+  always-available CPU `vegajet_kfd_stub`; hidden visibility, explicit version
+  map `VEGAJET_KFD_1`, SONAME 1, no undefined symbols, and install rules.
+* The task brief's v1 surface is `include/vegajet/kfd.h`: owned opaque context,
+  buffer and queue handles; init/devices/alloc/map/free/load/launch/wait, sized
+  descriptors, fixed error values and TLS errors. The larger engine draft in
+  `c_api.h` stays draft. This implements the brief's surface rather than every
+  illustrative future method in §5.2 (dma-buf export is not part of this v1).
+* `abi/vegajet_kfd.symbols` and the generated public-only libabigail baseline
+  freeze exports/layouts. `tools/abi_check.sh` always checks nm, optionally checks
+  abidw/abidiff, or explicitly prints SKIP. C tests assert layouts and CPU errors;
+  a fake device backend tests wrapper ownership/dispatch/timeout/retry without
+  claiming GPU execution. Negative ABI tests reject unexpected symbols and a
+  changed descriptor size. Header dependency and symbol checks enforce layering.
+* `sdk/examples/kfd_devices.c` links only the shared library. MANUAL_RUN runs
+  its build and the device-free ABI gate immediately after J0, then enumerates
+  exactly one selected device through the queue. Standalone spec:
+  `ops/rig_jobs/VJ-403.sh`. Policy: `docs/sdk/ABI_POLICY.md`.
+
+**Exact next step:** owner runs `ops/rig_jobs/MANUAL_RUN.sh`, returns the
+VJ-403 ABI/enumeration logs plus J2 parity/performance/ECC evidence, reviews the
+new C contract, and only then creates the `sdk-v1` tag. No GPU run or tag was
+performed by this branch.
+
 ---
 
 ## 6. VJ-404 — v1.0-rc gate (procedural)
