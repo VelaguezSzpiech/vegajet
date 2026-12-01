@@ -44,6 +44,7 @@ struct Report {
     std::string model_sha256, model_digest_tool, quant_sha256;
     std::string reference, target;
     double cosine_min = kCosineMin;
+    double max_abs_limit = kNoAbsoluteLimit;  // infinity: max_abs reported, not gated (DEC-011)
     std::vector<CaseResult> cases;
     bool pass = false;
     std::string reason;

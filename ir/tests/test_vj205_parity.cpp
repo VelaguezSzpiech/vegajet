@@ -180,6 +180,10 @@ void report_tests(const std::filesystem::path& work) {
     CHECK(field(text, "pass").rfind("true", 0) == 0);
     CHECK(text.find("\"model\": \"a\\\"quoted\\\\path/model file.bin\"") != std::string::npos);
     CHECK(text.find("\"reason\": \"\"") != std::string::npos);
+    CHECK(field(text, "max_abs_limit").rfind("null", 0) == 0);   // DEC-011: reported, not gated
+    report.max_abs_limit = 1e-3;
+    CHECK(field(to_json(report), "max_abs_limit").rfind("0.001", 0) == 0);
+    report.max_abs_limit = kNoAbsoluteLimit;
     // A control character and a non-ASCII byte are escaped so the document parses.
     CHECK(json_string("x\n\xC3") == "\"x\\u000a\\u00c3\"");
     // The failing case is named first in the top-level reason.

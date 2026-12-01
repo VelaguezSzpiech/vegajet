@@ -30,3 +30,10 @@ foreach(family dense moe)
         target_link_libraries(test_vj205_${family}_gpu PRIVATE vegajet_core Threads::Threads)
     endif()
 endforeach()
+
+# The written report must agree with the exit code: the driver once wrote the JSON before evaluate() set its
+# top-level pass, so a passing job left "pass": false on disk (rig 2026-12-01). Host half, synthetic fixture.
+add_test(NAME vj205_report_matches_exit
+    COMMAND sh -c "\"$0\" --tokens 1,5,9 --report \"$1\" && python3 -c \"import json,sys; d=json.load(open(sys.argv[1])); assert d['pass'] is True and d['max_abs_limit'] is None and d['cosine_min_required'] == 0.9999, d\" \"$1\""
+            $<TARGET_FILE:test_vj205_dense_gpu> "${CMAKE_CURRENT_BINARY_DIR}/vj205_report_matches_exit.json")
+set_tests_properties(vj205_report_matches_exit PROPERTIES TIMEOUT 120)

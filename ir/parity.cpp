@@ -209,8 +209,9 @@ std::string to_json(const Report& r) {
     o << "  \"model_digest\": " << json_string(r.model_digest_tool) << ",\n";
     o << "  \"reference\": " << json_string(r.reference) << ",\n";
     o << "  \"target\": " << json_string(r.target) << ",\n";
-    o << "  \"cosine_min_required\": " << num(kCosineMin) << ",\n";
-    o << "  \"absolute_tolerance\": " << num(kAbsoluteTolerance) << ",\n";
+    o << "  \"cosine_min_required\": " << num(r.cosine_min) << ",\n";
+    // DEC-011: max_abs is reported per position; it gates only when a limit was requested (--max-abs).
+    o << "  \"max_abs_limit\": " << (std::isfinite(r.max_abs_limit) ? num(r.max_abs_limit) : std::string("null")) << ",\n";
     o << "  \"pass\": " << (r.pass ? "true" : "false") << ",\n";
     o << "  \"reason\": " << json_string(r.reason) << ",\n";
     o << "  \"cases\": [";

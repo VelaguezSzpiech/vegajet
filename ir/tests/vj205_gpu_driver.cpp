@@ -269,9 +269,13 @@ int run(int argc, char** argv) {
         report.cases.push_back(compare_case(kMoe ? "moe" : "dense", layer, report.reference, "CPU IR", p.expected,
                                             p.expected, uint32_t(o.tokens.size()), vocab, o.cosine_min,
                                             o.max_abs > 0 ? o.max_abs : kNoAbsoluteLimit));
+        // Evaluate BEFORE writing: the report's top-level pass/reason are set by evaluate() (rig 2026-12-01: the
+        // file said "pass": false while every case passed and the job exited 0).
+        const bool host_ok = evaluate(report, o.cosine_min);
         if (!write_file(o.report, to_json(report))) throw std::runtime_error("cannot write " + o.report);
-        std::cout << kJob << ": host half PASS (" << p.expected.size() << " logits, reference only, no device)\n";
-        return evaluate(report, o.cosine_min) ? 0 : 1;
+        std::cout << kJob << ": host half " << (host_ok ? "PASS" : "FAIL") << " (" << p.expected.size()
+                  << " logits, reference only, no device)\n";
+        return host_ok ? 0 : 1;
 #else
         if (access("/dev/kfd", R_OK | W_OK) != 0) {
             std::cout << "SKIP: no KFD device\n";
@@ -301,8 +305,9 @@ int run(int argc, char** argv) {
             std::cout << "  position " << i << " cosine=" << x.cosine << " max_abs=" << x.max_abs
                       << (x.pass ? " pass" : " FAIL") << '\n';
         }
+        const bool device_ok = evaluate(report, o.cosine_min);  // sets report.pass/reason before the write
         if (!write_file(o.report, to_json(report))) throw std::runtime_error("cannot write " + o.report);
-        if (!evaluate(report, o.cosine_min)) {
+        if (!device_ok) {
             std::cerr << kJob << " FAIL: " << report.reason << '\n';
             return 1;
         }
