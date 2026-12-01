@@ -76,6 +76,7 @@ Environment variables:
   VJ_TP2_CARDS              Card pair for TP=2 steps (default: 0,2)
   VJ205_DENSE_LAYER         Reference-model block used by VJ205_DENSE (default: 0)
   VJ205_MOE_LAYER           Reference-model routed block used by VJ205_MOE (default: 0)
+  VJ_BASELINE_DIR           tp2.json/tp3.json baseline scorecards: J2 also scores --max-drop 1 against them (Gate A6/A7)
   VJ_PACK_HW_PROFILE        hw_profile.json (one GPU per line) shared by the VJ-201 pack and both bench arms
   VJ_TP3_HW_PROFILE         hw_profile.json (one GPU per line) pinning the TP=3 split for J2 (DEC-010; unset = warned)
   VJ205_TOKENS              Teacher-forced token ids for both VJ-205 jobs (default: 1,5,9,13,17,23,29,41)
@@ -439,8 +440,16 @@ step J2 "baseline gate TP 2,3 (32/32 + 129/129 parity, 0 B spill, 0 UE/DE)"
 # One TP per call: TP=2 must be pinned to an even-split pair (see J1), TP=3 needs every card visible.
 # ci_regression now takes the first N entries of VJ_GPU_DEVICES for --gpu instead of the contiguous 0-(N-1) range,
 # so the TP=2 row really runs on the pinned pair rather than overriding it.
+# Gate A6/A7: with VJ_BASELINE_DIR (tp2.json/tp3.json scorecards) the matrix is also scored against the baseline at
+# --max-drop 1 (one-sided: a drop of more than 1 % fails, being faster does not).
+j2_base=()
+if [[ -n ${VJ_BASELINE_DIR:-} ]]; then
+    [[ -s $VJ_BASELINE_DIR/tp2.json && -s $VJ_BASELINE_DIR/tp3.json ]] || die "VJ_BASELINE_DIR=$VJ_BASELINE_DIR lacks tp2.json/tp3.json"
+    j2_base=(--baseline-dir "$VJ_BASELINE_DIR" --max-drop 1)
+fi
 q --rig --priority 0 --label J2-baseline-tp2 -- env VJ_GPU_DEVICES=${VJ_TP2_CARDS:-0,2} \
-    python3 tools/ci_regression.py --gpu-matrix 2 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp2"
+    python3 tools/ci_regression.py --gpu-matrix 2 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp2" \
+        "${j2_base[@]}"
 # DEC-010 (owner, 2026-12-01): TP=3 is gated at a PINNED split. The live bandwidth probe moves the MoE/vocab split
 # between loads, and the speculative traces are not batch-invariant across splits, so an unpinned run is not
 # reproducible. MTP-K4 at TP=3 is reported, not gated (known limitation); Tier-1 32/32 and Hybrid 129/129 are gated.
@@ -457,7 +466,8 @@ else
     warn J2 "TP=3 split not pinned (set VJ_TP3_HW_PROFILE); the result is not the DEC-010 gate"
 fi
 q --rig --priority 0 --label J2-baseline-tp3 -- "${tp3_env[@]}" \
-    python3 tools/ci_regression.py --gpu-matrix 3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp3"
+    python3 tools/ci_regression.py --gpu-matrix 3 --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --out-dir "$G/gpu-matrix-tp3" \
+        "${j2_base[@]}"
 ok
 fi
 
