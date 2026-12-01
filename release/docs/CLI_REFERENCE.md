@@ -424,10 +424,37 @@ conversation, keep the system prompt), `/save FILE` / `/load FILE` (the conversa
 
 Exit codes: 0 ok (end of input or `/quit`), 1 server unreachable (`GET /health` fails at start), 2 usage error.
 
+## `vj_promoter_trace` (CPU experiment)
+
+Standalone trace replay, **not** a `vegajet bench`/`serve` option and not GPU throughput evidence.
+The AutoCut CPU embedding API in `ir/promoter.hpp` uses the same mode resolver. Both default to `off`;
+explicit flag beats environment, which beats file, which beats the default (unlike shared server config).
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--trace FILE` | Required text input, one unsigned `step expert` row per line; steps strictly increase and IDs are original semantic IDs. |
+| `--promoter auto\|off` | Enable the CPU policy/cache adapter or retain static placement. |
+| `--config FILE` | Mode-only file containing exactly `promoter auto` or `promoter off`; malformed files fail even when a higher-priority mode is present. |
+| `--experts N` | Expert count, default 256. |
+| `--slots N` | One-layer slot count, default 16; initially holds experts `[0,N)`. |
+| `--expert-bytes N` | Payload bytes per expert, default 64; trace payloads are synthetic. |
+| `--budget-bytes N` | Resident **plus pending** byte cap, default slots times expert bytes. |
+| `--help` | Usage without reading config or trace. |
+
+Prints actual replay route/hit/promotion counts and a checked budget/ledger verdict. No model or device access.
+AutoCut CPU integration instead caches copies of the real gate/up/down F32 expert banks, maintains original IDs
+after structural cuts, and uses the existing terminal-wait cold backend on misses. Its supplied byte budget is
+separate from the immutable CPU model bindings; it is not a bound on total host RAM. The stage also accepts
+VJ-400 `WeightLoader` demand rows, copying a borrowed row before another loader mutation.
+GPU decode/serving integration, asynchronous DMA/repack, calibrated slack and performance qualification remain pending.
+
+Exit codes: 0 replay/help passed, 1 malformed arguments/config/trace, I/O error or invariant failure.
+
 ## Environment variables
 
 | Variable | Read by | Meaning |
 | :--- | :--- | :--- |
+| `VEGAJET_PROMOTER` | CPU AutoCut runtime / `vj_promoter_trace` only | `auto` or `off`, default `off`; explicit CPU mode flag > this environment value > mode-file setting. Unknown values fail closed unless overridden by a valid flag. Frozen GPU decode and serving do not consume it. |
 | `VEGAJET_CACHE_DIR` | CPU pack-cache API | Optional cache directory override; CLI planning does not publish cache files. |
 | `XDG_CACHE_HOME` | CPU pack-cache API, `doctor --fix` | Cache base; uses `vegajet/packs` below it. Otherwise uses the user cache directory derived from `HOME`. Explicit API directory takes priority over both variables. `doctor --fix` creates `vegajet/` below it. |
 | `XDG_CONFIG_HOME` | `doctor --fix`, `vegajet setup` | Config base; `doctor --fix` writes `vegajet/vegajet.toml` and `systemd/user/vegajet.service` below it. Unset: `HOME/.config`. |

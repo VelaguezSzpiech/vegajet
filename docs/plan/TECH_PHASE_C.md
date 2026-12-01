@@ -841,6 +841,49 @@ transfer stage is proven on the in-memory stub including a simulated eviction ra
 **Sources:** `docs/specs/AUTOCUT.md` (definitions, v2 residency), `docs/EVICT_DEPTH.md` (controller semantics),
 `core/moe_lru_sealed.hpp` (generation protocol), README (`VEGAJET_MOE_PREFETCH` negative result)
 
+### 5.8 CPU slice — Done in branch `p/vj306`
+
+Implemented the opt-in CPU policy and transfer owner in `core/hot_promoter.*` and `core/promoter_stage.*`,
+registered only through `cmake/lanes/vj306.cmake`. Routing counts decay lazily per original expert ID;
+priors fade, byte-weighted selection uses a ratio margin, two eligible windows and minimum residency,
+and LRU breaks equal-score eviction ties. Initial/pinned placement, resident **plus pending** byte limits,
+per-step byte/admission caps, one admission per layer/step and request-end deadline gates are checked.
+Policy calls are externally serialized; transfer-stage acquisition/completion supports concurrent batches.
+
+The stage exclusively owns the existing sealed `SlotLedger`. Reservation atomically checks target and
+cross-layer demotion generations and read leases before invalidation. Layer-wide RAII leases conservatively
+retain layer-stamped snapshots until the last in-flight batch releases; pending/failed/stale completions
+cannot publish a payload as a hit. VJ-400 demand rows are copied before their borrowed loader view expires.
+`ir/promoter.*` connects this to the existing CPU AutoCut cold path: actual copied F32 gate/up/down payloads
+serve hits; misses retain the existing terminal-wait offload protocol and exact combine order. Neither graph
+schema nor the frozen GPU oracle changed. Structural cuts remain cuts, not cache candidates.
+
+`vj_promoter_trace` provides a real CPU `--promoter auto|off` flag, `VEGAJET_PROMOTER`, and mode-only config
+file, with **flag > env > file > off** precedence; the environment row and CPU-only scope are documented in
+`release/docs/CLI_REFERENCE.md`. This is not a new `vegajet bench`/`serve` option.
+
+Observed CPU evidence (Release, targeted `-j2`):
+
+- Fixed-seed 30,000-route Zipf(1.1) request shifted away from the offline initial placement, 256 experts,
+  16 slots, 1,024-byte resident cap; after 1,000 warm-up routes: hit rate `0.454552` versus static `0.0148966`,
+  gain `0.439655` (43.9655 percentage points), six promotions. Deterministic replay matched expert IDs/generations.
+- Same-size stationary uniform trace: hit rate `0.0635517` for both policies, **zero promotions**.
+- Tests enforce pending/resident and per-step byte budgets, cross-layer variable-size eviction, pinned experts,
+  free-slot preference, two-window hysteresis, zero/oversized budgets, prior decay and short-request exclusion.
+- Two simultaneous in-flight batch threads block refill until **both** release; 10,000 racing dispatch acquisitions
+  retain matching payloads/generations. Invalid generations, duplicate completion and failed payload/read are tested.
+- Qwen3MoE and Mixtral CPU AutoCut logits are bit-identical with/without the promoter, including cached payload
+  execution and default-off behavior. Existing GPT-OSS cold execution remains explicitly unsupported.
+- `ctest --test-dir build-lane -R '^(test_autocut_promoter|test_promoter_cli|vj_ir_.*)$' --output-on-failure`:
+  **20/20 passed**. CLI-reference tests pass (one pre-existing optional live-binary skip).
+- AddressSanitizer/UndefinedBehaviorSanitizer runs of the policy/ledger test, CLI and AutoCut cases passed.
+
+**Exact next step:** implement a separately owned GPU DMA/repack/dispatch adapter with a terminal device
+completion lease, consume the existing VJ-400 capacity/slack plan, then queue the same-build on/off rig A/B
+and parity/RAS gates from §5.5. No GPU runtime integration or performance is claimed by this CPU slice.
+`ops/rig_jobs/VJ-306.sh` runs the executable CPU qualification and prints the explicit GPU skip;
+`MANUAL_RUN.sh` also records that skip. There is deliberately no pretend GPU job with unimplemented flags.
+
 ---
 
 ## 6. VJ-308 — VegaJet Live USB appliance

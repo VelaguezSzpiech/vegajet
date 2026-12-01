@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/autocut.hpp"
+#include "ir/promoter.hpp"
 #include "ir/tests/ref_fixture.hpp"
 #include "ir/replay.hpp"
 #include "planner/autocut.hpp"
@@ -200,6 +201,25 @@ int main(int argc, char** argv) {
                 for (auto id : backend.seen) CHECK(std::any_of(cold_plan.host_experts.begin(),cold_plan.host_experts.end(),[&](auto e){return e.layer == id.first && e.expert == id.second;}));
                 Fake again; CHECK(interpret(cold,inputs,state,&again).at(l.logits).f32 == result.f32);
                 CHECK(again.seen == backend.seen);
+                vegajet::promo::Options opt;
+                opt.slots_per_layer=4; opt.budget_bytes=1<<20; opt.bytes_per_step=1<<20;
+                opt.window=2; opt.min_residency=2; opt.min_score=0;
+                AutoCutRuntime promoter(cold,opt,"auto");
+                size_t cold_calls=0;
+                for (int step=0; step<12; ++step) {
+                    Fake dynamic;
+                    CHECK(interpret(cold,inputs,state,&dynamic,&promoter).at(l.logits).f32 == result.f32);
+                    CHECK(promoter.promoter()->stage().check_invariants());
+                    cold_calls=dynamic.calls;
+                }
+                CHECK(promoter.promoter()->stats().promotions>0);
+                CHECK(cold_calls<backend.calls); // Actual cache payloads bypass the cold backend.
+                AutoCutRuntime off(cold,opt,"off"); Fake disabled;
+                CHECK(!off.active());
+                CHECK(interpret(cold,inputs,state,&disabled,&off).at(l.logits).f32==result.f32);
+                CHECK(disabled.calls==backend.calls);
+                std::cout << "PASS promoter payload equality vs no promoter; cold calls " << backend.calls
+                          << " -> " << cold_calls << "; M=" << sequence << "\n";
                 rejects([&]{ interpret(cold,inputs,state); },"requires OffloadBackend");
                 // An externally observed gate intermediate cannot be bypassed.
                 auto observed = l.graph;

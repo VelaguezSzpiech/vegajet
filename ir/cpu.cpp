@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/cpu.hpp"
 #include "ir/autocut.hpp"
+#include "ir/promoter.hpp"
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -41,8 +43,11 @@ CpuBindings interpret(const Graph& g, const CpuBindings& bindings, CpuState& sta
     return detail::interpret_cold(g, bindings, state, {}, nullptr);
 }
 CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, CpuState& state,
-                                   const std::vector<ColdFfn>& cold, vegajet::cut::OffloadBackend* backend) {
+                                   const std::vector<ColdFfn>& cold, vegajet::cut::OffloadBackend* backend, AutoCutRuntime* runtime) {
     validate_graph(g);
+    if (runtime && !runtime->active()) runtime = nullptr;
+    const uint64_t step = runtime ? runtime->begin_step() : 0;
+    std::map<uint32_t, vegajet::promo::TransferStage::Batch> batches;
     CpuBindings values;
     size_t expected = g.inputs.size() + g.weights.size();
     if (bindings.size() != expected) throw std::invalid_argument("missing or extra bindings");
@@ -191,15 +196,31 @@ CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, 
                 for (size_t j = 0; j < a.top_k; ++j) {
                     dst.u32[t*a.top_k+j] = ids[j]; prob[t*a.top_k+j] = p[ids[j]] / (a.renormalize ? sum : 1);
                 }
-            } break;
+            }
+            if (runtime) for (const auto& f : cold) if (f.ids == n.outputs[0])
+                batches.emplace(f.layer,runtime->route(f,dst.u32,step));
+            break;
         }
         case OpKind::ExpertLinear: {
             const auto& ids = input(1).u32; const auto& w = input(2); size_t k = w.shape[2], rows = w.shape[1], slots = input(1).shape[1];
             for (size_t t = 0; t < shape[0]; ++t) for (size_t j = 0; j < slots; ++j) {
                 auto expert = ids[t*slots+j]; if (expert >= w.shape[0]) throw std::invalid_argument("expert ID out of range at node " + std::to_string(n.id));
                 const ColdFfn* offload = nullptr;
-                for (const auto& f : cold) if ((n.id == f.gate || n.id == f.up || n.id == f.down) &&
-                    std::find(f.cold_ids.begin(),f.cold_ids.end(),expert) != f.cold_ids.end()) { offload = &f; break; }
+                const std::vector<uint8_t>* resident = nullptr;
+                size_t resident_offset = 0;
+                for (const auto& f : cold) if (n.id == f.gate || n.id == f.up || n.id == f.down) {
+                    if (runtime) {
+                        resident = batches.at(f.layer).data(t*slots+j);
+                        if (!resident) offload = &f;
+                        else {
+                            const auto& gate = values.at(f.gate_weight);
+                            const auto& up = values.at(f.up_weight);
+                            if (n.id != f.gate) resident_offset += gate.shape[1]*gate.shape[2]*sizeof(float);
+                            if (n.id == f.down) resident_offset += up.shape[1]*up.shape[2]*sizeof(float);
+                        }
+                    } else if (std::find(f.cold_ids.begin(),f.cold_ids.end(),expert) != f.cold_ids.end()) offload = &f;
+                    break;
+                }
                 if (offload) {
                     if (n.id == offload->down) {
                         if (!backend) throw std::invalid_argument("cold execution requires OffloadBackend");
@@ -210,7 +231,18 @@ CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, 
                 }
                 size_t start = (shape.size() == 2 ? t : t*slots+j)*k;
                 for (size_t r = 0; r < rows; ++r) {
-                    float sum = 0; for (size_t c = 0; c < k; ++c) sum += x[start+c]*w.f32[(expert*rows+r)*k+c];
+                    float sum = 0;
+                    for (size_t c = 0; c < k; ++c) {
+                        float weight;
+                        if (resident) {
+                            // Byte payloads need not be float-aligned; preserve the
+                            // CPU reference's multiply/add order without aliasing UB.
+                            const size_t offset = resident_offset+(r*k+c)*sizeof(float);
+                            if (offset+sizeof(float)>resident->size()) throw std::logic_error("promoter payload bounds");
+                            std::memcpy(&weight,resident->data()+offset,sizeof(float));
+                        } else weight = w.f32[(expert*rows+r)*k+c];
+                        sum += x[start+c]*weight;
+                    }
                     y[(t*slots+j)*rows+r] = sum;
                 }
             } break;
@@ -249,6 +281,8 @@ CpuBindings detail::interpret_cold(const Graph& g, const CpuBindings& bindings, 
         }
         for (auto id : n.outputs) validate_tensor(g.values[id], values.at(id));
     }
+    batches.clear(); // Terminal CPU batches release before any refill reservation.
+    if (runtime) runtime->finish(step);
     state = std::move(next); return values;
 }
 } // namespace universal

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/autocut.hpp"
+#include "ir/promoter.hpp"
 #include <algorithm>
 #include <numeric>
 #include <set>
@@ -141,11 +142,12 @@ AutoCutGraph apply_autocut(const Graph& graph, const CpuBindings& weights,
     return out;
 }
 CpuBindings interpret(const AutoCutGraph& program, const CpuBindings& inputs, CpuState& state,
-                      vegajet::cut::OffloadBackend* backend) {
+                      vegajet::cut::OffloadBackend* backend, AutoCutRuntime* runtime) {
     auto bindings = program.weights;
     for (const auto& input : inputs) require(bindings.emplace(input).second, "input replaces a weight");
     require(program.cold.empty() || backend, "cold execution requires OffloadBackend");
-    return detail::interpret_cold(program.graph,bindings,state,program.cold,backend);
+    if (runtime) runtime->check_program(program);
+    return detail::interpret_cold(program.graph,bindings,state,program.cold,backend,runtime);
 }
 namespace detail {
 void offload_ffn(vegajet::cut::OffloadBackend& backend, const ColdFfn& f, uint32_t expert,

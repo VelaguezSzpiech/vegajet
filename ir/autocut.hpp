@@ -5,6 +5,7 @@
 #include "vegajet/offload.hpp"
 
 namespace universal {
+class AutoCutRuntime;
 // Internal CPU execution specialization, not a serialized Graph/schema extension.
 struct ColdFfn {
     NodeId gate, up, down;
@@ -28,10 +29,10 @@ AutoCutGraph apply_autocut(const Graph&, const CpuBindings& weights,
 // Executes a specialization through the ordinary CPU interpreter. Cold work is
 // synchronous acquire/fill/compute/terminal-wait/release; combine order unchanged.
 CpuBindings interpret(const AutoCutGraph&, const CpuBindings& inputs, CpuState&,
-                      vegajet::cut::OffloadBackend* backend = nullptr);
+                      vegajet::cut::OffloadBackend* backend = nullptr, AutoCutRuntime* runtime = nullptr);
 namespace detail {
 CpuBindings interpret_cold(const Graph&, const CpuBindings&, CpuState&,
-                          const std::vector<ColdFfn>&, vegajet::cut::OffloadBackend*);
+                          const std::vector<ColdFfn>&, vegajet::cut::OffloadBackend*, AutoCutRuntime* = nullptr);
 void offload_ffn(vegajet::cut::OffloadBackend&, const ColdFfn&, uint32_t expert,
                  const CpuBindings&, const float* input, float* output);
 }
