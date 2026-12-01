@@ -10,3 +10,9 @@ target_compile_options(test_autopack_placement PRIVATE -Wall -Wextra -Wpedantic 
 target_link_libraries(test_autopack_placement PRIVATE vj_placement)
 add_test(NAME test_autopack_placement COMMAND test_autopack_placement)
 set_tests_properties(test_autopack_placement PROPERTIES TIMEOUT 60)
+# Planner metadata: hybrid GDN+attention, MLA and plain GQA KV budgets straight from GGUF metadata.
+add_executable(test_plan_hybrid_kv tests/test_plan_hybrid_kv.cpp)
+target_compile_options(test_plan_hybrid_kv PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(test_plan_hybrid_kv PRIVATE vj_planner vegajet_core)
+add_test(NAME test_plan_hybrid_kv COMMAND test_plan_hybrid_kv)
+set_tests_properties(test_plan_hybrid_kv PROPERTIES TIMEOUT 60)

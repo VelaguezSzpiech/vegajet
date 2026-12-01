@@ -99,6 +99,7 @@ serve::UiBody plan_body(const std::string& model_path, const std::string& model_
         "\"total_billion\":" + number(budget.total_billion) + ",\"active_billion\":" + number(budget.active_billion) +
         ",\"layers\":" + std::to_string(budget.layers) + ",\"experts\":" + std::to_string(budget.experts) +
         ",\"kv_kib_per_token\":" + number(budget.kv_kib_per_token) +
+        ",\"fixed_state_kib\":" + number(budget.fixed_state_kib) +
         ",\"context_tokens\":" + std::to_string(options.context_tokens) + "}" +
         ",\"plan\":" + planreport::plan_json(plan) + ",\"placement\":";
     if (!placed) {

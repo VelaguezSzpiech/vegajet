@@ -27,6 +27,30 @@ inline uint32_t arch_integer(const GgufFile& f, const std::string& key, bool opt
     return uint32_t(v);
 }
 
+// Count of layers running full attention in a hybrid stack: attention.recurrent_layers flags when present
+// (1 = recurrent mixer), else every full_attention_interval-th layer counting from the last (the GDN/GQA
+// contract in models/model_blueprints.cpp: recurrent iff (L + 1) % interval != 0). <arch>.ssm.state_size
+// marks the hybrid family, the same key core/rig_planner.cpp and the loaders use.
+inline uint32_t full_attention_layers(const GgufFile& f, uint32_t layers) {
+    const std::string arch = f.architecture() + ".";
+    if (const GgufValue* v = f.find(arch + "attention.recurrent_layers"); v && v->is_array()) {
+        if (v->arr_len != layers || v->arr_truncated || v->arr_num.size() != layers)
+            metadata_error("attention.recurrent_layers length does not match block_count");
+        uint32_t full = 0;
+        for (double flag : v->arr_num) full += flag == 0.0 ? 1u : 0u;
+        if (!full) metadata_error("attention.recurrent_layers has no full-attention layer");
+        return full;
+    }
+    if (const GgufValue* v = f.find(arch + "full_attention_interval"); v && v->is_array())
+        metadata_error("per-layer full_attention_interval is not supported; expected one scalar interval");
+    if (const GgufValue* v = f.find(arch + "full_attention_interval"); v && v->type != GgufValueType::UINT32 &&
+        v->type != GgufValueType::UINT64)
+        metadata_error("full_attention_interval is not an integer");
+    const uint32_t interval = arch_integer(f, "full_attention_interval");
+    if (layers % interval) metadata_error("full_attention_interval does not divide block_count");
+    return layers / interval;
+}
+
 // Metadata/tensor-table only: no payload read, no probing, no allocation. Throws Error(ErrorCode::Config).
 inline planning::ModelBudget model_budget(const GgufFile& f) {
     planning::ModelBudget m;
@@ -38,9 +62,8 @@ inline planning::ModelBudget model_budget(const GgufFile& f) {
     if ((m.experts == 0) != (m.topk == 0) || m.topk > m.experts) metadata_error("invalid routed expert count/top-k");
     const auto embedding = arch_integer(f, "embedding_length");
     const auto heads = arch_integer(f, "attention.head_count");
-    const auto kv_heads = f.find(f.architecture() + ".attention.head_count_kv")
-                              ? arch_integer(f, "attention.head_count_kv")
-                              : heads;
+    const bool explicit_kv_heads = f.find(f.architecture() + ".attention.head_count_kv") != nullptr;
+    const auto kv_heads = explicit_kv_heads ? arch_integer(f, "attention.head_count_kv") : heads;
     if (kv_heads > heads || heads % kv_heads || embedding % heads) metadata_error("invalid GQA head geometry");
     const auto key_dim = f.find(f.architecture() + ".attention.key_length")
                              ? arch_integer(f, "attention.key_length")
@@ -48,11 +71,44 @@ inline planning::ModelBudget model_budget(const GgufFile& f) {
     const auto value_dim = f.find(f.architecture() + ".attention.value_length")
                                ? arch_integer(f, "attention.value_length")
                                : embedding / heads;
-    // Standard full-attention, FP16 KV estimate. Hybrid/MLA/SSM needs an IR adapter.
-    if (f.find(f.architecture() + ".ssm.state_size") || f.find(f.architecture() + ".attention.kv_lora_rank") ||
-        f.find(f.architecture() + ".full_attention_interval"))
-        metadata_error("hybrid/MLA KV needs the IR budget adapter");
-    m.kv_kib_per_token = double(m.layers) * kv_heads * (double(key_dim) + value_dim) * 2.0 / 1024;
+    // KV geometry. Plain GQA: every layer caches kv_heads x (key_dim + value_dim) and heads = KV heads.
+    uint32_t kv_layers = m.layers;
+    double kv_heads_eff = kv_heads;
+    double dim_per_layer = double(key_dim) + value_dim;
+    const std::string arch = f.architecture() + ".";
+    uint64_t ssm_state = 0, ssm_inner = 0;
+    const bool hybrid = f.find(arch + "ssm.state_size") != nullptr;
+    if (hybrid) {
+        ssm_state = arch_integer(f, "ssm.state_size");
+        ssm_inner = arch_integer(f, "ssm.inner_size");
+        kv_layers = full_attention_layers(f, m.layers);
+    }
+    // MLA (hy4-style): one compressed latent (kv_lora_rank) plus one decoupled rope key per token and layer.
+    // Stored F16 and shared by every head, so the slot count is one regardless of head_count_kv.
+    uint32_t lora = 0;
+    if (const GgufValue* v = f.find(arch + "attention.kv_lora_rank"); v) lora = arch_integer(f, "attention.kv_lora_rank");
+    if (lora) {
+        if (hybrid) metadata_error("MLA latent KV and recurrent ssm.* state are mutually exclusive");
+        if (explicit_kv_heads && kv_heads != 1)
+            metadata_error("latent attention has one KV head; head_count_kv must be 1 or absent");
+        const auto rope = arch_integer(f, "rope.dimension_count", true);
+        kv_heads_eff = 1;
+        dim_per_layer = double(lora) + rope;
+    }
+    m.kv_kib_per_token = double(kv_layers) * kv_heads_eff * dim_per_layer * 2.0 / 1024;
+    // Recurrent state is allocated once per sequence, not per token, so it is budgeted separately.
+    // Conv ring (conv_kernel - 1 taps) over 2*s*s groups of K plus v_heads channels, then the GDN state
+    // matrix inner_size x state_size; F32 in the engine and in core/rig_planner.cpp.
+    if (ssm_state) {
+        uint64_t conv = 0, groups = 0, v_heads = 0;
+        f.get_arch_u64("ssm.conv_kernel", conv);
+        f.get_arch_u64("ssm.group_count", groups);
+        f.get_arch_u64("ssm.time_step_rank", v_heads);
+        if (!groups || !v_heads) metadata_error("missing/invalid ssm.group_count or ssm.time_step_rank");
+        const uint64_t conv_dim = ssm_inner + 2 * groups * ssm_state;
+        const double per_layer = double(ssm_inner * ssm_state) * 4.0 + double(conv ? conv - 1 : 0) * double(conv_dim) * 4.0;
+        m.fixed_state_kib = double(m.layers - kv_layers) * per_layer / 1024.0;
+    }
     uint64_t total = 0, routed = 0;
     m.source_max_bpw = 99;
     for (const auto& t : f.tensors()) {
