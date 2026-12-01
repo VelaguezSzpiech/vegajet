@@ -58,7 +58,7 @@ void usage(const char* cmd) {
                 "                    [--interactive] [--interactive-fifo PATH] [--sweep \"VAR_A ; VAR_B\"]\n"
                 "                    [--dump-golden-layers DIR]\n"
                 "                    | --bench-ar [--hsaco-dir DIR] | --bench-gemv [--hsaco-dir DIR]\n"
-                "  GPU selection:    [--gpu IDX[,IDX|A-B]...|all|list] (CLI-wide; overrides VJ_GPU_DEVICES)\n"
+                "  GPU selection:    [--gpu IDX[,IDX|A-B]...|all|list] [--cards SPEC] [--hw-profile FILE] (overrides VJ_GPU_DEVICES / VEGAJET_HW_PROFILE)\n"
                 "  Reports:          [--report FILE] [--compare GOLDEN CANDIDATE [--max-drop PCT] [--kld-max X] [--tmem-max C]]\n"
                 "  Dry-run load through the model plugin, per-GPU footprint, decode/prefill graph summary and\n"
                 "  code-object validation (private_segment_fixed_size == 0, every graph kernel symbol exported).\n"
@@ -96,6 +96,7 @@ void report_summary(const benchjson::Record& r, const std::string& path) {
 int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     std::string model_path, draft, mask_embd, prompt, hsaco_dir, dump_hidden, dump_logits, json_out, dump_tokens;
     std::string interactive_fifo, sweep_spec, dump_golden_layers_dir, report_path, compare_golden;
+    std::string hw_profile_path, cards_arg;
     bool interactive = false;
     std::vector<std::string> hsaco;
     uint32_t tp = 1, ctx = 32768;
@@ -193,6 +194,8 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         else if (a == "--n-predict" || a == "-n") decode_n = std::atoi(next().c_str());
         else if (a == "--prompt") prompt = next();
         else if (a == "--json-out") { json_out = next(); if (json_out.empty() || json_out[0] == '-') { std::fprintf(stderr, "--json-out needs a file\n"); return 2; } }
+        else if (a == "--hw-profile") { hw_profile_path = next(); if (hw_profile_path.empty() || hw_profile_path[0] == '-') { std::fprintf(stderr, "--hw-profile needs a file\n"); return 2; } }
+        else if (a == "--cards") { cards_arg = next(); if (cards_arg.empty() || cards_arg[0] == '-') { std::fprintf(stderr, "--cards needs a GPU selection spec\n"); return 2; } }
         else if (a == "--report") { report_path = next(); if (report_path.empty() || report_path[0] == '-') { std::fprintf(stderr, "--report needs a file\n"); return 2; } }
         else if (a == "--compare") { compare_golden = next(); if (compare_golden.empty() || compare_golden[0] == '-') { std::fprintf(stderr, "--compare needs a GOLDEN scorecard and a CANDIDATE\n"); return 2; } }
         else if (a == "--max-drop") max_drop_pct = std::atof(next().c_str());
@@ -276,7 +279,9 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     // Auto defaults: hardware profile + RAM + GGUF metadata through the planner. A flag (or VEGAJET_TP/CTX/BATCH/
     // KV/SPEC) wins; the planner only fills what the user left open, and --dry-run explains every field.
     autodef::Decision defaults;
+    std::string hw_profile_source = "default";
     {
+        if (!hw_profile_path.empty()) setenv(hw::kForcedProfileEnv, hw_profile_path.c_str(), 1);
         planning::ModelBudget budget;
         bool have_model = false;
         try {
@@ -286,8 +291,13 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
             std::fprintf(stderr, "[vegajet] auto defaults: %s (falling back to card/RAM defaults)\n", e.what());
         }
         std::string hw_why;
-        const hw::Profile profile = autodef::detected_profile(&hw_why);
-        if (dry_only) std::printf("  hardware profile: %s\n", hw_why.c_str());
+        bool hw_ok = true;
+        const hw::Profile profile = autodef::resolve_profile(hw_profile_path, &hw_profile_source, &hw_why, &hw_ok);
+        if (!hw_ok) {
+            std::fprintf(stderr, "[vegajet] error: %s\n", hw_why.c_str());
+            return 1;
+        }
+        if (dry_only) std::printf("  hardware profile (%s): %s\n", hw_profile_source.c_str(), hw_why.c_str());
         autodef::Explicit ex;
         if (tp_set) ex.tp = tp;
         if (ctx_set) ex.ctx = ctx;
@@ -300,22 +310,51 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         if (!suffix_set && defaults.spec == "suffix") suffix_decode = true;
         if (dry_only) std::printf("  auto defaults (profile + RAM + GGUF metadata + planner):\n%s\n", autodef::format(defaults).c_str());
     }
+    if (!cards_arg.empty()) {
+        gpusel::Selection parsed;
+        std::string why;
+        if (!gpusel::parse(cards_arg, parsed, &why)) {
+            std::fprintf(stderr, "[vegajet] invalid --cards %s: %s\n", cards_arg.c_str(), why.c_str());
+            return 2;
+        }
+        setenv(gpusel::kEnvVar, cards_arg.c_str(), 1);
+    }
     // The Ornith GPU engine runs tensor-parallel over every GPU the runtime can see (TP = visible count), so
     // `--tp N` alone does not limit it: on a 3-card rig `bench --tp 2` ran TP=3 and recorded tp=2. With no
-    // explicit selection (--gpu / VJ_GPU_DEVICES unset or "all"), pin the selection to the first N cards; an
-    // explicit selection of a different size is reported, not overridden.
-    if (!dry_only && tp > 0) {
+    // explicit selection (--gpu / --cards / VJ_GPU_DEVICES unset or "all"), pin the selection to the first N cards;
+    // an explicit selection of a different size is reported, not overridden, and recorded in actual_tp.
+    uint32_t actual_tp = tp;
+    std::string cards_selected = "all";
+    {
         const char* env_sel = std::getenv(gpusel::kEnvVar);
         gpusel::Selection cur;
         std::string why;
-        if (env_sel == nullptr || (gpusel::parse(env_sel, cur, &why) && cur.all)) {
-            const std::string pinned = tp == 1 ? std::string("0") : "0-" + std::to_string(tp - 1);
-            setenv(gpusel::kEnvVar, pinned.c_str(), 1);
-            std::printf("[vegajet] --tp %u: using GPUs %s (set --gpu or VJ_GPU_DEVICES to choose others)\n", tp,
-                        pinned.c_str());
-        } else if (!cur.all && cur.indices.size() != tp) {
-            std::fprintf(stderr, "[vegajet] warning: GPU selection %s has %zu GPU(s) but --tp is %u; the engine runs "
-                                 "on the selected GPUs\n", env_sel, cur.indices.size(), tp);
+        const bool have_env = (env_sel != nullptr && env_sel[0] != '\0');
+        const bool parsed_ok = have_env && gpusel::parse(env_sel, cur, &why);
+        if (!dry_only && tp > 0) {
+            if (!have_env || (parsed_ok && cur.all)) {
+                const std::string pinned = tp == 1 ? std::string("0") : "0-" + std::to_string(tp - 1);
+                setenv(gpusel::kEnvVar, pinned.c_str(), 1);
+                cards_selected = pinned;
+                actual_tp = tp;
+                std::printf("[vegajet] --tp %u: using GPUs %s (set --gpu/--cards or VJ_GPU_DEVICES to choose others)\n",
+                            tp, pinned.c_str());
+            } else if (parsed_ok && !cur.all) {
+                cards_selected = env_sel;
+                actual_tp = static_cast<uint32_t>(cur.indices.size());
+                if (actual_tp != tp) {
+                    std::fprintf(stderr, "[vegajet] warning: GPU selection %s has %u GPU(s) but --tp is %u; the engine runs "
+                                         "on the selected GPUs (actual_tp=%u)\n",
+                                 env_sel, actual_tp, tp, actual_tp);
+                }
+            }
+        } else {
+            if (parsed_ok && !cur.all) {
+                cards_selected = env_sel;
+                actual_tp = static_cast<uint32_t>(cur.indices.size());
+            } else if (have_env) {
+                cards_selected = env_sel;
+            }
         }
     }
     LoadOptions opt;
@@ -337,11 +376,35 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     benchjson::Record rec;
     rec.command = dry_only ? "plan" : cmd;
     rec.commit = VEGAJET_GIT_COMMIT;
+    rec.git_sha = VEGAJET_GIT_COMMIT;
     rec.model = model_path.substr(model_path.find_last_of('/') == std::string::npos ? 0 : model_path.find_last_of('/') + 1);
     rec.architecture = rep.architecture;
     rec.tp = tp;
+    rec.actual_tp = actual_tp;
     rec.flags = benchjson::sanitize_flags(args);
     if (const char* sel = std::getenv("VJ_GPU_DEVICES")) rec.gpu_selection = sel;
+    rec.cards_selected = cards_selected;
+    rec.hw_profile_source = hw_profile_source;
+    {
+        std::string canonical = rec.model + "|" + rec.architecture + "|tp=" + std::to_string(tp) +
+                                "|actual_tp=" + std::to_string(actual_tp) + "|cards=" + cards_selected +
+                                "|hw=" + hw_profile_source + "|ctx=" + std::to_string(ctx) +
+                                "|reuse=" + std::to_string(static_cast<int>(reuse * 100.0 + 0.5));
+        for (size_t i = 0; i < opt.gpus.size(); ++i) {
+            canonical += "|g" + std::to_string(i) + ":" + std::to_string(static_cast<uint64_t>(opt.gpus[i].bw_hbm_gbs * 10.0 + 0.5)) +
+                         ":" + std::to_string(opt.gpus[i].vram_bytes);
+        }
+        for (size_t i = 0; i < rep.weight_bytes_per_gpu.size(); ++i) {
+            canonical += "|w" + std::to_string(i) + "=" + std::to_string(rep.weight_bytes_per_gpu[i]);
+        }
+        for (size_t i = 0; i < rep.kv_bytes_per_gpu.size(); ++i) {
+            canonical += "|kv" + std::to_string(i) + "=" + std::to_string(rep.kv_bytes_per_gpu[i]);
+        }
+        for (size_t i = 0; i < rep.state_bytes_per_gpu.size(); ++i) {
+            canonical += "|st" + std::to_string(i) + "=" + std::to_string(rep.state_bytes_per_gpu[i]);
+        }
+        rec.split_plan_hash = benchjson::compute_split_plan_hash(canonical);
+    }
     rec.prefill_path = prefill_dot8 ? "dot8" : "w4a8";
     rec.plan_status = rep.ok ? "fits" : rep.error;
     rec.timestamp_utc = benchjson::utc_now();

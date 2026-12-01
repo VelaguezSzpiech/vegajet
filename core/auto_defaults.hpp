@@ -37,6 +37,12 @@ std::string format(const Decision& d);
 // $HOME/.config/vegajet/hw_profile.json when it loads, else the read-only gpu_family probe. Empty profile
 // plus `why` when no gfx906 card is visible; never opens a device.
 hw::Profile detected_profile(std::string* why = nullptr);
+
+// Resolve hardware profile with explicit pinning (--hw-profile / VEGAJET_HW_PROFILE).
+// Sets *source_kind to "forced", "probed", or "default". When pinned and unreadable/invalid,
+// bypasses probing and sets *ok = false (fail-closed).
+hw::Profile resolve_profile(const std::string& forced_path, std::string* source_kind,
+                            std::string* why = nullptr, bool* ok = nullptr);
 double host_ram_gb();
 
 } // namespace vegajet::autodef

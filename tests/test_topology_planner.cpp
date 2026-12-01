@@ -293,6 +293,37 @@ void test_calibration() {
     VJ_CHECK(rv.status == hw::CalibrationStatus::Measured && fresh.topology_calls == 1);
     VJ_CHECK(hw::load(path_v2, stale, &why) && stale.schema == 1);
 
+    // Deterministic profile pinning: bypasses live bandwidth probing and fails closed if probing is attempted.
+    {
+        MockBackend pinned_backend;
+        hw::CalibrationConfig cp;
+        cp.forced_profile_path = path;
+        hw::CalibrationResult rp = hw::load_or_calibrate(pinned_backend, cp);
+        VJ_CHECK(rp.status == hw::CalibrationStatus::Cached && rp.profile.source == "forced");
+        VJ_CHECK(pinned_backend.topology_calls == 0 && pinned_backend.stream_calls == 0);
+
+        // Attempting to force a live probe while pinned fails closed without touching the backend.
+        cp.force = true;
+        hw::CalibrationResult rp_force = hw::load_or_calibrate(pinned_backend, cp);
+        VJ_CHECK(rp_force.status == hw::CalibrationStatus::Failed &&
+                 rp_force.detail.find("pinned") != std::string::npos);
+        VJ_CHECK(pinned_backend.topology_calls == 0 && pinned_backend.stream_calls == 0);
+
+        // Direct calibrate_and_cache while pinned also fails closed.
+        hw::CalibrationResult rp_cal = hw::calibrate_and_cache(pinned_backend, cp);
+        VJ_CHECK(rp_cal.status == hw::CalibrationStatus::Failed &&
+                 rp_cal.detail.find("pinned") != std::string::npos);
+        VJ_CHECK(pinned_backend.topology_calls == 0 && pinned_backend.stream_calls == 0);
+
+        // Pinning to a nonexistent file fails closed (does not fall back to live probing).
+        cp.force = false;
+        cp.forced_profile_path = path + ".missing";
+        hw::CalibrationResult rp_miss = hw::load_or_calibrate(pinned_backend, cp);
+        VJ_CHECK(rp_miss.status == hw::CalibrationStatus::Failed &&
+                 rp_miss.detail.find("failed to load") != std::string::npos);
+        VJ_CHECK(pinned_backend.topology_calls == 0 && pinned_backend.stream_calls == 0);
+    }
+
     std::remove(path.c_str());
     std::remove(path_est.c_str());
     std::remove(path_v2.c_str());

@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -86,9 +87,11 @@ def main():
     if len(cases) < 50 or len({tuple(c['args']) for c in cases}) != len(cases):
         raise AssertionError("Need at least 50 unique fixtures")
     counts = {"accepted": 0, "speed_refusal": 0, "no_plan": 0, "pruned": 0, "offloaded": 0}
+    probe_env = dict(os.environ)
+    probe_env["VEGAJET_PLANNER_HEADROOM_MIB"] = "0"
     for i, case in enumerate(cases):
         result = subprocess.run([args.probe, *map(str, case['args'])], check=True,
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=5, env=probe_env)
         equal(json.loads(result.stdout), case["expected"], f"case[{i}] {case['args']}")
         e = case["expected"]
         counts["accepted" if e["accepted"] else "speed_refusal" if e["prediction"] else "no_plan"] += 1

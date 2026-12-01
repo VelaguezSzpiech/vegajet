@@ -108,6 +108,10 @@ bool load(const std::string& path, Profile& out, std::string* err = nullptr);
 bool save(const std::string& path, const Profile& p, std::string* err = nullptr);
 std::string default_path();  // $HOME/.config/vegajet/hw_profile.json, or /tmp/vegajet_hw_profile.json
 
+// Deterministic profile pinning: CLI override (--hw-profile) > VEGAJET_HW_PROFILE env var.
+constexpr const char* kForcedProfileEnv = "VEGAJET_HW_PROFILE";
+std::string forced_profile_path(const std::string& cli_override = {});
+
 double estimate_stream_gbs(double mem_clock_mhz, uint32_t bus_bits);
 
 // Machine probe. Implemented outside this module (a device backend in production, a mock in tests).
@@ -130,6 +134,7 @@ public:
 
 struct CalibrationConfig {
     std::string cache_path;             // empty -> default_path()
+    std::string forced_profile_path;    // non-empty (or VEGAJET_HW_PROFILE set) -> bypass probe; fail closed on probe
     bool force = false;                 // ignore a valid cache and measure again
     bool allow_estimate = true;         // fall back to estimate_stream_gbs() when a measurement fails
     uint32_t max_gpus = kMaxGpus;

@@ -4,6 +4,7 @@
 #include <set>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -33,7 +34,43 @@ double decode_ms(double active, uint32_t layers, size_t n, double bw) {
     constexpr double ar[] = {28, 0, 7.72, 11.78, 15.5, 19, 22, 25, 28};
     return active / (bw * .85) * 1000 + 2.0 * layers * ar[n] / 1000 + layers * .037;
 }
+bool parse_u64_decimal(const char* s, uint64_t& out) {
+    if (!s || !*s) return false;
+    uint64_t v = 0;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        const uint64_t d = static_cast<uint64_t>(*p - '0');
+        if (v > (std::numeric_limits<uint64_t>::max() - d) / 10) return false;
+        v = v * 10 + d;
+    }
+    out = v;
+    return true;
+}
 } // namespace
+
+uint64_t resolve_runtime_headroom_mib(const Options& o) {
+    if (o.runtime_headroom_mib.has_value()) {
+        return *o.runtime_headroom_mib;
+    }
+    if (const char* env = std::getenv("VEGAJET_PLANNER_HEADROOM_MIB")) {
+        uint64_t parsed = 0;
+        if (parse_u64_decimal(env, parsed)) return parsed;
+    }
+    return kDefaultRuntimeHeadroomMiB;
+}
+
+uint64_t compute_runtime_headroom_bytes(const HwProfile& hw, const Options& o) {
+    if (hw.gpus.empty()) return 0;
+    const uint64_t mib = resolve_runtime_headroom_mib(o);
+    if (mib == 0) return 0;
+    // Cap at 1 TiB per card to guarantee overflow-free byte arithmetic.
+    const uint64_t capped_mib = std::min<uint64_t>(mib, 1ull << 20);
+    const uint64_t base_bytes = capped_mib * (1024ull * 1024ull);
+    const uint64_t aligned = ((base_bytes + kShardAlignmentBytes - 1) / kShardAlignmentBytes) * kShardAlignmentBytes;
+    // Add one shard-alignment rounding quantum per GPU to absorb per-shard tensor padding.
+    const uint64_t per_shard = aligned + kShardAlignmentBytes;
+    return per_shard * static_cast<uint64_t>(hw.gpus.size());
+}
 
 Plan solve(const ModelBudget& m, const HwProfile& hw, const Options& o) {
     return solve_autocut(m,hw,o,{});
@@ -71,6 +108,11 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
         out.usable_vram_gb += static_cast<double>(g.vram_bytes) / 1e9 - 1.6;
         out.aggregate_bw_gbs += g.bw_gbs;
     }
+    // Unify planner VRAM fit with engine runtime overhead + per-shard alignment slack
+    // so borderline models (~30 MB under raw capacity) never slip past as "fits".
+    out.runtime_headroom_bytes = compute_runtime_headroom_bytes(hw, o);
+    const double headroom_gb = static_cast<double>(out.runtime_headroom_bytes) / 1e9;
+    out.usable_vram_gb = std::max(0.0, out.usable_vram_gb - headroom_gb);
     if (!positive(out.aggregate_bw_gbs) || !positive(m.total_billion * quants[0].bpw)) {
         out.error = {ErrorCode::InvalidInput, "Numeric overflow in model or bandwidth budget."};
         return out;
@@ -79,8 +121,8 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
     const double kv = m.kv_kib_per_token * o.context_tokens / 1024 / 1024 * .53;
     const double budget = out.usable_vram_gb - kv;
     // Deliberate safety boundary outside the prototype's valid capacity domain.
-    if (budget < 0) {
-        out.error = {ErrorCode::NoPlan, "KV exceeds usable VRAM; reduce context or add cards."};
+    if (out.usable_vram_gb <= 0.0 || budget < 0) {
+        out.error = {ErrorCode::NoPlan, "KV and runtime headroom exceed usable VRAM; reduce context or add cards."};
         return out;
     }
     double ref_bpw = std::numeric_limits<double>::infinity();

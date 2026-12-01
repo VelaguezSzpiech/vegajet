@@ -73,10 +73,28 @@ const char* planner_note(const PlanView& v) {
 }
 } // namespace
 
-hw::Profile detected_profile(std::string* why) {
+hw::Profile resolve_profile(const std::string& forced_path, std::string* source_kind,
+                            std::string* why, bool* ok) {
+    if (ok) *ok = true;
+    const std::string pinned = hw::forced_profile_path(forced_path);
+    if (!pinned.empty()) {
+        if (source_kind) *source_kind = "forced";
+        hw::Profile forced;
+        std::string load_err;
+        if (hw::load(pinned, forced, &load_err) && forced.valid(&load_err)) {
+            forced.source = "forced";
+            if (why) *why = "forced hw_profile: " + pinned;
+            return forced;
+        }
+        if (why) *why = "forced hw_profile failed (" + pinned + "): " + load_err;
+        if (ok) *ok = false;
+        return hw::Profile{};
+    }
+
     hw::Profile cached;
     std::string cache_err;
     if (hw::load(hw::default_path(), cached, &cache_err) && cached.valid(&cache_err)) {
+        if (source_kind) *source_kind = cached.measured ? "probed" : "default";
         if (why) *why = "cached hw_profile.json";  // calibrated: trust measured bandwidth
         cached.source = "cached";
         return cached;
@@ -95,6 +113,7 @@ hw::Profile detected_profile(std::string* why) {
         g.mem = hw::MemKind::HBM2;
         out.gpus.push_back(g);
     }
+    if (source_kind) *source_kind = det.cards.empty() ? "default" : "probed";
     if (why) {
         if (det.cards.empty())
             *why = cache_err.empty() ? "no gfx906 card in the KFD topology" : "no cached profile and no card: " + cache_err;
@@ -102,6 +121,10 @@ hw::Profile detected_profile(std::string* why) {
             *why = "estimated from " + std::to_string(det.cards.size()) + " detected card(s)";
     }
     return out;
+}
+
+hw::Profile detected_profile(std::string* why) {
+    return resolve_profile({}, nullptr, why, nullptr);
 }
 
 double host_ram_gb() {

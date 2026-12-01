@@ -16,6 +16,7 @@
 #include "cli/chat_repl.hpp"
 #include "cli/tui_top.hpp"
 #include "models/ornith/ornith_gpu.hpp"
+#include "vegajet/feature_registry.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -38,17 +39,18 @@ void print_usage(const char* prog) {
         "  %s serve <model-file> | --mock [--slots N] ...      OpenAI-compatible HTTP server (tools, reasoning, batching)\n"
         "  %s top [--url URL] [--sysfs] [--once]               Live dashboard of a server's /metrics and GPU telemetry\n"
         "  %s chat [--url URL] [--system TEXT] ...             Interactive chat REPL (/stats /clear /save /load)\n"
+        "  %s features [--json]                                List registered features and compute backends\n"
         "  %s --help | -h                                      Show this help message\n"
         "  %s --version | -v                                   Show version\n\n"
         "CPU reference estimates: vegajet plan <model> [--cards mi50-32:3] [--json]; vegajet autocut --explain.\n"
-        "Common configuration: [--config FILE] [--log-level debug|info|warn|error|off]\n"
+        "Common configuration: [--config FILE] [--log-level debug|info|warn|error|off] [--backend kfd|cpu|vulkan]\n"
         "  [--host ADDR] [--port N] [--api-key KEY] (server settings); env > CLI > vegajet.toml.\n"
         "GPU selection (plan, bench, run, doctor, soak, serve):\n"
         "  --gpu IDX[,IDX|A-B]...|all|list   GPUs this process may use; `--gpu list` prints the enumeration\n"
         "Environment: VJ_GPU_DEVICES (same syntax as --gpu), VJ_IO_URING=0 (table prefetch without io_uring),\n"
         "  VEGAJET_ENABLE_SUPER=0|1 (Ornith super-kernels off / on), VEGAJET_HSACO_DIR; see release/docs/CLI_REFERENCE.md.\n"
         "Exit codes: 0 ok, 1 check/plan/load failure, 2 usage error, 3 GPU backend or engine unavailable / execution failure.\n",
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 void print_plan_usage() {
@@ -175,6 +177,59 @@ int run_doctor(const std::vector<std::string>& args, const char* prog) {
     return (rep.fail_count == 0) ? 0 : 1;
 }
 
+bool is_features_dispatch(const std::string& sub) {
+    return sub == "features" || sub == "--list-features";
+}
+
+int run_features(const std::vector<std::string>& args, const char* prog) {
+    bool as_json = false;
+    for (const auto& a : args) {
+        if (a == "--json") {
+            as_json = true;
+        } else if (a == "--help" || a == "-h") {
+            std::printf("Usage: %s features [--json]\n"
+                        "  List registered VegaJet feature wiring status and compute backends.\n", prog);
+            return 0;
+        } else {
+            std::fprintf(stderr, "Unknown option for features: %s\n", a.c_str());
+            return 2;
+        }
+    }
+    const auto& reg = vegajet::features::FeatureRegistry::instance();
+    const std::string out = as_json ? reg.to_json() : reg.format_text();
+    std::fwrite(out.data(), 1, out.size(), stdout);
+    return 0;
+}
+
+int extract_backend_option(std::vector<std::string>& args, std::string& spec, bool& given, std::string* err) {
+    given = false;
+    spec.clear();
+    std::vector<std::string> rest;
+    rest.reserve(args.size());
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "--backend") {
+            if (i + 1 >= args.size() || args[i + 1].empty()) {
+                if (err) *err = "--backend requires a backend name (kfd|cpu|vulkan|auto)";
+                return 2;
+            }
+            spec = args[++i];
+            given = true;
+        } else if (a.rfind("--backend=", 0) == 0) {
+            spec = a.substr(10);
+            if (spec.empty()) {
+                if (err) *err = "--backend requires a backend name (kfd|cpu|vulkan|auto)";
+                return 2;
+            }
+            given = true;
+        } else {
+            rest.push_back(a);
+        }
+    }
+    args.swap(rest);
+    return 0;
+}
+
 } // namespace
 
 int run_cli(int argc, char** argv) {
@@ -193,6 +248,9 @@ int run_cli(int argc, char** argv) {
         return 0;
     }
     std::vector<std::string> args(argv + 2, argv + argc);
+    if (is_features_dispatch(cmd)) {
+        return run_features(args, argv[0]);
+    }
     auto common_args = args;
     const auto config = vegajet::load_config(common_args);
     vegajet::set_log_level(config.log_level);
@@ -222,6 +280,22 @@ int run_cli(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "unknown subcommand: " + cmd).c_str());
         print_usage(argv[0]);
         return 2;
+    }
+
+    // CLI-wide backend selection and validation against the canonical FeatureRegistry.
+    std::string backend_spec, berr;
+    bool backend_given = false;
+    if (extract_backend_option(args, backend_spec, backend_given, &berr) != 0) {
+        vegajet::log(vegajet::LogLevel::Error, std::string("VJ_USAGE: ") + berr);
+        return 2;
+    }
+    if (backend_given) {
+        const auto resolved = vegajet::features::FeatureRegistry::instance().resolve_backend(backend_spec);
+        if (!resolved.ok) {
+            vegajet::log(vegajet::LogLevel::Error, std::string("VJ_BACKEND: ") + resolved.error);
+            return resolved.unknown_name ? 2 : 3;
+        }
+        vegajet::log(vegajet::LogLevel::Debug, "selected backend: " + resolved.backend.name);
     }
 
     // CLI-wide GPU selection: --gpu beats VJ_GPU_DEVICES; exported for kfd::Runtime::init.

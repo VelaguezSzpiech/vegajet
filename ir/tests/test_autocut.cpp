@@ -97,7 +97,7 @@ static void capacity() {
     // Only 0.6 GB available after the existing 1.6 GB reserve.
     hw.gpus[0].vram_bytes = 2200000000ull;
     ModelBudget m{"capacity",1,.5,2,4,2,.8,0,4.5};
-    vegajet::planning::Options o; o.context_tokens = 1; o.ram_bw_gbs = 10000; o.speed_floor = .01;
+    vegajet::planning::Options o; o.context_tokens = 1; o.ram_bw_gbs = 10000; o.speed_floor = .01; o.runtime_headroom_mib = 0;
     AutoCutOptions policy; policy.capacity_mode = true;
     for (uint32_t l = 0; l < 2; ++l) for (uint32_t e = 0; e < 4; ++e) policy.experts.push_back({{l,e},100000000,1});
     // Fit without cutting/offloading at Q4.

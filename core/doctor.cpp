@@ -701,6 +701,13 @@ void print_report_json(const DoctorReport& rep) {
 
 bool calibrate_and_save_hw_profile(const std::string& out_path) {
     namespace fs = std::filesystem;
+    if (const char* pinned = std::getenv("VEGAJET_HW_PROFILE"); pinned && pinned[0]) {
+        std::fprintf(stderr,
+                     "[vegajet] error: hardware profile is pinned via VEGAJET_HW_PROFILE=%s; "
+                     "refusing live bandwidth probe to avoid overwriting forced profile\n",
+                     pinned);
+        return false;
+    }
     std::string path = out_path;
     if (path.empty()) {
         const char* home = std::getenv("HOME");

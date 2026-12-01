@@ -69,9 +69,11 @@ struct TelemetryCard {
 
 struct Record {
     // meta
-    std::string vegajet_version = "0.1.2", commit = "unknown", command = "bench", model, architecture, flags;
-    std::string gpu_selection = "all", prefill_path = "w4a8", plan_status, error, timestamp_utc;
+    std::string vegajet_version = "0.1.2", commit = "unknown", git_sha = "unknown", command = "bench", model, architecture, flags;
+    std::string gpu_selection = "all", cards_selected = "all", hw_profile_source = "default", split_plan_hash;
+    std::string prefill_path = "w4a8", plan_status, error, timestamp_utc;
     uint32_t tp = 1;
+    uint32_t actual_tp = 0;  // 0 -> falls back to tp during serialization
     bool executed = false;
     // decode
     std::optional<double> raw_tok_s, raw_ms_per_tok, eff_hbm2_gbs, hbm2_pct, hbm2_ceiling_gbs, real_read_gb_per_tok;
@@ -128,6 +130,8 @@ std::vector<GpuState> snapshot(const std::string& root);
 // "a/b/model-file" -> "model-file"; arguments containing '/' are reduced the same way in meta.flags.
 std::string sanitize_flags(const std::vector<std::string>& args);
 std::string utc_now();
+// Deterministic 64-bit FNV-1a hex digest (16 lowercase hex chars) for resolved split/topology configs.
+std::string compute_split_plan_hash(const std::string& canonical_spec);
 
 // Tees stdout (fd 1) into a buffer while still printing it, for parsing the engine's log of the run.
 class StdoutTee {

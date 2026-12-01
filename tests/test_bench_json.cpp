@@ -100,9 +100,14 @@ const json::Value& G(const json::Value& v, std::initializer_list<const char*> pa
 Record base_record(const std::string& path) {
     Record r;
     r.commit = "abc1234";
+    r.git_sha = "abc1234";
     r.model = "Ornith-Q2-model";
     r.architecture = "qwen35moe";
     r.tp = 2;
+    r.actual_tp = 2;
+    r.cards_selected = "0-1";
+    r.hw_profile_source = "forced";
+    r.split_plan_hash = compute_split_plan_hash("Ornith-Q2-model|tp=2|actual_tp=2|cards=0-1");
     r.prefill_path = path;
     r.flags = sanitize_flags({"Ornith-Q2-model", "--tp", "2", "--hsaco-dir", "/some/where/hsaco"});
     r.timestamp_utc = "2026-11-24T00:00:00Z";
@@ -140,6 +145,10 @@ int main(int argc, char** argv) {
     const std::string js = to_json(r);
     const json::Value v = J(js);
     VJ_CHECK(G(v, {"schema"}).str == "vegajet.bench.v1" && G(v, {"meta", "model"}).str == "Ornith-Q2-model");
+    VJ_CHECK(G(v, {"meta", "actual_tp"}).num == 2 && G(v, {"meta", "cards_selected"}).str == "0-1");
+    VJ_CHECK(G(v, {"meta", "hw_profile_source"}).str == "forced" && G(v, {"meta", "git_sha"}).str == "abc1234");
+    VJ_CHECK(G(v, {"meta", "split_plan_hash"}).str.size() == 16 &&
+             G(v, {"meta", "split_plan_hash"}).str == compute_split_plan_hash("Ornith-Q2-model|tp=2|actual_tp=2|cards=0-1"));
     VJ_CHECK(G(v, {"throughput", "raw_m1_tok_s"}).num == 33.10 && G(v, {"throughput", "pp512_dot8_tok_s"}).is_null());
     VJ_CHECK(G(v, {"throughput", "spec", "dflash2_k7_code_tok_s"}).num > 79 && G(v, {"kld", "dot8_prefill_kld"}).is_null());
     VJ_CHECK(G(v, {"parity", "code_vs_tier1", "match"}).num == 32 && G(v, {"parity", "mtp_k4_lossless", "total"}).num == 129);

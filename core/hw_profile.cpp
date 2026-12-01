@@ -453,6 +453,13 @@ std::string default_path() {
     return std::string(home) + "/.config/vegajet/hw_profile.json";
 }
 
+std::string forced_profile_path(const std::string& cli_override) {
+    if (!cli_override.empty()) return cli_override;
+    const char* env = std::getenv("VEGAJET_HW_PROFILE");
+    if (env && env[0]) return std::string(env);
+    return {};
+}
+
 double estimate_stream_gbs(double mem_clock_mhz, uint32_t bus_bits) {
     if (!std::isfinite(mem_clock_mhz) || mem_clock_mhz <= 0.0 || bus_bits == 0) return 0.0;
     // DDR transfer: two beats per clock. Peak bytes/s = mclk * 2 * bus/8; sustained fraction applies.
@@ -471,6 +478,13 @@ const char* calibration_status_name(CalibrationStatus s) {
 
 CalibrationResult calibrate_and_cache(MeasurementBackend& backend, const CalibrationConfig& cfg) {
     CalibrationResult r;
+    const std::string pinned = forced_profile_path(cfg.forced_profile_path);
+    if (!pinned.empty()) {
+        r.cache_path = pinned;
+        r.detail = "hardware profile is pinned to " + pinned +
+                   "; refusing live bandwidth probe to avoid overwriting forced profile";
+        return r;
+    }
     r.cache_path = cfg.cache_path.empty() ? default_path() : cfg.cache_path;
 
     std::vector<Gpu> gpus;
@@ -561,6 +575,28 @@ CalibrationResult calibrate_and_cache(MeasurementBackend& backend, const Calibra
 }
 
 CalibrationResult load_or_calibrate(MeasurementBackend& backend, const CalibrationConfig& cfg) {
+    const std::string pinned = forced_profile_path(cfg.forced_profile_path);
+    if (!pinned.empty()) {
+        CalibrationResult r;
+        r.cache_path = pinned;
+        if (cfg.force) {
+            r.detail = "hardware profile is pinned to " + pinned +
+                       "; refusing live bandwidth probe (unset " + std::string(kForcedProfileEnv) +
+                       " or drop --hw-profile to recalibrate)";
+            return r;
+        }
+        Profile forced;
+        std::string load_err;
+        if (!load(pinned, forced, &load_err)) {
+            r.detail = "forced hardware profile failed to load (" + pinned + "): " + load_err;
+            return r;
+        }
+        forced.source = "forced";
+        r.status = CalibrationStatus::Cached;
+        r.profile = std::move(forced);
+        r.detail = "forced hardware profile: " + pinned;
+        return r;
+    }
     const std::string path = cfg.cache_path.empty() ? default_path() : cfg.cache_path;
     std::string cache_why;
     if (!cfg.force) {

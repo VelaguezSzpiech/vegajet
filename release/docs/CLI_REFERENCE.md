@@ -133,6 +133,8 @@ Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usa
 | Flag | Meaning |
 | :--- | :--- |
 | `--tp N` | Tensor-parallel degree (GPUs per model instance). |
+| `--cards SPEC` | Explicit GPU selection alias for `bench` / `run` (same syntax as `--gpu`). |
+| `--hw-profile FILE` | Pin a deterministic hardware profile JSON, bypassing live bandwidth probing and failing closed if invalid or unreadable. |
 | `--vram-gib G` | VRAM budget per GPU for the planner (default 32). |
 | `--bw-gbs B[,B...]` | Per-GPU HBM2 bandwidth for the roofline estimate. |
 | `--ctx T` | Context length to plan for (default 32768; the GPU bench caps at 8192). |
@@ -514,6 +516,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto` / `slimspec`; overrides `--spec` and the `spec` file key. |
 | `VJ_ROLE` | Shared configuration / `serve` | Node role `both` / `prefill` / `decode`; overrides `--role` and the `role` file key. |
 | `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
+| `VEGAJET_HW_PROFILE` | `bench` / `run` / hardware profile loader | Path to a pinned hardware profile JSON; bypasses live bandwidth probing and fails closed on calibration/load errors. |
 | `VJ_SLIMSPEC_WEIGHTS` | `serve --spec slimspec` | SlimSpec head sidecar path; overrides the `spec_slimspec_weights` config key and loses to `--spec-slimspec`. |
 | `VEGAJET_CORS_ORIGINS` | `serve` (web UI routes) | Comma-separated CORS origin allow-list (`https://host:port`), e.g. `https://ui.example:8443`. Overrides the `cors_origins` config key and loses to `--cors-origin`; unset everywhere means same-origin only, with no `Access-Control-Allow-Origin` header. |
 | `VJ_SLIMSPEC_MODE` | `serve --spec slimspec` | Draft loop policy `slim` (default; one parallel pass), `slim_dspark` (parallel backbone + sequential tail) or `slim_dloop` (a second pass when the cycle cost model pays). Unknown values are a usage error. |

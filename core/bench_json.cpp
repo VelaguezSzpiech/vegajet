@@ -268,10 +268,17 @@ void parse_log(const std::string& text, Record& r) {
 }
 
 std::string to_json(const Record& r) {
+    const uint32_t eff_actual_tp = r.actual_tp ? r.actual_tp : r.tp;
+    const std::string eff_cards = r.cards_selected.empty() ? r.gpu_selection : r.cards_selected;
+    const std::string eff_hw_src = r.hw_profile_source.empty() ? std::string("default") : r.hw_profile_source;
+    const std::string eff_git_sha = (r.git_sha.empty() || (r.git_sha == "unknown" && r.commit != "unknown")) ? r.commit : r.git_sha;
     Obj meta;
-    meta.add("vegajet_version", q(r.vegajet_version)).add("commit", q(r.commit)).add("command", q(r.command))
-        .add("model", q(r.model)).add("architecture", q(r.architecture)).add("tp", num(r.tp))
-        .add("gpu_selection", q(r.gpu_selection)).add("prefill_path", q(r.prefill_path)).add("flags", q(r.flags))
+    meta.add("vegajet_version", q(r.vegajet_version)).add("commit", q(r.commit)).add("git_sha", q(eff_git_sha))
+        .add("command", q(r.command)).add("model", q(r.model)).add("architecture", q(r.architecture))
+        .add("tp", num(r.tp)).add("actual_tp", num(eff_actual_tp))
+        .add("gpu_selection", q(r.gpu_selection)).add("cards_selected", q(eff_cards))
+        .add("hw_profile_source", q(eff_hw_src)).add("split_plan_hash", q(r.split_plan_hash))
+        .add("prefill_path", q(r.prefill_path)).add("flags", q(r.flags))
         .add("executed", r.executed ? "true" : "false").add("plan_status", q(r.plan_status)).add("error", q(r.error))
         .add("timestamp_utc", q(r.timestamp_utc));
     Obj spec_tp, spec_detail, parity, first_diff;
@@ -366,16 +373,22 @@ bool from_json(const std::string& text, Record& r, std::string* err) {
     if (const auto* m = at(v, "meta")) {
         r.vegajet_version = gstr(*m, "vegajet_version", r.vegajet_version);
         r.commit = gstr(*m, "commit", r.commit);
+        r.git_sha = gstr(*m, "git_sha", r.commit);
         r.command = gstr(*m, "command", r.command);
         r.model = gstr(*m, "model");
         r.architecture = gstr(*m, "architecture");
         r.gpu_selection = gstr(*m, "gpu_selection", "all");
+        r.cards_selected = gstr(*m, "cards_selected", r.gpu_selection);
+        r.hw_profile_source = gstr(*m, "hw_profile_source", "default");
+        r.split_plan_hash = gstr(*m, "split_plan_hash");
         r.prefill_path = gstr(*m, "prefill_path", "w4a8");
         r.flags = gstr(*m, "flags");
         r.plan_status = gstr(*m, "plan_status");
         r.error = gstr(*m, "error");
         r.timestamp_utc = gstr(*m, "timestamp_utc");
         if (auto t = gnum(*m, "tp")) r.tp = static_cast<uint32_t>(*t);
+        if (auto t = gnum(*m, "actual_tp")) r.actual_tp = static_cast<uint32_t>(*t);
+        else r.actual_tp = r.tp;
         if (const auto* e = at(*m, "executed"); e && e->is_bool()) r.executed = e->b;
     }
     const json::Value* spec_detail = at(v, "speculative");
@@ -504,7 +517,12 @@ void merge(Record& into, const Record& run) {
     if (!run.error.empty()) into.error = run.error;
     into.timestamp_utc = run.timestamp_utc;
     into.gpu_selection = run.gpu_selection;
+    into.cards_selected = run.cards_selected.empty() ? run.gpu_selection : run.cards_selected;
     into.tp = run.tp;
+    into.actual_tp = run.actual_tp ? run.actual_tp : run.tp;
+    if (!run.hw_profile_source.empty()) into.hw_profile_source = run.hw_profile_source;
+    if (!run.split_plan_hash.empty()) into.split_plan_hash = run.split_plan_hash;
+    if (!run.git_sha.empty() && run.git_sha != "unknown") into.git_sha = run.git_sha;
     take(into.raw_tok_s, run.raw_tok_s); take(into.raw_ms_per_tok, run.raw_ms_per_tok); take(into.eff_hbm2_gbs, run.eff_hbm2_gbs);
     take(into.hbm2_pct, run.hbm2_pct); take(into.hbm2_ceiling_gbs, run.hbm2_ceiling_gbs); take(into.real_read_gb_per_tok, run.real_read_gb_per_tok);
     take(into.dispatches_per_tok, run.dispatches_per_tok); take(into.dot8_kld, run.dot8_kld); take(into.spill_bytes_max, run.spill_bytes_max);
@@ -645,6 +663,17 @@ std::string utc_now() {
     char b[32];
     std::strftime(b, sizeof(b), "%Y-%m-%dT%H:%M:%SZ", &tm);
     return b;
+}
+
+std::string compute_split_plan_hash(const std::string& canonical_spec) {
+    uint64_t h = 14695981039346656037ull;  // FNV-1a 64-bit offset basis
+    for (unsigned char c : canonical_spec) {
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ull;
+    }
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
+    return hex;
 }
 
 StdoutTee::~StdoutTee() {
