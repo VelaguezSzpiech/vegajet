@@ -154,10 +154,13 @@ def code_model():
     m["flags"]["`vegajet serve`"] |= common
     main = src("cli/main.cpp")
     serve = src("cli/serve_cmd.cpp")
-    m["global"] = {f for f in re.findall(r'\bcmd\s*==\s*"(--?[a-z]+)"', main)} | set(
-        re.findall(r'args\[i\]\s*==\s*"(--[a-z]+)"', body(serve, "int extract_gpu_option(")))
+    m["global"] = {f for f in re.findall(r'\bcmd\s*==\s*"(--?[a-z-]+)"', main)} | set(
+        re.findall(r'\ba\s*==\s*"(--?[a-z]+)"', body(main, "int extract_backend_option("))) | set(
+        re.findall(r'\bargs\[i\]\s*==\s*"(--?[a-z]+)"', body(serve, "int extract_gpu_option(")))
     m["global"] |= common
-    m["subcommands"] = {s for s in re.findall(r'\bcmd\s*==\s*"([a-z]+)"', main)}
+    # Subcommands: cmd == "name" and the is_features_dispatch() aliases ("features" / "--list-features").
+    m["subcommands"] = {s for s in re.findall(r'\bcmd\s*==\s*"([a-z][a-z-]*)"', main)}
+    m["subcommands"] |= set(re.findall(r'\bsub\s*==\s*"([a-z]+)"', body(main, "bool is_features_dispatch(")))
     env, opaque, values = set(), [], {}
     for d in ENV_DIRS:
         for f in sorted((ROOT / d).rglob("*")):
@@ -231,10 +234,11 @@ class CliReference(unittest.TestCase):
         self.assertGreaterEqual(len(m["flags"]["`vegajet bench` and `vegajet run`"]), 50)
         self.assertIn("--json-out", m["flags"]["`vegajet bench` and `vegajet run`"])
         self.assertIn("--mock", m["flags"]["`vegajet serve`"])
-        self.assertEqual(m["global"], {"--help", "-h", "--version", "-v", "--gpu",
+        self.assertEqual(m["global"], {"--help", "-h", "--version", "-v", "--gpu", "--backend",
                                              "--config", "--host", "--port", "--api-key", "--log-level", "--spec",
                                              "--role"})
-        self.assertEqual(m["subcommands"], {"plan", "autocut", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat", "qualify"})
+        self.assertEqual(m["subcommands"], {"plan", "autocut", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat", "qualify",
+                                           "features", "vk-smoke"})
         self.assertIn("--request-log", m["flags"]["`vegajet serve`"])
         self.assertEqual(m["flags"]["`vegajet chat`"], {"--url", "--model", "--system", "--max-tokens", "--temperature", "--no-stream"})
         for v in ("VEGAJET_ENABLE_SUPER", "VJ_IO_URING", "VJ_GPU_DEVICES"):

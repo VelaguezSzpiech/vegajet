@@ -29,8 +29,8 @@ jobs:
         run: >
           cmake -S . -B build-vk -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DVEGAJET_CPU_ONLY=ON -DVEGAJET_VULKAN=ON -DCMAKE_CXX_FLAGS=-Werror
-      - name: Build backend and oracle test
-        run: cmake --build build-vk -j2 --target vj_vk test_vk_ops test_vk_dense
+      - name: Build backend, oracle tests and the CLI
+        run: cmake --build build-vk -j2 --target vj_vk test_vk_ops test_vk_dense vegajet
       - name: Device inventory (recorded, not asserted)
         continue-on-error: true
         run: vulkaninfo --summary
@@ -50,6 +50,17 @@ jobs:
               exit 1
             fi
           done
+      - name: CLI path (vegajet vk-smoke, bench --backend vulkan) on lavapipe
+        run: |
+          set -euo pipefail
+          icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          export VK_ICD_FILENAMES="$icd"
+          ./build-vk/vegajet features | tee /tmp/features.txt
+          grep -E '^  vulkan  \[available\]' /tmp/features.txt
+          ./build-vk/vegajet vk-smoke | tee /tmp/smoke.txt
+          grep -q 'vk-smoke: ok: 6 Vulkan registers' /tmp/smoke.txt
+          ./build-vk/vegajet bench --backend vulkan --op gemv_q4 | tee /tmp/bench.txt
+          grep -q 'bench --backend vulkan: ok: gemv_q4' /tmp/bench.txt
       - name: ctest report for the rest of the suite
         if: always()
         continue-on-error: true

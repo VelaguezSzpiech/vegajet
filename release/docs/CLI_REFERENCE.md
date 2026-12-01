@@ -24,6 +24,8 @@ vegajet --version | -v
 | `serve` | OpenAI-compatible HTTP server (chat completions, SSE, tools, reasoning, continuous batching) | yes (except `--mock`) |
 | `top` | Live ANSI dashboard of a server's `GET /metrics` and the GPUs' sysfs telemetry (read-only) | no |
 | `chat` | Interactive chat REPL against any OpenAI-compatible server (`/stats`, `/clear`, `/save`, `/load`) | no |
+| `vk-smoke` | VJ-309 Vulkan kernels vs `ir/cpu.cpp` on generated fixtures; no model (`--backend vulkan --op` is the same path) | no (needs a Vulkan device) |
+| `features` | Registered features and compute backends, with this machine's runtime availability (`--json`) | no |
 
 On a `-DVEGAJET_CPU_ONLY=ON` build no subcommand opens a device node: `bench` and `run` plan, validate, report that
 execution is unavailable and exit with the plan's status; `soak`, `--bench-ar`, `--bench-gemv` and
@@ -38,6 +40,7 @@ complete.
 | `--version`, `-v` | Prints `vegajet 0.1.0-alpha.1` (exit 0). |
 | `--gpu SPEC` | GPU selection for `plan`, `bench`, `run`, `doctor`, `soak`, `serve`; see below. Also `--gpu=SPEC`. |
 | `--config FILE` | Flat TOML common configuration; default `vegajet.toml` in the current directory. |
+| `--backend NAME` | `kfd`, `cpu`, `vulkan` or `auto` for `plan`, `bench`, `run`, `soak`, `doctor`, `serve`; see the backend table under `vegajet features`. `vulkan` reaches only `vk-smoke` and `--op`. Also `--backend=NAME`. |
 | `--log-level LEVEL` | debug/info/warn/error/off; default info. |
 | `--host ADDR` | Server bind address; loopback by default. LAN requires explicit `--host 0.0.0.0`. |
 | `--port N` | Server port, 0..65535; default 8080. |
@@ -204,6 +207,8 @@ Exit codes: 0 estimated targets met, 1 planner refusal or model I/O error, 2 usa
 | `--dump-golden-layers DIR` | Capture the golden layer fixture (layer 0 GDN + layer 3 GQA) for `vegajet_layer_test` / `tools/vj_dev.sh` into DIR. |
 | `--bench-ar` | All-reduce micro-bench only (GPU builds). |
 | `--bench-gemv` | GEMV A/B micro-bench only (GPU builds). |
+| `--backend kfd\|cpu\|vulkan\|auto` | Compute backend, resolved against `vegajet features`; default `auto`, the same resolution order `vegajet features` lists. See the backend table under `vegajet features`. |
+| `--op REGISTER` | With `--backend vulkan`: one VJ-309 register (`gemv_f32`, `gemv_q8_0`, `gemv_q4`, `rmsnorm`, `swiglu`, `softmax`) from generated fixtures; the same path as `vegajet vk-smoke --op`. Without `--backend vulkan` it is a usage error. |
 
 Before the Ornith GPU runner reserves its per-GPU arenas (2 GPUs, about 30 GiB each), `bench` and `run` check the
 selected GPUs (`--gpu` / `VJ_GPU_DEVICES`) against the runner's GPU count, its arena and the planned weights + KV +
@@ -212,6 +217,54 @@ patch).
 
 Exit codes: 0 success, 1 model unreadable, plan does not fit, the selected GPUs cannot hold the model, tokenizer or
 code-object validation failure, 2 usage error, 3 no GPU backend (`--bench-ar`, `--bench-gemv`), runtime open, code-object load or execution failure.
+
+## `vegajet features`
+
+`vegajet features [--json]`. Lists every registered feature (ID, name, category, wiring status, the CLI flag that
+reaches it) and every compute backend with its availability on **this** machine. `--json` prints the
+`vegajet.features.v1` schema (`backends` and `features` arrays). Nothing touches a device except the Vulkan probe
+described below: it opens the Vulkan loader and the device `VJ_VK_DEVICE` selects, then destroys it.
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--json` | Machine-readable registry (`vegajet.features.v1`). |
+
+Backends:
+
+| Name | Availability | Scope (what `--backend <name>` reaches) |
+| :--- | :--- | :--- |
+| `kfd` | `VEGAJET_CPU_ONLY=OFF` build | full: the Ornith GPU runner (`bench`, `run`, `soak`, `serve`) |
+| `cpu` | always | full: planning and the CPU reference paths |
+| `vulkan` | `-DVEGAJET_VULKAN=ON` build **and** a Vulkan loader, a device passing `VJ_VK_DEVICE`, and embedded SPIR-V (see `vegajet vk-smoke` below) | `vk-smoke` and `bench/run --backend vulkan --op <REGISTER>`; no model runner yet (C309-6/-7) |
+
+Availability of `vulkan` is detected at run time, not fixed at configure time: `features`, and every explicit
+`--backend vulkan`, probe the loader, the selected device and the SPIR-V and report the first step that failed (a
+`VEGAJET_VULKAN=ON` build on a host with no ICD reports "no Vulkan ICD"). `--gpu` does not apply to the Vulkan probe:
+on a mixed machine `VJ_VK_DEVICE` (`index | name substring | substring#N`) picks the device, and a value that
+matches nothing is an error, never a fallback to another device.
+
+## `vegajet vk-smoke`
+
+`vegajet vk-smoke [--op REGISTER] [--repeat N]`. The VJ-309 Vulkan backend on generated fixtures: no model file, no
+plan, no `--gpu` selection, nothing opened except the selected Vulkan device. Each register is dispatched, compared
+with the `ir/cpu.cpp` interpreter, dispatched a second time on the same buffers and required to be bitwise identical
+(a backend that answered without running a shader fails here). The printed time is the median dispatch time of a
+small fixture: launch latency, not a throughput claim.
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--op REGISTER` | One register instead of all six: `gemv_f32`, `gemv_q8_0`, `gemv_q4`, `rmsnorm`, `swiglu`, `softmax`. |
+| `--repeat N` | Dispatches per timed sample, 1..100000 (default 8). |
+
+`vegajet bench --backend vulkan --op REGISTER` (or `run`, same path) is the same run; without `--op` both run every
+register. Exit codes: 0 every register matched, 1 a mismatch or dispatch failure (the message names the register and
+the element), 2 usage error, 77 skipped (no Vulkan device, no embedded SPIR-V, or a build without
+`-DVEGAJET_VULKAN=ON`; `ctest` treats 77 as SKIP for `test_vk_ops`, `test_vk_dense` and `test_vk_cli_smoke`).
+
+`--backend vulkan` is fail-closed: a model file, `--prompt`, `--bench-ar`, `--bench-gemv` and `--dry-run --op` are
+usage errors naming this path, an unavailable backend exits 3 naming the detection step that failed, and an unknown
+`--op` lists the six registers. It never falls back to the KFD runtime. `VEGAJET_BACKEND` in the environment has no
+effect: only the flag selects a backend, so a queued rig job cannot pick Vulkan by accident.
 
 ## `vegajet doctor`
 
@@ -637,6 +690,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VEGAJET_RAW_ONLY` | Ornith GPU bench | `1`: raw M=1 only; skips the MTP head and uses the smaller raw-only VRAM budget for DOT8 promotion. |
 | `VEGAJET_GU_DOT8_LAYERS` | Ornith GPU bench | Number of Gate+Up layers to promote to DOT8 (overrides the automatic choice; `0` = automatic). |
 | `VEGAJET_GU_Q3` | Ornith GPU bench | `1` (any value > 0): routed Gate+Up as 3-bit VJ_Q3_IQ2S in place on all 48 layers (~+1.5 % raw). **Lossy** in practice: decode-trace max KL 3.5 vs the IQ2_S path, code parity 15/129. Off by default, including `serve`. |
+| `VEGAJET_BACKEND` | bench, run | Exported by the CLI with the `--backend` it resolved; not read from the environment, so `VEGAJET_BACKEND=vulkan` selects nothing (only the flag does). |
 | `HOME` | doctor, roofline profile | Location of `~/.config/vegajet/hw_profile.json` (unset: a file under `/tmp`). |
 
 ## Exit codes
@@ -646,7 +700,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | 0 | Success (`--help`, `--version`, `--gpu list`, a plan that fits, a passing check, a clean server shutdown). |
 | 1 | No subcommand given; model / tokenizer unreadable; plan does not fit; a doctor check, validation or soak pattern check failed. |
 | 2 | Usage error: unknown subcommand or option, bad value, invalid GPU selection, `--tp` mismatch. |
-| 3 | GPU backend or engine unavailable (CPU-only build, no engine for the architecture), runtime / execution failure, server bind failure. |
+| 3 | GPU backend or engine unavailable (CPU-only build, no engine for the architecture, an unavailable `--backend`), runtime / execution failure, server bind failure. |
 
 Ornith warm `run ... --bench-mode raw --n-predict N` extends the raw timing run
 when N > 128 (including N=4096 for long-context KV tests). The ordinary raw run

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "vegajet/feature_registry.hpp"
 
+#include <cstdio>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -64,6 +65,49 @@ int main() {
             require(!b.reason.empty(), "backend reason non-empty");
         }
         require(seen_cpu && seen_kfd && seen_vk, "kfd, cpu, vulkan backends registered");
+
+        // Scope says what `--backend <name>` reaches: the model runners ("full") or the wired CLI
+        // forms. Vulkan has no model runner yet (C309-6/-7), so it must name vk-smoke and bench --op.
+        for (const auto& b : backends) {
+            require(!b.scope.empty(), "backend scope non-empty");
+            if (b.name == "kfd" || b.name == "cpu") require(b.scope == "full", "kfd/cpu scope is full");
+        }
+        const auto* vulkan_desc = [&]() -> const BackendDescriptor* {
+            for (const auto& b : backends)
+                if (b.name == "vulkan") return &b;
+            return nullptr;
+        }();
+        require(vulkan_desc != nullptr, "vulkan backend descriptor present");
+        require(vulkan_desc->scope.find("vk-smoke") != std::string::npos, "vulkan scope names vk-smoke");
+        require(vulkan_desc->scope.find("bench --op <") != std::string::npos, "vulkan scope names bench --op");
+        require(vulkan_desc->scope != "full", "vulkan scope is not full (no model runner yet)");
+
+        // Runtime detection. A CPU-only build without the lane cannot be available; with the lane it
+        // depends on this machine's loader/ICD/device, so the contract is only that detection is
+        // monotonic with respect to the build, reasons the step, and keeps the scope.
+#if !defined(VEGAJET_VULKAN) || !VEGAJET_VULKAN
+        FeatureRegistry probe;
+        probe.register_backend({"vulkan", false, "disabled at configure time; rebuild with -DVEGAJET_VULKAN=ON (VJ-309)",
+                                "vk-smoke|bench --op <gemv_f32>"});
+        require(!probe.detect_vulkan(), "vulkan unavailable when the lane is not built");
+        const auto after = probe.resolve_backend("vulkan");
+        require(!after.ok && !after.unknown_name, "unavailable vulkan does not resolve");
+        require(after.error.find("VJ-309") != std::string::npos, "reason names the VJ-309 lane");
+        require(after.backend.scope.find("vk-smoke") != std::string::npos, "detection keeps the scope");
+#else
+        // The lane is built but the machine decides: record what detection found and check it is
+        // consistent with the registry rather than asserting a device exists.
+        FeatureRegistry lane_probe;
+        const bool detected = lane_probe.register_backend({"vulkan", true, "compiled with dlopen loader",
+                                                              "vk-smoke|bench --op <gemv_f32>"}) &&
+                              lane_probe.detect_vulkan();
+        const auto detected_desc = lane_probe.resolve_backend("vulkan");
+        require(detected ? detected_desc.ok : (!detected_desc.ok && !detected_desc.unknown_name),
+                "detect_vulkan result matches what the registry then resolves");
+        require(detected_desc.backend.scope.find("vk-smoke") != std::string::npos, "detection keeps the scope");
+        std::printf("vulkan detection on this machine: %s (%s)\n",
+                    detected ? "available" : "unavailable", detected_desc.backend.reason.c_str());
+#endif
 
         // 3. Backend resolution.
         const auto cpu_res = reg.resolve_backend("cpu");

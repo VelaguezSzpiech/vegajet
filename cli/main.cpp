@@ -13,11 +13,13 @@
 #include "core/doctor_fix.hpp"
 #include "core/hw_preflight.hpp"
 #include "core/gpu_select.hpp"
+#include "core/vk_ops.hpp"
 #include "cli/chat_repl.hpp"
 #include "cli/tui_top.hpp"
 #include "models/ornith/ornith_gpu.hpp"
 #include "vegajet/feature_registry.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -40,6 +42,7 @@ void print_usage(const char* prog) {
         "  %s top [--url URL] [--sysfs] [--once]               Live dashboard of a server's /metrics and GPU telemetry\n"
         "  %s chat [--url URL] [--system TEXT] ...             Interactive chat REPL (/stats /clear /save /load)\n"
         "  %s features [--json]                                List registered features and compute backends\n"
+        "  %s vk-smoke [--op REGISTER] [--repeat N]            Vulkan backend (VJ-309): kernels vs ir/cpu.cpp, no model\n"
         "  %s --help | -h                                      Show this help message\n"
         "  %s --version | -v                                   Show version\n\n"
         "CPU reference estimates: vegajet plan <model> [--cards mi50-32:3] [--json]; vegajet autocut --explain.\n"
@@ -50,7 +53,7 @@ void print_usage(const char* prog) {
         "Environment: VJ_GPU_DEVICES (same syntax as --gpu), VJ_IO_URING=0 (table prefetch without io_uring),\n"
         "  VEGAJET_ENABLE_SUPER=0|1 (Ornith super-kernels off / on), VEGAJET_HSACO_DIR; see release/docs/CLI_REFERENCE.md.\n"
         "Exit codes: 0 ok, 1 check/plan/load failure, 2 usage error, 3 GPU backend or engine unavailable / execution failure.\n",
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 void print_plan_usage() {
@@ -195,10 +198,57 @@ int run_features(const std::vector<std::string>& args, const char* prog) {
             return 2;
         }
     }
-    const auto& reg = vegajet::features::FeatureRegistry::instance();
+    auto& reg = vegajet::features::FeatureRegistry::instance();
+    // Vulkan availability is detected here, on the machine that runs the CLI: the VJ-309 lane may be
+    // built without a loader, a device that VJ_VK_DEVICE selects, or embedded SPIR-V.
+    reg.detect_vulkan();
     const std::string out = as_json ? reg.to_json() : reg.format_text();
     std::fwrite(out.data(), 1, out.size(), stdout);
     return 0;
+}
+
+// `vegajet vk-smoke [--op REGISTER] [--repeat N]`: the same path `bench --backend vulkan --op` takes.
+// Exit codes: 0 all registers match ir/cpu.cpp, 1 a mismatch or dispatch failure, 2 usage error,
+// 77 no Vulkan device / SPIR-V / lane in this build (a skip, like the CTest entries).
+int run_vk_smoke(const std::vector<std::string>& args, const char* prog) {
+    vegajet::vkcli::Options opt;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
+        if (a == "--help" || a == "-h") {
+            std::printf("Usage: %s vk-smoke [--op REGISTER] [--repeat N]\n"
+                        "  Run the VJ-309 Vulkan kernels on this machine's Vulkan device, compare each with the\n"
+                        "  ir/cpu.cpp reference and repeat it bitwise. Registers: %s. No model is loaded.\n"
+                        "  VJ_VK_DEVICE selects the device (index | name substring | substring#N); an unmatched\n"
+                        "  value is an error, never a fallback. Exit 0 matched, 1 mismatch, 2 usage, 77 skipped.\n",
+                        prog, vegajet::vkcli::supported_list().c_str());
+            return 0;
+        }
+        if (a == "--op") {
+            const std::string name = next();
+            const auto kernel = vegajet::vkcli::parse_kernel(name);
+            if (!kernel) {
+                std::fprintf(stderr, "%s\n",
+                             vegajet::err::line("VJ-E0035", "vk-smoke: --op takes one of " +
+                                                                vegajet::vkcli::supported_list() +
+                                                                " (got \"" + name + "\")")
+                                 .c_str());
+                return 2;
+            }
+            opt.kernel = *kernel;
+        } else if (a == "--repeat") {
+            const long v = std::atol(next().c_str());
+            if (v < 1 || v > 100000) {
+                std::fprintf(stderr, "vk-smoke: --repeat takes 1..100000\n");
+                return 2;
+            }
+            opt.repeat = static_cast<uint32_t>(v);
+        } else {
+            std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "vk-smoke: unknown option " + a).c_str());
+            return 2;
+        }
+    }
+    return vegajet::vkcli::cli(opt, "vk-smoke");
 }
 
 int extract_backend_option(std::vector<std::string>& args, std::string& spec, bool& given, std::string* err) {
@@ -275,6 +325,9 @@ int run_cli(int argc, char** argv) {
     if (cmd == "doctor" && std::find(args.begin(), args.end(), "--report") != args.end())
         return run_doctor(args, argv[0]);
 
+    // `vegajet vk-smoke`: the Vulkan backend (VJ-309) with no model, no plan and no GPU selection.
+    if (cmd == "vk-smoke") return run_vk_smoke(args, argv[0]);
+
     const bool known = cmd == "plan" || cmd == "bench" || cmd == "run" || cmd == "soak" || cmd == "doctor" || cmd == "serve";
     if (!known) {
         std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "unknown subcommand: " + cmd).c_str());
@@ -290,12 +343,21 @@ int run_cli(int argc, char** argv) {
         return 2;
     }
     if (backend_given) {
-        const auto resolved = vegajet::features::FeatureRegistry::instance().resolve_backend(backend_spec);
+        auto& registry = vegajet::features::FeatureRegistry::instance();
+        // Explicit Vulkan asks for this machine's loader, device and SPIR-V, so probe them first;
+        // `auto` keeps the compile-time descriptor and never opens the loader.
+        std::string lowered = backend_spec;
+        for (char& c : lowered) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (lowered == "vulkan") registry.detect_vulkan();
+        const auto resolved = registry.resolve_backend(backend_spec);
         if (!resolved.ok) {
             vegajet::log(vegajet::LogLevel::Error, std::string("VJ_BACKEND: ") + resolved.error);
             return resolved.unknown_name ? 2 : 3;
         }
         vegajet::log(vegajet::LogLevel::Debug, "selected backend: " + resolved.backend.name);
+        // bench/run act on the resolved name (an unavailable backend already failed above); the
+        // process environment carries it past load_config, which rewrites argv.
+        setenv("VEGAJET_BACKEND", resolved.backend.name.c_str(), 1);
     }
 
     // CLI-wide GPU selection: --gpu beats VJ_GPU_DEVICES; exported for kfd::Runtime::init.

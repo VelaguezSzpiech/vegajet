@@ -39,8 +39,8 @@ struct BackendDescriptor {
     bool available = false;
     std::string reason;
     // What `--backend <name>` reaches once resolved. "full" means the backend executes the model
-    // runners; anything else lists the CLI forms that are wired (e.g. "vk-smoke,
-    // bench --op <REGISTER>") so an unsupported path can name what is supported.
+    // runners; anything else lists the wired CLI forms (e.g. "vk-smoke|bench --op <gemv_f32|...>"),
+    // so a path that is not wired can fail with what is supported.
     std::string scope = "full";
 };
 

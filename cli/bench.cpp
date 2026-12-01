@@ -14,6 +14,8 @@
 #include "core/kfd_runtime.hpp"
 #include "core/portability.hpp"
 #include "core/tokenizer.hpp"
+#include "core/vk_ops.hpp"
+#include "vegajet/feature_registry.hpp"
 #include "models/ornith/ornith_gpu.hpp"
 #include "models/registry.hpp"
 
@@ -34,6 +36,14 @@ namespace vegajet::cli {
 namespace {
 
 constexpr uint64_t GiB = 1ull << 30;
+
+// `bench/run --backend vulkan [--op REGISTER]`: the VJ-309 kernels through core/vk_ops.cpp. No model,
+// no plan, no GPU selection; exit codes are vkcli::cli's (0 matched, 1 mismatch, 77 skipped).
+int vk_register(vegajet::vkcli::Tested::Kernel kernel, const std::string& mode) {
+    vegajet::vkcli::Options opt;
+    opt.kernel = kernel;
+    return vegajet::vkcli::cli(opt, mode);
+}
 
 #ifndef VEGAJET_GIT_COMMIT
 #define VEGAJET_GIT_COMMIT "unknown"
@@ -61,6 +71,8 @@ void usage(const char* cmd) {
                 "                    | --bench-ar [--hsaco-dir DIR] | --bench-gemv [--hsaco-dir DIR]\n"
                 "  GPU selection:    [--gpu IDX[,IDX|A-B]...|all|list] [--cards SPEC] [--hw-profile FILE] (overrides VJ_GPU_DEVICES / VEGAJET_HW_PROFILE)\n"
                 "  Reports:          [--report FILE] [--compare GOLDEN CANDIDATE [--max-drop PCT] [--kld-max X] [--tmem-max C]]\n"
+                "  Vulkan (VJ-309):  --backend vulkan --op gemv_f32|gemv_q8_0|gemv_q4|rmsnorm|swiglu|softmax\n"
+                "                    (kernels vs ir/cpu.cpp on this machine's Vulkan device; no model, no GPU selection)\n"
                 "  Dry-run load through the model plugin, per-GPU footprint, decode/prefill graph summary and\n"
                 "  code-object validation (private_segment_fixed_size == 0, every graph kernel symbol exported).\n"
                 "  With no --tp/--ctx/--prefill-chunk/--suffix-decode, defaults come from the GPU family profile, host RAM\n"
@@ -113,6 +125,9 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     bool pf_fa2 = true, pf_fa2_fp16 = true, pf_gu = true, prefill_ar_int8 = true, prefill_dot8 = false, dot8_fwht = false, prefill_seq = false, spec_gdn = false, spec_flash = false, zero_tax_catchup = true, gu_grp_verify = false;
     uint32_t pf_moe_iq_lds = 0, pf_moe_iq_lds32 = 0, pf_moe_iq_lds_layer = 0xFFFFFFFFu;
     std::string gdn_dump;
+    vegajet::vkcli::Tested::Kernel vk_op = vegajet::vkcli::Tested::Kernel::All;
+    bool vk_op_set = false;
+    std::string prompt_shadow;  // --prompt under --backend vulkan: rejected, never silently ignored
     int decode_n = 32;
     std::vector<double> bws;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -193,10 +208,24 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         else if (a == "--no-gdn-splitv8") gdn_splitv8 = false;
         else if (a == "--ar-wire") { const std::string w = next(); if (w != "int8" && w != "fp16") { std::fprintf(stderr, "--ar-wire takes fp16|int8\n"); return 2; } ar_int8 = (w == "int8"); }
         else if (a == "--n-predict" || a == "-n") decode_n = std::atoi(next().c_str());
-        else if (a == "--prompt") prompt = next();
+        else if (a == "--prompt") { prompt = next(); prompt_shadow = prompt; }
+        else if (a == "--backend") next();  // resolved in cli/main.cpp and exported as VEGAJET_BACKEND
+        else if (a.rfind("--backend=", 0) == 0) { /* ditto */ }
         else if (a == "--json-out") { json_out = next(); if (json_out.empty() || json_out[0] == '-') { std::fprintf(stderr, "--json-out needs a file\n"); return 2; } }
         else if (a == "--hw-profile") { hw_profile_path = next(); if (hw_profile_path.empty() || hw_profile_path[0] == '-') { std::fprintf(stderr, "--hw-profile needs a file\n"); return 2; } }
         else if (a == "--cards") { cards_arg = next(); if (cards_arg.empty() || cards_arg[0] == '-') { std::fprintf(stderr, "--cards needs a GPU selection spec\n"); return 2; } }
+        else if (a == "--op") {
+            const std::string name = next();
+            const auto kernel = vegajet::vkcli::parse_kernel(name);
+            if (!kernel) {
+                std::fprintf(stderr, "%s\n",
+                             err::line("VJ-E0035", cmd + ": --op takes one of " + vegajet::vkcli::supported_list() +
+                                                       " (got \"" + name + "\")").c_str());
+                return 2;
+            }
+            vk_op = *kernel;
+            vk_op_set = true;
+        }
         else if (a == "--report") { report_path = next(); if (report_path.empty() || report_path[0] == '-') { std::fprintf(stderr, "--report needs a file\n"); return 2; } }
         else if (a == "--compare") { compare_golden = next(); if (compare_golden.empty() || compare_golden[0] == '-') { std::fprintf(stderr, "--compare needs a GOLDEN scorecard and a CANDIDATE\n"); return 2; } }
         else if (a == "--max-drop") max_drop_pct = std::atof(next().c_str());
@@ -270,6 +299,43 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         std::fprintf(stderr, "--report already writes the scorecard: drop --json-out\n");
         return 2;
     }
+
+    // --backend vulkan: the VJ-309 backend runs kernels on host-visible buffers, not a model. The flag
+    // was resolved in cli/main.cpp against the FeatureRegistry and exported as VEGAJET_BACKEND
+    // ("vulkan" only when it resolved available; anything else already failed with a VJ-E code), and the
+    // loaders below stop here instead of constructing kfd::Runtime, so nothing can fall through to KFD.
+    const bool vulkan_backend = [] {
+        const char* env = std::getenv("VEGAJET_BACKEND");
+        return env != nullptr && std::string(env) == "vulkan";
+    }();
+    if (vulkan_backend) {
+        if (bench_ar || bench_gemv) {
+            std::fprintf(stderr, "%s\n",
+                         err::line("VJ-E0019", std::string(cmd) + " --backend vulkan: --bench-ar / --bench-gemv are "
+                                                       "KFD micro-benchmarks; the Vulkan path takes --op <REGISTER>").c_str());
+            return 2;
+        }
+        if (!dry_only && !prompt_shadow.empty()) {
+            std::fprintf(stderr, "%s\n",
+                         err::line("VJ-E0019", std::string(cmd) + " --backend vulkan: no model runner on Vulkan yet "
+                                                       "(C309-6/-7), so --prompt has nothing to run; the Vulkan path "
+                                                       "takes --op <REGISTER>").c_str());
+            return 2;
+        }
+        if (!dry_only && !model_path.empty()) {
+            std::fprintf(stderr, "%s\n",
+                         err::line("VJ-E0019", std::string(cmd) + " --backend vulkan takes no model: the backend runs "
+                                                       "VJ-309 kernels on generated fixtures only, named by --op "
+                                                       "<REGISTER>").c_str());
+            return 2;
+        }
+    }
+    if (vk_op_set && !vulkan_backend && !dry_only) {
+        std::fprintf(stderr, "%s\n",
+                     err::line("VJ-E0035", std::string(cmd) + ": --op needs --backend vulkan").c_str());
+        return 2;
+    }
+    if (vulkan_backend && !dry_only) return vk_register(vk_op, std::string(cmd) + " --backend vulkan");
     if (model_path.empty() || tp == 0) { usage(cmd.c_str()); return 2; }
 
     GgufFile f;
@@ -383,7 +449,7 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     rec.tp = tp;
     rec.actual_tp = actual_tp;
     rec.flags = benchjson::sanitize_flags(args);
-    if (const char* sel = std::getenv("VJ_GPU_DEVICES")) rec.gpu_selection = sel;
+    if (const char* sel = std::getenv(gpusel::kEnvVar)) rec.gpu_selection = sel;
     rec.cards_selected = cards_selected;
     rec.hw_profile_source = hw_profile_source;
     {

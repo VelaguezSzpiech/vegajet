@@ -6,6 +6,23 @@
 # backend still compiles and reports "no SPIR-V embedded", so the tests skip instead of failing.
 option(VEGAJET_VULKAN "Build the Vulkan compute backend (dlopen loader, optional SPIR-V at build time)" OFF)
 
+# The CLI reaches the backend through this object library whether or not the lane is built, so the two
+# configurations differ by the source list and one definition, not by a CMake target name. It always
+# has one source: the CLI-facing registers (which report "not built" when the lane is off).
+add_library(vj_vk_kernels OBJECT ${PROJECT_SOURCE_DIR}/core/vk_ops.cpp)
+set_target_properties(vj_vk_kernels PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(vj_vk_kernels PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+                                                "${CMAKE_CURRENT_SOURCE_DIR}/include"
+                                                PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_options(vj_vk_kernels PRIVATE ${VJ_WARN})
+# Threads only: every Vulkan entry point comes through dlopen in vk_api.cpp, so a host without the
+# loader still links and reports "unavailable" rather than failing to start.
+target_link_libraries(vj_vk_kernels PRIVATE Threads::Threads)
+# The CLI links this object library in both configurations (cli/main.cpp): with the lane off it is the
+# "not built" registers, with the lane on the CLI carries the kernels itself -- `vegajet vk-smoke` and
+# `bench --backend vulkan --op` need no separate binary.
+target_link_libraries(vegajet PRIVATE vj_vk_kernels)
+
 # VJ_VK_DEVICE selection is pure logic and needs no loader, ICD or GPU, so it is built and tested in
 # every configuration of this repo (VEGAJET_VULKAN=OFF included). The rig enumerates an NVIDIA display
 # card before its MI50s, and that ordering must stay testable where no RADV driver exists.
@@ -80,6 +97,16 @@ if(VEGAJET_VULKAN)
     target_compile_options(vj_vk PRIVATE ${VJ_WARN})
     target_link_libraries(vj_vk PRIVATE ${CMAKE_DL_LIBS} Threads::Threads PUBLIC vj_ir)
 
+    # The same sources through the object library the CLI always links, so `vegajet vk-smoke` and
+    # `bench --backend vulkan --op` need no separate binary. vj_vk above stays the tests' library.
+    target_sources(vj_vk_kernels PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_api.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_backend.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_device_select.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/backends/vulkan/vk_executor.cpp")
+    add_dependencies(vj_vk_kernels vj_vk_embed)
+    target_compile_definitions(vj_vk_kernels PUBLIC VEGAJET_VULKAN=1 VEGAJET_VULKAN_DETECT=1)
+
     # Oracle test: every kernel against the ir/cpu.cpp reference; returns 77 (CTest SKIP) when the
     # machine has no Vulkan device or the build embedded no SPIR-V.
     add_executable(test_vk_ops "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_ops.cpp")
@@ -114,11 +141,16 @@ if(VEGAJET_VULKAN)
 
     # spirv-val gate: every module must validate for the Vulkan 1.2 target.
     find_program(VJ_VK_SPIRV_VAL NAMES spirv-val)
-    if(VJ_VK_SPIRV_VAL AND VJ_VK_SPV_FILES)
+    if (VJ_VK_SPIRV_VAL AND VJ_VK_SPV_FILES)
         foreach(shader IN LISTS VJ_VK_SHADERS)
             add_test(NAME test_vk_spirv_val_${shader}
                      COMMAND "${VJ_VK_SPIRV_VAL}" --target-env vulkan1.2 "${VJ_VK_SPV_DIR}/${shader}.spv")
             set_tests_properties(test_vk_spirv_val_${shader} PROPERTIES TIMEOUT 60)
         endforeach()
     endif()
+
+    # `vegajet vk-smoke` / `vegajet bench --backend vulkan --op <REGISTER>`: the CLI entry point to the
+    # same kernels. The test validates arguments and drives one register; a mismatch fails it.
+    add_test(NAME test_vk_cli_smoke COMMAND vegajet vk-smoke --repeat 2)
+    set_tests_properties(test_vk_cli_smoke PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 endif()

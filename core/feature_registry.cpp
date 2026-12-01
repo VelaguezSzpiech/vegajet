@@ -6,8 +6,16 @@
 #include <cstdio>
 #include <sstream>
 
+#if defined(VEGAJET_VULKAN_DETECT)
+#include "backends/vulkan/vk_backend.hpp"
+#endif
+
 namespace vegajet::features {
 namespace {
+
+// What `vegajet --backend vulkan` can actually reach: the VJ-309 backend is a kernel/IR oracle over
+// host-visible buffers, not a model runner. Both forms below are wired in cli/bench.cpp.
+constexpr const char* kVulkanScope = "vk-smoke|bench --op <gemv_f32|gemv_q8_0|gemv_q4|rmsnorm|swiglu|softmax>";
 
 std::string to_lower_ascii(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
@@ -62,7 +70,10 @@ void populate_defaults(FeatureRegistry& reg) {
 
     reg.register_backend({"kfd", kfd_available, kfd_reason});
     reg.register_backend({"cpu", true, "host CPU reference, planner, and mock execution backend"});
-    reg.register_backend({"vulkan", vk_available, vk_reason});
+    // The descriptor below is the compile-time default; detect_vulkan() replaces it with what this
+    // machine actually loaded. No model runner executes on Vulkan yet (C309-6/-7), so the scope
+    // names the two wired CLI forms.
+    reg.register_backend({"vulkan", vk_available, vk_reason, std::string(kVulkanScope)});
 
     reg.register_feature({
         "VJ-200",
@@ -229,6 +240,45 @@ std::optional<FeatureDescriptor> FeatureRegistry::find_feature(const std::string
 std::vector<BackendDescriptor> FeatureRegistry::list_backends() const {
     std::lock_guard<std::mutex> lock(mu_);
     return backends_;
+}
+
+bool FeatureRegistry::detect_vulkan() {
+#if defined(VEGAJET_VULKAN_DETECT)
+    // Backend::init() opens the loader, selects the device through VJ_VK_DEVICE and creates the
+    // instance, device, queue and pipelines; it owns the environment so the one-shot backend is
+    // destroyed before this returns. skippable() covers the loader/ICD/device/SPIR-V conditions a
+    // test reports as skipped; a hard failure past that point is also unavailable here.
+    bool ok = false;
+    std::string reason;
+    std::string device;
+    {
+        vj::vk::Backend probe;
+        ok = probe.init();
+        reason = probe.error();
+        if (ok) {
+            device = probe.caps().device_name;
+        } else if (!probe.skippable()) {
+            reason = "Vulkan init failed on the selected device: " + reason;
+        }
+    }
+    if (ok) {
+        std::string detail = "Vulkan compute backend (VJ-309): " + device + " via " +
+                             (vj::vk::shaders_embedded() ? std::string("SPIR-V embedded (") +
+                                                               vj::vk::shader_tool() + ")"
+                                                         : std::string("no embedded SPIR-V"));
+        register_backend({"vulkan", true, std::move(detail), std::string(kVulkanScope)});
+        return true;
+    }
+    register_backend({"vulkan", false, std::move(reason), std::string(kVulkanScope)});
+    return false;
+#else
+    // No VJ-309 code in this build: the compile-time descriptor is already the answer.
+    const auto backends = list_backends();
+    for (const auto& b : backends) {
+        if (b.name == "vulkan") return b.available;
+    }
+    return false;
+#endif
 }
 
 BackendResolution FeatureRegistry::resolve_backend(const std::string& requested) const {

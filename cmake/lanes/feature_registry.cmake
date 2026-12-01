@@ -30,3 +30,26 @@ target_sources(vegajet_core PRIVATE
 )
 set_source_files_properties(${PROJECT_SOURCE_DIR}/core/offload/ddr_backend.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(vegajet_core PUBLIC vj_planner)
+
+# With the VJ-309 lane, core/feature_registry.cpp probes this machine's Vulkan loader behind
+# VEGAJET_VULKAN_DETECT, and so does test_vk_device_select's configuration; wire both into the
+# same definitions so the registry reports what `vegajet vk-smoke` would run. Keyed on the option, not
+# on TARGET vj_vk_kernels: the lane files are included in glob order, so that target does not exist
+# yet when this file is read.
+if(VEGAJET_VULKAN)
+    target_link_libraries(test_feature_registry PRIVATE vj_vk_kernels vj_ir)
+    # core/feature_registry.cpp reaches vj::vk::Backend through detect_vulkan() only when its own
+    # compilation sees VEGAJET_VULKAN_DETECT, so the definition must reach vegajet_core too.
+    target_compile_definitions(vegajet_core PUBLIC VEGAJET_VULKAN_DETECT=1)
+    # ... and VEGAJET_VULKAN, which the source tests with #if: a 0 from a target (rather than an
+    # undefined macro) keeps -Wundef-style checks quiet in every lane that reads it.
+    target_compile_definitions(vegajet_core PUBLIC VEGAJET_VULKAN=1)
+else()
+    target_compile_definitions(vegajet_core PUBLIC VEGAJET_VULKAN=0)
+endif()
+if(Python3_FOUND)
+    # Argument validation for `vk-smoke` / `--backend vulkan --op`; device-independent.
+    add_test(NAME feature_registry_cli COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_cli_args.py" "$<TARGET_FILE:vegajet>")
+    set_tests_properties(feature_registry_cli PROPERTIES TIMEOUT 600)
+endif()
