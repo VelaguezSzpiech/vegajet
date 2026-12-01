@@ -269,6 +269,25 @@ else
     skip J6 "vj_ir_replay not built in $B"
 fi
 
+# ---- Items with no GPU step on this rig (CPU-only, docs, owner actions, absent hardware, gates) -------------
+skip VJ-101 "docs only (docs/REPO_MAP.md)"
+skip VJ-102 "docs + owner hygiene actions (docs/HYGIENE_OWNER_CHECKLIST.md)"
+skip VJ-103 "owner action, no code"
+skip VJ-104 "CPU-only; covered by ctest"
+skip VJ-106 "CPU-only; covered by ctest"
+skip VJ-108 "CPU-only (server/config); covered by ctest"
+skip VJ-109 "CPU-only; covered by ctest"
+skip VJ-110 "oracle freeze guard runs in ctest (tools/oracle_freeze.sha256); hardware oracle capture is not scheduled"
+skip VJ-111 "phase gate: run ops/rig_jobs/GATE_NIGHT.sh A after this script (docs/release/GATES.md)"
+skip VJ-202 "CPU-only; covered by ctest"
+skip VJ-203 "covered by J1 logits capture"
+skip VJ-207 "CPU-only planner; measured curves on draft PR #9 (contract approval pending)"
+skip VJ-210 "CPU-only (hardware profile parser); covered by ctest"
+skip VJ-214 "CPU-only (catalog signing); covered by ctest"
+skip VJ-216 "Windows client; GitHub windows.yml covers the build, run vegajet.exe against this node by hand"
+skip VJ-222 "phase gate: run ops/rig_jobs/GATE_NIGHT.sh B after this script (docs/release/GATES.md)"
+skip VJ-313 "phase gate: run ops/rig_jobs/GATE_NIGHT.sh C after this script (docs/release/GATES.md)"
+skip VJ-114 "CPU-only (io_uring test fix); covered by ctest"
 # ---- Pack (weights excluded) ------------------------------------------------------------------------------
 CUR=pack
 TGZ=$ROOT/rig-results.tgz

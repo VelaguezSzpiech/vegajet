@@ -440,25 +440,26 @@ class FakeVerbs final : public vegajet::transport::roce::Verbs {
         std::unique_lock<std::mutex> lk(mu_);
         while (!quit_) {
             const auto now = Clock::now();
-            bool fired = false;
-            for (auto it = sched_.begin(); it != sched_.end();) {
+            // Fire at most one due callback per scan: the callback runs unlocked, and other threads
+            // may change sched_ meanwhile, so no iterator survives it. Rescan from the start after.
+            std::function<void()> due;
+            for (auto it = sched_.begin(); it != sched_.end() && !due;) {
                 auto& list = it->second;
-                for (auto f = list.begin(); f != list.end();) {
+                for (auto f = list.begin(); f != list.end(); ++f) {
                     if (f->at <= now) {
-                        auto fn = std::move(f->fn);
-                        f = list.erase(f);
-                        lk.unlock();
-                        fn();
-                        lk.lock();
-                        if (quit_) return;
-                        fired = true;
-                    } else {
-                        ++f;
+                        due = std::move(f->fn);
+                        list.erase(f);
+                        break;
                     }
                 }
                 it = list.empty() ? sched_.erase(it) : std::next(it);
             }
-            if (fired) continue;
+            if (due) {
+                lk.unlock();
+                due();
+                lk.lock();
+                continue;
+            }
             Clock::time_point next = now + std::chrono::milliseconds(1);
             for (const auto& kv : sched_)
                 for (const auto& f : kv.second)
