@@ -79,7 +79,8 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
     Plan out;
     if (!valid_cards(hw) || !positive(m.total_billion) || !positive(m.active_billion) ||
         m.active_billion > m.total_billion || !m.layers || !fraction(m.expert_fraction) ||
-        !std::isfinite(m.kv_kib_per_token) || m.kv_kib_per_token < 0 ||
+        !std::isfinite(m.kv_kib_per_token) || m.kv_kib_per_token < 0 || !std::isfinite(m.fixed_state_kib) ||
+        m.fixed_state_kib < 0 ||
         !positive(m.source_max_bpw) || (m.experts == 0 && (m.topk || m.expert_fraction != 0)) ||
         (m.experts && (!m.topk || m.topk > m.experts || m.expert_fraction == 0)) ||
         !std::isfinite(o.ram_gb) || o.ram_gb < 0 || !positive(o.ram_bw_gbs) ||

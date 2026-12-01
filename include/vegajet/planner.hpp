@@ -24,6 +24,11 @@ struct ModelBudget {
     double total_billion = 0, active_billion = 0;
     uint32_t layers = 0, experts = 0, topk = 0;
     double expert_fraction = 0, kv_kib_per_token = 0, source_max_bpw = 99;
+    // Recurrent (SSM/GDN) state per sequence in KiB: conv ring + state matrix, allocated once per
+    // sequence and independent of the token count. Zero for plain-attention and latent-attention
+    // (MLA) models, whose per-token KV is fully described by kv_kib_per_token. It is not scaled by
+    // context and not by the KV tier, so it is reported and budgeted separately.
+    double fixed_state_kib = 0;
 };
 // Default per-GPU runtime overhead safety margin (MiB) reserved on top of the
 // 1.6 GB base driver/allocator reserve to absorb engine arenas, scratch buffers,
