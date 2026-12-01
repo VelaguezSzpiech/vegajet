@@ -234,6 +234,13 @@ PackedVjQ4Dot8 repack_to_vj_q4_dot8(DiskQuantType t, const uint8_t* src, uint32_
                                     bool fwht64 = false);
 PackedVjQ4A8 repack_to_vj_q4_a8(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols,
                                 bool tcc_pad_dm = true);
+// One row of an already-decoded f32 window -> native planes, exactly as the frozen runner's upload code
+// quantizes it (models/ornith/ornith_gpu.cpp:507-530 for q4a8, 645-656 for q8; verbatim float ops, so callers
+// must build with -ffp-contract=off). `q4a8_qs_row` holds qs_stride bytes (only cols/2 are written),
+// `q8_qs_row` holds qs_stride int8 codes (only cols are written); `dm` holds cols/32 words, `ds` cols/32 fp16.
+void quantize_q4a8_row(const float* row, uint8_t* qs_row, uint32_t* dm, uint32_t cols);
+void quantize_q8_row(const float* row, int8_t* qs_row, uint16_t* ds, uint32_t cols);
+
 PackedVjIq repack_to_vj_iq(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols);
 
 void dequantize_vj_q8(const PackedVjQ8& p, float* out);

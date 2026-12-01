@@ -851,9 +851,50 @@ std::vector<IqSegment> iq_block_segments(DiskQuantType t) {
     return s;
 }
 
+// Verbatim transcription of the frozen runner's per-row quantizers (models/ornith/ornith_gpu.cpp:507-530 and
+// 645-656). Do not "improve" these: the pack's identity proof compares their bytes against the oracle's.
+void quantize_q4a8_row(const float* row, uint8_t* qs_row, uint32_t* dm, uint32_t cols) {
+    for (uint32_t b = 0; b < cols / 32u; ++b) {
+        const float* blk = row + b * 32u;
+        float mn = blk[0], mx = blk[0];
+        for (uint32_t i = 1; i < 32u; ++i) {
+            mn = std::min(mn, blk[i]);
+            mx = std::max(mx, blk[i]);
+        }
+        const uint16_t dh = f32_to_fp16((mx - mn) / 15.0f);
+        const uint16_t mh = f32_to_fp16(mn);
+        const float d_eff = fp16_to_f32(dh);
+        const float m_eff = fp16_to_f32(mh);
+        const float inv_d = (d_eff > 0.0f) ? (1.0f / d_eff) : 0.0f;
+        dm[b] = static_cast<uint32_t>(dh) | (static_cast<uint32_t>(mh) << 16);
+        uint8_t* qblk = qs_row + b * 16u;
+        for (uint32_t i = 0; i < 16u; ++i) {
+            int q0 = static_cast<int>(std::lrintf((blk[i] - m_eff) * inv_d));
+            int q1 = static_cast<int>(std::lrintf((blk[i + 16u] - m_eff) * inv_d));
+            q0 = std::max(0, std::min(15, q0));
+            q1 = std::max(0, std::min(15, q1));
+            qblk[i] = static_cast<uint8_t>(q0 | (q1 << 4));
+        }
+    }
+}
+
+void quantize_q8_row(const float* row, int8_t* qs_row, uint16_t* ds, uint32_t cols) {
+    for (uint32_t b = 0; b < cols / 32u; ++b) {
+        float amax = 0.0f;
+        for (uint32_t i = 0; i < 32u; ++i) amax = std::max(amax, std::fabs(row[b * 32u + i]));
+        const uint16_t dh = f32_to_fp16(amax / 127.0f);
+        const float d_eff = fp16_to_f32(dh);
+        const float inv = (d_eff > 0.0f) ? (1.0f / d_eff) : 0.0f;
+        ds[b] = dh;
+        for (uint32_t i = 0; i < 32u; ++i) {
+            int q = static_cast<int>(std::lrintf(row[b * 32u + i] * inv));
+            qs_row[b * 32u + i] = static_cast<int8_t>(std::max(-127, std::min(127, q)));
+        }
+    }
+}
+
 PackedVjIq repack_to_vj_iq(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols) {
-    const auto& reg = DecoderRegistry::instance();
-    const FormatInfo* fi = reg.find(t);
+    const FormatInfo* fi = DecoderRegistry::instance().find(t);
     VJ_CHECK(fi && cols % fi->block_elems == 0);
     PackedVjIq out;
     out.orig_type = t; out.rows = rows; out.cols = cols;
