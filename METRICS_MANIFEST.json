@@ -1,42 +1,42 @@
 {
   "categories": {
     "cmake_docs": {
-      "files": 139,
-      "lines": 19672
+      "files": 143,
+      "lines": 19963
     },
     "cpp_headers": {
-      "files": 643,
-      "lines": 150896
+      "files": 665,
+      "lines": 158843
     },
     "hip_kernels": {
-      "files": 49,
-      "lines": 26778
+      "files": 51,
+      "lines": 27047
     },
     "other": {
       "files": 337,
-      "lines": 23858
+      "lines": 23960
     },
     "python": {
-      "files": 125,
-      "lines": 32820
+      "files": 132,
+      "lines": 38034
     }
   },
   "kernels": {
-    "files": 51,
-    "hip_sources": 48,
-    "lines": 27109,
+    "files": 53,
+    "hip_sources": 50,
+    "lines": 27376,
     "path": "ops/kernels"
   },
   "schema": "vegajet.metrics_manifest.v1",
   "tests": {
-    "files": 438,
-    "lines": 69250,
+    "files": 448,
+    "lines": 72992,
     "path": "tests"
   },
   "totals": {
     "binary_files": 45,
-    "text_files": 1248,
-    "tracked_files": 1293,
-    "tracked_lines": 254024
+    "text_files": 1283,
+    "tracked_files": 1328,
+    "tracked_lines": 267847
   }
 }
