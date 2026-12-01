@@ -173,6 +173,8 @@ skip VJ-304 "VJQ3/2 GPU kernels + quality on real model pending"
 # ---- VJ-305: host plan + CPU reference executor are done; the persistent kernel is not written ----------
 skip VJ-305 "MonoMoE host plan and reference executor are CPU-proven; persistent kernel, engine switch and descriptor upload are C305-2..C305-5 (see ops/rig_jobs/VJ-305.sh; it self-skips without VJ305_PERSISTENT=1)"
 skip VJ-300/301 "XGMI bridge not installed; runtime map/copy adapter not written (see ops/rig_jobs/VJ-300.sh, VJ-301.sh)"
+skip VJ-307 "hw:mi100 — MI100 qualification + MFMA prefill need a physical gfx908 card; no MI100 on this rig (see ops/rig_jobs/VJ-307.sh; it exits 77 without one)"
+skip VJ-312 "hw:gfx900 — gfx900 fallback kernels need a reserved MI25; no gfx900 node on this rig (see ops/rig_jobs/VJ-312.sh; it exits 77 without one)"
 skip VJ-302 "suffix host seam wired and CPU-proven (--spec off|suffix|auto); the Ornith draft/verify hook in models/ornith/ornith_gpu.cpp (frozen oracle) is not applied, so the rig A/B waits (see ops/rig_jobs/VJ-302.sh; job A --mock runs on the CPU)"
 skip VJ-303 "SlimSpec head wired and CPU-proven (--spec slimspec, default off); needs a trained head sidecar (VJ303_HEAD) plus the hidden-state draft hook in models/ornith/ornith_gpu.cpp (frozen oracle) for the lossless/throughput A/B (see ops/rig_jobs/VJ-303.sh; job A runs the CPU checks)"
 skip VJ-306 "CPU promoter/ledger and AutoCut parity are tested; GPU transfer/decode adapter and real-model A/B remain pending (see ops/rig_jobs/VJ-306.sh)"
