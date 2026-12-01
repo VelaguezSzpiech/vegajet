@@ -1,8 +1,20 @@
 # Sprint branch status — `sprint/v0.2-base`
 
 Base: `origin/main` @ `8bc6001` (v0.1.2). Built and tested on a CPU-only machine (no GPU).
-Nothing on this branch has run on the rig. Every "done" below means **code + CPU tests pass**;
-GPU behaviour is unverified until the owner runs `ops/rig_jobs/MANUAL_RUN.sh` and returns `rig-results.tgz`.
+Every "done" below means **code + CPU tests pass**; GPU behaviour is unverified until its `MANUAL_RUN.sh` step
+has passed on the rig. **First rig contact 2026-12-01** (3x MI50 gfx906, TheRock 7.12, 150 W caps, PCIe only, no
+XGMI): see "Rig runs" below — only the ids listed there have any rig evidence.
+
+## Rig runs
+
+| Date | Step (MANUAL_RUN) | Result | Notes |
+|---|---|---|---|
+| 2026-12-01 | J0 build gfx906 (TheRock 7.12) | PASS | 42/42 code objects `hsaco gate PASS`, 0 B private; one GPU-only test needed a GCC 13 fix (`60f0c7d`) |
+| 2026-12-01 | VJ-403-devices | PASS | standalone C consumer: 1 device, 240 SIMD, 32 GiB |
+| 2026-12-01 | J1 golden capture | PASS (rerun) | first attempt ran `--tp 1` (does not fit 32 GiB) and every engine load was refused by the runtime spill preflight; both fixed. The PASS set was captured at **TP=3** although labelled TP=2 (`bench --tp` did not limit visible GPUs; fixed) — recapture at TP=2 pending |
+| 2026-12-01 | J1 doctor | PASS | `doctor --json` 30 PASS / 0 WARN / 0 FAIL on real sysfs, 3 cards, RAS 0 |
+| 2026-12-01 | J1 perf (TP=3, unlabelled) | raw tg128 **177.56 tok/s**, Tier-1 code parity **32/32 PASS** | Hybrid tg128 190.83 tok/s with code lossless **29/129** (v0.1.2 notes claim 129/129) — open; MTP K=4 5/129 matches the documented reduction-order drift |
+| 2026-12-01 | `doctor --bench` calibration | PASS after fix | HBM stream (`s_memrealtime`) 841.2 / 746.3 / 839.7 GB/s; before the fix it fell back to sysfs estimates silently |
 
 Legend: **Done (CPU)** = implemented, CPU tests pass · **Code-complete, awaiting manual rig run** = all CPU work
 done, the GPU check is a step in `MANUAL_RUN.sh` · **Partial** = first steps implemented · **Plan** = technical
@@ -31,11 +43,11 @@ Running it about once a day keeps GPU regressions small.
 | VJ-102 | Partial (owner actions) | `METRICS_MANIFEST.md`, `DCO.md`, CONTRIBUTING DCO section, `docs/HYGIENE_OWNER_CHECKLIST.md` with exact commands | Owner: branch cleanup, AGPL release, PolyForm decision, PR #1, Discussions, DCO CI |
 | VJ-103 | Owner | `TECH_PHASE_D.md` | Licensing decision, hardware order |
 | VJ-104 | Done | Owner approved contract PR #6 | — |
-| VJ-105 | Code-complete, awaiting manual rig run | `tools/golden_capture.py`, `tools/golden_compare.py` | MANUAL_RUN J1 |
+| VJ-105 | Rig step PASS (2026-12-01), recapture pending | `tools/golden_capture.py`, `tools/golden_compare.py`; J1 now runs `--tp 2 --cards 0,1` | Recapture J1 at a true TP=2 (the first PASS ran TP=3) |
 | VJ-106 | Done (CPU) | `core/config.*`, `core/vj_error.hpp`, `core/log.*` | Wider adoption in CLI |
 | VJ-107 | Code-complete (CPU), awaiting manual rig run | Zero-spill preflight; AQL header-last release publish, write-index-before-doorbell, bounded waits, negative-signal fix; T-25 power policy tests; mock deadlock regression (TSan clean); 10k-dispatch soak in MANUAL_RUN | Real AQL soak + power under load on the rig |
 | VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key, kernel 6.12–7.0 doctor rule | — |
-| VJ-109 | Done (CPU) | Presets, lint, `unit-cpu` CI | GPU compile job: see VJ-212 |
+| VJ-109 | Done (CPU); GPU compile PASS on rig (2026-12-01) | Presets, lint, `unit-cpu` CI; `gpu-gfx906` preset builds rc=0 with TheRock 7.12 | — |
 | VJ-110 | Done (CPU) | Oracle `ornith_gpu.cpp` frozen by SHA-256 guard (`tools/oracle_freeze.sha256`); 21 staged refs classified in `docs/plan/VJ110_STAGED_BRANCHES.md`; selected sidecars imported behind 5 default-off flags | Hardware oracle capture (rig) |
 | VJ-111 | Ready for gate night (owner) | Checklist + commands in `docs/release/GATES.md` §1; CPU rows via `bash ops/rig_jobs/GATE_NIGHT.sh A` | Owner: run gate A (CPU + MANUAL_RUN J1/J2), then `git tag -s v0.1.3` |
 | VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
@@ -54,7 +66,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-207 | Code-complete on draft PR #9, awaiting contract approval | AutoCut estimate/refusal + `--explain`; PR #9 adds measured q(p) input (`autocut --score FILE`) with quality-first/speed-first counterfactuals | Owner: approve AutoCut contract rev 3 (PR #9) |
 | VJ-208 | Code-complete (host), awaiting manual rig run | Cold-expert AVX2 path + fixed-slot ring OffloadBackend (PR #8, merged as 0407f11) | MANUAL_RUN VJ-208; KFD/SDMA qualifier harness still to write |
 | VJ-209 | Code-complete (CPU), gpt-oss cold path on draft PR #10 awaiting contract approval | `ir/autocut.*`: cut experts masked before routing (family normalization kept), cold experts via `OffloadBackend`, capacity mode (offload before cut, explained refusal); numpy refs max error 7.2e-7 | Concrete quantized cold backend (PR #8), gpt-oss cold path (biases/clamp not in `WeightsView`), schema-2 GPU binding |
-| VJ-210 | Done (CPU) | `core/gpu_family.*`, 7 sysfs fixtures | Real sysfs via MANUAL_RUN J1 doctor |
+| VJ-210 | Done (CPU); rig doctor PASS (2026-12-01) | `core/gpu_family.*`, 7 sysfs fixtures; `doctor --json` 30/0/0 on 3 real MI50s | — |
 | VJ-211 | Code-complete, awaiting manual rig run | USERPTR staging transport, injectable KFD ops (PR #7) | Needs an owner-confirmed small-BAR host (SKIP in MANUAL_RUN) |
 | VJ-212 | Code-complete, awaiting manual rig run | Blocking `hsaco-upstream` CI (gfx906 + gfx908, upstream clang, minimal HIP shim) with a pinned 113-kernel audit baseline; 4 kernels excluded with documented compiler errors; `ops/rig_jobs/VJ-212-nightly.sh` | MANUAL_RUN VJ-212 audits the TheRock build; fix the 4 excluded kernels (readfirstlane) |
 | VJ-213 | Code-complete (CPU), awaiting manual rig run | `vegajet qualify` real steps (parity, 10-min soak, RAS/ECC delta), anonymised report (hashed id, validator), aggregator (community-verified at 3) | MANUAL_RUN qualify step on the rig |
@@ -89,7 +101,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-400 | Code-complete (CPU), awaiting manual rig run | Row source (mmap, io_uring O_DIRECT, preadv fallback), bounded streaming loader with prefetch + LRU, exact VRAM/DDR/disk capacity planner, generation-checked upload leases, DDR OffloadBackend bit-exact vs CPU reference | MANUAL_RUN loader bandwidth + GPU upload on the rig |
 | VJ-401 | Code-complete (CPU), awaiting RoCE NICs | `RoceTransport` over dlopen'ed libibverbs, fake-verbs conformance suite, VJ-E0049..0052 | 2-host RoCEv2 allreduce <6 us (`hw:roce-nics`) |
 | VJ-402 | Code-complete (CPU), awaiting 2-node run | `--role prefill|decode|both`, 48 B `kv_ship` manifest with CRC-32C, KV page shipping over `pp::Link` into the radix cache (use-after-free fixed) | Serve flag that ships KV + 2-node GPU run |
-| VJ-403 | Code-complete (CPU), awaiting manual rig run | `libvegajet-kfd` C ABI (`include/vegajet/kfd.h`), hidden visibility, version script `VEGAJET_KFD_1`, nm + abidiff ABI gates, C consumer | Real-KFD build in MANUAL_RUN, tag `sdk-v1` |
+| VJ-403 | Code-complete (CPU); VJ-403-devices PASS on rig (2026-12-01) | `libvegajet-kfd` C ABI (`include/vegajet/kfd.h`), hidden visibility, version script `VEGAJET_KFD_1`, nm + abidiff ABI gates, C consumer | Real-KFD build in MANUAL_RUN, tag `sdk-v1` |
 | VJ-404 | Ready for gate night (owner) | `docs/release/GATES.md` §4, `GATE_NIGHT.sh rc`, draft `docs/release/NOTES_v1.0-rc.md` | Owner: rc gate after VJ-400/402/403 rig rows, tag `v1.0-rc` |
 
 ## Checks run on this branch (CPU)
