@@ -24,6 +24,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -305,6 +306,12 @@ void test_masks() {
 }
 
 void test_mask_latency() {
+    // Gate algorithm CPU cost, not unrelated time descheduled on a shared CI host.
+    const auto cpu_us = [] {
+        timespec ts{};
+        VJ_CHECK(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0);
+        return static_cast<double>(ts.tv_sec) * 1e6 + static_cast<double>(ts.tv_nsec) / 1e3;
+    };
     std::string err;
     const auto toks = synth_vocab(248000, 7);
     const int32_t eos = static_cast<int32_t>(toks.size()) - 1;
@@ -330,9 +337,9 @@ void test_mask_latency() {
         std::vector<int32_t> cands;
         std::vector<uint8_t> ok;
         while (pos < target.size()) {
-            auto t = Clock::now();
+            auto t = cpu_us();
             m.fill_mask(vt, bits);
-            const double us = us_since(t);
+            const double us = cpu_us() - t;
             int32_t best = -1;
             size_t bl = 0;
             cands.clear();
@@ -347,9 +354,9 @@ void test_mask_latency() {
             }
             for (size_t k = 0; cands.size() < 64; ++k) cands.push_back(static_cast<int32_t>((k * 7919) % vt.size()));
             ok.assign(cands.size(), 0);
-            t = Clock::now();
+            t = cpu_us();
             m.mask_candidates(vt, cands.data(), cands.size(), ok.data());
-            const double cus = us_since(t);
+            const double cus = cpu_us() - t;
             VJ_CHECK(best >= 0);
             if (rep > 0) {
                 full_us.push_back(us);
@@ -382,9 +389,10 @@ void test_mask_latency() {
     std::printf("[grammar] 248K vocab (%zu trie nodes, table %.0f ms; first generation incl. one-time loop regions "
                 "%.1f ms)\n",
                 vt.nodes().size(), build_ms, first_pass_ms);
-    std::printf("[grammar] full-vocab mask: mean %.1f us/tok, p50 %.1f, p99 %.1f, max %.1f | top-64 candidates: mean "
-                "%.2f us, max %.1f\n",
-                mean, pct(full_us, 0.5), pct(full_us, 0.99), pct(full_us, 1.0), cmean, pct(cand_us, 1.0));
+    std::printf(
+        "[grammar] full-vocab mask CPU time: mean %.1f us/tok, p50 %.1f, p99 %.1f, max %.1f | top-64 candidates: mean "
+        "%.2f us, max %.1f\n",
+        mean, pct(full_us, 0.5), pct(full_us, 0.99), pct(full_us, 1.0), cmean, pct(cand_us, 1.0));
     if (kTimed) {
         VJ_CHECK(mean < 150.0);   // gate: < 0.15 ms/tok mask build (full vocabulary, amortized incl. misses)
         VJ_CHECK(cmean < 150.0);  // candidate path
