@@ -10,13 +10,17 @@
 #include "core/bpe_tokenizer.hpp"
 #include "core/engine_factory.hpp"
 #include "core/evict_controller.hpp"
+#include "core/hot_promoter.hpp"
+#include "core/log.hpp"
 #include "core/metrics.hpp"
+#include "core/quant_repacker.hpp"
 #include "core/request_scheduler.hpp"
 #include "core/server.hpp"
 #include "core/server_engine_adapter.hpp"
 #include "core/slim_spec_config.hpp"
 #include "core/spec_suffix_wire.hpp"
 #include "core/tool_call_parser.hpp"
+#include "vegajet/runtime_adapter.hpp"
 
 #include <algorithm>
 #include <csignal>
@@ -55,6 +59,30 @@ std::string base_name(const std::string& p) {
     std::string b = s == std::string::npos ? p : p.substr(s + 1);
     const size_t d = b.rfind('.');
     return d == std::string::npos || d == 0 ? b : b.substr(0, d);
+}
+
+runtime::LoadPlanRequest build_serve_plan_request(const ServeConfig& c, uint32_t tp) {
+    runtime::LoadPlanRequest req;
+    req.model_path = c.mock ? std::string() : c.model_path;
+    req.backend_name = c.mock ? "cpu" : "auto";
+    req.tp = std::max<uint32_t>(1, tp);
+    req.requested_features.push_back("VJ-200");
+    if (!c.mock && !c.model_path.empty()) {
+        req.requested_features.push_back("VJ-201");
+        req.requested_features.push_back("VJ-400");
+    }
+    if (quant::sub4_dot8_bits() != 0) {
+        req.requested_features.push_back("VJ-304");
+    }
+    try {
+        if (promo::enabled()) req.requested_features.push_back("VJ-306");
+    } catch (const std::invalid_argument&) {
+        req.requested_features.push_back("VJ-306");
+    }
+    if (c.role != "both") {
+        req.requested_features.push_back("VJ-402");
+    }
+    return req;
 }
 
 }  // namespace
@@ -233,11 +261,25 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
             autodef::pick(autodef::Mode::Serve, profile, autodef::host_ram_gb(), have_model ? &budget : nullptr, ex);
         if (!c.ctx_given) c.ctx = d.ctx;
         if (!c.slots_given) c.slots = d.batch;
+        const auto plan_req = build_serve_plan_request(c, c.tp);
+        const auto runtime_plan = runtime::RuntimeAdapter::instance().resolve_plan(plan_req);
+        if (!runtime_plan.ok) {
+            for (const auto& e : runtime_plan.errors) {
+                std::fprintf(stderr, "[vegajet] runtime plan error: %s\n", e.c_str());
+            }
+            return 1;
+        }
         std::printf("== serve dry-run %s\n  hardware profile: %s\n"
                     "  auto defaults (profile + RAM + GGUF metadata + planner, serve mode):\n%s\n"
-                    "  would serve TP=%s ctx=%u slots=%u\n",
+                    "  would serve TP=%s ctx=%u slots=%u\n"
+                    "  runtime adapter plan (backend=%s, steps=%zu):\n",
                     c.mock ? "--mock" : c.model_path.c_str(), why.c_str(), autodef::format(d).c_str(),
-                    c.tp ? std::to_string(c.tp).c_str() : "one per selected GPU", c.ctx, c.slots);
+                    c.tp ? std::to_string(c.tp).c_str() : "one per selected GPU", c.ctx, c.slots,
+                    runtime_plan.backend.name.c_str(), runtime_plan.steps.size());
+        for (const auto& step : runtime_plan.steps) {
+            std::printf("    - %s [%s]: %s\n", step.feature_id.c_str(), runtime::stage_name(step.stage),
+                        step.description.c_str());
+        }
         return 0;
     }
 
@@ -279,6 +321,15 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     sched::BatchEngine* batch = nullptr;
     int32_t eos = -1;
     if (c.mock) {
+        const auto plan_req = build_serve_plan_request(c, 1);
+        const auto runtime_plan = runtime::RuntimeAdapter::instance().resolve_plan(plan_req);
+        if (!runtime_plan.ok) {
+            for (const auto& e : runtime_plan.errors) {
+                std::fprintf(stderr, "[vegajet] runtime plan error: %s\n", e.c_str());
+            }
+            return 1;
+        }
+        vegajet::log(LogLevel::Debug, "runtime plan resolved for --mock on backend=" + runtime_plan.backend.name);
         mock = std::make_unique<MockEngine>(c.model_id.empty() ? "vegajet-mock-gfx906" : c.model_id);
         engine = mock.get();
         if (c.slots > 1) handle.batch = std::make_unique<serve::MockBatchEngine>(*mock);
@@ -298,6 +349,15 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
             std::fprintf(stderr, "[vegajet] --tp %u does not match the %u GPU(s) selected (%s)\n", c.tp, n_sel, gpusel::canonical(gpus).c_str());
             return 2;
         }
+        const auto plan_req = build_serve_plan_request(c, c.tp);
+        const auto runtime_plan = runtime::RuntimeAdapter::instance().resolve_plan(plan_req);
+        if (!runtime_plan.ok) {
+            for (const auto& e : runtime_plan.errors) {
+                std::fprintf(stderr, "[vegajet] runtime plan error: %s\n", e.c_str());
+            }
+            return 1;
+        }
+        vegajet::log(LogLevel::Debug, "runtime plan resolved for serve on backend=" + runtime_plan.backend.name);
         serve::EngineSpec spec;
         spec.model_path = c.model_path;
         spec.architecture = architecture;
@@ -305,6 +365,8 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         spec.tp = c.tp;
         spec.context = c.ctx;
         spec.hsaco_dir = c.hsaco_dir;
+        spec.backend_name = runtime_plan.backend.name;
+        spec.features = plan_req.requested_features;
         if (!serve::EngineRegistry::instance().create(spec, handle, &err)) {
             std::fprintf(stderr, "[vegajet] %s\n", err.c_str());
             return 3;

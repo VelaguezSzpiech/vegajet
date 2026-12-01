@@ -2,6 +2,9 @@
 #include "core/engine_factory.hpp"
 
 #include "core/kfd_runtime.hpp"
+#include "vegajet/runtime_adapter.hpp"
+
+#include <algorithm>
 
 namespace vegajet::serve {
 
@@ -28,6 +31,24 @@ std::vector<std::string> EngineRegistry::architectures() const {
 }
 
 bool EngineRegistry::create(const EngineSpec& spec, EngineHandle& out, std::string* err) const {
+    if (!spec.features.empty()) {
+        runtime::LoadPlanRequest plan_req;
+        plan_req.model_path = spec.model_path;
+        plan_req.backend_name = spec.backend_name.empty() ? "auto" : spec.backend_name;
+        plan_req.tp = std::max<uint32_t>(1, spec.tp);
+        plan_req.requested_features = spec.features;
+        const auto plan = runtime::RuntimeAdapter::instance().resolve_plan(plan_req);
+        if (!plan.ok) {
+            if (err) {
+                std::string joined;
+                for (const auto& e : plan.errors) {
+                    joined += (joined.empty() ? "" : "; ") + e;
+                }
+                *err = "runtime plan validation failed: " + joined;
+            }
+            return false;
+        }
+    }
     EngineProvider p;
     {
         std::lock_guard<std::mutex> lk(mu_);

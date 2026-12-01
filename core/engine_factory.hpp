@@ -30,6 +30,8 @@ struct EngineSpec {
     uint32_t tp = 1;
     uint32_t context = 8192;
     std::string hsaco_dir;
+    std::string backend_name;
+    std::vector<std::string> features;
 };
 
 struct EngineHandle {

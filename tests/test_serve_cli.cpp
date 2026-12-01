@@ -83,6 +83,14 @@ int main() {
         spec.architecture = "fixture-arch";
         spec.tp = 2;
         VJ_CHECK(reg.create(spec, h, &err) && h.engine && h.batch && h.description == "fixture tp=2");
+        spec.features = {"VJ-200", "VJ-402"};
+        spec.backend_name = "cpu";
+        VJ_CHECK(reg.create(spec, h, &err) && h.engine);
+        spec.features = {"VJ-301"};
+        serve::EngineHandle h_blocked;
+        VJ_CHECK(!reg.create(spec, h_blocked, &err) && err.find("blocked_hw") != std::string::npos && !h_blocked.engine);
+        spec.features.clear();
+        spec.backend_name.clear();
         spec.architecture = "broken-arch";
         serve::EngineHandle h2;
         VJ_CHECK(!reg.create(spec, h2, &err) && err.find("weights missing") != std::string::npos && !h2.engine);
@@ -128,8 +136,10 @@ int main() {
     {
         gpusel::Selection all;
         VJ_CHECK(cli::run_serve({"--port", "x", "--mock"}, all) == 2);
+        VJ_CHECK(cli::run_serve({"--mock", "--dry-run"}, all) == 0);
         VJ_CHECK(cli::run_serve({"/nonexistent/model-file"}, all) == 1);
         const std::string m = mini_gguf();
+        VJ_CHECK(cli::run_serve({m, "--dry-run"}, all) == 0);
         VJ_CHECK(cli::run_serve({m, "--port", "0"}, all) == 3);  // CPU-only build: no engine, exit before any device
         gpusel::Selection two;
         std::string err;
