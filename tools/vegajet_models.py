@@ -5,6 +5,7 @@
     vegajet models list   [--catalog F] [--sig F] [--keys F] [--json]
     vegajet models pull   <catalog-key> [--quant Q] [--dest DIR] [--yes] [--json]
     vegajet models verify <file> [--key KEY] [--catalog F] [--sig F] [--keys F] [--json]
+    vegajet models rm     <model-id> [--yes] [--dry-run] [--dir DIR] [--json]
 
 `pull` and `verify` only act on a catalog whose detached Ed25519 signature
 verifies against the pinned keyring: an unsigned catalog is refused with
@@ -351,6 +352,108 @@ def verify_file(path, key, catalog, sig, keys):
     )
 
 
+def validate_model_id(key):
+    """Reject empty names, path separators, absolute paths, and '..' traversal."""
+    if not isinstance(key, str) or not key or "\x00" in key:
+        raise ModelsError("E_INPUT", "invalid model id %r" % (key,), EXIT_USAGE)
+    if os.path.isabs(key) or key.startswith(("/", "\\")) or "/" in key or "\\" in key:
+        raise ModelsError("E_INPUT", "invalid model id %r: path traversal is not allowed" % key, EXIT_USAGE)
+    if key in (".", "..") or ".." in key:
+        raise ModelsError("E_INPUT", "invalid model id %r: path traversal is not allowed" % key, EXIT_USAGE)
+    return key
+
+
+def _ensure_within_dir(base_dir, candidate):
+    """Refuse symlinks or paths resolving outside `base_dir`."""
+    base_real = os.path.realpath(base_dir)
+    cand_real = os.path.realpath(candidate)
+    try:
+        inside = os.path.commonpath([base_real, cand_real]) == base_real
+    except ValueError:
+        inside = False
+    if not inside or cand_real == base_real:
+        if os.path.islink(candidate):
+            raise ModelsError("E_INPUT", "refusing symlink escaping model directory: %s" % candidate, EXIT_REFUSED)
+        raise ModelsError("E_INPUT", "refusing path outside model directory: %s" % candidate, EXIT_REFUSED)
+    if os.path.isdir(candidate) and not os.path.islink(candidate):
+        raise ModelsError("E_INPUT", "refusing to remove directory: %s" % candidate, EXIT_USAGE)
+
+
+def _matches_local_model(entry, key):
+    base = entry
+    for suffix in (".sha256", ".part"):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
+            break
+    if base == key:
+        return True
+    stem, ext = os.path.splitext(base)
+    model_ext = "." + "gg" + "uf"
+    return stem == key and ext.lower() in (model_ext, ".vjpack", ".bin")
+
+
+def plan_rm(key, dest, catalog=None, sig=None, keys=None):
+    validate_model_id(key)
+    dest_abs = os.path.abspath(dest)
+    if not os.path.isdir(dest_abs):
+        raise ModelsError("E_NOT_FOUND", "model %r not found in %s" % (key, dest_abs), EXIT_USAGE)
+
+    candidate_names = set()
+    if catalog is not None:
+        doc, _ = load_verified_catalog(catalog, sig, keys)
+        model = model_entry(doc, key)
+        for art in model.get("gguf") or []:
+            url = art.get("url") or ""
+            name = destination_name(model, art, url) if url else "%s-%s.GGUF" % (
+                model.get("id"), art.get("quant", "model")
+            )
+            candidate_names.update((name, name + ".sha256", name + ".part"))
+
+    try:
+        entries = sorted(os.listdir(dest_abs))
+    except OSError as e:
+        raise ModelsError("E_IO", "cannot read %s: %s" % (dest_abs, e.strerror or e), EXIT_IO)
+
+    for entry in entries:
+        if entry in candidate_names or _matches_local_model(entry, key):
+            candidate_names.add(entry)
+
+    files = []
+    for name in sorted(candidate_names):
+        cand = os.path.join(dest_abs, name)
+        if not os.path.lexists(cand):
+            continue
+        _ensure_within_dir(dest_abs, cand)
+        try:
+            size = os.lstat(cand).st_size
+        except OSError as e:
+            raise ModelsError("E_IO", "cannot stat %s: %s" % (cand, e.strerror or e), EXIT_IO)
+        files.append({"name": name, "path": cand, "bytes": size})
+
+    if not files:
+        raise ModelsError("E_NOT_FOUND", "model %r not found in %s" % (key, dest_abs), EXIT_USAGE)
+
+    return {
+        "model": key,
+        "dir": dest_abs,
+        "files": files,
+        "total_bytes": sum(item["bytes"] for item in files),
+    }
+
+
+def execute_rm(plan):
+    removed = []
+    for item in plan["files"]:
+        path = item["path"]
+        _ensure_within_dir(plan["dir"], path)
+        try:
+            os.unlink(path)
+        except OSError as e:
+            raise ModelsError("E_IO", "cannot remove %s: %s" % (path, e.strerror or e), EXIT_IO)
+        removed.append(path)
+    return removed
+
+
 # ---- CLI ----------------------------------------------------------------------------------------
 def human_bytes(n):
     value = float(n)
@@ -433,9 +536,53 @@ def cmd_verify(args):
     return EXIT_OK
 
 
+def cmd_rm(args):
+    dry_run = bool(args.dry_run or not args.yes)
+    plan = plan_rm(args.key, args.dir or default_models_dir(), args.catalog, args.sig, args.keys)
+    if dry_run:
+        if args.json:
+            print(json.dumps({
+                "schema": "vegajet-models/1",
+                "action": "rm",
+                "dry_run": True,
+                "model": plan["model"],
+                "dir": plan["dir"],
+                "files": plan["files"],
+                "total_bytes": plan["total_bytes"],
+                "removed": [],
+            }, indent=2))
+            return EXIT_OK
+        print("model : %s" % plan["model"])
+        print("dir   : %s" % plan["dir"])
+        for item in plan["files"]:
+            print("would remove %s (%d bytes, %s)" % (item["path"], item["bytes"], human_bytes(item["bytes"])))
+        print("state : dry run (%d files, %d bytes, %s; pass --yes to remove)"
+              % (len(plan["files"]), plan["total_bytes"], human_bytes(plan["total_bytes"])))
+        return EXIT_OK
+
+    removed = execute_rm(plan)
+    if args.json:
+        print(json.dumps({
+            "schema": "vegajet-models/1",
+            "action": "rm",
+            "dry_run": False,
+            "model": plan["model"],
+            "dir": plan["dir"],
+            "files": plan["files"],
+            "total_bytes": plan["total_bytes"],
+            "removed": removed,
+        }, indent=2))
+    else:
+        for item in plan["files"]:
+            print("removed %s (%d bytes, %s)" % (item["path"], item["bytes"], human_bytes(item["bytes"])))
+        print("removed %d file(s) (%d bytes, %s) for %s"
+              % (len(removed), plan["total_bytes"], human_bytes(plan["total_bytes"]), plan["model"]))
+    return EXIT_OK
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(prog="vegajet models",
-                                 description="List, download and verify signed-catalog model files.")
+                                 description="List, download, verify and remove model files.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list", help="list catalog models and their quants")
     add_catalog_args(p)
@@ -453,6 +600,16 @@ def parse_args(argv=None):
     p.add_argument("--key", help="only match this catalog model id")
     add_catalog_args(p)
     p.set_defaults(func=cmd_verify)
+    p = sub.add_parser("rm", help="remove a local model and its companion metadata")
+    p.add_argument("key", metavar="model-id", help="model id or filename to remove")
+    p.add_argument("--yes", action="store_true", help="actually remove files (default: dry run)")
+    p.add_argument("--dry-run", action="store_true", help="print files and bytes without deleting them")
+    p.add_argument("--dir", help="model directory (default: $XDG_DATA_HOME/vegajet/models)")
+    p.add_argument("--catalog", default=None, help="optional signed catalog JSON")
+    p.add_argument("--sig", help="detached Ed25519 signature (default: <catalog>.sig)")
+    p.add_argument("--keys", help="keyring JSON (default: the pinned keyring)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_rm)
     return ap.parse_args(argv)
 
 

@@ -10,3 +10,10 @@ target_compile_options(test_cpu_ring_backend PRIVATE -UNDEBUG -ffp-contract=off 
 set_source_files_properties(core/offload/cpu_ring_backend.cpp PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror;-ffp-contract=off")
 add_test(NAME cpu_ring_backend COMMAND test_cpu_ring_backend)
 set_tests_properties(cpu_ring_backend PROPERTIES TIMEOUT 60)
+
+if(Python3_FOUND)
+  add_test(NAME test_vj208_qualify_harness
+           COMMAND Python3::Interpreter -B -m unittest discover
+                   -s tests -p "test_vj208_qualify_harness*.py" -v
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()

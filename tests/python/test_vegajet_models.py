@@ -253,6 +253,113 @@ class ModelsCase(unittest.TestCase):
         self.assertEqual(doc["sha256"], SHA)
         self.assertEqual(doc["model"], "tiny-model")
 
+    def test_rm_dry_run_is_default_and_prints_files_and_bytes(self):
+        self.dest.mkdir()
+        model_file = self.dest / "tiny-model.GGUF"
+        sha_file = self.dest / "tiny-model.GGUF.sha256"
+        part_file = self.dest / "tiny-model.GGUF.part"
+        model_file.write_bytes(DATA)
+        sha_file.write_text(SHA + "  tiny-model.GGUF\n", encoding="utf-8")
+        part_file.write_bytes(DATA[:12])
+
+        rc, out, err = self.run_models("rm", "tiny-model", "--dir", str(self.dest))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("would remove", out)
+        self.assertIn(str(model_file), out)
+        self.assertIn(str(sha_file), out)
+        self.assertIn(str(part_file), out)
+        self.assertIn(str(len(DATA)), out)
+        self.assertTrue(model_file.exists())
+        self.assertTrue(sha_file.exists())
+        self.assertTrue(part_file.exists())
+
+        rc, out, err = self.run_models("rm", "tiny-model", "--dir", str(self.dest), "--yes", "--dry-run", "--json")
+        self.assertEqual(rc, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc["schema"], "vegajet-models/1")
+        self.assertEqual(doc["action"], "rm")
+        self.assertTrue(doc["dry_run"])
+        self.assertEqual(doc["removed"], [])
+        self.assertEqual(len(doc["files"]), 3)
+        self.assertEqual(doc["total_bytes"], len(DATA) + sha_file.stat().st_size + 12)
+        self.assertTrue(model_file.exists())
+
+    def test_rm_yes_removes_model_and_companions_only(self):
+        self.dest.mkdir()
+        model_file = self.dest / "tiny-model.GGUF"
+        sha_file = self.dest / "tiny-model.GGUF.sha256"
+        part_file = self.dest / "tiny-model.GGUF.part"
+        other_file = self.dest / "tiny-model-other.GGUF"
+        model_file.write_bytes(DATA)
+        sha_file.write_text(SHA + "\n", encoding="utf-8")
+        part_file.write_bytes(b"partial")
+        other_file.write_bytes(b"keep-me")
+
+        rc, out, err = self.run_models("rm", "tiny-model", "--dir", str(self.dest), "--yes", "--json")
+        self.assertEqual(rc, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc["schema"], "vegajet-models/1")
+        self.assertEqual(doc["action"], "rm")
+        self.assertFalse(doc["dry_run"])
+        self.assertEqual(sorted(doc["removed"]), sorted([str(model_file), str(sha_file), str(part_file)]))
+        self.assertFalse(model_file.exists())
+        self.assertFalse(sha_file.exists())
+        self.assertFalse(part_file.exists())
+        self.assertTrue(other_file.exists())
+
+    def test_rm_catalog_id_removes_pulled_model(self):
+        catalog = self.write_catalog(self.catalog_doc(self.url))
+        rc, _, err = self.run_models("pull", "tiny-model", "--dest", str(self.dest), "--yes",
+                                     *self.common(catalog))
+        self.assertEqual(rc, 0, err)
+        pulled = self.dest / "model.GGUF"
+        (self.dest / "model.GGUF.sha256").write_text(SHA + "\n", encoding="utf-8")
+        self.assertTrue(pulled.exists())
+
+        rc, out, err = self.run_models("rm", "tiny-model", "--dir", str(self.dest), "--yes",
+                                       *self.common(catalog))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("removed", out)
+        self.assertFalse(pulled.exists())
+        self.assertFalse((self.dest / "model.GGUF.sha256").exists())
+
+    def test_rm_missing_model_errors(self):
+        self.dest.mkdir()
+        rc, _, err = self.run_models("rm", "missing-model", "--dir", str(self.dest), "--yes")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("E_NOT_FOUND", err)
+
+        rc, _, err = self.run_models("rm", "missing-model", "--dir", str(self.tmp / "no-such-dir"))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("E_NOT_FOUND", err)
+
+    def test_rm_rejects_path_traversal_and_escaping_symlinks(self):
+        self.dest.mkdir()
+        outside = self.tmp / "outside.GGUF"
+        outside.write_bytes(b"do-not-delete")
+
+        for bad in ("..", "../outside.GGUF", "sub/model", str(outside), "foo\\bar"):
+            rc, _, err = self.run_models("rm", bad, "--dir", str(self.dest), "--yes")
+            self.assertNotEqual(rc, 0, f"expected failure for {bad!r}")
+            self.assertIn("path traversal", err)
+            self.assertTrue(outside.exists())
+
+        escaped = self.dest / "escaped-model.GGUF"
+        escaped.symlink_to(outside)
+        rc, _, err = self.run_models("rm", "escaped-model", "--dir", str(self.dest), "--yes")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("symlink escaping", err)
+        self.assertTrue(escaped.is_symlink())
+        self.assertTrue(outside.exists())
+
+        dangling_outside = self.tmp / "missing-outside.GGUF"
+        dangling_link = self.dest / "dangling-model.GGUF.part"
+        dangling_link.symlink_to(dangling_outside)
+        rc, _, err = self.run_models("rm", "dangling-model", "--dir", str(self.dest), "--yes")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("symlink escaping", err)
+        self.assertTrue(dangling_link.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
