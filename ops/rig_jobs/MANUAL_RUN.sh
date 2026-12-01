@@ -99,12 +99,17 @@ step J5 "universal VM GPU smoke"
 q --cards 0 --priority 0 --label J5-vm -- "$B/test_universal_vm_gpu" "$B/hsaco/vj_universal_vm.hsaco" "$B/hsaco/vj_kfd_base.hsaco"
 ok
 
-# ---- VJ-201: AutoPack prediction on real metadata (serving the pack needs the IR adapter) ----------------
+# ---- VJ-201: AutoPack metadata prediction, then CPU verification of the real weights -------------------
 step VJ-201 "vegajet plan --write-pack on the real model (prediction only)"
 q --cards 0 --label VJ-201-plan -- bash -c '"$0" plan "$1" --cards mi50-32:3 --json --write-pack "$2" > "$3"' \
     "$B/vegajet" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" "$RUN/VJ-201-prediction.json"
 ok
-skip VJ-201-measure "pack serving adapter not implemented yet (see ops/rig_jobs/VJ-201.sh)"
+step VJ-201-pack-verify "CPU-materialize the real model with the VJ-201 pack; rank/host bytes and checksums"
+# CPU-only: no queue/device access. Uses the exact pack written above, not a fresh solve.
+"$B/vj_pack_verify" "$VEGAJET_MODEL_PATH" "$RUN/VJ-201.vjpack" \
+    > "$RUN/VJ-201-pack-verify.txt" 2>&1 || die "pack-verify, see $RUN/VJ-201-pack-verify.txt"
+ok
+skip VJ-201-measure "GPU upload/pack serving adapter not implemented yet (see ops/rig_jobs/VJ-201.sh)"
 
 # ---- VJ-208: cold-expert CPU path on the rig CPU (host only; KFD/SDMA qualifier does not exist yet) ------
 if cmake --build --preset gpu-gfx906 --target help 2>/dev/null | grep -q 'test_cpu_ring_backend'; then

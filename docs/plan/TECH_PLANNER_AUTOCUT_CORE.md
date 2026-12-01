@@ -341,14 +341,77 @@ jobs; never open the device directly. Required gates:
   slices, per-rank memory components, batch/KV policy, conservative reserve,
   source/native format distinction and placement digest. Public PackPlan/IR
   translation, concrete scored expert masks, legal kernel-specific head/column
-  layouts, production content/ABI validation and streaming materialization
-  remain integration work. `placement_ready` is still false for serving.
-- Exact next step: bind these internal slices/budgets to the approved IR and
-  source-content/ABI-validated materializer, then integrate OFF-by-default serve
-  consumption. `ops/rig_jobs/VJ-201.sh` queues mixed-card packing and a genuine
-  serve/completion/VRAM-delta comparison (<=10% per card). Its second job needs
-  the integration owner's real pack-serving adapter argv; no unsupported CLI
-  flag or GPU result is invented. No GPU is present in this CPU lane.
+  layouts and production content/ABI validation remain integration work.
+  `placement_ready` is still false for serving.
+- Exact next step: bind these internal slices/budgets and the CPU stream below
+  to the approved IR/native-layout upload adapter, then integrate OFF-by-default
+  serve consumption. `ops/rig_jobs/VJ-201.sh` runs CPU pack verification before
+  the genuine serve/completion/VRAM-delta comparison (<=10% per card). Its GPU
+  measurement job needs the integration owner's real adapter argv; no unsupported
+  CLI flag or GPU result is invented. No GPU is present in this CPU lane.
+
+### VJ-201 CPU materialization — Done in branch `p/vj201-mat`
+
+- `core/autopack/materialize.{hpp,cpp}` consumes a validated v2 metadata pack
+  and model path without solving again. Before the first weight mmap it checks
+  metadata/table model identity, placement digest, source types/dimensions,
+  expert identities/routes, exact byte offsets, gap-free/nonoverlapping row
+  coverage, replicated vectors/norms and source-byte capacity accounting.
+  A different metadata/table identity is refused before weight access. This
+  retains v2's identity scope: **payload-only changes are not identity mismatches**;
+  emitted checksums cover the actual payload. The source must remain immutable.
+- The read-only `GgufFile` mmap feeds one tensor/row chunk at a time; pages are
+  released after consumption. Separate synchronous rank and host sinks route
+  explicit host/cut experts into the caller's host buffer list. Cut payloads are
+  retained in source format with their original layer/expert identity, not run.
+  Callback ownership expires on return; retaining copies is the caller's budget.
+  Default limits: 256 rows/chunk, 64 MiB conservative payload/repacker working
+  set. Metadata allocations are separate and bounded by existing reader/cache
+  limits (4 MiB placement JSON); there is no full-model heap buffer or decode.
+- Current `plan --write-pack` output omits slice `format` and remains source
+  passthrough. Internal per-slice `format` requests can explicitly select
+  `VJ_Q8_DP4A`, `VJ_Q4_DOT8`, `VJ_Q4_A8`, or `VJ_IQ_PACKED`; true `fwht64` is
+  supported only for DOT8. These call the existing repackers with no environment
+  format override. Unsupported requests/layouts and host repacking fail closed.
+  Native buffers carry rows, source type, plane names/offsets/bytes/strides,
+  including A8 padding. Planes are ordered `qs,ds`, `qs,dm`, or `scale,sign,index`.
+  **Each chunk is independently packed**: do not concatenate multi-plane chunks
+  as if they were a whole tensor's repacker output. Native byte totals are
+  reported, not substituted for the source-only planner's serving budget.
+- Every buffer carries SHA-256 over all its output bytes, including padding.
+  Report totals carry per-rank/host bytes, buffer counts and non-cryptographic
+  FNV-1a-64 of concatenated callback bytes (planes in the order above). Source
+  totals are independent of chunk size; native aggregate hashes depend on
+  chunking because planes are grouped per chunk. Keep identical stream options
+  when comparing runs; verify individual buffer SHA-256 after GPU upload.
+- CPU-only tool: `build-lane/vj_pack_verify model.GGUF model.vjpack` (target
+  `vj_pack_verify`). It uses `cache::inspect` for the existing bounded envelope
+  checksum/version/shard validation, **not hardware/plan authorization**, then
+  materializes all payload and prints rank/host byte totals and checksums.
+  Nonzero status and no success summary on mismatch/corruption/refusal.
+  Existing identity-bound `cache::read` semantics are unchanged.
+- `test_pack_materialize` uses the existing generated-model writer: independent
+  fixture slicing (mixed 1:3 BW ranks, norms, both expert matrices, host/cut),
+  all four native repackers plus FWHT, SHA-256 and rank checksum checks, malformed
+  coverage/routes/format/digest rejection, CLI success/failure, and mmap wrapping
+  to prove identity/placement refusal precedes weight mapping. A sparse generated
+  **32 MiB tensor payload** is walked with a 64 KiB working limit: observed
+  largest heap allocation 32,768 bytes and peak tracked heap 36,781 bytes;
+  native fixture runs also check allocation ceilings. No GPU result is claimed.
+- Exact next step (outside this branch): implement an OFF-by-default serve
+  adapter that validates source content, ordered hardware and IR/layout ABI,
+  consumes **this same pack** without a fresh solve, allocates native planes
+  with `Runtime::vram_arena(rank).alloc`, and places each chunk plane at its
+  destination row/stride using `Runtime::upload_to_vram` (already 4 MiB-capped).
+  Retain host/cut expert buffers separately, download/reassemble each uploaded
+  chunk to compare SHA-256, bind the resulting tensors to the IR, and account
+  actual native weights plus KV/workspace/runtime reserve before device open.
+  Then serve a real completion and run the queued per-card VRAM comparison.
+  The frozen Ornith GPU loader and KFD runtime are unchanged.
+- Manual real-model CPU proof is now `VJ-201-pack-verify` immediately after the
+  pack-writing step in `ops/rig_jobs/MANUAL_RUN.sh`; its output is saved as
+  `VJ-201-pack-verify.txt`. This lane only ran generated CPU fixtures, not the
+  owner's real model. The real-model/manual and all GPU results remain pending.
 
 ## Remaining
 

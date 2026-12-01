@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# Follow-up only: current CPU envelopes are metadata-only, NOT serveable packs.
-# Integration owner must provide an adapter that materializes the metadata pack
-# using VJ201_MODEL, then serves those exact placements (no fresh independent solve).
+# Metadata envelopes can now be CPU-materialized, but are NOT serveable packs.
+# Integration owner must bind the stream to GPU planes and serve those exact
+# placements (no fresh independent solve). pack-verify does not open a device.
 set -euo pipefail
 if [[ ${1:-} == --measure ]]; then
     python3 - <<'PY'
@@ -65,7 +65,10 @@ fi
 : "${VJ201_PREDICTION:?set output prediction JSON path}"
 # Pass: placement fits every mixed MI50-16/32 card; pack read-back succeeds.
 tools/rig_queue.sh --cards 0,1 --label VJ-201 -- bash -c '"${VJ201_BIN:-./build/vegajet}" plan "$VJ201_MODEL" --cards mi50-16,mi50-32 --context "${VJ201_CONTEXT:-32768}" --write-pack "$VJ201_PACK" --json > "$VJ201_PREDICTION"'
-# BLOCKED until materializer/serving ABI integration. The adapter MUST consume this pack,
+# CPU-only, real model: pass iff all source extents materialize, rank/host bytes
+# and checksums print, and exit is zero. No rig lock or device is needed.
+"${VJ201_PACK_VERIFY_BIN:-./build/vj_pack_verify}" "$VJ201_MODEL" "$VJ201_PACK"
+# BLOCKED until GPU upload/serving ABI integration. The adapter MUST consume this pack,
 # matching context/batch/KV, allocate the full envelope, and log its pack identity.
 # Set VJ201_SERVE_PACK_ARGV to JSON argv containing {pack}; VJ201_VRAM_USED_FILES
 # to JSON paths to mem_info_vram_used in identical rank order (exclusive cards).

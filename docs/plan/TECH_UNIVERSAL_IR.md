@@ -807,9 +807,29 @@ CPU `.vjpack` placement section; `plan --write-pack` emits and reads back that
 metadata envelope. Constants, tests and contract gaps are recorded in
 `TECH_PLANNER_AUTOCUT_CORE.md` under “VJ-201 CPU placement”. No public contract,
 production PackFormat, payload repacking or serving readiness is implied.
-**Exact next step:** approved IR/native-layout adapter plus content/ABI-validated
-streaming materializer, then OFF-by-default serve wiring and the queued
-`ops/rig_jobs/VJ-201.sh` mixed-card measured prediction comparison.
+
+**Done in branch `p/vj201-mat` (CPU materialization):**
+`core/autopack/materialize.{hpp,cpp}` validates model metadata/table identity and
+all source extents/coverage before mapping weights, then emits bounded row chunks
+to separate rank/host sinks. Explicit native requests reuse the Q8, Q4 DOT8 (+FWHT),
+Q4 A8 and IQ repackers; host/cut experts retain source bytes and identities.
+Every buffer carries plane/stride metadata and SHA-256; per-rank/host totals carry
+bytes and FNV-1a-64. `vj_pack_verify model.GGUF model.vjpack` exercises this CPU path.
+Generated CPU tests and allocation/mmap instrumentation are described under
+“VJ-201 CPU materialization” in `TECH_PLANNER_AUTOCUT_CORE.md`. v2 remains a
+metadata-only cache format with metadata/table (not full-payload) identity;
+independently packed multi-plane chunks are not a production serving layout.
+
+**Exact next step:** an approved IR/native-layout GPU adapter must consume these
+same placements without solving again, validate full source content plus ordered
+hardware/ABI/context policy, preflight actual native weights/KV/workspace capacity,
+allocate per-rank planes, and copy each chunk's planes at the correct row/stride
+using `Runtime::upload_to_vram`. Download/reassemble chunks to compare their
+SHA-256, retain host/cut buffers separately and bind the allocated tensors to IR.
+Then add OFF-by-default serve wiring and run the queued
+`ops/rig_jobs/VJ-201.sh` mixed-card measured prediction comparison. The manual
+script now runs CPU `vj_pack_verify` on the real model immediately after writing
+the VJ-201 pack; that real-model result and every GPU result remain pending.
 
 Add `core/autopack.{hpp,cpp}` and `core/pack_cache.{hpp,cpp}`. Integrate with
 VJ-200's approved `core/plan/solver.{hpp,cpp}` (**proposed location; reconcile
