@@ -13,6 +13,8 @@ info:
     * `POST /v1/chat/completions` (JSON or SSE)
     * `POST /v1/messages` (Anthropic Messages, JSON or SSE)
     * `GET /metrics` (Prometheus text when metrics are enabled)
+    * `GET /vj/v1/rig`, `GET /vj/v1/plan`, `GET /vj/v1/advisor`, `GET /vj/v1/logs`
+      (the web UI's data routes; same API key as the routes above)
 
     `POST /v1/completions` and `POST /v1/embeddings` are roadmap items from
     the docking spec and are **not** served by this version. The MIT Python
@@ -34,6 +36,7 @@ tags:
   - name: chat
   - name: anthropic
   - name: metrics
+  - name: ui
 security:
   - bearerAuth: []
   - {}
@@ -187,6 +190,143 @@ paths:
           $ref: "#/components/responses/NotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+  /vj/v1/rig:
+    get:
+      tags: [ui]
+      operationId: getRig
+      summary: Hardware inventory for the Rig page
+      description: |
+        The `vegajet doctor --report` object for the server's sysfs root
+        (`VJ_SYSFS_ROOT`, default `/`), with the served `model` id added. Inventory
+        only: card family, gfx target, CU count and VRAM bytes are a SKU estimate,
+        never a measurement. No device is opened, so temperature, power, ECC and
+        link state are absent. `Cache-Control: no-store`.
+      responses:
+        "200":
+          description: One inventory object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RigReport"
+        "401":
+          description: An API key is configured and the request did not send it.
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /vj/v1/plan:
+    get:
+      tags: [ui]
+      operationId: getPlan
+      summary: CPU planner result for the served model
+      description: |
+        The same numbers as `vegajet plan <model> --cards <spec> --json`: the
+        reference solver over the served model's GGUF metadata plus the
+        metadata-only placement. No payload is read, nothing is probed, and the
+        card inventory is the estimated one from `/vj/v1/rig`. Every field is an
+        estimate (`estimated: true`, `measured: false`); a plan that does not meet
+        its targets still answers 200 with `plan.meets_estimated_targets: false`.
+      parameters:
+        - name: cards
+          in: query
+          required: false
+          description: |
+            SKU list, e.g. `mi50-32:3` or `mi50-16,mi50-32`. SKUs:
+            `mi25, mi50-16, mi50-32, mi60, pro-vii, radeon-vii, mi100`; at most eight cards.
+          schema:
+            type: string
+            default: mi50-32:3
+            examples: ["mi50-32:3", "mi50-32:4", "mi50-16,mi50-32"]
+      responses:
+        "200":
+          description: Planner result, model facts and per-card placement.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanReport"
+        "400":
+          description: Unknown card SKU, malformed spec or more than eight cards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: An API key is configured and the request did not send it.
+        "404":
+          description: |
+            No model loaded (a `--mock` server): there is no metadata to plan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The model metadata cannot be planned (unsupported KV layout, unknown tensor type).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /vj/v1/advisor:
+    get:
+      tags: [ui]
+      operationId: getAdvisor
+      summary: Ranked catalog entries (not implemented in this build)
+      description: |
+        Always `501` today. Ranking needs the signed VJ-214 catalog with file
+        sizes, score provenance and source dates; guessing it from the planner's
+        example list would invent provenance. The body names the CLI paths that do
+        answer the question (`tools/vegajet_fit.py`, `vegajet plan`).
+      responses:
+        "401":
+          description: An API key is configured and the request did not send it.
+        "501":
+          description: Not implemented; the error message points at the CLI.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /vj/v1/logs:
+    get:
+      tags: [ui]
+      operationId: getLogs
+      summary: Retained server log tail
+      description: |
+        The last lines `core/log` wrote to stderr, from a bounded in-memory ring
+        (`retained` records, 512 by default, each at most 1 KiB). Never reads a
+        file and never contains prompt or completion text. Credentials are
+        removed before a line is retained: `Bearer <token>` becomes
+        `Bearer <redacted>`, and the value of `api_key`, `token`, `secret`,
+        `password`, `authorization` (and friends) becomes `<redacted>`.
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: Return only records with a sequence number higher than this.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          description: Maximum records to return, clamped to the ring capacity.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 512
+            default: 200
+      responses:
+        "200":
+          description: The tail and the cursor for the next call.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogTail"
+        "401":
+          description: An API key is configured and the request did not send it.
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
 components:
   securitySchemes:
     bearerAuth:
@@ -232,6 +372,12 @@ components:
             $ref: "#/components/schemas/AnthropicErrorResponse"
     NotFound:
       description: Route not found or disabled.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotImplemented:
+      description: The route exists but this build does not implement its data source.
       content:
         application/json:
           schema:
@@ -283,6 +429,7 @@ components:
             $ref: "#/components/schemas/Model"
     TextPart:
       type: object
+      description: One text content part of a chat message.
       required: [type, text]
       properties:
         type:
@@ -809,3 +956,232 @@ components:
           const: error
         error:
           $ref: "#/components/schemas/AnthropicErrorDetail"
+    RigReport:
+      type: object
+      description: |
+        The `vegajet doctor --report` object. Inventory only: every card fact is a
+        SKU estimate or an index/VRAM read from KFD properties, never a measurement.
+      required: [schema_version, host, cards, warnings]
+      properties:
+        schema_version:
+          type: integer
+          const: 1
+        model:
+          type: string
+          description: Served model id (present on the HTTP route, absent from `doctor --report`).
+        host:
+          type: object
+          required: [kernel]
+          properties:
+            kernel:
+              type: string
+        cards:
+          type: array
+          items:
+            type: object
+            required: [family, gfx_target, cu, vram_bytes]
+            properties:
+              family:
+                type: string
+                description: SKU name, or `unknown` when the device id is not recognized.
+              gfx_target:
+                type: string
+              cu:
+                type: integer
+              vram_bytes:
+                type: integer
+                description: Bytes from the KFD memory bank, not a decimal GB figure.
+              nominal:
+                type: object
+                nullable: true
+                description: Static SKU table entry; absent for an unknown device id.
+                properties:
+                  source:
+                    type: string
+                    const: SKU estimate, not measured
+                  vram_gib:
+                    type: number
+                  hbm_gbs:
+                    type: number
+                  cu:
+                    type: integer
+                  pcie_gen:
+                    type: integer
+                  xgmi_capable:
+                    type: boolean
+                  large_bar_expected:
+                    type: boolean
+                  default_power_cap_w:
+                    type: integer
+        warnings:
+          type: array
+          items:
+            type: string
+    PlanReport:
+      type: object
+      required: [model, cards, plan, placement, warnings]
+      properties:
+        model:
+          type: string
+        cards:
+          type: string
+        cards_estimated:
+          type: boolean
+          const: true
+        estimated:
+          type: boolean
+          const: true
+        measured:
+          type: boolean
+          const: false
+        model_facts:
+          type: object
+          properties:
+            total_billion:
+              type: number
+            active_billion:
+              type: number
+            layers:
+              type: integer
+            experts:
+              type: integer
+            kv_kib_per_token:
+              type: number
+            context_tokens:
+              type: integer
+        plan:
+          $ref: "#/components/schemas/PlannerResult"
+        placement:
+          description: Null when the planner refuses a placement (see `placement_error`).
+          oneOf:
+            - $ref: "#/components/schemas/PlacementSummary"
+            - type: "null"
+        placement_error:
+          type: string
+          description: Why no placement exists; absent when `placement` is an object.
+        warnings:
+          type: array
+          items:
+            type: string
+    PlannerResult:
+      type: object
+      description: |
+        The reference solver's verdict (identical to `vegajet plan --json`).
+        `error` is an ErrorCode name; `"None"` means the plan met its estimated targets.
+      properties:
+        estimated:
+          type: boolean
+          const: true
+        quality_measured:
+          type: boolean
+          const: false
+        placement_ready:
+          type: boolean
+        meets_estimated_targets:
+          type: boolean
+        error:
+          type: string
+        message:
+          type: string
+        explanation:
+          type: string
+        usable_vram_gb:
+          type: number
+        aggregate_bw_gbs:
+          type: number
+        rank_share:
+          type: array
+          items:
+            type: number
+        prediction:
+          type: object
+          nullable: true
+          properties:
+            quant:
+              type: string
+            bpw:
+              type: number
+            prune:
+              type: number
+            quality:
+              type: number
+            size:
+              type: number
+              description: Decimal GB of weights.
+            vram_used:
+              type: number
+            offload:
+              type: number
+            miss:
+              type: number
+            tok_s:
+              type: number
+            speed:
+              type: number
+            kv_gb:
+              type: number
+    PlacementSummary:
+      type: object
+      description: Metadata-only per-card placement; source quant bytes, nothing repacked.
+      properties:
+        fits:
+          type: boolean
+        error:
+          type: string
+        ram_bytes:
+          type: integer
+          description: Expert payload retained in host RAM.
+        context:
+          type: integer
+        kv_type:
+          type: string
+          enum: [f16, q8_0, q4_0, tq3]
+        cards:
+          type: array
+          items:
+            type: object
+            properties:
+              rank:
+                type: integer
+              capacity:
+                type: integer
+              weights:
+                type: integer
+              kv:
+                type: integer
+              activations:
+                type: integer
+              workspace:
+                type: integer
+              reserve:
+                type: integer
+              total:
+                type: integer
+    LogTail:
+      type: object
+      required: [next, retained, entries]
+      properties:
+        next:
+          type: integer
+          description: Highest sequence number returned; pass it back as `since`.
+        retained:
+          type: integer
+          description: Ring capacity, not the number of entries in this response.
+        entries:
+          type: array
+          items:
+            type: object
+            required: [seq, ts, level, message]
+            properties:
+              seq:
+                type: integer
+              ts:
+                type: string
+                format: date-time
+                description: UTC, second resolution.
+              level:
+                type: string
+                enum: [debug, info, warn, error]
+              message:
+                type: string
+                description: Redacted (Bearer tokens and key/token values), truncated to 1 KiB.

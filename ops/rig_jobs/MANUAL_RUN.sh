@@ -137,6 +137,12 @@ q --cards 0 --timeout 1800 --label VJ-221 -- bash -c '
     trap "kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true" EXIT
     for _ in $(seq 300); do curl -sf http://127.0.0.1:8080/health >/dev/null && break; sleep 1; done
     curl -sf http://127.0.0.1:8080/health
+    # VJ-215: the web UI data routes. The rig inventory must always parse; the CPU plan is metadata-only and may
+    # legitimately answer 422 when the served model is outside the reference solver (hybrid/MLA KV), so only a
+    # 5xx/404 (a routing bug) fails the step.
+    curl -sf http://127.0.0.1:8080/vj/v1/rig | python3 -c "import json,sys; d=json.load(sys.stdin); print('rig: ok', len(d['cards']), 'cards')"
+    code=$(curl -s -o "$2/VJ-221-plan.json" -w '%{http_code}' "http://127.0.0.1:8080/vj/v1/plan?cards=mi50-32:3")
+    case "$code" in 200|404|422) echo "plan: http $code (see VJ-221-plan.json)";; *) echo "plan: unexpected http $code"; exit 1;; esac
     curl -sf http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/json" \
       -d "{\"model\":\"default\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hi.\"}],\"max_tokens\":16,\"temperature\":0}" \
       | python3 -c "import json,sys; assert json.load(sys.stdin)[\"choices\"][0][\"message\"][\"content\"]; print(\"chat: ok\")"

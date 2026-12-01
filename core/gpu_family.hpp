@@ -32,6 +32,7 @@ struct Detection {
 // Numeric KFD node order; CPU nodes ignored. No device opens, clocks or links probed.
 Detection detect(const std::string& root = "/");
 // Versioned anonymized JSON; inventory is NOT a calibrated hw::Profile or TP group.
-std::string doctor_report_json(const std::string& root = "/");
+// `model` (optional) is echoed as "model" for the web UI's GET /vj/v1/rig; the CLI passes nothing.
+std::string doctor_report_json(const std::string& root = "/", const std::string& model = {});
 std::string qualification_report_json(const std::string& root = "/");
 } // namespace vegajet::gpu_family

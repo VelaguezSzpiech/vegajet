@@ -7,6 +7,7 @@
 #include "core/anthropic_shim.hpp"
 
 #include "core/json_lite.hpp"
+#include "core/log.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -242,6 +243,27 @@ std::string error_response(int status, std::string_view msg, bool keep_alive, co
     const char* type = status == 503 ? "server_busy" : status >= 500 ? "server_error" : "invalid_request_error";
     return http_response(status, "application/json", error_json(msg, type), keep_alive, extra);
 }
+
+// VJ-215: bounded non-negative integer from a query string; `fallback` when absent or malformed.
+size_t query_uint(std::string_view query, std::string_view name, size_t fallback, size_t lo, size_t hi) {
+    const std::string raw = query_param(query, name);
+    if (raw.empty() || raw.size() > 19 || raw.find_first_not_of("0123456789") != std::string::npos) return fallback;
+    const unsigned long long v = std::strtoull(raw.c_str(), nullptr, 10);
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return static_cast<size_t>(v);
+}
+
+// UTC "2026-01-31T12:00:00Z" for a Unix timestamp (the UI parses it with Date()).
+std::string iso8601_utc(int64_t seconds) {
+    const std::time_t t = static_cast<std::time_t>(seconds);
+    std::tm tm{};
+    char buf[32] = {0};
+    if (gmtime_r(&t, &tm) == nullptr || std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm) == 0)
+        return "1970-01-01T00:00:00Z";
+    return buf;
+}
+
 
 std::string fmt_num(double v) {
     char b[64];
@@ -551,6 +573,63 @@ struct OpenAiServer::Impl {
                                       "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
                                       "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"),
                     ka);
+            return;
+        }
+        // ---- VJ-215 step 3: JSON data routes for the web UI pages (same API key as /health and /v1/*).
+        if (path.rfind("/vj/v1/", 0) == 0) {
+            if (req.method != "GET" && req.method != "HEAD") {
+                respond(fd, error_response(405, "method not allowed", ka, "Allow: GET, HEAD\r\n"), ka);
+                return;
+            }
+            const std::string_view query =
+                req.target.size() > path.size() ? std::string_view(req.target).substr(path.size() + 1) : std::string_view();
+            UiBody body;
+            if (path == "/vj/v1/rig" || path == "/vj/v1/plan") {
+                const UiHandler& handler = path == "/vj/v1/rig" ? opt.rig_json : opt.plan_json;
+                if (!handler) {
+                    body = UiBody{501, error_json("the " + path.substr(7) +
+                                                      " data source is not configured on this server; use the CLI "
+                                                      "for the same numbers",
+                                                  "not_implemented")};
+                } else {
+                    try {
+                        body = handler(query);
+                    } catch (const std::exception& e) {
+                        // A handler failure must never take down the I/O thread.
+                        log(LogLevel::Error, std::string("ui route ") + path + " failed: " + e.what());
+                        body = UiBody{500, error_json(e.what(), "server_error")};
+                    }
+                }
+            } else if (path == "/vj/v1/advisor") {
+                body = UiBody{501, error_json("the advisor route is not implemented in this build: ranked catalog "
+                                              "entries, scores and their source dates come from VJ-214. Run "
+                                              "`python3 tools/vegajet_fit.py --help` or `vegajet plan <model> "
+                                              "--cards <spec> --json` for the CPU estimates meanwhile.",
+                                              "not_implemented")};
+            } else if (path == "/vj/v1/logs") {
+                const size_t since = query_uint(query, "since", 0, 0, UINT64_MAX);
+                const size_t limit = query_uint(query, "limit", 200, 1, kLogRingCapacity);
+                std::vector<LogRecord> records;
+                const uint64_t next = recent_logs(since, limit, records);
+                std::string logs = "{\"next\":" + std::to_string(next) + ",\"retained\":" +
+                                   std::to_string(kLogRingCapacity) + ",\"entries\":[";
+                for (size_t i = 0; i < records.size(); ++i) {
+                    if (i) logs += ',';
+                    logs += "{\"seq\":" + std::to_string(records[i].seq) + ",\"ts\":" +
+                            json::quote(iso8601_utc(records[i].ts)) + ",\"level\":" +
+                            json::quote(log_level_name(records[i].level)) + ",\"message\":" +
+                            json::quote(records[i].message) + "}";
+                }
+                logs += "]}";
+                body = UiBody{200, std::move(logs)};
+            } else {
+                respond(fd, error_response(404, "not found", ka), ka);
+                return;
+            }
+            std::string resp = http_response(body.status, "application/json", body.json, ka,
+                                             "Cache-Control: no-store\r\n");
+            if (req.method == "HEAD") resp.resize(resp.size() - body.json.size());
+            respond(fd, std::move(resp), ka);
             return;
         }
         if (path == "/metrics" && opt.metrics_text) {
@@ -1034,6 +1113,9 @@ bool OpenAiServer::start(std::string* err) {
     epoll_ctl(s.ep, EPOLL_CTL_ADD, s.wake_fd, &ev);
     s.created = static_cast<int64_t>(std::time(nullptr));
     s.started = true;
+    // Into the retained log tail as well: the Logs page must show at least the serving endpoint.
+    log(LogLevel::Info, "HTTP server listening on http://" + s.opt.host + ":" + std::to_string(s.bound_port) +
+                            " (model=" + s.opt.model_id + ")");
     s.io = std::thread([&s] { s.io_loop(); });
     for (size_t i = 0; i < std::max<size_t>(1, s.opt.workers); ++i) s.workers.emplace_back([&s] { s.worker_loop(); });
     return true;
