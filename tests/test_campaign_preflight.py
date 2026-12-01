@@ -245,6 +245,20 @@ class TestCampaignPreflight(unittest.TestCase):
         self.assertFalse(rep["ok"])
         self.assertIn(MOD.D_DUPLICATE_OUTPUT_PATH, self._codes(rep))
 
+    def test_bench_flags_come_from_the_parser_source(self):
+        # A real bench flag missing from the hand-written table (--spec-force-reject) must pass once the repo's
+        # cli/bench.cpp accepts it; an invented flag must still fail; a source value flag must take its value.
+        cli = self.root / "cli"
+        cli.mkdir(exist_ok=True)
+        (cli / "bench.cpp").write_text(
+            '        else if (a == "--spec-force-reject") force_reject = true;\n'
+            '        else if (a == "--vram-gib") vram_gib = std::atof(next().c_str());\n')
+        ok = [{"id": "F1", "cmd": "build/vegajet bench weights/micro.bin --tp 2 --spec-force-reject --vram-gib 30"}]
+        rep = MOD.validate_campaign(ok, repo_root=self.root)
+        self.assertNotIn(MOD.D_UNKNOWN_FLAG, self._codes(rep))
+        bad = [{"id": "F2", "cmd": "build/vegajet bench weights/micro.bin --tp 2 --spec-force-rejekt"}]
+        self.assertIn(MOD.D_UNKNOWN_FLAG, self._codes(MOD.validate_campaign(bad, repo_root=self.root)))
+
     def test_defect_12_broken_artifact_dependency_order_and_missing(self):
         # Consumer J3 runs BEFORE producer J4 -> ordering violation
         steps_order = [

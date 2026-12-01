@@ -76,6 +76,35 @@ ALL_DEFECT_CLASSES = (
     D_BROKEN_ARTIFACT_DEPENDENCY,
 )
 
+# Sources whose argv loops define the real flags of a vegajet subcommand. The hand-written tables below are a floor;
+# _source_flags() adds every `a == "--flag"` the parser accepts, so a real but unlisted flag (e.g. bench
+# --spec-force-reject, 2026-12-01) is never reported as UNKNOWN_FLAG. A flag whose branch calls next() or
+# reads argv[++i] takes a value; any other branch is boolean.
+VEGAJET_FLAG_SOURCES: Dict[str, str] = {"bench": "cli/bench.cpp", "serve": "cli/serve_cmd.cpp"}
+_FLAG_BRANCH = re.compile(r'a\s*==\s*"(-{1,2}[A-Za-z0-9][A-Za-z0-9-]*)"')
+
+
+def _source_flags(base_dir: Path, subcmd: str) -> Tuple[Set[str], Set[str]]:
+    """(value_flags, bool_flags) parsed from the subcommand's C++ argv loop; empty if the source is absent."""
+    rel = VEGAJET_FLAG_SOURCES.get(subcmd)
+    if not rel:
+        return set(), set()
+    try:
+        text = (base_dir / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set(), set()
+    values: Set[str] = set()
+    bools: Set[str] = set()
+    for line in text.splitlines():
+        flags = _FLAG_BRANCH.findall(line)
+        if not flags:
+            continue
+        # The branch body is on the same line in these parsers; next()/argv[++i] means the flag takes a value.
+        takes_value = ("next()" in line) or ("argv[++i]" in line) or ("need_value" in line)
+        (values if takes_value else bools).update(flags)
+    return values, bools - values
+
+
 # Flags that take a following value vs boolean flags for known binaries/subcommands.
 # Schema entry: {"value_flags": set, "bool_flags": set, "min_pos": int, "max_pos": Optional[int], "gpu": bool}
 VEGAJET_SUBCOMMANDS: Dict[str, Dict[str, Any]] = {
@@ -884,7 +913,11 @@ def validate_campaign(
             else:
                 subcmd_name = target_args[0]
                 if subcmd_name in VEGAJET_SUBCOMMANDS:
-                    schema = VEGAJET_SUBCOMMANDS[subcmd_name]
+                    schema = dict(VEGAJET_SUBCOMMANDS[subcmd_name])
+                    src_values, src_bools = _source_flags(base_dir, subcmd_name)
+                    if src_values or src_bools:
+                        schema["value_flags"] = set(schema["value_flags"]) | src_values
+                        schema["bool_flags"] = (set(schema["bool_flags"]) | src_bools) - schema["value_flags"]
                     target_label = "vegajet %s" % subcmd_name
                     parse_args = target_args[1:]
                 else:
