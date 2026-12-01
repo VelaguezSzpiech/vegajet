@@ -114,7 +114,7 @@ skip VJ-311 "PP over 10GbE needs two rigs and the engine stage wiring (C311-5); 
 skip VJ-309/310 "Vulkan backend runs on RADV (Linux) or the AMD Windows driver with -DVEGAJET_VULKAN=ON; see ops/rig_jobs/VJ-309.sh and VJ-310.sh"
 
 # ---- VJ-205 / VJ-206: blocked on code, not on the rig ----------------------------------------------------
-skip VJ-205 "real-model IR parity jobs need the GGUF adapter + GPU schema-2 binding (in progress)"
+skip VJ-205 "GGUF adapter + CPU vj_ir_run are done; GPU parity needs the schema-2 GPU binding and dense/MoE/gpt-oss parity jobs (see ops/rig_jobs/VJ-205.sh)"
 skip VJ-206 "serve does not apply VJ_AUTOCUT_P yet (owner decision on ornith_gpu.cpp pending)"
 
 # ---- VJ-220: the quickstart's GPU half (numbers the docs show) -------------------------------------------

@@ -46,7 +46,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-202 | Done (CPU) | `eval/` vj-eval: KLD, 6-task suite, `--screen 100`, compare | — |
 | VJ-203 | Code-complete, awaiting manual rig run | Logprob dump `VEGAJET_LOGITS_DUMP`; KLD reads it | MANUAL_RUN J1 logits |
 | VJ-204 | Code-complete (CPU), awaiting manual rig run | `ir/` graph, validator, CPU interpreter; `ir/ornith_capture.*` reads the frozen dump format (IQ2, DOT8, Q4_A8, F16, Q8) and replays L3 attention + L0 MoE (`vj_ir_replay ornith`) | MANUAL_RUN J3 + J6 (J6 runs on the rig CPU; weights stay local). Full-layer parity needs the owner-approved trace hook |
-| VJ-205 | Partial (CPU) | Dense, MoE, gpt-oss lowering; numpy references (max logit error 7.8e-7); RoPE scaling + GGUF adapter in progress | GPU schema-2 binding |
+| VJ-205 | Code-complete (CPU) | Dense, MoE, gpt-oss lowering; RoPE scaling none/linear/YaRN/Llama3/LongRoPE; GGUF v2/v3 adapter; `vj_ir_run`; 32 parity + 33 rejection cases, worst logit error 8.3e-7 | Schema-2 GPU binding, then real-model parity jobs |
 | VJ-206 | Partial (CPU) | 3 screens + 1 full bisection, `.vjscore` v1, isotonic `q(p)` | `serve` must apply `VJ_AUTOCUT_P` (Owner) |
 | VJ-207 | Partial | AutoCut estimate/refusal, `vegajet autocut --explain` | Measured curves (VJ-206) |
 | VJ-208 | Code-complete (host), awaiting manual rig run | Cold-expert AVX2 path + fixed-slot ring OffloadBackend (PR #8) | MANUAL_RUN VJ-208; KFD/SDMA qualifier harness still to write |
