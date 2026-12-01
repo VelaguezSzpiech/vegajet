@@ -12,4 +12,4 @@ add_test(NAME vj_ir_ornith_planes COMMAND vj_ir_ornith_planes_test
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME vj_ir_ornith_capture COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/ir/tests/test_ornith_capture.py $<TARGET_FILE:vj_ir_replay>)
-set_tests_properties(vj_ir_ornith_capture PROPERTIES TIMEOUT 180 ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+set_tests_properties(vj_ir_ornith_capture PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")

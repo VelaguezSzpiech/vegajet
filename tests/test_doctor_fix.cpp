@@ -20,6 +20,23 @@ using namespace vegajet;
 
 namespace {
 
+// Keep synthetic defaults independent of the runner's desktop/XDG setup.
+struct ScopedEnv {
+    std::string name;
+    std::string value;
+    bool present;
+    ScopedEnv(const char* key, const char* replacement) : name(key) {
+        const char* old = std::getenv(key);
+        present = old != nullptr;
+        if (old) value = old;
+        VJ_CHECK((replacement ? ::setenv(key, replacement, 1) : ::unsetenv(key)) == 0);
+    }
+    ~ScopedEnv() {
+        if (present) ::setenv(name.c_str(), value.c_str(), 1);
+        else ::unsetenv(name.c_str());
+    }
+};
+
 struct Fixture {
     fs::path root;
     Fixture() {
@@ -199,14 +216,31 @@ void test_yes_applies_user_level_files_only() {
     doctor_fix::apply(p2, o);
 }
 
+void test_xdg_paths_are_respected() {
+    Fixture f;
+    ScopedEnv config("XDG_CONFIG_HOME", "/var/lib/vegajet-test/xdg-config");
+    ScopedEnv cache("XDG_CACHE_HOME", "/var/lib/vegajet-test/xdg-cache");
+    auto o = denied_options(f);
+    o.apply = true;
+    auto p = doctor_fix::plan(rules(f, {}), o);
+    VJ_CHECK(doctor_fix::apply(p, o) >= 3);
+    VJ_CHECK(fs::exists(f.root / "var/lib/vegajet-test/xdg-config/vegajet/vegajet.toml"));
+    VJ_CHECK(fs::exists(f.root / "var/lib/vegajet-test/xdg-config/systemd/user/vegajet.service"));
+    VJ_CHECK(fs::is_directory(f.root / "var/lib/vegajet-test/xdg-cache/vegajet"));
+    VJ_CHECK(!fs::exists(f.root / "var/lib/vegajet-test/userdir/.config"));
+}
+
 }  // namespace
 
 int main() {
+    ScopedEnv config("XDG_CONFIG_HOME", nullptr);
+    ScopedEnv cache("XDG_CACHE_HOME", nullptr);
     test_missing_node_prints_root_fix();
     test_group_fix_prints_usermod();
     test_udev_rule_when_group_bits_absent();
     test_unsafe_cmdline_is_manual_only();
     test_yes_applies_user_level_files_only();
+    test_xdg_paths_are_respected();
     std::printf("test_doctor_fix: device-node/group/udev fixes, cmdline manual-only, user-level apply OK\nPASS\n");
     return 0;
 }

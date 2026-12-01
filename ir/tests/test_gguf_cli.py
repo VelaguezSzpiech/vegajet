@@ -14,7 +14,13 @@ import struct
 import subprocess
 import sys
 import tempfile
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError as exc:
+    if exc.name != 'numpy':
+        raise
+    print('SKIP: NumPy is required for independent reference fixtures')
+    raise SystemExit(77)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from ir_ref_gen import reference, LEVELS  # independent HF NumPy equations

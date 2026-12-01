@@ -11,4 +11,4 @@ endforeach()
 add_test(NAME vj_ir_reference_reproducibility COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/ir_ref_gen.py" --check
     --output "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ir_ref")
-set_tests_properties(vj_ir_reference_reproducibility PROPERTIES TIMEOUT 60)
+set_tests_properties(vj_ir_reference_reproducibility PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)

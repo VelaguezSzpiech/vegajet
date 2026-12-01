@@ -144,6 +144,12 @@ def stage_patches(a, rep):
             (sum(r["ok"] for r in results), len(a.patch)), patches=results)
 
 
+def ctest_failures(output):
+    # CTest also lists Disabled/Skipped entries in "tests did not run".
+    # They do not fail the stage; preserve actual failure statuses only.
+    return re.findall(r"^\s*\d+ - (\S+) \((?!Disabled\)|Skipped\))[^)]+\)", output, re.MULTILINE)
+
+
 def stage_build(a, rep, mode):
     bdir = Path(a.build_root) / ("ci-" + mode)
     log = bdir / "ci.log"
@@ -170,7 +176,7 @@ def stage_build(a, rep, mode):
     rc, _, out = run(["ctest", "--test-dir", str(bdir), "-j", str(a.jobs), "--output-on-failure", "-E", CTEST_EXCLUDE[mode]],
                      log=None if a.dry_run else log, env=env, dry=a.dry_run)
     summary = next((l.strip() for l in reversed(out.splitlines()) if "tests passed" in l), "dry run" if a.dry_run else "no ctest summary")
-    failed = re.findall(r"\d+ - (\S+) \(", out)
+    failed = ctest_failures(out)
     rep.add(mode, rc == 0, time.monotonic() - t0, "%s; %d warnings (known ones allowed)" % (summary, warnings),
             failed=failed)
 
@@ -337,6 +343,14 @@ def self_test():
         assert not next(x for x in evaluate(card("d.json", bad), 1, gate_mod) if x["gate"] == "de")["ok"]
         slow = dict(good, throughput={"decode_m1_tok_s": 45.0})
         assert not next(x for x in evaluate(card("t.json", slow), 1, gate_mod, card("b2.json", good)) if x["gate"] == "baseline")["ok"]
+    assert ctest_failures("""The following tests did not run:
+      1 - disabled (Disabled)
+      2 - skipped (Skipped)
+The following tests FAILED:
+      3 - failed (Failed)
+      4 - crashed (SEGFAULT)
+      5 - slow (Timeout)
+""") == ["failed", "crashed", "slow"]
     assert gpu_spec(1) == "0" and gpu_spec(3) == "0-2"
     print("ci_regression self-test: PASS")
 

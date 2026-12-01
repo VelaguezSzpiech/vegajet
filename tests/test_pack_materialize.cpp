@@ -21,6 +21,7 @@ size_t live_bytes=0, peak_live=0, largest_allocation=0, mappings=0;
 struct alignas(std::max_align_t) Allocation { size_t bytes; bool tracked; };
 }
 void* operator new(size_t n) {
+    if (n > SIZE_MAX-sizeof(Allocation)) throw std::bad_alloc();
     auto* p=static_cast<Allocation*>(std::malloc(sizeof(Allocation)+n));
     if (!p) throw std::bad_alloc();
     p->bytes=n; p->tracked=track;
@@ -40,6 +41,16 @@ void* operator new[](size_t n) { return ::operator new(n); }
 void operator delete[](void* p) noexcept { ::operator delete(p); }
 void operator delete(void* p, size_t) noexcept { ::operator delete(p); }
 void operator delete[](void* p, size_t) noexcept { ::operator delete(p); }
+// libstdc++ stable_sort uses nothrow new for its temporary buffer. Route it
+// through the same header/accounting as throwing new, including under ASan.
+void* operator new(size_t n, const std::nothrow_t&) noexcept {
+    try { return ::operator new(n); } catch (const std::bad_alloc&) { return nullptr; }
+}
+void* operator new[](size_t n, const std::nothrow_t&) noexcept {
+    return ::operator new(n, std::nothrow);
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
 extern "C" void* __real_mmap(void*,size_t,int,int,int,off_t);
 extern "C" void* __wrap_mmap(void* a,size_t b,int c,int d,int e,off_t f) {
     if (track) ++mappings;
@@ -89,6 +100,17 @@ template<class T> void append(std::vector<uint8_t>& b,const std::vector<T>& data
     if (!data.empty()) b.insert(b.end(),p,p+data.size()*sizeof(T));
 }
 int main(int argc,char** argv) {
+    // Exercise both allocation paths explicitly; the memory-bound proof below
+    // must count library nothrow scratch allocations as well as ordinary new.
+    track=true;
+    void* a=::operator new(19,std::nothrow);
+    void* b=::operator new[](23,std::nothrow);
+    VJ_CHECK(a && b && live_bytes==42 && peak_live==42 && largest_allocation==23);
+    ::operator delete(a);
+    ::operator delete[](b);
+    VJ_CHECK(live_bytes==0);
+    track=false;
+    peak_live=largest_allocation=0;
     VJ_CHECK(argc==2);
     const auto dir=fs::current_path()/("vj201-materialize-"+std::to_string(getpid()));
     VJ_CHECK(fs::create_directory(dir));

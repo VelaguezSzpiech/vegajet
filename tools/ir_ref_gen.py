@@ -13,7 +13,13 @@ These are synthetic random weights, not redistributed pretrained weights.
 import argparse
 import json
 from pathlib import Path
-import numpy as np
+try:
+    import numpy as np
+except ModuleNotFoundError as exc:
+    if exc.name != 'numpy':
+        raise
+    print('SKIP: NumPy is required for independent reference fixtures')
+    raise SystemExit(77)
 
 F32 = np.float32
 LEVELS = np.array([0, .5, 1, 1.5, 2, 3, 4, 6,
@@ -271,6 +277,24 @@ def generate(root, name, seed):
         reference(normalized, w, tokens, positions).astype('<f4').tofile(directory / 'logits_renorm.bin')
 
 
+def compare_fixture(path, expected):
+    actual_bytes, expected_bytes = path.read_bytes(), expected.read_bytes()
+    # Inputs and transport remain byte-exact. Only computed F32 logits may
+    # differ across NumPy/BLAS implementations (Ubuntu uses reference BLAS).
+    logits = (path.name.startswith('logits') or
+              (path.parent.name == 'rope' and path.suffix == '.bin'
+               and not path.name.endswith('_positions.bin')))
+    if logits and len(actual_bytes) == len(expected_bytes) and len(actual_bytes) % 4 == 0:
+        actual = np.frombuffer(actual_bytes, dtype='<f4')
+        golden = np.frombuffer(expected_bytes, dtype='<f4')
+        if (np.isfinite(actual).all() and np.isfinite(golden).all() and
+                np.allclose(actual, golden, rtol=2e-6, atol=2e-6)):
+            return
+    if not logits and actual_bytes == expected_bytes:
+        return
+    raise ValueError(f'fixture differs: {expected}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path('tests/fixtures/ir_ref'))
@@ -286,14 +310,21 @@ def main():
         if total >= 1_000_000:
             raise ValueError(f'fixtures too large: {total}')
         if args.check:
+            # Repeated generation on one platform must still be byte-exact.
+            # The numeric allowance below applies only to cross-platform goldens.
+            with tempfile.TemporaryDirectory(prefix='vj205-repeat-') as repeat:
+                for i, name in enumerate(('dense', 'qwen', 'qwen3moe', 'mixtral', 'gptoss')):
+                    generate(Path(repeat), name, 205 + i)
+                for path in files:
+                    if path.read_bytes() != (Path(repeat) / path.relative_to(output)).read_bytes():
+                        raise ValueError(f'nondeterministic generation: {path.name}')
             generated = {p.relative_to(output) for p in files}
             committed = {p.relative_to(args.output) for p in args.output.rglob('*') if p.is_file()}
             if generated != committed:
                 raise ValueError(f'fixture file set differs: {generated ^ committed}')
             for path in files:
                 expected = args.output / path.relative_to(output)
-                if path.read_bytes() != expected.read_bytes():
-                    raise ValueError(f'fixture differs: {expected}')
+                compare_fixture(path, expected)
         action = 'reproduced' if args.check else 'generated'
         print(f'PASS {action} 5 independent NumPy references; {total} bytes < 1000000')
 

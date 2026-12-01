@@ -19,3 +19,4 @@ add_test(NAME vj_ir_gguf_cli COMMAND ${Python3_EXECUTABLE}
     --runner $<TARGET_FILE:vj_ir_run>
     --fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ir_ref"
     --work "${CMAKE_CURRENT_BINARY_DIR}/gguf-fixtures")
+set_tests_properties(vj_ir_gguf_cli PROPERTIES SKIP_RETURN_CODE 77)
