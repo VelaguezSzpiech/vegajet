@@ -320,7 +320,11 @@ void ServeLoop::post(std::vector<Delivery>& d) {
         auto it = mail_.find(x.req);
         if (it == mail_.end()) continue;
         it->second.tokens.insert(it->second.tokens.end(), x.tokens.begin(), x.tokens.end());
-        if (x.end != EndReason::None) { it->second.end = x.end; it->second.error = x.error; }
+        if (x.end != EndReason::None) {
+            it->second.end = x.end;
+            it->second.error = x.error;
+            if (hooks_.request_finished) hooks_.request_finished(x.req);
+        }
     }
     if (!d.empty()) mail_cv_.notify_all();
     d.clear();

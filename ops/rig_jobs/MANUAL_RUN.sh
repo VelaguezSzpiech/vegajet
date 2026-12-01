@@ -109,6 +109,7 @@ skip VJ-209 "needs schema-2 GPU binding + concrete cold backend adapter; CPU fak
 # ---- VJ-211: USERPTR staging needs a small-BAR host; never change BAR settings here ---------------------
 skip VJ-211 "needs an owner-confirmed small-BAR host (see ops/rig_jobs/VJ-211.sh); run it separately"
 skip VJ-300/301 "XGMI bridge not installed; runtime map/copy adapter not written (see ops/rig_jobs/VJ-300.sh, VJ-301.sh)"
+skip VJ-302 "suffix host seam wired and CPU-proven (--spec off|suffix|auto); the Ornith draft/verify hook in models/ornith/ornith_gpu.cpp (frozen oracle) is not applied, so the rig A/B waits (see ops/rig_jobs/VJ-302.sh; job A --mock runs on the CPU)"
 skip VJ-308 "boot the Live USB image on the rig separately (ops/rig_jobs/VJ-308.sh); image build needs mkosi"
 skip VJ-311 "PP over 10GbE needs two rigs and the engine stage wiring (C311-5); CPU loopback tests cover the transport"
 skip VJ-309/310 "Vulkan backend runs on RADV (Linux) or the AMD Windows driver with -DVEGAJET_VULKAN=ON; see ops/rig_jobs/VJ-309.sh and VJ-310.sh"

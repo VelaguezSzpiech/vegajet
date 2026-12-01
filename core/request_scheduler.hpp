@@ -159,6 +159,9 @@ struct ServeHooks {
     std::function<std::string(int32_t)> decode;                                 // text piece of one token
     int32_t eos = -1;
     Drafter drafter;  // optional
+    // Optional: the request finished (EOS, length, cancel, failure). Lets a stateful drafter drop its per-request
+    // state. Called from the ServeLoop thread.
+    std::function<void(uint64_t)> request_finished;
 };
 
 // Thread that runs schedule -> engine.step -> commit while requests exist; GenerateFn calls block on their mailbox.
