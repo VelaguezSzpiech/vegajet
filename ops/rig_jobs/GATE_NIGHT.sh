@@ -134,7 +134,18 @@ case $GATE in
         run_check ui-ctest "ctest --test-dir '$BUILD' -R '^test_ui_static\$' --output-on-failure"
         run_check packaging "ctest --test-dir '$BUILD' -R '^test_packaging_' --output-on-failure"
         if [[ -f $BUILD/CPackConfig.cmake ]]; then
-            run_check cpack "cpack --config '$BUILD/CPackConfig.cmake' -B '$OUT/packages-$GATE'"
+            # B4b needs all three generators. A box without rpmbuild/dpkg-deb builds what it can (TGZ, DEB) and the
+            # row is SKIP with the missing tool named - the gate stays open, it is never reported as passed.
+            missing=()
+            command -v dpkg-deb > /dev/null || missing+=(dpkg-deb)
+            command -v rpmbuild > /dev/null || missing+=(rpmbuild)
+            if (( ${#missing[@]} == 0 )); then
+                run_check cpack "cpack --config '$BUILD/CPackConfig.cmake' -B '$OUT/packages-$GATE'"
+            else
+                gens="TGZ"; command -v dpkg-deb > /dev/null && gens="TGZ;DEB"
+                run_check cpack-partial "cpack --config '$BUILD/CPackConfig.cmake' -G '$gens' -B '$OUT/packages-$GATE'"
+                skip_check cpack "${missing[*]} not installed here: built $gens only; B4b needs TGZ+DEB+RPM"
+            fi
         else
             skip_check cpack "no CPackConfig.cmake in $BUILD (packaging not configured here)"
         fi
