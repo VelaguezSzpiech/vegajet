@@ -81,7 +81,9 @@ ok
 
 # ---- J1: golden references (VJ-105) ----------------------------------------------------------------------
 step J1 "golden references: doctor, hw_profile, perf, parity tokens, logits, manifest"
-python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --cards 0 --priority 0 --out "$G" \
+# --tp 2: the reference model (Ornith-122B-AD-D4) needs 42.8 GiB per GPU at TP=1 and does not fit one 32 GiB card;
+# golden_capture defaults to --tp 1, which made every bench step refuse in 0.1 s on the rig (2026-12-01).
+python3 tools/golden_capture.py --model "$VEGAJET_MODEL_PATH" --vegajet "$B/vegajet" --tp 2 --cards 0,1 --priority 0 --out "$G" \
     > "$RUN/J1.log" 2>&1 || die "golden capture, see $RUN/J1.log"
 [[ -s $G/manifest.json ]] || die "no $G/manifest.json"
 ok
@@ -250,6 +252,20 @@ ok
 # (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
 #  ops/rig_jobs/VJ-212-nightly.sh, which the owner may schedule separately.)
 step VJ-212 "hsaco metadata/ISA audit of the TheRock build"
+# hsaco_audit.py needs llvm-objdump and llvm-readobj. TheRock keeps LLVM under lib/llvm/bin (not on PATH) and ships
+# no llvm-readobj; readobj only dumps the ELF note metadata, so any recent LLVM's copy works (2026-12-01 rig run).
+vj_llvm_tool() {
+    local t=$1 c
+    for c in "$VEGAJET_ROCM_PATH/lib/llvm/bin/$t" "$VEGAJET_ROCM_PATH/llvm/bin/$t" "$(command -v "$t" || true)" \
+             /opt/rocm/llvm/bin/"$t"; do
+        [[ -n $c && -x $c ]] && { echo "$c"; return 0; }
+    done
+    return 1
+}
+LLVM_OBJDUMP=${LLVM_OBJDUMP:-$(vj_llvm_tool llvm-objdump)} || die "llvm-objdump not found (set LLVM_OBJDUMP)"
+LLVM_READOBJ=${LLVM_READOBJ:-$(vj_llvm_tool llvm-readobj)} || die "llvm-readobj not found (set LLVM_READOBJ)"
+export LLVM_OBJDUMP LLVM_READOBJ
+echo "VJ-212 tools: $LLVM_OBJDUMP | $LLVM_READOBJ"
 python3 tools/hsaco_audit.py "$B"/hsaco/*.hsaco > "$RUN/VJ-212-hsaco-audit.txt" 2>&1 || die "audit, see $RUN/VJ-212-hsaco-audit.txt"
 ok
 
