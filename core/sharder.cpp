@@ -99,6 +99,12 @@ std::vector<GdnShard> plan_gdn(uint32_t n_k_groups, uint32_t n_v_heads, const st
             return k == 0 || k > 8;
         }))
         sizes = apportion(n_k_groups, std::vector<double>(bw.size(), 1.0));
+    // Larger GDN shards go to the LAST ranks. On the 3x MI50 rig (2026-12-01, campaign F, layout forced with
+    // VEGAJET_GDN_VSHARD) Ornith-122B speculative verify was lossless with K groups 5/5/6 (Hybrid 423.8 tok/s,
+    // 129/129) and broke with 6/5/5 under both the lumotree and ring verifiers (15/129); raw M=1 was 32/32 in
+    // both. The kernel-side cause is still open; this keeps every plan on the verified layout and stops ~0.2 %
+    // bandwidth-probe noise from flipping between the two. Only the per-rank counts are reordered.
+    if (n_k_groups == 16 && n_v_heads == 64 && bw.size() > 1) std::sort(sizes.begin(), sizes.end());
     const auto g = to_ranges(sizes, 1, n_k_groups);
     std::vector<GdnShard> out(g.size());
     for (size_t i = 0; i < g.size(); ++i) out[i] = {g[i], {g[i].begin * per, g[i].end * per}};

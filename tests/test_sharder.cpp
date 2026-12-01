@@ -81,10 +81,16 @@ int main() {
     std::printf("[PASS] MLA / single-KV sequence-sharded fallback\n");
 
     // GDN: 16 key groups x 4 value heads.
+    // Ornith geometry: the extra group goes to the last rank (rig-verified 5/5/6; 6/5/5 breaks spec verify).
     const auto gd = plan_gdn(16, 64, {800, 800, 800});
-    VJ_CHECK(gd[0].k_groups.size() == 6 && gd[1].k_groups.size() == 5 && gd[2].k_groups.size() == 5);
-    VJ_CHECK(gd[0].v_heads.size() == 24 && gd[2].v_heads.end == 64);
-    std::printf("[PASS] GDN key-group sharding 16 groups -> 6/5/5\n");
+    VJ_CHECK(gd[0].k_groups.size() == 5 && gd[1].k_groups.size() == 5 && gd[2].k_groups.size() == 6);
+    VJ_CHECK(gd[0].v_heads.size() == 20 && gd[2].v_heads.size() == 24 && gd[2].v_heads.end == 64);
+    for (const auto& bw3 : std::vector<std::vector<double>>{{871, 745, 747}, {810, 800, 871.4}, {842.1, 746.5, 840.7}}) {
+        const auto p = plan_gdn(16, 64, bw3);
+        VJ_CHECK(p[0].k_groups.size() == 5 && p[1].k_groups.size() == 5 && p[2].k_groups.size() == 6);
+        VJ_CHECK(p[0].k_groups.begin == 0 && p[2].k_groups.end == 16);
+    }
+    std::printf("[PASS] GDN key-group sharding 16 groups -> 5/5/6 for every 3-card bandwidth set\n");
 
     // KV tiers.
     kv::KvGeometry g{12, 1, 256, 256};
