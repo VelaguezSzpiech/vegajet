@@ -45,11 +45,11 @@ Running it about once a day keeps GPU regressions small.
 | VJ-104 | Done | Owner approved contract PR #6 | — |
 | VJ-105 | Rig step PASS (2026-12-01), recapture pending | `tools/golden_capture.py`, `tools/golden_compare.py`; J1 now runs `--tp 2 --cards 0,1` | Recapture J1 at a true TP=2 (the first PASS ran TP=3) |
 | VJ-106 | Done (CPU) | `core/config.*`, `core/vj_error.hpp`, `core/log.*` | Wider adoption in CLI |
-| VJ-107 | Code-complete (CPU), awaiting manual rig run | Zero-spill preflight; AQL header-last release publish, write-index-before-doorbell, bounded waits, negative-signal fix; T-25 power policy tests; mock deadlock regression (TSan clean); 10k-dispatch soak in MANUAL_RUN | Real AQL soak + power under load on the rig |
+| VJ-107 | Done (rig 2026-12-01): 10k-dispatch AQL soak PASS, power under load PASS (J2 TELEM) | Zero-spill preflight; AQL header-last release publish, write-index-before-doorbell, bounded waits, negative-signal fix; T-25 power policy tests; mock deadlock regression (TSan clean); 10k-dispatch soak in MANUAL_RUN | Real AQL soak + power under load on the rig |
 | VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key, kernel 6.12–7.0 doctor rule | — |
 | VJ-109 | Done (CPU); GPU compile PASS on rig (2026-12-01) | Presets, lint, `unit-cpu` CI; `gpu-gfx906` preset builds rc=0 with TheRock 7.12 | — |
 | VJ-110 | Done (CPU) | Oracle `ornith_gpu.cpp` frozen by SHA-256 guard (`tools/oracle_freeze.sha256`); 21 staged refs classified in `docs/plan/VJ110_STAGED_BRANCHES.md`; selected sidecars imported behind 5 default-off flags | Hardware oracle capture (rig) |
-| VJ-111 | Gate A: CPU rows green (2026-12-01), rig rows recorded | Checklist + commands in `docs/release/GATES.md` §1; `bash ops/rig_jobs/GATE_NIGHT.sh A` exits 0 on the 2026-12-01 branch; A5/A8-A11 MET (rig 2026-12-01) | A7 (clean `--max-drop 1` run; the recorded ~178 tok/s is outside the 175.6 ±1 % band) and A12 (VJ-107 soak) still need the rig; then the integrator's tag (DEC-004) |
+| VJ-111 | Gate A: CPU rows green (2026-12-01), rig rows recorded | Checklist + commands in `docs/release/GATES.md` §1; `bash ops/rig_jobs/GATE_NIGHT.sh A` exits 0 on the 2026-12-01 branch; A5/A8-A11 MET (rig 2026-12-01) | A6/A7 need one J2 run scored against `rig-results/baseline` at `--max-drop 1` (offline re-score of the 2026-12-01 scorecards passes); A12 MET (VJ-107 soak PASS); then the integrator's tag (DEC-004) |
 | VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
 
 ## Phase B
