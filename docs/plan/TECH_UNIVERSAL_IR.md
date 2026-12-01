@@ -1027,8 +1027,9 @@ Implemented opening-PR subsets:
   F32 uses `abs(actual-expected) <= atol + rtol*abs(expected)` or exact IEEE bits;
   U32 always compares exactly. Invalid lengths, NaN/Inf, missing goldens and
   negative/nonfinite tolerances fail closed. CLI exit codes: 0 pass, 1 mismatch,
-  2 malformed capture/unsupported execution. The CLI currently builds only the
-  synthetic dense pre-norm FFN in `ir/layers.hpp`, not a full Ornith layer.
+  2 malformed capture/unsupported generic execution. Dense mode builds the
+  synthetic dense pre-norm FFN in `ir/layers.hpp`; the additional Ornith mode
+  below returns 3 for unavailable boundaries, not a full Ornith layer.
 - CPU tests compare tiny dense M=1/M=3 and routed MoE blocks against independent
   scalar references, plus GQA/RoPE/state and malformed graph/binding cases.
   Replay tests use synthetic files, never relabelled captured rig evidence.
@@ -1060,36 +1061,144 @@ mathematical axes, **not** packed quantization planes. The generic library also
 reads little-endian U32 route IDs with graph-declared shape; effect tokens are
 not capture payloads. Captures/weights stay outside version control.
 
-### Exact next step on the rig
+### Done in branch `p/vj204-capture` — captured Ornith CPU subgraphs
 
-First preserve the frozen oracle's existing capture, without editing it:
+`ir/ornith_capture.{hpp,cpp}` reads the frozen `manifest.txt`,
+`weights/<name>.bin` and `m<M>_<tag>.bin` directly. No renaming to the dense
+format and no changes to `models/ornith/ornith_gpu.cpp`, graph contracts, or
+`STATUS.md`. Registered in `cmake/lanes/ir_ornith.cmake`:
+
+- Checked little-endian sizes, required manifest fields, duplicate/nonnumeric
+  values, dimensions/strides, finite payloads and bounded allocations. Missing
+  or promoted/nonresident source planes are errors; no identity fallback.
+- Q4_A8 padded nibble/FP16 affine planes use the existing dequantizer; router
+  F16 rows retain the writer's 3200-element stride at D=3072. Q8 float2 metadata
+  includes the **original prequantization sum**: Q4 projections correct the
+  affine offset term instead of incorrectly substituting sum(dequantized Q8).
+- Merged gate/up IQ2_S is inverted into existing unpacker blocks: D=3072,
+  12 x 82-byte blocks, 123 uint4 (1968 bytes) per row, 256 experts. Selected
+  experts are streamed per token, never all dequantized into multi-GiB storage.
+- Down DOT8 uses the IQ3 lookup decoder (including magnitude 62, not affine
+  signed int4). Rank-zero ff=512 uses superblock scale words; other ff uses
+  F32 sub32 scales, including the writer's aliased/embedded scale-plane view.
+- L3 attention uses semantic Linear/RMSNorm/split-half RoPE/AttentionGQA
+  subgraphs plus explicit host layout, sigmoid-gate and quantization barriers.
+  Comparisons: `gqa_qkv`, `gqa_mid_dequant`, `gqa_mid_sum`, `gqa_partial_out`.
+  The latter is the **rank-local pre-collective projection**, not layer output.
+  The next stage restarts from the captured boundary only after the previous
+  comparison passes. Uncaptured internal nodes are not counted as comparisons.
+- L0 MoE uses router logits/top-eight routing, per-selected-expert Linear and
+  SwiGLU, shared-expert sigmoid gating **before** its Q8 barrier, ExpertCombine
+  and residual-add subgraphs. Comparisons: `moe_router_logits`, `moe_top_ids`,
+  `moe_top_w`, `moe_partial_out` (rank-local shared+routed sum). Router consumes
+  captured F32 `moe_xnorm`; expert projections consume captured Q8 planes.
+- L3 FFN/MoE (`ffn`) is **unsupported**: no L3 expert weights or boundaries are
+  emitted. GDN (`gdn`) is **unsupported** for IR recurrence/full-layer parity:
+  the existing projection/mid/partial and incoming state dumps do not include
+  complete outgoing recurrence/conv state or residual/collective boundaries.
+  No fake graph, zero result, or PASS is produced for either request.
+
+The attention reader preserves the hard-coded 8704-F32 QKV and 4096-byte Q8
+mid **dump extents**; active rows are contiguous, not padded to those widths.
+It supports the captured one-KV-head, 256-dimensional head, 64-dimensional
+RoPE, at-most-16-Q-head layout. Warm K/V cache is 272 bytes per token:
+16 FP16-scale bytes followed by 256 signed bytes. Other KV layouts explicitly
+return unsupported because the writer's fixed cache extent is insufficient.
+
+CPU verification uses temporary **independent synthetic captures**, not real
+model or rig evidence: nonzero M=1/M=5, warm cache, QK norm, partial RoPE,
+causal GQA, gate, affine original-sum correction, selected routing, shared and
+routed branches; exact zero attention; mutations at each compared boundary;
+malformed manifest/plane lengths, nonfinite values, invalid tolerances and
+unsupported boundaries. NumPy constructs expected values without importing
+adapter/interpreter code. A second C++ test checks the inverse IQ2 layout
+against the existing disk unpacker across all 1024 grid indices, signs/scales
+and both planes, and checks all 16 DOT8 lookup codes with both scale formats.
+No generated weights/fixtures are committed. Only synthetic dimensions shrink;
+the hard-coded plane formats above do not.
 
 ```sh
-tools/rig_queue.sh --rig -- ./build-gpu/vegajet bench "$VEGAJET_MODEL_PATH" --dump-golden-layers "$VEGAJET_GOLDEN_DIR"
-tools/rig_queue.sh --cards 0 -- ./build-gpu/vegajet_layer_test --golden-dir "$VEGAJET_GOLDEN_DIR" --stage all --m 1,5,16,128,512 --json
+cmake -S . -B build-lane -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+cmake --build build-lane --target vj_ir_replay vj_ir_ornith_planes_test vj_ir_graph_test vj_ir_cpu_test vj_ir_replay_test -j2
+ctest --test-dir build-lane -R '^vj_ir_(graph|cpu|replay_io|replay_cli|ornith_capture|ornith_planes)$' --output-on-failure
+# The original COMPLETE capture directory is required, including weights:
+./build-lane/vj_ir_replay ornith "$VEGAJET_GOLDEN_DIR" attention 1 tolerance 1e-5 1e-5
+./build-lane/vj_ir_replay ornith "$VEGAJET_GOLDEN_DIR" moe 1 tolerance 1e-5 1e-5
+# Repeat stages for M=5,16,128,512. Explicit strict diagnostic (may mismatch):
+./build-lane/vj_ir_replay ornith "$VEGAJET_GOLDEN_DIR" attention 1 exact
+# Deliberate exit 3, not a successful parity result:
+./build-lane/vj_ir_replay ornith "$VEGAJET_GOLDEN_DIR" ffn 1 exact
+./build-lane/vj_ir_replay ornith "$VEGAJET_GOLDEN_DIR" gdn 1 exact
 ```
 
-Those existing files are `m<M>_<tag>.bin`, `weights/<name>.bin`, and
-`manifest.txt` (L0 GDN+MoE / first GQA layer, warm position 64). They include
-packed Q4/IQ2/DOT8/F16 planes and **cannot be renamed into this F32 dense format**.
-The next implementation is a checked capture/weight-layout adapter plus an
-Ornith subgraph builder, starting with independently dequantized small GQA/MoE
-boundaries. Retain source revision, model hash, layer, M, position, rank and
-kernel settings with each capture. Then exercise the library replay on those
-actual boundaries; no such rig capture has been run here. For a separately
-exported matching dense F32 fixture, the runnable replay command is:
+Exit codes: 0 captured boundaries pass, 1 first mismatch (tensor/layer/index,
+actual/expected/max-absolute/max-relative/RMS), 2 malformed/missing capture,
+3 unsupported boundary/layout. Dense mode and its tests remain available.
+Synthetic nonzero tolerance is 2e-4 absolute/relative; rig 1e-5 is an explicit
+starting diagnostic, **not an observed passing threshold**. CPU F32 reductions,
+exp/rsqrt/RoPE and host barriers do not reproduce GPU FMA/wave reduction order.
+Even exact mode proves only the compared captured tensors; no GPU/TP/full-layer
+or token/performance qualification follows. Large-M CPU runs are intentionally
+slow diagnostics.
 
-```sh
-./build-lane/vj_ir_replay dense "$VEGAJET_IR_CAPTURE_DIR" tolerance 1e-5 1e-5
-# Use exact only when arithmetic and reference capture warrant that criterion:
-./build-lane/vj_ir_replay dense "$VEGAJET_IR_CAPTURE_DIR" exact
-```
+### Exact next step on the rig and owner decision
 
-Still open from PRs 1–3: golden metadata/hash exporter and full trace schema,
-packed-weight adapters, Ornith emitters, KV append/paging and recurrent/GDN/MLA
-semantics, stateful capture replay, GPU replay, and measured rig parity. The
-current whole-state read/write is not a KV cache allocator. There is no TP,
-collective, quantization, offload, optimizer, or performance qualification here.
+Run J0–J5 in `ops/rig_jobs/VJ-204.sh` without modifying the frozen writer;
+then follow its J6 commands against the **original complete directory**. The
+results tarball deliberately excludes `weights/*` and is not sufficient for
+J6 by itself. Retain revision, model hash, rank/TP partition, position and
+kernel settings alongside the capture. No actual rig capture has been run
+in this CPU branch.
+
+**Owner decision pending:** approve a separate default-OFF, flag-gated trace
+hook in `ornith_gpu.cpp`, or keep the oracle frozen and accept only the above
+captured-boundary diagnostics. Full-layer parity needs the following dumps,
+with per-rank/per-layer/per-token or per-step identity, physical strides and
+explicit named boundaries (not guessed reconstruction from existing outputs):
+
+1. Versioned metadata: model/weight and executable/kernel hashes, capture
+   revision, D/FFN/head dimensions, dtype/quant format, every plane byte extent
+   and stride (including Q4 dm padding and in-place promotion), rank/TP count,
+   expert/FFN/Q/KV offsets, selected kernels/fusion/quantization switches, M,
+   absolute positions, warm token IDs, reset/speculative slot IDs, eps/RoPE
+   parameters and norm/gate/router policy.
+2. For **both L0 and L3**, raw layer input/residual, input norm weight and norm
+   output before quantization, Q8 codes/scales/original sums, branch-local
+   output before TP reduction, reduced attention/GDN output, residual-add
+   output, post-attention norm weight and F32/Q8 outputs, FFN local output,
+   reduced FFN output, final residual/layer output. Dump every rank's local
+   contributions and reduced result, plus reduction order/transport metadata.
+3. L3 attention: QKV projection output, split raw Q/K/V and attention gate,
+   Q/K norm weights, normalized and rotated Q/K, positions, cache read views
+   and cache append data (codes/scales plus logical token mapping) **before
+   and after** the step; attention output before and after sigmoid gate,
+   unquantized output and Q8 scales/original sums, output-projection weights
+   and local F32 result. Preserve complete cache state, not just warm prefixes.
+4. **L3 FFN/MoE (currently absent)** and L0 diagnostic interiors: router F16
+   weights and strides, shared-gate weights/output, logits, selected IDs and
+   normalized probabilities, routed IQ2 gate/up and IQ3/DOT8 down planes with
+   actual resident/promotion formats, shared gate/up/down Q4 planes; gate/up
+   projection outputs, SwiGLU outputs before/after shared gating and Q8
+   barriers, per-slot down outputs, weighted route sum, shared down result and
+   combined rank-local output. Include every expert needed by the trace (and
+   explicit expert ID mapping if compacted), not an implicit dense-ID guess.
+5. L0 GDN: existing projection/conv/A/dt/norm weights plus exact recurrence
+   parameterization; QKV/gate/alpha/beta projection splits, convolution input
+   and output, ring head/index and complete conv ring **before and after**;
+   normalized Q/K, V, decay/update gates and per-token recurrence input/output
+   SSM state, gated/normed recurrent output before Q8, Q8 codes/scales/sums and
+   output projection. Record initial and final ring/SSM state with active
+   speculative slot and commit/rollback disposition. A whole-state read/write
+   op alone cannot claim these recurrence semantics.
+6. For full VJ-204 (beyond layer diagnostics), final norm/head weights and
+   complete logits/token IDs with all step metadata, followed by the existing
+   129/129 parity and at-most-1%-performance-loss gates. Tracing must be OFF
+   during performance measurement and proven inert when disabled.
+
+Still open: owner-approved trace exporter and metadata hashes; full-layer
+Ornith emitters; GDN semantics/stateful replay; GPU kernel bindings with the
+oracle's numerical order, KV append/paging, TP/collectives and measured rig
+parity. This branch neither changes those contracts nor closes VJ-204.
 
 ## Done in branch — VJ-205 CPU family lowering
 

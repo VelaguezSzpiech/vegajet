@@ -71,5 +71,19 @@ TGZ=$RESULTS/vj204-results-$DAY.tgz
 tar -C "$RESULTS" --exclude='*/weights/*' -czf "$TGZ" "golden/$DAY"
 ls -l "$TGZ"
 echo "DONE J0-J5. Send $TGZ back (not via git)."
-# J6 (CPU side, no queue): Ornith capture adapter (lane p/vj204-capture), then
-#   build-lane/vj_ir_replay ornith <unpacked>/golden/<date>/layers tolerance 1e-5 1e-5   # then: exact
+# J6 (CPU side, no queue): run on the ORIGINAL complete capture, with weights.
+# The J0-J5 tarball above deliberately EXCLUDES weights and cannot run J6 alone.
+# Captured rank-zero subgraphs only, NOT full L0/L3 layers or GPU/TP parity.
+# Pass (diagnostic): four captured boundaries per stage/M within stated tolerance;
+# exact is an explicit stricter comparison, not a promise of GPU reduction order.
+#   cmake --build build-lane --target vj_ir_replay -j2
+#   for stage in attention moe; do
+#     for m in 1 5 16 128 512; do
+#       build-lane/vj_ir_replay ornith "$L" "$stage" "$m" tolerance 1e-5 1e-5
+#       # Optional strict diagnostic: replace 'tolerance 1e-5 1e-5' with 'exact'.
+#     done
+#   done
+# CLI ffn (L3 FFN) and gdn intentionally return 3 = unsupported, never PASS.
+# CPU replay streams eight selected experts/token; large M is a slow diagnostic.
+# Missing promoted/nonresident source planes fail closed; do not fabricate them.
+# Full-layer trace-hook additions require the owner's approval; see VJ-204 doc.
