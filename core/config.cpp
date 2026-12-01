@@ -23,14 +23,16 @@ void assign(Config& c, const std::string& key, const std::string& value) {
     else if (key == "log_level")
         c.log_level = parse_log_level(value);
     else if (key == "spec") {
-        if (value != "off" && value != "suffix" && value != "auto")
-            throw Error(ErrorCode::Config, "spec must be off|suffix|auto");
+        if (value != "off" && value != "suffix" && value != "auto" && value != "slimspec")
+            throw Error(ErrorCode::Config, "spec must be off|suffix|auto|slimspec");
         c.spec = value;
     } else if (key == "role") {
         if (value != "both" && value != "prefill" && value != "decode")
             throw Error(ErrorCode::Config, "role must be both|prefill|decode");
         c.role = value;
-    } else if (key == "port") {
+    } else if (key == "spec_slimspec_weights")
+        c.spec_slimspec_weights = value;
+    else if (key == "port") {
         if (value.empty() || value.size() > 5 || value.find_first_not_of("0123456789") != std::string::npos ||
             std::stoul(value) > 65535)
             throw Error(ErrorCode::Config, "port must be 0..65535");

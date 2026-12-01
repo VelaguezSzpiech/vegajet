@@ -11,11 +11,14 @@ struct Config {
     uint16_t port = 8080;
     std::string api_key;
     LogLevel log_level = LogLevel::Info;
-    std::string spec = "off";  // speculative draft source: off | suffix | auto (default off)
+    std::string spec = "off";  // speculative draft source: off | suffix | auto | slimspec (default off)
     std::string role = "both"; // VJ-402 node role: both | prefill | decode (default both)
+    // File layer only: the SlimSpec head sidecar. `--spec-slimspec` / VJ_SLIMSPEC_WEIGHTS layer over it.
+    std::string spec_slimspec_weights;
 };
 using ConfigEnv = std::function<const char*(const char*)>;
-// Flat TOML subset: host, port, api_key, log_level, spec, role. Env > CLI > file > defaults.
+// Flat TOML subset: host, port, api_key, log_level, spec, role, spec_slimspec_weights. Env > CLI > file > defaults.
+// (The SlimSpec head file is the exception: `vegajet serve` resolves it flag > env > file, see core/slim_spec_config.)
 // Consumes only common flags; preserves subcommand options and positional arguments.
 Config load_config(std::vector<std::string>& args, ConfigEnv env = {});
 } // namespace vegajet
