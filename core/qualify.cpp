@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <poll.h>
+#include <sys/prctl.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -99,6 +100,7 @@ public:
         int fds[2];
         if (::pipe(fds) != 0) return out;
         const auto start = Clock::now();
+        const pid_t parent = ::getpid();
         const pid_t pid = ::fork();
         if (pid < 0) {
             ::close(fds[0]);
@@ -106,6 +108,11 @@ public:
             return out;
         }
         if (pid == 0) {
+            // A step (bench/soak) must never outlive qualify: when qualify dies (supervisor SIGINT, timeout, fault)
+            // the child gets SIGTERM, which the KFD runtime turns into its drain-and-exit path. Without this an
+            // orphaned `vegajet soak` kept /dev/kfd after a GPU fault and the next rig step was refused.
+            ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+            if (::getppid() != parent) ::_exit(127); // parent already gone before prctl took effect
             ::close(fds[0]);
             if (::dup2(fds[1], STDOUT_FILENO) < 0 || ::dup2(fds[1], STDERR_FILENO) < 0) ::_exit(127);
             ::close(fds[1]);

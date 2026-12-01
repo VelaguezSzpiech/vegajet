@@ -15,6 +15,8 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <csignal>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -435,6 +437,41 @@ int main(int argc, char** argv) {
             check(!q::validate_report(key_report, &why), "identifying field rejected");
             check(!q::validate_report("{", &why), "truncated JSON rejected");
         }
+        // ---- SystemRunner: a step must not outlive qualify. Kill a qualify stand-in with SIGKILL while its step
+        // runs; the step (here `sleep`) must be gone soon after (PR_SET_PDEATHSIG), not orphaned to init.
+        {
+            const auto pidfile = scratch.root / "step.pid";
+            const pid_t standin = ::fork();
+            check(standin >= 0, "fork qualify stand-in");
+            if (standin == 0) {
+                auto runner = q::system_runner();
+                runner->run({"/bin/sh", "-c", "echo $$ > '" + pidfile.string() + "'; exec sleep 30"}, {}, 60.0);
+                ::_exit(0);
+            }
+            pid_t step = 0;
+            for (int i = 0; i < 200 && step <= 0; ++i) {
+                ::usleep(20000);
+                std::ifstream in(pidfile);
+                if (in) in >> step;
+            }
+            check(step > 0, "step started");
+            ::usleep(100000); // let the shell exec into sleep
+            ::kill(standin, SIGKILL);
+            int st = 0;
+            ::waitpid(standin, &st, 0);
+            bool gone = false;
+            for (int i = 0; i < 100 && !gone; ++i) {
+                ::usleep(20000);
+                std::ifstream stat("/proc/" + std::to_string(step) + "/stat");
+                std::string line;
+                std::getline(stat, line);
+                const auto rp = line.rfind(')');
+                gone = !stat || rp == std::string::npos || line.size() < rp + 3 || line[rp + 2] == 'Z';
+            }
+            if (!gone) ::kill(step, SIGKILL);
+            check(gone, "step outlived qualify (PR_SET_PDEATHSIG missing)");
+        }
+
         std::cout << "qualify fake-runner, RAS delta and anonymisation gate passed\n";
         return 0;
     } catch (const std::exception& e) {
