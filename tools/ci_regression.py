@@ -311,7 +311,7 @@ def evaluate(card_path, n, gate_mod, baseline=None, max_drop=2.0, parity_require
         if not Path(baseline).exists():
             out.append({"gate": "baseline", "ok": False, "detail": "baseline %s missing" % Path(baseline).name})
         else:
-            checks, failed = gate_mod.gate(gate_mod.load(str(baseline)), m, max_drop)
+            checks, failed = gate_mod.gate(gate_mod.load(str(baseline)), m, max_drop, tp=n)
             bad = [c for c in checks if c["status"] == "FAIL"]
             thr = [c for c in checks if c["kind"] == "throughput"]
             out.append({"gate": "baseline", "ok": not failed and bool(thr),

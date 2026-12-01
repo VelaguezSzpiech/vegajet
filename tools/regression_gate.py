@@ -161,9 +161,25 @@ def numeric(vals):
     return xs
 
 
-def gate(base, cand, max_drop=2.0, kld_max=0.045, tmem_max=65.0):
-    """Returns (checks, failed). Each check: dict(metric, kind, status, detail)."""
+def candidate_tp(cand):
+    """Tensor-parallel width the candidate ran at (meta.actual_tp, else meta.tp), or None."""
+    for key in ("meta.actual_tp", "meta.tp"):
+        xs = numeric(cand.get(key, []))
+        if xs:
+            return int(xs[0])
+    return None
+
+
+def gate(base, cand, max_drop=2.0, kld_max=0.045, tmem_max=65.0, tp=None):
+    """Returns (checks, failed). Each check: dict(metric, kind, status, detail).
+
+    DEC-010 (owner, 2026-12-01): at TP >= 3 the MTP-K4 parity (its a/b and first_diff) is informational - the M>1
+    verify kernels are not batch-invariant with M=1 decode there; every other parity entry stays gated. `tp`
+    defaults to the candidate's own meta.actual_tp / meta.tp.
+    """
     checks = []
+    if tp is None:
+        tp = candidate_tp(cand)
 
     def rec(metric, kind, ok, detail):
         checks.append({"metric": metric, "kind": kind, "status": "PASS" if ok else "FAIL", "detail": detail})
@@ -197,6 +213,10 @@ def gate(base, cand, max_drop=2.0, kld_max=0.045, tmem_max=65.0):
         elif kind in ("ue", "de") and xs:
             rec(name, kind, max(xs) == 0, f"max {max(xs):.6g} (must be 0)")
         elif kind == "parity":
+            if tp is not None and tp >= 3 and "mtp" in name.lower():
+                checks.append({"metric": name, "kind": kind, "status": "INFO",
+                               "detail": f"{vals[0] if vals else '?'} (DEC-010: MTP-K4 at TP={tp} reported, not gated)"})
+                continue
             for v in vals:
                 p = parse_parity(v)
                 if isinstance(p, tuple):
@@ -242,6 +262,11 @@ def self_test():
                  ("ue", [1.0]), ("de", [2.0])):
         assert gate(base, dict(cand, **{k: v}))[1], k
     assert gate(base, {k: v for k, v in cand.items() if k != "decode_tok_s"})[1]   # missing throughput
+    # DEC-010: MTP-K4 first_diff/parity is informational at TP >= 3 only; hybrid stays gated at every TP.
+    mtp = dict(cand, **{"first_diff.mtp_k4": [2], "parity.mtp_k4_lossless": ["4/129"]})
+    assert not gate(base, dict(mtp, **{"meta.tp": [3]}))[1]
+    assert gate(base, dict(mtp, **{"meta.tp": [2]}))[1] and gate(base, mtp)[1] and gate(base, mtp, tp=2)[1]
+    assert gate(base, dict(cand, **{"meta.tp": [3], "first_diff.hybrid": [12]}))[1]
     assert classify("first_diff") == "parity" and classify("x.UE") == "ue" and classify("prefill", "tok/s") == "throughput" and classify("ms_per_tok") is None
     with tempfile.TemporaryDirectory() as d:
         t = Path(d) / "c.txt"
