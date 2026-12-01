@@ -3,6 +3,7 @@
 #include "core/offload/host.hpp"
 #include "core/row_source.hpp"
 #include <deque>
+#include <stdexcept>
 #include <unordered_map>
 
 namespace vegajet::load {
@@ -33,9 +34,19 @@ struct LoadStats {
     uint32_t peak_in_flight = 0, peak_queue = 0;
 };
 struct RowView { const uint8_t* data; size_t bytes; };
+class LoaderBusy : public std::runtime_error {
+public:
+    LoaderBusy() : std::runtime_error("loader: all eligible host slots are leased") {}
+};
+struct RowLease {
+    uint32_t index = 0;
+    uint64_t generation = 0, issuer = 0;
+    RowView view{nullptr, 0};
+};
 // Externally serialized CPU loader; all payload and queue sizes are fixed at
-// construction. A returned view expires at the NEXT mutating call. GPU upload
-// leases and asynchronous downstream consumers are deliberately not exposed.
+// construction. Ordinary views expire at the NEXT mutating call. Exclusive row
+// leases survive mutations until explicit release. Drain downstream consumers
+// before destruction; the thread-safe UploadQueue owns and enforces that order.
 class WeightLoader {
 public:
     WeightLoader(std::unique_ptr<RowSource> source, LoaderOptions options = {});
@@ -46,6 +57,8 @@ public:
     void poll();
     void wait_idle();
     RowView fetch(uint64_t row); // throws on invalid row or incomplete read
+    RowLease lease(uint64_t row); // LoaderBusy instead of waiting for a held lease
+    bool release(RowLease lease); // false for stale/foreign/already released leases
     const LoadStats& stats() const { return stats_; }
     const RowSource& source() const { return *source_; }
     size_t allocated_bytes() const { return arena_.allocated_bytes(); }
@@ -60,7 +73,8 @@ private:
     struct Slot {
         State state = State::Empty;
         uint64_t row = 0, age = 0;
-        bool prefetched = false;
+        bool prefetched = false, leased = false;
+        uint64_t generation = 0;
         RowRead read;
         std::string error;
     };
@@ -73,7 +87,8 @@ private:
     std::deque<uint64_t> queue_;
     std::vector<prefetch::Completion> completions_;
     uint32_t in_flight_ = 0;
-    uint64_t clock_ = 0;
+    uint64_t clock_ = 0, generation_ = 0;
+    const uint64_t issuer_;
     LoadStats stats_;
     int available() const;
     void issue(uint64_t row, uint32_t slot, bool prefetched, std::vector<prefetch::ReadOp>* batch = nullptr);
