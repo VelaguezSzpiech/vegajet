@@ -27,6 +27,20 @@ struct Compute {
     transport::DeviceBuffer inputs, outputs; // one hidden-width vector each
     uint64_t hidden_elements = 0;
 };
+// Capabilities the caller must not infer from a modelling plan. A backend is
+// "qualified on real hardware" only when it sets both:
+//  - real_registration: the pinned slot arena is registered with the device ONCE
+//    (re-exported as DeviceBuffer::RegisteredHandle) and unregistered after drain.
+//  - sdma_return_path: compute results that leave to a device replay buffer are
+//    returned by a device transfer engine (DMA) whose completion is awaited before
+//    the slot is reused. Host memcpy, even into a host-mapped device buffer, is not
+//    this (DeviceBuffer::host_device with a VirtualAddress never sets it).
+// Callers use this to gate "measured on hardware" claims; nothing here asserts a
+// bandwidth by itself. Field additions are append-only in this contract.
+struct Qualifiers {
+    bool real_registration = false;
+    bool sdma_return_path = false;
+};
 // Allocate/register slot_count slots of slot_bytes ONCE at backend creation.
 // Both values must be nonzero; reject overflow/alignment/pinning failures.
 // Config is immutable: no ring growth, replacement or pageable fallback on exhaustion.
@@ -48,6 +62,7 @@ class OffloadBackend {
 public:
     virtual ~OffloadBackend() = default;
     virtual RingConfig config() const = 0;
+    virtual Qualifiers qualifiers() const { return {}; } // not qualified unless a backend says so
     virtual Acquisition acquire_slot() = 0;
     virtual status::Error fill(Slot slot, ExpertId expert, const WeightsView& weights) = 0;
     virtual transport::Submission compute(Slot slot, const Compute& request) = 0;
