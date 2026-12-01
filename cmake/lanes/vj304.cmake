@@ -9,7 +9,7 @@ set_tests_properties(vj_test_sub4_quality_cpu PROPERTIES TIMEOUT 120)
 
 # The CLI half needs the plan adapter, exactly as tests/test_autopack_placement.cpp does.
 add_executable(vj_test_sub4_autopack tests/test_sub4_autopack.cpp cli/reference_plan.cpp)
-target_link_libraries(vj_test_sub4_autopack PRIVATE vj_placement)
+target_link_libraries(vj_test_sub4_autopack PRIVATE vj_placement vegajet_core vj_gpu_family)
 target_compile_options(vj_test_sub4_autopack PRIVATE ${VJ_WARN} -UNDEBUG)
 target_include_directories(vj_test_sub4_autopack PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME vj_test_sub4_autopack_cpu COMMAND vj_test_sub4_autopack)
