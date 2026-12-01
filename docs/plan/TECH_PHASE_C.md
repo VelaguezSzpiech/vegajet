@@ -1488,6 +1488,46 @@ Exact next step: C311-4/C311-5 — feed `plan_stages` from measured per-layer by
 `Pipeline` stage callbacks with real kernel calls, then run the rig job in §8.5 to measure `hop_us` p50/p99 and
 the ≤ 0.2 ms/tok added-latency acceptance. Real 10GbE across two boxes is still untested; loopback only.
 
+### 8.5.2 Done in branch `p/vj311c` (C311-5, C311-6; CPU only)
+
+The frozen engine (`models/ornith/ornith_gpu.cpp`) is not edited. A *stage* is the schema-2 IR graph itself:
+the whole model graph is cut at a layer boundary, each stage runs its graph on the CPU interpreter
+(`ir/cpu.cpp`) in its own thread, and the stages are connected by `pp::Link` (in-memory loopback and
+127.0.0.1 TCP) shipping the boundary hidden states as `Hidden` frames.
+
+- `core/pp/stage_graph.{hpp,cpp}` — `split_ir_graph`: contiguous layer blocks, renumbered Value/State/Weight
+  and Node IDs, per-stage weight/state sets, boundary values in wire order. Refuses an empty stage, a
+  layer-count mismatch, a value that would skip a stage (needs a two-hop message), a layer-less node between
+  layers, and a state shared across a cut. Each stage graph is `validate_graph`-checked before it is returned.
+- `core/pp/ir_stage.{hpp,cpp}` — `IrStagePipeline`: binds the whole-graph weights to per-stage IDs, runs
+  `interpret()` per stage and forwards the payload byte for byte. Frame layout is
+  `[boundary values][every graph input, in inputs order]`, so a stage forwards the per-request
+  tokens/positions/state effects later stages still need for RoPE without a second channel; the last stage publishes
+  `outputs` only. Tensors are raw F32/U32 bytes, which is why a two-stage run is bit-exact against a
+  single-graph run. `reference()` is that single-graph run; `hop_line()` prints `[pp] hop_us`.
+- `core/pp/pipeline.{hpp,cpp}` — `StageBytes` callback and `run_bytes()` (opaque payloads, same scheduling as
+  the F32 path), plus `hop_us` instrumentation inside the pipeline: `forward()` stamps the submit instant and
+  the receiving stage closes the interval when the frame becomes visible to it, so `hop_us_p50/p99/max` are
+  1 µs-bucketed samples (8.192 ms range plus an overflow tail) that do not depend on when the peer's
+  acknowledgement lands. Measured at the receiver, so every `pp::Link` backend reports hops the same way.
+- `core/pp/synth_model.hpp` — deterministic Dense (`llama`) and MoE (`qwen3_moe`, top-2 of 4) `ModelDesc`
+  fixtures with F32 tensors, lowered by the real `lower_model`, so the tests need no model file.
+- `cli/pp_stage.cpp` + target `vj_pp_stage` — `--fixture dense|moe --layers N --stages N --sequence N
+  --requests N --transport loopback|tcp --slots N|--sweep`; prints the bit-exact verdict per slot count, the
+  `[pp] hop_us p50/p99/max` line, per-stage compute time and throughput (`--sweep` = B ∈ 1,2,4).
+- `tests/test_pp_stage.cpp` — split refusals and shape (including a boundary value consumed twice in the next
+  stage, which must cross once); 2-stage and 3-stage bit-exact logits against the single-graph CPU reference
+  for dense and MoE over loopback and TCP; micro-batching keeps request order at 2 slots and the bytes are
+  identical to a 1-slot run; `hop_us` recorded (p50 > 0, p99 ≥ p50, max ≥ p99, `frames == (S-1)(B+1)`).
+- `ops/rig_jobs/MANUAL_RUN.sh` — the VJ-311 two-rig step stays a `skip`: the remaining acceptance (real
+  kernels, two boxes, 10GbE) needs the frozen engine or a GPU stage driver, and no one-box step is added
+  because `ir/gpu/exec.*` is a single-rank executor with no per-stage arena/hsaco path.
+
+Exact next step: C311-4 measured per-layer bytes → stage map, then either (a) the two-box rig run in §8.5 or
+(b) a one-box two-card step once a GPU stage driver exists (`bind()` each stage graph, one `gpu::Executor` per
+card, one `IrStagePipeline` link pair between them). C311-5's `hop_us` instrumentation and C311-6's 2-slot
+micro-batching are CPU-proven; the ≤ 0.2 ms/tok added-latency acceptance is still unmeasured.
+
 ### 8.6 Iteration loop
 
 Frame + executor on the in-memory transport (CPU, no sockets at all) → loopback TCP with synthetic tensors (CPU) →

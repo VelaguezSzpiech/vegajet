@@ -170,7 +170,7 @@ skip VJ-302 "suffix host seam wired and CPU-proven (--spec off|suffix|auto); the
 skip VJ-303 "SlimSpec head wired and CPU-proven (--spec slimspec, default off); needs a trained head sidecar (VJ303_HEAD) plus the hidden-state draft hook in models/ornith/ornith_gpu.cpp (frozen oracle) for the lossless/throughput A/B (see ops/rig_jobs/VJ-303.sh; job A runs the CPU checks)"
 skip VJ-306 "CPU promoter/ledger and AutoCut parity are tested; GPU transfer/decode adapter and real-model A/B remain pending (see ops/rig_jobs/VJ-306.sh)"
 skip VJ-308 "boot the Live USB image on the rig separately (ops/rig_jobs/VJ-308.sh); image build needs mkosi"
-skip VJ-311 "PP over 10GbE needs two rigs and the engine stage wiring (C311-5); CPU loopback tests cover the transport"
+skip VJ-311 "2-stage IR pipeline is CPU-proven (vj_pp_stage + test_pp_stage: bit-exact dense/MoE logits over loopback and TCP, [pp] hop_us p50/p99, 2-slot micro-batching); the rig acceptance needs two boxes over 10GbE and a GPU stage driver (ir/gpu/exec is single-rank with no per-stage hsaco), so the frozen engine is untouched"
 skip VJ-401 "hw:roce-nics — the 6 us 4 KiB allreduce needs two hosts with RoCEv2 NICs; the CPU half (verbs interface, MR cache, QP state machine, refusal paths) is proven by test_transport_roce, and ops/rig_jobs/VJ-401.sh holds the two-node job"
 skip VJ-309 "RADV hardware parity remains pending; see ops/rig_jobs/VJ-309.sh (lavapipe is CPU correctness only)"
 skip VJ-310 "hw:radeon-vii-windows: run ops/rig_jobs/VJ-310.ps1 locally on the owner Windows Radeon VII/Pro VII; native e2e engine and real KFD comparison/600s soak records required"

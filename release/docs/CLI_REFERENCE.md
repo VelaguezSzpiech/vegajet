@@ -451,6 +451,35 @@ GPU decode/serving integration, asynchronous DMA/repack, calibrated slack and pe
 
 Exit codes: 0 replay/help passed, 1 malformed arguments/config/trace, I/O error or invariant failure.
 
+## `vj_pp_stage` (CPU IR pipeline experiment)
+
+Pipeline-parallel (VJ-311) driver, **not** a `vegajet` subcommand and not GPU throughput evidence. It builds a
+deterministic synthetic Dense or MoE model, lowers it to the schema-2 IR graph, cuts the graph at layer
+boundaries (`split_ir_graph`), and runs one stage per thread on the CPU interpreter (`ir/cpu.cpp`). Stages are
+joined by `pp::Link`: in-memory loopback, or 127.0.0.1 sockets, shipping the boundary hidden states as `Hidden`
+frames. The frozen engine (`models/ornith/ornith_gpu.cpp`) is not involved.
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--fixture dense\|moe` | Synthetic family: `llama` (dense SwiGLU) or `qwen3_moe` (top-2 of 4 experts), default `dense`. |
+| `--layers N` | Transformer layers in the synthetic model, default 2. |
+| `--stages N` | Pipeline stages as contiguous layer blocks, default 2; `1 <= N <= layers`, split evenly, lower stages get the remainder. |
+| `--sequence N` | Tokens per request, default 4. |
+| `--requests N` | Micro-batches in one run, default 4. |
+| `--transport loopback\|tcp` | Link under test: the in-memory pair (default) or 127.0.0.1 TCP sockets. |
+| `--slots N` | Micro-batches in flight (link ring depth `1..64`), default 2. |
+| `--sweep` | Run slots 1, 2 and 4 and print throughput for each (the `B ∈ {1,2,4}` measurement). |
+| `--seed N` | Synthetic weight seed, default 1234. |
+| `--help` | Usage without building a model. |
+
+It prints the stage layer split, one `[pp] slots=.. requests=.. wall=.. throughput=..` line per slot count, the
+`[pp] hop_us p50=.. p99=.. max=.. frames=..` line (submit to visible at the peer, both links), per-stage compute
+time, and a `verdict:` line stating whether every request's logits are bit-exact against a single-graph CPU run.
+The linked emulation is one-way 50 µs plus 10 Gbit/s serialization, so the printed `hop_us` is the CPU-side
+emulated hop, not a measured 10GbE switch.
+
+Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mismatch, 2 usage error.
+
 ## Environment variables
 
 | Variable | Read by | Meaning |
