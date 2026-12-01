@@ -7,6 +7,7 @@
 #include "core/auto_defaults.hpp"
 #include "core/bench_json.hpp"
 #include "core/error_catalog.hpp"
+#include "core/gpu_select.hpp"
 #include "core/plan_report.hpp"
 #include "core/vj_error.hpp"
 #include "core/grid_planner.hpp"
@@ -298,6 +299,24 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
         if (!chunk_set) prefill_chunk = defaults.batch;
         if (!suffix_set && defaults.spec == "suffix") suffix_decode = true;
         if (dry_only) std::printf("  auto defaults (profile + RAM + GGUF metadata + planner):\n%s\n", autodef::format(defaults).c_str());
+    }
+    // The Ornith GPU engine runs tensor-parallel over every GPU the runtime can see (TP = visible count), so
+    // `--tp N` alone does not limit it: on a 3-card rig `bench --tp 2` ran TP=3 and recorded tp=2. With no
+    // explicit selection (--gpu / VJ_GPU_DEVICES unset or "all"), pin the selection to the first N cards; an
+    // explicit selection of a different size is reported, not overridden.
+    if (!dry_only && tp > 0) {
+        const char* env_sel = std::getenv(gpusel::kEnvVar);
+        gpusel::Selection cur;
+        std::string why;
+        if (env_sel == nullptr || (gpusel::parse(env_sel, cur, &why) && cur.all)) {
+            const std::string pinned = tp == 1 ? std::string("0") : "0-" + std::to_string(tp - 1);
+            setenv(gpusel::kEnvVar, pinned.c_str(), 1);
+            std::printf("[vegajet] --tp %u: using GPUs %s (set --gpu or VJ_GPU_DEVICES to choose others)\n", tp,
+                        pinned.c_str());
+        } else if (!cur.all && cur.indices.size() != tp) {
+            std::fprintf(stderr, "[vegajet] warning: GPU selection %s has %zu GPU(s) but --tp is %u; the engine runs "
+                                 "on the selected GPUs\n", env_sel, cur.indices.size(), tp);
+        }
     }
     LoadOptions opt;
     opt.gpus.assign(tp, GpuTarget{60, 800.0, 1.725, static_cast<uint64_t>(vram_gib * GiB)});
