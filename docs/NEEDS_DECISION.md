@@ -1,21 +1,24 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Owner Decision Queue
 
+> **2026-12-01:** the owner approved the recommended defaults for DEC-001..008. DEC-001 is applied by the
+> oracle-staging merge commit (frozen SHA-256 `d65a6aab…ceba5c`). DEC-009 (version bump location) is still open.
+
 Structured queue of currently open owner decisions. Each item includes a **Recommended Default** so the owner can review and approve all items in ~2 minutes.
 
 ## Quick-Approve Summary
 
 | ID | Topic | Recommended Default | Status |
 |---|---|---|---|
-| **DEC-001** | Frozen Oracle Batch (`models/ornith/ornith_gpu.cpp`) | **Option A:** Approve `oracle-staging` single-PR batch workflow | OPEN |
-| **DEC-002** | Rig Fan Policy | **Option A:** Host-managed fans + VegaJet thermal-abort guardrail | OPEN |
-| **DEC-003** | Card 45 Quarantine / Status | **Option C:** Keep in rotation, RAS/ECC deltas on every job (rig shows the card is sound; TP=2 failure was the split) | OPEN |
-| **DEC-004** | Release Tags Policy | **Option A:** Owner-only signed tags after `GATE_NIGHT.sh` pass | OPEN |
+| **DEC-001** | Frozen Oracle Batch (`models/ornith/ornith_gpu.cpp`) | **Option A:** Approve `oracle-staging` single-PR batch workflow | APPROVED 2026-12-01 (recommended default) |
+| **DEC-002** | Rig Fan Policy | **Option A:** Host-managed fans + VegaJet thermal-abort guardrail | APPROVED 2026-12-01 (recommended default) |
+| **DEC-003** | Card 45 Quarantine / Status | **Option C:** Keep in rotation, RAS/ECC deltas on every job (rig shows the card is sound; TP=2 failure was the split) | APPROVED 2026-12-01 (recommended default) |
+| **DEC-004** | Release Tags Policy | **Option A:** Owner-only signed tags after `GATE_NIGHT.sh` pass | APPROVED 2026-12-01 (recommended default) |
 | **DEC-009** | Version bump location | **Option A:** owner bumps `project(VERSION)` in the tag commit | OPEN |
-| **DEC-005** | Merge to `main` Criteria | **Option A:** Full CI + privacy + oracle freeze + cross-vendor review + rig smoke | OPEN |
-| **DEC-006** | Draft PR #9 (`VJ-207` AutoCut Contract rev 3) | **Option A:** Approve rev 3 (`q(p)` curve input) and mark PR #9 ready | OPEN |
-| **DEC-007** | Draft PR #10 (`VJ-209` `WeightsView` Contract rev 3) | **Option A:** Approve rev 3 (biases + activation clamp) and wire `FfnOptions` in PR #8 | OPEN |
-| **DEC-008** | CI Strictness, glibc Floor & `VJ-102` Hygiene | **Option A:** Flip `continue-on-error` off after first TheRock green; keep glibc 2.35 floor; run `HYGIENE_OWNER_CHECKLIST.md` | OPEN |
+| **DEC-005** | Merge to `main` Criteria | **Option A:** Full CI + privacy + oracle freeze + cross-vendor review + rig smoke | APPROVED 2026-12-01 (recommended default) |
+| **DEC-006** | Draft PR #9 (`VJ-207` AutoCut Contract rev 3) | **Option A:** Approve rev 3 (`q(p)` curve input) and mark PR #9 ready | APPROVED 2026-12-01 (recommended default) |
+| **DEC-007** | Draft PR #10 (`VJ-209` `WeightsView` Contract rev 3) | **Option A:** Approve rev 3 (biases + activation clamp) and wire `FfnOptions` in PR #8 | APPROVED 2026-12-01 (recommended default) |
+| **DEC-008** | CI Strictness, glibc Floor & `VJ-102` Hygiene | **Option A:** Flip `continue-on-error` off after first TheRock green; keep glibc 2.35 floor; run `HYGIENE_OWNER_CHECKLIST.md` | APPROVED 2026-12-01 (recommended default) |
 
 > **Fast approval:** Reply with `Approve DEC-001..008 defaults` (or override individual IDs, e.g., `DEC-002: Option B`).
 

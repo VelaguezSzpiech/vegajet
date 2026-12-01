@@ -43,6 +43,8 @@
 
 #include "core/spec_engine.hpp"
 #include "core/spec_replay.hpp"
+#include "core/spec_suffix_wire.hpp"
+#include "core/slim_spec_config.hpp"
 #include "core/mtp_draft.hpp"
 #include "core/prefill_sched.hpp"
 
@@ -94,6 +96,10 @@ namespace {
 constexpr uint32_t kMaxSpecBatch   = 16;  // speculative verify M <= 16 (bounded by kGdnRingSlots - 1)
 constexpr uint32_t kGdnRingSlots   = 17;  // == VJ_GDN_RING_SLOTS in the kernels: verify batches of up to 16 tokens
 constexpr uint32_t kVocabBlocks    = 240;
+
+using ServeVerifySlotFn = std::function<std::vector<int32_t>(
+    uint32_t slot, uint32_t position, const std::vector<int32_t>& tokens, uint32_t n_draft, bool fresh)>;
+thread_local ServeVerifySlotFn* g_tls_verify_slot_sink = nullptr;
 
 struct Q8WeightDev {
     uint64_t qs_va = 0;
@@ -993,6 +999,21 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
     const treewy::Options treewy_opt = treewy::Options::from_env();
     opt.treewy = treewy_opt.enabled;
     OrnithBenchMetrics res{};
+    // VJ-206 (default off): AutoCut route mask percentage 0..90. When unset or 0, zero paths change.
+    double autocut_p = 0.0;
+    if (const char* ac_env = std::getenv("VJ_AUTOCUT_P"); ac_env && ac_env[0]) {
+        char* ac_end = nullptr;
+        const double pct = std::strtod(ac_env, &ac_end);
+        if (*ac_end || !std::isfinite(pct) || pct < 0.0 || pct > 90.0) {
+            res.error = "VJ_AUTOCUT_P must be 0..90 (percent of routed experts masked)";
+            return res;
+        }
+        autocut_p = pct;
+    }
+    // VJ-204 (default off): env-gated full-layer boundary trace directory.
+    const char* trace_dir_env = std::getenv("VEGAJET_TRACE_DIR");
+    const std::string trace_dir = (trace_dir_env && trace_dir_env[0]) ? std::string(trace_dir_env) : std::string();
+    const bool trace_on = !trace_dir.empty();
     // Lever 4: process selection is immutable for the lifetime of the cache.
     kvq::DeviceFormat l4_format = kvq::DeviceFormat::Q8;
     const char* l4_quant_env = std::getenv("VEGAJET_KV_QUANT");
@@ -1656,6 +1677,14 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
 
     std::vector<LayerWeightsDev> layers[kfd::kMaxGpus];
     for (size_t g = 0; g < N; ++g) layers[g].resize(48);
+    // VJ-206: precompute per-layer expert masks when VJ_AUTOCUT_P > 0 (default 0/off = empty).
+    uint32_t autocut_cut_k = 0u;
+    if (autocut_p > 0.0 && hp.n_expert > hp.n_expert_used) {
+        autocut_cut_k = std::min<uint32_t>(
+            hp.n_expert - hp.n_expert_used,
+            static_cast<uint32_t>(std::lround((autocut_p / 100.0) * static_cast<double>(hp.n_expert))));
+    }
+    std::vector<uint32_t> autocut_masked[48];
     const auto all_D_rows = iota_range(0, D);
     const uint32_t max_batch = std::max<uint32_t>(128u, opt.prefill_chunk);
     const uint64_t arena_cap_bytes = static_cast<uint64_t>(30.5 * 1073741824.0);
@@ -1776,6 +1805,25 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                                             (w->row_stride_bytes + (w->cols / 32u) * 4u);
             }
             if (!upload_f32_as_f16(rt, g, f, p + "ffn_gate_inp.weight", lw.w_router_f16_va, &res.error)) return res;
+            if (g == 0 && autocut_cut_k > 0u) {
+                const GgufTensorInfo* rti = f.tensor(p + "ffn_gate_inp.weight");
+                const float* rw = rti ? reinterpret_cast<const float*>(f.tensor_data(*rti)) : nullptr;
+                const uint32_t ne = hp.n_expert;
+                if (!rw || rti->ne[0] != D || rti->ne[1] != ne) {
+                    res.error = "VJ_AUTOCUT_P: unexpected shape for " + p + "ffn_gate_inp.weight";
+                    return res;
+                }
+                std::vector<std::pair<double, uint32_t>> norms(ne);
+                for (uint32_t e = 0; e < ne; ++e) {
+                    const float* row = rw + static_cast<size_t>(e) * D;
+                    double s2 = 0.0;
+                    for (uint32_t c = 0; c < D; ++c) { const double v = row[c]; s2 += v * v; }
+                    norms[e] = {s2, e};
+                }
+                std::sort(norms.begin(), norms.end());
+                autocut_masked[il].reserve(autocut_cut_k);
+                for (uint32_t k = 0; k < autocut_cut_k; ++k) autocut_masked[il].push_back(norms[k].second);
+            }
             if (!upload_f32_rows(rt, g, f, p + "ffn_gate_inp_shexp.weight", nullptr, lw.w_sh_gate_va, &res.error)) return res;
             if (!upload_fused_q4a8_tcc(rt, g, f, {
                     {p + "ffn_gate_shexp.weight", iota_range(local_ff_off[g], local_ff_r[g])},
@@ -2045,6 +2093,11 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             std::printf("\n");
             std::fflush(stdout);
         }
+    }
+    if (autocut_cut_k > 0u) {
+        std::printf("[ornith::autocut] VJ_AUTOCUT_P=%.2f%% -> masking %u/%u routed experts/layer before top-8\n",
+                    autocut_p, autocut_cut_k, hp.n_expert);
+        std::fflush(stdout);
     }
 
     if (fwht_dense) {
@@ -3101,11 +3154,23 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
     const std::vector<uint32_t>* batch_pos = nullptr;
     bool live_slot_prefill=false; // L6: scratch state and rebased KV during prompt ingestion
     const std::vector<uint32_t>* batch_kv_slots = nullptr; // L6 live physical KV segments
+    uint32_t trace_step_idx = 0u;
     auto step_batch = [&](const std::vector<int32_t>& toks, uint32_t pos0,
                           bool use_wy, bool use_ring, bool compute_logits,
                           bool capture_dflash_taps = false, bool capture_routes = false) -> std::vector<int32_t> {
         const uint32_t M = static_cast<uint32_t>(toks.size());
         const bool batch_rows = (batch_pos != nullptr);
+        // Defensive entry bounds guards: M==0 underflows (M-1), M>max_batch overflows S[g] scratch,
+        // M>1024 overflows io_toks_host (+4096 into io_arg_val_host), and pos0+M>max_ctx overflows KV caches.
+        VJ_CHECK(M > 0u && M <= max_batch && M <= 1024u);
+        VJ_CHECK(!use_ring || (M <= kMaxSpecBatch && !raw_only_vram));
+        if (!batch_rows) {
+            VJ_CHECK(static_cast<uint64_t>(pos0) + M <= opt.max_ctx);
+        }
+        if (compute_logits) {
+            const uint32_t voc_m_chk = batch::last_row_logits(compute_logits, use_ring, batch_rows, M) ? 1u : M;
+            VJ_CHECK(voc_m_chk <= kMaxSpecBatch);
+        }
         const bool verify_fast = N == 3u && use_ring && M >= 2u && M <= 16u && !(std::getenv("VEGAJET_VERIFY_FAST") && std::getenv("VEGAJET_VERIFY_FAST")[0] == '0');  // default ON since W11 (+3.0% Hybrid, 129/129)
         const bool verify_n3 = N == 3u && (std::getenv("VEGAJET_VERIFY_N3") && std::getenv("VEGAJET_VERIFY_N3")[0] == '1');
         const bool profile_requested = (std::getenv("VEGAJET_VERIFY_PROFILE") && std::getenv("VEGAJET_VERIFY_PROFILE")[0] == '1');
@@ -3198,6 +3263,33 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         }
         disp += 2u;
         st_mark(kStInput, -1);
+
+        // VJ-204 (default off): per-layer boundary trace directory and rank-0 capture helpers.
+        std::string trace_step_dir;
+        if (trace_on) {
+            char step_buf[32];
+            std::snprintf(step_buf, sizeof(step_buf), "step_%04u", trace_step_idx++);
+            trace_step_dir = trace_dir + "/" + step_buf;
+            std::error_code tec;
+            std::filesystem::create_directories(trace_step_dir, tec);
+            VJ_CHECK(!tec);
+            VJ_CHECK(submit_all() && wait_all());
+            std::string terr;
+            {
+                std::ofstream tf(trace_step_dir + "/toks.bin", std::ios::binary);
+                tf.write(reinterpret_cast<const char*>(toks.data()), static_cast<std::streamsize>(M * sizeof(int32_t)));
+                VJ_CHECK(tf.good());
+            }
+            VJ_CHECK(write_vram_bin(rt, 0, S[0].h_va, static_cast<uint64_t>(M) * D * 4ULL, trace_step_dir + "/h_in.bin", &terr));
+            VJ_CHECK(write_vram_bin(rt, 0, S[0].x_norm_va, static_cast<uint64_t>(M) * D * 4ULL, trace_step_dir + "/l00_x_in_norm.bin", &terr));
+        }
+        auto trace_dump = [&](const std::string& fname, uint64_t va, uint64_t bytes) {
+            std::string terr;
+            VJ_CHECK(write_vram_bin(rt, 0, va, bytes, trace_step_dir + "/" + fname, &terr));
+        };
+        auto trace_sync = [&]() {
+            VJ_CHECK(submit_all() && wait_all());
+        };
 
         const bool use_pf_dot8 = (opt.prefill_dot8 && !use_ring && M >= 64u && K[0].pf_q8_to_q4 != nullptr);
         const bool use_pf_dot8_dense = (use_pf_dot8 && opt.dot8_scope != 2u);
@@ -3467,7 +3559,24 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         for (size_t g = 0; g < N; ++g) l4_super_ready &= K[g].m1_gqa_super_kvq != nullptr;
         const char* l4_tile = std::getenv("VEGAJET_AR_TILE_PIPE");
         l4_super_ready &= !(l4_tile && std::strcmp(l4_tile, "force") == 0);
-        const bool use_m1_super = ((!l4_on || l4_super_ready) && !live_slot_prefill && !expert_offload && !batch_rows && !wire_requested && ab_enable_super && !golden_cap_on && M == 1u && !ab_w64 && !ab_f2_front && !ab_b2_back &&
+        const char* swg_env_pre = std::getenv("VEGAJET_SUPER_WGS");
+        const uint32_t swg_val_pre = (swg_env_pre && std::atoi(swg_env_pre) >= 192 && std::atoi(swg_env_pre) <= 240)
+                                     ? static_cast<uint32_t>(std::atoi(swg_env_pre)) : 240u;
+        const char* q3_fast_pre = std::getenv("VEGAJET_MOE_Q3_FAST");
+        const bool q3_fast_on_pre = !(q3_fast_pre && q3_fast_pre[0] == '0');
+        bool super_gu_valid = true;
+        for (size_t g = 0; g < N && super_gu_valid; ++g) {
+            for (uint32_t il = 0; il < 48u; ++il) {
+                const auto& lw = layers[g][il];
+                if (lw.w_gu_iq2s_va == 0u) {
+                    const bool q3_ok = q3_fast_on_pre && (swg_val_pre == 240u) && K[g].m1_moe_super_q3 &&
+                                       (lw.w_gu_d8_w_va != 0ULL) && (lw.gu_d8_w_stride == 2304u);
+                    if (!q3_ok) { super_gu_valid = false; break; }
+                }
+            }
+        }
+        const bool use_m1_super = (super_gu_valid && !trace_on && autocut_cut_k == 0u &&
+                                   (!l4_on || l4_super_ready) && !live_slot_prefill && !expert_offload && !batch_rows && !wire_requested && ab_enable_super && !golden_cap_on && M == 1u && !ab_w64 && !ab_f2_front && !ab_b2_back &&
                                    opt.fuse_moe_router && opt.fuse_moe_back && opt.gdn_splitv && !opt.gdn_splitv8 &&
                                    !opt.ab_no_prepush && !opt.ar_wire_int8 && !opt.spec_flash &&
                                    !ar_ts_on && !st_on && !tap_on && !capture_dflash_taps &&
@@ -3482,6 +3591,7 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         // Historical plain AcceptMoE bypasses approximation for eligible M=2..8: keep super-order
         // router arithmetic (including row 0) in both AcceptMoE modes.
         const bool ring_super_order = ((use_ring && M>=2u) || batch_rows || (live_slot_prefill && M==1u)) && M <= 8u &&
+                                      !trace_on && autocut_cut_k == 0u &&
                                       !l4_on && !wire_requested && ab_enable_super && !ab_w64 && !ab_f2_front && !ab_b2_back &&
                                       opt.fuse_moe_router && opt.fuse_moe_back && opt.gdn_splitv && !opt.gdn_splitv8 &&
                                       !opt.ab_no_prepush && !opt.ar_wire_int8 && !opt.spec_flash &&
@@ -3764,8 +3874,9 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                 gcap_sync();
                 gcap_dump("gdn_xq8", S[0].x_q8_va, static_cast<uint64_t>(M) * D);
                 gcap_dump("gdn_xds", S[0].x_ds_va, static_cast<uint64_t>(M) * (D / 32u) * 8ULL);
-                gcap_dump("gdn_conv_in", S[0].gdn_conv_ring_va[0] + static_cast<uint64_t>(conv_head) * 3ULL * 6144ULL * 4ULL, 3ULL * 6144ULL * 4ULL);
-                const uint64_t s_lb = 32ULL * 128ULL * 128ULL * 4ULL;
+                const uint64_t c_slot_b = 3ULL * static_cast<uint64_t>(gdn_conv_dim[0]) * 4ULL;
+                gcap_dump("gdn_conv_in", S[0].gdn_conv_ring_va[0] + static_cast<uint64_t>(conv_head) * c_slot_b, c_slot_b);
+                const uint64_t s_lb = static_cast<uint64_t>(gdn_nv[0]) * hp.ssm_state * hp.ssm_state * 4ULL;
                 const uint64_t s_in = opt.spec_gdn ? S[0].spec_gdn_s_slot_va[spec_gdn_active]
                                                    : (S[0].gdn_ssm_ring_va[0] + static_cast<uint64_t>(ring_head) * s_lb);
                 gcap_dump("gdn_ssm_in", s_in, s_lb);
@@ -3775,9 +3886,23 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                 gcap_dump("gqa_xq8", S[0].x_q8_va, static_cast<uint64_t>(M) * D);
                 gcap_dump("gqa_xds", S[0].x_ds_va, static_cast<uint64_t>(M) * (D / 32u) * 8ULL);
                 if (pos0 > 0u) {
-                    gcap_dump("gqa_k_cache", S[0].attn_k_cache_va[attn_idx], static_cast<uint64_t>(pos0) * 272ULL);
-                    gcap_dump("gqa_v_cache", S[0].attn_v_cache_va[attn_idx], static_cast<uint64_t>(pos0) * 272ULL);
+                    const uint64_t kv_row_b = static_cast<uint64_t>(gqa_nkv[0]) * 272ULL;
+                    gcap_dump("gqa_k_cache", S[0].attn_k_cache_va[attn_idx], static_cast<uint64_t>(pos0) * kv_row_b);
+                    gcap_dump("gqa_v_cache", S[0].attn_v_cache_va[attn_idx], static_cast<uint64_t>(pos0) * kv_row_b);
                 }
+            }
+            if (trace_on && layers[0][il].is_gdn) {
+                trace_sync();
+                char lbuf[16];
+                std::snprintf(lbuf, sizeof(lbuf), "l%02u_", il);
+                const uint64_t c_slot_b = 3ULL * static_cast<uint64_t>(gdn_conv_dim[0]) * 4ULL;
+                trace_dump(std::string(lbuf) + "gdn_conv_pre.bin",
+                           S[0].gdn_conv_ring_va[gdn_idx] + static_cast<uint64_t>(conv_head) * c_slot_b, c_slot_b);
+                const uint64_t s_lb = static_cast<uint64_t>(gdn_nv[0]) * hp.ssm_state * hp.ssm_state * 4ULL;
+                const uint64_t s_in = opt.spec_gdn
+                    ? (S[0].spec_gdn_s_slot_va[spec_gdn_active] + static_cast<uint64_t>(gdn_idx) * s_lb)
+                    : (S[0].gdn_ssm_ring_va[gdn_idx] + static_cast<uint64_t>(ring_head) * s_lb);
+                trace_dump(std::string(lbuf) + "gdn_ssm_pre.bin", s_in, s_lb);
             }
             if (layers[0][il].is_gdn) {
                 const uint32_t gi = gdn_idx++;
@@ -3992,7 +4117,9 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                                         : ((skv_span <= 3840u) ? 64u
                                         : ((skv_span <= 7680u) ? 128u : 256u));
                 const uint32_t skv_nc   = std::max<uint32_t>(1u, (skv_span + skv_cl - 1u) / skv_cl);
-                const bool use_auto_splitkv = (!wire_requested && !ab_no_splitkv && !opt.spec_flash && skv_nc > 1u &&
+                // spec_fl_part_o_va / spec_fl_part_ml_va are allocated for kMaxSpecBatch rows and 60 chunks.
+                const bool use_auto_splitkv = (!wire_requested && !ab_no_splitkv && !opt.spec_flash &&
+                                               skv_nc > 1u && skv_nc <= 60u && M <= kMaxSpecBatch &&
                                                (use_ring ? M <= 16u : M < 16u) && K[0].flash_skv_p1 != nullptr);
                 const bool fuse_attn_m1 = (!l4_on && !wire_requested && !ab_no_fused_attn && M == 1u && !opt.spec_flash && !use_auto_splitkv &&
                                            reps_of(4u) == 1u && reps_of(5u) == 1u && K[0].attn_prep_flash_m1 != nullptr);
@@ -4175,7 +4302,10 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                                                     K[g].pf_fa2_codex != nullptr && n_q_local == 16u && n_kv_local == 1u);
                         VJ_CHECK(rt.enqueue_kernel(g, *(use_codex_fa2 ? K[g].pf_fa2_codex : K[g].pf_fa2), fa2_gx, n_kv_local, 1, 256, 1, 1, &fka_fa2, sizeof(fka_fa2), true));
                     } else if (!wire_requested && opt.spec_flash && K[g].spec_flash_part && fa2_non_straddle &&
-                               (n_q_local == n_kv_local * 16u) && (use_ring ? M <= 16u : M < 16u)) {
+                               (n_q_local == n_kv_local * 16u) && M <= kMaxSpecBatch &&
+                               (use_ring ? M <= 16u : M < 16u) &&
+                               ((pos0 + M + ((pos0 + M <= 1920u) ? 32u : ((pos0 + M <= 3840u) ? 64u : ((pos0 + M <= 7680u) ? 128u : 256u))) - 1u) /
+                                ((pos0 + M <= 1920u) ? 32u : ((pos0 + M <= 3840u) ? 64u : ((pos0 + M <= 7680u) ? 128u : 256u)))) <= 60u) {
                         const uint32_t span = pos0 + M;
                         const uint32_t chunk_len = (span <= 1920u) ? 32u : ((span <= 3840u) ? 64u : ((span <= 7680u) ? 128u : 256u));
                         const uint32_t n_chunks  = std::max<uint32_t>(1u, (span + chunk_len - 1u) / chunk_len);
@@ -4226,21 +4356,55 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             }
 
             const bool ep_pushed_attn = (N == 2 && !opt.ab_no_prepush && M <= 16u && !ar_ts_on && !opt.ar_wire_int8 && !(opt.prefill_ar_int8 && !use_ring && M >= 64u));
+            if (trace_on) {
+                trace_sync();
+                char lbuf[16];
+                std::snprintf(lbuf, sizeof(lbuf), "l%02u_", il);
+                trace_dump(std::string(lbuf) + "mixer_partial.bin", S[0].partial_va, static_cast<uint64_t>(M) * D * 4ULL);
+                if (layers[0][il].is_gdn) {
+                    const uint32_t gi_cur = gdn_idx - 1u;
+                    const uint32_t c_out_slot = (conv_head + 1u) % kGdnRingSlots;
+                    const uint64_t c_slot_b = 3ULL * static_cast<uint64_t>(gdn_conv_dim[0]) * 4ULL;
+                    trace_dump(std::string(lbuf) + "gdn_conv_post.bin",
+                               S[0].gdn_conv_ring_va[gi_cur] + static_cast<uint64_t>(c_out_slot) * c_slot_b, c_slot_b);
+                    const uint64_t s_lb = static_cast<uint64_t>(gdn_nv[0]) * hp.ssm_state * hp.ssm_state * 4ULL;
+                    const uint64_t s_post = (opt.spec_gdn && use_ring)
+                        ? (S[0].spec_gdn_s_slot_va[1u - spec_gdn_active] + static_cast<uint64_t>(gi_cur) * s_lb)
+                        : (opt.spec_gdn
+                            ? (S[0].spec_gdn_s_slot_va[spec_gdn_active] + static_cast<uint64_t>(gi_cur) * s_lb)
+                            : (S[0].gdn_ssm_ring_va[gi_cur] + static_cast<uint64_t>(ring_head) * s_lb));
+                    trace_dump(std::string(lbuf) + "gdn_ssm_post.bin", s_post, s_lb);
+                }
+            }
             if (golden_cap_on && il == 0u) {
                 gcap_sync();
-                gcap_dump("gdn_qkv_gab", S[0].gdn_qkv_gab_va, static_cast<uint64_t>(M) * 10304ULL * 4ULL);
-                gcap_dump("gdn_mid_q8", S[0].mid_q8_va, static_cast<uint64_t>(M) * 4096ULL);
-                gcap_dump("gdn_mid_ds", S[0].mid_ds_va, static_cast<uint64_t>(M) * 128ULL * 8ULL);
+                const uint64_t gdn_qkv_row_e = std::max<uint64_t>(10304ULL, gdn_qkv_stride[0]);
+                const uint64_t mid_cols0 = std::max<uint64_t>(
+                    static_cast<uint64_t>(gdn_nv[0]) * hp.ssm_state,
+                    static_cast<uint64_t>(gqa_nq[0]) * 256ULL);
+                const uint64_t mid_q8_e = std::max<uint64_t>(4096ULL, mid_cols0);
+                const uint64_t mid_ds_b = std::max<uint64_t>(128ULL, mid_cols0 / 32u) * 8ULL;
+                gcap_dump("gdn_qkv_gab", S[0].gdn_qkv_gab_va, static_cast<uint64_t>(M) * gdn_qkv_row_e * 4ULL);
+                gcap_dump("gdn_mid_q8", S[0].mid_q8_va, static_cast<uint64_t>(M) * mid_q8_e);
+                gcap_dump("gdn_mid_ds", S[0].mid_ds_va, static_cast<uint64_t>(M) * mid_ds_b);
                 gcap_dump("gdn_partial_out", S[0].partial_va, static_cast<uint64_t>(M) * D * 4ULL);
             }
             if (golden_cap_on && il == golden_gqa_il) {
                 gcap_sync();
-                gcap_dump("gqa_qkv", S[0].attn_qkv_va, static_cast<uint64_t>(M) * 8704ULL * 4ULL);
-                gcap_dump("gqa_mid_q8", S[0].mid_q8_va, static_cast<uint64_t>(M) * 4096ULL);
-                gcap_dump("gqa_mid_ds", S[0].mid_ds_va, static_cast<uint64_t>(M) * 128ULL * 8ULL);
+                const uint64_t gqa_qkv_row_e = std::max<uint64_t>(
+                    8704ULL, static_cast<uint64_t>(gqa_nq[0]) * 512ULL + 2ULL * gqa_nkv[0] * 256ULL);
+                const uint64_t mid_cols0 = std::max<uint64_t>(
+                    static_cast<uint64_t>(gdn_nv[0]) * hp.ssm_state,
+                    static_cast<uint64_t>(gqa_nq[0]) * 256ULL);
+                const uint64_t mid_q8_e = std::max<uint64_t>(4096ULL, mid_cols0);
+                const uint64_t mid_ds_b = std::max<uint64_t>(128ULL, mid_cols0 / 32u) * 8ULL;
+                gcap_dump("gqa_qkv", S[0].attn_qkv_va, static_cast<uint64_t>(M) * gqa_qkv_row_e * 4ULL);
+                gcap_dump("gqa_mid_q8", S[0].mid_q8_va, static_cast<uint64_t>(M) * mid_q8_e);
+                gcap_dump("gqa_mid_ds", S[0].mid_ds_va, static_cast<uint64_t>(M) * mid_ds_b);
                 gcap_dump("gqa_partial_out", S[0].partial_va, static_cast<uint64_t>(M) * D * 4ULL);
             }
-            const bool fuse_front = !golden_cap_on && opt.fuse_moe_router && M == 1u && layers[0][il].w_sh_gu.cols == D &&
+            const bool fuse_front = !golden_cap_on && !trace_on && autocut_cut_k == 0u &&
+                                    opt.fuse_moe_router && M == 1u && layers[0][il].w_sh_gu.cols == D &&
                                     33u + (layers[0][il].w_sh_gu.rows + 7u) / 8u <= 240u;
             bool n3_front_ready = verify_n3;
             for (size_t g = 0; g < N && n3_front_ready; ++g)
@@ -4269,6 +4433,13 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                 for (size_t g = 0; g < N; ++g) pan_w[g] = layers[g][il].post_attn_norm_va;
                 enq_p2p_ar_rms(il * 2u, pan_w, 1u, ep_pushed_attn);
                 st_mark(kStAr, -1);
+            }
+            if (trace_on) {
+                trace_sync();
+                char lbuf[16];
+                std::snprintf(lbuf, sizeof(lbuf), "l%02u_", il);
+                trace_dump(std::string(lbuf) + "h_mid.bin", S[0].h_va, static_cast<uint64_t>(M) * D * 4ULL);
+                trace_dump(std::string(lbuf) + "post_attn_norm.bin", S[0].x_norm_va, static_cast<uint64_t>(M) * D * 4ULL);
             }
             if (golden_cap_on && il == 0u) {
                 gcap_sync();
@@ -4437,6 +4608,20 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                 }
                 st_mark(kStRouter, static_cast<int>(g));
 
+                // VJ-206 (default off): apply AutoCut route mask before top-8 routing when VJ_AUTOCUT_P > 0.
+                if (autocut_cut_k > 0u && !autocut_masked[il].empty()) {
+                    VJ_CHECK(rt.submit_batch(g) && rt.wait_idle(g));
+                    const uint32_t ne = hp.n_expert;
+                    std::vector<float> rlog(static_cast<size_t>(M) * ne);
+                    VJ_CHECK(rt.download_from_vram(g, rlog.data(), S[g].router_log_va, rlog.size() * sizeof(float)));
+                    for (uint32_t m = 0; m < M; ++m) {
+                        for (uint32_t ce : autocut_masked[il]) {
+                            rlog[static_cast<size_t>(m) * ne + ce] = -1e9f;
+                        }
+                    }
+                    VJ_CHECK(rt.upload_to_vram(g, S[g].router_log_va, rlog.data(), rlog.size() * sizeof(float)));
+                }
+
                 struct RTopKA { uint64_t lin, tids, tw; uint32_t M; };
                 RTopKA rtka{S[g].router_log_va, S[g].top_ids_va, S[g].top_w_va, M};
                 if (accept_moe_on && (use_ring || (am_legacy_prefill && !batch_rows)) && M >= 2u && !ring_super_order && !am_commit) {
@@ -4525,7 +4710,9 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                                            gu_off_va, gu_cnt_va, gu_sms_va, S[g].moe_q8_va, S[g].moe_d_va,
                                            S[g].pf_gu_queue_va, lff_g, D, lw.gu_d8_w_stride, lw.gu_d8_s_stride};
                         VJ_CHECK(rt.enqueue_kernel(g, *K[g].pf_gu_dot8, 240u * 256u, 1, 1, 256, 1, 1, &gt, sizeof(gt), true));
-                    } else if (lw.w_gu_d8_w_va != 0u && lw.w_gu_iq2s_va == 0u && (K[g].moe_gu_q3 || K[g].moe_gu_d8)) {
+                    } else if (lw.w_gu_d8_w_va != 0u && lw.w_gu_iq2s_va == 0u &&
+                               ((lw.gu_d8_w_stride == 2304u && K[g].moe_gu_q3 != nullptr) ||
+                                (lw.gu_d8_w_stride != 2304u && K[g].moe_gu_d8 != nullptr))) {
                         const kfd::LoadedKernel& gu_k = (verify_fast && lw.gu_d8_w_stride == 2304u && K[g].verify_gu_q3_pair)
                             ? *K[g].verify_gu_q3_pair
                             : ((lw.gu_d8_w_stride == 2304u && K[g].moe_gu_q3)
@@ -4536,6 +4723,7 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                                          S[g].moe_q8_va, S[g].moe_d_va, M, lff_g, lw.gu_d8_w_stride, lw.gu_d8_s_stride};
                         VJ_CHECK(rt.enqueue_kernel(g, gu_k, 8u * (lff_g / 32u) * 256u, M, 1, 256, 1, 1, &gd8, sizeof(gd8), true));
                     } else if (use_pf_dot8_moe && K[g].pf_gu_d8 && lff_g % 64u == 0u) {
+                        VJ_CHECK(lw.w_gu_iq2s_va != 0u);
                         struct GuTKA { uint64_t wgu, xq4, xds4, off, cnt, sms, mq, md, mq4, mds4, queue; uint32_t lff, D; };
                         const GuTKA gt{lw.w_gu_iq2s_va, S[g].pf_xq4_va, S[g].pf_xds4_va, gu_off_va, gu_cnt_va, gu_sms_va,
                                        S[g].moe_q8_va, S[g].moe_d_va,
@@ -4544,12 +4732,14 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                                        S[g].pf_gu_queue_va, lff_g, D};
                         VJ_CHECK(rt.enqueue_kernel(g, *K[g].pf_gu_d8, 240u * 256u, 1, 1, 256, 1, 1, &gt, sizeof(gt), true));
                     } else if (use_pf_gu_iq_lds32 && K[g].pf_gu_iq_lds32) {
+                        VJ_CHECK(lw.w_gu_iq2s_va != 0u);
                         // Diagnostic 32-row x 64-token tile: one decode feeds 32 routed tokens (two passes).
                         struct GuTKA { uint64_t wgu, xq, xds, off, cnt, sms, mq, md, queue; uint32_t lff, D; };
                         const GuTKA gt{lw.w_gu_iq2s_va, S[g].x_q8_va, S[g].x_ds_va, gu_off_va, gu_cnt_va, gu_sms_va,
                                        S[g].moe_q8_va, S[g].moe_d_va, S[g].pf_gu_queue_va, lff_g, D};
                         VJ_CHECK(rt.enqueue_kernel(g, *K[g].pf_gu_iq_lds32, 240u * 256u, 1, 1, 256, 1, 1, &gt, sizeof(gt), true));
                     } else if (use_pf_gu_iq_lds64 && K[g].pf_gu_iq_lds64) {
+                        VJ_CHECK(lw.w_gu_iq2s_va != 0u);
                         // The requested single 64x64x64 work item: 64 rows x 64 tokens, 512 threads, one
                         // decode per weight consumed by all 64 tokens.
                         struct GuTKA { uint64_t wgu, xq, xds, off, cnt, sms, mq, md, queue; uint32_t lff, D; };
@@ -4557,11 +4747,13 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                                        S[g].moe_q8_va, S[g].moe_d_va, S[g].pf_gu_queue_va, lff_g, D};
                         VJ_CHECK(rt.enqueue_kernel(g, *K[g].pf_gu_iq_lds64, 240u * 512u, 1, 1, 512, 1, 1, &gt, sizeof(gt), true));
                     } else if (K[g].pf_gu && S[g].pf_gu_queue_va != 0u && lff_g % 64u == 0u) {
+                        VJ_CHECK(lw.w_gu_iq2s_va != 0u);
                         struct GuTKA { uint64_t wgu, xq, xds, off, cnt, sms, mq, md, queue; uint32_t lff, D; };
                         const GuTKA gt{lw.w_gu_iq2s_va, S[g].x_q8_va, S[g].x_ds_va, gu_off_va, gu_cnt_va, gu_sms_va,
                                        S[g].moe_q8_va, S[g].moe_d_va, S[g].pf_gu_queue_va, lff_g, D};
                         VJ_CHECK(rt.enqueue_kernel(g, *K[g].pf_gu, 240u * 256u, 1, 1, 256, 1, 1, &gt, sizeof(gt), true));
                     } else {
+                        VJ_CHECK(lw.w_gu_iq2s_va != 0u);
                         struct GuGrpKA { uint64_t wgu, xq, xds, off, cnt, sms, mq, md; uint32_t lff; };
                         GuGrpKA ggka{lw.w_gu_iq2s_va, S[g].x_q8_va, S[g].x_ds_va,
                                      gu_off_va, gu_cnt_va, gu_sms_va,
@@ -4630,7 +4822,9 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                     }
                     st_mark(kStDown, static_cast<int>(g));
                 } else {
-                    if (lw.w_gu_d8_w_va != 0u && K[g].moe_gu_d8) {
+                    if (lw.w_gu_d8_w_va != 0u &&
+                        ((lw.gu_d8_w_stride == 2304u && K[g].moe_gu_q3 != nullptr) ||
+                         (lw.gu_d8_w_stride != 2304u && K[g].moe_gu_d8 != nullptr))) {
                         const kfd::LoadedKernel& gu_k = (verify_fast && lw.gu_d8_w_stride == 2304u && K[g].verify_gu_q3_pair)
                             ? *K[g].verify_gu_q3_pair
                             : ((lw.gu_d8_w_stride == 2304u && K[g].moe_gu_q3)
@@ -4750,9 +4944,17 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             uint64_t next_w_arr[kfd::kMaxGpus] = {};
             for (size_t g = 0; g < N; ++g)
                 next_w_arr[g] = (il + 1u < 48u) ? layers[g][il + 1u].attn_norm_va : out_norm_va[g];
+            if (trace_on) {
+                trace_sync();
+                char lbuf[16];
+                std::snprintf(lbuf, sizeof(lbuf), "l%02u_", il);
+                trace_dump(std::string(lbuf) + "moe_top_ids.bin", S[0].top_ids_va, static_cast<uint64_t>(M) * 8ULL * 4ULL);
+                trace_dump(std::string(lbuf) + "moe_top_w.bin", S[0].top_w_va, static_cast<uint64_t>(M) * 8ULL * 4ULL);
+                trace_dump(std::string(lbuf) + "moe_partial.bin", S[0].partial_va, static_cast<uint64_t>(M) * D * 4ULL);
+            }
             if (golden_cap_on && il == 0u) {
                 gcap_sync();
-                gcap_dump("moe_router_logits", S[0].router_log_va, static_cast<uint64_t>(M) * 256ULL * 4ULL);
+                gcap_dump("moe_router_logits", S[0].router_log_va, static_cast<uint64_t>(M) * hp.n_expert * 4ULL);
                 gcap_dump("moe_top_ids", S[0].top_ids_va, static_cast<uint64_t>(M) * 8ULL * 4ULL);
                 gcap_dump("moe_top_w", S[0].top_w_va, static_cast<uint64_t>(M) * 8ULL * 4ULL);
                 gcap_dump("moe_partial_out", S[0].partial_va, static_cast<uint64_t>(M) * D * 4ULL);
@@ -4760,8 +4962,19 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             const bool ep_pushed_moe_dn = (N == 2u && !layers[0][il].dn_is_sub32 && !opt.ab_no_prepush && !fuse_back && !(is_prefill_moe || (opt.gu_grp_verify && M >= 8u)) && !use_dgrp &&
                                            M <= 16u && !ar_ts_on && !opt.ar_wire_int8 && K[0].moe_down_d8_pp != nullptr);
             const bool ep_pushed_moe = (N == 2u && !opt.ab_no_prepush && fuse_back && M == 1u && !ar_ts_on && !opt.ar_wire_int8) || ep_pushed_moe_dn;
-            enq_p2p_ar_rms(il * 2u + 1u, next_w_arr, (il + 1u < 48u || compute_logits) ? 1u : 0u, ep_pushed_moe);
+            enq_p2p_ar_rms(il * 2u + 1u, next_w_arr, (il + 1u < 48u || compute_logits || (trace_on && il + 1u < 48u)) ? 1u : 0u, ep_pushed_moe);
             st_mark(kStAr, -1);
+            if (trace_on) {
+                trace_sync();
+                char lbuf[16];
+                std::snprintf(lbuf, sizeof(lbuf), "l%02u_", il);
+                trace_dump(std::string(lbuf) + "h_out.bin", S[0].h_va, static_cast<uint64_t>(M) * D * 4ULL);
+                if (il + 1u < 48u) {
+                    char nbuf[16];
+                    std::snprintf(nbuf, sizeof(nbuf), "l%02u_", il + 1u);
+                    trace_dump(std::string(nbuf) + "x_in_norm.bin", S[0].x_norm_va, static_cast<uint64_t>(M) * D * 4ULL);
+                }
+            }
             if (capture_dflash_taps && df.loaded && df.tap_slot[il] >= 0) {
                 struct TapKA { uint64_t src, dst; uint32_t M, D, n_taps, tidx; };
                 const TapKA tka{S[df_gpu].h_va, df.taps_va, M, D, static_cast<uint32_t>(df.tap_layers_0idx.size()),
@@ -4814,7 +5027,16 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         st_mark(kStVocab, -1);
         last_dispatches = disp;
 
-        VJ_CHECK(submit_all() && wait_all());
+        const bool step_ok = submit_all() && wait_all();
+        if (!step_ok) {
+            std::fprintf(stderr,
+                         "[ornith::gpu] step_batch submit/wait failed (M=%u pos0=%u N=%zu disp=%u "
+                         "use_wy=%d use_ring=%d batch_rows=%d compute_logits=%d voc_m=%u m1_super=%d m1_mega=%d)\n",
+                         M, pos0, N, disp, use_wy ? 1 : 0, use_ring ? 1 : 0, batch_rows ? 1 : 0,
+                         compute_logits ? 1 : 0, voc_m, use_m1_super ? 1 : 0, use_m1_mega ? 1 : 0);
+            std::fflush(stderr);
+        }
+        VJ_CHECK(step_ok);
 
         if (verify_profile_active) {
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -4892,6 +5114,22 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
                 }
                 preds[last_tok_only_vocab ? (M - 1u) : m] = best_i;
             }
+        }
+
+        if (trace_on) {
+            std::ofstream tmf(trace_step_dir + "/step_manifest.txt");
+            tmf << "step=" << (trace_step_idx - 1u) << "\n"
+                << "M=" << M << "\n"
+                << "pos0=" << pos0 << "\n"
+                << "D=" << D << "\n"
+                << "n_layers=48\n"
+                << "tp=" << N << "\n"
+                << "use_wy=" << (use_wy ? 1 : 0) << "\n"
+                << "use_ring=" << (use_ring ? 1 : 0) << "\n"
+                << "compute_logits=" << (compute_logits ? 1 : 0) << "\n"
+                << "preds=";
+            for (size_t i = 0; i < preds.size(); ++i) tmf << (i ? "," : "") << preds[i];
+            tmf << "\n";
         }
         return preds;
     };
@@ -6202,6 +6440,9 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         };
         auto q4_qs_b = [](const Q4A8WeightDev& w) { return static_cast<uint64_t>(w.rows) * w.row_stride_bytes; };
         auto q4_dm_b = [](const Q4A8WeightDev& w) { return static_cast<uint64_t>(w.rows) * (w.cols / 32u) * 4ULL; };
+        const uint32_t gqa_hd = (hp.head_dim_k > 0u) ? hp.head_dim_k : 256u;
+        const uint32_t gqa_rd = (hp.rope_dims > 0u) ? hp.rope_dims : 64u;
+        const uint64_t gu_row_u4 = (D == 3072u) ? 123ULL : (static_cast<uint64_t>(D / 256u) * 10ULL + 3ULL);
         bool wok = true;
         wok = wok && dump_w("l0_attn_norm", l0.attn_norm_va, D * 4ULL);
         wok = wok && dump_w("l0_post_attn_norm", l0.post_attn_norm_va, D * 4ULL);
@@ -6209,27 +6450,27 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         wok = wok && dump_w("l0_gdn_qkv_dm", l0.w_gdn_qkv_gab.dm_va, q4_dm_b(l0.w_gdn_qkv_gab));
         wok = wok && dump_w("l0_ssm_out_qs", l0.w_ssm_out.qs_va, q4_qs_b(l0.w_ssm_out));
         wok = wok && dump_w("l0_ssm_out_dm", l0.w_ssm_out.dm_va, q4_dm_b(l0.w_ssm_out));
-        wok = wok && dump_w("l0_ssm_conv_w", l0.ssm_conv_w_va, 6144ULL * 4ULL * 4ULL);
-        wok = wok && dump_w("l0_ssm_a",      l0.ssm_a_va,      32ULL * 4ULL);
-        wok = wok && dump_w("l0_ssm_dt",     l0.ssm_dt_va,     32ULL * 4ULL);
-        wok = wok && dump_w("l0_ssm_norm",   l0.ssm_norm_va,   128ULL * 4ULL);
-        wok = wok && dump_w("l0_router_f16", l0.w_router_f16_va, 256ULL * (D == 3072u ? 3200ULL : static_cast<uint64_t>(D)) * 2ULL);
+        wok = wok && dump_w("l0_ssm_conv_w", l0.ssm_conv_w_va, static_cast<uint64_t>(gdn_conv_dim[0]) * hp.ssm_conv * 4ULL);
+        wok = wok && dump_w("l0_ssm_a",      l0.ssm_a_va,      static_cast<uint64_t>(gdn_nv[0]) * 4ULL);
+        wok = wok && dump_w("l0_ssm_dt",     l0.ssm_dt_va,     static_cast<uint64_t>(gdn_nv[0]) * 4ULL);
+        wok = wok && dump_w("l0_ssm_norm",   l0.ssm_norm_va,   static_cast<uint64_t>(hp.ssm_state) * 4ULL);
+        wok = wok && dump_w("l0_router_f16", l0.w_router_f16_va, static_cast<uint64_t>(hp.n_expert) * (D == 3072u ? 3200ULL : static_cast<uint64_t>(D)) * 2ULL);
         wok = wok && dump_w("l0_sh_gate",    l0.w_sh_gate_va,    D * 4ULL);
         wok = wok && dump_w("l0_sh_gu_qs",   l0.w_sh_gu.qs_va,   q4_qs_b(l0.w_sh_gu));
         wok = wok && dump_w("l0_sh_gu_dm",   l0.w_sh_gu.dm_va,   q4_dm_b(l0.w_sh_gu));
         wok = wok && dump_w("l0_sh_dn_qs",   l0.w_sh_down.qs_va, q4_qs_b(l0.w_sh_down));
         wok = wok && dump_w("l0_sh_dn_dm",   l0.w_sh_down.dm_va, q4_dm_b(l0.w_sh_down));
-        wok = wok && dump_w("l0_gu_iq2s",    l0.w_gu_iq2s_va,    256ULL * local_ff * 123ULL * 16ULL);
-        wok = wok && dump_w("l0_dn_d8_w",    l0.w_dn_d8_w_va,    256ULL * D * l0.dn_d8_w_stride);
-        wok = wok && dump_w("l0_dn_d8_s",    l0.w_dn_d8_s_va,    256ULL * D * l0.dn_d8_s_stride);
+        wok = wok && dump_w("l0_gu_iq2s",    l0.w_gu_iq2s_va,    static_cast<uint64_t>(hp.n_expert) * local_ff * gu_row_u4 * 16ULL);
+        wok = wok && dump_w("l0_dn_d8_w",    l0.w_dn_d8_w_va,    static_cast<uint64_t>(hp.n_expert) * D * l0.dn_d8_w_stride);
+        wok = wok && dump_w("l0_dn_d8_s",    l0.w_dn_d8_s_va,    static_cast<uint64_t>(hp.n_expert) * D * l0.dn_d8_s_stride);
         wok = wok && dump_w("l3_attn_norm",      l3.attn_norm_va,      D * 4ULL);
         wok = wok && dump_w("l3_post_attn_norm", l3.post_attn_norm_va, D * 4ULL);
         wok = wok && dump_w("l3_gqa_qkv_qs", l3.w_attn_qkv.qs_va, q4_qs_b(l3.w_attn_qkv));
         wok = wok && dump_w("l3_gqa_qkv_dm", l3.w_attn_qkv.dm_va, q4_dm_b(l3.w_attn_qkv));
         wok = wok && dump_w("l3_gqa_o_qs",   l3.w_o.qs_va,        q4_qs_b(l3.w_o));
         wok = wok && dump_w("l3_gqa_o_dm",   l3.w_o.dm_va,        q4_dm_b(l3.w_o));
-        wok = wok && dump_w("l3_q_norm",     l3.q_norm_va,        256ULL * 4ULL);
-        wok = wok && dump_w("l3_k_norm",     l3.k_norm_va,        256ULL * 4ULL);
+        wok = wok && dump_w("l3_q_norm",     l3.q_norm_va,        static_cast<uint64_t>(gqa_hd) * 4ULL);
+        wok = wok && dump_w("l3_k_norm",     l3.k_norm_va,        static_cast<uint64_t>(gqa_hd) * 4ULL);
         if (!wok) { rt.free_buffer(tap_buf); rt.free_buffer(io_buf); return res; }
 
         const uint32_t kWarmPos0 = 64u;
@@ -6277,8 +6518,8 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
            << "dn_d8_s_stride=" << l0.dn_d8_s_stride << "\n"
            << "gqa_n_q_local=" << static_cast<uint32_t>(gqa_plan.gpus[0].q_heads.size()) << "\n"
            << "gqa_n_kv_local=" << static_cast<uint32_t>(gqa_plan.gpus[0].kv_heads.size()) << "\n"
-           << "gqa_head_dim=256\n"
-           << "gqa_rot_dim=64\n"
+           << "gqa_head_dim=" << gqa_hd << "\n"
+           << "gqa_rot_dim=" << gqa_rd << "\n"
            << "m_list=1,5,16,128,512\n";
         mf.close();
         rt.free_buffer(tap_buf);
@@ -7125,13 +7366,29 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             const uint32_t hdr[4] = {0x474C4A56u, 1u, n_pos, V_tot};
             lf.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
             std::vector<float> logits(V_tot);
+            const uint32_t step_lim = std::min<uint32_t>(max_batch, 1024u);
             for (uint32_t pi = 0; pi < n_pos; ++pi) {
                 reset_state();
                 const auto& pr = heldout[pi];
                 const uint32_t M_pr = static_cast<uint32_t>(pr.size());
-                const int32_t top1 = step_batch(pr, 0u, false, false, true).back();
-                const uint64_t xq_off = static_cast<uint64_t>(M_pr - 1u) * D;
-                const uint64_t xd_off = static_cast<uint64_t>(M_pr - 1u) * (D / 32u) * 8ULL;
+                if (M_pr == 0u || M_pr > opt.max_ctx) {
+                    rt.free_buffer(tap_buf);
+                    rt.free_buffer(io_buf);
+                    res.error = "Invalid prompt length for --dump-logits";
+                    return false;
+                }
+                int32_t top1 = -1;
+                uint32_t last_m = 0u;
+                for (uint32_t off = 0u; off < M_pr; off += step_lim) {
+                    const uint32_t cnt = std::min<uint32_t>(step_lim, M_pr - off);
+                    const bool is_last = (off + cnt == M_pr);
+                    std::vector<int32_t> chunk(pr.begin() + off, pr.begin() + off + cnt);
+                    auto preds = step_batch(chunk, off, false, false, is_last);
+                    if (is_last && !preds.empty()) top1 = preds.back();
+                    last_m = cnt;
+                }
+                const uint64_t xq_off = static_cast<uint64_t>(last_m - 1u) * D;
+                const uint64_t xd_off = static_cast<uint64_t>(last_m - 1u) * (D / 32u) * 8ULL;
                 for (size_t g = 0; g < N; ++g) {
                     struct LogKA { uint64_t wq, wd, xq, xd, out; uint32_t lr, cols, stride; };
                     const LogKA lka{out_w[g].qs_va, out_w[g].ds_va, S[g].x_q8_va + xq_off, S[g].x_ds_va + xd_off,
@@ -8092,11 +8349,154 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             batch_pos=nullptr; batch_kv_slots=nullptr;
             return predictions;
         },prefill_slot);
+        if (g_tls_verify_slot_sink) {
+            *g_tls_verify_slot_sink = [&, prefill_slot](uint32_t slot, uint32_t position,
+                                                        const std::vector<int32_t>& tokens,
+                                                        uint32_t n_draft, bool fresh) -> std::vector<int32_t> {
+                if (tokens.empty()) return {};
+                if (n_draft == 0u && tokens.size() == 1u) {
+                    return {prefill_slot(slot, position, tokens, fresh, true)};
+                }
+                if (raw_only_vram || opt.spec_gdn) {
+                    // Fallback when multi-slot GDN ring slots are unavailable: sequential token-by-token verify.
+                    std::vector<int32_t> out;
+                    for (size_t i = 0; i < tokens.size(); ++i) {
+                        const int32_t pred = prefill_slot(slot, position + static_cast<uint32_t>(i),
+                                                          {tokens[i]}, fresh && i == 0u, true);
+                        out.push_back(pred);
+                        if (i + 1u >= tokens.size() || pred != tokens[i + 1u]) break;
+                    }
+                    return out;
+                }
+                struct Copy { uint64_t dst, src, n; };
+                struct Zero { uint64_t dst; uint32_t value, pad; uint64_t n; };
+                auto slot_state = [&](bool save, bool zero_scratch) {
+                    for (size_t g = 0; g < N; ++g) for (uint32_t gi = 0; gi < gdn_layer_count; ++gi) {
+                        const uint64_t sizes[2] = {uint64_t(gdn_nv[g]) * 128u * 128u * 4u, 3ULL * gdn_conv_dim[g] * 4u};
+                        const uint64_t bases[2] = {S[g].gdn_ssm_ring_va[gi], S[g].gdn_conv_ring_va[gi]};
+                        for (uint32_t j = 0; j < 2u; ++j) {
+                            const uint64_t scratch = bases[j] + (save ? (j ? conv_head : ring_head) : 8u) * sizes[j];
+                            const uint64_t physical = bases[j] + slot * sizes[j], n = sizes[j] / 4u;
+                            if (zero_scratch && !save) {
+                                const Zero z{scratch, 0u, 0u, n};
+                                VJ_CHECK(rt.enqueue_kernel(g, *K[g].memset_u32, uint32_t((n + 255u) / 256u) * 256u, 1, 1, 256, 1, 1, &z, sizeof(z), true));
+                            } else {
+                                const Copy c{save ? physical : scratch, save ? scratch : physical, n};
+                                VJ_CHECK(rt.enqueue_kernel(g, *K[g].memcpy_u32, uint32_t((n + 255u) / 256u) * 256u, 1, 1, 256, 1, 1, &c, sizeof(c), true));
+                            }
+                        }
+                    }
+                    VJ_CHECK(submit_all() && wait_all());
+                };
+                std::vector<int32_t> out;
+                uint32_t off = 0u;
+                while (off < tokens.size()) {
+                    // Cap chunk to 8 tokens so ring indices [9..16] stay strictly disjoint from physical slots [0..7].
+                    const uint32_t cnt = std::min<uint32_t>(8u, static_cast<uint32_t>(tokens.size() - off));
+                    std::vector<int32_t> chunk(tokens.begin() + off, tokens.begin() + off + cnt);
+                    slot_state(false, fresh && off == 0u);
+                    const uint32_t old_ring = ring_head, old_conv = conv_head;
+                    auto rebase = [&](bool restore) {
+                        for (size_t g = 0; g < N; ++g) for (uint32_t ai = 0; ai < 12u; ++ai) {
+                            const uint64_t offset = uint64_t(slot) * (opt.max_ctx / 8u) * gqa_nkv[g] * 272u;
+                            if (restore) { S[g].attn_k_cache_va[ai] -= offset; S[g].attn_v_cache_va[ai] -= offset; }
+                            else { S[g].attn_k_cache_va[ai] += offset; S[g].attn_v_cache_va[ai] += offset; }
+                        }
+                        if (restore) { ring_head = old_ring; conv_head = old_conv; }
+                        else { ring_head = 8u; conv_head = 8u; }
+                    };
+                    rebase(false);
+                    bool cont = true;
+                    try {
+                        auto preds = step_batch(chunk, position + off, false, true, true);
+                        uint32_t local_acc = 0u;
+                        for (uint32_t i = 0; i < cnt; ++i) {
+                            out.push_back(preds[i]);
+                            if (off + i + 1u < tokens.size() && preds[i] == tokens[off + i + 1u]) {
+                                ++local_acc;
+                            } else {
+                                cont = false;
+                                break;
+                            }
+                        }
+                        ring_head = 8u + local_acc + 1u;
+                        conv_head = 8u + local_acc + 1u;
+                        slot_state(true, false);
+                    } catch (...) {
+                        rebase(true);
+                        throw;
+                    }
+                    rebase(true);
+                    if (!cont) break;
+                    off += cnt;
+                }
+                return out;
+            };
+        }
     }
     // END L6 live slot executor.
     if (opt.serve_hook) {
         uint64_t ue_base = 0, de_base = 0;
         read_ecc_totals(ue_base, de_base);
+        // VJ-302 / VJ-303 (default off): honor VJ_SPEC (off|suffix|auto|slimspec) on single-slot serve.
+        enum class ServeSpecKind : uint8_t { None = 0, Suffix = 1, SlimSpec = 2 };
+        ServeSpecKind serve_spec_kind = ServeSpecKind::None;
+        std::unique_ptr<spec::SuffixSpecDrafter> serve_sfx_drafter;
+        std::unique_ptr<draft::SlimDrafter> serve_slim_drafter;
+        std::vector<float> serve_slim_hidden;
+        uint64_t serve_req_seq = 0u;
+        if (const char* vjs = std::getenv("VJ_SPEC"); vjs && vjs[0] && std::strcmp(vjs, "off") != 0) {
+            if (std::strcmp(vjs, "slimspec") == 0) {
+                draft::SlimSpecLayers layers_ss;
+                if (const char* w = std::getenv("VJ_SLIMSPEC_WEIGHTS")) layers_ss.env.weights = w;
+                if (const char* m = std::getenv("VJ_SLIMSPEC_MODE")) layers_ss.env.mode = m;
+                layers_ss.flag.mode = layers_ss.env.mode;
+                layers_ss.flag.weights = layers_ss.env.weights;
+                draft::SlimSpecConfig sel;
+                std::string why;
+                if (draft::resolve_slim_spec(layers_ss, sel, &why)) {
+                    try {
+                        draft::SlimHead head = draft::SlimHead::load(sel.weights);
+                        if (head.spec().hidden != D) {
+                            std::fprintf(stderr, "[ornith::serve] VJ_SPEC=slimspec disabled: head hidden=%u != D=%u\n",
+                                         head.spec().hidden, D);
+                        } else if (raw_only_vram) {
+                            std::fprintf(stderr, "[ornith::serve] VJ_SPEC=slimspec disabled under VEGAJET_RAW_ONLY=1\n");
+                        } else {
+                            draft::SlimDraftConfig scfg;
+                            scfg.head = std::move(head);
+                            scfg.mode = sel.mode;
+                            scfg.hidden = [&serve_slim_hidden, D](uint64_t, const std::vector<int32_t>&,
+                                                                   const std::vector<int32_t>&, uint32_t rows) {
+                                std::vector<float> out(static_cast<size_t>(rows) * D, 0.0f);
+                                if (serve_slim_hidden.size() == D) {
+                                    for (uint32_t r = 0; r < rows; ++r) {
+                                        std::memcpy(out.data() + static_cast<size_t>(r) * D,
+                                                    serve_slim_hidden.data(), D * sizeof(float));
+                                    }
+                                }
+                                return out;
+                            };
+                            serve_slim_drafter = std::make_unique<draft::SlimDrafter>(std::move(scfg));
+                            serve_slim_hidden.resize(D);
+                            serve_spec_kind = ServeSpecKind::SlimSpec;
+                        }
+                    } catch (const std::exception& e) {
+                        std::fprintf(stderr, "[ornith::serve] VJ_SPEC=slimspec load failed: %s\n", e.what());
+                    }
+                } else {
+                    std::fprintf(stderr, "[ornith::serve] VJ_SPEC=slimspec ignored: %s\n", why.c_str());
+                }
+            } else {
+                spec::SpecMode sm = spec::SpecMode::kOff;
+                if (spec::parse_spec_mode(vjs, sm) && sm != spec::SpecMode::kOff && !raw_only_vram) {
+                    spec::SuffixWireConfig wc;
+                    wc.mode = sm;
+                    serve_sfx_drafter = std::make_unique<spec::SuffixSpecDrafter>(std::move(wc));
+                    serve_spec_kind = ServeSpecKind::Suffix;
+                }
+            }
+        }
         auto gen_fn = [&](const std::vector<int32_t>& prompt_ids, int32_t max_tokens,
                           const OrnithGpuOptions::ServeTokenCb& on_tok) {
             if (max_tokens <= 0) return;
@@ -8121,24 +8521,108 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
             auto tp0 = std::chrono::steady_clock::now();
             uint32_t pos = 0;
             int32_t cur = -1;
+            uint32_t last_prefill_m = 1u;
             for (size_t off = 0; off < pids.size(); off += opt.prefill_chunk) {
                 const size_t cnt = std::min<size_t>(opt.prefill_chunk, pids.size() - off);
                 std::vector<int32_t> chunk(pids.begin() + off, pids.begin() + off + cnt);
                 const bool is_last = (off + cnt == pids.size());
                 auto preds = step_batch(chunk, pos, opt.use_wy_prefill, false, is_last);
-                if (is_last && !preds.empty()) cur = preds.back();
+                if (is_last && !preds.empty()) {
+                    cur = preds.back();
+                    last_prefill_m = static_cast<uint32_t>(cnt);
+                }
                 pos += static_cast<uint32_t>(cnt);
             }
             const double prefill_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
             if (cur < 0) return;
+            if (serve_spec_kind == ServeSpecKind::SlimSpec) {
+                VJ_CHECK(rt.download_from_vram(0, serve_slim_hidden.data(),
+                                               S[0].h_va + static_cast<uint64_t>(last_prefill_m - 1u) * D * 4ULL,
+                                               D * 4ULL));
+            }
             if (!on_tok(cur, n_prompt, 1u, prefill_ms, 0.0)) return;
             auto td0 = std::chrono::steady_clock::now();
-            for (int32_t s = 1; s < max_tokens && pos < opt.max_ctx; ++s) {
-                auto preds = step_batch({cur}, pos++, false, false, true);
-                if (preds.empty()) break;
-                cur = preds[0];
-                const double decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td0).count();
-                if (!on_tok(cur, n_prompt, static_cast<uint32_t>(s + 1), prefill_ms, decode_ms)) break;
+            if (serve_spec_kind == ServeSpecKind::None) {
+                for (int32_t s = 1; s < max_tokens && pos < opt.max_ctx; ++s) {
+                    auto preds = step_batch({cur}, pos++, false, false, true);
+                    if (preds.empty()) break;
+                    cur = preds[0];
+                    const double decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td0).count();
+                    if (!on_tok(cur, n_prompt, static_cast<uint32_t>(s + 1), prefill_ms, decode_ms)) break;
+                }
+            } else {
+                const uint64_t req_id = ++serve_req_seq;
+                std::vector<int32_t> ctx = pids;
+                ctx.push_back(cur);
+                int32_t emitted = 1;
+                while (emitted < max_tokens && pos < opt.max_ctx) {
+                    const uint32_t rem_toks = static_cast<uint32_t>(max_tokens - emitted);
+                    const uint32_t rem_ctx = static_cast<uint32_t>(opt.max_ctx - pos);
+                    const uint32_t k_max = std::min<uint32_t>({opt.suffix_max_draft, kGdnRingSlots - 2u,
+                                                               (rem_toks > 1u) ? (rem_toks - 1u) : 0u,
+                                                               (rem_ctx > 1u) ? (rem_ctx - 1u) : 0u});
+                    std::vector<int32_t> drafts;
+                    if (k_max > 0u) {
+                        drafts = (serve_spec_kind == ServeSpecKind::SlimSpec)
+                            ? serve_slim_drafter->propose(req_id, ctx, k_max)
+                            : serve_sfx_drafter->propose(req_id, ctx, k_max);
+                    }
+                    if (drafts.size() > k_max) drafts.resize(k_max);
+                    if (drafts.empty()) {
+                        auto preds = step_batch({cur}, pos++, false, false, true);
+                        if (preds.empty()) break;
+                        cur = preds[0];
+                        if (serve_spec_kind == ServeSpecKind::SlimSpec) {
+                            VJ_CHECK(rt.download_from_vram(0, serve_slim_hidden.data(), S[0].h_va, D * 4ULL));
+                        }
+                        ++emitted;
+                        ctx.push_back(cur);
+                        const double decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td0).count();
+                        if (!on_tok(cur, n_prompt, static_cast<uint32_t>(emitted), prefill_ms, decode_ms)) break;
+                    } else {
+                        const uint32_t dk = static_cast<uint32_t>(drafts.size());
+                        std::vector<int32_t> vtoks;
+                        vtoks.reserve(1u + dk);
+                        vtoks.push_back(cur);
+                        for (int32_t dt : drafts) vtoks.push_back(dt);
+                        auto preds = step_batch(vtoks, pos, false, true, true);
+                        uint32_t acc = 0u;
+                        while (acc < dk && preds[acc] == drafts[acc]) ++acc;
+                        commit_spec_gdn(acc, dk);
+                        const uint32_t n_commit = acc + 1u;
+                        ring_head = (ring_head + n_commit) % kGdnRingSlots;
+                        conv_head = (conv_head + n_commit) % kGdnRingSlots;
+                        pos += n_commit;
+                        if (serve_spec_kind == ServeSpecKind::SlimSpec) {
+                            VJ_CHECK(rt.download_from_vram(0, serve_slim_hidden.data(),
+                                                           S[0].h_va + static_cast<uint64_t>(acc) * D * 4ULL,
+                                                           D * 4ULL));
+                        }
+                        bool keep_going = true;
+                        for (uint32_t j = 0; j < acc && emitted < max_tokens; ++j) {
+                            cur = drafts[j];
+                            ++emitted;
+                            ctx.push_back(cur);
+                            const double decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td0).count();
+                            if (!on_tok(cur, n_prompt, static_cast<uint32_t>(emitted), prefill_ms, decode_ms)) {
+                                keep_going = false;
+                                break;
+                            }
+                        }
+                        if (keep_going && emitted < max_tokens) {
+                            cur = preds[acc];
+                            ++emitted;
+                            ctx.push_back(cur);
+                            const double decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td0).count();
+                            if (!on_tok(cur, n_prompt, static_cast<uint32_t>(emitted), prefill_ms, decode_ms)) {
+                                keep_going = false;
+                            }
+                        }
+                        if (!keep_going) break;
+                    }
+                }
+                if (serve_spec_kind == ServeSpecKind::SlimSpec) serve_slim_drafter->finish(req_id);
+                else if (serve_sfx_drafter) serve_sfx_drafter->finish(req_id);
             }
         };
         const bool sup_on = !(std::getenv("VEGAJET_ENABLE_SUPER") != nullptr && std::getenv("VEGAJET_ENABLE_SUPER")[0] == '0');
@@ -9464,6 +9948,8 @@ public:
         opt.run_bench = false;
         opt.run_parity = false;
         if (batch_size_ > 1u) {
+            slot_ctx_ = opt.max_ctx / 8u;
+            spec_slots_.assign(batch_size_, SpecSlot{});
             slot_engine_ = std::make_unique<sched::SlotBatchEngine>(batch_size_, opt.max_ctx/8u,
                 [this](const auto& slots, const auto& pos, const auto& toks, const auto& fresh) {
                     return step_fn_(slots,pos,toks,fresh);
@@ -9491,7 +9977,22 @@ public:
                     batch_pending_ = false; has_req_ = false;
                     lk.unlock();
                     try {
-                        batch_result_ = slot_engine_->step(plan);
+                        bool has_spec_item = spec_slot_mode_;
+                        for (const auto& w : plan.items) {
+                            if (w.decode && (w.n_draft > 0u || w.tokens.size() != 1u)) {
+                                has_spec_item = true;
+                                break;
+                            }
+                        }
+                        if (!has_spec_item) {
+                            // Keep mirrored slot state synchronized with SlotBatchEngine.
+                            sync_mirror_slots(plan);
+                            batch_result_ = slot_engine_->step(plan);
+                        } else {
+                            // VJ-302 n_draft > 0 speculative batch verify + SlotBatchEngine-compatible execution.
+                            spec_slot_mode_ = true;
+                            batch_result_ = step_spec_slots(plan);
+                        }
                         for (auto& result:batch_result_) for (auto& token:result.tokens)
                             if ((im_end_id_>=0 && token==im_end_id_) || (eot_id_>=0 && token==eot_id_)) token=eos_id_;
                     }
@@ -9532,7 +10033,9 @@ public:
 
         const std::string model_path = spec.model_path;
         worker_ = std::thread([this, model_path, opt]() mutable {
+            g_tls_verify_slot_sink = (batch_size_ > 1u) ? &verify_slot_fn_ : nullptr;
             const OrnithBenchMetrics m = run_ornith_gpu(model_path, "", opt);
+            g_tls_verify_slot_sink = nullptr;
             std::lock_guard<std::mutex> lk(mu_);
             if (!ready_) {
                 start_err_ = m.error.empty() ? "Ornith GPU engine exited before ready" : m.error;
@@ -9603,9 +10106,88 @@ private:
     }
 
     uint32_t batch_size_=1;
+    uint32_t slot_ctx_=0;
+    struct SpecSlot { paged::SeqId seq = 0; uint32_t position = 0; bool used = false; };
+    std::vector<SpecSlot> spec_slots_;
+    bool spec_slot_mode_ = false;
     std::unique_ptr<sched::SlotBatchEngine> slot_engine_;
     OrnithGpuOptions::ServeStepFn step_fn_;
     OrnithGpuOptions::ServePrefillFn prefill_fn_;
+    ServeVerifySlotFn verify_slot_fn_;
+
+    uint32_t alloc_mirror_slot(const sched::WorkItem& w, bool& fresh) {
+        uint32_t slot = 0u;
+        while (slot < spec_slots_.size() && !(spec_slots_[slot].used && spec_slots_[slot].seq == w.seq)) ++slot;
+        fresh = (slot == spec_slots_.size());
+        if (fresh) {
+            slot = 0u;
+            while (slot < spec_slots_.size() && spec_slots_[slot].used) ++slot;
+            if (slot == spec_slots_.size() || w.pos0 != 0u) throw std::runtime_error("missing physical sequence state");
+            spec_slots_[slot] = {w.seq, 0u, true};
+        }
+        return slot;
+    }
+
+    void sync_mirror_slots(const sched::StepPlan& plan) {
+        for (auto& s : spec_slots_)
+            if (s.used && std::find(plan.resident.begin(), plan.resident.end(), s.seq) == plan.resident.end()) s = {};
+        for (const auto& w : plan.items) {
+            if (w.tokens.empty() || w.pos0 >= slot_ctx_ || w.tokens.size() > slot_ctx_ - w.pos0) return;
+            uint32_t slot = 0u;
+            while (slot < spec_slots_.size() && !(spec_slots_[slot].used && spec_slots_[slot].seq == w.seq)) ++slot;
+            if (slot == spec_slots_.size()) {
+                slot = 0u;
+                while (slot < spec_slots_.size() && spec_slots_[slot].used) ++slot;
+                if (slot == spec_slots_.size() || w.pos0 != 0u) return;
+                spec_slots_[slot] = {w.seq, 0u, true};
+            }
+            if (spec_slots_[slot].position != w.pos0) return;
+            spec_slots_[slot].position += w.decode ? 1u : static_cast<uint32_t>(w.tokens.size());
+        }
+    }
+
+    std::vector<sched::StepOutput> step_spec_slots(const sched::StepPlan& plan) {
+        for (auto& s : spec_slots_)
+            if (s.used && std::find(plan.resident.begin(), plan.resident.end(), s.seq) == plan.resident.end()) s = {};
+        std::vector<sched::StepOutput> out;
+        std::vector<uint32_t> dec_slots, dec_pos;
+        std::vector<int32_t> dec_toks;
+        std::vector<bool> dec_fresh;
+        std::vector<uint64_t> dec_reqs;
+        for (const auto& w : plan.items) {
+            if (w.tokens.empty() || w.pos0 >= slot_ctx_ || w.tokens.size() > slot_ctx_ - w.pos0)
+                throw std::runtime_error("sequence exceeds physical slot context");
+            bool fresh = false;
+            const uint32_t slot = alloc_mirror_slot(w, fresh);
+            auto& s = spec_slots_[slot];
+            if (s.position != w.pos0) throw std::runtime_error("physical slot position mismatch");
+            if (w.decode) {
+                if (w.n_draft > 0u || w.tokens.size() > 1u) {
+                    if (!verify_slot_fn_) throw std::runtime_error("speculative verify slot hook unavailable");
+                    auto toks = verify_slot_fn_(slot, s.position, w.tokens, w.n_draft, fresh);
+                    s.position += static_cast<uint32_t>(toks.size());
+                    if (w.sample) out.push_back({w.req, std::move(toks)});
+                } else {
+                    dec_slots.push_back(slot);
+                    dec_pos.push_back(w.pos0);
+                    dec_toks.push_back(w.tokens[0]);
+                    dec_fresh.push_back(fresh);
+                    dec_reqs.push_back(w.req);
+                    ++s.position;
+                }
+            } else {
+                const int32_t pred = prefill_fn_(slot, s.position, w.tokens, fresh, w.sample);
+                s.position += static_cast<uint32_t>(w.tokens.size());
+                if (w.sample) out.push_back({w.req, {pred}});
+            }
+        }
+        if (!dec_toks.empty()) {
+            auto p = step_fn_(dec_slots, dec_pos, dec_toks, dec_fresh);
+            if (p.size() != dec_toks.size()) throw std::runtime_error("bad decode prediction count");
+            for (size_t i = 0; i < p.size(); ++i) out.push_back({dec_reqs[i], {p[i]}});
+        }
+        return out;
+    }
     sched::StepPlan batch_plan_;
     std::vector<sched::StepOutput> batch_result_;
     std::exception_ptr batch_error_;

@@ -514,6 +514,8 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VEGAJET_API_KEY` | Shared configuration / server | Bearer key; empty disables auth; overrides CLI and file. |
 | `VEGAJET_LOG_LEVEL` | Shared configuration | debug/info/warn/error/off; overrides CLI and file. |
 | `VJ_SPEC` | Shared configuration / `serve` | Speculative draft source `off` / `suffix` / `auto` / `slimspec`; overrides `--spec` and the `spec` file key. |
+| `VJ_AUTOCUT_P` | Ornith GPU engine | AutoCut routed-expert route mask percentage `0..90` (`0` or unset = off); masks lowest router-norm experts per layer before top-8 routing while preserving softmax renormalization over kept experts. |
+| `VEGAJET_TRACE_DIR` | Ornith GPU engine | Output directory for default-off full-layer boundary trace dumps (`step_XXXX/` with pre/post mixer and MoE tensors plus `step_manifest.txt`); unset or empty disables tracing. |
 | `VJ_ROLE` | Shared configuration / `serve` | Node role `both` / `prefill` / `decode`; overrides `--role` and the `role` file key. |
 | `VEGAJET_TP` | `plan` / `bench` / `run` auto defaults | Tensor-parallel degree when `--tp` is absent; overrides the card-count default. |
 | `VEGAJET_HW_PROFILE` | `bench` / `run` / hardware profile loader | Path to a pinned hardware profile JSON; bypasses live bandwidth probing and fails closed on calibration/load errors. |

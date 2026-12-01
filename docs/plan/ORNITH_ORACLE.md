@@ -9,6 +9,14 @@ The reviewed starting source is `74d343c3c9434bbe5edb3500180e06f4523f9e51` with 
 e99785e6a2ee1c6b59328c8e060435037ba0b7518e726c03e4bfe715bdbcb596
 ```
 
+**Refreshed 2026-12-01 (owner decision DEC-001, `docs/NEEDS_DECISION.md`):** the batched oracle-staging edits
+(J1 `:4817` bounds fixes, golden-capture hardcode cleanup, default-off hooks for VJ-204/206/302/303; review in
+`docs/ORACLE_STAGING_REVIEW.md`) were approved by the owner. Current frozen SHA-256:
+
+```text
+d65a6aab6f92cbdd8fb0ad98cf452f5b25c855a49b43edfc8688886646ceba5c
+```
+
 The authoritative enforcement record is `tools/oracle_freeze.sha256`, one canonical
 SHA-256 entry naming the fixed repository-relative source. `tools/check_oracle_freeze.py`
 checks the file's raw bytes. It rejects missing files, malformed/duplicate records,
