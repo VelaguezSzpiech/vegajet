@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased (sprint/v0.2-base)
+
+First contact with the 3× MI50 rig for the v0.2 branch (TheRock 7.12 toolchain, 42/42 code objects).
+
+### Fixed
+- **TP=3 speculative decoding lost exactness on most rigs.** The GDN key-group split put the extra group on rank 0
+  (6/5/5), and speculative verify was then lossless on only 15–29 of 129 code tokens. With the extra group on the last
+  rank (5/5/6) it is 129/129. The sharder now always orders it that way. Measured: Hybrid tg128 **423.8 tok/s,
+  129/129**, raw tg128 177.7 tok/s, Tier-1 parity 32/32.
+- **TP=2 decoded garbage on unevenly matched card pairs** (Tier-1 parity 1/32): a 15/17 query-head split needs 4352
+  output-projection columns and the persistent kernel stages 4096. Multi-rank 32Q/2KV attention is now split
+  evenly. Measured on two different pairs: 32/32, Hybrid 342–352 tok/s, 129/129.
+- `vegajet bench --tp N` now runs on N cards; before, the Ornith engine used every visible GPU and the JSON still said
+  `"tp": N`.
+- The zero-spill load preflight refused the whole code-object set because the frozen-oracle vocab argmax kernel spills
+  SGPRs into VGPR lanes (0 B scratch). That one kernel is waived for lane-only SGPR spills.
+- The planner reserves 256 MiB runtime headroom per GPU, so it no longer reports "fits" for plans the engine refuses
+  (TP=2 at 8192 context needed 29.82 GiB of 29.79).
+- `doctor --bench` says why calibration fell back to sysfs estimates.
+- Vulkan: `VJ_VK_DEVICE` picks the device; the first discrete device was the display card on mixed-vendor hosts.
+- Rig jobs: TP=2 steps select an even-split pair; J2 runs TP 2 and 3 separately; VJ-212 runs the audit with its
+  manifest and a re-derived barrier rule; J3 keeps the plane J4 needs; VJ-217 generates `SHA256SUMS`; VJ-220 steps its
+  context down until the engine accepts it; VJ-221 no longer mis-quotes its paths; `vegajet qualify --tp N`.
+
+### Added
+- `vegajet features`, `--backend kfd|cpu|vulkan|auto` and a shared feature registry.
+- `vegajet bench --hw-profile FILE --cards SPEC`; bench JSON records `actual_tp`, `cards_selected`,
+  `hw_profile_source`, `split_plan_hash` and `git_sha`.
+- Tools: `env_check.py`, `state_ledger.py`, `campaign_preflight.py`, `gguf_slice.py` (2-layer micro models),
+  `load_once_harness.py`, `rig_run.py`, `vj_fast_gate.sh`.
+
+### Known issues
+- The GDN layout dependence of speculative verify has a kernel-side cause that is not found yet; the sharder avoids it.
+- One intermittent GPU page fault in 7 TP=2 loads (golden capture, `ornith_gpu.cpp:4817`); not reproduced in 2 reruns.
+- `vegajet plan` cannot budget hybrid/MLA KV yet (VJ-201).
+
 ## v0.1.2 (2026-11-27)
 
 A source release on 3× Instinct MI50 32 GB running Ornith-122B (TP=3, decode-only measurements, ECC 0/0).

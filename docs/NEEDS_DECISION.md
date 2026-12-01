@@ -9,8 +9,9 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 |---|---|---|---|
 | **DEC-001** | Frozen Oracle Batch (`models/ornith/ornith_gpu.cpp`) | **Option A:** Approve `oracle-staging` single-PR batch workflow | OPEN |
 | **DEC-002** | Rig Fan Policy | **Option A:** Host-managed fans + VegaJet thermal-abort guardrail | OPEN |
-| **DEC-003** | Card 45 Quarantine / Status | **Option A:** Soft quarantine (exclude from 1-card PR lanes; opt-in diagnostics) | OPEN |
+| **DEC-003** | Card 45 Quarantine / Status | **Option C:** Keep in rotation, RAS/ECC deltas on every job (rig shows the card is sound; TP=2 failure was the split) | OPEN |
 | **DEC-004** | Release Tags Policy | **Option A:** Owner-only signed tags after `GATE_NIGHT.sh` pass | OPEN |
+| **DEC-006** | Version bump location | **Option A:** owner bumps `project(VERSION)` in the tag commit | OPEN |
 | **DEC-005** | Merge to `main` Criteria | **Option A:** Full CI + privacy + oracle freeze + cross-vendor review + rig smoke | OPEN |
 
 > **Fast approval:** Reply with `Approve DEC-001..005 defaults` (or override individual IDs, e.g., `DEC-002: Option B`).
@@ -34,6 +35,17 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ---
 
+## DEC-006: Version bump location
+
+- **Context:** the version lives in `project(VegaJet VERSION 0.1.2)` in the top-level `CMakeLists.txt`, which agents may
+  not edit (lane rule), so agents cannot bump the version for a release.
+- **Recommended Default (Option A):** the owner bumps `project(... VERSION ...)` in the same signed commit that precedes
+  `git tag -s`; agents keep `CHANGELOG.md` "Unreleased" and `docs/release/NOTES_*.md` ready.
+- **Options:** **A** owner bumps at tag time (recommended) · **B** move the version into `cmake/version.cmake` once
+  (one owner-approved top-level edit) so agents can bump it.
+
+---
+
 ## DEC-002: Rig Fan Policy
 
 - **Context:** Unattended daytime PR smoke runs and nightly soaks load 3x MI50 cards (150 W caps). VegaJet's safety rules forbid unapproved hardware/sysfs control writes.
@@ -47,12 +59,17 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ## DEC-003: Card 45 Quarantine / Status
 
-- **Context:** Card 45 has exhibited anomalous behavior / lower measured streaming bandwidth compared to sibling cards and requires a clear scheduling disposition so daytime PR smoke lanes do not suffer spurious failures.
-- **Recommended Default (Option A):** **Soft quarantine** — exclude Card 45 from default daytime 1-card PR smoke lanes, while keeping it available via explicit opt-in (`--include-quarantined`) for targeted diagnostics and 3-card whole-rig qualification until a dedicated soak + RAS/ECC check clears it.
+- **Context (corrected 2026-12-01 from rig evidence):** the card in slot 1 (index 1) measures 746 GB/s at 1000 MHz
+  memory clock vs 841 GB/s at 1140 MHz on its siblings, and reports steady correctable HBM errors (UE/DE 0).
+  It is **not** the cause of the TP=2 garbage seen on pairs that include it: with a forced even split the same pair
+  decoded 32/32 with Hybrid 129/129 (341.9 tok/s); the failure was the uneven 15/17 attention split, fixed in the
+  sharder. Its only measured cost is bandwidth.
+- **Recommended Default (Option C):** keep it in full rotation with RAS/ECC deltas logged on every job (rig_run.py
+  and gpuq already do this) and stop the run on any UE/DE.
 - **Options:**
-  - **Option A (Recommended):** Soft quarantine (excluded from default 1-card PR lanes; opt-in for diagnostics & 3-card soak).
+  - **Option A:** Soft quarantine (excluded from default 1-card PR lanes; opt-in for diagnostics & 3-card soak).
   - **Option B:** Hard quarantine (exclude from all automated jobs until physical inspection/reseat/re-paste).
-  - **Option C:** Keep in full active rotation with elevated RAS/ECC delta logging on every job.
+  - **Option C (Recommended):** Keep in full active rotation with elevated RAS/ECC delta logging on every job.
 
 ---
 
