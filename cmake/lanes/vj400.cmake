@@ -15,12 +15,12 @@ add_library(vj400_cpu STATIC
 # vegajet_core compiles the same two files into every other target, so the slice is not a second definition.
 target_sources(vj400_cpu PRIVATE core/kfd_runtime.cpp core/gpu_select.cpp core/hsaco_gate.cpp core/host_preflight.cpp
     core/grid_planner.cpp)
-# Generated gate table the runtime's code-object gate includes (the same one vegajet_core gets).
+# core/hsaco_gate.cpp includes the generated gate table top-level CMakeLists writes (hsaco_gates.inc). Include that
+# directory and depend on the file; never generate a second, differently-populated copy here: it is one path for
+# vegajet_core and this slice, and tests/test_hsaco_gate.cpp reads it through the gate.
 set(VJ400_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
-file(MAKE_DIRECTORY "${VJ400_GEN_DIR}")
-file(WRITE "${VJ400_GEN_DIR}/hsaco_gates.inc"
-    "// Generated for the VJ-400 slice: an empty gate table. The runtime's own gate is the build-time vj_hsaco_gate.\n")
 target_include_directories(vj400_cpu PRIVATE "${VJ400_GEN_DIR}")
+set_source_files_properties(core/hsaco_gate.cpp PROPERTIES OBJECT_DEPENDS "${VJ400_GEN_DIR}/hsaco_gates.inc")
 target_include_directories(vj400_cpu PUBLIC ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(vj400_cpu PUBLIC cxx_std_17)
 target_compile_options(vj400_cpu PRIVATE -Wall -Wextra -Wpedantic -Werror -ffp-contract=off)
