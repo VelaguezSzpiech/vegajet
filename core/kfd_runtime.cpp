@@ -139,6 +139,16 @@ std::string resolve_hsaco_dir(const std::string& cli_override) {
         }
     }
 #endif
+    {   // The build and install trees put the code objects next to the binary (build/gpu-gfx906/hsaco,
+        // <prefix>/bin/hsaco), so a tool started from any directory finds them without VEGAJET_HSACO_DIR.
+        // Rig 2026-12-02: vj400_upload_bench and `vegajet bench` run from the repo root failed on ./hsaco.
+        std::error_code ec;
+        const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+        if (!ec) {
+            const auto dir = exe.parent_path() / "hsaco";
+            if (std::filesystem::is_directory(dir, ec)) return dir.string();
+        }
+    }
     return "./hsaco";
 }
 

@@ -560,7 +560,11 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
             const auto fit = portability::preflight(fr, gpusel::sysfs_root());
             if (!fit.ok) {
                 std::fprintf(stderr, "[vegajet] %s\n", fit.message.c_str());
-                return 1;
+                // The refusal is a result: --json-out records it (plan_status, executed false) on this path too,
+                // so gates can tell a named refusal from a crash (Gate B6 TP=1 arm, rig 2026-12-02).
+                rec.plan_status = "refused: " + fit.message;
+                rec.error = fit.message;
+                return finish(1);
             }
         }
         ornith::OrnithGpuOptions gopt;
