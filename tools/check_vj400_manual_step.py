@@ -97,8 +97,8 @@ def main(argv: list[str]) -> int:
          "the block does not build from the gpu-gfx906 preset")
     r.ok(f'q --cards "$vj400_card"' in block, "the block does not run through `q --cards`")
     r.ok(f"$B/{BENCH}\" --mib" in block, f"the block does not run {BENCH}")
-    r.ok(f'q --cards "$vj400_card" --label {STEP} -- "$B/{BENCH}"' in block,
-         f"the block does not run {BENCH} in the leased-card job")
+    r.ok(f'q --cards "$vj400_card" --label {STEP} -- env VEGAJET_HSACO_DIR="$B/hsaco" "$B/{BENCH}"' in block,
+         f"the block does not run {BENCH} in the leased-card job with VEGAJET_HSACO_DIR=$B/hsaco")
     r.ok(re.search(r"^\s*vj400_card=\$\{VJ400_UPLOAD_CARD:-0\}", block, re.M) is not None,
          "the lease does not default to a single card")
 
