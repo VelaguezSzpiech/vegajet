@@ -99,6 +99,7 @@ void print_serve_usage(std::FILE* f) {
                  "          [--request-log FILE] [--metrics-hw] [--spec-slimspec FILE] [--cors-origin ORIGIN]...\n"
                  "  --gpu       GPUs this process may use (positions in `vegajet serve --gpu list`); overrides VJ_GPU_DEVICES\n"
                  "  --slots     concurrent sequences (continuous batching; needs an engine with a batch path, e.g. --mock)\n"
+                 "  --model-dir DIR  where a downloaded model lands (advisor download row; --mock writes nothing)\n"
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
                  "  --metrics-hw   add read-only GPU sysfs telemetry (temperatures, power, RAS ECC) to GET /metrics\n"
                  "  --spec      speculative draft source: off (default), suffix (always draft), auto (governor decides),\n"
@@ -150,6 +151,7 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
             if (!value(v) || v.empty()) return fail("--cors-origin needs an origin such as https://ui.example:8443");
             c.cors_origin_flags.push_back(v);
         }
+        else if (a == "--model-dir") { if (!value(c.model_dir) || c.model_dir.empty()) return fail("--model-dir needs a directory"); }
         else if (a == "--metrics-hw") c.metrics_hw = true;
         else if (a == "--dry-run") c.dry_run = true;
         else if (a == "--chat-format") {
@@ -541,8 +543,17 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     // The advisor ranks the built-in catalog against the cards this process may use (a SKU estimate, not a probe).
     const size_t advisor_cards = gpus.indices.empty() ? 3 : gpus.indices.size();
     const std::string advisor_spec = "mi50-32:" + std::to_string(advisor_cards);
+    // --mock has no model file, so its advisor job store simulates a pull to "served" (no network, no write).
+    std::string model_dir = c.model_dir;
+    if (model_dir.empty()) {
+        const char* home = std::getenv("HOME");
+        model_dir = home && home[0] ? std::string(home) + "/.cache/vegajet/models" : std::string("vegajet-models");
+    }
+    const char* catalog_env = std::getenv("VEGAJET_CATALOG_PATH");
+    const std::string catalog = catalog_env && catalog_env[0] ? std::string(catalog_env) : std::string();
     so.advisor_json = advisor_handler(advisor_spec);
-    so.advisor_jobs = advisor_jobs_handler(advisor_spec);
+    so.advisor_jobs = c.mock ? advisor_jobs_handler(advisor_spec, MockAdvisorJobs{model_dir, catalog})
+                             : advisor_jobs_handler(advisor_spec);
     serve::OpenAiServer srv(so, gen);
     srv_ptr = &srv;
     if (!srv.start(&err)) {

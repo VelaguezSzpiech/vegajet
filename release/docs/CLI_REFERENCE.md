@@ -430,7 +430,11 @@ explicit, validated body — `{"cards":"mi50-32:3","context":8192,"tp":3}`, ever
 400 (`goal` and `kv_bits` are not accepted yet), bodies over 4096 bytes a 413, `tp` must equal the card count of
 `cards` — `GET /vj/v1/advisor?cards=mi50-32:3&ctx=8192&limit=20` (the built-in `planner/catalog.cpp` reference
 list ranked by the same CPU planner, one explanation per entry, refused entries kept with their reason; every
-number is an estimate, the VJ-214 signed catalog is still the authority for measured scores) and
+number is an estimate, the VJ-214 signed catalog is still the authority for measured scores) — an optional
+`goal=SUBSTRING` narrows the ranking to model ids or family names that contain it (an unseen goal is a 400) —
+`GET|POST /vj/v1/advisor/jobs` and `GET|DELETE /vj/v1/advisor/jobs/<id>` (the bounded 64-job history: `plan`,
+`pull`, `bench`; a `pull` reaches the terminal `served` state only when the download really happened, otherwise
+the job fails and names `vegajet models pull`) and
 `GET /vj/v1/logs?since=SEQ&limit=N` (the in-memory log tail, 512 records, with `Bearer` tokens and
 `api_key`/`token`/`secret`/`password` values redacted). CORS is off by default (same-origin UI, no
 `Access-Control-Allow-Origin` header); `--cors-origin` / `VEGAJET_CORS_ORIGINS` / `cors_origins` allow exact
@@ -470,6 +474,7 @@ selection and `--tp`, then exits 3 naming the architecture (a CPU-only build say
 | `--spec-slimspec FILE` | SlimSpec head sidecar (magic `VJSLIMH1`, F16 `w1`/`w2`/`u`); resolved per field as flag > `VJ_SLIMSPEC_WEIGHTS` > the `spec_slimspec_weights` config key. Absent: `--spec slimspec` exits 2. Unreadable or inconsistent: exit 1. Only `slimspec` uses it. |
 | `--role ROLE` | Node role: `both` (default: prefill and decode locally), `prefill` (prefill the prompt, sample its first token, hand the KV to a decode node) or `decode` (never prefill: wait for a shipped prefix, then decode). Needs `--slots > 1` on a batch path; without one the server notes it and runs as `both`. `VJ_ROLE` / `role` override. |
 | `--cors-origin ORIGIN` | Allow one exact browser origin (`https://host:port`, no path, no wildcard) to call this server cross-origin; repeat the flag for more. Resolved as flag > `VEGAJET_CORS_ORIGINS` > the `cors_origins` config key, and the first layer that names a list wins as a whole. Default (empty): same-origin only, no `Access-Control-Allow-Origin` header is sent. An invalid entry (wildcard, path, non-http scheme) is exit 2. |
+| `--model-dir DIR` | Where a downloaded model would land. The Advisor's download row reports it; `--mock` simulates a pull into it and writes nothing. Default `$HOME/.cache/vegajet/models`. |
 
 `GET /metrics` (always on) serves the Prometheus text format: request / failure / cancellation and token counters,
 TTFT, TPOT and end-to-end histograms, active batch and queue gauges, prefix-cache and MoE LRU hit rates,

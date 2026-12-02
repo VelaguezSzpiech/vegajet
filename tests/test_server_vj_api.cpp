@@ -13,6 +13,7 @@
 #include "core/hsaco_bundle.hpp"
 #include "core/json_lite.hpp"
 #include "core/log.hpp"
+#include "core/plan_report.hpp"
 #include "core/server.hpp"
 #include "tests/test_common.hpp"
 
@@ -176,6 +177,22 @@ std::string write_model() {
     return vjtest::write_temp(w.build(), "vj_api_model");
 }
 
+// A dense IQ3_XXS + IQ2_S model: the route must plan it (the B5 422 regression), with an estimated quality.
+std::string write_iq_model() {
+    vjtest::GgufWriter w;
+    w.kv_str("general.architecture", "llama");
+    w.kv_u32("llama.block_count", 2);
+    w.kv_u32("llama.embedding_length", 256);
+    w.kv_u32("llama.attention.head_count", 4);
+    w.kv_u32("llama.attention.head_count_kv", 2);
+    // The planner reads names, dims and types only; a zero payload of the real size keeps the table honest.
+    w.tensor("token_embd.weight", {256, 512}, 18, std::vector<uint8_t>(256 * 512 / 256 * 98));
+    w.tensor("blk.0.attn_q.weight", {256, 256}, 18, std::vector<uint8_t>(256 * 256 / 256 * 98));
+    w.tensor("blk.1.attn_q.weight", {256, 256}, 22, std::vector<uint8_t>(256 * 256 / 256 * 82));
+    w.tensor("output.weight", {256, 512}, 8, std::vector<uint8_t>(256 * 512 / 32 * 34));
+    return vjtest::write_temp(w.build(), "vj_api_iq_model");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -225,6 +242,94 @@ int main(int argc, char** argv) {
     const auto* facts = plan_json.get("model_facts");
     VJ_CHECK(facts && facts->get("layers") && facts->get("layers")->num == 2);
     VJ_CHECK(plan.body.find("\"tok_s\":") != std::string::npos);
+    const std::string json_ct = "Content-Type: application/json\r\n";
+    // B5: every IQ tensor type is a precision budget with its real bits-per-weight, not a 422.
+    for (const int t : {16, 17, 18, 19, 20, 21, 22, 23, 29}) VJ_CHECK(vegajet::planreport::precision_budget_type(t));
+    for (const int t : {24, 25, 26, 27, 28}) VJ_CHECK(!vegajet::planreport::precision_budget_type(t));
+    VJ_CHECK(!vegajet::planreport::precision_budget_type(4) && !vegajet::planreport::precision_budget_type(5));
+    using vegajet::ggml_type_traits;
+    VJ_CHECK(std::abs(8.0 * ggml_type_traits(18).block_bytes / ggml_type_traits(18).block_elems - 3.0625) < 1e-9);
+
+    // An IQ3_XXS/IQ2_S source plans end to end: GET and POST both answer 200 with an estimated quality.
+    const std::string iq_model = write_iq_model();
+    ServerOptions iq;
+    iq.port = 0;
+    iq.host = "127.0.0.1";
+    iq.model_id = "iq-model";
+    iq.plan_json = cli::plan_handler(iq_model, iq.model_id, "mi50-32:3");
+    iq.plan_post = cli::plan_post_handler(iq_model, iq.model_id, "mi50-32:3");
+    const uint16_t iqport = start_server(iq);
+    const Resp iq_plan = request(iqport, "GET", "/vj/v1/plan?cards=mi50-32:3&ctx=4096");
+    VJ_CHECK(iq_plan.status == 200);
+    const json::Value iq_json = parse_body(iq_plan);
+    VJ_CHECK(iq_json.get("plan") && iq_json.get("plan")->get("estimated") && iq_json.get("plan")->get("estimated")->b);
+    VJ_CHECK(iq_json.get("plan")->get("quality_measured") && !iq_json.get("plan")->get("quality_measured")->b);
+    VJ_CHECK(request(iqport, "POST", "/vj/v1/plan", "Content-Type: application/json\r\n",
+                     "{\"cards\":\"mi50-32:3\",\"context\":4096}")
+                 .status == 200);
+    std::remove(iq_model.c_str());
+
+    // ---- GET /vj/v1/advisor?goal=...: the goal filter narrows the ranking, and an unknown goal is a 400.
+    {
+        const Resp all = request(port, "GET", "/vj/v1/advisor");
+        VJ_CHECK(all.status == 200);
+        const size_t total = parse_body(all).get("entries")->arr.size();
+        VJ_CHECK(total > 1);
+        const Resp some = request(port, "GET", "/vj/v1/advisor?goal=qwen");
+        VJ_CHECK(some.status == 200);
+        const json::Value some_json = parse_body(some);
+        VJ_CHECK(body_string(some_json, "goal") == "qwen");
+        const auto* entries = some_json.get("entries");
+        VJ_CHECK(entries && entries->is_array() && !entries->arr.empty() && entries->arr.size() < total);
+        for (const auto& e : entries->arr) VJ_CHECK(body_string(e, "id").find("qwen") != std::string::npos);
+        // The recommended entry is one of the filtered rows, never an entry the filter removed.
+        const std::string rec = body_string(some_json, "recommended");
+        bool rec_found = rec.empty();
+        for (const auto& e : entries->arr) rec_found = rec_found || body_string(e, "id") == rec;
+        VJ_CHECK(rec_found);
+        const Resp unknown = request(port, "GET", "/vj/v1/advisor?goal=no-such-family");
+        VJ_CHECK(unknown.status == 400);
+        VJ_CHECK(unknown.body.find("matched no catalog entry") != std::string::npos);
+    }
+
+    // ---- --mock advisor jobs: a pull reaches the terminal "served" state without a network or a file write.
+    {
+        ServerOptions mopt;
+        mopt.port = 0;
+        mopt.host = "127.0.0.1";
+        mopt.model_id = "mock";
+        mopt.advisor_jobs = cli::advisor_jobs_handler("mi50-32:3", cli::MockAdvisorJobs{"models-dir", ""});
+        const uint16_t mport = start_server(mopt);
+        const Resp pull = request(mport, "POST", "/vj/v1/advisor/jobs", json_ct,
+                                  "{\"action\":\"pull\",\"model_id\":\"qwen3-32b\"}");
+        VJ_CHECK(pull.status == 202);
+        const json::Value pj = parse_body(pull);
+        VJ_CHECK(body_string(pj, "status") == "served");
+        const auto* res = pj.get("result");
+        VJ_CHECK(res && res->is_object() && res->get("simulated") && res->get("simulated")->b);
+        VJ_CHECK(body_string(*res, "dest") == "models-dir");
+        const Resp get = request(mport, "GET", "/vj/v1/advisor/jobs/" + body_string(pj, "id"));
+        VJ_CHECK(get.status == 200);
+        VJ_CHECK(body_string(parse_body(get), "status") == "served");
+
+        // Non-mock stores (the second one below, created after this block) answer a pull honestly: a failed job
+        // that names the CLI, not a fake progress. A fresh store keeps the job-id sequence here deterministic.
+        ServerOptions copt;
+        copt.port = 0;
+        copt.host = "127.0.0.1";
+        copt.model_id = "cli";
+        copt.advisor_jobs = cli::advisor_jobs_handler("mi50-32:3");
+        const uint16_t cport = start_server(copt);
+        const Resp cli_pull = request(cport, "POST", "/vj/v1/advisor/jobs", json_ct,
+                                      "{\"action\":\"pull\",\"model_id\":\"qwen3-32b\"}");
+        VJ_CHECK(cli_pull.status == 202);
+        const json::Value cpj = parse_body(cli_pull);
+        VJ_CHECK(body_string(cpj, "status") == "failed");
+        VJ_CHECK(body_string(cpj, "id") == "advjob-1");
+        const auto* cres = cpj.get("result");
+        VJ_CHECK(cres && cres->is_object() && body_string(*cres, "cli") == "vegajet models pull");
+        VJ_CHECK(body_string(*cres, "error").find("vegajet models pull") != std::string::npos);
+    }
 
     // default cards, and the query value is percent-decoded
     const Resp default_cards = request(port, "GET", "/vj/v1/plan");
@@ -265,7 +370,6 @@ int main(int argc, char** argv) {
     VJ_CHECK(advisor_unconfigured.body.find("advisor") != std::string::npos);
 
     // ---- POST /vj/v1/plan: a checked body, same object as the GET, unknown fields refused.
-    const std::string json_ct = "Content-Type: application/json\r\n";
     const Resp post_plan = request(port, "POST", "/vj/v1/plan", json_ct, "{\"cards\":\"mi50-32:1\",\"context\":4096}");
     VJ_CHECK(post_plan.status == 200);
     VJ_CHECK(header(post_plan, "cache-control") == "no-store");
@@ -617,14 +721,14 @@ int main(int argc, char** argv) {
         VJ_CHECK(pj.get("result") && pj.get("result")->is_object());
         VJ_CHECK(pj.get("result")->get("plan") && pj.get("result")->get("plan")->is_object());
 
-        // POST pull & bench jobs -> 202 Accepted, status "queued", deterministic IDs.
+        // POST pull & bench jobs -> 202 Accepted; a pull without a catalog names the CLI, bench stays queued.
         const Resp pull_job = request(port, "POST", "/vj/v1/advisor/jobs", json_ct,
                                       "{\"action\":\"pull\",\"model_id\":\"qwen3-32b\",\"params\":{\"cards\":\"mi50-32:1\"}}");
         VJ_CHECK(pull_job.status == 202);
         const json::Value pullj = parse_body(pull_job);
         VJ_CHECK(body_string(pullj, "id") == "advjob-2");
-        VJ_CHECK(body_string(pullj, "status") == "queued");
-        VJ_CHECK(pullj.get("result") && pullj.get("result")->is_null());
+        VJ_CHECK(body_string(pullj, "status") == "failed");
+        VJ_CHECK(pullj.get("result") && pullj.get("result")->is_object());
 
         const Resp bench_job = request(port, "POST", "/vj/v1/advisor/jobs", json_ct,
                                        "{\"action\":\"bench\",\"model_id\":\"llama-3.3-70b\"}");
@@ -679,8 +783,9 @@ int main(int argc, char** argv) {
         VJ_CHECK(request(port, "GET", "/vj/v1/advisor/jobs/advjob-1").status == 404); // evicted
     }
 
-    std::printf("test_server_vj_api: ok (rig 200, plan GET+POST with checked bodies (400/413/422/404/501), "
-                "advisor ranking + advisor/jobs CRUD/bounded-64, CORS allow-list without wildcard, "
+    std::printf("test_server_vj_api: ok (rig 200, plan GET+POST with checked bodies (400/413/422/404/501) and an "
+                "IQ3_XXS/IQ2_S source planned, plan 200, advisor ranking + goal filter (400 unknown) + advisor/jobs "
+                "CRUD/bounded-64 + mock pull served + honest CLI pull, CORS allow-list without wildcard, "
                 "logs ring %zu with redaction, key-gated, HEAD/405/404)\n",
                 kLogRingCapacity);
     return 0;

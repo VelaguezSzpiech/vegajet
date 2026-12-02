@@ -33,6 +33,8 @@ serve::PlanPostHandler plan_post_handler(std::string model_path, std::string mod
 // GET /vj/v1/advisor?cards=SPEC&ctx=N&limit=N: ranks the external VJ-214 catalog when configured
 // (`catalog_path` or `VEGAJET_CATALOG_PATH`), falling back to the built-in reference catalog
 // (planner/catalog.cpp) when unset or unreadable. Exposes `catalog_source` ("external" vs "builtin").
+// `goal` (optional) filters the ranking by family (a substring match on the model id or family name, e.g.
+// coding|chat|general|reasoning); an unknown goal is a 400 so a typo cannot silently widen the list.
 // Everything is an estimate: no download, no measurement, no provenance claim beyond optional manifest check.
 serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_path = {});
 
@@ -41,14 +43,24 @@ struct AdvisorJob {
     std::string id;
     std::string action;     // "plan" | "pull" | "bench"
     std::string model_id;
-    std::string status;     // "completed" | "queued" | "failed" | "cancelled"
+    // "served" (a pull finished: the file is here and verified) is the terminal success state.
+    std::string status;     // "served" | "downloading" | "completed" | "queued" | "failed" | "cancelled"
     int64_t created_ms = 0;
     std::string result_json = "null"; // JSON value string ("null" or object)
+};
+
+// Where a --mock job store gets its models: "served" without any network or file write.
+struct MockAdvisorJobs {
+    std::string model_dir;          // where a pull would land (result only, nothing is written)
+    std::string catalog_path;       // VJ-214 catalog file: fills the details when it names the artifact
 };
 
 class AdvisorJobStore {
 public:
     explicit AdvisorJobStore(std::string default_cards, size_t max_jobs = 64);
+    // --mock: a pull job reaches "served" without a network or a file write, so the CPU tests and a mock
+    // server can show the whole download flow.
+    AdvisorJobStore(std::string default_cards, MockAdvisorJobs mock, size_t max_jobs = 64);
 
     serve::UiBody handle(const serve::UiRequest& req);
     size_t size() const;
@@ -62,6 +74,7 @@ private:
 
     std::string default_cards_;
     size_t max_jobs_ = 64;
+    std::optional<MockAdvisorJobs> mock_;
     mutable std::mutex mu_;
     uint64_t next_seq_ = 1;
     std::deque<AdvisorJob> jobs_;
@@ -69,5 +82,7 @@ private:
 
 serve::UiHandler advisor_jobs_handler(std::string default_cards,
                                       std::shared_ptr<AdvisorJobStore> store = nullptr);
+// --mock variant: pulls are simulated (no network, no cache write) and reach the "served" state.
+serve::UiHandler advisor_jobs_handler(std::string default_cards, MockAdvisorJobs mock);
 
 } // namespace vegajet::cli

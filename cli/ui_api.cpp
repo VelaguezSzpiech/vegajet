@@ -330,6 +330,15 @@ bool model_budget_from_json(const json::Value& entry, const std::string& id, pla
     return true;
 }
 
+// A goal filter is a case-insensitive substring match on the model id or family name ("coding", "chat",
+// "general", "reasoning", or a model key). Empty means every entry. An unseen goal is refused, not widened.
+bool goal_matches(const std::string& goal, const CatalogItem& item) {
+    if (goal.empty()) return true;
+    const std::string g = to_lower_ascii(goal);
+    return to_lower_ascii(item.id).find(g) != std::string::npos ||
+           to_lower_ascii(item.budget.name).find(g) != std::string::npos;
+}
+
 bool load_external_catalog(const std::string& path, std::vector<CatalogItem>& items, bool& verified,
                            std::string& generated_at, bool& any_scores_measured, std::string& why) {
     items.clear();
@@ -456,6 +465,20 @@ serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_
             }
         }
 
+        // Goal filter (B5 step 6): applied before ranking, so the table and the recommended entry agree.
+        const std::string goal = to_lower_ascii(serve::query_param(req.query, "goal"));
+        if (!goal.empty()) {
+            std::vector<CatalogItem> filtered;
+            for (auto& item : catalog)
+                if (goal_matches(goal, item)) filtered.push_back(std::move(item));
+            catalog = std::move(filtered);
+            if (catalog.empty() && !is_external)
+                return error_body(400,
+                                  "\"goal\" matched no catalog entry (\"" + serve::query_param(req.query, "goal") +
+                                      "\"); use a model key or a family name",
+                                  "invalid_request_error");
+        }
+
         std::vector<AdvisorRow> rows;
         for (const auto& item : catalog) {
             AdvisorRow row;
@@ -504,6 +527,7 @@ serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_
                                       "VJ-214 signed catalog (no file sizes, scores or provenance)");
         std::string body = "{\"source\":" + json::quote(source_desc) + ",\"catalog_source\":" +
                            json::quote(is_external ? "external" : "builtin") +
+                           ",\"goal\":" + json::quote(goal) +
                            ",\"catalog_verified\":" + (catalog_verified ? "true" : "false") +
                            ",\"estimated\":true,\"measured\":false,\"scores_measured\":" +
                            (any_scores_measured ? "true" : "false") + ",\"context\":" +
@@ -559,6 +583,9 @@ serve::UiHandler advisor_handler(std::string default_cards, std::string catalog_
 
 AdvisorJobStore::AdvisorJobStore(std::string default_cards, size_t max_jobs)
     : default_cards_(std::move(default_cards)), max_jobs_(std::max<size_t>(1, max_jobs)) {}
+
+AdvisorJobStore::AdvisorJobStore(std::string default_cards, MockAdvisorJobs mock, size_t max_jobs)
+    : default_cards_(std::move(default_cards)), max_jobs_(std::max<size_t>(1, max_jobs)), mock_(std::move(mock)) {}
 
 size_t AdvisorJobStore::size() const {
     std::lock_guard<std::mutex> lk(mu_);
@@ -699,6 +726,28 @@ serve::UiBody AdvisorJobStore::create_job(std::string_view body) {
             status = "failed";
             result_json = "{\"error\":" + json::quote("unknown catalog model_id: " + model_id) + "}";
         }
+    } else if (action == "pull" && mock_) {
+        // --mock: no network, no cache write. The job goes straight to the terminal "served" state so the UI's
+        // download row can be exercised on a CPU-only box; the details come from the catalog when it has them.
+        status = "served";
+        bool listed = false;
+        if (!mock_->catalog_path.empty()) {
+            std::string why;
+            std::vector<CatalogItem> items;
+            bool verified = false, measured = false;
+            std::string generated;
+            if (load_external_catalog(mock_->catalog_path, items, verified, generated, measured, why)) {
+                for (const auto& item : items) listed = item.id == model_id || listed;
+            }
+        }
+        result_json = "{\"model_id\":" + json::quote(model_id) + ",\"simulated\":true,\"verified\":false" +
+                      ",\"catalog_listed\":" + (listed ? "true" : "false") +
+                      ",\"dest\":" + json::quote(mock_->model_dir) + "}";
+    } else if (action == "pull") {
+        status = "failed";
+        result_json = "{\"error\":" + json::quote("download is not available in this build: run `vegajet models pull " +
+                                                  model_id + "` (signed-catalog pull with resume and SHA-256)") +
+                      ",\"cli\":\"vegajet models pull\"}";
     }
 
     const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -757,6 +806,13 @@ serve::UiBody AdvisorJobStore::delete_job(std::string_view id) {
 
 serve::UiHandler advisor_jobs_handler(std::string default_cards, std::shared_ptr<AdvisorJobStore> store) {
     if (!store) store = std::make_shared<AdvisorJobStore>(std::move(default_cards));
+    return [store = std::move(store)](const serve::UiRequest& req) -> serve::UiBody {
+        return store->handle(req);
+    };
+}
+
+serve::UiHandler advisor_jobs_handler(std::string default_cards, MockAdvisorJobs mock) {
+    auto store = std::make_shared<AdvisorJobStore>(std::move(default_cards), std::move(mock));
     return [store = std::move(store)](const serve::UiRequest& req) -> serve::UiBody {
         return store->handle(req);
     };
