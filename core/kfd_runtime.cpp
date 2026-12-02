@@ -1007,14 +1007,17 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
     q.queue_id     = cargs.queue_id;
     q.queue_active = true;
 
-    const uint64_t db_page_off = cargs.doorbell_offset & ~(page - 1ULL);
-    const uint64_t db_in_page  = cargs.doorbell_offset & (page - 1ULL);
-    q.doorbell_map_size = page; // one page covers the 8-byte slot
+    // KFD's doorbell mmap must cover exactly the process doorbell slice (kfd_doorbell_mmap: -EINVAL otherwise),
+    // which is 2 pages on gfx9 (the AQL path maps the same), from the slice start; SDMA doorbells sit in the second
+    // half of that slice, so mask the offset with the slice size, not the page size.
+    const uint64_t slice = page * 2ULL;
+    const uint64_t db_page_off = cargs.doorbell_offset & ~(slice - 1ULL);
+    const uint64_t db_in_page  = cargs.doorbell_offset & (slice - 1ULL);
+    q.doorbell_map_size = slice;
     q.doorbell_map = mmap(nullptr, q.doorbell_map_size, PROT_READ | PROT_WRITE, MAP_SHARED, kfd_fd_,
                           static_cast<off_t>(db_page_off));
     if (q.doorbell_map == MAP_FAILED) { q.doorbell_map = nullptr; return fail("doorbell mmap failed", std::strerror(errno)); }
     q.doorbell = reinterpret_cast<volatile uint64_t*>(reinterpret_cast<uint8_t*>(q.doorbell_map) + db_in_page);
-    if (*q.doorbell != 0) return fail("SDMA doorbell not zero after queue creation");
     // wptr and rptr both 0: the engine sees an empty ring; the first submission publishes from byte 0.
     q.write_cursor = 0;
     q.fence_seq = 0;

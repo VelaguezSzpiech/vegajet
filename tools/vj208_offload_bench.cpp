@@ -273,27 +273,39 @@ public:
     BulkResult bulk_bandwidth(uint64_t bytes, unsigned iters) {
         BulkResult r;
         const uint64_t cap = kChunkCap & ~uint64_t(3);
-        if (!arena_.host_ptr || bytes == 0 || bytes % cap != 0 || iters == 0) {
+        if (bytes == 0 || bytes % cap != 0 || iters == 0) {
             r.error = "bulk size must be a positive multiple of the 4 MiB chunk cap";
             return r;
         }
-        // The payload sits at the start of the registered arena: those pages are the GPU-visible staging leg,
-        // so no host-side staging copy is charged to the measurement (the VJ208 contract's chunk cap).
-        const uint64_t host_src = host_scratch_offset(bytes);
-        if (host_src > arena_.size || bytes > arena_.size - host_src) {
-            r.error = "bulk buffer is not inside the registered arena";
+        // The ring backend has already drained and unregistered its arena here, so the bulk leg pins its own
+        // page-aligned host buffer (registered for this measurement only, freed below).
+        void* host = mmap(nullptr, static_cast<size_t>(bytes), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (host == MAP_FAILED) {
+            r.error = "bulk host buffer mmap failed";
             return r;
         }
+        std::memset(host, 0x5a, static_cast<size_t>(bytes));
+        kfd::KfdBuffer bulk_buf;
+        if (!rt_.register_userptr_pinned(host, static_cast<size_t>(bytes), bulk_buf, false)) {
+            munmap(host, static_cast<size_t>(bytes));
+            r.error = "bulk host buffer registration failed";
+            return r;
+        }
+        struct Release {
+            kfd::Device& rt; kfd::KfdBuffer& b; void* p; size_t n;
+            ~Release() { rt.free_buffer(b); munmap(p, n); }
+        } release{rt_, bulk_buf, host, static_cast<size_t>(bytes)};
+        const uint64_t host_va = bulk_buf.va;
         bool sdma_ran = false;
         const double t0 = now_s();
         try {
             for (unsigned it = 0; it < iters; ++it) {
                 for (uint64_t off = 0; off < bytes; off += cap) {
                     bool leg_sdma = false;
-                    transfer(vram_va_ + kWidth * sizeof(float) + off, arena_.va + host_src + off,
+                    transfer(vram_va_ + kWidth * sizeof(float) + off, host_va + off,
                              static_cast<size_t>(cap), nullptr, nullptr, "bulk-H2D", &leg_sdma);
                     sdma_ran = sdma_ran || leg_sdma;
-                    transfer(arena_.va + host_src + off, vram_va_ + kWidth * sizeof(float) + off,
+                    transfer(host_va + off, vram_va_ + kWidth * sizeof(float) + off,
                              static_cast<size_t>(cap), nullptr, nullptr, "bulk-D2H", &leg_sdma);
                     sdma_ran = sdma_ran || leg_sdma;
                 }
