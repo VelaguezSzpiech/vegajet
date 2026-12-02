@@ -623,7 +623,8 @@ cmake --build --preset gpu-gfx906 --target test_vj400_upload test_vj400_ddr -j2 
 "$B/test_vj400_upload" "$RUN" > "$RUN/VJ-400-upload.txt" 2>&1 || die "upload leases, see $RUN/VJ-400-upload.txt"
 "$B/test_vj400_ddr" "$RUN" > "$RUN/VJ-400-ddr.txt" 2>&1 || die "DDR backend, see $RUN/VJ-400-ddr.txt"
 ok
-# ---- VJ-400 upload: N MiB through the KFD/SDMA H2D adapter, back through the device, byte-exact [heavy] ------
+# ---- VJ-400-upload-h2d: N MiB through the KFD/SDMA H2D adapter, back through the device, byte-exact [heavy] ---
+# (header id == step id: vj_rig_step.sh runs the block by id)
 # vj400_upload_bench builds the payload pattern, uploads it with upload::SdmaUploadDevice (kfd::Device::sdma_upload),
 # poisons the host buffer, downloads it back through the device (SDMA, or compute-copy with VJ400_DOWNLOAD_MODE=compute)
 # and compares every 4-byte word. PASS requires: byte-exact, both legs reported engine sdma (H2D always; D2H unless the
