@@ -768,7 +768,9 @@ ok
 step J8 "Gate B7: VJ-214 advisor vs measured decode tok/s, two models at TP=3 (+-10 %)"
 b7_models=${VJ_B7_MODELS:-ornith-122b=3,qwen3-30b-a3b=3}
 mkdir -p "$RUN/gate-b7"
-python3 tools/gate_advisor_accuracy.py predict --models "$b7_models" --cars 0.317:0.341:0.341 \
+# predict takes bare planner ids (the card count comes from --cars); the id=TP pairs are for the bench loop.
+b7_ids=$(printf '%s' "$b7_models" | sed -E 's/=[0-9]+//g')
+python3 tools/gate_advisor_accuracy.py predict --models "$b7_ids" --cars 0.317:0.341:0.341 \
     --out "$RUN/gate-b7/advisor.json" > "$RUN/gate-b7/predict.txt" 2>&1 \
     || die "B7 prediction, see $RUN/gate-b7/predict.txt"
 # The model of each B7 row is the bench MODEL, named by the operator through B7_MODEL_<planner id>
