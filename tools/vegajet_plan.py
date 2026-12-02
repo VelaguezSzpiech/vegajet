@@ -34,7 +34,15 @@ GPUS = {
 }
 VRAM_RESERVE_GB = 1.6         # runtime, workspace, scratch per card
 AR_US = {1: 0.0, 2: 7.72, 3: 11.78, 4: 15.5, 5: 19, 6: 22, 7: 25, 8: 28}  # 2,3 measured
-BW_EFF = 0.85
+BW_EFF = 0.85                 # default fraction of HBM bandwidth a decode step achieves (unmeasured ISAs)
+# Measured per ISA: the VegaJet runner's decode efficiency, fitted on ONE measurement and validated held-out.
+# gfx906: Ornith-122B TP=2 raw M=1 = 140.32 tok/s (rig 2026-12-02, gate-b6/tp2.json) -> 0.508; the TP=3 run it
+# was not fitted on (177.87 tok/s) is then predicted at 167.2 (6.0 % low). Refit when the runner changes.
+BW_EFF_ISA = {"gfx906": 0.508}
+
+def effective_bw(cards):
+    """Aggregate decode bandwidth: each card's HBM bandwidth times its ISA's measured efficiency."""
+    return sum(GPUS[c][2] * BW_EFF_ISA.get(GPUS[c][4], BW_EFF) for c in cards)
 
 # --------------------------------------------------------------------------
 # Model database (public pre-2026 specs; add catalog entries for newer ones).
@@ -96,8 +104,8 @@ def rig(cards):
     n = len(cards)
     return vram, bw, n
 
-def decode_ms(active_gb, layers, n, bw, dense):
-    t_mem = active_gb / (bw * BW_EFF) * 1000.0
+def decode_ms(active_gb, layers, n, eff_bw, dense):
+    t_mem = active_gb / eff_bw * 1000.0          # eff_bw = effective_bw(cards): efficiency already applied
     t_ar = (2 * layers * AR_US.get(n, 28)) / 1000.0
     t_fixed = layers * 0.037                        # calibrated: dispatch/attn/GDN overhead
     return t_mem + t_ar + t_fixed
@@ -105,6 +113,7 @@ def decode_ms(active_gb, layers, n, bw, dense):
 def plan(model_key, cards, ram_gb, ram_bw, ctx_tokens=32768, quality_floor=0.98, speed_floor=0.90):
     name, total, active, layers, experts, topk, efrac, kv_kb = MODELS[model_key]
     vram, bw, n = rig(cards)
+    eff_bw = effective_bw(cards)
     dense = experts == 0
     kv_gb = kv_kb * ctx_tokens / 1024 / 1024 * 0.53   # q8_0 KV
     budget = vram - kv_gb
@@ -114,7 +123,7 @@ def plan(model_key, cards, ram_gb, ram_bw, ctx_tokens=32768, quality_floor=0.98,
         return name, None, (vram, bw, n)
     # Reference = smallest quant that still meets the quality floor, fully in VRAM.
     ref_bpw = min(q[1] for q in ladder)
-    t_base = decode_ms(active * ref_bpw / 8, layers, n, bw, dense)
+    t_base = decode_ms(active * ref_bpw / 8, layers, n, eff_bw, dense)
     best = None
     for qname, bpw, qret in ladder:
         size = total * bpw / 8
@@ -137,7 +146,7 @@ def plan(model_key, cards, ram_gb, ram_bw, ctx_tokens=32768, quality_floor=0.98,
             t_cpu = miss * routed_act / ram_bw * 1000.0 if miss else 0
             p_layer_miss = 1 - (1 - miss) ** max(topk, 1) if miss else 0
             t_sync = layers * p_layer_miss * 0.015      # 15 us PCIe round trip
-            t = max(decode_ms(act, layers, n, bw, dense), t_cpu) + t_sync
+            t = max(decode_ms(act, layers, n, eff_bw, dense), t_cpu) + t_sync
             speed = t_base / t
             cand = dict(quant=qname, bpw=bpw, prune=p, quality=q, size=kept,
                         vram_used=min(kept, budget) + kv_gb, offload=overflow,

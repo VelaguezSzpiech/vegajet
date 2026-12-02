@@ -89,6 +89,19 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
   `docs/plan/VJ201_PACK_UPLOAD.md` (default off) and refresh `tools/oracle_freeze.sha256` in the same commit.
   Merged only after a GPU run shows identical tokens with and without the pack.
 
+## DEC-013: Gate B7 with one runnable model
+
+- **DECIDED 2026-12-02 by the integrator under the owner's full-autonomy grant (owner did not answer within the
+  question window; reversible):** B7 scores the VJ-214 advisor on Ornith-122B at TP=2 and TP=3, because the GPU
+  runner serves exactly one model ("this alpha runs one specific Ornith-122B quantisation", ornith_gpu.cpp) and
+  `qwen3moe` has no plugin. The second model returns when a second runner exists (v0.3).
+- Calibration is held out: the gfx906 decode efficiency (`BW_EFF_ISA`, 0.85 -> 0.508) is fitted on the TP=2 bench
+  only (140.32 tok/s, rig 2026-12-02); TP=3 (177.87 tok/s) is predicted at 167.2 (-6.0 %) without being fitted.
+  The advisor predicts at the benched file's own precision (`--source`, 2.96 bpw) and the bench context (2048).
+- Consequence: the advisor's recommendation for Ornith-122B on 3x MI50 moves from Q5_K (158 tok/s claimed) to
+  VJ_Q4_DOT8 (132 tok/s); planner parity fixture regenerated.
+- Options not taken: keep B7 as written (v0.2.0 waits for a second runner); record B7 unmet and tag without it.
+
 ---
 
 ## DEC-009: Version bump location

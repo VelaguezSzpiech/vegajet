@@ -92,7 +92,7 @@ Environment variables:
   VJ205_MAX_TENSOR_MIB / VJ205_MAX_TOTAL_MIB   IR adapter F32 decode bounds (default: 4096 / 16384)
   VJ_B6_CARDS               Cards for the Gate B6 matrix (default: 0,1,2, so TP=2 runs on 0,1; the even-split
                             pair 0,2 is VJ_TP2_CARDS for J1/J2)
-  VJ_B7_MODELS              Gate B7 advisor rows, model=cars (default: ornith-122b=3,qwen3-30b-a3b=3)
+  VJ_B7_MODELS              Gate B7 advisor rows, model=TP (default: ornith-122b=2,ornith-122b=3; DEC-013)
   VJ_B9_MODEL_DIR           Small model dir mounted read-only at /mdl by Gate B9 (default: dirname of
                             VJ205_DENSE_MODEL); J9 runs the three distro containers
 EOF
@@ -765,17 +765,19 @@ q --rig --priority 0 --timeout 10800 --label J7-b6-matrix -- \
         --cards "${VJ_B6_CARDS:-0,1,2}" --max-drop 2 --out-dir "$RUN/gate-b6" --runner env
 ok
 
-step J8 "Gate B7: VJ-214 advisor vs measured decode tok/s, two models at TP=3 (+-10 %)"
-b7_models=${VJ_B7_MODELS:-ornith-122b=3,qwen3-30b-a3b=3}
+step J8 "Gate B7: VJ-214 advisor vs measured decode tok/s (DEC-013: Ornith-122B, TP=2 fit point + TP=3 held out, +-10 %)"
+# DEC-013 (2026-12-02): the GPU runner serves one model (ornith_gpu.cpp: "this alpha runs one specific Ornith-122B
+# quantisation"), so B7 scores the advisor on that model at two TP sizes. The gfx906 efficiency in
+# tools/vegajet_plan.py was fitted on the TP=2 bench; TP=3 is the held-out row. The advisor predicts at the benched
+# file's own precision (--source) and the bench's context (2048), so prediction and measurement describe the same run.
+b7_models=${VJ_B7_MODELS:-ornith-122b=2,ornith-122b=3}
+b7_cards=${VJ_B6_CARDS:-0,1,2}
 mkdir -p "$RUN/gate-b7"
-# predict takes bare planner ids (the card count comes from --cars); the id=TP pairs are for the bench loop.
-b7_ids=$(printf '%s' "$b7_models" | sed -E 's/=[0-9]+//g')
-python3 tools/gate_advisor_accuracy.py predict --models "$b7_ids" --cars 0.317:0.341:0.341 \
+python3 tools/gate_advisor_accuracy.py predict --models "$b7_models" --cars 0.317:0.341:0.341 --ctx 2048 \
+    --source "ornith-122b=$VEGAJET_MODEL_PATH" \
     --out "$RUN/gate-b7/advisor.json" > "$RUN/gate-b7/predict.txt" 2>&1 \
-    || die "B7 prediction, see $RUN/gate-b7/predict.txt"
-# The model of each B7 row is the bench MODEL, named by the operator through B7_MODEL_<planner id>
-# (different from disk), e.g. B7_MODEL_ornith_122b set to the 122B file and B7_MODEL_qwen3_30b_a3b to the
-# 3B-active MoE. Only the planner id appears in the command.
+    || { cat "$RUN/gate-b7/predict.txt"; die "B7 prediction, see $RUN/gate-b7/predict.txt"; }
+cat "$RUN/gate-b7/predict.txt"
 for b7_row in ${b7_models//,/ }; do
     b7_id=${b7_row%%=*}
     b7_tp=${b7_row##*=}
@@ -785,10 +787,11 @@ for b7_row in ${b7_models//,/ }; do
     b7_model=${!b7_var:-}
     if [[ -z $b7_model && $b7_id == ornith-122b ]]; then b7_model=$VEGAJET_MODEL_PATH; fi
     [[ -n $b7_model && -f $b7_model ]] || die "B7 row $b7_id: set $b7_var to the model file"
-    echo "B7 $b7_id tp=$b7_tp model=$b7_var"
+    b7_gpu=$(printf '%s' "$b7_cards" | cut -d, -f1-"$b7_tp")
+    echo "B7 $b7_id tp=$b7_tp cards=$b7_gpu"
     q --rig --priority 0 --timeout 10800 --label "J8-b7-$b7_id-tp$b7_tp" -- \
-        env VJ_GPU_DEVICES="${VJ_B6_CARDS:-0,1,2}" "$B/vegajet" bench "$b7_model" --tp "$b7_tp" \
-            --gpu "${VJ_B6_CARDS:-0,1,2}" --json-out "$RUN/gate-b7/b7-$b7_id-tp$b7_tp.json" \
+        env VJ_GPU_DEVICES="$b7_gpu" "$B/vegajet" bench "$b7_model" --tp "$b7_tp" \
+            --gpu "$b7_gpu" --json-out "$RUN/gate-b7/b7-$b7_id-tp$b7_tp.json" \
         > "$RUN/gate-b7/b7-$b7_id-tp$b7_tp.log" 2>&1 \
         || die "B7 bench for $b7_id at TP=$b7_tp, see $RUN/gate-b7/b7-$b7_id-tp$b7_tp.log"
     unset b7_var b7_model

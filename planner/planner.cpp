@@ -35,9 +35,13 @@ bool valid_cards(const HwProfile& hw) {
     }
     return positive(total_bw);
 }
-double decode_ms(double active, uint32_t layers, size_t n, double bw) {
+// Mirrors tools/vegajet_plan.py BW_EFF / BW_EFF_ISA: the measured decode efficiency per ISA (gfx906 fitted on the
+// rig's Ornith-122B TP=2 bench, validated held-out at TP=3), 0.85 for ISAs without a measurement.
+double bw_efficiency(const std::string& isa) { return isa == "gfx906" ? .508 : .85; }
+// eff_bw: the aggregate bandwidth with each card's efficiency already applied.
+double decode_ms(double active, uint32_t layers, size_t n, double eff_bw) {
     constexpr double ar[] = {28, 0, 7.72, 11.78, 15.5, 19, 22, 25, 28};
-    return active / (bw * .85) * 1000 + 2.0 * layers * ar[n] / 1000 + layers * .037;
+    return active / eff_bw * 1000 + 2.0 * layers * ar[n] / 1000 + layers * .037;
 }
 bool parse_u64_decimal(const char* s, uint64_t& out) {
     if (!s || !*s) return false;
@@ -115,9 +119,11 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
         }
         std::sort(experts.begin(), experts.end(), colder_expert<ExpertCandidate>);
     }
+    double eff_bw = 0;
     for (const auto& g : hw.gpus) {
         out.usable_vram_gb += static_cast<double>(g.vram_bytes) / 1e9 - 1.6;
         out.aggregate_bw_gbs += g.bw_gbs;
+        eff_bw += g.bw_gbs * bw_efficiency(hw.arch);   // one ISA per rig: inventory() refuses a mix
     }
     // Unify planner VRAM fit with engine runtime overhead + per-shard alignment slack
     // so borderline models (~30 MB under raw capacity) never slip past as "fits".
@@ -157,7 +163,7 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
                      "Source precision cannot meet quality floor; use a higher-precision source or lower the target."};
         return out;
     }
-    const double base = decode_ms(m.active_billion * ref_bpw / 8, m.layers, hw.gpus.size(), out.aggregate_bw_gbs);
+    const double base = decode_ms(m.active_billion * ref_bpw / 8, m.layers, hw.gpus.size(), eff_bw);
     if (!positive(base)) {
         out.error = {ErrorCode::InvalidInput, "Numeric overflow in reference decode time."};
         return out;
@@ -203,7 +209,7 @@ Plan solve_autocut(const ModelBudget& m, const HwProfile& hw, const Options& o, 
             const double cpu = miss ? miss * (act * m.expert_fraction) / o.ram_bw_gbs * 1000 : 0;
             const double layer_miss = miss ? 1 - std::pow(1 - miss, std::max(m.topk, 1u)) : 0;
             const double sync = m.layers * layer_miss * .015;
-            const double time = std::max(decode_ms(act, m.layers, hw.gpus.size(), out.aggregate_bw_gbs), cpu) + sync;
+            const double time = std::max(decode_ms(act, m.layers, hw.gpus.size(), eff_bw), cpu) + sync;
             const double speed = base / time;
             const bool ok = speed >= o.speed_floor;
             auto score = std::make_tuple(ok, ok ? quality : speed, -prune);

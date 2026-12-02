@@ -28,7 +28,9 @@ int main() {
         const auto model = *catalog_model("ornith-122b");
         auto p = solve(model, hw);
         require(p.meets_estimated_targets(), "Ornith feasible");
-        require(p.prediction->quant == "Q5_K", "reference quant");
+        // gfx906 decode efficiency is measured (0.508, tools/vegajet_plan.py BW_EFF_ISA): Q5_K no longer meets the 90 % speed
+        // floor on 3x MI50, the 4.5-bpw dot8 quant does.
+        require(p.prediction->quant == "VJ_Q4_DOT8", "reference quant");
         require(!p.placement_ready && !p.quality_measured && p.tensors.empty(), "estimate not execution");
         require(p.explain().find("placeholder") != std::string::npos, "quality disclaimer");
         const auto miss = cut::estimate(*catalog_model("qwen3-235b-a22b"), hw);

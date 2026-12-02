@@ -112,6 +112,23 @@ exit 0
 
 
 class B7PredictionWiring(unittest.TestCase):
+    def test_tp_rows_and_source_precision(self):
+        # DEC-013: id=TP rows predict one model at two sizes; --source pins the benched file's precision.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "advisor.json"
+            model = Path(tmp) / "model.GGUF"
+            with open(model, "wb") as f:
+                f.truncate(int(122e9 * 2.96 / 8))       # sparse: 2.96 bpw over the planner's 122 B parameters
+            res = run([sys.executable, B7, "predict", "--models", "ornith-122b=2,ornith-122b=3", "--ctx", "2048",
+                       "--source", "ornith-122b=%s" % model, "--out", out])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            rows = json.loads(out.read_text())["models"]
+            self.assertEqual([(r["model"], r["cars"]) for r in rows], [("ornith-122b", 2), ("ornith-122b", 3)])
+            for row in rows:
+                self.assertAlmostEqual(row["source_bpw"], 2.96, places=3)
+                self.assertTrue(row["quant"].startswith("SOURCE_2.96"), row)
+            self.assertLess(rows[0]["predicted_tok_s"], rows[1]["predicted_tok_s"])
+
     def test_predict_then_score(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "advisor.json"

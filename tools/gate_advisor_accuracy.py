@@ -27,6 +27,7 @@ per model (predicted, measured, error %, pass/fail). Exit: 0 pass, 1 a row outsi
 input, 2 usage.
 """
 import argparse
+import os
 import importlib.util
 import json
 import sys
@@ -64,18 +65,32 @@ def cars_from_share(share):
     return ["mi50-32"] * len(parts)
 
 
-def predict(fit_module, plan_module, model, cards, ram_gb, ram_bw, ctx, quality, speed):
-    """One model's plan from the VJ-214 advisor, with the planner as the fallback. -> (row, route)."""
+def source_bpw(plan_module, model, path):
+    """Average bits per weight of the benched file: its size over the planner's parameter count."""
+    total_billion = plan_module.MODELS[model][1]
+    return os.path.getsize(path) * 8.0 / (total_billion * 1e9)
+
+
+def predict(fit_module, plan_module, model, cards, ram_gb, ram_bw, ctx, quality, speed, bpw=None):
+    """One model's plan from the VJ-214 advisor, with the planner as the fallback. -> (row, route).
+    bpw pins the advisor to the precision of the file that is benched (its own quant ladder otherwise): B7 scores
+    the advisor's speed model, so prediction and measurement must describe the same bytes."""
     row = {"model": model, "cars": len(cards), "predicted_tok_s": None, "quant": "", "route": ""}
     if model not in plan_module.MODELS and fit_module is not None:
         row["reason"] = "model not in the planner table (add it to the catalog with its dims)"
         return row
+    saved = plan_module.QUANTS
     try:
+        if bpw is not None:
+            plan_module.QUANTS = [("SOURCE_%.2fbpw" % bpw, bpw, 1.0)]
+            quality, speed = 0.0, 0.0              # the benched file is fixed: no ladder, no floors
         _, cand, (_, bw, n) = plan_module.plan(model, cards, ram_gb, ram_bw, ctx, quality, speed)
-        route = "vegajet_plan.plan"
+        route = "vegajet_plan.plan" + ("@source" if bpw is not None else "")
     except (KeyError, ValueError, TypeError) as exc:
         row["reason"] = "planner refused the model: %s" % exc
         return row
+    finally:
+        plan_module.QUANTS = saved
     row.update({"predicted_tok_s": None if cand is None else round(float(cand["tok_s"]), 1),
                 "quant": "" if cand is None else cand["quant"],
                 "quality_retention": None if cand is None else round(float(cand["quality"]), 4),
@@ -145,6 +160,9 @@ def self_test():
     assert unknown["predicted_tok_s"] is None and unknown["reason"]
     tight = predict(None, plan_module, "ornith-122b", ["mi50-32"], 1.0, 40.0, 32768, 0.999, 0.90)
     assert tight["predicted_tok_s"] is None and "no plan" in tight["reason"], tight
+    pinned = predict(None, plan_module, "ornith-122b", ["mi50-32"] * 3, 128.0, 40.0, 2048, 0.9, 0.9, bpw=2.96)
+    assert pinned["quant"].startswith("SOURCE_2.96") and pinned["route"].endswith("@source"), pinned
+    assert plan_module.QUANTS[0][0] != pinned["quant"], "the quant ladder is restored after a pinned prediction"
     print("gate_advisor_accuracy self-test: PASS")
     return 0
 
@@ -159,8 +177,18 @@ def cmd_predict(a):
         for entry in catalog["models"]:
             fit_module.register_model(entry)   # adds catalog-only models to the planner table
     cards = cars_from_share(a.cars)
-    rows = [predict(fit_module, plan_module, m.strip(), cards, a.ram_gb, a.ram_bw, a.ctx, a.quality, a.speed)
-            for m in a.models.split(",") if m.strip()]
+    sources = dict(item.split("=", 1) for item in (a.source or []))
+    rows = []
+    for entry in (m.strip() for m in a.models.split(",")):
+        if not entry:
+            continue
+        model, _, tp = entry.partition("=")    # id or id=TP: TP cards of the same kind as --cars
+        row_cards = [cards[0]] * int(tp) if tp else cards
+        bpw = source_bpw(plan_module, model, sources[model]) if model in sources else None
+        row = predict(fit_module, plan_module, model, row_cards, a.ram_gb, a.ram_bw, a.ctx, a.quality, a.speed, bpw)
+        if bpw is not None:
+            row["source_bpw"] = round(bpw, 4)
+        rows.append(row)
     doc = {"schema": SCHEMA, "cards": cards, "ram_gb": a.ram_gb, "ram_bw_gbs": a.ram_bw, "ctx": a.ctx,
            "quality_floor": a.quality, "speed_floor": a.speed, "catalog": a.catalog or "",
            "models": rows, "ok": all(r["predicted_tok_s"] for r in rows)}
@@ -199,7 +227,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("predict", help="ask the VJ-214 advisor for one model's predicted decode tok/s")
-    p.add_argument("--models", required=True, help="comma list of planner model ids (e.g. ornith-122b,qwen3-30b-a3b)")
+    p.add_argument("--models", required=True,
+                   help="comma list of planner model ids, each optionally =TP (e.g. ornith-122b=2,ornith-122b=3)")
+    p.add_argument("--source", action="append", metavar="ID=FILE",
+                   help="predict ID at the precision of FILE (size / parameters), not the advisor's own quant pick")
     p.add_argument("--cars", default="0.317:0.341:0.341", help="per-card share of the rig (one entry per card)")
     p.add_argument("--catalog", help="catalog JSON to register extra models through tools/vegajet_fit.py")
     p.add_argument("--manifest", help="detached SHA-256 manifest of the catalog")
