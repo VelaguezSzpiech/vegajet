@@ -119,6 +119,16 @@
         <input id="advisor-cards" type="text" value="mi50-32:3" spellcheck="false" autocomplete="off">
         <label for="advisor-ctx">Context</label>
         <input id="advisor-ctx" type="number" value="8192" min="512" max="1048576" step="512" inputmode="numeric">
+        <label for="advisor-goal">Goal</label>
+        <input id="advisor-goal" type="text" list="advisor-goal-list" placeholder="any model or family" spellcheck="false" autocomplete="off">
+        <datalist id="advisor-goal-list">
+          <option value="qwen"></option>
+          <option value="deepseek"></option>
+          <option value="glm"></option>
+          <option value="gpt-oss"></option>
+          <option value="llama"></option>
+          <option value="ornith"></option>
+        </datalist>
         <button type="submit" class="btn" id="advisor-run">Rank catalog</button>
       </form>
       <div class="notice" role="status">
@@ -139,11 +149,33 @@
               <th scope="col">tok/s</th>
               <th scope="col">Quality</th>
               <th scope="col">Why</th>
+              <th scope="col">Action</th>
             </tr>
           </thead>
           <tbody></tbody>
         </table>
       </div>
+      <h2>Downloads</h2>
+      <p class="hint">One row per download job. The node writes it to <code>GET /vj/v1/advisor/jobs/&lt;id&gt;</code>
+        and the page polls until the job reaches <strong>served</strong> or fails. A mock node simulates the
+        download so the flow can be seen without a network.</p>
+      <div class="table-wrap">
+        <table id="advisor-jobs">
+          <caption class="visually-hidden">Download jobs started from this page</caption>
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col">State</th>
+              <th scope="col">Progress</th>
+              <th scope="col">Detail</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td colspan="4">No downloads started yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint" id="advisor-jobs-note" role="status" aria-live="polite"></p>
       <p class="hint" id="advisor-error" role="alert"></p>
       <h2>Served model</h2>
       <div class="table-wrap">
@@ -169,10 +201,17 @@
       <form class="inline-form" id="plan-form">
         <label for="plan-cards">Cards</label>
         <input id="plan-cards" type="text" value="mi50-32:3" spellcheck="false" autocomplete="off">
-        <label for="plan-ctx">Context</label>
-        <input id="plan-ctx" type="number" value="8192" min="512" max="1048576" step="512" inputmode="numeric">
+        <div class="slider-field">
+          <label for="plan-slider">Context length <output id="plan-slider-value" for="plan-slider">8192</output> tokens</label>
+          <input id="plan-slider" type="range" min="0" max="6" step="1" value="2"
+                 aria-describedby="plan-slider-help" aria-valuetext="8192 tokens">
+          <p class="hint" id="plan-slider-help">Seven power-of-two steps from 2K to 128K tokens (2K, 4K, 8K, 16K,
+            32K, 64K, 128K). Arrow keys move one step, Home and End jump to the limits, Page Up and Page Down move
+            two. The plan re-runs as you move, without a reload.</p>
+        </div>
         <button type="submit" class="btn" id="plan-run">Plan</button>
       </form>
+      <div class="card-grid" id="plan-bars" aria-hidden="true"></div>
       <h2>Plan</h2>
       <div class="table-wrap">
         <table id="plan-facts">

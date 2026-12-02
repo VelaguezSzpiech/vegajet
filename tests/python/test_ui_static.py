@@ -104,17 +104,66 @@ class UiAssetsTest(unittest.TestCase):
         self.assertRegex(js, r"advisor-rank")
         self.assertNotRegex(html, r"\son[a-z]+\s*=", "inline event handler breaks the CSP")
 
-    def test_plan_pane_posts_a_bounded_body(self):
+    def test_plan_pane_plans_live_from_a_slider(self):
         js = (UI / "app.js").read_text(encoding="utf-8")
         html = (UI / "index.html").read_text(encoding="utf-8")
-        self.assertIn('id="plan-ctx"', html)
-        start = js.index("async function loadPlan()")
+        pane = html[html.index('id="page-plan"') : html.index('id="page-chat"')]
+        # B5 step 7: a labelled, keyboard-operable range slider with a live value, not a number box.
+        self.assertIn('id="plan-slider"', pane)
+        self.assertIn('type="range"', pane)
+        # One integer per power-of-two step, 2K .. 128K (2^11 .. 2^17).
+        self.assertIn('min="0" max="6" step="1"', pane)
+        self.assertIn('<label for="plan-slider">', pane)
+        self.assertIn('id="plan-slider-value"', pane)
+        self.assertIn("aria-valuetext", pane)
+        self.assertNotIn('id="plan-ctx"', pane)
+        # The per-card bar and the two tables the reply updates without a reload.
+        self.assertIn('id="plan-bars"', pane)
+        self.assertIn('id="plan-cards-table"', pane)
+        # The slider re-plans on input, debounced, through the existing POST; an older reply is discarded.
+        self.assertIn('addEventListener("input"', js)
+        self.assertIn("planTimer", js)
+        self.assertRegex(js, r"setTimeout\(\(\) => \{[\s\S]*?loadPlan\(\);[\s\S]*?\}, 150\)")
+        start = js.index("async function loadPlan(")
         block = js[start : js.index("async function ", start + 10)]
         self.assertIn('method: "POST"', block)
         self.assertIn("ROUTES.plan", block)
         # Only the fields the server accepts: a stray key would be a 400, not a silent no-op.
         self.assertIn("JSON.stringify({ cards: cards, context: Number(ctx) })", block)
         self.assertIn('headers: { "Content-Type": "application/json" }', block)
+        self.assertIn("state.planShown", block)  # sequence-number guard
+        self.assertIn("planCardBars", block)
+
+    def test_advisor_goal_filter_and_download_action(self):
+        html = (UI / "index.html").read_text(encoding="utf-8")
+        js = (UI / "app.js").read_text(encoding="utf-8")
+        pane = html[html.index('id="page-advisor"') : html.index('id="page-plan"')]
+        # B5 step 6: the goal filter and the per-row download action.
+        self.assertIn('id="advisor-goal"', pane)
+        self.assertIn('<label for="advisor-goal">', pane)
+        self.assertIn(">Action</th>", pane)
+        self.assertIn('id="advisor-jobs"', pane)
+        self.assertIn("params.goal = goal", js)
+        self.assertIn("startDownload(entry, cards)", js)
+        self.assertIn('action: "pull", model_id: entry.id', js)
+        self.assertIn("ROUTES.advisorJobs", js)
+        # The poll reads GET /vj/v1/advisor/jobs/<id> and stops at the node's terminal "served".
+        self.assertIn('job.state === "served"', js)
+        self.assertRegex(js, r"ROUTES\.advisorJobs \+ \"/\" \+ encodeURIComponent\(record\.id\)")
+        self.assertIn("setTimeout(() => pollJob(record), 1000)", js)
+
+    def test_narrow_layout_stacks_tables(self):
+        css = (UI / "style.css").read_text(encoding="utf-8")
+        # B5 step 10: at 400 px every table row becomes label: value, so only code blocks may scroll.
+        self.assertIn("@media (max-width: 480px)", css)
+        narrow = css[css.index("@media (max-width: 480px)") :]
+        narrow = narrow[: narrow.index("\n}\n") + 3]
+        self.assertIn(".table-wrap", narrow)
+        self.assertIn("overflow-x: visible", narrow)
+        self.assertIn("display: block", narrow)
+        self.assertIn("attr(data-label)", narrow)
+        self.assertRegex((UI / "app.js").read_text(encoding="utf-8"), r"data-label")
+        self.assertIn('.snippet pre', css)  # code blocks keep their own overflow-x: auto
 
 
 class UiRoutesTest(unittest.TestCase):
@@ -126,6 +175,15 @@ class UiRoutesTest(unittest.TestCase):
     def test_required_routes_are_used(self):
         missing = REQUIRED_ROUTES - self.routes
         self.assertFalse(missing, f"app.js no longer uses: {sorted(missing)}")
+
+    def test_advisor_jobs_route_reaches_the_job_store(self):
+        # The literal in app.js is the store's base path; core/server.cpp routes the family, not this string.
+        self.assertIn("/vj/v1/advisor/jobs", self.routes)
+        self.assertIn('"/vj/v1/advisor/jobs"', self.server)
+        for name in ("cli/ui_api.cpp",):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertIn('"/vj/v1/advisor/jobs"', text)
+            self.assertIn('"served"', text)  # the terminal download state the UI waits for
 
     def test_every_route_used_exists_in_the_server(self):
         for route in sorted(self.routes):

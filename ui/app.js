@@ -13,6 +13,7 @@
     rig: "/vj/v1/rig",
     plan: "/vj/v1/plan",
     advisor: "/vj/v1/advisor",
+    advisorJobs: "/vj/v1/advisor/jobs",
     logs: "/vj/v1/logs",
   });
 
@@ -24,12 +25,24 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // Seven power-of-two context steps, 2^11 (2K) .. 2^17 (128K): slider value 0..6 maps to exponent 11 + value.
+  const SLIDER_STEPS = 6;
+
   const state = {
     messages: [],
     controller: null,
     timer: null,
     lastModel: "",
     logs: { seq: 0, lines: [] },
+    // Plan (B5 step 7): the slider is quantized to powers of two, each request carries the next sequence number,
+    // and a reply older than the last one shown is dropped.
+    planSeq: 0,
+    planShown: 0,
+    planTimer: null,
+    ctxExponent: 13,  // 2^13 = 8192 tokens
+    // Advisor downloads (B5 step 6): one row per job and the timer that polls it.
+    jobs: [],
+    jobTimers: new Map(),
   };
 
   // ---------------------------------------------------------------- helpers
@@ -114,15 +127,26 @@
   }
 
   function tableRows(body, rows) {
+    const table = body.closest("table");
+    // The narrow layout (style.css @media max-width 480px) stacks each row and shows the column name from
+    // data-label; the header cells are the single source of the names.
+    const heads = table && table.tHead ? Array.from(table.tHead.rows[0].cells).map((th) => th.textContent.trim()) : [];
     body.replaceChildren();
     for (const row of rows) {
       const tr = el("tr");
-      for (const cell of row) {
+      row.forEach((cell, index) => {
         const td = el("td", { text: cell === null || cell === undefined ? "—" : String(cell) });
+        td.setAttribute("data-label", heads[index] || "");
         tr.append(td);
-      }
+      });
       body.append(tr);
     }
+  }
+
+  // A long-running advisor job (a download) polls its own row until the node's terminal state.
+  function cancelJobs() {
+    state.jobTimers.forEach((timer) => clearTimeout(timer));
+    state.jobTimers.clear();
   }
 
   function card(label, value, note, wide) {
@@ -380,42 +404,175 @@
   }
 
   // GET /vj/v1/advisor: the node ranks its built-in reference catalog with the CPU planner. Fits first, then the
-  // entries the solver refuses with the reason, so the table never shows invented numbers.
+  // entries the solver refuses with the reason, so the table never shows invented numbers. `goal` (optional)
+  // narrows the node's ranking to model ids or family names that contain it.
   async function rankCatalog() {
     const cardsInput = $("advisor-cards");
     const ctxInput = $("advisor-ctx");
+    const goalInput = $("advisor-goal");
     const cards = (cardsInput && cardsInput.value.trim()) || "mi50-32:3";
     const ctx = (ctxInput && ctxInput.value.trim()) || "8192";
+    const goal = (goalInput && goalInput.value.trim()) || "";
     setText("advisor-error", "");
-    const query = "?" + new URLSearchParams({ cards: cards, ctx: ctx }).toString();
+    const params = { cards: cards, ctx: ctx };
+    if (goal) params.goal = goal;
+    const query = "?" + new URLSearchParams(params).toString();
     try {
       const ranked = await requestJson(ROUTES.advisor + query);
       const entries = ranked.entries || [];
-      const rows = entries.map((entry) => [
-        entry.fits ? String(entry.rank) : "—",
-        entry.family || entry.id,
-        entry.fits ? entry.quant || "—" : "no plan",
-        entry.fits ? fmt(entry.vram_gb, 2) : "—",
-        entry.fits ? fmt(entry.offload_gb, 2) : "—",
-        entry.fits ? fmt(entry.tok_s, 1) : "—",
-        entry.fits ? fmt((entry.quality || 0) * 100, 1) + "%" : "—",
-        entry.why || "",
-      ]);
-      tableRows($("advisor-rank").tBodies[0],
-        rows.length ? rows : [["—", "no catalog entries", "—", "—", "—", "—", "—", "the node returned an empty catalog"]]);
+      const body = $("advisor-rank").tBodies[0];
+      body.replaceChildren();
+      const heads = Array.from($("advisor-rank").tHead.rows[0].cells).map((th) => th.textContent.trim());
+      const cells = (values) =>
+        values.map((value, index) => {
+          const td = el("td", { text: value });
+          td.setAttribute("data-label", heads[index] || "");
+          return td;
+        });
+      for (const entry of entries) {
+        const tr = el("tr", null, cells([
+          entry.fits ? String(entry.rank) : "—",
+          entry.family || entry.id,
+          entry.fits ? entry.quant || "—" : "no plan",
+          entry.fits ? fmt(entry.vram_gb, 2) : "—",
+          entry.fits ? fmt(entry.offload_gb, 2) : "—",
+          entry.fits ? fmt(entry.tok_s, 1) : "—",
+          entry.fits ? fmt((entry.quality || 0) * 100, 1) + "%" : "—",
+          entry.why || "",
+        ]));
+        const action = el("td", { "data-label": heads[8] || "Action" });
+        if (entry.fits) {
+          const button = el("button", { type: "button", class: "btn btn-small" }, ["Download " + entry.id]);
+          button.setAttribute("aria-label", "Download " + (entry.family || entry.id) + " (job action pull)");
+          button.addEventListener("click", () => startDownload(entry, cards));
+          action.append(button);
+        } else {
+          action.textContent = "no plan on this rig";
+        }
+        tr.append(action);
+        body.append(tr);
+      }
+      if (!entries.length) body.append(el("tr", null, cells(["—", "no catalog entries", "—", "—", "—", "—", "—", "the node returned an empty catalog", "—"])));
       const fits = entries.filter((entry) => entry.fits).length;
       setText("advisor-note",
         ranked.recommended ? "Recommended: " + ranked.recommended : "No catalog entry fits this rig");
       setText("advisor-detail",
         fits + " of " + entries.length + " entries fit " + (ranked.hardware ? ranked.hardware.cards : cards) +
-        " at " + fmt(ranked.context) + " ctx · " + (ranked.source || "reference catalog") +
-        " · estimates only, nothing measured");
+        " at " + fmt(ranked.context) + " ctx" + (goal ? ", goal \"" + goal + "\"" : "") +
+        " · " + (ranked.source || "reference catalog") + " · estimates only, nothing measured");
     } catch (err) {
-      tableRows($("advisor-rank").tBodies[0], [["—", "Unavailable", "—", "—", "—", "—", "—", err.message]]);
+      tableRows($("advisor-rank").tBodies[0], [["—", "Unavailable", "—", "—", "—", "—", "—", err.message, "—"]]);
       setText("advisor-note", "The node did not rank a catalog.");
       setText("advisor-detail", err.message);
       setText("advisor-error", err.message);
     }
+  }
+
+  // ---------------------------------------------------------------- Advisor downloads (B5 step 6)
+
+  function jobActive(job) {
+    return job.state === "queued" || job.state === "downloading" || job.state === "running";
+  }
+
+  function jobDone(job) {
+    return job.state === "served" || job.state === "completed";
+  }
+
+  function progressText(job) {
+    if (typeof job.progress === "number") return Math.round(job.progress * 100) + "%";
+    if (job.state === "served") return "100% — served";
+    if (job.state === "completed") return "100%";
+    if (job.state === "queued") return "0%";
+    return "—";
+  }
+
+  function renderJobs() {
+    const body = $("advisor-jobs").tBodies[0];
+    body.replaceChildren();
+    const heads = Array.from($("advisor-jobs").tHead.rows[0].cells).map((th) => th.textContent.trim());
+    if (!state.jobs.length) {
+      const tr = el("tr", null, [el("td", { colspan: "4", text: "No downloads started yet." })]);
+      body.append(tr);
+      return;
+    }
+    for (const job of state.jobs) {
+      const label = job.detail || job.model;
+      const stateCell = el("td", { text: job.state || job.stateKey });
+      const className = jobDone(job) ? "job-done" : job.state === "failed" ? "job-failed" : "job-active";
+      stateCell.className = className;
+      const tr = el("tr", null, [
+        el("td", { text: job.model }),
+        stateCell,
+        el("td", { text: progressText(job) }),
+        el("td", { text: label }),
+      ]);
+      Array.from(tr.cells).forEach((td, index) => td.setAttribute("data-label", heads[index] || ""));
+      body.append(tr);
+    }
+  }
+
+  // POST /vj/v1/advisor/jobs {action: pull, model_id}, then GET /vj/v1/advisor/jobs/<id> until the node's
+  // terminal state ("served" is the download's success). Progress is read only: the job row never blocks the page.
+  async function startDownload(entry, cards) {
+    setText("advisor-error", "");
+    const record = { model: entry.id, stateKey: "queued", state: "queuing", detail: "Starting…" };
+    state.jobs.unshift(record);
+    renderJobs();
+    try {
+      const created = await requestJson(ROUTES.advisorJobs, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "pull", model_id: entry.id, cards: cards }),
+      });
+      record.id = created.id || "";
+      record.stateKey = created.status || "queued";
+      record.state = record.stateKey;
+      setText("advisor-jobs-note", "Job " + (record.id || "(no id)") + " for " + entry.id + ": " + record.state);
+      renderJobs();
+      if (record.id) pollJob(record);
+    } catch (err) {
+      record.state = "failed";
+      record.detail = err.message;
+      setText("advisor-error", "Download " + entry.id + ": " + err.message);
+      renderJobs();
+    }
+  }
+
+  async function pollJob(record) {
+    try {
+      const job = await requestJson(ROUTES.advisorJobs + "/" + encodeURIComponent(record.id));
+      record.stateKey = job.status || record.stateKey;
+      record.state = job.state || record.stateKey;
+      record.progress = typeof job.progress === "number" ? job.progress : undefined;
+      record.detail = jobDetail(job);
+      renderJobs();
+      if (jobActive(job)) {
+        state.jobTimers.set(record.id, setTimeout(() => pollJob(record), 1000));
+      } else {
+        state.jobTimers.delete(record.id);
+        setText("advisor-jobs-note", record.model + ": " + record.state);
+      }
+    } catch (err) {
+      state.jobTimers.delete(record.id);
+      record.state = "failed";
+      record.detail = err.message;
+      renderJobs();
+      setText("advisor-error", "Job " + record.id + ": " + err.message);
+    }
+  }
+
+  function jobDetail(job) {
+    const result = job.result;
+    if (!result || typeof result !== "object") return job.status || "";
+    if (typeof result.error === "string") {
+      return result.cli ? result.error + " (run `" + result.cli + "`)" : result.error;
+    }
+    const notes = [];
+    if (result.simulated) notes.push("mock node: no file was written");
+    if (result.dest) notes.push("destination " + result.dest);
+    if (typeof result.bytes === "number" && result.bytes > 0) notes.push(fmt(result.bytes) + " bytes");
+    if (result.verified) notes.push("SHA-256 verified");
+    return notes.join(" · ") || job.status || "";
   }
 
   function planFacts(plan) {
@@ -441,12 +598,54 @@
     ].concat(plan.placement_error ? [["Placement refused", plan.placement_error]] : []);
   }
 
-  async function loadPlan() {
+  function sliderValue() {
+    return Math.pow(2, state.ctxExponent);
+  }
+
+  function syncSliderControls() {
+    const slider = $("plan-slider");
+    const value = sliderValue();
+    slider.value = String(state.ctxExponent - 11);
+    slider.setAttribute("aria-valuetext", fmt(value) + " tokens");
+    setText("plan-slider-value", fmt(value));
+  }
+
+  function setSliderStep(step) {
+    state.ctxExponent = 11 + Math.min(SLIDER_STEPS, Math.max(0, step));
+    syncSliderControls();
+  }
+
+  function planCardBars(plan) {
+    const host = $("plan-bars");
+    host.replaceChildren();
+    const cards = (plan.placement && plan.placement.cards) || [];
+    const parts = ["weights", "kv", "activations", "workspace", "reserve"];
+    for (const c of cards) {
+      const total = Math.max(1, Number(c.total) || 0);
+      const track = el("div", { class: "plan-bar-track" });
+      for (const part of parts) {
+        const share = Math.max(0, Number(c[part]) || 0);
+        if (!share) continue;
+        const seg = el("span", { class: "plan-bar-seg seg-" + part });
+        seg.style.width = ((share / total) * 100).toFixed(2) + "%";
+        seg.title = part + ": " + fmt(share) + " bytes";
+        track.append(seg);
+      }
+      host.append(el("div", { class: "plan-bar" }, [
+        el("span", { class: "plan-bar-label", text: "rank " + c.rank }),
+        track,
+      ]));
+    }
+  }
+
+  // issue: false for the debounced slider (the reply of an older request wins only if newer ones have not been
+  // issued; the sequence number decides).
+  async function loadPlan(issue) {
+    const mine = issue === false ? state.planSeq : ++state.planSeq;
     setText("plan-error", "");
     const input = $("plan-cards");
     const cards = (input && input.value.trim()) || "mi50-32:3";
-    const ctxInput = $("plan-ctx");
-    const ctx = (ctxInput && ctxInput.value.trim()) || "8192";
+    const ctx = String(sliderValue());
     // POST /vj/v1/plan carries the slider values; a node without that route (405/501) still answers the GET form.
     const post = {
       method: "POST",
@@ -461,15 +660,21 @@
         if (err.status !== 405 && err.status !== 501) throw err;
         plan = await requestJson(ROUTES.plan + "?" + new URLSearchParams({ cards: cards, ctx: ctx }).toString());
       }
+      if (mine < state.planShown) return;  // a newer request already rendered
+      state.planShown = mine;
       tableRows($("plan-facts").tBodies[0], planFacts(plan));
       const rows = ((plan.placement && plan.placement.cards) || []).map((c) => [
         "rank " + c.rank, fmt(c.weights), fmt(c.kv), fmt(c.activations), fmt(c.workspace), fmt(c.reserve), fmt(c.total),
       ]);
       tableRows($("plan-cards-table").tBodies[0], rows.length ? rows : [["no placement", "—", "—", "—", "—", "—", "—"]]);
+      planCardBars(plan);
       setText("plan-note", (plan.warnings || []).join(" · "));
     } catch (err) {
+      if (mine < state.planShown) return;
+      state.planShown = mine;
       tableRows($("plan-facts").tBodies[0], [["Unavailable", err.message]]);
       tableRows($("plan-cards-table").tBodies[0], [["no placement", "—", "—", "—", "—", "—", "—"]]);
+      $("plan-bars").replaceChildren();
       setText("plan-note", "");
       setText("plan-error", err.message);
     }
@@ -784,6 +989,7 @@
       else link.removeAttribute("aria-current");
     }
     clearTimer();
+    cancelJobs();
     if (route === "rig") {
       loadRig(true);
       state.timer = setInterval(() => loadRig(false), 5000);
@@ -816,6 +1022,16 @@
     $("plan-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
       loadPlan();
+    });
+    // The slider re-plans on input, debounced (a key held down issues one request, not one per step).
+    syncSliderControls();
+    $("plan-slider").addEventListener("input", (ev) => {
+      setSliderStep(Number(ev.target.value));
+      if (state.planTimer !== null) clearTimeout(state.planTimer);
+      state.planTimer = setTimeout(() => {
+        state.planTimer = null;
+        loadPlan();
+      }, 150);
     });
     $("advisor-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
