@@ -1,0 +1,171 @@
+{
+  "arches": {
+    "gfx906": {
+      "code_objects": 44,
+      "kernels": {
+        "ornith_attn_prep_flash_m1_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 3200,
+          "private": 0,
+          "sgpr_count": 48,
+          "text_bytes": 8508,
+          "vgpr_count": 50
+        },
+        "ornith_gdn_conv_recur_splitv_quant_m1_kernel": {
+          "failures": [
+            "barrier leaves buffer_wbinvl1_vol unordered"
+          ],
+          "group_segment_fixed_size": 2304,
+          "private": 0,
+          "sgpr_count": 48,
+          "text_bytes": 4812,
+          "vgpr_count": 40,
+          "waiver": {
+            "anchor": {
+              "line": 704,
+              "source": "ops/kernels/vj_ornith_attn.hip",
+              "text": "S_out[(static_cast<int32_t>(r) - 8) * 128] = sv;"
+            },
+            "reason": "stores are grid_barrier_m's own barrier-word atomicAdd and its bounded -1 bar16 spin, both completed by the s_waitcnt vmcnt(0) + buffer_wbinvl1_vol the executed path reaches before the only s_barrier (the spin back-edge is after it): rule false positive, not a race",
+            "reviewed": "barrier leaves buffer_wbinvl1_vol unordered"
+          }
+        },
+        "ornith_gdn_wy_prefill_quant_kernel": {
+          "failures": [
+            "VGPR ceiling"
+          ],
+          "group_segment_fixed_size": 21576,
+          "private": 0,
+          "sgpr_count": 68,
+          "text_bytes": 3512,
+          "vgpr_count": 65
+        },
+        "ornith_m1_gdn_super_kernel_x": {
+          "failures": [],
+          "group_segment_fixed_size": 7424,
+          "private": 0,
+          "sgpr_count": 74,
+          "text_bytes": 20136,
+          "vgpr_count": 51
+        },
+        "ornith_moe_group_sort_kernel": {
+          "failures": [
+            "barrier leaves buffer_wbinvl1_vol unordered"
+          ],
+          "group_segment_fixed_size": 3072,
+          "private": 0,
+          "sgpr_count": 20,
+          "text_bytes": 976,
+          "vgpr_count": 9,
+          "waiver": {
+            "anchor": {
+              "line": 536,
+              "source": "ops/kernels/vj_ornith_moe.hip",
+              "text": "sm_cur[tid]  = ex_off;"
+            },
+            "reason": "no hazard: window opens at the exp_cnt store, which only a following host launch reads and which the s_waitcnt vmcnt(0) lgkmcnt(0) the sm_cur offset requires completes first",
+            "reviewed": "barrier leaves buffer_wbinvl1_vol unordered"
+          }
+        },
+        "ornith_moe_gu_iq2s_merged_kernel": {
+          "failures": [
+            "VGPR ceiling"
+          ],
+          "group_segment_fixed_size": 11776,
+          "private": 0,
+          "sgpr_count": 26,
+          "text_bytes": 2892,
+          "vgpr_count": 55
+        },
+        "ornith_moe_gu_q4a8_kernel": {
+          "failures": [
+            "VGPR ceiling"
+          ],
+          "group_segment_fixed_size": 3968,
+          "private": 0,
+          "sgpr_count": 32,
+          "text_bytes": 2008,
+          "vgpr_count": 58
+        },
+        "ornith_moe_m1_back_s240_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 12992,
+          "private": 0,
+          "sgpr_count": 42,
+          "text_bytes": 9032,
+          "vgpr_count": 49
+        },
+        "ornith_p2p_ar_moe_m1_front_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 20,
+          "private": 0,
+          "sgpr_count": 58,
+          "text_bytes": 9272,
+          "vgpr_count": 51
+        },
+        "ornith_p2p_ar_n_fp16_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 16,
+          "private": 0,
+          "sgpr_count": 78,
+          "text_bytes": 10200,
+          "vgpr_count": 50
+        },
+        "ornith_p2p_ar_res_rms_quant_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 32,
+          "private": 0,
+          "sgpr_count": 50,
+          "text_bytes": 7780,
+          "vgpr_count": 52
+        },
+        "ornith_p2p_ar_res_rms_quant_prepush_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 16,
+          "private": 0,
+          "sgpr_count": 34,
+          "text_bytes": 3624,
+          "vgpr_count": 51
+        },
+        "ornith_p2p_ar_res_rms_quant_ts_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 16,
+          "private": 0,
+          "sgpr_count": 54,
+          "text_bytes": 4780,
+          "vgpr_count": 51
+        },
+        "ornith_vocab_argmax_q8_batch16_l2_kernel": {
+          "failures": [],
+          "group_segment_fixed_size": 512,
+          "private": 0,
+          "sgpr_count": 43,
+          "text_bytes": 1344,
+          "vgpr_count": 51
+        },
+        "vj_vocab_q8_dp4a_argmax_batch_kernel": {
+          "failures": [
+            "VGPR ceiling"
+          ],
+          "group_segment_fixed_size": 160,
+          "private": 0,
+          "sgpr_count": 86,
+          "text_bytes": 2740,
+          "vgpr_count": 63
+        },
+        "vj_vocab_q8_dp4a_argmax_kernel": {
+          "failures": [
+            "VGPR ceiling"
+          ],
+          "group_segment_fixed_size": 32,
+          "private": 0,
+          "sgpr_count": 43,
+          "text_bytes": 2688,
+          "vgpr_count": 63
+        }
+      }
+    }
+  },
+  "comment": "Pinned VJ-212 TheRock 7.12 gfx906 findings for the whole vj_add_hsaco() set, measured, never waived: a new finding, any growth (VGPR/SGPR/LDS/private/.text), a vanished kernel or a changed code-object count fails. Each waiver names the reviewed finding, why it is safe, and the source line that was read; the strict reason is still recorded, so a waiver cannot hide a change. Regenerate with tools/hsaco_therock_baseline.py --write after an intended change.",
+  "schema": "vegajet-hsaco-baseline/1"
+}

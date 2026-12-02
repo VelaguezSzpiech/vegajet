@@ -180,13 +180,60 @@ def manifest(path):
 
 
 BASELINE_SCHEMA = 'vegajet-hsaco-baseline/1'
+# Optional, per kernel entry: the Reviewed waivers for a finding the baseline still pins. Extending
+# every entry with them keeps the schema backward compatible (the upstream pin has none).
+WAIVER_KEYS = {'reviewed': str, 'reason': str, 'anchor': dict}
 
 
-def findings(rows):
-    """The gated findings only: private-segment bytes plus the failed rule names."""
-    return {r['name']: {'private': r['private_segment_fixed_size'],
-                        'failures': sorted(set(r['failures']))}
-            for r in rows if r['private_segment_fixed_size'] or r['failures']}
+def findings(rows, waivers=None):
+    """The gated findings only, with every metric the gate regresses on and any review note."""
+    waivers = waivers or {}
+    pinned = {}
+    for r in rows:
+        name = r['name']
+        entry = {'private': r['private_segment_fixed_size'],
+                 'failures': sorted(set(r['failures'])),
+                 'group_segment_fixed_size': r['group_segment_fixed_size'],
+                 'sgpr_count': r['sgpr_count'],
+                 'text_bytes': r['text_bytes'],
+                 'vgpr_count': r['vgpr_count']}
+        if name in waivers:
+            entry['waiver'] = waivers[name]
+        if (r['private_segment_fixed_size'] or r['failures'] or r['cliff']
+                or entry['vgpr_count'] > ceiling(r['klass'])):
+            pinned[name] = entry
+    return pinned
+
+
+INT_MAX = 1 << 30
+
+
+def ceiling(klass):
+    """The class ceiling, or INT_MAX when there is none: a waived ceiling still has a bound to fix."""
+    return {'stream': 48, 'tiled': 64, 'super': 64}.get(klass, INT_MAX)
+
+
+NESTED_KEYS = {'waiver': {'reviewed': str, 'reason': str,
+                          'anchor': {'source': str, 'line': int, 'text': str}}}
+
+
+def shape(value, schema):
+    """Exact key set and type at every level: a review note may not carry unreviewed fields."""
+    if not isinstance(value, dict) or set(value) != set(schema):
+        return False
+    for key, spec in schema.items():
+        if isinstance(spec, dict):
+            if not shape(value[key], spec):
+                return False
+        elif not isinstance(value[key], spec):
+            return False
+        elif isinstance(spec, str) and (isinstance(value[key], bool) or not 0 < len(value[key]) <= 360):
+            return False
+    return True
+
+
+def valid_waiver(waiver):
+    return shape(waiver, NESTED_KEYS['waiver'])
 
 
 def load_baseline(path, arch):
@@ -206,25 +253,41 @@ def load_baseline(path, arch):
         raise AuditError('invalid baseline for ' + arch)
     pinned = {}
     for name, item in kernels.items():
-        if (not isinstance(item, dict) or set(item) != {'private', 'failures'}
+        if (not isinstance(item, dict) or not {'private', 'failures'} <= set(item)
+                or set(item) - {'private', 'failures', 'vgpr_count', 'sgpr_count',
+                                'group_segment_fixed_size', 'text_bytes', 'waiver'}
                 or not isinstance(item['private'], int) or item['private'] < 0
                 or not isinstance(item['failures'], list)
                 or any(not isinstance(f, str) or not f for f in item['failures'])
-                or (item['private'] == 0 and not item['failures'])):
+                or any(not isinstance(item.get(k, 0), int) or item.get(k, 0) < 0
+                       for k in ('vgpr_count', 'sgpr_count', 'group_segment_fixed_size', 'text_bytes'))
+                or ('waiver' in item and not valid_waiver(item['waiver']))
+                or (item['private'] == 0 and not item['failures'] and not item.get('vgpr_count'))):
             raise AuditError('invalid baseline entry for ' + name)
-        pinned[name] = {'private': item['private'], 'failures': list(item['failures'])}
+        entry = {'private': item['private'], 'failures': list(item['failures']),
+                 'vgpr_count': item.get('vgpr_count', 0), 'sgpr_count': item.get('sgpr_count', 0),
+                 'group_segment_fixed_size': item.get('group_segment_fixed_size', 0),
+                 'text_bytes': item.get('text_bytes', 0)}
+        if 'waiver' in item:
+            if item['waiver']['reviewed'] not in item['failures']:
+                # A waiver must name a finding this kernel is still pinned for: closing the finding
+                # retires the waiver instead of leaving a note that no longer describes the object.
+                raise AuditError('waiver names a finding that is not pinned for ' + name)
+            entry['waiver'] = item['waiver']
+        pinned[name] = entry
     if len(pinned) != len(kernels):
         raise AuditError('duplicate baseline entries for ' + arch)
     return objects, pinned
 
 
-def write_baseline(path, arch, objects, rows):
+def write_baseline(path, arch, objects, rows, comment=None, waivers=None):
     """Record the measured findings for one arch, keeping the other arch's entry."""
     path = Path(path)
     data = {'schema': BASELINE_SCHEMA,
-            'comment': 'Pinned VJ-212 upstream-clang (no ROCm) findings: measured, never waived. '
-                       'Any new finding, any growth, or a changed code-object count fails the gate; '
-                       'regenerate after an intended change with --write-baseline.',
+            'comment': comment or (
+                'Pinned VJ-212 upstream-clang (no ROCm) findings: measured, never waived. '
+                'Any new finding, any growth, or a changed code-object count fails the gate; '
+                'regenerate after an intended change with --write-baseline.'),
             'arches': {}}
     if path.exists():
         try:
@@ -235,12 +298,17 @@ def write_baseline(path, arch, objects, rows):
             raise AuditError('unknown baseline schema')
         if not isinstance(data.get('arches'), dict):
             raise AuditError('invalid baseline')
-    data['arches'][arch] = {'code_objects': objects, 'kernels': findings(rows)}
+    data['arches'][arch] = {'code_objects': objects, 'kernels': findings(rows, waivers)}
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
 
 
 def gate(rows, objects, pinned_objects, pinned):
-    """Compare measured findings against the pin: anything new, worse or vanished fails."""
+    """Compare measured findings against the pin: anything new, worse or vanished fails.
+
+    A waived finding is still gated: it may not grow (VGPR/SGPR/LDS/private/text), and an unwaived
+    kernel may not cross its class ceiling. A kernel absorbing VGPRs under a waived ceiling is
+    reported at the end of the run, so a waiver never quietly widens.
+    """
     regressions = []
     improved = []
     if objects != pinned_objects:
@@ -265,10 +333,18 @@ def gate(rows, objects, pinned_objects, pinned):
         if not added and private <= base['private'] and (
                 private < base['private'] or len(now) < len(base['failures'])):
             improved.append(name)
+        for metric in ('vgpr_count', 'sgpr_count', 'group_segment_fixed_size', 'text_bytes'):
+            if base[metric] and row[metric] > base[metric]:
+                regressions.append(f'{name}: {METRIC_NAMES[metric]} {base[metric]} -> {row[metric]}')
     stale = sorted(set(pinned) - set(measured))
     for name in stale:
         regressions.append(f'{name}: pinned kernel is gone (renamed or dropped); regenerate the baseline')
-    return {'pinned': len(pinned), 'regressions': regressions, 'improved': improved, 'stale': stale}
+    return {'pinned': len(pinned), 'regressions': regressions, 'improved': improved, 'stale': stale,
+            'waived': sorted(n for n, b in pinned.items() if 'waiver' in b)}
+
+
+METRIC_NAMES = {'vgpr_count': 'VGPR', 'sgpr_count': 'SGPR',
+                'group_segment_fixed_size': 'LDS B', 'text_bytes': '.text B'}
 
 
 def run(tool, *args):
@@ -299,6 +375,8 @@ def table(rows):
     for r in rows:
         flags = ', '.join(f'{a},{b}:{n}' for (a, b), n in sorted(r['flags'].items())) or 'none'
         status = ', '.join(r['failures']) or 'PASS'
+        if r.get('waiver'):
+            status += ' (reviewed waiver, metrics still gated)'
         if r['cliff']:
             status += ' **' + r['cliff'] + '**'
         name = r['name'].replace('|', '\\|')
@@ -371,18 +449,22 @@ def baseline_check():
     """A pin passes on itself, fails on growth, a new finding, a missing object or a stale name."""
     import tempfile
     base_row = {'name': 'known', 'vgpr_count': 64, 'sgpr_count': 32, 'agpr_count': 0,
-                'vgpr_spill_count': 0, 'group_segment_fixed_size': 0,
+                'vgpr_spill_count': 0, 'group_segment_fixed_size': 8,
                 'private_segment_fixed_size': 8, 'wavefront_size': 64}
-    dirty = analyze(base_row, ['s_endpgm'], 16, 'tiled')
     clean = analyze(dict(base_row, name='other', private_segment_fixed_size=0), ['s_endpgm'], 16, 'tiled')
+    dirty = analyze(base_row, ['s_endpgm'], 16, 'tiled')
     rows = [dirty, clean]
+    waiver = {'reviewed': 'private segment/spill', 'reason': 'one-line reason',
+              'anchor': {'source': 'ops/kernels/vj_ornith_moe.hip', 'line': 1, 'text': '//'}}
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'baseline.json'
-        write_baseline(path, 'gfx906', 2, rows)
+        write_baseline(path, 'gfx906', 2, rows, waivers={'known': waiver})
         objects, pinned = load_baseline(path, 'gfx906')
         assert objects == 2 and set(pinned) == {'known'}
+        assert pinned['known']['waiver'] == waiver and pinned['known']['vgpr_count'] == 64
         assert gate(rows, 2, objects, pinned)['regressions'] == []
         assert gate(rows, 2, objects, pinned)['improved'] == []
+        assert gate(rows, 2, objects, pinned)['waived'] == ['known']
         grown = [dict(dirty, private_segment_fixed_size=16), rows[1]]
         assert gate(grown, 2, objects, pinned)['regressions']
         extra = [dict(dirty, failures=['private segment/spill', 'VGPR ceiling']), rows[1]]
@@ -393,6 +475,21 @@ def baseline_check():
         better = [dict(dirty, private_segment_fixed_size=0, failures=[]), rows[1]]
         assert not gate(better, 2, objects, pinned)['regressions']
         assert gate(better, 2, objects, pinned)['improved'] == ['known']
+        # Every metric regresses under a waived finding: a waiver never licenses growth.
+        for metric, value in (('vgpr_count', 65), ('sgpr_count', 33),
+                              ('group_segment_fixed_size', 16), ('text_bytes', 32)):
+            worse = [dict(dirty, **{metric: value}), rows[1]]
+            assert gate(worse, 2, objects, pinned)['regressions'], metric
+        assert not gate([dict(dirty, vgpr_count=63), rows[1]], 2, objects, pinned)['regressions']
+        # An unwaived kernel is still held to its class ceiling by the strict rules, and a kernel
+        # pinned only for a cliff keeps its VGPR bound.
+        over = analyze(dict(base_row, name='over', private_segment_fixed_size=0, vgpr_count=65),
+                       ['s_endpgm'], 16, 'tiled')
+        assert over['failures'] == ['VGPR ceiling'] and over['name'] in findings([over])
+        cliffy = analyze(dict(base_row, name='cliffy', private_segment_fixed_size=0, vgpr_count=52),
+                         ['s_endpgm'], 16, 'tiled')
+        assert cliffy['failures'] == [] and cliffy['cliff'] == '48 cliff'
+        assert 'cliffy' in findings([cliffy])
         for bad in ('{}', '{"schema": "x"}', '{"schema": "%s", "arches": {}}' % BASELINE_SCHEMA):
             (Path(tmp) / 'bad.json').write_text(bad)
             try:
@@ -401,6 +498,52 @@ def baseline_check():
                 pass
             else:
                 raise AssertionError('malformed baseline accepted')
+        # A waiver must be complete and must name a finding the entry still pins.
+        for broken in ({'reviewed': 'VGPR ceiling'},
+                       {'reviewed': 'VGPR ceiling', 'reason': ' ',
+                        'anchor': {'source': 'x', 'line': 1, 'text': 't'}},
+                       {'reviewed': 'VGPR ceiling', 'reason': 'reason'}):
+            write_baseline(path, 'gfx906', 2, rows)
+            data = json.loads(path.read_text())
+            data['arches']['gfx906']['kernels']['known']['waiver'] = broken
+            path.write_text(json.dumps(data))
+            try:
+                load_baseline(path, 'gfx906')
+            except AuditError:
+                pass
+            else:
+                raise AssertionError('invalid waiver accepted: %r' % (broken,))
+        # Legacy entries (exactly {private, failures}) still load, without metric bounds or waivers.
+        write_baseline(path, 'gfx906', 2, rows, waivers={'known': waiver})
+        legacy = {'schema': BASELINE_SCHEMA, 'arches': {'gfx906': {
+            'code_objects': 2, 'kernels': {'known': {'private': 8, 'failures': ['private segment/spill']}}}}}
+        path.write_text(json.dumps(legacy))
+        objects, pinned = load_baseline(path, 'gfx906')
+        assert gate(rows, 2, objects, pinned)['regressions'] == []
+        # Metrics with no bound in the lookup file are not inferred from the CLI's architecture.
+        (Path(tmp) / 'w.json').write_text(json.dumps({'reviewed_waivers': {'known': waiver}}))
+        assert load_waivers(Path(tmp) / 'w.json') == {'known': waiver}
+        for bad in ('{"reviewed_waivers": {"known": {"reviewed": "x"}}}',
+                    '{"reviewed_waivers": {"known": {"reviewed": 1, "reason": "r"}}}'):
+            (Path(tmp) / 'w.json').write_text(bad)
+            try:
+                load_waivers(Path(tmp) / 'w.json')
+            except AuditError:
+                pass
+            else:
+                raise AssertionError('invalid waiver file accepted')
+
+
+def load_waivers(path):
+    """The reviewed waivers for one arch, keyed by kernel: name -> {reviewed, reason}."""
+    data = json.loads(Path(path).read_text())
+    waivers = data.get('reviewed_waivers', {}) if isinstance(data, dict) else {}
+    if not isinstance(waivers, dict):
+        raise AuditError('invalid reviewed_waivers')
+    for key, waiver in waivers.items():
+        if not valid_waiver(waiver) or isinstance(waiver['reviewed'], bool):
+            raise AuditError('invalid reviewed waiver for ' + key)
+    return {key: dict(waiver) for key, waiver in waivers.items()}
 
 
 def main():
@@ -418,6 +561,11 @@ def main():
     parser.add_argument('--write-baseline', type=Path,
                         help='record the measured findings for --arch in this file (keeps the other arch), '
                              'then gate against what was just written')
+    parser.add_argument('--waivers', type=Path,
+                        help='reviewed_waivers JSON (same file shape as the baseline): each waiver says '
+                             'which pinned finding was reviewed and why it is safe. A waiver never removes '
+                             'a finding from the gate; it only labels it. A pinned finding without a '
+                             'waiver is reported as unreviewed')
     parser.add_argument('--self-test', action='store_true')
     args = parser.parse_args()
     if args.self_test:
@@ -427,11 +575,14 @@ def main():
     pinned_objects = pinned = None
     if baseline_path and not args.write_baseline:
         pinned_objects, pinned = load_baseline(baseline_path, args.arch)
+    waivers = load_waivers(args.waivers) if args.waivers else {}
     files = sorted({f for p in args.paths for f in (p.rglob('*.hsaco') if p.is_dir() else [p])})
     if not files:
         raise AuditError('no code objects: audit is not a pass')
     for name in ('objdump', 'readobj'):
-        if not shutil.which(getattr(args, name)):
+        # An absolute path is accepted as given: the rig's TheRock keeps LLVM out of PATH.
+        tool = getattr(args, name)
+        if not (os.path.isfile(tool) and os.access(tool, os.X_OK)) and not shutil.which(tool):
             raise AuditError('LLVM tool unavailable')
     classes = manifest(args.manifest)
     failed = False
@@ -442,23 +593,31 @@ def main():
         entry = {'path': str(path), 'kernels': [], 'ok': False}
         try:
             rows = audit(path, args.objdump, args.readobj, classes, args.default_class, args.arch)
+            for row in rows:
+                waiver = waivers.get(row['name'])
+                row['waiver'] = waiver if waiver and waiver['reviewed'] in row['failures'] else None
             print(table(rows))
-            failed |= any(r['failures'] for r in rows)
             audited += rows
             entry['kernels'] = [{k: r[k] for k in
                                  ('name', 'klass', 'vgpr_count', 'sgpr_count', 'agpr_count',
                                   'vgpr_spill_count', 'group_segment_fixed_size',
                                   'private_segment_fixed_size', 'text_bytes', 'waves', 'dots',
-                                  'lds_bad', 'failures')} for r in rows]
-            entry['ok'] = not any(r['failures'] for r in rows)
+                                  'lds_bad', 'failures', 'waiver')} for r in rows]
+            entry['ok'] = not any(r['failures'] and not r['waiver'] for r in rows)
         except (AuditError, OSError, subprocess.TimeoutExpired) as exc:
             print('FAIL: ' + (str(exc) if isinstance(exc, AuditError) else 'tool/file failure'))
             failed = True
             entry['error'] = str(exc) if isinstance(exc, AuditError) else 'tool/file failure'
         report['code_objects'].append(entry)
+    # Strict mode hears about every rule failure. A reviewed waiver is reported but does not count
+    # against the run, because the gate below still holds its metric to the pin.
+    for row in audited:
+        if row['waiver']:
+            print(f"waived ({row['waiver']['reason']}): {row['name']}: {row['waiver']['reviewed']}")
+    failed = not args.write_baseline and any(r['failures'] and not r['waiver'] for r in audited)
     report['strict_ok'] = not failed
     if args.write_baseline:
-        write_baseline(args.write_baseline, args.arch, len(files), audited)
+        write_baseline(args.write_baseline, args.arch, len(files), audited, waivers=waivers)
         pinned_objects, pinned = load_baseline(args.write_baseline, args.arch)
         print(f'\nwrote {len(pinned)} pinned findings for {args.arch} to {args.write_baseline}')
     if pinned is not None:
@@ -467,11 +626,18 @@ def main():
             print('REGRESSION: ' + line)
         for name in result['improved']:
             print('improved since the pin (tighten the baseline): ' + name)
+        waived = {r['name']: r['waiver'] for r in audited if r['waiver']}
+        unreviewed = sorted(set(result['waived']) - set(waived))
+        for name in unreviewed:
+            print('REVIEW: pinned finding without a reviewed waiver: ' + name)
+        if waivers and not unreviewed:
+            print(f"all {len(result['waived'])} pinned findings carry a reviewed waiver")
         verdict = 'FAIL' if result['regressions'] else 'PASS'
         print(f'\nbaseline gate ({args.arch}): {len(pinned)} pinned, '
               f'{len(result["regressions"])} regression(s), {len(result["improved"])} improved, '
-              f'{len(result["stale"])} stale -> {verdict}')
-        report['gate'] = result
+              f'{len(result["stale"])} stale, {len(waived)} waived, {len(unreviewed)} unreviewed '
+              f'-> {verdict}')
+        report['gate'] = dict(result, unreviewed=unreviewed)
         failed = bool(result['regressions'])
     report['ok'] = not failed
     if args.json:

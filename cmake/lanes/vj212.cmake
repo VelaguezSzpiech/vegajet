@@ -23,6 +23,11 @@ option(VEGAJET_HSACO_ONLY "Build .hsaco code objects with upstream clang; no ROC
 # smoke compile skips (not passes) when no upstream toolchain is installed.
 add_test(NAME test_hsaco_upstream COMMAND Python3::Interpreter
          "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hsaco_upstream.py")
+# The TheRock 7.12 pin (ops/hsaco_therock_baseline.json) that MANUAL_RUN's VJ-212 step gates on:
+# synthetic regressions must fail and the pinned set must pass, with no GPU and no code objects.
+# When build/gpu-gfx906/hsaco exists the audit also runs on that build and the pin must match it.
+add_test(NAME test_hsaco_therock COMMAND Python3::Interpreter
+         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hsaco_therock.py")
 
 if(NOT VEGAJET_HSACO_ONLY)
     return()

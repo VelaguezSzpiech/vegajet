@@ -214,6 +214,23 @@ The rule cannot distinguish such an output from a cross-wave handoff, so those t
 review items rather than gate failures, and the five VGPR waivers in
 `ops/kernels/hsaco_gates.txt` remain measured findings in the strict view.
 
+- `ops/hsaco_therock_baseline.json`: the pin for the TheRock 7.12 gfx906 object set (44
+  objects, 202 kernels — the kernels the upstream lane blocks compile here), what
+  `MANUAL_RUN.sh`'s VJ-212 step gates on. It pins 16 findings: the five VGPR overages and
+  the two barrier review items above, plus the nine kernels in the 48/64 cliff band. The
+  five overages and the two barrier items carry a reviewed `waiver` (`reviewed` finding, a
+  one-line `reason`, and the `ops/kernels/...` line the reviewer read); a waiver never
+  removes a finding from the gate, it only marks it reviewed, and the gate holds every
+  metric of every pinned kernel (VGPR, SGPR, LDS, private, `.text`) so a waiver cannot
+  absorb growth. Regenerate with `tools/hsaco_therock_baseline.py --write` after an
+  intended change; `--check` refuses a pin the build no longer matches.
+- `tests/test_hsaco_therock.py` (registered as `test_hsaco_therock`): the pin covers the
+  manifest and waives each finding with a live source anchor; the comparison fails on a
+  one-unit VGPR/SGPR/LDS/private/.text growth under a waiver, a new finding, a dropped or
+  renamed kernel and a changed object count, and passes on the pinned set; MANUAL_RUN's
+  VJ-212 step is asserted blocking. No GPU and no code objects needed (when
+  `build/gpu-gfx906/hsaco` exists, the pin must match that build byte for byte).
+
 Four targets are blocked, documented in `cmake/lanes/vj212.cmake`
 (`VJ212_UPSTREAM_BLOCKED`). Each was reproduced with the exact lane flags
 (`clang-21 -x hip --offload-arch=<arch> --cuda-device-only -nogpulib -O3

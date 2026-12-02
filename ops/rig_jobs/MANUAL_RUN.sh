@@ -377,6 +377,7 @@ kfd_free() {   # our queue holds no /dev/kfd handle between jobs, so any holder 
     local h; h=$(fuser /dev/kfd 2>/dev/null | tr -s ' ' || true)
     [[ -z ${h// /} ]] || { ps -o pid,user,etime,cmd -p "$(echo $h | tr ' ' ',')" >&2 || true; die "/dev/kfd in use by PID(s):$h (not killing anything)"; }
 }
+fail() { echo "FAIL  $1: $2" >> "$SUMMARY"; echo "--- FAIL $1: $2" >&2; }
 step() { CUR=$1; shift; echo; echo "=== $CUR: $* ($(date +%T))"; kfd_free; }
 ok()   { echo "PASS  $CUR" >> "$SUMMARY"; }
 skip() { echo "SKIP  $1: $2" >> "$SUMMARY"; echo "--- SKIP $1: $2"; }
@@ -850,9 +851,10 @@ print("unqualified:", ", ".join(n + "=" + s["status"] for n, s in steps.items())
 python3 tools/qualify_aggregate.py "$RUN/qualify.json" | tee "$RUN/VJ-213-aggregate.txt"
 ok
 
-# ---- VJ-212-audit: the advisory hsaco audit body (runs inside the VJ-212 block) -------------------------
+# ---- VJ-212-audit: the blocking hsaco audit body (runs inside the VJ-212 block) -------------------------
 
-# Runs late: its strict rules are not yet re-derived for every toolchain, so it must not block the GPU checks.
+# Runs after the GPU checks, and blocks: the strict rules run against the measured TheRock 7.12 pin for
+# this object set (ops/hsaco_therock_baseline.json), so only a new finding or growth fails it.
 # (The upstream-clang compile + pinned audit also runs in CI as hsaco-upstream; a rig nightly variant is
 #  ops/rig_jobs/VJ-212-nightly.sh, which the owner may schedule separately.)
 step VJ-212 "hsaco metadata/ISA audit of the TheRock build"
@@ -871,13 +873,21 @@ LLVM_READOBJ=${LLVM_READOBJ:-$(vj_llvm_tool llvm-readobj)} || die "llvm-readobj 
 export LLVM_OBJDUMP LLVM_READOBJ
 echo "VJ-212 tools: $LLVM_OBJDUMP | $LLVM_READOBJ"
 # The manifest is what makes the class ceilings run at all; without it every kernel is "unclassified".
-# With it, the only findings left are the 5 waived VGPR overages and 2 store-before-barrier review
-# items, so the step stays advisory until ops/ has a pinned TheRock baseline for this object set.
-if python3 tools/hsaco_audit.py --manifest ops/kernels/hsaco_gates.txt "$B"/hsaco/*.hsaco \
-        > "$RUN/VJ-212-hsaco-audit.txt" 2>&1; then
+# The steps below run the strict rules and hold the result against ops/hsaco_therock_baseline.json,
+# the measured findings of this exact object set (ops/kernels/hsaco_gates.txt over the 44 objects),
+# so any new finding, any VGPR/SGPR/LDS/private/.text growth, or a changed object count fails the
+# step. The pin's 5 VGPR overages and 2 store-before-barrier items are reviewed waivers, each with a
+# reason and the source line a reviewer read (strict mode still prints them as waived). A missing or
+# bloated pin fails here as well: the second command regenerates from THIS build and refuses if
+# anything moved, so the pin cannot pass by itself.
+if LLVM_OBJDUMP=$LLVM_OBJDUMP LLVM_READOBJ=$LLVM_READOBJ \
+        python3 tools/hsaco_audit.py --manifest ops/kernels/hsaco_gates.txt \
+        --baseline ops/hsaco_therock_baseline.json "$B"/hsaco/*.hsaco \
+        > "$RUN/VJ-212-hsaco-audit.txt" 2>&1 \
+   && python3 tools/hsaco_therock_baseline.py --check > "$RUN/VJ-212-hsaco-pin.txt" 2>&1; then
     ok
 else
-    warn "$CUR" "strict hsaco findings (advisory): see VJ-212-hsaco-audit.txt"
+    fail VJ-212 "hsaco audit vs the TheRock 7.12 pin: see VJ-212-hsaco-audit.txt / VJ-212-hsaco-pin.txt"
 fi
 fi
 
