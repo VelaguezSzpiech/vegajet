@@ -512,16 +512,8 @@ bool upload_fused_q4a8_tcc(kfd::Runtime& rt,
     if (packed) {
         std::vector<pack::vjload::Source> srcs;
         srcs.reserve(sources.size());
-        for (const auto& s : sources) {
-            pack::vjload::Source x;
-            x.tensor = s.tensor_name;
-            x.first = s.row_indices.empty() ? 0u : uint64_t(s.row_indices.front());
-            x.rows = s.row_indices.size();
-            x.cols = C;
-            x.cb = col_start;  // the pack records a call's own window; a source's window is the call's
-            x.row_list = s.row_indices;
-            srcs.push_back(std::move(x));
-        }
+        for (const auto& s : sources)
+            srcs.push_back(pack::vjload::source_from_rows(s.tensor_name, s.row_indices, col_start, C));
         const pack::vjload::Plan pp = pack::vjload::plan_call(*packed, g_pack_mode, static_cast<uint32_t>(rank), srcs,
                                                               false, fwht_out != nullptr, false, col_indices != nullptr);
         if (pp.skip == pack::vjload::Skip::Ok) {
@@ -1843,9 +1835,6 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
         if (const auto* owi = f.tensor("output.weight")) f.release(f.tensor_data(*owi), owi->n_bytes());
     }
 
-    if (g_pack_ready) {
-        std::printf("%s\n", pack::vjload::report_line(g_pack, g_pack_report).c_str());
-    }
     std::vector<LayerWeightsDev> layers[kfd::kMaxGpus];
     for (size_t g = 0; g < N; ++g) layers[g].resize(48);
     // VJ-206: precompute per-layer expert masks when VJ_AUTOCUT_P > 0 (default 0/off = empty).
@@ -3014,6 +3003,11 @@ OrnithBenchMetrics run_ornith_gpu(const std::string& gguf_path,
     res.vram_gib_gpu1 = (N > 1) ? res.vram_gib_per_gpu[1] : 0.0;
     res.knapsack_upgraded = 384;
     res.knapsack_rejected = 144;
+    // VJ-201: the pack's accounting, printed once - after the trunk loop (the upload calls the pack serves above)
+    // and the nextn head, so the line counts every upload call of this load, not just the LM head.
+    if (g_pack_ready) {
+        std::printf("%s\n", pack::vjload::report_line(g_pack, g_pack_report).c_str());
+    }
     std::printf("[ornith::gpu] Upload complete in %.1fs!", res.load_sec);
     for (size_t g = 0; g < N; ++g) std::printf(" GPU%zu=%.2f/30.50 GiB", g, res.vram_gib_per_gpu[g]);
     std::printf(" (spare=%.2f GiB total)\n", total_spare_gib);

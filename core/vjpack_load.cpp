@@ -202,7 +202,15 @@ bool seg_matches(const Loaded::Segment& g, const Source& s, uint64_t cols) {
     if (g.tensor != s.tensor) return false;
     if (!s.list() && g.kind == "list") return false;
     if (s.list()) {
-        if (g.kind != "list" || g.row_list != s.row_list) return false;
+        // A gathered (list) call. The writer records the gather two ways: an explicit list segment, or - for a
+        // single-segment group, whose entry has no "calls" array - a run whose rows are exactly those the list
+        // names (a contiguous list is the iota range of its first row; a non-contiguous list never matches a run,
+        // only an explicit list segment). The planes of a contiguous run are byte-for-byte the planes of its iota
+        // list, so serving one with the other keeps the byte identity; anything else is refused.
+        if (g.kind == "list") return !g.row_list.empty() && g.row_list == s.row_list;
+        if (s.row_list.empty()) return false;
+        return g.kind == "run" && g.rows == s.row_list.size() && g.first == s.row_list.front() &&
+               s.row_list.back() - s.row_list.front() + 1u == s.row_list.size();
     } else {
         if (g.kind != "run" || g.first != s.first || g.rows != s.rows) return false;
     }
@@ -221,6 +229,22 @@ bool group_matches(const Loaded::Group& g, const std::vector<Source>& src, uint6
         if (!seg_matches(g.segs[i], src[i], cols)) return false;
     return true;
 }
+
+} // namespace
+
+Source source_from_rows(const std::string& tensor, const std::vector<uint32_t>& rows, uint64_t cb, uint64_t cols) {
+    Source x;
+    x.tensor = tensor;
+    x.cb = cb;
+    x.cols = cols;
+    x.rows = rows.size();
+    if (!rows.empty()) x.first = rows.front();
+    const bool contiguous = !rows.empty() && uint64_t(rows.back() - rows.front()) + 1u == rows.size();
+    if (!contiguous) x.row_list = rows;
+    return x;
+}
+
+namespace {
 
 uint64_t call_rows(const std::vector<Source>& src) {
     uint64_t n = 0;

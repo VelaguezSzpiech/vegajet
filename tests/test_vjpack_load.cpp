@@ -12,6 +12,7 @@
 #include "tests/test_common.hpp"
 #include "vegajet/vjpack_load.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -175,6 +176,12 @@ void expect(bool cond, const char* what) {
         std::printf("FAIL: %s\n", what);
         ++failures;
     }
+}
+
+std::vector<uint32_t> iota_rows(uint32_t beg, uint32_t cnt) {
+    std::vector<uint32_t> v(cnt);
+    for (uint32_t i = 0; i < cnt; ++i) v[i] = beg + i;
+    return v;
 }
 
 // The runner's row sources for a call, as load_gpu_weights passes them.
@@ -362,6 +369,69 @@ int main() {
             expect(load::plan_call(pk, mode, 0, fewer, false, false, false, false).skip != load::Skip::Ok,
                    "a subset of the sources is not the call");
         }
+        // The runner's own Source shape (source_from_rows): a contiguous row list is a run, a gathered one a list.
+        {
+            const std::vector<uint32_t> iota = iota_rows(8, 8);
+            const load::Source run_src = load::source_from_rows("blk.0.attn_qkv.weight", iota, 0, D);
+            expect(!run_src.list() && run_src.first == 8 && run_src.rows == 8, "a contiguous row list is a run source");
+            const std::vector<uint32_t> gather = {0, 64, 128, 192};
+            const load::Source list_src = load::source_from_rows("blk.0.attn_qkv.weight", gather, 0, D);
+            expect(list_src.list() && list_src.row_list == gather && list_src.rows == 4, "a gathered row list is a list source");
+            // The GDN fused call through the runner's shape: served whether the pack kept its segments as lists
+            // (a "calls" array) or as plain run entries (a single-segment group has no "calls").
+            std::vector<load::Source> runner_shape;
+            for (const auto& s : gdn_sources(pk, 0)) runner_shape.push_back(load::source_from_rows(s.tensor, s.row_list, 0, D));
+            const load::Plan rs = load::plan_call(pk, mode, 0, runner_shape, false, false, false, false);
+            expect(rs.skip == load::Skip::Ok && rs.kind == load::Kind::Fused,
+                   "the GDN gathered call is served through the runner's own source shape");
+            // A group the writer stores as a plain run entry (its entry has no "calls"): the reader gives it one
+            // run segment. The same entry serves the runner's plain run source for that call (source_from_rows of
+            // the iota), a contiguous gather of exactly that run is the same bytes and is served too, and any other
+            // gather (not contiguous, or another order) repacks from the source.
+            load::Loaded run_only = pk;
+            run_only.ranks[0].assign(1, load::Loaded::Group{});
+            load::Loaded::Group& rg0 = run_only.ranks[0][0];
+            rg0.tensor = "blk.0.attn_output.weight";
+            rg0.kind = "q4a8";
+            rg0.rows = D;
+            rg0.cb = 0;
+            rg0.cols = 1024;
+            rg0.qs_stride = quant::select_tcc_layout(512u).stride_bytes;  // C=1024 -> raw 512-byte rows
+            rg0.dm_stride = (1024u / 32u) * 4u;
+            load::Loaded::Segment rs0;
+            rs0.tensor = rg0.tensor;
+            rs0.kind = "run";
+            rs0.first = 0;
+            rs0.rows = D;
+            rs0.cb = 0;
+            rs0.cols = 1024;
+            rg0.segs.assign(1, rs0);
+            const std::vector<uint32_t> contiguous = iota_rows(0, D);
+            const load::Source run_source = load::source_from_rows("blk.0.attn_output.weight", contiguous, 0, 1024);
+            expect(!run_source.list(), "an iota row list is a run source through the helper");
+            expect(load::plan_call(run_only, mode, 0, {run_source}, false, false, false, false).skip == load::Skip::Ok,
+                   "a group stored as a plain run entry serves the runner's run source for that call");
+            load::Source as_gather = run_source;
+            as_gather.row_list = contiguous;
+            as_gather.first = contiguous.front();
+            expect(load::plan_call(run_only, mode, 0, {as_gather}, false, false, false, false).skip == load::Skip::Ok,
+                   "a contiguous gathered call is served by a group stored as a plain run");
+            std::vector<uint32_t> strided = iota_rows(0, D - 1u);  // one row shorter than the stored run
+            strided.push_back(D + 41u);
+            load::Source bad_list = as_gather;
+            bad_list.row_list = strided;
+            bad_list.first = strided.front();
+            expect(load::plan_call(run_only, mode, 0, {bad_list}, false, false, false, false).skip != load::Skip::Ok,
+                   "a non-contiguous gathered call never matches a plain run entry");
+            std::vector<uint32_t> rev = iota_rows(0, D);
+            std::reverse(rev.begin(), rev.end());
+            load::Source rev_list = as_gather;
+            rev_list.row_list = rev;
+            rev_list.first = rev.front();
+            expect(load::plan_call(run_only, mode, 0, {rev_list}, false, false, false, false).skip == load::Skip::NotPacked,
+                   "a gathered call in another order never matches a plain run entry");
+        }
+
         // FWHT twin / FR-Spec list / sidecar configurations.
         const load::Plan fw = load::plan_call(pk, mode, 0, {one("blk.0.attn_qkv.weight", 0, 8)}, false, true, false, false);
         expect(fw.skip == load::Skip::Fwht, "the FWHT twin bypasses the pack");

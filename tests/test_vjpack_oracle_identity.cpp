@@ -40,7 +40,7 @@ using namespace vegajet::quant;
 
 namespace {
 
-constexpr char kOracleSha256[] = "d3943a5f0a26aca75627b9fa6526e2613fd66a2610a1586ac789b6480d488144";
+constexpr char kOracleSha256[] = "35ef375b51868aa5bf015e6e872c21b36e966b71ef151300b3d3d88632e1b47d";
 
 // --------------------------------------------------------------------------------------------- synthetic source
 constexpr uint32_t D = 3072;           // embedding_length; select_tcc_layout takes the swizzled branch for C/2 and C
@@ -569,30 +569,11 @@ ModeResult run_mode(const std::string& fixture, uint32_t tp, const std::vector<d
         VJ_CHECK(at != std::string::npos);
         const uint32_t rank = uint32_t(std::stoul(c.what.substr(at + 5)));
 
-        // Each source is looked up in the form load_gpu_weights passes it: a row list on the GDN branch
-        // (:1926-1931), a run on the attention value / q,k,v / shared-expert calls (:1934-1936, :1942-1946,
-        // :1984-1988). A stored group has exactly one form per call.
+        // The Sources exactly as upload_fused_q4a8_tcc builds them (one shape for every call: contiguous rows are a
+        // run, anything else a list) - the same helper the runner calls, so the driver cannot drift from it. The
+        // GDN gathered call (attn_qkv + attn_gate + ssm_alpha/beta row ids) is the only non-contiguous one.
         std::vector<load::Source> srcs;
-        {
-            // A stored group holds ONE form per call: either every segment is a contiguous run or the call is a
-            // single explicit row list (the two shapes the frozen runner makes). The GDN branch passes row lists
-            // (:1926-1931); the attention / q,k,v / shared-expert calls pass runs.
-            bool all_runs = true;
-            for (const auto& q : c.sources)
-                all_runs = all_runs && (q.second.empty() || q.second.back() - q.second.front() + 1 == q.second.size());
-            const bool all_lists = c.role == "gdn_qkv_gab";
-            VJ_CHECK(all_runs || all_lists);
-        }
-        for (const auto& s : c.sources) {
-            load::Source run, list;
-            run.tensor = list.tensor = s.first;
-            run.first = s.second.empty() ? 0 : s.second.front();
-            run.rows = list.rows = s.second.size();
-            run.cb = list.cb = c.col_start;
-            run.cols = list.cols = c.col_count;
-            list.row_list = s.second;
-            srcs.push_back(c.role == "gdn_qkv_gab" ? std::move(list) : std::move(run));
-        }
+        for (const auto& s : c.sources) srcs.push_back(load::source_from_rows(s.first, s.second, c.col_start, c.col_count));
         // A run source is non-empty by construction; a list source is empty when its row list is. A call with no
         // non-empty source stages zero rows: the runner uploads nothing, so the pack stores nothing for it.
         size_t staged = 0;

@@ -2,11 +2,11 @@
   "schema": "vegajet.oracle_source_freeze.v1",
   "status": "source-frozen; hardware-artifacts-not-captured",
   "source": {
-    "commit": "74d343c3c9434bbe5edb3500180e06f4523f9e51",
+    "commit": "origin/sprint/v0.2-base c15986f + this commit",
     "path": "models/ornith/ornith_gpu.cpp",
-    "sha256": "d3943a5f0a26aca75627b9fa6526e2613fd66a2610a1586ac789b6480d488144",
-    "previous_sha256": "38dbff36a7e4d61e06453c57092054a656b2432d18c215a1e428fc6a6b98de05",
-    "refreshed": "2026-12-02, owner decision DEC-012 (widen the VJ-201 pack hook to the dense trunk: fused multi-source, row-list and column-window groups; pack format 3); tools/oracle_freeze.sha256 refreshed in the same commit"
+    "sha256": "35ef375b51868aa5bf015e6e872c21b36e966b71ef151300b3d3d88632e1b47d",
+    "previous_sha256": "d3943a5f0a26aca75627b9fa6526e2613fd66a2610a1586ac789b6480d488144",
+    "refreshed": "2026-12-02, owner-approved VJ-201 hook fix (pack-real trunk): the runner builds every upload call's pack Source through pack::vjload::source_from_rows (one shape: contiguous rows are a run, a gathered list a list) and the pack report line moves after the trunk loop; tools/oracle_freeze.sha256, tests/test_vjpack_oracle_identity.cpp kOracleSha256 and this manifest refreshed in the same commit"
   },
   "cpu_sidecar_validation": {
     "compiler": "GNU C++ 13.3.0",
