@@ -47,6 +47,9 @@ HEAVY_TIER_STEPS=(
     VJ-400-upload-h2d
     VJ-208
     J6
+    J7
+    J8
+    J9
 )
 
 TIER="${VEGAJET_MANUAL_TIER:-all}"
@@ -87,6 +90,11 @@ Environment variables:
   VJ205_DENSE_MODEL         llama/qwen2 GGUF for VJ205_DENSE (default: VEGAJET_MODEL_PATH, which must then be one)
   VJ205_MOE_MODEL           qwen3moe GGUF (or a 1-layer slice) for VJ205_MOE (default: VEGAJET_MODEL_PATH)
   VJ205_MAX_TENSOR_MIB / VJ205_MAX_TOTAL_MIB   IR adapter F32 decode bounds (default: 4096 / 16384)
+  VJ_B6_CARDS               Cards for the Gate B6 matrix (default: 0,1,2, so TP=2 runs on 0,1; the even-split
+                            pair 0,2 is VJ_TP2_CARDS for J1/J2)
+  VJ_B7_MODELS              Gate B7 advisor rows, model=cars (default: ornith-122b=3,qwen3-30b-a3b=3)
+  VJ_B9_MODEL_DIR           Small model dir mounted read-only at /mdl by Gate B9 (default: dirname of
+                            VJ205_DENSE_MODEL); J9 runs the three distro containers
 EOF
 }
 
@@ -736,6 +744,61 @@ done
 ok
 skip VJ-310 "hw:radeon-vii-windows: run ops/rig_jobs/VJ-310.ps1 locally on the owner Windows Radeon VII/Pro VII; native e2e engine and real KFD comparison/600s soak records required"
 skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests + fixtures); nothing to run on the rig"
+
+# ---- J7-J9: Gate B rows B6, B7 and B9 (docs/release/GATES.md section 2) [heavy] --------------------------
+# J7  B6: the TP matrix 1,2,3 on the reference model. TP=1 must be *refused* by the engine's own preflight
+#     (42.8 GiB per GPU at TP=1 > 32 GiB): non-zero exit, the shortfall printed, a scorecard that says
+#     executed: false. TP=2 and TP=3 are benched and gated (spill, UE/DE, parity, throughput --max-drop 2).
+#     tools/gate_gpu_matrix.py runs each bench through rig_queue.sh --cards <the cards of that TP>.
+# J8  B7: the VJ-214 advisor's predicted decode tok/s for two models against the measured bench, +-10 %.
+#     One plan run through rig_queue.sh; the benches run per model with --json-out, read-only measurement.
+# J9  B9: cpack TGZ/DEB/RPM, then install + doctor (--device /dev/kfd, /dev/dri) + a first token in
+#     ubuntu:24.04, debian:12 and fedora:41 containers, one JSON line per distro. It leases the whole rig.
+if tier_includes heavy; then
+step J7 "Gate B6: TP=1 preflight refusal + TP 2,3 matrix (spill/UE/DE/parity/throughput, --max-drop 2)"
+# TP=2 runs on the first two cards of VJ_B6_CARDS (read-only matrix: no split pin, as GATES.md B6 says); the
+# even-split pair 0,2 is the J1/J2 (_gate) configuration and stays theirs.
+q --rig --priority 0 --timeout 10800 --label J7-b6-matrix -- \
+    python3 tools/gate_gpu_matrix.py --vegajet "$B/vegajet" --model "$VEGAJET_MODEL_PATH" --tp 1,2,3 \
+        --cards "${VJ_B6_CARDS:-0,1,2}" --max-drop 2 --out-dir "$RUN/gate-b6"
+ok
+
+step J8 "Gate B7: VJ-214 advisor vs measured decode tok/s, two models at TP=3 (+-10 %)"
+b7_models=${VJ_B7_MODELS:-ornith-122b=3,qwen3-30b-a3b=3}
+mkdir -p "$RUN/gate-b7"
+python3 tools/gate_advisor_accuracy.py predict --models "$b7_models" --cars 0.317:0.341:0.341 \
+    --out "$RUN/gate-b7/advisor.json" > "$RUN/gate-b7/predict.txt" 2>&1 \
+    || die "B7 prediction, see $RUN/gate-b7/predict.txt"
+# The model of each B7 row is the bench MODEL, named by the operator through B7_MODEL_<planner id>
+# (different from disk), e.g. B7_MODEL_ornith_122b set to the 122B file and B7_MODEL_qwen3_30b_a3b to the
+# 3B-active MoE. Only the planner id appears in the command.
+for b7_row in ${b7_models//,/ }; do
+    b7_id=${b7_row%%=*}
+    b7_tp=${b7_row##*=}
+    b7_var=B7_MODEL_$(echo "$b7_id" | tr '.-' '__' | tr '[:lower:]' '[:upper:]')
+    b7_model=${b7_model:-$VEGAJET_MODEL_PATH}
+    echo "B7 $b7_id tp=$b7_tp model=$b7_var"
+    q --rig --priority 0 --timeout 10800 --label "J8-b7-$b7_id-tp$b7_tp" -- \
+        env VJ_GPU_DEVICES="${VJ_B6_CARDS:-0,1,2}" "$B/vegajet" bench "$b7_model" --tp "$b7_tp" \
+            --gpu "${VJ_B6_CARDS:-0,1,2}" --json-out "$RUN/gate-b7/b7-$b7_id-tp$b7_tp.json" \
+        > "$RUN/gate-b7/b7-$b7_id-tp$b7_tp.log" 2>&1 \
+        || die "B7 bench for $b7_id at TP=$b7_tp, see $RUN/gate-b7/b7-$b7_id-tp$b7_tp.log"
+    unset b7_var
+done
+python3 tools/gate_advisor_accuracy.py score --predicted "$RUN/gate-b7/advisor.json" \
+    --measured "$RUN/gate-b7" --report "$RUN/gate-b7/B7-advisor.json" > "$RUN/gate-b7/score.txt" 2>&1 \
+    || { cat "$RUN/gate-b7/score.txt"; die "B7 advisor accuracy, see $RUN/gate-b7/B7-advisor.json"; }
+cat "$RUN/gate-b7/score.txt"
+ok
+
+step J9 "Gate B9: cpack + install, doctor and a first token in ubuntu:24.04, debian:12, fedora:41"
+# The images must be pulled first (plain `docker pull`, no GPU): sudo -n docker pull <image>. Containers get
+# --device /dev/kfd and --device /dev/dri; the model dir is mounted read-only at /mdl.
+q --rig --priority 1 --timeout 3600 --label J9-b9-distros -- \
+    env B9_MODEL_DIR="${VJ_B9_MODEL_DIR:-${VJ205_DENSE_MODEL:+$(dirname "$VJ205_DENSE_MODEL")}}" \
+        bash ops/rig_jobs/B9_distros.sh --build-dir "$B" --pkg-dir "$RUN/B9-packages"
+ok
+fi
 
 # ---- VJ-205 / VJ-206: VJ-205's dense and MoE rig jobs now run above [heavy] -------------------------------
 skip VJ-205 "GPU jobs VJ205_DENSE and VJ205_MOE run in the fast tier after J5a; gpt-oss stays a documented SKIP: no gpt-oss model on disk, and the VM refuses source MXFP4, attention sinks/windows, its activation and routed bias (see ops/rig_jobs/VJ-205.sh)"
