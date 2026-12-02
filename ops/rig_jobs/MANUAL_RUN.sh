@@ -755,12 +755,14 @@ skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests 
 # J9  B9: cpack TGZ/DEB/RPM, then install + doctor (--device /dev/kfd, /dev/dri) + a first token in
 #     ubuntu:24.04, debian:12 and fedora:41 containers, one JSON line per distro. It leases the whole rig.
 if tier_includes heavy; then
+# The J7 window already holds every card lock (q --rig), so the matrix runs each bench directly
+# (--runner env): a nested rig_queue.sh --cards would flock a card this job holds and wait forever.
 step J7 "Gate B6: TP=1 preflight refusal + TP 2,3 matrix (spill/UE/DE/parity/throughput, --max-drop 2)"
 # TP=2 runs on the first two cards of VJ_B6_CARDS (read-only matrix: no split pin, as GATES.md B6 says); the
 # even-split pair 0,2 is the J1/J2 (_gate) configuration and stays theirs.
 q --rig --priority 0 --timeout 10800 --label J7-b6-matrix -- \
     python3 tools/gate_gpu_matrix.py --vegajet "$B/vegajet" --model "$VEGAJET_MODEL_PATH" --tp 1,2,3 \
-        --cards "${VJ_B6_CARDS:-0,1,2}" --max-drop 2 --out-dir "$RUN/gate-b6"
+        --cards "${VJ_B6_CARDS:-0,1,2}" --max-drop 2 --out-dir "$RUN/gate-b6" --runner env
 ok
 
 step J8 "Gate B7: VJ-214 advisor vs measured decode tok/s, two models at TP=3 (+-10 %)"
@@ -776,14 +778,18 @@ for b7_row in ${b7_models//,/ }; do
     b7_id=${b7_row%%=*}
     b7_tp=${b7_row##*=}
     b7_var=B7_MODEL_$(echo "$b7_id" | tr '.-' '__' | tr '[:lower:]' '[:upper:]')
-    b7_model=${b7_model:-$VEGAJET_MODEL_PATH}
+    # The bench model is the operator's B7_MODEL_<ID>; the Ornith row may fall back to VEGAJET_MODEL_PATH,
+    # any other row without its variable stops (benching the wrong file would score a false measurement).
+    b7_model=${!b7_var:-}
+    if [[ -z $b7_model && $b7_id == ornith-122b ]]; then b7_model=$VEGAJET_MODEL_PATH; fi
+    [[ -n $b7_model && -f $b7_model ]] || die "B7 row $b7_id: set $b7_var to the model file"
     echo "B7 $b7_id tp=$b7_tp model=$b7_var"
     q --rig --priority 0 --timeout 10800 --label "J8-b7-$b7_id-tp$b7_tp" -- \
         env VJ_GPU_DEVICES="${VJ_B6_CARDS:-0,1,2}" "$B/vegajet" bench "$b7_model" --tp "$b7_tp" \
             --gpu "${VJ_B6_CARDS:-0,1,2}" --json-out "$RUN/gate-b7/b7-$b7_id-tp$b7_tp.json" \
         > "$RUN/gate-b7/b7-$b7_id-tp$b7_tp.log" 2>&1 \
         || die "B7 bench for $b7_id at TP=$b7_tp, see $RUN/gate-b7/b7-$b7_id-tp$b7_tp.log"
-    unset b7_var
+    unset b7_var b7_model
 done
 python3 tools/gate_advisor_accuracy.py score --predicted "$RUN/gate-b7/advisor.json" \
     --measured "$RUN/gate-b7" --report "$RUN/gate-b7/B7-advisor.json" > "$RUN/gate-b7/score.txt" 2>&1 \
