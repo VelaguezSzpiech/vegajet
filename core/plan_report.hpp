@@ -51,6 +51,18 @@ inline uint32_t full_attention_layers(const GgufFile& f, uint32_t layers) {
     return layers / interval;
 }
 
+// Types whose block geometry is a real precision budget: everything ggml_type_traits knows except the integer
+// auxiliaries (I8/I16/I32/I64/F64), the removed ids 4/5, and no traits at all.
+inline bool precision_budget_type(uint32_t type) {
+    const auto traits = ggml_type_traits(type);
+    if (!traits.name || !traits.block_elems || !traits.block_bytes) return false;
+    return type != 4 && type != 5 && (type < 24 || type > 28);
+}
+
+// The IQ family (2..6.x bits) reads its reference quality from an uncalibrated per-type table, not from a
+// measured scorecard: callers reporting `quality` must label it as an estimate (the plan already does).
+inline bool iq_family_type(uint32_t type) { return type >= 16 && type <= 23; }
+
 // Metadata/tensor-table only: no payload read, no probing, no allocation. Throws Error(ErrorCode::Config).
 inline planning::ModelBudget model_budget(const GgufFile& f) {
     planning::ModelBudget m;
@@ -117,9 +129,12 @@ inline planning::ModelBudget model_budget(const GgufFile& f) {
         if (!n || !t.n_bytes() || !traits.block_elems || n > UINT64_MAX - total)
             metadata_error("invalid/unknown tensor geometry or parameter overflow");
         total += n;
-        // Integer auxiliary tensors and uncalibrated exotic quant families are not a precision budget.
-        if ((t.type >= 16 && t.type != 30) || (t.type >= 4 && t.type <= 5))
-            metadata_error("source type has no calibrated reference quality ceiling");
+        // Integer auxiliary tensors and removed ids are not a precision budget. Quant families (Q_K, IQ, BF16)
+        // are: their real bits-per-weight (block_bytes*8/block_elems) is the source ceiling, and every IQ type
+        // reports an uncalibrated estimate, never a measured quality.
+        if (!precision_budget_type(t.type))
+            metadata_error(std::string("source type ") + ggml_type_name(t.type) +
+                           " has no calibrated reference quality ceiling");
         m.source_max_bpw = std::min(m.source_max_bpw, 8.0 * traits.block_bytes / traits.block_elems);
         if (t.name.find("_exps.") != std::string::npos || t.name.find(".experts.") != std::string::npos) {
             if (!m.experts || t.n_dims < 3 || t.ne[t.n_dims - 1] != m.experts)

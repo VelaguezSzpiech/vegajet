@@ -332,6 +332,76 @@ void refusals() {
     std::printf("refusals: 6/6 refused with the expected message\n");
 }
 
+// A quantized MoE source shaped like the reference model: routed experts in IQ3_XXS (18) and IQ2_S (22),
+// attention in Q8_0/F32. The planner must accept the IQ family with its real bits-per-weight ceiling. The tensor
+// payload is never read, so a zero block of the right size stands in for every tensor (the geometry is metadata).
+std::vector<uint8_t> zero_block(uint32_t type, uint64_t elems) {
+    const auto traits = v::ggml_type_traits(type);
+    return std::vector<uint8_t>(static_cast<size_t>(elems / traits.block_elems * traits.block_bytes), 0);
+}
+void iq_source_plans() {
+    vjtest::GgufWriter w;
+    const std::string a = "qwen35moe";
+    w.kv_str("general.architecture", a);
+    w.kv_u32(a + ".block_count", 4);
+    w.kv_u32(a + ".embedding_length", 1024);
+    w.kv_u32(a + ".attention.head_count", 8);
+    w.kv_u32(a + ".attention.head_count_kv", 2);
+    w.kv_u32(a + ".expert_feed_forward_length", 4096);
+    w.kv_u32(a + ".expert_count", 64);
+    w.kv_u32(a + ".expert_used_count", 4);
+    w.kv_u32(a + ".full_attention_interval", 2);
+    w.tensor("token_embd.weight", {1024, 2048}, 8, zero_block(8, 1024ull * 2048));
+    for (int il = 0; il < 4; ++il) {
+        const std::string b = "blk." + std::to_string(il) + ".";
+        w.tensor(b + "attn_q.weight", {1024, 1024}, 8, zero_block(8, 1024ull * 1024));
+        w.tensor(b + "ffn_gate_exps.weight", {1024, 4096, 64}, 18, zero_block(18, 1024ull * 4096 * 64));
+        w.tensor(b + "ffn_down_exps.weight", {4096, 1024, 64}, 22, zero_block(22, 4096ull * 1024 * 64));
+        w.tensor(b + "ffn_up_exps.weight", {1024, 4096, 64}, 18, zero_block(18, 1024ull * 4096 * 64));
+    }
+    const auto path = write_model(w, "GGUF");
+    const ModelBudget m = budget_of(path);
+    // The ceiling is the smallest real bpw in the table: IQ3_XXS 98*8/256 = 3.0625, IQ2_S 82*8/256 = 2.5625.
+    VJ_CHECK(close(m.source_max_bpw, 2.5625));
+    VJ_CHECK(m.experts == 64 && m.topk == 4);
+    VJ_CHECK(m.total_billion > 0 && m.active_billion > 0 && m.active_billion < m.total_billion);
+    VJ_CHECK(m.experts && m.expert_fraction > 0.9);
+    // And the solver consumes it: three Mi50-32 cards at a small context, the reference rig shape.
+    v::HwProfile hw;
+    VJ_CHECK(!v::planning::inventory("mi50-32:3", hw));
+    v::planning::Options o;
+    o.context_tokens = 4096;
+    o.quality_floor = .5;  // an IQ3_XXS source (3.0625 bpw) caps the re-quant at VJQ3_DOT8; accept any of it
+    const v::Plan plan = v::planning::solve(m, hw, o);
+    VJ_CHECK(plan.prediction.has_value());
+    VJ_CHECK(!plan.quality_measured);  // an IQ estimate is never a measured quality
+    VJ_CHECK(plan.prediction->bpw <= m.source_max_bpw + .3);  // never re-quantized above the source ceiling
+    std::remove(path.c_str());
+
+    // The integer auxiliaries and the removed ids are still refused, naming the type.
+    vjtest::GgufWriter bad;
+    bad.kv_str("general.architecture", "llama");
+    bad.kv_u32("llama.block_count", 2);
+    bad.kv_u32("llama.embedding_length", 64);
+    bad.kv_u32("llama.attention.head_count", 4);
+    bad.tensor("blk.0.attn_q.weight", {64, 64}, 1, zero_block(1, 64 * 64));
+    bad.tensor("blk.0.aux.index", {64}, 26, zero_block(26, 64));  // I32
+    expect_refused(bad, "source type I32 has no calibrated reference quality ceiling");
+
+    // An id with no ggml traits at all (4, removed from ggml) is refused when the header is parsed.
+    vjtest::GgufWriter id4;
+    id4.kv_str("general.architecture", "llama");
+    id4.kv_u32("llama.block_count", 2);
+    id4.kv_u32("llama.embedding_length", 64);
+    id4.kv_u32("llama.attention.head_count", 4);
+    id4.tensor("blk.0.attn_q.weight", {64, 64}, 4, std::vector<uint8_t>(64 * 64 * 4));
+    const auto id4_path = write_model(id4, "GGUF");
+    v::GgufFile id4_file;
+    VJ_CHECK(!id4_file.open(id4_path) && id4_file.error().find("unknown ggml type 4") != std::string::npos);
+    std::remove(id4_path.c_str());
+    std::printf("IQ source: plannable with bpw %.4f, I32 and removed id 4 refused\n", m.source_max_bpw);
+}
+
 } // namespace
 
 int main() {
@@ -341,6 +411,7 @@ int main() {
     mla();
     plain_gqa();
     refusals();
+    iq_source_plans();
     std::printf("test_plan_hybrid_kv: PASS\n");
     return 0;
 }
