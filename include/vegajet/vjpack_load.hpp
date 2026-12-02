@@ -74,6 +74,12 @@ struct Source {
     bool list() const { return !row_list.empty(); }
 };
 
+// The runner's own Source for one row source of an upload call (models/ornith/ornith_gpu.cpp upload_fused_q4a8_tcc).
+// `rows` is the call's upload order: a contiguous run [front, front+N) becomes a run source (`first`/`rows`, no row
+// list), anything else a list source (`row_list`, `rows` = its size). This is the ONLY shape plan_call is asked about,
+// so the identity test builds its Sources through it too. `cols` is the call's column count, `cb` its column start.
+Source source_from_rows(const std::string& tensor, const std::vector<uint32_t>& rows, uint64_t cb, uint64_t cols);
+
 // What a plan serves: per call kind and bytes left on the source path.
 enum class Kind { Fused, Run, List, Expert };
 
