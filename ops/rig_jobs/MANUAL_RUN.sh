@@ -44,6 +44,7 @@ HEAVY_TIER_STEPS=(
     VJ-201-ab
     VJ-400
     VJ-400-cpu
+    VJ-400-upload-h2d
     VJ-208
     J6
 )
@@ -76,6 +77,9 @@ Environment variables:
   VJ_TP2_CARDS              Card pair for TP=2 steps (default: 0,2)
   VJ205_DENSE_LAYER         Reference-model block used by VJ205_DENSE (default: 0)
   VJ205_MOE_LAYER           Reference-model routed block used by VJ205_MOE (default: 0)
+  VJ400_UPLOAD_CARD         Card leased by VJ-400-upload-h2d (default: 0)
+  VJ400_UPLOAD_MIB          Payload of VJ-400-upload-h2d in MiB (default: 64)
+  VJ400_DOWNLOAD_MODE       Download leg of VJ-400-upload-h2d: sdma|compute (default: sdma)
   VJ_BASELINE_DIR           tp2.json/tp3.json baseline scorecards: J2 also scores --max-drop 1 against them (Gate A6/A7)
   VJ_PACK_HW_PROFILE        hw_profile.json (one GPU per line) shared by the VJ-201 pack and both bench arms
   VJ_TP3_HW_PROFILE         hw_profile.json (one GPU per line) pinning the TP=3 split for J2 (DEC-010; unset = warned)
@@ -160,12 +164,16 @@ run_preflight() {
         return 0
     fi
     local pf_tmp pf_json pf_rc=0 pf_run pf_fast_model pf_heavy_model tp2_cards llvm_dir=""
+    local upload_card upload_mib download_mode
     pf_tmp=$(mktemp -d)
     pf_json="$pf_tmp/manual_run_steps.json"
     pf_run="$pf_tmp/run"
     pf_fast_model="${FAST_MODEL:-$pf_tmp/micro_model.bin}"
     pf_heavy_model="${VEGAJET_MODEL_PATH:-$pf_tmp/full_model.bin}"
     tp2_cards="${VJ_TP2_CARDS:-0,2}"
+    upload_card="${VJ400_UPLOAD_CARD:-0}"
+    upload_mib="${VJ400_UPLOAD_MIB:-64}"
+    download_mode="${VJ400_DOWNLOAD_MODE:-sdma}"
 
     if [[ -n "${VEGAJET_ROCM_PATH:-}" ]]; then
         if [[ -d "$VEGAJET_ROCM_PATH/lib/llvm/bin" ]]; then
@@ -175,11 +183,12 @@ run_preflight() {
         fi
     fi
 
-    python3 - "$pf_json" "$TIER" "$B" "$pf_run" "$pf_fast_model" "$pf_heavy_model" "$tp2_cards" "${VEGAJET_MICRO_MODEL_PATH:+1}" <<'PYEOF'
+    python3 - "$pf_json" "$TIER" "$B" "$pf_run" "$pf_fast_model" "$pf_heavy_model" "$tp2_cards" "${VEGAJET_MICRO_MODEL_PATH:+1}" \
+        "$upload_card" "$upload_mib" "$download_mode" <<'PYEOF'
 import json
 import sys
 
-out_path, tier, bdir, rdir, fast_model, heavy_model, tp2_cards, has_micro = sys.argv[1:9]
+out_path, tier, bdir, rdir, fast_model, heavy_model, tp2_cards, has_micro, upload_card, upload_mib, download_mode = sys.argv[1:12]
 gdir = rdir + "/golden"
 ldir = gdir + "/layers"
 steps = []
@@ -299,6 +308,10 @@ if include("heavy"):
         {
             "id": "VJ-400-cpu",
             "cmd": f"{bdir}/test_vj400_upload {rdir}",
+        },
+        {
+            "id": "VJ-400-upload-h2d",
+            "cmd": f"tools/rig_queue.sh --cards {upload_card} --label VJ-400-upload-h2d -- {bdir}/vj400_upload_bench --mib {upload_mib} --mode {download_mode}",
         },
         {
             "id": "VJ-208",
@@ -610,7 +623,37 @@ cmake --build --preset gpu-gfx906 --target test_vj400_upload test_vj400_ddr -j2 
 "$B/test_vj400_upload" "$RUN" > "$RUN/VJ-400-upload.txt" 2>&1 || die "upload leases, see $RUN/VJ-400-upload.txt"
 "$B/test_vj400_ddr" "$RUN" > "$RUN/VJ-400-ddr.txt" 2>&1 || die "DDR backend, see $RUN/VJ-400-ddr.txt"
 ok
-skip VJ-400-upload-h2d "no KFD/SDMA H2D upload adapter in this branch: test_vj400_upload proves the host-lease protocol against a CPU mock device; a real adapter needs the rig and is described in ops/rig_jobs/VJ-400.sh"
+# ---- VJ-400 upload: N MiB through the KFD/SDMA H2D adapter, back through the device, byte-exact [heavy] ------
+# vj400_upload_bench builds the payload pattern, uploads it with upload::SdmaUploadDevice (kfd::Device::sdma_upload),
+# poisons the host buffer, downloads it back through the device (SDMA, or compute-copy with VJ400_DOWNLOAD_MODE=compute)
+# and compares every 4-byte word. PASS requires: byte-exact, both legs reported engine sdma (H2D always; D2H unless the
+# compute mode was asked for), and the adapter's own counters agreeing (every upload leg ran on the engine). One card
+# via `q --cards`; the binary exits 77 without a device, which is recorded as SKIP with its reason, never a pass.
+step VJ-400-upload-h2d "H2D upload through the KFD/SDMA adapter + device round trip: byte-exact"
+cmake --build --preset gpu-gfx906 --target vj400_upload_bench -j2 > "$RUN/VJ-400-upload-h2d-build.log" 2>&1 \
+    || die "upload-bench build, see $RUN/VJ-400-upload-h2d-build.log"
+vj400_card=${VJ400_UPLOAD_CARD:-0}
+vj400_mib=${VJ400_UPLOAD_MIB:-64}
+vj400_mode=${VJ400_DOWNLOAD_MODE:-sdma}
+vj400_rc=0
+q --cards "$vj400_card" --label VJ-400-upload-h2d -- "$B/vj400_upload_bench" --mib "$vj400_mib" --mode "$vj400_mode" \
+    > "$RUN/VJ-400-upload-h2d.json" 2> "$RUN/VJ-400-upload-h2d.txt" || vj400_rc=$?
+if [[ $vj400_rc -eq 77 ]]; then
+    skip VJ-400-upload-h2d "vj400_upload_bench skipped: no KFD device on this host (see $RUN/VJ-400-upload-h2d.txt)"
+else
+    [[ $vj400_rc -eq 0 ]] || die "upload bench rc=$vj400_rc, see $RUN/VJ-400-upload-h2d.txt"
+    grep -F '"result": "PASS"' "$RUN/VJ-400-upload-h2d.json" > /dev/null \
+        || die "upload bench did not pass, see $RUN/VJ-400-upload-h2d.json"
+    grep -F '"h2d_engine": "sdma"' "$RUN/VJ-400-upload-h2d.json" > /dev/null \
+        || die "H2D leg was not the engine, see $RUN/VJ-400-upload-h2d.json"
+    if [[ $vj400_mode == sdma ]]; then
+        grep -F '"d2h_engine": "sdma"' "$RUN/VJ-400-upload-h2d.json" > /dev/null \
+            || die "D2H leg was not the engine, see $RUN/VJ-400-upload-h2d.json"
+    fi
+    grep -F '"mismatch_words": 0' "$RUN/VJ-400-upload-h2d.json" > /dev/null \
+        || die "uploaded bytes differ after the round trip, see $RUN/VJ-400-upload-h2d.json"
+    ok
+fi
 
 # ---- VJ-208: cold-expert ring backend -- host CPU legs + KFD/SDMA return-path qualifier [heavy] ----------
 # Ninja's 'help' target lists only phony aliases, never test_cpu_ring_backend, so the old probe always skipped

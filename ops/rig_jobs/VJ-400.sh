@@ -18,8 +18,9 @@ exe=${1:-build/vj400-cpu/vj_loader_bench}
 log=${2:-/data/vegajet/rig-results/VJ-400-loader.txt}
 mkdir -p "$(dirname "$log")"
 "$exe" --model "$VEGAJET_MODEL_PATH" --load-only | tee "$log"
-# CPU-only follow-ups: no device, no queue. The GPU H2D uploader stays a MANUAL_RUN skip
-# until a KFD adapter exists; these tests prove the lease protocol it must honour.
+# CPU-only follow-ups: no device, no queue. The GPU H2D uploader is the separate MANUAL_RUN step VJ-400-upload-h2d
+# (vj400_upload_bench through core/upload_device_sdma.hpp); these tests prove the upload-lease protocol and the
+# adapter's device-less refusals, not the engine legs.
 for t in test_vj400_upload test_vj400_ddr; do
     if [[ ! -x $(dirname "$exe")/$t ]]; then
         echo "SKIP $t: not built next to $exe (build it with -j2)" >&2
