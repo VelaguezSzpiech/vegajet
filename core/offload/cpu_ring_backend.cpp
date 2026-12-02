@@ -19,6 +19,15 @@ using status::Error;
 using status::ErrorCode;
 using transport::Completion;
 Error invalid(const char* message) { return {ErrorCode::InvalidInput, message}; }
+// The offload contract (revision 3) adds per-matrix biases and the GptOss activation to WeightsView. This
+// backend executes plain SwiGLU without biases only, so it refuses the rest instead of returning an unbiased
+// result (include/vegajet/offload.hpp: "fill must reject unsupported features, never silently ignore them").
+bool has_bias(const cut::BiasView& b) { return b.data != nullptr || b.bytes != 0 || b.elements != 0; }
+const char* unsupported_feature(const cut::WeightsView& w) {
+    if (has_bias(w.gate_bias) || has_bias(w.up_bias) || has_bias(w.down_bias)) return "biased expert FFN";
+    if (w.activation.kind != cut::ActivationKind::SwiGLU) return "non-SwiGLU activation (GptOss)";
+    return nullptr;
+}
 bool power_two(uint64_t n) { return n && !(n & (n - 1)); }
 uint64_t identity() {
     static std::atomic<uint64_t> next{1};
@@ -195,6 +204,8 @@ Error CpuRingBackend::fill(cut::Slot slot, cut::ExpertId expert, const cut::Weig
     auto& p = *impl_; std::lock_guard<std::mutex> lock(p.mutex);
     auto* e = p.entry(slot);
     if (!e || e->state != Impl::State::Acquired) return invalid("CPU ring fill lease/state");
+    if (const char* f = unsupported_feature(weights))
+        return {ErrorCode::Unsupported, std::string("CPU ring backend: ") + f + " is not supported"};
     cold::Matrix g, u, d;
     if (!matrix(weights.gate, g) || !matrix(weights.up, u) || !matrix(weights.down, d) ||
         g.rows != u.rows || g.cols != u.cols || d.rows != g.cols || d.cols != g.rows)

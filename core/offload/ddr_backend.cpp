@@ -22,6 +22,15 @@ using transport::Completion;
 status::Error invalid(const char* what) {
     return {ErrorCode::InvalidInput, what};
 }
+// The offload contract (revision 3) adds per-matrix biases and the GptOss activation to WeightsView. This
+// backend executes plain SwiGLU without biases only, so it refuses the rest instead of returning an unbiased
+// result (include/vegajet/offload.hpp: "fill must reject unsupported features, never silently ignore them").
+bool has_bias(const cut::BiasView& b) { return b.data != nullptr || b.bytes != 0 || b.elements != 0; }
+const char* unsupported_feature(const cut::WeightsView& w) {
+    if (has_bias(w.gate_bias) || has_bias(w.up_bias) || has_bias(w.down_bias)) return "biased expert FFN";
+    if (w.activation.kind != cut::ActivationKind::SwiGLU) return "non-SwiGLU activation (GptOss)";
+    return nullptr;
+}
 // Exact loop order of the CPU reference (ir/cpu.cpp): gate/up dot products
 // accumulate columns ascending, SwiGLU is silu(gate)*up, down accumulates the
 // intermediate ascending. -ffp-contract=off keeps both sides comparable.
@@ -246,6 +255,8 @@ status::Error DdrBackend::fill(cut::Slot slot, cut::ExpertId expert, const cut::
     auto* s = impl_->valid(slot);
     if (!s) return invalid("ddr backend: invalid/stale/foreign slot");
     if (s->state != Impl::State::Acquired) return invalid("ddr backend: fill requires an acquired slot");
+    if (const char* f = unsupported_feature(weights))
+        return {ErrorCode::Unsupported, std::string("ddr backend: ") + f + " is not supported"};
     const auto id = impl_->key(expert);
     const auto tier = impl_->tiers.find(id);
     if (tier == impl_->tiers.end()) return invalid("ddr backend: expert is not in the plan");

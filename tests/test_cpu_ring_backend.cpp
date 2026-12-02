@@ -168,6 +168,15 @@ void validation(Fixture& f) {
     assert(b.fill(s, {}, malformed).code == ErrorCode::InvalidInput);
     malformed = f.weights; malformed.up.dtype = transport::DType::F32;
     assert(b.fill(s, {}, malformed).code == ErrorCode::InvalidInput);
+    {   // contract rev 3: a biased or GptOss view is refused, never computed as unbiased SwiGLU
+        auto biased = f.weights;
+        const float bias[1] = {0.5f};
+        biased.down_bias = {bias, sizeof bias, 1, transport::DType::F32};
+        assert(b.fill(s, {}, biased).code == ErrorCode::Unsupported);
+        auto gptoss = f.weights;
+        gptoss.activation.kind = cut::ActivationKind::GptOss;
+        assert(b.fill(s, {}, gptoss).code == ErrorCode::Unsupported);
+    }
     assert(!b.fill(s, {}, f.weights));
     auto reject = [&](cut::Compute req) {
         auto got = b.compute(s, req); assert(got.error.code == ErrorCode::InvalidInput && !got.ticket.value);
