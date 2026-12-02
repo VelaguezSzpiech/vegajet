@@ -1,3 +1,28 @@
+# VegaJet v0.1.3
+
+v0.1.3 is a source release on `sprint/v0.2-base`, the Phase A gate (VJ-111). No binary bundle; build it from source.
+
+- **Binary version string:** `vegajet 0.1.3`; the CMake project version is `0.1.3`.
+- **Rig:** 3× Instinct MI50 32 GB (gfx906), TheRock / ROCm 7.12.0, PCIe only (no XGMI), 150 W cap.
+- **Measured** (J2 GPU matrix, release candidate build, rig 2026-12-02, TP=3 at the pinned DEC-010 split):
+  - TP=3: raw `M=1` tg128 **177.5 tok/s**; Hybrid tg128 / tg512 **413.7 / 420.6 tok/s**; Tier-1 32/32, Hybrid
+    129/129 against raw decode;
+  - TP=2 (cards 0,2): raw 148.0, Hybrid tg128 / tg512 352.6 / 344.4 tok/s; Tier-1 32/32, MTP-K4 129/129,
+    Hybrid 129/129;
+  - spill 0 B, ECC UE/DE 0/0 on every card.
+- **Downgraded gate row (owner decision 2026-12-02): A6 at TP=3, Hybrid tg128.** Against the v0.1.2 baseline
+  (418.2 tok/s) the pinned TP=3 Hybrid tg128 rate is 413.65 tok/s, **−1.09 %** with a −1 % limit. Three runs on
+  2026-12-01/02 measured 415.45, 414.87 and 413.65, so this is a real ~1 % drop, not noise. Every other A6 metric
+  (9 at TP=2, 8 of 9 at TP=3) is within 1 %; tg512 Hybrid is +2.1 % and raw decode +1.1 %. Not yet root-caused.
+- **Known:**
+  - MTP-K4 at TP=3 is 4/129 against raw decode and is reported, not gated (DEC-010). TP=2 is exact.
+  - The `.vjpack` (`--pack`) path is lossless on the GPU but serves only the LM head (833.6 MiB) of the real model;
+    the trunk uploads do not reach the pack yet, so there is no load-time gain.
+  - The SDMA copy queue (`Device::sdma_copy`) is opt-in: only the VJ-208 bench uses it. On one MI50 it qualifies
+    (`return_engine: sdma`, `sdma_qualified: true`, 7.1 GB/s bulk duplex, worst error 1.2e-7); the inference
+    paths and VJ-400's upload adapter do not use it yet.
+- **Rollback switches** from v0.1.2 stay valid (`VEGAJET_VERIFY_GEMM_X=0`, `VEGAJET_SUPER_X=0`).
+
 # VegaJet v0.1.2
 
 v0.1.2 is a source release on top of v0.1.1. It contains two bit-exact decode speedups, both on by default, and no binary bundle; build it from source.

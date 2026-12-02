@@ -69,7 +69,7 @@ struct TelemetryCard {
 
 struct Record {
     // meta
-    std::string vegajet_version = "0.1.2", commit = "unknown", git_sha = "unknown", command = "bench", model, architecture, flags;
+    std::string vegajet_version = "0.1.3", commit = "unknown", git_sha = "unknown", command = "bench", model, architecture, flags;
     std::string gpu_selection = "all", cards_selected = "all", hw_profile_source = "default", split_plan_hash;
     std::string prefill_path = "w4a8", plan_status, error, timestamp_utc;
     uint32_t tp = 1;

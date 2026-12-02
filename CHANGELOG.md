@@ -2,6 +2,28 @@
 
 ## Unreleased (sprint/v0.2-base)
 
+## 0.1.3 (2026-12-02) - Phase A gate
+
+Gate A (VJ-111) on the 3x MI50 rig with row A6 (TP=3 Hybrid tg128, -1.09 % vs v0.1.2) downgraded by the owner;
+see `release/ALPHA_NOTES.md`. TP=3 pinned: raw 177.5, Hybrid 413.7 / 420.6 tok/s, 32/32 + 129/129. TP=2: 32/32,
+MTP 129/129, Hybrid 129/129.
+
+### Fixed (this cut)
+- **Vulkan RoPE on AMD**: cos/sin are evaluated on the host; GLSL `sin`/`cos` lower to approximate `v_sin_f32` /
+  `v_cos_f32` on RADV. `test_vk_dense` and the Vulkan suite (18/18) pass on an MI50 and on llvmpipe.
+- **Regression gate honours DEC-010**: MTP-K4 parity informational at TP >= 3 in `regression_gate.py` too.
+- **VJ-205 report** says `pass` when the job passes; J6 compares the CPU replay the way the kernels differ.
+- **SDMA copy queue (opt-in, new)** in the KFD runtime, following the kernel's gfx9 encoder and doorbell protocol;
+  VJ-208 `kfd-sdma` qualifies on an MI50: `return_engine sdma`, 7.1 GB/s bulk duplex, error 1.2e-7.
+
+### Added (this cut)
+- Gate A6/A7 baselines and `VJ_BASELINE_DIR` for J2; `tools/gate_evidence.py`; GATE_NIGHT B packages what the box
+  can and SKIPs RPM without `rpmbuild`.
+- `.vjpack` format 3 (one group per upload call, fused and gathered calls); lossless on the GPU, LM head only on
+  the real model so far.
+
+## Earlier on sprint/v0.2-base (before 0.1.3)
+
 First contact with the 3× MI50 rig for the v0.2 branch (TheRock 7.12 toolchain, 42/42 code objects).
 
 ### Added

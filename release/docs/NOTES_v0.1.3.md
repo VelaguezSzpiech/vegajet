@@ -1,6 +1,6 @@
 # VegaJet v0.1.3 — Phase A gate (draft release notes)
 
-**Status: draft, no tag.** Written for the VJ-111 gate from `docs/release/GATES.md` §1, the rig run
+**Status: released as `v0.1.3` (2026-12-02), row A6 at TP=3 downgraded by the owner.** Written for the VJ-111 gate from `docs/release/GATES.md` §1, the rig run
 of 2026-12-01 (`rig-results/2026-12-01`) and the CPU gate night on `wip/release-1202`. A row is
 "verified" only where an artifact exists; every other row is named below as open.
 
@@ -34,14 +34,15 @@ The full CPU gate night on `wip/release-1202` (`GATE_NIGHT.sh A`): configure, Re
 tool self-tests, `tools/privacy_audit.sh` `rc=0`, and the oracle freeze check. `ci-cpu` passes 4/4
 stages; the `san` stage ran 263 tests with 0 failures.
 
-## What open rows keep this a draft
+## Gate A result (rig 2026-12-02, release candidate build)
 
-- **A7 (175.6 tok/s ±1 %)** and the part of **A6** that depends on it: the 2026-12-01 raw TP=3 number
-  (~178) is above the 1 % band's upper edge (177.3), and it came from a J1 perf step whose Hybrid
-  parity was 29/129 before the sharder fix. A clean `--max-drop 1` run of the current build is what
-  closes A7. This note does not claim 178 tok/s as a pass.
-- **A12 (prerequisite evidence)**: VJ-105, VJ-109 and VJ-403-devices are closed on the rig; VJ-107's
-  10k-dispatch AQL soak and power-under-load run have no artifact yet.
+- **A6 — DOWNGRADED (owner, 2026-12-02).** J2 scored against `rig-results/baseline` at `--max-drop 1`: TP=2 all 9
+  throughput metrics within 1 %; TP=3 at the pinned split 8 of 9, with Hybrid tg128 413.65 vs 418.2 tok/s
+  (**−1.09 %**, limit −1 %). Three TP=3 runs (415.45, 414.87, 413.65) put it at about −1 %; the cause is not found.
+- **A7 — MET.** Pinned TP=3 raw tg128 177.54 tok/s vs 175.6 (one-sided gate: faster passes).
+- **A12 — MET.** VJ-107 10 000-dispatch AQL soak PASS; power under load from the J2 telemetry rows.
+- A5, A8–A11 MET (2026-12-01); A1–A4 CPU rows PASS (GATE_NIGHT A); A13 is the gate-evidence bundle attached to the
+  release.
 
 ## Known limitations
 
@@ -49,11 +50,10 @@ stages; the `san` stage ran 263 tests with 0 failures.
   are not batch-invariant with M=1 decode, and at TP=3 a near-tied token flips with the GDN/MoE split
   (measured 3–62/129 on the prose trace, 4/129 at the pinned split). TP=2 is exact on every metric;
   TP=3 is gated on Tier-1 32/32 + Hybrid 129/129 at the pinned split. Raw decode is exact everywhere.
-- **VJ-208 has no SDMA return path.** The KFD runtime has no SDMA queue, so the cold-expert bench
-  returns through a compute copy and the `kfd-sdma` qualifier fails by rule; ring, latency (p99
-  451 µs) and parity (1.2e-7) pass on an MI50.
-- **`test_vk_dense` fails on RADV (MI50)** by 1.3e-4 at one element; it passes on llvmpipe. Vulkan is
-  not part of Phase A.
+- **The SDMA copy queue is new and opt-in.** VJ-208 `kfd-sdma` qualifies on one MI50 (card 1,
+  2026-12-02): `return_engine: sdma`, `sdma_qualified: true`, p99 slot 364 µs, 7.1 GB/s bulk duplex,
+  worst error 1.2e-7. No inference path uses it yet, and the VJ-400 H2D upload adapter still skips.
+- **`.vjpack` serves only the LM head of the real model** (833.6 MiB); lossless, no load-time gain yet.
 - **One intermittent GPU page fault in 7 TP=2 loads** around the J1 capture (`ornith_gpu.cpp:4817`);
   not reproduced in 2 reruns. Tracked with the frozen-oracle batch.
 - **`vegajet serve` at TP=3** is not re-qualified in this release; prefill throughput and long-context

@@ -49,7 +49,7 @@ Running it about once a day keeps GPU regressions small.
 | VJ-108 | Done (CPU) | Localhost default, LAN opt-in, bearer API key, kernel 6.12–7.0 doctor rule | — |
 | VJ-109 | Done (CPU); GPU compile PASS on rig (2026-12-01) | Presets, lint, `unit-cpu` CI; `gpu-gfx906` preset builds rc=0 with TheRock 7.12 | — |
 | VJ-110 | Done (CPU) | Oracle `ornith_gpu.cpp` frozen by SHA-256 guard (`tools/oracle_freeze.sha256`); 21 staged refs classified in `docs/plan/VJ110_STAGED_BRANCHES.md`; selected sidecars imported behind 5 default-off flags | Hardware oracle capture (rig) |
-| VJ-111 | Gate A: CPU rows green (2026-12-01), rig rows recorded | Checklist + commands in `docs/release/GATES.md` §1; `bash ops/rig_jobs/GATE_NIGHT.sh A` exits 0 on the 2026-12-01 branch; A5/A8-A11 MET (rig 2026-12-01) | A6/A7 need one J2 run scored against `rig-results/baseline` at `--max-drop 1` (offline re-score of the 2026-12-01 scorecards passes); A12 MET (VJ-107 soak PASS); then the integrator's tag (DEC-004) |
+| VJ-111 | Done: `v0.1.3` tagged 2026-12-02 (Gate A; A6 TP=3 Hybrid tg128 −1.09 % downgraded by the owner) | GATES.md §1 rows A1–A13; J2 2026-12-02 scored at `--max-drop 1`; gate-evidence bundle attached to the release | — |
 | VJ-114 | Done | Test reapers stopped early (poll budget); fixed with a 30 s deadline + yield; 0/500 and 0/500 pinned runs; quarantine and retry wrapper removed | — |
 
 ## Phase B
