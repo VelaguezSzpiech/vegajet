@@ -646,7 +646,7 @@ vj400_card=${VJ400_UPLOAD_CARD:-0}
 vj400_mib=${VJ400_UPLOAD_MIB:-64}
 vj400_mode=${VJ400_DOWNLOAD_MODE:-sdma}
 vj400_rc=0
-q --cards "$vj400_card" --label VJ-400-upload-h2d -- "$B/vj400_upload_bench" --mib "$vj400_mib" --mode "$vj400_mode" \
+q --cards "$vj400_card" --label VJ-400-upload-h2d -- env VEGAJET_HSACO_DIR="$B/hsaco" "$B/vj400_upload_bench" --mib "$vj400_mib" --mode "$vj400_mode" \
     > "$RUN/VJ-400-upload-h2d.json" 2> "$RUN/VJ-400-upload-h2d.txt" || vj400_rc=$?
 if [[ $vj400_rc -eq 77 ]]; then
     skip VJ-400-upload-h2d "vj400_upload_bench skipped: no KFD device on this host (see $RUN/VJ-400-upload-h2d.txt)"
