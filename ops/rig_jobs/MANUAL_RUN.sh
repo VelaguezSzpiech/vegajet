@@ -670,7 +670,25 @@ skip VJ-306 "CPU promoter/ledger and AutoCut parity are tested; GPU transfer/dec
 skip VJ-308 "boot the Live USB image on the rig separately (ops/rig_jobs/VJ-308.sh); image build needs mkosi"
 skip VJ-311 "2-stage IR pipeline is CPU-proven (vj_pp_stage + test_pp_stage: bit-exact dense/MoE logits over loopback and TCP, [pp] hop_us p50/p99, 2-slot micro-batching); the rig acceptance needs two boxes over 10GbE and a GPU stage driver (ir/gpu/exec is single-rank with no per-stage hsaco), so the frozen engine is untouched"
 skip VJ-401 "hw:roce-nics — the 6 us 4 KiB allreduce needs two hosts with RoCEv2 NICs; the CPU half (verbs interface, MR cache, QP state machine, refusal paths) is proven by test_transport_roce, and ops/rig_jobs/VJ-401.sh holds the two-node job"
-skip VJ-309 "RADV hardware parity remains pending; see ops/rig_jobs/VJ-309.sh (lavapipe is CPU correctness only)"
+# ---- VJ-309: Vulkan backend on the MI50s through RADV (kernel oracles + dense decoder parity) -----------
+# The rig enumerates an NVIDIA display card first, so every job names its device: 'RADV#N' is the N-th device
+# whose name contains RADV. A vk-smoke SKIP or a non-RADV "device (Vulkan):" line fails the job.
+step VJ-309 "Vulkan (RADV) kernel oracles + test_vk_dense/test_vk_* parity on two MI50s"
+VK=${VJ309_BUILD:-$PWD/build-vk}
+{ cmake -S . -B "$VK" -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON -DVEGAJET_VULKAN=ON \
+    && cmake --build "$VK" -j"$(nproc)"; } > "$RUN/VJ-309-build.log" 2>&1 || die "Vulkan build, see $RUN/VJ-309-build.log"
+for n in 0 1; do
+    q --cards $n --label VJ-309-radv$n -- env VJ_VK_DEVICE="RADV#$n" bash -c '
+        set -e
+        for op in gemv_f32 gemv_q8_0 gemv_q4 rmsnorm swiglu softmax; do "$0/vegajet" vk-smoke --op $op; done
+        ctest --test-dir "$0" -R "vk|vulkan" --output-on-failure' "$VK" > "$RUN/VJ-309-radv$n.txt" 2>&1 \
+        || die "VJ-309 on RADV#$n, see $RUN/VJ-309-radv$n.txt"
+    grep -q 'RADV' "$RUN/VJ-309-radv$n.txt" || die "VJ-309 RADV#$n did not run on a RADV device"
+    ! grep -q 'vk-smoke: SKIP' "$RUN/VJ-309-radv$n.txt" || die "VJ-309 RADV#$n: vk-smoke skipped (no SPIR-V or no device)"
+    [[ $(grep -c 'vk-smoke: ok' "$RUN/VJ-309-radv$n.txt") -eq 6 ]] || die "VJ-309 RADV#$n: not all six registers ok"
+    grep -q '100% tests passed' "$RUN/VJ-309-radv$n.txt" || die "VJ-309 RADV#$n: Vulkan ctest failed"
+done
+ok
 skip VJ-310 "hw:radeon-vii-windows: run ops/rig_jobs/VJ-310.ps1 locally on the owner Windows Radeon VII/Pro VII; native e2e engine and real KFD comparison/600s soak records required"
 skip VJ-218 "doctor --fix and the signed-catalog model pull are CPU-only (tests + fixtures); nothing to run on the rig"
 
