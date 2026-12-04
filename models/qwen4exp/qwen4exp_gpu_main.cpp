@@ -106,7 +106,7 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -474,9 +474,9 @@ private:
 
     // ---- dispatch helpers ---------------------------------------------------------------------------------------
     template <class KA>
-    void launch(int g, const char* k, uint32_t gx, uint32_t gy, uint32_t bx, const KA& ka) {
+    void launch(int g, const char* k, uint32_t gx, uint32_t gy, uint32_t bx, const KA& ka, uint32_t lds = 0) {
         const auto t0 = std::chrono::steady_clock::now();
-        check(rt_.enqueue_kernel(g, *kern_[g][k], gx * bx, gy, 1, bx, 1, 1, &ka, sizeof(ka), true), k);
+        check(rt_.enqueue_kernel(g, *kern_[g][k], gx * bx, gy, 1, bx, 1, 1, &ka, sizeof(ka), true, lds), k);
         stamp(g, k);
         if (prof_) {  // VJ_Q4_PROFILE=1: serialise every dispatch and charge its wall time to the kernel
             sync(g);
@@ -757,9 +757,33 @@ private:
                                  &ka, sizeof(ka), true), "copy");
     }
     // hyper-connection pre-mixer for m tokens: cur[t] = mixed stream, li[t][rows-hc ..] = inject (scaled by 1/hc)
+    // VJ_Q4_HCFUSE=0: unfused mixer (7 dispatches) for A/B; default fused (2 dispatches, bit-identical)
+    bool hcfuse_ = !(std::getenv("VJ_Q4_HCFUSE") && std::string(std::getenv("VJ_Q4_HCFUSE")) == "0");
+    bool hc_fusable(const Gw& norm, const Gw& down, const Gw& upw, uint32_t m) const {
+        const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
+        return hcfuse_ && down.q8 && upw.q8 && norm.va && H == 4 && D % 256 == 0 && E % 4 == 0 && down.cols == D &&
+               upw.cols == 256 && upw.rows == D && m <= 4 && uint64_t(m) * D <= 128u * 1024u;
+    }
+    // fused mixer: res -> (xn, li = silu(scale * down . q8(xn)) on nsilu rows) -> cur = mean_s xn * sigmoid(up . q8(li))
+    void hc_fused(int g, uint64_t res, const Gw& norm, const Gw& down, const Gw& upw, uint64_t li, uint32_t nsilu,
+                  uint64_t out, uint32_t m) {
+        Scratch& s = sc_[g];
+        const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
+        acct(double(down.rows) * (double(down.cols) + down.cols / 16.0) + double(upw.rows) * (double(upw.cols) + upw.cols / 16.0));
+        HcRmsqKA a{res, norm.va, s.xn, s.xq, s.xd, E, H, hp_.eps, 0};
+        launch(g, "vj_q4x_hc_rmsq", D / 256, m, 256, a);
+        HcDownKA d{s.xq, s.xd, down.va, down.wd, li, D, down.rows, nsilu, m, 1.0f / float(H), 0};
+        launch(g, "vj_q4x_hc_down", (down.rows + 3) / 4, 1, 256, d);
+        HcPostKA b{li, upw.va, upw.wd, s.xn, out, E, down.rows, upw.cols, m};
+        launch(g, "vj_q4x_hc_post", E / 4, 1, 256, b);
+    }
     void hc_mix(int g, uint64_t res, const Gw& norm, const Gw& dinj, const Gw& upw, uint32_t m) {
         Scratch& s = sc_[g];
         const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
+        if (hc_fusable(norm, dinj, upw, m)) {
+            hc_fused(g, res, norm, dinj, upw, s.li, uint32_t(hp_.hc_lr), s.cur, m);
+            return;
+        }
         rms(g, res, s.xn, norm.va, E, m * H, H);
         gemvm(g, dinj, s.xn, s.li, m, D, dinj.rows, 1.0f / float(H));
         ScaleSiluKA ss{s.li, m * dinj.rows, uint32_t(hp_.hc_lr), 1.0f, dinj.rows};
@@ -777,6 +801,9 @@ private:
         Scratch& s = sc_[g];
         const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
         stage_ = "out_hc_mix";
+        if (hc_fusable(n, down, upw, m)) {
+            hc_fused(g, res, n, down, upw, s.hlo, down.rows, s.cur, m);
+        } else {
         rms(g, res, s.xn, n.va, E, m * H, H);
         gemvm(g, down, s.xn, s.hlo, m, D, down.rows, 1.0f / float(H));
         ScaleSiluKA ss{s.hlo, m * down.rows, down.rows, 1.0f, down.rows};
@@ -784,6 +811,7 @@ private:
         gemvm(g, upw, s.hlo, s.gate, m, down.rows, upw.rows);
         HcMixOutKA hm{s.xn, s.gate, s.cur, E, H, m, 0};
         launch(g, "vj_q4x_hc_mix_out", (m * E + 255) / 256, 1, 256, hm);
+        }
         if (m == 1) tr(g, "result_norm", s.cur, E);
         stage_ = "lm_head";
         gemvm(g, out_, s.cur, s.logits, m, E, out_.rows);

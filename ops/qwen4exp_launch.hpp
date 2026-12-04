@@ -22,6 +22,10 @@ struct GemvKA {
 struct RmsKA { uint64_t x, y, w; uint32_t n, w_stride; float eps; uint32_t w_mod; };  // w row = g % w_mod (0: g)
 struct ScaleSiluKA { uint64_t x; uint32_t n, n_silu; float scale; uint32_t row; };  // silu if i % row < n_silu
 struct HcMixOutKA { uint64_t xn, gate, out; uint32_t E, hc, m, pad; };
+// fused HC mixer (vj_q4x_hc_pre / vj_q4x_hc_post); rows = down_inject rows, li row stride = rows
+struct HcRmsqKA { uint64_t res, normw, xn, xq, xd; uint32_t E, H; float eps; uint32_t pad; };
+struct HcDownKA { uint64_t xq, xd, wq, wd, li; uint32_t D, rows, nsilu, m; float scale; uint32_t pad; };
+struct HcPostKA { uint64_t li, wq, wd, xn, out; uint32_t E, li_stride, K, m; };
 struct HcCombineKA { uint64_t res, out, inject; uint32_t E, hc, m, inj_stride; };
 // rec (optional): FP32 rollback records, state after token t (t < m - 1) at rec + t * 3 * C
 struct GdnConvKA { uint64_t x, state, w, out, rec; uint32_t C, m, x_stride, pad; };

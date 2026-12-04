@@ -618,6 +618,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VJ_Q4_FUSED` | `vj_qwen4exp_gpu` | `1` enables the experimental fused VJ_Q8_DP4A GEMV (`vj_gemv_q8_fused`: in-LDS activation quantization, up to 4 matrices per dispatch). Bit-identical to the default path; slower on gfx906 decode today. |
 | `VJ_Q4_GEMV_ITERS` | `vj_qwen4exp_gpu` | q8 GEMV lanes-per-row policy: pick the fewest lanes per row (64/32/16) that give each lane at least this many 16-byte weight loads (more memory-level parallelism). `0`/unset = legacy policy. |
 | `VJ_Q4_TIMELINE` | `vj_qwen4exp_gpu` | `1`: GPU-clock stamp after every dispatch; prints per-kernel GPU time (incl. launch gap), host phase times and the calibrated stamp clock at exit (profiling; adds ~2 us per dispatch). |
+| `VJ_Q4_HCFUSE` | `vj_qwen4exp_gpu` | `0` runs the hyper-connection mixer unfused (rms, quant, down GEMV, scale/SiLU, quant, up GEMV, mix-out: 7 dispatches) instead of the fused `vj_q4x_hc_rmsq` + `vj_q4x_hc_down` + `vj_q4x_hc_post` chain (A/B; outputs are bit-identical). |
 | `VJ_Q4_POISON` | `vj_qwen4exp_gpu` | `nan`, `zero` or `one`: fill every VRAM allocation with that pattern before use (debug: detects reads of never-written memory; slow load). |
 | `VJ_Q4_ARGMAX1` | `vj_qwen4exp_gpu` | `1` uses the old single-workgroup argmax instead of the two-stage one (A/B; both pick the lowest index on ties). |
 | `VJ_HBM_PROBE_GIB` | `vj_qwen4exp_gpu --hbm-probe` | KFD arena per GPU for the HBM2 read probe in GiB (default 26; the full-span test reads arena - 1 GiB). |

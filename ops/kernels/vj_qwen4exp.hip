@@ -853,3 +853,131 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_argmax_reduce(ArgmaxRed
         reinterpret_cast<float*>(k.out)[2 * blockIdx.x + 1] = v;
     }
 }
+
+// ---- fused hyper-connection mixer (3 dispatches instead of 7; bit-identical to the unfused DP4A path) ------------
+// vj_q4x_hc_rmsq: rms_groups + q8 quantization, distributed: grid (D / 256, m), 256 threads. Workgroup (b, t) owns
+// elements [256 b, 256 b + 256) of token t; it recomputes its stream's rms scale with the exact vj_q4x_rms_groups
+// reduction, writes xn and the q8 activations (layout of vj_q4x_quant_q8: q row stride D, d row stride D / 32).
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_rmsq(HcRmsqKA k) {
+    __shared__ float red[4];
+    const uint32_t E = k.E, D = E * k.H, t = blockIdx.y, tid = threadIdx.x;
+    const uint32_t i = blockIdx.x * 256u + tid, s = (blockIdx.x * 256u) / E;
+    const float* x = reinterpret_cast<const float*>(k.res) + uint64_t(t) * D + uint64_t(s) * E;
+    const float xi = reinterpret_cast<const float*>(k.res)[uint64_t(t) * D + i];
+    const float wi = reinterpret_cast<const float*>(k.normw)[i];
+    float ss = 0.0f;
+    for (uint32_t j = tid; j < E; j += 256u) ss += x[j] * x[j];
+    ss = block_sum(ss, red);
+    const float sc = rsqrtf(ss / float(E) + k.eps);
+    const float v = xi * sc * wi;
+    reinterpret_cast<float*>(k.xn)[uint64_t(t) * D + i] = v;
+    float amax = fabsf(v);
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 32));
+    const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+    reinterpret_cast<int8_t*>(k.xq)[uint64_t(t) * D + i] = static_cast<int8_t>(roundf(v * id));
+    if ((i & 31u) == 0u)
+        reinterpret_cast<float*>(k.xd)[uint64_t(t) * (D >> 5) + (i >> 5)] = static_cast<float>(static_cast<_Float16>(dd));
+}
+
+// vj_q4x_hc_down: down_inject GEMV (planar VJ_Q8_DP4A, 64 lanes per row, vj_q4x_gemv_q8's per-lane order) + scale +
+// SiLU on rows < nsilu (vj_q4x_scale_silu). Grid ceil(rows / 4), 256 threads, one wave per row.
+namespace {
+template <uint32_t M>
+__device__ __forceinline__ void hc_down_dot(const HcDownKA& k, uint32_t row, uint32_t lr) {
+    const uint32_t D = k.D, n16 = D >> 4, nb = D >> 5;
+    const uint4* w4 = reinterpret_cast<const uint4*>(reinterpret_cast<const int8_t*>(k.wq) + uint64_t(row) * D);
+    const uint16_t* wd = reinterpret_cast<const uint16_t*>(k.wd) + uint64_t(row) * nb;
+    const int8_t* xq = reinterpret_cast<const int8_t*>(k.xq);
+    const float* xd = reinterpret_cast<const float*>(k.xd);
+    float acc[M];
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) acc[t] = 0.0f;
+#pragma unroll(M == 1 ? 4 : 1)
+    for (uint32_t i = lr; i < n16; i += 64u) {
+        const uint4 w = w4[i];
+        _Float16 wh;
+        const uint16_t wbits = wd[i >> 1];
+        __builtin_memcpy(&wh, &wbits, 2);
+        const float ws = static_cast<float>(wh);
+#pragma unroll
+        for (uint32_t t = 0; t < M; ++t) {
+            const uint4 x = reinterpret_cast<const uint4*>(xq + uint64_t(t) * D)[i];
+            const int32_t dp = sdot4(w.w, x.w, sdot4(w.z, x.z, sdot4(w.y, x.y, sdot4(w.x, x.x, 0))));
+            acc[t] = fmaf(ws * xd[uint64_t(t) * nb + (i >> 1)], static_cast<float>(dp), acc[t]);
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) {
+        float a = acc[t];
+        for (uint32_t o = 32; o > 0; o >>= 1) a += __shfl_xor(a, int(o), 64);
+        if (lr == 0) {
+            float v = a * k.scale;
+            v = v * 1.0f;  // vj_q4x_scale_silu applies its scale (1.0) before the SiLU
+            if (row < k.nsilu) v = silu(v);
+            reinterpret_cast<float*>(k.li)[uint64_t(t) * k.rows + row] = v;
+        }
+    }
+}
+} // namespace
+
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_down(HcDownKA k) {
+    const uint32_t row = blockIdx.x * 4u + (threadIdx.x >> 6);
+    if (row >= k.rows) return;
+    const uint32_t lr = threadIdx.x & 63u;
+    switch (k.m) {
+        case 1: hc_down_dot<1>(k, row, lr); break;
+        case 2: hc_down_dot<2>(k, row, lr); break;
+        case 3: hc_down_dot<3>(k, row, lr); break;
+        default: hc_down_dot<4>(k, row, lr); break;
+    }
+}
+
+// vj_q4x_hc_post: q8 quantization of li[:, 0:K] (in LDS) + up GEMV (planar VJ_Q8_DP4A, 16 lanes per row as
+// vj_q4x_gemv_q8 picks for K = 256) for the 4 stream rows of 4 channels + hc_mix_out epilogue. The weight row and
+// the xn values are loaded before the quantization so their latency overlaps it. Grid E / 4, 256 threads.
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_post(HcPostKA k) {
+    __shared__ __attribute__((aligned(16))) int8_t sq[4 * 256];
+    __shared__ float sd[4 * 8];
+    __shared__ float sg[4 * 16];
+    const uint32_t E = k.E, K = k.K, M = k.m, tid = threadIdx.x;
+    const uint32_t r = tid >> 4, lr = tid & 15u;  // 16 rows of this WG, 16 lanes each (K = 256: one 16-byte load)
+    const uint32_t ch = blockIdx.x * 4u + (r >> 2), s = r & 3u;
+    const uint32_t row = s * E + ch, nb = K >> 5;
+    const uint4 w = reinterpret_cast<const uint4*>(reinterpret_cast<const int8_t*>(k.wq) + uint64_t(row) * K)[lr];
+    const uint16_t wbits = reinterpret_cast<const uint16_t*>(k.wd)[uint64_t(row) * nb + (lr >> 1)];
+    float xnv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (tid < 4u * M) {
+        const uint32_t t = tid >> 2, c = blockIdx.x * 4u + (tid & 3u);
+        const float* xn = reinterpret_cast<const float*>(k.xn) + uint64_t(t) * 4u * E;
+        for (uint32_t q = 0; q < 4u; ++q) xnv[q] = xn[q * E + c];
+    }
+    const float* li = reinterpret_cast<const float*>(k.li);
+    for (uint32_t t = 0; t < M; ++t) {  // identical to vj_q4x_quant_q8 on this row (K <= 256)
+        const float v = tid < K ? li[uint64_t(t) * k.li_stride + tid] : 0.0f;
+        float amax = fabsf(v);
+        for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 32));
+        const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+        if (tid < K) {
+            sq[t * K + tid] = static_cast<int8_t>(roundf(v * id));
+            if ((tid & 31u) == 0u) sd[t * nb + (tid >> 5)] = static_cast<float>(static_cast<_Float16>(dd));
+        }
+    }
+    __syncthreads();
+    _Float16 wh;
+    __builtin_memcpy(&wh, &wbits, 2);
+    const float ws = static_cast<float>(wh);
+    for (uint32_t t = 0; t < M; ++t) {
+        const uint4 x = reinterpret_cast<const uint4*>(sq + t * K)[lr];
+        const int32_t dp = sdot4(w.w, x.w, sdot4(w.z, x.z, sdot4(w.y, x.y, sdot4(w.x, x.x, 0))));
+        float a = fmaf(ws * sd[t * nb + (lr >> 1)], static_cast<float>(dp), 0.0f);
+        for (uint32_t o = 8; o > 0; o >>= 1) a += __shfl_xor(a, int(o), 64);
+        if (lr == 0) sg[t * 16u + r] = a * 1.0f;  // up GEMV scale 1.0
+    }
+    __syncthreads();
+    if (tid < 4u * M) {  // hc_mix_out: out[c] = mean_s xn[s*E + c] * sigmoid(gate[s*E + c])
+        const uint32_t t = tid >> 2, c4 = tid & 3u, c = blockIdx.x * 4u + c4;
+        float a = 0.0f;
+        for (uint32_t q = 0; q < 4u; ++q) a += xnv[q] * sigm(sg[t * 16u + c4 * 4u + q]);
+        reinterpret_cast<float*>(k.out)[uint64_t(t) * E + c] = a / float(4u);
+    }
+}

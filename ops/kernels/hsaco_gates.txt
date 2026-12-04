@@ -256,3 +256,6 @@ vj_q4x_stamp stream
 vj_q4x_bw_read stream
 vj_q4x_argmax_part tiled
 vj_q4x_argmax_reduce tiled
+vj_q4x_hc_rmsq tiled
+vj_q4x_hc_down stream
+vj_q4x_hc_post tiled
