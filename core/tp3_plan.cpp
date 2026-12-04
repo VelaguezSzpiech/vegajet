@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/tp3_plan.hpp"
 
+#include "core/hw_profile.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -50,6 +52,41 @@ std::vector<Check> check_power(const Tp3Config& cfg) {
         out.push_back(c);
     }
     return out;
+}
+
+bool load_power_caps_from_profile(Tp3Config* cfg, std::string* err, const std::string& path) {
+    if (!cfg) {
+        if (err) *err = "null config";
+        return false;
+    }
+    const std::string forced = path.empty() ? hw::forced_profile_path() : path;
+    const std::string file = forced.empty() ? hw::default_path() : forced;
+    hw::Profile prof;
+    std::string why;
+    if (!hw::load(file, prof, &why)) {
+        if (err) *err = "no usable hw profile at " + file + ": " + why;
+        return false;
+    }
+    const size_t n = std::min<size_t>(kGpus, prof.gpus.size());
+    if (n == 0) {
+        if (err) *err = "hw profile at " + file + " describes no GPUs";
+        return false;
+    }
+    Tp3Config tmp = *cfg;
+    double ceiling = 0.0;
+    for (size_t g = 0; g < n; ++g) {
+        const double cap = prof.gpus[g].power_cap_w;
+        if (!(cap > 0.0)) {
+            if (err) *err = "hw profile at " + file + " reports no positive power cap for gpu" + std::to_string(g);
+            return false;
+        }
+        tmp.power_cap_w[g] = cap;
+        ceiling = std::max(ceiling, cap);
+    }
+    tmp.cap_ceiling_w = ceiling;
+    *cfg = tmp;
+    if (err) err->clear();
+    return true;
 }
 
 std::string Plan::summary() const {

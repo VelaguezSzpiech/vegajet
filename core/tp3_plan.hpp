@@ -48,7 +48,11 @@ struct Link {
 struct Tp3Config {
     std::array<double, kGpus> share = {0.317, 0.341, 0.341};
     std::array<double, kGpus> power_cap_w = {150.0, 150.0, 150.0};
-    double cap_ceiling_w = 150.0;   // per-GPU ceiling with three cards
+    // Per-GPU ceiling with three cards. The default is the conservative repo rule
+    // (release/contrib/hardware/set_power_cap.sh: 150 W for 3+ GPUs); call
+    // load_power_caps_from_profile() to adopt the rig's measured caps from hw_profile.json
+    // (175 W per card on the MI50 x3 box) instead of loosening this by hand.
+    double cap_ceiling_w = 150.0;
     double cap_floor_w = 50.0;
     double psu_budget_w = 0.0;      // 0: not checked
     double host_w = 0.0;            // non-GPU draw counted against the PSU budget
@@ -85,6 +89,13 @@ struct Plan {
 
 Plan plan_tp3(const ops::ModelDesc& m, const Tp3Config& cfg);
 std::vector<Check> check_power(const Tp3Config& cfg);
+
+// Adopt the rig's measured per-card caps from hw_profile.json: fills power_cap_w[] from each GPU
+// (up to kGpus) and sets cap_ceiling_w to the highest measured cap. Reading a profile that is
+// absent, unreadable or missing a positive cap returns false and leaves cfg untouched, so a caller
+// falls back to the conservative 150 W default instead of silently loosening the check.
+// Empty path -> VEGAJET_HW_PROFILE, else hw::default_path().
+bool load_power_caps_from_profile(Tp3Config* cfg, std::string* err = nullptr, const std::string& path = {});
 
 // ---- all-reduce
 enum class ArAlgo : uint8_t { Direct = 0, Ring = 1 };
