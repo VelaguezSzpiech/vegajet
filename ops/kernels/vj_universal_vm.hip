@@ -7,6 +7,9 @@
 namespace {
 using namespace vegajet::vm;
 constexpr uint32_t kThreads = 256;
+// Declared here because the op helpers below report an unusable descriptor through it; the definition
+// sits after them, and every dispatch site (attn/ffn/aux) already relied on the same behaviour.
+__device__ __forceinline__ void unknown(uint32_t* status,uint32_t tid);
 
 
 __device__ __forceinline__ float wave_sum(float x) {
@@ -191,11 +194,14 @@ __device__ void residual_rms_q8(const VjVmOpDesc& op,uint32_t tid) {
 // ptr3 (optional): FP32 inverse-frequency table [head_dim/2] built by the binder exactly as the CPU IR reference
 // does (1/pow(base, 2j/rotary_dim)), so any RoPE base works and angle = pos * inv[j] matches the reference bit for
 // bit; it is evaluated with precise sincosf. ptr3 == 0 keeps the original base-10000 fast path.
-__device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
+__device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status) {
     const auto* v=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
     const auto* invf=reinterpret_cast<const float*>(op.ptr3);
     auto* out=reinterpret_cast<float*>(op.ptr2?op.ptr2:op.ptr0);const bool skip=(op.flags&SkipRms)!=0;
     const uint32_t wave=tid>>6,lane=tid&63u,hd=op.cols,half=hd>>1;
+    // Split-half RoPE rotates element p against p+hd/2, so an odd head_dim drops the trailing element while
+    // still writing a rotated-looking vector. Refuse it explicitly instead.
+    if(hd<2u||(hd&1u)!=0u){if(tid==0u)unknown(status,tid);return;}
     for(uint32_t h=wg*4u+wave;h<op.rows;h+=nwg*4u) {
         const float* vh=v+static_cast<uint64_t>(h)*hd; float ss=0;
         for(uint32_t i=lane;i<hd;i+=64u)ss=fmaf(vh[i],vh[i],ss);
@@ -212,13 +218,28 @@ __device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
 
 // Streaming blockwise stable softmax over paged FP16 KV. One WG per Q head;
 // pages are page_table[page] => physical page with [tokens,kv_heads,head_dim] K then V.
-__device__ void flash_gqa(const VjVmFlashDesc& f,uint32_t tid) {
+// float acc[kFlashAccs] holds one 64-lane group per accumulator, so the largest head_dim the kernel can
+// carry is kFlashAccs*64 = 256. Stated as the derived bound rather than a bare 256, because that array is
+// the actual reason for the limit.
+constexpr uint32_t kFlashAccs = 4;
+__device__ void flash_gqa(const VjVmFlashDesc& f,uint32_t tid,uint32_t* status) {
     const uint32_t lane=tid&63u, h=blockIdx.x*4u+(tid>>6);
-    if(h>=f.q_heads||f.head_dim>256u||f.kv_heads==0u)return;
+    const uint32_t ng=(f.head_dim+63u)/64u;
+    // Descriptor validity is checked once per workgroup and reported through status. Returning early on an
+    // unusable geometry left the output untouched while the host read status 0 as success, so a model with
+    // head_dim above the accumulator bound got a silently zeroed attention result. kv_heads > q_heads made
+    // the quotient below zero (divide by zero), and the declared gqa_group is now honoured rather than
+    // silently recomputed.
+    const bool geom = f.q_heads!=0u && f.kv_heads!=0u && f.head_dim!=0u && f.kv_heads<=f.q_heads &&
+                      f.q_heads%f.kv_heads==0u && ng!=0u && ng<=kFlashAccs &&
+                      (f.gqa_group==0u || f.gqa_group==f.q_heads/f.kv_heads);
+    if(!geom){if(tid==0u)unknown(status,tid);return;}
+    if(h>=f.q_heads)return;
     const auto* q=reinterpret_cast<const float*>(f.q)+static_cast<uint64_t>(h)*f.head_dim;
     const auto* table=reinterpret_cast<const uint32_t*>(f.page_table);
-    const uint32_t kh=h/(f.q_heads/f.kv_heads), groups=f.page_tokens*f.kv_heads*f.head_dim;
-    float acc[4]={0,0,0,0}; const uint32_t ng=(f.head_dim+63u)/64u;
+    const uint32_t group=f.gqa_group?f.gqa_group:f.q_heads/f.kv_heads;
+    const uint32_t kh=h/group, groups=f.page_tokens*f.kv_heads*f.head_dim;
+    float acc[kFlashAccs]={0,0,0,0};
     float m=-INFINITY,l=0.0f;
     for(uint32_t t=0;t<f.context_tokens;++t) {
         const uint32_t p=t/f.page_tokens,pt=t%f.page_tokens;
@@ -289,8 +310,8 @@ void vj_vm_attn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,ui
         if(op.opcode==ArResRmsQ8){if(wg==0)residual_rms_q8(op,tid);}
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
         else if(op.opcode==GemvQ4A8)gemv_q4(op,wg,nwg,tid,false);
-        else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid);
-        else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,tid);}
+        else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status);
+        else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,tid,status);}
         else if(op.opcode==GridBarrier){__syncthreads();return;}
         else unknown(status,tid);
         __syncthreads();if(op.flags&BarrierAfter)return;
