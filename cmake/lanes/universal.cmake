@@ -19,31 +19,24 @@ target_compile_options(test_tp3_power_profile PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_tp3_power_profile COMMAND test_tp3_power_profile)
 set_tests_properties(test_tp3_power_profile PROPERTIES TIMEOUT 120)
 
-# The promoted universal VM kernel. Registered so its ISA gates run in every GPU build instead of by
-# hand: vj_add_hsaco emits the code object, unbundles it, then runs vj_hsaco_gate (0 B private segment,
-# per-class VGPR ceiling from ops/kernels/hsaco_gates.txt, < 24576 B per kernel) and vj_isa_scan (zero
-# LDS-direct buffer loads). CPU-only builds skip it: the target needs hipcc, and no host binary consumes
-# these three code objects yet.
+# The promoted universal VM kernel is registered by the top-level CMakeLists as target vj_universal_vm
+# (owner-authorised move off the stale universal_draft copy). Registering it here as well would create a
+# second code object from the same source, so this lane only asserts the registration is pointed at the
+# right file: vj_add_hsaco then runs vj_hsaco_gate (0 B private segment, per-class VGPR ceiling from
+# ops/kernels/hsaco_gates.txt, < 24576 B per kernel) and vj_isa_scan (zero LDS-direct buffer loads) as
+# part of every GPU build. A CPU-only build never emits a code object, so there is nothing to check there.
 if(NOT VEGAJET_CPU_ONLY)
-    # Distinct target name on purpose: the top-level CMakeLists still registers target vj_universal_vm
-    # against the STALE copy at universal_draft/ops/, so reusing that name is a duplicate-target error.
-    vj_add_hsaco(vj_universal_vm_kernels ops/kernels/vj_universal_vm.hip)
-
-    # Those two copies have already diverged: the promoted kernel carries the descriptor-validity fixes
-    # (invalid attention geometry now reports through status instead of returning a silently zeroed result)
-    # and the draft copy does not, so a GPU build that compiles only the draft ships the defect. Surface it
-    # at configure time rather than letting two variants of one kernel drift apart unnoticed. The fix is to
-    # point the top-level registration at ops/kernels/ and drop the draft copy, which belongs to the owner:
-    # this lane file must not edit the top-level CMakeLists.
-    file(SHA256 "${PROJECT_SOURCE_DIR}/ops/kernels/vj_universal_vm.hip" _vj_vm_promoted_sha)
-    if(EXISTS "${PROJECT_SOURCE_DIR}/universal_draft/ops/vj_universal_vm.hip")
-        file(SHA256 "${PROJECT_SOURCE_DIR}/universal_draft/ops/vj_universal_vm.hip" _vj_vm_draft_sha)
-        if(NOT _vj_vm_draft_sha STREQUAL _vj_vm_promoted_sha)
-            message(WARNING
-                "universal_draft/ops/vj_universal_vm.hip differs from the promoted "
-                "ops/kernels/vj_universal_vm.hip. CMakeLists.txt still registers the draft copy as target "
-                "vj_universal_vm, so the shipped code object is the stale one. Repoint that registration at "
-                "ops/kernels/ and delete the draft copy.")
-        endif()
+    # vj_add_hsaco(vj_universal_vm ...) creates targets hsaco_vj_universal_vm / vj_universal_vm_hsaco, so
+    # there is no target named vj_universal_vm to inspect. Assert on the registration itself instead: the
+    # top-level file must name the promoted source for this target, or the built code object is the stale
+    # draft and its invalid-geometry guards still report success.
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" _vj_vm_top)
+    string(FIND "${_vj_vm_top}"
+        "vj_add_hsaco(vj_universal_vm   ops/kernels/vj_universal_vm.hip)" _vj_vm_at)
+    if(_vj_vm_at EQUAL -1)
+        message(WARNING
+            "CMakeLists.txt does not register target vj_universal_vm against "
+            "ops/kernels/vj_universal_vm.hip, so the built code object would not carry the "
+            "descriptor-validity fixes.")
     endif()
 endif()

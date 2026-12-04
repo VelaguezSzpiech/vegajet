@@ -162,7 +162,8 @@ std::vector<UnpackerHook> UnpackerRegistry::hooks() const {
 }
 
 bool UnpackerRegistry::convert(DiskQuantType t, const void* src, size_t src_bytes, uint32_t rows, uint32_t cols,
-                               NativeTensor& out, std::string* err) const {
+                               NativeTensor& out, std::string* err, TensorRole role,
+                               const std::string* tensor_name) const {
     auto fail = [&](const char* m) {
         if (err) *err = std::string(ggml_type_name(static_cast<uint32_t>(t))) + ": " + m;
         return false;
@@ -177,7 +178,52 @@ bool UnpackerRegistry::convert(DiskQuantType t, const void* src, size_t src_byte
     if (rb == 0 || rb > std::numeric_limits<size_t>::max() / rows) return fail("row size overflow");
     if (!src || src_bytes != rb * rows) return fail("source size does not match rows x row bytes");
     if (!h->convert(t, static_cast<const uint8_t*>(src), rows, cols, out)) return fail("converter rejected input");
+    // Permanent load-time guard: one non-finite FP16 scale poisons all 32 values of its block and the
+    // NaNs then reach the sampler, so every converted tensor is scrubbed here rather than at first use.
+    out.scale_guard = guard_native_tensor(out, role, tensor_name ? *tensor_name : std::string());
     return true;
+}
+
+ScaleGuardReport guard_native_tensor(NativeTensor& t, TensorRole role, const std::string& tensor_name) {
+    ScaleGuardReport r;
+    switch (t.format) {
+        case NativeFormat::VJ_Q8_DP4A:
+            r = guard_scales(t.q8, role, tensor_name);
+            break;
+        case NativeFormat::VJ_Q4_DOT8:
+            r = guard_scales(t.q4, role, tensor_name);
+            // The skewed device image was laid out from ds before the scrub, so refresh it: an image
+            // built from a zeroed scale would still carry the poisoned word.
+            if (r.poisoned_words != 0 && !t.device_image.empty()) build_q4_dot8_device_image(t);
+            break;
+        case NativeFormat::VJ_IQ_PACKED: {
+            // The scale plane concatenates the block's Scale segments in segment order, and every IQ
+            // block starts with its FP16 d at disk offset 0. The d words are therefore strided, not
+            // contiguous: scrub only when the first Scale segment really is that leading d word.
+            const auto segs = iq_block_segments(t.iq.orig_type);
+            uint64_t stride = 0;
+            bool d_leads = false, first = true;
+            for (const auto& s : segs) {
+                if (s.plane != IqPlane::Scale) continue;
+                if (first) {
+                    d_leads = s.offset == 0 && s.bytes >= 2;
+                    first = false;
+                }
+                stride += s.bytes;
+            }
+            r.tensor = tensor_name;
+            r.role = role;
+            if (d_leads && stride >= 2 && !t.iq.scale_plane.empty() && t.iq.scale_plane.size() % stride == 0)
+                guard_fp16_scales_strided(t.iq.scale_plane.data(), t.iq.scale_plane.size() / stride, stride, &r);
+            break;
+        }
+        default:
+            r.tensor = tensor_name;
+            r.role = role;
+            break;
+    }
+    t.scale_guard = r;
+    return r;
 }
 
 // ------------------------------------------------------------------------------------------------- dequant + metrics

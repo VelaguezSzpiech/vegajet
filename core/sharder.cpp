@@ -48,13 +48,22 @@ std::vector<Range> split_experts(uint64_t n_experts, const std::vector<double>& 
     return to_ranges(apportion(n_experts, bw), 1, n_experts);
 }
 
+std::vector<Range> split_heads(uint64_t n_heads, const std::vector<double>& bw) {
+    return to_ranges(apportion(n_heads, bw), 1, n_heads);
+}
+
+std::vector<Range> split_heads_even(uint64_t n_heads, size_t n_ranks) {
+    return to_ranges(apportion(n_heads, std::vector<double>(n_ranks, 1.0)), 1, n_heads);
+}
+
 uint32_t AttnShardPlan::total_kv_heads_stored() const {
     uint32_t s = 0;
     for (const auto& g : gpus) s += static_cast<uint32_t>(g.kv_heads.size());
     return s;
 }
 
-AttnShardPlan plan_attention(uint32_t n_q, uint32_t n_kv, const std::vector<double>& bw, bool is_mla) {
+AttnShardPlan plan_attention(uint32_t n_q, uint32_t n_kv, const std::vector<double>& bw, bool is_mla,
+                             OrnithPolicy policy) {
     AttnShardPlan p;
     p.n_q_heads = n_q;
     p.n_kv_heads = n_kv;
@@ -72,11 +81,10 @@ AttnShardPlan plan_attention(uint32_t n_q, uint32_t n_kv, const std::vector<doub
         }
         return p;
     }
-    // The persistent Ornith O projection stages at most 16 heads per rank.
-    const bool bounded = n_q == 32 && n_kv == 2 && n > 1;
-    const auto sizes = bounded ? apportion(n_q, std::vector<double>(n, 1.0))
-                               : apportion(n_q, bw);
-    const auto q = to_ranges(sizes, 1, n_q);
+    // Ornith's persistent O projection stages at most 16 heads per rank: its own 32Q/2KV geometry is split evenly.
+    // Every other geometry, including a 16Q/2KV QSA model, takes the generic bandwidth-proportional split.
+    const bool bounded = policy == OrnithPolicy::Auto && n_q == 32 && n_kv == 2 && n > 1;
+    const auto q = bounded ? split_heads_even(n_q, n) : split_heads(n_q, bw);
     std::vector<uint32_t> owners(n_kv, 0);
     for (size_t i = 0; i < n; ++i) {
         p.gpus[i].q_heads = q[i];
@@ -90,24 +98,62 @@ AttnShardPlan plan_attention(uint32_t n_q, uint32_t n_kv, const std::vector<doub
     return p;
 }
 
-std::vector<GdnShard> plan_gdn(uint32_t n_k_groups, uint32_t n_v_heads, const std::vector<double>& bw) {
-    const uint32_t per = n_k_groups ? n_v_heads / n_k_groups : 0;
+bool split_gdn_heads(uint32_t n_k_groups, uint32_t n_v_heads, const std::vector<double>& bw,
+                     std::vector<GdnShard>* out, std::string* why, bool order_largest_last) {
+    auto fail = [&](const std::string& m) {
+        if (why) *why = m;
+        if (out) out->clear();
+        return false;
+    };
+    if (!out) return fail("no output vector");
+    if (n_k_groups == 0) return fail("zero K groups");
+    if (n_v_heads == 0) return fail("zero V heads");
+    if (bw.empty()) return fail("no ranks");
+    if (n_v_heads % n_k_groups != 0)
+        return fail(std::to_string(n_v_heads) + " V heads are not a multiple of " + std::to_string(n_k_groups) +
+                    " K groups: a value head belongs to exactly one group");
+    const uint32_t per = n_v_heads / n_k_groups;
     auto sizes = apportion(n_k_groups, bw);
-    // The corresponding persistent SSM output stages at most 32 V heads.
-    if (n_k_groups == 16 && n_v_heads == 64 && bw.size() > 1 &&
-        std::any_of(sizes.begin(), sizes.end(), [](uint64_t k) {
-            return k == 0 || k > 8;
-        }))
-        sizes = apportion(n_k_groups, std::vector<double>(bw.size(), 1.0));
     // Larger GDN shards go to the LAST ranks. On the 3x MI50 rig (2026-12-01, campaign F, layout forced with
     // VEGAJET_GDN_VSHARD) Ornith-122B speculative verify was lossless with K groups 5/5/6 (Hybrid 423.8 tok/s,
     // 129/129) and broke with 6/5/5 under both the lumotree and ring verifiers (15/129); raw M=1 was 32/32 in
     // both. The kernel-side cause is still open; this keeps every plan on the verified layout and stops ~0.2 %
     // bandwidth-probe noise from flipping between the two. Only the per-rank counts are reordered.
-    if (n_k_groups == 16 && n_v_heads == 64 && bw.size() > 1) std::sort(sizes.begin(), sizes.end());
+    if (order_largest_last && bw.size() > 1) std::sort(sizes.begin(), sizes.end());
     const auto g = to_ranges(sizes, 1, n_k_groups);
-    std::vector<GdnShard> out(g.size());
-    for (size_t i = 0; i < g.size(); ++i) out[i] = {g[i], {g[i].begin * per, g[i].end * per}};
+    out->assign(g.size(), GdnShard{});
+    for (size_t i = 0; i < g.size(); ++i) (*out)[i] = {g[i], {g[i].begin * per, g[i].end * per}};
+    if (why) why->clear();
+    return true;
+}
+
+std::vector<GdnShard> plan_gdn(uint32_t n_k_groups, uint32_t n_v_heads, const std::vector<double>& bw) {
+    // Ornith 16 K / 64 V: the persistent SSM output stages at most 32 V heads, so a split that would give a rank no
+    // group or more than 8 groups falls back to an even one, and the extra group goes last (rig-verified 5/5/6).
+    const bool ornith = n_k_groups == 16 && n_v_heads == 64 && bw.size() > 1;
+    std::vector<double> w = bw;
+    if (ornith) {
+        const auto s = apportion(n_k_groups, bw);
+        if (std::any_of(s.begin(), s.end(), [](uint64_t k) { return k == 0 || k > 8; }))
+            w.assign(bw.size(), 1.0);
+    }
+    std::vector<GdnShard> out;
+    if (split_gdn_heads(n_k_groups, n_v_heads, w, &out, nullptr, ornith)) return out;
+    // No exact division exists (V heads are not a multiple of the K groups). Keep the historical partition and put
+    // the leftover heads on the first ranks instead of dropping them silently.
+    const uint32_t per = n_k_groups ? n_v_heads / n_k_groups : 0;
+    const uint32_t rem = n_k_groups ? n_v_heads % n_k_groups : 0;
+    auto sizes = apportion(n_k_groups, bw);
+    if (ornith) std::sort(sizes.begin(), sizes.end());
+    out.assign(sizes.size(), GdnShard{});
+    uint64_t kpos = 0, vpos = 0;
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        const uint32_t own = per + (i < rem ? 1u : 0u);
+        out[i].k_groups = {kpos, kpos + sizes[i]};
+        out[i].v_heads = {vpos, vpos + sizes[i] * own};
+        kpos = out[i].k_groups.end;
+        vpos = out[i].v_heads.end;
+    }
     return out;
 }
 

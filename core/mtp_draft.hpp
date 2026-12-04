@@ -14,6 +14,7 @@
 // Pure host code: no GPU, no file I/O, no environment reads.
 #pragma once
 
+#include "core/spec_engine.hpp"
 #include "core/spec_replay.hpp"
 #include "core/suffix_trie.hpp"
 
@@ -112,9 +113,10 @@ private:
 
 // ---- suffix bypass ---------------------------------------------------------------------------------------------------
 struct BypassDecision {
-    bool bypass = false;
-    std::vector<int32_t> draft;
+    bool bypass = false;          // skip the GPU draft entirely for this cycle
+    std::vector<int32_t> draft;   // the suffix chain to verify instead
     uint32_t match_len = 0;
+    bool skip_gpu() const { return bypass && !draft.empty(); }
 };
 // history: committed tokens (prompt + output). A suffix match of >= kSuffixBypassMin tokens offering a chain of
 // >= kSuffixBypassMin tokens replaces the neural draft (chain cut to max_draft).
@@ -161,5 +163,35 @@ struct SpecStats {
 // One parseable bench line:
 // [SPEC-STATS <label>] cycles=N acc/cyc=A tok/cyc=T depth=D sfx_hit=P% uniq_exp=U draft_ms=X verify_ms=Y acc_tok_s=Z
 std::string format_stats(const std::string& label, const SpecStats& s);
+
+
+// ---- unified drafter contract --------------------------------------------------------------------------
+// CPU budget of the suffix short-circuit: deciding to skip the GPU drafter costs less than this per cycle,
+// so a four-token match always pays for the lookup itself.
+constexpr double kSuffixDecideBudgetMs = 0.10;
+
+// The suffix automaton as a host-chain drafter (spec::DrafterOps): propose() drafts from the index,
+// commit() appends a committed token, reset() starts a new request.
+class SuffixDrafter {
+public:
+    explicit SuffixDrafter(uint32_t max_draft = kSuffixBypassMin);
+    void commit(int32_t token);
+    void commit(const std::vector<int32_t>& tokens);
+    // request.context must end at the last committed token; a stale tail is refused, the index is
+    // authoritative for the match. No match is an empty token list with true.
+    bool propose(const spec::DraftRequest& request, spec::DraftOutput* out, std::string* err) const;
+    void reset();
+    const sfx::SuffixIndex& index() const { return cascade_.index(); }
+
+private:
+    uint32_t max_draft_;
+    sfx::CascadeConfig cfg_;
+    sfx::CascadeHybrid cascade_;
+};
+
+// Registered kinds. Adding a kind is: build a spec, register it at startup, done -- the dispatch reads the
+// registry, never a switch on the kind.
+spec::DrafterKindSpec mtp_kind_spec();     // embedded MTP / NextN head, device chain
+spec::DrafterKindSpec suffix_kind_spec();  // CPU suffix trie, host chain
 
 }  // namespace vegajet::mtp_draft

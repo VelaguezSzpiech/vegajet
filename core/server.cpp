@@ -637,6 +637,16 @@ void set_nonblocking(int fd, bool on) {
     fcntl(fd, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
 }
 
+// ---- continuous batching: drafting policy in one place
+//
+// ServerOptions::workers is the width of a batched engine step: cli/serve_cmd sets it from --slots and
+// hands the same value to SchedulerConfig::max_slots. So the server can settle the MTP policy without
+// reaching into the engine. Past three concurrent sequences the verify batch already fills the CUs on
+// gfx906, so a draft buys less than its own issue cost and drafting is off for that width.
+constexpr size_t kMtpOffBatch = 3;
+
+bool mtp_allowed(size_t batch_width) { return batch_width < kMtpOffBatch; }
+
 } // namespace
 
 // =================================================================================================
@@ -1510,6 +1520,11 @@ bool OpenAiServer::start(std::string* err) {
     // Into the retained log tail as well: the Logs page must show at least the serving endpoint.
     log(LogLevel::Info, "HTTP server listening on http://" + s.opt.host + ":" + std::to_string(s.bound_port) +
                             " (model=" + s.opt.model_id + ")");
+    // Say it once, at start, instead of per request: a wide batch must not draft, and a run that drafts
+    // anyway is a configuration the operator has to see.
+    if (!mtp_allowed(s.opt.workers))
+        log(LogLevel::Info, "batch width " + std::to_string(s.opt.workers) + " >= " +
+                                std::to_string(kMtpOffBatch) + ": MTP drafting is off for this server");
     s.io = std::thread([&s] { s.io_loop(); });
     for (size_t i = 0; i < std::max<size_t>(1, s.opt.workers); ++i) s.workers.emplace_back([&s] { s.worker_loop(); });
     return true;

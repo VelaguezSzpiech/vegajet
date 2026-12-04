@@ -314,6 +314,96 @@ public:
 };
 
 // =================================================================================================
+// Role + disk-format routing
+// =================================================================================================
+// ops/universal_support settles one coarse decision for the whole artifact (dense / shared expert /
+// MTP / LM head -> VJ_Q8_DP4A, routed MoE -> VJ_Q4_DOT8 when the routed set fits, else
+// VJ_IQ_PACKED) and sizes it with estimate_bytes. This entry point is the layer inside the repacker:
+// it decides the same thing per tensor, states the rule it applied, reports what the image costs and
+// REFUSES a pair it cannot represent instead of silently requantising the disk tensor.
+//
+// Policy, applied in this order:
+//  1. the disk type needs a CPU block decoder (core DecoderRegistry) and a row that is block aligned
+//     and a multiple of the 32-value quant block; otherwise the pair is refused by name;
+//  2. TensorRole::Other (norms, gates, small vectors) keeps its F32/F16 form on device and has no
+//     native projection format, so it is refused rather than forced into one;
+//  3. dense roles bind exactly one op (GemvQ8Dp4a), so VJ_Q8_DP4A is the only candidate. RoutedMoE
+//     uses VJ_Q4_DOT8 and falls back to VJ_IQ_PACKED only when the budget does not admit it: the
+//     routed choice is global by contract (ops/universal_support.cpp), so this function never
+//     invents a per-layer mix - a caller routing routed experts keeps one answer for all of them;
+//  4. RouteRequest::require_lossless drops every candidate that would requantise the disk tensor.
+//     When nothing survives, the decision is RouteStatus::Refused and `reason` names the disk type,
+//     the candidate and the size, so the caller widens the budget or accepts the requantisation
+//     explicitly instead of discovering it later as accuracy loss.
+enum class RouteStatus : uint32_t {
+    Routed = 0,
+    Refused = 1,
+};
+
+struct RouteRequest {
+    TensorRole role = TensorRole::DenseProj;
+    DiskQuantType disk = DiskQuantType::F16;
+    uint64_t rows = 0, cols = 0;
+    uint64_t vram_budget_bytes = 0;  // 0 = unbounded
+    bool require_lossless = false;   // refuse any candidate that requantises the disk tensor
+};
+
+struct RouteDecision {
+    RouteStatus status = RouteStatus::Refused;
+    NativeFormat format = NativeFormat::VJ_Q8_DP4A;
+    bool lossless = false;    // target holds the disk blocks bit-exactly (no requantisation)
+    uint64_t vram_bytes = 0;  // estimate_bytes(format, disk, rows, cols)
+    bool fits_budget = false;
+    std::string reason;       // always filled: the rule that chose the format, or why nothing fits
+    bool ok() const { return status == RouteStatus::Routed; }
+};
+
+// Bit-exact transcodes only: Q8_0/Q2_0 -> VJ_Q8_DP4A and Q4_0/Q2_0 -> VJ_Q4_DOT8 (the fast paths of
+// repack_to_vj_q8 / repack_to_vj_q4_dot8), and every disk type with block traits -> VJ_IQ_PACKED,
+// whose scale / sign / index segments partition the block byte for byte.
+bool native_represents_losslessly(NativeFormat fmt, DiskQuantType disk);
+
+RouteDecision route_native_format(const RouteRequest& req);
+
+// =================================================================================================
+// Load-time NaN-scale guard (permanent)
+// =================================================================================================
+// A non-finite FP16 scale in a packed plane poisons all 32 values of its block; the NaNs then survive
+// to the sampler, which drops them silently, so the failure shows up as accuracy loss far from the
+// tensor that caused it. The guard scans every scale word the repacker produces, zeroes the packed
+// word (a zero scale contributes nothing, exactly like an all-zero block) and reports the count with
+// the exact tensor name. It runs at load time, before any upload.
+//
+// Reuse note: core/quant_repacker.cpp already rejects non-finite *input* weights
+// (pack_f32_to_vj_sub4, "nonfinite sub4 weight") and core/fp_oracles.cpp classifies inf/NaN bit
+// patterns, but neither inspects packed FP16 scale planes after a transcode, which is the failure
+// guarded here. There is one guard, not two: core/quant_registry calls it from
+// UnpackerRegistry::convert, and loaders call guard_native_tensor for the converted tensor.
+struct ScaleGuardReport {
+    std::string tensor;           // exact tensor name from the artifact
+    TensorRole role = TensorRole::Other;
+    uint64_t words_scanned = 0;
+    uint64_t poisoned_words = 0;  // words holding at least one non-finite FP16 field
+    uint64_t zeroed_words = 0;
+    bool clean() const { return poisoned_words == 0; }
+    std::string describe() const;
+};
+
+// Plain FP16 d plane (PackedVjQ8::ds, PackedVjQ4Dot8::ds): zeroes every non-finite word.
+uint64_t guard_fp16_scales(uint16_t* words, uint64_t count, ScaleGuardReport* report);
+// Interleaved word (PackedVjQ4A8::dm, PackedVjSub4::dm): fp16(scale) low half, fp16(zero) high half.
+// Zeroes the whole word when either half is non-finite, so the block dequantises to zero.
+uint64_t guard_fp16_scale_pairs(uint32_t* words, uint64_t count, ScaleGuardReport* report);
+// Strided FP16 d plane (VJ_IQ_PACKED scale plane): the leading d word of every block sits `stride` bytes
+// after the previous one, so the words are not contiguous. Zeroes every non-finite word.
+uint64_t guard_fp16_scales_strided(uint8_t* base, uint64_t count, uint64_t stride, ScaleGuardReport* report);
+
+ScaleGuardReport guard_scales(PackedVjQ8& t, TensorRole role, const std::string& tensor);
+ScaleGuardReport guard_scales(PackedVjQ4Dot8& t, TensorRole role, const std::string& tensor);
+ScaleGuardReport guard_scales(PackedVjQ4A8& t, TensorRole role, const std::string& tensor);
+ScaleGuardReport guard_scales(PackedVjSub4& t, TensorRole role, const std::string& tensor);
+
+// =================================================================================================
 // TCC L2 anti-camping layout (16 channels x 256 B interleave)
 // =================================================================================================
 enum class TccLayoutMode : uint32_t {

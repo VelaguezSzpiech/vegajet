@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <unordered_map>
 
 namespace vegajet::spec_cascade {
 
@@ -219,6 +220,54 @@ bool expert_union_truncate(const std::vector<Routing>& candidates, uint32_t n_la
 std::vector<int32_t> truncate_draft(const std::vector<int32_t>& draft, const ExpertUnion& u) {
     const size_t n = u.keep > 0 ? std::min<size_t>(draft.size(), u.keep - 1u) : 0u;
     return std::vector<int32_t>(draft.begin(), draft.begin() + static_cast<std::ptrdiff_t>(n));
+}
+
+
+// ---------------------------------------------------------------------------------------------------------
+bool expert_union_dedup(const std::vector<Routing>& candidates, uint32_t n_layers, uint32_t n_experts, uint32_t keep,
+                        const DedupConfig& cfg, ExpertDedup* out, std::string* err) {
+    if (!out) return fail(err, "null output");
+    if (n_layers == 0 || n_experts == 0 || n_experts > 65536u) return fail(err, "bad layer / expert count");
+    const size_t M = candidates.size();
+    for (size_t i = 0; i < M; ++i) {
+        if (candidates[i].size() != n_layers)
+            return fail(err, "candidate " + std::to_string(i) + " has a routing for " + std::to_string(candidates[i].size()) +
+                                 " layers, expected " + std::to_string(n_layers));
+        for (const auto& layer : candidates[i])
+            for (uint16_t e : layer)
+                if (e >= n_experts) return fail(err, "candidate " + std::to_string(i) + " routes to expert " + std::to_string(e));
+    }
+    if (keep > M) return fail(err, "keep " + std::to_string(keep) + " exceeds " + std::to_string(M) + " candidates");
+
+    ExpertDedup d;
+    d.keep = keep;
+    d.n_layers = n_layers;
+    std::unordered_map<uint32_t, uint32_t> hit;  // (layer, expert) -> verify tokens that routed to it
+    hit.reserve(static_cast<size_t>(n_layers) * 16u);
+    for (uint32_t i = 0; i < keep; ++i)
+        for (uint32_t l = 0; l < n_layers; ++l)
+            for (uint16_t e : candidates[i][l]) {
+                ++hit[l * n_experts + e];
+                ++d.routed;
+            }
+    d.layers.assign(n_layers, {});
+    for (const auto& kv : hit) {
+        ExpertSlot s;
+        s.expert = static_cast<uint16_t>(kv.first % n_experts);
+        s.hits = kv.second;
+        const bool shared = s.hits >= 2u;
+        // Shared pairs are reused within the pass: keep them cached. Only a single-use pair may stream.
+        s.glc = shared ? 0u : (cfg.stream_single_use ? 1u : 0u);
+        s.slc = 0u;
+        d.layers[kv.first / n_experts].push_back(s);
+        if (shared) ++d.shared;
+        else ++d.single;
+    }
+    for (auto& layer : d.layers)
+        std::sort(layer.begin(), layer.end(), [](const ExpertSlot& a, const ExpertSlot& b) { return a.expert < b.expert; });
+    d.loads = static_cast<uint64_t>(d.shared) + static_cast<uint64_t>(d.single);
+    *out = std::move(d);
+    return true;
 }
 
 } // namespace vegajet::spec_cascade

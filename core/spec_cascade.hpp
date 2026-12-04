@@ -128,4 +128,45 @@ bool expert_union_truncate(const std::vector<Routing>& candidates, uint32_t n_la
 // The drafts that survive: candidates 1..keep-1 correspond to draft[0..keep-2].
 std::vector<int32_t> truncate_draft(const std::vector<int32_t>& draft, const ExpertUnion& u);
 
+// ---------------------------------------------------------------------------------------------------------
+// EVICT expert-union dedup with per-expert cache hints.
+//
+// Verification of M = K + 1 tokens loads the union of the routed experts once per distinct (layer, expert)
+// pair instead of once per token. Each surviving pair carries the hint its weight load must use:
+//   hits >= 2 (shared by two or more verify tokens): glc = 0, slc = 0 -- the pair is reused in the same
+//       pass, so it stays cached; a non-temporal hint here is a measured regression and is never set;
+//   hits == 1 (single use): glc = 1, slc = 0 -- evict-first, so a stream of one-shot experts does not push
+//       the shared ones out of L2. DedupConfig::stream_single_use turns that off.
+// The bits are the load instruction's own (GLC = global/L2 bit, SLC = scalar/L1 bit), so the caller copies
+// them straight into the expert weight loads of the verify pass.
+// ---------------------------------------------------------------------------------------------------------
+struct ExpertSlot {
+    uint16_t expert = 0;
+    uint32_t hits = 0;  // verify tokens that routed to the pair
+    uint8_t glc = 0;    // 0 = cache in L2, 1 = evict-first
+    uint8_t slc = 0;    // 0 = no L1 promotion
+};
+
+struct DedupConfig {
+    bool stream_single_use = true;  // hits == 1 loads evict-first; shared pairs never do
+};
+
+struct ExpertDedup {
+    uint32_t keep = 0;    // verify tokens covered (candidates [0, keep))
+    uint32_t n_layers = 0;
+    std::vector<std::vector<ExpertSlot>> layers;  // [layer] ascending expert id
+    uint32_t shared = 0;  // pairs with hits >= 2
+    uint32_t single = 0;  // pairs with hits == 1
+    uint64_t loads = 0;   // weight loads after dedup (shared + single)
+    uint64_t routed = 0;  // (layer, expert) occurrences before dedup
+    // Fraction of the routed occurrences the dedup removes.
+    double saved_fraction() const { return routed ? 1.0 - static_cast<double>(loads) / static_cast<double>(routed) : 0.0; }
+};
+
+// candidates[i] = routing of verify token i (0 = the committed root, then the drafts); keep <= candidates
+// size. Same validation as expert_union_truncate: every routing needs n_layers entries, ids < n_experts.
+bool expert_union_dedup(const std::vector<Routing>& candidates, uint32_t n_layers, uint32_t n_experts, uint32_t keep,
+                        const DedupConfig& cfg, ExpertDedup* out, std::string* err);
+
+
 } // namespace vegajet::spec_cascade

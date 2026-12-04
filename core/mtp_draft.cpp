@@ -186,4 +186,73 @@ std::string format_stats(const std::string& label, const SpecStats& s) {
     return buf;
 }
 
+
+// ---- unified drafter contract --------------------------------------------------------------------------
+namespace {
+bool refuse(std::string* err, const std::string& m) {
+    if (err) *err = m;
+    return false;
+}
+}  // namespace
+
+SuffixDrafter::SuffixDrafter(uint32_t max_draft) : max_draft_(max_draft), cfg_(bypass_cfg(max_draft)), cascade_(cfg_) {}
+
+void SuffixDrafter::commit(int32_t token) { cascade_.commit(token); }
+void SuffixDrafter::commit(const std::vector<int32_t>& tokens) { cascade_.commit(tokens); }
+
+bool SuffixDrafter::propose(const spec::DraftRequest& request, spec::DraftOutput* out, std::string* err) const {
+    if (!out) return refuse(err, "null draft output");
+    out->tokens.clear();
+    out->score = 0.0;
+    const auto& hist = cascade_.index().history();
+    if (request.context_len != 0 && !hist.empty() && request.context[request.context_len - 1] != hist.back())
+        return refuse(err, "suffix drafter is behind the committed context");
+    const auto dec = cascade_.decide();
+    if (dec.source != sfx::DraftSource::kSuffix) return true;  // no proposal this cycle
+    const uint32_t cap = request.max_draft ? std::min(request.max_draft, max_draft_) : max_draft_;
+    const size_t n = std::min<size_t>(dec.draft.size(), cap);
+    out->tokens.assign(dec.draft.begin(), dec.draft.begin() + static_cast<std::ptrdiff_t>(n));
+    out->score = n ? 1.0 : 0.0;
+    return true;
+}
+
+void SuffixDrafter::reset() { cascade_ = sfx::CascadeHybrid(cfg_); }
+
+namespace {
+bool suffix_propose(void* self, const spec::DraftRequest& request, spec::DraftOutput* out, std::string* err) {
+    auto* d = static_cast<SuffixDrafter*>(self);
+    if (!d) return refuse(err, "null suffix drafter");
+    return d->propose(request, out, err);
+}
+void suffix_commit(void* self, int32_t token) {
+    if (auto* d = static_cast<SuffixDrafter*>(self)) d->commit(token);
+}
+void suffix_reset(void* self) {
+    if (auto* d = static_cast<SuffixDrafter*>(self)) d->reset();
+}
+const spec::DrafterOps kSuffixOps{suffix_propose, suffix_commit, suffix_reset};
+}  // namespace
+
+spec::DrafterKindSpec mtp_kind_spec() {
+    spec::DrafterKindSpec s;
+    s.name = "mtp";
+    s.kind = spec::DrafterKind::kMtpEmbedded;
+    s.route = spec::DraftRoute::kDeviceChain;  // plan_chain() describes the chain, the engine submits it
+    s.max_draft = spec::kMaxDraftTokens;       // kMaxChain is 16, the GDN verify ring caps a cycle at K <= 5
+    s.ops = nullptr;                           // the proposal is a device argmax, not host code
+    s.owner = "core/mtp_draft";
+    return s;
+}
+
+spec::DrafterKindSpec suffix_kind_spec() {
+    spec::DrafterKindSpec s;
+    s.name = "suffix-trie";
+    s.kind = spec::DrafterKind::kSuffixTrie;
+    s.route = spec::DraftRoute::kHostChain;
+    s.max_draft = spec::kMaxDraftTokens;
+    s.ops = &kSuffixOps;
+    s.owner = "core/mtp_draft";
+    return s;
+}
+
 }  // namespace vegajet::mtp_draft

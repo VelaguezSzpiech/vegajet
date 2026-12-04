@@ -20,12 +20,20 @@ a request that could not be delivered to a worker is retried on another one (nev
 
 Endpoints: POST /v1/chat/completions (routed), GET /v1/models (any healthy worker), GET /health (router state).
 Responses carry X-Swarm-Worker: <index>. Standard library only.
+
+DP=N: PrefixRouter assigns a request to the replica that already holds the longest matching prefix of its prompt
+(ties: least loaded, then lowest index, so the choice is deterministic). It is what a data-parallel deployment
+needs, where every replica holds the whole model and the KV state is the only thing that differs. Import it, or run
+the offline proof with no worker and no socket:
+
+    python3 tools/swarm_router.py --selftest
 """
 import argparse
 import hashlib
 import http.client
 import http.server
 import json
+import re
 import select
 import socket
 import sys
@@ -136,6 +144,184 @@ def affinity_key(doc):
         return ""
     head = msgs[:-1] if len(msgs) > 1 else msgs[:1]
     return hashlib.sha256(json.dumps(head, sort_keys=True).encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Prefix affinity for DP=N
+#
+# A DP=N deployment (core/tp3_plan Mode::Dp) runs N whole-model replicas, each with its own KV / prefix state, and
+# never moves activations between them. The only thing that decides what a request costs is how much of its prefix
+# the assigned replica already holds, so this router assigns each request to the replica with the longest matching
+# prefix. Ties (including "no replica holds any of it") go to the lowest replica index, so the same request stream in
+# the same order always produces the same assignment. Standard library only; nothing here opens a socket.
+
+def token_ids(text):
+    """Token proxy for prefix matching.
+
+    The router has no tokenizer, so text becomes a sequence of integer ids, one per word or punctuation mark. Two
+    texts that share a literal prefix share an id prefix, which is the only property the matcher uses; a collision
+    can only cost a re-prefill on the chosen replica, never a wrong answer.
+    """
+    return tuple(int.from_bytes(hashlib.sha256(w.encode()).digest()[:4], "big")
+                 for w in re.findall(r"\w+|[^\w\s]", text))
+
+
+def request_prefix(doc):
+    """Id sequence for an OpenAI-style chat request: every message, roles included, in order.
+
+    The whole prompt (not just the history) is used, because the prompt of this turn is a prefix of the prompt of the
+    next turn: once a replica has served a conversation it holds its KV up to that point.
+    """
+    msgs = doc.get("messages") if isinstance(doc, dict) else None
+    if not isinstance(msgs, list) or not msgs:
+        return ()
+    parts = []
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        parts.append(str(m.get("role", "")))
+        content = m.get("content")
+        parts.append(content if isinstance(content, str) else json.dumps(content, sort_keys=True))
+    return token_ids("\n".join(parts))
+
+
+class ReplicaPrefix:
+    """What one replica has already prefilled: a trie over the token ids it has served."""
+
+    def __init__(self, index, name=""):
+        self.index = index
+        self.name = name
+        self.root = {}
+        self.served = 0
+
+    def remember(self, tokens):
+        node = self.root
+        for t in tokens:
+            node = node.setdefault(t, {})
+        self.served += 1
+
+    def match(self, tokens):
+        """Length of the longest prefix of `tokens` this replica already holds."""
+        node, n = self.root, 0
+        for t in tokens:
+            nxt = node.get(t)
+            if nxt is None:
+                break
+            node, n = nxt, n + 1
+        return n
+
+
+class PrefixRouter:
+    """Longest-prefix-first assignment over N replicas (one replica per GPU).
+
+    assign(tokens, load=None) -> (replica index, matched prefix length). Ties are broken by the lowest in-flight
+    count when `load` is given (a list, one entry per replica), and always by the lowest index last, so the choice is
+    a pure function of its arguments and the recorded state.
+    """
+
+    def __init__(self, replicas):
+        self.replicas = [ReplicaPrefix(i, str(name)) for i, name in enumerate(replicas)]
+
+    def __len__(self):
+        return len(self.replicas)
+
+    def assign(self, tokens, load=None):
+        if not self.replicas:
+            return -1, 0
+        if load is not None and len(load) != len(self.replicas):
+            raise ValueError("load must have one entry per replica")
+        best_index, best_matched, best_key = -1, 0, None
+        for r in self.replicas:
+            matched = r.match(tokens)
+            key = (matched, -(load[r.index] if load is not None else 0), -r.index)
+            if best_key is None or key > best_key:
+                best_key, best_index, best_matched = key, r.index, matched
+        return best_index, best_matched
+
+    def record(self, index, tokens):
+        if 0 <= index < len(self.replicas):
+            self.replicas[index].remember(tokens)
+
+    def route(self, doc, load=None):
+        tokens = request_prefix(doc)
+        index, matched = self.assign(tokens, load)
+        self.record(index, tokens)
+        return index, matched
+
+    def stats(self):
+        return [{"index": r.index, "name": r.name, "served": r.served} for r in self.replicas]
+
+
+def selftest():
+    """Offline proof of the prefix router: no socket, no worker, no filesystem."""
+    failures = []
+
+    def check(ok, what):
+        if not ok:
+            failures.append(what)
+
+    def chat(*turns):
+        msgs = []
+        for role, text in turns:
+            msgs.append({"role": role, "content": text})
+        return {"messages": msgs}
+
+    r = PrefixRouter(["http://a", "http://b", "http://c"])
+    check(len(r) == 3, "three replicas")
+
+    # A fresh prompt has no match anywhere and goes to replica 0 every time (deterministic tie-break).
+    first = chat(("user", "explain the placement planner"))
+    for _ in range(3):
+        check(PrefixRouter(["a", "b", "c"]).assign(request_prefix(first)) == (0, 0),
+              "empty state always picks replica 0")
+    r.route(first)
+    check(r.replicas[0].served == 1, "replica 0 recorded the first request")
+
+    # The same request again: replica 0 holds the whole prefix.
+    idx, matched = r.assign(request_prefix(first))
+    check(idx == 0 and matched == len(request_prefix(first)), "full prefix hit on replica 0")
+
+    # A strict extension of a prompt only replica 1 has seen matches longer there than on replica 0.
+    other = chat(("system", "you are a kernel engineer"), ("user", "how do I split 16 K groups"))
+    r.record(1, request_prefix(other))
+    longer = dict(other, messages=other["messages"] + [{"role": "user", "content": "and 48 V heads?"}])
+    idx, matched = r.assign(request_prefix(longer))
+    check(idx == 1, "longest prefix wins over the tie-break")
+    check(matched == len(request_prefix(other)), "the whole previous prompt matched")
+
+    # Deterministic across identical, independently built routers fed the same stream.
+    stream = [first, other, longer, chat(("user", "unrelated question"))]
+    a, b = PrefixRouter(["a", "b", "c"]), PrefixRouter(["a", "b", "c"])
+    seq_a = [a.route(d) for d in stream]
+    seq_b = [b.route(d) for d in stream]
+    check(seq_a == seq_b, "same stream, same assignments")
+
+    # Load tie-break: with equal prefixes the emptier replica wins; "explain the placement planner" now matches
+    # replica 0 only, so use two replicas that both hold it.
+    r2 = PrefixRouter(["a", "b"])
+    p = request_prefix(first)
+    r2.record(0, p)
+    r2.record(1, p)
+    check(r2.assign(p) == (0, len(p)), "equal prefixes fall to the lowest index")
+    check(r2.assign(p, load=[5, 0]) == (1, len(p)), "equal prefixes fall to the least loaded replica")
+    check(r2.assign(p, load=[0, 5]) == (0, len(p)), "and back when the load flips")
+
+    # A shared boilerplate system prompt matches for every conversation, and the request still lands on the replica
+    # that has gone furthest down that prefix.
+    boiler = ("system", "Answer in terse engineering prose.")
+    r3 = PrefixRouter(["a", "b"])
+    r3.record(0, request_prefix(chat(boiler, ("user", "one"))))
+    r3.record(1, request_prefix(chat(boiler, ("user", "two"), ("assistant", "ok"), ("user", "three"))))
+    idx, _ = r3.assign(request_prefix(chat(boiler, ("user", "two"), ("assistant", "ok"), ("user", "four"))))
+    check(idx == 1, "shared system prompt does not hide the deeper match")
+
+    if failures:
+        for what in failures:
+            print("FAIL " + what)
+        print("swarm_router --selftest: %d failure(s)" % len(failures))
+        return 1
+    print("swarm_router --selftest: prefix affinity over DP=N replicas OK (deterministic, offline)")
+    return 0
 
 
 def make_handler(pool, args):
@@ -347,6 +533,9 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--selftest" in argv:  # offline proof of the prefix router; needs no worker, no socket
+        return selftest()
     args = parse_args(argv)
     r = Router(args).start()
     print("swarm_router listening on %s (port %d), %d workers" % (args.listen, r.port, len(args.worker)), flush=True)

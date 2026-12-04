@@ -1176,6 +1176,243 @@ std::vector<TensorPlanDecision> VramBudgetPlanner::plan_roofline_knapsack(const 
 }
 
 // =================================================================================================
+// Role + disk-format routing
+// =================================================================================================
+namespace {
+
+const char* role_text(TensorRole r) {
+    switch (r) {
+        case TensorRole::DenseProj: return "DenseProj";
+        case TensorRole::SharedExpert: return "SharedExpert";
+        case TensorRole::VocabHead: return "VocabHead";
+        case TensorRole::MtpDraft: return "MtpDraft";
+        case TensorRole::RoutedMoE: return "RoutedMoE";
+        case TensorRole::Other: return "Other";
+    }
+    return "Other";
+}
+
+double disk_bpw(DiskQuantType t) {
+    const GgmlTypeTraits tr = ggml_type_traits(static_cast<uint32_t>(t));
+    return tr.block_elems ? 8.0 * static_cast<double>(tr.block_bytes) / static_cast<double>(tr.block_elems) : 0.0;
+}
+
+// True when iq_block_segments partitions the block exactly once: the plane split then only moves
+// bytes, so VJ_IQ_PACKED holds the disk tensor bit for bit.
+bool iq_plane_split_exact(DiskQuantType t) {
+    const GgmlTypeTraits tr = ggml_type_traits(static_cast<uint32_t>(t));
+    if (tr.block_bytes == 0) return false;
+    std::vector<IqSegment> segs = iq_block_segments(t);
+    std::sort(segs.begin(), segs.end(),
+              [](const IqSegment& a, const IqSegment& b) { return a.offset < b.offset; });
+    uint32_t expect = 0;
+    for (const IqSegment& s : segs) {
+        if (s.bytes == 0 || s.offset != expect) return false;
+        expect = static_cast<uint32_t>(s.offset + s.bytes);
+    }
+    return expect == tr.block_bytes;
+}
+
+} // namespace
+
+bool native_represents_losslessly(NativeFormat fmt, DiskQuantType disk) {
+    switch (fmt) {
+        case NativeFormat::VJ_Q8_DP4A:
+            return disk == DiskQuantType::Q8_0 || disk == DiskQuantType::Q2_0;
+        case NativeFormat::VJ_Q4_DOT8:
+            return disk == DiskQuantType::Q4_0 || disk == DiskQuantType::Q2_0;
+        case NativeFormat::VJ_IQ_PACKED:
+            return iq_plane_split_exact(disk);
+        case NativeFormat::VJ_Q4_A8:
+        case NativeFormat::VJ_Q2_DOT8:
+        case NativeFormat::VJ_Q3_DOT8:
+            return false;
+    }
+    return false;
+}
+
+RouteDecision route_native_format(const RouteRequest& req) {
+    RouteDecision d;
+    const char* disk_name = ggml_type_name(static_cast<uint32_t>(req.disk));
+    const GgmlTypeTraits tr = ggml_type_traits(static_cast<uint32_t>(req.disk));
+    const FormatInfo* dec = DecoderRegistry::instance().find(req.disk);
+
+    if (!tr.block_elems || !dec) {
+        d.reason = std::string("refused: ") + disk_name +
+                   " has no CPU block decoder, so no native image can be built, verified or scale-guarded from it";
+        return d;
+    }
+    if (req.rows == 0 || req.cols == 0) {
+        d.reason = std::string("refused: ") + disk_name + " has an empty shape";
+        return d;
+    }
+    if (req.cols % 32u != 0 || req.cols % tr.block_elems != 0) {
+        d.reason = std::string("refused: ") + disk_name + " row of " + std::to_string(req.cols) +
+                   " values is not a multiple of the 32-value quant block and the " +
+                   std::to_string(tr.block_elems) + "-value disk block";
+        return d;
+    }
+    if (req.role == TensorRole::Other) {
+        d.reason = "refused: role Other (norms, gates, small vectors) stays F32/F16 on device; "
+                   "there is no native projection format to route it to";
+        return d;
+    }
+
+    std::vector<NativeFormat> ladder;
+    if (req.role == TensorRole::RoutedMoE) {
+        ladder = {NativeFormat::VJ_Q4_DOT8, NativeFormat::VJ_IQ_PACKED};
+    } else {
+        ladder.push_back(NativeFormat::VJ_Q8_DP4A);
+    }
+
+    const bool unbounded = req.vram_budget_bytes == 0;
+    std::string dropped;
+    for (NativeFormat f : ladder) {
+        const bool lossless = native_represents_losslessly(f, req.disk);
+        const uint64_t bytes = VramBudgetPlanner::estimate_bytes(f, req.disk, req.rows, req.cols);
+        const char* fmt_name = native_format_name(f);
+        if (req.require_lossless && !lossless) {
+            dropped += std::string(dropped.empty() ? "" : "; ") + fmt_name + " would requantise " + disk_name +
+                       " (no lossless transcode exists)";
+            continue;
+        }
+        if (!unbounded && bytes > req.vram_budget_bytes) {
+            dropped += std::string(dropped.empty() ? "" : "; ") + fmt_name + " needs " + std::to_string(bytes) +
+                       " B of a " + std::to_string(req.vram_budget_bytes) + " B budget";
+            continue;
+        }
+        const double tgt_bpw = f == NativeFormat::VJ_IQ_PACKED
+                                   ? disk_bpw(req.disk)
+                                   : (f == NativeFormat::VJ_Q8_DP4A ? 8.5 : 4.5);
+        char bpw_text[32];
+        std::snprintf(bpw_text, sizeof bpw_text, "%.2f bpw", tgt_bpw);
+        d.status = RouteStatus::Routed;
+        d.format = f;
+        d.lossless = lossless;
+        d.vram_bytes = bytes;
+        d.fits_budget = true;
+        d.reason = std::string(role_text(req.role)) + " + " + disk_name + " -> " + fmt_name + " (" +
+                   bpw_text + (lossless ? ", lossless" : ", requantisation") + ", " +
+                   std::to_string(bytes) + " B" +
+                   (unbounded ? ", no budget cap)" : ", fits the " + std::to_string(req.vram_budget_bytes) + " B budget)");
+        return d;
+    }
+
+    d.reason = std::string("refused: ") + role_text(req.role) + " + " + disk_name + " -> " +
+               (dropped.empty() ? std::string("no candidate format") : dropped);
+    if (req.require_lossless)
+        d.reason += ". No lossless target binds this pair: keep the disk encoding off-device or allow the requantisation.";
+    return d;
+}
+
+// =================================================================================================
+// Load-time NaN-scale guard
+// =================================================================================================
+namespace {
+
+inline bool fp16_nonfinite(uint16_t h) { return (h & 0x7C00u) == 0x7C00u; }
+
+} // namespace
+
+std::string ScaleGuardReport::describe() const {
+    const std::string head = "tensor " + (tensor.empty() ? std::string("<unnamed>") : tensor) + " (role " +
+                             role_text(role) + "): ";
+    if (poisoned_words == 0)
+        return head + std::to_string(words_scanned) + " scale words scanned, all finite";
+    return head + std::to_string(poisoned_words) + " of " + std::to_string(words_scanned) +
+           " scale words non-finite, zeroed";
+}
+
+uint64_t guard_fp16_scales(uint16_t* words, uint64_t count, ScaleGuardReport* report) {
+    uint64_t zeroed = 0;
+    if (words) {
+        for (uint64_t i = 0; i < count; ++i) {
+            if (!fp16_nonfinite(words[i])) continue;
+            words[i] = 0;
+            ++zeroed;
+        }
+    }
+    if (report) {
+        report->words_scanned += count;
+        report->poisoned_words += zeroed;
+        report->zeroed_words += zeroed;
+    }
+    return zeroed;
+}
+
+uint64_t guard_fp16_scale_pairs(uint32_t* words, uint64_t count, ScaleGuardReport* report) {
+    uint64_t zeroed = 0;
+    if (words) {
+        for (uint64_t i = 0; i < count; ++i) {
+            const uint16_t lo = static_cast<uint16_t>(words[i] & 0xFFFFu);
+            const uint16_t hi = static_cast<uint16_t>(words[i] >> 16);
+            if (!fp16_nonfinite(lo) && !fp16_nonfinite(hi)) continue;
+            words[i] = 0;
+            ++zeroed;
+        }
+    }
+    if (report) {
+        report->words_scanned += count;
+        report->poisoned_words += zeroed;
+        report->zeroed_words += zeroed;
+    }
+    return zeroed;
+}
+
+uint64_t guard_fp16_scales_strided(uint8_t* base, uint64_t count, uint64_t stride, ScaleGuardReport* report) {
+    uint64_t zeroed = 0;
+    if (base && stride >= 2) {
+        for (uint64_t i = 0; i < count; ++i) {
+            uint8_t* w = base + i * stride;
+            uint16_t h = 0;
+            std::memcpy(&h, w, sizeof h);
+            if (!fp16_nonfinite(h)) continue;
+            h = 0;
+            std::memcpy(w, &h, sizeof h);
+            ++zeroed;
+        }
+    }
+    if (report) {
+        report->words_scanned += count;
+        report->poisoned_words += zeroed;
+        report->zeroed_words += zeroed;
+    }
+    return zeroed;
+}
+
+ScaleGuardReport guard_scales(PackedVjQ8& t, TensorRole role, const std::string& tensor) {
+    ScaleGuardReport r;
+    r.tensor = tensor;
+    r.role = role;
+    if (!t.ds.empty()) guard_fp16_scales(t.ds.data(), t.ds.size(), &r);
+    return r;
+}
+
+ScaleGuardReport guard_scales(PackedVjQ4Dot8& t, TensorRole role, const std::string& tensor) {
+    ScaleGuardReport r;
+    r.tensor = tensor;
+    r.role = role;
+    if (!t.ds.empty()) guard_fp16_scales(t.ds.data(), t.ds.size(), &r);
+    return r;
+}
+
+ScaleGuardReport guard_scales(PackedVjQ4A8& t, TensorRole role, const std::string& tensor) {
+    ScaleGuardReport r;
+    r.tensor = tensor;
+    r.role = role;
+    if (!t.dm.empty()) guard_fp16_scale_pairs(t.dm.data(), t.dm.size(), &r);
+    return r;
+}
+
+ScaleGuardReport guard_scales(PackedVjSub4& t, TensorRole role, const std::string& tensor) {
+    ScaleGuardReport r;
+    r.tensor = tensor;
+    r.role = role;
+    if (!t.dm.empty()) guard_fp16_scale_pairs(t.dm.data(), t.dm.size(), &r);
+    return r;
+}
+
+// =================================================================================================
 // TCC L2 anti-camping
 // =================================================================================================
 TccRowLayout select_tcc_layout(uint32_t raw_row_bytes) {

@@ -39,6 +39,9 @@ struct NativeTensor {
     // VJ_Q4_DOT8 device image: rows x qs_layout.stride_bytes (codes), then rows x ds_layout.stride_bytes (FP16 d).
     TccRowLayout qs_layout, ds_layout;
     std::vector<uint8_t> device_image;
+    // Load-time NaN-scale guard result for this tensor (guard_native_tensor below). Empty tensor name
+    // means the guard ran without one; a loader overwrites it with the artifact's tensor name.
+    ScaleGuardReport scale_guard;
     uint64_t device_bytes() const;   // bytes uploaded to VRAM (padding included)
     uint64_t payload_bytes() const;  // bytes actually read per full pass (padding excluded)
 };
@@ -60,8 +63,11 @@ public:
     const UnpackerHook* find(DiskQuantType t) const;
     std::vector<UnpackerHook> hooks() const;  // ascending ggml id
     // Validates (cols block-aligned, src_bytes == rows * row_bytes, rows/cols non-zero) and converts.
+    // The trailing role / tensor name are report metadata for the NaN-scale guard; the scrub itself does
+    // not depend on them, so existing callers keep working unchanged.
     bool convert(DiskQuantType t, const void* src, size_t src_bytes, uint32_t rows, uint32_t cols,
-                 NativeTensor& out, std::string* err = nullptr) const;
+                 NativeTensor& out, std::string* err = nullptr, TensorRole role = TensorRole::DenseProj,
+                 const std::string* tensor_name = nullptr) const;
 
 private:
     UnpackerRegistry();
@@ -81,6 +87,14 @@ bool convert_iq_packed(DiskQuantType disk, const uint8_t* src, uint32_t rows, ui
 void build_q4_dot8_device_image(NativeTensor& t);
 // FP32 [rows * cols] of a native tensor; Q4_DOT8 is read back through the skewed device image.
 bool dequantize_native(const NativeTensor& t, std::vector<float>& out);
+
+// Load-time NaN-scale guard for a converted tensor: scrubs the packed scale plane that matches the
+// native format, stamps the report onto `t.scale_guard` and returns it. Call once per tensor before
+// upload; a poisoned block then dequantises to zero instead of turning its whole activation row into
+// NaN. `role` and `tensor_name` travel with the report (the scrub itself does not depend on them).
+// UnpackerRegistry::convert already calls this, so a caller that converts through the registry gets
+// the guard without doing anything; a loader that builds tensors itself calls it explicitly.
+ScaleGuardReport guard_native_tensor(NativeTensor& t, TensorRole role, const std::string& tensor_name);
 
 double disk_bits_per_weight(DiskQuantType t);                // block bytes * 8 / block elems (0 if unknown)
 double native_bits_per_weight(NativeFormat f, DiskQuantType disk);  // payload bpw (IQ_PACKED = disk bpw)

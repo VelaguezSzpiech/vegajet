@@ -23,6 +23,8 @@
 // Pure functions on caller-owned float32 buffers; no GPU, no file I/O.
 #pragma once
 
+#include "core/spec_engine.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -180,5 +182,11 @@ LayerDivergence first_layer_divergence(const float* engine, const float* referen
                                        double tol);
 
 double rel_l2(const float* a, const float* b, int n);  // ||a - b|| / max(||b||, 1e-30)
+
+// ---- 5. registered drafter kind --------------------------------------------------------------------------------
+// DFlash2 / DFly2 are the same block-diffusion route, registered under two names. The engine caps a block at
+// the verify ring (kMaxDraftTokens drafts on a recurrent target); B = 8 in the parity gate above is the
+// reference drafter's block size, not an engine limit.
+spec::DrafterKindSpec block_diffusion_kind_spec(bool dfly2 = false);
 
 }  // namespace vegajet::dflash_host

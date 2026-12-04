@@ -293,6 +293,65 @@ int extract_backend_option(std::vector<std::string>& args, std::string& spec, bo
     return 0;
 }
 
+// -------------------------------------------------------------------------------------------------
+// Unified executor call site.
+//
+// "run" and "serve" must reach the engine through one entry and must never branch on a model name:
+// what an artifact admits is decided by ops/universal_support (a refusal before any allocation), and
+// how it runs is decided by the executor. Both front ends therefore go through this function.
+//
+// The executor itself is owned by the runtime workers and is not in this tree yet, so the call below is
+// compiled only when the build defines VJ_HAVE_UNIFIED_EXECUTOR. The contract it needs is exactly:
+//
+//   namespace vegajet::universal {
+//   struct ExecutorOptions { std::string artifact; uint32_t tp = 0; uint32_t ctx = 0; bool serve = false; };
+//   class Executor {
+//       bool ok() const;                         // false: the support gate refused; nothing was allocated
+//       const Refusal& refusal() const;          // tensor / op / shape of that refusal
+//       serve::GenerateFn generate_fn();         // the one token path run and serve both consume
+//   };
+//   std::unique_ptr<Executor> open_executor(const ExecutorOptions&, std::string* err);
+//   }
+//
+// and, for the front ends to hand that token path over instead of building their own:
+//
+//   int cli::run_serve_with(const std::vector<std::string>&, const gpusel::Selection&, serve::GenerateFn);
+//   int cli::run_bench_with(const std::string& cmd, const std::vector<std::string>&, serve::GenerateFn);
+//
+// Without the header both commands keep their current path, so this file never guesses at an API that
+// has not landed.
+int run_unified_command(const std::string& cmd, std::vector<std::string>& args,
+                        const vegajet::gpusel::Selection& gpus) {
+#if defined(VJ_HAVE_UNIFIED_EXECUTOR)
+    vegajet::universal::ExecutorOptions opt;
+    for (const auto& a : args) {  // the first non-option argument is the artifact, as both commands document
+        if (!a.empty() && a[0] != '-') {
+            opt.artifact = a;
+            break;
+        }
+    }
+    opt.serve = cmd == "serve";
+    std::string err;
+    const auto exec = vegajet::universal::open_executor(opt, &err);
+    if (!exec) {
+        vegajet::log(vegajet::LogLevel::Error, std::string("VJ_UNIFIED: ") + err);
+        return 1;
+    }
+    if (!exec->ok()) {  // refused before allocation: name the tensor, the op and the shape
+        vegajet::log(vegajet::LogLevel::Error, exec->refusal().describe());
+        return 1;
+    }
+    return cmd == "serve" ? vegajet::cli::run_serve_with(args, gpus, exec->generate_fn())
+                          : vegajet::cli::run_bench_with(cmd, args, exec->generate_fn());
+#else
+    if (cmd == "serve") {
+        vegajet::ornith::register_ornith_serve_engine();
+        return vegajet::cli::run_serve(args, gpus);
+    }
+    return vegajet::cli::run_bench(cmd, args);
+#endif
+}
+
 } // namespace
 
 int run_cli(int argc, char** argv) {
@@ -392,8 +451,11 @@ int run_cli(int argc, char** argv) {
         return vegajet::cli::run_bench("bench", args);
     }
 
-    if (cmd == "bench" || cmd == "run") {
+    if (cmd == "bench") {  // the bench harness drives the engine itself; it is not a front end
         return vegajet::cli::run_bench(cmd, args);
+    }
+    if (cmd == "run") {
+        return run_unified_command(cmd, args, gpus);
     }
 
     if (cmd == "soak") {
@@ -404,8 +466,7 @@ int run_cli(int argc, char** argv) {
         return run_doctor(args, argv[0]);
     }
 
-    vegajet::ornith::register_ornith_serve_engine();
-    return vegajet::cli::run_serve(args, gpus);
+    return run_unified_command(cmd, args, gpus);
 }
 int main(int argc, char** argv) {
     try { return run_cli(argc, argv); }

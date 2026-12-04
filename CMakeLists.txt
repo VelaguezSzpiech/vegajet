@@ -211,8 +211,14 @@ if(NOT VEGAJET_CPU_ONLY)
     vj_add_hsaco(vj_kv_flash_ops       ops/kernels/vj_kv_flash_ops.hiph -Wno-pragma-once-outside-header -x hip)
     vj_add_hsaco(vj_ssm_neumann_ops    ops/kernels/vj_ssm_neumann_ops.hiph -Wno-pragma-once-outside-header -x hip)
     vj_add_hsaco(vegajet_megakernel_vm ops/kernels/vegajet_megakernel_vm.hip)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/universal_draft/ops/vj_universal_vm.hip")
-        vj_add_hsaco(vj_universal_vm   universal_draft/ops/vj_universal_vm.hip)
+    # Promoted out of universal_draft/: this is the copy that carries the descriptor-validity fixes and
+    # the one every consumer below must build. Registering the draft copy here shipped a stale kernel
+    # whose invalid-geometry guards reported success. The target name is unchanged because
+    # ${VEGAJET_HSACO_DIR}/vj_universal_vm.hsaco is referenced by the VM test runner and lane files.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_universal_vm.hip")
+        vj_add_hsaco(vj_universal_vm   ops/kernels/vj_universal_vm.hip)
+    else()
+        message(WARNING "ops/kernels/vj_universal_vm.hip is missing: the universal VM target cannot be registered")
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_ornith_ar.hip")
         vj_add_hsaco(vj_ornith_ar      ops/kernels/vj_ornith_ar.hip)

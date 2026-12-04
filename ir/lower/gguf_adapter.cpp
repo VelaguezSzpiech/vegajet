@@ -83,10 +83,53 @@ void unpermute(TensorSource& t, uint32_t heads, uint32_t dim) {
     t.type=0; t.bytes.resize(out.size()*sizeof(float));
     std::memcpy(t.bytes.data(), out.data(), t.bytes.size());
 }
+bool layer_role(const std::string& name, uint32_t* index, std::string* role) {
+    if (name.compare(0, 4, "blk.") != 0) return false;
+    size_t i = 4; uint64_t value = 0;
+    while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+        value = value * 10 + static_cast<uint64_t>(name[i] - '0');
+        if (value > UINT32_MAX) return false;
+        ++i;
+    }
+    if (i == 4 || i >= name.size() || name[i] != '.') return false;
+    *index = static_cast<uint32_t>(value);
+    *role = name.substr(i);
+    return true;
+}
+bool ends_with(const std::string& text, const std::string& suffix) {
+    return text.size() >= suffix.size() &&
+           text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+bool mentions(const std::string& text, const char* needle) {
+    return text.find(needle) != std::string::npos;
+}
+// The lowering must speak exactly the vocabulary its capability set asks for: one mixer per
+// layer of the expected kind, and a router iff the artifact routes experts. No model name is
+// consulted here either; a disagreement is a lowering bug, not an accepted variation.
+void check_layer_vocabulary(const Graph& g, const ArtifactCaps& caps) {
+    for (uint32_t l = 0; l < caps.layers.size(); ++l) {
+        const LayerShape& shape = caps.layers[l];
+        const OpKind expected = shape.recurrent_mixer
+                                    ? OpKind::SSMRecurrence
+                                    : (shape.latent_attention ? OpKind::AttentionMLA : OpKind::AttentionGQA);
+        size_t mixers = 0, routers = 0;
+        for (const auto& n : g.nodes) {
+            if (n.layer != static_cast<int32_t>(l)) continue;
+            if (n.kind == OpKind::AttentionGQA || n.kind == OpKind::AttentionMLA ||
+                n.kind == OpKind::SSMRecurrence) {
+                ++mixers;
+                if (n.kind != expected) fail("layer " + std::to_string(l) + " lowered a mixer that its capabilities do not select");
+            }
+            if (n.kind == OpKind::MoERouter) ++routers;
+        }
+        if (mixers != 1) fail("layer " + std::to_string(l) + " must lower exactly one mixer op");
+        if (routers != (shape.routed_ffn ? 1u : 0u)) fail("layer " + std::to_string(l) + " router presence disagrees with its capabilities");
+    }
+}
 void split_experts(ModelDesc& m, const std::string& role, TensorSource t) {
     // Explicit GGUF fused convention: [expert,2*intermediate,hidden], alternating
     // gate/up rows. Current llama.cpp exports separate tensors; support both.
-    if (m.config.model_type!="gpt_oss") fail("fused gate/up convention is supported only for GPT-OSS");
+    if (!m.config.num_local_experts) fail("fused gate/up convention requires routed experts");
     const bool bias = role.size() >= 5 && role.substr(role.size()-5) == ".bias";
     const auto& c=m.config; const uint64_t f=c.intermediate_size, h=bias ? 1 : c.hidden_size;
     const std::vector<uint64_t> shape = bias ? std::vector<uint64_t>{c.num_local_experts,2*f}
@@ -104,6 +147,35 @@ void split_experts(ModelDesc& m, const std::string& role, TensorSource t) {
     }
 }
 } // namespace
+ArtifactCaps caps_from_tensors(const std::vector<std::string>& names, uint32_t layers, bool routed,
+                               bool converter_permutes_qk) {
+    ArtifactCaps caps;
+    caps.adjacent_pair_rope = converter_permutes_qk;
+    caps.layers.assign(layers, LayerShape{});
+    for (const auto& name : names) {
+        uint32_t index = 0; std::string role;
+        const bool layered = layer_role(name, &index, &role);
+        const std::string& text = layered ? role : name;
+        if (ends_with(text, ".attn_q.bias") || ends_with(text, ".attn_k.bias")) caps.attention_bias = true;
+        if (mentions(text, ".attn_sinks")) {
+            caps.attention_sinks = true;
+        }
+        if (mentions(text, ".attn_post_norm.")) caps.post_norm_alias = true;
+        if (mentions(text, "ffn_gate_up_exps")) caps.fused_expert_gate_up = true;
+        if (!layered || index >= layers) continue;
+        LayerShape& shape = caps.layers[index];
+        if (mentions(text, "linear_attn") || mentions(text, "gated_delta") || mentions(text, "conv1d"))
+            shape.recurrent_mixer = true;
+        if (mentions(text, "kv_a_proj") || mentions(text, "kv_b_proj")) shape.latent_attention = true;
+        if (mentions(text, "attn_q_norm") || mentions(text, "q_norm")) shape.qk_norm = true;
+        if (mentions(text, "gate_exps") || mentions(text, "down_exps")) shape.routed_ffn = true;
+        if (mentions(text, "shared_expert")) shape.shared_expert = true;
+        if (mentions(text, "attn_sinks")) shape.attention_sinks = true;
+        if (routed) shape.routed_ffn = true;
+    }
+    // Sliding windows are metadata, not tensors: the loader fills them in from its schedule.
+    return caps;
+}
 ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
     const uint32_t endian=1;
     if (*reinterpret_cast<const uint8_t*>(&endian) != 1) fail("only little-endian hosts are supported");
@@ -127,8 +199,9 @@ ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
     if (auto v=f.find("general.alignment"); v && !integer(v->type)) fail("general.alignment must be integer");
     if (auto v=f.find("split.no"); v && uint_value(*v,"split.no")!=0) fail("nonzero split index");
     Meta md{f,arch+".",{}}; ModelDesc m; auto& c=m.config;
-    c.model_type=arch=="qwen3moe" ? "qwen3_moe" : arch=="gpt-oss" ? "gpt_oss" : arch;
-    c.qk_norm=arch=="qwen3moe"; c.attention_bias=arch=="qwen2" || arch=="gpt-oss";
+    // The architecture string is a gate (above) and a metadata prefix (md), never a dispatch
+    // key. Every semantic decision below comes from the capability set read off tensor roles;
+    // model_type is a label for the validator in ir/lower/model.cpp, nothing else.
     c.hidden_size=md.u("embedding_length",0,true); c.num_hidden_layers=md.u("block_count",0,true);
     c.num_attention_heads=md.u("attention.head_count",0,true); c.num_key_value_heads=md.u("attention.head_count_kv",c.num_attention_heads);
     if (!c.num_attention_heads || !c.hidden_size || c.hidden_size%c.num_attention_heads) fail("invalid hidden/head count");
@@ -137,7 +210,24 @@ ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
     if (md.u("attention.value_length",c.head_dim)!=c.head_dim) fail("different key/value head lengths unsupported");
     if (!md.flag("attention.causal",true)) fail("noncausal attention unsupported");
     c.num_local_experts=md.u("expert_count",0); c.num_experts_per_tok=md.u("expert_used_count",0);
-    if (c.model_type=="llama" && c.num_local_experts) c.model_type="mixtral";
+    // Capability set first, label second: the label only has to stay consistent with what the
+    // metadata and the tensor roles already say.
+    std::vector<std::string> tensor_names;
+    tensor_names.reserve(f.tensors().size());
+    for (const auto& t:f.tensors()) tensor_names.push_back(t.name);
+    ArtifactCaps caps=caps_from_tensors(tensor_names,c.num_hidden_layers,c.num_local_experts!=0,
+                                        arch=="llama");
+    // Clamped SwiGLU keys off the artifact's own metadata, not its name.
+    const bool oss=caps.attention_sinks && caps.post_norm_alias;
+    if (oss && md.get("swiglu_clamp")) caps.clamped_swiglu=true;
+    // QK norm is per layer in the capability set but one flag in the reference lowering, so a
+    // mixed schedule is refused rather than silently flattened.
+    for (uint32_t l=1;l<c.num_hidden_layers;++l)
+        if (caps.layers[l].qk_norm!=caps.layers[0].qk_norm) fail("mixed per-layer QK-norm schedule is unsupported");
+    c.model_type=oss ? "gpt_oss"
+                : c.num_local_experts ? (caps.layers[0].qk_norm ? "qwen3_moe" : "mixtral")
+                                      : (caps.attention_bias ? "qwen2" : "llama");
+    c.qk_norm=caps.layers[0].qk_norm; c.attention_bias=caps.attention_bias;
     c.intermediate_size=md.u("expert_feed_forward_length",0);
     const uint32_t ff=md.u("feed_forward_length",0);
     if (!c.intermediate_size) c.intermediate_size=ff;
@@ -145,8 +235,8 @@ ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
     c.norm_topk_prob=md.flag("expert_weights_norm",true);
     if (md.number("expert_weights_scale",1)!=1) fail("scaled router weights unsupported");
     c.rms_norm_eps=md.number("attention.layer_norm_rms_epsilon",1e-5f);
-    if (c.model_type=="gpt_oss") c.activation.limit=md.number("swiglu_clamp",7);
-    c.rope_theta=md.number("rope.freq_base",c.model_type=="gpt_oss" ? 150000.f : 10000.f);
+    if (caps.clamped_swiglu) c.activation.limit=md.number("swiglu_clamp",7);
+    c.rope_theta=md.number("rope.freq_base",oss ? 150000.f : 10000.f);
     const uint32_t rotary_dim=md.u("rope.dimension_count",c.head_dim);
     if (rotary_dim!=c.head_dim) fail("partial rotary dimensions unsupported by family lowering");
     c.rope_scaling=md.text("rope.scaling.type","none");
@@ -176,8 +266,9 @@ ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
     const uint32_t declared_vocab=md.u("vocab_size",0);
     c.sliding_window=md.u("attention.sliding_window",0);
     c.sliding_layers.assign(c.num_hidden_layers,c.sliding_window!=0);
-    if (c.model_type=="gpt_oss") {
-        if (!c.sliding_window) fail("GPT-OSS requires attention.sliding_window");
+    if (oss) {
+        if (!c.sliding_window) fail("clamped-SwiGLU artifacts require attention.sliding_window");
+        // Reference schedule of that family: full and windowed layers alternate.
         for (uint32_t i=0;i<c.num_hidden_layers;++i) c.sliding_layers[i]=(i%2==0);
     }
     if (auto v=md.get("attention.sliding_window_pattern")) {
@@ -222,14 +313,19 @@ ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
         if (metadata_count!=f.keys().size()) fail("duplicate metadata key");
         t.bytes.resize(static_cast<size_t>(tensor.n_bytes())); std::memcpy(t.bytes.data(),data,t.bytes.size());
         auto name=tensor.name;
-        if (c.model_type=="gpt_oss") {
+        // On-disk role spellings are normalized here, keyed on the capability the tensor itself
+        // proves, so the lowering only ever sees one name per role.
+        if (caps.post_norm_alias) {
             const auto post=name.find(".attn_post_norm.");
             if (post!=std::string::npos) name.replace(post,std::string(".attn_post_norm.").size(),".ffn_norm.");
+        }
+        if (caps.attention_sinks) {
             const std::string sink=".attn_sinks.weight";
             if (name.size()>=sink.size() && name.compare(name.size()-sink.size(),sink.size(),sink)==0)
                 name.resize(name.size()-std::string(".weight").size());
         }
-        if (name.find("ffn_gate_up_exps.")!=std::string::npos) fused.emplace_back(name,std::move(t));
+        if (caps.fused_expert_gate_up && name.find("ffn_gate_up_exps.")!=std::string::npos)
+            fused.emplace_back(name,std::move(t));
         else if (!m.tensors.emplace(name,std::move(t)).second) fail("duplicate tensor: "+name);
     }
     for (auto& item:fused) split_experts(m,item.first,std::move(item.second));
@@ -256,8 +352,8 @@ ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
         r.short_factor=decode_tensor(shortf->second).f32; r.long_factor=decode_tensor(longf->second).f32;
         m.tensors.erase(shortf); m.tensors.erase(longf);
     }
-    if (c.model_type=="llama" || c.model_type=="mixtral") {
-        if (rotary_dim!=c.head_dim) fail("partial adjacent-pair Llama RoPE unsupported");
+    if (caps.adjacent_pair_rope) {
+        if (rotary_dim!=c.head_dim) fail("partial adjacent-pair RoPE unsupported");
         for (uint32_t l=0;l<c.num_hidden_layers;++l) for (const auto* suffix:{"weight","bias"}) {
             const auto prefix="blk."+std::to_string(l)+".attn_";
             for (const auto* qk:{"q.","k."}) {
@@ -266,9 +362,14 @@ ModelDesc load_gguf(const std::string& path, const GgufLoadOptions& options) {
             }
         }
     }
-    // Validate complete roles/config now, before returning a plausible-looking
-    // description. Sequence one bounds graph activation allocation.
-    (void)lower_model(m,1);
+    // Carry the metadata-derived layer schedule into the capability set so the vocabulary
+    // contract below sees the same window pattern the graph lowering used.
+    for (uint32_t i=0;i<c.num_hidden_layers;++i) caps.layers[i].sliding_window=c.sliding_layers[i];
+    // Validate complete roles/config now, before returning a plausible-looking description.
+    // Sequence one bounds graph activation allocation. The lowering must speak exactly the
+    // vocabulary the capability set selects: one path, checked instead of assumed.
+    const auto lowered=lower_model(m,1);
+    check_layer_vocabulary(lowered.graph,caps);
     return m;
 }
 } // namespace universal::lower

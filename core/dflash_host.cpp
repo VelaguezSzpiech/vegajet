@@ -423,4 +423,16 @@ LayerDivergence first_layer_divergence(const float* engine, const float* referen
     return r;
 }
 
+
+spec::DrafterKindSpec block_diffusion_kind_spec(bool dfly2) {
+    spec::DrafterKindSpec s;
+    s.name = dfly2 ? "dfly2" : "dflash2";
+    s.kind = spec::DrafterKind::kBlockDiffusion;
+    s.route = spec::DraftRoute::kDeviceChain;  // the block is drafted on the device, read back once
+    s.max_draft = spec::kMaxDraftTokens;       // B = 8 is the reference block; the verify ring caps M = 6
+    s.ops = nullptr;
+    s.owner = "core/dflash_host";
+    return s;
+}
+
 }  // namespace vegajet::dflash_host
