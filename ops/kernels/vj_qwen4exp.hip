@@ -1205,3 +1205,45 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_b(MoeBKA k) {
         }
     }
 }
+
+// ---- TP AllReduce over PEER_BAR_P2P mailboxes (FP32 wire, canonical rank order) -----------------------------------
+// One workgroup: x (this rank's partial, m rows of n floats, n % 4 == 0, m * n <= 16384) is pushed to every peer's
+// RX bank, the peer flags are raised to `epoch`, the local flags awaited (>= epoch: a fast peer may already have
+// raised the next epoch), then out = ((p0 + p1) + p2) [+ p3] in rank order on every rank, so all ranks hold the
+// bit-identical sum. The own partial is read from x, the peers' from the local RX banks.
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_tp_ar(TpArKA k) {
+    const uint32_t tid = threadIdx.x, n4 = (k.m * k.n) >> 2;
+    const float4* x4 = reinterpret_cast<const float4*>(k.x);
+    for (uint32_t i = tid; i < n4; i += 256u) {
+        const float4 v = x4[i];
+        for (uint32_t r = 0; r < k.nranks; ++r)
+            if (r != k.rank) reinterpret_cast<float4*>(k.tx[r])[i] = v;
+    }
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+    __threadfence_system();
+    __syncthreads();
+    if (tid == 0) {
+        for (uint32_t r = 0; r < k.nranks; ++r)
+            if (r != k.rank) __atomic_store_n(reinterpret_cast<uint32_t*>(k.pfl[r]), k.epoch, __ATOMIC_RELEASE);
+        for (uint32_t r = 0; r < k.nranks; ++r)
+            if (r != k.rank) {
+                const uint32_t* f = reinterpret_cast<const uint32_t*>(k.lfl[r]);
+                while (int32_t(__atomic_load_n(f, __ATOMIC_ACQUIRE) - k.epoch) < 0) __builtin_amdgcn_s_sleep(2);
+            }
+        __threadfence_system();
+    }
+    __syncthreads();
+    float4* o4 = reinterpret_cast<float4*>(k.out);
+    for (uint32_t i = tid; i < n4; i += 256u) {
+#pragma clang fp contract(off)
+        float4 a = k.rank == 0 ? x4[i] : reinterpret_cast<const float4*>(k.rx[0])[i];
+        for (uint32_t r = 1; r < k.nranks; ++r) {
+            const float4 b = r == k.rank ? x4[i] : reinterpret_cast<const float4*>(k.rx[r])[i];
+            a.x = a.x + b.x;
+            a.y = a.y + b.y;
+            a.z = a.z + b.z;
+            a.w = a.w + b.w;
+        }
+        o4[i] = a;
+    }
+}

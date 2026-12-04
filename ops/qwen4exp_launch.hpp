@@ -57,6 +57,8 @@ struct MoeBKA {
     uint64_t rl, ids, wts, xq, xd, gq, gd, uq, ud, g, u, gsq, gsd, usq, usd, gs, us;
     uint32_t E, ff, fs, ne, nu, m, routed_wgs, pad;
 };
+// vj_q4x_tp_ar: tx[r] = peer r's RX bank for this rank, rx[r] = this rank's RX bank written by r, pfl/lfl flags
+struct TpArKA { uint64_t x, out, tx[4], rx[4], pfl[4], lfl[4]; uint32_t n, m, epoch, rank, nranks, pad; };
 struct RouterKA { uint64_t logits, ids, weights; uint32_t n_expert, n_used; };  // grid = tokens
 struct SwigluKA { uint64_t g, u; uint32_t n, pad; uint64_t q8q, q8d; };  // q8q/q8d optional: flat q8 blocks of g
 struct MoeCombineKA { uint64_t d, weights, sd, sg, out; uint32_t E, n_used, m, pad; };

@@ -1328,6 +1328,94 @@ Runner::Pick Runner::mtp(const int32_t* tok, int64_t pos0, int n, bool chained) 
 } // namespace
 
 
+// ---- --tp-ar-test: standalone check of vj_q4x_tp_ar (no model): bit-identity across ranks + latency ---------------
+int run_tp_ar_test(const std::string& hsaco) {
+    if (hsaco.empty()) die("--tp-ar-test needs --hsaco DIR");
+    kfd::Runtime rt;
+    std::string err;
+    if (!rt.init(2.0, 64, &err)) die("KFD init: " + err);
+    const int ng = int(rt.num_gpus());
+    if (ng < 2) die("--tp-ar-test needs >= 2 GPUs");
+    if (rt.allreduce_transport() != kfd::AllReduceTransport::PeerBarP2P) die("AllReduce transport is not PEER_BAR_P2P");
+    const uint32_t n = 2048, mmax = 4;
+    std::vector<const kfd::LoadedKernel*> kar(ng);
+    std::vector<uint64_t> x(ng), out(ng);
+    std::vector<std::vector<float>> part(ng, std::vector<float>(size_t(mmax) * n));
+    for (int g = 0; g < ng; ++g) {
+        check(rt.load_hsaco(g, hsaco + "/vj_kfd_base.hsaco", &err), "load vj_kfd_base.hsaco");
+        check(rt.load_hsaco(g, hsaco + "/vj_qwen4exp.hsaco", &err), "load vj_qwen4exp.hsaco");
+        kar[g] = rt.get_kernel(g, "vj_q4x_tp_ar");
+        if (!kar[g]) die("vj_q4x_tp_ar missing");
+        x[g] = rt.vram_arena(g).alloc(uint64_t(mmax) * n * 4, 256);
+        out[g] = rt.vram_arena(g).alloc(uint64_t(mmax) * n * 4, 256);
+        uint64_t st = 0x9E3779B97F4A7C15ull * uint64_t(g + 1);
+        for (auto& v : part[g]) {  // mixed magnitudes so the rank order of the sum matters
+            st ^= st << 13; st ^= st >> 7; st ^= st << 17;
+            const float u = float(int64_t(st >> 40) - (1ll << 23)) / float(1 << 23);
+            v = u * std::ldexp(1.0f, int((st >> 8) % 24) - 12);
+        }
+        check(rt.upload_to_vram(g, x[g], part[g].data(), part[g].size() * 4), "upload partial");
+    }
+    uint32_t epoch = 0;
+    const uint32_t slot = 0;
+    auto enqueue = [&](uint32_t m) {
+        ++epoch;
+        for (int g = 0; g < ng; ++g) {
+            TpArKA a{};
+            a.x = x[g]; a.out = out[g]; a.n = n; a.m = m; a.epoch = epoch; a.rank = uint32_t(g); a.nranks = uint32_t(ng);
+            for (int r = 0; r < ng; ++r) {
+                if (r == g) continue;
+                a.tx[r] = rt.ar_rx_base_va(size_t(r), size_t(g)) + (epoch & 1u) * kfd::kArSlotBytes;
+                a.rx[r] = rt.ar_rx_base_va(size_t(g), size_t(r)) + (epoch & 1u) * kfd::kArSlotBytes;
+                a.pfl[r] = rt.ar_flag_va(size_t(r), size_t(g), slot);
+                a.lfl[r] = rt.ar_flag_va(size_t(g), size_t(r), slot);
+            }
+            check(rt.enqueue_kernel(g, *kar[g], 256, 1, 1, 256, 1, 1, &a, sizeof(a), true), "tp_ar");
+        }
+    };
+    auto run_all = [&]() {
+        for (int g = 0; g < ng; ++g) check(rt.submit_batch(g), "submit");
+        for (int g = 0; g < ng; ++g) check(rt.wait_idle(g), "wait");
+    };
+    int fails = 0;
+    for (uint32_t m : {1u, 2u, 4u}) {
+        enqueue(m);  // warm-up + correctness
+        run_all();
+        std::vector<std::vector<float>> got(ng, std::vector<float>(size_t(m) * n));
+        for (int g = 0; g < ng; ++g) check(rt.download_from_vram(g, got[g].data(), out[g], got[g].size() * 4), "download");
+        uint64_t mism_rank = 0, mism_ref = 0;
+        for (size_t i = 0; i < size_t(m) * n; ++i) {
+            float ref = part[0][i];
+            for (int r = 1; r < ng; ++r) ref = ref + part[r][i];
+            for (int g = 0; g < ng; ++g) {
+                if (std::memcmp(&got[g][i], &got[0][i], 4) != 0) ++mism_rank;
+                if (std::memcmp(&got[g][i], &ref, 4) != 0) ++mism_ref;
+            }
+        }
+        // latency: N back-to-back ARs per rank, all ranks concurrently
+        const int N = 500;
+        for (int it = 0; it < N; ++it) enqueue(m);
+        const auto t0 = std::chrono::steady_clock::now();
+        run_all();
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / N;
+        // single-shot latency (submit -> all idle), median of 21
+        std::vector<double> one;
+        for (int it = 0; it < 21; ++it) {
+            enqueue(m);
+            const auto t1 = std::chrono::steady_clock::now();
+            run_all();
+            one.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t1).count());
+        }
+        std::sort(one.begin(), one.end());
+        std::fprintf(stderr, "[tp-ar] ranks %d m %u n %u: rank mismatches %llu, ref mismatches %llu | back-to-back %.2f us/AR "
+                             "(%d chained), single-shot submit->idle median %.1f us\n", ng, m, n,
+                     (unsigned long long)mism_rank, (unsigned long long)mism_ref, us, N, one[10]);
+        if (mism_rank || mism_ref) ++fails;
+    }
+    std::fprintf(stderr, "[tp-ar] %s\n", fails ? "FAIL" : "PASS: bit-identical on every rank and equal to the host ((p0+p1)+p2) sum");
+    return fails ? 1 : 0;
+}
+
 // ---- --hbm-probe: concurrent HBM2 read bandwidth on every visible GPU ---------------------------------------------
 // Rows: config, then per-GPU GB/s measured with GPU-clock stamps (25 MHz, calibrated against the host) for the GPU
 // running alone and for all GPUs streaming at once. Read-only diagnostic: allocates in the KFD arena, reads, exits.
@@ -1445,7 +1533,7 @@ int main(int argc, char** argv) {
         std::vector<int32_t> prompt;
         int n_gen = 32, ctx = 2048, threads = 0, mtp_k = 0, chunk_arg = 0;
         int64_t trace_pos = 0;
-        bool check_ref = false, dp4a = true, hbm_probe = false;
+        bool check_ref = false, dp4a = true, hbm_probe = false, tp_ar_test = false;
         for (int i = 2; i < argc; ++i) {
             auto next = [&]() -> std::string { if (i + 1 >= argc) die(std::string("missing value for ") + argv[i]); return argv[++i]; };
             const std::string a = argv[i];
@@ -1461,11 +1549,13 @@ int main(int argc, char** argv) {
             else if (a == "--threads") threads = std::atoi(next().c_str());
             else if (a == "--mtp") mtp_k = std::atoi(next().c_str());
             else if (a == "--chunk") chunk_arg = std::atoi(next().c_str());  // prompt tokens per trunk pass
-            else if (a == "--hbm-probe") hbm_probe = true;  // HBM2 read-bandwidth probe on every visible GPU, then exit
+            else if (a == "--hbm-probe") hbm_probe = true;
+            else if (a == "--tp-ar-test") tp_ar_test = true;  // standalone TP AllReduce check, then exit  // HBM2 read-bandwidth probe on every visible GPU, then exit
             else if (a == "--trace-pos") trace_pos = std::atoll(next().c_str());  // prompt position to trace (needs --chunk 1)
             else die("unknown argument " + a);
         }
         if (hbm_probe) return run_hbm_probe(hsaco);
+        if (tp_ar_test) return run_tp_ar_test(hsaco);
         if (hsaco.empty() || prompt.empty()) die("--hsaco and --tokens are required");
         RefOptions ro;
         ro.load_mtp = false;
