@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Universal support gate: every model/quant decision that has to be settled BEFORE a device
+// allocation is taken here, so `vegajet run` and `vegajet serve` refuse an artifact by naming the
+// exact tensor, op and shape instead of failing in the middle of an upload.
+//
+// Format policy by tensor role (gfx906 measurements):
+//   dense projections / shared expert / MTP draft / LM head -> VJ_Q8_DP4A (v_dot4_i32_i8)
+//   routed MoE experts -> ONE decision for the whole routed set: VJ_Q4_DOT8 (v_dot8_i32_i4) when
+//   that set fits the per-GPU budget, otherwise VJ_IQ_PACKED. Per-layer mixed formats would fork
+//   the descriptor ABI, so the choice is global.
+// No odd-256B row padding: it measured 6-9 % slower than the plain 128-bit stride.
+#pragma once
+
+#include "core/quant_repacker.hpp"
+#include "ops/layer_plan.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace vegajet::universal {
+
+// TensorSpec.disk_type for "not read from a GGUF header": the decoder check is skipped.
+constexpr uint32_t kDiskUnspecified = 0xFFFFFFFFu;
+
+// One projection tensor of the artifact, as read from GGUF metadata.
+struct TensorSpec {
+    std::string name;
+    quant::TensorRole role = quant::TensorRole::Other;
+    std::vector<uint64_t> shape;  // GGUF ne dims, fastest-varying first
+    uint32_t disk_type = kDiskUnspecified;
+    bool present = true;
+};
+
+struct Refusal {
+    std::string tensor, op, reason;
+    std::vector<uint64_t> shape;
+    std::string describe() const;
+};
+
+// Device footprint of one tensor held entirely by this GPU, in the given native format.
+uint64_t tensor_bytes(quant::NativeFormat fmt, uint32_t disk_type, uint64_t rows, uint64_t cols);
+
+// Disk-quant support exactly as the loader sees it.
+bool disk_supported(uint32_t disk_type);
+
+// One global format decision plus a cumulative budget check for a single GPU.
+struct FormatDecision {
+    quant::NativeFormat dense = quant::NativeFormat::VJ_Q8_DP4A;
+    quant::NativeFormat expert = quant::NativeFormat::VJ_Q4_DOT8;
+    uint64_t dense_bytes = 0;   // held by this GPU
+    uint64_t expert_bytes = 0;  // held by this GPU
+    uint64_t total_bytes = 0;
+    uint64_t budget_bytes = 0;
+    uint32_t n_tensors = 0;
+};
+
+// `shard_fraction` is the share of every projection tensor this GPU holds (1.0 = it holds them all).
+// Returns false and fills `first` on the first refusal: an unsupported disk quant, a shape the
+// native formats cannot represent, an incomplete descriptor, or a cumulative budget overrun.
+bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
+                    uint64_t vram_budget_per_gpu, double shard_fraction, FormatDecision* out,
+                    Refusal* first);
+
+// Op name a role/format pair binds to, for refusal messages.
+const char* role_op(quant::TensorRole role, quant::NativeFormat fmt);
+
+} // namespace vegajet::universal
