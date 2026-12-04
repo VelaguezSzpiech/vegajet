@@ -133,13 +133,27 @@ void test_hybrid_family_falls_back_to_iq() {
 
     FormatDecision d;
     Refusal r;
-    const bool ok = vegajet::universal::choose_formats(hybrid_family(), t, dense + iq, 1.0, &d, &r);
+    // Closed policy: the original Q4 -> IQ_PACKED fallback, unchanged.
+    const vegajet::universal::FormatPolicy closed{false};
+    const bool ok = vegajet::universal::choose_formats(hybrid_family(), t, dense + iq, 1.0, closed, &d, &r);
     check(ok, "IQ_PACKED fallback fits the tight budget", r.describe());
     if (!ok) return;
     check(d.expert == NativeFormat::VJ_IQ_PACKED, "routed experts fall back to VJ_IQ_PACKED");
     check(d.total_bytes <= d.budget_bytes, "fallback decision respects the budget");
     check(std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, NativeFormat::VJ_IQ_PACKED)) == "GemvIqPacked",
           "routed expert fallback binds to GemvIqPacked");
+
+    // Default (sub-4-bit admitted): the chain is Q4 -> Q3 -> Q2 -> IQ_PACKED in that order, so at a budget
+    // below Q3 (3.5 bpw) but above the IQ3_S packing (~3.44 bpw) the 2.5 bpw requant is taken ahead of the
+    // lossless IQ_PACKED re-layout. That is the ordering as specified; the note records it.
+    FormatDecision o;
+    Refusal ro;
+    const bool ok_open = vegajet::universal::choose_formats(hybrid_family(), t, dense + iq, 1.0, &o, &ro);
+    check(ok_open, "the open chain fits the same budget", ro.describe());
+    check(o.expert == NativeFormat::VJ_Q2_DOT8, "the open chain takes VJ_Q2_DOT8 before VJ_IQ_PACKED",
+          o.expert_note);
+    check(o.expert_note.find("VJ_Q3_DOT8 needs") != std::string::npos, "the note records the skipped Q3 tier",
+          o.expert_note);
 }
 
 void test_unsupported_disk_quant_refuses() {

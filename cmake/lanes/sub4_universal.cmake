@@ -17,3 +17,12 @@ target_link_libraries(test_universal_sub4_tiers PRIVATE vegajet_models vegajet_c
 target_compile_options(test_universal_sub4_tiers PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_universal_sub4_tiers COMMAND test_universal_sub4_tiers)
 set_tests_properties(test_universal_sub4_tiers PROPERTIES TIMEOUT 120)
+
+# CPU layout oracle for VJ_Q2_DOT8 / VJ_Q3_DOT8: bit masks from real packer output, the per-64 metadata word,
+# the three reference arithmetics, Split-A8, and the XOR swizzle. kSub4ExpertTiersAdmitted depends on it.
+add_executable(test_sub4_dot8 ${PROJECT_SOURCE_DIR}/tests/test_sub4_dot8.cpp)
+target_include_directories(test_sub4_dot8 PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(test_sub4_dot8 PRIVATE vegajet_core Threads::Threads)
+target_compile_options(test_sub4_dot8 PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_sub4_dot8 COMMAND test_sub4_dot8)
+set_tests_properties(test_sub4_dot8 PROPERTIES TIMEOUT 120)

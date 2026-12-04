@@ -162,6 +162,10 @@ void test_closed_policy() {
                 {"sub-4-bit tiers not admitted", "chose VJ_IQ_PACKED"});
     check(FormatPolicy{}.admit_sub4 == vegajet::universal::kSub4ExpertTiersAdmitted,
           "the default policy follows kSub4ExpertTiersAdmitted");
+    // The gate is open: the default policy takes Q3 where the closed one falls to IQ_PACKED.
+    check(vegajet::universal::kSub4ExpertTiersAdmitted, "the sub-4-bit tiers are admitted by default");
+    expect_tier("the default policy takes Q3", f.dense + f.q3, FormatPolicy{}, NativeFormat::VJ_Q3_DOT8,
+                {"chose VJ_Q3_DOT8"});
     // The policy-less overload is the default policy, byte for byte.
     FormatDecision a, b;
     Refusal ra, rb;

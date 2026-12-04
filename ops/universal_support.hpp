@@ -66,11 +66,12 @@ struct FormatDecision {
     std::string expert_note;
 };
 
-// The sub-4-bit routed-expert tiers (VJ_Q3_DOT8 3.5 bpw, VJ_Q2_DOT8 2.5 bpw) are admitted only once the
-// CPU layout oracle (tests/test_sub4_dot8.cpp) and the offline gfx906 gate of ops/kernels/vj_sub4_dot8.hip
-// both pass. While closed, the expert chain is VJ_Q4_DOT8 -> VJ_IQ_PACKED and the note says the sub-4-bit
-// tiers were not admitted.
-inline constexpr bool kSub4ExpertTiersAdmitted = false;
+// The sub-4-bit routed-expert tiers (VJ_Q3_DOT8 3.5 bpw, VJ_Q2_DOT8 2.5 bpw) are admitted because the CPU
+// layout oracle (tests/test_sub4_dot8.cpp) and the offline gfx906 gate of ops/kernels/vj_sub4_dot8.hip both
+// pass. Setting this back to false closes the chain to VJ_Q4_DOT8 -> VJ_IQ_PACKED, with a note saying the
+// sub-4-bit tiers were not admitted. Admission is a CPU-side statement: GPU numerical parity of these kernels
+// is unverified until a rig run checks them against the same oracle.
+inline constexpr bool kSub4ExpertTiersAdmitted = true;
 
 struct FormatPolicy {
     bool admit_sub4 = kSub4ExpertTiersAdmitted;
