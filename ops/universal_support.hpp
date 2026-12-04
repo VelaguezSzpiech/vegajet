@@ -20,7 +20,10 @@
 
 namespace vegajet::universal {
 
-// TensorSpec.disk_type for "not read from a GGUF header": the decoder check is skipped.
+// TensorSpec.disk_type for "not read from a GGUF header": the decoder check is skipped and the tensor is
+// sized from its native format alone, which is exact for VJ_Q8_DP4A / VJ_Q4_DOT8 and impossible for
+// VJ_IQ_PACKED (whose footprint comes from the disk row). This is a caller assertion, so a path that
+// needs the disk type refuses an unspecified one by tensor name rather than guessing a footprint.
 constexpr uint32_t kDiskUnspecified = 0xFFFFFFFFu;
 
 // One projection tensor of the artifact, as read from GGUF metadata.
@@ -52,12 +55,22 @@ struct FormatDecision {
     uint64_t expert_bytes = 0;  // held by this GPU
     uint64_t total_bytes = 0;
     uint64_t budget_bytes = 0;
+    // Bytes this shard is charged for whole-row rounding beyond its exact fractional share. Shards are
+    // rounded UP per tensor, so they never under-count and their sum can exceed the model slightly; a
+    // nominal fair share (budget = model/3) can therefore be refused by a few rows' worth. Non-zero here
+    // explains that refusal instead of leaving it looking arbitrary.
+    uint64_t slack_bytes = 0;
     uint32_t n_tensors = 0;
 };
 
 // `shard_fraction` is the share of every projection tensor this GPU holds (1.0 = it holds them all).
-// Returns false and fills `first` on the first refusal: an unsupported disk quant, a shape the
-// native formats cannot represent, an incomplete descriptor, or a cumulative budget overrun.
+// Must be finite and within [0,1]; an out-of-range or NaN value is a refusal, never a clamp, because
+// clamping NaN to 0 would silently price the shard as empty.
+// Returns false and fills `first` on the first refusal: an incomplete descriptor, a tensor missing from
+// the artifact or listed twice, a shape whose element count overflows 64 bits, columns that are not a
+// whole number of quant blocks or GGML disk rows, an unsupported disk quant, a VJ_IQ_PACKED footprint
+// that cannot be sized, an enumeration that yielded no projection tensors, or a budget overrun. `out` is
+// cleared on entry, so a refused call never leaves a previous artifact's numbers readable.
 bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
                     uint64_t vram_budget_per_gpu, double shard_fraction, FormatDecision* out,
                     Refusal* first);

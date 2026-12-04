@@ -3,6 +3,7 @@
 // and an artifact the build cannot run is refused by name before anything is allocated.
 #include "ops/universal_support.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -192,6 +193,115 @@ void test_incomplete_descriptor_refuses() {
     check(contains(r2.describe(), "has no experts"), "refusal names the MoE layer problem", r2.describe());
 }
 
+
+// ---- regressions for the defects an independent review found by probing this gate. Each case below
+// reproduces the reviewer's trigger, so the fix is locked rather than described.
+
+// A K-quant row must be a whole number of the disk type's blocks: the loader aborts (signal 6, via
+// VJ_CHECK in repack_to_vj_q8) when DecoderRegistry::row_bytes() is 0, so the gate approving such a
+// tensor was worse than useless -- it turned a clean refusal into a process abort mid-load.
+void test_kquant_row_misalignment_refuses() {
+    vegajet::ops::ModelDesc m = dense_family();
+    m.d_model = 2880;
+    std::vector<TensorSpec> t;
+    t.push_back(TensorSpec{"blk.0.attn_q.weight", TensorRole::DenseProj, {2880, 128}, 12, true});
+    FormatDecision d;
+    Refusal r;
+    const bool ok = vegajet::universal::choose_formats(m, t, 24ull * kGiB, 1.0, &d, &r);
+    check(!ok, "a Q4_K row of 2880 values (not a whole number of 256-value blocks) is refused");
+    check(r.tensor == "blk.0.attn_q.weight", "misalignment refusal names the tensor", r.tensor);
+    check(contains(r.describe(), "whole number of"), "refusal explains the block misalignment", r.describe());
+
+    // Control: the aligned width must still pass, or the check is just refusing everything.
+    std::vector<TensorSpec> ctl;
+    ctl.push_back(TensorSpec{"blk.0.attn_q.weight", TensorRole::DenseProj, {2560, 128}, 12, true});
+    FormatDecision d2;
+    Refusal r2;
+    check(vegajet::universal::choose_formats(m, ctl, 24ull * kGiB, 1.0, &d2, &r2),
+          "the same tensor at an aligned width is still accepted", r2.describe());
+}
+
+// rows*cols is computed in uint64 without a check inside estimate_bytes, so an overflowing shape wrapped
+// to zero bytes and the artifact was approved against a 4 KiB budget.
+void test_shape_overflow_refuses() {
+    std::vector<TensorSpec> t;
+    t.push_back(TensorSpec{"blk.0.attn_q.weight", TensorRole::DenseProj,
+                           {uint64_t(1) << 32, uint64_t(1) << 32}, 12, true});
+    FormatDecision d;
+    Refusal r;
+    const bool ok = vegajet::universal::choose_formats(dense_family(), t, 4096, 1.0, &d, &r);
+    check(!ok, "a shape whose element count overflows 64 bits is refused");
+    check(contains(r.describe(), "64-bit element count"), "refusal names the overflow", r.describe());
+}
+
+// A tied embedding / output weight enumerated under one name was counted twice.
+void test_duplicate_tensor_refuses() {
+    std::vector<TensorSpec> t;
+    const TensorSpec one{"token_embd.weight", TensorRole::VocabHead, {2048, 8192}, 8, true};
+    t.push_back(one);
+    t.push_back(one);
+    FormatDecision d;
+    Refusal r;
+    const bool ok = vegajet::universal::choose_formats(dense_family(), t, 8 * 17825792ull, 1.0, &d, &r);
+    check(!ok, "a tensor listed twice is refused rather than counted twice");
+    check(contains(r.describe(), "listed twice"), "refusal says the tensor is duplicated", r.describe());
+}
+
+// shard_fraction was clamped, so NaN became 0 (priced as one row per tensor) and 34.1 became 1.
+void test_bad_shard_fraction_refuses() {
+    for (double bad : {-0.5, 34.1, std::nan("")}) {
+        FormatDecision d;
+        Refusal r;
+        const bool ok = vegajet::universal::choose_formats(dense_family(), dense_tensors(), 24ull * kGiB, bad, &d, &r);
+        check(!ok, "an out-of-range or non-finite shard_fraction is refused",
+              std::to_string(bad) + " -> " + r.describe());
+        check(contains(r.describe(), "shard_fraction"), "refusal names shard_fraction", r.describe());
+    }
+}
+
+// An enumeration that produced nothing is a caller failure, not an empty artifact.
+void test_empty_enumeration_refuses() {
+    FormatDecision d;
+    Refusal r;
+    check(!vegajet::universal::choose_formats(dense_family(), std::vector<TensorSpec>(), 24ull * kGiB, 1.0, &d, &r),
+          "an enumeration with no projection tensors is refused");
+    check(contains(r.describe(), "no projection tensors"), "refusal says the enumeration is empty", r.describe());
+}
+
+// Mixed typed/untyped experts: VJ_IQ_PACKED cannot be sized without a disk type, and pricing the untyped
+// member as neutral F16 made the reported footprint contradict the gate's own numbers.
+void test_untyped_expert_refuses_iq_fallback() {
+    std::vector<TensorSpec> t;
+    t.push_back(TensorSpec{"blk.0.attn_q.weight", TensorRole::DenseProj, {2048, 2048}, 12, true});
+    t.push_back(TensorSpec{"blk.0.exps.0.down.weight", TensorRole::RoutedMoE, {2048, 2048}, 18, true});
+    t.push_back(TensorSpec{"blk.0.exps.1.down.weight", TensorRole::RoutedMoE, {2048, 2048},
+                           vegajet::universal::kDiskUnspecified, true});
+    const uint64_t dot8 = vegajet::universal::tensor_bytes(NativeFormat::VJ_Q4_DOT8, 18, 2048, 2048) +
+                          vegajet::universal::tensor_bytes(NativeFormat::VJ_Q4_DOT8, vegajet::universal::kDiskUnspecified,
+                                                           2048, 2048);
+    FormatDecision d;
+    Refusal r;
+    const bool ok = vegajet::universal::choose_formats(hybrid_family(), t, dot8 - 1, 1.0, &d, &r);
+    check(!ok, "an untyped expert cannot be repriced to VJ_IQ_PACKED to make an artifact fit");
+    check(r.tensor == "blk.0.exps.1.down.weight", "the refusal names the untyped tensor, not the model", r.tensor);
+    check(contains(r.describe(), "carries no GGML disk type"), "refusal explains why IQ cannot be sized", r.describe());
+}
+
+// A refused call must not leave the previous artifact's numbers readable.
+void test_out_is_cleared_on_refusal() {
+    FormatDecision d;
+    Refusal r;
+    check(vegajet::universal::choose_formats(hybrid_family(), hybrid_tensors(), 24ull * kGiB, 0.341, &d, &r),
+          "first call is accepted", r.describe());
+    const uint64_t before = d.total_bytes;
+    Refusal r2;
+    check(!vegajet::universal::choose_formats(dense_family(), std::vector<TensorSpec>(), 24ull * kGiB, 1.0, &d, &r2),
+          "second call is refused");
+    check(d.total_bytes == 0 && d.n_tensors == 0,
+          "a refused call clears the decision instead of leaving the previous artifact readable",
+          std::to_string(before) + " B was readable before the refusal");
+}
+
 } // namespace
 
 int main() {
@@ -202,6 +312,13 @@ int main() {
     test_budget_overrun_refuses();
     test_missing_tensor_refuses();
     test_incomplete_descriptor_refuses();
+    test_kquant_row_misalignment_refuses();
+    test_shape_overflow_refuses();
+    test_duplicate_tensor_refuses();
+    test_bad_shard_fraction_refuses();
+    test_empty_enumeration_refuses();
+    test_untyped_expert_refuses_iq_fallback();
+    test_out_is_cleared_on_refusal();
     if (failures != 0) {
         std::printf("test_universal_support: %d failure(s)\n", failures);
         return 1;
