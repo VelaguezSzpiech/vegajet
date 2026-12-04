@@ -26,7 +26,16 @@ constexpr OpNames kOps[static_cast<size_t>(OpKind::Count)] = {
     {"all_reduce", "vj_all_reduce"},
     {"lm_head", "vj_lm_head"},
     {"draft_verify", "vj_draft_verify"},
+    {"gemv_q2_dot8", "vj_sub4_q2_gemv"},
+    {"gemv_q3_dot8", "vj_sub4_q3_gemv"},
 };
+// A row missing from kOps would value-initialise to {nullptr, nullptr} and hand a null name to callers.
+constexpr bool all_rows_named() {
+    for (const auto& o : kOps)
+        if (o.name == nullptr || o.symbol == nullptr) return false;
+    return true;
+}
+static_assert(all_rows_named(), "every OpKind needs a kOps row (name and kernel symbol)");
 } // namespace
 
 const char* op_name(OpKind k) {

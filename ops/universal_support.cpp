@@ -68,7 +68,12 @@ uint64_t tensor_bytes(quant::NativeFormat fmt, uint32_t disk_type, uint64_t rows
 const char* role_op(quant::TensorRole role, quant::NativeFormat fmt) {
     switch (role) {
         case quant::TensorRole::RoutedMoE:
-            return fmt == quant::NativeFormat::VJ_IQ_PACKED ? "GemvIqPacked" : "GemvQ4Dot8";
+            switch (fmt) {
+                case quant::NativeFormat::VJ_IQ_PACKED: return "GemvIqPacked";
+                case quant::NativeFormat::VJ_Q3_DOT8: return "GemvQ3Dot8";
+                case quant::NativeFormat::VJ_Q2_DOT8: return "GemvQ2Dot8";
+                default: return "GemvQ4Dot8";
+            }
         case quant::TensorRole::VocabHead: return "LmHead";
         case quant::TensorRole::DenseProj:
         case quant::TensorRole::SharedExpert:
