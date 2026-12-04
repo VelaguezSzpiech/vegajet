@@ -26,3 +26,11 @@ target_link_libraries(test_sub4_dot8 PRIVATE vegajet_core Threads::Threads)
 target_compile_options(test_sub4_dot8 PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_sub4_dot8 COMMAND test_sub4_dot8)
 set_tests_properties(test_sub4_dot8 PROPERTIES TIMEOUT 120)
+
+# Five-family end-to-end: GGUF bytes -> open_executor -> formats -> TP/DP/N=1 placement -> spec policy.
+add_executable(test_universal_e2e ${PROJECT_SOURCE_DIR}/tests/test_universal_e2e.cpp)
+target_include_directories(test_universal_e2e PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(test_universal_e2e PRIVATE vegajet_models vegajet_core Threads::Threads)
+target_compile_options(test_universal_e2e PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_universal_e2e COMMAND test_universal_e2e)
+set_tests_properties(test_universal_e2e PROPERTIES TIMEOUT 300)

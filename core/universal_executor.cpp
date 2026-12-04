@@ -85,7 +85,10 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
     if (!blueprint::lower(desc, exec->model_, notes, &why))
         return fail("universal executor: cannot lower " + opt.artifact + ": " + why);
 
-    // One TensorSpec per 2-D weight; everything else is a vector and carries no projection format.
+    // One TensorSpec per weight of two or more dims; everything else is a vector and carries no projection
+    // format. A 3-D routed-expert tensor [width, ff, n_experts] holds n_experts matrices: its dimensions past
+    // the first are folded into the row count, so the gate prices every expert. Taking ne[0] x ne[1] alone
+    // priced one expert per tensor and under-counted the routed set by a factor of n_experts.
     std::vector<TensorSpec> tensors;
     tensors.reserve(file.tensors().size());
     for (const auto& t : file.tensors()) {
@@ -95,8 +98,14 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
         s.present = true;
         if (t.n_dims >= 2) {
             s.role = classify_tensor(t.name);
+            uint64_t rows = 1;
+            for (uint32_t d = 1; d < t.n_dims; ++d) {
+                if (t.ne[d] != 0 && rows > UINT64_MAX / t.ne[d])
+                    return fail("universal executor: " + t.name + " has a row count that overflows 64 bits");
+                rows *= t.ne[d];
+            }
             s.shape.push_back(t.ne[0]);
-            s.shape.push_back(t.ne[1]);
+            s.shape.push_back(rows);
         } else {
             s.role = quant::TensorRole::Other;  // norm / bias vectors
             s.shape.assign(t.ne, t.ne + t.n_dims);
