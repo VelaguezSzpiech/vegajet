@@ -254,3 +254,5 @@ vj_q4x_gemv_iq4nl stream
 vj_gemv_q8_fused stream
 vj_q4x_stamp stream
 vj_q4x_bw_read stream
+vj_q4x_argmax_part tiled
+vj_q4x_argmax_reduce tiled

@@ -58,11 +58,14 @@ struct LayerW {
     uint64_t conv_rec = 0, ssm_rec = 0, ple_rec = 0;   // FP32 rollback records (state after token t < M - 1)
 };
 
+constexpr uint32_t kArgParts = 240;  // two-stage argmax: partial workgroups per row
+
 struct Scratch {  // per GPU
     uint64_t res, xn, li, gate, cur, qkvz, ba, conv, o, out, qf, kc, vc, q, ga, ao, rl, ids, w, g, u, d, gs, us, ds,
         sg, ffn, pkey, pval, emb, hlo, logits;
     uint64_t hbuf = 0, mtp_h = 0, cat = 0, mtp_e = 0, mtp_en = 0, hnormed = 0, amax = 0;  // MTP / argmax (last GPU)
     uint64_t xq = 0, xd = 0;  // q8 activations for the DP4A GEMV
+    uint64_t apart = 0;       // two-stage argmax partials (last GPU)
 };
 
 std::vector<int32_t> parse_ids(const std::string& s) {
@@ -103,7 +106,7 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -200,7 +203,18 @@ private:
     uint64_t alloc(int g, uint64_t bytes) {
         const uint64_t va = rt_.vram_arena(g).alloc(bytes, 256);
         if (!va) die("VRAM arena exhausted on gpu " + std::to_string(g));
+        if (poison_) fill(g, va, bytes, poison_word_);  // VJ_Q4_POISON: expose reads of never-written memory
         return va;
+    }
+    // VJ_Q4_POISON=nan|zero|one: fill every new allocation (weights are overwritten by their upload afterwards)
+    const char* poison_env_ = std::getenv("VJ_Q4_POISON");
+    bool poison_ = poison_env_ != nullptr;
+    uint32_t poison_word_ = !poison_env_ ? 0u : std::string(poison_env_) == "nan" ? 0x7fc00000u
+                          : std::string(poison_env_) == "one" ? 0x3f800000u : 0u;
+    void fill(int g, uint64_t va, uint64_t bytes, uint32_t word) {
+        std::vector<uint32_t> z(std::min<uint64_t>(bytes, 4ull << 20) / 4 + 1, word);
+        for (uint64_t off = 0; off < bytes; off += uint64_t(z.size() - 1) * 4)
+            check(rt_.upload_to_vram(g, va + off, z.data(), std::min<uint64_t>(uint64_t(z.size() - 1) * 4, bytes - off)), "poison");
     }
     void zero(int g, uint64_t va, uint64_t bytes) {
         std::vector<uint8_t> z(std::min<uint64_t>(bytes, 4ull << 20), 0);
@@ -445,6 +459,7 @@ private:
             s.xd = alloc(g, 4096 * 4);
             if (g == last) {
                 s.amax = f(2);
+                s.apart = alloc(g, uint64_t(kMaxVerify + 1) * kArgParts * 8);
                 if (has_mtp_) {
                     s.hbuf = alloc(g, (MV + 1) * D * 4);
                     zero(g, s.hbuf, (MV + 1) * D * 4);  // h_{-1} = 0, as llama.cpp's pending_h
@@ -636,6 +651,7 @@ public:
     struct Seg { const Gw* w; uint32_t rows; uint64_t y; uint32_t ys; };
 private:
     bool fallback_ = false;
+    bool argmax2_ = !(std::getenv("VJ_Q4_ARGMAX1") && std::string(std::getenv("VJ_Q4_ARGMAX1")) == "1");
     // VJ_Q4_GEMV_ITERS=n: q8 GEMV lanes per row chosen so each lane streams >= n 16-byte loads (0 = legacy policy)
     uint32_t gemv_iters_ = std::getenv("VJ_Q4_GEMV_ITERS") ? uint32_t(std::atoi(std::getenv("VJ_Q4_GEMV_ITERS"))) : 0u;
     bool fused_ = std::getenv("VJ_Q4_FUSED") && std::string(std::getenv("VJ_Q4_FUSED")) == "1";  // opt-in (slower today)
@@ -772,8 +788,17 @@ private:
         stage_ = "lm_head";
         gemvm(g, out_, s.cur, s.logits, m, E, out_.rows);
         stage_ = "argmax";
-        ArgmaxKA ak{s.logits, s.amax, out_.rows, out_.rows};
-        launch(g, "vj_q4x_argmax", m, 1, 256, ak);
+        if (argmax2_) {  // two-stage: 240 partial WGs per row + one reduce (exact, same tie rule)
+            const uint32_t chunk = ((out_.rows + kArgParts - 1) / kArgParts + 1023) / 1024 * 1024;
+            const uint32_t parts = (out_.rows + chunk - 1) / chunk;
+            ArgmaxPartKA ap{s.logits, s.apart, out_.rows, out_.rows, chunk, 0};
+            launch(g, "vj_q4x_argmax_part", parts, m, 256, ap);
+            ArgmaxRedKA ar{s.apart, s.amax, parts, 0};
+            launch(g, "vj_q4x_argmax_reduce", m, 1, 256, ar);
+        } else {
+            ArgmaxKA ak{s.logits, s.amax, out_.rows, out_.rows};
+            launch(g, "vj_q4x_argmax", m, 1, 256, ak);
+        }
     }
     std::vector<Pick> picks(int g, uint32_t m) {
         sync(g);

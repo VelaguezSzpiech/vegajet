@@ -56,6 +56,8 @@ struct PlePostKA {
 };
 // out[t] = {argmax id (lowest on ties), value} of row t; grid = rows
 struct ArgmaxKA { uint64_t x, out; uint32_t n, stride; };
+struct ArgmaxPartKA { uint64_t x, part; uint32_t n, stride, chunk, pad; };  // vj_q4x_argmax_part
+struct ArgmaxRedKA { uint64_t part, out; uint32_t parts, pad; };            // vj_q4x_argmax_reduce
 constexpr uint32_t kMaxVerify = 4;  // tokens per trunk pass (MTP verify K + 1 <= 4)
 
 // q8 activations for the DP4A path: rows of K floats (x + r * x_stride) -> int8 (q + r * q_stride bytes) and one

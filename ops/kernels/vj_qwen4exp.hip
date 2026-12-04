@@ -789,3 +789,67 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_bw_read(BwKA k) {
     acc ^= __shfl_xor(acc, 1, 64);
     if (threadIdx.x == 0) reinterpret_cast<uint32_t*>(k.out)[blockIdx.x] = acc;
 }
+
+// ---- two-stage argmax (exact: lowest index on ties, NaN never wins) ------------------------------------------------
+// Stage 1: grid (P, rows), 256 threads; WG p scans [p*chunk, min(n, (p+1)*chunk)) with 4-wide loads and writes
+// {max, idx} to part[row * P + p]. Stage 2: grid rows, 256 threads; reduces the P partials -> out[2*row] = idx,
+// out[2*row+1] = max (bit pattern of the float), the same layout as vj_q4x_argmax.
+namespace {
+__device__ __forceinline__ void amax_merge(float& v, int& i, float ov, int oi) {
+    if (ov > v || (ov == v && oi < i)) { v = ov; i = oi; }
+}
+__device__ __forceinline__ void amax_block(float& v, int& idx, float* wv, int* wi) {
+    for (int d = 32; d > 0; d >>= 1) amax_merge(v, idx, __shfl_xor(v, d, 64), __shfl_xor(idx, d, 64));
+    if ((threadIdx.x & 63) == 0) { wv[threadIdx.x >> 6] = v; wi[threadIdx.x >> 6] = idx; }
+    __syncthreads();
+    if (threadIdx.x == 0)
+        for (int w = 1; w < 4; ++w) amax_merge(v, idx, wv[w], wi[w]);
+}
+} // namespace
+
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_argmax_part(ArgmaxPartKA k) {
+    __shared__ float wv[4];
+    __shared__ int wi[4];
+    const float* x = reinterpret_cast<const float*>(k.x) + uint64_t(blockIdx.y) * k.stride;
+    const uint32_t b = blockIdx.x * k.chunk, e = min(k.n, b + k.chunk);
+    float v = -3.0e38f;
+    int idx = 0x7fffffff;
+    // chunk is a multiple of 1024 and x rows are 16-byte aligned when stride % 4 == 0: 4-wide main loop
+    uint32_t i = b + threadIdx.x * 4u;
+    if ((k.stride & 3u) == 0u) {
+        for (; i + 3u < e; i += 1024u) {
+            const float4 q = *reinterpret_cast<const float4*>(x + i);
+            if (q.x > v) { v = q.x; idx = int(i); }
+            if (q.y > v) { v = q.y; idx = int(i + 1); }
+            if (q.z > v) { v = q.z; idx = int(i + 2); }
+            if (q.w > v) { v = q.w; idx = int(i + 3); }
+        }
+    }
+    for (; i < e; ++i) {  // tail (or unaligned rows): this thread's remaining elements of its 4-group, in order
+        const uint32_t g0 = i;
+        for (uint32_t j = g0; j < min(e, g0 + 4u); ++j)
+            if (x[j] > v) { v = x[j]; idx = int(j); }
+        i = g0 + 1023u;  // next 4-group of this thread (loop adds 1)
+    }
+    amax_block(v, idx, wv, wi);
+    if (threadIdx.x == 0) {
+        float* p = reinterpret_cast<float*>(k.part) + (uint64_t(blockIdx.y) * gridDim.x + blockIdx.x) * 2u;
+        p[0] = v;
+        reinterpret_cast<int32_t*>(p)[1] = idx;
+    }
+}
+
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_argmax_reduce(ArgmaxRedKA k) {
+    __shared__ float wv[4];
+    __shared__ int wi[4];
+    const float* p = reinterpret_cast<const float*>(k.part) + uint64_t(blockIdx.x) * k.parts * 2u;
+    float v = -3.0e38f;
+    int idx = 0x7fffffff;
+    for (uint32_t i = threadIdx.x; i < k.parts; i += 256u)
+        amax_merge(v, idx, p[2u * i], reinterpret_cast<const int32_t*>(p)[2u * i + 1u]);
+    amax_block(v, idx, wv, wi);
+    if (threadIdx.x == 0) {
+        reinterpret_cast<int32_t*>(k.out)[2 * blockIdx.x] = idx;
+        reinterpret_cast<float*>(k.out)[2 * blockIdx.x + 1] = v;
+    }
+}
