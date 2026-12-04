@@ -61,6 +61,19 @@ struct FormatDecision {
     // explains that refusal instead of leaving it looking arbitrary.
     uint64_t slack_bytes = 0;
     uint32_t n_tensors = 0;
+    // Empty when the routed experts stay at VJ_Q4_DOT8. Otherwise names every tier that was tried, its
+    // footprint, and why it was passed over, so a downgrade is never silent.
+    std::string expert_note;
+};
+
+// The sub-4-bit routed-expert tiers (VJ_Q3_DOT8 3.5 bpw, VJ_Q2_DOT8 2.5 bpw) are admitted only once the
+// CPU layout oracle (tests/test_sub4_dot8.cpp) and the offline gfx906 gate of ops/kernels/vj_sub4_dot8.hip
+// both pass. While closed, the expert chain is VJ_Q4_DOT8 -> VJ_IQ_PACKED and the note says the sub-4-bit
+// tiers were not admitted.
+inline constexpr bool kSub4ExpertTiersAdmitted = false;
+
+struct FormatPolicy {
+    bool admit_sub4 = kSub4ExpertTiersAdmitted;
 };
 
 // `shard_fraction` is the share of every projection tensor this GPU holds (1.0 = it holds them all).
@@ -71,6 +84,18 @@ struct FormatDecision {
 // whole number of quant blocks or GGML disk rows, an unsupported disk quant, a VJ_IQ_PACKED footprint
 // that cannot be sized, an enumeration that yielded no projection tensors, or a budget overrun. `out` is
 // cleared on entry, so a refused call never leaves a previous artifact's numbers readable.
+//
+// Routed experts take the first tier at which dense + experts fits the per-GPU budget:
+//   VJ_Q4_DOT8 -> VJ_Q3_DOT8 (3.5 bpw) -> VJ_Q2_DOT8 (2.5 bpw) -> VJ_IQ_PACKED (disk bpw)
+// A dense part that overruns the budget on its own leaves the experts at VJ_Q4_DOT8 and is refused against
+// the dense tensor.
+// The two sub-4-bit tiers need policy.admit_sub4, every expert row a multiple of 64 values, and a GGML
+// disk type with a CPU decoder to repack from; a set that fails any of these skips both, and the note
+// says which tensor blocked them.
+bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
+                    uint64_t vram_budget_per_gpu, double shard_fraction, const FormatPolicy& policy,
+                    FormatDecision* out, Refusal* first);
+// Same, under the default policy.
 bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
                     uint64_t vram_budget_per_gpu, double shard_fraction, FormatDecision* out,
                     Refusal* first);

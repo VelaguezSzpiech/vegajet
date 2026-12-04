@@ -86,6 +86,12 @@ const char* role_op(quant::TensorRole role, quant::NativeFormat fmt) {
 bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
                     uint64_t vram_budget_per_gpu, double shard_fraction, FormatDecision* out,
                     Refusal* first) {
+    return choose_formats(m, tensors, vram_budget_per_gpu, shard_fraction, FormatPolicy{}, out, first);
+}
+
+bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
+                    uint64_t vram_budget_per_gpu, double shard_fraction, const FormatPolicy& policy,
+                    FormatDecision* out, Refusal* first) {
     // A decision is only ever reported for the artifact that was just accepted: never leave a previous
     // artifact's numbers readable after a refusal.
     if (out) *out = FormatDecision{};
@@ -131,6 +137,10 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
 
     // ---- per-tensor validity, then the two-group footprint.
     uint64_t dense_bytes = 0, expert_q4_bytes = 0, expert_iq_bytes = 0, slack_bytes = 0;
+    uint64_t expert_q3_bytes = 0, expert_q2_bytes = 0;
+    // The sub-4-bit tiers repack from a decoded disk row into 64-value groups, so one expert tensor without
+    // a CPU decoder or with a row that is not 64-aligned takes both tiers away from the whole set.
+    std::string sub4_blocker;
     uint32_t n_tensors = 0;
     bool have_experts = false;
     std::string first_untyped_expert;
@@ -186,6 +196,19 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
             }
             if (!add_checked(&expert_q4_bytes, tensor_bytes(quant::NativeFormat::VJ_Q4_DOT8, t.disk_type, r, cols)))
                 return refuse(t.name, "GemvQ4Dot8", "expert footprint overflows 64 bits", t.shape);
+            if (sub4_blocker.empty()) {
+                if (t.disk_type == kDiskUnspecified)
+                    sub4_blocker = t.name + " carries no GGML disk type to repack from";
+                else if (!quant::sub4_source_supported(as_disk(t.disk_type)))
+                    sub4_blocker = t.name + " has no CPU decoder for GGML disk type " + std::to_string(t.disk_type);
+                else if (quant::sub4_group_for(rows, cols) == 0)
+                    sub4_blocker = t.name + " has " + std::to_string(cols) + "-value rows, not a multiple of 64";
+            }
+            // Saturate instead of refusing: a set too large for a sub-4-bit tier simply does not take it.
+            if (!add_checked(&expert_q3_bytes, tensor_bytes(quant::NativeFormat::VJ_Q3_DOT8, t.disk_type, r, cols)))
+                expert_q3_bytes = UINT64_MAX;
+            if (!add_checked(&expert_q2_bytes, tensor_bytes(quant::NativeFormat::VJ_Q2_DOT8, t.disk_type, r, cols)))
+                expert_q2_bytes = UINT64_MAX;
         } else {
             if (!add_checked(&dense_bytes, tensor_bytes(quant::NativeFormat::VJ_Q8_DP4A, t.disk_type, r, cols)))
                 return refuse(t.name, "GemvQ8Dp4a", "dense footprint overflows 64 bits", t.shape);
@@ -213,25 +236,60 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
     if (wants_moe && !have_experts)
         return refuse({}, "model", "descriptor declares MoE layers but no routed-expert tensor was enumerated", {});
 
-    // ---- one global decision for the routed expert set, decided on the expert set's own size. Keying
-    // this off dense+expert reported a dense-only overrun as an expert problem and flipped the routed
-    // format for a dense cause; a dense overrun is now caught by the cumulative loop below, against the
-    // dense tensor and the op it actually binds to.
+    // ---- one global decision for the routed expert set. An earlier version keyed this off dense+expert and
+    // reported a dense-only overrun as an expert problem; the guard below keeps that fixed (a dense part that
+    // overruns on its own never moves the routed format) while choosing the tier on the total that the
+    // cumulative loop will test.
     quant::NativeFormat expert_fmt = quant::NativeFormat::VJ_Q4_DOT8;
     uint64_t expert_bytes = expert_q4_bytes;
-    if (have_experts && expert_q4_bytes > vram_budget_per_gpu) {
-        if (!first_untyped_expert.empty())
-            return refuse(first_untyped_expert, "GemvIqPacked",
-                          "routed experts do not fit at VJ_Q4_DOT8 and this tensor carries no GGML disk "
-                          "type, so VJ_IQ_PACKED cannot be sized for the set",
-                          {});
-        if (expert_iq_bytes == 0)
-            return refuse({}, "GemvIqPacked",
-                          "routed experts reach " + std::to_string(expert_q4_bytes) +
-                              " B at VJ_Q4_DOT8 and VJ_IQ_PACKED could not be sized for any expert tensor",
-                          {});
-        expert_fmt = quant::NativeFormat::VJ_IQ_PACKED;
-        expert_bytes = expert_iq_bytes;
+    std::string note;
+    // A tier is chosen on what the cumulative check below will actually test, dense + experts: keying it off
+    // the expert set alone kept Q4 whenever the experts fitted by themselves, and then refused a model that a
+    // smaller tier would have admitted. A dense part that overruns the budget on its own is left at Q4, so the
+    // refusal still names the dense tensor rather than blaming the routed format.
+    const auto fits = [&](uint64_t experts) {
+        uint64_t total = dense_bytes;
+        return add_checked(&total, experts) && total <= vram_budget_per_gpu;
+    };
+    if (have_experts && dense_bytes <= vram_budget_per_gpu && !fits(expert_q4_bytes)) {
+        const std::string budget = std::to_string(vram_budget_per_gpu);
+        note = "VJ_Q4_DOT8 needs " + std::to_string(expert_q4_bytes) + " B for the routed experts plus " +
+               std::to_string(dense_bytes) + " B dense, over the " + budget + " B budget";
+        bool chosen = false;
+        if (!policy.admit_sub4) {
+            note += "; sub-4-bit tiers not admitted";
+        } else if (!sub4_blocker.empty()) {
+            note += "; sub-4-bit tiers skipped: " + sub4_blocker;
+        } else {
+            const std::pair<quant::NativeFormat, uint64_t> tiers[] = {
+                {quant::NativeFormat::VJ_Q3_DOT8, expert_q3_bytes},
+                {quant::NativeFormat::VJ_Q2_DOT8, expert_q2_bytes},
+            };
+            for (const auto& [fmt, bytes] : tiers) {
+                const char* name = fmt == quant::NativeFormat::VJ_Q3_DOT8 ? "VJ_Q3_DOT8" : "VJ_Q2_DOT8";
+                if (fits(bytes)) {
+                    expert_fmt = fmt;
+                    expert_bytes = bytes;
+                    note += std::string("; chose ") + name + " at " + std::to_string(bytes) + " B";
+                    chosen = true;
+                    break;
+                }
+                note += std::string("; ") + name + " needs " + std::to_string(bytes) + " B";
+            }
+        }
+        if (!chosen) {
+            if (!first_untyped_expert.empty())
+                return refuse(first_untyped_expert, "GemvIqPacked",
+                              note + "; this tensor carries no GGML disk type, so VJ_IQ_PACKED cannot be sized "
+                                     "for the set",
+                              {});
+            if (expert_iq_bytes == 0)
+                return refuse({}, "GemvIqPacked", note + "; VJ_IQ_PACKED could not be sized for any expert tensor",
+                              {});
+            expert_fmt = quant::NativeFormat::VJ_IQ_PACKED;
+            expert_bytes = expert_iq_bytes;
+            note += "; chose VJ_IQ_PACKED at " + std::to_string(expert_iq_bytes) + " B";
+        }
     }
 
     // ---- cumulative budget, reported against the tensor that tips it over.
@@ -247,7 +305,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (running > vram_budget_per_gpu)
             return refuse(t.name, role_op(t.role, fmt),
                           "cumulative weights reach " + std::to_string(running) + " B of a " +
-                              std::to_string(vram_budget_per_gpu) + " B per-GPU budget",
+                              std::to_string(vram_budget_per_gpu) + " B per-GPU budget" +
+                              (note.empty() ? std::string() : " (" + note + ")"),
                           t.shape);
     }
 
@@ -260,6 +319,7 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         out->budget_bytes = vram_budget_per_gpu;
         out->slack_bytes = slack_bytes;
         out->n_tensors = n_tensors;
+        out->expert_note = note;
     }
     return true;
 }

@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The routed-expert fallback chain of ops::choose_formats:
+//   VJ_Q4_DOT8 -> VJ_Q3_DOT8 (3.5 bpw) -> VJ_Q2_DOT8 (2.5 bpw) -> VJ_IQ_PACKED
+// Every budget below is DERIVED from tensor_bytes() for the fixture, so each case lands exactly on the tier
+// boundary it names instead of on a hand-picked number that happens to work today.
+#include "ops/universal_support.hpp"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+
+using vegajet::quant::NativeFormat;
+using vegajet::quant::TensorRole;
+using vegajet::universal::FormatDecision;
+using vegajet::universal::FormatPolicy;
+using vegajet::universal::Refusal;
+using vegajet::universal::TensorSpec;
+
+int failures = 0;
+
+void check(bool ok, const char* what, const std::string& detail = std::string()) {
+    if (!ok) {
+        ++failures;
+        std::printf("FAIL %s%s%s\n", what, detail.empty() ? "" : " -- ", detail.c_str());
+    }
+}
+
+bool contains(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+
+constexpr uint32_t kQ8_0 = 8, kIQ2_XXS = 16;
+constexpr uint64_t kCols = 2560, kRows = 1536;  // expert down-projection: 2560 inputs, 64-aligned
+constexpr int kExperts = 8;
+
+vegajet::ops::ModelDesc moe_model() {
+    vegajet::ops::ModelDesc m;
+    m.arch = "fixture-moe";
+    m.d_model = 2560;
+    m.vocab = 1024;
+    m.attn.n_q_heads = 16;
+    m.attn.n_kv_heads = 2;
+    m.attn.head_dim = 128;
+    m.moe.n_experts = kExperts;
+    m.moe.top_k = 2;
+    m.moe.expert_ff = 1536;
+    for (int i = 0; i < 2; ++i) {
+        m.mixer.push_back(vegajet::ops::MixerKind::Gqa);
+        m.ffn.push_back(vegajet::ops::FfnKind::Moe);
+    }
+    return m;
+}
+
+// A small dense part plus kExperts routed experts of one disk type and row width.
+std::vector<TensorSpec> moe_tensors(uint32_t expert_disk, uint64_t expert_cols = kCols) {
+    std::vector<TensorSpec> t;
+    t.push_back(TensorSpec{"token_embd.weight", TensorRole::VocabHead, {2560, 1024}, kQ8_0, true});
+    t.push_back(TensorSpec{"blk.0.attn_qkv.weight", TensorRole::DenseProj, {2560, 512}, kQ8_0, true});
+    for (int e = 0; e < kExperts; ++e)
+        t.push_back(TensorSpec{"blk.0.ffn_down_exps." + std::to_string(e) + ".weight", TensorRole::RoutedMoE,
+                               {expert_cols, kRows}, expert_disk, true});
+    return t;
+}
+
+struct Footprint {
+    uint64_t dense = 0, q4 = 0, q3 = 0, q2 = 0, iq = 0;
+};
+
+Footprint footprint(const std::vector<TensorSpec>& ts) {
+    Footprint f;
+    for (const auto& t : ts) {
+        if (t.role == TensorRole::Other) continue;
+        const uint64_t cols = t.shape[0], rows = t.shape[1];
+        if (t.role == TensorRole::RoutedMoE) {
+            f.q4 += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q4_DOT8, t.disk_type, rows, cols);
+            f.q3 += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q3_DOT8, t.disk_type, rows, cols);
+            f.q2 += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q2_DOT8, t.disk_type, rows, cols);
+            f.iq += vegajet::universal::tensor_bytes(NativeFormat::VJ_IQ_PACKED, t.disk_type, rows, cols);
+        } else {
+            f.dense += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q8_DP4A, t.disk_type, rows, cols);
+        }
+    }
+    return f;
+}
+
+const FormatPolicy kOpen{true};
+const FormatPolicy kClosed{false};
+
+void test_footprints_order() {
+    const Footprint f = footprint(moe_tensors(kIQ2_XXS));
+    // The chain only makes sense if each tier is strictly smaller than the one before it.
+    check(f.q4 > f.q3 && f.q3 > f.q2 && f.q2 > f.iq, "Q4 > Q3 > Q2 > IQ2_XXS-packed for the fixture",
+          std::to_string(f.q4) + " " + std::to_string(f.q3) + " " + std::to_string(f.q2) + " " + std::to_string(f.iq));
+    // Measured density, metadata included: 3.5 and 2.5 bpw (plus the 16-byte guard per tensor).
+    const uint64_t elems = kCols * kRows * kExperts;
+    check(f.q3 == elems * 7 / 16 + 16ull * kExperts, "Q3 is exactly 3.5 bpw + guard words", std::to_string(f.q3));
+    check(f.q2 == elems * 5 / 16 + 16ull * kExperts, "Q2 is exactly 2.5 bpw + guard words", std::to_string(f.q2));
+}
+
+void expect_tier(const char* what, uint64_t budget, const FormatPolicy& pol, NativeFormat want,
+                 const std::vector<std::string>& note_has) {
+    const auto ts = moe_tensors(kIQ2_XXS);
+    FormatDecision d;
+    Refusal r;
+    const bool ok = vegajet::universal::choose_formats(moe_model(), ts, budget, 1.0, pol, &d, &r);
+    check(ok, what, ok ? std::string() : r.describe());
+    if (!ok) return;
+    check(d.expert == want, what, "expert op " + std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, d.expert)));
+    check(d.dense == NativeFormat::VJ_Q8_DP4A, "dense stays VJ_Q8_DP4A on every tier");
+    check(d.total_bytes <= budget, "the accepted total fits the budget", std::to_string(d.total_bytes));
+    for (const auto& s : note_has) check(contains(d.expert_note, s), what, "note lacks '" + s + "': " + d.expert_note);
+}
+
+void test_chain() {
+    const Footprint f = footprint(moe_tensors(kIQ2_XXS));
+    expect_tier("Q4 fits: no downgrade and no note", f.dense + f.q4, kOpen, NativeFormat::VJ_Q4_DOT8, {});
+    {
+        FormatDecision d;
+        Refusal r;
+        vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense + f.q4, 1.0, kOpen, &d, &r);
+        check(d.expert_note.empty(), "a decision that keeps Q4 carries an empty note", d.expert_note);
+    }
+    expect_tier("one byte short of Q4 takes Q3", f.dense + f.q4 - 1, kOpen, NativeFormat::VJ_Q3_DOT8,
+                {"VJ_Q4_DOT8 needs", "chose VJ_Q3_DOT8"});
+    expect_tier("Q3 exactly at the budget takes Q3", f.dense + f.q3, kOpen, NativeFormat::VJ_Q3_DOT8,
+                {"chose VJ_Q3_DOT8"});
+    expect_tier("one byte short of Q3 takes Q2", f.dense + f.q3 - 1, kOpen, NativeFormat::VJ_Q2_DOT8,
+                {"VJ_Q3_DOT8 needs", "chose VJ_Q2_DOT8"});
+    expect_tier("one byte short of Q2 falls to IQ_PACKED", f.dense + f.q2 - 1, kOpen, NativeFormat::VJ_IQ_PACKED,
+                {"VJ_Q3_DOT8 needs", "VJ_Q2_DOT8 needs", "chose VJ_IQ_PACKED"});
+
+    // The defect this chain exposed: the experts alone fit at Q4 but dense + Q4 does not. Keyed on the expert
+    // set alone, the gate kept Q4 and then refused a model Q3 admits.
+    check(f.q4 < f.dense + f.q3, "fixture: the experts alone fit at Q4 inside the Q3 budget");
+    expect_tier("experts fitting alone at Q4 still move to Q3 when dense + Q4 overruns", f.dense + f.q3, kOpen,
+                NativeFormat::VJ_Q3_DOT8, {"chose VJ_Q3_DOT8"});
+
+    // Below every tier: a refusal that names the cumulative overrun, never a silent default.
+    FormatDecision d;
+    Refusal r;
+    const bool ok =
+        vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense + f.iq - 1, 1.0, kOpen, &d, &r);
+    check(!ok, "a budget below every tier is refused");
+    check(!r.tensor.empty() && !r.op.empty(), "the refusal names a tensor and an op", r.describe());
+    check(contains(r.reason, "VJ_Q2_DOT8 needs") && contains(r.reason, "chose VJ_IQ_PACKED"),
+          "the refusal carries every tier that was tried", r.reason);
+    check(d.expert_note.empty() && d.total_bytes == 0, "a refusal leaves no decision readable");
+
+    // A dense part that overruns on its own must not move the routed format: the refusal names a dense tensor.
+    Refusal rd;
+    const bool okd =
+        vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense - 1, 1.0, kOpen, &d, &rd);
+    check(!okd, "a dense-only overrun is refused");
+    check(rd.op != "GemvQ3Dot8" && rd.op != "GemvQ2Dot8" && rd.op != "GemvIqPacked",
+          "a dense-only overrun is not blamed on an expert tier", rd.describe());
+}
+
+void test_closed_policy() {
+    const Footprint f = footprint(moe_tensors(kIQ2_XXS));
+    // Between Q3 and Q4: open takes Q3, closed must skip both sub-4-bit tiers and say so.
+    expect_tier("closed policy never chooses a sub-4-bit tier", f.dense + f.q3, kClosed, NativeFormat::VJ_IQ_PACKED,
+                {"sub-4-bit tiers not admitted", "chose VJ_IQ_PACKED"});
+    check(FormatPolicy{}.admit_sub4 == vegajet::universal::kSub4ExpertTiersAdmitted,
+          "the default policy follows kSub4ExpertTiersAdmitted");
+    // The policy-less overload is the default policy, byte for byte.
+    FormatDecision a, b;
+    Refusal ra, rb;
+    const bool oa =
+        vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense + f.q4 - 1, 1.0, &a, &ra);
+    const bool ob = vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense + f.q4 - 1, 1.0,
+                                                       FormatPolicy{}, &b, &rb);
+    check(oa == ob && a.expert == b.expert && a.total_bytes == b.total_bytes && a.expert_note == b.expert_note,
+          "the default overload equals FormatPolicy{}");
+}
+
+void test_blockers() {
+    // A row that is not 64-aligned (2528 = 79 x 32) cannot be grouped by 64: both sub-4-bit tiers are skipped
+    // with the tensor named, and the set falls to IQ_PACKED (Q8_0 here, so it is larger and is refused).
+    {
+        const auto ts = moe_tensors(kQ8_0, 2528);
+        const Footprint f = footprint(ts);
+        FormatDecision d;
+        Refusal r;
+        const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4 - 1, 1.0, kOpen, &d, &r);
+        check(!ok, "a misaligned expert set too big for IQ_PACKED is refused");
+        check(contains(r.reason, "not a multiple of 64") && contains(r.reason, "ffn_down_exps.0"),
+              "the refusal says which tensor blocked the sub-4-bit tiers", r.reason);
+    }
+    // An expert with no disk type cannot be repacked, and IQ_PACKED cannot be sized for it either.
+    {
+        auto ts = moe_tensors(kIQ2_XXS);
+        ts.back().disk_type = vegajet::universal::kDiskUnspecified;
+        const Footprint f = footprint(moe_tensors(kIQ2_XXS));
+        FormatDecision d;
+        Refusal r;
+        const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4 - 1, 1.0, kOpen, &d, &r);
+        check(!ok, "an untyped expert blocks the sub-4-bit tiers and IQ_PACKED");
+        check(contains(r.reason, "no GGML disk type"), "the refusal explains the untyped tensor", r.reason);
+        check(r.op == "GemvIqPacked", "the refusal names the last tier tried", r.op);
+    }
+    // role_op binds each tier to its own op.
+    check(std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, NativeFormat::VJ_Q3_DOT8)) == "GemvQ3Dot8",
+          "VJ_Q3_DOT8 binds GemvQ3Dot8");
+    check(std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, NativeFormat::VJ_Q2_DOT8)) == "GemvQ2Dot8",
+          "VJ_Q2_DOT8 binds GemvQ2Dot8");
+}
+
+}  // namespace
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    test_footprints_order();
+    test_chain();
+    test_closed_policy();
+    test_blockers();
+    if (failures != 0) {
+        std::printf("test_universal_sub4_tiers: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::printf("test_universal_sub4_tiers: all checks passed\n");
+    return 0;
+}
