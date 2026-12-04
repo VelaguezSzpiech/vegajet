@@ -32,6 +32,19 @@ __device__ __forceinline__ float wave_max(float v) {
     for (int d = 32; d > 0; d >>= 1) v = fmaxf(v, __shfl_xor(v, d, 64));
     return v;
 }
+
+// Producer-side q8 quantization: exactly vj_q4x_quant_q8 for element i of a row whose 32-blocks map to aligned
+// half-waves (i % 32 == lane % 32, all 32 lanes of the block active). q / d point at the row start.
+__device__ __forceinline__ void q8_store(float v, uint32_t i, int8_t* q, float* d) {
+    float amax = fabsf(v);
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 32));
+    const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+    q[i] = static_cast<int8_t>(roundf(v * id));
+    if ((i & 31u) == 0u) {
+        const _Float16 dh = static_cast<_Float16>(dd);
+        d[i >> 5] = static_cast<float>(dh);
+    }
+}
 // block-wide sum for blockDim.x == 64 * nw (nw <= 4); every thread gets the total
 __device__ float block_sum(float v, float* red) {
     v = wave_sum(v);
@@ -273,6 +286,9 @@ extern "C" __global__ __launch_bounds__(128) void vj_q4x_gdn_step(GdnStepKA k) {
         const float z = reinterpret_cast<const float*>(k.z)[uint64_t(t) * k.z_stride + h * d + j];
         o = o * rsqrtf(oo / float(d) + k.eps) * nw * sigm(z);
         reinterpret_cast<float*>(k.out)[uint64_t(t) * k.out_stride + h * d + j] = o;
+        if (k.q8q)  // d % 32 == 0: head h's 32-blocks are half-waves of this WG
+            q8_store(o, h * d + j, reinterpret_cast<int8_t*>(k.q8q) + uint64_t(t) * k.out_stride,
+                     reinterpret_cast<float*>(k.q8d) + uint64_t(t) * (k.out_stride >> 5));
         __syncthreads();  // qs/ks are rewritten by the next token
     }
 }
@@ -351,7 +367,13 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_attn(AttnKA k) {
     float acc = 0.0f;
     for (uint32_t c = 0; c < n_cells; ++c) acc += sc[c] * h2f(vc[(uint64_t(c) * k.n_head_kv + kvh) * hd + t]);
     const float g = reinterpret_cast<const float*>(k.gate)[qo + t];
-    reinterpret_cast<float*>(k.out)[qo + t] = acc / sum * sigm(g);
+    const float ov = acc / sum * sigm(g);
+    reinterpret_cast<float*>(k.out)[qo + t] = ov;
+    if (k.q8q) {  // hd % 32 == 0: threads >= hd left as whole half-waves
+        const uint32_t K = k.n_head * hd, row = uint32_t(qo / K);
+        q8_store(ov, uint32_t(qo - uint64_t(row) * K) + t, reinterpret_cast<int8_t*>(k.q8q) + uint64_t(row) * K,
+                 reinterpret_cast<float*>(k.q8d) + uint64_t(row) * (K >> 5));
+    }
 }
 
 // MoE router: softmax over n_expert logits, top n_used (ties -> lower id), weights normalised to sum 1.
@@ -405,7 +427,9 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_swiglu(SwigluKA k) {
     const uint32_t i = blockIdx.x * 256u + threadIdx.x;
     if (i >= k.n) return;
     float* g = reinterpret_cast<float*>(k.g);
-    g[i] = silu(g[i]) * reinterpret_cast<const float*>(k.u)[i];
+    const float v = silu(g[i]) * reinterpret_cast<const float*>(k.u)[i];
+    g[i] = v;
+    if (k.q8q) q8_store(v, i, reinterpret_cast<int8_t*>(k.q8q), reinterpret_cast<float*>(k.q8d));  // n % 32 == 0
 }
 
 // out[i] = sum_j w[j] * d[j*E + i] + (shared ? sd[i] * sigmoid(*sg) : 0)

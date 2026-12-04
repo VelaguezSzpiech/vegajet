@@ -35,6 +35,8 @@ struct GdnStepKA {
     uint32_t nk, nv;
     float eps;
     uint32_t m, conv_stride, ba_stride, z_stride, out_stride;
+    uint32_t pad;
+    uint64_t q8q, q8d;  // optional (0 = off): also store out as q8 blocks (vj_q4x_quant_q8 layout, K = out_stride)
 };
 // AttnPrep / Attn: grid.y = token t (pos/cell/n_cells + t); per-token buffers are dense ([t][...])
 struct AttnPrepKA {
@@ -47,6 +49,7 @@ struct AttnKA {
     uint32_t n_head, n_head_kv, head_dim, n_cells;
     float scale;
     uint32_t pad;
+    uint64_t q8q, q8d;  // optional (0 = off): also store out as q8 blocks (K = n_head * head_dim)
 };
 // fused MoE front (vj_q4x_moe_a / vj_q4x_moe_b)
 struct MoeAKA { uint64_t cur, xq, xd, rw, rl, shw, sg; uint32_t E, ne, m, quant_wgs, router_wgs, pad; };
@@ -55,7 +58,7 @@ struct MoeBKA {
     uint32_t E, ff, fs, ne, nu, m, routed_wgs, pad;
 };
 struct RouterKA { uint64_t logits, ids, weights; uint32_t n_expert, n_used; };  // grid = tokens
-struct SwigluKA { uint64_t g, u; uint32_t n, pad; };
+struct SwigluKA { uint64_t g, u; uint32_t n, pad; uint64_t q8q, q8d; };  // q8q/q8d optional: flat q8 blocks of g
 struct MoeCombineKA { uint64_t d, weights, sd, sg, out; uint32_t E, n_used, m, pad; };
 // rec (optional): history after token t (t < m - 1) at rec + t * (K - 1) * dil * hc * E
 struct PlePostKA {

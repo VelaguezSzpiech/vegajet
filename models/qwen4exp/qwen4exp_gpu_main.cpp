@@ -719,6 +719,14 @@ public:
 private:
     bool fallback_ = false;
     // VJ_Q4_MOEFUSE=0: unfused MoE front (router GEMV, top-8, quant, 4 GEMVs, shared gate) for A/B
+    // VJ_Q4_PQUANT=1: the producers (gdn_step, attn, swiglu) also store their output as q8 blocks and the
+    // gdn_out / attn_out / MoE down GEMVs reuse them (-120 dispatches/token, bit-identical). Default off: the
+    // alternating A/B showed no clear wall gain (Q8 3 cards tg512 median 65.27 -> 66.09, 3/4 pairs; Q4 N=1
+    // 56.72 -> 55.31, 1/2 pairs).
+    bool pquant_ = std::getenv("VJ_Q4_PQUANT") && std::string(std::getenv("VJ_Q4_PQUANT")) == "1";
+    bool pq_ok(const Gw& w, uint32_t rows, uint32_t K) const {
+        return pquant_ && !fused_ && (w.q8 || w.kq) && K % 32 == 0 && uint64_t(rows) * K <= 128u * 1024u;
+    }
     bool moefuse_ = !(std::getenv("VJ_Q4_MOEFUSE") && std::string(std::getenv("VJ_Q4_MOEFUSE")) == "0");
     uint32_t moe_b_wgs_ = std::getenv("VJ_Q4_MOE_WGS") ? uint32_t(std::atoi(std::getenv("VJ_Q4_MOE_WGS"))) : 240u;
     bool moe_fusable(const LayerW& l, uint32_t m) const {
@@ -1002,6 +1010,10 @@ private:
     Gw hn_, hdown_, hup_, out_;
     uint64_t uploaded_ = 0;
     uint32_t pe_ = 0;
+    // VJ_Q4_PLEASYNC=0: PLE rows gathered after a mid-segment sync and uploaded (A/B); default pinned host buffer
+    // (alternating A/B, Q8 3 cards tg512: median 65.07 -> 66.44 tok/s, 3/4 pairs, bit-identical)
+    bool pleasync_ = !(std::getenv("VJ_Q4_PLEASYNC") && std::string(std::getenv("VJ_Q4_PLEASYNC")) == "0");
+    kfd::KfdBuffer ple_host_{};
     std::vector<int32_t> toks_;
     std::vector<float> logits_;
     bool trace_ = false;
@@ -1022,12 +1034,27 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     const std::string sfx = "-" + std::to_string(il);
     if (il == hp_.ple_layer) {
         stage_ = "ple_engram";
-        std::vector<float> emb(size_t(m) * pe_);
-        for (uint32_t t = 0; t < m; ++t) ref_.ple_embedding(toks_.data(), pos + t, emb.data() + size_t(t) * pe_);
-        sync(g);
-        check(rt_.upload_to_vram(g, s.emb, emb.data(), emb.size() * 4), "ple emb");
-        gemvm(g, l.pkey, s.emb, s.pkey, m, pe_, l.pkey.rows);
-        gemvm(g, l.pval, s.emb, s.pval, m, pe_, l.pval.rows);
+        uint64_t emb_va = s.emb;
+        if (pleasync_) {
+            // the card runs the layers enqueued so far while the host gathers the PLE rows straight into
+            // GPU-mapped pinned host memory; no mid-segment sync / upload. The previous pass's readers of this
+            // buffer completed at that pass's final sync.
+            if (!ple_host_.host_ptr) check(rt_.alloc_userptr_pinned(
+                                               (uint64_t(kMaxVerify) * pe_ * 4 + 0xFFFFu) & ~uint64_t(0xFFFFu), ple_host_, true),
+                                           "ple pinned buffer");
+            rt_.ring_doorbell(size_t(g));
+            float* e = static_cast<float*>(ple_host_.host_ptr);
+            for (uint32_t t = 0; t < m; ++t) ref_.ple_embedding(toks_.data(), pos + t, e + size_t(t) * pe_);
+            std::atomic_thread_fence(std::memory_order_seq_cst);  // host stores before the enqueued readers
+            emb_va = ple_host_.va;
+        } else {
+            std::vector<float> emb(size_t(m) * pe_);
+            for (uint32_t t = 0; t < m; ++t) ref_.ple_embedding(toks_.data(), pos + t, emb.data() + size_t(t) * pe_);
+            sync(g);
+            check(rt_.upload_to_vram(g, s.emb, emb.data(), emb.size() * 4), "ple emb");
+        }
+        gemvm(g, l.pkey, emb_va, s.pkey, m, pe_, l.pkey.rows);
+        gemvm(g, l.pval, emb_va, s.pval, m, pe_, l.pval.rows);
         PlePostKA k{s.pkey, s.pval, s.res, l.pnk.va, l.pnq.va, l.pnc.va, l.pconv.va, l.ple_hist, m > 1 ? l.ple_rec : 0,
                     E, H, uint32_t(hp_.ple_conv), uint32_t(hp_.ple_ngram), hp_.eps, m};
         launch(g, "vj_q4x_ple_post", H, 1, 256, k);
@@ -1050,10 +1077,12 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
         launch(g, "vj_q4x_gdn_conv", (conv_dim + 255) / 256, 1, 256, ck);
         GdnStepKA sk{s.conv, s.ba, l.dt.va, l.a.va, l.ssm_state, s.qkvz + uint64_t(conv_dim) * 4, l.ssmn.va, s.o,
                      m > 1 ? l.ssm_rec : 0, uint32_t(hp_.ssm_groups), uint32_t(hp_.ssm_dt_rank), hp_.eps, m,
-                     conv_dim, l.ba.rows, l.qkvz.rows, vdim};
+                     conv_dim, l.ba.rows, l.qkvz.rows, vdim, 0, 0, 0};
+        const bool pq = pq_ok(l.ssm_out, m, vdim) && hp_.ssm_state % 32 == 0;
+        if (pq) { sk.q8q = s.xq; sk.q8d = s.xd; }
         launch(g, "vj_q4x_gdn_step", hp_.ssm_dt_rank, 1, 128, sk);
         stage_ = "gdn_out_proj";
-        gemvm(g, l.ssm_out, s.o, s.out, m, vdim, E);
+        gemvm(g, l.ssm_out, s.o, s.out, m, vdim, E, 1.0f, pq);
         if (m == 1) tr(g, "linear_attn_out" + sfx, s.out, E);
     } else {
         const uint32_t qd = uint32_t(hp_.n_head * hp_.head_dim);
@@ -1072,10 +1101,12 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
                       uint32_t(pos), hp_.rope_base, hp_.eps};
         launch(g, "vj_q4x_attn_prep", hp_.n_head + hp_.n_head_kv, m, 256, pk);
         AttnKA ak{s.q, s.ga, l.kcache, l.vcache, s.ao, uint32_t(hp_.n_head), uint32_t(hp_.n_head_kv),
-                  uint32_t(hp_.head_dim), uint32_t(pos + 1), 1.0f / std::sqrt(float(hp_.head_dim)), 0};
+                  uint32_t(hp_.head_dim), uint32_t(pos + 1), 1.0f / std::sqrt(float(hp_.head_dim)), 0, 0, 0};
+        const bool pq = pq_ok(l.wo, m, qd) && hp_.head_dim % 32 == 0 && hp_.head_dim <= 256;
+        if (pq) { ak.q8q = s.xq; ak.q8d = s.xd; }
         launch(g, "vj_q4x_attn", hp_.n_head, m, 256, ak);
         stage_ = "attn_out_proj";
-        gemvm(g, l.wo, s.ao, s.out, m, qd, E);
+        gemvm(g, l.wo, s.ao, s.out, m, qd, E, 1.0f, pq);
         if (m == 1) tr(g, "attn_output" + sfx, s.out, E);
     }
     stage_ = "hc_combine";
@@ -1128,15 +1159,17 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
         }
     }
     stage_ = "moe_act";
-    SwigluKA sw{s.g, s.u, m * nu * ff, 0};
+    const bool pqd = pq_ok(l.dexp, m * nu, ff);
+    SwigluKA sw{s.g, s.u, m * nu * ff, 0, pqd ? s.xq : 0, pqd ? s.xd : 0};
     launch(g, "vj_q4x_swiglu", (m * nu * ff + 255) / 256, 1, 256, sw);
     stage_ = "moe_down";
-    gemvs(g, l.dexp, E, s.g, s.d, s.ids, m * nu, 1, ff, E);
+    gemvs(g, l.dexp, E, s.g, s.d, s.ids, m * nu, 1, ff, E, pqd);
     if (l.ush.va) {
-        SwigluKA s2{s.gs, s.us, m * fs, 0};
+        const bool pqs = pq_ok(l.dsh, m, fs);
+        SwigluKA s2{s.gs, s.us, m * fs, 0, pqs ? s.xq : 0, pqs ? s.xd : 0};
         launch(g, "vj_q4x_swiglu", (m * fs + 255) / 256, 1, 256, s2);
         stage_ = "shexp_down";
-        gemvm(g, l.dsh, s.gs, s.ds, m, fs, E);
+        gemvm(g, l.dsh, s.gs, s.ds, m, fs, E, 1.0f, pqs);
         sd = s.ds;
         sgv = s.sg;
     }
