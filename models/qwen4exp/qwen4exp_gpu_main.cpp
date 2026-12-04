@@ -12,8 +12,11 @@
 #include "core/kfd_runtime.hpp"
 #include "models/qwen4exp/qwen4exp_ref.hpp"
 #include "ops/qwen4exp_launch.hpp"
+#include "ops/gemv_q8_fused.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -38,6 +41,9 @@ void check(bool ok, const char* what) { if (!ok) die(std::string("KFD operation 
 struct Gw {  // an uploaded weight
     uint64_t va = 0;
     uint32_t type = 0, cols = 0, rows = 0, row_bytes = 0;
+    bool q8 = false;     // VJ_Q8_DP4A planar: va = int8 rows (cols bytes each), wd = f16 scale per 32
+    bool kq = false;     // GGUF K-quant / IQ4_NL blocks in place (vj_q4x_gemv_kq), type = ggml id
+    uint64_t wd = 0;
 };
 
 struct LayerW {
@@ -56,6 +62,7 @@ struct Scratch {  // per GPU
     uint64_t res, xn, li, gate, cur, qkvz, ba, conv, o, out, qf, kc, vc, q, ga, ao, rl, ids, w, g, u, d, gs, us, ds,
         sg, ffn, pkey, pval, emb, hlo, logits;
     uint64_t hbuf = 0, mtp_h = 0, cat = 0, mtp_e = 0, mtp_en = 0, hnormed = 0, amax = 0;  // MTP / argmax (last GPU)
+    uint64_t xq = 0, xd = 0;  // q8 activations for the DP4A GEMV
 };
 
 std::vector<int32_t> parse_ids(const std::string& s) {
@@ -77,7 +84,8 @@ std::vector<int> topk(const std::vector<float>& v, int k) {
 
 class Runner {
 public:
-    Runner(Qwen4ExpRef& ref, const std::string& hsaco, int ctx) : ref_(ref), hp_(ref.hparams()), ctx_(ctx) {
+    Runner(Qwen4ExpRef& ref, const std::string& hsaco, int ctx, bool dp4a)
+        : ref_(ref), hp_(ref.hparams()), ctx_(ctx), dp4a_(dp4a) {
         if (ctx_ > static_cast<int>(kMaxAttnCells)) die("--ctx above the v1 attention limit (8192)");
         std::string err;
         // arena: weights of this card + caches + scratch; sized after the split below
@@ -91,10 +99,11 @@ public:
             // vj_kfd_base provides kfd_memcpy_u32, which upload_to_vram/download_from_vram dispatch
             check(rt_.load_hsaco(g, hsaco + "/vj_kfd_base.hsaco", &err), "load vj_kfd_base.hsaco");
             check(rt_.load_hsaco(g, hsaco + "/vj_qwen4exp.hsaco", &err), "load vj_qwen4exp.hsaco");
+            check(rt_.load_hsaco(g, hsaco + "/vj_gemv_q8_fused.hsaco", &err), "load vj_gemv_q8_fused.hsaco");
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -198,6 +207,105 @@ private:
         for (uint64_t off = 0; off < bytes; off += z.size())
             check(rt_.upload_to_vram(g, va + off, z.data(), std::min<uint64_t>(z.size(), bytes - off)), "zero");
     }
+    // A matrix used by the GEMVs: Q8_0 / BF16 / F16 become VJ_Q8_DP4A planar (Q8_0 bit-exact, BF16 / F16 requantized
+    // with requant_q8_block, shared with the CPU reference's gpu_q8 mode); F32 stays F32.
+    Gw upm(int g, const std::string& name, bool required = true) {
+        TensorView v;
+        if (!ref_.tensor_view(name, v)) {
+            if (required) die("missing tensor " + name);
+            return {};
+        }
+        const bool kquant = v.type == 12 || v.type == 13 || v.type == 14 || v.type == 20;
+        if (kquant) {
+            if (!dp4a_) die(name + ": K-quant / IQ4_NL weights need the DP4A path (drop --no-dp4a)");
+            return up_kq(g, name, v);
+        }
+        if (!dp4a_ || !(v.type == kTypeQ8_0 || v.type == kTypeBF16 || v.type == kTypeF16) || v.ne0 % 32 != 0)
+            return up(g, name, required);
+        Gw w;
+        w.type = v.type;
+        w.cols = static_cast<uint32_t>(v.ne0);
+        w.rows = static_cast<uint32_t>(v.rows);
+        w.row_bytes = w.cols;
+        w.q8 = true;
+        const uint64_t R = uint64_t(v.rows), C = uint64_t(v.ne0), nb = C / 32;
+        std::vector<int8_t> qs(R * C);
+        std::vector<uint16_t> ds(R * nb);
+        std::atomic<uint64_t> bad{0};
+        const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        std::vector<std::thread> th;
+        for (unsigned t = 0; t < nt; ++t)
+            th.emplace_back([&, t] {
+                std::vector<float> f(32);
+                for (uint64_t r = R * t / nt; r < R * (t + 1) / nt; ++r) {
+                    const uint8_t* src = v.data + r * v.row_bytes;
+                    for (uint64_t b = 0; b < nb; ++b) {
+                        int8_t* q = qs.data() + r * C + b * 32;
+                        uint16_t* d = ds.data() + r * nb + b;
+                        if (v.type == kTypeQ8_0) {
+                            const uint8_t* blk = src + b * 34;
+                            uint16_t h = uint16_t(blk[0] | (blk[1] << 8));
+                            if ((h & 0x7c00u) == 0x7c00u) { h = 0; bad.fetch_add(1); }  // NaN/Inf scale: zero
+                            *d = h;
+                            std::memcpy(q, blk + 2, 32);
+                        } else {
+                            for (int j = 0; j < 32; ++j) {
+                                uint16_t h;
+                                std::memcpy(&h, src + (b * 32 + uint64_t(j)) * 2, 2);
+                                if (v.type == kTypeBF16) {
+                                    const uint32_t u = uint32_t(h) << 16;
+                                    std::memcpy(&f[size_t(j)], &u, 4);
+                                } else {
+                                    f[size_t(j)] = f16_bits_to_f32(h);
+                                }
+                            }
+                            requant_q8_block(f.data(), q, d);
+                        }
+                    }
+                }
+            });
+        for (auto& x : th) x.join();
+        if (bad) std::fprintf(stderr, "\n[q4gpu] WARNING: %s has %llu non-finite Q8_0 scale(s) in the model file; zeroed\n",
+                              name.c_str(), (unsigned long long)bad.load());
+        w.va = alloc(g, qs.size());
+        check(rt_.upload_to_vram(g, w.va, qs.data(), qs.size()), name.c_str());
+        w.wd = alloc(g, ds.size() * 2);
+        check(rt_.upload_to_vram(g, w.wd, ds.data(), ds.size() * 2), name.c_str());
+        uploaded_ += qs.size() + ds.size() * 2;
+        return w;
+    }
+    // K-quant / IQ4_NL: upload the blocks as stored; non-finite block scales (d / dmin) are zeroed and reported
+    Gw up_kq(int g, const std::string& name, const TensorView& v) {
+        Gw w;
+        w.type = v.type;
+        w.cols = static_cast<uint32_t>(v.ne0);
+        w.rows = static_cast<uint32_t>(v.rows);
+        w.row_bytes = static_cast<uint32_t>(v.row_bytes);
+        w.kq = true;
+        const uint64_t bytes = v.row_bytes * uint64_t(v.rows);
+        const uint32_t bsz = v.type == 12 ? 144 : v.type == 13 ? 176 : v.type == 14 ? 210 : 18;
+        std::vector<uint32_t> offs = v.type == 14 ? std::vector<uint32_t>{208} : v.type == 20 ? std::vector<uint32_t>{0}
+                                                                                              : std::vector<uint32_t>{0, 2};
+        const uint8_t* b = static_cast<const uint8_t*>(v.data);
+        std::vector<uint8_t> fixed;
+        uint64_t bad = 0;
+        for (uint64_t i = 0; i < bytes / bsz; ++i)
+            for (uint32_t o : offs) {
+                const uint64_t at = i * bsz + o;
+                const uint16_t h = uint16_t(b[at] | (b[at + 1] << 8));
+                if ((h & 0x7c00u) == 0x7c00u) {
+                    if (fixed.empty()) fixed.assign(b, b + bytes);
+                    fixed[at] = fixed[at + 1] = 0;
+                    ++bad;
+                }
+            }
+        if (bad) std::fprintf(stderr, "\n[q4gpu] WARNING: %s has %llu non-finite block scale(s) in the model file; zeroed\n",
+                              name.c_str(), (unsigned long long)bad);
+        w.va = alloc(g, bytes);
+        check(rt_.upload_to_vram(g, w.va, fixed.empty() ? v.data : fixed.data(), bytes), name.c_str());
+        uploaded_ += bytes;
+        return w;
+    }
     Gw up(int g, const std::string& name, bool required = true) {
         TensorView v;
         if (!ref_.tensor_view(name, v)) {
@@ -250,20 +358,20 @@ private:
             LayerW& l = L_[il];
             const int g = l.gpu = lgpu_[il];
             l.an = up(g, bn(il, "hc_attn_norm.weight"));
-            l.aup = up(g, bn(il, "hc_attn_up.weight"));
-            l.adinj = up(g, bn(il, "hc_attn_down_inject.weight"));
+            l.aup = upm(g, bn(il, "hc_attn_up.weight"));
+            l.adinj = upm(g, bn(il, "hc_attn_down_inject.weight"));
             l.fn = up(g, bn(il, "hc_ffn_norm.weight"));
-            l.fup = up(g, bn(il, "hc_ffn_up.weight"));
-            l.fdinj = up(g, bn(il, "hc_ffn_down_inject.weight"));
+            l.fup = upm(g, bn(il, "hc_ffn_up.weight"));
+            l.fdinj = upm(g, bn(il, "hc_ffn_down_inject.weight"));
             if (hp_.recurrent[il]) {
                 if (il >= hp_.n_layer) die("v1 expects an attention MTP block");
-                l.qkvz = up(g, bn(il, "attn_qkv_gate.weight"));
-                l.ba = up(g, bn(il, "ssm_beta_alpha.weight"));
+                l.qkvz = upm(g, bn(il, "attn_qkv_gate.weight"));
+                l.ba = upm(g, bn(il, "ssm_beta_alpha.weight"));
                 l.conv = up(g, bn(il, "ssm_conv1d.weight"));
                 l.dt = up(g, bn(il, "ssm_dt.bias"));
                 l.a = up(g, bn(il, "ssm_a"));
                 l.ssmn = up(g, bn(il, "ssm_norm.weight"));
-                l.ssm_out = up(g, bn(il, "ssm_out.weight"));
+                l.ssm_out = upm(g, bn(il, "ssm_out.weight"));
                 if (l.conv.type != kTypeF32 || l.dt.type != kTypeF32 || l.a.type != kTypeF32 || l.ssmn.type != kTypeF32)
                     die("v1 expects F32 GDN conv/dt/a/norm tensors");
                 l.conv_state = alloc(g, 3 * conv_dim * 4);
@@ -273,10 +381,10 @@ private:
                 l.conv_rec = alloc(g, (MV - 1) * 3 * conv_dim * 4);
                 l.ssm_rec = alloc(g, (MV - 1) * ssm_b);
             } else {
-                l.wq = up(g, bn(il, "attn_q.weight"));
-                l.wk = up(g, bn(il, "attn_k.weight"));
-                l.wv = up(g, bn(il, "attn_v.weight"));
-                l.wo = up(g, bn(il, "attn_output.weight"));
+                l.wq = upm(g, bn(il, "attn_q.weight"));
+                l.wk = upm(g, bn(il, "attn_k.weight"));
+                l.wv = upm(g, bn(il, "attn_v.weight"));
+                l.wo = upm(g, bn(il, "attn_output.weight"));
                 l.qn = up(g, bn(il, "attn_q_norm.weight"));
                 l.kn = up(g, bn(il, "attn_k_norm.weight"));
                 const uint64_t kb = uint64_t(ctx_ + MV) * hp_.n_head_kv * hp_.head_dim * 2;
@@ -284,8 +392,8 @@ private:
                 l.vcache = alloc(g, kb);
             }
             if (il == hp_.ple_layer) {
-                l.pkey = up(g, bn(il, "ple_key.weight"));
-                l.pval = up(g, bn(il, "ple_value.weight"));
+                l.pkey = upm(g, bn(il, "ple_key.weight"));
+                l.pval = upm(g, bn(il, "ple_value.weight"));
                 l.pnk = up(g, bn(il, "ple_norm_key.weight"));
                 l.pnq = up(g, bn(il, "ple_norm_query.weight"));
                 l.pnc = up(g, bn(il, "ple_norm_conv.weight"));
@@ -296,29 +404,29 @@ private:
                 zero(g, l.ple_hist, hb);
                 l.ple_rec = alloc(g, (MV - 1) * hb);
             }
-            l.router = up(g, bn(il, "ffn_gate_inp.weight"));
-            l.gexp = up(g, bn(il, "ffn_gate_exps.weight"));
-            l.uexp = up(g, bn(il, "ffn_up_exps.weight"));
-            l.dexp = up(g, bn(il, "ffn_down_exps.weight"));
-            l.shg = up(g, bn(il, "ffn_gate_inp_shexp.weight"), false);
-            l.gsh = up(g, bn(il, "ffn_gate_shexp.weight"), false);
-            l.ush = up(g, bn(il, "ffn_up_shexp.weight"), false);
-            l.dsh = up(g, bn(il, "ffn_down_shexp.weight"), false);
+            l.router = upm(g, bn(il, "ffn_gate_inp.weight"));
+            l.gexp = upm(g, bn(il, "ffn_gate_exps.weight"));
+            l.uexp = upm(g, bn(il, "ffn_up_exps.weight"));
+            l.dexp = upm(g, bn(il, "ffn_down_exps.weight"));
+            l.shg = upm(g, bn(il, "ffn_gate_inp_shexp.weight"), false);
+            l.gsh = upm(g, bn(il, "ffn_gate_shexp.weight"), false);
+            l.ush = upm(g, bn(il, "ffn_up_shexp.weight"), false);
+            l.dsh = upm(g, bn(il, "ffn_down_shexp.weight"), false);
             if (il >= hp_.n_layer) {
-                l.eh_proj = up(g, bn(il, "nextn.eh_proj.weight"));
+                l.eh_proj = upm(g, bn(il, "nextn.eh_proj.weight"));
                 l.enorm = up(g, bn(il, "nextn.enorm.weight"));
                 l.hnorm = up(g, bn(il, "nextn.hnorm.weight"));
                 l.mhn = up(g, bn(il, "nextn.hc_head_norm.weight"));
-                l.mhdown = up(g, bn(il, "nextn.hc_head_down.weight"));
-                l.mhup = up(g, bn(il, "nextn.hc_head_up.weight"));
+                l.mhdown = upm(g, bn(il, "nextn.hc_head_down.weight"));
+                l.mhup = upm(g, bn(il, "nextn.hc_head_up.weight"));
             }
             std::fprintf(stderr, "\r[q4gpu] uploaded L%d/%d (%.1f GiB)", il + 1, n_up, uploaded_ / 1073741824.0);
         }
         const int last = n_gpu_ - 1;
         hn_ = up(last, "output_hc_norm.weight");
-        hdown_ = up(last, "output_hc_down.weight");
-        hup_ = up(last, "output_hc_up.weight");
-        out_ = up(last, "output.weight");
+        hdown_ = upm(last, "output_hc_down.weight");
+        hup_ = upm(last, "output_hc_up.weight");
+        out_ = upm(last, "output.weight");
         pe_ = uint32_t(hp_.ple_heads * hp_.ple_dim);
         for (int g = 0; g < n_gpu_; ++g) {
             Scratch& s = sc_[g];
@@ -333,6 +441,8 @@ private:
             s.d = f(nu * E); s.gs = f(hp_.n_ff_shexp); s.us = f(hp_.n_ff_shexp); s.ds = f(E); s.sg = f(64);
             s.ffn = f(E); s.pkey = f(D); s.pval = f(E); s.emb = f(pe_);
             s.hlo = f(512); s.logits = g == last ? f(hp_.n_vocab) : 0;
+            s.xq = alloc(g, 128 * 1024);
+            s.xd = alloc(g, 4096 * 4);
             if (g == last) {
                 s.amax = f(2);
                 if (has_mtp_) {
@@ -352,13 +462,104 @@ private:
     void launch(int g, const char* k, uint32_t gx, uint32_t gy, uint32_t bx, const KA& ka) {
         const auto t0 = std::chrono::steady_clock::now();
         check(rt_.enqueue_kernel(g, *kern_[g][k], gx * bx, gy, 1, bx, 1, 1, &ka, sizeof(ka), true), k);
+        stamp(g, k);
         if (prof_) {  // VJ_Q4_PROFILE=1: serialise every dispatch and charge its wall time to the kernel
             sync(g);
             prof_t_[k] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             ++prof_n_[k];
         }
     }
+    // ---- VJ_Q4_TIMELINE=1: GPU-clock stamp after every dispatch -> per-kernel GPU time incl. its launch gap ----
+    static constexpr uint32_t kTlCap = 1u << 20;
+    bool tl_ = std::getenv("VJ_Q4_TIMELINE") != nullptr;
+    std::vector<uint64_t> tl_buf_;
+    std::vector<std::vector<std::string>> tl_names_;
+    std::vector<uint64_t> tl_epoch_;  // forward counter at the last stamp per GPU
+    uint64_t epoch_ = 0;
+    void stamp(int g, const char* name) {
+        if (!tl_) return;
+        if (tl_buf_.empty()) {
+            tl_buf_.assign(size_t(n_gpu_), 0);
+            tl_names_.assign(size_t(n_gpu_), {});
+            tl_epoch_.assign(size_t(n_gpu_), ~0ull);
+            for (int i = 0; i < n_gpu_; ++i) tl_buf_[size_t(i)] = alloc(i, uint64_t(kTlCap) * 8);
+        }
+        auto& names = tl_names_[size_t(g)];
+        if (names.size() + 2 >= kTlCap) return;
+        auto put = [&](const char* n) {
+            StampKA k{tl_buf_[size_t(g)], uint32_t(names.size()), 0};
+            check(rt_.enqueue_kernel(g, *kern_[g]["vj_q4x_stamp"], 64, 1, 1, 64, 1, 1, &k, sizeof(k), true), "stamp");
+            names.emplace_back(n);
+        };
+        if (tl_epoch_[size_t(g)] != epoch_) {  // first dispatch of this pass on this GPU: its predecessor is idle time
+            tl_epoch_[size_t(g)] = epoch_;
+            put("_pass_start");  // this delta spans host / idle time: not attributed (first kernel of a pass lost)
+            return;
+        }
+        put(name);
+    }
 public:
+    std::map<std::string, double> hp_t_;  // VJ_Q4_TIMELINE host phases (s)
+    struct HostT {
+        Runner* r;
+        const char* n;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~HostT() {
+            if (r->tl_) r->hp_t_[n] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        }
+    };
+    void tl_dump() {
+        if (!tl_ || tl_buf_.empty()) return;
+        // calibrate the stamp clock against host time (gfx906 s_memrealtime is not 100 MHz on every part)
+        double tick_hz = 100e6;
+        {
+            auto& names = tl_names_[0];
+            const uint32_t a = uint32_t(names.size());
+            StampKA ka{tl_buf_[0], a, 0};
+            check(rt_.enqueue_kernel(0, *kern_[0]["vj_q4x_stamp"], 64, 1, 1, 64, 1, 1, &ka, sizeof(ka), true), "stamp");
+            sync(0);
+            const auto h0 = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            StampKA kb{tl_buf_[0], a + 1, 0};
+            check(rt_.enqueue_kernel(0, *kern_[0]["vj_q4x_stamp"], 64, 1, 1, 64, 1, 1, &kb, sizeof(kb), true), "stamp");
+            sync(0);
+            const double hs = std::chrono::duration<double>(std::chrono::steady_clock::now() - h0).count();
+            uint64_t t2[2];
+            check(rt_.download_from_vram(0, t2, tl_buf_[0] + uint64_t(a) * 8, 16), "timeline calib");
+            tick_hz = double(t2[1] - t2[0]) / hs;
+            std::fprintf(stderr, "[q4tl] stamp clock %.2f MHz (calibrated over %.0f ms host time)\n", tick_hz / 1e6, hs * 1e3);
+        }
+        for (const auto& [n, v] : hp_t_) std::fprintf(stderr, "[q4tl] host %-20s %10.3f ms\n", n.c_str(), v * 1e3);
+        std::map<std::string, std::pair<int, double>> agg;
+        double total = 0;
+        uint64_t n_stamps = 0;
+        for (int g = 0; g < n_gpu_; ++g) {
+            const auto& names = tl_names_[size_t(g)];
+            std::vector<uint64_t> ts(names.size());
+            if (ts.empty()) continue;
+            check(rt_.download_from_vram(g, ts.data(), tl_buf_[size_t(g)], ts.size() * 8), "timeline download");
+            for (size_t i = 1; i < names.size(); ++i) {
+                if (names[i][0] == '_') continue;
+                if (ts[i] < ts[i - 1]) continue;
+                const double us = double(ts[i] - ts[i - 1]) / (tick_hz / 1e6);
+                auto& a = agg[names[i]];
+                ++a.first;
+                a.second += us;
+                total += us;
+                ++n_stamps;
+            }
+        }
+        std::fprintf(stderr, "[q4tl] %llu attributed dispatches, %.3f ms GPU time (kernel + its launch gap each)\n",
+                     (unsigned long long)n_stamps, total / 1e3);
+        std::vector<std::pair<double, std::string>> order;
+        for (const auto& [n, a] : agg) order.emplace_back(a.second, n);
+        std::sort(order.rbegin(), order.rend());
+        for (const auto& [us, n] : order) {
+            const auto& a = agg[n];
+            std::fprintf(stderr, "[q4tl] %-22s %8d calls %10.3f ms %5.1f %%  %7.2f us/call\n", n.c_str(), a.first,
+                         us / 1e3, 100 * us / total, us / a.first);
+        }
+    }
     void prof_dump() const {
         if (!prof_) return;
         double tot = 0;
@@ -371,13 +572,131 @@ private:
     std::map<std::string, double> prof_t_;
     std::map<std::string, int> prof_n_;
     // dense: y[t] = scale * W . x[t] for m tokens, weights streamed once
-    void gemvm(int g, const Gw& w, uint64_t x, uint64_t y, uint32_t m, uint32_t xs, uint32_t ys, float scale = 1.0f) {
+    // q8 activations: rows of K floats (stride xs) -> s.xq / s.xd (row stride K bytes / K/32 scales)
+    void quant(int g, uint64_t x, uint32_t rows, uint32_t K, uint32_t xs) {
+        if (uint64_t(rows) * K > 128 * 1024 || K % 32 != 0) die("quant: activation block too large");
+        QuantQ8KA k{x, sc_[g].xq, sc_[g].xd, K, rows, xs, K, K / 32, 0};
+        launch(g, "vj_q4x_quant_q8", (K + 255) / 256, rows, 256, k);
+    }
+    void gemv_q8(int g, const Gw& w, uint32_t rows, uint64_t y, uint64_t ids, uint32_t slots, uint32_t m,
+                 uint32_t x_group, uint32_t ys, float scale) {
+        if (w.kq) {
+            const uint32_t nsb = w.cols / 32, G = nsb >= 64 ? 64 : (nsb >= 32 ? 32 : 16), rpg = 4 * (64 / G);
+            if (!ids && m > 1) { slots = m; m = 1; }  // K-quant kernels run one token per slot (x row = slot)
+            GemvQ8KA k{w.va, 0, sc_[g].xq, sc_[g].xd, y, ids, rows, w.cols, w.cols, w.cols / 32, ys, m, x_group, 0u,
+                       scale, w.type};
+            const char* kn = w.type == 12 ? "vj_q4x_gemv_q4k" : w.type == 13 ? "vj_q4x_gemv_q5k"
+                           : w.type == 14 ? "vj_q4x_gemv_q6k" : "vj_q4x_gemv_iq4nl";
+            launch(g, kn, (rows + rpg - 1) / rpg, slots, 256, k);
+            return;
+        }
+        const uint32_t n16 = w.cols / 16;
+        uint32_t G = n16 >= 64 ? 64 : (n16 >= 32 ? 32 : 16);
+        if (gemv_iters_) {  // fewest lanes per row giving >= gemv_iters_ independent 16-byte loads per lane
+            G = 64;
+            while (G > 16 && n16 / G < gemv_iters_) G >>= 1;
+        }
+        const uint32_t rpg = 4 * (64 / G);
+        GemvQ8KA k{w.va, w.wd, sc_[g].xq, sc_[g].xd, y, ids, rows, w.cols, w.cols, w.cols / 32, ys, m, x_group, 0u,
+                   scale, gemv_iters_ ? G : 0u};
+        launch(g, "vj_q4x_gemv_q8", (rows + rpg - 1) / rpg, slots, 256, k);
+    }
+    // dense: y[t] = scale * W . x[t] for m tokens, weights streamed once. reuse: x is the same input the previous
+    // q8 GEMV quantized and nothing overwrote the q8 scratch since.
+public:
+    // one GEMV segment of a fused dispatch: weights, output rows, output buffer, output row stride (floats)
+    struct Seg { const Gw* w; uint32_t rows; uint64_t y; uint32_t ys; };
+private:
+    bool fallback_ = false;
+    // VJ_Q4_GEMV_ITERS=n: q8 GEMV lanes per row chosen so each lane streams >= n 16-byte loads (0 = legacy policy)
+    uint32_t gemv_iters_ = std::getenv("VJ_Q4_GEMV_ITERS") ? uint32_t(std::atoi(std::getenv("VJ_Q4_GEMV_ITERS"))) : 0u;
+    bool fused_ = std::getenv("VJ_Q4_FUSED") && std::string(std::getenv("VJ_Q4_FUSED")) == "1";  // opt-in (slower today)
+    // VJ_Q8_DP4A segments sharing input x (m dense tokens, or expert slots when ids != 0): one dispatch,
+    // quantization fused (ops/gemv_q8_fused.hpp). Falls back to per-segment GEMVs for non-q8 weights.
+    void gfuse(int g, std::initializer_list<Seg> segs, uint64_t x, uint32_t xs, uint32_t m, uint64_t ids = 0,
+               uint32_t slots = 1, uint32_t x_group = 0, float scale = 1.0f) {
+        bool all_q8 = fused_ && segs.size() <= 4;
+        uint32_t cols = 0;
+        for (const Seg& sg : segs) {
+            if (!sg.w->q8 || (cols && sg.w->cols != cols)) all_q8 = false;
+            cols = sg.w->cols;
+        }
+        const uint32_t mq = ids ? 1u : m;
+        if (all_q8 && ops::gemv_q8_fused_lds_bytes(mq, cols) > 32768u) all_q8 = false;
+        if (!all_q8) {
+            fallback_ = true;  // the per-segment GEMVs must not route back here
+            for (const Seg& sg : segs) {
+                if (ids) gemvs(g, *sg.w, sg.rows, x, sg.y, ids, slots, x_group, xs, sg.ys);
+                else gemvm(g, *sg.w, x, sg.y, m, xs, sg.ys, scale);
+            }
+            fallback_ = false;
+            return;
+        }
+        ops::GemvQ8FusedKA k{};
+        k.x = x;
+        k.ids = ids;
+        const uint32_t rpg = ops::gemv_q8_fused_rows_per_group(cols);
+        uint64_t groups = 0;
+        for (const Seg& sg : segs) groups += (sg.rows + rpg - 1) / rpg;
+        const uint32_t target = ids ? std::max<uint32_t>(1, 960 / std::max<uint32_t>(1, slots)) : 960;
+        k.rg = std::max<uint32_t>(1, uint32_t((groups + target - 1) / target));
+        uint32_t wg = 0, i = 0;
+        for (const Seg& sg : segs) {
+            k.wq[i] = sg.w->va;
+            k.wd[i] = sg.w->wd;
+            k.y[i] = sg.y;
+            k.rows[i] = sg.rows;
+            k.y_stride[i] = sg.ys;
+            wg += ((sg.rows + rpg - 1) / rpg + k.rg - 1) / k.rg;
+            k.wg_end[i] = wg;
+            ++i;
+        }
+        for (; i < 4; ++i) k.wg_end[i] = wg;
+        k.cols = cols;
+        k.x_stride = xs;
+        k.m = mq;
+        k.x_group = ids ? x_group : 0;
+        k.nseg = uint32_t(segs.size());
+        k.accumulate = 0;
+        k.scale = scale;
+        const auto t0 = std::chrono::steady_clock::now();
+        check(rt_.enqueue_kernel(g, *kern_[g]["vj_gemv_q8_fused"], wg * 256, ids ? slots : 1, 1, 256, 1, 1, &k,
+                                 sizeof(k), true, ops::gemv_q8_fused_lds_bytes(mq, cols)),
+              "vj_gemv_q8_fused");
+        stamp(g, "vj_gemv_q8_fused");
+        if (prof_) {
+            sync(g);
+            prof_t_["vj_gemv_q8_fused"] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            ++prof_n_["vj_gemv_q8_fused"];
+        }
+    }
+    void gemvm(int g, const Gw& w, uint64_t x, uint64_t y, uint32_t m, uint32_t xs, uint32_t ys, float scale = 1.0f,
+               bool reuse = false) {
+        if (w.q8 && fused_ && !fallback_) {
+            gfuse(g, {Seg{&w, w.rows, y, ys}}, x, xs, m, 0, 1, 0, scale);
+            return;
+        }
+        if (w.q8 || w.kq) {
+            if (!reuse) quant(g, x, m, w.cols, xs);
+            gemv_q8(g, w, w.rows, y, 0, 1, m, 0, ys, scale);
+            return;
+        }
         GemvKA k{w.va, x, y, 0, 0, w.rows, w.cols, w.type, w.row_bytes, xs, ys, 0u, scale, m, 0};
         launch(g, "vj_q4x_gemv", (w.rows + 3) / 4, 1, 256, k);
     }
     // per-slot rows: expert ids (ids != 0, x shared by x_group slots) or plain slots with row0 = 0
     void gemvs(int g, const Gw& w, uint32_t rows, uint64_t x, uint64_t y, uint64_t ids, uint32_t slots,
-               uint32_t x_group, uint32_t xs, uint32_t ys) {
+               uint32_t x_group, uint32_t xs, uint32_t ys, bool reuse = false) {
+        if (w.q8 && fused_ && !fallback_ && ids) {
+            gfuse(g, {Seg{&w, rows, y, ys}}, x, xs, 1, ids, slots, x_group);
+            return;
+        }
+        if (w.q8 || w.kq) {
+            const uint32_t xrows = ids && x_group ? (slots + x_group - 1) / x_group : slots;
+            if (!reuse) quant(g, x, xrows, w.cols, xs);
+            gemv_q8(g, w, rows, y, ids, slots, 1, ids ? x_group : 0, ys, 1.0f);
+            return;
+        }
         GemvKA k{w.va, x, y, ids, 0, rows, w.cols, w.type, w.row_bytes, xs, ys, 0u, 1.0f, 1u, x_group};
         launch(g, "vj_q4x_gemv", (rows + 3) / 4, slots, 256, k);
     }
@@ -523,7 +842,12 @@ private:
     bool trace_ = false;
     std::vector<std::pair<std::string, std::vector<float>>> tp_;
     bool has_mtp_ = false;
+    bool dp4a_ = true;
 };
+
+namespace {
+inline bool dq(const Gw& w) { return w.q8 || w.kq; }  // weight goes through the q8-activation GEMVs
+} // namespace
 
 void Runner::layer(int il, int64_t pos, uint32_t m) {
     const LayerW& l = L_[il];
@@ -548,8 +872,11 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     if (hp_.recurrent[il]) {
         const uint32_t conv_dim = uint32_t(2 * hp_.ssm_state * hp_.ssm_groups + hp_.ssm_state * hp_.ssm_dt_rank);
         const uint32_t vdim = uint32_t(hp_.ssm_state * hp_.ssm_dt_rank);
-        gemvm(g, l.qkvz, s.cur, s.qkvz, m, E, l.qkvz.rows);
-        gemvm(g, l.ba, s.cur, s.ba, m, E, l.ba.rows);
+        if (fused_) gfuse(g, {Seg{&l.qkvz, l.qkvz.rows, s.qkvz, l.qkvz.rows}, Seg{&l.ba, l.ba.rows, s.ba, l.ba.rows}}, s.cur, E, m);
+        else {
+            gemvm(g, l.qkvz, s.cur, s.qkvz, m, E, l.qkvz.rows);
+            gemvm(g, l.ba, s.cur, s.ba, m, E, l.ba.rows, 1.0f, dq(l.qkvz) && dq(l.ba));
+        }
         GdnConvKA ck{s.qkvz, l.conv_state, l.conv.va, s.conv, m > 1 ? l.conv_rec : 0, conv_dim, m, l.qkvz.rows, 0};
         launch(g, "vj_q4x_gdn_conv", (conv_dim + 255) / 256, 1, 256, ck);
         GdnStepKA sk{s.conv, s.ba, l.dt.va, l.a.va, l.ssm_state, s.qkvz + uint64_t(conv_dim) * 4, l.ssmn.va, s.o,
@@ -560,9 +887,14 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
         if (m == 1) tr(g, "linear_attn_out" + sfx, s.out, E);
     } else {
         const uint32_t qd = uint32_t(hp_.n_head * hp_.head_dim);
-        gemvm(g, l.wq, s.cur, s.qf, m, E, l.wq.rows);
-        gemvm(g, l.wk, s.cur, s.kc, m, E, l.wk.rows);
-        gemvm(g, l.wv, s.cur, s.vc, m, E, l.wv.rows);
+        if (fused_)
+            gfuse(g, {Seg{&l.wq, l.wq.rows, s.qf, l.wq.rows}, Seg{&l.wk, l.wk.rows, s.kc, l.wk.rows},
+                      Seg{&l.wv, l.wv.rows, s.vc, l.wv.rows}}, s.cur, E, m);
+        else {
+            gemvm(g, l.wq, s.cur, s.qf, m, E, l.wq.rows);
+            gemvm(g, l.wk, s.cur, s.kc, m, E, l.wk.rows, 1.0f, dq(l.wq) && dq(l.wk));
+            gemvm(g, l.wv, s.cur, s.vc, m, E, l.wv.rows, 1.0f, dq(l.wq) && dq(l.wk) && dq(l.wv));
+        }
         AttnPrepKA pk{s.qf, s.kc, s.vc, l.qn.va, l.kn.va, s.q, s.ga, l.kcache, l.vcache, uint32_t(hp_.n_head),
                       uint32_t(hp_.n_head_kv), uint32_t(hp_.head_dim), uint32_t(hp_.n_rot), uint32_t(pos),
                       uint32_t(pos), hp_.rope_base, hp_.eps};
@@ -578,23 +910,41 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     if (m == 1) tr(g, "hc_mixed#2" + sfx, s.cur, E);
     // MoE: router + top-8 on device, routed experts per (token, slot), gated shared expert
     const uint32_t ff = uint32_t(hp_.n_ff_exp), nu = uint32_t(hp_.n_expert_used), ne = uint32_t(hp_.n_expert);
-    gemvm(g, l.router, s.cur, s.rl, m, E, ne);
-    RouterKA rk{s.rl, s.ids, s.w, ne, nu};
-    launch(g, "vj_q4x_moe_router", m, 1, 256, rk);
-    gemvs(g, l.gexp, ff, s.cur, s.g, s.ids, m * nu, nu, E, ff);
-    gemvs(g, l.uexp, ff, s.cur, s.u, s.ids, m * nu, nu, E, ff);
+    uint64_t sd = 0, sgv = 0;
+    const uint32_t fs = uint32_t(hp_.n_ff_shexp);
+    if (fused_) {
+        // router logits + shared expert gate/up share cur: one dispatch; then top-8; then routed gate/up
+        if (l.ush.va)
+            gfuse(g, {Seg{&l.router, ne, s.rl, ne}, Seg{&l.gsh, fs, s.gs, fs}, Seg{&l.ush, fs, s.us, fs}}, s.cur, E, m);
+        else
+            gemvm(g, l.router, s.cur, s.rl, m, E, ne);
+        RouterKA rk{s.rl, s.ids, s.w, ne, nu};
+        launch(g, "vj_q4x_moe_router", m, 1, 256, rk);
+        gfuse(g, {Seg{&l.gexp, ff, s.g, ff}, Seg{&l.uexp, ff, s.u, ff}}, s.cur, E, 1, s.ids, m * nu, nu);
+        if (l.ush.va) gemvm(g, l.shg, s.cur, s.sg, m, E, 1);  // F32: reads cur directly
+    } else {
+        gemvm(g, l.router, s.cur, s.rl, m, E, ne);
+        RouterKA rk{s.rl, s.ids, s.w, ne, nu};
+        launch(g, "vj_q4x_moe_router", m, 1, 256, rk);
+        // every consumer of cur first (one q8 quantization of cur), then the down projections
+        gemvs(g, l.gexp, ff, s.cur, s.g, s.ids, m * nu, nu, E, ff);
+        bool cq = dq(l.gexp);  // the q8 scratch holds cur
+        gemvs(g, l.uexp, ff, s.cur, s.u, s.ids, m * nu, nu, E, ff, cq && dq(l.uexp));
+        cq = cq && dq(l.uexp);
+        if (l.ush.va) {
+            gemvm(g, l.gsh, s.cur, s.gs, m, E, fs, 1.0f, cq && dq(l.gsh));
+            cq = cq && dq(l.gsh);
+            gemvm(g, l.ush, s.cur, s.us, m, E, fs, 1.0f, cq && dq(l.ush));
+            gemvm(g, l.shg, s.cur, s.sg, m, E, 1);  // F32: reads cur directly
+        }
+    }
     SwigluKA sw{s.g, s.u, m * nu * ff, 0};
     launch(g, "vj_q4x_swiglu", (m * nu * ff + 255) / 256, 1, 256, sw);
     gemvs(g, l.dexp, E, s.g, s.d, s.ids, m * nu, 1, ff, E);
-    uint64_t sd = 0, sgv = 0;
     if (l.ush.va) {
-        const uint32_t fs = uint32_t(hp_.n_ff_shexp);
-        gemvm(g, l.gsh, s.cur, s.gs, m, E, fs);
-        gemvm(g, l.ush, s.cur, s.us, m, E, fs);
         SwigluKA s2{s.gs, s.us, m * fs, 0};
         launch(g, "vj_q4x_swiglu", (m * fs + 255) / 256, 1, 256, s2);
         gemvm(g, l.dsh, s.gs, s.ds, m, fs, E);
-        gemvm(g, l.shg, s.cur, s.sg, m, E, 1);
         sd = s.ds;
         sgv = s.sg;
     }
@@ -610,31 +960,48 @@ std::vector<Runner::Pick> Runner::forward(const int32_t* tok, int m, bool full_l
     const int64_t pos = n_past();
     if (pos + m > ctx_) die("context full (--ctx)");
     toks_.insert(toks_.end(), tok, tok + m);
+    ++epoch_;
     const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
     std::vector<float> res(size_t(m) * D);
+    HostT ht_all{this, "forward_total"};
     for (int t = 0; t < m; ++t) {
         float* r = res.data() + size_t(t) * D;
         ref_.embed(tok[t], r);
         for (uint32_t s = 1; s < H; ++s) std::memcpy(r + s * E, r, E * 4);
     }
     int g = L_[0].gpu;
-    check(rt_.upload_to_vram(g, sc_[g].res, res.data(), res.size() * 4), "upload residual");
+    {
+        HostT h{this, "embed_upload"};
+        check(rt_.upload_to_vram(g, sc_[g].res, res.data(), res.size() * 4), "upload residual");
+    }
     auto hop = [&](int to) {
-        sync(g);
+        {
+            HostT h{this, "hop_wait_segment"};
+            sync(g);
+        }
+        HostT h{this, "hop_transfer"};
         check(rt_.download_from_vram(g, res.data(), sc_[g].res, res.size() * 4), "residual down");
         g = to;
         check(rt_.upload_to_vram(g, sc_[g].res, res.data(), res.size() * 4), "residual up");
     };
     for (int il = 0; il < hp_.n_layer; ++il) {
         if (L_[il].gpu != g) hop(L_[il].gpu);
+        HostT h{this, il == hp_.ple_layer ? "layer_enqueue_ple" : "layer_enqueue"};
         layer(il, pos, uint32_t(m));
         if (nanchk_) nan_check(g, il, pos, m);
     }
     if (g != n_gpu_ - 1) hop(n_gpu_ - 1);
     Scratch& s = sc_[g];
-    if (has_mtp_) copy(g, s.hbuf + uint64_t(D) * 4, s.res, uint32_t(m) * D);  // h rows 1..m
-    head(g, s.res, hn_, hdown_, hup_, uint32_t(m));
-    std::vector<Pick> p = picks(g, uint32_t(m));
+    {
+        HostT h{this, "head_enqueue"};
+        if (has_mtp_) copy(g, s.hbuf + uint64_t(D) * 4, s.res, uint32_t(m) * D);  // h rows 1..m
+        head(g, s.res, hn_, hdown_, hup_, uint32_t(m));
+    }
+    std::vector<Pick> p;
+    {
+        HostT h{this, "picks_wait_download"};
+        p = picks(g, uint32_t(m));
+    }
     for (const Pick& k : p)
         if (k.id < 0 || k.id >= hp_.n_vocab || !std::isfinite(k.val)) die("non-finite logits (argmax sentinel)");
     if (full_logits) logits_ = fetch(g, s.logits, size_t(m) * hp_.n_vocab);  // all m rows
@@ -710,7 +1077,8 @@ int main(int argc, char** argv) {
         std::string model = argv[1], hsaco, json_out, trace_path;
         std::vector<int32_t> prompt;
         int n_gen = 32, ctx = 2048, threads = 0, mtp_k = 0, chunk_arg = 0;
-        bool check_ref = false;
+        int64_t trace_pos = 0;
+        bool check_ref = false, dp4a = true;
         for (int i = 2; i < argc; ++i) {
             auto next = [&]() -> std::string { if (i + 1 >= argc) die(std::string("missing value for ") + argv[i]); return argv[++i]; };
             const std::string a = argv[i];
@@ -722,9 +1090,11 @@ int main(int argc, char** argv) {
             else if (a == "--json-out") json_out = next();
             else if (a == "--trace") trace_path = next();
             else if (a == "--check-ref") check_ref = true;
+            else if (a == "--no-dp4a") dp4a = false;  // v1 GEMV on the GGUF blocks (F32/F16/BF16/Q8_0 only)
             else if (a == "--threads") threads = std::atoi(next().c_str());
             else if (a == "--mtp") mtp_k = std::atoi(next().c_str());
             else if (a == "--chunk") chunk_arg = std::atoi(next().c_str());  // prompt tokens per trunk pass
+            else if (a == "--trace-pos") trace_pos = std::atoll(next().c_str());  // prompt position to trace (needs --chunk 1)
             else die("unknown argument " + a);
         }
         if (hsaco.empty() || prompt.empty()) die("--hsaco and --tokens are required");
@@ -736,9 +1106,11 @@ int main(int argc, char** argv) {
         std::unique_ptr<Qwen4ExpRef> cpu;
         if (check_ref) {
             cpu = std::make_unique<Qwen4ExpRef>();
-            if (!cpu->open(model, ro)) die("open ref: " + cpu->error());
+            RefOptions rc = ro;
+            rc.gpu_q8 = dp4a;  // the reference sees the same q8 weights and activations as the DP4A path
+            if (!cpu->open(model, rc)) die("open ref: " + cpu->error());
         }
-        Runner run(ref, hsaco, ctx);
+        Runner run(ref, hsaco, ctx, dp4a);
         run.set_trace(!trace_path.empty());
         if (mtp_k < 0 || mtp_k + 1 > int(kMaxVerify)) die("--mtp K must be 0..3 (K + 1 tokens per verify pass)");
         if (mtp_k > 0 && !run.has_mtp()) die("--mtp: the model has no MTP block");
@@ -748,15 +1120,25 @@ int main(int argc, char** argv) {
         std::vector<int32_t> gen;
         std::vector<float> gen_val;
         double max_abs = 0, sum_abs = 0;
-        int n_cmp = 0, top1_same = 0, passes = 0, rounds = 0, drafted = 0, accepted = 0;
+        const double diag_thr = std::getenv("VJ_Q4_DIAG") ? std::atof(std::getenv("VJ_Q4_DIAG")) : 1e30;
+        int n_cmp = 0, top1_same = 0, near_tie_flips = 0, passes = 0, rounds = 0, drafted = 0, accepted = 0;
         std::vector<int> accept_hist(size_t(mtp_k) + 1, 0);
         auto compare = [&](const std::vector<float>& a, const std::vector<float>& b) {
             double m = 0, s = 0;
             for (size_t i = 0; i < a.size(); ++i) { const double d = std::fabs(double(a[i]) - b[i]); m = std::max(m, d); s += d; }
             max_abs = std::max(max_abs, m);
             sum_abs += s / a.size();
+            if (m > diag_thr) std::fprintf(stderr, "[q4gpu] step %d: max |dlogit| %.4f\n", n_cmp, m);
             ++n_cmp;
-            if (topk(a, 1)[0] == topk(b, 1)[0]) ++top1_same;
+            const std::vector<int> ta = topk(a, 2), tb = topk(b, 2);
+            if (ta[0] == tb[0]) {
+                ++top1_same;
+            } else {  // a flip: report how close the reference's own top-2 was (near-tie vs real divergence)
+                const double gap = double(b[size_t(tb[0])]) - b[size_t(tb[1])];
+                if (gap < 0.5) ++near_tie_flips;
+                std::fprintf(stderr, "[q4gpu] flip at step %d: gpu %d (%.4f) ref %d (%.4f), ref top1-top2 gap %.4f, ref logit of gpu pick %.4f\n",
+                             n_cmp - 1, ta[0], a[size_t(ta[0])], tb[0], b[size_t(tb[0])], gap, b[size_t(ta[0])]);
+            }
         };
         auto emit = [&](const Runner::Pick& p) {
             if (int(gen.size()) >= n_gen) return;
@@ -774,13 +1156,14 @@ int main(int argc, char** argv) {
         for (size_t c0 = 0; c0 < prompt.size(); c0 += size_t(chunk)) {
             const int cn = int(std::min(prompt.size() - c0, size_t(chunk)));
             const int64_t p0 = run.n_past();
+            if (!trace_path.empty()) run.set_trace(int64_t(c0) == trace_pos);
             const auto pk = run.forward(prompt.data() + c0, cn, check_ref);
             ++passes;
             if (cpu)  // every row of a batched pass against the CPU reference stepping token by token
                 for (int t = 0; t < cn; ++t)
                     compare(std::vector<float>(run.logits().begin() + long(t * V), run.logits().begin() + long((t + 1) * V)),
                             cpu->step(prompt[c0 + size_t(t)]));
-            if (c0 == 0 && !trace_path.empty()) run.set_trace(false);  // trace the first token only
+            run.set_trace(false);  // only the pass that feeds prompt token trace_pos is traced
             y = pk[size_t(cn - 1)];
             if (mtp_k > 0 && c0 + size_t(cn) < prompt.size()) {  // MTP catch-up over the chunk, rows 0..cn-1
                 run.mtp(prompt.data() + c0, p0, cn, false);
@@ -830,6 +1213,7 @@ int main(int argc, char** argv) {
         }
         const auto t2 = std::chrono::steady_clock::now();
         run.prof_dump();
+        run.tl_dump();
         const double pp = std::chrono::duration<double>(t1 - t0).count(), tg = std::chrono::duration<double>(t2 - t1).count();
         const double tps = (n_gen - 1) / std::max(tg, 1e-9);
         std::fprintf(stderr, "[q4gpu] prompt %zu tok in %.2fs (%.1f tok/s), %d gen in %.2fs (%.2f tok/s), %d trunk passes%s\n",
@@ -844,8 +1228,9 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "\n");
         }
         if (cpu)
-            std::fprintf(stderr, "[q4gpu] vs CPU reference over %d steps: top1 agree %d/%d, max |dlogit| %.4f, mean |dlogit| %.5f\n",
-                         n_cmp, top1_same, n_cmp, max_abs, sum_abs / std::max(1, n_cmp));
+            std::fprintf(stderr, "[q4gpu] vs CPU reference over %d steps: top1 agree %d/%d (%d flip(s) at reference near-ties < 0.5), "
+                                 "max |dlogit| %.4f, mean |dlogit| %.5f\n",
+                         n_cmp, top1_same, n_cmp, near_tie_flips, max_abs, sum_abs / std::max(1, n_cmp));
         if (!trace_path.empty()) {
             FILE* f = std::fopen(trace_path.c_str(), "w");
             if (!f) die("cannot write " + trace_path);

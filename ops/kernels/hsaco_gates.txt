@@ -245,3 +245,11 @@ vj_q4x_swiglu tiled
 vj_q4x_moe_combine tiled
 vj_q4x_ple_post tiled
 vj_q4x_argmax tiled
+vj_q4x_quant_q8 tiled
+vj_q4x_gemv_q8 stream
+vj_q4x_gemv_q4k stream
+vj_q4x_gemv_q5k stream
+vj_q4x_gemv_q6k stream
+vj_q4x_gemv_iq4nl stream
+vj_gemv_q8_fused stream
+vj_q4x_stamp stream

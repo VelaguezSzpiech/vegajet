@@ -58,4 +58,23 @@ struct PlePostKA {
 struct ArgmaxKA { uint64_t x, out; uint32_t n, stride; };
 constexpr uint32_t kMaxVerify = 4;  // tokens per trunk pass (MTP verify K + 1 <= 4)
 
+// q8 activations for the DP4A path: rows of K floats (x + r * x_stride) -> int8 (q + r * q_stride bytes) and one
+// f32 scale per 32 (d + r * d_stride), ggml quantize_row_q8_0_ref rounding (d = f16(amax / 127), q = round(x / d)).
+// Grid: (ceil(K / 256), rows), 256 threads: a half-wave per block of 32.
+struct QuantQ8KA { uint64_t x, q, d; uint32_t K, rows, x_stride, q_stride, d_stride, pad; };
+// VJ_Q8_DP4A GEMV: planar int8 rows (wq, row-major, cols bytes per row) + f16 scales per 32 (wd) against q8
+// activations. Lanes per row = min(64, cols / 16) (several rows per wave for small K). Slot / token addressing
+// as GemvKA: ids != 0 -> expert rows, x row = slot / x_group; ids == 0 && m > 1 -> m tokens per wave.
+struct GemvQ8KA {
+    uint64_t wq, wd, xq, xd, y, ids;
+    uint32_t rows, cols, xq_stride, xd_stride, y_stride, m, x_group, accumulate;
+    float scale;
+    uint32_t pad;
+};
+
+struct StampKA {
+    uint64_t buf;
+    uint32_t idx, pad;
+};
+
 } // namespace vegajet::qwen4exp_gpu

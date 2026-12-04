@@ -2,6 +2,7 @@
 // Qwen4Exp CPU reference forward pass; see qwen4exp_ref.hpp. Every block cites the llama.cpp builder it mirrors
 // (src/models/qwen4exp.cpp, models/delta-net-base.cpp, ggml-cpu ops.cpp).
 #include "models/qwen4exp/qwen4exp_ref.hpp"
+#include "core/quant_repacker.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -167,14 +168,25 @@ namespace {
 // expert 248) reads as 0 so the block contributes nothing -- the GPU runner zeroes the same scales at upload.
 inline float q8_scale(uint16_t dh) { return (dh & 0x7c00u) == 0x7c00u ? 0.0f : f16_to_f32(dh); }
 constexpr uint32_t kF32 = 0, kF16 = 1, kQ8_0 = 8, kBF16 = 30;
+constexpr uint32_t kQ4_K = 12, kQ5_K = 13, kQ6_K = 14, kIQ4_NL = 20;  // decoded through core/quant_repacker
 
 uint64_t row_bytes(uint32_t type, uint64_t n) {
     switch (type) {
         case kF32: return n * 4;
         case kF16: case kBF16: return n * 2;
         case kQ8_0: return n / 32 * 34;
+        case kQ4_K: return n / 256 * 144;
+        case kQ5_K: return n / 256 * 176;
+        case kQ6_K: return n / 256 * 210;
+        case kIQ4_NL: return n / 32 * 18;
         default: return 0;
     }
+}
+
+// K-quant / IQ4_NL rows: decode with the ggml-exact CPU decoders of core/quant_repacker
+void decode_row_generic(uint32_t type, const uint8_t* p, float* out, int64_t n) {
+    if (!quant::DecoderRegistry::instance().decode_row_f32(static_cast<quant::DiskQuantType>(type), p, out, uint64_t(n)))
+        std::fill(out, out + n, 0.0f);
 }
 
 struct W {  // a weight viewed as rows of ne0 elements
@@ -212,6 +224,13 @@ float dot_row(const W& w, int64_t r, const float* x) {
             }
             break;
         }
+        case kQ4_K: case kQ5_K: case kQ6_K: case kIQ4_NL: {
+            thread_local std::vector<float> tmp;
+            tmp.resize(static_cast<size_t>(n));
+            decode_row_generic(w.type, p, tmp.data(), n);
+            for (int64_t i = 0; i < n; ++i) acc += tmp[size_t(i)] * x[i];
+            break;
+        }
         case kQ8_0: {
             for (int64_t b = 0; b < n / 32; ++b) {
                 const uint8_t* blk = p + b * 34;
@@ -240,6 +259,9 @@ void dequant_row(const W& w, int64_t r, float* out) {
             break;
         case kBF16:
             for (int64_t i = 0; i < n; ++i) { uint16_t h; std::memcpy(&h, p + 2 * i, 2); out[i] = bf16_to_f32(h); }
+            break;
+        case kQ4_K: case kQ5_K: case kQ6_K: case kIQ4_NL:
+            decode_row_generic(w.type, p, out, n);
             break;
         case kQ8_0:
             for (int64_t b = 0; b < n / 32; ++b) {
@@ -360,6 +382,9 @@ void prepare_x(uint32_t type, const float* x, int64_t n, PreparedX& p) {
     }
 }
 
+// gpu_q8: q8 weight row (Q8_0 as stored, BF16 / F16 requantized per 32) . q8 activations (prepare_x(kQ8_0))
+float dot_row_q8(const W& w, int64_t r, const PreparedX& p);
+
 float dot_row_prepared(const W& w, int64_t r, const PreparedX& p) {
     if (w.type != kQ8_0) return dot_row(w, r, p.f.data());
     const uint8_t* row = w.row(r);
@@ -372,6 +397,23 @@ float dot_row_prepared(const W& w, int64_t r, const PreparedX& p) {
         int32_t isum = 0;
         for (int j = 0; j < 32; ++j) isum += static_cast<int32_t>(qw[j]) * p.q[b * 32 + j];
         acc += static_cast<float>(isum) * (q8_scale(dh) * p.qd[b]);
+    }
+    return acc;
+}
+
+float dot_row_q8(const W& w, int64_t r, const PreparedX& p) {
+    if (w.type == kQ8_0) return dot_row_prepared(w, r, p);
+    thread_local std::vector<float> rowf;
+    rowf.resize(static_cast<size_t>(w.ne0));
+    dequant_row(w, r, rowf.data());
+    float acc = 0.0f;
+    int8_t q[32];
+    uint16_t dh;
+    for (int64_t b = 0; b < w.ne0 / 32; ++b) {
+        requant_q8_block(rowf.data() + b * 32, q, &dh);
+        int32_t isum = 0;
+        for (int j = 0; j < 32; ++j) isum += static_cast<int32_t>(q[j]) * p.q[b * 32 + j];
+        acc += static_cast<float>(isum) * (f16_to_f32(dh) * p.qd[b]);
     }
     return acc;
 }
@@ -472,6 +514,32 @@ struct Qwen4ExpRef::Impl {
 
     // y[rows] = W[row0 .. row0+rows) . x
     void mv(const W& w, const float* x, float* y, int64_t rows, int64_t row0 = 0) {
+        if (opt.gpu_q8 && (w.type == kQ8_0 || w.type == kBF16 || w.type == kF16)) {
+            PreparedX px;
+            prepare_x(kQ8_0, x, w.ne0, px);
+            pool->run(rows, [&](int64_t b, int64_t e) {
+                for (int64_t r = b; r < e; ++r) y[r] = dot_row_q8(w, row0 + r, px);
+            });
+            return;
+        }
+        if (opt.gpu_q8 && (w.type == kQ4_K || w.type == kQ5_K || w.type == kQ6_K || w.type == kIQ4_NL)) {
+            // GPU K-quant path: exact weights . q8 activations -> the reference dots the decoded row with the
+            // dequantized q8 activations
+            PreparedX px;
+            prepare_x(kQ8_0, x, w.ne0, px);
+            std::vector<float> xq(static_cast<size_t>(w.ne0));
+            for (int64_t i = 0; i < w.ne0; ++i) xq[size_t(i)] = float(px.q[size_t(i)]) * px.qd[size_t(i / 32)];
+            pool->run(rows, [&](int64_t b, int64_t e) {
+                for (int64_t r = b; r < e; ++r) y[r] = dot_row(w, row0 + r, xq.data());
+            });
+            return;
+        }
+        if (opt.gpu_q8) {  // F32 matrices stay exact on the GPU path
+            pool->run(rows, [&](int64_t b, int64_t e) {
+                for (int64_t r = b; r < e; ++r) y[r] = dot_row(w, row0 + r, x);
+            });
+            return;
+        }
         if (opt.emulate_ggml_cpu) {
             PreparedX px;
             prepare_x(w.type, x, w.ne0, px);
@@ -1109,5 +1177,15 @@ const std::vector<float>& Qwen4ExpRef::mtp_step(int32_t next_token) {
     d.head(res.data(), l.head_norm, l.head_down, l.head_up, d.mtp_logits);
     return d.mtp_logits;
 }
+
+void requant_q8_block(const float* x32, int8_t* q32, uint16_t* d_f16) {
+    float amax = 0.0f;
+    for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(x32[j]));
+    if (!std::isfinite(amax)) amax = 0.0f;  // a non-finite weight block reads as zero (model-file defect guard)
+    const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+    *d_f16 = refops::f32_to_f16(dd);
+    for (int j = 0; j < 32; ++j) q32[j] = static_cast<int8_t>(amax != 0.0f ? std::round(x32[j] * id) : 0.0f);
+}
+float f16_bits_to_f32(uint16_t h) { return refops::f16_to_f32(h); }
 
 } // namespace vegajet::qwen4exp

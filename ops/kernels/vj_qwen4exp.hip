@@ -501,3 +501,227 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_argmax(ArgmaxKA k) {
         reinterpret_cast<float*>(k.out)[2 * blockIdx.x + 1] = bv;
     }
 }
+
+// ---- DP4A path ---------------------------------------------------------------------------------------------------
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_quant_q8(QuantQ8KA k) {
+    const uint32_t r = blockIdx.y, i = blockIdx.x * 256u + threadIdx.x;
+    if (r >= k.rows) return;
+    const float* x = reinterpret_cast<const float*>(k.x) + uint64_t(r) * k.x_stride;
+    const float v = i < k.K ? x[i] : 0.0f;
+    float amax = fabsf(v);
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 32));
+    const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+    if (i >= k.K) return;
+    reinterpret_cast<int8_t*>(k.q)[uint64_t(r) * k.q_stride + i] = static_cast<int8_t>(roundf(v * id));
+    if ((i & 31u) == 0u) {
+        const _Float16 dh = static_cast<_Float16>(dd);
+        reinterpret_cast<float*>(k.d)[uint64_t(r) * k.d_stride + (i >> 5)] = static_cast<float>(dh);
+    }
+}
+
+namespace {
+__device__ __forceinline__ int32_t sdot4(uint32_t a, uint32_t b, int32_t c) {
+    return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+template <uint32_t M>
+__device__ __forceinline__ void gemv_q8_rows(const GemvQ8KA& k, uint32_t G, uint32_t lr, uint32_t row, uint32_t slot) {
+    const uint64_t base_row = k.ids ? uint64_t(reinterpret_cast<const int32_t*>(k.ids)[slot]) * k.rows : 0;
+    const uint32_t xslot = k.ids ? (k.x_group ? slot / k.x_group : slot) : slot;
+    const uint64_t grow = base_row + row;
+    const uint4* w4 = reinterpret_cast<const uint4*>(reinterpret_cast<const int8_t*>(k.wq) + grow * k.cols);
+    const uint16_t* wd = reinterpret_cast<const uint16_t*>(k.wd) + grow * (k.cols >> 5);
+    const int8_t* xq = reinterpret_cast<const int8_t*>(k.xq) + uint64_t(xslot) * k.xq_stride;
+    const float* xd = reinterpret_cast<const float*>(k.xd) + uint64_t(xslot) * k.xd_stride;
+    const uint32_t n16 = k.cols >> 4;
+    float acc[M];
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) acc[t] = 0.0f;
+#pragma unroll(M == 1 ? 4 : 1)  // more loads in flight for decode; M > 1 is VGPR-bound (stream gate <= 48)
+    for (uint32_t i = lr; i < n16; i += G) {
+        const uint4 w = w4[i];
+        _Float16 wh;
+        const uint16_t wbits = wd[i >> 1];
+        __builtin_memcpy(&wh, &wbits, 2);
+        const float ws = static_cast<float>(wh);
+#pragma unroll
+        for (uint32_t t = 0; t < M; ++t) {
+            const uint4 x = reinterpret_cast<const uint4*>(xq + uint64_t(t) * k.xq_stride)[i];
+            const int32_t dp = sdot4(w.w, x.w, sdot4(w.z, x.z, sdot4(w.y, x.y, sdot4(w.x, x.x, 0))));
+            acc[t] = fmaf(ws * xd[uint64_t(t) * k.xd_stride + (i >> 1)], static_cast<float>(dp), acc[t]);
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) {
+        float a = acc[t];
+        for (uint32_t o = G >> 1; o > 0; o >>= 1) a += __shfl_xor(a, int(o), 64);
+        if (lr == 0) {
+            float* y = reinterpret_cast<float*>(k.y) + uint64_t(slot + t) * k.y_stride + row;
+            *y = k.accumulate ? *y + a * k.scale : a * k.scale;
+        }
+    }
+}
+} // namespace
+
+// Grid (ceil(rows / (4 * 64 / G)), slots), 256 threads; G = lanes per row = min(64, cols / 16).
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_q8(GemvQ8KA k) {
+    const uint32_t n16 = k.cols >> 4;
+    // lanes per row: host override in k.pad (16/32/64; fewer lanes = more independent loads per lane)
+    const uint32_t G = k.pad ? k.pad : (n16 >= 64u ? 64u : (n16 >= 32u ? 32u : 16u));
+    const uint32_t rpw = 64u / G, lane = threadIdx.x & 63u;
+    const uint32_t row = (blockIdx.x * 4u + (threadIdx.x >> 6)) * rpw + lane / G;
+    if (row >= k.rows) return;  // whole sub-groups exit together: the shuffle partners share the row
+    const uint32_t lr = lane & (G - 1u), slot = blockIdx.y;
+    const uint32_t M = k.ids ? 1u : (k.m ? k.m : 1u);
+    switch (M) {
+        case 1: gemv_q8_rows<1>(k, G, lr, row, slot); break;
+        case 2: gemv_q8_rows<2>(k, G, lr, row, slot); break;
+        case 3: gemv_q8_rows<3>(k, G, lr, row, slot); break;
+        default: gemv_q8_rows<4>(k, G, lr, row, slot); break;
+    }
+}
+
+// ---- K-quant / IQ4_NL GEMV (GGUF blocks read in place, q8 activations, v_dot4) ----------------------------------
+// One lane per 32-element sub-block per iteration; lanes per row G = min(64, cols / 32). Types: Q4_K 12, Q5_K 13,
+// Q6_K 14, IQ4_NL 20 (ggml block layouts). Weight value = d*sc*q - dmin*m (Q4_K/Q5_K), d*sc16*(q-32) (Q6_K),
+// d*kvalues[q] (IQ4_NL). Kernarg: GemvQ8KA with pad = ggml type id; wd unused; wq = raw blocks, row_bytes from type.
+namespace {
+__constant__ int8_t kIq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
+__device__ __forceinline__ float half_at(const uint8_t* p) {
+    uint16_t b = uint16_t(p[0] | (uint16_t(p[1]) << 8));
+    _Float16 h;
+    __builtin_memcpy(&h, &b, 2);
+    return static_cast<float>(h);
+}
+__device__ __forceinline__ uint32_t u32_at(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+__device__ __forceinline__ void scale_min_k4(uint32_t j, const uint8_t* q, uint32_t& sc, uint32_t& m) {
+    if (j < 4) {
+        sc = q[j] & 63u;
+        m = q[j + 4] & 63u;
+    } else {
+        sc = (q[j + 4] & 0xFu) | ((q[j - 4] >> 6) << 4);
+        m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+__device__ __forceinline__ uint32_t kq_row_bytes(uint32_t type, uint32_t cols) {
+    switch (type) {
+        case 12: return cols / 256u * 144u;
+        case 13: return cols / 256u * 176u;
+        case 14: return cols / 256u * 210u;
+        default: return cols / 32u * 18u;  // IQ4_NL
+    }
+}
+
+// contribution of sub-block `sb` of a row (type TY) against 8 words of q8 activations (xw) with scale xs
+template <uint32_t TY>
+__device__ __forceinline__ float kq_sub(const uint8_t* row, uint32_t sb, const uint32_t* __restrict__ xw, float xs) {
+    if constexpr (TY == 20) {  // IQ4_NL: block of 32 = 18 bytes
+        const uint8_t* b = row + uint64_t(sb) * 18u;
+        int32_t acc = 0;
+#pragma unroll 2
+        for (int w = 0; w < 4; ++w) {  // elements 4w..4w+3 (low nibbles) and 16+4w.. (high nibbles)
+            const uint32_t q = u32_at(b + 2 + 4 * w);
+            uint32_t lo = 0, hi = 0;
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                const uint32_t byte = (q >> (8 * e)) & 0xFFu;
+                lo |= uint32_t(uint8_t(kIq4nl[byte & 0xFu])) << (8 * e);
+                hi |= uint32_t(uint8_t(kIq4nl[byte >> 4])) << (8 * e);
+            }
+            acc = sdot4(lo, xw[w], acc);
+            acc = sdot4(hi, xw[4 + w], acc);
+        }
+        return half_at(b) * xs * float(acc);
+    } else if constexpr (TY == 14) {  // Q6_K: ql[128] qh[64] scales[16] d
+        const uint32_t sbk = sb >> 3, sub = sb & 7u;
+        const uint8_t* b = row + uint64_t(sbk) * 210u;
+        const uint32_t h = sub >> 2, kk = sub & 3u;
+        const uint8_t* ql = b + 64u * h + (kk & 1u) * 32u;
+        const uint8_t* qh = b + 128u + 32u * h;
+        const uint32_t nsh = (kk >= 2u) ? 4u : 0u, hsh = 2u * kk;
+        int32_t s0 = 0, s1 = 0, x0 = 0, x1 = 0;
+#pragma unroll 2
+        for (int w = 0; w < 4; ++w) {
+            const uint32_t v0 = ((u32_at(ql + 4 * w) >> nsh) & 0x0F0F0F0Fu) | (((u32_at(qh + 4 * w) >> hsh) & 0x03030303u) << 4);
+            const uint32_t v1 = ((u32_at(ql + 16 + 4 * w) >> nsh) & 0x0F0F0F0Fu) | (((u32_at(qh + 16 + 4 * w) >> hsh) & 0x03030303u) << 4);
+            s0 = sdot4(v0, xw[w], s0);
+            x0 = sdot4(0x01010101u, xw[w], x0);
+            s1 = sdot4(v1, xw[4 + w], s1);
+            x1 = sdot4(0x01010101u, xw[4 + w], x1);
+        }
+        const int8_t* sc = reinterpret_cast<const int8_t*>(b + 192u + 8u * h + 2u * kk);
+        return half_at(b + 208u) * xs * (float(sc[0]) * float(s0 - 32 * x0) + float(sc[1]) * float(s1 - 32 * x1));
+    } else {  // Q4_K (12) / Q5_K (13): d dmin scales[12] (qh[32] for Q5_K) qs[128]
+        const uint32_t sbk = sb >> 3, sub = sb & 7u;
+        const uint8_t* b = row + uint64_t(sbk) * (TY == 12 ? 144u : 176u);
+        uint32_t sc, m;
+        scale_min_k4(sub, b + 4, sc, m);
+        const uint8_t* qs = b + (TY == 12 ? 16u : 48u) + 32u * (sub >> 1);
+        const uint32_t nsh = (sub & 1u) * 4u;
+        int32_t acc = 0, sumx = 0;
+#pragma unroll 2
+        for (int w = 0; w < 8; ++w) {
+            uint32_t v = (u32_at(qs + 4 * w) >> nsh) & 0x0F0F0F0Fu;
+            if constexpr (TY == 13) v |= ((u32_at(b + 16u + 4 * w) >> sub) & 0x01010101u) << 4;
+            acc = sdot4(v, xw[w], acc);
+            sumx = sdot4(0x01010101u, xw[w], sumx);
+        }
+        return xs * (half_at(b) * float(sc) * float(acc) - half_at(b + 2) * float(m) * float(sumx));
+    }
+}
+
+template <uint32_t TY, uint32_t M>
+__device__ __forceinline__ void gemv_kq_rows(const GemvQ8KA& k, uint32_t G, uint32_t lr, uint32_t row, uint32_t slot) {
+    const uint32_t rb = TY == 12 ? k.cols / 256u * 144u : TY == 13 ? k.cols / 256u * 176u
+                      : TY == 14 ? k.cols / 256u * 210u : k.cols / 32u * 18u;
+    const uint64_t base_row = k.ids ? uint64_t(reinterpret_cast<const int32_t*>(k.ids)[slot]) * k.rows : 0;
+    const uint32_t xslot = k.ids ? (k.x_group ? slot / k.x_group : slot) : slot;
+    const uint8_t* rowp = reinterpret_cast<const uint8_t*>(k.wq) + (base_row + row) * uint64_t(rb);
+    const int8_t* xq = reinterpret_cast<const int8_t*>(k.xq) + uint64_t(xslot) * k.xq_stride;
+    const float* xd = reinterpret_cast<const float*>(k.xd) + uint64_t(xslot) * k.xd_stride;
+    const uint32_t nsb = k.cols >> 5;
+    float acc[M];
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) acc[t] = 0.0f;
+    for (uint32_t sb = lr; sb < nsb; sb += G) {
+#pragma unroll
+        for (uint32_t t = 0; t < M; ++t) {
+            const uint32_t* xw = reinterpret_cast<const uint32_t*>(xq + uint64_t(t) * k.xq_stride + sb * 32u);
+            acc[t] += kq_sub<TY>(rowp, sb, xw, xd[uint64_t(t) * k.xd_stride + sb]);
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) {
+        float a = acc[t];
+        for (uint32_t o = G >> 1; o > 0; o >>= 1) a += __shfl_xor(a, int(o), 64);
+        if (lr == 0) {
+            float* y = reinterpret_cast<float*>(k.y) + uint64_t(slot + t) * k.y_stride + row;
+            *y = k.accumulate ? *y + a * k.scale : a * k.scale;
+        }
+    }
+}
+
+template <uint32_t TY>
+__device__ __forceinline__ void gemv_kq(const GemvQ8KA& k) {
+    const uint32_t nsb = k.cols >> 5;
+    const uint32_t G = nsb >= 64u ? 64u : (nsb >= 32u ? 32u : 16u);
+    const uint32_t rpw = 64u / G, lane = threadIdx.x & 63u;
+    const uint32_t row = (blockIdx.x * 4u + (threadIdx.x >> 6)) * rpw + lane / G;
+    if (row >= k.rows) return;
+    // one token per slot (VGPR gate): multi-token dense calls launch one slot per token instead
+    gemv_kq_rows<TY, 1>(k, G, lane & (G - 1u), row, blockIdx.y);
+}
+} // namespace
+
+// One kernel per block format (code size / VGPR gate). Grid (ceil(rows / (4 * 64 / G)), slots), 256 threads.
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_q4k(GemvQ8KA k) { gemv_kq<12>(k); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_q5k(GemvQ8KA k) { gemv_kq<13>(k); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_q6k(GemvQ8KA k) { gemv_kq<14>(k); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_iq4nl(GemvQ8KA k) { gemv_kq<20>(k); }
+
+// VJ_Q4_TIMELINE: one-thread stamp of the GPU constant clock (100 MHz on gfx906) after each dispatch
+extern "C" __global__ __launch_bounds__(64) void vj_q4x_stamp(StampKA k) {
+    if (threadIdx.x == 0) reinterpret_cast<uint64_t*>(k.buf)[k.idx] = __builtin_amdgcn_s_memrealtime();
+}

@@ -72,7 +72,15 @@ struct RefOptions {
     bool kv_f16 = true;       // round cached K/V to f16 like llama.cpp's default cache
     bool load_mtp = true;
     bool emulate_ggml_cpu = false;  // round activations like ggml's CPU matmul (parity vs llama.cpp CPU)
+    // Mirror the gfx906 DP4A path: every Q8_0 / BF16 / F16 matrix is used as q8 blocks (BF16 / F16 rows requantized
+    // with requant_q8_block) against q8-quantized activations; F32 matrices stay exact. Attention math is unchanged.
+    bool gpu_q8 = false;
 };
+
+// ggml quantize_row_q8_0_ref for one block of 32: d = amax / 127 (stored as f16), q = round(x / d). Shared by the
+// CPU reference (gpu_q8) and the gfx906 loader (BF16 / F16 weight requant) so both see identical weights.
+void requant_q8_block(const float* x32, int8_t* q32, uint16_t* d_f16);
+float f16_bits_to_f32(uint16_t h);
 
 class Qwen4ExpRef {
 public:

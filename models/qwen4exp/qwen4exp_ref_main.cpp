@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
         else if (a == "--kv") opt.kv_f16 = next() != "f32";
         else if (a == "--mtp") mtp = true;
         else if (a == "--emulate-ggml-cpu") opt.emulate_ggml_cpu = true;
+        else if (a == "--gpu-q8") opt.gpu_q8 = true;  // mirror the gfx906 DP4A path (q8 weights + activations)
         else if (a == "--json-out") json_out = next();
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
