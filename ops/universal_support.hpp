@@ -75,6 +75,11 @@ inline constexpr bool kSub4ExpertTiersAdmitted = true;
 
 struct FormatPolicy {
     bool admit_sub4 = kSub4ExpertTiersAdmitted;
+    // Lossless-first: a sub-4-bit tier narrower than the experts' own disk precision is a lossy downward
+    // requant. By default it is never taken; with this flag it is taken only when VJ_IQ_PACKED (lossless)
+    // does not fit. Up-packs and same-class requants (target within 1/16 of the source footprint, e.g.
+    // IQ2_S / Q2_K -> VJ_Q2_DOT8) are not gated by it.
+    bool allow_lossy_requant = false;
 };
 
 // `shard_fraction` is the share of every projection tensor this GPU holds (1.0 = it holds them all).
@@ -89,7 +94,9 @@ struct FormatPolicy {
 // Routed experts take the first tier at which dense + experts fits the per-GPU budget:
 //   VJ_Q4_DOT8 -> VJ_Q3_DOT8 (3.5 bpw) -> VJ_Q2_DOT8 (2.5 bpw) -> VJ_IQ_PACKED (disk bpw)
 // A dense part that overruns the budget on its own leaves the experts at VJ_Q4_DOT8 and is refused against
-// the dense tensor.
+// the dense tensor. A sub-4-bit tier whose footprint is more than 1/16 below the set's VJ_IQ_PACKED
+// footprint is lossy: it is skipped whenever VJ_IQ_PACKED fits, and otherwise only taken under
+// policy.allow_lossy_requant. The note says which rule skipped it.
 // The two sub-4-bit tiers need policy.admit_sub4, every expert row a multiple of 64 values, and a GGML
 // disk type with a CPU decoder to repack from; a set that fails any of these skips both, and the note
 // says which tensor blocked them.

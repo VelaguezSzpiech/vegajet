@@ -143,17 +143,34 @@ void test_hybrid_family_falls_back_to_iq() {
     check(std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, NativeFormat::VJ_IQ_PACKED)) == "GemvIqPacked",
           "routed expert fallback binds to GemvIqPacked");
 
-    // Default (sub-4-bit admitted): the chain is Q4 -> Q3 -> Q2 -> IQ_PACKED in that order, so at a budget
-    // below Q3 (3.5 bpw) but above the IQ3_S packing (~3.44 bpw) the 2.5 bpw requant is taken ahead of the
-    // lossless IQ_PACKED re-layout. That is the ordering as specified; the note records it.
-    FormatDecision o;
-    Refusal ro;
-    const bool ok_open = vegajet::universal::choose_formats(hybrid_family(), t, dense + iq, 1.0, &o, &ro);
-    check(ok_open, "the open chain fits the same budget", ro.describe());
-    check(o.expert == NativeFormat::VJ_Q2_DOT8, "the open chain takes VJ_Q2_DOT8 before VJ_IQ_PACKED",
-          o.expert_note);
-    check(o.expert_note.find("VJ_Q3_DOT8 needs") != std::string::npos, "the note records the skipped Q3 tier",
-          o.expert_note);
+    // Default policy, lossless-first: at a budget below Q3 but where the IQ3_S IQ_PACKED layout (~3.44 bpw)
+    // fits, the 2.5 bpw Q2 requant is lossy and must not outrank it, even with allow_lossy_requant set.
+    for (const bool allow : {false, true}) {
+        vegajet::universal::FormatPolicy p;
+        p.allow_lossy_requant = allow;
+        FormatDecision o;
+        Refusal ro;
+        const bool ok_open = vegajet::universal::choose_formats(hybrid_family(), t, dense + iq, 1.0, p, &o, &ro);
+        check(ok_open, "the open chain fits the same budget", ro.describe());
+        check(o.expert == NativeFormat::VJ_IQ_PACKED, "a fitting lossless IQ_PACKED outranks the lossy Q2 requant",
+              o.expert_note);
+        check(o.expert_note.find("VJ_Q2_DOT8 skipped: lossy") != std::string::npos,
+              "the note says Q2 was skipped as lossy", o.expert_note);
+    }
+    // One byte below IQ_PACKED nothing lossless fits: only the opt-in takes the lossy Q2 tier.
+    {
+        FormatDecision o;
+        Refusal ro;
+        check(!vegajet::universal::choose_formats(hybrid_family(), t, dense + iq - 1, 1.0, &o, &ro),
+              "without the opt-in, a set that only fits lossily is refused");
+        check(ro.reason.find("allow_lossy_requant is off") != std::string::npos,
+              "the refusal names the opt-in", ro.reason);
+        vegajet::universal::FormatPolicy p;
+        p.allow_lossy_requant = true;
+        const bool ok = vegajet::universal::choose_formats(hybrid_family(), t, dense + iq - 1, 1.0, p, &o, &ro);
+        check(ok && o.expert == NativeFormat::VJ_Q2_DOT8, "with the opt-in, Q2 is taken when IQ_PACKED does not fit",
+              ok ? o.expert_note : ro.describe());
+    }
 }
 
 void test_unsupported_disk_quant_refuses() {

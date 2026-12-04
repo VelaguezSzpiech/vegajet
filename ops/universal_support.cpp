@@ -267,6 +267,19 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
             };
             for (const auto& [fmt, bytes] : tiers) {
                 const char* name = fmt == quant::NativeFormat::VJ_Q3_DOT8 ? "VJ_Q3_DOT8" : "VJ_Q2_DOT8";
+                // Lossy downward requant: the tier stores fewer bits than the disk format by more than the
+                // 1/16 same-class tolerance. Untyped experts already block the sub-4-bit tiers above.
+                const bool lossy = expert_iq_bytes != 0 && bytes < expert_iq_bytes - expert_iq_bytes / 16;
+                if (lossy && fits(expert_iq_bytes)) {
+                    note += std::string("; ") + name + " skipped: lossy below the " + std::to_string(expert_iq_bytes) +
+                            " B source and VJ_IQ_PACKED fits";
+                    continue;
+                }
+                if (lossy && !policy.allow_lossy_requant) {
+                    note += std::string("; ") + name + " skipped: lossy below the " + std::to_string(expert_iq_bytes) +
+                            " B source, allow_lossy_requant is off";
+                    continue;
+                }
                 if (fits(bytes)) {
                     expert_fmt = fmt;
                     expert_bytes = bytes;

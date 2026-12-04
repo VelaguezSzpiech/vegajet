@@ -49,7 +49,7 @@ std::string pct(double v) {
     return b;
 }
 
-constexpr uint32_t kF32 = 0, kF16 = 1, kQ4_0 = 2, kQ8_0 = 8;
+constexpr uint32_t kF32 = 0, kF16 = 1, kQ4_0 = 2, kQ8_0 = 8, kIQ2_XXS = 16;
 constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
 
 // ---- fixture writer: every tensor is written with its true byte size, so the parser's bounds checks apply.
@@ -77,7 +77,7 @@ struct Model {
 
 // Expected per-format footprint of the 2-D+ weights, with a 3-D expert tensor counted as ne1 * ne2 rows.
 struct Expected {
-    uint64_t dense = 0, q4 = 0, q3 = 0, q2 = 0;
+    uint64_t dense = 0, q4 = 0, q3 = 0, q2 = 0, iq = 0;
     uint64_t experts_rows = 0;
 };
 
@@ -92,6 +92,7 @@ Expected expected(const Model& m) {
             e.q4 += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q4_DOT8, t.type, rows, t.ne[0]);
             e.q3 += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q3_DOT8, t.type, rows, t.ne[0]);
             e.q2 += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q2_DOT8, t.type, rows, t.ne[0]);
+            e.iq += vegajet::universal::tensor_bytes(NativeFormat::VJ_IQ_PACKED, t.type, rows, t.ne[0]);
             e.experts_rows += rows;
         } else {
             e.dense += vegajet::universal::tensor_bytes(NativeFormat::VJ_Q8_DP4A, t.type, rows, t.ne[0]);
@@ -136,11 +137,11 @@ Model dense_gqa() {  // family 1
     return m;
 }
 
-void routed(Model& m, const std::string& p, uint64_t width, uint64_t ff, uint64_t experts) {
+void routed(Model& m, const std::string& p, uint64_t width, uint64_t ff, uint64_t experts, uint32_t ty = kQ4_0) {
     m.tensor(p + "ffn_gate_inp.weight", {D, experts}, kF32);
-    m.tensor(p + "ffn_gate_exps.weight", {width, ff, experts}, kQ4_0);
-    m.tensor(p + "ffn_up_exps.weight", {width, ff, experts}, kQ4_0);
-    m.tensor(p + "ffn_down_exps.weight", {ff, width, experts}, kQ4_0);
+    m.tensor(p + "ffn_gate_exps.weight", {width, ff, experts}, ty);
+    m.tensor(p + "ffn_up_exps.weight", {width, ff, experts}, ty);
+    m.tensor(p + "ffn_down_exps.weight", {ff, width, experts}, ty);
 }
 
 Model standard_moe() {  // family 2: no blueprint in this tree
@@ -194,7 +195,7 @@ Model hybrid_gdn() {  // family 3
             m.tensor(p + "attn_v.weight", {D, 128}, kQ8_0);
             m.tensor(p + "attn_output.weight", {512, D}, kQ8_0);
         }
-        routed(m, p, D, kFf, kHybridExperts);
+        routed(m, p, D, kFf, kHybridExperts, kIQ2_XXS);  // native 2-bit source: every tier is an up-pack
         m.tensor(p + "ffn_gate_shexp.weight", {D, kFf}, kQ8_0);
         m.tensor(p + "ffn_up_shexp.weight", {D, kFf}, kQ8_0);
         m.tensor(p + "ffn_down_shexp.weight", {kFf, D}, kQ8_0);
@@ -292,11 +293,12 @@ bool load_profile(vegajet::hw::Profile* prof) {
 }
 
 std::unique_ptr<vegajet::universal::Executor> open(const std::string& path, uint64_t budget, uint32_t tp,
-                                                   std::string* err) {
+                                                   std::string* err, bool allow_lossy = false) {
     vegajet::universal::ExecutorOptions o;
     o.artifact = path;
     o.vram_budget_bytes = budget;
     o.tp = tp;
+    o.policy.allow_lossy_requant = allow_lossy;
     return vegajet::universal::open_executor(o, err);
 }
 
@@ -324,22 +326,38 @@ void accepted_family(const char* tag, const Model& m, uint32_t layers, bool moe,
                   std::to_string(want.q4));
         check(ex->formats().expert_note.empty(), "no downgrade note when Q4 fits", ex->formats().expert_note);
 
-        // 2. The tier walk through the real entry: one byte short of each tier takes the next one.
-        auto q3 = open(path, want.dense + want.q4 - 1, 1, &err);
+        // 2. The tier walk through the real entry. A source narrower than a tier (IQ2_XXS) up-packs down the
+        // whole chain and lands on lossless IQ_PACKED below Q2. A wider source (Q4_0) makes Q3/Q2 lossy: by
+        // default they are skipped and, since IQ_PACKED is as large as Q4, the set is refused naming the
+        // opt-in; with allow_lossy_requant the same budgets take Q3 then Q2.
+        const bool lossy_src = want.q3 < want.iq - want.iq / 16;
+        auto q3 = open(path, want.dense + want.q4 - 1, 1, &err, lossy_src);
         check(q3 && q3->ok() && q3->formats().expert == NativeFormat::VJ_Q3_DOT8,
               "one byte short of Q4 settles on VJ_Q3_DOT8", q3 ? q3->formats().expert_note + q3->refusal().describe() : err);
-        auto q2 = open(path, want.dense + want.q3 - 1, 1, &err);
+        auto q2 = open(path, want.dense + want.q3 - 1, 1, &err, lossy_src);
         check(q2 && q2->ok() && q2->formats().expert == NativeFormat::VJ_Q2_DOT8,
               "one byte short of Q3 settles on VJ_Q2_DOT8", q2 ? q2->formats().expert_note + q2->refusal().describe() : err);
-        // The Q4_0 disk rows make IQ_PACKED (4.5 bpw) larger than every sub-4-bit tier, so below Q2 the
-        // artifact is refused by name and the reason lists every tier that was tried.
-        auto none = open(path, want.dense + want.q2 - 1, 1, &err);
-        check(none && !none->ok(), "below every tier the artifact is refused before allocation", tag);
-        if (none && !none->ok()) {
-            const auto& r = none->refusal();
-            check(!r.tensor.empty() && !r.op.empty(), "the refusal names a tensor and an op", r.describe());
-            check(contains(r.reason, "VJ_Q3_DOT8 needs") && contains(r.reason, "VJ_Q2_DOT8 needs"),
-                  "the refusal lists the tiers it tried", r.reason);
+        if (lossy_src) {
+            auto def = open(path, want.dense + want.q4 - 1, 1, &err);
+            check(def && !def->ok(), "a lossy-only fit is refused under the default policy", tag);
+            if (def && !def->ok())
+                check(contains(def->refusal().reason, "allow_lossy_requant is off"), "the refusal names the opt-in",
+                      def->refusal().reason);
+            auto none = open(path, want.dense + want.q2 - 1, 1, &err, true);
+            check(none && !none->ok(), "below every tier the artifact is refused before allocation", tag);
+            if (none && !none->ok()) {
+                const auto& r = none->refusal();
+                check(!r.tensor.empty() && !r.op.empty(), "the refusal names a tensor and an op", r.describe());
+                check(contains(r.reason, "VJ_Q3_DOT8 needs") && contains(r.reason, "VJ_Q2_DOT8 needs"),
+                      "the refusal lists the tiers it tried", r.reason);
+            }
+        } else {
+            auto iq = open(path, want.dense + want.q2 - 1, 1, &err);
+            check(iq && iq->ok() && iq->formats().expert == NativeFormat::VJ_IQ_PACKED,
+                  "below Q2 a 2-bit source keeps its lossless IQ_PACKED layout",
+                  iq ? iq->formats().expert_note + iq->refusal().describe() : err);
+            auto none = open(path, want.dense + want.iq - 1, 1, &err);
+            check(none && !none->ok(), "below IQ_PACKED the artifact is refused before allocation", tag);
         }
     }
 

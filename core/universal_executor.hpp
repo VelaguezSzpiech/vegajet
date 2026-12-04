@@ -42,6 +42,8 @@ struct ExecutorOptions {
     // across the planned GPUs. It is an explicit field so a test can pin the budget it wants to exercise
     // instead of depending on whichever machine it runs on.
     uint64_t vram_budget_bytes = 0;
+    // Format policy handed to choose_formats; default is lossless-first with the sub-4-bit tiers admitted.
+    FormatPolicy policy{};
 };
 
 // Role of one tensor, from its name alone. Model-agnostic: the routed-expert marker, the token embedding

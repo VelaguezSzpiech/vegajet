@@ -123,7 +123,7 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
     exec->budget_ = budget;
 
     const double share = opt.tp == 0 ? 1.0 : 1.0 / static_cast<double>(opt.tp);
-    exec->ok_ = choose_formats(exec->model_, tensors, budget, share, &exec->formats_, &exec->refusal_);
+    exec->ok_ = choose_formats(exec->model_, tensors, budget, share, opt.policy, &exec->formats_, &exec->refusal_);
     if (err) err->clear();
     return exec;
 }
