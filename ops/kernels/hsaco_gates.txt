@@ -259,3 +259,5 @@ vj_q4x_argmax_reduce tiled
 vj_q4x_hc_rmsq tiled
 vj_q4x_hc_down stream
 vj_q4x_hc_post tiled
+vj_q4x_moe_a tiled
+vj_q4x_moe_b tiled

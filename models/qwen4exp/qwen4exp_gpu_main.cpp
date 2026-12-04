@@ -106,7 +106,7 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "vj_q4x_moe_a", "vj_q4x_moe_b", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -651,6 +651,17 @@ public:
     struct Seg { const Gw* w; uint32_t rows; uint64_t y; uint32_t ys; };
 private:
     bool fallback_ = false;
+    // VJ_Q4_MOEFUSE=0: unfused MoE front (router GEMV, top-8, quant, 4 GEMVs, shared gate) for A/B
+    bool moefuse_ = !(std::getenv("VJ_Q4_MOEFUSE") && std::string(std::getenv("VJ_Q4_MOEFUSE")) == "0");
+    uint32_t moe_b_wgs_ = std::getenv("VJ_Q4_MOE_WGS") ? uint32_t(std::atoi(std::getenv("VJ_Q4_MOE_WGS"))) : 240u;
+    bool moe_fusable(const LayerW& l, uint32_t m) const {
+        const uint32_t E = hp_.n_embd;
+        const bool sh_ok = !l.ush.va || (l.gsh.q8 && l.ush.q8 && l.gsh.cols == E && l.ush.cols == E &&
+                                         !l.shg.q8 && !l.shg.kq && l.shg.type == kTypeF32 && l.shg.rows == 1);
+        return moefuse_ && l.gexp.q8 && l.uexp.q8 && l.gexp.cols == E && l.uexp.cols == E && !l.router.q8 &&
+               !l.router.kq && l.router.type == kTypeF32 && hp_.n_expert <= 256 && hp_.n_expert_used <= 8 &&
+               E % 256 == 0 && E >= 1024 && hp_.n_ff_exp % 4 == 0 && m <= 4 && sh_ok;
+    }
     bool argmax2_ = !(std::getenv("VJ_Q4_ARGMAX1") && std::string(std::getenv("VJ_Q4_ARGMAX1")) == "1");
     // VJ_Q4_GEMV_ITERS=n: q8 GEMV lanes per row chosen so each lane streams >= n 16-byte loads (0 = legacy policy)
     uint32_t gemv_iters_ = std::getenv("VJ_Q4_GEMV_ITERS") ? uint32_t(std::atoi(std::getenv("VJ_Q4_GEMV_ITERS"))) : 0u;
@@ -1010,7 +1021,20 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     stage_ = "moe_router_gu";  // router + routed gate/up + shared gate/up (shared input)
     uint64_t sd = 0, sgv = 0;
     const uint32_t fs = uint32_t(hp_.n_ff_shexp);
-    if (fused_) {
+    if (moe_fusable(l, m)) {
+        // fused MoE front: [quant cur | router F32 | shared gate scalar] -> [top-8 + routed gate/up | shared gate/up]
+        const bool sh = l.ush.va != 0;
+        const uint32_t qw = m * (E / 256), rw = (ne + 3) / 4;
+        acct(double(ne) * E * 4 + (sh ? double(E) * 4 : 0.0));
+        MoeAKA a{s.cur, s.xq, s.xd, l.router.va, s.rl, sh ? l.shg.va : 0, s.sg, E, ne, m, qw, rw, 0};
+        launch(g, "vj_q4x_moe_a", qw + rw + (sh ? 1 : 0), 1, 256, a);
+        const uint32_t routed = m * nu * 2 * (ff / 4);
+        acct(double(m * nu) * 2 * ff * (E + E / 16.0) + (sh ? 2.0 * fs * (E + E / 16.0) : 0.0));
+        MoeBKA b{s.rl, s.ids, s.w, s.xq, s.xd, l.gexp.va, l.gexp.wd, l.uexp.va, l.uexp.wd, s.g, s.u,
+                 sh ? l.gsh.va : 0, sh ? l.gsh.wd : 0, sh ? l.ush.va : 0, sh ? l.ush.wd : 0, s.gs, s.us,
+                 E, ff, sh ? fs : 0, ne, nu, m, routed, 0};
+        launch(g, "vj_q4x_moe_b", moe_b_wgs_, 1, 256, b);  // persistent
+    } else if (fused_) {
         // router logits + shared expert gate/up share cur: one dispatch; then top-8; then routed gate/up
         if (l.ush.va)
             gfuse(g, {Seg{&l.router, ne, s.rl, ne}, Seg{&l.gsh, fs, s.gs, fs}, Seg{&l.ush, fs, s.us, fs}}, s.cur, E, m);

@@ -48,6 +48,12 @@ struct AttnKA {
     float scale;
     uint32_t pad;
 };
+// fused MoE front (vj_q4x_moe_a / vj_q4x_moe_b)
+struct MoeAKA { uint64_t cur, xq, xd, rw, rl, shw, sg; uint32_t E, ne, m, quant_wgs, router_wgs, pad; };
+struct MoeBKA {
+    uint64_t rl, ids, wts, xq, xd, gq, gd, uq, ud, g, u, gsq, gsd, usq, usd, gs, us;
+    uint32_t E, ff, fs, ne, nu, m, routed_wgs, pad;
+};
 struct RouterKA { uint64_t logits, ids, weights; uint32_t n_expert, n_used; };  // grid = tokens
 struct SwigluKA { uint64_t g, u; uint32_t n, pad; };
 struct MoeCombineKA { uint64_t d, weights, sd, sg, out; uint32_t E, n_used, m, pad; };

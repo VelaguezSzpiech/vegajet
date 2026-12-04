@@ -981,3 +981,203 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_post(HcPostKA k) {
         reinterpret_cast<float*>(k.out)[uint64_t(t) * E + c] = a / float(4u);
     }
 }
+
+// ---- fused MoE front (bottleneck #2): 8 dispatches per layer -> 2, bit-identical to the unfused DP4A path -------
+// vj_q4x_moe_a, segments by blockIdx.x: [quant cur -> xq/xd (vj_q4x_quant_q8 layout)] [router F32 logits, one wave
+// per row, vj_q4x_gemv arithmetic] [shared-expert gate scalar (F32, 1 row)].
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_a(MoeAKA k) {
+    const uint32_t bx = blockIdx.x, tid = threadIdx.x, E = k.E;
+    if (bx < k.quant_wgs) {
+        const uint32_t per = E / 256u, t = bx / per, i = (bx - t * per) * 256u + tid;
+        const float v = reinterpret_cast<const float*>(k.cur)[uint64_t(t) * E + i];
+        float amax = fabsf(v);
+        for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 32));
+        const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+        reinterpret_cast<int8_t*>(k.xq)[uint64_t(t) * E + i] = static_cast<int8_t>(roundf(v * id));
+        if ((i & 31u) == 0u)
+            reinterpret_cast<float*>(k.xd)[uint64_t(t) * (E >> 5) + (i >> 5)] = static_cast<float>(static_cast<_Float16>(dd));
+        return;
+    }
+    const bool router = bx < k.quant_wgs + k.router_wgs;
+    const uint32_t r = router ? (bx - k.quant_wgs) * 4u + (tid >> 6) : (tid >> 6);
+    if (r >= (router ? k.ne : 1u)) return;
+    GemvKA g{};
+    g.w = router ? k.rw : k.shw;
+    g.x = k.cur;
+    g.y = router ? k.rl : k.sg;
+    g.rows = router ? k.ne : 1u;
+    g.cols = E;
+    g.type = kTypeF32;
+    g.row_bytes = E * 4u;
+    g.x_stride = E;
+    g.y_stride = router ? k.ne : 1u;
+    g.scale = 1.0f;
+    g.m = k.m;
+    const uint8_t* row = reinterpret_cast<const uint8_t*>(g.w) + uint64_t(r) * g.row_bytes;
+    const float* x = reinterpret_cast<const float*>(k.cur);
+    switch (k.m) {
+        case 1: gemv_m<1>(g, row, x, 0, r); break;
+        case 2: gemv_m<2>(g, row, x, 0, r); break;
+        case 3: gemv_m<3>(g, row, x, 0, r); break;
+        default: gemv_m<4>(g, row, x, 0, r); break;
+    }
+}
+
+namespace {
+// planar VJ_Q8_DP4A rows . q8 activations: exactly vj_q4x_gemv_q8 / gemv_q8_rows<M> (scale 1.0, no accumulate)
+template <uint32_t M>
+__device__ __forceinline__ void q8_rows_dot(const int8_t* wq, const uint16_t* wdp, const int8_t* xq, const float* xd,
+                                            uint32_t cols, uint32_t G, uint32_t lr, uint64_t grow, float* y,
+                                            uint32_t y_stride, uint32_t row) {
+    const uint4* w4 = reinterpret_cast<const uint4*>(wq + grow * cols);
+    const uint16_t* wd = wdp + grow * (cols >> 5);
+    const uint32_t n16 = cols >> 4;
+    float acc[M];
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) acc[t] = 0.0f;
+#pragma unroll(M == 1 ? 4 : 1)
+    for (uint32_t i = lr; i < n16; i += G) {
+        const uint4 w = w4[i];
+        _Float16 wh;
+        const uint16_t wbits = wd[i >> 1];
+        __builtin_memcpy(&wh, &wbits, 2);
+        const float ws = static_cast<float>(wh);
+#pragma unroll
+        for (uint32_t t = 0; t < M; ++t) {
+            const uint4 x = reinterpret_cast<const uint4*>(xq + uint64_t(t) * cols)[i];
+            const int32_t dp = sdot4(w.w, x.w, sdot4(w.z, x.z, sdot4(w.y, x.y, sdot4(w.x, x.x, 0))));
+            acc[t] = fmaf(ws * xd[uint64_t(t) * (cols >> 5) + (i >> 1)], static_cast<float>(dp), acc[t]);
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) {
+        float a = acc[t];
+        for (uint32_t o = G >> 1; o > 0; o >>= 1) a += __shfl_xor(a, int(o), 64);
+        if (lr == 0) y[uint64_t(t) * y_stride + row] = a * 1.0f;
+    }
+}
+} // namespace
+
+namespace {
+// 4 consecutive planar q8 rows . one q8 activation row, loads of all 4 rows in flight; every row keeps exactly the
+// per-lane accumulation order and lane reduction of gemv_q8_rows<1> (bit-identical outputs)
+__device__ __forceinline__ void q8_rows4_dot(const int8_t* wq, const uint16_t* wdp, const int8_t* xq, const float* xd,
+                                             uint32_t cols, uint32_t G, uint32_t lr, uint64_t grow0, float* y) {
+    const uint32_t n16 = cols >> 4, nb = cols >> 5;
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t i = lr; i < n16; i += G) {
+        uint4 w[4];
+        uint16_t wb[4];
+#pragma unroll
+        for (uint32_t q = 0; q < 4u; ++q) {
+            w[q] = reinterpret_cast<const uint4*>(wq + (grow0 + q) * cols)[i];
+            wb[q] = wdp[(grow0 + q) * nb + (i >> 1)];
+        }
+        const uint4 x = reinterpret_cast<const uint4*>(xq)[i];
+        const float xs = xd[i >> 1];
+#pragma unroll
+        for (uint32_t q = 0; q < 4u; ++q) {
+            _Float16 wh;
+            __builtin_memcpy(&wh, &wb[q], 2);
+            const float ws = static_cast<float>(wh);
+            const int32_t dp = sdot4(w[q].w, x.w, sdot4(w[q].z, x.z, sdot4(w[q].y, x.y, sdot4(w[q].x, x.x, 0))));
+            acc[q] = fmaf(ws * xs, static_cast<float>(dp), acc[q]);
+        }
+    }
+#pragma unroll
+    for (uint32_t q = 0; q < 4u; ++q) {
+        float a = acc[q];
+        for (uint32_t o = G >> 1; o > 0; o >>= 1) a += __shfl_xor(a, int(o), 64);
+        if (lr == 0) y[q] = a * 1.0f;
+    }
+}
+
+// softmax + top-n_used of one token's router logits in one wave, exactly vj_q4x_moe_router's result
+__device__ __forceinline__ void moe_topk_wave(const float* lg, uint32_t ne, uint32_t nu, uint32_t lane, int32_t* ids_out,
+                                              float* w_out) {
+    float v[4], p[4];
+#pragma unroll
+    for (uint32_t w = 0; w < 4u; ++w) v[w] = w * 64u + lane < ne ? lg[w * 64u + lane] : -3.0e38f;
+    float mx = wave_max(v[0]);
+#pragma unroll
+    for (uint32_t w = 1; w < 4u; ++w) mx = fmaxf(mx, wave_max(v[w]));
+    float ssum = 0.0f;
+#pragma unroll
+    for (uint32_t w = 0; w < 4u; ++w) {
+        const float e = w * 64u + lane < ne ? __expf(v[w] - mx) : 0.0f;
+        p[w] = e;
+        ssum += wave_sum(e);
+    }
+#pragma unroll
+    for (uint32_t w = 0; w < 4u; ++w) p[w] = w * 64u + lane < ne ? p[w] / ssum : -1.0f;
+    float wsum = 0.0f;
+    for (uint32_t q = 0; q < nu; ++q) {
+        float bv = p[0];
+        int bi = int(lane);
+#pragma unroll
+        for (uint32_t w = 1; w < 4u; ++w)
+            if (p[w] > bv) { bv = p[w]; bi = int(w * 64u + lane); }
+        for (int d = 32; d > 0; d >>= 1) {
+            const float ov = __shfl_xor(bv, d, 64);
+            const int oi = __shfl_xor(bi, d, 64);
+            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+        }
+        wsum += bv;
+        if (lane == q) { ids_out[q] = bi; w_out[q] = bv; }
+#pragma unroll
+        for (uint32_t w = 0; w < 4u; ++w)
+            if (int(w * 64u + lane) == bi) p[w] = -1.0f;
+    }
+    if (lane < nu) w_out[lane] = w_out[lane] / wsum;
+}
+} // namespace
+
+// vj_q4x_moe_b (persistent): wave t < m recomputes token t's softmax + top-n_used (vj_q4x_moe_router result);
+// workgroup 0 writes ids / weights; then every wave loops over row quads: routed gate/up rows of every
+// (token, slot) [4 rows per task, loads in flight together], then shared-expert gate/up rows (one row per task,
+// all m tokens). 64 lanes per row (vj_q4x_gemv_q8 for K >= 1024). Grid = persistent workgroups, 256 threads.
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_b(MoeBKA k) {
+    __shared__ int32_t s_ids[4 * 8];
+    __shared__ float s_w[4 * 8];
+    const uint32_t tid = threadIdx.x, wave = tid >> 6, lane = tid & 63u, E = k.E;
+    if (wave < k.m)
+        moe_topk_wave(reinterpret_cast<const float*>(k.rl) + uint64_t(wave) * k.ne, k.ne, k.nu, lane, s_ids + wave * 8u,
+                      s_w + wave * 8u);
+    __syncthreads();
+    if (blockIdx.x == 0 && tid < k.m * k.nu) {
+        const uint32_t t = tid / k.nu, j = tid - t * k.nu;
+        reinterpret_cast<int32_t*>(k.ids)[tid] = s_ids[t * 8u + j];
+        reinterpret_cast<float*>(k.wts)[tid] = s_w[t * 8u + j];
+    }
+    const uint32_t G = 64u;  // E >= 1024 (host-checked): vj_q4x_gemv_q8 uses 64 lanes per row
+    const uint32_t quads_per_mat = k.ff / 4u, routed_quads = k.m * k.nu * 2u * quads_per_mat;
+    const uint32_t total = routed_quads + 2u * k.fs;
+    for (uint32_t task = blockIdx.x * 4u + wave; task < total; task += gridDim.x * 4u) {
+        if (task < routed_quads) {
+            const uint32_t slot = task / (2u * quads_per_mat), rem = task - slot * 2u * quads_per_mat;
+            const bool up = rem >= quads_per_mat;
+            const uint32_t row0 = (up ? rem - quads_per_mat : rem) * 4u;
+            const uint32_t t = slot / k.nu, j = slot - t * k.nu;
+            const uint64_t grow0 = uint64_t(s_ids[t * 8u + j]) * k.ff + row0;
+            q8_rows4_dot(reinterpret_cast<const int8_t*>(up ? k.uq : k.gq), reinterpret_cast<const uint16_t*>(up ? k.ud : k.gd),
+                         reinterpret_cast<const int8_t*>(k.xq) + uint64_t(t) * E,
+                         reinterpret_cast<const float*>(k.xd) + uint64_t(t) * (E >> 5), E, G, lane, grow0,
+                         reinterpret_cast<float*>(up ? k.u : k.g) + uint64_t(slot) * k.ff + row0);
+        } else {
+            const uint32_t q = task - routed_quads;
+            const bool up = q >= k.fs;
+            const uint32_t row = up ? q - k.fs : q;
+            const int8_t* wq = reinterpret_cast<const int8_t*>(up ? k.usq : k.gsq);
+            const uint16_t* wd = reinterpret_cast<const uint16_t*>(up ? k.usd : k.gsd);
+            const int8_t* xq = reinterpret_cast<const int8_t*>(k.xq);
+            const float* xd = reinterpret_cast<const float*>(k.xd);
+            float* y = reinterpret_cast<float*>(up ? k.us : k.gs);
+            switch (k.m) {
+                case 1: q8_rows_dot<1>(wq, wd, xq, xd, E, G, lane, row, y, k.fs, row); break;
+                case 2: q8_rows_dot<2>(wq, wd, xq, xd, E, G, lane, row, y, k.fs, row); break;
+                case 3: q8_rows_dot<3>(wq, wd, xq, xd, E, G, lane, row, y, k.fs, row); break;
+                default: q8_rows_dot<4>(wq, wd, xq, xd, E, G, lane, row, y, k.fs, row); break;
+            }
+        }
+    }
+}
