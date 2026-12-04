@@ -14,9 +14,9 @@ embedding (a 160M-row table), a sigmoid-gated DeltaNet variant and its own MTP b
 |---|---|---|
 | 1 | CPU reference `models/qwen4exp/qwen4exp_ref.*`, tool `vj_qwen4exp_ref`, op unit test `test_qwen4exp_ref_ops`, parity/trace tools | done (CPU) |
 | 2 | Long-context check: a prompt with more than 2048 tokens so the QSA indexer actually selects (below 512 complete blocks QSA is dense causal attention) | open |
-| 3 | gfx906 kernels: hyper-connection mix/combine, QSA block selection, PLE gather from host RAM; reuse Ornith GDN / MoE / attention kernels where shapes match; hsaco gate | open |
+| 3 | gfx906 kernels (`ops/kernels/vj_qwen4exp.hip`, 14 kernels, gate PASS) + KFD runner `vj_qwen4exp_gpu` (layer split over the cards, PLE gathered from host RAM); QSA block selection still open (dense attention, exact up to 2048 + 3 tokens) | done for <= 2K context; verified on the rig |
 | 4 | Plugin wiring (`Qwen4ExpModel::prefill/decode_step`), `vegajet run/bench/serve`, TP=3 and per-card workers | open |
-| 5 | MTP draft path on GPU, benches vs the llama.cpp baseline on the same rig | open |
+| 5 | MTP draft head on GPU + batched verify (K + 1 tokens per trunk pass, exact FP32 GDN / PLE rollback records) | done; verified on the rig |
 
 ## Verification method (milestone 1)
 Greedy token parity against llama.cpp is not a usable gate for this model: llama.cpp's own CPU and GPU backends
@@ -38,3 +38,26 @@ with no step at any layer. Free-running greedy decode of the plain f32 reference
 math prompt, divergence at a near-tie on the others (the same prompts also diverge between llama.cpp CPU and GPU).
 
 CPU reference speed: ~2 tok/s on 24 threads (it computes from the mmapped quantized rows; it is an oracle).
+
+## gfx906 runner (milestones 3 and 5)
+`vj_qwen4exp_gpu <model> --hsaco <dir> --tokens <ids> [--n N] [--mtp K] [--chunk M] [--check-ref]`
+- Every pass runs up to `kMaxVerify` = 4 tokens: dense GEMVs dot each weight row with all M token vectors (weights
+  streamed once), the recurrent kernels (GDN conv, gated delta step, PLE conv history) walk the tokens in order and
+  write the state after each token into FP32 rollback records; `commit(keep)` restores the record of token keep - 1.
+  Attention appends KV cells for all M tokens and masks causally per row.
+- `--mtp K` (K <= 3): MTP catch-up over the kept tokens (batched), K - 1 chained drafts, one verify pass of K + 1
+  tokens, greedy acceptance. Prompts are prefilled 4 tokens per pass.
+- `--check-ref` steps the CPU reference in lockstep and compares every row of every pass (also with `--chunk 4`).
+
+Rig result (3x MI50, UD-Q8_K_XL, 13/14/13 layer split, 175 W): lockstep vs CPU reference 236/236 top-1 (4 prompts);
+batched rows of a 4-token pass match to 1e-4; MTP K = 1..3 token-identical to plain greedy on 3 chat prompts x 256
+tokens. Decode tok/s (B = 1): plain 33.2-36.3; MTP K=1 39.1-47.3; K=2 31.5-41.6; K=3 24.1-35.6; prefill ~57-60 tok/s.
+Acceptance K=1 67-97 %, K=2 43-77 %. K = 1 is the best setting until the routed-expert GEMVs stop scaling with M
+(expert union / repacked dot4 kernels).
+
+## Model-file defect: NaN scale in UD-Q8_K_XL
+`blk.18.ffn_up_exps.weight` expert 248, row 448, Q8_0 block 29 has a NaN f16 scale (0xfe82) in the Unsloth
+UD-Q8_K_XL file (rev 85a51187). Any token routed to that expert in layer 18 turns NaN. Plain greedy rarely routes
+there; MTP verify rows did, which produced NaN logits, an out-of-range token id and a card page fault before the
+guard existed. The runner and the CPU reference now read non-finite Q8_0 scales as 0 (logged at load), and the
+runner stops cleanly on a non-finite argmax instead of using the id.

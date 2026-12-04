@@ -163,6 +163,9 @@ using namespace refops;
 // ================================================================================================================
 namespace {
 
+// Q8_0 block scale; a non-finite scale (a model-file defect: Unsloth UD-Q8_K_XL ships one, blk.18.ffn_up_exps
+// expert 248) reads as 0 so the block contributes nothing -- the GPU runner zeroes the same scales at upload.
+inline float q8_scale(uint16_t dh) { return (dh & 0x7c00u) == 0x7c00u ? 0.0f : f16_to_f32(dh); }
 constexpr uint32_t kF32 = 0, kF16 = 1, kQ8_0 = 8, kBF16 = 30;
 
 uint64_t row_bytes(uint32_t type, uint64_t n) {
@@ -218,7 +221,7 @@ float dot_row(const W& w, int64_t r, const float* x) {
                 const float* xb = x + b * 32;
                 float s = 0.0f;
                 for (int i = 0; i < 32; ++i) s += static_cast<float>(q[i]) * xb[i];
-                acc += s * f16_to_f32(dh);
+                acc += s * q8_scale(dh);
             }
             break;
         }
@@ -243,7 +246,7 @@ void dequant_row(const W& w, int64_t r, float* out) {
                 const uint8_t* blk = p + b * 34;
                 uint16_t dh;
                 std::memcpy(&dh, blk, 2);
-                const float d = f16_to_f32(dh);
+                const float d = q8_scale(dh);
                 const int8_t* q = reinterpret_cast<const int8_t*>(blk + 2);
                 for (int i = 0; i < 32; ++i) out[b * 32 + i] = d * static_cast<float>(q[i]);
             }
@@ -368,7 +371,7 @@ float dot_row_prepared(const W& w, int64_t r, const PreparedX& p) {
         const int8_t* qw = reinterpret_cast<const int8_t*>(blk + 2);
         int32_t isum = 0;
         for (int j = 0; j < 32; ++j) isum += static_cast<int32_t>(qw[j]) * p.q[b * 32 + j];
-        acc += static_cast<float>(isum) * (f16_to_f32(dh) * p.qd[b]);
+        acc += static_cast<float>(isum) * (q8_scale(dh) * p.qd[b]);
     }
     return acc;
 }
