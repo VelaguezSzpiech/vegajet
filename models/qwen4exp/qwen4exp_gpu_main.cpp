@@ -279,7 +279,7 @@ private:
                 }
             });
         for (auto& x : th) x.join();
-        if (bad) std::fprintf(stderr, "\n[q4gpu] WARNING: %s has %llu non-finite Q8_0 scale(s) in the model file; zeroed\n",
+        if (bad) std::fprintf(stderr, "\n[q4gpu] WARNING: %s has %llu non-finite Q8_0 scale(s) as loaded (verify the file hash: corrupted read data?); zeroed\n",
                               name.c_str(), (unsigned long long)bad.load());
         w.va = alloc(g, qs.size());
         check(rt_.upload_to_vram(g, w.va, qs.data(), qs.size()), name.c_str());
@@ -313,7 +313,7 @@ private:
                     ++bad;
                 }
             }
-        if (bad) std::fprintf(stderr, "\n[q4gpu] WARNING: %s has %llu non-finite block scale(s) in the model file; zeroed\n",
+        if (bad) std::fprintf(stderr, "\n[q4gpu] WARNING: %s has %llu non-finite block scale(s) as loaded (verify the file hash: corrupted read data?); zeroed\n",
                               name.c_str(), (unsigned long long)bad);
         w.va = alloc(g, bytes);
         check(rt_.upload_to_vram(g, w.va, fixed.empty() ? v.data : fixed.data(), bytes), name.c_str());
@@ -336,9 +336,9 @@ private:
         const void* src = v.data;
         std::vector<uint8_t> fixed;
         if (v.type == kTypeQ8_0) {
-            // Model-file defect guard: a Q8_0 block with a non-finite f16 scale (Unsloth UD-Q8_K_XL ships one, in
-            // blk.18.ffn_up_exps expert 248) turns every token routed there into NaN. Zero such scales so the
-            // block contributes nothing, and report them.
+            // Load-data guard: a Q8_0 block with a non-finite f16 scale turns every token routed there into NaN.
+            // The published UD-Q8_K_XL has none (hash-verified); one was seen when the host's page-cache copy was
+            // corrupted (docs/qwen4_deep_telemetry_audit.md). Zero such scales, report them, and check the file hash.
             const uint8_t* b = static_cast<const uint8_t*>(v.data);
             const uint64_t nblk = bytes / 34;
             for (uint64_t i = 0; i < nblk; ++i) {

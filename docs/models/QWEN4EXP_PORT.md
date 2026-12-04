@@ -55,9 +55,22 @@ tokens. Decode tok/s (B = 1): plain 33.2-36.3; MTP K=1 39.1-47.3; K=2 31.5-41.6;
 Acceptance K=1 67-97 %, K=2 43-77 %. K = 1 is the best setting until the routed-expert GEMVs stop scaling with M
 (expert union / repacked dot4 kernels).
 
-## Model-file defect: NaN scale in UD-Q8_K_XL
-`blk.18.ffn_up_exps.weight` expert 248, row 448, Q8_0 block 29 has a NaN f16 scale (0xfe82) in the Unsloth
-UD-Q8_K_XL file (rev 85a51187). Any token routed to that expert in layer 18 turns NaN. Plain greedy rarely routes
-there; MTP verify rows did, which produced NaN logits, an out-of-range token id and a card page fault before the
-guard existed. The runner and the CPU reference now read non-finite Q8_0 scales as 0 (logged at load), and the
-runner stops cleanly on a non-finite argmax instead of using the id.
+## Corrupted load data, not a model-file defect (corrected 2026-12-04)
+Earlier runs (about 16:30 to 19:14 on 2026-12-04) read `blk.18.ffn_up_exps.weight` expert 248, row 448, Q8_0 block
+29 with a NaN f16 scale (0xfe82). Any token routed to that expert in layer 18 turned NaN; MTP verify rows did, which
+produced NaN logits, an out-of-range token id and a card page fault before the guard existed.
+
+The published file does **not** contain it:
+- **Hash:** both UD-Q8_K_XL parts match Hugging Face's SHA-256 (`fd55f4db...87fa9c7`, `537fac73...db067ba0e`).
+- **Bytes on disk:** the scale is 0x0ff8 (0.000486), and a rescan finds 0 non-finite scales.
+- **Mechanism:** the bad value came from a corrupted copy in host memory. The host has non-ECC RAM, the page was later
+  evicted and re-read from disk, and no MCE, EDAC or disk errors were logged. Details are in
+  `docs/qwen4_deep_telemetry_audit.md`.
+
+The guard stays as a corrupt-load detector: the runner and the CPU reference read non-finite scales as 0, log them,
+and the runner stops cleanly on a non-finite argmax.
+
+**Consequence for evidence:** suite outputs recorded before the reload (Sprint 1 297fef3, Step 2 cd03dd3) ran on
+the corrupted copy. GPU-vs-CPU lockstep stayed meaningful, because both read the same copy, but absolute token
+streams from that period are not references; re-record them from a hash-verified load.
+

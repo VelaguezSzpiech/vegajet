@@ -164,8 +164,8 @@ using namespace refops;
 // ================================================================================================================
 namespace {
 
-// Q8_0 block scale; a non-finite scale (a model-file defect: Unsloth UD-Q8_K_XL ships one, blk.18.ffn_up_exps
-// expert 248) reads as 0 so the block contributes nothing -- the GPU runner zeroes the same scales at upload.
+// Q8_0 block scale; a non-finite scale (never in the hash-verified file; seen once from corrupted host read data)
+// reads as 0 so the block contributes nothing -- the GPU runner zeroes the same scales at upload.
 inline float q8_scale(uint16_t dh) { return (dh & 0x7c00u) == 0x7c00u ? 0.0f : f16_to_f32(dh); }
 constexpr uint32_t kF32 = 0, kF16 = 1, kQ8_0 = 8, kBF16 = 30;
 constexpr uint32_t kQ4_K = 12, kQ5_K = 13, kQ6_K = 14, kIQ4_NL = 20;  // decoded through core/quant_repacker
@@ -1181,7 +1181,7 @@ const std::vector<float>& Qwen4ExpRef::mtp_step(int32_t next_token) {
 void requant_q8_block(const float* x32, int8_t* q32, uint16_t* d_f16) {
     float amax = 0.0f;
     for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(x32[j]));
-    if (!std::isfinite(amax)) amax = 0.0f;  // a non-finite weight block reads as zero (model-file defect guard)
+    if (!std::isfinite(amax)) amax = 0.0f;  // a non-finite weight block reads as zero (corrupt-load guard)
     const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
     *d_f16 = refops::f32_to_f16(dd);
     for (int j = 0; j < 32; ++j) q32[j] = static_cast<int8_t>(amax != 0.0f ? std::round(x32[j] * id) : 0.0f);

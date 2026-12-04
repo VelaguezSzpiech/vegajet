@@ -17,6 +17,8 @@ GPU indices are KFD order (gpu0, gpu1, gpu2). Every number below comes from a lo
   - The GEMV-shaped read pattern reaches **~1,017 GB/s** on gpu0 and gpu2 (908 on gpu1).
   - The LM head, our one large dispatch, already runs at **947 GB/s**.
 - **Host time is small:** wall minus GPU sum is +0.41 ms per token (cross-card hops, enqueue).
+- **Data integrity:** a NaN weight scale reported earlier as a model-file defect came from a **corrupted host-memory
+  copy of the model**. The files hash-match Hugging Face, and the host has non-ECC RAM. See §2.
 - **Priority correction to the plan:** TP=3 alone will **not** speed up decode while it is dispatch-bound.
   - Under TP every card runs every layer's (sharded) dispatches.
   - The per-token dispatch chain stays ~1,540 × ~9 µs, plus ~80 all-reduces × 12.1 µs.
@@ -73,6 +75,35 @@ What the probe shows:
   - `DPM_POLICY=profile_peak` (gating off) against `high`;
   - sample `freq1_input` and `gpu_busy_percent` alongside.
   - TP=3 and N=1 keep every card busy and remove the idle-card case structurally.
+
+### Data-integrity incident: corrupted model data in host memory
+
+What was seen:
+- **A NaN that came and went.** From about 16:30 to 19:14 every load read `blk.18.ffn_up_exps` (expert 248, row 448,
+  block 29) with scale **0xfe82 (NaN)**. Sprint 1 recorded it as a model-file defect and added a zeroing guard.
+- **Then it was gone.** From 19:21 every load, including the unchanged Step 2 binary, read **0x0ff8**
+  (0.000486; 10 bits differ, so not a single bit flip). The greedy chat_code stream changed at token 92 as a result.
+  - The new stream is identical across card subsets (gpu0+gpu2, gpu1+gpu2, gpu0+gpu1), repeated runs, and with
+    every allocation poisoned (zero, one, NaN + finite check).
+  - So the GPU path is deterministic and reads no uninitialised memory.
+- **The files are intact.** Both parts hash-match Hugging Face's published SHA-256, and a full rescan finds 0
+  non-finite scales.
+
+Interpretation:
+- **The page-cache copy was corrupted.** The model (62 GB) exceeds free RAM, so that page was eventually evicted and
+  re-read cleanly from disk.
+- **Non-ECC RAM:** the host's DIMMs report `Error Correction Type: None`.
+- **No logged errors:** no MCE, EDAC or storage errors were logged.
+- **Cause not determined.** Candidates: a RAM fault, a misdirected DMA write into a page-cache page (GPU or other
+  device), or a transient storage read error.
+- **Only one corruption was visible.** It was the only one producing a NaN; others would be silent.
+
+Read-only recommendations (owner decisions):
+- **Memory test:** run memtest86+ (offline) on the 64 GB.
+- **Hash on load:** hash-verify model parts before each gate campaign (`sha256sum` against the Hugging Face `lfs.oid`).
+- **Page-cache spot check:** after GPU windows, re-hash a cached part, i.e. a page-cache read
+  (`vmtouch` + `sha256sum`). A mismatch with the file on disk means in-memory corruption.
+- **Re-record references** (suite outputs, golden tokens) only from hash-verified loads.
 
 ## 3. Per-stage decode anatomy: UD-Q8_K_XL, 3 cards, plain M=1, tg256 (`VJ_Q4_TIMELINE=1`)
 
