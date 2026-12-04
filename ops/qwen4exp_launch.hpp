@@ -72,6 +72,11 @@ struct GemvQ8KA {
     uint32_t pad;
 };
 
+struct BwKA {  // vj_q4x_bw_read (--hbm-probe)
+    uint64_t base, out, bytes;
+    uint32_t mode, unroll, row_bytes, pitch;
+};
+
 struct StampKA {
     uint64_t buf;
     uint32_t idx, pad;

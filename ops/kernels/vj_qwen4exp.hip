@@ -725,3 +725,67 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_iq4nl(GemvQ8KA k) 
 extern "C" __global__ __launch_bounds__(64) void vj_q4x_stamp(StampKA k) {
     if (threadIdx.x == 0) reinterpret_cast<uint64_t*>(k.buf)[k.idx] = __builtin_amdgcn_s_memrealtime();
 }
+
+// ---- --hbm-probe: HBM2 streaming-read probe (diagnostic) ---------------------------------------------------------
+// mode & 0xF == 0: persistent grid-stride stream, `unroll` 16-byte loads in flight per lane before use.
+// mode & 0xF == 1: GEMV-shaped: one wave per row of row_bytes (<= 8192) at row pitch `pitch`, all loads issued
+//                  before use, wave exits after its row (like vj_q4x_gemv_q8 at M = 1).
+// mode & 0x10: non-temporal loads (glc slc). out[blockIdx.x] = xor of everything read (keeps the loads alive).
+namespace {
+template <bool NT>
+__device__ __forceinline__ uint4 ld16(const uint4* p) {
+    if constexpr (NT) {
+        typedef unsigned int v4u __attribute__((ext_vector_type(4)));
+        const v4u v = __builtin_nontemporal_load(reinterpret_cast<const v4u*>(p));
+        return uint4{v.x, v.y, v.z, v.w};
+    } else {
+        return *p;
+    }
+}
+template <uint32_t U, bool NT>
+__device__ __forceinline__ uint32_t bw_stream(const BwKA& k) {
+    const uint4* b = reinterpret_cast<const uint4*>(k.base);
+    const uint64_t n = k.bytes / 16u, stride = uint64_t(gridDim.x) * 256u;
+    uint32_t acc = 0;
+    for (uint64_t i = uint64_t(blockIdx.x) * 256u + threadIdx.x; i < n; i += stride * U) {
+        uint4 v[U];
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) v[u] = (i + u * stride < n) ? ld16<NT>(b + i + u * stride) : uint4{0, 0, 0, 0};
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) acc ^= v[u].x ^ v[u].y ^ v[u].z ^ v[u].w;
+    }
+    return acc;
+}
+template <bool NT>
+__device__ __forceinline__ uint32_t bw_rows(const BwKA& k) {
+    const uint64_t rows = k.bytes / k.pitch;
+    const uint64_t row = uint64_t(blockIdx.x) * 4u + (threadIdx.x >> 6);
+    if (row >= rows) return 0;
+    const uint4* r = reinterpret_cast<const uint4*>(k.base + row * k.pitch);
+    const uint32_t lane = threadIdx.x & 63u, steps = k.row_bytes / 1024u;
+    uint4 v[8];
+#pragma unroll
+    for (uint32_t s = 0; s < 8; ++s) v[s] = s < steps ? ld16<NT>(r + s * 64u + lane) : uint4{0, 0, 0, 0};
+    uint32_t acc = 0;
+#pragma unroll
+    for (uint32_t s = 0; s < 8; ++s) acc ^= v[s].x ^ v[s].y ^ v[s].z ^ v[s].w;
+    return acc;
+}
+} // namespace
+
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_bw_read(BwKA k) {
+    const bool nt = (k.mode & 0x10u) != 0;
+    uint32_t acc = 0;
+    if ((k.mode & 0xFu) == 1u) {
+        acc = nt ? bw_rows<true>(k) : bw_rows<false>(k);
+    } else {
+        switch (k.unroll) {
+            case 1: acc = nt ? bw_stream<1, true>(k) : bw_stream<1, false>(k); break;
+            case 2: acc = nt ? bw_stream<2, true>(k) : bw_stream<2, false>(k); break;
+            case 4: acc = nt ? bw_stream<4, true>(k) : bw_stream<4, false>(k); break;
+            default: acc = nt ? bw_stream<8, true>(k) : bw_stream<8, false>(k); break;
+        }
+    }
+    acc ^= __shfl_xor(acc, 1, 64);
+    if (threadIdx.x == 0) reinterpret_cast<uint32_t*>(k.out)[blockIdx.x] = acc;
+}

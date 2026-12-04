@@ -103,7 +103,7 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -475,13 +475,20 @@ private:
     std::vector<uint64_t> tl_buf_;
     std::vector<std::vector<std::string>> tl_names_;
     std::vector<uint64_t> tl_epoch_;  // forward counter at the last stamp per GPU
+    std::vector<size_t> tl_last_sync_;  // stamp count at the last mid-pass drain per GPU
     uint64_t epoch_ = 0;
+    const char* stage_ = "misc";  // VJ_Q4_TIMELINE stage tag of the dispatches being enqueued
+    bool tl_on_ = false;          // record this pass (decode passes only: m == 1)
+    int tl_passes_ = 0;
+    std::map<std::string, double> stage_bytes_;  // weight bytes streamed per stage (recorded passes)
+    void acct(double bytes) { if (tl_ && tl_on_) stage_bytes_[stage_] += bytes; }
     void stamp(int g, const char* name) {
-        if (!tl_) return;
+        if (!tl_ || !tl_on_) return;
         if (tl_buf_.empty()) {
             tl_buf_.assign(size_t(n_gpu_), 0);
             tl_names_.assign(size_t(n_gpu_), {});
             tl_epoch_.assign(size_t(n_gpu_), ~0ull);
+            tl_last_sync_.assign(size_t(n_gpu_), 0);
             for (int i = 0; i < n_gpu_; ++i) tl_buf_[size_t(i)] = alloc(i, uint64_t(kTlCap) * 8);
         }
         auto& names = tl_names_[size_t(g)];
@@ -491,12 +498,19 @@ private:
             check(rt_.enqueue_kernel(g, *kern_[g]["vj_q4x_stamp"], 64, 1, 1, 64, 1, 1, &k, sizeof(k), true), "stamp");
             names.emplace_back(n);
         };
+        if (names.size() - tl_last_sync_[size_t(g)] >= 900) {  // kernarg slots (2048 per batch): drain mid-pass
+            sync(g);
+            tl_last_sync_[size_t(g)] = names.size();
+            put("_resync");  // spans the host drain: not attributed (the kernel before it is lost)
+            return;
+        }
         if (tl_epoch_[size_t(g)] != epoch_) {  // first dispatch of this pass on this GPU: its predecessor is idle time
             tl_epoch_[size_t(g)] = epoch_;
+            tl_last_sync_[size_t(g)] = names.size();
             put("_pass_start");  // this delta spans host / idle time: not attributed (first kernel of a pass lost)
             return;
         }
-        put(name);
+        put((std::string(stage_) + "|" + name).c_str());
     }
 public:
     std::map<std::string, double> hp_t_;  // VJ_Q4_TIMELINE host phases (s)
@@ -530,7 +544,7 @@ public:
             std::fprintf(stderr, "[q4tl] stamp clock %.2f MHz (calibrated over %.0f ms host time)\n", tick_hz / 1e6, hs * 1e3);
         }
         for (const auto& [n, v] : hp_t_) std::fprintf(stderr, "[q4tl] host %-20s %10.3f ms\n", n.c_str(), v * 1e3);
-        std::map<std::string, std::pair<int, double>> agg;
+        std::map<std::string, std::pair<int, double>> agg, stage_agg;
         double total = 0;
         uint64_t n_stamps = 0;
         for (int g = 0; g < n_gpu_; ++g) {
@@ -545,12 +559,25 @@ public:
                 auto& a = agg[names[i]];
                 ++a.first;
                 a.second += us;
+                const std::string st = names[i].substr(0, names[i].find('|'));
+                auto& sa = stage_agg[st];
+                ++sa.first;
+                sa.second += us;
                 total += us;
                 ++n_stamps;
             }
         }
         std::fprintf(stderr, "[q4tl] %llu attributed dispatches, %.3f ms GPU time (kernel + its launch gap each)\n",
                      (unsigned long long)n_stamps, total / 1e3);
+        const double P = std::max(1, tl_passes_);
+        std::fprintf(stderr, "[q4stage] decode passes recorded: %d (m == 1 only)\n", tl_passes_);
+        std::fprintf(stderr, "[q4stage] %-14s %9s %9s %10s %9s\n", "stage", "disp/tok", "ms/tok", "MB/tok", "GB/s");
+        for (const auto& [st, a] : stage_agg) {
+            const double mb = stage_bytes_.count(st) ? stage_bytes_[st] / P / 1e6 : 0.0;
+            const double ms = a.second / P / 1e3;
+            std::fprintf(stderr, "[q4stage] %-14s %9.1f %9.4f %10.2f %9.1f\n", st.c_str(), a.first / P, ms, mb,
+                         ms > 0 ? mb / ms : 0.0);
+        }
         std::vector<std::pair<double, std::string>> order;
         for (const auto& [n, a] : agg) order.emplace_back(a.second, n);
         std::sort(order.rbegin(), order.rend());
@@ -580,6 +607,7 @@ private:
     }
     void gemv_q8(int g, const Gw& w, uint32_t rows, uint64_t y, uint64_t ids, uint32_t slots, uint32_t m,
                  uint32_t x_group, uint32_t ys, float scale) {
+        acct(double(ids ? slots : 1) * rows * (w.kq ? double(w.row_bytes) : double(w.cols) + w.cols / 16.0));
         if (w.kq) {
             const uint32_t nsb = w.cols / 32, G = nsb >= 64 ? 64 : (nsb >= 32 ? 32 : 16), rpg = 4 * (64 / G);
             if (!ids && m > 1) { slots = m; m = 1; }  // K-quant kernels run one token per slot (x row = slot)
@@ -642,6 +670,7 @@ private:
         k.rg = std::max<uint32_t>(1, uint32_t((groups + target - 1) / target));
         uint32_t wg = 0, i = 0;
         for (const Seg& sg : segs) {
+            acct(double(ids ? slots : 1) * sg.rows * (double(cols) + cols / 16.0));
             k.wq[i] = sg.w->va;
             k.wd[i] = sg.w->wd;
             k.y[i] = sg.y;
@@ -681,6 +710,7 @@ private:
             gemv_q8(g, w, w.rows, y, 0, 1, m, 0, ys, scale);
             return;
         }
+        acct(double(w.rows) * w.row_bytes);
         GemvKA k{w.va, x, y, 0, 0, w.rows, w.cols, w.type, w.row_bytes, xs, ys, 0u, scale, m, 0};
         launch(g, "vj_q4x_gemv", (w.rows + 3) / 4, 1, 256, k);
     }
@@ -697,6 +727,7 @@ private:
             gemv_q8(g, w, rows, y, ids, slots, 1, ids ? x_group : 0, ys, 1.0f);
             return;
         }
+        acct(double(slots) * rows * w.row_bytes);
         GemvKA k{w.va, x, y, ids, 0, rows, w.cols, w.type, w.row_bytes, xs, ys, 0u, 1.0f, 1u, x_group};
         launch(g, "vj_q4x_gemv", (rows + 3) / 4, slots, 256, k);
     }
@@ -729,6 +760,7 @@ private:
     void head(int g, uint64_t res, const Gw& n, const Gw& down, const Gw& upw, uint32_t m) {
         Scratch& s = sc_[g];
         const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
+        stage_ = "out_hc_mix";
         rms(g, res, s.xn, n.va, E, m * H, H);
         gemvm(g, down, s.xn, s.hlo, m, D, down.rows, 1.0f / float(H));
         ScaleSiluKA ss{s.hlo, m * down.rows, down.rows, 1.0f, down.rows};
@@ -737,7 +769,9 @@ private:
         HcMixOutKA hm{s.xn, s.gate, s.cur, E, H, m, 0};
         launch(g, "vj_q4x_hc_mix_out", (m * E + 255) / 256, 1, 256, hm);
         if (m == 1) tr(g, "result_norm", s.cur, E);
+        stage_ = "lm_head";
         gemvm(g, out_, s.cur, s.logits, m, E, out_.rows);
+        stage_ = "argmax";
         ArgmaxKA ak{s.logits, s.amax, out_.rows, out_.rows};
         launch(g, "vj_q4x_argmax", m, 1, 256, ak);
     }
@@ -856,6 +890,7 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
     const std::string sfx = "-" + std::to_string(il);
     if (il == hp_.ple_layer) {
+        stage_ = "ple_engram";
         std::vector<float> emb(size_t(m) * pe_);
         for (uint32_t t = 0; t < m; ++t) ref_.ple_embedding(toks_.data(), pos + t, emb.data() + size_t(t) * pe_);
         sync(g);
@@ -867,26 +902,31 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
         launch(g, "vj_q4x_ple_post", H, 1, 256, k);
         if (m == 1) tr(g, "ple_out" + sfx, s.res, D);
     }
+    stage_ = "hc_mix_attn";
     hc_mix(g, s.res, l.an, l.adinj, l.aup, m);
     if (m == 1) tr(g, "hc_mixed" + sfx, s.cur, E);
     if (hp_.recurrent[il]) {
         const uint32_t conv_dim = uint32_t(2 * hp_.ssm_state * hp_.ssm_groups + hp_.ssm_state * hp_.ssm_dt_rank);
         const uint32_t vdim = uint32_t(hp_.ssm_state * hp_.ssm_dt_rank);
+        stage_ = "gdn_in_proj";
         if (fused_) gfuse(g, {Seg{&l.qkvz, l.qkvz.rows, s.qkvz, l.qkvz.rows}, Seg{&l.ba, l.ba.rows, s.ba, l.ba.rows}}, s.cur, E, m);
         else {
             gemvm(g, l.qkvz, s.cur, s.qkvz, m, E, l.qkvz.rows);
             gemvm(g, l.ba, s.cur, s.ba, m, E, l.ba.rows, 1.0f, dq(l.qkvz) && dq(l.ba));
         }
+        stage_ = "gdn_conv_rec";
         GdnConvKA ck{s.qkvz, l.conv_state, l.conv.va, s.conv, m > 1 ? l.conv_rec : 0, conv_dim, m, l.qkvz.rows, 0};
         launch(g, "vj_q4x_gdn_conv", (conv_dim + 255) / 256, 1, 256, ck);
         GdnStepKA sk{s.conv, s.ba, l.dt.va, l.a.va, l.ssm_state, s.qkvz + uint64_t(conv_dim) * 4, l.ssmn.va, s.o,
                      m > 1 ? l.ssm_rec : 0, uint32_t(hp_.ssm_groups), uint32_t(hp_.ssm_dt_rank), hp_.eps, m,
                      conv_dim, l.ba.rows, l.qkvz.rows, vdim};
         launch(g, "vj_q4x_gdn_step", hp_.ssm_dt_rank, 1, 128, sk);
+        stage_ = "gdn_out_proj";
         gemvm(g, l.ssm_out, s.o, s.out, m, vdim, E);
         if (m == 1) tr(g, "linear_attn_out" + sfx, s.out, E);
     } else {
         const uint32_t qd = uint32_t(hp_.n_head * hp_.head_dim);
+        stage_ = "attn_qkv";
         if (fused_)
             gfuse(g, {Seg{&l.wq, l.wq.rows, s.qf, l.wq.rows}, Seg{&l.wk, l.wk.rows, s.kc, l.wk.rows},
                       Seg{&l.wv, l.wv.rows, s.vc, l.wv.rows}}, s.cur, E, m);
@@ -895,6 +935,7 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
             gemvm(g, l.wk, s.cur, s.kc, m, E, l.wk.rows, 1.0f, dq(l.wq) && dq(l.wk));
             gemvm(g, l.wv, s.cur, s.vc, m, E, l.wv.rows, 1.0f, dq(l.wq) && dq(l.wk) && dq(l.wv));
         }
+        stage_ = "attn_core";
         AttnPrepKA pk{s.qf, s.kc, s.vc, l.qn.va, l.kn.va, s.q, s.ga, l.kcache, l.vcache, uint32_t(hp_.n_head),
                       uint32_t(hp_.n_head_kv), uint32_t(hp_.head_dim), uint32_t(hp_.n_rot), uint32_t(pos),
                       uint32_t(pos), hp_.rope_base, hp_.eps};
@@ -902,14 +943,18 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
         AttnKA ak{s.q, s.ga, l.kcache, l.vcache, s.ao, uint32_t(hp_.n_head), uint32_t(hp_.n_head_kv),
                   uint32_t(hp_.head_dim), uint32_t(pos + 1), 1.0f / std::sqrt(float(hp_.head_dim)), 0};
         launch(g, "vj_q4x_attn", hp_.n_head, m, 256, ak);
+        stage_ = "attn_out_proj";
         gemvm(g, l.wo, s.ao, s.out, m, qd, E);
         if (m == 1) tr(g, "attn_output" + sfx, s.out, E);
     }
+    stage_ = "hc_combine";
     hc_combine(g, s.res, s.out, s.li + uint64_t(l.adinj.rows - H) * 4, l.adinj.rows, m);
+    stage_ = "hc_mix_ffn";
     hc_mix(g, s.res, l.fn, l.fdinj, l.fup, m);
     if (m == 1) tr(g, "hc_mixed#2" + sfx, s.cur, E);
     // MoE: router + top-8 on device, routed experts per (token, slot), gated shared expert
     const uint32_t ff = uint32_t(hp_.n_ff_exp), nu = uint32_t(hp_.n_expert_used), ne = uint32_t(hp_.n_expert);
+    stage_ = "moe_router_gu";  // router + routed gate/up + shared gate/up (shared input)
     uint64_t sd = 0, sgv = 0;
     const uint32_t fs = uint32_t(hp_.n_ff_shexp);
     if (fused_) {
@@ -938,19 +983,24 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
             gemvm(g, l.shg, s.cur, s.sg, m, E, 1);  // F32: reads cur directly
         }
     }
+    stage_ = "moe_act";
     SwigluKA sw{s.g, s.u, m * nu * ff, 0};
     launch(g, "vj_q4x_swiglu", (m * nu * ff + 255) / 256, 1, 256, sw);
+    stage_ = "moe_down";
     gemvs(g, l.dexp, E, s.g, s.d, s.ids, m * nu, 1, ff, E);
     if (l.ush.va) {
         SwigluKA s2{s.gs, s.us, m * fs, 0};
         launch(g, "vj_q4x_swiglu", (m * fs + 255) / 256, 1, 256, s2);
+        stage_ = "shexp_down";
         gemvm(g, l.dsh, s.gs, s.ds, m, fs, E);
         sd = s.ds;
         sgv = s.sg;
     }
+    stage_ = "moe_combine";
     MoeCombineKA mk{s.d, s.w, sd, sgv, s.ffn, E, nu, m, 0};
     launch(g, "vj_q4x_moe_combine", (m * E + 255) / 256, 1, 256, mk);
     if (m == 1) tr(g, "ffn_out" + sfx, s.ffn, E);
+    stage_ = "hc_combine";
     hc_combine(g, s.res, s.ffn, s.li + uint64_t(l.fdinj.rows - H) * 4, l.fdinj.rows, m);
     if (m == 1) tr(g, "l_last" + sfx, s.res, D);
 }
@@ -961,6 +1011,8 @@ std::vector<Runner::Pick> Runner::forward(const int32_t* tok, int m, bool full_l
     if (pos + m > ctx_) die("context full (--ctx)");
     toks_.insert(toks_.end(), tok, tok + m);
     ++epoch_;
+    tl_on_ = tl_ && m == 1;
+    if (tl_on_) ++tl_passes_;
     const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
     std::vector<float> res(size_t(m) * D);
     HostT ht_all{this, "forward_total"};
@@ -1067,6 +1119,113 @@ Runner::Pick Runner::mtp(const int32_t* tok, int64_t pos0, int n, bool chained) 
 
 } // namespace
 
+
+// ---- --hbm-probe: concurrent HBM2 read bandwidth on every visible GPU ---------------------------------------------
+// Rows: config, then per-GPU GB/s measured with GPU-clock stamps (25 MHz, calibrated against the host) for the GPU
+// running alone and for all GPUs streaming at once. Read-only diagnostic: allocates in the KFD arena, reads, exits.
+int run_hbm_probe(const std::string& hsaco) {
+    if (hsaco.empty()) die("--hbm-probe needs --hsaco DIR");
+    const double arena_gib = std::getenv("VJ_HBM_PROBE_GIB") ? std::atof(std::getenv("VJ_HBM_PROBE_GIB")) : 26.0;
+    kfd::Runtime rt;
+    std::string err;
+    if (!rt.init(arena_gib, 64, &err)) die("KFD init: " + err);
+    const int ng = int(rt.num_gpus());
+    std::vector<const kfd::LoadedKernel*> kbw(ng), kst(ng);
+    std::vector<uint64_t> big(ng), out(ng), ts(ng);
+    const uint64_t span = uint64_t((arena_gib - 1.0) * 1073741824.0) & ~((64ull << 20) - 1);
+    for (int g = 0; g < ng; ++g) {
+        check(rt.load_hsaco(g, hsaco + "/vj_kfd_base.hsaco", &err), "load vj_kfd_base.hsaco");
+        check(rt.load_hsaco(g, hsaco + "/vj_qwen4exp.hsaco", &err), "load vj_qwen4exp.hsaco");
+        kbw[g] = rt.get_kernel(g, "vj_q4x_bw_read");
+        kst[g] = rt.get_kernel(g, "vj_q4x_stamp");
+        if (!kbw[g] || !kst[g]) die("probe kernels missing");
+        big[g] = rt.vram_arena(g).alloc(span, 1 << 21);
+        out[g] = rt.vram_arena(g).alloc(1 << 20, 256);
+        ts[g] = rt.vram_arena(g).alloc(4096, 256);
+        if (!big[g] || !out[g] || !ts[g]) die("probe arena alloc failed");
+    }
+    auto stampk = [&](int g, uint32_t idx) {
+        StampKA k{ts[g], idx, 0};
+        check(rt.enqueue_kernel(g, *kst[g], 64, 1, 1, 64, 1, 1, &k, sizeof(k), true), "stamp");
+    };
+    auto sync = [&](int g) { check(rt.submit_batch(g) && rt.wait_idle(g), "probe wait"); };
+    // stamp clock calibration on GPU 0
+    stampk(0, 0);
+    sync(0);
+    const auto h0 = std::chrono::steady_clock::now();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    stampk(0, 1);
+    sync(0);
+    const double hs = std::chrono::duration<double>(std::chrono::steady_clock::now() - h0).count();
+    uint64_t c2[2];
+    check(rt.download_from_vram(0, c2, ts[0], 16), "calib");
+    const double hz = double(c2[1] - c2[0]) / hs;
+    std::fprintf(stderr, "[hbm] %d GPU(s), span %.1f GiB/GPU, stamp clock %.2f MHz\n", ng, span / 1073741824.0, hz / 1e6);
+    struct Cfg { const char* name; uint32_t mode, unroll, row_bytes, pitch; uint64_t bytes; uint32_t wgs; int reps; };
+    const uint64_t hot = 512ull << 20;
+    const std::vector<Cfg> cfgs = {
+        {"stream U=1 hot512M 240WG", 0, 1, 0, 0, hot, 240, 20},
+        {"stream U=2 hot512M 240WG", 0, 2, 0, 0, hot, 240, 20},
+        {"stream U=4 hot512M 240WG", 0, 4, 0, 0, hot, 240, 20},
+        {"stream U=8 hot512M 240WG", 0, 8, 0, 0, hot, 240, 20},
+        {"stream U=8 hot512M 960WG", 0, 8, 0, 0, hot, 960, 20},
+        {"stream U=8 hot512M NT 960WG", 0x10, 8, 0, 0, hot, 960, 20},
+        {"stream U=8 full-span 960WG", 0, 8, 0, 0, span, 960, 2},
+        {"rows 2048B pitch 2048 (gemv K2048)", 1, 0, 2048, 2048, hot, 0, 20},
+        {"rows 2048B pitch 2048 NT", 0x11, 0, 2048, 2048, hot, 0, 20},
+        {"rows 1024B pitch 1024 (gemv K1024)", 1, 0, 1024, 1024, hot, 0, 20},
+        {"rows 4096B pitch 4096", 1, 0, 4096, 4096, hot, 0, 20},
+        {"rows 4096B pitch 4352 (odd-256)", 1, 0, 4096, 4352, hot, 0, 20},
+        {"rows 8192B pitch 8192", 1, 0, 8192, 8192, hot, 0, 20},
+        {"rows 8192B pitch 8448 (odd-256)", 1, 0, 8192, 8448, hot, 0, 20},
+    };
+    auto run = [&](const Cfg& c, const std::vector<int>& gs) {
+        for (int g : gs) {
+            BwKA k{big[g], out[g], c.bytes, c.mode, c.unroll, c.row_bytes, c.pitch};
+            const uint32_t wgs = (c.mode & 0xF) == 1 ? uint32_t((c.bytes / c.pitch + 3) / 4) : c.wgs;
+            stampk(g, 2);
+            for (int r = 0; r < c.reps; ++r)
+                check(rt.enqueue_kernel(g, *kbw[g], wgs * 256, 1, 1, 256, 1, 1, &k, sizeof(k), true), "bw");
+            stampk(g, 3);
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int g : gs) check(rt.submit_batch(g), "submit");
+        for (int g : gs) check(rt.wait_idle(g), "wait");
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::vector<double> gbs;
+        for (int g : gs) {
+            uint64_t t[2];
+            check(rt.download_from_vram(g, t, ts[g] + 16, 16), "ts");
+            const double s = double(t[1] - t[0]) / hz;
+            const uint64_t eff = (c.mode & 0xF) == 1 ? c.bytes / c.pitch * c.row_bytes : c.bytes;
+            gbs.push_back(double(eff) * c.reps / s / 1e9);
+        }
+        return std::make_pair(gbs, wall);
+    };
+    for (const Cfg& c : cfgs) {
+        std::string line;
+        char buf[96];
+        for (int g = 0; g < ng; ++g) {
+            const auto r = run(c, {g});
+            std::snprintf(buf, sizeof buf, " solo%d %6.1f", g, r.first[0]);
+            line += buf;
+        }
+        std::vector<int> all(static_cast<size_t>(ng), 0);
+        for (int g = 0; g < ng; ++g) all[size_t(g)] = g;
+        const auto r = run(c, all);
+        double sum = 0;
+        for (int g = 0; g < ng; ++g) {
+            std::snprintf(buf, sizeof buf, " sim%d %6.1f", g, r.first[size_t(g)]);
+            line += buf;
+            sum += r.first[size_t(g)];
+        }
+        std::snprintf(buf, sizeof buf, " | sim sum %7.1f GB/s", sum);
+        line += buf;
+        std::fprintf(stderr, "[hbm] %-36s%s\n", c.name, line.c_str());
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <model.GGUF> --hsaco DIR --tokens ID,... [--n 32] [--ctx 2048] [--top 5] "
@@ -1078,7 +1237,7 @@ int main(int argc, char** argv) {
         std::vector<int32_t> prompt;
         int n_gen = 32, ctx = 2048, threads = 0, mtp_k = 0, chunk_arg = 0;
         int64_t trace_pos = 0;
-        bool check_ref = false, dp4a = true;
+        bool check_ref = false, dp4a = true, hbm_probe = false;
         for (int i = 2; i < argc; ++i) {
             auto next = [&]() -> std::string { if (i + 1 >= argc) die(std::string("missing value for ") + argv[i]); return argv[++i]; };
             const std::string a = argv[i];
@@ -1094,9 +1253,11 @@ int main(int argc, char** argv) {
             else if (a == "--threads") threads = std::atoi(next().c_str());
             else if (a == "--mtp") mtp_k = std::atoi(next().c_str());
             else if (a == "--chunk") chunk_arg = std::atoi(next().c_str());  // prompt tokens per trunk pass
+            else if (a == "--hbm-probe") hbm_probe = true;  // HBM2 read-bandwidth probe on every visible GPU, then exit
             else if (a == "--trace-pos") trace_pos = std::atoll(next().c_str());  // prompt position to trace (needs --chunk 1)
             else die("unknown argument " + a);
         }
+        if (hbm_probe) return run_hbm_probe(hsaco);
         if (hsaco.empty() || prompt.empty()) die("--hsaco and --tokens are required");
         RefOptions ro;
         ro.load_mtp = false;
