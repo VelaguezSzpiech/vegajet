@@ -422,8 +422,17 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         sc.block_tokens = 16;
         sc.role = role;
         if (role == sched::Role::Decode) sc.speculative = false;  // decode-only: drafts come from the prompt's own tree
+        // Batch-width half of the drafting policy (core/server.hpp): past kMtpOffBatch concurrent sequences the
+        // verify batch already fills the CUs, so drafting is turned off for this scheduler rather than paying a
+        // draft that cannot pay for itself.
+        if (!serve::speculation_allowed(false, sc.max_slots)) sc.speculative = false;
         sched::ServeHooks h;
         h.eos = eos;
+        // Per-request half of the same policy: a request may opt out of drafting, and the scheduler skips the
+        // drafter for that id alone.
+        h.spec_off = [slots = c.slots](const serve::GenerateRequest& r) {
+            return !serve::speculation_allowed(r.spec_off, slots);
+        };
         if (have_tok) {
             h.encode = [&tok, fmt, chat_opt](const serve::GenerateRequest& r) {
                 const std::string text = r.raw_prompt ? r.prompt : serve::format_request(r, fmt, chat_opt);

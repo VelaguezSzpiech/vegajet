@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The unified executor: the single entry `vegajet run` and `vegajet serve` both use, with no model-name
+// branch anywhere on the path.
+//
+// What open_executor() does, in this order, and nothing else:
+//   1. parse the artifact's GGUF metadata (core/gguf_reader) -- an unreadable or malformed file is an error
+//      and no Executor is returned;
+//   2. lower it to a blueprint Description and then to HEAD's ops::ModelDesc, so every dimension comes from
+//      the file rather than from a table of known models;
+//   3. classify each projection tensor by ROLE from its name (the same vocabulary core/autopack/placement
+//      uses), so a tensor's format is decided by what it is, not by which model it belongs to;
+//   4. settle every format and the per-GPU budget through ops/universal_support::choose_formats -- a refusal
+//      there happens BEFORE any allocation and is reported with the tensor, the op and the shape.
+//
+// It is deliberately usable from a CPU-only build: step 4 is pure host arithmetic and this file opens no
+// device node, so a test can validate an artifact's admissibility without a GPU present.
+//
+// It does NOT generate tokens. There is no engine attached to it in this tree, so generate_fn() returns a
+// function that reports exactly that in GenerateResult::error rather than inventing output. That is the
+// remaining seam: attach the KFD runtime (or the CPU interpreter) behind generate_fn(), and both front ends
+// start working through it unchanged.
+#pragma once
+
+#include "core/quant_repacker.hpp"
+#include "core/server.hpp"
+#include "ops/layer_plan.hpp"
+#include "ops/universal_support.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vegajet::universal {
+
+struct ExecutorOptions {
+    std::string artifact;                     // path to the model file
+    uint32_t tp = 0;                          // tensor-parallel width; 0 = decide from the hardware profile
+    uint32_t ctx = 0;                         // context tokens; 0 = the artifact's own default
+    bool serve = false;                       // true for `vegajet serve`, false for `run`
+    // Per-GPU weight budget the format decision is checked against. 0 = split the profile's total VRAM
+    // across the planned GPUs. It is an explicit field so a test can pin the budget it wants to exercise
+    // instead of depending on whichever machine it runs on.
+    uint64_t vram_budget_bytes = 0;
+};
+
+// Role of one tensor, from its name alone. Model-agnostic: the routed-expert marker, the token embedding
+// and output projection, MTP/NextN draft heads, shared experts and the dense projection families. Anything
+// unrecognised is Other (norms, gates, small vectors), which carries no projection format.
+quant::TensorRole classify_tensor(const std::string& name);
+
+class Executor {
+public:
+    // False when the support gate refused the artifact: nothing was sized and nothing was allocated.
+    bool ok() const { return ok_; }
+    const Refusal& refusal() const { return refusal_; }
+
+    // The one token path both front ends consume. In this tree it reports that no engine is attached.
+    serve::GenerateFn generate_fn();
+
+    // The lowered descriptor and the settled format decision, for the planner and for diagnostics.
+    const ops::ModelDesc& model() const { return model_; }
+    const FormatDecision& formats() const { return formats_; }
+    const std::string& artifact() const { return artifact_; }
+    uint64_t vram_budget_bytes() const { return budget_; }
+    uint64_t total_vram_bytes() const { return formats_.total_bytes; }
+    uint32_t tensor_count() const { return formats_.n_tensors; }
+
+private:
+    friend std::unique_ptr<Executor> open_executor(const ExecutorOptions&, std::string*);
+
+    bool ok_ = false;
+    Refusal refusal_;
+    ops::ModelDesc model_;
+    FormatDecision formats_;
+    std::string artifact_;
+    uint64_t budget_ = 0;
+};
+
+// Returns nullptr (and sets *err) when the artifact cannot be read or lowered. Returns an Executor whose
+// ok() is false when it lowers cleanly but the support gate refuses it, so the caller can print the
+// refusal verbatim instead of a parse error.
+std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string* err);
+
+} // namespace vegajet::universal

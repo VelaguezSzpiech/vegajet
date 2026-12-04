@@ -513,6 +513,12 @@ bool parse_sampling_and_stream(const json::Value& root, const ServerOptions& opt
         if (!s->is_bool()) { err = "'stream' must be a boolean"; return false; }
         g.stream = s->b;
     }
+    // Per-request opt-out from speculative drafting; accepted in the vendor extension block so a plain
+    // OpenAI client never sends it by accident.
+    if (const auto* s = root.get("spec_off"); s && !s->is_null()) {
+        if (!s->is_bool()) { err = "'spec_off' must be a boolean"; return false; }
+        g.spec_off = s->b;
+    }
     include_usage = false;
     if (const auto* so = root.get("stream_options"); so && so->is_object())
         if (const auto* iu = so->get("include_usage"); iu && iu->is_bool()) include_usage = iu->b;
@@ -637,15 +643,10 @@ void set_nonblocking(int fd, bool on) {
     fcntl(fd, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
 }
 
-// ---- continuous batching: drafting policy in one place
-//
-// ServerOptions::workers is the width of a batched engine step: cli/serve_cmd sets it from --slots and
-// hands the same value to SchedulerConfig::max_slots. So the server can settle the MTP policy without
-// reaching into the engine. Past three concurrent sequences the verify batch already fills the CUs on
-// gfx906, so a draft buys less than its own issue cost and drafting is off for that width.
-constexpr size_t kMtpOffBatch = 3;
-
-bool mtp_allowed(size_t batch_width) { return batch_width < kMtpOffBatch; }
+// The drafting policy itself lives in core/server.hpp (kMtpOffBatch / speculation_allowed) so the scheduler,
+// the CLI and this server cannot disagree on when a request may be drafted for. ServerOptions::workers is the
+// width of a batched engine step: cli/serve_cmd sets it from --slots and hands the same value to
+// SchedulerConfig::max_slots, so the server can apply the width rule without reaching into the engine.
 
 } // namespace
 
@@ -1522,7 +1523,7 @@ bool OpenAiServer::start(std::string* err) {
                             " (model=" + s.opt.model_id + ")");
     // Say it once, at start, instead of per request: a wide batch must not draft, and a run that drafts
     // anyway is a configuration the operator has to see.
-    if (!mtp_allowed(s.opt.workers))
+    if (!speculation_allowed(false, s.opt.workers))
         log(LogLevel::Info, "batch width " + std::to_string(s.opt.workers) + " >= " +
                                 std::to_string(kMtpOffBatch) + ": MTP drafting is off for this server");
     s.io = std::thread([&s] { s.io_loop(); });

@@ -182,6 +182,10 @@ struct ServeHooks {
     std::function<std::string(int32_t)> decode;                                 // text piece of one token
     int32_t eos = -1;
     Drafter drafter;  // optional
+    // Optional: true when this request must not be drafted for (its own opt-out, or a batch width the policy
+    // rules out). Consulted per request before the drafter runs, so one request's choice never affects another
+    // sharing the same step.
+    std::function<bool(const serve::GenerateRequest&)> spec_off;
     // Optional: the request finished (EOS, length, cancel, failure). Lets a stateful drafter drop its per-request
     // state. Called from the ServeLoop thread.
     std::function<void(uint64_t)> request_finished;
@@ -214,6 +218,7 @@ private:
     std::mutex mu_;  // guards sched_ (the engine step runs unlocked) and mail_
     std::condition_variable work_cv_, mail_cv_;
     std::map<uint64_t, Mailbox> mail_;  // by request id
+    std::set<uint64_t> spec_off_;       // request ids that must not be drafted for (hooks_.spec_off)
     bool stop_ = false;
     std::thread th_;
 };

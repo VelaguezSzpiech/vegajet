@@ -29,6 +29,31 @@ target_compile_options(test_universal_spec PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_universal_spec COMMAND test_universal_spec)
 set_tests_properties(test_universal_spec PROPERTIES TIMEOUT 120)
 
+# The unified executor both front ends go through: GGUF metadata -> blueprint Description -> ops::ModelDesc
+# -> role classification -> the support gate. CPU-compilable, opens no device node, so the admissibility
+# check is testable without a GPU.
+# Both translation units belong to vegajet_models: the executor calls blueprint::describe/lower, which live
+# there, and choose_formats is its own gate rather than part of vegajet_core. Putting them here (not in
+# vegajet_core) keeps the dependency direction right.
+target_sources(vegajet_models PRIVATE
+    ${PROJECT_SOURCE_DIR}/core/universal_executor.cpp
+    ${PROJECT_SOURCE_DIR}/ops/universal_support.cpp)
+add_executable(test_universal_executor ${PROJECT_SOURCE_DIR}/tests/test_universal_executor.cpp)
+target_include_directories(test_universal_executor PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(test_universal_executor PRIVATE vegajet_models Threads::Threads)
+target_compile_options(test_universal_executor PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_universal_executor COMMAND test_universal_executor)
+set_tests_properties(test_universal_executor PROPERTIES TIMEOUT 120)
+
+# Speculative-drafting policy, both halves: the header decision and the scheduler honouring a per-request
+# opt-out while a neighbour in the same step still drafts.
+add_executable(test_server_spec_policy ${PROJECT_SOURCE_DIR}/tests/test_server_spec_policy.cpp)
+target_include_directories(test_server_spec_policy PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(test_server_spec_policy PRIVATE vegajet_core Threads::Threads)
+target_compile_options(test_server_spec_policy PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_server_spec_policy COMMAND test_server_spec_policy)
+set_tests_properties(test_server_spec_policy PROPERTIES TIMEOUT 120)
+
 # The offline gate script: the self-test half runs here (synthetic fixtures, no hardware). Its isa,
 # telemetry, UMC and parity halves need real code objects or run logs, so they are invoked by hand
 # with --hsaco / --isa-dir / --log and are not part of ctest.

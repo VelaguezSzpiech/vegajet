@@ -422,7 +422,20 @@ void ServeLoop::loop() {
     std::vector<Delivery> d;
     while (!stop_) {
         if (sched_.idle()) { work_cv_.wait(lk, [&] { return stop_ || !sched_.idle(); }); continue; }
-        StepPlan plan = sched_.schedule(hooks_.drafter, d);
+        // Per-request drafting opt-out: one step can carry several sequences, so the decision is taken per id
+        // rather than per server. A request that opted out contributes no draft while its neighbours still do.
+        Drafter drafter;
+        if (hooks_.drafter) {
+            if (hooks_.spec_off) {
+                drafter = [this, inner = hooks_.drafter](uint64_t req, const std::vector<int32_t>& ctx, uint32_t k) {
+                    if (spec_off_.count(req) != 0) return std::vector<int32_t>{};
+                    return inner(req, ctx, k);
+                };
+            } else {
+                drafter = hooks_.drafter;
+            }
+        }
+        StepPlan plan = sched_.schedule(drafter, d);
         post(d);
         if (plan.items.empty()) { work_cv_.wait_for(lk, std::chrono::milliseconds(1)); continue; }
         lk.unlock();
@@ -448,6 +461,7 @@ serve::GenerateResult ServeLoop::run(const serve::GenerateRequest& r, const serv
     std::unique_lock<std::mutex> lk(mu_);
     if (stop_) { res.error = "scheduler stopped"; return res; }
     const uint64_t id = sched_.submit(prompt, static_cast<uint32_t>(std::max(1, r.max_tokens)), hooks_.eos);
+    if (hooks_.spec_off && hooks_.spec_off(r)) spec_off_.insert(id);
     Mailbox& box = mail_[id];
     work_cv_.notify_one();
     bool cancelled = false;
@@ -468,6 +482,7 @@ serve::GenerateResult ServeLoop::run(const serve::GenerateRequest& r, const serv
     const EndReason end = box.end;
     const std::string err = box.error;
     mail_.erase(id);
+    spec_off_.erase(id);  // the id is retired; ids never come back, so a late erase cannot mislabel a request
     switch (end) {
         case EndReason::Eos: res.finish = serve::FinishReason::Stop; break;
         case EndReason::Length:

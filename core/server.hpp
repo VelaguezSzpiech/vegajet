@@ -77,6 +77,10 @@ struct GenerateRequest {
     int32_t top_logprobs = 0;       // 0..20: top alternative logprobs per token
     bool raw_prompt = false;        // true: /v1/completions (encode `prompt` directly, no chat template)
     std::string prompt;             // raw prompt string when raw_prompt == true
+    // Explicit per-request opt-out from speculative drafting. Speculation is lossless by construction (the
+    // target verifies every draft), so this is a cost/behaviour switch, not a correctness one: a request that
+    // sets it must never be drafted for, whatever the server default is.
+    bool spec_off = false;
     // Optional per-token logprob callback set by the server when logprobs == true; called right before TokenSink.
     std::function<void(const TokenLogprobInfo&)> on_logprob;
 };
@@ -94,6 +98,20 @@ struct GenerateResult {
 // (client gone, stop sequence hit, max_tokens reached, or server shutting down).
 using TokenSink = std::function<bool(std::string_view piece)>;
 using GenerateFn = std::function<GenerateResult(const GenerateRequest&, const TokenSink&)>;
+
+// ---- speculative drafting policy: one decision, shared by every front end ------------------------
+//
+// Two independent inputs decide whether a request may be drafted for: the request's own opt-out, and the
+// width of the batched engine step. Past this many concurrent sequences the verify batch already fills the
+// CUs on gfx906, so a draft costs more than it saves and drafting is turned off for that width. Keeping the
+// rule in the header means `vegajet serve`, the CLI and the scheduler cannot drift apart on it.
+constexpr size_t kMtpOffBatch = 3;
+
+// True when draft tokens may be proposed for a request. request_spec_off always wins; the width test only
+// ever removes drafting, never adds it back.
+inline bool speculation_allowed(bool request_spec_off, size_t batch_width) {
+    return !request_spec_off && batch_width < kMtpOffBatch;
+}
 
 // VJ-215: one JSON document for a /vj/v1/* page. The server owns routing, the API key, framing and the log tail;
 // the caller supplies the data so vegajet_core keeps no planner/hardware dependency (see cli/ui_api.hpp).
