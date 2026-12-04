@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 using namespace vegajet;
 namespace {
@@ -63,5 +64,18 @@ int main() {
     // Claim a second map field after exact metadata end: no silent partial map.
     broken=clean;broken[84]=0x82;assert(!check(broken,why));
     unsetenv("VJ_ALLOW_SPILLS");
-    std::cout<<"PASS zero-spill ELF preflight, SGPR/VGPR/scratch, strict override, lane-only SGPR waiver, malformed ELF\n";
+    // Build-time gate: an SGPR or VGPR spill fails check_code_object_file (not only the loader), override or not.
+    auto gate_fails=[](const std::vector<uint8_t>& e,const char* needle) {
+        const std::string p=std::string(std::getenv("TMPDIR")?std::getenv("TMPDIR"):"/tmp")+"/vj_cold_spill_gate.hsaco";
+        { std::ofstream f(p,std::ios::binary); f.write(reinterpret_cast<const char*>(e.data()),std::streamsize(e.size())); }
+        const auto rep=gate::check_code_object_file(p);
+        std::remove(p.c_str());
+        bool hit=false; for(const auto& m:rep.failures) hit=hit||m.find(needle)!=std::string::npos;
+        return !rep.ok && hit;
+    };
+    assert(gate_fails(elf(0,2,0),"sgpr_spill_count=2"));
+    assert(gate_fails(elf(0,0,1),"vgpr_spill_count=1"));
+    assert(!gate_fails(elf(0,100,0,false,waived),"spill_count"));
+    std::cout<<"PASS zero-spill ELF preflight, SGPR/VGPR/scratch, strict override, lane-only SGPR waiver, malformed ELF, "
+               "build-gate SGPR/VGPR spill\n";
 }

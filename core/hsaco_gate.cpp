@@ -41,6 +41,14 @@ const std::vector<GateEntry> kManifest = {
 #include "hsaco_gates.inc"
 };
 
+// Lane-only SGPR spill waiver list, shared by the load-time preflight and the build-time gate.
+const char* const kLaneSgprSpillWaived[] = {"ornith_vocab_argmax_q4a8_batch16_kernel"};
+bool lane_sgpr_waived(const std::string& name) {
+    for (const char* n : kLaneSgprSpillWaived)
+        if (name == n) return true;
+    return false;
+}
+
 } // namespace
 
 bool allow_spills() {
@@ -63,11 +71,9 @@ bool validate_load_no_spill(const uint8_t* data, size_t size, std::string* why) 
     // enforces. Only kernels listed here get it; any scratch or VGPR spill on them is still refused.
     // ornith_vocab_argmax_q4a8_batch16_kernel: frozen-oracle Q4 verify argmax (vj_w75_vocab_q4a8.hip), 100 SGPR /
     // 57 VGPR / 0 B private under TheRock 7.12; the same code object produced the v0.1.2 129/129 parity results.
-    static const char* const kLaneSgprSpillWaived[] = {"ornith_vocab_argmax_q4a8_batch16_kernel"};
     for (auto& k : co.kernels) {
         if (!k.sgpr_spill_count || k.private_segment_fixed_size || k.vgpr_spill_count) continue;
-        for (const char* name : kLaneSgprSpillWaived)
-            if (k.name == name) { k.sgpr_spill_count = 0; break; }
+        if (lane_sgpr_waived(k.name)) k.sgpr_spill_count = 0;
     }
     if (planner::validate_no_scratch(co, why)) return true;
     return allow_spills();
@@ -150,6 +156,13 @@ FileGateReport check_code_object_file(const std::string& path) {
     const auto sizes = elf_function_sizes(bytes.data(), bytes.size());
     for (const auto& k : co.kernels) {
         ++rep.kernels;
+        // The loader refuses any SGPR/VGPR spill (validate_load_no_spill); fail at build time instead of at load.
+        if (k.vgpr_spill_count || (k.sgpr_spill_count && !(lane_sgpr_waived(k.name) && !k.private_segment_fixed_size))) {
+            rep.failures.push_back("kernel '" + k.name + "': sgpr_spill_count=" + std::to_string(k.sgpr_spill_count) +
+                                   " vgpr_spill_count=" + std::to_string(k.vgpr_spill_count) +
+                                   " (must be 0; the runtime loader refuses spilling kernels)");
+            continue;
+        }
         const auto it = sizes.find(k.name);
         if (it == sizes.end()) { rep.failures.push_back("kernel '" + k.name + "': no function symbol (cannot check code size)"); continue; }
         rep.max_vgpr = std::max(rep.max_vgpr, k.vgpr_count);

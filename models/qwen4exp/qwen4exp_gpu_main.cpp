@@ -476,8 +476,10 @@ private:
     template <class KA>
     void launch(int g, const char* k, uint32_t gx, uint32_t gy, uint32_t bx, const KA& ka, uint32_t lds = 0) {
         const auto t0 = std::chrono::steady_clock::now();
+        tl_pre(g);
         check(rt_.enqueue_kernel(g, *kern_[g][k], gx * bx, gy, 1, bx, 1, 1, &ka, sizeof(ka), true, lds), k);
         stamp(g, k);
+        early_db(g);
         if (prof_) {  // VJ_Q4_PROFILE=1: serialise every dispatch and charge its wall time to the kernel
             sync(g);
             prof_t_[k] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -487,6 +489,61 @@ private:
     // ---- VJ_Q4_TIMELINE=1: GPU-clock stamp after every dispatch -> per-kernel GPU time incl. its launch gap ----
     static constexpr uint32_t kTlCap = 1u << 20;
     bool tl_ = std::getenv("VJ_Q4_TIMELINE") != nullptr;
+    // VJ_Q4_TIMELINE=1 (or any other value): stamp after every dispatch; =stage: stamp only where the stage tag
+    // changes; =seg: stamp only at the start and end of each card's segment (2 stamps per card per pass)
+    int tl_mode_ = !tl_ ? 0 : std::string(std::getenv("VJ_Q4_TIMELINE")) == "seg" ? 3
+                 : std::string(std::getenv("VJ_Q4_TIMELINE")) == "stage" ? 2 : 1;
+    bool ht_ = tl_ || (std::getenv("VJ_Q4_HOSTT") && std::string(std::getenv("VJ_Q4_HOSTT")) == "1");
+    std::vector<std::string> tl_cur_;  // stage / segment mode: open stage per GPU
+    // VJ_Q4_EARLY_DB=N: ring the doorbell every N enqueued dispatches so the card starts while the host is still
+    // enqueueing its segment (0: packets are submitted only at the segment's sync). Default 32: +1.3 tok/s in an
+    // alternating same-window A/B (UD-Q8_K_XL 3 cards tg256: 78.95/78.71/78.11 vs 80.07/79.66/79.94), bit-identical.
+    uint32_t early_db_ = std::getenv("VJ_Q4_EARLY_DB") ? uint32_t(std::atoi(std::getenv("VJ_Q4_EARLY_DB"))) : 32u;
+    std::vector<uint32_t> db_n_;
+    void early_db(int g) {
+        if (!early_db_) return;
+        if (db_n_.empty()) db_n_.assign(size_t(n_gpu_), 0);
+        if (++db_n_[size_t(g)] >= early_db_) {
+            db_n_[size_t(g)] = 0;
+            rt_.ring_doorbell(size_t(g));
+        }
+    }
+    void tl_put(int g, const std::string& n) {
+        StampKA k{tl_buf_[size_t(g)], uint32_t(tl_names_[size_t(g)].size()), 0};
+        check(rt_.enqueue_kernel(g, *kern_[g]["vj_q4x_stamp"], 64, 1, 1, 64, 1, 1, &k, sizeof(k), true), "stamp");
+        tl_names_[size_t(g)].push_back(n);
+    }
+    void tl_init() {
+        if (!tl_buf_.empty()) return;
+        tl_buf_.assign(size_t(n_gpu_), 0);
+        tl_names_.assign(size_t(n_gpu_), {});
+        tl_epoch_.assign(size_t(n_gpu_), ~0ull);
+        tl_last_sync_.assign(size_t(n_gpu_), 0);
+        tl_cur_.assign(size_t(n_gpu_), "");
+        for (int i = 0; i < n_gpu_; ++i) tl_buf_[size_t(i)] = alloc(i, uint64_t(kTlCap) * 8);
+    }
+    // stage / segment modes: called before every dispatch
+    void tl_pre(int g) {
+        if (tl_mode_ < 2 || !tl_on_) return;
+        tl_init();
+        if (tl_names_[size_t(g)].size() + 4 >= kTlCap) return;
+        if (tl_epoch_[size_t(g)] != epoch_) {
+            tl_epoch_[size_t(g)] = epoch_;
+            tl_put(g, "_pass_start");
+            tl_cur_[size_t(g)] = tl_mode_ == 3 ? "seg_gpu" + std::to_string(g) : stage_;
+            return;
+        }
+        if (tl_mode_ == 2 && tl_cur_[size_t(g)] != stage_) {
+            tl_put(g, tl_cur_[size_t(g)]);
+            tl_cur_[size_t(g)] = stage_;
+        }
+    }
+    // stage / segment modes: close the open stage before the host syncs this GPU
+    void tl_close(int g) {
+        if (tl_mode_ < 2 || !tl_on_ || tl_buf_.empty() || tl_cur_[size_t(g)].empty()) return;
+        tl_put(g, tl_cur_[size_t(g)]);
+        tl_cur_[size_t(g)].clear();
+    }
     std::vector<uint64_t> tl_buf_;
     std::vector<std::vector<std::string>> tl_names_;
     std::vector<uint64_t> tl_epoch_;  // forward counter at the last stamp per GPU
@@ -498,7 +555,7 @@ private:
     std::map<std::string, double> stage_bytes_;  // weight bytes streamed per stage (recorded passes)
     void acct(double bytes) { if (tl_ && tl_on_) stage_bytes_[stage_] += bytes; }
     void stamp(int g, const char* name) {
-        if (!tl_ || !tl_on_) return;
+        if (tl_mode_ != 1 || !tl_on_) return;
         if (tl_buf_.empty()) {
             tl_buf_.assign(size_t(n_gpu_), 0);
             tl_names_.assign(size_t(n_gpu_), {});
@@ -528,16 +585,24 @@ private:
         put((std::string(stage_) + "|" + name).c_str());
     }
 public:
-    std::map<std::string, double> hp_t_;  // VJ_Q4_TIMELINE host phases (s)
+    std::map<std::string, double> hp_t_;  // VJ_Q4_TIMELINE / VJ_Q4_HOSTT host phases (s), decode passes (m == 1) only
+    bool dec_ = false;
+    int ht_passes_ = 0;
     struct HostT {
         Runner* r;
         const char* n;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~HostT() {
-            if (r->tl_) r->hp_t_[n] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (r->ht_ && r->dec_) r->hp_t_[n] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         }
     };
     void tl_dump() {
+        if (ht_ && !tl_) {
+            for (const auto& [n, v] : hp_t_)
+                std::fprintf(stderr, "[q4tl] host %-20s %10.3f ms  %8.4f ms/tok (%d decode passes)\n", n.c_str(), v * 1e3,
+                             v * 1e3 / std::max(1, ht_passes_), ht_passes_);
+            return;
+        }
         if (!tl_ || tl_buf_.empty()) return;
         // calibrate the stamp clock against host time (gfx906 s_memrealtime is not 100 MHz on every part)
         double tick_hz = 100e6;
@@ -558,7 +623,9 @@ public:
             tick_hz = double(t2[1] - t2[0]) / hs;
             std::fprintf(stderr, "[q4tl] stamp clock %.2f MHz (calibrated over %.0f ms host time)\n", tick_hz / 1e6, hs * 1e3);
         }
-        for (const auto& [n, v] : hp_t_) std::fprintf(stderr, "[q4tl] host %-20s %10.3f ms\n", n.c_str(), v * 1e3);
+        for (const auto& [n, v] : hp_t_)
+                std::fprintf(stderr, "[q4tl] host %-20s %10.3f ms  %8.4f ms/tok (%d decode passes)\n", n.c_str(), v * 1e3,
+                             v * 1e3 / std::max(1, ht_passes_), ht_passes_);
         std::map<std::string, std::pair<int, double>> agg, stage_agg;
         double total = 0;
         uint64_t n_stamps = 0;
@@ -1089,6 +1156,8 @@ std::vector<Runner::Pick> Runner::forward(const int32_t* tok, int m, bool full_l
     toks_.insert(toks_.end(), tok, tok + m);
     ++epoch_;
     tl_on_ = tl_ && m == 1;
+    dec_ = m == 1;
+    if (ht_ && dec_) ++ht_passes_;
     if (tl_on_) ++tl_passes_;
     const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
     std::vector<float> res(size_t(m) * D);
@@ -1105,6 +1174,7 @@ std::vector<Runner::Pick> Runner::forward(const int32_t* tok, int m, bool full_l
     }
     auto hop = [&](int to) {
         {
+            tl_close(g);
             HostT h{this, "hop_wait_segment"};
             sync(g);
         }
@@ -1128,6 +1198,7 @@ std::vector<Runner::Pick> Runner::forward(const int32_t* tok, int m, bool full_l
     }
     std::vector<Pick> p;
     {
+        tl_close(g);
         HostT h{this, "picks_wait_download"};
         p = picks(g, uint32_t(m));
     }
