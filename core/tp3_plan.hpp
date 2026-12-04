@@ -35,14 +35,24 @@
 #include <string>
 #include <vector>
 
+namespace vegajet::hw {
+struct Profile;  // core/hw_profile.hpp: only the placement loader needs the definition
+}
+
 namespace vegajet::tp3 {
 
 constexpr uint32_t kGpus = 3;
+
+// Plausibility bound on an adopted per-card power cap. hw::Profile accepts any finite cap, so without a
+// bound a nonsense measurement (1e9 W) would be read from the profile and would disable the power gate
+// by making every cap look legal.
+constexpr double kMaxSaneCapW = 1000.0;
 
 struct Link {
     double gbs = 12.0;        // sustained P2P write bandwidth, GB/s
     double latency_us = 8.0;  // per message (doorbell + DMA setup + completion)
     bool p2p = true;          // false: bounced through host memory (two transfers, host_gbs)
+    bool xgmi = false;        // direct peer access over XGMI rather than PCIe: reported, never assumed
 };
 
 struct Tp3Config {
@@ -96,6 +106,86 @@ std::vector<Check> check_power(const Tp3Config& cfg);
 // falls back to the conservative 150 W default instead of silently loosening the check.
 // Empty path -> VEGAJET_HW_PROFILE, else hw::default_path().
 bool load_power_caps_from_profile(Tp3Config* cfg, std::string* err = nullptr, const std::string& path = {});
+
+// ---- dynamic placement: N=1, TP=2..4, DP=N
+//
+// TP=N splits every tensor across the cards (bandwidth-proportional, asymmetric: the slower card carries less) and
+// pays one AllReduce per layer. DP=N instead runs N independent whole-model replicas, one per card: zero AllReduce,
+// zero cross-card traffic, but every weight exists N times in device memory. Both share one read-only host
+// Engram/PLE mapping, so the host side does not grow with N; every replica still reads that mapping over its own
+// host link, which is why the widest slot is preferred when there are fewer replicas than cards.
+//
+// The choice is data driven: shares come from the measured per-card bandwidth in hw_profile.json (not the fixed
+// 31.7 / 34.1 / 34.1 %), capacity from its per-card VRAM, and the AllReduce model from its link matrix (a pair
+// without direct peer access bounces through the host, which costs twice the bytes at half the bandwidth).
+// A replica that does not fit its card is refused rather than planned into an out-of-memory start.
+enum class Mode : uint8_t { Tp = 0, Dp = 1 };
+const char* mode_name(Mode m);
+
+struct PlacementGpu {
+    double bw_gbs = 0.0;        // measured sustained streaming bandwidth
+    double vram_bytes = 0.0;    // card capacity
+    double power_cap_w = 0.0;
+    double host_gbs = 0.0;      // sustained host -> VRAM streaming of this card's slot (0 = unknown)
+    uint32_t link_width = 0;    // host slot width in lanes (0 = unknown); x16 beats x8 for weight load and PLE reads
+};
+
+struct PlacementRequest {
+    Mode mode = Mode::Tp;
+    uint32_t replicas = 0;              // DP only: whole-model replicas, 0 = one per GPU
+    std::vector<PlacementGpu> gpus;
+    std::vector<std::vector<Link>> links;  // links[src][dst]; empty = every pair bounces through the host
+    double host_gbs = 10.0;             // host bounce bandwidth
+    double cap_ceiling_w = 150.0;       // conservative repo rule; placement_request_from_profile adopts the measured cap
+    double cap_floor_w = 50.0;
+    double psu_budget_w = 0.0;          // 0: not checked
+    double host_w = 0.0;
+    double bits_dense = 4.5, bits_expert = 3.0, bits_head = 8.5;
+    uint32_t row_unit = shard::kRowUnit;
+    double balance_tolerance = 0.03;
+    uint64_t engram_bytes = 0;          // read-only host Engram/PLE blob, mapped once and shared by every replica
+};
+
+struct PlacementGpuPlan {
+    uint32_t gpu = 0;                   // index into PlacementRequest::gpus
+    double weight_bytes = 0.0;          // resident weight bytes on this card
+    double share = 0.0;                 // weight_bytes / total_weight_bytes
+    double host_load_s = 0.0;           // modelled seconds to stream those weights in (0: slot width unknown)
+    double vram_bytes = 0.0;
+    bool fits = true;
+};
+
+struct PlacementPlan {
+    Mode mode = Mode::Tp;
+    bool ok = false;
+    uint32_t n_gpus = 0;
+    uint32_t tp_degree = 1;             // TP: number of cards holding one split model
+    uint32_t dp_replicas = 1;           // DP: number of whole-model replicas
+    bool allreduce = false;             // TP: n_gpus > 1; DP: never
+    uint32_t links_pcie = 0, links_xgmi = 0, links_host_bounce = 0;
+    uint64_t shared_host_bytes = 0;     // Engram/PLE mapped once for the whole plan, not per replica
+    double unique_weight_bytes = 0.0;   // one copy of the model
+    double total_weight_bytes = 0.0;    // sum over cards (DP: N copies)
+    double duplication = 1.0;           // total_weight_bytes / unique_weight_bytes
+    double allreduce_bytes_per_token = 0.0;  // fp16 hidden state one rank sends per layer; 0 without AllReduce
+    double allreduce_us_per_layer = 0.0;     // ring model over the request's link matrix; 0 without AllReduce
+    double max_share_error = 0.0;
+    uint32_t slowest_gpu = 0;           // index into gpu[]: the card that streams its weights in last
+    std::vector<PlacementGpuPlan> gpu;
+    std::vector<Check> checks;
+    std::string summary() const;
+};
+
+// Per-card weight share implied by measured bandwidth (sums to 1; equal split when no card reports bandwidth).
+std::vector<double> shares_from_bandwidth(const std::vector<PlacementGpu>& gpus);
+
+// hw_profile.json -> placement request: bandwidth, VRAM, caps and the link matrix. The profile carries no PCIe slot
+// width, so host_gbs / link_width stay 0 (unknown) here; a caller that knows the slots fills them in and the plan
+// then prefers the wider slot for the heaviest host transfers. Fails closed on an empty or invalid profile.
+bool placement_request_from_profile(const hw::Profile& prof, Mode mode, PlacementRequest* out,
+                                    std::string* err = nullptr);
+
+PlacementPlan plan_placement(const ops::ModelDesc& m, const PlacementRequest& req);
 
 // ---- all-reduce
 enum class ArAlgo : uint8_t { Direct = 0, Ring = 1 };

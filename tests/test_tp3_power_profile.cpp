@@ -82,12 +82,96 @@ void test_missing_profile_falls_back() {
     check(!err.empty(), "a failed load explains itself");
 }
 
+// Builds a profile whose GPUs are the given (index, cap) pairs, for the loader's structural checks.
+std::string write_pairs(const char* name, const std::vector<std::pair<unsigned, double>>& gpus) {
+    const std::string path = std::string("./") + name;
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f << "{\"schema\":1,\"arch\":\"gfx906\",\"source\":\"mock\",\"generated_at\":\"\",\"measured\":true,\"gpus\":[";
+    for (size_t i = 0; i < gpus.size(); ++i) {
+        if (i) f << ",";
+        char buf[384];
+        // "p2p" must carry one entry per GPU in the profile, so it is built to the same length.
+        std::string p2p;
+        for (size_t j = 0; j < gpus.size(); ++j) {
+            if (j) p2p += ",";
+            p2p += j == i ? "{\"kind\":\"none\"}" : "{\"kind\":\"pcie\",\"gbs\":12.0,\"latency_us\":8.0}";
+        }
+        std::snprintf(buf, sizeof buf,
+                      "{\"index\":%u,\"id\":\"gpu%u\",\"n_cu\":60,\"cu\":60,\"vram_bytes\":34359738368,"
+                      "\"mem\":\"HBM2\",\"bus_bits\":4096,\"mem_clock_mhz\":1140,\"mclk_mhz\":1140,"
+                      "\"sclk_ghz\":1.725,\"bw_gbs\":839.772,\"power_cap_w\":%.6f,\"eta\":0.55,\"p2p\":[%s]}",
+                      gpus[i].first, gpus[i].first, gpus[i].second, p2p.c_str());
+        f << buf;
+    }
+    f << "]}";
+    f.close();
+    return path;
+}
+
+// A TP=3 config needs exactly three GPUs. A short profile left the untouched slots at stale values while
+// the ceiling came from the overwritten ones, so a load that reported success produced a config that
+// failed its own power checks; a long one silently dropped cards.
+void test_wrong_gpu_count_refuses() {
+    for (const char* name : {"test_pow_one.tmp.json", "test_pow_four.tmp.json"}) {
+        const bool one = std::string(name) == "test_pow_one.tmp.json";
+        const std::string path = one ? write_pairs(name, {{0u, 120.0}})
+                                     : write_pairs(name, {{0u, 150.0}, {1u, 150.0}, {2u, 150.0}, {3u, 150.0}});
+        vegajet::tp3::Tp3Config cfg;
+        std::string err;
+        const bool ok = vegajet::tp3::load_power_caps_from_profile(&cfg, &err, path);
+        check(!ok, one ? "a 1-GPU profile cannot describe a TP=3 config"
+                       : "a 4-GPU profile cannot describe a TP=3 config",
+              err);
+        check(cfg.power_cap_w[0] == 150.0 && cfg.power_cap_w[1] == 150.0 && cfg.power_cap_w[2] == 150.0,
+              "a refused GPU count leaves the caps untouched");
+        std::remove(path.c_str());
+    }
+}
+
+// Caps are matched by Gpu::index, never by array position, so a profile whose indices do not cover the
+// planned slots is refused instead of moving one card's measurement onto another slot.
+void test_caps_matched_by_index() {
+    const std::string path = write_pairs("test_pow_gap.tmp.json", {{0u, 120.0}, {2u, 175.0}, {5u, 140.0}});
+    vegajet::tp3::Tp3Config cfg;
+    std::string err;
+    check(!vegajet::tp3::load_power_caps_from_profile(&cfg, &err, path),
+          "a profile whose GPU indices do not cover slots 0..2 is refused");
+    check(err.find("index") != std::string::npos, "refusal names the missing index", err);
+    std::remove(path.c_str());
+}
+
+// hw_profile accepts any finite cap, so an absurd value would be adopted and would disable the gate.
+void test_absurd_cap_refuses() {
+    const std::string path = write_pairs("test_pow_absurd.tmp.json", {{0u, 1e9}, {1u, 150.0}, {2u, 150.0}});
+    vegajet::tp3::Tp3Config cfg;
+    std::string err;
+    check(!vegajet::tp3::load_power_caps_from_profile(&cfg, &err, path),
+          "a 1e9 W cap is refused instead of disabling the power gate");
+    check(err.find("plausibility") != std::string::npos, "refusal explains the plausibility bound", err);
+    std::remove(path.c_str());
+}
+
+// A ceiling below the floor makes every value fail, so reporting success would be a lie.
+void test_ceiling_below_floor_refuses() {
+    const std::string path = write_pairs("test_pow_low.tmp.json", {{0u, 40.0}, {1u, 40.0}, {2u, 40.0}});
+    vegajet::tp3::Tp3Config cfg;
+    std::string err;
+    check(!vegajet::tp3::load_power_caps_from_profile(&cfg, &err, path),
+          "caps below the 50 W floor are refused rather than adopted into a config that cannot pass");
+    check(err.find("floor") != std::string::npos, "refusal mentions the floor", err);
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 int main() {
     test_default_ceiling_rejects_the_rig();
     test_loader_adopts_measured_caps();
     test_missing_profile_falls_back();
+    test_wrong_gpu_count_refuses();
+    test_caps_matched_by_index();
+    test_absurd_cap_refuses();
+    test_ceiling_below_floor_refuses();
     if (failures != 0) {
         std::printf("test_tp3_power_profile: %d failure(s)\n", failures);
         return 1;
