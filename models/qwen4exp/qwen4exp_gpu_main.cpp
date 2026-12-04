@@ -15,6 +15,7 @@
 #include "ops/gemv_q8_fused.hpp"
 
 #include <algorithm>
+#include <sys/mman.h>
 #include <atomic>
 #include <thread>
 #include <chrono>
@@ -223,6 +224,22 @@ private:
     }
     // A matrix used by the GEMVs: Q8_0 / BF16 / F16 become VJ_Q8_DP4A planar (Q8_0 bit-exact, BF16 / F16 requantized
     // with requant_q8_block, shared with the CPU reference's gpu_q8 mode); F32 stays F32.
+    // VJ_Q4_PAGEOUT (default 1): drop the page-cache copy of every uploaded tensor (MADV_PAGEOUT, fallback MADV_COLD)
+    // so the 40 GB load does not evict the PLE n-gram table (21.76 GB, read per token on the host); after the
+    // upload the PLE table is prefetched (MADV_WILLNEED). token_embd stays: the host embeds every token from it.
+    bool pageout_ = !(std::getenv("VJ_Q4_PAGEOUT") && std::string(std::getenv("VJ_Q4_PAGEOUT")) == "0");
+    void pageout(const std::string& name, const TensorView& v) {
+        if (!pageout_ || !v.data || name == "token_embd.weight") return;
+        const uint64_t pg = 4096, a = reinterpret_cast<uint64_t>(v.data), e = a + v.row_bytes * uint64_t(v.rows);
+        const uint64_t lo = (a + pg - 1) & ~(pg - 1), hi = e & ~(pg - 1);  // whole pages only: neighbours stay
+        if (hi <= lo) return;
+#ifdef MADV_PAGEOUT
+        if (madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_PAGEOUT) == 0) return;
+#endif
+#ifdef MADV_COLD
+        (void)madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_COLD);
+#endif
+    }
     Gw upm(int g, const std::string& name, bool required = true) {
         TensorView v;
         if (!ref_.tensor_view(name, v)) {
@@ -286,6 +303,7 @@ private:
         w.wd = alloc(g, ds.size() * 2);
         check(rt_.upload_to_vram(g, w.wd, ds.data(), ds.size() * 2), name.c_str());
         uploaded_ += qs.size() + ds.size() * 2;
+        pageout(name, v);
         return w;
     }
     // K-quant / IQ4_NL: upload the blocks as stored; non-finite block scales (d / dmin) are zeroed and reported
@@ -318,6 +336,7 @@ private:
         w.va = alloc(g, bytes);
         check(rt_.upload_to_vram(g, w.va, fixed.empty() ? v.data : fixed.data(), bytes), name.c_str());
         uploaded_ += bytes;
+        pageout(name, v);
         return w;
     }
     Gw up(int g, const std::string& name, bool required = true) {
@@ -356,6 +375,7 @@ private:
         }
         check(rt_.upload_to_vram(g, w.va, src, bytes), name.c_str());
         uploaded_ += bytes;
+        pageout(name, v);
         return w;
     }
 
@@ -465,6 +485,13 @@ private:
                     zero(g, s.hbuf, (MV + 1) * D * 4);  // h_{-1} = 0, as llama.cpp's pending_h
                     s.mtp_h = f(D); s.cat = f(2 * D); s.mtp_e = f(E); s.mtp_en = f(E); s.hnormed = f(D);
                 }
+            }
+        }
+        if (pageout_) {  // background readahead of the PLE n-gram table into the page cache
+            TensorView pv;
+            if (ref_.tensor_view("per_layer_token_embd.weight", pv) && pv.data) {
+                const uint64_t a = reinterpret_cast<uint64_t>(pv.data) & ~uint64_t(4095);
+                (void)madvise(reinterpret_cast<void*>(a), pv.row_bytes * uint64_t(pv.rows) + 4096, MADV_WILLNEED);
             }
         }
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
