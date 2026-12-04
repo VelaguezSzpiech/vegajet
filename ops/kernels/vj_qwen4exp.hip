@@ -338,7 +338,9 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_attn(AttnKA k) {
     __shared__ float sc[kMaxAttnCells];
     __shared__ float qs[256], red[4];
     const uint32_t h = blockIdx.x, t = threadIdx.x, hd = k.head_dim, tok = blockIdx.y;
-    const uint32_t kvh = h / (k.n_head / k.n_head_kv);
+    // TP: this rank holds Q heads [q_off, q_off + n_head) and KV heads [kv_off, kv_off + n_head_kv) of a model with
+    // gqa Q heads per KV head (k.pad = q_off); gqa == 0 = all heads local
+    const uint32_t kvh = k.gqa ? (h + k.pad) / k.gqa - k.kv_off : h / (k.n_head / k.n_head_kv);
     const uint32_t n_cells = k.n_cells + tok;  // causal: token tok sees cells [0, n_cells + tok)
     const uint64_t qo = uint64_t(tok) * k.n_head * hd + uint64_t(h) * hd;
     if (t < hd) qs[t] = reinterpret_cast<const float*>(k.q)[qo + t];
@@ -1245,5 +1247,55 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_tp_ar(TpArKA k) {
             a.w = a.w + b.w;
         }
         o4[i] = a;
+    }
+}
+
+// ---- PLE n-gram rows from a VRAM shard (TP): out[t][head][j] = row (rows[t][head]) dequantized when the row is in
+// [row_lo, row_hi), else 0. The ranks' outputs are then summed (vj_q4x_tp_ar): exactly one rank contributes each
+// element, so the sum equals the host dequant_row. Q8_0 rows of `dim` values (dim / 32 blocks of 34 B).
+// Grid (heads, m), dim threads.
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_ple_gather(PleGatherKA k) {
+    const uint32_t hd = blockIdx.x, t = blockIdx.y, j = threadIdx.x;
+    if (j >= k.dim) return;
+    const int32_t row = reinterpret_cast<const int32_t*>(k.rows)[t * k.heads + hd];
+    float v = 0.0f;
+    if (row >= int32_t(k.row_lo) && row < int32_t(k.row_hi)) {
+        const uint8_t* r = reinterpret_cast<const uint8_t*>(k.table) + uint64_t(row - int32_t(k.row_lo)) * (k.dim / 32u) * 34u;
+        const uint8_t* blk = r + (j >> 5) * 34u;
+        const float d = h2f(uint16_t(blk[0] | (uint16_t(blk[1]) << 8)));  // non-finite scales zeroed at upload
+        v = static_cast<float>(static_cast<int8_t>(blk[2 + (j & 31u)])) * d;
+    }
+    reinterpret_cast<float*>(k.out)[(uint64_t(t) * k.heads + hd) * k.dim + j] = v;
+}
+
+// ---- grid-barrier cost probe (--bar-probe): a persistent grid of k.wgs workgroups crosses k.n barriers (sense
+// reversal, s_sleep spin, the pattern the super-kernels use). k.bar = 64 zeroed bytes. Each WG touches its own
+// float in k.sink between barriers so the work is not empty.
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_bar_probe(BarProbeKA k) {
+    uint32_t* bar = reinterpret_cast<uint32_t*>(k.bar);
+    float* sink = reinterpret_cast<float*>(k.sink);
+    float acc = 0.0f;
+    for (uint32_t i = 0; i < k.n; ++i) {
+        acc += float(i) * 0.5f;
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            sink[blockIdx.x] = acc;
+            __builtin_amdgcn_s_waitcnt(0);
+            __threadfence();
+            const uint32_t sense = (k.base + i + 1u) & 1u ? 1u : 2u;
+            const uint32_t arr = atomicAdd(&bar[0], 1u) + 1u;
+            if (arr == k.wgs) {
+                __atomic_store_n(&bar[0], 0u, __ATOMIC_RELAXED);
+                __atomic_store_n(&bar[16], sense, __ATOMIC_RELEASE);
+            } else {
+                for (uint32_t spin = 0; spin < 20000000u; ++spin) {
+                    if (__atomic_load_n(&bar[16], __ATOMIC_ACQUIRE) == sense) break;
+                    if (k.sleep == 0) continue;
+                    if (k.sleep == 1) __builtin_amdgcn_s_sleep(1); else __builtin_amdgcn_s_sleep(2);
+                }
+            }
+            __builtin_amdgcn_buffer_wbinvl1();
+        }
+        __syncthreads();
     }
 }

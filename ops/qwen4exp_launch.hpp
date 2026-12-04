@@ -50,6 +50,7 @@ struct AttnKA {
     float scale;
     uint32_t pad;
     uint64_t q8q, q8d;  // optional (0 = off): also store out as q8 blocks (K = n_head * head_dim)
+    uint32_t gqa, kv_off;  // TP head mapping (pad = q_off); gqa 0 = all heads local
 };
 // fused MoE front (vj_q4x_moe_a / vj_q4x_moe_b)
 struct MoeAKA { uint64_t cur, xq, xd, rw, rl, shw, sg; uint32_t E, ne, m, quant_wgs, router_wgs, pad; };
@@ -59,6 +60,8 @@ struct MoeBKA {
 };
 // vj_q4x_tp_ar: tx[r] = peer r's RX bank for this rank, rx[r] = this rank's RX bank written by r, pfl/lfl flags
 struct TpArKA { uint64_t x, out, tx[4], rx[4], pfl[4], lfl[4]; uint32_t n, m, epoch, rank, nranks, pad; };
+struct BarProbeKA { uint64_t bar, sink; uint32_t n, wgs, base, sleep; };  // vj_q4x_bar_probe
+struct PleGatherKA { uint64_t table, rows, out; uint32_t row_lo, row_hi, dim, heads; };  // vj_q4x_ple_gather
 struct RouterKA { uint64_t logits, ids, weights; uint32_t n_expert, n_used; };  // grid = tokens
 struct SwigluKA { uint64_t g, u; uint32_t n, pad; uint64_t q8q, q8d; };  // q8q/q8d optional: flat q8 blocks of g
 struct MoeCombineKA { uint64_t d, weights, sd, sg, out; uint32_t E, n_used, m, pad; };

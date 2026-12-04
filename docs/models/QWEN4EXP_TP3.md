@@ -52,3 +52,31 @@ Decode is dispatch-bound: 12.15 ms GPU per token for 3.65 ms of weight bytes at 
 per dispatch over ~980 dispatches. TP divides the bytes by 3 but every rank still runs every layer's dispatch chain,
 plus the ARs: estimate 10-11 ms per token (~90-100 tok/s). The measured per-rank span and exposed AR time decide
 whether the next step is persistent per-layer kernels.
+
+## Measured (bring-up, Q8 UD-Q8_K_XL, chat_code tg256, 3 cards)
+
+| Path | tok/s | Notes |
+|---|---|---|
+| Layer split 13/14/13 | 76.44 / 76.73 | baseline, same window |
+| TP=3, host PLE gather | 84.93 / 87.78 / 89.03 | per-card GPU span 10.60 / 10.85 / 11.07 ms/tok |
+| TP=3, PLE in VRAM (`VJ_Q4_PLEVRAM`, default with TP) | 87.77 / 87.24 | vs 82.41 / 74.76 host-PLE in the same window; tokens identical |
+| TP=3 + MTP K=1 | 114.48 (host PLE) / 115.98 (PLE in VRAM) | accept 126/129; tokens identical to plain |
+
+Parity vs the CPU float reference (lockstep, 24 generated tokens per prompt):
+
+- Float-activation path (`--no-dp4a`), math: TP 52/52, max |dlogit| 0.0012; layer split 52/52, max 0.0013. The
+  shard plan is exact; only the FP32 summation order differs.
+- DP4A path: TP 224/236 (text 31/33, code 38/38, math 50/52, chat_code 105/113); layer split 226/236. The two
+  math disagreements (steps 27-28) are not reference near-ties; with the float path exact they come from the
+  changed rounding order amplified through q8 activation quantization (Option 1 statistical gate).
+- TP output is deterministic: repeated runs, the timed run and MTP K=1 are token-identical.
+
+Cost model check (`vj_qwen4exp_gpu --bar-probe`, GPU 0): a chained empty dispatch costs 3.6-4.0 us, a grid barrier
+inside a persistent kernel 1.35-1.6 us (240 / 120 / 60 workgroups). Pure launch overhead is therefore about
+980 x 3.8 us = 3.7 ms of the ~11 ms TP token; the rest is kernels running below bandwidth (small grids, tails, 80
+AllReduces at ~10.5 us). Persistent super-kernels recover the launch share and must also fix in-kernel efficiency
+to go further.
+
+Open: two TP `--check-ref` runs failed once each (a command-processor page fault at process init on all 3 cards; a
+queue stall around pass 46 of 52 on the float path). Neither reproduced on rerun; both ran while the CPU reference
+held the whole model in host RAM. RAS stayed 0.

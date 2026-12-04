@@ -59,6 +59,16 @@ struct LayerW {
     uint64_t conv_rec = 0, ssm_rec = 0, ple_rec = 0;   // FP32 rollback records (state after token t < M - 1)
 };
 
+// Per-rank layer dimensions: the full model (layer split / MTP block) or one TP=3 shard (docs/models/QWEN4EXP_TP3.md)
+struct Dims {
+    uint32_t nk = 0, nv = 0;           // GDN K groups / V heads held by this rank (local V head i uses K group i % nk)
+    uint32_t nh = 0, nkv = 0;          // attention Q / KV heads held
+    uint32_t q_off = 0, kv_off = 0, gqa = 0;  // global offsets of the first Q / KV head; gqa 0 = all heads local
+    uint32_t ff = 0, fs = 0;           // routed / shared expert FF rows held
+    bool tp = false;                   // AllReduce the GDN / attention out and the MoE out across ranks
+};
+using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;  // half-open [lo, hi)
+
 constexpr uint32_t kArgParts = 240;  // two-stage argmax: partial workgroups per row
 
 struct Scratch {  // per GPU
@@ -97,6 +107,11 @@ public:
         double gib = 0;
         for (double b : gpu_bytes_) gib = std::max(gib, b / (1024.0 * 1024 * 1024));
         gib = std::ceil(gib + 1.5);
+        if (plevram_) {  // + this rank's third of the PLE table
+            TensorView pv;
+            if (ref_.tensor_view("per_layer_token_embd.weight", pv))
+                gib += std::ceil(double(pv.row_bytes) * double(pv.rows) / 3.0 / 1073741824.0 + 0.5);
+        }
         if (!rt_.init(gib, 64, &err)) die("KFD init: " + err);
         if (static_cast<int>(rt_.num_gpus()) < n_gpu_) die("fewer GPUs than planned");
         for (int g = 0; g < n_gpu_; ++g) {
@@ -107,7 +122,7 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "vj_q4x_moe_a", "vj_q4x_moe_b", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "vj_q4x_moe_a", "vj_q4x_moe_b", "vj_q4x_tp_ar", "vj_q4x_ple_gather", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -120,6 +135,7 @@ public:
     // Trunk pass over m <= kMaxVerify tokens at positions n_past .. n_past + m - 1. Returns the greedy pick per row
     // (and the full logits of row 0 when full_logits, m == 1). With MTP the trunk residuals land in hbuf rows 1..m.
     std::vector<Pick> forward(const int32_t* tok, int m, bool full_logits = false);
+    std::vector<Pick> forward_tp(std::vector<float>& res, int64_t pos, int m, bool full_logits);
     // Keep the first `keep` tokens of the last forward(m): restores the recurrent state after token keep - 1.
     void commit(int m, int keep);
     // MTP block over tokens at pos0.. using hidden rows (row i = h_{pos0 + i - 1}); n <= kMaxVerify + 1.
@@ -228,8 +244,80 @@ private:
     // so the 40 GB load does not evict the PLE n-gram table (21.76 GB, read per token on the host); after the
     // upload the PLE table is prefetched (MADV_WILLNEED). token_embd stays: the host embeds every token from it.
     bool pageout_ = !(std::getenv("VJ_Q4_PAGEOUT") && std::string(std::getenv("VJ_Q4_PAGEOUT")) == "0");
+    bool no_pageout_ = false;  // set while uploading host-built shard copies (not mmapped file pages)
+    // Shard copy of a GGUF tensor: the given row ranges and element-column ranges (empty = all), same type. Column
+    // ranges must be whole quant blocks. buf owns the bytes; the returned view points into it.
+    static void type_block(uint32_t t, uint32_t& bs, uint32_t& bb) {
+        switch (t) {
+            case kTypeF32: bs = 1; bb = 4; return;
+            case kTypeF16: case kTypeBF16: bs = 1; bb = 2; return;
+            case kTypeQ8_0: bs = 32; bb = 34; return;
+            case 12: bs = 256; bb = 144; return;
+            case 13: bs = 256; bb = 176; return;
+            case 14: bs = 256; bb = 210; return;
+            case 20: bs = 32; bb = 18; return;
+            default: die("shard: unsupported tensor type " + std::to_string(t));
+        }
+    }
+    TensorView gather(const std::string& name, Ranges rr, Ranges cr, std::vector<uint8_t>& buf) {
+        TensorView v;
+        if (!ref_.tensor_view(name, v)) die("missing tensor " + name);
+        {  // shard row ranges are strided (e.g. 256 experts x 192 rows): ask for sequential readahead of the whole
+           // tensor first instead of faulting the mmap in scattered pieces
+            const uint64_t a = reinterpret_cast<uint64_t>(v.data) & ~uint64_t(4095);
+            (void)madvise(reinterpret_cast<void*>(a), v.row_bytes * uint64_t(v.rows) + 4096, MADV_WILLNEED);
+        }
+        uint32_t bs = 1, bb = 1;
+        type_block(v.type, bs, bb);
+        if (rr.empty()) rr = {{0, uint64_t(v.rows)}};
+        if (cr.empty()) cr = {{0, uint64_t(v.ne0)}};
+        uint64_t nrow = 0, ncol = 0;
+        for (auto& r : rr) { if (r.second > uint64_t(v.rows) || r.first > r.second) die("shard rows " + name); nrow += r.second - r.first; }
+        for (auto& c : cr) {
+            if (c.second > uint64_t(v.ne0) || c.first > c.second || c.first % bs || c.second % bs) die("shard cols " + name);
+            ncol += c.second - c.first;
+        }
+        const uint64_t rb = ncol / bs * bb;
+        buf.assign(nrow * rb, 0);
+        uint64_t o = 0;
+        for (auto& r : rr)
+            for (uint64_t i = r.first; i < r.second; ++i) {
+                const uint8_t* src = v.data + i * v.row_bytes;
+                for (auto& c : cr) {
+                    const uint64_t n = (c.second - c.first) / bs * bb;
+                    std::memcpy(buf.data() + o, src + c.first / bs * bb, n);
+                    o += n;
+                }
+            }
+        TensorView s = v;
+        s.data = buf.data();
+        s.ne0 = int64_t(ncol);
+        s.rows = int64_t(nrow);
+        s.row_bytes = rb;
+        return s;
+    }
+    Gw upm_s(int g, const std::string& name, const Ranges& rr, const Ranges& cr) {
+        std::vector<uint8_t> buf;
+        const TensorView v = gather(name, rr, cr, buf);
+        no_pageout_ = true;
+        Gw w = upm_v(g, name, v);
+        no_pageout_ = false;
+        return w;
+    }
+    Gw up_s(int g, const std::string& name, const Ranges& rr, const Ranges& cr) {
+        std::vector<uint8_t> buf;
+        const TensorView v = gather(name, rr, cr, buf);
+        no_pageout_ = true;
+        Gw w = up_v(g, name, v);
+        no_pageout_ = false;
+        return w;
+    }
+    void pageout_name(const std::string& name) {
+        TensorView v;
+        if (ref_.tensor_view(name, v)) pageout(name, v);
+    }
     void pageout(const std::string& name, const TensorView& v) {
-        if (!pageout_ || !v.data || name == "token_embd.weight") return;
+        if (!pageout_ || no_pageout_ || !v.data || name == "token_embd.weight") return;
         const uint64_t pg = 4096, a = reinterpret_cast<uint64_t>(v.data), e = a + v.row_bytes * uint64_t(v.rows);
         const uint64_t lo = (a + pg - 1) & ~(pg - 1), hi = e & ~(pg - 1);  // whole pages only: neighbours stay
         if (hi <= lo) return;
@@ -246,13 +334,16 @@ private:
             if (required) die("missing tensor " + name);
             return {};
         }
+        return upm_v(g, name, v);
+    }
+    Gw upm_v(int g, const std::string& name, const TensorView& v) {
         const bool kquant = v.type == 12 || v.type == 13 || v.type == 14 || v.type == 20;
         if (kquant) {
             if (!dp4a_) die(name + ": K-quant / IQ4_NL weights need the DP4A path (drop --no-dp4a)");
             return up_kq(g, name, v);
         }
         if (!dp4a_ || !(v.type == kTypeQ8_0 || v.type == kTypeBF16 || v.type == kTypeF16) || v.ne0 % 32 != 0)
-            return up(g, name, required);
+            return up_v(g, name, v);
         Gw w;
         w.type = v.type;
         w.cols = static_cast<uint32_t>(v.ne0);
@@ -345,6 +436,9 @@ private:
             if (required) die("missing tensor " + name);
             return {};
         }
+        return up_v(g, name, v);
+    }
+    Gw up_v(int g, const std::string& name, const TensorView& v) {
         Gw w;
         w.type = v.type;
         w.cols = static_cast<uint32_t>(v.ne0);
@@ -388,7 +482,23 @@ private:
         const uint64_t E = hp_.n_embd, D = hp_.hc * E, MV = kMaxVerify;
         const uint64_t conv_dim = 2ull * hp_.ssm_state * hp_.ssm_groups + uint64_t(hp_.ssm_state) * hp_.ssm_dt_rank;
         const uint64_t ssm_b = uint64_t(hp_.ssm_dt_rank) * hp_.ssm_state * hp_.ssm_state * 4;
-        for (int il = 0; il < n_up; ++il) {
+        dfull_ = Dims{uint32_t(hp_.ssm_groups), uint32_t(hp_.ssm_dt_rank), uint32_t(hp_.n_head), uint32_t(hp_.n_head_kv),
+                      0, 0, 0, uint32_t(hp_.n_ff_exp), uint32_t(hp_.n_ff_shexp), false};
+        if (tp3_) {
+            tp_plan();
+            LT_.assign(size_t(n_gpu_), std::vector<LayerW>(size_t(hp_.n_layer)));
+            for (int il = 0; il < hp_.n_layer; ++il) {
+                for (int g = 0; g < n_gpu_; ++g) tp_load_layer(il, g);
+                if (pageout_)
+                    for (const char* nm : {"attn_qkv_gate.weight", "ssm_beta_alpha.weight", "ssm_out.weight", "attn_q.weight",
+                                           "attn_k.weight", "attn_v.weight", "attn_output.weight", "ffn_gate_exps.weight",
+                                           "ffn_up_exps.weight", "ffn_down_exps.weight", "ffn_gate_shexp.weight",
+                                           "ffn_up_shexp.weight", "ffn_down_shexp.weight", "ssm_conv1d.weight"})
+                        if (tensor_bytes(bn(il, nm)) > 0) pageout_name(bn(il, nm));
+                std::fprintf(stderr, "\r[q4gpu] uploaded TP L%d/%d (%.1f GiB)", il + 1, n_up, uploaded_ / 1073741824.0);
+            }
+        }
+        for (int il = tp3_ ? hp_.n_layer : 0; il < n_up; ++il) {
             LayerW& l = L_[il];
             const int g = l.gpu = lgpu_[il];
             l.an = up(g, bn(il, "hc_attn_norm.weight"));
@@ -461,6 +571,14 @@ private:
         hdown_ = upm(last, "output_hc_down.weight");
         hup_ = upm(last, "output_hc_up.weight");
         out_ = upm(last, "output.weight");
+        if (tp3_) {
+            for (int g = 0; g < n_gpu_; ++g) {
+                hn_t_.push_back(g == last ? hn_ : up(g, "output_hc_norm.weight"));
+                hdown_t_.push_back(g == last ? hdown_ : upm(g, "output_hc_down.weight"));
+                hup_t_.push_back(g == last ? hup_ : upm(g, "output_hc_up.weight"));
+                out_t_.push_back(upm_s(g, "output.weight", {{tpr_[size_t(g)].v0, tpr_[size_t(g)].v1}}, {}));
+            }
+        }
         pe_ = uint32_t(hp_.ple_heads * hp_.ple_dim);
         for (int g = 0; g < n_gpu_; ++g) {
             Scratch& s = sc_[g];
@@ -474,12 +592,14 @@ private:
             s.rl = f(hp_.n_expert); s.ids = f(64); s.w = f(64); s.g = f(nu * ff); s.u = f(nu * ff);
             s.d = f(nu * E); s.gs = f(hp_.n_ff_shexp); s.us = f(hp_.n_ff_shexp); s.ds = f(E); s.sg = f(64);
             s.ffn = f(E); s.pkey = f(D); s.pval = f(E); s.emb = f(pe_);
-            s.hlo = f(512); s.logits = g == last ? f(hp_.n_vocab) : 0;
+            s.hlo = f(512); s.logits = (g == last || tp3_) ? f(hp_.n_vocab) : 0;
             s.xq = alloc(g, 128 * 1024);
             s.xd = alloc(g, 4096 * 4);
-            if (g == last) {
+            if (g == last || tp3_) {
                 s.amax = f(2);
                 s.apart = alloc(g, uint64_t(kMaxVerify + 1) * kArgParts * 8);
+            }
+            if (g == last) {
                 if (has_mtp_) {
                     s.hbuf = alloc(g, (MV + 1) * D * 4);
                     zero(g, s.hbuf, (MV + 1) * D * 4);  // h_{-1} = 0, as llama.cpp's pending_h
@@ -487,7 +607,8 @@ private:
                 }
             }
         }
-        if (pageout_) {  // background readahead of the PLE n-gram table into the page cache
+        if (plevram_) ple_vram_load();
+        else if (pageout_) {  // background readahead of the PLE n-gram table into the page cache
             TensorView pv;
             if (ref_.tensor_view("per_layer_token_embd.weight", pv) && pv.data) {
                 const uint64_t a = reinterpret_cast<uint64_t>(pv.data) & ~uint64_t(4095);
@@ -504,7 +625,9 @@ private:
     void launch(int g, const char* k, uint32_t gx, uint32_t gy, uint32_t bx, const KA& ka, uint32_t lds = 0) {
         const auto t0 = std::chrono::steady_clock::now();
         tl_pre(g);
-        check(rt_.enqueue_kernel(g, *kern_[g][k], gx * bx, gy, 1, bx, 1, 1, &ka, sizeof(ka), true, lds), k);
+        const auto kit = kern_[g].find(k);
+        if (kit == kern_[g].end() || !kit->second) die(std::string("kernel not loaded (add it to the runner's kernel list): ") + k);
+        check(rt_.enqueue_kernel(g, *kit->second, gx * bx, gy, 1, bx, 1, 1, &ka, sizeof(ka), true, lds), k);
         stamp(g, k);
         early_db(g);
         if (prof_) {  // VJ_Q4_PROFILE=1: serialise every dispatch and charge its wall time to the kernel
@@ -910,7 +1033,8 @@ private:
         launch(g, "vj_q4x_hc_combine", (m * hp_.n_embd * hp_.hc + 255) / 256, 1, 256, k);
     }
     // output head over m residual rows at `res`: hc head mixer + LM head + on-device argmax
-    void head(int g, uint64_t res, const Gw& n, const Gw& down, const Gw& upw, uint32_t m) {
+    void head(int g, uint64_t res, const Gw& n, const Gw& down, const Gw& upw, uint32_t m, const Gw* outw = nullptr) {
+        const Gw& ow = outw ? *outw : out_;  // TP: this rank's vocab shard
         Scratch& s = sc_[g];
         const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
         stage_ = "out_hc_mix";
@@ -927,17 +1051,17 @@ private:
         }
         if (m == 1) tr(g, "result_norm", s.cur, E);
         stage_ = "lm_head";
-        gemvm(g, out_, s.cur, s.logits, m, E, out_.rows);
+        gemvm(g, ow, s.cur, s.logits, m, E, ow.rows);
         stage_ = "argmax";
         if (argmax2_) {  // two-stage: 240 partial WGs per row + one reduce (exact, same tie rule)
-            const uint32_t chunk = ((out_.rows + kArgParts - 1) / kArgParts + 1023) / 1024 * 1024;
-            const uint32_t parts = (out_.rows + chunk - 1) / chunk;
-            ArgmaxPartKA ap{s.logits, s.apart, out_.rows, out_.rows, chunk, 0};
+            const uint32_t chunk = ((ow.rows + kArgParts - 1) / kArgParts + 1023) / 1024 * 1024;
+            const uint32_t parts = (ow.rows + chunk - 1) / chunk;
+            ArgmaxPartKA ap{s.logits, s.apart, ow.rows, ow.rows, chunk, 0};
             launch(g, "vj_q4x_argmax_part", parts, m, 256, ap);
             ArgmaxRedKA ar{s.apart, s.amax, parts, 0};
             launch(g, "vj_q4x_argmax_reduce", m, 1, 256, ar);
         } else {
-            ArgmaxKA ak{s.logits, s.amax, out_.rows, out_.rows};
+            ArgmaxKA ak{s.logits, s.amax, ow.rows, ow.rows};
             launch(g, "vj_q4x_argmax", m, 1, 256, ak);
         }
     }
@@ -959,7 +1083,8 @@ private:
         tp_.emplace_back(name, fetch(g, va, n));
     }
 
-    void layer(int il, int64_t pos, uint32_t m);
+    void layer(int il, int64_t pos, uint32_t m) { layer_on(L_[il], L_[il].gpu, dfull_, il, pos, m); }
+    void layer_on(const LayerW& l, int g, const Dims& dm, int il, int64_t pos, uint32_t m);
     // VJ_Q4_NANCHECK=1: after every layer, verify the residual rows are finite (debug; serialises the pass)
     bool nanchk_ = std::getenv("VJ_Q4_NANCHECK") != nullptr;
     void nan_check(int g, int il, int64_t pos, int m) {
@@ -1035,11 +1160,205 @@ private:
     std::map<int, std::map<std::string, const kfd::LoadedKernel*>> kern_;
     std::map<int, Scratch> sc_;
     Gw hn_, hdown_, hup_, out_;
+    // ---- TP=3 (VJ_Q4_TP=1): every trunk layer sharded over all ranks, residual replicated, 2 ARs per layer ----
+    bool tp3_ = std::getenv("VJ_Q4_TP") && std::string(std::getenv("VJ_Q4_TP")) == "1";
+    Dims dfull_;                               // whole-model dims (layer split, MTP block)
+    std::vector<Dims> dm_;                     // per rank (TP)
+    std::vector<std::vector<LayerW>> LT_;      // [rank][layer] trunk shards (TP)
+    std::vector<Gw> hn_t_, hdown_t_, hup_t_, out_t_;  // per rank output mixer (replicated) + LM head vocab shard
+    std::vector<uint32_t> vocab_off_;          // first vocab row of each rank's LM head shard
+    std::vector<uint32_t> ar_seq_;             // AllReduce epoch per rank (all ranks issue the same sequence)
+    struct TpRanks { uint32_t k0, k1, h0, h1, f0, f1, v0, v1; };
+    std::vector<TpRanks> tpr_;
+    // AllReduce m rows of n floats at buf (in place) across all ranks; every rank must issue the same calls in order
+    void tp_ar(int g, uint64_t buf, uint32_t n, uint32_t m) {
+        if (ar_seq_.empty()) ar_seq_.assign(size_t(n_gpu_), 0);
+        const uint32_t epoch = ++ar_seq_[size_t(g)];
+        TpArKA a{};
+        a.x = buf; a.out = buf; a.n = n; a.m = m; a.epoch = epoch; a.rank = uint32_t(g); a.nranks = uint32_t(n_gpu_);
+        for (int r = 0; r < n_gpu_; ++r) {
+            if (r == g) continue;
+            a.tx[r] = rt_.ar_rx_base_va(size_t(r), size_t(g)) + (epoch & 1u) * kfd::kArSlotBytes;
+            a.rx[r] = rt_.ar_rx_base_va(size_t(g), size_t(r)) + (epoch & 1u) * kfd::kArSlotBytes;
+            a.pfl[r] = rt_.ar_flag_va(size_t(r), size_t(g), 0);
+            a.lfl[r] = rt_.ar_flag_va(size_t(g), size_t(r), 0);
+        }
+        const char* st = stage_;
+        stage_ = "tp_ar";
+        launch(g, "vj_q4x_tp_ar", 1, 1, 256, a);
+        stage_ = st;
+        rt_.ring_doorbell(size_t(g));  // the peers spin on this rank's flags: never leave the AR unsubmitted
+    }
+    // TP shard plan for 3 ranks (rank 1 = slower card gets the smaller GDN / attention share)
+    void tp_plan() {
+        if (n_gpu_ != 3) die("VJ_Q4_TP=1 supports exactly 3 GPUs");
+        if (rt_.allreduce_transport() != kfd::AllReduceTransport::PeerBarP2P) die("VJ_Q4_TP=1 needs PEER_BAR_P2P");
+        const uint32_t nk = uint32_t(hp_.ssm_groups), nv = uint32_t(hp_.ssm_dt_rank), nh = uint32_t(hp_.n_head);
+        const uint32_t nkv = uint32_t(hp_.n_head_kv), ff = uint32_t(hp_.n_ff_exp), V = uint32_t(hp_.n_vocab);
+        if (nk != 16 || nv != 32 || nh != 16 || nkv != 2 || ff != 512 || uint32_t(hp_.n_ff_shexp) != ff)
+            die("VJ_Q4_TP=1 shard plan is written for 16 K / 32 V / 16 Q / 2 KV heads and FF 512");
+        const uint32_t kc[3] = {6, 5, 5}, hc[3] = {6, 5, 5}, fc[3] = {192, 160, 160};
+        const uint32_t vs = (V / 3 + 1023) / 1024 * 1024;
+        uint32_t k = 0, h = 0, f = 0;
+        tpr_.clear(); dm_.clear(); vocab_off_.clear();
+        for (int r = 0; r < 3; ++r) {
+            TpRanks t{k, k + kc[r], h, h + hc[r], f, f + fc[r], std::min(V, uint32_t(r) * vs), r == 2 ? V : std::min(V, uint32_t(r + 1) * vs)};
+            k += kc[r]; h += hc[r]; f += fc[r];
+            tpr_.push_back(t);
+            Dims d;
+            d.nk = t.k1 - t.k0; d.nv = 2 * d.nk;
+            d.nh = t.h1 - t.h0; d.gqa = nh / nkv; d.q_off = t.h0; d.kv_off = t.h0 / d.gqa;
+            d.nkv = (t.h1 - 1) / d.gqa - d.kv_off + 1;
+            d.ff = d.fs = t.f1 - t.f0; d.tp = true;
+            dm_.push_back(d);
+            vocab_off_.push_back(t.v0);
+            std::fprintf(stderr, "[q4gpu] TP rank %d: GDN K %u..%u (V %u + %u), Q heads %u..%u (KV %u..%u), FF %u..%u, vocab %u..%u\n",
+                         r, t.k0, t.k1 - 1, d.nk, d.nk, t.h0, t.h1 - 1, d.kv_off, d.kv_off + d.nkv - 1, t.f0, t.f1 - 1, t.v0, t.v1 - 1);
+        }
+    }
+    // upload trunk layer il shard for rank g
+    void tp_load_layer(int il, int g) {
+        const TpRanks& t = tpr_[size_t(g)];
+        const Dims& dm = dm_[size_t(g)];
+        LayerW& l = LT_[size_t(g)][size_t(il)];
+        l.gpu = g;
+        const uint64_t E = hp_.n_embd, D = hp_.hc * E, MV = kMaxVerify, d = hp_.ssm_state;
+        const uint64_t nk = hp_.ssm_groups, nv = hp_.ssm_dt_rank, hd = hp_.head_dim;
+        l.an = up(g, bn(il, "hc_attn_norm.weight"));
+        l.aup = upm(g, bn(il, "hc_attn_up.weight"));
+        l.adinj = upm(g, bn(il, "hc_attn_down_inject.weight"));
+        l.fn = up(g, bn(il, "hc_ffn_norm.weight"));
+        l.fup = upm(g, bn(il, "hc_ffn_up.weight"));
+        l.fdinj = upm(g, bn(il, "hc_ffn_down_inject.weight"));
+        if (hp_.recurrent[il]) {
+            const uint64_t k0 = t.k0, k1 = t.k1, cd = 2 * d * nk + d * nv;
+            auto vr = [&](uint64_t base, uint64_t unit) {  // local V heads: [k0, k1) then [k0 + nk, k1 + nk)
+                return Ranges{{base + k0 * unit, base + k1 * unit}, {base + (k0 + nk) * unit, base + (k1 + nk) * unit}};
+            };
+            Ranges ch{{k0 * d, k1 * d}, {nk * d + k0 * d, nk * d + k1 * d}};  // q, k channels of the local K groups
+            for (auto& r : vr(2 * nk * d, d)) ch.push_back(r);               // v channels of the local V heads
+            Ranges qz = ch;
+            for (auto& r : vr(cd, d)) qz.push_back(r);                         // z rows
+            l.qkvz = upm_s(g, bn(il, "attn_qkv_gate.weight"), qz, {});
+            Ranges bar = vr(0, 1);
+            for (auto& r : vr(nv, 1)) bar.push_back(r);
+            l.ba = upm_s(g, bn(il, "ssm_beta_alpha.weight"), bar, {});
+            l.conv = up_s(g, bn(il, "ssm_conv1d.weight"), ch, {});
+            l.dt = up_s(g, bn(il, "ssm_dt.bias"), {}, vr(0, 1));
+            l.a = up_s(g, bn(il, "ssm_a"), {}, vr(0, 1));
+            l.ssmn = up(g, bn(il, "ssm_norm.weight"));
+            l.ssm_out = upm_s(g, bn(il, "ssm_out.weight"), {}, vr(0, d));
+            if (l.conv.type != kTypeF32 || l.dt.type != kTypeF32 || l.a.type != kTypeF32 || l.ssmn.type != kTypeF32)
+                die("v1 expects F32 GDN conv/dt/a/norm tensors");
+            const uint64_t cdl = 2 * d * dm.nk + d * dm.nv, sb = uint64_t(dm.nv) * d * d * 4;
+            l.conv_state = alloc(g, 3 * cdl * 4);
+            zero(g, l.conv_state, 3 * cdl * 4);
+            l.ssm_state = alloc(g, sb);
+            zero(g, l.ssm_state, sb);
+            l.conv_rec = alloc(g, (MV - 1) * 3 * cdl * 4);
+            l.ssm_rec = alloc(g, (MV - 1) * sb);
+        } else {
+            l.wq = upm_s(g, bn(il, "attn_q.weight"), {{t.h0 * 2 * hd, t.h1 * 2 * hd}}, {});
+            l.wk = upm_s(g, bn(il, "attn_k.weight"), {{uint64_t(dm.kv_off) * hd, uint64_t(dm.kv_off + dm.nkv) * hd}}, {});
+            l.wv = upm_s(g, bn(il, "attn_v.weight"), {{uint64_t(dm.kv_off) * hd, uint64_t(dm.kv_off + dm.nkv) * hd}}, {});
+            l.wo = upm_s(g, bn(il, "attn_output.weight"), {}, {{t.h0 * hd, t.h1 * hd}});
+            l.qn = up(g, bn(il, "attn_q_norm.weight"));
+            l.kn = up(g, bn(il, "attn_k_norm.weight"));
+            const uint64_t kb = uint64_t(ctx_ + MV) * dm.nkv * hd * 2;
+            l.kcache = alloc(g, kb);
+            l.vcache = alloc(g, kb);
+        }
+        if (il == hp_.ple_layer) {
+            l.pkey = upm(g, bn(il, "ple_key.weight"));
+            l.pval = upm(g, bn(il, "ple_value.weight"));
+            l.pnk = up(g, bn(il, "ple_norm_key.weight"));
+            l.pnq = up(g, bn(il, "ple_norm_query.weight"));
+            l.pnc = up(g, bn(il, "ple_norm_conv.weight"));
+            l.pconv = up(g, bn(il, "ple_conv1d.weight"));
+            if (l.pconv.type != kTypeF16) die("v1 expects an F16 ple_conv1d");
+            const uint64_t hb = uint64_t((hp_.ple_conv - 1) * hp_.ple_ngram) * D * 4;
+            l.ple_hist = alloc(g, hb);
+            zero(g, l.ple_hist, hb);
+            l.ple_rec = alloc(g, (MV - 1) * hb);
+        }
+        const uint64_t ff = hp_.n_ff_exp, ne = hp_.n_expert;
+        l.router = upm(g, bn(il, "ffn_gate_inp.weight"));
+        Ranges er;
+        for (uint64_t e = 0; e < ne; ++e) er.push_back({e * ff + t.f0, e * ff + t.f1});
+        l.gexp = upm_s(g, bn(il, "ffn_gate_exps.weight"), er, {});
+        l.uexp = upm_s(g, bn(il, "ffn_up_exps.weight"), er, {});
+        l.dexp = upm_s(g, bn(il, "ffn_down_exps.weight"), {}, {{t.f0, t.f1}});
+        if (tensor_bytes(bn(il, "ffn_up_shexp.weight")) > 0) {
+            l.shg = upm(g, bn(il, "ffn_gate_inp_shexp.weight"));
+            l.gsh = upm_s(g, bn(il, "ffn_gate_shexp.weight"), {{t.f0, t.f1}}, {});
+            l.ush = upm_s(g, bn(il, "ffn_up_shexp.weight"), {{t.f0, t.f1}}, {});
+            l.dsh = upm_s(g, bn(il, "ffn_down_shexp.weight"), {}, {{t.f0, t.f1}});
+        }
+    }
     uint64_t uploaded_ = 0;
     uint32_t pe_ = 0;
     // VJ_Q4_PLEASYNC=0: PLE rows gathered after a mid-segment sync and uploaded (A/B); default pinned host buffer
     // (alternating A/B, Q8 3 cards tg512: median 65.07 -> 66.44 tok/s, 3/4 pairs, bit-identical)
     bool pleasync_ = !(std::getenv("VJ_Q4_PLEASYNC") && std::string(std::getenv("VJ_Q4_PLEASYNC")) == "0");
+    // TP only: the PLE n-gram table lives in VRAM, row-sharded over the ranks; each rank gathers its rows (others 0)
+    // and one AllReduce assembles the embedding (exactly one non-zero term per element, so equal to the host rows)
+    bool plevram_ = std::getenv("VJ_Q4_TP") && std::string(std::getenv("VJ_Q4_TP")) == "1" &&
+                    !(std::getenv("VJ_Q4_PLEVRAM") && std::string(std::getenv("VJ_Q4_PLEVRAM")) == "0");
+    std::vector<uint64_t> ple_tab_;                // per rank: VRAM shard of per_layer_token_embd
+    std::vector<uint32_t> ple_lo_, ple_hi_;        // per rank: global row range held
+    kfd::KfdBuffer ple_rows_host_{};               // pinned, GPU-mapped: [kMaxVerify][ple_heads] int32 row ids
+    void ple_vram_load() {
+        TensorView v;
+        if (!ref_.tensor_view("per_layer_token_embd.weight", v) || !v.data) die("PLE table missing");
+        if (v.type != kTypeQ8_0 || v.ne0 != hp_.ple_dim || hp_.ple_dim > 256 || hp_.ple_dim % 32)
+            die("VJ_Q4_PLEVRAM expects a Q8_0 PLE table with ple_dim <= 256, multiple of 32");
+        if (uint64_t(v.rows) >= (1ull << 31)) die("PLE table rows exceed int32");
+        const uint64_t R = uint64_t(v.rows), per = (R + n_gpu_ - 1) / n_gpu_;
+        const uint64_t chunk_rows = (64ull << 20) / v.row_bytes;  // 64 MiB staging chunks
+        std::vector<uint8_t> buf(chunk_rows * v.row_bytes);
+        uint64_t zeroed = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int g = 0; g < n_gpu_; ++g) {
+            const uint64_t lo = std::min(R, uint64_t(g) * per), hi = std::min(R, lo + per);
+            ple_lo_.push_back(uint32_t(lo));
+            ple_hi_.push_back(uint32_t(hi));
+            const uint64_t va = alloc(g, (hi - lo) * v.row_bytes + 256);
+            ple_tab_.push_back(va);
+            for (uint64_t r = lo; r < hi; r += chunk_rows) {
+                const uint64_t n = std::min(chunk_rows, hi - r), bytes = n * v.row_bytes;
+                const uint8_t* src = v.data + r * v.row_bytes;
+                std::memcpy(buf.data(), src, bytes);
+                for (uint64_t b = 0; b < bytes; b += 34) {  // same non-finite scale guard as the host dequant
+                    uint16_t dh;
+                    std::memcpy(&dh, buf.data() + b, 2);
+                    if ((dh & 0x7c00u) == 0x7c00u) { buf[b] = 0; buf[b + 1] = 0; ++zeroed; }
+                }
+                check(rt_.upload_to_vram(g, va + (r - lo) * v.row_bytes, buf.data(), bytes), "upload PLE shard");
+                const uint64_t a = reinterpret_cast<uint64_t>(src) & ~uint64_t(4095);
+                (void)madvise(reinterpret_cast<void*>(a), bytes + 4096, MADV_PAGEOUT);
+                uploaded_ += bytes;
+            }
+            std::fprintf(stderr, "[q4gpu] PLE table rank %d: rows %llu..%llu (%.2f GiB)\n", g, (unsigned long long)lo,
+                         (unsigned long long)hi - 1, double((hi - lo) * v.row_bytes) / 1073741824.0);
+        }
+        if (zeroed) std::fprintf(stderr, "[q4gpu] WARNING: %llu non-finite PLE block scale(s) zeroed (corrupt read?)\n",
+                                 (unsigned long long)zeroed);
+        std::fprintf(stderr, "[q4gpu] PLE table in VRAM in %.1fs\n",
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        check(rt_.alloc_userptr_pinned((uint64_t(kMaxVerify) * hp_.ple_heads * 4 + 0xFFFFu) & ~uint64_t(0xFFFFu),
+                                       ple_rows_host_, true), "alloc PLE rows");
+    }
+    // host: n-gram row ids of positions pos..pos+m-1 into the pinned buffer (cheap: hashes only)
+    void ple_rows_fill(int64_t pos, uint32_t m) {
+        int32_t* r = static_cast<int32_t*>(ple_rows_host_.host_ptr);
+        int64_t ctx[8];
+        for (uint32_t t = 0; t < m; ++t) {
+            refops::ple_context(toks_.data(), pos + t, hp_.ple_ngram, hp_.ple_eos, ctx);
+            refops::ple_rows(ctx, hp_.ple_ngram, hp_.ple_heads_per, hp_.ple_mult.data(), hp_.ple_off.data(),
+                             hp_.ple_vocab.data(), r + size_t(t) * hp_.ple_heads);
+        }
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
     kfd::KfdBuffer ple_host_{};
     std::vector<int32_t> toks_;
     std::vector<float> logits_;
@@ -1053,16 +1372,20 @@ namespace {
 inline bool dq(const Gw& w) { return w.q8 || w.kq; }  // weight goes through the q8-activation GEMVs
 } // namespace
 
-void Runner::layer(int il, int64_t pos, uint32_t m) {
-    const LayerW& l = L_[il];
-    const int g = l.gpu;
+void Runner::layer_on(const LayerW& l, int g, const Dims& dm, int il, int64_t pos, uint32_t m) {
     Scratch& s = sc_[g];
     const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
     const std::string sfx = "-" + std::to_string(il);
     if (il == hp_.ple_layer) {
         stage_ = "ple_engram";
         uint64_t emb_va = s.emb;
-        if (pleasync_) {
+        if (dm.tp && plevram_) {
+            if (g == 0) ple_rows_fill(pos, m);  // every rank reads the same pinned row ids
+            PleGatherKA pk{ple_tab_[size_t(g)], ple_rows_host_.va, s.emb, ple_lo_[size_t(g)], ple_hi_[size_t(g)],
+                           uint32_t(hp_.ple_dim), uint32_t(hp_.ple_heads)};
+            launch(g, "vj_q4x_ple_gather", uint32_t(hp_.ple_heads), m, uint32_t(hp_.ple_dim), pk);
+            tp_ar(g, s.emb, pe_, m);
+        } else if (pleasync_ || dm.tp) {
             // the card runs the layers enqueued so far while the host gathers the PLE rows straight into
             // GPU-mapped pinned host memory; no mid-segment sync / upload. The previous pass's readers of this
             // buffer completed at that pass's final sync.
@@ -1071,7 +1394,8 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
                                            "ple pinned buffer");
             rt_.ring_doorbell(size_t(g));
             float* e = static_cast<float*>(ple_host_.host_ptr);
-            for (uint32_t t = 0; t < m; ++t) ref_.ple_embedding(toks_.data(), pos + t, e + size_t(t) * pe_);
+            if (!dm.tp || g == 0)  // TP: rank 0 gathers once per pass; every rank reads the same pinned rows
+                for (uint32_t t = 0; t < m; ++t) ref_.ple_embedding(toks_.data(), pos + t, e + size_t(t) * pe_);
             std::atomic_thread_fence(std::memory_order_seq_cst);  // host stores before the enqueued readers
             emb_va = ple_host_.va;
         } else {
@@ -1091,8 +1415,8 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     hc_mix(g, s.res, l.an, l.adinj, l.aup, m);
     if (m == 1) tr(g, "hc_mixed" + sfx, s.cur, E);
     if (hp_.recurrent[il]) {
-        const uint32_t conv_dim = uint32_t(2 * hp_.ssm_state * hp_.ssm_groups + hp_.ssm_state * hp_.ssm_dt_rank);
-        const uint32_t vdim = uint32_t(hp_.ssm_state * hp_.ssm_dt_rank);
+        const uint32_t conv_dim = uint32_t(2 * hp_.ssm_state * dm.nk + hp_.ssm_state * dm.nv);
+        const uint32_t vdim = uint32_t(hp_.ssm_state * dm.nv);
         stage_ = "gdn_in_proj";
         if (fused_) gfuse(g, {Seg{&l.qkvz, l.qkvz.rows, s.qkvz, l.qkvz.rows}, Seg{&l.ba, l.ba.rows, s.ba, l.ba.rows}}, s.cur, E, m);
         else {
@@ -1103,16 +1427,17 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
         GdnConvKA ck{s.qkvz, l.conv_state, l.conv.va, s.conv, m > 1 ? l.conv_rec : 0, conv_dim, m, l.qkvz.rows, 0};
         launch(g, "vj_q4x_gdn_conv", (conv_dim + 255) / 256, 1, 256, ck);
         GdnStepKA sk{s.conv, s.ba, l.dt.va, l.a.va, l.ssm_state, s.qkvz + uint64_t(conv_dim) * 4, l.ssmn.va, s.o,
-                     m > 1 ? l.ssm_rec : 0, uint32_t(hp_.ssm_groups), uint32_t(hp_.ssm_dt_rank), hp_.eps, m,
+                     m > 1 ? l.ssm_rec : 0, dm.nk, dm.nv, hp_.eps, m,
                      conv_dim, l.ba.rows, l.qkvz.rows, vdim, 0, 0, 0};
         const bool pq = pq_ok(l.ssm_out, m, vdim) && hp_.ssm_state % 32 == 0;
         if (pq) { sk.q8q = s.xq; sk.q8d = s.xd; }
-        launch(g, "vj_q4x_gdn_step", hp_.ssm_dt_rank, 1, 128, sk);
+        launch(g, "vj_q4x_gdn_step", dm.nv, 1, 128, sk);
         stage_ = "gdn_out_proj";
         gemvm(g, l.ssm_out, s.o, s.out, m, vdim, E, 1.0f, pq);
+        if (dm.tp) tp_ar(g, s.out, E, m);
         if (m == 1) tr(g, "linear_attn_out" + sfx, s.out, E);
     } else {
-        const uint32_t qd = uint32_t(hp_.n_head * hp_.head_dim);
+        const uint32_t qd = uint32_t(dm.nh * hp_.head_dim);
         stage_ = "attn_qkv";
         if (fused_)
             gfuse(g, {Seg{&l.wq, l.wq.rows, s.qf, l.wq.rows}, Seg{&l.wk, l.wk.rows, s.kc, l.wk.rows},
@@ -1123,17 +1448,19 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
             gemvm(g, l.wv, s.cur, s.vc, m, E, l.wv.rows, 1.0f, dq(l.wq) && dq(l.wk) && dq(l.wv));
         }
         stage_ = "attn_core";
-        AttnPrepKA pk{s.qf, s.kc, s.vc, l.qn.va, l.kn.va, s.q, s.ga, l.kcache, l.vcache, uint32_t(hp_.n_head),
-                      uint32_t(hp_.n_head_kv), uint32_t(hp_.head_dim), uint32_t(hp_.n_rot), uint32_t(pos),
+        AttnPrepKA pk{s.qf, s.kc, s.vc, l.qn.va, l.kn.va, s.q, s.ga, l.kcache, l.vcache, dm.nh,
+                      dm.nkv, uint32_t(hp_.head_dim), uint32_t(hp_.n_rot), uint32_t(pos),
                       uint32_t(pos), hp_.rope_base, hp_.eps};
-        launch(g, "vj_q4x_attn_prep", hp_.n_head + hp_.n_head_kv, m, 256, pk);
-        AttnKA ak{s.q, s.ga, l.kcache, l.vcache, s.ao, uint32_t(hp_.n_head), uint32_t(hp_.n_head_kv),
-                  uint32_t(hp_.head_dim), uint32_t(pos + 1), 1.0f / std::sqrt(float(hp_.head_dim)), 0, 0, 0};
+        launch(g, "vj_q4x_attn_prep", dm.nh + dm.nkv, m, 256, pk);
+        AttnKA ak{s.q, s.ga, l.kcache, l.vcache, s.ao, dm.nh, dm.nkv,
+                  uint32_t(hp_.head_dim), uint32_t(pos + 1), 1.0f / std::sqrt(float(hp_.head_dim)), dm.q_off, 0, 0,
+                  dm.gqa, dm.kv_off};
         const bool pq = pq_ok(l.wo, m, qd) && hp_.head_dim % 32 == 0 && hp_.head_dim <= 256;
         if (pq) { ak.q8q = s.xq; ak.q8d = s.xd; }
-        launch(g, "vj_q4x_attn", hp_.n_head, m, 256, ak);
+        launch(g, "vj_q4x_attn", dm.nh, m, 256, ak);
         stage_ = "attn_out_proj";
         gemvm(g, l.wo, s.ao, s.out, m, qd, E, 1.0f, pq);
+        if (dm.tp) tp_ar(g, s.out, E, m);
         if (m == 1) tr(g, "attn_output" + sfx, s.out, E);
     }
     stage_ = "hc_combine";
@@ -1142,10 +1469,10 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     hc_mix(g, s.res, l.fn, l.fdinj, l.fup, m);
     if (m == 1) tr(g, "hc_mixed#2" + sfx, s.cur, E);
     // MoE: router + top-8 on device, routed experts per (token, slot), gated shared expert
-    const uint32_t ff = uint32_t(hp_.n_ff_exp), nu = uint32_t(hp_.n_expert_used), ne = uint32_t(hp_.n_expert);
+    const uint32_t ff = dm.ff, nu = uint32_t(hp_.n_expert_used), ne = uint32_t(hp_.n_expert);
     stage_ = "moe_router_gu";  // router + routed gate/up + shared gate/up (shared input)
     uint64_t sd = 0, sgv = 0;
-    const uint32_t fs = uint32_t(hp_.n_ff_shexp);
+    const uint32_t fs = dm.fs;
     if (moe_fusable(l, m)) {
         // fused MoE front: [quant cur | router F32 | shared gate scalar] -> [top-8 + routed gate/up | shared gate/up]
         const bool sh = l.ush.va != 0;
@@ -1203,6 +1530,7 @@ void Runner::layer(int il, int64_t pos, uint32_t m) {
     stage_ = "moe_combine";
     MoeCombineKA mk{s.d, s.w, sd, sgv, s.ffn, E, nu, m, 0};
     launch(g, "vj_q4x_moe_combine", (m * E + 255) / 256, 1, 256, mk);
+    if (dm.tp) tp_ar(g, s.ffn, E, m);
     if (m == 1) tr(g, "ffn_out" + sfx, s.ffn, E);
     stage_ = "hc_combine";
     hc_combine(g, s.res, s.ffn, s.li + uint64_t(l.fdinj.rows - H) * 4, l.fdinj.rows, m);
@@ -1227,6 +1555,7 @@ std::vector<Runner::Pick> Runner::forward(const int32_t* tok, int m, bool full_l
         ref_.embed(tok[t], r);
         for (uint32_t s = 1; s < H; ++s) std::memcpy(r + s * E, r, E * 4);
     }
+    if (tp3_) return forward_tp(res, pos, m, full_logits);
     int g = L_[0].gpu;
     {
         HostT h{this, "embed_upload"};
@@ -1268,6 +1597,54 @@ std::vector<Runner::Pick> Runner::forward(const int32_t* tok, int m, bool full_l
     return p;
 }
 
+// TP=3: every rank runs every trunk layer on its shard with the replicated residual; 2 ARs per layer keep the replicas
+// bit-identical. The LM head is vocab-sharded: each rank's argmax, then the host keeps the larger value (lower global
+// id on ties, i.e. the lower rank, as the 1-card argmax).
+std::vector<Runner::Pick> Runner::forward_tp(std::vector<float>& res, int64_t pos, int m, bool full_logits) {
+    const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
+    {
+        HostT h{this, "embed_upload"};
+        for (int g = 0; g < n_gpu_; ++g) check(rt_.upload_to_vram(g, sc_[g].res, res.data(), res.size() * 4), "upload residual");
+    }
+    for (int il = 0; il < hp_.n_layer; ++il) {
+        HostT h{this, il == hp_.ple_layer ? "layer_enqueue_ple" : "layer_enqueue"};
+        for (int g = 0; g < n_gpu_; ++g) layer_on(LT_[size_t(g)][size_t(il)], g, dm_[size_t(g)], il, pos, uint32_t(m));
+    }
+    const int last = n_gpu_ - 1;
+    {
+        HostT h{this, "head_enqueue"};
+        if (has_mtp_) copy(last, sc_[last].hbuf + uint64_t(D) * 4, sc_[last].res, uint32_t(m) * D);  // h rows 1..m
+        for (int g = 0; g < n_gpu_; ++g)
+            head(g, sc_[g].res, hn_t_[size_t(g)], hdown_t_[size_t(g)], hup_t_[size_t(g)], uint32_t(m), &out_t_[size_t(g)]);
+    }
+    std::vector<Pick> p;
+    {
+        for (int g = 0; g < n_gpu_; ++g) tl_close(g);
+        HostT h{this, "picks_wait_download"};
+        for (int g = 0; g < n_gpu_; ++g) {
+            std::vector<Pick> q = picks(g, uint32_t(m));
+            for (int t = 0; t < m; ++t) {
+                if (q[size_t(t)].id < 0 || uint32_t(q[size_t(t)].id) >= out_t_[size_t(g)].rows || !std::isfinite(q[size_t(t)].val))
+                    die("non-finite logits (argmax sentinel), rank " + std::to_string(g));
+                q[size_t(t)].id += int32_t(vocab_off_[size_t(g)]);
+                if (g == 0 || q[size_t(t)].val > p[size_t(t)].val) {  // strict >: ties keep the lower rank (lower id)
+                    if (g == 0) p.push_back(q[size_t(t)]); else p[size_t(t)] = q[size_t(t)];
+                }
+            }
+        }
+    }
+    if (full_logits) {
+        logits_.assign(size_t(m) * hp_.n_vocab, 0.0f);
+        for (int g = 0; g < n_gpu_; ++g) {
+            const uint32_t rows = out_t_[size_t(g)].rows;
+            const std::vector<float> lg = fetch(g, sc_[g].logits, size_t(m) * rows);
+            for (int t = 0; t < m; ++t)
+                std::memcpy(logits_.data() + size_t(t) * hp_.n_vocab + vocab_off_[size_t(g)], lg.data() + size_t(t) * rows, rows * 4);
+        }
+    }
+    return p;
+}
+
 void Runner::commit(int m, int keep) {
     if (keep < 1 || keep > m) die("commit: bad keep");
     if (nanchk_) std::fprintf(stderr, "[q4nan] commit pos %lld m %d keep %d\n", (long long)n_past(), m, keep);
@@ -1276,6 +1653,25 @@ void Runner::commit(int m, int keep) {
     const uint64_t conv_dim = 2ull * hp_.ssm_state * hp_.ssm_groups + uint64_t(hp_.ssm_state) * hp_.ssm_dt_rank;
     const uint64_t ssm_n = uint64_t(hp_.ssm_dt_rank) * hp_.ssm_state * hp_.ssm_state;
     const uint64_t r = uint64_t(keep - 1);
+    if (tp3_) {  // every rank restores its own shard (local conv / state sizes)
+        for (int g = 0; g < n_gpu_; ++g) {
+            const Dims& dm = dm_[size_t(g)];
+            const uint64_t cd = 2ull * hp_.ssm_state * dm.nk + uint64_t(hp_.ssm_state) * dm.nv;
+            const uint64_t sn = uint64_t(dm.nv) * hp_.ssm_state * hp_.ssm_state;
+            for (int il = 0; il < hp_.n_layer; ++il) {
+                const LayerW& l = LT_[size_t(g)][size_t(il)];
+                if (hp_.recurrent[il]) {
+                    copy(g, l.conv_state, l.conv_rec + r * 3 * cd * 4, uint32_t(3 * cd));
+                    copy(g, l.ssm_state, l.ssm_rec + r * sn * 4, uint32_t(sn));
+                }
+                if (il == hp_.ple_layer) {
+                    const uint64_t hn = uint64_t((hp_.ple_conv - 1) * hp_.ple_ngram) * hp_.n_embd * hp_.hc;
+                    copy(g, l.ple_hist, l.ple_rec + r * hn * 4, uint32_t(hn));
+                }
+            }
+        }
+        return;
+    }
     for (int il = 0; il < hp_.n_layer; ++il) {
         const LayerW& l = L_[il];
         if (hp_.recurrent[il]) {
@@ -1327,6 +1723,50 @@ Runner::Pick Runner::mtp(const int32_t* tok, int64_t pos0, int n, bool chained) 
 
 } // namespace
 
+
+// ---- --bar-probe: cost of a grid barrier in a persistent kernel vs a separate dispatch (GPU 0, no model) -----------
+int run_bar_probe(const std::string& hsaco) {
+    if (hsaco.empty()) die("--bar-probe needs --hsaco DIR");
+    kfd::Runtime rt;
+    std::string err;
+    if (!rt.init(1.0, 64, &err)) die("KFD init: " + err);
+    const int g = 0;
+    check(rt.load_hsaco(g, hsaco + "/vj_kfd_base.hsaco", &err), "load vj_kfd_base.hsaco");
+    check(rt.load_hsaco(g, hsaco + "/vj_qwen4exp.hsaco", &err), "load vj_qwen4exp.hsaco");
+    const kfd::LoadedKernel* kp = rt.get_kernel(g, "vj_q4x_bar_probe");
+    if (!kp) die("vj_q4x_bar_probe missing");
+    const uint64_t bar = rt.vram_arena(g).alloc(4096, 256), sink = rt.vram_arena(g).alloc(4096, 256);
+    std::vector<uint8_t> z(4096, 0);
+    check(rt.upload_to_vram(g, bar, z.data(), z.size()), "zero bar");
+    uint32_t base = 0;
+    auto timed = [&](auto&& enq) {
+        const auto t0 = std::chrono::steady_clock::now();
+        enq();
+        check(rt.submit_batch(g), "submit");
+        check(rt.wait_idle(g), "wait");
+        return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    };
+    auto one = [&](uint32_t wgs, uint32_t n, uint32_t sleep) {
+        BarProbeKA a{bar, sink, n, wgs, base, sleep};
+        base += n;
+        check(rt.enqueue_kernel(g, *kp, wgs * 256, 1, 1, 256, 1, 1, &a, sizeof(a), true), "bar_probe");
+    };
+    for (int rep = 0; rep < 2; ++rep) {
+        // separate dispatches: 900 chained launches of a 240-WG kernel doing no barrier work
+        for (uint32_t wgs : {240u, 60u}) {
+            const double t = timed([&] { for (int i = 0; i < 900; ++i) one(wgs, 0, 1); });
+            std::fprintf(stderr, "[bar-probe] %3u WGs: 900 chained dispatches %.1f us -> %.2f us/dispatch\n", wgs, t, t / 900);
+        }
+        for (uint32_t wgs : {240u, 120u, 60u})
+            for (uint32_t sl : {0u, 1u, 2u}) {
+                const double t0 = timed([&] { one(wgs, 0, sl); });
+                const double t = timed([&] { one(wgs, 2000, sl); });
+                std::fprintf(stderr, "[bar-probe] %3u WGs s_sleep %u: 2000 barriers in one dispatch %.1f us -> %.2f us/barrier\n",
+                             wgs, sl, t - t0, (t - t0) / 2000);
+            }
+    }
+    return 0;
+}
 
 // ---- --tp-ar-test: standalone check of vj_q4x_tp_ar (no model): bit-identity across ranks + latency ---------------
 int run_tp_ar_test(const std::string& hsaco) {
@@ -1533,7 +1973,7 @@ int main(int argc, char** argv) {
         std::vector<int32_t> prompt;
         int n_gen = 32, ctx = 2048, threads = 0, mtp_k = 0, chunk_arg = 0;
         int64_t trace_pos = 0;
-        bool check_ref = false, dp4a = true, hbm_probe = false, tp_ar_test = false;
+        bool check_ref = false, dp4a = true, hbm_probe = false, tp_ar_test = false, bar_probe = false;
         for (int i = 2; i < argc; ++i) {
             auto next = [&]() -> std::string { if (i + 1 >= argc) die(std::string("missing value for ") + argv[i]); return argv[++i]; };
             const std::string a = argv[i];
@@ -1550,12 +1990,14 @@ int main(int argc, char** argv) {
             else if (a == "--mtp") mtp_k = std::atoi(next().c_str());
             else if (a == "--chunk") chunk_arg = std::atoi(next().c_str());  // prompt tokens per trunk pass
             else if (a == "--hbm-probe") hbm_probe = true;
-            else if (a == "--tp-ar-test") tp_ar_test = true;  // standalone TP AllReduce check, then exit  // HBM2 read-bandwidth probe on every visible GPU, then exit
+            else if (a == "--tp-ar-test") tp_ar_test = true;
+            else if (a == "--bar-probe") bar_probe = true;  // grid-barrier vs dispatch cost, then exit  // standalone TP AllReduce check, then exit  // HBM2 read-bandwidth probe on every visible GPU, then exit
             else if (a == "--trace-pos") trace_pos = std::atoll(next().c_str());  // prompt position to trace (needs --chunk 1)
             else die("unknown argument " + a);
         }
         if (hbm_probe) return run_hbm_probe(hsaco);
         if (tp_ar_test) return run_tp_ar_test(hsaco);
+        if (bar_probe) return run_bar_probe(hsaco);
         if (hsaco.empty() || prompt.empty()) die("--hsaco and --tokens are required");
         RefOptions ro;
         ro.load_mtp = false;
