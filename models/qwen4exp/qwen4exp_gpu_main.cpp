@@ -45,12 +45,14 @@ struct LayerW {
     Gw qkvz, ba, conv, dt, a, ssmn, ssm_out;           // GDN
     Gw pkey, pval, pnk, pnq, pnc, pconv;               // PLE
     Gw router, gexp, uexp, dexp, shg, gsh, ush, dsh;   // MoE
+    Gw eh_proj, enorm, hnorm, mhn, mhdown, mhup;       // MTP block (layer n_layer)
     uint64_t conv_state = 0, ssm_state = 0, kcache = 0, vcache = 0, ple_hist = 0;
 };
 
 struct Scratch {  // per GPU
     uint64_t res, xn, li, gate, cur, qkvz, ba, conv, o, out, qf, kc, vc, q, ga, ao, rl, ids, w, g, u, d, gs, us, ds,
         sg, ffn, pkey, pval, emb, hlo, logits;
+    uint64_t hlast = 0, mtp_h = 0, cat = 0, mtp_e = 0, mtp_en = 0, hnormed = 0;  // MTP (last GPU)
 };
 
 std::vector<int32_t> parse_ids(const std::string& s) {
@@ -89,7 +91,7 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post"}) {
+                                  "vj_q4x_ple_post", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -99,6 +101,12 @@ public:
     }
 
     const std::vector<float>& step(int32_t token);
+    // MTP (llama.cpp draft-mtp semantics): the MTP block at position `pos` reads token x_pos and the hidden state
+    // h_{pos-1}: from_trunk = the trunk residual of the last step(), else the MTP's own residual of the previous
+    // mtp() call (chained drafting). Writes the MTP KV cell `pos`; returns draft logits for position pos + 1.
+    const std::vector<float>& mtp(int32_t token, int64_t pos, bool from_trunk);
+    bool has_mtp() const { return has_mtp_; }
+    void rollback(int64_t n_past) { toks_.resize(static_cast<size_t>(n_past)); }
     void set_trace(bool on) { trace_ = on; }
     const std::vector<std::pair<std::string, std::vector<float>>>& trace_points() const { return tp_; }
     void clear_trace() { tp_.clear(); }
@@ -203,10 +211,13 @@ private:
 
     void upload_all() {
         const auto t0 = std::chrono::steady_clock::now();
-        L_.resize(static_cast<size_t>(hp_.n_layer));
+        has_mtp_ = hp_.n_layer_all > hp_.n_layer && tensor_bytes(bn(hp_.n_layer, "nextn.eh_proj.weight")) > 0;
+        const int n_up = has_mtp_ ? hp_.n_layer + 1 : hp_.n_layer;
+        L_.resize(static_cast<size_t>(n_up));
+        if (has_mtp_) lgpu_.push_back(n_gpu_ - 1);
         const int E = hp_.n_embd, D = hp_.hc * E;
         const int conv_dim = 2 * hp_.ssm_state * hp_.ssm_groups + hp_.ssm_state * hp_.ssm_dt_rank;
-        for (int il = 0; il < hp_.n_layer; ++il) {
+        for (int il = 0; il < n_up; ++il) {
             LayerW& l = L_[il];
             const int g = l.gpu = lgpu_[il];
             l.an = up(g, bn(il, "hc_attn_norm.weight"));
@@ -261,7 +272,15 @@ private:
             l.gsh = up(g, bn(il, "ffn_gate_shexp.weight"), false);
             l.ush = up(g, bn(il, "ffn_up_shexp.weight"), false);
             l.dsh = up(g, bn(il, "ffn_down_shexp.weight"), false);
-            std::fprintf(stderr, "\r[q4gpu] uploaded L%d/%d (%.1f GiB)", il + 1, hp_.n_layer, uploaded_ / 1073741824.0);
+            if (il >= hp_.n_layer) {
+                l.eh_proj = up(g, bn(il, "nextn.eh_proj.weight"));
+                l.enorm = up(g, bn(il, "nextn.enorm.weight"));
+                l.hnorm = up(g, bn(il, "nextn.hnorm.weight"));
+                l.mhn = up(g, bn(il, "nextn.hc_head_norm.weight"));
+                l.mhdown = up(g, bn(il, "nextn.hc_head_down.weight"));
+                l.mhup = up(g, bn(il, "nextn.hc_head_up.weight"));
+            }
+            std::fprintf(stderr, "\r[q4gpu] uploaded L%d/%d (%.1f GiB)", il + 1, n_up, uploaded_ / 1073741824.0);
         }
         const int last = n_gpu_ - 1;
         hn_ = up(last, "output_hc_norm.weight");
@@ -281,6 +300,11 @@ private:
             s.d = f(nu * E); s.gs = f(hp_.n_ff_shexp); s.us = f(hp_.n_ff_shexp); s.ds = f(E); s.sg = f(64);
             s.ffn = f(E); s.pkey = f(D); s.pval = f(E); s.emb = f(uint64_t(hp_.ple_heads) * hp_.ple_dim + 64);
             s.hlo = f(512); s.logits = g == last ? f(hp_.n_vocab) : 0;
+            if (g == last && has_mtp_) {
+                s.hlast = f(D); s.mtp_h = f(D); s.cat = f(2ull * D); s.mtp_e = f(E); s.mtp_en = f(E);
+                s.hnormed = f(D);
+                zero(g, s.hlast, uint64_t(D) * 4);  // h_{-1} = 0, as llama.cpp's pending_h
+            }
         }
         const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::fprintf(stderr, "\n[q4gpu] upload %.1f GiB in %.1fs\n", uploaded_ / 1073741824.0, s);
@@ -346,6 +370,13 @@ private:
     std::vector<float> logits_;
     bool trace_ = false;
     std::vector<std::pair<std::string, std::vector<float>>> tp_;
+    bool has_mtp_ = false;
+    std::vector<float> mlogits_;
+    void copy(int g, uint64_t dst, uint64_t src, uint32_t n_floats) {
+        struct { uint64_t dst, src, n_u32; } ka{dst, src, n_floats};
+        check(rt_.enqueue_kernel(g, *kern_[g]["kfd_memcpy_u32"], ((n_floats + 255) / 256) * 256, 1, 1, 256, 1, 1,
+                                 &ka, sizeof(ka), true), "copy");
+    }
 };
 
 void Runner::layer(int il, int64_t pos) {
@@ -454,6 +485,7 @@ const std::vector<float>& Runner::step(int32_t token) {
         check(rt_.upload_to_vram(g, sc_[g].res, res.data(), D * 4), "residual up");
     }
     Scratch& s = sc_[g];
+    if (has_mtp_) copy(g, s.hlast, s.res, D);  // h_pos for the MTP catch-up of the next token
     // final hyper-connection head mixer (no inject) + LM head
     rms(g, s.res, s.xn, hn_.va, E, H);
     gemv(g, hdown_, s.xn, s.hlo, hdown_.rows, 1.0f / float(H));
@@ -469,18 +501,52 @@ const std::vector<float>& Runner::step(int32_t token) {
     return logits_;
 }
 
+const std::vector<float>& Runner::mtp(int32_t token, int64_t pos, bool from_trunk) {
+    if (!has_mtp_) die("model has no MTP block");
+    if (pos >= ctx_) die("context full (--ctx)");
+    const int il = hp_.n_layer, g = n_gpu_ - 1;
+    const LayerW& l = L_[il];
+    Scratch& s = sc_[g];
+    const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
+    sync(g);
+    std::vector<float> e(E);
+    ref_.embed(token, e.data());
+    check(rt_.upload_to_vram(g, s.mtp_e, e.data(), E * 4), "mtp embed");
+    // graph_mtp: res_s = eh_proj . [enorm(e) ; hnorm(h)_s] per hc stream
+    rms(g, s.mtp_e, s.mtp_en, l.enorm.va, E, 1);
+    rms(g, from_trunk ? s.hlast : s.mtp_h, s.hnormed, l.hnorm.va, E, H);
+    for (uint32_t st = 0; st < H; ++st) {
+        copy(g, s.cat + uint64_t(st) * 2 * E * 4, s.mtp_en, E);
+        copy(g, s.cat + (uint64_t(st) * 2 * E + E) * 4, s.hnormed + uint64_t(st) * E * 4, E);
+    }
+    gemv(g, l.eh_proj, s.cat, s.res, E, 1.0f, 0, 0, H, 2 * E, E);
+    layer(il, pos);                    // QSA block + MoE on the hc-wide residual, MTP KV cell = pos
+    copy(g, s.mtp_h, s.res, D);        // the next chained draft reads this residual as its h
+    rms(g, s.res, s.xn, l.mhn.va, E, H);
+    gemv(g, l.mhdown, s.xn, s.hlo, l.mhdown.rows, 1.0f / float(H));
+    ScaleSiluKA ss{s.hlo, l.mhdown.rows, l.mhdown.rows, 1.0f, 0};
+    launch(g, "vj_q4x_scale_silu", (l.mhdown.rows + 255) / 256, 1, 256, ss);
+    gemv(g, l.mhup, s.hlo, s.gate, l.mhup.rows);
+    HcMixOutKA hm{s.xn, s.gate, s.cur, E, H};
+    launch(g, "vj_q4x_hc_mix_out", (E + 255) / 256, 1, 256, hm);
+    gemv(g, out_, s.cur, s.logits, out_.rows);
+    sync(g);
+    mlogits_ = fetch(g, s.logits, size_t(hp_.n_vocab));
+    return mlogits_;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <model.GGUF> --hsaco DIR --tokens ID,... [--n 32] [--ctx 2048] [--top 5] "
-                             "[--json-out FILE] [--trace FILE] [--check-ref] [--threads N]\n", argv[0]);
+                             "[--json-out FILE] [--trace FILE] [--check-ref] [--threads N] [--mtp K]\n", argv[0]);
         return 2;
     }
     try {
         std::string model = argv[1], hsaco, json_out, trace_path;
         std::vector<int32_t> prompt;
-        int n_gen = 32, top = 5, ctx = 2048, threads = 0;
+        int n_gen = 32, top = 5, ctx = 2048, threads = 0, mtp_k = 0;
         bool check_ref = false;
         for (int i = 2; i < argc; ++i) {
             auto next = [&]() -> std::string { if (i + 1 >= argc) die(std::string("missing value for ") + argv[i]); return argv[++i]; };
@@ -494,6 +560,7 @@ int main(int argc, char** argv) {
             else if (a == "--trace") trace_path = next();
             else if (a == "--check-ref") check_ref = true;
             else if (a == "--threads") threads = std::atoi(next().c_str());
+            else if (a == "--mtp") mtp_k = std::atoi(next().c_str());
             else die("unknown argument " + a);
         }
         if (hsaco.empty() || prompt.empty()) die("--hsaco and --tokens are required");
@@ -525,7 +592,20 @@ int main(int argc, char** argv) {
             return m;
         };
         const auto t0 = std::chrono::steady_clock::now();
+        if (mtp_k > 0 && !run.has_mtp()) die("--mtp: the model has no MTP block");
+        // drafts[q] = the K tokens the MTP head proposed for positions q+1 .. q+K when token q was fed
+        std::map<int64_t, std::vector<int32_t>> drafts;
+        double mtp_s = 0;
+        auto mtp_round = [&](int32_t tok, int64_t pos) {
+            const auto m0 = std::chrono::steady_clock::now();
+            std::vector<int32_t> d;
+            d.push_back(topk(run.mtp(tok, pos, true), 1)[0]);  // catch-up of cell pos + first draft
+            for (int j = 1; j < mtp_k; ++j) d.push_back(topk(run.mtp(d.back(), pos + j, false), 1)[0]);
+            drafts[pos] = d;
+            mtp_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - m0).count();
+        };
         for (size_t i = 0; i < prompt.size(); ++i) {
+            if (mtp_k > 0) mtp_round(prompt[i], static_cast<int64_t>(i));
             lg = &run.step(prompt[i]);
             if (cpu) compare(*lg, cpu->step(prompt[i]));
             if (i == 0 && !trace_path.empty()) run.set_trace(false);  // trace the first token only
@@ -542,6 +622,7 @@ int main(int argc, char** argv) {
             std::printf("\n");
             std::fflush(stdout);
             if (s + 1 < n_gen) {
+                if (mtp_k > 0) mtp_round(tk[0], static_cast<int64_t>(prompt.size() + s));
                 lg = &run.step(tk[0]);
                 if (cpu) compare(*lg, cpu->step(tk[0]));
             }
@@ -550,6 +631,31 @@ int main(int argc, char** argv) {
         const double pp = std::chrono::duration<double>(t1 - t0).count(), tg = std::chrono::duration<double>(t2 - t1).count();
         std::fprintf(stderr, "[q4gpu] prompt %zu tok in %.2fs, %d gen in %.2fs (%.2f tok/s)%s\n", prompt.size(), pp,
                      n_gen, tg, (n_gen - 1) / std::max(tg, 1e-9), cpu ? " [lockstep with CPU ref: timing not meaningful]" : "");
+        int mtp_drafted = 0, mtp_accepted = 0, mtp_rounds = 0;
+        if (mtp_k > 0) {
+            // replay llama.cpp's schedule over the greedy sequence: a round at position q drafts K tokens, accepts
+            // the matching prefix a, and the next round starts at q + a + 1
+            std::vector<int32_t> seq(prompt.begin(), prompt.end());
+            seq.insert(seq.end(), gen.begin(), gen.end());
+            int64_t q = static_cast<int64_t>(prompt.size());  // first generated token's position
+            while (q < static_cast<int64_t>(seq.size()) - 1) {
+                auto it = drafts.find(q);
+                if (it == drafts.end()) break;
+                int a = 0;
+                for (int j = 0; j < mtp_k && q + 1 + j < static_cast<int64_t>(seq.size()); ++j) {
+                    ++mtp_drafted;
+                    if (it->second[j] != seq[q + 1 + j]) break;
+                    ++a;
+                }
+                mtp_accepted += a;
+                ++mtp_rounds;
+                q += a + 1;
+            }
+            std::fprintf(stderr, "[q4gpu] MTP K=%d: draft accept %d/%d (%.1f %%), %.2f tokens per target pass "
+                                 "(%d rounds); MTP head time %.2fs (sequential verify: no speedup in v1)\n",
+                         mtp_k, mtp_accepted, mtp_drafted, 100.0 * mtp_accepted / std::max(1, mtp_drafted),
+                         double(mtp_accepted + mtp_rounds) / std::max(1, mtp_rounds), mtp_rounds, mtp_s);
+        }
         if (cpu)
             std::fprintf(stderr, "[q4gpu] vs CPU reference over %d steps: top1 agree %d/%d, max |dlogit| %.4f, mean |dlogit| %.5f\n",
                          n_cmp, top1_same, n_cmp, max_abs, sum_abs / std::max(1, n_cmp));
@@ -581,7 +687,8 @@ int main(int argc, char** argv) {
                 for (size_t j = 0; j < tops[i].size(); ++j) std::fprintf(f, "%s[%d,%.6f]", j ? "," : "", tops[i][j].first, tops[i][j].second);
                 std::fprintf(f, "]");
             }
-            std::fprintf(f, "],\"tg_tok_s\":%.4f,\"lockstep_ref\":%s}\n", (n_gen - 1) / std::max(tg, 1e-9), cpu ? "true" : "false");
+            std::fprintf(f, "],\"tg_tok_s\":%.4f,\"lockstep_ref\":%s,\"mtp_k\":%d,\"mtp_drafted\":%d,\"mtp_accepted\":%d}\n",
+                         (n_gen - 1) / std::max(tg, 1e-9), cpu ? "true" : "false", mtp_k, mtp_drafted, mtp_accepted);
             std::fclose(f);
         }
         return 0;
