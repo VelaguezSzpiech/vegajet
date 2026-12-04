@@ -60,6 +60,13 @@ struct RefHparams {
     std::vector<uint32_t> ple_off, ple_vocab;
 };
 
+struct TensorView {  // a GGUF tensor as rows of ne0 elements, straight from the mmap
+    const uint8_t* data = nullptr;
+    uint32_t type = 0;
+    int64_t ne0 = 0, rows = 0;
+    uint64_t row_bytes = 0;
+};
+
 struct RefOptions {
     int threads = 0;          // 0 = hardware_concurrency
     bool kv_f16 = true;       // round cached K/V to f16 like llama.cpp's default cache
@@ -88,6 +95,12 @@ public:
     // The MTP block keeps its own KV cache (positions follow the trunk).
     const std::vector<float>& mtp_step(int32_t next_token);
     bool has_mtp() const;
+
+    // Shared with the gfx906 runner (models/qwen4exp/qwen4exp_gpu.cpp), which uploads from these views and keeps the
+    // token embedding and the PLE table in host RAM.
+    bool tensor_view(const std::string& name, TensorView& out) const;
+    void embed(int32_t token, float* out) const;                                   // [n_embd]
+    void ple_embedding(const int32_t* toks, int64_t pos, float* out) const;       // [ple_heads * ple_dim]
 
 private:
     struct Impl;

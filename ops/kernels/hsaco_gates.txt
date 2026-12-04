@@ -230,3 +230,17 @@ vj_verify_gu_q3_pair_kernel tiled
 vj_moe_weight_major_f16 stream
 vj_sub4_q3_dot8_gemv stream
 vj_sub4_q2_dot8_gemv stream
+# Qwen4Exp decode v1 (ops/kernels/vj_qwen4exp.hip)
+vj_q4x_gemv stream
+vj_q4x_rms_groups tiled
+vj_q4x_scale_silu tiled
+vj_q4x_hc_mix_out tiled
+vj_q4x_hc_combine tiled
+vj_q4x_gdn_conv tiled
+vj_q4x_gdn_step tiled
+vj_q4x_attn_prep tiled
+vj_q4x_attn tiled
+vj_q4x_moe_router tiled
+vj_q4x_swiglu tiled
+vj_q4x_moe_combine tiled
+vj_q4x_ple_post tiled

@@ -1042,6 +1042,29 @@ void Qwen4ExpRef::reset() {
     d.res.clear();
 }
 
+bool Qwen4ExpRef::tensor_view(const std::string& name, TensorView& out) const {
+    std::string e;
+    W w = d_->get(name, false, e);
+    if (!w) return false;
+    out.data = w.data;
+    out.type = w.type;
+    out.ne0 = w.ne0;
+    out.rows = w.rows;
+    out.row_bytes = w.rb;
+    return true;
+}
+
+void Qwen4ExpRef::embed(int32_t token, float* out) const { dequant_row(d_->tok_embd, token, out); }
+
+void Qwen4ExpRef::ple_embedding(const int32_t* toks, int64_t pos, float* out) const {
+    const RefHparams& h = hp_;
+    int64_t ctx[8];
+    ple_context(toks, pos, h.ple_ngram, h.ple_eos, ctx);
+    std::vector<int32_t> rows(static_cast<size_t>(h.ple_heads));
+    ple_rows(ctx, h.ple_ngram, h.ple_heads_per, h.ple_mult.data(), h.ple_off.data(), h.ple_vocab.data(), rows.data());
+    for (int i = 0; i < h.ple_heads; ++i) dequant_row(d_->ple_table, rows[i], out + i * h.ple_dim);
+}
+
 int64_t Qwen4ExpRef::n_past() const { return static_cast<int64_t>(d_->toks.size()); }
 bool Qwen4ExpRef::has_mtp() const { return hp_.n_layer_all > hp_.n_layer && d_->L[hp_.n_layer].eh_proj; }
 
