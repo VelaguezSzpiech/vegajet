@@ -58,6 +58,15 @@ struct TokenPlan {
     std::vector<Launch> launches;
     std::vector<Missing> missing;
     uint32_t n_layers = 0;
+    // Token-global values the host writes before the first launch of every token (core/vm_dataflow analyze()).
+    std::vector<std::string> host_writes = {"$x", "$res"};
+    // Layer-relative tensor names every TP rank holds whole (no row split, no AllReduce of their outputs), e.g. the
+    // replicated qwen4exp token mixer (core/vm_lower_qwen4exp.hpp). Empty: the default role-driven split.
+    std::vector<std::string> replicated_roles;
+    // Mixer per-head state (GDN heads, GQA heads) is held whole on every rank (replicated mixer).
+    bool replicate_mixer = false;
+    // Longest context the plan is exact for (0: unbounded); the engine refuses a larger ctx.
+    uint32_t max_ctx = 0;
     uint32_t dispatches() const { return static_cast<uint32_t>(launches.size()); }
     bool complete() const { return missing.empty(); }
     // dispatches <= 2.5 * n_layers (the super-kernel budget). Sparse MLA layers add one indexer launch each.

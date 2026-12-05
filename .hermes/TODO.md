@@ -15,9 +15,9 @@
 - [x] t1.9 pipeline_state t1 DONE + commit
 
 ## t2_qwen4exp_tp3
-- [ ] t2.1 Inspect core/vm_interp_qwen4exp.*, core/vm_lower_qwen4exp.hpp, tests/test_interp_qwen4exp.cpp, cmake/lanes/interp_qwen4exp.cmake
-- [ ] t2.2 Wire the 9 qwen4exp opcodes into core/vm_interp.cpp (raw HcPost projection, no double scaling)
-- [ ] t2.3 Finalize + commit core/vm_lower_qwen4exp.hpp contract
+- [x] t2.1 Inspect core/vm_interp_qwen4exp.*, core/vm_lower_qwen4exp.hpp, tests/test_interp_qwen4exp.cpp, cmake/lanes/interp_qwen4exp.cmake
+- [x] t2.2 Wire the 9 qwen4exp opcodes into core/vm_interp.cpp (raw HcPost projection, no double scaling)
+- [x] t2.3 Finalize + commit core/vm_lower_qwen4exp.hpp contract
 - [ ] t2.4 core/vm_lower_qwen4exp.cpp: shexp sigmoid gate (ffn_gate_inp_shexp.weight)
 - [ ] t2.5 core/vm_lower_qwen4exp.cpp: 352/320/352 multi-range GDN/HC splits
 - [ ] t2.6 core/vm_lower_qwen4exp.cpp: RoPE base 1e7, rot 64

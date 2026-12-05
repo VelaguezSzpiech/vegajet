@@ -5,7 +5,8 @@
 add_executable(test_interp_dense_qwen3
     ${PROJECT_SOURCE_DIR}/tests/test_interp_dense_qwen3.cpp
     ${PROJECT_SOURCE_DIR}/core/vm_interp_backend.cpp
-    ${PROJECT_SOURCE_DIR}/core/vm_interp.cpp)
+    ${PROJECT_SOURCE_DIR}/core/vm_interp.cpp
+    ${PROJECT_SOURCE_DIR}/core/vm_interp_qwen4exp.cpp)
 target_include_directories(test_interp_dense_qwen3 PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(test_interp_dense_qwen3 PRIVATE vegajet_models vegajet_core Threads::Threads)
 target_compile_options(test_interp_dense_qwen3 PRIVATE ${VJ_WARN} -UNDEBUG -ffp-contract=off)

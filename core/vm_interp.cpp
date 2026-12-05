@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_interp.hpp"
+#include "core/vm_interp_qwen4exp.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -754,6 +755,9 @@ constexpr uint32_t kImplementedOpcodes[] = {
     vm::GridBarrier,    vm::GemvQ4Dot8,    vm::MoeRouterTopK,  vm::ActMulQ8,      vm::MoeExpertCombine,
     vm::RmsF32,         vm::PagedKvStore,  vm::ResidualAddF32, vm::QuantizeF32,   vm::GemvF32,
     vm::ActMulF32,      vm::ConvertF32ToF16, vm::GemvQ3Dot8,   vm::GemvQ2Dot8,    vm::GatedNorm,
+    // qwen4exp family (core/vm_interp_qwen4exp.cpp): hyper-connections, gated delta net, PLE
+    vm::HcNorm,         vm::HcActScale,    vm::HcReduce,       vm::HcPost,        vm::GdnConv,
+    vm::GdnDelta,       vm::GatedDelta,    vm::PleGate,        vm::PleConv,
 };
 
 bool has_implementation(uint32_t opcode) {
@@ -786,6 +790,17 @@ bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
         case vm::QkNormRopeKv: return qk_norm_rope(mem, op, why);
         case vm::FlashDecodeGqa: return flash_decode_gqa(mem, op, why);
         case vm::GridBarrier: return true;  // sequential execution already orders every later op
+        // HcPost takes the raw inject projection (ptr2): hc_post_weight_gated applies the 1/hc itself, so the plan
+        // must not pre-scale it (that would scale twice).
+        case vm::HcNorm:
+        case vm::HcActScale:
+        case vm::HcReduce:
+        case vm::HcPost:
+        case vm::GdnConv:
+        case vm::GdnDelta:
+        case vm::GatedDelta:
+        case vm::PleGate:
+        case vm::PleConv: return run_op_qwen4exp(mem, op, why, nullptr);
         default:
             if (has_implementation(op.opcode))
                 return fail(why, std::string("opcode ") + std::to_string(op.opcode) + " (" + opcode_name(op.opcode) +
