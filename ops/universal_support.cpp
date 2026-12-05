@@ -351,11 +351,13 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
             if (!avail[c] || cand_lossy[c] || !fits(cand_bytes[c])) continue;
             if (best < 0 || cand_s[c] < cand_s[best] || (cand_s[c] == cand_s[best] && c == kIq)) best = c;
         }
-        // The VM kernels refuse expert-indexed IQ GEMVs (four rebased planes need private scratch), so when the law
-        // lands on VJ_IQ_PACKED the routed experts take the smallest lossless repacked tier that fits instead
-        // (IQ2_S -> VJ_Q2_DOT8, Q4_0 -> VJ_Q4_DOT8, Q8_0 -> VJ_Q8_DP4A), never wider than the disk bytes; IQ_PACKED
-        // stays only if none qualifies, and the engine then refuses routed experts at attach.
-        if (best == kIq) {
+        // IQ-typed routed experts keep VJ_IQ_PACKED when the law lands on it: the per-type vj_vm_moe_iq kernels
+        // (ops/kernels/vj_vm_moe_iq.hip) run them bit-exact at their disk bits, while a "wider" uniform tier is not
+        // exact for a non-uniform IQ grid (IQ3_XXS -> VJ_Q4_DOT8 measured 9-11 % relative error on
+        // Qwen3.8-Flash-Next experts). Other expert types the law sends to IQ_PACKED (non-IQ disk types the planes
+        // stream as stored, which no GemvIqPacked decodes) take the smallest lossless repacked tier that fits instead
+        // (Q4_0 -> VJ_Q4_DOT8, Q8_0 -> VJ_Q8_DP4A), never wider than the disk bytes when one qualifies.
+        if (best == kIq && !iq_expert) {
             int rep = -1;
             for (int c = 0; c < kCand; ++c)
                 if (c != kIq && avail[c] && !cand_lossy[c] && fits(cand_bytes[c]) && cand_bytes[c] <= cand_bytes[kIq] &&
@@ -364,12 +366,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
             // Mixed K-quant experts (Q4_K / Q5_K / Q6_K, Qwen4-35B-A3B UD-Q4_K_XL) have no lossless tier within their
             // disk bytes: then the smallest lossless repacked tier that fits the budget (VJ_Q8_DP4A), wider than the
             // disk but runnable, beats an IQ_PACKED set the engine refuses at attach.
-            // IQ-typed experts are widened at most one tier: a lossless repacked tier of at most 1.5x the disk bytes
-            // (Qwen3.8-Flash-Next IQ3_XXS gate/up + wider down -> VJ_Q4_DOT8, 1.35x, the same modelled M=1 time),
-            // never IQ2_S -> VJ_Q4_DOT8 (1.8x).
             for (int c = 0; c < kCand; ++c)
                 if (c != kIq && avail[c] && !cand_lossy[c] && fits(cand_bytes[c]) &&
-                    (!iq_expert || cand_bytes[c] <= cand_bytes[kIq] + cand_bytes[kIq] / 2) &&
                     (rep < 0 || (cand_bytes[rep] > cand_bytes[kIq] && cand_bytes[c] < cand_bytes[rep])))
                     rep = c;
             if (rep >= 0) best = rep;

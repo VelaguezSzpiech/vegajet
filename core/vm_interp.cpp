@@ -515,6 +515,54 @@ bool gemv_f32(Memory& mem, const vm::VjVmOpDesc& op) {
     return true;
 }
 
+// GemvIqPacked (ops/kernels/vj_vm_desc.hpp IqGemvDesc at ptr0): y[r] = sum_k w[r][k] x[k], w decoded from the
+// VJ_IQ_PACKED planes with vmmath::iq_weight (the decoder the kernels use, exactly ggml's dequantize_row_*). With
+// Flag::ExpertIndexed, ptr1 is a VjExpertIqGemvDesc: expert j of k reads slab ids[j] of every plane and x at
+// x + j * x_stride, writing y[j * rows] (ops/kernels/vj_vm_moe_iq.hip). Accumulation is serial per row; the device
+// sums in 64 lane strides, so the two agree to FP32 re-association.
+bool gemv_iq_packed(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
+    const auto& g = *mem.ptr<vm::IqGemvDesc>(op.ptr0);
+    if (g.rows == 0 || g.cols == 0) return true;
+    vmm::IqDims D{};
+    if (!vmm::iq_dims(g.type, D) || g.cols % D.block_elems) {
+        if (why) *why = "GemvIqPacked: ggml type " + std::to_string(g.type) + " with " + std::to_string(g.cols) + " columns";
+        return false;
+    }
+    const bool ex = (op.flags & vm::ExpertIndexed) != 0;
+    const vm::VjExpertIqGemvDesc* e = ex ? mem.ptr<vm::VjExpertIqGemvDesc>(op.ptr1) : nullptr;
+    const uint32_t k = ex ? e->k : 1u, nb = g.cols / D.block_elems;
+    if (ex && (k == 0 || !e->scale_stride || !e->index_stride || (D.plane_bytes[vmm::kSign] && !e->sign_stride))) {
+        if (why) *why = "GemvIqPacked: expert descriptor without k or a plane stride";
+        return false;
+    }
+    const uint32_t* ids = ex ? mem.ptr<uint32_t>(e->ids, k) : nullptr;
+    const uint64_t blocks = uint64_t(g.rows) * nb;
+    float* y = mem.ptr<float>(g.y, uint64_t(k) * g.rows);
+    for (uint32_t j = 0; j < k; ++j) {
+        const uint64_t id = ex ? ids[j] : 0;
+        if (ex && id >= e->experts) {
+            if (why) *why = "GemvIqPacked: expert id " + std::to_string(id) + " of " + std::to_string(e->experts);
+            return false;
+        }
+        const auto plane = [&](uint64_t base, uint64_t stride, uint32_t p) -> const uint8_t* {
+            const uint64_t n = blocks * D.plane_bytes[p];
+            return n ? mem.ptr<uint8_t>(base + id * stride, n) : nullptr;
+        };
+        const vmm::IqBlocks B{{plane(g.scale_plane, ex ? e->scale_stride : 0, vmm::kScale),
+                               plane(g.sign_plane, ex ? e->sign_stride : 0, vmm::kSign),
+                               plane(g.index_plane, ex ? e->index_stride : 0, vmm::kIndex)},
+                              g.type, D};
+        const float* x = mem.ptr<float>(g.x + (ex ? uint64_t(j) * e->x_stride : 0), g.cols);
+        for (uint32_t r = 0; r < g.rows; ++r) {
+            float acc = 0.0f;
+            for (uint32_t c = 0; c < g.cols; ++c)
+                acc = std::fma(vmm::iq_weight(B, g.type, uint64_t(r) * nb + c / D.block_elems, c % D.block_elems), x[c], acc);
+            y[uint64_t(j) * g.rows + r] = acc;
+        }
+    }
+    return true;
+}
+
 // MoeExpertCombine (moe_combine): ptr0 expert outputs [rows,aux0,cols], ptr2 weights [rows,aux0], ptr3 out
 // [rows,cols]; ptr1 is already-gathered ids and unused.
 bool moe_combine(Memory& mem, const vm::VjVmOpDesc& op) {
@@ -755,7 +803,7 @@ constexpr uint32_t kImplementedOpcodes[] = {
     vm::ArResRmsQ8,     vm::GemvQ4A8,      vm::GemvQ8Dp4a,     vm::QkNormRopeKv,  vm::FlashDecodeGqa,
     vm::GridBarrier,    vm::GemvQ4Dot8,    vm::MoeRouterTopK,  vm::ActMulQ8,      vm::MoeExpertCombine,
     vm::RmsF32,         vm::PagedKvStore,  vm::ResidualAddF32, vm::QuantizeF32,   vm::GemvF32,
-    vm::ActMulF32,      vm::ConvertF32ToF16, vm::GemvQ3Dot8,   vm::GemvQ2Dot8,    vm::GatedNorm,
+    vm::ActMulF32,      vm::ConvertF32ToF16, vm::GemvQ3Dot8,   vm::GemvQ2Dot8,    vm::GatedNorm,     vm::GemvIqPacked,
     // qwen4exp family (core/vm_interp_qwen4exp.cpp): hyper-connections, gated delta net, PLE
     vm::HcNorm,         vm::HcActScale,    vm::HcReduce,       vm::HcPost,        vm::GdnConv,
     vm::GdnDelta,       vm::GatedDelta,    vm::PleGate,        vm::PleConv,
@@ -786,6 +834,7 @@ bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
         case vm::ActMulF32:
         case vm::ConvertF32ToF16: return element_f32(mem, op);
         case vm::GemvF32: return gemv_f32(mem, op);
+        case vm::GemvIqPacked: return gemv_iq_packed(mem, op, why);
         case vm::MoeExpertCombine: return moe_combine(mem, op);
         case vm::ArResRmsQ8: return ar_res_rms_q8(mem, op);
         case vm::ActMulQ8: return act_mul_q8(mem, op);

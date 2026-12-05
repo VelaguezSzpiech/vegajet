@@ -33,7 +33,7 @@ namespace {
 namespace bp = vegajet::blueprint;
 namespace ve = vegajet::vmengine;
 constexpr uint64_t kGiB = 1ull << 30;
-constexpr uint32_t kF32 = 0, kQ8_0 = 8, kQ6_K = 14;
+constexpr uint32_t kF32 = 0, kQ8_0 = 8, kQ6_K = 14, kIQ4_NL = 20;
 
 int g_fail = 0;
 void check(bool ok, const char* what, const std::string& detail = std::string()) {
@@ -92,6 +92,7 @@ uint64_t name_hash(const std::string& n) {
 // Every tensor the blueprint expects, with seeded values: vectors, norms, HC and the PLE table FP32 (small, around
 // 1 for norms); projections Q8_0 with scale 1/256 so activations stay in range through 4 blocks.
 bool g_q6 = false;  // the down projections in Q6_K (fixture 2)
+bool g_iq = false;  // routed experts in IQ4_NL, kept VJ_IQ_PACKED (fixture 3)
 
 std::string build_model(std::string* err) {
     vjtest::GgufWriter probe;
@@ -126,6 +127,23 @@ std::string build_model(std::string* err) {
         // per row, so TP=3 must cut the K range inside a disk block (core/vm_weight_upload.cpp 32-aligned slices)
         const bool q6 = !f32 && t.name.find("ffn_down") != std::string::npos && ne[0] % 256 == 0 &&
                         g_q6;
+        if (g_iq && !f32 && t.name.find("_exps.weight") != std::string::npos) {
+            // IQ4_NL experts (Flash-Next's down type; 32-value blocks, d f16 + 16 B of nibbles into the IQ4_NL table),
+            // which the reference also reads (its Q2_0 support is missing; that decoder is checked against ggml
+            // directly). The engine keeps them bit-exact (VJ_IQ_PACKED) and runs them through the MoeIq launches.
+            const uint32_t type = kIQ4_NL;
+            uint64_t rows = 1;
+            for (size_t i = 1; i < ne.size(); ++i) rows *= ne[i];
+            std::vector<uint8_t> data(vegajet::ggml_row_bytes(type, ne[0]) * rows);
+            for (size_t blk = 0; blk * 18 < data.size(); ++blk) {
+                data[blk * 18] = 0x00;
+                data[blk * 18 + 1] = 0x1C;  // f16 1/256: table values up to 127, the Q8_0 fixture's scale
+                for (size_t j = 0; j < 16; ++j)
+                    data[blk * 18 + 2 + j] = static_cast<uint8_t>(((blk * 16 + j) * 2654435761ull + seed) >> 11);
+            }
+            w.tensor(t.name, ne, type, data);
+            continue;
+        }
         if (q6) {
             uint64_t rows = 1;
             for (size_t i = 1; i < ne.size(); ++i) rows *= ne[i];
@@ -278,6 +296,10 @@ Run engine_run(const std::string& path, uint32_t tp, const std::vector<int32_t>&
         run.error = "the attached engine is not a VmEngine";
         return run;
     }
+    if (g_iq && ex->formats().expert != vegajet::quant::NativeFormat::VJ_IQ_PACKED) {
+        run.error = std::string("IQ experts were repacked to ") + vegajet::quant::native_format_name(ex->formats().expert);
+        return run;
+    }
     ve::InterpBackend::Workspace ws;
     ws.act_bytes = 1ull << 20;
     be->attach(eng->replicas()[0]->st, ws);
@@ -305,7 +327,7 @@ Run engine_run(const std::string& path, uint32_t tp, const std::vector<int32_t>&
 // re-association of the AllReduce).
 int run_fixture(bool q6, bool trace) {
     g_q6 = q6;
-    const std::string fx = q6 ? "Q6_K down" : "Q8_0";
+    const std::string fx = q6 ? "Q6_K down" : g_iq ? "IQ experts" : "Q8_0";
     std::string err;
     const std::string path = build_model(&err);
     check(!path.empty(), "the synthetic qwen4exp GGUF describes and is written", fx + ": " + err);
@@ -354,7 +376,13 @@ int run_fixture(bool q6, bool trace) {
             }
         char buf[160];
         std::snprintf(buf, sizeof buf, "%s: max |d| %.4g of max |logit| %.4g (%zu logits)", tag.c_str(), md, mx, r.logits.size());
-        if (!q6) {
+        if (g_iq) {
+            // the reference q8-quantizes IQ4_NL activations (its gpu_q8 K-quant path) where the engine's VJ_IQ_PACKED
+            // GEMV keeps them FP32, and this synthetic net amplifies that rounding layer over layer (layer 0's FFN
+            // output agrees to 0.3-0.7 %): the op itself is checked bit-exact against the ggml decoders in
+            // test_vm_interp_iq; here the TP / split agreement below is the exact check
+            std::printf("  %s (IQ experts: got '%s', reference '%s')\n", buf, got.c_str(), ws.c_str());
+        } else if (!q6) {
             check(r.tokens == want, "greedy tokens equal the qwen4exp reference", tag + ": got '" + got + "' want '" + ws + "'");
             check(r.logits.size() == want_logits.size() && md <= 0.10 * std::max(mx, 1.0),
                   "final logits within 10% of the reference's peak (int8 activation quantisation)", buf);
@@ -402,8 +430,14 @@ int run_fixture(bool q6, bool trace) {
 
 int main() {
     const bool trace = std::getenv("VJ_Q4E2E_TRACE") != nullptr;
+    g_iq = trace && std::getenv("VJ_Q4E2E_IQ") != nullptr;  // trace the IQ-expert fixture instead
     run_fixture(false, trace);
     if (!trace) run_fixture(true, trace);
+    if (!trace) {
+        g_iq = true;
+        run_fixture(false, trace);
+        g_iq = false;
+    }
     if (g_fail) {
         std::printf("test_interp_qwen4exp_e2e: %d check(s) FAILED\n", g_fail);
         return 1;

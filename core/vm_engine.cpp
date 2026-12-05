@@ -312,6 +312,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     }, &iw))
                     return fail("weights: " + rec.name + ": " + iw);
                 rec.image_bytes = img.bytes.size();
+                rec.disk_type = gi->type;
+                if (projection && fmt == quant::NativeFormat::VJ_IQ_PACKED && img.plane_off.size() == 3) {
+                    rec.iq = true;
+                    for (size_t p = 0; p < 3; ++p) {
+                        const uint64_t end = p + 1 < 3 ? img.plane_off[p + 1] : img.bytes.size();
+                        rec.iq_plane[p] = rec.va + img.plane_off[p];
+                        rec.iq_stride[p] = (end - img.plane_off[p]) / std::max<uint64_t>(w[i].experts, 1);
+                    }
+                }
                 if (img.plane_off.size() > 1) rec.scale_va = rec.va + img.plane_off[1];
                 if (w[i].experts > 1 && img.plane_off.size() > 1) {
                     const uint64_t p2 = img.plane_off.size() > 2 ? img.plane_off[2] : img.bytes.size();
@@ -632,6 +641,33 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr1 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * ping;
                     d.ptr2 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * (ping ^ 1u);
                     ping ^= 1u;
+                    if (op == vm::GemvIqPacked) {  // IqGemvDesc at ptr0 (+ VjExpertIqGemvDesc at ptr1); x / y in step 2
+                        if (w && w->rows && w->cols && !w->iq)
+                            return fail(w->name + ": GemvIqPacked reads a tensor without VJ_IQ_PACKED planes (ggml type " +
+                                        std::to_string(w->disk_type) + ")");
+                        vm::IqGemvDesc gd{};
+                        const bool slab = w && w->experts > 1;
+                        if (w && w->iq && d.rows && d.cols) {
+                            gd.scale_plane = w->iq_plane[0];
+                            gd.sign_plane = w->iq_plane[1];
+                            gd.index_plane = w->iq_plane[2];
+                            gd.rows = static_cast<uint32_t>(slab ? w->rows / w->experts : w->rows);
+                            gd.cols = static_cast<uint32_t>(w->cols);
+                        }
+                        gd.type = w ? w->disk_type : 0;
+                        const size_t at_iq = prog.size();
+                        side_ptrs.push_back({at_iq, 0, put(&gd, sizeof gd)});
+                        if (slab) {
+                            vm::VjExpertIqGemvDesc xd{};
+                            xd.scale_stride = w->iq_stride[0];
+                            xd.sign_stride = w->iq_stride[1];
+                            xd.index_stride = w->iq_stride[2];
+                            xd.k = std::max(D.top_k, 1u);
+                            xd.experts = w->experts;
+                            side_ptrs.push_back({at_iq, 1, put(&xd, sizeof xd)});
+                            d.flags |= vm::ExpertIndexed;
+                        }
+                    }
                 } else if (op == vm::GridBarrier) {
                     d.ptr0 = s.bar + kBarrierSlotBytes * barrier_slot++;
                     d.aux0 = 1;  // sense: the last workgroup flips the zeroed sense word to 1
@@ -925,6 +961,31 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.rows = 1;
                     d.cols = static_cast<uint32_t>(dm);
                     if (!d.ptr1) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
+                } else if (o.op == vm::GemvIqPacked) {  // x / y (and the expert selection) into the side descriptors
+                    int64_t g0 = -1, g1 = -1;
+                    for (const auto& sp : side_ptrs)
+                        if (sp.op == idx) (sp.field ? g1 : g0) = int64_t(sp.off);
+                    if (g0 < 0) return fail(role + ": GemvIqPacked without its IqGemvDesc");
+                    const uint64_t x_va = R(0), y_va = W(0);
+                    std::memcpy(side.data() + g0 + offsetof(vm::IqGemvDesc, x), &x_va, 8);
+                    std::memcpy(side.data() + g0 + offsetof(vm::IqGemvDesc, y), &y_va, 8);
+                    if (g1 >= 0) {
+                        if (o.reads.size() < 2) return fail(role + ": an expert GemvIqPacked reads no selection");
+                        uint32_t cols = 0;
+                        std::memcpy(&cols, side.data() + g0 + offsetof(vm::IqGemvDesc, cols), 4);
+                        const uint64_t ids_va = R(1);
+                        // gate / up share the token's activation; down reads expert j's own slice of the silu-mul
+                        const uint64_t xs = role.find("down") != std::string::npos ? 4ull * cols : 0;
+                        std::memcpy(side.data() + g1 + offsetof(vm::VjExpertIqGemvDesc, ids), &ids_va, 8);
+                        std::memcpy(side.data() + g1 + offsetof(vm::VjExpertIqGemvDesc, x_stride), &xs, 8);
+                        d.flags |= vm::NonTemporalWeights;
+                    }
+                } else if (o.op == vm::ActMulF32) {  // silu(a) * b over the whole value (k x rows for the experts)
+                    d.ptr0 = R(0);
+                    d.ptr1 = R(1);
+                    d.ptr2 = W(0);
+                    d.rows = 1;
+                    d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
                 } else if (is_gemv(o.op)) {
                     if (d.rows == 0 && d.cols == 0) continue;  // a K-split slice with no columns here
                     d.ptr1 = d.ptr3;   // the weight's row-scale plane (generic binding parked it in ptr3)
@@ -942,8 +1003,6 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         }
                         if (!wr || wr->experts < 2 || !wr->expert_w_stride || !wr->expert_s_stride)
                             return fail("layer " + std::to_string(l.layer) + ": " + role + " has no per-expert slabs");
-                        if (o.op == vm::GemvIqPacked)
-                            return fail(role + ": expert-indexed GemvIqPacked is refused by the VM kernels");
                         vm::VjExpertGemvDesc ed{};
                         ed.ids = R(2);
                         ed.x_scales = R(1);
@@ -1171,8 +1230,17 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             std::memcpy(&ka[i * kKernargBytes + 12], &opt_.cache_policy, 4);
             std::memcpy(&ka[i * kKernargBytes + 16], &st, 8);
             uint64_t ko = 0;
-            const char* kn = vmplan::kernel_name(plan_.launches[i].kernel);
-            if (!be_->kernel(rank, kn, &ko, &uw)) return fail(std::string("kernel ") + kn + ": " + uw);
+            std::string kn = vmplan::kernel_name(plan_.launches[i].kernel);
+            if (plan_.launches[i].kernel == vmplan::Kernel::MoeIq) {  // vj_vm_moe_iq_<ggml type of the bound tensor>
+                uint32_t ty = 0;
+                for (const auto& sp : side_ptrs)
+                    if (sp.op == range[i].first && sp.field == 0)
+                        std::memcpy(&ty, side.data() + sp.off + offsetof(vm::IqGemvDesc, type), 4);
+                vmmath::IqDims dims{};
+                if (!vmmath::iq_dims(ty, dims)) ty = 18;  // no slice on this rank: any variant returns at rows == 0
+                kn += "_" + std::to_string(ty);
+            }
+            if (!be_->kernel(rank, kn, &ko, &uw)) return fail("kernel " + kn + ": " + uw);
             s.launches.push_back({ko, s.kernargs + i * kKernargBytes, opt_.workgroups * 256u, 256, 0});
         }
         s.kernarg_host = ka;
@@ -1757,6 +1825,12 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
     // in 7 of 9 kernels, which the runtime's zero-spill preflight refuses).
     const std::string vm_obj = kfd::resolve_hsaco_dir(hsaco_dir) + "/vj_universal_vm_nolicm.hsaco";
     if (!b->dev_.load_code_object(vm_obj, &e)) return fail("loading " + vm_obj + ": " + e);
+    // routed IQ experts (Kernel::MoeIq): their per-type kernels are a second gated object, loaded when built
+    const std::string iq_obj = kfd::resolve_hsaco_dir(hsaco_dir) + "/vj_vm_moe_iq.hsaco";
+    if (std::FILE* f = std::fopen(iq_obj.c_str(), "rb")) {
+        std::fclose(f);
+        if (!b->dev_.load_code_object(iq_obj, &e)) return fail("loading " + iq_obj + ": " + e);
+    }
     b->n_ = ranks;
     return b;
 }

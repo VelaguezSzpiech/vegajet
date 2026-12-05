@@ -443,13 +443,15 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
         placement("qwen4exp", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
         // core/vm_lower_qwen4exp: per layer the mixer launch (+ FFN-site HC pre), two Aux FP32 routers (routed +
-        // shared-expert gate), the expert launch; plus the head. Flash-Next's routed experts settle on VJ_IQ_PACKED,
-        // whose expert-indexed GEMV the VM kernels do not run yet: that is the one named gap.
-        check(plan.dispatches() == 4 * 48 + 1, "qwen4exp: 193 launches per token", plan.summary());
-        const bool iq_gap_only = plan.missing.size() == 1 &&
-                                 plan.missing[0].capability.find("GemvIqPacked") != std::string::npos;
+        // shared-expert gate), the router + shared-expert launch, the IQ experts' gate / up / silu-mul / down
+        // (MoeIq, MoeIq, Aux, MoeIq: Flash-Next's routed experts stay bit-exact VJ_IQ_PACKED) and the combine
+        // launch; plus the head
+        check(ex->formats().expert == vegajet::quant::NativeFormat::VJ_IQ_PACKED, "Flash-Next's IQ experts stay VJ_IQ_PACKED",
+              vegajet::quant::native_format_name(ex->formats().expert));
+        check(plan.dispatches() == 9 * 48 + 1, "qwen4exp IQ experts: 433 launches per token", plan.summary());
+        const bool iq_gap_only = false;
         check(plan.complete() || iq_gap_only,
-              "every qwen4exp op (GDN conv + delta, gated GQA, gated HC, PLE) has a VM opcode; IQ experts the only gap",
+              "every qwen4exp op (GDN conv + delta, gated GQA, gated HC, PLE, IQ experts) has a VM opcode",
               plan.summary());
         std::printf("  qwen4exp VM plan: %s\n", plan.summary().c_str());
         // The only drafter on disk is DeepSeek's: discovery must read it and refuse to pair it with Flash-Next.

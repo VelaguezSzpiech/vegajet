@@ -23,7 +23,9 @@
 
 namespace vegajet::vmplan {
 
-enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2, Gdn = 3, Mla = 4, Qsa = 5, Index = 6, FfnIq = 7, Engram = 8 };
+// MoeIq: one expert-indexed GemvIqPacked per launch (ops/kernels/vj_vm_moe_iq.hip); kernel_name() is the family stem
+// and the engine appends the bound tensor's GGML type (vj_vm_moe_iq_18 for IQ3_XXS).
+enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2, Gdn = 3, Mla = 4, Qsa = 5, Index = 6, FfnIq = 7, Engram = 8, MoeIq = 9 };
 const char* kernel_name(Kernel k);
 
 // Opcodes each VM kernel dispatches (mirrors the switch in vj_universal_vm.hip).

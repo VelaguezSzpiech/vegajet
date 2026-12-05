@@ -265,3 +265,11 @@ vj_q4x_hc_rmsq tiled
 vj_q4x_hc_down stream
 vj_q4x_hc_post tiled
 vj_vm_engram_block tiled
+
+# expert-indexed GemvIqPacked, one per GGML IQ type (ops/kernels/vj_vm_moe_iq.hip)
+vj_vm_moe_iq_16 stream 64
+vj_vm_moe_iq_18 stream 64
+vj_vm_moe_iq_20 stream
+vj_vm_moe_iq_22 stream 64
+vj_vm_moe_iq_23 stream 52
+vj_vm_moe_iq_42 stream

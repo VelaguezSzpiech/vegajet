@@ -188,8 +188,10 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
             need("a non-MoE FFN in the gated hyper-connection family", li);
             continue;
         }
-        if (eg == vm::GemvIqPacked) need("expert-indexed GemvIqPacked (VJ_IQ_PACKED routed experts) in the VM kernels", li);
-        const Kernel fk = eg == vm::GemvIqPacked ? Kernel::FfnIq : Kernel::Ffn;
+        // Routed experts kept lossless at their disk bits (VJ_IQ_PACKED): FP32 activations through per-type MoeIq
+        // launches (gate, up, Aux silu-mul, down) between the router / shared-expert launch and the combine launch.
+        const bool iq = eg == vm::GemvIqPacked;
+        const Kernel fk = Kernel::Ffn;
         B rg(Kernel::Aux, li);
         rg.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fcur"}});
         push(rg);
@@ -203,6 +205,37 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
             f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::MoeRouterTopK, kSharedGateRole, "!sid,sw<sgl"}});
         else
             f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}});
+        if (iq) {
+            if (shexp) {
+                f2.phase({{vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<fcq,fcs"},
+                          {vm::GemvQ8Dp4a, "ffn_up_shexp.weight", "xu<fcq,fcs"}});
+                f2.phase({{vm::ActMulQ8, "", "xq,xs<xg,xu"}});
+                f2.phase({{vm::GemvQ8Dp4a, "ffn_down_shexp.weight", "sd<xq,xs"}});
+            }
+            push(f2);
+            B gi(Kernel::MoeIq, li), ui(Kernel::MoeIq, li), am(Kernel::Aux, li), di(Kernel::MoeIq, li);
+            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<fcur,ids"}});
+            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<fcur,ids"}});
+            am.phase({{vm::ActMulF32, "", "ea<eg,eu"}});
+            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids"}});
+            push(gi);
+            push(ui);
+            push(am);
+            push(di);
+            B fc(Kernel::Ffn, li);
+            if (shexp && shgate) {
+                fc.phase({{vm::MoeExpertCombine, "", "fr<ed,wt"}});
+                fc.phase({{vm::MoeExpertCombine, "", "fo<sd,sw,fr"}});
+            } else if (shexp) {
+                fc.phase({{vm::MoeExpertCombine, "", "fo<ed,wt,sd"}});
+            } else {
+                fc.phase({{vm::MoeExpertCombine, "", "fo<ed,wt"}});
+            }
+            if (tp > 1) fc.phase({{vm::ArTile, "", "fo<fo"}});
+            hc_post(fc, "f", "fo", fused_hc);
+            push(fc);
+            continue;
+        }
         if (shexp) {
             f2.phase({{eg, "ffn_gate_exps.weight", "eg<fcq,fcs,ids"},
                       {eg, "ffn_up_exps.weight", "eu<fcq,fcs,ids"},

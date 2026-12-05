@@ -187,9 +187,12 @@ void hybrid_families_plan() {
               "GDN layers use the GDN block, gated GQA the attention block, the router its own Aux launch");
         well_formed(p, "hybrid");
         const auto iq = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
-        check(std::any_of(iq.missing.begin(), iq.missing.end(),
-                          [](const vmplan::Missing& m) { return m.capability.find("GemvIqPacked") != std::string::npos; }),
-              "IQ-packed routed experts are a named gap (no expert-indexed GemvIqPacked in the VM kernels)", iq.summary());
+        size_t moe_iq = 0;
+        for (const auto& l : iq.launches) moe_iq += l.kernel == vmplan::Kernel::MoeIq;
+        check(std::none_of(iq.missing.begin(), iq.missing.end(),
+                           [](const vmplan::Missing& m) { return m.capability.find("GemvIqPacked") != std::string::npos; }) &&
+                  moe_iq == 3ull * 8,
+              "IQ-packed routed experts lower to three MoeIq launches per MoE layer (gate, up, down)", iq.summary());
     }
     d.tensors.push_back({"blk.1.ple_key.weight", {}, true});
     d.tensors.push_back({"blk.1.ple_conv1d.weight", {}, true});

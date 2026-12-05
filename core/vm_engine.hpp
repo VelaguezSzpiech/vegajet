@@ -108,6 +108,11 @@ struct WeightRec {
     // routed experts: the image holds every expert's slab plane by plane; bytes of one slab in plane 0 / plane 1
     uint32_t experts = 1;
     uint64_t expert_w_stride = 0, expert_s_stride = 0;
+    // VJ_IQ_PACKED projections: the GGML disk type and the scale / sign / index planes (expert 0's slab of each),
+    // with the bytes of one expert slab per plane (GemvIqPacked, IqGemvDesc / VjExpertIqGemvDesc)
+    uint32_t disk_type = 0;
+    bool iq = false;
+    uint64_t iq_plane[3] = {0, 0, 0}, iq_stride[3] = {0, 0, 0};
 };
 
 struct RankState {
