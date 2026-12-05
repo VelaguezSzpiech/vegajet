@@ -185,6 +185,8 @@ vj_dflash2_vocab_topk16_kernel tiled
 vj_vm_attn_block tiled
 vj_vm_ffn_block tiled
 vj_vm_aux_block tiled
+vj_vm_gdn_block tiled
+vj_vm_mla_block tiled
 
 # Sealed Q8_0/Q4_0 Split-KV FlashDecoding pair (ops/kernels/vj_flash_decode_splitkv.hiph;
 # host contract: ops/flash_decode_splitkv_launch.hpp).

@@ -277,7 +277,37 @@ void test_crossover_and_lossy() {
 
 }  // namespace
 
+// Owner ruling: native 2-bit sources (IQ2_XXS, IQ2_XS, IQ2_S, Q2_K, Q2_0) take VJ_Q2_DOT8 without the lossy
+// opt-in; a >= 3-bit source (IQ3_XXS here) still needs allow_lossy_requant to drop to it.
+void test_native_two_bit_tier() {
+    constexpr uint32_t kIQ2_S = 22, kIQ3_XXS = 18;
+    {
+        const auto ts = moe_tensors(kIQ2_S);
+        const Footprint f = footprint(ts);
+        check(f.q2 < f.iq, "IQ2_S (2.5625 bpw) is larger than VJ_Q2_DOT8 (2.5) for the fixture");
+        FormatDecision d;
+        Refusal r;
+        const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q2, 1.0, FormatPolicy{}, &d, &r);
+        check(ok && d.expert == NativeFormat::VJ_Q2_DOT8 && !contains(d.expert_note, "lossy, opted in"),
+              "IQ2_S experts take VJ_Q2_DOT8 by default when only it fits", ok ? d.expert_note : r.describe());
+    }
+    {
+        const auto ts = moe_tensors(kIQ3_XXS);
+        const Footprint f = footprint(ts);
+        FormatDecision d;
+        Refusal r;
+        bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q2, 1.0, FormatPolicy{}, &d, &r);
+        check(!ok && contains(r.reason, "allow_lossy_requant is off"), "IQ3_XXS experts never drop to Q2 by default",
+              ok ? d.expert_note : r.reason);
+        FormatPolicy lossy;
+        lossy.allow_lossy_requant = true;
+        ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q2, 1.0, lossy, &d, &r);
+        check(ok && d.expert == NativeFormat::VJ_Q2_DOT8, "with the opt-in IQ3_XXS takes Q2", ok ? d.expert_note : r.describe());
+    }
+}
+
 int main() {
+    test_native_two_bit_tier();
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     test_footprints_order();
     test_chain();

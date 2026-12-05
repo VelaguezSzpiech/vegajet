@@ -10,8 +10,12 @@ static_assert(sizeof(VjVmOpDesc)==64 && alignof(VjVmOpDesc)==64,"VM descriptor A
 static_assert(offsetof(VjVmOpDesc,ptr0)==16 && offsetof(VjVmOpDesc,aux0)==56,"VM descriptor offsets");
 static_assert(std::is_standard_layout<VjVmOpDesc>::value,"VM descriptor must be standard layout");
 
-enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,FlashDecodeGqa=5,GridBarrier=6,GemvQ4Dot8=7,MoeRouterTopK=8,ActMulQ8=9,MoeExpertCombine=10,RmsF32=11,PagedKvStore=12,GatedDelta=13,LatentAttention=14,ResidualAddF32=15,QuantizeF32=16,GemvF32=17,ActMulF32=18,MoeGateUpF32=19,MoeDownF32=20,ConvertF32ToF16=21,GemvQ3Dot8=22,GemvQ2Dot8=23 };
-enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7 };
+enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,FlashDecodeGqa=5,GridBarrier=6,GemvQ4Dot8=7,MoeRouterTopK=8,ActMulQ8=9,MoeExpertCombine=10,RmsF32=11,PagedKvStore=12,GatedDelta=13,LatentAttention=14,ResidualAddF32=15,QuantizeF32=16,GemvF32=17,ActMulF32=18,MoeGateUpF32=19,MoeDownF32=20,ConvertF32ToF16=21,GemvQ3Dot8=22,GemvQ2Dot8=23,
+                     // model-family ops (ops/kernels/vj_vm_math.hpp); append-only like OpKind
+                     HcNorm=24,HcActScale=25,HcReduce=26,HcPost=27,GdnConv=28,GdnDelta=29,GatedNorm=30,MlaAbsorb=31,
+                     IndexerScore=32,IndexerTopK=33,KPool=34,PleGate=35,PleConv=36,GemvIqPacked=37 };
+enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
+                 HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
 struct alignas(16) VjVmLaunchDesc { uint32_t num_ops,cache_policy,flags,reserved; };
 static_assert(sizeof(VjVmLaunchDesc)==16,"VM launch ABI");
@@ -116,6 +120,48 @@ static_assert(std::is_trivially_copyable<MoeF32Desc>::value,"routed FP32 descrip
 // scales per 32; GeGluActivation chooses tanh-approximate GELU, otherwise SiLU.
 // MoeExpertCombine: ptr0 already gathered expert outputs FP32 [rows,aux0,cols],
 // ptr2 weights FP32 [rows,aux0], ptr3 FP32 output [rows,cols]. ptr1 reserved.
+
+// ---- model-family descriptors (opcodes 24..37) ----------------------------------------------------------------------
+// HcNorm: ptr0 x [rows=hc, cols=d], ptr1 gamma [hc, d], ptr2 out; per-stream RMS * gamma. HcFlat: one RMS over the
+//   whole rows*cols vector and no gamma (iHC; ptr1 ignored).
+// HcActScale: ptr0 in, ptr1 out, cols = n, aux0 = hc: y = silu(x / hc).
+// HcReduce: ptr0 x [hc, d], ptr2 out [d]; gated: ptr1 gate [hc, d], out = mean_c x * sigmoid(gate);
+//   HcIndependent: ptr1 mixes [2 hc], ptr3 base [2 hc], ptr4 scale [2], eps = hc epsilon, out = sum_c x * pre_c.
+// HcPost: ptr0 residual [hc, d] in/out, ptr1 block output [d]; gated: ptr2 inject [hc], w_c = 2 sigmoid(inject_c/hc);
+//   HcIndependent: ptr2 mixes, ptr3 base, ptr4 scale, eps, aux0 = float bits of the magnitude.
+// GdnConv: ptr0 x [rows=channels], ptr1 w [channels, cols=K] FP32, ptr2 state [channels, K-1] oldest first (shifted
+//   in place), ptr3 out = silu(conv).
+// GatedNorm: ptr0 x [rows, cols], ptr1 w [cols], ptr2 z [rows, cols], ptr3 out; rms(x) * w * act(z), act = silu with
+//   SiluGate else sigmoid. GateOnly: out = x * sigmoid(z) (no norm; the hy_v4 gated-MLA gate).
+// MlaAbsorb: ptr0 q [H, stride], ptr1 wk_b [H, kv_lora, nope] (FP32, or FP16 with F16Weights), ptr2 out [H, kv_lora];
+//   rows = H, cols = kv_lora, aux0 = nope | stride << 16.
+// FlashDecodeGqa / LatentAttention: optional ptr1 -> AttnMaskDesc (sliding window, attention sinks, indexer block
+//   selection). ptr1 == 0 keeps full causal attention.
+struct AttnMaskDesc { uint64_t sinks, sel; uint32_t window, ratio; };
+static_assert(sizeof(AttnMaskDesc)==24 && offsetof(AttnMaskDesc,window)==16,"attention mask descriptor ABI");
+// GdnDelta: one token, all v-heads. conv = convolved [q | k | v] row; state [nv, dv, dk]; out [nv, dv].
+struct GdnDesc { uint64_t conv,alpha,beta,dt_bias,a,state,out; uint32_t nk,nv,dk,dv; float eps; uint32_t reserved; };
+static_assert(sizeof(GdnDesc)==80 && offsetof(GdnDesc,nk)==56 && offsetof(GdnDesc,eps)==72,"GDN descriptor ABI");
+// IndexerScore: scores[b] = scale * sum_h w_h relu(q_h . keys[b]) (w == 0 -> 1) for b < blocks.
+// IndexerTopK (one workgroup): sel bit b = 1 for the `keep` best complete blocks (score desc, index asc) and for the
+//   tail block when `tail` is set; sel has ceil(blocks / 32) words.
+// KPool: block `block`: mean of the `ratio` raw keys from token block*ratio, RMS-normed with norm_w (eps), split-half
+//   RoPE on the first rot_dim dims at position block*ratio using inv_freq [rot_dim/2]; written to keys[block].
+struct IndexerDesc {
+    uint64_t q,keys,weights,scores,sel,raw_keys,norm_w,inv_freq;
+    uint32_t heads,dim,blocks,keep,tail,ratio,block,rot_dim;
+    float scale,eps;
+};
+static_assert(sizeof(IndexerDesc)==104 && offsetof(IndexerDesc,heads)==64 && offsetof(IndexerDesc,scale)==96,
+              "indexer descriptor ABI");
+// PleGate: ptr0 key [hc, d], ptr1 hidden [hc, d], ptr2 value [d], ptr3 norm weights [2, hc, d] (key then query),
+//   ptr4 gated out [hc, d]; rows = hc, cols = d, eps.
+// PleConv: ptr0 normalized [rows=channels], ptr1 w [channels, cols=K], ptr2 history [channels, (K-1)*dil] oldest
+//   first (shifted), ptr3 gated [channels], ptr4 hidden in/out: hidden += gated + silu(conv); aux0 = dil.
+// GemvIqPacked: ptr0 -> IqGemvDesc. y[r] = sum_k w[r][k] x[k] with w decoded from the VJ_IQ_PACKED planes of GGML
+//   type `type` (16 IQ2_XXS, 18 IQ3_XXS, 20 IQ4_NL, 22 IQ2_S, 23 IQ4_XS, 42 Q2_0); any other type sets status.
+struct IqGemvDesc { uint64_t scale_plane,sign_plane,index_plane,x,y; uint32_t rows,cols,type,reserved; };
+static_assert(sizeof(IqGemvDesc)==56 && offsetof(IqGemvDesc,rows)==40,"IQ GEMV descriptor ABI");
 } // namespace vegajet::vm
 
 // RmsF32: rows vectors of cols FP32. ptr0=input, ptr1=norm[cols], ptr2=output.

@@ -63,3 +63,19 @@ target_link_libraries(test_spec_discovery PRIVATE vegajet_models vegajet_core Th
 target_compile_options(test_spec_discovery PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_spec_discovery COMMAND test_spec_discovery)
 set_tests_properties(test_spec_discovery PROPERTIES TIMEOUT 120)
+
+# The universal VM super-kernels are registered by the top-level CMakeLists as vj_universal_vm (plain -O3, gated).
+# The directive's build of them adds -mllvm -disable-machine-licm; the top-level file is not edited from a lane, so
+# that variant is a second gated object here. Both must pass vj_hsaco_gate (tiled: VGPR <= 64, 0 B spill) and
+# vj_isa_scan (lds_dword == 0).
+if(NOT VEGAJET_CPU_ONLY)
+    vj_add_hsaco(vj_universal_vm_nolicm ops/kernels/vj_universal_vm.hip -mllvm -disable-machine-licm)
+endif()
+
+# CPU oracle for the VM model-family math (ops/kernels/vj_vm_math.hpp, shared with the gfx906 kernel).
+add_executable(test_vm_ops ${PROJECT_SOURCE_DIR}/tests/test_vm_ops.cpp)
+target_include_directories(test_vm_ops PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(test_vm_ops PRIVATE vegajet_core Threads::Threads)
+target_compile_options(test_vm_ops PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_vm_ops COMMAND test_vm_ops)
+set_tests_properties(test_vm_ops PROPERTIES TIMEOUT 120)

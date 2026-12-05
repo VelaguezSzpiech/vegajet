@@ -117,6 +117,24 @@ const char* role_op(quant::TensorRole role, quant::NativeFormat fmt) {
     return "none";
 }
 
+namespace {
+// Owner ruling (2026-12-05): the native 2-bit tier may target VJ_Q2_DOT8 (2.5 bpw) without allow_lossy_requant;
+// the crossover law still decides whether it is taken. The ruling names IQ2_XXS (2.0625 bpw), IQ2_XS (2.3125),
+// IQ2_S (2.5625), Q2_K and Q2_0 (2.25) under a "<= 2.60 bpw" threshold; Q2_K is 2.625 bpw, so the named list is
+// what is implemented, and every >= 3-bit source still needs the opt-in to drop to VJ_Q2_DOT8.
+bool native_two_bit_source(uint32_t ggml_type) {
+    switch (ggml_type) {
+        case 10:  // Q2_K
+        case 16:  // IQ2_XXS
+        case 17:  // IQ2_XS
+        case 22:  // IQ2_S
+        case 42:  // Q2_0
+            return true;
+        default:
+            return false;
+    }
+}
+}  // namespace
 bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
                     uint64_t vram_budget_per_gpu, double shard_fraction, FormatDecision* out,
                     Refusal* first) {
@@ -256,7 +274,7 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
             for (int c = 0; c < kCand; ++c) {
                 const uint64_t b = tensor_bytes(cand_fmt[c], t.disk_type, r, cols);
                 cand_s[c] += static_cast<double>(b) / (format_bw_gbs(policy, cand_fmt[c], t.disk_type) * 1e9);
-                if (src_bpw > 0.0 && c != kIq && native_bpw(cand_fmt[c]) < src_bpw && !cand_lossy[c]) {
+                if (src_bpw > 0.0 && c != kIq && native_bpw(cand_fmt[c]) < src_bpw && !(c == kQ2 && native_two_bit_source(t.disk_type)) && !cand_lossy[c]) {
                     cand_lossy[c] = true;
                     cand_lossy_tensor[c] = t.name;
                 }

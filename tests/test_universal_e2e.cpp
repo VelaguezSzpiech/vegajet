@@ -435,7 +435,8 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
         placement("qwen4exp", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
         check(plan.dispatches() == 2 * 48 + 2 && plan.within_budget(), "qwen4exp: 98 launches per token", plan.summary());
-        check(!plan.complete(), "qwen4exp's missing VM opcodes are named, not hidden");
+        check(plan.complete(), "every qwen4exp op (GDN conv + delta, QSA, gated HC, PLE, IQ experts) has a VM opcode",
+              plan.summary());
         std::printf("  qwen4exp VM plan: %s\n", plan.summary().c_str());
         // The only drafter on disk is DeepSeek's: discovery must read it and refuse to pair it with Flash-Next.
         const auto dpaths = materialise("dflash_for_q4exp", load_manifest("dflash_dsv41", nullptr));
@@ -498,7 +499,8 @@ void hy4(const vegajet::hw::Profile& prof) {
         placement("hy4", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
         check(plan.dispatches() == 2 * 42 + 2 && plan.within_budget(), "hy4: 86 launches per token", plan.summary());
-        check(!plan.complete(), "hy4's missing VM opcodes are named, not hidden");
+        check(plan.missing.size() == 2, "hy4: only kpool pooling and Engram injection (no reference graph on disk) remain",
+              plan.summary());
         std::printf("  hy4 VM plan: %s\n", plan.summary().c_str());
     }
     // Per-head MLA matrices: with room on one card, the dense footprint is every head of every attn_k_b / attn_v_b.

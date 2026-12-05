@@ -13,24 +13,40 @@ const char* kernel_name(Kernel k) {
         case Kernel::Attn: return "vj_vm_attn_block";
         case Kernel::Ffn: return "vj_vm_ffn_block";
         case Kernel::Aux: return "vj_vm_aux_block";
+        case Kernel::Gdn: return "vj_vm_gdn_block";
+        case Kernel::Mla: return "vj_vm_mla_block";
     }
     return "?";
 }
 
 const std::vector<Opcode>& kernel_opcodes(Kernel k) {
-    static const std::vector<Opcode> attn = {vm::ArResRmsQ8,     vm::GemvQ8Dp4a,   vm::GemvQ4A8,
-                                             vm::QkNormRopeKv,   vm::FlashDecodeGqa, vm::PagedKvStore,
-                                             vm::GatedDelta,     vm::LatentAttention, vm::GridBarrier};
-    static const std::vector<Opcode> ffn = {vm::ArResRmsQ8, vm::GemvQ4A8,       vm::GemvQ4Dot8,      vm::GemvQ8Dp4a,
-                                            vm::MoeRouterTopK, vm::ActMulQ8,     vm::MoeExpertCombine, vm::GridBarrier};
-    static const std::vector<Opcode> aux = {vm::RmsF32,      vm::ResidualAddF32, vm::ActMulF32,   vm::ConvertF32ToF16,
-                                            vm::QuantizeF32, vm::GemvF32,        vm::PagedKvStore, vm::MoeGateUpF32,
-                                            vm::MoeDownF32,  vm::LatentAttention, vm::GatedDelta, vm::MoeExpertCombine,
+    // Every block kernel built on VJ_VM_LOOP_BEGIN runs GridBarrier, ArResRmsQ8 and the shared hc_op group
+    // (HcNorm, HcActScale, HcReduce, HcPost, QuantizeF32); the rest is the kernel's own switch.
+    static const std::vector<Opcode> attn = {vm::GridBarrier, vm::ArResRmsQ8,   vm::HcNorm,         vm::HcActScale,
+                                             vm::HcReduce,    vm::HcPost,       vm::QuantizeF32,    vm::GemvQ8Dp4a,
+                                             vm::QkNormRopeKv, vm::FlashDecodeGqa, vm::PagedKvStore,
+                                             vm::GatedNorm,   vm::IndexerScore, vm::IndexerTopK,    vm::KPool};
+    static const std::vector<Opcode> gdn = {vm::GridBarrier, vm::ArResRmsQ8,  vm::HcNorm,     vm::HcActScale, vm::HcReduce,
+                                            vm::HcPost,      vm::QuantizeF32, vm::GemvQ8Dp4a, vm::GdnConv,    vm::GdnDelta,
+                                            vm::GatedDelta,  vm::GatedNorm,   vm::PleGate,    vm::PleConv};
+    static const std::vector<Opcode> mla = {vm::GridBarrier,  vm::ArResRmsQ8,   vm::HcNorm,          vm::HcActScale,
+                                            vm::HcReduce,     vm::HcPost,       vm::QuantizeF32,     vm::GemvQ8Dp4a,
+                                            vm::QkNormRopeKv, vm::MlaAbsorb,    vm::LatentAttention, vm::PagedKvStore,
+                                            vm::GatedNorm,    vm::IndexerScore, vm::IndexerTopK};
+    static const std::vector<Opcode> ffn = {vm::GridBarrier,  vm::ArResRmsQ8,    vm::HcNorm,      vm::HcActScale,
+                                            vm::HcReduce,     vm::HcPost,        vm::QuantizeF32, vm::GemvQ4A8,
+                                            vm::GemvQ4Dot8,   vm::GemvQ8Dp4a,    vm::GemvQ3Dot8,  vm::GemvQ2Dot8,
+                                            vm::GemvIqPacked, vm::MoeRouterTopK, vm::ActMulQ8,    vm::MoeExpertCombine};
+    static const std::vector<Opcode> aux = {vm::RmsF32,      vm::ResidualAddF32,  vm::ActMulF32,    vm::ConvertF32ToF16,
+                                            vm::QuantizeF32, vm::GemvF32,         vm::PagedKvStore, vm::MoeGateUpF32,
+                                            vm::MoeDownF32,  vm::LatentAttention, vm::GatedDelta,   vm::MoeExpertCombine,
                                             vm::GridBarrier};
     switch (k) {
         case Kernel::Attn: return attn;
         case Kernel::Ffn: return ffn;
         case Kernel::Aux: return aux;
+        case Kernel::Gdn: return gdn;
+        case Kernel::Mla: return mla;
     }
     return aux;
 }
@@ -48,7 +64,7 @@ std::string TokenPlan::summary() const {
     std::string s = std::to_string(dispatches()) + " launches for " + std::to_string(n_layers) + " layers (" +
                     (within_budget() ? "within" : "over") + " the 2.5 x n_layers budget)";
     if (missing.empty()) return s + "; every op has an opcode";
-    s += "; missing opcodes:";
+    s += "; missing:";
     for (const auto& m : missing)
         s += " [" + m.capability + (m.layers.empty() ? "" : " on " + std::to_string(m.layers.size()) + " layer(s)") + "]";
     return s;
@@ -73,11 +89,11 @@ const char* opcode_label(Opcode op) {
         case vm::GemvQ4Dot8: return "GemvQ4Dot8";
         case vm::GemvQ4A8: return "GemvQ4A8";
         case vm::GemvQ8Dp4a: return "GemvQ8Dp4a";
+        case vm::GemvIqPacked: return "GemvIqPacked";
         default: return "opcode";
     }
 }
 
-// Expert GEMV opcode for a settled format; Opcode(0) when the VM has none.
 Opcode expert_gemv(quant::NativeFormat f) {
     switch (f) {
         case quant::NativeFormat::VJ_Q4_DOT8: return vm::GemvQ4Dot8;
@@ -85,9 +101,37 @@ Opcode expert_gemv(quant::NativeFormat f) {
         case quant::NativeFormat::VJ_Q8_DP4A: return vm::GemvQ8Dp4a;
         case quant::NativeFormat::VJ_Q3_DOT8: return vm::GemvQ3Dot8;
         case quant::NativeFormat::VJ_Q2_DOT8: return vm::GemvQ2Dot8;
-        case quant::NativeFormat::VJ_IQ_PACKED: return Opcode(0);
+        case quant::NativeFormat::VJ_IQ_PACKED: return vm::GemvIqPacked;
     }
     return Opcode(0);
+}
+
+bool has_tensor(const blueprint::Description& d, const std::string& needle) {
+    return std::any_of(d.tensors.begin(), d.tensors.end(),
+                       [&](const blueprint::TensorSpec& t) { return t.name.find(needle) != std::string::npos; });
+}
+
+// Hyper-connection pre-mix: gated (a low-rank gate, hc_rank > 0; reference qwen4exp build_hc_mix) or independent
+// (iHC, no low rank; reference hy_v4 build_hc_pre).
+void hc_pre(Builder& b, const blueprint::Description& d) {
+    if (d.dims.hc_streams <= 1) return;
+    if (d.dims.hc_rank) {
+        b.phase({vm::HcNorm});
+        b.phase({vm::QuantizeF32});
+        b.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // W_down -> low rank; W_inject -> hc
+        b.phase({vm::HcActScale});
+        b.phase({vm::QuantizeF32});
+        b.phase({vm::GemvQ8Dp4a});  // W_up -> gate
+        b.phase({vm::HcReduce});
+    } else {
+        b.phase({vm::HcNorm});  // HcFlat
+        b.phase({vm::QuantizeF32});
+        b.phase({vm::GemvQ8Dp4a});  // W_fn -> 2 hc mixes
+        b.phase({vm::HcReduce});
+    }
+}
+void hc_post(Builder& b, const blueprint::Description& d) {
+    if (d.dims.hc_streams > 1) b.phase({vm::HcPost});
 }
 
 }  // namespace
@@ -106,84 +150,123 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         for (Opcode op : l.ops)
             if (!kernel_runs(l.kernel, op))
                 need(std::string(kernel_name(l.kernel)) + " has no " + opcode_label(op) + " (VM opcode " +
-                         std::to_string(op) + ")", l.layer);
+                         std::to_string(op) + ")",
+                     l.layer);
     };
+    // Table injection: the qwen4exp PLE form (ple_key / ple_value / ple_conv1d; reference build_ple) is implemented.
+    // An Engram table without that structure has no reference graph on disk, so it is reported, not guessed.
+    const bool ple_form = has_tensor(d, ".ple_key.") && has_tensor(d, ".ple_conv1d.");
 
-    // Embedding: one aux launch (row gather + FP32 convert); token embedding gather itself is a host-side copy of
-    // one row, so the device op is the residual initialisation.
-    {
+    {  // embedding: the row gather is a host copy; the device op initialises the residual
         Builder b(Kernel::Aux, -1);
         b.phase({vm::ConvertF32ToF16});
         p.launches.push_back(b.l);
     }
-    if (d.dims.hc_streams > 1) need("hyper-connection stream mix (" + std::to_string(d.dims.hc_streams) + " streams)", -1);
     const Opcode eg = expert_gemv(expert_fmt);
     for (uint32_t L = 0; L < d.dims.n_layers; ++L) {
         const int32_t li = static_cast<int32_t>(L);
-        // ---- Block A: token mixer
-        Builder a(Kernel::Attn, li);
-        switch (d.mixer[L]) {
+        const bool table = std::find(d.table_layers.begin(), d.table_layers.end(), L) != d.table_layers.end();
+        const bool sparse = !d.sparse_indexer.empty() && d.sparse_indexer[L];
+        // ---- Block A: token mixer, one kernel per mixer family
+        const blueprint::Mixer mx = d.mixer[L];
+        Builder a(mx == blueprint::Mixer::Gdn ? Kernel::Gdn : (mx == blueprint::Mixer::Mla ? Kernel::Mla : Kernel::Attn), li);
+        if (table) {
+            if (ple_form) {
+                a.phase({vm::QuantizeF32});
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // ple_key, ple_value of the gathered rows
+                a.phase({vm::PleGate});
+                a.phase({vm::HcNorm});  // ple_norm_conv
+                a.phase({vm::PleConv});
+            } else {
+                need("n-gram table injection without the ple_key / ple_conv1d structure (no reference graph on disk)", li);
+            }
+        }
+        hc_pre(a, d);
+        switch (mx) {
             case blueprint::Mixer::Gqa:
             case blueprint::Mixer::Swa:
-                a.phase({vm::ArResRmsQ8});                                   // producer-fused Q8_1 activation
-                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});    // Q, K, V
+                a.phase({vm::ArResRmsQ8});
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // Q, K, V, gate
                 a.phase({vm::QkNormRopeKv});
                 a.phase({vm::PagedKvStore});
-                a.phase({vm::FlashDecodeGqa});
-                a.phase({vm::GemvQ8Dp4a});                                   // output projection
+                if (sparse) {
+                    if (d.dims.idx_kpool) {
+                        need("kpool indexer key pooling (no reference graph on disk)", li);
+                    } else {
+                        a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // indexer q_proj, k_proj
+                        a.phase({vm::QkNormRopeKv});                // indexer q norm + rope
+                        a.phase({vm::KPool});                       // the block the new key completes
+                        a.phase({vm::IndexerScore});
+                        a.phase({vm::IndexerTopK});
+                    }
+                }
+                a.phase({vm::FlashDecodeGqa});  // window / sinks / block selection via AttnMaskDesc
+                a.phase({vm::GatedNorm});       // GateOnly: sigmoid output gate
+                a.phase({vm::QuantizeF32});
+                a.phase({vm::GemvQ8Dp4a});  // output projection
                 break;
             case blueprint::Mixer::Gdn:
                 a.phase({vm::ArResRmsQ8});
-                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});                   // qkv, gate
-                a.phase({vm::GatedDelta});
-                a.phase({vm::GemvQ8Dp4a});                                   // ssm_out
-                need("GDN short convolution (ssm_conv1d)", li);
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // qkv, z, alpha, beta
+                a.phase({vm::GdnConv});
+                a.phase({vm::GdnDelta});
+                a.phase({vm::GatedNorm});
+                a.phase({vm::QuantizeF32});
+                a.phase({vm::GemvQ8Dp4a});  // ssm_out
                 break;
             case blueprint::Mixer::Mla:
                 a.phase({vm::ArResRmsQ8});
-                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});                   // q_a, kv_a_mqa
-                a.phase({vm::GemvQ8Dp4a});                                   // q_b (after the q-LoRA norm)
-                a.phase({vm::LatentAttention});
-                a.phase({vm::GemvQ8Dp4a});                                   // output projection
-                if (d.dims.q_lora) need("MLA q-LoRA / kv-LoRA RMS norm inside the attention block", li);
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // q_a, kv_a_mqa, gate
+                a.phase({vm::HcNorm});                                     // q_a / kv_a RMS norms (1-row gamma)
+                a.phase({vm::QuantizeF32});
+                a.phase({vm::GemvQ8Dp4a});    // q_b
+                a.phase({vm::QkNormRopeKv});  // SkipRms: RoPE on q_pe / k_pe
+                a.phase({vm::MlaAbsorb, vm::PagedKvStore});
+                if (sparse) {
+                    if (d.dims.idx_kpool) {
+                        need("kpool indexer key pooling (no reference graph on disk)", li);
+                    } else {
+                        a.phase({vm::GemvQ8Dp4a});
+                        a.phase({vm::IndexerScore});
+                        a.phase({vm::IndexerTopK});
+                    }
+                }
+                a.phase({vm::LatentAttention});  // per-head v_b; window / sinks via AttnMaskDesc
+                a.phase({vm::GatedNorm});        // GateOnly
+                a.phase({vm::QuantizeF32});
+                a.phase({vm::GemvQ8Dp4a});
                 break;
         }
-        if (!d.sliding.empty() && d.sliding[L]) need("sliding-window mask in FlashDecode / LatentAttention", li);
-        if (!d.sparse_indexer.empty() && d.sparse_indexer[L]) need("sparse top-k key indexer (QSA / DSA)", li);
+        hc_post(a, d);
         check_ops(a.l);
         p.launches.push_back(a.l);
 
         // ---- Block B: FFN
         Builder f(Kernel::Ffn, li);
+        hc_pre(f, d);
         if (d.ffn[L] == blueprint::Ffn::Dense) {
             f.phase({vm::ArResRmsQ8});
-            f.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});                       // gate, up
+            f.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});
             f.phase({vm::ActMulQ8});
-            f.phase({vm::GemvQ8Dp4a});                                       // down
+            f.phase({vm::GemvQ8Dp4a});
         } else {
             f.phase({vm::ArResRmsQ8});
             if (d.ffn[L] == blueprint::Ffn::LatentMoe) f.phase({vm::GemvQ8Dp4a});  // ffn_routed_down d -> latent
-            f.phase({vm::GemvQ8Dp4a});                                       // router logits (+ shared gate/up)
+            f.phase({vm::GemvQ8Dp4a});                                             // router logits (+ shared gate/up)
             f.phase({vm::MoeRouterTopK});
-            if (eg == Opcode(0)) {
-                need(std::string("routed-expert GEMV for ") + quant::native_format_name(expert_fmt), li);
-                f.phase({vm::ActMulQ8});
-            } else {
-                f.phase({eg, eg});                                           // expert gate, up
-                f.phase({vm::ActMulQ8});
-                f.phase({eg});                                               // expert down
-            }
+            f.phase({eg, eg});
+            f.phase({vm::ActMulQ8});
+            f.phase({eg});
             f.phase({vm::MoeExpertCombine});
             if (d.ffn[L] == blueprint::Ffn::LatentMoe) f.phase({vm::GemvQ8Dp4a});  // ffn_routed_up latent -> d
         }
-        if (std::find(d.table_layers.begin(), d.table_layers.end(), L) != d.table_layers.end())
-            need("n-gram table (PLE / Engram) injection", li);
+        hc_post(f, d);
         check_ops(f.l);
         p.launches.push_back(f.l);
     }
-    // Final norm + LM head in one attention-block launch (ArResRmsQ8 then the Q8 vocab GEMV).
-    {
+    {  // final stream collapse + norm + LM head
         Builder h(Kernel::Attn, -1);
+        hc_pre(h, d);
         h.phase({vm::ArResRmsQ8});
         h.phase({vm::GemvQ8Dp4a});
         check_ops(h.l);

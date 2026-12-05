@@ -4,8 +4,8 @@
 //      the plan can never claim an op the kernel does not dispatch.
 //   2. A dense GQA model and a standard MoE with VJ_Q4_DOT8 experts plan completely in 2 * L + 2 launches, within
 //      2.5 * L, with a GridBarrier between every pair of dependent phases and none at either end.
-//   3. Capabilities with no opcode are reported by name and layer, never hidden: hyper-connections, sparse indexer,
-//      sliding window, GDN conv, VJ_IQ_PACKED experts.
+//   3. GDN + QSA + gated HC + PLE plans completely; MLA + SWA + iHC plans except the two capabilities with no
+//      reference graph on disk (kpool pooling, Engram injection), which are reported by name and layer.
 #include "core/vm_layer_program.hpp"
 
 #include <cstdio>
@@ -42,21 +42,39 @@ const std::map<std::string, vm::Opcode>& opcode_names() {
         {"GatedDelta", vm::GatedDelta},       {"LatentAttention", vm::LatentAttention}, {"ResidualAddF32", vm::ResidualAddF32},
         {"QuantizeF32", vm::QuantizeF32},     {"GemvF32", vm::GemvF32},             {"ActMulF32", vm::ActMulF32},
         {"MoeGateUpF32", vm::MoeGateUpF32},   {"MoeDownF32", vm::MoeDownF32},       {"ConvertF32ToF16", vm::ConvertF32ToF16},
-        {"GemvQ3Dot8", vm::GemvQ3Dot8},       {"GemvQ2Dot8", vm::GemvQ2Dot8}};
+        {"GemvQ3Dot8", vm::GemvQ3Dot8},       {"GemvQ2Dot8", vm::GemvQ2Dot8},       {"HcNorm", vm::HcNorm},
+        {"HcActScale", vm::HcActScale},       {"HcReduce", vm::HcReduce},           {"HcPost", vm::HcPost},
+        {"GdnConv", vm::GdnConv},             {"GdnDelta", vm::GdnDelta},           {"GatedNorm", vm::GatedNorm},
+        {"MlaAbsorb", vm::MlaAbsorb},         {"IndexerScore", vm::IndexerScore},   {"IndexerTopK", vm::IndexerTopK},
+        {"KPool", vm::KPool},                 {"PleGate", vm::PleGate},             {"PleConv", vm::PleConv},
+        {"GemvIqPacked", vm::GemvIqPacked}};
     return m;
 }
 
-// Opcodes compared against `op.opcode` inside one kernel's body in the .hip source.
-std::set<vm::Opcode> source_opcodes(const std::string& src, const std::string& kernel) {
+std::set<vm::Opcode> opcodes_in(const std::string& text) {
     std::set<vm::Opcode> out;
-    const size_t at = src.find("void " + kernel + "(");
-    if (at == std::string::npos) return out;
-    const size_t end = src.find("extern \"C\"", at);
-    const std::string body = src.substr(at, end == std::string::npos ? std::string::npos : end - at);
     const std::regex re("op\\.opcode==([A-Za-z0-9]+)");
-    for (std::sregex_iterator it(body.begin(), body.end(), re), e; it != e; ++it) {
+    for (std::sregex_iterator it(text.begin(), text.end(), re), e; it != e; ++it) {
         const auto f = opcode_names().find((*it)[1].str());
         if (f != opcode_names().end()) out.insert(f->second);
+    }
+    return out;
+}
+std::string between(const std::string& s, const std::string& a, const std::string& b) {
+    const size_t i = s.find(a);
+    if (i == std::string::npos) return std::string();
+    const size_t j = s.find(b, i + a.size());
+    return s.substr(i, j == std::string::npos ? std::string::npos : j - i);
+}
+
+// Opcodes compared against `op.opcode` inside one kernel's body in the .hip source, plus, for a kernel built on
+// VJ_VM_LOOP_BEGIN, the ops of that macro and of the shared hc_op group it calls.
+std::set<vm::Opcode> source_opcodes(const std::string& src, const std::string& kernel) {
+    const std::string body = between(src, "void " + kernel + "(", "extern \"C\"");
+    std::set<vm::Opcode> out = opcodes_in(body);
+    if (body.find("VJ_VM_LOOP_BEGIN") != std::string::npos) {
+        for (auto op : opcodes_in(between(src, "#define VJ_VM_LOOP_BEGIN", "#define VJ_VM_LOOP_END"))) out.insert(op);
+        for (auto op : opcodes_in(between(src, "bool hc_op(", "\n}\n"))) out.insert(op);
     }
     return out;
 }
@@ -67,11 +85,14 @@ void kernels_match_source() {
     ss << in.rdbuf();
     const std::string src = ss.str();
     check(!src.empty(), "the VM kernel source is readable");
-    for (auto k : {vmplan::Kernel::Attn, vmplan::Kernel::Ffn, vmplan::Kernel::Aux}) {
+    for (auto k : {vmplan::Kernel::Attn, vmplan::Kernel::Ffn, vmplan::Kernel::Aux, vmplan::Kernel::Gdn, vmplan::Kernel::Mla}) {
         const auto& host = vmplan::kernel_opcodes(k);
         const std::set<vm::Opcode> want(host.begin(), host.end());
         const auto got = source_opcodes(src, vmplan::kernel_name(k));
-        check(got == want, "the host opcode set matches the kernel source", vmplan::kernel_name(k));
+        std::string diff;
+        for (auto op : want) if (!got.count(op)) diff += " host-only:" + std::to_string(op);
+        for (auto op : got) if (!want.count(op)) diff += " source-only:" + std::to_string(op);
+        check(got == want, "the host opcode set matches the kernel source", std::string(vmplan::kernel_name(k)) + diff);
     }
     check(src.find("kSpinCap") != std::string::npos && src.find("__builtin_amdgcn_s_sleep(1)") != std::string::npos,
           "the in-kernel grid barrier is bounded and sleeps between polls");
@@ -106,8 +127,9 @@ void dense_and_moe_are_complete() {
         check(p.dispatches() == 2 * 32 + 2 && p.within_budget(), "dense GQA: 2 L + 2 launches", p.summary());
         check(p.launches[1].kernel == vmplan::Kernel::Attn && p.launches[2].kernel == vmplan::Kernel::Ffn,
               "each layer is one attention launch then one FFN launch");
-        check(p.launches[1].barriers() == 5 && p.launches[2].barriers() == 3,
-              "attention: 6 phases / 5 barriers; dense FFN: 4 phases / 3 barriers");
+        check(p.launches[1].barriers() == 7 && p.launches[2].barriers() == 3,
+              "attention: 8 phases / 7 barriers; dense FFN: 4 phases / 3 barriers",
+              std::to_string(p.launches[1].barriers()) + " / " + std::to_string(p.launches[2].barriers()));
         well_formed(p, "dense");
         std::printf("dense 32L: %s\n", p.summary().c_str());
     }
@@ -120,13 +142,15 @@ void dense_and_moe_are_complete() {
               p.summary());
         well_formed(p, "moe");
         std::printf("moe 48L (Q4_DOT8 experts): %s\n", p.summary().c_str());
-        const auto iq = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
-        check(!iq.complete() && iq.missing.size() == 1 && iq.missing[0].layers.size() == 48,
-              "VJ_IQ_PACKED experts are named as the gap on every MoE layer", iq.summary());
+        for (auto fmt : {quant::NativeFormat::VJ_IQ_PACKED, quant::NativeFormat::VJ_Q3_DOT8, quant::NativeFormat::VJ_Q2_DOT8}) {
+            const auto other = vmplan::build_token_plan(d, fmt);
+            check(other.complete(), "every expert format has a GEMV in the FFN block", other.summary());
+        }
     }
 }
 
-void gaps_are_named() {
+void hybrid_families_plan() {
+    // GDN + QSA with gated 4-stream hyper-connections and the PLE table form (the qwen4exp structure)
     auto d = base(8);
     for (uint32_t L = 0; L < 8; ++L) {
         d.mixer.push_back((L + 1) % 4 ? bp::Mixer::Gdn : bp::Mixer::Gqa);
@@ -135,16 +159,45 @@ void gaps_are_named() {
         d.sliding.push_back(false);
     }
     d.dims.hc_streams = 4;
+    d.dims.hc_rank = 64;
     d.table_layers = {1};
-    const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
-    check(p.dispatches() == 18 && p.within_budget(), "launch count is independent of the gaps", p.summary());
-    std::set<std::string> caps;
-    for (const auto& m : p.missing) caps.insert(m.capability.substr(0, 18));
-    check(!p.complete() && p.missing.size() == 4, "four named gaps: HC mix, GDN conv, indexer, n-gram table", p.summary());
-    for (const auto& m : p.missing)
-        if (m.capability.find("indexer") != std::string::npos)
-            check(m.layers == std::vector<uint32_t>({3, 7}), "the indexer gap names layers 3 and 7");
-    std::printf("hybrid 8L: %s\n", p.summary().c_str());
+    {
+        const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
+        check(!p.complete() && p.missing.size() == 1 && p.missing[0].layers == std::vector<uint32_t>({1}),
+              "without ple_key / ple_conv1d tensors the table layer is the one named gap", p.summary());
+        check(p.launches[1].kernel == vmplan::Kernel::Gdn && p.launches[7].kernel == vmplan::Kernel::Attn,
+              "GDN layers use the GDN block, attention layers the attention block");
+        well_formed(p, "hybrid");
+    }
+    d.tensors.push_back({"blk.1.ple_key.weight", {}, true});
+    d.tensors.push_back({"blk.1.ple_conv1d.weight", {}, true});
+    {
+        const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
+        check(p.complete() && p.dispatches() == 18 && p.within_budget(), "with the PLE form the hybrid plans completely",
+              p.summary());
+        std::printf("hybrid 8L (gated HC, QSA, PLE): %s\n", p.summary().c_str());
+    }
+    // MLA + sliding window + kpool indexer + iHC + Engram (the hy_v4_flash structure): kpool and Engram have no
+    // reference graph on disk, so they stay named gaps.
+    auto m = base(4);
+    m.dims.q_lora = 32;
+    m.dims.hc_streams = 4;
+    m.dims.idx_kpool = 4;
+    for (uint32_t L = 0; L < 4; ++L) {
+        m.mixer.push_back(bp::Mixer::Mla);
+        m.ffn.push_back(L == 0 ? bp::Ffn::Dense : bp::Ffn::LatentMoe);
+        m.sparse_indexer.push_back(L % 2 == 0);
+        m.sliding.push_back(L % 2 == 1);
+    }
+    m.table_layers = {1};
+    const auto p = vmplan::build_token_plan(m, quant::NativeFormat::VJ_Q3_DOT8);
+    check(p.dispatches() == 10 && p.launches[1].kernel == vmplan::Kernel::Mla, "MLA layers use the MLA block");
+    check(p.missing.size() == 2, "kpool pooling and the Engram table are the two named gaps", p.summary());
+    for (const auto& g : p.missing)
+        if (g.capability.find("kpool") != std::string::npos)
+            check(g.layers == std::vector<uint32_t>({0, 2}), "the kpool gap names layers 0 and 2");
+    well_formed(p, "mla");
+    std::printf("mla 4L (iHC, SWA, kpool, Engram): %s\n", p.summary().c_str());
 }
 
 }  // namespace
@@ -152,7 +205,7 @@ void gaps_are_named() {
 int main() {
     kernels_match_source();
     dense_and_moe_are_complete();
-    gaps_are_named();
+    hybrid_families_plan();
     if (failures) {
         std::printf("test_vm_layer_program: %d failure(s)\n", failures);
         return 1;

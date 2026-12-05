@@ -3,9 +3,11 @@
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 #include "vj_vm_desc.hpp"
+#include "ops/kernels/vj_vm_math.hpp"
 
 namespace {
 using namespace vegajet::vm;
+namespace vmm = vegajet::vmmath;
 constexpr uint32_t kThreads = 256;
 // Declared here because the op helpers below report an unusable descriptor through it; the definition
 // sits after them, and every dispatch site (attn/ffn/aux) already relied on the same behaviour.
@@ -222,7 +224,7 @@ __device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
 // carry is kFlashAccs*64 = 256. Stated as the derived bound rather than a bare 256, because that array is
 // the actual reason for the limit.
 constexpr uint32_t kFlashAccs = 4;
-__device__ void flash_gqa(const VjVmFlashDesc& f,uint32_t tid,uint32_t* status) {
+__device__ void flash_gqa(const VjVmFlashDesc& f,const AttnMaskDesc* mk,uint32_t tid,uint32_t* status) {
     const uint32_t lane=tid&63u, h=blockIdx.x*4u+(tid>>6);
     const uint32_t ng=(f.head_dim+63u)/64u;
     // Descriptor validity is checked once per workgroup and reported through status. Returning early on an
@@ -240,8 +242,15 @@ __device__ void flash_gqa(const VjVmFlashDesc& f,uint32_t tid,uint32_t* status) 
     const uint32_t group=f.gqa_group?f.gqa_group:f.q_heads/f.kv_heads;
     const uint32_t kh=h/group, groups=f.page_tokens*f.kv_heads*f.head_dim;
     float acc[kFlashAccs]={0,0,0,0};
-    float m=-INFINITY,l=0.0f;
-    for(uint32_t t=0;t<f.context_tokens;++t) {
+    // Attention sinks (mk->sinks): one extra logit per head that only joins the softmax denominator, so the
+    // running max starts at it with weight 1. Sliding window: keys before window_start are not visible. Indexer
+    // selection: a key whose block bit is clear in mk->sel is skipped.
+    const float* sinks=mk?reinterpret_cast<const float*>(mk->sinks):nullptr;
+    const uint32_t* sel=mk?reinterpret_cast<const uint32_t*>(mk->sel):nullptr;
+    const uint32_t ratio=(mk&&mk->ratio)?mk->ratio:1u;
+    float m=sinks?sinks[h]:-INFINITY,l=sinks?1.0f:0.0f;
+    for(uint32_t t=vmm::window_start(f.context_tokens,mk?mk->window:0u);t<f.context_tokens;++t) {
+        if(sel){const uint32_t b=t/ratio;if(((sel[b>>5]>>(b&31u))&1u)==0u)continue;}
         const uint32_t p=t/f.page_tokens,pt=t%f.page_tokens;
         if(p>=f.page_count)break;
         const uint32_t phys=table[p]; const uint64_t base=(static_cast<uint64_t>(phys)*groups+static_cast<uint64_t>(pt)*f.kv_heads*f.head_dim+static_cast<uint64_t>(kh)*f.head_dim);
@@ -311,10 +320,14 @@ const auto& s=*reinterpret_cast<const KvStoreDesc*>(op.ptr0);
 __device__ void latent_attention(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
 const auto& a=*reinterpret_cast<const LatentDesc*>(op.ptr0);
             const auto* q=reinterpret_cast<const float*>(a.query);const auto* proj=reinterpret_cast<const float*>(a.value_proj);
-            for(uint64_t j=uint64_t(wg)*blockDim.x+tid;j<uint64_t(a.heads)*a.output_dim;j+=uint64_t(nwg)*blockDim.x){uint64_t h=j/a.output_dim;float mx=-INFINITY,den=0,num=0;
-                for(uint64_t t=0;t<a.tokens;++t){float score=0,val=0;for(unsigned k=0;k<a.rank;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.latent)[t*a.rank+k]):reinterpret_cast<const float*>(a.latent)[t*a.rank+k];score=fmaf(q[h*a.rank+k],v,score);val=fmaf(proj[j*a.rank+k],v,val);}
+            const auto* mk=reinterpret_cast<const AttnMaskDesc*>(op.ptr1);
+            const float* sinks=mk?reinterpret_cast<const float*>(mk->sinks):nullptr;
+            const uint32_t* sel=mk?reinterpret_cast<const uint32_t*>(mk->sel):nullptr;
+            const uint32_t ratio=(mk&&mk->ratio)?mk->ratio:1u, t0=vmm::window_start(a.tokens,mk?mk->window:0u);
+            for(uint64_t j=uint64_t(wg)*blockDim.x+tid;j<uint64_t(a.heads)*a.output_dim;j+=uint64_t(nwg)*blockDim.x){uint64_t h=j/a.output_dim;float mx=sinks?sinks[h]:-INFINITY,den=sinks?1.0f:0.0f,num=0;
+                for(uint64_t t=t0;t<a.tokens;++t){if(sel){const uint64_t b=t/ratio;if(((sel[b>>5]>>(b&31u))&1u)==0u)continue;}float score=0,val=0;for(unsigned k=0;k<a.rank;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.latent)[t*a.rank+k]):reinterpret_cast<const float*>(a.latent)[t*a.rank+k];score=fmaf(q[h*a.rank+k],v,score);val=fmaf(proj[j*a.rank+k],v,val);}
                     for(unsigned k=0;k<a.rot_dim;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.rot_key)[t*a.rot_dim+k]):reinterpret_cast<const float*>(a.rot_key)[t*a.rot_dim+k];score=fmaf(reinterpret_cast<const float*>(a.rot_query)[h*a.rot_dim+k],v,score);}
-                    score*=a.scale;float next=fmaxf(mx,score),keep=__expf(mx-next),w=__expf(score-next);den=den*keep+w;num=fmaf(w,val,num*keep);mx=next;}
+                    score*=a.scale;float next=fmaxf(mx,score),keep=isinf(mx)?0.0f:__expf(mx-next),w=__expf(score-next);den=den*keep+w;num=fmaf(w,val,num*keep);mx=next;}
                 reinterpret_cast<float*>(a.out)[j]=num/den;}
 }
 __device__ void gated_delta(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
@@ -325,6 +338,225 @@ const auto& s=*reinterpret_cast<const DeltaDesc*>(op.ptr0);
                 for(unsigned i=0;i<s.key_dim;++i)pred=fmaf(state[uint64_t(i)*s.value_dim+c],k[i],pred);
                 float delta=gates[1]*(v[c]-gates[0]*pred);
                 for(unsigned i=0;i<s.key_dim;++i){auto& x=state[uint64_t(i)*s.value_dim+c];x=fmaf(k[i],delta,gates[0]*x);sum=fmaf(x,q[i],sum);}reinterpret_cast<float*>(s.out)[c]=sum;}
+}
+
+
+// ---- model-family ops (opcodes 24..37). Per-element arithmetic lives in vj_vm_math.hpp, shared with the CPU oracle
+// (tests/test_vm_ops.cpp); these wrappers only distribute work and do the reductions.
+__device__ __forceinline__ float block_sum(float v,uint32_t tid){
+    __shared__ float part[kThreads/64u];
+    v=wave_sum(v); __syncthreads(); if((tid&63u)==0u)part[tid>>6]=v; __syncthreads();
+    float s=0.0f; for(uint32_t i=0;i<kThreads/64u;++i)s+=part[i]; return s;
+}
+__device__ void hc_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
+    auto* o=reinterpret_cast<float*>(op.ptr2); const uint32_t R=op.rows,C=op.cols;
+    if(op.flags&HcFlat){
+        const uint64_t n=uint64_t(R)*C; float ss=0.0f;
+        for(uint64_t i=tid;i<n;i+=kThreads)ss=fmaf(x[i],x[i],ss);
+        const float inv=vmm::rms_inv(block_sum(ss,tid),static_cast<uint32_t>(n),op.eps);
+        for(uint64_t i=uint64_t(wg)*kThreads+tid;i<n;i+=uint64_t(nwg)*kThreads)o[i]=x[i]*inv;
+        return;
+    }
+    for(uint32_t r=wg;r<R;r+=nwg){
+        const uint64_t base=uint64_t(r)*C; float ss=0.0f;
+        for(uint32_t i=tid;i<C;i+=kThreads)ss=fmaf(x[base+i],x[base+i],ss);
+        const float inv=vmm::rms_inv(block_sum(ss,tid),C,op.eps);
+        for(uint32_t i=tid;i<C;i+=kThreads)o[base+i]=x[base+i]*inv*g[base+i];
+    }
+}
+__device__ void hc_elementwise(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const uint32_t hc=op.rows,d=op.cols; const bool ind=(op.flags&HcIndependent)!=0u;
+    const uint64_t stride=uint64_t(nwg)*kThreads,first=uint64_t(wg)*kThreads+tid;
+    if(op.opcode==HcActScale){
+        const auto* x=reinterpret_cast<const float*>(op.ptr0); auto* y=reinterpret_cast<float*>(op.ptr1);
+        for(uint64_t i=first;i<op.cols;i+=stride)y[i]=vmm::hc_act_scale(x[i],op.aux0);
+    }else if(op.opcode==HcReduce){
+        const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
+        auto* y=reinterpret_cast<float*>(op.ptr2);
+        const auto* base=reinterpret_cast<const float*>(op.ptr3); const auto* sc=reinterpret_cast<const float*>(op.ptr4);
+        for(uint64_t i=first;i<d;i+=stride)
+            y[i]=ind?vmm::hc_weighted_sum(x,g,base,sc,hc,d,static_cast<uint32_t>(i),op.eps)
+                    :vmm::hc_gated_mean(x,g,hc,d,static_cast<uint32_t>(i));
+    }else{ // HcPost
+        auto* r=reinterpret_cast<float*>(op.ptr0); const auto* out=reinterpret_cast<const float*>(op.ptr1);
+        const auto* g=reinterpret_cast<const float*>(op.ptr2);
+        const auto* base=reinterpret_cast<const float*>(op.ptr3); const auto* sc=reinterpret_cast<const float*>(op.ptr4);
+        const float mag=__uint_as_float(op.aux0);
+        for(uint64_t i=first;i<uint64_t(hc)*d;i+=stride){
+            const uint32_t c=static_cast<uint32_t>(i/d);
+            const float w=ind?vmm::hc_post_weight_independent(g,base,sc,hc,c,mag,op.eps):vmm::hc_post_weight_gated(g,hc,c);
+            r[i]=fmaf(out[i%d],w,r[i]);
+        }
+    }
+}
+__device__ void gdn_conv(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* w=reinterpret_cast<const float*>(op.ptr1);
+    auto* st=reinterpret_cast<float*>(op.ptr2); auto* o=reinterpret_cast<float*>(op.ptr3); const uint32_t K=op.cols;
+    for(uint64_t c=uint64_t(wg)*kThreads+tid;c<op.rows;c+=uint64_t(nwg)*kThreads){
+        float* s=st+c*(K-1u); const float xv=x[c];
+        o[c]=vmm::gdn_conv_channel(s,w+c*K,xv,K); vmm::gdn_conv_shift(s,xv,K);
+    }
+}
+__device__ void gdn_delta(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto& g=*reinterpret_cast<const GdnDesc*>(op.ptr0);
+    const auto* conv=reinterpret_cast<const float*>(g.conv);
+    for(uint64_t e=uint64_t(wg)*kThreads+tid;e<uint64_t(g.nv)*g.dv;e+=uint64_t(nwg)*kThreads){
+        const uint32_t h=static_cast<uint32_t>(e/g.dv),j=static_cast<uint32_t>(e%g.dv),kh=h%g.nk;
+        float qs=0.0f,ks=0.0f;
+        for(uint32_t i=0;i<g.dk;++i){const float q=conv[uint64_t(kh)*g.dk+i],k=conv[uint64_t(g.nk)*g.dk+uint64_t(kh)*g.dk+i];qs=fmaf(q,q,qs);ks=fmaf(k,k,ks);}
+        reinterpret_cast<float*>(g.out)[e]=vmm::gdn_column(conv,reinterpret_cast<const float*>(g.alpha),reinterpret_cast<const float*>(g.beta),
+            reinterpret_cast<const float*>(g.dt_bias),reinterpret_cast<const float*>(g.a),reinterpret_cast<float*>(g.state),
+            g.nk,g.nv,g.dk,g.dv,h,j,vmm::l2_inv(qs,g.eps),vmm::l2_inv(ks,g.eps));
+    }
+}
+__device__ void gated_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* w=reinterpret_cast<const float*>(op.ptr1);
+    const auto* z=reinterpret_cast<const float*>(op.ptr2); auto* o=reinterpret_cast<float*>(op.ptr3);
+    const uint32_t C=op.cols;
+    if(op.flags&GateOnly){
+        for(uint64_t i=uint64_t(wg)*kThreads+tid;i<uint64_t(op.rows)*C;i+=uint64_t(nwg)*kThreads)o[i]=x[i]*vmm::sigmoid(z[i]);
+        return;
+    }
+    for(uint32_t r=wg;r<op.rows;r+=nwg){
+        const uint64_t base=uint64_t(r)*C; float ss=0.0f;
+        for(uint32_t i=tid;i<C;i+=kThreads)ss=fmaf(x[base+i],x[base+i],ss);
+        const float inv=vmm::rms_inv(block_sum(ss,tid),C,op.eps);
+        for(uint32_t i=tid;i<C;i+=kThreads)o[base+i]=vmm::gated_norm_elem(x[base+i],inv,w[i],z[base+i],(op.flags&SiluGate)!=0u);
+    }
+}
+__device__ void mla_absorb(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto* q=reinterpret_cast<const float*>(op.ptr0); auto* o=reinterpret_cast<float*>(op.ptr2);
+    const bool h16=(op.flags&F16Weights)!=0u;
+    const auto* w32=h16?nullptr:reinterpret_cast<const float*>(op.ptr1); const auto* w16=h16?reinterpret_cast<const uint16_t*>(op.ptr1):nullptr;
+    const uint32_t nope=op.aux0&0xffffu,stride=op.aux0>>16;
+    for(uint64_t e=uint64_t(wg)*kThreads+tid;e<uint64_t(op.rows)*op.cols;e+=uint64_t(nwg)*kThreads)
+        o[e]=vmm::mla_absorb(q,w32,w16,static_cast<uint32_t>(e/op.cols),static_cast<uint32_t>(e%op.cols),nope,op.cols,stride);
+}
+__device__ void indexer_score(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto& x=*reinterpret_cast<const IndexerDesc*>(op.ptr0);
+    const auto* q=reinterpret_cast<const float*>(x.q); const auto* k=reinterpret_cast<const float*>(x.keys);
+    const auto* w=reinterpret_cast<const float*>(x.weights); auto* sc=reinterpret_cast<float*>(x.scores);
+    for(uint64_t b=uint64_t(wg)*kThreads+tid;b<x.blocks;b+=uint64_t(nwg)*kThreads)sc[b]=vmm::indexer_score(q,k+b*x.dim,w,x.heads,x.dim,x.scale);
+}
+// One workgroup: the keep-th largest 64-bit (score, index) key T by bisection, then sel = {key >= T} plus the tail.
+__device__ void indexer_topk(const VjVmOpDesc& op,uint32_t wg,uint32_t tid){
+    if(wg!=0u)return;
+    const auto& x=*reinterpret_cast<const IndexerDesc*>(op.ptr0);
+    const auto* sc=reinterpret_cast<const float*>(x.scores); auto* sel=reinterpret_cast<uint32_t*>(x.sel);
+    const uint32_t complete=x.tail&&x.blocks?x.blocks-1u:x.blocks, words=(x.blocks+31u)/32u;
+    for(uint32_t i=tid;i<words;i+=kThreads)sel[i]=0u;
+    __syncthreads();
+    uint64_t thr=0u;
+    if(x.keep<complete){
+        uint64_t lo=0u,hi=~0ull; // invariant: count(key >= lo) >= keep, count(key >= hi + 1) < keep
+        while(lo<hi){
+            const uint64_t mid=lo+(hi-lo)/2u+1u; float cnt=0.0f;
+            for(uint32_t b=tid;b<complete;b+=kThreads)cnt+=vmm::topk_key(sc[b],b)>=mid?1.0f:0.0f;
+            if(block_sum(cnt,tid)>=static_cast<float>(x.keep))lo=mid;else hi=mid-1u;
+        }
+        thr=lo;
+    }
+    for(uint32_t b=tid;b<complete;b+=kThreads)if(x.keep>=complete||vmm::topk_key(sc[b],b)>=thr)atomicOr(&sel[b>>5],1u<<(b&31u));
+    if(tid==0u&&x.tail&&x.blocks)atomicOr(&sel[(x.blocks-1u)>>5],1u<<((x.blocks-1u)&31u));
+}
+__device__ void kpool(const VjVmOpDesc& op,uint32_t wg,uint32_t tid){
+    if(wg!=0u)return;
+    const auto& x=*reinterpret_cast<const IndexerDesc*>(op.ptr0);
+    const auto* raw=reinterpret_cast<const float*>(x.raw_keys); const auto* nw=reinterpret_cast<const float*>(x.norm_w);
+    const auto* inv_f=reinterpret_cast<const float*>(x.inv_freq); auto* out=reinterpret_cast<float*>(x.keys)+uint64_t(x.block)*x.dim;
+    const uint64_t t0=uint64_t(x.block)*x.ratio;
+    auto mean=[&](uint32_t i){float s=0.0f;for(uint32_t r=0;r<x.ratio;++r)s+=raw[(t0+r)*x.dim+i];return s/static_cast<float>(x.ratio);};
+    float ss=0.0f; for(uint32_t i=tid;i<x.dim;i+=kThreads){const float m=mean(i);ss=fmaf(m,m,ss);}
+    const float inv=vmm::rms_inv(block_sum(ss,tid),x.dim,x.eps), pos=static_cast<float>(t0);
+    const uint32_t half=x.rot_dim/2u;
+    for(uint32_t i=tid;i<x.dim;i+=kThreads){
+        if(i<half){const float a=mean(i)*inv*nw[i],b=mean(i+half)*inv*nw[i+half];float s,c;sincosf(pos*inv_f[i],&s,&c);
+            out[i]=a*c-b*s;out[i+half]=a*s+b*c;}
+        else if(i>=x.rot_dim)out[i]=mean(i)*inv*nw[i];
+    }
+}
+__device__ void ple_gate(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto* key=reinterpret_cast<const float*>(op.ptr0); const auto* hid=reinterpret_cast<const float*>(op.ptr1);
+    const auto* val=reinterpret_cast<const float*>(op.ptr2); const auto* nw=reinterpret_cast<const float*>(op.ptr3);
+    auto* o=reinterpret_cast<float*>(op.ptr4); const uint32_t hc=op.rows,d=op.cols;
+    for(uint32_t c=wg;c<hc;c+=nwg){
+        const uint64_t b=uint64_t(c)*d; float kk=0.0f,qq=0.0f,kq=0.0f;
+        for(uint32_t i=tid;i<d;i+=kThreads){const float k=key[b+i],q=hid[b+i];kk=fmaf(k,k,kk);qq=fmaf(q,q,qq);kq=fmaf(k*nw[b+i],q*nw[uint64_t(hc)*d+b+i],kq);}
+        const float ik=vmm::rms_inv(block_sum(kk,tid),d,op.eps),iq=vmm::rms_inv(block_sum(qq,tid),d,op.eps);
+        const float gate=vmm::ple_gate(block_sum(kq,tid)*ik*iq,d);
+        for(uint32_t i=tid;i<d;i+=kThreads)o[b+i]=val[i]*gate;
+    }
+}
+__device__ void ple_conv(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto* xn=reinterpret_cast<const float*>(op.ptr0); const auto* w=reinterpret_cast<const float*>(op.ptr1);
+    auto* hist=reinterpret_cast<float*>(op.ptr2); const auto* gated=reinterpret_cast<const float*>(op.ptr3);
+    auto* hid=reinterpret_cast<float*>(op.ptr4); const uint32_t K=op.cols,dil=op.aux0,H=(K-1u)*dil;
+    for(uint64_t c=uint64_t(wg)*kThreads+tid;c<op.rows;c+=uint64_t(nwg)*kThreads){
+        float* hh=hist+c*H; const float v=xn[c];
+        hid[c]+=gated[c]+vmm::silu(vmm::ple_conv_channel(hh,w+c*K,v,K,dil)); vmm::ple_conv_shift(hh,v,K,dil);
+    }
+}
+// One wave per row; lanes stride the columns and decode their weight straight from the VJ_IQ_PACKED planes. The
+// format is a template parameter so each instantiation carries only its own decoder.
+template<uint32_t T> __device__ void gemv_iq_t(const IqGemvDesc& g,uint32_t wg,uint32_t nwg,uint32_t tid){
+    vmm::IqBlocks B; B.plane[vmm::kScale]=reinterpret_cast<const uint8_t*>(g.scale_plane);
+    B.plane[vmm::kSign]=reinterpret_cast<const uint8_t*>(g.sign_plane); B.plane[vmm::kIndex]=reinterpret_cast<const uint8_t*>(g.index_plane);
+    B.type=T; vmm::iq_dims(T,B.D);
+    const auto* x=reinterpret_cast<const float*>(g.x); auto* y=reinterpret_cast<float*>(g.y);
+    const uint32_t lane=tid&63u,E=T==20u?32u:(T==42u?64u:256u);
+    for(uint32_t r=wg*4u+(tid>>6);r<g.rows;r+=nwg*4u){
+        const uint64_t first=uint64_t(r)*(g.cols/E); float acc=0.0f;
+        for(uint32_t k=lane;k<g.cols;k+=64u)acc=fmaf(vmm::iq_weight(B,T,first+k/E,k%E),x[k],acc);
+        acc=wave_sum(acc); if(lane==0u)y[r]=acc;
+    }
+}
+__device__ void gemv_iq_packed(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
+    const auto& g=*reinterpret_cast<const IqGemvDesc*>(op.ptr0);
+    vmm::IqDims D;
+    if(!vmm::iq_dims(g.type,D)||g.cols%D.block_elems!=0u){unknown(status,tid);return;}
+    switch(g.type){
+        case 16u: gemv_iq_t<16u>(g,wg,nwg,tid); break;
+        case 18u: gemv_iq_t<18u>(g,wg,nwg,tid); break;
+        case 20u: gemv_iq_t<20u>(g,wg,nwg,tid); break;
+        case 22u: gemv_iq_t<22u>(g,wg,nwg,tid); break;
+        case 23u: gemv_iq_t<23u>(g,wg,nwg,tid); break;
+        default:  gemv_iq_t<42u>(g,wg,nwg,tid); break;
+    }
+}
+// VJ_Q3_DOT8 / VJ_Q2_DOT8 GEMV (docs/specs/VJQ_SUB4.md; same layout and arithmetic as ops/kernels/vj_sub4_dot8.hip).
+__device__ __forceinline__ uint32_t s4_compact(uint32_t a,uint32_t b){
+    a&=0x0f0f0f0fu; b&=0x0f0f0f0fu; a=(a|(a>>4))&0x00ff00ffu; b=(b|(b>>4))&0x00ff00ffu;
+    return ((a|(a>>8))&65535u)|((b|(b>>8))<<16);
+}
+__device__ __forceinline__ uint32_t s4_merge(uint32_t m,uint32_t low){return (m&0x44444444u)|low;}
+template<int Bits> __device__ __forceinline__ int s4_dot(uint4 w,uint4 a){
+    uint32_t p=w.x&0x33333333u,q=(w.x>>2)&0x33333333u,r=w.y&0x33333333u,s=(w.y>>2)&0x33333333u;
+    if constexpr(Bits==3){p=s4_merge(w.z<<2,p);q=s4_merge(w.z<<1,q);r=s4_merge(w.z,r);s=s4_merge(w.z>>1,s);}
+    int v=dot8(p,s4_compact(a.x,a.y)); v=dot8(q,s4_compact(a.x>>4,a.y>>4),v);
+    v=dot8(r,s4_compact(a.z,a.w),v); return dot8(s,s4_compact(a.z>>4,a.w>>4),v);
+}
+template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const uint32_t lane=tid&63u,nb=op.cols/32u;
+    for(uint32_t r=wg*4u+(tid>>6);r<op.rows;r+=nwg*4u){
+        const auto* w=reinterpret_cast<const uint32_t*>(op.ptr0)+uint64_t(r)*nb*Bits;
+        const auto* meta=reinterpret_cast<const uint32_t*>(op.ptr1)+uint64_t(r)*(op.cols/64u);
+        const auto* a=reinterpret_cast<const uint4*>(op.ptr2); const auto* ds=reinterpret_cast<const float2*>(op.ptr3);
+        float acc=0.0f;
+        for(uint32_t b=lane;b<nb;b+=64u){
+            const uint4 wv=make_uint4(w[b*Bits],w[b*Bits+1],Bits==3?w[b*Bits+2]:0u,0u);
+            const int v=s4_dot<Bits>(wv,a[b]); const uint32_t m=meta[b/2u]; const float2 x=ds[b];
+            acc+=f16(m&65535u)*(x.x*static_cast<float>(v)-f16(m>>16)*x.y);
+        }
+        acc=wave_sum(acc); if(lane==0u)reinterpret_cast<float*>(op.ptr4)[r]=acc;
+    }
+}
+// Shared by every block kernel: the hyper-connection ops and the FP32 -> Q8 quantiser that feeds their GEMVs.
+__device__ __forceinline__ bool hc_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    if(op.opcode==HcNorm){hc_norm(op,wg,nwg,tid);return true;}
+    if(op.opcode==HcActScale||op.opcode==HcReduce||op.opcode==HcPost){hc_elementwise(op,wg,nwg,tid);return true;}
+    if(op.opcode==QuantizeF32){quantize_f32(op,wg,nwg,tid);return true;}
+    return false;
 }
 
 // In-kernel grid barrier (GridBarrier with ptr0 != 0): the same sense-reversal barrier the Ornith TP=3 engine runs
@@ -366,41 +598,74 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t* statu
 } // namespace
 
 // Inter-workgroup visibility: either ordered launches (BarrierAfter / GridBarrier with ptr0 == 0) or, inside one
-// persistent launch, GridBarrier with a scratch line (see barrier_op).
+// persistent launch, GridBarrier with a scratch line (see barrier_op). One block kernel per mixer family keeps each
+// kernel's register allocation to its own ops (the tiled ceiling is 64 VGPRs): attention (GQA / QSA), gated delta
+// net, latent attention (MLA), FFN, and the single-op aux kernel.
+// tid / wg / nwg are re-materialised through an empty volatile asm at the top of every op, so values derived from
+// them (lane, wave, row bases) cannot be hoisted out of the program loop and stay live across every op: without this
+// the hoisted invariants of all ops add up and the kernel spills to scratch at the 64-VGPR tiled ceiling.
+#define VJ_VM_LOOP_BEGIN \
+    (void)cache_policy; const uint32_t tid0=threadIdx.x,wg0=blockIdx.x,nwg0=gridDim.x; \
+    for(uint32_t pc=0;pc<num_ops;++pc){const VjVmOpDesc& op=program[pc]; \
+        uint32_t tid=tid0,wg=wg0,nwg=nwg0; asm volatile("" : "+v"(tid), "+s"(wg), "+s"(nwg)); \
+        if(op.opcode==GridBarrier){if(barrier_op(op,status))return;continue;} \
+        if(op.opcode==ArResRmsQ8){if(wg==0)residual_rms_q8(op,tid);} \
+        else if(hc_op(op,wg,nwg,tid)){}
+#define VJ_VM_LOOP_END \
+        else unknown(status,tid); \
+        __syncthreads();if(op.flags&BarrierAfter)return; }
+
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_attn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
-    (void)cache_policy;
-    const uint32_t tid=threadIdx.x,wg=blockIdx.x,nwg=gridDim.x;
-    for(uint32_t pc=0;pc<num_ops;++pc){const VjVmOpDesc& op=program[pc];
-        if(op.opcode==ArResRmsQ8){if(wg==0)residual_rms_q8(op,tid);}
+    VJ_VM_LOOP_BEGIN
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
-        else if(op.opcode==GemvQ4A8)gemv_q4(op,wg,nwg,tid,false);
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status);
-        else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,tid,status);}
+        else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,reinterpret_cast<const AttnMaskDesc*>(op.ptr1),tid,status);}
         else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status);
+        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
+        else if(op.opcode==IndexerScore)indexer_score(op,wg,nwg,tid);
+        else if(op.opcode==IndexerTopK)indexer_topk(op,wg,tid);
+        else if(op.opcode==KPool)kpool(op,wg,tid);
+    VJ_VM_LOOP_END
+}
+extern "C" __global__ __launch_bounds__(kThreads,4)
+void vj_vm_gdn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
+    VJ_VM_LOOP_BEGIN
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
+        else if(op.opcode==GdnConv)gdn_conv(op,wg,nwg,tid);
+        else if(op.opcode==GdnDelta)gdn_delta(op,wg,nwg,tid);
         else if(op.opcode==GatedDelta)gated_delta(op,wg,nwg,tid);
+        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
+        else if(op.opcode==PleGate)ple_gate(op,wg,nwg,tid);
+        else if(op.opcode==PleConv)ple_conv(op,wg,nwg,tid);
+    VJ_VM_LOOP_END
+}
+extern "C" __global__ __launch_bounds__(kThreads,4)
+void vj_vm_mla_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
+    VJ_VM_LOOP_BEGIN
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
+        else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status);
+        else if(op.opcode==MlaAbsorb)mla_absorb(op,wg,nwg,tid);
         else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid);
-        else if(op.opcode==GridBarrier){if(barrier_op(op,status))return;continue;}
-        else unknown(status,tid);
-        __syncthreads();if(op.flags&BarrierAfter)return;
-    }
+        else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status);
+        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
+        else if(op.opcode==IndexerScore)indexer_score(op,wg,nwg,tid);
+        else if(op.opcode==IndexerTopK)indexer_topk(op,wg,tid);
+    VJ_VM_LOOP_END
 }
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
-    (void)cache_policy;
-    const uint32_t tid=threadIdx.x,wg=blockIdx.x,nwg=gridDim.x;
-    for(uint32_t pc=0;pc<num_ops;++pc){const VjVmOpDesc& op=program[pc];
-        if(op.opcode==ArResRmsQ8){if(wg==0)residual_rms_q8(op,tid);}
+    VJ_VM_LOOP_BEGIN
         else if(op.opcode==GemvQ4A8)gemv_q4(op,wg,nwg,tid,false);
         else if(op.opcode==GemvQ4Dot8)gemv_q4(op,wg,nwg,tid,true);
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
+        else if(op.opcode==GemvQ3Dot8)gemv_sub4<3>(op,wg,nwg,tid);
+        else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid);
+        else if(op.opcode==GemvIqPacked)gemv_iq_packed(op,wg,nwg,tid,status);
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
-        else if(op.opcode==GridBarrier){if(barrier_op(op,status))return;continue;}
-        else unknown(status,tid);
-        __syncthreads();if(op.flags&BarrierAfter)return;
-    }
+    VJ_VM_LOOP_END
 }
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_aux_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){

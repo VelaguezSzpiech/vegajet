@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-token launch plan for the universal VM (ops/kernels/vj_universal_vm.hip): two persistent super-kernel
-// launches per layer (Block A = vj_vm_attn_block for the token mixer, Block B = vj_vm_ffn_block for the FFN) plus
+// launches per layer (Block A = the mixer family's kernel: vj_vm_attn_block for GQA / QSA, vj_vm_gdn_block for gated
+// delta net, vj_vm_mla_block for latent attention; Block B = vj_vm_ffn_block) plus
 // one launch at each end of the stack (embedding, final norm + LM head). Dependent phases inside a launch are
 // separated by in-kernel GridBarrier ops (bounded s_sleep spin, see vj_vm_desc.hpp), so the dispatch count per
 // token is 2 * n_layers + 2, i.e. at most 2.5 * n_layers from four layers up.
@@ -22,7 +23,7 @@
 
 namespace vegajet::vmplan {
 
-enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2 };
+enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2, Gdn = 3, Mla = 4 };
 const char* kernel_name(Kernel k);
 
 // Opcodes each VM kernel dispatches (mirrors the switch in vj_universal_vm.hip).
