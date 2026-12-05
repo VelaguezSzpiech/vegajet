@@ -165,6 +165,23 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
             return fail("universal executor: no hardware profile, so the per-GPU weight budget is unknown; pass "
                         "vram_budget_bytes or calibrate one with `vegajet doctor`");
     }
+    // Context headroom (core/vram_headroom.hpp): the per-sequence state and scratch of the requested context come off
+    // the weight budget first, under the three-card HBM footprint cap, so a context the cards cannot hold is refused
+    // here, never discovered as a failed allocation or as experts spilled over PCIe. An explicit
+    // ExecutorOptions::vram_budget_bytes is the caller's weight budget as given (tests, probes); a budget read from
+    // the hardware (the CLI's run / serve) is the card, and the reserve comes off it.
+    const uint32_t ranks = std::max(opt.tp, 1u);
+    const bool from_hw = opt.vram_budget_bytes == 0;
+    const uint64_t cap = from_hw ? std::min<uint64_t>(budget, headroom::kTotalHbmCapBytes / ranks) : budget;
+    const uint32_t want_ctx = opt.ctx ? opt.ctx : 4096;
+    exec->reserve_ = headroom::context_reserve(exec->desc_, want_ctx, ranks);
+    if (!from_hw) exec->reserve_.scratch = 0, exec->reserve_.kv_bytes = 0, exec->reserve_.fixed_state = 0;
+    if (from_hw && exec->reserve_.total() >= cap)
+        return fail("universal executor: a " + std::to_string(want_ctx) + "-token context needs " +
+                    std::to_string(exec->reserve_.total() >> 20) + " MiB of per-sequence state and scratch per GPU, more "
+                    "than the " + std::to_string(cap >> 20) + " MiB per-GPU cap; the largest context with any room for "
+                    "weights is " + std::to_string(headroom::max_context(exec->desc_, ranks, cap, 0)) + " tokens");
+    budget = cap - exec->reserve_.total();
     exec->budget_ = budget;
 
     // Crossover-law inputs come from the same calibrated profile as the budget, unless the caller set them.
@@ -191,6 +208,12 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
     }
     const double share = opt.tp == 0 ? 1.0 : 1.0 / static_cast<double>(opt.tp);
     exec->ok_ = choose_formats(exec->model_, tensors, budget, share, policy, &exec->formats_, &exec->refusal_);
+    if (!exec->ok_)
+        exec->refusal_.reason += " (weight budget " + std::to_string(budget >> 20) + " MiB per GPU after reserving " +
+                                 std::to_string(exec->reserve_.total() >> 20) + " MiB for a " +
+                                 std::to_string(exec->reserve_.ctx) + "-token context and scratch, under the " +
+                                 std::to_string(cap >> 20) + " MiB per-GPU share of the " +
+                                 std::to_string(headroom::kTotalHbmCapBytes >> 30) + " GiB footprint cap)";
     if (exec->ok_) {  // one whole copy at the settled formats, for placement
         for (const auto& t : tensors) {
             if (t.role == quant::TensorRole::Other) continue;

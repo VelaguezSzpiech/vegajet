@@ -23,6 +23,7 @@
 
 #include "core/quant_repacker.hpp"
 #include "core/server.hpp"
+#include "core/vram_headroom.hpp"
 #include "models/model_blueprints.hpp"
 #include "ops/layer_plan.hpp"
 #include "ops/universal_support.hpp"
@@ -83,7 +84,8 @@ public:
     const ops::ModelDesc& model() const { return model_; }
     const FormatDecision& formats() const { return formats_; }
     const std::string& artifact() const { return artifact_; }
-    uint64_t vram_budget_bytes() const { return budget_; }
+    uint64_t vram_budget_bytes() const { return budget_; }  // the weight budget, after the context reserve
+    const headroom::Reserve& context_reserve() const { return reserve_; }
     uint64_t total_vram_bytes() const { return formats_.total_bytes; }
     uint32_t tensor_count() const { return formats_.n_tensors; }
     const std::string& blueprint() const { return blueprint_; }
@@ -105,6 +107,7 @@ private:
     FormatDecision formats_;
     std::string artifact_, blueprint_, pretok_;
     uint64_t budget_ = 0, model_bytes_ = 0;
+    headroom::Reserve reserve_;  // per-GPU state + scratch held back from the weight budget
     std::shared_ptr<Engine> engine_;
     blueprint::Description desc_;
     std::vector<TensorSpec> tensors_;
