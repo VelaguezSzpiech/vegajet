@@ -61,6 +61,9 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
   87 tok/s: dependent steps cost the same inside a persistent kernel, so cut steps, not launches); queue rings and
   pointer pages in anonymous userptr memory (command-processor page faults at start: use KFD GTT BOs); expert-union
   (EVICT) grouping at m <= 4 verify rows (neutral to -14 %: few shared experts per pass on this model).
+  Qwen4 GDN recurrence split over rows (8 workgroups per head, state in VGPRs, separate norm kernel): two tries,
+  output differs from the one-workgroup-per-head kernel from token 0 even with the same sequential FMA chains, and
+  MTP K=1 was slower (110.5 vs 116.1 tok/s); plain decode gained only ~5 %.
 
 ## Never
 - Push to `main`, force-push shared branches, delete others' branches.
