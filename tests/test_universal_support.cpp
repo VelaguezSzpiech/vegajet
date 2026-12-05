@@ -111,10 +111,14 @@ void test_dense_family() {
 void test_hybrid_family_prefers_dot8() {
     FormatDecision d;
     Refusal r;
-    const bool ok = vegajet::universal::choose_formats(hybrid_family(), hybrid_tensors(), 24ull * kGiB, 0.341, &d, &r);
+    // A calibrated profile that measures the Q4 kernel well ahead of the packed decode: the crossover law then
+    // takes VJ_Q4_DOT8 whenever it fits.
+    vegajet::universal::FormatPolicy fast_q4;
+    fast_q4.format_bw_gbs = {{"VJ_Q4_DOT8", 4000.0}};
+    const bool ok = vegajet::universal::choose_formats(hybrid_family(), hybrid_tensors(), 24ull * kGiB, 0.341, fast_q4, &d, &r);
     check(ok, "hybrid GDN+MoE family is supported", r.describe());
     if (!ok) return;
-    check(d.expert == NativeFormat::VJ_Q4_DOT8, "routed experts take VJ_Q4_DOT8 when they fit");
+    check(d.expert == NativeFormat::VJ_Q4_DOT8, "routed experts take VJ_Q4_DOT8 when they fit and it is fastest");
     check(d.expert_bytes > 0, "routed-expert bytes are accounted");
     check(d.dense_bytes > 0, "dense bytes are accounted separately");
     check(std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, NativeFormat::VJ_Q4_DOT8)) == "GemvQ4Dot8",
@@ -134,7 +138,8 @@ void test_hybrid_family_falls_back_to_iq() {
     FormatDecision d;
     Refusal r;
     // Closed policy: the original Q4 -> IQ_PACKED fallback, unchanged.
-    const vegajet::universal::FormatPolicy closed{false};
+    vegajet::universal::FormatPolicy closed;
+    closed.admit_sub4 = false;
     const bool ok = vegajet::universal::choose_formats(hybrid_family(), t, dense + iq, 1.0, closed, &d, &r);
     check(ok, "IQ_PACKED fallback fits the tight budget", r.describe());
     if (!ok) return;
@@ -154,8 +159,9 @@ void test_hybrid_family_falls_back_to_iq() {
         check(ok_open, "the open chain fits the same budget", ro.describe());
         check(o.expert == NativeFormat::VJ_IQ_PACKED, "a fitting lossless IQ_PACKED outranks the lossy Q2 requant",
               o.expert_note);
-        check(o.expert_note.find("VJ_Q2_DOT8 skipped: lossy") != std::string::npos,
-              "the note says Q2 was skipped as lossy", o.expert_note);
+        check(o.expert_note.find("VJ_Q2_DOT8 fits at") != std::string::npos &&
+                  o.expert_note.find("lossy (") != std::string::npos,
+              "the note says Q2 fits but is lossy", o.expert_note);
     }
     // One byte below IQ_PACKED nothing lossless fits: only the opt-in takes the lossy Q2 tier.
     {

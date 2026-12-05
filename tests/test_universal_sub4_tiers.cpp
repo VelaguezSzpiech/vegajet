@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The routed-expert fallback chain of ops::choose_formats:
+// The routed-expert decision of ops::choose_formats: lossless first (exact bits-per-weight comparison), then the
+// crossover law (the fastest lossless format that fits; a wider one only when bw_new / bw_old > bpw_new / bpw_old).
+// The chain tests pin measured bandwidths that make Q4 > Q3 > Q2 > IQ_PACKED in speed, so the walk is
 //   VJ_Q4_DOT8 -> VJ_Q3_DOT8 (3.5 bpw) -> VJ_Q2_DOT8 (2.5 bpw) -> VJ_IQ_PACKED
-// Every budget below is DERIVED from tensor_bytes() for the fixture, so each case lands exactly on the tier
-// boundary it names instead of on a hand-picked number that happens to work today.
+// and every budget is DERIVED from tensor_bytes() so each case lands exactly on the boundary it names.
 #include "ops/universal_support.hpp"
 
 #include <cstdio>
@@ -83,8 +84,16 @@ Footprint footprint(const std::vector<TensorSpec>& ts) {
     return f;
 }
 
-const FormatPolicy kOpen{true};
-const FormatPolicy kClosed{false};
+FormatPolicy chain_policy(bool admit) {
+    FormatPolicy p;
+    p.admit_sub4 = admit;
+    // Measured-style overrides (GB/s of stored bytes): Q4 fastest per weight, IQ_PACKED slowest.
+    p.format_bw_gbs = {{"VJ_Q4_DOT8", 4000.0}, {"VJ_Q3_DOT8", 2000.0}, {"VJ_Q2_DOT8", 1000.0},
+                       {"VJ_IQ_PACKED/16", 100.0}, {"VJ_IQ_PACKED/8", 100.0}};
+    return p;
+}
+const FormatPolicy kOpen = chain_policy(true);
+const FormatPolicy kClosed = chain_policy(false);
 
 void test_footprints_order() {
     const Footprint f = footprint(moe_tensors(kIQ2_XXS));
@@ -118,7 +127,7 @@ void test_chain() {
         FormatDecision d;
         Refusal r;
         vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense + f.q4, 1.0, kOpen, &d, &r);
-        check(d.expert_note.empty(), "a decision that keeps Q4 carries an empty note", d.expert_note);
+        check(d.expert_note.empty(), "a decision that keeps a lossless Q4 carries an empty note", d.expert_note);
     }
     expect_tier("one byte short of Q4 takes Q3", f.dense + f.q4 - 1, kOpen, NativeFormat::VJ_Q3_DOT8,
                 {"VJ_Q4_DOT8 needs", "chose VJ_Q3_DOT8"});
@@ -142,7 +151,7 @@ void test_chain() {
         vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense + f.iq - 1, 1.0, kOpen, &d, &r);
     check(!ok, "a budget below every tier is refused");
     check(!r.tensor.empty() && !r.op.empty(), "the refusal names a tensor and an op", r.describe());
-    check(contains(r.reason, "VJ_Q2_DOT8 needs") && contains(r.reason, "chose VJ_IQ_PACKED"),
+    check(contains(r.reason, "VJ_Q2_DOT8 needs") && contains(r.reason, "VJ_IQ_PACKED needs"),
           "the refusal carries every tier that was tried", r.reason);
     check(d.expert_note.empty() && d.total_bytes == 0, "a refusal leaves no decision readable");
 
@@ -162,10 +171,7 @@ void test_closed_policy() {
                 {"sub-4-bit tiers not admitted", "chose VJ_IQ_PACKED"});
     check(FormatPolicy{}.admit_sub4 == vegajet::universal::kSub4ExpertTiersAdmitted,
           "the default policy follows kSub4ExpertTiersAdmitted");
-    // The gate is open: the default policy takes Q3 where the closed one falls to IQ_PACKED.
     check(vegajet::universal::kSub4ExpertTiersAdmitted, "the sub-4-bit tiers are admitted by default");
-    expect_tier("the default policy takes Q3", f.dense + f.q3, FormatPolicy{}, NativeFormat::VJ_Q3_DOT8,
-                {"chose VJ_Q3_DOT8"});
     // The policy-less overload is the default policy, byte for byte.
     FormatDecision a, b;
     Refusal ra, rb;
@@ -200,13 +206,73 @@ void test_blockers() {
         const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4 - 1, 1.0, kOpen, &d, &r);
         check(!ok, "an untyped expert blocks the sub-4-bit tiers and IQ_PACKED");
         check(contains(r.reason, "no GGML disk type"), "the refusal explains the untyped tensor", r.reason);
-        check(r.op == "GemvIqPacked", "the refusal names the last tier tried", r.op);
     }
     // role_op binds each tier to its own op.
     check(std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, NativeFormat::VJ_Q3_DOT8)) == "GemvQ3Dot8",
           "VJ_Q3_DOT8 binds GemvQ3Dot8");
     check(std::string(vegajet::universal::role_op(TensorRole::RoutedMoE, NativeFormat::VJ_Q2_DOT8)) == "GemvQ2Dot8",
           "VJ_Q2_DOT8 binds GemvQ2Dot8");
+}
+
+// The crossover law with no measured bandwidth (roofline defaults, I* 4.25) and the exact lossy test.
+void test_crossover_and_lossy() {
+    constexpr uint32_t kIQ2_S = 22, kQ4_0 = 2;
+    // IQ2_S experts, everything fits: IQ2_S stored at 2.5625 bpw decodes at 7.4 inst/B (1.74x over I*), i.e.
+    // ~4.46 bpw-equivalent of streaming time; VJ_Q4_DOT8 costs 4.5. The wider format is not faster, so the set
+    // stays packed (the "do not widen IQ2_S at M=1" rule).
+    {
+        const auto ts = moe_tensors(kIQ2_S);
+        const Footprint f = footprint(ts);
+        FormatPolicy p;
+        p.admit_sub4 = false;  // compare Q4 against IQ_PACKED alone
+        FormatDecision d;
+        Refusal r;
+        const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4 + 1024, 1.0, p, &d, &r);
+        check(ok && d.expert == NativeFormat::VJ_IQ_PACKED, "IQ2_S is not widened to VJ_Q4_DOT8 at M=1 by default",
+              ok ? d.expert_note : r.describe());
+        // A calibrated profile that measures the Q4 kernel well above the IQ2_S kernel flips the decision.
+        p.format_bw_gbs = {{"VJ_Q4_DOT8", 820.0}, {"VJ_IQ_PACKED/22", 300.0}};
+        const bool ok2 = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4 + 1024, 1.0, p, &d, &r);
+        check(ok2 && d.expert == NativeFormat::VJ_Q4_DOT8,
+              "measured bw_Q4 / bw_IQ2_S = 2.73 > 4.5 / 2.5625 = 1.76: the wider format is taken", ok2 ? d.expert_note : r.describe());
+        check(vegajet::universal::format_bw_gbs(p, NativeFormat::VJ_IQ_PACKED, kIQ2_S) == 300.0,
+              "a measured per-format bandwidth replaces the roofline estimate");
+        FormatPolicy q;
+        q.hbm_gbs = 800.0;
+        q.i_star = 4.25;
+        const double est = vegajet::universal::format_bw_gbs(q, NativeFormat::VJ_IQ_PACKED, kIQ2_S);
+        check(est > 459.0 && est < 460.0, "roofline estimate: 800 / (7.4 / 4.25) GB/s for IQ2_S", std::to_string(est));
+    }
+    // Exact lossy test: Q8_0 experts (8.5 bpw) make VJ_Q4_DOT8 (4.5) lossy. With room for the Q8_0 bytes the set
+    // stays lossless; with room only for Q4 it is refused unless the caller opts in.
+    {
+        const auto ts = moe_tensors(kQ8_0);
+        const Footprint f = footprint(ts);
+        FormatDecision d;
+        Refusal r;
+        bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.iq, 1.0, FormatPolicy{}, &d, &r);
+        check(ok && d.expert == NativeFormat::VJ_IQ_PACKED && contains(d.expert_note, "VJ_Q4_DOT8 fits at") &&
+                  contains(d.expert_note, "lossy"),
+              "Q8_0 experts are not cut to 4.5 bpw while their own bytes fit", ok ? d.expert_note : r.describe());
+        ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4, 1.0, FormatPolicy{}, &d, &r);
+        check(!ok && contains(r.reason, "allow_lossy_requant is off"), "a lossy-only fit is refused by default", r.reason);
+        FormatPolicy lossy;
+        lossy.allow_lossy_requant = true;
+        ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4, 1.0, lossy, &d, &r);
+        check(ok && d.expert == NativeFormat::VJ_Q4_DOT8 && contains(d.expert_note, "opted in"),
+              "with the opt-in the widest lossy tier that fits is taken", ok ? d.expert_note : r.describe());
+    }
+    // Q4_0 experts: VJ_Q4_DOT8 is the same 4.5 bpw (not lossy) and no faster at I* 4.25, so the tie keeps the disk
+    // bytes; VJ_Q3_DOT8 (3.5 < 4.5) is lossy.
+    {
+        const auto ts = moe_tensors(kQ4_0);
+        const Footprint f = footprint(ts);
+        FormatDecision d;
+        Refusal r;
+        const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4, 1.0, FormatPolicy{}, &d, &r);
+        check(ok && d.expert == NativeFormat::VJ_IQ_PACKED, "a 4.5 bpw source is not repacked to 4.5 bpw for no gain",
+              ok ? d.expert_note : r.describe());
+    }
 }
 
 }  // namespace
@@ -217,6 +283,7 @@ int main() {
     test_chain();
     test_closed_policy();
     test_blockers();
+    test_crossover_and_lossy();
     if (failures != 0) {
         std::printf("test_universal_sub4_tiers: %d failure(s)\n", failures);
         return 1;

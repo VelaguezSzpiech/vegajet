@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // models/model_blueprints on synthetic GGUF files (tiny dims; no real model files): metadata -> layer pattern for
-// qwen3.8-flash-next (GDN/GQA 3:1, MoE + shared, PLE), hy4-flash (12 MLA + 30 SWA, LatentMoE 512 / top-16, leading
-// dense block, Engram) and qwen3.8-27b (dense GQA); full tensor maps checked against files generated from them,
+// qwen3.8-flash-next (GDN/GQA 3:1, MoE + shared, PLE), hy4-flash (hy_v4_flash: MLA with per-head k_b / v_b, per-layer
+// heads, sliding window, indexer, LatentMoE, Engram), qwen4exp (GDN + QSA, HC, n-gram table), qwen3moe and
+// qwen3.8-27b (dense GQA); full tensor maps checked against files generated from them,
 // mutations caught (missing / reshaped / unexpected tensors), missing structural keys rejected, lowering to HEAD's
 // ModelDesc + build_step_plan on 1 and 3 GPUs, and PLE / Engram rows streamed out of the GGUF by the prefetcher.
 #include "models/model_blueprints.hpp"
@@ -33,6 +34,7 @@ std::string write(const Meta& meta, const std::vector<TensorSpec>& tensors, cons
         if (skip && skip(t.name)) continue;
         std::string name = t.name;
         std::vector<uint64_t> ne = t.shapes.front();
+        for (auto& e : ne) if (e == 0) e = 5;  // "any extent" in the map: any concrete value will do
         if (mutate) mutate(name, ne);
         uint64_t n = 1;
         for (auto e : ne) n *= e;
@@ -100,32 +102,82 @@ void flash_next_meta(vjtest::GgufWriter& w, bool pattern) {
     w.kv_u32(a + "embedding_length_per_layer_input", 8);
 }
 
-void hy4_meta(vjtest::GgufWriter& w, bool pattern, bool engram_dim = true) {
-    const std::string a = "hy4.";
-    common_meta(w, "hy4", 42);
-    w.kv_u32(a + "attention.head_count_kv", 2);
+// hy_v4_flash at tiny dims, every key the real HY4-Flash header carries for structure.
+void hy4_meta(vjtest::GgufWriter& w, bool pattern, bool sizes = true) {
+    const std::string a = "hy_v4_flash.";
+    w.kv_str("general.architecture", "hy_v4_flash");
+    w.kv_str("tokenizer.ggml.pre", "hy_v4");
+    w.kv_u32(a + "embedding_length", 64);
+    w.kv_u32(a + "block_count", 4);
+    w.kv_arr_i32(a + "attention.head_count", {4, 4, 8, 8});
+    w.kv_u32(a + "attention.head_count_kv", 1);
     w.kv_u32(a + "attention.q_lora_rank", 32);
     w.kv_u32(a + "attention.kv_lora_rank", 16);
     w.kv_u32(a + "rope.dimension_count", 8);
-    w.kv_u32(a + "attention.key_length", 24);   // nope 16 + rope 8
-    w.kv_u32(a + "attention.value_length", 16);
-    w.kv_u32(a + "attention.key_length_swa", 16);
-    w.kv_u32(a + "attention.sliding_window", 4096);
-    w.kv_u32(a + "expert_count", 512);
-    w.kv_u32(a + "expert_used_count", 16);
-    w.kv_u32(a + "expert_feed_forward_length", 4);
-    w.kv_u32(a + "moe_latent_size", 8);
-    w.kv_u32(a + "expert_shared_feed_forward_length", 32);
+    w.kv_u32(a + "attention.key_length_mla", 24);  // nope 16 + rope 8
+    w.kv_u32(a + "attention.value_length_mla", 16);
+    w.kv_u32(a + "attention.sliding_window", 128);
+    if (pattern) w.kv_arr_i32(a + "attention.sliding_window_pattern", {0, 1, 1, 0});
+    w.kv_arr_i32(a + "attention.indexer.types", {1, 0, 0, 1});
+    w.kv_u32(a + "attention.indexer.head_count", 2);
+    w.kv_u32(a + "attention.indexer.key_length", 16);
+    w.kv_u32(a + "attention.indexer.top_k", 64);
+    w.kv_u32(a + "attention.indexer.kpool", 4);
+    w.kv_u32(a + "expert_count", 8);
+    w.kv_u32(a + "expert_used_count", 2);
+    w.kv_u32(a + "expert_feed_forward_length", 32);
+    w.kv_u32(a + "expert_latent_length", 32);
+    w.kv_u32(a + "expert_shared_count", 1);
     w.kv_u32(a + "leading_dense_block_count", 1);
     w.kv_u32(a + "feed_forward_length", 96);
-    w.kv_u32(a + "engram.rows", 1000);
-    if (engram_dim) w.kv_u32(a + "engram.dim", 32);
-    w.kv_u32(a + "engram.ngram", 3);
-    if (pattern) {
-        std::vector<int32_t> swa(42);
-        for (int L = 0; L < 42; ++L) swa[L] = (L % 7 == 0 || L % 7 == 3) ? 0 : 1;  // 12 MLA, 30 SWA
-        w.kv_arr_i32(a + "attention.sliding_window_pattern", swa);
-    }
+    w.kv_u32(a + "hyper_connection.count", 4);
+    w.kv_arr_i32(a + "ple.layers", {1, 3});
+    w.kv_u32(a + "ple.ngram_size", 3);
+    w.kv_u32(a + "ple.heads_per_ngram", 2);
+    w.kv_u32(a + "embedding_length_per_layer_input", 8);
+    if (sizes) w.kv_arr_i32(a + "ple.head_vocab_sizes", {10, 11, 12, 13, 20, 21, 22, 23});  // per layer: 4 x 2
+}
+
+void qwen4exp_meta(vjtest::GgufWriter& w) {
+    const std::string a = "qwen4exp.";
+    w.kv_str("general.architecture", "qwen4exp");
+    w.kv_str("tokenizer.ggml.pre", "qwen35");
+    w.kv_u32(a + "embedding_length", 64);
+    w.kv_u32(a + "block_count", 4);
+    w.kv_u32(a + "attention.head_count", 4);
+    w.kv_u32(a + "attention.head_count_kv", 2);
+    w.kv_u32(a + "attention.key_length", 16);
+    w.kv_u32(a + "ssm.group_count", 2);
+    w.kv_u32(a + "ssm.time_step_rank", 4);
+    w.kv_u32(a + "ssm.state_size", 16);
+    w.kv_u32(a + "ssm.inner_size", 64);
+    w.kv_u32(a + "ssm.conv_kernel", 4);
+    w.kv_u32(a + "full_attention_interval", 4);
+    w.kv_u32(a + "expert_count", 8);
+    w.kv_u32(a + "expert_used_count", 2);
+    w.kv_u32(a + "expert_feed_forward_length", 32);
+    w.kv_u32(a + "expert_shared_feed_forward_length", 32);
+    w.kv_u32(a + "hyper_connection.count", 4);
+    w.kv_u32(a + "hyper_connection.low_rank", 16);
+    w.kv_u32(a + "attention.indexer.head_count", 2);
+    w.kv_u32(a + "attention.indexer.key_length", 16);
+    w.kv_u32(a + "attention.indexer.top_k", 64);
+    w.kv_arr_i32(a + "ple.layers", {1});
+    w.kv_u32(a + "ple.ngram_size", 3);
+    w.kv_u32(a + "ple.heads_per_ngram", 2);
+    w.kv_u32(a + "ple.conv_kernel", 4);
+    w.kv_u32(a + "embedding_length_per_layer_input", 8);
+    w.kv_arr_i32(a + "ple.head_vocab_sizes", {10, 11, 12, 13});  // shared by every injecting layer
+}
+
+void qwen3moe_meta(vjtest::GgufWriter& w) {
+    const std::string a = "qwen3moe.";
+    common_meta(w, "qwen3moe", 2);
+    w.kv_u32(a + "attention.head_count_kv", 2);
+    w.kv_u32(a + "attention.key_length", 16);
+    w.kv_u32(a + "expert_count", 8);
+    w.kv_u32(a + "expert_used_count", 2);
+    w.kv_u32(a + "expert_feed_forward_length", 32);
 }
 
 void dense_meta(vjtest::GgufWriter& w) {
@@ -175,7 +227,7 @@ void stream_table(const std::string& path, const GgufFile& f, const Description&
 } // namespace
 
 int main() {
-    VJ_CHECK(blueprints().size() == 3 && find_by_name("hy4-flash") && !find_by_name("nope"));
+    VJ_CHECK(blueprints().size() == 7 && find_by_name("hy4-flash") && find_by_name("qwen4exp") && !find_by_name("nope"));
     std::string err;
     // ---- qwen3.8-flash-next
     {
@@ -215,20 +267,23 @@ int main() {
         VJ_CHECK(!describe(h, dx, &err) && err.find("full_attention_interval") != std::string::npos);
         std::remove(p3.c_str());
     }
-    // ---- hy4-flash
+    // ---- hy4-flash (hy_v4_flash, the real HY4-Flash layout)
     {
         std::string path;
         const Description d = roundtrip([](vjtest::GgufWriter& w) { hy4_meta(w, true); }, "bp_hy4", path);
-        VJ_CHECK(d.blueprint == "hy4-flash" && d.dims.n_layers == 42);
-        VJ_CHECK(d.count(Mixer::Mla) == 12 && d.count(Mixer::Swa) == 30);
-        VJ_CHECK(d.dims.n_experts == 512 && d.dims.top_k == 16 && d.count(Ffn::LatentMoe) == 41 && d.ffn[0] == Ffn::Dense);
-        VJ_CHECK(d.dims.qk_nope == 16 && d.dims.engram_rows == 1000 && d.tables.size() == 1);
+        VJ_CHECK(d.blueprint == "hy4-flash" && d.dims.n_layers == 4 && d.count(Mixer::Mla) == 4);
+        VJ_CHECK(d.q_heads == std::vector<uint32_t>({4, 4, 8, 8}) && d.dims.n_q_heads == 8);
+        VJ_CHECK(d.sliding == std::vector<bool>({false, true, true, false}));
+        VJ_CHECK(d.sparse_indexer == std::vector<bool>({true, false, false, true}));
+        VJ_CHECK(d.ffn[0] == Ffn::Dense && d.count(Ffn::LatentMoe) == 3 && d.dims.latent == 32 && d.dims.shared_ff == 32);
+        VJ_CHECK(d.dims.qk_nope == 16 && d.tables.size() == 1 && d.tables[0].rows == 132 && d.tables[0].row_elems == 8);
+        VJ_CHECK(d.tokenizer_pre == "hy_v4");
         GgufFile f;
         VJ_CHECK(f.open(path));
         ops::ModelDesc m;
         std::vector<std::string> notes;
         VJ_CHECK(lower(d, m, notes, &err));
-        VJ_CHECK(notes.size() == 4);  // SWA window, MLA geometry, LatentMoE width, Engram table
+        VJ_CHECK(m.attn_q_heads == std::vector<uint32_t>({4, 4, 8, 8}) && m.attn.n_q_heads == 8);
         for (const auto& n : notes) std::printf("  hy4-flash lowering note: %s\n", n.c_str());
         plan_ok(m);
         stream_table(path, f, d, "engram");
@@ -240,9 +295,33 @@ int main() {
             VJ_CHECK(g.open(p));
             Description dx;
             VJ_CHECK(!describe(g, dx, &err));
-            VJ_CHECK(err.find(variant == 0 ? "sliding_window_pattern" : "engram") != std::string::npos);  // 0: no pattern, 1: no engram.dim
+            VJ_CHECK(err.find(variant == 0 ? "sliding_window_pattern" : "head_vocab_sizes") != std::string::npos);
             std::remove(p.c_str());
         }
+    }
+    // ---- qwen4exp (the real Qwen3.8-Flash-Next layout)
+    {
+        std::string path;
+        const Description d = roundtrip(qwen4exp_meta, "bp_q4exp", path);
+        VJ_CHECK(d.blueprint == "qwen4exp" && d.count(Mixer::Gdn) == 3 && d.count(Mixer::Gqa) == 1 && d.mixer[3] == Mixer::Gqa);
+        VJ_CHECK(d.sparse_indexer == std::vector<bool>({false, false, false, true}) && d.dims.hc_streams == 4);
+        VJ_CHECK(d.tables.size() == 1 && d.tables[0].rows == 46 && d.table_layers == std::vector<uint32_t>({1}));
+        ops::ModelDesc m;
+        std::vector<std::string> notes;
+        VJ_CHECK(lower(d, m, notes, &err));
+        plan_ok(m);
+        std::remove(path.c_str());
+    }
+    // ---- qwen3moe (llama.cpp Qwen3-MoE)
+    {
+        std::string path;
+        const Description d = roundtrip(qwen3moe_meta, "bp_q3moe", path);
+        VJ_CHECK(d.blueprint == "qwen3-moe" && d.count(Mixer::Gqa) == 2 && d.count(Ffn::Moe) == 2 && d.dims.n_experts == 8);
+        ops::ModelDesc m;
+        std::vector<std::string> notes;
+        VJ_CHECK(lower(d, m, notes, &err) && notes.empty());
+        plan_ok(m);
+        std::remove(path.c_str());
     }
     // ---- qwen3.8-27b dense
     {
@@ -271,7 +350,7 @@ int main() {
         VJ_CHECK(!describe(f, d, &err) && err.find("no blueprint") != std::string::npos);
         std::remove(p.c_str());
     }
-    std::printf("test_model_blueprints: flash-next / hy4-flash / 27b descriptors, tensor maps, mutations, lowering, "
+    std::printf("test_model_blueprints: flash-next / hy4-flash / qwen4exp / qwen3moe / 27b descriptors, tensor maps, mutations, lowering, "
                 "planner, PLE + Engram row streaming OK\nPASS\n");
     return 0;
 }

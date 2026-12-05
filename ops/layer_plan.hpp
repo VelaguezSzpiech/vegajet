@@ -40,6 +40,10 @@ struct ModelDesc {
     MoeDims moe;
     std::vector<MixerKind> mixer;  // one entry per layer
     std::vector<FfnKind> ffn;      // one entry per layer
+    // Optional per-layer query-head counts (empty = attn.n_q_heads on every layer). Models such as HY4-Flash
+    // alternate 32- and 64-head layers; attn.n_q_heads then holds the largest. The step planner still sizes
+    // every layer from attn; this vector is what a per-layer planner will read.
+    std::vector<uint32_t> attn_q_heads;
     quant::NativeFormat fmt_dense = quant::NativeFormat::VJ_Q4_DOT8;
     quant::NativeFormat fmt_expert = quant::NativeFormat::VJ_IQ_PACKED;
     quant::NativeFormat fmt_head = quant::NativeFormat::VJ_Q8_DP4A;

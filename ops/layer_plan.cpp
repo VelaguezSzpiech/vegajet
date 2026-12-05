@@ -243,6 +243,13 @@ bool validate_model_desc(const ModelDesc& m, std::string* err) {
         if (!a.n_q_heads || !a.n_kv_heads || !a.head_dim) return fail(err, "attention dims must be non-zero");
         if (a.n_q_heads % a.n_kv_heads) return fail(err, "n_q_heads must be a multiple of n_kv_heads");
     }
+    if (!m.attn_q_heads.empty()) {
+        if (m.attn_q_heads.size() != m.mixer.size()) return fail(err, "attn_q_heads needs one entry per layer");
+        for (uint32_t h : m.attn_q_heads)
+            if (!h || h > m.attn.n_q_heads || (m.attn.n_kv_heads && h % m.attn.n_kv_heads))
+                return fail(err, "attn_q_heads entries must be non-zero, at most attn.n_q_heads, and a multiple of "
+                                 "n_kv_heads");
+    }
     if (any_gdn) {
         const auto& d = m.gdn;
         if (!d.n_k_groups || !d.n_v_heads || !d.head_k_dim || !d.head_v_dim || !d.conv_kernel)

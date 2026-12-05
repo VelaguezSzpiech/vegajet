@@ -64,7 +64,21 @@ void test_pretok_parity() {
 
 void test_pretok_dispatch() {
     VJ_CHECK(bpe::pretok_from_gguf("qwen2", "gpt2") == PreTok::Qwen2);
-    VJ_CHECK(bpe::pretok_from_gguf("qwen35", "gpt2") == PreTok::Qwen2);
+    VJ_CHECK(bpe::pretok_from_gguf("qwen35", "gpt2") == PreTok::Qwen35);
+    VJ_CHECK(bpe::pretok_from_gguf("hy_v4", "gpt2") == PreTok::DeepSeekV3);      // same regex set in llama.cpp
+    VJ_CHECK(bpe::pretok_from_gguf("joyai-llm", "gpt2") == PreTok::DeepSeekV3);  // DeepSeek-V4.1 DFlash draft
+    VJ_CHECK(bpe::pretok_known("hy_v4", "gpt2") && bpe::pretok_known("qwen35", "gpt2"));
+    VJ_CHECK(!bpe::pretok_known("some-new-pre", "gpt2"));  // an unverified rule is not silently gpt2
+    {
+        // qwen35 joins a combining mark to its letter run; qwen2 ends the run at it and the mark prefixes the next word.
+        const std::string s = "e\xCC\x81t";  // e + U+0301 + t
+        const auto a = bpe::Tokenizer::pretokenize(s, PreTok::Qwen35);
+        const auto b = bpe::Tokenizer::pretokenize(s, PreTok::Qwen2);
+        VJ_CHECK(a.size() == 1 && a[0] == s);
+        VJ_CHECK(b.size() == 2 && b[0] == "e" && b[1] == "\xCC\x81t");  // [^\r\n\p{L}\p{N}]?\p{L}+ takes the mark as prefix
+        VJ_CHECK(bpe::Tokenizer::pretokenize("Hello world 123", PreTok::Qwen35) ==
+                 bpe::Tokenizer::pretokenize("Hello world 123", PreTok::Qwen2));
+    }
     VJ_CHECK(bpe::pretok_from_gguf("llama-bpe", "gpt2") == PreTok::Llama3);
     VJ_CHECK(bpe::pretok_from_gguf("falcon3", "gpt2") == PreTok::Llama3);
     VJ_CHECK(bpe::pretok_from_gguf("deepseek-llm", "gpt2") == PreTok::DeepSeekLlm);

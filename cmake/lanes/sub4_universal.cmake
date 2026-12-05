@@ -32,5 +32,14 @@ add_executable(test_universal_e2e ${PROJECT_SOURCE_DIR}/tests/test_universal_e2e
 target_include_directories(test_universal_e2e PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(test_universal_e2e PRIVATE vegajet_models vegajet_core Threads::Threads)
 target_compile_options(test_universal_e2e PRIVATE ${VJ_WARN} -UNDEBUG)
+target_compile_definitions(test_universal_e2e PRIVATE VEGAJET_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME test_universal_e2e COMMAND test_universal_e2e)
 set_tests_properties(test_universal_e2e PROPERTIES TIMEOUT 300)
+
+# Real-file header validation: paths come from VJ_REAL_GGUF_* (never committed); skips when none is set.
+add_executable(test_real_gguf_headers ${PROJECT_SOURCE_DIR}/tests/test_real_gguf_headers.cpp)
+target_include_directories(test_real_gguf_headers PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(test_real_gguf_headers PRIVATE vegajet_models vegajet_core Threads::Threads)
+target_compile_options(test_real_gguf_headers PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_real_gguf_headers COMMAND test_real_gguf_headers)
+set_tests_properties(test_real_gguf_headers PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)

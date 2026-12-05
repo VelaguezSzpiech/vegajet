@@ -80,7 +80,17 @@ struct FormatPolicy {
     // does not fit. Up-packs and same-class requants (target within 1/16 of the source footprint, e.g.
     // IQ2_S / Q2_K -> VJ_Q2_DOT8) are not gated by it.
     bool allow_lossy_requant = false;
+    // Crossover law inputs. I* is the roofline ridge in VALU instructions per byte (0 = 4.25, the repo default
+    // with no profile); hbm_gbs the card's sustained streaming bandwidth (0 = 800). format_bw_gbs holds measured
+    // per-format M=1 bandwidths from hw_profile.json ("VJ_Q4_DOT8", "VJ_IQ_PACKED/<ggml type id>", ...), which
+    // replace the roofline estimate for that format.
+    double i_star = 0.0;
+    double hbm_gbs = 0.0;
+    std::vector<std::pair<std::string, double>> format_bw_gbs;
 };
+
+// Effective M=1 streaming bandwidth (GB/s of stored bytes) of format `f` decoding disk type `disk` under `p`.
+double format_bw_gbs(const FormatPolicy& p, quant::NativeFormat f, uint32_t disk);
 
 // `shard_fraction` is the share of every projection tensor this GPU holds (1.0 = it holds them all).
 // Must be finite and within [0,1]; an out-of-range or NaN value is a refusal, never a clamp, because
@@ -91,15 +101,18 @@ struct FormatPolicy {
 // that cannot be sized, an enumeration that yielded no projection tensors, or a budget overrun. `out` is
 // cleared on entry, so a refused call never leaves a previous artifact's numbers readable.
 //
-// Routed experts take the first tier at which dense + experts fits the per-GPU budget:
-//   VJ_Q4_DOT8 -> VJ_Q3_DOT8 (3.5 bpw) -> VJ_Q2_DOT8 (2.5 bpw) -> VJ_IQ_PACKED (disk bpw)
-// A dense part that overruns the budget on its own leaves the experts at VJ_Q4_DOT8 and is refused against
-// the dense tensor. A sub-4-bit tier whose footprint is more than 1/16 below the set's VJ_IQ_PACKED
-// footprint is lossy: it is skipped whenever VJ_IQ_PACKED fits, and otherwise only taken under
-// policy.allow_lossy_requant. The note says which rule skipped it.
-// The two sub-4-bit tiers need policy.admit_sub4, every expert row a multiple of 64 values, and a GGML
-// disk type with a CPU decoder to repack from; a set that fails any of these skips both, and the note
-// says which tensor blocked them.
+// Routed experts: one format for the whole set, chosen on dense + experts against the per-GPU budget from
+//   VJ_Q4_DOT8 (4.5 bpw), VJ_Q3_DOT8 (3.5), VJ_Q2_DOT8 (2.5), VJ_IQ_PACKED (the disk bits, no repack)
+// 1. Lossless first. A format is lossy when it stores any expert at fewer bits per weight than that expert's
+//    GGML disk type (exact comparison of payload bpw). Lossy formats are never taken while a lossless one fits;
+//    with none fitting, only policy.allow_lossy_requant takes one, the widest that fits.
+// 2. Crossover law. Among lossless formats that fit, the shortest modelled M=1 streaming time wins, so a wider
+//    format is taken only when bw_new / bw_old > bpw_new / bpw_old. Per-format bandwidth is the profile's measured
+//    value (policy.format_bw_gbs) or bw_hbm / max(1, inst_per_byte / I*). Ties keep VJ_IQ_PACKED.
+// A dense part that overruns the budget on its own leaves the experts at VJ_Q4_DOT8 and is refused against the
+// dense tensor. The sub-4-bit tiers also need policy.admit_sub4, 64-aligned rows and a CPU decoder for every expert
+// disk type. expert_note lists every candidate (bytes, modelled time, fit, lossy) whenever the result is not a
+// lossless VJ_Q4_DOT8.
 bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tensors,
                     uint64_t vram_budget_per_gpu, double shard_fraction, const FormatPolicy& policy,
                     FormatDecision* out, Refusal* first);

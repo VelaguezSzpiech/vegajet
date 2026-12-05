@@ -67,6 +67,11 @@ public:
     uint64_t vram_budget_bytes() const { return budget_; }
     uint64_t total_vram_bytes() const { return formats_.total_bytes; }
     uint32_t tensor_count() const { return formats_.n_tensors; }
+    const std::string& blueprint() const { return blueprint_; }
+    // One whole copy of the device weights at the settled formats (all ranks together); 0 when refused.
+    uint64_t model_bytes() const { return model_bytes_; }
+    // Pre-tokenizer family selected from tokenizer.ggml.pre (bpe::pretok_name).
+    const std::string& pretokenizer() const { return pretok_; }
 
 private:
     friend std::unique_ptr<Executor> open_executor(const ExecutorOptions&, std::string*);
@@ -75,8 +80,8 @@ private:
     Refusal refusal_;
     ops::ModelDesc model_;
     FormatDecision formats_;
-    std::string artifact_;
-    uint64_t budget_ = 0;
+    std::string artifact_, blueprint_, pretok_;
+    uint64_t budget_ = 0, model_bytes_ = 0;
 };
 
 // Returns nullptr (and sets *err) when the artifact cannot be read or lowered. Returns an Executor whose

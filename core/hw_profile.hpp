@@ -77,6 +77,10 @@ struct Profile {
     bool measured = false;
     double host_ram_gb = 0.0;     // optional host RAM capacity (decimal GB); 0 = unknown/absent
     double host_ram_bw_gbs = 0.0; // optional host DDR streaming bandwidth (GB/s); 0 = unknown/absent
+    // Optional measured M=1 weight-streaming bandwidth per GEMV format, GB/s of stored weight bytes. Keys are a
+    // native format name ("VJ_Q4_DOT8", "VJ_Q3_DOT8", ...) or "VJ_IQ_PACKED/<ggml type id>" for a packed disk type.
+    // Absent entries fall back to the roofline estimate (bw_hbm / max(1, inst_per_byte / I*)).
+    std::vector<std::pair<std::string, double>> format_bw_gbs;
     std::vector<Gpu> gpus;
 
     size_t size() const { return gpus.size(); }

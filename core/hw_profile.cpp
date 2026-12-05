@@ -270,6 +270,12 @@ std::string to_json(const Profile& in) {
     o << "  \"measured\": " << (p.measured ? "true" : "false") << ",\n";
     if (p.host_ram_gb > 0.0) o << "  \"host_ram_gb\": " << num(p.host_ram_gb) << ",\n";
     if (p.host_ram_bw_gbs > 0.0) o << "  \"host_ram_bw_gbs\": " << num(p.host_ram_bw_gbs) << ",\n";
+    if (!p.format_bw_gbs.empty()) {
+        o << "  \"format_bw_gbs\": {";
+        for (size_t i = 0; i < p.format_bw_gbs.size(); ++i)
+            o << (i ? ", " : "") << json::quote(p.format_bw_gbs[i].first) << ": " << num(p.format_bw_gbs[i].second);
+        o << "},\n";
+    }
     o << "  \"gpus\": [";
     for (size_t i = 0; i < p.gpus.size(); ++i) {
         const Gpu& g = p.gpus[i];
@@ -336,6 +342,14 @@ bool from_json(const std::string& text, Profile& out, std::string* err) {
     if (f && (!f->is_number() || !std::isfinite(f->num) || f->num < 0.0))
         return set_err(err, "invalid \"host_ram_bw_gbs\"");
     if (f) p.host_ram_bw_gbs = f->num;
+    f = root.get("format_bw_gbs");
+    if (f && !f->is_object()) return set_err(err, "invalid \"format_bw_gbs\"");
+    if (f)
+        for (const auto& [k, v] : f->obj) {
+            if (!v.is_number() || !std::isfinite(v.num) || v.num <= 0.0)
+                return set_err(err, "invalid \"format_bw_gbs\" entry " + k);
+            p.format_bw_gbs.emplace_back(k, v.num);
+        }
 
     const json::Value* ga = root.get("gpus");
     if (!ga || !ga->is_array() || ga->arr.empty()) return set_err(err, "missing non-empty \"gpus\" array");

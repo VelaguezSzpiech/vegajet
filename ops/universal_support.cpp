@@ -41,7 +41,41 @@ bool element_count(uint64_t rows, uint64_t cols, uint64_t* out) {
 
 bool add_checked(uint64_t* acc, uint64_t v) { return !__builtin_add_overflow(*acc, v, acc); }
 
+// Stored bits per weight of a GGML disk type (0 when unknown); payload only.
+double disk_bpw(uint32_t t) {
+    if (t == kDiskUnspecified) return 0.0;
+    const GgmlTypeTraits tr = ggml_type_traits(t);
+    return tr.block_elems ? 8.0 * tr.block_bytes / tr.block_elems : 0.0;
+}
+
+// Bits per weight a native layout stores, payload and per-group scales (guard words excluded). IQ_PACKED keeps
+// the disk bits and is never lossy.
+double native_bpw(quant::NativeFormat f) {
+    switch (f) {
+        case quant::NativeFormat::VJ_Q8_DP4A: return 8.5;
+        case quant::NativeFormat::VJ_Q4_DOT8: return 4.5;
+        case quant::NativeFormat::VJ_Q4_A8: return 5.0;
+        case quant::NativeFormat::VJ_Q3_DOT8: return quant::sub4_bpw(quant::NativeFormat::VJ_Q3_DOT8);
+        case quant::NativeFormat::VJ_Q2_DOT8: return quant::sub4_bpw(quant::NativeFormat::VJ_Q2_DOT8);
+        case quant::NativeFormat::VJ_IQ_PACKED: return 0.0;
+    }
+    return 0.0;
+}
+
 } // namespace
+
+double format_bw_gbs(const FormatPolicy& p, quant::NativeFormat f, uint32_t disk) {
+    const std::string name = quant::native_format_name(f);
+    const std::string keyed = f == quant::NativeFormat::VJ_IQ_PACKED ? name + "/" + std::to_string(disk) : name;
+    for (const auto& [k, v] : p.format_bw_gbs)
+        if (k == keyed && v > 0.0) return v;
+    const double hbm = p.hbm_gbs > 0.0 ? p.hbm_gbs : 800.0;
+    const double istar = p.i_star > 0.0 ? p.i_star : 4.25;
+    const quant::DiskQuantType d =
+        disk == kDiskUnspecified ? quant::DiskQuantType::F16 : static_cast<quant::DiskQuantType>(disk);
+    const double ipb = quant::VramBudgetPlanner::native_inst_per_byte(f, d, false);
+    return hbm / std::max(1.0, ipb / istar);
+}
 
 std::string Refusal::describe() const {
     std::string s = "refused: tensor " + (tensor.empty() ? std::string("<model>") : tensor) + " op " + op + " shape [";
@@ -138,6 +172,14 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
     // ---- per-tensor validity, then the two-group footprint.
     uint64_t dense_bytes = 0, expert_q4_bytes = 0, expert_iq_bytes = 0, slack_bytes = 0;
     uint64_t expert_q3_bytes = 0, expert_q2_bytes = 0;
+    // Per candidate format (Q4, Q3, Q2, IQ_PACKED): modelled M=1 streaming seconds for the whole expert set, and
+    // whether any tensor would be stored at fewer bits per weight than its disk format (a lossy requant).
+    enum { kQ4 = 0, kQ3 = 1, kQ2 = 2, kIq = 3, kCand = 4 };
+    const quant::NativeFormat cand_fmt[kCand] = {quant::NativeFormat::VJ_Q4_DOT8, quant::NativeFormat::VJ_Q3_DOT8,
+                                                 quant::NativeFormat::VJ_Q2_DOT8, quant::NativeFormat::VJ_IQ_PACKED};
+    double cand_s[kCand] = {0, 0, 0, 0};
+    bool cand_lossy[kCand] = {false, false, false, false};
+    std::string cand_lossy_tensor[kCand];
     // The sub-4-bit tiers repack from a decoded disk row into 64-value groups, so one expert tensor without
     // a CPU decoder or with a row that is not 64-aligned takes both tiers away from the whole set.
     std::string sub4_blocker;
@@ -209,6 +251,16 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                 expert_q3_bytes = UINT64_MAX;
             if (!add_checked(&expert_q2_bytes, tensor_bytes(quant::NativeFormat::VJ_Q2_DOT8, t.disk_type, r, cols)))
                 expert_q2_bytes = UINT64_MAX;
+            // Exact precision comparison and the streaming-time model, per tensor.
+            const double src_bpw = disk_bpw(t.disk_type);
+            for (int c = 0; c < kCand; ++c) {
+                const uint64_t b = tensor_bytes(cand_fmt[c], t.disk_type, r, cols);
+                cand_s[c] += static_cast<double>(b) / (format_bw_gbs(policy, cand_fmt[c], t.disk_type) * 1e9);
+                if (src_bpw > 0.0 && c != kIq && native_bpw(cand_fmt[c]) < src_bpw && !cand_lossy[c]) {
+                    cand_lossy[c] = true;
+                    cand_lossy_tensor[c] = t.name;
+                }
+            }
         } else {
             if (!add_checked(&dense_bytes, tensor_bytes(quant::NativeFormat::VJ_Q8_DP4A, t.disk_type, r, cols)))
                 return refuse(t.name, "GemvQ8Dp4a", "dense footprint overflows 64 bits", t.shape);
@@ -236,72 +288,82 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
     if (wants_moe && !have_experts)
         return refuse({}, "model", "descriptor declares MoE layers but no routed-expert tensor was enumerated", {});
 
-    // ---- one global decision for the routed expert set. An earlier version keyed this off dense+expert and
-    // reported a dense-only overrun as an expert problem; the guard below keeps that fixed (a dense part that
-    // overruns on its own never moves the routed format) while choosing the tier on the total that the
-    // cumulative loop will test.
+    // ---- one global decision for the routed expert set, made on dense + experts (the total the cumulative loop
+    // tests). A dense part that overruns the budget on its own never moves the routed format: the experts stay at
+    // VJ_Q4_DOT8 and the refusal names the dense tensor.
+    //
+    //   1. Lossless first: a format that stores any expert at fewer bits per weight than its disk type
+    //      (native_bpw < disk_bpw, exact) is lossy and is never taken while a lossless format fits; with no
+    //      lossless fit it is taken only under policy.allow_lossy_requant, widest first.
+    //   2. Crossover law: among lossless formats that fit, the one with the shortest modelled M=1 streaming time
+    //      wins, i.e. a wider format is taken only when bw_new / bw_old > bpw_new / bpw_old. Bandwidth per format is
+    //      the profile's measured value when present, else bw_hbm / max(1, inst_per_byte / I*). Ties keep
+    //      VJ_IQ_PACKED (the disk bytes, no repack).
     quant::NativeFormat expert_fmt = quant::NativeFormat::VJ_Q4_DOT8;
     uint64_t expert_bytes = expert_q4_bytes;
     std::string note;
-    // A tier is chosen on what the cumulative check below will actually test, dense + experts: keying it off
-    // the expert set alone kept Q4 whenever the experts fitted by themselves, and then refused a model that a
-    // smaller tier would have admitted. A dense part that overruns the budget on its own is left at Q4, so the
-    // refusal still names the dense tensor rather than blaming the routed format.
     const auto fits = [&](uint64_t experts) {
         uint64_t total = dense_bytes;
         return add_checked(&total, experts) && total <= vram_budget_per_gpu;
     };
-    if (have_experts && dense_bytes <= vram_budget_per_gpu && !fits(expert_q4_bytes)) {
-        const std::string budget = std::to_string(vram_budget_per_gpu);
-        note = "VJ_Q4_DOT8 needs " + std::to_string(expert_q4_bytes) + " B for the routed experts plus " +
-               std::to_string(dense_bytes) + " B dense, over the " + budget + " B budget";
-        bool chosen = false;
+    if (have_experts && dense_bytes <= vram_budget_per_gpu) {
+        const uint64_t cand_bytes[kCand] = {expert_q4_bytes, expert_q3_bytes, expert_q2_bytes, expert_iq_bytes};
+        bool avail[kCand] = {true, true, true, first_untyped_expert.empty() && expert_iq_bytes != 0};
+        std::string why_not[kCand];
         if (!policy.admit_sub4) {
-            note += "; sub-4-bit tiers not admitted";
+            avail[kQ3] = avail[kQ2] = false;
+            why_not[kQ3] = why_not[kQ2] = "sub-4-bit tiers not admitted";
         } else if (!sub4_blocker.empty()) {
-            note += "; sub-4-bit tiers skipped: " + sub4_blocker;
-        } else {
-            const std::pair<quant::NativeFormat, uint64_t> tiers[] = {
-                {quant::NativeFormat::VJ_Q3_DOT8, expert_q3_bytes},
-                {quant::NativeFormat::VJ_Q2_DOT8, expert_q2_bytes},
-            };
-            for (const auto& [fmt, bytes] : tiers) {
-                const char* name = fmt == quant::NativeFormat::VJ_Q3_DOT8 ? "VJ_Q3_DOT8" : "VJ_Q2_DOT8";
-                // Lossy downward requant: the tier stores fewer bits than the disk format by more than the
-                // 1/16 same-class tolerance. Untyped experts already block the sub-4-bit tiers above.
-                const bool lossy = expert_iq_bytes != 0 && bytes < expert_iq_bytes - expert_iq_bytes / 16;
-                if (lossy && fits(expert_iq_bytes)) {
-                    note += std::string("; ") + name + " skipped: lossy below the " + std::to_string(expert_iq_bytes) +
-                            " B source and VJ_IQ_PACKED fits";
-                    continue;
-                }
-                if (lossy && !policy.allow_lossy_requant) {
-                    note += std::string("; ") + name + " skipped: lossy below the " + std::to_string(expert_iq_bytes) +
-                            " B source, allow_lossy_requant is off";
-                    continue;
-                }
-                if (fits(bytes)) {
-                    expert_fmt = fmt;
-                    expert_bytes = bytes;
-                    note += std::string("; chose ") + name + " at " + std::to_string(bytes) + " B";
-                    chosen = true;
-                    break;
-                }
-                note += std::string("; ") + name + " needs " + std::to_string(bytes) + " B";
-            }
+            avail[kQ3] = avail[kQ2] = false;
+            why_not[kQ3] = why_not[kQ2] = "sub-4-bit tiers skipped: " + sub4_blocker;
         }
-        if (!chosen) {
-            if (!first_untyped_expert.empty())
-                return refuse(first_untyped_expert, "GemvIqPacked",
-                              note + "; this tensor carries no GGML disk type, so VJ_IQ_PACKED cannot be sized "
-                                     "for the set",
-                              {});
-            if (expert_iq_bytes == 0)
-                return refuse({}, "GemvIqPacked", note + "; VJ_IQ_PACKED could not be sized for any expert tensor",
-                              {});
-            expert_fmt = quant::NativeFormat::VJ_IQ_PACKED;
-            expert_bytes = expert_iq_bytes;
-            note += "; chose VJ_IQ_PACKED at " + std::to_string(expert_iq_bytes) + " B";
+        if (!avail[kIq])
+            why_not[kIq] = !first_untyped_expert.empty() ? first_untyped_expert + " carries no GGML disk type"
+                                                         : "cannot be sized";
+        int best = -1;
+        for (int c = 0; c < kCand; ++c) {  // lossless candidates that fit, fastest first, ties to IQ_PACKED
+            if (!avail[c] || cand_lossy[c] || !fits(cand_bytes[c])) continue;
+            if (best < 0 || cand_s[c] < cand_s[best] || (cand_s[c] == cand_s[best] && c == kIq)) best = c;
+        }
+        bool lossy_pick = false;
+        if (best < 0 && policy.allow_lossy_requant)
+            for (int c : {kQ4, kQ3, kQ2})  // widest lossy tier that fits
+                if (avail[c] && cand_lossy[c] && fits(cand_bytes[c])) { best = c; lossy_pick = true; break; }
+        const bool q4_plain = best == kQ4 && !cand_lossy[kQ4];
+        if (!q4_plain) {
+            const std::string budget = std::to_string(vram_budget_per_gpu);
+            note = "dense " + std::to_string(dense_bytes) + " B, budget " + budget + " B";
+            for (int c = 0; c < kCand; ++c) {
+                note += std::string("; ") + quant::native_format_name(cand_fmt[c]);
+                if (!avail[c]) { note += " unavailable (" + why_not[c] + ")"; continue; }
+                char t[48];
+                std::snprintf(t, sizeof t, ", %.3f ms/token-pass", cand_s[c] * 1e3);
+                note += (fits(cand_bytes[c]) ? " fits at " : " needs ") + std::to_string(cand_bytes[c]) + " B" + t;
+                if (cand_lossy[c])
+                    note += std::string(", lossy (") + cand_lossy_tensor[c] + " loses bits)" +
+                            (policy.allow_lossy_requant ? "" : ", allow_lossy_requant is off");
+            }
+            if (best >= 0) note += std::string("; chose ") + quant::native_format_name(cand_fmt[best]) +
+                                   (lossy_pick ? " (lossy, opted in)" : "");
+        }
+        if (best >= 0) {
+            expert_fmt = cand_fmt[best];
+            expert_bytes = cand_bytes[best];
+        } else if (!first_untyped_expert.empty()) {
+            return refuse(first_untyped_expert, "GemvIqPacked",
+                          note + "; this tensor carries no GGML disk type, so VJ_IQ_PACKED cannot be sized for the set",
+                          {});
+        } else {
+            // Nothing fits: size with the smallest available lossless format so the cumulative refusal below names
+            // the tensor that tips the budget, with every candidate listed in the note.
+            int smallest = -1;
+            for (int c = 0; c < kCand; ++c)
+                if (avail[c] && !cand_lossy[c] && (smallest < 0 || cand_bytes[c] < cand_bytes[smallest])) smallest = c;
+            if (smallest < 0) {
+                return refuse({}, "GemvIqPacked", note + "; no lossless format is available for the expert set", {});
+            }
+            expert_fmt = cand_fmt[smallest];
+            expert_bytes = cand_bytes[smallest];
         }
     }
 

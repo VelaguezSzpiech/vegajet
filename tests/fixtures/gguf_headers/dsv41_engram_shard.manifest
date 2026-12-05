@@ -1,0 +1,8 @@
+S	6	5
+K	0	general.name	8	DeepSeek-V4.1-Flash-1017 Engram tables
+K	0	general.description	8	Shard 6 of 6 of every GSQ-RCO build
+K	0	deepseek41.engram.source	8	1bae0e1088993b9b82de08f59de5be5a34e42170
+K	0	split.no	2	5
+K	0	split.count	2	6
+K	0	split.tensors.count	5	1043
+T	0	per_layer_token_embd.weight	20	256	768022850

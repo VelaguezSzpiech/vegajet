@@ -46,6 +46,9 @@ struct GgufTensorInfo {
     uint64_t ne[4] = {1, 1, 1, 1};
     uint32_t type = 0;       // GgmlType id
     uint64_t offset = 0;     // relative to data_offset
+    // Split GGUFs: index of the shard file that holds the payload (0 = this file). Infos adopted from a
+    // sibling shard by GgufFile::adopt_shard() carry its split.no; their payload is not readable here.
+    uint32_t shard = 0;
     // Overflow-checked element count: 0 if the dims product does not fit in 64 bits.
     uint64_t n_elems() const;
     uint64_t n_bytes() const;  // 0 if the type is unknown, the geometry is unaligned, or it overflows
@@ -84,6 +87,14 @@ public:
     const std::vector<GgufTensorInfo>& tensors() const { return tensors_; }
     const GgufTensorInfo* tensor(const std::string& name) const;
 
+    // Split GGUFs (split.count > 1). split_no()/split_count() are 0/1 for an unsplit file. adopt_shard()
+    // appends the tensor infos of an already-opened sibling shard of the same split set (same split.count,
+    // a different split.no, no name collisions) so the descriptor sees the whole model; the payload of an
+    // adopted tensor stays in its own file and tensor_data() refuses it.
+    uint32_t split_no() const;
+    uint32_t split_count() const;
+    bool adopt_shard(const GgufFile& shard);
+
     // Lazily mmaps the file read-only and returns a pointer to the tensor payload (nullptr on error).
     const uint8_t* tensor_data(const GgufTensorInfo& t);
     // Drops resident pages for a byte range previously returned by tensor_data().
@@ -105,5 +116,11 @@ private:
     std::vector<GgufTensorInfo> tensors_;
     std::unordered_map<std::string, size_t> tensor_index_;
 };
+
+// Opens `path` and, when it is shard 1 of a split set named "<stem>-00001-of-0000N<ext>", every sibling
+// shard, adopting their tensor infos into `primary`. An unsplit file opens as is. Refuses a path that is not
+// the first shard (its metadata is incomplete), a missing or mismatched sibling, and a naming scheme it
+// cannot derive siblings from.
+bool open_split_set(const std::string& path, GgufFile& primary, std::string* err);
 
 } // namespace vegajet

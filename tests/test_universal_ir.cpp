@@ -125,7 +125,11 @@ void test_dense_family_lowers_to_dp4a() {
 void test_hybrid_family_lowers_to_dot8() {
     FormatDecision d;
     Refusal r;
-    const bool ok = vegajet::universal::choose_formats(hybrid_family(), hybrid_tensors(), 24ull * kGiB, 0.341, &d, &r);
+    // Pin the crossover law with a measured Q4 bandwidth so the routed half lands on the DOT8 GEMV.
+    vegajet::universal::FormatPolicy fast_q4;
+    fast_q4.format_bw_gbs = {{"VJ_Q4_DOT8", 4000.0}};
+    const bool ok =
+        vegajet::universal::choose_formats(hybrid_family(), hybrid_tensors(), 24ull * kGiB, 0.341, fast_q4, &d, &r);
     check(ok, "hybrid family lowers", r.describe());
     if (!ok) return;
     check(d.expert == NativeFormat::VJ_Q4_DOT8, "routed experts bind to VJ_Q4_DOT8");

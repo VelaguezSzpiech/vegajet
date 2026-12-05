@@ -326,8 +326,45 @@ const GgufTensorInfo* GgufFile::tensor(const std::string& name) const {
     return it == tensor_index_.end() ? nullptr : &tensors_[it->second];
 }
 
+uint32_t GgufFile::split_no() const {
+    uint64_t v = 0;
+    return get_u64("split.no", v) && v <= UINT32_MAX ? static_cast<uint32_t>(v) : 0;
+}
+
+uint32_t GgufFile::split_count() const {
+    uint64_t v = 0;
+    return get_u64("split.count", v) && v >= 1 && v <= UINT32_MAX ? static_cast<uint32_t>(v) : 1;
+}
+
+bool GgufFile::adopt_shard(const GgufFile& shard) {
+    if (split_count() < 2 || shard.split_count() != split_count()) {
+        err_ = path_ + ": " + shard.path() + " is not a shard of the same split set";
+        return false;
+    }
+    const uint32_t no = shard.split_no();
+    if (no == split_no() || no >= split_count()) {
+        err_ = path_ + ": " + shard.path() + " has split.no " + std::to_string(no) + ", not a sibling shard";
+        return false;
+    }
+    for (const auto& t : shard.tensors())
+        if (tensor_index_.count(t.name)) {
+            err_ = path_ + ": tensor " + t.name + " appears in two shards";
+            return false;
+        }
+    for (GgufTensorInfo t : shard.tensors()) {
+        t.shard = no;
+        tensor_index_.emplace(t.name, tensors_.size());
+        tensors_.push_back(std::move(t));
+    }
+    return true;
+}
+
 const uint8_t* GgufFile::tensor_data(const GgufTensorInfo& t) {
     if (fd_ < 0) return nullptr;
+    if (t.shard != 0 && t.shard != split_no()) {
+        err_ = path_ + ": tensor " + t.name + " lives in shard " + std::to_string(t.shard) + ", not in this file";
+        return nullptr;
+    }
     // Re-validate the range here: callers may hand in tensor infos that were never vetted by open().
     const uint64_t nb = t.n_bytes();
     if (nb == 0 || data_offset_ > file_size_ || t.offset > file_size_ - data_offset_ ||
@@ -349,6 +386,51 @@ void GgufFile::release(const uint8_t* ptr, uint64_t bytes) {
     const uintptr_t lo = reinterpret_cast<uintptr_t>(ptr) & ~static_cast<uintptr_t>(pg - 1);
     const uintptr_t hi = reinterpret_cast<uintptr_t>(ptr) + bytes;
     ::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_DONTNEED);
+}
+
+bool open_split_set(const std::string& path, GgufFile& primary, std::string* err) {
+    const auto fail = [err](const std::string& why) {
+        if (err) *err = why;
+        return false;
+    };
+    if (!primary.open(path)) return fail(primary.error());
+    const uint32_t count = primary.split_count();
+    if (count == 1) {
+        if (err) err->clear();
+        return true;
+    }
+    if (primary.split_no() != 0)
+        return fail(path + ": is shard " + std::to_string(primary.split_no() + 1) + " of " + std::to_string(count) +
+                    "; open shard 1, which carries the model metadata");
+    // "<stem>-00001-of-0000N<ext>": the last occurrence of "-ddddd-of-ddddd" in the file name.
+    const size_t slash = path.find_last_of('/');
+    const size_t base = slash == std::string::npos ? 0 : slash + 1;
+    size_t at = std::string::npos;
+    for (size_t i = path.size(); i-- > base;) {
+        if (i + 15 > path.size()) continue;
+        bool ok = path[i] == '-' && path.compare(i + 6, 4, "-of-") == 0;
+        for (size_t k : {1, 2, 3, 4, 5, 10, 11, 12, 13, 14}) ok = ok && path[i + k] >= '0' && path[i + k] <= '9';
+        if (ok) { at = i; break; }
+    }
+    if (at == std::string::npos)
+        return fail(path + ": split.count is " + std::to_string(count) +
+                    " but the file name has no -NNNNN-of-NNNNN part to find its siblings by");
+    if (std::stoul(path.substr(at + 11, 5)) != count)
+        return fail(path + ": file name and split.count disagree on the number of shards");
+    for (uint32_t s = 1; s < count; ++s) {
+        char idx[16];
+        std::snprintf(idx, sizeof idx, "%05u", s + 1);
+        std::string sib = path;
+        sib.replace(at + 1, 5, idx);
+        GgufFile shard;
+        if (!shard.open(sib)) return fail("shard " + std::to_string(s + 1) + " of " + std::to_string(count) + ": " +
+                                          shard.error());
+        if (shard.split_no() != s) return fail(sib + ": split.no is " + std::to_string(shard.split_no()) + ", expected " +
+                                               std::to_string(s));
+        if (!primary.adopt_shard(shard)) return fail(primary.error());
+    }
+    if (err) err->clear();
+    return true;
 }
 
 } // namespace vegajet

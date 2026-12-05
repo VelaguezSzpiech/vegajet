@@ -144,6 +144,11 @@ struct PlacementRequest {
     uint32_t row_unit = shard::kRowUnit;
     double balance_tolerance = 0.03;
     uint64_t engram_bytes = 0;          // read-only host Engram/PLE blob, mapped once and shared by every replica
+    uint64_t host_ram_bytes = 0;        // host RAM (from the profile's host_ram_gb); 0 = unknown, not checked
+    // One copy of the model's device weights at the formats the support gate settled (universal::Executor::
+    // model_bytes). When set it replaces the bits_* estimate: per-rank shares keep the planner's row/expert split
+    // pattern and are scaled to this total, so placement and the format gate agree on every byte. 0 = estimate.
+    uint64_t model_weight_bytes = 0;
 };
 
 struct PlacementGpuPlan {
@@ -164,6 +169,10 @@ struct PlacementPlan {
     bool allreduce = false;             // TP: n_gpus > 1; DP: never
     uint32_t links_pcie = 0, links_xgmi = 0, links_host_bounce = 0;
     uint64_t shared_host_bytes = 0;     // Engram/PLE mapped once for the whole plan, not per replica
+    // Host-table residency. A table larger than host RAM is still mapped MAP_SHARED read-only, but only part of it
+    // can stay in the page cache: the rest is read from storage on demand (the host.engram check says how much).
+    // Never a refusal and never mlock'd; 1.0 when it fits or when host RAM is unknown.
+    double engram_resident_fraction = 1.0;
     double unique_weight_bytes = 0.0;   // one copy of the model
     double total_weight_bytes = 0.0;    // sum over cards (DP: N copies)
     double duplication = 1.0;           // total_weight_bytes / unique_weight_bytes

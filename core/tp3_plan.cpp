@@ -293,6 +293,7 @@ bool placement_request_from_profile(const hw::Profile& prof, Mode mode, Placemen
         ceiling = std::max(ceiling, g.power_cap_w);
     }
     if (ceiling > 0.0) r.cap_ceiling_w = ceiling;  // the measured cap, exactly as load_power_caps_from_profile does
+    if (prof.host_ram_gb > 0.0) r.host_ram_bytes = static_cast<uint64_t>(prof.host_ram_gb * 1e9);
     const size_t n = prof.gpus.size();
     r.links.assign(n, std::vector<Link>(n));
     for (size_t s = 0; s < n; ++s) {
@@ -376,6 +377,17 @@ PlacementPlan plan_placement(const ops::ModelDesc& m, const PlacementRequest& re
         p.checks.push_back({"power.psu_budget", caps + req.host_w <= req.psu_budget_w,
                             fmt("caps %.0f W + host %.0f W vs budget %.0f W", caps, req.host_w, req.psu_budget_w)});
     p.shared_host_bytes = req.engram_bytes;
+    if (req.engram_bytes && req.host_ram_bytes) {
+        p.engram_resident_fraction = std::min(1.0, double(req.host_ram_bytes) / double(req.engram_bytes));
+        p.checks.push_back({"host.engram", true,
+                            p.engram_resident_fraction >= 1.0
+                                ? gb(double(req.engram_bytes)) + " host table fits in " + gb(double(req.host_ram_bytes)) +
+                                      " of host RAM"
+                                : gb(double(req.engram_bytes)) + " host table exceeds " + gb(double(req.host_ram_bytes)) +
+                                      fmt(" of host RAM: at most %.0f%% stays page-cache resident, the rest of each "
+                                          "lookup is read from storage (MAP_SHARED, never mlock)",
+                                          100.0 * p.engram_resident_fraction)});
+    }
     if (!model_ok || n == 0) return p;
 
     if (req.mode == Mode::Tp) {
@@ -391,6 +403,11 @@ PlacementPlan plan_placement(const ops::ModelDesc& m, const PlacementRequest& re
         p.gpu.assign(n, PlacementGpuPlan{});
         double total = 0.0;
         for (uint32_t g = 0; g < n; ++g) total += geo[g].weight_bytes;
+        if (req.model_weight_bytes && total > 0.0) {
+            const double k = double(req.model_weight_bytes) / total;
+            for (uint32_t g = 0; g < n; ++g) geo[g].weight_bytes *= k;
+            total = double(req.model_weight_bytes);
+        }
         for (uint32_t g = 0; g < n; ++g) {
             PlacementGpuPlan& gp = p.gpu[g];
             gp.gpu = g;
@@ -433,7 +450,8 @@ PlacementPlan plan_placement(const ops::ModelDesc& m, const PlacementRequest& re
         });
         std::vector<GpuPlan> whole;
         fill_gpu_weights(m, {1.0}, req.bits_dense, req.bits_expert, req.bits_head, req.row_unit, &whole);
-        const double replica_bytes = whole.empty() ? 0.0 : whole[0].weight_bytes;
+        const double replica_bytes =
+            req.model_weight_bytes ? double(req.model_weight_bytes) : (whole.empty() ? 0.0 : whole[0].weight_bytes);
         p.unique_weight_bytes = replica_bytes;
         p.total_weight_bytes = replica_bytes * want;
         p.duplication = replica_bytes > 0.0 ? p.total_weight_bytes / replica_bytes : 0.0;

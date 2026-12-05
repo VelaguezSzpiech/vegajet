@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/universal_executor.hpp"
 
+#include "core/bpe_tokenizer.hpp"
 #include "core/gguf_reader.hpp"
 #include "core/hw_profile.hpp"
 #include "models/model_blueprints.hpp"
@@ -38,15 +39,20 @@ quant::TensorRole classify_tensor(const std::string& name) {
     if (has(name, "mtp") || has(name, "nextn") || has(name, "draft")) return quant::TensorRole::MtpDraft;
     if (has(name, "_exps.") || has(name, ".experts.") || has(name, "expert_weight")) return quant::TensorRole::RoutedMoE;
     if (has(name, "shared_expert") || has(name, "shexp")) return quant::TensorRole::SharedExpert;
+    // Host-resident hash tables (PLE / Engram n-gram embeddings) are fetched by row from the mapped file and never
+    // take a VRAM projection format; their names contain "token_embd", so they are recognised first.
+    if (has(name, "per_layer_token_embd") || has(name, "engram_embd")) return quant::TensorRole::Other;
     if (name == "token_embd.weight" || name == "output.weight" || name == "output.bias" ||
         has(name, "token_embd") || has(name, "lm_head"))
         return quant::TensorRole::VocabHead;
     // Norms and biases are vectors even when they carry a projection family in their name
     // (blk.1.attn_norm.weight, blk.1.attn_q.bias), so this test must come before the projection families or
-    // they would be handed a projection format they cannot have.
-    if (has(name, "norm") || has(name, ".bias")) return quant::TensorRole::Other;
+    // they would be handed a projection format they cannot have. Depthwise convolutions ([kernel, channels],
+    // 4 values per channel) are small F32 filters, not projections.
+    if (has(name, "norm") || has(name, ".bias") || has(name, "conv1d")) return quant::TensorRole::Other;
     if (has(name, ".attn_") || has(name, ".ffn_") || has(name, ".wq") || has(name, ".wk") || has(name, ".wv") ||
-        has(name, ".wo") || has(name, "linear_attn") || has(name, "ssm_") || has(name, "conv1d"))
+        has(name, ".wo") || has(name, "linear_attn") || has(name, "ssm_") || has(name, "hc_") ||
+        has(name, ".indexer") || has(name, ".ple_") || has(name, ".engram_"))
         return quant::TensorRole::DenseProj;
     return quant::TensorRole::Other;
 }
@@ -70,17 +76,45 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
 
     if (opt.artifact.empty()) return fail("universal executor: no artifact path given");
 
+    // A split model is opened from its first shard; every sibling's tensor infos join it so the gate sees the
+    // whole artifact. A path to any other shard is refused with the shard it should have been.
     GgufFile file;
-    if (!file.open(opt.artifact))
-        return fail("universal executor: cannot read " + opt.artifact + ": " + file.error());
-
-    blueprint::Description desc;
     std::string why;
+    if (!open_split_set(opt.artifact, file, &why))
+        return fail("universal executor: cannot read " + opt.artifact + ": " + why);
+
+    // Files that are not runnable models get a refusal that says what they are.
+    if (file.architecture().empty()) {
+        blueprint::HostTableShard t;
+        if (blueprint::describe_table_shard(file, t, nullptr))
+            return fail("universal executor: " + opt.artifact + " holds only the host n-gram table " + t.tensor + " (" +
+                        std::to_string(t.bytes) + " B, shard " + std::to_string(t.split_no + 1) + " of " +
+                        std::to_string(t.split_count) + "); it is mapped beside its base model, not run on its own");
+    }
+    blueprint::Description desc;
     if (!blueprint::describe(file, desc, &why))
         return fail("universal executor: " + opt.artifact + " does not describe a supported architecture: " + why);
 
+    // Every tensor in the file must be one the blueprint lowers, at the shape it lowers it at. An extra tensor is
+    // a refusal too: it is a weight with no verified lowering path, not something to skip.
+    const blueprint::TensorCheck tc = blueprint::check_tensors(file, desc);
+    if (!tc.ok() || tc.unexpected != 0)
+        return fail("universal executor: " + opt.artifact + " does not match the " + desc.blueprint + " tensor map (" +
+                    std::to_string(tc.missing_required) + " missing, " + std::to_string(tc.bad_shape) + " misshapen, " +
+                    std::to_string(tc.unexpected) + " unexpected): " + (tc.problems.empty() ? "" : tc.problems.front()));
+
+    // The pre-tokenizer is chosen from tokenizer.ggml.pre; a value with no verified split rule is refused rather
+    // than tokenized with a neighbour's regex.
+    std::string tok_model;
+    file.get_str("tokenizer.ggml.model", tok_model);
+    if (!desc.tokenizer_pre.empty() && !bpe::pretok_known(desc.tokenizer_pre, tok_model))
+        return fail("universal executor: " + opt.artifact + ": tokenizer.ggml.pre '" + desc.tokenizer_pre +
+                    "' has no verified pre-tokenizer");
+
     auto exec = std::unique_ptr<Executor>(new Executor());
     exec->artifact_ = opt.artifact;
+    exec->blueprint_ = desc.blueprint;
+    exec->pretok_ = bpe::pretok_name(bpe::pretok_from_gguf(desc.tokenizer_pre, tok_model));
     std::vector<std::string> notes;
     if (!blueprint::lower(desc, exec->model_, notes, &why))
         return fail("universal executor: cannot lower " + opt.artifact + ": " + why);
@@ -122,8 +156,37 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
     }
     exec->budget_ = budget;
 
+    // Crossover-law inputs come from the same calibrated profile as the budget, unless the caller set them.
+    FormatPolicy policy = opt.policy;
+    if (policy.i_star == 0.0 || policy.hbm_gbs == 0.0 || policy.format_bw_gbs.empty()) {
+        hw::Profile prof;
+        const std::string forced = hw::forced_profile_path();
+        if (hw::load(forced.empty() ? hw::default_path() : forced, prof, nullptr) && !prof.gpus.empty() &&
+            opt.vram_budget_bytes == 0) {
+            double istar = 1e9, bw = 1e9;
+            for (const auto& g : prof.gpus) {
+                quant::GpuRooflineInfo r;
+                r.n_cu = g.cu ? g.cu : r.n_cu;
+                r.sclk_ghz = g.sclk_ghz > 0.0 ? g.sclk_ghz : r.sclk_ghz;
+                r.bw_hbm_gbs = g.bw_gbs > 0.0 ? g.bw_gbs : r.bw_hbm_gbs;
+                r.eta = g.eta > 0.0 ? g.eta : r.eta;
+                istar = std::min(istar, r.i_star());
+                bw = std::min(bw, r.bw_hbm_gbs);
+            }
+            if (policy.i_star == 0.0) policy.i_star = istar;
+            if (policy.hbm_gbs == 0.0) policy.hbm_gbs = bw;
+            if (policy.format_bw_gbs.empty()) policy.format_bw_gbs = prof.format_bw_gbs;
+        }
+    }
     const double share = opt.tp == 0 ? 1.0 : 1.0 / static_cast<double>(opt.tp);
-    exec->ok_ = choose_formats(exec->model_, tensors, budget, share, opt.policy, &exec->formats_, &exec->refusal_);
+    exec->ok_ = choose_formats(exec->model_, tensors, budget, share, policy, &exec->formats_, &exec->refusal_);
+    if (exec->ok_) {  // one whole copy at the settled formats, for placement
+        for (const auto& t : tensors) {
+            if (t.role == quant::TensorRole::Other) continue;
+            const auto fmt = t.role == quant::TensorRole::RoutedMoE ? exec->formats_.expert : exec->formats_.dense;
+            exec->model_bytes_ += tensor_bytes(fmt, t.disk_type, t.shape[1], t.shape[0]);
+        }
+    }
     if (err) err->clear();
     return exec;
 }

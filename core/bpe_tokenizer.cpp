@@ -100,6 +100,15 @@ bool is_letter(uint32_t cp) {
 }
 bool is_crlf(uint32_t cp) { return cp == '\r' || cp == '\n'; }
 bool is_other(uint32_t cp) { return !is_space(cp) && !is_letter(cp) && !is_number(cp); }
+// Combining marks (\p{M}) that is_letter() files under kNonLetter. Only the qwen35 split reads them: it joins marks
+// to the letter run ([\p{L}\p{M}]+) and keeps them out of the punctuation run, where qwen2 splits them off.
+const Range kMark[] = {{0x300, 0x36F}, {0x483, 0x489}, {0x591, 0x5BD}, {0x5BF, 0x5BF}, {0x5C1, 0x5C2}, {0x5C4, 0x5C5},
+                       {0x5C7, 0x5C7}, {0x610, 0x61A}, {0x64B, 0x65F}, {0x6D6, 0x6DC}, {0x6DF, 0x6E4}, {0x6E7, 0x6E8},
+                       {0x6EA, 0x6ED}, {0x1AB0, 0x1AFF}, {0x1DC0, 0x1DFF}, {0x20D0, 0x20F0}, {0x3099, 0x309A},
+                       {0xFE00, 0xFE0F}, {0xFE20, 0xFE2F}};
+bool is_mark(uint32_t cp) { return in(kMark, sizeof(kMark) / sizeof(Range), cp); }
+bool is_letter_or_mark(uint32_t cp) { return is_letter(cp) || is_mark(cp); }
+bool is_other_no_mark(uint32_t cp) { return is_other(cp) && !is_mark(cp); }
 
 uint32_t lower_ascii(uint32_t c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
 
@@ -116,7 +125,8 @@ size_t contraction(const std::vector<Cp>& c, size_t i, bool ci) {
 } // namespace
 
 const char* pretok_name(PreTok p) {
-    static const char* const k[] = {"gpt2", "llama3", "qwen2", "deepseek-llm", "deepseek-coder", "deepseek-v3", "tekken", "spm"};
+    static const char* const k[] = {"gpt2",   "llama3", "qwen2", "deepseek-llm", "deepseek-coder", "deepseek-v3",
+                                    "tekken", "spm",    "qwen35"};
     const auto i = static_cast<size_t>(p);
     return i < sizeof(k) / sizeof(k[0]) ? k[i] : "?";
 }
@@ -134,15 +144,32 @@ PreTok pretok_from_gguf(const std::string& pre, const std::string& model) {
 PreTok pretok_from_gguf(const std::string& pre) {
     if (pre == "deepseek-llm") return PreTok::DeepSeekLlm;
     if (pre == "deepseek-coder") return PreTok::DeepSeekCoder;
-    if (pre == "deepseek-v3") return PreTok::DeepSeekV3;
+    // hy_v4 (HY4-Flash), joyai-llm (DeepSeek-V4.1 DFlash draft) and hunyuan-dense share the deepseek-v3 regex
+    // set in llama.cpp's llama-vocab.cpp (one case label for all four).
+    if (pre == "deepseek-v3" || pre == "hy_v4" || pre == "joyai-llm" || pre == "hunyuan-dense") return PreTok::DeepSeekV3;
+    if (pre == "qwen35") return PreTok::Qwen35;
     if (pre == "tekken") return PreTok::Tekken;
     if (pre.rfind("qwen", 0) == 0) return PreTok::Qwen2;
     if (pre == "llama-bpe" || pre == "llama3" || pre == "llama-v3") return PreTok::Llama3;
     return PreTok::Gpt2;
 }
 
+bool pretok_known(const std::string& pre, const std::string& model) {
+    if (model == "llama") return true;
+    static const char* const known[] = {"default",   "gpt2",          "qwen2",       "qwen35",   "llama-bpe",
+                                        "llama3",    "llama-v3",      "falcon3",     "tekken",   "deepseek-llm",
+                                        "deepseek-coder", "deepseek-v3", "hy_v4",    "joyai-llm", "hunyuan-dense"};
+    for (const char* k : known)
+        if (pre == k) return true;
+    return false;
+}
+
 std::vector<std::string> Tokenizer::pretokenize(std::string_view text, PreTok mode) {
-    if (mode != PreTok::Gpt2 && mode != PreTok::Llama3 && mode != PreTok::Qwen2) return pretok::split(text, mode);
+    if (mode != PreTok::Gpt2 && mode != PreTok::Llama3 && mode != PreTok::Qwen2 && mode != PreTok::Qwen35)
+        return pretok::split(text, mode);
+    const bool q35 = mode == PreTok::Qwen35;
+    bool (*const letter)(uint32_t) = q35 ? is_letter_or_mark : is_letter;
+    bool (*const other)(uint32_t) = q35 ? is_other_no_mark : is_other;
     const std::vector<Cp> c = decode_utf8(text);
     const size_t n = c.size();
     std::vector<std::string> out;
@@ -165,15 +192,15 @@ std::vector<std::string> Tokenizer::pretokenize(std::string_view text, PreTok mo
             }
         } else {
             if (size_t k = contraction(c, i, true)) e = i + k;
-            else if (!is_crlf(ch) && !is_letter(ch) && !is_number(ch) && i + 1 < n && is_letter(c[i + 1].cp))
-                e = run(i + 1, is_letter);                                  // [^\r\n\p{L}\p{N}]?\p{L}+
-            else if (is_letter(ch)) e = run(i, is_letter);
+            else if (!is_crlf(ch) && !letter(ch) && !is_number(ch) && i + 1 < n && letter(c[i + 1].cp))
+                e = run(i + 1, letter);                                     // [^\r\n\p{L}\p{N}]?\p{L}+ (qwen35: [\p{L}\p{M}]+)
+            else if (letter(ch)) e = run(i, letter);
             else if (is_number(ch)) {                                       // \p{N} or \p{N}{1,3}
                 e = i + 1;
                 if (mode == PreTok::Llama3) while (e < n && e < i + 3 && is_number(c[e].cp)) ++e;
             } else {
-                const size_t j = (ch == ' ' && i + 1 < n && is_other(c[i + 1].cp)) ? i + 1 : i;
-                if (is_other(c[j].cp)) e = run(run(j, is_other), is_crlf);  // " ?[^\s\p{L}\p{N}]+[\r\n]*"
+                const size_t j = (ch == ' ' && i + 1 < n && other(c[i + 1].cp)) ? i + 1 : i;
+                if (other(c[j].cp)) e = run(run(j, other), is_crlf);        // " ?[^\s\p{L}\p{N}]+[\r\n]*"
             }
         }
         if (e == 0 && is_space(ch)) {
