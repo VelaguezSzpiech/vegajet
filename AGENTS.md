@@ -23,6 +23,35 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
 - Never change power caps, clocks, `pp_table`, VBIOS, amdgpu module params, or reboot the machine.
 - Attach the queue's JSON result to your PR.
 
+## Performance work loop (model ports, kernels, decode speed)
+- **Autonomous execution:** the maintainer agent does not pause for confirmation between sub-steps; it resolves
+  ambiguity itself and ships complete vertical slices. No placeholders or unimplemented plans in commits; a path that
+  is implemented, correct and measured slower may stay behind a default-off flag only with its numbers in the docs.
+- **Inner loop (seconds):** rebuild only the touched `.hsaco` (`hipcc --genco --offload-arch=gfx906 -O3`, plus
+  `-mllvm -disable-machine-licm` on persistent super-kernels) or the one touched target, into a scratch directory.
+  Check the ISA gate per kernel: 0 B SGPR/VGPR spill and private segment, VGPR <= 48 (standalone streaming GEMV) /
+  <= 64 (tiled / persistent), < 24,576 B machine code, `lds_dword == 0`, kernel listed in
+  `ops/kernels/hsaco_gates.txt`. Never run the full ctest matrix or the multi-prompt parity sweep between edits.
+- **Warm GPU A/B:** load the weights once per binary and sweep runtime switches in-process
+  (`vj_qwen4exp_gpu --sweep K:EVICT,...` resets the recurrent state between runs and reports token identity against
+  run 0). Alternate base/candidate in the same window; compare wall-clock tok/s, never per-kernel stamps of small
+  kernels. Fold smoke checks and stage timers into feature windows, never a standalone profiling window.
+- **Outer gate (once per milestone, right before `git commit`):** full Option 1 parity (text/code/math/chat_code vs
+  the CPU reference, MTP output token-identical to plain), the full CPU gate (`ctest --output-on-failure`, lint) and
+  `tools/privacy_audit.sh` rc=0.
+- **Big levers, two strikes:** work on structural multipliers and bundle related changes into one window. A change
+  that fails the ISA gate or does not beat baseline after two tries is reverted (`git checkout`) and the next lever
+  starts.
+- **Hygiene:** no binary or `.hsaco` build while a GPU window is open (a running job may load it); failure logs are
+  kept whole on disk, never truncated; no voltage, memory-strap, VBIOS, DPM or clock edits (power cap <= 175 W per
+  card, the x8 card stays stock, TMem < 65 C, 0 UE / 0 DE).
+- **Known dead ends (measured on this rig; do not re-test without new evidence):** `amdgpu.vm_block_size=11`;
+  odd-256 B row padding on clean 128-bit strides; XOR / k_start channel stagger of weight planes (-6..-9 %); blanket
+  `glc=1 slc=1` on MoE sub-fields; 2 rows per wave on <= 48-VGPR standalone GEMVs (-10.3 %); WG0-only router top-k;
+  monolithic all-layer megakernels; record/replay step interpreters over the unfused dispatch list (correct, 67 vs
+  87 tok/s: dependent steps cost the same inside a persistent kernel, so cut steps, not launches); queue rings and
+  pointer pages in anonymous userptr memory (command-processor page faults at start: use KFD GTT BOs).
+
 ## Never
 - Push to `main`, force-push shared branches, delete others' branches.
 - **Tags and the version line are the integrator's call, gated by evidence** (owner decision 2026-12-01, `docs/NEEDS_DECISION.md` DEC-004/DEC-009): a tag is cut only after the gate's evidence passes — `bash ops/rig_jobs/GATE_NIGHT.sh A|B` exit 0, the rig rows in `docs/release/GATES.md` with artifacts under `gate-evidence/`, privacy `rc=0`, oracle freeze PASS, clean tree — and the `project(VegaJet VERSION ...)` bump ships in the same commit as `CHANGELOG.md` and the release notes. Lanes never tag or bump; they land code, tests and notes.
