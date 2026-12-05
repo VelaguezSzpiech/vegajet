@@ -8,5 +8,5 @@ if(NOT VEGAJET_CPU_ONLY)
     target_include_directories(vj_sub4_parity PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_options(vj_sub4_parity PRIVATE ${VJ_WARN} -Werror)
     # Kernel symbols come from the gated code object, so never build the harness against a stale hsaco.
-    add_dependencies(vj_sub4_parity hsaco_vj_sub4_dot8)
+    add_dependencies(vj_sub4_parity hsaco_vj_sub4_dot8 hsaco_vj_kfd_base)
 endif()

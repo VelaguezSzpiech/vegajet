@@ -128,6 +128,9 @@ int run() {
     std::string err;
     if (!rt.init(0.5, 16, &err)) throw std::runtime_error("kfd init: " + err);
     const std::string dir = vegajet::kfd::resolve_hsaco_dir();
+    // upload_to_vram / download_from_vram dispatch kfd_memcpy_u32 from the base code object
+    if (!rt.load_hsaco(0, dir + "/vj_kfd_base.hsaco", &err))
+        throw std::runtime_error("load_hsaco " + dir + "/vj_kfd_base.hsaco: " + err);
     if (!rt.load_hsaco(0, dir + "/vj_sub4_dot8.hsaco", &err))
         throw std::runtime_error("load_hsaco " + dir + "/vj_sub4_dot8.hsaco: " + err);
 
@@ -170,7 +173,8 @@ int run() {
         if (!rt.upload_to_vram(0, yv, zeros.data(), out_bytes)) throw std::runtime_error("output clear failed");
 
         const vegajet::sub4::Kernarg a{wv, mv, xv, dv, yv, kRows, kCols, kGroup, c.M};
-        if (!rt.enqueue_kernel(0, *kernel, kRows, c.M, 1, kLanes, 1, 1, &a, sizeof(a)))
+        // AQL grid sizes count work-items: kRows workgroups of kLanes along x, M along y
+        if (!rt.enqueue_kernel(0, *kernel, kRows * kLanes, c.M, 1, kLanes, 1, 1, &a, sizeof(a)))
             throw std::runtime_error(std::string("enqueue_kernel ") + c.kernel);
         if (!rt.submit_batch(0)) throw std::runtime_error(std::string("submit_batch ") + c.kernel);
         if (!rt.wait_idle(0)) throw std::runtime_error(std::string("wait_idle ") + c.kernel);

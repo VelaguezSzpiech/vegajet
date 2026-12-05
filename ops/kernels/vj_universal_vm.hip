@@ -5,6 +5,8 @@
 #include "vj_vm_desc.hpp"
 #include "ops/kernels/vj_vm_math.hpp"
 #include "ops/kernels/vj_vm_engram.hpp"
+#include "ops/kernels/vj_vm_router.hpp"
+#include "ops/kernels/vj_vm_kvstore.hpp"
 #include "ops/kernels/vj_vm_ar.hpp"
 
 namespace {
@@ -278,6 +280,12 @@ __device__ void router_topk(const VjVmOpDesc& op,uint32_t tid) {
     const auto* logits=reinterpret_cast<const float*>(op.ptr0);auto* ids=reinterpret_cast<uint32_t*>(op.ptr1);
     auto* weights=reinterpret_cast<float*>(op.ptr2);const uint32_t experts=op.cols,k=min(op.aux0,experts);
     for(uint32_t t=blockIdx.x;t<op.rows;t+=gridDim.x) {
+        if(op.flags&SigmoidRouter){  // ptr3 = selection bias (or 0), eps = expert_weights_scale, RouterNorm = norm_w
+            const float* bias=reinterpret_cast<const float*>(op.ptr3);
+            vegajet::vmmath::router_sigmoid_topk(logits+static_cast<uint64_t>(t)*experts,bias,experts,k,(op.flags&RouterNorm)!=0u,
+                                                 op.eps,ids+static_cast<uint64_t>(t)*k,weights+static_cast<uint64_t>(t)*k);
+            continue;
+        }
         float mx=-INFINITY;for(uint32_t e=0;e<experts;++e)mx=fmaxf(mx,logits[static_cast<uint64_t>(t)*experts+e]);
         for(uint32_t j=0;j<k;++j){uint32_t best=0;float bv=-INFINITY;
             for(uint32_t e=0;e<experts;++e){float z=logits[static_cast<uint64_t>(t)*experts+e];bool used=false;for(uint32_t q=0;q<j;++q)used|=ids[static_cast<uint64_t>(t)*k+q]==e;
@@ -317,10 +325,15 @@ __device__ __forceinline__ void unknown(uint32_t* status,uint32_t tid) { if(tid=
 // Shared by the attention block (so a GQA / MLA / GDN layer is one launch) and the aux block.
 __device__ void kv_store(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
 const auto& s=*reinterpret_cast<const KvStoreDesc*>(op.ptr0);
-            if(s.page_tokens&&s.position/s.page_tokens<s.pages){auto pg=reinterpret_cast<const unsigned*>(s.page_table)[s.position/s.page_tokens];
-                if(pg<s.pages){uint64_t width=uint64_t(s.heads)*s.dim,base=(uint64_t(pg)*s.page_tokens+s.position%s.page_tokens)*width;
-                    for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<width;i+=uint64_t(nwg)*blockDim.x){reinterpret_cast<uint16_t*>(s.k_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.k)[i])):reinterpret_cast<const uint16_t*>(s.k)[i];reinterpret_cast<uint16_t*>(s.v_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.v)[i])):reinterpret_cast<const uint16_t*>(s.v)[i];}}
-                else unknown(status,tid);}else unknown(status,tid);
+            vegajet::vmmath::KvSlots sl;
+            if(s.page_tokens&&s.position/s.page_tokens<s.pages&&
+               vegajet::vmmath::kv_slots(s,reinterpret_cast<const unsigned*>(s.page_table)[s.position/s.page_tokens],&sl)){
+                const bool f32=(op.flags&F32KvInput)!=0u;
+                for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<sl.k_width;i+=uint64_t(nwg)*blockDim.x)
+                    reinterpret_cast<uint16_t*>(s.k_cache)[sl.k_base+i]=f32?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.k)[i])):reinterpret_cast<const uint16_t*>(s.k)[i];
+                for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<sl.v_width;i+=uint64_t(nwg)*blockDim.x)
+                    reinterpret_cast<uint16_t*>(s.v_cache)[sl.v_base+i]=f32?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.v)[i])):reinterpret_cast<const uint16_t*>(s.v)[i];
+            }else unknown(status,tid);
 }
 // One load path for FP16 and FP32 caches (a select, not a branch), so the loops are not versioned per cache type.
 __device__ __forceinline__ float lat_load(uint64_t base,uint64_t idx,bool h16){

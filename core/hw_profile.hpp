@@ -118,6 +118,11 @@ std::string default_path();  // $HOME/.config/vegajet/hw_profile.json, or /tmp/v
 constexpr const char* kForcedProfileEnv = "VEGAJET_HW_PROFILE";
 std::string forced_profile_path(const std::string& cli_override = {});
 
+// Plug-and-play VRAM fallback when no profile carries per-GPU VRAM: the smallest mem_info_vram_total over the AMD
+// gfx906 cards (PCI vendor 0x1002, device 0x66a0..0x66af) under <drm_root>/card*/device, minus `headroom` bytes.
+// VEGAJET_DRM_ROOT overrides the default /sys/class/drm (tests). 0 when no such card is visible.
+uint64_t sysfs_vram_bytes(uint64_t headroom, uint32_t* cards = nullptr);
+
 double estimate_stream_gbs(double mem_clock_mhz, uint32_t bus_bits);
 // Probe Linux /proc/meminfo MemTotal as decimal GB (0.0 if unavailable or unreadable).
 double probe_host_ram_gb(const char* meminfo_path = "/proc/meminfo");

@@ -81,6 +81,9 @@ private:
 
     Vocab v_;
     PreTok pre_ = PreTok::Qwen2;
+    // llama.cpp ignore_merges (tokenizer.ggml.pre "qwen4"): a pre-token whose byte-level spelling is itself a vocab
+    // entry is emitted as that one token, without running the merges.
+    bool ignore_merges_ = false;
     std::vector<std::string> tokens_;
     std::unordered_map<std::string, int32_t> tok_id_;
     std::unordered_map<std::string, int32_t> merge_rank_;   // "left right" -> rank

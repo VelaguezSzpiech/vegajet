@@ -146,7 +146,7 @@ void hc_pre(Builder& b, const blueprint::Description& d, const std::string& site
     if (d.dims.hc_rank) {
         b.phase({vm::HcNorm});
         b.phase({vm::QuantizeF32});
-        b.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {h + "down.weight", h + "inject.weight" + (site == "output" ? "?" : "")});  // W_down -> low rank; W_inject -> hc
+        b.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {h + "down.weight|" + h + "down_inject.weight", h + "inject.weight?"});  // W_down -> low rank; W_inject -> hc
         b.phase({vm::HcActScale});
         b.phase({vm::QuantizeF32});
         b.phase({vm::GemvQ8Dp4a}, {h + "up.weight"});  // W_up -> gate
@@ -289,7 +289,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             case blueprint::Mixer::Gdn:
                 a.phase({vm::ArResRmsQ8});
                 a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
-                        {"attn_qkv.weight", "attn_gate.weight", "ssm_alpha.weight?", "ssm_beta.weight?"});
+                        {"attn_qkv.weight|attn_qkv_gate.weight", "attn_gate.weight?", "ssm_alpha.weight|ssm_beta_alpha.weight?", "ssm_beta.weight?"});
                 a.phase({vm::GdnConv});
                 a.phase({vm::GdnDelta});
                 a.phase({vm::GatedNorm});

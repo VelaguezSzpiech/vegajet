@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -969,6 +970,95 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
     }
     check(one_db, "each token is one single-submit AQL batch per rank (dispatches + completion barrier, one doorbell)", tag);
     check(eng->sequence_resets() == dp, "every request re-zeroes its sequence state at position 0 (warm --sweep / serve)", tag);
+    {  // per-sequence state + per-token side descriptors, read back from device memory after the last step (pos 9)
+        namespace vm = vegajet::vm;
+        bool inside = true, bound = true, pos_ok = true;
+        uint32_t stateful = 0, kv = 0, gdn = 0, lat = 0, idx = 0;
+        for (uint32_t t = 0; t < tp; ++t) {
+            const auto& st = rep.st[t];
+            const auto& ar = be->state()[rep.ranks[t]].arena;
+            std::vector<std::pair<uint64_t, uint64_t>> regions;
+            for (const auto& b : st.state) {
+                inside = inside && b.va >= ar.slab.va && b.va + b.bytes <= ar.slab.va + ar.slab.size && b.bytes > 0;
+                regions.push_back({b.va, b.bytes});
+            }
+            const auto in_state = [&](uint64_t va) {
+                for (const auto& [a, n] : regions)
+                    if (va >= a && va < a + n) return true;
+                return false;
+            };
+            std::vector<vm::VjVmOpDesc> prog(eng->ops_per_token());
+            be->read(rep.ranks[t], st.programs, prog.data(), prog.size() * sizeof(prog[0]));
+            for (const auto& d : prog) {
+                if (d.opcode == vm::QkNormRopeKv) pos_ok = pos_ok && d.aux0 == 9;
+                if (d.opcode == vm::PagedKvStore && d.ptr0) {
+                    vm::KvStoreDesc k{};
+                    be->read(rep.ranks[t], d.ptr0, &k, sizeof k);
+                    bound = bound && in_state(k.k_cache) && in_state(k.v_cache);
+                    pos_ok = pos_ok && k.position == 9;
+                    if (ex->description().mixer[0] == vegajet::blueprint::Mixer::Mla)  // two planes: latent + rot key
+                        bound = bound && k.heads == 1 && k.dim == ex->description().dims.kv_lora &&
+                                k.v_dim == ex->description().dims.qk_rope;
+                    ++kv, ++stateful;
+                } else if (d.opcode == vm::FlashDecodeGqa) {
+                    vm::VjVmFlashDesc f{};
+                    be->read(rep.ranks[t], d.ptr0, &f, sizeof f);
+                    bound = bound && in_state(f.k_cache) && in_state(f.v_cache) && d.ptr1 != 0;
+                    pos_ok = pos_ok && f.context_tokens == 10;
+                    ++stateful;
+                } else if (d.opcode == vm::LatentAttention) {
+                    vm::LatentDesc la{};
+                    be->read(rep.ranks[t], d.ptr0, &la, sizeof la);
+                    bound = bound && in_state(la.latent) && in_state(la.rot_key);
+                    pos_ok = pos_ok && la.tokens == 10;
+                    ++lat, ++stateful;
+                } else if (d.opcode == vm::GdnDelta) {
+                    vm::GdnDesc g{};
+                    be->read(rep.ranks[t], d.ptr0, &g, sizeof g);
+                    bound = bound && in_state(g.state) && g.nv > 0;
+                    ++gdn, ++stateful;
+                } else if (d.opcode == vm::GdnConv) {
+                    bound = bound && in_state(d.ptr2);
+                    ++stateful;
+                } else if (d.opcode == vm::IndexerScore || d.opcode == vm::IndexerTopK || d.opcode == vm::KPool ||
+                           d.opcode == vm::KPoolGate) {
+                    vm::IndexerDesc x{};
+                    be->read(rep.ranks[t], d.ptr0, &x, sizeof x);
+                    bound = bound && in_state(x.keys) && in_state(x.scores) && in_state(x.sel) && in_state(x.raw_keys);
+                    pos_ok = pos_ok && x.blocks == (10 + x.ratio - 1) / x.ratio && x.block == 9 / x.ratio;
+                    ++idx, ++stateful;
+                }
+            }
+        }
+        {  // router: hy_v4_flash routes with sigmoid + exp_probs_b, norm_w and w_scale; the others with softmax
+            const auto& D = ex->description().dims;
+            bool router_ok = true;
+            uint32_t routers = 0;
+            std::vector<vm::VjVmOpDesc> prog(eng->ops_per_token());
+            be->read(rep.ranks[0], rep.st[0].programs, prog.data(), prog.size() * sizeof(prog[0]));
+            size_t i = 0;
+            for (const auto& l : eng->plan().launches)
+                for (auto op : l.ops) {
+                    const auto& d = prog[i++];
+                    if (op != vm::MoeRouterTopK) continue;
+                    ++routers;
+                    uint64_t bias = 0;
+                    for (const auto& wr : rep.st[0].weights)
+                        if (wr.name == "blk." + std::to_string(l.layer) + ".exp_probs_b.bias") bias = wr.va;
+                    router_ok = router_ok && d.cols == D.n_experts && d.aux0 == D.top_k &&
+                                (D.expert_gating == 2 ? (d.flags & vm::SigmoidRouter) && (d.flags & vm::RouterNorm) &&
+                                                            d.ptr3 == bias && bias != 0 && d.eps == D.expert_scale
+                                                      : !(d.flags & vm::SigmoidRouter));
+                }
+            check(routers == 0 || router_ok, "every router descriptor carries the file's gating (sigmoid + bias + norm + scale)", tag);
+        }
+        check(inside, "every per-sequence state buffer lies inside its rank's arena", tag);
+        check(stateful > 0 && bound, "every stateful op points at its layer's state (KV / latent / GDN / indexer), never scratch", tag);
+        check(pos_ok, "position-dependent descriptor words carry the last step's position (patched per token)", tag);
+        std::printf("  %s state TP=%u: %zu buffers on rank 0; stateful descriptors kv %u, latent %u, gdn %u, indexer %u%s\n", tag,
+                    tp, rep.st[0].state.size(), kv, lat, gdn, idx,
+                    eng->gaps().empty() ? "" : ("; gaps: " + eng->gaps()[0]).c_str());
+    }
     {
         bool zeroed = true;
         for (uint32_t t = 0; t < tp; ++t)
@@ -1111,6 +1201,9 @@ void hy4_meta(vjtest::GgufWriter& w) {
     w.kv_u32(a + "expert_latent_length", 32);
     w.kv_u32(a + "expert_shared_count", 1);
     w.kv_u32(a + "leading_dense_block_count", 1);
+    w.kv_u32(a + "expert_gating_func", 2);  // sigmoid + exp_probs_b, as the real file
+    w.kv_bool(a + "expert_weights_norm", true);
+    w.kv_f32(a + "expert_weights_scale", 3.997999906539917f);
     w.kv_u32(a + "feed_forward_length", 96);
     w.kv_u32(a + "hyper_connection.count", 4);
     w.kv_arr_i32(a + "ple.layers", {1, 3});
@@ -1383,6 +1476,29 @@ void tp_split() {
 }
 
 void tensor_order() {
+    {  // plug-and-play VRAM: no profile VRAM -> the smallest gfx906 card in sysfs, minus headroom
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / ("vj_drm_" + std::to_string(::getpid()));
+        const auto card = [&](const char* n, const char* vendor, const char* device, uint64_t vram) {
+            fs::create_directories(root / n / "device");
+            std::ofstream(root / n / "device" / "vendor") << vendor << "\n";
+            std::ofstream(root / n / "device" / "device") << device << "\n";
+            std::ofstream(root / n / "device" / "mem_info_vram_total") << vram << "\n";
+        };
+        card("card0", "0x1002", "0x66a1", 34342961152ull);
+        card("card1", "0x1002", "0x66a0", 17171480576ull);
+        card("card2", "0x10de", "0x2204", 8ull << 30);  // not AMD
+        card("card0-DP-1", "0x1002", "0x66a1", 1);      // a connector, not a card
+        ::setenv("VEGAJET_DRM_ROOT", root.c_str(), 1);
+        uint32_t n = 0;
+        const uint64_t v = vegajet::hw::sysfs_vram_bytes(2ull << 30, &n);
+        check(n == 2 && v == 17171480576ull - (2ull << 30), "sysfs VRAM fallback: smallest gfx906 card minus headroom",
+              std::to_string(n) + " cards, " + std::to_string(v));
+        ::setenv("VEGAJET_DRM_ROOT", (root / "none").c_str(), 1);
+        check(vegajet::hw::sysfs_vram_bytes(2ull << 30) == 0, "no gfx906 card in sysfs: no fallback budget");
+        ::unsetenv("VEGAJET_DRM_ROOT");
+        fs::remove_all(root);
+    }
     shuffled_order("qwen3moe", qwen3moe_order, {1, 2, 3});
     shuffled_order("qwen4exp", [](const std::string& t, uint32_t o) { return small_model(t, "qwen4exp", qwen4exp_meta, o); },
                    {1, 2, 3});

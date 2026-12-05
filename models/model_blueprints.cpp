@@ -62,6 +62,12 @@ bool common(const GgufFile& f, Description& d, std::string* err) {
     else if (const GgufTensorInfo* e = f.tensor("token_embd.weight")) d.dims.vocab = static_cast<uint32_t>(e->ne[1]);
     if (!d.dims.vocab) { if (err) *err = "neither output.weight nor token_embd.weight present"; return false; }
     if (d.dims.nextn_layers) d.notes.push_back(std::to_string(d.dims.nextn_layers) + " MTP / nextn layer(s) excluded from the main stack");
+    // Expert router (llama.cpp build_moe_ffn): gating 1 softmax (the default), 2 sigmoid (+ exp_probs_b selection
+    // bias); norm_w renormalizes the chosen weights; w_scale multiplies them.
+    d.dims.expert_gating = opt(f, "expert_gating_func", 1);
+    d.dims.expert_norm = opt(f, "expert_weights_norm", 0);
+    double ws = 0.0;
+    d.dims.expert_scale = f.get_f64(d.arch + ".expert_weights_scale", ws) ? static_cast<float>(ws) : 0.0f;
     return true;
 }
 
@@ -243,10 +249,14 @@ bool ngram_table(const GgufFile& f, Description& d, std::string* err) {
     uint64_t rows = 0;
     for (double v : sizes->arr_num) rows += static_cast<uint64_t>(v);
     if (sizes->arr_len == D.ngram_lookups) rows *= n_tl;
-    // The stored table is the summed vocabularies, optionally padded up to a multiple of 256 rows.
-    const uint64_t padded = (rows + 255) / 256 * 256;
-    if (const GgufTensorInfo* t = f.tensor("per_layer_token_embd.weight"); t && t->n_dims == 2 && t->ne[1] == padded)
-        rows = padded;
+    // The stored table is the summed vocabularies, optionally padded up to a multiple of a power-of-two row count
+    // (256 on Flash-Next, 512 on Qwen4-35B-A3B): accepted only when the stored rows are exactly that padding.
+    if (const GgufTensorInfo* t = f.tensor("per_layer_token_embd.weight"); t && t->n_dims == 2 && t->ne[1] > rows)
+        for (uint64_t pad = 256; pad <= 4096; pad *= 2)
+            if (t->ne[1] == (rows + pad - 1) / pad * pad) {
+                rows = t->ne[1];
+                break;
+            }
     D.engram_rows = rows;
     D.engram_dim = D.ple_dim;
     // HY4 Engram hash (the table carries engram.pad_token_id): multipliers per layer and n-gram position, per-column
@@ -330,16 +340,68 @@ bool describe_qwen4exp(const GgufFile& f, Description& d, std::string* err) {
     m.add("output_hc_norm.weight", {{wide}});
     if (!ngram_table(f, d, err)) return false;
     const uint32_t ple_kernel = opt(f, "ple.conv_kernel", D.conv_kernel);
-    for (uint32_t L = 0; L < D.n_layers; ++L) {
+    // Two stored layouts of the same graph, told apart by the file's own tensors (never by its name):
+    //   split (Qwen3.8-Flash-Next): hc_<site>_down + hc_<site>_inject, attn_qkv + attn_gate, ssm_alpha + ssm_beta;
+    //   fused (Qwen4-35B-A3B):      hc_<site>_down_inject [wide, rank + hc], attn_qkv_gate [d, qkv + v],
+    //                               ssm_beta_alpha [d, 2 * v_heads].
+    const bool fused_hc = f.tensor("blk.0.hc_attn_down_inject.weight") != nullptr;
+    bool fused_gdn = false;
+    for (uint32_t L = 0; L < D.n_layers && !fused_gdn; ++L)
+        fused_gdn = d.mixer[L] == Mixer::Gdn && f.tensor("blk." + std::to_string(L) + ".attn_qkv_gate.weight");
+    const uint64_t qkv = 2ull * D.gdn_k_groups * D.gdn_k_dim + uint64_t(D.gdn_v_heads) * D.gdn_v_dim;
+    const uint64_t gv = uint64_t(D.gdn_v_heads) * D.gdn_v_dim;
+    for (uint32_t L = 0; L < D.n_layers + D.nextn_layers; ++L) {
         const std::string p = "blk." + std::to_string(L) + ".";
+        const bool mtp = L >= D.n_layers;  // NextN draft layer: accepted and mapped, not part of the main stack
         for (const char* site : {"attn", "ffn"}) {
             const std::string h = p + "hc_" + site + "_";
-            m.add(h + "down.weight", {{wide, D.hc_rank}});
-            m.add(h + "up.weight", {{D.hc_rank, wide}});
-            m.add(h + "inject.weight", {{wide, D.hc_streams}});
-            m.add(h + "norm.weight", {{wide}});
+            if (fused_hc) {
+                m.add(h + "down_inject.weight", {{wide, uint64_t(D.hc_rank) + D.hc_streams}}, !mtp);
+            } else {
+                m.add(h + "down.weight", {{wide, D.hc_rank}}, !mtp);
+                m.add(h + "inject.weight", {{wide, D.hc_streams}}, !mtp);
+            }
+            m.add(h + "up.weight", {{D.hc_rank, wide}}, !mtp);
+            m.add(h + "norm.weight", {{wide}}, !mtp);
         }
-        if (d.mixer[L] == Mixer::Gdn) {
+        if (mtp) {  // full-attention layer + MoE + the nextn head (draft); shapes as the trunk's attention layers
+            const uint64_t q = uint64_t(D.n_q_heads) * D.head_dim, kv = uint64_t(D.n_kv_heads) * D.head_dim;
+            m.add(p + "attn_q.weight", {{D.d_model, q}, {D.d_model, 2 * q}}, false);
+            m.add(p + "attn_k.weight", {{D.d_model, kv}}, false);
+            m.add(p + "attn_v.weight", {{D.d_model, kv}}, false);
+            m.add(p + "attn_output.weight", {{q, D.d_model}}, false);
+            m.add(p + "attn_q_norm.weight", {{D.head_dim}}, false);
+            m.add(p + "attn_k_norm.weight", {{D.head_dim}}, false);
+            m.add(p + "indexer.q_proj.weight", {{D.d_model, uint64_t(D.idx_heads) * D.idx_dim}}, false);
+            m.add(p + "indexer.k_proj.weight", {{D.d_model, D.idx_dim}}, false);
+            m.add(p + "indexer.q_norm.weight", {{D.idx_dim}}, false);
+            m.add(p + "indexer.k_norm.weight", {{D.idx_dim}}, false);
+            m.add(p + "ffn_gate_inp.weight", {{D.d_model, D.n_experts}}, false);
+            for (const char* n : {"ffn_gate_exps.weight", "ffn_up_exps.weight"})
+                m.add(p + n, {{D.d_model, D.expert_ff, D.n_experts}}, false);
+            m.add(p + "ffn_down_exps.weight", {{D.expert_ff, D.d_model, D.n_experts}}, false);
+            m.add(p + "ffn_gate_shexp.weight", {{D.d_model, D.shared_ff}}, false);
+            m.add(p + "ffn_up_shexp.weight", {{D.d_model, D.shared_ff}}, false);
+            m.add(p + "ffn_down_shexp.weight", {{D.shared_ff, D.d_model}}, false);
+            m.add(p + "ffn_gate_inp_shexp.weight", {{D.d_model}, {D.d_model, 1}}, false);
+            m.add(p + "nextn.eh_proj.weight", {{2ull * D.d_model, D.d_model}}, false);
+            m.add(p + "nextn.enorm.weight", {{D.d_model}}, false);
+            m.add(p + "nextn.hnorm.weight", {{D.d_model}, {wide}}, false);  // stream-wide on Qwen4-35B-A3B
+            m.add(p + "nextn.shared_head_norm.weight", {{D.d_model}}, false);
+            m.add(p + "nextn.hc_head_down.weight", {{wide, D.hc_rank}}, false);
+            m.add(p + "nextn.hc_head_up.weight", {{D.hc_rank, wide}}, false);
+            m.add(p + "nextn.hc_head_norm.weight", {{wide}}, false);
+            continue;
+        }
+        if (d.mixer[L] == Mixer::Gdn && fused_gdn) {
+            m.add(p + "attn_qkv_gate.weight", {{D.d_model, qkv + gv}});
+            m.add(p + "ssm_beta_alpha.weight", {{D.d_model, 2ull * D.gdn_v_heads}});
+            m.add(p + "ssm_out.weight", {{gv, D.d_model}});
+            m.add(p + "ssm_a", {{D.gdn_v_heads}});
+            m.add(p + "ssm_conv1d.weight", {{D.conv_kernel, qkv}}, false);
+            m.add(p + "ssm_dt.bias", {{D.gdn_v_heads}}, false);
+            m.add(p + "ssm_norm.weight", {{D.gdn_v_dim}}, false);
+        } else if (d.mixer[L] == Mixer::Gdn) {
             gdn(m, p, D);
         } else {
             gqa(m, p, D, true, true);

@@ -76,6 +76,7 @@ struct Options {
     uint32_t cache_policy = 0;           // launch-level glc/slc default
     int32_t eos = -1;                    // stop token (-1: none)
     bool upload_weights = true;          // stream every tensor's device image into its arena VA at setup
+    uint32_t ctx = 4096;                 // context tokens the per-sequence state (KV / latent / indexer) is sized for
     std::function<std::vector<int32_t>(const serve::GenerateRequest&)> tokenize;  // required
     std::function<std::string(int32_t)> detokenize;                               // required
 };
@@ -98,6 +99,18 @@ struct RankState {
     // Per-sequence device regions, zeroed at position 0 of every request (warm --sweep runs and serve requests
     // start from the same state as a fresh process). KV / recurrent state join this list when they are allocated.
     std::vector<std::pair<uint64_t, uint64_t>> seq_regions;  // (va, bytes)
+    // Per-sequence state this rank owns (KV / latent caches, GDN state + conv ring + 16-slot rollback, indexer pools),
+    // named for tests and the scorecard: (name, va, bytes).
+    struct StateBuf { std::string name; uint64_t va = 0, bytes = 0; };
+    std::vector<StateBuf> state;
+    // Side descriptors (KvStoreDesc, VjVmFlashDesc, LatentDesc, GdnDesc, IndexerDesc, AttnMaskDesc) the stateful ops'
+    // ptr0 / ptr1 point at, and the per-token fields patched before every step (position-dependent words in the
+    // program and in this block). Host copies are kept so a step rewrites them without reading back.
+    std::vector<vm::VjVmOpDesc> prog_host;
+    std::vector<uint8_t> side_host;
+    uint64_t side_va = 0;
+    struct Dyn { uint8_t side; uint32_t off; uint8_t kind; uint32_t arg; };  // kind: 0 pos, 1 pos+1, 2 ceil((pos+1)/arg), 3 pos/arg
+    std::vector<Dyn> dyn;
     std::vector<uint64_t> engram_rows, engram_valid;  // per Engram layer: host-gathered rows [n_cols][hd], validity
     std::vector<kfd::TokenLaunch> launches;
     std::vector<uint8_t> kernarg_host;  // host copy of the uploaded kernargs
@@ -142,6 +155,8 @@ public:
     uint32_t ops_per_token() const { return ops_; }
     const EngramHost& engram() const { return eng_; }
     uint64_t sequence_resets() const { return resets_.load(); }
+    // Layouts the descriptors cannot express yet (named, never silently bound): reported in the scorecard.
+    const std::vector<std::string>& gaps() const { return gaps_; }
     ~VmEngine() override;
 
 private:
@@ -155,6 +170,7 @@ private:
     vmplan::TokenPlan plan_;
     EngramHost eng_;
     std::atomic<uint64_t> resets_{0};
+    std::vector<std::string> gaps_;
     bool reset_sequence(Replica& r, std::string* why);
     std::vector<std::unique_ptr<Replica>> reps_;
     std::atomic<uint32_t> rr_{0};

@@ -147,7 +147,7 @@ PreTok pretok_from_gguf(const std::string& pre) {
     // hy_v4 (HY4-Flash), joyai-llm (DeepSeek-V4.1 DFlash draft) and hunyuan-dense share the deepseek-v3 regex
     // set in llama.cpp's llama-vocab.cpp (one case label for all four).
     if (pre == "deepseek-v3" || pre == "hy_v4" || pre == "joyai-llm" || pre == "hunyuan-dense") return PreTok::DeepSeekV3;
-    if (pre == "qwen35") return PreTok::Qwen35;
+    if (pre == "qwen35" || pre == "qwen4") return PreTok::Qwen35;  // qwen4 = the qwen35 split + ignore_merges
     if (pre == "tekken") return PreTok::Tekken;
     if (pre.rfind("qwen", 0) == 0) return PreTok::Qwen2;
     if (pre == "llama-bpe" || pre == "llama3" || pre == "llama-v3") return PreTok::Llama3;
@@ -158,7 +158,8 @@ bool pretok_known(const std::string& pre, const std::string& model) {
     if (model == "llama") return true;
     static const char* const known[] = {"default",   "gpt2",          "qwen2",       "qwen35",   "llama-bpe",
                                         "llama3",    "llama-v3",      "falcon3",     "tekken",   "deepseek-llm",
-                                        "deepseek-coder", "deepseek-v3", "hy_v4",    "joyai-llm", "hunyuan-dense"};
+                                        "deepseek-coder", "deepseek-v3", "hy_v4",    "joyai-llm", "hunyuan-dense",
+                                        "qwen4"};
     for (const char* k : known)
         if (pre == k) return true;
     return false;
@@ -383,6 +384,7 @@ bool Tokenizer::load(Vocab v, std::string* err) {
         return fail("SentencePiece vocabulary without tokenizer.ggml.scores (supported: byte-level BPE, or SentencePiece with scores)");
     v_ = std::move(v);
     pre_ = pretok_from_gguf(v_.pre, v_.model);
+    ignore_merges_ = v_.pre == "qwen4";
     tokens_ = v_.tokens;
     tok_id_.clear();
     tok_id_.reserve(tokens_.size());
@@ -424,6 +426,14 @@ void Tokenizer::bpe_word(const std::string& word, std::vector<int32_t>& out) con
     // Symbols: one per byte, mapped to the byte-level alphabet.
     struct Sym { std::string s; int prev, next; bool alive; };
     std::vector<Sym> sy;
+    if (ignore_merges_) {
+        std::string whole;
+        for (unsigned char ch : word) whole += byte_sym_[ch];
+        if (const auto it = tok_id_.find(whole); it != tok_id_.end()) {
+            out.push_back(it->second);
+            return;
+        }
+    }
     sy.reserve(word.size());
     for (size_t i = 0; i < word.size(); ++i)
         sy.push_back({byte_sym_[static_cast<unsigned char>(word[i])], static_cast<int>(i) - 1,

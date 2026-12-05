@@ -48,6 +48,8 @@ struct Dims {
     uint32_t hc_streams = 0, hc_rank = 0;                    // N-stream hyper-connections (0 = plain residual)
     uint32_t idx_heads = 0, idx_dim = 0, idx_top_k = 0, idx_kpool = 0;  // sparse attention indexer (QSA / DSA)
     uint32_t idx_kpool_tail = 0;  // HY4: the token's own (partial) pool is always kept and does not take a top-k pick
+    uint32_t expert_gating = 1, expert_norm = 0;  // router: 1 softmax, 2 sigmoid; renormalize the chosen weights
+    float expert_scale = 0.0f;                    // expert_weights_scale (0 / 1 = none)
     uint32_t ngram_lookups = 0;  // hash lookups per token into the n-gram table (heads_per_ngram x (ngram - 1))
 };
 

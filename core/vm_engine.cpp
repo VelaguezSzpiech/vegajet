@@ -11,6 +11,7 @@
 #include "ops/universal_support.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <set>
 #include <cstdlib>
@@ -244,6 +245,103 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         uint32_t bound_gemvs = 0;
         std::map<std::string, size_t> by_name;  // canonical name -> this rank's weight record
         for (size_t i = 0; i < s.weights.size(); ++i) by_name[s.weights[i].name] = i;
+        const auto wva = [&](int32_t layer, const std::string& n) -> uint64_t {
+            const auto it = by_name.find(layer < 0 ? n : "blk." + std::to_string(layer) + "." + n);
+            return it == by_name.end() ? 0 : s.weights[it->second].va;
+        };
+        // ---- per-sequence state: this rank's head share of every layer, sized for opt_.ctx tokens
+        const blueprint::Description& bd = ex.description();
+        const blueprint::Dims& D = bd.dims;
+        const uint32_t ctx = std::max<uint32_t>(opt_.ctx, 16);
+        const auto share = [&](uint32_t n) -> uint32_t {
+            if (n == 0) return 0;
+            const auto r = shard::split_heads_even(n, tp);
+            return t < r.size() ? static_cast<uint32_t>(r[t].size()) : 0;
+        };
+        struct LayerState {
+            uint64_t k = 0, v = 0, pages = 0, latent = 0, rot = 0, gstate = 0, conv = 0, rollback = 0;
+            uint64_t raw = 0, keys = 0, scores = 0, sel = 0;
+            uint32_t qh = 0, kvh = 0, hd = 0, nv = 0, nk = 0, ch = 0, ratio = 1;
+        };
+        std::vector<LayerState> lst(D.n_layers);
+        const auto state_buf = [&](const std::string& name, uint64_t bytes, bool per_sequence) -> uint64_t {
+            const uint64_t va = a.alloc(std::max<uint64_t>(bytes, 4), kAlign, kfd::Tier::COLD);
+            if (!va) return 0;
+            s.state.push_back({name, va, bytes});
+            if (per_sequence) s.seq_regions.push_back({va, bytes});
+            return va;
+        };
+        uint64_t page_table = 0;  // one page of ctx tokens: logical page 0 -> physical page 0
+        {
+            const uint32_t zero = 0;
+            page_table = state_buf("page_table", 4, false);
+            std::string pw;
+            if (!page_table || !be_->upload(rank, page_table, &zero, 4, &pw)) return fail("page table: " + pw);
+        }
+        for (uint32_t L = 0; L < D.n_layers; ++L) {
+            LayerState& q = lst[L];
+            const std::string p = "blk." + std::to_string(L) + ".";
+            const uint32_t heads = bd.q_heads.empty() ? D.n_q_heads : bd.q_heads[L];
+            bool ok = true;
+            switch (bd.mixer[L]) {
+                case blueprint::Mixer::Gqa:
+                case blueprint::Mixer::Swa: {
+                    const bool swa = bd.mixer[L] == blueprint::Mixer::Swa && D.swa_kv_heads;
+                    q.qh = share(heads);
+                    q.kvh = share(swa ? D.swa_kv_heads : D.n_kv_heads);
+                    q.hd = swa && D.swa_head_dim ? D.swa_head_dim : D.head_dim;
+                    const uint64_t b = uint64_t(ctx) * std::max(q.kvh, 1u) * q.hd * 2;  // FP16 [ctx][kv_heads][dim]
+                    ok = (q.k = state_buf(p + "k_cache", b, false)) && (q.v = state_buf(p + "v_cache", b, false));
+                    break;
+                }
+                case blueprint::Mixer::Mla:
+                    q.qh = share(heads);
+                    q.hd = D.v_head_dim;
+                    ok = (q.latent = state_buf(p + "latent_cache", uint64_t(ctx) * D.kv_lora * 2, false)) &&
+                         (q.rot = state_buf(p + "rot_key_cache", uint64_t(ctx) * D.qk_rope * 2, false));
+                    break;
+                case blueprint::Mixer::Gdn: {
+                    q.nv = share(D.gdn_v_heads);
+                    q.nk = share(D.gdn_k_groups);
+                    q.ch = 2 * q.nk * D.gdn_k_dim + q.nv * D.gdn_v_dim;  // this rank's [q | k | v] conv channels
+                    const uint64_t st = uint64_t(q.nv) * D.gdn_v_dim * D.gdn_k_dim * 4;
+                    ok = (q.gstate = state_buf(p + "gdn_state", st, true)) &&
+                         (q.conv = state_buf(p + "gdn_conv_ring", uint64_t(q.ch) * std::max(D.conv_kernel, 2u) * 4, true)) &&
+                         (q.rollback = state_buf(p + "gdn_rollback_x16", st * 16, true));  // 16-slot verify rollback
+                    break;
+                }
+            }
+            if (ok && !bd.sparse_indexer.empty() && bd.sparse_indexer[L]) {
+                q.ratio = std::max(D.idx_kpool, 1u);
+                const uint64_t blocks = (ctx + q.ratio - 1) / q.ratio;
+                ok = (q.raw = state_buf(p + "indexer_raw_keys", uint64_t(ctx) * D.idx_dim * 4 * (D.idx_kpool ? 2 : 1), true)) &&
+                     (q.keys = state_buf(p + "indexer_keys", blocks * D.idx_dim * 4, true)) &&
+                     (q.scores = state_buf(p + "indexer_scores", blocks * 4, true)) &&
+                     (q.sel = state_buf(p + "indexer_sel", (blocks + 31) / 32 * 4, true));
+            }
+            if (!ok) return fail("rank " + std::to_string(rank) + ": no room for the state of layer " + std::to_string(L));
+        }
+        std::vector<uint8_t> side;
+        struct SidePtr { size_t op; uint8_t field; uint64_t off; };  // prog[op].ptr0 / ptr1 <- side_va + off
+        std::vector<SidePtr> side_ptrs;
+        std::vector<RankState::Dyn> dyn;
+        const auto put = [&](const void* data, size_t n) -> uint64_t {
+            const uint64_t off = (side.size() + 15) / 16 * 16;
+            side.resize(off + n);
+            std::memcpy(side.data() + off, data, n);
+            return off;
+        };
+        const auto mask_for = [&](int32_t L) -> uint64_t {  // AttnMaskDesc: window, sinks, indexer selection
+            vm::AttnMaskDesc mk{};
+            mk.sinks = wva(L, "attn_sinks.weight");
+            const bool sliding = !bd.sliding.empty() && bd.sliding[size_t(L)];
+            mk.window = sliding ? D.swa_window : 0;
+            if (!bd.sparse_indexer.empty() && bd.sparse_indexer[size_t(L)]) {
+                mk.sel = lst[size_t(L)].sel;
+                mk.ratio = lst[size_t(L)].ratio;
+            }
+            return put(&mk, sizeof mk);
+        };
         uint32_t barrier_slot = 0;
         for (const auto& l : plan_.launches) {
             range.push_back({static_cast<uint32_t>(prog.size()), static_cast<uint32_t>(l.ops.size())});
@@ -374,6 +472,151 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     ad.tile_rows = 256;
                     d.aux0 = static_cast<uint32_t>(ars.size());  // patched to a VA below
                     ars.push_back(ad);
+                } else if (op == vm::MoeRouterTopK && l.layer >= 0) {
+                    // softmax (default) or sigmoid + exp_probs_b selection bias, norm_w and w_scale from the GGUF
+                    d.ptr0 = s.act;
+                    d.ptr1 = s.io;
+                    d.rows = 1;
+                    d.cols = D.n_experts;
+                    d.aux0 = D.top_k;
+                    if (D.expert_gating == 2) {
+                        d.flags |= vm::SigmoidRouter | (D.expert_norm ? uint32_t(vm::RouterNorm) : 0u);
+                        d.ptr3 = wva(l.layer, "exp_probs_b.bias");
+                        d.eps = D.expert_scale;
+                    } else if (D.expert_gating != 1) {
+                        return fail("expert_gating_func " + std::to_string(D.expert_gating) + " has no router path");
+                    }
+                } else if (l.layer >= 0 && size_t(l.layer) < lst.size() &&
+                           (op == vm::PagedKvStore || op == vm::FlashDecodeGqa || op == vm::LatentAttention ||
+                            op == vm::GdnConv || op == vm::GdnDelta || op == vm::MlaAbsorb || op == vm::IndexerScore ||
+                            op == vm::IndexerTopK || op == vm::KPool || op == vm::KPoolGate || op == vm::QkNormRopeKv)) {
+                    const int32_t L = l.layer;
+                    const LayerState& q = lst[size_t(L)];
+                    const size_t at = prog.size();
+                    const uint64_t act2 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1);
+                    if (op == vm::QkNormRopeKv) {  // position in aux0, patched per token
+                        d.ptr0 = s.act;
+                        dyn.push_back({0, uint32_t(at * sizeof(vm::VjVmOpDesc) + offsetof(vm::VjVmOpDesc, aux0)), 0, 0});
+                    } else if (op == vm::PagedKvStore && bd.mixer[size_t(L)] == blueprint::Mixer::Mla) {
+                        // two planes of unequal width (KvStoreDesc.v_dim): latent kv_lora + rotary key qk_rope, one
+                        // "head", replicated on every rank (the latent cache is shared by all heads)
+                        vm::KvStoreDesc kd{};
+                        kd.k = s.act;
+                        kd.v = act2;
+                        kd.k_cache = q.latent;
+                        kd.v_cache = q.rot;
+                        kd.page_table = page_table;
+                        kd.page_tokens = ctx;
+                        kd.pages = 1;
+                        kd.heads = 1;
+                        kd.dim = D.kv_lora;
+                        kd.v_dim = D.qk_rope;
+                        d.flags |= vm::F32KvInput;
+                        const uint64_t off = put(&kd, sizeof kd);
+                        side_ptrs.push_back({at, 0, off});
+                        dyn.push_back({1, uint32_t(off + offsetof(vm::KvStoreDesc, position)), 0, 0});
+                    } else if (op == vm::PagedKvStore) {
+                        vm::KvStoreDesc kd{};
+                        kd.k = s.act;
+                        kd.v = act2;
+                        kd.k_cache = q.k;
+                        kd.v_cache = q.v;
+                        kd.page_table = page_table;
+                        kd.page_tokens = ctx;
+                        kd.pages = 1;
+                        kd.heads = q.kvh;
+                        kd.dim = q.hd;
+                        const uint64_t off = put(&kd, sizeof kd);
+                        side_ptrs.push_back({at, 0, off});
+                        dyn.push_back({1, uint32_t(off + offsetof(vm::KvStoreDesc, position)), 0, 0});
+                    } else if (op == vm::FlashDecodeGqa) {
+                        vm::VjVmFlashDesc fd{};
+                        fd.q = s.act;
+                        fd.k_cache = q.k;
+                        fd.v_cache = q.v;
+                        fd.out = act2;
+                        fd.q_heads = q.qh;
+                        fd.kv_heads = q.kvh;
+                        fd.head_dim = q.hd;
+                        fd.page_tokens = ctx;
+                        fd.page_count = 1;
+                        fd.gqa_group = q.kvh ? q.qh / q.kvh : 0;
+                        fd.page_table = page_table;
+                        fd.scale = q.hd ? 1.0f / std::sqrt(float(q.hd)) : 1.0f;
+                        const uint64_t off = put(&fd, sizeof fd);
+                        side_ptrs.push_back({at, 0, off});
+                        side_ptrs.push_back({at, 1, mask_for(L)});
+                        dyn.push_back({1, uint32_t(off + offsetof(vm::VjVmFlashDesc, context_tokens)), 1, 0});
+                    } else if (op == vm::LatentAttention) {
+                        vm::LatentDesc ld{};
+                        ld.query = s.act;
+                        ld.rot_query = act2;
+                        ld.latent = q.latent;
+                        ld.rot_key = q.rot;
+                        ld.value_proj = wva(L, "attn_v_b.weight");
+                        ld.out = act2;
+                        ld.heads = q.qh;
+                        ld.rank = D.kv_lora;
+                        ld.rot_dim = D.qk_rope;
+                        ld.output_dim = D.v_head_dim;
+                        ld.scale = 1.0f / std::sqrt(float(std::max(D.qk_nope + D.qk_rope, 1u)));
+                        d.flags |= vm::F16LatentCache;
+                        const uint64_t off = put(&ld, sizeof ld);
+                        side_ptrs.push_back({at, 0, off});
+                        side_ptrs.push_back({at, 1, mask_for(L)});
+                        dyn.push_back({1, uint32_t(off + offsetof(vm::LatentDesc, tokens)), 1, 0});
+                    } else if (op == vm::MlaAbsorb) {
+                        d.ptr0 = s.act;
+                        d.ptr1 = wva(L, "attn_k_b.weight");
+                        d.ptr2 = act2;
+                        d.rows = q.qh;
+                        d.cols = D.kv_lora;
+                        d.aux0 = D.qk_nope | ((D.qk_nope + D.qk_rope) << 16);
+                    } else if (op == vm::GdnConv) {
+                        d.ptr0 = s.act;
+                        d.ptr1 = wva(L, "ssm_conv1d.weight");
+                        d.ptr2 = q.conv;
+                        d.ptr3 = act2;
+                        d.rows = q.ch;
+                        d.cols = D.conv_kernel;
+                    } else if (op == vm::GdnDelta) {
+                        vm::GdnDesc gd{};
+                        gd.conv = act2;
+                        gd.alpha = s.act;
+                        gd.beta = s.act;
+                        gd.dt_bias = wva(L, "ssm_dt.bias");
+                        gd.a = wva(L, "ssm_a");
+                        gd.state = q.gstate;
+                        gd.out = s.act;
+                        gd.nk = q.nk;
+                        gd.nv = q.nv;
+                        gd.dk = D.gdn_k_dim;
+                        gd.dv = D.gdn_v_dim;
+                        gd.eps = 1e-6f;
+                        side_ptrs.push_back({at, 0, put(&gd, sizeof gd)});
+                    } else {  // indexer family: one IndexerDesc per op, blocks / block patched per token
+                        vm::IndexerDesc xd{};
+                        xd.q = s.act;
+                        xd.keys = q.keys;
+                        xd.weights = 0;  // w == 0 -> 1 (the head weights come in through the projection)
+                        xd.scores = q.scores;
+                        xd.sel = q.sel;
+                        xd.raw_keys = q.raw;
+                        xd.norm_w = wva(L, D.idx_kpool ? "indexer_compressor_norm.weight" : "indexer.k_norm.weight");
+                        xd.heads = D.idx_heads;
+                        xd.dim = D.idx_dim;
+                        xd.ratio = q.ratio;
+                        xd.keep = D.idx_top_k / std::max(q.ratio, 1u) - D.idx_kpool_tail;
+                        xd.tail = D.idx_kpool_tail;
+                        xd.rot_dim = D.qk_rope;
+                        xd.scale = D.idx_dim ? 1.0f / std::sqrt(float(D.idx_dim)) : 1.0f;
+                        xd.eps = 1e-6f;
+                        if (op == vm::KPoolGate) d.ptr1 = wva(L, "indexer_compressor_ape.weight");
+                        const uint64_t off = put(&xd, sizeof xd);
+                        side_ptrs.push_back({at, 0, off});
+                        dyn.push_back({1, uint32_t(off + offsetof(vm::IndexerDesc, blocks)), 2, q.ratio});
+                        dyn.push_back({1, uint32_t(off + offsetof(vm::IndexerDesc, block)), 3, q.ratio});
+                    }
                 } else {
                     d.ptr0 = s.act;
                     d.ptr1 = s.io;
@@ -399,6 +642,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             std::string ew;
             if (!be_->upload(rank, eng_va, engs.data(), engs.size() * sizeof(vm::EngramDesc), &ew)) return fail(ew);
         }
+        if (!side.empty()) {
+            s.side_va = a.alloc(side.size(), kAlign, kfd::Tier::HOT);
+            if (!s.side_va) return fail("no room for the side descriptors");
+            for (const auto& sp : side_ptrs) (sp.field ? prog[sp.op].ptr1 : prog[sp.op].ptr0) = s.side_va + sp.off;
+            std::string sw;
+            if (!be_->upload(rank, s.side_va, side.data(), side.size(), &sw)) return fail(sw);
+        }
+        s.side_host = side;
+        s.dyn = dyn;
         s.programs = a.alloc(prog.size() * sizeof(vm::VjVmOpDesc), kAlign, kfd::Tier::HOT);
         s.kernargs = a.alloc(range.size() * kKernargBytes, kAlign, kfd::Tier::HOT);
         if (!s.programs || !s.kernargs || (!ars.empty() && !ar_va)) return fail("no room for the token programs");
@@ -417,6 +669,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             s.launches.push_back({ko, s.kernargs + i * kKernargBytes, opt_.workgroups * 256u, 256, 0});
         }
         s.kernarg_host = ka;
+        s.prog_host = prog;
         s.bound_gemvs = bound_gemvs;
         if (!be_->upload(rank, s.programs, prog.data(), prog.size() * sizeof(vm::VjVmOpDesc), &uw) ||
             !be_->upload(rank, s.kernargs, ka.data(), ka.size(), &uw) ||
@@ -522,6 +775,19 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     if (eng_.on) {
         if (!engram_step(r, tok, pos, why)) return false;
         r.history.push_back(tok);
+    }
+    for (size_t t = 0; t < r.ranks.size(); ++t) {  // position-dependent descriptor words for this token
+        RankState& s = r.st[t];
+        if (s.dyn.empty()) continue;
+        auto* prog = reinterpret_cast<uint8_t*>(s.prog_host.data());
+        for (const auto& dy : s.dyn) {
+            const uint32_t a = std::max<uint32_t>(dy.arg, 1);
+            const uint32_t v = dy.kind == 0 ? pos : dy.kind == 1 ? pos + 1 : dy.kind == 2 ? (pos + a) / a : pos / a;
+            std::memcpy((dy.side ? s.side_host.data() : prog) + dy.off, &v, 4);
+        }
+        if (!be_->upload(r.ranks[t], s.programs, s.prog_host.data(), s.prog_host.size() * sizeof(vm::VjVmOpDesc), why) ||
+            (!s.side_host.empty() && !be_->upload(r.ranks[t], s.side_va, s.side_host.data(), s.side_host.size(), why)))
+            return false;
     }
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         const uint32_t in[2] = {static_cast<uint32_t>(tok), pos};

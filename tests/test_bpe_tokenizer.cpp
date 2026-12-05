@@ -110,6 +110,26 @@ const char* kCorpus =
 } // namespace
 
 int main() {
+    {  // qwen4 = the qwen35 split + llama.cpp ignore_merges: a pre-token that is a vocab entry is that one token
+        const auto bt = byte_table();
+        const auto mk = [&](const char* pre) {
+            Vocab v;
+            v.pre = pre;
+            for (int b = 0; b < 256; ++b) v.tokens.push_back(bt[b]);
+            v.merges = {"a b"};  // only "ab" is mergeable; "abc" exists in the vocab but no merge path builds it
+            v.tokens.push_back("ab");
+            v.tokens.push_back("abc");
+            v.types.assign(v.tokens.size(), 1);
+            Tokenizer t;
+            VJ_CHECK(t.load(v));
+            return t;
+        };
+        const int32_t ab = 256, abc = 257;
+        const auto q4 = mk("qwen4").encode("abc", false, false), q35 = mk("qwen35").encode("abc", false, false);
+        VJ_CHECK(q4.size() == 1 && q4[0] == abc);              // ignore_merges: the whole word
+        VJ_CHECK(q35.size() == 2 && q35[0] == ab);             // merges only: "ab" + "c"
+        VJ_CHECK(pretok_from_gguf(std::string("qwen4")) == PreTok::Qwen35 && pretok_known("qwen4", "gpt2"));
+    }
     // ---- pre-tokenizer cases
     VJ_CHECK((Tokenizer::pretokenize("Hello world", PreTok::Qwen2) == V{"Hello", " world"}));
     VJ_CHECK((Tokenizer::pretokenize("I'm 12345", PreTok::Qwen2) == V{"I", "'m", " ", "1", "2", "3", "4", "5"}));

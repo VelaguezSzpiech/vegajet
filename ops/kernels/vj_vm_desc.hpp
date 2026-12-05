@@ -17,7 +17,8 @@ enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,Fla
                      // hy_v4_flash (ops/kernels/vj_vm_engram.hpp)
                      KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42 };
 enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
-                 HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12 };
+                 HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12,
+                 SigmoidRouter=1u<<13,RouterNorm=1u<<14 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
 struct alignas(16) VjVmLaunchDesc { uint32_t num_ops,cache_policy,flags,reserved; };
 static_assert(sizeof(VjVmLaunchDesc)==16,"VM launch ABI");
@@ -42,9 +43,13 @@ static_assert(std::is_standard_layout<LatentDesc>::value && std::is_trivially_co
               "MLA descriptor must be a copying-standard-layout aggregate");
 // F16LatentCache selects FP16 latent and rot_key arrays; other fields stay FP32.
 // Latent arrays are logically contiguous; page-table indirection is not supported.
-struct KvStoreDesc { uint64_t k,v,k_cache,v_cache,page_table; uint32_t position,page_tokens,pages,heads,dim; };
+// v_dim (the former tail padding, so size and every offset are unchanged): 0 = the v plane has the k plane's width
+// (heads x dim, GQA); non-zero = two planes of unequal width, k = heads x dim, v = heads x v_dim (the MLA latent
+// kv_lora and rotary-key qk_rope planes, heads = 1).
+struct KvStoreDesc { uint64_t k,v,k_cache,v_cache,page_table; uint32_t position,page_tokens,pages,heads,dim,v_dim; };
 static_assert(sizeof(KvStoreDesc)==64,"KV store descriptor size");
-static_assert(offsetof(KvStoreDesc,page_table)==32 && offsetof(KvStoreDesc,position)==40 && offsetof(KvStoreDesc,dim)==56,
+static_assert(offsetof(KvStoreDesc,page_table)==32 && offsetof(KvStoreDesc,position)==40 && offsetof(KvStoreDesc,dim)==56 &&
+              offsetof(KvStoreDesc,v_dim)==60,
               "KV store descriptor field offsets");
 static_assert(std::is_standard_layout<KvStoreDesc>::value && std::is_trivially_copyable<KvStoreDesc>::value,
               "KV store descriptor must be a copying-standard-layout aggregate");

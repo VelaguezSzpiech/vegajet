@@ -22,7 +22,13 @@ uint64_t profile_vram_bytes(uint32_t tp, uint64_t* per_gpu) {
     const std::string forced = hw::forced_profile_path();
     const std::string path = forced.empty() ? hw::default_path() : forced;
     std::string why;
-    if (!hw::load(path, prof, &why) || prof.gpus.empty()) return 0;
+    if (!hw::load(path, prof, &why) || prof.gpus.empty() || prof.min_vram_bytes() == 0) {
+        // No profile, or one without per-GPU VRAM (older doctor output): read the cards' VRAM from sysfs, keeping
+        // 2 GiB per card for workspace, programs and queues.
+        const uint64_t v = hw::sysfs_vram_bytes(2ull << 30);
+        if (per_gpu) *per_gpu = v;
+        return v;
+    }
     const uint32_t width = tp == 0 ? static_cast<uint32_t>(std::min<size_t>(3, prof.gpus.size())) : tp;
     if (width == 0) return 0;
     // The per-GPU budget is the smallest GPU's VRAM, because every rank must fit its share of the plan.

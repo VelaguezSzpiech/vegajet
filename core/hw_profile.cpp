@@ -699,4 +699,33 @@ std::string format_profile(const Profile& p) {
     return o.str();
 }
 
+uint64_t sysfs_vram_bytes(uint64_t headroom, uint32_t* cards) {
+    const char* env = std::getenv("VEGAJET_DRM_ROOT");
+    const std::filesystem::path root = env && *env ? env : "/sys/class/drm";
+    const auto read_hex = [](const std::filesystem::path& p, uint64_t* v) {
+        std::ifstream f(p);
+        std::string s;
+        if (!(f >> s)) return false;
+        *v = std::strtoull(s.c_str(), nullptr, 0);
+        return true;
+    };
+    uint64_t smallest = 0;
+    uint32_t n = 0;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(root, ec)) {
+        const std::string name = e.path().filename().string();
+        if (name.rfind("card", 0) != 0 || name.find('-') != std::string::npos) continue;  // card0, not card0-DP-1
+        const auto dev = e.path() / "device";
+        uint64_t vendor = 0, device = 0, total = 0;
+        if (!read_hex(dev / "vendor", &vendor) || !read_hex(dev / "device", &device) ||
+            !read_hex(dev / "mem_info_vram_total", &total))
+            continue;
+        if (vendor != 0x1002 || (device & 0xfff0) != 0x66a0 || total <= headroom) continue;  // gfx906 (Vega 20)
+        smallest = n == 0 ? total : std::min(smallest, total);
+        ++n;
+    }
+    if (cards) *cards = n;
+    return n ? smallest - headroom : 0;
+}
+
 } // namespace vegajet::hw

@@ -12,6 +12,8 @@
 // magnifies the last-ulp difference of a near-zero dot).
 #include "core/engram_hash.hpp"
 #include "ops/kernels/vj_vm_engram.hpp"
+#include "ops/kernels/vj_vm_router.hpp"
+#include "ops/kernels/vj_vm_kvstore.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -197,9 +199,106 @@ double max_rel(const std::vector<float>& a, const std::vector<float>& b) {
 
 }  // namespace
 
+// llama.cpp build_moe_ffn, sigmoid gating (expert_gating_func 2), transcribed op by op in float: probs =
+// ggml_sigmoid(logits); selection = probs + exp_probs_b; ids = ggml_argsort_top_k(selection) (descending, ties keep
+// the lower index); weights = get_rows(probs, ids); norm_w: weights / clamp(sum, 6.103515625e-5, inf);
+// w_scale: weights * scale.
+void ref_sigmoid_router(const std::vector<float>& logits, const std::vector<float>& bias, uint32_t k, bool norm,
+                        float scale, std::vector<uint32_t>& ids, std::vector<float>& w) {
+    const size_t E = logits.size();
+    std::vector<float> probs(E), sel(E);
+    for (size_t e = 0; e < E; ++e) {
+        probs[e] = 1.0f / (1.0f + std::exp(-logits[e]));
+        sel[e] = probs[e] + (bias.empty() ? 0.0f : bias[e]);
+    }
+    std::vector<uint32_t> order(E);
+    for (size_t e = 0; e < E; ++e) order[e] = uint32_t(e);
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return sel[a] > sel[b]; });
+    ids.assign(order.begin(), order.begin() + k);
+    w.resize(k);
+    float sum = 0.0f;
+    for (uint32_t j = 0; j < k; ++j) sum += (w[j] = probs[ids[j]]);
+    if (norm) {
+        const float d = std::max(sum, 6.103515625e-5f);
+        for (auto& x : w) x = x / d;
+    }
+    if (scale != 0.0f && scale != 1.0f)
+        for (auto& x : w) x = x * scale;
+}
+
 int main() {
     std::mt19937_64 rng(20261205);
     std::uniform_real_distribution<float> U(-1.0f, 1.0f);
+    {  // ---- MLA two-plane cache store: latent kv_lora + rotary key qk_rope at pos 0..64 (hy4: 512 + 64; also odd widths)
+        uint32_t stores = 0;
+        bool ok = true;
+        for (const auto& [lora, rope] : std::vector<std::pair<uint32_t, uint32_t>>{{512, 64}, {32, 32}, {96, 16}, {40, 24}}) {
+            const uint32_t ctx = 65, guard = 64;
+            std::vector<uint16_t> lat(size_t(ctx) * lora + guard, 0xBEEF), rot(size_t(ctx) * rope + guard, 0xBEEF);
+            std::vector<uint16_t> ref_lat(lat), ref_rot(rot);
+            const uint32_t page = 0;
+            for (uint32_t pos = 0; pos <= 64; ++pos) {
+                std::vector<uint16_t> src_l(lora), src_r(rope);  // value = (pos, plane, element) so any misplacement shows
+                for (uint32_t i = 0; i < lora; ++i) src_l[i] = uint16_t((pos * 997u + i) & 0x7fff);
+                for (uint32_t i = 0; i < rope; ++i) src_r[i] = uint16_t(0x8000u | ((pos * 131u + i) & 0x7fff));
+                vegajet::vm::KvStoreDesc s{};
+                s.position = pos;
+                s.page_tokens = ctx;
+                s.pages = 1;
+                s.heads = 1;
+                s.dim = lora;
+                s.v_dim = rope;
+                vegajet::vmmath::KvSlots sl{};
+                ok = ok && vegajet::vmmath::kv_slots(s, page, &sl) && sl.k_width == lora && sl.v_width == rope;
+                // the kernel's loops (one workgroup): k plane then v plane, each by its own width
+                for (uint64_t i = 0; i < sl.k_width; ++i) lat[sl.k_base + i] = src_l[i];
+                for (uint64_t i = 0; i < sl.v_width; ++i) rot[sl.v_base + i] = src_r[i];
+                // standalone MLA reference: latent_cache[pos][kv_lora], rot_key_cache[pos][qk_rope]
+                for (uint32_t i = 0; i < lora; ++i) ref_lat[size_t(pos) * lora + i] = src_l[i];
+                for (uint32_t i = 0; i < rope; ++i) ref_rot[size_t(pos) * rope + i] = src_r[i];
+                ++stores;
+            }
+            ok = ok && lat == ref_lat && rot == ref_rot;  // includes the untouched guard canaries past ctx
+            vegajet::vm::KvStoreDesc gqa{};  // v_dim == 0 keeps the equal-width GQA layout
+            gqa.position = 3;
+            gqa.page_tokens = ctx;
+            gqa.pages = 1;
+            gqa.heads = 2;
+            gqa.dim = 64;
+            vegajet::vmmath::KvSlots g{};
+            ok = ok && vegajet::vmmath::kv_slots(gqa, 0, &g) && g.k_width == 128 && g.v_width == 128 && g.k_base == 384 &&
+                 g.v_base == 384 && !vegajet::vmmath::kv_slots(gqa, 1, &g);
+        }
+        check(ok, "MLA two-plane store: latent and rot-key rows land exactly where the reference cache has them, pos 0..64");
+        std::printf("mla cache store: %u stores (kv_lora/qk_rope 512/64, 32/32, 96/16, 40/24) match the reference layout, "
+                    "guards intact, GQA v_dim=0 unchanged\n", stores);
+    }
+    {  // ---- sigmoid router with a selection bias: hy_v4_flash's real knobs (norm_w, w_scale 3.998), 192 experts top 8
+        uint32_t cases = 0, id_fail = 0, w_fail = 0;
+        for (const auto& [E, K] : std::vector<std::pair<uint32_t, uint32_t>>{{192, 8}, {256, 6}, {64, 8}, {16, 16}})
+            for (int trial = 0; trial < 500; ++trial) {
+                std::vector<float> lg(E), bs(E);
+                for (auto& x : lg) x = 4.0f * U(rng);
+                for (auto& x : bs) x = 0.05f * U(rng);
+                if (trial % 7 == 0) bs.clear();                        // no exp_probs_b
+                if (trial % 11 == 0) for (auto& x : lg) x = -30.0f;      // tiny sum -> the F16 clamp
+                if (trial % 13 == 0) for (uint32_t e = 0; e < E; e += 2) lg[e] = lg[0];  // ties
+                const bool norm = trial % 5 != 0;
+                const float scale = trial % 3 == 0 ? 1.0f : 3.997999906539917f;
+                std::vector<uint32_t> rid, vid(K);
+                std::vector<float> rw, vw(K);
+                ref_sigmoid_router(lg, bs, K, norm, scale, rid, rw);
+                vegajet::vmmath::router_sigmoid_topk(lg.data(), bs.empty() ? nullptr : bs.data(), E, K, norm, scale, vid.data(),
+                                                     vw.data());
+                id_fail += rid != vid;
+                w_fail += rw != vw;  // bit-exact: the same float ops in the same order
+                ++cases;
+            }
+        check(id_fail == 0 && w_fail == 0, "sigmoid router: expert ids and weights bit-exact vs llama.cpp build_moe_ffn: " +
+              std::to_string(id_fail) + " id / " + std::to_string(w_fail) + " weight mismatches of " + std::to_string(cases));
+        std::printf("sigmoid router: %u cases (E 16..256, top 6..16, bias / no bias, norm_w, w_scale, clamp, ties) bit-exact\n",
+                    cases);
+    }
     // ---- engram hash: the real hy_v4_flash shape (ngram 3, 8 heads per n-gram -> 16 columns, 4 layers)
     vegajet::blueprint::EngramHash H;
     const uint32_t n_gram = 3, n_head = 8, n_cols = 16, n_e = 4;
