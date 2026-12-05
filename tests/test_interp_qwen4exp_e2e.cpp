@@ -164,6 +164,42 @@ std::string build_model(std::string* err) {
     return vjtest::write_temp(w.build(), "q4exp_e2e");
 }
 
+// The split Qwen3.8-Flash-Next layout of the same weights: hc_*_down_inject -> hc_*_down + hc_*_inject,
+// attn_qkv_gate -> attn_qkv + attn_gate, ssm_beta_alpha -> ssm_beta + ssm_alpha (row slices, llama.cpp order: the
+// first tensor's rows come first). The engine must give the fused file's answer on it exactly.
+std::string split_model(const std::string& fused) {
+    vegajet::GgufFile f;
+    if (!f.open(fused)) return {};
+    vjtest::GgufWriter w;
+    meta(w);
+    const uint64_t n_z = 32ull * 4, hc = 4;  // ssm.state_size * ssm.time_step_rank; hyper_connection.count
+    for (const auto& t : f.tensors()) {
+        const uint8_t* p = f.tensor_data(t);
+        const uint64_t rb = vegajet::ggml_row_bytes(t.type, t.ne[0]), rows = t.ne[1];
+        std::vector<uint64_t> ne(t.ne, t.ne + t.n_dims);
+        const auto emit = [&](const std::string& name, uint64_t r0, uint64_t n) {
+            std::vector<uint64_t> s = ne;
+            s[1] = n;
+            w.tensor(name, s, t.type, std::vector<uint8_t>(p + r0 * rb, p + (r0 + n) * rb));
+        };
+        const auto cut = [&](const std::string& fused_suffix, const std::string& a, const std::string& b, uint64_t nb) {
+            const size_t at = t.name.find(fused_suffix);
+            if (at == std::string::npos) return false;
+            const std::string stem = t.name.substr(0, at);
+            emit(stem + a, 0, rows - nb);
+            emit(stem + b, rows - nb, nb);
+            return true;
+        };
+        if (cut("hc_attn_down_inject.weight", "hc_attn_down.weight", "hc_attn_inject.weight", hc) ||
+            cut("hc_ffn_down_inject.weight", "hc_ffn_down.weight", "hc_ffn_inject.weight", hc) ||
+            cut("attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight", n_z) ||
+            cut("ssm_beta_alpha.weight", "ssm_beta.weight", "ssm_alpha.weight", rows / 2))
+            continue;
+        w.tensor(t.name, ne, t.type, std::vector<uint8_t>(p, p + t.n_bytes()));
+    }
+    return vjtest::write_temp(w.build(), "q4exp_e2e_split");
+}
+
 struct Run {
     std::vector<int32_t> tokens;
     std::vector<float> logits;  // after the last step
@@ -339,6 +375,23 @@ int run_fixture(bool q6, bool trace) {
             check(r.tokens == base.tokens && r.logits.size() == base.logits.size() && td <= 1e-3 * std::max(tm, 1.0),
                   "TP=2 / TP=3 reproduce TP=1 (identical tokens, logits within FP32 re-association)", buf);
         }
+    }
+    if (!q6 && !trace && !base.tokens.empty()) {  // the split layout of the same weights gives the same answer
+        const std::string sp = split_model(path);
+        check(!sp.empty(), "the split-layout copy of the fixture is written");
+        for (uint32_t tp : {1u, 3u}) {
+            if (sp.empty()) break;
+            const Run r = engine_run(sp, tp, prompt, n_gen);
+            const std::string tag = fx + " split TP=" + std::to_string(tp);
+            double td = 0;
+            if (r.logits.size() == base.logits.size())
+                for (size_t i = 0; i < r.logits.size(); ++i) td = std::max(td, double(std::fabs(r.logits[i] - base.logits[i])));
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "%s: %s max |d| %.3g vs fused TP=1", tag.c_str(), r.error.c_str(), td);
+            check(r.error.empty() && r.tokens == base.tokens && r.logits.size() == base.logits.size() && td <= 1e-3,
+                  "the split hc / qkv / beta-alpha layout reproduces the fused one", buf);
+        }
+        if (!sp.empty()) std::remove(sp.c_str());
     }
     if (!std::getenv("VJ_Q4E2E_KEEP")) std::remove(path.c_str());
     else std::printf("kept %s\n", path.c_str());
