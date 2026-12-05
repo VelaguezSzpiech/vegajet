@@ -107,7 +107,10 @@ kernarg ring) makes the driver evict the queues. One further fault (card 0 only,
 in that window) happened after the change, so it is not the only trigger: `VEGAJET_VA_LOG` now records every runtime
 VA reservation so the next fault address can be attributed to a buffer.
 
-## TP=2 (two cards, `VJ_Q4_TP=1 VJ_GPU_DEVICES=1,2`, measured)
+## TP=2 (diagnostic fallback only, `VJ_Q4_TP=1 VJ_GPU_DEVICES=1,2`, measured)
+
+TP=3 is the only target topology (owner decision 2026-12-05); this section documents the two-rank plan as a fallback
+for hardware diagnosis. Do not optimize or benchmark on it.
 
 The same tensor-parallel trunk runs on two ranks: GDN K groups 8/8 (V heads 16/16), Q heads 8/8 (one KV head each),
 expert and shared FF rows 256/256, LM-head vocab halves, PLE table rows halved (10.13 GiB per rank). Per rank
