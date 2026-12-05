@@ -48,7 +48,8 @@ const std::map<std::string, vm::Opcode>& opcode_names() {
         {"GdnConv", vm::GdnConv},             {"GdnDelta", vm::GdnDelta},           {"GatedNorm", vm::GatedNorm},
         {"MlaAbsorb", vm::MlaAbsorb},         {"IndexerScore", vm::IndexerScore},   {"IndexerTopK", vm::IndexerTopK},
         {"KPool", vm::KPool},                 {"PleGate", vm::PleGate},             {"PleConv", vm::PleConv},
-        {"GemvIqPacked", vm::GemvIqPacked},   {"ArTile", vm::ArTile}};
+        {"GemvIqPacked", vm::GemvIqPacked},   {"ArTile", vm::ArTile},               {"KPoolGate", vm::KPoolGate},
+        {"EngramRows", vm::EngramRows},       {"EngramGate", vm::EngramGate},       {"EngramDelta", vm::EngramDelta}};
     return m;
 }
 
@@ -95,7 +96,7 @@ void kernels_match_source() {
     const std::string src = ss.str();
     check(!src.empty(), "the VM kernel source is readable");
     for (auto k : {vmplan::Kernel::Attn, vmplan::Kernel::Ffn, vmplan::Kernel::Aux, vmplan::Kernel::Gdn, vmplan::Kernel::Mla,
-                   vmplan::Kernel::Qsa, vmplan::Kernel::Index, vmplan::Kernel::FfnIq}) {
+                   vmplan::Kernel::Qsa, vmplan::Kernel::Index, vmplan::Kernel::FfnIq, vmplan::Kernel::Engram}) {
         const auto& host = vmplan::kernel_opcodes(k);
         const std::set<vm::Opcode> want(host.begin(), host.end());
         const auto got = source_opcodes(src, vmplan::kernel_name(k));
@@ -193,12 +194,12 @@ void hybrid_families_plan() {
         check(tp.complete() && tp.dispatches() == p.dispatches() && ars == 16,
               "TP=3 adds one tile-pipelined AllReduce per block, inside the same launches");
     }
-    // MLA + sliding window + kpool indexer + iHC + Engram (the hy_v4_flash structure): kpool and Engram have no
-    // reference graph on disk, so they stay named gaps.
+    // MLA + sliding window + kpool indexer + iHC + Engram (the hy_v4_flash structure, hy-v4-flash.cpp).
     auto m = base(4);
     m.dims.q_lora = 32;
     m.dims.hc_streams = 4;
     m.dims.idx_kpool = 4;
+    m.dims.idx_kpool_tail = 1;
     for (uint32_t L = 0; L < 4; ++L) {
         m.mixer.push_back(bp::Mixer::Mla);
         m.ffn.push_back(L == 0 ? bp::Ffn::Dense : bp::Ffn::LatentMoe);
@@ -207,23 +208,43 @@ void hybrid_families_plan() {
     }
     m.table_layers = {1};
     const auto p = vmplan::build_token_plan(m, quant::NativeFormat::VJ_Q3_DOT8);
-    check(p.dispatches() == 10 && p.launches[1].kernel == vmplan::Kernel::Mla, "MLA layers use the MLA block");
+    // 2 L + 2 + one kpool Index launch per sparse layer (0, 2) = 12; the Engram layer without hash metadata is a gap
+    check(p.dispatches() == 12 && p.launches[1].kernel == vmplan::Kernel::Index && p.launches[2].kernel == vmplan::Kernel::Mla,
+          "a kpool layer runs its gated-softmax Index launch ahead of the MLA launch", p.summary());
+    {
+        bool kpool_gate = false;
+        for (auto op : p.launches[1].ops) kpool_gate = kpool_gate || op == vm::KPoolGate;
+        check(kpool_gate, "the kpool Index launch runs KPoolGate");
+    }
     {
         auto dsa = m;
         dsa.dims.idx_kpool = 0;
         dsa.table_layers.clear();
         const auto q = vmplan::build_token_plan(dsa, quant::NativeFormat::VJ_Q3_DOT8);
-        // 4 layers, 2 sparse: 2 L + 2 + 2 = 12 launches. Over 2.5 L only because the model is tiny; at hy4's 12 sparse
-        // of 42 layers it is 98 of the 105 allowed.
+        // 4 layers, 2 sparse: 2 L + 2 + 2 = 12 launches. Over 2.5 L only because the model is tiny.
         check(q.complete() && q.dispatches() == 12 && q.launches[1].kernel == vmplan::Kernel::Index,
               "a sparse MLA layer adds one indexer launch ahead of its MLA launch", q.summary());
     }
-    check(p.missing.size() == 2, "kpool pooling and the Engram table are the two named gaps", p.summary());
-    for (const auto& g : p.missing)
-        if (g.capability.find("kpool") != std::string::npos)
-            check(g.layers == std::vector<uint32_t>({0, 2}), "the kpool gap names layers 0 and 2");
+    check(p.missing.size() == 1 && p.missing[0].capability.find("engram.token_map") != std::string::npos &&
+              p.missing[0].layers == std::vector<uint32_t>({1}),
+          "without the hash metadata the Engram layer is the only named gap", p.summary());
+    {
+        auto e = m;
+        e.engram.token_map = {0, 1, 2};
+        e.engram.mult = {3, 5, 7};
+        const auto q = vmplan::build_token_plan(e, quant::NativeFormat::VJ_Q3_DOT8);
+        // 12 + one Engram launch ahead of layer 1's mixer
+        check(q.complete() && q.dispatches() == 13, "with the hash metadata the hy_v4_flash plan is complete", q.summary());
+        size_t at = 0;
+        for (size_t i = 0; i < q.launches.size(); ++i)
+            if (q.launches[i].kernel == vmplan::Kernel::Engram) at = i;
+        check(at > 0 && q.launches[at].layer == 1 && q.launches[at + 1].kernel == vmplan::Kernel::Mla &&
+                  q.launches[at + 1].layer == 1,
+              "the Engram launch writes the streams right before layer 1's mixer");
+        well_formed(q, "mla+engram");
+        std::printf("mla 4L (iHC, SWA, kpool, Engram): %s\n", q.summary().c_str());
+    }
     well_formed(p, "mla");
-    std::printf("mla 4L (iHC, SWA, kpool, Engram): %s\n", p.summary().c_str());
 }
 
 }  // namespace

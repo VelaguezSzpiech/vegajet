@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_engine.hpp"
 
+#include "core/engram_hash.hpp"
+#include "core/host_tiering.hpp"
 #include "core/hot_cluster.hpp"
 #include "core/kfd_queue_memory.hpp"
 #include "core/vm_weight_upload.hpp"
+#include "ops/kernels/vj_vm_engram.hpp"
 #include "ops/universal_support.hpp"
 
 #include <algorithm>
+#include <set>
 #include <cstdlib>
 #include <cstring>
 
@@ -34,6 +38,7 @@ struct Weight {
     bool expert;
     double reads;
     uint64_t va = 0;
+    bool host = false;
 };
 
 }  // namespace
@@ -59,6 +64,7 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
     for (const auto& l : e->plan_.launches) e->ops_ += static_cast<uint32_t>(l.ops.size());
+    if (!e->setup_engram(ex, why)) return nullptr;
     for (uint32_t d = 0; d < e->opt_.dp; ++d) {
         auto r = std::make_unique<Replica>();
         for (uint32_t t = 0; t < e->opt_.tp; ++t) r->ranks.push_back(d * e->opt_.tp + t);
@@ -79,8 +85,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     const double expert_reads = m.moe.n_experts ? double(m.moe.top_k) / double(m.moe.n_experts) : 0.0;
     // the rank's shard: every projection row-split 1/tp (rounded up), vectors replicated
     std::vector<Weight> w;
+    std::set<std::string> host_tables;
+    for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
         Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0};
+        if (host_tables.count(t.name)) {  // n-gram tables stay host-mapped; rows are gathered per token
+            x.host = true;
+            w.push_back(x);
+            continue;
+        }
         if (t.role == quant::TensorRole::Other || t.shape.size() < 2) {
             uint64_t n = 1;
             for (uint64_t d : t.shape) n *= d;
@@ -100,7 +113,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         w.push_back(x);
     }
     std::vector<hotva::Candidate> cands;
-    for (const auto& x : w) cands.push_back({x.name, x.bytes, x.reads});
+    for (const auto& x : w)
+        if (!x.host) cands.push_back({x.name, x.bytes, x.reads});
     rep.st.assign(tp, RankState{});
     std::unique_ptr<WeightStreamer> streamer;
     for (uint32_t t = 0; t < tp; ++t) {
@@ -122,6 +136,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             rec.rows = x.rows;
             rec.cols = x.cols;
             rec.hot = it != hot_va.end();
+            if (x.host) {  // host-mapped table: no device allocation
+                s.weights.push_back(rec);
+                continue;
+            }
             rec.va = rec.hot ? it->second : a.alloc(x.bytes, kAlign, kfd::Tier::COLD);
             if (!rec.va) return fail("rank " + std::to_string(rank) + ": the arena cannot hold " + x.name);
             s.weight_bytes += x.bytes;
@@ -135,6 +153,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
             for (size_t i = 0; i < w.size(); ++i) {
                 WeightRec& rec = s.weights[i];
+                if (w[i].host) continue;
                 const GgufTensorInfo* gi = streamer->find(rec.name);
                 if (!gi) return fail("weights: " + rec.name + " is not in the artifact");
                 uint64_t rows_all = 1;
@@ -176,6 +195,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 return fail("rank " + std::to_string(rank) + ": peer mapping failed: " + sw);
         }
         if (!s.io || !s.act) return fail("rank " + std::to_string(rank) + ": no room for the workspace");
+        for (size_t e = 0; eng_.on && e < eng_.layers.size(); ++e) {  // per-token Engram inputs, written by the host
+            s.engram_rows.push_back(a.alloc(uint64_t(eng_.n_cols) * eng_.head_dim * 4, kAlign, kfd::Tier::HOT));
+            s.engram_valid.push_back(a.alloc(uint64_t(eng_.n_cols) * 4, kAlign, kfd::Tier::HOT));
+            if (!s.engram_rows.back() || !s.engram_valid.back()) return fail("no room for the Engram inputs");
+        }
         IoBlock io;
         std::string uw;
         if (!be_->upload(rank, s.io, &io, sizeof io, &uw)) return fail(uw);
@@ -187,16 +211,70 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         RankState& s = rep.st[t];
         std::vector<vm::VjVmOpDesc> prog;
         std::vector<vmar::ArTileDesc> ars;
+        std::vector<vm::EngramDesc> engs;
         std::vector<std::pair<uint32_t, uint32_t>> range;  // per launch: first op, count
         std::map<int32_t, size_t> cursor;                   // next weight of each layer for GEMV binding
         uint32_t barrier_slot = 0;
         for (const auto& l : plan_.launches) {
             range.push_back({static_cast<uint32_t>(prog.size()), static_cast<uint32_t>(l.ops.size())});
             uint32_t ping = 0;
+            // Engram launch: one descriptor bound to the layer's Engram tensors and this rank's per-token inputs
+            int32_t eng_idx = -1;
+            const WeightRec* eng_kv = nullptr;
+            if (l.kernel == vmplan::Kernel::Engram) {
+                const auto at = std::find(eng_.layers.begin(), eng_.layers.end(), static_cast<uint32_t>(l.layer));
+                if (at == eng_.layers.end()) return fail("Engram launch for a layer without an Engram table");
+                const size_t e = static_cast<size_t>(at - eng_.layers.begin());
+                const auto wva = [&](const char* n) -> const WeightRec* {
+                    const std::string full = "blk." + std::to_string(l.layer) + "." + n;
+                    for (const auto& r : s.weights)
+                        if (r.name == full) return &r;
+                    return nullptr;
+                };
+                const WeightRec *ln = wva("engram_lookup_norm.weight"), *kb = wva("engram_kv_b.weight"),
+                                *gw = wva("engram_gate.weight"), *hs = wva("engram_hc_scale.weight"),
+                                *pg = wva("engram_pre_gamma.weight");
+                eng_kv = wva("engram_kv.weight");
+                if (!ln || !kb || !gw || !hs || !pg || !eng_kv) return fail("Engram tensors of layer " + std::to_string(l.layer));
+                vm::EngramDesc ed{};
+                ed.x = s.act;  // the hyper-connection streams [hc][d]
+                ed.rows = s.engram_rows[e];
+                ed.valid = s.engram_valid[e];
+                ed.lookup_norm = ln->va;
+                ed.normed = s.act + 4ull * std::max<uint64_t>(m.d_model, 1);
+                ed.kv = s.act;  // engram_kv output (the GEMV below writes it)
+                ed.kv_b = kb->va;
+                ed.gate_w = gw->va;
+                ed.hc_scale = hs->va;
+                ed.pre_gamma = pg->va;
+                ed.n_cols = eng_.n_cols;
+                ed.head_dim = eng_.head_dim;
+                ed.d = m.d_model;
+                ed.hc = ex.description().dims.hc_streams;
+                ed.eps = vmmath::kEngramEps;
+                eng_idx = static_cast<int32_t>(engs.size());
+                engs.push_back(ed);
+            }
             for (vm::Opcode op : l.ops) {
                 vm::VjVmOpDesc d{};
                 d.opcode = op;
                 d.eps = 1e-6f;
+                if (eng_idx >= 0 && (op == vm::EngramRows || op == vm::EngramGate || op == vm::EngramDelta)) {
+                    d.aux0 = static_cast<uint32_t>(eng_idx);  // patched to the descriptor VA below
+                    d.flags = 0x80000000u;
+                    prog.push_back(d);
+                    continue;
+                }
+                if (eng_idx >= 0 && is_gemv(op)) {  // engram_kv: normed rows -> kv
+                    d.ptr0 = eng_kv->va;
+                    d.ptr3 = eng_kv->scale_va;
+                    d.rows = static_cast<uint32_t>(eng_kv->rows);
+                    d.cols = static_cast<uint32_t>(eng_kv->cols);
+                    d.ptr1 = engs[size_t(eng_idx)].normed;
+                    d.ptr2 = engs[size_t(eng_idx)].kv;
+                    prog.push_back(d);
+                    continue;
+                }
                 if (is_gemv(op)) {  // the layer's next projection, in tensor order, at this rank's uploaded VA
                     size_t& c = cursor[l.layer];
                     const auto& ws = s.weights;
@@ -240,6 +318,21 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         const uint64_t ar_va = ars.empty() ? 0 : a.alloc(ars.size() * sizeof(vmar::ArTileDesc), kAlign, kfd::Tier::HOT);
         for (auto& d : prog)
             if (d.opcode == vm::ArTile) d.ptr0 = ar_va + uint64_t(d.aux0) * sizeof(vmar::ArTileDesc);
+        uint64_t eng_va = 0;
+        if (!engs.empty()) {
+            eng_va = a.alloc(engs.size() * sizeof(vm::EngramDesc), kAlign, kfd::Tier::HOT);
+            const uint64_t gate_va = a.alloc(engs.size() * 64ull * 4, kAlign, kfd::Tier::HOT);  // gate [hc + 1] each
+            if (!eng_va || !gate_va) return fail("no room for the Engram descriptors");
+            for (size_t i = 0; i < engs.size(); ++i) engs[i].gate = gate_va + i * 64ull * 4;
+            for (auto& d : prog)
+                if (d.flags == 0x80000000u) {
+                    d.ptr0 = eng_va + uint64_t(d.aux0) * sizeof(vm::EngramDesc);
+                    d.flags = 0;
+                    d.aux0 = 0;
+                }
+            std::string ew;
+            if (!be_->upload(rank, eng_va, engs.data(), engs.size() * sizeof(vm::EngramDesc), &ew)) return fail(ew);
+        }
         s.programs = a.alloc(prog.size() * sizeof(vm::VjVmOpDesc), kAlign, kfd::Tier::HOT);
         s.kernargs = a.alloc(range.size() * kKernargBytes, kAlign, kfd::Tier::HOT);
         if (!s.programs || !s.kernargs || (!ars.empty() && !ar_va)) return fail("no room for the token programs");
@@ -266,7 +359,92 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     return true;
 }
 
+VmEngine::~VmEngine() {
+    if (eng_.map) {
+        tier::HostTable t;
+        t.fd = eng_.fd;
+        t.map = eng_.map;
+        t.bytes = eng_.map_bytes;
+        tier::unmap_host_table(&t);
+    }
+}
+
+bool VmEngine::setup_engram(const universal::Executor& ex, std::string* why) {
+    const auto& d = ex.description();
+    if (!d.engram.present() || d.table_layers.empty() || d.tables.empty()) return true;
+    eng_.on = true;
+    eng_.hash = d.engram;
+    eng_.layers = d.table_layers;
+    eng_.n_gram = d.dims.engram_ngram;
+    eng_.n_cols = d.dims.ngram_lookups;
+    eng_.n_head = eng_.n_cols / std::max(1u, eng_.n_gram - 1u);
+    eng_.head_dim = d.dims.ple_dim;
+    eng_.table = d.tables[0].tensor;
+    WeightStreamer ws;
+    std::string path, e;
+    uint64_t off = 0;
+    if (!ws.open(ex.artifact(), &e) || !ws.locate(eng_.table, &path, &off)) {
+        if (why) *why = "Engram table " + eng_.table + ": " + (e.empty() ? std::string("not found") : e);
+        return false;
+    }
+    const GgufTensorInfo* gi = ws.find(eng_.table);
+    eng_.type = gi->type;
+    eng_.rows = gi->ne[1];
+    eng_.row_bytes = disk_row_bytes(gi->type, gi->ne[0]);
+    tier::HostTable t;
+    if (!eng_.row_bytes || gi->ne[0] != eng_.head_dim || !tier::map_host_table(path, &t, &e) ||
+        off + eng_.rows * eng_.row_bytes > t.bytes) {
+        if (why) *why = "Engram table " + eng_.table + " cannot be mapped: " + e;
+        return false;
+    }
+    eng_.fd = t.fd;
+    eng_.map = t.map;
+    eng_.map_bytes = t.bytes;
+    eng_.base = static_cast<const uint8_t*>(t.map) + off;
+    return true;
+}
+
+// Host half of build_engram for one token: hash every injecting layer's lookups, gather + decode the rows from the
+// mapped table, upload rows and validity to every rank of the replica.
+bool VmEngine::engram_step(Replica& r, int32_t tok, uint32_t pos, std::string* why) {
+    std::vector<int32_t> hist(r.history.rbegin(), r.history.rend());  // most recent first
+    std::vector<int32_t> ids;
+    std::vector<float> valid, rows(size_t(eng_.n_cols) * eng_.head_dim);
+    for (size_t e = 0; e < eng_.layers.size(); ++e) {
+        engram::hash_token(eng_.hash, static_cast<uint32_t>(e), eng_.n_gram, eng_.n_head, tok, pos, hist.data(),
+                           static_cast<uint32_t>(hist.size()), &ids, &valid);
+        for (uint32_t c = 0; c < eng_.n_cols; ++c) {
+            const uint64_t row = static_cast<uint64_t>(ids[c]);
+            if (row >= eng_.rows) {
+                if (why) *why = "Engram row " + std::to_string(row) + " outside the table";
+                return false;
+            }
+            if (!quant::DecoderRegistry::instance().decode_row_f32(static_cast<quant::DiskQuantType>(eng_.type),
+                                                                    eng_.base + row * eng_.row_bytes,
+                                                                    rows.data() + size_t(c) * eng_.head_dim, eng_.head_dim)) {
+                if (why) *why = "Engram row decode failed";
+                return false;
+            }
+        }
+        for (size_t t = 0; t < r.ranks.size(); ++t)
+            if (!be_->upload(r.ranks[t], r.st[t].engram_rows[e], rows.data(), rows.size() * 4, why) ||
+                !be_->upload(r.ranks[t], r.st[t].engram_valid[e], valid.data(), valid.size() * 4, why))
+                return false;
+        if (e + 1 == eng_.layers.size()) {
+            eng_.last_ids = ids;
+            eng_.last_rows = rows;
+            eng_.last_valid = valid;
+        }
+    }
+    return true;
+}
+
 bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why) {
+    if (eng_.on) {
+        if (pos == 0) r.history.clear();
+        if (!engram_step(r, tok, pos, why)) return false;
+        r.history.push_back(tok);
+    }
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         const uint32_t in[2] = {static_cast<uint32_t>(tok), pos};
         if (!be_->upload(r.ranks[t], r.st[t].io, in, sizeof in, why)) return false;

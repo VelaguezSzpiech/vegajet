@@ -47,7 +47,20 @@ struct Dims {
     uint32_t engram_dim = 0, engram_ngram = 0;
     uint32_t hc_streams = 0, hc_rank = 0;                    // N-stream hyper-connections (0 = plain residual)
     uint32_t idx_heads = 0, idx_dim = 0, idx_top_k = 0, idx_kpool = 0;  // sparse attention indexer (QSA / DSA)
+    uint32_t idx_kpool_tail = 0;  // HY4: the token's own (partial) pool is always kept and does not take a top-k pick
     uint32_t ngram_lookups = 0;  // hash lookups per token into the n-gram table (heads_per_ngram x (ngram - 1))
+};
+
+// HY4 Engram n-gram hash (llama.cpp hy-v4-flash.cpp engram_hash): per injecting layer e and lookup column col,
+// row = (xor-rolling sum of token_map[tok] * mult[e][o]) % primes[e][col] + offsets[e][col]; the history is padded
+// with token_map[pad_id]; a token outside token_map is dead (its lookups are invalid).
+struct EngramHash {
+    std::vector<uint64_t> mult;      // [n_layers_e * ngram]
+    std::vector<uint32_t> offsets;   // [n_layers_e * lookups]
+    std::vector<uint32_t> primes;    // [n_layers_e * lookups]
+    std::vector<int32_t> token_map;  // token id -> compressed id
+    uint32_t pad_id = 0;
+    bool present() const { return !token_map.empty(); }
 };
 
 struct TensorSpec {
@@ -74,6 +87,7 @@ struct Description {
     std::vector<bool> sliding;         // per layer: attention restricted to dims.swa_window (empty = none)
     std::vector<bool> sparse_indexer;  // per layer: a QSA / DSA top-k indexer selects the keys (empty = none)
     std::vector<uint32_t> table_layers;  // layers that read the n-gram table (PLE / Engram injection)
+    EngramHash engram;                   // HY4 Engram hash parameters (empty for PLE-form tables)
     std::vector<TensorSpec> tensors;
     std::vector<TableSpec> tables;
     std::vector<std::string> notes;

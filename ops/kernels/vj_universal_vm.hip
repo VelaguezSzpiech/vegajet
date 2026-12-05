@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "vj_vm_desc.hpp"
 #include "ops/kernels/vj_vm_math.hpp"
+#include "ops/kernels/vj_vm_engram.hpp"
 #include "ops/kernels/vj_vm_ar.hpp"
 
 namespace {
@@ -479,6 +480,60 @@ __device__ void kpool(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid
     const uint64_t t0=uint64_t(x.block)*x.ratio;
     for(uint32_t i=wg*kThreads+tid;i<x.dim;i+=nwg*kThreads){float s=0.0f;for(uint32_t r=0;r<x.ratio;++r)s+=raw[(t0+r)*x.dim+i];out[i]=s/static_cast<float>(x.ratio);}
 }
+// KPoolGate (hy_v4_flash): gated-softmax pool of block `block` from the packed [value | gate] cache.
+__device__ void kpool_gate(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto& x=*reinterpret_cast<const IndexerDesc*>(op.ptr0);
+    const auto* raw=reinterpret_cast<const float*>(x.raw_keys); const auto* ape=reinterpret_cast<const float*>(op.ptr1);
+    auto* out=reinterpret_cast<float*>(x.keys)+uint64_t(x.block)*x.dim;
+    const uint64_t first=uint64_t(x.block)*x.ratio;
+    for(uint32_t c=wg*kThreads+tid;c<x.dim;c+=nwg*kThreads)out[c]=vmm::kpool_gate_channel(raw,ape,x.dim,x.ratio,first,c);
+}
+// Engram (hy_v4_flash): row norm, per-stream gate, masked delta. One workgroup per row / stream.
+__device__ void engram_rows(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto& e=*reinterpret_cast<const EngramDesc*>(op.ptr0);
+    const auto* r=reinterpret_cast<const float*>(e.rows); const auto* ln=reinterpret_cast<const float*>(e.lookup_norm);
+    const auto* v=reinterpret_cast<const float*>(e.valid); auto* o=reinterpret_cast<float*>(e.normed);
+    for(uint32_t col=wg;col<e.n_cols;col+=nwg){
+        const uint64_t b=uint64_t(col)*e.head_dim; float ss=0.0f;
+        for(uint32_t i=tid;i<e.head_dim;i+=kThreads)ss=fmaf(r[b+i],r[b+i],ss);
+        const float inv=vmm::rms_inv(block_sum(ss,tid),e.head_dim,e.eps);
+        for(uint32_t i=tid;i<e.head_dim;i+=kThreads)o[b+i]=r[b+i]*inv*ln[b+i]*v[col];
+    }
+}
+__device__ void engram_gate_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto& e=*reinterpret_cast<const EngramDesc*>(op.ptr0);
+    const auto* x=reinterpret_cast<const float*>(e.x); const auto* kv=reinterpret_cast<const float*>(e.kv);
+    const auto* kb=reinterpret_cast<const float*>(e.kv_b); const auto* g=reinterpret_cast<const float*>(e.gate_w);
+    auto* gate=reinterpret_cast<float*>(e.gate); const uint32_t d=e.d;
+    for(uint32_t c=wg;c<=e.hc;c+=nwg){
+        if(c==e.hc){  // any = step(sum valid)
+            const auto* v=reinterpret_cast<const float*>(e.valid); float s=0.0f;
+            for(uint32_t i=tid;i<e.n_cols;i+=kThreads)s+=v[i];
+            const float t=block_sum(s,tid); if(tid==0u)gate[e.hc]=t>0.0f?1.0f:0.0f; continue;
+        }
+        const uint64_t b=uint64_t(c)*d; float xx=0.0f,kk=0.0f;
+        for(uint32_t i=tid;i<d;i+=kThreads){const float k=kv[b+i]+kb[b+i];xx=fmaf(x[b+i],x[b+i],xx);kk=fmaf(k,k,kk);}
+        const float rx=vmm::rms_inv(block_sum(xx,tid),d,e.eps),rk=vmm::rms_inv(block_sum(kk,tid),d,e.eps);
+        float dot=0.0f;
+        for(uint32_t i=tid;i<d;i+=kThreads)dot+=(x[b+i]*rx)*((kv[b+i]+kb[b+i])*rk)*g[b+i];
+        const float s=block_sum(dot,tid)*(1.0f/sqrtf(static_cast<float>(d)));
+        if(tid==0u)gate[c]=vmm::engram_gate(s);
+    }
+}
+__device__ void engram_delta(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const auto& e=*reinterpret_cast<const EngramDesc*>(op.ptr0);
+    auto* x=reinterpret_cast<float*>(e.x); const auto* kv=reinterpret_cast<const float*>(e.kv)+uint64_t(e.hc)*e.d;
+    const auto* kb=reinterpret_cast<const float*>(e.kv_b)+uint64_t(e.hc)*e.d;
+    const auto* pg=reinterpret_cast<const float*>(e.pre_gamma); const auto* hs=reinterpret_cast<const float*>(e.hc_scale);
+    const auto* gate=reinterpret_cast<const float*>(e.gate); const uint32_t d=e.d;
+    float vv=0.0f;
+    for(uint32_t i=tid;i<d;i+=kThreads){const float v=kv[i]+kb[i];vv=fmaf(v,v,vv);}
+    const float rv=vmm::rms_inv(block_sum(vv,tid),d,e.eps),any=gate[e.hc];
+    for(uint64_t j=uint64_t(wg)*kThreads+tid;j<uint64_t(e.hc)*d;j+=uint64_t(nwg)*kThreads){
+        const uint32_t c=static_cast<uint32_t>(j/d),i=static_cast<uint32_t>(j%d);
+        x[j]+=(((kv[i]+kb[i])*rv)*pg[i]*(gate[c]+hs[j]))*any;
+    }
+}
 __device__ void ple_gate(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     const auto* key=reinterpret_cast<const float*>(op.ptr0); const auto* hid=reinterpret_cast<const float*>(op.ptr1);
     const auto* val=reinterpret_cast<const float*>(op.ptr2); const auto* nw=reinterpret_cast<const float*>(op.ptr3);
@@ -728,6 +783,18 @@ void vj_vm_index_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,u
         else if(op.opcode==IndexerScore)indexer_score(op,wg,nwg,tid);
         else if(op.opcode==IndexerTopK)indexer_topk(op,wg,tid);
         else if(op.opcode==KPool)kpool(op,wg,nwg,tid);
+        else if(op.opcode==KPoolGate)kpool_gate(op,wg,nwg,tid);
+    VJ_VM_LOOP_END
+}
+// Engram injection (hy_v4_flash) as its own launch ahead of the layer's mixer: row norm, the engram_kv GEMV, the
+// per-stream gate and the masked delta into the hyper-connection streams.
+extern "C" __global__ __launch_bounds__(kThreads,4)
+void vj_vm_engram_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
+    VJ_VM_LOOP_BEGIN
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
+        else if(op.opcode==EngramRows)engram_rows(op,wg,nwg,tid);
+        else if(op.opcode==EngramGate)engram_gate_op(op,wg,nwg,tid);
+        else if(op.opcode==EngramDelta)engram_delta(op,wg,nwg,tid);
     VJ_VM_LOOP_END
 }
 extern "C" __global__ __launch_bounds__(kThreads,4)

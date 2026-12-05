@@ -214,6 +214,7 @@ bool GgufFile::open(const std::string& path) {
                 const uint64_t es = scalar_size(v.arr_type);
                 if (es == 0) return fail("unsupported array element type for " + key);
                 const uint64_t keep = std::min<uint64_t>(v.arr_len, kMaxRetainedArray);
+                v.arr_offset = r.pos();
                 v.arr_num.reserve(keep);
                 for (uint64_t j = 0; j < keep; ++j) {
                     GgufValue e;
@@ -305,6 +306,31 @@ bool GgufFile::get_str(const std::string& key, std::string& out) const {
     if (!v || v->type != GgufValueType::STRING) return false;
     out = v->s;
     return true;
+}
+
+bool GgufFile::read_int_array(const std::string& key, std::vector<int64_t>& out) const {
+    const GgufValue* v = find(key);
+    if (!v || !v->is_array() || !is_integer(v->arr_type)) return false;
+    out.clear();
+    if (!v->arr_truncated) {
+        for (double d : v->arr_num) out.push_back(static_cast<int64_t>(d));
+        return true;
+    }
+    const int fd = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st {};
+    const bool sized = ::fstat(fd, &st) == 0;
+    PReader r(fd, sized ? static_cast<uint64_t>(st.st_size) : 0);
+    bool ok = sized && r.skip(v->arr_offset);
+    out.reserve(v->arr_len);
+    for (uint64_t j = 0; ok && j < v->arr_len; ++j) {
+        GgufValue e;
+        ok = read_scalar(r, v->arr_type, e);
+        out.push_back(e.i);
+    }
+    ::close(fd);
+    if (!ok) out.clear();
+    return ok;
 }
 
 std::string GgufFile::architecture() const {

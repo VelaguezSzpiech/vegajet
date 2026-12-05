@@ -462,7 +462,19 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
 
 // ---- hy_v4_flash: HY4-Flash from its real header ----------------------------------------------------------------
 void hy4(const vegajet::hw::Profile& prof) {
-    const auto shards = load_manifest("hy_v4_flash", nullptr);
+    auto shards = load_manifest("hy_v4_flash", nullptr);
+    {  // the header elides the 120832-entry engram.token_map array; synthesize a deterministic one of the real length
+        bool have = false;
+        for (const auto& kv : shards[0].kv) have = have || kv.first == "hy_v4_flash.engram.token_map";
+        if (!have) {
+            Value tm;
+            tm.array = true;
+            tm.type = 9;
+            tm.elem = 5;  // INT32
+            for (int t = 0; t < 120832; ++t) tm.v.push_back(std::to_string((int64_t(t) * 7919) % 120000));
+            shards[0].kv.emplace_back("hy_v4_flash.engram.token_map", tm);
+        }
+    }
     const auto paths = materialise("hy4", shards);
     const Expected want = expected(shards);
     check(shards.size() == 2 && want.tensors == 1380, "the manifest holds the 2-shard, 1380-tensor header");
@@ -484,6 +496,11 @@ void hy4(const vegajet::hw::Profile& prof) {
               d.tables[0].rows == 660006416 && d.tables[0].row_elems == 96,
           "Engram on layers 1/11/21/31: a 96 x 660006416 table (64 per-layer vocabularies summed)");
     check(d.dims.latent == 1536 && d.dims.qk_nope == 192 && d.dims.kv_lora == 512, "latent 1536, MLA nope 192 / kv_lora 512");
+    check(d.dims.idx_kpool == 4 && d.dims.idx_kpool_tail == 1, "kpool 4 with kpool_select_tail (bool) set");
+    check(d.engram.present() && d.engram.pad_id == 120002 && d.engram.token_map.size() == 120832 &&
+              d.engram.mult.size() == 12 && d.engram.offsets.size() == 64 && d.engram.primes.size() == 64 &&
+              d.engram.offsets[1] == 10312007 && d.engram.primes[0] == 10312007,
+          "Engram hash metadata: 4 layers x 3 multipliers, 64 bucket offsets / primes, the token map and pad 120002");
     const auto tc = bp::check_tensors(f, d);
     check(tc.ok() && tc.unexpected == 0 && tc.present == 1380, "the tensor map matches every real tensor",
           tc.problems.empty() ? "" : tc.problems.front());
@@ -501,9 +518,9 @@ void hy4(const vegajet::hw::Profile& prof) {
         check_crossover("hy4 TP=3", *ex);
         placement("hy4", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
-        check(plan.dispatches() == 2 * 42 + 2 && plan.within_budget(), "hy4: 86 launches per token", plan.summary());
-        check(plan.missing.size() == 2, "hy4: only kpool pooling and Engram injection (no reference graph on disk) remain",
-              plan.summary());
+        // 2 per layer + 2, one kpool Index launch on each of the 12 indexer layers, one Engram launch on 1/11/21/31
+        check(plan.complete() && plan.dispatches() == 2 * 42 + 2 + 12 + 4 && plan.within_budget(),
+              "hy4: every op planned, 102 launches per token (within 2.5 x 42)", plan.summary());
         std::printf("  hy4 VM plan: %s\n", plan.summary().c_str());
     }
     // Per-head MLA matrices: with room on one card, the dense footprint is every head of every attn_k_b / attn_v_b.
@@ -874,7 +891,10 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
             const auto& st = rep.st[t];
             bool inside = true, bound = true, exact = true;
             uint32_t gemvs = 0, checked = 0;
-            for (const auto& wr : st.weights) inside = inside && wr.image_bytes > 0 && wr.image_bytes <= wr.bytes;
+            for (const auto& wr : st.weights)  // host tables (va 0) and empty TP row slices upload nothing
+                inside = inside && (wr.va == 0 || wr.image_bytes <= wr.bytes);
+            uint64_t uploaded_tensors = 0;
+            for (const auto& wr : st.weights) uploaded_tensors += wr.image_bytes > 0;
             std::vector<vegajet::vm::VjVmOpDesc> prog(eng->ops_per_token());
             be->read(rep.ranks[t], st.programs, prog.data(), prog.size() * sizeof(prog[0]));
             for (const auto& d : prog) {
@@ -882,7 +902,7 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                 const vegajet::vmengine::WeightRec* hit = nullptr;
                 for (const auto& wr : st.weights)
                     if (d.ptr0 == wr.va) hit = &wr;
-                if (!hit) continue;
+                if (!hit || hit->image_bytes == 0) continue;
                 ++gemvs;
                 bound = bound && d.ptr0 + 1 <= hit->va + hit->image_bytes && d.rows == hit->rows && d.cols == hit->cols &&
                         (hit->scale_va == 0 || (d.ptr3 == hit->scale_va && hit->scale_va < hit->va + hit->image_bytes));
@@ -903,7 +923,7 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                     ++checked;
                 }
             }
-            check(st.uploaded_bytes > 0 && st.upload_chunks >= st.weights.size() && inside,
+            check(st.uploaded_bytes > 0 && st.upload_chunks >= uploaded_tensors && uploaded_tensors > 0 && inside,
                   "every tensor's device image is uploaded inside its allocation", tag);
             check(gemvs > 0 && bound, "every GEMV descriptor points at an uploaded tensor's planes", tag);
             check(checked > 0 && exact, "uploaded device bytes equal an independently repacked image", tag);
@@ -938,11 +958,147 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
         one_db = one_db && (last->header & 0xff) == vegajet::kfd::kPacketTypeBarrierAnd;
     }
     check(one_db, "each token is one single-submit AQL batch per rank (dispatches + completion barrier, one doorbell)", tag);
+    if (eng->engram().on) {  // hy_v4_flash: the host gathered the hashed rows of the last token and every rank holds them
+        const auto& g = eng->engram();
+        vegajet::vmengine::WeightStreamer ref;
+        std::string tp_path, we;
+        uint64_t off = 0;
+        check(ref.open(path, &we) && ref.locate(g.table, &tp_path, &off), "the n-gram table is located", we);
+        std::FILE* fh = std::fopen(tp_path.c_str(), "rb");
+        bool rows_ok = fh && g.last_ids.size() == g.n_cols && g.last_rows.size() == size_t(g.n_cols) * g.head_dim;
+        for (uint32_t c = 0; rows_ok && c < g.n_cols; ++c) {
+            std::vector<float> row(g.head_dim);
+            rows_ok = g.last_ids[c] >= 0 && uint64_t(g.last_ids[c]) < g.rows &&
+                      std::fseek(fh, long(off + uint64_t(g.last_ids[c]) * g.row_bytes), SEEK_SET) == 0 &&
+                      std::fread(row.data(), 4, g.head_dim, fh) == g.head_dim &&
+                      std::memcmp(row.data(), &g.last_rows[size_t(c) * g.head_dim], g.head_dim * 4) == 0;
+        }
+        if (fh) std::fclose(fh);
+        check(rows_ok, "the Engram rows are the hashed rows of the mapped table, byte for byte", tag);
+        bool dev_ok = true;
+        for (uint32_t t = 0; t < tp; ++t) {
+            std::vector<float> dev(g.last_rows.size()), val(g.n_cols);
+            dev_ok = dev_ok && be->read(rep.ranks[t], rep.st[t].engram_rows.back(), dev.data(), dev.size() * 4) &&
+                     be->read(rep.ranks[t], rep.st[t].engram_valid.back(), val.data(), val.size() * 4) &&
+                     dev == g.last_rows && val == g.last_valid;
+        }
+        check(dev_ok, "every rank holds the last token's Engram rows and validity", tag);
+        bool table_off_device = true;
+        for (const auto& wr : rep.st[0].weights)
+            if (wr.name == g.table) table_off_device = wr.va == 0 && wr.image_bytes == 0;
+        check(table_off_device, "the n-gram table stays host-mapped (no VRAM, no upload)", tag);
+        std::printf("  hy4 Engram: %zu layers x %u lookups of %u, table %llu rows host-mapped\n", g.layers.size(), g.n_cols,
+                    g.head_dim, (unsigned long long)g.rows);
+    }
     std::printf("  vm engine %s TP=%u DP=%u: %u launches / %u ops per token, %s weights + %s hot per rank, %llu B uploaded "
                 "in %llu chunks (%zu tensors)\n", tag, tp, dp, L,
                 eng->ops_per_token(), gib(double(rep.st[0].weight_bytes)).c_str(), gib(double(rep.st[0].hot_bytes)).c_str(),
                 (unsigned long long)rep.st[0].uploaded_bytes, (unsigned long long)rep.st[0].upload_chunks,
                 rep.st[0].weights.size());
+}
+
+// A small hy_v4_flash with the real tensor map (taken from the blueprint itself), a real Engram hash (token map,
+// multipliers, per-layer primes / offsets) and a non-zero F32 n-gram table, small enough to upload and run.
+std::string small_hy4(const std::string& tag) {
+    const auto meta = [](vjtest::GgufWriter& w) {
+        const std::string a = "hy_v4_flash.";
+        w.kv_str("general.architecture", "hy_v4_flash");
+        w.kv_str("tokenizer.ggml.model", "gpt2");
+        w.kv_str("tokenizer.ggml.pre", "hy_v4");
+        w.kv_u32(a + "embedding_length", 64);
+        w.kv_u32(a + "block_count", 4);
+        w.kv_arr_i32(a + "attention.head_count", {4, 4, 8, 8});
+        w.kv_u32(a + "attention.head_count_kv", 1);
+        w.kv_u32(a + "attention.q_lora_rank", 32);
+        w.kv_u32(a + "attention.kv_lora_rank", 32);
+        w.kv_u32(a + "rope.dimension_count", 32);
+        w.kv_u32(a + "attention.key_length_mla", 64);
+        w.kv_u32(a + "attention.value_length_mla", 32);
+        w.kv_u32(a + "attention.sliding_window", 128);
+        w.kv_arr_i32(a + "attention.sliding_window_pattern", {0, 1, 1, 0});
+        w.kv_arr_i32(a + "attention.indexer.types", {1, 0, 0, 1});
+        w.kv_u32(a + "attention.indexer.head_count", 2);
+        w.kv_u32(a + "attention.indexer.key_length", 32);
+        w.kv_u32(a + "attention.indexer.top_k", 64);
+        w.kv_u32(a + "attention.indexer.kpool", 4);
+        w.kv_bool(a + "attention.indexer.kpool_select_tail", true);
+        w.kv_u32(a + "expert_count", 8);
+        w.kv_u32(a + "expert_used_count", 2);
+        w.kv_u32(a + "expert_feed_forward_length", 32);
+        w.kv_u32(a + "expert_latent_length", 32);
+        w.kv_u32(a + "expert_shared_count", 1);
+        w.kv_u32(a + "leading_dense_block_count", 1);
+        w.kv_u32(a + "feed_forward_length", 96);
+        w.kv_u32(a + "hyper_connection.count", 4);
+        w.kv_arr_i32(a + "ple.layers", {1, 3});
+        w.kv_u32(a + "ple.ngram_size", 3);
+        w.kv_u32(a + "ple.heads_per_ngram", 2);
+        w.kv_u32(a + "embedding_length_per_layer_input", 32);
+        const std::vector<int32_t> primes = {11, 13, 17, 19, 23, 29, 31, 37};  // 2 layers x 4 lookups
+        std::vector<int32_t> offs;
+        int32_t o = 0;
+        for (int32_t p : primes) {
+            offs.push_back(o);
+            o += p;
+        }
+        w.kv_arr_i32(a + "ple.head_vocab_sizes", primes);
+        w.kv_arr_i32(a + "ple.head_offsets", offs);
+        w.kv_arr_u64(a + "ple.layer_multipliers", {81853575799317ull, 39690085502883ull, 24229915018165ull,
+                                                     19457948045719ull, 44729556510419ull, 84779352922315ull});
+        w.kv_u32(a + "engram.pad_token_id", 5);
+        std::vector<int32_t> map;
+        for (int32_t t = 0; t < 120; ++t) map.push_back((t * 37) % 101);  // tokens 120..127 are outside the map (dead)
+        w.kv_arr_i32(a + "engram.token_map", map);
+    };
+    // describe from the metadata (+ the two vocab tensors common() needs) to get the blueprint's own tensor map
+    vjtest::GgufWriter probe;
+    meta(probe);
+    probe.tensor("token_embd.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
+    probe.tensor("output.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
+    const std::string pp = vjtest::write_temp(probe.build(), tag + "_probe");
+    vegajet::GgufFile f;
+    std::string err;
+    bp::Description d;
+    const bool ok = f.open(pp) && bp::describe(f, d, &err);
+    std::remove(pp.c_str());
+    check(ok, "the small hy_v4_flash metadata describes", err);
+    vjtest::GgufWriter w;
+    meta(w);
+    const uint32_t hc = d.dims.hc_streams;
+    for (const auto& t : d.tensors) {
+        std::vector<uint64_t> ne = t.shapes.front();
+        if (t.name.find("engram_kv.weight") != std::string::npos) ne[1] = uint64_t(hc + 1) * 64;
+        if (t.name.find("engram_kv_b.weight") != std::string::npos) ne[1] = hc + 1;
+        for (auto& x : ne)
+            if (x == 0) x = 1;
+        uint64_t n = 1;
+        for (uint64_t x : ne) n *= x;
+        const bool f32 = ne.size() < 2 || ne[0] % 32 != 0 || t.name.find("engram_") != std::string::npos ||
+                         t.name.find("ape") != std::string::npos || t.name.find("norm") != std::string::npos ||
+                         t.name.find("_hc_") != std::string::npos || t.name.find("hc_") == 0 ||
+                         t.name.find("per_layer_token_embd") != std::string::npos;
+        const bool keep_q8 = t.name.find("engram_kv.weight") != std::string::npos;
+        if (f32 && !keep_q8) {
+            std::vector<uint8_t> data(n * 4);
+            for (uint64_t i = 0; i < n; ++i) {  // deterministic non-zero values (the table rows are checked by content)
+                const float v = 0.001f * float((i * 2654435761ull + t.name.size()) % 2001) - 1.0f;
+                std::memcpy(&data[i * 4], &v, 4);
+            }
+            w.tensor(t.name, ne, kF32, data);
+        } else {
+            uint64_t rows = 1;
+            for (size_t i = 1; i < ne.size(); ++i) rows *= ne[i];
+            w.tensor(t.name, ne, kQ8_0, std::vector<uint8_t>(vegajet::ggml_row_bytes(kQ8_0, ne[0]) * rows, 0));
+        }
+    }
+    return vjtest::write_temp(w.build(), tag);
+}
+
+void hy4_engine() {
+    const std::string p = small_hy4("e2e_hy4_small");
+    vm_engine_case("hy4", p, 1, 1);
+    vm_engine_case("hy4", p, 3, 1);
+    std::remove(p.c_str());
 }
 
 void vm_engine() {
@@ -992,6 +1148,7 @@ int main() {
     speculation_policy();
     engine_attachment();
     vm_engine();
+    hy4_engine();
     q2_0_decoder_is_bit_exact();
     small_families(prof);
     qwen4exp(prof);

@@ -33,6 +33,11 @@ public:
         for (int32_t x : v) pod(x);
         ++n_kv_;
     }
+    void kv_arr_u64(const std::string& k, const std::vector<uint64_t>& v) {
+        key(k, 9); pod(uint32_t{10}); pod(uint64_t{v.size()});
+        for (uint64_t x : v) pod(x);
+        ++n_kv_;
+    }
     void kv_arr_str(const std::string& k, const std::vector<std::string>& v) {
         key(k, 9); pod(uint32_t{8}); pod(uint64_t{v.size()});
         for (const auto& s : v) str(s);

@@ -116,3 +116,12 @@ set_tests_properties(test_spec_runtime PROPERTIES TIMEOUT 120)
 
 # Universal VM engine behind open_executor (KFD backend in GPU builds, guarded by VJ_ALLOW_GPU=1; mock in ctest).
 target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_engine.cpp ${PROJECT_SOURCE_DIR}/core/vm_weight_upload.cpp)
+
+# hy_v4_flash: Engram host hash + gated-softmax kpool / Engram VM math vs a literal port of hy-v4-flash.cpp.
+target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/engram_hash.cpp)
+add_executable(test_hy4_ops ${PROJECT_SOURCE_DIR}/tests/test_hy4_ops.cpp)
+target_include_directories(test_hy4_ops PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(test_hy4_ops PRIVATE vegajet_core Threads::Threads)
+target_compile_options(test_hy4_ops PRIVATE ${VJ_WARN} -UNDEBUG -ffp-contract=off)
+add_test(NAME test_hy4_ops COMMAND test_hy4_ops)
+set_tests_properties(test_hy4_ops PROPERTIES TIMEOUT 120)

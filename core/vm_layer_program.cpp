@@ -18,6 +18,7 @@ const char* kernel_name(Kernel k) {
         case Kernel::Qsa: return "vj_vm_qsa_block";
         case Kernel::Index: return "vj_vm_index_block";
         case Kernel::FfnIq: return "vj_vm_ffn_iq_block";
+        case Kernel::Engram: return "vj_vm_engram_block";
     }
     return "?";
 }
@@ -39,7 +40,9 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
                                                  vm::PleGate, vm::PleConv});
     static const std::vector<Opcode> mla = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::MlaAbsorb, vm::LatentAttention,
                                                  vm::PagedKvStore, vm::GatedNorm});
-    static const std::vector<Opcode> index = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::IndexerScore, vm::IndexerTopK, vm::KPool});
+    static const std::vector<Opcode> index = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::IndexerScore, vm::IndexerTopK, vm::KPool,
+                                                   vm::KPoolGate});
+    static const std::vector<Opcode> engram = with({vm::GemvQ8Dp4a, vm::EngramRows, vm::EngramGate, vm::EngramDelta});
     static const std::vector<Opcode> ffn = with({vm::GemvQ4A8, vm::GemvQ4Dot8, vm::GemvQ8Dp4a, vm::GemvQ3Dot8, vm::GemvQ2Dot8,
                                                  vm::MoeRouterTopK, vm::ActMulQ8, vm::MoeExpertCombine});
     static const std::vector<Opcode> ffn_iq = with({vm::GemvQ8Dp4a, vm::GemvIqPacked, vm::MoeRouterTopK, vm::ActMulQ8,
@@ -57,6 +60,7 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
         case Kernel::Qsa: return qsa;
         case Kernel::Index: return index;
         case Kernel::FfnIq: return ffn_iq;
+        case Kernel::Engram: return engram;
     }
     return aux;
 }
@@ -101,6 +105,10 @@ const char* opcode_label(Opcode op) {
         case vm::GemvQ8Dp4a: return "GemvQ8Dp4a";
         case vm::GemvIqPacked: return "GemvIqPacked";
         case vm::ArTile: return "ArTile";
+        case vm::KPoolGate: return "KPoolGate";
+        case vm::EngramRows: return "EngramRows";
+        case vm::EngramGate: return "EngramGate";
+        case vm::EngramDelta: return "EngramDelta";
         default: return "opcode";
     }
 }
@@ -189,6 +197,39 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             check_ops(ix.l);
             p.launches.push_back(ix.l);
         }
+        // HY4 Engram (hy-v4-flash.cpp build_engram): written into the streams before the attention pre-mix reads
+        // them, as its own launch; the rows are gathered on the host from the engram hash.
+        if (table && !ple_form) {
+            if (!d.engram.present()) {
+                need("Engram n-gram injection needs the hash metadata (engram.token_map, ple.layer_multipliers)", li);
+            } else {
+                Builder eg(Kernel::Engram, li);
+                eg.phase({vm::EngramRows});   // rms(row) * lookup_norm * valid
+                eg.phase({vm::QuantizeF32});
+                eg.phase({vm::GemvQ8Dp4a});   // engram_kv (+ engram_kv_b inside the gate / delta)
+                eg.phase({vm::EngramGate});   // per-stream copysign gate, any
+                eg.phase({vm::EngramDelta});  // streams += any * rms(value) * pre_gamma * (gate + hc_scale)
+                check_ops(eg.l);
+                p.launches.push_back(eg.l);
+            }
+        }
+        // HY4 gated-softmax kpool indexer (hy-v4-flash.cpp build_pool_select) as its own launch ahead of the MLA one.
+        if (mx == blueprint::Mixer::Mla && sparse && d.dims.idx_kpool) {
+            Builder ix(Kernel::Index, li);
+            hc_pre(ix, d);                     // the indexer reads the pre-mixed stream
+            ix.phase({vm::ArResRmsQ8});        // attn_norm
+            ix.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // attn_q_a, indexer.attn_k, indexer.proj
+            ix.phase({vm::HcNorm});            // q_a_norm (q lora residual), indexer.k_norm
+            ix.phase({vm::QuantizeF32});
+            ix.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // indexer.attn_q_b, compressor value / gate
+            ix.phase({vm::QkNormRopeKv});      // SkipRms: indexer q partial RoPE
+            ix.phase({vm::KPoolGate});         // the pool this token completes (softmax(gate + ape) . value)
+            ix.phase({vm::QkNormRopeKv});      // compressor norm + partial RoPE at the pool's first position
+            ix.phase({vm::IndexerScore});
+            ix.phase({vm::IndexerTopK});       // keep = min(n_pool, top_k / kpool - select_tail), own pool = tail
+            check_ops(ix.l);
+            p.launches.push_back(ix.l);
+        }
         const Kernel ak = mx == blueprint::Mixer::Gdn ? Kernel::Gdn
                         : mx == blueprint::Mixer::Mla ? Kernel::Mla
                         : (sparse && !d.dims.idx_kpool) ? Kernel::Qsa : Kernel::Attn;
@@ -201,7 +242,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                 a.phase({vm::HcNorm});  // ple_norm_conv
                 a.phase({vm::PleConv});
             } else {
-                need("n-gram table injection without the ple_key / ple_conv1d structure (no reference graph on disk)", li);
+                // Engram form: its own launch (or its named gap) above
             }
         }
         hc_pre(a, d);
@@ -246,7 +287,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                 a.phase({vm::GemvQ8Dp4a});    // q_b
                 a.phase({vm::QkNormRopeKv});  // SkipRms: RoPE on q_pe / k_pe
                 a.phase({vm::MlaAbsorb, vm::PagedKvStore});
-                if (sparse && d.dims.idx_kpool) need("kpool indexer key pooling (no reference graph on disk)", li);
+                // a kpool-indexed MLA layer reads the selection its Index launch wrote (AttnMaskDesc.sel)
                 a.phase({vm::LatentAttention});  // per-head v_b; window / sinks via AttnMaskDesc
                 a.phase({vm::GatedNorm});        // GateOnly
                 a.phase({vm::QuantizeF32});

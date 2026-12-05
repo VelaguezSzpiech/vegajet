@@ -134,6 +134,14 @@ const GgufTensorInfo* WeightStreamer::find(const std::string& name) const {
     return it == idx_.end() ? nullptr : &file_.tensors()[it->second];
 }
 
+bool WeightStreamer::locate(const std::string& name, std::string* path, uint64_t* offset) const {
+    const GgufTensorInfo* t = find(name);
+    if (!t || t->shard >= shard_path_.size()) return false;
+    *path = shard_path_[t->shard];
+    *offset = shard_data_[t->shard] + t->offset;
+    return true;
+}
+
 bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
                            TensorImage* out, std::string* why) {
     const GgufTensorInfo* t = find(name);

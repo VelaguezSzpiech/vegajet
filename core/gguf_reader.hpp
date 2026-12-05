@@ -35,6 +35,7 @@ struct GgufValue {
     std::vector<double> arr_num;
     std::vector<std::string> arr_str;
     bool arr_truncated = false;
+    uint64_t arr_offset = 0;  // file offset of a numeric array's first element (read_int_array re-reads past the cap)
 
     bool is_array() const { return type == GgufValueType::ARRAY; }
     std::string to_string(size_t max_items = 8) const;
@@ -79,6 +80,9 @@ public:
     bool get_u64(const std::string& key, uint64_t& out) const;  // any integer/bool scalar
     bool get_f64(const std::string& key, double& out) const;    // any numeric scalar
     bool get_str(const std::string& key, std::string& out) const;
+    // Every element of an integer array, also past kMaxRetainedArray (re-read from the file). false: absent, not an
+    // integer array, or unreadable.
+    bool read_int_array(const std::string& key, std::vector<int64_t>& out) const;
     std::string architecture() const;  // general.architecture or ""
     // Convenience: "<arch>.<suffix>" lookup.
     bool get_arch_u64(const std::string& suffix, uint64_t& out) const;

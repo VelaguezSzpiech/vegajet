@@ -52,6 +52,8 @@ public:
     // Opens the split set of `artifact` (tensor infos + every shard's data offset).
     bool open(const std::string& artifact, std::string* why);
     const GgufTensorInfo* find(const std::string& name) const;
+    // File and absolute byte offset of a tensor's payload (for host-mapped tables).
+    bool locate(const std::string& name, std::string* path, uint64_t* offset) const;
     // Reads rows [r0, r1) of `name` (rows = all dims past the first, folded) and builds the image.
     bool image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
                TensorImage* out, std::string* why);

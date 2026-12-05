@@ -94,6 +94,7 @@ struct RankState {
     uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
     uint64_t weight_bytes = 0, hot_bytes = 0, uploaded_bytes = 0, upload_chunks = 0;
     std::vector<WeightRec> weights;  // in artifact tensor order
+    std::vector<uint64_t> engram_rows, engram_valid;  // per Engram layer: host-gathered rows [n_cols][hd], validity
     std::vector<kfd::TokenLaunch> launches;
     std::vector<uint8_t> kernarg_host;  // host copy of the uploaded kernargs
 };
@@ -103,7 +104,26 @@ constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_polic
 struct Replica {
     std::vector<uint32_t> ranks;  // backend ranks
     std::vector<RankState> st;
+    std::vector<int32_t> history;  // tokens of the current sequence (Engram n-gram hash)
     std::mutex mu;
+};
+
+// HY4 Engram on the host: the hash parameters and the mapped n-gram table (never uploaded, never mlocked).
+struct EngramHost {
+    bool on = false;
+    blueprint::EngramHash hash;
+    std::vector<uint32_t> layers;  // injecting layers, in order
+    uint32_t n_gram = 0, n_head = 0, n_cols = 0, head_dim = 0;
+    std::string table;             // tensor name
+    uint32_t type = 0;
+    uint64_t row_bytes = 0, rows = 0;
+    const uint8_t* base = nullptr;
+    void* map = nullptr;
+    uint64_t map_bytes = 0;
+    int fd = -1;
+    // last token's gather (for tests)
+    std::vector<int32_t> last_ids;
+    std::vector<float> last_rows, last_valid;
 };
 
 class VmEngine : public universal::Engine {
@@ -116,14 +136,19 @@ public:
     const vmplan::TokenPlan& plan() const { return plan_; }
     const std::vector<std::unique_ptr<Replica>>& replicas() const { return reps_; }
     uint32_t ops_per_token() const { return ops_; }
+    const EngramHost& engram() const { return eng_; }
+    ~VmEngine() override;
 
 private:
     VmEngine() = default;
     bool setup_replica(const universal::Executor& ex, Replica& r, std::string* why);
+    bool setup_engram(const universal::Executor& ex, std::string* why);
+    bool engram_step(Replica& r, int32_t tok, uint32_t pos, std::string* why);
     bool step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why);
     std::shared_ptr<Backend> be_;
     Options opt_;
     vmplan::TokenPlan plan_;
+    EngramHost eng_;
     std::vector<std::unique_ptr<Replica>> reps_;
     std::atomic<uint32_t> rr_{0};
     uint32_t ops_ = 0;

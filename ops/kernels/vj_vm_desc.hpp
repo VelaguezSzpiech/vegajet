@@ -13,7 +13,9 @@ static_assert(std::is_standard_layout<VjVmOpDesc>::value,"VM descriptor must be 
 enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,FlashDecodeGqa=5,GridBarrier=6,GemvQ4Dot8=7,MoeRouterTopK=8,ActMulQ8=9,MoeExpertCombine=10,RmsF32=11,PagedKvStore=12,GatedDelta=13,LatentAttention=14,ResidualAddF32=15,QuantizeF32=16,GemvF32=17,ActMulF32=18,MoeGateUpF32=19,MoeDownF32=20,ConvertF32ToF16=21,GemvQ3Dot8=22,GemvQ2Dot8=23,
                      // model-family ops (ops/kernels/vj_vm_math.hpp); append-only like OpKind
                      HcNorm=24,HcActScale=25,HcReduce=26,HcPost=27,GdnConv=28,GdnDelta=29,GatedNorm=30,MlaAbsorb=31,
-                     IndexerScore=32,IndexerTopK=33,KPool=34,PleGate=35,PleConv=36,GemvIqPacked=37,ArTile=38 };
+                     IndexerScore=32,IndexerTopK=33,KPool=34,PleGate=35,PleConv=36,GemvIqPacked=37,ArTile=38,
+                     // hy_v4_flash (ops/kernels/vj_vm_engram.hpp)
+                     KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42 };
 enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
                  HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
@@ -165,6 +167,18 @@ struct IqGemvDesc { uint64_t scale_plane,sign_plane,index_plane,x,y; uint32_t ro
 static_assert(sizeof(IqGemvDesc)==56 && offsetof(IqGemvDesc,rows)==40,"IQ GEMV descriptor ABI");
 // ArTile: ptr0 -> vegajet::vmar::ArTileDesc (ops/kernels/vj_vm_ar.hpp): tile-pipelined push-only AllReduce of an
 //   FP32 partial over peer BAR mappings, reduced in card order; a timed-out peer sets status bit 1.
+// KPoolGate (hy_v4_flash): ptr0 -> IndexerDesc (raw_keys = packed [value | gate] cache rows of 2*dim, keys, dim,
+//   ratio = kpool, block), ptr1 = ape [kpool][dim]: keys[block] = per-channel softmax-weighted values of the pool's
+//   members; the RMS norm + partial RoPE at block*kpool follow as a QkNormRopeKv op on that row.
+// EngramRows / EngramGate / EngramDelta (hy_v4_flash): ptr0 -> EngramDesc. Rows: normed[col] = rms(rows[col]) *
+//   lookup_norm[col] * valid[col]. Gate: gate[c] for c < hc from x[c] and key row c of kv + kv_b; gate[hc] = any.
+//   Delta: x[c] += any * rms(value) * pre_gamma * (gate[c] + hc_scale[c]).
+struct EngramDesc {
+    uint64_t x,rows,valid,lookup_norm,normed,kv,kv_b,gate_w,hc_scale,pre_gamma,gate;
+    uint32_t n_cols,head_dim,d,hc; float eps; uint32_t reserved[3];
+};
+static_assert(sizeof(EngramDesc)==120 && offsetof(EngramDesc,n_cols)==88 && offsetof(EngramDesc,eps)==104,
+              "Engram descriptor ABI");
 } // namespace vegajet::vm
 
 // RmsF32: rows vectors of cols FP32. ptr0=input, ptr1=norm[cols], ptr2=output.

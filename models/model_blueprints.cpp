@@ -249,6 +249,42 @@ bool ngram_table(const GgufFile& f, Description& d, std::string* err) {
         rows = padded;
     D.engram_rows = rows;
     D.engram_dim = D.ple_dim;
+    // HY4 Engram hash (the table carries engram.pad_token_id): multipliers per layer and n-gram position, per-column
+    // bucket offsets / prime sizes, the token map and the pad token. All or nothing: a table with a pad token but no
+    // token map cannot be hashed. qwen4exp's PLE form has no engram.* keys and is not affected.
+    const GgufValue* mult = arch_array(f, "ple.layer_multipliers", 1);
+    if (mult && f.find(d.arch + ".engram.pad_token_id")) {
+        EngramHash& h = d.engram;
+        const GgufValue* offs = arch_array(f, "ple.head_offsets", 1);
+        const GgufValue* tmap = arch_array(f, "engram.token_map", 1);
+        std::vector<int64_t> tmap_all, mult_all;  // past the reader's 4096-entry retention cap, exact 64-bit
+        uint64_t pad = 0;
+        const size_t cols = size_t(D.ngram_lookups) * n_tl;
+        if (!offs || !tmap || !f.read_int_array(d.arch + ".engram.token_map", tmap_all) ||
+            !f.read_int_array(d.arch + ".ple.layer_multipliers", mult_all) || !f.get_arch_u64("engram.pad_token_id", pad) ||
+            mult_all.size() != n_tl * D.engram_ngram || offs->arr_num.size() != cols || sizes->arr_num.size() != cols ||
+            pad >= tmap_all.size()) {
+            if (err)
+                *err = d.arch + ": Engram hash metadata incomplete or inconsistent (ple.layer_multipliers " +
+                       std::to_string(mult_all.size()) + " of " + std::to_string(n_tl * D.engram_ngram) +
+                       ", ple.head_offsets " + std::to_string(offs ? offs->arr_num.size() : 0) + " / head_vocab_sizes " +
+                       std::to_string(sizes->arr_num.size()) + " of " + std::to_string(cols) + ", engram.token_map " +
+                       std::to_string(tmap_all.size()) + " entries, engram.pad_token_id " + std::to_string(pad) + ")";
+            return false;
+        }
+        for (int64_t v : mult_all) h.mult.push_back(static_cast<uint64_t>(v));
+        for (size_t c = 0; c < cols; ++c) {
+            const double o = offs->arr_num[c], p = sizes->arr_num[c];
+            if (p < 2 || o < 0 || o + p > double(INT32_MAX)) {
+                if (err) *err = d.arch + ": Engram head " + std::to_string(c) + " bucket range out of range";
+                return false;
+            }
+            h.offsets.push_back(static_cast<uint32_t>(o));
+            h.primes.push_back(static_cast<uint32_t>(p));
+        }
+        for (int64_t v : tmap_all) h.token_map.push_back(static_cast<int32_t>(v));
+        h.pad_id = static_cast<uint32_t>(pad);
+    }
     d.tables.push_back({"per_layer_token_embd.weight", D.engram_rows, D.ple_dim, "engram"});
     d.tensors.push_back({"per_layer_token_embd.weight", {{D.ple_dim, D.engram_rows}}, true});
     return true;
@@ -360,6 +396,12 @@ bool describe_hy_v4_flash(const GgufFile& f, Description& d, std::string* err) {
                         !need(f, "attention.indexer.top_k", D.idx_top_k, err) ||
                         !need(f, "attention.indexer.kpool", D.idx_kpool, err)))
         return false;
+    // kpool_select_tail is a bool in the GGUF; llama.cpp defaults it to true when absent
+    if (any_indexer) D.idx_kpool_tail = opt(f, "attention.indexer.kpool_select_tail", 1) ? 1u : 0u;
+    if (any_indexer && D.idx_kpool_tail && D.idx_top_k / D.idx_kpool < 2) {
+        if (err) *err = d.arch + ": attention.indexer.top_k / kpool must be >= 2 with kpool_select_tail";
+        return false;
+    }
     for (uint32_t L = 0; L < D.n_layers; ++L) {
         d.mixer.push_back(Mixer::Mla);
         d.ffn.push_back(L < D.leading_dense ? Ffn::Dense : Ffn::LatentMoe);
