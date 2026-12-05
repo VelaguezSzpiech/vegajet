@@ -364,9 +364,12 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
             // Mixed K-quant experts (Q4_K / Q5_K / Q6_K, Qwen4-35B-A3B UD-Q4_K_XL) have no lossless tier within their
             // disk bytes: then the smallest lossless repacked tier that fits the budget (VJ_Q8_DP4A), wider than the
             // disk but runnable, beats an IQ_PACKED set the engine refuses at attach.
-            // IQ-typed experts keep VJ_IQ_PACKED (never widened at M=1; sub-4 tiers or the IQ kernels serve them).
-            for (int c = 0; !iq_expert && c < kCand; ++c)
+            // IQ-typed experts are widened at most one tier: a lossless repacked tier of at most 1.5x the disk bytes
+            // (Qwen3.8-Flash-Next IQ3_XXS gate/up + wider down -> VJ_Q4_DOT8, 1.35x, the same modelled M=1 time),
+            // never IQ2_S -> VJ_Q4_DOT8 (1.8x).
+            for (int c = 0; c < kCand; ++c)
                 if (c != kIq && avail[c] && !cand_lossy[c] && fits(cand_bytes[c]) &&
+                    (!iq_expert || cand_bytes[c] <= cand_bytes[kIq] + cand_bytes[kIq] / 2) &&
                     (rep < 0 || (cand_bytes[rep] > cand_bytes[kIq] && cand_bytes[c] < cand_bytes[rep])))
                     rep = c;
             if (rep >= 0) best = rep;
