@@ -107,6 +107,7 @@ struct StreamStats {
     uint64_t bounce_chunks = 0;  // read into the aligned bounce buffer, then copied out
     uint64_t uring_chunks = 0;
     uint64_t preadv_chunks = 0;
+    uint64_t dropped_ranges = 0;  // buffered reads whose page-cache pages were dropped (POSIX_FADV_DONTNEED)
 };
 
 // Reads byte ranges of one file into caller-owned 2 MiB-aligned staging buffers, in 2 MiB chunks.

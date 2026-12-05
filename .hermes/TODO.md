@@ -19,13 +19,13 @@
 - [x] t2.2 Wire the 9 qwen4exp opcodes into core/vm_interp.cpp (raw HcPost projection, no double scaling)
 - [x] t2.3 Finalize + commit core/vm_lower_qwen4exp.hpp contract
 - [x] t2.4 core/vm_lower_qwen4exp.cpp: shexp sigmoid gate (ffn_gate_inp_shexp.weight)
-- [ ] t2.5 core/vm_lower_qwen4exp.cpp: 352/320/352 multi-range GDN/HC splits
+- [x] t2.5 GDN/HC TP layout: mixer replicated on every rank (parity-first, owner-approved in place of the 352/320/352 multi-range split), experts FF-row split on 32-row units
 - [x] t2.6 core/vm_lower_qwen4exp.cpp: RoPE base 1e7, rot 64
-- [ ] t2.7 MADV_PAGEOUT parallel repack hygiene
+- [x] t2.7 MADV_PAGEOUT parallel repack hygiene
 - [x] t2.8 tests/test_interp_qwen4exp.cpp CPU parity TP=3 green
-- [ ] t2.9 fast_gate.sh green
-- [ ] t2.10 gpuq live Qwen4-35B-A3B Q4_K_XL TP=3 vs 16-token llama.cpp golden: first_diff_char=-1, 0 UE/DE
-- [ ] t2.11 pipeline_state t2 DONE + commit
+- [x] t2.9 fast_gate.sh green
+- [x] t2.10 gpuq live Qwen4-35B-A3B Q4_K_XL TP=3 vs 16-token llama.cpp golden: first_diff_char=-1, 0 UE/DE
+- [x] t2.11 pipeline_state t2 DONE + commit
 
 ## t3_hy4_flashnext_tp3
 - [ ] t3.1 Commit core/vm_lower_hy4.hpp contract

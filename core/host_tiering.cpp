@@ -441,6 +441,12 @@ bool StreamReader::read(uint64_t offset, uint64_t len, void* dst, std::string* e
         st_.bytes += need_to - need_from;
         if (static_cast<uint64_t>(n) < sz) break;  // end of file: the requested bytes are already covered
     }
+    // Repack hygiene: a buffered (non-O_DIRECT) read leaves the weight bytes in the page cache, where a 20+ GB model
+    // being repacked in parallel would push the host into reclaim. Every range is read once at attach, so drop it.
+    if (!direct_) {
+        ::posix_fadvise(fd_, static_cast<off_t>(begin), static_cast<off_t>(end - begin), POSIX_FADV_DONTNEED);
+        ++st_.dropped_ranges;
+    }
     return true;
 }
 

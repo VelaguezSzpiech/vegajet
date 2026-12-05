@@ -2,7 +2,7 @@
   "anchor_commit": "2a87bda",
   "tasks": [
     {"id": "t1_fastgate_wave64_eps", "status": "DONE", "verify": "Targeted tools/fast_gate.sh with ISA check; in an authorized GPU window, Flint TP=3 <= 90 ms/tok and first_diff=-1"},
-    {"id": "t2_qwen4exp_tp3", "status": "IN_PROGRESS", "verify": "Targeted tools/fast_gate.sh with ISA check; in an authorized GPU window, Qwen4-35B-A3B Q4_K_XL TP=3 first_diff=-1"},
+    {"id": "t2_qwen4exp_tp3", "status": "DONE", "verify": "Targeted tools/fast_gate.sh with ISA check; in an authorized GPU window, Qwen4-35B-A3B Q4_K_XL TP=3 first_diff=-1"},
     {"id": "t3_hy4_flashnext_tp3", "status": "PENDING", "verify": "Targeted tools/fast_gate.sh with ISA check; in an authorized GPU window, Flash-Next and Hy4-flash TP=3 attach <60 s and parity"},
     {"id": "t4_plugplay_serve_final", "status": "PENDING", "verify": "tools/live_tp3_plugplay_e2e.py in an authorized GPU window; final three-build test matrix and privacy audit"}
   ]
