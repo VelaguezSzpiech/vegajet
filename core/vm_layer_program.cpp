@@ -25,9 +25,10 @@ const char* kernel_name(Kernel k) {
 
 const std::vector<Opcode>& kernel_opcodes(Kernel k) {
     // Every block kernel built on VJ_VM_LOOP_BEGIN runs GridBarrier, ArResRmsQ8, the shared hc_op group (HcNorm,
-    // HcActScale, HcReduce, HcPost, QuantizeF32) and ArTile; the rest is the kernel's own switch.
+    // HcActScale, HcReduce, HcPost, QuantizeF32, and RmsF32 = hc_norm with rows x cols, gamma per row offset) and ArTile;
+    // the rest is the kernel's own switch.
     static const std::vector<Opcode> common = {vm::GridBarrier, vm::ArResRmsQ8, vm::HcNorm, vm::HcActScale,
-                                               vm::HcReduce, vm::HcPost, vm::QuantizeF32, vm::ArTile};
+                                               vm::HcReduce, vm::HcPost, vm::QuantizeF32, vm::ArTile, vm::RmsF32};
     const auto with = [](std::initializer_list<Opcode> own) {
         std::vector<Opcode> v = common;
         v.insert(v.end(), own.begin(), own.end());
@@ -43,10 +44,11 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
     static const std::vector<Opcode> index = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::IndexerScore, vm::IndexerTopK, vm::KPool,
                                                    vm::KPoolGate});
     static const std::vector<Opcode> engram = with({vm::GemvQ8Dp4a, vm::EngramRows, vm::EngramGate, vm::EngramDelta});
+    // Ffn / FfnIq also carry the lossless FP32 router (RmsF32 + GemvF32) so a plain MoE layer stays one launch.
     static const std::vector<Opcode> ffn = with({vm::GemvQ4A8, vm::GemvQ4Dot8, vm::GemvQ8Dp4a, vm::GemvQ3Dot8, vm::GemvQ2Dot8,
-                                                 vm::MoeRouterTopK, vm::ActMulQ8, vm::MoeExpertCombine});
+                                                 vm::MoeRouterTopK, vm::ActMulQ8, vm::MoeExpertCombine, vm::GemvF32});
     static const std::vector<Opcode> ffn_iq = with({vm::GemvQ8Dp4a, vm::GemvIqPacked, vm::MoeRouterTopK, vm::ActMulQ8,
-                                                    vm::MoeExpertCombine});
+                                                    vm::MoeExpertCombine, vm::GemvF32});
     static const std::vector<Opcode> aux = {vm::RmsF32,      vm::ResidualAddF32,  vm::ActMulF32,    vm::ConvertF32ToF16,
                                             vm::QuantizeF32, vm::GemvF32,         vm::PagedKvStore, vm::MoeGateUpF32,
                                             vm::MoeDownF32,  vm::LatentAttention, vm::GatedDelta,   vm::MoeExpertCombine,
@@ -347,7 +349,26 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             const auto io = [latent, plain](const char* s) { return latent || !plain ? std::string() : std::string(s); };
             f.phase({vm::ArResRmsQ8}, {"ffn_norm.weight"}, {io("fn,fs,$res<$x,$res")});
             if (latent) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_down.weight"});  // d -> latent
-            f.phase({vm::GemvQ8Dp4a}, {"ffn_gate_inp.weight"}, {io("lg<fn,fs")});  // router logits
+            if (!latent && plain) {
+                // Lossless router (core/vm_router_f32.hpp): an FP32 RMSNorm of the post-add residual feeds GemvF32 over
+                // the dense F32/BF16 weight image, as llama.cpp routes (Q8 x Q8 flips near-tie experts). Two single-op
+                // Aux launches: the fused in-FFN-kernel variant (hc_norm + gemv_f32 inside vj_vm_ffn_block) diverged
+                // from the flint golden at TP=3 on the rig while this one matched it (A/B, same build), and the
+                // decode cost is the same either way (gemv_f32 dominates). Plain MoE layers cost 4 launches until the
+                // fused path is debugged.
+                check_ops(f.l);
+                p.launches.push_back(f.l);
+                Builder rn(Kernel::Aux, li), rg(Kernel::Aux, li);  // vj_vm_aux_block runs one op per launch
+                rn.phase({vm::RmsF32}, {"ffn_norm.weight"}, {"fr<$res"});
+                rg.phase({vm::GemvF32}, {"ffn_gate_inp.weight"}, {"lg<fr"});
+                check_ops(rn.l);
+                check_ops(rg.l);
+                p.launches.push_back(rn.l);
+                p.launches.push_back(rg.l);
+                f = Builder(f.l.kernel, li);
+            } else {
+                f.phase({vm::GemvQ8Dp4a}, {"ffn_gate_inp.weight"}, {io("lg<fn,fs")});  // router logits
+            }
             f.phase({vm::MoeRouterTopK}, {}, {io("ids,wt<lg")});
             // routed experts (top-k ids) + the shared expert in the same phases; each has its own activation
             if (shexp) {

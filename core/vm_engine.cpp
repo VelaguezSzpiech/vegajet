@@ -48,6 +48,7 @@ struct Weight {
     std::vector<shard::Range> split;   // per rank: [begin, end) of each expert's rows
     std::vector<shard::Range> ksplit;  // per rank: [begin, end) of the input columns (K-split projections)
     vmsplit::Mode mode = vmsplit::Mode::Rows;
+    bool f32 = false;  // a dense FP32 image (the lossless router read by GemvF32), replicated on every rank
 };
 
 }  // namespace
@@ -70,6 +71,10 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
     std::unique_ptr<VmEngine> e(new VmEngine());
     e->be_ = std::move(be);
     e->opt_ = std::move(opt);
+    if (const char* w = std::getenv("VJ_VM_WGS")) {  // diagnostics: persistent workgroups per launch (default 240)
+        const long v = std::strtol(w, nullptr, 10);
+        if (v >= 1 && v <= 240) e->opt_.workgroups = static_cast<uint32_t>(v);
+    }
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
     for (const auto& l : e->plan_.launches) e->ops_ += static_cast<uint32_t>(l.ops.size());
@@ -116,6 +121,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         if (t.name.find("attn_output") != std::string::npos)
             if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
                 sctx.attn_out_block = std::max(sctx.attn_out_block, std::max(fi->block_elems, 1u));
+    std::set<std::string> f32_roles;  // tensors the plan reads through GemvF32
+    for (const auto& l : plan_.launches)
+        for (size_t i = 0; i < l.ops.size(); ++i)
+            if (l.ops[i] == vm::GemvF32 && !l.roles[i].empty()) f32_roles.insert(l.roles[i]);
     std::set<std::string> host_tables;
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
@@ -125,7 +134,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             w.push_back(x);
             continue;
         }
-        if (t.role == quant::TensorRole::Other || t.shape.size() < 2) {
+        if (f32_roles.count(t.name.substr(t.name.find('.', 4) + 1)) && t.shape.size() == 2 && t.name.rfind("blk.", 0) == 0) {
+            x.f32 = true;  // GemvF32 operand: decoded FP32 rows, every rank holds the whole matrix
+            x.cols = t.shape[0];
+            x.per = x.rows = t.shape[1];
+            x.bytes = x.rows * x.cols * 4;
+            x.split.assign(tp, shard::Range{0, x.per});
+        } else if (t.role == quant::TensorRole::Other || t.shape.size() < 2) {
             uint64_t n = 1;
             for (uint64_t d : t.shape) n *= d;
             x.bytes = n * 4;
@@ -228,7 +243,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 if (!gi) return fail("weights: " + rec.name + " is not in the artifact");
                 uint64_t rows_all = 1;
                 for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
-                const bool projection = w[i].cols > 1;  // vectors / Other tensors were sized as FP32 (cols = 1)
+                const bool projection = w[i].cols > 1 && !w[i].f32;  // vectors / Other / GemvF32 operands are FP32
                 const auto fmt = ex.tensors()[i].role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense;
                 TensorImage img;
                 std::string iw;
@@ -271,13 +286,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         s.io = a.alloc(sizeof(IoBlock), kAlign, kfd::Tier::HOT);
         s.act = a.alloc(2 * width * 4, kAlign, kfd::Tier::HOT);
         if (tp > 1) {
-            s.rx = a.alloc(uint64_t(tp) * m.d_model * 4, kAlign, kfd::Tier::HOT);
-            s.flag = a.alloc(uint64_t(tp) * ((m.d_model + 255) / 256) * 4, kAlign, kfd::Tier::HOT);
-            if (!s.rx || !s.flag) return fail("rank " + std::to_string(rank) + ": no room for AllReduce buffers");
-            std::string sw;
-            if (!be_->share(rank, s.rx, uint64_t(tp) * m.d_model * 4, &sw) ||
-                !be_->share(rank, s.flag, uint64_t(tp) * ((m.d_model + 255) / 256) * 4, &sw))
-                return fail("rank " + std::to_string(rank) + ": peer mapping failed: " + sw);
+            // two receive banks ([2][tp][rows], vmar::ar_bank) so back-to-back AllReduces never share a buffer
+            const uint64_t rx_b = 2ull * tp * m.d_model * 4, fl_b = uint64_t(tp) * ((m.d_model + 255) / 256) * 4;
+            if (!be_->peer_buffers(rank, rx_b, fl_b, &s.rx, &s.flag)) {  // no peer window: arena + share()
+                s.rx = a.alloc(rx_b, kAlign, kfd::Tier::HOT);
+                s.flag = a.alloc(fl_b, kAlign, kfd::Tier::HOT);
+                if (!s.rx || !s.flag) return fail("rank " + std::to_string(rank) + ": no room for AllReduce buffers");
+                std::string sw;
+                if (!be_->share(rank, s.rx, rx_b, &sw) || !be_->share(rank, s.flag, fl_b, &sw))
+                    return fail("rank " + std::to_string(rank) + ": peer mapping failed: " + sw);
+            }
         }
         if (!s.io || !s.act) return fail("rank " + std::to_string(rank) + ": no room for the workspace");
         s.seq_regions.push_back({s.act, 2 * width * 4});
@@ -413,7 +431,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
             return put(&mk, sizeof mk);
         };
-        uint32_t barrier_slot = 0;
+        // Grid barriers: one 128 B slot per barrier op (counter at +0, sense at +64: separate lines, as grid_barrier
+        // requires), sense 1; the region is zeroed before every token so each slot starts at counter 0 / sense 0.
+        uint32_t barrier_slot = 0, n_barriers = 0;
+        for (const auto& l : plan_.launches)
+            for (const auto op : l.ops) n_barriers += op == vm::GridBarrier;
+        s.bar_bytes = std::max<uint64_t>(uint64_t(n_barriers) * kBarrierSlotBytes, kAlign);
+        s.bar = a.alloc(s.bar_bytes, kAlign, kfd::Tier::HOT);
+        if (!s.bar) return fail("rank " + std::to_string(rank) + ": no room for the grid barriers");
         for (const auto& l : plan_.launches) {
             range.push_back({static_cast<uint32_t>(prog.size()), static_cast<uint32_t>(l.ops.size())});
             uint32_t ping = 0;
@@ -531,7 +556,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr2 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * (ping ^ 1u);
                     ping ^= 1u;
                 } else if (op == vm::GridBarrier) {
-                    d.ptr0 = s.io + offsetof(IoBlock, reserved) + 4ull * (barrier_slot++ % 12);
+                    d.ptr0 = s.bar + kBarrierSlotBytes * barrier_slot++;
+                    d.aux0 = 1;  // sense: the last workgroup flips the zeroed sense word to 1
                 } else if (op == vm::ArTile) {
                     vmar::ArTileDesc ad{};
                     ad.partial = s.act;
@@ -792,7 +818,18 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (r.empty()) return 0;
                     return r[0] == '/' ? wva(-1, r.substr(1)) : wva(l.layer, r);
                 };
-                if (is_gemv(o.op)) {
+                if (o.op == vm::GemvF32) {  // ptr0 FP32 W (generic binding), ptr1 x, ptr2 y, ptr3 bias (none)
+                    d.ptr1 = R(0);
+                    d.ptr2 = W(0);
+                    d.ptr3 = 0;
+                } else if (o.op == vm::RmsF32) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = gamma();
+                    d.ptr2 = W(0);
+                    d.rows = 1;
+                    d.cols = static_cast<uint32_t>(dm);
+                    if (!d.ptr1) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
+                } else if (is_gemv(o.op)) {
                     if (d.rows == 0 && d.cols == 0) continue;  // a K-split slice with no columns here
                     d.ptr1 = d.ptr3;   // the weight's row-scale plane (generic binding parked it in ptr3)
                     d.ptr2 = R(0);     // int8 activation
@@ -957,6 +994,40 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             !be_->upload(rank, s.kernargs, ka.data(), ka.size(), &uw) ||
             (!ars.empty() && !be_->upload(rank, ar_va, ars.data(), ars.size() * sizeof(vmar::ArTileDesc), &uw)))
             return fail(uw);
+        s.ar_host = ars;
+        s.ar_va = ar_va;
+        if (const char* dd = std::getenv("VJ_VM_DUMP")) {  // diagnostics: every allocation and op pointer of this rank
+            const std::string fn = std::string(dd) + "/rank" + std::to_string(rank) + ".txt";
+            if (std::FILE* f = std::fopen(fn.c_str(), "w")) {
+                const kfd::KfdArena& ar = be_->arena(rank);
+                std::fprintf(f, "slab %llx +%llx\n", (unsigned long long)ar.slab.va, (unsigned long long)ar.slab.size);
+                for (const auto& c : ar.chunks)
+                    std::fprintf(f, "chunk %llx +%llx\n", (unsigned long long)c.va, (unsigned long long)c.size);
+                const auto R = [&](const char* n, uint64_t va, uint64_t b) {
+                    std::fprintf(f, "buf %s %llx +%llx\n", n, (unsigned long long)va, (unsigned long long)b);
+                };
+                R("io", s.io, sizeof(IoBlock));
+                R("act", s.act, 0);
+                R("values", s.values, s.values_bytes);
+                R("side", s.side_va, s.side_host.size());
+                R("programs", s.programs, s.prog_host.size() * sizeof(vm::VjVmOpDesc));
+                R("kernargs", s.kernargs, s.kernarg_host.size());
+                R("rx", s.rx, 0);
+                R("flag", s.flag, 0);
+                for (const auto& b : s.state) R(("state:" + b.name).c_str(), b.va, b.bytes);
+                for (const auto& w : s.weights)
+                    if (w.va) std::fprintf(f, "w %s %llx +%llx img %llx scale %llx\n", w.name.c_str(), (unsigned long long)w.va,
+                                           (unsigned long long)w.bytes, (unsigned long long)w.image_bytes,
+                                           (unsigned long long)w.scale_va);
+                for (size_t i = 0; i < prog.size(); ++i) {
+                    const auto& d = prog[i];
+                    std::fprintf(f, "op %zu o%u r %u c %u f %x p %llx %llx %llx %llx %llx a %u\n", i, d.opcode,
+                                 d.rows, d.cols, d.flags, (unsigned long long)d.ptr0, (unsigned long long)d.ptr1,
+                                 (unsigned long long)d.ptr2, (unsigned long long)d.ptr3, (unsigned long long)d.ptr4, d.aux0);
+                }
+                std::fclose(f);
+            }
+        }
     }
     return true;
 }
@@ -1098,13 +1169,54 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 return false;
     }
     for (size_t t = 0; t < r.ranks.size(); ++t) {
-        const uint32_t in[2] = {static_cast<uint32_t>(tok), pos};
-        if (!be_->upload(r.ranks[t], r.st[t].io, in, sizeof in, why)) return false;
+        RankState& st = r.st[t];
+        IoBlock in{};  // token, position, next = -1, status cleared
+        in.token = static_cast<int32_t>(tok);
+        in.position = pos;
+        in.next = -1;
+        if (!be_->upload(r.ranks[t], st.io, &in, sizeof in, why)) return false;
+        if (st.bar) {  // every grid barrier slot back to counter 0 / sense 0
+            const std::vector<uint8_t> z(st.bar_bytes, 0);
+            if (!be_->upload(r.ranks[t], st.bar, z.data(), z.size(), why)) return false;
+        }
+        if (!st.ar_host.empty()) {  // AllReduce i of this token gets epoch base + i: unique, increasing, never 0
+            for (size_t i = 0; i < st.ar_host.size(); ++i) {
+                st.epoch = st.epoch + 1 == 0 ? 1 : st.epoch + 1;
+                st.ar_host[i].epoch = st.epoch;
+            }
+            if (!be_->upload(r.ranks[t], st.ar_va, st.ar_host.data(), st.ar_host.size() * sizeof(vmar::ArTileDesc), why))
+                return false;
+        }
     }
-    for (size_t t = 0; t < r.ranks.size(); ++t)
-        if (!be_->submit_token(r.ranks[t], r.st[t].launches, r.st[t].kernarg_host, why)) return false;
-    for (size_t t = 0; t < r.ranks.size(); ++t)
-        if (!be_->wait(r.ranks[t], why)) return false;
+    if (std::getenv("VJ_VM_SYNC")) {  // diagnostics: one launch at a time on every rank, name the first that stalls
+        for (size_t i = 0; i < r.st[0].launches.size(); ++i) {
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                const std::vector<kfd::TokenLaunch> one{r.st[t].launches[i]};
+                const std::vector<uint8_t> ka(r.st[t].kernarg_host.begin() + i * kKernargBytes,
+                                              r.st[t].kernarg_host.begin() + (i + 1) * kKernargBytes);
+                if (!be_->submit_token(r.ranks[t], one, ka, why)) return false;
+            }
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                std::string w;
+                const bool ok = be_->wait(r.ranks[t], &w);
+                IoBlock io{};
+                be_->download(r.ranks[t], &io, r.st[t].io, sizeof io, nullptr);
+                if (!ok || io.status) {
+                    if (why)
+                        *why = "launch " + std::to_string(i) + "/" + std::to_string(r.st[0].launches.size()) + " (" +
+                               vmplan::kernel_name(plan_.launches[i].kernel) + ", layer " +
+                               std::to_string(plan_.launches[i].layer) + ") rank " + std::to_string(t) +
+                               (ok ? "" : " stalled: " + w) + " status " + std::to_string(io.status);
+                    return false;
+                }
+            }
+        }
+    } else {
+        for (size_t t = 0; t < r.ranks.size(); ++t)
+            if (!be_->submit_token(r.ranks[t], r.st[t].launches, r.st[t].kernarg_host, why)) return false;
+        for (size_t t = 0; t < r.ranks.size(); ++t)
+            if (!be_->wait(r.ranks[t], why)) return false;
+    }
     IoBlock io;
     if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
     if (io.status) {
@@ -1300,9 +1412,22 @@ public:
         *ko = k->kd_gpu_va;
         return true;
     }
-    // Arena chunks are allocated with map_all_gpus, so every rank's VRAM is already in every rank's VA space
-    // (PEER_BAR_P2P large-BAR mapping on the rig); nothing more to map.
-    bool share(uint32_t, uint64_t, uint64_t, std::string*) override { return true; }
+    // Peer access to arena memory is not implemented (arena BOs are local and cached): refuse instead of pretending.
+    bool share(uint32_t, uint64_t, uint64_t, std::string* why) override {
+        if (why) *why = "peer mapping of arena memory is not implemented on the KFD backend";
+        return false;
+    }
+    // The device's PEER_BAR_P2P window: per-GPU payload (PUBLIC|COHERENT, write-combined over BAR) and flag (UNCACHED)
+    // slices, each mapped into every GPU at the same VA, which is what ArTile's raw peer pointers require.
+    bool peer_buffers(uint32_t r, uint64_t rx_bytes, uint64_t flag_bytes, uint64_t* rx, uint64_t* flag) override {
+        if (dev_.allreduce_transport() != kfd::AllReduceTransport::PeerBarP2P || r >= dev_.num_gpus() ||
+            rx_bytes > dev_.p2p_payload_slice_bytes(r) || flag_bytes > kfd::kArFlagGpuBytes || !dev_.p2p_payload_slice_va(r) ||
+            !dev_.mailbox_flags_gpu_va())
+            return false;
+        *rx = dev_.p2p_payload_slice_va(r);
+        *flag = dev_.mailbox_flags_gpu_va() + uint64_t(r) * kfd::kArFlagGpuBytes;
+        return true;
+    }
     bool submit_token(uint32_t r, const std::vector<kfd::TokenLaunch>& launches, const std::vector<uint8_t>& ka,
                       std::string* why) override {
         for (size_t i = 0; i < launches.size(); ++i) {

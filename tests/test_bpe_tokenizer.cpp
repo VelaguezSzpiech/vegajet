@@ -136,6 +136,10 @@ int main() {
     VJ_CHECK((Tokenizer::pretokenize("I'M 12345", PreTok::Llama3) == V{"I", "'M", " ", "123", "45"}));
     VJ_CHECK((Tokenizer::pretokenize("I'M 12345", PreTok::Gpt2) == V{"I", "'", "M", " 12345"}));  // case-sensitive
     VJ_CHECK((Tokenizer::pretokenize("  \n\n  x", PreTok::Qwen2) == V{"  \n\n", " ", " x"}));
+    // flint (llama.cpp LLAMA_VOCAB_PRE_TYPE_FLINT): digits in runs of <= 3 first, then case-aware words with the
+    // contraction attached; ids verified against llama-tokenize on the real flint vocab (18 lines identical)
+    VJ_CHECK(pretok_from_gguf(std::string("flint")) == PreTok::Flint && pretok_known("flint", "gpt2"));
+    VJ_CHECK((Tokenizer::pretokenize("I'm 12345 camelCase", PreTok::Flint) == V{"I'm", " ", "123", "45", " camel", "Case"}));
     VJ_CHECK((Tokenizer::pretokenize("Hello!!!\n\nWorld", PreTok::Qwen2) == V{"Hello", "!!!\n\n", "World"}));
     VJ_CHECK((Tokenizer::pretokenize("a  b", PreTok::Gpt2) == V{"a", " ", " b"}));
     VJ_CHECK((Tokenizer::pretokenize("abc123def", PreTok::Qwen2) == V{"abc", "1", "2", "3", "def"}));

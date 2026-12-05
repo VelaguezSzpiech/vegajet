@@ -508,18 +508,8 @@ struct RefRun {
                 x = gemv(l.wd, quant(a, true).deq());
                 if (li == g_tl && pos == g_tpos) { rec("gate", g); rec("up", u); rec("act", a); rec("down", x); }
             } else {
-                // KNOWN DEVIATION (tracked): the engine repacks the F32 router to Q8 (per-32 absmax / 127, FP16 scale), llama.cpp
-                // keeps it F32. The reference models the engine's router precision so this test proves the MoE wiring;
-                // the F32 router path is a separate fidelity item.
-                Mat rq = l.router;
-                for (size_t b = 0; b + 32 <= rq.w.size(); b += 32) {
-                    float mxa = 0.0f;
-                    for (size_t j = 0; j < 32; ++j) mxa = std::max(mxa, std::fabs(rq.w[b + j]));
-                    const float sc = h2f(f2h(mxa / 127.0f));  // VJ_Q8_DP4A keeps an FP16 scale per 32 values
-                    for (size_t j = 0; j < 32; ++j)
-                        rq.w[b + j] = sc > 0 ? std::clamp(std::nearbyint(rq.w[b + j] / sc), -127.0f, 127.0f) * sc : 0.0f;
-                }
-                const std::vector<float> lg = gemv(rq, f);
+                // the lossless router (core/vm_router_f32.hpp), as llama.cpp: FP32 weights on the FP32 normed vector
+                const std::vector<float> lg = gemv(l.router, rms_norm(h, l.fn));
                 const uint32_t nexp = m.s.nexp, kk = m.s.topk;
                 std::vector<float> sel_lg = lg;  // flint: sigmoid scores select and weight (llama.cpp build_moe_ffn)
                 if (m.s.flint)
@@ -624,6 +614,53 @@ EngineRun run_engine(const std::string& path, const Shape& s, uint32_t tp, const
                      int32_t n_gen, uint32_t ctx) {
     EngineRun run;
     run.tp = tp;
+    if (std::getenv("VJ_TEST_GPU")) {  // the same fixture on the real KFD backend (GPU build, VJ_ALLOW_GPU=1)
+        std::string why;
+        const char* hd = std::getenv("VEGAJET_HSACO_DIR");
+        auto gbe = ve::open_kfd_backend(tp, hd ? hd : "", &why);
+        if (!gbe) {
+            run.error = "open_kfd_backend: " + why;
+            return run;
+        }
+        auto rec = std::make_shared<std::vector<int32_t>>();
+        ve::Options vo;
+        vo.tp = tp;
+        vo.dp = 1;
+        vo.ctx = ctx;
+        vo.tokenize = [&prompt](const vegajet::serve::GenerateRequest&) { return prompt; };
+        vo.detokenize = [rec](int32_t t) {
+            rec->push_back(t);
+            return std::string();
+        };
+        vegajet::universal::ExecutorOptions o;
+        o.artifact = path;
+        o.vram_budget_bytes = 30 * kGiB;
+        o.tp = tp;
+        o.ctx = ctx;
+        o.engine_factory = ve::make_factory(vo, gbe);
+        std::string err;
+        auto ex = vegajet::universal::open_executor(o, &err);
+        if (!ex || !ex->ok() || !ex->engine()) {
+            run.error = "open_executor: " + err + (ex && !ex->ok() ? " (" + ex->refusal().describe() + ")" : "");
+            return run;
+        }
+        vegajet::serve::GenerateRequest rq;
+        rq.max_tokens = n_gen;
+        const auto res = ex->generate_fn()(rq, [](std::string_view) { return true; });
+        if (!res.error.empty()) {
+            run.error = "generate: " + res.error;
+            return run;
+        }
+        run.tokens = *rec;
+        const auto* eng = dynamic_cast<const ve::VmEngine*>(ex->engine());
+        const auto& st = eng->replicas()[0]->st[0];
+        run.logits_n = st.logits_n;
+        run.logits.resize(st.logits_n);
+        if (st.logits_n && !gbe->download(0, run.logits.data(), st.logits_va, run.logits.size() * 4, &why)) run.logits.clear();
+        (void)s;
+        run.ok = true;
+        return run;
+    }
     auto be = std::make_shared<ve::InterpBackend>(tp, 4 * kGiB);
     if (g_setup) g_setup(*be);
     auto rec = std::make_shared<std::vector<int32_t>>();
@@ -889,11 +926,14 @@ int main() {
     fixtures.push_back(make_fixture(false, "interp_flint", true));
     for (const Fixture& fx : fixtures) {
         const std::string family = fx.s.flint ? "flint" : fx.moe ? "qwen3moe" : "dense";
+        if (const char* only = std::getenv("VJ_TEST_FAMILY"))  // one KFD device open per process on the GPU
+            if (family != only) continue;
         std::error_code ec;
         const auto bytes = std::filesystem::file_size(fx.path, ec);
         std::printf("\nfixture %s: %s (%s B)\n", family.c_str(), fx.path.c_str(),
                     ec ? "?" : std::to_string(static_cast<unsigned long long>(bytes)).c_str());
-        for (uint32_t tp : {1u, 2u, 3u}) {
+        const std::vector<uint32_t> tps = std::getenv("VJ_TEST_GPU") ? std::vector<uint32_t>{std::getenv("VJ_TEST_TP") ? uint32_t(std::atoi(std::getenv("VJ_TEST_TP"))) : 3u} : std::vector<uint32_t>{1u, 2u, 3u};
+        for (uint32_t tp : tps) {
             const Outcome out = run_family(family, fx, tp, prompt, n_gen, ctx);
             std::printf("\n== %s TP=%u\n", family.c_str(), tp);
             if (!out.run.ok) {

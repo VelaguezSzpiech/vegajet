@@ -53,6 +53,12 @@ public:
     virtual bool kernel(uint32_t rank, const std::string& name, uint64_t* kernel_object, std::string* why) = 0;
     // Makes [va, va + bytes) owned by `owner` addressable from every other rank of this backend (same VA).
     virtual bool share(uint32_t owner, uint64_t va, uint64_t bytes, std::string* why) = 0;
+    // AllReduce receive buffer and flag array of `rank`, already addressable from every rank at the same VA and
+    // coherent for cross-GPU polling. false = the backend has none (the engine then allocates in the arena + share()).
+    virtual bool peer_buffers(uint32_t rank, uint64_t rx_bytes, uint64_t flag_bytes, uint64_t* rx, uint64_t* flag) {
+        (void)rank, (void)rx_bytes, (void)flag_bytes, (void)rx, (void)flag;
+        return false;
+    }
     // kernargs: the launches' kernarg bytes (kKernargBytes each, same as uploaded at the launches' kernarg VAs).
     virtual bool submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& launches,
                               const std::vector<uint8_t>& kernargs, std::string* why) = 0;
@@ -107,6 +113,10 @@ struct RankState {
     uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
     // step 2 value arena (core/vm_dataflow.hpp): the token stream $x, the residual $res, the head's logits
     uint64_t values = 0, values_bytes = 0, x_va = 0, res_va = 0, logits_va = 0;
+    uint64_t bar = 0, bar_bytes = 0;  // grid barrier slots (kBarrierSlotBytes each), zeroed before every token
+    std::vector<vmar::ArTileDesc> ar_host;  // AllReduce tile descriptors (epoch rewritten per token)
+    uint64_t ar_va = 0;
+    uint32_t epoch = 0;
     uint32_t logits_n = 0;
     uint64_t weight_bytes = 0, hot_bytes = 0, uploaded_bytes = 0, upload_chunks = 0;
     std::vector<WeightRec> weights;  // in artifact tensor order (bookkeeping only; binding is by name)
@@ -132,6 +142,7 @@ struct RankState {
 };
 
 constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_policy u32, status u64, pad
+constexpr uint64_t kBarrierSlotBytes = 128;  // grid barrier: counter line + sense line (64 B apart)
 
 struct Replica {
     std::vector<uint32_t> ranks;  // backend ranks

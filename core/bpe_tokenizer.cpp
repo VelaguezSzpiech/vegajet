@@ -126,7 +126,7 @@ size_t contraction(const std::vector<Cp>& c, size_t i, bool ci) {
 
 const char* pretok_name(PreTok p) {
     static const char* const k[] = {"gpt2",   "llama3", "qwen2", "deepseek-llm", "deepseek-coder", "deepseek-v3",
-                                    "tekken", "spm",    "qwen35"};
+                                    "tekken", "spm",    "qwen35", "flint"};
     const auto i = static_cast<size_t>(p);
     return i < sizeof(k) / sizeof(k[0]) ? k[i] : "?";
 }
@@ -149,6 +149,7 @@ PreTok pretok_from_gguf(const std::string& pre) {
     if (pre == "deepseek-v3" || pre == "hy_v4" || pre == "joyai-llm" || pre == "hunyuan-dense") return PreTok::DeepSeekV3;
     if (pre == "qwen35" || pre == "qwen4") return PreTok::Qwen35;  // qwen4 = the qwen35 split + ignore_merges
     if (pre == "tekken") return PreTok::Tekken;
+    if (pre == "flint") return PreTok::Flint;
     if (pre.rfind("qwen", 0) == 0) return PreTok::Qwen2;
     if (pre == "llama-bpe" || pre == "llama3" || pre == "llama-v3") return PreTok::Llama3;
     return PreTok::Gpt2;
@@ -159,7 +160,7 @@ bool pretok_known(const std::string& pre, const std::string& model) {
     static const char* const known[] = {"default",   "gpt2",          "qwen2",       "qwen35",   "llama-bpe",
                                         "llama3",    "llama-v3",      "falcon3",     "tekken",   "deepseek-llm",
                                         "deepseek-coder", "deepseek-v3", "hy_v4",    "joyai-llm", "hunyuan-dense",
-                                        "qwen4"};
+                                        "qwen4",     "flint"};
     for (const char* k : known)
         if (pre == k) return true;
     return false;

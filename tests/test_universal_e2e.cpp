@@ -1067,7 +1067,7 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
             const auto blocks = [](uint64_t n) { return (n + 31) / 32 * 4; };
             const std::map<std::string, uint64_t> sz = {
                 {"x", 4ull * D.d_model}, {"res", 4ull * D.d_model}, {"nq", D.d_model}, {"ns", blocks(D.d_model)},
-                {"fn", D.d_model}, {"fs", blocks(D.d_model)}, {"hn", D.d_model}, {"hs", blocks(D.d_model)},
+                {"fn", D.d_model}, {"fs", blocks(D.d_model)}, {"fr", 4ull * D.d_model}, {"hn", D.d_model}, {"hs", blocks(D.d_model)},
                 {"q", 4 * qd}, {"g", 4 * qd}, {"o", 4 * qd}, {"oq", qd}, {"os", blocks(qd)}, {"k", 4 * kd}, {"v", 4 * kd},
                 {"fg", 4 * ff}, {"fu", 4 * ff}, {"aq", ff}, {"as", blocks(ff)}, {"lg", 4ull * std::max(D.n_experts, 1u)},
                 {"ids", 4 * k}, {"wt", 4 * k}, {"eg", 4 * k * ff}, {"eu", 4 * k * ff}, {"eq", k * ff}, {"es", k * blocks(ff)},

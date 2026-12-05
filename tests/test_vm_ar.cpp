@@ -36,7 +36,7 @@ struct Cluster {
         const uint32_t tiles = (rows + tile - 1) / tile;
         partial.assign(n, std::vector<float>(rows));
         out.assign(n, std::vector<float>(rows, -1.0f));
-        rx.assign(n, std::vector<float>(static_cast<size_t>(n) * rows, 0.0f));
+        rx.assign(n, std::vector<float>(2ull * n * rows, 0.0f));  // two banks (vmar::ar_bank)
         flag.assign(n, std::vector<uint32_t>(static_cast<size_t>(n) * tiles, 0u));
     }
     ArTileDesc desc(uint32_t me, uint32_t epoch) {

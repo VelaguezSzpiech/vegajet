@@ -77,11 +77,17 @@ VJ_AR_HD void ar_pause() {
 
 // Step 1 for tile t, element range [lane0, end) with stride `step` (all lanes of a workgroup call it; `leader`
 // posts the flags after the caller's barrier). Split in two so the device can put a workgroup barrier between.
+// Back-to-back AllReduces: every AllReduce carries its own increasing epoch, the receive buffer holds two banks
+// ([2][n][rows], bank = epoch & 1) and a flag counts as arrived once it has reached the epoch (wrap-safe >=). A card
+// can be at most one AllReduce ahead of a peer (it needs that peer's flag to finish the next one), so the bank it
+// pushes into is never the one the peer is still reducing, and a flag already advanced by one still satisfies the
+// waiter instead of being missed.
+VJ_AR_HD uint64_t ar_bank(const ArTileDesc& d) { return static_cast<uint64_t>(d.epoch & 1u) * d.n * d.rows; }
 VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint32_t step) {
     const float* part = reinterpret_cast<const float*>(d.partial);
     const uint32_t r0 = t * d.tile_rows, r1 = r0 + d.tile_rows < d.rows ? r0 + d.tile_rows : d.rows;
     for (uint32_t c = 0; c < d.n; ++c) {
-        float* dst = reinterpret_cast<float*>(d.peer_rx[c]) + static_cast<uint64_t>(d.me) * d.rows;
+        float* dst = reinterpret_cast<float*>(d.peer_rx[c]) + ar_bank(d) + static_cast<uint64_t>(d.me) * d.rows;
         for (uint32_t r = r0 + lane0; r < r1; r += step) ar_store(dst + r, part[r]);
     }
     ar_fence_system();
@@ -99,7 +105,7 @@ VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
     for (uint32_t c = 0; c < d.n; ++c) {
         const uint32_t* f = reinterpret_cast<const uint32_t*>(d.flag) + static_cast<uint64_t>(c) * tiles + t;
         uint32_t spin = 0;
-        while (__atomic_load_n(f, __ATOMIC_ACQUIRE) != d.epoch) {
+        while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
             if (++spin >= kSpinCap) return false;
             ar_pause();
         }
@@ -109,7 +115,7 @@ VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
 }
 // Element r of the reduced tile, summed in card order.
 VJ_AR_HD float ar_reduce_elem(const ArTileDesc& d, uint32_t r) {
-    const float* rx = reinterpret_cast<const float*>(d.rx);
+    const float* rx = reinterpret_cast<const float*>(d.rx) + ar_bank(d);
     float s = 0.0f;
     for (uint32_t c = 0; c < d.n; ++c) s += ar_load_rx(rx + static_cast<uint64_t>(c) * d.rows + r);
     return s;

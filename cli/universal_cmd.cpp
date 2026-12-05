@@ -67,7 +67,7 @@ bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
 void print_run_usage(std::FILE* f) {
     std::fprintf(f,
                  "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--ctx T]\n"
-                 "                          [--hsaco-dir DIR] [--sweep N] [--attach-only]\n"
+                 "                          [--hsaco-dir DIR] [--sweep N] [--attach-only] [--raw]\n"
                  "  --universal  attach the universal VM engine through open_executor instead of the\n"
                  "               per-architecture engine registry; the artifact decides the model\n"
                  "  -m, --model FILE   GGUF to run (also accepted as the first positional argument)\n"
@@ -79,6 +79,7 @@ void print_run_usage(std::FILE* f) {
                  "  --sweep N          N runs of the prompt in one process (weights loaded once, sequence state\n"
                  "                     re-zeroed per run); per-run stage times and token identity vs run 0\n"
                  "  --attach-only      bind, upload and allocate state, then exit without dispatching a token\n"
+                 "  --raw              tokenize the prompt as given (no chat template), for completion-style parity\n"
                  "  Exit codes: 0 ok, 1 artifact / tokenizer unreadable or refused, 2 usage error,\n"
                  "              3 the VM engine could not attach or generation failed.\n");
 }
@@ -149,7 +150,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco;
     uint32_t tp = 1, ctx = 0, n_predict = 16, sweep = 0;
-    bool attach_only = false;
+    bool attach_only = false, raw = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
@@ -194,6 +195,8 @@ int run_universal_run(const std::vector<std::string>& args) {
                 return 2;
             }
             sweep = static_cast<uint32_t>(n);
+        } else if (a == "--raw") {  // the prompt verbatim, no chat template
+            raw = true;
         } else if (a == "--attach-only") {  // open, bind, upload, allocate state; dispatch nothing
             attach_only = true;
         } else if (a == "--hsaco-dir") {
@@ -239,6 +242,8 @@ int run_universal_run(const std::vector<std::string>& args) {
     serve::GenerateRequest rq;
     rq.model = base_name(artifact);
     rq.max_tokens = static_cast<int32_t>(n_predict);
+    rq.raw_prompt = raw;
+    if (raw) rq.prompt = prompt;
     serve::ChatTurn turn;
     turn.role = "user";
     turn.content = prompt;

@@ -761,6 +761,9 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VEGAJET_GU_Q3` | Ornith GPU bench | `1` (any value > 0): routed Gate+Up as 3-bit VJ_Q3_IQ2S in place on all 48 layers (~+1.5 % raw). **Lossy** in practice: decode-trace max KL 3.5 vs the IQ2_S path, code parity 15/129. Off by default, including `serve`. |
 | `VEGAJET_BACKEND` | bench, run | Exported by the CLI with the `--backend` it resolved; not read from the environment, so `VEGAJET_BACKEND=vulkan` selects nothing (only the flag does). |
 | `HOME` | doctor, roofline profile | Location of `~/.config/vegajet/hw_profile.json` (unset: a file under `/tmp`). |
+| `VJ_VM_WGS` | `vegajet run --universal` / `vegajet serve --universal` | Diagnostics: persistent workgroups per universal VM launch, `1..240`, default `240`; lower values shrink the grid to expose a per-workgroup imbalance, and output must stay bit-identical. Values outside the range are ignored. |
+| `VJ_VM_DUMP` | `vegajet run --universal` / `vegajet serve --universal` | Diagnostics: directory that receives `rankN.txt` for every rank — each arena slab and chunk, the per-rank buffers, every weight (image, scale), and every op of the token program with its pointers. Written once, after the program and kernargs are uploaded. |
+| `VJ_VM_SYNC` | `vegajet run --universal` / `vegajet serve --universal` | Diagnostics: submit one launch at a time on every rank and wait for it, so a stalled or failing launch is reported with its kernel name, layer and rank. Much slower than the default whole-token submit; never enable it for throughput numbers. |
 
 ## Exit codes
 

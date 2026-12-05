@@ -28,6 +28,7 @@ namespace vegajet::bpe {
 enum class PreTok : uint8_t {
     Gpt2 = 0, Llama3 = 1, Qwen2 = 2, DeepSeekLlm = 3, DeepSeekCoder = 4, DeepSeekV3 = 5, Tekken = 6, Spm = 7,
     Qwen35 = 8,  // qwen2 with combining marks joined to letters ([\p{L}\p{M}]+)
+    Flint = 9,   // llama.cpp LLAMA_VOCAB_PRE_TYPE_FLINT (core/pretok_families.cpp)
 };
 const char* pretok_name(PreTok p);
 PreTok pretok_from_gguf(const std::string& pre);  // "qwen2"/"qwen*" -> Qwen2, "llama-bpe"/"llama3" -> Llama3, else Gpt2

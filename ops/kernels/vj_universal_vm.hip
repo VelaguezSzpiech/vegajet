@@ -95,13 +95,13 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,ui
     const auto* e=reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
     const uint32_t lane=tid&63u,wave=tid>>6,ns=(op.cols+31u)>>5,rows=op.rows,k=ex?e->k:1u;
     const uint64_t wsz=ex?e->w_stride:1u,ssz=ex?e->s_stride:1u;
-    const uint64_t *ids=reinterpret_cast<const uint64_t*>(e->ids);
+    const auto* ids=reinterpret_cast<const uint32_t*>(e->ids);  // u32[k], as MoeRouterTopK writes them
     for(uint32_t j=0;j<k;++j){
-        const uint32_t id=ex?static_cast<uint32_t>(ids[j]&0xffffffffu):0u;
+        const uint32_t id=ex?ids[j]:0u;
         const auto* w=reinterpret_cast<const int8_t*>(op.ptr0+static_cast<uint64_t>(id)*wsz);
         const auto* wd=reinterpret_cast<const uint16_t*>(op.ptr1+static_cast<uint64_t>(id)*ssz);
         const auto* x=reinterpret_cast<const int8_t*>(op.ptr2)+(split?static_cast<uint64_t>(j)*op.cols:0u);
-        const float* xd=ex?reinterpret_cast<const float*>(e->x_scales+(split?static_cast<uint64_t>(j)*ns:0u)):reinterpret_cast<const float*>(op.ptr3);
+        const float* xd=ex?reinterpret_cast<const float*>(e->x_scales)+(split?static_cast<uint64_t>(j)*ns:0u):reinterpret_cast<const float*>(op.ptr3);
         float* y=reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(j)*rows;
         for(uint32_t r=wg*4u+wave;r<rows;r+=nwg*4u){
             float a=0.0f;
@@ -134,7 +134,7 @@ __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
     const auto* w=reinterpret_cast<const uint32_t*>(op.ptr0+static_cast<uint64_t>(id)*wsz);
     const auto* wd=reinterpret_cast<const uint16_t*>(op.ptr1+static_cast<uint64_t>(id)*ssz);
     const auto* x=reinterpret_cast<const uint8_t*>(op.ptr2)+(split?static_cast<uint64_t>(j)*astride:0u);
-    const auto* xd=ex?reinterpret_cast<const float*>(e->x_scales+(split?static_cast<uint64_t>(j)*ns:0u)):reinterpret_cast<const float*>(op.ptr3);
+    const auto* xd=ex?reinterpret_cast<const float*>(e->x_scales)+(split?static_cast<uint64_t>(j)*ns:0u):reinterpret_cast<const float*>(op.ptr3);
     auto* y=reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(j)*op.rows;
     for (uint32_t r=wg*4u+wave; r<op.rows; r+=nwg*4u) {
         float a=0.0f;
@@ -226,6 +226,7 @@ __device__ void moe_down_f32(const MoeF32Desc& m,uint32_t wg,uint32_t nwg,uint32
         reinterpret_cast<float*>(m.output)[h]=sum;
     }
 }
+// Residual + RMS norm + per-block Q8 quantizer. Single workgroup owns the vector.
 __device__ void rms_f32(const VjVmOpDesc& op,unsigned wg,unsigned nwg,unsigned tid){
     const auto* input=reinterpret_cast<const float*>(op.ptr0);
     const auto* weights=reinterpret_cast<const float*>(op.ptr1);
@@ -238,7 +239,6 @@ __device__ void rms_f32(const VjVmOpDesc& op,unsigned wg,unsigned nwg,unsigned t
         for(unsigned c=lane;c<op.cols;c+=64)output[off+c]=input[off+c]*inv*weights[c];
     }
 }
-// Residual + RMS norm + per-block Q8 quantizer. Single workgroup owns the vector.
 __device__ void residual_rms_q8(const VjVmOpDesc& op,uint32_t tid) {
     __shared__ float sums[4];
     const auto* x=reinterpret_cast<const float*>(op.ptr0); auto* residual=reinterpret_cast<float*>(op.ptr1);
@@ -780,7 +780,9 @@ __device__ void ar_tiles_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32
 }
 // Shared by every block kernel: the hyper-connection ops and the FP32 -> Q8 quantiser that feeds their GEMVs.
 __device__ __forceinline__ bool hc_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
-    if(op.opcode==HcNorm){hc_norm(op,wg,nwg,tid);return true;}
+    // RmsF32 is the same rows x cols RMS norm (HcNorm without HcFlat), so every block kernel that already carries
+    // hc_norm serves it at no extra code size -- which is what lets the FP32 router stay inside the FFN launch.
+    if(op.opcode==HcNorm||op.opcode==RmsF32){hc_norm(op,wg,nwg,tid);return true;}
     if(op.opcode==HcActScale||op.opcode==HcReduce||op.opcode==HcPost){hc_elementwise(op,wg,nwg,tid);return true;}
     if(op.opcode==QuantizeF32){quantize_f32(op,wg,nwg,tid);return true;}
     return false;
@@ -931,6 +933,7 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
+        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid); // lossless FP32 router weights (RmsF32 comes via hc_op)
     VJ_VM_LOOP_END
 }
 // The FFN block for experts kept lossless at their disk bits (VJ_IQ_PACKED): the six IQ decoders are a separate
@@ -946,6 +949,7 @@ void vj_vm_ffn_iq_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
+        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid);  // lossless FP32 router (see vj_vm_ffn_block)
     VJ_VM_LOOP_END
 }
 extern "C" __global__ __launch_bounds__(kThreads,4)

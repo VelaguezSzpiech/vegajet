@@ -179,6 +179,61 @@ size_t tk_main(const std::vector<uint32_t>& c, size_t i, size_t end) {
     return ws_tail(c, i, end);
 }
 
+// ---- flint (llama.cpp LLAMA_VOCAB_PRE_TYPE_FLINT): \p{N}{1,3}, then [CJK / kana]+, then
+//   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?:'s|'t|'re|'ve|'m|'ll|'d)?
+//   |[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?:...)?
+//   | ?[\p{P}\p{S}]+[\r\n]* | \s*[\r\n]+ | \s+(?!\S) | \s+          (contractions case-insensitive)
+// Letter case: the class table has no Lu/Ll split, so case is resolved for the cased blocks below (ASCII, Latin-1,
+// Latin Extended-A, Greek, Cyrillic); every other letter counts as Lo/Lm, which both classes accept.
+int fl_case(uint32_t x) {  // +1 upper, -1 lower, 0 uncased (Lo / Lm)
+    if (x < 0x80) return (x >= 'A' && x <= 'Z') ? 1 : (x >= 'a' && x <= 'z') ? -1 : 0;
+    if (x >= 0xC0 && x <= 0xDE && x != 0xD7) return 1;
+    if (x >= 0xDF && x <= 0xFF && x != 0xF7) return -1;
+    if (x >= 0x100 && x <= 0x137) return (x & 1) ? -1 : 1;
+    if (x >= 0x139 && x <= 0x148) return (x & 1) ? 1 : -1;
+    if (x >= 0x14A && x <= 0x177) return (x & 1) ? -1 : 1;
+    if (x >= 0x391 && x <= 0x3AB) return 1;
+    if (x >= 0x3AC && x <= 0x3CE) return -1;
+    if (x >= 0x400 && x <= 0x42F) return 1;
+    if (x >= 0x430 && x <= 0x45F) return -1;
+    if (x >= 0x460 && x <= 0x4FF) return (x & 1) ? -1 : 1;
+    return 0;
+}
+bool fl_up(uint32_t x) { return M(x) || (L(x) && fl_case(x) >= 0); }  // [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]
+bool fl_lo(uint32_t x) { return M(x) || (L(x) && fl_case(x) <= 0); }  // [\p{Ll}\p{Lm}\p{Lo}\p{M}]
+size_t fl_contraction(const std::vector<uint32_t>& c, size_t i, size_t end) {
+    if (i >= end || c[i] != '\'' || i + 1 >= end) return i;
+    auto lo = [&](size_t k) { return i + k < end ? (c[i + k] >= 'A' && c[i + k] <= 'Z' ? c[i + k] + 32 : c[i + k]) : 0u; };
+    const uint32_t a = lo(1), b = lo(2);
+    if (a == 's' || a == 't' || a == 'm' || a == 'd') return i + 2;
+    if ((a == 'r' && b == 'e') || (a == 'v' && b == 'e') || (a == 'l' && b == 'l')) return i + 3;
+    return i;
+}
+size_t fl_up_star_lo_plus(const std::vector<uint32_t>& c, size_t s, size_t end) {  // U* W+ (U* backtracks)
+    const size_t u = run(c, s, end, fl_up);
+    for (size_t k = u + 1; k-- > s;)
+        if (k < end && fl_lo(c[k])) return run(c, k, end, fl_lo);
+    return s;
+}
+size_t fl_main(const std::vector<uint32_t>& c, size_t i, size_t end) {
+    const uint32_t ch = c[i];
+    const bool pre = !CRLF(ch) && !L(ch) && !N(ch) && i + 1 < end;
+    if (pre) {
+        const size_t m = fl_up_star_lo_plus(c, i + 1, end);
+        if (m > i + 1) return fl_contraction(c, m, end);
+    }
+    {
+        const size_t m = fl_up_star_lo_plus(c, i, end);
+        if (m > i) return fl_contraction(c, m, end);
+    }
+    if (pre && fl_up(c[i + 1])) return fl_contraction(c, run(c, run(c, i + 1, end, fl_up), end, fl_lo), end);
+    if (fl_up(ch)) return fl_contraction(c, run(c, run(c, i, end, fl_up), end, fl_lo), end);
+    auto ps = [](uint32_t x) { return P(x) || S(x); };
+    if (ch == ' ' && i + 1 < end && ps(c[i + 1])) return run(c, run(c, i + 1, end, ps), end, CRLF);
+    if (ps(ch)) return run(c, run(c, i, end, ps), end, CRLF);
+    return ws_tail(c, i, end);
+}
+
 struct Chunk { size_t a, b; };  // code point range
 
 std::vector<Chunk> refine(const std::vector<uint32_t>& c, const std::vector<Chunk>& in, Match m) {
@@ -233,6 +288,7 @@ std::vector<std::string> split(std::string_view text, bpe::PreTok family) {
         case bpe::PreTok::DeepSeekCoder: passes = {ds_crlf, dc_letters, dc_puncts, ds_cjk, dc_digit}; break;
         case bpe::PreTok::DeepSeekV3: passes = {d3_digits, d3_cjk, d3_main}; break;
         case bpe::PreTok::Tekken: passes = {tk_main}; break;
+        case bpe::PreTok::Flint: passes = {d3_digits, d3_cjk, fl_main}; break;
         default: return bpe::Tokenizer::pretokenize(text, family);
     }
     std::vector<Chunk> chunks{{0, c.cp.size()}};
