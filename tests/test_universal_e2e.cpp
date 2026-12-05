@@ -25,6 +25,7 @@
 #include "core/server.hpp"
 #include "core/tp3_plan.hpp"
 #include "core/universal_executor.hpp"
+#include "core/spec_discovery.hpp"
 #include "core/vm_layer_program.hpp"
 #include "models/model_blueprints.hpp"
 #include "tests/test_common.hpp"
@@ -33,6 +34,7 @@
 #include <unistd.h>
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -435,6 +437,16 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
         check(plan.dispatches() == 2 * 48 + 2 && plan.within_budget(), "qwen4exp: 98 launches per token", plan.summary());
         check(!plan.complete(), "qwen4exp's missing VM opcodes are named, not hidden");
         std::printf("  qwen4exp VM plan: %s\n", plan.summary().c_str());
+        // The only drafter on disk is DeepSeek's: discovery must read it and refuse to pair it with Flash-Next.
+        const auto dpaths = materialise("dflash_for_q4exp", load_manifest("dflash_dsv41", nullptr));
+        const auto sp = vegajet::spec::discover_speculation(f, d, dpaths[0]);
+        check(sp.cascade.front() == vegajet::spec::Drafter::SuffixTrie, "the suffix trie is consulted first");
+        check(std::find(sp.cascade.begin(), sp.cascade.end(), vegajet::spec::Drafter::CompanionDflash) == sp.cascade.end(),
+              "DeepSeek's dflash drafter is not paired with qwen4exp");
+        check(sp.state_ring && sp.state_ring_slots == 6 && sp.indexer_pool_rollback && sp.shortlist_rows == 65536,
+              "GDN state ring, indexer-pool rollback, 64K FR-Spec rows for the 248K vocabulary");
+        for (const auto& n : sp.notes) std::printf("  qwen4exp speculation: %s\n", n.c_str());
+        remove_all(dpaths);
     }
     auto one = open(paths[0], 30 * kGiB, 1, &err);
     check(one && !one->ok(), "one 30 GiB card cannot hold Flash-Next");

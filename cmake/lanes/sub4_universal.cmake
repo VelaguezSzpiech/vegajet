@@ -54,3 +54,12 @@ target_compile_options(test_vm_layer_program PRIVATE ${VJ_WARN} -UNDEBUG)
 target_compile_definitions(test_vm_layer_program PRIVATE VEGAJET_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME test_vm_layer_program COMMAND test_vm_layer_program)
 set_tests_properties(test_vm_layer_program PROPERTIES TIMEOUT 120)
+
+# Zero-config speculation discovery: suffix trie, embedded MTP, companion dflash, FR-Spec rows, rollback kind.
+target_sources(vegajet_models PRIVATE ${PROJECT_SOURCE_DIR}/core/spec_discovery.cpp)
+add_executable(test_spec_discovery ${PROJECT_SOURCE_DIR}/tests/test_spec_discovery.cpp)
+target_include_directories(test_spec_discovery PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/tests ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(test_spec_discovery PRIVATE vegajet_models vegajet_core Threads::Threads)
+target_compile_options(test_spec_discovery PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_spec_discovery COMMAND test_spec_discovery)
+set_tests_properties(test_spec_discovery PROPERTIES TIMEOUT 120)
