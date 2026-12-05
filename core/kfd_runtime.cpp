@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/kfd_device.hpp"
 #include "core/kfd_aql.hpp"
+#include "core/kfd_queue_memory.hpp"
 #include "core/gpu_select.hpp"
 #include "core/hsaco_gate.hpp"
 #include "core/sdma_packets.hpp"
@@ -295,6 +296,8 @@ std::vector<std::string> Device::loaded_module_names() const { return {}; }
 const LoadedKernel* Device::get_kernel(size_t, const std::string&) const { return nullptr; }
 void Device::reset_allreduce_mailboxes() {}
 bool Device::alloc_userptr_pinned(uint64_t, KfdBuffer&, bool) { return false; }
+bool Device::alloc_queue_gtt(size_t, uint64_t, uint32_t, KfdBuffer&) { return false; }
+bool Device::queue_userptr_mode() { return false; }
 bool Device::register_userptr_pinned(void*, uint64_t, KfdBuffer&, bool) { return false; }
 bool Device::alloc_vram(size_t, uint64_t, uint32_t, KfdBuffer&, bool) { return false; }
 bool Device::map_to_gpus(const KfdBuffer&, const std::vector<uint32_t>&) { return false; }
@@ -774,13 +777,70 @@ void Device::free_buffer(KfdBuffer& buf) {
     buf = KfdBuffer{};
 }
 
+// Queue memory (AQL / SDMA ring, rptr/wptr/signal page, kernarg ring, SDMA fence page) as KFD GTT BOs: kernel-owned
+// TTM pages mmapped at a 2 MiB-isolated reserved VA (CPU VA == GPU VA, like CWSR and ROCr's queue memory). Their GPU
+// PTEs never depend on Linux MM / MMU-notifier revalidation. Every CPF page fault seen at process start (no-retry,
+// PTE not valid, VMID 8, 2026-12-04/05) hit the former anonymous-userptr rptr/wptr page of the compute queue.
+bool Device::queue_userptr_mode() {
+    static const bool on = queue_userptr_requested();
+    return on;
+}
+
+bool Device::alloc_queue_gtt(size_t gpu_idx, uint64_t bytes, uint32_t extra, KfdBuffer& out) {
+    bytes = align_up(bytes, 4096ULL);
+    const uint64_t va = reserve_va(bytes, 0x200000ULL);
+    if (!va) return false;
+    void* res = mmap(reinterpret_cast<void*>(va), bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                     -1, 0);
+    if (res == MAP_FAILED) return false;
+    kfd_ioctl_alloc_memory_of_gpu_args args{};
+    args.va_addr = va;
+    args.size    = bytes;
+    args.gpu_id  = devices_[gpu_idx].gpu_id;
+    args.flags   = queue_bo_flags(extra);
+    if (kfd_ioctl(kfd_fd_, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &args) != 0) {
+        munmap(res, bytes);
+        return false;
+    }
+    void* m = mmap(res, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, devices_[gpu_idx].drm_fd,
+                   static_cast<off_t>(args.mmap_offset));
+    if (m == MAP_FAILED) {
+        kfd_ioctl_free_memory_of_gpu_args fargs{};
+        fargs.handle = args.handle;
+        (void) kfd_ioctl(kfd_fd_, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &fargs);
+        munmap(res, bytes);
+        return false;
+    }
+    std::memset(m, 0, bytes);
+    out              = KfdBuffer{};
+    out.va           = args.va_addr;
+    out.size         = bytes;
+    out.handle       = args.handle;
+    out.host_ptr     = m;
+    out.owner_gpu_id = args.gpu_id;
+    out.flags        = args.flags;
+    out.is_userptr   = false;
+    if (!map_to_gpus(out, {devices_[gpu_idx].gpu_id})) {
+        free_buffer(out);
+        return false;
+    }
+    return true;
+}
+
 bool Device::create_aql_queue(size_t gpu_idx) {
     auto& q = queues_[gpu_idx];
     q.gpu_idx      = static_cast<uint32_t>(gpu_idx);
     q.ring_packets = 2048u;
     const uint64_t ring_bytes = static_cast<uint64_t>(q.ring_packets) * sizeof(AqlDispatchPacket);
 
+    // Queue memory the command processor touches before any kernel runs: see alloc_queue_gtt.
+    // VEGAJET_QUEUE_USERPTR=1 restores the anonymous userptr path (debug A/B only).
+    const bool queue_userptr = queue_userptr_mode();
+    auto alloc_iso_gtt = [&](uint64_t bytes, uint32_t extra, KfdBuffer& out) -> bool {
+        return alloc_queue_gtt(gpu_idx, bytes, extra, out);
+    };
     auto alloc_iso_userptr = [&](uint64_t bytes, uint32_t extra, KfdBuffer& out) -> bool {
+        if (!queue_userptr) return alloc_iso_gtt(bytes, extra, out);
         const uint64_t va = reserve_va(bytes, 0x200000ULL);
         if (!va) return false;
         void* p = mmap(reinterpret_cast<void*>(va), bytes, PROT_READ | PROT_WRITE,
@@ -951,6 +1011,7 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
     if (gfx / 10000u != 9u) return fail("SDMA packets are encoded for gfx9 (SDMA v4) only", "gfx_target_version " + std::to_string(gfx));
 
     auto alloc_iso = [&](uint64_t bytes, KfdBuffer& out) -> bool {
+        if (!queue_userptr_mode()) return alloc_queue_gtt(gpu_idx, bytes, 0u, out);  // see alloc_queue_gtt
         const uint64_t va = reserve_va(bytes, 0x200000ULL);
         if (!va) return false;
         void* p = mmap(reinterpret_cast<void*>(va), bytes, PROT_READ | PROT_WRITE,
@@ -994,7 +1055,7 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
     *q.write_ptr = 0;
     *q.read_ptr  = 0;
 
-    // 3. One host page of 32-bit fence words (GPU-visible, uncached USERPTR like the pointers): the engine writes
+    // 3. One host page of 32-bit fence words (GPU-visible, uncached GTT like the pointers): the engine writes
     //    it, the host polls it.
     if (!alloc_iso(page, q.fence_buf)) return fail("SDMA fence page allocation failed");
 

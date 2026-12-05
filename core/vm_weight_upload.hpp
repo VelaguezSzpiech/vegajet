@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Weight images for the universal VM engine: disk rows of a GGUF tensor -> the device bytes of its settled native
+// format, exactly as the repacker produces them, planes concatenated in a fixed order:
+//   VJ_Q8_DP4A   qs (int8 [rows*cols]) | ds (fp16 [rows*cols/32])
+//   VJ_Q4_DOT8   qs (u32 [rows*cols/8]) | ds (fp16)
+//   VJ_Q4_A8     qs (strided bytes)     | dm (u32)
+//   VJ_Q3/Q2_DOT8 qs (u32, incl. guard) | dm (u32)
+//   VJ_IQ_PACKED scale | sign | index planes for IQ sources (repack_to_vj_iq, lossless); other sources are
+//                streamed as stored (the format is "the disk blocks", which is why it is lossless)
+//   vectors / non-projection tensors: FP32 (decoded rows; F32 sources copied as stored)
+// plane_off[i] is the byte offset of plane i inside the image; the engine binds plane 0 to a GEMV's weight pointer
+// and plane 1 to its scale pointer.
+//
+// WeightStreamer reads each tensor's rank rows through core/host_tiering's StreamReader (io_uring + O_DIRECT,
+// preadv fallback) and hands the image to the caller in 4 MiB chunks out of two alternating staging buffers, so
+// the next chunk is filled while the previous one is being uploaded.
+#pragma once
+
+#include "core/gguf_reader.hpp"
+#include "core/quant_repacker.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vegajet::vmengine {
+
+constexpr uint64_t kStagingChunk = 4ull << 20;
+
+struct TensorImage {
+    std::vector<uint8_t> bytes;
+    std::vector<uint64_t> plane_off;
+};
+
+// rows x cols of `disk_type` at `src` (whole disk rows) -> device image. projection = false: FP32 vector image.
+bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* src, uint64_t rows, uint64_t cols,
+                  bool projection, TensorImage* out, std::string* why);
+
+// Bytes of one disk row (0: unsupported type or unaligned).
+uint64_t disk_row_bytes(uint32_t disk_type, uint64_t cols);
+
+struct StreamStats {
+    uint64_t tensors = 0, image_bytes = 0, disk_bytes = 0, chunks = 0, staging_swaps = 0;
+    std::string reader;  // StreamReader backend of the last shard read
+};
+
+class WeightStreamer {
+public:
+    // Opens the split set of `artifact` (tensor infos + every shard's data offset).
+    bool open(const std::string& artifact, std::string* why);
+    const GgufTensorInfo* find(const std::string& name) const;
+    // Reads rows [r0, r1) of `name` (rows = all dims past the first, folded) and builds the image.
+    bool image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
+               TensorImage* out, std::string* why);
+    // Delivers `img` in kStagingChunk pieces through two alternating staging buffers.
+    bool stage(const TensorImage& img, const std::function<bool(uint64_t off, const void* p, size_t n)>& put,
+               std::string* why);
+    const StreamStats& stats() const { return st_; }
+
+private:
+    GgufFile file_;
+    std::vector<std::string> shard_path_;
+    std::vector<uint64_t> shard_data_;
+    std::map<std::string, size_t> idx_;
+    std::unique_ptr<uint8_t, void (*)(void*)> staging_{nullptr, nullptr};
+    StreamStats st_;
+};
+
+}  // namespace vegajet::vmengine

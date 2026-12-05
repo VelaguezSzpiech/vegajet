@@ -115,4 +115,4 @@ add_test(NAME test_spec_runtime COMMAND test_spec_runtime)
 set_tests_properties(test_spec_runtime PROPERTIES TIMEOUT 120)
 
 # Universal VM engine behind open_executor (KFD backend in GPU builds, guarded by VJ_ALLOW_GPU=1; mock in ctest).
-target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_engine.cpp)
+target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_engine.cpp ${PROJECT_SOURCE_DIR}/core/vm_weight_upload.cpp)

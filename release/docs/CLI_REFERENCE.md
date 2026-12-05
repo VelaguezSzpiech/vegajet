@@ -235,6 +235,36 @@ patch).
 Exit codes: 0 success, 1 model unreadable, plan does not fit, the selected GPUs cannot hold the model, tokenizer or
 code-object validation failure, 2 usage error, 3 no GPU backend (`--bench-ar`, `--bench-gemv`), runtime open, code-object load or execution failure.
 
+## `vegajet run --universal` and `vegajet serve --universal`
+
+One-command front ends for the universal engine: they keep the parser above (or `vegajet serve`'s) and change only
+where the token path comes from. Instead of the per-architecture engine registry, the artifact is opened through
+`universal::open_executor` and the universal VM engine is attached as its engine factory, with the tensor-parallel
+width, the code-object directory and the configuration the flags below name. What the artifact contains decides the
+model: there is no model-name branch on this path, and an artifact the support gate refuses is reported with the
+tensor, the op and the shape before anything is allocated.
+
+The tokenizer, the chat template and the end-of-sequence token all come from the GGUF itself: the prompt is rendered
+with the file's own template (the same path `serve` uses), encoded with the file's byte-level BPE vocabulary, and the
+generated ids are printed as the bytes they stand for.
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--universal` | Attach the universal VM engine through `open_executor` instead of the engine registry. `run` and `serve` only; every other subcommand keeps its own path. |
+| `--tp N` | Tensor-parallel ranks for the engine (default 1). Each rank holds its row-split share of every projection. |
+| `--ctx T` | Context length handed to the executor; 0 (the default) keeps the artifact's own default. |
+| `--hsaco-dir DIR` | Code-object directory the backend loads; `VEGAJET_HSACO_DIR` is used when the flag is absent. |
+| `-m FILE`, `--model FILE` | `run` only: the GGUF to run (the first positional argument also works). |
+| `-p TEXT`, `--prompt TEXT` | `run` only: the prompt, rendered as a single user turn. Required. |
+| `-n N`, `--n-predict N` | `run` only: tokens to decode, 1..4096 (default 16). |
+
+Data-parallel width is 1 on this path: one process serves one replica, so there is no `--dp` flag. `serve --universal`
+serves one sequence at a time and reports `--slots > 1` as reduced to 1.
+
+Exit codes: 0 success or clean shutdown, 1 the artifact or its tokenizer cannot be read or the support gate refused
+it, 2 usage error, 3 the VM engine could not attach (CPU-only build, `VJ_ALLOW_GPU` unset, no GPU, no hardware
+profile to settle the weight budget) or generation failed.
+
 ## `vegajet features`
 
 `vegajet features [--json]`. Lists every registered feature (ID, name, category, wiring status, the CLI flag that
@@ -640,6 +670,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VEGAJET_GEMV_STAGGER` | Ornith GPU bench | `1` (opt-in, not bit-identical): standalone M=1 W32 GEMVs rotate each workgroup's starting 32-block tile (k_start = blockIdx*16 mod tiles) for TCC anti-camping. Super-kernel paths are unaffected. |
 | `VEGAJET_HSACO_DIR` | KFD runtime | Code-object directory when `--hsaco-dir` is not given. |
 | `VJ_ALLOW_GPU` | universal VM engine, `vj_sub4_parity` | Must be `1` before the universal engine's KFD backend or the sub4 parity harness opens `/dev/kfd`; unset, both refuse (ctest never sets it). |
+| `VEGAJET_QUEUE_USERPTR` | KFD runtime | `1` (A/B only): AQL / SDMA queue rings, pointer pages and the kernarg ring as anonymous USERPTR memory instead of kernel-owned GTT BOs. The universal engine refuses to start with it set. |
 | `VEGAJET_DISPATCH_LOG` | KFD runtime | Appends one line per kernel dispatch to this file. |
 | `VEGAJET_VRAM_QUARANTINE` | KFD runtime | `<gpu>:<offset_mib>+<len_mib>[,...]` VRAM ranges the allocator never hands out. |
 | `VEGAJET_TELEM_MS` | Ornith GPU bench | Telemetry sampling period in ms; `0` disables sampling. |

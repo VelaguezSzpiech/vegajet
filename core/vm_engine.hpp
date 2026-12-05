@@ -75,13 +75,25 @@ struct Options {
     uint32_t hot_chunks = 5;             // hot-tensor BOs at the bottom of the arena
     uint32_t cache_policy = 0;           // launch-level glc/slc default
     int32_t eos = -1;                    // stop token (-1: none)
+    bool upload_weights = true;          // stream every tensor's device image into its arena VA at setup
     std::function<std::vector<int32_t>(const serve::GenerateRequest&)> tokenize;  // required
     std::function<std::string(int32_t)> detokenize;                               // required
 };
 
+struct WeightRec {
+    std::string name;
+    int32_t layer = -1;
+    uint64_t va = 0, bytes = 0;      // allocation
+    uint64_t image_bytes = 0;        // uploaded device image (<= bytes)
+    uint64_t scale_va = 0;           // plane 1 (scales / dm), 0 if single-plane
+    uint64_t rows = 0, cols = 0;
+    bool hot = false;
+};
+
 struct RankState {
     uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
-    uint64_t weight_bytes = 0, hot_bytes = 0;
+    uint64_t weight_bytes = 0, hot_bytes = 0, uploaded_bytes = 0, upload_chunks = 0;
+    std::vector<WeightRec> weights;  // in artifact tensor order
     std::vector<kfd::TokenLaunch> launches;
     std::vector<uint8_t> kernarg_host;  // host copy of the uploaded kernargs
 };

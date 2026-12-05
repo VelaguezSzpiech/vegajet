@@ -5,6 +5,7 @@
 #include "cli/inspect.hpp"
 #include "cli/plan_rig.hpp"
 #include "cli/serve_cmd.hpp"
+#include "cli/universal_cmd.hpp"
 #include "core/config.hpp"
 #include "core/vj_error.hpp"
 #include "core/error_catalog.hpp"
@@ -442,6 +443,16 @@ int run_cli(int argc, char** argv) {
         return 2;
     }
     if (listed) return 0;
+
+    // `--universal`: attach the universal VM engine through open_executor (cli/universal_cmd.cpp). The flag is
+    // consumed here, so every other path below keeps its current front end unchanged.
+    if (cmd == "run" || cmd == "serve") {
+        const auto flag = std::find(args.begin(), args.end(), std::string("--universal"));
+        if (flag != args.end()) {
+            args.erase(flag);
+            return vegajet::cli::run_universal(cmd, args);
+        }
+    }
 
     if (cmd == "plan") {
         if (vegajet::cli::wants_rig_plan(args)) return vegajet::cli::run_rig_plan(args);

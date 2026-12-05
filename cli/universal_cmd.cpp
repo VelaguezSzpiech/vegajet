@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// `vegajet run --universal` / `vegajet serve --universal`: the one-command entry that attaches the universal
+// VM engine behind universal::open_executor.
+//
+// open_executor is called with ExecutorOptions::engine_factory = vmengine::make_factory(opts, {}, hsaco_dir):
+//   * opts.tp from --tp (default 1), opts.dp is 1 (one replica per process; --dp does not exist), opts.eos from
+//     the GGUF vocabulary, so the token loop stops on the file's own end-of-sequence token;
+//   * tokenize renders the request with the existing template path (serve::format_request, the same chat
+//     rendering `vegajet serve` uses) and encodes it with the file's byte-level BPE vocabulary;
+//   * detokenize returns the token's raw bytes, so the pieces the engine sinks are the model's text.
+// --hsaco-dir (or VEGAJET_HSACO_DIR when the flag is absent) names the code objects the KFD backend loads.
+//
+// The support gate runs before any device setup, so a refused artifact never reaches the engine, and the KFD
+// backend itself refuses unless the build carries the GPU runtime and VJ_ALLOW_GPU=1 is exported. Both reach
+// the caller as an exit code instead of a token path that cannot work.
+//
+// Exit codes: 0 ok / clean shutdown, 1 the artifact or its tokenizer cannot be read or the support gate
+// refused it, 2 usage error, 3 the engine could not attach or generation failed.
+#include "cli/universal_cmd.hpp"
+
+#include "cli/serve_cmd.hpp"
+#include "core/bpe_tokenizer.hpp"
+#include "core/error_catalog.hpp"
+#include "core/server.hpp"
+#include "core/server_engine_adapter.hpp"
+#include "core/universal_executor.hpp"
+#include "core/vm_engine.hpp"
+
+#include <csignal>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace vegajet::cli {
+
+namespace {
+
+constexpr const char* kHsacoEnv = "VEGAJET_HSACO_DIR";  // read below by literal name (CLI_REFERENCE drift check)
+[[maybe_unused]] constexpr const char* kHsacoEnvName = kHsacoEnv;
+
+serve::OpenAiServer* g_universal_server = nullptr;
+
+void on_signal(int) {
+    if (g_universal_server) g_universal_server->request_stop();
+}
+
+std::string base_name(const std::string& p) {
+    const size_t s = p.find_last_of('/');
+    std::string b = s == std::string::npos ? p : p.substr(s + 1);
+    const size_t d = b.rfind('.');
+    return d == std::string::npos || d == 0 ? b : b.substr(0, d);
+}
+
+bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
+    if (s.empty() || s.size() > 10 || s.find_first_not_of("0123456789") != std::string::npos) return false;
+    const uint64_t v = std::strtoull(s.c_str(), nullptr, 10);
+    if (v < lo || v > hi) return false;
+    out = v;
+    return true;
+}
+
+void print_run_usage(std::FILE* f) {
+    std::fprintf(f,
+                 "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--ctx T]\n"
+                 "                          [--hsaco-dir DIR]\n"
+                 "  --universal  attach the universal VM engine through open_executor instead of the\n"
+                 "               per-architecture engine registry; the artifact decides the model\n"
+                 "  -m, --model FILE   GGUF to run (also accepted as the first positional argument)\n"
+                 "  -p, --prompt TEXT  prompt; rendered with the file's own chat template\n"
+                 "  -n, --n-predict N  tokens to decode (default 16)\n"
+                 "  --tp N             tensor-parallel ranks (default 1)\n"
+                 "  --ctx T            context length to plan for (0 = the artifact's own default)\n"
+                 "  --hsaco-dir DIR    code-object directory (default: VEGAJET_HSACO_DIR)\n"
+                 "  Exit codes: 0 ok, 1 artifact / tokenizer unreadable or refused, 2 usage error,\n"
+                 "              3 the VM engine could not attach or generation failed.\n");
+}
+
+// ---- the tokenizer, chat template and executor a universal command needs -------------------------------------
+struct Session {
+    bpe::Tokenizer tok;
+    bpe::ChatFormat fmt = bpe::ChatFormat::ChatML;
+    bpe::ChatOptions chat;
+    int32_t eos = -1;
+    std::unique_ptr<universal::Executor> exec;
+};
+
+// 0 when the executor is open and the engine attached; otherwise the exit code to return, already reported.
+int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint32_t ctx, const std::string& hsaco,
+         Session& s) {
+    std::string err;
+    bpe::Vocab vocab;
+    if (!bpe::read_gguf_vocab(artifact, vocab, &err) || !s.tok.load(vocab, &err)) {
+        std::fprintf(stderr, "[vegajet] cannot read the tokenizer of %s: %s\n", artifact.c_str(), err.c_str());
+        return 1;
+    }
+    s.fmt = bpe::detect_chat_format(vocab.chat_template, vocab.architecture);
+    s.eos = s.tok.eos();
+
+    vmengine::Options hooks;
+    hooks.tp = tp;
+    hooks.dp = 1;  // one replica per process: --dp is not a flag of this CLI
+    hooks.eos = s.eos;
+    hooks.tokenize = [&s](const serve::GenerateRequest& r) {
+        const std::string text = r.raw_prompt ? r.prompt : serve::format_request(r, s.fmt, s.chat);
+        return s.tok.encode(text, s.tok.add_bos());
+    };
+    hooks.detokenize = [&s](int32_t id) { return s.tok.is_special(id) ? std::string() : s.tok.token_bytes(id); };
+
+    std::string dir = hsaco;
+    if (dir.empty()) {
+        if (const char* from_env = std::getenv("VEGAJET_HSACO_DIR")) dir = from_env;
+    }
+
+    universal::ExecutorOptions opt;
+    opt.artifact = artifact;
+    opt.tp = tp;
+    opt.ctx = ctx;
+    opt.serve = cmd == "serve";
+    const auto factory = vmengine::make_factory(hooks, {}, dir);
+    // The factory is the only thing that can fail below the support gate, so its failure is reported as the
+    // engine being unavailable (3) rather than as an unreadable artifact (1).
+    bool attach_failed = false;
+    opt.engine_factory = [factory, &attach_failed](const universal::Executor& ex, std::string* why) {
+        auto engine = factory(ex, why);
+        if (!engine) attach_failed = true;
+        return engine;
+    };
+    s.exec = universal::open_executor(opt, &err);
+    if (!s.exec) {
+        std::fprintf(stderr, "[vegajet] universal: %s\n", err.c_str());
+        return attach_failed ? 3 : 1;
+    }
+    if (!s.exec->ok()) {  // refused before allocation: name the tensor, the op and the shape
+        std::fprintf(stderr, "[vegajet] universal: %s: %s\n", artifact.c_str(), s.exec->refusal().describe().c_str());
+        return 1;
+    }
+    return 0;
+}
+
+// ---- run ----------------------------------------------------------------------------------------------------
+int run_universal_run(const std::vector<std::string>& args) {
+    std::string artifact, prompt, hsaco;
+    uint32_t tp = 1, ctx = 0, n_predict = 16;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
+        std::string v;
+        uint64_t n = 0;
+        if (a == "--help" || a == "-h") {
+            print_run_usage(stdout);
+            return 0;
+        } else if (a == "-m" || a == "--model") {
+            artifact = next();
+            if (artifact.empty()) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: " + a + " needs a GGUF file").c_str());
+                return 2;
+            }
+        } else if (a == "-p" || a == "--prompt") {
+            prompt = next();
+        } else if (a == "-n" || a == "--n-predict") {
+            v = next();
+            if (!parse_uint(v, 1, 4096, n)) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: --n-predict takes 1..4096").c_str());
+                return 2;
+            }
+            n_predict = static_cast<uint32_t>(n);
+        } else if (a == "--tp") {
+            v = next();
+            if (!parse_uint(v, 1, 8, n)) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: --tp takes 1..8").c_str());
+                return 2;
+            }
+            tp = static_cast<uint32_t>(n);
+        } else if (a == "--ctx") {
+            v = next();
+            if (!parse_uint(v, 256, 1u << 20, n)) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: --ctx takes 256..1048576").c_str());
+                return 2;
+            }
+            ctx = static_cast<uint32_t>(n);
+        } else if (a == "--hsaco-dir") {
+            hsaco = next();
+            if (hsaco.empty()) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: --hsaco-dir needs a directory").c_str());
+                return 2;
+            }
+        } else if (!a.empty() && a[0] == '-') {
+            std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: unknown option " + a).c_str());
+            print_run_usage(stderr);
+            return 2;
+        } else if (artifact.empty()) {
+            artifact = a;
+        } else {
+            std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: unexpected argument " + a).c_str());
+            return 2;
+        }
+    }
+    if (artifact.empty()) {
+        std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal needs a model file (-m MODEL.GGUF)").c_str());
+        print_run_usage(stderr);
+        return 2;
+    }
+    if (prompt.empty()) {
+        std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal needs a prompt (-p TEXT)").c_str());
+        print_run_usage(stderr);
+        return 2;
+    }
+
+    Session s;
+    const int rc = open("run", artifact, tp, ctx, hsaco, s);
+    if (rc != 0) return rc;
+
+    serve::GenerateRequest rq;
+    rq.model = base_name(artifact);
+    rq.max_tokens = static_cast<int32_t>(n_predict);
+    serve::ChatTurn turn;
+    turn.role = "user";
+    turn.content = prompt;
+    rq.messages.push_back(std::move(turn));
+
+    uint64_t printed = 0;
+    const serve::GenerateResult res = s.exec->generate_fn()(rq, [&printed](std::string_view piece) {
+        std::fwrite(piece.data(), 1, piece.size(), stdout);
+        printed += piece.size();
+        return true;
+    });
+    std::fflush(stdout);
+    if (!res.error.empty()) {
+        std::fprintf(stderr, "\n[vegajet] universal: %s\n", res.error.c_str());
+        return 3;
+    }
+    std::fprintf(stderr, "\n[vegajet] universal: %u prompt tokens, %u generated (%llu bytes), %.1f ms decode\n",
+                 res.prompt_tokens, res.completion_tokens, static_cast<unsigned long long>(printed), res.decode_ms);
+    return 0;
+}
+
+// ---- serve --------------------------------------------------------------------------------------------------
+int run_universal_serve(const std::vector<std::string>& args) {
+    ServeConfig c;
+    std::string err;
+    if (parse_serve_args(args, c, &err) != 0) {
+        std::fprintf(stderr, "[vegajet] %s\n", err.c_str());
+        print_serve_usage(stderr);
+        return 2;
+    }
+    if (c.help) {
+        print_serve_usage(stdout);
+        return 0;
+    }
+    if (c.mock) {
+        std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "serve --universal takes a model file, not --mock").c_str());
+        return 2;
+    }
+    if (c.slots > 1) std::fprintf(stderr, "[vegajet] note: --universal serves one sequence at a time; --slots %u -> 1\n", c.slots);
+
+    Session s;
+    const int rc = open("serve", c.model_path, c.tp ? c.tp : 1, c.ctx_given ? c.ctx : 0, c.hsaco_dir, s);
+    if (rc != 0) return rc;
+
+    serve::ServerOptions so;
+    so.host = c.host;
+    so.api_key = c.api_key;
+    so.port = c.port;
+    so.model_id = c.model_id.empty() ? base_name(c.model_path) : c.model_id;
+    so.context_length = c.ctx;
+    so.max_queue = c.max_queue;
+    so.parse_reasoning = c.parse_reasoning;
+    so.workers = 1;
+    serve::OpenAiServer srv(so, s.exec->generate_fn());
+    if (!srv.start(&err)) {
+        std::fprintf(stderr, "[vegajet] universal: cannot serve on %s:%u: %s\n", so.host.c_str(),
+                     static_cast<unsigned>(so.port), err.c_str());
+        return 3;
+    }
+    std::printf("[vegajet] universal server on http://%s:%u/v1 (model %s, tp=%u)\n", so.host.c_str(),
+                static_cast<unsigned>(srv.port()), so.model_id.c_str(), c.tp ? c.tp : 1);
+    std::fflush(stdout);
+    g_universal_server = &srv;
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGTERM, on_signal);
+    srv.wait();
+    g_universal_server = nullptr;
+    srv.stop();
+    return 0;
+}
+
+}  // namespace
+
+int run_universal(const std::string& cmd, const std::vector<std::string>& args) {
+    if (cmd == "serve") return run_universal_serve(args);
+    return run_universal_run(args);
+}
+
+}  // namespace vegajet::cli

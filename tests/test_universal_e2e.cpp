@@ -26,6 +26,8 @@
 #include "core/tp3_plan.hpp"
 #include "core/universal_executor.hpp"
 #include "core/vm_engine.hpp"
+#include "core/vm_weight_upload.hpp"
+#include "core/kfd_queue_memory.hpp"
 #include "core/spec_discovery.hpp"
 #include "core/vm_layer_program.hpp"
 #include "models/model_blueprints.hpp"
@@ -864,6 +866,49 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
         check(ar_seen == 0, "TP=1 has no AllReduce", tag);
     }
     // generation: greedy tokens of the reference callback, one doorbell per token per rank
+    {  // weights: every tensor uploaded inside its allocation, every GEMV bound inside an uploaded tensor
+        vegajet::vmengine::WeightStreamer ref;
+        std::string we;
+        check(ref.open(path, &we), "reference streamer opens", we);
+        for (uint32_t t = 0; t < tp; ++t) {
+            const auto& st = rep.st[t];
+            bool inside = true, bound = true, exact = true;
+            uint32_t gemvs = 0, checked = 0;
+            for (const auto& wr : st.weights) inside = inside && wr.image_bytes > 0 && wr.image_bytes <= wr.bytes;
+            std::vector<vegajet::vm::VjVmOpDesc> prog(eng->ops_per_token());
+            be->read(rep.ranks[t], st.programs, prog.data(), prog.size() * sizeof(prog[0]));
+            for (const auto& d : prog) {
+                if (!d.ptr0 || !d.rows || !d.cols) continue;
+                const vegajet::vmengine::WeightRec* hit = nullptr;
+                for (const auto& wr : st.weights)
+                    if (d.ptr0 == wr.va) hit = &wr;
+                if (!hit) continue;
+                ++gemvs;
+                bound = bound && d.ptr0 + 1 <= hit->va + hit->image_bytes && d.rows == hit->rows && d.cols == hit->cols &&
+                        (hit->scale_va == 0 || (d.ptr3 == hit->scale_va && hit->scale_va < hit->va + hit->image_bytes));
+                if (checked < 3) {  // device bytes == an independently built image of this rank's rows
+                    const auto* gi = ref.find(hit->name);
+                    uint64_t rows_all = 1;
+                    for (uint32_t k = 1; k < gi->n_dims; ++k) rows_all *= gi->ne[k];
+                    const uint64_t r0 = std::min<uint64_t>(rows_all, uint64_t(t) * hit->rows);
+                    const uint64_t r1 = std::min<uint64_t>(rows_all, r0 + hit->rows);
+                    const bool expert = hit->name.find("exps") != std::string::npos;
+                    vegajet::vmengine::TensorImage img;
+                    std::string ie;
+                    ref.image(hit->name, expert ? ex->formats().expert : ex->formats().dense, true, r0, r1, &img, &ie);
+                    const size_t n = std::min<size_t>(img.bytes.size(), vegajet::vmengine::kStagingChunk);
+                    std::vector<uint8_t> dev(n);
+                    exact = exact && img.bytes.size() == hit->image_bytes && be->read(rep.ranks[t], hit->va, dev.data(), n) &&
+                            std::memcmp(dev.data(), img.bytes.data(), n) == 0;
+                    ++checked;
+                }
+            }
+            check(st.uploaded_bytes > 0 && st.upload_chunks >= st.weights.size() && inside,
+                  "every tensor's device image is uploaded inside its allocation", tag);
+            check(gemvs > 0 && bound, "every GEMV descriptor points at an uploaded tensor's planes", tag);
+            check(checked > 0 && exact, "uploaded device bytes equal an independently repacked image", tag);
+        }
+    }
     std::vector<uint64_t> db0;
     for (const auto& k : be->state()) db0.push_back(k.doorbells);
     for (uint32_t d = 0; d < dp; ++d) {
@@ -893,8 +938,11 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
         one_db = one_db && (last->header & 0xff) == vegajet::kfd::kPacketTypeBarrierAnd;
     }
     check(one_db, "each token is one single-submit AQL batch per rank (dispatches + completion barrier, one doorbell)", tag);
-    std::printf("  vm engine %s TP=%u DP=%u: %u launches / %u ops per token, %s weights + %s hot per rank\n", tag, tp, dp, L,
-                eng->ops_per_token(), gib(double(rep.st[0].weight_bytes)).c_str(), gib(double(rep.st[0].hot_bytes)).c_str());
+    std::printf("  vm engine %s TP=%u DP=%u: %u launches / %u ops per token, %s weights + %s hot per rank, %llu B uploaded "
+                "in %llu chunks (%zu tensors)\n", tag, tp, dp, L,
+                eng->ops_per_token(), gib(double(rep.st[0].weight_bytes)).c_str(), gib(double(rep.st[0].hot_bytes)).c_str(),
+                (unsigned long long)rep.st[0].uploaded_bytes, (unsigned long long)rep.st[0].upload_chunks,
+                rep.st[0].weights.size());
 }
 
 void vm_engine() {
@@ -917,6 +965,13 @@ void vm_engine() {
     auto ex = vegajet::universal::open_executor(o, &err);
     check(!ex && (contains(err, "no GPU runtime") || contains(err, "VJ_ALLOW_GPU=1")),
           "the KFD backend refuses to open /dev/kfd in ctest", err);
+    // queue memory: ring, rptr/wptr page and kernarg ring are kernel-owned GTT BOs, never USERPTR
+    for (uint32_t extra : {0u, static_cast<uint32_t>(KFD_IOC_ALLOC_MEM_FLAGS_EXECUTABLE)}) {
+        const uint32_t f = vegajet::kfd::queue_bo_flags(extra);
+        check((f & KFD_IOC_ALLOC_MEM_FLAGS_GTT) && !vegajet::kfd::queue_flags_userptr(f),
+              "queue / pointer / kernarg BOs are GTT, zero USERPTR");
+    }
+    check(!vegajet::kfd::queue_userptr_requested(), "the legacy USERPTR queue path is off by default");
     std::remove(d.c_str());
     std::remove(m.c_str());
 }

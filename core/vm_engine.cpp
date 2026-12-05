@@ -2,6 +2,8 @@
 #include "core/vm_engine.hpp"
 
 #include "core/hot_cluster.hpp"
+#include "core/kfd_queue_memory.hpp"
+#include "core/vm_weight_upload.hpp"
 #include "ops/universal_support.hpp"
 
 #include <algorithm>
@@ -100,6 +102,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     std::vector<hotva::Candidate> cands;
     for (const auto& x : w) cands.push_back({x.name, x.bytes, x.reads});
     rep.st.assign(tp, RankState{});
+    std::unique_ptr<WeightStreamer> streamer;
     for (uint32_t t = 0; t < tp; ++t) {
         const uint32_t rank = rep.ranks[t];
         kfd::KfdArena& a = be_->arena(rank);
@@ -112,9 +115,52 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         s.hot_bytes = hp.hot_bytes;
         for (auto& x : w) {
             const auto it = hot_va.find(x.name);
-            x.va = it != hot_va.end() ? it->second : a.alloc(x.bytes, kAlign, kfd::Tier::COLD);
-            if (!x.va) return fail("rank " + std::to_string(rank) + ": the arena cannot hold " + x.name);
+            WeightRec rec;
+            rec.name = x.name;
+            rec.layer = x.layer;
+            rec.bytes = x.bytes;
+            rec.rows = x.rows;
+            rec.cols = x.cols;
+            rec.hot = it != hot_va.end();
+            rec.va = rec.hot ? it->second : a.alloc(x.bytes, kAlign, kfd::Tier::COLD);
+            if (!rec.va) return fail("rank " + std::to_string(rank) + ": the arena cannot hold " + x.name);
             s.weight_bytes += x.bytes;
+            s.weights.push_back(rec);
+        }
+        if (opt_.upload_weights) {  // disk rows -> device image -> 4 MiB double-buffered staging -> arena VA
+            if (!streamer) {
+                streamer = std::make_unique<WeightStreamer>();
+                std::string ow;
+                if (!streamer->open(ex.artifact(), &ow)) return fail("weights: " + ow);
+            }
+            for (size_t i = 0; i < w.size(); ++i) {
+                WeightRec& rec = s.weights[i];
+                const GgufTensorInfo* gi = streamer->find(rec.name);
+                if (!gi) return fail("weights: " + rec.name + " is not in the artifact");
+                uint64_t rows_all = 1;
+                for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
+                const bool projection = w[i].cols > 1;  // vectors / Other tensors were sized as FP32 (cols = 1)
+                const uint64_t r0 = projection ? std::min<uint64_t>(rows_all, uint64_t(t) * w[i].rows) : 0;
+                const uint64_t r1 = projection ? std::min<uint64_t>(rows_all, r0 + w[i].rows) : rows_all;
+                if (r1 <= r0) continue;  // this rank's row slice is empty (rows < tp)
+                const auto fmt = ex.tensors()[i].role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense;
+                TensorImage img;
+                std::string iw;
+                if (!streamer->image(rec.name, fmt, projection, r0, r1, &img, &iw)) return fail("weights: " + iw);
+                if (img.bytes.size() > rec.bytes)
+                    return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
+                                std::to_string(rec.bytes) + " B allocation");
+                const uint64_t before = streamer->stats().chunks;
+                if (!streamer->stage(img, [&](uint64_t off, const void* p, size_t n) {
+                        std::string uw;
+                        return be_->upload(rank, rec.va + off, p, n, &uw);
+                    }, &iw))
+                    return fail("weights: " + rec.name + ": " + iw);
+                rec.image_bytes = img.bytes.size();
+                if (img.plane_off.size() > 1) rec.scale_va = rec.va + img.plane_off[1];
+                s.uploaded_bytes += img.bytes.size();
+                s.upload_chunks += streamer->stats().chunks - before;
+            }
         }
         // workspace: IO block, activation ping-pong (2 x max(d_model, ff) FP32), AllReduce rx [tp][rows] + flags
         const uint64_t width = std::max<uint64_t>({m.d_model, m.dense_ff, m.moe.expert_ff, 1u});
@@ -151,14 +197,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 vm::VjVmOpDesc d{};
                 d.opcode = op;
                 d.eps = 1e-6f;
-                if (is_gemv(op)) {  // the layer's next projection, in tensor order
+                if (is_gemv(op)) {  // the layer's next projection, in tensor order, at this rank's uploaded VA
                     size_t& c = cursor[l.layer];
-                    while (c < w.size() && (w[c].layer != l.layer || w[c].cols <= 1)) ++c;
-                    if (c < w.size()) {
-                        d.ptr0 = w[c].va;
-                        d.rows = static_cast<uint32_t>(w[c].rows);
-                        d.cols = static_cast<uint32_t>(w[c].cols);
-                        if (w[c].expert) d.flags |= vm::NonTemporalWeights;
+                    const auto& ws = s.weights;
+                    while (c < ws.size() && (ws[c].layer != l.layer || ws[c].cols <= 1)) ++c;
+                    if (c < ws.size()) {
+                        d.ptr0 = ws[c].va;
+                        d.ptr3 = ws[c].scale_va;
+                        d.rows = static_cast<uint32_t>(ws[c].rows);
+                        d.cols = static_cast<uint32_t>(ws[c].cols);
+                        if (ws[c].name.find("exps") != std::string::npos) d.flags |= vm::NonTemporalWeights;
                         ++c;
                     }
                     d.ptr1 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * ping;
@@ -445,6 +493,8 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
     const char* allow = std::getenv("VJ_ALLOW_GPU");
     if (!allow || std::strcmp(allow, "1") != 0)
         return fail("refusing to open /dev/kfd: export VJ_ALLOW_GPU=1 (and hold the gpuq lease) to run on the GPUs");
+    if (kfd::queue_userptr_requested())
+        return fail("the universal engine runs only with kernel-owned GTT queue memory; unset VEGAJET_QUEUE_USERPTR");
     auto b = std::make_shared<KfdBackend>();
     std::string e;
     if (!b->dev_.init(30.5, 64, &e)) return fail("kfd init: " + e);
