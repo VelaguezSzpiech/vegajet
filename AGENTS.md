@@ -45,7 +45,7 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
 - **One scorecard:** on a multi-milestone run, no intermediate progress reports; commit each milestone on its outer
   gate and report one scorecard at the end (measured lines only, plus what was reverted and why).
 - **Hygiene:** no binary or `.hsaco` build while a GPU window is open (a running job may load it); failure logs are
-  kept whole on disk, never truncated; no voltage, memory-strap, VBIOS, DPM or clock edits (power cap <= 175 W per
+  kept whole on disk, never truncated; no voltage, memory-strap, VBIOS, DPM or clock edits (power cap <= 200 W per
   card, the x8 card stays stock, 0 UE / 0 DE).
 - **Thermal and stop rules:** HBM (TMem) soft ceiling 75 C for the harness, 80 C is the guard's hard kill. Sweep runs go
   back to back with no cooldown gaps. Every sweep window runs a 100 ms clock/power/temperature logger on the card
