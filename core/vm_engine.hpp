@@ -93,7 +93,11 @@ struct WeightRec {
 struct RankState {
     uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
     uint64_t weight_bytes = 0, hot_bytes = 0, uploaded_bytes = 0, upload_chunks = 0;
-    std::vector<WeightRec> weights;  // in artifact tensor order
+    std::vector<WeightRec> weights;  // in artifact tensor order (bookkeeping only; binding is by name)
+    uint32_t bound_gemvs = 0;        // GEMV descriptors resolved by canonical name
+    // Per-sequence device regions, zeroed at position 0 of every request (warm --sweep runs and serve requests
+    // start from the same state as a fresh process). KV / recurrent state join this list when they are allocated.
+    std::vector<std::pair<uint64_t, uint64_t>> seq_regions;  // (va, bytes)
     std::vector<uint64_t> engram_rows, engram_valid;  // per Engram layer: host-gathered rows [n_cols][hd], validity
     std::vector<kfd::TokenLaunch> launches;
     std::vector<uint8_t> kernarg_host;  // host copy of the uploaded kernargs
@@ -137,6 +141,7 @@ public:
     const std::vector<std::unique_ptr<Replica>>& replicas() const { return reps_; }
     uint32_t ops_per_token() const { return ops_; }
     const EngramHost& engram() const { return eng_; }
+    uint64_t sequence_resets() const { return resets_.load(); }
     ~VmEngine() override;
 
 private:
@@ -149,6 +154,8 @@ private:
     Options opt_;
     vmplan::TokenPlan plan_;
     EngramHost eng_;
+    std::atomic<uint64_t> resets_{0};
+    bool reset_sequence(Replica& r, std::string* why);
     std::vector<std::unique_ptr<Replica>> reps_;
     std::atomic<uint32_t> rr_{0};
     uint32_t ops_ = 0;

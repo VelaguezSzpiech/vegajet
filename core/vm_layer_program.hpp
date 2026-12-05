@@ -29,11 +29,20 @@ const char* kernel_name(Kernel k);
 // Opcodes each VM kernel dispatches (mirrors the switch in vj_universal_vm.hip).
 const std::vector<vm::Opcode>& kernel_opcodes(Kernel k);
 bool kernel_runs(Kernel k, vm::Opcode op);
+inline bool is_gemv_op(uint32_t op) {
+    return op == vm::GemvQ4A8 || op == vm::GemvQ8Dp4a || op == vm::GemvQ4Dot8 || op == vm::GemvQ3Dot8 ||
+           op == vm::GemvQ2Dot8 || op == vm::GemvIqPacked || op == vm::GemvF32;
+}
 
 struct Launch {
     Kernel kernel = Kernel::Attn;
     int32_t layer = -1;              // -1: embedding / head
     std::vector<vm::Opcode> ops;     // in program order, GridBarrier between dependent phases
+    // Parallel to ops: the canonical tensor each GEMV reads ("" for every other op). Layer-relative
+    // ("attn_q.weight" = blk.<layer>.attn_q.weight) unless it starts with '/' (global); '|' separates accepted
+    // alternatives, a trailing '?' marks an optional tensor (absent: the op is bound to nothing and does no work).
+    // The engine binds by these names only, never by GGUF tensor order.
+    std::vector<std::string> roles;
     uint32_t barriers() const;
 };
 

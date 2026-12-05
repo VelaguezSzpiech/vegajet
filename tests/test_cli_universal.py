@@ -203,6 +203,14 @@ def main(argv):
         check("no hardware profile" not in res.stderr, "the pinned profile settled the budget (the gate was reached)",
               res.stderr.strip())
 
+        # --sweep is parsed and range-checked before any engine work; on this host it still ends at the KFD refusal.
+        bad = run("run", "--universal", "-m", str(model), "-p", "hi", "--sweep", "0")
+        check(bad.returncode == 2, "run --universal --sweep 0 is a usage error (exit 2)", bad.stderr.strip())
+        sw = run("run", "--universal", "-m", str(model), "-p", "hi", "-n", "2", "--sweep", "3")
+        check(sw.returncode == 3, "run --universal --sweep 3 reaches the engine and exits 3 without a GPU",
+              "exit %d: %s" % (sw.returncode, sw.stderr.strip()))
+        check("--sweep" in helped.stdout, "run --universal --help documents --sweep")
+
     if failures:
         for f in failures:
             print("FAIL %s" % f)

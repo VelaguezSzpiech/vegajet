@@ -5,11 +5,13 @@
 #include "core/host_tiering.hpp"
 #include "core/hot_cluster.hpp"
 #include "core/kfd_queue_memory.hpp"
+#include "core/sharder.hpp"
 #include "core/vm_weight_upload.hpp"
 #include "ops/kernels/vj_vm_engram.hpp"
 #include "ops/universal_support.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <set>
 #include <cstdlib>
 #include <cstring>
@@ -20,10 +22,7 @@ namespace {
 
 constexpr uint64_t kAlign = 256;
 
-bool is_gemv(uint32_t op) {
-    return op == vm::GemvQ4A8 || op == vm::GemvQ8Dp4a || op == vm::GemvQ4Dot8 || op == vm::GemvQ3Dot8 ||
-           op == vm::GemvQ2Dot8 || op == vm::GemvIqPacked || op == vm::GemvF32;
-}
+bool is_gemv(uint32_t op) { return vmplan::is_gemv_op(op); }
 
 // "blk.<L>." prefix -> L, else -1
 int32_t layer_of(const std::string& n) {
@@ -39,6 +38,8 @@ struct Weight {
     double reads;
     uint64_t va = 0;
     bool host = false;
+    uint64_t experts = 1, per = 0;     // projections: experts in the tensor, rows per expert
+    std::vector<shard::Range> split;   // per rank: [begin, end) of each expert's rows, 32-row units
 };
 
 }  // namespace
@@ -83,12 +84,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     const uint32_t tp = opt_.tp;
     const ops::ModelDesc& m = ex.model();
     const double expert_reads = m.moe.n_experts ? double(m.moe.top_k) / double(m.moe.n_experts) : 0.0;
-    // the rank's shard: every projection row-split 1/tp (rounded up), vectors replicated
+    // the rank's shard: every projection row-split in 32-row units (shard::split_rows; 512 rows -> 256/256 at TP=2,
+    // 192/160/160 at TP=3), a routed-expert tensor per expert (each rank holds the same FF-row slice of every
+    // expert, never a run of whole experts), vectors replicated
     std::vector<Weight> w;
     std::set<std::string> host_tables;
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
-        Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0};
+        Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0, 0, false, 1, 0, {}};
         if (host_tables.count(t.name)) {  // n-gram tables stay host-mapped; rows are gathered per token
             x.host = true;
             w.push_back(x);
@@ -104,7 +107,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             x.expert = t.role == quant::TensorRole::RoutedMoE;
             const auto fmt = x.expert ? ex.formats().expert : ex.formats().dense;
             x.cols = t.shape[0];
-            x.rows = (t.shape[1] + tp - 1) / tp;
+            x.experts = x.expert && m.moe.n_experts && t.shape[1] % m.moe.n_experts == 0 ? m.moe.n_experts : 1;
+            x.per = t.shape[1] / x.experts;
+            x.split = shard::split_rows(x.per, std::vector<double>(tp, 1.0), shard::kRowUnit);
+            if (x.split.size() != tp) return fail(x.name + ": row split does not cover " + std::to_string(tp) + " ranks");
+            uint64_t widest = 0;
+            for (const auto& r : x.split) widest = std::max(widest, r.size());
+            x.rows = widest * x.experts;  // allocation bound: the widest rank's slice of every expert
             x.bytes = universal::tensor_bytes(fmt, t.disk_type, x.rows, x.cols);
             if (x.expert) x.reads = expert_reads;
             if (t.name == "token_embd.weight") x.reads = 1.0 / double(std::max<uint64_t>(1, t.shape[1]));
@@ -133,7 +142,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             rec.name = x.name;
             rec.layer = x.layer;
             rec.bytes = x.bytes;
-            rec.rows = x.rows;
+            rec.rows = x.split.empty() ? x.rows : x.split[t].size() * x.experts;  // this rank's exact slice
             rec.cols = x.cols;
             rec.hot = it != hot_va.end();
             if (x.host) {  // host-mapped table: no device allocation
@@ -159,13 +168,29 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 uint64_t rows_all = 1;
                 for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
                 const bool projection = w[i].cols > 1;  // vectors / Other tensors were sized as FP32 (cols = 1)
-                const uint64_t r0 = projection ? std::min<uint64_t>(rows_all, uint64_t(t) * w[i].rows) : 0;
-                const uint64_t r1 = projection ? std::min<uint64_t>(rows_all, r0 + w[i].rows) : rows_all;
-                if (r1 <= r0) continue;  // this rank's row slice is empty (rows < tp)
                 const auto fmt = ex.tensors()[i].role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense;
                 TensorImage img;
                 std::string iw;
-                if (!streamer->image(rec.name, fmt, projection, r0, r1, &img, &iw)) return fail("weights: " + iw);
+                if (!projection) {
+                    if (!streamer->image(rec.name, fmt, false, 0, rows_all, &img, &iw)) return fail("weights: " + iw);
+                } else {
+                    const shard::Range r = w[i].split[t];
+                    if (r.size() == 0) continue;  // this rank's row slice is empty (rows < 32 x rank)
+                    // one image per expert slice, concatenated plane by plane: at TP=1 this is the whole-tensor image
+                    std::vector<TensorImage> parts(w[i].experts);
+                    for (uint64_t e = 0; e < w[i].experts; ++e)
+                        if (!streamer->image(rec.name, fmt, true, e * w[i].per + r.begin, e * w[i].per + r.end, &parts[e], &iw))
+                            return fail("weights: " + iw);
+                    const size_t planes = parts[0].plane_off.empty() ? 1 : parts[0].plane_off.size();
+                    for (size_t pl = 0; pl < planes; ++pl) {
+                        img.plane_off.push_back(img.bytes.size());
+                        for (const auto& part : parts) {
+                            const uint64_t b = part.plane_off.empty() ? 0 : part.plane_off[pl];
+                            const uint64_t e = pl + 1 < planes ? part.plane_off[pl + 1] : part.bytes.size();
+                            img.bytes.insert(img.bytes.end(), part.bytes.begin() + long(b), part.bytes.begin() + long(e));
+                        }
+                    }
+                }
                 if (img.bytes.size() > rec.bytes)
                     return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
                                 std::to_string(rec.bytes) + " B allocation");
@@ -195,10 +220,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 return fail("rank " + std::to_string(rank) + ": peer mapping failed: " + sw);
         }
         if (!s.io || !s.act) return fail("rank " + std::to_string(rank) + ": no room for the workspace");
+        s.seq_regions.push_back({s.act, 2 * width * 4});
         for (size_t e = 0; eng_.on && e < eng_.layers.size(); ++e) {  // per-token Engram inputs, written by the host
             s.engram_rows.push_back(a.alloc(uint64_t(eng_.n_cols) * eng_.head_dim * 4, kAlign, kfd::Tier::HOT));
             s.engram_valid.push_back(a.alloc(uint64_t(eng_.n_cols) * 4, kAlign, kfd::Tier::HOT));
             if (!s.engram_rows.back() || !s.engram_valid.back()) return fail("no room for the Engram inputs");
+            s.seq_regions.push_back({s.engram_rows.back(), uint64_t(eng_.n_cols) * eng_.head_dim * 4});
+            s.seq_regions.push_back({s.engram_valid.back(), uint64_t(eng_.n_cols) * 4});
         }
         IoBlock io;
         std::string uw;
@@ -213,11 +241,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         std::vector<vmar::ArTileDesc> ars;
         std::vector<vm::EngramDesc> engs;
         std::vector<std::pair<uint32_t, uint32_t>> range;  // per launch: first op, count
-        std::map<int32_t, size_t> cursor;                   // next weight of each layer for GEMV binding
+        uint32_t bound_gemvs = 0;
+        std::map<std::string, size_t> by_name;  // canonical name -> this rank's weight record
+        for (size_t i = 0; i < s.weights.size(); ++i) by_name[s.weights[i].name] = i;
         uint32_t barrier_slot = 0;
         for (const auto& l : plan_.launches) {
             range.push_back({static_cast<uint32_t>(prog.size()), static_cast<uint32_t>(l.ops.size())});
             uint32_t ping = 0;
+            if (l.roles.size() != l.ops.size()) return fail("token plan without tensor roles");
             // Engram launch: one descriptor bound to the layer's Engram tensors and this rank's per-token inputs
             int32_t eng_idx = -1;
             const WeightRec* eng_kv = nullptr;
@@ -255,7 +286,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 eng_idx = static_cast<int32_t>(engs.size());
                 engs.push_back(ed);
             }
-            for (vm::Opcode op : l.ops) {
+            for (size_t oi = 0; oi < l.ops.size(); ++oi) {
+                const vm::Opcode op = l.ops[oi];
+                const std::string& op_role = l.roles[oi];
                 vm::VjVmOpDesc d{};
                 d.opcode = op;
                 d.eps = 1e-6f;
@@ -275,17 +308,50 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     prog.push_back(d);
                     continue;
                 }
-                if (is_gemv(op)) {  // the layer's next projection, in tensor order, at this rank's uploaded VA
-                    size_t& c = cursor[l.layer];
-                    const auto& ws = s.weights;
-                    while (c < ws.size() && (ws[c].layer != l.layer || ws[c].cols <= 1)) ++c;
-                    if (c < ws.size()) {
-                        d.ptr0 = ws[c].va;
-                        d.ptr3 = ws[c].scale_va;
-                        d.rows = static_cast<uint32_t>(ws[c].rows);
-                        d.cols = static_cast<uint32_t>(ws[c].cols);
-                        if (ws[c].name.find("exps") != std::string::npos) d.flags |= vm::NonTemporalWeights;
-                        ++c;
+                if (is_gemv(op)) {  // the tensor the plan names for this op, by canonical name; never file order
+                    const std::string& role = op_role;
+                    const WeightRec* w = nullptr;
+                    std::string tried;
+                    bool optional = false;
+                    size_t at = 0;
+                    while (at <= role.size() && !w) {  // '|'-separated alternatives, trailing '?' = optional
+                        size_t bar = role.find('|', at);
+                        if (bar == std::string::npos) bar = role.size();
+                        std::string alt = role.substr(at, bar - at);
+                        at = bar + 1;
+                        if (!alt.empty() && alt.back() == '?') {
+                            optional = true;
+                            alt.pop_back();
+                        }
+                        const std::string full =
+                            alt.empty() ? std::string() : alt[0] == '/' ? alt.substr(1) : "blk." + std::to_string(l.layer) + "." + alt;
+                        if (full.empty()) continue;
+                        tried += (tried.empty() ? "" : " | ") + full;
+                        const auto it = by_name.find(full);
+                        if (it != by_name.end()) w = &s.weights[it->second];
+                    }
+                    if (!w && !optional)
+                        return fail("layer " + std::to_string(l.layer) + ": the plan reads " + tried +
+                                    ", which the artifact does not carry");
+                    if (w) {
+                        // shape: the reduction width must be the blueprint's ne[0]; the VA must lie in the allocation
+                        const blueprint::TensorSpec* spec = nullptr;
+                        for (const auto& ts : ex.description().tensors)
+                            if (ts.name == w->name) spec = &ts;
+                        bool shape_ok = spec != nullptr;
+                        if (spec) {
+                            shape_ok = false;
+                            for (const auto& sh : spec->shapes) shape_ok = shape_ok || sh.empty() || sh[0] == 0 || sh[0] == w->cols;
+                        }
+                        if (!shape_ok || w->cols <= 1 || w->va == 0 || w->image_bytes > w->bytes)
+                            return fail(w->name + ": shape / VA bounds do not match the blueprint (" +
+                                        std::to_string(w->cols) + " cols)");
+                        d.ptr0 = w->va;
+                        d.ptr3 = w->scale_va;
+                        d.rows = static_cast<uint32_t>(w->rows);
+                        d.cols = static_cast<uint32_t>(w->cols);
+                        if (w->name.find("exps") != std::string::npos) d.flags |= vm::NonTemporalWeights;
+                        ++bound_gemvs;
                     }
                     d.ptr1 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * ping;
                     d.ptr2 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * (ping ^ 1u);
@@ -351,6 +417,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             s.launches.push_back({ko, s.kernargs + i * kKernargBytes, opt_.workgroups * 256u, 256, 0});
         }
         s.kernarg_host = ka;
+        s.bound_gemvs = bound_gemvs;
         if (!be_->upload(rank, s.programs, prog.data(), prog.size() * sizeof(vm::VjVmOpDesc), &uw) ||
             !be_->upload(rank, s.kernargs, ka.data(), ka.size(), &uw) ||
             (!ars.empty() && !be_->upload(rank, ar_va, ars.data(), ars.size() * sizeof(vmar::ArTileDesc), &uw)))
@@ -439,9 +506,20 @@ bool VmEngine::engram_step(Replica& r, int32_t tok, uint32_t pos, std::string* w
     return true;
 }
 
+bool VmEngine::reset_sequence(Replica& r, std::string* why) {
+    r.history.clear();
+    for (size_t t = 0; t < r.ranks.size(); ++t)
+        for (const auto& [va, bytes] : r.st[t].seq_regions) {
+            const std::vector<uint8_t> zero(bytes, 0);
+            if (!be_->upload(r.ranks[t], va, zero.data(), zero.size(), why)) return false;
+        }
+    resets_.fetch_add(1);
+    return true;
+}
+
 bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why) {
+    if (pos == 0 && !reset_sequence(r, why)) return false;
     if (eng_.on) {
-        if (pos == 0) r.history.clear();
         if (!engram_step(r, tok, pos, why)) return false;
         r.history.push_back(tok);
     }
@@ -477,12 +555,20 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     int32_t next = -1;
     std::string why;
     uint32_t pos = 0;
+    const auto t0 = std::chrono::steady_clock::now();
     for (int32_t t : prompt)  // prefill as decode steps (the batched prefill path is a separate planner)
         if (!step(r, t, pos++, &next, &why)) {
             res.finish = serve::FinishReason::Error;
             res.error = why;
             return res;
         }
+    const auto t1 = std::chrono::steady_clock::now();
+    res.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    struct DecodeClock {  // decode_ms on every exit path below
+        serve::GenerateResult& r;
+        std::chrono::steady_clock::time_point t;
+        ~DecodeClock() { r.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
+    } clock{res, t1};
     res.finish = serve::FinishReason::Length;
     for (int32_t i = 0; i < req.max_tokens; ++i) {
         if (next == opt_.eos) {

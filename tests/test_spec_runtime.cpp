@@ -144,6 +144,11 @@ std::vector<int32_t> prompt() {
 }  // namespace
 
 int main() {
+    {  // dead-end guards: EVICT is opt-in (a live --sweep must prove a net win first); shared / multi-hit experts
+       // are never streamed (blanket glc=1 slc=1 regressed +10 ms), single-use decode experts are
+        const spec::RuntimeConfig def;
+        check(def.evict.max_unique_total == 0 && def.evict.max_unique_per_layer == 0, "EVICT is off by default (opt-in)");
+    }
     const auto ref = greedy(prompt(), 600);
     // 1. suffix-only cascade (no neural drafter: the qwen4exp case)
     {

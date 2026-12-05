@@ -87,6 +87,30 @@ bool gdn_chrono(const GdnBatch& b, GdnVerify* out, std::string* err = nullptr);
 // (b) TreeWY: all n outputs and all n prefix states in one chunk evaluation (n <= kGdnTreeWyMaxTokens).
 bool gdn_tree_wy(const GdnBatch& b, GdnVerify* out, std::string* err = nullptr);
 
+// ---- Single-write verify + recompute-on-reject: the runtime's GDN verify path (TreeWY above stays as a
+// reference). One pass reads S0 once, steps the batch chronologically in scratch (the registers of a GPU
+// kernel), emits every output, and keeps only the final state S_n: one state write per verify. Committing
+// a == n takes S_n as is; a < n replays a steps from S0 with the recorded per-token inputs (q, k, v, g, beta
+// -- the batch itself). Both paths use gdn_chrono's step verbatim, so every output and every committed state
+// is bit-identical to the chronological FP32 pass for any accepted length (no reassociation, unlike
+// TreeWY a >= 2). Widths up to kGdnSingleWriteMaxTokens (root + 16 drafts, M = 5..16).
+// Recorded inputs are kept in FP32: compacting them to FP16 would break the bit-exact contract unless the
+// forward pass consumes the same FP16 values.
+constexpr uint32_t kGdnSingleWriteMaxTokens = 17;
+
+struct GdnSingleWrite {
+    uint32_t dk = 0, dv = 0, n = 0;
+    std::vector<float> out;     // n*dv
+    std::vector<float> s_full;  // dk*dv, state after all n tokens (the single write)
+    uint32_t state_writes = 0;  // state writes the verify pass made (1)
+};
+
+bool gdn_single_write_verify(const GdnBatch& b, GdnSingleWrite* out, std::string* err = nullptr);
+// State after accepting a tokens. a == n: S_n, no recompute. a < n: replay of a steps from b.s0 (replayed
+// steps reported in *replayed). False when a > n or the batch / record disagree; dst untouched then.
+bool gdn_single_write_commit(const GdnBatch& b, const GdnSingleWrite& r, uint32_t a, std::vector<float>* dst,
+                             uint32_t* replayed = nullptr);
+
 // Commit/rollback primitive: copies the state after accepting a tokens into dst (dk*dv floats). a == 0
 // yields S0 unchanged, byte for byte. False when a > n or the result is malformed; dst is left untouched.
 bool gdn_commit_prefix(const GdnVerify& r, uint32_t a, std::vector<float>* dst);

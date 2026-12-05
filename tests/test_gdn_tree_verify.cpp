@@ -245,6 +245,35 @@ void reject_paths() {
                 kGdnTreeWyMaxTokens);
 }
 
+// Single-write verify: outputs and every committed prefix bit-identical to the chronological pass, one state
+// write per verify, replay only on a partial accept, for M = 5..16 drafts (n = M + 1 tokens).
+void single_write() {
+    uint32_t cases = 0;
+    for (uint32_t dim : {64u, 128u})
+        for (uint32_t m = 5; m <= 16; ++m) {
+            const uint32_t n = m + 1;
+            const GdnBatch b = make_batch(dim, dim, n, float(1.0 / std::sqrt(double(dim))), 0x5E1Full + dim * 64u + m);
+            GdnVerify ref;
+            GdnSingleWrite sw;
+            VJ_CHECK(gdn_chrono(b, &ref));
+            VJ_CHECK(gdn_single_write_verify(b, &sw));
+            VJ_CHECK(sw.state_writes == 1);
+            VJ_CHECK(std::memcmp(sw.out.data(), ref.out.data(), ref.out.size() * 4) == 0);
+            for (uint32_t a = 0; a <= n; ++a) {
+                std::vector<float> st;
+                uint32_t rp = 99;
+                VJ_CHECK(gdn_single_write_commit(b, sw, a, &st, &rp));
+                VJ_CHECK(rp == (a == n ? 0u : a));
+                VJ_CHECK(std::memcmp(st.data(), ref.state(a), ref.stride() * 4) == 0);
+            }
+            ++cases;
+        }
+    GdnSingleWrite sw;
+    VJ_CHECK(!gdn_single_write_verify(make_batch(8, 8, kGdnSingleWriteMaxTokens + 1, 1.0f, 3), &sw));
+    std::printf("[gdn_single_write] %u cases (M = 5..16, dk = dv in {64, 128}): outputs and every prefix a = 0..M+1 "
+                "bit-exact vs chronological FP32, 1 state write per verify, replay a steps on reject\n", cases);
+}
+
 }  // namespace
 
 int main() {
@@ -257,6 +286,7 @@ int main() {
         }
     }
     reject_paths();
+    single_write();
     std::printf("PASS test_gdn_tree_verify: chronological vs TreeWY, bit-exact a<=1, WY algebra, "
                 "rollback isolation, commit/continue\n");
     return 0;

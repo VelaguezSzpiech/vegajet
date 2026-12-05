@@ -257,6 +257,7 @@ generated ids are printed as the bytes they stand for.
 | `-m FILE`, `--model FILE` | `run` only: the GGUF to run (the first positional argument also works). |
 | `-p TEXT`, `--prompt TEXT` | `run` only: the prompt, rendered as a single user turn. Required. |
 | `-n N`, `--n-predict N` | `run` only: tokens to decode, 1..4096 (default 16). |
+| `--sweep N` | `run` only: N runs of the same prompt in one process, 1..64. Weights are loaded and uploaded once; per-sequence device state is re-zeroed at the start of every run. Prints the load time once, then per run the prefill / decode times and ms per token, and whether the tokens equal run 0's. Exit 0 only when every run is token-identical to run 0. |
 
 Data-parallel width is 1 on this path: one process serves one replica, so there is no `--dp` flag. `serve --universal`
 serves one sequence at a time and reports `--slots > 1` as reduced to 1.

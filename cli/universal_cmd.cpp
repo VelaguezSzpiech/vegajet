@@ -26,6 +26,7 @@
 #include "core/universal_executor.hpp"
 #include "core/vm_engine.hpp"
 
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -66,7 +67,7 @@ bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
 void print_run_usage(std::FILE* f) {
     std::fprintf(f,
                  "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--ctx T]\n"
-                 "                          [--hsaco-dir DIR]\n"
+                 "                          [--hsaco-dir DIR] [--sweep N]\n"
                  "  --universal  attach the universal VM engine through open_executor instead of the\n"
                  "               per-architecture engine registry; the artifact decides the model\n"
                  "  -m, --model FILE   GGUF to run (also accepted as the first positional argument)\n"
@@ -75,6 +76,8 @@ void print_run_usage(std::FILE* f) {
                  "  --tp N             tensor-parallel ranks (default 1)\n"
                  "  --ctx T            context length to plan for (0 = the artifact's own default)\n"
                  "  --hsaco-dir DIR    code-object directory (default: VEGAJET_HSACO_DIR)\n"
+                 "  --sweep N          N runs of the prompt in one process (weights loaded once, sequence state\n"
+                 "                     re-zeroed per run); per-run stage times and token identity vs run 0\n"
                  "  Exit codes: 0 ok, 1 artifact / tokenizer unreadable or refused, 2 usage error,\n"
                  "              3 the VM engine could not attach or generation failed.\n");
 }
@@ -144,7 +147,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 // ---- run ----------------------------------------------------------------------------------------------------
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco;
-    uint32_t tp = 1, ctx = 0, n_predict = 16;
+    uint32_t tp = 1, ctx = 0, n_predict = 16, sweep = 0;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
@@ -182,6 +185,13 @@ int run_universal_run(const std::vector<std::string>& args) {
                 return 2;
             }
             ctx = static_cast<uint32_t>(n);
+        } else if (a == "--sweep") {
+            v = next();
+            if (!parse_uint(v, 1, 64, n)) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: --sweep takes 1..64").c_str());
+                return 2;
+            }
+            sweep = static_cast<uint32_t>(n);
         } else if (a == "--hsaco-dir") {
             hsaco = next();
             if (hsaco.empty()) {
@@ -211,8 +221,11 @@ int run_universal_run(const std::vector<std::string>& args) {
     }
 
     Session s;
+    const auto t_open = std::chrono::steady_clock::now();
     const int rc = open("run", artifact, tp, ctx, hsaco, s);
     if (rc != 0) return rc;
+    const double open_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_open).count();
 
     serve::GenerateRequest rq;
     rq.model = base_name(artifact);
@@ -221,6 +234,35 @@ int run_universal_run(const std::vector<std::string>& args) {
     turn.role = "user";
     turn.content = prompt;
     rq.messages.push_back(std::move(turn));
+
+    if (sweep > 0) {  // warm sweep: one load, N runs, coarse stage times, token identity vs run 0
+        std::fprintf(stderr, "[vegajet] sweep: load + upload %.1f ms (once)\n", open_ms);
+        std::string first;
+        uint32_t same = 0;
+        for (uint32_t run = 0; run < sweep; ++run) {
+            std::string text;
+            const auto t0 = std::chrono::steady_clock::now();
+            const serve::GenerateResult r = s.exec->generate_fn()(rq, [&text](std::string_view piece) {
+                text.append(piece.data(), piece.size());
+                return true;
+            });
+            const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (!r.error.empty()) {
+                std::fprintf(stderr, "[vegajet] sweep run %u: %s\n", run, r.error.c_str());
+                return 3;
+            }
+            if (run == 0) first = text;
+            const bool ident = text == first;
+            same += ident;
+            std::fprintf(stderr,
+                         "[vegajet] sweep run %u: %u prompt + %u generated, wall %.1f ms (prefill %.1f, decode %.1f, "
+                         "%.2f ms/token), tokens %s run 0\n",
+                         run, r.prompt_tokens, r.completion_tokens, wall, r.prefill_ms, r.decode_ms,
+                         r.completion_tokens ? r.decode_ms / r.completion_tokens : 0.0, ident ? "==" : "!=");
+        }
+        std::fprintf(stderr, "[vegajet] sweep: %u/%u runs token-identical to run 0\n", same, sweep);
+        return same == sweep ? 0 : 3;
+    }
 
     uint64_t printed = 0;
     const serve::GenerateResult res = s.exec->generate_fn()(rq, [&printed](std::string_view piece) {

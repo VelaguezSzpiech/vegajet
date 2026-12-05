@@ -37,6 +37,8 @@
 #include <unistd.h>
 
 #include <cmath>
+#include <random>
+#include <functional>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -910,9 +912,17 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                     const auto* gi = ref.find(hit->name);
                     uint64_t rows_all = 1;
                     for (uint32_t k = 1; k < gi->n_dims; ++k) rows_all *= gi->ne[k];
-                    const uint64_t r0 = std::min<uint64_t>(rows_all, uint64_t(t) * hit->rows);
-                    const uint64_t r1 = std::min<uint64_t>(rows_all, r0 + hit->rows);
+                    // independent 32-row-unit split: units / tp each, the remainder to the first ranks
                     const bool expert = hit->name.find("exps") != std::string::npos;
+                    const uint64_t n_exp = expert ? gi->ne[2] : 1, per = rows_all / n_exp, units = (per + 31) / 32;
+                    uint64_t u0 = 0;
+                    for (uint32_t k = 0; k < t; ++k) u0 += units / tp + (k < units % tp);
+                    const uint64_t u1 = u0 + units / tp + (t < units % tp);
+                    const uint64_t r0 = std::min<uint64_t>(per, u0 * 32), r1 = std::min<uint64_t>(per, u1 * 32);
+                    if (expert && tp > 1) {  // per-expert slices: rows = slice x experts; contents in the e2e expert check
+                        exact = exact && hit->rows == (r1 - r0) * n_exp;
+                        continue;
+                    }
                     vegajet::vmengine::TensorImage img;
                     std::string ie;
                     ref.image(hit->name, expert ? ex->formats().expert : ex->formats().dense, true, r0, r1, &img, &ie);
@@ -958,6 +968,13 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
         one_db = one_db && (last->header & 0xff) == vegajet::kfd::kPacketTypeBarrierAnd;
     }
     check(one_db, "each token is one single-submit AQL batch per rank (dispatches + completion barrier, one doorbell)", tag);
+    check(eng->sequence_resets() == dp, "every request re-zeroes its sequence state at position 0 (warm --sweep / serve)", tag);
+    {
+        bool zeroed = true;
+        for (uint32_t t = 0; t < tp; ++t)
+            for (const auto& [va, bytes] : rep.st[t].seq_regions) zeroed = zeroed && bytes > 0 && va != 0;
+        check(zeroed && !rep.st[0].seq_regions.empty(), "per-sequence regions are registered on every rank", tag);
+    }
     if (eng->engram().on) {  // hy_v4_flash: the host gathered the hashed rows of the last token and every rank holds them
         const auto& g = eng->engram();
         vegajet::vmengine::WeightStreamer ref;
@@ -997,60 +1014,18 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                 rep.st[0].weights.size());
 }
 
-// A small hy_v4_flash with the real tensor map (taken from the blueprint itself), a real Engram hash (token map,
-// multipliers, per-layer primes / offsets) and a non-zero F32 n-gram table, small enough to upload and run.
-std::string small_hy4(const std::string& tag) {
-    const auto meta = [](vjtest::GgufWriter& w) {
-        const std::string a = "hy_v4_flash.";
-        w.kv_str("general.architecture", "hy_v4_flash");
-        w.kv_str("tokenizer.ggml.model", "gpt2");
-        w.kv_str("tokenizer.ggml.pre", "hy_v4");
-        w.kv_u32(a + "embedding_length", 64);
-        w.kv_u32(a + "block_count", 4);
-        w.kv_arr_i32(a + "attention.head_count", {4, 4, 8, 8});
-        w.kv_u32(a + "attention.head_count_kv", 1);
-        w.kv_u32(a + "attention.q_lora_rank", 32);
-        w.kv_u32(a + "attention.kv_lora_rank", 32);
-        w.kv_u32(a + "rope.dimension_count", 32);
-        w.kv_u32(a + "attention.key_length_mla", 64);
-        w.kv_u32(a + "attention.value_length_mla", 32);
-        w.kv_u32(a + "attention.sliding_window", 128);
-        w.kv_arr_i32(a + "attention.sliding_window_pattern", {0, 1, 1, 0});
-        w.kv_arr_i32(a + "attention.indexer.types", {1, 0, 0, 1});
-        w.kv_u32(a + "attention.indexer.head_count", 2);
-        w.kv_u32(a + "attention.indexer.key_length", 32);
-        w.kv_u32(a + "attention.indexer.top_k", 64);
-        w.kv_u32(a + "attention.indexer.kpool", 4);
-        w.kv_bool(a + "attention.indexer.kpool_select_tail", true);
-        w.kv_u32(a + "expert_count", 8);
-        w.kv_u32(a + "expert_used_count", 2);
-        w.kv_u32(a + "expert_feed_forward_length", 32);
-        w.kv_u32(a + "expert_latent_length", 32);
-        w.kv_u32(a + "expert_shared_count", 1);
-        w.kv_u32(a + "leading_dense_block_count", 1);
-        w.kv_u32(a + "feed_forward_length", 96);
-        w.kv_u32(a + "hyper_connection.count", 4);
-        w.kv_arr_i32(a + "ple.layers", {1, 3});
-        w.kv_u32(a + "ple.ngram_size", 3);
-        w.kv_u32(a + "ple.heads_per_ngram", 2);
-        w.kv_u32(a + "embedding_length_per_layer_input", 32);
-        const std::vector<int32_t> primes = {11, 13, 17, 19, 23, 29, 31, 37};  // 2 layers x 4 lookups
-        std::vector<int32_t> offs;
-        int32_t o = 0;
-        for (int32_t p : primes) {
-            offs.push_back(o);
-            o += p;
-        }
-        w.kv_arr_i32(a + "ple.head_vocab_sizes", primes);
-        w.kv_arr_i32(a + "ple.head_offsets", offs);
-        w.kv_arr_u64(a + "ple.layer_multipliers", {81853575799317ull, 39690085502883ull, 24229915018165ull,
-                                                     19457948045719ull, 44729556510419ull, 84779352922315ull});
-        w.kv_u32(a + "engram.pad_token_id", 5);
-        std::vector<int32_t> map;
-        for (int32_t t = 0; t < 120; ++t) map.push_back((t * 37) % 101);  // tokens 120..127 are outside the map (dead)
-        w.kv_arr_i32(a + "engram.token_map", map);
-    };
-    // describe from the metadata (+ the two vocab tensors common() needs) to get the blueprint's own tensor map
+// Small models built from a blueprint's own tensor map: `meta` writes the metadata, describe() lists the tensors,
+// every tensor gets deterministic non-zero content keyed by its name (never by its position), and `order` writes
+// them in blueprint order (0), reversed (1) or a fixed shuffle (2). Re-exported GGUFs differ exactly like this.
+using MetaFn = std::function<void(vjtest::GgufWriter&)>;
+
+uint64_t name_hash(const std::string& n) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : n) h = (h ^ c) * 1099511628211ull;
+    return h;
+}
+
+std::string small_model(const std::string& tag, const char* arch, const MetaFn& meta, uint32_t order) {
     vjtest::GgufWriter probe;
     meta(probe);
     probe.tensor("token_embd.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
@@ -1061,18 +1036,25 @@ std::string small_hy4(const std::string& tag) {
     bp::Description d;
     const bool ok = f.open(pp) && bp::describe(f, d, &err);
     std::remove(pp.c_str());
-    check(ok, "the small hy_v4_flash metadata describes", err);
+    check(ok, "the small blueprint model metadata describes", std::string(arch) + ": " + err);
+    std::vector<bp::TensorSpec> specs = d.tensors;
+    if (order == 1) std::reverse(specs.begin(), specs.end());
+    if (order == 2) {
+        std::mt19937 rng(0x5eed1234u);
+        for (size_t i = specs.size(); i > 1; --i) std::swap(specs[i - 1], specs[rng() % i]);  // own Fisher-Yates
+    }
     vjtest::GgufWriter w;
     meta(w);
-    const uint32_t hc = d.dims.hc_streams;
-    for (const auto& t : d.tensors) {
+    const uint32_t hc = d.dims.hc_streams, dm = d.dims.d_model;
+    for (const auto& t : specs) {
         std::vector<uint64_t> ne = t.shapes.front();
-        if (t.name.find("engram_kv.weight") != std::string::npos) ne[1] = uint64_t(hc + 1) * 64;
+        if (t.name.find("engram_kv.weight") != std::string::npos) ne[1] = uint64_t(hc + 1) * dm;
         if (t.name.find("engram_kv_b.weight") != std::string::npos) ne[1] = hc + 1;
         for (auto& x : ne)
             if (x == 0) x = 1;
         uint64_t n = 1;
         for (uint64_t x : ne) n *= x;
+        const uint64_t seed = name_hash(t.name);
         const bool f32 = ne.size() < 2 || ne[0] % 32 != 0 || t.name.find("engram_") != std::string::npos ||
                          t.name.find("ape") != std::string::npos || t.name.find("norm") != std::string::npos ||
                          t.name.find("_hc_") != std::string::npos || t.name.find("hc_") == 0 ||
@@ -1080,25 +1062,331 @@ std::string small_hy4(const std::string& tag) {
         const bool keep_q8 = t.name.find("engram_kv.weight") != std::string::npos;
         if (f32 && !keep_q8) {
             std::vector<uint8_t> data(n * 4);
-            for (uint64_t i = 0; i < n; ++i) {  // deterministic non-zero values (the table rows are checked by content)
-                const float v = 0.001f * float((i * 2654435761ull + t.name.size()) % 2001) - 1.0f;
+            for (uint64_t i = 0; i < n; ++i) {
+                const float v = 0.001f * float((i * 2654435761ull + seed) % 2001) - 1.0f;
                 std::memcpy(&data[i * 4], &v, 4);
             }
             w.tensor(t.name, ne, kF32, data);
-        } else {
+        } else {  // Q8_0: scale 1/16 (f16 0x2C00), int8 values from the name hash
             uint64_t rows = 1;
             for (size_t i = 1; i < ne.size(); ++i) rows *= ne[i];
-            w.tensor(t.name, ne, kQ8_0, std::vector<uint8_t>(vegajet::ggml_row_bytes(kQ8_0, ne[0]) * rows, 0));
+            std::vector<uint8_t> data(vegajet::ggml_row_bytes(kQ8_0, ne[0]) * rows);
+            for (size_t blk = 0; blk * 34 < data.size(); ++blk) {
+                data[blk * 34] = 0x00;
+                data[blk * 34 + 1] = 0x2C;
+                for (size_t j = 0; j < 32; ++j)
+                    data[blk * 34 + 2 + j] = static_cast<uint8_t>(int8_t(((blk * 32 + j) * 40503u + seed) % 255 - 127));
+            }
+            w.tensor(t.name, ne, kQ8_0, data);
         }
     }
     return vjtest::write_temp(w.build(), tag);
 }
+
+void hy4_meta(vjtest::GgufWriter& w) {
+    const std::string a = "hy_v4_flash.";
+    w.kv_str("general.architecture", "hy_v4_flash");
+    w.kv_str("tokenizer.ggml.model", "gpt2");
+    w.kv_str("tokenizer.ggml.pre", "hy_v4");
+    w.kv_u32(a + "embedding_length", 64);
+    w.kv_u32(a + "block_count", 4);
+    w.kv_arr_i32(a + "attention.head_count", {4, 4, 8, 8});
+    w.kv_u32(a + "attention.head_count_kv", 1);
+    w.kv_u32(a + "attention.q_lora_rank", 32);
+    w.kv_u32(a + "attention.kv_lora_rank", 32);
+    w.kv_u32(a + "rope.dimension_count", 32);
+    w.kv_u32(a + "attention.key_length_mla", 64);
+    w.kv_u32(a + "attention.value_length_mla", 32);
+    w.kv_u32(a + "attention.sliding_window", 128);
+    w.kv_arr_i32(a + "attention.sliding_window_pattern", {0, 1, 1, 0});
+    w.kv_arr_i32(a + "attention.indexer.types", {1, 0, 0, 1});
+    w.kv_u32(a + "attention.indexer.head_count", 2);
+    w.kv_u32(a + "attention.indexer.key_length", 32);
+    w.kv_u32(a + "attention.indexer.top_k", 64);
+    w.kv_u32(a + "attention.indexer.kpool", 4);
+    w.kv_bool(a + "attention.indexer.kpool_select_tail", true);
+    w.kv_u32(a + "expert_count", 8);
+    w.kv_u32(a + "expert_used_count", 2);
+    w.kv_u32(a + "expert_feed_forward_length", 32);
+    w.kv_u32(a + "expert_latent_length", 32);
+    w.kv_u32(a + "expert_shared_count", 1);
+    w.kv_u32(a + "leading_dense_block_count", 1);
+    w.kv_u32(a + "feed_forward_length", 96);
+    w.kv_u32(a + "hyper_connection.count", 4);
+    w.kv_arr_i32(a + "ple.layers", {1, 3});
+    w.kv_u32(a + "ple.ngram_size", 3);
+    w.kv_u32(a + "ple.heads_per_ngram", 2);
+    w.kv_u32(a + "embedding_length_per_layer_input", 32);
+    const std::vector<int32_t> primes = {11, 13, 17, 19, 23, 29, 31, 37};  // 2 layers x 4 lookups
+    std::vector<int32_t> offs;
+    int32_t o = 0;
+    for (int32_t p : primes) {
+        offs.push_back(o);
+        o += p;
+    }
+    w.kv_arr_i32(a + "ple.head_vocab_sizes", primes);
+    w.kv_arr_i32(a + "ple.head_offsets", offs);
+    w.kv_arr_u64(a + "ple.layer_multipliers", {81853575799317ull, 39690085502883ull, 24229915018165ull,
+                                                 19457948045719ull, 44729556510419ull, 84779352922315ull});
+    w.kv_u32(a + "engram.pad_token_id", 5);
+    std::vector<int32_t> map;
+    for (int32_t t = 0; t < 120; ++t) map.push_back((t * 37) % 101);  // tokens 120..127 are outside the map (dead)
+    w.kv_arr_i32(a + "engram.token_map", map);
+}
+
+void qwen4exp_meta(vjtest::GgufWriter& w) {
+    const std::string a = "qwen4exp.";
+    w.kv_str("general.architecture", "qwen4exp");
+    w.kv_str("tokenizer.ggml.model", "gpt2");
+    w.kv_str("tokenizer.ggml.pre", "qwen2");
+    w.kv_u32(a + "embedding_length", 64);
+    w.kv_u32(a + "block_count", 4);
+    w.kv_u32(a + "attention.head_count", 4);
+    w.kv_u32(a + "attention.head_count_kv", 1);
+    w.kv_u32(a + "attention.key_length", 32);
+    w.kv_u32(a + "ssm.group_count", 2);
+    w.kv_u32(a + "ssm.time_step_rank", 4);
+    w.kv_u32(a + "ssm.state_size", 32);
+    w.kv_u32(a + "ssm.inner_size", 128);
+    w.kv_u32(a + "ssm.conv_kernel", 4);
+    w.kv_u32(a + "expert_count", 8);
+    w.kv_u32(a + "expert_used_count", 2);
+    w.kv_u32(a + "expert_feed_forward_length", 32);
+    w.kv_u32(a + "expert_shared_feed_forward_length", 32);
+    w.kv_u32(a + "hyper_connection.count", 4);
+    w.kv_u32(a + "hyper_connection.low_rank", 32);
+    w.kv_u32(a + "attention.indexer.head_count", 2);
+    w.kv_u32(a + "attention.indexer.key_length", 32);
+    w.kv_u32(a + "attention.indexer.top_k", 64);
+    w.kv_u32(a + "full_attention_interval", 2);
+    w.kv_arr_i32(a + "ple.layers", {0, 2});  // GDN layers, like the real file (ple.layers = [1], interval 4)
+    w.kv_u32(a + "ple.ngram_size", 3);
+    w.kv_u32(a + "ple.heads_per_ngram", 2);
+    w.kv_u32(a + "embedding_length_per_layer_input", 32);
+    w.kv_arr_i32(a + "ple.head_vocab_sizes", {11, 13, 17, 19});
+}
+
+std::string small_hy4(const std::string& tag, uint32_t order = 0) { return small_model(tag, "hy_v4_flash", hy4_meta, order); }
 
 void hy4_engine() {
     const std::string p = small_hy4("e2e_hy4_small");
     vm_engine_case("hy4", p, 1, 1);
     vm_engine_case("hy4", p, 3, 1);
     std::remove(p.c_str());
+}
+
+// ---- tensor-order independence: the same model written in three tensor orders binds and uploads identically ----
+struct Bound {
+    std::vector<std::string> names;          // per program op: the tensor its ptr0 points at ("" = none)
+    std::vector<std::vector<uint8_t>> bytes; // per program op: that tensor's device image
+    std::string tokens, err;
+    bool roles_ok = true;                    // every GEMV points at exactly the tensor its plan role names
+    uint32_t gemvs = 0;
+};
+
+Bound bind_case(const std::string& path, uint32_t tp) {
+    namespace ve = vegajet::vmengine;
+    Bound out;
+    auto be = std::make_shared<ve::MockBackend>(tp, 32 * kGiB, toy_next);
+    ve::Options vo;
+    vo.tp = tp;
+    vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{11, 22, 33, 44}; };
+    vo.detokenize = [](int32_t t) { return std::to_string(t) + " "; };
+    vegajet::universal::ExecutorOptions o;
+    o.artifact = path;
+    o.vram_budget_bytes = 30 * kGiB;
+    o.tp = tp;
+    o.engine_factory = ve::make_factory(vo, be);
+    auto ex = vegajet::universal::open_executor(o, &out.err);
+    if (!ex || !ex->engine()) {
+        out.roles_ok = false;
+        if (ex && out.err.empty()) out.err = ex->refusal().describe();
+        return out;
+    }
+    const auto* eng = dynamic_cast<const ve::VmEngine*>(ex->engine());
+    const auto& rep = *eng->replicas()[0];
+    for (uint32_t t = 0; t < tp; ++t) {
+        const auto& st = rep.st[t];
+        std::vector<vegajet::vm::VjVmOpDesc> prog(eng->ops_per_token());
+        be->read(rep.ranks[t], st.programs, prog.data(), prog.size() * sizeof(prog[0]));
+        size_t i = 0;
+        for (const auto& l : eng->plan().launches)
+            for (size_t k = 0; k < l.ops.size(); ++k, ++i) {
+                const auto& d = prog[i];
+                const ve::WeightRec* hit = nullptr;
+                if (vegajet::vmplan::is_gemv_op(d.opcode) && d.ptr0)
+                    for (const auto& wr : st.weights)
+                        if (wr.va == d.ptr0 && wr.va) hit = &wr;
+                out.names.push_back(hit ? hit->name : std::string());
+                std::vector<uint8_t> img;
+                if (hit && hit->image_bytes) {
+                    img.resize(hit->image_bytes);
+                    be->read(rep.ranks[t], hit->va, img.data(), img.size());
+                }
+                out.bytes.push_back(std::move(img));
+                if (!vegajet::vmplan::is_gemv_op(d.opcode)) continue;
+                // the role's resolved name must be the bound tensor (or nothing, for an absent optional role)
+                const std::string& role = l.roles[k];
+                bool match = false, any_present = false;
+                size_t at = 0;
+                while (at <= role.size()) {
+                    size_t bar = role.find('|', at);
+                    if (bar == std::string::npos) bar = role.size();
+                    std::string alt = role.substr(at, bar - at);
+                    at = bar + 1;
+                    if (!alt.empty() && alt.back() == '?') alt.pop_back();
+                    if (alt.empty()) continue;
+                    const std::string full = alt[0] == '/' ? alt.substr(1) : "blk." + std::to_string(l.layer) + "." + alt;
+                    bool present = false;
+                    for (const auto& wr : st.weights) present = present || wr.name == full;
+                    if (present && !any_present) {
+                        any_present = true;
+                        match = hit && hit->name == full;
+                    }
+                }
+                if (!any_present) match = !hit;
+                out.roles_ok = out.roles_ok && match;
+                out.gemvs += hit != nullptr;
+            }
+    }
+    vegajet::serve::GenerateRequest rq;
+    rq.max_tokens = 6;
+    const auto res = ex->generate_fn()(rq, [&](std::string_view t) {
+        out.tokens += std::string(t);
+        return true;
+    });
+    if (!res.error.empty()) out.err = res.error;
+    return out;
+}
+
+void shuffled_order(const char* tag, const std::function<std::string(const std::string&, uint32_t)>& make,
+                    std::initializer_list<uint32_t> tps) {
+    std::string paths[3];
+    for (uint32_t o = 0; o < 3; ++o) paths[o] = make(std::string("e2e_order_") + tag + "_" + std::to_string(o), o);
+    for (uint32_t tp : tps) {
+        const std::string ctx = std::string(tag) + " TP=" + std::to_string(tp);
+        const Bound base = bind_case(paths[0], tp);
+        check(base.err.empty() && base.roles_ok && base.gemvs > 0,
+              "every GEMV binds the tensor its plan role names (blueprint order)", ctx + ": " + base.err);
+        for (uint32_t o = 1; o < 3; ++o) {
+            const Bound b = bind_case(paths[o], tp);
+            const char* how = o == 1 ? "reversed" : "shuffled";
+            check(b.err.empty() && b.roles_ok, "every GEMV binds by role with the tensors re-ordered", ctx + " " + how + ": " + b.err);
+            check(b.names == base.names, "identical tensor per descriptor with the tensors re-ordered", ctx + " " + how);
+            check(b.bytes == base.bytes, "identical uploaded device bytes per descriptor with the tensors re-ordered", ctx + " " + how);
+            check(b.tokens == base.tokens, "identical generated tokens with the tensors re-ordered", ctx + " " + how);
+        }
+        std::printf("  tensor order %s: %u GEMVs bound by role, identical across blueprint / reversed / shuffled order\n",
+                    ctx.c_str(), base.gemvs);
+    }
+    for (const auto& p : paths) std::remove(p.c_str());
+}
+
+std::string qwen3moe_order(const std::string& tag, uint32_t order) {
+    // the hand-written qwen3moe fixture with its tensors re-ordered through the blueprint path
+    if (order == 0) return qwen3moe().write(tag);
+    Small m("qwen3moe");
+    m.u32("embedding_length", D);
+    m.u32("block_count", 2);
+    m.u32("attention.head_count", 8);
+    m.u32("attention.head_count_kv", 2);
+    m.u32("attention.key_length", 64);
+    m.u32("expert_count", 16);
+    m.u32("expert_used_count", 4);
+    m.u32("expert_feed_forward_length", 1024);
+    struct T { std::string n; std::vector<uint64_t> ne; uint32_t ty; };
+    std::vector<T> ts = {{"token_embd.weight", {D, V}, kQ8_0}, {"output_norm.weight", {D}, kF32}, {"output.weight", {D, V}, kQ8_0}};
+    for (int L = 0; L < 2; ++L) {
+        const std::string p = "blk." + std::to_string(L) + ".";
+        for (const T& t : std::vector<T>{{p + "attn_norm.weight", {D}, kF32}, {p + "ffn_norm.weight", {D}, kF32},
+                                         {p + "attn_q.weight", {D, 512}, kQ8_0}, {p + "attn_k.weight", {D, 128}, kQ8_0},
+                                         {p + "attn_v.weight", {D, 128}, kQ8_0}, {p + "attn_output.weight", {512, D}, kQ8_0},
+                                         {p + "attn_q_norm.weight", {64}, kF32}, {p + "attn_k_norm.weight", {64}, kF32},
+                                         {p + "ffn_gate_inp.weight", {D, 16}, kF32},
+                                         {p + "ffn_gate_exps.weight", {D, 1024, 16}, kQ4_0},
+                                         {p + "ffn_up_exps.weight", {D, 1024, 16}, kQ4_0},
+                                         {p + "ffn_down_exps.weight", {1024, D, 16}, kQ4_0}})
+            ts.push_back(t);
+    }
+    if (order == 1) std::reverse(ts.begin(), ts.end());
+    if (order == 2) {
+        std::mt19937 rng(0x5eed1234u);
+        for (size_t i = ts.size(); i > 1; --i) std::swap(ts[i - 1], ts[rng() % i]);
+    }
+    for (const auto& t : ts) m.tensor(t.n, t.ne, t.ty);
+    return m.write(tag);
+}
+
+
+// ---- TP=2 (cards 1,2 with card 0 sidelined) and TP=3 row splits, per-expert slices, 2-rank AllReduce ----
+void tp_split() {
+    namespace ve = vegajet::vmengine;
+    const std::string m = qwen3moe().write("e2e_tp_split_moe");
+    for (uint32_t tp : {2u, 3u}) {
+        auto be = std::make_shared<ve::MockBackend>(tp, 32 * kGiB, toy_next);
+        ve::Options vo;
+        vo.tp = tp;
+        vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{1}; };
+        vo.detokenize = [](int32_t) { return std::string(); };
+        vegajet::universal::ExecutorOptions o;
+        o.artifact = m;
+        o.vram_budget_bytes = 30 * kGiB;
+        o.tp = tp;
+        o.engine_factory = ve::make_factory(vo, be);
+        std::string err;
+        auto ex = vegajet::universal::open_executor(o, &err);
+        check(ex && ex->engine(), "the TP engine attaches", err);
+        if (!ex || !ex->engine()) continue;
+        const auto* eng = dynamic_cast<const ve::VmEngine*>(ex->engine());
+        const auto& rep = *eng->replicas()[0];
+        const auto rows_of = [&](uint32_t t, const std::string& n) -> uint64_t {
+            for (const auto& wr : rep.st[t].weights)
+                if (wr.name == n) return wr.rows;
+            return ~0ull;
+        };
+        std::string got_q, got_e;
+        for (uint32_t t = 0; t < tp; ++t) {
+            got_q += (t ? "/" : "") + std::to_string(rows_of(t, "blk.0.attn_q.weight"));
+            got_e += (t ? "/" : "") + std::to_string(rows_of(t, "blk.0.ffn_gate_exps.weight") / 16);
+        }
+        const std::string want_q = tp == 2 ? "256/256" : "192/160/160", want_e = tp == 2 ? "512/512" : "352/352/320";
+        check(got_q == want_q, "512-row projections split in 32-row units (256/256 at TP=2, 192/160/160 at TP=3)", got_q);
+        check(got_e == want_e, "expert FF rows split per expert in 32-row units (every rank holds every expert)", got_e);
+        // the last rank's slice of expert 9, plane 0, equals an independent image of exactly those rows
+        ve::WeightStreamer ref;
+        std::string we;
+        ref.open(m, &we);
+        const uint32_t t = tp - 1;
+        const ve::WeightRec* gw = nullptr;
+        for (const auto& wr : rep.st[t].weights)
+            if (wr.name == "blk.1.ffn_gate_exps.weight") gw = &wr;
+        const uint64_t slice = gw ? gw->rows / 16 : 0, r0 = 1024 - slice;
+        ve::TensorImage one;
+        bool ok = gw && ref.image(gw->name, ex->formats().expert, true, 9 * 1024 + r0, 9 * 1024 + 1024, &one, &we);
+        if (ok) {
+            const uint64_t p0 = one.plane_off.size() > 1 ? one.plane_off[1] : one.bytes.size();  // expert's plane-0 bytes
+            std::vector<uint8_t> dev(p0);
+            ok = be->read(rep.ranks[t], gw->va + 9 * p0, dev.data(), p0) && std::memcmp(dev.data(), one.bytes.data(), p0) == 0;
+        }
+        check(ok, "a rank's expert slice holds exactly that expert's FF rows (plane by plane)", we);
+    }
+    std::remove(m.c_str());
+    // full engine runs at TP=2 for every family: AllReduce over 2 ranks, single-submit tokens, greedy loop
+    const std::string q = qwen3moe().write("e2e_tp2_moe");
+    const std::string x = small_model("e2e_tp2_q4", "qwen4exp", qwen4exp_meta, 0);
+    const std::string h = small_hy4("e2e_tp2_hy4");
+    vm_engine_case("qwen3moe", q, 2, 1);
+    vm_engine_case("qwen4exp", x, 2, 1);
+    vm_engine_case("hy4", h, 2, 1);
+    vm_engine_case("qwen4exp", x, 3, 1);
+    for (const auto& p : {q, x, h}) std::remove(p.c_str());
+}
+
+void tensor_order() {
+    shuffled_order("qwen3moe", qwen3moe_order, {1, 2, 3});
+    shuffled_order("qwen4exp", [](const std::string& t, uint32_t o) { return small_model(t, "qwen4exp", qwen4exp_meta, o); },
+                   {1, 2, 3});
+    shuffled_order("hy_v4_flash", [](const std::string& t, uint32_t o) { return small_hy4(t, o); }, {1, 2, 3});
 }
 
 void vm_engine() {
@@ -1149,6 +1437,8 @@ int main() {
     engine_attachment();
     vm_engine();
     hy4_engine();
+    tensor_order();
+    tp_split();
     q2_0_decoder_is_bit_exact();
     small_families(prof);
     qwen4exp(prof);

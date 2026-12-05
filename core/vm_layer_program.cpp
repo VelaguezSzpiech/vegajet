@@ -90,9 +90,16 @@ namespace {
 struct Builder {
     Launch l;
     explicit Builder(Kernel k, int32_t layer) { l.kernel = k; l.layer = layer; }
-    void phase(std::initializer_list<Opcode> ops) {
-        if (!l.ops.empty()) l.ops.push_back(vm::GridBarrier);
-        l.ops.insert(l.ops.end(), ops.begin(), ops.end());
+    void phase(std::initializer_list<Opcode> ops, std::initializer_list<std::string> roles = {}) {
+        if (!l.ops.empty()) {
+            l.ops.push_back(vm::GridBarrier);
+            l.roles.emplace_back();
+        }
+        auto r = roles.begin();
+        for (Opcode op : ops) {
+            l.ops.push_back(op);
+            l.roles.emplace_back(r != roles.end() ? *r++ : "");
+        }
     }
 };
 
@@ -132,20 +139,22 @@ bool has_tensor(const blueprint::Description& d, const std::string& needle) {
 
 // Hyper-connection pre-mix: gated (a low-rank gate, hc_rank > 0; reference qwen4exp build_hc_mix) or independent
 // (iHC, no low rank; reference hy_v4 build_hc_pre).
-void hc_pre(Builder& b, const blueprint::Description& d) {
+void hc_pre(Builder& b, const blueprint::Description& d, const std::string& site) {
+    // site "attn" / "ffn": blk.L.hc_<site>_*; "output": the global output_hc_*
+    const std::string h = site == "output" ? "/output_hc_" : "hc_" + site + "_";
     if (d.dims.hc_streams <= 1) return;
     if (d.dims.hc_rank) {
         b.phase({vm::HcNorm});
         b.phase({vm::QuantizeF32});
-        b.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // W_down -> low rank; W_inject -> hc
+        b.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {h + "down.weight", h + "inject.weight" + (site == "output" ? "?" : "")});  // W_down -> low rank; W_inject -> hc
         b.phase({vm::HcActScale});
         b.phase({vm::QuantizeF32});
-        b.phase({vm::GemvQ8Dp4a});  // W_up -> gate
+        b.phase({vm::GemvQ8Dp4a}, {h + "up.weight"});  // W_up -> gate
         b.phase({vm::HcReduce});
     } else {
         b.phase({vm::HcNorm});  // HcFlat
         b.phase({vm::QuantizeF32});
-        b.phase({vm::GemvQ8Dp4a});  // W_fn -> 2 hc mixes
+        b.phase({vm::GemvQ8Dp4a}, {h + "fn.weight"});  // W_fn -> 2 hc mixes
         b.phase({vm::HcReduce});
     }
 }
@@ -166,11 +175,15 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         if (layer >= 0 && (v.empty() || v.back() != static_cast<uint32_t>(layer))) v.push_back(static_cast<uint32_t>(layer));
     };
     const auto check_ops = [&](const Launch& l) {
-        for (Opcode op : l.ops)
+        for (size_t i = 0; i < l.ops.size(); ++i) {
+            const Opcode op = l.ops[i];
             if (!kernel_runs(l.kernel, op))
                 need(std::string(kernel_name(l.kernel)) + " has no " + opcode_label(op) + " (VM opcode " +
                          std::to_string(op) + ")",
                      l.layer);
+            if (is_gemv_op(op) && (i >= l.roles.size() || l.roles[i].empty()))
+                need("a projection without a canonical tensor role (never bound by file order)", l.layer);
+        }
     };
     // Table injection: the qwen4exp PLE form (ple_key / ple_value / ple_conv1d; reference build_ple) is implemented.
     // An Engram table without that structure has no reference graph on disk, so it is reported, not guessed.
@@ -191,7 +204,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         const bool mla_sparse = mx == blueprint::Mixer::Mla && sparse && !d.dims.idx_kpool;
         if (mla_sparse) {  // the indexer selection runs as its own launch ahead of the MLA launch
             Builder ix(Kernel::Index, li);
-            ix.phase({vm::GemvQ8Dp4a});
+            ix.phase({vm::GemvQ8Dp4a}, {"indexer.attn_k.weight|indexer.k_proj.weight"});
             ix.phase({vm::IndexerScore});
             ix.phase({vm::IndexerTopK});
             check_ops(ix.l);
@@ -206,7 +219,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                 Builder eg(Kernel::Engram, li);
                 eg.phase({vm::EngramRows});   // rms(row) * lookup_norm * valid
                 eg.phase({vm::QuantizeF32});
-                eg.phase({vm::GemvQ8Dp4a});   // engram_kv (+ engram_kv_b inside the gate / delta)
+                eg.phase({vm::GemvQ8Dp4a}, {"engram_kv.weight"});   // engram_kv (+ engram_kv_b inside the gate / delta)
                 eg.phase({vm::EngramGate});   // per-stream copysign gate, any
                 eg.phase({vm::EngramDelta});  // streams += any * rms(value) * pre_gamma * (gate + hc_scale)
                 check_ops(eg.l);
@@ -216,12 +229,14 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         // HY4 gated-softmax kpool indexer (hy-v4-flash.cpp build_pool_select) as its own launch ahead of the MLA one.
         if (mx == blueprint::Mixer::Mla && sparse && d.dims.idx_kpool) {
             Builder ix(Kernel::Index, li);
-            hc_pre(ix, d);                     // the indexer reads the pre-mixed stream
+            hc_pre(ix, d, "attn");                     // the indexer reads the pre-mixed stream
             ix.phase({vm::ArResRmsQ8});        // attn_norm
-            ix.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // attn_q_a, indexer.attn_k, indexer.proj
+            ix.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
+                     {"attn_q_a.weight", "indexer.attn_k.weight", "indexer.proj.weight"});
             ix.phase({vm::HcNorm});            // q_a_norm (q lora residual), indexer.k_norm
             ix.phase({vm::QuantizeF32});
-            ix.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // indexer.attn_q_b, compressor value / gate
+            ix.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
+                     {"indexer.attn_q_b.weight", "indexer_compressor_value.weight", "indexer_compressor_gate.weight"});
             ix.phase({vm::QkNormRopeKv});      // SkipRms: indexer q partial RoPE
             ix.phase({vm::KPoolGate});         // the pool this token completes (softmax(gate + ape) . value)
             ix.phase({vm::QkNormRopeKv});      // compressor norm + partial RoPE at the pool's first position
@@ -237,7 +252,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         if (table) {
             if (ple_form) {
                 a.phase({vm::QuantizeF32});
-                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // ple_key, ple_value of the gathered rows
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {"ple_key.weight", "ple_value.weight"});
                 a.phase({vm::PleGate});
                 a.phase({vm::HcNorm});  // ple_norm_conv
                 a.phase({vm::PleConv});
@@ -245,19 +260,20 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                 // Engram form: its own launch (or its named gap) above
             }
         }
-        hc_pre(a, d);
+        hc_pre(a, d, "attn");
         switch (mx) {
             case blueprint::Mixer::Gqa:
             case blueprint::Mixer::Swa:
                 a.phase({vm::ArResRmsQ8});
-                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // Q, K, V, gate
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
+                        {"attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_gate.weight?"});  // gate packed in Q when absent
                 a.phase({vm::QkNormRopeKv});
                 a.phase({vm::PagedKvStore});
                 if (sparse) {
                     if (d.dims.idx_kpool) {
                         need("kpool indexer key pooling (no reference graph on disk)", li);
                     } else {
-                        a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // indexer q_proj, k_proj
+                        a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {"indexer.q_proj.weight", "indexer.k_proj.weight"});
                         a.phase({vm::QkNormRopeKv});                // indexer q norm + rope
                         a.phase({vm::KPool});                       // mean of the block the new key completes
                         a.phase({vm::QkNormRopeKv});                // its RMS norm + partial RoPE
@@ -268,30 +284,32 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                 a.phase({vm::FlashDecodeGqa});  // window / sinks / block selection via AttnMaskDesc
                 a.phase({vm::GatedNorm});       // GateOnly: sigmoid output gate
                 a.phase({vm::QuantizeF32});
-                a.phase({vm::GemvQ8Dp4a});  // output projection
+                a.phase({vm::GemvQ8Dp4a}, {"attn_output.weight"});  // output projection
                 break;
             case blueprint::Mixer::Gdn:
                 a.phase({vm::ArResRmsQ8});
-                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // qkv, z, alpha, beta
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
+                        {"attn_qkv.weight", "attn_gate.weight", "ssm_alpha.weight?", "ssm_beta.weight?"});
                 a.phase({vm::GdnConv});
                 a.phase({vm::GdnDelta});
                 a.phase({vm::GatedNorm});
                 a.phase({vm::QuantizeF32});
-                a.phase({vm::GemvQ8Dp4a});  // ssm_out
+                a.phase({vm::GemvQ8Dp4a}, {"ssm_out.weight"});
                 break;
             case blueprint::Mixer::Mla:
                 a.phase({vm::ArResRmsQ8});
-                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // q_a, kv_a_mqa, gate
+                a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
+                        {"attn_q_a.weight", "attn_kv_a_mqa.weight", "attn_gate.weight?"});
                 a.phase({vm::HcNorm});                                     // q_a / kv_a RMS norms (1-row gamma)
                 a.phase({vm::QuantizeF32});
-                a.phase({vm::GemvQ8Dp4a});    // q_b
+                a.phase({vm::GemvQ8Dp4a}, {"attn_q_b.weight"});    // q_b
                 a.phase({vm::QkNormRopeKv});  // SkipRms: RoPE on q_pe / k_pe
                 a.phase({vm::MlaAbsorb, vm::PagedKvStore});
                 // a kpool-indexed MLA layer reads the selection its Index launch wrote (AttnMaskDesc.sel)
                 a.phase({vm::LatentAttention});  // per-head v_b; window / sinks via AttnMaskDesc
                 a.phase({vm::GatedNorm});        // GateOnly
                 a.phase({vm::QuantizeF32});
-                a.phase({vm::GemvQ8Dp4a});
+                a.phase({vm::GemvQ8Dp4a}, {"attn_output.weight"});
                 break;
         }
         if (tp_ranks > 1) a.phase({vm::ArTile});  // reduce the row-split output projection across the TP ranks
@@ -301,22 +319,24 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
 
         // ---- Block B: FFN
         Builder f(eg == vm::GemvIqPacked && d.ffn[L] != blueprint::Ffn::Dense ? Kernel::FfnIq : Kernel::Ffn, li);
-        hc_pre(f, d);
+        hc_pre(f, d, "ffn");
         if (d.ffn[L] == blueprint::Ffn::Dense) {
             f.phase({vm::ArResRmsQ8});
-            f.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});
+            f.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {"ffn_gate.weight", "ffn_up.weight"});
             f.phase({vm::ActMulQ8});
-            f.phase({vm::GemvQ8Dp4a});
+            f.phase({vm::GemvQ8Dp4a}, {"ffn_down.weight"});
         } else {
             f.phase({vm::ArResRmsQ8});
-            if (d.ffn[L] == blueprint::Ffn::LatentMoe) f.phase({vm::GemvQ8Dp4a});  // ffn_routed_down d -> latent
-            f.phase({vm::GemvQ8Dp4a});                                             // router logits (+ shared gate/up)
+            if (d.ffn[L] == blueprint::Ffn::LatentMoe) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_down.weight"});  // d -> latent
+            f.phase({vm::GemvQ8Dp4a}, {"ffn_gate_inp.weight"});                    // router logits
             f.phase({vm::MoeRouterTopK});
-            f.phase({eg, eg});
+            // routed experts + the shared expert (absent on qwen3moe) in the same phases
+            f.phase({eg, eg, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
+                    {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_gate_shexp.weight?", "ffn_up_shexp.weight?"});
             f.phase({vm::ActMulQ8});
-            f.phase({eg});
+            f.phase({eg, vm::GemvQ8Dp4a}, {"ffn_down_exps.weight", "ffn_down_shexp.weight?"});
             f.phase({vm::MoeExpertCombine});
-            if (d.ffn[L] == blueprint::Ffn::LatentMoe) f.phase({vm::GemvQ8Dp4a});  // ffn_routed_up latent -> d
+            if (d.ffn[L] == blueprint::Ffn::LatentMoe) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_up.weight"});  // latent -> d
         }
         if (tp_ranks > 1) f.phase({vm::ArTile});
         hc_post(f, d);
@@ -325,9 +345,9 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
     }
     {  // final stream collapse + norm + LM head
         Builder h(Kernel::Attn, -1);
-        hc_pre(h, d);
+        hc_pre(h, d, "output");
         h.phase({vm::ArResRmsQ8});
-        h.phase({vm::GemvQ8Dp4a});
+        h.phase({vm::GemvQ8Dp4a}, {"/output.weight|/token_embd.weight"});  // tied embeddings when no output.weight
         check_ops(h.l);
         p.launches.push_back(h.l);
     }

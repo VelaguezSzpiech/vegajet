@@ -226,6 +226,52 @@ bool gdn_tree_wy(const GdnBatch& b, GdnVerify* out, std::string* err) {
     return true;
 }
 
+bool gdn_single_write_verify(const GdnBatch& b, GdnSingleWrite* out, std::string* err) {
+    if (!out) {
+        if (err) *err = "gdn_single_write_verify needs an output";
+        return false;
+    }
+    if (!validate(b, /*cap_width=*/false, err)) return false;
+    if (b.n > kGdnSingleWriteMaxTokens) {
+        if (err) *err = "single-write verify width " + std::to_string(b.n) + " exceeds " + std::to_string(kGdnSingleWriteMaxTokens);
+        return false;
+    }
+    const size_t stride = size_t(b.dk) * size_t(b.dv);
+    out->dk = b.dk;
+    out->dv = b.dv;
+    out->n = b.n;
+    out->out.assign(size_t(b.n) * b.dv, 0.0f);
+    std::vector<float> ping(b.s0), pong(stride);  // scratch: S0 read once, then stepped in place
+    for (uint32_t t = 0; t < b.n; ++t) {
+        step_chrono(b, t, ping.data(), pong.data(), out->out.data() + size_t(t) * b.dv, nullptr);
+        ping.swap(pong);
+    }
+    out->s_full = std::move(ping);
+    out->state_writes = 1;
+    return true;
+}
+
+bool gdn_single_write_commit(const GdnBatch& b, const GdnSingleWrite& r, uint32_t a, std::vector<float>* dst,
+                             uint32_t* replayed) {
+    const size_t stride = size_t(b.dk) * size_t(b.dv);
+    if (!dst || a > r.n || r.n != b.n || r.dk != b.dk || r.dv != b.dv || r.s_full.size() != stride ||
+        b.s0.size() != stride)
+        return false;
+    if (a == r.n) {
+        *dst = r.s_full;
+        if (replayed) *replayed = 0;
+        return true;
+    }
+    std::vector<float> ping(b.s0), pong(stride), o(b.dv);
+    for (uint32_t t = 0; t < a; ++t) {
+        step_chrono(b, t, ping.data(), pong.data(), o.data(), nullptr);
+        ping.swap(pong);
+    }
+    *dst = std::move(ping);
+    if (replayed) *replayed = a;
+    return true;
+}
+
 bool gdn_commit_prefix(const GdnVerify& r, uint32_t a, std::vector<float>* dst) {
     if (!dst) return false;
     const size_t stride = r.stride();
