@@ -46,7 +46,14 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
   gate and report one scorecard at the end (measured lines only, plus what was reverted and why).
 - **Hygiene:** no binary or `.hsaco` build while a GPU window is open (a running job may load it); failure logs are
   kept whole on disk, never truncated; no voltage, memory-strap, VBIOS, DPM or clock edits (power cap <= 175 W per
-  card, the x8 card stays stock, TMem < 65 C, 0 UE / 0 DE).
+  card, the x8 card stays stock, 0 UE / 0 DE).
+- **Thermal and stop rules:** HBM (TMem) soft ceiling 75 C for the harness, 80 C is the guard's hard kill. Sweep runs go
+  back to back with no cooldown gaps. Every sweep window runs a 100 ms clock/power/temperature logger on the card
+  that has shown clock pins; a clock pin under load (busy >= 90 % with mclk <= 400 MHz) makes the logger SIGINT the
+  decode. A clock pin, any UE / DE > 0, a GPU VM fault or TMem >= 75 C halts GPU work: keep the guard latch set and
+  report the captured telemetry; clearing the latch is the owner's decision, never the agent's.
+- **Host contention:** the decode is host-driven (enqueue + polling); benchmark processes run reniced (-10) and each
+  run logs the load average, because concurrent CPU test matrices halve tok/s otherwise.
 - **Known dead ends (measured on this rig; do not re-test without new evidence):** `amdgpu.vm_block_size=11`;
   odd-256 B row padding on clean 128-bit strides; XOR / k_start channel stagger of weight planes (-6..-9 %); blanket
   `glc=1 slc=1` on MoE sub-fields; 2 rows per wave on <= 48-VGPR standalone GEMVs (-10.3 %); WG0-only router top-k;
