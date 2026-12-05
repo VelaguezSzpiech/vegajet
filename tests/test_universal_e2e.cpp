@@ -25,6 +25,7 @@
 #include "core/server.hpp"
 #include "core/tp3_plan.hpp"
 #include "core/universal_executor.hpp"
+#include "core/vm_dataflow.hpp"
 #include "core/vm_engine.hpp"
 #include "core/vm_weight_upload.hpp"
 #include "core/kfd_queue_memory.hpp"
@@ -440,7 +441,7 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
         check_crossover("qwen4exp TP=3", *ex);
         placement("qwen4exp", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
-        check(plan.dispatches() == 2 * 48 + 2 && plan.within_budget(), "qwen4exp: 98 launches per token", plan.summary());
+        check(plan.dispatches() == 2 * 48 + 1 && plan.within_budget(), "qwen4exp: 97 launches per token", plan.summary());
         check(plan.complete(), "every qwen4exp op (GDN conv + delta, QSA, gated HC, PLE, IQ experts) has a VM opcode",
               plan.summary());
         std::printf("  qwen4exp VM plan: %s\n", plan.summary().c_str());
@@ -521,9 +522,9 @@ void hy4(const vegajet::hw::Profile& prof) {
         check_crossover("hy4 TP=3", *ex);
         placement("hy4", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
-        // 2 per layer + 2, one kpool Index launch on each of the 12 indexer layers, one Engram launch on 1/11/21/31
-        check(plan.complete() && plan.dispatches() == 2 * 42 + 2 + 12 + 4 && plan.within_budget(),
-              "hy4: every op planned, 102 launches per token (within 2.5 x 42)", plan.summary());
+        // 2 per layer + 1, one kpool Index launch on each of the 12 indexer layers, one Engram launch on 1/11/21/31
+        check(plan.complete() && plan.dispatches() == 2 * 42 + 1 + 12 + 4 && plan.within_budget(),
+              "hy4: every op planned, 101 launches per token (within 2.5 x 42)", plan.summary());
         std::printf("  hy4 VM plan: %s\n", plan.summary().c_str());
     }
     // Per-head MLA matrices: with room on one card, the dense footprint is every head of every attn_k_b / attn_v_b.
@@ -1051,6 +1052,44 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                                                       : !(d.flags & vm::SigmoidRouter));
                 }
             check(routers == 0 || router_ok, "every router descriptor carries the file's gating (sigmoid + bias + norm + scale)", tag);
+        }
+        {  // dataflow: named values per op, the three invariants, interval layout (core/vm_dataflow.hpp)
+            const auto& dd = ex->description();
+            const auto& D = dd.dims;
+            const auto flow0 = vegajet::vmflow::analyze(eng->plan());
+            auto flow = flow0;
+            const uint64_t qd = uint64_t(std::max(D.n_q_heads, 1u)) * std::max(D.head_dim, 1u);
+            const uint64_t kd = uint64_t(std::max(D.n_kv_heads, 1u)) * std::max(D.head_dim, 1u);
+            const uint64_t ff = std::max({D.dense_ff, D.expert_ff, D.shared_ff, 1u}), k = std::max(D.top_k, 1u);
+            const auto blocks = [](uint64_t n) { return (n + 31) / 32 * 4; };
+            const std::map<std::string, uint64_t> sz = {
+                {"x", 4ull * D.d_model}, {"res", 4ull * D.d_model}, {"nq", D.d_model}, {"ns", blocks(D.d_model)},
+                {"fn", D.d_model}, {"fs", blocks(D.d_model)}, {"hn", D.d_model}, {"hs", blocks(D.d_model)},
+                {"q", 4 * qd}, {"g", 4 * qd}, {"o", 4 * qd}, {"oq", qd}, {"os", blocks(qd)}, {"k", 4 * kd}, {"v", 4 * kd},
+                {"fg", 4 * ff}, {"fu", 4 * ff}, {"aq", ff}, {"as", blocks(ff)}, {"lg", 4ull * std::max(D.n_experts, 1u)},
+                {"ids", 4 * k}, {"wt", 4 * k}, {"eg", 4 * k * ff}, {"eu", 4 * k * ff}, {"eq", k * ff}, {"es", k * blocks(ff)},
+                {"ed", 4 * k * D.d_model}, {"sg", 4 * ff}, {"su", 4 * ff}, {"sq", ff}, {"ss", blocks(ff)},
+                {"sd", 4ull * D.d_model}, {"logits", 4ull * std::max(D.vocab, 1u)}};
+            std::string why;
+            const bool alloc = vegajet::vmflow::allocate(flow, [&](const std::string& b, int32_t) {
+                const auto it = sz.find(b);
+                return it == sz.end() ? 0 : it->second;
+            }, 256, &why);
+            const bool layout = alloc && vegajet::vmflow::check_layout(flow, &why);
+            uint64_t naive = 0;
+            for (const auto& [n, v] : flow.values) naive += v.bytes;
+            const std::string fam = tag;
+            const bool simple = fam.rfind("dense", 0) == 0 || fam.rfind("qwen3moe", 0) == 0;
+            if (simple) {
+                check(flow.unannotated.empty(), "every op of the dense / qwen3moe token program names its values", tag);
+                if (!flow.unannotated.empty()) std::printf("    first unannotated: %s\n", flow.unannotated[0].c_str());
+            }
+            check(flow.ok(), "dataflow: nothing read before written, nothing written and dropped, no same-phase hazard", tag);
+            for (size_t e = 0; e < flow.errors.size() && e < 3; ++e) std::printf("    %s\n", flow.errors[e].c_str());
+            check(alloc && layout, "interval layout: values live together never share bytes", std::string(tag) + " " + why);
+            std::printf("  %s dataflow TP=%u: %zu annotated ops, %zu unannotated, %zu values, arena %llu B (sum %llu B)\n", tag, tp,
+                        flow.ops.size(), flow.unannotated.size(), flow.values.size(), (unsigned long long)flow.arena_bytes,
+                        (unsigned long long)naive);
         }
         check(inside, "every per-sequence state buffer lies inside its rank's arena", tag);
         check(stateful > 0 && bound, "every stateful op points at its layer's state (KV / latent / GDN / indexer), never scratch", tag);

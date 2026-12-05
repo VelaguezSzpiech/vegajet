@@ -67,7 +67,7 @@ bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
 void print_run_usage(std::FILE* f) {
     std::fprintf(f,
                  "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--ctx T]\n"
-                 "                          [--hsaco-dir DIR] [--sweep N]\n"
+                 "                          [--hsaco-dir DIR] [--sweep N] [--attach-only]\n"
                  "  --universal  attach the universal VM engine through open_executor instead of the\n"
                  "               per-architecture engine registry; the artifact decides the model\n"
                  "  -m, --model FILE   GGUF to run (also accepted as the first positional argument)\n"
@@ -78,6 +78,7 @@ void print_run_usage(std::FILE* f) {
                  "  --hsaco-dir DIR    code-object directory (default: VEGAJET_HSACO_DIR)\n"
                  "  --sweep N          N runs of the prompt in one process (weights loaded once, sequence state\n"
                  "                     re-zeroed per run); per-run stage times and token identity vs run 0\n"
+                 "  --attach-only      bind, upload and allocate state, then exit without dispatching a token\n"
                  "  Exit codes: 0 ok, 1 artifact / tokenizer unreadable or refused, 2 usage error,\n"
                  "              3 the VM engine could not attach or generation failed.\n");
 }
@@ -148,6 +149,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco;
     uint32_t tp = 1, ctx = 0, n_predict = 16, sweep = 0;
+    bool attach_only = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
@@ -192,6 +194,8 @@ int run_universal_run(const std::vector<std::string>& args) {
                 return 2;
             }
             sweep = static_cast<uint32_t>(n);
+        } else if (a == "--attach-only") {  // open, bind, upload, allocate state; dispatch nothing
+            attach_only = true;
         } else if (a == "--hsaco-dir") {
             hsaco = next();
             if (hsaco.empty()) {
@@ -226,6 +230,11 @@ int run_universal_run(const std::vector<std::string>& args) {
     if (rc != 0) return rc;
     const double open_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_open).count();
+    if (attach_only) {
+        std::fprintf(stderr, "[vegajet] attach-only: %s attached at TP=%u in %.1f ms (weights bound and uploaded, state allocated, "
+                     "no token dispatched)\n", base_name(artifact).c_str(), tp, open_ms);
+        return 0;
+    }
 
     serve::GenerateRequest rq;
     rq.model = base_name(artifact);

@@ -115,7 +115,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             uint64_t widest = 0;
             for (const auto& r : x.split) widest = std::max(widest, r.size());
             x.rows = widest * x.experts;  // allocation bound: the widest rank's slice of every expert
-            x.bytes = universal::tensor_bytes(fmt, t.disk_type, x.rows, x.cols);
+            // one image per expert slice (each with its own guard words), so the bound is per slice x experts;
+            // the single-tensor estimate undercounts by (experts - 1) guards (hy4 down_exps: 8176 B at TP=2)
+            x.bytes = x.experts * universal::tensor_bytes(fmt, t.disk_type, widest, x.cols);
             if (x.expert) x.reads = expert_reads;
             if (t.name == "token_embd.weight") x.reads = 1.0 / double(std::max<uint64_t>(1, t.shape[1]));
         }
@@ -177,20 +179,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 } else {
                     const shard::Range r = w[i].split[t];
                     if (r.size() == 0) continue;  // this rank's row slice is empty (rows < 32 x rank)
-                    // one image per expert slice, concatenated plane by plane: at TP=1 this is the whole-tensor image
-                    std::vector<TensorImage> parts(w[i].experts);
-                    for (uint64_t e = 0; e < w[i].experts; ++e)
-                        if (!streamer->image(rec.name, fmt, true, e * w[i].per + r.begin, e * w[i].per + r.end, &parts[e], &iw))
-                            return fail("weights: " + iw);
-                    const size_t planes = parts[0].plane_off.empty() ? 1 : parts[0].plane_off.size();
-                    for (size_t pl = 0; pl < planes; ++pl) {
-                        img.plane_off.push_back(img.bytes.size());
-                        for (const auto& part : parts) {
-                            const uint64_t b = part.plane_off.empty() ? 0 : part.plane_off[pl];
-                            const uint64_t e = pl + 1 < planes ? part.plane_off[pl + 1] : part.bytes.size();
-                            img.bytes.insert(img.bytes.end(), part.bytes.begin() + long(b), part.bytes.begin() + long(e));
-                        }
-                    }
+                    // one image per expert slice, concatenated plane by plane, built in parallel and byte-identical to
+                    // the serial per-slice loop (hy4 down_exps TP=3 rank 0: 10.2 s -> 0.87 s): at TP=1 the whole tensor
+                    if (!streamer->image_experts(rec.name, fmt, w[i].experts, w[i].per, r.begin, r.end, &img, &iw))
+                        return fail("weights: " + iw);
                 }
                 if (img.bytes.size() > rec.bytes)
                     return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
@@ -1031,6 +1023,12 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
     if (b->dev_.num_gpus() < ranks)
         return fail("need " + std::to_string(ranks) + " GPUs, found " + std::to_string(b->dev_.num_gpus()));
     if (!b->dev_.load_hsaco_dir(hsaco_dir, &e)) return fail("loading " + hsaco_dir + ": " + e);
+    // The VM kernels live in their own gated code object, which load_hsaco_dir does not list (the production
+    // engines never dispatch them). Exactly one variant is loaded -- the twins define the same symbols: the
+    // -disable-machine-licm build, the only one with 0 SGPR spills (the LICM build spills 2-4 SGPRs to VGPR lanes
+    // in 7 of 9 kernels, which the runtime's zero-spill preflight refuses).
+    const std::string vm_obj = kfd::resolve_hsaco_dir(hsaco_dir) + "/vj_universal_vm_nolicm.hsaco";
+    if (!b->dev_.load_code_object(vm_obj, &e)) return fail("loading " + vm_obj + ": " + e);
     b->n_ = ranks;
     return b;
 }

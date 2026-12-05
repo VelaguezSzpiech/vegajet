@@ -43,6 +43,9 @@ struct Launch {
     // alternatives, a trailing '?' marks an optional tensor (absent: the op is bound to nothing and does no work).
     // The engine binds by these names only, never by GGUF tensor order.
     std::vector<std::string> roles;
+    // Parallel to ops: the values the op writes and reads, "w1,w2<r1,r2" (core/vm_dataflow.hpp). "$name" is
+    // token-global, "!name" a sink, anything else layer-local. Empty = not annotated yet (reported, never guessed).
+    std::vector<std::string> io;
     uint32_t barriers() const;
 };
 

@@ -23,6 +23,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -44,7 +45,8 @@ uint64_t disk_row_bytes(uint32_t disk_type, uint64_t cols);
 
 struct StreamStats {
     uint64_t tensors = 0, image_bytes = 0, disk_bytes = 0, chunks = 0, staging_swaps = 0;
-    std::string reader;  // StreamReader backend of the last shard read
+    double expert_seconds = 0;  // wall time spent inside image_experts (routed-expert repacks)
+    std::string reader;         // StreamReader backend of the last shard read
 };
 
 class WeightStreamer {
@@ -57,6 +59,11 @@ public:
     // Reads rows [r0, r1) of `name` (rows = all dims past the first, folded) and builds the image.
     bool image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
                TensorImage* out, std::string* why);
+    // Routed experts of a 3-D tensor [cols, per, experts]: the same per-expert images as calling image() on each
+    // expert slice of rows [r0, r1) and concatenating them plane by plane, built in parallel with `threads`
+    // workers (0 = hardware_concurrency, capped at 16). At most ~2x threads part images are alive at once.
+    bool image_experts(const std::string& name, quant::NativeFormat fmt, uint64_t experts, uint64_t per, uint64_t r0,
+                       uint64_t r1, TensorImage* out, std::string* why, unsigned threads = 0);
     // Delivers `img` in kStagingChunk pieces through two alternating staging buffers.
     bool stage(const TensorImage& img, const std::function<bool(uint64_t off, const void* p, size_t n)>& put,
                std::string* why);
@@ -69,6 +76,7 @@ private:
     std::map<std::string, size_t> idx_;
     std::unique_ptr<uint8_t, void (*)(void*)> staging_{nullptr, nullptr};
     StreamStats st_;
+    mutable std::mutex st_mu_;  // stats are updated from several worker threads by image_experts
 };
 
 }  // namespace vegajet::vmengine

@@ -2,10 +2,11 @@
 // core/vm_layer_program: the per-token launch plan of the universal VM.
 //   1. The opcode set the host believes each VM kernel runs is read back out of ops/kernels/vj_universal_vm.hip, so
 //      the plan can never claim an op the kernel does not dispatch.
-//   2. A dense GQA model and a standard MoE with VJ_Q4_DOT8 experts plan completely in 2 * L + 2 launches, within
+//   2. A dense GQA model and a standard MoE with VJ_Q4_DOT8 experts plan completely in 2 * L + 1 launches (the embedding row is a host write), within
 //      2.5 * L, with a GridBarrier between every pair of dependent phases and none at either end.
 //   3. GDN + QSA + gated HC + PLE plans completely; MLA + SWA + iHC plans except the two capabilities with no
 //      reference graph on disk (kpool pooling, Engram injection), which are reported by name and layer.
+#include "core/vm_dataflow.hpp"
 #include "core/vm_layer_program.hpp"
 
 #include <algorithm>
@@ -135,12 +136,12 @@ void dense_and_moe_are_complete() {
         d.ffn.assign(32, bp::Ffn::Dense);
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
         check(p.complete(), "dense GQA plans completely", p.summary());
-        check(p.dispatches() == 2 * 32 + 2 && p.within_budget(), "dense GQA: 2 L + 2 launches", p.summary());
-        check(p.launches[1].kernel == vmplan::Kernel::Attn && p.launches[2].kernel == vmplan::Kernel::Ffn,
+        check(p.dispatches() == 2 * 32 + 1 && p.within_budget(), "dense GQA: 2 L + 1 launches", p.summary());
+        check(p.launches[0].kernel == vmplan::Kernel::Attn && p.launches[1].kernel == vmplan::Kernel::Ffn,
               "each layer is one attention launch then one FFN launch");
-        check(p.launches[1].barriers() == 7 && p.launches[2].barriers() == 3,
-              "attention: 8 phases / 7 barriers; dense FFN: 4 phases / 3 barriers",
-              std::to_string(p.launches[1].barriers()) + " / " + std::to_string(p.launches[2].barriers()));
+        check(p.launches[0].barriers() == 6 && p.launches[1].barriers() == 3,
+              "attention: 7 phases / 6 barriers (no attn_gate); dense FFN: 4 phases / 3 barriers",
+              std::to_string(p.launches[0].barriers()) + " / " + std::to_string(p.launches[1].barriers()));
         well_formed(p, "dense");
         std::printf("dense 32L: %s\n", p.summary().c_str());
     }
@@ -149,7 +150,7 @@ void dense_and_moe_are_complete() {
         d.mixer.assign(48, bp::Mixer::Gqa);
         d.ffn.assign(48, bp::Ffn::Moe);
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
-        check(p.complete() && p.dispatches() == 98 && p.within_budget(), "qwen3moe-style 48L plans in 98 launches",
+        check(p.complete() && p.dispatches() == 97 && p.within_budget(), "qwen3moe-style 48L plans in 97 launches",
               p.summary());
         well_formed(p, "moe");
         std::printf("moe 48L (Q4_DOT8 experts): %s\n", p.summary().c_str());
@@ -176,8 +177,8 @@ void hybrid_families_plan() {
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
         check(!p.complete() && p.missing.size() == 1 && p.missing[0].layers == std::vector<uint32_t>({1}),
               "without ple_key / ple_conv1d tensors the table layer is the one named gap", p.summary());
-        check(p.launches[1].kernel == vmplan::Kernel::Gdn && p.launches[7].kernel == vmplan::Kernel::Qsa &&
-                  p.launches[2].kernel == vmplan::Kernel::FfnIq,
+        check(p.launches[0].kernel == vmplan::Kernel::Gdn && p.launches[6].kernel == vmplan::Kernel::Qsa &&
+                  p.launches[1].kernel == vmplan::Kernel::FfnIq,
               "GDN layers use the GDN block, QSA layers the QSA block, IQ experts the IQ FFN block");
         well_formed(p, "hybrid");
     }
@@ -185,7 +186,7 @@ void hybrid_families_plan() {
     d.tensors.push_back({"blk.1.ple_conv1d.weight", {}, true});
     {
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
-        check(p.complete() && p.dispatches() == 18 && p.within_budget(), "with the PLE form the hybrid plans completely",
+        check(p.complete() && p.dispatches() == 17 && p.within_budget(), "with the PLE form the hybrid plans completely",
               p.summary());
         std::printf("hybrid 8L (gated HC, QSA, PLE): %s\n", p.summary().c_str());
         const auto tp = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED, 3);
@@ -208,12 +209,12 @@ void hybrid_families_plan() {
     }
     m.table_layers = {1};
     const auto p = vmplan::build_token_plan(m, quant::NativeFormat::VJ_Q3_DOT8);
-    // 2 L + 2 + one kpool Index launch per sparse layer (0, 2) = 12; the Engram layer without hash metadata is a gap
-    check(p.dispatches() == 12 && p.launches[1].kernel == vmplan::Kernel::Index && p.launches[2].kernel == vmplan::Kernel::Mla,
+    // 2 L + 1 + one kpool Index launch per sparse layer (0, 2) = 11; the Engram layer without hash metadata is a gap
+    check(p.dispatches() == 11 && p.launches[0].kernel == vmplan::Kernel::Index && p.launches[1].kernel == vmplan::Kernel::Mla,
           "a kpool layer runs its gated-softmax Index launch ahead of the MLA launch", p.summary());
     {
         bool kpool_gate = false;
-        for (auto op : p.launches[1].ops) kpool_gate = kpool_gate || op == vm::KPoolGate;
+        for (auto op : p.launches[0].ops) kpool_gate = kpool_gate || op == vm::KPoolGate;
         check(kpool_gate, "the kpool Index launch runs KPoolGate");
     }
     {
@@ -221,8 +222,8 @@ void hybrid_families_plan() {
         dsa.dims.idx_kpool = 0;
         dsa.table_layers.clear();
         const auto q = vmplan::build_token_plan(dsa, quant::NativeFormat::VJ_Q3_DOT8);
-        // 4 layers, 2 sparse: 2 L + 2 + 2 = 12 launches. Over 2.5 L only because the model is tiny.
-        check(q.complete() && q.dispatches() == 12 && q.launches[1].kernel == vmplan::Kernel::Index,
+        // 4 layers, 2 sparse: 2 L + 1 + 2 = 11 launches. Over 2.5 L only because the model is tiny.
+        check(q.complete() && q.dispatches() == 11 && q.launches[0].kernel == vmplan::Kernel::Index,
               "a sparse MLA layer adds one indexer launch ahead of its MLA launch", q.summary());
     }
     check(p.missing.size() == 1 && p.missing[0].capability.find("engram.token_map") != std::string::npos &&
@@ -234,7 +235,7 @@ void hybrid_families_plan() {
         e.engram.mult = {3, 5, 7};
         const auto q = vmplan::build_token_plan(e, quant::NativeFormat::VJ_Q3_DOT8);
         // 12 + one Engram launch ahead of layer 1's mixer
-        check(q.complete() && q.dispatches() == 13, "with the hash metadata the hy_v4_flash plan is complete", q.summary());
+        check(q.complete() && q.dispatches() == 12, "with the hash metadata the hy_v4_flash plan is complete", q.summary());
         size_t at = 0;
         for (size_t i = 0; i < q.launches.size(); ++i)
             if (q.launches[i].kernel == vmplan::Kernel::Engram) at = i;
@@ -249,8 +250,72 @@ void hybrid_families_plan() {
 
 }  // namespace
 
+// The three dataflow invariants must fire on the plans that violate them (a checker that only passes proves nothing).
+void dataflow_invariants_fire() {
+    namespace vf = vegajet::vmflow;
+    const auto one = [](std::vector<std::pair<vm::Opcode, std::string>> ops) {
+        vmplan::TokenPlan p;
+        p.n_layers = 1;
+        vmplan::Launch l;
+        l.layer = 0;
+        for (const auto& [op, io] : ops) {
+            l.ops.push_back(op);
+            l.roles.emplace_back();
+            l.io.push_back(io);
+        }
+        p.launches.push_back(l);
+        return p;
+    };
+    const auto B = std::make_pair(vm::GridBarrier, std::string());
+    {  // 1: read before write
+        const auto f = vf::analyze(one({{vm::QuantizeF32, "oq,os<o"}}));
+        check(!f.ok() && f.errors[0].find("reads L0.o before anything writes it") != std::string::npos,
+              "dataflow: a read before any write is refused", f.errors.empty() ? "" : f.errors[0]);
+    }
+    {  // 2: the old shared-expert plan: one ActMulQ8 for both, so the shared gate/up results are dropped
+        const auto f = vf::analyze(one({{vm::ArResRmsQ8, "fn,fs,$res<$x,$res"}, B,
+                                        {vm::GemvQ8Dp4a, "eg<fn,fs"}, {vm::GemvQ8Dp4a, "eu<fn,fs"},
+                                        {vm::GemvQ8Dp4a, "sg<fn,fs"}, {vm::GemvQ8Dp4a, "su<fn,fs"}, B,
+                                        {vm::ActMulQ8, "eq,es<eg,eu"}, B, {vm::GemvQ8Dp4a, "ed<eq,es"}, B,
+                                        {vm::MoeExpertCombine, "$x<ed"}}));
+        bool sg = false, su = false;
+        for (const auto& e : f.errors) {
+            sg = sg || e.find("L0.sg is written") != std::string::npos;
+            su = su || e.find("L0.su is written") != std::string::npos;
+        }
+        check(sg && su, "dataflow: shared-expert outputs nobody reads are refused (dropped output)");
+    }
+    {  // 2b: overwritten before read
+        const auto f = vf::analyze(one({{vm::ArResRmsQ8, "n,s,$res<$x,$res"}, B, {vm::GemvQ8Dp4a, "a<n,s"}, B,
+                                        {vm::GemvQ8Dp4a, "a<n,s"}, B, {vm::QuantizeF32, "q,qs<a"}, B,
+                                        {vm::GemvQ8Dp4a, "$x<q,qs"}}));
+        check(!f.ok() && f.errors[0].find("overwrites L0.a") != std::string::npos, "dataflow: an overwrite before any read is refused",
+              f.errors.empty() ? "" : f.errors[0]);
+    }
+    {  // same-phase hazard: two ops of one phase, one writes what the other reads
+        const auto f = vf::analyze(one({{vm::ArResRmsQ8, "n,s,$res<$x,$res"}, B, {vm::GemvQ8Dp4a, "a<n,s"},
+                                        {vm::QuantizeF32, "q,qs<a"}, B, {vm::GemvQ8Dp4a, "$x<q,qs"}}));
+        check(!f.ok(), "dataflow: a value written and read in the same phase is refused", f.errors.empty() ? "" : f.errors[0]);
+    }
+    {  // 3: the layout check catches live values sharing bytes; the allocator never produces it
+        auto f = vf::analyze(one({{vm::ArResRmsQ8, "n,s,$res<$x,$res"}, B, {vm::GemvQ8Dp4a, "a<n,s"},
+                                  {vm::GemvQ8Dp4a, "b<n,s"}, B, {vm::ActMulQ8, "q,qs<a,b"}, B, {vm::GemvQ8Dp4a, "$x<q,qs"}}));
+        std::string why;
+        const bool ok = f.ok() && vf::allocate(f, [](const std::string&, int32_t) { return uint64_t(1000); }, 256, &why) &&
+                        vf::check_layout(f, &why);
+        check(ok, "dataflow: the interval allocator's layout passes the overlap check", why);
+        f.values["L0.b"].offset = f.values["L0.a"].offset;  // force a and b (live together) onto the same bytes
+        check(!vf::check_layout(f, &why) && why.find("share bytes") != std::string::npos,
+              "dataflow: two live values on the same bytes are refused", why);
+        // values whose ranges do not overlap may share: a (dead after ActMulQ8) and the output projection's input
+        check(f.arena_bytes < 1024 * f.values.size(), "dataflow: dead values' bytes are reused",
+              std::to_string(f.arena_bytes));
+    }
+}
+
 int main() {
     kernels_match_source();
+    dataflow_invariants_fire();
     dense_and_moe_are_complete();
     hybrid_families_plan();
     if (failures) {

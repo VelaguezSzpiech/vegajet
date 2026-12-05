@@ -3,9 +3,13 @@
 
 #include "core/host_tiering.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 
 namespace vegajet::vmengine {
 
@@ -169,14 +173,94 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
         if (why) *why = name + ": " + e;
         return false;
     }
-    st_.reader = rd.backend_name();
-    st_.disk_bytes += len;
+    {
+        const std::lock_guard<std::mutex> g(st_mu_);
+        st_.reader = rd.backend_name();
+        st_.disk_bytes += len;
+    }
     if (!device_image(fmt, t->type, buf.get(), r1 - r0, cols, projection, out, &e)) {
         if (why) *why = name + ": " + e;
         return false;
     }
-    ++st_.tensors;
-    st_.image_bytes += out->bytes.size();
+    {
+        const std::lock_guard<std::mutex> g(st_mu_);
+        ++st_.tensors;
+        st_.image_bytes += out->bytes.size();
+    }
+    return true;
+}
+
+bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat fmt, uint64_t experts, uint64_t per,
+                                   uint64_t r0, uint64_t r1, TensorImage* out, std::string* why, unsigned threads) {
+    if (!out) return false;
+    *out = TensorImage{};
+    auto fail = [&](const std::string& m) {
+        if (why) *why = m;
+        *out = TensorImage{};
+        return false;
+    };
+    if (!experts || !per || r1 <= r0 || r1 > per) return fail(name + ": unsupported expert row geometry");
+    if (!find(name)) return fail(name + " is not in the artifact");
+    unsigned want = threads ? threads : std::thread::hardware_concurrency();
+    if (!want) want = 1;
+    if (want > 16) want = 16;
+    if (experts < want) want = static_cast<unsigned>(experts);
+    const uint64_t batch = 2ull * want;  // bounded memory: at most ~2x `want` part images are alive at once
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<uint64_t> plane_bytes, cursor;
+    uint64_t planes = 0;
+    for (uint64_t start = 0; start < experts; start += batch) {
+        const uint64_t n = std::min(batch, experts - start);
+        std::vector<TensorImage> parts(n);
+        std::vector<std::string> errs(n);
+        std::vector<char> ok(n, 0);
+        std::atomic<uint64_t> next{0};
+        auto worker = [&]() {
+            for (;;) {
+                const uint64_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= n) return;
+                const uint64_t e = start + i;
+                ok[i] = image(name, fmt, true, e * per + r0, e * per + r1, &parts[i], &errs[i]) ? 1 : 0;
+            }
+        };
+        std::vector<std::thread> pool;
+        for (unsigned k = 1; k < want && k < n; ++k) pool.emplace_back(worker);
+        worker();  // the calling thread is one of the workers
+        for (auto& th : pool) th.join();
+        for (uint64_t i = 0; i < n; ++i)  // the first failing expert in order: same message as the serial loop
+            if (!ok[i]) return fail(errs[i].empty() ? name + ": expert " + std::to_string(start + i) + " failed" : errs[i]);
+        const TensorImage& head = parts[0];
+        const uint64_t np = head.plane_off.empty() ? 1 : head.plane_off.size();
+        if (plane_bytes.empty()) {  // plane geometry, taken from the first expert, is the same for every expert
+            uint64_t off = 0;
+            for (uint64_t pl = 0; pl < np; ++pl) {
+                const uint64_t b = pl < head.plane_off.size() ? head.plane_off[pl] : 0;
+                const uint64_t e = pl + 1 < np ? head.plane_off[pl + 1] : head.bytes.size();
+                plane_bytes.push_back(e - b);
+                out->plane_off.push_back(off);
+                off += (e - b) * experts;
+            }
+            out->bytes.assign(off, 0);
+            cursor = out->plane_off;
+            planes = np;
+        }
+        for (uint64_t i = 0; i < n; ++i) {  // plane by plane, in expert order: the serial concatenation
+            const TensorImage& p = parts[i];
+            if ((p.plane_off.empty() ? 1 : p.plane_off.size()) != planes) return fail(name + ": expert images disagree on the plane count");
+            for (uint64_t pl = 0; pl < planes; ++pl) {
+                const uint64_t b = pl < p.plane_off.size() ? p.plane_off[pl] : 0;
+                const uint64_t e = pl + 1 < planes ? p.plane_off[pl + 1] : p.bytes.size();
+                if (e - b != plane_bytes[pl]) return fail(name + ": expert images disagree on a plane size");
+                std::memcpy(out->bytes.data() + cursor[pl], p.bytes.data() + b, static_cast<size_t>(e - b));
+                cursor[pl] += e - b;
+            }
+        }
+    }
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    {
+        const std::lock_guard<std::mutex> g(st_mu_);
+        st_.expert_seconds += secs;
+    }
     return true;
 }
 

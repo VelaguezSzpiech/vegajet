@@ -47,6 +47,7 @@ set_tests_properties(test_real_gguf_headers PROPERTIES TIMEOUT 300 SKIP_RETURN_C
 # Per-token launch plan of the universal VM: 2 super-kernel launches per layer, gaps named; opcode sets pinned to
 # ops/kernels/vj_universal_vm.hip.
 target_sources(vegajet_models PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_layer_program.cpp)
+target_sources(vegajet_models PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_dataflow.cpp)
 add_executable(test_vm_layer_program ${PROJECT_SOURCE_DIR}/tests/test_vm_layer_program.cpp)
 target_include_directories(test_vm_layer_program PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(test_vm_layer_program PRIVATE vegajet_models vegajet_core Threads::Threads)

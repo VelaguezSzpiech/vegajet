@@ -158,6 +158,7 @@ int run() {
         if (entry == nullptr) throw std::runtime_error("no packed tensor for this format");
 
         const PackedVjSub4& layout = c.xor_layout ? entry->swizzled : entry->plain;
+        std::fill(ref.begin(), ref.end(), 0.0f);  // rows >= c.M must not keep the previous case's results
         vegajet::quant::gemv_vj_sub4(entry->plain, xa.data(), sc.data(), ref.data(), c.M);
 
         const vegajet::kfd::LoadedKernel* kernel = rt.get_kernel(0, c.kernel);
@@ -184,7 +185,8 @@ int run() {
         uint32_t mismatches = 0, nonfinite = 0, exact = 0;
         double max_abs = 0.0, max_rel = 0.0;
         size_t first = 0;
-        for (size_t i = 0; i < output.size(); ++i) {
+        const size_t compared = size_t(c.M) * kRows;  // only the rows this case computes
+        for (size_t i = 0; i < compared; ++i) {
             const double got = double(output[i]), want = double(ref[i]);
             if (!std::isfinite(got)) { ++nonfinite; continue; }
             const double abs_err = std::fabs(got - want);
@@ -196,12 +198,12 @@ int run() {
 
         if (mismatches == 0 && nonfinite == 0) {
             std::printf("PASS %-20s M=%u rows=%u cols=%u bit_exact=%zu/%zu max_abs=%.3e max_rel=%.3e\n",
-                        c.kernel, c.M, kRows, kCols, size_t(exact), output.size(), max_abs, max_rel);
+                        c.kernel, c.M, kRows, kCols, size_t(exact), compared, max_abs, max_rel);
         } else {
             const uint32_t m = uint32_t(first / kRows), r = uint32_t(first % kRows);
             std::printf("FAIL %-20s M=%u mismatches=%u/%zu nonfinite=%u first=[m=%u r=%u] "
                         "got=%.9g ref=%.9g max_abs=%.3e max_rel=%.3e\n",
-                        c.kernel, c.M, mismatches, output.size(), nonfinite, m, r,
+                        c.kernel, c.M, mismatches, compared, nonfinite, m, r,
                         first < output.size() ? double(output[first]) : 0.0, double(ref[first]),
                         max_abs, max_rel);
             ++failures;
