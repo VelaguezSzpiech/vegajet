@@ -72,6 +72,10 @@ constexpr uint64_t kSuperProfCap = 1ull << 22;  // stamp slots per rank
 constexpr uint64_t kSuperArSlotBytes = 2ull * 1048576ull;  // = kfd::kArSlotBytes (ping-pong AllReduce bank)
 struct BarProbeKA { uint64_t bar, sink; uint32_t n, wgs, base, sleep; };  // vj_q4x_bar_probe
 struct PleGatherKA { uint64_t table, rows, out; uint32_t row_lo, row_hi, dim, heads; };  // vj_q4x_ple_gather
+// vj_q4x_draft_embed (MTP chained drafts, one workgroup): picks[j] = *amax (the previous draft's {id, val}); if emb,
+// out[0..dim) = dequant of Q8_0 row amax->id of table (rows < n_rows; GGUF block layout: f16 d + 32 int8) exactly as
+// the host embed (d * q, non-finite scale -> 0).
+struct DraftEmbedKA { uint64_t table, amax, out, picks; uint32_t n_rows, dim, j, emb; };
 struct RouterKA { uint64_t logits, ids, weights; uint32_t n_expert, n_used; };  // grid = tokens
 struct SwigluKA { uint64_t g, u; uint32_t n, pad; uint64_t q8q, q8d; };  // q8q/q8d optional: flat q8 blocks of g
 struct MoeCombineKA { uint64_t d, weights, sd, sg, out; uint32_t E, n_used, m, pad; };

@@ -33,15 +33,17 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
   <= 64 (tiled / persistent), < 24,576 B machine code, `lds_dword == 0`, kernel listed in
   `ops/kernels/hsaco_gates.txt`. Never run the full ctest matrix or the multi-prompt parity sweep between edits.
 - **Warm GPU A/B:** load the weights once per binary and sweep runtime switches in-process
-  (`vj_qwen4exp_gpu --sweep K:EVICT,...` resets the recurrent state between runs and reports token identity against
+  (`vj_qwen4exp_gpu --sweep K,K,...` resets the recurrent state between runs and reports token identity against
   run 0). Alternate base/candidate in the same window; compare wall-clock tok/s, never per-kernel stamps of small
   kernels. Fold smoke checks and stage timers into feature windows, never a standalone profiling window.
 - **Outer gate (once per milestone, right before `git commit`):** full Option 1 parity (text/code/math/chat_code vs
   the CPU reference, MTP output token-identical to plain), the full CPU gate (`ctest --output-on-failure`, lint) and
   `tools/privacy_audit.sh` rc=0.
 - **Big levers, two strikes:** work on structural multipliers and bundle related changes into one window. A change
-  that fails the ISA gate or does not beat baseline after two tries is reverted (`git checkout`) and the next lever
+  that fails the ISA gate or does not beat baseline after two tries is reverted (`git checkout --`) and the next lever
   starts.
+- **One scorecard:** on a multi-milestone run, no intermediate progress reports; commit each milestone on its outer
+  gate and report one scorecard at the end (measured lines only, plus what was reverted and why).
 - **Hygiene:** no binary or `.hsaco` build while a GPU window is open (a running job may load it); failure logs are
   kept whole on disk, never truncated; no voltage, memory-strap, VBIOS, DPM or clock edits (power cap <= 175 W per
   card, the x8 card stays stock, TMem < 65 C, 0 UE / 0 DE).
@@ -50,7 +52,8 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
   `glc=1 slc=1` on MoE sub-fields; 2 rows per wave on <= 48-VGPR standalone GEMVs (-10.3 %); WG0-only router top-k;
   monolithic all-layer megakernels; record/replay step interpreters over the unfused dispatch list (correct, 67 vs
   87 tok/s: dependent steps cost the same inside a persistent kernel, so cut steps, not launches); queue rings and
-  pointer pages in anonymous userptr memory (command-processor page faults at start: use KFD GTT BOs).
+  pointer pages in anonymous userptr memory (command-processor page faults at start: use KFD GTT BOs); expert-union
+  (EVICT) grouping at m <= 4 verify rows (neutral to -14 %: few shared experts per pass on this model).
 
 ## Never
 - Push to `main`, force-push shared branches, delete others' branches.

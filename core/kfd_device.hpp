@@ -356,6 +356,9 @@ class Device {
 
     const KfdBuffer& host_pinned_arena() const { return host_pinned_arena_; }
     bool alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_gpus = true);
+    // Queue memory as a KFD GTT BO at a 2 MiB-isolated VA (CPU VA == GPU VA); VEGAJET_QUEUE_USERPTR=1 -> legacy userptr.
+    bool alloc_queue_gtt(size_t gpu_idx, uint64_t bytes, uint32_t extra_flags, KfdBuffer& out);
+    static bool queue_userptr_mode();
     // Registers pages the caller already owns (page-aligned address, size rounded up to the page) IN PLACE as a USERPTR
     // BO on the first open GPU, exactly as alloc_userptr_pinned registers its own pages: the host address stays valid
     // and unchanged, the GPU reaches them at out.va. free_buffer releases the BO only. No side effects on failure.

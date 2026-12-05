@@ -374,6 +374,7 @@ __device__ __forceinline__ void vj_q4x_gdn_step2_d(KAR k, uint32_t bx, uint32_t,
 }
 extern "C" __global__ __launch_bounds__(256) void vj_q4x_gdn_step2(GdnStepKA k) { vj_q4x_gdn_step2_d(k, blockIdx.x, 0, 0); }
 
+
 // Full-attention prep: grid = n_head + n_head_kv groups of 256 threads (head_dim 256).
 // q heads: RMSNorm(q)*q_norm, RoPE (NEOX over n_rot dims) -> q; copy gate. kv heads: RMSNorm(k)*k_norm, RoPE,
 // append k and v to the f16 caches at `cell`.
@@ -1517,4 +1518,24 @@ extern "C" __global__ __launch_bounds__(256, 4) void vj_q4x_super_m(SuperKA k) {
         VJ_SUPER_CASE(kOpMoeCombine, MoeCombineKA, vj_q4x_moe_combine)
         VJ_SUPER_CASE(kOpHcCombine, HcCombineKA, vj_q4x_hc_combine)
         VJ_SUPER_AR_CASE)
+}
+
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_draft_embed(DraftEmbedKA k) {
+    const int32_t* am = reinterpret_cast<const int32_t*>(k.amax);
+    const int32_t id = am[0];
+    if (threadIdx.x == 0) {
+        reinterpret_cast<int32_t*>(k.picks)[2u * k.j] = id;
+        reinterpret_cast<int32_t*>(k.picks)[2u * k.j + 1u] = am[1];  // the pick's value bits
+    }
+    if (!k.emb || id < 0 || uint32_t(id) >= k.n_rows) return;
+    const uint8_t* row = reinterpret_cast<const uint8_t*>(k.table) + uint64_t(id) * (k.dim / 32u) * 34u;
+    float* out = reinterpret_cast<float*>(k.out);
+    for (uint32_t i = threadIdx.x; i < k.dim; i += 256u) {
+        const uint8_t* b = row + (i >> 5) * 34u;
+        const uint16_t dbits = uint16_t(b[0]) | uint16_t(uint16_t(b[1]) << 8);
+        _Float16 dh;
+        __builtin_memcpy(&dh, &dbits, 2);
+        const float d = (dbits & 0x7c00u) == 0x7c00u ? 0.0f : static_cast<float>(dh);  // = host q8_scale
+        out[i] = d * static_cast<float>(static_cast<int8_t>(b[2u + (i & 31u)]));
+    }
 }

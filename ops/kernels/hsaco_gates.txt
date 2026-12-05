@@ -261,6 +261,7 @@ vj_q4x_hc_down stream
 vj_q4x_hc_post tiled
 vj_q4x_moe_a tiled
 vj_q4x_moe_b tiled
+vj_q4x_draft_embed tiled
 vj_q4x_tp_ar tiled
 vj_q4x_ple_gather tiled
 vj_q4x_bar_probe tiled
