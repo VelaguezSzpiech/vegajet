@@ -28,7 +28,7 @@
 - [x] t2.11 pipeline_state t2 DONE + commit
 
 ## t3_hy4_flashnext_tp3
-- [ ] t3.1 Commit core/vm_lower_hy4.hpp contract
+- [x] t3.1 Commit core/vm_interp_hy4.hpp contract (hy4 lowering already lives in core/vm_layer_program.cpp)
 - [ ] t3.2 core/vm_interp_hy4.cpp: MLA absorb + latent attention
 - [ ] t3.3 core/vm_interp_hy4.cpp: HC ops, sparse kpool indexer, Engram
 - [ ] t3.4 core/vm_lower_hy4.cpp: lowering, dual 1e7/1e4 rot-64 RoPE
