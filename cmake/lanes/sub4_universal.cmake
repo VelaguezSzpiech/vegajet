@@ -104,3 +104,12 @@ target_link_libraries(test_vm_aql PRIVATE vegajet_core Threads::Threads)
 target_compile_options(test_vm_aql PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_vm_aql COMMAND test_vm_aql)
 set_tests_properties(test_vm_aql PROPERTIES TIMEOUT 60)
+
+# Live speculative cascade: draft / verify / commit / rollback with auto-disable (core/spec_runtime).
+target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/spec_runtime.cpp)
+add_executable(test_spec_runtime ${PROJECT_SOURCE_DIR}/tests/test_spec_runtime.cpp)
+target_include_directories(test_spec_runtime PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(test_spec_runtime PRIVATE vegajet_core Threads::Threads)
+target_compile_options(test_spec_runtime PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_spec_runtime COMMAND test_spec_runtime)
+set_tests_properties(test_spec_runtime PROPERTIES TIMEOUT 120)
