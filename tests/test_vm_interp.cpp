@@ -168,14 +168,14 @@ void program_and_unsupported() {
     check(q[3] <= -126, "program step 1 quantizes the step-0 output (largest magnitude saturates)");
 
     vm::VjVmOpDesc bad{};
-    bad.opcode = vm::MlaAbsorb;
+    bad.opcode = vm::GemvIqPacked;
     why.clear();
     const bool ok = vmi::run_program(a.mem, {bad}, &why);
     check(!ok, "an unsupported opcode fails the program");
-    check(why.find("MlaAbsorb") != std::string::npos && why.find("op 0") != std::string::npos,
+    check(why.find("GemvIqPacked") != std::string::npos && why.find("op 0") != std::string::npos,
           "the failure names the step and the opcode: " + why);
     why.clear();
-    check(!vmi::run_op(a.mem, bad, &why) && why.find(std::to_string(vm::MlaAbsorb)) != std::string::npos,
+    check(!vmi::run_op(a.mem, bad, &why) && why.find(std::to_string(vm::GemvIqPacked)) != std::string::npos,
           "run_op names the unsupported opcode id: " + why);
 }
 
@@ -1146,11 +1146,11 @@ void barriers_and_unsupported() {
     check(vmi::unsupported({}).empty(), "unsupported() is empty for an empty program");
 
     vm::VjVmOpDesc absorb{};
-    absorb.opcode = vm::MlaAbsorb;
+    absorb.opcode = vm::GemvIqPacked;
     vm::VjVmOpDesc latent{};
-    latent.opcode = vm::LatentAttention;
+    latent.opcode = vm::ArTile;
     const std::vector<std::string> missing = vmi::unsupported({act, absorb, latent, absorb});
-    check(missing.size() == 2 && missing[0] == "MlaAbsorb" && missing[1] == "LatentAttention",
+    check(missing.size() == 2 && missing[0] == "GemvIqPacked" && missing[1] == "ArTile",
           "unsupported() lists each missing opcode once, in program order");
 
     vm::VjVmOpDesc unknown{};

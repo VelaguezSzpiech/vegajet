@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_interp.hpp"
+#include "core/vm_interp_hy4.hpp"
 #include "core/vm_interp_qwen4exp.hpp"
 
 #include <algorithm>
@@ -758,6 +759,9 @@ constexpr uint32_t kImplementedOpcodes[] = {
     // qwen4exp family (core/vm_interp_qwen4exp.cpp): hyper-connections, gated delta net, PLE
     vm::HcNorm,         vm::HcActScale,    vm::HcReduce,       vm::HcPost,        vm::GdnConv,
     vm::GdnDelta,       vm::GatedDelta,    vm::PleGate,        vm::PleConv,
+    // hy_v4_flash (core/vm_interp_hy4.cpp): MLA absorb + latent attention, sparse indexer, kpool, Engram
+    vm::MlaAbsorb,      vm::LatentAttention, vm::IndexerScore, vm::IndexerTopK,   vm::KPool,
+    vm::KPoolGate,      vm::EngramRows,    vm::EngramGate,     vm::EngramDelta,
 };
 
 bool has_implementation(uint32_t opcode) {
@@ -801,6 +805,15 @@ bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
         case vm::GatedDelta:
         case vm::PleGate:
         case vm::PleConv: return run_op_qwen4exp(mem, op, why, nullptr);
+        case vm::MlaAbsorb:
+        case vm::LatentAttention:
+        case vm::IndexerScore:
+        case vm::IndexerTopK:
+        case vm::KPool:
+        case vm::KPoolGate:
+        case vm::EngramRows:
+        case vm::EngramGate:
+        case vm::EngramDelta: return run_op_hy4(mem, op, why, nullptr);
         default:
             if (has_implementation(op.opcode))
                 return fail(why, std::string("opcode ") + std::to_string(op.opcode) + " (" + opcode_name(op.opcode) +
