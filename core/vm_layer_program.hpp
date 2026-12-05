@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Per-token launch plan for the universal VM (ops/kernels/vj_universal_vm.hip): two persistent super-kernel
+// launches per layer (Block A = vj_vm_attn_block for the token mixer, Block B = vj_vm_ffn_block for the FFN) plus
+// one launch at each end of the stack (embedding, final norm + LM head). Dependent phases inside a launch are
+// separated by in-kernel GridBarrier ops (bounded s_sleep spin, see vj_vm_desc.hpp), so the dispatch count per
+// token is 2 * n_layers + 2, i.e. at most 2.5 * n_layers from four layers up.
+//
+// The plan is built from capabilities only (mixer kind, sliding window, sparse indexer, hyper-connections, FFN
+// kind, expert format, n-gram table layers); no model name is read. A capability that no shipped opcode of the
+// target kernel implements is not papered over: it is listed in TokenPlan::missing with the layers that need it,
+// and complete() is false. The opcode sets per kernel are pinned against the .hip source by
+// tests/test_vm_layer_program.
+#pragma once
+
+#include "core/quant_repacker.hpp"
+#include "models/model_blueprints.hpp"
+#include "ops/kernels/vj_vm_desc.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace vegajet::vmplan {
+
+enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2 };
+const char* kernel_name(Kernel k);
+
+// Opcodes each VM kernel dispatches (mirrors the switch in vj_universal_vm.hip).
+const std::vector<vm::Opcode>& kernel_opcodes(Kernel k);
+bool kernel_runs(Kernel k, vm::Opcode op);
+
+struct Launch {
+    Kernel kernel = Kernel::Attn;
+    int32_t layer = -1;              // -1: embedding / head
+    std::vector<vm::Opcode> ops;     // in program order, GridBarrier between dependent phases
+    uint32_t barriers() const;
+};
+
+struct Missing {
+    std::string capability;          // what has no opcode, e.g. "hyper-connection mix"
+    std::vector<uint32_t> layers;    // layers that need it (empty: global)
+};
+
+struct TokenPlan {
+    std::vector<Launch> launches;
+    std::vector<Missing> missing;
+    uint32_t n_layers = 0;
+    uint32_t dispatches() const { return static_cast<uint32_t>(launches.size()); }
+    bool complete() const { return missing.empty(); }
+    // dispatches <= 2.5 * n_layers (the super-kernel budget); false for fewer than 4 layers by construction.
+    bool within_budget() const { return n_layers && dispatches() * 2u <= 5u * n_layers; }
+    std::string summary() const;
+};
+
+// Builds the per-token decode plan (M = 1). `expert_fmt` is the routed-expert format the support gate settled.
+TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat expert_fmt);
+
+}  // namespace vegajet::vmplan

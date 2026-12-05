@@ -105,8 +105,11 @@ static_assert(std::is_trivially_copyable<MoeF32Desc>::value,"routed FP32 descrip
 // FlashDecodeGqa: ptr0 -> VjVmFlashDesc. q is FP32 [q_heads,head_dim], K/V
 // caches are FP16 [physical_page,page_tokens,kv_heads,head_dim], page_table maps
 // logical pages to physical pages; out FP32 [q_heads,head_dim], optional LSE.
-// GridBarrier is host-only. Split program at opcode/BarrierAfter and launch the
-// next segment after ordered completion; there is intentionally no grid spin.
+// GridBarrier with ptr0 == 0 ends the launch: split the program there (or at BarrierAfter) and launch the next
+// segment after ordered completion. With ptr0 != 0 it is an in-kernel grid barrier on that scratch line (counter at
+// [0], sense at [16], 64 B apart; aux0 = this barrier's sense value, increasing per barrier), bounded at 5e6
+// s_sleep polls: a timeout sets status bit 1 and ends the launch instead of hanging. Only valid when every
+// workgroup of the launch is resident (one persistent wave).
 // MoeRouterTopK: ptr0 logits FP32 [rows,cols], ptr1 IDs u32 [rows,aux0],
 // ptr2 FP32 normalized selected weights [rows,aux0]; rows=tokens, cols=experts.
 // ActMulQ8: ptr0 gate FP32, ptr1 up FP32, ptr2 signed Q8 output, ptr3 FP32

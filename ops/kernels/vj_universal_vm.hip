@@ -299,9 +299,74 @@ __device__ void moe_combine(const VjVmOpDesc& op,uint32_t tid) {
 }
 
 __device__ __forceinline__ void unknown(uint32_t* status,uint32_t tid) { if(tid==0&&status)atomicOr(status,1u); }
+
+// Shared by the attention block (so a GQA / MLA / GDN layer is one launch) and the aux block.
+__device__ void kv_store(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
+const auto& s=*reinterpret_cast<const KvStoreDesc*>(op.ptr0);
+            if(s.page_tokens&&s.position/s.page_tokens<s.pages){auto pg=reinterpret_cast<const unsigned*>(s.page_table)[s.position/s.page_tokens];
+                if(pg<s.pages){uint64_t width=uint64_t(s.heads)*s.dim,base=(uint64_t(pg)*s.page_tokens+s.position%s.page_tokens)*width;
+                    for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<width;i+=uint64_t(nwg)*blockDim.x){reinterpret_cast<uint16_t*>(s.k_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.k)[i])):reinterpret_cast<const uint16_t*>(s.k)[i];reinterpret_cast<uint16_t*>(s.v_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.v)[i])):reinterpret_cast<const uint16_t*>(s.v)[i];}}
+                else unknown(status,tid);}else unknown(status,tid);
+}
+__device__ void latent_attention(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+const auto& a=*reinterpret_cast<const LatentDesc*>(op.ptr0);
+            const auto* q=reinterpret_cast<const float*>(a.query);const auto* proj=reinterpret_cast<const float*>(a.value_proj);
+            for(uint64_t j=uint64_t(wg)*blockDim.x+tid;j<uint64_t(a.heads)*a.output_dim;j+=uint64_t(nwg)*blockDim.x){uint64_t h=j/a.output_dim;float mx=-INFINITY,den=0,num=0;
+                for(uint64_t t=0;t<a.tokens;++t){float score=0,val=0;for(unsigned k=0;k<a.rank;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.latent)[t*a.rank+k]):reinterpret_cast<const float*>(a.latent)[t*a.rank+k];score=fmaf(q[h*a.rank+k],v,score);val=fmaf(proj[j*a.rank+k],v,val);}
+                    for(unsigned k=0;k<a.rot_dim;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.rot_key)[t*a.rot_dim+k]):reinterpret_cast<const float*>(a.rot_key)[t*a.rot_dim+k];score=fmaf(reinterpret_cast<const float*>(a.rot_query)[h*a.rot_dim+k],v,score);}
+                    score*=a.scale;float next=fmaxf(mx,score),keep=__expf(mx-next),w=__expf(score-next);den=den*keep+w;num=fmaf(w,val,num*keep);mx=next;}
+                reinterpret_cast<float*>(a.out)[j]=num/den;}
+}
+__device__ void gated_delta(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+const auto& s=*reinterpret_cast<const DeltaDesc*>(op.ptr0);
+            const auto* q=reinterpret_cast<const float*>(s.q);const auto* k=reinterpret_cast<const float*>(s.k);const auto* v=reinterpret_cast<const float*>(s.v);
+            const auto* gates=reinterpret_cast<const float*>(s.gates);auto* state=reinterpret_cast<float*>(s.state);
+            for(uint64_t c=uint64_t(wg)*blockDim.x+tid;c<s.value_dim;c+=uint64_t(nwg)*blockDim.x){float pred=0,sum=0;
+                for(unsigned i=0;i<s.key_dim;++i)pred=fmaf(state[uint64_t(i)*s.value_dim+c],k[i],pred);
+                float delta=gates[1]*(v[c]-gates[0]*pred);
+                for(unsigned i=0;i<s.key_dim;++i){auto& x=state[uint64_t(i)*s.value_dim+c];x=fmaf(k[i],delta,gates[0]*x);sum=fmaf(x,q[i],sum);}reinterpret_cast<float*>(s.out)[c]=sum;}
+}
+
+// In-kernel grid barrier (GridBarrier with ptr0 != 0): the same sense-reversal barrier the Ornith TP=3 engine runs
+// on the rig (ops/kernels/vj_ornith_common.hiph grid_barrier_m): counter at bar[0] and sense at bar[16] on
+// separate 64 B lines, release/acquire atomics, s_sleep 1 between polls. The spin is bounded: after kSpinCap polls
+// the workgroup sets status bit 1 (barrier timeout) and leaves, so a stalled peer can never wedge the GPU. Every
+// workgroup of the launch must be resident (the host launches at most one wave of persistent workgroups).
+// Returns false on timeout.
+constexpr uint32_t kSpinCap = 5000000u;
+constexpr uint32_t kStatusBarrierTimeout = 2u;
+__device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint32_t sense, uint32_t* status) {
+    __shared__ uint32_t timed_out;
+    __syncthreads();
+    if (threadIdx.x == 0u) {
+        timed_out = 0u;
+        __threadfence();
+        const uint32_t arrived = atomicAdd(&bar[0], 1u) + 1u;
+        if (arrived == n_wgs) {
+            __atomic_store_n(&bar[0], 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&bar[16], sense, __ATOMIC_RELEASE);
+        } else {
+            uint32_t spin = 0u;
+            while (__atomic_load_n(&bar[16], __ATOMIC_ACQUIRE) != sense) {
+                if (++spin >= kSpinCap) { timed_out = 1u; if (status) atomicOr(status, kStatusBarrierTimeout); break; }
+                __builtin_amdgcn_s_sleep(1);
+            }
+        }
+    }
+    __syncthreads();
+    return timed_out == 0u;
+}
+// GridBarrier: ptr0 == 0 ends the launch (the host orders the next one, the original behaviour); ptr0 != 0 is
+// an in-kernel barrier on that scratch line with aux0 as this barrier's sense value, so one launch can run every
+// dependent op of a block. Returns true when the launch must end.
+__device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t* status) {
+    if (op.ptr0 == 0u) { __syncthreads(); return true; }
+    return !grid_barrier(reinterpret_cast<uint32_t*>(op.ptr0), gridDim.x, op.aux0, status);
+}
 } // namespace
 
-// Ordered launches provide inter-workgroup visibility.
+// Inter-workgroup visibility: either ordered launches (BarrierAfter / GridBarrier with ptr0 == 0) or, inside one
+// persistent launch, GridBarrier with a scratch line (see barrier_op).
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_attn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     (void)cache_policy;
@@ -312,7 +377,10 @@ void vj_vm_attn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,ui
         else if(op.opcode==GemvQ4A8)gemv_q4(op,wg,nwg,tid,false);
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status);
         else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,tid,status);}
-        else if(op.opcode==GridBarrier){__syncthreads();return;}
+        else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status);
+        else if(op.opcode==GatedDelta)gated_delta(op,wg,nwg,tid);
+        else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid);
+        else if(op.opcode==GridBarrier){if(barrier_op(op,status))return;continue;}
         else unknown(status,tid);
         __syncthreads();if(op.flags&BarrierAfter)return;
     }
@@ -325,9 +393,11 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         if(op.opcode==ArResRmsQ8){if(wg==0)residual_rms_q8(op,tid);}
         else if(op.opcode==GemvQ4A8)gemv_q4(op,wg,nwg,tid,false);
         else if(op.opcode==GemvQ4Dot8)gemv_q4(op,wg,nwg,tid,true);
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
-        else if(op.opcode==GridBarrier){__syncthreads();return;}
+        else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
+        else if(op.opcode==GridBarrier){if(barrier_op(op,status))return;continue;}
         else unknown(status,tid);
         __syncthreads();if(op.flags&BarrierAfter)return;
     }
@@ -342,27 +412,11 @@ void vj_vm_aux_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==ResidualAddF32||op.opcode==ActMulF32||op.opcode==ConvertF32ToF16)element_f32(op,wg,nwg,tid);
         else if(op.opcode==QuantizeF32)quantize_f32(op,wg,nwg,tid);
         else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid);
-        else if(op.opcode==PagedKvStore){const auto& s=*reinterpret_cast<const KvStoreDesc*>(op.ptr0);
-            if(s.page_tokens&&s.position/s.page_tokens<s.pages){auto pg=reinterpret_cast<const unsigned*>(s.page_table)[s.position/s.page_tokens];
-                if(pg<s.pages){uint64_t width=uint64_t(s.heads)*s.dim,base=(uint64_t(pg)*s.page_tokens+s.position%s.page_tokens)*width;
-                    for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<width;i+=uint64_t(nwg)*blockDim.x){reinterpret_cast<uint16_t*>(s.k_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.k)[i])):reinterpret_cast<const uint16_t*>(s.k)[i];reinterpret_cast<uint16_t*>(s.v_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.v)[i])):reinterpret_cast<const uint16_t*>(s.v)[i];}}
-                else unknown(status,tid);}else unknown(status,tid);}
+        else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status);
         else if(op.opcode==MoeGateUpF32)moe_gate_up_f32(*reinterpret_cast<const MoeF32Desc*>(op.ptr0),wg,nwg,tid,status);
         else if(op.opcode==MoeDownF32)moe_down_f32(*reinterpret_cast<const MoeF32Desc*>(op.ptr0),wg,nwg,tid,status);
-        else if(op.opcode==LatentAttention){const auto& a=*reinterpret_cast<const LatentDesc*>(op.ptr0);
-            const auto* q=reinterpret_cast<const float*>(a.query);const auto* proj=reinterpret_cast<const float*>(a.value_proj);
-            for(uint64_t j=uint64_t(wg)*blockDim.x+tid;j<uint64_t(a.heads)*a.output_dim;j+=uint64_t(nwg)*blockDim.x){uint64_t h=j/a.output_dim;float mx=-INFINITY,den=0,num=0;
-                for(uint64_t t=0;t<a.tokens;++t){float score=0,val=0;for(unsigned k=0;k<a.rank;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.latent)[t*a.rank+k]):reinterpret_cast<const float*>(a.latent)[t*a.rank+k];score=fmaf(q[h*a.rank+k],v,score);val=fmaf(proj[j*a.rank+k],v,val);}
-                    for(unsigned k=0;k<a.rot_dim;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.rot_key)[t*a.rot_dim+k]):reinterpret_cast<const float*>(a.rot_key)[t*a.rot_dim+k];score=fmaf(reinterpret_cast<const float*>(a.rot_query)[h*a.rot_dim+k],v,score);}
-                    score*=a.scale;float next=fmaxf(mx,score),keep=__expf(mx-next),w=__expf(score-next);den=den*keep+w;num=fmaf(w,val,num*keep);mx=next;}
-                reinterpret_cast<float*>(a.out)[j]=num/den;}}
-        else if(op.opcode==GatedDelta){const auto& s=*reinterpret_cast<const DeltaDesc*>(op.ptr0);
-            const auto* q=reinterpret_cast<const float*>(s.q);const auto* k=reinterpret_cast<const float*>(s.k);const auto* v=reinterpret_cast<const float*>(s.v);
-            const auto* gates=reinterpret_cast<const float*>(s.gates);auto* state=reinterpret_cast<float*>(s.state);
-            for(uint64_t c=uint64_t(wg)*blockDim.x+tid;c<s.value_dim;c+=uint64_t(nwg)*blockDim.x){float pred=0,sum=0;
-                for(unsigned i=0;i<s.key_dim;++i)pred=fmaf(state[uint64_t(i)*s.value_dim+c],k[i],pred);
-                float delta=gates[1]*(v[c]-gates[0]*pred);
-                for(unsigned i=0;i<s.key_dim;++i){auto& x=state[uint64_t(i)*s.value_dim+c];x=fmaf(k[i],delta,gates[0]*x);sum=fmaf(x,q[i],sum);}reinterpret_cast<float*>(s.out)[c]=sum;}}
+        else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid);
+        else if(op.opcode==GatedDelta)gated_delta(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
         else if(op.opcode==GridBarrier){__syncthreads();return;}
         else unknown(status,tid);

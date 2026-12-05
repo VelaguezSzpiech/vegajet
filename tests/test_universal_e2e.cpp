@@ -25,6 +25,7 @@
 #include "core/server.hpp"
 #include "core/tp3_plan.hpp"
 #include "core/universal_executor.hpp"
+#include "core/vm_layer_program.hpp"
 #include "models/model_blueprints.hpp"
 #include "tests/test_common.hpp"
 
@@ -430,6 +431,10 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
         check(ex->pretokenizer() == "qwen35", "tokenizer.ggml.pre qwen35 selects the qwen35 split", ex->pretokenizer());
         check_crossover("qwen4exp TP=3", *ex);
         placement("qwen4exp", *ex, want.table, prof);
+        const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
+        check(plan.dispatches() == 2 * 48 + 2 && plan.within_budget(), "qwen4exp: 98 launches per token", plan.summary());
+        check(!plan.complete(), "qwen4exp's missing VM opcodes are named, not hidden");
+        std::printf("  qwen4exp VM plan: %s\n", plan.summary().c_str());
     }
     auto one = open(paths[0], 30 * kGiB, 1, &err);
     check(one && !one->ok(), "one 30 GiB card cannot hold Flash-Next");
@@ -479,6 +484,10 @@ void hy4(const vegajet::hw::Profile& prof) {
         check(ex->pretokenizer() == "deepseek-v3", "tokenizer.ggml.pre hy_v4 selects the deepseek-v3 split", ex->pretokenizer());
         check_crossover("hy4 TP=3", *ex);
         placement("hy4", *ex, want.table, prof);
+        const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
+        check(plan.dispatches() == 2 * 42 + 2 && plan.within_budget(), "hy4: 86 launches per token", plan.summary());
+        check(!plan.complete(), "hy4's missing VM opcodes are named, not hidden");
+        std::printf("  hy4 VM plan: %s\n", plan.summary().c_str());
     }
     // Per-head MLA matrices: with room on one card, the dense footprint is every head of every attn_k_b / attn_v_b.
     auto full = open(paths[0], 200 * kGiB, 1, &err);
