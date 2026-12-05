@@ -23,6 +23,7 @@
 
 #include "core/quant_repacker.hpp"
 #include "core/server.hpp"
+#include "models/model_blueprints.hpp"
 #include "ops/layer_plan.hpp"
 #include "ops/universal_support.hpp"
 
@@ -90,6 +91,10 @@ public:
     uint64_t model_bytes() const { return model_bytes_; }
     // Pre-tokenizer family selected from tokenizer.ggml.pre (bpe::pretok_name).
     const std::string& pretokenizer() const { return pretok_; }
+    // The blueprint description the model was lowered from, and every weight with its role / disk type / shape
+    // (for the engine's token plan, placement and hot-tensor clustering).
+    const blueprint::Description& description() const { return desc_; }
+    const std::vector<TensorSpec>& tensors() const { return tensors_; }
 
 private:
     friend std::unique_ptr<Executor> open_executor(const ExecutorOptions&, std::string*);
@@ -101,6 +106,8 @@ private:
     std::string artifact_, blueprint_, pretok_;
     uint64_t budget_ = 0, model_bytes_ = 0;
     std::shared_ptr<Engine> engine_;
+    blueprint::Description desc_;
+    std::vector<TensorSpec> tensors_;
 };
 
 // Returns nullptr (and sets *err) when the artifact cannot be read or lowered. Returns an Executor whose

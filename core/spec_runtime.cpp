@@ -30,7 +30,7 @@ spec_cascade::CascadeConfig enabled(spec_cascade::CascadeConfig c) {
 Runtime::Runtime(Target& t, RuntimeConfig cfg, Drafter* drafter, std::function<double()> clock)
     : t_(t), cfg_(cfg), drafter_(drafter), clock_(clock ? std::move(clock) : std::function<double()>(steady_now)),
       cascade_(enabled(cfg.cascade)) {
-    cfg_.max_draft = std::min(cfg_.max_draft, kStateRingSlots - 1u);
+    cfg_.max_draft = std::min(cfg_.max_draft, kMaxVerify - 1u);
 }
 
 bool Runtime::prefill(const std::vector<int32_t>& prompt) {
@@ -117,6 +117,17 @@ bool Runtime::step(std::vector<int32_t>& out) {
                 draft = spec_cascade::truncate_draft(draft, u);
                 ++st_.evict_truncations;
             }
+        }
+    }
+    if (!draft.empty()) {  // cache flags for exactly the batch that is about to be verified
+        std::vector<int32_t> verify = {pending_};
+        verify.insert(verify.end(), draft.begin(), draft.end());
+        std::vector<spec_cascade::Routing> routes;
+        VerifyCachePolicy pol;
+        if (t_.n_layers() && t_.predicted_routing(verify.data(), static_cast<uint32_t>(verify.size()), &routes) &&
+            verify_cache_policy(routes, t_.shared_experts(), t_.n_layers(), t_.n_experts(), &pol)) {
+            t_.set_cache_policy(pol);
+            ++st_.cache_policies;
         }
     }
     const double t0 = clock_();

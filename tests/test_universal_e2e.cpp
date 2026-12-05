@@ -25,6 +25,7 @@
 #include "core/server.hpp"
 #include "core/tp3_plan.hpp"
 #include "core/universal_executor.hpp"
+#include "core/vm_engine.hpp"
 #include "core/spec_discovery.hpp"
 #include "core/vm_layer_program.hpp"
 #include "models/model_blueprints.hpp"
@@ -800,6 +801,126 @@ void engine_attachment() {
     std::remove(p.c_str());
 }
 
+// The universal VM engine end to end on the mock backend: real hot-tier arenas, descriptor programs, AllReduce
+// descriptors, single-submit AQL tokens and the generation loop; only the kernels' numerics are a host callback.
+int32_t toy_next(const std::vector<int32_t>& ctx) {
+    uint64_t h = ctx.size();
+    for (int32_t t : ctx) h = h * 1000003u + static_cast<uint32_t>(t);
+    return static_cast<int32_t>(h % 997u);
+}
+
+void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint32_t dp) {
+    namespace ve = vegajet::vmengine;
+    auto be = std::make_shared<ve::MockBackend>(tp * dp, 32 * kGiB, toy_next);
+    ve::Options vo;
+    vo.tp = tp;
+    vo.dp = dp;
+    vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{11, 22, 33, 44}; };
+    vo.detokenize = [](int32_t t) { return std::to_string(t) + " "; };
+    vegajet::universal::ExecutorOptions o;
+    o.artifact = path;
+    o.vram_budget_bytes = 30 * kGiB;
+    o.tp = tp;
+    o.engine_factory = ve::make_factory(vo, be);
+    std::string err;
+    auto ex = vegajet::universal::open_executor(o, &err);
+    check(ex && ex->ok() && ex->engine(), "the VM engine attaches", std::string(tag) + ": " + err);
+    if (!ex || !ex->engine()) return;
+    const auto* eng = dynamic_cast<const ve::VmEngine*>(ex->engine());
+    check(eng && eng->plan().complete() && eng->replicas().size() == dp, "complete plan, one replica per DP", tag);
+    if (!eng) return;
+    const uint32_t L = eng->plan().dispatches();
+    // arenas: hot tier at the bottom, chunk-aligned; every rank holds its 1/tp shard
+    for (uint32_t r = 0; r < tp * dp; ++r) {
+        const auto& a = be->state()[r].arena;
+        check(a.tiered() && a.hot_limit % vegajet::kfd::kArenaChunkBytes == 0 && a.hot_limit <= 5 * vegajet::kfd::kArenaChunkBytes,
+              "hot-tensor tier occupies whole 512 MiB BOs at the bottom of the arena", tag);
+    }
+    // descriptor programs read back from device memory match the plan, AllReduce descriptors name every peer
+    const auto& rep = *eng->replicas()[0];
+    uint32_t ar_ok = 0, ar_seen = 0;
+    for (uint32_t t = 0; t < tp; ++t) {
+        std::vector<vegajet::vm::VjVmOpDesc> prog(eng->ops_per_token());
+        check(be->read(rep.ranks[t], rep.st[t].programs, prog.data(), prog.size() * sizeof(prog[0])), "programs uploaded", tag);
+        size_t i = 0;
+        bool same = true;
+        for (const auto& l : eng->plan().launches)
+            for (auto op : l.ops) same = same && prog[i++].opcode == op;
+        check(same, "packed opcode stream equals the token plan", tag);
+        for (const auto& d : prog) {
+            if (d.opcode != vegajet::vm::ArTile) continue;
+            ++ar_seen;
+            vegajet::vmar::ArTileDesc ad{};
+            be->read(rep.ranks[t], d.ptr0, &ad, sizeof ad);
+            bool ok = ad.me == t && ad.n == tp && ad.rx == rep.st[t].rx;
+            for (uint32_t c = 0; c < tp; ++c) ok = ok && ad.peer_rx[c] == rep.st[c].rx && ad.peer_flag[c] == rep.st[c].flag;
+            ar_ok += ok;
+        }
+    }
+    if (tp > 1) {
+        check(ar_seen > 0 && ar_ok == ar_seen, "every ArTile descriptor carries its rank and all peers' buffers", tag);
+        check(be->shared.size() == 2u * tp * dp, "every rank's AllReduce rx + flags are shared with its peers", tag);
+    } else {
+        check(ar_seen == 0, "TP=1 has no AllReduce", tag);
+    }
+    // generation: greedy tokens of the reference callback, one doorbell per token per rank
+    std::vector<uint64_t> db0;
+    for (const auto& k : be->state()) db0.push_back(k.doorbells);
+    for (uint32_t d = 0; d < dp; ++d) {
+        vegajet::serve::GenerateRequest rq;
+        rq.max_tokens = 6;
+        std::string got;
+        const auto res = ex->generate_fn()(rq, [&](std::string_view t) {
+            got += std::string(t);
+            return true;
+        });
+        std::vector<int32_t> ctx = {11, 22, 33, 44};
+        std::string want;
+        for (int i = 0; i < 6; ++i) {
+            const int32_t n = toy_next(ctx);
+            want += std::to_string(n) + " ";
+            ctx.push_back(n);
+        }
+        check(res.error.empty() && got == want && res.completion_tokens == 6, "the token loop reproduces the greedy reference",
+              std::string(tag) + ": " + res.error + " got '" + got + "' want '" + want + "'");
+    }
+    bool one_db = true;
+    for (uint32_t r = 0; r < tp * dp; ++r) {
+        const auto& k = be->state()[r];
+        // 4 prompt steps + 6 decode steps (the last decoded token's step is still run to produce the sink token)
+        one_db = one_db && k.doorbells - db0[r] == 10 && k.packets % (L + 1) == 0;
+        const auto* last = &k.ring[(k.q.next_write_idx - 1) % k.ring.size()];
+        one_db = one_db && (last->header & 0xff) == vegajet::kfd::kPacketTypeBarrierAnd;
+    }
+    check(one_db, "each token is one single-submit AQL batch per rank (dispatches + completion barrier, one doorbell)", tag);
+    std::printf("  vm engine %s TP=%u DP=%u: %u launches / %u ops per token, %s weights + %s hot per rank\n", tag, tp, dp, L,
+                eng->ops_per_token(), gib(double(rep.st[0].weight_bytes)).c_str(), gib(double(rep.st[0].hot_bytes)).c_str());
+}
+
+void vm_engine() {
+    const std::string d = dense_gqa().write("e2e_vm_dense");
+    const std::string m = qwen3moe().write("e2e_vm_moe");
+    vm_engine_case("dense", d, 1, 1);
+    vm_engine_case("dense", d, 1, 3);
+    vm_engine_case("qwen3moe", m, 3, 1);
+    vm_engine_case("qwen3moe", m, 2, 2);
+    // without a backend the factory opens /dev/kfd, which this build / environment refuses before any open
+    vegajet::vmengine::Options vo;
+    vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{1}; };
+    vo.detokenize = [](int32_t) { return std::string(); };
+    vegajet::universal::ExecutorOptions o;
+    o.artifact = d;
+    o.vram_budget_bytes = 30 * kGiB;
+    o.tp = 1;
+    o.engine_factory = vegajet::vmengine::make_factory(vo);
+    std::string err;
+    auto ex = vegajet::universal::open_executor(o, &err);
+    check(!ex && (contains(err, "no GPU runtime") || contains(err, "VJ_ALLOW_GPU=1")),
+          "the KFD backend refuses to open /dev/kfd in ctest", err);
+    std::remove(d.c_str());
+    std::remove(m.c_str());
+}
+
 void speculation_policy() {
     using vegajet::serve::speculation_allowed;
     check(speculation_allowed(false, 1) && speculation_allowed(false, 2), "B = 1, 2 may draft");
@@ -815,6 +936,7 @@ int main() {
     if (!load_profile(&prof)) return 1;
     speculation_policy();
     engine_attachment();
+    vm_engine();
     q2_0_decoder_is_bit_exact();
     small_families(prof);
     qwen4exp(prof);

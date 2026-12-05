@@ -118,6 +118,7 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
     auto exec = std::unique_ptr<Executor>(new Executor());
     exec->artifact_ = opt.artifact;
     exec->blueprint_ = desc.blueprint;
+    exec->desc_ = desc;
     exec->pretok_ = bpe::pretok_name(bpe::pretok_from_gguf(desc.tokenizer_pre, tok_model));
     std::vector<std::string> notes;
     if (!blueprint::lower(desc, exec->model_, notes, &why))
@@ -191,6 +192,7 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
             exec->model_bytes_ += tensor_bytes(fmt, t.disk_type, t.shape[1], t.shape[0]);
         }
     }
+    exec->tensors_ = tensors;
     if (exec->ok_ && opt.engine_factory) {  // device setup only for an admitted artifact
         std::string why;
         std::unique_ptr<Engine> e = opt.engine_factory(*exec, &why);

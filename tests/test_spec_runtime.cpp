@@ -8,7 +8,7 @@
 //   * the suffix trie drafts the repetitive stretches on its own (qwen4exp has no MTP: suffix-only cascade);
 //   * B >= 3 never drafts; a drafter that costs more than it saves is disabled by the speed comparison and
 //     re-probed later; EVICT truncates drafts whose expert union exceeds the budget;
-//   * max_draft is clamped to the 5 tokens the ring can undo.
+//   * M = 12 drafts per verify are undoable through the 16-slot ring (kMaxVerify = 13).
 #include "core/spec_runtime.hpp"
 
 #include <chrono>
@@ -74,6 +74,15 @@ struct Toy : spec::Target {
             out->push_back({{static_cast<uint16_t>(tok[i] % 8), static_cast<uint16_t>((tok[i] / 8) % 8)},
                             {static_cast<uint16_t>(tok[i] % 8)}});
         return true;
+    }
+    uint32_t policies = 0, kept = 0, streamed = 0;
+    void set_cache_policy(const spec::VerifyCachePolicy& p) override {
+        ++policies;
+        for (const auto& l : p.flags)
+            for (uint8_t f : l) {
+                kept += f == 0;
+                streamed += f == 3;
+            }
     }
     uint32_t n_layers() const override { return 2; }
     uint32_t n_experts() const override { return 8; }
@@ -142,7 +151,7 @@ int main() {
         double clk = 0;
         t.clock = &clk;
         spec::RuntimeConfig cfg;
-        cfg.max_draft = 12;  // clamped to 5
+        cfg.max_draft = 12;  // M = 12: no clamp below kMaxVerify - 1
         spec::Runtime rt(t, cfg, nullptr, [&] { return clk; });
         check(rt.prefill(prompt()), "prefill");
         auto out = rt.generate(600);
@@ -150,7 +159,8 @@ int main() {
         const auto& s = rt.stats();
         check(out == ref, "suffix-only speculative output is identical to greedy");
         check(s.suffix_cycles > 20 && s.accepted > 50 && s.rollbacks > 0, "suffix drafts accepted, with real partial rejects");
-        check(s.drafted <= 5 * s.cycles, "no cycle drafts more than the 5 tokens the state ring can undo");
+        check(s.drafted <= 12 * s.cycles, "no cycle drafts more than 12 tokens");
+        check(s.drafted > 5 * s.cycles / 2, "long suffix drafts are no longer capped at 5");
         check(t.forwards < 600, "fewer target forwards than tokens");
         std::printf("suffix-only: %llu tokens, %llu cycles, %llu/%llu accepted, %llu rollbacks, %llu forwards\n",
                     (unsigned long long)s.tokens, (unsigned long long)s.cycles, (unsigned long long)s.accepted,
@@ -173,6 +183,8 @@ int main() {
         check(out == std::vector<int32_t>(ref.begin(), ref.begin() + 400), "neural + shortlist output is identical to greedy");
         check(s.neural_cycles > 20 && s.accepted >= 2 * s.neural_cycles / 2, "neural drafts accepted");
         check(s.evict_truncations > 0, "EVICT truncated drafts over the expert-union budget");
+        check(s.cache_policies == s.cycles && t.policies == s.cycles && t.kept > 0 && t.streamed > 0,
+              "every verify forward gets per-expert keep / stream flags");
         std::printf("neural: %llu cycles, %llu/%llu accepted, %llu EVICT truncations\n", (unsigned long long)s.cycles,
                     (unsigned long long)s.accepted, (unsigned long long)s.drafted, (unsigned long long)s.evict_truncations);
     }

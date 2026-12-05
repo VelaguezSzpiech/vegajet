@@ -1,0 +1,467 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "core/vm_engine.hpp"
+
+#include "core/hot_cluster.hpp"
+#include "ops/universal_support.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+namespace vegajet::vmengine {
+
+namespace {
+
+constexpr uint64_t kAlign = 256;
+
+bool is_gemv(uint32_t op) {
+    return op == vm::GemvQ4A8 || op == vm::GemvQ8Dp4a || op == vm::GemvQ4Dot8 || op == vm::GemvQ3Dot8 ||
+           op == vm::GemvQ2Dot8 || op == vm::GemvIqPacked || op == vm::GemvF32;
+}
+
+// "blk.<L>." prefix -> L, else -1
+int32_t layer_of(const std::string& n) {
+    if (n.rfind("blk.", 0) != 0) return -1;
+    return static_cast<int32_t>(std::strtol(n.c_str() + 4, nullptr, 10));
+}
+
+struct Weight {
+    std::string name;
+    int32_t layer;
+    uint64_t bytes, rows, cols;
+    bool expert;
+    double reads;
+    uint64_t va = 0;
+};
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------------------ engine
+
+std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::shared_ptr<Backend> be, Options opt,
+                                           std::string* why) {
+    const auto fail = [why](const std::string& w) {
+        if (why) *why = w;
+        return std::unique_ptr<VmEngine>();
+    };
+    if (!ex.ok()) return fail("the artifact was refused by the support gate");
+    if (!be) return fail("no backend");
+    if (opt.tp < 1 || opt.tp > vmar::kMaxCards) return fail("tp must be 1..4");
+    if (opt.dp < 1) return fail("dp must be >= 1");
+    if (!opt.tokenize || !opt.detokenize) return fail("tokenize / detokenize hooks are required");
+    if (static_cast<uint64_t>(opt.tp) * opt.dp > be->ranks())
+        return fail("tp x dp = " + std::to_string(opt.tp * opt.dp) + " ranks, the backend has " + std::to_string(be->ranks()));
+    std::unique_ptr<VmEngine> e(new VmEngine());
+    e->be_ = std::move(be);
+    e->opt_ = std::move(opt);
+    e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
+    if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
+    for (const auto& l : e->plan_.launches) e->ops_ += static_cast<uint32_t>(l.ops.size());
+    for (uint32_t d = 0; d < e->opt_.dp; ++d) {
+        auto r = std::make_unique<Replica>();
+        for (uint32_t t = 0; t < e->opt_.tp; ++t) r->ranks.push_back(d * e->opt_.tp + t);
+        std::string w;
+        if (!e->setup_replica(ex, *r, &w)) return fail("replica " + std::to_string(d) + ": " + w);
+        e->reps_.push_back(std::move(r));
+    }
+    return e;
+}
+
+bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::string* why) {
+    const auto fail = [why](const std::string& w) {
+        if (why) *why = w;
+        return false;
+    };
+    const uint32_t tp = opt_.tp;
+    const ops::ModelDesc& m = ex.model();
+    const double expert_reads = m.moe.n_experts ? double(m.moe.top_k) / double(m.moe.n_experts) : 0.0;
+    // the rank's shard: every projection row-split 1/tp (rounded up), vectors replicated
+    std::vector<Weight> w;
+    for (const auto& t : ex.tensors()) {
+        Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0};
+        if (t.role == quant::TensorRole::Other || t.shape.size() < 2) {
+            uint64_t n = 1;
+            for (uint64_t d : t.shape) n *= d;
+            x.bytes = n * 4;
+            x.rows = n;
+            x.cols = 1;
+        } else {
+            x.expert = t.role == quant::TensorRole::RoutedMoE;
+            const auto fmt = x.expert ? ex.formats().expert : ex.formats().dense;
+            x.cols = t.shape[0];
+            x.rows = (t.shape[1] + tp - 1) / tp;
+            x.bytes = universal::tensor_bytes(fmt, t.disk_type, x.rows, x.cols);
+            if (x.expert) x.reads = expert_reads;
+            if (t.name == "token_embd.weight") x.reads = 1.0 / double(std::max<uint64_t>(1, t.shape[1]));
+        }
+        x.bytes = (x.bytes + kAlign - 1) / kAlign * kAlign;
+        w.push_back(x);
+    }
+    std::vector<hotva::Candidate> cands;
+    for (const auto& x : w) cands.push_back({x.name, x.bytes, x.reads});
+    rep.st.assign(tp, RankState{});
+    for (uint32_t t = 0; t < tp; ++t) {
+        const uint32_t rank = rep.ranks[t];
+        kfd::KfdArena& a = be_->arena(rank);
+        RankState& s = rep.st[t];
+        const hotva::Plan hp = hotva::plan_hot_cluster(cands, opt_.hot_chunks);
+        std::string hw;
+        if (!hotva::apply_hot_cluster(a, hp, &hw)) return fail("rank " + std::to_string(rank) + " hot tier: " + hw);
+        std::map<std::string, uint64_t> hot_va;
+        for (const auto& h : hp.hot) hot_va[h.name] = a.slab.va + h.offset;
+        s.hot_bytes = hp.hot_bytes;
+        for (auto& x : w) {
+            const auto it = hot_va.find(x.name);
+            x.va = it != hot_va.end() ? it->second : a.alloc(x.bytes, kAlign, kfd::Tier::COLD);
+            if (!x.va) return fail("rank " + std::to_string(rank) + ": the arena cannot hold " + x.name);
+            s.weight_bytes += x.bytes;
+        }
+        // workspace: IO block, activation ping-pong (2 x max(d_model, ff) FP32), AllReduce rx [tp][rows] + flags
+        const uint64_t width = std::max<uint64_t>({m.d_model, m.dense_ff, m.moe.expert_ff, 1u});
+        s.io = a.alloc(sizeof(IoBlock), kAlign, kfd::Tier::HOT);
+        s.act = a.alloc(2 * width * 4, kAlign, kfd::Tier::HOT);
+        if (tp > 1) {
+            s.rx = a.alloc(uint64_t(tp) * m.d_model * 4, kAlign, kfd::Tier::HOT);
+            s.flag = a.alloc(uint64_t(tp) * ((m.d_model + 255) / 256) * 4, kAlign, kfd::Tier::HOT);
+            if (!s.rx || !s.flag) return fail("rank " + std::to_string(rank) + ": no room for AllReduce buffers");
+            std::string sw;
+            if (!be_->share(rank, s.rx, uint64_t(tp) * m.d_model * 4, &sw) ||
+                !be_->share(rank, s.flag, uint64_t(tp) * ((m.d_model + 255) / 256) * 4, &sw))
+                return fail("rank " + std::to_string(rank) + ": peer mapping failed: " + sw);
+        }
+        if (!s.io || !s.act) return fail("rank " + std::to_string(rank) + ": no room for the workspace");
+        IoBlock io;
+        std::string uw;
+        if (!be_->upload(rank, s.io, &io, sizeof io, &uw)) return fail(uw);
+    }
+    // programs (needs every rank's AR buffers first)
+    for (uint32_t t = 0; t < tp; ++t) {
+        const uint32_t rank = rep.ranks[t];
+        kfd::KfdArena& a = be_->arena(rank);
+        RankState& s = rep.st[t];
+        std::vector<vm::VjVmOpDesc> prog;
+        std::vector<vmar::ArTileDesc> ars;
+        std::vector<std::pair<uint32_t, uint32_t>> range;  // per launch: first op, count
+        std::map<int32_t, size_t> cursor;                   // next weight of each layer for GEMV binding
+        uint32_t barrier_slot = 0;
+        for (const auto& l : plan_.launches) {
+            range.push_back({static_cast<uint32_t>(prog.size()), static_cast<uint32_t>(l.ops.size())});
+            uint32_t ping = 0;
+            for (vm::Opcode op : l.ops) {
+                vm::VjVmOpDesc d{};
+                d.opcode = op;
+                d.eps = 1e-6f;
+                if (is_gemv(op)) {  // the layer's next projection, in tensor order
+                    size_t& c = cursor[l.layer];
+                    while (c < w.size() && (w[c].layer != l.layer || w[c].cols <= 1)) ++c;
+                    if (c < w.size()) {
+                        d.ptr0 = w[c].va;
+                        d.rows = static_cast<uint32_t>(w[c].rows);
+                        d.cols = static_cast<uint32_t>(w[c].cols);
+                        if (w[c].expert) d.flags |= vm::NonTemporalWeights;
+                        ++c;
+                    }
+                    d.ptr1 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * ping;
+                    d.ptr2 = s.act + 4ull * std::max<uint64_t>(m.d_model, 1) * (ping ^ 1u);
+                    ping ^= 1u;
+                } else if (op == vm::GridBarrier) {
+                    d.ptr0 = s.io + offsetof(IoBlock, reserved) + 4ull * (barrier_slot++ % 12);
+                } else if (op == vm::ArTile) {
+                    vmar::ArTileDesc ad{};
+                    ad.partial = s.act;
+                    ad.out = s.act;
+                    for (uint32_t c = 0; c < tp; ++c) {
+                        ad.peer_rx[c] = rep.st[c].rx;
+                        ad.peer_flag[c] = rep.st[c].flag;
+                    }
+                    ad.rx = s.rx;
+                    ad.flag = s.flag;
+                    ad.me = t;
+                    ad.n = tp;
+                    ad.rows = m.d_model;
+                    ad.tile_rows = 256;
+                    d.aux0 = static_cast<uint32_t>(ars.size());  // patched to a VA below
+                    ars.push_back(ad);
+                } else {
+                    d.ptr0 = s.act;
+                    d.ptr1 = s.io;
+                }
+                prog.push_back(d);
+            }
+        }
+        const uint64_t ar_va = ars.empty() ? 0 : a.alloc(ars.size() * sizeof(vmar::ArTileDesc), kAlign, kfd::Tier::HOT);
+        for (auto& d : prog)
+            if (d.opcode == vm::ArTile) d.ptr0 = ar_va + uint64_t(d.aux0) * sizeof(vmar::ArTileDesc);
+        s.programs = a.alloc(prog.size() * sizeof(vm::VjVmOpDesc), kAlign, kfd::Tier::HOT);
+        s.kernargs = a.alloc(range.size() * kKernargBytes, kAlign, kfd::Tier::HOT);
+        if (!s.programs || !s.kernargs || (!ars.empty() && !ar_va)) return fail("no room for the token programs");
+        std::vector<uint8_t> ka(range.size() * kKernargBytes, 0);
+        std::string uw;
+        for (size_t i = 0; i < range.size(); ++i) {
+            const uint64_t pva = s.programs + uint64_t(range[i].first) * sizeof(vm::VjVmOpDesc);
+            const uint64_t st = s.io + offsetof(IoBlock, status);
+            std::memcpy(&ka[i * kKernargBytes], &pva, 8);
+            std::memcpy(&ka[i * kKernargBytes + 8], &range[i].second, 4);
+            std::memcpy(&ka[i * kKernargBytes + 12], &opt_.cache_policy, 4);
+            std::memcpy(&ka[i * kKernargBytes + 16], &st, 8);
+            uint64_t ko = 0;
+            const char* kn = vmplan::kernel_name(plan_.launches[i].kernel);
+            if (!be_->kernel(rank, kn, &ko, &uw)) return fail(std::string("kernel ") + kn + ": " + uw);
+            s.launches.push_back({ko, s.kernargs + i * kKernargBytes, opt_.workgroups * 256u, 256, 0});
+        }
+        s.kernarg_host = ka;
+        if (!be_->upload(rank, s.programs, prog.data(), prog.size() * sizeof(vm::VjVmOpDesc), &uw) ||
+            !be_->upload(rank, s.kernargs, ka.data(), ka.size(), &uw) ||
+            (!ars.empty() && !be_->upload(rank, ar_va, ars.data(), ars.size() * sizeof(vmar::ArTileDesc), &uw)))
+            return fail(uw);
+    }
+    return true;
+}
+
+bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why) {
+    for (size_t t = 0; t < r.ranks.size(); ++t) {
+        const uint32_t in[2] = {static_cast<uint32_t>(tok), pos};
+        if (!be_->upload(r.ranks[t], r.st[t].io, in, sizeof in, why)) return false;
+    }
+    for (size_t t = 0; t < r.ranks.size(); ++t)
+        if (!be_->submit_token(r.ranks[t], r.st[t].launches, r.st[t].kernarg_host, why)) return false;
+    for (size_t t = 0; t < r.ranks.size(); ++t)
+        if (!be_->wait(r.ranks[t], why)) return false;
+    IoBlock io;
+    if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
+    if (io.status) {
+        if (why) *why = "kernel status " + std::to_string(io.status) + (io.status & 2 ? " (AllReduce timeout)" : " (bad descriptor)");
+        return false;
+    }
+    *next = io.next;
+    return true;
+}
+
+serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, const serve::TokenSink& sink) {
+    serve::GenerateResult res;
+    Replica& r = *reps_[rr_.fetch_add(1) % reps_.size()];
+    std::lock_guard<std::mutex> lk(r.mu);
+    const std::vector<int32_t> prompt = opt_.tokenize(req);
+    if (prompt.empty()) {
+        res.finish = serve::FinishReason::Error;
+        res.error = "empty prompt";
+        return res;
+    }
+    res.prompt_tokens = static_cast<uint32_t>(prompt.size());
+    int32_t next = -1;
+    std::string why;
+    uint32_t pos = 0;
+    for (int32_t t : prompt)  // prefill as decode steps (the batched prefill path is a separate planner)
+        if (!step(r, t, pos++, &next, &why)) {
+            res.finish = serve::FinishReason::Error;
+            res.error = why;
+            return res;
+        }
+    res.finish = serve::FinishReason::Length;
+    for (int32_t i = 0; i < req.max_tokens; ++i) {
+        if (next == opt_.eos) {
+            res.finish = serve::FinishReason::Stop;
+            break;
+        }
+        ++res.completion_tokens;
+        if (!sink(opt_.detokenize(next))) break;
+        if (!step(r, next, pos++, &next, &why)) {
+            res.finish = serve::FinishReason::Error;
+            res.error = why;
+            return res;
+        }
+    }
+    return res;
+}
+
+// ------------------------------------------------------------------------------------------------ mock backend
+
+MockBackend::MockBackend(uint32_t ranks, uint64_t arena_bytes, std::function<int32_t(const std::vector<int32_t>&)> model)
+    : r_(ranks), model_(std::move(model)) {
+    for (uint32_t i = 0; i < ranks; ++i) {
+        Rank& k = r_[i];
+        k.arena.slab.va = (uint64_t(i) + 1) << 40;  // distinct per rank, like separate VRAM apertures
+        k.arena.slab.size = arena_bytes;
+        k.ring.resize(1024);
+        for (auto& p : k.ring) p.header = kfd::kPacketTypeInvalid;
+        k.q.ring_packets = 1024;
+        k.q.ring_buf.host_ptr = k.ring.data();
+        k.q.write_ptr = &k.wptr;
+        k.q.read_ptr = &k.rptr;
+        k.q.doorbell = &k.doorbell;
+    }
+}
+
+bool MockBackend::read(uint32_t rank, uint64_t va, void* dst, size_t bytes) const {
+    const auto& mem = r_[rank].mem;
+    auto it = mem.upper_bound(va);
+    if (it == mem.begin()) return false;
+    --it;
+    if (va + bytes > it->first + it->second.size()) return false;
+    std::memcpy(dst, it->second.data() + (va - it->first), bytes);
+    return true;
+}
+
+bool MockBackend::upload(uint32_t rank, uint64_t va, const void* src, size_t bytes, std::string* why) {
+    Rank& k = r_[rank];
+    const kfd::KfdArena& a = k.arena;
+    if (va < a.slab.va || va + bytes > a.slab.va + a.slab.size) {
+        if (why) *why = "upload outside the rank's arena";
+        return false;
+    }
+    auto it = k.mem.upper_bound(va);
+    if (it != k.mem.begin()) {
+        --it;
+        if (va >= it->first && va + bytes <= it->first + it->second.size()) {  // in-place update
+            std::memcpy(it->second.data() + (va - it->first), src, bytes);
+            return true;
+        }
+    }
+    const auto* p = static_cast<const uint8_t*>(src);
+    k.mem[va].assign(p, p + bytes);
+    return true;
+}
+
+bool MockBackend::download(uint32_t rank, void* dst, uint64_t va, size_t bytes, std::string* why) {
+    if (read(rank, va, dst, bytes)) return true;
+    if (why) *why = "download of unwritten memory";
+    return false;
+}
+
+bool MockBackend::kernel(uint32_t rank, const std::string& name, uint64_t* ko, std::string*) {
+    auto& ks = r_[rank].kernels;
+    auto it = ks.find(name);
+    if (it == ks.end()) it = ks.emplace(name, 0x7000000000ull + ks.size() * 0x1000).first;
+    *ko = it->second;
+    return true;
+}
+
+bool MockBackend::share(uint32_t owner, uint64_t va, uint64_t, std::string* why) {
+    if (owner >= r_.size()) {
+        if (why) *why = "bad owner";
+        return false;
+    }
+    shared.emplace_back(owner, va);
+    return true;
+}
+
+bool MockBackend::submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& launches,
+                               const std::vector<uint8_t>& kernargs, std::string* why) {
+    Rank& k = r_[rank];
+    const uint64_t before = k.doorbell;
+    if (!kfd::aql_submit_token(k.q, launches, 0, why)) return false;
+    if (k.doorbell != before) ++k.doorbells;
+    k.packets += launches.size() + 1;
+    // "execute": the head launch reads the IO block (found through the first kernarg's status pointer) and writes
+    // the greedy next token.
+    uint64_t st = 0;
+    std::vector<uint8_t> dev(kernargs.size());
+    if (!read(rank, launches[0].kernarg, dev.data(), dev.size()) || dev != kernargs) {
+        if (why) *why = "device kernargs differ from the host copy";
+        return false;
+    }
+    std::memcpy(&st, kernargs.data() + 16, 8);
+    k.io = st - offsetof(IoBlock, status);
+    IoBlock io;
+    if (!read(rank, k.io, &io, sizeof io)) return false;
+    k.ctx.resize(io.position);
+    k.ctx.push_back(io.token);
+    io.next = model_(k.ctx);
+    return upload(rank, k.io, &io, sizeof io, why);
+}
+
+bool MockBackend::wait(uint32_t rank, std::string*) {
+    Rank& k = r_[rank];
+    k.rptr = k.q.next_write_idx;  // the "CP" consumed everything
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------------ KFD backend
+
+namespace {
+
+class KfdBackend : public Backend {
+public:
+    std::string name() const override { return "kfd"; }
+    uint32_t ranks() const override { return n_; }
+    kfd::KfdArena& arena(uint32_t r) override { return dev_.vram_arena(r); }
+    bool upload(uint32_t r, uint64_t va, const void* src, size_t bytes, std::string* why) override {
+        if (dev_.upload_to_vram(r, va, src, bytes)) return true;
+        if (why) *why = "upload_to_vram failed";
+        return false;
+    }
+    bool download(uint32_t r, void* dst, uint64_t va, size_t bytes, std::string* why) override {
+        if (dev_.download_from_vram(r, dst, va, bytes)) return true;
+        if (why) *why = "download_from_vram failed";
+        return false;
+    }
+    bool kernel(uint32_t r, const std::string& name, uint64_t* ko, std::string* why) override {
+        const kfd::LoadedKernel* k = dev_.get_kernel(r, name);
+        if (!k) {
+            if (why) *why = "kernel not loaded (build the gpu-gate hsaco targets)";
+            return false;
+        }
+        kern_[{r, k->kd_gpu_va}] = k;
+        *ko = k->kd_gpu_va;
+        return true;
+    }
+    // Arena chunks are allocated with map_all_gpus, so every rank's VRAM is already in every rank's VA space
+    // (PEER_BAR_P2P large-BAR mapping on the rig); nothing more to map.
+    bool share(uint32_t, uint64_t, uint64_t, std::string*) override { return true; }
+    bool submit_token(uint32_t r, const std::vector<kfd::TokenLaunch>& launches, const std::vector<uint8_t>& ka,
+                      std::string* why) override {
+        for (size_t i = 0; i < launches.size(); ++i) {
+            const auto& l = launches[i];
+            const auto it = kern_.find({r, l.kernel_object});
+            if (it == kern_.end() ||
+                !dev_.enqueue_kernel(r, *it->second, l.grid_x, 1, 1, l.workgroup_x, 1, 1, ka.data() + i * kKernargBytes,
+                                     24)) {
+                if (why) *why = "enqueue_kernel failed";
+                return false;
+            }
+        }
+        if (dev_.submit_batch(r)) return true;  // one doorbell for the whole token
+        if (why) *why = "submit_batch failed";
+        return false;
+    }
+    bool wait(uint32_t r, std::string* why) override {
+        if (dev_.wait_idle(r)) return true;
+        if (why) *why = "wait_idle timed out";
+        return false;
+    }
+    kfd::Device dev_;
+    uint32_t n_ = 0;
+    std::map<std::pair<uint32_t, uint64_t>, const kfd::LoadedKernel*> kern_;
+};
+
+}  // namespace
+
+std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsaco_dir, std::string* why) {
+    const auto fail = [why](const std::string& w) {
+        if (why) *why = w;
+        return std::shared_ptr<Backend>();
+    };
+    if (!kfd::Device::compiled_with_gpu()) return fail("this build has no GPU runtime (VEGAJET_CPU_ONLY)");
+    const char* allow = std::getenv("VJ_ALLOW_GPU");
+    if (!allow || std::strcmp(allow, "1") != 0)
+        return fail("refusing to open /dev/kfd: export VJ_ALLOW_GPU=1 (and hold the gpuq lease) to run on the GPUs");
+    auto b = std::make_shared<KfdBackend>();
+    std::string e;
+    if (!b->dev_.init(30.5, 64, &e)) return fail("kfd init: " + e);
+    if (b->dev_.num_gpus() < ranks)
+        return fail("need " + std::to_string(ranks) + " GPUs, found " + std::to_string(b->dev_.num_gpus()));
+    if (!b->dev_.load_hsaco_dir(hsaco_dir, &e)) return fail("loading " + hsaco_dir + ": " + e);
+    b->n_ = ranks;
+    return b;
+}
+
+universal::EngineFactory make_factory(Options opt, std::shared_ptr<Backend> backend, std::string hsaco_dir) {
+    return [opt, backend, hsaco_dir](const universal::Executor& ex, std::string* why) -> std::unique_ptr<universal::Engine> {
+        std::shared_ptr<Backend> be = backend;
+        if (!be) be = open_kfd_backend(opt.tp * opt.dp, hsaco_dir, why);
+        if (!be) return nullptr;
+        return VmEngine::create(ex, be, opt, why);
+    };
+}
+
+}  // namespace vegajet::vmengine

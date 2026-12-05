@@ -639,6 +639,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VEGAJET_DISPATCH_CPUS` | Ornith GPU engine | Linux cpulist (for example `0-7,16-23`): pin the host dispatch thread to these CPUs at engine init (unprivileged `sched_setaffinity`). With `VEGAJET_DECODE_FABRIC=1` and no list, the thread is pinned to the NUMA node shared by all GPUs; on a single-node (UMA) host affinity is left unchanged. |
 | `VEGAJET_GEMV_STAGGER` | Ornith GPU bench | `1` (opt-in, not bit-identical): standalone M=1 W32 GEMVs rotate each workgroup's starting 32-block tile (k_start = blockIdx*16 mod tiles) for TCC anti-camping. Super-kernel paths are unaffected. |
 | `VEGAJET_HSACO_DIR` | KFD runtime | Code-object directory when `--hsaco-dir` is not given. |
+| `VJ_ALLOW_GPU` | universal VM engine, `vj_sub4_parity` | Must be `1` before the universal engine's KFD backend or the sub4 parity harness opens `/dev/kfd`; unset, both refuse (ctest never sets it). |
 | `VEGAJET_DISPATCH_LOG` | KFD runtime | Appends one line per kernel dispatch to this file. |
 | `VEGAJET_VRAM_QUARANTINE` | KFD runtime | `<gpu>:<offset_mib>+<len_mib>[,...]` VRAM ranges the allocator never hands out. |
 | `VEGAJET_TELEM_MS` | Ornith GPU bench | Telemetry sampling period in ms; `0` disables sampling. |

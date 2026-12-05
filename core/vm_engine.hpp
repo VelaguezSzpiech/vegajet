@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The universal VM engine: the token path behind universal::open_executor for every admitted model, driving the
+// vj_universal_vm.hip super-kernels through a Backend.
+//
+// Setup (once per replica, every rank):
+//   1. arena: the rank's VRAM arena (KfdArena, 512 MiB BOs); hot-tensor clustering (core/hot_cluster) puts every
+//      always-read tensor of the rank's shard into the first 5 x 512 MiB BOs through enable_tiers(); the rest is
+//      bump-allocated in the COLD tier. TP=n row-splits every projection, so each rank holds 1/n of each.
+//   2. programs: vmplan::build_token_plan(description, expert format, tp) is packed into VjVmOpDesc programs, one
+//      per launch, in the arena: GEMV ops bound to the layer's weight VAs in tensor order with the shared activation
+//      ping-pong buffers, GridBarrier ops to a per-launch counter, ArTile ops to an ArTileDesc. Kernargs
+//      {program, num_ops, cache_policy, status} are written once; the per-token inputs live in a small IO block.
+//   3. AllReduce (TP > 1): every rank allocates its receive buffer and flag array; each ArTileDesc carries the
+//      peer VAs of all ranks (the backend maps every rank's buffers into every other rank's VA space: PEER_BAR_P2P
+//      on the rig) and its own rank index, so the reduction order is card 0 + card 1 + ... on every card.
+// Per token: write {token, position} into the IO block of every rank, submit the whole token plan on every rank
+// as ONE single-submit AQL token (core/vm_aql.hpp: barrier-bit dispatches + one completion barrier, one
+// doorbell), wait, read the greedy token id from rank 0's IO block. DP = N runs N independent replicas; requests
+// are spread across them.
+//
+// Backends: KfdBackend (core/kfd_device, real /dev/kfd; refuses unless the binary was built with the GPU runtime
+// AND VJ_ALLOW_GPU=1 is exported, so ctest can never touch the device) and MockBackend (host memory, the same AQL
+// packet writer against a host ring; tests drive the full engine with it). What the mock cannot check is GPU
+// numerics: kernel outputs come from a host callback.
+#pragma once
+
+#include "core/kfd_device.hpp"
+#include "core/universal_executor.hpp"
+#include "core/vm_aql.hpp"
+#include "core/vm_layer_program.hpp"
+#include "ops/kernels/vj_vm_ar.hpp"
+#include "ops/kernels/vj_vm_desc.hpp"
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace vegajet::vmengine {
+
+class Backend {
+public:
+    virtual ~Backend() = default;
+    virtual std::string name() const = 0;
+    virtual uint32_t ranks() const = 0;
+    virtual kfd::KfdArena& arena(uint32_t rank) = 0;
+    virtual bool upload(uint32_t rank, uint64_t va, const void* src, size_t bytes, std::string* why) = 0;
+    virtual bool download(uint32_t rank, void* dst, uint64_t va, size_t bytes, std::string* why) = 0;
+    virtual bool kernel(uint32_t rank, const std::string& name, uint64_t* kernel_object, std::string* why) = 0;
+    // Makes [va, va + bytes) owned by `owner` addressable from every other rank of this backend (same VA).
+    virtual bool share(uint32_t owner, uint64_t va, uint64_t bytes, std::string* why) = 0;
+    // kernargs: the launches' kernarg bytes (kKernargBytes each, same as uploaded at the launches' kernarg VAs).
+    virtual bool submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& launches,
+                              const std::vector<uint8_t>& kernargs, std::string* why) = 0;
+    virtual bool wait(uint32_t rank, std::string* why) = 0;
+};
+
+// The token path's IO block (one per rank, 64 B).
+struct alignas(16) IoBlock {
+    int32_t token = 0;      // input token id
+    uint32_t position = 0;  // its position
+    int32_t next = -1;      // greedy next token (written by the head launch)
+    uint32_t status = 0;    // kernel status bits (1: unknown descriptor, 2: AllReduce timeout)
+    uint32_t reserved[12] = {};
+};
+static_assert(sizeof(IoBlock) == 64, "IO block ABI");
+
+struct Options {
+    uint32_t tp = 1;                     // ranks per replica (1..4)
+    uint32_t dp = 1;                     // replicas
+    uint32_t workgroups = 240;           // one per CU of a 60-CU MI50, 4 waves each (<= 64 VGPR)
+    uint32_t hot_chunks = 5;             // hot-tensor BOs at the bottom of the arena
+    uint32_t cache_policy = 0;           // launch-level glc/slc default
+    int32_t eos = -1;                    // stop token (-1: none)
+    std::function<std::vector<int32_t>(const serve::GenerateRequest&)> tokenize;  // required
+    std::function<std::string(int32_t)> detokenize;                               // required
+};
+
+struct RankState {
+    uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
+    uint64_t weight_bytes = 0, hot_bytes = 0;
+    std::vector<kfd::TokenLaunch> launches;
+    std::vector<uint8_t> kernarg_host;  // host copy of the uploaded kernargs
+};
+
+constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_policy u32, status u64, pad
+
+struct Replica {
+    std::vector<uint32_t> ranks;  // backend ranks
+    std::vector<RankState> st;
+    std::mutex mu;
+};
+
+class VmEngine : public universal::Engine {
+public:
+    // Builds every replica; false (and *why) on any setup failure, with nothing half-initialised in use.
+    static std::unique_ptr<VmEngine> create(const universal::Executor& ex, std::shared_ptr<Backend> be, Options opt,
+                                            std::string* why);
+    serve::GenerateResult generate(const serve::GenerateRequest& req, const serve::TokenSink& sink) override;
+    std::string name() const override { return "universal-vm/" + be_->name(); }
+    const vmplan::TokenPlan& plan() const { return plan_; }
+    const std::vector<std::unique_ptr<Replica>>& replicas() const { return reps_; }
+    uint32_t ops_per_token() const { return ops_; }
+
+private:
+    VmEngine() = default;
+    bool setup_replica(const universal::Executor& ex, Replica& r, std::string* why);
+    bool step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why);
+    std::shared_ptr<Backend> be_;
+    Options opt_;
+    vmplan::TokenPlan plan_;
+    std::vector<std::unique_ptr<Replica>> reps_;
+    std::atomic<uint32_t> rr_{0};
+    uint32_t ops_ = 0;
+};
+
+// Host-memory backend. `model(ctx)` returns the greedy next token of a context: it stands in for the kernels'
+// numerics; everything else (arena tiers, descriptor bytes, AQL packets, doorbells, peer sharing) is real.
+class MockBackend : public Backend {
+public:
+    MockBackend(uint32_t ranks, uint64_t arena_bytes, std::function<int32_t(const std::vector<int32_t>&)> model);
+    std::string name() const override { return "mock"; }
+    uint32_t ranks() const override { return static_cast<uint32_t>(r_.size()); }
+    kfd::KfdArena& arena(uint32_t rank) override { return r_[rank].arena; }
+    bool upload(uint32_t rank, uint64_t va, const void* src, size_t bytes, std::string* why) override;
+    bool download(uint32_t rank, void* dst, uint64_t va, size_t bytes, std::string* why) override;
+    bool kernel(uint32_t rank, const std::string& name, uint64_t* kernel_object, std::string* why) override;
+    bool share(uint32_t owner, uint64_t va, uint64_t bytes, std::string* why) override;
+    bool submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& launches, const std::vector<uint8_t>& kernargs,
+                      std::string* why) override;
+    bool wait(uint32_t rank, std::string* why) override;
+    // inspection
+    struct Rank {
+        kfd::KfdArena arena;
+        std::map<uint64_t, std::vector<uint8_t>> mem;  // uploaded regions by VA
+        std::vector<kfd::AqlDispatchPacket> ring;
+        volatile uint64_t wptr = 0, rptr = 0, doorbell = ~0ull;
+        kfd::KfdAqlQueue q;
+        uint64_t doorbells = 0, packets = 0;
+        std::map<std::string, uint64_t> kernels;
+        std::vector<int32_t> ctx;
+        uint64_t io = 0;  // learned from the first token's kernarg
+    };
+    std::vector<Rank>& state() { return r_; }
+    std::vector<std::pair<uint32_t, uint64_t>> shared;  // (owner, va)
+    bool read(uint32_t rank, uint64_t va, void* dst, size_t bytes) const;
+
+private:
+    std::vector<Rank> r_;
+    std::function<int32_t(const std::vector<int32_t>&)> model_;
+};
+
+// Real device backend over core/kfd_device. open() refuses unless built with the GPU runtime and VJ_ALLOW_GPU=1.
+std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsaco_dir, std::string* why);
+
+// The engine factory for universal::ExecutorOptions::engine_factory. With `backend` empty it opens the KFD
+// backend (and so fails cleanly in ctest / without VJ_ALLOW_GPU=1).
+universal::EngineFactory make_factory(Options opt, std::shared_ptr<Backend> backend = {}, std::string hsaco_dir = {});
+
+}  // namespace vegajet::vmengine
