@@ -79,3 +79,28 @@ target_link_libraries(test_vm_ops PRIVATE vegajet_core Threads::Threads)
 target_compile_options(test_vm_ops PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_vm_ops COMMAND test_vm_ops)
 set_tests_properties(test_vm_ops PROPERTIES TIMEOUT 120)
+
+# Tile-pipelined push-only AllReduce protocol (ops/kernels/vj_vm_ar.hpp), one thread per emulated card.
+add_executable(test_vm_ar ${PROJECT_SOURCE_DIR}/tests/test_vm_ar.cpp)
+target_include_directories(test_vm_ar PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(test_vm_ar PRIVATE Threads::Threads)
+target_compile_options(test_vm_ar PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_vm_ar COMMAND test_vm_ar)
+set_tests_properties(test_vm_ar PROPERTIES TIMEOUT 120)
+
+# Zero-flag hot-tensor VA clustering into KfdArena's HOT tier.
+target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/hot_cluster.cpp)
+add_executable(test_hot_cluster ${PROJECT_SOURCE_DIR}/tests/test_hot_cluster.cpp)
+target_include_directories(test_hot_cluster PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(test_hot_cluster PRIVATE vegajet_core Threads::Threads)
+target_compile_options(test_hot_cluster PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_hot_cluster COMMAND test_hot_cluster)
+set_tests_properties(test_hot_cluster PROPERTIES TIMEOUT 120)
+
+# Single-submit AQL token ring (core/vm_aql.hpp) against a host-memory queue.
+add_executable(test_vm_aql ${PROJECT_SOURCE_DIR}/tests/test_vm_aql.cpp)
+target_include_directories(test_vm_aql PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(test_vm_aql PRIVATE vegajet_core Threads::Threads)
+target_compile_options(test_vm_aql PRIVATE ${VJ_WARN} -UNDEBUG)
+add_test(NAME test_vm_aql COMMAND test_vm_aql)
+set_tests_properties(test_vm_aql PROPERTIES TIMEOUT 60)

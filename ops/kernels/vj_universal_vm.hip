@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "vj_vm_desc.hpp"
 #include "ops/kernels/vj_vm_math.hpp"
+#include "ops/kernels/vj_vm_ar.hpp"
 
 namespace {
 using namespace vegajet::vm;
@@ -200,10 +201,12 @@ __device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
     const auto* v=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
     const auto* invf=reinterpret_cast<const float*>(op.ptr3);
     auto* out=reinterpret_cast<float*>(op.ptr2?op.ptr2:op.ptr0);const bool skip=(op.flags&SkipRms)!=0;
-    const uint32_t wave=tid>>6,lane=tid&63u,hd=op.cols,half=hd>>1;
+    // ptr4 (optional, an integer): rotary dims; 0 = the whole head. Partial RoPE (indexer heads, MLA q_pe in a wider
+    // head) rotates p against p + rot/2 for p < rot/2 and only normalises dims >= rot.
+    const uint32_t wave=tid>>6,lane=tid&63u,hd=op.cols,rot=op.ptr4?static_cast<uint32_t>(op.ptr4):hd,half=rot>>1;
     // Split-half RoPE rotates element p against p+hd/2, so an odd head_dim drops the trailing element while
     // still writing a rotated-looking vector. Refuse it explicitly instead.
-    if(hd<2u||(hd&1u)!=0u){if(tid==0u)unknown(status,tid);return;}
+    if(rot<2u||(rot&1u)!=0u||rot>hd){if(tid==0u)unknown(status,tid);return;}
     for(uint32_t h=wg*4u+wave;h<op.rows;h+=nwg*4u) {
         const float* vh=v+static_cast<uint64_t>(h)*hd; float ss=0;
         for(uint32_t i=lane;i<hd;i+=64u)ss=fmaf(vh[i],vh[i],ss);
@@ -213,8 +216,9 @@ __device__ void qk_norm_rope(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
             const float a=vh[p]*inv*(skip?1.0f:g[p]), b=vh[p+half]*inv*(skip?1.0f:g[p+half]);
             float s,c;
             if(invf){sincosf(theta*invf[p],&s,&c);}
-            else{const float ang=theta*__powf(10000.0f,-2.0f*static_cast<float>(p)/hd);__sincosf(ang,&s,&c);}out[static_cast<uint64_t>(h)*hd+p]=a*c-b*s;out[static_cast<uint64_t>(h)*hd+p+half]=a*s+b*c;
+            else{const float ang=theta*__powf(10000.0f,-2.0f*static_cast<float>(p)/rot);__sincosf(ang,&s,&c);}out[static_cast<uint64_t>(h)*hd+p]=a*c-b*s;out[static_cast<uint64_t>(h)*hd+p+half]=a*s+b*c;
         }
+        for(uint32_t p=rot+lane;p<hd;p+=64u)out[static_cast<uint64_t>(h)*hd+p]=vh[p]*inv*(skip?1.0f:g[p]);
     }
 }
 
@@ -317,7 +321,13 @@ const auto& s=*reinterpret_cast<const KvStoreDesc*>(op.ptr0);
                     for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<width;i+=uint64_t(nwg)*blockDim.x){reinterpret_cast<uint16_t*>(s.k_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.k)[i])):reinterpret_cast<const uint16_t*>(s.k)[i];reinterpret_cast<uint16_t*>(s.v_cache)[base+i]=(op.flags&F32KvInput)?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.v)[i])):reinterpret_cast<const uint16_t*>(s.v)[i];}}
                 else unknown(status,tid);}else unknown(status,tid);
 }
+// One load path for FP16 and FP32 caches (a select, not a branch), so the loops are not versioned per cache type.
+__device__ __forceinline__ float lat_load(uint64_t base,uint64_t idx,bool h16){
+    const uint32_t w=reinterpret_cast<const uint32_t*>(base)[h16?(idx>>1):idx];
+    return h16?f16(static_cast<uint16_t>(w>>((idx&1u)*16u))):__uint_as_float(w);
+}
 __device__ void latent_attention(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const bool h16=(op.flags&F16LatentCache)!=0u;
 const auto& a=*reinterpret_cast<const LatentDesc*>(op.ptr0);
             const auto* q=reinterpret_cast<const float*>(a.query);const auto* proj=reinterpret_cast<const float*>(a.value_proj);
             const auto* mk=reinterpret_cast<const AttnMaskDesc*>(op.ptr1);
@@ -325,8 +335,8 @@ const auto& a=*reinterpret_cast<const LatentDesc*>(op.ptr0);
             const uint32_t* sel=mk?reinterpret_cast<const uint32_t*>(mk->sel):nullptr;
             const uint32_t ratio=(mk&&mk->ratio)?mk->ratio:1u, t0=vmm::window_start(a.tokens,mk?mk->window:0u);
             for(uint64_t j=uint64_t(wg)*blockDim.x+tid;j<uint64_t(a.heads)*a.output_dim;j+=uint64_t(nwg)*blockDim.x){uint64_t h=j/a.output_dim;float mx=sinks?sinks[h]:-INFINITY,den=sinks?1.0f:0.0f,num=0;
-                for(uint64_t t=t0;t<a.tokens;++t){if(sel){const uint64_t b=t/ratio;if(((sel[b>>5]>>(b&31u))&1u)==0u)continue;}float score=0,val=0;for(unsigned k=0;k<a.rank;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.latent)[t*a.rank+k]):reinterpret_cast<const float*>(a.latent)[t*a.rank+k];score=fmaf(q[h*a.rank+k],v,score);val=fmaf(proj[j*a.rank+k],v,val);}
-                    for(unsigned k=0;k<a.rot_dim;++k){float v=(op.flags&F16LatentCache)?f16(reinterpret_cast<const uint16_t*>(a.rot_key)[t*a.rot_dim+k]):reinterpret_cast<const float*>(a.rot_key)[t*a.rot_dim+k];score=fmaf(reinterpret_cast<const float*>(a.rot_query)[h*a.rot_dim+k],v,score);}
+                for(uint64_t t=t0;t<a.tokens;++t){if(sel){const uint64_t b=t/ratio;if(((sel[b>>5]>>(b&31u))&1u)==0u)continue;}float score=0,val=0;for(unsigned k=0;k<a.rank;++k){float v=lat_load(a.latent,t*a.rank+k,h16);score=fmaf(q[h*a.rank+k],v,score);val=fmaf(proj[j*a.rank+k],v,val);}
+                    for(unsigned k=0;k<a.rot_dim;++k){float v=lat_load(a.rot_key,t*a.rot_dim+k,h16);score=fmaf(reinterpret_cast<const float*>(a.rot_query)[h*a.rot_dim+k],v,score);}
                     score*=a.scale;float next=fmaxf(mx,score),keep=isinf(mx)?0.0f:__expf(mx-next),w=__expf(score-next);den=den*keep+w;num=fmaf(w,val,num*keep);mx=next;}
                 reinterpret_cast<float*>(a.out)[j]=num/den;}
 }
@@ -460,21 +470,14 @@ __device__ void indexer_topk(const VjVmOpDesc& op,uint32_t wg,uint32_t tid){
     for(uint32_t b=tid;b<complete;b+=kThreads)if(x.keep>=complete||vmm::topk_key(sc[b],b)>=thr)atomicOr(&sel[b>>5],1u<<(b&31u));
     if(tid==0u&&x.tail&&x.blocks)atomicOr(&sel[(x.blocks-1u)>>5],1u<<((x.blocks-1u)&31u));
 }
-__device__ void kpool(const VjVmOpDesc& op,uint32_t wg,uint32_t tid){
-    if(wg!=0u)return;
+// KPool: the mean of the `ratio` raw keys of block `block`, written to keys[block]. The RMS norm and the partial
+// RoPE at position block * ratio follow as a QkNormRopeKv op on that row (ptr4 = rot_dim), as in the reference
+// (pool, then norm, then rotate).
+__device__ void kpool(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     const auto& x=*reinterpret_cast<const IndexerDesc*>(op.ptr0);
-    const auto* raw=reinterpret_cast<const float*>(x.raw_keys); const auto* nw=reinterpret_cast<const float*>(x.norm_w);
-    const auto* inv_f=reinterpret_cast<const float*>(x.inv_freq); auto* out=reinterpret_cast<float*>(x.keys)+uint64_t(x.block)*x.dim;
+    const auto* raw=reinterpret_cast<const float*>(x.raw_keys); auto* out=reinterpret_cast<float*>(x.keys)+uint64_t(x.block)*x.dim;
     const uint64_t t0=uint64_t(x.block)*x.ratio;
-    auto mean=[&](uint32_t i){float s=0.0f;for(uint32_t r=0;r<x.ratio;++r)s+=raw[(t0+r)*x.dim+i];return s/static_cast<float>(x.ratio);};
-    float ss=0.0f; for(uint32_t i=tid;i<x.dim;i+=kThreads){const float m=mean(i);ss=fmaf(m,m,ss);}
-    const float inv=vmm::rms_inv(block_sum(ss,tid),x.dim,x.eps), pos=static_cast<float>(t0);
-    const uint32_t half=x.rot_dim/2u;
-    for(uint32_t i=tid;i<x.dim;i+=kThreads){
-        if(i<half){const float a=mean(i)*inv*nw[i],b=mean(i+half)*inv*nw[i+half];float s,c;sincosf(pos*inv_f[i],&s,&c);
-            out[i]=a*c-b*s;out[i+half]=a*s+b*c;}
-        else if(i>=x.rot_dim)out[i]=mean(i)*inv*nw[i];
-    }
+    for(uint32_t i=wg*kThreads+tid;i<x.dim;i+=nwg*kThreads){float s=0.0f;for(uint32_t r=0;r<x.ratio;++r)s+=raw[(t0+r)*x.dim+i];out[i]=s/static_cast<float>(x.ratio);}
 }
 __device__ void ple_gate(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     const auto* key=reinterpret_cast<const float*>(op.ptr0); const auto* hid=reinterpret_cast<const float*>(op.ptr1);
@@ -536,19 +539,66 @@ template<int Bits> __device__ __forceinline__ int s4_dot(uint4 w,uint4 a){
     int v=dot8(p,s4_compact(a.x,a.y)); v=dot8(q,s4_compact(a.x>>4,a.y>>4),v);
     v=dot8(r,s4_compact(a.z,a.w),v); return dot8(s,s4_compact(a.z>>4,a.w>>4),v);
 }
+// Weights stream through untyped MUBUF buffer_load_dwordx4 (row base in an SGPR resource, only the byte offset per
+// lane in a VGPR, no LDS) in a two-stage register pipeline: the loads of step i+1 are issued before step i is
+// consumed and s_waitcnt vmcnt(4) waits only for the older group (each step issues 4 loads: weights, activations,
+// metadata, scales). The block loop of row r starts at (r & 15) * 64 blocks (k_start stagger), so the waves of one
+// launch begin on different DRAM channels instead of all hitting block 0. Q3 rows are 12 B per 32 weights, so the
+// x4 load reads the next block's first word too; that word is ignored (as in vj_sub4_dot8.hip, guard words cover
+// the last block).
+using vrsrc_t = uint32_t __attribute__((ext_vector_type(4)));
+// The base is wave-uniform (one row per wave); readfirstlane moves it into SGPRs as the resource requires.
+__device__ __forceinline__ vrsrc_t vm_rsrc(uint64_t base){
+    const uint32_t lo=__builtin_amdgcn_readfirstlane(uint32_t(base)),hi=__builtin_amdgcn_readfirstlane(uint32_t(base>>32));
+    return vrsrc_t{lo,hi,0x7fffffffu,0x00027000u};
+}
+template<int Bits> __device__ __forceinline__ void sub4_issue(vrsrc_t wr,vrsrc_t ar,vrsrc_t mr,vrsrc_t dr,uint32_t b,uint4& w,uint4& a,uint32_t& m,float2& x){
+    using v4=uint32_t __attribute__((ext_vector_type(4))); using v2=uint32_t __attribute__((ext_vector_type(2)));
+    v4 wv,av; uint32_t mv; v2 xv;
+    asm volatile("buffer_load_dwordx4 %0, %4, %5, 0 offen\n"
+                 "buffer_load_dwordx4 %1, %6, %7, 0 offen\n"
+                 "buffer_load_dword %2, %8, %9, 0 offen\n"
+                 "buffer_load_dwordx2 %3, %10, %11, 0 offen"
+                 : "=&v"(wv),"=&v"(av),"=&v"(mv),"=&v"(xv)
+                 : "v"(b*Bits*4u),"s"(wr),"v"(b*16u),"s"(ar),"v"((b/2u)*4u),"s"(mr),"v"(b*8u),"s"(dr) : "memory");
+    w=make_uint4(wv[0],wv[1],wv[2],wv[3]); a=make_uint4(av[0],av[1],av[2],av[3]); m=mv; x=make_float2(__uint_as_float(xv[0]),__uint_as_float(xv[1]));
+}
 template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     const uint32_t lane=tid&63u,nb=op.cols/32u;
+    const vrsrc_t ar=vm_rsrc(op.ptr2),dr=vm_rsrc(op.ptr3);
     for(uint32_t r=wg*4u+(tid>>6);r<op.rows;r+=nwg*4u){
-        const auto* w=reinterpret_cast<const uint32_t*>(op.ptr0)+uint64_t(r)*nb*Bits;
-        const auto* meta=reinterpret_cast<const uint32_t*>(op.ptr1)+uint64_t(r)*(op.cols/64u);
-        const auto* a=reinterpret_cast<const uint4*>(op.ptr2); const auto* ds=reinterpret_cast<const float2*>(op.ptr3);
-        float acc=0.0f;
-        for(uint32_t b=lane;b<nb;b+=64u){
-            const uint4 wv=make_uint4(w[b*Bits],w[b*Bits+1],Bits==3?w[b*Bits+2]:0u,0u);
-            const int v=s4_dot<Bits>(wv,a[b]); const uint32_t m=meta[b/2u]; const float2 x=ds[b];
-            acc+=f16(m&65535u)*(x.x*static_cast<float>(v)-f16(m>>16)*x.y);
+        const vrsrc_t wr=vm_rsrc(op.ptr0+uint64_t(r)*nb*Bits*4u),mr=vm_rsrc(op.ptr1+uint64_t(r)*(op.cols/64u)*4u);
+        const uint32_t steps=(nb+63u)/64u,k_start=(r&15u)%max(steps,1u);
+        float acc=0.0f; uint4 w0,a0,w1,a1; uint32_t m0=0,m1=0; float2 x0,x1;
+        auto blk=[&](uint32_t s){return ((s+k_start)%steps)*64u+lane;};
+        uint32_t b0=blk(0); sub4_issue<Bits>(wr,ar,mr,dr,min(b0,nb-1u),w0,a0,m0,x0);
+        for(uint32_t s=0;s<steps;++s){
+            const uint32_t b1=blk(s+1u);
+            if(s+1u<steps)sub4_issue<Bits>(wr,ar,mr,dr,min(b1,nb-1u),w1,a1,m1,x1);
+            if(s+1u<steps)asm volatile("s_waitcnt vmcnt(4)" ::: "memory"); else asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+            if(b0<nb){const int v=s4_dot<Bits>(make_uint4(w0.x,w0.y,Bits==3?w0.z:0u,0u),a0);acc+=f16(m0&65535u)*(x0.x*static_cast<float>(v)-f16(m0>>16)*x0.y);}
+            w0=w1;a0=a1;m0=m1;x0=x1;b0=b1;
         }
         acc=wave_sum(acc); if(lane==0u)reinterpret_cast<float*>(op.ptr4)[r]=acc;
+    }
+}
+// Tile-pipelined push-only AllReduce (vj_vm_ar.hpp): each workgroup pushes its tiles to every card and posts the
+// flags, then reduces each of its tiles in card order as soon as all cards' copies of it arrived. A peer that never
+// arrives sets status bit 1 after the bounded wait instead of hanging.
+__device__ void ar_tiles_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
+    const auto& d=*reinterpret_cast<const vegajet::vmar::ArTileDesc*>(op.ptr0);
+    const uint32_t tiles=vegajet::vmar::ar_tiles(d);
+    for(uint32_t t=wg;t<tiles;t+=nwg){
+        vegajet::vmar::ar_push_tile(d,t,tid,kThreads); __syncthreads();
+        if(tid==0u)vegajet::vmar::ar_post_flags(d,t);
+    }
+    __shared__ uint32_t ar_ok;
+    for(uint32_t t=wg;t<tiles;t+=nwg){
+        if(tid==0u)ar_ok=vegajet::vmar::ar_wait_tile(d,t)?1u:0u;
+        __syncthreads();
+        if(!ar_ok){if(tid==0u&&status)atomicOr(status,2u);return;}
+        for(uint32_t r=t*d.tile_rows+tid;r<d.rows&&r<(t+1u)*d.tile_rows;r+=kThreads)reinterpret_cast<float*>(d.out)[r]=vegajet::vmar::ar_reduce_elem(d,r);
+        __syncthreads();
     }
 }
 // Shared by every block kernel: the hyper-connection ops and the FP32 -> Q8 quantiser that feeds their GEMVs.
@@ -556,6 +606,11 @@ __device__ __forceinline__ bool hc_op(const VjVmOpDesc& op,uint32_t wg,uint32_t 
     if(op.opcode==HcNorm){hc_norm(op,wg,nwg,tid);return true;}
     if(op.opcode==HcActScale||op.opcode==HcReduce||op.opcode==HcPost){hc_elementwise(op,wg,nwg,tid);return true;}
     if(op.opcode==QuantizeF32){quantize_f32(op,wg,nwg,tid);return true;}
+    return false;
+}
+__device__ __forceinline__ bool hc_ar_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
+    if(hc_op(op,wg,nwg,tid))return true;
+    if(op.opcode==ArTile){ar_tiles_op(op,wg,nwg,tid,status);return true;}
     return false;
 }
 
@@ -610,22 +665,39 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t* statu
         uint32_t tid=tid0,wg=wg0,nwg=nwg0; asm volatile("" : "+v"(tid), "+s"(wg), "+s"(nwg)); \
         if(op.opcode==GridBarrier){if(barrier_op(op,status))return;continue;} \
         if(op.opcode==ArResRmsQ8){if(wg==0)residual_rms_q8(op,tid);} \
-        else if(hc_op(op,wg,nwg,tid)){}
+        else if(hc_ar_op(op,wg,nwg,tid,status)){}
 #define VJ_VM_LOOP_END \
         else unknown(status,tid); \
         __syncthreads();if(op.flags&BarrierAfter)return; }
 
+// Attention-family kernels come in a plain and a "+ sparse indexer" variant (same launch count: a layer uses the one
+// its capabilities need), which keeps every kernel under the 24 KiB code ceiling.
+#define VJ_VM_GQA_OPS \
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid); \
+        else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status); \
+        else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,reinterpret_cast<const AttnMaskDesc*>(op.ptr1),tid,status);} \
+        else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status); \
+        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
+#define VJ_VM_MLA_OPS \
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid); \
+        else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status); \
+        else if(op.opcode==MlaAbsorb)mla_absorb(op,wg,nwg,tid); \
+        else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid); \
+        else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status); \
+        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_attn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
-        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
-        else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status);
-        else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,reinterpret_cast<const AttnMaskDesc*>(op.ptr1),tid,status);}
-        else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status);
-        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
+    VJ_VM_GQA_OPS
+    VJ_VM_LOOP_END
+}
+extern "C" __global__ __launch_bounds__(kThreads,4)
+void vj_vm_qsa_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
+    VJ_VM_LOOP_BEGIN
+    VJ_VM_GQA_OPS
         else if(op.opcode==IndexerScore)indexer_score(op,wg,nwg,tid);
         else if(op.opcode==IndexerTopK)indexer_topk(op,wg,tid);
-        else if(op.opcode==KPool)kpool(op,wg,tid);
+        else if(op.opcode==KPool)kpool(op,wg,nwg,tid);
     VJ_VM_LOOP_END
 }
 extern "C" __global__ __launch_bounds__(kThreads,4)
@@ -643,14 +715,19 @@ void vj_vm_gdn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_mla_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
+    VJ_VM_MLA_OPS
+    VJ_VM_LOOP_END
+}
+// Sparse-indexer selection as its own launch, ahead of the attention launch of a sparse MLA layer: the MLA kernel
+// plus the indexer does not fit the 24 KiB code ceiling. One extra launch on those layers only.
+extern "C" __global__ __launch_bounds__(kThreads,4)
+void vj_vm_index_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
+    VJ_VM_LOOP_BEGIN
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status);
-        else if(op.opcode==MlaAbsorb)mla_absorb(op,wg,nwg,tid);
-        else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid);
-        else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status);
-        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
         else if(op.opcode==IndexerScore)indexer_score(op,wg,nwg,tid);
         else if(op.opcode==IndexerTopK)indexer_topk(op,wg,tid);
+        else if(op.opcode==KPool)kpool(op,wg,nwg,tid);
     VJ_VM_LOOP_END
 }
 extern "C" __global__ __launch_bounds__(kThreads,4)
@@ -661,6 +738,17 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
         else if(op.opcode==GemvQ3Dot8)gemv_sub4<3>(op,wg,nwg,tid);
         else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid);
+        else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
+        else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
+        else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
+    VJ_VM_LOOP_END
+}
+// The FFN block for experts kept lossless at their disk bits (VJ_IQ_PACKED): the six IQ decoders are a separate
+// kernel so neither FFN variant outgrows the 24 KiB code ceiling. Same launch count: the layer uses one or the other.
+extern "C" __global__ __launch_bounds__(kThreads,4)
+void vj_vm_ffn_iq_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
+    VJ_VM_LOOP_BEGIN
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
         else if(op.opcode==GemvIqPacked)gemv_iq_packed(op,wg,nwg,tid,status);
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);

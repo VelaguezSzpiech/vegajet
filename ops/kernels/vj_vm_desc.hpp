@@ -13,7 +13,7 @@ static_assert(std::is_standard_layout<VjVmOpDesc>::value,"VM descriptor must be 
 enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,FlashDecodeGqa=5,GridBarrier=6,GemvQ4Dot8=7,MoeRouterTopK=8,ActMulQ8=9,MoeExpertCombine=10,RmsF32=11,PagedKvStore=12,GatedDelta=13,LatentAttention=14,ResidualAddF32=15,QuantizeF32=16,GemvF32=17,ActMulF32=18,MoeGateUpF32=19,MoeDownF32=20,ConvertF32ToF16=21,GemvQ3Dot8=22,GemvQ2Dot8=23,
                      // model-family ops (ops/kernels/vj_vm_math.hpp); append-only like OpKind
                      HcNorm=24,HcActScale=25,HcReduce=26,HcPost=27,GdnConv=28,GdnDelta=29,GatedNorm=30,MlaAbsorb=31,
-                     IndexerScore=32,IndexerTopK=33,KPool=34,PleGate=35,PleConv=36,GemvIqPacked=37 };
+                     IndexerScore=32,IndexerTopK=33,KPool=34,PleGate=35,PleConv=36,GemvIqPacked=37,ArTile=38 };
 enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
                  HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
@@ -145,8 +145,9 @@ static_assert(sizeof(GdnDesc)==80 && offsetof(GdnDesc,nk)==56 && offsetof(GdnDes
 // IndexerScore: scores[b] = scale * sum_h w_h relu(q_h . keys[b]) (w == 0 -> 1) for b < blocks.
 // IndexerTopK (one workgroup): sel bit b = 1 for the `keep` best complete blocks (score desc, index asc) and for the
 //   tail block when `tail` is set; sel has ceil(blocks / 32) words.
-// KPool: block `block`: mean of the `ratio` raw keys from token block*ratio, RMS-normed with norm_w (eps), split-half
-//   RoPE on the first rot_dim dims at position block*ratio using inv_freq [rot_dim/2]; written to keys[block].
+// KPool: block `block`: mean of the `ratio` raw keys from token block*ratio, written to keys[block]; the RMS norm and
+//   partial RoPE at position block*ratio are the following QkNormRopeKv op on that row (ptr4 = rot_dim).
+// QkNormRopeKv: optional ptr4 = rotary dims (integer, 0 = whole head) for partial RoPE.
 struct IndexerDesc {
     uint64_t q,keys,weights,scores,sel,raw_keys,norm_w,inv_freq;
     uint32_t heads,dim,blocks,keep,tail,ratio,block,rot_dim;
@@ -162,6 +163,8 @@ static_assert(sizeof(IndexerDesc)==104 && offsetof(IndexerDesc,heads)==64 && off
 //   type `type` (16 IQ2_XXS, 18 IQ3_XXS, 20 IQ4_NL, 22 IQ2_S, 23 IQ4_XS, 42 Q2_0); any other type sets status.
 struct IqGemvDesc { uint64_t scale_plane,sign_plane,index_plane,x,y; uint32_t rows,cols,type,reserved; };
 static_assert(sizeof(IqGemvDesc)==56 && offsetof(IqGemvDesc,rows)==40,"IQ GEMV descriptor ABI");
+// ArTile: ptr0 -> vegajet::vmar::ArTileDesc (ops/kernels/vj_vm_ar.hpp): tile-pipelined push-only AllReduce of an
+//   FP32 partial over peer BAR mappings, reduced in card order; a timed-out peer sets status bit 1.
 } // namespace vegajet::vm
 
 // RmsF32: rows vectors of cols FP32. ptr0=input, ptr1=norm[cols], ptr2=output.

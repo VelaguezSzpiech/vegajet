@@ -8,6 +8,7 @@
 //      reference graph on disk (kpool pooling, Engram injection), which are reported by name and layer.
 #include "core/vm_layer_program.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -47,7 +48,7 @@ const std::map<std::string, vm::Opcode>& opcode_names() {
         {"GdnConv", vm::GdnConv},             {"GdnDelta", vm::GdnDelta},           {"GatedNorm", vm::GatedNorm},
         {"MlaAbsorb", vm::MlaAbsorb},         {"IndexerScore", vm::IndexerScore},   {"IndexerTopK", vm::IndexerTopK},
         {"KPool", vm::KPool},                 {"PleGate", vm::PleGate},             {"PleConv", vm::PleConv},
-        {"GemvIqPacked", vm::GemvIqPacked}};
+        {"GemvIqPacked", vm::GemvIqPacked},   {"ArTile", vm::ArTile}};
     return m;
 }
 
@@ -75,6 +76,14 @@ std::set<vm::Opcode> source_opcodes(const std::string& src, const std::string& k
     if (body.find("VJ_VM_LOOP_BEGIN") != std::string::npos) {
         for (auto op : opcodes_in(between(src, "#define VJ_VM_LOOP_BEGIN", "#define VJ_VM_LOOP_END"))) out.insert(op);
         for (auto op : opcodes_in(between(src, "bool hc_op(", "\n}\n"))) out.insert(op);
+        for (auto op : opcodes_in(between(src, "bool hc_ar_op(", "\n}\n"))) out.insert(op);
+        for (const char* m : {"VJ_VM_GQA_OPS", "VJ_VM_MLA_OPS"})
+            if (body.find(m) != std::string::npos)
+            {
+                const std::string a = between(src, std::string("#define ") + m, "\nextern");
+                const size_t next = a.find("\n#define", 1);
+                for (auto op : opcodes_in(next == std::string::npos ? a : a.substr(0, next))) out.insert(op);
+            }
     }
     return out;
 }
@@ -85,7 +94,8 @@ void kernels_match_source() {
     ss << in.rdbuf();
     const std::string src = ss.str();
     check(!src.empty(), "the VM kernel source is readable");
-    for (auto k : {vmplan::Kernel::Attn, vmplan::Kernel::Ffn, vmplan::Kernel::Aux, vmplan::Kernel::Gdn, vmplan::Kernel::Mla}) {
+    for (auto k : {vmplan::Kernel::Attn, vmplan::Kernel::Ffn, vmplan::Kernel::Aux, vmplan::Kernel::Gdn, vmplan::Kernel::Mla,
+                   vmplan::Kernel::Qsa, vmplan::Kernel::Index, vmplan::Kernel::FfnIq}) {
         const auto& host = vmplan::kernel_opcodes(k);
         const std::set<vm::Opcode> want(host.begin(), host.end());
         const auto got = source_opcodes(src, vmplan::kernel_name(k));
@@ -165,8 +175,9 @@ void hybrid_families_plan() {
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
         check(!p.complete() && p.missing.size() == 1 && p.missing[0].layers == std::vector<uint32_t>({1}),
               "without ple_key / ple_conv1d tensors the table layer is the one named gap", p.summary());
-        check(p.launches[1].kernel == vmplan::Kernel::Gdn && p.launches[7].kernel == vmplan::Kernel::Attn,
-              "GDN layers use the GDN block, attention layers the attention block");
+        check(p.launches[1].kernel == vmplan::Kernel::Gdn && p.launches[7].kernel == vmplan::Kernel::Qsa &&
+                  p.launches[2].kernel == vmplan::Kernel::FfnIq,
+              "GDN layers use the GDN block, QSA layers the QSA block, IQ experts the IQ FFN block");
         well_formed(p, "hybrid");
     }
     d.tensors.push_back({"blk.1.ple_key.weight", {}, true});
@@ -176,6 +187,11 @@ void hybrid_families_plan() {
         check(p.complete() && p.dispatches() == 18 && p.within_budget(), "with the PLE form the hybrid plans completely",
               p.summary());
         std::printf("hybrid 8L (gated HC, QSA, PLE): %s\n", p.summary().c_str());
+        const auto tp = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED, 3);
+        uint32_t ars = 0;
+        for (const auto& l : tp.launches) ars += static_cast<uint32_t>(std::count(l.ops.begin(), l.ops.end(), vm::ArTile));
+        check(tp.complete() && tp.dispatches() == p.dispatches() && ars == 16,
+              "TP=3 adds one tile-pipelined AllReduce per block, inside the same launches");
     }
     // MLA + sliding window + kpool indexer + iHC + Engram (the hy_v4_flash structure): kpool and Engram have no
     // reference graph on disk, so they stay named gaps.
@@ -192,6 +208,16 @@ void hybrid_families_plan() {
     m.table_layers = {1};
     const auto p = vmplan::build_token_plan(m, quant::NativeFormat::VJ_Q3_DOT8);
     check(p.dispatches() == 10 && p.launches[1].kernel == vmplan::Kernel::Mla, "MLA layers use the MLA block");
+    {
+        auto dsa = m;
+        dsa.dims.idx_kpool = 0;
+        dsa.table_layers.clear();
+        const auto q = vmplan::build_token_plan(dsa, quant::NativeFormat::VJ_Q3_DOT8);
+        // 4 layers, 2 sparse: 2 L + 2 + 2 = 12 launches. Over 2.5 L only because the model is tiny; at hy4's 12 sparse
+        // of 42 layers it is 98 of the 105 allowed.
+        check(q.complete() && q.dispatches() == 12 && q.launches[1].kernel == vmplan::Kernel::Index,
+              "a sparse MLA layer adds one indexer launch ahead of its MLA launch", q.summary());
+    }
     check(p.missing.size() == 2, "kpool pooling and the Engram table are the two named gaps", p.summary());
     for (const auto& g : p.missing)
         if (g.capability.find("kpool") != std::string::npos)

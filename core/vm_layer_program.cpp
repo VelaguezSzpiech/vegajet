@@ -15,28 +15,35 @@ const char* kernel_name(Kernel k) {
         case Kernel::Aux: return "vj_vm_aux_block";
         case Kernel::Gdn: return "vj_vm_gdn_block";
         case Kernel::Mla: return "vj_vm_mla_block";
+        case Kernel::Qsa: return "vj_vm_qsa_block";
+        case Kernel::Index: return "vj_vm_index_block";
+        case Kernel::FfnIq: return "vj_vm_ffn_iq_block";
     }
     return "?";
 }
 
 const std::vector<Opcode>& kernel_opcodes(Kernel k) {
-    // Every block kernel built on VJ_VM_LOOP_BEGIN runs GridBarrier, ArResRmsQ8 and the shared hc_op group
-    // (HcNorm, HcActScale, HcReduce, HcPost, QuantizeF32); the rest is the kernel's own switch.
-    static const std::vector<Opcode> attn = {vm::GridBarrier, vm::ArResRmsQ8,   vm::HcNorm,         vm::HcActScale,
-                                             vm::HcReduce,    vm::HcPost,       vm::QuantizeF32,    vm::GemvQ8Dp4a,
-                                             vm::QkNormRopeKv, vm::FlashDecodeGqa, vm::PagedKvStore,
-                                             vm::GatedNorm,   vm::IndexerScore, vm::IndexerTopK,    vm::KPool};
-    static const std::vector<Opcode> gdn = {vm::GridBarrier, vm::ArResRmsQ8,  vm::HcNorm,     vm::HcActScale, vm::HcReduce,
-                                            vm::HcPost,      vm::QuantizeF32, vm::GemvQ8Dp4a, vm::GdnConv,    vm::GdnDelta,
-                                            vm::GatedDelta,  vm::GatedNorm,   vm::PleGate,    vm::PleConv};
-    static const std::vector<Opcode> mla = {vm::GridBarrier,  vm::ArResRmsQ8,   vm::HcNorm,          vm::HcActScale,
-                                            vm::HcReduce,     vm::HcPost,       vm::QuantizeF32,     vm::GemvQ8Dp4a,
-                                            vm::QkNormRopeKv, vm::MlaAbsorb,    vm::LatentAttention, vm::PagedKvStore,
-                                            vm::GatedNorm,    vm::IndexerScore, vm::IndexerTopK};
-    static const std::vector<Opcode> ffn = {vm::GridBarrier,  vm::ArResRmsQ8,    vm::HcNorm,      vm::HcActScale,
-                                            vm::HcReduce,     vm::HcPost,        vm::QuantizeF32, vm::GemvQ4A8,
-                                            vm::GemvQ4Dot8,   vm::GemvQ8Dp4a,    vm::GemvQ3Dot8,  vm::GemvQ2Dot8,
-                                            vm::GemvIqPacked, vm::MoeRouterTopK, vm::ActMulQ8,    vm::MoeExpertCombine};
+    // Every block kernel built on VJ_VM_LOOP_BEGIN runs GridBarrier, ArResRmsQ8, the shared hc_op group (HcNorm,
+    // HcActScale, HcReduce, HcPost, QuantizeF32) and ArTile; the rest is the kernel's own switch.
+    static const std::vector<Opcode> common = {vm::GridBarrier, vm::ArResRmsQ8, vm::HcNorm, vm::HcActScale,
+                                               vm::HcReduce, vm::HcPost, vm::QuantizeF32, vm::ArTile};
+    const auto with = [](std::initializer_list<Opcode> own) {
+        std::vector<Opcode> v = common;
+        v.insert(v.end(), own.begin(), own.end());
+        return v;
+    };
+    static const std::vector<Opcode> attn = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::FlashDecodeGqa, vm::PagedKvStore, vm::GatedNorm});
+    static const std::vector<Opcode> qsa = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::FlashDecodeGqa, vm::PagedKvStore,
+                                                 vm::GatedNorm, vm::IndexerScore, vm::IndexerTopK, vm::KPool});
+    static const std::vector<Opcode> gdn = with({vm::GemvQ8Dp4a, vm::GdnConv, vm::GdnDelta, vm::GatedDelta, vm::GatedNorm,
+                                                 vm::PleGate, vm::PleConv});
+    static const std::vector<Opcode> mla = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::MlaAbsorb, vm::LatentAttention,
+                                                 vm::PagedKvStore, vm::GatedNorm});
+    static const std::vector<Opcode> index = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::IndexerScore, vm::IndexerTopK, vm::KPool});
+    static const std::vector<Opcode> ffn = with({vm::GemvQ4A8, vm::GemvQ4Dot8, vm::GemvQ8Dp4a, vm::GemvQ3Dot8, vm::GemvQ2Dot8,
+                                                 vm::MoeRouterTopK, vm::ActMulQ8, vm::MoeExpertCombine});
+    static const std::vector<Opcode> ffn_iq = with({vm::GemvQ8Dp4a, vm::GemvIqPacked, vm::MoeRouterTopK, vm::ActMulQ8,
+                                                    vm::MoeExpertCombine});
     static const std::vector<Opcode> aux = {vm::RmsF32,      vm::ResidualAddF32,  vm::ActMulF32,    vm::ConvertF32ToF16,
                                             vm::QuantizeF32, vm::GemvF32,         vm::PagedKvStore, vm::MoeGateUpF32,
                                             vm::MoeDownF32,  vm::LatentAttention, vm::GatedDelta,   vm::MoeExpertCombine,
@@ -47,6 +54,9 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
         case Kernel::Aux: return aux;
         case Kernel::Gdn: return gdn;
         case Kernel::Mla: return mla;
+        case Kernel::Qsa: return qsa;
+        case Kernel::Index: return index;
+        case Kernel::FfnIq: return ffn_iq;
     }
     return aux;
 }
@@ -90,6 +100,7 @@ const char* opcode_label(Opcode op) {
         case vm::GemvQ4A8: return "GemvQ4A8";
         case vm::GemvQ8Dp4a: return "GemvQ8Dp4a";
         case vm::GemvIqPacked: return "GemvIqPacked";
+        case vm::ArTile: return "ArTile";
         default: return "opcode";
     }
 }
@@ -136,7 +147,7 @@ void hc_post(Builder& b, const blueprint::Description& d) {
 
 }  // namespace
 
-TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat expert_fmt) {
+TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat expert_fmt, uint32_t tp_ranks) {
     TokenPlan p;
     p.n_layers = d.dims.n_layers;
     std::map<std::string, std::vector<uint32_t>> gaps;
@@ -169,7 +180,19 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         const bool sparse = !d.sparse_indexer.empty() && d.sparse_indexer[L];
         // ---- Block A: token mixer, one kernel per mixer family
         const blueprint::Mixer mx = d.mixer[L];
-        Builder a(mx == blueprint::Mixer::Gdn ? Kernel::Gdn : (mx == blueprint::Mixer::Mla ? Kernel::Mla : Kernel::Attn), li);
+        const bool mla_sparse = mx == blueprint::Mixer::Mla && sparse && !d.dims.idx_kpool;
+        if (mla_sparse) {  // the indexer selection runs as its own launch ahead of the MLA launch
+            Builder ix(Kernel::Index, li);
+            ix.phase({vm::GemvQ8Dp4a});
+            ix.phase({vm::IndexerScore});
+            ix.phase({vm::IndexerTopK});
+            check_ops(ix.l);
+            p.launches.push_back(ix.l);
+        }
+        const Kernel ak = mx == blueprint::Mixer::Gdn ? Kernel::Gdn
+                        : mx == blueprint::Mixer::Mla ? Kernel::Mla
+                        : (sparse && !d.dims.idx_kpool) ? Kernel::Qsa : Kernel::Attn;
+        Builder a(ak, li);
         if (table) {
             if (ple_form) {
                 a.phase({vm::QuantizeF32});
@@ -195,7 +218,8 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                     } else {
                         a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a});  // indexer q_proj, k_proj
                         a.phase({vm::QkNormRopeKv});                // indexer q norm + rope
-                        a.phase({vm::KPool});                       // the block the new key completes
+                        a.phase({vm::KPool});                       // mean of the block the new key completes
+                        a.phase({vm::QkNormRopeKv});                // its RMS norm + partial RoPE
                         a.phase({vm::IndexerScore});
                         a.phase({vm::IndexerTopK});
                     }
@@ -222,27 +246,20 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                 a.phase({vm::GemvQ8Dp4a});    // q_b
                 a.phase({vm::QkNormRopeKv});  // SkipRms: RoPE on q_pe / k_pe
                 a.phase({vm::MlaAbsorb, vm::PagedKvStore});
-                if (sparse) {
-                    if (d.dims.idx_kpool) {
-                        need("kpool indexer key pooling (no reference graph on disk)", li);
-                    } else {
-                        a.phase({vm::GemvQ8Dp4a});
-                        a.phase({vm::IndexerScore});
-                        a.phase({vm::IndexerTopK});
-                    }
-                }
+                if (sparse && d.dims.idx_kpool) need("kpool indexer key pooling (no reference graph on disk)", li);
                 a.phase({vm::LatentAttention});  // per-head v_b; window / sinks via AttnMaskDesc
                 a.phase({vm::GatedNorm});        // GateOnly
                 a.phase({vm::QuantizeF32});
                 a.phase({vm::GemvQ8Dp4a});
                 break;
         }
+        if (tp_ranks > 1) a.phase({vm::ArTile});  // reduce the row-split output projection across the TP ranks
         hc_post(a, d);
         check_ops(a.l);
         p.launches.push_back(a.l);
 
         // ---- Block B: FFN
-        Builder f(Kernel::Ffn, li);
+        Builder f(eg == vm::GemvIqPacked && d.ffn[L] != blueprint::Ffn::Dense ? Kernel::FfnIq : Kernel::Ffn, li);
         hc_pre(f, d);
         if (d.ffn[L] == blueprint::Ffn::Dense) {
             f.phase({vm::ArResRmsQ8});
@@ -260,6 +277,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             f.phase({vm::MoeExpertCombine});
             if (d.ffn[L] == blueprint::Ffn::LatentMoe) f.phase({vm::GemvQ8Dp4a});  // ffn_routed_up latent -> d
         }
+        if (tp_ranks > 1) f.phase({vm::ArTile});
         hc_post(f, d);
         check_ops(f.l);
         p.launches.push_back(f.l);

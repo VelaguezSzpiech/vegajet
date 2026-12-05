@@ -23,7 +23,7 @@
 
 namespace vegajet::vmplan {
 
-enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2, Gdn = 3, Mla = 4 };
+enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2, Gdn = 3, Mla = 4, Qsa = 5, Index = 6, FfnIq = 7 };
 const char* kernel_name(Kernel k);
 
 // Opcodes each VM kernel dispatches (mirrors the switch in vj_universal_vm.hip).
@@ -48,12 +48,13 @@ struct TokenPlan {
     uint32_t n_layers = 0;
     uint32_t dispatches() const { return static_cast<uint32_t>(launches.size()); }
     bool complete() const { return missing.empty(); }
-    // dispatches <= 2.5 * n_layers (the super-kernel budget); false for fewer than 4 layers by construction.
+    // dispatches <= 2.5 * n_layers (the super-kernel budget). Sparse MLA layers add one indexer launch each.
     bool within_budget() const { return n_layers && dispatches() * 2u <= 5u * n_layers; }
     std::string summary() const;
 };
 
 // Builds the per-token decode plan (M = 1). `expert_fmt` is the routed-expert format the support gate settled.
-TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat expert_fmt);
+// tp_ranks > 1 adds the tile-pipelined AllReduce (ArTile) after the mixer's output projection and after the FFN.
+TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat expert_fmt, uint32_t tp_ranks = 1);
 
 }  // namespace vegajet::vmplan
