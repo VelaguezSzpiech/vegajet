@@ -639,6 +639,7 @@ void read_rope(const GgufFile& f, Description& d) {
     double v = 0.0;
     uint64_t u = 0;
     d.no_rope.clear();
+    if (f.get_arch_f64("attention.layer_norm_rms_epsilon", v) && v > 0.0) D.rms_eps = static_cast<float>(v);
     if (f.get_arch_f64("rope.freq_base", v) && v > 0.0) D.rope_base = static_cast<float>(v);
     if (f.get_arch_u64("rope.dimension_count", u) && u <= UINT32_MAX) D.rope_dims = static_cast<uint32_t>(u);
     f.get_str(d.arch + ".rope.scaling.type", D.rope_scaling_type);

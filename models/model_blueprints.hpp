@@ -65,6 +65,8 @@ struct Dims {
     // attn factors are different keys: rope.scaling.attn_factor always scales the cos/sin table, while
     // yarn_attn_factor only survives when the YaRN extrapolation mix is off (llama-context.cpp replaces it with
     // get_mscale when the mix is on).
+    // <arch>.attention.layer_norm_rms_epsilon (llama.cpp f_norm_rms_eps); feeds every RMS / L2 norm descriptor.
+    float rms_eps = 1e-6f;
     float rope_base = 10000.0f;
     uint32_t rope_dims = 0;
     std::string rope_scaling_type;

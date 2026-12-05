@@ -197,11 +197,33 @@ __device__ void quantize_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
         if(lane==0)sr[blk]=scale;
     }
 }
+// Lossless FP32 router GEMV. The arithmetic is the serial per-row chain sum = bias; sum = fma(w[c], x[c], sum) for
+// c = 0..cols-1, bit-identical to the CPU interpreter: any reordered sum (a 64-lane split with a __shfl_down tree, in
+// FP32 or even FP64) flips a near-tie top-k on flint TP=3 (capital-of-france diverged at char 14 on the rig). The
+// speed comes from the loads instead: the workgroup stages a kGemvRows x kGemvCols weight tile through LDS with fully
+// coalesced row reads (each wave reads 64 consecutive floats of one row), then one thread per row runs its chain.
+// 8 x 257 floats = 8.2 KB keeps 4 workgroups per CU (__launch_bounds__(kThreads,4)); a 16-row tile (16.4 KB) dropped
+// occupancy to 3 and let the compiler spend 65-67 VGPRs, over the 64-VGPR gate.
+constexpr uint32_t kGemvRows=8u,kGemvCols=kThreads,kGemvPitch=kGemvCols+1u;  // +1: conflict-free column walk
 __device__ void gemv_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
-    for(uint64_t r=uint64_t(wg)*kThreads+tid;r<op.rows;r+=uint64_t(nwg)*kThreads){
-        float sum=op.ptr3?reinterpret_cast<const float*>(op.ptr3)[r]:0;
-        for(uint32_t c=0;c<op.cols;++c)sum=fmaf(reinterpret_cast<const float*>(op.ptr0)[r*op.cols+c],reinterpret_cast<const float*>(op.ptr1)[c],sum);
-        reinterpret_cast<float*>(op.ptr2)[r]=sum;
+    __shared__ float tile[kGemvRows*kGemvPitch];
+    const auto* w=reinterpret_cast<const float*>(op.ptr0); const auto* x=reinterpret_cast<const float*>(op.ptr1);
+    const uint32_t blocks=(op.rows+kGemvRows-1u)/kGemvRows;
+    for(uint32_t b=wg;b<blocks;b+=nwg){  // uniform per workgroup: every thread reaches the __syncthreads below
+        const uint32_t r0=b*kGemvRows,nr=min(kGemvRows,op.rows-r0),r=r0+tid;
+        float sum=(tid<nr&&op.ptr3)?reinterpret_cast<const float*>(op.ptr3)[r]:0.0f;
+        for(uint32_t c0=0;c0<op.cols;c0+=kGemvCols){
+            const uint32_t nc=min(kGemvCols,op.cols-c0);
+            if(tid<nc){const float* src=w+uint64_t(r0)*op.cols+c0+tid;
+                #pragma unroll 2
+                for(uint32_t i=0;i<nr;++i,src+=op.cols)tile[i*kGemvPitch+tid]=*src;}
+            __syncthreads();
+            if(tid<nr){const float* xs=x+c0;const float* t=tile+tid*kGemvPitch;
+                #pragma unroll 4
+                for(uint32_t c=0;c<nc;++c)sum=fmaf(t[c],xs[c],sum);}
+            __syncthreads();
+        }
+        if(tid<nr)reinterpret_cast<float*>(op.ptr2)[r]=sum;
     }
 }
 __device__ void moe_gate_up_f32(const MoeF32Desc& m,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status) {
@@ -933,7 +955,6 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
-        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid); // lossless FP32 router weights (RmsF32 comes via hc_op)
     VJ_VM_LOOP_END
 }
 // The FFN block for experts kept lossless at their disk bits (VJ_IQ_PACKED): the six IQ decoders are a separate
@@ -949,7 +970,6 @@ void vj_vm_ffn_iq_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
-        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid);  // lossless FP32 router (see vj_vm_ffn_block)
     VJ_VM_LOOP_END
 }
 extern "C" __global__ __launch_bounds__(kThreads,4)

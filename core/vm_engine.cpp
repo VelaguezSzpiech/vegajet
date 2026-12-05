@@ -485,7 +485,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 const std::string& op_role = l.roles[oi];
                 vm::VjVmOpDesc d{};
                 d.opcode = op;
-                d.eps = 1e-6f;
+                d.eps = ex.description().dims.rms_eps;  // GGUF attention.layer_norm_rms_epsilon
                 if (eng_idx >= 0 && (op == vm::EngramRows || op == vm::EngramGate || op == vm::EngramDelta)) {
                     d.aux0 = static_cast<uint32_t>(eng_idx);  // patched to the descriptor VA below
                     d.flags = 0x80000000u;
@@ -695,7 +695,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         gd.nv = q.nv;
                         gd.dk = D.gdn_k_dim;
                         gd.dv = D.gdn_v_dim;
-                        gd.eps = 1e-6f;
+                        gd.eps = ex.description().dims.rms_eps;  // llama.cpp l2_norm uses f_norm_rms_eps
                         side_ptrs.push_back({at, 0, put(&gd, sizeof gd)});
                     } else {  // indexer family: one IndexerDesc per op, blocks / block patched per token
                         vm::IndexerDesc xd{};

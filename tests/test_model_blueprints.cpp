@@ -198,6 +198,7 @@ void dense_rope_meta(vjtest::GgufWriter& w) {
     dense_meta(w);
     const std::string a = "qwen3.";
     w.kv_f32(a + "rope.freq_base", 1000000.0f);
+    w.kv_f32(a + "attention.layer_norm_rms_epsilon", 1e-5f);  // read into Dims::rms_eps (default 1e-6)
     w.kv_u32(a + "rope.dimension_count", 8);
     w.kv_str(a + "rope.scaling.type", "yarn");
     w.kv_f32(a + "rope.scaling.factor", 4.0f);
@@ -312,6 +313,7 @@ int main() {
         // No rope key in this header: llama.cpp's defaults, every layer rotating.
         VJ_CHECK(d.dims.rope_base == 10000.0f && d.dims.rope_dims == 0 && d.dims.rope_scaling_type.empty() &&
                  d.dims.rope_scale == 1.0f && d.dims.rope_orig_ctx == 0 && d.no_rope.empty());
+        VJ_CHECK(d.dims.rms_eps == 1e-6f);  // no layer_norm_rms_epsilon key: llama.cpp's 1e-6 default
         GgufFile f;
         VJ_CHECK(f.open(path));
         ops::ModelDesc m;
@@ -436,6 +438,7 @@ int main() {
         Description d;
         VJ_CHECK(describe(f, d, &err));
         VJ_CHECK(d.dims.rope_base == 1000000.0f && d.dims.rope_dims == 8 && d.dims.head_dim == 16);
+        VJ_CHECK(d.dims.rms_eps == 1e-5f);  // GGUF attention.layer_norm_rms_epsilon, not the 1e-6 default
         VJ_CHECK(d.dims.rope_scaling_type == "yarn" && d.dims.rope_scale == 4.0f && d.dims.rope_orig_ctx == 8192);
         VJ_CHECK(d.dims.yarn_beta_fast == 16.0f && d.dims.yarn_beta_slow == 0.5f && d.dims.yarn_ext_factor == 1.0f);
         VJ_CHECK(std::fabs(d.dims.rope_attn_factor - 1.25f) < 1e-6f);

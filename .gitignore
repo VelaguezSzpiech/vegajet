@@ -14,3 +14,6 @@ rig-results/
 
 # private grant application drafts (never commit)
 .grant_prep/
+
+# Hermes cooperative writer lock (inode is the lock; never commit or delete it)
+.hermes/repo.lock
