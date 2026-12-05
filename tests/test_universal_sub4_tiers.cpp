@@ -251,7 +251,8 @@ void test_crossover_and_lossy() {
         FormatDecision d;
         Refusal r;
         bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.iq, 1.0, FormatPolicy{}, &d, &r);
-        check(ok && d.expert == NativeFormat::VJ_IQ_PACKED && contains(d.expert_note, "VJ_Q4_DOT8 fits at") &&
+        // the law keeps the disk bytes; routed experts run expert-indexed, so the same-size lossless VJ_Q8_DP4A
+        check(ok && d.expert == NativeFormat::VJ_Q8_DP4A && contains(d.expert_note, "VJ_Q4_DOT8 fits at") &&
                   contains(d.expert_note, "lossy"),
               "Q8_0 experts are not cut to 4.5 bpw while their own bytes fit", ok ? d.expert_note : r.describe());
         ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4, 1.0, FormatPolicy{}, &d, &r);
@@ -270,7 +271,8 @@ void test_crossover_and_lossy() {
         FormatDecision d;
         Refusal r;
         const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4, 1.0, FormatPolicy{}, &d, &r);
-        check(ok && d.expert == NativeFormat::VJ_IQ_PACKED, "a 4.5 bpw source is not repacked to 4.5 bpw for no gain",
+        // the law keeps the disk bytes; expert-indexed execution takes the same-size lossless VJ_Q4_DOT8 (4.5 bpw)
+        check(ok && d.expert == NativeFormat::VJ_Q4_DOT8, "a 4.5 bpw source stays 4.5 bpw (Q4_0 -> same-size VJ_Q4_DOT8)",
               ok ? d.expert_note : r.describe());
     }
 }

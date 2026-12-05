@@ -171,56 +171,122 @@ namespace {
 
 // ---------------------------------------------------------------- GEMVs
 
+// Routed-expert GEMV (Flag::ExpertIndexed, mirroring the FFN kernels). A routed-expert tensor is the per-expert
+// concatenation of the planes, so expert j (selection order, ids as MoeRouterTopK writes them) reads the slab at
+// base + ids[j] * stride and writes y[j * rows + r]. Flag::ExpertSplitAct also moves the activation and its scales
+// per expert -- the down projection, where each expert consumes its own vector -- while gate/up share one.
+// Strides and the id range are mandatory here: a zero stride or an id past the tensor is a descriptor bug, and the
+// interpreter refuses it by name instead of reading a neighbouring expert.
+struct ExpertSel {
+    bool on = false, split = false;
+    const vm::VjExpertGemvDesc* d = nullptr;
+    uint32_t k = 1;
+};
+
+bool expert_sel(Memory& mem, const vm::VjVmOpDesc& op, ExpertSel* e, std::string* why) {
+    e->on = (op.flags & vm::ExpertIndexed) != 0;
+    if (!e->on) return true;
+    e->d = mem.ptr<vm::VjExpertGemvDesc>(op.ptr3, 1);
+    if (!e->d->k) return fail(why, "expert-indexed GEMV needs a non-zero k");
+    if (!e->d->w_stride || !e->d->s_stride)
+        return fail(why, "expert-indexed GEMV needs both per-expert strides (w_stride, s_stride)");
+    e->split = (op.flags & vm::ExpertSplitAct) != 0;
+    e->k = e->d->k;
+    return true;
+}
+
+// Per-expert bases of one slab, shared by the three formats. act_bytes / scale_bytes are the activation and scale
+// bytes of one expert vector, which differ per format (Q8: cols / 4 * ns; Q4DOT8 and sub-4: cols / 2 and 8 * nb).
+struct Slab {
+    uint64_t w = 0, s = 0, x = 0, xs = 0, y = 0;
+};
+
+bool slab_bases(Memory& mem, const vm::VjVmOpDesc& op, const ExpertSel& e, uint32_t j, uint64_t act_bytes,
+                uint64_t scale_bytes, Slab* sl, std::string* why) {
+    sl->w = op.ptr0;
+    sl->s = op.ptr1;
+    sl->x = op.ptr2;
+    sl->xs = op.ptr3;
+    sl->y = op.ptr4 + uint64_t(j) * op.rows * sizeof(float);
+    if (!e.on) return true;
+    const uint32_t* ids = mem.ptr<uint32_t>(e.d->ids, e.k);
+    const uint32_t id = ids[j];
+    if (id >= e.d->experts)
+        return fail(why, "expert id " + std::to_string(id) + " at selection " + std::to_string(j) +
+                             " is out of range (experts " + std::to_string(e.d->experts) + ")");
+    sl->w += uint64_t(id) * e.d->w_stride;
+    sl->s += uint64_t(id) * e.d->s_stride;
+    // The activation-scale plane always comes from the descriptor (ptr3 is the descriptor here); a split activation
+    // also moves it per expert, since each of the k vectors was quantised against its own scales.
+    sl->xs = e.d->x_scales + (e.split ? uint64_t(j) * scale_bytes : 0u);
+    if (e.split) sl->x += uint64_t(j) * act_bytes;
+    return true;
+}
+
 // GemvQ8Dp4a (gemv_q8): ptr0 int8 W[rows,cols], ptr1 fp16 row scales [rows,ns], ptr2 int8 x[cols], ptr3 fp32
 // activation scales [ns], ptr4 fp32 y[rows]; ns = ceil(cols/32). y[r] = sum_b dot8(W[r,b],x,b)*fp16(wd)*xd.
-bool gemv_q8(Memory& mem, const vm::VjVmOpDesc& op) {
+bool gemv_q8(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     if (!op.rows || !op.cols) return true;
     const uint32_t ns = (op.cols + 31u) >> 5;
-    const int8_t* w = mem.ptr<int8_t>(op.ptr0, uint64_t(op.rows) * op.cols);
-    const uint16_t* wd = mem.ptr<uint16_t>(op.ptr1, uint64_t(op.rows) * ns);
-    const int8_t* x = mem.ptr<int8_t>(op.ptr2, op.cols);
-    const float* xd = mem.ptr<float>(op.ptr3, ns);
-    float* y = mem.ptr<float>(op.ptr4, op.rows);
-    for (uint32_t r = 0; r < op.rows; ++r) {
-        float acc = 0.0f;
-        const int8_t* wr = w + uint64_t(r) * op.cols;
-        for (uint32_t b = 0; b < ns; ++b) {
-            const uint32_t base = b * 32u, n = std::min(32u, op.cols - base);
-            int32_t dot = 0;
-            for (uint32_t j = 0; j < n; ++j) dot += int32_t(wr[base + j]) * int32_t(x[base + j]);
-            acc = std::fma(static_cast<float>(dot), h16(wd[uint64_t(r) * ns + b]) * xd[b], acc);
+    ExpertSel e;
+    if (!expert_sel(mem, op, &e, why)) return false;
+    for (uint32_t j = 0; j < e.k; ++j) {
+        Slab sl;
+        if (!slab_bases(mem, op, e, j, op.cols, uint64_t(ns) * sizeof(float), &sl, why)) return false;
+        const int8_t* w = mem.ptr<int8_t>(sl.w, uint64_t(op.rows) * op.cols);
+        const uint16_t* wd = mem.ptr<uint16_t>(sl.s, uint64_t(op.rows) * ns);
+        const int8_t* x = mem.ptr<int8_t>(sl.x, op.cols);
+        const float* xd = mem.ptr<float>(sl.xs, ns);
+        float* y = mem.ptr<float>(sl.y, op.rows);
+        for (uint32_t r = 0; r < op.rows; ++r) {
+            float acc = 0.0f;
+            const int8_t* wr = w + uint64_t(r) * op.cols;
+            for (uint32_t b = 0; b < ns; ++b) {
+                const uint32_t base = b * 32u, n = std::min(32u, op.cols - base);
+                int32_t dot = 0;
+                for (uint32_t i = 0; i < n; ++i) dot += int32_t(wr[base + i]) * int32_t(x[base + i]);
+                acc = std::fma(static_cast<float>(dot), h16(wd[uint64_t(r) * ns + b]) * xd[b], acc);
+            }
+            y[r] = acc;
         }
-        y[r] = acc;
     }
     return true;
 }
 
 // GemvQ4A8 / GemvQ4Dot8 (gemv_q4): ptr0 is low-nibble-first signed Q4, ptr1 fp16 row scales [rows,ns], ptr2 is Q8
 // activations (A8) or the same Q4 packing (DOT8), ptr3 fp32 activation scales [ns], ptr4 fp32 y[rows].
-bool gemv_q4(Memory& mem, const vm::VjVmOpDesc& op, bool act4) {
+bool gemv_q4(Memory& mem, const vm::VjVmOpDesc& op, bool act4, std::string* why) {
     if (!op.rows || !op.cols) return true;
     const uint32_t ns = (op.cols + 31u) >> 5, wrow = (op.cols + 7u) >> 3;  // wrow: 32-bit words per row
-    const uint32_t* w = mem.ptr<uint32_t>(op.ptr0, uint64_t(op.rows) * wrow);
-    const uint16_t* wd = mem.ptr<uint16_t>(op.ptr1, uint64_t(op.rows) * ns);
-    const uint32_t* xq = act4 ? mem.ptr<uint32_t>(op.ptr2, uint64_t(ns) * 4u) : nullptr;
-    const int8_t* xa = act4 ? nullptr : mem.ptr<int8_t>(op.ptr2, op.cols);
-    const float* xd = mem.ptr<float>(op.ptr3, ns);
-    float* y = mem.ptr<float>(op.ptr4, op.rows);
-    for (uint32_t r = 0; r < op.rows; ++r) {
-        float acc = 0.0f;
-        const uint32_t* wr = w + uint64_t(r) * wrow;
-        for (uint32_t b = 0; b < ns; ++b) {
-            const uint32_t base = b * 32u, n = std::min(32u, op.cols - base);
-            int32_t dot = 0;
-            for (uint32_t j = 0; j < n; ++j) {
-                const uint32_t code = (wr[uint64_t(b) * 4u + (j >> 3)] >> (4u * (j & 7u))) & 0xFu;
-                const int32_t a = act4 ? s4(int32_t((xq[uint64_t(b) * 4u + (j >> 3)] >> (4u * (j & 7u))) & 0xFu))
-                                       : int32_t(xa[base + j]);
-                dot += s4(int32_t(code)) * a;
+    // One activation slice is cols int8 bytes (A8) or 16 B per 32 columns (DOT8: 4 packed words), with ns FP32 scales.
+    const uint64_t act_bytes = act4 ? uint64_t(ns) * 16u : op.cols;
+    ExpertSel e;
+    if (!expert_sel(mem, op, &e, why)) return false;
+    for (uint32_t j = 0; j < e.k; ++j) {
+        Slab sl;
+        if (!slab_bases(mem, op, e, j, act_bytes, uint64_t(ns) * sizeof(float), &sl, why)) return false;
+        const uint32_t* w = mem.ptr<uint32_t>(sl.w, uint64_t(op.rows) * wrow);
+        const uint16_t* wd = mem.ptr<uint16_t>(sl.s, uint64_t(op.rows) * ns);
+        const uint32_t* xq = act4 ? mem.ptr<uint32_t>(sl.x, uint64_t(ns) * 4u) : nullptr;
+        const int8_t* xa = act4 ? nullptr : mem.ptr<int8_t>(sl.x, op.cols);
+        const float* xd = mem.ptr<float>(sl.xs, ns);
+        float* y = mem.ptr<float>(sl.y, op.rows);
+        for (uint32_t r = 0; r < op.rows; ++r) {
+            float acc = 0.0f;
+            const uint32_t* wr = w + uint64_t(r) * wrow;
+            for (uint32_t b = 0; b < ns; ++b) {
+                const uint32_t base = b * 32u, n = std::min(32u, op.cols - base);
+                int32_t dot = 0;
+                for (uint32_t c = 0; c < n; ++c) {
+                    const uint32_t code = (wr[uint64_t(b) * 4u + (c >> 3)] >> (4u * (c & 7u))) & 0xFu;
+                    const int32_t a = act4 ? s4(int32_t((xq[uint64_t(b) * 4u + (c >> 3)] >> (4u * (c & 7u))) & 0xFu))
+                                           : int32_t(xa[base + c]);
+                    dot += s4(int32_t(code)) * a;
+                }
+                acc = std::fma(static_cast<float>(dot), h16(wd[uint64_t(r) * ns + b]) * xd[b], acc);
             }
-            acc = std::fma(static_cast<float>(dot), h16(wd[uint64_t(r) * ns + b]) * xd[b], acc);
+            y[r] = acc;
         }
-        y[r] = acc;
     }
     return true;
 }
@@ -235,31 +301,39 @@ bool gemv_sub4(Memory& mem, const vm::VjVmOpDesc& op, uint32_t bits, std::string
     if (op.cols % 64u)
         return fail(why, "cols must be a multiple of 64 (one metadata word per 64 weights)");
     const uint32_t nb = op.cols / 32u, nm = op.cols / 64u;
-    const uint32_t* qs = mem.ptr<uint32_t>(op.ptr0, uint64_t(op.rows) * nb * bits);
-    const uint32_t* dm = mem.ptr<uint32_t>(op.ptr1, uint64_t(op.rows) * nm);
-    const uint32_t* xq = mem.ptr<uint32_t>(op.ptr2, uint64_t(nb) * 4u);
-    const float* xs = mem.ptr<float>(op.ptr3, uint64_t(nb) * 2u);
-    float* y = mem.ptr<float>(op.ptr4, op.rows);
-    for (uint32_t r = 0; r < op.rows; ++r) {
-        float acc = 0.0f;
-        for (uint32_t b = 0; b < nb; ++b) {
-            const uint32_t* blk = qs + (uint64_t(r) * nb + b) * bits;
-            int32_t dot = 0;
-            for (uint32_t j = 0; j < 32u; ++j) {
-                const uint32_t nib = (j & 15u) >> 1;                       // nibble holding column j and j^1
-                uint32_t code = (blk[j >> 4] >> (4u * nib)) & 0xFu;
-                code = (j & 1u) ? ((code >> 2) & 0x3u) : (code & 0x3u);     // low field: even column, high: odd
-                if (bits == 3u) code |= ((blk[2] >> (4u * nib + 2u * (j >> 4) + (j & 1u))) & 1u) << 2;
-                const int32_t a = s4(int32_t((xq[uint64_t(b) * 4u + (j >> 3)] >> (4u * (j & 7u))) & 0xFu));
-                dot += int32_t(code) * a;
+    // One activation slice: 4 packed int4 words per 32 columns and the float2{scale, scale * sum} pair per 32.
+    const uint64_t act_bytes = uint64_t(nb) * 16u, scale_bytes = uint64_t(nb) * 2u * sizeof(float);
+    ExpertSel e;
+    if (!expert_sel(mem, op, &e, why)) return false;
+    for (uint32_t j = 0; j < e.k; ++j) {
+        Slab sl;
+        if (!slab_bases(mem, op, e, j, act_bytes, scale_bytes, &sl, why)) return false;
+        const uint32_t* qs = mem.ptr<uint32_t>(sl.w, uint64_t(op.rows) * nb * bits);
+        const uint32_t* dm = mem.ptr<uint32_t>(sl.s, uint64_t(op.rows) * nm);
+        const uint32_t* xq = mem.ptr<uint32_t>(sl.x, uint64_t(nb) * 4u);
+        const float* xs = mem.ptr<float>(sl.xs, uint64_t(nb) * 2u);
+        float* y = mem.ptr<float>(sl.y, op.rows);
+        for (uint32_t r = 0; r < op.rows; ++r) {
+            float acc = 0.0f;
+            for (uint32_t b = 0; b < nb; ++b) {
+                const uint32_t* blk = qs + (uint64_t(r) * nb + b) * bits;
+                int32_t dot = 0;
+                for (uint32_t c = 0; c < 32u; ++c) {
+                    const uint32_t nib = (c & 15u) >> 1;                     // nibble holding column c and c^1
+                    uint32_t code = (blk[c >> 4] >> (4u * nib)) & 0xFu;
+                    code = (c & 1u) ? ((code >> 2) & 0x3u) : (code & 0x3u);  // low field: even column, high: odd
+                    if (bits == 3u) code |= ((blk[2] >> (4u * nib + 2u * (c >> 4) + (c & 1u))) & 1u) << 2;
+                    const int32_t a = s4(int32_t((xq[uint64_t(b) * 4u + (c >> 3)] >> (4u * (c & 7u))) & 0xFu));
+                    dot += int32_t(code) * a;
+                }
+                const uint32_t mw = dm[uint64_t(r) * nm + (b >> 1)];
+                const float d = h16(static_cast<uint16_t>(mw & 0xFFFFu)), z = h16(static_cast<uint16_t>(mw >> 16));
+                // xs[2b] is the binder's float2{activation scale, activation sum}; the kernel applies the zero point
+                // to that stored sum, so the interpreter must not recompute it from the plane.
+                acc += d * (xs[2u * b] * static_cast<float>(dot) - z * xs[2u * b + 1u]);
             }
-            const uint32_t mw = dm[uint64_t(r) * nm + (b >> 1)];
-            const float d = h16(static_cast<uint16_t>(mw & 0xFFFFu)), z = h16(static_cast<uint16_t>(mw >> 16));
-            // x0 = ptr3[b] is the binder's float2{activation scale, activation sum}; the kernel applies the zero point
-            // to that stored sum, so the interpreter must not recompute it from the plane.
-            acc += d * (xs[2u * b] * static_cast<float>(dot) - z * xs[2u * b + 1u]);
+            y[r] = acc;
         }
-        y[r] = acc;
     }
     return true;
 }
@@ -337,31 +411,70 @@ bool paged_kv_store(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     return true;
 }
 
+// One quantised block of one vector, written in the layout a GEMV reads back (see ops/kernels/vj_vm_desc.hpp):
+//   default: signed int8 codes at q[base + c] and the FP32 scale at sc[base / 32];
+//   Flag::Sub4Activation: signed int4 codes two per byte at q[base / 2 + c / 2], low nibble first, and the
+//     float2{scale, scale * sum(codes)} pair at sc[2 * (base / 32)] -- what GemvQ3Dot8 / GemvQ2Dot8 consume.
+// The int4 codes come from the same symmetric per-block quantisation at 7 levels, so switching the flag changes the
+// representation, not the block statistics. The packed plane must be zeroed by the caller (codes are OR-ed in).
+void store_block(bool sub4, uint32_t base, uint32_t n, const float* v, int8_t* q, float* sc) {
+    float mx = 0.0f;
+    for (uint32_t j = 0; j < n; ++j) mx = std::max(mx, std::fabs(v[j]));
+    if (sub4) {
+        const float scale = mx * (1.0f / 7.0f), inverse = mx > 0.0f ? 7.0f / mx : 0.0f;
+        int32_t sum = 0;
+        for (uint32_t j = 0; j < n; ++j) {
+            const int32_t code =
+                std::max(-8, std::min(7, static_cast<int32_t>(std::nearbyint(v[j] * inverse))));
+            sum += code;
+            const uint32_t byte = base / 2u + j / 2u;
+            q[byte] = static_cast<int8_t>(static_cast<uint8_t>(q[byte]) |
+                                          static_cast<uint8_t>((code & 0xF) << (4u * (j & 1u))));
+        }
+        sc[2u * (base / 32u)] = scale;
+        sc[2u * (base / 32u) + 1u] = scale * static_cast<float>(sum);
+        return;
+    }
+    const float scale = mx * (1.0f / 127.0f), inverse = mx > 0.0f ? 127.0f / mx : 0.0f;
+    // Only the real columns are written: the plane is cols bytes per row, not a whole number of 32-column blocks,
+    // and the GEMV treats the missing tail as zero (the device producer leaves those lanes at 0 too).
+    for (uint32_t j = 0; j < n; ++j)
+        q[base + j] = static_cast<int8_t>(
+            std::max(-127.0f, std::min(127.0f, static_cast<float>(std::nearbyint(v[j] * inverse)))));
+    sc[base / 32u] = scale;
+}
+
 // QuantizeF32 (quantize_f32): ptr0 fp32 in, ptr1 int8 out, ptr2 fp32 scales [rows,ceil(cols/32)], ptr3 optional
-// dequantized fp32. Symmetric per block; the last block never reaches into the next row.
+// dequantized fp32. Symmetric per block; the last block never reaches into the next row. Sub4Activation replaces
+// both the code plane (cols / 2 bytes per row) and the scale plane (2 * nb floats per row) as store_block writes them.
 bool quantize_f32(Memory& mem, const vm::VjVmOpDesc& op) {
     if (!op.rows || !op.cols) return true;
+    const bool sub4 = (op.flags & vm::Sub4Activation) != 0;
     const uint64_t nb = (uint64_t(op.cols) + 31u) / 32u;
     const float* x = mem.ptr<float>(op.ptr0, uint64_t(op.rows) * op.cols);
-    int8_t* q = mem.ptr<int8_t>(op.ptr1, uint64_t(op.rows) * op.cols);
-    float* scales = mem.ptr<float>(op.ptr2, uint64_t(op.rows) * nb);
+    int8_t* q = mem.ptr<int8_t>(op.ptr1, uint64_t(op.rows) * (sub4 ? nb * 16u : op.cols));
+    float* scales = mem.ptr<float>(op.ptr2, uint64_t(op.rows) * nb * (sub4 ? 2u : 1u));
     float* deq = op.ptr3 ? mem.ptr<float>(op.ptr3, uint64_t(op.rows) * op.cols) : nullptr;
+    float v[32];
     for (uint32_t r = 0; r < op.rows; ++r) {
         const uint64_t row = uint64_t(r) * op.cols;
+        int8_t* qrow = q + (sub4 ? uint64_t(r) * nb * 16u : row);
+        float* srow = scales + uint64_t(r) * nb * (sub4 ? 2u : 1u);
+        if (sub4) std::fill_n(qrow, nb * 16u, int8_t{0});  // codes are OR-ed into a zeroed plane
         for (uint64_t b = 0; b < nb; ++b) {
             const uint64_t base = b * 32u, n = std::min<uint64_t>(32u, op.cols - base);
-            float mx = 0.0f;
-            for (uint64_t j = 0; j < n; ++j) mx = std::max(mx, std::fabs(x[row + base + j]));
-            const float scale = mx / 127.0f, inverse = mx > 0.0f ? 127.0f / mx : 0.0f;
+            for (uint64_t j = 0; j < n; ++j) v[j] = x[row + base + j];
+            for (uint64_t j = n; j < 32u; ++j) v[j] = 0.0f;  // padded lanes contribute nothing, as on the device
+            store_block(sub4, static_cast<uint32_t>(base), static_cast<uint32_t>(n), v, qrow, srow);
+            if (!deq) continue;
+            // The dequantised plane is the codes just stored against the block scale just stored.
+            const float d = srow[static_cast<uint32_t>(base / 32u) * (sub4 ? 2u : 1u)];
             for (uint64_t j = 0; j < n; ++j) {
-                const float v = x[row + base + j];
-                const float scaled = std::isfinite(inverse) ? v * inverse : (v / mx) * 127.0f;
-                const int32_t qi = static_cast<int32_t>(
-                    std::max(-127.0f, std::min(127.0f, static_cast<float>(std::nearbyint(scaled)))));
-                q[row + base + j] = static_cast<int8_t>(qi);
-                if (deq) deq[row + base + j] = static_cast<float>(qi) * scale;
+                const uint32_t byte = static_cast<uint32_t>(base / 2u + j / 2u);
+                const int32_t code = sub4 ? s4(int32_t((qrow[byte] >> (4u * (j & 1u))) & 0xFu))
+                                          : int32_t(qrow[base + j]);
+                deq[row + base + j] = static_cast<float>(code) * d;
             }
-            scales[uint64_t(r) * nb + b] = scale;
         }
     }
     return true;
@@ -409,9 +522,10 @@ bool moe_combine(Memory& mem, const vm::VjVmOpDesc& op) {
     const float* x = mem.ptr<float>(op.ptr0, uint64_t(op.rows) * k * hidden);
     const float* w = mem.ptr<float>(op.ptr2, uint64_t(op.rows) * k);
     float* y = mem.ptr<float>(op.ptr3, uint64_t(op.rows) * hidden);
+    const float* sh = op.ptr1 ? mem.ptr<float>(op.ptr1, uint64_t(op.rows) * hidden) : nullptr;  // shared expert
     for (uint32_t t = 0; t < op.rows; ++t) {
         for (uint32_t d = 0; d < hidden; ++d) {
-            float a = 0.0f;
+            float a = sh ? sh[uint64_t(t) * hidden + d] : 0.0f;
             for (uint32_t j = 0; j < k; ++j)
                 a = std::fma(w[uint64_t(t) * k + j], x[(uint64_t(t) * k + j) * hidden + d], a);
             y[uint64_t(t) * hidden + d] = a;
@@ -444,12 +558,14 @@ bool rms_f32(Memory& mem, const vm::VjVmOpDesc& op) {
 bool ar_res_rms_q8(Memory& mem, const vm::VjVmOpDesc& op) {
     const uint32_t D = op.cols;
     if (!D) return true;
+    const bool sub4 = (op.flags & vm::Sub4Activation) != 0;
     const float* x = mem.ptr<float>(op.ptr0, D);
     float* residual = mem.ptr<float>(op.ptr1, D);
     const float* g = mem.ptr<float>(op.ptr2, D);
-    int8_t* q = mem.ptr<int8_t>(op.ptr3, D);
     const uint32_t nb = (D + 31u) >> 5;
-    float* scales = mem.ptr<float>(op.ptr4, nb);
+    int8_t* q = mem.ptr<int8_t>(op.ptr3, sub4 ? nb * 16u : D);
+    float* scales = mem.ptr<float>(op.ptr4, nb * (sub4 ? 2u : 1u));
+    if (sub4) std::fill_n(q, nb * 16u, int8_t{0});
     float ss = 0.0f;
     for (uint32_t i = 0; i < D; ++i) {  // residual add lands in the residual vector before the norm reads it
         const float v = x[i] + residual[i];
@@ -457,16 +573,14 @@ bool ar_res_rms_q8(Memory& mem, const vm::VjVmOpDesc& op) {
         ss = std::fma(v, v, ss);
     }
     const float inv = vmm::rms_inv(ss, D, op.eps);
+    float v[32];
     for (uint32_t b = 0; b < nb; ++b) {
         const uint32_t base = b * 32u, n = std::min(32u, D - base);
-        float mx = 0.0f;  // lanes past the last column contribute 0, exactly like the padded warp
-        for (uint32_t j = 0; j < n; ++j) mx = std::max(mx, std::fabs(residual[base + j] * inv * g[base + j]));
-        const float d = mx * (1.0f / 127.0f), id = mx > 0.0f ? 127.0f / mx : 0.0f;
-        for (uint32_t j = 0; j < n; ++j) {
-            const float v = residual[base + j] * inv * g[base + j];
-            q[base + j] = static_cast<int8_t>(std::max(-127.0f, std::min(127.0f, static_cast<float>(std::nearbyint(v * id)))));
-        }
-        scales[b] = d;
+        for (uint32_t j = 0; j < n; ++j) v[j] = residual[base + j] * inv * g[base + j];
+        // Lanes past the last column contribute 0, exactly like the padded warp; store_block scales over all 32, so
+        // the padded lanes must be neutral rather than stale.
+        for (uint32_t j = n; j < 32u; ++j) v[j] = 0.0f;
+        store_block(sub4, base, n, v, q, scales);
     }
     return true;
 }
@@ -476,21 +590,19 @@ bool ar_res_rms_q8(Memory& mem, const vm::VjVmOpDesc& op) {
 bool act_mul_q8(Memory& mem, const vm::VjVmOpDesc& op) {
     const uint32_t C = op.cols;
     if (!C) return true;
+    const bool sub4 = (op.flags & vm::Sub4Activation) != 0;
     const float* gate = mem.ptr<float>(op.ptr0, C);
     const float* up = mem.ptr<float>(op.ptr1, C);
-    int8_t* q = mem.ptr<int8_t>(op.ptr2, C);
     const uint32_t nb = (C + 31u) >> 5;
-    float* ds = mem.ptr<float>(op.ptr3, nb);
+    int8_t* q = mem.ptr<int8_t>(op.ptr2, sub4 ? nb * 16u : C);
+    float* ds = mem.ptr<float>(op.ptr3, nb * (sub4 ? 2u : 1u));
+    if (sub4) std::fill_n(q, nb * 16u, int8_t{0});
     float v[32];
     for (uint32_t b = 0; b < nb; ++b) {
         const uint32_t base = b * 32u, n = std::min(32u, C - base);
         for (uint32_t j = 0; j < n; ++j) v[j] = activation(gate[base + j], op.flags) * up[base + j];
-        float mx = 0.0f;
-        for (uint32_t j = 0; j < n; ++j) mx = std::max(mx, std::fabs(v[j]));
-        const float d = mx * (1.0f / 127.0f), id = mx > 0.0f ? 127.0f / mx : 0.0f;
-        for (uint32_t j = 0; j < n; ++j)
-            q[base + j] = static_cast<int8_t>(std::max(-127.0f, std::min(127.0f, static_cast<float>(std::nearbyint(v[j] * id)))));
-        ds[b] = d;
+        for (uint32_t j = n; j < 32u; ++j) v[j] = 0.0f;
+        store_block(sub4, base, n, v, q, ds);
     }
     return true;
 }
@@ -575,9 +687,12 @@ bool flash_decode_gqa(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     const vm::VjVmFlashDesc& f = *mem.ptr<vm::VjVmFlashDesc>(op.ptr0);
     const vm::AttnMaskDesc* mk = op.ptr1 ? mem.ptr<vm::AttnMaskDesc>(op.ptr1) : nullptr;
     const uint32_t ng = (f.head_dim + 63u) / 64u;
-    const bool geom = f.q_heads != 0u && f.kv_heads != 0u && f.head_dim != 0u && f.kv_heads <= f.q_heads &&
-                      f.q_heads % f.kv_heads == 0u && ng != 0u && ng <= kFlashAccs &&
-                      (f.gqa_group == 0u || f.gqa_group == f.q_heads / f.kv_heads);
+    // the kernel's rule (vj_universal_vm.hip flash_decode): a TP rank holds query heads [q0, q0 + q_heads) and the
+    // KV heads covering them; reserved = q0 - kv0 * group, so kh = (h + reserved) / group
+    const uint32_t gq0 = f.gqa_group ? f.gqa_group : (f.kv_heads ? f.q_heads / f.kv_heads : 0u);
+    const bool geom = f.q_heads != 0u && f.kv_heads != 0u && f.head_dim != 0u && gq0 != 0u && ng != 0u &&
+                      ng <= kFlashAccs && (f.reserved + f.q_heads - 1u) / gq0 < f.kv_heads &&
+                      (f.gqa_group != 0u || f.q_heads % f.kv_heads == 0u);
     if (!geom)
         return fail(why, "flash geometry q_heads=" + std::to_string(f.q_heads) + " kv_heads=" +
                              std::to_string(f.kv_heads) + " head_dim=" + std::to_string(f.head_dim) + " gqa_group=" +
@@ -602,7 +717,7 @@ bool flash_decode_gqa(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     float acc[kFlashAccs * 64u];  // one 64-lane accumulator per group, the kernel's kFlashAccs layout
     for (uint32_t h = 0; h < f.q_heads; ++h) {
         for (uint32_t i = 0; i < hd; ++i) acc[i] = 0.0f;
-        const uint32_t kh = h / group;
+        const uint32_t kh = (h + f.reserved) / group;
         float m = sinks ? sinks[h] : -std::numeric_limits<float>::infinity();
         float l = sinks ? 1.0f : 0.0f;
         for (uint32_t t = start; t < f.context_tokens; ++t) {
@@ -651,9 +766,9 @@ bool has_implementation(uint32_t opcode) {
 
 bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     switch (op.opcode) {
-        case vm::GemvQ8Dp4a: return gemv_q8(mem, op);
-        case vm::GemvQ4A8: return gemv_q4(mem, op, false);
-        case vm::GemvQ4Dot8: return gemv_q4(mem, op, true);
+        case vm::GemvQ8Dp4a: return gemv_q8(mem, op, why);
+        case vm::GemvQ4A8: return gemv_q4(mem, op, false, why);
+        case vm::GemvQ4Dot8: return gemv_q4(mem, op, true, why);
         case vm::GemvQ3Dot8: return gemv_sub4(mem, op, 3u, why);
         case vm::GemvQ2Dot8: return gemv_sub4(mem, op, 2u, why);
         case vm::MoeRouterTopK: return moe_router(mem, op);

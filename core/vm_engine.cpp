@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_engine.hpp"
 #include "core/vm_split_policy.hpp"
+#include "core/vm_dataflow.hpp"
+#include "core/rope_table.hpp"
 #include "core/quant_repacker.hpp"
 #include <numeric>
 
@@ -72,6 +74,11 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
     for (const auto& l : e->plan_.launches) e->ops_ += static_cast<uint32_t>(l.ops.size());
     if (!e->setup_engram(ex, why)) return nullptr;
+    e->emb_ = std::make_unique<WeightStreamer>();
+    {
+        std::string ew;
+        if (!e->emb_->open(ex.artifact(), &ew)) return fail("embedding reader: " + ew);
+    }
     for (uint32_t d = 0; d < e->opt_.dp; ++d) {
         auto r = std::make_unique<Replica>();
         for (uint32_t t = 0; t < e->opt_.tp; ++t) r->ranks.push_back(d * e->opt_.tp + t);
@@ -130,7 +137,18 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             x.cols = t.shape[0];
             x.experts = x.expert && m.moe.n_experts && t.shape[1] % m.moe.n_experts == 0 ? m.moe.n_experts : 1;
             x.per = t.shape[1] / x.experts;
-            const vmsplit::Split sp = vmsplit::split_for(sctx, t.name, x.per, x.cols, false);
+            vmsplit::Split sp = vmsplit::split_for(sctx, t.name, x.per, x.cols, false);
+            if (!sp.pieces.empty() || sp.mode == vmsplit::Mode::Vector) {
+                // multi-range (GDN head bands) and per-head vector splits are defined by the policy but not yet
+                // implemented here: keep the 32-row cut and name the gap (never silently)
+                sp.mode = vmsplit::Mode::Rows;
+                sp.ranges = shard::split_rows(x.per, sctx.weights.size() == tp ? sctx.weights : std::vector<double>(tp, 1.0),
+                                              shard::kRowUnit);
+                sp.pieces.clear();
+                sp.gap = true;
+                sp.why = "multi-range / per-head vector TP split of " + t.name.substr(t.name.find('.', 4) + 1) +
+                         " not implemented in the engine yet";
+            }
             x.mode = sp.mode;
             if (sp.gap) {
                 const std::string g = "TP split: " + sp.why;
@@ -238,6 +256,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     return fail("weights: " + rec.name + ": " + iw);
                 rec.image_bytes = img.bytes.size();
                 if (img.plane_off.size() > 1) rec.scale_va = rec.va + img.plane_off[1];
+                if (w[i].experts > 1 && img.plane_off.size() > 1) {
+                    const uint64_t p2 = img.plane_off.size() > 2 ? img.plane_off[2] : img.bytes.size();
+                    rec.experts = w[i].experts;
+                    rec.expert_w_stride = img.plane_off[1] / w[i].experts;
+                    rec.expert_s_stride = (p2 - img.plane_off[1]) / w[i].experts;
+                }
                 s.uploaded_bytes += img.bytes.size();
                 s.upload_chunks += streamer->stats().chunks - before;
             }
@@ -677,6 +701,211 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 prog.push_back(d);
             }
         }
+        // ---- step 2: bind every annotated op's operands from the dataflow layout (core/vm_dataflow.hpp). Each value
+        // gets bytes from this rank's real slice (a GEMV output = its local rows; the rest follow their producer) and
+        // an offset from the interval allocator, in one HOT arena. Unannotated ops keep their scratch binding (named
+        // by the dataflow report, never trusted for numerics).
+        {
+            vmflow::Flow flow = vmflow::analyze(plan_);
+            if (!flow.ok()) return fail("dataflow: " + flow.errors[0]);
+            std::vector<size_t> first;  // flat index of each launch's first op in prog
+            size_t acc = 0;
+            for (const auto& l : plan_.launches) {
+                first.push_back(acc);
+                acc += l.ops.size();
+            }
+            const uint64_t k = std::max(D.top_k, 1u), dm = std::max<uint64_t>(m.d_model, 1);
+            const auto blocks = [](uint64_t n) { return (n + 31) / 32 * 4; };
+            std::map<std::string, uint64_t> vb = {{"$x", 4 * dm}, {"$res", 4 * dm}};
+            const auto expert_of = [&](const vmflow::OpFlow& o) {
+                return plan_.launches[o.launch].roles[o.index].find("_exps") != std::string::npos;
+            };
+            for (const auto& o : flow.ops) {
+                const vm::VjVmOpDesc& d = prog[first[o.launch] + o.index];
+                const uint64_t in0 = o.reads.empty() || !vb.count(o.reads[0]) ? 0 : vb[o.reads[0]];
+                for (size_t wi = 0; wi < o.writes.size(); ++wi) {
+                    const std::string& n = o.writes[wi];
+                    if (vb.count(n)) continue;
+                    uint64_t b = 0;
+                    if (is_gemv(o.op)) {
+                        const bool ex_op = expert_of(o);
+                        const uint64_t rows = ex_op && D.n_experts ? d.rows / D.n_experts : d.rows;
+                        b = 4 * std::max<uint64_t>(rows, 1) * (ex_op ? k : 1);
+                    } else if (o.op == vm::ArResRmsQ8) {
+                        b = wi == 0 ? dm : blocks(dm);
+                    } else if (o.op == vm::QuantizeF32 || o.op == vm::ActMulQ8) {
+                        b = wi == 0 ? std::max<uint64_t>(in0 / 4, 1) : blocks(std::max<uint64_t>(in0 / 4, 1));
+                    } else if (o.op == vm::MoeRouterTopK) {
+                        b = 4 * k;
+                    } else {
+                        b = std::max<uint64_t>(in0, 4);  // FlashDecodeGqa o: the query width; in-place ops keep theirs
+                    }
+                    vb[n] = b;
+                }
+            }
+            std::string fw;
+            // the layout with this rank's real sizes
+            if (!vmflow::allocate(flow, [&](const std::string& base, int32_t layer) -> uint64_t {
+                    const std::string q = base == "x" || base == "res" ? "$" + base
+                                        : layer < 0 ? (vb.count("!" + base) ? "!" + base : "H." + base)
+                                                    : "L" + std::to_string(layer) + "." + base;
+                    return vb.count(q) ? vb[q] : 4;
+                }, kAlign, &fw) ||
+                !vmflow::check_layout(flow, &fw))
+                return fail("value layout: " + fw);
+            s.values = a.alloc(std::max<uint64_t>(flow.arena_bytes, kAlign), kAlign, kfd::Tier::HOT);
+            if (!s.values) return fail("rank " + std::to_string(rank) + ": no room for the value arena");
+            s.values_bytes = flow.arena_bytes;
+            const auto V = [&](const std::string& n) { return s.values + flow.values.at(n).offset; };
+            const auto bytes_of = [&](const std::string& n) { return flow.values.at(n).bytes; };
+            s.x_va = V("$x");
+            s.res_va = V("$res");
+            // RoPE: one inverse-frequency table per head width (core/rope_table.hpp, the model's own base / scaling);
+            // a no-RoPE layer gets an all-zero table, so its rotation is the identity (cos 0 = 1, sin 0 = 0)
+            std::map<std::pair<uint32_t, bool>, uint64_t> rope_va;
+            const auto rope_for = [&](uint32_t hd, bool off) -> uint64_t {
+                const auto key = std::make_pair(hd, off);
+                if (rope_va.count(key)) return rope_va[key];
+                std::vector<float> f = blueprint::rope_inv_freq(D, hd);
+                if (off) std::fill(f.begin(), f.end(), 0.0f);
+                const uint64_t va = a.alloc(std::max<size_t>(f.size() * 4, 4), kAlign, kfd::Tier::HOT);
+                std::string rw;
+                if (!va || !be_->upload(rank, va, f.data(), f.size() * 4, &rw)) return 0;
+                return rope_va[key] = va;
+            };
+            const auto side_of = [&](size_t op_idx) -> int64_t {
+                for (const auto& sp : side_ptrs)
+                    if (sp.op == op_idx && sp.field == 0) return int64_t(sp.off);
+                return -1;
+            };
+            std::vector<std::pair<size_t, vm::VjExpertGemvDesc>> expert_descs;  // (op, descriptor) -> ptr3 below
+            for (const auto& o : flow.ops) {
+                const size_t idx = first[o.launch] + o.index;
+                vm::VjVmOpDesc& d = prog[idx];
+                const vmplan::Launch& l = plan_.launches[o.launch];
+                const std::string& role = l.roles[o.index];
+                const auto R = [&](size_t i) { return V(o.reads.at(i)); };
+                const auto W = [&](size_t i) { return V(o.writes.at(i)); };
+                const auto gamma = [&]() -> uint64_t {  // norm weight by role ('/' = global, '?' = optional)
+                    std::string r = role;
+                    if (!r.empty() && r.back() == '?') r.pop_back();
+                    if (r.empty()) return 0;
+                    return r[0] == '/' ? wva(-1, r.substr(1)) : wva(l.layer, r);
+                };
+                if (is_gemv(o.op)) {
+                    if (d.rows == 0 && d.cols == 0) continue;  // a K-split slice with no columns here
+                    d.ptr1 = d.ptr3;   // the weight's row-scale plane (generic binding parked it in ptr3)
+                    d.ptr2 = R(0);     // int8 activation
+                    d.ptr3 = R(1);     // its per-block scales
+                    d.ptr4 = W(0);     // FP32 output
+                    if (expert_of(o)) {
+                        // routed experts: only the top-k slabs run (VjExpertGemvDesc at ptr3, ops/kernels/vj_vm_desc.hpp)
+                        const auto it = by_name.find("blk." + std::to_string(l.layer) + "." + role);
+                        const WeightRec* wr = it == by_name.end() ? nullptr : &s.weights[it->second];
+                        if (!wr || wr->experts < 2 || !wr->expert_w_stride || !wr->expert_s_stride)
+                            return fail("layer " + std::to_string(l.layer) + ": " + role + " has no per-expert slabs");
+                        if (o.op == vm::GemvIqPacked)
+                            return fail(role + ": expert-indexed GemvIqPacked is refused by the VM kernels");
+                        vm::VjExpertGemvDesc ed{};
+                        ed.ids = R(2);
+                        ed.x_scales = R(1);
+                        ed.w_stride = wr->expert_w_stride;
+                        ed.s_stride = wr->expert_s_stride;
+                        ed.k = static_cast<uint32_t>(k);
+                        ed.experts = wr->experts;
+                        expert_descs.push_back({idx, ed});
+                        d.rows = static_cast<uint32_t>(wr->rows / wr->experts);  // one expert's local rows
+                        d.flags |= vm::NonTemporalWeights | vm::ExpertIndexed;
+                        if (role.find("down") != std::string::npos) d.flags |= vm::ExpertSplitAct;
+                    }
+                } else if (o.op == vm::ArResRmsQ8) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = R(1);
+                    d.ptr2 = gamma();
+                    d.ptr3 = W(0);
+                    d.ptr4 = W(1);
+                    d.rows = 1;
+                    d.cols = static_cast<uint32_t>(dm);
+                    if (!d.ptr2) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
+                } else if (o.op == vm::QkNormRopeKv) {
+                    const uint32_t hd = std::max(D.head_dim, 1u);
+                    const bool off = l.layer >= 0 && size_t(l.layer) < bd.no_rope.size() && bd.no_rope[size_t(l.layer)];
+                    d.ptr0 = W(0);
+                    d.ptr1 = gamma();
+                    d.ptr2 = 0;
+                    d.ptr3 = rope_for(hd, off);
+                    d.ptr4 = blueprint::rope_rot_dims(D, hd);
+                    d.rows = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4 / hd);
+                    d.cols = hd;
+                    if (!d.ptr1) d.flags |= vm::SkipRms;  // no per-head norm weight: rotate only
+                    if (!d.ptr3) return fail("RoPE table upload failed");
+                } else if (o.op == vm::PagedKvStore) {
+                    const int64_t so = side_of(idx);
+                    if (so < 0) return fail("KV store without its side descriptor");
+                    const uint64_t k_va = R(0), v_va = R(1);
+                    std::memcpy(side.data() + so + offsetof(vm::KvStoreDesc, k), &k_va, 8);
+                    std::memcpy(side.data() + so + offsetof(vm::KvStoreDesc, v), &v_va, 8);
+                    d.flags |= vm::F32KvInput;  // the values are FP32; the cache is FP16
+                } else if (o.op == vm::FlashDecodeGqa) {
+                    const int64_t so = side_of(idx);
+                    if (so < 0) return fail("flash decode without its side descriptor");
+                    const uint64_t q_va = R(0), o_va = W(0);
+                    std::memcpy(side.data() + so + offsetof(vm::VjVmFlashDesc, q), &q_va, 8);
+                    std::memcpy(side.data() + so + offsetof(vm::VjVmFlashDesc, out), &o_va, 8);
+                } else if (o.op == vm::GatedNorm) {
+                    d.ptr0 = R(0);
+                    d.ptr2 = R(1);
+                    d.ptr3 = W(0);
+                    d.flags |= vm::GateOnly;
+                    d.rows = 1;
+                    d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
+                } else if (o.op == vm::QuantizeF32) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = W(0);
+                    d.ptr2 = W(1);
+                    d.ptr3 = 0;
+                    d.rows = 1;
+                    d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
+                } else if (o.op == vm::ActMulQ8) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = R(1);
+                    d.ptr2 = W(0);
+                    d.ptr3 = W(1);
+                    d.rows = 1;
+                    d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
+                } else if (o.op == vm::MoeRouterTopK) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = W(0);
+                    d.ptr2 = W(1);
+                } else if (o.op == vm::MoeExpertCombine) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = o.reads.size() > 2 ? R(2) : 0;  // the shared expert's output, added by the combine
+                    d.ptr2 = R(1);
+                    d.ptr3 = W(0);
+                    d.rows = 1;
+                    d.cols = static_cast<uint32_t>(dm);
+                    d.aux0 = static_cast<uint32_t>(k);
+                } else if (o.op == vm::ArTile) {
+                    if (d.aux0 < ars.size()) ars[d.aux0].partial = ars[d.aux0].out = R(0);
+                }
+                for (const auto& n : o.writes)
+                    if (n == "!logits") {
+                        s.logits_va = V(n);
+                        s.logits_n = static_cast<uint32_t>(bytes_of(n) / 4);
+                    }
+            }
+            if (!expert_descs.empty()) {
+                const uint64_t eva = a.alloc(expert_descs.size() * sizeof(vm::VjExpertGemvDesc), kAlign, kfd::Tier::HOT);
+                if (!eva) return fail("no room for the expert descriptors");
+                std::vector<vm::VjExpertGemvDesc> host;
+                for (size_t i = 0; i < expert_descs.size(); ++i) {
+                    host.push_back(expert_descs[i].second);
+                    prog[expert_descs[i].first].ptr3 = eva + i * sizeof(vm::VjExpertGemvDesc);
+                }
+                std::string ew;
+                if (!be_->upload(rank, eva, host.data(), host.size() * sizeof(vm::VjExpertGemvDesc), &ew)) return fail(ew);
+            }
+        }
         const uint64_t ar_va = ars.empty() ? 0 : a.alloc(ars.size() * sizeof(vmar::ArTileDesc), kAlign, kfd::Tier::HOT);
         for (auto& d : prog)
             if (d.opcode == vm::ArTile) d.ptr0 = ar_va + uint64_t(d.aux0) * sizeof(vmar::ArTileDesc);
@@ -842,6 +1071,32 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             (!s.side_host.empty() && !be_->upload(r.ranks[t], s.side_va, s.side_host.data(), s.side_host.size(), why)))
             return false;
     }
+    if (be_->computes() && r.st[0].x_va) {  // token boundary: the embedding row into $x, zeros into $res, on every rank (replicated)
+        // the FP32 row decoded straight from its disk bytes (any GGML type the decoder registry knows)
+        const GgufTensorInfo* ti = emb_->find("token_embd.weight");
+        std::string path;
+        uint64_t off = 0;
+        const auto& dec = quant::DecoderRegistry::instance();
+        const auto dt = static_cast<quant::DiskQuantType>(ti ? ti->type : 0u);
+        const uint64_t cols = ti ? ti->ne[0] : 0, rb = ti ? dec.row_bytes(dt, cols) : 0;
+        if (!ti || !rb || tok < 0 || uint64_t(tok) >= ti->ne[1] || !emb_->locate("token_embd.weight", &path, &off))
+            return (why ? (*why = "embedding row " + std::to_string(tok) + " cannot be located", false) : false);
+        std::vector<uint8_t> raw(rb);
+        std::vector<float> row(cols);
+        {
+            std::FILE* fp = std::fopen(path.c_str(), "rb");
+            const bool ok = fp && std::fseek(fp, long(off + uint64_t(tok) * rb), SEEK_SET) == 0 &&
+                            std::fread(raw.data(), 1, rb, fp) == rb;
+            if (fp) std::fclose(fp);
+            if (!ok || !dec.decode_row_f32(dt, raw.data(), row.data(), cols))
+                return (why ? (*why = "embedding row " + std::to_string(tok) + ": read / decode failed", false) : false);
+        }
+        const std::vector<float> zeros(cols, 0.0f);
+        for (size_t t = 0; t < r.ranks.size(); ++t)
+            if (!be_->upload(r.ranks[t], r.st[t].x_va, row.data(), cols * 4, why) ||
+                !be_->upload(r.ranks[t], r.st[t].res_va, zeros.data(), cols * 4, why))
+                return false;
+    }
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         const uint32_t in[2] = {static_cast<uint32_t>(tok), pos};
         if (!be_->upload(r.ranks[t], r.st[t].io, in, sizeof in, why)) return false;
@@ -855,6 +1110,15 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     if (io.status) {
         if (why) *why = "kernel status " + std::to_string(io.status) + (io.status & 2 ? " (AllReduce timeout)" : " (bad descriptor)");
         return false;
+    }
+    if (be_->computes() && r.st[0].logits_va && r.st[0].logits_n) {  // the head is replicated: rank 0's logits, greedy argmax
+        std::vector<float> lg(r.st[0].logits_n);
+        if (!be_->download(r.ranks[0], lg.data(), r.st[0].logits_va, lg.size() * 4, why)) return false;
+        size_t best = 0;
+        for (size_t i = 1; i < lg.size(); ++i)
+            if (lg[i] > lg[best]) best = i;  // ties -> the lower id (llama.cpp greedy)
+        *next = static_cast<int32_t>(best);
+        return true;
     }
     *next = io.next;
     return true;

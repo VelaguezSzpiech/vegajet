@@ -18,7 +18,17 @@ enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,Fla
                      KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42 };
 enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
                  HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12,
-                 SigmoidRouter=1u<<13,RouterNorm=1u<<14 };
+                 SigmoidRouter=1u<<13,RouterNorm=1u<<14,
+                 // Routed-expert GEMV (FFN kernels only; see VjExpertGemvDesc below): the weight tensor is the
+                 // per-expert concatenation and ptr3 (Q8/Q4/sub-4) or ptr1 (IQ) is re-read as the expert descriptor.
+                 ExpertIndexed=1u<<15,
+                 // With ExpertIndexed: expert j reads its own activation slice (x + j*cols, scales + j*scale_bytes),
+                 // which is what a down projection consumes; clear means the k experts share one x vector (gate/up).
+                 ExpertSplitAct=1u<<16,
+                 // Producers (ArResRmsQ8 / ActMulQ8 / QuantizeF32): write a sub-4-bit ready activation instead of the
+                 // int8 one, i.e. signed int4 codes packed two per byte plus the float2 per-32 scale pair this
+                 // contract requires, so a GemvQ3Dot8/GemvQ2Dot8 consumes the producer output with no repack step.
+                 Sub4Activation=1u<<17 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
 struct alignas(16) VjVmLaunchDesc { uint32_t num_ops,cache_policy,flags,reserved; };
 static_assert(sizeof(VjVmLaunchDesc)==16,"VM launch ABI");
@@ -111,6 +121,36 @@ static_assert(std::is_trivially_copyable<MoeF32Desc>::value,"routed FP32 descrip
 // activation repack; ptr3 is float2{scale, sum} per 32; ptr4 FP32 y[rows]. Codes are
 // unsigned 0..2^bits-1, so the affine zero point is applied in the FP32 epilogue
 // (y = scale_w * (x_scale * dot - zero * x_sum)) and no zero table is built.
+//
+// Activation layouts, exactly as the GEMVs read them (one vector is "cols" wide, cols/32 = nb blocks):
+//   Q8Dp4a / Q4A8: ptr2 is "cols" signed int8 bytes; ptr3 is nb FP32 scales, one per 32 columns. The dot is
+//     sum(int8 w * int8 x) per 32, scaled by fp16(row scale) * x_scale[b]. ArResRmsQ8 (ptr3 int8, ptr4 nb floats),
+//     ActMulQ8 (ptr2 int8, ptr3 nb floats) and QuantizeF32 (ptr1 int8, ptr2 nb floats) already write this pair.
+//   Q4Dot8: ptr2 is the packed signed int4 activation plane (4 words per 32, nibble n = column); ptr3 is nb FP32
+//     scales. Only the int4 packing differs from Q4A8.
+//   Q3Dot8 / Q2Dot8: ptr2 is the same packed signed int4 plane, but ptr3 is nb float2{x_scale, x_scale * sum(code)}
+//     -- the second lane is the *scaled* activation sum of that 32-block, because the epilogue subtracts
+//     zero * x_sum (a raw sum would scale the zero point twice). Same 32-column block as the Q8 scales, not 64:
+//     the per-64 word at ptr1 is the weight metadata. No in-tree producer emitted that pair before Sub4Activation.
+//   GemvIqPacked: ptr0 -> IqGemvDesc, its x is FP32 (no activation quantisation, no scale array).
+// Sub4Activation makes ArResRmsQ8, ActMulQ8 and QuantizeF32 emit the Q3/Q2 pair instead of the Q8 one: the same
+// activation/scale slots receive the packed int4 plane (cols/2 bytes) and the float2 plane (2 * nb floats), so a
+// sub-4-bit FFN needs no second dispatch. The slots are ptr3+ptr4 (ArResRmsQ8), ptr2+ptr3 (ActMulQ8) and
+// ptr1+ptr2 (QuantizeF32); those ops own no other spare pointer, so the layout is replaced in place, not added.
+//
+// Expert-indexed mode (Flag::ExpertIndexed, FFN kernels only). A routed-expert tensor is uploaded as the
+// concatenation of the per-expert slabs, plane by plane: plane p of expert e starts at plane_off[p] +
+// e * (bytes of plane p of one expert). With the flag set, ptr0/ptr1 stay the base of the weight plane and the
+// row-scale/metadata plane of expert 0, ptr2 the activation base and ptr4 the output; ptr3 (Q8Dp4a/Q4A8/Q4Dot8/
+// Q3Dot8/Q2Dot8) is re-read as VjExpertGemvDesc, which carries the top-k ids (u32[k] as MoeRouterTopK writes
+// them), the activation scale plane, both per-expert strides and the expert count used to range-check the ids.
+// GemvIqPacked keeps all of its planes inside IqGemvDesc and takes the same information from
+// VjExpertIqGemvDesc at its otherwise unused ptr1. Expert j (in selection order, not id order) reads slab
+// ids[j] of every plane, and writes y[j * rows + r], so a gate/up GEMV produces [k, ff] and a down GEMV [k, d].
+// Activation: without ExpertSplitAct the k experts share ptr2/ptr3 (gate/up, one hidden vector); with it expert j
+// reads x + j * (cols bytes for Q8/Q4A8, cols/2 for the int4 planes) and its scales at x_scales + j * (nb floats,
+// or 2 * nb for the sub-4 float2 pair), which is the down projection. An id >= experts sets status bit 0 and
+// skips that expert; a zero w_stride or s_stride is a descriptor bug and sets status bit 0 for the whole op.
 // QkNormRopeKv: ptr0 FP32 vectors in/out, ptr1 FP32 norm weights; rows=heads,
 // cols=head dim, aux0=position, eps=RMS epsilon; split-half RoPE.
 // FlashDecodeGqa: ptr0 -> VjVmFlashDesc. q is FP32 [q_heads,head_dim], K/V
@@ -184,6 +224,38 @@ struct EngramDesc {
 };
 static_assert(sizeof(EngramDesc)==120 && offsetof(EngramDesc,n_cols)==88 && offsetof(EngramDesc,eps)==104,
               "Engram descriptor ABI");
+// Expert-indexed GEMV (Flag::ExpertIndexed) for GemvQ8Dp4a, GemvQ4A8, GemvQ4Dot8, GemvQ3Dot8 and GemvQ2Dot8:
+// the op's ptr3 normally holds the FP32 activation scales, and with the flag set it holds a pointer to this
+// descriptor instead (the scale plane moves to x_scales). ptr0/ptr1/ptr2/ptr4 keep their meaning: the bases of the
+// weight plane, the row-scale (or per-64 metadata) plane, the activation plane and the output.
+// Both strides are byte counts of one *whole expert slab* in their plane and are mandatory (0 sets status bit 0),
+// because a slab's byte size is format dependent and a wrong default would read a neighbouring expert.
+struct alignas(8) VjExpertGemvDesc {
+    uint64_t ids;       // u32[k] expert ids, the MoeRouterTopK ptr1 output
+    uint64_t x_scales;  // FP32 activation scales of expert 0: nb floats, or 2 * nb for the sub-4 float2 pair
+    uint64_t w_stride;  // bytes per expert in the ptr0 plane (rows * row_bytes)
+    uint64_t s_stride;  // bytes per expert in the ptr1 plane (rows * 2 * ceil(cols/32), or rows * 4 * cols/64)
+    uint32_t k;         // experts in the selection; expert j writes y[j * rows + r]
+    uint32_t experts;   // expert count of the tensor; ids[j] >= experts sets status bit 0 and skips j
+    uint32_t reserved[2];
+};
+static_assert(sizeof(VjExpertGemvDesc)==48 && offsetof(VjExpertGemvDesc,k)==32 &&
+              offsetof(VjExpertGemvDesc,experts)==36,"expert GEMV descriptor ABI");
+// Expert-indexed GemvIqPacked: its planes all live in IqGemvDesc, so the selection and the three plane strides
+// come from this descriptor at the op's ptr1, which GemvIqPacked leaves unused. Expert j reads slab ids[j] of each
+// plane (plane + ids[j] * stride) and x at IqGemvDesc::x + j * x_stride (0 = shared, gate/up), writing y[j * rows].
+struct alignas(8) VjExpertIqGemvDesc {
+    uint64_t ids;
+    uint64_t scale_stride;  // bytes per expert in the scale plane
+    uint64_t sign_stride;   // bytes per expert in the sign plane
+    uint64_t index_stride;  // bytes per expert in the index plane
+    uint64_t x_stride;      // bytes per expert of the FP32 activation slice; 0 = shared by all k
+    uint32_t k;
+    uint32_t experts;
+    uint32_t reserved[2];
+};
+static_assert(sizeof(VjExpertIqGemvDesc)==56 && offsetof(VjExpertIqGemvDesc,k)==40 &&
+              offsetof(VjExpertIqGemvDesc,experts)==44,"expert IQ GEMV descriptor ABI");
 } // namespace vegajet::vm
 
 // RmsF32: rows vectors of cols FP32. ptr0=input, ptr1=norm[cols], ptr2=output.

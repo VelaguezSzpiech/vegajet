@@ -198,6 +198,10 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
     // per layer: qwen4exp carries attn_gate on its GDN layers only (its GQA layers pack the gate into attn_q)
     const auto layer_gate = [&d](uint32_t L) { return has_tensor(d, "blk." + std::to_string(L) + ".attn_gate."); };
     const bool shexp = has_tensor(d, ".ffn_up_shexp.");
+    // the annotated dataflow is the plain pre-norm block: hyper-connection streams and sandwich (post-) norms
+    // change the residual path, so those families stay unannotated until modelled
+    const bool plain = d.dims.hc_streams <= 1 && !has_tensor(d, ".post_ffw_norm.") && !has_tensor(d, ".post_attention_norm.");
+    const auto P = [plain](const char* s) { return plain ? std::string(s) : std::string(); };
     const Opcode eg = expert_gemv(expert_fmt);
     for (uint32_t L = 0; L < d.dims.n_layers; ++L) {
         const int32_t li = static_cast<int32_t>(L);
@@ -269,7 +273,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             case blueprint::Mixer::Gqa:
             case blueprint::Mixer::Swa: {
                 // a sparse (QSA) layer's indexer dataflow is not annotated yet: the whole layer stays unannotated
-                const auto gio = [sparse](const char* s) { return sparse ? std::string() : std::string(s); };
+                const auto gio = [sparse, plain](const char* s) { return sparse || !plain ? std::string() : std::string(s); };
                 a.phase({vm::ArResRmsQ8}, {"attn_norm.weight"}, {gio("nq,ns,$res<$x,$res")});
                 if (layer_gate(L))
                     a.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
@@ -325,7 +329,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
                 a.phase({vm::GemvQ8Dp4a}, {"attn_output.weight"});
                 break;
         }
-        if (tp_ranks > 1) a.phase({vm::ArTile}, {}, {"$x<$x"});  // reduce the row-split output projection across the TP ranks
+        if (tp_ranks > 1) a.phase({vm::ArTile}, {}, {P("$x<$x")});  // reduce the row-split output projection across the TP ranks
         hc_post(a, d);
         check_ops(a.l);
         p.launches.push_back(a.l);
@@ -334,13 +338,13 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         Builder f(eg == vm::GemvIqPacked && d.ffn[L] != blueprint::Ffn::Dense ? Kernel::FfnIq : Kernel::Ffn, li);
         hc_pre(f, d, "ffn");
         if (d.ffn[L] == blueprint::Ffn::Dense) {
-            f.phase({vm::ArResRmsQ8}, {"ffn_norm.weight"}, {"fn,fs,$res<$x,$res"});
-            f.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {"ffn_gate.weight", "ffn_up.weight"}, {"fg<fn,fs", "fu<fn,fs"});
-            f.phase({vm::ActMulQ8}, {}, {"aq,as<fg,fu"});
-            f.phase({vm::GemvQ8Dp4a}, {"ffn_down.weight"}, {"$x<aq,as"});
+            f.phase({vm::ArResRmsQ8}, {"ffn_norm.weight"}, {P("fn,fs,$res<$x,$res")});
+            f.phase({vm::GemvQ8Dp4a, vm::GemvQ8Dp4a}, {"ffn_gate.weight", "ffn_up.weight"}, {P("fg<fn,fs"), P("fu<fn,fs")});
+            f.phase({vm::ActMulQ8}, {}, {P("aq,as<fg,fu")});
+            f.phase({vm::GemvQ8Dp4a}, {"ffn_down.weight"}, {P("$x<aq,as")});
         } else {
             const bool latent = d.ffn[L] == blueprint::Ffn::LatentMoe;  // dataflow not annotated yet (reported)
-            const auto io = [latent](const char* s) { return latent ? std::string() : std::string(s); };
+            const auto io = [latent, plain](const char* s) { return latent || !plain ? std::string() : std::string(s); };
             f.phase({vm::ArResRmsQ8}, {"ffn_norm.weight"}, {io("fn,fs,$res<$x,$res")});
             if (latent) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_down.weight"});  // d -> latent
             f.phase({vm::GemvQ8Dp4a}, {"ffn_gate_inp.weight"}, {io("lg<fn,fs")});  // router logits
@@ -362,7 +366,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             }
             if (latent) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_up.weight"});  // latent -> d
         }
-        if (tp_ranks > 1) f.phase({vm::ArTile}, {}, {"$x<$x"});
+        if (tp_ranks > 1) f.phase({vm::ArTile}, {}, {P("$x<$x")});
         hc_post(f, d);
         check_ops(f.l);
         p.launches.push_back(f.l);
@@ -370,8 +374,8 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
     {  // final stream collapse + norm + LM head
         Builder h(Kernel::Attn, -1);
         hc_pre(h, d, "output");
-        h.phase({vm::ArResRmsQ8}, {"/output_norm.weight"}, {"hn,hs,$res<$x,$res"});
-        h.phase({vm::GemvQ8Dp4a}, {"/output.weight|/token_embd.weight"}, {"!logits<hn,hs"});  // tied embeddings when no output.weight
+        h.phase({vm::ArResRmsQ8}, {"/output_norm.weight"}, {P("hn,hs,$res<$x,$res")});
+        h.phase({vm::GemvQ8Dp4a}, {"/output.weight|/token_embd.weight"}, {P("!logits<hn,hs")});  // tied embeddings when no output.weight
         check_ops(h.l);
         p.launches.push_back(h.l);
     }

@@ -28,6 +28,7 @@
 #include "core/universal_executor.hpp"
 #include "core/vm_aql.hpp"
 #include "core/vm_layer_program.hpp"
+#include "core/vm_weight_upload.hpp"
 #include "ops/kernels/vj_vm_ar.hpp"
 #include "ops/kernels/vj_vm_desc.hpp"
 
@@ -56,6 +57,9 @@ public:
     virtual bool submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& launches,
                               const std::vector<uint8_t>& kernargs, std::string* why) = 0;
     virtual bool wait(uint32_t rank, std::string* why) = 0;
+    // True when submitted programs really execute (GPU, CPU interpreter): the engine then gathers the embedding row
+    // and reads the head's logits per token. The bookkeeping mock does not compute and keeps the IoBlock path.
+    virtual bool computes() const { return true; }
 };
 
 // The token path's IO block (one per rank, 64 B).
@@ -94,10 +98,16 @@ struct WeightRec {
     uint64_t row0 = 0;               // first output row (per expert) this rank holds
     uint8_t split = 0;               // vmsplit::Mode: 0 replicated, 1 output rows, 2 input columns (K)
     bool hot = false;
+    // routed experts: the image holds every expert's slab plane by plane; bytes of one slab in plane 0 / plane 1
+    uint32_t experts = 1;
+    uint64_t expert_w_stride = 0, expert_s_stride = 0;
 };
 
 struct RankState {
     uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
+    // step 2 value arena (core/vm_dataflow.hpp): the token stream $x, the residual $res, the head's logits
+    uint64_t values = 0, values_bytes = 0, x_va = 0, res_va = 0, logits_va = 0;
+    uint32_t logits_n = 0;
     uint64_t weight_bytes = 0, hot_bytes = 0, uploaded_bytes = 0, upload_chunks = 0;
     std::vector<WeightRec> weights;  // in artifact tensor order (bookkeeping only; binding is by name)
     uint32_t bound_gemvs = 0;        // GEMV descriptors resolved by canonical name
@@ -176,6 +186,7 @@ private:
     EngramHost eng_;
     std::atomic<uint64_t> resets_{0};
     std::vector<std::string> gaps_;
+    std::unique_ptr<WeightStreamer> emb_;  // token_embd rows gathered on the host per token (step 2 embedding)
     bool reset_sequence(Replica& r, std::string* why);
     std::vector<std::unique_ptr<Replica>> reps_;
     std::atomic<uint32_t> rr_{0};
@@ -188,6 +199,7 @@ class MockBackend : public Backend {
 public:
     MockBackend(uint32_t ranks, uint64_t arena_bytes, std::function<int32_t(const std::vector<int32_t>&)> model);
     std::string name() const override { return "mock"; }
+    bool computes() const override { return false; }
     uint32_t ranks() const override { return static_cast<uint32_t>(r_.size()); }
     kfd::KfdArena& arena(uint32_t rank) override { return r_[rank].arena; }
     bool upload(uint32_t rank, uint64_t va, const void* src, size_t bytes, std::string* why) override;

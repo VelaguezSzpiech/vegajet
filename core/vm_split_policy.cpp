@@ -30,7 +30,114 @@ std::string role_of(const std::string& name) {
 
 bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 
+int32_t layer_of(const std::string& name) {
+    return name.rfind("blk.", 0) == 0 ? std::atoi(name.c_str() + 4) : -1;
+}
+
+// The mixer of a tensor's layer. known = false when the name carries no layer or the description has no per-layer
+// list, in which case only the unambiguous role names (ssm_*, attn_q_b, ...) pick the family.
+blueprint::Mixer mixer_of(const Context& c, int32_t layer, bool* known) {
+    *known = c.desc && layer >= 0 && size_t(layer) < c.desc->mixer.size();
+    return *known ? c.desc->mixer[size_t(layer)] : blueprint::Mixer::Gqa;
+}
+
+uint64_t block_unit(const Context& c) { return std::max(c.attn_out_block, 1u); }
+
+// A K-split consumer keeps whole disk blocks of its input columns: core/vm_weight_upload.cpp refuses the rest.
+bool block_aligned(const std::vector<shard::Range>& r, uint64_t block) {
+    return std::all_of(r.begin(), r.end(), [block](const shard::Range& x) {
+        return x.begin % block == 0 && x.end % block == 0;
+    });
+}
+
+// GDN geometry and head plan: K groups by bandwidth, each owning gdn_v_heads / gdn_k_groups V heads.
+struct GdnPlan {
+    uint32_t nk = 0, nv = 0, dk = 0, dv = 0, per = 0;
+    std::vector<shard::Range> kg;               // per rank: its K groups
+    std::vector<std::vector<shard::Range>> vh;  // per rank: its V head bands
+};
+
+bool fill_gdn(const Context& c, GdnPlan* g, std::string* why) {
+    const auto& D = *c.dims;
+    g->nk = D.gdn_k_groups;
+    g->nv = D.gdn_v_heads;
+    g->dk = D.gdn_k_dim;
+    g->dv = D.gdn_v_dim;
+    g->kg.clear();
+    g->vh.clear();
+    if (!g->nk || !g->nv || !g->dk || !g->dv) {
+        if (why) *why = "no GDN geometry (ssm.group_count / ssm.time_step_rank / ssm.state_size / ssm.inner_size)";
+        return false;
+    }
+    if (g->nv % g->nk) {
+        if (why)
+            *why = std::to_string(g->nv) + " V heads are not a multiple of " + std::to_string(g->nk) +
+                   " K groups: a V head belongs to exactly one group";
+        return false;
+    }
+    g->per = g->nv / g->nk;
+    if (c.tp <= 1) {
+        g->kg.push_back({0, g->nk});
+        g->vh.push_back({{0, g->nv}});
+        return true;
+    }
+    std::vector<shard::GdnShard> sh;
+    std::string w;
+    if (!shard::split_gdn_heads(g->nk, g->nv, weights_of(c), &sh, &w)) {
+        if (why) *why = w;
+        return false;
+    }
+    for (const auto& s : sh) {
+        if (s.k_groups.size() == 0) {
+            if (why)
+                *why = std::to_string(g->nk) + " K groups cannot cover " + std::to_string(c.tp) +
+                       " ranks: a group held by two ranks would have its V channels summed twice by the block "
+                       "AllReduce, so the geometry is refused instead of replicated";
+            g->kg.clear();
+            g->vh.clear();
+            return false;
+        }
+        g->kg.push_back(s.k_groups);
+        // V head h lives in K group h % n_k_groups, so the V heads of a contiguous group band are one contiguous
+        // band per V slot: per slots of them, in V head order.
+        std::vector<shard::Range> v;
+        for (uint32_t slot = 0; slot < g->per; ++slot)
+            v.push_back({uint64_t(slot) * g->nk + s.k_groups.begin, uint64_t(slot) * g->nk + s.k_groups.end});
+        g->vh.push_back(v);
+    }
+    return true;
+}
+
+// The V head bands of one rank as element ranges of width unit (1 for a per-head scalar, v_dim for v rows).
+std::vector<shard::Range> v_bands(const GdnPlan& g, uint32_t rank, uint64_t unit) {
+    std::vector<shard::Range> p;
+    if (rank >= g.vh.size()) return p;
+    for (const auto& b : g.vh[rank]) p.push_back({b.begin * unit, b.end * unit});
+    return p;
+}
+
+// attn_qkv rows of one rank: [q | k | v | gate], each block at its global head offset.
+std::vector<shard::Range> qkv_bands(const GdnPlan& g, uint32_t rank, bool gate) {
+    std::vector<shard::Range> p;
+    if (rank >= g.kg.size()) return p;
+    const uint64_t qk = uint64_t(g.nk) * g.dk;
+    const uint64_t vbase = 2 * qk;
+    const uint64_t gbase = vbase + uint64_t(g.nv) * g.dv;
+    p.push_back({g.kg[rank].begin * g.dk, g.kg[rank].end * g.dk});
+    p.push_back({qk + g.kg[rank].begin * g.dk, qk + g.kg[rank].end * g.dk});
+    for (const auto& b : g.vh[rank]) p.push_back({vbase + b.begin * g.dv, vbase + b.end * g.dv});
+    if (gate)
+        for (const auto& b : g.vh[rank]) p.push_back({gbase + b.begin * g.dv, gbase + b.end * g.dv});
+    return p;
+}
+
 }  // namespace
+
+std::vector<shard::Range> Split::of_rank(uint32_t rank) const {
+    if (!pieces.empty()) return rank < pieces.size() ? pieces[rank] : std::vector<shard::Range>{};
+    if (mode == Mode::Replicate || rank >= ranges.size()) return {};
+    return {ranges[rank]};
+}
 
 bool head_ranges(const Context& c, std::vector<shard::Range>* q, std::vector<shard::Range>* kv, std::string* why) {
     const auto& D = *c.dims;
@@ -72,11 +179,60 @@ std::vector<shard::Range> ff_ranges(const Context& c, uint64_t ff) {
     return tpshare::plan_rows(ff, 0, weights_of(c), std::max(c.ff_unit, 1u), 0).ranges;
 }
 
+bool gdn_heads(const Context& c, GdnHeads* out, std::string* why) {
+    if (!out) {
+        if (why) *why = "no output";
+        return false;
+    }
+    GdnPlan g;
+    out->k_groups.clear();
+    out->v_heads.clear();
+    if (!fill_gdn(c, &g, why)) return false;
+    out->n_k_groups = g.nk;
+    out->n_v_heads = g.nv;
+    out->k_dim = g.dk;
+    out->v_dim = g.dv;
+    out->k_groups = g.kg;
+    out->v_heads = g.vh;
+    return true;
+}
+
+bool mla_heads(const Context& c, std::vector<shard::Range>* q, std::string* why) {
+    if (!q) {
+        if (why) *why = "no output";
+        return false;
+    }
+    q->clear();
+    const auto& D = *c.dims;
+    if (!D.n_q_heads) {
+        if (why) *why = "no query heads (attention.head_count)";
+        return false;
+    }
+    if (c.tp <= 1) {
+        q->push_back({0, D.n_q_heads});
+        return true;
+    }
+    if (D.n_q_heads < c.tp) {
+        if (why) *why = std::to_string(D.n_q_heads) + " query heads cannot cover " + std::to_string(c.tp) + " ranks";
+        return false;
+    }
+    *q = shard::split_heads(D.n_q_heads, weights_of(c));
+    for (const auto& h : *q)
+        if (h.size() == 0) {
+            if (why) *why = "a rank would own no query head";
+            q->clear();
+            return false;
+        }
+    return true;
+}
+
 Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64_t cols, bool vector) {
     Split s;
-    if (c.tp <= 1 || vector) {
-        s.why = c.tp <= 1 ? "TP=1" : "vector: replicated";
-        if (c.tp <= 1 && !vector) {
+    // a 1-D tensor (a per-head vector, a bias, a norm): its element count is rows, split by element, never by row
+    const bool vec = vector || cols <= 1;
+    if (c.tp <= 1) {
+        s.why = "TP=1";
+        if (!vec) {
             s.mode = Mode::Rows;
             s.ranges = {{0, rows}};
         }
@@ -84,30 +240,202 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
     }
     const std::string r = role_of(name);
     const auto& D = *c.dims;
-    // replicated: the router (every rank needs every expert's logit), the head and the embedding
+    const uint32_t tp = c.tp;
+    // the cut a gap falls back to: 32-row output ranges, reported, never silent
+    const auto gap = [&](const std::string& why) {
+        s.mode = Mode::Rows;
+        s.ranges = shard::split_rows(rows, weights_of(c), shard::kRowUnit);
+        s.pieces.clear();
+        s.gap = true;
+        s.why = why;
+        return s;
+    };
+    const int32_t layer = layer_of(name);
+    bool known = false;
+    const blueprint::Mixer mx = mixer_of(c, layer, &known);
+    const bool gdn_layer = known && mx == blueprint::Mixer::Gdn;
+    const bool mla_layer = known && mx == blueprint::Mixer::Mla;
+
+    // ---- replicated: the router (every rank needs every expert's logit) and the output head / embedding
     if (starts(r, "ffn_gate_inp") || starts(r, "exp_probs_b") || r == "output.weight" || r == "token_embd.weight") {
         s.why = "replicated (router / head / embedding)";
         return s;
     }
+    // ---- replicated: a selection every rank must agree on, and the stream mixers. None of their output is summed
+    // by the block AllReduce, which is what lets them be computed redundantly instead of split.
+    if (starts(r, "indexer.") || starts(r, "indexer_")) {
+        s.why = "replicated: the indexer only ranks keys and IndexerTopK must select the same keys on every rank "
+                "(a split would need its scores reduced before the top-k)";
+        return s;
+    }
+    if (starts(r, "hc_") || starts(r, "output_hc_") || starts(r, "nextn.hc_head_")) {
+        s.why = "replicated: the hyper-connection mix runs on the replicated hc x d stream stack, and HcReduce writes "
+                "that stack whole";
+        return s;
+    }
+    if (starts(r, "ple_") || r == "per_layer_token_embd.weight") {
+        s.why = "replicated: the PLE gate adds the full-width per-layer input to the replicated stream";
+        return s;
+    }
+    if (starts(r, "engram_")) {
+        s.why = "replicated: EngramDelta adds its keys and values into the replicated hc stream stack";
+        return s;
+    }
+    if (r == "attn_q_a.weight" || r == "attn_q_a_norm.weight" || r == "attn_kv_a_mqa.weight" ||
+        r == "attn_kv_a_norm.weight") {
+        s.why = "replicated: the MLA latent (q_a / kv_a and their norms) is the one shared KV head, and every rank "
+                "needs the same low-rank basis for its q_b head slice";
+        return s;
+    }
+    if (r == "ssm_norm.weight") {
+        s.why = "replicated: one per-channel gamma shared by every V head";
+        return s;
+    }
+
+    // ---- 1-D vectors: the GDN per-head scalars and the MLA sinks follow their heads
+    if (vec) {
+        if (r == "ssm_dt.bias" || r == "ssm_a") {
+            GdnPlan g;
+            std::string why;
+            if (!fill_gdn(c, &g, &why)) return gap("GDN vector " + r + ": " + why);
+            if (rows != g.nv)
+                return gap(r + " has " + std::to_string(rows) + " elements, expected one per V head (" +
+                           std::to_string(g.nv) + ")");
+            s.mode = Mode::Vector;
+            for (uint32_t t = 0; t < tp; ++t) s.pieces.push_back(v_bands(g, t, 1));
+            s.why = "one scalar per V head: this rank's V head bands";
+            return s;
+        }
+        if (r == "attn_sinks.weight") {
+            std::vector<shard::Range> q;
+            std::string why;
+            if (!mla_heads(c, &q, &why)) return gap("MLA sinks: " + why);
+            if (rows != D.n_q_heads)
+                return gap(r + " has " + std::to_string(rows) + " sinks, expected one per query head (" +
+                           std::to_string(D.n_q_heads) + ")");
+            s.mode = Mode::Vector;
+            s.ranges = q;
+            s.why = "one sink per query head";
+            return s;
+        }
+        s.why = "vector: replicated";
+        return s;
+    }
+
+    // ---- GDN: by K group, and the V heads each group owns
+    if (starts(r, "attn_qkv") || starts(r, "ssm_") || (r == "attn_gate.weight" && gdn_layer)) {
+        GdnPlan g;
+        std::string why;
+        if (!fill_gdn(c, &g, &why)) return gap("GDN " + r + ": " + why);
+        const uint64_t qk = uint64_t(g.nk) * g.dk;  // the Q block and the K block are the same width
+        const uint64_t v = uint64_t(g.nv) * g.dv;
+        if (starts(r, "attn_qkv")) {
+            const bool gate = rows == 2 * qk + 2 * v;  // attn_qkv_gate packs [q|k|v|gate]
+            if (rows != 2 * qk + v && !gate)
+                return gap(r + " has " + std::to_string(rows) + " rows, the GDN layout is [q|k|v] = " +
+                           std::to_string(2 * qk + v));
+            s.mode = Mode::Rows;
+            for (uint32_t t = 0; t < tp; ++t) s.pieces.push_back(qkv_bands(g, t, gate));
+            s.why = "q and k rows of this rank's K groups, v rows of the V heads those groups own" +
+                    std::string(gate ? ", and its own gate rows" : "");
+            return s;
+        }
+        if (r == "ssm_conv1d.weight") {
+            if (rows != 2 * qk + v)
+                return gap(r + " has " + std::to_string(rows) + " channels, the GDN layout is [q|k|v] = " +
+                           std::to_string(2 * qk + v));
+            s.mode = Mode::Rows;
+            for (uint32_t t = 0; t < tp; ++t) s.pieces.push_back(qkv_bands(g, t, false));
+            s.why = "conv channels follow the q|k|v row pieces (depthwise: no reduction)";
+            return s;
+        }
+        if (r == "ssm_out.weight") {
+            if (cols != v)
+                return gap(r + " has " + std::to_string(cols) + " input columns, expected " + std::to_string(v) +
+                           " (V heads x v_dim)");
+            const uint64_t block = block_unit(c);
+            s.pieces.clear();
+            for (uint32_t t = 0; t < tp; ++t) {
+                s.pieces.push_back(v_bands(g, t, g.dv));
+                if (!block_aligned(s.pieces.back(), block)) {
+                    s.pieces.clear();
+                    return gap("ssm_out K slices follow the V heads (" + std::to_string(g.dv) +
+                               " columns each) and are not aligned to its " + std::to_string(block) +
+                               "-element disk block");
+                }
+            }
+            s.mode = Mode::Cols;
+            s.why = "input columns of this rank's V heads: partial sums, summed by the block's AllReduce";
+            return s;
+        }
+        if (r == "attn_gate.weight" || r == "ssm_alpha.weight" || r == "ssm_beta.weight") {
+            const uint64_t unit = r == "attn_gate.weight" ? g.dv : 1;
+            if (rows != uint64_t(g.nv) * unit)
+                return gap(r + " has " + std::to_string(rows) + " rows, expected " +
+                           std::to_string(uint64_t(g.nv) * unit) + " (one per V head)");
+            s.mode = Mode::Rows;
+            for (uint32_t t = 0; t < tp; ++t) s.pieces.push_back(v_bands(g, t, unit));
+            s.why = r == "attn_gate.weight" ? "gate rows of this rank's V heads" : "rows of this rank's V heads";
+            return s;
+        }
+        if (r == "ssm_beta_alpha.weight") {  // merged [beta | alpha]: both blocks of this rank's V heads
+            if (rows != 2 * uint64_t(g.nv))
+                return gap(r + " has " + std::to_string(rows) + " rows, expected beta | alpha = " +
+                           std::to_string(2 * uint64_t(g.nv)));
+            s.mode = Mode::Rows;
+            for (uint32_t t = 0; t < tp; ++t) {
+                std::vector<shard::Range> p = v_bands(g, t, 1);
+                for (const auto& b : v_bands(g, t, 1))
+                    p.push_back({b.begin + uint64_t(g.nv), b.end + uint64_t(g.nv)});
+                s.pieces.push_back(p);
+            }
+            s.why = "beta | alpha rows of this rank's V heads";
+            return s;
+        }
+        return gap("no GDN TP split defined for " + r);
+    }
+
+    // ---- MLA: by query head. The latent KV head is shared by every query head, so it never splits.
+    if (r == "attn_q_b.weight" || r == "attn_k_b.weight" || r == "attn_v_b.weight" ||
+        (mla_layer && (r == "attn_output.weight" || r == "attn_gate.weight"))) {
+        std::vector<shard::Range> h;
+        std::string why;
+        if (!mla_heads(c, &h, &why)) return gap("MLA " + r + ": " + why);
+        const uint64_t k_mla = uint64_t(D.qk_nope) + D.qk_rope;  // qk_nope | qk_rope, one block per head
+        uint64_t unit = D.v_head_dim;                            // attn_v_b / attn_gate rows, attn_output columns
+        if (r == "attn_q_b.weight") unit = k_mla;
+        else if (r == "attn_k_b.weight") unit = D.qk_nope;
+        if (!unit) return gap("MLA " + r + ": no qk_nope / v_head_dim geometry");
+        const bool cols_split = r == "attn_output.weight";
+        const uint64_t width = cols_split ? cols : rows;
+        if (width != uint64_t(D.n_q_heads) * unit)
+            return gap(r + " has " + std::to_string(width) + (cols_split ? " input columns" : " rows") + ", expected " +
+                       std::to_string(D.n_q_heads) + " heads x " + std::to_string(unit));
+        s.mode = cols_split ? Mode::Cols : Mode::Rows;
+        s.ranges = scale(h, unit);
+        if (cols_split && !block_aligned(s.ranges, block_unit(c)))
+            return gap("attn_output head slices (" + std::to_string(unit) +
+                       " columns per head) are not aligned to its " + std::to_string(block_unit(c)) +
+                       "-element disk block");
+        s.why = cols_split ? "input columns of this rank's query heads (partial sums, one AllReduce per block)"
+                           : "whole query heads (" + std::to_string(unit) + " rows each)";
+        return s;
+    }
+
     std::vector<shard::Range> qh, kvh;
     std::string hw;
     const bool heads_ok = D.n_q_heads && head_ranges(c, &qh, &kvh, &hw);
     if (r == "attn_q.weight" || r == "attn_gate.weight" || r == "attn_k.weight" || r == "attn_v.weight" ||
         r == "attn_output.weight") {
-        // only GQA / SWA layers split by heads; MLA (shared latent) and the others have no defined TP split yet
-        int32_t layer = -1;
-        if (name.rfind("blk.", 0) == 0) layer = std::atoi(name.c_str() + 4);
-        const bool gqa_layer = c.desc && layer >= 0 && size_t(layer) < c.desc->mixer.size() &&
-                               (c.desc->mixer[size_t(layer)] == blueprint::Mixer::Gqa ||
-                                c.desc->mixer[size_t(layer)] == blueprint::Mixer::Swa);
-        const bool swa_heads = c.desc && layer >= 0 && size_t(layer) < c.desc->mixer.size() &&
-                               c.desc->mixer[size_t(layer)] == blueprint::Mixer::Swa && D.swa_kv_heads &&
-                               D.swa_kv_heads != D.n_kv_heads;
+        // only GQA / SWA layers split by heads; the other mixers have their own family above
+        const bool gqa_layer = known && (mx == blueprint::Mixer::Gqa || mx == blueprint::Mixer::Swa);
+        const bool swa_heads = known && mx == blueprint::Mixer::Swa && D.swa_kv_heads && D.swa_kv_heads != D.n_kv_heads;
         if (!gqa_layer || swa_heads) {
             s.mode = Mode::Rows;
             s.ranges = shard::split_rows(rows, weights_of(c), shard::kRowUnit);
             s.gap = true;
-            s.why = std::string("no TP split defined for ") + (gqa_layer ? "SWA heads" : "a non-GQA") + " attention projection";
+            s.why = std::string("no TP split defined for ") + (gqa_layer ? "SWA heads" : "a non-GQA") +
+                    " attention projection";
             return s;
         }
         if (!heads_ok) {

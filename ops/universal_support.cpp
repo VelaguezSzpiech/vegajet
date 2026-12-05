@@ -189,14 +189,16 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
 
     // ---- per-tensor validity, then the two-group footprint.
     uint64_t dense_bytes = 0, expert_q4_bytes = 0, expert_iq_bytes = 0, slack_bytes = 0;
-    uint64_t expert_q3_bytes = 0, expert_q2_bytes = 0;
+    uint64_t expert_q3_bytes = 0, expert_q2_bytes = 0, expert_q8_bytes = 0;
     // Per candidate format (Q4, Q3, Q2, IQ_PACKED): modelled M=1 streaming seconds for the whole expert set, and
     // whether any tensor would be stored at fewer bits per weight than its disk format (a lossy requant).
-    enum { kQ4 = 0, kQ3 = 1, kQ2 = 2, kIq = 3, kCand = 4 };
+    // VJ_Q8_DP4A (8.5 bpw) is the lossless expert tier for 8-bit disk types (Q8_0), which Q4 would requantise
+    enum { kQ4 = 0, kQ3 = 1, kQ2 = 2, kIq = 3, kQ8 = 4, kCand = 5 };
     const quant::NativeFormat cand_fmt[kCand] = {quant::NativeFormat::VJ_Q4_DOT8, quant::NativeFormat::VJ_Q3_DOT8,
-                                                 quant::NativeFormat::VJ_Q2_DOT8, quant::NativeFormat::VJ_IQ_PACKED};
-    double cand_s[kCand] = {0, 0, 0, 0};
-    bool cand_lossy[kCand] = {false, false, false, false};
+                                                 quant::NativeFormat::VJ_Q2_DOT8, quant::NativeFormat::VJ_IQ_PACKED,
+                                                 quant::NativeFormat::VJ_Q8_DP4A};
+    double cand_s[kCand] = {0, 0, 0, 0, 0};
+    bool cand_lossy[kCand] = {false, false, false, false, false};
     std::string cand_lossy_tensor[kCand];
     // The sub-4-bit tiers repack from a decoded disk row into 64-value groups, so one expert tensor without
     // a CPU decoder or with a row that is not 64-aligned takes both tiers away from the whole set.
@@ -269,6 +271,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                 expert_q3_bytes = UINT64_MAX;
             if (!add_checked(&expert_q2_bytes, tensor_bytes(quant::NativeFormat::VJ_Q2_DOT8, t.disk_type, r, cols)))
                 expert_q2_bytes = UINT64_MAX;
+            if (!add_checked(&expert_q8_bytes, tensor_bytes(quant::NativeFormat::VJ_Q8_DP4A, t.disk_type, r, cols)))
+                expert_q8_bytes = UINT64_MAX;
             // Exact precision comparison and the streaming-time model, per tensor.
             const double src_bpw = disk_bpw(t.disk_type);
             for (int c = 0; c < kCand; ++c) {
@@ -325,8 +329,9 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         return add_checked(&total, experts) && total <= vram_budget_per_gpu;
     };
     if (have_experts && dense_bytes <= vram_budget_per_gpu) {
-        const uint64_t cand_bytes[kCand] = {expert_q4_bytes, expert_q3_bytes, expert_q2_bytes, expert_iq_bytes};
-        bool avail[kCand] = {true, true, true, first_untyped_expert.empty() && expert_iq_bytes != 0};
+        const uint64_t cand_bytes[kCand] = {expert_q4_bytes, expert_q3_bytes, expert_q2_bytes, expert_iq_bytes,
+                                            expert_q8_bytes};
+        bool avail[kCand] = {true, true, true, first_untyped_expert.empty() && expert_iq_bytes != 0, true};
         std::string why_not[kCand];
         if (!policy.admit_sub4) {
             avail[kQ3] = avail[kQ2] = false;
@@ -342,6 +347,18 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         for (int c = 0; c < kCand; ++c) {  // lossless candidates that fit, fastest first, ties to IQ_PACKED
             if (!avail[c] || cand_lossy[c] || !fits(cand_bytes[c])) continue;
             if (best < 0 || cand_s[c] < cand_s[best] || (cand_s[c] == cand_s[best] && c == kIq)) best = c;
+        }
+        // The VM kernels refuse expert-indexed IQ GEMVs (four rebased planes need private scratch), so when the law
+        // lands on VJ_IQ_PACKED the routed experts take the smallest lossless repacked tier that fits instead
+        // (IQ2_S -> VJ_Q2_DOT8, Q4_0 -> VJ_Q4_DOT8, Q8_0 -> VJ_Q8_DP4A), never wider than the disk bytes; IQ_PACKED
+        // stays only if none qualifies, and the engine then refuses routed experts at attach.
+        if (best == kIq) {
+            int rep = -1;
+            for (int c = 0; c < kCand; ++c)
+                if (c != kIq && avail[c] && !cand_lossy[c] && fits(cand_bytes[c]) && cand_bytes[c] <= cand_bytes[kIq] &&
+                    (rep < 0 || cand_bytes[c] < cand_bytes[rep]))
+                    rep = c;
+            if (rep >= 0) best = rep;
         }
         bool lossy_pick = false;
         if (best < 0 && policy.allow_lossy_requant)

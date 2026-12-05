@@ -701,7 +701,8 @@ void small_families(const vegajet::hw::Profile& prof) {
         if (ex) {
             // Q4_0 disk experts: VJ_Q4_DOT8 is the same 4.5 bpw and, at I* 4.25, no faster than streaming the
             // Q4_0 blocks as stored, so the crossover law keeps VJ_IQ_PACKED (the tie goes to the disk bytes).
-            check(ex->formats().expert == NativeFormat::VJ_IQ_PACKED, "a 4.5 bpw source is not repacked for no gain",
+            // routed experts run expert-indexed; IQ GEMVs cannot, so the same-size lossless VJ_Q4_DOT8 is taken
+            check(ex->formats().expert == NativeFormat::VJ_Q4_DOT8, "a 4.5 bpw source stays 4.5 bpw (same-size VJ_Q4_DOT8)",
                   ex->formats().expert_note);
             placement("qwen3moe", *ex, 0, prof);
             // Below that budget only a lossy tier fits: refused by default, Q3 with the opt-in.
@@ -908,8 +909,10 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                     if (d.ptr0 == wr.va) hit = &wr;
                 if (!hit || hit->image_bytes == 0) continue;
                 ++gemvs;
-                bound = bound && d.ptr0 + 1 <= hit->va + hit->image_bytes && d.rows == hit->rows && d.cols == hit->cols &&
-                        (hit->scale_va == 0 || (d.ptr3 == hit->scale_va && hit->scale_va < hit->va + hit->image_bytes));
+                const bool exp_op = (d.flags & vegajet::vm::ExpertIndexed) != 0;  // rows = one expert's, ptr3 = descriptor
+                bound = bound && d.ptr0 + 1 <= hit->va + hit->image_bytes &&
+                        d.rows == (exp_op ? hit->rows / hit->experts : hit->rows) && d.cols == hit->cols &&
+                        (hit->scale_va == 0 || ((d.ptr1 == hit->scale_va || d.ptr3 == hit->scale_va) && hit->scale_va < hit->va + hit->image_bytes));  // ABI ptr1; unannotated ops still ptr3
                 if (checked < 3) {  // device bytes == an independently built image of this rank's rows
                     const auto* gi = ref.find(hit->name);
                     uint64_t rows_all = 1;

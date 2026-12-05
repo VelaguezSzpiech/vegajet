@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # RoPE inverse-frequency table (core/rope_table.cpp) and its exactness checks against ggml's rope.
-target_sources(vegajet_models PRIVATE ${PROJECT_SOURCE_DIR}/core/rope_table.cpp)
+target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/rope_table.cpp)
 
 add_executable(test_rope_table
     ${PROJECT_SOURCE_DIR}/tests/test_rope_table.cpp

@@ -1111,7 +1111,7 @@ void flash_decode_gqa() {
             const bool ok = vmi::run_op(a.mem, op, &why);
             check(!ok && why.find(want) != std::string::npos, std::string("FlashDecodeGqa refuses ") + want + ": " + why);
         };
-        refused(4, 2, 3, 0, "gqa_group");
+        refused(4, 1, 3, 0, "gqa_group");  // head 3 would need KV head 1 of 1 (the kernel's rule; 4/2/3 is a legal TP slice)
         refused(4, 8, 0, 0, "geometry");
         refused(4, 2, 0, 0xFFFFFFFFu, "sel");
     }
@@ -1159,10 +1159,306 @@ void barriers_and_unsupported() {
     check(odd.size() == 1 && odd[0].find("99") != std::string::npos, "unsupported() labels an unknown opcode id");
 }
 
+
+// Producer side of the sub-4-bit contract: ActMulQ8 with Flag::Sub4Activation must write codes a GemvQ3Dot8 /
+// GemvQ2Dot8 consumes directly -- signed int4 two per byte (low nibble first) plus the float2
+// {scale, scale * sum(codes)} pair per 32 columns -- so no repack op is needed before the GEMV.
+void producer_sub4_activation() {
+    const uint32_t C = 96, nb = (C + 31) / 32;
+    std::mt19937 rng(61);
+    std::uniform_real_distribution<float> uf(-3.0f, 3.0f);
+    std::vector<float> gate(C), up(C);
+    for (auto& v : gate) v = uf(rng);
+    for (auto& v : up) v = uf(rng);
+
+    Arena a;
+    const uint64_t vg = a.put(gate), vu = a.put(up);
+    const uint64_t vq = a.take(size_t(C) / 2);
+    const uint64_t vs = a.take(size_t(nb) * 2 * sizeof(float));
+    vm::VjVmOpDesc op{};
+    op.opcode = vm::ActMulQ8; op.flags = vm::Sub4Activation; op.cols = C;
+    op.ptr0 = vg; op.ptr1 = vu; op.ptr2 = vq; op.ptr3 = vs;
+    std::string why;
+    check(vmi::run_op(a.mem, op, &why), "ActMulQ8 with Sub4Activation runs" + (why.empty() ? "" : ": " + why));
+
+    const int8_t* q = a.mem.ptr<int8_t>(vq, size_t(C) / 2);
+    const float* sc = a.mem.ptr<float>(vs, size_t(nb) * 2);
+    for (uint32_t b = 0; b < nb; ++b) {
+        const uint32_t base = b * 32u, n = std::min(32u, C - base);
+        double want[32];
+        double mx = 0.0;
+        for (uint32_t j = 0; j < n; ++j) {
+            want[j] = ref_activation(double(gate[base + j]), op.flags) * double(up[base + j]);
+            mx = std::max(mx, std::fabs(want[j]));
+        }
+        const double inv = mx > 0.0 ? 7.0 / mx : 0.0;
+        int sum = 0;
+        for (uint32_t j = 0; j < n; ++j) {
+            const int code = int(std::max(-8.0, std::min(7.0, std::nearbyint(want[j] * inv))));
+            sum += code;
+            const int got = s4(int32_t((q[base / 2u + j / 2u] >> (4u * (j & 1u))) & 0xFu));
+            check(got == code, "Sub4Activation code b" + std::to_string(b) + " c" + std::to_string(j) +
+                                   " = " + std::to_string(code) + " (got " + std::to_string(got) + ")");
+        }
+        check(std::fabs(sc[2 * b] - float(mx / 7.0)) <= 1e-6f * std::max(1.0f, float(mx)),
+              "Sub4Activation scale b" + std::to_string(b) + " is max/7");
+        check_close(sc[2 * b + 1], sc[2 * b] * float(sum), std::fabs(double(sc[2 * b] * float(sum))),
+                    "Sub4Activation pair b" + std::to_string(b) + " second lane = scale * code sum");
+    }
+}
+
+// ---------------------------------------------------------------- routed experts (Flag::ExpertIndexed)
+
+// A routed-expert tensor is uploaded plane by plane: plane p of expert e starts at base + e * stride. The
+// interpreter expert mode must reproduce, for each selection j, exactly the plain GEMV over slab ids[j]:
+// gate/up write y[j * rows + r] against one shared activation, down reads slice j and its own scales.
+void gemv_experts_q8() {
+    const uint32_t rows = 3, cols = 64, ns = (cols + 31) / 32, E = 5, k = 3;
+    const uint32_t ids_host[k] = {3, 0, 4};
+    std::mt19937 rng(41);
+    std::uniform_int_distribution<int> i8(-127, 127);
+    std::vector<int8_t> W(size_t(E) * rows * cols);
+    for (auto& v : W) v = int8_t(i8(rng));
+    std::vector<uint16_t> Wd(size_t(E) * rows * ns);
+    for (size_t i = 0; i < Wd.size(); ++i) Wd[i] = ref_f2h(0.003f * float(1 + i % 9));
+    std::vector<int8_t> X(cols);
+    for (auto& v : X) v = int8_t(i8(rng));
+    std::vector<float> Xd(ns);
+    for (uint32_t b = 0; b < ns; ++b) Xd[b] = 0.02f * float(1 + b);
+
+    const uint64_t w_stride = uint64_t(rows) * cols, s_stride = uint64_t(rows) * ns * sizeof(uint16_t);
+    Arena a;
+    const uint64_t vw = a.put(W), vwd = a.put(Wd), vx = a.put(X), vxd = a.put(Xd);
+    const uint64_t vids = a.put(std::vector<uint32_t>(ids_host, ids_host + k));
+    vm::VjExpertGemvDesc d{};
+    d.ids = vids; d.x_scales = vxd; d.w_stride = w_stride; d.s_stride = s_stride; d.k = k; d.experts = E;
+    const uint64_t vd = a.put_one(d);
+    const uint64_t vy = a.take(size_t(k) * rows * sizeof(float));
+
+    vm::VjVmOpDesc op{};
+    op.opcode = vm::GemvQ8Dp4a; op.flags = vm::ExpertIndexed; op.rows = rows; op.cols = cols;
+    op.ptr0 = vw; op.ptr1 = vwd; op.ptr2 = vx; op.ptr3 = vd; op.ptr4 = vy;
+    std::string why;
+    check(vmi::run_op(a.mem, op, &why), "ExpertIndexed GemvQ8Dp4a runs" + (why.empty() ? "" : ": " + why));
+
+    // The same plane, once per expert, through the plain GEMV: identical arithmetic, so identical values.
+    const float* y = a.mem.ptr<float>(vy, size_t(k) * rows);
+    for (uint32_t j = 0; j < k; ++j) {
+        const uint64_t vy1 = a.take(size_t(rows) * sizeof(float));
+        vm::VjVmOpDesc one = op;
+        one.flags = 0;
+        one.ptr0 = vw + uint64_t(ids_host[j]) * w_stride;
+        one.ptr1 = vwd + uint64_t(ids_host[j]) * s_stride;
+        one.ptr3 = vxd;
+        one.ptr4 = vy1;
+        why.clear();
+        check(vmi::run_op(a.mem, one, &why), "plain GemvQ8Dp4a on slab " + std::to_string(ids_host[j]) + " runs");
+        const float* ref = a.mem.ptr<float>(vy1, rows);
+        for (uint32_t rr = 0; rr < rows; ++rr)
+            check_close(y[j * rows + rr], ref[rr], 0.0,
+                        "expert y[" + std::to_string(j) + "*rows+" + std::to_string(rr) +
+                            "] equals the plain GEMV on slab " + std::to_string(ids_host[j]));
+    }
+
+    // Down projection: each expert has its own activation slice and its own per-32 scales.
+    std::vector<int8_t> Xs(size_t(k) * cols);
+    for (auto& v : Xs) v = int8_t(i8(rng));
+    std::vector<float> Xds(size_t(k) * ns);
+    for (size_t i = 0; i < Xds.size(); ++i) Xds[i] = 0.01f * float(1 + i % 5);
+    const uint64_t vxs = a.put(Xs), vxds = a.put(Xds);
+    vm::VjExpertGemvDesc sdesc = d;
+    sdesc.x_scales = vxds;
+    const uint64_t vsd = a.put_one(sdesc);
+    const uint64_t vys = a.take(size_t(k) * rows * sizeof(float));
+    op.flags = vm::ExpertIndexed | vm::ExpertSplitAct;
+    op.ptr2 = vxs; op.ptr3 = vsd; op.ptr4 = vys;
+    why.clear();
+    check(vmi::run_op(a.mem, op, &why), "ExpertIndexed|ExpertSplitAct GemvQ8Dp4a runs" +
+                                            (why.empty() ? "" : ": " + why));
+    const float* ys = a.mem.ptr<float>(vys, size_t(k) * rows);
+    for (uint32_t j = 0; j < k; ++j) {
+        const uint64_t vy1 = a.take(size_t(rows) * sizeof(float));
+        vm::VjVmOpDesc one = op;
+        one.flags = 0;
+        one.ptr0 = vw + uint64_t(ids_host[j]) * w_stride;
+        one.ptr1 = vwd + uint64_t(ids_host[j]) * s_stride;
+        one.ptr2 = vxs + uint64_t(j) * cols;
+        one.ptr3 = vxds + uint64_t(j) * ns * sizeof(float);
+        one.ptr4 = vy1;
+        check(vmi::run_op(a.mem, one, &why), "plain down GemvQ8Dp4a on slice " + std::to_string(j) + " runs");
+        const float* ref = a.mem.ptr<float>(vy1, rows);
+        for (uint32_t rr = 0; rr < rows; ++rr)
+            check_close(ys[j * rows + rr], ref[rr], 0.0,
+                        "split-activation y[" + std::to_string(j) + "] equals the plain GEMV on slice " +
+                            std::to_string(j));
+    }
+
+    // An id past the tensor, a zero stride and k == 0 are descriptor bugs, not silent reads of a neighbour.
+    std::vector<uint32_t> bad_ids = {0, 7, 1};
+    vm::VjExpertGemvDesc bad = d;
+    bad.ids = a.put(bad_ids);
+    op.flags = vm::ExpertIndexed; op.ptr0 = vw; op.ptr2 = vx; op.ptr3 = a.put_one(bad);
+    op.ptr4 = a.take(size_t(k) * rows * sizeof(float));
+    why.clear();
+    check(!vmi::run_op(a.mem, op, &why) && why.find("out of range") != std::string::npos,
+          "an id past the expert count is refused: " + why);
+    vm::VjExpertGemvDesc no_stride = d;
+    no_stride.w_stride = 0;
+    op.ptr3 = a.put_one(no_stride);
+    why.clear();
+    check(!vmi::run_op(a.mem, op, &why) && why.find("strides") != std::string::npos,
+          "a zero per-expert stride is refused: " + why);
+    vm::VjExpertGemvDesc no_k = d;
+    no_k.k = 0;
+    op.ptr3 = a.put_one(no_k);
+    why.clear();
+    check(!vmi::run_op(a.mem, op, &why) && why.find("non-zero k") != std::string::npos,
+          "k == 0 is refused: " + why);
+}
+
+// The same contract for the other routable formats: Q4Dot8 (packed Q4 activations), Q4A8 (int8 activations) and
+// the sub-4-bit pair, each against the plain GEMV over one selected slab.
+void gemv_experts_q4_and_sub4() {
+    const uint32_t cols = 64, rows = 2, ns = (cols + 31) / 32, E = 4, k = 2;
+    const uint32_t ids_host[k] = {2, 0};
+    std::mt19937 rng(51);
+    std::uniform_int_distribution<int> i4(-8, 7);
+    const uint32_t wrow = cols / 8;
+    std::vector<int> codes(size_t(E) * rows * cols);
+    for (auto& v : codes) v = i4(rng);
+    std::vector<uint32_t> W(size_t(E) * rows * wrow, 0);
+    for (uint32_t e = 0; e < E; ++e)
+        for (uint32_t rr = 0; rr < rows; ++rr)
+            for (uint32_t c = 0; c < cols; ++c)
+                W[(size_t(e) * rows + rr) * wrow + c / 8] |=
+                    (uint32_t(codes[(size_t(e) * rows + rr) * cols + c]) & 0xFu) << (4 * (c % 8));
+
+    std::vector<uint16_t> Wd(size_t(E) * rows * ns);
+    for (size_t i = 0; i < Wd.size(); ++i) Wd[i] = ref_f2h(0.005f * float(1 + i % 6));
+    std::vector<int> acts(cols);
+    for (auto& v : acts) v = i4(rng);
+    std::vector<uint32_t> xq(size_t(ns) * 4, 0);
+    for (uint32_t c = 0; c < cols; ++c)
+        xq[size_t(c) / 32 * 4 + (c % 32) / 8] |= (uint32_t(acts[c]) & 0xFu) << (4 * (c % 8));
+    std::vector<int8_t> xa(cols);
+    for (auto& v : xa) v = int8_t(i4(rng));
+    std::vector<float> xd(ns);
+    for (uint32_t b = 0; b < ns; ++b) xd[b] = 0.04f * float(1 + b);
+
+    const uint64_t w_stride = uint64_t(rows) * wrow * sizeof(uint32_t);
+    const uint64_t s_stride = uint64_t(rows) * ns * sizeof(uint16_t);
+    Arena a;
+    const uint64_t vw = a.put(W), vwd = a.put(Wd), vxq = a.put(xq), vxa = a.put(xa), vxd = a.put(xd);
+    const uint64_t vids = a.put(std::vector<uint32_t>(ids_host, ids_host + k));
+    vm::VjExpertGemvDesc d{};
+    d.ids = vids; d.x_scales = vxd; d.w_stride = w_stride; d.s_stride = s_stride; d.k = k; d.experts = E;
+    const uint64_t vd = a.put_one(d);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool act4 = pass == 0;
+        const std::string tag = act4 ? "GemvQ4Dot8" : "GemvQ4A8";
+        vm::VjVmOpDesc op{};
+        op.opcode = act4 ? vm::GemvQ4Dot8 : vm::GemvQ4A8;
+        op.flags = vm::ExpertIndexed;
+        op.rows = rows; op.cols = cols;
+        op.ptr0 = vw; op.ptr1 = vwd; op.ptr2 = act4 ? vxq : vxa; op.ptr3 = vd;
+        op.ptr4 = a.take(size_t(k) * rows * sizeof(float));
+        std::string why;
+        check(vmi::run_op(a.mem, op, &why), "ExpertIndexed " + tag + " runs" + (why.empty() ? "" : ": " + why));
+        const float* y = a.mem.ptr<float>(op.ptr4, size_t(k) * rows);
+        for (uint32_t j = 0; j < k; ++j) {
+            const uint64_t vy1 = a.take(size_t(rows) * sizeof(float));
+            vm::VjVmOpDesc one = op;
+            one.flags = 0;
+            one.ptr0 = vw + uint64_t(ids_host[j]) * w_stride;
+            one.ptr1 = vwd + uint64_t(ids_host[j]) * s_stride;
+            one.ptr3 = vxd;
+            one.ptr4 = vy1;
+            check(vmi::run_op(a.mem, one, &why),
+                  "plain " + tag + " on slab " + std::to_string(ids_host[j]) + " runs");
+            const float* ref = a.mem.ptr<float>(vy1, rows);
+            for (uint32_t rr = 0; rr < rows; ++rr)
+                check_close(y[j * rows + rr], ref[rr], 0.0,
+                            tag + " y[" + std::to_string(j) + "] equals slab " + std::to_string(ids_host[j]));
+        }
+    }
+
+    // Sub-4-bit: 128 columns, because ptr1 is one metadata word per 64 weights.
+    for (int pass = 0; pass < 2; ++pass) {
+        const uint32_t bits = pass == 0 ? 3u : 2u;
+        const std::string tag = bits == 3 ? "GemvQ3Dot8" : "GemvQ2Dot8";
+        const uint32_t c128 = 128, nb = c128 / 32, nm = c128 / 64, top = (1u << bits) - 1u;
+        std::uniform_int_distribution<uint32_t> dc(0, top);
+        std::vector<uint32_t> scodes(size_t(E) * rows * c128);
+        for (auto& v : scodes) v = dc(rng);
+        std::vector<uint32_t> plane(size_t(E) * rows * nb * bits, 0);
+        for (uint32_t e = 0; e < E; ++e)
+            for (uint32_t rr = 0; rr < rows; ++rr)
+                for (uint32_t c = 0; c < c128; ++c) {
+                    const uint32_t b = c / 32, kk = c % 32, nib = (kk % 16) / 2;
+                    uint32_t* blk = plane.data() + ((size_t(e) * rows + rr) * nb + b) * bits;
+                    const uint32_t code = scodes[(size_t(e) * rows + rr) * c128 + c];
+                    blk[kk / 16] |= (code & 0x3u) << (4 * nib + 2 * (kk % 2));
+                    if (bits == 3) blk[2] |= ((code >> 2) & 1u) << (4 * nib + 2 * (kk / 16) + (kk % 2));
+                }
+        std::vector<uint32_t> dm(size_t(E) * rows * nm);
+        for (uint32_t e = 0; e < E; ++e)
+            for (uint32_t rr = 0; rr < rows; ++rr)
+                for (uint32_t g = 0; g < nm; ++g)
+                    dm[(size_t(e) * rows + rr) * nm + g] = uint32_t(ref_f2h(0.4f + 0.2f * float(g))) |
+                                                           (uint32_t(ref_f2h(0.3f + 0.5f * float(g))) << 16);
+        std::vector<int> sacts(c128);
+        for (auto& v : sacts) v = i4(rng);
+        std::vector<uint32_t> sxq(size_t(nb) * 4, 0);
+        std::vector<int> bsum(nb, 0);
+        for (uint32_t c = 0; c < c128; ++c) {
+            sxq[size_t(c) / 32 * 4 + (c % 32) / 8] |= (uint32_t(sacts[c]) & 0xFu) << (4 * (c % 8));
+            bsum[c / 32] += sacts[c];
+        }
+        std::vector<float> sxs(size_t(nb) * 2);
+        for (uint32_t b = 0; b < nb; ++b) {
+            sxs[2 * b] = 0.03f * float(1 + b);
+            sxs[2 * b + 1] = sxs[2 * b] * float(bsum[b]);
+        }
+        const uint64_t pw = uint64_t(rows) * nb * bits * sizeof(uint32_t);
+        const uint64_t pm = uint64_t(rows) * nm * sizeof(uint32_t);
+        const uint64_t vp = a.put(plane), vdm = a.put(dm), vsx = a.put(sxq), vsxs = a.put(sxs);
+        vm::VjExpertGemvDesc sd{};
+        sd.ids = vids; sd.x_scales = vsxs; sd.w_stride = pw; sd.s_stride = pm; sd.k = k; sd.experts = E;
+        vm::VjVmOpDesc op{};
+        op.opcode = bits == 3 ? vm::GemvQ3Dot8 : vm::GemvQ2Dot8;
+        op.flags = vm::ExpertIndexed;
+        op.rows = rows; op.cols = c128;
+        op.ptr0 = vp; op.ptr1 = vdm; op.ptr2 = vsx; op.ptr3 = a.put_one(sd);
+        op.ptr4 = a.take(size_t(k) * rows * sizeof(float));
+        std::string why;
+        check(vmi::run_op(a.mem, op, &why), "ExpertIndexed " + tag + " runs" + (why.empty() ? "" : ": " + why));
+        const float* y = a.mem.ptr<float>(op.ptr4, size_t(k) * rows);
+        for (uint32_t j = 0; j < k; ++j) {
+            const uint64_t vy1 = a.take(size_t(rows) * sizeof(float));
+            vm::VjVmOpDesc one = op;
+            one.flags = 0;
+            one.ptr0 = vp + uint64_t(ids_host[j]) * pw;
+            one.ptr1 = vdm + uint64_t(ids_host[j]) * pm;
+            one.ptr3 = vsxs;
+            one.ptr4 = vy1;
+            check(vmi::run_op(a.mem, one, &why),
+                  "plain " + tag + " on slab " + std::to_string(ids_host[j]) + " runs");
+            const float* ref = a.mem.ptr<float>(vy1, rows);
+            for (uint32_t rr = 0; rr < rows; ++rr)
+                check_close(y[j * rows + rr], ref[rr], 0.0,
+                            tag + " y[" + std::to_string(j) + "] equals slab " + std::to_string(ids_host[j]));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     memory();
+    gemv_experts_q8();
+    gemv_experts_q4_and_sub4();
+    producer_sub4_activation();
     program_and_unsupported();
     gemv_q8_dp4a();
     gemv_q4(false);

@@ -66,6 +66,16 @@ const char* opcode_name(uint32_t opcode);
 //   zero_sum == x_scale * sum(a) over that block -- the binder stores the *scaled* sum, not the raw sum, and the
 //   host applies x_scale * dot - zero * zero_sum as the kernel's FP32 epilogue does. Fed a raw sum, the zero point
 //   is scaled twice and every row drifts. That is what this interpreter implements; it never recomputes the pair.
+// Routed experts (GemvQ8Dp4a, GemvQ4A8, GemvQ4Dot8, GemvQ3Dot8, GemvQ2Dot8): Flag::ExpertIndexed moves ptr3 to a
+//   VjExpertGemvDesc holding the u32[k] ids, the activation-scale plane, the per-expert byte strides of the weight
+//   and row-scale planes, k and the expert count. Expert j (selection order) then reads slab ids[j] of every plane
+//   and writes y[j * rows + r], so a gate/up GEMV produces [k, ff] and a down GEMV [k, d].
+//   Flag::ExpertSplitAct gives each expert its own activation slice and scales (the down projection: x + j * act
+//   bytes, scales + j * scale bytes); without it the k experts share one vector (gate/up).
+// Producers (ArResRmsQ8, ActMulQ8, QuantizeF32) with Flag::Sub4Activation write the sub-4-bit activation layout
+//   instead of the Q8 one, in the same slots: signed int4 codes two per byte (cols / 2 bytes, low nibble first) and
+//   a float2{scale, scale * sum(codes)} pair per 32 columns (2 * nb floats), which is exactly what GemvQ3Dot8 /
+//   GemvQ2Dot8 consume -- so a sub-4-bit FFN needs no repack op between the producer and the GEMV.
 // ArResRmsQ8: one FP32 vector, cols wide (rows is unused, the kernel owns a single token): ptr0 x, ptr1 residual
 //   in/out, ptr2 norm weights, ptr3 int8 Q8 out, ptr4 FP32 scale per 32, eps.
 // ActMulQ8: one FP32 vector, cols wide: ptr0 gate, ptr1 up, ptr2 int8 Q8 out, ptr3 FP32 scale per 32;

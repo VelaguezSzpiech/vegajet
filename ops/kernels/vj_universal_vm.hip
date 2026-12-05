@@ -16,6 +16,18 @@ constexpr uint32_t kThreads = 256;
 // Declared here because the op helpers below report an unusable descriptor through it; the definition
 // sits after them, and every dispatch site (attn/ffn/aux) already relied on the same behaviour.
 __device__ __forceinline__ void unknown(uint32_t* status,uint32_t tid);
+// Selection check for an expert-indexed GEMV (VjExpertGemvDesc): k must be non-zero, both slab strides present and
+// every id must name a real expert. Checked once per op, before the row loops, so a loop carries no validity branch
+// (a loop-invariant branch makes LLVM emit a second copy of a GEMV body, and the FFN kernels have no code budget for
+// that). Deliberately not inlined: three call sites would otherwise each carry the id loop; as one function it costs
+// 456 B once and keeps ffn_block at 24056 B instead of 24816 B. It is a leaf with no scratch use, so the 0 B private
+// segment requirement still holds.
+__device__ __attribute__((noinline)) bool expert_ids_ok(const vegajet::vm::VjExpertGemvDesc& e,uint32_t* status,uint32_t tid){
+    if(e.w_stride==0u||e.s_stride==0u||e.k==0u){unknown(status,tid);return false;}
+    for(uint32_t i=0;i<e.k;++i)
+        if(reinterpret_cast<const uint32_t*>(e.ids)[i]>=e.experts){unknown(status,tid);return false;}
+    return true;
+}
 
 
 __device__ __forceinline__ float wave_sum(float x) {
@@ -72,21 +84,62 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
     }
 }
 
+// GemvQ8Dp4a for a routed-expert tensor (FFN kernels only, Flag::ExpertIndexed): row r of the k * rows output space
+// is row r - j * rows of slab ids[j] of the weight and scale planes, written to y[j * rows + r] as the descriptor
+// requires, and read against activation slice j when ExpertSplitAct says each expert has its own vector (the down
+// projection). One flat row loop, so the body is not duplicated per expert. Without the flag this is exactly the
+// dense GEMV: k = 1, id = 0, strides = 1 and the scales are the op's own ptr3.
+__device__ void gemv_q8_experts(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
+    const bool ex=(op.flags&ExpertIndexed)!=0u,split=ex&&(op.flags&ExpertSplitAct)!=0u;
+    const bool stream=(op.flags&(NonTemporalWeights|DynamicCacheBypass))!=0;
+    const auto* e=reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
+    const uint32_t lane=tid&63u,wave=tid>>6,ns=(op.cols+31u)>>5,rows=op.rows,k=ex?e->k:1u;
+    const uint64_t wsz=ex?e->w_stride:1u,ssz=ex?e->s_stride:1u;
+    const uint64_t *ids=reinterpret_cast<const uint64_t*>(e->ids);
+    for(uint32_t j=0;j<k;++j){
+        const uint32_t id=ex?static_cast<uint32_t>(ids[j]&0xffffffffu):0u;
+        const auto* w=reinterpret_cast<const int8_t*>(op.ptr0+static_cast<uint64_t>(id)*wsz);
+        const auto* wd=reinterpret_cast<const uint16_t*>(op.ptr1+static_cast<uint64_t>(id)*ssz);
+        const auto* x=reinterpret_cast<const int8_t*>(op.ptr2)+(split?static_cast<uint64_t>(j)*op.cols:0u);
+        const float* xd=ex?reinterpret_cast<const float*>(e->x_scales+(split?static_cast<uint64_t>(j)*ns:0u)):reinterpret_cast<const float*>(op.ptr3);
+        float* y=reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(j)*rows;
+        for(uint32_t r=wg*4u+wave;r<rows;r+=nwg*4u){
+            float a=0.0f;
+            for(uint32_t i=lane*4u;i+4u<=op.cols;i+=256u){
+                const uint32_t ww=packed_load(w+static_cast<uint64_t>(r)*op.cols+i,stream), xx=*reinterpret_cast<const uint32_t*>(x+i);
+                const uint32_t b=i>>5;
+                a=fmaf(static_cast<float>(dot4(ww,xx)),f16(wd[static_cast<uint64_t>(r)*ns+b])*xd[b],a);
+            }
+            a=wave_sum(a); if(lane==0)y[r]=a;
+        }
+    }
+}
+
 // Q4A8/Q4DOT8: ptr0 holds signed two's-complement Q4, low nibble first;
 // Q4A8 uses Q8 activation bytes, Q4DOT8 uses 4-bit activation codes in the
 // same nibble order. Scale layout matches GEMV_Q8.
+// With ExpertIndexed the outer loop walks the k selected slabs (ptr3 is then the VjExpertGemvDesc) and a split
+// activation moves x and the scales per expert: cols bytes (A8) or cols / 2 (DOT8) and nb FP32 scales. The FFN
+// dispatcher passes act4 as a value rather than selecting between two calls: two call sites instantiate the whole
+// block loop twice, and the merged site is 1.1 KB smaller, which is what lets this kernel carry expert mode at all.
 __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, bool act4) {
-    const auto* w=reinterpret_cast<const uint32_t*>(op.ptr0);
-    const auto* wd=reinterpret_cast<const uint16_t*>(op.ptr1);
-    const auto* x=reinterpret_cast<const uint8_t*>(op.ptr2);
-    const auto* xd=reinterpret_cast<const float*>(op.ptr3);
-    auto* y=reinterpret_cast<float*>(op.ptr4);
-    const uint32_t lane=tid&63u, wave=tid>>6, nb=(op.cols+31u)>>5, ns=nb;
+    const bool ex=(op.flags&ExpertIndexed)!=0u, split=ex&&(op.flags&ExpertSplitAct)!=0u;
+    const auto* e=reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
+    const uint32_t lane=tid&63u, wave=tid>>6, nb=(op.cols+31u)>>5, ns=nb, k=ex?e->k:1u;
+    const uint32_t wrow=(op.cols+7u)>>3;
+    const uint64_t wsz=ex?e->w_stride:1u, ssz=ex?e->s_stride:1u, astride=act4?op.cols/2u:op.cols;
     const bool stream=(op.flags&(NonTemporalWeights|DynamicCacheBypass))!=0;
+    for (uint32_t j=0;j<k;++j) {
+    const uint32_t id=ex?reinterpret_cast<const uint32_t*>(e->ids)[j]:0u;
+    const auto* w=reinterpret_cast<const uint32_t*>(op.ptr0+static_cast<uint64_t>(id)*wsz);
+    const auto* wd=reinterpret_cast<const uint16_t*>(op.ptr1+static_cast<uint64_t>(id)*ssz);
+    const auto* x=reinterpret_cast<const uint8_t*>(op.ptr2)+(split?static_cast<uint64_t>(j)*astride:0u);
+    const auto* xd=ex?reinterpret_cast<const float*>(e->x_scales+(split?static_cast<uint64_t>(j)*ns:0u)):reinterpret_cast<const float*>(op.ptr3);
+    auto* y=reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(j)*op.rows;
     for (uint32_t r=wg*4u+wave; r<op.rows; r+=nwg*4u) {
         float a=0.0f;
         for(uint32_t b=lane;b<nb;b+=64u) {
-            const uint64_t wo=static_cast<uint64_t>(r)*((op.cols+7u)>>3)+static_cast<uint64_t>(b)*4u;
+            const uint64_t wo=static_cast<uint64_t>(r)*wrow+static_cast<uint64_t>(b)*4u;
             const uint32_t w0=load_u32(w+wo,stream), w1=load_u32(w+wo+1u,stream);
             const uint32_t w2=load_u32(w+wo+2u,stream), w3=load_u32(w+wo+3u,stream);
             const uint32_t wx[4]={w0,w1,w2,w3};
@@ -101,9 +154,9 @@ __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
             } else {
                 const int8_t* xa=reinterpret_cast<const int8_t*>(x)+static_cast<uint64_t>(b)*32u;
                 int32_t d=0;
-                for(uint32_t j=0;j<32u;j+=4u) {
-                    const uint32_t packed=wx[j>>3], sh=(j&7u)*4u;
-                    uint32_t q=0, xv=*reinterpret_cast<const uint32_t*>(xa+j);
+                for(uint32_t ji=0;ji<32u;ji+=4u) {
+                    const uint32_t packed=wx[ji>>3], sh=(ji&7u)*4u;
+                    uint32_t q=0, xv=*reinterpret_cast<const uint32_t*>(xa+ji);
                     #pragma unroll
                     for(uint32_t z=0;z<4u;++z) { int32_t n=(packed>>(sh+z*4u))&15u; n=(n^8)-8; q|=(static_cast<uint32_t>(n)&255u)<<(z*8u); }
                     d+=dot4(q,xv);
@@ -113,8 +166,8 @@ __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
         }
         a=wave_sum(a); if(lane==0)y[r]=a;
     }
+    }
 }
-
 __device__ float activation_f32(float g,uint32_t flags) {
     return (flags&GeGluActivation)?0.5f*g*(1.0f+tanhf(0.7978845608f*(g+0.044715f*g*g*g))):g/(1.0f+__expf(-g));
 }
@@ -126,15 +179,22 @@ __device__ void element_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32
         else reinterpret_cast<float*>(op.ptr2)[i]=op.opcode==ResidualAddF32?a[i]+b[i]:activation_f32(a[i],op.flags)*b[i];
     }
 }
+// defined below with the activation producers; shared by quantize_f32, residual_rms_q8 and act_mul_q8
+__device__ __attribute__((noinline)) void quant_block(bool s4,uint32_t b,uint32_t i,uint32_t cols,float v,int8_t* q,float* sc,uint32_t sub);
 __device__ void quantize_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
     const uint64_t nb=(uint64_t(op.cols)+31u)/32u;const unsigned lane=tid&31u;
+    const bool s4=(op.flags&Sub4Activation)!=0u;
+    auto* qs=reinterpret_cast<int8_t*>(op.ptr1); auto* sc=reinterpret_cast<float*>(op.ptr2);
     for(uint64_t b=uint64_t(wg)*8u+(tid>>5);b<uint64_t(op.rows)*nb;b+=uint64_t(nwg)*8u) {
-        const uint64_t c=(b%nb)*32u+lane,i=(b/nb)*op.cols+c;
+        const uint64_t blk=b%nb,row=b/nb,c=blk*32u+lane,i=row*op.cols+c;
         const float v=c<op.cols?reinterpret_cast<const float*>(op.ptr0)[i]:0;
+        int8_t* qr=qs+(s4?row*nb*16u:row*op.cols);
+        float* sr=sc+row*nb*(s4?2u:1u);
+        if(s4){quant_block(true,static_cast<uint32_t>(blk),static_cast<uint32_t>(c),op.cols,v,qr,sr,lane);continue;}
         const float mx=warp32_max(fabsf(v)),scale=mx/127.0f,inverse=mx>0?127.0f/mx:0;
         if(c<op.cols){const float scaled=isfinite(inverse)?v*inverse:(v/mx)*127.0f;const int8_t q=static_cast<int8_t>(max(-127,min(127,__float2int_rn(scaled))));
-            reinterpret_cast<int8_t*>(op.ptr1)[i]=q;if(op.ptr3)reinterpret_cast<float*>(op.ptr3)[i]=q*scale;}
-        if(lane==0)reinterpret_cast<float*>(op.ptr2)[b]=scale;
+            qr[c]=q;if(op.ptr3)reinterpret_cast<float*>(op.ptr3)[i]=q*scale;}
+        if(lane==0)sr[blk]=scale;
     }
 }
 __device__ void gemv_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
@@ -188,11 +248,10 @@ __device__ void residual_rms_q8(const VjVmOpDesc& op,uint32_t tid) {
     for(uint32_t i=tid;i<D;i+=kThreads){float v=x[i]+residual[i];residual[i]=v;ss=fmaf(v,v,ss);}
     ss=wave_sum(ss); if(lane==0)sums[wave]=ss; __syncthreads();
     const float inv=rsqrtf((sums[0]+sums[1]+sums[2]+sums[3])/static_cast<float>(D)+op.eps);
+    const bool s4=(op.flags&Sub4Activation)!=0u;
     for(uint32_t b=tid>>5;b<(D+31u)/32u;b+=8u) {
         const uint32_t i=b*32u+(tid&31u); const float v=(i<D)?residual[i]*inv*g[i]:0.0f;
-        const float mx=warp32_max(fabsf(v)); const float d=mx*(1.0f/127.0f), id=mx>0?127.0f/mx:0;
-        if(i<D)q[i]=static_cast<int8_t>(max(-127,min(127,__float2int_rn(v*id))));
-        if((tid&31u)==0)scales[b]=d;
+        quant_block(s4,b,i,D,v,q,scales,tid&31u);
     }
 }
 
@@ -300,25 +359,54 @@ __device__ void router_topk(const VjVmOpDesc& op,uint32_t tid) {
 }
 
 // SiLU/GELU gate*up followed by independent symmetric signed Q8 blocks.
+// One 32-column block of a producer output. A warp owns the block, one column per lane (sub = column in the block),
+// and the scale comes from a warp reduction with lane 0 storing it. Default layout: signed int8 at q[i] and the FP32
+// scale at sc[b]. Flag::Sub4Activation: signed int4 codes two per byte at q[b*16 + c/2], low nibble first, plus the
+// float2{scale, scale * sum(codes)} pair at sc[2b] -- exactly what GemvQ3Dot8 / GemvQ2Dot8 read, so no repack op is
+// needed between the producer and the GEMV. The padded tail of a partial block contributes code 0, so such a plane
+// must be zeroed once before the first launch (cols a multiple of 32 needs nothing).
+// Not inlined: three producers call it, and one shared body keeps every kernel inside its code budget.
+__device__ __attribute__((noinline)) void quant_block(bool s4,uint32_t b,uint32_t i,uint32_t cols,float v,
+                                                     int8_t* q,float* sc,uint32_t sub){
+    const float mx=warp32_max(fabsf(v));
+    if(!s4){
+        const float d=mx*(1.0f/127.0f),id=mx>0.0f?127.0f/mx:0.0f;
+        if(i<cols)q[i]=static_cast<int8_t>(max(-127,min(127,__float2int_rn(v*id))));
+        if(sub==0u)sc[b]=d;
+        return;
+    }
+    const float d=mx*(1.0f/7.0f),id=mx>0.0f?7.0f/mx:0.0f;
+    int32_t code=0;
+    if(i<cols)code=max(-8,min(7,__float2int_rn(v*id)));
+    // The odd lane of a byte hands its code to the even lane, which writes the whole byte: a byte write per lane pair
+    // avoids read-modify-write races between neighbouring columns.
+    const uint32_t odd=__shfl_down(static_cast<uint32_t>(code)&0xFu,1u,32u);
+    float sum=static_cast<float>(code);
+    sum+=__shfl_xor(sum,16,32u);sum+=__shfl_xor(sum,8,32u);sum+=__shfl_xor(sum,4,32u);
+    sum+=__shfl_xor(sum,2,32u);sum+=__shfl_xor(sum,1,32u);
+    if((sub&1u)==0u&&i<cols)
+        q[static_cast<uint64_t>(b)*16u+(sub>>1)]=static_cast<int8_t>((static_cast<uint32_t>(code)&0xFu)|(odd<<4));
+    if(sub==0u){sc[2u*b]=d;sc[2u*b+1u]=d*sum;}
+}
 __device__ void act_mul_q8(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
     const auto* gate=reinterpret_cast<const float*>(op.ptr0);const auto* up=reinterpret_cast<const float*>(op.ptr1);
     auto* q=reinterpret_cast<int8_t*>(op.ptr2);auto* ds=reinterpret_cast<float*>(op.ptr3);
     const uint32_t nb=(op.cols+31u)/32u, sub=tid&31u;
+    const bool s4=(op.flags&Sub4Activation)!=0u;
     for(uint32_t b=wg*8u+(tid>>5);b<nb;b+=nwg*8u) {
         const uint32_t i=b*32u+sub;float v=0;
         if(i<op.cols){float g=gate[i];float act=(op.flags&GeGluActivation)?(0.5f*g*(1.0f+tanhf(0.7978845608f*(g+0.044715f*g*g*g)))):(g/(1.0f+__expf(-g)));v=act*up[i];}
-        float mx=warp32_max(fabsf(v));float d=mx/127.0f,id=mx>0?127.0f/mx:0;
-        if(i<op.cols)q[i]=static_cast<int8_t>(max(-127,min(127,__float2int_rn(v*id))));
-        if(sub==0)ds[b]=d;
+        quant_block(s4,b,i,op.cols,v,q,ds,sub);
     }
 }
 
-// Expert-combine: ptr0 expert output [token,top_k,hidden], ptr1 IDs (unused
-// by already-gathered slots), ptr2 routing weights, ptr3 output.
+// Expert-combine: ptr0 expert output [token,top_k,hidden], ptr1 optional FP32 shared-expert output [token,hidden]
+// added to the sum (0 = none), ptr2 routing weights, ptr3 output.
 __device__ void moe_combine(const VjVmOpDesc& op,uint32_t tid) {
     const auto* x=reinterpret_cast<const float*>(op.ptr0);const auto* w=reinterpret_cast<const float*>(op.ptr2);auto* y=reinterpret_cast<float*>(op.ptr3);
+    const auto* sh=reinterpret_cast<const float*>(op.ptr1);
     const uint32_t hidden=op.cols,k=op.aux0;
-    for(uint32_t i=blockIdx.x*kThreads+tid;i<op.rows*hidden;i+=gridDim.x*kThreads){uint32_t t=i/hidden,d=i%hidden;float a=0;
+    for(uint32_t i=blockIdx.x*kThreads+tid;i<op.rows*hidden;i+=gridDim.x*kThreads){uint32_t t=i/hidden,d=i%hidden;float a=sh?sh[i]:0.0f;
         for(uint32_t j=0;j<k;++j)a=fmaf(w[static_cast<uint64_t>(t)*k+j],x[(static_cast<uint64_t>(t)*k+j)*hidden+d],a);y[i]=a;}
 }
 
@@ -588,6 +676,10 @@ __device__ void gemv_iq_packed(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uin
     const auto& g=*reinterpret_cast<const IqGemvDesc*>(op.ptr0);
     vmm::IqDims D;
     if(!vmm::iq_dims(g.type,D)||g.cols%D.block_elems!=0u){unknown(status,tid);return;}
+    // Expert-indexed GemvIqPacked would put four rebased planes and six decoder instantiations together, which the
+    // compiler answers with 52 B of scratch; the gate requires 0 B, so this kernel refuses the flag instead of
+    // silently running the dense GEMV (the routed IQ FFN keeps one dense IQ op per expert).
+    if(op.flags&ExpertIndexed){unknown(status,tid);return;}
     switch(g.type){
         case 16u: gemv_iq_t<16u>(g,wg,nwg,tid); break;
         case 18u: gemv_iq_t<18u>(g,wg,nwg,tid); break;
@@ -633,11 +725,25 @@ template<int Bits> __device__ __forceinline__ void sub4_issue(vrsrc_t wr,vrsrc_t
                  : "v"(b*Bits*4u),"s"(wr),"v"(b*16u),"s"(ar),"v"((b/2u)*4u),"s"(mr),"v"(b*8u),"s"(dr) : "memory");
     w=make_uint4(wv[0],wv[1],wv[2],wv[3]); a=make_uint4(av[0],av[1],av[2],av[3]); m=mv; x=make_float2(__uint_as_float(xv[0]),__uint_as_float(xv[1]));
 }
-template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
-    const uint32_t lane=tid&63u,nb=op.cols/32u;
-    const vrsrc_t ar=vm_rsrc(op.ptr2),dr=vm_rsrc(op.ptr3);
+// Expert-indexed form of the sub-4-bit GEMV: the same block loop, once per selected slab, with the weight and
+// metadata bases from ids[j] and - for a down projection - activation slice j (cols / 2 packed int4 bytes) and its
+// own float2{scale, scale * sum} pairs (8 * nb bytes). Gate/up shares one activation across the k experts.
+template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
+    const bool ex=(op.flags&ExpertIndexed)!=0u,split=ex&&(op.flags&ExpertSplitAct)!=0u;
+    const auto* e=reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
+    const uint32_t lane=tid&63u,nb=op.cols/32u,k=ex?e->k:1u;
+    const uint64_t wsz=ex?e->w_stride:1u,ssz=ex?e->s_stride:1u;
+    if(ex&&!expert_ids_ok(*e,status,tid))return;
+    #pragma unroll 1
+    for(uint32_t j=0;j<k;++j){
+    const uint32_t id=ex?reinterpret_cast<const uint32_t*>(e->ids)[j]:0u;
+    const uint64_t xb=op.ptr2+(split?uint64_t(j)*(op.cols/2u):0u);
+    const uint64_t xs=ex?e->x_scales+(split?uint64_t(j)*nb*8u:0u):op.ptr3;
+    const vrsrc_t ar=vm_rsrc(xb),dr=vm_rsrc(xs);
+    const uint64_t wb=op.ptr0+uint64_t(id)*wsz,sb=op.ptr1+uint64_t(id)*ssz;
+    float* yb=reinterpret_cast<float*>(op.ptr4)+uint64_t(j)*op.rows;
     for(uint32_t r=wg*4u+(tid>>6);r<op.rows;r+=nwg*4u){
-        const vrsrc_t wr=vm_rsrc(op.ptr0+uint64_t(r)*nb*Bits*4u),mr=vm_rsrc(op.ptr1+uint64_t(r)*(op.cols/64u)*4u);
+        const vrsrc_t wr=vm_rsrc(wb+uint64_t(r)*nb*Bits*4u),mr=vm_rsrc(sb+uint64_t(r)*(op.cols/64u)*4u);
         const uint32_t steps=(nb+63u)/64u,k_start=(r&15u)%max(steps,1u);
         float acc=0.0f; uint4 w0,a0,w1,a1; uint32_t m0=0,m1=0; float2 x0,x1;
         auto blk=[&](uint32_t s){return ((s+k_start)%steps)*64u+lane;};
@@ -649,7 +755,8 @@ template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,ui
             if(b0<nb){const int v=s4_dot<Bits>(make_uint4(w0.x,w0.y,Bits==3?w0.z:0u,0u),a0);acc+=f16(m0&65535u)*(x0.x*static_cast<float>(v)-f16(m0>>16)*x0.y);}
             w0=w1;a0=a1;m0=m1;x0=x1;b0=b1;
         }
-        acc=wave_sum(acc); if(lane==0u)reinterpret_cast<float*>(op.ptr4)[r]=acc;
+        acc=wave_sum(acc); if(lane==0u)yb[r]=acc;
+    }
     }
 }
 // Tile-pipelined push-only AllReduce (vj_vm_ar.hpp): each workgroup pushes its tiles to every card and posts the
@@ -815,11 +922,12 @@ void vj_vm_engram_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
-        else if(op.opcode==GemvQ4A8)gemv_q4(op,wg,nwg,tid,false);
-        else if(op.opcode==GemvQ4Dot8)gemv_q4(op,wg,nwg,tid,true);
-        else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
-        else if(op.opcode==GemvQ3Dot8)gemv_sub4<3>(op,wg,nwg,tid);
-        else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid);
+        // Routed experts (Flag::ExpertIndexed) are an FFN-only shape: the FFN GEMVs carry their own expert loop and
+        // write y[j * rows + r], while the attention kernels keep the dense GEMV and their code size.
+        else if(op.opcode==GemvQ4A8||op.opcode==GemvQ4Dot8)gemv_q4(op,wg,nwg,tid,op.opcode==GemvQ4Dot8);
+        else if(op.opcode==GemvQ8Dp4a)gemv_q8_experts(op,wg,nwg,tid,status);
+        else if(op.opcode==GemvQ3Dot8)gemv_sub4<3>(op,wg,nwg,tid,status);
+        else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid,status);
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
@@ -830,6 +938,9 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_ffn_iq_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
+        // No expert mode in this kernel: its code budget is the six IQ decoders, and an expert-indexed GemvQ8Dp4a or
+        // GemvIqPacked would need a second decoder set plus 52 B of scratch. Both are refused through status bit 0
+        // instead of running dense and writing the wrong rows (in a VJ_IQ_PACKED FFN the routed GEMVs are GemvIqPacked).
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid);
         else if(op.opcode==GemvIqPacked)gemv_iq_packed(op,wg,nwg,tid,status);
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
