@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// qwen4exp end to end on the CPU: the universal VM engine runs the core/vm_lower_qwen4exp plan through InterpBackend
+// (the real per-token kernarg programs, executed by the CPU interpreter) and is checked against the independent
+// reference forward models/qwen4exp/qwen4exp_ref.cpp (llama.cpp's qwen4exp graph, gpu_q8 mode: Q8_0 matrices against
+// int8 activations as on gfx906) on a small synthetic qwen4exp GGUF: 4 blocks (GDN, gated GQA, GDN + PLE, gated GQA),
+// 4 hyper-connection streams, 8 experts top-2 plus the sigmoid-gated shared expert, at TP = 1, 2 and 3.
+//
+// The engine quantises activations where the kernels do and the reference where llama.cpp does, so the logits are
+// compared with a tolerance; the greedy tokens must match exactly.
+#include "core/ggml_types.hpp"
+#include "core/gguf_reader.hpp"
+#include "core/server.hpp"
+#include "core/universal_executor.hpp"
+#include "core/vm_engine.hpp"
+#include "core/vm_interp.hpp"
+#include "core/vm_interp_backend.hpp"
+#include "core/vm_lower_qwen4exp.hpp"
+#include "models/model_blueprints.hpp"
+#include "models/qwen4exp/qwen4exp_ref.hpp"
+#include "tests/test_common.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace bp = vegajet::blueprint;
+namespace ve = vegajet::vmengine;
+constexpr uint64_t kGiB = 1ull << 30;
+constexpr uint32_t kF32 = 0, kQ8_0 = 8;
+
+int g_fail = 0;
+void check(bool ok, const char* what, const std::string& detail = std::string()) {
+    std::printf("%s %s%s%s\n", ok ? "ok  " : "FAIL", what, detail.empty() ? "" : " -- ", detail.c_str());
+    if (!ok) ++g_fail;
+}
+
+void meta(vjtest::GgufWriter& w) {
+    const std::string a = "qwen4exp.";
+    w.kv_str("general.architecture", "qwen4exp");
+    w.kv_str("tokenizer.ggml.model", "gpt2");
+    w.kv_str("tokenizer.ggml.pre", "qwen2");
+    w.kv_u32(a + "embedding_length", 64);
+    w.kv_u32(a + "block_count", 4);
+    w.kv_u32(a + "attention.head_count", 4);
+    w.kv_u32(a + "attention.head_count_kv", 1);
+    w.kv_u32(a + "attention.key_length", 32);
+    w.kv_u32(a + "attention.value_length", 32);
+    w.kv_f32(a + "attention.layer_norm_rms_epsilon", 1e-6f);
+    w.kv_u32(a + "rope.dimension_count", 16);
+    w.kv_f32(a + "rope.freq_base", 1e7f);
+    w.kv_u32(a + "ssm.group_count", 2);
+    w.kv_u32(a + "ssm.time_step_rank", 4);
+    w.kv_u32(a + "ssm.state_size", 32);
+    w.kv_u32(a + "ssm.inner_size", 128);
+    w.kv_u32(a + "ssm.conv_kernel", 4);
+    w.kv_u32(a + "expert_count", 8);
+    w.kv_u32(a + "expert_used_count", 2);
+    w.kv_u32(a + "expert_feed_forward_length", 96);
+    w.kv_u32(a + "expert_shared_feed_forward_length", 96);
+    w.kv_u32(a + "hyper_connection.count", 4);
+    w.kv_u32(a + "hyper_connection.low_rank", 32);
+    w.kv_u32(a + "attention.indexer.head_count", 2);
+    w.kv_u32(a + "attention.indexer.key_length", 32);
+    w.kv_u32(a + "attention.indexer.top_k", 64);
+    w.kv_u32(a + "full_attention_interval", 2);
+    w.kv_arr_u64(a + "attention.compress_ratios", {0, 4, 0, 4});  // as the real file: 4 on attention layers
+    w.kv_arr_u64(a + "attention.recurrent_layers", {1, 0, 1, 0});
+    w.kv_u32(a + "ple.conv_kernel", 4);
+    w.kv_arr_i32(a + "ple.layers", {2});
+    w.kv_u32(a + "ple.ngram_size", 3);
+    w.kv_u32(a + "ple.heads_per_ngram", 2);
+    w.kv_u32(a + "embedding_length_per_layer_input", 16);  // 4 lookups x 16 = d_model, as 16 x 128 = 2048 in the real file
+    w.kv_arr_i32(a + "ple.head_vocab_sizes", {11, 13, 17, 19});
+    w.kv_arr_i32(a + "ple.head_offsets", {0, 11, 24, 41});
+    w.kv_arr_u64(a + "ple.layer_multipliers", {23703573157769ull, 20109073645365ull, 8052911324071ull});
+    w.kv_u32(a + "ple.eos_token_id", 5);
+}
+
+uint64_t name_hash(const std::string& n) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : n) h = (h ^ c) * 1099511628211ull;
+    return h;
+}
+
+// Every tensor the blueprint expects, with seeded values: vectors, norms, HC and the PLE table FP32 (small, around
+// 1 for norms); projections Q8_0 with scale 1/256 so activations stay in range through 4 blocks.
+std::string build_model(std::string* err) {
+    vjtest::GgufWriter probe;
+    meta(probe);
+    probe.tensor("token_embd.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
+    probe.tensor("output.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
+    // the fused Qwen4-35B-A3B layout (down_inject, qkv_gate, beta_alpha): the blueprint picks it from these names
+    for (const char* n : {"blk.0.hc_attn_down_inject.weight", "blk.0.attn_qkv_gate.weight", "blk.2.attn_qkv_gate.weight"})
+        probe.tensor(n, {32, 1}, kF32, std::vector<uint8_t>(32 * 4, 0));
+    const std::string pp = vjtest::write_temp(probe.build(), "q4exp_e2e_probe");
+    vegajet::GgufFile f;
+    bp::Description d;
+    const bool ok = f.open(pp) && bp::describe(f, d, err);
+    std::remove(pp.c_str());
+    if (!ok) return {};
+    vjtest::GgufWriter w;
+    meta(w);
+    for (const auto& t : d.tensors) {
+        // the last listed shape is the packed form the real file carries (attn_q: query + output gate)
+        std::vector<uint64_t> ne = t.name.find("attn_q.weight") != std::string::npos ? t.shapes.back() : t.shapes.front();
+        for (auto& x : ne)
+            if (x == 0) x = 1;
+        uint64_t n = 1;
+        for (uint64_t x : ne) n *= x;
+        const uint64_t seed = name_hash(t.name);
+        const bool norm = t.name.find("norm") != std::string::npos;
+        const bool f32 = ne.size() < 2 || ne[0] % 32 != 0 || norm || t.name.find("hc_") != std::string::npos ||
+                         t.name.find("per_layer_token_embd") != std::string::npos || t.name.find("ssm_a") != std::string::npos ||
+                         t.name.find("ssm_dt") != std::string::npos || t.name.find("ffn_gate_inp") != std::string::npos ||
+                         t.name.find("ssm_conv1d") != std::string::npos;
+        if (f32) {
+            std::vector<uint8_t> data(n * 4);
+            for (uint64_t i = 0; i < n; ++i) {
+                const float r = 0.001f * float((i * 2654435761ull + seed) % 2001) - 1.0f;  // [-1, 1]
+                float v = norm ? 1.0f + 0.25f * r : 0.1f * r;
+                if (t.name.find("ssm_a") != std::string::npos) v = -0.5f - 0.25f * std::fabs(r);
+                std::memcpy(&data[i * 4], &v, 4);
+            }
+            w.tensor(t.name, ne, kF32, data);
+        } else {
+            uint64_t rows = 1;
+            for (size_t i = 1; i < ne.size(); ++i) rows *= ne[i];
+            std::vector<uint8_t> data(vegajet::ggml_row_bytes(kQ8_0, ne[0]) * rows);
+            for (size_t blk = 0; blk * 34 < data.size(); ++blk) {
+                data[blk * 34] = 0x00;
+                data[blk * 34 + 1] = 0x1C;  // f16 1/256
+                for (size_t j = 0; j < 32; ++j)
+                    data[blk * 34 + 2 + j] = static_cast<uint8_t>(int8_t(((blk * 32 + j) * 40503u + seed) % 255 - 127));
+            }
+            w.tensor(t.name, ne, kQ8_0, data);
+        }
+    }
+    return vjtest::write_temp(w.build(), "q4exp_e2e");
+}
+
+struct Run {
+    std::vector<int32_t> tokens;
+    std::vector<float> logits;  // after the last step
+    std::string error;
+};
+
+Run engine_run(const std::string& path, uint32_t tp, const std::vector<int32_t>& prompt, uint32_t n_gen) {
+    Run run;
+    auto be = std::make_shared<ve::InterpBackend>(tp, 4 * kGiB);
+    if (std::getenv("VJ_Q4E2E_TRACE")) {  // per-op output summaries (sum, first 3) for diagnosis against VJ_Q4REF_TRACE
+        namespace vm = vegajet::vm;
+        ve::InterpBackend* bp = be.get();
+        be->trace = [bp](uint32_t rank, size_t i, const vm::VjVmOpDesc& d) {
+            if (rank) return;
+            uint64_t va = 0, n = 0;
+            switch (d.opcode) {
+                case vm::HcNorm: va = d.ptr2, n = uint64_t(d.rows) * d.cols; break;
+                case vm::HcReduce: va = d.ptr2, n = d.cols; break;
+                case vm::HcPost: va = d.ptr0, n = uint64_t(d.rows) * d.cols; break;
+                case vm::HcActScale: va = d.ptr1, n = d.cols; break;
+                case vm::MoeExpertCombine: va = d.ptr3, n = d.cols; break;
+                case vm::GemvF32: va = d.ptr2, n = d.rows; break;
+                case vm::GatedNorm: va = d.ptr3, n = uint64_t(d.rows) * d.cols; break;
+                case vm::PleGate: va = d.ptr4, n = uint64_t(d.rows) * d.cols; break;
+                case vm::PleConv: va = d.ptr4, n = d.rows; break;
+                case vm::FlashDecodeGqa: break;
+                default:
+                    if ((d.opcode == vm::GemvQ8Dp4a || d.opcode == vm::GemvQ4A8 || d.opcode == vm::GemvQ4Dot8) &&
+                        !(d.flags & vm::ExpertIndexed))
+                        va = d.ptr4, n = d.rows;
+            }
+            if (!va || !n) {
+                std::printf("  op %4zu %-18s\n", i, vegajet::vminterp::opcode_name(d.opcode));
+                return;
+            }
+            const float* x = reinterpret_cast<const float*>(bp->memory().raw(va, n * 4));
+            double s = 0;
+            for (uint64_t j = 0; j < n; ++j) s += x[j];
+            std::printf("  op %4zu %-18s n %6llu sum %12.6f  %.4f %.4f %.4f\n", i, vegajet::vminterp::opcode_name(d.opcode),
+                        (unsigned long long)n, s, x[0], n > 1 ? x[1] : 0.f, n > 2 ? x[2] : 0.f);
+            if ((d.opcode == vm::HcNorm || d.opcode == vm::HcPost) && d.rows > 1) {
+                const float* in = reinterpret_cast<const float*>(bp->memory().raw(d.ptr0, n * 4));
+                for (uint32_t r = 0; r < d.rows; ++r) {
+                    double si = 0, so = 0;
+                    for (uint32_t c = 0; c < d.cols; ++c) si += in[uint64_t(r) * d.cols + c], so += x[uint64_t(r) * d.cols + c];
+                    std::printf("       row %u in-sum %10.4f out-sum %10.4f  in0 %.4f\n", r, si, so, in[uint64_t(r) * d.cols]);
+                }
+            }
+        };
+    }
+    auto rec = std::make_shared<std::vector<int32_t>>();
+    ve::Options vo;
+    vo.tp = tp;
+    vo.dp = 1;
+    vo.ctx = 64;
+    vo.tokenize = [&prompt](const vegajet::serve::GenerateRequest&) { return prompt; };
+    vo.detokenize = [rec](int32_t t) {
+        rec->push_back(t);
+        return std::string();
+    };
+    vegajet::universal::ExecutorOptions o;
+    o.artifact = path;
+    o.vram_budget_bytes = 30 * kGiB;
+    o.tp = tp;
+    o.ctx = 64;
+    o.engine_factory = ve::make_factory(vo, be);
+    std::string err;
+    auto ex = vegajet::universal::open_executor(o, &err);
+    if (!ex || !ex->ok() || !ex->engine()) {
+        run.error = "open_executor: " + err + (ex && !ex->ok() ? " (" + ex->refusal().describe() + ")" : "");
+        return run;
+    }
+    const auto* eng = dynamic_cast<const ve::VmEngine*>(ex->engine());
+    if (!eng) {
+        run.error = "the attached engine is not a VmEngine";
+        return run;
+    }
+    ve::InterpBackend::Workspace ws;
+    ws.act_bytes = 1ull << 20;
+    be->attach(eng->replicas()[0]->st, ws);
+    vegajet::serve::GenerateRequest rq;
+    rq.max_tokens = n_gen;
+    const auto res = ex->generate_fn()(rq, [](std::string_view) { return true; });
+    if (!res.error.empty()) {
+        run.error = "generate: " + res.error + (be->error().empty() ? "" : " / " + be->error());
+        return run;
+    }
+    run.tokens = *rec;
+    const auto& st = eng->replicas()[0]->st[0];
+    if (st.logits_va && st.logits_n) {
+        run.logits.resize(st.logits_n);
+        if (!be->download(0, run.logits.data(), st.logits_va, run.logits.size() * 4, nullptr)) run.logits.clear();
+    }
+    return run;
+}
+
+}  // namespace
+
+int main() {
+    std::string err;
+    const std::string path = build_model(&err);
+    check(!path.empty(), "the synthetic qwen4exp GGUF describes and is written", err);
+    if (path.empty()) return 1;
+
+    const bool trace = std::getenv("VJ_Q4E2E_TRACE") != nullptr;
+    const std::vector<int32_t> prompt = trace ? std::vector<int32_t>{11} : std::vector<int32_t>{11, 22, 33, 44, 5, 66};
+    const uint32_t n_gen = trace ? 1 : 8;  // 5 = PLE EOS: cuts the n-gram context
+    vegajet::qwen4exp::Qwen4ExpRef ref;
+    vegajet::qwen4exp::RefOptions ro;
+    ro.threads = 1;
+    ro.kv_f16 = false;
+    ro.load_mtp = false;
+    ro.gpu_q8 = true;
+    const bool ref_ok = ref.open(path, ro);
+    check(ref_ok, "the reference forward opens the synthetic file", ref.error());
+    if (!ref_ok) return 1;
+    std::vector<int32_t> want;
+    std::vector<float> want_logits;
+    {
+        ref.reset();
+        std::vector<float> lg;
+        for (int32_t t : prompt) lg = ref.step(t);
+        for (uint32_t i = 0; i < n_gen; ++i) {
+            const int32_t nx = int32_t(std::max_element(lg.begin(), lg.end()) - lg.begin());
+            want.push_back(nx);
+            lg = ref.step(nx);  // the engine also runs the last token's step (its logits predict the next one)
+            want_logits = lg;
+        }
+    }
+    std::string ws;
+    for (int32_t t : want) ws += std::to_string(t) + " ";
+    std::printf("reference greedy: %s\n", ws.c_str());
+
+    for (uint32_t tp : trace ? std::vector<uint32_t>{1u} : std::vector<uint32_t>{1u, 2u, 3u}) {
+        const Run r = engine_run(path, tp, prompt, n_gen);
+        const std::string tag = "TP=" + std::to_string(tp);
+        check(r.error.empty(), "the engine generates through InterpBackend", tag + ": " + r.error);
+        if (!r.error.empty()) continue;
+        std::string got;
+        for (int32_t t : r.tokens) got += std::to_string(t) + " ";
+        check(r.tokens == want, "greedy tokens equal the qwen4exp reference", tag + ": got '" + got + "' want '" + ws + "'");
+        // the engine's logits after its last step are those of the token after want[n_gen - 1]
+        double md = 0, mx = 0;
+        if (r.logits.size() == want_logits.size())
+            for (size_t i = 0; i < r.logits.size(); ++i) {
+                md = std::max(md, double(std::fabs(r.logits[i] - want_logits[i])));
+                mx = std::max(mx, double(std::fabs(want_logits[i])));
+            }
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%s: max |d| %.4g of max |logit| %.4g (%zu logits)", tag.c_str(), md, mx, r.logits.size());
+        check(r.logits.size() == want_logits.size() && md <= 0.05 * std::max(mx, 1.0),
+              "final logits within 5% of the reference's peak (activation quantisation)", buf);
+    }
+    if (!std::getenv("VJ_Q4E2E_KEEP")) std::remove(path.c_str());
+    else std::printf("kept %s\n", path.c_str());
+    if (g_fail) {
+        std::printf("test_interp_qwen4exp_e2e: %d check(s) FAILED\n", g_fail);
+        return 1;
+    }
+    std::printf("test_interp_qwen4exp_e2e: all checks passed\n");
+    return 0;
+}

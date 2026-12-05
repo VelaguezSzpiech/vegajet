@@ -18,11 +18,11 @@
 - [x] t2.1 Inspect core/vm_interp_qwen4exp.*, core/vm_lower_qwen4exp.hpp, tests/test_interp_qwen4exp.cpp, cmake/lanes/interp_qwen4exp.cmake
 - [x] t2.2 Wire the 9 qwen4exp opcodes into core/vm_interp.cpp (raw HcPost projection, no double scaling)
 - [x] t2.3 Finalize + commit core/vm_lower_qwen4exp.hpp contract
-- [ ] t2.4 core/vm_lower_qwen4exp.cpp: shexp sigmoid gate (ffn_gate_inp_shexp.weight)
+- [x] t2.4 core/vm_lower_qwen4exp.cpp: shexp sigmoid gate (ffn_gate_inp_shexp.weight)
 - [ ] t2.5 core/vm_lower_qwen4exp.cpp: 352/320/352 multi-range GDN/HC splits
-- [ ] t2.6 core/vm_lower_qwen4exp.cpp: RoPE base 1e7, rot 64
+- [x] t2.6 core/vm_lower_qwen4exp.cpp: RoPE base 1e7, rot 64
 - [ ] t2.7 MADV_PAGEOUT parallel repack hygiene
-- [ ] t2.8 tests/test_interp_qwen4exp.cpp CPU parity TP=3 green
+- [x] t2.8 tests/test_interp_qwen4exp.cpp CPU parity TP=3 green
 - [ ] t2.9 fast_gate.sh green
 - [ ] t2.10 gpuq live Qwen4-35B-A3B Q4_K_XL TP=3 vs 16-token llama.cpp golden: first_diff_char=-1, 0 UE/DE
 - [ ] t2.11 pipeline_state t2 DONE + commit

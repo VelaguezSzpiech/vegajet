@@ -859,7 +859,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             std::string fw;
             // the layout with this rank's real sizes
             if (!vmflow::allocate(flow, [&](const std::string& base, int32_t layer) -> uint64_t {
-                    const std::string q = base == "x" || base == "res" ? "$" + base
+                    // token-boundary values ($x, $res, and a plan's host writes such as $hc / $pe) keep their '$' size
+                    const std::string q = vb.count("$" + base) ? "$" + base
                                         : layer < 0 ? (vb.count("!" + base) ? "!" + base : "H." + base)
                                                     : "L" + std::to_string(layer) + "." + base;
                     return vb.count(q) ? vb[q] : 4;
