@@ -1484,11 +1484,38 @@ private:
         if (nk != 16 || nv != 32 || nh != 16 || nkv != 2 || ff != 512 || uint32_t(hp_.n_ff_shexp) != ff)
             die("VJ_Q4_TP=1 shard plan is written for 16 K / 32 V / 16 Q / 2 KV heads and FF 512");
         const uint32_t n = uint32_t(n_gpu_);
-        const uint32_t kc3[3] = {6, 5, 5}, hc3[3] = {6, 5, 5}, fc3[3] = {192, 160, 160};
-        const uint32_t kc2[2] = {8, 8}, hc2[2] = {8, 8}, fc2[2] = {256, 256};
-        const uint32_t* kc = n == 3 ? kc3 : kc2;
-        const uint32_t* hc = n == 3 ? hc3 : hc2;
-        const uint32_t* fc = n == 3 ? fc3 : fc2;
+        uint32_t kc[3] = {6, 5, 5}, hc[3] = {6, 5, 5}, fc[3] = {192, 160, 160};
+        if (n == 2) {
+            kc[0] = kc[1] = 8;
+            hc[0] = hc[1] = 8;
+            fc[0] = fc[1] = 256;
+        }
+        // VJ_Q4_TP_SPLIT="ff=128,192,192;k=4,6,6;q=4,6,6": per-rank shares (rank = position in VJ_GPU_DEVICES order) for a
+        // card that has to run with a lighter load. ff: expert + shared FF rows, multiples of 32, sum 512; k: GDN K
+        // groups (V heads = 2k), sum 16; q: attention Q heads, sum 16. Omitted keys keep the default plan.
+        if (const char* e = std::getenv("VJ_Q4_TP_SPLIT")) {
+            std::stringstream ss(e);
+            std::string part;
+            while (std::getline(ss, part, ';')) {
+                const size_t eq = part.find('=');
+                if (eq == std::string::npos) die("VJ_Q4_TP_SPLIT: expected key=a,b[,c]");
+                const std::string key = part.substr(0, eq);
+                uint32_t* dst = key == "ff" ? fc : key == "k" ? kc : key == "q" ? hc : nullptr;
+                if (!dst) die("VJ_Q4_TP_SPLIT: unknown key " + key + " (ff, k, q)");
+                std::stringstream vs2(part.substr(eq + 1));
+                std::string it;
+                uint32_t r = 0, sum = 0;
+                while (std::getline(vs2, it, ',')) {
+                    if (r >= n) die("VJ_Q4_TP_SPLIT: more values than ranks for " + key);
+                    dst[r] = uint32_t(std::strtoul(it.c_str(), nullptr, 10));
+                    if (dst[r] == 0) die("VJ_Q4_TP_SPLIT: every rank needs a non-zero share of " + key);
+                    if (key == "ff" && dst[r] % 32 != 0) die("VJ_Q4_TP_SPLIT: ff shares must be multiples of 32");
+                    sum += dst[r++];
+                }
+                if (r != n) die("VJ_Q4_TP_SPLIT: " + key + " needs one value per rank");
+                if (sum != (key == "ff" ? ff : key == "k" ? nk : nh)) die("VJ_Q4_TP_SPLIT: " + key + " shares do not sum to the model total");
+            }
+        }
         const uint32_t vs = (V / n + 1023) / 1024 * 1024;
         uint32_t k = 0, h = 0, f = 0;
         tpr_.clear(); dm_.clear(); vocab_off_.clear();
