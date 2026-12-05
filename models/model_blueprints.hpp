@@ -11,6 +11,8 @@
 //                        hyper-connections, leading dense blocks, LatentMoE (ffn_routed_down/up), Engram table
 //   qwen3.8-27b          dense GQA with QK norm
 //   qwen3-moe            qwen3moe (llama.cpp): GQA + routed MoE
+//   flint                flint (core/flint_blueprint.cpp): gated GQA with per-head QK norm and attention sinks,
+//                        leading dense blocks, routed MoE, sliding-window layers and a per-layer RoPE gate
 //   deepseek / dflash    refused by name: no base DeepSeek GGUF has confirmed a layout; a dflash file is a draft
 //                        (describe_draft), and a table-only shard is read by describe_table_shard
 //
@@ -51,6 +53,26 @@ struct Dims {
     uint32_t expert_gating = 1, expert_norm = 0;  // router: 1 softmax, 2 sigmoid; renormalize the chosen weights
     float expert_scale = 0.0f;                    // expert_weights_scale (0 / 1 = none)
     uint32_t ngram_lookups = 0;  // hash lookups per token into the n-gram table (heads_per_ngram x (ngram - 1))
+    // RoPE, llama.cpp's own keys and defaults (llama-model.cpp hparams / llama-context.cpp):
+    //   <arch>.rope.freq_base                        (default 10000)
+    //   <arch>.rope.dimension_count                  (0 = every head dim rotates; less = partial rotary)
+    //   <arch>.rope.scaling.type                     ("" = none, "linear", "yarn")
+    //   <arch>.rope.scaling.factor                   (the angle table is divided by it)
+    //   <arch>.rope.scaling.original_context_length  (0 = the train context, which the blueprint does not carry)
+    //   <arch>.rope.scaling.attn_factor              (default 1)
+    //   <arch>.rope.scaling.yarn_{ext_factor,attn_factor,beta_fast,beta_slow} (defaults -1 / 1 / 32 / 1)
+    // A negative yarn_ext_factor means "not set": llama.cpp resolves it to 1 for yarn and 0 otherwise. The two
+    // attn factors are different keys: rope.scaling.attn_factor always scales the cos/sin table, while
+    // yarn_attn_factor only survives when the YaRN extrapolation mix is off (llama-context.cpp replaces it with
+    // get_mscale when the mix is on).
+    float rope_base = 10000.0f;
+    uint32_t rope_dims = 0;
+    std::string rope_scaling_type;
+    float rope_scale = 1.0f;
+    uint32_t rope_orig_ctx = 0;
+    float rope_attn_factor = 1.0f;
+    float yarn_beta_fast = 32.0f, yarn_beta_slow = 1.0f;
+    float yarn_ext_factor = -1.0f, yarn_attn_factor = 1.0f;
 };
 
 // HY4 Engram n-gram hash (llama.cpp hy-v4-flash.cpp engram_hash): per injecting layer e and lookup column col,
@@ -88,6 +110,7 @@ struct Description {
     std::vector<uint32_t> q_heads;     // per layer; empty = dims.n_q_heads everywhere
     std::vector<bool> sliding;         // per layer: attention restricted to dims.swa_window (empty = none)
     std::vector<bool> sparse_indexer;  // per layer: a QSA / DSA top-k indexer selects the keys (empty = none)
+    std::vector<uint8_t> no_rope;      // per layer: 1 = the layer's attention skips RoPE (empty = every layer rotates)
     std::vector<uint32_t> table_layers;  // layers that read the n-gram table (PLE / Engram injection)
     EngramHash engram;                   // HY4 Engram hash parameters (empty for PLE-form tables)
     std::vector<TensorSpec> tensors;
@@ -134,6 +157,10 @@ const Blueprint* find_for(const GgufFile& f);  // by general.architecture
 
 // bp == nullptr: pick by general.architecture.
 bool describe(const GgufFile& f, Description& out, std::string* err, const Blueprint* bp = nullptr);
+// RoPE metadata every blueprint shares: Dims::rope_* / yarn_* from llama.cpp's <arch>.rope.* keys (defaults when a
+// key is absent) and Description::no_rope from <arch>.attention.rope_pattern (empty when absent). A rope_pattern
+// that is shorter than block_count is ignored here; blueprints that need it validated read it themselves.
+void read_rope(const GgufFile& f, Description& d);
 TensorCheck check_tensors(const GgufFile& f, const Description& d);
 // HEAD's ModelDesc has one attention geometry and no SWA / MLA / latent-MoE kinds; the lowering keeps what the
 // planner can use and lists every approximation in `notes` (lossless = notes empty).

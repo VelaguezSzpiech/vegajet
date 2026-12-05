@@ -147,7 +147,7 @@ bool WeightStreamer::locate(const std::string& name, std::string* path, uint64_t
 }
 
 bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
-                           TensorImage* out, std::string* why) {
+                           TensorImage* out, std::string* why, uint64_t c0, uint64_t c1) {
     const GgufTensorInfo* t = find(name);
     if (!t) {
         if (why) *why = name + " is not in the artifact";
@@ -178,7 +178,20 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
         st_.reader = rd.backend_name();
         st_.disk_bytes += len;
     }
-    if (!device_image(fmt, t->type, buf.get(), r1 - r0, cols, projection, out, &e)) {
+    uint64_t out_cols = cols;
+    if (c1 > 0) {  // K slice: keep the block range [c0, c1) of every row, in place (the slice is never wider)
+        const quant::FormatInfo* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t->type));
+        const uint64_t be = fi ? fi->block_elems : 0, bb = fi ? fi->block_bytes : 0;
+        if (!be || c1 <= c0 || c1 > cols || c0 % be || c1 % be) {
+            if (why) *why = name + ": column slice [" + std::to_string(c0) + ", " + std::to_string(c1) +
+                            ") is not aligned to the " + std::to_string(be) + "-element disk block";
+            return false;
+        }
+        const uint64_t off = c0 / be * bb, sb = (c1 - c0) / be * bb;
+        for (uint64_t r = 0; r < r1 - r0; ++r) std::memmove(buf.get() + r * sb, buf.get() + r * rb + off, sb);
+        out_cols = c1 - c0;
+    }
+    if (!device_image(fmt, t->type, buf.get(), r1 - r0, out_cols, projection, out, &e)) {
         if (why) *why = name + ": " + e;
         return false;
     }
@@ -191,7 +204,8 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
 }
 
 bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat fmt, uint64_t experts, uint64_t per,
-                                   uint64_t r0, uint64_t r1, TensorImage* out, std::string* why, unsigned threads) {
+                                   uint64_t r0, uint64_t r1, TensorImage* out, std::string* why, unsigned threads,
+                                   uint64_t c0, uint64_t c1) {
     if (!out) return false;
     *out = TensorImage{};
     auto fail = [&](const std::string& m) {
@@ -220,7 +234,7 @@ bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat 
                 const uint64_t i = next.fetch_add(1, std::memory_order_relaxed);
                 if (i >= n) return;
                 const uint64_t e = start + i;
-                ok[i] = image(name, fmt, true, e * per + r0, e * per + r1, &parts[i], &errs[i]) ? 1 : 0;
+                ok[i] = image(name, fmt, true, e * per + r0, e * per + r1, &parts[i], &errs[i], c0, c1) ? 1 : 0;
             }
         };
         std::vector<std::thread> pool;

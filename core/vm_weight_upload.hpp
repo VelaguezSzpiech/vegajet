@@ -56,14 +56,17 @@ public:
     const GgufTensorInfo* find(const std::string& name) const;
     // File and absolute byte offset of a tensor's payload (for host-mapped tables).
     bool locate(const std::string& name, std::string* path, uint64_t* offset) const;
-    // Reads rows [r0, r1) of `name` (rows = all dims past the first, folded) and builds the image.
+    // Reads rows [r0, r1) of `name` (rows = all dims past the first, folded) and builds the image. Columns
+    // [c0, c1) only when c1 > 0 (a reduction-dimension slice for a K-split projection): both must be multiples of
+    // the disk type's block size; each row is compacted to that block range before the repack.
     bool image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
-               TensorImage* out, std::string* why);
+               TensorImage* out, std::string* why, uint64_t c0 = 0, uint64_t c1 = 0);
     // Routed experts of a 3-D tensor [cols, per, experts]: the same per-expert images as calling image() on each
     // expert slice of rows [r0, r1) and concatenating them plane by plane, built in parallel with `threads`
     // workers (0 = hardware_concurrency, capped at 16). At most ~2x threads part images are alive at once.
     bool image_experts(const std::string& name, quant::NativeFormat fmt, uint64_t experts, uint64_t per, uint64_t r0,
-                       uint64_t r1, TensorImage* out, std::string* why, unsigned threads = 0);
+                       uint64_t r1, TensorImage* out, std::string* why, unsigned threads = 0, uint64_t c0 = 0,
+                       uint64_t c1 = 0);
     // Delivers `img` in kStagingChunk pieces through two alternating staging buffers.
     bool stage(const TensorImage& img, const std::function<bool(uint64_t off, const void* p, size_t n)>& put,
                std::string* why);

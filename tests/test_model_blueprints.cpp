@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -114,6 +115,8 @@ void hy4_meta(vjtest::GgufWriter& w, bool pattern, bool sizes = true) {
     w.kv_u32(a + "attention.q_lora_rank", 32);
     w.kv_u32(a + "attention.kv_lora_rank", 16);
     w.kv_u32(a + "rope.dimension_count", 8);
+    w.kv_f32(a + "rope.freq_base", 10000000.0f);      // the base the full-attention layers rotate with
+    w.kv_f32(a + "rope.freq_base_swa", 10000.0f);     // the sliding-window layers: Dims carries one base
     w.kv_u32(a + "attention.key_length_mla", 24);  // nope 16 + rope 8
     w.kv_u32(a + "attention.value_length_mla", 16);
     w.kv_u32(a + "attention.sliding_window", 128);
@@ -168,6 +171,7 @@ void qwen4exp_meta(vjtest::GgufWriter& w) {
     w.kv_u32(a + "ple.conv_kernel", 4);
     w.kv_u32(a + "embedding_length_per_layer_input", 8);
     w.kv_arr_i32(a + "ple.head_vocab_sizes", {10, 11, 12, 13});  // shared by every injecting layer
+    w.kv_arr_i32(a + "rope.dimension_sections", {11, 11, 10, 0});  // the real file's mRoPE sections
 }
 
 void qwen3moe_meta(vjtest::GgufWriter& w) {
@@ -186,6 +190,74 @@ void dense_meta(vjtest::GgufWriter& w) {
     w.kv_u32(a + "attention.head_count_kv", 2);
     w.kv_u32(a + "attention.key_length", 16);
     w.kv_u32(a + "feed_forward_length", 160);
+}
+
+// The same dense model with the full RoPE scaling metadata llama.cpp reads (no shipped fixture carries rope.scaling.*,
+// so every one of those keys is exercised here): 8 of the 16 key dims rotate, over an 8192-token train context.
+void dense_rope_meta(vjtest::GgufWriter& w) {
+    dense_meta(w);
+    const std::string a = "qwen3.";
+    w.kv_f32(a + "rope.freq_base", 1000000.0f);
+    w.kv_u32(a + "rope.dimension_count", 8);
+    w.kv_str(a + "rope.scaling.type", "yarn");
+    w.kv_f32(a + "rope.scaling.factor", 4.0f);
+    w.kv_u32(a + "rope.scaling.original_context_length", 8192);
+    w.kv_f32(a + "rope.scaling.attn_factor", 1.25f);  // distinct from yarn.scaling.attn_factor
+    w.kv_f32(a + "rope.scaling.yarn_beta_fast", 16.0f);
+    w.kv_f32(a + "rope.scaling.yarn_beta_slow", 0.5f);
+    w.kv_f32(a + "rope.scaling.yarn_ext_factor", 1.0f);
+    w.kv_f32(a + "rope.scaling.yarn_attn_factor", 0.707f);
+}
+
+// The real hy_v4_flash header stores attention.sliding_window_pattern and attention.indexer.types as GGUF bool
+// arrays (element type 7); layer_flags() reads masks through GgufFile::read_int_array, which expands exactly those.
+// GgufWriter emits int32 arrays only and cannot be extended from here (tests/test_common.hpp is shared), so this
+// fixture writes the same header through RawGguf, which can emit an array of any element type. The flag bytes go out
+// as one little-endian u32 because RawGguf has no bare byte append (four layers fit in one).
+std::string hy4_bool_mask_file() {
+    const std::string a = "hy_v4_flash.";
+    vjtest::RawGguf r(2, 0);
+    r.kv_str("general.architecture", "hy_v4_flash");
+    r.kv_str("tokenizer.ggml.pre", "hy_v4");
+    r.kv_u32(a + "embedding_length", 64);
+    r.kv_u32(a + "block_count", 4);
+    r.kv_arr_scalars(a + "attention.head_count", 5, 4);  // int32 per layer: 4, 4, 8, 8
+    for (uint32_t h : {4u, 4u, 8u, 8u}) r.u32(h);
+    r.kv_u32(a + "attention.head_count_kv", 1);
+    r.kv_u32(a + "attention.q_lora_rank", 32);
+    r.kv_u32(a + "attention.kv_lora_rank", 16);
+    r.kv_u32(a + "rope.dimension_count", 8);
+    r.kv_u32(a + "attention.key_length_mla", 24);
+    r.kv_u32(a + "attention.value_length_mla", 16);
+    r.kv_u32(a + "attention.sliding_window", 128);
+    r.kv_arr_scalars(a + "attention.sliding_window_pattern", 7, 4);  // GGUF bool array
+    r.u32(0x00010100u);                                              // element bytes {0, 1, 1, 0}
+    r.kv_arr_scalars(a + "attention.indexer.types", 7, 4);           // GGUF bool array
+    r.u32(0x01000001u);                                              // element bytes {1, 0, 0, 1}
+    r.kv_u32(a + "attention.indexer.head_count", 2);
+    r.kv_u32(a + "attention.indexer.key_length", 16);
+    r.kv_u32(a + "attention.indexer.top_k", 64);
+    r.kv_u32(a + "attention.indexer.kpool", 4);
+    r.kv_u32(a + "expert_count", 8);
+    r.kv_u32(a + "expert_used_count", 2);
+    r.kv_u32(a + "expert_feed_forward_length", 32);
+    r.kv_u32(a + "expert_latent_length", 32);
+    r.kv_u32(a + "expert_shared_count", 1);
+    r.kv_u32(a + "leading_dense_block_count", 1);
+    r.kv_u32(a + "feed_forward_length", 96);
+    r.kv_u32(a + "hyper_connection.count", 4);
+    r.kv_arr_scalars(a + "ple.layers", 5, 2);  // int32 per layer: the layers that read the table
+    r.u32(1);
+    r.u32(3);
+    r.kv_u32(a + "ple.ngram_size", 3);
+    r.kv_u32(a + "ple.heads_per_ngram", 2);
+    r.kv_u32(a + "embedding_length_per_layer_input", 8);
+    r.kv_arr_scalars(a + "ple.head_vocab_sizes", 5, 8);
+    for (uint32_t n : {10u, 11u, 12u, 13u, 20u, 21u, 22u, 23u}) r.u32(n);
+    const uint64_t row = 64ull * 128ull * 4ull;  // one F32 [64, 128] embedding block
+    r.tensor("token_embd.weight", {64, 128}, 0, 0);
+    r.tensor("output.weight", {64, 128}, 0, row);
+    return vjtest::write_temp(r.build(2 * row), "bp_hy4_boolmask");
 }
 
 void plan_ok(const ops::ModelDesc& m) {
@@ -227,7 +299,8 @@ void stream_table(const std::string& path, const GgufFile& f, const Description&
 } // namespace
 
 int main() {
-    VJ_CHECK(blueprints().size() == 7 && find_by_name("hy4-flash") && find_by_name("qwen4exp") && !find_by_name("nope"));
+    VJ_CHECK(blueprints().size() == 8 && find_by_name("hy4-flash") && find_by_name("qwen4exp") &&
+             find_by_name("flint") && !find_by_name("nope"));
     std::string err;
     // ---- qwen3.8-flash-next
     {
@@ -236,6 +309,9 @@ int main() {
         VJ_CHECK(d.blueprint == "qwen3.8-flash-next" && d.dims.n_layers == 8 && d.dims.nextn_layers == 1);
         VJ_CHECK(d.count(Mixer::Gdn) == 6 && d.count(Mixer::Gqa) == 2 && d.mixer[3] == Mixer::Gqa && d.count(Ffn::Moe) == 8);
         VJ_CHECK(d.dims.gdn_v_dim == 16 && d.tables.size() == 1 && d.tables[0].row_elems == 8 * 8);
+        // No rope key in this header: llama.cpp's defaults, every layer rotating.
+        VJ_CHECK(d.dims.rope_base == 10000.0f && d.dims.rope_dims == 0 && d.dims.rope_scaling_type.empty() &&
+                 d.dims.rope_scale == 1.0f && d.dims.rope_orig_ctx == 0 && d.no_rope.empty());
         GgufFile f;
         VJ_CHECK(f.open(path));
         ops::ModelDesc m;
@@ -278,6 +354,10 @@ int main() {
         VJ_CHECK(d.ffn[0] == Ffn::Dense && d.count(Ffn::LatentMoe) == 3 && d.dims.latent == 32 && d.dims.shared_ff == 32);
         VJ_CHECK(d.dims.qk_nope == 16 && d.tables.size() == 1 && d.tables[0].rows == 132 && d.tables[0].row_elems == 8);
         VJ_CHECK(d.tokenizer_pre == "hy_v4");
+        // 8 rotary dims of the 24-wide MLA key (partial rotary), base from rope.freq_base, every layer rotating.
+        VJ_CHECK(d.dims.rope_dims == 8 && d.dims.qk_rope == 8 && d.dims.rope_base == 10000000.0f &&
+                 d.dims.rope_scaling_type.empty() && d.dims.rope_scale == 1.0f && d.no_rope.empty());
+        for (const auto& n : d.notes) std::printf("  hy4-flash note: %s\n", n.c_str());
         GgufFile f;
         VJ_CHECK(f.open(path));
         ops::ModelDesc m;
@@ -306,6 +386,9 @@ int main() {
         VJ_CHECK(d.blueprint == "qwen4exp" && d.count(Mixer::Gdn) == 3 && d.count(Mixer::Gqa) == 1 && d.mixer[3] == Mixer::Gqa);
         VJ_CHECK(d.sparse_indexer == std::vector<bool>({false, false, false, true}) && d.dims.hc_streams == 4);
         VJ_CHECK(d.tables.size() == 1 && d.tables[0].rows == 46 && d.table_layers == std::vector<uint32_t>({1}));
+        VJ_CHECK(d.dims.rope_base == 10000.0f && d.dims.rope_dims == 0 && d.dims.rope_scaling_type.empty() &&
+                 d.dims.yarn_beta_fast == 32.0f && d.dims.yarn_ext_factor == -1.0f && d.no_rope.empty());
+        for (const auto& n : d.notes) std::printf("  qwen4exp note: %s\n", n.c_str());
         ops::ModelDesc m;
         std::vector<std::string> notes;
         VJ_CHECK(lower(d, m, notes, &err));
@@ -328,6 +411,10 @@ int main() {
         std::string path;
         const Description d = roundtrip(dense_meta, "bp_dense", path);
         VJ_CHECK(d.blueprint == "qwen3.8-27b" && d.count(Mixer::Gqa) == 6 && d.count(Ffn::Dense) == 6 && d.tables.empty());
+        // No rope key at all: every llama.cpp default (10000, full rotary, no scaling, yarn 32 / 1 / -1 / 1).
+        VJ_CHECK(d.dims.rope_base == 10000.0f && d.dims.rope_dims == 0 && d.dims.rope_scaling_type.empty() &&
+                 d.dims.rope_scale == 1.0f && d.dims.rope_orig_ctx == 0 && d.dims.yarn_beta_fast == 32.0f &&
+                 d.dims.yarn_beta_slow == 1.0f && d.dims.yarn_ext_factor == -1.0f && d.dims.yarn_attn_factor == 1.0f);
         ops::ModelDesc m;
         std::vector<std::string> notes;
         VJ_CHECK(lower(d, m, notes, &err) && notes.empty() && m.dense_ff == 160);  // lossless
@@ -338,6 +425,42 @@ int main() {
         Description forced;  // a blueprint can be forced by name regardless of general.architecture
         VJ_CHECK(!describe(f, forced, &err, find_by_name("hy4-flash")));
         std::remove(path.c_str());
+    }
+    // ---- RoPE metadata: every rope.* key llama.cpp reads, and the partial-rotary width
+    {
+        const std::vector<TensorSpec> embed = {{"token_embd.weight", {{64, 128}}, true},
+                                               {"output.weight", {{64, 128}}, true}};
+        const std::string p = write(dense_rope_meta, embed, "bp_rope");
+        GgufFile f;
+        VJ_CHECK(f.open(p));
+        Description d;
+        VJ_CHECK(describe(f, d, &err));
+        VJ_CHECK(d.dims.rope_base == 1000000.0f && d.dims.rope_dims == 8 && d.dims.head_dim == 16);
+        VJ_CHECK(d.dims.rope_scaling_type == "yarn" && d.dims.rope_scale == 4.0f && d.dims.rope_orig_ctx == 8192);
+        VJ_CHECK(d.dims.yarn_beta_fast == 16.0f && d.dims.yarn_beta_slow == 0.5f && d.dims.yarn_ext_factor == 1.0f);
+        VJ_CHECK(std::fabs(d.dims.rope_attn_factor - 1.25f) < 1e-6f);
+        VJ_CHECK(std::fabs(d.dims.yarn_attn_factor - 0.707f) < 1e-6f);
+        std::printf("  rope metadata: base %.0f, %u of %u dims, %s x%.0f over %u tokens, yarn beta %.0f/%.1f ext %.0f"
+                    " attn %.3f yarn_attn %.3f\n",
+                    double(d.dims.rope_base), d.dims.rope_dims, d.dims.head_dim, d.dims.rope_scaling_type.c_str(),
+                    double(d.dims.rope_scale), d.dims.rope_orig_ctx, double(d.dims.yarn_beta_fast),
+                    double(d.dims.yarn_beta_slow), double(d.dims.yarn_ext_factor), double(d.dims.rope_attn_factor),
+                    double(d.dims.yarn_attn_factor));
+        std::remove(p.c_str());
+    }
+    // ---- per-layer masks stored as GGUF bool arrays, the encoding the real hy_v4_flash header uses
+    {
+        const std::string p = hy4_bool_mask_file();
+        GgufFile f;
+        VJ_CHECK(f.open(p));
+        Description d;
+        VJ_CHECK(describe(f, d, &err));
+        VJ_CHECK(d.blueprint == "hy4-flash" && d.dims.n_layers == 4);
+        VJ_CHECK(d.sliding == std::vector<bool>({false, true, true, false}));
+        VJ_CHECK(d.sparse_indexer == std::vector<bool>({true, false, false, true}));
+        VJ_CHECK(d.no_rope.empty());  // no attention.rope_pattern: every layer rotates
+        std::printf("  bool-array masks: 2 sliding layers, 2 QSA indexer layers, same masks as the int32 encoding\n");
+        std::remove(p.c_str());
     }
     {
         vjtest::GgufWriter w;
@@ -351,6 +474,6 @@ int main() {
         std::remove(p.c_str());
     }
     std::printf("test_model_blueprints: flash-next / hy4-flash / qwen4exp / qwen3moe / 27b descriptors, tensor maps, mutations, lowering, "
-                "planner, PLE + Engram row streaming OK\nPASS\n");
+                "planner, PLE + Engram row streaming, RoPE metadata, bool-array masks OK\nPASS\n");
     return 0;
 }

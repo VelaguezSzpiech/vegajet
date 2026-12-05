@@ -56,7 +56,7 @@ static_assert(std::is_standard_layout<KvStoreDesc>::value && std::is_trivially_c
 struct VjVmFlashDesc {
     uint64_t q,k_cache,v_cache,out,lse;
     uint32_t q_heads,kv_heads,head_dim,page_tokens;
-    uint32_t context_tokens,page_count,gqa_group,reserved;
+    uint32_t context_tokens,page_count,gqa_group,reserved;  // reserved: TP query-head offset in the first KV group
     uint64_t page_table; // u32 page IDs; physical KV pages are contiguous
     float scale;
 };

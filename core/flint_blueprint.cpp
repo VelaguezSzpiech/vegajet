@@ -142,6 +142,7 @@ bool describe_flint(const GgufFile& f, Description& out, std::vector<bool>& no_r
     no_rope.clear();
     Description d;
     if (!common(f, d, why)) return false;
+    read_rope(f, d);  // dims.rope_* / yarn_* and no_rope from attention.rope_pattern (re-validated below)
     Dims& D = d.dims;
     uint32_t key_len = 0, value_len = 0, gating = 0, norm = 0, lead = 0;
     f.get_str("tokenizer.ggml.pre", d.tokenizer_pre);
@@ -197,6 +198,7 @@ bool describe_flint(const GgufFile& f, Description& out, std::vector<bool>& no_r
     if (!layer_mask(f, "attention.rope_pattern", D.n_layers, rope, why)) return false;
     no_rope.assign(D.n_layers, false);  // llama.cpp: RoPE everywhere unless attention.rope_pattern clears a layer
     for (size_t L = 0; L < rope.size(); ++L) no_rope[L] = !rope[L];
+    d.no_rope.assign(no_rope.begin(), no_rope.end());  // the validated mask, one byte per layer
 
     for (uint32_t L = 0; L < D.n_layers; ++L) {
         d.mixer.push_back(Mixer::Gqa);
@@ -228,7 +230,7 @@ bool describe_flint(const GgufFile& f, Description& out, std::vector<bool>& no_r
                       std::to_string(D.swa_window) + "-token sliding window");
     d.notes.push_back(std::to_string(rope_free) + " of " + std::to_string(D.n_layers) + " layers skip RoPE" +
                       (rope_free_is_full_attention ? " (the full-attention layers)" : "") +
-                      "; one mask slot per layer would be needed to carry it in Description");
+                      "; carried in Description::no_rope");
     // Copied in place: blueprint::describe() has already stored the blueprint name in out, and no other
     // blueprint field is this one's to overwrite.
     out.arch = d.arch;
@@ -237,6 +239,7 @@ bool describe_flint(const GgufFile& f, Description& out, std::vector<bool>& no_r
     out.mixer = std::move(d.mixer);
     out.ffn = std::move(d.ffn);
     out.sliding = std::move(d.sliding);
+    out.no_rope = std::move(d.no_rope);
     out.tensors = std::move(d.tensors);
     out.notes = std::move(d.notes);
     if (why) why->clear();

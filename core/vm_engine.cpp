@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_engine.hpp"
+#include "core/vm_split_policy.hpp"
+#include "core/quant_repacker.hpp"
+#include <numeric>
 
 #include "core/engram_hash.hpp"
 #include "core/host_tiering.hpp"
@@ -40,7 +43,9 @@ struct Weight {
     uint64_t va = 0;
     bool host = false;
     uint64_t experts = 1, per = 0;     // projections: experts in the tensor, rows per expert
-    std::vector<shard::Range> split;   // per rank: [begin, end) of each expert's rows, 32-row units
+    std::vector<shard::Range> split;   // per rank: [begin, end) of each expert's rows
+    std::vector<shard::Range> ksplit;  // per rank: [begin, end) of the input columns (K-split projections)
+    vmsplit::Mode mode = vmsplit::Mode::Rows;
 };
 
 }  // namespace
@@ -89,10 +94,25 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     // 192/160/160 at TP=3), a routed-expert tensor per expert (each rank holds the same FF-row slice of every
     // expert, never a run of whole experts), vectors replicated
     std::vector<Weight> w;
+    // TP split context: FF ranges in units of lcm(32, the down projections' disk block) so their K slices are
+    // block-aligned on disk
+    vmsplit::Context sctx;
+    sctx.dims = &ex.description().dims;
+    sctx.desc = &ex.description();
+    sctx.tp = tp;
+    sctx.weights = opt_.tp_weights;
+    for (const auto& t : ex.tensors())
+        if (t.name.find("ffn_down") != std::string::npos)
+            if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
+                sctx.ff_unit = std::lcm(sctx.ff_unit, std::max(fi->block_elems, 1u));
+    for (const auto& t : ex.tensors())
+        if (t.name.find("attn_output") != std::string::npos)
+            if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
+                sctx.attn_out_block = std::max(sctx.attn_out_block, std::max(fi->block_elems, 1u));
     std::set<std::string> host_tables;
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
-        Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0, 0, false, 1, 0, {}};
+        Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0, 0, false, 1, 0, {}, {}, vmsplit::Mode::Rows};
         if (host_tables.count(t.name)) {  // n-gram tables stay host-mapped; rows are gathered per token
             x.host = true;
             w.push_back(x);
@@ -110,14 +130,30 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             x.cols = t.shape[0];
             x.experts = x.expert && m.moe.n_experts && t.shape[1] % m.moe.n_experts == 0 ? m.moe.n_experts : 1;
             x.per = t.shape[1] / x.experts;
-            x.split = shard::split_rows(x.per, std::vector<double>(tp, 1.0), shard::kRowUnit);
-            if (x.split.size() != tp) return fail(x.name + ": row split does not cover " + std::to_string(tp) + " ranks");
-            uint64_t widest = 0;
+            const vmsplit::Split sp = vmsplit::split_for(sctx, t.name, x.per, x.cols, false);
+            x.mode = sp.mode;
+            if (sp.gap) {
+                const std::string g = "TP split: " + sp.why;
+                if (std::find(gaps_.begin(), gaps_.end(), g) == gaps_.end()) gaps_.push_back(g);
+            }
+            if (sp.mode == vmsplit::Mode::Rows) {
+                x.split = sp.ranges;
+            } else {
+                x.split.assign(tp, shard::Range{0, x.per});  // every rank holds all output rows
+                if (sp.mode == vmsplit::Mode::Cols) x.ksplit = sp.ranges;
+            }
+            if (x.split.size() != tp || (sp.mode == vmsplit::Mode::Cols && x.ksplit.size() != tp))
+                return fail(x.name + ": split does not cover " + std::to_string(tp) + " ranks");
+            uint64_t widest = 0, kwide = x.cols;
             for (const auto& r : x.split) widest = std::max(widest, r.size());
+            if (!x.ksplit.empty()) {
+                kwide = 0;
+                for (const auto& r : x.ksplit) kwide = std::max(kwide, r.size());
+            }
             x.rows = widest * x.experts;  // allocation bound: the widest rank's slice of every expert
             // one image per expert slice (each with its own guard words), so the bound is per slice x experts;
             // the single-tensor estimate undercounts by (experts - 1) guards (hy4 down_exps: 8176 B at TP=2)
-            x.bytes = x.experts * universal::tensor_bytes(fmt, t.disk_type, widest, x.cols);
+            x.bytes = x.experts * universal::tensor_bytes(fmt, t.disk_type, widest, kwide);
             if (x.expert) x.reads = expert_reads;
             if (t.name == "token_embd.weight") x.reads = 1.0 / double(std::max<uint64_t>(1, t.shape[1]));
         }
@@ -146,7 +182,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             rec.layer = x.layer;
             rec.bytes = x.bytes;
             rec.rows = x.split.empty() ? x.rows : x.split[t].size() * x.experts;  // this rank's exact slice
-            rec.cols = x.cols;
+            rec.cols = x.ksplit.empty() ? x.cols : x.ksplit[t].size();
+            rec.full_cols = x.cols;
+            rec.col0 = x.ksplit.empty() ? 0 : x.ksplit[t].begin;
+            rec.row0 = x.split.empty() ? 0 : x.split[t].begin;
+            rec.split = static_cast<uint8_t>(x.mode);
             rec.hot = it != hot_va.end();
             if (x.host) {  // host-mapped table: no device allocation
                 s.weights.push_back(rec);
@@ -181,7 +221,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (r.size() == 0) continue;  // this rank's row slice is empty (rows < 32 x rank)
                     // one image per expert slice, concatenated plane by plane, built in parallel and byte-identical to
                     // the serial per-slice loop (hy4 down_exps TP=3 rank 0: 10.2 s -> 0.87 s): at TP=1 the whole tensor
-                    if (!streamer->image_experts(rec.name, fmt, w[i].experts, w[i].per, r.begin, r.end, &img, &iw))
+                    const bool k = !w[i].ksplit.empty();
+                    if (k && w[i].ksplit[t].size() == 0) continue;  // no input columns on this rank
+                    if (!streamer->image_experts(rec.name, fmt, w[i].experts, w[i].per, r.begin, r.end, &img, &iw, 0,
+                                                 k ? w[i].ksplit[t].begin : 0, k ? w[i].ksplit[t].end : 0))
                         return fail("weights: " + iw);
                 }
                 if (img.bytes.size() > rec.bytes)
@@ -254,7 +297,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             uint64_t k = 0, v = 0, pages = 0, latent = 0, rot = 0, gstate = 0, conv = 0, rollback = 0;
             uint64_t raw = 0, keys = 0, scores = 0, sel = 0;
             uint32_t qh = 0, kvh = 0, hd = 0, nv = 0, nk = 0, ch = 0, ratio = 1;
+            uint32_t q0 = 0, kv0 = 0, group = 0;  // this rank's first query / KV head (TP head ranges), q per KV head
         };
+        std::vector<shard::Range> head_q, head_kv;  // GQA head ranges of this TP split (vm_split_policy)
+        const bool gqa_split = tp > 1 && D.n_q_heads && vmsplit::head_ranges(sctx, &head_q, &head_kv, nullptr);
         std::vector<LayerState> lst(D.n_layers);
         const auto state_buf = [&](const std::string& name, uint64_t bytes, bool per_sequence) -> uint64_t {
             const uint64_t va = a.alloc(std::max<uint64_t>(bytes, 4), kAlign, kfd::Tier::COLD);
@@ -281,6 +327,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     const bool swa = bd.mixer[L] == blueprint::Mixer::Swa && D.swa_kv_heads;
                     q.qh = share(heads);
                     q.kvh = share(swa ? D.swa_kv_heads : D.n_kv_heads);
+                    const uint32_t kv_all = swa ? D.swa_kv_heads : D.n_kv_heads;
+                    q.group = kv_all ? heads / kv_all : 1;
+                    if (gqa_split && !swa && heads == D.n_q_heads) {  // the same head ranges as the weight split
+                        q.qh = static_cast<uint32_t>(head_q[t].size());
+                        q.kvh = static_cast<uint32_t>(head_kv[t].size());
+                        q.q0 = static_cast<uint32_t>(head_q[t].begin);
+                        q.kv0 = static_cast<uint32_t>(head_kv[t].begin);
+                    }
                     q.hd = swa && D.swa_head_dim ? D.swa_head_dim : D.head_dim;
                     const uint64_t b = uint64_t(ctx) * std::max(q.kvh, 1u) * q.hd * 2;  // FP16 [ctx][kv_heads][dim]
                     ok = (q.k = state_buf(p + "k_cache", b, false)) && (q.v = state_buf(p + "v_cache", b, false));
@@ -326,6 +380,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         const auto mask_for = [&](int32_t L) -> uint64_t {  // AttnMaskDesc: window, sinks, indexer selection
             vm::AttnMaskDesc mk{};
             mk.sinks = wva(L, "attn_sinks.weight");
+            if (mk.sinks) mk.sinks += 4ull * lst[size_t(L)].q0;  // this rank's query heads
             const bool sliding = !bd.sliding.empty() && bd.sliding[size_t(L)];
             mk.window = sliding ? D.swa_window : 0;
             if (!bd.sparse_indexer.empty() && bd.sparse_indexer[size_t(L)]) {
@@ -423,7 +478,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (!w && !optional)
                         return fail("layer " + std::to_string(l.layer) + ": the plan reads " + tried +
                                     ", which the artifact does not carry");
-                    if (w) {
+                    if (w && w->split == 2 && w->cols == 0) {  // K-split with no input columns on this rank: no work
+                        d.ptr0 = w->va;
+                        d.rows = 0;
+                        d.cols = 0;
+                        ++bound_gemvs;
+                    } else if (w) {
                         // shape: the reduction width must be the blueprint's ne[0]; the VA must lie in the allocation
                         const blueprint::TensorSpec* spec = nullptr;
                         for (const auto& ts : ex.description().tensors)
@@ -431,7 +491,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         bool shape_ok = spec != nullptr;
                         if (spec) {
                             shape_ok = false;
-                            for (const auto& sh : spec->shapes) shape_ok = shape_ok || sh.empty() || sh[0] == 0 || sh[0] == w->cols;
+                            for (const auto& sh : spec->shapes) shape_ok = shape_ok || sh.empty() || sh[0] == 0 || sh[0] == w->full_cols;
                         }
                         if (!shape_ok || w->cols <= 1 || w->va == 0 || w->image_bytes > w->bytes)
                             return fail(w->name + ": shape / VA bounds do not match the blueprint (" +
@@ -532,7 +592,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         fd.head_dim = q.hd;
                         fd.page_tokens = ctx;
                         fd.page_count = 1;
-                        fd.gqa_group = q.kvh ? q.qh / q.kvh : 0;
+                        fd.gqa_group = q.group;
+                        fd.reserved = q.q0 - q.kv0 * q.group;  // query-head offset inside the first local KV group
                         fd.page_table = page_table;
                         fd.scale = q.hd ? 1.0f / std::sqrt(float(q.hd)) : 1.0f;
                         const uint64_t off = put(&fd, sizeof fd);

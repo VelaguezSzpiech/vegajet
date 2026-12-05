@@ -72,6 +72,7 @@ struct Options {
     uint32_t tp = 1;                     // ranks per replica (1..4)
     uint32_t dp = 1;                     // replicas
     uint32_t workgroups = 240;           // one per CU of a 60-CU MI50, 4 waves each (<= 64 VGPR)
+    std::vector<double> tp_weights;      // per-rank share of each split (measured bandwidth); empty = equal
     uint32_t hot_chunks = 5;             // hot-tensor BOs at the bottom of the arena
     uint32_t cache_policy = 0;           // launch-level glc/slc default
     int32_t eos = -1;                    // stop token (-1: none)
@@ -87,7 +88,11 @@ struct WeightRec {
     uint64_t va = 0, bytes = 0;      // allocation
     uint64_t image_bytes = 0;        // uploaded device image (<= bytes)
     uint64_t scale_va = 0;           // plane 1 (scales / dm), 0 if single-plane
-    uint64_t rows = 0, cols = 0;
+    uint64_t rows = 0, cols = 0;     // this rank's GEMV geometry (cols = the K slice of a K-split projection)
+    uint64_t full_cols = 0;          // the tensor's ne[0] (the blueprint shape)
+    uint64_t col0 = 0;               // first input column this rank holds (K-split), else 0
+    uint64_t row0 = 0;               // first output row (per expert) this rank holds
+    uint8_t split = 0;               // vmsplit::Mode: 0 replicated, 1 output rows, 2 input columns (K)
     bool hot = false;
 };
 

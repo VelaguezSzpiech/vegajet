@@ -4,9 +4,8 @@
 // (256 experts, top-6, sigmoid router, 2 shared experts), a sliding window on the layers
 // attention.sliding_window_pattern marks, and a per-layer RoPE gate from attention.rope_pattern.
 //
-// Not registered in models/model_blueprints.cpp (that file is owned by another change). Wire it in with:
-//   #include "core/flint_blueprint.hpp"                                  // top of model_blueprints.cpp
-//   {"flint", {"flint"}, describe_flint},                               // in blueprints()'s list
+// Registered in models/model_blueprints.cpp (blueprint name "flint", general.architecture "flint"); the per-layer
+// RoPE gate it derives also lands in Description::no_rope, so the two entry points agree.
 #pragma once
 
 #include "core/gguf_reader.hpp"
@@ -23,11 +22,11 @@ namespace vegajet::blueprint {
 constexpr uint32_t kFlintPreTokenizerCount = 3;
 extern const char* const kFlintPreTokenizer[kFlintPreTokenizerCount];  // in llama.cpp order
 
-// Per-layer RoPE gate: false = the layer builds Q and K without RoPE (llama.cpp llama_hparams::has_rope).
-// Derived exactly as llama.cpp derives it: every layer starts with RoPE enabled and flint.attention.rope_pattern
-// (one 0/1 entry per layer) clears it; the key is optional and absent means "RoPE on every layer". Description
-// has no slot for a second per-layer mask, so it is returned beside the description - the same vector
-// describe_flint() validated, empty when the key is absent.
+// Per-layer RoPE gate: false = the layer builds Q and K without RoPE (llama.cpp llama_hparams::has_rope), i.e. the
+// inversion of Description::no_rope. Derived exactly as llama.cpp derives it: every layer starts with RoPE enabled
+// and flint.attention.rope_pattern (one 0/1 entry per layer) clears it; the key is optional and absent means "RoPE on
+// every layer". describe_flint() already fills Description::no_rope with this mask, so this is only needed when the
+// bool form is wanted (it validates the key the same way).
 bool flint_no_rope(const GgufFile& f, std::vector<bool>& no_rope, std::string* why);
 
 // Fills dims / mixer / ffn / sliding / tensor map from the GGUF's own keys (no number is hard-coded and a

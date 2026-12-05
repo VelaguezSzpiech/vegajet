@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "models/model_blueprints.hpp"
 
+#include "core/flint_blueprint.hpp"
+
 #include <algorithm>
 #include <set>
 
@@ -68,6 +70,7 @@ bool common(const GgufFile& f, Description& d, std::string* err) {
     d.dims.expert_norm = opt(f, "expert_weights_norm", 0);
     double ws = 0.0;
     d.dims.expert_scale = f.get_f64(d.arch + ".expert_weights_scale", ws) ? static_cast<float>(ws) : 0.0f;
+    read_rope(f, d);
     return true;
 }
 
@@ -209,16 +212,27 @@ bool heads_per_layer(const GgufFile& f, Description& d, std::string* err) {
 uint32_t heads_at(const Description& d, uint32_t L) { return d.q_heads.empty() ? d.dims.n_q_heads : d.q_heads[L]; }
 
 // Bool-per-layer key ("attention.sliding_window_pattern", "attention.indexer.types"); `required` turns a missing key
-// into an error, otherwise it reads as all-false.
+// into an error, otherwise it reads as missing (all-false).
+//
+// The real headers store these as GGUF bool arrays (element type 7). They are read through read_int_array, which
+// expands every element of an integer array from the file: the retained numeric view (GgufValue::arr_num) only
+// carries the first kMaxRetainedArray elements of a long array and is not the exact path the reader guarantees, so a
+// mask read from it silently degrades to a run of zeros. read_int_array covers both encodings (bool and integer).
 bool layer_flags(const GgufFile& f, const Description& d, const char* key, bool required, std::vector<bool>& out,
                  std::string* err) {
     out.clear();
-    const GgufValue* a = arch_array(f, key, d.dims.n_layers);
-    if (!a) {
+    std::vector<int64_t> v;
+    if (!f.read_int_array(d.arch + "." + key, v)) {
         if (required) { if (err) *err = d.arch + ": needs " + key + " (one entry per layer)"; return false; }
         return true;
     }
-    for (uint32_t L = 0; L < d.dims.n_layers; ++L) out.push_back(a->arr_num[L] != 0.0);
+    if (v.size() < d.dims.n_layers) {
+        if (err)
+            *err = d.arch + "." + key + " has " + std::to_string(v.size()) + " entries for " +
+                   std::to_string(d.dims.n_layers) + " layers";
+        return false;
+    }
+    for (uint32_t L = 0; L < d.dims.n_layers; ++L) out.push_back(v[L] != 0);
     return true;
 }
 
@@ -423,6 +437,15 @@ bool describe_qwen4exp(const GgufFile& f, Description& d, std::string* err) {
     d.notes.push_back("QSA indexer (" + std::to_string(D.idx_heads) + " heads x " + std::to_string(D.idx_dim) +
                       ", top-" + std::to_string(D.idx_top_k) + ") on " + std::to_string(d.count(Mixer::Gqa)) +
                       " attention layers");
+    // The real file also carries an mRoPE section table (rope.dimension_sections); this engine rotates from one
+    // position id, so only the 1-D table is built.
+    std::vector<int64_t> sections;
+    if (f.read_int_array(d.arch + ".rope.dimension_sections", sections) && !sections.empty())
+        d.notes.push_back("mRoPE rope.dimension_sections stored (sections " + std::to_string(sections.size()) +
+                          "): the engine builds a single-position 1-D table");
+    if (D.rope_dims && D.head_dim && D.rope_dims < D.head_dim)
+        d.notes.push_back("partial rotary: " + std::to_string(D.rope_dims) + " of the " + std::to_string(D.head_dim) +
+                          "-dim key rotate");
     return true;
 }
 
@@ -528,6 +551,16 @@ bool describe_hy_v4_flash(const GgufFile& f, Description& d, std::string* err) {
     for (bool b : d.sliding) windowed += b;
     d.notes.push_back(std::to_string(windowed) + " of " + std::to_string(D.n_layers) + " MLA layers use a " +
                       std::to_string(D.swa_window) + "-token sliding window");
+    // The real file stores a second base for the sliding-window layers (rope.freq_base_swa); Dims carries one.
+    double swa_base = 0.0;
+    if (f.get_arch_f64("rope.freq_base_swa", swa_base) && static_cast<float>(swa_base) != D.rope_base)
+        d.notes.push_back("sliding-window layers rotate with rope.freq_base_swa " + std::to_string(swa_base) +
+                          " and full-attention layers with rope.freq_base " + std::to_string(double(D.rope_base)) +
+                          " (Dims carries one base: one theta table per base)");
+    // Dims::head_dim stays 0 here (the geometry is k_mla / v_head_dim), so the rotary width is compared with k_mla.
+    if (D.rope_dims && k_mla && D.rope_dims < k_mla)
+        d.notes.push_back("partial rotary: " + std::to_string(D.rope_dims) + " of the " + std::to_string(k_mla) +
+                          "-wide MLA key rotate (" + std::to_string(D.qk_rope) + " rope dims ride on kv_a)");
     if (!d.q_heads.empty()) d.notes.push_back("query heads vary per layer (largest " + std::to_string(D.n_q_heads) + ")");
     return true;
 }
@@ -594,16 +627,45 @@ bool describe_dense27(const GgufFile& f, Description& d, std::string* err) {
     return true;
 }
 
+// The registry holds the Description-only overload of describe_flint (the other one also returns the RoPE mask).
+bool describe_flint_registry(const GgufFile& f, Description& d, std::string* err) {
+    return describe_flint(f, d, err);
+}
+
 } // namespace
+
+void read_rope(const GgufFile& f, Description& d) {
+    Dims& D = d.dims;
+    double v = 0.0;
+    uint64_t u = 0;
+    d.no_rope.clear();
+    if (f.get_arch_f64("rope.freq_base", v) && v > 0.0) D.rope_base = static_cast<float>(v);
+    if (f.get_arch_u64("rope.dimension_count", u) && u <= UINT32_MAX) D.rope_dims = static_cast<uint32_t>(u);
+    f.get_str(d.arch + ".rope.scaling.type", D.rope_scaling_type);
+    if (f.get_arch_f64("rope.scaling.factor", v) && v > 0.0) D.rope_scale = static_cast<float>(v);
+    if (f.get_arch_u64("rope.scaling.original_context_length", u) && u <= UINT32_MAX)
+        D.rope_orig_ctx = static_cast<uint32_t>(u);
+    if (f.get_arch_f64("rope.scaling.attn_factor", v)) D.rope_attn_factor = static_cast<float>(v);
+    if (f.get_arch_f64("rope.scaling.yarn_beta_fast", v)) D.yarn_beta_fast = static_cast<float>(v);
+    if (f.get_arch_f64("rope.scaling.yarn_beta_slow", v)) D.yarn_beta_slow = static_cast<float>(v);
+    if (f.get_arch_f64("rope.scaling.yarn_ext_factor", v)) D.yarn_ext_factor = static_cast<float>(v);
+    if (f.get_arch_f64("rope.scaling.yarn_attn_factor", v)) D.yarn_attn_factor = static_cast<float>(v);
+    // llama.cpp starts every layer with RoPE enabled and lets a 0 in attention.rope_pattern clear one (has_rope).
+    // A mask shorter than the stack is ignored here: flint, which needs it validated, reads it itself.
+    std::vector<int64_t> pattern;
+    if (f.read_int_array(d.arch + ".attention.rope_pattern", pattern) && pattern.size() >= D.n_layers)
+        for (uint32_t L = 0; L < D.n_layers; ++L) d.no_rope.push_back(pattern[L] == 0 ? 1 : 0);
+}
 
 const std::vector<Blueprint>& blueprints() {
     // Accepted general.architecture values. qwen3next / qwen3 / qwen3moe are llama.cpp names; qwen4exp and
-    // hy_v4_flash were read from the headers of the real Qwen3.8-Flash-Next and HY4-Flash GGUFs. The deepseek and
-    // dflash entries exist only to refuse by name with the reason.
+    // hy_v4_flash were read from the headers of the real Qwen3.8-Flash-Next and HY4-Flash GGUFs; flint is
+    // core/flint_blueprint.cpp. The deepseek and dflash entries exist only to refuse by name with the reason.
     static const std::vector<Blueprint> all = {
         {"qwen3.8-flash-next", {"qwen3next", "qwen38next"}, describe_flash_next},
         {"qwen4exp", {"qwen4exp"}, describe_qwen4exp},
         {"hy4-flash", {"hy_v4_flash"}, describe_hy_v4_flash},
+        {"flint", {"flint"}, describe_flint_registry},
         {"qwen3.8-27b", {"qwen3", "qwen38"}, describe_dense27},
         {"qwen3-moe", {"qwen3moe"}, describe_qwen3moe},
         {"deepseek (refused)", {"deepseek2", "deepseek3", "deepseek4", "deepseek41", "deepseek_v4"}, describe_deepseek_refused},

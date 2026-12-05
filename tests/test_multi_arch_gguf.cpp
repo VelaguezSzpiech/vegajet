@@ -131,6 +131,10 @@ void flint_header() {
     std::vector<bool> no_rope;
     check(flint_no_rope(f, no_rope, &err), "flint: flint_no_rope", err);
     check(no_rope == kWantNoRope, "flint: per-layer no-RoPE mask from attention.rope_pattern");
+    check(d.no_rope == std::vector<uint8_t>(kWantNoRope.begin(), kWantNoRope.end()),
+          "flint: the same mask is carried in Description::no_rope");
+    check(d.dims.rope_base == 10000.0f && d.dims.rope_dims == 0 && d.dims.rope_scaling_type.empty(),
+          "flint: RoPE metadata defaults with no rope.* scaling keys");
     check(d.tables.empty() && d.table_layers.empty() && d.engram.token_map.empty(),
           "flint: no host-resident n-gram table");
     for (const auto& n : d.notes) std::printf("   note: %s\n", n.c_str());
@@ -264,6 +268,8 @@ void flint_bool_masks() {
     std::string err;
     check(describe(f, d, &err, &kFlintBinding), "flint: describes from bool-array masks", err);
     check(d.sliding == kWantSwa, "flint: sliding mask read from a bool array");
+    check(d.no_rope == std::vector<uint8_t>(kWantNoRope.begin(), kWantNoRope.end()),
+          "flint: Description::no_rope read from a bool array");
     std::vector<bool> no_rope;
     check(flint_no_rope(f, no_rope, &err) && no_rope == kWantNoRope, "flint: no-RoPE mask read from a bool array");
     std::remove(p.c_str());

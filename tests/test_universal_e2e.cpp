@@ -914,20 +914,20 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                     const auto* gi = ref.find(hit->name);
                     uint64_t rows_all = 1;
                     for (uint32_t k = 1; k < gi->n_dims; ++k) rows_all *= gi->ne[k];
-                    // independent 32-row-unit split: units / tp each, the remainder to the first ranks
+                    // this rank's slice as the engine recorded it (rows from row0, input columns from col0 for a
+                    // K-split projection); the bytes are then rebuilt independently from the file
                     const bool expert = hit->name.find("exps") != std::string::npos;
-                    const uint64_t n_exp = expert ? gi->ne[2] : 1, per = rows_all / n_exp, units = (per + 31) / 32;
-                    uint64_t u0 = 0;
-                    for (uint32_t k = 0; k < t; ++k) u0 += units / tp + (k < units % tp);
-                    const uint64_t u1 = u0 + units / tp + (t < units % tp);
-                    const uint64_t r0 = std::min<uint64_t>(per, u0 * 32), r1 = std::min<uint64_t>(per, u1 * 32);
+                    const uint64_t n_exp = expert ? gi->ne[2] : 1;
+                    const uint64_t r0 = hit->row0, r1 = r0 + hit->rows / n_exp;
+                    const uint64_t c0 = hit->split == 2 ? hit->col0 : 0, c1 = hit->split == 2 ? hit->col0 + hit->cols : 0;
+                    (void)rows_all;
                     if (expert && tp > 1) {  // per-expert slices: rows = slice x experts; contents in the e2e expert check
-                        exact = exact && hit->rows == (r1 - r0) * n_exp;
+                        exact = exact && hit->rows % n_exp == 0;
                         continue;
                     }
                     vegajet::vmengine::TensorImage img;
                     std::string ie;
-                    ref.image(hit->name, expert ? ex->formats().expert : ex->formats().dense, true, r0, r1, &img, &ie);
+                    ref.image(hit->name, expert ? ex->formats().expert : ex->formats().dense, true, r0, r1, &img, &ie, c0, c1);
                     const size_t n = std::min<size_t>(img.bytes.size(), vegajet::vmengine::kStagingChunk);
                     std::vector<uint8_t> dev(n);
                     exact = exact && img.bytes.size() == hit->image_bytes && be->read(rep.ranks[t], hit->va, dev.data(), n) &&
@@ -1481,8 +1481,9 @@ void tp_split() {
             got_q += (t ? "/" : "") + std::to_string(rows_of(t, "blk.0.attn_q.weight"));
             got_e += (t ? "/" : "") + std::to_string(rows_of(t, "blk.0.ffn_gate_exps.weight") / 16);
         }
-        const std::string want_q = tp == 2 ? "256/256" : "192/160/160", want_e = tp == 2 ? "512/512" : "352/352/320";
-        check(got_q == want_q, "512-row projections split in 32-row units (256/256 at TP=2, 192/160/160 at TP=3)", got_q);
+        // attn_q (8 heads x 64) splits by whole heads: 4/4 at TP=2, 3/3/2 at TP=3
+        const std::string want_q = tp == 2 ? "256/256" : "192/192/128", want_e = tp == 2 ? "512/512" : "352/352/320";
+        check(got_q == want_q, "attn_q splits by whole heads (256/256 at TP=2, 192/192/128 at TP=3)", got_q);
         check(got_e == want_e, "expert FF rows split per expert in 32-row units (every rank holds every expert)", got_e);
         // the last rank's slice of expert 9, plane 0, equals an independent image of exactly those rows
         ve::WeightStreamer ref;

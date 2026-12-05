@@ -239,15 +239,17 @@ __device__ void flash_gqa(const VjVmFlashDesc& f,const AttnMaskDesc* mk,uint32_t
     // head_dim above the accumulator bound got a silently zeroed attention result. kv_heads > q_heads made
     // the quotient below zero (divide by zero), and the declared gqa_group is now honoured rather than
     // silently recomputed.
-    const bool geom = f.q_heads!=0u && f.kv_heads!=0u && f.head_dim!=0u && f.kv_heads<=f.q_heads &&
-                      f.q_heads%f.kv_heads==0u && ng!=0u && ng<=kFlashAccs &&
-                      (f.gqa_group==0u || f.gqa_group==f.q_heads/f.kv_heads);
+    // TP: a rank holds query heads [q0, q0 + q_heads) and the KV heads covering them; reserved = q0 - kv0 * group
+    // (its first query head's offset inside its first KV group), so a KV head on a rank boundary is replicated
+    // instead of the split being refused (24q / 2kv at TP=3). Without TP, reserved = 0 and gqa_group = q / kv.
+    const uint32_t gq=f.gqa_group?f.gqa_group:(f.kv_heads?f.q_heads/f.kv_heads:0u);
+    const bool geom = f.q_heads!=0u && f.kv_heads!=0u && f.head_dim!=0u && gq!=0u && ng!=0u && ng<=kFlashAccs &&
+                      (f.reserved+f.q_heads-1u)/gq<f.kv_heads && (f.gqa_group!=0u || f.q_heads%f.kv_heads==0u);
     if(!geom){if(tid==0u)unknown(status,tid);return;}
     if(h>=f.q_heads)return;
     const auto* q=reinterpret_cast<const float*>(f.q)+static_cast<uint64_t>(h)*f.head_dim;
     const auto* table=reinterpret_cast<const uint32_t*>(f.page_table);
-    const uint32_t group=f.gqa_group?f.gqa_group:f.q_heads/f.kv_heads;
-    const uint32_t kh=h/group, groups=f.page_tokens*f.kv_heads*f.head_dim;
+    const uint32_t kh=(h+f.reserved)/gq, groups=f.page_tokens*f.kv_heads*f.head_dim;
     float acc[kFlashAccs]={0,0,0,0};
     // Attention sinks (mk->sinks): one extra logit per head that only joins the softmax denominator, so the
     // running max starts at it with weight 1. Sliding window: keys before window_start are not visible. Indexer
