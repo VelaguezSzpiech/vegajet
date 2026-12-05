@@ -64,6 +64,15 @@ VegaJet: AGPL-3.0-only, ROCm-free inference engine for AMD gfx906 (MI50/MI60/Rad
   Qwen4 GDN recurrence split over rows (8 workgroups per head, state in VGPRs, separate norm kernel): two tries,
   output differs from the one-workgroup-per-head kernel from token 0 even with the same sequential FMA chains, and
   MTP K=1 was slower (110.5 vs 116.1 tok/s); plain decode gained only ~5 %.
+- **Rig: card 0c is excluded from GPU runs** (`VJ_GPU_DEVICES=1,2`, TP=2 on 45 + 48) until it is moved to another
+  slot. Under sustained load 0c snaps to its lowest DPM state (925/350/309 MHz, ~730 mV) at 99 % busy, 16-160 s into
+  load; the SMU throttle_status word is 0x0 at the snap, RAS stays 0, and it did not change with voltage
+  (990 / 1025 mV), memory clock (1080 / 1140 MHz), power cap (125 / 175 / 200 W), shader clock cap (1606 MHz) or a
+  new PSU. 48 has a byte-identical pp_table and identical PCIe state and never snaps.
+- Dead end: fusing the hyper-connection rms + q8 (`hc_rmsq`) into the `hc_down` GEMV. Every workgroup must redo the
+  rms and quantization of the 8192-wide row; as plain loads it cost 15 % at m = 1 (73.7 vs 86.9 tok/s, bit-identical),
+  and LDS staging of the row exceeds the 48-VGPR stream limit. Removing a dispatch only pays when the work it
+  absorbs is not replicated per workgroup.
 
 ## Never
 - Push to `main`, force-push shared branches, delete others' branches.

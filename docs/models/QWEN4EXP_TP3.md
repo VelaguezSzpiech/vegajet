@@ -106,3 +106,25 @@ CPF). Compaction may migrate mlock()ed pages unless `vm.compact_unevictable_allo
 kernarg ring) makes the driver evict the queues. One further fault (card 0 only, first dispatch, no page migrations
 in that window) happened after the change, so it is not the only trigger: `VEGAJET_VA_LOG` now records every runtime
 VA reservation so the next fault address can be attributed to a buffer.
+
+## TP=2 (two cards, `VJ_Q4_TP=1 VJ_GPU_DEVICES=1,2`, measured)
+
+The same tensor-parallel trunk runs on two ranks: GDN K groups 8/8 (V heads 16/16), Q heads 8/8 (one KV head each),
+expert and shared FF rows 256/256, LM-head vocab halves, PLE table rows halved (10.13 GiB per rank). Per rank
+the arena is the rank's share of trunk + head + caches + PLE + 1.75 GiB (about 30 GiB on a 32 GiB MI50).
+
+Warm in-process sweep on two MI50 (200 W cap), chat_code prompt, 128 generated tokens, Q8_K_XL:
+
+| mode | tok/s TP=2 | tok/s TP=3 (same build family) |
+|---|---|---|
+| plain | 85.4-86.7 | ~88 |
+| MTP K=1 | 111.8-112.7 | ~116 |
+| MTP K=2 | 112.6 | ~112 |
+| MTP K=3 | 97.6 | ~96 |
+
+Every run token-identical to the plain run. Decode at this size is bound by the chain of ~22 dependent dispatches
+per layer (about 290 us per layer), not by per-rank weight bytes, so the third card adds only ~2-4 %.
+
+Kernel variant mask `VJ_Q4_VAR` (`--sweep K:V`): bit 0 selects the LDS-staged `vj_q4x_hc_down` (activation row
+staged once per workgroup, MUBUF weight loads, 4 iterations in flight per lane; bit-identical). Measured +0.3 to
++0.6 % (3 of 4 alternating pairs), default on.

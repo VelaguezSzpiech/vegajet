@@ -107,13 +107,19 @@ public:
         // arena: weights of this card + caches + scratch; sized after the split below
         plan_split();
         double gib = 0;
-        for (double b : gpu_bytes_) gib = std::max(gib, b / (1024.0 * 1024 * 1024));
-        gib = std::ceil(gib + 1.5);
-        if (plevram_) {  // + this rank's third of the PLE table
+        if (tp3_) {  // TP: every rank holds 1/n of the trunk, head and caches (+ MTP block, scratch: margin below)
+            for (double b : gpu_bytes_) gib += b / (1024.0 * 1024 * 1024);
+            gib /= n_gpu_;
+        } else {
+            for (double b : gpu_bytes_) gib = std::max(gib, b / (1024.0 * 1024 * 1024));
+        }
+        double ple = 0;
+        if (plevram_) {  // + this rank's share of the PLE table
             TensorView pv;
             if (ref_.tensor_view("per_layer_token_embd.weight", pv))
-                gib += std::ceil(double(pv.row_bytes) * double(pv.rows) / 3.0 / 1073741824.0 + 0.5);
+                ple = double(pv.row_bytes) * double(pv.rows) / double(n_gpu_) / 1073741824.0;
         }
+        gib = tp3_ ? std::ceil(gib + ple + 1.75) : std::ceil(gib + 1.5) + (ple > 0 ? std::ceil(ple + 0.5) : 0.0);
         if (!rt_.init(gib, 64, &err)) die("KFD init: " + err);
         if (static_cast<int>(rt_.num_gpus()) < n_gpu_) die("fewer GPUs than planned");
         for (int g = 0; g < n_gpu_; ++g) {
@@ -124,7 +130,7 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "vj_q4x_moe_a", "vj_q4x_moe_b", "vj_q4x_draft_embed", "vj_q4x_tp_ar", "vj_q4x_ple_gather", "vj_q4x_gdn_step2", "vj_q4x_super_x", "vj_q4x_super_y", "vj_q4x_super_m", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_down_ref", "vj_q4x_hc_post", "vj_q4x_moe_a", "vj_q4x_moe_b", "vj_q4x_draft_embed", "vj_q4x_tp_ar", "vj_q4x_ple_gather", "vj_q4x_gdn_step2", "vj_q4x_super_x", "vj_q4x_super_y", "vj_q4x_super_m", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
@@ -149,6 +155,7 @@ public:
     int64_t n_past() const { return static_cast<int64_t>(toks_.size()); }
     bool has_mtp() const { return has_mtp_; }
     void set_trace(bool on) { trace_ = on; }
+    void set_var(uint32_t v) { var_ = v; }
     const std::vector<std::pair<std::string, std::vector<float>>>& trace_points() const { return tp_; }
     int n_gpu() const { return n_gpu_; }
 
@@ -907,6 +914,8 @@ private:
         return pquant_ && !fused_ && (w.q8 || w.kq) && K % 32 == 0 && uint64_t(rows) * K <= 128u * 1024u;
     }
     bool moefuse_ = !(std::getenv("VJ_Q4_MOEFUSE") && std::string(std::getenv("VJ_Q4_MOEFUSE")) == "0");
+    // VJ_Q4_VAR: kernel-variant mask for in-process A/B (--sweep K:V); bit 0 = LDS-staged vj_q4x_hc_down (m == 1)
+    uint32_t var_ = std::getenv("VJ_Q4_VAR") ? uint32_t(std::strtoul(std::getenv("VJ_Q4_VAR"), nullptr, 0)) : 1u;
     uint32_t moe_b_wgs_ = std::getenv("VJ_Q4_MOE_WGS") ? uint32_t(std::atoi(std::getenv("VJ_Q4_MOE_WGS"))) : 240u;
     bool moe_fusable(const LayerW& l, uint32_t m) const {
         const uint32_t E = hp_.n_embd;
@@ -1038,7 +1047,7 @@ private:
         HcRmsqKA a{res, norm.va, s.xn, s.xq, s.xd, E, H, hp_.eps, 0};
         launch(g, "vj_q4x_hc_rmsq", D / 256, m, 256, a);
         HcDownKA d{s.xq, s.xd, down.va, down.wd, li, D, down.rows, nsilu, m, 1.0f / float(H), 0};
-        launch(g, "vj_q4x_hc_down", (down.rows + 3) / 4, 1, 256, d);
+        launch(g, (var_ & 1u) ? "vj_q4x_hc_down" : "vj_q4x_hc_down_ref", (down.rows + 3) / 4, 1, 256, d);
         HcPostKA b{li, upw.va, upw.wd, s.xn, out, E, down.rows, upw.cols, m};
         launch(g, "vj_q4x_hc_post", E / 4, 1, 256, b);
     }
@@ -1260,7 +1269,7 @@ private:
     std::vector<uint64_t> sprof_slots_;                // per rank: stamp slots used
     static uint32_t super_op(const char* k) {
         static const std::pair<const char*, uint32_t> ops[] = {
-            {"vj_q4x_hc_rmsq", 1}, {"vj_q4x_hc_down", 2}, {"vj_q4x_hc_post", 3}, {"vj_q4x_quant_q8", 4},
+            {"vj_q4x_hc_rmsq", 1}, {"vj_q4x_hc_down", 2}, {"vj_q4x_hc_down_ref", 2}, {"vj_q4x_hc_post", 3}, {"vj_q4x_quant_q8", 4},
             {"vj_q4x_gemv_q8", 5}, {"vj_q4x_gdn_conv", 6}, {"vj_q4x_gdn_step", 7}, {"vj_q4x_tp_ar", 8},
             {"vj_q4x_hc_combine", 9}, {"vj_q4x_moe_a", 10}, {"vj_q4x_moe_b", 11}, {"vj_q4x_swiglu", 12},
             {"vj_q4x_moe_combine", 13}};
@@ -1466,20 +1475,26 @@ public:
         }
     }
 private:
-    // TP shard plan for 3 ranks (rank 1 = slower card gets the smaller GDN / attention share)
+    // TP shard plan for 2 or 3 ranks (3 ranks: rank 1 = slower card gets the smaller GDN / attention share)
     void tp_plan() {
-        if (n_gpu_ != 3) die("VJ_Q4_TP=1 supports exactly 3 GPUs");
+        if (n_gpu_ != 2 && n_gpu_ != 3) die("VJ_Q4_TP=1 supports 2 or 3 GPUs (select them with VJ_GPU_DEVICES)");
         if (rt_.allreduce_transport() != kfd::AllReduceTransport::PeerBarP2P) die("VJ_Q4_TP=1 needs PEER_BAR_P2P");
         const uint32_t nk = uint32_t(hp_.ssm_groups), nv = uint32_t(hp_.ssm_dt_rank), nh = uint32_t(hp_.n_head);
         const uint32_t nkv = uint32_t(hp_.n_head_kv), ff = uint32_t(hp_.n_ff_exp), V = uint32_t(hp_.n_vocab);
         if (nk != 16 || nv != 32 || nh != 16 || nkv != 2 || ff != 512 || uint32_t(hp_.n_ff_shexp) != ff)
             die("VJ_Q4_TP=1 shard plan is written for 16 K / 32 V / 16 Q / 2 KV heads and FF 512");
-        const uint32_t kc[3] = {6, 5, 5}, hc[3] = {6, 5, 5}, fc[3] = {192, 160, 160};
-        const uint32_t vs = (V / 3 + 1023) / 1024 * 1024;
+        const uint32_t n = uint32_t(n_gpu_);
+        const uint32_t kc3[3] = {6, 5, 5}, hc3[3] = {6, 5, 5}, fc3[3] = {192, 160, 160};
+        const uint32_t kc2[2] = {8, 8}, hc2[2] = {8, 8}, fc2[2] = {256, 256};
+        const uint32_t* kc = n == 3 ? kc3 : kc2;
+        const uint32_t* hc = n == 3 ? hc3 : hc2;
+        const uint32_t* fc = n == 3 ? fc3 : fc2;
+        const uint32_t vs = (V / n + 1023) / 1024 * 1024;
         uint32_t k = 0, h = 0, f = 0;
         tpr_.clear(); dm_.clear(); vocab_off_.clear();
-        for (int r = 0; r < 3; ++r) {
-            TpRanks t{k, k + kc[r], h, h + hc[r], f, f + fc[r], std::min(V, uint32_t(r) * vs), r == 2 ? V : std::min(V, uint32_t(r + 1) * vs)};
+        for (int r = 0; r < int(n); ++r) {
+            TpRanks t{k, k + kc[r], h, h + hc[r], f, f + fc[r], std::min(V, uint32_t(r) * vs),
+                      r == int(n) - 1 ? V : std::min(V, uint32_t(r + 1) * vs)};
             k += kc[r]; h += hc[r]; f += fc[r];
             tpr_.push_back(t);
             Dims d;
@@ -2381,7 +2396,7 @@ int main(int argc, char** argv) {
             else if (a == "--no-dp4a") dp4a = false;  // v1 GEMV on the GGUF blocks (F32/F16/BF16/Q8_0 only)
             else if (a == "--threads") threads = std::atoi(next().c_str());
             else if (a == "--mtp") mtp_k = std::atoi(next().c_str());
-            else if (a == "--sweep") sweep_arg = next();  // K,K,... runs in one warm process (see below)
+            else if (a == "--sweep") sweep_arg = next();  // K[:V],... runs in one warm process (see below)
             else if (a == "--chunk") chunk_arg = std::atoi(next().c_str());  // prompt tokens per trunk pass
             else if (a == "--hbm-probe") hbm_probe = true;
             else if (a == "--tp-ar-test") tp_ar_test = true;
@@ -2411,30 +2426,34 @@ int main(int argc, char** argv) {
         if (mtp_k > 0 && !run.has_mtp()) die("--mtp: the model has no MTP block");
         if (mtp_k > 0 && check_ref) die("--check-ref runs plain decoding (drop --mtp)");
         const int MV = int(kMaxVerify);
-        // --sweep K,K,...: one run per MTP K (0 = plain) with the weights loaded once; the recurrent state is reset between
+        // --sweep K[:V],...: one run per MTP K (0 = plain; V = VJ_Q4_VAR kernel-variant mask for that run) with the weights
+        // loaded once; the recurrent state is reset between
         // runs and every run's tokens are compared with run 0 (token identity in the same process).
-        std::vector<int> sweep;
+        std::vector<std::pair<int, long>> sweep;  // (K, VJ_Q4_VAR mask or -1 = unchanged)
         if (!sweep_arg.empty()) {
             if (check_ref) die("--sweep runs without --check-ref");
             std::stringstream ss(sweep_arg);
             std::string it;
             while (std::getline(ss, it, ',')) {
-                const int kk = std::atoi(it.c_str());
+                const size_t c = it.find(':');
+                const int kk = std::atoi(it.substr(0, c).c_str());
+                const long vv = c == std::string::npos ? -1 : std::strtol(it.substr(c + 1).c_str(), nullptr, 0);
                 if (kk < 0 || kk + 1 > int(kMaxVerify)) die("--sweep: K must be 0..3");
                 if (kk > 0 && !run.has_mtp()) die("--sweep: the model has no MTP block");
-                sweep.push_back(kk);
+                sweep.emplace_back(kk, vv);
             }
             if (sweep.empty()) die("--sweep: empty list");
         } else {
-            sweep.push_back(mtp_k);
+            sweep.emplace_back(mtp_k, -1);
         }
         std::vector<int32_t> first_gen;
         const bool chain_dev = run.has_mtp() && run.draft_chain() &&
                                !(std::getenv("VJ_Q4_DRAFT_CHAIN") && std::string(std::getenv("VJ_Q4_DRAFT_CHAIN")) == "0");
         for (size_t si = 0; si < sweep.size(); ++si) {
-        mtp_k = sweep[si];
+        mtp_k = sweep[si].first;
+        if (sweep[si].second >= 0) run.set_var(uint32_t(sweep[si].second));
         if (si > 0) run.reset();
-        if (sweep.size() > 1) std::fprintf(stderr, "[q4sweep] run %zu: K=%d\n", si, mtp_k);
+        if (sweep.size() > 1) std::fprintf(stderr, "[q4sweep] run %zu: K=%d var=%ld\n", si, mtp_k, sweep[si].second);
 
         std::vector<int32_t> gen;
         std::vector<float> gen_val;
@@ -2591,8 +2610,8 @@ int main(int argc, char** argv) {
                 int fd = -1;
                 for (size_t i = 0; i < std::max(gen.size(), first_gen.size()); ++i)
                     if (i >= gen.size() || i >= first_gen.size() || gen[i] != first_gen[i]) { fd = int(i); break; }
-                std::fprintf(stderr, "[q4sweep] run %zu (K=%d) vs run 0: first_diff=%d %s\n", si, mtp_k, fd,
-                             fd < 0 ? "IDENTICAL" : "DIFF");
+                std::fprintf(stderr, "[q4sweep] run %zu (K=%d var=%ld) vs run 0: first_diff=%d %s\n", si, mtp_k,
+                             sweep[si].second, fd, fd < 0 ? "IDENTICAL" : "DIFF");
             }
         }
         }  // sweep

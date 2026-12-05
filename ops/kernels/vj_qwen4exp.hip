@@ -23,6 +23,28 @@ __device__ __forceinline__ uint16_t f2h(float f) {
 __device__ __forceinline__ float bf2f(uint32_t v16) { return __uint_as_float(v16 << 16); }
 __device__ __forceinline__ float sigm(float x) { return 1.0f / (1.0f + __expf(-x)); }
 __device__ __forceinline__ float silu(float x) { return x / (1.0f + __expf(-x)); }
+// Global (address space 1) view of a device pointer: loads become global_load (vmcnt only) instead of flat_load
+// (vmcnt + lgkmcnt), so the compiler can keep several weight loads in flight with partial s_waitcnt vmcnt(N).
+template <class T>
+__device__ __forceinline__ const __attribute__((address_space(1))) T* gp(const void* p) {
+    return (const __attribute__((address_space(1))) T*)(reinterpret_cast<uintptr_t>(p));
+}
+template <class T>
+__device__ __forceinline__ const __attribute__((address_space(1))) T* gp(uint64_t va) {
+    return (const __attribute__((address_space(1))) T*)(va);
+}
+// MUBUF resource for a wave-uniform base (readfirstlane'd): buffer loads take one 32-bit VGPR offset plus an immediate
+// offset, so batched loads share one address register.
+__device__ __forceinline__ __amdgpu_buffer_rsrc_t brsrc(uint64_t va) {
+    const uint32_t lo = __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(va));
+    const uint32_t hi = __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(va >> 32));
+    return __builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>((uint64_t(hi) << 32) | lo), static_cast<short>(0),
+                                             0x7FFFFFFF, 0x00027000);
+}
+__device__ __forceinline__ uint4 bld4(__amdgpu_buffer_rsrc_t r, uint32_t off) {
+    const auto v = __builtin_amdgcn_raw_buffer_load_b128(r, off, 0, 0);
+    return make_uint4(v[0], v[1], v[2], v[3]);
+}
 
 __device__ __forceinline__ float wave_sum(float v) {
     for (int d = 32; d > 0; d >>= 1) v += __shfl_xor(v, d, 64);
@@ -1050,7 +1072,63 @@ __device__ __forceinline__ void vj_q4x_hc_down_d(KAR k, uint32_t bx, uint32_t by
         default: hc_down_dot<4>(k, row, lr); break;
     }
 }
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_down(HcDownKA k) { vj_q4x_hc_down_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
+// Reference (pre-staging) dispatch of the same GEMV, kept for in-process A/B (VJ_Q4_VAR bit 0 = 0).
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_down_ref(HcDownKA k) {
+    vj_q4x_hc_down_d(k, blockIdx.x, blockIdx.y, gridDim.x);
+}
+// Standalone kernel, m == 1: the q8 activation row (D <= 8192) is staged in LDS once per workgroup and each lane issues
+// 4 iterations of weight loads (MUBUF, one offset VGPR) before consuming them, instead of one dependent global round
+// trip per iteration. Same per-lane accumulation order as hc_down_dot<1> (bit-identical). The super-kernel
+// interpreters keep vj_q4x_hc_down_d (no register headroom there).
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_down(HcDownKA k) {
+    __shared__ uint4 sx[512];
+    __shared__ float sxd[256];
+    const uint32_t D = k.D;
+    if (k.m != 1 || D > 8192u || (D & 1023u) != 0u) {
+        vj_q4x_hc_down_d(k, blockIdx.x, blockIdx.y, gridDim.x);
+        return;
+    }
+    const uint32_t tid = threadIdx.x, n16 = D >> 4, nb = D >> 5;
+    {
+        const auto x4 = gp<uint4>(k.xq);
+        const auto xd = gp<float>(k.xd);
+        for (uint32_t i = tid; i < n16; i += 256u) sx[i] = x4[i];
+        for (uint32_t i = tid; i < nb; i += 256u) sxd[i] = xd[i];
+    }
+    __syncthreads();
+    const uint32_t row = blockIdx.x * 4u + (tid >> 6), lr = tid & 63u;
+    if (row >= k.rows) return;
+    const __amdgpu_buffer_rsrc_t rw = brsrc(k.wq + uint64_t(row) * D), rd = brsrc(k.wd + uint64_t(row) * nb * 2u);
+    float acc = 0.0f;
+    for (uint32_t i0 = lr; i0 < n16; i0 += 256u) {  // n16 % 256 == 0: 4 full iterations per batch
+        uint4 w[4];
+        uint16_t wb[4];
+        const uint32_t o16 = i0 * 16u, oh = (i0 >> 1) * 2u;
+#pragma unroll
+        for (uint32_t u = 0; u < 4u; ++u) {
+            w[u] = bld4(rw, o16 + 1024u * u);
+            wb[u] = __builtin_amdgcn_raw_buffer_load_b16(rd, oh + 64u * u, 0, 0);
+        }
+        __builtin_amdgcn_sched_barrier(0);  // keep the 8 loads in flight together
+#pragma unroll
+        for (uint32_t u = 0; u < 4u; ++u) {
+            const uint32_t i = i0 + 64u * u;
+            _Float16 wh;
+            __builtin_memcpy(&wh, &wb[u], 2);
+            const float ws = static_cast<float>(wh);
+            const uint4 x = sx[i];
+            const int32_t dp = sdot4(w[u].w, x.w, sdot4(w[u].z, x.z, sdot4(w[u].y, x.y, sdot4(w[u].x, x.x, 0))));
+            acc = fmaf(ws * sxd[i >> 1], static_cast<float>(dp), acc);
+        }
+    }
+    for (uint32_t o = 32; o > 0; o >>= 1) acc += __shfl_xor(acc, int(o), 64);
+    if (lr == 0) {
+        float v = acc * k.scale;
+        v = v * 1.0f;
+        if (row < k.nsilu) v = silu(v);
+        reinterpret_cast<float*>(k.li)[row] = v;
+    }
+}
 
 // vj_q4x_hc_post: q8 quantization of li[:, 0:K] (in LDS) + up GEMV (planar VJ_Q8_DP4A, 16 lanes per row as
 // vj_q4x_gemv_q8 picks for K = 256) for the 4 stream rows of 4 channels + hc_mix_out epilogue. The weight row and
