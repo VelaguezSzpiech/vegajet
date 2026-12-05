@@ -264,3 +264,7 @@ vj_q4x_moe_b tiled
 vj_q4x_tp_ar tiled
 vj_q4x_ple_gather tiled
 vj_q4x_bar_probe tiled
+vj_q4x_gdn_step2 tiled
+vj_q4x_super_x tiled
+vj_q4x_super_y tiled
+vj_q4x_super_m tiled

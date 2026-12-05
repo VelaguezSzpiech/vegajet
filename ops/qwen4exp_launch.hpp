@@ -60,6 +60,16 @@ struct MoeBKA {
 };
 // vj_q4x_tp_ar: tx[r] = peer r's RX bank for this rank, rx[r] = this rank's RX bank written by r, pfl/lfl flags
 struct TpArKA { uint64_t x, out, tx[4], rx[4], pfl[4], lfl[4]; uint32_t n, m, epoch, rank, nranks, pad; };
+// persistent super-kernels (vj_q4x_super_gdn / _moe): one recorded dispatch = one 256 B step
+struct SuperStep { uint32_t op, gx, gy, pad; uint8_t ka[240]; };
+static_assert(sizeof(SuperStep) == 256, "SuperStep layout");
+struct SuperKA {
+    uint64_t steps, bar, bar_base;
+    uint32_t nsteps, wgs, epoch_base, pad;
+    uint64_t prof;  // VJ_Q4_SUPER_PROF: this launch's nsteps + 1 stamp slots (step starts, kernel end); 0 = off
+};
+constexpr uint64_t kSuperProfCap = 1ull << 22;  // stamp slots per rank
+constexpr uint64_t kSuperArSlotBytes = 2ull * 1048576ull;  // = kfd::kArSlotBytes (ping-pong AllReduce bank)
 struct BarProbeKA { uint64_t bar, sink; uint32_t n, wgs, base, sleep; };  // vj_q4x_bar_probe
 struct PleGatherKA { uint64_t table, rows, out; uint32_t row_lo, row_hi, dim, heads; };  // vj_q4x_ple_gather
 struct RouterKA { uint64_t logits, ids, weights; uint32_t n_expert, n_used; };  // grid = tokens

@@ -20,6 +20,7 @@
 #include <dirent.h>
 #include <elf.h>
 #include <errno.h>
+#include <atomic>
 #include <fcntl.h>
 #include <linux/kfd_ioctl.h>
 #include <sys/ioctl.h>
@@ -351,6 +352,16 @@ uint64_t Device::reserve_va(uint64_t size, uint64_t align) {
     const uint64_t addr = align_up(va_cursor_, align);
     if (addr + size > va_limit_) return 0;
     va_cursor_ = addr + size;
+    // VEGAJET_VA_LOG=<path>: every runtime VA reservation (attribute GPU VM faults in dmesg to a buffer by size)
+    static const char* va_log = std::getenv("VEGAJET_VA_LOG");
+    if (va_log && va_log[0]) {
+        if (FILE* fp = std::fopen(va_log, "a")) {
+            std::fprintf(fp, "pid %d va 0x%llx .. 0x%llx size %llu align 0x%llx\n", static_cast<int>(getpid()),
+                         static_cast<unsigned long long>(addr), static_cast<unsigned long long>(addr + size),
+                         static_cast<unsigned long long>(size), static_cast<unsigned long long>(align));
+            std::fclose(fp);
+        }
+    }
     return addr;
 }
 
@@ -679,12 +690,24 @@ bool Device::alloc_vram(size_t gpu_idx, uint64_t size, uint32_t extra_flags, Kfd
     return true;
 }
 
+namespace {
+// GPU-mapped host pages must stay resident: an unlocked page can be swapped, and the KFD then evicts the queues.
+// A failed mlock (RLIMIT_MEMLOCK) is reported once instead of being ignored.
+void mlock_or_warn(void* p, size_t bytes) {
+    if (mlock(p, bytes) == 0) return;
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true))
+        std::fprintf(stderr, "[vegajet::kfd] WARNING: mlock(%zu B) failed (errno %d): raise RLIMIT_MEMLOCK; GPU-mapped host "
+                             "memory may be swapped\n", bytes, errno);
+}
+} // namespace
+
 bool Device::alloc_userptr_pinned(uint64_t size, KfdBuffer& out, bool map_all_gpus) {
     size = align_up(size, 4096ULL);
     void* host_mem = nullptr;
     if (posix_memalign(&host_mem, 4096, size) != 0 || !host_mem) return false;
     std::memset(host_mem, 0, size);
-    (void) mlock(host_mem, size);
+    mlock_or_warn(host_mem, size);
 
     const uint64_t va = reserve_va(size, 4096ULL);
     if (!va) { munlock(host_mem, size); std::free(host_mem); return false; }
@@ -787,7 +810,7 @@ bool Device::create_aql_queue(size_t gpu_idx) {
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (p == MAP_FAILED) return false;
         std::memset(p, 0, bytes);
-        (void) mlock(p, bytes);
+        mlock_or_warn(p, bytes);
         kfd_ioctl_alloc_memory_of_gpu_args args{};
         args.va_addr     = va;
         args.size        = bytes;
@@ -957,7 +980,7 @@ bool Device::create_sdma_queue(size_t gpu_idx) {
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (p == MAP_FAILED) return false;
         std::memset(p, 0, bytes);
-        (void) mlock(p, bytes);
+        mlock_or_warn(p, bytes);
         kfd_ioctl_alloc_memory_of_gpu_args args{};
         args.va_addr     = va;
         args.size        = bytes;

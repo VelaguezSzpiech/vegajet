@@ -23,6 +23,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <array>
+#include <tuple>
 #include <map>
 #include <numeric>
 #include <sstream>
@@ -122,13 +124,14 @@ public:
             for (const char* n : {"vj_q4x_gemv", "vj_q4x_rms_groups", "vj_q4x_scale_silu", "vj_q4x_hc_mix_out",
                                   "vj_q4x_hc_combine", "vj_q4x_gdn_conv", "vj_q4x_gdn_step", "vj_q4x_attn_prep",
                                   "vj_q4x_attn", "vj_q4x_moe_router", "vj_q4x_swiglu", "vj_q4x_moe_combine",
-                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "vj_q4x_moe_a", "vj_q4x_moe_b", "vj_q4x_tp_ar", "vj_q4x_ple_gather", "kfd_memcpy_u32"}) {
+                                  "vj_q4x_ple_post", "vj_q4x_argmax", "vj_q4x_quant_q8", "vj_q4x_gemv_q8", "vj_q4x_gemv_q4k", "vj_q4x_gemv_q5k", "vj_q4x_gemv_q6k", "vj_q4x_gemv_iq4nl", "vj_gemv_q8_fused", "vj_q4x_stamp", "vj_q4x_bw_read", "vj_q4x_argmax_part", "vj_q4x_argmax_reduce", "vj_q4x_hc_rmsq", "vj_q4x_hc_down", "vj_q4x_hc_post", "vj_q4x_moe_a", "vj_q4x_moe_b", "vj_q4x_tp_ar", "vj_q4x_ple_gather", "vj_q4x_gdn_step2", "vj_q4x_super_x", "vj_q4x_super_y", "vj_q4x_super_m", "kfd_memcpy_u32"}) {
                 const kfd::LoadedKernel* k = rt_.get_kernel(g, n);
                 if (!k) die(std::string("kernel missing: ") + n);
                 kern_[g][n] = k;
             }
         }
         upload_all();
+        super_build();
     }
 
     struct Pick { int32_t id; float val; };
@@ -486,6 +489,8 @@ private:
                       0, 0, 0, uint32_t(hp_.n_ff_exp), uint32_t(hp_.n_ff_shexp), false};
         if (tp3_) {
             tp_plan();
+            // PLE table first: it is still in the page cache here; the trunk upload would evict it
+            if (plevram_) ple_vram_load();
             LT_.assign(size_t(n_gpu_), std::vector<LayerW>(size_t(hp_.n_layer)));
             for (int il = 0; il < hp_.n_layer; ++il) {
                 for (int g = 0; g < n_gpu_; ++g) tp_load_layer(il, g);
@@ -607,8 +612,7 @@ private:
                 }
             }
         }
-        if (plevram_) ple_vram_load();
-        else if (pageout_) {  // background readahead of the PLE n-gram table into the page cache
+        if (!plevram_ && pageout_) {  // background readahead of the PLE n-gram table into the page cache
             TensorView pv;
             if (ref_.tensor_view("per_layer_token_embd.weight", pv) && pv.data) {
                 const uint64_t a = reinterpret_cast<uint64_t>(pv.data) & ~uint64_t(4095);
@@ -623,6 +627,11 @@ private:
     // ---- dispatch helpers ---------------------------------------------------------------------------------------
     template <class KA>
     void launch(int g, const char* k, uint32_t gx, uint32_t gy, uint32_t bx, const KA& ka, uint32_t lds = 0) {
+        if (rec_mode_) {  // VJ_Q4_SUPER recording: capture the segment's dispatches, enqueue nothing
+            if (rec_on_) record_step(k, gx, gy, bx, &ka, sizeof(ka));
+            return;
+        }
+        if (skip_) return;  // inside a segment a super-kernel already covers
         const auto t0 = std::chrono::steady_clock::now();
         tl_pre(g);
         const auto kit = kern_[g].find(k);
@@ -1173,13 +1182,17 @@ private:
     // AllReduce m rows of n floats at buf (in place) across all ranks; every rank must issue the same calls in order
     void tp_ar(int g, uint64_t buf, uint32_t n, uint32_t m) {
         if (ar_seq_.empty()) ar_seq_.assign(size_t(n_gpu_), 0);
-        const uint32_t epoch = ++ar_seq_[size_t(g)];
+        if (rec_mode_ && !rec_on_) return;
+        if (skip_) return;  // covered by the layer's super items, which assign the epochs when they run
+        // recording: epoch = 1-based ordinal in the segment, banks of parity 0 (the super-kernel rebases both)
+        const uint32_t epoch = rec_mode_ ? ++rec_ar_ : ++ar_seq_[size_t(g)];
         TpArKA a{};
         a.x = buf; a.out = buf; a.n = n; a.m = m; a.epoch = epoch; a.rank = uint32_t(g); a.nranks = uint32_t(n_gpu_);
         for (int r = 0; r < n_gpu_; ++r) {
             if (r == g) continue;
-            a.tx[r] = rt_.ar_rx_base_va(size_t(r), size_t(g)) + (epoch & 1u) * kfd::kArSlotBytes;
-            a.rx[r] = rt_.ar_rx_base_va(size_t(g), size_t(r)) + (epoch & 1u) * kfd::kArSlotBytes;
+            const uint64_t bank = rec_mode_ ? 0ull : (epoch & 1u) * kfd::kArSlotBytes;
+            a.tx[r] = rt_.ar_rx_base_va(size_t(r), size_t(g)) + bank;
+            a.rx[r] = rt_.ar_rx_base_va(size_t(g), size_t(r)) + bank;
             a.pfl[r] = rt_.ar_flag_va(size_t(r), size_t(g), 0);
             a.lfl[r] = rt_.ar_flag_va(size_t(g), size_t(r), 0);
         }
@@ -1187,8 +1200,252 @@ private:
         stage_ = "tp_ar";
         launch(g, "vj_q4x_tp_ar", 1, 1, 256, a);
         stage_ = st;
-        rt_.ring_doorbell(size_t(g));  // the peers spin on this rank's flags: never leave the AR unsubmitted
+        if (!rec_mode_) rt_.ring_doorbell(size_t(g));  // the peers spin on this rank's flags: never leave the AR unsubmitted
     }
+    // ---- VJ_Q4_SUPER=1 (TP only): persistent step-interpreter super-kernels ---------------------------------------
+    // Each trunk layer is recorded once per (rank, m) from layer_on itself, from its first fusable point (the
+    // attention-side HC mixer of a GDN layer, the MoE block of an attention layer) to its end. The steps are split
+    // into maximal runs that one interpreter (vj_q4x_super_x / _y / _m) supports; the rest is dispatched as recorded.
+    // Same bodies, geometry and arguments as the separate dispatches: bit-identical.
+    bool super_ = std::getenv("VJ_Q4_SUPER") && std::string(std::getenv("VJ_Q4_SUPER")) == "1";
+    bool step2_ = std::getenv("VJ_Q4_STEP2") && std::string(std::getenv("VJ_Q4_STEP2")) == "1";
+    bool rec_mode_ = false, rec_on_ = false, skip_ = false;
+    uint32_t rec_ar_ = 0;
+    // VJ_Q4_SUPER_KERNELS: which interpreters may be used (debug / A/B), letters x, y, m (default all)
+    uint32_t super_mask_ = [] {
+        const char* e = std::getenv("VJ_Q4_SUPER_KERNELS");
+        if (!e) return 7u;
+        uint32_t v = 0;
+        for (const char* c = e; *c; ++c) v |= *c == 'x' ? 1u : *c == 'y' ? 2u : *c == 'm' ? 4u : 0u;
+        return v;
+    }();
+    struct RecStep { SuperStep st; std::string name; uint32_t gx, gy, bx; std::vector<uint8_t> ka; };
+    std::vector<RecStep> rec_;
+    struct Item {
+        int kern = -1;                 // 0..2 = super_x/_y/_m, -1 = plain dispatch
+        uint64_t va = 0;               // super: steps in VRAM
+        uint32_t nsteps = 0, nar = 0;  // super: steps, AllReduces
+        std::vector<uint32_t> ops;     // super: op of each step (profiling)
+        RecStep plain;                 // plain dispatch (an AllReduce gets its epoch / bank at run time)
+    };
+    std::vector<std::vector<std::array<std::vector<Item>, kMaxVerify + 1>>> sitems_;  // [g][il][m]
+    std::vector<uint64_t> sbar_, sbar_base_;
+    uint64_t super_launches_ = 0, super_plain_ = 0;
+    // VJ_Q4_SUPER_PROF=1: per-step stamps (workgroup 0 at each step start, kernel end), aggregated per op at exit
+    bool sprof_on_ = std::getenv("VJ_Q4_SUPER_PROF") && std::string(std::getenv("VJ_Q4_SUPER_PROF")) == "1";
+    std::vector<uint64_t> sprof_;                      // per rank: VRAM stamps
+    std::vector<std::vector<uint32_t>> sprof_ops_;     // per rank: op of each global step
+    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> sprof_launch_;  // per rank: (first step, nsteps)
+    std::vector<std::vector<uint8_t>> sprof_kern_;     // per rank: interpreter of each launch
+    std::vector<uint64_t> sprof_slots_;                // per rank: stamp slots used
+    static uint32_t super_op(const char* k) {
+        static const std::pair<const char*, uint32_t> ops[] = {
+            {"vj_q4x_hc_rmsq", 1}, {"vj_q4x_hc_down", 2}, {"vj_q4x_hc_post", 3}, {"vj_q4x_quant_q8", 4},
+            {"vj_q4x_gemv_q8", 5}, {"vj_q4x_gdn_conv", 6}, {"vj_q4x_gdn_step", 7}, {"vj_q4x_tp_ar", 8},
+            {"vj_q4x_hc_combine", 9}, {"vj_q4x_moe_a", 10}, {"vj_q4x_moe_b", 11}, {"vj_q4x_swiglu", 12},
+            {"vj_q4x_moe_combine", 13}};
+        for (auto& o : ops) if (std::strcmp(o.first, k) == 0) return o.second;
+        return 0;
+    }
+    // op sets of the three interpreters (ops/kernels/vj_qwen4exp.hip)
+    static bool super_supports(int kern, uint32_t op) {
+        static const std::vector<uint32_t> sets[3] = {{1, 2, 3, 4, 5, 6, 9, 10}, {7, 4, 5, 9, 8}, {12, 4, 5, 13, 9, 8}};
+        return std::find(sets[kern].begin(), sets[kern].end(), op) != sets[kern].end();
+    }
+    void record_step(const char* k, uint32_t gx, uint32_t gy, uint32_t bx, const void* ka, size_t n) {
+        RecStep r;
+        r.name = k; r.gx = gx; r.gy = gy; r.bx = bx;
+        r.ka.assign(static_cast<const uint8_t*>(ka), static_cast<const uint8_t*>(ka) + n);
+        r.st = SuperStep{};
+        uint32_t op = super_op(k);
+        if (op == 7 && bx != 128u) op = 0;
+        if (op && op != 7 && bx != 256u) op = 0;
+        if (n > sizeof(r.st.ka)) op = 0;
+        r.st.op = op;
+        r.st.gx = op == 7 ? (gx + 1) / 2 : gx;  // gdn_step -> gdn_step2: two value heads per 256-thread workgroup
+        r.st.gy = gy;
+        if (op) std::memcpy(r.st.ka, ka, n);
+        rec_.push_back(std::move(r));
+    }
+    // layer_on markers: kind 1 = GDN layer begins (attention-side mixer), 2 = MoE block begins, 0 = layer ends
+    void seg(int g, int il, int kind, uint32_t m, const Dims& dm) {
+        if (rec_mode_) {
+            if (kind == 0) rec_on_ = false; else rec_on_ = true;
+            return;
+        }
+        if (kind == 0) { skip_ = false; return; }
+        if (skip_ || !super_ || !dm.tp || sitems_.empty() || il >= hp_.n_layer) return;
+        const std::vector<Item>& items = sitems_[size_t(g)][size_t(il)][m];
+        if (items.empty()) return;
+        for (const Item& it : items) run_item(g, it);
+        skip_ = true;  // the rest of this layer's dispatches (and AllReduces) are covered
+    }
+    void run_item(int g, const Item& it) {
+        static const char* kn[3] = {"vj_q4x_super_x", "vj_q4x_super_y", "vj_q4x_super_m"};
+        if (it.kern >= 0) {
+            SuperKA a{it.va, sbar_[size_t(g)], sbar_base_[size_t(g)], it.nsteps, 240u, ar_seq_[size_t(g)] + 1u, 0, 0};
+            sbar_base_[size_t(g)] += it.nsteps - 1u;
+            if (sprof_on_ && !sprof_.empty() && it.kern != 1) {  // super_y carries no stamps
+                auto& L = sprof_launch_[size_t(g)];
+                auto& O = sprof_ops_[size_t(g)];
+                if (sprof_slots_[size_t(g)] + it.nsteps + 1 <= kSuperProfCap) {
+                    a.prof = sprof_[size_t(g)] + sprof_slots_[size_t(g)] * 8;
+                    L.emplace_back(uint32_t(sprof_slots_[size_t(g)]), it.nsteps);  // first slot, nsteps (+1 end slot)
+                    sprof_slots_[size_t(g)] += it.nsteps + 1;
+                    sprof_kern_[size_t(g)].push_back(uint8_t(it.kern));
+                    O.insert(O.end(), it.ops.begin(), it.ops.end());
+                }
+            }
+            ar_seq_[size_t(g)] += it.nar;
+            check(rt_.enqueue_kernel(g, *kern_[g][kn[it.kern]], 240 * 256, 1, 1, 256, 1, 1, &a, sizeof(a), true), kn[it.kern]);
+            ++super_launches_;
+            if (it.nar) rt_.ring_doorbell(size_t(g));  // peers spin on this rank's AllReduce flags
+            return;
+        }
+        const RecStep& r = it.plain;
+        std::vector<uint8_t> ka = r.ka;
+        const bool ar = r.name == "vj_q4x_tp_ar";
+        if (ar) {
+            TpArKA a;
+            std::memcpy(&a, ka.data(), sizeof(a));
+            a.epoch = ++ar_seq_[size_t(g)];
+            const uint64_t bank = (a.epoch & 1u) * kfd::kArSlotBytes;
+            for (int q = 0; q < 4; ++q) {
+                if (a.tx[q]) a.tx[q] += bank;
+                if (a.rx[q]) a.rx[q] += bank;
+            }
+            std::memcpy(ka.data(), &a, sizeof(a));
+        }
+        const auto kit = kern_[g].find(r.name);
+        if (kit == kern_[g].end() || !kit->second) die("super replay: kernel not loaded: " + r.name);
+        check(rt_.enqueue_kernel(g, *kit->second, r.gx * r.bx, r.gy, 1, r.bx, 1, 1, ka.data(), ka.size(), true), r.name.c_str());
+        ++super_plain_;
+        if (ar) rt_.ring_doorbell(size_t(g));
+    }
+    void super_build() {
+        if (!super_ || !tp3_) return;
+        if (tl_ || trace_ || nanchk_) {
+            std::fprintf(stderr, "[q4gpu] VJ_Q4_SUPER ignored with the timeline / trace / NaN check\n");
+            super_ = false;
+            return;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        sitems_.assign(size_t(n_gpu_), std::vector<std::array<std::vector<Item>, kMaxVerify + 1>>(size_t(hp_.n_layer)));
+        sbar_.assign(size_t(n_gpu_), 0);
+        sbar_base_.assign(size_t(n_gpu_), 0);
+        if (ar_seq_.empty()) ar_seq_.assign(size_t(n_gpu_), 0);
+        size_t n_items = 0, n_super = 0, n_steps_super = 0, n_recorded = 0;
+        for (int g = 0; g < n_gpu_; ++g) {
+            std::vector<SuperStep> all;
+            std::vector<std::tuple<int, uint32_t, size_t>> fix;  // (il, m, item index) whose va = base + offset
+            std::vector<size_t> offs;
+            for (int il = 0; il < hp_.n_layer; ++il)
+                for (uint32_t mm = 1; mm <= kMaxVerify; ++mm) {
+                    rec_.clear(); rec_ar_ = 0; rec_on_ = false; rec_mode_ = true;
+                    layer_on(LT_[size_t(g)][size_t(il)], g, dm_[size_t(g)], il, 0, mm);
+                    rec_mode_ = rec_on_ = false;
+                    n_recorded += rec_.size();
+                    std::vector<Item>& items = sitems_[size_t(g)][size_t(il)][mm];
+                    for (size_t i = 0; i < rec_.size();) {
+                        int best = -1;
+                        size_t best_len = 0;
+                        for (int kk = 0; kk < 3; ++kk) {
+                            if (!(super_mask_ & (1u << kk))) continue;
+                            size_t j = i;
+                            while (j < rec_.size() && rec_[j].st.op && super_supports(kk, rec_[j].st.op)) ++j;
+                            if (j - i > best_len) { best_len = j - i; best = kk; }
+                        }
+                        Item it;
+                        const bool needs_super = best_len == 1 && rec_[i].st.op == 7;  // gdn_step2 grid differs: keep
+                        if (best_len >= 2 || needs_super) {
+                            it.kern = best;
+                            it.nsteps = uint32_t(best_len);
+                            for (size_t q = i; q < i + best_len; ++q) {
+                                SuperStep st = rec_[q].st;
+                                it.ops.push_back(st.op);
+                                if (st.op == 8) {  // AllReduce: ordinal within this item (the kernel adds epoch_base - 1)
+                                    TpArKA a;
+                                    std::memcpy(&a, st.ka, sizeof(a));
+                                    a.epoch = ++it.nar;
+                                    std::memcpy(st.ka, &a, sizeof(a));
+                                }
+                                all.push_back(st);
+                            }
+                            offs.push_back(all.size() - best_len);
+                            fix.emplace_back(il, mm, items.size());
+                            ++n_super;
+                            n_steps_super += best_len;
+                            i += best_len;
+                        } else {
+                            it.plain = rec_[i];
+                            ++i;
+                        }
+                        items.push_back(std::move(it));
+                        ++n_items;
+                    }
+                }
+            const uint64_t bytes = all.size() * sizeof(SuperStep);
+            const uint64_t va = alloc(g, bytes + 256);
+            if (bytes) check(rt_.upload_to_vram(g, va, all.data(), bytes), "upload super programs");
+            for (size_t q = 0; q < fix.size(); ++q) {
+                auto [il, mm, ix] = fix[q];
+                sitems_[size_t(g)][size_t(il)][mm][ix].va = va + offs[q] * sizeof(SuperStep);
+            }
+            sbar_[size_t(g)] = alloc(g, 4096);
+            zero(g, sbar_[size_t(g)], 4096);
+        }
+        if (sprof_on_) {
+            sprof_ops_.assign(size_t(n_gpu_), {});
+            sprof_launch_.assign(size_t(n_gpu_), {});
+            sprof_kern_.assign(size_t(n_gpu_), {});
+            sprof_slots_.assign(size_t(n_gpu_), 0);
+            for (int g = 0; g < n_gpu_; ++g) sprof_.push_back(alloc(g, kSuperProfCap * 8));
+        }
+        const double per = double(n_items) / (n_gpu_ * hp_.n_layer * kMaxVerify);
+        std::fprintf(stderr, "[q4gpu] super-kernels: %zu recorded dispatches -> %zu launches (%zu super runs of %zu steps), "
+                             "%.1f launches per layer (m-averaged), built in %.2fs\n",
+                     n_recorded, n_items, n_super, n_steps_super, per,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+public:
+    // VJ_Q4_SUPER_PROF summary: per op, mean step time (start to next step start / kernel end, i.e. incl. its barrier)
+    void super_prof_dump() {
+        if (!sprof_on_ || sprof_.empty()) return;
+        static const char* names[] = {"?", "hc_rmsq", "hc_down", "hc_post", "quant", "gemv_q8", "gdn_conv", "gdn_step2",
+                                      "tp_ar", "hc_combine", "moe_a", "moe_b", "swiglu", "moe_combine"};
+        const double hz = 25.0e6;  // gfx906 s_memrealtime on this rig (vj_qwen4exp_gpu VJ_Q4_TIMELINE calibration)
+        for (int g = 0; g < n_gpu_; ++g) {
+            const auto& L = sprof_launch_[size_t(g)];
+            const auto& O = sprof_ops_[size_t(g)];
+            if (L.empty()) continue;
+            std::vector<uint64_t> sl(sprof_slots_[size_t(g)]);
+            for (int g2 = 0; g2 < n_gpu_; ++g2) rt_.wait_idle(size_t(g2));
+            check(rt_.download_from_vram(g, sl.data(), sprof_[size_t(g)], sl.size() * 8), "super prof");
+            std::map<std::string, std::pair<double, uint64_t>> agg;
+            double kern_us[3] = {0, 0, 0};
+            uint64_t kern_n[3] = {0, 0, 0};
+            size_t oi = 0;  // index into O (ops are stored launch after launch)
+            for (size_t l = 0; l < L.size(); ++l) {
+                const auto [f, n] = L[l];
+                kern_us[sprof_kern_[size_t(g)][l]] += double(sl[f + n] - sl[f]) / hz * 1e6;
+                ++kern_n[sprof_kern_[size_t(g)][l]];
+                for (uint32_t s = 0; s < n; ++s, ++oi) {
+                    auto& a = agg[names[O[oi] < 14 ? O[oi] : 0]];
+                    a.first += double(sl[f + s + 1] - sl[f + s]) / hz * 1e6;
+                    ++a.second;
+                }
+            }
+            std::fprintf(stderr, "[q4super] rank %d: %zu launches, %zu steps (stamped)\n", g, L.size(), O.size());
+            for (int kk = 0; kk < 3; ++kk)
+                if (kern_n[kk])
+                    std::fprintf(stderr, "[q4super]   %s: %llu launches, mean %.2f us per launch\n", kk == 0 ? "super_x" : kk == 1 ? "super_y" : "super_m",
+                                 (unsigned long long)kern_n[kk], kern_us[kk] / kern_n[kk]);
+            for (auto& [nm, v] : agg)
+                std::fprintf(stderr, "[q4super]   %-12s %8llu steps  mean %7.2f us  (incl. barrier)\n", nm.c_str(),
+                             (unsigned long long)v.second, v.first / v.second);
+        }
+    }
+private:
     // TP shard plan for 3 ranks (rank 1 = slower card gets the smaller GDN / attention share)
     void tp_plan() {
         if (n_gpu_ != 3) die("VJ_Q4_TP=1 supports exactly 3 GPUs");
@@ -1307,44 +1564,81 @@ private:
     std::vector<uint64_t> ple_tab_;                // per rank: VRAM shard of per_layer_token_embd
     std::vector<uint32_t> ple_lo_, ple_hi_;        // per rank: global row range held
     kfd::KfdBuffer ple_rows_host_{};               // pinned, GPU-mapped: [kMaxVerify][ple_heads] int32 row ids
+    // Upload one rank's contiguous PLE row range: per-card thread, two 4 MiB pinned staging slots. The host copy (+
+    // non-finite scale guard) of chunk i overlaps the GPU copy of chunk i-1; the three cards load concurrently.
+    struct PleUp { uint64_t zeroed = 0, bytes = 0; bool ok = true; };
+    void ple_upload_rank(int g, uint64_t va, const uint8_t* src, uint64_t bytes, uint64_t chunk, kfd::KfdBuffer* stg,
+                         PleUp& r) {
+        const kfd::LoadedKernel* kc = kern_[g]["kfd_memcpy_u32"];
+        uint64_t i = 0;
+        for (uint64_t off = 0; off < bytes; off += chunk, ++i) {
+            const uint64_t n = std::min(chunk, bytes - off);
+            uint8_t* s = static_cast<uint8_t*>(stg[i & 1].host_ptr);
+            if (off + n < bytes) {  // keep a 64 MiB readahead window ahead of the copy (cold page cache: stream the drive)
+                const uint64_t ra = reinterpret_cast<uint64_t>(src + off + n) & ~uint64_t(4095);
+                (void)madvise(reinterpret_cast<void*>(ra), std::min<uint64_t>(64ull << 20, bytes - off - n) + 4096, MADV_WILLNEED);
+            }
+            std::memcpy(s, src + off, n);
+            for (uint64_t b = 0; b + 1 < n; b += 34) {  // rows are whole 34 B blocks; chunk is a multiple of 34 B
+                const uint16_t dh = uint16_t(s[b] | (uint16_t(s[b + 1]) << 8));
+                if ((dh & 0x7c00u) == 0x7c00u) { s[b] = 0; s[b + 1] = 0; ++r.zeroed; }
+            }
+            if (i > 0 && !rt_.wait_idle(size_t(g))) { r.ok = false; return; }  // chunk i-1 done (chunk i-2's slot was free)
+            struct { uint64_t dst, src, n_u32; } ka{va + off, stg[i & 1].va, (n + 3u) / 4u};
+            const uint32_t grid = uint32_t(((ka.n_u32 + 255u) / 256u) * 256u);
+            if (!rt_.enqueue_kernel(size_t(g), *kc, grid, 1, 1, 256, 1, 1, &ka, sizeof(ka), true) || !rt_.submit_batch(size_t(g))) {
+                r.ok = false;
+                return;
+            }
+            const uint64_t a = reinterpret_cast<uint64_t>(src + off) & ~uint64_t(4095);
+            (void)madvise(reinterpret_cast<void*>(a), n + 4096, MADV_PAGEOUT);
+            r.bytes += n;
+        }
+        if (!rt_.wait_idle(size_t(g))) r.ok = false;
+    }
     void ple_vram_load() {
         TensorView v;
         if (!ref_.tensor_view("per_layer_token_embd.weight", v) || !v.data) die("PLE table missing");
         if (v.type != kTypeQ8_0 || v.ne0 != hp_.ple_dim || hp_.ple_dim > 256 || hp_.ple_dim % 32)
             die("VJ_Q4_PLEVRAM expects a Q8_0 PLE table with ple_dim <= 256, multiple of 32");
         if (uint64_t(v.rows) >= (1ull << 31)) die("PLE table rows exceed int32");
+        if (v.row_bytes % 34 != 0) die("PLE rows are not whole Q8_0 blocks");
         const uint64_t R = uint64_t(v.rows), per = (R + n_gpu_ - 1) / n_gpu_;
-        const uint64_t chunk_rows = (64ull << 20) / v.row_bytes;  // 64 MiB staging chunks
-        std::vector<uint8_t> buf(chunk_rows * v.row_bytes);
-        uint64_t zeroed = 0;
         const auto t0 = std::chrono::steady_clock::now();
+        std::vector<kfd::KfdBuffer> stg(static_cast<size_t>(2 * n_gpu_));
+        for (auto& b : stg) check(rt_.alloc_userptr_pinned((4ull << 20) + 4096, b, true), "PLE staging");
+        std::vector<PleUp> res(static_cast<size_t>(n_gpu_));
+        std::vector<std::thread> th;
         for (int g = 0; g < n_gpu_; ++g) {
             const uint64_t lo = std::min(R, uint64_t(g) * per), hi = std::min(R, lo + per);
             ple_lo_.push_back(uint32_t(lo));
             ple_hi_.push_back(uint32_t(hi));
             const uint64_t va = alloc(g, (hi - lo) * v.row_bytes + 256);
             ple_tab_.push_back(va);
-            for (uint64_t r = lo; r < hi; r += chunk_rows) {
-                const uint64_t n = std::min(chunk_rows, hi - r), bytes = n * v.row_bytes;
-                const uint8_t* src = v.data + r * v.row_bytes;
-                std::memcpy(buf.data(), src, bytes);
-                for (uint64_t b = 0; b < bytes; b += 34) {  // same non-finite scale guard as the host dequant
-                    uint16_t dh;
-                    std::memcpy(&dh, buf.data() + b, 2);
-                    if ((dh & 0x7c00u) == 0x7c00u) { buf[b] = 0; buf[b + 1] = 0; ++zeroed; }
-                }
-                check(rt_.upload_to_vram(g, va + (r - lo) * v.row_bytes, buf.data(), bytes), "upload PLE shard");
-                const uint64_t a = reinterpret_cast<uint64_t>(src) & ~uint64_t(4095);
-                (void)madvise(reinterpret_cast<void*>(a), bytes + 4096, MADV_PAGEOUT);
-                uploaded_ += bytes;
-            }
-            std::fprintf(stderr, "[q4gpu] PLE table rank %d: rows %llu..%llu (%.2f GiB)\n", g, (unsigned long long)lo,
-                         (unsigned long long)hi - 1, double((hi - lo) * v.row_bytes) / 1073741824.0);
         }
+        for (int g = 0; g < n_gpu_; ++g) {
+            const uint64_t lo = ple_lo_[size_t(g)], hi = ple_hi_[size_t(g)];
+            // 4 MiB chunks must not split a 34 B block: use a whole number of rows per chunk
+            th.emplace_back([this, g, lo, hi, &v, &stg, &res] {
+                const uint64_t rows_per = (4ull << 20) / v.row_bytes, cb = rows_per * v.row_bytes;
+                const uint8_t* src = v.data + lo * v.row_bytes;
+                ple_upload_rank(g, ple_tab_[size_t(g)], src, (hi - lo) * v.row_bytes, cb, &stg[size_t(2 * g)], res[size_t(g)]);
+            });
+        }
+        for (auto& t : th) t.join();
+        uint64_t zeroed = 0;
+        for (int g = 0; g < n_gpu_; ++g) {
+            if (!res[size_t(g)].ok) die("PLE shard upload failed on gpu " + std::to_string(g));
+            zeroed += res[size_t(g)].zeroed;
+            uploaded_ += res[size_t(g)].bytes;
+            std::fprintf(stderr, "[q4gpu] PLE table rank %d: rows %u..%u (%.2f GiB)\n", g, ple_lo_[size_t(g)],
+                         ple_hi_[size_t(g)] - 1, double(res[size_t(g)].bytes) / 1073741824.0);
+        }
+        for (auto& b : stg) rt_.free_buffer(b);
         if (zeroed) std::fprintf(stderr, "[q4gpu] WARNING: %llu non-finite PLE block scale(s) zeroed (corrupt read?)\n",
                                  (unsigned long long)zeroed);
-        std::fprintf(stderr, "[q4gpu] PLE table in VRAM in %.1fs\n",
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::fprintf(stderr, "[q4gpu] PLE table in VRAM in %.1fs (%.2f GB/s)\n", s, double(uploaded_ ? R * v.row_bytes : 0) / s / 1e9);
         check(rt_.alloc_userptr_pinned((uint64_t(kMaxVerify) * hp_.ple_heads * 4 + 0xFFFFu) & ~uint64_t(0xFFFFu),
                                        ple_rows_host_, true), "alloc PLE rows");
     }
@@ -1376,7 +1670,7 @@ void Runner::layer_on(const LayerW& l, int g, const Dims& dm, int il, int64_t po
     Scratch& s = sc_[g];
     const uint32_t E = hp_.n_embd, H = hp_.hc, D = E * H;
     const std::string sfx = "-" + std::to_string(il);
-    if (il == hp_.ple_layer) {
+    if (il == hp_.ple_layer && !rec_mode_) {  // host-side PLE work: never recorded into a super-kernel
         stage_ = "ple_engram";
         uint64_t emb_va = s.emb;
         if (dm.tp && plevram_) {
@@ -1411,6 +1705,7 @@ void Runner::layer_on(const LayerW& l, int g, const Dims& dm, int il, int64_t po
         launch(g, "vj_q4x_ple_post", H, 1, 256, k);
         if (m == 1) tr(g, "ple_out" + sfx, s.res, D);
     }
+    seg(g, il, hp_.recurrent[il] ? 1 : 0, m, dm);  // VJ_Q4_SUPER segment A: GDN layer through the FFN-side mixer
     stage_ = "hc_mix_attn";
     hc_mix(g, s.res, l.an, l.adinj, l.aup, m);
     if (m == 1) tr(g, "hc_mixed" + sfx, s.cur, E);
@@ -1431,7 +1726,8 @@ void Runner::layer_on(const LayerW& l, int g, const Dims& dm, int il, int64_t po
                      conv_dim, l.ba.rows, l.qkvz.rows, vdim, 0, 0, 0};
         const bool pq = pq_ok(l.ssm_out, m, vdim) && hp_.ssm_state % 32 == 0;
         if (pq) { sk.q8q = s.xq; sk.q8d = s.xd; }
-        launch(g, "vj_q4x_gdn_step", dm.nv, 1, 128, sk);
+        if (step2_) launch(g, "vj_q4x_gdn_step2", (dm.nv + 1) / 2, 1, 256, sk);  // VJ_Q4_STEP2: identity check
+        else launch(g, "vj_q4x_gdn_step", dm.nv, 1, 128, sk);
         stage_ = "gdn_out_proj";
         gemvm(g, l.ssm_out, s.o, s.out, m, vdim, E, 1.0f, pq);
         if (dm.tp) tp_ar(g, s.out, E, m);
@@ -1470,6 +1766,7 @@ void Runner::layer_on(const LayerW& l, int g, const Dims& dm, int il, int64_t po
     if (m == 1) tr(g, "hc_mixed#2" + sfx, s.cur, E);
     // MoE: router + top-8 on device, routed experts per (token, slot), gated shared expert
     const uint32_t ff = dm.ff, nu = uint32_t(hp_.n_expert_used), ne = uint32_t(hp_.n_expert);
+    seg(g, il, 2, m, dm);  // segment B: MoE block through the residual combine
     stage_ = "moe_router_gu";  // router + routed gate/up + shared gate/up (shared input)
     uint64_t sd = 0, sgv = 0;
     const uint32_t fs = dm.fs;
@@ -1534,6 +1831,7 @@ void Runner::layer_on(const LayerW& l, int g, const Dims& dm, int il, int64_t po
     if (m == 1) tr(g, "ffn_out" + sfx, s.ffn, E);
     stage_ = "hc_combine";
     hc_combine(g, s.res, s.ffn, s.li + uint64_t(l.fdinj.rows - H) * 4, l.fdinj.rows, m);
+    seg(g, il, 0, m, dm);
     if (m == 1) tr(g, "l_last" + sfx, s.res, D);
 }
 
@@ -2115,6 +2413,7 @@ int main(int argc, char** argv) {
         const auto t2 = std::chrono::steady_clock::now();
         run.prof_dump();
         run.tl_dump();
+        run.super_prof_dump();
         const double pp = std::chrono::duration<double>(t1 - t0).count(), tg = std::chrono::duration<double>(t2 - t1).count();
         const double tps = (n_gen - 1) / std::max(tg, 1e-9);
         std::fprintf(stderr, "[q4gpu] prompt %zu tok in %.2fs (%.1f tok/s), %d gen in %.2fs (%.2f tok/s), %d trunk passes%s\n",

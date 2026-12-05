@@ -200,18 +200,21 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_mix_out(HcMixOutKA k
 }
 
 // res[s*E + i] += out[i] * 2 * sigmoid(inject[s])
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_combine(HcCombineKA k) {
-    const uint32_t i = blockIdx.x * 256u + threadIdx.x;
+template <class KAR = HcCombineKA>
+__device__ __forceinline__ void vj_q4x_hc_combine_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
+    const uint32_t i = bx * 256u + threadIdx.x;
     const uint32_t D = k.E * k.hc;
     if (i >= D * k.m) return;
     const uint32_t t = i / D, rem = i - t * D, s = rem / k.E, e = rem - s * k.E;
     const float w = 2.0f * sigm(reinterpret_cast<const float*>(k.inject)[uint64_t(t) * k.inj_stride + s]);
     reinterpret_cast<float*>(k.res)[i] += reinterpret_cast<const float*>(k.out)[uint64_t(t) * k.E + e] * w;
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_combine(HcCombineKA k) { vj_q4x_hc_combine_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // GDN causal conv (kernel K = 4) + silu over C channels; the state keeps the last K-1 inputs, oldest first
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_gdn_conv(GdnConvKA k) {
-    const uint32_t c = blockIdx.x * 256u + threadIdx.x;
+template <class KAR = GdnConvKA>
+__device__ __forceinline__ void vj_q4x_gdn_conv_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
+    const uint32_t c = bx * 256u + threadIdx.x;
     if (c >= k.C) return;
     float* st = reinterpret_cast<float*>(k.state);
     const float* w = reinterpret_cast<const float*>(k.w) + uint64_t(c) * 4u;
@@ -236,6 +239,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_gdn_conv(GdnConvKA k) {
     st[k.C + c] = s1;
     st[2 * k.C + c] = s2;
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gdn_conv(GdnConvKA k) { vj_q4x_gdn_conv_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // One gated-DeltaNet step per value head (grid = n_v heads, 128 threads = head dim), then RMSNorm * sigmoid(z).
 // conv = [q (nk*d) | k (nk*d) | v (nv*d)] after conv+silu; ba = [beta logits (nv) | alpha logits (nv)].
@@ -292,6 +296,83 @@ extern "C" __global__ __launch_bounds__(128) void vj_q4x_gdn_step(GdnStepKA k) {
         __syncthreads();  // qs/ks are rewritten by the next token
     }
 }
+
+// Same step for two value heads per 256-thread workgroup (head 2*bx + tid/128): the super-kernel phase form.
+// Arithmetic and reduction order per head are identical to vj_q4x_gdn_step (half-block sums = red[2h] + red[2h+1]),
+// so the results are bit-identical. Every thread reaches every __syncthreads (a missing second head computes nothing).
+__device__ __forceinline__ float half_block_sum(float v, float* red) {
+    v = wave_sum(v);
+    const int w = threadIdx.x >> 6, l = threadIdx.x & 63, h2 = (w >> 1) * 2;
+    __syncthreads();
+    if (l == 0) red[w] = v;
+    __syncthreads();
+    float t = 0.0f;
+    t += red[h2];
+    t += red[h2 + 1];
+    __syncthreads();
+    return t;
+}
+template <class KAR = GdnStepKA>
+__device__ __forceinline__ void vj_q4x_gdn_step2_d(KAR k, uint32_t bx, uint32_t, uint32_t) {
+    __shared__ float qs2[2][128], ks2[2][128], red2[4];
+    const uint32_t half = threadIdx.x >> 7, j = threadIdx.x & 127u, d = 128;
+    const uint32_t h = 2u * bx + half;
+    const bool on = h < k.nv;
+    const uint32_t hh = on ? h : 0u;
+    const uint32_t kh = hh % k.nk;
+    const uint32_t M = k.m ? k.m : 1u;
+    const float dt = reinterpret_cast<const float*>(k.dt)[hh], A = reinterpret_cast<const float*>(k.a)[hh];
+    const float nw = reinterpret_cast<const float*>(k.norm_w)[j];
+    float* s = reinterpret_cast<float*>(k.state) + uint64_t(hh) * d * d + j;
+    float* qs = qs2[half];
+    float* ks = ks2[half];
+    for (uint32_t t = 0; t < M; ++t) {
+        const float* conv = reinterpret_cast<const float*>(k.conv) + uint64_t(t) * k.conv_stride;
+        float qv = conv[kh * d + j], kv = conv[k.nk * d + kh * d + j];
+        const float vv = conv[2 * k.nk * d + hh * d + j];
+        const float qq = half_block_sum(qv * qv, red2), kk = half_block_sum(kv * kv, red2);
+        qv *= rsqrtf(qq + k.eps);
+        kv *= rsqrtf(kk + k.eps);
+        qs[j] = qv;
+        ks[j] = kv;
+        __syncthreads();
+        const float* ba = reinterpret_cast<const float*>(k.ba) + uint64_t(t) * k.ba_stride;
+        const float beta = sigm(ba[hh]);
+        const float al = ba[k.nv + hh] + dt;
+        const float sp = al > 20.0f ? al : log1pf(__expf(al));
+        const float decay = __expf(sp * A);
+        float o = 0.0f;
+        if (on) {
+            float dot = 0.0f;
+#pragma unroll 8
+            for (uint32_t i = 0; i < d; ++i) dot += s[uint64_t(i) * d] * ks[i];
+            const float delta = (vv - decay * dot) * beta;
+#pragma unroll 8
+            for (uint32_t i = 0; i < d; ++i) {
+                const float nsv = s[uint64_t(i) * d] * decay + ks[i] * delta;
+                s[uint64_t(i) * d] = nsv;
+                o += nsv * qs[i];
+            }
+            if (k.rec && t + 1 < M) {
+                float* r = reinterpret_cast<float*>(k.rec) + (uint64_t(t) * k.nv + hh) * d * d + j;
+#pragma unroll 8
+                for (uint32_t i = 0; i < d; ++i) r[uint64_t(i) * d] = s[uint64_t(i) * d];
+            }
+        }
+        o *= rsqrtf(float(d));
+        const float oo = half_block_sum(o * o, red2);
+        if (on) {
+            const float z = reinterpret_cast<const float*>(k.z)[uint64_t(t) * k.z_stride + hh * d + j];
+            o = o * rsqrtf(oo / float(d) + k.eps) * nw * sigm(z);
+            reinterpret_cast<float*>(k.out)[uint64_t(t) * k.out_stride + hh * d + j] = o;
+            if (k.q8q)
+                q8_store(o, hh * d + j, reinterpret_cast<int8_t*>(k.q8q) + uint64_t(t) * k.out_stride,
+                         reinterpret_cast<float*>(k.q8d) + uint64_t(t) * (k.out_stride >> 5));
+        }
+        __syncthreads();
+    }
+}
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gdn_step2(GdnStepKA k) { vj_q4x_gdn_step2_d(k, blockIdx.x, 0, 0); }
 
 // Full-attention prep: grid = n_head + n_head_kv groups of 256 threads (head_dim 256).
 // q heads: RMSNorm(q)*q_norm, RoPE (NEOX over n_rot dims) -> q; copy gate. kv heads: RMSNorm(k)*k_norm, RoPE,
@@ -425,18 +506,21 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_router(RouterKA k) 
 }
 
 // g[i] = silu(g[i]) * u[i]
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_swiglu(SwigluKA k) {
-    const uint32_t i = blockIdx.x * 256u + threadIdx.x;
+template <class KAR = SwigluKA>
+__device__ __forceinline__ void vj_q4x_swiglu_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
+    const uint32_t i = bx * 256u + threadIdx.x;
     if (i >= k.n) return;
     float* g = reinterpret_cast<float*>(k.g);
     const float v = silu(g[i]) * reinterpret_cast<const float*>(k.u)[i];
     g[i] = v;
     if (k.q8q) q8_store(v, i, reinterpret_cast<int8_t*>(k.q8q), reinterpret_cast<float*>(k.q8d));  // n % 32 == 0
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_swiglu(SwigluKA k) { vj_q4x_swiglu_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // out[i] = sum_j w[j] * d[j*E + i] + (shared ? sd[i] * sigmoid(*sg) : 0)
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_combine(MoeCombineKA k) {
-    const uint32_t gi = blockIdx.x * 256u + threadIdx.x;
+template <class KAR = MoeCombineKA>
+__device__ __forceinline__ void vj_q4x_moe_combine_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
+    const uint32_t gi = bx * 256u + threadIdx.x;
     if (gi >= k.E * k.m) return;
     const uint32_t t = gi / k.E, i = gi - t * k.E;
     const float* w = reinterpret_cast<const float*>(k.weights) + t * k.n_used;
@@ -446,6 +530,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_combine(MoeCombineK
     if (k.sd) a += reinterpret_cast<const float*>(k.sd)[gi] * sigm(reinterpret_cast<const float*>(k.sg)[t]);
     reinterpret_cast<float*>(k.out)[gi] = a;
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_combine(MoeCombineKA k) { vj_q4x_moe_combine_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // PLE block after the gather and the key/value projections; grid = hc (one stream per group), 256 threads.
 // gate_s = sigmoid(sgn(s)*sqrt(max(|s|,1e-6))), s = <norm(key_s), norm(res_s)>/sqrt(E); gated = value*gate_s;
@@ -529,8 +614,9 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_argmax(ArgmaxKA k) {
 }
 
 // ---- DP4A path ---------------------------------------------------------------------------------------------------
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_quant_q8(QuantQ8KA k) {
-    const uint32_t r = blockIdx.y, i = blockIdx.x * 256u + threadIdx.x;
+template <class KAR = QuantQ8KA>
+__device__ __forceinline__ void vj_q4x_quant_q8_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
+    const uint32_t r = by, i = bx * 256u + threadIdx.x;
     if (r >= k.rows) return;
     const float* x = reinterpret_cast<const float*>(k.x) + uint64_t(r) * k.x_stride;
     const float v = i < k.K ? x[i] : 0.0f;
@@ -544,6 +630,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_quant_q8(QuantQ8KA k) {
         reinterpret_cast<float*>(k.d)[uint64_t(r) * k.d_stride + (i >> 5)] = static_cast<float>(dh);
     }
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_quant_q8(QuantQ8KA k) { vj_q4x_quant_q8_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 namespace {
 __device__ __forceinline__ int32_t sdot4(uint32_t a, uint32_t b, int32_t c) {
@@ -589,14 +676,15 @@ __device__ __forceinline__ void gemv_q8_rows(const GemvQ8KA& k, uint32_t G, uint
 } // namespace
 
 // Grid (ceil(rows / (4 * 64 / G)), slots), 256 threads; G = lanes per row = min(64, cols / 16).
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_q8(GemvQ8KA k) {
+template <class KAR = GemvQ8KA>
+__device__ __forceinline__ void vj_q4x_gemv_q8_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
     const uint32_t n16 = k.cols >> 4;
     // lanes per row: host override in k.pad (16/32/64; fewer lanes = more independent loads per lane)
     const uint32_t G = k.pad ? k.pad : (n16 >= 64u ? 64u : (n16 >= 32u ? 32u : 16u));
     const uint32_t rpw = 64u / G, lane = threadIdx.x & 63u;
-    const uint32_t row = (blockIdx.x * 4u + (threadIdx.x >> 6)) * rpw + lane / G;
+    const uint32_t row = (bx * 4u + (threadIdx.x >> 6)) * rpw + lane / G;
     if (row >= k.rows) return;  // whole sub-groups exit together: the shuffle partners share the row
-    const uint32_t lr = lane & (G - 1u), slot = blockIdx.y;
+    const uint32_t lr = lane & (G - 1u), slot = by;
     const uint32_t M = k.ids ? 1u : (k.m ? k.m : 1u);
     switch (M) {
         case 1: gemv_q8_rows<1>(k, G, lr, row, slot); break;
@@ -605,6 +693,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_q8(GemvQ8KA k) {
         default: gemv_q8_rows<4>(k, G, lr, row, slot); break;
     }
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_gemv_q8(GemvQ8KA k) { vj_q4x_gemv_q8_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // ---- K-quant / IQ4_NL GEMV (GGUF blocks read in place, q8 activations, v_dot4) ----------------------------------
 // One lane per 32-element sub-block per iteration; lanes per row G = min(64, cols / 32). Types: Q4_K 12, Q5_K 13,
@@ -884,10 +973,11 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_argmax_reduce(ArgmaxRed
 // vj_q4x_hc_rmsq: rms_groups + q8 quantization, distributed: grid (D / 256, m), 256 threads. Workgroup (b, t) owns
 // elements [256 b, 256 b + 256) of token t; it recomputes its stream's rms scale with the exact vj_q4x_rms_groups
 // reduction, writes xn and the q8 activations (layout of vj_q4x_quant_q8: q row stride D, d row stride D / 32).
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_rmsq(HcRmsqKA k) {
+template <class KAR = HcRmsqKA>
+__device__ __forceinline__ void vj_q4x_hc_rmsq_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
     __shared__ float red[4];
-    const uint32_t E = k.E, D = E * k.H, t = blockIdx.y, tid = threadIdx.x;
-    const uint32_t i = blockIdx.x * 256u + tid, s = (blockIdx.x * 256u) / E;
+    const uint32_t E = k.E, D = E * k.H, t = by, tid = threadIdx.x;
+    const uint32_t i = bx * 256u + tid, s = (bx * 256u) / E;
     const float* x = reinterpret_cast<const float*>(k.res) + uint64_t(t) * D + uint64_t(s) * E;
     const float xi = reinterpret_cast<const float*>(k.res)[uint64_t(t) * D + i];
     const float wi = reinterpret_cast<const float*>(k.normw)[i];
@@ -904,6 +994,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_rmsq(HcRmsqKA k) {
     if ((i & 31u) == 0u)
         reinterpret_cast<float*>(k.xd)[uint64_t(t) * (D >> 5) + (i >> 5)] = static_cast<float>(static_cast<_Float16>(dd));
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_rmsq(HcRmsqKA k) { vj_q4x_hc_rmsq_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // vj_q4x_hc_down: down_inject GEMV (planar VJ_Q8_DP4A, 64 lanes per row, vj_q4x_gemv_q8's per-lane order) + scale +
 // SiLU on rows < nsilu (vj_q4x_scale_silu). Grid ceil(rows / 4), 256 threads, one wave per row.
@@ -946,8 +1037,9 @@ __device__ __forceinline__ void hc_down_dot(const HcDownKA& k, uint32_t row, uin
 }
 } // namespace
 
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_down(HcDownKA k) {
-    const uint32_t row = blockIdx.x * 4u + (threadIdx.x >> 6);
+template <class KAR = HcDownKA>
+__device__ __forceinline__ void vj_q4x_hc_down_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
+    const uint32_t row = bx * 4u + (threadIdx.x >> 6);
     if (row >= k.rows) return;
     const uint32_t lr = threadIdx.x & 63u;
     switch (k.m) {
@@ -957,23 +1049,25 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_down(HcDownKA k) {
         default: hc_down_dot<4>(k, row, lr); break;
     }
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_down(HcDownKA k) { vj_q4x_hc_down_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // vj_q4x_hc_post: q8 quantization of li[:, 0:K] (in LDS) + up GEMV (planar VJ_Q8_DP4A, 16 lanes per row as
 // vj_q4x_gemv_q8 picks for K = 256) for the 4 stream rows of 4 channels + hc_mix_out epilogue. The weight row and
 // the xn values are loaded before the quantization so their latency overlaps it. Grid E / 4, 256 threads.
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_post(HcPostKA k) {
+template <class KAR = HcPostKA>
+__device__ __forceinline__ void vj_q4x_hc_post_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
     __shared__ __attribute__((aligned(16))) int8_t sq[4 * 256];
     __shared__ float sd[4 * 8];
     __shared__ float sg[4 * 16];
     const uint32_t E = k.E, K = k.K, M = k.m, tid = threadIdx.x;
     const uint32_t r = tid >> 4, lr = tid & 15u;  // 16 rows of this WG, 16 lanes each (K = 256: one 16-byte load)
-    const uint32_t ch = blockIdx.x * 4u + (r >> 2), s = r & 3u;
+    const uint32_t ch = bx * 4u + (r >> 2), s = r & 3u;
     const uint32_t row = s * E + ch, nb = K >> 5;
     const uint4 w = reinterpret_cast<const uint4*>(reinterpret_cast<const int8_t*>(k.wq) + uint64_t(row) * K)[lr];
     const uint16_t wbits = reinterpret_cast<const uint16_t*>(k.wd)[uint64_t(row) * nb + (lr >> 1)];
     float xnv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (tid < 4u * M) {
-        const uint32_t t = tid >> 2, c = blockIdx.x * 4u + (tid & 3u);
+        const uint32_t t = tid >> 2, c = bx * 4u + (tid & 3u);
         const float* xn = reinterpret_cast<const float*>(k.xn) + uint64_t(t) * 4u * E;
         for (uint32_t q = 0; q < 4u; ++q) xnv[q] = xn[q * E + c];
     }
@@ -1001,18 +1095,20 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_post(HcPostKA k) {
     }
     __syncthreads();
     if (tid < 4u * M) {  // hc_mix_out: out[c] = mean_s xn[s*E + c] * sigmoid(gate[s*E + c])
-        const uint32_t t = tid >> 2, c4 = tid & 3u, c = blockIdx.x * 4u + c4;
+        const uint32_t t = tid >> 2, c4 = tid & 3u, c = bx * 4u + c4;
         float a = 0.0f;
         for (uint32_t q = 0; q < 4u; ++q) a += xnv[q] * sigm(sg[t * 16u + c4 * 4u + q]);
         reinterpret_cast<float*>(k.out)[uint64_t(t) * E + c] = a / float(4u);
     }
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_hc_post(HcPostKA k) { vj_q4x_hc_post_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // ---- fused MoE front (bottleneck #2): 8 dispatches per layer -> 2, bit-identical to the unfused DP4A path -------
 // vj_q4x_moe_a, segments by blockIdx.x: [quant cur -> xq/xd (vj_q4x_quant_q8 layout)] [router F32 logits, one wave
 // per row, vj_q4x_gemv arithmetic] [shared-expert gate scalar (F32, 1 row)].
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_a(MoeAKA k) {
-    const uint32_t bx = blockIdx.x, tid = threadIdx.x, E = k.E;
+template <class KAR = MoeAKA>
+__device__ __forceinline__ void vj_q4x_moe_a_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
+    const uint32_t tid = threadIdx.x, E = k.E;
     if (bx < k.quant_wgs) {
         const uint32_t per = E / 256u, t = bx / per, i = (bx - t * per) * 256u + tid;
         const float v = reinterpret_cast<const float*>(k.cur)[uint64_t(t) * E + i];
@@ -1048,6 +1144,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_a(MoeAKA k) {
         default: gemv_m<4>(g, row, x, 0, r); break;
     }
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_a(MoeAKA k) { vj_q4x_moe_a_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 namespace {
 // planar VJ_Q8_DP4A rows . q8 activations: exactly vj_q4x_gemv_q8 / gemv_q8_rows<M> (scale 1.0, no accumulate)
@@ -1162,7 +1259,8 @@ __device__ __forceinline__ void moe_topk_wave(const float* lg, uint32_t ne, uint
 // workgroup 0 writes ids / weights; then every wave loops over row quads: routed gate/up rows of every
 // (token, slot) [4 rows per task, loads in flight together], then shared-expert gate/up rows (one row per task,
 // all m tokens). 64 lanes per row (vj_q4x_gemv_q8 for K >= 1024). Grid = persistent workgroups, 256 threads.
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_b(MoeBKA k) {
+template <class KAR = MoeBKA>
+__device__ __forceinline__ void vj_q4x_moe_b_d(KAR k, uint32_t bx, uint32_t by, uint32_t gx) {
     __shared__ int32_t s_ids[4 * 8];
     __shared__ float s_w[4 * 8];
     const uint32_t tid = threadIdx.x, wave = tid >> 6, lane = tid & 63u, E = k.E;
@@ -1170,7 +1268,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_b(MoeBKA k) {
         moe_topk_wave(reinterpret_cast<const float*>(k.rl) + uint64_t(wave) * k.ne, k.ne, k.nu, lane, s_ids + wave * 8u,
                       s_w + wave * 8u);
     __syncthreads();
-    if (blockIdx.x == 0 && tid < k.m * k.nu) {
+    if (bx == 0 && tid < k.m * k.nu) {
         const uint32_t t = tid / k.nu, j = tid - t * k.nu;
         reinterpret_cast<int32_t*>(k.ids)[tid] = s_ids[t * 8u + j];
         reinterpret_cast<float*>(k.wts)[tid] = s_w[t * 8u + j];
@@ -1178,7 +1276,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_b(MoeBKA k) {
     const uint32_t G = 64u;  // E >= 1024 (host-checked): vj_q4x_gemv_q8 uses 64 lanes per row
     const uint32_t quads_per_mat = k.ff / 4u, routed_quads = k.m * k.nu * 2u * quads_per_mat;
     const uint32_t total = routed_quads + 2u * k.fs;
-    for (uint32_t task = blockIdx.x * 4u + wave; task < total; task += gridDim.x * 4u) {
+    for (uint32_t task = bx * 4u + wave; task < total; task += gx * 4u) {
         if (task < routed_quads) {
             const uint32_t slot = task / (2u * quads_per_mat), rem = task - slot * 2u * quads_per_mat;
             const bool up = rem >= quads_per_mat;
@@ -1207,39 +1305,46 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_b(MoeBKA k) {
         }
     }
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_moe_b(MoeBKA k) { vj_q4x_moe_b_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // ---- TP AllReduce over PEER_BAR_P2P mailboxes (FP32 wire, canonical rank order) -----------------------------------
 // One workgroup: x (this rank's partial, m rows of n floats, n % 4 == 0, m * n <= 16384) is pushed to every peer's
 // RX bank, the peer flags are raised to `epoch`, the local flags awaited (>= epoch: a fast peer may already have
 // raised the next epoch), then out = ((p0 + p1) + p2) [+ p3] in rank order on every rank, so all ranks hold the
 // bit-identical sum. The own partial is read from x, the peers' from the local RX banks.
-extern "C" __global__ __launch_bounds__(256) void vj_q4x_tp_ar(TpArKA k) {
+__device__ __forceinline__ void vj_q4x_tp_ar_d(TpArKA k, uint32_t bx, uint32_t by, uint32_t gx) {
     const uint32_t tid = threadIdx.x, n4 = (k.m * k.n) >> 2;
     const float4* x4 = reinterpret_cast<const float4*>(k.x);
     for (uint32_t i = tid; i < n4; i += 256u) {
         const float4 v = x4[i];
-        for (uint32_t r = 0; r < k.nranks; ++r)
-            if (r != k.rank) reinterpret_cast<float4*>(k.tx[r])[i] = v;
+#pragma unroll
+        for (uint32_t r = 0; r < 4u; ++r)  // fixed trip count: constant indices into k.tx (no stack copy)
+            if (r < k.nranks && r != k.rank) reinterpret_cast<float4*>(k.tx[r])[i] = v;
     }
     asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
     __threadfence_system();
     __syncthreads();
     if (tid == 0) {
-        for (uint32_t r = 0; r < k.nranks; ++r)
-            if (r != k.rank) __atomic_store_n(reinterpret_cast<uint32_t*>(k.pfl[r]), k.epoch, __ATOMIC_RELEASE);
-        for (uint32_t r = 0; r < k.nranks; ++r)
-            if (r != k.rank) {
+#pragma unroll
+        for (uint32_t r = 0; r < 4u; ++r)
+            if (r < k.nranks && r != k.rank) __atomic_store_n(reinterpret_cast<uint32_t*>(k.pfl[r]), k.epoch, __ATOMIC_RELEASE);
+#pragma unroll
+        for (uint32_t r = 0; r < 4u; ++r)
+            if (r < k.nranks && r != k.rank) {
                 const uint32_t* f = reinterpret_cast<const uint32_t*>(k.lfl[r]);
                 while (int32_t(__atomic_load_n(f, __ATOMIC_ACQUIRE) - k.epoch) < 0) __builtin_amdgcn_s_sleep(2);
             }
         __threadfence_system();
     }
     __syncthreads();
+    __builtin_amdgcn_buffer_wbinvl1();  // peer data arrived after this kernel (or super-kernel phase) started
     float4* o4 = reinterpret_cast<float4*>(k.out);
     for (uint32_t i = tid; i < n4; i += 256u) {
 #pragma clang fp contract(off)
         float4 a = k.rank == 0 ? x4[i] : reinterpret_cast<const float4*>(k.rx[0])[i];
-        for (uint32_t r = 1; r < k.nranks; ++r) {
+#pragma unroll
+        for (uint32_t r = 1; r < 4u; ++r) {
+            if (r >= k.nranks) break;
             const float4 b = r == k.rank ? x4[i] : reinterpret_cast<const float4*>(k.rx[r])[i];
             a.x = a.x + b.x;
             a.y = a.y + b.y;
@@ -1249,6 +1354,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_tp_ar(TpArKA k) {
         o4[i] = a;
     }
 }
+extern "C" __global__ __launch_bounds__(256) void vj_q4x_tp_ar(TpArKA k) { vj_q4x_tp_ar_d(k, blockIdx.x, blockIdx.y, gridDim.x); }
 
 // ---- PLE n-gram rows from a VRAM shard (TP): out[t][head][j] = row (rows[t][head]) dequantized when the row is in
 // [row_lo, row_hi), else 0. The ranks' outputs are then summed (vj_q4x_tp_ar): exactly one rank contributes each
@@ -1298,4 +1404,117 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4x_bar_probe(BarProbeKA k)
         }
         __syncthreads();
     }
+}
+
+// ==== Persistent per-layer super-kernels (VJ_Q4_SUPER) ==============================================================
+// The host records a layer segment's dispatches (op, grid, kernel args) once per batch size and stores them as a step
+// program in VRAM. One persistent grid of `wgs` workgroups runs the steps in order: each step loops its recorded
+// workgroup indices over the grid, then a grid barrier. Same bodies, same geometry, same arguments as the separate
+// dispatches, so the results are bit-identical. Per launch only the AllReduce epochs change (epoch_base).
+enum : uint32_t {
+    kOpHcRmsq = 1, kOpHcDown, kOpHcPost, kOpQuant, kOpGemvQ8, kOpGdnConv, kOpGdnStep2, kOpTpAr, kOpHcCombine,
+    kOpMoeA, kOpMoeB, kOpSwiglu, kOpMoeCombine
+};
+// grid barrier: 64-bit arrival counter (bar[0], never reset); barrier number b (global, per rank) completes at
+// (b + 1) * wgs. The last arrival publishes b + 1 to a release word on its own 64 B line (bar[8]); the others poll
+// that word, not the contended counter.
+__device__ __forceinline__ void super_barrier(unsigned long long* cnt, unsigned long long target) {
+    // every wave drains and releases its own stores (a fence orders only the issuing wave), then the workgroup arrives
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        unsigned long long* rel = cnt + 8;
+        const unsigned long long wgs = gridDim.x, b1 = target / wgs;
+        if (atomicAdd(cnt, 1ull) + 1ull == target) {
+            __atomic_store_n(rel, b1, __ATOMIC_RELEASE);
+        } else {
+            while (__atomic_load_n(rel, __ATOMIC_ACQUIRE) < b1) __builtin_amdgcn_s_sleep(1);
+        }
+    }
+    __syncthreads();
+    __builtin_amdgcn_buffer_wbinvl1();  // other workgroups' writes of the previous step
+    __builtin_amdgcn_s_dcache_inv();    // uniform loads of those writes may go through the scalar cache
+}
+// step arguments are uniform and read-only: load them through the constant address space (scalar loads into SGPRs,
+// like real kernel arguments) instead of a stack copy in VGPRs
+template <class KA>
+using ConstRef = const __attribute__((address_space(4))) KA&;
+template <class KA>
+__device__ __forceinline__ ConstRef<KA> step_ka(const SuperStep* st) {
+    return *reinterpret_cast<const __attribute__((address_space(4))) KA*>(reinterpret_cast<uintptr_t>(st->ka));
+}
+__device__ __forceinline__ TpArKA step_ar(const SuperStep* st, uint32_t epoch_base) {
+    TpArKA a = step_ka<TpArKA>(st);  // recorded: epoch = 1-based ordinal in the segment, banks of parity 0
+    a.epoch = epoch_base + a.epoch - 1u;
+    const uint64_t bank = (a.epoch & 1u) ? kSuperArSlotBytes : 0ull;
+    for (uint32_t r = 0; r < 4u; ++r) {
+        if (a.tx[r]) a.tx[r] += bank;
+        if (a.rx[r]) a.rx[r] += bank;
+    }
+    return a;
+}
+// one step: load its arguments once (scalar), then loop its workgroup indices over the persistent grid
+#define VJ_SUPER_CASE(OP, KA, FN)                                                                               \
+    case OP: {                                                                                                  \
+        ConstRef<KA> a = step_ka<KA>(st); /* fields loaded on use (scalar), not held for the whole step */       \
+        for (uint32_t vb = blockIdx.x; vb < nb; vb += k.wgs) {                                                  \
+            FN##_d<ConstRef<KA>>(a, vb % gx, vb / gx, gx);                                                      \
+            __syncthreads(); /* LDS of this iteration is reused by the next */                                  \
+        }                                                                                                       \
+        break;                                                                                                  \
+    }
+// steps with nb <= wgs (persistent moe_b, gdn_step2): one call, no block loop state live across the body
+#define VJ_SUPER_CASE1(OP, KA, FN)                                                                              \
+    case OP:                                                                                                    \
+        if (blockIdx.x < nb) FN##_d<ConstRef<KA>>(step_ka<KA>(st), blockIdx.x % gx, blockIdx.x / gx, gx);      \
+        break;
+#define VJ_SUPER_AR_CASE                                                                                        \
+    case kOpTpAr:                                                                                               \
+        if (blockIdx.x == 0) vj_q4x_tp_ar_d(step_ar(st, k.epoch_base), 0, 0, 1);                                \
+        break;
+#define VJ_SUPER_STEPS(CASES) VJ_SUPER_STEPS_P(CASES, true)
+// PROF false: no stamps (super_y has no register headroom for them)
+#define VJ_SUPER_STEPS_P(CASES, PROF)                                                                           \
+    for (uint32_t s = 0; s < k.nsteps; ++s) {                                                                   \
+        if (PROF && k.prof && blockIdx.x == 0 && threadIdx.x == 0)                                              \
+            reinterpret_cast<uint64_t*>(k.prof)[s] = __builtin_amdgcn_s_memrealtime();                          \
+        const SuperStep* st = reinterpret_cast<const SuperStep*>(k.steps) + s;                                  \
+        const uint32_t op = st->op, gx = st->gx, nb = st->gx * st->gy;                                          \
+        switch (op) { CASES default: break; }                                                                   \
+        if (s + 1u < k.nsteps)                                                                                  \
+            super_barrier(reinterpret_cast<unsigned long long*>(k.bar), (k.bar_base + s + 1ull) * k.wgs);       \
+    }                                                                                                           \
+    if (PROF && k.prof && blockIdx.x == 0 && threadIdx.x == 0)                                                  \
+        reinterpret_cast<uint64_t*>(k.prof)[k.nsteps] = __builtin_amdgcn_s_memrealtime();
+// Three step interpreters, each within the gates (<= 64 VGPR, 0 B spill, < 24 KiB code). The host splits a layer's
+// recorded steps into maximal runs one of them supports; anything else (vj_q4x_moe_b, single steps) is dispatched as
+// recorded. Op sets must match super_ops() in qwen4exp_gpu_main.cpp.
+extern "C" __global__ __launch_bounds__(256, 4) void vj_q4x_super_x(SuperKA k) {
+    VJ_SUPER_STEPS(
+        VJ_SUPER_CASE(kOpHcRmsq, HcRmsqKA, vj_q4x_hc_rmsq)
+        VJ_SUPER_CASE(kOpHcDown, HcDownKA, vj_q4x_hc_down)
+        VJ_SUPER_CASE(kOpHcPost, HcPostKA, vj_q4x_hc_post)
+        VJ_SUPER_CASE(kOpQuant, QuantQ8KA, vj_q4x_quant_q8)
+        VJ_SUPER_CASE(kOpGemvQ8, GemvQ8KA, vj_q4x_gemv_q8)
+        VJ_SUPER_CASE(kOpGdnConv, GdnConvKA, vj_q4x_gdn_conv)
+        VJ_SUPER_CASE(kOpHcCombine, HcCombineKA, vj_q4x_hc_combine)
+        VJ_SUPER_CASE(kOpMoeA, MoeAKA, vj_q4x_moe_a))
+}
+extern "C" __global__ __launch_bounds__(256, 4) void vj_q4x_super_y(SuperKA k) {
+    VJ_SUPER_STEPS_P(
+        VJ_SUPER_CASE1(kOpGdnStep2, GdnStepKA, vj_q4x_gdn_step2)
+        VJ_SUPER_CASE(kOpQuant, QuantQ8KA, vj_q4x_quant_q8)
+        VJ_SUPER_CASE(kOpGemvQ8, GemvQ8KA, vj_q4x_gemv_q8)
+        VJ_SUPER_CASE(kOpHcCombine, HcCombineKA, vj_q4x_hc_combine)
+        VJ_SUPER_AR_CASE, false)
+}
+extern "C" __global__ __launch_bounds__(256, 4) void vj_q4x_super_m(SuperKA k) {
+    VJ_SUPER_STEPS(
+        VJ_SUPER_CASE(kOpSwiglu, SwigluKA, vj_q4x_swiglu)
+        VJ_SUPER_CASE(kOpQuant, QuantQ8KA, vj_q4x_quant_q8)
+        VJ_SUPER_CASE(kOpGemvQ8, GemvQ8KA, vj_q4x_gemv_q8)
+        VJ_SUPER_CASE(kOpMoeCombine, MoeCombineKA, vj_q4x_moe_combine)
+        VJ_SUPER_CASE(kOpHcCombine, HcCombineKA, vj_q4x_hc_combine)
+        VJ_SUPER_AR_CASE)
 }

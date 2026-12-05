@@ -80,3 +80,29 @@ to go further.
 Open: two TP `--check-ref` runs failed once each (a command-processor page fault at process init on all 3 cards; a
 queue stall around pass 46 of 52 on the float path). Neither reproduced on rerun; both ran while the CPU reference
 held the whole model in host RAM. RAS stayed 0.
+
+## Persistent super-kernels (`VJ_Q4_SUPER`, measured, default off)
+
+Each trunk layer is recorded once per (rank, m) from the runner's own dispatches and replayed through persistent
+240-workgroup step interpreters (`vj_q4x_super_x/_y/_m`, op subsets chosen so each fits <= 64 VGPR, 0 B spill, < 24
+KiB); the rest (`vj_q4x_moe_b`, single steps) is dispatched as recorded. 10,680 recorded dispatches per rank become
+2,160 launches (4.5 per layer). Output is token-identical to the plain TP path (2 x 256 tokens, MTP K=1).
+
+It is slower: 66-68 tok/s vs 87 (Q8 chat_code tg256). `VJ_Q4_SUPER_PROF=1` per step (incl. its grid barrier):
+small steps (quant, swiglu, combines, conv) 3-6 us, `hc_rmsq` 8, `gemv_q8` 13, `hc_down` 13, `hc_post` 15,
+AllReduce 12-18 us. A dependent step costs a memory round trip + store drain + barrier whether or not it is a separate
+dispatch, and the GEMV / HC steps run at 4 resident workgroups per CU instead of 8. The decode wall is ~22 dependent
+steps per layer x per-step latency; the next lever is fewer steps (producer->consumer fusion keeping data on chip)
+with GEMV memory parallelism preserved, not fewer launches.
+
+Implementation rules found on the way: every wave drains and fences its stores before the barrier arrival (a fence
+by thread 0 alone let the next step read stale data); AllReduce epoch ordinals are renumbered per launched item.
+
+## Host setting for check-ref runs
+
+Two runs failed once each with a command-processor page fault at process start (GPU VM permission fault, client
+CPF). Compaction may migrate mlock()ed pages unless `vm.compact_unevictable_allowed = 0` (now set in the host's
+`/etc/sysctl.d/99-mi50-dma.conf` next to `kernel.numa_balancing = 0`); a migrated GPU-mapped userptr page (queue ring,
+kernarg ring) makes the driver evict the queues. One further fault (card 0 only, first dispatch, no page migrations
+in that window) happened after the change, so it is not the only trigger: `VEGAJET_VA_LOG` now records every runtime
+VA reservation so the next fault address can be attributed to a buffer.

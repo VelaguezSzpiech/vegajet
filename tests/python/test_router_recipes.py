@@ -179,6 +179,8 @@ class CurlReplayTest(unittest.TestCase):
         requests = parse_curl_requests(read("curl.sh"))
         self.assertEqual(len(requests), 5, requests)
         seen = set()
+        # Loopback only: no proxy from the environment, and a timeout that survives a loaded parallel ctest
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with MockV1Server() as server:
             for path, payload in requests:
                 data = None if payload is None else payload.encode("utf-8")
@@ -186,7 +188,7 @@ class CurlReplayTest(unittest.TestCase):
                     server.base_url + path, data=data, method="POST" if data else "GET",
                     headers={"Content-Type": "application/json", "Accept": "application/json"},
                 )
-                with urllib.request.urlopen(request, timeout=10) as response:
+                with opener.open(request, timeout=60) as response:
                     body = response.read().decode("utf-8")
                 seen.add(path)
                 if path == "/health":
