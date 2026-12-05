@@ -182,6 +182,30 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
     if (c1 > 0) {  // K slice: keep the block range [c0, c1) of every row, in place (the slice is never wider)
         const quant::FormatInfo* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t->type));
         const uint64_t be = fi ? fi->block_elems : 0, bb = fi ? fi->block_bytes : 0;
+        // a repacked 32-block target (VJ_Q8_DP4A / VJ_Q4_DOT8 / sub-4 tiers) quantises per 32 decoded values, so a
+        // slice on a 32 boundary inside a wider disk block (Q5_K / Q6_K: 256) is cut from the decoded rows instead:
+        // byte-identical to the same columns of the whole-row image
+        if (be && fmt != quant::NativeFormat::VJ_IQ_PACKED && c1 > c0 && c1 <= cols && (c0 % be || c1 % be) &&
+            c0 % 32 == 0 && c1 % 32 == 0) {
+            const auto& dec = quant::DecoderRegistry::instance();
+            const uint64_t n = c1 - c0, rows = r1 - r0;
+            std::vector<float> rowf(cols), sl(rows * n);
+            for (uint64_t r = 0; r < rows; ++r) {
+                if (!dec.decode_row_f32(static_cast<quant::DiskQuantType>(t->type), buf.get() + r * rb, rowf.data(), cols)) {
+                    if (why) *why = name + ": row " + std::to_string(r0 + r) + " cannot be decoded for a 32-aligned K slice";
+                    return false;
+                }
+                std::memcpy(sl.data() + r * n, rowf.data() + c0, n * 4);
+            }
+            if (!device_image(fmt, 0 /* F32 */, reinterpret_cast<const uint8_t*>(sl.data()), rows, n, projection, out, &e)) {
+                if (why) *why = name + ": " + e;
+                return false;
+            }
+            const std::lock_guard<std::mutex> g(st_mu_);
+            ++st_.tensors;
+            st_.image_bytes += out->bytes.size();
+            return true;
+        }
         if (!be || c1 <= c0 || c1 > cols || c0 % be || c1 % be) {
             if (why) *why = name + ": column slice [" + std::to_string(c0) + ", " + std::to_string(c1) +
                             ") is not aligned to the " + std::to_string(be) + "-element disk block";

@@ -205,6 +205,7 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
     std::string sub4_blocker;
     uint32_t n_tensors = 0;
     bool have_experts = false;
+    bool iq_expert = false;  // some routed expert is stored in an IQ type (2..21, 22, 23, 29: IQ*), not a K / legacy quant
     std::string first_untyped_expert;
     std::unordered_set<std::string> seen;
     for (const auto& t : tensors) {
@@ -243,6 +244,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         const uint64_t r = rows_here(rows, frac);
         const uint64_t exact_r = rows;
         if (is_expert_role(t.role)) {
+            const std::string tn = t.disk_type != kDiskUnspecified ? ggml_type_traits(t.disk_type).name : "";
+            iq_expert = iq_expert || tn.rfind("IQ", 0) == 0;
             have_experts = true;
             if (t.disk_type == kDiskUnspecified) {
                 if (first_untyped_expert.empty()) first_untyped_expert = t.name;
@@ -357,6 +360,14 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
             for (int c = 0; c < kCand; ++c)
                 if (c != kIq && avail[c] && !cand_lossy[c] && fits(cand_bytes[c]) && cand_bytes[c] <= cand_bytes[kIq] &&
                     (rep < 0 || cand_bytes[c] < cand_bytes[rep]))
+                    rep = c;
+            // Mixed K-quant experts (Q4_K / Q5_K / Q6_K, Qwen4-35B-A3B UD-Q4_K_XL) have no lossless tier within their
+            // disk bytes: then the smallest lossless repacked tier that fits the budget (VJ_Q8_DP4A), wider than the
+            // disk but runnable, beats an IQ_PACKED set the engine refuses at attach.
+            // IQ-typed experts keep VJ_IQ_PACKED (never widened at M=1; sub-4 tiers or the IQ kernels serve them).
+            for (int c = 0; !iq_expert && c < kCand; ++c)
+                if (c != kIq && avail[c] && !cand_lossy[c] && fits(cand_bytes[c]) &&
+                    (rep < 0 || (cand_bytes[rep] > cand_bytes[kIq] && cand_bytes[c] < cand_bytes[rep])))
                     rep = c;
             if (rep >= 0) best = rep;
         }

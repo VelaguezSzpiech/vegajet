@@ -122,7 +122,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     sctx.tp = tp;
     sctx.weights = opt_.tp_weights;
     for (const auto& t : ex.tensors())
-        if (t.name.find("ffn_down") != std::string::npos)
+        // only a bit-exact VJ_IQ_PACKED slice must follow the disk block; repacked 32-block targets slice at 32
+        // (core/vm_weight_upload.cpp: Qwen4's Q5_K / Q6_K down_exps would give 512 / 256 = 2 units for 3 ranks)
+        if (t.name.find("ffn_down") != std::string::npos &&
+            (t.role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense) ==
+                quant::NativeFormat::VJ_IQ_PACKED)
             if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
                 sctx.ff_unit = std::lcm(sctx.ff_unit, std::max(fi->block_elems, 1u));
     for (const auto& t : ex.tensors())

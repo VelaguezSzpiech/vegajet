@@ -33,7 +33,7 @@ namespace {
 namespace bp = vegajet::blueprint;
 namespace ve = vegajet::vmengine;
 constexpr uint64_t kGiB = 1ull << 30;
-constexpr uint32_t kF32 = 0, kQ8_0 = 8;
+constexpr uint32_t kF32 = 0, kQ8_0 = 8, kQ6_K = 14;
 
 int g_fail = 0;
 void check(bool ok, const char* what, const std::string& detail = std::string()) {
@@ -62,8 +62,8 @@ void meta(vjtest::GgufWriter& w) {
     w.kv_u32(a + "ssm.conv_kernel", 4);
     w.kv_u32(a + "expert_count", 8);
     w.kv_u32(a + "expert_used_count", 2);
-    w.kv_u32(a + "expert_feed_forward_length", 96);
-    w.kv_u32(a + "expert_shared_feed_forward_length", 96);
+    w.kv_u32(a + "expert_feed_forward_length", 512);  // as the real file: 16 row units, 5/5/6 at TP=3
+    w.kv_u32(a + "expert_shared_feed_forward_length", 512);
     w.kv_u32(a + "hyper_connection.count", 4);
     w.kv_u32(a + "hyper_connection.low_rank", 32);
     w.kv_u32(a + "attention.indexer.head_count", 2);
@@ -91,6 +91,8 @@ uint64_t name_hash(const std::string& n) {
 
 // Every tensor the blueprint expects, with seeded values: vectors, norms, HC and the PLE table FP32 (small, around
 // 1 for norms); projections Q8_0 with scale 1/256 so activations stay in range through 4 blocks.
+bool g_q6 = false;  // the down projections in Q6_K (fixture 2)
+
 std::string build_model(std::string* err) {
     vjtest::GgufWriter probe;
     meta(probe);
@@ -120,6 +122,23 @@ std::string build_model(std::string* err) {
                          t.name.find("per_layer_token_embd") != std::string::npos || t.name.find("ssm_a") != std::string::npos ||
                          t.name.find("ssm_dt") != std::string::npos || t.name.find("ffn_gate_inp") != std::string::npos ||
                          t.name.find("ssm_conv1d") != std::string::npos;
+        // the down projections in Q6_K (256-value disk blocks, as Qwen4-35B-A3B UD-Q4_K_XL): 512 / 256 = 2 disk blocks
+        // per row, so TP=3 must cut the K range inside a disk block (core/vm_weight_upload.cpp 32-aligned slices)
+        const bool q6 = !f32 && t.name.find("ffn_down") != std::string::npos && ne[0] % 256 == 0 &&
+                        g_q6;
+        if (q6) {
+            uint64_t rows = 1;
+            for (size_t i = 1; i < ne.size(); ++i) rows *= ne[i];
+            std::vector<uint8_t> data(vegajet::ggml_row_bytes(kQ6_K, ne[0]) * rows);
+            for (size_t i = 0; i < data.size(); ++i) data[i] = static_cast<uint8_t>((i * 2654435761ull + seed) >> 7);
+            for (size_t blk = 0; blk * 210 < data.size(); ++blk) {  // per block: 128 ql, 64 qh, 16 int8 scales, f16 d
+                for (size_t s = 0; s < 16; ++s) data[blk * 210 + 192 + s] = static_cast<uint8_t>(int8_t(int(s % 7) - 3) ? int8_t(int(s % 7) - 3) : 1);
+                data[blk * 210 + 208] = 0x00;
+                data[blk * 210 + 209] = 0x10;  // f16 2^-11
+            }
+            w.tensor(t.name, ne, kQ6_K, data);
+            continue;
+        }
         if (f32) {
             std::vector<uint8_t> data(n * 4);
             for (uint64_t i = 0; i < n; ++i) {
@@ -183,8 +202,9 @@ Run engine_run(const std::string& path, uint32_t tp, const std::vector<int32_t>&
             const float* x = reinterpret_cast<const float*>(bp->memory().raw(va, n * 4));
             double s = 0;
             for (uint64_t j = 0; j < n; ++j) s += x[j];
-            std::printf("  op %4zu %-18s n %6llu sum %12.6f  %.4f %.4f %.4f\n", i, vegajet::vminterp::opcode_name(d.opcode),
-                        (unsigned long long)n, s, x[0], n > 1 ? x[1] : 0.f, n > 2 ? x[2] : 0.f);
+            std::printf("  op %4zu %-18s n %6llu sum %12.6f  %.4f %.4f %.4f .. %.4f %.4f %.4f\n", i,
+                        vegajet::vminterp::opcode_name(d.opcode), (unsigned long long)n, s, x[0], n > 1 ? x[1] : 0.f,
+                        n > 2 ? x[2] : 0.f, n > 2 ? x[n - 3] : 0.f, n > 1 ? x[n - 2] : 0.f, x[n - 1]);
             if ((d.opcode == vm::HcNorm || d.opcode == vm::HcPost) && d.rows > 1) {
                 const float* in = reinterpret_cast<const float*>(bp->memory().raw(d.ptr0, n * 4));
                 for (uint32_t r = 0; r < d.rows; ++r) {
@@ -241,16 +261,20 @@ Run engine_run(const std::string& path, uint32_t tp, const std::vector<int32_t>&
     return run;
 }
 
-}  // namespace
-
-int main() {
+// Fixture 1 (Q8_0 everywhere): the engine's greedy tokens equal the reference's and the final logits stay within
+// 10 % of its peak (int8 activation quantisation at FF 512). Fixture 2 (Q6_K down projections, 256-value disk blocks):
+// the engine requantises them to the lossless 8-bit tier while the reference reads Q6_K exactly, which flips
+// near-ties of this random model after a few tokens, so the reference fixes only the first token there; the TP=2 /
+// TP=3 runs, whose 5/5/6 FF slices cut inside the Q6_K blocks, must reproduce TP=1 (tokens exact, logits to FP32
+// re-association of the AllReduce).
+int run_fixture(bool q6, bool trace) {
+    g_q6 = q6;
+    const std::string fx = q6 ? "Q6_K down" : "Q8_0";
     std::string err;
     const std::string path = build_model(&err);
-    check(!path.empty(), "the synthetic qwen4exp GGUF describes and is written", err);
+    check(!path.empty(), "the synthetic qwen4exp GGUF describes and is written", fx + ": " + err);
     if (path.empty()) return 1;
-
-    const bool trace = std::getenv("VJ_Q4E2E_TRACE") != nullptr;
-    const std::vector<int32_t> prompt = trace ? std::vector<int32_t>{11} : std::vector<int32_t>{11, 22, 33, 44, 5, 66};
+    const std::vector<int32_t> prompt = trace ? std::vector<int32_t>{11, 22, 33, 44} : std::vector<int32_t>{11, 22, 33, 44, 5, 66};
     const uint32_t n_gen = trace ? 1 : 8;  // 5 = PLE EOS: cuts the n-gram context
     vegajet::qwen4exp::Qwen4ExpRef ref;
     vegajet::qwen4exp::RefOptions ro;
@@ -259,7 +283,7 @@ int main() {
     ro.load_mtp = false;
     ro.gpu_q8 = true;
     const bool ref_ok = ref.open(path, ro);
-    check(ref_ok, "the reference forward opens the synthetic file", ref.error());
+    check(ref_ok, "the reference forward opens the synthetic file", fx + ": " + ref.error());
     if (!ref_ok) return 1;
     std::vector<int32_t> want;
     std::vector<float> want_logits;
@@ -276,30 +300,57 @@ int main() {
     }
     std::string ws;
     for (int32_t t : want) ws += std::to_string(t) + " ";
-    std::printf("reference greedy: %s\n", ws.c_str());
+    std::printf("%s reference greedy: %s\n", fx.c_str(), ws.c_str());
 
+    Run base;
     for (uint32_t tp : trace ? std::vector<uint32_t>{1u} : std::vector<uint32_t>{1u, 2u, 3u}) {
         const Run r = engine_run(path, tp, prompt, n_gen);
-        const std::string tag = "TP=" + std::to_string(tp);
+        const std::string tag = fx + " TP=" + std::to_string(tp);
         check(r.error.empty(), "the engine generates through InterpBackend", tag + ": " + r.error);
         if (!r.error.empty()) continue;
         std::string got;
         for (int32_t t : r.tokens) got += std::to_string(t) + " ";
-        check(r.tokens == want, "greedy tokens equal the qwen4exp reference", tag + ": got '" + got + "' want '" + ws + "'");
-        // the engine's logits after its last step are those of the token after want[n_gen - 1]
         double md = 0, mx = 0;
         if (r.logits.size() == want_logits.size())
             for (size_t i = 0; i < r.logits.size(); ++i) {
                 md = std::max(md, double(std::fabs(r.logits[i] - want_logits[i])));
                 mx = std::max(mx, double(std::fabs(want_logits[i])));
             }
-        char buf[128];
+        char buf[160];
         std::snprintf(buf, sizeof buf, "%s: max |d| %.4g of max |logit| %.4g (%zu logits)", tag.c_str(), md, mx, r.logits.size());
-        check(r.logits.size() == want_logits.size() && md <= 0.05 * std::max(mx, 1.0),
-              "final logits within 5% of the reference's peak (activation quantisation)", buf);
+        if (!q6) {
+            check(r.tokens == want, "greedy tokens equal the qwen4exp reference", tag + ": got '" + got + "' want '" + ws + "'");
+            check(r.logits.size() == want_logits.size() && md <= 0.10 * std::max(mx, 1.0),
+                  "final logits within 10% of the reference's peak (int8 activation quantisation)", buf);
+        } else {
+            check(!r.tokens.empty() && r.tokens[0] == want[0], "the first token equals the reference", tag + ": got '" + got + "'");
+            std::printf("  %s\n", buf);
+        }
+        if (tp == 1) {
+            base = r;
+        } else {
+            double td = 0, tm = 0;  // the AllReduce re-associates the FF partial sums: rounding only
+            if (r.logits.size() == base.logits.size())
+                for (size_t i = 0; i < r.logits.size(); ++i) {
+                    td = std::max(td, double(std::fabs(r.logits[i] - base.logits[i])));
+                    tm = std::max(tm, double(std::fabs(base.logits[i])));
+                }
+            std::snprintf(buf, sizeof buf, "%s: max |d| %.3g vs TP=1", tag.c_str(), td);
+            check(r.tokens == base.tokens && r.logits.size() == base.logits.size() && td <= 1e-3 * std::max(tm, 1.0),
+                  "TP=2 / TP=3 reproduce TP=1 (identical tokens, logits within FP32 re-association)", buf);
+        }
     }
     if (!std::getenv("VJ_Q4E2E_KEEP")) std::remove(path.c_str());
     else std::printf("kept %s\n", path.c_str());
+    return 0;
+}
+
+}  // namespace
+
+int main() {
+    const bool trace = std::getenv("VJ_Q4E2E_TRACE") != nullptr;
+    run_fixture(false, trace);
+    if (!trace) run_fixture(true, trace);
     if (g_fail) {
         std::printf("test_interp_qwen4exp_e2e: %d check(s) FAILED\n", g_fail);
         return 1;
