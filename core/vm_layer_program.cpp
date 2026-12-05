@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_layer_program.hpp"
+#include "core/vm_lower_qwen4exp.hpp"
 
 #include <algorithm>
 #include <map>
@@ -172,6 +173,8 @@ void hc_post(Builder& b, const blueprint::Description& d) {
 }  // namespace
 
 TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat expert_fmt, uint32_t tp_ranks) {
+    // the gated hyper-connection family (qwen4exp: Qwen4-35B-A3B, Qwen3.8-Flash-Next) has its own annotated lowering
+    if (is_qwen4exp_family(d)) return lower_qwen4exp(d, expert_fmt, tp_ranks);
     TokenPlan p;
     p.n_layers = d.dims.n_layers;
     std::map<std::string, std::vector<uint32_t>> gaps;

@@ -174,28 +174,37 @@ void hybrid_families_plan() {
     }
     d.dims.hc_streams = 4;
     d.dims.hc_rank = 64;
+    d.dims.idx_top_k = 64;  // dense attention is exact up to the indexer's top_k
     d.table_layers = {1};
+    // core/vm_lower_qwen4exp: per layer the mixer launch (+ FFN-site HC pre), the Aux FP32 router, the expert launch
+    // (no shared expert here, so no shared-gate router); dense attention (the QSA indexer is not lowered)
     {
-        const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
+        const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
         check(!p.complete() && p.missing.size() == 1 && p.missing[0].layers == std::vector<uint32_t>({1}),
               "without ple_key / ple_conv1d tensors the table layer is the one named gap", p.summary());
-        check(p.launches[0].kernel == vmplan::Kernel::Gdn && p.launches[6].kernel == vmplan::Kernel::Qsa &&
-                  p.launches[1].kernel == vmplan::Kernel::FfnIq,
-              "GDN layers use the GDN block, QSA layers the QSA block, IQ experts the IQ FFN block");
+        check(p.launches[0].kernel == vmplan::Kernel::Gdn && p.launches[1].kernel == vmplan::Kernel::Aux &&
+                  p.launches[2].kernel == vmplan::Kernel::Ffn && p.launches[9].kernel == vmplan::Kernel::Attn,
+              "GDN layers use the GDN block, gated GQA the attention block, the router its own Aux launch");
         well_formed(p, "hybrid");
+        const auto iq = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
+        check(std::any_of(iq.missing.begin(), iq.missing.end(),
+                          [](const vmplan::Missing& m) { return m.capability.find("GemvIqPacked") != std::string::npos; }),
+              "IQ-packed routed experts are a named gap (no expert-indexed GemvIqPacked in the VM kernels)", iq.summary());
     }
     d.tensors.push_back({"blk.1.ple_key.weight", {}, true});
     d.tensors.push_back({"blk.1.ple_conv1d.weight", {}, true});
     {
-        const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
-        check(p.complete() && p.dispatches() == 17 && p.within_budget(), "with the PLE form the hybrid plans completely",
-              p.summary());
-        std::printf("hybrid 8L (gated HC, QSA, PLE): %s\n", p.summary().c_str());
-        const auto tp = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED, 3);
+        const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
+        check(p.complete() && p.dispatches() == 3 * 8 + 1, "with the PLE form the hybrid plans completely", p.summary());
+        check(p.replicate_mixer && p.host_writes == std::vector<std::string>({"$hc", "$pe"}) && p.max_ctx == 64,
+              "gated-HC plans replicate the mixer, host-write $hc and $pe, and bound the dense-attention context",
+              std::to_string(p.max_ctx));
+        std::printf("hybrid 8L (gated HC, dense GQA, PLE): %s\n", p.summary().c_str());
+        const auto tp = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8, 3);
         uint32_t ars = 0;
         for (const auto& l : tp.launches) ars += static_cast<uint32_t>(std::count(l.ops.begin(), l.ops.end(), vm::ArTile));
-        check(tp.complete() && tp.dispatches() == p.dispatches() && ars == 16,
-              "TP=3 adds one tile-pipelined AllReduce per block, inside the same launches");
+        check(tp.complete() && tp.dispatches() == p.dispatches() && ars == 8,
+              "TP=3: the replicated mixer needs no AllReduce; one per FFN, inside the same launches");
     }
     // MLA + sliding window + kpool indexer + iHC + Engram (the hy_v4_flash structure, hy-v4-flash.cpp).
     auto m = base(4);

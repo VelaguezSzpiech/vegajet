@@ -28,6 +28,7 @@
 #include "core/universal_executor.hpp"
 #include "core/vm_aql.hpp"
 #include "core/vm_layer_program.hpp"
+#include "core/vm_lower_qwen4exp.hpp"
 #include "core/vm_weight_upload.hpp"
 #include "ops/kernels/vj_vm_ar.hpp"
 #include "ops/kernels/vj_vm_desc.hpp"
@@ -113,6 +114,8 @@ struct RankState {
     uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
     // step 2 value arena (core/vm_dataflow.hpp): the token stream $x, the residual $res, the head's logits
     uint64_t values = 0, values_bytes = 0, x_va = 0, res_va = 0, logits_va = 0;
+    // gated hyper-connection plans (core/vm_lower_qwen4exp.hpp): the hc-wide streams $hc and the PLE rows $pe
+    uint64_t hc_va = 0, pe_va = 0;
     uint64_t bar = 0, bar_bytes = 0;  // grid barrier slots (kBarrierSlotBytes each), zeroed before every token
     std::vector<vmar::ArTileDesc> ar_host;  // AllReduce tile descriptors (epoch rewritten per token)
     uint64_t ar_va = 0;
@@ -169,6 +172,18 @@ struct EngramHost {
     std::vector<float> last_rows, last_valid;
 };
 
+// qwen4exp PLE on the host: the n-gram hash and the mapped per_layer_token_embd table (rows gathered per token).
+struct PleHost {
+    bool on = false;
+    vmplan::PleHash hash;
+    uint32_t dim = 0, type = 0;
+    uint64_t row_bytes = 0, rows = 0;
+    const uint8_t* base = nullptr;
+    void* map = nullptr;
+    uint64_t map_bytes = 0;
+    int fd = -1;
+};
+
 class VmEngine : public universal::Engine {
 public:
     // Builds every replica; false (and *why) on any setup failure, with nothing half-initialised in use.
@@ -190,11 +205,15 @@ private:
     bool setup_replica(const universal::Executor& ex, Replica& r, std::string* why);
     bool setup_engram(const universal::Executor& ex, std::string* why);
     bool engram_step(Replica& r, int32_t tok, uint32_t pos, std::string* why);
+    bool setup_ple(const universal::Executor& ex, std::string* why);
+    bool ple_step(Replica& r, uint32_t pos, std::string* why);
     bool step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why);
     std::shared_ptr<Backend> be_;
     Options opt_;
     vmplan::TokenPlan plan_;
     EngramHost eng_;
+    PleHost ple_;
+    uint32_t plan_hc_ = 0;  // hyper-connection streams ($hc = plan_hc_ copies of the embedding)
     std::atomic<uint64_t> resets_{0};
     std::vector<std::string> gaps_;
     std::unique_ptr<WeightStreamer> emb_;  // token_embd rows gathered on the host per token (step 2 embedding)

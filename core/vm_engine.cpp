@@ -76,9 +76,17 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
         if (v >= 1 && v <= 240) e->opt_.workgroups = static_cast<uint32_t>(v);
     }
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
+    e->plan_hc_ = ex.description().dims.hc_streams;
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
     for (const auto& l : e->plan_.launches) e->ops_ += static_cast<uint32_t>(l.ops.size());
     if (!e->setup_engram(ex, why)) return nullptr;
+    if (!e->setup_ple(ex, why)) return nullptr;
+    if (e->plan_.max_ctx && e->opt_.ctx > e->plan_.max_ctx) {  // exact only up to the bound (core/vm_lower_qwen4exp.hpp)
+        e->gaps_.push_back("context capped at " + std::to_string(e->plan_.max_ctx) + " tokens (" +
+                           std::to_string(e->opt_.ctx) + " requested): the QSA indexer is not lowered, dense attention is "
+                           "exact only while the context fits indexer.top_k");
+        e->opt_.ctx = e->plan_.max_ctx;
+    }
     e->emb_ = std::make_unique<WeightStreamer>();
     {
         std::string ew;
@@ -152,7 +160,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             x.cols = t.shape[0];
             x.experts = x.expert && m.moe.n_experts && t.shape[1] % m.moe.n_experts == 0 ? m.moe.n_experts : 1;
             x.per = t.shape[1] / x.experts;
-            vmsplit::Split sp = vmsplit::split_for(sctx, t.name, x.per, x.cols, false);
+            const std::string rel = t.name.rfind("blk.", 0) == 0 ? t.name.substr(t.name.find('.', 4) + 1) : t.name;
+            const bool whole = std::find(plan_.replicated_roles.begin(), plan_.replicated_roles.end(), rel) !=
+                               plan_.replicated_roles.end();
+            vmsplit::Split sp;
+            if (whole) {  // the plan keeps this tensor whole on every rank (replicated mixer): no split, no AllReduce
+                sp.mode = vmsplit::Mode::Rows;
+                sp.ranges.assign(tp, shard::Range{0, x.per});
+            } else {
+                sp = vmsplit::split_for(sctx, t.name, x.per, x.cols, false);
+            }
             if (!sp.pieces.empty() || sp.mode == vmsplit::Mode::Vector) {
                 // multi-range (GDN head bands) and per-head vector splits are defined by the policy but not yet
                 // implemented here: keep the 32-row cut and name the gap (never silently)
@@ -260,6 +277,27 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                  k ? w[i].ksplit[t].begin : 0, k ? w[i].ksplit[t].end : 0))
                         return fail("weights: " + iw);
                 }
+                // gated q (core/vm_lower_qwen4exp.hpp kGatedQRole): rows [q_h | gate_h] per head -> [all q | all gate],
+                // plane by plane (every plane of a dense image is row-major with a fixed byte count per row)
+                const auto& dd = ex.description().dims;
+                const uint64_t qrows = 2ull * dd.n_q_heads * dd.head_dim;
+                if (plan_.replicate_mixer && projection && w[i].experts == 1 && rec.name.size() > 14 &&
+                    rec.name.compare(rec.name.size() - 14, 14, ".attn_q.weight") == 0 && dd.head_dim &&
+                    w[i].split[t].size() == qrows && rows_all == qrows) {
+                    std::vector<uint8_t> out(img.bytes.size());
+                    for (size_t pl = 0; pl < img.plane_off.size(); ++pl) {
+                        const uint64_t b0 = img.plane_off[pl];
+                        const uint64_t b1 = pl + 1 < img.plane_off.size() ? img.plane_off[pl + 1] : img.bytes.size();
+                        if ((b1 - b0) % qrows) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
+                        const uint64_t rb = (b1 - b0) / qrows, half = qrows / 2, hd = dd.head_dim;
+                        for (uint64_t o = 0; o < qrows; ++o) {
+                            const uint64_t h = (o % half) / hd, j = o % hd;
+                            const uint64_t src = h * 2 * hd + (o < half ? 0 : hd) + j;
+                            std::memcpy(out.data() + b0 + o * rb, img.bytes.data() + b0 + src * rb, rb);
+                        }
+                    }
+                    img.bytes.swap(out);
+                }
                 if (img.bytes.size() > rec.bytes)
                     return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
                                 std::to_string(rec.bytes) + " B allocation");
@@ -332,17 +370,20 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         const uint32_t ctx = std::max<uint32_t>(opt_.ctx, 16);
         const auto share = [&](uint32_t n) -> uint32_t {
             if (n == 0) return 0;
+            if (plan_.replicate_mixer) return n;  // every rank runs the whole mixer
             const auto r = shard::split_heads_even(n, tp);
             return t < r.size() ? static_cast<uint32_t>(r[t].size()) : 0;
         };
         struct LayerState {
             uint64_t k = 0, v = 0, pages = 0, latent = 0, rot = 0, gstate = 0, conv = 0, rollback = 0;
             uint64_t raw = 0, keys = 0, scores = 0, sel = 0;
+            uint64_t ple_hist = 0, ple_norms = 0;  // PLE layer: conv history, [ple_norm_key | ple_norm_query] FP32
+            uint32_t ple_k = 0;                    // PLE conv kernel width
             uint32_t qh = 0, kvh = 0, hd = 0, nv = 0, nk = 0, ch = 0, ratio = 1;
             uint32_t q0 = 0, kv0 = 0, group = 0;  // this rank's first query / KV head (TP head ranges), q per KV head
         };
         std::vector<shard::Range> head_q, head_kv;  // GQA head ranges of this TP split (vm_split_policy)
-        const bool gqa_split = tp > 1 && D.n_q_heads && vmsplit::head_ranges(sctx, &head_q, &head_kv, nullptr);
+        const bool gqa_split = tp > 1 && !plan_.replicate_mixer && D.n_q_heads && vmsplit::head_ranges(sctx, &head_q, &head_kv, nullptr);
         std::vector<LayerState> lst(D.n_layers);
         const auto state_buf = [&](const std::string& name, uint64_t bytes, bool per_sequence) -> uint64_t {
             const uint64_t va = a.alloc(std::max<uint64_t>(bytes, 4), kAlign, kfd::Tier::COLD);
@@ -399,7 +440,34 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     break;
                 }
             }
-            if (ok && !bd.sparse_indexer.empty() && bd.sparse_indexer[L]) {
+            // PLE (core/vm_lower_qwen4exp.hpp): conv history of (K - 1) * ngram positions x hc*d channels, and the key /
+            // query norm weights side by side (PleGate reads nw[i] and nw[hc*d + i])
+            if (ok && ple_.on && std::find(bd.table_layers.begin(), bd.table_layers.end(), L) != bd.table_layers.end()) {
+                const uint64_t wide = uint64_t(std::max(D.hc_streams, 1u)) * D.d_model;
+                for (const auto& tt : ex.tensors())
+                    if (tt.name == p + "ple_conv1d.weight" && !tt.shape.empty()) q.ple_k = static_cast<uint32_t>(tt.shape[0]);
+                const uint64_t hist = uint64_t(q.ple_k ? q.ple_k - 1 : 0) * std::max(D.engram_ngram, 1u) * wide * 4;
+                ok = q.ple_k >= 2 && (q.ple_hist = state_buf(p + "ple_history", hist, true)) != 0;
+                if (ok) {
+                    WeightStreamer pw;
+                    std::string ew;
+                    std::vector<float> nw;
+                    ok = pw.open(ex.artifact(), &ew);
+                    for (const char* n : {"ple_norm_key.weight", "ple_norm_query.weight"}) {
+                        TensorImage img;
+                        if (!ok || !pw.image(p + n, ex.formats().dense, false, 0, 1, &img, &ew) || img.bytes.size() != wide * 4) {
+                            ok = false;
+                            break;
+                        }
+                        const float* v = reinterpret_cast<const float*>(img.bytes.data());
+                        nw.insert(nw.end(), v, v + wide);
+                    }
+                    q.ple_norms = ok ? state_buf(p + "ple_norms", nw.size() * 4, false) : 0;
+                    ok = ok && q.ple_norms && be_->upload(rank, q.ple_norms, nw.data(), nw.size() * 4, &ew);
+                    if (!ok) return fail("layer " + std::to_string(L) + ": PLE norm weights: " + ew);
+                }
+            }
+            if (ok && !plan_.replicate_mixer && !bd.sparse_indexer.empty() && bd.sparse_indexer[L]) {
                 q.ratio = std::max(D.idx_kpool, 1u);
                 const uint64_t blocks = (ctx + q.ratio - 1) / q.ratio;
                 ok = (q.raw = state_buf(p + "indexer_raw_keys", uint64_t(ctx) * D.idx_dim * 4 * (D.idx_kpool ? 2 : 1), true)) &&
@@ -425,7 +493,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             if (mk.sinks) mk.sinks += 4ull * lst[size_t(L)].q0;  // this rank's query heads
             const bool sliding = !bd.sliding.empty() && bd.sliding[size_t(L)];
             mk.window = sliding ? D.swa_window : 0;
-            if (!bd.sparse_indexer.empty() && bd.sparse_indexer[size_t(L)]) {
+            if (!plan_.replicate_mixer && !bd.sparse_indexer.empty() && bd.sparse_indexer[size_t(L)]) {
                 mk.sel = lst[size_t(L)].sel;
                 mk.ratio = lst[size_t(L)].ratio;
             }
@@ -527,7 +595,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (!w && !optional)
                         return fail("layer " + std::to_string(l.layer) + ": the plan reads " + tried +
                                     ", which the artifact does not carry");
-                    if (w && w->split == 2 && w->cols == 0) {  // K-split with no input columns on this rank: no work
+                    if (w && op == vm::GemvF32 && w->cols <= 1 && w->va) {  // one FP32 row (the shared-expert gate)
+                        d.ptr0 = w->va;
+                        d.rows = 1;
+                        d.cols = static_cast<uint32_t>(w->rows);
+                        ++bound_gemvs;
+                    } else if (w && w->split == 2 && w->cols == 0) {  // K-split with no input columns on this rank: no work
                         d.ptr0 = w->va;
                         d.rows = 0;
                         d.cols = 0;
@@ -732,7 +805,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         // an offset from the interval allocator, in one HOT arena. Unannotated ops keep their scratch binding (named
         // by the dataflow report, never trusted for numerics).
         {
-            vmflow::Flow flow = vmflow::analyze(plan_);
+            vmflow::Flow flow = vmflow::analyze(plan_, plan_.host_writes);
             if (!flow.ok()) return fail("dataflow: " + flow.errors[0]);
             std::vector<size_t> first;  // flat index of each launch's first op in prog
             size_t acc = 0;
@@ -743,6 +816,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             const uint64_t k = std::max(D.top_k, 1u), dm = std::max<uint64_t>(m.d_model, 1);
             const auto blocks = [](uint64_t n) { return (n + 31) / 32 * 4; };
             std::map<std::string, uint64_t> vb = {{"$x", 4 * dm}, {"$res", 4 * dm}};
+            const uint64_t hcw = uint64_t(std::max(D.hc_streams, 1u)) * dm;  // hc-wide stream width
+            vb["$hc"] = 4 * hcw;
+            vb["$pe"] = 4 * std::max<uint64_t>(uint64_t(D.ngram_lookups) * D.ple_dim, 1);
+            const auto l_of = [&](const vmflow::OpFlow& o) { return static_cast<uint32_t>(plan_.launches[o.launch].layer); };
             const auto expert_of = [&](const vmflow::OpFlow& o) {
                 return plan_.launches[o.launch].roles[o.index].find("_exps") != std::string::npos;
             };
@@ -763,6 +840,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         b = wi == 0 ? std::max<uint64_t>(in0 / 4, 1) : blocks(std::max<uint64_t>(in0 / 4, 1));
                     } else if (o.op == vm::MoeRouterTopK) {
                         b = 4 * k;
+                    } else if (o.op == vm::HcActScale) {
+                        b = 4 * std::max<uint64_t>(D.hc_rank, 1);  // only the low-rank part is activated
+                    } else if (o.op == vm::HcReduce || o.op == vm::MoeExpertCombine) {
+                        b = 4 * dm;  // one d_model row
+                    } else if (o.op == vm::GdnDelta) {
+                        b = 4 * std::max<uint64_t>(uint64_t(D.gdn_v_heads) * D.gdn_v_dim, 1);
+                    } else if (o.op == vm::FlashDecodeGqa) {  // the attention output: n_q_heads x head_dim (a gated q
+                        // value is twice as wide)
+                        const uint32_t L = l_of(o);
+                        b = L < lst.size() && lst[L].qh ? 4ull * lst[L].qh * lst[L].hd : std::max<uint64_t>(in0, 4);
                     } else {
                         b = std::max<uint64_t>(in0, 4);  // FlashDecodeGqa o: the query width; in-place ops keep theirs
                     }
@@ -784,8 +871,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             s.values_bytes = flow.arena_bytes;
             const auto V = [&](const std::string& n) { return s.values + flow.values.at(n).offset; };
             const auto bytes_of = [&](const std::string& n) { return flow.values.at(n).bytes; };
-            s.x_va = V("$x");
-            s.res_va = V("$res");
+            const auto Vopt = [&](const std::string& n) -> uint64_t { return flow.values.count(n) ? V(n) : 0; };
+            const auto base_of = [&](const std::string& n) -> const std::string& { return flow.values.at(n).base; };
+            s.x_va = Vopt("$x");
+            s.res_va = Vopt("$res");
+            s.hc_va = Vopt("$hc");
+            s.pe_va = Vopt("$pe");
             // RoPE: one inverse-frequency table per head width (core/rope_table.hpp, the model's own base / scaling);
             // a no-RoPE layer gets an all-zero table, so its rotation is the identity (cos 0 = 1, sin 0 = 0)
             std::map<std::pair<uint32_t, bool>, uint64_t> rope_va;
@@ -839,6 +930,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         // routed experts: only the top-k slabs run (VjExpertGemvDesc at ptr3, ops/kernels/vj_vm_desc.hpp)
                         const auto it = by_name.find("blk." + std::to_string(l.layer) + "." + role);
                         const WeightRec* wr = it == by_name.end() ? nullptr : &s.weights[it->second];
+                        if (wr && wr->rows == 0) {  // this rank's FF slice of every expert is empty (ff < 32 x rank):
+                            d.rows = 0;            // no work, and its zero-initialised output adds nothing to the
+                            d.cols = 0;            // AllReduce
+                            continue;
+                        }
                         if (!wr || wr->experts < 2 || !wr->expert_w_stride || !wr->expert_s_stride)
                             return fail("layer " + std::to_string(l.layer) + ": " + role + " has no per-expert slabs");
                         if (o.op == vm::GemvIqPacked)
@@ -873,6 +969,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr3 = rope_for(hd, off);
                     d.ptr4 = blueprint::rope_rot_dims(D, hd);
                     d.rows = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4 / hd);
+                    if (base_of(o.writes[0]) == "qg" && l_of(o) < lst.size()) d.rows = lst[l_of(o)].qh;  // q half only
                     d.cols = hd;
                     if (!d.ptr1) d.flags |= vm::SkipRms;  // no per-head norm weight: rotate only
                     if (!d.ptr3) return fail("RoPE table upload failed");
@@ -890,12 +987,23 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     std::memcpy(side.data() + so + offsetof(vm::VjVmFlashDesc, q), &q_va, 8);
                     std::memcpy(side.data() + so + offsetof(vm::VjVmFlashDesc, out), &o_va, 8);
                 } else if (o.op == vm::GatedNorm) {
+                    const uint32_t L = l_of(o);
                     d.ptr0 = R(0);
                     d.ptr2 = R(1);
                     d.ptr3 = W(0);
-                    d.flags |= vm::GateOnly;
-                    d.rows = 1;
-                    d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
+                    if (!role.empty() && L < lst.size()) {  // GDN output: per v-head RMS * ssm_norm * sigmoid(z)
+                        d.ptr1 = gamma();
+                        d.rows = lst[L].nv;
+                        d.cols = D.gdn_v_dim;
+                        if (base_of(o.reads[1]) == "qkvz") d.ptr2 += 4ull * lst[L].ch;  // fused: z follows the conv channels
+                        if (!d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
+                    } else {
+                        d.flags |= vm::GateOnly;
+                        d.rows = 1;
+                        d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
+                        // a gated q value ([all q | all gate], core/vm_lower_qwen4exp.hpp): the gate is its second half
+                        if (L < lst.size() && base_of(o.reads[1]) == "qg") d.ptr2 += 4ull * lst[L].qh * lst[L].hd;
+                    }
                 } else if (o.op == vm::QuantizeF32) {
                     d.ptr0 = R(0);
                     d.ptr1 = W(0);
@@ -914,6 +1022,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr0 = R(0);
                     d.ptr1 = W(0);
                     d.ptr2 = W(1);
+                    if (role == vmplan::kSharedGateRole) {  // sw = sigmoid(shared gate logit): one expert, k = 1
+                        d.cols = 1;
+                        d.aux0 = 1;
+                        d.flags = vm::SigmoidRouter;
+                        d.ptr3 = 0;
+                        d.eps = 1.0f;
+                    }
                 } else if (o.op == vm::MoeExpertCombine) {
                     d.ptr0 = R(0);
                     d.ptr1 = o.reads.size() > 2 ? R(2) : 0;  // the shared expert's output, added by the combine
@@ -922,6 +1037,74 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.rows = 1;
                     d.cols = static_cast<uint32_t>(dm);
                     d.aux0 = static_cast<uint32_t>(k);
+                    if (o.reads.size() > 1 && base_of(o.reads[1]) == "sw") d.aux0 = 1;  // the gated shared expert: k = 1
+                } else if (o.op == vm::HcNorm) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = gamma();
+                    d.ptr2 = W(0);
+                    d.rows = std::max(D.hc_streams, 1u);
+                    d.cols = static_cast<uint32_t>(dm);
+                    d.flags = 0;
+                    if (!d.ptr1) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
+                } else if (o.op == vm::HcActScale) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = W(0);
+                    d.rows = 1;
+                    d.cols = D.hc_rank;
+                    d.aux0 = std::max(D.hc_streams, 1u);
+                } else if (o.op == vm::HcReduce) {
+                    d.ptr0 = R(0);
+                    d.ptr1 = R(1);
+                    d.ptr2 = W(0);
+                    d.rows = std::max(D.hc_streams, 1u);
+                    d.cols = static_cast<uint32_t>(dm);
+                    d.flags = 0;
+                } else if (o.op == vm::HcPost) {  // $hc<out, inject, $hc: ptr2 is the RAW inject projection
+                    d.ptr0 = R(2);
+                    d.ptr1 = R(0);
+                    d.ptr2 = R(1);
+                    const std::string& ib = base_of(o.reads[1]);
+                    if (ib.size() > 2 && ib.compare(ib.size() - 2, 2, "li") == 0) d.ptr2 += 4ull * D.hc_rank;  // fused down_inject
+                    d.rows = std::max(D.hc_streams, 1u);
+                    d.cols = static_cast<uint32_t>(dm);
+                    d.flags = 0;
+                } else if (o.op == vm::PleGate || o.op == vm::PleConv) {
+                    const uint32_t L = l_of(o);
+                    if (L >= lst.size() || !lst[L].ple_hist || !lst[L].ple_norms)
+                        return fail("layer " + std::to_string(l.layer) + ": PLE state not allocated");
+                    if (o.op == vm::PleGate) {  // key, streams, value -> gated
+                        d.ptr0 = R(0);
+                        d.ptr1 = R(1);
+                        d.ptr2 = R(2);
+                        d.ptr3 = lst[L].ple_norms;
+                        d.ptr4 = W(0);
+                        d.rows = std::max(D.hc_streams, 1u);
+                        d.cols = static_cast<uint32_t>(dm);
+                    } else {  // normalized, gated, streams -> streams += gated + silu(conv)
+                        d.ptr0 = R(0);
+                        d.ptr1 = gamma();
+                        d.ptr2 = lst[L].ple_hist;
+                        d.ptr3 = R(1);
+                        d.ptr4 = R(2);
+                        d.rows = static_cast<uint32_t>(uint64_t(std::max(D.hc_streams, 1u)) * dm);
+                        d.cols = lst[L].ple_k;
+                        d.aux0 = std::max(D.engram_ngram, 1u);
+                        if (!d.ptr1) return fail("layer " + std::to_string(L) + ": " + role + " not bound");
+                    }
+                } else if (o.op == vm::GdnConv) {  // weight, history ring, channels and width come from the state pass
+                    d.ptr0 = R(0);
+                    d.ptr3 = W(0);
+                } else if (o.op == vm::GdnDelta) {
+                    const int64_t so = side_of(idx);
+                    if (so < 0) return fail("GDN delta without its side descriptor");
+                    const uint32_t nv = lst[l_of(o)].nv;
+                    const uint64_t conv = R(0), out = W(0);
+                    const uint64_t beta = o.reads.size() > 2 ? R(2) : R(1);
+                    const uint64_t alpha = o.reads.size() > 2 ? R(1) : R(1) + 4ull * nv;  // fused [beta | alpha]
+                    std::memcpy(side.data() + so + offsetof(vm::GdnDesc, conv), &conv, 8);
+                    std::memcpy(side.data() + so + offsetof(vm::GdnDesc, alpha), &alpha, 8);
+                    std::memcpy(side.data() + so + offsetof(vm::GdnDesc, beta), &beta, 8);
+                    std::memcpy(side.data() + so + offsetof(vm::GdnDesc, out), &out, 8);
                 } else if (o.op == vm::ArTile) {
                     if (d.aux0 < ars.size()) ars[d.aux0].partial = ars[d.aux0].out = R(0);
                 }
@@ -1033,6 +1216,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
 }
 
 VmEngine::~VmEngine() {
+    if (ple_.map) {
+        tier::HostTable t;
+        t.fd = ple_.fd;
+        t.map = ple_.map;
+        t.bytes = ple_.map_bytes;
+        tier::unmap_host_table(&t);
+    }
     if (eng_.map) {
         tier::HostTable t;
         t.fd = eng_.fd;
@@ -1112,6 +1302,79 @@ bool VmEngine::engram_step(Replica& r, int32_t tok, uint32_t pos, std::string* w
     return true;
 }
 
+// qwen4exp PLE (core/vm_lower_qwen4exp.hpp): only when the plan reads $pe. The hash comes from the ple.* keys, the
+// table stays host-mapped (never uploaded); the rows of each token are gathered and decoded on the host.
+bool VmEngine::setup_ple(const universal::Executor& ex, std::string* why) {
+    if (std::find(plan_.host_writes.begin(), plan_.host_writes.end(), "$pe") == plan_.host_writes.end()) return true;
+    const auto& d = ex.description();
+    const auto fail = [why](const std::string& w) {
+        if (why) *why = "PLE: " + w;
+        return false;
+    };
+    GgufFile g;
+    if (!g.open(ex.artifact())) return fail("cannot read the GGUF header");
+    uint64_t n = 0, per = 0, eos = 0;
+    std::vector<int64_t> mult, offs, voc;
+    if (!g.get_arch_u64("ple.ngram_size", n) || !g.get_arch_u64("ple.heads_per_ngram", per) ||
+        !g.read_int_array(d.arch + ".ple.layer_multipliers", mult) || !g.read_int_array(d.arch + ".ple.head_offsets", offs) ||
+        !g.read_int_array(d.arch + ".ple.head_vocab_sizes", voc))
+        return fail("ple.ngram_size / heads_per_ngram / layer_multipliers / head_offsets / head_vocab_sizes missing");
+    PleHost& p = ple_;
+    p.hash.n_gram = static_cast<uint32_t>(n);
+    p.hash.heads_per_gram = static_cast<uint32_t>(per);
+    p.hash.eos = g.get_arch_u64("ple.eos_token_id", eos) ? static_cast<int64_t>(eos) : -1;
+    for (int64_t v : mult) p.hash.mult.push_back(static_cast<uint64_t>(v));
+    const size_t cols = n >= 2 ? size_t(n - 1) * per : 0;
+    for (size_t c = 0; c < cols && c < offs.size() && c < voc.size(); ++c) {
+        p.hash.offsets.push_back(static_cast<uint32_t>(offs[c]));
+        p.hash.vocab.push_back(static_cast<uint32_t>(voc[c]));
+    }
+    if (!p.hash.valid() || cols * d.dims.ple_dim != uint64_t(d.dims.ngram_lookups) * d.dims.ple_dim)
+        return fail("inconsistent n-gram hash metadata");
+    p.dim = d.dims.ple_dim;
+    WeightStreamer ws;
+    std::string path, e;
+    uint64_t off = 0;
+    const std::string table = "per_layer_token_embd.weight";
+    if (!ws.open(ex.artifact(), &e) || !ws.locate(table, &path, &off)) return fail(table + ": " + (e.empty() ? "not found" : e));
+    const GgufTensorInfo* gi = ws.find(table);
+    p.type = gi->type;
+    p.rows = gi->ne[1];
+    p.row_bytes = disk_row_bytes(gi->type, gi->ne[0]);
+    tier::HostTable t;
+    if (!p.row_bytes || gi->ne[0] != p.dim || !tier::map_host_table(path, &t, &e) || off + p.rows * p.row_bytes > t.bytes)
+        return fail(table + " cannot be mapped: " + e);
+    p.fd = t.fd;
+    p.map = t.map;
+    p.map_bytes = t.bytes;
+    p.base = static_cast<const uint8_t*>(t.map) + off;
+    p.on = true;
+    return true;
+}
+
+// Host half of build_inp_ple for the token at `pos` (r.history holds it last): hash, gather, decode, upload $pe.
+bool VmEngine::ple_step(Replica& r, uint32_t pos, std::string* why) {
+    std::vector<int32_t> rows;
+    if (pos >= r.history.size() || !vmplan::ple_rows(ple_.hash, r.history.data(), pos, &rows)) {
+        if (why) *why = "PLE: n-gram rows of position " + std::to_string(pos) + " cannot be computed";
+        return false;
+    }
+    std::vector<float> pe(rows.size() * ple_.dim);
+    const auto& dec = quant::DecoderRegistry::instance();
+    for (size_t c = 0; c < rows.size(); ++c) {
+        const uint64_t row = static_cast<uint64_t>(rows[c]);
+        if (rows[c] < 0 || row >= ple_.rows ||
+            !dec.decode_row_f32(static_cast<quant::DiskQuantType>(ple_.type), ple_.base + row * ple_.row_bytes,
+                                pe.data() + c * ple_.dim, ple_.dim)) {
+            if (why) *why = "PLE row " + std::to_string(rows[c]) + " outside the table or undecodable";
+            return false;
+        }
+    }
+    for (size_t t = 0; t < r.ranks.size(); ++t)
+        if (r.st[t].pe_va && !be_->upload(r.ranks[t], r.st[t].pe_va, pe.data(), pe.size() * 4, why)) return false;
+    return true;
+}
+
 bool VmEngine::reset_sequence(Replica& r, std::string* why) {
     r.history.clear();
     for (size_t t = 0; t < r.ranks.size(); ++t)
@@ -1129,6 +1392,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         if (!engram_step(r, tok, pos, why)) return false;
         r.history.push_back(tok);
     }
+    if (ple_.on) {  // the history holds this token last before its n-gram rows are hashed
+        if (!eng_.on) r.history.push_back(tok);
+        if (!ple_step(r, pos, why)) return false;
+    }
     for (size_t t = 0; t < r.ranks.size(); ++t) {  // position-dependent descriptor words for this token
         RankState& s = r.st[t];
         if (s.dyn.empty()) continue;
@@ -1142,7 +1409,7 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             (!s.side_host.empty() && !be_->upload(r.ranks[t], s.side_va, s.side_host.data(), s.side_host.size(), why)))
             return false;
     }
-    if (be_->computes() && r.st[0].x_va) {  // token boundary: the embedding row into $x, zeros into $res, on every rank (replicated)
+    if (be_->computes() && (r.st[0].x_va || r.st[0].hc_va)) {  // token boundary: the embedding row into $x, zeros into $res, on every rank (replicated)
         // the FP32 row decoded straight from its disk bytes (any GGML type the decoder registry knows)
         const GgufTensorInfo* ti = emb_->find("token_embd.weight");
         std::string path;
@@ -1163,10 +1430,16 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 return (why ? (*why = "embedding row " + std::to_string(tok) + ": read / decode failed", false) : false);
         }
         const std::vector<float> zeros(cols, 0.0f);
-        for (size_t t = 0; t < r.ranks.size(); ++t)
-            if (!be_->upload(r.ranks[t], r.st[t].x_va, row.data(), cols * 4, why) ||
-                !be_->upload(r.ranks[t], r.st[t].res_va, zeros.data(), cols * 4, why))
+        // gated hyper-connections: $hc = hc identical copies of the embedding row (core/vm_lower_qwen4exp.hpp)
+        std::vector<float> hc;
+        if (r.st[0].hc_va)
+            for (uint32_t c = 0; c < std::max(plan_hc_, 1u); ++c) hc.insert(hc.end(), row.begin(), row.end());
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            if (r.st[t].x_va && (!be_->upload(r.ranks[t], r.st[t].x_va, row.data(), cols * 4, why) ||
+                                 (r.st[t].res_va && !be_->upload(r.ranks[t], r.st[t].res_va, zeros.data(), cols * 4, why))))
                 return false;
+            if (r.st[t].hc_va && !be_->upload(r.ranks[t], r.st[t].hc_va, hc.data(), hc.size() * 4, why)) return false;
+        }
     }
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         RankState& st = r.st[t];

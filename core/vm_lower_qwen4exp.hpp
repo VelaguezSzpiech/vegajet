@@ -53,7 +53,7 @@
 //            QkNormRopeKv qg<qg (rows n_q_heads) ; QkNormRopeKv k<k ; PagedKvStore <k,v ; FlashDecodeGqa o<qg ;
 //            GatedNorm(GateOnly) ao<o,qg (z = qg + 4 * n_q_heads * head_dim) ; QuantizeF32 oq,os<ao ;
 //            GEMV mo<oq,os (attn_output).
-//   FFN:     Ffn launch: HC pre f. Aux launch: GemvF32 lg<fcur (ffn_gate_inp). Aux launch: GemvF32 sgl<fcur
+//   FFN:     HC pre f closes the mixer launch (block A). Aux launch: GemvF32 lg<fcur (ffn_gate_inp). Aux launch: GemvF32 sgl<fcur
 //            (ffn_gate_inp_shexp, one row). Ffn launch: MoeRouterTopK ids,wt<lg ; MoeRouterTopK !sid,sw<sgl
 //            (role kSharedGateRole) ; routed + shared gate/up GEMVs ; ActMulQ8 x2 ; down GEMVs ;
 //            MoeExpertCombine fr<ed,wt ; MoeExpertCombine fo<sd,sw,fr (k = 1: fr + sw * sd) ;
