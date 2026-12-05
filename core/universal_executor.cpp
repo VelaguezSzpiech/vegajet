@@ -58,6 +58,10 @@ quant::TensorRole classify_tensor(const std::string& name) {
 }
 
 serve::GenerateFn Executor::generate_fn() {
+    if (engine_) {
+        std::shared_ptr<Engine> e = engine_;
+        return [e](const serve::GenerateRequest& r, const serve::TokenSink& sink) { return e->generate(r, sink); };
+    }
     return [](const serve::GenerateRequest&, const serve::TokenSink&) {
         serve::GenerateResult res;
         res.finish = serve::FinishReason::Error;
@@ -186,6 +190,12 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
             const auto fmt = t.role == quant::TensorRole::RoutedMoE ? exec->formats_.expert : exec->formats_.dense;
             exec->model_bytes_ += tensor_bytes(fmt, t.disk_type, t.shape[1], t.shape[0]);
         }
+    }
+    if (exec->ok_ && opt.engine_factory) {  // device setup only for an admitted artifact
+        std::string why;
+        std::unique_ptr<Engine> e = opt.engine_factory(*exec, &why);
+        if (!e) return fail("universal executor: engine attachment failed: " + (why.empty() ? std::string("unknown") : why));
+        exec->engine_ = std::move(e);
     }
     if (err) err->clear();
     return exec;

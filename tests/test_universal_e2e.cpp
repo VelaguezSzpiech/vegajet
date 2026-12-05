@@ -745,6 +745,61 @@ void refusals() {
     }
 }
 
+// Engine attachment: the factory runs only for an admitted artifact, its engine becomes the token path, and a
+// failing factory fails open_executor instead of leaving an executor without one.
+struct MockEngine : vegajet::universal::Engine {
+    vegajet::serve::GenerateResult generate(const vegajet::serve::GenerateRequest& r,
+                                            const vegajet::serve::TokenSink& sink) override {
+        vegajet::serve::GenerateResult res;
+        for (int32_t i = 0; i < r.max_tokens; ++i) sink("t");
+        res.completion_tokens = static_cast<uint32_t>(r.max_tokens);
+        res.finish = vegajet::serve::FinishReason::Length;
+        return res;
+    }
+    std::string name() const override { return "mock"; }
+};
+
+void engine_attachment() {
+    std::string err;
+    const std::string p = dense_gqa().write("e2e_engine");
+    int calls = 0;
+    uint64_t seen_bytes = 0;
+    vegajet::universal::ExecutorOptions o;
+    o.artifact = p;
+    o.vram_budget_bytes = 30 * kGiB;
+    o.tp = 1;
+    o.engine_factory = [&](const vegajet::universal::Executor& ex, std::string*) {
+        ++calls;
+        seen_bytes = ex.model_bytes();
+        return std::unique_ptr<vegajet::universal::Engine>(new MockEngine);
+    };
+    auto ex = vegajet::universal::open_executor(o, &err);
+    check(ex && ex->ok() && ex->engine() && ex->engine()->name() == "mock" && calls == 1 && seen_bytes == ex->model_bytes(),
+          "an admitted artifact gets its engine, built after formats are settled", err);
+    if (ex) {
+        vegajet::serve::GenerateRequest rq;
+        rq.max_tokens = 4;
+        std::string got;
+        const auto res = ex->generate_fn()(rq, [&](std::string_view t) {
+            got += std::string(t);
+            return true;
+        });
+        check(res.error.empty() && got == "tttt" && res.completion_tokens == 4, "generate_fn runs through the engine");
+    }
+    o.vram_budget_bytes = 1;  // refused by the support gate: the factory must not run
+    calls = 0;
+    auto refused = vegajet::universal::open_executor(o, &err);
+    check(refused && !refused->ok() && calls == 0 && !refused->engine(), "a refused artifact never reaches device setup");
+    o.vram_budget_bytes = 30 * kGiB;
+    o.engine_factory = [](const vegajet::universal::Executor&, std::string* why) {
+        *why = "no /dev/kfd in this test";
+        return std::unique_ptr<vegajet::universal::Engine>();
+    };
+    auto failed = vegajet::universal::open_executor(o, &err);
+    check(!failed && contains(err, "engine attachment failed: no /dev/kfd in this test"), "a failed attachment fails the open", err);
+    std::remove(p.c_str());
+}
+
 void speculation_policy() {
     using vegajet::serve::speculation_allowed;
     check(speculation_allowed(false, 1) && speculation_allowed(false, 2), "B = 1, 2 may draft");
@@ -759,6 +814,7 @@ int main() {
     vegajet::hw::Profile prof;
     if (!load_profile(&prof)) return 1;
     speculation_policy();
+    engine_attachment();
     q2_0_decoder_is_bit_exact();
     small_families(prof);
     qwen4exp(prof);

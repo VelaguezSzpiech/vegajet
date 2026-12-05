@@ -15,10 +15,10 @@
 // It is deliberately usable from a CPU-only build: step 4 is pure host arithmetic and this file opens no
 // device node, so a test can validate an artifact's admissibility without a GPU present.
 //
-// It does NOT generate tokens. There is no engine attached to it in this tree, so generate_fn() returns a
-// function that reports exactly that in GenerateResult::error rather than inventing output. That is the
-// remaining seam: attach the KFD runtime (or the CPU interpreter) behind generate_fn(), and both front ends
-// start working through it unchanged.
+// Token generation goes through an attached Engine. open_executor() calls ExecutorOptions::engine_factory (the
+// KFD runtime in a GPU build, a mock in ctest) only AFTER the support gate admitted the artifact, so a refused
+// artifact never reaches device setup. With no engine attached, generate_fn() reports exactly that in
+// GenerateResult::error rather than inventing output.
 #pragma once
 
 #include "core/quant_repacker.hpp"
@@ -27,11 +27,27 @@
 #include "ops/universal_support.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace vegajet::universal {
+
+class Executor;
+
+// The token path behind an Executor. Implementations own their device state; generate() is called from the
+// front end's worker thread(s).
+class Engine {
+public:
+    virtual ~Engine() = default;
+    virtual serve::GenerateResult generate(const serve::GenerateRequest& req, const serve::TokenSink& sink) = 0;
+    virtual std::string name() const = 0;
+};
+
+// Builds the engine for an admitted executor (formats settled, budget known). nullptr + *err = attachment failed;
+// open_executor then fails with that error instead of returning an executor without a token path.
+using EngineFactory = std::function<std::unique_ptr<Engine>(const Executor&, std::string* err)>;
 
 struct ExecutorOptions {
     std::string artifact;                     // path to the model file
@@ -44,6 +60,7 @@ struct ExecutorOptions {
     uint64_t vram_budget_bytes = 0;
     // Format policy handed to choose_formats; default is lossless-first with the sub-4-bit tiers admitted.
     FormatPolicy policy{};
+    EngineFactory engine_factory;             // empty = validate only (no token path)
 };
 
 // Role of one tensor, from its name alone. Model-agnostic: the routed-expert marker, the token embedding
@@ -59,6 +76,7 @@ public:
 
     // The one token path both front ends consume. In this tree it reports that no engine is attached.
     serve::GenerateFn generate_fn();
+    const Engine* engine() const { return engine_.get(); }
 
     // The lowered descriptor and the settled format decision, for the planner and for diagnostics.
     const ops::ModelDesc& model() const { return model_; }
@@ -82,6 +100,7 @@ private:
     FormatDecision formats_;
     std::string artifact_, blueprint_, pretok_;
     uint64_t budget_ = 0, model_bytes_ = 0;
+    std::shared_ptr<Engine> engine_;
 };
 
 // Returns nullptr (and sets *err) when the artifact cannot be read or lowered. Returns an Executor whose
