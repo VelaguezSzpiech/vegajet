@@ -194,15 +194,25 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
         const Kernel fk = Kernel::Ffn;
         B f2(fk, li);
         // Fuse lossless FP32 routers directly into the FFN super-kernel (collapses 4L+1 -> 2L+1 dispatches/tok).
+        const bool sub4_eg = (eg == vm::GemvQ4Dot8 || eg == vm::GemvQ3Dot8 || eg == vm::GemvQ2Dot8);
         if (shexp && shgate)
             f2.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fcur"},
                       {vm::GemvF32, "ffn_gate_inp_shexp.weight", "sgl<fcur"}});
         else
             f2.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fcur"}});
-        if (shexp && shgate)
-            f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::MoeRouterTopK, kSharedGateRole, "!sid,sw<sgl"}});
-        else
-            f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}});
+        if (shexp && shgate) {
+            if (sub4_eg)
+                f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"},
+                          {vm::MoeRouterTopK, kSharedGateRole, "!sid,sw<sgl"},
+                          {vm::QuantizeF32, "", "efq,efs<fcur"}});
+            else
+                f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::MoeRouterTopK, kSharedGateRole, "!sid,sw<sgl"}});
+        } else {
+            if (sub4_eg)
+                f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::QuantizeF32, "", "efq,efs<fcur"}});
+            else
+                f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}});
+        }
         if (iq) {
             if (shexp) {
                 f2.phase({{vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<fcq,fcs"},
@@ -234,9 +244,10 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
             push(fc);
             continue;
         }
+        const std::string exp_in = sub4_eg ? "efq,efs,ids" : "fcq,fcs,ids";
         if (shexp) {
-            f2.phase({{eg, "ffn_gate_exps.weight", "eg<fcq,fcs,ids"},
-                      {eg, "ffn_up_exps.weight", "eu<fcq,fcs,ids"},
+            f2.phase({{eg, "ffn_gate_exps.weight", "eg<" + exp_in},
+                      {eg, "ffn_up_exps.weight", "eu<" + exp_in},
                       {vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<fcq,fcs"},
                       {vm::GemvQ8Dp4a, "ffn_up_shexp.weight", "xu<fcq,fcs"}});
             f2.phase({{vm::ActMulQ8, "", "eq,es<eg,eu"}, {vm::ActMulQ8, "", "xq,xs<xg,xu"}});
@@ -248,7 +259,7 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
                 f2.phase({{vm::MoeExpertCombine, "", "fo<ed,wt,sd"}});
             }
         } else {
-            f2.phase({{eg, "ffn_gate_exps.weight", "eg<fcq,fcs,ids"}, {eg, "ffn_up_exps.weight", "eu<fcq,fcs,ids"}});
+            f2.phase({{eg, "ffn_gate_exps.weight", "eg<" + exp_in}, {eg, "ffn_up_exps.weight", "eu<" + exp_in}});
             f2.phase({{vm::ActMulQ8, "", "eq,es<eg,eu"}});
             f2.phase({{eg, "ffn_down_exps.weight", "ed<eq,es,ids"}});
             f2.phase({{vm::MoeExpertCombine, "", "fo<ed,wt"}});

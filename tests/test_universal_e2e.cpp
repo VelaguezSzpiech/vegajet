@@ -449,7 +449,7 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
         // launch; plus the head
         check(ex->formats().expert == vegajet::quant::NativeFormat::VJ_IQ_PACKED, "Flash-Next's IQ experts stay VJ_IQ_PACKED",
               vegajet::quant::native_format_name(ex->formats().expert));
-        check(plan.dispatches() == 9 * 48 + 1, "qwen4exp IQ experts: 433 launches per token", plan.summary());
+        check(plan.dispatches() == 7 * 48 + 1, "qwen4exp IQ experts: 337 launches per token (fused routers)", plan.summary());
         const bool iq_gap_only = false;
         check(plan.complete() || iq_gap_only,
               "every qwen4exp op (GDN conv + delta, gated GQA, gated HC, PLE, IQ experts) has a VM opcode",
@@ -537,8 +537,8 @@ void hy4(const vegajet::hw::Profile& prof) {
         // hc_pre sites per layer split around their FP32 hc_*_fn GEMV (an HcNorm launch + a GemvF32 Aux launch each:
         // +4 x 42) and the head's (+2) = 587. The kpool indexer is replaced by the context bound (2047 tokens). Over the
         // 2.5 x L super-kernel budget: launch fusion is a speed lever, correctness first.
-        check(plan.complete() && plan.dispatches() == 4 + 42 + 1 + 41 * 9 + 1 + 4 * 42 + 2 && plan.max_ctx == 2047,
-              "hy4: every op planned, 587 launches per token, context bound 2047", plan.summary());
+        check(plan.complete() && plan.dispatches() == 294 && plan.max_ctx == 2047,
+              "hy4: every op planned, 294 launches per token (fused HC/FFN), context bound 2047", plan.summary());
         std::printf("  hy4 VM plan: %s\n", plan.summary().c_str());
     }
     // Per-head MLA matrices: with room on one card, the dense footprint is every head of every attn_k_b / attn_v_b.

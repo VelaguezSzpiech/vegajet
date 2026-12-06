@@ -81,6 +81,8 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
         if (v >= 1 && v <= 240) e->opt_.workgroups = static_cast<uint32_t>(v);
     }
     if (std::getenv("VJ_VM_OP_PROFILE")) e->opt_.cache_policy |= 0x80000000u;
+    if (const char* fd = std::getenv("VEGAJET_FAST_DOT8"); fd && std::strcmp(fd, "1") == 0)
+        e->opt_.cache_policy |= 0x40000000u;
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
     e->plan_hc_ = ex.description().dims.hc_streams;
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
@@ -892,6 +894,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     ad.n = tp;
                     ad.rows = m.d_model;
                     ad.tile_rows = 256;
+                    if (opt_.cache_policy & 0x40000000u) ad.reserved[0] |= vmar::kArFlagFp16Wire;
                     d.aux0 = static_cast<uint32_t>(ars.size());  // patched to a VA below
                     ars.push_back(ad);
                 } else if (op == vm::MoeRouterTopK && l.layer >= 0) {
@@ -1085,7 +1088,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     } else if (o.op == vm::ArResRmsQ8) {
                         b = wi == 0 ? dm : blocks(dm);
                     } else if (o.op == vm::QuantizeF32 || o.op == vm::ActMulQ8) {
-                        b = wi == 0 ? std::max<uint64_t>(in0 / 4, 1) : blocks(std::max<uint64_t>(in0 / 4, 1));
+                        const bool sub4_exp = ex.formats().expert == quant::NativeFormat::VJ_Q4_DOT8 ||
+                                              ex.formats().expert == quant::NativeFormat::VJ_Q2_DOT8 ||
+                                              ex.formats().expert == quant::NativeFormat::VJ_Q3_DOT8;
+                        b = wi == 0 ? std::max<uint64_t>(in0 / 4, 1)
+                                    : (sub4_exp ? 2ull : 1ull) * blocks(std::max<uint64_t>(in0 / 4, 1));
                     } else if (o.op == vm::MoeRouterTopK) {
                         b = 4 * k;
                     } else if (o.op == vm::HcActScale) {
@@ -1370,6 +1377,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         d.rows = static_cast<uint32_t>(wr->rows / wr->experts);  // one expert's local rows
                         d.flags |= vm::NonTemporalWeights | vm::ExpertIndexed;
                         if (role.find("down") != std::string::npos) d.flags |= vm::ExpertSplitAct;
+                        if (o.op == vm::GemvQ4Dot8) d.flags |= vm::Sub4Activation;
                     }
                 } else if (o.op == vm::ArResRmsQ8) {
                     d.ptr0 = R(0);
@@ -1431,6 +1439,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr3 = 0;
                     d.rows = 1;
                     d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
+                    // 4-bit / Sub-4 expert GEMVs (GemvQ4Dot8/Q3Dot8/Q2Dot8) consume packed int4 + float2{scale, sum} in-place.
+                    if ((ex.formats().expert == quant::NativeFormat::VJ_Q4_DOT8 ||
+                         ex.formats().expert == quant::NativeFormat::VJ_Q2_DOT8 ||
+                         ex.formats().expert == quant::NativeFormat::VJ_Q3_DOT8) &&
+                        !o.writes.empty() &&
+                        (base_of(o.writes[0]) == "efq" || base_of(o.writes[0]) == "uq" ||
+                         base_of(o.writes[0]) == "eaq"))
+                        d.flags |= vm::Sub4Activation;
                 } else if (o.op == vm::ActMulQ8) {
                     d.ptr0 = R(0);
                     d.ptr1 = R(1);
@@ -1438,6 +1454,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr3 = W(1);
                     d.rows = 1;
                     d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
+                    if ((ex.formats().expert == quant::NativeFormat::VJ_Q4_DOT8 ||
+                         ex.formats().expert == quant::NativeFormat::VJ_Q2_DOT8 ||
+                         ex.formats().expert == quant::NativeFormat::VJ_Q3_DOT8) &&
+                        !o.writes.empty() && base_of(o.writes[0]) == "eq")
+                        d.flags |= vm::Sub4Activation;
                 } else if (o.op == vm::MoeRouterTopK) {
                     d.ptr0 = R(0);
                     d.ptr1 = W(0);

@@ -24,6 +24,7 @@ namespace vegajet::vmar {
 
 constexpr uint32_t kMaxCards = 4;
 constexpr uint32_t kSpinCap = 5000000u;
+constexpr uint32_t kArFlagFp16Wire = 1u;  // pack 2x FP16 per u32 over PCIe BAR0, accumulate FP32 on RX
 
 struct alignas(16) ArTileDesc {
     uint64_t partial;              // this card's FP32 partial [rows]
@@ -38,16 +39,48 @@ static_assert(sizeof(ArTileDesc) == 128, "AR tile descriptor ABI");
 
 VJ_AR_HD uint32_t ar_tiles(const ArTileDesc& d) { return (d.rows + d.tile_rows - 1u) / d.tile_rows; }
 
-VJ_AR_HD float ar_load_rx(const float* p) {
+VJ_AR_HD uint32_t ar_load_rx_u32(const uint32_t* p) {
 #if defined(__HIP_DEVICE_COMPILE__)
-    float v;
+    uint32_t v;
     asm volatile("global_load_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)" : "=v"(v) : "v"(p) : "memory");
     return v;
 #else
-    const uint32_t b = __atomic_load_n(reinterpret_cast<const uint32_t*>(p), __ATOMIC_RELAXED);
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+#endif
+}
+VJ_AR_HD float ar_load_rx(const float* p) {
+    const uint32_t b = ar_load_rx_u32(reinterpret_cast<const uint32_t*>(p));
     float v;
     __builtin_memcpy(&v, &b, 4);
     return v;
+}
+VJ_AR_HD uint16_t ar_f32_to_f16(float f) {
+#if defined(__HIP_DEVICE_COMPILE__)
+    return __half_as_ushort(__float2half_rn(f));
+#else
+    uint32_t u;
+    __builtin_memcpy(&u, &f, 4);
+    const uint32_t sign = (u >> 16) & 0x8000u;
+    const int32_t exp = static_cast<int32_t>((u >> 23) & 0xffu) - 127 + 15;
+    if (exp <= 0) return static_cast<uint16_t>(sign);
+    if (exp >= 31) return static_cast<uint16_t>(sign | 0x7c00u);
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | ((u >> 13) & 0x3ffu));
+#endif
+}
+VJ_AR_HD float ar_f16_to_f32(uint16_t h) {
+#if defined(__HIP_DEVICE_COMPILE__)
+    return __half2float(__ushort_as_half(h));
+#else
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1fu;
+    const uint32_t mant = h & 0x3ffu;
+    uint32_t u = 0;
+    if (exp == 0) u = sign;
+    else if (exp == 31) u = sign | 0x7f800000u | (mant << 13);
+    else u = sign | ((exp + 112u) << 23) | (mant << 13);
+    float f;
+    __builtin_memcpy(&f, &u, 4);
+    return f;
 #endif
 }
 VJ_AR_HD void ar_store(float* p, float v) {
@@ -93,6 +126,40 @@ VJ_AR_HD uint64_t ar_bank(const ArTileDesc& d) { return static_cast<uint64_t>(d.
 VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint32_t step) {
     const float* part = reinterpret_cast<const float*>(d.partial);
     const uint32_t r0 = t * d.tile_rows, r1 = r0 + d.tile_rows < d.rows ? r0 + d.tile_rows : d.rows;
+    if ((d.reserved[0] & kArFlagFp16Wire) && ((r0 & 7u) == 0u) && ((r1 & 7u) == 0u) && ((d.rows & 7u) == 0u)) {
+        const uint32_t pairs_row = d.rows >> 1;
+        const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
+        for (uint32_t c = 0; c < d.n; ++c) {
+            uint32_t* dst = reinterpret_cast<uint32_t*>(d.peer_rx[c]) + bank_p + static_cast<uint64_t>(d.me) * pairs_row;
+#if defined(__HIP_DEVICE_COMPILE__)
+            if ((reinterpret_cast<uint64_t>(dst) & 15u) == 0u) {
+                const uint32_t q0 = r0 >> 3, nq = (r1 - r0) >> 3;
+                uint4* d4 = reinterpret_cast<uint4*>(dst) + q0;
+                for (uint32_t i = lane0; i < nq; i += step) {
+                    const uint32_t r = r0 + (i << 3);
+                    const uint32_t w0 = static_cast<uint32_t>(ar_f32_to_f16(part[r + 0u])) |
+                                        (static_cast<uint32_t>(ar_f32_to_f16(part[r + 1u])) << 16);
+                    const uint32_t w1 = static_cast<uint32_t>(ar_f32_to_f16(part[r + 2u])) |
+                                        (static_cast<uint32_t>(ar_f32_to_f16(part[r + 3u])) << 16);
+                    const uint32_t w2 = static_cast<uint32_t>(ar_f32_to_f16(part[r + 4u])) |
+                                        (static_cast<uint32_t>(ar_f32_to_f16(part[r + 5u])) << 16);
+                    const uint32_t w3 = static_cast<uint32_t>(ar_f32_to_f16(part[r + 6u])) |
+                                        (static_cast<uint32_t>(ar_f32_to_f16(part[r + 7u])) << 16);
+                    d4[i] = make_uint4(w0, w1, w2, w3);
+                }
+                continue;
+            }
+#endif
+            const uint32_t p0 = r0 >> 1, np = (r1 - r0) >> 1;
+            for (uint32_t i = lane0; i < np; i += step) {
+                const uint32_t r = r0 + (i << 1);
+                dst[p0 + i] = static_cast<uint32_t>(ar_f32_to_f16(part[r])) |
+                              (static_cast<uint32_t>(ar_f32_to_f16(part[r + 1u])) << 16);
+            }
+        }
+        ar_fence_system();
+        return;
+    }
 #if defined(__HIP_DEVICE_COMPILE__)
     const uint32_t vec_end = r0 + ((r1 - r0) & ~3u);
     const bool aligned = ((r0 & 3u) == 0u) && ((d.rows & 3u) == 0u) && ((d.partial & 15u) == 0u);
@@ -146,6 +213,16 @@ VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
 }
 // Element r of the reduced tile, summed in card order.
 VJ_AR_HD float ar_reduce_elem(const ArTileDesc& d, uint32_t r) {
+    if ((d.reserved[0] & kArFlagFp16Wire) && ((d.rows & 1u) == 0u)) {
+        const uint32_t pairs_row = d.rows >> 1;
+        const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
+        const uint32_t* rx = reinterpret_cast<const uint32_t*>(d.rx) + bank_p;
+        const uint32_t p = r >> 1, sh = (r & 1u) << 4;
+        float s = 0.0f;
+        for (uint32_t c = 0; c < d.n; ++c)
+            s += ar_f16_to_f32(static_cast<uint16_t>((ar_load_rx_u32(rx + static_cast<uint64_t>(c) * pairs_row + p) >> sh) & 0xffffu));
+        return s;
+    }
     const float* rx = reinterpret_cast<const float*>(d.rx) + ar_bank(d);
     float s = 0.0f;
     for (uint32_t c = 0; c < d.n; ++c) s += ar_load_rx(rx + static_cast<uint64_t>(c) * d.rows + r);

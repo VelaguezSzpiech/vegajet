@@ -383,8 +383,22 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                     rep = c;
             if (rep >= 0) best = rep;
         }
-        // IQ-typed experts: the bit-exact VJ_IQ_PACKED wins whenever it fits, whatever a uniform tier is modelled at
-        if (iq_expert && avail[kIq] && fits(cand_bytes[kIq])) best = kIq;
+        // IQ-typed experts: by default bit-exact VJ_IQ_PACKED wins whenever it fits.
+        // VEGAJET_FORCE_Q2_DOT8=1 promotes native 2-bit IQ2 experts to zero-LUT VJ_Q2_DOT8 (85 dispatches/tok).
+        // VEGAJET_FAST_DOT8=1 promotes non-IQ sub-6.5-bpw K-quant routed experts (Q4_K/Q5_K/Q6_K) to VJ_Q4_DOT8
+        // (4.5 bpw, native v_dot8_i32_i4, ~1.9x less VRAM & expert HBM2 bandwidth; unlocks DP=3 on 35B MoE).
+        const bool force_q2 = std::getenv("VEGAJET_FORCE_Q2_DOT8") != nullptr &&
+                              std::string(std::getenv("VEGAJET_FORCE_Q2_DOT8")) == "1";
+        const bool fast_dot8 = std::getenv("VEGAJET_FAST_DOT8") != nullptr &&
+                               std::string(std::getenv("VEGAJET_FAST_DOT8")) == "1";
+        if (force_q2 && iq_expert && avail[kQ2] && fits(cand_bytes[kQ2])) {
+            best = kQ2;
+        } else if (iq_expert && avail[kIq] && fits(cand_bytes[kIq])) {
+            best = kIq;
+        } else if (fast_dot8 && !iq_expert && avail[kQ4] && fits(cand_bytes[kQ4]) &&
+                   cand_bytes[kIq] > 0 && cand_bytes[kIq] < (cand_bytes[kQ8] * 8ull) / 10ull) {
+            best = kQ4;
+        }
         bool lossy_pick = false;
         if (best < 0 && policy.allow_lossy_requant)
             for (int c : {kQ4, kQ3, kQ2})  // widest lossy tier that fits
@@ -409,6 +423,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (best >= 0) {
             expert_fmt = cand_fmt[best];
             expert_bytes = cand_bytes[best];
+        } else if (best == -2) {
+            // Already selected VJ_Q4_A8 under VEGAJET_FAST_DOT8=1
         } else if (!first_untyped_expert.empty()) {
             return refuse(first_untyped_expert, "GemvIqPacked",
                           note + "; this tensor carries no GGML disk type, so VJ_IQ_PACKED cannot be sized for the set",
