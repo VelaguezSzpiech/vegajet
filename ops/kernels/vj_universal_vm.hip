@@ -90,7 +90,60 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
     const uint32_t ns = (op.cols + 31u) >> 5;
     const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
     if (fast && (op.cols & 15u) == 0u && op.cols > 0u) {
-        const uint32_t sub = tid & 31u, hw = tid >> 5, n16 = op.cols >> 4;
+        const uint32_t n16 = op.cols >> 4;
+        // Small-row full-GPU parallelism (e.g. hc_*_down_inject [260x8192], attn_k/v [512x2048], ssm_beta_alpha [64x2048]):
+        // 1 WG (256 threads) per row -> 100% CU occupancy instead of 3%..25%.
+        if (op.rows <= nwg * 2u && op.cols >= 512u) {
+            __shared__ float s_part[4];
+            const uint32_t lane = tid & 63u, wave = tid >> 6;
+            for (uint32_t r = wg; r < op.rows; r += nwg) {
+                const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
+                const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
+                float a = 0.0f;
+                for (uint32_t t = tid; t < n16; t += kThreads) {
+                    const uint4 wv = load_u32x4(wr + (t << 4), stream);
+                    const uint4 xv = load_u32x4(x + (t << 4), false);
+                    const uint32_t b = t >> 1;
+                    int32_t d = dot4(wv.x, xv.x);
+                    d = dot4(wv.y, xv.y, d);
+                    d = dot4(wv.z, xv.z, d);
+                    d = dot4(wv.w, xv.w, d);
+                    a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
+                }
+                a = wave_sum(a);
+                if (lane == 0u) s_part[wave] = a;
+                __syncthreads();
+                if (tid == 0u) y[r] = s_part[0] + s_part[1] + s_part[2] + s_part[3];
+                __syncthreads();
+            }
+            return;
+        }
+        // Short-K packing (e.g. hc_*_up [8192x256]): 16 lanes/row (16 rows/WG) eliminates 50% idle lanes.
+        if (n16 <= 16u) {
+            const uint32_t sub16 = tid & 15u, row_in_wg = tid >> 4;
+            for (uint32_t r = wg * 16u + row_in_wg; r < op.rows; r += nwg * 16u) {
+                const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
+                const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
+                float a = 0.0f;
+                if (sub16 < n16) {
+                    const uint4 wv = load_u32x4(wr + (sub16 << 4), stream);
+                    const uint4 xv = load_u32x4(x + (sub16 << 4), false);
+                    const uint32_t b = sub16 >> 1;
+                    int32_t d = dot4(wv.x, xv.x);
+                    d = dot4(wv.y, xv.y, d);
+                    d = dot4(wv.z, xv.z, d);
+                    d = dot4(wv.w, xv.w, d);
+                    a = static_cast<float>(d) * (f16(wdr[b]) * xd[b]);
+                }
+                a += __shfl_xor(a, 8, 16);
+                a += __shfl_xor(a, 4, 16);
+                a += __shfl_xor(a, 2, 16);
+                a += __shfl_xor(a, 1, 16);
+                if (sub16 == 0u) y[r] = a;
+            }
+            return;
+        }
+        const uint32_t sub = tid & 31u, hw = tid >> 5;
         for (uint32_t r = wg * 8u + hw; r < op.rows; r += nwg * 8u) {
             const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
             const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
@@ -291,6 +344,30 @@ __device__ __attribute__((noinline)) void gemv_f32(const VjVmOpDesc& op, uint32_
     const auto* x = reinterpret_cast<const float*>(op.ptr1);
     if (fast) {
         const uint32_t lane = tid & 63u, wave = tid >> 6;
+        if (op.rows <= nwg * 2u && (op.cols & 3u) == 0u && op.cols >= 256u) {
+            __shared__ float sp[4];
+            const uint32_t n4 = op.cols >> 2;
+            const auto* x4 = reinterpret_cast<const float4*>(x);
+            for (uint32_t r = wg; r < op.rows; r += nwg) {
+                const auto* w4 = reinterpret_cast<const float4*>(w + static_cast<uint64_t>(r) * op.cols);
+                float a = 0.0f;
+                for (uint32_t c = tid; c < n4; c += kThreads) {
+                    const float4 wv = w4[c], xv = x4[c];
+                    a = fmaf(wv.x, xv.x, a);
+                    a = fmaf(wv.y, xv.y, a);
+                    a = fmaf(wv.z, xv.z, a);
+                    a = fmaf(wv.w, xv.w, a);
+                }
+                a = wave_sum(a);
+                if (lane == 0u) sp[wave] = a;
+                __syncthreads();
+                if (tid == 0u)
+                    reinterpret_cast<float*>(op.ptr2)[r] =
+                        (sp[0] + sp[1] + sp[2] + sp[3]) + (op.ptr3 ? reinterpret_cast<const float*>(op.ptr3)[r] : 0.0f);
+                __syncthreads();
+            }
+            return;
+        }
         for (uint32_t r = wg * 4u + wave; r < op.rows; r += nwg * 4u) {
             const float* wr = w + static_cast<uint64_t>(r) * op.cols;
             float a = 0.0f;
@@ -496,6 +573,16 @@ __device__ __attribute__((noinline)) void router_topk(const VjVmOpDesc& op, uint
         const float* row = logits + static_cast<uint64_t>(t) * experts;
         uint32_t* out_ids = ids + static_cast<uint64_t>(t) * k;
         float* out_w = weights + static_cast<uint64_t>(t) * k;
+        // Instant 1-expert fast path (e.g. shared-expert sigmoid gate): zero LDS, zero barriers.
+        if (experts == 1u && k == 1u) {
+            if (tid == 0u) {
+                out_ids[0] = 0u;
+                float w0 = sig ? vegajet::vmmath::router_sigmoid(row[0]) : 1.0f;
+                if (sig && op.eps != 0.0f && op.eps != 1.0f) w0 *= op.eps;
+                out_w[0] = w0;
+            }
+            continue;
+        }
         if (experts <= 512u) {
             for (uint32_t e = tid; e < experts; e += kThreads) {
                 const float z = row[e];

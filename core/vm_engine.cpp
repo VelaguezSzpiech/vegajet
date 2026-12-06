@@ -1801,9 +1801,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         continue;
                     }
                     const auto* of = op_map[{li, k}];
-                    if (opc == vm::ArTile || opc == vm::HcPost || opc == vm::PleConv || opc == vm::QkNormRopeKv ||
-                        opc == vm::ArResRmsQ8 || opc == vm::GdnConv || opc == vm::GdnDelta || opc == vm::PagedKvStore ||
-                        opc == vm::EngramDelta)
+                    // Only ops with cross-WG in-place / peer-written memory need unconditional L1D invalidation.
+                    // Disjoint scratch writers (GdnConv, GdnDelta, PagedKvStore, PleConv) rely on exact range-overlap tracking.
+                    if (opc == vm::ArTile || opc == vm::HcPost || opc == vm::QkNormRopeKv ||
+                        opc == vm::ArResRmsQ8 || opc == vm::EngramDelta)
                         phase_flush = true;
                     for (const auto& w : of->writes) {
                         if (!w.empty() && w[0] == '$') phase_flush = true;
