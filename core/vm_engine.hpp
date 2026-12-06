@@ -234,6 +234,12 @@ private:
     std::atomic<uint32_t> active_sessions_{0};
     std::vector<std::string> gaps_;
     std::unique_ptr<WeightStreamer> emb_;  // token_embd rows gathered on the host per token (step 2 embedding)
+    int emb_fd_ = -1;
+    uint64_t emb_off_ = 0;
+    uint64_t emb_cols_ = 0;
+    uint64_t emb_rows_ = 0;
+    uint64_t emb_rb_ = 0;
+    uint32_t emb_type_ = 0;
     bool reset_sequence(Replica& r, std::string* why);
     std::vector<std::unique_ptr<Replica>> reps_;
     std::atomic<uint32_t> rr_{0};

@@ -18,6 +18,9 @@
 #include "ops/kernels/vj_vm_engram.hpp"
 #include "ops/universal_support.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <chrono>
@@ -99,6 +102,19 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
     {
         std::string ew;
         if (!e->emb_->open(ex.artifact(), &ew)) return fail("embedding reader: " + ew);
+        const GgufTensorInfo* ti = e->emb_->find("token_embd.weight");
+        std::string path;
+        uint64_t off = 0;
+        if (ti && e->emb_->locate("token_embd.weight", &path, &off)) {
+            const auto& dec = quant::DecoderRegistry::instance();
+            const auto dt = static_cast<quant::DiskQuantType>(ti->type);
+            e->emb_cols_ = ti->ne[0];
+            e->emb_rows_ = ti->ne[1];
+            e->emb_type_ = ti->type;
+            e->emb_rb_ = dec.row_bytes(dt, e->emb_cols_);
+            e->emb_off_ = off;
+            e->emb_fd_ = ::open(path.c_str(), O_RDONLY);
+        }
     }
     for (uint32_t d = 0; d < e->opt_.dp; ++d) {
         auto r = std::make_unique<Replica>();
@@ -1676,6 +1692,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
 }
 
 VmEngine::~VmEngine() {
+    if (emb_fd_ >= 0) {
+        ::close(emb_fd_);
+        emb_fd_ = -1;
+    }
     if (ple_.map) {
         tier::HostTable t;
         t.fd = ple_.fd;
@@ -1872,23 +1892,17 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             return false;
     }
     if (be_->computes() && (r.st[0].x_va || r.st[0].hc_va)) {  // token boundary: the embedding row into $x, zeros into $res, on every rank (replicated)
-        // the FP32 row decoded straight from its disk bytes (any GGML type the decoder registry knows)
-        const GgufTensorInfo* ti = emb_->find("token_embd.weight");
-        std::string path;
-        uint64_t off = 0;
+        // the FP32 row decoded straight from its disk bytes via thread-safe pread (zero per-token fopen/fclose)
         const auto& dec = quant::DecoderRegistry::instance();
-        const auto dt = static_cast<quant::DiskQuantType>(ti ? ti->type : 0u);
-        const uint64_t cols = ti ? ti->ne[0] : 0, rb = ti ? dec.row_bytes(dt, cols) : 0;
-        if (!ti || !rb || tok < 0 || uint64_t(tok) >= ti->ne[1] || !emb_->locate("token_embd.weight", &path, &off))
+        const auto dt = static_cast<quant::DiskQuantType>(emb_type_);
+        const uint64_t cols = emb_cols_, rb = emb_rb_;
+        if (emb_fd_ < 0 || !rb || tok < 0 || uint64_t(tok) >= emb_rows_)
             return (why ? (*why = "embedding row " + std::to_string(tok) + " cannot be located", false) : false);
         std::vector<uint8_t> raw(rb);
         std::vector<float> row(cols);
         {
-            std::FILE* fp = std::fopen(path.c_str(), "rb");
-            const bool ok = fp && std::fseek(fp, long(off + uint64_t(tok) * rb), SEEK_SET) == 0 &&
-                            std::fread(raw.data(), 1, rb, fp) == rb;
-            if (fp) std::fclose(fp);
-            if (!ok || !dec.decode_row_f32(dt, raw.data(), row.data(), cols))
+            const ssize_t got = ::pread(emb_fd_, raw.data(), rb, static_cast<off_t>(emb_off_ + uint64_t(tok) * rb));
+            if (got != static_cast<ssize_t>(rb) || !dec.decode_row_f32(dt, raw.data(), row.data(), cols))
                 return (why ? (*why = "embedding row " + std::to_string(tok) + ": read / decode failed", false) : false);
         }
         const std::vector<float> zeros(cols, 0.0f);
