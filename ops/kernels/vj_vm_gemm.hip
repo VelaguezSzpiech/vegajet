@@ -594,8 +594,9 @@ void vj_vm_batch_gdn_kernel(const float* __restrict__ conv_all,   // [M][conv_st
     if (v1) s_ptr[lane + 64u] = s1;
 }
 
-// Batched M-token causal GQA FlashAttention-2 over paged FP16 KV cache.
-// Grid: x = q_heads, y = M, block = 256. Model-agnostic over q_heads, kv_heads, head_dim <= 256, page_tokens.
+// Batched M-token causal GQA FlashAttention-2 over paged FP16 KV cache (4 tokens/WG, Bc=8 FP16 LDS-tiled).
+// Grid: x = q_heads, y = ceil(M / 4), block = 256 (1 Wave64 per token, 4 floats/lane for head_dim <= 256).
+// 8 KB LDS (4 WGs/CU), 4x less KV HBM2 traffic, 16x fewer barriers than 1-token-per-WG!
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_batch_fa2_kernel(const float* __restrict__ q_all,      // [M][q_stride]
                             const uint16_t* __restrict__ k_cache, // [pages, page_tokens, kv_heads, head_dim]
@@ -615,44 +616,84 @@ void vj_vm_batch_fa2_kernel(const float* __restrict__ q_all,      // [M][q_strid
                             uint32_t window,
                             float scale) {
     const uint32_t h = blockIdx.x;
-    const uint32_t m = blockIdx.y;
+    const uint32_t m0 = blockIdx.y * 4u;
     const uint32_t tid = threadIdx.x;
-    if (h >= q_heads || m >= M || head_dim > 256u) return;
+    const uint32_t lane = tid & 63u;
+    const uint32_t wave = tid >> 6;
+    if (h >= q_heads || m0 >= M || head_dim > 256u) return;
 
     const uint32_t kv_h = (h + head_off) / (gqa_group ? gqa_group : 1u);
     if (kv_h >= kv_heads) return;
-    const uint32_t n_tok = pos0 + m + 1u;
-    const uint32_t t0 = (window && n_tok > window) ? (n_tok - window) : 0u;
-    const float* qh = q_all + static_cast<uint64_t>(m) * q_stride + static_cast<uint64_t>(h) * head_dim;
-    const float qv = (tid < head_dim) ? qh[tid] : 0.0f;
 
-    float acc = 0.0f;
+    const uint32_t m = m0 + wave;
+    const bool m_valid = m < M;
+    const uint32_t m_last = (m0 + 3u < M) ? (m0 + 3u) : (M - 1u);
+    const uint32_t max_tok = pos0 + m_last + 1u;
+    const uint32_t my_tok = m_valid ? (pos0 + m + 1u) : 0u;
+    const uint32_t my_t0 = (window && my_tok > window) ? (my_tok - window) : 0u;
+    const uint32_t min_t0 = (window && (pos0 + m0 + 1u) > window) ? (pos0 + m0 + 1u - window) : 0u;
+
+    const float* qh = m_valid ? (q_all + static_cast<uint64_t>(m) * q_stride + static_cast<uint64_t>(h) * head_dim) : nullptr;
+    const bool d0 = lane < head_dim, d1 = (lane + 64u) < head_dim;
+    const bool d2 = (lane + 128u) < head_dim, d3 = (lane + 192u) < head_dim;
+    const float q0 = (m_valid && d0) ? qh[lane] : 0.0f;
+    const float q1 = (m_valid && d1) ? qh[lane + 64u] : 0.0f;
+    const float q2 = (m_valid && d2) ? qh[lane + 128u] : 0.0f;
+    const float q3 = (m_valid && d3) ? qh[lane + 192u] : 0.0f;
+
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
     float mx = sinks ? sinks[h] : -INFINITY;
     float den = sinks ? 1.0f : 0.0f;
-    __shared__ float sp[4];
-    const uint32_t lane = tid & 63u, wave = tid >> 6;
 
-    for (uint32_t t = t0; t < n_tok; ++t) {
-        const uint32_t pg = page_table[t / page_tokens];
-        const uint32_t off = t % page_tokens;
-        const uint64_t base = ((static_cast<uint64_t>(pg) * page_tokens + off) * kv_heads + kv_h) * head_dim;
-        float dot = (tid < head_dim) ? (qv * f16(k_cache[base + tid])) : 0.0f;
-        dot += __shfl_xor(dot, 32, 64); dot += __shfl_xor(dot, 16, 64); dot += __shfl_xor(dot, 8, 64);
-        dot += __shfl_xor(dot, 4, 64);  dot += __shfl_xor(dot, 2, 64);  dot += __shfl_xor(dot, 1, 64);
-        if (lane == 0u) sp[wave] = dot;
+    __shared__ uint16_t sK[8][256];
+    __shared__ uint16_t sV[8][256];
+
+    for (uint32_t t_base = min_t0; t_base < max_tok; t_base += 8u) {
+        const uint32_t nt = (max_tok - t_base < 8u) ? (max_tok - t_base) : 8u;
+        for (uint32_t j = 0u; j < nt; ++j) {
+            const uint32_t t = t_base + j;
+            const uint32_t pg = page_table[t / page_tokens];
+            const uint32_t off = t % page_tokens;
+            const uint64_t base = ((static_cast<uint64_t>(pg) * page_tokens + off) * kv_heads + kv_h) * head_dim;
+            if (tid < head_dim) {
+                sK[j][tid] = k_cache[base + tid];
+                sV[j][tid] = v_cache[base + tid];
+            }
+        }
         __syncthreads();
-        const float sc = (sp[0] + sp[1] + sp[2] + sp[3]) * scale;
-        const float nx = fmaxf(mx, sc);
-        const float keep = isinf(mx) ? 0.0f : __expf(mx - nx);
-        const float w = __expf(sc - nx);
-        den = den * keep + w;
-        mx = nx;
-        const float vv = (tid < head_dim) ? f16(v_cache[base + tid]) : 0.0f;
-        acc = fmaf(w, vv, acc * keep);
+        if (m_valid) {
+            for (uint32_t j = 0u; j < nt; ++j) {
+                const uint32_t t = t_base + j;
+                if (t < my_t0 || t >= my_tok) continue;
+                float dot = 0.0f;
+                if (d0) dot = fmaf(q0, f16(sK[j][lane]), dot);
+                if (d1) dot = fmaf(q1, f16(sK[j][lane + 64u]), dot);
+                if (d2) dot = fmaf(q2, f16(sK[j][lane + 128u]), dot);
+                if (d3) dot = fmaf(q3, f16(sK[j][lane + 192u]), dot);
+                dot += __shfl_xor(dot, 32, 64); dot += __shfl_xor(dot, 16, 64); dot += __shfl_xor(dot, 8, 64);
+                dot += __shfl_xor(dot, 4, 64);  dot += __shfl_xor(dot, 2, 64);  dot += __shfl_xor(dot, 1, 64);
+                const float sc = dot * scale;
+                const float nx = fmaxf(mx, sc);
+                const float keep = isinf(mx) ? 0.0f : __expf(mx - nx);
+                const float w = __expf(sc - nx);
+                den = den * keep + w;
+                mx = nx;
+                if (d0) a0 = fmaf(w, f16(sV[j][lane]), a0 * keep);
+                if (d1) a1 = fmaf(w, f16(sV[j][lane + 64u]), a1 * keep);
+                if (d2) a2 = fmaf(w, f16(sV[j][lane + 128u]), a2 * keep);
+                if (d3) a3 = fmaf(w, f16(sV[j][lane + 192u]), a3 * keep);
+            }
+        }
         __syncthreads();
     }
-    const float inv_den = den > 0.0f ? (1.0f / den) : 0.0f;
-    if (tid < head_dim) out_all[(static_cast<uint64_t>(m) * q_heads + h) * head_dim + tid] = acc * inv_den;
+    if (m_valid) {
+        const float inv_den = den > 0.0f ? (1.0f / den) : 0.0f;
+        float* om = out_all + (static_cast<uint64_t>(m) * q_heads + h) * head_dim;
+        if (d0) om[lane] = a0 * inv_den;
+        if (d1) om[lane + 64u] = a1 * inv_den;
+        if (d2) om[lane + 128u] = a2 * inv_den;
+        if (d3) om[lane + 192u] = a3 * inv_den;
+    }
 }
 
 // ------------------------------------------------------------------------------------------------

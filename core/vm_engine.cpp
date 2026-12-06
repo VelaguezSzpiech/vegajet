@@ -1910,6 +1910,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_batch_router_topk_kernel", &s.batch_k.router_topk);
             try_k("vj_vm_batch_moe_q8_kernel", &s.batch_k.moe_q8);
             try_k("vj_vm_batch_moe_q4_kernel", &s.batch_k.moe_q4);
+            try_k("vj_vm_grouped_moe_q8_lds_kernel", &s.batch_k.grouped_moe_q8_lds);
+            try_k("vj_vm_grouped_moe_q4_lds_kernel", &s.batch_k.grouped_moe_q4_lds);
             try_k("vj_vm_batch_act_mul_q8_kernel", &s.batch_k.act_mul_q8);
             try_k("vj_vm_batch_moe_combine_kernel", &s.batch_k.moe_combine);
             try_k("vj_vm_batch_hc_ops_kernel", &s.batch_k.hc_ops);
@@ -3206,9 +3208,10 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             } else if (op.opcode == vm::GemvQ8Dp4a) {
                 if (op.flags & vm::ExpertIndexed) {
                     const auto& e = s.expert_descs_host.at(op.ptr3);
-                    const bool dedup = (M >= 16u && e.experts > 0u);
-                    bd.kernel_object = bk.moe_q8;
-                    bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                    const bool use_lds = (M >= 8u && e.experts > 0u && (op.cols & 31u) == 0u && bk.grouped_moe_q8_lds);
+                    const bool dedup = use_lds || (M >= 16u && e.experts > 0u);
+                    bd.kernel_object = use_lds ? bk.grouped_moe_q8_lds : bk.moe_q8;
+                    bd.grid_x = (use_lds ? ((op.rows + 63u) / 64u) : ((op.rows + 7u) / 8u)) * 256u;
                     bd.grid_y = dedup ? e.experts : (M * e.k);
                     ap.push(op.ptr0);
                     ap.push(op.ptr1);
@@ -3243,26 +3246,48 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 const uint32_t xd_mul = (act4 && (op.flags & vm::Sub4Activation)) ? 2u : 1u;
                 if (op.flags & vm::ExpertIndexed) {
                     const auto& e = s.expert_descs_host.at(op.ptr3);
-                    const bool dedup = (M >= 16u && act4 && e.experts > 0u);
-                    bd.kernel_object = bk.moe_q4;
-                    bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
-                    bd.grid_y = dedup ? e.experts : (M * e.k);
-                    ap.push(op.ptr0);
-                    ap.push(op.ptr1);
-                    ap.push(bva_of(s, op.ptr2));
-                    ap.push(bva_of(s, e.x_scales));
-                    ap.push(bva_of(s, e.ids));
-                    ap.push(bva_of(s, op.ptr4));
-                    ap.push(M);
-                    ap.push(e.k);
-                    ap.push(op.rows);
-                    ap.push(op.cols);
-                    ap.push((op.flags & vm::ExpertSplitAct) ? 1u : 0u);
-                    ap.push(act4 ? 1u : 0u);
-                    ap.push(xd_mul);
-                    ap.push(e.w_stride / 4u);
-                    ap.push(e.s_stride / 2u);
-                    ap.push(dedup ? e.experts : 0u);
+                    const bool use_lds = (act4 && M >= 8u && e.experts > 0u && (op.cols & 31u) == 0u && bk.grouped_moe_q4_lds);
+                    if (use_lds) {
+                        bd.kernel_object = bk.grouped_moe_q4_lds;
+                        bd.grid_x = ((op.rows + 63u) / 64u) * 256u;
+                        bd.grid_y = e.experts;
+                        ap.push(op.ptr0);
+                        ap.push(op.ptr1);
+                        ap.push(bva_of(s, op.ptr2));
+                        ap.push(bva_of(s, e.x_scales));
+                        ap.push(bva_of(s, e.ids));
+                        ap.push(bva_of(s, op.ptr4));
+                        ap.push(M);
+                        ap.push(e.k);
+                        ap.push(op.rows);
+                        ap.push(op.cols);
+                        ap.push((op.flags & vm::ExpertSplitAct) ? 1u : 0u);
+                        ap.push(xd_mul);
+                        ap.push(e.w_stride / 4u);
+                        ap.push(e.s_stride / 2u);
+                        ap.push(e.experts);
+                    } else {
+                        const bool dedup = (M >= 16u && act4 && e.experts > 0u);
+                        bd.kernel_object = bk.moe_q4;
+                        bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                        bd.grid_y = dedup ? e.experts : (M * e.k);
+                        ap.push(op.ptr0);
+                        ap.push(op.ptr1);
+                        ap.push(bva_of(s, op.ptr2));
+                        ap.push(bva_of(s, e.x_scales));
+                        ap.push(bva_of(s, e.ids));
+                        ap.push(bva_of(s, op.ptr4));
+                        ap.push(M);
+                        ap.push(e.k);
+                        ap.push(op.rows);
+                        ap.push(op.cols);
+                        ap.push((op.flags & vm::ExpertSplitAct) ? 1u : 0u);
+                        ap.push(act4 ? 1u : 0u);
+                        ap.push(xd_mul);
+                        ap.push(e.w_stride / 4u);
+                        ap.push(e.s_stride / 2u);
+                        ap.push(dedup ? e.experts : 0u);
+                    }
                 } else {
                     const bool use_lds = !act4 && (M >= 16u) && ((op.cols & 31u) == 0u) && bk.gemm_w4a8_lds;
                     bd.kernel_object = act4 ? bk.gemm_q4 : (use_lds ? bk.gemm_w4a8_lds : bk.gemm_w4a8);
@@ -3362,7 +3387,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 const auto& bm = s.batch_op_meta[i];
                 bd.kernel_object = bk.batch_fa2;
                 bd.grid_x = fd.q_heads * 256u;
-                bd.grid_y = M;
+                bd.grid_y = (M + 3u) / 4u;
                 ap.push(bva_of(s, fd.q));
                 ap.push(fd.k_cache);
                 ap.push(fd.v_cache);
@@ -3875,7 +3900,7 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
             std::memcpy(&fd, s.side_host.data() + (op.ptr0 - s.side_va), sizeof fd);
             bd.kernel_object = bk.batch_fa2;
             bd.grid_x = fd.q_heads * 256u;
-            bd.grid_y = M;
+            bd.grid_y = (M + 3u) / 4u;
             ap.push(bva_of(s, fd.q));
             ap.push(fd.k_cache);
             ap.push(fd.v_cache);

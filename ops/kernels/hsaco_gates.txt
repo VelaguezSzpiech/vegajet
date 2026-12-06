@@ -299,3 +299,5 @@ vj_vm_batch_ple_conv_kernel stream
 vj_vm_mtp_fuse_kernel stream
 vj_vm_gemm_q8_lds_kernel tiled
 vj_vm_gemm_w4a8_lds_kernel tiled
+vj_vm_grouped_moe_q8_lds_kernel tiled
+vj_vm_grouped_moe_q4_lds_kernel tiled

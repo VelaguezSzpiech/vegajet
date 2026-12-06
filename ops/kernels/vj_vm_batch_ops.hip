@@ -203,6 +203,15 @@ void vj_vm_batch_router_topk_kernel(const float* __restrict__ logits_all,
     const float* lg = logits_all + static_cast<uint64_t>(m) * experts;
     uint32_t* out_ids = ids_all + static_cast<uint64_t>(m) * k;
     float* out_w = wt_all + static_cast<uint64_t>(m) * k;
+    if (experts == 1u && k == 1u) {
+        if (tid == 0u) {
+            out_ids[0] = 0u;
+            float w0 = sig ? (1.0f / (1.0f + __expf(-lg[0]))) : 1.0f;
+            if (sig && scale != 0.0f && scale != 1.0f) w0 *= scale;
+            out_w[0] = w0;
+        }
+        return;
+    }
 
     __shared__ float s_prob[512];
     __shared__ float s_sel[512];
@@ -888,5 +897,253 @@ void vj_vm_mtp_fuse_kernel(const float* __restrict__ emb_all,
         const uint32_t c = b * 32u + sub;
         const float v = (c < E) ? (hs[c] * ih * hn[c]) : 0.0f;
         quant_block_b(sub4 != 0u, nb_e + b, E + c, 2u * E, v, q, sc, sub);
+    }
+}
+
+// 14. Token-expert-sorted 32x64x32 padded LDS-tiled grouped MoE W8A8 GEMM (v_dot4_i32_i8).
+// Loads each active expert's weights ONCE per 32 routed tokens (8x less HBM2 traffic on Flint Q8_0 prefill!).
+// Grid: x = ceil(rows / 64), y = n_experts, block = 256 (16x16 threads, 2x4 scalar accumulators, 0 B spill).
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_grouped_moe_q8_lds_kernel(const int8_t* __restrict__ w_base,
+                                     const uint16_t* __restrict__ wd_base,
+                                     const int8_t* __restrict__ x_all,
+                                     const float* __restrict__ xd_all,
+                                     const uint32_t* __restrict__ ids_all,
+                                     float* __restrict__ y_all,
+                                     uint32_t M,
+                                     uint32_t k,
+                                     uint32_t rows,
+                                     uint32_t cols,
+                                     uint32_t split_act,
+                                     uint64_t w_stride_i8,
+                                     uint64_t s_stride_u16,
+                                     uint32_t n_experts) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t n0 = blockIdx.x * 64u;
+    const uint32_t eid = blockIdx.y;
+    if (n0 >= rows || eid >= n_experts || cols == 0u) return;
+
+    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_cnt;
+    if (tid == 0u) s_cnt = 0u;
+    __syncthreads();
+    const uint32_t tot_mk = M * k;
+    for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
+        if (ids_all[idx] == eid) {
+            const uint32_t pos = atomicAdd(&s_cnt, 1u);
+            if (pos < 64u) s_mk[pos] = idx;
+        }
+    }
+    __syncthreads();
+    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    if (cnt == 0u) return;
+
+    const uint32_t nb = cols >> 5;
+    const uint32_t ty = tid >> 4;         // 0..15 (2 tokens each -> 32 tokens)
+    const uint32_t tx = tid & 15u;        // 0..15 (4 rows each -> 64 rows)
+    const uint32_t lr = tid >> 2;         // 0..63
+    const uint32_t lc = (tid & 3u) << 1;  // 0, 2, 4, 6
+    const uint32_t ar = tid >> 3;         // 0..31
+    const uint32_t ac = tid & 7u;         // 0..7
+
+    __shared__ uint32_t sA[32][9];
+    __shared__ uint32_t sB[64][9];
+    __shared__ float sAs[32];
+    __shared__ float sBs[64];
+
+    const int8_t* we = w_base + static_cast<uint64_t>(eid) * w_stride_i8;
+    const uint16_t* wde = wd_base + static_cast<uint64_t>(eid) * s_stride_u16;
+    const bool n_ok = (n0 + lr) < rows;
+    const uint32_t* wr = reinterpret_cast<const uint32_t*>(we + static_cast<uint64_t>(n0 + lr) * cols);
+    const uint16_t* wdr_s = wde + static_cast<uint64_t>(n0 + lr) * nb;
+
+    for (uint32_t m0 = 0u; m0 < cnt; m0 += 32u) {
+        const uint32_t nm = (cnt - m0 < 32u) ? (cnt - m0) : 32u;
+        const bool m_ok = ar < nm;
+        const uint32_t mk_ar = m_ok ? s_mk[m0 + ar] : 0u;
+        const uint64_t xrow_ar = split_act ? static_cast<uint64_t>(mk_ar) : static_cast<uint64_t>(mk_ar / k);
+        const uint32_t* xr = reinterpret_cast<const uint32_t*>(x_all + xrow_ar * cols);
+        const float* xdr = xd_all + xrow_ar * nb;
+
+        float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
+        float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
+
+        #pragma unroll 1
+        for (uint32_t bk = 0u; bk < nb; ++bk) {
+            sA[ar][ac] = m_ok ? xr[bk * 8u + ac] : 0u;
+            if (n_ok) {
+                const uint2 v = *reinterpret_cast<const uint2*>(wr + bk * 8u + lc);
+                sB[lr][lc] = v.x;
+                sB[lr][lc + 1u] = v.y;
+            } else {
+                sB[lr][lc] = 0u;
+                sB[lr][lc + 1u] = 0u;
+            }
+            if (ac == 0u) sAs[ar] = m_ok ? xdr[bk] : 0.0f;
+            if (lc == 0u) sBs[lr] = n_ok ? f16(wdr_s[bk]) : 0.0f;
+            __syncthreads();
+
+            int32_t d00 = 0, d01 = 0, d02 = 0, d03 = 0;
+            int32_t d10 = 0, d11 = 0, d12 = 0, d13 = 0;
+            const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+            const uint32_t c0 = tx * 4u;
+            #pragma unroll 2
+            for (uint32_t kk = 0u; kk < 8u; ++kk) {
+                const uint32_t av0 = sA[r0][kk], av1 = sA[r1][kk];
+                const uint32_t bv0 = sB[c0 + 0u][kk], bv1 = sB[c0 + 1u][kk];
+                const uint32_t bv2 = sB[c0 + 2u][kk], bv3 = sB[c0 + 3u][kk];
+                d00 = dot4(av0, bv0, d00); d01 = dot4(av0, bv1, d01);
+                d02 = dot4(av0, bv2, d02); d03 = dot4(av0, bv3, d03);
+                d10 = dot4(av1, bv0, d10); d11 = dot4(av1, bv1, d11);
+                d12 = dot4(av1, bv2, d12); d13 = dot4(av1, bv3, d13);
+            }
+            const float sa0 = sAs[r0], sa1 = sAs[r1];
+            const float sb0 = sBs[c0 + 0u], sb1 = sBs[c0 + 1u], sb2 = sBs[c0 + 2u], sb3 = sBs[c0 + 3u];
+            a00 = fmaf(static_cast<float>(d00), sa0 * sb0, a00);
+            a01 = fmaf(static_cast<float>(d01), sa0 * sb1, a01);
+            a02 = fmaf(static_cast<float>(d02), sa0 * sb2, a02);
+            a03 = fmaf(static_cast<float>(d03), sa0 * sb3, a03);
+            a10 = fmaf(static_cast<float>(d10), sa1 * sb0, a10);
+            a11 = fmaf(static_cast<float>(d11), sa1 * sb1, a11);
+            a12 = fmaf(static_cast<float>(d12), sa1 * sb2, a12);
+            a13 = fmaf(static_cast<float>(d13), sa1 * sb3, a13);
+            __syncthreads();
+        }
+        const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+        const uint32_t g_c0 = n0 + tx * 4u;
+        if (r0 < nm) {
+            const uint64_t yo = static_cast<uint64_t>(s_mk[m0 + r0]) * rows + g_c0;
+            if (g_c0 + 0u < rows) y_all[yo + 0u] = a00;
+            if (g_c0 + 1u < rows) y_all[yo + 1u] = a01;
+            if (g_c0 + 2u < rows) y_all[yo + 2u] = a02;
+            if (g_c0 + 3u < rows) y_all[yo + 3u] = a03;
+        }
+        if (r1 < nm) {
+            const uint64_t yo = static_cast<uint64_t>(s_mk[m0 + r1]) * rows + g_c0;
+            if (g_c0 + 0u < rows) y_all[yo + 0u] = a10;
+            if (g_c0 + 1u < rows) y_all[yo + 1u] = a11;
+            if (g_c0 + 2u < rows) y_all[yo + 2u] = a12;
+            if (g_c0 + 3u < rows) y_all[yo + 3u] = a13;
+        }
+    }
+}
+
+// 15. Token-expert-sorted 32x64x32 padded LDS-tiled grouped MoE Q4_DOT8 GEMM (v_dot8_i32_i4).
+// Grid: x = ceil(rows / 64), y = n_experts, block = 256 (16x16 threads, 2x4 scalar accumulators, 0 B spill).
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_grouped_moe_q4_lds_kernel(const uint32_t* __restrict__ w_base,
+                                     const uint16_t* __restrict__ wd_base,
+                                     const uint32_t* __restrict__ x_all,
+                                     const float* __restrict__ xd_all,
+                                     const uint32_t* __restrict__ ids_all,
+                                     float* __restrict__ y_all,
+                                     uint32_t M,
+                                     uint32_t k,
+                                     uint32_t rows,
+                                     uint32_t cols,
+                                     uint32_t split_act,
+                                     uint32_t xd_mul,
+                                     uint64_t w_stride_u32,
+                                     uint64_t s_stride_u16,
+                                     uint32_t n_experts) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t n0 = blockIdx.x * 64u;
+    const uint32_t eid = blockIdx.y;
+    if (n0 >= rows || eid >= n_experts || cols == 0u) return;
+
+    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_cnt;
+    if (tid == 0u) s_cnt = 0u;
+    __syncthreads();
+    const uint32_t tot_mk = M * k;
+    for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
+        if (ids_all[idx] == eid) {
+            const uint32_t pos = atomicAdd(&s_cnt, 1u);
+            if (pos < 64u) s_mk[pos] = idx;
+        }
+    }
+    __syncthreads();
+    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    if (cnt == 0u) return;
+
+    const uint32_t nb = cols >> 5;
+    const uint32_t wrow = nb * 4u;
+    const uint32_t xdrow = nb * xd_mul;
+    const uint32_t ty = tid >> 4;
+    const uint32_t tx = tid & 15u;
+    const uint32_t br = tid >> 2;   // 0..63
+    const uint32_t bc = tid & 3u;   // 0..3
+
+    __shared__ uint32_t sA[32][5];
+    __shared__ uint32_t sB[64][5];
+    __shared__ float sAs[32];
+    __shared__ float sBs[64];
+
+    const uint32_t* we = w_base + static_cast<uint64_t>(eid) * w_stride_u32;
+    const uint16_t* wde = wd_base + static_cast<uint64_t>(eid) * s_stride_u16;
+    const bool n_ok = (n0 + br) < rows;
+    const uint32_t* wr = we + static_cast<uint64_t>(n0 + br) * wrow;
+
+    for (uint32_t m0 = 0u; m0 < cnt; m0 += 32u) {
+        const uint32_t nm = (cnt - m0 < 32u) ? (cnt - m0) : 32u;
+        const bool m_ok = (br < 32u) && (br < nm);
+        const uint32_t mk_ar = m_ok ? s_mk[m0 + br] : 0u;
+        const uint64_t xrow_ar = split_act ? static_cast<uint64_t>(mk_ar) : static_cast<uint64_t>(mk_ar / k);
+        const uint32_t* xr = x_all + xrow_ar * wrow;
+        const uint32_t mk_t = (tid < nm) ? s_mk[m0 + tid] : 0u;
+        const uint64_t xrow_t = split_act ? static_cast<uint64_t>(mk_t) : static_cast<uint64_t>(mk_t / k);
+
+        float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
+        float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
+
+        for (uint32_t bk = 0u; bk < nb; ++bk) {
+            if (br < 32u) sA[br][bc] = m_ok ? xr[bk * 4u + bc] : 0u;
+            sB[br][bc] = n_ok ? wr[bk * 4u + bc] : 0u;
+            if (tid < 32u) sAs[tid] = (tid < nm) ? xd_all[xrow_t * xdrow + bk * xd_mul] : 0.0f;
+            if (tid < 64u) sBs[tid] = (n0 + tid < rows) ? f16(wde[static_cast<uint64_t>(n0 + tid) * nb + bk]) : 0.0f;
+            __syncthreads();
+
+            int32_t d00 = 0, d01 = 0, d02 = 0, d03 = 0;
+            int32_t d10 = 0, d11 = 0, d12 = 0, d13 = 0;
+            const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+            const uint32_t c0 = tx * 4u;
+            #pragma unroll
+            for (uint32_t kk = 0u; kk < 4u; ++kk) {
+                const uint32_t av0 = sA[r0][kk], av1 = sA[r1][kk];
+                const uint32_t bv0 = sB[c0 + 0u][kk], bv1 = sB[c0 + 1u][kk];
+                const uint32_t bv2 = sB[c0 + 2u][kk], bv3 = sB[c0 + 3u][kk];
+                d00 = dot8(av0, bv0, d00); d01 = dot8(av0, bv1, d01);
+                d02 = dot8(av0, bv2, d02); d03 = dot8(av0, bv3, d03);
+                d10 = dot8(av1, bv0, d10); d11 = dot8(av1, bv1, d11);
+                d12 = dot8(av1, bv2, d12); d13 = dot8(av1, bv3, d13);
+            }
+            const float sa0 = sAs[r0], sa1 = sAs[r1];
+            const float sb0 = sBs[c0 + 0u], sb1 = sBs[c0 + 1u], sb2 = sBs[c0 + 2u], sb3 = sBs[c0 + 3u];
+            a00 = fmaf(static_cast<float>(d00), sa0 * sb0, a00);
+            a01 = fmaf(static_cast<float>(d01), sa0 * sb1, a01);
+            a02 = fmaf(static_cast<float>(d02), sa0 * sb2, a02);
+            a03 = fmaf(static_cast<float>(d03), sa0 * sb3, a03);
+            a10 = fmaf(static_cast<float>(d10), sa1 * sb0, a10);
+            a11 = fmaf(static_cast<float>(d11), sa1 * sb1, a11);
+            a12 = fmaf(static_cast<float>(d12), sa1 * sb2, a12);
+            a13 = fmaf(static_cast<float>(d13), sa1 * sb3, a13);
+            __syncthreads();
+        }
+        const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+        const uint32_t g_c0 = n0 + tx * 4u;
+        if (r0 < nm) {
+            const uint64_t yo = static_cast<uint64_t>(s_mk[m0 + r0]) * rows + g_c0;
+            if (g_c0 + 0u < rows) y_all[yo + 0u] = a00;
+            if (g_c0 + 1u < rows) y_all[yo + 1u] = a01;
+            if (g_c0 + 2u < rows) y_all[yo + 2u] = a02;
+            if (g_c0 + 3u < rows) y_all[yo + 3u] = a03;
+        }
+        if (r1 < nm) {
+            const uint64_t yo = static_cast<uint64_t>(s_mk[m0 + r1]) * rows + g_c0;
+            if (g_c0 + 0u < rows) y_all[yo + 0u] = a10;
+            if (g_c0 + 1u < rows) y_all[yo + 1u] = a11;
+            if (g_c0 + 2u < rows) y_all[yo + 2u] = a12;
+            if (g_c0 + 3u < rows) y_all[yo + 3u] = a13;
+        }
     }
 }
