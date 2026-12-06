@@ -87,6 +87,10 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
     if (std::getenv("VJ_VM_OP_PROFILE")) e->opt_.cache_policy |= 0x80000000u;
     if (const char* fd = std::getenv("VEGAJET_FAST_DOT8"); fd && std::strcmp(fd, "1") == 0)
         e->opt_.cache_policy |= 0x40000000u;
+    if (const char* dep = std::getenv("VEGAJET_DEP_RATIO")) {
+        const double r = std::max(0.0, std::min(0.99, std::atof(dep)));
+        e->opt_.cache_policy |= (static_cast<uint32_t>(std::lround(r * 255.0)) & 0xffu) << 16;
+    }
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
     e->plan_hc_ = ex.description().dims.hc_streams;
     e->spec_plan_ = e->opt_.spec_plan;

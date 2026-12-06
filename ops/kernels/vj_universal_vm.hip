@@ -24,8 +24,10 @@ __device__ __forceinline__ void unknown(uint32_t* status,uint32_t tid);
 // segment requirement still holds.
 __device__ __attribute__((noinline)) bool expert_ids_ok(const vegajet::vm::VjExpertGemvDesc& e,uint32_t* status,uint32_t tid){
     if(e.w_stride==0u||e.s_stride==0u||e.k==0u){unknown(status,tid);return false;}
-    for(uint32_t i=0;i<e.k;++i)
-        if(reinterpret_cast<const uint32_t*>(e.ids)[i]>=e.experts){unknown(status,tid);return false;}
+    for(uint32_t i=0;i<e.k;++i) {
+        const uint32_t id = reinterpret_cast<const uint32_t*>(e.ids)[i];
+        if(id != 0xffffffffu && id >= e.experts){unknown(status,tid);return false;}
+    }
     return true;
 }
 
@@ -138,12 +140,13 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg,
         const uint32_t sub = tid & 31u, hw = tid >> 5, n16 = op.cols >> 4;
         for (uint32_t gr = wg * 8u + hw; gr < total; gr += nwg * 8u) {
             const uint32_t j = ex ? (gr / rows) : 0u, r = ex ? (gr % rows) : gr, id = ex ? ids[j] : 0u;
+            float* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * rows;
+            if (ex && id == 0xffffffffu) { if (sub == 0u) y[r] = 0.0f; continue; }
             const auto* wr = reinterpret_cast<const int8_t*>(op.ptr0 + static_cast<uint64_t>(id) * wsz) + static_cast<uint64_t>(r) * op.cols;
             const auto* wdr = reinterpret_cast<const uint16_t*>(op.ptr1 + static_cast<uint64_t>(id) * ssz) + static_cast<uint64_t>(r) * ns;
             const auto* x = reinterpret_cast<const int8_t*>(op.ptr2) + (split ? static_cast<uint64_t>(j) * op.cols : 0u);
             const float* xd = ex ? reinterpret_cast<const float*>(e->x_scales) + (split ? static_cast<uint64_t>(j) * ns : 0u)
                                  : reinterpret_cast<const float*>(op.ptr3);
-            float* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * rows;
             float a = 0.0f;
             for (uint32_t t = sub; t < n16; t += 32u) {
                 const uint4 wv = load_u32x4(wr + (t << 4), stream);
@@ -200,12 +203,13 @@ __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
         const uint32_t j = ex ? (gr / op.rows) : 0u;
         const uint32_t r = ex ? (gr % op.rows) : gr;
         const uint32_t id = ex ? reinterpret_cast<const uint32_t*>(e->ids)[j] : 0u;
+        auto* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * op.rows;
+        if (ex && id == 0xffffffffu) { if (sub == 0u) y[r] = 0.0f; continue; }
         const auto* w = reinterpret_cast<const uint32_t*>(op.ptr0 + static_cast<uint64_t>(id) * wsz);
         const auto* wd = reinterpret_cast<const uint16_t*>(op.ptr1 + static_cast<uint64_t>(id) * ssz);
         const auto* x = reinterpret_cast<const uint8_t*>(op.ptr2) + (split ? static_cast<uint64_t>(j) * astride : 0u);
         const auto* xd = ex ? reinterpret_cast<const float*>(e->x_scales) + (split ? static_cast<uint64_t>(j) * ns * xd_mul : 0u)
                             : reinterpret_cast<const float*>(op.ptr3);
-        auto* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * op.rows;
         const uint32_t* wr = w + static_cast<uint64_t>(r) * wrow;
         const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
         float a = 0.0f;
@@ -462,6 +466,19 @@ __device__ void flash_gqa(const VjVmFlashDesc& f,const AttnMaskDesc* mk,uint32_t
 // Parallel 256-thread LDS Router Top-K (SigmoidRouter + bias and Softmax), 4.03 KB LDS (keeps 4 WGs/CU):
 // Evaluates sigmoid/logits across all 256 threads in parallel, then runs k parallel wave+LDS argmax reductions with
 // deterministic tie-breaking (smaller expert id wins), bit-identical to the serial reference (300x faster on E=256/512).
+__device__ __attribute__((noinline)) void dep_prune_topk(uint32_t* out_ids, float* out_w, uint32_t k, uint32_t dep_byte) {
+    const float thresh = out_w[0] * (static_cast<float>(dep_byte) * (1.0f / 255.0f));
+    float orig_sum = 0.0f, kept_sum = 0.0f;
+    for (uint32_t j = 0u; j < k; ++j) {
+        orig_sum += out_w[j];
+        if (j > 0u && out_w[j] < thresh) { out_w[j] = 0.0f; out_ids[j] = 0xffffffffu; }
+        else kept_sum += out_w[j];
+    }
+    if (kept_sum > 0.0f && kept_sum < orig_sum) {
+        const float renorm = orig_sum / kept_sum;
+        for (uint32_t j = 0u; j < k; ++j) out_w[j] *= renorm;
+    }
+}
 __device__ __attribute__((noinline)) void router_topk(const VjVmOpDesc& op, uint32_t tid) {
     if (blockIdx.x >= op.rows) return;
     const auto* logits = reinterpret_cast<const float*>(op.ptr0);
@@ -1377,7 +1394,7 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid,status);
         else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid,fast_mode);
         else if(op.opcode==ResidualAddF32||op.opcode==ActMulF32)element_f32(op,wg,nwg,tid);
-        else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
+        else if(op.opcode==MoeRouterTopK){router_topk(op,tid);const uint32_t db=(cache_policy>>16)&0xffu;if(db&&wg==0u&&tid==0u&&op.aux0>1u)dep_prune_topk(reinterpret_cast<uint32_t*>(op.ptr1),reinterpret_cast<float*>(op.ptr2),op.aux0,db);}
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
     VJ_VM_LOOP_END
@@ -1392,7 +1409,7 @@ void vj_vm_ffn_iq_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,
         // instead of running dense and writing the wrong rows (in a VJ_IQ_PACKED FFN the routed GEMVs are GemvIqPacked).
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid,fast_mode);
         else if(op.opcode==GemvIqPacked)gemv_iq_packed(op,wg,nwg,tid,status);
-        else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
+        else if(op.opcode==MoeRouterTopK){router_topk(op,tid);const uint32_t db=(cache_policy>>16)&0xffu;if(db&&wg==0u&&tid==0u&&op.aux0>1u)dep_prune_topk(reinterpret_cast<uint32_t*>(op.ptr1),reinterpret_cast<float*>(op.ptr2),op.aux0,db);}
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
     VJ_VM_LOOP_END
