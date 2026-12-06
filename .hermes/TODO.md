@@ -31,12 +31,14 @@
 - [x] t3.1 Commit core/vm_interp_hy4.hpp contract (hy4 lowering already lives in core/vm_layer_program.cpp)
 - [x] t3.2 core/vm_interp_hy4.cpp: MLA absorb + latent attention
 - [x] t3.3 core/vm_interp_hy4.cpp: HC ops, sparse kpool indexer, Engram
-- [ ] t3.4 core/vm_lower_hy4.cpp: lowering, dual 1e7/1e4 rot-64 RoPE
-- [ ] t3.5 core/vm_lower_hy4.cpp: sub-4 activation-scale alignment for Q2_DOT8/Q3_DOT8
-- [ ] t3.6 tests/test_interp_hy4.cpp CPU parity TP=3 green
+- [x] t3.4 core/vm_lower_hy4.cpp: lowering, dual 1e7/1e4 rot-64 RoPE (2f73e6c; TP=3 numerics 6c2cca9, f23ad30)
+- [x] t3.5 sub-4 activation-scale alignment for Q2_DOT8/Q3_DOT8 (native 2-bit sources take VJ_Q2_DOT8, owner ruling; IQ experts stay at disk bits)
+- [x] t3.6 CPU parity TP=3 green: tests/test_interp_hy4_tiny.cpp (TP=3 vs TP=1 top-1 within 1e-3, llama.cpp goldens on synthetic hy_v4_flash) + test_universal_e2e; full ctest 322/322 at 6ea0457
+- [x] t3.6a Parity rule (owner 2026-12-06: margin-aware, Hy4 only; strict for Flash-Next/Qwen4/Flint/fib) -- tools/greedy_parity.py + vj_greedy_parity_selftest (e4ed926): exact until the first divergence, which must be a llama.cpp near-tie (engine pick in llama.cpp's top-2, gap below threshold), top-5 logged; strict first_diff_char=-1 where it holds. Encode in the golden compare tool + test
 - [ ] t3.7 fast_gate.sh green
-- [ ] t3.8 gpuq live Qwen3.8-Flash-Next TP=3: attach <60 s, golden parity, 0 UE/DE
-- [ ] t3.9 gpuq live Hy4-flash TP=3: attach <60 s, golden parity, 0 UE/DE
+- [ ] t3.7a Attach time <60 s (Hy4: ~220 s -> 88.4 s at e4ed926, disk-bound: 1.6 GB/s ceiling on a 197k-extent file, ~53 s floor; Flash-Next not re-measured)
+- [ ] t3.8 gpuq live Qwen3.8-Flash-Next TP=3: attach <60 s, golden parity (margin rule), 0 UE/DE
+- [ ] t3.9 gpuq live Hy4-flash TP=3: attach <60 s, golden parity (margin rule), 0 UE/DE -- parity + health PASS at f078d4d (rig/w5-hy4att2-*: capital margin PASS gap 0.3487, fib strict 16/16, 0 UE/CE/DE, HBM <=57 C, junction <=69 C); attach 87-91 s still FAILS <60 s
 - [ ] t3.10 pipeline_state t3 DONE + commit
 
 ## t4_plugplay_serve_final
