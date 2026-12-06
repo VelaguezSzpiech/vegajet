@@ -1207,7 +1207,9 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
         }
     }
     __syncthreads();
-    if (flush_l1) asm volatile("buffer_wbinvl1" ::: "memory");
+    // gfx906 (Vega 20): unconditionally invalidate Vector L1D after every grid barrier for 100% cross-WG coherency.
+    (void)flush_l1;
+    asm volatile("buffer_wbinvl1" ::: "memory");
     return timed_out == 0u;
 }
 __device__ __forceinline__ uint32_t prof_bucket(uint32_t opc) {
