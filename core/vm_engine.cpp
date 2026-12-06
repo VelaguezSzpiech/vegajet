@@ -2027,18 +2027,17 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         RankState& s = r.st[t];
         if (s.dyn.empty()) continue;
         auto* prog = reinterpret_cast<uint8_t*>(s.prog_host.data());
-        bool side_dirty = false;
+        bool prog_dirty = false, side_dirty = false;
         for (const auto& dy : s.dyn) {
             const uint32_t a = std::max<uint32_t>(dy.arg, 1);
             const uint32_t v = dy.kind == 0 ? pos : dy.kind == 1 ? pos + 1 : dy.kind == 2 ? (pos + a) / a : pos / a;
             std::memcpy((dy.side ? s.side_host.data() : prog) + dy.off, &v, 4);
-            if (dy.side) {
-                side_dirty = true;
-            } else {
-                // Patch only the dirty 4-byte word in prog instead of re-uploading all ~160 KB of prog_host.
-                if (!be_->upload(r.ranks[t], s.programs + dy.off, &v, 4, why)) return false;
-            }
+            if (dy.side) side_dirty = true;
+            else prog_dirty = true;
         }
+        if (prog_dirty &&
+            !be_->upload(r.ranks[t], s.programs, s.prog_host.data(), s.prog_host.size() * sizeof(vm::VjVmOpDesc), why))
+            return false;
         if (side_dirty && !s.side_host.empty() &&
             !be_->upload(r.ranks[t], s.side_va, s.side_host.data(), s.side_host.size(), why))
             return false;
@@ -2074,11 +2073,13 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     }
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         RankState& st = r.st[t];
-        IoBlock in{};  // token, position, next = -1, status cleared
-        in.token = static_cast<int32_t>(tok);
-        in.position = pos;
-        in.next = -1;
-        if (!be_->upload(r.ranks[t], st.io, &in, sizeof in, why)) return false;
+        if (!be_->computes() || pos == 0 || (opt_.cache_policy & 0x80000000u)) {
+            IoBlock in{};  // token, position, next = -1, status cleared
+            in.token = static_cast<int32_t>(tok);
+            in.position = pos;
+            in.next = -1;
+            if (!be_->upload(r.ranks[t], st.io, &in, sizeof in, why)) return false;
+        }
         if (st.bar && be_->computes()) {
             // Alternate barrier sense (1 <-> 2) in kernarg cache_policy low 2 bits -> 0 B per-token bar zeroing upload!
             st.bar_sense = (st.bar_sense == 1u) ? 2u : 1u;
@@ -2214,7 +2215,7 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 if (lg[i] > lg[best]) best = i;  // ties -> the lower id (llama.cpp greedy)
             *next = static_cast<int32_t>(best);
         }
-        if (std::getenv("VJ_VM_PROFILE") && pos <= 2) {
+        if (std::getenv("VJ_VM_PROFILE") && (pos <= 2 || pos == 7 || pos == 8)) {
             const auto t_end = clk::now();
             const double prep = std::chrono::duration<double, std::milli>(t_gpu0 - t_step0).count();
             const double gpu = std::chrono::duration<double, std::milli>(t_gpu1 - t_gpu0).count();
