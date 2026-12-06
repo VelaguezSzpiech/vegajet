@@ -113,6 +113,7 @@ Flow analyze(const vmplan::TokenPlan& plan, const std::vector<std::string>& host
                     v.name = w;
                     v.base = base_of(w);
                     v.layer = w[0] == '$' || w[0] == '!' ? -1 : l.layer;
+                    v.launch = (w[0] == '$' || w[0] == '!') ? SIZE_MAX : li;
                     v.def = phase;
                     v.last = phase;
                     f.values[w] = v;
@@ -154,9 +155,12 @@ bool allocate(Flow& f, const std::function<uint64_t(const std::string&, int32_t)
     std::vector<const Value*> placed;
     uint64_t top = 0;
     for (Value* v : order) {
-        std::vector<std::pair<uint64_t, uint64_t>> busy;  // byte ranges of live-overlapping placed values
-        for (const Value* p : placed)
-            if (!(p->last < v->def || v->last < p->def)) busy.push_back({p->offset, p->offset + p->bytes});
+        std::vector<std::pair<uint64_t, uint64_t>> busy;  // byte ranges of live-overlapping or same-launch placed values
+        for (const Value* p : placed) {
+            const bool live_overlap = !(p->last < v->def || v->last < p->def);
+            const bool same_launch = (p->launch != SIZE_MAX && p->launch == v->launch);
+            if (live_overlap || same_launch) busy.push_back({p->offset, p->offset + p->bytes});
+        }
         std::sort(busy.begin(), busy.end());
         uint64_t off = 0;
         for (const auto& [b, e] : busy) {

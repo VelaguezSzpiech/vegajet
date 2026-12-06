@@ -24,6 +24,7 @@ struct Value {
     std::string name;       // qualified ("L3.nq", "$x", "!logits")
     std::string base;       // unqualified ("nq", "x", "logits")
     int32_t layer = -1;     // owning layer (-1: token-global or outside the layers)
+    size_t launch = SIZE_MAX; // owning launch index (SIZE_MAX for token-global '$' or sink '!')
     uint32_t def = 0;       // first phase that writes it
     uint32_t last = 0;      // last phase that reads (or writes) it
     uint64_t bytes = 0;     // set by allocate()

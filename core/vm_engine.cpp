@@ -1612,6 +1612,41 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 std::string ew;
                 if (!be_->upload(rank, eva, host.data(), host.size() * sizeof(vm::VjExpertGemvDesc), &ew)) return fail(ew);
             }
+            // Surgical L1D coherency pass: because vmflow::allocate() assigns disjoint 256-B-aligned offsets to every
+            // value within the same launch, only phases that perform in-place / previously-read writes (or unannotated
+            // launches) need buffer_wbinvl1 (bit 31 of GridBarrier::aux0). All other intra-launch barriers keep L1D warm.
+            std::map<std::pair<size_t, size_t>, const vmflow::OpFlow*> op_map;
+            for (const auto& of : flow.ops) op_map[{of.launch, of.index}] = &of;
+            for (size_t li = 0; li < plan_.launches.size() && li < range.size(); ++li) {
+                const auto& l = plan_.launches[li];
+                const uint32_t base = range[li].first;
+                bool launch_annotated = true;
+                for (size_t k = 0; k < l.ops.size(); ++k)
+                    if (l.ops[k] != vm::GridBarrier && !op_map.count({li, k})) { launch_annotated = false; break; }
+                if (!launch_annotated) {
+                    for (size_t k = 0; k < l.ops.size(); ++k)
+                        if (l.ops[k] == vm::GridBarrier) prog[base + k].aux0 |= 0x80000000u;
+                    continue;
+                }
+                std::set<std::string> seen_reads;
+                bool phase_flush = false;
+                for (size_t k = 0; k < l.ops.size(); ++k) {
+                    const vm::Opcode opc = l.ops[k];
+                    if (opc == vm::GridBarrier) {
+                        if (phase_flush) prog[base + k].aux0 |= 0x80000000u;
+                        phase_flush = false;
+                        continue;
+                    }
+                    const auto* of = op_map[{li, k}];
+                    if (opc == vm::ArTile || opc == vm::HcPost || opc == vm::PleConv || opc == vm::QkNormRopeKv ||
+                        opc == vm::ArResRmsQ8 || opc == vm::GdnConv || opc == vm::GdnDelta || opc == vm::PagedKvStore ||
+                        opc == vm::EngramDelta)
+                        phase_flush = true;
+                    for (const auto& w : of->writes)
+                        if (seen_reads.count(w) || (!w.empty() && w[0] == '$')) phase_flush = true;
+                    for (const auto& r : of->reads) seen_reads.insert(r);
+                }
+            }
         }
         const uint64_t ar_va = ars.empty() ? 0 : a.alloc(ars.size() * sizeof(vmar::ArTileDesc), kAlign, kfd::Tier::HOT);
         for (auto& d : prog)

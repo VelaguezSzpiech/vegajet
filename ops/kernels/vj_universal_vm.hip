@@ -87,19 +87,33 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
     const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
     if (fast && (op.cols & 15u) == 0u && op.cols > 0u) {
         const uint32_t sub = tid & 31u, hw = tid >> 5, n16 = op.cols >> 4;
+        const uint32_t steps = (n16 + 31u) >> 5;
         for (uint32_t r = wg * 8u + hw; r < op.rows; r += nwg * 8u) {
             const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
             const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
+            const uint32_t k_start = (r & 15u) % steps;
+            auto idx = [&](uint32_t s) { return (((s + k_start) % steps) << 5) + sub; };
             float a = 0.0f;
-            for (uint32_t t = sub; t < n16; t += 32u) {
-                const uint4 wv = load_u32x4(wr + (t << 4), stream);
-                const uint4 xv = load_u32x4(x + (t << 4), false);
-                const uint32_t b = t >> 1;
-                int32_t d = dot4(wv.x, xv.x);
-                d = dot4(wv.y, xv.y, d);
-                d = dot4(wv.z, xv.z, d);
-                d = dot4(wv.w, xv.w, d);
-                a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
+            uint32_t t0 = idx(0u);
+            uint4 w0 = (t0 < n16) ? load_u32x4(wr + (t0 << 4), stream) : make_uint4(0u, 0u, 0u, 0u);
+            uint4 x0 = (t0 < n16) ? load_u32x4(x + (t0 << 4), false) : make_uint4(0u, 0u, 0u, 0u);
+            #pragma unroll 1
+            for (uint32_t s = 0u; s < steps; ++s) {
+                const uint32_t t1 = idx(s + 1u);
+                uint4 w1 = make_uint4(0u, 0u, 0u, 0u), x1 = make_uint4(0u, 0u, 0u, 0u);
+                if (s + 1u < steps && t1 < n16) {
+                    w1 = load_u32x4(wr + (t1 << 4), stream);
+                    x1 = load_u32x4(x + (t1 << 4), false);
+                }
+                if (t0 < n16) {
+                    const uint32_t b = t0 >> 1;
+                    int32_t d = dot4(w0.x, x0.x);
+                    d = dot4(w0.y, x0.y, d);
+                    d = dot4(w0.z, x0.z, d);
+                    d = dot4(w0.w, x0.w, d);
+                    a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
+                }
+                w0 = w1; x0 = x1; t0 = t1;
             }
             a = warp32_sum(a);
             if (sub == 0u) y[r] = a;
@@ -1165,8 +1179,12 @@ __device__ __attribute__((noinline)) void reduce_argmax_op(const VjVmOpDesc& op,
 }
 
 // In-kernel grid barrier (GridBarrier with ptr0 != 0): bounded s_memrealtime() timeout (kSpinTimeoutTicks = 2.0 s).
+// Bit 31 of sense_flags (0x80000000u) requests buffer_wbinvl1 (only set on phases with in-place/aliased writes;
+// disjoint non-aliased intra-launch scratch handoffs stay L1D-warm for weights/scales/Q8_1 activations).
 constexpr uint32_t kStatusBarrierTimeout = 2u;
-__device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint32_t sense, uint32_t* status) {
+__device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint32_t sense_flags, uint32_t* status) {
+    const bool flush_l1 = (sense_flags & 0x80000000u) != 0u;
+    const uint32_t sense = sense_flags & 0x7fffffffu;
     __shared__ uint32_t timed_out;
     __syncthreads();
     if (threadIdx.x == 0u) {
@@ -1189,9 +1207,20 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
         }
     }
     __syncthreads();
-    // gfx906 (Vega 20): invalidate vector L1 cache after grid barrier so all WGs observe writes from other WGs in L2.
-    asm volatile("buffer_wbinvl1" ::: "memory");
+    if (flush_l1) asm volatile("buffer_wbinvl1" ::: "memory");
     return timed_out == 0u;
+}
+__device__ __forceinline__ uint32_t prof_bucket(uint32_t opc) {
+    if (opc == GridBarrier) return 0u;
+    if (opc == GemvQ8Dp4a) return 1u;
+    if (opc == GemvQ4Dot8 || opc == GemvQ4A8) return 2u;
+    if (opc == GemvQ2Dot8 || opc == GemvQ3Dot8 || opc == GemvIqPacked) return 3u;
+    if (opc == MoeRouterTopK) return 4u;
+    if (opc == ActMulQ8 || opc == ActMulF32) return 5u;
+    if (opc == MoeExpertCombine) return 6u;
+    if (opc == ArTile) return 7u;
+    if (opc == HcNorm || opc == HcActScale || opc == HcReduce || opc == HcPost || opc == RmsF32 || opc == QuantizeF32 || opc == ArResRmsQ8) return 8u;
+    return 9u;
 }
 // GridBarrier: ptr0 == 0 ends the launch (the host orders the next one, the original behaviour); ptr0 != 0 is
 // an in-kernel barrier on that scratch line with aux0 as this barrier's sense value, so one launch can run every
@@ -1211,15 +1240,21 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t* statu
 // the hoisted invariants of all ops add up and the kernel spills to scratch at the 64-VGPR tiled ceiling.
 #define VJ_VM_LOOP_BEGIN \
     const bool fast_mode = (cache_policy & 0x40000000u) != 0u; \
+    const bool prof_mode = (cache_policy & 0x80000000u) != 0u; \
     const uint32_t tid0=threadIdx.x,wg0=blockIdx.x,nwg0=gridDim.x; \
     for(uint32_t pc=0;pc<num_ops;++pc){const VjVmOpDesc& op=program[pc]; \
+        const uint64_t t_prof0 = (prof_mode && wg0==0u && tid0==0u) ? static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) : 0ull; \
         uint32_t tid=tid0,wg=wg0,nwg=nwg0; asm volatile("" : "+v"(tid), "+s"(wg), "+s"(nwg)); \
-        if(op.opcode==GridBarrier){if(barrier_op(op,status))return;continue;} \
+        if(op.opcode==GridBarrier){const bool stop=barrier_op(op,status); \
+            if(prof_mode && wg0==0u && tid0==0u && status) atomicAdd(&status[1u], static_cast<uint32_t>(static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t_prof0)); \
+            if(stop)return;continue;} \
         if(op.opcode==ArResRmsQ8){if(wg==0)residual_rms_q8(op,tid);} \
         else if(hc_ar_op(op,wg,nwg,tid,status)){}
 #define VJ_VM_LOOP_END \
         else unknown(status,tid); \
-        __syncthreads();if(op.flags&BarrierAfter)return; }
+        __syncthreads(); \
+        if(prof_mode && wg0==0u && tid0==0u && status) atomicAdd(&status[1u + prof_bucket(op.opcode)], static_cast<uint32_t>(static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t_prof0)); \
+        if(op.flags&BarrierAfter)return; }
 
 // Attention-family kernels come in a plain and a "+ sparse indexer" variant (same launch count: a layer uses the one
 // its capabilities need), which keeps every kernel under the 24 KiB code ceiling.
