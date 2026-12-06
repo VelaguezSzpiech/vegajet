@@ -67,6 +67,10 @@ struct Dims {
     // get_mscale when the mix is on).
     // <arch>.attention.layer_norm_rms_epsilon (llama.cpp f_norm_rms_eps); feeds every RMS / L2 norm descriptor.
     float rms_eps = 1e-6f;
+    // Rotary pairs adjacent on disk (llama.cpp LLAMA_ROPE_TYPE_NORM: the arch's rope type) instead of split-half (NEOX).
+    bool rope_interleaved = false;
+    // Second RoPE base for the sliding-window layers (<arch>.rope.freq_base_swa; 0 = the same as rope_base).
+    float rope_base_swa = 0.0f;
     float rope_base = 10000.0f;
     uint32_t rope_dims = 0;
     std::string rope_scaling_type;
@@ -114,6 +118,8 @@ struct Description {
     std::vector<bool> sparse_indexer;  // per layer: a QSA / DSA top-k indexer selects the keys (empty = none)
     std::vector<uint8_t> no_rope;      // per layer: 1 = the layer's attention skips RoPE (empty = every layer rotates)
     std::vector<uint32_t> table_layers;  // layers that read the n-gram table (PLE / Engram injection)
+    // per layer: the routed-expert SwiGLU clamp (<arch>.swiglu_clamp_exp, ggml_swiglu_clamp); empty / 0 = none
+    std::vector<float> swiglu_clamp_exp;
     EngramHash engram;                   // HY4 Engram hash parameters (empty for PLE-form tables)
     std::vector<TensorSpec> tensors;
     std::vector<TableSpec> tables;

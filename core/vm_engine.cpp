@@ -2,6 +2,7 @@
 #include "core/vm_engine.hpp"
 #include "core/vm_split_policy.hpp"
 #include "core/vm_dataflow.hpp"
+#include "core/vm_lower_hy4.hpp"
 #include "core/rope_table.hpp"
 #include "core/quant_repacker.hpp"
 #include <numeric>
@@ -137,7 +138,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     std::set<std::string> f32_roles;  // tensors the plan reads through GemvF32
     for (const auto& l : plan_.launches)
         for (size_t i = 0; i < l.ops.size(); ++i)
-            if (l.ops[i] == vm::GemvF32 && !l.roles[i].empty()) f32_roles.insert(l.roles[i]);
+            if ((l.ops[i] == vm::GemvF32 || l.ops[i] == vm::MlaAbsorb || l.ops[i] == vm::LatentAttention) && !l.roles[i].empty())
+                f32_roles.insert(l.roles[i]);  // GemvF32 operands, and the per-head MLA matrices (FP32 [H][rows][cols])
     std::set<std::string> host_tables;
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
@@ -147,10 +149,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             w.push_back(x);
             continue;
         }
-        if (f32_roles.count(t.name.substr(t.name.find('.', 4) + 1)) && t.shape.size() == 2 && t.name.rfind("blk.", 0) == 0) {
+        if (f32_roles.count(t.name.substr(t.name.find('.', 4) + 1)) && t.shape.size() >= 2 && t.name.rfind("blk.", 0) == 0) {
             x.f32 = true;  // GemvF32 operand: decoded FP32 rows, every rank holds the whole matrix
             x.cols = t.shape[0];
-            x.per = x.rows = t.shape[1];
+            x.per = x.rows = std::accumulate(t.shape.begin() + 1, t.shape.end(), uint64_t(1), std::multiplies<uint64_t>());
             x.bytes = x.rows * x.cols * 4;
             x.split.assign(tp, shard::Range{0, x.per});
         } else if (t.role == quant::TensorRole::Other || t.shape.size() < 2) {
@@ -302,6 +304,42 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         }
                     }
                     img.bytes.swap(out);
+                }
+                // MLA rotary rows (core/vm_lower_hy4.hpp): attn_q_b [nope_h | rope_h] per head -> [all nope | all rope] and
+                // adjacent rotary pairs (Dims::rope_interleaved) -> split-half, attn_kv_a_mqa's trailing rope rows likewise,
+                // so every RoPE is split-half and every slice the plan reads is contiguous
+                if (plan_.replicate_mixer && projection && w[i].experts == 1 && dd.qk_rope && dd.kv_lora &&
+                    vmplan::is_ihc_mla_family(ex.description())) {
+                    const auto ends = [&](const char* sfx) {
+                        const size_t n = std::strlen(sfx);
+                        return rec.name.size() > n && rec.name.compare(rec.name.size() - n, n, sfx) == 0;
+                    };
+                    const uint64_t rp = dd.qk_rope, half = rp / 2, np = dd.qk_nope;
+                    const auto pair = [&](uint64_t j) { return dd.rope_interleaved ? (j < half ? 2 * j : 2 * (j - half) + 1) : j; };
+                    std::vector<uint64_t> src;
+                    if (ends(".attn_q_b.weight") && rows_all % (np + rp) == 0 && w[i].split[t].size() == rows_all) {
+                        const uint64_t H = rows_all / (np + rp);
+                        src.resize(rows_all);
+                        for (uint64_t o = 0; o < rows_all; ++o)
+                            src[o] = o < H * np ? (o / np) * (np + rp) + o % np
+                                                : ((o - H * np) / rp) * (np + rp) + np + pair((o - H * np) % rp);
+                    } else if (ends(".attn_kv_a_mqa.weight") && rows_all == dd.kv_lora + rp && dd.rope_interleaved &&
+                               w[i].split[t].size() == rows_all) {
+                        src.resize(rows_all);
+                        for (uint64_t o = 0; o < rows_all; ++o) src[o] = o < dd.kv_lora ? o : dd.kv_lora + pair(o - dd.kv_lora);
+                    }
+                    if (!src.empty()) {
+                        std::vector<uint8_t> out(img.bytes.size());
+                        for (size_t pl = 0; pl < img.plane_off.size(); ++pl) {
+                            const uint64_t b0 = img.plane_off[pl];
+                            const uint64_t b1 = pl + 1 < img.plane_off.size() ? img.plane_off[pl + 1] : img.bytes.size();
+                            if ((b1 - b0) % rows_all) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
+                            const uint64_t rb = (b1 - b0) / rows_all;
+                            for (uint64_t o = 0; o < rows_all; ++o)
+                                std::memcpy(out.data() + b0 + o * rb, img.bytes.data() + b0 + src[o] * rb, rb);
+                        }
+                        img.bytes.swap(out);
+                    }
                 }
                 if (img.bytes.size() > rec.bytes)
                     return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
@@ -585,7 +623,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     continue;
                 }
                 if (is_gemv(op)) {  // the tensor the plan names for this op, by canonical name; never file order
-                    const std::string& role = op_role;
+                    std::string role = op_role;
+                    uint64_t r_begin = 0, r_end = 0;  // "name@a:b": rows [a, b) of the image (core/vm_lower_hy4.hpp)
+                    {
+                        std::string base;
+                        if (vmplan::role_rows(role, &base, &r_begin, &r_end)) role = base;
+                    }
                     const WeightRec* w = nullptr;
                     std::string tried;
                     bool optional = false;
@@ -636,6 +679,17 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         d.ptr3 = w->scale_va;
                         d.rows = static_cast<uint32_t>(w->rows);
                         d.cols = static_cast<uint32_t>(w->cols);
+                        if (r_end) {  // a row range of a whole (replicated) two-plane image
+                            if (w->row0 != 0 || w->split == 2 || r_end > w->rows || !w->scale_va || w->experts > 1 || w->iq)
+                                return fail(w->name + ": row range " + std::to_string(r_begin) + ":" + std::to_string(r_end) +
+                                            " needs a whole two-plane image of at least that many rows");
+                            const uint64_t rb0 = (w->scale_va - w->va) / w->rows;
+                            const uint64_t img_b = w->image_bytes ? w->image_bytes : w->bytes;
+                            const uint64_t rb1 = (img_b - (w->scale_va - w->va)) / w->rows;
+                            d.ptr0 += r_begin * rb0;
+                            d.ptr3 += r_begin * rb1;
+                            d.rows = static_cast<uint32_t>(r_end - r_begin);
+                        }
                         if (w->name.find("exps") != std::string::npos) d.flags |= vm::NonTemporalWeights;
                         ++bound_gemvs;
                     }
@@ -855,6 +909,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 acc += l.ops.size();
             }
             const uint64_t k = std::max(D.top_k, 1u), dm = std::max<uint64_t>(m.d_model, 1);
+            const bool ihc = vmplan::is_ihc_mla_family(bd);  // core/vm_lower_hy4.hpp bindings below
             const auto blocks = [](uint64_t n) { return (n + 31) / 32 * 4; };
             std::map<std::string, uint64_t> vb = {{"$x", 4 * dm}, {"$res", 4 * dm}};
             const uint64_t hcw = uint64_t(std::max(D.hc_streams, 1u)) * dm;  // hc-wide stream width
@@ -883,6 +938,18 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         b = 4 * k;
                     } else if (o.op == vm::HcActScale) {
                         b = 4 * std::max<uint64_t>(D.hc_rank, 1);  // only the low-rank part is activated
+                    } else if (o.op == vm::MoeExpertCombine && ihc) {
+                        b = in0 / k;  // sum over the k experts of one expert's output (latent wide in the latent MoE)
+                    } else if (o.op == vm::MlaAbsorb) {
+                        const uint32_t L = l_of(o);
+                        b = 4ull * (L < lst.size() ? lst[L].qh : 1u) * D.kv_lora;
+                    } else if (o.op == vm::LatentAttention) {
+                        const uint32_t L = l_of(o);
+                        b = 4ull * (L < lst.size() ? lst[L].qh : 1u) * D.v_head_dim;
+                    } else if (o.op == vm::EngramRows) {
+                        b = 4ull * std::max(eng_.n_cols, 1u) * std::max(eng_.head_dim, 1u);
+                    } else if (o.op == vm::EngramGate) {
+                        b = 4ull * (std::max(D.hc_streams, 1u) + 1);
                     } else if (o.op == vm::HcReduce || o.op == vm::MoeExpertCombine) {
                         b = 4 * dm;  // one d_model row
                     } else if (o.op == vm::GdnDelta) {
@@ -951,6 +1018,125 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (r.empty()) return 0;
                     return r[0] == '/' ? wva(-1, r.substr(1)) : wva(l.layer, r);
                 };
+                if (ihc) {  // the iHC MLA family (core/vm_lower_hy4.hpp)
+                    const uint32_t L = l.layer >= 0 ? static_cast<uint32_t>(l.layer) : 0u;
+                    const LayerState& q = lst[std::min<size_t>(L, lst.size() - 1)];
+                    bool done = true;
+                    if (o.op == vm::HcNorm) {  // HcFlat: one RMS over the hc x d streams, no gamma
+                        d.ptr0 = R(0);
+                        d.ptr1 = 0;
+                        d.ptr2 = W(0);
+                        d.rows = std::max(D.hc_streams, 1u);
+                        d.cols = static_cast<uint32_t>(dm);
+                        d.flags = vm::HcFlat;
+                    } else if (o.op == vm::HcReduce || o.op == vm::HcPost) {  // HcIndependent: role = the hc_<site>_ prefix
+                        const bool glob = !role.empty() && role[0] == '/';
+                        const std::string pre = glob ? role.substr(1) : role;
+                        const uint64_t base = wva(glob ? -1 : l.layer, pre + "base.weight"),
+                                       scale = wva(glob ? -1 : l.layer, pre + "scale.weight");
+                        if (!base || !scale) return fail("layer " + std::to_string(L) + ": " + role + "base / scale not bound");
+                        d.rows = std::max(D.hc_streams, 1u);
+                        d.cols = static_cast<uint32_t>(dm);
+                        d.flags = vm::HcIndependent;
+                        d.ptr3 = base;
+                        d.ptr4 = scale;
+                        d.eps = 1e-6f;  // hy-v4-flash.cpp: sigmoid(...) + 1e-6
+                        if (o.op == vm::HcReduce) {  // mixed = sum_c x_c pre_c
+                            d.ptr0 = R(0);
+                            d.ptr1 = R(1);
+                            d.ptr2 = W(0);
+                        } else {  // $hc<out,mixes,$hc: res_c += out * (2 sigmoid(mix_{hc+c} scale_1 + base_{hc+c}) + eps)
+                            d.ptr0 = R(2);
+                            d.ptr1 = R(0);
+                            d.ptr2 = R(1);
+                            const float mag = 2.0f;
+                            std::memcpy(&d.aux0, &mag, 4);
+                        }
+                    } else if (o.op == vm::RmsF32) {
+                        d.ptr0 = R(0);
+                        d.ptr1 = gamma();
+                        d.ptr2 = W(0);
+                        d.rows = 1;
+                        d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
+                        if (!d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
+                    } else if (o.op == vm::QkNormRopeKv) {  // split-half RoPE of the rotary slice (rows were reordered)
+                        const uint32_t rp = std::max(D.qk_rope, 2u);
+                        const bool swa = L < bd.sliding.size() && bd.sliding[L];
+                        blueprint::Dims rd = D;
+                        if (swa && D.rope_base_swa > 0.0f) rd.rope_base = D.rope_base_swa;
+                        rd.rope_dims = rp;
+                        const std::pair<uint32_t, bool> key{rp | (swa ? 0x80000000u : 0u), false};
+                        if (!rope_va.count(key)) {
+                            const std::vector<float> f = blueprint::rope_inv_freq(rd, rp);
+                            const uint64_t va = a.alloc(std::max<size_t>(f.size() * 4, 4), kAlign, kfd::Tier::HOT);
+                            std::string rw;
+                            if (!va || !be_->upload(rank, va, f.data(), f.size() * 4, &rw)) return fail("RoPE table upload failed");
+                            rope_va[key] = va;
+                        }
+                        d.ptr0 = W(0);
+                        d.ptr1 = 0;
+                        d.ptr2 = 0;
+                        d.ptr3 = rope_va[key];
+                        d.ptr4 = rp;
+                        d.rows = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4 / rp);
+                        d.cols = rp;
+                        d.flags |= vm::SkipRms;
+                    } else if (o.op == vm::MlaAbsorb) {  // q_nope contiguous [H][nope] after the row reorder
+                        d.ptr0 = R(0);
+                        d.ptr2 = W(0);
+                        d.rows = q.qh;
+                        d.cols = D.kv_lora;
+                        d.aux0 = D.qk_nope | (D.qk_nope << 16);
+                    } else if (o.op == vm::LatentAttention) {
+                        const int64_t so = side_of(idx);
+                        if (so < 0) return fail("latent attention without its side descriptor");
+                        const uint64_t q_va = R(0), r_va = R(1), o_va = W(0);
+                        std::memcpy(side.data() + so + offsetof(vm::LatentDesc, query), &q_va, 8);
+                        std::memcpy(side.data() + so + offsetof(vm::LatentDesc, rot_query), &r_va, 8);
+                        std::memcpy(side.data() + so + offsetof(vm::LatentDesc, out), &o_va, 8);
+                    } else if (o.op == vm::ActMulF32) {  // the routed experts' clamped SwiGLU (ggml_swiglu_clamp)
+                        d.ptr0 = R(0);
+                        d.ptr1 = R(1);
+                        d.ptr2 = W(0);
+                        d.rows = 1;
+                        d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
+                        const float lim = L < bd.swiglu_clamp_exp.size() ? bd.swiglu_clamp_exp[L] : 0.0f;
+                        if (lim > 0.0f) {
+                            d.flags |= vm::SwigluClamp;
+                            d.eps = lim;
+                        }
+                    } else if (o.op == vm::ResidualAddF32) {
+                        d.ptr0 = R(0);
+                        d.ptr1 = R(1);
+                        d.ptr2 = W(0);
+                        d.rows = 1;
+                        d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
+                    } else if (o.op == vm::MoeExpertCombine) {
+                        d.ptr0 = R(0);
+                        d.ptr1 = 0;
+                        d.ptr2 = R(1);
+                        d.ptr3 = W(0);
+                        d.rows = 1;
+                        d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
+                        d.aux0 = static_cast<uint32_t>(k);
+                    } else if ((o.op == vm::EngramRows || o.op == vm::EngramGate || o.op == vm::EngramDelta) &&
+                               d.flags == 0x80000000u && d.aux0 < engs.size()) {
+                        vm::EngramDesc& ed = engs[d.aux0];  // shared by the three ops; the VA is patched in below
+                        ed.x = V("$hc");
+                        if (o.op == vm::EngramRows) {
+                            ed.normed = W(0);
+                        } else if (o.op == vm::EngramGate) {
+                            ed.kv = R(1);
+                            ed.gate = W(0);
+                        } else {
+                            ed.kv = R(1);
+                            ed.gate = R(2);
+                        }
+                    } else {
+                        done = false;
+                    }
+                    if (done) continue;
+                }
                 if (o.op == vm::GemvF32) {  // ptr0 FP32 W (generic binding), ptr1 x, ptr2 y, ptr3 bias (none)
                     d.ptr1 = R(0);
                     d.ptr2 = W(0);
@@ -1199,7 +1385,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             eng_va = a.alloc(engs.size() * sizeof(vm::EngramDesc), kAlign, kfd::Tier::HOT);
             const uint64_t gate_va = a.alloc(engs.size() * 64ull * 4, kAlign, kfd::Tier::HOT);  // gate [hc + 1] each
             if (!eng_va || !gate_va) return fail("no room for the Engram descriptors");
-            for (size_t i = 0; i < engs.size(); ++i) engs[i].gate = gate_va + i * 64ull * 4;
+            for (size_t i = 0; i < engs.size(); ++i)  // a dataflow-bound gate (core/vm_lower_hy4.hpp) keeps its value
+                if (!vmplan::is_ihc_mla_family(bd) || !engs[i].gate) engs[i].gate = gate_va + i * 64ull * 4;
             for (auto& d : prog)
                 if (d.flags == 0x80000000u) {
                     d.ptr0 = eng_va + uint64_t(d.aux0) * sizeof(vm::EngramDesc);

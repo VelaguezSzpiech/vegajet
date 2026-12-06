@@ -30,7 +30,7 @@ void check(bool ok, const char* what, const std::string& detail = std::string())
 
 bool contains(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
 
-constexpr uint32_t kQ8_0 = 8, kIQ2_XXS = 16;
+constexpr uint32_t kQ8_0 = 8, kQ2_K = 10, kIQ2_XXS = 16;
 constexpr uint64_t kCols = 2560, kRows = 1536;  // expert down-projection: 2560 inputs, 64-aligned
 constexpr int kExperts = 8;
 
@@ -107,8 +107,8 @@ void test_footprints_order() {
 }
 
 void expect_tier(const char* what, uint64_t budget, const FormatPolicy& pol, NativeFormat want,
-                 const std::vector<std::string>& note_has) {
-    const auto ts = moe_tensors(kIQ2_XXS);
+                 const std::vector<std::string>& note_has, uint32_t disk = kIQ2_XXS) {
+    const auto ts = moe_tensors(disk);
     FormatDecision d;
     Refusal r;
     const bool ok = vegajet::universal::choose_formats(moe_model(), ts, budget, 1.0, pol, &d, &r);
@@ -122,27 +122,33 @@ void expect_tier(const char* what, uint64_t budget, const FormatPolicy& pol, Nat
 
 void test_chain() {
     const Footprint f = footprint(moe_tensors(kIQ2_XXS));
-    expect_tier("Q4 fits: no downgrade and no note", f.dense + f.q4, kOpen, NativeFormat::VJ_Q4_DOT8, {});
+    // The Q4 -> Q3 -> Q2 budget chain runs on a uniform 2-bit source (Q2_K, 2.625 bpw: Q4 and Q3 hold it exactly,
+    // Q2 by the native 2-bit ruling). An IQ source never walks it while its bit-exact VJ_IQ_PACKED fits: a uniform
+    // tier is not an exact image of a non-uniform grid (IQ3_XXS -> VJ_Q4_DOT8 measured 9-11 %).
+    const Footprint u = footprint(moe_tensors(kQ2_K));
+    expect_tier("Q4 fits: no downgrade and no note", u.dense + u.q4, kOpen, NativeFormat::VJ_Q4_DOT8, {}, kQ2_K);
     {
         FormatDecision d;
         Refusal r;
-        vegajet::universal::choose_formats(moe_model(), moe_tensors(kIQ2_XXS), f.dense + f.q4, 1.0, kOpen, &d, &r);
+        vegajet::universal::choose_formats(moe_model(), moe_tensors(kQ2_K), u.dense + u.q4, 1.0, kOpen, &d, &r);
         check(d.expert_note.empty(), "a decision that keeps a lossless Q4 carries an empty note", d.expert_note);
     }
-    expect_tier("one byte short of Q4 takes Q3", f.dense + f.q4 - 1, kOpen, NativeFormat::VJ_Q3_DOT8,
-                {"VJ_Q4_DOT8 needs", "chose VJ_Q3_DOT8"});
-    expect_tier("Q3 exactly at the budget takes Q3", f.dense + f.q3, kOpen, NativeFormat::VJ_Q3_DOT8,
-                {"chose VJ_Q3_DOT8"});
-    expect_tier("one byte short of Q3 takes Q2", f.dense + f.q3 - 1, kOpen, NativeFormat::VJ_Q2_DOT8,
-                {"VJ_Q3_DOT8 needs", "chose VJ_Q2_DOT8"});
+    expect_tier("one byte short of Q4 takes Q3", u.dense + u.q4 - 1, kOpen, NativeFormat::VJ_Q3_DOT8,
+                {"VJ_Q4_DOT8 needs", "chose VJ_Q3_DOT8"}, kQ2_K);
+    expect_tier("Q3 exactly at the budget takes Q3", u.dense + u.q3, kOpen, NativeFormat::VJ_Q3_DOT8,
+                {"chose VJ_Q3_DOT8"}, kQ2_K);
+    expect_tier("one byte short of Q3 takes Q2", u.dense + u.q3 - 1, kOpen, NativeFormat::VJ_Q2_DOT8,
+                {"VJ_Q3_DOT8 needs", "chose VJ_Q2_DOT8"}, kQ2_K);
+    expect_tier("IQ2_XXS experts keep the bit-exact IQ_PACKED even when Q4 fits", f.dense + f.q4, kOpen,
+                NativeFormat::VJ_IQ_PACKED, {"chose VJ_IQ_PACKED"});
     expect_tier("one byte short of Q2 falls to IQ_PACKED", f.dense + f.q2 - 1, kOpen, NativeFormat::VJ_IQ_PACKED,
                 {"VJ_Q3_DOT8 needs", "VJ_Q2_DOT8 needs", "chose VJ_IQ_PACKED"});
 
     // The defect this chain exposed: the experts alone fit at Q4 but dense + Q4 does not. Keyed on the expert
     // set alone, the gate kept Q4 and then refused a model Q3 admits.
-    check(f.q4 < f.dense + f.q3, "fixture: the experts alone fit at Q4 inside the Q3 budget");
-    expect_tier("experts fitting alone at Q4 still move to Q3 when dense + Q4 overruns", f.dense + f.q3, kOpen,
-                NativeFormat::VJ_Q3_DOT8, {"chose VJ_Q3_DOT8"});
+    check(u.q4 < u.dense + u.q3, "fixture: the experts alone fit at Q4 inside the Q3 budget");
+    expect_tier("experts fitting alone at Q4 still move to Q3 when dense + Q4 overruns", u.dense + u.q3, kOpen,
+                NativeFormat::VJ_Q3_DOT8, {"chose VJ_Q3_DOT8"}, kQ2_K);
 
     // Below every tier: a refusal that names the cumulative overrun, never a silent default.
     FormatDecision d;
@@ -230,11 +236,14 @@ void test_crossover_and_lossy() {
         const bool ok = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4 + 1024, 1.0, p, &d, &r);
         check(ok && d.expert == NativeFormat::VJ_IQ_PACKED, "IQ2_S is not widened to VJ_Q4_DOT8 at M=1 by default",
               ok ? d.expert_note : r.describe());
-        // A calibrated profile that measures the Q4 kernel well above the IQ2_S kernel flips the decision.
+        // A calibrated profile that measures the Q4 kernel well above the IQ2_S kernel no longer flips the decision:
+        // VJ_Q4_DOT8 is not an exact image of the non-uniform IQ2_S grid, so speed alone cannot buy it.
         p.format_bw_gbs = {{"VJ_Q4_DOT8", 820.0}, {"VJ_IQ_PACKED/22", 300.0}};
         const bool ok2 = vegajet::universal::choose_formats(moe_model(), ts, f.dense + f.q4 + 1024, 1.0, p, &d, &r);
-        check(ok2 && d.expert == NativeFormat::VJ_Q4_DOT8,
-              "measured bw_Q4 / bw_IQ2_S = 2.73 > 4.5 / 2.5625 = 1.76: the wider format is taken", ok2 ? d.expert_note : r.describe());
+        check(ok2 && d.expert == NativeFormat::VJ_IQ_PACKED && contains(d.expert_note, "VJ_Q4_DOT8 fits") &&
+                  contains(d.expert_note, "lossy"),
+              "a measured faster Q4 (bw ratio 2.73 > 1.76) does not displace bit-exact IQ_PACKED; the note names Q4 lossy",
+              ok2 ? d.expert_note : r.describe());
         check(vegajet::universal::format_bw_gbs(p, NativeFormat::VJ_IQ_PACKED, kIQ2_S) == 300.0,
               "a measured per-format bandwidth replaces the roofline estimate");
         FormatPolicy q;

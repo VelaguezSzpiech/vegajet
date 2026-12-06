@@ -66,9 +66,11 @@ bool run_op_qwen4exp(Memory& mem, const vm::VjVmOpDesc& op, std::string* why, bo
     }
     if(op.opcode==vm::HcReduce || op.opcode==vm::HcPost) {
         const bool ind=(op.flags&vm::HcIndependent)!=0, post=op.opcode==vm::HcPost;
-        float* x=mem.ptr<float>(op.ptr0,n); const float* arg=mem.ptr<float>(op.ptr1,post?c:(ind?uint64_t(2)*r:n));
+        // an independent HcReduce reads only the pre half (mixes / base [hc], scale [0]): the hy_v4 head collapse has
+        // exactly that (output_hc_fn [hc], output_hc_base [hc], output_hc_scale [1]); HcPost reads both halves
+        float* x=mem.ptr<float>(op.ptr0,n); const float* arg=mem.ptr<float>(op.ptr1,post?c:(ind?uint64_t(r):n));
         float* out=post?nullptr:mem.ptr<float>(op.ptr2,c); const float* gate=post?mem.ptr<float>(op.ptr2,ind?uint64_t(2)*r:r):arg;
-        const float* base=ind?mem.ptr<float>(op.ptr3,uint64_t(2)*r):nullptr; const float* scale=ind?mem.ptr<float>(op.ptr4,2):nullptr;
+        const float* base=ind?mem.ptr<float>(op.ptr3,post?uint64_t(2)*r:r):nullptr; const float* scale=ind?mem.ptr<float>(op.ptr4,post?2:1):nullptr;
         if(!post) { for(uint32_t i=0;i<c;++i) out[i]=ind?m::hc_weighted_sum(x,gate,base,scale,r,c,i,op.eps):m::hc_gated_mean(x,gate,r,c,i); }
         else { float mag; std::memcpy(&mag,&op.aux0,sizeof mag); for(uint64_t i=0;i<n;++i) { uint32_t h=static_cast<uint32_t>(i/c); float w=ind?m::hc_post_weight_independent(gate,base,scale,r,h,mag,op.eps):m::hc_post_weight_gated(gate,r,h); x[i]=std::fma(arg[i%c],w,x[i]); } } return true;
     }

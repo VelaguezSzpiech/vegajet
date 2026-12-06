@@ -215,6 +215,7 @@ void hybrid_families_plan() {
     m.dims.hc_streams = 4;
     m.dims.idx_kpool = 4;
     m.dims.idx_kpool_tail = 1;
+    m.dims.idx_top_k = 64;  // the blueprint requires attention.indexer.top_k with an indexer
     for (uint32_t L = 0; L < 4; ++L) {
         m.mixer.push_back(bp::Mixer::Mla);
         m.ffn.push_back(L == 0 ? bp::Ffn::Dense : bp::Ffn::LatentMoe);
@@ -223,22 +224,33 @@ void hybrid_families_plan() {
     }
     m.table_layers = {1};
     const auto p = vmplan::build_token_plan(m, quant::NativeFormat::VJ_Q3_DOT8);
-    // 2 L + 1 + one kpool Index launch per sparse layer (0, 2) = 11; the Engram layer without hash metadata is a gap
-    check(p.dispatches() == 11 && p.launches[0].kernel == vmplan::Kernel::Index && p.launches[1].kernel == vmplan::Kernel::Mla,
-          "a kpool layer runs its gated-softmax Index launch ahead of the MLA launch", p.summary());
+    // the annotated iHC MLA lowering (core/vm_lower_hy4.hpp): no indexer launch; the kpool bound instead
     {
-        bool kpool_gate = false;
-        for (auto op : p.launches[0].ops) kpool_gate = kpool_gate || op == vm::KPoolGate;
-        check(kpool_gate, "the kpool Index launch runs KPoolGate");
+        const bool no_index = std::none_of(p.launches.begin(), p.launches.end(),
+                                           [](const vmplan::Launch& l) { return l.kernel == vmplan::Kernel::Index; });
+        const uint32_t pools = m.dims.idx_kpool && m.dims.idx_top_k ? m.dims.idx_top_k / m.dims.idx_kpool - m.dims.idx_kpool_tail : 0;
+        const uint32_t bound = pools ? (pools + 1) * m.dims.idx_kpool - 1 : 0;
+        check(no_index && p.launches[0].kernel == vmplan::Kernel::Mla && p.max_ctx == bound,
+              "the iHC MLA lowering runs no indexer launch and bounds the context where every pool is kept",
+              p.summary() + " max_ctx " + std::to_string(p.max_ctx) + " want " + std::to_string(bound));
+        bool absorb = false, latent = false, clamp_role = false;
+        for (const auto& l : p.launches)
+            for (size_t i = 0; i < l.ops.size(); ++i) {
+                absorb = absorb || l.ops[i] == vm::MlaAbsorb;
+                latent = latent || l.ops[i] == vm::LatentAttention;
+                clamp_role = clamp_role || (l.ops[i] == vm::ActMulF32 && l.roles[i] == "expert_swiglu_limit");
+            }
+        check(absorb && latent && clamp_role, "absorbed MLA (MlaAbsorb + LatentAttention) and the clamped expert SwiGLU are planned");
     }
     {
         auto dsa = m;
         dsa.dims.idx_kpool = 0;
+        dsa.dims.idx_top_k = 64;
         dsa.table_layers.clear();
         const auto q = vmplan::build_token_plan(dsa, quant::NativeFormat::VJ_Q3_DOT8);
-        // 4 layers, 2 sparse: 2 L + 1 + 2 = 11 launches. Over 2.5 L only because the model is tiny.
-        check(q.complete() && q.dispatches() == 11 && q.launches[0].kernel == vmplan::Kernel::Index,
-              "a sparse MLA layer adds one indexer launch ahead of its MLA launch", q.summary());
+        check(q.complete() && q.max_ctx == 64, "a per-token top-k indexed iHC MLA model bounds the context to top_k",
+              q.summary() + " max_ctx " + std::to_string(q.max_ctx));
+        well_formed(q, "mla dsa");
     }
     check(p.missing.size() == 1 && p.missing[0].capability.find("engram.token_map") != std::string::npos &&
               p.missing[0].layers == std::vector<uint32_t>({1}),
@@ -248,8 +260,8 @@ void hybrid_families_plan() {
         e.engram.token_map = {0, 1, 2};
         e.engram.mult = {3, 5, 7};
         const auto q = vmplan::build_token_plan(e, quant::NativeFormat::VJ_Q3_DOT8);
-        // 12 + one Engram launch ahead of layer 1's mixer
-        check(q.complete() && q.dispatches() == 12, "with the hash metadata the hy_v4_flash plan is complete", q.summary());
+        // one Engram launch ahead of layer 1's mixer, one more than without it
+        check(q.complete() && q.dispatches() == p.dispatches() + 1, "with the hash metadata the hy_v4_flash plan is complete", q.summary());
         size_t at = 0;
         for (size_t i = 0; i < q.launches.size(); ++i)
             if (q.launches[i].kernel == vmplan::Kernel::Engram) at = i;

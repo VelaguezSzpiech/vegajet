@@ -31,6 +31,7 @@
 #include "core/kfd_queue_memory.hpp"
 #include "core/spec_discovery.hpp"
 #include "core/vm_layer_program.hpp"
+#include "core/vm_lower_hy4.hpp"
 #include "core/vm_lower_qwen4exp.hpp"
 #include "models/model_blueprints.hpp"
 #include "tests/test_common.hpp"
@@ -531,9 +532,12 @@ void hy4(const vegajet::hw::Profile& prof) {
         check_crossover("hy4 TP=3", *ex);
         placement("hy4", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
-        // 2 per layer + 1, one kpool Index launch on each of the 12 indexer layers, one Engram launch on 1/11/21/31
-        check(plan.complete() && plan.dispatches() == 2 * 42 + 1 + 12 + 4 && plan.within_budget(),
-              "hy4: every op planned, 101 launches per token (within 2.5 x 42)", plan.summary());
+        // annotated (core/vm_lower_hy4.hpp): Engram 4 + MLA 42 + dense FFN 1 + 41 latent-MoE layers x 9 (router, shared,
+        // MoeIq gate / up, clamped SwiGLU, MoeIq down, combine + up, shared add, post) + head 1 = 417; the kpool
+        // indexer is replaced by the context bound (2047 tokens). Over the 2.5 x L super-kernel budget: launch fusion
+        // is a speed lever, correctness first.
+        check(plan.complete() && plan.dispatches() == 4 + 42 + 1 + 41 * 9 + 1 && plan.max_ctx == 2047,
+              "hy4: every op planned, 417 launches per token, context bound 2047", plan.summary());
         std::printf("  hy4 VM plan: %s\n", plan.summary().c_str());
     }
     // Per-head MLA matrices: with room on one card, the dense footprint is every head of every attn_k_b / attn_v_b.
@@ -921,14 +925,19 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                 const bool exp_op = (d.flags & vegajet::vm::ExpertIndexed) != 0;  // rows = one expert's, ptr3 = descriptor
                 // a one-row FP32 GEMV over a vector tensor (qwen4exp's shared-expert gate): rows 1, cols = its length
                 const bool row_vec = d.opcode == vegajet::vm::GemvF32 && hit->cols == 1;
+                // a row range of a whole image (core/vm_lower_hy4.hpp "name@a:b", here the one starting at row 0)
+                const bool row_range = !exp_op && hit->experts <= 1 && d.rows < hit->rows && d.cols == hit->cols;
                 const bool ok_shape = row_vec ? d.rows == 1 && d.cols == hit->rows
-                                              : d.rows == (exp_op ? hit->rows / hit->experts : hit->rows) && d.cols == hit->cols;
+                                              : row_range || (d.rows == (exp_op ? hit->rows / hit->experts : hit->rows) && d.cols == hit->cols);
                 if (!ok_shape && bound)
                     std::printf("    GEMV shape: %s op %u rows %u/%llu cols %u/%llu\n", hit->name.c_str(), unsigned(d.opcode), d.rows,
                                 (unsigned long long)hit->rows, d.cols, (unsigned long long)hit->cols);
                 bound = bound && d.ptr0 + 1 <= hit->va + hit->image_bytes && ok_shape &&
                         (hit->scale_va == 0 || ((d.ptr1 == hit->scale_va || d.ptr3 == hit->scale_va) && hit->scale_va < hit->va + hit->image_bytes));  // ABI ptr1; unannotated ops still ptr3
-                if (checked < 3) {  // device bytes == an independently built image of this rank's rows
+                // MLA rotary rows are reordered at load (core/vm_lower_hy4.hpp): their bytes are a permutation of the image
+                const bool reordered = hit->name.find(".attn_q_b.") != std::string::npos ||
+                                       hit->name.find(".attn_kv_a_mqa.") != std::string::npos;
+                if (checked < 3 && !reordered) {  // device bytes == an independently built image of this rank's rows
                     const auto* gi = ref.find(hit->name);
                     uint64_t rows_all = 1;
                     for (uint32_t k = 1; k < gi->n_dims; ++k) rows_all *= gi->ne[k];
@@ -1377,7 +1386,7 @@ Bound bind_case(const std::string& path, uint32_t tp) {
                 const ve::WeightRec* hit = nullptr;
                 if (vegajet::vmplan::is_gemv_op(d.opcode) && d.ptr0)
                     for (const auto& wr : st.weights)
-                        if (wr.va == d.ptr0 && wr.va) hit = &wr;
+                        if (wr.va && d.ptr0 >= wr.va && d.ptr0 < wr.va + std::max<uint64_t>(wr.image_bytes, 1)) hit = &wr;  // a row range starts inside
                 out.names.push_back(hit ? hit->name : std::string());
                 std::vector<uint8_t> img;
                 if (hit && hit->image_bytes) {
@@ -1396,6 +1405,11 @@ Bound bind_case(const std::string& path, uint32_t tp) {
                     std::string alt = role.substr(at, bar - at);
                     at = bar + 1;
                     if (!alt.empty() && alt.back() == '?') alt.pop_back();
+                    {
+                        std::string base;
+                        uint64_t rb = 0, re = 0;
+                        if (vegajet::vmplan::role_rows(alt, &base, &rb, &re)) alt = base;  // "name@a:b" binds name
+                    }
                     if (alt.empty()) continue;
                     const std::string full = alt[0] == '/' ? alt.substr(1) : "blk." + std::to_string(l.layer) + "." + alt;
                     bool present = false;

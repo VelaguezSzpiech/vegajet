@@ -91,13 +91,14 @@ std::vector<TensorSpec> dense_tensors() {
     return t;
 }
 
+// Routed experts in Q3_K (a uniform grid VJ_Q4_DOT8 holds exactly): IQ-typed experts keep VJ_IQ_PACKED instead.
 std::vector<TensorSpec> hybrid_tensors() {
     std::vector<TensorSpec> t;
     t.push_back(TensorSpec{"token_embd.weight", TensorRole::VocabHead, {2560, 151936}, 8, true});
     t.push_back(TensorSpec{"blk.0.attn_qkv.weight", TensorRole::DenseProj, {2560, 3584}, 12, true});
     t.push_back(TensorSpec{"blk.0.moe_shared_down.weight", TensorRole::SharedExpert, {2560, 512}, 12, true});
-    t.push_back(TensorSpec{"blk.0.moe_exps.0.down.weight", TensorRole::RoutedMoE, {512, 2560}, 21, true});
-    t.push_back(TensorSpec{"blk.0.moe_exps.1.down.weight", TensorRole::RoutedMoE, {512, 2560}, 21, true});
+    t.push_back(TensorSpec{"blk.0.moe_exps.0.down.weight", TensorRole::RoutedMoE, {512, 2560}, 11, true});
+    t.push_back(TensorSpec{"blk.0.moe_exps.1.down.weight", TensorRole::RoutedMoE, {512, 2560}, 11, true});
     return t;
 }
 

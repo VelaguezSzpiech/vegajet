@@ -346,6 +346,17 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (!avail[kIq])
             why_not[kIq] = !first_untyped_expert.empty() ? first_untyped_expert + " carries no GGML disk type"
                                                          : "cannot be sized";
+        // A non-uniform IQ grid has no exact image in a uniform tier, whatever its bits per weight: for IQ-typed
+        // routed experts only VJ_IQ_PACKED (the disk blocks, decoded by the per-type vj_vm_moe_iq kernels) is
+        // lossless (qcheck: IQ3_XXS -> VJ_Q4_DOT8 9-11 %, -> VJ_Q8_DP4A 0.1-0.6 % relative error). VJ_Q2_DOT8 keeps the
+        // owner ruling (native 2-bit sources take it without the lossy opt-in; >= 3-bit sources were marked above),
+        // but only as the fallback when VJ_IQ_PACKED does not fit (below).
+        if (iq_expert)
+            for (int c = 0; c < kCand; ++c)
+                if (c != kIq && c != kQ2 && !cand_lossy[c]) {
+                    cand_lossy[c] = true;
+                    if (cand_lossy_tensor[c].empty()) cand_lossy_tensor[c] = "an IQ-typed routed expert (non-uniform grid)";
+                }
         int best = -1;
         for (int c = 0; c < kCand; ++c) {  // lossless candidates that fit, fastest first, ties to IQ_PACKED
             if (!avail[c] || cand_lossy[c] || !fits(cand_bytes[c])) continue;
@@ -372,6 +383,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                     rep = c;
             if (rep >= 0) best = rep;
         }
+        // IQ-typed experts: the bit-exact VJ_IQ_PACKED wins whenever it fits, whatever a uniform tier is modelled at
+        if (iq_expert && avail[kIq] && fits(cand_bytes[kIq])) best = kIq;
         bool lossy_pick = false;
         if (best < 0 && policy.allow_lossy_requant)
             for (int c : {kQ4, kQ3, kQ2})  // widest lossy tier that fits

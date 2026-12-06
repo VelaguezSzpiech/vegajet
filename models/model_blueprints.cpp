@@ -552,7 +552,12 @@ bool describe_hy_v4_flash(const GgufFile& f, Description& d, std::string* err) {
     d.notes.push_back(std::to_string(windowed) + " of " + std::to_string(D.n_layers) + " MLA layers use a " +
                       std::to_string(D.swa_window) + "-token sliding window");
     // The real file stores a second base for the sliding-window layers (rope.freq_base_swa); Dims carries one.
+    if (const GgufValue* c = arch_array(f, "swiglu_clamp_exp", D.n_layers))
+        for (uint32_t L = 0; L < D.n_layers; ++L) d.swiglu_clamp_exp.push_back(static_cast<float>(c->arr_num[L]));
     double swa_base = 0.0;
+    // llama.cpp's rope type for this architecture is LLAMA_ROPE_TYPE_NORM: rotary pairs are adjacent on disk
+    D.rope_interleaved = true;
+    if (f.get_arch_f64("rope.freq_base_swa", swa_base)) D.rope_base_swa = static_cast<float>(swa_base);
     if (f.get_arch_f64("rope.freq_base_swa", swa_base) && static_cast<float>(swa_base) != D.rope_base)
         d.notes.push_back("sliding-window layers rotate with rope.freq_base_swa " + std::to_string(swa_base) +
                           " and full-attention layers with rope.freq_base " + std::to_string(double(D.rope_base)) +
