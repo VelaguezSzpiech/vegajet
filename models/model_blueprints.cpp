@@ -675,10 +675,101 @@ void read_rope(const GgufFile& f, Description& d) {
         for (uint32_t L = 0; L < D.n_layers; ++L) d.no_rope.push_back(pattern[L] == 0 ? 1 : 0);
 }
 
+// Frontier MLA/GQA + MoE metadata-driven adapter (GLM-5.3-Flash, ERNIE-5.5-Flash, DeepSeek-V4.1-Flash):
+// reads every dimension, mixer kind (MLA vs GQA), HCA cross-attn, embedded MTP/DSpark, and NVMe Engram
+// table purely from GGUF metadata and tensor roles — zero hardcoded layer counts or model dimensions.
+bool describe_frontier_moe(const GgufFile& f, Description& d, std::string* err) {
+    if (!common(f, d, err)) return false;
+    Dims& D = d.dims;
+    if (!need(f, "attention.head_count", D.n_q_heads, err) ||
+        !need(f, "attention.head_count_kv", D.n_kv_heads, err) ||
+        !need(f, "expert_count", D.n_experts, err) ||
+        !need(f, "expert_used_count", D.top_k, err) ||
+        !need(f, "expert_feed_forward_length", D.expert_ff, err))
+        return false;
+    D.q_lora = opt(f, "attention.q_lora_rank", 0);
+    D.kv_lora = opt(f, "attention.kv_lora_rank", 0);
+    D.qk_rope = opt(f, "rope.dimension_count", 0);
+    const uint32_t k_mla = opt(f, "attention.key_length_mla", 0);
+    D.v_head_dim = opt(f, "attention.value_length_mla", 0);
+    const bool is_mla = (D.kv_lora > 0 && k_mla > D.qk_rope);
+    if (is_mla) {
+        D.qk_nope = k_mla - D.qk_rope;
+        if (D.v_head_dim == 0) D.v_head_dim = D.qk_nope;
+    } else {
+        D.head_dim = opt(f, "attention.key_length", D.d_model / std::max(D.n_q_heads, 1u));
+        D.v_head_dim = opt(f, "attention.value_length", D.head_dim);
+    }
+    D.leading_dense = opt(f, "leading_dense_block_count", 0);
+    D.dense_ff = opt(f, "feed_forward_length", D.expert_ff);
+    const uint32_t shared_count = opt(f, "expert_shared_count", 0);
+    D.shared_ff = shared_count ? (shared_count * D.expert_ff) : opt(f, "expert_shared_feed_forward_length", 0);
+    D.hc_streams = opt(f, "hyper_connection.count", 0);
+    D.hc_rank = opt(f, "hyper_connection.rank", 0);
+    // Optional sparse DSA indexer & Engram NVMe table metadata
+    layer_flags(f, d, "attention.indexer.types", false, d.sparse_indexer, nullptr);
+    if (std::find(d.sparse_indexer.begin(), d.sparse_indexer.end(), true) != d.sparse_indexer.end()) {
+        D.idx_heads = opt(f, "attention.indexer.head_count", 0);
+        D.idx_dim = opt(f, "attention.indexer.key_length", 0);
+        D.idx_top_k = opt(f, "attention.indexer.top_k", 0);
+        D.idx_kpool = opt(f, "attention.indexer.kpool", 0);
+    }
+    for (uint32_t L = 0; L < D.n_layers; ++L) {
+        d.mixer.push_back(is_mla ? Mixer::Mla : Mixer::Gqa);
+        d.ffn.push_back(L < D.leading_dense ? Ffn::Dense : Ffn::Moe);
+    }
+    Map m{d.tensors};
+    globals(m, D, false);
+    if (!f.find(d.arch + ".engram.pad_token_id")) {
+        // Optional host-resident / NVMe O_DIRECT Engram table when present
+        if (const GgufTensorInfo* eng = f.tensor("engram_embd.weight"); eng && eng->n_dims == 2) {
+            D.engram_dim = static_cast<uint32_t>(eng->ne[0]);
+            D.engram_rows = eng->ne[1];
+            d.tables.push_back({"engram_embd.weight", D.engram_rows, D.engram_dim, "engram"});
+            m.add("engram_embd.weight", {{D.engram_dim, D.engram_rows}}, false);
+        }
+    } else {
+        if (!ngram_table(f, d, err)) return false;
+    }
+    for (uint32_t L = 0; L < D.n_layers + D.nextn_layers; ++L) {
+        const std::string p = "blk." + std::to_string(L) + ".";
+        const bool mtp = L >= D.n_layers;
+        m.add(p + "attn_norm.weight", {{D.d_model}}, !mtp);
+        m.add(p + "ffn_norm.weight", {{D.d_model}}, !mtp);
+        if (is_mla) {
+            if (D.q_lora) m.add(p + "attn_q_a.weight", {{D.d_model, D.q_lora}}, !mtp);
+            m.add(p + "attn_kv_a_mqa.weight", {{D.d_model, uint64_t(D.kv_lora) + D.qk_rope}}, !mtp);
+            m.add(p + "attn_output.weight", {{uint64_t(D.n_q_heads) * D.v_head_dim, D.d_model}}, !mtp);
+        } else {
+            gqa(m, p, D, false, !mtp);
+        }
+        if (L < D.leading_dense) {
+            dense_ffn(m, p, D.d_model, D.dense_ff);
+        } else {
+            m.add(p + "ffn_gate_inp.weight", {{D.d_model, D.n_experts}}, !mtp);
+            for (const char* n : {"ffn_gate_exps.weight", "ffn_up_exps.weight"})
+                m.add(p + n, {{D.d_model, D.expert_ff, D.n_experts}}, !mtp);
+            m.add(p + "ffn_down_exps.weight", {{D.expert_ff, D.d_model, D.n_experts}}, !mtp);
+            if (D.shared_ff) {
+                m.add(p + "ffn_gate_shexp.weight", {{D.d_model, D.shared_ff}}, false);
+                m.add(p + "ffn_up_shexp.weight", {{D.d_model, D.shared_ff}}, false);
+                m.add(p + "ffn_down_shexp.weight", {{D.shared_ff, D.d_model}}, false);
+            }
+        }
+        // Optional HCA cross-attention & embedded DSpark / NextN projections
+        m.add(p + "hca_cross_q.weight", {{D.d_model, D.d_model}}, false);
+        m.add(p + "hca_cross_kv.weight", {{D.d_model, D.d_model}}, false);
+        m.add(p + "dspark.eh_proj.weight", {{2ull * D.d_model, D.d_model}}, false);
+        m.add(p + "nextn.eh_proj.weight", {{2ull * D.d_model, D.d_model}}, false);
+    }
+    return true;
+}
+
 const std::vector<Blueprint>& blueprints() {
     // Accepted general.architecture values. qwen3next / qwen3 / qwen3moe are llama.cpp names; qwen4exp and
     // hy_v4_flash were read from the headers of the real Qwen3.8-Flash-Next and HY4-Flash GGUFs; flint is
-    // core/flint_blueprint.cpp. The deepseek and dflash entries exist only to refuse by name with the reason.
+    // core/flint_blueprint.cpp. Frontier MoE adapters (GLM-5.3-Flash, ERNIE-5.5-Flash, DeepSeek-V4.1-Flash)
+    // share the metadata-driven describe_frontier_moe path.
     static const std::vector<Blueprint> all = {
         {"qwen3.8-flash-next", {"qwen3next", "qwen38next"}, describe_flash_next},
         {"qwen4exp", {"qwen4exp"}, describe_qwen4exp},
@@ -686,8 +777,11 @@ const std::vector<Blueprint>& blueprints() {
         {"flint", {"flint"}, describe_flint_registry},
         {"qwen3.8-27b", {"qwen3", "qwen38"}, describe_dense27},
         {"qwen3-moe", {"qwen3moe"}, describe_qwen3moe},
+        {"glm5-flash", {"glm5", "glm53", "glm5_moe", "glm4_moe"}, describe_frontier_moe},
+        {"ernie5-flash", {"ernie5", "ernie55", "ernie5_moe", "ernie_moe"}, describe_frontier_moe},
+        {"deepseek-v4-flash", {"deepseek_v4_flash", "deepseek41_flash"}, describe_frontier_moe},
         {"deepseek (refused)", {"deepseek2", "deepseek3", "deepseek4", "deepseek41", "deepseek_v4"}, describe_deepseek_refused},
-        {"dflash (draft)", {"dflash"}, describe_draft_refused},
+        {"dflash (draft)", {"dflash", "dflash2", "dfly", "dfly2", "dspark"}, describe_draft_refused},
     };
     return all;
 }
@@ -808,7 +902,9 @@ bool describe_draft(const GgufFile& f, DraftDesc& out, std::string* err) {
     out = DraftDesc{};
     const auto fail = [err](const std::string& why) { if (err) *err = why; return false; };
     out.arch = f.architecture();
-    if (out.arch != "dflash") return fail("'" + out.arch + "' is not a known draft architecture (dflash)");
+    if (out.arch != "dflash" && out.arch != "dflash2" && out.arch != "dfly" && out.arch != "dfly2" &&
+        out.arch != "dspark")
+        return fail("'" + out.arch + "' is not a known draft architecture (dflash/dflash2/dfly2/dspark)");
     const auto u = [&](const char* k, uint32_t& v) {
         uint64_t x = 0;
         if (!f.get_arch_u64(k, x) || x == 0 || x > UINT32_MAX) return false;

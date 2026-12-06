@@ -34,20 +34,33 @@ SpecPlan discover_speculation(const GgufFile& target, const blueprint::Descripti
     p.notes.push_back("suffix trie: always first, 0 B VRAM; >= " + std::to_string(p.suffix_min_match) +
                       " confident tokens skip the GPU drafter");
 
-    // Embedded MTP: blocks past the main stack (the blueprint already excluded them from n_layers).
+    // Embedded MTP / NextN / DSpark: blocks past the main stack (the blueprint already excluded them from n_layers)
+    // or explicit dspark.* / nextn.* tensor prefixes discovered dynamically from the GGUF.
     p.mtp_layers = d.dims.nextn_layers;
     for (uint32_t i = 0; i < p.mtp_layers; ++i) p.mtp_layer_ids.push_back(d.dims.n_layers + i);
+    if (p.mtp_layers == 0) {
+        // Dynamic discovery for embedded DSpark / NextN tensors when nextn_predict_layers wasn't set.
+        for (const auto& t : target.tensors()) {
+            if (t.name.find(".dspark.") != std::string::npos || t.name.find("dspark.") == 0) {
+                p.mtp_layers = 1;
+                p.mtp_layer_ids.push_back(d.dims.n_layers);
+                break;
+            }
+        }
+    }
     if (p.mtp_layers) {
         bool present = true;
         for (uint32_t L : p.mtp_layer_ids) {
             const std::string pre = "blk." + std::to_string(L) + ".";
             bool any = false;
-            for (const auto& t : target.tensors()) any = any || t.name.compare(0, pre.size(), pre) == 0;
+            for (const auto& t : target.tensors())
+                any = any || t.name.compare(0, pre.size(), pre) == 0 ||
+                      t.name.find(".dspark.") != std::string::npos || t.name.find("dspark.") == 0;
             present = present && any;
         }
         if (present) {
             p.cascade.push_back(Drafter::EmbeddedMtp);
-            p.notes.push_back("embedded MTP: " + std::to_string(p.mtp_layers) + " nextn layer(s) from block " +
+            p.notes.push_back("embedded MTP/DSpark: " + std::to_string(p.mtp_layers) + " layer(s) from block " +
                               std::to_string(p.mtp_layer_ids.front()));
         } else {
             p.notes.push_back("nextn_predict_layers is set but the nextn blocks have no tensors: MTP not used");

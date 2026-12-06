@@ -300,8 +300,9 @@ void stream_table(const std::string& path, const GgufFile& f, const Description&
 } // namespace
 
 int main() {
-    VJ_CHECK(blueprints().size() == 8 && find_by_name("hy4-flash") && find_by_name("qwen4exp") &&
-             find_by_name("flint") && !find_by_name("nope"));
+    VJ_CHECK(blueprints().size() == 11 && find_by_name("hy4-flash") && find_by_name("qwen4exp") &&
+             find_by_name("flint") && find_by_name("glm5-flash") && find_by_name("ernie5-flash") &&
+             find_by_name("deepseek-v4-flash") && !find_by_name("nope"));
     std::string err;
     // ---- qwen3.8-flash-next
     {
