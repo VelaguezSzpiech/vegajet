@@ -146,6 +146,11 @@ struct RankState {
     std::vector<Dyn> dyn;
     std::vector<uint64_t> engram_rows, engram_valid;  // per Engram layer: host-gathered rows [n_cols][hd], validity
     std::vector<kfd::TokenLaunch> launches;
+    struct TraceValue {  // VJ_VM_TRACE (with VJ_VM_SYNC): a value one launch writes, logged after that launch
+        std::string name;
+        uint64_t va = 0, bytes = 0;
+    };
+    std::vector<std::vector<TraceValue>> launch_writes;
     std::vector<uint8_t> kernarg_host;  // host copy of the uploaded kernargs
 };
 

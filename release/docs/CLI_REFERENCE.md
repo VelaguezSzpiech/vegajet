@@ -765,6 +765,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | `VJ_VM_DUMP` | `vegajet run --universal` / `vegajet serve --universal` | Diagnostics: directory that receives `rankN.txt` for every rank — each arena slab and chunk, the per-rank buffers, every weight (image, scale), and every op of the token program with its pointers. Written once, after the program and kernargs are uploaded. |
 | `VJ_TOPK_DUMP` | `vegajet run --universal` / `vegajet serve --universal` | Diagnostics: any value prints rank 0's five largest logits (token id and value) for every decoded step to stderr, for margin comparison with llama.cpp. Costs one logits download per step. |
 | `VJ_VM_SYNC` | `vegajet run --universal` / `vegajet serve --universal` | Diagnostics: submit one launch at a time on every rank and wait for it, so a stalled or failing launch is reported with its kernel name, layer and rank. Much slower than the default whole-token submit; never enable it for throughput numbers. |
+| `VJ_VM_TRACE` | `vegajet run --universal` / `vegajet serve --universal` (with `VJ_VM_SYNC=1`) | Diagnostics: after every launch, append to the named file one line per value that launch hands to a later launch (rank 0): position, launch, kernel, layer, value name, count, sum, sum of absolute values, first element. Used to compare the engine layer by layer with a reference trace such as `llama-eval-callback`. Slow; diagnostics only. |
 
 ## Exit codes
 

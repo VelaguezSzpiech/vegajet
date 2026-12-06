@@ -1025,6 +1025,23 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 return -1;
             };
             std::vector<std::pair<size_t, vm::VjExpertGemvDesc>> expert_descs;  // (op, descriptor) -> ptr3 below
+            if (std::getenv("VJ_VM_TRACE")) {
+                // only values a later launch reads (or token-boundary values): the arena reuses a slot once its value
+                // is dead, so a value consumed inside its own launch no longer holds its bytes at the launch's end
+                s.launch_writes.assign(plan_.launches.size(), {});
+                std::map<std::string, size_t> last_read;
+                for (const auto& o : flow.ops)
+                    for (const auto& rd : o.reads) last_read[rd] = std::max(last_read[rd], size_t(o.launch));
+                std::set<std::pair<size_t, std::string>> seen;
+                for (const auto& o : flow.ops)
+                    for (const auto& w : o.writes) {
+                        const bool boundary = !w.empty() && (w[0] == '$' || w[0] == '!');
+                        const bool later = last_read.count(w) && last_read[w] > o.launch;
+                        if (o.launch < s.launch_writes.size() && flow.values.count(w) && (boundary || later) &&
+                            seen.insert({o.launch, w}).second)
+                            s.launch_writes[o.launch].push_back({w, V(w), bytes_of(w)});
+                    }
+            }
             for (const auto& o : flow.ops) {
                 const size_t idx = first[o.launch] + o.index;
                 vm::VjVmOpDesc& d = prog[idx];
@@ -1771,6 +1788,22 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                                std::to_string(plan_.launches[i].layer) + ") rank " + std::to_string(t) +
                                (ok ? "" : " stalled: " + w) + " status " + std::to_string(io.status);
                     return false;
+                }
+            }
+            if (const char* tf = std::getenv("VJ_VM_TRACE"); tf && i < r.st[0].launch_writes.size()) {
+                // rank 0's values written by launch i, as FP32: count, sum, sum |x|, x[0] (compare with a reference trace)
+                if (std::FILE* f = std::fopen(tf, "a")) {
+                    for (const auto& w : r.st[0].launch_writes[i]) {
+                        const uint64_t n = std::min<uint64_t>(w.bytes / 4, 1u << 20);
+                        std::vector<float> v(n);
+                        if (!n || !be_->download(r.ranks[0], v.data(), w.va, n * 4, nullptr)) continue;
+                        double sum = 0, abs_sum = 0;
+                        for (float x : v) sum += x, abs_sum += std::fabs(x);
+                        std::fprintf(f, "pos %u launch %zu %s layer %d %s n %llu sum %.6f abs %.6f x0 %.6f\n", pos, i,
+                                     vmplan::kernel_name(plan_.launches[i].kernel), plan_.launches[i].layer,
+                                     w.name.c_str(), (unsigned long long)n, sum, abs_sum, v[0]);
+                    }
+                    std::fclose(f);
                 }
             }
         }
