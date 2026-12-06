@@ -195,6 +195,11 @@ vj_vm_gemm_q4_kernel stream
 vj_vm_quant_batch_kernel stream
 vj_vm_evict_moe_q4_kernel tiled
 vj_vm_gemm_w4a8_kernel tiled
+vj_vm_evict_moe_q8_kernel tiled
+vj_vm_gemm_f32_kernel tiled
+vj_vm_batch_rms_q8_kernel stream
+vj_vm_batch_gdn_kernel tiled
+vj_vm_batch_fa2_kernel tiled
 
 # Sealed Q8_0/Q4_0 Split-KV FlashDecoding pair (ops/kernels/vj_flash_decode_splitkv.hiph;
 # host contract: ops/flash_decode_splitkv_launch.hpp).

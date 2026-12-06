@@ -621,7 +621,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             const uint64_t va = a.alloc(std::max<uint64_t>(bytes, 4), kAlign, kfd::Tier::COLD);
             if (!va) return 0;
             s.state.push_back({name, va, bytes});
-            if (per_sequence) s.seq_regions.push_back({va, bytes});
+            if (per_sequence) {
+                s.seq_regions.push_back({va, bytes});
+                if (name.find("gdn") != std::string::npos || name.find("ple_hist") != std::string::npos)
+                    s.recurrent_regions.push_back({va, bytes});
+            }
             return va;
         };
         uint64_t page_table = 0;  // one page of ctx tokens: logical page 0 -> physical page 0
@@ -1776,6 +1780,23 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             return fail(uw);
         s.ar_host = ars;
         s.ar_va = ar_va;
+        if (be_->computes()) {
+            // Optional M>1 batched kernels from vj_vm_gemm.hsaco (resolved when loaded; silent if CPU backend).
+            auto try_k = [&](const char* nm, uint64_t* dst) {
+                uint64_t ko = 0;
+                if (be_->kernel(rank, nm, &ko, nullptr)) *dst = ko;
+            };
+            try_k("vj_vm_gemm_q8_kernel", &s.batch_k.gemm_q8);
+            try_k("vj_vm_gemm_q4_kernel", &s.batch_k.gemm_q4);
+            try_k("vj_vm_gemm_w4a8_kernel", &s.batch_k.gemm_w4a8);
+            try_k("vj_vm_gemm_f32_kernel", &s.batch_k.gemm_f32);
+            try_k("vj_vm_evict_moe_q4_kernel", &s.batch_k.evict_moe_q4);
+            try_k("vj_vm_evict_moe_q8_kernel", &s.batch_k.evict_moe_q8);
+            try_k("vj_vm_quant_batch_kernel", &s.batch_k.quant_batch);
+            try_k("vj_vm_batch_rms_q8_kernel", &s.batch_k.batch_rms_q8);
+            try_k("vj_vm_batch_gdn_kernel", &s.batch_k.batch_gdn);
+            try_k("vj_vm_batch_fa2_kernel", &s.batch_k.batch_fa2);
+        }
         if (const char* dd = std::getenv("VJ_VM_DUMP")) {  // diagnostics: every allocation and op pointer of this rank
             const std::string fn = std::string(dd) + "/rank" + std::to_string(rank) + ".txt";
             if (std::FILE* f = std::fopen(fn.c_str(), "w")) {
@@ -1989,7 +2010,8 @@ bool VmEngine::reset_sequence(Replica& r, std::string* why) {
     return true;
 }
 
-bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why, bool need_logits) {
+bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why, bool need_logits,
+                    bool check_io) {
     using clk = std::chrono::steady_clock;
     const auto t_step0 = clk::now();
     if (pos == 0 && !reset_sequence(r, why)) return false;
@@ -2145,6 +2167,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             if (!be_->wait(r.ranks[t], why)) return false;
     }
     const auto t_gpu1 = clk::now();
+    if (!need_logits && !check_io && be_->computes()) {
+        *next = -1;
+        return true;
+    }
     IoBlock io;
     if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
     if ((opt_.cache_policy & 0x80000000u) && pos <= 1) {
@@ -2205,9 +2231,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
 bool VmEngine::snapshot_recurrent(Replica& r, std::vector<std::vector<std::vector<uint8_t>>>* snap, std::string* why) {
     snap->assign(r.ranks.size(), {});
     for (size_t t = 0; t < r.ranks.size(); ++t) {
-        (*snap)[t].resize(r.st[t].seq_regions.size());
-        for (size_t j = 0; j < r.st[t].seq_regions.size(); ++j) {
-            const auto& [va, bytes] = r.st[t].seq_regions[j];
+        const auto& regs = r.st[t].recurrent_regions;
+        (*snap)[t].resize(regs.size());
+        for (size_t j = 0; j < regs.size(); ++j) {
+            const auto& [va, bytes] = regs[j];
             (*snap)[t][j].resize(bytes);
             if (!be_->download(r.ranks[t], (*snap)[t][j].data(), va, bytes, why)) return false;
         }
@@ -2218,8 +2245,9 @@ bool VmEngine::snapshot_recurrent(Replica& r, std::vector<std::vector<std::vecto
 bool VmEngine::restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap,
                                  std::string* why) {
     for (size_t t = 0; t < r.ranks.size() && t < snap.size(); ++t) {
-        for (size_t j = 0; j < r.st[t].seq_regions.size() && j < snap[t].size(); ++j) {
-            const auto& [va, bytes] = r.st[t].seq_regions[j];
+        const auto& regs = r.st[t].recurrent_regions;
+        for (size_t j = 0; j < regs.size() && j < snap[t].size(); ++j) {
+            const auto& [va, bytes] = regs[j];
             if (!be_->upload(r.ranks[t], va, snap[t][j].data(), bytes, why)) return false;
         }
     }
@@ -2229,19 +2257,19 @@ bool VmEngine::restore_recurrent(Replica& r, const std::vector<std::vector<std::
 bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                           std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why) {
     accepted_out->clear();
-    // LumoTree recurrent-state ring: snapshot before speculative verify when recurrent state is present.
+    // LumoTree recurrent-state ring: snapshot ONLY the small GDN/PLE recurrent_regions (never the KV cache).
     std::vector<std::vector<std::vector<uint8_t>>> lumo_snap;
-    const bool use_ring = spec_plan_.state_ring && be_->computes() && !r.st.empty() && !r.st[0].seq_regions.empty();
+    const bool use_ring = spec_plan_.state_ring && be_->computes() && !r.st.empty() && !r.st[0].recurrent_regions.empty();
     int32_t pred = -1;
-    if (!step(r, root_tok, pos0, &pred, why, true)) return false;
+    if (!step(r, root_tok, pos0, &pred, why, true, true)) return false;
     uint32_t pos = pos0 + 1;
     for (size_t j = 0; j < draft.size(); ++j) {
         if (pred != draft[j]) break;
-        if (use_ring) {
+        if (use_ring && lumo_snap.empty()) {
             if (!snapshot_recurrent(r, &lumo_snap, why)) return false;
         }
         accepted_out->push_back(draft[j]);
-        if (!step(r, draft[j], pos++, &pred, why, true)) {
+        if (!step(r, draft[j], pos++, &pred, why, true, true)) {
             if (use_ring && !lumo_snap.empty()) restore_recurrent(r, lumo_snap, nullptr);
             return false;
         }
@@ -2253,9 +2281,11 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
 bool VmEngine::prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next,
                              std::string* why) {
     if (prompt.empty()) return true;
+    constexpr size_t kChunk = 32;
     for (size_t pi = 0; pi < prompt.size(); ++pi) {
-        const bool need_logits = (pi + 1 == prompt.size());
-        if (!step(r, prompt[pi], (*pos)++, next, why, need_logits)) return false;
+        const bool is_last = (pi + 1 == prompt.size());
+        const bool check_io = is_last || ((pi + 1) % kChunk == 0);
+        if (!step(r, prompt[pi], (*pos)++, next, why, is_last, check_io)) return false;
     }
     return true;
 }
@@ -2536,6 +2566,20 @@ public:
         }
         if (dev_.submit_batch(r)) return true;  // one doorbell for the whole token
         if (why) *why = "submit_batch failed";
+        return false;
+    }
+    bool submit_batch_dispatches(uint32_t r, const std::vector<BatchDispatch>& dispatches, std::string* why) override {
+        for (const auto& d : dispatches) {
+            const auto it = kern_.find({r, d.kernel_object});
+            if (it == kern_.end() ||
+                !dev_.enqueue_kernel(r, *it->second, d.grid_x, d.grid_y, d.grid_z, d.wg_x, d.wg_y, d.wg_z,
+                                     d.kernarg, d.kernarg_bytes)) {
+                if (why) *why = "enqueue_kernel (batch) failed";
+                return false;
+            }
+        }
+        if (dev_.submit_batch(r)) return true;
+        if (why) *why = "submit_batch (batch) failed";
         return false;
     }
     bool wait(uint32_t r, std::string* why) override {

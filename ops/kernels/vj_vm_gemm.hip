@@ -7,6 +7,7 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 #include <stdint.h>
+#include "ops/kernels/vj_vm_math.hpp"
 
 namespace {
 
@@ -380,4 +381,276 @@ void vj_vm_gemm_w4a8_kernel(const uint32_t* __restrict__ w,
     if (nm > 1u) { a1 = warp32_sum(a1); if (sub == 0u) y[static_cast<uint64_t>(m0 + 1u) * rows + r] = a1; }
     if (nm > 2u) { a2 = warp32_sum(a2); if (sub == 0u) y[static_cast<uint64_t>(m0 + 2u) * rows + r] = a2; }
     if (nm > 3u) { a3 = warp32_sum(a3); if (sub == 0u) y[static_cast<uint64_t>(m0 + 3u) * rows + r] = a3; }
+}
+
+// EVICT deduplicated M-token MoE GEMM (VJ_Q8_DP4A): processes each unique expert ONCE across all M tokens
+// in token_masks[u]. Experts hit by >= 2 tokens use L2-cached loads; 1-hit experts use streaming nontemporal loads.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_evict_moe_q8_kernel(const int8_t* __restrict__ w_base,
+                               const uint16_t* __restrict__ wd_base,
+                               const int8_t* __restrict__ x_base,
+                               const float* __restrict__ xd_base,
+                               float* __restrict__ y_base,
+                               const uint32_t* __restrict__ unique_experts,
+                               const uint32_t* __restrict__ token_masks,
+                               uint32_t n_unique,
+                               uint32_t rows,
+                               uint32_t cols,
+                               uint64_t w_stride_i8,
+                               uint64_t s_stride_u16) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u;
+    const uint32_t hw = tid >> 5;
+    const uint32_t u = blockIdx.y;
+    const uint32_t r = blockIdx.x * 8u + hw;
+    if (u >= n_unique || r >= rows || cols == 0u) return;
+
+    const uint32_t eid = unique_experts[u];
+    const uint32_t mask = token_masks[u];
+    if (mask == 0u) return;
+    const bool stream = (__popc(mask) <= 1);
+
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint32_t n16 = cols >> 4;
+    const int8_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_i8 + static_cast<uint64_t>(r) * cols;
+    const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
+
+    uint32_t toks[8];
+    uint32_t nt = 0u;
+    uint32_t m_rem = mask;
+    while (m_rem && nt < 8u) {
+        const uint32_t t = __ffs(m_rem) - 1u;
+        toks[nt++] = t;
+        m_rem &= (m_rem - 1u);
+    }
+
+    float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    using v4 = uint32_t __attribute__((ext_vector_type(4)));
+    for (uint32_t t = sub; t < n16; t += 32u) {
+        uint4 wv;
+        if (stream) {
+            const v4 v = __builtin_nontemporal_load(reinterpret_cast<const v4*>(wr + (t << 4)));
+            wv = make_uint4(v[0], v[1], v[2], v[3]);
+        } else {
+            wv = *reinterpret_cast<const uint4*>(wr + (t << 4));
+        }
+        const uint32_t b = t >> 1;
+        const float ws = f16(wdr[b]);
+        for (uint32_t ti = 0u; ti < nt; ++ti) {
+            const uint32_t m = toks[ti];
+            const uint4 xv = *reinterpret_cast<const uint4*>(x_base + static_cast<uint64_t>(m) * cols + (t << 4));
+            int32_t d = dot4(wv.x, xv.x);
+            d = dot4(wv.y, xv.y, d);
+            d = dot4(wv.z, xv.z, d);
+            d = dot4(wv.w, xv.w, d);
+            acc[ti] = fmaf(static_cast<float>(d), ws * xd_base[static_cast<uint64_t>(m) * nb + b], acc[ti]);
+        }
+    }
+    for (uint32_t ti = 0u; ti < nt; ++ti) {
+        const float s = warp32_sum(acc[ti]);
+        if (sub == 0u) y_base[static_cast<uint64_t>(toks[ti]) * rows + r] = s;
+    }
+}
+
+// Batched M-token FP32 GEMM (router): exact serial per-row FMA chain for bit-identical top-k parity.
+// Grid: x = ceil(rows / 8), y = ceil(M / 4).
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_gemm_f32_kernel(const float* __restrict__ w,
+                           const float* __restrict__ x,
+                           const float* __restrict__ bias,
+                           float* __restrict__ y,
+                           uint32_t rows,
+                           uint32_t cols,
+                           uint32_t M) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t m = blockIdx.y * 4u + (tid >> 6);
+    const uint32_t r = blockIdx.x * 64u + (tid & 63u);
+    if (m >= M || r >= rows) return;
+    const float* wr = w + static_cast<uint64_t>(r) * cols;
+    const float* xm = x + static_cast<uint64_t>(m) * cols;
+    float acc = bias ? bias[r] : 0.0f;
+    for (uint32_t c = 0u; c < cols; ++c) acc = fmaf(wr[c], xm[c], acc);
+    y[static_cast<uint64_t>(m) * rows + r] = acc;
+}
+
+// Batched M-token fused RMSNorm / HcNorm + optional Q8 quantization.
+// Grid: x = M * rows_per_tok, block = 256. If q != nullptr, also writes Q8 int8[M*rows_per_tok*cols] + sc[M*rows_per_tok*nb].
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_rms_q8_kernel(const float* __restrict__ x,
+                               const float* __restrict__ gamma,
+                               float* __restrict__ out,
+                               int8_t* __restrict__ q,
+                               float* __restrict__ sc,
+                               uint32_t M,
+                               uint32_t rows_per_tok,
+                               uint32_t cols,
+                               float eps,
+                               uint32_t gamma_per_row) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t gr = blockIdx.x;
+    const uint32_t total = M * rows_per_tok;
+    if (gr >= total || cols == 0u) return;
+    const uint32_t r_in_tok = gr % rows_per_tok;
+    const float* xr = x + static_cast<uint64_t>(gr) * cols;
+    const float* gm = gamma ? (gamma + (gamma_per_row ? static_cast<uint64_t>(r_in_tok) * cols : 0ull)) : nullptr;
+    float ss = 0.0f;
+    for (uint32_t i = tid; i < cols; i += kThreads) ss = fmaf(xr[i], xr[i], ss);
+    ss += __shfl_xor(ss, 32, 64); ss += __shfl_xor(ss, 16, 64); ss += __shfl_xor(ss, 8, 64);
+    ss += __shfl_xor(ss, 4, 64);  ss += __shfl_xor(ss, 2, 64);  ss += __shfl_xor(ss, 1, 64);
+    __shared__ float sp[4];
+    if ((tid & 63u) == 0u) sp[tid >> 6] = ss;
+    __syncthreads();
+    const float inv = rsqrtf((sp[0] + sp[1] + sp[2] + sp[3]) / static_cast<float>(cols) + eps);
+    float* orow = out ? (out + static_cast<uint64_t>(gr) * cols) : nullptr;
+    if (!q) {
+        for (uint32_t i = tid; i < cols; i += kThreads) {
+            const float v = xr[i] * inv * (gm ? gm[i] : 1.0f);
+            if (orow) orow[i] = v;
+        }
+        return;
+    }
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    int8_t* qr = q + static_cast<uint64_t>(gr) * cols;
+    float* sr = sc + static_cast<uint64_t>(gr) * nb;
+    for (uint32_t b = hw; b < nb; b += 8u) {
+        const uint32_t c = b * 32u + sub;
+        const float v = (c < cols) ? (xr[c] * inv * (gm ? gm[c] : 1.0f)) : 0.0f;
+        if (orow && c < cols) orow[c] = v;
+        const float mx = warp32_max(fabsf(v));
+        const float d = mx * (1.0f / 127.0f);
+        const float id = mx > 0.0f ? (127.0f / mx) : 0.0f;
+        if (c < cols) qr[c] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * id))));
+        if (sub == 0u) sr[b] = d;
+    }
+}
+
+// Batched M-token fused GDN recurrence (keeps state S[h, j, 0..dk-1] in VGPRs across all M tokens!).
+// Optional snap_state != nullptr saves the pre-batch state for LumoTree O(1) rollback.
+// Grid: x = ceil(nv * dv / 4), block = 256 (1 Wave64 per (h, j) row).
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_gdn_kernel(const float* __restrict__ conv_all,   // [M][conv_stride]
+                            const float* __restrict__ alpha_all,  // [M][ab_stride]
+                            const float* __restrict__ beta_all,   // [M][ab_stride]
+                            const float* __restrict__ dt_bias,    // [nv]
+                            const float* __restrict__ a_arr,      // [nv]
+                            float* __restrict__ state,            // [nv][dv][dk]
+                            float* __restrict__ snap_state,       // optional [nv][dv][dk]
+                            float* __restrict__ out_all,          // [M][nv * dv]
+                            uint32_t M,
+                            uint32_t nk,
+                            uint32_t nv,
+                            uint32_t dk,
+                            uint32_t dv,
+                            uint32_t conv_stride,
+                            uint32_t ab_stride,
+                            float eps) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t lane = tid & 63u;
+    const uint32_t wave = tid >> 6;
+    const uint32_t e = blockIdx.x * 4u + wave;
+    const uint32_t total = nv * dv;
+    if (e >= total || dk > 128u || M == 0u) return;
+
+    const uint32_t h = e / dv, j = e % dv, kh = h % nk;
+    const float out_scale = 1.0f / sqrtf(static_cast<float>(dv));
+    const float dt_b = dt_bias[h], a_h = a_arr[h];
+    float* s_ptr = state + (static_cast<uint64_t>(h) * dv + j) * dk;
+    const bool v0 = lane < dk, v1 = (lane + 64u) < dk;
+    float s0 = v0 ? s_ptr[lane] : 0.0f;
+    float s1 = v1 ? s_ptr[lane + 64u] : 0.0f;
+    if (snap_state) {
+        float* sn = snap_state + (static_cast<uint64_t>(h) * dv + j) * dk;
+        if (v0) sn[lane] = s0;
+        if (v1) sn[lane + 64u] = s1;
+    }
+
+    auto wsum = [](float x) {
+        x += __shfl_xor(x, 32, 64); x += __shfl_xor(x, 16, 64); x += __shfl_xor(x, 8, 64);
+        x += __shfl_xor(x, 4, 64);  x += __shfl_xor(x, 2, 64);  x += __shfl_xor(x, 1, 64);
+        return x;
+    };
+
+    for (uint32_t m = 0u; m < M; ++m) {
+        const float* conv = conv_all + static_cast<uint64_t>(m) * conv_stride;
+        const float* q_ptr = conv + static_cast<uint64_t>(kh) * dk;
+        const float* k_ptr = conv + static_cast<uint64_t>(nk) * dk + static_cast<uint64_t>(kh) * dk;
+        const float v = conv[2ull * nk * dk + static_cast<uint64_t>(h) * dv + j];
+        const float gv = __expf(vegajet::vmmath::softplus(alpha_all[static_cast<uint64_t>(m) * ab_stride + h] + dt_b) * a_h);
+        const float bv = vegajet::vmmath::sigmoid(beta_all[static_cast<uint64_t>(m) * ab_stride + h]);
+        const float q0 = v0 ? q_ptr[lane] : 0.0f, q1 = v1 ? q_ptr[lane + 64u] : 0.0f;
+        const float k0 = v0 ? k_ptr[lane] : 0.0f, k1 = v1 ? k_ptr[lane + 64u] : 0.0f;
+        const float q_inv = vegajet::vmmath::l2_inv(wsum(fmaf(q0, q0, q1 * q1)), eps);
+        const float k_inv = vegajet::vmmath::l2_inv(wsum(fmaf(k0, k0, k1 * k1)), eps);
+        s0 *= gv; s1 *= gv;
+        const float pred = wsum(fmaf(s0, k0 * k_inv, s1 * (k1 * k_inv)));
+        const float delta = (v - pred) * bv;
+        s0 = fmaf(k0 * k_inv, delta, s0);
+        s1 = fmaf(k1 * k_inv, delta, s1);
+        const float o = wsum(fmaf(s0, q0 * q_inv, s1 * (q1 * q_inv))) * out_scale;
+        if (lane == 0u) out_all[static_cast<uint64_t>(m) * total + e] = o;
+    }
+    if (v0) s_ptr[lane] = s0;
+    if (v1) s_ptr[lane + 64u] = s1;
+}
+
+// Batched M-token causal GQA FlashAttention-2 over paged FP16 KV cache.
+// Grid: x = q_heads, y = M, block = 256. Model-agnostic over q_heads, kv_heads, head_dim <= 256, page_tokens.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_fa2_kernel(const float* __restrict__ q_all,      // [M][q_stride]
+                            const uint16_t* __restrict__ k_cache, // [pages, page_tokens, kv_heads, head_dim]
+                            const uint16_t* __restrict__ v_cache,
+                            const uint32_t* __restrict__ page_table,
+                            const float* __restrict__ sinks,      // optional [q_heads]
+                            float* __restrict__ out_all,          // [M][q_heads * head_dim]
+                            uint32_t M,
+                            uint32_t pos0,
+                            uint32_t q_heads,
+                            uint32_t kv_heads,
+                            uint32_t head_dim,
+                            uint32_t page_tokens,
+                            uint32_t q_stride,
+                            uint32_t gqa_group,
+                            uint32_t head_off,
+                            uint32_t window,
+                            float scale) {
+    const uint32_t h = blockIdx.x;
+    const uint32_t m = blockIdx.y;
+    const uint32_t tid = threadIdx.x;
+    if (h >= q_heads || m >= M || head_dim > 256u) return;
+
+    const uint32_t kv_h = (h + head_off) / (gqa_group ? gqa_group : 1u);
+    if (kv_h >= kv_heads) return;
+    const uint32_t n_tok = pos0 + m + 1u;
+    const uint32_t t0 = (window && n_tok > window) ? (n_tok - window) : 0u;
+    const float* qh = q_all + static_cast<uint64_t>(m) * q_stride + static_cast<uint64_t>(h) * head_dim;
+    const float qv = (tid < head_dim) ? qh[tid] : 0.0f;
+
+    float acc = 0.0f;
+    float mx = sinks ? sinks[h] : -INFINITY;
+    float den = sinks ? 1.0f : 0.0f;
+    __shared__ float sp[4];
+    const uint32_t lane = tid & 63u, wave = tid >> 6;
+
+    for (uint32_t t = t0; t < n_tok; ++t) {
+        const uint32_t pg = page_table[t / page_tokens];
+        const uint32_t off = t % page_tokens;
+        const uint64_t base = ((static_cast<uint64_t>(pg) * page_tokens + off) * kv_heads + kv_h) * head_dim;
+        float dot = (tid < head_dim) ? (qv * f16(k_cache[base + tid])) : 0.0f;
+        dot += __shfl_xor(dot, 32, 64); dot += __shfl_xor(dot, 16, 64); dot += __shfl_xor(dot, 8, 64);
+        dot += __shfl_xor(dot, 4, 64);  dot += __shfl_xor(dot, 2, 64);  dot += __shfl_xor(dot, 1, 64);
+        if (lane == 0u) sp[wave] = dot;
+        __syncthreads();
+        const float sc = (sp[0] + sp[1] + sp[2] + sp[3]) * scale;
+        const float nx = fmaxf(mx, sc);
+        const float keep = isinf(mx) ? 0.0f : __expf(mx - nx);
+        const float w = __expf(sc - nx);
+        den = den * keep + w;
+        mx = nx;
+        const float vv = (tid < head_dim) ? f16(v_cache[base + tid]) : 0.0f;
+        acc = fmaf(w, vv, acc * keep);
+        __syncthreads();
+    }
+    const float inv_den = den > 0.0f ? (1.0f / den) : 0.0f;
+    if (tid < head_dim) out_all[(static_cast<uint64_t>(m) * q_heads + h) * head_dim + tid] = acc * inv_den;
 }

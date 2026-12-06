@@ -44,6 +44,14 @@
 
 namespace vegajet::vmengine {
 
+struct BatchDispatch {
+    uint64_t kernel_object = 0;
+    uint32_t grid_x = 1, grid_y = 1, grid_z = 1;
+    uint32_t wg_x = 256, wg_y = 1, wg_z = 1;
+    uint8_t kernarg[128] = {};
+    uint32_t kernarg_bytes = 0;
+};
+
 class Backend {
 public:
     virtual ~Backend() = default;
@@ -64,6 +72,11 @@ public:
     // kernargs: the launches' kernarg bytes (kKernargBytes each, same as uploaded at the launches' kernarg VAs).
     virtual bool submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& launches,
                               const std::vector<uint8_t>& kernargs, std::string* why) = 0;
+    // Batched M>1 dispatch submission (1 doorbell for all dispatches in the batch; vj_vm_gemm.hsaco kernels).
+    virtual bool submit_batch_dispatches(uint32_t rank, const std::vector<BatchDispatch>& dispatches, std::string* why) {
+        (void)rank; (void)dispatches; (void)why;
+        return false;
+    }
     virtual bool wait(uint32_t rank, std::string* why) = 0;
     // True when submitted programs really execute (GPU, CPU interpreter): the engine then gathers the embedding row
     // and reads the head's logits per token. The bookkeeping mock does not compute and keeps the IoBlock path.
@@ -137,7 +150,14 @@ struct RankState {
     uint32_t bound_gemvs = 0;        // GEMV descriptors resolved by canonical name
     // Per-sequence device regions, zeroed at position 0 of every request (warm --sweep runs and serve requests
     // start from the same state as a fresh process). KV / recurrent state join this list when they are allocated.
-    std::vector<std::pair<uint64_t, uint64_t>> seq_regions;  // (va, bytes)
+    std::vector<std::pair<uint64_t, uint64_t>> seq_regions;        // (va, bytes)
+    std::vector<std::pair<uint64_t, uint64_t>> recurrent_regions;  // GDN / PLE recurrent state only (LumoTree rollback)
+    struct BatchKernels {
+        uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;
+        uint64_t evict_moe_q4 = 0, evict_moe_q8 = 0;
+        uint64_t quant_batch = 0, batch_rms_q8 = 0, batch_gdn = 0, batch_fa2 = 0;
+        bool ready() const { return gemm_q8 && gemm_w4a8 && quant_batch && batch_rms_q8 && batch_gdn && batch_fa2; }
+    } batch_k;
     // Per-sequence state this rank owns (KV / latent caches, GDN state + conv ring + 16-slot rollback, indexer pools),
     // named for tests and the scorecard: (name, va, bytes).
     struct StateBuf { std::string name; uint64_t va = 0, bytes = 0; };
@@ -227,7 +247,8 @@ private:
     bool engram_step(Replica& r, int32_t tok, uint32_t pos, std::string* why);
     bool setup_ple(const universal::Executor& ex, std::string* why);
     bool ple_step(Replica& r, uint32_t pos, std::string* why);
-    bool step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why, bool need_logits = true);
+    bool step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why, bool need_logits = true,
+              bool check_io = true);
     bool snapshot_recurrent(Replica& r, std::vector<std::vector<std::vector<uint8_t>>>* snap, std::string* why);
     bool restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap, std::string* why);
     bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
