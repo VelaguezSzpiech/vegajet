@@ -2829,10 +2829,22 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             ds.push_back(bd);
         }
     }
-    for (size_t t = 0; t < r.ranks.size(); ++t)
-        if (!be_->submit_batch_dispatches(r.ranks[t], rank_dispatches[t], why)) return false;
-    for (size_t t = 0; t < r.ranks.size(); ++t)
-        if (!be_->wait(r.ranks[t], why)) return false;
+    size_t max_d = 0;
+    for (size_t t = 0; t < r.ranks.size(); ++t) max_d = std::max(max_d, rank_dispatches[t].size());
+    constexpr size_t kDispatchChunk = 512;
+    for (size_t off = 0; off < max_d; off += kDispatchChunk) {
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            if (off >= rank_dispatches[t].size()) continue;
+            const size_t n = std::min(kDispatchChunk, rank_dispatches[t].size() - off);
+            std::vector<BatchDispatch> slice(rank_dispatches[t].begin() + static_cast<std::ptrdiff_t>(off),
+                                             rank_dispatches[t].begin() + static_cast<std::ptrdiff_t>(off + n));
+            if (!be_->submit_batch_dispatches(r.ranks[t], slice, why)) return false;
+        }
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            if (off >= rank_dispatches[t].size()) continue;
+            if (!be_->wait(r.ranks[t], why)) return false;
+        }
+    }
     IoBlock io{};
     if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
     if (io.status) {
@@ -3151,7 +3163,7 @@ public:
         return false;
     }
     bool submit_batch_dispatches(uint32_t r, const std::vector<BatchDispatch>& dispatches, std::string* why) override {
-        size_t queued = 0;
+        if (dispatches.empty()) return true;
         for (const auto& d : dispatches) {
             const auto it = kern_.find({r, d.kernel_object});
             if (it == kern_.end() ||
@@ -3160,15 +3172,8 @@ public:
                 if (why) *why = "enqueue_kernel (batch) failed";
                 return false;
             }
-            if (++queued == 256) {
-                if (!dev_.submit_batch(r)) {
-                    if (why) *why = "submit_batch (batch mid) failed";
-                    return false;
-                }
-                queued = 0;
-            }
         }
-        if (queued == 0 || dev_.submit_batch(r)) return true;
+        if (dev_.submit_batch(r)) return true;
         if (why) *why = "submit_batch (batch) failed";
         return false;
     }
