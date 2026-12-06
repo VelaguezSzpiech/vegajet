@@ -1945,7 +1945,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             if (elig) {
                 uint32_t bm = 0;
                 for (uint32_t cand : {64u, 32u, 16u}) {
-                    if (uint64_t(cand) * s.values_bytes <= 192ull * 1024ull * 1024ull) { bm = cand; break; }
+                    if (uint64_t(cand) * s.values_bytes <= 512ull * 1024ull * 1024ull) { bm = cand; break; }
                 }
                 if (bm > 0) {
                     const uint64_t bva = a.alloc(uint64_t(bm) * s.values_bytes, kAlign, kfd::Tier::COLD);
@@ -3616,6 +3616,10 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
     }
     size_t max_d = 0;
     for (size_t t = 0; t < r.ranks.size(); ++t) max_d = std::max(max_d, rank_dispatches[t].size());
+    if (std::getenv("VJ_VM_PROFILE") && (pos0 == 0 || M >= 16u)) {
+        std::fprintf(stderr, "[vegajet] prefill_chunk pos0=%u M=%u batch_M=%u val_B=%llu dispatches=%zu\n",
+                     pos0, M, r.st[0].batch_M, static_cast<unsigned long long>(r.st[0].values_bytes), max_d);
+    }
     constexpr size_t kDispatchChunk = 1900;
     for (size_t off = 0; off < max_d; off += kDispatchChunk) {
         for (size_t t = 0; t < r.ranks.size(); ++t) {
