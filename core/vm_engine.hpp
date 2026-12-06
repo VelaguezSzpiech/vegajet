@@ -87,6 +87,7 @@ struct Options {
     uint32_t hot_chunks = 5;             // hot-tensor BOs at the bottom of the arena
     uint32_t cache_policy = 0;           // launch-level glc/slc default
     int32_t eos = -1;                    // stop token (-1: none)
+    std::vector<int32_t> stop;           // further end-of-generation tokens (Tokenizer::eog), e.g. a chat turn's eot
     bool upload_weights = true;          // stream every tensor's device image into its arena VA at setup
     uint32_t ctx = 4096;                 // context tokens the per-sequence state (KV / latent / indexer) is sized for
     std::function<std::vector<int32_t>(const serve::GenerateRequest&)> tokenize;  // required

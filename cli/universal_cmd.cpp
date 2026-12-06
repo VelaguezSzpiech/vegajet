@@ -109,6 +109,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
     hooks.tp = tp;
     hooks.dp = 1;  // one replica per process: --dp is not a flag of this CLI
     hooks.eos = s.eos;
+    hooks.stop = s.tok.eog();
     hooks.tokenize = [&s](const serve::GenerateRequest& r) {
         const std::string text = r.raw_prompt ? r.prompt : serve::format_request(r, s.fmt, s.chat);
         return s.tok.encode(text, s.tok.add_bos());

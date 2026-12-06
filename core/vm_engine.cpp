@@ -1929,7 +1929,7 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     } clock{res, t1};
     res.finish = serve::FinishReason::Length;
     for (int32_t i = 0; i < req.max_tokens; ++i) {
-        if (next == opt_.eos) {
+        if (next == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), next) != opt_.stop.end()) {
             res.finish = serve::FinishReason::Stop;
             break;
         }

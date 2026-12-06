@@ -337,13 +337,16 @@ bool parse(Src& s, Vocab& v, std::string* err) {
             else v.architecture = val;
         } else if (key == "tokenizer.ggml.bos_token_id" || key == "tokenizer.ggml.eos_token_id" ||
                    key == "tokenizer.ggml.padding_token_id" || key == "tokenizer.ggml.unknown_token_id" ||
-                   key == "tokenizer.ggml.add_bos_token") {
+                   key == "tokenizer.ggml.add_bos_token" || key == "tokenizer.ggml.eot_token_id" ||
+                   key == "tokenizer.ggml.eom_token_id") {
             int64_t x = 0;
             ok = read_int(s, t, x);
             if (key == "tokenizer.ggml.bos_token_id") v.bos = static_cast<int32_t>(x);
             else if (key == "tokenizer.ggml.eos_token_id") v.eos = static_cast<int32_t>(x);
             else if (key == "tokenizer.ggml.padding_token_id") v.pad = static_cast<int32_t>(x);
             else if (key == "tokenizer.ggml.unknown_token_id") v.unk = static_cast<int32_t>(x);
+            else if (key == "tokenizer.ggml.eot_token_id") v.eot = static_cast<int32_t>(x);
+            else if (key == "tokenizer.ggml.eom_token_id") v.eom = static_cast<int32_t>(x);
             else v.add_bos = x != 0;
         } else {
             ok = skip_value(s, t);
@@ -512,6 +515,25 @@ std::vector<int32_t> Tokenizer::encode(std::string_view text, bool add_bos, bool
     return out;
 }
 
+std::vector<int32_t> Tokenizer::eog() const {
+    std::vector<int32_t> out;
+    const auto add = [&out](int32_t id) {
+        if (id >= 0 && std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+    };
+    add(v_.eos);
+    add(v_.eot);
+    add(v_.eom);
+    static const char* const kEndOfTurn[] = {"<|im_end|>", "<|eot_id|>", "<|eom_id|>", "<end_of_turn>", "<|end|>",
+                                             "<|endoftext|>", "<|return|>", "<|end_of_text|>", "</s>", "<EOT>",
+                                             "<|user|>", "<|observation|>"};  // role-tag turns end at the next turn
+    for (size_t i = 0; i < v_.tokens.size(); ++i) {
+        if (i >= v_.types.size() || (v_.types[i] != 3 && v_.types[i] != 4)) continue;  // control / user-defined
+        for (const char* t : kEndOfTurn)
+            if (v_.tokens[i] == t) add(static_cast<int32_t>(i));
+    }
+    return out;
+}
+
 std::string Tokenizer::token_bytes(int32_t id) const {
     if (id < 0 || static_cast<size_t>(id) >= tokens_.size()) return {};
     const int32_t t = v_.types.empty() ? 1 : v_.types[id];
@@ -553,7 +575,7 @@ std::string Tokenizer::decode(const std::vector<int32_t>& ids, bool skip_special
 // Chat templates
 // =================================================================================================
 const char* chat_format_name(ChatFormat f) {
-    static const char* const k[] = {"chatml", "qwen2.5", "qwen3", "ornith"};
+    static const char* const k[] = {"chatml", "qwen2.5", "qwen3", "ornith", "role-tags"};
     return k[static_cast<size_t>(f)];
 }
 
@@ -563,6 +585,8 @@ ChatFormat detect_chat_format(const std::string& tmpl, const std::string& arch) 
         if (tmpl.find("You are Qwen") != std::string::npos) return ChatFormat::Qwen25;
         return ChatFormat::ChatML;
     }
+    if (!tmpl.empty() && tmpl.find("<|user|>") != std::string::npos && tmpl.find("<|assistant|>") != std::string::npos)
+        return ChatFormat::RoleTags;
     if (arch == "qwen35moe") return ChatFormat::Ornith;
     if (arch.rfind("qwen3", 0) == 0) return ChatFormat::Qwen3;
     if (arch.rfind("qwen2", 0) == 0) return ChatFormat::Qwen25;
@@ -583,6 +607,16 @@ std::string strip_reasoning(const std::string& s) {  // drop "...</think>" prefi
 
 std::string apply_chat_template(ChatFormat f, const std::vector<Message>& msgs, const ChatOptions& opt) {
     std::string out;
+    if (f == ChatFormat::RoleTags) {  // <|role|>content, back to back; the generation prompt is the bare assistant tag
+        const bool has_system = !msgs.empty() && msgs.front().role == "system";
+        if (!has_system && !opt.default_system.empty()) out += "<|system|>" + opt.default_system;
+        for (const auto& m : msgs) {
+            const std::string role = m.role == "tool" ? "observation" : m.role;
+            out += "<|" + role + "|>" + (m.role == "tool" ? "<tool_response>" + m.content + "</tool_response>" : m.content);
+        }
+        if (opt.add_generation_prompt) out += "<|assistant|>";
+        return out;
+    }
     auto turn = [&](const std::string& role, const std::string& content) {
         out += "<|im_start|>" + role + "\n" + content + "<|im_end|>\n";
     };

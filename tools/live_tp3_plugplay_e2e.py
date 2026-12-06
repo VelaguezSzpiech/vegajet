@@ -207,6 +207,8 @@ def main(argv=None):
     parser.add_argument('--golden', help='JSON containing prompt and generated_text')
     parser.add_argument('--prompt', default='Count to six.')
     parser.add_argument('--tp', type=int, default=3, help='tensor-parallel ranks (this is the TP=3 smoke)')
+    parser.add_argument('--strict-golden', action='store_true',
+                        help='fail on any difference from --golden (only for a golden captured with the chat template)')
     parser.add_argument('--attach-timeout', type=float, default=300)
     parser.add_argument('--request-timeout', type=float, default=300)
     args = parser.parse_args(argv)
@@ -241,7 +243,11 @@ def main(argv=None):
             report[label] = stream_request(port, path, model, prompt, args.request_timeout)
         if golden:
             report['first_diff'] = {k: first_diff(report[k]['text'], golden['generated_text']) for k in ('chat', 'messages')}
-            if any(v is not None for v in report['first_diff'].values()): raise ValueError('golden output mismatch')
+            # The goldens are raw completions (llama.cpp, no chat template) while the server applies the model's chat
+            # template, so the texts differ by construction; greedy parity is gated on the raw `run --universal` path
+            # (tools/greedy_parity.py). Only --strict-golden (a golden captured through the same chat template) fails here.
+            if args.strict_golden and any(v is not None for v in report['first_diff'].values()):
+                raise ValueError('golden output mismatch')
         if monitor.hot.is_set(): raise RuntimeError('HBM temperature safety limit exceeded')
         report['ok'] = True
     except (Exception, KeyboardInterrupt) as exc:

@@ -48,7 +48,7 @@ struct Vocab {
     std::vector<int32_t> types;        // 1 normal, 2 unknown, 3 control, 4 user defined, 5 unused, 6 byte
     std::vector<float> scores;         // tokenizer.ggml.scores (SentencePiece merge priority)
     bool add_space_prefix = false;     // tokenizer.ggml.add_space_prefix (SentencePiece)
-    int32_t bos = -1, eos = -1, pad = -1, unk = -1;
+    int32_t bos = -1, eos = -1, pad = -1, unk = -1, eot = -1, eom = -1;
     bool add_bos = false;
     std::string chat_template;
 };
@@ -69,6 +69,9 @@ public:
     size_t vocab_size() const { return tokens_.size(); }
     int32_t bos() const { return v_.bos; }
     int32_t eos() const { return v_.eos; }
+    // Every end-of-generation token, as llama.cpp's EOG set: eos, eot, eom and the control tokens whose text marks
+    // the end of a turn (<|im_end|>, <|eot_id|>, <end_of_turn>, ...): a chat turn ends on eot even when eos differs.
+    std::vector<int32_t> eog() const;
     bool add_bos() const { return v_.add_bos; }
     bool is_special(int32_t id) const;
     PreTok pretokenizer() const { return pre_; }
@@ -97,7 +100,9 @@ private:
 // ---------------------------------------------------------------------------------------------------------
 // Chat templates
 // ---------------------------------------------------------------------------------------------------------
-enum class ChatFormat : uint8_t { ChatML = 0, Qwen25 = 1, Qwen3 = 2, Ornith = 3 };
+// RoleTags: <|system|>...<|user|>...<|assistant|> turns with no separators (templates that open turns with role tags
+// instead of <|im_start|>); detected from the template text.
+enum class ChatFormat : uint8_t { ChatML = 0, Qwen25 = 1, Qwen3 = 2, Ornith = 3, RoleTags = 4 };
 const char* chat_format_name(ChatFormat f);
 
 struct Message {
