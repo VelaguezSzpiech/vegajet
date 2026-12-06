@@ -21,7 +21,6 @@ const char* kernel_name(Kernel k) {
         case Kernel::FfnIq: return "vj_vm_ffn_iq_block";
         case Kernel::Engram: return "vj_vm_engram_block";
         case Kernel::MoeIq: return "vj_vm_moe_iq";
-        case Kernel::IqAct: return "vj_vm_iq_act";
     }
     return "?";
 }
@@ -58,7 +57,6 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
                                             vm::MoeDownF32,  vm::LatentAttention, vm::GatedDelta,   vm::MoeExpertCombine,
                                             vm::GridBarrier};
     static const std::vector<Opcode> moe_iq = {vm::GemvIqPacked};
-    static const std::vector<Opcode> iq_act = {vm::IqActRound};
     switch (k) {
         case Kernel::Attn: return attn;
         case Kernel::Ffn: return ffn;
@@ -70,7 +68,6 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
         case Kernel::FfnIq: return ffn_iq;
         case Kernel::Engram: return engram;
         case Kernel::MoeIq: return moe_iq;
-        case Kernel::IqAct: return iq_act;
     }
     return aux;
 }

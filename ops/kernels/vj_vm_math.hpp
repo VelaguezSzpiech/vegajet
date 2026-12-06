@@ -360,23 +360,4 @@ VJ_HD float iq_weight(const IqBlocks& B, uint32_t type, uint64_t blk, uint32_t k
     }
 }
 
-// Activation rounding of ggml's CPU vec_dot for an IQ weight type (ggml-cpu.c vec_dot_type): Q8_0 for IQ4_NL and
-// Q2_0 (blocks of 32: d = amax / 127, q = rint(x * 127 / amax), as the VM's own Q8 activations), Q8_K for the
-// 256-element IQ types (quantize_row_q8_K_ref: iscale = -127 / m with m the block's signed value of largest |x|,
-// first index on ties; q = min(127, rint(iscale * x)); d = 1 / iscale). Returns q * d, the value the dot product sees.
-VJ_HD uint32_t iq_act_block(uint32_t type) { return (type == 20u || type == 42u) ? 32u : 256u; }
-VJ_HD float iq_act_value(uint32_t type, float x, float m) {
-    if (type == 20u || type == 42u) {
-        const float a = fabsf(m);
-        if (!(a > 0.0f)) return 0.0f;
-        float q = rintf(x * (127.0f / a));
-        q = q > 127.0f ? 127.0f : (q < -127.0f ? -127.0f : q);
-        return q * (a / 127.0f);
-    }
-    if (m == 0.0f) return 0.0f;
-    const float is = -127.0f / m;
-    float q = rintf(is * x);
-    q = q > 127.0f ? 127.0f : q;
-    return q * (1.0f / is);
-}
 }  // namespace vegajet::vmmath

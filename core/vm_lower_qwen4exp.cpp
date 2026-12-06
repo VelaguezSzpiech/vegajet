@@ -213,18 +213,15 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
                 f2.phase({{vm::GemvQ8Dp4a, "ffn_down_shexp.weight", "sd<xq,xs"}});
             }
             push(f2);
-            // each GEMV reads its input rounded as llama.cpp's vec_dot sees it for that tensor's type (IqActRound,
-            // role = the consuming tensor: the engine takes the block rule from its ggml type)
-            B ga(Kernel::IqAct, li), gi(Kernel::MoeIq, li), ua(Kernel::IqAct, li), ui(Kernel::MoeIq, li);
-            B am(Kernel::Aux, li), da(Kernel::IqAct, li), di(Kernel::MoeIq, li);
-            ga.phase({{vm::IqActRound, "ffn_gate_exps.weight", "xg_a<fcur"}});
-            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<xg_a,ids"}});
-            ua.phase({{vm::IqActRound, "ffn_up_exps.weight", "xu_a<fcur"}});
-            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<xu_a,ids"}});
+            B gi(Kernel::MoeIq, li), ui(Kernel::MoeIq, li), am(Kernel::Aux, li), di(Kernel::MoeIq, li);
+            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<fcur,ids"}});
+            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<fcur,ids"}});
             am.phase({{vm::ActMulF32, "", "ea<eg,eu"}});
-            da.phase({{vm::IqActRound, "ffn_down_exps.weight", "ea_a<ea"}});
-            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea_a,ids"}});
-            for (const B* b : {&ga, &gi, &ua, &ui, &am, &da, &di}) push(*b);
+            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids"}});
+            push(gi);
+            push(ui);
+            push(am);
+            push(di);
             B fc(Kernel::Ffn, li);
             if (shexp && shgate) {
                 fc.phase({{vm::MoeExpertCombine, "", "fr<ed,wt"}});

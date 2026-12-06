@@ -448,7 +448,7 @@ void qwen4exp(const vegajet::hw::Profile& prof) {
         // launch; plus the head
         check(ex->formats().expert == vegajet::quant::NativeFormat::VJ_IQ_PACKED, "Flash-Next's IQ experts stay VJ_IQ_PACKED",
               vegajet::quant::native_format_name(ex->formats().expert));
-        check(plan.dispatches() == 12 * 48 + 1, "qwen4exp IQ experts: 577 launches per token", plan.summary());
+        check(plan.dispatches() == 9 * 48 + 1, "qwen4exp IQ experts: 433 launches per token", plan.summary());
         const bool iq_gap_only = false;
         check(plan.complete() || iq_gap_only,
               "every qwen4exp op (GDN conv + delta, gated GQA, gated HC, PLE, IQ experts) has a VM opcode",

@@ -980,21 +980,6 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         std::memcpy(side.data() + g1 + offsetof(vm::VjExpertIqGemvDesc, x_stride), &xs, 8);
                         d.flags |= vm::NonTemporalWeights;
                     }
-                } else if (o.op == vm::IqActRound) {  // ggml's activation rounding for the tensor named by the role
-                    const auto it = by_name.find("blk." + std::to_string(l.layer) + "." + role);
-                    const WeightRec* wr = it == by_name.end() ? nullptr : &s.weights[it->second];
-                    if (!wr) return fail("layer " + std::to_string(l.layer) + ": IqActRound for " + role + ", which is not bound");
-                    const uint64_t n = bytes_of(o.reads[0]) / 4;
-                    // the routed down projection reads k expert slices of its local FF columns; gate / up read one row
-                    const uint64_t cols = role.find("down") != std::string::npos ? wr->cols : n;
-                    d.ptr0 = R(0);
-                    d.ptr1 = W(0);
-                    d.aux0 = vmmath::iq_act_block(wr->disk_type);
-                    d.cols = static_cast<uint32_t>(cols);
-                    d.rows = static_cast<uint32_t>(cols ? n / cols : 0);
-                    if (cols && (cols % d.aux0 || n % cols))
-                        return fail(role + ": IqActRound over " + std::to_string(n) + " values in rows of " + std::to_string(cols) +
-                                    " (block " + std::to_string(d.aux0) + ")");
                 } else if (o.op == vm::ActMulF32) {  // silu(a) * b over the whole value (k x rows for the experts)
                     d.ptr0 = R(0);
                     d.ptr1 = R(1);
