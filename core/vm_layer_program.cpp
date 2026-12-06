@@ -406,6 +406,7 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         hc_pre(h, d, "output");
         h.phase({vm::ArResRmsQ8}, {"/output_norm.weight"}, {P("hn,hs,$res<$x,$res")});
         h.phase({vm::GemvQ8Dp4a}, {"/output.weight|/token_embd.weight"}, {P("!logits<hn,hs")});  // tied embeddings when no output.weight
+        if (plain) h.phase({vm::ReduceArgmax}, {}, {"<!logits"});
         check_ops(h.l);
         p.launches.push_back(h.l);
     }
