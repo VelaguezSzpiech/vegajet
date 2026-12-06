@@ -181,7 +181,6 @@ VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint
     ar_fence_system();
 }
 VJ_AR_HD void ar_post_flags(const ArTileDesc& d, uint32_t t) {
-    ar_fence_system();
     const uint32_t tiles = ar_tiles(d);
     for (uint32_t c = 0; c < d.n; ++c)
         __atomic_store_n(reinterpret_cast<uint32_t*>(d.peer_flag[c]) + static_cast<uint64_t>(d.me) * tiles + t, d.epoch,
@@ -227,6 +226,44 @@ VJ_AR_HD float ar_reduce_elem(const ArTileDesc& d, uint32_t r) {
     float s = 0.0f;
     for (uint32_t c = 0; c < d.n; ++c) s += ar_load_rx(rx + static_cast<uint64_t>(c) * d.rows + r);
     return s;
+}
+
+// Vectorized tile reduction (2 elements per FP16 word, batched glc loads without per-rank vmcnt(0) stalls).
+VJ_AR_HD void ar_reduce_tile(const ArTileDesc& d, uint32_t t, uint32_t tid, uint32_t threads) {
+    const uint32_t r0 = t * d.tile_rows;
+    const uint32_t r1 = (r0 + d.tile_rows < d.rows) ? (r0 + d.tile_rows) : d.rows;
+    float* out = reinterpret_cast<float*>(d.out);
+    if ((d.reserved[0] & kArFlagFp16Wire) && ((r0 & 1u) == 0u) && ((r1 & 1u) == 0u) && ((d.rows & 1u) == 0u)) {
+        const uint32_t pairs_row = d.rows >> 1;
+        const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
+        const uint32_t* rx = reinterpret_cast<const uint32_t*>(d.rx) + bank_p;
+        const uint32_t p0 = r0 >> 1, p1 = r1 >> 1;
+        for (uint32_t p = p0 + tid; p < p1; p += threads) {
+            uint32_t w[kMaxCards];
+            for (uint32_t c = 0; c < d.n; ++c) {
+#if defined(__HIP_DEVICE_COMPILE__)
+                asm volatile("global_load_dword %0, %1, off glc slc"
+                             : "=v"(w[c])
+                             : "v"(rx + static_cast<uint64_t>(c) * pairs_row + p)
+                             : "memory");
+#else
+                w[c] = __atomic_load_n(rx + static_cast<uint64_t>(c) * pairs_row + p, __ATOMIC_RELAXED);
+#endif
+            }
+#if defined(__HIP_DEVICE_COMPILE__)
+            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+#endif
+            float s0 = 0.0f, s1 = 0.0f;
+            for (uint32_t c = 0; c < d.n; ++c) {
+                s0 += ar_f16_to_f32(static_cast<uint16_t>(w[c] & 0xffffu));
+                s1 += ar_f16_to_f32(static_cast<uint16_t>(w[c] >> 16));
+            }
+            out[p * 2u] = s0;
+            out[p * 2u + 1u] = s1;
+        }
+        return;
+    }
+    for (uint32_t r = r0 + tid; r < r1; r += threads) out[r] = ar_reduce_elem(d, r);
 }
 
 }  // namespace vegajet::vmar

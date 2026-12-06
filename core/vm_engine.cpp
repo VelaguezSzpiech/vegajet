@@ -926,7 +926,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     ad.me = t;
                     ad.n = tp;
                     ad.rows = m.d_model;
-                    ad.tile_rows = 256;
+                    ad.tile_rows = std::max<uint32_t>(m.d_model, 256u);  // 1-tile AR for M=1 (8x fewer PCIe fences/flags!)
                     if (opt_.cache_policy & 0x40000000u) ad.reserved[0] |= vmar::kArFlagFp16Wire;
                     d.aux0 = static_cast<uint32_t>(ars.size());  // patched to a VA below
                     ars.push_back(ad);
