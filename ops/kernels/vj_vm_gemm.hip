@@ -654,3 +654,208 @@ void vj_vm_batch_fa2_kernel(const float* __restrict__ q_all,      // [M][q_strid
     const float inv_den = den > 0.0f ? (1.0f / den) : 0.0f;
     if (tid < head_dim) out_all[(static_cast<uint64_t>(m) * q_heads + h) * head_dim + tid] = acc * inv_den;
 }
+
+// ------------------------------------------------------------------------------------------------
+// Padded 32x64x32 LDS-tiled W8A8 GEMM (M >= 16 prefill): 8x less weight bandwidth than 8x4 tile,
+// 8 scalar FP32 accumulators (0 B private spill, <= 48 VGPRs, 4 WGs/CU, zero LDS bank conflicts).
+// Grid: x = ceil(rows / 64), y = ceil(M / 32), block = 256 (16x16 threads, 2x4 outputs/thread).
+// ------------------------------------------------------------------------------------------------
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_gemm_q8_lds_kernel(const int8_t* __restrict__ w,
+                              const uint16_t* __restrict__ wd,
+                              const int8_t* __restrict__ x,
+                              const float* __restrict__ xd,
+                              float* __restrict__ y,
+                              uint32_t rows,
+                              uint32_t cols,
+                              uint32_t M) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t n0 = blockIdx.x * 64u;
+    const uint32_t m0 = blockIdx.y * 32u;
+    if (n0 >= rows || m0 >= M || cols == 0u) return;
+
+    const uint32_t nb = cols >> 5;
+    const uint32_t ty = tid >> 4;   // 0..15 (2 tokens each -> 32 tokens)
+    const uint32_t tx = tid & 15u;  // 0..15 (4 rows each -> 64 rows)
+    const uint32_t lr = tid >> 2;   // 0..63
+    const uint32_t lc = (tid & 3u) << 1;  // 0, 2, 4, 6
+    const uint32_t ar = tid >> 3;   // 0..31
+    const uint32_t ac = tid & 7u;   // 0..7
+
+    __shared__ uint32_t sA[32][9];
+    __shared__ uint32_t sB[64][9];
+    __shared__ float sAs[32];
+    __shared__ float sBs[64];
+
+    float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
+    float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
+
+    const bool m_ok = (m0 + ar) < M;
+    const bool n_ok = (n0 + lr) < rows;
+    const uint32_t* xr = reinterpret_cast<const uint32_t*>(x + static_cast<uint64_t>(m0 + ar) * cols);
+    const uint32_t* wr = reinterpret_cast<const uint32_t*>(w + static_cast<uint64_t>(n0 + lr) * cols);
+
+    for (uint32_t bk = 0u; bk < nb; ++bk) {
+        sA[ar][ac] = m_ok ? xr[bk * 8u + ac] : 0u;
+        if (n_ok) {
+            const uint2 v = *reinterpret_cast<const uint2*>(wr + bk * 8u + lc);
+            sB[lr][lc] = v.x;
+            sB[lr][lc + 1u] = v.y;
+        } else {
+            sB[lr][lc] = 0u;
+            sB[lr][lc + 1u] = 0u;
+        }
+        if (tid < 32u) sAs[tid] = (m0 + tid < M) ? xd[static_cast<uint64_t>(m0 + tid) * nb + bk] : 0.0f;
+        if (tid < 64u) sBs[tid] = (n0 + tid < rows) ? f16(wd[static_cast<uint64_t>(n0 + tid) * nb + bk]) : 0.0f;
+        __syncthreads();
+
+        int32_t d00 = 0, d01 = 0, d02 = 0, d03 = 0;
+        int32_t d10 = 0, d11 = 0, d12 = 0, d13 = 0;
+        const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+        const uint32_t c0 = tx * 4u;
+        #pragma unroll
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            const uint32_t av0 = sA[r0][k], av1 = sA[r1][k];
+            const uint32_t bv0 = sB[c0 + 0u][k], bv1 = sB[c0 + 1u][k];
+            const uint32_t bv2 = sB[c0 + 2u][k], bv3 = sB[c0 + 3u][k];
+            d00 = dot4(av0, bv0, d00); d01 = dot4(av0, bv1, d01);
+            d02 = dot4(av0, bv2, d02); d03 = dot4(av0, bv3, d03);
+            d10 = dot4(av1, bv0, d10); d11 = dot4(av1, bv1, d11);
+            d12 = dot4(av1, bv2, d12); d13 = dot4(av1, bv3, d13);
+        }
+        const float sa0 = sAs[r0], sa1 = sAs[r1];
+        const float sb0 = sBs[c0 + 0u], sb1 = sBs[c0 + 1u], sb2 = sBs[c0 + 2u], sb3 = sBs[c0 + 3u];
+        a00 = fmaf(static_cast<float>(d00), sa0 * sb0, a00);
+        a01 = fmaf(static_cast<float>(d01), sa0 * sb1, a01);
+        a02 = fmaf(static_cast<float>(d02), sa0 * sb2, a02);
+        a03 = fmaf(static_cast<float>(d03), sa0 * sb3, a03);
+        a10 = fmaf(static_cast<float>(d10), sa1 * sb0, a10);
+        a11 = fmaf(static_cast<float>(d11), sa1 * sb1, a11);
+        a12 = fmaf(static_cast<float>(d12), sa1 * sb2, a12);
+        a13 = fmaf(static_cast<float>(d13), sa1 * sb3, a13);
+        __syncthreads();
+    }
+
+    const uint32_t gm0 = m0 + ty * 2u, gm1 = gm0 + 1u;
+    const uint32_t gn0 = n0 + tx * 4u;
+    if (gm0 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 0u] = a00;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 1u] = a01;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 2u] = a02;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 3u] = a03;
+    }
+    if (gm1 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 0u] = a10;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 1u] = a11;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 2u] = a12;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 3u] = a13;
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Padded 32x64x32 LDS-tiled W4A8 GEMM (M >= 16 prefill): unpacks 4-bit weights into sB int8 tile.
+// Grid: x = ceil(rows / 64), y = ceil(M / 32), block = 256 (16x16 threads, 2x4 outputs/thread).
+// ------------------------------------------------------------------------------------------------
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_gemm_w4a8_lds_kernel(const uint32_t* __restrict__ w,
+                                const uint16_t* __restrict__ wd,
+                                const int8_t* __restrict__ x,
+                                const float* __restrict__ xd,
+                                float* __restrict__ y,
+                                uint32_t rows,
+                                uint32_t cols,
+                                uint32_t M) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t n0 = blockIdx.x * 64u;
+    const uint32_t m0 = blockIdx.y * 32u;
+    if (n0 >= rows || m0 >= M || cols == 0u) return;
+
+    const uint32_t nb = cols >> 5;
+    const uint32_t wrow = cols >> 3;
+    const uint32_t ty = tid >> 4;
+    const uint32_t tx = tid & 15u;
+    const uint32_t lr = tid >> 2;
+    const uint32_t lc4 = tid & 3u;
+    const uint32_t lc = lc4 << 1;
+    const uint32_t ar = tid >> 3;
+    const uint32_t ac = tid & 7u;
+
+    __shared__ uint32_t sA[32][9];
+    __shared__ uint32_t sB[64][9];
+    __shared__ float sAs[32];
+    __shared__ float sBs[64];
+
+    float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
+    float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
+
+    const bool m_ok = (m0 + ar) < M;
+    const bool n_ok = (n0 + lr) < rows;
+    const uint32_t* xr = reinterpret_cast<const uint32_t*>(x + static_cast<uint64_t>(m0 + ar) * cols);
+    const uint32_t* wr = w + static_cast<uint64_t>(n0 + lr) * wrow;
+
+    for (uint32_t bk = 0u; bk < nb; ++bk) {
+        sA[ar][ac] = m_ok ? xr[bk * 8u + ac] : 0u;
+        if (n_ok) {
+            const uint32_t pk = wr[bk * 4u + lc4];
+            uint32_t q0 = 0u, q1 = 0u;
+            #pragma unroll
+            for (uint32_t z = 0u; z < 4u; ++z) {
+                int32_t n0v = static_cast<int32_t>((pk >> (z * 4u)) & 15u);
+                n0v = (n0v ^ 8) - 8;
+                q0 |= (static_cast<uint32_t>(n0v) & 255u) << (z * 8u);
+                int32_t n1v = static_cast<int32_t>((pk >> (16u + z * 4u)) & 15u);
+                n1v = (n1v ^ 8) - 8;
+                q1 |= (static_cast<uint32_t>(n1v) & 255u) << (z * 8u);
+            }
+            sB[lr][lc] = q0;
+            sB[lr][lc + 1u] = q1;
+        } else {
+            sB[lr][lc] = 0u;
+            sB[lr][lc + 1u] = 0u;
+        }
+        if (tid < 32u) sAs[tid] = (m0 + tid < M) ? xd[static_cast<uint64_t>(m0 + tid) * nb + bk] : 0.0f;
+        if (tid < 64u) sBs[tid] = (n0 + tid < rows) ? f16(wd[static_cast<uint64_t>(n0 + tid) * nb + bk]) : 0.0f;
+        __syncthreads();
+
+        int32_t d00 = 0, d01 = 0, d02 = 0, d03 = 0;
+        int32_t d10 = 0, d11 = 0, d12 = 0, d13 = 0;
+        const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+        const uint32_t c0 = tx * 4u;
+        #pragma unroll
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            const uint32_t av0 = sA[r0][k], av1 = sA[r1][k];
+            const uint32_t bv0 = sB[c0 + 0u][k], bv1 = sB[c0 + 1u][k];
+            const uint32_t bv2 = sB[c0 + 2u][k], bv3 = sB[c0 + 3u][k];
+            d00 = dot4(av0, bv0, d00); d01 = dot4(av0, bv1, d01);
+            d02 = dot4(av0, bv2, d02); d03 = dot4(av0, bv3, d03);
+            d10 = dot4(av1, bv0, d10); d11 = dot4(av1, bv1, d11);
+            d12 = dot4(av1, bv2, d12); d13 = dot4(av1, bv3, d13);
+        }
+        const float sa0 = sAs[r0], sa1 = sAs[r1];
+        const float sb0 = sBs[c0 + 0u], sb1 = sBs[c0 + 1u], sb2 = sBs[c0 + 2u], sb3 = sBs[c0 + 3u];
+        a00 = fmaf(static_cast<float>(d00), sa0 * sb0, a00);
+        a01 = fmaf(static_cast<float>(d01), sa0 * sb1, a01);
+        a02 = fmaf(static_cast<float>(d02), sa0 * sb2, a02);
+        a03 = fmaf(static_cast<float>(d03), sa0 * sb3, a03);
+        a10 = fmaf(static_cast<float>(d10), sa1 * sb0, a10);
+        a11 = fmaf(static_cast<float>(d11), sa1 * sb1, a11);
+        a12 = fmaf(static_cast<float>(d12), sa1 * sb2, a12);
+        a13 = fmaf(static_cast<float>(d13), sa1 * sb3, a13);
+        __syncthreads();
+    }
+
+    const uint32_t gm0 = m0 + ty * 2u, gm1 = gm0 + 1u;
+    const uint32_t gn0 = n0 + tx * 4u;
+    if (gm0 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 0u] = a00;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 1u] = a01;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 2u] = a02;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 3u] = a03;
+    }
+    if (gm1 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 0u] = a10;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 1u] = a11;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 2u] = a12;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 3u] = a13;
+    }
+}

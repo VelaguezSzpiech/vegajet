@@ -154,6 +154,7 @@ struct RankState {
     std::vector<std::pair<uint64_t, uint64_t>> recurrent_regions;  // GDN / PLE recurrent state only (LumoTree rollback)
     struct BatchKernels {
         uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;
+        uint64_t gemm_q8_lds = 0, gemm_w4a8_lds = 0;
         uint64_t evict_moe_q4 = 0, evict_moe_q8 = 0;
         uint64_t quant_batch = 0, batch_rms_q8 = 0, batch_gdn = 0, batch_fa2 = 0;
         uint64_t ar_res_rms_q8 = 0, qk_rope = 0, kv_store = 0, router_topk = 0;

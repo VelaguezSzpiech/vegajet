@@ -266,8 +266,9 @@ void vj_vm_batch_router_topk_kernel(const float* __restrict__ logits_all,
     }
 }
 
-// 5. Batched M-token routed expert VJ_Q8_DP4A GEMM.
-// Grid: x = ceil(rows / 8), y = M * k, block = 256. L2-cached loads across tokens sharing an expert.
+// 5. Batched M-token routed expert VJ_Q8_DP4A GEMM with inline EVICT expert deduplication.
+// When n_experts > 0 (M >= 2): grid.y = n_experts; each WG scans ids_all[0..M*k) once in LDS,
+// skips 0-hit experts, uses nontemporal streaming for 1-hit experts, and 4x-reuses weights for >=2-hit experts!
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_batch_moe_q8_kernel(const int8_t* __restrict__ w_base,
                                const uint16_t* __restrict__ wd_base,
@@ -281,38 +282,108 @@ void vj_vm_batch_moe_q8_kernel(const int8_t* __restrict__ w_base,
                                uint32_t cols,
                                uint32_t split_act,
                                uint64_t w_stride_i8,
-                               uint64_t s_stride_u16) {
+                               uint64_t s_stride_u16,
+                               uint32_t n_experts) {
     const uint32_t tid = threadIdx.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5;
     const uint32_t r = blockIdx.x * 8u + hw;
-    const uint32_t mk = blockIdx.y;
-    if (r >= rows || mk >= M * k || cols == 0u) return;
-    const uint32_t m = mk / k;
-    const uint32_t eid = ids_all[mk];
+    if (cols == 0u) return;
     const uint32_t nb = (cols + 31u) >> 5;
     const uint32_t n16 = cols >> 4;
+    if (n_experts == 0u || M <= 1u) {
+        const uint32_t mk = blockIdx.y;
+        if (r >= rows || mk >= M * k) return;
+        const uint32_t m = mk / k;
+        const uint32_t eid = ids_all[mk];
+        const int8_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_i8 + static_cast<uint64_t>(r) * cols;
+        const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
+        const uint64_t xrow = split_act ? static_cast<uint64_t>(mk) : static_cast<uint64_t>(m);
+        const int8_t* xm = x_all + xrow * cols;
+        const float* xdm = xd_all + xrow * nb;
+        float a = 0.0f;
+        for (uint32_t t = sub; t < n16; t += 32u) {
+            const uint4 wv = *reinterpret_cast<const uint4*>(wr + (t << 4));
+            const uint4 xv = *reinterpret_cast<const uint4*>(xm + (t << 4));
+            const uint32_t b = t >> 1;
+            int32_t d = dot4(wv.x, xv.x);
+            d = dot4(wv.y, xv.y, d);
+            d = dot4(wv.z, xv.z, d);
+            d = dot4(wv.w, xv.w, d);
+            a = fmaf(static_cast<float>(d), f16(wdr[b]) * xdm[b], a);
+        }
+        a = warp32_sum(a);
+        if (sub == 0u) y_all[static_cast<uint64_t>(mk) * rows + r] = a;
+        return;
+    }
+    const uint32_t eid = blockIdx.y;
+    if (eid >= n_experts) return;
+    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_cnt;
+    if (tid == 0u) s_cnt = 0u;
+    __syncthreads();
+    const uint32_t tot_mk = M * k;
+    for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
+        if (ids_all[idx] == eid) {
+            const uint32_t pos = atomicAdd(&s_cnt, 1u);
+            if (pos < 64u) s_mk[pos] = idx;
+        }
+    }
+    __syncthreads();
+    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    if (cnt == 0u || r >= rows) return;
+    const bool stream = (cnt <= 1u);
     const int8_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_i8 + static_cast<uint64_t>(r) * cols;
     const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
-    const uint64_t xrow = split_act ? static_cast<uint64_t>(mk) : static_cast<uint64_t>(m);
-    const int8_t* xm = x_all + xrow * cols;
-    const float* xdm = xd_all + xrow * nb;
-    float a = 0.0f;
-    for (uint32_t t = sub; t < n16; t += 32u) {
-        const uint4 wv = *reinterpret_cast<const uint4*>(wr + (t << 4));
-        const uint4 xv = *reinterpret_cast<const uint4*>(xm + (t << 4));
-        const uint32_t b = t >> 1;
-        int32_t d = dot4(wv.x, xv.x);
-        d = dot4(wv.y, xv.y, d);
-        d = dot4(wv.z, xv.z, d);
-        d = dot4(wv.w, xv.w, d);
-        a = fmaf(static_cast<float>(d), f16(wdr[b]) * xdm[b], a);
+    using v4 = uint32_t __attribute__((ext_vector_type(4)));
+    for (uint32_t c0 = 0u; c0 < cnt; c0 += 4u) {
+        const uint32_t nc = (cnt - c0 < 4u) ? (cnt - c0) : 4u;
+        const uint32_t mk0 = s_mk[c0];
+        const uint32_t mk1 = (nc > 1u) ? s_mk[c0 + 1u] : mk0;
+        const uint32_t mk2 = (nc > 2u) ? s_mk[c0 + 2u] : mk0;
+        const uint32_t mk3 = (nc > 3u) ? s_mk[c0 + 3u] : mk0;
+        const uint64_t xr0 = split_act ? static_cast<uint64_t>(mk0) : static_cast<uint64_t>(mk0 / k);
+        const uint64_t xr1 = split_act ? static_cast<uint64_t>(mk1) : static_cast<uint64_t>(mk1 / k);
+        const uint64_t xr2 = split_act ? static_cast<uint64_t>(mk2) : static_cast<uint64_t>(mk2 / k);
+        const uint64_t xr3 = split_act ? static_cast<uint64_t>(mk3) : static_cast<uint64_t>(mk3 / k);
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        for (uint32_t t = sub; t < n16; t += 32u) {
+            uint4 wv;
+            if (stream) {
+                const v4 v = __builtin_nontemporal_load(reinterpret_cast<const v4*>(wr + (t << 4)));
+                wv = make_uint4(v[0], v[1], v[2], v[3]);
+            } else {
+                wv = *reinterpret_cast<const uint4*>(wr + (t << 4));
+            }
+            const uint32_t b = t >> 1;
+            const float ws = f16(wdr[b]);
+            const uint4 x0 = *reinterpret_cast<const uint4*>(x_all + xr0 * cols + (t << 4));
+            int32_t d0 = dot4(wv.x, x0.x); d0 = dot4(wv.y, x0.y, d0); d0 = dot4(wv.z, x0.z, d0); d0 = dot4(wv.w, x0.w, d0);
+            a0 = fmaf(static_cast<float>(d0), ws * xd_all[xr0 * nb + b], a0);
+            if (nc > 1u) {
+                const uint4 x1 = *reinterpret_cast<const uint4*>(x_all + xr1 * cols + (t << 4));
+                int32_t d1 = dot4(wv.x, x1.x); d1 = dot4(wv.y, x1.y, d1); d1 = dot4(wv.z, x1.z, d1); d1 = dot4(wv.w, x1.w, d1);
+                a1 = fmaf(static_cast<float>(d1), ws * xd_all[xr1 * nb + b], a1);
+            }
+            if (nc > 2u) {
+                const uint4 x2 = *reinterpret_cast<const uint4*>(x_all + xr2 * cols + (t << 4));
+                int32_t d2 = dot4(wv.x, x2.x); d2 = dot4(wv.y, x2.y, d2); d2 = dot4(wv.z, x2.z, d2); d2 = dot4(wv.w, x2.w, d2);
+                a2 = fmaf(static_cast<float>(d2), ws * xd_all[xr2 * nb + b], a2);
+            }
+            if (nc > 3u) {
+                const uint4 x3 = *reinterpret_cast<const uint4*>(x_all + xr3 * cols + (t << 4));
+                int32_t d3 = dot4(wv.x, x3.x); d3 = dot4(wv.y, x3.y, d3); d3 = dot4(wv.z, x3.z, d3); d3 = dot4(wv.w, x3.w, d3);
+                a3 = fmaf(static_cast<float>(d3), ws * xd_all[xr3 * nb + b], a3);
+            }
+        }
+        a0 = warp32_sum(a0);
+        if (sub == 0u) y_all[static_cast<uint64_t>(mk0) * rows + r] = a0;
+        if (nc > 1u) { a1 = warp32_sum(a1); if (sub == 0u) y_all[static_cast<uint64_t>(mk1) * rows + r] = a1; }
+        if (nc > 2u) { a2 = warp32_sum(a2); if (sub == 0u) y_all[static_cast<uint64_t>(mk2) * rows + r] = a2; }
+        if (nc > 3u) { a3 = warp32_sum(a3); if (sub == 0u) y_all[static_cast<uint64_t>(mk3) * rows + r] = a3; }
     }
-    a = warp32_sum(a);
-    if (sub == 0u) y_all[static_cast<uint64_t>(mk) * rows + r] = a;
 }
 
-// 6. Batched M-token routed expert VJ_Q4_DOT8 / VJ_Q4_A8 GEMM.
-// Grid: x = ceil(rows / 8), y = M * k, block = 256.
+// 6. Batched M-token routed expert VJ_Q4_DOT8 / VJ_Q4_A8 GEMM with inline EVICT expert deduplication.
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_batch_moe_q4_kernel(const uint32_t* __restrict__ w_base,
                                const uint16_t* __restrict__ wd_base,
@@ -328,53 +399,125 @@ void vj_vm_batch_moe_q4_kernel(const uint32_t* __restrict__ w_base,
                                uint32_t act4,
                                uint32_t xd_mul,
                                uint64_t w_stride_u32,
-                               uint64_t s_stride_u16) {
+                               uint64_t s_stride_u16,
+                               uint32_t n_experts) {
     const uint32_t tid = threadIdx.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5;
     const uint32_t r = blockIdx.x * 8u + hw;
-    const uint32_t mk = blockIdx.y;
-    if (r >= rows || mk >= M * k || cols == 0u) return;
-    const uint32_t m = mk / k;
-    const uint32_t eid = ids_all[mk];
+    if (cols == 0u) return;
     const uint32_t nb = (cols + 31u) >> 5;
     const uint32_t wrow = (cols + 7u) >> 3;
-    const uint32_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_u32 + static_cast<uint64_t>(r) * wrow;
-    const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
-    const uint64_t xrow = split_act ? static_cast<uint64_t>(mk) : static_cast<uint64_t>(m);
-    const uint8_t* xm = x_all + xrow * (act4 ? (nb * 16u) : cols);
-    const float* xdm = xd_all + xrow * nb * xd_mul;
-    float a = 0.0f;
-    for (uint32_t b = sub; b < nb; b += 32u) {
-        const uint4 wv = *reinterpret_cast<const uint4*>(wr + b * 4u);
-        const float ws = f16(wdr[b]);
-        if (act4) {
-            const uint4 xv = *reinterpret_cast<const uint4*>(xm + b * 16u);
-            int32_t d = dot8(wv.x, xv.x);
-            d = dot8(wv.y, xv.y, d);
-            d = dot8(wv.z, xv.z, d);
-            d = dot8(wv.w, xv.w, d);
-            a = fmaf(static_cast<float>(d), ws * xdm[b * xd_mul], a);
-        } else {
-            const uint32_t wx[4] = {wv.x, wv.y, wv.z, wv.w};
-            const uint32_t* xb = reinterpret_cast<const uint32_t*>(xm + b * 32u);
-            int32_t d = 0;
-            #pragma unroll
-            for (uint32_t ji = 0u; ji < 8u; ++ji) {
-                const uint32_t packed = wx[ji >> 1], sh = (ji & 1u) * 16u;
-                uint32_t q = 0u;
+    const uint64_t xrow_bytes = act4 ? static_cast<uint64_t>(nb) * 16u : static_cast<uint64_t>(cols);
+    const uint64_t xdrow_elems = static_cast<uint64_t>(nb) * xd_mul;
+    if (n_experts == 0u || M <= 1u || !act4) {
+        const uint32_t mk = blockIdx.y;
+        if (r >= rows || mk >= M * k) return;
+        const uint32_t m = mk / k;
+        const uint32_t eid = ids_all[mk];
+        const uint32_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_u32 + static_cast<uint64_t>(r) * wrow;
+        const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
+        const uint64_t xrow = split_act ? static_cast<uint64_t>(mk) : static_cast<uint64_t>(m);
+        const uint8_t* xm = x_all + xrow * xrow_bytes;
+        const float* xdm = xd_all + xrow * xdrow_elems;
+        float a = 0.0f;
+        for (uint32_t b = sub; b < nb; b += 32u) {
+            const uint4 wv = *reinterpret_cast<const uint4*>(wr + b * 4u);
+            const float ws = f16(wdr[b]);
+            if (act4) {
+                const uint4 xv = *reinterpret_cast<const uint4*>(xm + b * 16u);
+                int32_t d = dot8(wv.x, xv.x);
+                d = dot8(wv.y, xv.y, d);
+                d = dot8(wv.z, xv.z, d);
+                d = dot8(wv.w, xv.w, d);
+                a = fmaf(static_cast<float>(d), ws * xdm[b * xd_mul], a);
+            } else {
+                const uint32_t wx[4] = {wv.x, wv.y, wv.z, wv.w};
+                const uint32_t* xb = reinterpret_cast<const uint32_t*>(xm + b * 32u);
+                int32_t d = 0;
                 #pragma unroll
-                for (uint32_t z = 0u; z < 4u; ++z) {
-                    int32_t n = (packed >> (sh + z * 4u)) & 15u;
-                    n = (n ^ 8) - 8;
-                    q |= (static_cast<uint32_t>(n) & 255u) << (z * 8u);
+                for (uint32_t ji = 0u; ji < 8u; ++ji) {
+                    const uint32_t packed = wx[ji >> 1], sh = (ji & 1u) * 16u;
+                    uint32_t q = 0u;
+                    #pragma unroll
+                    for (uint32_t z = 0u; z < 4u; ++z) {
+                        int32_t n = (packed >> (sh + z * 4u)) & 15u;
+                        n = (n ^ 8) - 8;
+                        q |= (static_cast<uint32_t>(n) & 255u) << (z * 8u);
+                    }
+                    d = dot4(q, xb[ji], d);
                 }
-                d = dot4(q, xb[ji], d);
+                a = fmaf(static_cast<float>(d), ws * xdm[b], a);
             }
-            a = fmaf(static_cast<float>(d), ws * xdm[b], a);
+        }
+        a = warp32_sum(a);
+        if (sub == 0u) y_all[static_cast<uint64_t>(mk) * rows + r] = a;
+        return;
+    }
+    const uint32_t eid = blockIdx.y;
+    if (eid >= n_experts) return;
+    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_cnt;
+    if (tid == 0u) s_cnt = 0u;
+    __syncthreads();
+    const uint32_t tot_mk = M * k;
+    for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
+        if (ids_all[idx] == eid) {
+            const uint32_t pos = atomicAdd(&s_cnt, 1u);
+            if (pos < 64u) s_mk[pos] = idx;
         }
     }
-    a = warp32_sum(a);
-    if (sub == 0u) y_all[static_cast<uint64_t>(mk) * rows + r] = a;
+    __syncthreads();
+    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    if (cnt == 0u || r >= rows) return;
+    const bool stream = (cnt <= 1u);
+    const uint32_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_u32 + static_cast<uint64_t>(r) * wrow;
+    const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
+    using v4 = uint32_t __attribute__((ext_vector_type(4)));
+    for (uint32_t c0 = 0u; c0 < cnt; c0 += 4u) {
+        const uint32_t nc = (cnt - c0 < 4u) ? (cnt - c0) : 4u;
+        const uint32_t mk0 = s_mk[c0];
+        const uint32_t mk1 = (nc > 1u) ? s_mk[c0 + 1u] : mk0;
+        const uint32_t mk2 = (nc > 2u) ? s_mk[c0 + 2u] : mk0;
+        const uint32_t mk3 = (nc > 3u) ? s_mk[c0 + 3u] : mk0;
+        const uint64_t xr0 = split_act ? static_cast<uint64_t>(mk0) : static_cast<uint64_t>(mk0 / k);
+        const uint64_t xr1 = split_act ? static_cast<uint64_t>(mk1) : static_cast<uint64_t>(mk1 / k);
+        const uint64_t xr2 = split_act ? static_cast<uint64_t>(mk2) : static_cast<uint64_t>(mk2 / k);
+        const uint64_t xr3 = split_act ? static_cast<uint64_t>(mk3) : static_cast<uint64_t>(mk3 / k);
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+        for (uint32_t b = sub; b < nb; b += 32u) {
+            uint4 wv;
+            if (stream) {
+                const v4 v = __builtin_nontemporal_load(reinterpret_cast<const v4*>(wr + b * 4u));
+                wv = make_uint4(v[0], v[1], v[2], v[3]);
+            } else {
+                wv = *reinterpret_cast<const uint4*>(wr + b * 4u);
+            }
+            const float ws = f16(wdr[b]);
+            const uint4 x0 = *reinterpret_cast<const uint4*>(x_all + xr0 * xrow_bytes + b * 16u);
+            int32_t d0 = dot8(wv.x, x0.x); d0 = dot8(wv.y, x0.y, d0); d0 = dot8(wv.z, x0.z, d0); d0 = dot8(wv.w, x0.w, d0);
+            a0 = fmaf(static_cast<float>(d0), ws * xd_all[xr0 * xdrow_elems + b * xd_mul], a0);
+            if (nc > 1u) {
+                const uint4 x1 = *reinterpret_cast<const uint4*>(x_all + xr1 * xrow_bytes + b * 16u);
+                int32_t d1 = dot8(wv.x, x1.x); d1 = dot8(wv.y, x1.y, d1); d1 = dot8(wv.z, x1.z, d1); d1 = dot8(wv.w, x1.w, d1);
+                a1 = fmaf(static_cast<float>(d1), ws * xd_all[xr1 * xdrow_elems + b * xd_mul], a1);
+            }
+            if (nc > 2u) {
+                const uint4 x2 = *reinterpret_cast<const uint4*>(x_all + xr2 * xrow_bytes + b * 16u);
+                int32_t d2 = dot8(wv.x, x2.x); d2 = dot8(wv.y, x2.y, d2); d2 = dot8(wv.z, x2.z, d2); d2 = dot8(wv.w, x2.w, d2);
+                a2 = fmaf(static_cast<float>(d2), ws * xd_all[xr2 * xdrow_elems + b * xd_mul], a2);
+            }
+            if (nc > 3u) {
+                const uint4 x3 = *reinterpret_cast<const uint4*>(x_all + xr3 * xrow_bytes + b * 16u);
+                int32_t d3 = dot8(wv.x, x3.x); d3 = dot8(wv.y, x3.y, d3); d3 = dot8(wv.z, x3.z, d3); d3 = dot8(wv.w, x3.w, d3);
+                a3 = fmaf(static_cast<float>(d3), ws * xd_all[xr3 * xdrow_elems + b * xd_mul], a3);
+            }
+        }
+        a0 = warp32_sum(a0);
+        if (sub == 0u) y_all[static_cast<uint64_t>(mk0) * rows + r] = a0;
+        if (nc > 1u) { a1 = warp32_sum(a1); if (sub == 0u) y_all[static_cast<uint64_t>(mk1) * rows + r] = a1; }
+        if (nc > 2u) { a2 = warp32_sum(a2); if (sub == 0u) y_all[static_cast<uint64_t>(mk2) * rows + r] = a2; }
+        if (nc > 3u) { a3 = warp32_sum(a3); if (sub == 0u) y_all[static_cast<uint64_t>(mk3) * rows + r] = a3; }
+    }
 }
 
 // 7. Batched M-token ActMulQ8 (SiLU / GeGLU / SwigluClamp -> Q8 or Sub4Activation).
