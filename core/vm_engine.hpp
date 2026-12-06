@@ -219,7 +219,11 @@ private:
     bool engram_step(Replica& r, int32_t tok, uint32_t pos, std::string* why);
     bool setup_ple(const universal::Executor& ex, std::string* why);
     bool ple_step(Replica& r, uint32_t pos, std::string* why);
-    bool step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why);
+    bool step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why, bool need_logits = true);
+    bool snapshot_recurrent(Replica& r, std::vector<std::vector<std::vector<uint8_t>>>* snap, std::string* why);
+    bool restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap, std::string* why);
+    bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
+                    std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why);
     std::shared_ptr<Backend> be_;
     Options opt_;
     vmplan::TokenPlan plan_;

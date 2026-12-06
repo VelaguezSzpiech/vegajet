@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Model-agnostic batched GEMM & quantizer for the Universal VM (gfx906):
+//   - vj_vm_gemm_q8_kernel  : M-token VJ_Q8_DP4A (v_dot4_i32_i8), 4x weight reuse per WG + L2 reuse across M tiles
+//   - vj_vm_gemm_q4_kernel  : M-token VJ_Q4_DOT8 (v_dot8_i32_i4), 4x weight reuse per WG + L2 reuse across M tiles
+//   - vj_vm_quant_batch_kernel : M-token FP32 -> Q8 / Sub4Activation quantizer
+// Hard gfx906 gates: 0 B private spill, VGPR <= 64, .text < 24,576 B, lds_dword == 0.
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+#include <stdint.h>
+
+namespace {
+
+constexpr uint32_t kThreads = 256u;
+
+__device__ __forceinline__ int32_t dot4(uint32_t a, uint32_t b, int32_t c = 0) {
+    return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+__device__ __forceinline__ int32_t dot8(uint32_t a, uint32_t b, int32_t c = 0) {
+    return __builtin_amdgcn_sdot8(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+__device__ __forceinline__ float f16(uint16_t x) { return __half2float(__ushort_as_half(x)); }
+
+__device__ __forceinline__ float warp32_sum(float x) {
+    x += __shfl_xor(x, 16, 32);
+    x += __shfl_xor(x, 8, 32);
+    x += __shfl_xor(x, 4, 32);
+    x += __shfl_xor(x, 2, 32);
+    return x + __shfl_xor(x, 1, 32);
+}
+__device__ __forceinline__ float warp32_max(float x) {
+    x = fmaxf(x, __shfl_xor(x, 16, 32));
+    x = fmaxf(x, __shfl_xor(x, 8, 32));
+    x = fmaxf(x, __shfl_xor(x, 4, 32));
+    x = fmaxf(x, __shfl_xor(x, 2, 32));
+    return fmaxf(x, __shfl_xor(x, 1, 32));
+}
+
+}  // namespace
+
+// Batched VJ_Q8_DP4A GEMM: Y[m, r] = W_q8[r, :] . X_q8[m, :]
+// Grid: x = ceil(rows / 8), y = ceil(M / 4). Cached loads (glc=0 slc=0) so weights hit L2 across M-tiles.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_gemm_q8_kernel(const int8_t* __restrict__ w,
+                          const uint16_t* __restrict__ wd,
+                          const int8_t* __restrict__ x,
+                          const float* __restrict__ xd,
+                          float* __restrict__ y,
+                          uint32_t rows,
+                          uint32_t cols,
+                          uint32_t M) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u;
+    const uint32_t hw = tid >> 5;
+    const uint32_t r = blockIdx.x * 8u + hw;
+    const uint32_t m0 = blockIdx.y * 4u;
+    if (r >= rows || m0 >= M || cols == 0u) return;
+
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint32_t n16 = cols >> 4;
+    const uint32_t nm = (M - m0 < 4u) ? (M - m0) : 4u;
+
+    const int8_t* wr = w + static_cast<uint64_t>(r) * cols;
+    const uint16_t* wdr = wd + static_cast<uint64_t>(r) * nb;
+
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    for (uint32_t t = sub; t < n16; t += 32u) {
+        const uint4 wv = *reinterpret_cast<const uint4*>(wr + (t << 4));
+        const uint32_t b = t >> 1;
+        const float ws = f16(wdr[b]);
+
+        const uint4 x0 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0) * cols + (t << 4));
+        int32_t d0 = dot4(wv.x, x0.x);
+        d0 = dot4(wv.y, x0.y, d0);
+        d0 = dot4(wv.z, x0.z, d0);
+        d0 = dot4(wv.w, x0.w, d0);
+        a0 = fmaf(static_cast<float>(d0), ws * xd[static_cast<uint64_t>(m0) * nb + b], a0);
+
+        if (nm > 1u) {
+            const uint4 x1 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0 + 1u) * cols + (t << 4));
+            int32_t d1 = dot4(wv.x, x1.x);
+            d1 = dot4(wv.y, x1.y, d1);
+            d1 = dot4(wv.z, x1.z, d1);
+            d1 = dot4(wv.w, x1.w, d1);
+            a1 = fmaf(static_cast<float>(d1), ws * xd[static_cast<uint64_t>(m0 + 1u) * nb + b], a1);
+        }
+        if (nm > 2u) {
+            const uint4 x2 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0 + 2u) * cols + (t << 4));
+            int32_t d2 = dot4(wv.x, x2.x);
+            d2 = dot4(wv.y, x2.y, d2);
+            d2 = dot4(wv.z, x2.z, d2);
+            d2 = dot4(wv.w, x2.w, d2);
+            a2 = fmaf(static_cast<float>(d2), ws * xd[static_cast<uint64_t>(m0 + 2u) * nb + b], a2);
+        }
+        if (nm > 3u) {
+            const uint4 x3 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0 + 3u) * cols + (t << 4));
+            int32_t d3 = dot4(wv.x, x3.x);
+            d3 = dot4(wv.y, x3.y, d3);
+            d3 = dot4(wv.z, x3.z, d3);
+            d3 = dot4(wv.w, x3.w, d3);
+            a3 = fmaf(static_cast<float>(d3), ws * xd[static_cast<uint64_t>(m0 + 3u) * nb + b], a3);
+        }
+    }
+
+    a0 = warp32_sum(a0);
+    if (sub == 0u) y[static_cast<uint64_t>(m0) * rows + r] = a0;
+    if (nm > 1u) {
+        a1 = warp32_sum(a1);
+        if (sub == 0u) y[static_cast<uint64_t>(m0 + 1u) * rows + r] = a1;
+    }
+    if (nm > 2u) {
+        a2 = warp32_sum(a2);
+        if (sub == 0u) y[static_cast<uint64_t>(m0 + 2u) * rows + r] = a2;
+    }
+    if (nm > 3u) {
+        a3 = warp32_sum(a3);
+        if (sub == 0u) y[static_cast<uint64_t>(m0 + 3u) * rows + r] = a3;
+    }
+}
+
+// Batched VJ_Q4_DOT8 GEMM: Y[m, r] = W_q4[r, :] . X_q4[m, :] (v_dot8_i32_i4).
+// xd_mul = 2 when X uses Sub4Activation float2{scale, scale*sum} pairs, 1 otherwise.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_gemm_q4_kernel(const uint32_t* __restrict__ w,
+                          const uint16_t* __restrict__ wd,
+                          const uint32_t* __restrict__ x,
+                          const float* __restrict__ xd,
+                          float* __restrict__ y,
+                          uint32_t rows,
+                          uint32_t cols,
+                          uint32_t M,
+                          uint32_t xd_mul) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u;
+    const uint32_t hw = tid >> 5;
+    const uint32_t r = blockIdx.x * 8u + hw;
+    const uint32_t m0 = blockIdx.y * 4u;
+    if (r >= rows || m0 >= M || cols == 0u) return;
+
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint32_t wrow = (cols + 7u) >> 3;
+    const uint32_t xstride = nb * 4u;
+    const uint32_t xdstride = nb * xd_mul;
+    const uint32_t nm = (M - m0 < 4u) ? (M - m0) : 4u;
+
+    const uint32_t* wr = w + static_cast<uint64_t>(r) * wrow;
+    const uint16_t* wdr = wd + static_cast<uint64_t>(r) * nb;
+
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    for (uint32_t b = sub; b < nb; b += 32u) {
+        const uint4 wv = *reinterpret_cast<const uint4*>(wr + b * 4u);
+        const float ws = f16(wdr[b]);
+
+        const uint4 x0 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0) * xstride + b * 4u);
+        int32_t d0 = dot8(wv.x, x0.x);
+        d0 = dot8(wv.y, x0.y, d0);
+        d0 = dot8(wv.z, x0.z, d0);
+        d0 = dot8(wv.w, x0.w, d0);
+        a0 = fmaf(static_cast<float>(d0), ws * xd[static_cast<uint64_t>(m0) * xdstride + b * xd_mul], a0);
+
+        if (nm > 1u) {
+            const uint4 x1 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0 + 1u) * xstride + b * 4u);
+            int32_t d1 = dot8(wv.x, x1.x);
+            d1 = dot8(wv.y, x1.y, d1);
+            d1 = dot8(wv.z, x1.z, d1);
+            d1 = dot8(wv.w, x1.w, d1);
+            a1 = fmaf(static_cast<float>(d1), ws * xd[static_cast<uint64_t>(m0 + 1u) * xdstride + b * xd_mul], a1);
+        }
+        if (nm > 2u) {
+            const uint4 x2 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0 + 2u) * xstride + b * 4u);
+            int32_t d2 = dot8(wv.x, x2.x);
+            d2 = dot8(wv.y, x2.y, d2);
+            d2 = dot8(wv.z, x2.z, d2);
+            d2 = dot8(wv.w, x2.w, d2);
+            a2 = fmaf(static_cast<float>(d2), ws * xd[static_cast<uint64_t>(m0 + 2u) * xdstride + b * xd_mul], a2);
+        }
+        if (nm > 3u) {
+            const uint4 x3 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m0 + 3u) * xstride + b * 4u);
+            int32_t d3 = dot8(wv.x, x3.x);
+            d3 = dot8(wv.y, x3.y, d3);
+            d3 = dot8(wv.z, x3.z, d3);
+            d3 = dot8(wv.w, x3.w, d3);
+            a3 = fmaf(static_cast<float>(d3), ws * xd[static_cast<uint64_t>(m0 + 3u) * xdstride + b * xd_mul], a3);
+        }
+    }
+
+    a0 = warp32_sum(a0);
+    if (sub == 0u) y[static_cast<uint64_t>(m0) * rows + r] = a0;
+    if (nm > 1u) {
+        a1 = warp32_sum(a1);
+        if (sub == 0u) y[static_cast<uint64_t>(m0 + 1u) * rows + r] = a1;
+    }
+    if (nm > 2u) {
+        a2 = warp32_sum(a2);
+        if (sub == 0u) y[static_cast<uint64_t>(m0 + 2u) * rows + r] = a2;
+    }
+    if (nm > 3u) {
+        a3 = warp32_sum(a3);
+        if (sub == 0u) y[static_cast<uint64_t>(m0 + 3u) * rows + r] = a3;
+    }
+}
+
+// Batched FP32 -> Q8 or Sub4Activation (int4 + float2{d, d*sum}) quantizer for M rows.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_quant_batch_kernel(const float* __restrict__ src,
+                              int8_t* __restrict__ q,
+                              float* __restrict__ sc,
+                              uint32_t M,
+                              uint32_t cols,
+                              uint32_t sub4) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u;
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint64_t total_blks = static_cast<uint64_t>(M) * nb;
+    const uint64_t b_idx = static_cast<uint64_t>(blockIdx.x) * 8u + (tid >> 5);
+    if (b_idx >= total_blks) return;
+
+    const uint32_t m = static_cast<uint32_t>(b_idx / nb);
+    const uint32_t blk = static_cast<uint32_t>(b_idx % nb);
+    const uint32_t c = blk * 32u + sub;
+    const float v = (c < cols) ? src[static_cast<uint64_t>(m) * cols + c] : 0.0f;
+    const float mx = warp32_max(fabsf(v));
+
+    if (!sub4) {
+        const float d = mx * (1.0f / 127.0f);
+        const float id = mx > 0.0f ? 127.0f / mx : 0.0f;
+        if (c < cols) {
+            q[static_cast<uint64_t>(m) * cols + c] =
+                static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * id))));
+        }
+        if (sub == 0u) sc[static_cast<uint64_t>(m) * nb + blk] = d;
+        return;
+    }
+
+    const float d = mx * (1.0f / 7.0f);
+    const float id = mx > 0.0f ? 7.0f / mx : 0.0f;
+    const int32_t code = (c < cols) ? max(-8, min(7, __float2int_rn(v * id))) : 0;
+    const uint32_t odd = __shfl_down(static_cast<uint32_t>(code) & 0xFu, 1u, 32u);
+    const float sum = warp32_sum(static_cast<float>(code));
+    if ((sub & 1u) == 0u && c < cols) {
+        q[static_cast<uint64_t>(m) * nb * 16u + static_cast<uint64_t>(blk) * 16u + (sub >> 1)] =
+            static_cast<int8_t>((static_cast<uint32_t>(code) & 0xFu) | (odd << 4));
+    }
+    if (sub == 0u) {
+        float* sr = sc + static_cast<uint64_t>(m) * nb * 2u;
+        sr[2u * blk] = d;
+        sr[2u * blk + 1u] = d * sum;
+    }
+}

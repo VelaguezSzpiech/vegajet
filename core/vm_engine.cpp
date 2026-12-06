@@ -640,7 +640,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     const uint64_t st = uint64_t(q.nv) * D.gdn_v_dim * D.gdn_k_dim * 4;
                     ok = (q.gstate = state_buf(p + "gdn_state", st, true)) &&
                          (q.conv = state_buf(p + "gdn_conv_ring", uint64_t(q.ch) * std::max(D.conv_kernel, 2u) * 4, true)) &&
-                         (q.rollback = state_buf(p + "gdn_rollback_x16", st * 16, true));  // 16-slot verify rollback
+                         (q.rollback = state_buf(p + "gdn_rollback_x16", st * 16, false));  // scratch ring, no zero-upload on reset
                     break;
                 }
             }
@@ -1846,7 +1846,7 @@ bool VmEngine::reset_sequence(Replica& r, std::string* why) {
     return true;
 }
 
-bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why) {
+bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why, bool need_logits) {
     using clk = std::chrono::steady_clock;
     const auto t_step0 = clk::now();
     if (pos == 0 && !reset_sequence(r, why)) return false;
@@ -1976,8 +1976,21 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             std::fprintf(stderr, "\n");
         }
     } else {
-        for (size_t t = 0; t < r.ranks.size(); ++t)
-            if (!be_->submit_token(r.ranks[t], r.st[t].launches, r.st[t].kernarg_host, why)) return false;
+        const bool skip_head = !need_logits && be_->computes() && plan_.launches.size() > 1 &&
+                               plan_.launches.back().layer < 0 &&
+                               r.st[0].launches.size() == plan_.launches.size();
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            if (skip_head) {
+                const size_t n_sub = r.st[t].launches.size() - 1;
+                const std::vector<kfd::TokenLaunch> body(r.st[t].launches.begin(),
+                                                         r.st[t].launches.begin() + static_cast<std::ptrdiff_t>(n_sub));
+                const std::vector<uint8_t> ka(r.st[t].kernarg_host.begin(),
+                                              r.st[t].kernarg_host.begin() + static_cast<std::ptrdiff_t>(n_sub * kKernargBytes));
+                if (!be_->submit_token(r.ranks[t], body, ka, why)) return false;
+            } else {
+                if (!be_->submit_token(r.ranks[t], r.st[t].launches, r.st[t].kernarg_host, why)) return false;
+            }
+        }
         for (size_t t = 0; t < r.ranks.size(); ++t)
             if (!be_->wait(r.ranks[t], why)) return false;
     }
@@ -2011,6 +2024,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         }
     }
     if (be_->computes() && r.st[0].logits_va && r.st[0].logits_n) {  // the head is replicated: rank 0's logits, greedy argmax
+        if (!need_logits) {
+            *next = -1;
+            return true;
+        }
         std::vector<float> lg(r.st[0].logits_n);
         if (!be_->download(r.ranks[0], lg.data(), r.st[0].logits_va, lg.size() * 4, why)) return false;
         size_t best = 0;
@@ -2028,6 +2045,46 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         return true;
     }
     *next = io.next;
+    return true;
+}
+
+bool VmEngine::snapshot_recurrent(Replica& r, std::vector<std::vector<std::vector<uint8_t>>>* snap, std::string* why) {
+    snap->assign(r.ranks.size(), {});
+    for (size_t t = 0; t < r.ranks.size(); ++t) {
+        (*snap)[t].resize(r.st[t].seq_regions.size());
+        for (size_t j = 0; j < r.st[t].seq_regions.size(); ++j) {
+            const auto& [va, bytes] = r.st[t].seq_regions[j];
+            (*snap)[t][j].resize(bytes);
+            if (!be_->download(r.ranks[t], (*snap)[t][j].data(), va, bytes, why)) return false;
+        }
+    }
+    return true;
+}
+
+bool VmEngine::restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap,
+                                 std::string* why) {
+    for (size_t t = 0; t < r.ranks.size() && t < snap.size(); ++t) {
+        for (size_t j = 0; j < r.st[t].seq_regions.size() && j < snap[t].size(); ++j) {
+            const auto& [va, bytes] = r.st[t].seq_regions[j];
+            if (!be_->upload(r.ranks[t], va, snap[t][j].data(), bytes, why)) return false;
+        }
+    }
+    return true;
+}
+
+bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
+                          std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why) {
+    accepted_out->clear();
+    int32_t pred = -1;
+    if (!step(r, root_tok, pos0, &pred, why, true)) return false;
+    uint32_t pos = pos0 + 1;
+    for (size_t j = 0; j < draft.size(); ++j) {
+        if (pred != draft[j]) break;
+        accepted_out->push_back(draft[j]);
+        // Only run the next speculative step if we still want to verify draft[j+1] or get the bonus token
+        if (!step(r, draft[j], pos++, &pred, why, true)) return false;
+    }
+    *bonus_out = pred;
     return true;
 }
 
@@ -2059,12 +2116,14 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     std::string why;
     uint32_t pos = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    for (int32_t t : prompt)  // prefill as decode steps (the batched prefill path is a separate planner)
-        if (!step(r, t, pos++, &next, &why)) {
+    for (size_t pi = 0; pi < prompt.size(); ++pi) {
+        const bool need_logits = (pi + 1 == prompt.size());
+        if (!step(r, prompt[pi], pos++, &next, &why, need_logits)) {
             res.finish = serve::FinishReason::Error;
             res.error = why;
             return res;
         }
+    }
     const auto t1 = std::chrono::steady_clock::now();
     res.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     struct DecodeClock {  // decode_ms on every exit path below
@@ -2073,29 +2132,70 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
         ~DecodeClock() { r.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
     } clock{res, t1};
     res.finish = serve::FinishReason::Length;
-    for (int32_t i = 0; i < req.max_tokens; ++i) {
+    uint64_t spec_verified = 0, spec_accepted = 0;
+    for (int32_t i = 0; i < req.max_tokens;) {
         if (next == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), next) != opt_.stop.end()) {
             res.finish = serve::FinishReason::Stop;
             break;
         }
         ++res.completion_tokens;
-        if (sc_cfg.enabled) {
-            cascade.commit(next);
-            (void)cascade.decide();
-        }
+        ++i;
+        if (sc_cfg.enabled) cascade.commit(next);
         if (!sink(opt_.detokenize(next))) break;
-        if (!step(r, next, pos++, &next, &why)) {
+        if (i >= req.max_tokens && be_->computes()) break;
+        if (sc_cfg.enabled) {
+            const auto cs = cascade.decide();
+            if (cs.source == spec_cascade::DraftSource::SUFFIX_ONLY && !cs.draft.empty()) {
+                const size_t max_k = std::min<size_t>(
+                    cs.draft.size(), std::min<size_t>(vm::kMaxBatchTokens - 1u, static_cast<size_t>(req.max_tokens - i)));
+                std::vector<int32_t> draft(cs.draft.begin(), cs.draft.begin() + static_cast<std::ptrdiff_t>(max_k));
+                std::vector<int32_t> accepted;
+                int32_t bonus = -1;
+                if (!step_batch(r, next, draft, pos, &accepted, &bonus, &why)) {
+                    res.finish = serve::FinishReason::Error;
+                    res.error = why;
+                    return res;
+                }
+                pos += static_cast<uint32_t>(1 + accepted.size());
+                spec_verified += draft.size();
+                spec_accepted += accepted.size();
+                bool stopped = false;
+                for (int32_t atok : accepted) {
+                    if (atok == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), atok) != opt_.stop.end()) {
+                        res.finish = serve::FinishReason::Stop;
+                        stopped = true;
+                        break;
+                    }
+                    ++res.completion_tokens;
+                    ++i;
+                    cascade.commit(atok);
+                    if (!sink(opt_.detokenize(atok))) {
+                        stopped = true;
+                        break;
+                    }
+                    if (i >= req.max_tokens) break;
+                }
+                if (stopped) break;
+                next = bonus;
+                continue;
+            }
+        }
+        if (!step(r, next, pos++, &next, &why, true)) {
             res.finish = serve::FinishReason::Error;
             res.error = why;
             return res;
         }
     }
     if (sc_cfg.enabled && cascade.stats().steps > 0) {
-        std::fprintf(stderr, "[vegajet] spec_cascade: steps=%llu suffix_only=%llu neural=%llu suffix_tokens=%llu\n",
+        std::fprintf(stderr,
+                     "[vegajet] spec_cascade: steps=%llu suffix_only=%llu neural=%llu suffix_tokens=%llu "
+                     "verified=%llu accepted=%llu\n",
                      static_cast<unsigned long long>(cascade.stats().steps),
                      static_cast<unsigned long long>(cascade.stats().suffix_only),
                      static_cast<unsigned long long>(cascade.stats().neural),
-                     static_cast<unsigned long long>(cascade.stats().suffix_tokens));
+                     static_cast<unsigned long long>(cascade.stats().suffix_tokens),
+                     static_cast<unsigned long long>(spec_verified),
+                     static_cast<unsigned long long>(spec_accepted));
     }
     return res;
 }
@@ -2303,6 +2403,12 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
     if (std::FILE* f = std::fopen(iq_obj.c_str(), "rb")) {
         std::fclose(f);
         if (!b->dev_.load_code_object(iq_obj, &e)) return fail("loading " + iq_obj + ": " + e);
+    }
+    // batched M>1 GEMM & quantizer (vj_vm_gemm.hsaco): loaded when built for speculative verify & batched prefill
+    const std::string gemm_obj = kfd::resolve_hsaco_dir(hsaco_dir) + "/vj_vm_gemm.hsaco";
+    if (std::FILE* f = std::fopen(gemm_obj.c_str(), "rb")) {
+        std::fclose(f);
+        if (!b->dev_.load_code_object(gemm_obj, &e)) return fail("loading " + gemm_obj + ": " + e);
     }
     b->n_ = ranks;
     return b;

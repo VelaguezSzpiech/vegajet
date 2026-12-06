@@ -34,6 +34,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace vegajet::cli {
@@ -66,14 +67,15 @@ bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
 
 void print_run_usage(std::FILE* f) {
     std::fprintf(f,
-                 "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--ctx T]\n"
+                 "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--dp N] [--ctx T]\n"
                  "                          [--hsaco-dir DIR] [--sweep N] [--attach-only] [--raw]\n"
                  "  --universal  attach the universal VM engine through open_executor instead of the\n"
                  "               per-architecture engine registry; the artifact decides the model\n"
                  "  -m, --model FILE   GGUF to run (also accepted as the first positional argument)\n"
                  "  -p, --prompt TEXT  prompt; rendered with the file's own chat template\n"
                  "  -n, --n-predict N  tokens to decode (default 16)\n"
-                 "  --tp N             tensor-parallel ranks (default 1)\n"
+                 "  --tp N             tensor-parallel ranks per replica (default 1)\n"
+                 "  --dp N             data-parallel replicas (zero-AR swarm, default 1)\n"
                  "  --ctx T            context length to plan for (0 = the artifact's own default)\n"
                  "  --hsaco-dir DIR    code-object directory (default: VEGAJET_HSACO_DIR)\n"
                  "  --sweep N          N runs of the prompt in one process (weights loaded once, sequence state\n"
@@ -94,8 +96,8 @@ struct Session {
 };
 
 // 0 when the executor is open and the engine attached; otherwise the exit code to return, already reported.
-int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint32_t ctx, const std::string& hsaco,
-         Session& s) {
+int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint32_t dp, uint32_t ctx,
+         const std::string& hsaco, Session& s) {
     std::string err;
     bpe::Vocab vocab;
     if (!bpe::read_gguf_vocab(artifact, vocab, &err) || !s.tok.load(vocab, &err)) {
@@ -107,7 +109,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 
     vmengine::Options hooks;
     hooks.tp = tp;
-    hooks.dp = 1;  // one replica per process: --dp is not a flag of this CLI
+    hooks.dp = std::max(dp, 1u);
     hooks.eos = s.eos;
     hooks.stop = s.tok.eog();
     hooks.tokenize = [&s](const serve::GenerateRequest& r) {
@@ -150,7 +152,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 // ---- run ----------------------------------------------------------------------------------------------------
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco;
-    uint32_t tp = 1, ctx = 0, n_predict = 16, sweep = 0;
+    uint32_t tp = 1, dp = 1, ctx = 0, n_predict = 16, sweep = 0;
     bool attach_only = false, raw = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -182,6 +184,13 @@ int run_universal_run(const std::vector<std::string>& args) {
                 return 2;
             }
             tp = static_cast<uint32_t>(n);
+        } else if (a == "--dp") {
+            v = next();
+            if (!parse_uint(v, 1, 8, n)) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: --dp takes 1..8").c_str());
+                return 2;
+            }
+            dp = static_cast<uint32_t>(n);
         } else if (a == "--ctx") {
             v = next();
             if (!parse_uint(v, 256, 1u << 20, n)) {
@@ -230,13 +239,13 @@ int run_universal_run(const std::vector<std::string>& args) {
 
     Session s;
     const auto t_open = std::chrono::steady_clock::now();
-    const int rc = open("run", artifact, tp, ctx, hsaco, s);
+    const int rc = open("run", artifact, tp, dp, ctx, hsaco, s);
     if (rc != 0) return rc;
     const double open_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_open).count();
     if (attach_only) {
-        std::fprintf(stderr, "[vegajet] attach-only: %s attached at TP=%u in %.1f ms (weights bound and uploaded, state allocated, "
-                     "no token dispatched)\n", base_name(artifact).c_str(), tp, open_ms);
+        std::fprintf(stderr, "[vegajet] attach-only: %s attached at TP=%u DP=%u in %.1f ms (weights bound and uploaded, state allocated, "
+                     "no token dispatched)\n", base_name(artifact).c_str(), tp, dp, open_ms);
         return 0;
     }
 
@@ -279,6 +288,46 @@ int run_universal_run(const std::vector<std::string>& args) {
         return same == sweep ? 0 : 3;
     }
 
+    if (dp > 1) {  // DP=N zero-AR swarm: launch N concurrent independent streams on N replicas
+        std::vector<serve::GenerateResult> results(dp);
+        std::vector<std::string> texts(dp);
+        std::vector<std::thread> workers;
+        workers.reserve(dp);
+        const auto t_swarm0 = std::chrono::steady_clock::now();
+        for (uint32_t d = 0; d < dp; ++d) {
+            workers.emplace_back([&, d]() {
+                results[d] = s.exec->generate_fn()(rq, [&texts, d](std::string_view piece) {
+                    texts[d].append(piece.data(), piece.size());
+                    return true;
+                });
+            });
+        }
+        for (auto& w : workers) w.join();
+        const double wall_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_swarm0).count();
+        uint64_t total_tok = 0;
+        double max_decode_ms = 0.0;
+        bool ident = true;
+        for (uint32_t d = 0; d < dp; ++d) {
+            if (!results[d].error.empty()) {
+                std::fprintf(stderr, "[vegajet] DP=%u replica %u failed: %s\n", dp, d, results[d].error.c_str());
+                return 3;
+            }
+            total_tok += results[d].completion_tokens;
+            if (results[d].decode_ms > max_decode_ms) max_decode_ms = results[d].decode_ms;
+            if (d > 0 && texts[d] != texts[0]) ident = false;
+        }
+        std::fwrite(texts[0].data(), 1, texts[0].size(), stdout);
+        std::fflush(stdout);
+        const double agg_tps = max_decode_ms > 0.0 ? (static_cast<double>(total_tok) * 1000.0 / max_decode_ms) : 0.0;
+        std::fprintf(stderr,
+                     "\n[vegajet] universal DP=%u TP=%u swarm: %llu total tokens, max_decode %.1f ms (%.1f agg tok/s), "
+                     "wall %.1f ms, replicas %s\n",
+                     dp, tp, static_cast<unsigned long long>(total_tok), max_decode_ms, agg_tps, wall_ms,
+                     ident ? "IDENTICAL" : "DIFF");
+        return ident ? 0 : 3;
+    }
+
     uint64_t printed = 0;
     const serve::GenerateResult res = s.exec->generate_fn()(rq, [&printed](std::string_view piece) {
         std::fwrite(piece.data(), 1, piece.size(), stdout);
@@ -315,7 +364,7 @@ int run_universal_serve(const std::vector<std::string>& args) {
     if (c.slots > 1) std::fprintf(stderr, "[vegajet] note: --universal serves one sequence at a time; --slots %u -> 1\n", c.slots);
 
     Session s;
-    const int rc = open("serve", c.model_path, c.tp ? c.tp : 1, c.ctx_given ? c.ctx : 0, c.hsaco_dir, s);
+    const int rc = open("serve", c.model_path, c.tp ? c.tp : 1, 1, c.ctx_given ? c.ctx : 0, c.hsaco_dir, s);
     if (rc != 0) return rc;
 
     serve::ServerOptions so;
