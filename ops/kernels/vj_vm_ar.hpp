@@ -181,6 +181,7 @@ VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint
     ar_fence_system();
 }
 VJ_AR_HD void ar_post_flags(const ArTileDesc& d, uint32_t t) {
+    ar_fence_system();
     const uint32_t tiles = ar_tiles(d);
     for (uint32_t c = 0; c < d.n; ++c)
         __atomic_store_n(reinterpret_cast<uint32_t*>(d.peer_flag[c]) + static_cast<uint64_t>(d.me) * tiles + t, d.epoch,
