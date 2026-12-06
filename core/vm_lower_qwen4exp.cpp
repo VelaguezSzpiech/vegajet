@@ -59,11 +59,9 @@ Opcode expert_gemv(quant::NativeFormat f) {
     return Opcode(0);
 }
 
-// HC pre-mix for one site. p = value prefix ('a' / 'f' / 'h'), t = tensor prefix ("hc_attn_" / "hc_ffn_" /
-// "/output_hc_"). fused: down_inject [rank + hc]; split: down [rank] + inject [hc]; head: down only.
-void hc_pre(B& b, const std::string& p, const std::string& t, bool fused, bool inject) {
-    b.phase({{vm::HcNorm, t + "norm.weight", p + "n<$hc"}});
-    b.phase({{vm::QuantizeF32, "", p + "q," + p + "s<" + p + "n"}});
+// HC pre-mix for one site (E2 producer-fused: HcNorm+Q8, HcActScale+Q8, HcReduce+Q8 — 3 fewer GridBarriers/site!).
+void hc_pre(B& b, const std::string& p, const std::string& t, bool fused, bool inject, bool need_f32 = false) {
+    b.phase({{vm::HcNorm, t + "norm.weight", p + "n," + p + "q," + p + "s<$hc"}});
     if (!inject)
         b.phase({{vm::GemvQ8Dp4a, t + "down.weight", p + "li<" + p + "q," + p + "s"}});
     else if (fused)
@@ -71,11 +69,10 @@ void hc_pre(B& b, const std::string& p, const std::string& t, bool fused, bool i
     else
         b.phase({{vm::GemvQ8Dp4a, t + "down.weight", p + "li<" + p + "q," + p + "s"},
                  {vm::GemvQ8Dp4a, t + "inject.weight", p + "inj<" + p + "q," + p + "s"}});
-    b.phase({{vm::HcActScale, "", p + "la<" + p + "li"}});
-    b.phase({{vm::QuantizeF32, "", p + "lq," + p + "ls<" + p + "la"}});
+    b.phase({{vm::HcActScale, "", p + "lq," + p + "ls<" + p + "li"}});
     b.phase({{vm::GemvQ8Dp4a, t + "up.weight", p + "g<" + p + "lq," + p + "ls"}});
-    b.phase({{vm::HcReduce, "", p + "cur<" + p + "n," + p + "g"}});
-    b.phase({{vm::QuantizeF32, "", p + "cq," + p + "cs<" + p + "cur"}});
+    const std::string red_out = need_f32 ? (p + "cur," + p + "cq," + p + "cs") : (p + "cq," + p + "cs");
+    b.phase({{vm::HcReduce, "", red_out + "<" + p + "n," + p + "g"}});
 }
 void hc_post(B& b, const std::string& p, const std::string& out, bool fused) {
     b.phase({{vm::HcPost, "", "$hc<" + out + "," + p + (fused ? "li" : "inj") + ",$hc"}});
@@ -155,8 +152,7 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
                 }
                 a.phase({{vm::GdnConv, "ssm_conv1d.weight", "cv<qkvz"}});
                 a.phase({{vm::GdnDelta, "", fused_gdn ? "go<cv,ba" : "go<cv,al,be"}});
-                a.phase({{vm::GatedNorm, "ssm_norm.weight", fused_gdn ? "gn<go,qkvz" : "gn<go,z"}});
-                a.phase({{vm::QuantizeF32, "", "oq,os<gn"}});
+                a.phase({{vm::GatedNorm, "ssm_norm.weight", fused_gdn ? "oq,os<go,qkvz" : "oq,os<go,z"}});
                 a.phase({{vm::GemvQ8Dp4a, "ssm_out.weight", "mo<oq,os"}});
                 break;
             }
@@ -169,8 +165,7 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
                 a.phase({{vm::QkNormRopeKv, "attn_q_norm.weight", "qg<qg"}, {vm::QkNormRopeKv, "attn_k_norm.weight", "k<k"}});
                 a.phase({{vm::PagedKvStore, "", "<k,v"}});
                 a.phase({{vm::FlashDecodeGqa, "", "o<qg"}});
-                a.phase({{vm::GatedNorm, "", "ao<o,qg"}});
-                a.phase({{vm::QuantizeF32, "", "oq,os<ao"}});
+                a.phase({{vm::GatedNorm, "", "oq,os<o,qg"}});
                 a.phase({{vm::GemvQ8Dp4a, "attn_output.weight", "mo<oq,os"}});
                 break;
             }
@@ -180,7 +175,7 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
         }
         hc_post(a, "a", "mo", fused_hc);
         // the FFN-site HC pre rides in the same launch (every block kernel runs the HC ops): one launch fewer
-        hc_pre(a, "f", "hc_ffn_", fused_hc, true);
+        hc_pre(a, "f", "hc_ffn_", fused_hc, true, true);
         push(a);
 
         // ---- Block B: the lossless FP32 routers (Aux), routed + shared experts, HC post
@@ -268,10 +263,11 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
         hc_post(f2, "f", "fo", fused_hc);
         push(f2);
     }
-    {  // head: stream collapse (no inject) + LM head
+    {  // head: stream collapse (no inject) + LM head + device-side ReduceArgmax
         B h(Kernel::Attn, -1);
         hc_pre(h, "h", "/output_hc_", fused_hc, false);
         h.phase({{vm::GemvQ8Dp4a, "/output.weight|/token_embd.weight", "!logits<hcq,hcs"}});
+        h.phase({{vm::ReduceArgmax, "", "<!logits"}});
         push(h);
     }
     if (dense_attn_bound) p.max_ctx = D.idx_top_k;

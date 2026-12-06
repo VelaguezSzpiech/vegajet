@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_interp_qwen4exp.hpp"
 #include "ops/kernels/vj_vm_math.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 namespace vegajet::vminterp {
 namespace {
@@ -13,6 +15,20 @@ bool product(uint64_t a, uint64_t b, uint64_t& out) {
     if (b && a > std::numeric_limits<uint64_t>::max() / b) return false;
     out = a * b;
     return out <= std::numeric_limits<uint64_t>::max() / sizeof(float);
+}
+void quant_q8_cpu(const float* src, uint32_t cols, int8_t* q, float* sc) {
+    const uint32_t nb = (cols + 31u) >> 5;
+    for (uint32_t b = 0; b < nb; ++b) {
+        const uint32_t base = b * 32u, n = std::min(32u, cols - base);
+        float mx = 0.0f;
+        for (uint32_t j = 0; j < n; ++j) mx = std::max(mx, std::fabs(src[base + j]));
+        const float d = mx * (1.0f / 127.0f), id = mx > 0.0f ? 127.0f / mx : 0.0f;
+        for (uint32_t j = 0; j < n; ++j) {
+            const int v = static_cast<int>(std::nearbyint(src[base + j] * id));
+            q[base + j] = static_cast<int8_t>(std::max(-127, std::min(127, v)));
+        }
+        sc[b] = d;
+    }
 }
 }
 bool run_op_qwen4exp(Memory& mem, const vm::VjVmOpDesc& op, std::string* why, bool* handled) {
@@ -51,8 +67,14 @@ bool run_op_qwen4exp(Memory& mem, const vm::VjVmOpDesc& op, std::string* why, bo
     }
     if (op.opcode == vm::HcActScale) {
         if (!op.cols || !op.aux0) return fail(why,"HcActScale: invalid dimensions");
-        const float* x=mem.ptr<float>(op.ptr0,op.cols); float* y=mem.ptr<float>(op.ptr1,op.cols);
-        for(uint32_t i=0;i<op.cols;++i) y[i]=m::hc_act_scale(x[i],op.aux0);
+        const float* x=mem.ptr<float>(op.ptr0,op.cols);
+        float* y=op.ptr1?mem.ptr<float>(op.ptr1,op.cols):nullptr;
+        std::vector<float> tmp(op.cols);
+        for(uint32_t i=0;i<op.cols;++i){tmp[i]=m::hc_act_scale(x[i],op.aux0); if(y)y[i]=tmp[i];}
+        if((op.flags&vm::CanonicalQ8_1)&&op.ptr2&&op.ptr3){
+            const uint32_t nb=(op.cols+31u)>>5;
+            quant_q8_cpu(tmp.data(),op.cols,mem.ptr<int8_t>(op.ptr2,op.cols),mem.ptr<float>(op.ptr3,nb));
+        }
         return true;
     }
     uint64_t n;
@@ -60,18 +82,37 @@ bool run_op_qwen4exp(Memory& mem, const vm::VjVmOpDesc& op, std::string* why, bo
     const uint32_t r=op.rows,c=op.cols;
     if(op.opcode == vm::HcNorm) {
         if ((op.flags & vm::HcFlat) && n > UINT32_MAX) return fail(why,"HcNorm: flat size overflow");
-        const float* x=mem.ptr<float>(op.ptr0,n); const float* g=(op.flags&vm::HcFlat)?nullptr:mem.ptr<float>(op.ptr1,n); float* y=mem.ptr<float>(op.ptr2,n);
+        const float* x=mem.ptr<float>(op.ptr0,n); const float* g=(op.flags&vm::HcFlat)?nullptr:mem.ptr<float>(op.ptr1,n);
+        float* y=op.ptr2?mem.ptr<float>(op.ptr2,n):nullptr;
         const uint64_t width=(op.flags&vm::HcFlat)?n:c; const uint64_t count=n/width;
-        for(uint64_t j=0;j<count;++j) { float ss=0; for(uint64_t i=0;i<width;++i) ss=std::fma(x[j*width+i],x[j*width+i],ss); float inv=m::rms_inv(ss,static_cast<uint32_t>(width),op.eps); for(uint64_t i=0;i<width;++i) { auto z=j*width+i; y[z]=g?x[z]*inv*g[z]:x[z]*inv; } } return true;
+        const bool fq=!(op.flags&vm::HcFlat)&&((op.flags&vm::CanonicalQ8_1)!=0u)&&op.ptr3&&op.ptr4;
+        const uint32_t nb=(c+31u)>>5;
+        int8_t* q=fq?mem.ptr<int8_t>(op.ptr3,n):nullptr;
+        float* sc=fq?mem.ptr<float>(op.ptr4,uint64_t(r)*nb):nullptr;
+        std::vector<float> rowtmp(fq?c:0);
+        for(uint64_t j=0;j<count;++j) {
+            float ss=0; for(uint64_t i=0;i<width;++i) ss=std::fma(x[j*width+i],x[j*width+i],ss);
+            float inv=m::rms_inv(ss,static_cast<uint32_t>(width),op.eps);
+            for(uint64_t i=0;i<width;++i) { auto z=j*width+i; float v=g?x[z]*inv*g[z]:x[z]*inv; if(y)y[z]=v; if(fq)rowtmp[i]=v; }
+            if(fq) quant_q8_cpu(rowtmp.data(),c,q+j*c,sc+j*nb);
+        } return true;
     }
     if(op.opcode==vm::HcReduce || op.opcode==vm::HcPost) {
         const bool ind=(op.flags&vm::HcIndependent)!=0, post=op.opcode==vm::HcPost;
         // an independent HcReduce reads only the pre half (mixes / base [hc], scale [0]): the hy_v4 head collapse has
         // exactly that (output_hc_fn [hc], output_hc_base [hc], output_hc_scale [1]); HcPost reads both halves
         float* x=mem.ptr<float>(op.ptr0,n); const float* arg=mem.ptr<float>(op.ptr1,post?c:(ind?uint64_t(r):n));
-        float* out=post?nullptr:mem.ptr<float>(op.ptr2,c); const float* gate=post?mem.ptr<float>(op.ptr2,ind?uint64_t(2)*r:r):arg;
+        float* out=(post||!op.ptr2)?nullptr:mem.ptr<float>(op.ptr2,c); const float* gate=post?mem.ptr<float>(op.ptr2,ind?uint64_t(2)*r:r):arg;
         const float* base=ind?mem.ptr<float>(op.ptr3,post?uint64_t(2)*r:r):nullptr; const float* scale=ind?mem.ptr<float>(op.ptr4,post?2:1):nullptr;
-        if(!post) { for(uint32_t i=0;i<c;++i) out[i]=ind?m::hc_weighted_sum(x,gate,base,scale,r,c,i,op.eps):m::hc_gated_mean(x,gate,r,c,i); }
+        if(!post) {
+            std::vector<float> tmp((!ind&&(op.flags&vm::CanonicalQ8_1)&&op.ptr3&&op.ptr4)?c:0);
+            for(uint32_t i=0;i<c;++i){
+                float v=ind?m::hc_weighted_sum(x,gate,base,scale,r,c,i,op.eps):m::hc_gated_mean(x,gate,r,c,i);
+                if(out)out[i]=v;
+                if(!tmp.empty())tmp[i]=v;
+            }
+            if(!tmp.empty()) quant_q8_cpu(tmp.data(),c,mem.ptr<int8_t>(op.ptr3,c),mem.ptr<float>(op.ptr4,(c+31u)>>5));
+        }
         else { float mag; std::memcpy(&mag,&op.aux0,sizeof mag); for(uint64_t i=0;i<n;++i) { uint32_t h=static_cast<uint32_t>(i/c); float w=ind?m::hc_post_weight_independent(gate,base,scale,r,h,mag,op.eps):m::hc_post_weight_gated(gate,r,h); x[i]=std::fma(arg[i%c],w,x[i]); } } return true;
     }
     if(op.opcode==vm::GdnConv || op.opcode==vm::PleConv) {

@@ -605,17 +605,32 @@ bool moe_combine(Memory& mem, const vm::VjVmOpDesc& op) {
 // ---------------------------------------------------------------- norms, RoPE, attention
 
 // RmsF32 (rms_f32): ptr0 input [rows,cols], ptr1 FP32 weights [cols], ptr2 output [rows,cols]; eps.
+// Optional fused Q8 output: ptr3 int8 [rows,cols], ptr4 FP32 scales [rows, ceil(cols/32)].
 bool rms_f32(Memory& mem, const vm::VjVmOpDesc& op) {
     if (!op.rows || !op.cols) return true;
     const float* in = mem.ptr<float>(op.ptr0, uint64_t(op.rows) * op.cols);
     const float* w = mem.ptr<float>(op.ptr1, op.cols);
-    float* out = mem.ptr<float>(op.ptr2, uint64_t(op.rows) * op.cols);
+    float* out = op.ptr2 ? mem.ptr<float>(op.ptr2, uint64_t(op.rows) * op.cols) : nullptr;
+    const uint32_t nb = (op.cols + 31u) >> 5;
+    const bool fq = (op.flags & vm::CanonicalQ8_1) != 0u;
+    int8_t* q = (fq && op.ptr3) ? mem.ptr<int8_t>(op.ptr3, uint64_t(op.rows) * op.cols) : nullptr;
+    float* sc = (fq && op.ptr4) ? mem.ptr<float>(op.ptr4, uint64_t(op.rows) * nb) : nullptr;
+    float vb[32];
     for (uint32_t r = 0; r < op.rows; ++r) {
         const uint64_t row = uint64_t(r) * op.cols;
         float ss = 0.0f;
         for (uint32_t c = 0; c < op.cols; ++c) ss = std::fma(in[row + c], in[row + c], ss);
         const float inv = vmm::rms_inv(ss, op.cols, op.eps);
-        for (uint32_t c = 0; c < op.cols; ++c) out[row + c] = in[row + c] * inv * w[c];
+        for (uint32_t b = 0; b < nb; ++b) {
+            const uint32_t base = b * 32u, n = std::min(32u, op.cols - base);
+            for (uint32_t j = 0; j < n; ++j) {
+                const float v = in[row + base + j] * inv * w[base + j];
+                if (out) out[row + base + j] = v;
+                vb[j] = v;
+            }
+            for (uint32_t j = n; j < 32u; ++j) vb[j] = 0.0f;
+            if (q && sc) store_block(false, base, n, vb, q + row, sc + uint64_t(r) * nb);
+        }
     }
     return true;
 }
@@ -719,30 +734,72 @@ bool qk_norm_rope(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     return true;
 }
 
-// GatedNorm (gated_norm): ptr0 x [rows,cols], ptr1 w [cols], ptr2 z [rows,cols], ptr3 out [rows,cols]. The
-// per-element arithmetic is vmm::gated_norm_elem / vmm::rms_inv, so the host path is the same expression the
-// kernel evaluates. GateOnly skips the norm entirely (out = x * sigmoid(z)).
+// GatedNorm (gated_norm): ptr0 x [rows,cols], ptr1 w [cols], ptr2 z [rows,cols], ptr3 out [rows,cols].
+// Optional fused Q8 output when ptr4 != 0: ptr3 = int8 q, ptr4 = FP32 scales.
 bool gated_norm(Memory& mem, const vm::VjVmOpDesc& op) {
     const uint32_t C = op.cols;
     if (!op.rows || !C) return true;
     const uint64_t n = uint64_t(op.rows) * C;
     const float* x = mem.ptr<float>(op.ptr0, n);
     const float* z = mem.ptr<float>(op.ptr2, n);
-    float* out = mem.ptr<float>(op.ptr3, n);
+    const bool fq = (op.flags & vm::CanonicalQ8_1) != 0u && op.ptr4 != 0u;
+    float* out = fq ? nullptr : mem.ptr<float>(op.ptr3, n);
     if (op.flags & vm::GateOnly) {
-        for (uint64_t i = 0; i < n; ++i) out[i] = x[i] * vmm::sigmoid(z[i]);
+        if (!fq) {
+            for (uint64_t i = 0; i < n; ++i) out[i] = x[i] * vmm::sigmoid(z[i]);
+            return true;
+        }
+        const uint32_t tot = static_cast<uint32_t>(n), nb = (tot + 31u) >> 5;
+        int8_t* q = mem.ptr<int8_t>(op.ptr3, tot);
+        float* sc = mem.ptr<float>(op.ptr4, nb);
+        float vb[32];
+        for (uint32_t b = 0; b < nb; ++b) {
+            const uint32_t base = b * 32u, cnt = std::min(32u, tot - base);
+            for (uint32_t j = 0; j < cnt; ++j) vb[j] = x[base + j] * vmm::sigmoid(z[base + j]);
+            for (uint32_t j = cnt; j < 32u; ++j) vb[j] = 0.0f;
+            store_block(false, base, cnt, vb, q, sc);
+        }
         return true;
     }
     const float* w = mem.ptr<float>(op.ptr1, C);
     const bool silu_gate = (op.flags & vm::SiluGate) != 0u;
+    const uint32_t nb = (C + 31u) >> 5;
+    int8_t* q = fq ? mem.ptr<int8_t>(op.ptr3, n) : nullptr;
+    float* sc = fq ? mem.ptr<float>(op.ptr4, uint64_t(op.rows) * nb) : nullptr;
+    float vb[32];
     for (uint32_t r = 0; r < op.rows; ++r) {
         const uint64_t base = uint64_t(r) * C;
         float ss = 0.0f;
         for (uint32_t c = 0; c < C; ++c) ss = std::fma(x[base + c], x[base + c], ss);
         const float inv = vmm::rms_inv(ss, C, op.eps);
-        for (uint32_t c = 0; c < C; ++c)
-            out[base + c] = vmm::gated_norm_elem(x[base + c], inv, w[c], z[base + c], silu_gate);
+        if (!fq) {
+            for (uint32_t c = 0; c < C; ++c)
+                out[base + c] = vmm::gated_norm_elem(x[base + c], inv, w[c], z[base + c], silu_gate);
+        } else {
+            for (uint32_t b = 0; b < nb; ++b) {
+                const uint32_t b0 = b * 32u, cnt = std::min(32u, C - b0);
+                for (uint32_t j = 0; j < cnt; ++j)
+                    vb[j] = vmm::gated_norm_elem(x[base + b0 + j], inv, w[b0 + j], z[base + b0 + j], silu_gate);
+                for (uint32_t j = cnt; j < 32u; ++j) vb[j] = 0.0f;
+                store_block(false, b0, cnt, vb, q + base, sc + uint64_t(r) * nb);
+            }
+        }
     }
+    return true;
+}
+
+bool reduce_argmax_cpu(Memory& mem, const vm::VjVmOpDesc& op) {
+    const auto& d = *mem.ptr<vm::ArgmaxDesc>(op.ptr0);
+    const float* lg = mem.ptr<float>(d.logits, d.rows);
+    float bv = -std::numeric_limits<float>::infinity();
+    uint32_t bi = 0;
+    for (uint32_t i = 0; i < d.rows; ++i) {
+        if (lg[i] > bv || (lg[i] == bv && (d.row_offset + i) < bi)) {
+            bv = lg[i];
+            bi = d.row_offset + i;
+        }
+    }
+    *mem.ptr<int32_t>(d.out_next) = static_cast<int32_t>(bi);
     return true;
 }
 
@@ -827,6 +884,7 @@ constexpr uint32_t kImplementedOpcodes[] = {
     // hy_v4_flash (core/vm_interp_hy4.cpp): MLA absorb + latent attention, sparse indexer, kpool, Engram
     vm::MlaAbsorb,      vm::LatentAttention, vm::IndexerScore, vm::IndexerTopK,   vm::KPool,
     vm::KPoolGate,      vm::EngramRows,    vm::EngramGate,     vm::EngramDelta,
+    vm::ReduceArgmax,
 };
 
 bool has_implementation(uint32_t opcode) {
@@ -880,6 +938,7 @@ bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
         case vm::EngramRows:
         case vm::EngramGate:
         case vm::EngramDelta: return run_op_hy4(mem, op, why, nullptr);
+        case vm::ReduceArgmax: return reduce_argmax_cpu(mem, op);
         default:
             if (has_implementation(op.opcode))
                 return fail(why, std::string("opcode ") + std::to_string(op.opcode) + " (" + opcode_name(op.opcode) +

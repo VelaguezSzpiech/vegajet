@@ -125,7 +125,9 @@ struct RankState {
     uint64_t values = 0, values_bytes = 0, x_va = 0, res_va = 0, logits_va = 0;
     // gated hyper-connection plans (core/vm_lower_qwen4exp.hpp): the hc-wide streams $hc and the PLE rows $pe
     uint64_t hc_va = 0, pe_va = 0;
-    uint64_t bar = 0, bar_bytes = 0;  // grid barrier slots (kBarrierSlotBytes each), zeroed before every token
+    uint64_t bar = 0, bar_bytes = 0;  // grid barrier slots (kBarrierSlotBytes each), zeroed on sequence reset
+    uint32_t bar_sense = 0;           // alternating barrier sense (1 <-> 2) avoids per-token bar zeroing upload
+    bool has_device_argmax = false;   // true when head launch runs ReduceArgmax into IoBlock::next
     std::vector<vmar::ArTileDesc> ar_host;  // AllReduce tile descriptors (epoch rewritten per token)
     uint64_t ar_va = 0;
     uint32_t epoch = 0;
@@ -165,6 +167,8 @@ struct Replica {
     std::vector<uint32_t> ranks;  // backend ranks
     std::vector<RankState> st;
     std::vector<int32_t> history;  // tokens of the current sequence (Engram n-gram hash)
+    std::vector<uint8_t> emb_raw;  // persistent per-token scratch (zero heap allocs in step())
+    std::vector<float> emb_row, emb_zeros, emb_hc;
     std::mutex mu;
 };
 

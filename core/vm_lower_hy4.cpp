@@ -133,23 +133,20 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         // ---- Super-Kernel A: attention block (build_attention, absorbed MLA) + HC pre/post in ONE launch
         B a(Kernel::Mla, li);
         hc_pre(a, "a", "hc_attn_");
-        a.phase({{vm::RmsF32, "attn_norm.weight", "ar<ac"}});
-        a.phase({{vm::QuantizeF32, "", "arq,ars<ar"}});
+        a.phase({{vm::RmsF32, "attn_norm.weight", "arq,ars<ac"}});
         a.phase({{vm::GemvQ8Dp4a, "attn_q_a.weight", "qr<arq,ars"},
                  {vm::GemvQ8Dp4a, rows("attn_kv_a_mqa.weight", 0, lora), "kvl<arq,ars"},
                  {vm::GemvQ8Dp4a, rows("attn_kv_a_mqa.weight", lora, lora + rope), "kpe<arq,ars"},
                  {vm::GemvQ8Dp4a, "attn_gate.weight", "gt<arq,ars"}});
-        a.phase({{vm::RmsF32, "attn_q_a_norm.weight", "qrn<qr"},
+        a.phase({{vm::RmsF32, "attn_q_a_norm.weight", "qq,qs<qr"},
                  {vm::RmsF32, "attn_kv_a_norm.weight", "kvn<kvl"},
                  {vm::QkNormRopeKv, "", "kpe<kpe"}});  // SkipRms: the shared rotary key
-        a.phase({{vm::QuantizeF32, "", "qq,qs<qrn"}});
         a.phase({{vm::GemvQ8Dp4a, rows("attn_q_b.weight", 0, H * nope), "qn<qq,qs"},
                  {vm::GemvQ8Dp4a, rows("attn_q_b.weight", H * nope, H * (nope + rope)), "qp<qq,qs"}});
         a.phase({{vm::QkNormRopeKv, "", "qp<qp"}, {vm::MlaAbsorb, "attn_k_b.weight", "qa<qn"}});
         a.phase({{vm::PagedKvStore, "", "<kvn,kpe"}});
         a.phase({{vm::LatentAttention, "attn_v_b.weight", "o<qa,qp"}});  // sinks; window on sliding layers
-        a.phase({{vm::GatedNorm, "", "og<o,gt"}});                       // GateOnly: o * sigmoid(gate)
-        a.phase({{vm::QuantizeF32, "", "oq,os<og"}});
+        a.phase({{vm::GatedNorm, "", "oq,os<o,gt"}});                    // GateOnly + fused Q8
         a.phase({{vm::GemvQ8Dp4a, "attn_output.weight", "mo<oq,os"}});
         a.phase({{vm::RmsF32, "post_attention_norm.weight", "mon<mo"}});
         a.phase({{vm::HcPost, "hc_attn_", "$hc<mon,amx,$hc"}});
@@ -158,10 +155,8 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         // ---- Super-Kernel B: FFN (dense or latent MoE) + HC pre/post + router + shexp
         B f(Kernel::Ffn, li);
         hc_pre(f, "f", "hc_ffn_");
-        f.phase({{vm::RmsF32, "ffn_norm.weight", "fr<fc"}});
-        f.phase({{vm::QuantizeF32, "", "frq,frs<fr"}});
-
         if (d.ffn[L] == blueprint::Ffn::Dense) {
+            f.phase({{vm::RmsF32, "ffn_norm.weight", "frq,frs<fc"}});
             f.phase({{vm::GemvQ8Dp4a, "ffn_gate.weight", "dg<frq,frs"}, {vm::GemvQ8Dp4a, "ffn_up.weight", "du<frq,frs"}});
             f.phase({{vm::ActMulQ8, "", "dq,ds<dg,du"}});
             f.phase({{vm::GemvQ8Dp4a, "ffn_down.weight", "fo<dq,ds"}});
@@ -171,6 +166,7 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             push(f);
             continue;
         }
+        f.phase({{vm::RmsF32, "ffn_norm.weight", "fr,frq,frs<fc"}});
         if (d.ffn[L] != blueprint::Ffn::LatentMoe) {
             need("a plain MoE FFN in the iHC MLA family", li);
             continue;
@@ -212,12 +208,12 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         f.phase({{vm::HcPost, "hc_ffn_", "$hc<fon,fmx,$hc"}});
         push(f);
     }
-    {  // head: the hc collapse (pre only), output_norm, LM head in ONE launch
+    {  // head: the hc collapse (pre only), output_norm + Q8, LM head + ReduceArgmax in ONE launch
         B h(Kernel::Attn, -1);
         hc_pre(h, "o", "/output_hc_");
-        h.phase({{vm::RmsF32, "/output_norm.weight", "hr<oc"}});
-        h.phase({{vm::QuantizeF32, "", "hq,hs<hr"}});
+        h.phase({{vm::RmsF32, "/output_norm.weight", "hq,hs<oc"}});
         h.phase({{vm::GemvQ8Dp4a, "/output.weight|/token_embd.weight", "!logits<hq,hs"}});
+        h.phase({{vm::ReduceArgmax, "", "<!logits"}});
         push(h);
     }
     const bool sparse = std::any_of(d.sparse_indexer.begin(), d.sparse_indexer.end(), [](bool b) { return b; });

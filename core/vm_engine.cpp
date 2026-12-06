@@ -739,6 +739,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         s.bar_bytes = std::max<uint64_t>(uint64_t(n_barriers) * kBarrierSlotBytes, kAlign);
         s.bar = a.alloc(s.bar_bytes, kAlign, kfd::Tier::HOT);
         if (!s.bar) return fail("rank " + std::to_string(rank) + ": no room for the grid barriers");
+        s.seq_regions.push_back({s.bar, s.bar_bytes});
         for (const auto& l : plan_.launches) {
             range.push_back({static_cast<uint32_t>(prog.size()), static_cast<uint32_t>(l.ops.size())});
             uint32_t ping = 0;
@@ -1124,7 +1125,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     } else if (o.op == vm::MoeRouterTopK) {
                         b = 4 * k;
                     } else if (o.op == vm::HcActScale) {
-                        b = 4 * std::max<uint64_t>(D.hc_rank, 1);  // only the low-rank part is activated
+                        const uint64_t hr = std::max<uint64_t>(D.hc_rank, 1);
+                        b = o.writes.size() >= 2 ? (wi == 0 ? hr : blocks(hr)) : 4 * hr;
+                    } else if (o.op == vm::HcNorm || o.op == vm::RmsF32) {
+                        const uint64_t elems = std::max<uint64_t>(in0 / 4, 1);
+                        if (o.writes.size() == 2) b = wi == 0 ? elems : blocks(elems);
+                        else b = wi == 0 ? std::max<uint64_t>(in0, 4) : (wi == 1 ? elems : blocks(elems));
+                    } else if (o.op == vm::GatedNorm && o.writes.size() >= 2) {
+                        const uint64_t elems = std::max<uint64_t>(in0 / 4, 1);
+                        b = wi == 0 ? elems : blocks(elems);
                     } else if (o.op == vm::MoeExpertCombine && ihc) {
                         b = in0 / k;  // sum over the k experts of one expert's output (latent wide in the latent MoE)
                     } else if (o.op == vm::MlaAbsorb) {
@@ -1137,7 +1146,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         b = 4ull * std::max(eng_.n_cols, 1u) * std::max(eng_.head_dim, 1u);
                     } else if (o.op == vm::EngramGate) {
                         b = 4ull * (std::max(D.hc_streams, 1u) + 1);
-                    } else if (o.op == vm::HcReduce || o.op == vm::MoeExpertCombine) {
+                    } else if (o.op == vm::HcReduce) {
+                        if (o.writes.size() == 2) b = wi == 0 ? dm : blocks(dm);
+                        else b = wi == 0 ? 4 * dm : (wi == 1 ? dm : blocks(dm));
+                    } else if (o.op == vm::MoeExpertCombine) {
                         b = 4 * dm;  // one d_model row
                     } else if (o.op == vm::GdnDelta) {
                         b = 4 * std::max<uint64_t>(uint64_t(D.gdn_v_heads) * D.gdn_v_dim, 1);
@@ -1259,7 +1271,21 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     } else if (o.op == vm::RmsF32) {
                         d.ptr0 = R(0);
                         d.ptr1 = gamma();
-                        d.ptr2 = W(0);
+                        if (o.writes.size() == 2) {
+                            d.ptr2 = 0;
+                            d.ptr3 = W(0);
+                            d.ptr4 = W(1);
+                            d.flags |= vm::CanonicalQ8_1;
+                        } else if (o.writes.size() >= 3) {
+                            d.ptr2 = W(0);
+                            d.ptr3 = W(1);
+                            d.ptr4 = W(2);
+                            d.flags |= vm::CanonicalQ8_1;
+                        } else {
+                            d.ptr2 = W(0);
+                            d.ptr3 = 0;
+                            d.ptr4 = 0;
+                        }
                         d.rows = 1;
                         d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
                         if (!d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
@@ -1447,6 +1473,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr0 = R(0);
                     d.ptr2 = R(1);
                     d.ptr3 = W(0);
+                    d.ptr4 = o.writes.size() >= 2 ? W(1) : 0;
+                    if (o.writes.size() >= 2) d.flags |= vm::CanonicalQ8_1;
                     if (!role.empty() && L < lst.size()) {  // GDN output: per v-head RMS * ssm_norm * sigmoid(z)
                         d.ptr1 = gamma();
                         d.rows = lst[L].nv;
@@ -1456,7 +1484,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     } else {
                         d.flags |= vm::GateOnly;
                         d.rows = 1;
-                        d.cols = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
+                        d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
                         // a gated q value ([all q | all gate], core/vm_lower_qwen4exp.hpp): the gate is its second half
                         if (L < lst.size() && base_of(o.reads[1]) == "qg") d.ptr2 += 4ull * lst[L].qh * lst[L].hd;
                     }
@@ -1520,23 +1548,60 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr0 = R(0);
                     d.ptr1 = gamma();
                     d.ptr2 = W(0);
+                    d.ptr3 = o.writes.size() >= 3 ? W(1) : 0;
+                    d.ptr4 = o.writes.size() >= 3 ? W(2) : 0;
                     d.rows = std::max(D.hc_streams, 1u);
                     d.cols = static_cast<uint32_t>(dm);
-                    d.flags = 0;
+                    d.flags = o.writes.size() >= 3 ? uint32_t(vm::CanonicalQ8_1) : 0u;
                     if (!d.ptr1) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
                 } else if (o.op == vm::HcActScale) {
                     d.ptr0 = R(0);
-                    d.ptr1 = W(0);
+                    if (o.writes.size() >= 2) {
+                        d.ptr1 = 0;
+                        d.ptr2 = W(0);
+                        d.ptr3 = W(1);
+                        d.flags = vm::CanonicalQ8_1;
+                    } else {
+                        d.ptr1 = W(0);
+                        d.ptr2 = 0;
+                        d.ptr3 = 0;
+                        d.flags = 0;
+                    }
                     d.rows = 1;
                     d.cols = D.hc_rank;
                     d.aux0 = std::max(D.hc_streams, 1u);
                 } else if (o.op == vm::HcReduce) {
                     d.ptr0 = R(0);
                     d.ptr1 = R(1);
-                    d.ptr2 = W(0);
+                    if (o.writes.size() == 2) {
+                        d.ptr2 = 0;
+                        d.ptr3 = W(0);
+                        d.ptr4 = W(1);
+                        d.flags = vm::CanonicalQ8_1;
+                    } else if (o.writes.size() >= 3) {
+                        d.ptr2 = W(0);
+                        d.ptr3 = W(1);
+                        d.ptr4 = W(2);
+                        d.flags = vm::CanonicalQ8_1;
+                    } else {
+                        d.ptr2 = W(0);
+                        d.ptr3 = 0;
+                        d.ptr4 = 0;
+                        d.flags = 0;
+                    }
                     d.rows = std::max(D.hc_streams, 1u);
                     d.cols = static_cast<uint32_t>(dm);
-                    d.flags = 0;
+                } else if (o.op == vm::ReduceArgmax) {
+                    vm::ArgmaxDesc ad{};
+                    ad.logits = R(0);
+                    ad.out_next = s.io + offsetof(IoBlock, next);
+                    ad.rows = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
+                    ad.row_offset = 0;
+                    ad.me = t;
+                    ad.n = 1;  // replicated LM head: rank 0 computes global argmax on GPU with 0 P2P overhead
+                    ad.epoch = 1;
+                    side_ptrs.push_back({idx, 0, put(&ad, sizeof ad)});
+                    s.has_device_argmax = true;
                 } else if (o.op == vm::HcPost) {  // $hc<out, inject, $hc: ptr2 is the RAW inject projection
                     d.ptr0 = R(2);
                     d.ptr1 = R(0);
@@ -1913,11 +1978,13 @@ bool VmEngine::ple_step(Replica& r, uint32_t pos, std::string* why) {
 
 bool VmEngine::reset_sequence(Replica& r, std::string* why) {
     r.history.clear();
-    for (size_t t = 0; t < r.ranks.size(); ++t)
+    for (size_t t = 0; t < r.ranks.size(); ++t) {
+        r.st[t].bar_sense = 0;
         for (const auto& [va, bytes] : r.st[t].seq_regions) {
             const std::vector<uint8_t> zero(bytes, 0);
             if (!be_->upload(r.ranks[t], va, zero.data(), zero.size(), why)) return false;
         }
+    }
     resets_.fetch_add(1);
     return true;
 }
@@ -1938,13 +2005,20 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         RankState& s = r.st[t];
         if (s.dyn.empty()) continue;
         auto* prog = reinterpret_cast<uint8_t*>(s.prog_host.data());
+        bool side_dirty = false;
         for (const auto& dy : s.dyn) {
             const uint32_t a = std::max<uint32_t>(dy.arg, 1);
             const uint32_t v = dy.kind == 0 ? pos : dy.kind == 1 ? pos + 1 : dy.kind == 2 ? (pos + a) / a : pos / a;
             std::memcpy((dy.side ? s.side_host.data() : prog) + dy.off, &v, 4);
+            if (dy.side) {
+                side_dirty = true;
+            } else {
+                // Patch only the dirty 4-byte word in prog instead of re-uploading all ~160 KB of prog_host.
+                if (!be_->upload(r.ranks[t], s.programs + dy.off, &v, 4, why)) return false;
+            }
         }
-        if (!be_->upload(r.ranks[t], s.programs, s.prog_host.data(), s.prog_host.size() * sizeof(vm::VjVmOpDesc), why) ||
-            (!s.side_host.empty() && !be_->upload(r.ranks[t], s.side_va, s.side_host.data(), s.side_host.size(), why)))
+        if (side_dirty && !s.side_host.empty() &&
+            !be_->upload(r.ranks[t], s.side_va, s.side_host.data(), s.side_host.size(), why))
             return false;
     }
     if (be_->computes() && (r.st[0].x_va || r.st[0].hc_va)) {  // token boundary: the embedding row into $x, zeros into $res, on every rank (replicated)
@@ -1954,23 +2028,26 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         const uint64_t cols = emb_cols_, rb = emb_rb_;
         if (emb_fd_ < 0 || !rb || tok < 0 || uint64_t(tok) >= emb_rows_)
             return (why ? (*why = "embedding row " + std::to_string(tok) + " cannot be located", false) : false);
-        std::vector<uint8_t> raw(rb);
-        std::vector<float> row(cols);
+        r.emb_raw.resize(rb);
+        r.emb_row.resize(cols);
         {
-            const ssize_t got = ::pread(emb_fd_, raw.data(), rb, static_cast<off_t>(emb_off_ + uint64_t(tok) * rb));
-            if (got != static_cast<ssize_t>(rb) || !dec.decode_row_f32(dt, raw.data(), row.data(), cols))
+            const ssize_t got = ::pread(emb_fd_, r.emb_raw.data(), rb, static_cast<off_t>(emb_off_ + uint64_t(tok) * rb));
+            if (got != static_cast<ssize_t>(rb) || !dec.decode_row_f32(dt, r.emb_raw.data(), r.emb_row.data(), cols))
                 return (why ? (*why = "embedding row " + std::to_string(tok) + ": read / decode failed", false) : false);
         }
-        const std::vector<float> zeros(cols, 0.0f);
+        if (r.emb_zeros.size() != cols) r.emb_zeros.assign(cols, 0.0f);
         // gated hyper-connections: $hc = hc identical copies of the embedding row (core/vm_lower_qwen4exp.hpp)
-        std::vector<float> hc;
-        if (r.st[0].hc_va)
-            for (uint32_t c = 0; c < std::max(plan_hc_, 1u); ++c) hc.insert(hc.end(), row.begin(), row.end());
+        if (r.st[0].hc_va) {
+            const uint32_t hc_n = std::max(plan_hc_, 1u);
+            r.emb_hc.resize(size_t(hc_n) * cols);
+            for (uint32_t c = 0; c < hc_n; ++c)
+                std::memcpy(r.emb_hc.data() + size_t(c) * cols, r.emb_row.data(), cols * 4);
+        }
         for (size_t t = 0; t < r.ranks.size(); ++t) {
-            if (r.st[t].x_va && (!be_->upload(r.ranks[t], r.st[t].x_va, row.data(), cols * 4, why) ||
-                                 (r.st[t].res_va && !be_->upload(r.ranks[t], r.st[t].res_va, zeros.data(), cols * 4, why))))
+            if (r.st[t].x_va && (!be_->upload(r.ranks[t], r.st[t].x_va, r.emb_row.data(), cols * 4, why) ||
+                                 (r.st[t].res_va && !be_->upload(r.ranks[t], r.st[t].res_va, r.emb_zeros.data(), cols * 4, why))))
                 return false;
-            if (r.st[t].hc_va && !be_->upload(r.ranks[t], r.st[t].hc_va, hc.data(), hc.size() * 4, why)) return false;
+            if (r.st[t].hc_va && !be_->upload(r.ranks[t], r.st[t].hc_va, r.emb_hc.data(), r.emb_hc.size() * 4, why)) return false;
         }
     }
     for (size_t t = 0; t < r.ranks.size(); ++t) {
@@ -1980,9 +2057,12 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         in.position = pos;
         in.next = -1;
         if (!be_->upload(r.ranks[t], st.io, &in, sizeof in, why)) return false;
-        if (st.bar) {  // every grid barrier slot back to counter 0 / sense 0
-            const std::vector<uint8_t> z(st.bar_bytes, 0);
-            if (!be_->upload(r.ranks[t], st.bar, z.data(), z.size(), why)) return false;
+        if (st.bar && be_->computes()) {
+            // Alternate barrier sense (1 <-> 2) in kernarg cache_policy low 2 bits -> 0 B per-token bar zeroing upload!
+            st.bar_sense = (st.bar_sense == 1u) ? 2u : 1u;
+            const uint32_t cp = (opt_.cache_policy & ~3u) | st.bar_sense;
+            for (size_t li = 0; li < st.launches.size(); ++li)
+                std::memcpy(st.kernarg_host.data() + li * kKernargBytes + 12, &cp, 4);
         }
         if (!st.ar_host.empty()) {  // AllReduce i of this token gets epoch base + i: unique, increasing, never 0
             for (size_t i = 0; i < st.ar_host.size(); ++i) {
@@ -2098,12 +2178,16 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             *next = -1;
             return true;
         }
-        std::vector<float> lg(r.st[0].logits_n);
-        if (!be_->download(r.ranks[0], lg.data(), r.st[0].logits_va, lg.size() * 4, why)) return false;
-        size_t best = 0;
-        for (size_t i = 1; i < lg.size(); ++i)
-            if (lg[i] > lg[best]) best = i;  // ties -> the lower id (llama.cpp greedy)
-        *next = static_cast<int32_t>(best);
+        if (r.st[0].has_device_argmax && io.next >= 0) {
+            *next = io.next;
+        } else {
+            std::vector<float> lg(r.st[0].logits_n);
+            if (!be_->download(r.ranks[0], lg.data(), r.st[0].logits_va, lg.size() * 4, why)) return false;
+            size_t best = 0;
+            for (size_t i = 1; i < lg.size(); ++i)
+                if (lg[i] > lg[best]) best = i;  // ties -> the lower id (llama.cpp greedy)
+            *next = static_cast<int32_t>(best);
+        }
         if (std::getenv("VJ_VM_PROFILE") && pos <= 2) {
             const auto t_end = clk::now();
             const double prep = std::chrono::duration<double, std::milli>(t_gpu0 - t_step0).count();
