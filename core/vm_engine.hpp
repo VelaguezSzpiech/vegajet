@@ -152,6 +152,7 @@ struct RankState {
     // start from the same state as a fresh process). KV / recurrent state join this list when they are allocated.
     std::vector<std::pair<uint64_t, uint64_t>> seq_regions;        // (va, bytes)
     std::vector<std::pair<uint64_t, uint64_t>> recurrent_regions;  // GDN / PLE recurrent state only (LumoTree rollback)
+    std::vector<uint64_t> recurrent_snap_vas;                      // on-GPU HBM2 snapshot buffers (0 B PCIe bounce)
     struct BatchKernels {
         uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;
         uint64_t gemm_q8_lds = 0, gemm_w4a8_lds = 0;
@@ -159,7 +160,7 @@ struct RankState {
         uint64_t quant_batch = 0, batch_rms_q8 = 0, batch_gdn = 0, batch_fa2 = 0;
         uint64_t ar_res_rms_q8 = 0, qk_rope = 0, kv_store = 0, router_topk = 0;
         uint64_t moe_q8 = 0, moe_q4 = 0, act_mul_q8 = 0, moe_combine = 0, hc_ops = 0, batch_ar = 0, batch_argmax = 0;
-        uint64_t ple_gate = 0, ple_conv = 0, mtp_fuse = 0;
+        uint64_t ple_gate = 0, ple_conv = 0, mtp_fuse = 0, memcpy_u32 = 0;
         bool ready() const {
             return gemm_q8 && gemm_q4 && gemm_w4a8 && gemm_f32 && quant_batch && batch_rms_q8 && batch_gdn &&
                    batch_fa2 && ar_res_rms_q8 && qk_rope && kv_store && router_topk && moe_q8 && moe_q4 &&

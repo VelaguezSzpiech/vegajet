@@ -1856,6 +1856,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_batch_ple_gate_kernel", &s.batch_k.ple_gate);
             try_k("vj_vm_batch_ple_conv_kernel", &s.batch_k.ple_conv);
             try_k("vj_vm_mtp_fuse_kernel", &s.batch_k.mtp_fuse);
+            try_k("kfd_memcpy_u32", &s.batch_k.memcpy_u32);
             // Determine body op range (exclude final head launch where layer < 0) and batch eligibility.
             uint32_t body_end = static_cast<uint32_t>(s.prog_host.size());
             if (!plan_.launches.empty() && plan_.launches.back().layer < 0 && range.size() == plan_.launches.size())
@@ -1894,6 +1895,18 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         s.batch_ar_va = bar;
                         s.batch_toks_va = btok;
                         s.batch_eligible = true;
+                        // Allocate on-GPU HBM2 LumoTree snapshot buffers for recurrent regions (0 B PCIe bounce).
+                        if (s.batch_k.memcpy_u32 && !s.recurrent_regions.empty()) {
+                            s.recurrent_snap_vas.reserve(s.recurrent_regions.size());
+                            bool snap_ok = true;
+                            for (const auto& [rva, rbytes] : s.recurrent_regions) {
+                                (void)rva;
+                                const uint64_t sva = a.alloc(rbytes, kAlign, kfd::Tier::COLD);
+                                if (!sva) { snap_ok = false; break; }
+                                s.recurrent_snap_vas.push_back(sva);
+                            }
+                            if (!snap_ok) s.recurrent_snap_vas.clear();
+                        }
                     }
                 }
             }
@@ -2786,6 +2799,34 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
 }
 
 bool VmEngine::snapshot_recurrent(Replica& r, std::vector<std::vector<std::vector<uint8_t>>>* snap, std::string* why) {
+    bool gpu_ok = be_->computes() && !r.st.empty();
+    for (size_t t = 0; gpu_ok && t < r.ranks.size(); ++t)
+        if (!r.st[t].batch_k.memcpy_u32 || r.st[t].recurrent_snap_vas.size() != r.st[t].recurrent_regions.size())
+            gpu_ok = false;
+    if (gpu_ok) {
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            const auto& regs = r.st[t].recurrent_regions;
+            const auto& snaps = r.st[t].recurrent_snap_vas;
+            std::vector<BatchDispatch> ds;
+            ds.reserve(regs.size());
+            for (size_t j = 0; j < regs.size(); ++j) {
+                const uint64_t n_u32 = regs[j].second / 4ull;
+                if (!n_u32) continue;
+                BatchDispatch bd{};
+                bd.kernel_object = r.st[t].batch_k.memcpy_u32;
+                bd.grid_x = static_cast<uint32_t>((n_u32 + 255ull) / 256ull) * 256u;
+                std::memcpy(bd.kernarg + 0, &snaps[j], 8);
+                std::memcpy(bd.kernarg + 8, &regs[j].first, 8);
+                std::memcpy(bd.kernarg + 16, &n_u32, 8);
+                bd.kernarg_bytes = 24;
+                ds.push_back(bd);
+            }
+            if (!ds.empty() && !be_->submit_batch_dispatches(r.ranks[t], ds, why)) return false;
+        }
+        for (size_t t = 0; t < r.ranks.size(); ++t)
+            if (!r.st[t].recurrent_regions.empty() && !be_->wait(r.ranks[t], why)) return false;
+        return true;
+    }
     snap->assign(r.ranks.size(), {});
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         const auto& regs = r.st[t].recurrent_regions;
@@ -2801,6 +2842,34 @@ bool VmEngine::snapshot_recurrent(Replica& r, std::vector<std::vector<std::vecto
 
 bool VmEngine::restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap,
                                  std::string* why) {
+    bool gpu_ok = be_->computes() && !r.st.empty();
+    for (size_t t = 0; gpu_ok && t < r.ranks.size(); ++t)
+        if (!r.st[t].batch_k.memcpy_u32 || r.st[t].recurrent_snap_vas.size() != r.st[t].recurrent_regions.size())
+            gpu_ok = false;
+    if (gpu_ok) {
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            const auto& regs = r.st[t].recurrent_regions;
+            const auto& snaps = r.st[t].recurrent_snap_vas;
+            std::vector<BatchDispatch> ds;
+            ds.reserve(regs.size());
+            for (size_t j = 0; j < regs.size(); ++j) {
+                const uint64_t n_u32 = regs[j].second / 4ull;
+                if (!n_u32) continue;
+                BatchDispatch bd{};
+                bd.kernel_object = r.st[t].batch_k.memcpy_u32;
+                bd.grid_x = static_cast<uint32_t>((n_u32 + 255ull) / 256ull) * 256u;
+                std::memcpy(bd.kernarg + 0, &regs[j].first, 8);
+                std::memcpy(bd.kernarg + 8, &snaps[j], 8);
+                std::memcpy(bd.kernarg + 16, &n_u32, 8);
+                bd.kernarg_bytes = 24;
+                ds.push_back(bd);
+            }
+            if (!ds.empty() && !be_->submit_batch_dispatches(r.ranks[t], ds, why)) return false;
+        }
+        for (size_t t = 0; t < r.ranks.size(); ++t)
+            if (!r.st[t].recurrent_regions.empty() && !be_->wait(r.ranks[t], why)) return false;
+        return true;
+    }
     for (size_t t = 0; t < r.ranks.size() && t < snap.size(); ++t) {
         const auto& regs = r.st[t].recurrent_regions;
         for (size_t j = 0; j < regs.size() && j < snap[t].size(); ++j) {
@@ -2985,7 +3054,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             } else if (op.opcode == vm::GemvQ8Dp4a) {
                 if (op.flags & vm::ExpertIndexed) {
                     const auto& e = s.expert_descs_host.at(op.ptr3);
-                    const bool dedup = (M >= 2u && e.experts > 0u);
+                    const bool dedup = (M >= 16u && e.experts > 0u);
                     bd.kernel_object = bk.moe_q8;
                     bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
                     bd.grid_y = dedup ? e.experts : (M * e.k);
@@ -3022,7 +3091,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 const uint32_t xd_mul = (act4 && (op.flags & vm::Sub4Activation)) ? 2u : 1u;
                 if (op.flags & vm::ExpertIndexed) {
                     const auto& e = s.expert_descs_host.at(op.ptr3);
-                    const bool dedup = (M >= 2u && act4 && e.experts > 0u);
+                    const bool dedup = (M >= 16u && act4 && e.experts > 0u);
                     bd.kernel_object = bk.moe_q4;
                     bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
                     bd.grid_y = dedup ? e.experts : (M * e.k);
@@ -3487,7 +3556,7 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
         } else if (op.opcode == vm::GemvQ8Dp4a) {
             if (op.flags & vm::ExpertIndexed) {
                 const auto& e = s.expert_descs_host.at(op.ptr3);
-                const bool dedup = (M >= 2u && e.experts > 0u);
+                const bool dedup = (M >= 16u && e.experts > 0u);
                 bd.kernel_object = bk.moe_q8;
                 bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
                 bd.grid_y = dedup ? e.experts : (M * e.k);
@@ -3523,7 +3592,7 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
             const uint32_t xd_mul = (act4 && (op.flags & vm::Sub4Activation)) ? 2u : 1u;
             if (op.flags & vm::ExpertIndexed) {
                 const auto& e = s.expert_descs_host.at(op.ptr3);
-                const bool dedup = (M >= 2u && act4 && e.experts > 0u);
+                const bool dedup = (M >= 16u && act4 && e.experts > 0u);
                 bd.kernel_object = bk.moe_q4;
                 bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
                 bd.grid_y = dedup ? e.experts : (M * e.k);
