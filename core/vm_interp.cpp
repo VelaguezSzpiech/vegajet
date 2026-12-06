@@ -160,6 +160,7 @@ const char* opcode_name(uint32_t opcode) {
         case vm::PleGate: return "PleGate";
         case vm::PleConv: return "PleConv";
         case vm::GemvIqPacked: return "GemvIqPacked";
+        case vm::IqActRound: return "IqActRound";
         case vm::ArTile: return "ArTile";
         case vm::KPoolGate: return "KPoolGate";
         case vm::EngramRows: return "EngramRows";
@@ -563,6 +564,28 @@ bool gemv_iq_packed(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     return true;
 }
 
+// IqActRound (vj_vm_iq_act): x rounded per aux0-block as ggml's CPU vec_dot sees it (vmmath::iq_act_value): the
+// block's maximum -- for Q8_K (256) the signed value of largest |x|, first index on ties -- then every element.
+bool iq_act_round(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
+    if (!op.rows || !op.cols) return true;
+    const uint32_t qb = op.aux0;
+    if ((qb != 32 && qb != 256) || op.cols % qb) {
+        if (why) *why = "IqActRound: block " + std::to_string(qb) + " over " + std::to_string(op.cols) + " columns";
+        return false;
+    }
+    const uint64_t n = uint64_t(op.rows) * op.cols;
+    const float* x = mem.ptr<float>(op.ptr0, n);
+    float* y = mem.ptr<float>(op.ptr1, n);
+    const uint32_t type = qb == 32 ? 20u : 18u;
+    for (uint64_t b = 0; b < n / qb; ++b) {
+        float amax = 0.0f, m = 0.0f;
+        for (uint32_t i = 0; i < qb; ++i)
+            if (std::fabs(x[b * qb + i]) > amax) amax = std::fabs(x[b * qb + i]), m = x[b * qb + i];
+        for (uint32_t i = 0; i < qb; ++i) y[b * qb + i] = vmm::iq_act_value(type, x[b * qb + i], m);
+    }
+    return true;
+}
+
 // MoeExpertCombine (moe_combine): ptr0 expert outputs [rows,aux0,cols], ptr2 weights [rows,aux0], ptr3 out
 // [rows,cols]; ptr1 is already-gathered ids and unused.
 bool moe_combine(Memory& mem, const vm::VjVmOpDesc& op) {
@@ -803,7 +826,7 @@ constexpr uint32_t kImplementedOpcodes[] = {
     vm::ArResRmsQ8,     vm::GemvQ4A8,      vm::GemvQ8Dp4a,     vm::QkNormRopeKv,  vm::FlashDecodeGqa,
     vm::GridBarrier,    vm::GemvQ4Dot8,    vm::MoeRouterTopK,  vm::ActMulQ8,      vm::MoeExpertCombine,
     vm::RmsF32,         vm::PagedKvStore,  vm::ResidualAddF32, vm::QuantizeF32,   vm::GemvF32,
-    vm::ActMulF32,      vm::ConvertF32ToF16, vm::GemvQ3Dot8,   vm::GemvQ2Dot8,    vm::GatedNorm,     vm::GemvIqPacked,
+    vm::ActMulF32,      vm::ConvertF32ToF16, vm::GemvQ3Dot8,   vm::GemvQ2Dot8,    vm::GatedNorm,     vm::GemvIqPacked,      vm::IqActRound,
     // qwen4exp family (core/vm_interp_qwen4exp.cpp): hyper-connections, gated delta net, PLE
     vm::HcNorm,         vm::HcActScale,    vm::HcReduce,       vm::HcPost,        vm::GdnConv,
     vm::GdnDelta,       vm::GatedDelta,    vm::PleGate,        vm::PleConv,
@@ -835,6 +858,7 @@ bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
         case vm::ConvertF32ToF16: return element_f32(mem, op);
         case vm::GemvF32: return gemv_f32(mem, op);
         case vm::GemvIqPacked: return gemv_iq_packed(mem, op, why);
+        case vm::IqActRound: return iq_act_round(mem, op, why);
         case vm::MoeExpertCombine: return moe_combine(mem, op);
         case vm::ArResRmsQ8: return ar_res_rms_q8(mem, op);
         case vm::ActMulQ8: return act_mul_q8(mem, op);

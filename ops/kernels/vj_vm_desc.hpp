@@ -15,7 +15,9 @@ enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,Fla
                      HcNorm=24,HcActScale=25,HcReduce=26,HcPost=27,GdnConv=28,GdnDelta=29,GatedNorm=30,MlaAbsorb=31,
                      IndexerScore=32,IndexerTopK=33,KPool=34,PleGate=35,PleConv=36,GemvIqPacked=37,ArTile=38,
                      // hy_v4_flash (ops/kernels/vj_vm_engram.hpp)
-                     KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42 };
+                     KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42,
+                     // routed IQ experts (ops/kernels/vj_vm_moe_iq.hip)
+                     IqActRound=43 };
 enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
                  HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12,
                  SigmoidRouter=1u<<13,RouterNorm=1u<<14,
@@ -209,6 +211,9 @@ static_assert(sizeof(IndexerDesc)==104 && offsetof(IndexerDesc,heads)==64 && off
 // GemvIqPacked: ptr0 -> IqGemvDesc. y[r] = sum_k w[r][k] x[k] with w decoded from the VJ_IQ_PACKED planes of GGML
 //   type `type` (16 IQ2_XXS, 18 IQ3_XXS, 20 IQ4_NL, 22 IQ2_S, 23 IQ4_XS, 42 Q2_0); any other type sets status.
 struct IqGemvDesc { uint64_t scale_plane,sign_plane,index_plane,x,y; uint32_t rows,cols,type,reserved; };
+// IqActRound (vj_vm_iq_act): ptr0 x FP32 [rows, cols], ptr1 out FP32 [rows, cols]; aux0 = the block (32: Q8_0 rule, 256:
+//   Q8_K rule) of ggml's CPU vec_dot_type for the IQ weight that reads `out` (vmmath::iq_act_value): out is x exactly as
+//   llama.cpp's dot product sees it, so the routed IQ experts reproduce its activation rounding. cols % aux0 == 0.
 static_assert(sizeof(IqGemvDesc)==56 && offsetof(IqGemvDesc,rows)==40,"IQ GEMV descriptor ABI");
 // ArTile: ptr0 -> vegajet::vmar::ArTileDesc (ops/kernels/vj_vm_ar.hpp): tile-pipelined push-only AllReduce of an
 //   FP32 partial over peer BAR mappings, reduced in card order; a timed-out peer sets status bit 1.

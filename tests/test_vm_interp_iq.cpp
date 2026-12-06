@@ -161,9 +161,54 @@ void run_type(uint32_t type) {
     }
 }
 
+// IqActRound against independent transcriptions of ggml's activation quantizers: quantize_row_q8_K_ref (blocks of
+// 256, iscale = -127 / signed max, nearest_int = round half to even, MIN 127, d = 1 / iscale) and the Q8_0 rule the
+// VM's own activations use (blocks of 32, amax / 127).
+void run_act() {
+    const uint32_t rows = 3, cols = 512;
+    std::vector<float> x(size_t(rows) * cols);
+    for (size_t i = 0; i < x.size(); ++i) x[i] = 0.013f * float(int(i * 7919 % 2003) - 1001) * (i % 97 == 0 ? 9.0f : 1.0f);
+    x[300] = 50.0f;
+    x[301] = -50.0f;  // a +-|max| tie: the first index (300, positive) sets the Q8_K sign
+    for (uint32_t qb : {32u, 256u}) {
+        Arena A;
+        vm::VjVmOpDesc op{};
+        op.opcode = vm::IqActRound;
+        op.ptr0 = A.put(x.data(), x.size() * 4);
+        op.ptr1 = A.zeros(x.size() * 4);
+        op.rows = rows;
+        op.cols = cols;
+        op.aux0 = qb;
+        std::string why;
+        const bool ok = vmi::run_op(A.mem, op, &why);
+        const float* y = A.mem.ptr<float>(op.ptr1, x.size());
+        size_t bad = 0;
+        for (size_t b = 0; b < x.size() / qb; ++b) {
+            const float* xb = x.data() + b * qb;
+            float amax = 0, mx = 0;
+            for (uint32_t j = 0; j < qb; ++j)
+                if (std::fabs(xb[j]) > amax) amax = std::fabs(xb[j]), mx = xb[j];
+            for (uint32_t j = 0; j < qb; ++j) {
+                float want;
+                if (qb == 32) {
+                    const float d = amax / 127.0f;
+                    want = amax > 0 ? float(std::max(-127, std::min(127, int(std::nearbyint(xb[j] * (127.0f / amax)))))) * d : 0.0f;
+                } else {
+                    const float iscale = -127.0f / mx;
+                    want = mx != 0 ? float(std::min(127, int(std::nearbyint(iscale * xb[j])))) * (1.0f / iscale) : 0.0f;
+                }
+                bad += y[b * qb + j] != want;
+            }
+        }
+        check(ok && bad == 0, std::string("IqActRound ") + (qb == 32 ? "Q8_0 (32)" : "Q8_K (256)") + " equals the ggml rule",
+              why + " " + std::to_string(bad) + " differing values");
+    }
+}
+
 }  // namespace
 
 int main() {
+    run_act();
     for (uint32_t t : {16u, 18u, 20u, 22u, 23u, 42u}) run_type(t);
     if (g_fail) {
         std::printf("test_vm_interp_iq: %d check(s) FAILED\n", g_fail);

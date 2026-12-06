@@ -273,3 +273,4 @@ vj_vm_moe_iq_20 stream
 vj_vm_moe_iq_22 stream 64
 vj_vm_moe_iq_23 stream 52
 vj_vm_moe_iq_42 stream
+vj_vm_iq_act stream

@@ -80,6 +80,41 @@ __device__ void moe_iq(const VjVmOpDesc* program, uint32_t num_ops, uint32_t* st
 // Waves per SIMD: 5 (the 48-VGPR stream class) where the decoder fits; the IQ2_XXS / IQ3_XXS / IQ2_S / IQ4_XS
 // decoders spill to scratch at 48 VGPRs, so they run at 4 (64 VGPRs, 0 B scratch) under a ratchet waiver in
 // ops/kernels/hsaco_gates.txt until a hand-tuned decoder fits the class.
+// IqActRound: one wave per activation block -- the block's maximum (signed, first index on ties, for Q8_K), then
+// every element rounded by vmmath::iq_act_value. A launch of its own ahead of the GEMV that reads the result.
+extern "C" __global__ __launch_bounds__(kThreads, 5) void vj_vm_iq_act(const VjVmOpDesc* __restrict__ program,
+                                                                        uint32_t num_ops, uint32_t cache_policy,
+                                                                        uint32_t* __restrict__ status) {
+    (void)cache_policy;
+    const uint32_t tid = threadIdx.x, lane = tid & 63u;
+    if (num_ops != 1) { refuse(status, tid); return; }
+    const VjVmOpDesc& op = program[0];
+    const uint32_t QB = op.aux0;
+    if (op.opcode != IqActRound || (QB != 32u && QB != 256u) || (op.cols % QB) != 0u) { refuse(status, tid); return; }
+    const uint32_t type = QB == 32u ? 20u : 18u;  // the rule: Q8_0 (IQ4_NL / Q2_0) or Q8_K (the 256-element IQ types)
+    const auto* x = reinterpret_cast<const float*>(op.ptr0);
+    auto* out = reinterpret_cast<float*>(op.ptr1);
+    const uint64_t blocks = uint64_t(op.rows) * (op.cols / QB);
+    const uint32_t wave = __builtin_amdgcn_readfirstlane(tid >> 6);
+    for (uint64_t b = uint64_t(blockIdx.x) * 4u + wave; b < blocks; b += uint64_t(gridDim.x) * 4u) {
+        const float* xb = x + b * QB;
+        float ba = -1.0f, bv = 0.0f;
+        uint32_t bi = 0;
+        for (uint32_t i = lane; i < QB; i += 64u) {
+            const float a = fabsf(xb[i]);
+            if (a > ba) ba = a, bi = i, bv = xb[i];
+        }
+        if (QB == 32u && lane >= 32u) ba = -1.0f;  // a 32-block: the upper half holds no element
+#pragma unroll
+        for (uint32_t o = 32u; o > 0u; o >>= 1) {
+            const float oa = __shfl_xor(ba, o, 64), ov = __shfl_xor(bv, o, 64);
+            const uint32_t oi = __shfl_xor(bi, o, 64);
+            if (oa > ba || (oa == ba && oi < bi)) ba = oa, bi = oi, bv = ov;
+        }
+        for (uint32_t i = lane; i < QB; i += 64u) out[b * QB + i] = vmm::iq_act_value(type, xb[i], bv);
+    }
+}
+
 #define VJ_MOE_IQ_KERNEL(T, WAVES)                                                                                   \
     extern "C" __global__ __launch_bounds__(kThreads, WAVES) void vj_vm_moe_iq_##T(                                  \
         const VjVmOpDesc* __restrict__ program, uint32_t num_ops, uint32_t cache_policy, uint32_t* __restrict__ status) { \
