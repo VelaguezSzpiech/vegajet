@@ -533,11 +533,12 @@ void hy4(const vegajet::hw::Profile& prof) {
         placement("hy4", *ex, want.table, prof);
         const auto plan = vegajet::vmplan::build_token_plan(d, ex->formats().expert);
         // annotated (core/vm_lower_hy4.hpp): Engram 4 + MLA 42 + dense FFN 1 + 41 latent-MoE layers x 9 (router, shared,
-        // MoeIq gate / up, clamped SwiGLU, MoeIq down, combine + up, shared add, post) + head 1 = 417; the kpool
-        // indexer is replaced by the context bound (2047 tokens). Over the 2.5 x L super-kernel budget: launch fusion
-        // is a speed lever, correctness first.
-        check(plan.complete() && plan.dispatches() == 4 + 42 + 1 + 41 * 9 + 1 && plan.max_ctx == 2047,
-              "hy4: every op planned, 417 launches per token, context bound 2047", plan.summary());
+        // MoeIq gate / up, clamped SwiGLU, MoeIq down, combine + up, shared add, post) + head 1 = 417, plus the two
+        // hc_pre sites per layer split around their FP32 hc_*_fn GEMV (an HcNorm launch + a GemvF32 Aux launch each:
+        // +4 x 42) and the head's (+2) = 587. The kpool indexer is replaced by the context bound (2047 tokens). Over the
+        // 2.5 x L super-kernel budget: launch fusion is a speed lever, correctness first.
+        check(plan.complete() && plan.dispatches() == 4 + 42 + 1 + 41 * 9 + 1 + 4 * 42 + 2 && plan.max_ctx == 2047,
+              "hy4: every op planned, 587 launches per token, context bound 2047", plan.summary());
         std::printf("  hy4 VM plan: %s\n", plan.summary().c_str());
     }
     // Per-head MLA matrices: with room on one card, the dense footprint is every head of every attn_k_b / attn_v_b.
@@ -908,7 +909,7 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
         for (uint32_t t = 0; t < tp; ++t) {
             const auto& st = rep.st[t];
             bool inside = true, bound = true, exact = true;
-            uint32_t gemvs = 0, checked = 0;
+            uint32_t gemvs = 0, checked = 0, f32_checked = 0;
             for (const auto& wr : st.weights)  // host tables (va 0) and empty TP row slices upload nothing
                 inside = inside && (wr.va == 0 || wr.image_bytes <= wr.bytes);
             uint64_t uploaded_tensors = 0;
@@ -937,6 +938,24 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                 // MLA rotary rows are reordered at load (core/vm_lower_hy4.hpp): their bytes are a permutation of the image
                 const bool reordered = hit->name.find(".attn_q_b.") != std::string::npos ||
                                        hit->name.find(".attn_kv_a_mqa.") != std::string::npos;
+                // A GemvF32 operand over an F32 tensor is uploaded as the file's own FP32 rows (no repack): compare
+                // the device bytes with the payload read straight from the GGUF.
+                if (d.opcode == vegajet::vm::GemvF32 && !row_vec && hit->image_bytes == hit->rows * hit->cols * 4) {
+                    const auto* gi = ref.find(hit->name);
+                    std::string fpath;
+                    uint64_t foff = 0;
+                    if (gi && gi->type == 0 && ref.locate(hit->name, &fpath, &foff)) {  // GGML_TYPE_F32
+                        const size_t n = std::min<size_t>(hit->image_bytes, vegajet::vmengine::kStagingChunk);
+                        std::vector<uint8_t> want(n), dev(n);
+                        std::ifstream fin(fpath, std::ios::binary);
+                        fin.seekg(static_cast<std::streamoff>(foff));
+                        fin.read(reinterpret_cast<char*>(want.data()), static_cast<std::streamsize>(n));
+                        exact = exact && fin.good() && be->read(rep.ranks[t], hit->va, dev.data(), n) &&
+                                std::memcmp(dev.data(), want.data(), n) == 0;
+                        ++f32_checked;
+                    }
+                    continue;
+                }
                 if (checked < 3 && !reordered) {  // device bytes == an independently built image of this rank's rows
                     const auto* gi = ref.find(hit->name);
                     uint64_t rows_all = 1;
@@ -965,7 +984,8 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
             check(st.uploaded_bytes > 0 && st.upload_chunks >= uploaded_tensors && uploaded_tensors > 0 && inside,
                   "every tensor's device image is uploaded inside its allocation", tag);
             check(gemvs > 0 && bound, "every GEMV descriptor points at an uploaded tensor's planes", tag);
-            check(checked > 0 && exact, "uploaded device bytes equal an independently repacked image", tag);
+            check(checked > 0 && exact, "uploaded device bytes equal an independently repacked image",
+                  std::string(tag) + " (" + std::to_string(checked) + " repacked, " + std::to_string(f32_checked) + " FP32 from the file)");
         }
     }
     std::vector<uint64_t> db0;
@@ -1270,7 +1290,7 @@ void hy4_meta(vjtest::GgufWriter& w) {
     w.kv_bool(a + "attention.indexer.kpool_select_tail", true);
     w.kv_u32(a + "expert_count", 8);
     w.kv_u32(a + "expert_used_count", 2);
-    w.kv_u32(a + "expert_feed_forward_length", 32);
+    w.kv_u32(a + "expert_feed_forward_length", 96);  // 3 x 32-row units: every rank of TP=2 / 3 holds one
     w.kv_u32(a + "expert_latent_length", 32);
     w.kv_u32(a + "expert_shared_count", 1);
     w.kv_u32(a + "leading_dense_block_count", 1);

@@ -47,14 +47,18 @@ std::string rows(const std::string& role, uint64_t a, uint64_t b) {
 }
 
 // iHC pre-mix (build_hc_pre): flat RMS of the hc x d streams, the 2 hc mixes (pre | post), mixed = sum_c x_c pre_c.
-// p = value prefix, t = tensor prefix ("hc_attn_" / "hc_ffn_" / "/output_hc_"); the HcReduce role names the prefix
-// whose base / scale vectors it reads.
-void hc_pre(B& b, const std::string& p, const std::string& t) {
-    b.phase({{vm::HcNorm, "", p + "n<$hc"}});
-    b.phase({{vm::QuantizeF32, "", p + "nq," + p + "ns<" + p + "n"}});
-    b.phase({{vm::GemvQ8Dp4a, t + "fn.weight", p + "mx<" + p + "nq," + p + "ns"}});
-    b.phase({{vm::HcReduce, t, p + "c<$hc," + p + "mx"}});
+// hc_pre in three steps (p = value prefix, t = tensor prefix "hc_attn_" / "hc_ffn_" / "/output_hc_"; the HcReduce role
+// names the prefix whose base / scale vectors it reads). hc_*_fn are FP32 on disk and llama.cpp multiplies them in
+// FP32: an 8-bit image (weights and activations) perturbs every layer's mixing weights, so the GEMV is GemvF32, which
+// only the one-op Aux kernel runs. HcNorm ends a block launch, the GemvF32 is its own Aux launch, HcReduce starts the
+// next block launch.
+void hc_norm(B& b, const std::string& p) { b.phase({{vm::HcNorm, "", p + "n<$hc"}}); }
+B hc_fn(int32_t li, const std::string& p, const std::string& t) {
+    B g(Kernel::Aux, li);
+    g.phase({{vm::GemvF32, t + "fn.weight", p + "mx<" + p + "n"}});
+    return g;
 }
+void hc_reduce(B& b, const std::string& p, const std::string& t) { b.phase({{vm::HcReduce, t, p + "c<$hc," + p + "mx"}}); }
 
 }  // namespace
 
@@ -133,8 +137,14 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         }
 
         // ---- attention block (build_attention, absorbed MLA, MQA over one latent row) + HC post + FFN-site pre
+        {
+            B an(Kernel::Mla, li);
+            hc_norm(an, "a");
+            push(an);
+            push(hc_fn(li, "a", "hc_attn_"));
+        }
         B a(Kernel::Mla, li);
-        hc_pre(a, "a", "hc_attn_");
+        hc_reduce(a, "a", "hc_attn_");
         a.phase({{vm::RmsF32, "attn_norm.weight", "ar<ac"}});
         a.phase({{vm::QuantizeF32, "", "arq,ars<ar"}});
         a.phase({{vm::GemvQ8Dp4a, "attn_q_a.weight", "qr<arq,ars"},
@@ -155,10 +165,16 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         a.phase({{vm::GemvQ8Dp4a, "attn_output.weight", "mo<oq,os"}});
         a.phase({{vm::RmsF32, "post_attention_norm.weight", "mon<mo"}});
         a.phase({{vm::HcPost, "hc_attn_", "$hc<mon,amx,$hc"}});
-        hc_pre(a, "f", "hc_ffn_");
-        a.phase({{vm::RmsF32, "ffn_norm.weight", "fr<fc"}});
-        a.phase({{vm::QuantizeF32, "", "frq,frs<fr"}});
+        hc_norm(a, "f");
         push(a);
+        push(hc_fn(li, "f", "hc_ffn_"));
+        {
+            B fpre(Kernel::Ffn, li);
+            hc_reduce(fpre, "f", "hc_ffn_");
+            fpre.phase({{vm::RmsF32, "ffn_norm.weight", "fr<fc"}});
+            fpre.phase({{vm::QuantizeF32, "", "frq,frs<fr"}});
+            push(fpre);
+        }
 
         // ---- FFN: dense (leading layers) or latent MoE (build_latent_moe), sandwich norm, HC post
         if (d.ffn[L] == blueprint::Ffn::Dense) {
@@ -211,6 +227,13 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             fc.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids"}});
         }
         fc.phase({{vm::MoeExpertCombine, "", "lm<ed,wt"}});  // sum_j w_j d_j, latent wide
+        // TP > 1: each rank's combine is a partial sum over its expert-FF slice. Reduce it before the Q8 rounding of
+        // the replicated latent up-projection's input (round(a) + round(b) != round(a + b)), and reduce the shared
+        // expert's K-split partial separately, so every rounding sees the full vector, as TP=1 and llama.cpp do.
+        if (tp > 1) {
+            fc.phase({{vm::ArTile, "", "lm<lm"}});
+            if (shexp) fc.phase({{vm::ArTile, "", "sd<sd"}});
+        }
         fc.phase({{vm::QuantizeF32, "", "lmq,lms<lm"}});
         fc.phase({{vm::GemvQ8Dp4a, "ffn_routed_up.weight", shexp ? "mu<lmq,lms" : "fo<lmq,lms"}});
         push(fc);
@@ -219,16 +242,22 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             ad.phase({{vm::ResidualAddF32, "", "fo<mu,sd"}});
             push(ad);
         }
-        B fp(Kernel::Ffn, li);
-        if (tp > 1) fp.phase({{vm::ArTile, "", "fo<fo"}});
+        B fp(Kernel::Ffn, li);  // fo is complete on every rank (reduced above)
         fp.phase({{vm::RmsF32, "post_ffw_norm.weight", "fon<fo"}});
         fp.phase({{vm::HcPost, "hc_ffn_", "$hc<fon,fmx,$hc"}});
         push(fp);
     }
     {  // head: the hc collapse (pre only), output_norm, LM head
+        // prefix "o": "hc" would alias the "$hc" streams (core/vm_dataflow.cpp strips the '$' when resolving names)
+        {
+            B hn(Kernel::Attn, -1);
+            hc_norm(hn, "o");
+            push(hn);
+            push(hc_fn(-1, "o", "/output_hc_"));
+        }
         B h(Kernel::Attn, -1);
-        hc_pre(h, "h", "/output_hc_");
-        h.phase({{vm::RmsF32, "/output_norm.weight", "hr<hc"}});
+        hc_reduce(h, "o", "/output_hc_");
+        h.phase({{vm::RmsF32, "/output_norm.weight", "hr<oc"}});
         h.phase({{vm::QuantizeF32, "", "hq,hs<hr"}});
         h.phase({{vm::GemvQ8Dp4a, "/output.weight|/token_embd.weight", "!logits<hq,hs"}});
         push(h);

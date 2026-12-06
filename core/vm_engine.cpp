@@ -137,9 +137,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 sctx.attn_out_block = std::max(sctx.attn_out_block, std::max(fi->block_elems, 1u));
     std::set<std::string> f32_roles;  // tensors the plan reads through GemvF32
     for (const auto& l : plan_.launches)
-        for (size_t i = 0; i < l.ops.size(); ++i)
+        for (size_t i = 0; i < l.ops.size(); ++i) {
             if ((l.ops[i] == vm::GemvF32 || l.ops[i] == vm::MlaAbsorb || l.ops[i] == vm::LatentAttention) && !l.roles[i].empty())
                 f32_roles.insert(l.roles[i]);  // GemvF32 operands, and the per-head MLA matrices (FP32 [H][rows][cols])
+            if (l.ops[i] == vm::EngramGate || l.ops[i] == vm::EngramDelta)  // EngramDesc reads these per element
+                for (const char* n : {"engram_kv_b.weight", "engram_gate.weight", "engram_hc_scale.weight"}) f32_roles.insert(n);
+        }
     std::set<std::string> host_tables;
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
@@ -149,7 +152,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             w.push_back(x);
             continue;
         }
-        if (f32_roles.count(t.name.substr(t.name.find('.', 4) + 1)) && t.shape.size() >= 2 && t.name.rfind("blk.", 0) == 0) {
+        const bool f32_blk = t.name.rfind("blk.", 0) == 0 && f32_roles.count(t.name.substr(t.name.find('.', 4) + 1));
+        if ((f32_blk || f32_roles.count("/" + t.name)) && t.shape.size() >= 2) {  // "/name": a global role
             x.f32 = true;  // GemvF32 operand: decoded FP32 rows, every rank holds the whole matrix
             x.cols = t.shape[0];
             x.per = x.rows = std::accumulate(t.shape.begin() + 1, t.shape.end(), uint64_t(1), std::multiplies<uint64_t>());
@@ -244,6 +248,20 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             rec.col0 = x.ksplit.empty() ? 0 : x.ksplit[t].begin;
             rec.row0 = x.split.empty() ? 0 : x.split[t].begin;
             rec.split = static_cast<uint8_t>(x.mode);
+            // The iHC MLA lowering (core/vm_lower_hy4.hpp) has no zero-fill for a rank without a slice: its expert
+            // combine and the replicated latent up-projection would feed stale memory into the AllReduce. Refuse.
+            if (static_cast<int>(x.mode) != 0 && ((!x.split.empty() && x.split[t].size() == 0) || (!x.ksplit.empty() && x.ksplit[t].size() == 0)) &&
+                vmplan::is_ihc_mla_family(ex.description()))
+                return fail("rank " + std::to_string(rank) + " holds no slice of " + x.name + " at TP=" +
+                            std::to_string(tp) + ": its split units cannot cover every rank (choose a TP that "
+                            "gives every rank a unit); " + [&] {
+                                std::string s = "rows/rank";
+                                for (const auto& g : x.split) s += " " + std::to_string(g.size());
+                                s += ", K cols/rank";
+                                for (const auto& g : x.ksplit) s += " " + std::to_string(g.size());
+                                return s + ", shape " + std::to_string(x.rows) + "x" + std::to_string(x.cols) + " x" +
+                                       std::to_string(x.experts);
+                            }());
             rec.hot = it != hot_va.end();
             if (x.host) {  // host-mapped table: no device allocation
                 s.weights.push_back(rec);
@@ -612,7 +630,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     prog.push_back(d);
                     continue;
                 }
-                if (eng_idx >= 0 && is_gemv(op)) {  // engram_kv: normed rows -> kv
+                // engram_kv: normed rows -> kv. The iHC MLA lowering (core/vm_lower_hy4.hpp) quantises the normed rows
+                // and names the GEMV's operands in its dataflow, so the generic binding below serves it there.
+                if (eng_idx >= 0 && is_gemv(op) && !vmplan::is_ihc_mla_family(ex.description())) {
                     d.ptr0 = eng_kv->va;
                     d.ptr3 = eng_kv->scale_va;
                     d.rows = static_cast<uint32_t>(eng_kv->rows);

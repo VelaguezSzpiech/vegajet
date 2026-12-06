@@ -36,7 +36,19 @@ using Shape = std::vector<uint64_t>;
 
 bool need(const GgufFile& f, const char* key, uint32_t& out, std::string* err) {
     uint64_t v = 0;
-    if (!f.get_arch_u64(key, v) || v == 0 || v > UINT32_MAX) {
+    // llama.cpp reads many hparams with get_key_or_arr: a per-layer array whose entries are all equal is that scalar;
+    // differing entries (per-layer widths) are not modelled and refused by name
+    if (!f.get_arch_u64(key, v))
+        if (const GgufValue* a = f.find(f.architecture() + "." + key); a && a->is_array() && !a->arr_num.empty()) {
+            const double first = a->arr_num[0];
+            for (const double x : a->arr_num)
+                if (x != first) {
+                    if (err) *err = f.architecture() + "." + key + " differs per layer (not supported)";
+                    return false;
+                }
+            v = first > 0 ? static_cast<uint64_t>(first) : 0;
+        }
+    if (v == 0 || v > UINT32_MAX) {
         if (err) *err = f.architecture() + "." + key + " missing or invalid";
         return false;
     }
