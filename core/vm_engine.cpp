@@ -272,123 +272,6 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             s.weight_bytes += x.bytes;
             s.weights.push_back(rec);
         }
-        if (opt_.upload_weights) {  // disk rows -> device image -> 4 MiB double-buffered staging -> arena VA
-            if (!streamer) {
-                streamer = std::make_unique<WeightStreamer>();
-                std::string ow;
-                if (!streamer->open(ex.artifact(), &ow)) return fail("weights: " + ow);
-            }
-            for (size_t i = 0; i < w.size(); ++i) {
-                WeightRec& rec = s.weights[i];
-                if (w[i].host) continue;
-                const GgufTensorInfo* gi = streamer->find(rec.name);
-                if (!gi) return fail("weights: " + rec.name + " is not in the artifact");
-                uint64_t rows_all = 1;
-                for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
-                const bool projection = w[i].cols > 1 && !w[i].f32;  // vectors / Other / GemvF32 operands are FP32
-                const auto fmt = ex.tensors()[i].role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense;
-                TensorImage img;
-                std::string iw;
-                if (!projection) {
-                    if (!streamer->image(rec.name, fmt, false, 0, rows_all, &img, &iw)) return fail("weights: " + iw);
-                } else {
-                    const shard::Range r = w[i].split[t];
-                    if (r.size() == 0) continue;  // this rank's row slice is empty (rows < 32 x rank)
-                    // one image per expert slice, concatenated plane by plane, built in parallel and byte-identical to
-                    // the serial per-slice loop (hy4 down_exps TP=3 rank 0: 10.2 s -> 0.87 s): at TP=1 the whole tensor
-                    const bool k = !w[i].ksplit.empty();
-                    if (k && w[i].ksplit[t].size() == 0) continue;  // no input columns on this rank
-                    if (!streamer->image_experts(rec.name, fmt, w[i].experts, w[i].per, r.begin, r.end, &img, &iw, 0,
-                                                 k ? w[i].ksplit[t].begin : 0, k ? w[i].ksplit[t].end : 0))
-                        return fail("weights: " + iw);
-                }
-                // gated q (core/vm_lower_qwen4exp.hpp kGatedQRole): rows [q_h | gate_h] per head -> [all q | all gate],
-                // plane by plane (every plane of a dense image is row-major with a fixed byte count per row)
-                const auto& dd = ex.description().dims;
-                const uint64_t qrows = 2ull * dd.n_q_heads * dd.head_dim;
-                if (plan_.replicate_mixer && projection && w[i].experts == 1 && rec.name.size() > 14 &&
-                    rec.name.compare(rec.name.size() - 14, 14, ".attn_q.weight") == 0 && dd.head_dim &&
-                    w[i].split[t].size() == qrows && rows_all == qrows) {
-                    std::vector<uint8_t> out(img.bytes.size());
-                    for (size_t pl = 0; pl < img.plane_off.size(); ++pl) {
-                        const uint64_t b0 = img.plane_off[pl];
-                        const uint64_t b1 = pl + 1 < img.plane_off.size() ? img.plane_off[pl + 1] : img.bytes.size();
-                        if ((b1 - b0) % qrows) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
-                        const uint64_t rb = (b1 - b0) / qrows, half = qrows / 2, hd = dd.head_dim;
-                        for (uint64_t o = 0; o < qrows; ++o) {
-                            const uint64_t h = (o % half) / hd, j = o % hd;
-                            const uint64_t src = h * 2 * hd + (o < half ? 0 : hd) + j;
-                            std::memcpy(out.data() + b0 + o * rb, img.bytes.data() + b0 + src * rb, rb);
-                        }
-                    }
-                    img.bytes.swap(out);
-                }
-                // MLA rotary rows (core/vm_lower_hy4.hpp): attn_q_b [nope_h | rope_h] per head -> [all nope | all rope] and
-                // adjacent rotary pairs (Dims::rope_interleaved) -> split-half, attn_kv_a_mqa's trailing rope rows likewise,
-                // so every RoPE is split-half and every slice the plan reads is contiguous
-                if (plan_.replicate_mixer && projection && w[i].experts == 1 && dd.qk_rope && dd.kv_lora &&
-                    vmplan::is_ihc_mla_family(ex.description())) {
-                    const auto ends = [&](const char* sfx) {
-                        const size_t n = std::strlen(sfx);
-                        return rec.name.size() > n && rec.name.compare(rec.name.size() - n, n, sfx) == 0;
-                    };
-                    const uint64_t rp = dd.qk_rope, half = rp / 2, np = dd.qk_nope;
-                    const auto pair = [&](uint64_t j) { return dd.rope_interleaved ? (j < half ? 2 * j : 2 * (j - half) + 1) : j; };
-                    std::vector<uint64_t> src;
-                    if (ends(".attn_q_b.weight") && rows_all % (np + rp) == 0 && w[i].split[t].size() == rows_all) {
-                        const uint64_t H = rows_all / (np + rp);
-                        src.resize(rows_all);
-                        for (uint64_t o = 0; o < rows_all; ++o)
-                            src[o] = o < H * np ? (o / np) * (np + rp) + o % np
-                                                : ((o - H * np) / rp) * (np + rp) + np + pair((o - H * np) % rp);
-                    } else if (ends(".attn_kv_a_mqa.weight") && rows_all == dd.kv_lora + rp && dd.rope_interleaved &&
-                               w[i].split[t].size() == rows_all) {
-                        src.resize(rows_all);
-                        for (uint64_t o = 0; o < rows_all; ++o) src[o] = o < dd.kv_lora ? o : dd.kv_lora + pair(o - dd.kv_lora);
-                    }
-                    if (!src.empty()) {
-                        std::vector<uint8_t> out(img.bytes.size());
-                        for (size_t pl = 0; pl < img.plane_off.size(); ++pl) {
-                            const uint64_t b0 = img.plane_off[pl];
-                            const uint64_t b1 = pl + 1 < img.plane_off.size() ? img.plane_off[pl + 1] : img.bytes.size();
-                            if ((b1 - b0) % rows_all) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
-                            const uint64_t rb = (b1 - b0) / rows_all;
-                            for (uint64_t o = 0; o < rows_all; ++o)
-                                std::memcpy(out.data() + b0 + o * rb, img.bytes.data() + b0 + src[o] * rb, rb);
-                        }
-                        img.bytes.swap(out);
-                    }
-                }
-                if (img.bytes.size() > rec.bytes)
-                    return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
-                                std::to_string(rec.bytes) + " B allocation");
-                const uint64_t before = streamer->stats().chunks;
-                if (!streamer->stage(img, [&](uint64_t off, const void* p, size_t n) {
-                        std::string uw;
-                        return be_->upload(rank, rec.va + off, p, n, &uw);
-                    }, &iw))
-                    return fail("weights: " + rec.name + ": " + iw);
-                rec.image_bytes = img.bytes.size();
-                rec.disk_type = gi->type;
-                if (projection && fmt == quant::NativeFormat::VJ_IQ_PACKED && img.plane_off.size() == 3) {
-                    rec.iq = true;
-                    for (size_t p = 0; p < 3; ++p) {
-                        const uint64_t end = p + 1 < 3 ? img.plane_off[p + 1] : img.bytes.size();
-                        rec.iq_plane[p] = rec.va + img.plane_off[p];
-                        rec.iq_stride[p] = (end - img.plane_off[p]) / std::max<uint64_t>(w[i].experts, 1);
-                    }
-                }
-                if (img.plane_off.size() > 1) rec.scale_va = rec.va + img.plane_off[1];
-                if (w[i].experts > 1 && img.plane_off.size() > 1) {
-                    const uint64_t p2 = img.plane_off.size() > 2 ? img.plane_off[2] : img.bytes.size();
-                    rec.experts = w[i].experts;
-                    rec.expert_w_stride = img.plane_off[1] / w[i].experts;
-                    rec.expert_s_stride = (p2 - img.plane_off[1]) / w[i].experts;
-                }
-                s.uploaded_bytes += img.bytes.size();
-                s.upload_chunks += streamer->stats().chunks - before;
-            }
-        }
         // workspace: IO block, activation ping-pong (2 x max(d_model, ff) FP32), AllReduce rx [tp][rows] + flags
         const uint64_t width = std::max<uint64_t>({m.d_model, m.dense_ff, m.moe.expert_ff, 1u});
         s.io = a.alloc(sizeof(IoBlock), kAlign, kfd::Tier::HOT);
@@ -417,6 +300,176 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         IoBlock io;
         std::string uw;
         if (!be_->upload(rank, s.io, &io, sizeof io, &uw)) return fail(uw);
+    }
+    // weights, tensor-major: each tensor is read from disk once (one large sequential read, WeightStreamer::preload)
+    // and every rank's slice is cut from that copy, instead of each rank re-reading its third of every expert in small
+    // reads, rank after rank (hy4 TP=3: 0.4 GB/s, ~220 s). VJ_ATTACH_PROFILE prints the phases per rank.
+    {
+        using clk = std::chrono::steady_clock;
+        const auto secs = [](clk::time_point a, clk::time_point b) { return std::chrono::duration<double>(b - a).count(); };
+        static const bool profile = std::getenv("VJ_ATTACH_PROFILE") != nullptr;
+        struct Prof {
+            double image_s = 0, reorder_s = 0, stage_s = 0;
+            std::vector<std::pair<double, std::string>> slow;
+        };
+        std::vector<Prof> prof(tp);
+        double read_s = 0;
+        const auto t_up0 = clk::now();
+        if (opt_.upload_weights) {  // disk -> host copy -> per-rank device image -> 4 MiB staging -> arena VA
+            if (!streamer) {
+                streamer = std::make_unique<WeightStreamer>();
+                std::string ow;
+                if (!streamer->open(ex.artifact(), &ow)) return fail("weights: " + ow);
+            }
+            for (size_t i = 0; i < w.size(); ++i) {
+                if (w[i].host) continue;
+                {
+                    const auto t_rd = clk::now();
+                    std::string pw;
+                    if (!streamer->preload(w[i].name, &pw)) return fail("weights: " + pw);
+                    read_s += secs(t_rd, clk::now());  // the wait for the read (overlapped by the prefetch)
+                    for (size_t j = i + 1; j < w.size(); ++j)
+                        if (!w[j].host) {
+                            streamer->prefetch(w[j].name);
+                            break;
+                        }
+                }
+                for (uint32_t t = 0; t < tp; ++t) {
+                    const uint32_t rank = rep.ranks[t];
+                    RankState& s = rep.st[t];
+                    WeightRec& rec = s.weights[i];
+                    if (w[i].host) continue;
+                    const GgufTensorInfo* gi = streamer->find(rec.name);
+                    if (!gi) return fail("weights: " + rec.name + " is not in the artifact");
+                    uint64_t rows_all = 1;
+                    for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
+                    const bool projection = w[i].cols > 1 && !w[i].f32;  // vectors / Other / GemvF32 operands are FP32
+                    const auto fmt = ex.tensors()[i].role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense;
+                    TensorImage img;
+                    std::string iw;
+                    const auto t_img = clk::now();
+                    if (!projection) {
+                        if (!streamer->image(rec.name, fmt, false, 0, rows_all, &img, &iw)) return fail("weights: " + iw);
+                    } else {
+                        const shard::Range r = w[i].split[t];
+                        if (r.size() == 0) continue;  // this rank's row slice is empty (rows < 32 x rank)
+                        // one image per expert slice, concatenated plane by plane, built in parallel and byte-identical to
+                        // the serial per-slice loop (hy4 down_exps TP=3 rank 0: 10.2 s -> 0.87 s): at TP=1 the whole tensor
+                        const bool k = !w[i].ksplit.empty();
+                        if (k && w[i].ksplit[t].size() == 0) continue;  // no input columns on this rank
+                        if (!streamer->image_experts(rec.name, fmt, w[i].experts, w[i].per, r.begin, r.end, &img, &iw, 0,
+                                                     k ? w[i].ksplit[t].begin : 0, k ? w[i].ksplit[t].end : 0))
+                            return fail("weights: " + iw);
+                    }
+                    const auto t_reo = clk::now();
+                    prof[t].image_s += secs(t_img, t_reo);
+                    // gated q (core/vm_lower_qwen4exp.hpp kGatedQRole): rows [q_h | gate_h] per head -> [all q | all gate],
+                    // plane by plane (every plane of a dense image is row-major with a fixed byte count per row)
+                    const auto& dd = ex.description().dims;
+                    const uint64_t qrows = 2ull * dd.n_q_heads * dd.head_dim;
+                    if (plan_.replicate_mixer && projection && w[i].experts == 1 && rec.name.size() > 14 &&
+                        rec.name.compare(rec.name.size() - 14, 14, ".attn_q.weight") == 0 && dd.head_dim &&
+                        w[i].split[t].size() == qrows && rows_all == qrows) {
+                        std::vector<uint8_t> out(img.bytes.size());
+                        for (size_t pl = 0; pl < img.plane_off.size(); ++pl) {
+                            const uint64_t b0 = img.plane_off[pl];
+                            const uint64_t b1 = pl + 1 < img.plane_off.size() ? img.plane_off[pl + 1] : img.bytes.size();
+                            if ((b1 - b0) % qrows) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
+                            const uint64_t rb = (b1 - b0) / qrows, half = qrows / 2, hd = dd.head_dim;
+                            for (uint64_t o = 0; o < qrows; ++o) {
+                                const uint64_t h = (o % half) / hd, j = o % hd;
+                                const uint64_t src = h * 2 * hd + (o < half ? 0 : hd) + j;
+                                std::memcpy(out.data() + b0 + o * rb, img.bytes.data() + b0 + src * rb, rb);
+                            }
+                        }
+                        img.bytes.swap(out);
+                    }
+                    // MLA rotary rows (core/vm_lower_hy4.hpp): attn_q_b [nope_h | rope_h] per head -> [all nope | all rope] and
+                    // adjacent rotary pairs (Dims::rope_interleaved) -> split-half, attn_kv_a_mqa's trailing rope rows likewise,
+                    // so every RoPE is split-half and every slice the plan reads is contiguous
+                    if (plan_.replicate_mixer && projection && w[i].experts == 1 && dd.qk_rope && dd.kv_lora &&
+                        vmplan::is_ihc_mla_family(ex.description())) {
+                        const auto ends = [&](const char* sfx) {
+                            const size_t n = std::strlen(sfx);
+                            return rec.name.size() > n && rec.name.compare(rec.name.size() - n, n, sfx) == 0;
+                        };
+                        const uint64_t rp = dd.qk_rope, half = rp / 2, np = dd.qk_nope;
+                        const auto pair = [&](uint64_t j) { return dd.rope_interleaved ? (j < half ? 2 * j : 2 * (j - half) + 1) : j; };
+                        std::vector<uint64_t> src;
+                        if (ends(".attn_q_b.weight") && rows_all % (np + rp) == 0 && w[i].split[t].size() == rows_all) {
+                            const uint64_t H = rows_all / (np + rp);
+                            src.resize(rows_all);
+                            for (uint64_t o = 0; o < rows_all; ++o)
+                                src[o] = o < H * np ? (o / np) * (np + rp) + o % np
+                                                    : ((o - H * np) / rp) * (np + rp) + np + pair((o - H * np) % rp);
+                        } else if (ends(".attn_kv_a_mqa.weight") && rows_all == dd.kv_lora + rp && dd.rope_interleaved &&
+                                   w[i].split[t].size() == rows_all) {
+                            src.resize(rows_all);
+                            for (uint64_t o = 0; o < rows_all; ++o) src[o] = o < dd.kv_lora ? o : dd.kv_lora + pair(o - dd.kv_lora);
+                        }
+                        if (!src.empty()) {
+                            std::vector<uint8_t> out(img.bytes.size());
+                            for (size_t pl = 0; pl < img.plane_off.size(); ++pl) {
+                                const uint64_t b0 = img.plane_off[pl];
+                                const uint64_t b1 = pl + 1 < img.plane_off.size() ? img.plane_off[pl + 1] : img.bytes.size();
+                                if ((b1 - b0) % rows_all) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
+                                const uint64_t rb = (b1 - b0) / rows_all;
+                                for (uint64_t o = 0; o < rows_all; ++o)
+                                    std::memcpy(out.data() + b0 + o * rb, img.bytes.data() + b0 + src[o] * rb, rb);
+                            }
+                            img.bytes.swap(out);
+                        }
+                    }
+                    if (img.bytes.size() > rec.bytes)
+                        return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
+                                    std::to_string(rec.bytes) + " B allocation");
+                    const uint64_t before = streamer->stats().chunks;
+                    const auto t_stage = clk::now();
+                    prof[t].reorder_s += secs(t_reo, t_stage);
+                    if (!streamer->stage(img, [&](uint64_t off, const void* p, size_t n) {
+                            std::string uw;
+                            return be_->upload(rank, rec.va + off, p, n, &uw);
+                        }, &iw))
+                        return fail("weights: " + rec.name + ": " + iw);
+                    const auto t_done = clk::now();
+                    prof[t].stage_s += secs(t_stage, t_done);
+                    if (profile) prof[t].slow.emplace_back(secs(t_img, t_done), rec.name);
+                    rec.image_bytes = img.bytes.size();
+                    rec.disk_type = gi->type;
+                    if (projection && fmt == quant::NativeFormat::VJ_IQ_PACKED && img.plane_off.size() == 3) {
+                        rec.iq = true;
+                        for (size_t p = 0; p < 3; ++p) {
+                            const uint64_t end = p + 1 < 3 ? img.plane_off[p + 1] : img.bytes.size();
+                            rec.iq_plane[p] = rec.va + img.plane_off[p];
+                            rec.iq_stride[p] = (end - img.plane_off[p]) / std::max<uint64_t>(w[i].experts, 1);
+                        }
+                    }
+                    if (img.plane_off.size() > 1) rec.scale_va = rec.va + img.plane_off[1];
+                    if (w[i].experts > 1 && img.plane_off.size() > 1) {
+                        const uint64_t p2 = img.plane_off.size() > 2 ? img.plane_off[2] : img.bytes.size();
+                        rec.experts = w[i].experts;
+                        rec.expert_w_stride = img.plane_off[1] / w[i].experts;
+                        rec.expert_s_stride = (p2 - img.plane_off[1]) / w[i].experts;
+                    }
+                    s.uploaded_bytes += img.bytes.size();
+                    s.upload_chunks += streamer->stats().chunks - before;
+                }
+            }
+            streamer->release_preload();
+        }
+        if (profile)
+            for (uint32_t t = 0; t < tp; ++t) {
+                auto& pr = prof[t];
+                std::sort(pr.slow.rbegin(), pr.slow.rend());
+                std::string top;
+                for (size_t k = 0; k < std::min<size_t>(pr.slow.size(), 4); ++k)
+                    top += " " + pr.slow[k].second + "=" + std::to_string(pr.slow[k].first).substr(0, 5) + "s";
+                std::fprintf(stderr, "[vegajet] attach profile: rank %u image %.1f s, reorder %.1f s, stage %.1f s, %.2f GiB; slowest:%s\n",
+                             rep.ranks[t], pr.image_s, pr.reorder_s, pr.stage_s, double(rep.st[t].uploaded_bytes) / (1ull << 30),
+                             top.c_str());
+            }
+        if (profile)
+            std::fprintf(stderr, "[vegajet] attach profile: weights %.1f s total, waiting for disk %.1f s\n", secs(t_up0, clk::now()), read_s);
     }
     // programs (needs every rank's AR buffers first)
     for (uint32_t t = 0; t < tp; ++t) {

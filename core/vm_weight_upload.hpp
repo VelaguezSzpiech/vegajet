@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -67,6 +68,18 @@ public:
     bool image_experts(const std::string& name, quant::NativeFormat fmt, uint64_t experts, uint64_t per, uint64_t r0,
                        uint64_t r1, TensorImage* out, std::string* why, unsigned threads = 0, uint64_t c0 = 0,
                        uint64_t c1 = 0);
+    // Reads the whole payload of `name` into host memory with parallel large reads; until release_preload() (or the
+    // next preload), image() / image_experts() of that tensor cut their rows from this copy instead of the disk, so a
+    // tensor sliced for several ranks is read once.
+    bool preload(const std::string& name, std::string* why);
+    // Starts reading `name` in the background into the second buffer; the next preload(name) waits for it and swaps
+    // it in, so the disk read of tensor i+1 overlaps the repack and upload of tensor i.
+    void prefetch(const std::string& name);
+    void release_preload();
+    WeightStreamer() = default;
+    ~WeightStreamer();
+    WeightStreamer(const WeightStreamer&) = delete;
+    WeightStreamer& operator=(const WeightStreamer&) = delete;
     // Delivers `img` in kStagingChunk pieces through two alternating staging buffers.
     bool stage(const TensorImage& img, const std::function<bool(uint64_t off, const void* p, size_t n)>& put,
                std::string* why);
@@ -78,6 +91,18 @@ private:
     std::vector<uint64_t> shard_data_;
     std::map<std::string, size_t> idx_;
     std::unique_ptr<uint8_t, void (*)(void*)> staging_{nullptr, nullptr};
+    struct Buffer {
+        std::unique_ptr<uint8_t, void (*)(void*)> p{nullptr, std::free};
+        uint64_t cap = 0;
+    };
+    bool read_whole(const std::string& name, Buffer& into, uint64_t* bytes, std::string* why);
+    Buffer front_, back_;  // front_ = the preloaded tensor, back_ = the prefetch target
+    std::string pre_name_;
+    uint64_t pre_bytes_ = 0;
+    std::thread pf_thread_;
+    std::string pf_name_, pf_err_;
+    uint64_t pf_bytes_ = 0;
+    bool pf_ok_ = false;
     StreamStats st_;
     mutable std::mutex st_mu_;  // stats are updated from several worker threads by image_experts
 };

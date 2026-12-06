@@ -62,3 +62,9 @@ add_test(NAME vj_universal_gate_selftest COMMAND ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tools/vj_universal_gate.py --selftest)
 set_tests_properties(vj_universal_gate_selftest PROPERTIES TIMEOUT 120
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+
+# Greedy token parity against llama.cpp goldens (strict, or the owner's Hy4-only near-tie margin rule).
+add_test(NAME vj_greedy_parity_selftest COMMAND ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tools/greedy_parity.py --selftest)
+set_tests_properties(vj_greedy_parity_selftest PROPERTIES TIMEOUT 60
+    ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")

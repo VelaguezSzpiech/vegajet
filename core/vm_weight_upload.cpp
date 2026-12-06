@@ -11,6 +11,9 @@
 #include <stdexcept>
 #include <thread>
 
+#include <malloc.h>
+#include <sys/mman.h>
+
 namespace vegajet::vmengine {
 
 namespace {
@@ -116,6 +119,14 @@ bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* sr
 }
 
 bool WeightStreamer::open(const std::string& artifact, std::string* why) {
+    // The attach builds ~10^5 short-lived MiB-sized images on 16 threads; with glibc's default thresholds each one is
+    // mmap()ed or trimmed back and faulted in again (hy4 rank images: 2.4 s -> 0.65 s per 2.8 GiB with these).
+    static const bool tuned = [] {
+        mallopt(M_MMAP_THRESHOLD, 512 << 20);
+        mallopt(M_TRIM_THRESHOLD, 1 << 30);
+        return true;
+    }();
+    (void)tuned;
     if (!open_split_set(artifact, file_, why)) return false;
     const uint32_t n = std::max(1u, file_.split_count());
     shard_path_.assign(n, artifact);
@@ -160,6 +171,17 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
         return false;
     }
     const uint64_t len = (r1 - r0) * rb;
+    if (!pre_name_.empty() && name == pre_name_ && r1 * rb <= pre_bytes_ && c1 == 0) {  // preloaded whole rows: no copy
+        std::string e;
+        if (!device_image(fmt, t->type, front_.p.get() + r0 * rb, r1 - r0, cols, projection, out, &e)) {
+            if (why) *why = name + ": " + e;
+            return false;
+        }
+        const std::lock_guard<std::mutex> g(st_mu_);
+        ++st_.tensors;
+        st_.image_bytes += out->bytes.size();
+        return true;
+    }
     const uint64_t cap = (len + (2ull << 20) - 1) & ~((2ull << 20) - 1);
     void* raw = std::aligned_alloc(2ull << 20, cap);
     if (!raw) {
@@ -167,13 +189,15 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
         return false;
     }
     std::unique_ptr<uint8_t, void (*)(void*)> buf(static_cast<uint8_t*>(raw), std::free);
-    tier::StreamReader rd(shard_path_[t->shard]);
     std::string e;
-    if (!rd.ok(&e) || !rd.read(shard_data_[t->shard] + t->offset + r0 * rb, len, buf.get(), &e)) {
-        if (why) *why = name + ": " + e;
-        return false;
-    }
-    {
+    if (!pre_name_.empty() && name == pre_name_ && r1 * rb <= pre_bytes_) {  // preloaded: cut the rows from the host copy
+        std::memcpy(buf.get(), front_.p.get() + r0 * rb, len);
+    } else {
+        tier::StreamReader rd(shard_path_[t->shard]);
+        if (!rd.ok(&e) || !rd.read(shard_data_[t->shard] + t->offset + r0 * rb, len, buf.get(), &e)) {
+            if (why) *why = name + ": " + e;
+            return false;
+        }
         const std::lock_guard<std::mutex> g(st_mu_);
         st_.reader = rd.backend_name();
         st_.disk_bytes += len;
@@ -231,10 +255,13 @@ bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat 
                                    uint64_t r0, uint64_t r1, TensorImage* out, std::string* why, unsigned threads,
                                    uint64_t c0, uint64_t c1) {
     if (!out) return false;
-    *out = TensorImage{};
+    // keep the caller's capacity: a reused image is not page-faulted in again for every tensor
+    out->bytes.clear();
+    out->plane_off.clear();
     auto fail = [&](const std::string& m) {
         if (why) *why = m;
-        *out = TensorImage{};
+        out->bytes.clear();
+        out->plane_off.clear();
         return false;
     };
     if (!experts || !per || r1 <= r0 || r1 > per) return fail(name + ": unsupported expert row geometry");
@@ -243,63 +270,164 @@ bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat 
     if (!want) want = 1;
     if (want > 16) want = 16;
     if (experts < want) want = static_cast<unsigned>(experts);
-    const uint64_t batch = 2ull * want;  // bounded memory: at most ~2x `want` part images are alive at once
     const auto t0 = std::chrono::steady_clock::now();
-    std::vector<uint64_t> plane_bytes, cursor;
-    uint64_t planes = 0;
-    for (uint64_t start = 0; start < experts; start += batch) {
-        const uint64_t n = std::min(batch, experts - start);
-        std::vector<TensorImage> parts(n);
-        std::vector<std::string> errs(n);
-        std::vector<char> ok(n, 0);
-        std::atomic<uint64_t> next{0};
-        auto worker = [&]() {
-            for (;;) {
-                const uint64_t i = next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= n) return;
-                const uint64_t e = start + i;
-                ok[i] = image(name, fmt, true, e * per + r0, e * per + r1, &parts[i], &errs[i], c0, c1) ? 1 : 0;
-            }
-        };
-        std::vector<std::thread> pool;
-        for (unsigned k = 1; k < want && k < n; ++k) pool.emplace_back(worker);
-        worker();  // the calling thread is one of the workers
-        for (auto& th : pool) th.join();
-        for (uint64_t i = 0; i < n; ++i)  // the first failing expert in order: same message as the serial loop
-            if (!ok[i]) return fail(errs[i].empty() ? name + ": expert " + std::to_string(start + i) + " failed" : errs[i]);
-        const TensorImage& head = parts[0];
-        const uint64_t np = head.plane_off.empty() ? 1 : head.plane_off.size();
-        if (plane_bytes.empty()) {  // plane geometry, taken from the first expert, is the same for every expert
-            uint64_t off = 0;
-            for (uint64_t pl = 0; pl < np; ++pl) {
-                const uint64_t b = pl < head.plane_off.size() ? head.plane_off[pl] : 0;
-                const uint64_t e = pl + 1 < np ? head.plane_off[pl + 1] : head.bytes.size();
-                plane_bytes.push_back(e - b);
-                out->plane_off.push_back(off);
-                off += (e - b) * experts;
-            }
-            out->bytes.assign(off, 0);
-            cursor = out->plane_off;
-            planes = np;
-        }
-        for (uint64_t i = 0; i < n; ++i) {  // plane by plane, in expert order: the serial concatenation
-            const TensorImage& p = parts[i];
-            if ((p.plane_off.empty() ? 1 : p.plane_off.size()) != planes) return fail(name + ": expert images disagree on the plane count");
-            for (uint64_t pl = 0; pl < planes; ++pl) {
-                const uint64_t b = pl < p.plane_off.size() ? p.plane_off[pl] : 0;
-                const uint64_t e = pl + 1 < planes ? p.plane_off[pl + 1] : p.bytes.size();
-                if (e - b != plane_bytes[pl]) return fail(name + ": expert images disagree on a plane size");
-                std::memcpy(out->bytes.data() + cursor[pl], p.bytes.data() + b, static_cast<size_t>(e - b));
-                cursor[pl] += e - b;
-            }
-        }
+    // expert 0 fixes the plane geometry (the same for every expert); every expert's planes are then written straight
+    // into their place in the final image, plane by plane in expert order: byte-identical to the serial concatenation
+    TensorImage head;
+    std::string e0;
+    if (!image(name, fmt, true, r0, r1, &head, &e0, c0, c1)) return fail(e0.empty() ? name + ": expert 0 failed" : e0);
+    const uint64_t planes = head.plane_off.empty() ? 1 : head.plane_off.size();
+    std::vector<uint64_t> plane_bytes(planes);
+    uint64_t total = 0;
+    for (uint64_t pl = 0; pl < planes; ++pl) {
+        const uint64_t b0 = pl < head.plane_off.size() ? head.plane_off[pl] : 0;
+        const uint64_t b1 = pl + 1 < planes ? head.plane_off[pl + 1] : head.bytes.size();
+        plane_bytes[pl] = b1 - b0;
+        out->plane_off.push_back(total);
+        total += (b1 - b0) * experts;
     }
+    out->bytes.resize(total);
+    std::atomic<uint64_t> next{0};
+    std::mutex err_mu;
+    uint64_t err_at = experts;
+    std::string err;
+    const auto place = [&](uint64_t e, const TensorImage& p) -> bool {
+        if ((p.plane_off.empty() ? 1 : p.plane_off.size()) != planes) return false;
+        for (uint64_t pl = 0; pl < planes; ++pl) {
+            const uint64_t b0 = pl < p.plane_off.size() ? p.plane_off[pl] : 0;
+            const uint64_t b1 = pl + 1 < planes ? p.plane_off[pl + 1] : p.bytes.size();
+            if (b1 - b0 != plane_bytes[pl]) return false;
+            std::memcpy(out->bytes.data() + out->plane_off[pl] + e * plane_bytes[pl], p.bytes.data() + b0,
+                        static_cast<size_t>(b1 - b0));
+        }
+        return true;
+    };
+    place(0, head);
+    auto worker = [&]() {
+        TensorImage part;
+        std::string ew;
+        for (;;) {
+            const uint64_t i = next.fetch_add(1, std::memory_order_relaxed) + 1;  // expert 0 is placed above
+            if (i >= experts) return;
+            std::string m;
+            bool ok = image(name, fmt, true, i * per + r0, i * per + r1, &part, &ew, c0, c1);
+            if (!ok) m = ew.empty() ? name + ": expert " + std::to_string(i) + " failed" : ew;
+            else if (!place(i, part)) m = name + ": expert images disagree on the plane geometry";
+            if (!m.empty()) {  // the first failing expert in order: same message as the serial loop
+                const std::lock_guard<std::mutex> g(err_mu);
+                if (i < err_at) err_at = i, err = m;
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned k = 1; k < want; ++k) pool.emplace_back(worker);
+    worker();  // the calling thread is one of the workers
+    for (auto& th : pool) th.join();
+    if (err_at < experts) return fail(err);
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     {
         const std::lock_guard<std::mutex> g(st_mu_);
         st_.expert_seconds += secs;
     }
     return true;
+}
+
+bool WeightStreamer::read_whole(const std::string& name, Buffer& into, uint64_t* bytes, std::string* why) {
+    const GgufTensorInfo* t = find(name);
+    if (!t) {
+        if (why) *why = name + " is not in the artifact";
+        return false;
+    }
+    uint64_t rows = 1;
+    for (uint32_t d = 1; d < t->n_dims; ++d) rows *= t->ne[d];
+    const uint64_t rb = disk_row_bytes(t->type, t->ne[0]), len = rows * rb;
+    if (!rb || !len) {
+        if (why) *why = name + ": unsupported row geometry";
+        return false;
+    }
+    constexpr uint64_t kAlignB = 2ull << 20;
+    const uint64_t cap = (len + kAlignB - 1) & ~(kAlignB - 1);
+    if (cap > into.cap) {  // grow only: the buffer is reused for every tensor (no page faults after the largest)
+        void* raw = std::aligned_alloc(kAlignB, cap);
+        if (!raw) {
+            if (why) *why = "out of host memory preloading " + name;
+            return false;
+        }
+        ::madvise(raw, cap, MADV_HUGEPAGE);
+        into.p.reset(static_cast<uint8_t*>(raw));
+        into.cap = cap;
+    }
+    uint8_t* const buf = into.p.get();
+    // parallel parts on 2 MiB boundaries, one reader each, so enough requests are in flight to keep an NVMe busy;
+    // 16 parts: the measured knee on the rig's NVMe (8 -> 16 parts: 1.2 -> 1.4 GB/s; 32 adds nothing)
+    const uint64_t parts = std::max<uint64_t>(1, std::min<uint64_t>(16, len / (4ull << 20)));
+    const uint64_t step = ((len + parts - 1) / parts + kAlignB - 1) & ~(kAlignB - 1);
+    std::vector<std::string> errs(parts);
+    std::vector<std::thread> pool;
+    const uint64_t base = shard_data_[t->shard] + t->offset;
+    for (uint64_t p = 0; p < parts; ++p) {
+        const uint64_t off = p * step;
+        if (off >= len) break;
+        const uint64_t n = std::min(step, len - off);
+        pool.emplace_back([&, p, off, n] {
+            tier::StreamReader rd(shard_path_[t->shard]);
+            std::string e;
+            if (!rd.ok(&e) || !rd.read(base + off, n, buf + off, &e)) errs[p] = e.empty() ? "read failed" : e;
+        });
+    }
+    for (auto& th : pool) th.join();
+    for (const auto& e : errs)
+        if (!e.empty()) {
+            if (why) *why = name + ": " + e;
+            return false;
+        }
+    {
+        const std::lock_guard<std::mutex> g(st_mu_);
+        st_.disk_bytes += len;
+    }
+    *bytes = len;
+    return true;
+}
+
+void WeightStreamer::prefetch(const std::string& name) {
+    if (pf_thread_.joinable()) pf_thread_.join();
+    pf_name_ = name;
+    pf_ok_ = false;
+    pf_thread_ = std::thread([this, name] { pf_ok_ = read_whole(name, back_, &pf_bytes_, &pf_err_); });
+}
+
+bool WeightStreamer::preload(const std::string& name, std::string* why) {
+    pre_name_.clear();
+    pre_bytes_ = 0;
+    if (pf_thread_.joinable() && pf_name_ == name) {  // the background read of this tensor: wait, then swap it in
+        pf_thread_.join();
+        pf_name_.clear();
+        if (!pf_ok_) {
+            if (why) *why = pf_err_;
+            return false;
+        }
+        std::swap(front_, back_);
+        pre_bytes_ = pf_bytes_;
+    } else {
+        if (pf_thread_.joinable()) pf_thread_.join();  // a stale prefetch: never two reads into one buffer
+        pf_name_.clear();
+        if (!read_whole(name, front_, &pre_bytes_, why)) return false;
+    }
+    pre_name_ = name;
+    return true;
+}
+
+void WeightStreamer::release_preload() {  // frees both buffers (the attach is over)
+    if (pf_thread_.joinable()) pf_thread_.join();
+    pf_name_.clear();
+    front_ = Buffer{};
+    back_ = Buffer{};
+    pre_name_.clear();
+    pre_bytes_ = 0;
+}
+
+WeightStreamer::~WeightStreamer() {
+    if (pf_thread_.joinable()) pf_thread_.join();
 }
 
 bool WeightStreamer::stage(const TensorImage& img, const std::function<bool(uint64_t, const void*, size_t)>& put,
