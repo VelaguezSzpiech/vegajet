@@ -1192,6 +1192,8 @@ __device__ __attribute__((noinline)) void reduce_argmax_op(const VjVmOpDesc& op,
     if (tid == 0u) {
         if (d.n <= 1u) {
             *reinterpret_cast<int32_t*>(d.out_next) = static_cast<int32_t>(si[0]);
+            // Store local max logit in IoBlock::reserved[11] (byte +52 from IoBlock::next) for TP-sharded host max-reduce.
+            reinterpret_cast<float*>(d.out_next)[13] = sv[0];
             return;
         }
         const uint32_t bank = (d.epoch & 1u) * d.n;

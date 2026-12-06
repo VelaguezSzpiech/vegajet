@@ -559,11 +559,6 @@ void vj_vm_batch_gdn_kernel(const float* __restrict__ conv_all,   // [M][conv_st
     const bool v0 = lane < dk, v1 = (lane + 64u) < dk;
     float s0 = v0 ? s_ptr[lane] : 0.0f;
     float s1 = v1 ? s_ptr[lane + 64u] : 0.0f;
-    if (snap_state) {
-        float* sn = snap_state + (static_cast<uint64_t>(h) * dv + j) * dk;
-        if (v0) sn[lane] = s0;
-        if (v1) sn[lane + 64u] = s1;
-    }
 
     auto wsum = [](float x) {
         x += __shfl_xor(x, 32, 64); x += __shfl_xor(x, 16, 64); x += __shfl_xor(x, 8, 64);
@@ -589,6 +584,11 @@ void vj_vm_batch_gdn_kernel(const float* __restrict__ conv_all,   // [M][conv_st
         s1 = fmaf(k1 * k_inv, delta, s1);
         const float o = wsum(fmaf(s0, q0 * q_inv, s1 * (q1 * q_inv))) * out_scale;
         if (lane == 0u) out_all[static_cast<uint64_t>(m) * total + e] = o;
+        if (snap_state && (m + 1u) < M) {
+            float* sn = snap_state + (static_cast<uint64_t>(m) * total + e) * dk;
+            if (v0) sn[lane] = s0;
+            if (v1) sn[lane + 64u] = s1;
+        }
     }
     if (v0) s_ptr[lane] = s0;
     if (v1) s_ptr[lane + 64u] = s1;

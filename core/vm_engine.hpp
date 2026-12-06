@@ -78,6 +78,8 @@ public:
         return false;
     }
     virtual bool wait(uint32_t rank, std::string* why) = 0;
+    // PCI BDF of `rank` (e.g. "dddd:bb:dd.f") for hw_profile.json bandwidth-weighted TP sharding; empty on mocks.
+    virtual std::string rank_bdf(uint32_t rank) const { (void)rank; return {}; }
     // True when submitted programs really execute (GPU, CPU interpreter): the engine then gathers the embedding row
     // and reads the head's logits per token. The bookkeeping mock does not compute and keeps the IoBlock path.
     virtual bool computes() const { return true; }
@@ -141,6 +143,8 @@ struct RankState {
     uint64_t bar = 0, bar_bytes = 0;  // grid barrier slots (kBarrierSlotBytes each), zeroed on sequence reset
     uint32_t bar_sense = 0;           // alternating barrier sense (1 <-> 2) avoids per-token bar zeroing upload
     bool has_device_argmax = false;   // true when head launch runs ReduceArgmax into IoBlock::next
+    bool head_sharded = false;        // true when output.weight is row-sharded across TP ranks
+    uint64_t head_row0 = 0;           // global vocab row offset of this rank's LM-head shard
     std::vector<vmar::ArTileDesc> ar_host;  // AllReduce tile descriptors (epoch rewritten per token)
     uint64_t ar_va = 0;
     uint32_t epoch = 0;
@@ -153,6 +157,8 @@ struct RankState {
     std::vector<std::pair<uint64_t, uint64_t>> seq_regions;        // (va, bytes)
     std::vector<std::pair<uint64_t, uint64_t>> recurrent_regions;  // GDN / PLE recurrent state only (LumoTree rollback)
     std::vector<uint64_t> recurrent_snap_vas;                      // on-GPU HBM2 snapshot buffers (0 B PCIe bounce)
+    static constexpr uint32_t kMaxVerifySnap = 3;                  // per-slot post-m snapshots for M<=4 (0 replay!)
+    std::map<uint64_t, std::pair<uint64_t, uint64_t>> recurrent_snap_map;  // live_va -> {snap_base_va, slot_bytes}
     struct BatchKernels {
         uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;
         uint64_t gemm_q8_lds = 0, gemm_w4a8_lds = 0;
@@ -211,6 +217,8 @@ struct RankState {
         uint32_t eh_sub4 = 0, eh_xd_mul = 1;
         uint64_t emb_va = 0, cat_q_va = 0, cat_sc_va = 0;
         uint64_t hid_va = 0;  // $hc or $x inside st->values
+        uint64_t full_out_w_va = 0, full_out_s_va = 0;  // full-vocab output.weight on rank 0 when trunk head is sharded
+        uint32_t full_out_rows = 0, full_out_cols = 0;
         std::shared_ptr<RankState> st;
     } mtp;
 };
@@ -286,11 +294,12 @@ private:
               bool check_io = true);
     bool snapshot_recurrent(Replica& r, std::vector<std::vector<std::vector<uint8_t>>>* snap, std::string* why);
     bool restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap, std::string* why);
+    bool restore_recurrent_slot(Replica& r, uint32_t slot, std::string* why);
     bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                     std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why);
     // True M-token batched prefill chunk over vj_vm_gemm.hsaco + vj_vm_batch_ops.hsaco (1 doorbell/chunk).
     bool prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why,
-                       int32_t* preds_out = nullptr);
+                       int32_t* preds_out = nullptr, bool save_verify_snaps = false);
     bool mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_t pos0, uint32_t M, int32_t* draft_out,
                  std::string* why);
     bool prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next, std::string* why);

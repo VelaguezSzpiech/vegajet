@@ -678,10 +678,15 @@ void vj_vm_batch_hc_ops_kernel(uint32_t mode,
         float* st = reinterpret_cast<float*>(out0) + static_cast<uint64_t>(c) * (K - 1u);
         const float* wc = b_in + static_cast<uint64_t>(c) * K;
         float* om = reinterpret_cast<float*>(out1);
+        float* sn_base = reinterpret_cast<float*>(out2);
         for (uint32_t m = 0u; m < M; ++m) {
             const float xv = a[static_cast<uint64_t>(m) * p2 + c];
             om[static_cast<uint64_t>(m) * p0 + c] = vegajet::vmmath::gdn_conv_channel(st, wc, xv, K);
             vegajet::vmmath::gdn_conv_shift(st, xv, K);
+            if (sn_base && (m + 1u) < M) {
+                float* sn = sn_base + (static_cast<uint64_t>(m) * p0 + c) * (K - 1u);
+                for (uint32_t k = 0u; k + 1u < K; ++k) sn[k] = st[k];
+            }
         }
     }
 }
@@ -711,13 +716,14 @@ void vj_vm_batch_ar_kernel(const vegajet::vmar::ArTileDesc* __restrict__ desc, u
     }
 }
 
-// 11. Batched M-token argmax over logits[M][vocab] -> out_toks[M].
+// 11. Batched M-token argmax over logits[M][vocab] -> out_pairs[2*M] = {global_idx, float_bits(max_val)}.
 // Grid: x = M, block = 256.
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_batch_argmax_kernel(const float* __restrict__ logits,
-                               int32_t* __restrict__ out_toks,
+                               uint32_t* __restrict__ out_pairs,
                                uint32_t M,
-                               uint32_t vocab) {
+                               uint32_t vocab,
+                               uint32_t row_offset) {
     const uint32_t m = blockIdx.x;
     if (m >= M) return;
     const uint32_t tid = threadIdx.x;
@@ -726,7 +732,8 @@ void vj_vm_batch_argmax_kernel(const float* __restrict__ logits,
     uint32_t best_i = 0u;
     for (uint32_t i = tid; i < vocab; i += kThreads) {
         const float v = row[i];
-        if (v > best_v || (v == best_v && i < best_i)) { best_v = v; best_i = i; }
+        const uint32_t gi = row_offset + i;
+        if (v > best_v || (v == best_v && gi < best_i)) { best_v = v; best_i = gi; }
     }
     __shared__ float sv[kThreads];
     __shared__ uint32_t si[kThreads];
@@ -741,7 +748,10 @@ void vj_vm_batch_argmax_kernel(const float* __restrict__ logits,
         }
         __syncthreads();
     }
-    if (tid == 0u) out_toks[m] = static_cast<int32_t>(si[0]);
+    if (tid == 0u) {
+        out_pairs[2u * m] = si[0];
+        out_pairs[2u * m + 1u] = __float_as_uint(sv[0]);
+    }
 }
 
 // 11. Batched M-token PleGate: per (m, c), RMS-normed key*nw_k dot hid*nw_q -> ple_gate -> val[m]*gate.
@@ -801,6 +811,7 @@ void vj_vm_batch_ple_conv_kernel(const float* __restrict__ xn_all,
                                  float* __restrict__ hist,
                                  const float* __restrict__ gated_all,
                                  float* __restrict__ hid_all,
+                                 float* __restrict__ snap_slots,
                                  uint32_t M,
                                  uint32_t channels,
                                  uint32_t K,
@@ -815,6 +826,10 @@ void vj_vm_batch_ple_conv_kernel(const float* __restrict__ xn_all,
         const float v = xn_all[off];
         hid_all[off] += gated_all[off] + vmm::silu(vmm::ple_conv_channel(hh, wc, v, K, dil));
         vmm::ple_conv_shift(hh, v, K, dil);
+        if (snap_slots && (m + 1u) < M) {
+            float* sn = snap_slots + (static_cast<uint64_t>(m) * channels + c) * H;
+            for (uint32_t h = 0u; h < H; ++h) sn[h] = hh[h];
+        }
     }
 }
 
