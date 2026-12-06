@@ -477,6 +477,18 @@ int run_cli(int argc, char** argv) {
         return run_doctor(args, argv[0]);
     }
 
+    if (cmd == "prune") {
+        std::vector<std::string> py_args = {"python3", "tools/vegajet_prune.py"};
+        py_args.insert(py_args.end(), args.begin(), args.end());
+        std::vector<char*> cargs;
+        cargs.reserve(py_args.size() + 1);
+        for (auto& s : py_args) cargs.push_back(s.data());
+        cargs.push_back(nullptr);
+        execvp("python3", cargs.data());
+        std::fprintf(stderr, "[vegajet] prune: failed to exec python3 tools/vegajet_prune.py\n");
+        return 1;
+    }
+
     return run_unified_command(cmd, args, gpus);
 }
 int main(int argc, char** argv) {
