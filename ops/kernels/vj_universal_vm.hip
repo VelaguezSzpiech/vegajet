@@ -87,34 +87,36 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
     auto* y = reinterpret_cast<float*>(op.ptr4);
     const uint32_t ns = (op.cols + 31u) >> 5;
     const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
-    if (fast && (op.cols & 31u) == 0u && op.cols > 0u) {
-        const uint32_t sub = tid & 31u, hw = tid >> 5, nb = op.cols >> 5;
-        const uint32_t steps = (nb + 31u) >> 5;
+    if (fast && (op.cols & 15u) == 0u && op.cols > 0u) {
+        const uint32_t sub = tid & 31u, hw = tid >> 5, n16 = op.cols >> 4;
+        const uint32_t steps = (n16 + 31u) >> 5;
         for (uint32_t r = wg * 8u + hw; r < op.rows; r += nwg * 8u) {
             const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
             const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
             uint32_t cur = (r & 15u) % steps;
             float a = 0.0f;
+            uint32_t t0 = (cur << 5) + sub;
+            if (++cur == steps) cur = 0u;
+            uint4 w0 = (t0 < n16) ? load_u32x4(wr + (t0 << 4), stream) : make_uint4(0u, 0u, 0u, 0u);
+            uint4 x0 = (t0 < n16) ? load_u32x4(x + (t0 << 4), false) : make_uint4(0u, 0u, 0u, 0u);
             #pragma unroll 1
             for (uint32_t s = 0u; s < steps; ++s) {
-                const uint32_t b = (cur << 5) + sub;
+                const uint32_t t1 = (cur << 5) + sub;
                 if (++cur == steps) cur = 0u;
-                if (b < nb) {
-                    const uint64_t off = static_cast<uint64_t>(b) << 5;
-                    const uint4 w0 = load_u32x4(wr + off, stream);
-                    const uint4 w1 = load_u32x4(wr + off + 16u, stream);
-                    const uint4 x0 = load_u32x4(x + off, false);
-                    const uint4 x1 = load_u32x4(x + off + 16u, false);
+                uint4 w1 = make_uint4(0u, 0u, 0u, 0u), x1 = make_uint4(0u, 0u, 0u, 0u);
+                if (s + 1u < steps && t1 < n16) {
+                    w1 = load_u32x4(wr + (t1 << 4), stream);
+                    x1 = load_u32x4(x + (t1 << 4), false);
+                }
+                if (t0 < n16) {
+                    const uint32_t b = t0 >> 1;
                     int32_t d = dot4(w0.x, x0.x);
                     d = dot4(w0.y, x0.y, d);
                     d = dot4(w0.z, x0.z, d);
                     d = dot4(w0.w, x0.w, d);
-                    d = dot4(w1.x, x1.x, d);
-                    d = dot4(w1.y, x1.y, d);
-                    d = dot4(w1.z, x1.z, d);
-                    d = dot4(w1.w, x1.w, d);
                     a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
                 }
+                w0 = w1; x0 = x1; t0 = t1;
             }
             a = warp32_sum(a);
             if (sub == 0u) y[r] = a;
@@ -147,9 +149,9 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg,
     const uint64_t wsz = ex ? e->w_stride : 1u, ssz = ex ? e->s_stride : 1u;
     const uint32_t total = k * rows;
     const auto* ids = ex ? reinterpret_cast<const uint32_t*>(e->ids) : nullptr;
-    if (fast && (op.cols & 31u) == 0u) {
-        const uint32_t sub = tid & 31u, hw = tid >> 5, nb = op.cols >> 5;
-        const uint32_t steps = (nb + 31u) >> 5;
+    if (fast && (op.cols & 15u) == 0u) {
+        const uint32_t sub = tid & 31u, hw = tid >> 5, n16 = op.cols >> 4;
+        const uint32_t steps = (n16 + 31u) >> 5;
         for (uint32_t gr = wg * 8u + hw; gr < total; gr += nwg * 8u) {
             const uint32_t j = ex ? (gr / rows) : 0u, r = ex ? (gr % rows) : gr, id = ex ? ids[j] : 0u;
             const auto* wr = reinterpret_cast<const int8_t*>(op.ptr0 + static_cast<uint64_t>(id) * wsz) + static_cast<uint64_t>(r) * op.cols;
@@ -160,26 +162,28 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg,
             float* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * rows;
             uint32_t cur = (r & 15u) % steps;
             float a = 0.0f;
+            uint32_t t0 = (cur << 5) + sub;
+            if (++cur == steps) cur = 0u;
+            uint4 w0 = (t0 < n16) ? load_u32x4(wr + (t0 << 4), stream) : make_uint4(0u, 0u, 0u, 0u);
+            uint4 x0 = (t0 < n16) ? load_u32x4(x + (t0 << 4), false) : make_uint4(0u, 0u, 0u, 0u);
             #pragma unroll 1
             for (uint32_t s = 0u; s < steps; ++s) {
-                const uint32_t b = (cur << 5) + sub;
+                const uint32_t t1 = (cur << 5) + sub;
                 if (++cur == steps) cur = 0u;
-                if (b < nb) {
-                    const uint64_t off = static_cast<uint64_t>(b) << 5;
-                    const uint4 w0 = load_u32x4(wr + off, stream);
-                    const uint4 w1 = load_u32x4(wr + off + 16u, stream);
-                    const uint4 x0 = load_u32x4(x + off, false);
-                    const uint4 x1 = load_u32x4(x + off + 16u, false);
+                uint4 w1 = make_uint4(0u, 0u, 0u, 0u), x1 = make_uint4(0u, 0u, 0u, 0u);
+                if (s + 1u < steps && t1 < n16) {
+                    w1 = load_u32x4(wr + (t1 << 4), stream);
+                    x1 = load_u32x4(x + (t1 << 4), false);
+                }
+                if (t0 < n16) {
+                    const uint32_t b = t0 >> 1;
                     int32_t d = dot4(w0.x, x0.x);
                     d = dot4(w0.y, x0.y, d);
                     d = dot4(w0.z, x0.z, d);
                     d = dot4(w0.w, x0.w, d);
-                    d = dot4(w1.x, x1.x, d);
-                    d = dot4(w1.y, x1.y, d);
-                    d = dot4(w1.z, x1.z, d);
-                    d = dot4(w1.w, x1.w, d);
                     a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
                 }
+                w0 = w1; x0 = x1; t0 = t1;
             }
             a = warp32_sum(a);
             if (sub == 0u) y[r] = a;

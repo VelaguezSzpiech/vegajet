@@ -240,24 +240,31 @@ VJ_AR_HD void ar_reduce_tile(const ArTileDesc& d, uint32_t t, uint32_t tid, uint
         const uint32_t* rx = reinterpret_cast<const uint32_t*>(d.rx) + bank_p;
         const uint32_t p0 = r0 >> 1, p1 = r1 >> 1;
         for (uint32_t p = p0 + tid; p < p1; p += threads) {
-            uint32_t w[kMaxCards];
-            for (uint32_t c = 0; c < d.n; ++c) {
 #if defined(__HIP_DEVICE_COMPILE__)
-                asm volatile("global_load_dword %0, %1, off glc slc"
-                             : "=v"(w[c])
-                             : "v"(rx + static_cast<uint64_t>(c) * pairs_row + p)
-                             : "memory");
-#else
-                w[c] = __atomic_load_n(rx + static_cast<uint64_t>(c) * pairs_row + p, __ATOMIC_RELAXED);
-#endif
+            if (d.n == 3u) {
+                uint32_t w0, w1, w2;
+                asm volatile(
+                    "global_load_dword %0, %3, off glc slc\n\t"
+                    "global_load_dword %1, %4, off glc slc\n\t"
+                    "global_load_dword %2, %5, off glc slc\n\t"
+                    "s_waitcnt vmcnt(0)"
+                    : "=&v"(w0), "=&v"(w1), "=&v"(w2)
+                    : "v"(rx + p), "v"(rx + pairs_row + p), "v"(rx + 2ull * pairs_row + p)
+                    : "memory");
+                out[p * 2u] = ar_f16_to_f32(static_cast<uint16_t>(w0 & 0xffffu)) +
+                              ar_f16_to_f32(static_cast<uint16_t>(w1 & 0xffffu)) +
+                              ar_f16_to_f32(static_cast<uint16_t>(w2 & 0xffffu));
+                out[p * 2u + 1u] = ar_f16_to_f32(static_cast<uint16_t>(w0 >> 16)) +
+                                   ar_f16_to_f32(static_cast<uint16_t>(w1 >> 16)) +
+                                   ar_f16_to_f32(static_cast<uint16_t>(w2 >> 16));
+                continue;
             }
-#if defined(__HIP_DEVICE_COMPILE__)
-            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
 #endif
             float s0 = 0.0f, s1 = 0.0f;
             for (uint32_t c = 0; c < d.n; ++c) {
-                s0 += ar_f16_to_f32(static_cast<uint16_t>(w[c] & 0xffffu));
-                s1 += ar_f16_to_f32(static_cast<uint16_t>(w[c] >> 16));
+                const uint32_t wc = ar_load_rx_u32(rx + static_cast<uint64_t>(c) * pairs_row + p);
+                s0 += ar_f16_to_f32(static_cast<uint16_t>(wc & 0xffffu));
+                s1 += ar_f16_to_f32(static_cast<uint16_t>(wc >> 16));
             }
             out[p * 2u] = s0;
             out[p * 2u + 1u] = s1;
