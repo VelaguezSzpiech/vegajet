@@ -68,7 +68,7 @@ bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
 void print_run_usage(std::FILE* f) {
     std::fprintf(f,
                  "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--dp N] [--ctx T]\n"
-                 "                          [--hsaco-dir DIR] [--sweep N] [--attach-only] [--raw] [--strict-f32]\n"
+                 "                          [--draft FILE] [--hsaco-dir DIR] [--sweep N] [--attach-only] [--raw] [--strict-f32]\n"
                  "  --universal  attach the universal VM engine through open_executor instead of the\n"
                  "               per-architecture engine registry; the artifact decides the model\n"
                  "  -m, --model FILE   GGUF to run (also accepted as the first positional argument)\n"
@@ -98,7 +98,7 @@ struct Session {
 
 // 0 when the executor is open and the engine attached; otherwise the exit code to return, already reported.
 int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint32_t dp, uint32_t ctx,
-         const std::string& hsaco, Session& s) {
+         const std::string& draft_path, const std::string& hsaco, Session& s) {
     std::string err;
     bpe::Vocab vocab;
     if (!bpe::read_gguf_vocab(artifact, vocab, &err) || !s.tok.load(vocab, &err)) {
@@ -111,6 +111,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
     vmengine::Options hooks;
     hooks.tp = tp;
     hooks.dp = std::max(dp, 1u);
+    hooks.draft_path = draft_path;
     hooks.eos = s.eos;
     hooks.stop = s.tok.eog();
     hooks.tokenize = [&s](const serve::GenerateRequest& r) {
@@ -129,12 +130,14 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
     opt.tp = tp;
     opt.ctx = ctx;
     opt.serve = cmd == "serve";
-    const auto factory = vmengine::make_factory(hooks, {}, dir);
     // The factory is the only thing that can fail below the support gate, so its failure is reported as the
     // engine being unavailable (3) rather than as an unreadable artifact (1).
     bool attach_failed = false;
-    opt.engine_factory = [factory, &attach_failed](const universal::Executor& ex, std::string* why) {
-        auto engine = factory(ex, why);
+    opt.engine_factory = [hooks, dir, draft_path, &attach_failed](const universal::Executor& ex, std::string* why) {
+        vmengine::Options h = hooks;
+        GgufFile gf;
+        if (gf.open(ex.artifact())) h.spec_plan = spec::discover_speculation(gf, ex.description(), draft_path);
+        auto engine = vmengine::make_factory(h, {}, dir)(ex, why);
         if (!engine) attach_failed = true;
         return engine;
     };
@@ -152,7 +155,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 
 // ---- run ----------------------------------------------------------------------------------------------------
 int run_universal_run(const std::vector<std::string>& args) {
-    std::string artifact, prompt, hsaco;
+    std::string artifact, prompt, hsaco, draft_path;
     uint32_t tp = 1, dp = 1, ctx = 0, n_predict = 16, sweep = 0;
     bool attach_only = false, raw = false, strict_f32 = false;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -212,6 +215,12 @@ int run_universal_run(const std::vector<std::string>& args) {
             strict_f32 = true;
         } else if (a == "--attach-only") {  // open, bind, upload, allocate state; dispatch nothing
             attach_only = true;
+        } else if (a == "--draft") {
+            draft_path = next();
+            if (draft_path.empty()) {
+                std::fprintf(stderr, "%s\n", vegajet::err::line("VJ-E0035", "run --universal: --draft needs a GGUF file").c_str());
+                return 2;
+            }
         } else if (a == "--hsaco-dir") {
             hsaco = next();
             if (hsaco.empty()) {
@@ -248,7 +257,7 @@ int run_universal_run(const std::vector<std::string>& args) {
     }
     Session s;
     const auto t_open = std::chrono::steady_clock::now();
-    const int rc = open("run", artifact, tp, dp, ctx, hsaco, s);
+    const int rc = open("run", artifact, tp, dp, ctx, draft_path, hsaco, s);
     if (rc != 0) return rc;
     const double open_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_open).count();
@@ -375,7 +384,7 @@ int run_universal_serve(const std::vector<std::string>& args) {
     // Zero-config fast DP4A/DOT8 default for serve --universal unless user explicitly exported VEGAJET_FAST_DOT8=0.
     ::setenv("VEGAJET_FAST_DOT8", "1", 0);
     Session s;
-    const int rc = open("serve", c.model_path, c.tp ? c.tp : 1, 1, c.ctx_given ? c.ctx : 0, c.hsaco_dir, s);
+    const int rc = open("serve", c.model_path, c.tp ? c.tp : 1, 1, c.ctx_given ? c.ctx : 0, {}, c.hsaco_dir, s);
     if (rc != 0) return rc;
 
     serve::ServerOptions so;

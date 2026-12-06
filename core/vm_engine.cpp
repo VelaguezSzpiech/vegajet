@@ -88,6 +88,7 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
         e->opt_.cache_policy |= 0x40000000u;
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
     e->plan_hc_ = ex.description().dims.hc_streams;
+    e->spec_plan_ = e->opt_.spec_plan;
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
     for (const auto& l : e->plan_.launches) e->ops_ += static_cast<uint32_t>(l.ops.size());
     if (!e->setup_engram(ex, why)) return nullptr;
@@ -560,13 +561,24 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         preq.macro_m = 512;
         preq.precision = prefill::Precision::kFp16Intermediate;
         const auto pplan = prefill::plan(pd, preq);
+        std::string spec_desc;
+        for (size_t si = 0; si < spec_plan_.cascade.size(); ++si) {
+            if (si) spec_desc += "+";
+            const auto d_kind = spec_plan_.cascade[si];
+            spec_desc += d_kind == spec::Drafter::SuffixTrie        ? "SuffixTrie"
+                         : d_kind == spec::Drafter::EmbeddedMtp     ? "EmbeddedMtp"
+                                                                    : "CompanionDflash";
+        }
+        if (spec_desc.empty()) spec_desc = "SuffixTrie";
         std::fprintf(stderr,
                      "[vegajet] attribution ledger: matched=universal_vm -> legal=%s -> selected=240wg_superkernel | "
                      "tp=%u dp3_eligible=%s dispatches/tok=%u (layers=%u, budget=%s) | weights=%.2f GiB (hot=%.2f GiB) | "
-                     "prefill_fp16_buf=%.1f MiB (sdma_ar=%s)\n",
+                     "prefill_fp16_buf=%.1f MiB (sdma_ar=%s) | spec=%s (mtp=%u, shortlist=%u, ring=%u, B<=%u)\n",
                      plan_.complete() ? "yes" : "no", tp, dp3_eligible ? "yes" : "no", plan_.dispatches(), plan_.n_layers,
                      plan_.within_budget() ? "PASS" : "OVER", total_gib, double(total_hot) / (1ull << 30),
-                     double(pplan.bytes_aliased) / (1ull << 20), pplan.ar.use_sdma ? "yes" : "no");
+                     double(pplan.bytes_aliased) / (1ull << 20), pplan.ar.use_sdma ? "yes" : "no",
+                     spec_desc.c_str(), spec_plan_.mtp_layers, spec_plan_.shortlist_rows,
+                     spec_plan_.state_ring_slots, spec_plan_.max_batch_width);
     }
     // programs (needs every rank's AR buffers first)
     for (uint32_t t = 0; t < tp; ++t) {
@@ -2118,9 +2130,12 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
         return res;
     }
     res.prompt_tokens = static_cast<uint32_t>(prompt.size());
-    // Zero-Tax CPU Suffix Trie speculative cascade (auto-disabled when concurrent batch B >= 3).
-    spec_cascade::CascadeConfig sc_cfg = spec_cascade::config_from_env();
-    if (active_sessions_.load(std::memory_order_relaxed) >= 3u) sc_cfg.enabled = false;
+    // Zero-Tax CPU Suffix Trie speculative cascade (auto-enabled by default, auto-disabled when B >= 3).
+    spec_cascade::CascadeConfig sc_base;
+    sc_base.enabled = true;
+    spec_cascade::CascadeConfig sc_cfg = spec_cascade::config_from_env(sc_base);
+    if (active_sessions_.load(std::memory_order_relaxed) > std::max(spec_plan_.max_batch_width, 2u))
+        sc_cfg.enabled = false;
     spec_cascade::ZeroTaxCascade cascade(sc_cfg);
     if (sc_cfg.enabled) {
         cascade.reserve(prompt.size() + static_cast<size_t>(std::max(req.max_tokens, 0)));

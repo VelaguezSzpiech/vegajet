@@ -25,6 +25,7 @@
 #pragma once
 
 #include "core/kfd_device.hpp"
+#include "core/spec_discovery.hpp"
 #include "core/universal_executor.hpp"
 #include "core/vm_aql.hpp"
 #include "core/vm_layer_program.hpp"
@@ -90,6 +91,8 @@ struct Options {
     std::vector<int32_t> stop;           // further end-of-generation tokens (Tokenizer::eog), e.g. a chat turn's eot
     bool upload_weights = true;          // stream every tensor's device image into its arena VA at setup
     uint32_t ctx = 4096;                 // context tokens the per-sequence state (KV / latent / indexer) is sized for
+    std::string draft_path;              // optional companion draft GGUF (DFlash2 / DFly2)
+    spec::SpecPlan spec_plan;            // metadata-driven speculative plan (from spec::discover_speculation)
     std::function<std::vector<int32_t>(const serve::GenerateRequest&)> tokenize;  // required
     std::function<std::string(int32_t)> detokenize;                               // required
 };
@@ -203,6 +206,7 @@ public:
     serve::GenerateResult generate(const serve::GenerateRequest& req, const serve::TokenSink& sink) override;
     std::string name() const override { return "universal-vm/" + be_->name(); }
     const vmplan::TokenPlan& plan() const { return plan_; }
+    const spec::SpecPlan& spec_plan() const { return spec_plan_; }
     const std::vector<std::unique_ptr<Replica>>& replicas() const { return reps_; }
     uint32_t ops_per_token() const { return ops_; }
     const EngramHost& engram() const { return eng_; }
@@ -227,6 +231,7 @@ private:
     std::shared_ptr<Backend> be_;
     Options opt_;
     vmplan::TokenPlan plan_;
+    spec::SpecPlan spec_plan_;
     EngramHost eng_;
     PleHost ple_;
     uint32_t plan_hc_ = 0;  // hyper-connection streams ($hc = plan_hc_ copies of the embedding)
