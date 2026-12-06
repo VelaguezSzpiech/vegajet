@@ -15,7 +15,9 @@ enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,Fla
                      HcNorm=24,HcActScale=25,HcReduce=26,HcPost=27,GdnConv=28,GdnDelta=29,GatedNorm=30,MlaAbsorb=31,
                      IndexerScore=32,IndexerTopK=33,KPool=34,PleGate=35,PleConv=36,GemvIqPacked=37,ArTile=38,
                      // hy_v4_flash (ops/kernels/vj_vm_engram.hpp)
-                     KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42 };
+                     KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42,
+                     // Phase C distributed 8-byte (max_val, global_vocab_idx) argmax
+                     ReduceArgmax=43 };
 enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
                  HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12,
                  SigmoidRouter=1u<<13,RouterNorm=1u<<14,
@@ -34,12 +36,23 @@ enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheB
                  F32Cache=1u<<18,
                  // ActMulF32 / ActMulQ8 (SiLU): ggml_swiglu_clamp with limit = op.eps:
                  // silu(min(a, limit)) * clamp(b, -limit, limit) (hy_v4 routed experts, limit 10).
-                 SwigluClamp=1u<<19 };
+                 SwigluClamp=1u<<19,
+                 // Phase C: persistent work-stealing atomicAdd MoE tile queue over (expert, n_tile) pairs.
+                 WorkStealMoe=1u<<20,
+                 // Phase C: canonical block-32 (int8[32], fp16 d, fp16 s) Q8_1 activation ABI.
+                 CanonicalQ8_1=1u<<21 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
-struct alignas(16) VjVmLaunchDesc { uint32_t num_ops,cache_policy,flags,reserved; };
+// Phase C batch-ready launch ABI: M >= 1 (0 treated as 1), SSA scratch sized for kMaxBatchTokens = 8.
+constexpr uint32_t kMaxBatchTokens = 8u;
+// Bounded s_memrealtime() spin timeout: 2.0 s at 100 MHz Vega 20 real-time clock.
+constexpr uint64_t kSpinTimeoutTicks = 200000000ULL;
+// Canonical block-32 Q8_1 activation block: 32 signed int8s + fp16 scale d + fp16 scaled sum s (36 B).
+struct alignas(4) Q8_1Block { int8_t qs[32]; uint16_t d; uint16_t s; };
+static_assert(sizeof(Q8_1Block)==36 && alignof(Q8_1Block)==4,"canonical block-32 Q8_1 ABI");
+struct alignas(16) VjVmLaunchDesc { uint32_t num_ops,cache_policy,flags,batch_tokens; };
 static_assert(sizeof(VjVmLaunchDesc)==16,"VM launch ABI");
 static_assert(offsetof(VjVmLaunchDesc,cache_policy)==4 && offsetof(VjVmLaunchDesc,flags)==8 &&
-              offsetof(VjVmLaunchDesc,reserved)==12,"VM launch field offsets");
+              offsetof(VjVmLaunchDesc,batch_tokens)==12,"VM launch field offsets");
 static_assert(std::is_trivially_copyable<VjVmLaunchDesc>::value,"VM launch descriptor must be trivially copyable");
 
 // Independent store also usable after a rotary descriptor via ordered dispatch.
@@ -192,9 +205,11 @@ static_assert(std::is_trivially_copyable<MoeF32Desc>::value,"routed FP32 descrip
 //   selection). ptr1 == 0 keeps full causal attention.
 struct AttnMaskDesc { uint64_t sinks, sel; uint32_t window, ratio; };
 static_assert(sizeof(AttnMaskDesc)==24 && offsetof(AttnMaskDesc,window)==16,"attention mask descriptor ABI");
-// GdnDelta: one token, all v-heads. conv = convolved [q | k | v] row; state [nv, dv, dk]; out [nv, dv].
-struct GdnDesc { uint64_t conv,alpha,beta,dt_bias,a,state,out; uint32_t nk,nv,dk,dv; float eps; uint32_t reserved; };
-static_assert(sizeof(GdnDesc)==80 && offsetof(GdnDesc,nk)==56 && offsetof(GdnDesc,eps)==72,"GDN descriptor ABI");
+// GdnDelta: one token (or M tokens in LumoTree verify), all v-heads. conv = convolved [q | k | v] row;
+// state [nv, dv, dk]; out [nv, dv]; gdn_rollback_slot selects the LumoTree single-write rollback slot.
+struct GdnDesc { uint64_t conv,alpha,beta,dt_bias,a,state,out; uint32_t nk,nv,dk,dv; float eps; uint32_t gdn_rollback_slot; };
+static_assert(sizeof(GdnDesc)==80 && offsetof(GdnDesc,nk)==56 && offsetof(GdnDesc,eps)==72 &&
+              offsetof(GdnDesc,gdn_rollback_slot)==76,"GDN descriptor ABI");
 // IndexerScore: scores[b] = scale * sum_h w_h relu(q_h . keys[b]) (w == 0 -> 1) for b < blocks.
 // IndexerTopK (one workgroup): sel bit b = 1 for the `keep` best complete blocks (score desc, index asc) and for the
 //   tail block when `tail` is set; sel has ceil(blocks / 32) words.
@@ -262,6 +277,26 @@ struct alignas(8) VjExpertIqGemvDesc {
 };
 static_assert(sizeof(VjExpertIqGemvDesc)==56 && offsetof(VjExpertIqGemvDesc,k)==40 &&
               offsetof(VjExpertIqGemvDesc,experts)==44,"expert IQ GEMV descriptor ABI");
+
+// Distributed 8-byte (max_val, global_vocab_idx) ReduceArgmax descriptor (Opcode::ReduceArgmax).
+// Each rank computes its local argmax over [row_offset, row_offset + rows), writes ArgmaxPair into peer_pair[c][me]
+// with epoch fence, waits with bounded s_memrealtime() timeout, and reduces to global winner in *out_next (int32_t).
+struct alignas(8) ArgmaxPair { float max_val; uint32_t global_vocab_idx; };
+static_assert(sizeof(ArgmaxPair)==8 && alignof(ArgmaxPair)==8,"ArgmaxPair 8-byte wire ABI");
+struct alignas(16) ArgmaxDesc {
+    uint64_t logits;        // local FP32 logits [rows]
+    uint64_t peer_pair[4];  // per-rank BAR0 mailbox [2][n] of ArgmaxPair (bank = epoch & 1)
+    uint64_t peer_flag[4];  // per-rank BAR0 flag [n] (u32 epoch)
+    uint64_t out_next;      // int32_t* destination (IoBlock::next)
+    uint32_t rows;          // local vocab slice rows
+    uint32_t row_offset;    // global vocab offset of row 0 on this rank
+    uint32_t me, n, epoch, reserved;
+};
+static_assert(sizeof(ArgmaxDesc)==104 || sizeof(ArgmaxDesc)==112,"ArgmaxDesc size");
+static_assert(offsetof(ArgmaxDesc,rows)==80 && offsetof(ArgmaxDesc,row_offset)==84 &&
+              offsetof(ArgmaxDesc,epoch)==96,"ArgmaxDesc field offsets");
+static_assert(std::is_standard_layout<ArgmaxDesc>::value && std::is_trivially_copyable<ArgmaxDesc>::value,
+              "ArgmaxDesc must be standard layout & trivially copyable");
 } // namespace vegajet::vm
 
 // RmsF32: rows vectors of cols FP32. ptr0=input, ptr1=norm[cols], ptr2=output.

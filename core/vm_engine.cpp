@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 namespace vegajet::vmengine {
 
@@ -334,37 +335,56 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             break;
                         }
                 }
+                // Build per-rank device images (deduplicating identical replicated slices), then stage all TP ranks in parallel.
+                std::vector<TensorImage> imgs(tp);
+                std::vector<uint8_t> has_img(tp, 0);
+                std::vector<int> shared_src(tp, -1);  // >= 0: reuse imgs[shared_src[t]] (replicated tensor)
+                std::vector<uint32_t> disk_types(tp, 0);
+                std::vector<bool> is_proj(tp, false);
+                std::vector<quant::NativeFormat> fmts(tp, quant::NativeFormat::VJ_Q8_DP4A);
                 for (uint32_t t = 0; t < tp; ++t) {
-                    const uint32_t rank = rep.ranks[t];
                     RankState& s = rep.st[t];
                     WeightRec& rec = s.weights[i];
                     if (w[i].host) continue;
                     const GgufTensorInfo* gi = streamer->find(rec.name);
                     if (!gi) return fail("weights: " + rec.name + " is not in the artifact");
+                    disk_types[t] = gi->type;
                     uint64_t rows_all = 1;
                     for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
-                    const bool projection = w[i].cols > 1 && !w[i].f32;  // vectors / Other / GemvF32 operands are FP32
+                    const bool projection = w[i].cols > 1 && !w[i].f32;
+                    is_proj[t] = projection;
                     const auto fmt = ex.tensors()[i].role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense;
-                    TensorImage img;
+                    fmts[t] = fmt;
+                    if (projection) {
+                        const shard::Range r = w[i].split[t];
+                        if (r.size() == 0) continue;
+                        const bool k = !w[i].ksplit.empty();
+                        if (k && w[i].ksplit[t].size() == 0) continue;
+                    }
+                    // Deduplicate identical replicated slices (avoids 3x redundant CPU repacking on replicated tensors).
+                    if (t > 0 && has_img[0] &&
+                        (!projection ||
+                         (w[i].split[t].begin == w[i].split[0].begin && w[i].split[t].end == w[i].split[0].end &&
+                          (w[i].ksplit.empty() ||
+                           (w[i].ksplit[t].begin == w[i].ksplit[0].begin && w[i].ksplit[t].end == w[i].ksplit[0].end))))) {
+                        shared_src[t] = 0;
+                        has_img[t] = 1;
+                        continue;
+                    }
+                    TensorImage& img = imgs[t];
                     std::string iw;
                     const auto t_img = clk::now();
                     if (!projection) {
                         if (!streamer->image(rec.name, fmt, false, 0, rows_all, &img, &iw)) return fail("weights: " + iw);
                     } else {
                         const shard::Range r = w[i].split[t];
-                        if (r.size() == 0) continue;  // this rank's row slice is empty (rows < 32 x rank)
-                        // one image per expert slice, concatenated plane by plane, built in parallel and byte-identical to
-                        // the serial per-slice loop (hy4 down_exps TP=3 rank 0: 10.2 s -> 0.87 s): at TP=1 the whole tensor
                         const bool k = !w[i].ksplit.empty();
-                        if (k && w[i].ksplit[t].size() == 0) continue;  // no input columns on this rank
                         if (!streamer->image_experts(rec.name, fmt, w[i].experts, w[i].per, r.begin, r.end, &img, &iw, 0,
                                                      k ? w[i].ksplit[t].begin : 0, k ? w[i].ksplit[t].end : 0))
                             return fail("weights: " + iw);
                     }
                     const auto t_reo = clk::now();
                     prof[t].image_s += secs(t_img, t_reo);
-                    // gated q (core/vm_lower_qwen4exp.hpp kGatedQRole): rows [q_h | gate_h] per head -> [all q | all gate],
-                    // plane by plane (every plane of a dense image is row-major with a fixed byte count per row)
                     const auto& dd = ex.description().dims;
                     const uint64_t qrows = 2ull * dd.n_q_heads * dd.head_dim;
                     if (plan_.replicate_mixer && projection && w[i].experts == 1 && rec.name.size() > 14 &&
@@ -384,9 +404,6 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         }
                         img.bytes.swap(out);
                     }
-                    // MLA rotary rows (core/vm_lower_hy4.hpp): attn_q_b [nope_h | rope_h] per head -> [all nope | all rope] and
-                    // adjacent rotary pairs (Dims::rope_interleaved) -> split-half, attn_kv_a_mqa's trailing rope rows likewise,
-                    // so every RoPE is split-half and every slice the plan reads is contiguous
                     if (plan_.replicate_mixer && projection && w[i].experts == 1 && dd.qk_rope && dd.kv_lora &&
                         vmplan::is_ihc_mla_family(ex.description())) {
                         const auto ends = [&](const char* sfx) {
@@ -420,23 +437,40 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             img.bytes.swap(out);
                         }
                     }
-                    if (img.bytes.size() > rec.bytes)
-                        return fail("weights: " + rec.name + " image " + std::to_string(img.bytes.size()) + " B exceeds its " +
-                                    std::to_string(rec.bytes) + " B allocation");
-                    const uint64_t before = streamer->stats().chunks;
+                    prof[t].reorder_s += secs(t_reo, clk::now());
+                    has_img[t] = 1;
+                }
+                // Parallel H2D staging across all TP ranks (each GPU uses its own disjoint slice of host_pinned_arena_).
+                std::vector<std::string> stage_err(tp);
+                auto stage_rank = [&](uint32_t t) {
+                    if (!has_img[t]) return;
+                    const uint32_t rank = rep.ranks[t];
+                    RankState& s = rep.st[t];
+                    WeightRec& rec = s.weights[i];
+                    const TensorImage& img = shared_src[t] >= 0 ? imgs[shared_src[t]] : imgs[t];
+                    if (img.bytes.size() > rec.bytes) {
+                        stage_err[t] = "weights: " + rec.name + " image " + std::to_string(img.bytes.size()) +
+                                       " B exceeds its " + std::to_string(rec.bytes) + " B allocation";
+                        return;
+                    }
                     const auto t_stage = clk::now();
-                    prof[t].reorder_s += secs(t_reo, t_stage);
-                    if (!streamer->stage(img, [&](uint64_t off, const void* p, size_t n) {
-                            std::string uw;
-                            return be_->upload(rank, rec.va + off, p, n, &uw);
-                        }, &iw))
-                        return fail("weights: " + rec.name + ": " + iw);
+                    constexpr size_t kChunk = 4ULL * 1024ULL * 1024ULL;
+                    uint64_t chunks = 0;
+                    for (uint64_t off = 0; off < img.bytes.size(); off += kChunk) {
+                        const size_t n = static_cast<size_t>(std::min<uint64_t>(kChunk, img.bytes.size() - off));
+                        std::string uw;
+                        if (!be_->upload(rank, rec.va + off, img.bytes.data() + off, n, &uw)) {
+                            stage_err[t] = "weights: " + rec.name + ": " + uw;
+                            return;
+                        }
+                        ++chunks;
+                    }
                     const auto t_done = clk::now();
                     prof[t].stage_s += secs(t_stage, t_done);
-                    if (profile) prof[t].slow.emplace_back(secs(t_img, t_done), rec.name);
+                    if (profile) prof[t].slow.emplace_back(secs(t_stage, t_done), rec.name);
                     rec.image_bytes = img.bytes.size();
-                    rec.disk_type = gi->type;
-                    if (projection && fmt == quant::NativeFormat::VJ_IQ_PACKED && img.plane_off.size() == 3) {
+                    rec.disk_type = disk_types[t];
+                    if (is_proj[t] && fmts[t] == quant::NativeFormat::VJ_IQ_PACKED && img.plane_off.size() == 3) {
                         rec.iq = true;
                         for (size_t p = 0; p < 3; ++p) {
                             const uint64_t end = p + 1 < 3 ? img.plane_off[p + 1] : img.bytes.size();
@@ -452,8 +486,18 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         rec.expert_s_stride = (p2 - img.plane_off[1]) / w[i].experts;
                     }
                     s.uploaded_bytes += img.bytes.size();
-                    s.upload_chunks += streamer->stats().chunks - before;
+                    s.upload_chunks += chunks;
+                };
+                if (tp > 1) {
+                    std::vector<std::thread> ths;
+                    ths.reserve(tp);
+                    for (uint32_t t = 0; t < tp; ++t) ths.emplace_back(stage_rank, t);
+                    for (auto& th : ths) th.join();
+                } else {
+                    stage_rank(0);
                 }
+                for (uint32_t t = 0; t < tp; ++t)
+                    if (!stage_err[t].empty()) return fail(stage_err[t]);
             }
             streamer->release_preload();
         }
@@ -470,6 +514,17 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
         if (profile)
             std::fprintf(stderr, "[vegajet] attach profile: weights %.1f s total, waiting for disk %.1f s\n", secs(t_up0, clk::now()), read_s);
+        uint64_t total_w = 0, total_hot = 0;
+        for (uint32_t t = 0; t < tp; ++t) {
+            total_w += rep.st[t].weight_bytes;
+            total_hot += rep.st[t].hot_bytes;
+        }
+        std::fprintf(stderr,
+                     "[vegajet] attribution ledger: matched=universal_vm -> legal=%s -> selected=240wg_superkernel | "
+                     "tp=%u dispatches/tok=%u (layers=%u, budget=%s) | weights=%.2f GiB (hot=%.2f GiB)\n",
+                     plan_.complete() ? "yes" : "no", tp, plan_.dispatches(), plan_.n_layers,
+                     plan_.within_budget() ? "PASS" : "OVER", double(total_w) / (1ull << 30),
+                     double(total_hot) / (1ull << 30));
     }
     // programs (needs every rank's AR buffers first)
     for (uint32_t t = 0; t < tp; ++t) {
@@ -1747,6 +1802,8 @@ bool VmEngine::reset_sequence(Replica& r, std::string* why) {
 }
 
 bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why) {
+    using clk = std::chrono::steady_clock;
+    const auto t_step0 = clk::now();
     if (pos == 0 && !reset_sequence(r, why)) return false;
     if (eng_.on) {
         if (!engram_step(r, tok, pos, why)) return false;
@@ -1821,8 +1878,11 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 return false;
         }
     }
+    const auto t_gpu0 = clk::now();
     if (std::getenv("VJ_VM_SYNC")) {  // diagnostics: one launch at a time on every rank, name the first that stalls
+        std::map<std::string, std::pair<uint32_t, double>> by_k;
         for (size_t i = 0; i < r.st[0].launches.size(); ++i) {
+            const auto tl0 = clk::now();
             for (size_t t = 0; t < r.ranks.size(); ++t) {
                 const std::vector<kfd::TokenLaunch> one{r.st[t].launches[i]};
                 const std::vector<uint8_t> ka(r.st[t].kernarg_host.begin() + i * kKernargBytes,
@@ -1843,6 +1903,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                     return false;
                 }
             }
+            const double lms = std::chrono::duration<double, std::milli>(clk::now() - tl0).count();
+            auto& bk = by_k[vmplan::kernel_name(plan_.launches[i].kernel)];
+            bk.first += 1;
+            bk.second += lms;
             if (const char* tf = std::getenv("VJ_VM_TRACE"); tf && i < r.st[0].launch_writes.size()) {
                 // rank 0's values written by launch i, as FP32: count, sum, sum |x|, x[0] (compare with a reference trace)
                 if (std::FILE* f = std::fopen(tf, "a")) {
@@ -1860,12 +1924,19 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 }
             }
         }
+        if (pos == 0) {
+            std::fprintf(stderr, "[vegajet] sync_breakdown pos=0:");
+            for (const auto& [kn, p] : by_k)
+                std::fprintf(stderr, " %s(%ux)=%.2fms", kn.c_str(), p.first, p.second);
+            std::fprintf(stderr, "\n");
+        }
     } else {
         for (size_t t = 0; t < r.ranks.size(); ++t)
             if (!be_->submit_token(r.ranks[t], r.st[t].launches, r.st[t].kernarg_host, why)) return false;
         for (size_t t = 0; t < r.ranks.size(); ++t)
             if (!be_->wait(r.ranks[t], why)) return false;
     }
+    const auto t_gpu1 = clk::now();
     IoBlock io;
     if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
     if (io.status) {
@@ -1893,6 +1964,14 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         for (size_t i = 1; i < lg.size(); ++i)
             if (lg[i] > lg[best]) best = i;  // ties -> the lower id (llama.cpp greedy)
         *next = static_cast<int32_t>(best);
+        if (std::getenv("VJ_VM_PROFILE") && pos <= 2) {
+            const auto t_end = clk::now();
+            const double prep = std::chrono::duration<double, std::milli>(t_gpu0 - t_step0).count();
+            const double gpu = std::chrono::duration<double, std::milli>(t_gpu1 - t_gpu0).count();
+            const double down = std::chrono::duration<double, std::milli>(t_end - t_gpu1).count();
+            std::fprintf(stderr, "[vegajet] step_profile pos=%u prep=%.2fms gpu=%.2fms down=%.2fms total=%.2fms\n",
+                         pos, prep, gpu, down, prep + gpu + down);
+        }
         return true;
     }
     *next = io.next;

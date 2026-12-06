@@ -37,26 +37,27 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
         v.insert(v.end(), own.begin(), own.end());
         return v;
     };
-    static const std::vector<Opcode> attn = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::FlashDecodeGqa, vm::PagedKvStore, vm::GatedNorm});
-    static const std::vector<Opcode> qsa = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::FlashDecodeGqa, vm::PagedKvStore,
+    static const std::vector<Opcode> attn = with({vm::GemvQ8Dp4a, vm::GemvF32, vm::ReduceArgmax, vm::QkNormRopeKv,
+                                                  vm::FlashDecodeGqa, vm::PagedKvStore, vm::GatedNorm});
+    static const std::vector<Opcode> qsa = with({vm::GemvQ8Dp4a, vm::GemvF32, vm::ReduceArgmax, vm::QkNormRopeKv,
+                                                 vm::FlashDecodeGqa, vm::PagedKvStore,
                                                  vm::GatedNorm, vm::IndexerScore, vm::IndexerTopK, vm::KPool});
     static const std::vector<Opcode> gdn = with({vm::GemvQ8Dp4a, vm::GdnConv, vm::GdnDelta, vm::GatedDelta, vm::GatedNorm,
                                                  vm::PleGate, vm::PleConv});
-    static const std::vector<Opcode> mla = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::MlaAbsorb, vm::LatentAttention,
-                                                 vm::PagedKvStore, vm::GatedNorm});
+    static const std::vector<Opcode> mla = with({vm::GemvQ8Dp4a, vm::GemvF32, vm::QkNormRopeKv, vm::MlaAbsorb,
+                                                 vm::LatentAttention, vm::PagedKvStore, vm::GatedNorm});
     static const std::vector<Opcode> index = with({vm::GemvQ8Dp4a, vm::QkNormRopeKv, vm::IndexerScore, vm::IndexerTopK, vm::KPool,
                                                    vm::KPoolGate});
     static const std::vector<Opcode> engram = with({vm::GemvQ8Dp4a, vm::EngramRows, vm::EngramGate, vm::EngramDelta});
-    // The lossless FP32 router (RmsF32 + GemvF32) runs as its own Aux launches, never inside Ffn / FfnIq: the fused
-    // variant diverged from the flint golden at TP=3, and dropping it keeps vj_vm_ffn_block under the 24 KiB ceiling.
     static const std::vector<Opcode> ffn = with({vm::GemvQ4A8, vm::GemvQ4Dot8, vm::GemvQ8Dp4a, vm::GemvQ3Dot8, vm::GemvQ2Dot8,
+                                                 vm::GemvF32, vm::ResidualAddF32, vm::ActMulF32,
                                                  vm::MoeRouterTopK, vm::ActMulQ8, vm::MoeExpertCombine});
     static const std::vector<Opcode> ffn_iq = with({vm::GemvQ8Dp4a, vm::GemvIqPacked, vm::MoeRouterTopK, vm::ActMulQ8,
                                                     vm::MoeExpertCombine});
     static const std::vector<Opcode> aux = {vm::RmsF32,      vm::ResidualAddF32,  vm::ActMulF32,    vm::ConvertF32ToF16,
                                             vm::QuantizeF32, vm::GemvF32,         vm::PagedKvStore, vm::MoeGateUpF32,
                                             vm::MoeDownF32,  vm::LatentAttention, vm::GatedDelta,   vm::MoeExpertCombine,
-                                            vm::GridBarrier};
+                                            vm::ReduceArgmax, vm::GridBarrier};
     static const std::vector<Opcode> moe_iq = {vm::GemvIqPacked};
     switch (k) {
         case Kernel::Attn: return attn;

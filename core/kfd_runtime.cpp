@@ -1828,14 +1828,21 @@ bool Device::dispatch_sync(size_t gpu_idx, const LoadedKernel& kernel,
 
 bool Device::upload_to_vram(size_t gpu_idx, uint64_t dst_vram_va, const void* src, size_t bytes) {
     const auto* k = get_kernel(gpu_idx, "kfd_memcpy_u32");
-    if (!k) return false;
-    const size_t chunk_cap = std::min<size_t>(host_pinned_arena_.size, 4ULL * 1024ULL * 1024ULL);
+    if (!k || gpu_idx >= num_gpus()) return false;
+    // Partition host_pinned_arena_ into per-GPU disjoint slices so multi-rank TP uploads run in parallel safely.
+    const size_t ng = std::max<size_t>(num_gpus(), 1);
+    const size_t per_gpu = (host_pinned_arena_.size / ng) & ~4095ULL;
+    const size_t base_off = gpu_idx * per_gpu;
+    const size_t chunk_cap = std::min<size_t>(per_gpu, 4ULL * 1024ULL * 1024ULL);
+    if (chunk_cap == 0) return false;
+    auto* hp = reinterpret_cast<uint8_t*>(host_pinned_arena_.host_ptr) + base_off;
+    const uint64_t hva = host_pinned_arena_.va + base_off;
     const auto* src_b = reinterpret_cast<const uint8_t*>(src);
     size_t done = 0;
     while (done < bytes) {
         const size_t chunk = std::min(bytes - done, chunk_cap);
-        std::memcpy(host_pinned_arena_.host_ptr, src_b + done, chunk);
-        struct { uint64_t dst, src, n_u32; } ka{dst_vram_va + done, host_pinned_arena_.va, (chunk + 3u) / 4u};
+        std::memcpy(hp, src_b + done, chunk);
+        struct { uint64_t dst, src, n_u32; } ka{dst_vram_va + done, hva, (chunk + 3u) / 4u};
         const uint32_t grid = static_cast<uint32_t>(((ka.n_u32 + 255u) / 256u) * 256u);
         if (!dispatch_sync(gpu_idx, *k, grid, 1, 1, 256, 1, 1, &ka, sizeof(ka))) return false;
         done += chunk;
@@ -1845,16 +1852,22 @@ bool Device::upload_to_vram(size_t gpu_idx, uint64_t dst_vram_va, const void* sr
 
 bool Device::download_from_vram(size_t gpu_idx, void* dst, uint64_t src_vram_va, size_t bytes) {
     const auto* k = get_kernel(gpu_idx, "kfd_memcpy_u32");
-    if (!k) return false;
-    const size_t chunk_cap = std::min<size_t>(host_pinned_arena_.size, 4ULL * 1024ULL * 1024ULL);
+    if (!k || gpu_idx >= num_gpus()) return false;
+    const size_t ng = std::max<size_t>(num_gpus(), 1);
+    const size_t per_gpu = (host_pinned_arena_.size / ng) & ~4095ULL;
+    const size_t base_off = gpu_idx * per_gpu;
+    const size_t chunk_cap = std::min<size_t>(per_gpu, 4ULL * 1024ULL * 1024ULL);
+    if (chunk_cap == 0) return false;
+    const auto* hp = reinterpret_cast<const uint8_t*>(host_pinned_arena_.host_ptr) + base_off;
+    const uint64_t hva = host_pinned_arena_.va + base_off;
     auto* dst_b = reinterpret_cast<uint8_t*>(dst);
     size_t done = 0;
     while (done < bytes) {
         const size_t chunk = std::min(bytes - done, chunk_cap);
-        struct { uint64_t dst, src, n_u32; } ka{host_pinned_arena_.va, src_vram_va + done, (chunk + 3u) / 4u};
+        struct { uint64_t dst, src, n_u32; } ka{hva, src_vram_va + done, (chunk + 3u) / 4u};
         const uint32_t grid = static_cast<uint32_t>(((ka.n_u32 + 255u) / 256u) * 256u);
         if (!dispatch_sync(gpu_idx, *k, grid, 1, 1, 256, 1, 1, &ka, sizeof(ka))) return false;
-        std::memcpy(dst_b + done, host_pinned_arena_.host_ptr, chunk);
+        std::memcpy(dst_b + done, hp, chunk);
         done += chunk;
     }
     return true;

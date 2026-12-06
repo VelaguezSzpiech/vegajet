@@ -59,6 +59,13 @@ VJ_AR_HD void ar_store(float* p, float v) {
     __atomic_store_n(reinterpret_cast<uint32_t*>(p), b, __ATOMIC_RELAXED);
 #endif
 }
+VJ_AR_HD uint64_t ar_clock() {
+#if defined(__HIP_DEVICE_COMPILE__)
+    return static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime());
+#else
+    return 0ull;
+#endif
+}
 VJ_AR_HD void ar_fence_system() {
 #if defined(__HIP_DEVICE_COMPILE__)
     asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
@@ -86,8 +93,22 @@ VJ_AR_HD uint64_t ar_bank(const ArTileDesc& d) { return static_cast<uint64_t>(d.
 VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint32_t step) {
     const float* part = reinterpret_cast<const float*>(d.partial);
     const uint32_t r0 = t * d.tile_rows, r1 = r0 + d.tile_rows < d.rows ? r0 + d.tile_rows : d.rows;
+#if defined(__HIP_DEVICE_COMPILE__)
+    const uint32_t vec_end = r0 + ((r1 - r0) & ~3u);
+    const bool aligned = ((r0 & 3u) == 0u) && ((d.rows & 3u) == 0u) && ((d.partial & 15u) == 0u);
+#endif
     for (uint32_t c = 0; c < d.n; ++c) {
         float* dst = reinterpret_cast<float*>(d.peer_rx[c]) + ar_bank(d) + static_cast<uint64_t>(d.me) * d.rows;
+#if defined(__HIP_DEVICE_COMPILE__)
+        if (aligned && (reinterpret_cast<uint64_t>(dst) & 15u) == 0u) {
+            const float4* p4 = reinterpret_cast<const float4*>(part + r0);
+            float4* d4 = reinterpret_cast<float4*>(dst + r0);
+            const uint32_t n4 = (vec_end - r0) >> 2;
+            for (uint32_t i = lane0; i < n4; i += step) d4[i] = p4[i];
+            for (uint32_t r = vec_end + lane0; r < r1; r += step) ar_store(dst + r, part[r]);
+            continue;
+        }
+#endif
         for (uint32_t r = r0 + lane0; r < r1; r += step) ar_store(dst + r, part[r]);
     }
     ar_fence_system();
@@ -100,15 +121,25 @@ VJ_AR_HD void ar_post_flags(const ArTileDesc& d, uint32_t t) {
                          __ATOMIC_RELEASE);
 }
 // Leader only: bounded wait for every card's flag of tile t. false = timed out (a peer never arrived).
+// Uses s_memrealtime() (2.0 s at 100 MHz) on gfx906 so timeouts are clock-rate independent.
 VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
     const uint32_t tiles = ar_tiles(d);
     for (uint32_t c = 0; c < d.n; ++c) {
         const uint32_t* f = reinterpret_cast<const uint32_t*>(d.flag) + static_cast<uint64_t>(c) * tiles + t;
+#if defined(__HIP_DEVICE_COMPILE__)
+        constexpr uint64_t kTimeoutTicks = 200000000ULL;
+        const uint64_t t0 = ar_clock();
+        while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
+            if ((ar_clock() - t0) >= kTimeoutTicks) return false;
+            ar_pause();
+        }
+#else
         uint32_t spin = 0;
         while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
             if (++spin >= kSpinCap) return false;
             ar_pause();
         }
+#endif
     }
     ar_fence_system();
     return true;

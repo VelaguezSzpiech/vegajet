@@ -36,19 +36,31 @@ __device__ __forceinline__ float wave_sum(float x) {
     x += __shfl_xor(x, 2, 64);  x += __shfl_xor(x, 1, 64);
     return x;
 }
+// Half-wave64 DPP reduction (32 lanes, zero LDS, zero intra-wave barrier).
+__device__ __forceinline__ float warp32_sum(float x) {
+    x += __shfl_xor(x, 16, 32); x += __shfl_xor(x, 8, 32);
+    x += __shfl_xor(x, 4, 32);  x += __shfl_xor(x, 2, 32);
+    x += __shfl_xor(x, 1, 32);
+    return x;
+}
 __device__ __forceinline__ float warp32_max(float x) {
     x = fmaxf(x, __shfl_xor(x, 16, 32)); x = fmaxf(x, __shfl_xor(x, 8, 32));
-    x = fmaxf(x, __shfl_xor(x, 4, 32)); x = fmaxf(x, __shfl_xor(x, 2, 32));
+    x = fmaxf(x, __shfl_xor(x, 4, 32));  x = fmaxf(x, __shfl_xor(x, 2, 32));
     return fmaxf(x, __shfl_xor(x, 1, 32));
 }
-// Cached mode uses ordinary flat loads; streaming mode issues glc=1,slc=1 loads.
+// Cached mode uses ordinary flat loads; streaming mode uses LLVM nontemporal loads so the compiler tracks vmcnt
+// automatically with zero race conditions and optimal latency hiding.
 __device__ __forceinline__ uint32_t load_u32(const uint32_t* p, bool stream) {
-    uint32_t v;
+    return stream ? __builtin_nontemporal_load(p) : *p;
+}
+__device__ __forceinline__ uint4 load_u32x4(const void* p, bool stream) {
+    const auto* q = reinterpret_cast<const uint4*>(p);
     if (stream) {
-        asm volatile("global_load_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)"
-                     : "=v"(v) : "v"(p) : "memory");
-    } else v = *p;
-    return v;
+        using v4 = uint32_t __attribute__((ext_vector_type(4)));
+        const v4 v = __builtin_nontemporal_load(reinterpret_cast<const v4*>(p));
+        return make_uint4(v[0], v[1], v[2], v[3]);
+    }
+    return *q;
 }
 __device__ __forceinline__ uint32_t packed_load(const void* p, bool stream) {
     return load_u32(reinterpret_cast<const uint32_t*>(p), stream);
@@ -63,115 +75,132 @@ __device__ __forceinline__ float f16(uint16_t x) { return __half2float(__ushort_
 
 // ptr0=row-major signed Q8 weights; ptr1=FP16 scales per 32 K values/row;
 // ptr2=signed Q8 activations; ptr3=FP32 scales per 32 K; ptr4=FP32 outputs.
+// Uses LLVM nontemporal loads (zero per-dword vmcnt(0) stall) while preserving exact 64-lane wave_sum order for strict
+// bit-identical parity on Q8_0 models.
 __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid) {
     const auto* w = reinterpret_cast<const int8_t*>(op.ptr0);
     const auto* wd = reinterpret_cast<const uint16_t*>(op.ptr1);
     const auto* x = reinterpret_cast<const int8_t*>(op.ptr2);
     const auto* xd = reinterpret_cast<const float*>(op.ptr3);
     auto* y = reinterpret_cast<float*>(op.ptr4);
-    const uint32_t lane=tid&63u, wave=tid>>6, ns=(op.cols+31u)>>5;
-    const bool stream=(op.flags&(NonTemporalWeights|DynamicCacheBypass))!=0;
-    for (uint32_t r=wg*4u+wave; r<op.rows; r+=nwg*4u) {
-        float a=0.0f;
-        for (uint32_t i=lane*4u; i+4u<=op.cols; i+=256u) {
-            const uint64_t off=static_cast<uint64_t>(r)*op.cols+i;
-            const uint32_t ww=packed_load(w+off,stream), xx=*reinterpret_cast<const uint32_t*>(x+i);
-            const uint32_t b=i>>5;
-            const float s=f16(wd[static_cast<uint64_t>(r)*ns+b])*xd[b];
-            a=fmaf(static_cast<float>(dot4(ww,xx)),s,a);
+    const uint32_t lane = tid & 63u, wave = tid >> 6, ns = (op.cols + 31u) >> 5;
+    const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
+    for (uint32_t r = wg * 4u + wave; r < op.rows; r += nwg * 4u) {
+        float a = 0.0f;
+        for (uint32_t i = lane * 4u; i + 4u <= op.cols; i += 256u) {
+            const uint64_t off = static_cast<uint64_t>(r) * op.cols + i;
+            const uint32_t ww = packed_load(w + off, stream), xx = *reinterpret_cast<const uint32_t*>(x + i);
+            const uint32_t b = i >> 5;
+            const float s = f16(wd[static_cast<uint64_t>(r) * ns + b]) * xd[b];
+            a = fmaf(static_cast<float>(dot4(ww, xx)), s, a);
         }
-        a=wave_sum(a); if (lane==0) y[r]=a;
+        a = wave_sum(a);
+        if (lane == 0u) y[r] = a;
     }
 }
 
-// GemvQ8Dp4a for a routed-expert tensor (FFN kernels only, Flag::ExpertIndexed): row r of the k * rows output space
-// is row r - j * rows of slab ids[j] of the weight and scale planes, written to y[j * rows + r] as the descriptor
-// requires, and read against activation slice j when ExpertSplitAct says each expert has its own vector (the down
-// projection). One flat row loop, so the body is not duplicated per expert. Without the flag this is exactly the
-// dense GEMV: k = 1, id = 0, strides = 1 and the scales are the op's own ptr3.
-__device__ void gemv_q8_experts(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
-    const bool ex=(op.flags&ExpertIndexed)!=0u,split=ex&&(op.flags&ExpertSplitAct)!=0u;
-    const bool stream=(op.flags&(NonTemporalWeights|DynamicCacheBypass))!=0;
-    const auto* e=reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
-    const uint32_t lane=tid&63u,wave=tid>>6,ns=(op.cols+31u)>>5,rows=op.rows,k=ex?e->k:1u;
-    const uint64_t wsz=ex?e->w_stride:1u,ssz=ex?e->s_stride:1u;
-    const auto* ids=reinterpret_cast<const uint32_t*>(e->ids);  // u32[k], as MoeRouterTopK writes them
-    for(uint32_t j=0;j<k;++j){
-        const uint32_t id=ex?ids[j]:0u;
-        const auto* w=reinterpret_cast<const int8_t*>(op.ptr0+static_cast<uint64_t>(id)*wsz);
-        const auto* wd=reinterpret_cast<const uint16_t*>(op.ptr1+static_cast<uint64_t>(id)*ssz);
-        const auto* x=reinterpret_cast<const int8_t*>(op.ptr2)+(split?static_cast<uint64_t>(j)*op.cols:0u);
-        const float* xd=ex?reinterpret_cast<const float*>(e->x_scales)+(split?static_cast<uint64_t>(j)*ns:0u):reinterpret_cast<const float*>(op.ptr3);
-        float* y=reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(j)*rows;
-        for(uint32_t r=wg*4u+wave;r<rows;r+=nwg*4u){
-            float a=0.0f;
-            for(uint32_t i=lane*4u;i+4u<=op.cols;i+=256u){
-                const uint32_t ww=packed_load(w+static_cast<uint64_t>(r)*op.cols+i,stream), xx=*reinterpret_cast<const uint32_t*>(x+i);
-                const uint32_t b=i>>5;
-                a=fmaf(static_cast<float>(dot4(ww,xx)),f16(wd[static_cast<uint64_t>(r)*ns+b])*xd[b],a);
-            }
-            a=wave_sum(a); if(lane==0)y[r]=a;
+// GemvQ8Dp4a for FFN (dense or ExpertIndexed): flat (j, r) across all k * rows so all 240 WGs saturate all 60 CUs
+// simultaneously, with LLVM nontemporal loads and exact 64-lane wave_sum order for strict parity.
+__device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, uint32_t* status) {
+    const bool ex = (op.flags & ExpertIndexed) != 0u, split = ex && (op.flags & ExpertSplitAct) != 0u;
+    const auto* e = reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
+    if (ex && !expert_ids_ok(*e, status, tid)) return;
+    const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
+    const uint32_t lane = tid & 63u, wave = tid >> 6, ns = (op.cols + 31u) >> 5, rows = op.rows, k = ex ? e->k : 1u;
+    if (rows == 0u || op.cols == 0u) return;
+    const uint64_t wsz = ex ? e->w_stride : 1u, ssz = ex ? e->s_stride : 1u;
+    const uint32_t total = k * rows;
+    const auto* ids = ex ? reinterpret_cast<const uint32_t*>(e->ids) : nullptr;
+    for (uint32_t gr = wg * 4u + wave; gr < total; gr += nwg * 4u) {
+        const uint32_t j = ex ? (gr / rows) : 0u;
+        const uint32_t r = ex ? (gr % rows) : gr;
+        const uint32_t id = ex ? ids[j] : 0u;
+        const auto* w = reinterpret_cast<const int8_t*>(op.ptr0 + static_cast<uint64_t>(id) * wsz);
+        const auto* wd = reinterpret_cast<const uint16_t*>(op.ptr1 + static_cast<uint64_t>(id) * ssz);
+        const auto* x = reinterpret_cast<const int8_t*>(op.ptr2) + (split ? static_cast<uint64_t>(j) * op.cols : 0u);
+        const float* xd = ex ? reinterpret_cast<const float*>(e->x_scales) + (split ? static_cast<uint64_t>(j) * ns : 0u)
+                             : reinterpret_cast<const float*>(op.ptr3);
+        float* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * rows;
+        float a = 0.0f;
+        for (uint32_t i = lane * 4u; i + 4u <= op.cols; i += 256u) {
+            const uint32_t ww = packed_load(w + static_cast<uint64_t>(r) * op.cols + i, stream);
+            const uint32_t xx = *reinterpret_cast<const uint32_t*>(x + i);
+            const uint32_t b = i >> 5;
+            a = fmaf(static_cast<float>(dot4(ww, xx)), f16(wd[static_cast<uint64_t>(r) * ns + b]) * xd[b], a);
         }
+        a = wave_sum(a);
+        if (lane == 0u) y[r] = a;
     }
 }
 
-// Q4A8/Q4DOT8: ptr0 holds signed two's-complement Q4, low nibble first;
-// Q4A8 uses Q8 activation bytes, Q4DOT8 uses 4-bit activation codes in the
-// same nibble order. Scale layout matches GEMV_Q8.
-// With ExpertIndexed the outer loop walks the k selected slabs (ptr3 is then the VjExpertGemvDesc) and a split
-// activation moves x and the scales per expert: cols bytes (A8) or cols / 2 (DOT8) and nb FP32 scales. The FFN
-// dispatcher passes act4 as a value rather than selecting between two calls: two call sites instantiate the whole
-// block loop twice, and the merged site is 1.1 KB smaller, which is what lets this kernel carry expert mode at all.
+// Q4A8/Q4DOT8: flat (expert, row) half-wave64 DPP (8 rows/WG) + 128-bit dwordx4 + k_start TCC stagger + 2-stage prefetch.
 __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, bool act4) {
-    const bool ex=(op.flags&ExpertIndexed)!=0u, split=ex&&(op.flags&ExpertSplitAct)!=0u;
-    const auto* e=reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
-    const uint32_t lane=tid&63u, wave=tid>>6, nb=(op.cols+31u)>>5, ns=nb, k=ex?e->k:1u;
-    const uint32_t wrow=(op.cols+7u)>>3;
-    const uint64_t wsz=ex?e->w_stride:1u, ssz=ex?e->s_stride:1u, astride=act4?op.cols/2u:op.cols;
-    const bool stream=(op.flags&(NonTemporalWeights|DynamicCacheBypass))!=0;
-    for (uint32_t j=0;j<k;++j) {
-    const uint32_t id=ex?reinterpret_cast<const uint32_t*>(e->ids)[j]:0u;
-    const auto* w=reinterpret_cast<const uint32_t*>(op.ptr0+static_cast<uint64_t>(id)*wsz);
-    const auto* wd=reinterpret_cast<const uint16_t*>(op.ptr1+static_cast<uint64_t>(id)*ssz);
-    const auto* x=reinterpret_cast<const uint8_t*>(op.ptr2)+(split?static_cast<uint64_t>(j)*astride:0u);
-    const auto* xd=ex?reinterpret_cast<const float*>(e->x_scales)+(split?static_cast<uint64_t>(j)*ns:0u):reinterpret_cast<const float*>(op.ptr3);
-    auto* y=reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(j)*op.rows;
-    for (uint32_t r=wg*4u+wave; r<op.rows; r+=nwg*4u) {
-        float a=0.0f;
-        for(uint32_t b=lane;b<nb;b+=64u) {
-            const uint64_t wo=static_cast<uint64_t>(r)*wrow+static_cast<uint64_t>(b)*4u;
-            const uint32_t w0=load_u32(w+wo,stream), w1=load_u32(w+wo+1u,stream);
-            const uint32_t w2=load_u32(w+wo+2u,stream), w3=load_u32(w+wo+3u,stream);
-            const uint32_t wx[4]={w0,w1,w2,w3};
-            if(act4) {
-                const uint32_t* xp=reinterpret_cast<const uint32_t*>(x)+static_cast<uint64_t>(b)*4u;
-                const uint32_t x0=load_u32(xp+0,false);
-                const uint32_t x1=load_u32(xp+1,false);
-                const uint32_t x2=load_u32(xp+2,false);
-                const uint32_t x3=load_u32(xp+3,false);
-                int32_t d=dot8(w0,x0)+dot8(w1,x1)+dot8(w2,x2)+dot8(w3,x3);
-                a=fmaf(static_cast<float>(d),f16(wd[static_cast<uint64_t>(r)*ns+b])*xd[b],a);
-            } else {
-                const int8_t* xa=reinterpret_cast<const int8_t*>(x)+static_cast<uint64_t>(b)*32u;
-                int32_t d=0;
-                for(uint32_t ji=0;ji<32u;ji+=4u) {
-                    const uint32_t packed=wx[ji>>3], sh=(ji&7u)*4u;
-                    uint32_t q=0, xv=*reinterpret_cast<const uint32_t*>(xa+ji);
-                    #pragma unroll
-                    for(uint32_t z=0;z<4u;++z) { int32_t n=(packed>>(sh+z*4u))&15u; n=(n^8)-8; q|=(static_cast<uint32_t>(n)&255u)<<(z*8u); }
-                    d+=dot4(q,xv);
+    const bool ex = (op.flags & ExpertIndexed) != 0u, split = ex && (op.flags & ExpertSplitAct) != 0u;
+    const auto* e = reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
+    const uint32_t sub = tid & 31u, hw = tid >> 5, nb = (op.cols + 31u) >> 5, ns = nb, k = ex ? e->k : 1u;
+    const uint32_t wrow = (op.cols + 7u) >> 3;
+    const uint64_t wsz = ex ? e->w_stride : 1u, ssz = ex ? e->s_stride : 1u, astride = act4 ? op.cols / 2u : op.cols;
+    const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
+    const uint32_t steps = (nb + 31u) >> 5;
+    if (steps == 0u || op.rows == 0u) return;
+    const uint32_t total = k * op.rows;
+    for (uint32_t gr = wg * 8u + hw; gr < total; gr += nwg * 8u) {
+        const uint32_t j = ex ? (gr / op.rows) : 0u;
+        const uint32_t r = ex ? (gr % op.rows) : gr;
+        const uint32_t id = ex ? reinterpret_cast<const uint32_t*>(e->ids)[j] : 0u;
+        const auto* w = reinterpret_cast<const uint32_t*>(op.ptr0 + static_cast<uint64_t>(id) * wsz);
+        const auto* wd = reinterpret_cast<const uint16_t*>(op.ptr1 + static_cast<uint64_t>(id) * ssz);
+        const auto* x = reinterpret_cast<const uint8_t*>(op.ptr2) + (split ? static_cast<uint64_t>(j) * astride : 0u);
+        const auto* xd = ex ? reinterpret_cast<const float*>(e->x_scales) + (split ? static_cast<uint64_t>(j) * ns : 0u)
+                            : reinterpret_cast<const float*>(op.ptr3);
+        auto* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * op.rows;
+        const uint32_t k_start = (r & 15u) % steps;
+        float a = 0.0f;
+        auto blk = [&](uint32_t s) { return (((s + k_start) % steps) << 5) + sub; };
+        uint32_t b0 = blk(0u);
+        uint4 w0 = (b0 < nb) ? load_u32x4(w + static_cast<uint64_t>(r) * wrow + static_cast<uint64_t>(b0) * 4u, stream)
+                             : make_uint4(0u, 0u, 0u, 0u);
+        #pragma unroll 1
+        for (uint32_t s = 0u; s < steps; ++s) {
+            const uint32_t b1 = blk(s + 1u);
+            uint4 w1 = make_uint4(0u, 0u, 0u, 0u);
+            if (s + 1u < steps && b1 < nb) w1 = load_u32x4(w + static_cast<uint64_t>(r) * wrow + static_cast<uint64_t>(b1) * 4u, stream);
+            if (b0 < nb) {
+                if (act4) {
+                    const uint4 xv = load_u32x4(reinterpret_cast<const uint32_t*>(x) + static_cast<uint64_t>(b0) * 4u, false);
+                    int32_t d = dot8(w0.x, xv.x);
+                    d = dot8(w0.y, xv.y, d);
+                    d = dot8(w0.z, xv.z, d);
+                    d = dot8(w0.w, xv.w, d);
+                    a = fmaf(static_cast<float>(d), f16(wd[static_cast<uint64_t>(r) * ns + b0]) * xd[b0], a);
+                } else {
+                    const uint32_t wx[4] = {w0.x, w0.y, w0.z, w0.w};
+                    const int8_t* xa = reinterpret_cast<const int8_t*>(x) + static_cast<uint64_t>(b0) * 32u;
+                    int32_t d = 0;
+                    for (uint32_t ji = 0; ji < 32u; ji += 4u) {
+                        const uint32_t packed = wx[ji >> 3], sh = (ji & 7u) * 4u;
+                        uint32_t q = 0, xv = *reinterpret_cast<const uint32_t*>(xa + ji);
+                        #pragma unroll
+                        for (uint32_t z = 0; z < 4u; ++z) {
+                            int32_t n = (packed >> (sh + z * 4u)) & 15u;
+                            n = (n ^ 8) - 8;
+                            q |= (static_cast<uint32_t>(n) & 255u) << (z * 8u);
+                        }
+                        d = dot4(q, xv, d);
+                    }
+                    a = fmaf(static_cast<float>(d), f16(wd[static_cast<uint64_t>(r) * ns + b0]) * xd[b0], a);
                 }
-                a=fmaf(static_cast<float>(d),f16(wd[static_cast<uint64_t>(r)*ns+b])*xd[b],a);
             }
+            w0 = w1; b0 = b1;
         }
-        a=wave_sum(a); if(lane==0)y[r]=a;
-    }
+        a = warp32_sum(a);
+        if (sub == 0u) y[r] = a;
     }
 }
 __device__ float activation_f32(float g,uint32_t flags) {
     return (flags&GeGluActivation)?0.5f*g*(1.0f+tanhf(0.7978845608f*(g+0.044715f*g*g*g))):g/(1.0f+__expf(-g));
 }
-__device__ void element_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
+__device__ __attribute__((noinline)) void element_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
     const auto* a=reinterpret_cast<const float*>(op.ptr0);
     const auto* b=reinterpret_cast<const float*>(op.ptr1);
     for(uint64_t i=uint64_t(wg)*kThreads+tid;i<uint64_t(op.rows)*op.cols;i+=uint64_t(nwg)*kThreads) {
@@ -207,7 +236,7 @@ __device__ void quantize_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
 // 8 x 257 floats = 8.2 KB keeps 4 workgroups per CU (__launch_bounds__(kThreads,4)); a 16-row tile (16.4 KB) dropped
 // occupancy to 3 and let the compiler spend 65-67 VGPRs, over the 64-VGPR gate.
 constexpr uint32_t kGemvRows=8u,kGemvCols=kThreads,kGemvPitch=kGemvCols+1u;  // +1: conflict-free column walk
-__device__ void gemv_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
+__device__ __attribute__((noinline)) void gemv_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
     __shared__ float tile[kGemvRows*kGemvPitch];
     const auto* w=reinterpret_cast<const float*>(op.ptr0); const auto* x=reinterpret_cast<const float*>(op.ptr1);
     const uint32_t blocks=(op.rows+kGemvRows-1u)/kGemvRows;
@@ -824,13 +853,73 @@ __device__ __forceinline__ bool hc_ar_op(const VjVmOpDesc& op,uint32_t wg,uint32
     return false;
 }
 
-// In-kernel grid barrier (GridBarrier with ptr0 != 0): the same sense-reversal barrier the Ornith TP=3 engine runs
-// on the rig (ops/kernels/vj_ornith_common.hiph grid_barrier_m): counter at bar[0] and sense at bar[16] on
-// separate 64 B lines, release/acquire atomics, s_sleep 1 between polls. The spin is bounded: after kSpinCap polls
-// the workgroup sets status bit 1 (barrier timeout) and leaves, so a stalled peer can never wedge the GPU. Every
-// workgroup of the launch must be resident (the host launches at most one wave of persistent workgroups).
-// Returns false on timeout.
-constexpr uint32_t kSpinCap = 5000000u;
+// Distributed 8-byte (max_val, global_vocab_idx) ReduceArgmax (Opcode::ReduceArgmax):
+// wg == 0 reduces local logits -> ArgmaxPair, pushes 8 bytes to every peer's BAR0 mailbox, waits with
+// s_memrealtime() timeout, and writes global winning token id into *out_next.
+__device__ __attribute__((noinline)) void reduce_argmax_op(const VjVmOpDesc& op, uint32_t wg, uint32_t tid, uint32_t* status) {
+    if (wg != 0u) return;
+    const auto& d = *reinterpret_cast<const ArgmaxDesc*>(op.ptr0);
+    const auto* logits = reinterpret_cast<const float*>(d.logits);
+    float best_v = -3.402823466e+38f;
+    uint32_t best_i = 0u;
+    for (uint32_t i = tid; i < d.rows; i += kThreads) {
+        const float v = logits[i];
+        if (v > best_v || (v == best_v && (d.row_offset + i) < best_i)) {
+            best_v = v;
+            best_i = d.row_offset + i;
+        }
+    }
+    __shared__ float sv[kThreads];
+    __shared__ uint32_t si[kThreads];
+    sv[tid] = best_v;
+    si[tid] = best_i;
+    __syncthreads();
+    for (uint32_t s = kThreads >> 1; s > 0u; s >>= 1) {
+        if (tid < s) {
+            const float ov = sv[tid + s];
+            const uint32_t oi = si[tid + s];
+            if (ov > sv[tid] || (ov == sv[tid] && oi < si[tid])) { sv[tid] = ov; si[tid] = oi; }
+        }
+        __syncthreads();
+    }
+    if (tid == 0u) {
+        if (d.n <= 1u) {
+            *reinterpret_cast<int32_t*>(d.out_next) = static_cast<int32_t>(si[0]);
+            return;
+        }
+        const uint32_t bank = (d.epoch & 1u) * d.n;
+        const ArgmaxPair mine{sv[0], si[0]};
+        for (uint32_t c = 0u; c < d.n; ++c) {
+            auto* dst = reinterpret_cast<ArgmaxPair*>(d.peer_pair[c]) + bank + d.me;
+            *dst = mine;
+        }
+        __threadfence_system();
+        for (uint32_t c = 0u; c < d.n; ++c)
+            __atomic_store_n(reinterpret_cast<uint32_t*>(d.peer_flag[c]) + d.me, d.epoch, __ATOMIC_RELEASE);
+        const uint64_t t0 = static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime());
+        for (uint32_t c = 0u; c < d.n; ++c) {
+            const uint32_t* f = reinterpret_cast<const uint32_t*>(d.peer_flag[d.me]) + c;
+            while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
+                if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks) {
+                    if (status) atomicOr(status, 2u);
+                    return;
+                }
+                __builtin_amdgcn_s_sleep(1);
+            }
+        }
+        __threadfence_system();
+        float gv = -3.402823466e+38f;
+        uint32_t gi = 0u;
+        const auto* rx = reinterpret_cast<const ArgmaxPair*>(d.peer_pair[d.me]) + bank;
+        for (uint32_t c = 0u; c < d.n; ++c) {
+            const ArgmaxPair p = rx[c];
+            if (p.max_val > gv || (p.max_val == gv && p.global_vocab_idx < gi)) { gv = p.max_val; gi = p.global_vocab_idx; }
+        }
+        *reinterpret_cast<int32_t*>(d.out_next) = static_cast<int32_t>(gi);
+    }
+}
+
+// In-kernel grid barrier (GridBarrier with ptr0 != 0): bounded s_memrealtime() timeout (kSpinTimeoutTicks = 2.0 s).
 constexpr uint32_t kStatusBarrierTimeout = 2u;
 __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint32_t sense, uint32_t* status) {
     __shared__ uint32_t timed_out;
@@ -843,9 +932,13 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
             __atomic_store_n(&bar[0], 0u, __ATOMIC_RELEASE);
             __atomic_store_n(&bar[16], sense, __ATOMIC_RELEASE);
         } else {
-            uint32_t spin = 0u;
+            const uint64_t t0 = static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime());
             while (__atomic_load_n(&bar[16], __ATOMIC_ACQUIRE) != sense) {
-                if (++spin >= kSpinCap) { timed_out = 1u; if (status) atomicOr(status, kStatusBarrierTimeout); break; }
+                if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks) {
+                    timed_out = 1u;
+                    if (status) atomicOr(status, kStatusBarrierTimeout);
+                    break;
+                }
                 __builtin_amdgcn_s_sleep(1);
             }
         }
@@ -884,12 +977,15 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t* statu
 // its capabilities need), which keeps every kernel under the 24 KiB code ceiling.
 #define VJ_VM_GQA_OPS \
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid); \
+        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid); \
+        else if(op.opcode==ReduceArgmax)reduce_argmax_op(op,wg,tid,status); \
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status); \
         else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,reinterpret_cast<const AttnMaskDesc*>(op.ptr1),tid,status);} \
         else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status); \
         else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
 #define VJ_VM_MLA_OPS \
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid); \
+        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid); \
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status); \
         else if(op.opcode==MlaAbsorb)mla_absorb(op,wg,nwg,tid); \
         else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid); \
@@ -961,6 +1057,8 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==GemvQ8Dp4a)gemv_q8_experts(op,wg,nwg,tid,status);
         else if(op.opcode==GemvQ3Dot8)gemv_sub4<3>(op,wg,nwg,tid,status);
         else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid,status);
+        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid);
+        else if(op.opcode==ResidualAddF32||op.opcode==ActMulF32)element_f32(op,wg,nwg,tid);
         else if(op.opcode==MoeRouterTopK)router_topk(op,tid);
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
@@ -997,6 +1095,7 @@ void vj_vm_aux_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid);
         else if(op.opcode==GatedDelta)gated_delta(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
+        else if(op.opcode==ReduceArgmax)reduce_argmax_op(op,wg,tid,status);
         else if(op.opcode==GridBarrier){__syncthreads();return;}
         else unknown(status,tid);
 

@@ -47,18 +47,12 @@ std::string rows(const std::string& role, uint64_t a, uint64_t b) {
 }
 
 // iHC pre-mix (build_hc_pre): flat RMS of the hc x d streams, the 2 hc mixes (pre | post), mixed = sum_c x_c pre_c.
-// hc_pre in three steps (p = value prefix, t = tensor prefix "hc_attn_" / "hc_ffn_" / "/output_hc_"; the HcReduce role
-// names the prefix whose base / scale vectors it reads). hc_*_fn are FP32 on disk and llama.cpp multiplies them in
-// FP32: an 8-bit image (weights and activations) perturbs every layer's mixing weights, so the GEMV is GemvF32, which
-// only the one-op Aux kernel runs. HcNorm ends a block launch, the GemvF32 is its own Aux launch, HcReduce starts the
-// next block launch.
-void hc_norm(B& b, const std::string& p) { b.phase({{vm::HcNorm, "", p + "n<$hc"}}); }
-B hc_fn(int32_t li, const std::string& p, const std::string& t) {
-    B g(Kernel::Aux, li);
-    g.phase({{vm::GemvF32, t + "fn.weight", p + "mx<" + p + "n"}});
-    return g;
+// Fused inside the owning block launch (Mla / Ffn / Attn) since GemvF32 runs directly in those kernels.
+void hc_pre(B& b, const std::string& p, const std::string& t) {
+    b.phase({{vm::HcNorm, "", p + "n<$hc"}});
+    b.phase({{vm::GemvF32, t + "fn.weight", p + "mx<" + p + "n"}});
+    b.phase({{vm::HcReduce, t, p + "c<$hc," + p + "mx"}});
 }
-void hc_reduce(B& b, const std::string& p, const std::string& t) { b.phase({{vm::HcReduce, t, p + "c<$hc," + p + "mx"}}); }
 
 }  // namespace
 
@@ -136,15 +130,9 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             }
         }
 
-        // ---- attention block (build_attention, absorbed MLA, MQA over one latent row) + HC post + FFN-site pre
-        {
-            B an(Kernel::Mla, li);
-            hc_norm(an, "a");
-            push(an);
-            push(hc_fn(li, "a", "hc_attn_"));
-        }
+        // ---- Super-Kernel A: attention block (build_attention, absorbed MLA) + HC pre/post in ONE launch
         B a(Kernel::Mla, li);
-        hc_reduce(a, "a", "hc_attn_");
+        hc_pre(a, "a", "hc_attn_");
         a.phase({{vm::RmsF32, "attn_norm.weight", "ar<ac"}});
         a.phase({{vm::QuantizeF32, "", "arq,ars<ar"}});
         a.phase({{vm::GemvQ8Dp4a, "attn_q_a.weight", "qr<arq,ars"},
@@ -165,20 +153,15 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         a.phase({{vm::GemvQ8Dp4a, "attn_output.weight", "mo<oq,os"}});
         a.phase({{vm::RmsF32, "post_attention_norm.weight", "mon<mo"}});
         a.phase({{vm::HcPost, "hc_attn_", "$hc<mon,amx,$hc"}});
-        hc_norm(a, "f");
         push(a);
-        push(hc_fn(li, "f", "hc_ffn_"));
-        {
-            B fpre(Kernel::Ffn, li);
-            hc_reduce(fpre, "f", "hc_ffn_");
-            fpre.phase({{vm::RmsF32, "ffn_norm.weight", "fr<fc"}});
-            fpre.phase({{vm::QuantizeF32, "", "frq,frs<fr"}});
-            push(fpre);
-        }
 
-        // ---- FFN: dense (leading layers) or latent MoE (build_latent_moe), sandwich norm, HC post
+        // ---- Super-Kernel B: FFN (dense or latent MoE) + HC pre/post + router + shexp
+        B f(Kernel::Ffn, li);
+        hc_pre(f, "f", "hc_ffn_");
+        f.phase({{vm::RmsF32, "ffn_norm.weight", "fr<fc"}});
+        f.phase({{vm::QuantizeF32, "", "frq,frs<fr"}});
+
         if (d.ffn[L] == blueprint::Ffn::Dense) {
-            B f(Kernel::Ffn, li);
             f.phase({{vm::GemvQ8Dp4a, "ffn_gate.weight", "dg<frq,frs"}, {vm::GemvQ8Dp4a, "ffn_up.weight", "du<frq,frs"}});
             f.phase({{vm::ActMulQ8, "", "dq,ds<dg,du"}});
             f.phase({{vm::GemvQ8Dp4a, "ffn_down.weight", "fo<dq,ds"}});
@@ -192,18 +175,15 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             need("a plain MoE FFN in the iHC MLA family", li);
             continue;
         }
-        B rg(Kernel::Aux, li);  // the lossless FP32 router reads the full-width normed input
-        rg.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fr"}});
-        push(rg);
-        B f2(Kernel::Ffn, li);
-        f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::GemvQ8Dp4a, "ffn_routed_down.weight", "u<frq,frs"}});
+        f.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fr"}});
+        f.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::GemvQ8Dp4a, "ffn_routed_down.weight", "u<frq,frs"}});
         if (shexp) {
-            f2.phase({{vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<frq,frs"}, {vm::GemvQ8Dp4a, "ffn_up_shexp.weight", "xu<frq,frs"}});
-            f2.phase({{vm::ActMulQ8, "", "xq,xs<xg,xu"}});
-            f2.phase({{vm::GemvQ8Dp4a, "ffn_down_shexp.weight", "sd<xq,xs"}});
+            f.phase({{vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<frq,frs"}, {vm::GemvQ8Dp4a, "ffn_up_shexp.weight", "xu<frq,frs"}});
+            f.phase({{vm::ActMulQ8, "", "xq,xs<xg,xu"}});
+            f.phase({{vm::GemvQ8Dp4a, "ffn_down_shexp.weight", "sd<xq,xs"}});
         }
-        push(f2);
         if (iq) {
+            push(f);
             B gi(Kernel::MoeIq, li), ui(Kernel::MoeIq, li), am(Kernel::Aux, li), di(Kernel::MoeIq, li);
             gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids"}});
             ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids"}});
@@ -213,50 +193,29 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             push(ui);
             push(am);
             push(di);
+            f = B(Kernel::Ffn, li);
         } else {
-            B ge(Kernel::Ffn, li), am(Kernel::Aux, li);
-            ge.phase({{vm::QuantizeF32, "", "uq,us<u"}});
-            ge.phase({{eg, "ffn_gate_exps.weight", "eg<uq,us,ids"}, {eg, "ffn_up_exps.weight", "eu<uq,us,ids"}});
-            push(ge);
-            am.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});  // ggml_swiglu_clamp
-            push(am);
+            f.phase({{vm::QuantizeF32, "", "uq,us<u"}});
+            f.phase({{eg, "ffn_gate_exps.weight", "eg<uq,us,ids"}, {eg, "ffn_up_exps.weight", "eu<uq,us,ids"}});
+            f.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});  // ggml_swiglu_clamp
+            f.phase({{vm::QuantizeF32, "", "eaq,eas<ea"}});
+            f.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids"}});
         }
-        B fc(Kernel::Ffn, li);
-        if (!iq) {
-            fc.phase({{vm::QuantizeF32, "", "eaq,eas<ea"}});
-            fc.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids"}});
-        }
-        fc.phase({{vm::MoeExpertCombine, "", "lm<ed,wt"}});  // sum_j w_j d_j, latent wide
-        // TP > 1: each rank's combine is a partial sum over its expert-FF slice. Reduce it before the Q8 rounding of
-        // the replicated latent up-projection's input (round(a) + round(b) != round(a + b)), and reduce the shared
-        // expert's K-split partial separately, so every rounding sees the full vector, as TP=1 and llama.cpp do.
+        f.phase({{vm::MoeExpertCombine, "", "lm<ed,wt"}});  // sum_j w_j d_j, latent wide
         if (tp > 1) {
-            fc.phase({{vm::ArTile, "", "lm<lm"}});
-            if (shexp) fc.phase({{vm::ArTile, "", "sd<sd"}});
+            f.phase({{vm::ArTile, "", "lm<lm"}});
+            if (shexp) f.phase({{vm::ArTile, "", "sd<sd"}});
         }
-        fc.phase({{vm::QuantizeF32, "", "lmq,lms<lm"}});
-        fc.phase({{vm::GemvQ8Dp4a, "ffn_routed_up.weight", shexp ? "mu<lmq,lms" : "fo<lmq,lms"}});
-        push(fc);
-        if (shexp) {  // the shared expert joins after the latent up-projection, d wide
-            B ad(Kernel::Aux, li);
-            ad.phase({{vm::ResidualAddF32, "", "fo<mu,sd"}});
-            push(ad);
-        }
-        B fp(Kernel::Ffn, li);  // fo is complete on every rank (reduced above)
-        fp.phase({{vm::RmsF32, "post_ffw_norm.weight", "fon<fo"}});
-        fp.phase({{vm::HcPost, "hc_ffn_", "$hc<fon,fmx,$hc"}});
-        push(fp);
+        f.phase({{vm::QuantizeF32, "", "lmq,lms<lm"}});
+        f.phase({{vm::GemvQ8Dp4a, "ffn_routed_up.weight", shexp ? "mu<lmq,lms" : "fo<lmq,lms"}});
+        if (shexp) f.phase({{vm::ResidualAddF32, "", "fo<mu,sd"}});
+        f.phase({{vm::RmsF32, "post_ffw_norm.weight", "fon<fo"}});
+        f.phase({{vm::HcPost, "hc_ffn_", "$hc<fon,fmx,$hc"}});
+        push(f);
     }
-    {  // head: the hc collapse (pre only), output_norm, LM head
-        // prefix "o": "hc" would alias the "$hc" streams (core/vm_dataflow.cpp strips the '$' when resolving names)
-        {
-            B hn(Kernel::Attn, -1);
-            hc_norm(hn, "o");
-            push(hn);
-            push(hc_fn(-1, "o", "/output_hc_"));
-        }
+    {  // head: the hc collapse (pre only), output_norm, LM head in ONE launch
         B h(Kernel::Attn, -1);
-        hc_reduce(h, "o", "/output_hc_");
+        hc_pre(h, "o", "/output_hc_");
         h.phase({{vm::RmsF32, "/output_norm.weight", "hr<oc"}});
         h.phase({{vm::QuantizeF32, "", "hq,hs<hr"}});
         h.phase({{vm::GemvQ8Dp4a, "/output.weight|/token_embd.weight", "!logits<hq,hs"}});

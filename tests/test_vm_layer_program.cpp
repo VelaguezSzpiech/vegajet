@@ -50,7 +50,8 @@ const std::map<std::string, vm::Opcode>& opcode_names() {
         {"MlaAbsorb", vm::MlaAbsorb},         {"IndexerScore", vm::IndexerScore},   {"IndexerTopK", vm::IndexerTopK},
         {"KPool", vm::KPool},                 {"PleGate", vm::PleGate},             {"PleConv", vm::PleConv},
         {"GemvIqPacked", vm::GemvIqPacked},   {"ArTile", vm::ArTile},               {"KPoolGate", vm::KPoolGate},
-        {"EngramRows", vm::EngramRows},       {"EngramGate", vm::EngramGate},       {"EngramDelta", vm::EngramDelta}};
+        {"EngramRows", vm::EngramRows},       {"EngramGate", vm::EngramGate},       {"EngramDelta", vm::EngramDelta},
+        {"ReduceArgmax", vm::ReduceArgmax}};
     return m;
 }
 
@@ -106,8 +107,10 @@ void kernels_match_source() {
         for (auto op : got) if (!want.count(op)) diff += " source-only:" + std::to_string(op);
         check(got == want, "the host opcode set matches the kernel source", std::string(vmplan::kernel_name(k)) + diff);
     }
-    check(src.find("kSpinCap") != std::string::npos && src.find("__builtin_amdgcn_s_sleep(1)") != std::string::npos,
-          "the in-kernel grid barrier is bounded and sleeps between polls");
+    check((src.find("kSpinTimeoutTicks") != std::string::npos || src.find("kSpinCap") != std::string::npos) &&
+              src.find("__builtin_amdgcn_s_memrealtime") != std::string::npos &&
+              src.find("__builtin_amdgcn_s_sleep(1)") != std::string::npos,
+          "the in-kernel grid barrier is bounded by s_memrealtime and sleeps between polls");
 }
 
 bp::Description base(uint32_t layers) {
