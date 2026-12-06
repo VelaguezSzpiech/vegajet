@@ -576,7 +576,8 @@ __device__ void act_mul_q8(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_
     const bool s4=(op.flags&Sub4Activation)!=0u;
     for(uint32_t b=wg*8u+(tid>>5);b<nb;b+=nwg*8u) {
         const uint32_t i=b*32u+sub;float v=0;
-        if(i<op.cols){float g=gate[i];float act=(op.flags&GeGluActivation)?(0.5f*g*(1.0f+tanhf(0.7978845608f*(g+0.044715f*g*g*g)))):(g/(1.0f+__expf(-g)));v=act*up[i];}
+        if(i<op.cols){float g=gate[i],u=up[i];if(op.flags&SwigluClamp){g=fminf(g,op.eps);u=fmaxf(-op.eps,fminf(u,op.eps));}
+            float act=(op.flags&GeGluActivation)?(0.5f*g*(1.0f+tanhf(0.7978845608f*(g+0.044715f*g*g*g)))):(g/(1.0f+__expf(-g)));v=act*u;}
         quant_block(s4,b,i,op.cols,v,q,ds,sub);
     }
 }
@@ -814,10 +815,22 @@ __device__ void gated_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_
 __device__ void mla_absorb(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     const auto* q=reinterpret_cast<const float*>(op.ptr0); auto* o=reinterpret_cast<float*>(op.ptr2);
     const bool h16=(op.flags&F16Weights)!=0u;
-    const auto* w32=h16?nullptr:reinterpret_cast<const float*>(op.ptr1); const auto* w16=h16?reinterpret_cast<const uint16_t*>(op.ptr1):nullptr;
+    const auto* w32=h16?nullptr:reinterpret_cast<const float*>(op.ptr1);
+    const auto* w16=h16?reinterpret_cast<const uint16_t*>(op.ptr1):nullptr;
     const uint32_t nope=op.aux0&0xffffu,stride=op.aux0>>16;
-    for(uint64_t e=uint64_t(wg)*kThreads+tid;e<uint64_t(op.rows)*op.cols;e+=uint64_t(nwg)*kThreads)
-        o[e]=vmm::mla_absorb(q,w32,w16,static_cast<uint32_t>(e/op.cols),static_cast<uint32_t>(e%op.cols),nope,op.cols,stride);
+    const uint32_t sub=tid&31u,hw=tid>>5;
+    const uint64_t total=uint64_t(op.rows)*op.cols;
+    for(uint64_t e=uint64_t(wg)*8u+hw;e<total;e+=uint64_t(nwg)*8u){
+        const uint32_t h=static_cast<uint32_t>(e/op.cols);
+        const uint64_t row=e*nope, qb=uint64_t(h)*stride;
+        float s=0.0f;
+        for(uint32_t n=sub;n<nope;n+=32u){
+            const float wv=h16?f16(w16[row+n]):w32[row+n];
+            s=fmaf(wv,q[qb+n],s);
+        }
+        s=warp32_sum(s);
+        if(sub==0u)o[e]=s;
+    }
 }
 __device__ void indexer_score(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     const auto& x=*reinterpret_cast<const IndexerDesc*>(op.ptr0);
@@ -997,39 +1010,59 @@ template<int Bits> __device__ __forceinline__ void sub4_issue(vrsrc_t wr,vrsrc_t
                  : "v"(b*Bits*4u),"s"(wr),"v"(b*16u),"s"(ar),"v"((b/2u)*4u),"s"(mr),"v"(b*8u),"s"(dr) : "memory");
     w=make_uint4(wv[0],wv[1],wv[2],wv[3]); a=make_uint4(av[0],av[1],av[2],av[3]); m=mv; x=make_float2(__uint_as_float(xv[0]),__uint_as_float(xv[1]));
 }
-// Expert-indexed form of the sub-4-bit GEMV: the same block loop, once per selected slab, with the weight and
-// metadata bases from ids[j] and - for a down projection - activation slice j (cols / 2 packed int4 bytes) and its
-// own float2{scale, scale * sum} pairs (8 * nb bytes). Gate/up shares one activation across the k experts.
+// Expert-indexed form of the sub-4-bit GEMV: half-wave64 (32 lanes/row, 8 rows/WG) with flat (expert, row)
+// across all 240 WGs, coalesced 128-bit loads, k_start TCC stagger, and 2-stage register prefetch.
 template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
     const bool ex=(op.flags&ExpertIndexed)!=0u,split=ex&&(op.flags&ExpertSplitAct)!=0u;
     const auto* e=reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
-    const uint32_t lane=tid&63u,nb=op.cols/32u,k=ex?e->k:1u;
+    const uint32_t sub=tid&31u,hw=tid>>5,nb=op.cols/32u,k=ex?e->k:1u;
     const uint64_t wsz=ex?e->w_stride:1u,ssz=ex?e->s_stride:1u;
     if(ex&&!expert_ids_ok(*e,status,tid))return;
     const uint32_t total = k * op.rows;
     if (total == 0u || nb == 0u) return;
-    const uint32_t steps = (nb + 63u) / 64u;
-    for(uint32_t gr=wg*4u+(tid>>6);gr<total;gr+=nwg*4u){
+    const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
+    const uint32_t steps = (nb + 31u) >> 5;
+    const uint64_t w_row_b = uint64_t(nb) * Bits * 4u;
+    const uint64_t m_row_b = uint64_t(op.cols / 64u) * 4u;
+    for(uint32_t gr=wg*8u+hw;gr<total;gr+=nwg*8u){
         const uint32_t j=ex?(gr/op.rows):0u, r=ex?(gr%op.rows):gr;
         const uint32_t id=ex?reinterpret_cast<const uint32_t*>(e->ids)[j]:0u;
-        const uint64_t xb=op.ptr2+(split?uint64_t(j)*(op.cols/2u):0u);
-        const uint64_t xs=ex?e->x_scales+(split?uint64_t(j)*nb*8u:0u):op.ptr3;
-        const vrsrc_t ar=vm_rsrc(xb),dr=vm_rsrc(xs);
-        const uint64_t wb=op.ptr0+uint64_t(id)*wsz,sb=op.ptr1+uint64_t(id)*ssz;
+        const uint8_t* ab=reinterpret_cast<const uint8_t*>(op.ptr2)+(split?uint64_t(j)*(op.cols/2u):0u);
+        const float2* db=reinterpret_cast<const float2*>(ex?e->x_scales+(split?uint64_t(j)*nb*8u:0u):op.ptr3);
+        const uint8_t* wb=reinterpret_cast<const uint8_t*>(op.ptr0+uint64_t(id)*wsz)+uint64_t(r)*w_row_b;
+        const uint32_t* mb=reinterpret_cast<const uint32_t*>(op.ptr1+uint64_t(id)*ssz+uint64_t(r)*m_row_b);
         float* yb=reinterpret_cast<float*>(op.ptr4)+uint64_t(j)*op.rows;
-        const vrsrc_t wr=vm_rsrc(wb+uint64_t(r)*nb*Bits*4u),mr=vm_rsrc(sb+uint64_t(r)*(op.cols/64u)*4u);
-        const uint32_t k_start=(r&15u)%max(steps,1u);
-        float acc=0.0f; uint4 w0,a0,w1,a1; uint32_t m0=0,m1=0; float2 x0,x1;
-        auto blk=[&](uint32_t s){return ((s+k_start)%steps)*64u+lane;};
-        uint32_t b0=blk(0); sub4_issue<Bits>(wr,ar,mr,dr,min(b0,nb-1u),w0,a0,m0,x0);
-        for(uint32_t s=0;s<steps;++s){
-            const uint32_t b1=blk(s+1u);
-            if(s+1u<steps)sub4_issue<Bits>(wr,ar,mr,dr,min(b1,nb-1u),w1,a1,m1,x1);
-            if(s+1u<steps)asm volatile("s_waitcnt vmcnt(4)" ::: "memory"); else asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
-            if(b0<nb){const int v=s4_dot<Bits>(make_uint4(w0.x,w0.y,Bits==3?w0.z:0u,0u),a0);acc+=f16(m0&65535u)*(x0.x*static_cast<float>(v)-f16(m0>>16)*x0.y);}
-            w0=w1;a0=a1;m0=m1;x0=x1;b0=b1;
+        const uint32_t k_start=(r&15u)%steps;
+        auto blk=[&](uint32_t s){return (((s+k_start)%steps)<<5)+sub;};
+        float acc=0.0f;
+        uint32_t b0=blk(0u);
+        uint4 w0=make_uint4(0u,0u,0u,0u), a0=make_uint4(0u,0u,0u,0u);
+        uint32_t m0=0u; float2 x0=make_float2(0.0f,0.0f);
+        if(b0<nb){
+            w0=load_u32x4(wb+uint64_t(b0)*(Bits*4u),stream);
+            a0=load_u32x4(ab+uint64_t(b0)*16u,false);
+            m0=mb[b0>>1];
+            x0=db[b0];
         }
-        acc=wave_sum(acc); if(lane==0u)yb[r]=acc;
+        #pragma unroll 1
+        for(uint32_t s=0u;s<steps;++s){
+            const uint32_t b1=blk(s+1u);
+            uint4 w1=make_uint4(0u,0u,0u,0u), a1=make_uint4(0u,0u,0u,0u);
+            uint32_t m1=0u; float2 x1=make_float2(0.0f,0.0f);
+            if(s+1u<steps && b1<nb){
+                w1=load_u32x4(wb+uint64_t(b1)*(Bits*4u),stream);
+                a1=load_u32x4(ab+uint64_t(b1)*16u,false);
+                m1=mb[b1>>1];
+                x1=db[b1];
+            }
+            if(b0<nb){
+                const int v=s4_dot<Bits>(make_uint4(w0.x,w0.y,Bits==3?w0.z:0u,0u),a0);
+                acc=fmaf(f16(m0&65535u),x0.x*static_cast<float>(v)-f16(m0>>16)*x0.y,acc);
+            }
+            w0=w1; a0=a1; m0=m1; x0=x1; b0=b1;
+        }
+        acc=warp32_sum(acc);
+        if(sub==0u)yb[r]=acc;
     }
 }
 // Tile-pipelined push-only AllReduce (vj_vm_ar.hpp): each workgroup pushes its tiles to every card and posts the

@@ -1482,10 +1482,19 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr3 = W(1);
                     d.rows = 1;
                     d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
+                    if (role == "expert_swiglu_limit" && l.layer >= 0) {
+                        const uint32_t li = static_cast<uint32_t>(l.layer);
+                        const float lim = li < bd.swiglu_clamp_exp.size() ? bd.swiglu_clamp_exp[li] : 0.0f;
+                        if (lim > 0.0f) {
+                            d.flags |= vm::SwigluClamp;
+                            d.eps = lim;
+                        }
+                    }
                     if ((ex.formats().expert == quant::NativeFormat::VJ_Q4_DOT8 ||
                          ex.formats().expert == quant::NativeFormat::VJ_Q2_DOT8 ||
                          ex.formats().expert == quant::NativeFormat::VJ_Q3_DOT8) &&
-                        !o.writes.empty() && base_of(o.writes[0]) == "eq")
+                        !o.writes.empty() &&
+                        (base_of(o.writes[0]) == "eq" || base_of(o.writes[0]) == "eaq"))
                         d.flags |= vm::Sub4Activation;
                 } else if (o.op == vm::MoeRouterTopK) {
                     d.ptr0 = R(0);

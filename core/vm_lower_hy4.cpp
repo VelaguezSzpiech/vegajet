@@ -197,8 +197,7 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         } else {
             f.phase({{vm::QuantizeF32, "", "uq,us<u"}});
             f.phase({{eg, "ffn_gate_exps.weight", "eg<uq,us,ids"}, {eg, "ffn_up_exps.weight", "eu<uq,us,ids"}});
-            f.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});  // ggml_swiglu_clamp
-            f.phase({{vm::QuantizeF32, "", "eaq,eas<ea"}});
+            f.phase({{vm::ActMulQ8, "expert_swiglu_limit", "eaq,eas<eg,eu"}});  // fused ggml_swiglu_clamp + quantize
             f.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids"}});
         }
         f.phase({{vm::MoeExpertCombine, "", "lm<ed,wt"}});  // sum_j w_j d_j, latent wide
