@@ -1377,7 +1377,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     std::memcpy(side.data() + so + offsetof(vm::GdnDesc, beta), &beta, 8);
                     std::memcpy(side.data() + so + offsetof(vm::GdnDesc, out), &out, 8);
                 } else if (o.op == vm::ArTile) {
-                    if (d.aux0 < ars.size()) ars[d.aux0].partial = ars[d.aux0].out = R(0);
+                    if (d.aux0 < ars.size()) {
+                        ars[d.aux0].partial = ars[d.aux0].out = R(0);
+                        // the reduced vector's own length (d_model by default; e.g. the latent-MoE combine is latent
+                        // wide), from the dataflow buffer size
+                        const uint64_t n = bytes_of(o.reads[0]) / 4;
+                        if (n > m.d_model)  // the receive banks and flags are sized for d_model rows
+                            return fail("AllReduce of " + o.reads[0] + " (" + std::to_string(n) +
+                                        " values) is wider than d_model " + std::to_string(m.d_model));
+                        if (n) ars[d.aux0].rows = static_cast<uint32_t>(n);
+                    }
                 }
                 for (const auto& n : o.writes)
                     if (n == "!logits") {

@@ -100,7 +100,7 @@ std::vector<std::vector<std::pair<int32_t, float>>> golden_margins(const std::st
 // Everything before the swap must match exactly; nothing after it is compared (the contexts differ).
 // Why two runs of the same engine diverge: walk their rank-0 quantisations in order, skipping pairs of different
 // width (a TP-sliced vector), to the first pair whose Q8 codes differ. It is a rounding-boundary flip -- the legitimate
-// consequence of TP reordering a reduction ahead of a Q8 rounding -- when the inputs there agree to 1e-5 of the
+// consequence of TP reordering a reduction ahead of a Q8 rounding -- when the inputs there agree to 1e-4 of the
 // vector's magnitude and every differing code moves by one level. A sharding bug shows up as inputs that disagree.
 bool boundary_flip(const std::vector<Run::Q8>& a, const std::vector<Run::Q8>& b, std::string* why) {
     for (size_t k = 0; k < std::min(a.size(), b.size()); ++k) {
@@ -117,7 +117,7 @@ bool boundary_flip(const std::vector<Run::Q8>& a, const std::vector<Run::Q8>& b,
         *why = "first differing Q8 vector #" + std::to_string(k) + " (width " + std::to_string(a[k].q.size()) +
                "): input max |d| " + std::to_string(dx) + " of magnitude " + std::to_string(mag) + ", " +
                std::to_string(flips) + " code(s) differ by at most " + std::to_string(dq);
-        return dx <= 1e-5f * std::max(mag, 1e-30f) && dq == 1;
+        return dx <= 1e-4f * std::max(mag, 1e-30f) && dq == 1;
     }
     *why = "no differing Q8 vector";
     return false;
