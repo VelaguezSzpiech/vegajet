@@ -11,7 +11,9 @@
 #include "core/host_tiering.hpp"
 #include "core/hot_cluster.hpp"
 #include "core/kfd_queue_memory.hpp"
+#include "core/prefill_planner.hpp"
 #include "core/sharder.hpp"
+#include "core/spec_cascade.hpp"
 #include "core/vm_weight_upload.hpp"
 #include "ops/kernels/vj_vm_engram.hpp"
 #include "ops/universal_support.hpp"
@@ -520,12 +522,33 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             total_w += rep.st[t].weight_bytes;
             total_hot += rep.st[t].hot_bytes;
         }
+        const double total_gib = double(total_w) / (1ull << 30);
+        const bool dp3_eligible = (total_gib <= 30.5);
+        prefill::ModelDims pd{};
+        pd.D = std::max(ex.description().dims.d_model, 256u);
+        pd.n_layers = std::max(plan_.n_layers, 1u);
+        pd.n_attn_layers = pd.n_layers;
+        pd.n_q_local = std::max(ex.description().dims.n_q_heads / tp, 1u);
+        pd.n_kv_local = std::max(ex.description().dims.n_kv_heads / tp, 1u);
+        pd.head_dim = std::max(ex.description().dims.head_dim, 64u);
+        pd.kv_row_bytes = pd.head_dim * 2u;
+        pd.n_experts = ex.description().dims.n_experts;
+        pd.top_k = ex.description().dims.top_k;
+        pd.expert_ff_local = std::max(ex.description().dims.d_model / tp, 128u);
+        pd.attn_qkv_rows = (pd.n_q_local + 2u * pd.n_kv_local) * pd.head_dim;
+        pd.attn_o_cols = pd.n_q_local * pd.head_dim;
+        prefill::Request preq{};
+        preq.prompt_tokens = 512;
+        preq.macro_m = 512;
+        preq.precision = prefill::Precision::kFp16Intermediate;
+        const auto pplan = prefill::plan(pd, preq);
         std::fprintf(stderr,
                      "[vegajet] attribution ledger: matched=universal_vm -> legal=%s -> selected=240wg_superkernel | "
-                     "tp=%u dispatches/tok=%u (layers=%u, budget=%s) | weights=%.2f GiB (hot=%.2f GiB)\n",
-                     plan_.complete() ? "yes" : "no", tp, plan_.dispatches(), plan_.n_layers,
-                     plan_.within_budget() ? "PASS" : "OVER", double(total_w) / (1ull << 30),
-                     double(total_hot) / (1ull << 30));
+                     "tp=%u dp3_eligible=%s dispatches/tok=%u (layers=%u, budget=%s) | weights=%.2f GiB (hot=%.2f GiB) | "
+                     "prefill_fp16_buf=%.1f MiB (sdma_ar=%s)\n",
+                     plan_.complete() ? "yes" : "no", tp, dp3_eligible ? "yes" : "no", plan_.dispatches(), plan_.n_layers,
+                     plan_.within_budget() ? "PASS" : "OVER", total_gib, double(total_hot) / (1ull << 30),
+                     double(pplan.bytes_aliased) / (1ull << 20), pplan.ar.use_sdma ? "yes" : "no");
     }
     // programs (needs every rank's AR buffers first)
     for (uint32_t t = 0; t < tp; ++t) {
@@ -1989,6 +2012,11 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
 
 serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, const serve::TokenSink& sink) {
     serve::GenerateResult res;
+    struct ActiveGuard {
+        std::atomic<uint32_t>& c;
+        ActiveGuard(std::atomic<uint32_t>& x) : c(x) { c.fetch_add(1, std::memory_order_relaxed); }
+        ~ActiveGuard() { c.fetch_sub(1, std::memory_order_relaxed); }
+    } active_guard{active_sessions_};
     Replica& r = *reps_[rr_.fetch_add(1) % reps_.size()];
     std::lock_guard<std::mutex> lk(r.mu);
     const std::vector<int32_t> prompt = opt_.tokenize(req);
@@ -1998,6 +2026,14 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
         return res;
     }
     res.prompt_tokens = static_cast<uint32_t>(prompt.size());
+    // Zero-Tax CPU Suffix Trie speculative cascade (auto-disabled when concurrent batch B >= 3).
+    spec_cascade::CascadeConfig sc_cfg = spec_cascade::config_from_env();
+    if (active_sessions_.load(std::memory_order_relaxed) >= 3u) sc_cfg.enabled = false;
+    spec_cascade::ZeroTaxCascade cascade(sc_cfg);
+    if (sc_cfg.enabled) {
+        cascade.reserve(prompt.size() + static_cast<size_t>(std::max(req.max_tokens, 0)));
+        cascade.commit(prompt);
+    }
     int32_t next = -1;
     std::string why;
     uint32_t pos = 0;
@@ -2022,12 +2058,23 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
             break;
         }
         ++res.completion_tokens;
+        if (sc_cfg.enabled) {
+            cascade.commit(next);
+            (void)cascade.decide();
+        }
         if (!sink(opt_.detokenize(next))) break;
         if (!step(r, next, pos++, &next, &why)) {
             res.finish = serve::FinishReason::Error;
             res.error = why;
             return res;
         }
+    }
+    if (sc_cfg.enabled && cascade.stats().steps > 0) {
+        std::fprintf(stderr, "[vegajet] spec_cascade: steps=%llu suffix_only=%llu neural=%llu suffix_tokens=%llu\n",
+                     static_cast<unsigned long long>(cascade.stats().steps),
+                     static_cast<unsigned long long>(cascade.stats().suffix_only),
+                     static_cast<unsigned long long>(cascade.stats().neural),
+                     static_cast<unsigned long long>(cascade.stats().suffix_tokens));
     }
     return res;
 }

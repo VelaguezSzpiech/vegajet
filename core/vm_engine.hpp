@@ -207,6 +207,7 @@ public:
     uint32_t ops_per_token() const { return ops_; }
     const EngramHost& engram() const { return eng_; }
     uint64_t sequence_resets() const { return resets_.load(); }
+    uint32_t active_sessions() const { return active_sessions_.load(); }
     // Layouts the descriptors cannot express yet (named, never silently bound): reported in the scorecard.
     const std::vector<std::string>& gaps() const { return gaps_; }
     ~VmEngine() override;
@@ -226,6 +227,7 @@ private:
     PleHost ple_;
     uint32_t plan_hc_ = 0;  // hyper-connection streams ($hc = plan_hc_ copies of the embedding)
     std::atomic<uint64_t> resets_{0};
+    std::atomic<uint32_t> active_sessions_{0};
     std::vector<std::string> gaps_;
     std::unique_ptr<WeightStreamer> emb_;  // token_embd rows gathered on the host per token (step 2 embedding)
     bool reset_sequence(Replica& r, std::string* why);
