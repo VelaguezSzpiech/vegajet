@@ -562,10 +562,40 @@ void vj_vm_batch_ar_kernel(const vegajet::vmar::ArTileDesc* __restrict__ desc, u
             if (tid == 0u && status) atomicOr(status, 2u);
             return;
         }
-        const uint32_t r0 = t * d.tile_rows;
-        const uint32_t r1 = (r0 + d.tile_rows < d.rows) ? (r0 + d.tile_rows) : d.rows;
-        for (uint32_t r = r0 + tid; r < r1; r += kThreads)
-            reinterpret_cast<float*>(d.out)[r] = vegajet::vmar::ar_reduce_elem(d, r);
+        vegajet::vmar::ar_reduce_tile(d, t, tid, kThreads);
         __syncthreads();
     }
+}
+
+// 11. Batched M-token argmax over logits[M][vocab] -> out_toks[M].
+// Grid: x = M, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_argmax_kernel(const float* __restrict__ logits,
+                               int32_t* __restrict__ out_toks,
+                               uint32_t M,
+                               uint32_t vocab) {
+    const uint32_t m = blockIdx.x;
+    if (m >= M) return;
+    const uint32_t tid = threadIdx.x;
+    const float* row = logits + static_cast<uint64_t>(m) * vocab;
+    float best_v = -3.402823466e+38f;
+    uint32_t best_i = 0u;
+    for (uint32_t i = tid; i < vocab; i += kThreads) {
+        const float v = row[i];
+        if (v > best_v || (v == best_v && i < best_i)) { best_v = v; best_i = i; }
+    }
+    __shared__ float sv[kThreads];
+    __shared__ uint32_t si[kThreads];
+    sv[tid] = best_v;
+    si[tid] = best_i;
+    __syncthreads();
+    for (uint32_t s = kThreads >> 1; s > 0u; s >>= 1) {
+        if (tid < s) {
+            const float ov = sv[tid + s];
+            const uint32_t oi = si[tid + s];
+            if (ov > sv[tid] || (ov == sv[tid] && oi < si[tid])) { sv[tid] = ov; si[tid] = oi; }
+        }
+        __syncthreads();
+    }
+    if (tid == 0u) out_toks[m] = static_cast<int32_t>(si[0]);
 }

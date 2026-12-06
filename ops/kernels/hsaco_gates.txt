@@ -210,6 +210,7 @@ vj_vm_batch_act_mul_q8_kernel stream
 vj_vm_batch_moe_combine_kernel stream
 vj_vm_batch_hc_ops_kernel tiled
 vj_vm_batch_ar_kernel tiled
+vj_vm_batch_argmax_kernel stream
 
 # Sealed Q8_0/Q4_0 Split-KV FlashDecoding pair (ops/kernels/vj_flash_decode_splitkv.hiph;
 # host contract: ops/flash_decode_splitkv_launch.hpp).

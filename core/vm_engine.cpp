@@ -1826,6 +1826,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_batch_moe_combine_kernel", &s.batch_k.moe_combine);
             try_k("vj_vm_batch_hc_ops_kernel", &s.batch_k.hc_ops);
             try_k("vj_vm_batch_ar_kernel", &s.batch_k.batch_ar);
+            try_k("vj_vm_batch_argmax_kernel", &s.batch_k.batch_argmax);
             // Determine body op range (exclude final head launch where layer < 0) and batch eligibility.
             uint32_t body_end = static_cast<uint32_t>(s.prog_host.size());
             if (!plan_.launches.empty() && plan_.launches.back().layer < 0 && range.size() == plan_.launches.size())
@@ -1857,10 +1858,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     const uint64_t bar = s.ar_host.empty()
                                              ? 0
                                              : a.alloc(s.ar_host.size() * sizeof(vmar::ArTileDesc), kAlign, kfd::Tier::HOT);
-                    if (bva && (s.ar_host.empty() || bar)) {
+                    const uint64_t btok = a.alloc(uint64_t(bm) * sizeof(int32_t), kAlign, kfd::Tier::HOT);
+                    if (bva && btok && (s.ar_host.empty() || bar)) {
                         s.batch_values = bva;
                         s.batch_M = bm;
                         s.batch_ar_va = bar;
+                        s.batch_toks_va = btok;
                         s.batch_eligible = true;
                     }
                 }
@@ -2329,7 +2332,35 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
     accepted_out->clear();
     // LumoTree recurrent-state ring: snapshot ONLY the small GDN/PLE recurrent_regions (never the KV cache).
     std::vector<std::vector<std::vector<uint8_t>>> lumo_snap;
-    const bool use_ring = spec_plan_.state_ring && be_->computes() && !r.st.empty() && !r.st[0].recurrent_regions.empty();
+    const bool use_ring = be_->computes() && !r.st.empty() && !r.st[0].recurrent_regions.empty();
+    const uint32_t M = static_cast<uint32_t>(1u + draft.size());
+    const bool use_batch_verify = be_->computes() && !r.st.empty() && r.st[0].batch_eligible && M >= 2u &&
+                                  M <= r.st[0].batch_M && std::getenv("VEGAJET_BATCH_VERIFY_OFF") == nullptr;
+    if (use_batch_verify) {
+        if (use_ring && !snapshot_recurrent(r, &lumo_snap, why)) return false;
+        std::vector<int32_t> toks;
+        toks.reserve(M);
+        toks.push_back(root_tok);
+        toks.insert(toks.end(), draft.begin(), draft.end());
+        std::vector<int32_t> preds(M, -1);
+        if (!prefill_chunk(r, toks.data(), pos0, M, why, preds.data())) {
+            if (use_ring && !lumo_snap.empty()) restore_recurrent(r, lumo_snap, nullptr);
+            return false;
+        }
+        size_t acc = 0;
+        while (acc < draft.size() && preds[acc] == draft[acc]) {
+            accepted_out->push_back(draft[acc]);
+            ++acc;
+        }
+        *bonus_out = preds[acc];
+        // LumoTree rollback: KV cache is append-only (pos simply stays at pos0 + 1 + acc); only GDN/PLE recurrent
+        // state needs rollback on partial accept (zero rollback on full accept or pure-GQA/MLA models).
+        if (use_ring && acc < draft.size()) {
+            if (!restore_recurrent(r, lumo_snap, why)) return false;
+            if (!prefill_chunk(r, toks.data(), pos0, static_cast<uint32_t>(1u + acc), why, nullptr)) return false;
+        }
+        return true;
+    }
     int32_t pred = -1;
     if (!step(r, root_tok, pos0, &pred, why, true, true)) return false;
     uint32_t pos = pos0 + 1;
@@ -2362,7 +2393,8 @@ struct ArgPack {
 };
 }  // namespace
 
-bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why) {
+bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why,
+                             int32_t* preds_out) {
     if (M == 0) return true;
     const auto bva_of = [](const RankState& s, uint64_t va, uint32_t sub_off = 0) -> uint64_t {
         if (!va || va < s.values || va >= s.values + s.values_bytes) return va;
@@ -2423,9 +2455,11 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
 
         auto& ds = rank_dispatches[t];
         const uint32_t body_end = s.body_op_end.empty() ? 0u : s.body_op_end[0];
-        ds.reserve(body_end);
+        const uint32_t op_end = (preds_out && t == 0) ? static_cast<uint32_t>(s.prog_host.size()) : body_end;
+        ds.reserve(op_end);
         const auto& bk = s.batch_k;
-        for (uint32_t i = 0; i < body_end; ++i) {
+        bool argmax_dispatched = false;
+        for (uint32_t i = 0; i < op_end; ++i) {
             const vm::VjVmOpDesc& op = s.prog_host[i];
             if (op.opcode == vm::GridBarrier) continue;
             BatchDispatch bd{};
@@ -2765,9 +2799,32 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 ap.push(2u * gd.nk * gd.dk + gd.nv * gd.dv);
                 ap.push(bm.stride_elems ? bm.stride_elems : gd.nv);
                 ap.push(gd.eps);
+            } else if (op.opcode == vm::ReduceArgmax) {
+                const uint64_t off = op.ptr0 - s.side_va;
+                vm::ArgmaxDesc ad{};
+                std::memcpy(&ad, s.side_host.data() + off, sizeof ad);
+                bd.kernel_object = bk.batch_argmax;
+                bd.grid_x = M * 256u;
+                ap.push(bva_of(s, ad.logits));
+                ap.push(s.batch_toks_va);
+                ap.push(M);
+                ap.push(ad.rows);
+                argmax_dispatched = true;
             } else {
                 continue;
             }
+            bd.kernarg_bytes = ap.off;
+            ds.push_back(bd);
+        }
+        if (preds_out && t == 0 && !argmax_dispatched && s.logits_va && s.logits_n) {
+            BatchDispatch bd{};
+            ArgPack ap{bd.kernarg, 0};
+            bd.kernel_object = bk.batch_argmax;
+            bd.grid_x = M * 256u;
+            ap.push(bva_of(s, s.logits_va));
+            ap.push(s.batch_toks_va);
+            ap.push(M);
+            ap.push(s.logits_n);
             bd.kernarg_bytes = ap.off;
             ds.push_back(bd);
         }
@@ -2781,6 +2838,9 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
     if (io.status) {
         if (why) *why = "prefill_chunk kernel status " + std::to_string(io.status);
         return false;
+    }
+    if (preds_out) {
+        if (!be_->download(r.ranks[0], preds_out, r.st[0].batch_toks_va, size_t(M) * sizeof(int32_t), why)) return false;
     }
     return true;
 }
