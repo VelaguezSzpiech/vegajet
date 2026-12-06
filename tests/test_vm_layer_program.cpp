@@ -241,7 +241,8 @@ void hybrid_families_plan() {
             for (size_t i = 0; i < l.ops.size(); ++i) {
                 absorb = absorb || l.ops[i] == vm::MlaAbsorb;
                 latent = latent || l.ops[i] == vm::LatentAttention;
-                clamp_role = clamp_role || (l.ops[i] == vm::ActMulF32 && l.roles[i] == "expert_swiglu_limit");
+                clamp_role = clamp_role || ((l.ops[i] == vm::ActMulF32 || l.ops[i] == vm::ActMulQ8) &&
+                                            l.roles[i] == "expert_swiglu_limit");
             }
         check(absorb && latent && clamp_role, "absorbed MLA (MlaAbsorb + LatentAttention) and the clamped expert SwiGLU are planned");
     }
