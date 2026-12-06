@@ -151,7 +151,6 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg,
     const auto* ids = ex ? reinterpret_cast<const uint32_t*>(e->ids) : nullptr;
     if (fast && (op.cols & 15u) == 0u) {
         const uint32_t sub = tid & 31u, hw = tid >> 5, n16 = op.cols >> 4;
-        const uint32_t steps = (n16 + 31u) >> 5;
         for (uint32_t gr = wg * 8u + hw; gr < total; gr += nwg * 8u) {
             const uint32_t j = ex ? (gr / rows) : 0u, r = ex ? (gr % rows) : gr, id = ex ? ids[j] : 0u;
             const auto* wr = reinterpret_cast<const int8_t*>(op.ptr0 + static_cast<uint64_t>(id) * wsz) + static_cast<uint64_t>(r) * op.cols;
@@ -160,30 +159,16 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg,
             const float* xd = ex ? reinterpret_cast<const float*>(e->x_scales) + (split ? static_cast<uint64_t>(j) * ns : 0u)
                                  : reinterpret_cast<const float*>(op.ptr3);
             float* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * rows;
-            uint32_t cur = (r & 15u) % steps;
             float a = 0.0f;
-            uint32_t t0 = (cur << 5) + sub;
-            if (++cur == steps) cur = 0u;
-            uint4 w0 = (t0 < n16) ? load_u32x4(wr + (t0 << 4), stream) : make_uint4(0u, 0u, 0u, 0u);
-            uint4 x0 = (t0 < n16) ? load_u32x4(x + (t0 << 4), false) : make_uint4(0u, 0u, 0u, 0u);
-            #pragma unroll 1
-            for (uint32_t s = 0u; s < steps; ++s) {
-                const uint32_t t1 = (cur << 5) + sub;
-                if (++cur == steps) cur = 0u;
-                uint4 w1 = make_uint4(0u, 0u, 0u, 0u), x1 = make_uint4(0u, 0u, 0u, 0u);
-                if (s + 1u < steps && t1 < n16) {
-                    w1 = load_u32x4(wr + (t1 << 4), stream);
-                    x1 = load_u32x4(x + (t1 << 4), false);
-                }
-                if (t0 < n16) {
-                    const uint32_t b = t0 >> 1;
-                    int32_t d = dot4(w0.x, x0.x);
-                    d = dot4(w0.y, x0.y, d);
-                    d = dot4(w0.z, x0.z, d);
-                    d = dot4(w0.w, x0.w, d);
-                    a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
-                }
-                w0 = w1; x0 = x1; t0 = t1;
+            for (uint32_t t = sub; t < n16; t += 32u) {
+                const uint4 wv = load_u32x4(wr + (t << 4), stream);
+                const uint4 xv = load_u32x4(x + (t << 4), false);
+                const uint32_t b = t >> 1;
+                int32_t d = dot4(wv.x, xv.x);
+                d = dot4(wv.y, xv.y, d);
+                d = dot4(wv.z, xv.z, d);
+                d = dot4(wv.w, xv.w, d);
+                a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
             }
             a = warp32_sum(a);
             if (sub == 0u) y[r] = a;

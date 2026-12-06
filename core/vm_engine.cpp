@@ -57,6 +57,7 @@ struct Weight {
     std::vector<shard::Range> ksplit;  // per rank: [begin, end) of the input columns (K-split projections)
     vmsplit::Mode mode = vmsplit::Mode::Rows;
     bool f32 = false;  // a dense FP32 image (the lossless router read by GemvF32), replicated on every rank
+    bool rank0_only = false;  // embedded MTP layer: kept whole on rank 0 only (zero draft AllReduce)
 };
 
 }  // namespace
@@ -170,6 +171,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
         Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0, 0, false, 1, 0, {}, {}, vmsplit::Mode::Rows};
+        const bool is_mtp_layer =
+            x.layer >= 0 && std::find(spec_plan_.mtp_layer_ids.begin(), spec_plan_.mtp_layer_ids.end(),
+                                      static_cast<uint32_t>(x.layer)) != spec_plan_.mtp_layer_ids.end();
+        x.rank0_only = is_mtp_layer;
         if (host_tables.count(t.name)) {  // n-gram tables stay host-mapped; rows are gathered per token
             x.host = true;
             w.push_back(x);
@@ -195,8 +200,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             x.experts = x.expert && m.moe.n_experts && t.shape[1] % m.moe.n_experts == 0 ? m.moe.n_experts : 1;
             x.per = t.shape[1] / x.experts;
             const std::string rel = t.name.rfind("blk.", 0) == 0 ? t.name.substr(t.name.find('.', 4) + 1) : t.name;
-            const bool whole = std::find(plan_.replicated_roles.begin(), plan_.replicated_roles.end(), rel) !=
-                               plan_.replicated_roles.end();
+            const bool whole = is_mtp_layer || (std::find(plan_.replicated_roles.begin(), plan_.replicated_roles.end(), rel) !=
+                                                plan_.replicated_roles.end());
             vmsplit::Split sp;
             if (whole) {  // the plan keeps this tensor whole on every rank (replicated mixer): no split, no AllReduce
                 sp.mode = vmsplit::Mode::Rows;
@@ -286,7 +291,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                        std::to_string(x.experts);
                             }());
             rec.hot = it != hot_va.end();
-            if (x.host) {  // host-mapped table: no device allocation
+            if (x.host || (x.rank0_only && t > 0)) {  // host-mapped table or rank-0-only MTP layer
+                rec.bytes = 0;
                 s.weights.push_back(rec);
                 continue;
             }
@@ -367,7 +373,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 for (uint32_t t = 0; t < tp; ++t) {
                     RankState& s = rep.st[t];
                     WeightRec& rec = s.weights[i];
-                    if (w[i].host) continue;
+                    if (w[i].host || (w[i].rank0_only && t > 0)) continue;
                     const GgufTensorInfo* gi = streamer->find(rec.name);
                     if (!gi) return fail("weights: " + rec.name + " is not in the artifact");
                     disk_types[t] = gi->type;
@@ -1827,12 +1833,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_batch_hc_ops_kernel", &s.batch_k.hc_ops);
             try_k("vj_vm_batch_ar_kernel", &s.batch_k.batch_ar);
             try_k("vj_vm_batch_argmax_kernel", &s.batch_k.batch_argmax);
+            try_k("vj_vm_batch_ple_gate_kernel", &s.batch_k.ple_gate);
+            try_k("vj_vm_batch_ple_conv_kernel", &s.batch_k.ple_conv);
+            try_k("vj_vm_mtp_fuse_kernel", &s.batch_k.mtp_fuse);
             // Determine body op range (exclude final head launch where layer < 0) and batch eligibility.
             uint32_t body_end = static_cast<uint32_t>(s.prog_host.size());
             if (!plan_.launches.empty() && plan_.launches.back().layer < 0 && range.size() == plan_.launches.size())
                 body_end = range.back().first;
             s.body_op_end = {body_end};
-            bool elig = s.batch_k.ready() && s.values && s.values_bytes && !eng_.on && !ple_.on && body_end > 0;
+            bool elig = s.batch_k.ready() && s.values && s.values_bytes && !eng_.on && body_end > 0;
             for (uint32_t i = 0; elig && i < body_end; ++i) {
                 const uint32_t opc = s.prog_host[i].opcode;
                 const bool ok_op = (opc == vm::GridBarrier || opc == vm::ArResRmsQ8 || opc == vm::GemvQ8Dp4a ||
@@ -1842,7 +1851,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                     opc == vm::ActMulQ8 || opc == vm::MoeExpertCombine || opc == vm::ArTile ||
                                     opc == vm::HcNorm || opc == vm::HcActScale || opc == vm::HcReduce ||
                                     opc == vm::HcPost || opc == vm::GatedNorm || opc == vm::GdnConv ||
-                                    opc == vm::GdnDelta);
+                                    opc == vm::GdnDelta || opc == vm::PleGate || opc == vm::PleConv);
                 if (!ok_op) elig = false;
                 if (opc == vm::HcNorm && (s.prog_host[i].flags & vm::HcFlat)) elig = false;
                 if ((opc == vm::HcReduce || opc == vm::HcPost) && (s.prog_host[i].flags & vm::HcIndependent)) elig = false;
@@ -1865,6 +1874,458 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         s.batch_ar_va = bar;
                         s.batch_toks_va = btok;
                         s.batch_eligible = true;
+                    }
+                }
+            }
+            // Rank-0 embedded MTP drafter (blk.<mtp_idx>.* lowered at tp=1, zero draft AllReduce).
+            if (t == 0 && !spec_plan_.mtp_layer_ids.empty() && s.batch_eligible && be_->computes()) {
+                const uint32_t mL = spec_plan_.mtp_layer_ids[0];
+                const std::string mpre = "blk." + std::to_string(mL) + ".";
+                const auto find_w = [&](const std::string& nm) -> const WeightRec* {
+                    const auto it = by_name.find(nm);
+                    return (it != by_name.end() && s.weights[it->second].va) ? &s.weights[it->second] : nullptr;
+                };
+                const WeightRec* w_enorm = find_w(mpre + "nextn.enorm.weight");
+                const WeightRec* w_hnorm = find_w(mpre + "nextn.hnorm.weight");
+                const WeightRec* w_eh = find_w(mpre + "nextn.eh_proj.weight");
+                const WeightRec* w_aq = find_w(mpre + "attn_q.weight");
+                if (w_enorm && w_hnorm && w_eh && w_aq) {
+                    blueprint::Description dm_desc = ex.description();
+                    dm_desc.dims.n_layers = 1;
+                    dm_desc.mixer = {blueprint::Mixer::Gqa};
+                    dm_desc.ffn = {ex.description().ffn.empty() ? blueprint::Ffn::Dense : ex.description().ffn.back()};
+                    dm_desc.table_layers.clear();
+                    dm_desc.engram = {};
+                    dm_desc.no_rope.assign(1, false);
+                    std::vector<blueprint::TensorSpec> mt;
+                    for (const auto& ts : ex.description().tensors) {
+                        if (ts.name.rfind("blk.", 0) != 0) {
+                            mt.push_back(ts);
+                        } else if (ts.name.rfind(mpre, 0) == 0) {
+                            auto copy = ts;
+                            copy.name = "blk.0." + ts.name.substr(mpre.size());
+                            mt.push_back(std::move(copy));
+                        }
+                    }
+                    dm_desc.tensors = std::move(mt);
+                    vmplan::TokenPlan mplan = vmplan::build_token_plan(dm_desc, ex.formats().expert, /*tp=*/1);
+                    if (mplan.complete() && !mplan.launches.empty()) {
+                        vmflow::Flow mflow = vmflow::analyze(mplan, mplan.host_writes);
+                        if (mflow.errors.empty()) {
+                            const uint32_t m_hc = std::max(D.hc_streams, 1u);
+                            const uint32_t m_E = static_cast<uint32_t>(m.d_model);
+                            const uint32_t mqh = D.n_q_heads, mkvh = std::max(D.n_kv_heads, 1u), mhd = std::max(D.head_dim, 1u);
+                            const bool has_mtp_hc_head = find_w(mpre + "nextn.hc_head_norm.weight") != nullptr;
+                            const auto m_resolve = [&](int32_t layer, const std::string& role) -> const WeightRec* {
+                                if (role.empty()) return nullptr;
+                                auto try_one = [&](const std::string& r1) -> const WeightRec* {
+                                    if (r1.empty()) return nullptr;
+                                    if (has_mtp_hc_head && r1.rfind("/output_hc_", 0) == 0)
+                                        return find_w(mpre + "nextn.hc_head_" + r1.substr(11));
+                                    if (r1[0] == '/') return find_w(r1.substr(1));
+                                    return find_w(layer >= 0 ? (mpre + r1) : r1);
+                                };
+                                const size_t bar = role.find('|');
+                                const std::string p1 = bar == std::string::npos ? role : role.substr(0, bar);
+                                const std::string p2 = bar == std::string::npos ? std::string() : role.substr(bar + 1);
+                                if (const WeightRec* wr = try_one(p1)) return wr;
+                                return try_one(p2);
+                            };
+                            const auto m_blocks = [](uint64_t n) -> uint64_t { return ((n + 31) / 32) * 8; };
+                            std::map<std::string, uint64_t> mvb;
+                            mvb["$x"] = 4ull * m_E;
+                            mvb["$res"] = 4ull * m_E;
+                            mvb["$hc"] = 4ull * m_hc * m_E;
+                            for (const auto& o : mflow.ops) {
+                                const auto& ml = mplan.launches[o.launch];
+                                const std::string& role = o.index < ml.roles.size() ? ml.roles[o.index] : std::string();
+                                const uint64_t in0 = !o.reads.empty() && mvb.count(o.reads[0]) ? mvb[o.reads[0]] : 0;
+                                for (size_t wi = 0; wi < o.writes.size(); ++wi) {
+                                    const std::string& nm = o.writes[wi];
+                                    if (mvb.count(nm)) continue;
+                                    uint64_t b = 4;
+                                    if (o.op == vm::GemvQ8Dp4a || o.op == vm::GemvQ4Dot8 || o.op == vm::GemvQ4A8 ||
+                                        o.op == vm::GemvF32) {
+                                        const WeightRec* wr = m_resolve(ml.layer, role);
+                                        const uint64_t rws = wr ? (wr->rows / std::max(wr->experts, 1u)) : m_E;
+                                        b = 4ull * rws * (wr && wr->experts > 1 ? std::max(m.moe.top_k, 1u) : 1u);
+                                    } else if (o.op == vm::ArResRmsQ8 || o.op == vm::QuantizeF32 || o.op == vm::ActMulQ8) {
+                                        const uint64_t elems = std::max<uint64_t>(in0 / 4, 1);
+                                        b = wi == 0 ? elems : m_blocks(elems);
+                                    } else if (o.op == vm::HcNorm || o.op == vm::RmsF32 || o.op == vm::HcActScale ||
+                                               o.op == vm::HcReduce) {
+                                        const uint64_t elems =
+                                            (o.op == vm::HcActScale) ? std::max(D.hc_rank, 1u)
+                                            : (o.op == vm::HcReduce) ? m_E
+                                                                     : std::max<uint64_t>(in0 / 4, m_E);
+                                        if (o.writes.size() == 2) b = wi == 0 ? elems : m_blocks(elems);
+                                        else b = wi == 0 ? 4 * elems : (wi == 1 ? elems : m_blocks(elems));
+                                    } else if (o.op == vm::GatedNorm) {
+                                        const uint64_t elems = std::max<uint64_t>(in0 / 4, 1);
+                                        b = wi == 0 ? elems : m_blocks(elems);
+                                    } else if (o.op == vm::MoeRouterTopK) {
+                                        b = 4ull * (role == vmplan::kSharedGateRole ? 1u : std::max(m.moe.top_k, 1u));
+                                    } else if (o.op == vm::MoeExpertCombine) {
+                                        b = 4ull * m_E;
+                                    } else if (o.op == vm::FlashDecodeGqa) {
+                                        b = 4ull * mqh * mhd;
+                                    } else {
+                                        b = std::max<uint64_t>(in0, 4);
+                                    }
+                                    mvb[nm] = b;
+                                }
+                            }
+                            std::string mfw;
+                            const bool m_alloc_ok = vmflow::allocate(
+                                mflow,
+                                [&](const std::string& base, int32_t layer) -> uint64_t {
+                                    const std::string q = mvb.count("$" + base) ? "$" + base
+                                                        : layer < 0 ? (mvb.count("!" + base) ? "!" + base : "H." + base)
+                                                                    : "L" + std::to_string(layer) + "." + base;
+                                    return mvb.count(q) ? mvb[q] : 4;
+                                },
+                                kAlign, &mfw);
+                            auto mst = std::make_shared<RankState>();
+                            mst->batch_k = s.batch_k;
+                            mst->values_bytes = mflow.arena_bytes;
+                            mst->batch_M = std::min<uint32_t>(s.batch_M, 64u);
+                            mst->values = m_alloc_ok ? a.alloc(mst->values_bytes, kAlign, kfd::Tier::COLD) : 0;
+                            mst->batch_values =
+                                m_alloc_ok ? a.alloc(uint64_t(mst->batch_M) * mst->values_bytes, kAlign, kfd::Tier::COLD) : 0;
+                            mst->batch_toks_va = m_alloc_ok ? a.alloc(uint64_t(mst->batch_M) * sizeof(int32_t), kAlign, kfd::Tier::HOT) : 0;
+                            const uint64_t emb_b = uint64_t(mst->batch_M) * m_E * 4ull;
+                            const uint64_t cat_q_b = uint64_t(mst->batch_M) * m_hc * 2ull * m_E;
+                            const uint64_t cat_s_b = uint64_t(mst->batch_M) * m_hc * ((2ull * m_E + 31ull) / 32ull) * 8ull;
+                            const uint64_t emb_va = m_alloc_ok ? a.alloc(emb_b, kAlign, kfd::Tier::HOT) : 0;
+                            const uint64_t cq_va = m_alloc_ok ? a.alloc(cat_q_b, kAlign, kfd::Tier::HOT) : 0;
+                            const uint64_t cs_va = m_alloc_ok ? a.alloc(cat_s_b, kAlign, kfd::Tier::HOT) : 0;
+                            // 1-layer KV cache on rank 0
+                            const uint32_t mpt = 16u;
+                            const uint32_t mnp = (opt_.ctx + mpt - 1) / mpt;
+                            const uint64_t mkvb = uint64_t(mnp) * mpt * mkvh * mhd * 2ull;
+                            const uint64_t mkc = m_alloc_ok ? a.alloc(mkvb, kAlign, kfd::Tier::COLD) : 0;
+                            const uint64_t mvc = m_alloc_ok ? a.alloc(mkvb, kAlign, kfd::Tier::COLD) : 0;
+                            const uint64_t mptb = m_alloc_ok ? a.alloc(uint64_t(mnp) * 4ull, kAlign, kfd::Tier::HOT) : 0;
+                            // RoPE inv_freq table on rank 0
+                            std::vector<float> mf = blueprint::rope_inv_freq(D, mhd);
+                            const uint64_t mrope_va =
+                                m_alloc_ok ? a.alloc(std::max<size_t>(mf.size() * 4, 4), kAlign, kfd::Tier::HOT) : 0;
+                            bool mok = m_alloc_ok && mst->values && mst->batch_values && mst->batch_toks_va && emb_va && cq_va &&
+                                       cs_va && mkc && mvc && mptb && mrope_va;
+                            if (mok) {
+                                std::vector<int32_t> id_pt(mnp);
+                                for (uint32_t pi = 0; pi < mnp; ++pi) id_pt[pi] = static_cast<int32_t>(pi);
+                                std::string pew;
+                                mok = be_->upload(rank, mptb, id_pt.data(), id_pt.size() * 4, &pew) &&
+                                      be_->upload(rank, mrope_va, mf.data(), mf.size() * 4, &pew);
+                                s.seq_regions.push_back({mkc, mkvb});
+                                s.seq_regions.push_back({mvc, mkvb});
+                            }
+                            if (mok) {
+                                const auto mV = [&](const std::string& nm) -> uint64_t {
+                                    const auto it = mflow.values.find(nm);
+                                    return it == mflow.values.end() ? 0 : mst->values + it->second.offset;
+                                };
+                                const auto mbytes = [&](const std::string& nm) -> uint64_t {
+                                    const auto it = mflow.values.find(nm);
+                                    return it == mflow.values.end() ? 0 : it->second.bytes;
+                                };
+                                const auto mbase = [&](const std::string& nm) -> const std::string& {
+                                    return mflow.values.at(nm).base;
+                                };
+                                mst->hc_va = mV("$hc");
+                                mst->x_va = mV("$x");
+                                std::vector<vm::VjVmOpDesc> mprog;
+                                std::vector<uint8_t> mside;
+                                std::vector<RankState::BatchOpMeta> mmeta;
+                                auto m_append_side = [&](const void* p, size_t n) -> uint64_t {
+                                    const uint64_t o = (mside.size() + 15ull) & ~15ull;
+                                    mside.resize(o + n, 0);
+                                    std::memcpy(mside.data() + o, p, n);
+                                    return o;
+                                };
+                                uint32_t m_body_end = 0;
+                                std::map<std::pair<size_t, size_t>, const vmflow::OpFlow*> mop_map;
+                                for (const auto& of : mflow.ops) mop_map[{of.launch, of.index}] = &of;
+                                for (size_t li = 0; mok && li < mplan.launches.size(); ++li) {
+                                    const auto& ml = mplan.launches[li];
+                                    if (ml.layer < 0 && m_body_end == 0) m_body_end = static_cast<uint32_t>(mprog.size());
+                                    for (size_t oi = 0; mok && oi < ml.ops.size(); ++oi) {
+                                        const vm::Opcode opc = ml.ops[oi];
+                                        if (opc == vm::GridBarrier) continue;
+                                        const auto it_of = mop_map.find({li, oi});
+                                        if (it_of == mop_map.end()) continue;
+                                        const vmflow::OpFlow& of = *it_of->second;
+                                        const std::string& role = oi < ml.roles.size() ? ml.roles[oi] : std::string();
+                                        const auto mR = [&](size_t k) -> uint64_t {
+                                            return k < of.reads.size() ? mV(of.reads[k]) : 0;
+                                        };
+                                        const auto mW = [&](size_t k) -> uint64_t {
+                                            return k < of.writes.size() ? mV(of.writes[k]) : 0;
+                                        };
+                                        vm::VjVmOpDesc d{};
+                                        d.opcode = static_cast<uint32_t>(opc);
+                                        d.eps = D.rms_eps;
+                                        RankState::BatchOpMeta bm{};
+                                        const WeightRec* wr = m_resolve(ml.layer, role);
+                                        if (opc == vm::GemvQ8Dp4a || opc == vm::GemvQ4Dot8 || opc == vm::GemvQ4A8) {
+                                            if (!wr) { mok = false; break; }
+                                            d.ptr0 = wr->va;
+                                            d.ptr1 = wr->scale_va;
+                                            d.ptr2 = mR(0);
+                                            d.ptr3 = mR(1);
+                                            d.ptr4 = mW(0);
+                                            d.rows = static_cast<uint32_t>(wr->rows / std::max(wr->experts, 1u));
+                                            d.cols = static_cast<uint32_t>(wr->cols);
+                                            // FR-Spec draft vocab shortlist (32K/64K, multiple of 256): score top rows in-place.
+                                            if (ml.layer < 0 && !of.writes.empty() && of.writes[0] == "!logits") {
+                                                uint32_t sl = spec_plan_.shortlist_rows;
+                                                if (const char* ev = std::getenv("VEGAJET_FR_SPEC_ROWS"))
+                                                    sl = static_cast<uint32_t>(std::max(0, std::atoi(ev)));
+                                                sl &= ~255u;
+                                                if (sl >= 256u && sl < d.rows) d.rows = sl;
+                                            }
+                                            if (wr->experts > 1) {
+                                                d.flags |= vm::ExpertIndexed;
+                                                if (opc == vm::GemvQ4Dot8) d.flags |= vm::Sub4Activation;
+                                                if (role.find("down") != std::string::npos) d.flags |= vm::ExpertSplitAct;
+                                                vm::VjExpertGemvDesc ed{};
+                                                ed.ids = mR(2);
+                                                ed.x_scales = mR(1);
+                                                ed.k = m.moe.top_k;
+                                                ed.w_stride = wr->expert_w_stride;
+                                                ed.s_stride = wr->expert_s_stride;
+                                                const uint64_t key = 0x100000000ull + mprog.size();
+                                                d.ptr3 = key;
+                                                mst->expert_descs_host[key] = ed;
+                                            }
+                                        } else if (opc == vm::GemvF32) {
+                                            if (!wr) { mok = false; break; }
+                                            d.ptr0 = wr->va;
+                                            d.ptr1 = mR(0);
+                                            d.ptr2 = mW(0);
+                                            d.rows = static_cast<uint32_t>(wr->rows);
+                                            d.cols = static_cast<uint32_t>(wr->cols);
+                                        } else if (opc == vm::HcNorm || opc == vm::RmsF32) {
+                                            if (!wr) { mok = false; break; }
+                                            d.ptr0 = mR(0);
+                                            d.ptr1 = wr->va;
+                                            d.ptr2 = mW(0);
+                                            d.ptr3 = of.writes.size() >= 2 ? mW(1) : 0;
+                                            d.ptr4 = of.writes.size() >= 3 ? mW(2) : 0;
+                                            if (of.writes.size() >= 3) d.flags |= vm::CanonicalQ8_1;
+                                            d.rows = (opc == vm::HcNorm) ? m_hc : 1u;
+                                            d.cols = m_E;
+                                        } else if (opc == vm::HcActScale) {
+                                            d.ptr0 = mR(0);
+                                            if (of.writes.size() >= 2) {
+                                                d.ptr1 = 0;
+                                                d.ptr2 = mW(0);
+                                                d.ptr3 = mW(1);
+                                                d.flags = vm::CanonicalQ8_1;
+                                            } else {
+                                                d.ptr1 = mW(0);
+                                                d.ptr2 = 0;
+                                                d.ptr3 = 0;
+                                                d.flags = 0;
+                                            }
+                                            d.rows = 1;
+                                            d.cols = D.hc_rank ? D.hc_rank : static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                            d.aux0 = m_hc;
+                                            bm.stride_elems = static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                        } else if (opc == vm::HcReduce) {
+                                            d.ptr0 = mR(0);
+                                            d.ptr1 = mR(1);
+                                            if (of.writes.size() == 2) {
+                                                d.ptr2 = 0;
+                                                d.ptr3 = mW(0);
+                                                d.ptr4 = mW(1);
+                                                d.flags = vm::CanonicalQ8_1;
+                                            } else if (of.writes.size() >= 3) {
+                                                d.ptr2 = mW(0);
+                                                d.ptr3 = mW(1);
+                                                d.ptr4 = mW(2);
+                                                d.flags = vm::CanonicalQ8_1;
+                                            } else {
+                                                d.ptr2 = mW(0);
+                                                d.ptr3 = 0;
+                                                d.ptr4 = 0;
+                                                d.flags = 0;
+                                            }
+                                            d.rows = m_hc;
+                                            d.cols = m_E;
+                                        } else if (opc == vm::HcPost) {
+                                            d.ptr0 = mW(0);
+                                            d.ptr1 = mR(0);
+                                            d.ptr2 = mR(1);
+                                            bm.stride_elems = static_cast<uint32_t>(mbytes(of.reads[1]) / 4);
+                                            const std::string& ib = mbase(of.reads[1]);
+                                            if (ib.size() > 2 && ib.compare(ib.size() - 2, 2, "li") == 0) {
+                                                d.ptr2 += 4ull * D.hc_rank;
+                                                bm.sub_off_bytes = 4u * D.hc_rank;
+                                            }
+                                            d.rows = m_hc;
+                                            d.cols = m_E;
+                                        } else if (opc == vm::QkNormRopeKv) {
+                                            d.ptr0 = mW(0);
+                                            d.ptr1 = wr ? wr->va : 0;
+                                            d.ptr3 = mrope_va;
+                                            d.ptr4 = blueprint::rope_rot_dims(D, mhd);
+                                            d.rows = static_cast<uint32_t>(mbytes(of.writes[0]) / 4 / mhd);
+                                            bm.stride_elems = static_cast<uint32_t>(mbytes(of.writes[0]) / 4);
+                                            if (mbase(of.writes[0]) == "qg") d.rows = mqh;
+                                            d.cols = mhd;
+                                            if (!d.ptr1) d.flags |= vm::SkipRms;
+                                        } else if (opc == vm::PagedKvStore) {
+                                            vm::KvStoreDesc kd{};
+                                            kd.k = mR(0);
+                                            kd.v = mR(1);
+                                            kd.k_cache = mkc;
+                                            kd.v_cache = mvc;
+                                            kd.page_table = mptb;
+                                            kd.page_tokens = mpt;
+                                            kd.heads = mkvh;
+                                            kd.dim = mhd;
+                                            d.ptr0 = m_append_side(&kd, sizeof kd);
+                                        } else if (opc == vm::FlashDecodeGqa) {
+                                            vm::VjVmFlashDesc fd{};
+                                            fd.q = mR(0);
+                                            fd.k_cache = mkc;
+                                            fd.v_cache = mvc;
+                                            fd.page_table = mptb;
+                                            fd.out = mW(0);
+                                            fd.q_heads = mqh;
+                                            fd.kv_heads = mkvh;
+                                            fd.head_dim = mhd;
+                                            fd.page_tokens = mpt;
+                                            fd.gqa_group = mqh / mkvh;
+                                            fd.scale = 1.0f / std::sqrt(static_cast<float>(mhd));
+                                            bm.stride_elems = static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                            d.ptr0 = m_append_side(&fd, sizeof fd);
+                                        } else if (opc == vm::GatedNorm) {
+                                            d.ptr0 = mR(0);
+                                            d.ptr2 = mR(1);
+                                            d.ptr3 = mW(0);
+                                            d.ptr4 = of.writes.size() >= 2 ? mW(1) : 0;
+                                            if (of.writes.size() >= 2) d.flags |= vm::CanonicalQ8_1;
+                                            d.flags |= vm::GateOnly;
+                                            d.rows = 1;
+                                            d.cols = static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                            bm.stride_elems = static_cast<uint32_t>(mbytes(of.reads[1]) / 4);
+                                            if (mbase(of.reads[1]) == "qg") {
+                                                d.ptr2 += 4ull * mqh * mhd;
+                                                bm.sub_off_bytes = 4u * mqh * mhd;
+                                            }
+                                        } else if (opc == vm::QuantizeF32) {
+                                            d.ptr0 = mR(0);
+                                            d.ptr1 = mW(0);
+                                            d.ptr2 = mW(1);
+                                            d.rows = 1;
+                                            d.cols = static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                            if ((ex.formats().expert == quant::NativeFormat::VJ_Q4_DOT8 ||
+                                                 ex.formats().expert == quant::NativeFormat::VJ_Q2_DOT8 ||
+                                                 ex.formats().expert == quant::NativeFormat::VJ_Q3_DOT8) &&
+                                                !of.writes.empty() && mbase(of.writes[0]) == "efq")
+                                                d.flags |= vm::Sub4Activation;
+                                        } else if (opc == vm::MoeRouterTopK) {
+                                            d.ptr0 = mR(0);
+                                            d.ptr1 = mW(0);
+                                            d.ptr2 = mW(1);
+                                            d.cols = static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                            if (role == vmplan::kSharedGateRole) {
+                                                d.cols = 1;
+                                                d.aux0 = 1;
+                                                d.flags = vm::SigmoidRouter;
+                                                d.eps = 1.0f;
+                                            } else {
+                                                d.aux0 = m.moe.top_k;
+                                                if (D.expert_gating == 2) {
+                                                    d.flags |= vm::SigmoidRouter | (D.expert_norm ? uint32_t(vm::RouterNorm) : 0u);
+                                                    d.eps = D.expert_scale;
+                                                    if (const WeightRec* bw = m_resolve(ml.layer, "exp_probs_b.bias")) d.ptr3 = bw->va;
+                                                }
+                                            }
+                                        } else if (opc == vm::ActMulQ8) {
+                                            d.ptr0 = mR(0);
+                                            d.ptr1 = mR(1);
+                                            d.ptr2 = mW(0);
+                                            d.ptr3 = mW(1);
+                                            d.rows = 1;
+                                            d.cols = static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                            if ((ex.formats().expert == quant::NativeFormat::VJ_Q4_DOT8 ||
+                                                 ex.formats().expert == quant::NativeFormat::VJ_Q2_DOT8 ||
+                                                 ex.formats().expert == quant::NativeFormat::VJ_Q3_DOT8) &&
+                                                !of.writes.empty() && mbase(of.writes[0]) == "eq")
+                                                d.flags |= vm::Sub4Activation;
+                                        } else if (opc == vm::MoeExpertCombine) {
+                                            d.ptr0 = mR(0);
+                                            d.ptr1 = of.reads.size() >= 3 ? mR(2) : 0;
+                                            d.ptr2 = mR(1);
+                                            d.ptr3 = mW(0);
+                                            d.aux0 = (of.reads.size() >= 3 && mbase(of.reads[1]) == "sw") ? 1u : m.moe.top_k;
+                                            d.cols = m_E;
+                                        } else if (opc == vm::ArResRmsQ8) {
+                                            if (!wr) { mok = false; break; }
+                                            d.ptr0 = mR(0);
+                                            d.ptr1 = mR(1);
+                                            d.ptr2 = wr->va;
+                                            d.ptr3 = mW(0);
+                                            d.ptr4 = mW(1);
+                                            d.rows = 1;
+                                            d.cols = m_E;
+                                        } else if (opc == vm::ReduceArgmax) {
+                                            vm::ArgmaxDesc ad{};
+                                            ad.logits = mR(0);
+                                            ad.rows = static_cast<uint32_t>(mbytes(of.reads[0]) / 4);
+                                            uint32_t sl = spec_plan_.shortlist_rows;
+                                            if (const char* ev = std::getenv("VEGAJET_FR_SPEC_ROWS"))
+                                                sl = static_cast<uint32_t>(std::max(0, std::atoi(ev)));
+                                            sl &= ~255u;
+                                            if (sl >= 256u && sl < ad.rows) ad.rows = sl;
+                                            d.ptr0 = m_append_side(&ad, sizeof ad);
+                                            mst->logits_va = ad.logits;
+                                            mst->logits_n = ad.rows;
+                                        } else {
+                                            mok = false;
+                                            break;
+                                        }
+                                        mprog.push_back(d);
+                                        mmeta.push_back(bm);
+                                    }
+                                }
+                                if (mok && !mprog.empty()) {
+                                    mst->side_va = 0;  // offsets in mside start at 0
+                                    mst->side_host = std::move(mside);
+                                    mst->prog_host = std::move(mprog);
+                                    mst->batch_op_meta = std::move(mmeta);
+                                    mst->body_op_end = {m_body_end ? m_body_end : static_cast<uint32_t>(mst->prog_host.size())};
+                                    s.mtp.layer_id = mL;
+                                    s.mtp.hc = m_hc;
+                                    s.mtp.d_model = m_E;
+                                    s.mtp.eps = D.rms_eps;
+                                    s.mtp.enorm_va = w_enorm->va;
+                                    s.mtp.hnorm_va = w_hnorm->va;
+                                    s.mtp.eh_w_va = w_eh->va;
+                                    s.mtp.eh_s_va = w_eh->scale_va;
+                                    const auto dfmt = ex.formats().dense;
+                                    s.mtp.eh_gemm_k = dfmt == quant::NativeFormat::VJ_Q4_DOT8
+                                                          ? s.batch_k.gemm_q4
+                                                          : (dfmt == quant::NativeFormat::VJ_Q4_A8 ? s.batch_k.gemm_w4a8
+                                                                                                   : s.batch_k.gemm_q8);
+                                    s.mtp.eh_sub4 = (dfmt == quant::NativeFormat::VJ_Q4_DOT8) ? 1u : 0u;
+                                    s.mtp.eh_xd_mul = s.mtp.eh_sub4 ? 2u : 1u;
+                                    s.mtp.emb_va = emb_va;
+                                    s.mtp.cat_q_va = cq_va;
+                                    s.mtp.cat_sc_va = cs_va;
+                                    s.mtp.hid_va = mst->hc_va ? mst->hc_va : mst->x_va;
+                                    s.mtp.st = std::move(mst);
+                                    s.mtp.ready = true;
+                                    std::fprintf(stderr,
+                                                 "[vegajet] embedded MTP rank-0 ready: blk.%u (%zu ops, hc=%u, E=%u, M<=%u)\n",
+                                                 mL, s.mtp.st->prog_host.size(), m_hc, m_E, s.mtp.st->batch_M);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2092,7 +2553,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         r.history.push_back(tok);
     }
     if (ple_.on) {  // the history holds this token last before its n-gram rows are hashed
-        if (!eng_.on) r.history.push_back(tok);
+        if (!eng_.on) {
+            if (r.history.size() > pos) r.history.resize(pos);
+            r.history.push_back(tok);
+        }
         if (!ple_step(r, pos, why)) return false;
     }
     for (size_t t = 0; t < r.ranks.size(); ++t) {  // position-dependent descriptor words for this token
@@ -2425,6 +2889,25 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
         }
     }
     const std::vector<float> zeros_res(r.st[0].res_va ? size_t(M) * cols : 0, 0.0f);
+    std::vector<float> rows_pe;
+    if (ple_.on) {
+        if (r.history.size() > pos0) r.history.resize(pos0);
+        r.history.insert(r.history.end(), toks, toks + M);
+        std::vector<int32_t> prow;
+        for (uint32_t m = 0; m < M; ++m) {
+            if (!vmplan::ple_rows(ple_.hash, r.history.data(), pos0 + m, &prow))
+                return (why ? (*why = "prefill_chunk PLE: n-gram rows failed", false) : false);
+            const size_t stride = prow.size() * ple_.dim;
+            if (m == 0) rows_pe.resize(size_t(M) * stride);
+            for (size_t c = 0; c < prow.size(); ++c) {
+                const uint64_t row = static_cast<uint64_t>(prow[c]);
+                if (prow[c] < 0 || row >= ple_.rows ||
+                    !dec.decode_row_f32(static_cast<quant::DiskQuantType>(ple_.type), ple_.base + row * ple_.row_bytes,
+                                        rows_pe.data() + size_t(m) * stride + c * ple_.dim, ple_.dim))
+                    return (why ? (*why = "prefill_chunk PLE: row decode failed", false) : false);
+            }
+        }
+    }
 
     std::vector<std::vector<BatchDispatch>> rank_dispatches(r.ranks.size());
     for (size_t t = 0; t < r.ranks.size(); ++t) {
@@ -2437,6 +2920,9 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
         if (s.res_va && !be_->upload(r.ranks[t], bva_of(s, s.res_va), zeros_res.data(), zeros_res.size() * 4, why))
             return false;
         if (s.hc_va && !be_->upload(r.ranks[t], bva_of(s, s.hc_va), rows_hc.data(), rows_hc.size() * 4, why))
+            return false;
+        if (ple_.on && s.pe_va && !rows_pe.empty() &&
+            !be_->upload(r.ranks[t], bva_of(s, s.pe_va), rows_pe.data(), rows_pe.size() * 4, why))
             return false;
 
         std::vector<vmar::ArTileDesc> bar_host = s.ar_host;
@@ -2799,6 +3285,30 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 ap.push(2u * gd.nk * gd.dk + gd.nv * gd.dv);
                 ap.push(bm.stride_elems ? bm.stride_elems : gd.nv);
                 ap.push(gd.eps);
+            } else if (op.opcode == vm::PleGate) {
+                bd.kernel_object = bk.ple_gate;
+                bd.grid_x = M * op.rows * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(op.ptr3);
+                ap.push(bva_of(s, op.ptr4));
+                ap.push(M);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(op.eps);
+            } else if (op.opcode == vm::PleConv) {
+                bd.kernel_object = bk.ple_conv;
+                bd.grid_x = ((op.rows + 255u) / 256u) * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(op.ptr1);
+                ap.push(op.ptr2);
+                ap.push(bva_of(s, op.ptr3));
+                ap.push(bva_of(s, op.ptr4));
+                ap.push(M);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(op.aux0);
             } else if (op.opcode == vm::ReduceArgmax) {
                 const uint64_t off = op.ptr0 - s.side_va;
                 vm::ArgmaxDesc ad{};
@@ -2857,6 +3367,394 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
     return true;
 }
 
+bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_t pos0, uint32_t M, int32_t* draft_out,
+                       std::string* why) {
+    if (M == 0) return true;
+    RankState& r0 = r.st[0];
+    if (!r0.mtp.ready || !r0.mtp.st) return (why ? (*why = "mtp_run: MTP not ready", false) : false);
+    const RankState& s = *r0.mtp.st;
+    const auto bva_of = [](const RankState& st, uint64_t va, uint32_t sub_off = 0) -> uint64_t {
+        if (!va || va < st.values || va >= st.values + st.values_bytes) return va;
+        const uint64_t base = va - sub_off;
+        return st.batch_values + (base - st.values) * st.batch_M + sub_off;
+    };
+    const auto& dec = quant::DecoderRegistry::instance();
+    const auto dt = static_cast<quant::DiskQuantType>(emb_type_);
+    const uint64_t cols = emb_cols_, rb = emb_rb_;
+    std::vector<uint8_t> raw(rb);
+    std::vector<float> rows_e(size_t(M) * cols);
+    for (uint32_t m = 0; m < M; ++m) {
+        const int32_t tok = toks[m];
+        if (tok < 0 || uint64_t(tok) >= emb_rows_)
+            return (why ? (*why = "mtp_run: token out of range", false) : false);
+        const ssize_t got = ::pread(emb_fd_, raw.data(), rb, static_cast<off_t>(emb_off_ + uint64_t(tok) * rb));
+        if (got != static_cast<ssize_t>(rb) || !dec.decode_row_f32(dt, raw.data(), rows_e.data() + size_t(m) * cols, cols))
+            return (why ? (*why = "mtp_run: embedding decode failed", false) : false);
+    }
+    if (!be_->upload(r.ranks[0], r0.mtp.emb_va, rows_e.data(), rows_e.size() * 4, why)) return false;
+
+    const auto& bk = s.batch_k;
+    std::vector<BatchDispatch> ds;
+    ds.reserve(s.prog_host.size() + 4);
+    // 1. MTP input fusion: [enorm(emb) ; hnorm(hid[s])] -> Q8_1/Sub4
+    {
+        BatchDispatch bd{};
+        ArgPack ap{bd.kernarg, 0};
+        bd.kernel_object = bk.mtp_fuse;
+        bd.grid_x = M * r0.mtp.hc * 256u;
+        ap.push(r0.mtp.emb_va);
+        ap.push(hid_va);
+        ap.push(r0.mtp.enorm_va);
+        ap.push(r0.mtp.hnorm_va);
+        ap.push(r0.mtp.cat_q_va);
+        ap.push(r0.mtp.cat_sc_va);
+        ap.push(M);
+        ap.push(r0.mtp.hc);
+        ap.push(r0.mtp.d_model);
+        ap.push(r0.mtp.eh_sub4);
+        ap.push(r0.mtp.eps);
+        bd.kernarg_bytes = ap.off;
+        ds.push_back(bd);
+    }
+    // 2. eh_proj: [M*hc][2E] -> [M*hc][E] written directly into mtp's $hc (or $x)
+    {
+        const uint32_t mh = M * r0.mtp.hc;
+        BatchDispatch bd{};
+        ArgPack ap{bd.kernarg, 0};
+        bd.kernel_object = r0.mtp.eh_gemm_k;
+        bd.grid_x = ((r0.mtp.d_model + 7u) / 8u) * 256u;
+        bd.grid_y = (mh + 3u) / 4u;
+        ap.push(r0.mtp.eh_w_va);
+        ap.push(r0.mtp.eh_s_va);
+        ap.push(r0.mtp.cat_q_va);
+        ap.push(r0.mtp.cat_sc_va);
+        ap.push(bva_of(s, r0.mtp.hid_va));
+        ap.push(r0.mtp.d_model);
+        ap.push(2u * r0.mtp.d_model);
+        ap.push(mh);
+        if (r0.mtp.eh_sub4) ap.push(r0.mtp.eh_xd_mul);
+        bd.kernarg_bytes = ap.off;
+        ds.push_back(bd);
+    }
+    // 3. Layer blk.L (+ head & argmax when draft_out != nullptr)
+    const uint32_t body_end = s.body_op_end.empty() ? 0u : s.body_op_end[0];
+    const uint32_t op_end = draft_out ? static_cast<uint32_t>(s.prog_host.size()) : body_end;
+    bool argmax_dispatched = false;
+    for (uint32_t i = 0; i < op_end; ++i) {
+        const vm::VjVmOpDesc& op = s.prog_host[i];
+        if (op.opcode == vm::GridBarrier) continue;
+        BatchDispatch bd{};
+        ArgPack ap{bd.kernarg, 0};
+        const auto& bm = s.batch_op_meta[i];
+        if (op.opcode == vm::ArResRmsQ8) {
+            bd.kernel_object = bk.ar_res_rms_q8;
+            bd.grid_x = M * 256u;
+            ap.push(bva_of(s, op.ptr0));
+            ap.push(bva_of(s, op.ptr1));
+            ap.push(op.ptr2);
+            ap.push(bva_of(s, op.ptr3));
+            ap.push(bva_of(s, op.ptr4));
+            ap.push(M);
+            ap.push(op.cols);
+            ap.push((op.flags & vm::Sub4Activation) ? 1u : 0u);
+            ap.push(op.eps);
+        } else if (op.opcode == vm::GemvQ8Dp4a) {
+            if (op.flags & vm::ExpertIndexed) {
+                const auto& e = s.expert_descs_host.at(op.ptr3);
+                bd.kernel_object = bk.moe_q8;
+                bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                bd.grid_y = M * e.k;
+                ap.push(op.ptr0);
+                ap.push(op.ptr1);
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(bva_of(s, e.x_scales));
+                ap.push(bva_of(s, e.ids));
+                ap.push(bva_of(s, op.ptr4));
+                ap.push(M);
+                ap.push(e.k);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push((op.flags & vm::ExpertSplitAct) ? 1u : 0u);
+                ap.push(e.w_stride);
+                ap.push(e.s_stride / 2u);
+            } else {
+                bd.kernel_object = bk.gemm_q8;
+                bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                bd.grid_y = (M + 3u) / 4u;
+                ap.push(op.ptr0);
+                ap.push(op.ptr1);
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(bva_of(s, op.ptr3));
+                ap.push(bva_of(s, op.ptr4));
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(M);
+            }
+        } else if (op.opcode == vm::GemvQ4Dot8 || op.opcode == vm::GemvQ4A8) {
+            const bool act4 = (op.opcode == vm::GemvQ4Dot8);
+            const uint32_t xd_mul = (act4 && (op.flags & vm::Sub4Activation)) ? 2u : 1u;
+            if (op.flags & vm::ExpertIndexed) {
+                const auto& e = s.expert_descs_host.at(op.ptr3);
+                bd.kernel_object = bk.moe_q4;
+                bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                bd.grid_y = M * e.k;
+                ap.push(op.ptr0);
+                ap.push(op.ptr1);
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(bva_of(s, e.x_scales));
+                ap.push(bva_of(s, e.ids));
+                ap.push(bva_of(s, op.ptr4));
+                ap.push(M);
+                ap.push(e.k);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push((op.flags & vm::ExpertSplitAct) ? 1u : 0u);
+                ap.push(act4 ? 1u : 0u);
+                ap.push(xd_mul);
+                ap.push(e.w_stride / 4u);
+                ap.push(e.s_stride / 2u);
+            } else {
+                bd.kernel_object = act4 ? bk.gemm_q4 : bk.gemm_w4a8;
+                bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                bd.grid_y = (M + 3u) / 4u;
+                ap.push(op.ptr0);
+                ap.push(op.ptr1);
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(bva_of(s, op.ptr3));
+                ap.push(bva_of(s, op.ptr4));
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(M);
+                if (act4) ap.push(xd_mul);
+            }
+        } else if (op.opcode == vm::GemvF32) {
+            bd.kernel_object = bk.gemm_f32;
+            bd.grid_x = ((op.rows + 63u) / 64u) * 256u;
+            bd.grid_y = (M + 3u) / 4u;
+            ap.push(op.ptr0);
+            ap.push(bva_of(s, op.ptr1));
+            ap.push(op.ptr3);
+            ap.push(bva_of(s, op.ptr2));
+            ap.push(op.rows);
+            ap.push(op.cols);
+            ap.push(M);
+        } else if (op.opcode == vm::QuantizeF32) {
+            const uint32_t nb = (op.cols + 31u) >> 5;
+            bd.kernel_object = bk.quant_batch;
+            bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+            ap.push(bva_of(s, op.ptr0));
+            ap.push(bva_of(s, op.ptr1));
+            ap.push(bva_of(s, op.ptr2));
+            ap.push(M);
+            ap.push(op.cols);
+            ap.push((op.flags & vm::Sub4Activation) ? 1u : 0u);
+        } else if (op.opcode == vm::RmsF32 || op.opcode == vm::HcNorm) {
+            const bool fq = (op.flags & vm::CanonicalQ8_1) != 0u;
+            bd.kernel_object = bk.batch_rms_q8;
+            bd.grid_x = M * op.rows * 256u;
+            ap.push(bva_of(s, op.ptr0));
+            ap.push(op.ptr1);
+            ap.push(op.ptr2 ? bva_of(s, op.ptr2) : 0ull);
+            ap.push(fq ? bva_of(s, op.ptr3) : 0ull);
+            ap.push(fq ? bva_of(s, op.ptr4) : 0ull);
+            ap.push(M);
+            ap.push(op.rows);
+            ap.push(op.cols);
+            ap.push(op.eps);
+            ap.push(op.opcode == vm::HcNorm ? 1u : 0u);
+        } else if (op.opcode == vm::QkNormRopeKv) {
+            bd.kernel_object = bk.qk_rope;
+            bd.grid_x = ((op.rows + 3u) / 4u) * 256u;
+            bd.grid_y = M;
+            ap.push(bva_of(s, op.ptr0));
+            ap.push(op.ptr1);
+            ap.push(op.ptr3);
+            ap.push(M);
+            ap.push(pos0);
+            ap.push(op.rows);
+            ap.push(op.cols);
+            ap.push(static_cast<uint32_t>(op.ptr4));
+            ap.push(bm.stride_elems ? bm.stride_elems : (op.rows * op.cols));
+            ap.push((op.flags & vm::SkipRms) ? 1u : 0u);
+            ap.push(op.eps);
+        } else if (op.opcode == vm::PagedKvStore) {
+            vm::KvStoreDesc kd{};
+            std::memcpy(&kd, s.side_host.data() + (op.ptr0 - s.side_va), sizeof kd);
+            const uint32_t width = kd.heads * kd.dim;
+            bd.kernel_object = bk.kv_store;
+            bd.grid_x = ((width + 255u) / 256u) * 256u;
+            bd.grid_y = M;
+            ap.push(bva_of(s, kd.k));
+            ap.push(bva_of(s, kd.v));
+            ap.push(kd.k_cache);
+            ap.push(kd.v_cache);
+            ap.push(kd.page_table);
+            ap.push(M);
+            ap.push(pos0);
+            ap.push(kd.page_tokens);
+            ap.push(kd.heads);
+            ap.push(kd.dim);
+        } else if (op.opcode == vm::FlashDecodeGqa) {
+            vm::VjVmFlashDesc fd{};
+            std::memcpy(&fd, s.side_host.data() + (op.ptr0 - s.side_va), sizeof fd);
+            bd.kernel_object = bk.batch_fa2;
+            bd.grid_x = fd.q_heads * 256u;
+            bd.grid_y = M;
+            ap.push(bva_of(s, fd.q));
+            ap.push(fd.k_cache);
+            ap.push(fd.v_cache);
+            ap.push(fd.page_table);
+            ap.push(0ull);
+            ap.push(bva_of(s, fd.out));
+            ap.push(M);
+            ap.push(pos0);
+            ap.push(fd.q_heads);
+            ap.push(fd.kv_heads);
+            ap.push(fd.head_dim);
+            ap.push(fd.page_tokens);
+            ap.push(bm.stride_elems ? bm.stride_elems : (fd.q_heads * fd.head_dim));
+            ap.push(fd.gqa_group ? fd.gqa_group : (fd.q_heads / std::max(fd.kv_heads, 1u)));
+            ap.push(fd.reserved);
+            ap.push(0u);
+            ap.push(fd.scale);
+        } else if (op.opcode == vm::MoeRouterTopK) {
+            bd.kernel_object = bk.router_topk;
+            bd.grid_x = M * 256u;
+            ap.push(bva_of(s, op.ptr0));
+            ap.push(op.ptr3);
+            ap.push(bva_of(s, op.ptr1));
+            ap.push(bva_of(s, op.ptr2));
+            ap.push(M);
+            ap.push(op.cols);
+            ap.push(op.aux0);
+            ap.push(op.flags);
+            ap.push(op.eps);
+        } else if (op.opcode == vm::ActMulQ8) {
+            const uint32_t nb = (op.cols + 31u) >> 5;
+            bd.kernel_object = bk.act_mul_q8;
+            bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+            ap.push(bva_of(s, op.ptr0));
+            ap.push(bva_of(s, op.ptr1));
+            ap.push(bva_of(s, op.ptr2));
+            ap.push(bva_of(s, op.ptr3));
+            ap.push(M);
+            ap.push(op.cols);
+            ap.push(op.flags);
+            ap.push(op.eps);
+        } else if (op.opcode == vm::MoeExpertCombine) {
+            bd.kernel_object = bk.moe_combine;
+            bd.grid_x = ((M * op.cols + 255u) / 256u) * 256u;
+            ap.push(bva_of(s, op.ptr0));
+            ap.push(op.ptr1 ? bva_of(s, op.ptr1) : 0ull);
+            ap.push(bva_of(s, op.ptr2));
+            ap.push(bva_of(s, op.ptr3));
+            ap.push(M);
+            ap.push(op.aux0);
+            ap.push(op.cols);
+        } else if (op.opcode == vm::HcActScale || op.opcode == vm::HcReduce || op.opcode == vm::HcPost ||
+                   op.opcode == vm::GatedNorm) {
+            bd.kernel_object = bk.hc_ops;
+            if (op.opcode == vm::HcActScale) {
+                const uint32_t nb = (op.cols + 31u) >> 5;
+                bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+                ap.push(0u);
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(0ull);
+                ap.push(0ull);
+                ap.push(op.ptr1 ? bva_of(s, op.ptr1) : 0ull);
+                ap.push(op.ptr2 ? bva_of(s, op.ptr2) : 0ull);
+                ap.push(op.ptr3 ? bva_of(s, op.ptr3) : 0ull);
+                ap.push(M);
+                ap.push(op.cols);
+                ap.push(op.aux0);
+                ap.push(bm.stride_elems ? bm.stride_elems : op.cols);
+                ap.push(op.flags);
+                ap.push(op.eps);
+            } else if (op.opcode == vm::HcReduce) {
+                const uint32_t nb = (op.cols + 31u) >> 5;
+                bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+                ap.push(1u);
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(0ull);
+                ap.push(op.ptr2 ? bva_of(s, op.ptr2) : 0ull);
+                ap.push(op.ptr3 ? bva_of(s, op.ptr3) : 0ull);
+                ap.push(op.ptr4 ? bva_of(s, op.ptr4) : 0ull);
+                ap.push(M);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(0u);
+                ap.push(op.flags);
+                ap.push(op.eps);
+            } else if (op.opcode == vm::HcPost) {
+                const uint64_t tot = uint64_t(M) * op.rows * op.cols;
+                bd.grid_x = static_cast<uint32_t>((tot + 255u) / 256u) * 256u;
+                ap.push(2u);
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(bva_of(s, op.ptr2, bm.sub_off_bytes));
+                ap.push(0ull);
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(0ull);
+                ap.push(0ull);
+                ap.push(M);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(bm.stride_elems ? bm.stride_elems : op.rows);
+                ap.push(op.flags);
+                ap.push(op.eps);
+            } else {
+                const uint32_t tnb = (op.rows * op.cols + 31u) >> 5;
+                bd.grid_x = ((M * tnb + 7u) / 8u) * 256u;
+                ap.push(3u);
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(op.ptr1);
+                ap.push(bva_of(s, op.ptr2, bm.sub_off_bytes));
+                ap.push(bva_of(s, op.ptr3));
+                ap.push(op.ptr4 ? bva_of(s, op.ptr4) : 0ull);
+                ap.push(0ull);
+                ap.push(M);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(bm.stride_elems ? bm.stride_elems : (op.rows * op.cols));
+                ap.push(op.flags);
+                ap.push(op.eps);
+            }
+        } else if (op.opcode == vm::ReduceArgmax) {
+            vm::ArgmaxDesc ad{};
+            std::memcpy(&ad, s.side_host.data() + (op.ptr0 - s.side_va), sizeof ad);
+            bd.kernel_object = bk.batch_argmax;
+            bd.grid_x = M * 256u;
+            ap.push(bva_of(s, ad.logits));
+            ap.push(s.batch_toks_va);
+            ap.push(M);
+            ap.push(ad.rows);
+            argmax_dispatched = true;
+        } else {
+            continue;
+        }
+        bd.kernarg_bytes = ap.off;
+        ds.push_back(bd);
+    }
+    if (draft_out && !argmax_dispatched && s.logits_va && s.logits_n) {
+        BatchDispatch bd{};
+        ArgPack ap{bd.kernarg, 0};
+        bd.kernel_object = bk.batch_argmax;
+        bd.grid_x = M * 256u;
+        ap.push(bva_of(s, s.logits_va));
+        ap.push(s.batch_toks_va);
+        ap.push(M);
+        ap.push(s.logits_n);
+        bd.kernarg_bytes = ap.off;
+        ds.push_back(bd);
+    }
+    if (!be_->submit_batch_dispatches(r.ranks[0], ds, why)) return false;
+    if (!be_->wait(r.ranks[0], why)) return false;
+    if (draft_out) {
+        if (!be_->download(r.ranks[0], draft_out, s.batch_toks_va, size_t(M) * sizeof(int32_t), why)) return false;
+    }
+    return true;
+}
+
 bool VmEngine::prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next,
                              std::string* why) {
     if (prompt.empty()) return true;
@@ -2866,10 +3764,18 @@ bool VmEngine::prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uin
         if (*pos == 0 && !reset_sequence(r, why)) return false;
         const size_t batch_n = prompt.size() - 1;  // run tokens [0..N-2] in M=batch_M chunks, final token via step()
         const uint32_t max_m = r.st[0].batch_M;
+        const uint64_t trunk_hid_base = r.st[0].hc_va ? r.st[0].hc_va : r.st[0].res_va;
+        const uint64_t trunk_bva =
+            (trunk_hid_base && trunk_hid_base >= r.st[0].values && trunk_hid_base < r.st[0].values + r.st[0].values_bytes)
+                ? r.st[0].batch_values + (trunk_hid_base - r.st[0].values) * r.st[0].batch_M
+                : trunk_hid_base;
         size_t done = 0;
         while (done < batch_n) {
             const uint32_t m = static_cast<uint32_t>(std::min<size_t>(max_m, batch_n - done));
             if (!prefill_chunk(r, prompt.data() + done, *pos, m, why)) return false;
+            if (r.st[0].mtp.ready && trunk_bva) {
+                if (!mtp_run(r, prompt.data() + done + 1, trunk_bva, *pos, m, nullptr, why)) return false;
+            }
             *pos += m;
             done += m;
         }
@@ -2930,6 +3836,22 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     } clock{res, t1};
     res.finish = serve::FinishReason::Length;
     uint64_t spec_verified = 0, spec_accepted = 0;
+    const RankState& r0 = r.st[0];
+    const uint64_t trunk_hid_1 = r0.hc_va ? r0.hc_va : r0.res_va;
+    const uint64_t trunk_hid_bva =
+        (trunk_hid_1 && trunk_hid_1 >= r0.values && trunk_hid_1 < r0.values + r0.values_bytes)
+            ? r0.batch_values + (trunk_hid_1 - r0.values) * r0.batch_M
+            : trunk_hid_1;
+    const uint64_t hid_bytes = uint64_t(std::max(r0.mtp.hc, 1u)) * r0.mtp.d_model * 4ull;
+    const uint64_t mtp_hid_bva =
+        (r0.mtp.ready && r0.mtp.st && r0.mtp.hid_va >= r0.mtp.st->values &&
+         r0.mtp.hid_va < r0.mtp.st->values + r0.mtp.st->values_bytes)
+            ? r0.mtp.st->batch_values + (r0.mtp.hid_va - r0.mtp.st->values) * r0.mtp.st->batch_M
+            : r0.mtp.hid_va;
+    uint64_t last_hid_va = trunk_hid_1;
+    int mtp_k_cfg = 3;
+    if (const char* ev = std::getenv("VEGAJET_MTP_K")) mtp_k_cfg = std::max(0, std::min(4, std::atoi(ev)));
+    double ema_accept = 2.0;  // live acceptance governor (adjusts K in [1..4] on rolling acceptance)
     for (int32_t i = 0; i < req.max_tokens;) {
         if (next == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), next) != opt_.stop.end()) {
             res.finish = serve::FinishReason::Stop;
@@ -2942,20 +3864,70 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
         if (i >= req.max_tokens && be_->computes()) break;
         if (sc_cfg.enabled) {
             const auto cs = cascade.decide();
+            std::vector<int32_t> draft;
+            bool used_mtp = false;
             if (cs.source == spec_cascade::DraftSource::SUFFIX_ONLY && !cs.draft.empty()) {
                 const size_t max_k = std::min<size_t>(
                     cs.draft.size(), std::min<size_t>(vm::kMaxBatchTokens - 1u, static_cast<size_t>(req.max_tokens - i)));
-                std::vector<int32_t> draft(cs.draft.begin(), cs.draft.begin() + static_cast<std::ptrdiff_t>(max_k));
+                draft.assign(cs.draft.begin(), cs.draft.begin() + static_cast<std::ptrdiff_t>(max_k));
+            } else if (r0.mtp.ready && mtp_k_cfg > 0 && last_hid_va && pos > 0 && i < req.max_tokens) {
+                int gov_k = (ema_accept >= 2.2) ? 4 : (ema_accept >= 1.2) ? 3 : (ema_accept >= 0.4) ? 2 : 1;
+                const size_t K = std::min<size_t>(
+                    static_cast<size_t>(std::min(mtp_k_cfg, gov_k)),
+                    std::min<size_t>(r0.batch_M > 1 ? r0.batch_M - 1u : 1u, static_cast<size_t>(req.max_tokens - i)));
+                if (K > 0) {
+                    draft.reserve(K);
+                    int32_t in_tok = next;
+                    uint64_t hid = last_hid_va;
+                    for (size_t k = 0; k < K; ++k) {
+                        int32_t dtok = -1;
+                        if (!mtp_run(r, &in_tok, hid, pos - 1u + static_cast<uint32_t>(k), 1u, &dtok, &why)) {
+                            res.finish = serve::FinishReason::Error;
+                            res.error = why;
+                            return res;
+                        }
+                        draft.push_back(dtok);
+                        in_tok = dtok;
+                        hid = mtp_hid_bva;
+                    }
+                    used_mtp = true;
+                }
+            }
+            if (!draft.empty()) {
                 std::vector<int32_t> accepted;
                 int32_t bonus = -1;
-                if (!step_batch(r, next, draft, pos, &accepted, &bonus, &why)) {
+                const uint32_t pos0 = pos;
+                if (!step_batch(r, next, draft, pos0, &accepted, &bonus, &why)) {
                     res.finish = serve::FinishReason::Error;
                     res.error = why;
                     return res;
                 }
-                pos += static_cast<uint32_t>(1 + accepted.size());
+                const size_t acc = accepted.size();
+                if (used_mtp) ema_accept = 0.7 * ema_accept + 0.3 * static_cast<double>(acc);
+                if (r0.mtp.ready && trunk_hid_bva && hid_bytes) {
+                    if (!used_mtp) {
+                        // Suffix Trie bypassed MTP at pos0-1: catch up MTP KV at pos0-1 with (next, last_hid_va).
+                        if (last_hid_va && pos0 > 0) {
+                            if (!mtp_run(r, &next, last_hid_va, pos0 - 1u, 1u, nullptr, &why)) {
+                                res.finish = serve::FinishReason::Error;
+                                res.error = why;
+                                return res;
+                            }
+                        }
+                    }
+                    if (acc > 0) {
+                        // Sync MTP KV cache at [pos0 .. pos0+acc-1] with exact trunk hidden states.
+                        if (!mtp_run(r, accepted.data(), trunk_hid_bva, pos0, static_cast<uint32_t>(acc), nullptr, &why)) {
+                            res.finish = serve::FinishReason::Error;
+                            res.error = why;
+                            return res;
+                        }
+                    }
+                    last_hid_va = trunk_hid_bva + static_cast<uint64_t>(acc) * hid_bytes;
+                }
+                pos += static_cast<uint32_t>(1 + acc);
                 spec_verified += draft.size();
-                spec_accepted += accepted.size();
+                spec_accepted += acc;
                 bool stopped = false;
                 for (int32_t atok : accepted) {
                     if (atok == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), atok) != opt_.stop.end()) {
@@ -2977,11 +3949,19 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                 continue;
             }
         }
+        if (r0.mtp.ready && last_hid_va && pos > 0) {
+            if (!mtp_run(r, &next, last_hid_va, pos - 1u, 1u, nullptr, &why)) {
+                res.finish = serve::FinishReason::Error;
+                res.error = why;
+                return res;
+            }
+        }
         if (!step(r, next, pos++, &next, &why, true)) {
             res.finish = serve::FinishReason::Error;
             res.error = why;
             return res;
         }
+        last_hid_va = trunk_hid_1;
     }
     res.spec_verified = spec_verified;
     res.spec_accepted = spec_accepted;

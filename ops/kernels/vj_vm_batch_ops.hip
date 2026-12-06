@@ -21,6 +21,7 @@
 
 namespace {
 
+namespace vmm = vegajet::vmmath;
 constexpr uint32_t kThreads = 256u;
 
 template <int P>
@@ -598,4 +599,136 @@ void vj_vm_batch_argmax_kernel(const float* __restrict__ logits,
         __syncthreads();
     }
     if (tid == 0u) out_toks[m] = static_cast<int32_t>(si[0]);
+}
+
+// 11. Batched M-token PleGate: per (m, c), RMS-normed key*nw_k dot hid*nw_q -> ple_gate -> val[m]*gate.
+// Grid: x = M * hc, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_ple_gate_kernel(const float* __restrict__ key_all,
+                                 const float* __restrict__ hid_all,
+                                 const float* __restrict__ val_all,
+                                 const float* __restrict__ nw,
+                                 float* __restrict__ out_all,
+                                 uint32_t M,
+                                 uint32_t hc,
+                                 uint32_t d,
+                                 float eps) {
+    const uint32_t idx = blockIdx.x;
+    const uint32_t tid = threadIdx.x;
+    if (hc == 0u || d == 0u) return;
+    const uint32_t m = idx / hc;
+    const uint32_t c = idx - m * hc;
+    if (m >= M) return;
+    const uint64_t hd_stride = static_cast<uint64_t>(hc) * d;
+    const uint64_t mb = static_cast<uint64_t>(m) * hd_stride + static_cast<uint64_t>(c) * d;
+    const float* key = key_all + mb;
+    const float* hid = hid_all + mb;
+    const float* val = val_all + static_cast<uint64_t>(m) * d;
+    float* out = out_all + mb;
+    const uint64_t nwb = static_cast<uint64_t>(c) * d;
+    float kk = 0.0f, qq = 0.0f, kq = 0.0f;
+    for (uint32_t i = tid; i < d; i += kThreads) {
+        const float k = key[i], q = hid[i];
+        kk = fmaf(k, k, kk);
+        qq = fmaf(q, q, qq);
+        kq = fmaf(k * nw[nwb + i], q * nw[hd_stride + nwb + i], kq);
+    }
+    __shared__ float sk[4], sq[4], skq[4];
+    kk = wave64_sum(kk);
+    qq = wave64_sum(qq);
+    kq = wave64_sum(kq);
+    if ((tid & 63u) == 0u) {
+        const uint32_t w = tid >> 6;
+        sk[w] = kk;
+        sq[w] = qq;
+        skq[w] = kq;
+    }
+    __syncthreads();
+    const float ik = vmm::rms_inv(sk[0] + sk[1] + sk[2] + sk[3], d, eps);
+    const float iq = vmm::rms_inv(sq[0] + sq[1] + sq[2] + sq[3], d, eps);
+    const float gate = vmm::ple_gate((skq[0] + skq[1] + skq[2] + skq[3]) * ik * iq, d);
+    for (uint32_t i = tid; i < d; i += kThreads) out[i] = val[i] * gate;
+}
+
+// 12. Batched M-token PleConv: causal dilated depthwise conv across m=0..M-1 + silu residual.
+// Grid: x = ceil(channels / 256), block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_ple_conv_kernel(const float* __restrict__ xn_all,
+                                 const float* __restrict__ w,
+                                 float* __restrict__ hist,
+                                 const float* __restrict__ gated_all,
+                                 float* __restrict__ hid_all,
+                                 uint32_t M,
+                                 uint32_t channels,
+                                 uint32_t K,
+                                 uint32_t dil) {
+    const uint32_t c = blockIdx.x * kThreads + threadIdx.x;
+    if (c >= channels) return;
+    const uint32_t H = (K - 1u) * dil;
+    float* hh = hist + static_cast<uint64_t>(c) * H;
+    const float* wc = w + static_cast<uint64_t>(c) * K;
+    for (uint32_t m = 0u; m < M; ++m) {
+        const uint64_t off = static_cast<uint64_t>(m) * channels + c;
+        const float v = xn_all[off];
+        hid_all[off] += gated_all[off] + vmm::silu(vmm::ple_conv_channel(hh, wc, v, K, dil));
+        vmm::ple_conv_shift(hh, v, K, dil);
+    }
+}
+
+// 13. Batched M-token Embedded MTP input fusion:
+//     cat[m][s] = [rms_norm(emb[m], enorm) ; rms_norm(hid[m][s], hnorm[s])] -> Q8_1 / Sub4.
+// Grid: x = M * hc, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_mtp_fuse_kernel(const float* __restrict__ emb_all,
+                           const float* __restrict__ hid_all,
+                           const float* __restrict__ enorm,
+                           const float* __restrict__ hnorm,
+                           int8_t* __restrict__ cat_q,
+                           float* __restrict__ cat_sc,
+                           uint32_t M,
+                           uint32_t hc,
+                           uint32_t E,
+                           uint32_t sub4,
+                           float eps) {
+    const uint32_t idx = blockIdx.x;
+    const uint32_t tid = threadIdx.x;
+    if (hc == 0u || E == 0u) return;
+    const uint32_t m = idx / hc;
+    const uint32_t s = idx - m * hc;
+    if (m >= M) return;
+    const float* emb = emb_all + static_cast<uint64_t>(m) * E;
+    const float* hs = hid_all + (static_cast<uint64_t>(m) * hc + s) * E;
+    const float* hn = hnorm + static_cast<uint64_t>(s) * E;
+    float se = 0.0f, sh = 0.0f;
+    for (uint32_t i = tid; i < E; i += kThreads) {
+        const float ev = emb[i], hv = hs[i];
+        se = fmaf(ev, ev, se);
+        sh = fmaf(hv, hv, sh);
+    }
+    __shared__ float sp_e[4], sp_h[4];
+    se = wave64_sum(se);
+    sh = wave64_sum(sh);
+    if ((tid & 63u) == 0u) {
+        sp_e[tid >> 6] = se;
+        sp_h[tid >> 6] = sh;
+    }
+    __syncthreads();
+    const float ie = rsqrtf((sp_e[0] + sp_e[1] + sp_e[2] + sp_e[3]) / static_cast<float>(E) + eps);
+    const float ih = rsqrtf((sp_h[0] + sp_h[1] + sp_h[2] + sp_h[3]) / static_cast<float>(E) + eps);
+    const uint32_t nb_e = (E + 31u) >> 5;
+    const uint32_t nb_tot = 2u * nb_e;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    const uint64_t row = static_cast<uint64_t>(m) * hc + s;
+    int8_t* q = cat_q + row * (sub4 ? nb_tot * 16u : 2u * E);
+    float* sc = cat_sc + row * nb_tot * (sub4 ? 2u : 1u);
+    for (uint32_t b = hw; b < nb_e; b += 8u) {
+        const uint32_t c = b * 32u + sub;
+        const float v = (c < E) ? (emb[c] * ie * enorm[c]) : 0.0f;
+        quant_block_b(sub4 != 0u, b, c, E, v, q, sc, sub);
+    }
+    for (uint32_t b = hw; b < nb_e; b += 8u) {
+        const uint32_t c = b * 32u + sub;
+        const float v = (c < E) ? (hs[c] * ih * hn[c]) : 0.0f;
+        quant_block_b(sub4 != 0u, nb_e + b, E + c, 2u * E, v, q, sc, sub);
+    }
 }

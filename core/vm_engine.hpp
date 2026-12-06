@@ -158,10 +158,11 @@ struct RankState {
         uint64_t quant_batch = 0, batch_rms_q8 = 0, batch_gdn = 0, batch_fa2 = 0;
         uint64_t ar_res_rms_q8 = 0, qk_rope = 0, kv_store = 0, router_topk = 0;
         uint64_t moe_q8 = 0, moe_q4 = 0, act_mul_q8 = 0, moe_combine = 0, hc_ops = 0, batch_ar = 0, batch_argmax = 0;
+        uint64_t ple_gate = 0, ple_conv = 0, mtp_fuse = 0;
         bool ready() const {
             return gemm_q8 && gemm_q4 && gemm_w4a8 && gemm_f32 && quant_batch && batch_rms_q8 && batch_gdn &&
                    batch_fa2 && ar_res_rms_q8 && qk_rope && kv_store && router_topk && moe_q8 && moe_q4 &&
-                   act_mul_q8 && moe_combine && hc_ops && batch_ar && batch_argmax;
+                   act_mul_q8 && moe_combine && hc_ops && batch_ar && batch_argmax && ple_gate && ple_conv && mtp_fuse;
         }
     } batch_k;
     // Batched M-token prefill/verify scratch arena: every 1-token value at [va, va+bytes) maps to
@@ -198,6 +199,18 @@ struct RankState {
     };
     std::vector<std::vector<TraceValue>> launch_writes;
     std::vector<uint8_t> kernarg_host;  // host copy of the uploaded kernargs
+    // Rank-0 embedded MTP drafter (blk.<mtp_idx>.* lowered at tp=1, zero draft AllReduce).
+    struct MtpState {
+        bool ready = false;
+        uint32_t layer_id = 0, hc = 1, d_model = 0;
+        float eps = 1e-6f;
+        uint64_t enorm_va = 0, hnorm_va = 0;
+        uint64_t eh_w_va = 0, eh_s_va = 0, eh_gemm_k = 0;
+        uint32_t eh_sub4 = 0, eh_xd_mul = 1;
+        uint64_t emb_va = 0, cat_q_va = 0, cat_sc_va = 0;
+        uint64_t hid_va = 0;  // $hc or $x inside st->values
+        std::shared_ptr<RankState> st;
+    } mtp;
 };
 
 constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_policy u32, status u64, pad
@@ -276,6 +289,8 @@ private:
     // True M-token batched prefill chunk over vj_vm_gemm.hsaco + vj_vm_batch_ops.hsaco (1 doorbell/chunk).
     bool prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why,
                        int32_t* preds_out = nullptr);
+    bool mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_t pos0, uint32_t M, int32_t* draft_out,
+                 std::string* why);
     bool prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next, std::string* why);
     std::shared_ptr<Backend> be_;
     Options opt_;
