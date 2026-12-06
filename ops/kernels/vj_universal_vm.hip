@@ -182,9 +182,10 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg,
 }
 
 // Q4A8/Q4DOT8: flat (expert, row) half-wave64 DPP (8 rows/WG) + 128-bit dwordx4 + k_start TCC stagger + 2-stage prefetch.
-__device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, bool act4) {
+__device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, bool act4, uint32_t* status) {
     const bool ex = (op.flags & ExpertIndexed) != 0u, split = ex && (op.flags & ExpertSplitAct) != 0u;
     const auto* e = reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
+    if (ex && !expert_ids_ok(*e, status, tid)) return;
     const uint32_t sub = tid & 31u, hw = tid >> 5, nb = (op.cols + 31u) >> 5, ns = nb, k = ex ? e->k : 1u;
     const uint32_t wrow = (op.cols + 7u) >> 3;
     const uint64_t wsz = ex ? e->w_stride : 1u, ssz = ex ? e->s_stride : 1u, astride = act4 ? op.cols / 2u : op.cols;
@@ -1005,17 +1006,19 @@ template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,ui
     const uint32_t lane=tid&63u,nb=op.cols/32u,k=ex?e->k:1u;
     const uint64_t wsz=ex?e->w_stride:1u,ssz=ex?e->s_stride:1u;
     if(ex&&!expert_ids_ok(*e,status,tid))return;
-    #pragma unroll 1
-    for(uint32_t j=0;j<k;++j){
-    const uint32_t id=ex?reinterpret_cast<const uint32_t*>(e->ids)[j]:0u;
-    const uint64_t xb=op.ptr2+(split?uint64_t(j)*(op.cols/2u):0u);
-    const uint64_t xs=ex?e->x_scales+(split?uint64_t(j)*nb*8u:0u):op.ptr3;
-    const vrsrc_t ar=vm_rsrc(xb),dr=vm_rsrc(xs);
-    const uint64_t wb=op.ptr0+uint64_t(id)*wsz,sb=op.ptr1+uint64_t(id)*ssz;
-    float* yb=reinterpret_cast<float*>(op.ptr4)+uint64_t(j)*op.rows;
-    for(uint32_t r=wg*4u+(tid>>6);r<op.rows;r+=nwg*4u){
+    const uint32_t total = k * op.rows;
+    if (total == 0u || nb == 0u) return;
+    const uint32_t steps = (nb + 63u) / 64u;
+    for(uint32_t gr=wg*4u+(tid>>6);gr<total;gr+=nwg*4u){
+        const uint32_t j=ex?(gr/op.rows):0u, r=ex?(gr%op.rows):gr;
+        const uint32_t id=ex?reinterpret_cast<const uint32_t*>(e->ids)[j]:0u;
+        const uint64_t xb=op.ptr2+(split?uint64_t(j)*(op.cols/2u):0u);
+        const uint64_t xs=ex?e->x_scales+(split?uint64_t(j)*nb*8u:0u):op.ptr3;
+        const vrsrc_t ar=vm_rsrc(xb),dr=vm_rsrc(xs);
+        const uint64_t wb=op.ptr0+uint64_t(id)*wsz,sb=op.ptr1+uint64_t(id)*ssz;
+        float* yb=reinterpret_cast<float*>(op.ptr4)+uint64_t(j)*op.rows;
         const vrsrc_t wr=vm_rsrc(wb+uint64_t(r)*nb*Bits*4u),mr=vm_rsrc(sb+uint64_t(r)*(op.cols/64u)*4u);
-        const uint32_t steps=(nb+63u)/64u,k_start=(r&15u)%max(steps,1u);
+        const uint32_t k_start=(r&15u)%max(steps,1u);
         float acc=0.0f; uint4 w0,a0,w1,a1; uint32_t m0=0,m1=0; float2 x0,x1;
         auto blk=[&](uint32_t s){return ((s+k_start)%steps)*64u+lane;};
         uint32_t b0=blk(0); sub4_issue<Bits>(wr,ar,mr,dr,min(b0,nb-1u),w0,a0,m0,x0);
@@ -1027,7 +1030,6 @@ template<int Bits> __device__ void gemv_sub4(const VjVmOpDesc& op,uint32_t wg,ui
             w0=w1;a0=a1;m0=m1;x0=x1;b0=b1;
         }
         acc=wave_sum(acc); if(lane==0u)yb[r]=acc;
-    }
     }
 }
 // Tile-pipelined push-only AllReduce (vj_vm_ar.hpp): each workgroup pushes its tiles to every card and posts the
@@ -1266,7 +1268,7 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
     VJ_VM_LOOP_BEGIN
         // Routed experts (Flag::ExpertIndexed) are an FFN-only shape: the FFN GEMVs carry their own expert loop and
         // write y[j * rows + r], while the attention kernels keep the dense GEMV and their code size.
-        else if(op.opcode==GemvQ4A8||op.opcode==GemvQ4Dot8)gemv_q4(op,wg,nwg,tid,op.opcode==GemvQ4Dot8);
+        else if(op.opcode==GemvQ4A8||op.opcode==GemvQ4Dot8)gemv_q4(op,wg,nwg,tid,op.opcode==GemvQ4Dot8,status);
         else if(op.opcode==GemvQ8Dp4a)gemv_q8_experts(op,wg,nwg,tid,status,fast_mode);
         else if(op.opcode==GemvQ3Dot8)gemv_sub4<3>(op,wg,nwg,tid,status);
         else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid,status);

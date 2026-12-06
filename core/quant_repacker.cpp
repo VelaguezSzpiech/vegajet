@@ -1564,17 +1564,61 @@ void gemv_vj_sub4(const PackedVjSub4& p,const int8_t* x,const float* scales,floa
 }
 PackedVjSub4 repack_to_vj_sub4(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols,
                                NativeFormat fmt, uint32_t group) {
-    static_cast<void>(sub4_bits(fmt)); // validate the format id before the geometry checks
+    const uint32_t bits = sub4_bits(fmt), top = (1u << bits) - 1u;
     if (!src || !rows || !cols || (group != 64 && group != 128) || cols % group)
         throw std::invalid_argument("sub4 repack: nonempty rows and cols divisible by group64/128");
     const auto& decoders = DecoderRegistry::instance();
     const uint64_t row_bytes = decoders.row_bytes(t, cols);
     if (!row_bytes) throw std::invalid_argument("sub4 repack: no CPU decoder for the source type");
-    std::vector<float> f32(size_t(rows) * cols);
-    for (uint32_t r = 0; r < rows; ++r)
-        if (!decoders.decode_row_f32(t, src + size_t(r) * row_bytes, f32.data() + size_t(r) * cols, cols))
+    // Stream one row at a time through an L1-hot buffer instead of materialising a multi-GB FP32 tensor.
+    PackedVjSub4 p;
+    p.format = fmt;
+    p.rows = rows;
+    p.cols = cols;
+    p.group = group;
+    const size_t n = size_t(rows) * cols;
+    const size_t groups_per_row = cols / group;
+    const size_t blks_per_row = cols / 32;
+    p.qs.assign(n / 32 * bits + 4, 0);
+    p.dm.resize(n / group);
+    std::vector<float> f32(cols);
+    for (uint32_t r = 0; r < rows; ++r) {
+        if (!decoders.decode_row_f32(t, src + size_t(r) * row_bytes, f32.data(), cols))
             throw std::invalid_argument("sub4 repack: source row decode failed");
-    return pack_f32_to_vj_sub4(f32.data(), rows, cols, fmt, group);
+        const size_t row_g0 = size_t(r) * groups_per_row;
+        const size_t row_b0 = size_t(r) * blks_per_row;
+        for (size_t g = 0; g < groups_per_row; ++g) {
+            const float* gp = f32.data() + g * group;
+            float lo = gp[0], hi = lo;
+            for (uint32_t j = 0; j < group; ++j) {
+                const float v = gp[j];
+                if (!std::isfinite(v)) throw std::invalid_argument("nonfinite sub4 weight");
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+            float d = hi == lo ? 1.f : (hi - lo) / float(top);
+            uint16_t dh = f32_to_fp16(d);
+            d = fp16_to_f32(dh);
+            if (d == 0.f) { dh = 1; d = fp16_to_f32(dh); }
+            const float inv_d = 1.f / d;
+            uint16_t zh = f32_to_fp16(-lo * inv_d);
+            const float z = fp16_to_f32(zh);
+            if (!std::isfinite(d) || !std::isfinite(z))
+                throw std::invalid_argument("sub4 affine metadata exceeds fp16 range");
+            p.dm[row_g0 + g] = uint32_t(dh) | (uint32_t(zh) << 16);
+            for (uint32_t j = 0; j < group; ++j) {
+                const uint32_t c = uint32_t(g * group + j);
+                const size_t b = (row_b0 + c / 32) * bits;
+                const uint32_t k = c & 31u;
+                const float v = std::clamp(gp[j] * inv_d + z, 0.f, float(top));
+                uint32_t q = uint32_t(std::floor(v));
+                if (v - float(q) > 0.5f || (v - float(q) == 0.5f && (q & 1u))) ++q;
+                p.qs[b + (k >> 4)] |= (q & 3u) << (4u * ((k & 15u) >> 1) + 2u * (k & 1u));
+                if (bits == 3u) p.qs[b + 2] |= (q >> 2) << (4u * ((k & 15u) >> 1) + 2u * (k >> 4) + (k & 1u));
+            }
+        }
+    }
+    return p;
 }
 double dot_row_vj_sub4(const PackedVjSub4& p, uint64_t row, const float* x) {
     if (row >= p.rows || !p.cols) throw std::invalid_argument("sub4 dot: row out of range");

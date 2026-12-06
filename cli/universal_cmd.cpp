@@ -68,7 +68,7 @@ bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
 void print_run_usage(std::FILE* f) {
     std::fprintf(f,
                  "Usage: vegajet run --universal -m MODEL.GGUF -p PROMPT [--n-predict N] [--tp N] [--dp N] [--ctx T]\n"
-                 "                          [--hsaco-dir DIR] [--sweep N] [--attach-only] [--raw]\n"
+                 "                          [--hsaco-dir DIR] [--sweep N] [--attach-only] [--raw] [--strict-f32]\n"
                  "  --universal  attach the universal VM engine through open_executor instead of the\n"
                  "               per-architecture engine registry; the artifact decides the model\n"
                  "  -m, --model FILE   GGUF to run (also accepted as the first positional argument)\n"
@@ -82,6 +82,7 @@ void print_run_usage(std::FILE* f) {
                  "                     re-zeroed per run); per-run stage times and token identity vs run 0\n"
                  "  --attach-only      bind, upload and allocate state, then exit without dispatching a token\n"
                  "  --raw              tokenize the prompt as given (no chat template), for completion-style parity\n"
+                 "  --strict-f32       disable fast DP4A/DOT8 kernel & tier promotion (bit-exact float debug path)\n"
                  "  Exit codes: 0 ok, 1 artifact / tokenizer unreadable or refused, 2 usage error,\n"
                  "              3 the VM engine could not attach or generation failed.\n");
 }
@@ -153,7 +154,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco;
     uint32_t tp = 1, dp = 1, ctx = 0, n_predict = 16, sweep = 0;
-    bool attach_only = false, raw = false;
+    bool attach_only = false, raw = false, strict_f32 = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
@@ -207,6 +208,8 @@ int run_universal_run(const std::vector<std::string>& args) {
             sweep = static_cast<uint32_t>(n);
         } else if (a == "--raw") {  // the prompt verbatim, no chat template
             raw = true;
+        } else if (a == "--strict-f32") {  // opt-in strict bit-exact float path (disables fast DOT8/DP4A)
+            strict_f32 = true;
         } else if (a == "--attach-only") {  // open, bind, upload, allocate state; dispatch nothing
             attach_only = true;
         } else if (a == "--hsaco-dir") {
@@ -237,6 +240,12 @@ int run_universal_run(const std::vector<std::string>& args) {
         return 2;
     }
 
+    if (strict_f32) {
+        ::setenv("VEGAJET_FAST_DOT8", "0", 1);
+    } else {
+        // Zero-config fast DP4A/DOT8 default unless user explicitly exported VEGAJET_FAST_DOT8=0.
+        ::setenv("VEGAJET_FAST_DOT8", "1", 0);
+    }
     Session s;
     const auto t_open = std::chrono::steady_clock::now();
     const int rc = open("run", artifact, tp, dp, ctx, hsaco, s);
@@ -363,6 +372,8 @@ int run_universal_serve(const std::vector<std::string>& args) {
     }
     if (c.slots > 1) std::fprintf(stderr, "[vegajet] note: --universal serves one sequence at a time; --slots %u -> 1\n", c.slots);
 
+    // Zero-config fast DP4A/DOT8 default for serve --universal unless user explicitly exported VEGAJET_FAST_DOT8=0.
+    ::setenv("VEGAJET_FAST_DOT8", "1", 0);
     Session s;
     const int rc = open("serve", c.model_path, c.tp ? c.tp : 1, 1, c.ctx_given ? c.ctx : 0, c.hsaco_dir, s);
     if (rc != 0) return rc;
