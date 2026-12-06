@@ -20,6 +20,7 @@
 #include <chrono>
 #include <set>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 
 namespace vegajet::vmengine {
@@ -1568,6 +1569,20 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     if (io.status) {
         if (why) *why = "kernel status " + std::to_string(io.status) + (io.status & 2 ? " (AllReduce timeout)" : " (bad descriptor)");
         return false;
+    }
+    static const bool topk_dump = std::getenv("VJ_TOPK_DUMP") != nullptr;  // diagnostics: rank 0's top-5 logits per step
+    if (topk_dump && r.st[0].logits_va && r.st[0].logits_n) {
+        std::vector<float> lg(r.st[0].logits_n);
+        if (be_->download(r.ranks[0], lg.data(), r.st[0].logits_va, lg.size() * 4, why)) {
+            std::vector<uint32_t> ix(lg.size());
+            for (uint32_t i = 0; i < ix.size(); ++i) ix[i] = i;
+            const size_t k = std::min<size_t>(5, ix.size());
+            std::partial_sort(ix.begin(), ix.begin() + static_cast<std::ptrdiff_t>(k), ix.end(),
+                              [&](uint32_t a, uint32_t b) { return lg[a] > lg[b] || (lg[a] == lg[b] && a < b); });
+            std::fprintf(stderr, "[vegajet] TOPK");
+            for (size_t i = 0; i < k; ++i) std::fprintf(stderr, " %u:%.4f", ix[i], static_cast<double>(lg[ix[i]]));
+            std::fprintf(stderr, "\n");
+        }
     }
     if (be_->computes() && r.st[0].logits_va && r.st[0].logits_n) {  // the head is replicated: rank 0's logits, greedy argmax
         std::vector<float> lg(r.st[0].logits_n);
