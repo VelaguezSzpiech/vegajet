@@ -228,6 +228,9 @@ private:
     bool restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap, std::string* why);
     bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                     std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why);
+    // Pipelined multi-token prefill (B2): skips LM-head & per-token IoBlock D2H on non-final prompt tokens,
+    // synchronising at chunk boundaries and downloading logits only for the final prompt token.
+    bool prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next, std::string* why);
     std::shared_ptr<Backend> be_;
     Options opt_;
     vmplan::TokenPlan plan_;

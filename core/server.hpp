@@ -91,6 +91,9 @@ struct GenerateResult {
     uint32_t completion_tokens = 0;  // 0: the server counts TokenSink calls
     double prefill_ms = 0.0;
     double decode_ms = 0.0;
+    uint64_t spec_verified = 0;
+    uint64_t spec_accepted = 0;
+    double mean_accept() const { return spec_verified ? static_cast<double>(spec_accepted) / static_cast<double>(spec_verified) : 0.0; }
     std::string error;               // non-empty: request failed (HTTP 500 unless streaming already started)
 };
 

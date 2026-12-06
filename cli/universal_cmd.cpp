@@ -296,13 +296,35 @@ int run_universal_run(const std::vector<std::string>& args) {
             if (run == 0) first = text;
             const bool ident = text == first;
             same += ident;
+            const double tps = (r.completion_tokens && r.decode_ms > 0.0)
+                                   ? (static_cast<double>(r.completion_tokens) * 1000.0 / r.decode_ms)
+                                   : 0.0;
             std::fprintf(stderr,
                          "[vegajet] sweep run %u: %u prompt + %u generated, wall %.1f ms (prefill %.1f, decode %.1f, "
-                         "%.2f ms/token), tokens %s run 0\n",
+                         "%.2f ms/token, %.1f tok/s, spec=%llu/%llu mean_accept=%.2f), tokens %s run 0\n",
                          run, r.prompt_tokens, r.completion_tokens, wall, r.prefill_ms, r.decode_ms,
-                         r.completion_tokens ? r.decode_ms / r.completion_tokens : 0.0, ident ? "==" : "!=");
+                         r.completion_tokens ? r.decode_ms / r.completion_tokens : 0.0, tps,
+                         static_cast<unsigned long long>(r.spec_accepted),
+                         static_cast<unsigned long long>(r.spec_verified), r.mean_accept(), ident ? "==" : "!=");
         }
         std::fprintf(stderr, "[vegajet] sweep: %u/%u runs token-identical to run 0\n", same, sweep);
+        if (const char* spp = std::getenv("VEGAJET_SWEEP_PP"); spp && std::atoi(spp) > 0) {
+            const int target_pp = std::atoi(spp);
+            std::string pp_text;
+            pp_text.reserve(static_cast<size_t>(target_pp) * 6u);
+            for (int i = 0; i < target_pp; ++i) pp_text += " token";
+            serve::GenerateRequest prq;
+            prq.model = base_name(artifact);
+            prq.max_tokens = 1;
+            prq.raw_prompt = true;
+            prq.prompt = pp_text;
+            const serve::GenerateResult pr = s.exec->generate_fn()(prq, [](std::string_view) { return true; });
+            if (pr.error.empty() && pr.prefill_ms > 0.0) {
+                const double pp_tps = static_cast<double>(pr.prompt_tokens) * 1000.0 / pr.prefill_ms;
+                std::fprintf(stderr, "[vegajet] sweep prefill pp%u: %u prompt tokens in %.1f ms (%.1f tok/s)\n",
+                             pr.prompt_tokens, pr.prompt_tokens, pr.prefill_ms, pp_tps);
+            }
+        }
         return same == sweep ? 0 : 3;
     }
 

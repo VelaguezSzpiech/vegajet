@@ -2145,16 +2145,34 @@ bool VmEngine::restore_recurrent(Replica& r, const std::vector<std::vector<std::
 bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                           std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why) {
     accepted_out->clear();
+    // LumoTree recurrent-state ring: snapshot before speculative verify when recurrent state is present.
+    std::vector<std::vector<std::vector<uint8_t>>> lumo_snap;
+    const bool use_ring = spec_plan_.state_ring && be_->computes() && !r.st.empty() && !r.st[0].seq_regions.empty();
     int32_t pred = -1;
     if (!step(r, root_tok, pos0, &pred, why, true)) return false;
     uint32_t pos = pos0 + 1;
     for (size_t j = 0; j < draft.size(); ++j) {
         if (pred != draft[j]) break;
+        if (use_ring) {
+            if (!snapshot_recurrent(r, &lumo_snap, why)) return false;
+        }
         accepted_out->push_back(draft[j]);
-        // Only run the next speculative step if we still want to verify draft[j+1] or get the bonus token
-        if (!step(r, draft[j], pos++, &pred, why, true)) return false;
+        if (!step(r, draft[j], pos++, &pred, why, true)) {
+            if (use_ring && !lumo_snap.empty()) restore_recurrent(r, lumo_snap, nullptr);
+            return false;
+        }
     }
     *bonus_out = pred;
+    return true;
+}
+
+bool VmEngine::prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next,
+                             std::string* why) {
+    if (prompt.empty()) return true;
+    for (size_t pi = 0; pi < prompt.size(); ++pi) {
+        const bool need_logits = (pi + 1 == prompt.size());
+        if (!step(r, prompt[pi], (*pos)++, next, why, need_logits)) return false;
+    }
     return true;
 }
 
@@ -2178,7 +2196,8 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     spec_cascade::CascadeConfig sc_base;
     sc_base.enabled = true;
     spec_cascade::CascadeConfig sc_cfg = spec_cascade::config_from_env(sc_base);
-    if (active_sessions_.load(std::memory_order_relaxed) > std::max(spec_plan_.max_batch_width, 2u))
+    if (!serve::speculation_allowed(false, active_sessions_.load(std::memory_order_relaxed)) ||
+        active_sessions_.load(std::memory_order_relaxed) > std::max(spec_plan_.max_batch_width, 2u))
         sc_cfg.enabled = false;
     spec_cascade::ZeroTaxCascade cascade(sc_cfg);
     if (sc_cfg.enabled) {
@@ -2189,13 +2208,10 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     std::string why;
     uint32_t pos = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    for (size_t pi = 0; pi < prompt.size(); ++pi) {
-        const bool need_logits = (pi + 1 == prompt.size());
-        if (!step(r, prompt[pi], pos++, &next, &why, need_logits)) {
-            res.finish = serve::FinishReason::Error;
-            res.error = why;
-            return res;
-        }
+    if (!prefill_batch(r, prompt, &pos, &next, &why)) {
+        res.finish = serve::FinishReason::Error;
+        res.error = why;
+        return res;
     }
     const auto t1 = std::chrono::steady_clock::now();
     res.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -2259,16 +2275,18 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
             return res;
         }
     }
+    res.spec_verified = spec_verified;
+    res.spec_accepted = spec_accepted;
     if (sc_cfg.enabled && cascade.stats().steps > 0) {
         std::fprintf(stderr,
                      "[vegajet] spec_cascade: steps=%llu suffix_only=%llu neural=%llu suffix_tokens=%llu "
-                     "verified=%llu accepted=%llu\n",
+                     "verified=%llu accepted=%llu mean_accept=%.2f\n",
                      static_cast<unsigned long long>(cascade.stats().steps),
                      static_cast<unsigned long long>(cascade.stats().suffix_only),
                      static_cast<unsigned long long>(cascade.stats().neural),
                      static_cast<unsigned long long>(cascade.stats().suffix_tokens),
                      static_cast<unsigned long long>(spec_verified),
-                     static_cast<unsigned long long>(spec_accepted));
+                     static_cast<unsigned long long>(spec_accepted), res.mean_accept());
     }
     return res;
 }
