@@ -206,6 +206,7 @@ def main(argv=None):
     parser.add_argument('--report', required=True)
     parser.add_argument('--golden', help='JSON containing prompt and generated_text')
     parser.add_argument('--prompt', default='Count to six.')
+    parser.add_argument('--tp', type=int, default=3, help='tensor-parallel ranks (this is the TP=3 smoke)')
     parser.add_argument('--attach-timeout', type=float, default=300)
     parser.add_argument('--request-timeout', type=float, default=300)
     args = parser.parse_args(argv)
@@ -223,7 +224,7 @@ def main(argv=None):
         monitor.sample()
         if monitor.hot.is_set(): raise RuntimeError('HBM temperature safety limit exceeded before launch')
         start = time.monotonic()
-        proc = subprocess.Popen([args.bin, 'serve', '--universal', args.model, '--port', str(port)], env=env, stdout=sys.stderr, stderr=sys.stderr)
+        proc = subprocess.Popen([args.bin, 'serve', '--universal', args.model, '--tp', str(args.tp), '--port', str(port)], env=env, stdout=sys.stderr, stderr=sys.stderr)
         monitor.proc = proc; monitor.thread.start()
         while True:
             if monitor.hot.is_set(): raise RuntimeError('HBM temperature safety limit exceeded')
