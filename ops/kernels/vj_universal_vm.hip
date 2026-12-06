@@ -89,34 +89,19 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
     const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
     if (fast && (op.cols & 15u) == 0u && op.cols > 0u) {
         const uint32_t sub = tid & 31u, hw = tid >> 5, n16 = op.cols >> 4;
-        const uint32_t steps = (n16 + 31u) >> 5;
         for (uint32_t r = wg * 8u + hw; r < op.rows; r += nwg * 8u) {
             const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
             const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
-            uint32_t cur = (r & 15u) % steps;
             float a = 0.0f;
-            uint32_t t0 = (cur << 5) + sub;
-            if (++cur == steps) cur = 0u;
-            uint4 w0 = (t0 < n16) ? load_u32x4(wr + (t0 << 4), stream) : make_uint4(0u, 0u, 0u, 0u);
-            uint4 x0 = (t0 < n16) ? load_u32x4(x + (t0 << 4), false) : make_uint4(0u, 0u, 0u, 0u);
-            #pragma unroll 1
-            for (uint32_t s = 0u; s < steps; ++s) {
-                const uint32_t t1 = (cur << 5) + sub;
-                if (++cur == steps) cur = 0u;
-                uint4 w1 = make_uint4(0u, 0u, 0u, 0u), x1 = make_uint4(0u, 0u, 0u, 0u);
-                if (s + 1u < steps && t1 < n16) {
-                    w1 = load_u32x4(wr + (t1 << 4), stream);
-                    x1 = load_u32x4(x + (t1 << 4), false);
-                }
-                if (t0 < n16) {
-                    const uint32_t b = t0 >> 1;
-                    int32_t d = dot4(w0.x, x0.x);
-                    d = dot4(w0.y, x0.y, d);
-                    d = dot4(w0.z, x0.z, d);
-                    d = dot4(w0.w, x0.w, d);
-                    a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
-                }
-                w0 = w1; x0 = x1; t0 = t1;
+            for (uint32_t t = sub; t < n16; t += 32u) {
+                const uint4 wv = load_u32x4(wr + (t << 4), stream);
+                const uint4 xv = load_u32x4(x + (t << 4), false);
+                const uint32_t b = t >> 1;
+                int32_t d = dot4(wv.x, xv.x);
+                d = dot4(wv.y, xv.y, d);
+                d = dot4(wv.z, xv.z, d);
+                d = dot4(wv.w, xv.w, d);
+                a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
             }
             a = warp32_sum(a);
             if (sub == 0u) y[r] = a;
@@ -221,45 +206,35 @@ __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
         const auto* xd = ex ? reinterpret_cast<const float*>(e->x_scales) + (split ? static_cast<uint64_t>(j) * ns * xd_mul : 0u)
                             : reinterpret_cast<const float*>(op.ptr3);
         auto* y = reinterpret_cast<float*>(op.ptr4) + static_cast<uint64_t>(j) * op.rows;
-        uint32_t cur = (r & 15u) % steps;
+        const uint32_t* wr = w + static_cast<uint64_t>(r) * wrow;
+        const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
         float a = 0.0f;
-        uint32_t b0 = (cur << 5) + sub;
-        if (++cur == steps) cur = 0u;
-        uint4 w0 = (b0 < nb) ? load_u32x4(w + static_cast<uint64_t>(r) * wrow + static_cast<uint64_t>(b0) * 4u, stream)
-                             : make_uint4(0u, 0u, 0u, 0u);
-        #pragma unroll 1
-        for (uint32_t s = 0u; s < steps; ++s) {
-            const uint32_t b1 = (cur << 5) + sub;
-            if (++cur == steps) cur = 0u;
-            uint4 w1 = make_uint4(0u, 0u, 0u, 0u);
-            if (s + 1u < steps && b1 < nb) w1 = load_u32x4(w + static_cast<uint64_t>(r) * wrow + static_cast<uint64_t>(b1) * 4u, stream);
-            if (b0 < nb) {
-                if (act4) {
-                    const uint4 xv = load_u32x4(reinterpret_cast<const uint32_t*>(x) + static_cast<uint64_t>(b0) * 4u, false);
-                    int32_t d = dot8(w0.x, xv.x);
-                    d = dot8(w0.y, xv.y, d);
-                    d = dot8(w0.z, xv.z, d);
-                    d = dot8(w0.w, xv.w, d);
-                    a = fmaf(static_cast<float>(d), f16(wd[static_cast<uint64_t>(r) * ns + b0]) * xd[b0 * xd_mul], a);
-                } else {
-                    const uint32_t wx[4] = {w0.x, w0.y, w0.z, w0.w};
-                    const int8_t* xa = reinterpret_cast<const int8_t*>(x) + static_cast<uint64_t>(b0) * 32u;
-                    int32_t d = 0;
-                    for (uint32_t ji = 0; ji < 32u; ji += 4u) {
-                        const uint32_t packed = wx[ji >> 3], sh = (ji & 7u) * 4u;
-                        uint32_t q = 0, xv = *reinterpret_cast<const uint32_t*>(xa + ji);
-                        #pragma unroll
-                        for (uint32_t z = 0; z < 4u; ++z) {
-                            int32_t n = (packed >> (sh + z * 4u)) & 15u;
-                            n = (n ^ 8) - 8;
-                            q |= (static_cast<uint32_t>(n) & 255u) << (z * 8u);
-                        }
-                        d = dot4(q, xv, d);
+        for (uint32_t b = sub; b < nb; b += 32u) {
+            const uint4 wv = load_u32x4(wr + static_cast<uint64_t>(b) * 4u, stream);
+            if (act4) {
+                const uint4 xv = load_u32x4(reinterpret_cast<const uint32_t*>(x) + static_cast<uint64_t>(b) * 4u, false);
+                int32_t d = dot8(wv.x, xv.x);
+                d = dot8(wv.y, xv.y, d);
+                d = dot8(wv.z, xv.z, d);
+                d = dot8(wv.w, xv.w, d);
+                a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b * xd_mul], a);
+            } else {
+                const uint32_t wx[4] = {wv.x, wv.y, wv.z, wv.w};
+                const int8_t* xa = reinterpret_cast<const int8_t*>(x) + static_cast<uint64_t>(b) * 32u;
+                int32_t d = 0;
+                for (uint32_t ji = 0; ji < 32u; ji += 4u) {
+                    const uint32_t packed = wx[ji >> 3], sh = (ji & 7u) * 4u;
+                    uint32_t q = 0, xv = *reinterpret_cast<const uint32_t*>(xa + ji);
+                    #pragma unroll
+                    for (uint32_t z = 0; z < 4u; ++z) {
+                        int32_t n = (packed >> (sh + z * 4u)) & 15u;
+                        n = (n ^ 8) - 8;
+                        q |= (static_cast<uint32_t>(n) & 255u) << (z * 8u);
                     }
-                    a = fmaf(static_cast<float>(d), f16(wd[static_cast<uint64_t>(r) * ns + b0]) * xd[b0], a);
+                    d = dot4(q, xv, d);
                 }
+                a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
             }
-            w0 = w1; b0 = b1;
         }
         a = warp32_sum(a);
         if (sub == 0u) y[r] = a;
@@ -1263,9 +1238,9 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
         }
     }
     __syncthreads();
-    // gfx906 (Vega 20): unconditionally invalidate Vector L1D after every grid barrier for 100% cross-WG coherency.
-    (void)flush_l1;
-    asm volatile("buffer_wbinvl1" ::: "memory");
+    // Surgical L1D coherency: launch entry flushes stale lines from prior launches/tokens; inside a launch,
+    // only phases touching in-place or reused-offset scratch ranges (bit 31) need buffer_wbinvl1.
+    if (flush_l1) asm volatile("buffer_wbinvl1" ::: "memory");
     return timed_out == 0u;
 }
 __device__ __forceinline__ uint32_t prof_bucket(uint32_t opc) {
@@ -1285,7 +1260,8 @@ __device__ __forceinline__ uint32_t prof_bucket(uint32_t opc) {
 // dependent op of a block. Returns true when the launch must end.
 __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t sense_override, uint32_t* status) {
     if (op.ptr0 == 0u) { __syncthreads(); return true; }
-    return !grid_barrier(reinterpret_cast<uint32_t*>(op.ptr0), gridDim.x, sense_override ? sense_override : op.aux0, status);
+    const uint32_t sf = (op.aux0 & 0x80000000u) | (sense_override ? sense_override : (op.aux0 & 0x7fffffffu));
+    return !grid_barrier(reinterpret_cast<uint32_t*>(op.ptr0), gridDim.x, sf, status);
 }
 } // namespace
 
@@ -1300,6 +1276,7 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t sense_
     const bool fast_mode = (cache_policy & 0x40000000u) != 0u; \
     const bool prof_mode = (cache_policy & 0x80000000u) != 0u; \
     const uint32_t tid0=threadIdx.x,wg0=blockIdx.x,nwg0=gridDim.x; \
+    asm volatile("buffer_wbinvl1" ::: "memory"); \
     for(uint32_t pc=0;pc<num_ops;++pc){const VjVmOpDesc& op=program[pc]; \
         const uint64_t t_prof0 = (prof_mode && wg0==0u && tid0==0u) ? static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) : 0ull; \
         uint32_t tid=tid0,wg=wg0,nwg=nwg0; asm volatile("" : "+v"(tid), "+s"(wg), "+s"(nwg)); \

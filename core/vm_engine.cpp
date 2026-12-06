@@ -1723,12 +1723,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         if (l.ops[k] == vm::GridBarrier) prog[base + k].aux0 |= 0x80000000u;
                     continue;
                 }
-                std::set<std::string> seen_reads;
+                std::vector<std::pair<uint64_t, uint64_t>> seen_read_ranges;
                 bool phase_flush = false;
                 for (size_t k = 0; k < l.ops.size(); ++k) {
                     const vm::Opcode opc = l.ops[k];
                     if (opc == vm::GridBarrier) {
-                        if (phase_flush) prog[base + k].aux0 |= 0x80000000u;
+                        if (phase_flush) {
+                            prog[base + k].aux0 |= 0x80000000u;
+                            seen_read_ranges.clear();
+                        }
                         phase_flush = false;
                         continue;
                     }
@@ -1737,9 +1740,20 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         opc == vm::ArResRmsQ8 || opc == vm::GdnConv || opc == vm::GdnDelta || opc == vm::PagedKvStore ||
                         opc == vm::EngramDelta)
                         phase_flush = true;
-                    for (const auto& w : of->writes)
-                        if (seen_reads.count(w) || (!w.empty() && w[0] == '$')) phase_flush = true;
-                    for (const auto& r : of->reads) seen_reads.insert(r);
+                    for (const auto& w : of->writes) {
+                        if (!w.empty() && w[0] == '$') phase_flush = true;
+                        const auto it = flow.values.find(w);
+                        if (it != flow.values.end()) {
+                            const uint64_t wb = it->second.offset, we = wb + it->second.bytes;
+                            for (const auto& [rb, re] : seen_read_ranges)
+                                if (wb < re && rb < we) { phase_flush = true; break; }
+                        }
+                    }
+                    for (const auto& r : of->reads) {
+                        const auto it = flow.values.find(r);
+                        if (it != flow.values.end())
+                            seen_read_ranges.push_back({it->second.offset, it->second.offset + it->second.bytes});
+                    }
                 }
             }
         }
