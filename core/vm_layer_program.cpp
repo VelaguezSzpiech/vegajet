@@ -360,16 +360,14 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             const auto io = [latent, plain](const char* s) { return latent || !plain ? std::string() : std::string(s); };
             f.phase({vm::ArResRmsQ8}, {"ffn_norm.weight"}, {io("fn,fs,$res<$x,$res")});
             if (latent) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_down.weight"});  // d -> latent
-            if (!latent && plain) {
-                // Lossless router (core/vm_router_f32.hpp): an FP32 RMSNorm of the post-add residual feeds GemvF32 over
-                // the dense F32/BF16 weight image, as llama.cpp routes (Q8 x Q8 flips near-tie experts). Two single-op
-                // Aux launches: the fused in-FFN-kernel variant (hc_norm + gemv_f32 inside vj_vm_ffn_block) diverged
-                // from the flint golden at TP=3 on the rig while this one matched it (A/B, same build), and the
-                // decode cost is the same either way (gemv_f32 dominates). Plain MoE layers cost 4 launches until the
-                // fused path is debugged.
+            if (!latent && plain && kernel_runs(f.l.kernel, vm::GemvF32)) {
+                // Fused lossless FP32 router inside the FFN super-kernel (collapses 4 launches -> 1 launch/FFN).
+                f.phase({vm::RmsF32}, {"ffn_norm.weight"}, {"fr<$res"});
+                f.phase({vm::GemvF32}, {"ffn_gate_inp.weight"}, {"lg<fr"});
+            } else if (!latent && plain) {
                 check_ops(f.l);
                 p.launches.push_back(f.l);
-                Builder rn(Kernel::Aux, li), rg(Kernel::Aux, li);  // vj_vm_aux_block runs one op per launch
+                Builder rn(Kernel::Aux, li), rg(Kernel::Aux, li);
                 rn.phase({vm::RmsF32}, {"ffn_norm.weight"}, {"fr<$res"});
                 rg.phase({vm::GemvF32}, {"ffn_gate_inp.weight"}, {"lg<fr"});
                 check_ops(rn.l);

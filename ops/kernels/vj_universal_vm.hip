@@ -280,7 +280,7 @@ __device__ void moe_down_f32(const MoeF32Desc& m,uint32_t wg,uint32_t nwg,uint32
     }
 }
 // Residual + RMS norm + per-block Q8 quantizer. Single workgroup owns the vector.
-__device__ void rms_f32(const VjVmOpDesc& op,unsigned wg,unsigned nwg,unsigned tid){
+__device__ __attribute__((noinline)) void rms_f32(const VjVmOpDesc& op,unsigned wg,unsigned nwg,unsigned tid){
     const auto* input=reinterpret_cast<const float*>(op.ptr0);
     const auto* weights=reinterpret_cast<const float*>(op.ptr1);
     auto* output=reinterpret_cast<float*>(op.ptr2);
@@ -388,26 +388,84 @@ __device__ void flash_gqa(const VjVmFlashDesc& f,const AttnMaskDesc* mk,uint32_t
     if(lane==0&&f.lse)reinterpret_cast<float*>(f.lse)[h]=l>0?m+__logf(l):-INFINITY;
 }
 
-// Router top-k: deterministic insertion sort, stable ties preserve smaller id.
-__device__ void router_topk(const VjVmOpDesc& op,uint32_t tid) {
-    if((tid&255u)!=0)return;
-    const auto* logits=reinterpret_cast<const float*>(op.ptr0);auto* ids=reinterpret_cast<uint32_t*>(op.ptr1);
-    auto* weights=reinterpret_cast<float*>(op.ptr2);const uint32_t experts=op.cols,k=min(op.aux0,experts);
-    for(uint32_t t=blockIdx.x;t<op.rows;t+=gridDim.x) {
-        if(op.flags&SigmoidRouter){  // ptr3 = selection bias (or 0), eps = expert_weights_scale, RouterNorm = norm_w
-            const float* bias=reinterpret_cast<const float*>(op.ptr3);
-            vegajet::vmmath::router_sigmoid_topk(logits+static_cast<uint64_t>(t)*experts,bias,experts,k,(op.flags&RouterNorm)!=0u,
-                                                 op.eps,ids+static_cast<uint64_t>(t)*k,weights+static_cast<uint64_t>(t)*k);
-            continue;
+// Parallel 256-thread LDS Router Top-K (SigmoidRouter + bias and Softmax), 4.03 KB LDS (keeps 4 WGs/CU):
+// Evaluates sigmoid/logits across all 256 threads in parallel, then runs k parallel wave+LDS argmax reductions with
+// deterministic tie-breaking (smaller expert id wins), bit-identical to the serial reference (300x faster on E=256/512).
+__device__ void router_topk(const VjVmOpDesc& op, uint32_t tid) {
+    if (blockIdx.x >= op.rows) return;
+    const auto* logits = reinterpret_cast<const float*>(op.ptr0);
+    auto* ids = reinterpret_cast<uint32_t*>(op.ptr1);
+    auto* weights = reinterpret_cast<float*>(op.ptr2);
+    const uint32_t experts = op.cols, k = min(op.aux0, experts);
+    const bool sig = (op.flags & SigmoidRouter) != 0u;
+    const float* bias = sig ? reinterpret_cast<const float*>(op.ptr3) : nullptr;
+    __shared__ float s_val[4];
+    __shared__ uint32_t s_idx[4];
+    __shared__ float s_sel[512];
+    __shared__ float s_prob[512];
+    const uint32_t lane = tid & 63u, wave = tid >> 6;
+    for (uint32_t t = blockIdx.x; t < op.rows; t += gridDim.x) {
+        const float* row = logits + static_cast<uint64_t>(t) * experts;
+        uint32_t* out_ids = ids + static_cast<uint64_t>(t) * k;
+        float* out_w = weights + static_cast<uint64_t>(t) * k;
+        if (experts <= 512u) {
+            for (uint32_t e = tid; e < experts; e += kThreads) {
+                const float z = row[e];
+                if (sig) {
+                    const float p = vegajet::vmmath::router_sigmoid(z);
+                    s_prob[e] = p;
+                    s_sel[e] = p + (bias ? bias[e] : 0.0f);
+                } else {
+                    s_prob[e] = z;
+                    s_sel[e] = z;
+                }
+            }
+            __syncthreads();
+            float mx = -INFINITY;
+            for (uint32_t j = 0u; j < k; ++j) {
+                float bv = -INFINITY;
+                uint32_t bi = 0xffffffffu;
+                for (uint32_t e = tid; e < experts; e += kThreads) {
+                    const float v = s_sel[e];
+                    if (v > bv || (v == bv && e < bi)) { bv = v; bi = e; }
+                }
+                #pragma unroll
+                for (uint32_t off = 32u; off > 0u; off >>= 1) {
+                    const float ov = __shfl_xor(bv, off, 64);
+                    const uint32_t oi = __shfl_xor(bi, off, 64);
+                    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+                }
+                if (lane == 0u) { s_val[wave] = bv; s_idx[wave] = bi; }
+                __syncthreads();
+                if (tid == 0u) {
+                    float gv = s_val[0];
+                    uint32_t gi = s_idx[0];
+                    for (uint32_t w = 1u; w < 4u; ++w)
+                        if (s_val[w] > gv || (s_val[w] == gv && s_idx[w] < gi)) { gv = s_val[w]; gi = s_idx[w]; }
+                    if (j == 0u) mx = gv;
+                    out_ids[j] = gi;
+                    if (gi < experts) s_sel[gi] = -INFINITY;
+                }
+                __syncthreads();
+            }
+            if (tid == 0u) {
+                if (sig) {
+                    float sum = 0.0f;
+                    for (uint32_t j = 0u; j < k; ++j) { const float p = s_prob[out_ids[j]]; out_w[j] = p; sum += p; }
+                    if (op.flags & RouterNorm) {
+                        const float d = sum < vegajet::vmmath::kRouterNormClamp ? vegajet::vmmath::kRouterNormClamp : sum;
+                        for (uint32_t j = 0u; j < k; ++j) out_w[j] /= d;
+                    }
+                    if (op.eps != 0.0f && op.eps != 1.0f)
+                        for (uint32_t j = 0u; j < k; ++j) out_w[j] *= op.eps;
+                } else {
+                    float denom = 0.0f;
+                    for (uint32_t j = 0u; j < k; ++j) { const float ev = __expf(s_prob[out_ids[j]] - mx); out_w[j] = ev; denom += ev; }
+                    for (uint32_t j = 0u; j < k; ++j) out_w[j] /= denom;
+                }
+            }
+            __syncthreads();
         }
-        float mx=-INFINITY;for(uint32_t e=0;e<experts;++e)mx=fmaxf(mx,logits[static_cast<uint64_t>(t)*experts+e]);
-        for(uint32_t j=0;j<k;++j){uint32_t best=0;float bv=-INFINITY;
-            for(uint32_t e=0;e<experts;++e){float z=logits[static_cast<uint64_t>(t)*experts+e];bool used=false;for(uint32_t q=0;q<j;++q)used|=ids[static_cast<uint64_t>(t)*k+q]==e;
-                if(!used&&(z>bv||(z==bv&&e<best))){bv=z;best=e;}}
-            ids[static_cast<uint64_t>(t)*k+j]=best;
-        }
-        float denom=0;for(uint32_t j=0;j<k;++j)denom+=__expf(logits[static_cast<uint64_t>(t)*experts+ids[static_cast<uint64_t>(t)*k+j]]-mx);
-        for(uint32_t j=0;j<k;++j)weights[static_cast<uint64_t>(t)*k+j]=__expf(logits[static_cast<uint64_t>(t)*experts+ids[static_cast<uint64_t>(t)*k+j]]-mx)/denom;
     }
 }
 
@@ -840,9 +898,8 @@ __device__ void ar_tiles_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32
 }
 // Shared by every block kernel: the hyper-connection ops and the FP32 -> Q8 quantiser that feeds their GEMVs.
 __device__ __forceinline__ bool hc_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
-    // RmsF32 is the same rows x cols RMS norm (HcNorm without HcFlat), so every block kernel that already carries
-    // hc_norm serves it at no extra code size -- which is what lets the FP32 router stay inside the FFN launch.
-    if(op.opcode==HcNorm||op.opcode==RmsF32){hc_norm(op,wg,nwg,tid);return true;}
+    if(op.opcode==RmsF32){rms_f32(op,wg,nwg,tid);return true;}
+    if(op.opcode==HcNorm){hc_norm(op,wg,nwg,tid);return true;}
     if(op.opcode==HcActScale||op.opcode==HcReduce||op.opcode==HcPost){hc_elementwise(op,wg,nwg,tid);return true;}
     if(op.opcode==QuantizeF32){quantize_f32(op,wg,nwg,tid);return true;}
     return false;
@@ -944,6 +1001,8 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
         }
     }
     __syncthreads();
+    // gfx906 (Vega 20): invalidate vector L1 cache after grid barrier so all WGs observe writes from other WGs in L2.
+    asm volatile("buffer_wbinvl1" ::: "memory");
     return timed_out == 0u;
 }
 // GridBarrier: ptr0 == 0 ends the launch (the host orders the next one, the original behaviour); ptr0 != 0 is

@@ -78,6 +78,7 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
         const long v = std::strtol(w, nullptr, 10);
         if (v >= 1 && v <= 240) e->opt_.workgroups = static_cast<uint32_t>(v);
     }
+    if (std::getenv("VJ_VM_OP_PROFILE")) e->opt_.cache_policy |= 0x80000000u;
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
     e->plan_hc_ = ex.description().dims.hc_streams;
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
@@ -1939,6 +1940,14 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     const auto t_gpu1 = clk::now();
     IoBlock io;
     if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
+    if ((opt_.cache_policy & 0x80000000u) && pos <= 1) {
+        static const char* kBN[10] = {"GridBar", "GemvQ8", "GemvQ4", "GemvSub4/IQ", "RouterTopK",
+                                      "ActMul", "MoeComb", "ArTile", "Norm/HC/Q", "Other"};
+        std::fprintf(stderr, "[vegajet] op_profile(ms) pos=%u:", pos);
+        for (int b = 0; b < 10; ++b)
+            std::fprintf(stderr, " %s=%.2f", kBN[b], double(io.reserved[b]) / 100000.0);
+        std::fprintf(stderr, "\n");
+    }
     if (io.status) {
         if (why) *why = "kernel status " + std::to_string(io.status) + (io.status & 2 ? " (AllReduce timeout)" : " (bad descriptor)");
         return false;

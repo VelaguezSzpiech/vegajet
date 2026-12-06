@@ -153,10 +153,9 @@ void dense_and_moe_are_complete() {
         d.mixer.assign(48, bp::Mixer::Gqa);
         d.ffn.assign(48, bp::Ffn::Moe);
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
-        // 2 L + 1, plus per MoE layer the lossless router's two single-op Aux launches and the FFN split around them
-        // (+3 L): over the 2.5 L budget until the fused in-kernel router is debugged (tracked)
-        check(p.complete() && p.dispatches() == 5 * 48 + 1, "qwen3moe-style 48L plans in 5 L + 1 launches (F32 router)",
-              p.summary());
+        // 2 L + 1: lossless FP32 router fused directly into the FFN super-kernel (within 2.5 L budget).
+        check(p.complete() && p.dispatches() == 2 * 48 + 1 && p.within_budget(),
+              "qwen3moe-style 48L plans in 2 L + 1 launches (fused F32 router)", p.summary());
         well_formed(p, "moe");
         std::printf("moe 48L (Q4_DOT8 experts): %s\n", p.summary().c_str());
         for (auto fmt : {quant::NativeFormat::VJ_IQ_PACKED, quant::NativeFormat::VJ_Q3_DOT8, quant::NativeFormat::VJ_Q2_DOT8}) {
@@ -185,9 +184,9 @@ void hybrid_families_plan() {
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
         check(!p.complete() && p.missing.size() == 1 && p.missing[0].layers == std::vector<uint32_t>({1}),
               "without ple_key / ple_conv1d tensors the table layer is the one named gap", p.summary());
-        check(p.launches[0].kernel == vmplan::Kernel::Gdn && p.launches[1].kernel == vmplan::Kernel::Aux &&
-                  p.launches[2].kernel == vmplan::Kernel::Ffn && p.launches[9].kernel == vmplan::Kernel::Attn,
-              "GDN layers use the GDN block, gated GQA the attention block, the router its own Aux launch");
+        check(p.launches[0].kernel == vmplan::Kernel::Gdn && p.launches[1].kernel == vmplan::Kernel::Ffn &&
+                  p.launches[6].kernel == vmplan::Kernel::Attn,
+              "GDN layers use the GDN block, gated GQA the attention block, the router fused into Ffn");
         well_formed(p, "hybrid");
         const auto iq = vmplan::build_token_plan(d, quant::NativeFormat::VJ_IQ_PACKED);
         size_t moe_iq = 0;
@@ -201,7 +200,8 @@ void hybrid_families_plan() {
     d.tensors.push_back({"blk.1.ple_conv1d.weight", {}, true});
     {
         const auto p = vmplan::build_token_plan(d, quant::NativeFormat::VJ_Q4_DOT8);
-        check(p.complete() && p.dispatches() == 3 * 8 + 1, "with the PLE form the hybrid plans completely", p.summary());
+        check(p.complete() && p.dispatches() == 2 * 8 + 1 && p.within_budget(),
+              "with the PLE form the hybrid plans completely within 2L+1 budget", p.summary());
         check(p.replicate_mixer && p.host_writes == std::vector<std::string>({"$hc", "$pe"}) && p.max_ctx == 64,
               "gated-HC plans replicate the mixer, host-write $hc and $pe, and bound the dense-attention context",
               std::to_string(p.max_ctx));

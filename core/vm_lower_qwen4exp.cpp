@@ -192,15 +192,13 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
         // launches (gate, up, Aux silu-mul, down) between the router / shared-expert launch and the combine launch.
         const bool iq = eg == vm::GemvIqPacked;
         const Kernel fk = Kernel::Ffn;
-        B rg(Kernel::Aux, li);
-        rg.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fcur"}});
-        push(rg);
-        if (shexp && shgate) {
-            B sg(Kernel::Aux, li);
-            sg.phase({{vm::GemvF32, "ffn_gate_inp_shexp.weight", "sgl<fcur"}});
-            push(sg);
-        }
         B f2(fk, li);
+        // Fuse lossless FP32 routers directly into the FFN super-kernel (collapses 4L+1 -> 2L+1 dispatches/tok).
+        if (shexp && shgate)
+            f2.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fcur"},
+                      {vm::GemvF32, "ffn_gate_inp_shexp.weight", "sgl<fcur"}});
+        else
+            f2.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fcur"}});
         if (shexp && shgate)
             f2.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::MoeRouterTopK, kSharedGateRole, "!sid,sw<sgl"}});
         else
