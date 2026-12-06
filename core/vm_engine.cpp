@@ -1181,6 +1181,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             s.values = a.alloc(std::max<uint64_t>(flow.arena_bytes, kAlign), kAlign, kfd::Tier::HOT);
             if (!s.values) return fail("rank " + std::to_string(rank) + ": no room for the value arena");
             s.values_bytes = flow.arena_bytes;
+            s.batch_op_meta.assign(prog.size(), {});
             const auto V = [&](const std::string& n) { return s.values + flow.values.at(n).offset; };
             const auto bytes_of = [&](const std::string& n) { return flow.values.at(n).bytes; };
             const auto Vopt = [&](const std::string& n) -> uint64_t { return flow.values.count(n) ? V(n) : 0; };
@@ -1455,6 +1456,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr3 = rope_for(hd, off);
                     d.ptr4 = blueprint::rope_rot_dims(D, hd);
                     d.rows = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4 / hd);
+                    s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.writes[0]) / 4);
                     if (base_of(o.writes[0]) == "qg" && l_of(o) < lst.size()) d.rows = lst[l_of(o)].qh;  // q half only
                     d.cols = hd;
                     if (!d.ptr1) d.flags |= vm::SkipRms;  // no per-head norm weight: rotate only
@@ -1467,6 +1469,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     std::memcpy(side.data() + so + offsetof(vm::KvStoreDesc, v), &v_va, 8);
                     d.flags |= vm::F32KvInput;  // the values are FP32; the cache is FP16
                 } else if (o.op == vm::FlashDecodeGqa) {
+                    if (!o.reads.empty()) s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
                     const int64_t so = side_of(idx);
                     if (so < 0) return fail("flash decode without its side descriptor");
                     const uint64_t q_va = R(0), o_va = W(0);
@@ -1479,18 +1482,25 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr3 = W(0);
                     d.ptr4 = o.writes.size() >= 2 ? W(1) : 0;
                     if (o.writes.size() >= 2) d.flags |= vm::CanonicalQ8_1;
+                    s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.reads[1]) / 4);
                     if (!role.empty() && L < lst.size()) {  // GDN output: per v-head RMS * ssm_norm * sigmoid(z)
                         d.ptr1 = gamma();
                         d.rows = lst[L].nv;
                         d.cols = D.gdn_v_dim;
-                        if (base_of(o.reads[1]) == "qkvz") d.ptr2 += 4ull * lst[L].ch;  // fused: z follows the conv channels
+                        if (base_of(o.reads[1]) == "qkvz") {
+                            d.ptr2 += 4ull * lst[L].ch;  // fused: z follows the conv channels
+                            s.batch_op_meta[idx].sub_off_bytes = 4u * lst[L].ch;
+                        }
                         if (!d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
                     } else {
                         d.flags |= vm::GateOnly;
                         d.rows = 1;
                         d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
                         // a gated q value ([all q | all gate], core/vm_lower_qwen4exp.hpp): the gate is its second half
-                        if (L < lst.size() && base_of(o.reads[1]) == "qg") d.ptr2 += 4ull * lst[L].qh * lst[L].hd;
+                        if (L < lst.size() && base_of(o.reads[1]) == "qg") {
+                            d.ptr2 += 4ull * lst[L].qh * lst[L].hd;
+                            s.batch_op_meta[idx].sub_off_bytes = 4u * lst[L].qh * lst[L].hd;
+                        }
                     }
                 } else if (o.op == vm::QuantizeF32) {
                     d.ptr0 = R(0);
@@ -1560,6 +1570,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (!d.ptr1) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
                 } else if (o.op == vm::HcActScale) {
                     d.ptr0 = R(0);
+                    s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
                     if (o.writes.size() >= 2) {
                         d.ptr1 = 0;
                         d.ptr2 = W(0);
@@ -1610,8 +1621,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr0 = R(2);
                     d.ptr1 = R(0);
                     d.ptr2 = R(1);
+                    s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.reads[1]) / 4);
                     const std::string& ib = base_of(o.reads[1]);
-                    if (ib.size() > 2 && ib.compare(ib.size() - 2, 2, "li") == 0) d.ptr2 += 4ull * D.hc_rank;  // fused down_inject
+                    if (ib.size() > 2 && ib.compare(ib.size() - 2, 2, "li") == 0) {
+                        d.ptr2 += 4ull * D.hc_rank;  // fused down_inject
+                        s.batch_op_meta[idx].sub_off_bytes = 4u * D.hc_rank;
+                    }
                     d.rows = std::max(D.hc_streams, 1u);
                     d.cols = static_cast<uint32_t>(dm);
                     d.flags = 0;
@@ -1641,6 +1656,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 } else if (o.op == vm::GdnConv) {  // weight, history ring, channels and width come from the state pass
                     d.ptr0 = R(0);
                     d.ptr3 = W(0);
+                    s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
                 } else if (o.op == vm::GdnDelta) {
                     const int64_t so = side_of(idx);
                     if (so < 0) return fail("GDN delta without its side descriptor");
@@ -1648,6 +1664,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     const uint64_t conv = R(0), out = W(0);
                     const uint64_t beta = o.reads.size() > 2 ? R(2) : R(1);
                     const uint64_t alpha = o.reads.size() > 2 ? R(1) : R(1) + 4ull * nv;  // fused [beta | alpha]
+                    s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.reads[1]) / 4);
+                    if (o.reads.size() <= 2) s.batch_op_meta[idx].sub_off_bytes = 4u * nv;
                     std::memcpy(side.data() + so + offsetof(vm::GdnDesc, conv), &conv, 8);
                     std::memcpy(side.data() + so + offsetof(vm::GdnDesc, alpha), &alpha, 8);
                     std::memcpy(side.data() + so + offsetof(vm::GdnDesc, beta), &beta, 8);
@@ -1676,7 +1694,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 std::vector<vm::VjExpertGemvDesc> host;
                 for (size_t i = 0; i < expert_descs.size(); ++i) {
                     host.push_back(expert_descs[i].second);
-                    prog[expert_descs[i].first].ptr3 = eva + i * sizeof(vm::VjExpertGemvDesc);
+                    const uint64_t dva = eva + i * sizeof(vm::VjExpertGemvDesc);
+                    prog[expert_descs[i].first].ptr3 = dva;
+                    s.expert_descs_host[dva] = expert_descs[i].second;
                 }
                 std::string ew;
                 if (!be_->upload(rank, eva, host.data(), host.size() * sizeof(vm::VjExpertGemvDesc), &ew)) return fail(ew);
@@ -1796,6 +1816,55 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_batch_rms_q8_kernel", &s.batch_k.batch_rms_q8);
             try_k("vj_vm_batch_gdn_kernel", &s.batch_k.batch_gdn);
             try_k("vj_vm_batch_fa2_kernel", &s.batch_k.batch_fa2);
+            try_k("vj_vm_batch_ar_res_rms_q8_kernel", &s.batch_k.ar_res_rms_q8);
+            try_k("vj_vm_batch_qk_rope_kernel", &s.batch_k.qk_rope);
+            try_k("vj_vm_batch_kv_store_kernel", &s.batch_k.kv_store);
+            try_k("vj_vm_batch_router_topk_kernel", &s.batch_k.router_topk);
+            try_k("vj_vm_batch_moe_q8_kernel", &s.batch_k.moe_q8);
+            try_k("vj_vm_batch_moe_q4_kernel", &s.batch_k.moe_q4);
+            try_k("vj_vm_batch_act_mul_q8_kernel", &s.batch_k.act_mul_q8);
+            try_k("vj_vm_batch_moe_combine_kernel", &s.batch_k.moe_combine);
+            try_k("vj_vm_batch_hc_ops_kernel", &s.batch_k.hc_ops);
+            try_k("vj_vm_batch_ar_kernel", &s.batch_k.batch_ar);
+            // Determine body op range (exclude final head launch where layer < 0) and batch eligibility.
+            uint32_t body_end = static_cast<uint32_t>(s.prog_host.size());
+            if (!plan_.launches.empty() && plan_.launches.back().layer < 0 && range.size() == plan_.launches.size())
+                body_end = range.back().first;
+            s.body_op_end = {body_end};
+            bool elig = s.batch_k.ready() && s.values && s.values_bytes && !eng_.on && !ple_.on && body_end > 0;
+            for (uint32_t i = 0; elig && i < body_end; ++i) {
+                const uint32_t opc = s.prog_host[i].opcode;
+                const bool ok_op = (opc == vm::GridBarrier || opc == vm::ArResRmsQ8 || opc == vm::GemvQ8Dp4a ||
+                                    opc == vm::GemvQ4Dot8 || opc == vm::GemvQ4A8 || opc == vm::GemvF32 ||
+                                    opc == vm::QuantizeF32 || opc == vm::RmsF32 || opc == vm::QkNormRopeKv ||
+                                    opc == vm::PagedKvStore || opc == vm::FlashDecodeGqa || opc == vm::MoeRouterTopK ||
+                                    opc == vm::ActMulQ8 || opc == vm::MoeExpertCombine || opc == vm::ArTile ||
+                                    opc == vm::HcNorm || opc == vm::HcActScale || opc == vm::HcReduce ||
+                                    opc == vm::HcPost || opc == vm::GatedNorm || opc == vm::GdnConv ||
+                                    opc == vm::GdnDelta);
+                if (!ok_op) elig = false;
+                if (opc == vm::HcNorm && (s.prog_host[i].flags & vm::HcFlat)) elig = false;
+                if ((opc == vm::HcReduce || opc == vm::HcPost) && (s.prog_host[i].flags & vm::HcIndependent)) elig = false;
+                if (opc == vm::PagedKvStore && (s.prog_host[i].flags & vm::F32Cache)) elig = false;
+            }
+            if (elig) {
+                uint32_t bm = 0;
+                for (uint32_t cand : {64u, 32u, 16u}) {
+                    if (uint64_t(cand) * s.values_bytes <= 192ull * 1024ull * 1024ull) { bm = cand; break; }
+                }
+                if (bm > 0) {
+                    const uint64_t bva = a.alloc(uint64_t(bm) * s.values_bytes, kAlign, kfd::Tier::COLD);
+                    const uint64_t bar = s.ar_host.empty()
+                                             ? 0
+                                             : a.alloc(s.ar_host.size() * sizeof(vmar::ArTileDesc), kAlign, kfd::Tier::HOT);
+                    if (bva && (s.ar_host.empty() || bar)) {
+                        s.batch_values = bva;
+                        s.batch_M = bm;
+                        s.batch_ar_va = bar;
+                        s.batch_eligible = true;
+                    }
+                }
+            }
         }
         if (const char* dd = std::getenv("VJ_VM_DUMP")) {  // diagnostics: every allocation and op pointer of this rank
             const std::string fn = std::string(dd) + "/rank" + std::to_string(rank) + ".txt";
@@ -2279,9 +2348,461 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
     return true;
 }
 
+namespace {
+struct ArgPack {
+    uint8_t* dst;
+    uint32_t off = 0;
+    template <class T>
+    void push(T v) {
+        const uint32_t a = static_cast<uint32_t>(alignof(T));
+        off = (off + a - 1u) & ~(a - 1u);
+        std::memcpy(dst + off, &v, sizeof(T));
+        off += sizeof(T);
+    }
+};
+}  // namespace
+
+bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why) {
+    if (M == 0) return true;
+    const auto bva_of = [](const RankState& s, uint64_t va, uint32_t sub_off = 0) -> uint64_t {
+        if (!va || va < s.values || va >= s.values + s.values_bytes) return va;
+        const uint64_t base = va - sub_off;
+        return s.batch_values + (base - s.values) * s.batch_M + sub_off;
+    };
+
+    // Decode all M prompt embeddings once on host and upload [M][cols] (or [M][hc][cols]) to every rank.
+    const auto& dec = quant::DecoderRegistry::instance();
+    const auto dt = static_cast<quant::DiskQuantType>(emb_type_);
+    const uint64_t cols = emb_cols_, rb = emb_rb_;
+    if (emb_fd_ < 0 || !rb) return (why ? (*why = "prefill_chunk: embedding not open", false) : false);
+    const uint32_t hc_n = r.st[0].hc_va ? std::max(plan_hc_, 1u) : 1u;
+    std::vector<uint8_t> raw(rb);
+    std::vector<float> rows_x(size_t(M) * cols);
+    std::vector<float> rows_hc(r.st[0].hc_va ? size_t(M) * hc_n * cols : 0);
+    for (uint32_t m = 0; m < M; ++m) {
+        const int32_t tok = toks[m];
+        if (tok < 0 || uint64_t(tok) >= emb_rows_)
+            return (why ? (*why = "prefill_chunk: token out of range", false) : false);
+        const ssize_t got = ::pread(emb_fd_, raw.data(), rb, static_cast<off_t>(emb_off_ + uint64_t(tok) * rb));
+        float* dst_row = rows_x.data() + size_t(m) * cols;
+        if (got != static_cast<ssize_t>(rb) || !dec.decode_row_f32(dt, raw.data(), dst_row, cols))
+            return (why ? (*why = "prefill_chunk: embedding decode failed", false) : false);
+        if (r.st[0].hc_va) {
+            for (uint32_t c = 0; c < hc_n; ++c)
+                std::memcpy(rows_hc.data() + (size_t(m) * hc_n + c) * cols, dst_row, cols * 4);
+        }
+    }
+    const std::vector<float> zeros_res(r.st[0].res_va ? size_t(M) * cols : 0, 0.0f);
+
+    std::vector<std::vector<BatchDispatch>> rank_dispatches(r.ranks.size());
+    for (size_t t = 0; t < r.ranks.size(); ++t) {
+        RankState& s = r.st[t];
+        if (pos0 == 0) {
+            IoBlock z{};
+            if (!be_->upload(r.ranks[t], s.io, &z, sizeof z, why)) return false;
+        }
+        if (s.x_va && !be_->upload(r.ranks[t], bva_of(s, s.x_va), rows_x.data(), rows_x.size() * 4, why)) return false;
+        if (s.res_va && !be_->upload(r.ranks[t], bva_of(s, s.res_va), zeros_res.data(), zeros_res.size() * 4, why))
+            return false;
+        if (s.hc_va && !be_->upload(r.ranks[t], bva_of(s, s.hc_va), rows_hc.data(), rows_hc.size() * 4, why))
+            return false;
+
+        std::vector<vmar::ArTileDesc> bar_host = s.ar_host;
+        for (size_t ai = 0; ai < bar_host.size(); ++ai) {
+            s.epoch = (s.epoch + 1 == 0) ? 1 : (s.epoch + 1);
+            bar_host[ai].epoch = s.epoch;
+            bar_host[ai].partial = bva_of(s, s.ar_host[ai].partial);
+            bar_host[ai].out = bva_of(s, s.ar_host[ai].out);
+            bar_host[ai].rows = s.ar_host[ai].rows * M;
+            bar_host[ai].tile_rows = 2048;
+            bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
+        }
+        if (!bar_host.empty() &&
+            !be_->upload(r.ranks[t], s.batch_ar_va, bar_host.data(), bar_host.size() * sizeof(vmar::ArTileDesc), why))
+            return false;
+
+        auto& ds = rank_dispatches[t];
+        const uint32_t body_end = s.body_op_end.empty() ? 0u : s.body_op_end[0];
+        ds.reserve(body_end);
+        const auto& bk = s.batch_k;
+        for (uint32_t i = 0; i < body_end; ++i) {
+            const vm::VjVmOpDesc& op = s.prog_host[i];
+            if (op.opcode == vm::GridBarrier) continue;
+            BatchDispatch bd{};
+            ArgPack ap{bd.kernarg, 0};
+            if (op.opcode == vm::ArResRmsQ8) {
+                bd.kernel_object = bk.ar_res_rms_q8;
+                bd.grid_x = M * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(op.ptr2);
+                ap.push(bva_of(s, op.ptr3));
+                ap.push(bva_of(s, op.ptr4));
+                ap.push(M);
+                ap.push(op.cols);
+                ap.push((op.flags & vm::Sub4Activation) ? 1u : 0u);
+                ap.push(op.eps);
+            } else if (op.opcode == vm::GemvQ8Dp4a) {
+                if (op.flags & vm::ExpertIndexed) {
+                    const auto& e = s.expert_descs_host.at(op.ptr3);
+                    bd.kernel_object = bk.moe_q8;
+                    bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                    bd.grid_y = M * e.k;
+                    ap.push(op.ptr0);
+                    ap.push(op.ptr1);
+                    ap.push(bva_of(s, op.ptr2));
+                    ap.push(bva_of(s, e.x_scales));
+                    ap.push(bva_of(s, e.ids));
+                    ap.push(bva_of(s, op.ptr4));
+                    ap.push(M);
+                    ap.push(e.k);
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push((op.flags & vm::ExpertSplitAct) ? 1u : 0u);
+                    ap.push(e.w_stride);
+                    ap.push(e.s_stride / 2u);
+                } else {
+                    bd.kernel_object = bk.gemm_q8;
+                    bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                    bd.grid_y = (M + 3u) / 4u;
+                    ap.push(op.ptr0);
+                    ap.push(op.ptr1);
+                    ap.push(bva_of(s, op.ptr2));
+                    ap.push(bva_of(s, op.ptr3));
+                    ap.push(bva_of(s, op.ptr4));
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push(M);
+                }
+            } else if (op.opcode == vm::GemvQ4Dot8 || op.opcode == vm::GemvQ4A8) {
+                const bool act4 = (op.opcode == vm::GemvQ4Dot8);
+                const uint32_t xd_mul = (act4 && (op.flags & vm::Sub4Activation)) ? 2u : 1u;
+                if (op.flags & vm::ExpertIndexed) {
+                    const auto& e = s.expert_descs_host.at(op.ptr3);
+                    bd.kernel_object = bk.moe_q4;
+                    bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                    bd.grid_y = M * e.k;
+                    ap.push(op.ptr0);
+                    ap.push(op.ptr1);
+                    ap.push(bva_of(s, op.ptr2));
+                    ap.push(bva_of(s, e.x_scales));
+                    ap.push(bva_of(s, e.ids));
+                    ap.push(bva_of(s, op.ptr4));
+                    ap.push(M);
+                    ap.push(e.k);
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push((op.flags & vm::ExpertSplitAct) ? 1u : 0u);
+                    ap.push(act4 ? 1u : 0u);
+                    ap.push(xd_mul);
+                    ap.push(e.w_stride / 4u);
+                    ap.push(e.s_stride / 2u);
+                } else {
+                    bd.kernel_object = act4 ? bk.gemm_q4 : bk.gemm_w4a8;
+                    bd.grid_x = ((op.rows + 7u) / 8u) * 256u;
+                    bd.grid_y = (M + 3u) / 4u;
+                    ap.push(op.ptr0);
+                    ap.push(op.ptr1);
+                    ap.push(bva_of(s, op.ptr2));
+                    ap.push(bva_of(s, op.ptr3));
+                    ap.push(bva_of(s, op.ptr4));
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push(M);
+                    if (act4) ap.push(xd_mul);
+                }
+            } else if (op.opcode == vm::GemvF32) {
+                bd.kernel_object = bk.gemm_f32;
+                bd.grid_x = ((op.rows + 63u) / 64u) * 256u;
+                bd.grid_y = (M + 3u) / 4u;
+                ap.push(op.ptr0);
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(op.ptr3);
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(M);
+            } else if (op.opcode == vm::QuantizeF32) {
+                const uint32_t nb = (op.cols + 31u) >> 5;
+                bd.kernel_object = bk.quant_batch;
+                bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(M);
+                ap.push(op.cols);
+                ap.push((op.flags & vm::Sub4Activation) ? 1u : 0u);
+            } else if (op.opcode == vm::RmsF32 || op.opcode == vm::HcNorm) {
+                const bool fq = (op.flags & vm::CanonicalQ8_1) != 0u;
+                bd.kernel_object = bk.batch_rms_q8;
+                bd.grid_x = M * op.rows * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(op.ptr1);
+                ap.push(op.ptr2 ? bva_of(s, op.ptr2) : 0ull);
+                ap.push(fq ? bva_of(s, op.ptr3) : 0ull);
+                ap.push(fq ? bva_of(s, op.ptr4) : 0ull);
+                ap.push(M);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(op.eps);
+                ap.push(op.opcode == vm::HcNorm ? 1u : 0u);
+            } else if (op.opcode == vm::QkNormRopeKv) {
+                const auto& bm = s.batch_op_meta[i];
+                bd.kernel_object = bk.qk_rope;
+                bd.grid_x = ((op.rows + 3u) / 4u) * 256u;
+                bd.grid_y = M;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(op.ptr1);
+                ap.push(op.ptr3);
+                ap.push(M);
+                ap.push(pos0);
+                ap.push(op.rows);
+                ap.push(op.cols);
+                ap.push(static_cast<uint32_t>(op.ptr4));
+                ap.push(bm.stride_elems ? bm.stride_elems : (op.rows * op.cols));
+                ap.push((op.flags & vm::SkipRms) ? 1u : 0u);
+                ap.push(op.eps);
+            } else if (op.opcode == vm::PagedKvStore) {
+                const uint64_t off = op.ptr0 - s.side_va;
+                vm::KvStoreDesc kd{};
+                std::memcpy(&kd, s.side_host.data() + off, sizeof kd);
+                const uint32_t width = kd.heads * kd.dim;
+                bd.kernel_object = bk.kv_store;
+                bd.grid_x = ((width + 255u) / 256u) * 256u;
+                bd.grid_y = M;
+                ap.push(bva_of(s, kd.k));
+                ap.push(bva_of(s, kd.v));
+                ap.push(kd.k_cache);
+                ap.push(kd.v_cache);
+                ap.push(kd.page_table);
+                ap.push(M);
+                ap.push(pos0);
+                ap.push(kd.page_tokens);
+                ap.push(kd.heads);
+                ap.push(kd.dim);
+            } else if (op.opcode == vm::FlashDecodeGqa) {
+                const uint64_t off = op.ptr0 - s.side_va;
+                vm::VjVmFlashDesc fd{};
+                std::memcpy(&fd, s.side_host.data() + off, sizeof fd);
+                uint64_t sinks = 0;
+                uint32_t window = 0;
+                if (op.ptr1) {
+                    vm::AttnMaskDesc md{};
+                    std::memcpy(&md, s.side_host.data() + (op.ptr1 - s.side_va), sizeof md);
+                    sinks = md.sinks;
+                    window = md.window;
+                }
+                const auto& bm = s.batch_op_meta[i];
+                bd.kernel_object = bk.batch_fa2;
+                bd.grid_x = fd.q_heads * 256u;
+                bd.grid_y = M;
+                ap.push(bva_of(s, fd.q));
+                ap.push(fd.k_cache);
+                ap.push(fd.v_cache);
+                ap.push(fd.page_table);
+                ap.push(sinks);
+                ap.push(bva_of(s, fd.out));
+                ap.push(M);
+                ap.push(pos0);
+                ap.push(fd.q_heads);
+                ap.push(fd.kv_heads);
+                ap.push(fd.head_dim);
+                ap.push(fd.page_tokens);
+                ap.push(bm.stride_elems ? bm.stride_elems : (fd.q_heads * fd.head_dim));
+                ap.push(fd.gqa_group ? fd.gqa_group : (fd.q_heads / std::max(fd.kv_heads, 1u)));
+                ap.push(fd.reserved);
+                ap.push(window);
+                ap.push(fd.scale);
+            } else if (op.opcode == vm::MoeRouterTopK) {
+                bd.kernel_object = bk.router_topk;
+                bd.grid_x = M * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(op.ptr3);
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(M);
+                ap.push(op.cols);
+                ap.push(op.aux0);
+                ap.push(op.flags);
+                ap.push(op.eps);
+            } else if (op.opcode == vm::ActMulQ8) {
+                const uint32_t nb = (op.cols + 31u) >> 5;
+                bd.kernel_object = bk.act_mul_q8;
+                bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(bva_of(s, op.ptr1));
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(bva_of(s, op.ptr3));
+                ap.push(M);
+                ap.push(op.cols);
+                ap.push(op.flags);
+                ap.push(op.eps);
+            } else if (op.opcode == vm::MoeExpertCombine) {
+                bd.kernel_object = bk.moe_combine;
+                bd.grid_x = ((M * op.cols + 255u) / 256u) * 256u;
+                ap.push(bva_of(s, op.ptr0));
+                ap.push(op.ptr1 ? bva_of(s, op.ptr1) : 0ull);
+                ap.push(bva_of(s, op.ptr2));
+                ap.push(bva_of(s, op.ptr3));
+                ap.push(M);
+                ap.push(op.aux0);
+                ap.push(op.cols);
+            } else if (op.opcode == vm::ArTile) {
+                const uint64_t ai = (op.ptr0 - s.ar_va) / sizeof(vmar::ArTileDesc);
+                const uint32_t tiles = vmar::ar_tiles(bar_host[ai]);
+                bd.kernel_object = bk.batch_ar;
+                bd.grid_x = std::min<uint32_t>(tiles, 64u) * 256u;
+                ap.push(s.batch_ar_va + ai * sizeof(vmar::ArTileDesc));
+                ap.push(s.io + offsetof(IoBlock, status));
+            } else if (op.opcode == vm::HcActScale || op.opcode == vm::HcReduce || op.opcode == vm::HcPost ||
+                       op.opcode == vm::GatedNorm || op.opcode == vm::GdnConv) {
+                bd.kernel_object = bk.hc_ops;
+                const auto& bm = s.batch_op_meta[i];
+                if (op.opcode == vm::HcActScale) {
+                    const uint32_t nb = (op.cols + 31u) >> 5;
+                    bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+                    ap.push(0u);
+                    ap.push(bva_of(s, op.ptr0));
+                    ap.push(0ull);
+                    ap.push(0ull);
+                    ap.push(op.ptr1 ? bva_of(s, op.ptr1) : 0ull);
+                    ap.push(op.ptr2 ? bva_of(s, op.ptr2) : 0ull);
+                    ap.push(op.ptr3 ? bva_of(s, op.ptr3) : 0ull);
+                    ap.push(M);
+                    ap.push(op.cols);
+                    ap.push(op.aux0);
+                    ap.push(bm.stride_elems ? bm.stride_elems : op.cols);
+                    ap.push(op.flags);
+                    ap.push(op.eps);
+                } else if (op.opcode == vm::HcReduce) {
+                    const uint32_t nb = (op.cols + 31u) >> 5;
+                    bd.grid_x = ((M * nb + 7u) / 8u) * 256u;
+                    ap.push(1u);
+                    ap.push(bva_of(s, op.ptr0));
+                    ap.push(bva_of(s, op.ptr1));
+                    ap.push(0ull);
+                    ap.push(op.ptr2 ? bva_of(s, op.ptr2) : 0ull);
+                    ap.push(op.ptr3 ? bva_of(s, op.ptr3) : 0ull);
+                    ap.push(op.ptr4 ? bva_of(s, op.ptr4) : 0ull);
+                    ap.push(M);
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push(0u);
+                    ap.push(op.flags);
+                    ap.push(op.eps);
+                } else if (op.opcode == vm::HcPost) {
+                    const uint64_t tot = uint64_t(M) * op.rows * op.cols;
+                    bd.grid_x = static_cast<uint32_t>((tot + 255u) / 256u) * 256u;
+                    ap.push(2u);
+                    ap.push(bva_of(s, op.ptr1));
+                    ap.push(bva_of(s, op.ptr2, bm.sub_off_bytes));
+                    ap.push(0ull);
+                    ap.push(bva_of(s, op.ptr0));
+                    ap.push(0ull);
+                    ap.push(0ull);
+                    ap.push(M);
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push(bm.stride_elems ? bm.stride_elems : op.rows);
+                    ap.push(op.flags);
+                    ap.push(op.eps);
+                } else if (op.opcode == vm::GatedNorm) {
+                    if (op.flags & vm::GateOnly) {
+                        const uint32_t tnb = (op.rows * op.cols + 31u) >> 5;
+                        bd.grid_x = ((M * tnb + 7u) / 8u) * 256u;
+                    } else {
+                        bd.grid_x = M * op.rows * 256u;
+                    }
+                    ap.push(3u);
+                    ap.push(bva_of(s, op.ptr0));
+                    ap.push(op.ptr1);
+                    ap.push(bva_of(s, op.ptr2, bm.sub_off_bytes));
+                    ap.push(bva_of(s, op.ptr3));
+                    ap.push(op.ptr4 ? bva_of(s, op.ptr4) : 0ull);
+                    ap.push(0ull);
+                    ap.push(M);
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push(bm.stride_elems ? bm.stride_elems : (op.rows * op.cols));
+                    ap.push(op.flags);
+                    ap.push(op.eps);
+                } else {  // GdnConv
+                    bd.grid_x = ((op.rows + 255u) / 256u) * 256u;
+                    ap.push(4u);
+                    ap.push(bva_of(s, op.ptr0));
+                    ap.push(op.ptr1);
+                    ap.push(0ull);
+                    ap.push(op.ptr2);
+                    ap.push(bva_of(s, op.ptr3));
+                    ap.push(0ull);
+                    ap.push(M);
+                    ap.push(op.rows);
+                    ap.push(op.cols);
+                    ap.push(bm.stride_elems ? bm.stride_elems : op.rows);
+                    ap.push(op.flags);
+                    ap.push(op.eps);
+                }
+            } else if (op.opcode == vm::GdnDelta) {
+                const auto& bm = s.batch_op_meta[i];
+                const uint64_t off = op.ptr0 - s.side_va;
+                vm::GdnDesc gd{};
+                std::memcpy(&gd, s.side_host.data() + off, sizeof gd);
+                bd.kernel_object = bk.batch_gdn;
+                bd.grid_x = ((gd.nv * gd.dv + 3u) / 4u) * 256u;
+                ap.push(bva_of(s, gd.conv));
+                ap.push(bva_of(s, gd.alpha, bm.sub_off_bytes));
+                ap.push(bva_of(s, gd.beta));
+                ap.push(gd.dt_bias);
+                ap.push(gd.a);
+                ap.push(gd.state);
+                ap.push(0ull);
+                ap.push(bva_of(s, gd.out));
+                ap.push(M);
+                ap.push(gd.nk);
+                ap.push(gd.nv);
+                ap.push(gd.dk);
+                ap.push(gd.dv);
+                ap.push(2u * gd.nk * gd.dk + gd.nv * gd.dv);
+                ap.push(bm.stride_elems ? bm.stride_elems : gd.nv);
+                ap.push(gd.eps);
+            } else {
+                continue;
+            }
+            bd.kernarg_bytes = ap.off;
+            ds.push_back(bd);
+        }
+    }
+    for (size_t t = 0; t < r.ranks.size(); ++t)
+        if (!be_->submit_batch_dispatches(r.ranks[t], rank_dispatches[t], why)) return false;
+    for (size_t t = 0; t < r.ranks.size(); ++t)
+        if (!be_->wait(r.ranks[t], why)) return false;
+    IoBlock io{};
+    if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
+    if (io.status) {
+        if (why) *why = "prefill_chunk kernel status " + std::to_string(io.status);
+        return false;
+    }
+    return true;
+}
+
 bool VmEngine::prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next,
                              std::string* why) {
     if (prompt.empty()) return true;
+    const bool use_batch = be_->computes() && !r.st.empty() && r.st[0].batch_eligible && prompt.size() >= 4 &&
+                           std::getenv("VEGAJET_BATCH_PREFILL_OFF") == nullptr;
+    if (use_batch) {
+        if (*pos == 0 && !reset_sequence(r, why)) return false;
+        const size_t batch_n = prompt.size() - 1;  // run tokens [0..N-2] in M=batch_M chunks, final token via step()
+        const uint32_t max_m = r.st[0].batch_M;
+        size_t done = 0;
+        while (done < batch_n) {
+            const uint32_t m = static_cast<uint32_t>(std::min<size_t>(max_m, batch_n - done));
+            if (!prefill_chunk(r, prompt.data() + done, *pos, m, why)) return false;
+            *pos += m;
+            done += m;
+        }
+        return step(r, prompt.back(), (*pos)++, next, why, true, true);
+    }
     constexpr size_t kChunk = 32;
     for (size_t pi = 0; pi < prompt.size(); ++pi) {
         const bool is_last = (pi + 1 == prompt.size());
@@ -2570,6 +3091,7 @@ public:
         return false;
     }
     bool submit_batch_dispatches(uint32_t r, const std::vector<BatchDispatch>& dispatches, std::string* why) override {
+        size_t queued = 0;
         for (const auto& d : dispatches) {
             const auto it = kern_.find({r, d.kernel_object});
             if (it == kern_.end() ||
@@ -2578,8 +3100,15 @@ public:
                 if (why) *why = "enqueue_kernel (batch) failed";
                 return false;
             }
+            if (++queued == 256) {
+                if (!dev_.submit_batch(r)) {
+                    if (why) *why = "submit_batch (batch mid) failed";
+                    return false;
+                }
+                queued = 0;
+            }
         }
-        if (dev_.submit_batch(r)) return true;
+        if (queued == 0 || dev_.submit_batch(r)) return true;
         if (why) *why = "submit_batch (batch) failed";
         return false;
     }
@@ -2624,11 +3153,13 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
         std::fclose(f);
         if (!b->dev_.load_code_object(iq_obj, &e)) return fail("loading " + iq_obj + ": " + e);
     }
-    // batched M>1 GEMM & quantizer (vj_vm_gemm.hsaco): loaded when built for speculative verify & batched prefill
-    const std::string gemm_obj = kfd::resolve_hsaco_dir(hsaco_dir) + "/vj_vm_gemm.hsaco";
-    if (std::FILE* f = std::fopen(gemm_obj.c_str(), "rb")) {
-        std::fclose(f);
-        if (!b->dev_.load_code_object(gemm_obj, &e)) return fail("loading " + gemm_obj + ": " + e);
+    // batched M>1 GEMM & ops (vj_vm_gemm.hsaco + vj_vm_batch_ops.hsaco): loaded when built for prefill & verify
+    for (const char* bobj : {"vj_vm_gemm.hsaco", "vj_vm_batch_ops.hsaco"}) {
+        const std::string p = kfd::resolve_hsaco_dir(hsaco_dir) + "/" + bobj;
+        if (std::FILE* f = std::fopen(p.c_str(), "rb")) {
+            std::fclose(f);
+            if (!b->dev_.load_code_object(p, &e)) return fail("loading " + p + ": " + e);
+        }
     }
     b->n_ = ranks;
     return b;

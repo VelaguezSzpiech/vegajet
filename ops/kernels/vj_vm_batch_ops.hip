@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Model-agnostic batched M-token VM op kernels for gfx906 (prefill_batch & step_batch):
+//   - vj_vm_batch_ar_res_rms_q8_kernel : M-token residual add + RMSNorm + Q8/Sub4 quant
+//   - vj_vm_batch_qk_rope_kernel       : M-token per-head QK RMSNorm + split-half RoPE at pos0 + m
+//   - vj_vm_batch_kv_store_kernel      : M-token FP32 -> FP16 paged KV cache store at pos0 + m
+//   - vj_vm_batch_router_topk_kernel   : M-token MoE router top-k (softmax / sigmoid + bias + norm)
+//   - vj_vm_batch_moe_q8_kernel        : M-token routed expert VJ_Q8_DP4A GEMM
+//   - vj_vm_batch_moe_q4_kernel        : M-token routed expert VJ_Q4_DOT8 / VJ_Q4_A8 GEMM
+//   - vj_vm_batch_act_mul_q8_kernel    : M-token SiLU / GeGLU / SwigluClamp + Q8/Sub4 quant
+//   - vj_vm_batch_moe_combine_kernel   : M-token weighted expert combine (+ optional shared)
+//   - vj_vm_batch_hc_ops_kernel        : M-token HcActScale / HcReduce / HcPost / GatedNorm / GdnConv / ResidualAddF32
+//   - vj_vm_batch_ar_kernel            : M-token push-only P2P BAR0 AllReduce (FP16 wire)
+// Hard gfx906 gates: 0 B private spill, VGPR <= 64, .text < 24,576 B, lds_dword == 0.
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+#include <stdint.h>
+#include "ops/kernels/vj_vm_ar.hpp"
+#include "ops/kernels/vj_vm_desc.hpp"
+#include "ops/kernels/vj_vm_math.hpp"
+#include "ops/kernels/vj_vm_router.hpp"
+
+namespace {
+
+constexpr uint32_t kThreads = 256u;
+
+template <int P>
+__device__ __forceinline__ float swz32(float x) {
+    return __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(x), P));
+}
+__device__ __forceinline__ float warp32_sum(float x) {
+    x += swz32<0x401F>(x);
+    x += swz32<0x201F>(x);
+    x += swz32<0x101F>(x);
+    x += swz32<0x081F>(x);
+    return x + swz32<0x041F>(x);
+}
+__device__ __forceinline__ float warp32_max(float x) {
+    x = fmaxf(x, swz32<0x401F>(x));
+    x = fmaxf(x, swz32<0x201F>(x));
+    x = fmaxf(x, swz32<0x101F>(x));
+    x = fmaxf(x, swz32<0x081F>(x));
+    return fmaxf(x, swz32<0x041F>(x));
+}
+__device__ __forceinline__ float wave64_sum(float x) {
+    x = warp32_sum(x);
+    return x + __shfl_xor(x, 32, 64);
+}
+__device__ __forceinline__ int32_t dot4(uint32_t a, uint32_t b, int32_t c = 0) {
+    return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+__device__ __forceinline__ int32_t dot8(uint32_t a, uint32_t b, int32_t c = 0) {
+    return __builtin_amdgcn_sdot8(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+__device__ __forceinline__ float f16(uint16_t x) { return __half2float(__ushort_as_half(x)); }
+
+__device__ __forceinline__ void quant_block_b(bool s4, uint32_t b, uint32_t c, uint32_t cols, float v, int8_t* q,
+                                              float* sc, uint32_t sub) {
+    const float mx = warp32_max(fabsf(v));
+    if (!s4) {
+        const float d = mx * (1.0f / 127.0f), id = mx > 0.0f ? 127.0f / mx : 0.0f;
+        if (c < cols) q[c] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * id))));
+        if (sub == 0u) sc[b] = d;
+        return;
+    }
+    const float d = mx * (1.0f / 7.0f), id = mx > 0.0f ? 7.0f / mx : 0.0f;
+    const int32_t code = (c < cols) ? max(-8, min(7, __float2int_rn(v * id))) : 0;
+    const uint32_t odd = __shfl_down(static_cast<uint32_t>(code) & 0xFu, 1u, 32u);
+    const float sum = warp32_sum(static_cast<float>(code));
+    if ((sub & 1u) == 0u && c < cols)
+        q[static_cast<uint64_t>(b) * 16u + (sub >> 1)] =
+            static_cast<int8_t>((static_cast<uint32_t>(code) & 0xFu) | (odd << 4));
+    if (sub == 0u) {
+        sc[2u * b] = d;
+        sc[2u * b + 1u] = d * sum;
+    }
+}
+
+}  // namespace
+
+// 1. Batched M-token ArResRmsQ8: res[m] += x[m]; rms(res[m]) * g -> Q8/Sub4. Grid: x = M, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_ar_res_rms_q8_kernel(const float* __restrict__ x_all,
+                                      float* __restrict__ res_all,
+                                      const float* __restrict__ g,
+                                      int8_t* __restrict__ q_all,
+                                      float* __restrict__ sc_all,
+                                      uint32_t M,
+                                      uint32_t cols,
+                                      uint32_t sub4,
+                                      float eps) {
+    const uint32_t m = blockIdx.x;
+    const uint32_t tid = threadIdx.x;
+    if (m >= M || cols == 0u) return;
+    const float* x = x_all + static_cast<uint64_t>(m) * cols;
+    float* res = res_all + static_cast<uint64_t>(m) * cols;
+    float ss = 0.0f;
+    for (uint32_t i = tid; i < cols; i += kThreads) {
+        const float v = x[i] + res[i];
+        res[i] = v;
+        ss = fmaf(v, v, ss);
+    }
+    __shared__ float sp[4];
+    ss = wave64_sum(ss);
+    if ((tid & 63u) == 0u) sp[tid >> 6] = ss;
+    __syncthreads();
+    const float inv = rsqrtf((sp[0] + sp[1] + sp[2] + sp[3]) / static_cast<float>(cols) + eps);
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    int8_t* q = q_all + static_cast<uint64_t>(m) * (sub4 ? nb * 16u : cols);
+    float* sc = sc_all + static_cast<uint64_t>(m) * nb * (sub4 ? 2u : 1u);
+    for (uint32_t b = hw; b < nb; b += 8u) {
+        const uint32_t c = b * 32u + sub;
+        const float v = (c < cols) ? (res[c] * inv * g[c]) : 0.0f;
+        quant_block_b(sub4 != 0u, b, c, cols, v, q, sc, sub);
+    }
+}
+
+// 2. Batched M-token QkNormRopeKv at pos0 + m (in-place on v_all [M][tok_stride]).
+// Grid: x = ceil(heads / 4), y = M, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_qk_rope_kernel(float* __restrict__ v_all,
+                                const float* __restrict__ g,
+                                const float* __restrict__ invf,
+                                uint32_t M,
+                                uint32_t pos0,
+                                uint32_t heads,
+                                uint32_t hd,
+                                uint32_t rot,
+                                uint32_t tok_stride,
+                                uint32_t skip_rms,
+                                float eps) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t wave = tid >> 6, lane = tid & 63u;
+    const uint32_t h = blockIdx.x * 4u + wave;
+    const uint32_t m = blockIdx.y;
+    if (h >= heads || m >= M) return;
+    const uint32_t rdim = rot ? rot : hd;
+    const uint32_t half = rdim >> 1;
+    float* vh = v_all + static_cast<uint64_t>(m) * tok_stride + static_cast<uint64_t>(h) * hd;
+    float ss = 0.0f;
+    for (uint32_t i = lane; i < hd; i += 64u) ss = fmaf(vh[i], vh[i], ss);
+    const float inv = skip_rms ? 1.0f : rsqrtf(wave64_sum(ss) / static_cast<float>(hd) + eps);
+    const float theta = static_cast<float>(pos0 + m);
+    for (uint32_t p = lane; p < half; p += 64u) {
+        const float a = vh[p] * inv * (skip_rms ? 1.0f : g[p]);
+        const float b = vh[p + half] * inv * (skip_rms ? 1.0f : g[p + half]);
+        float s, c;
+        if (invf) {
+            sincosf(theta * invf[p], &s, &c);
+        } else {
+            const float ang = theta * __powf(10000.0f, -2.0f * static_cast<float>(p) / static_cast<float>(rdim));
+            __sincosf(ang, &s, &c);
+        }
+        vh[p] = a * c - b * s;
+        vh[p + half] = a * s + b * c;
+    }
+    for (uint32_t p = rdim + lane; p < hd; p += 64u) vh[p] = vh[p] * inv * (skip_rms ? 1.0f : g[p]);
+}
+
+// 3. Batched M-token FP32 -> FP16 PagedKvStore at pos0 + m. Grid: x = ceil(width / 256), y = M, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_kv_store_kernel(const float* __restrict__ k_all,
+                                 const float* __restrict__ v_all,
+                                 uint16_t* __restrict__ k_cache,
+                                 uint16_t* __restrict__ v_cache,
+                                 const uint32_t* __restrict__ page_table,
+                                 uint32_t M,
+                                 uint32_t pos0,
+                                 uint32_t page_tokens,
+                                 uint32_t kv_heads,
+                                 uint32_t head_dim) {
+    const uint32_t m = blockIdx.y;
+    const uint32_t width = kv_heads * head_dim;
+    const uint32_t i = blockIdx.x * kThreads + threadIdx.x;
+    if (m >= M || i >= width) return;
+    const uint32_t pos = pos0 + m;
+    const uint32_t pg = page_table[pos / page_tokens];
+    const uint32_t off = pos % page_tokens;
+    const uint64_t dst = (static_cast<uint64_t>(pg) * page_tokens + off) * width + i;
+    const uint64_t src = static_cast<uint64_t>(m) * width + i;
+    k_cache[dst] = __half_as_ushort(__float2half_rn(k_all[src]));
+    v_cache[dst] = __half_as_ushort(__float2half_rn(v_all[src]));
+}
+
+// 4. Batched M-token MoeRouterTopK (1 WG per token m). Grid: x = M, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_router_topk_kernel(const float* __restrict__ logits_all,
+                                    const float* __restrict__ bias,
+                                    uint32_t* __restrict__ ids_all,
+                                    float* __restrict__ wt_all,
+                                    uint32_t M,
+                                    uint32_t experts,
+                                    uint32_t k,
+                                    uint32_t flags,
+                                    float scale) {
+    const uint32_t m = blockIdx.x;
+    const uint32_t tid = threadIdx.x;
+    if (m >= M || experts == 0u || k == 0u) return;
+    const uint32_t lane = tid & 63u, wave = tid >> 6;
+    const bool sig = (flags & vegajet::vm::SigmoidRouter) != 0u;
+    const bool norm = (flags & vegajet::vm::RouterNorm) != 0u;
+    const float* lg = logits_all + static_cast<uint64_t>(m) * experts;
+    uint32_t* out_ids = ids_all + static_cast<uint64_t>(m) * k;
+    float* out_w = wt_all + static_cast<uint64_t>(m) * k;
+
+    __shared__ float s_prob[512];
+    __shared__ float s_sel[512];
+    __shared__ float s_val[4];
+    __shared__ uint32_t s_idx[4];
+
+    for (uint32_t e = tid; e < experts && e < 512u; e += kThreads) {
+        const float z = lg[e];
+        if (sig) {
+            const float p = 1.0f / (1.0f + __expf(-z));
+            s_prob[e] = p;
+            s_sel[e] = p + (bias ? bias[e] : 0.0f);
+        } else {
+            s_prob[e] = z;
+            s_sel[e] = z;
+        }
+    }
+    __syncthreads();
+    float mx = -INFINITY;
+    for (uint32_t j = 0u; j < k; ++j) {
+        float bv = -INFINITY;
+        uint32_t bi = 0xffffffffu;
+        for (uint32_t e = tid; e < experts && e < 512u; e += kThreads) {
+            const float v = s_sel[e];
+            if (v > bv || (v == bv && e < bi)) { bv = v; bi = e; }
+        }
+        #pragma unroll
+        for (uint32_t off = 32u; off > 0u; off >>= 1) {
+            const float ov = __shfl_xor(bv, off, 64);
+            const uint32_t oi = __shfl_xor(bi, off, 64);
+            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+        }
+        if (lane == 0u) { s_val[wave] = bv; s_idx[wave] = bi; }
+        __syncthreads();
+        if (tid == 0u) {
+            float gv = s_val[0];
+            uint32_t gi = s_idx[0];
+            for (uint32_t w = 1u; w < 4u; ++w)
+                if (s_val[w] > gv || (s_val[w] == gv && s_idx[w] < gi)) { gv = s_val[w]; gi = s_idx[w]; }
+            if (j == 0u) mx = gv;
+            out_ids[j] = gi;
+            if (gi < 512u) s_sel[gi] = -INFINITY;
+        }
+        __syncthreads();
+    }
+    if (tid == 0u) {
+        if (sig) {
+            float sum = 0.0f;
+            for (uint32_t j = 0u; j < k; ++j) { const float p = s_prob[out_ids[j]]; out_w[j] = p; sum += p; }
+            if (norm) {
+                const float d = sum < vegajet::vmmath::kRouterNormClamp ? vegajet::vmmath::kRouterNormClamp : sum;
+                for (uint32_t j = 0u; j < k; ++j) out_w[j] /= d;
+            }
+            if (scale != 0.0f && scale != 1.0f)
+                for (uint32_t j = 0u; j < k; ++j) out_w[j] *= scale;
+        } else {
+            float denom = 0.0f;
+            for (uint32_t j = 0u; j < k; ++j) { const float ev = __expf(s_prob[out_ids[j]] - mx); out_w[j] = ev; denom += ev; }
+            for (uint32_t j = 0u; j < k; ++j) out_w[j] /= denom;
+        }
+    }
+}
+
+// 5. Batched M-token routed expert VJ_Q8_DP4A GEMM.
+// Grid: x = ceil(rows / 8), y = M * k, block = 256. L2-cached loads across tokens sharing an expert.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_moe_q8_kernel(const int8_t* __restrict__ w_base,
+                               const uint16_t* __restrict__ wd_base,
+                               const int8_t* __restrict__ x_all,
+                               const float* __restrict__ xd_all,
+                               const uint32_t* __restrict__ ids_all,
+                               float* __restrict__ y_all,
+                               uint32_t M,
+                               uint32_t k,
+                               uint32_t rows,
+                               uint32_t cols,
+                               uint32_t split_act,
+                               uint64_t w_stride_i8,
+                               uint64_t s_stride_u16) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    const uint32_t r = blockIdx.x * 8u + hw;
+    const uint32_t mk = blockIdx.y;
+    if (r >= rows || mk >= M * k || cols == 0u) return;
+    const uint32_t m = mk / k;
+    const uint32_t eid = ids_all[mk];
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint32_t n16 = cols >> 4;
+    const int8_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_i8 + static_cast<uint64_t>(r) * cols;
+    const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
+    const uint64_t xrow = split_act ? static_cast<uint64_t>(mk) : static_cast<uint64_t>(m);
+    const int8_t* xm = x_all + xrow * cols;
+    const float* xdm = xd_all + xrow * nb;
+    float a = 0.0f;
+    for (uint32_t t = sub; t < n16; t += 32u) {
+        const uint4 wv = *reinterpret_cast<const uint4*>(wr + (t << 4));
+        const uint4 xv = *reinterpret_cast<const uint4*>(xm + (t << 4));
+        const uint32_t b = t >> 1;
+        int32_t d = dot4(wv.x, xv.x);
+        d = dot4(wv.y, xv.y, d);
+        d = dot4(wv.z, xv.z, d);
+        d = dot4(wv.w, xv.w, d);
+        a = fmaf(static_cast<float>(d), f16(wdr[b]) * xdm[b], a);
+    }
+    a = warp32_sum(a);
+    if (sub == 0u) y_all[static_cast<uint64_t>(mk) * rows + r] = a;
+}
+
+// 6. Batched M-token routed expert VJ_Q4_DOT8 / VJ_Q4_A8 GEMM.
+// Grid: x = ceil(rows / 8), y = M * k, block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_moe_q4_kernel(const uint32_t* __restrict__ w_base,
+                               const uint16_t* __restrict__ wd_base,
+                               const uint8_t* __restrict__ x_all,
+                               const float* __restrict__ xd_all,
+                               const uint32_t* __restrict__ ids_all,
+                               float* __restrict__ y_all,
+                               uint32_t M,
+                               uint32_t k,
+                               uint32_t rows,
+                               uint32_t cols,
+                               uint32_t split_act,
+                               uint32_t act4,
+                               uint32_t xd_mul,
+                               uint64_t w_stride_u32,
+                               uint64_t s_stride_u16) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    const uint32_t r = blockIdx.x * 8u + hw;
+    const uint32_t mk = blockIdx.y;
+    if (r >= rows || mk >= M * k || cols == 0u) return;
+    const uint32_t m = mk / k;
+    const uint32_t eid = ids_all[mk];
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint32_t wrow = (cols + 7u) >> 3;
+    const uint32_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_u32 + static_cast<uint64_t>(r) * wrow;
+    const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
+    const uint64_t xrow = split_act ? static_cast<uint64_t>(mk) : static_cast<uint64_t>(m);
+    const uint8_t* xm = x_all + xrow * (act4 ? (nb * 16u) : cols);
+    const float* xdm = xd_all + xrow * nb * xd_mul;
+    float a = 0.0f;
+    for (uint32_t b = sub; b < nb; b += 32u) {
+        const uint4 wv = *reinterpret_cast<const uint4*>(wr + b * 4u);
+        const float ws = f16(wdr[b]);
+        if (act4) {
+            const uint4 xv = *reinterpret_cast<const uint4*>(xm + b * 16u);
+            int32_t d = dot8(wv.x, xv.x);
+            d = dot8(wv.y, xv.y, d);
+            d = dot8(wv.z, xv.z, d);
+            d = dot8(wv.w, xv.w, d);
+            a = fmaf(static_cast<float>(d), ws * xdm[b * xd_mul], a);
+        } else {
+            const uint32_t wx[4] = {wv.x, wv.y, wv.z, wv.w};
+            const uint32_t* xb = reinterpret_cast<const uint32_t*>(xm + b * 32u);
+            int32_t d = 0;
+            #pragma unroll
+            for (uint32_t ji = 0u; ji < 8u; ++ji) {
+                const uint32_t packed = wx[ji >> 1], sh = (ji & 1u) * 16u;
+                uint32_t q = 0u;
+                #pragma unroll
+                for (uint32_t z = 0u; z < 4u; ++z) {
+                    int32_t n = (packed >> (sh + z * 4u)) & 15u;
+                    n = (n ^ 8) - 8;
+                    q |= (static_cast<uint32_t>(n) & 255u) << (z * 8u);
+                }
+                d = dot4(q, xb[ji], d);
+            }
+            a = fmaf(static_cast<float>(d), ws * xdm[b], a);
+        }
+    }
+    a = warp32_sum(a);
+    if (sub == 0u) y_all[static_cast<uint64_t>(mk) * rows + r] = a;
+}
+
+// 7. Batched M-token ActMulQ8 (SiLU / GeGLU / SwigluClamp -> Q8 or Sub4Activation).
+// Grid: x = ceil(M * nb / 8), block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_act_mul_q8_kernel(const float* __restrict__ gate_all,
+                                   const float* __restrict__ up_all,
+                                   int8_t* __restrict__ q_all,
+                                   float* __restrict__ sc_all,
+                                   uint32_t M,
+                                   uint32_t cols,
+                                   uint32_t flags,
+                                   float eps) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u;
+    const uint32_t nb = (cols + 31u) >> 5;
+    const uint64_t b_idx = static_cast<uint64_t>(blockIdx.x) * 8u + (tid >> 5);
+    if (b_idx >= static_cast<uint64_t>(M) * nb) return;
+    const uint32_t m = static_cast<uint32_t>(b_idx / nb);
+    const uint32_t blk = static_cast<uint32_t>(b_idx % nb);
+    const uint32_t c = blk * 32u + sub;
+    float v = 0.0f;
+    if (c < cols) {
+        const uint64_t idx = static_cast<uint64_t>(m) * cols + c;
+        float g = gate_all[idx], u = up_all[idx];
+        if (flags & vegajet::vm::SwigluClamp) {
+            g = fminf(g, eps);
+            u = fmaxf(-eps, fminf(u, eps));
+        }
+        const float act = (flags & vegajet::vm::GeGluActivation)
+                              ? (0.5f * g * (1.0f + tanhf(0.7978845608f * (g + 0.044715f * g * g * g))))
+                              : (g / (1.0f + __expf(-g)));
+        v = act * u;
+    }
+    const bool s4 = (flags & vegajet::vm::Sub4Activation) != 0u;
+    int8_t* qr = q_all + static_cast<uint64_t>(m) * (s4 ? nb * 16u : cols);
+    float* sr = sc_all + static_cast<uint64_t>(m) * nb * (s4 ? 2u : 1u);
+    quant_block_b(s4, blk, c, cols, v, qr, sr, sub);
+}
+
+// 8. Batched M-token MoeExpertCombine (+ optional shared expert). Grid: x = ceil(M * cols / 256), block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_moe_combine_kernel(const float* __restrict__ x_all,
+                                    const float* __restrict__ sh_all,
+                                    const float* __restrict__ w_all,
+                                    float* __restrict__ y_all,
+                                    uint32_t M,
+                                    uint32_t k,
+                                    uint32_t cols) {
+    const uint64_t i = static_cast<uint64_t>(blockIdx.x) * kThreads + threadIdx.x;
+    if (i >= static_cast<uint64_t>(M) * cols) return;
+    const uint32_t m = static_cast<uint32_t>(i / cols);
+    const uint32_t d = static_cast<uint32_t>(i % cols);
+    float a = sh_all ? sh_all[i] : 0.0f;
+    for (uint32_t j = 0u; j < k; ++j)
+        a = fmaf(w_all[static_cast<uint64_t>(m) * k + j], x_all[(static_cast<uint64_t>(m) * k + j) * cols + d], a);
+    y_all[i] = a;
+}
+
+// 9. Batched M-token HcActScale / HcReduce / HcPost / GatedNorm / GdnConv (mode 0..4).
+// Compact multi-mode kernel keeps total .text well under 24,576 B and VGPR <= 48.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_hc_ops_kernel(uint32_t mode,
+                               const float* __restrict__ a,
+                               const float* __restrict__ b_in,
+                               const float* __restrict__ c_in,
+                               void* __restrict__ out0,
+                               void* __restrict__ out1,
+                               void* __restrict__ out2,
+                               uint32_t M,
+                               uint32_t p0,
+                               uint32_t p1,
+                               uint32_t p2,
+                               uint32_t flags,
+                               float eps) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    if (mode == 0u) {  // HcActScale (+ optional Q8): a=in[M][p2], p0=hc_rank, p1=hc_streams, p2=in_stride
+        const uint32_t nb = (p0 + 31u) >> 5;
+        const uint64_t bi = static_cast<uint64_t>(blockIdx.x) * 8u + hw;
+        if (bi >= static_cast<uint64_t>(M) * nb) return;
+        const uint32_t m = static_cast<uint32_t>(bi / nb), blk = static_cast<uint32_t>(bi % nb);
+        const uint32_t col = blk * 32u + sub;
+        const float v = (col < p0) ? vegajet::vmmath::hc_act_scale(a[static_cast<uint64_t>(m) * p2 + col], p1) : 0.0f;
+        if (out0 && col < p0) reinterpret_cast<float*>(out0)[static_cast<uint64_t>(m) * p0 + col] = v;
+        if (flags & vegajet::vm::CanonicalQ8_1)
+            quant_block_b(false, blk, col, p0, v, reinterpret_cast<int8_t*>(out1) + static_cast<uint64_t>(m) * p0,
+                          reinterpret_cast<float*>(out2) + static_cast<uint64_t>(m) * nb, sub);
+    } else if (mode == 1u) {  // HcReduce (+ optional Q8): a=xn[M][hc][d], b_in=gate[M][hc][d], p0=hc, p1=d
+        const uint32_t nb = (p1 + 31u) >> 5;
+        const uint64_t bi = static_cast<uint64_t>(blockIdx.x) * 8u + hw;
+        if (bi >= static_cast<uint64_t>(M) * nb) return;
+        const uint32_t m = static_cast<uint32_t>(bi / nb), blk = static_cast<uint32_t>(bi % nb);
+        const uint32_t col = blk * 32u + sub;
+        const float* xm = a + static_cast<uint64_t>(m) * p0 * p1;
+        const float* gm = b_in + static_cast<uint64_t>(m) * p0 * p1;
+        const float v = (col < p1) ? vegajet::vmmath::hc_gated_mean(xm, gm, p0, p1, col) : 0.0f;
+        if (out0 && col < p1) reinterpret_cast<float*>(out0)[static_cast<uint64_t>(m) * p1 + col] = v;
+        if (flags & vegajet::vm::CanonicalQ8_1)
+            quant_block_b(false, blk, col, p1, v, reinterpret_cast<int8_t*>(out1) + static_cast<uint64_t>(m) * p1,
+                          reinterpret_cast<float*>(out2) + static_cast<uint64_t>(m) * nb, sub);
+    } else if (mode == 2u) {  // HcPost (gated): out0=$hc[M][hc][d], a=block_out[M][d], b_in=inject[M][p2]+off, p0=hc, p1=d, p2=inj_stride
+        const uint64_t i = static_cast<uint64_t>(blockIdx.x) * kThreads + tid;
+        const uint64_t tot = static_cast<uint64_t>(M) * p0 * p1;
+        if (i >= tot) return;
+        const uint32_t m = static_cast<uint32_t>(i / (uint64_t(p0) * p1));
+        const uint32_t rem = static_cast<uint32_t>(i % (uint64_t(p0) * p1));
+        const uint32_t ch = rem / p1, col = rem % p1;
+        const float w = vegajet::vmmath::hc_post_weight_gated(b_in + static_cast<uint64_t>(m) * p2, p0, ch);
+        float* hc = reinterpret_cast<float*>(out0);
+        hc[i] = fmaf(a[static_cast<uint64_t>(m) * p1 + col], w, hc[i]);
+    } else if (mode == 3u) {  // GatedNorm (+ Q8): a=x[M][rows][cols], b_in=w[cols], c_in=z[M][z_stride]+z_off, p0=rows, p1=cols, p2=z_stride
+        const uint32_t nb = (p1 + 31u) >> 5;
+        if (flags & vegajet::vm::GateOnly) {
+            const uint32_t tot = p0 * p1;
+            const uint32_t tnb = (tot + 31u) >> 5;
+            const uint64_t bi = static_cast<uint64_t>(blockIdx.x) * 8u + hw;
+            if (bi >= static_cast<uint64_t>(M) * tnb) return;
+            const uint32_t m = static_cast<uint32_t>(bi / tnb), blk = static_cast<uint32_t>(bi % tnb);
+            const uint32_t col = blk * 32u + sub;
+            const float v = (col < tot) ? a[static_cast<uint64_t>(m) * tot + col] *
+                                              vegajet::vmmath::sigmoid(c_in[static_cast<uint64_t>(m) * p2 + col])
+                                        : 0.0f;
+            if (flags & vegajet::vm::CanonicalQ8_1)
+                quant_block_b(false, blk, col, tot, v, reinterpret_cast<int8_t*>(out0) + static_cast<uint64_t>(m) * tot,
+                              reinterpret_cast<float*>(out1) + static_cast<uint64_t>(m) * tnb, sub);
+            else if (col < tot)
+                reinterpret_cast<float*>(out0)[static_cast<uint64_t>(m) * tot + col] = v;
+            return;
+        }
+        const uint32_t mr = blockIdx.x;
+        if (mr >= M * p0) return;
+        const uint32_t m = mr / p0, r = mr % p0;
+        const float* xr = a + static_cast<uint64_t>(mr) * p1;
+        const float* zr = c_in + static_cast<uint64_t>(m) * p2 + static_cast<uint64_t>(r) * p1;
+        float ss = 0.0f;
+        for (uint32_t i = tid; i < p1; i += kThreads) ss = fmaf(xr[i], xr[i], ss);
+        __shared__ float sp[4];
+        ss = wave64_sum(ss);
+        if ((tid & 63u) == 0u) sp[tid >> 6] = ss;
+        __syncthreads();
+        const float inv = vegajet::vmmath::rms_inv(sp[0] + sp[1] + sp[2] + sp[3], p1, eps);
+        for (uint32_t b = hw; b < nb; b += 8u) {
+            const uint32_t col = b * 32u + sub;
+            const float v = (col < p1) ? vegajet::vmmath::gated_norm_elem(
+                                             xr[col], inv, b_in[col], zr[col], (flags & vegajet::vm::SiluGate) != 0u)
+                                       : 0.0f;
+            if (flags & vegajet::vm::CanonicalQ8_1)
+                quant_block_b(false, b, col, p1, v, reinterpret_cast<int8_t*>(out0) + static_cast<uint64_t>(mr) * p1,
+                              reinterpret_cast<float*>(out1) + static_cast<uint64_t>(mr) * nb, sub);
+            else if (col < p1)
+                reinterpret_cast<float*>(out0)[static_cast<uint64_t>(mr) * p1 + col] = v;
+        }
+    } else if (mode == 4u) {  // GdnConv (sequential over m=0..M-1 per channel c): a=x[M][p2], b_in=w[p0][p1], out0=state[p0][p1-1], out1=o[M][p0]
+        const uint32_t c = blockIdx.x * kThreads + tid;
+        if (c >= p0) return;
+        const uint32_t K = p1;
+        float* st = reinterpret_cast<float*>(out0) + static_cast<uint64_t>(c) * (K - 1u);
+        const float* wc = b_in + static_cast<uint64_t>(c) * K;
+        float* om = reinterpret_cast<float*>(out1);
+        for (uint32_t m = 0u; m < M; ++m) {
+            const float xv = a[static_cast<uint64_t>(m) * p2 + c];
+            om[static_cast<uint64_t>(m) * p0 + c] = vegajet::vmmath::gdn_conv_channel(st, wc, xv, K);
+            vegajet::vmmath::gdn_conv_shift(st, xv, K);
+        }
+    }
+}
+
+// 10. Batched M-token push-only P2P BAR0 AllReduce (FP16 wire over kArSlotBytes = 2 MiB).
+// Grid: x = tiles (e.g. min(64, ceil(total_rows / tile_rows))), block = 256.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_batch_ar_kernel(const vegajet::vmar::ArTileDesc* __restrict__ desc, uint32_t* __restrict__ status) {
+    const auto& d = *desc;
+    const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
+    const uint32_t tiles = vegajet::vmar::ar_tiles(d);
+    for (uint32_t t = wg; t < tiles; t += nwg) {
+        vegajet::vmar::ar_push_tile(d, t, tid, kThreads);
+        __syncthreads();
+        if (tid == 0u) vegajet::vmar::ar_post_flags(d, t);
+    }
+    __shared__ uint32_t ar_ok;
+    for (uint32_t t = wg; t < tiles; t += nwg) {
+        if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
+        __syncthreads();
+        if (!ar_ok) {
+            if (tid == 0u && status) atomicOr(status, 2u);
+            return;
+        }
+        const uint32_t r0 = t * d.tile_rows;
+        const uint32_t r1 = (r0 + d.tile_rows < d.rows) ? (r0 + d.tile_rows) : d.rows;
+        for (uint32_t r = r0 + tid; r < r1; r += kThreads)
+            reinterpret_cast<float*>(d.out)[r] = vegajet::vmar::ar_reduce_elem(d, r);
+        __syncthreads();
+    }
+}

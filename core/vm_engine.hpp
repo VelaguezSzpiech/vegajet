@@ -156,8 +156,27 @@ struct RankState {
         uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;
         uint64_t evict_moe_q4 = 0, evict_moe_q8 = 0;
         uint64_t quant_batch = 0, batch_rms_q8 = 0, batch_gdn = 0, batch_fa2 = 0;
-        bool ready() const { return gemm_q8 && gemm_w4a8 && quant_batch && batch_rms_q8 && batch_gdn && batch_fa2; }
+        uint64_t ar_res_rms_q8 = 0, qk_rope = 0, kv_store = 0, router_topk = 0;
+        uint64_t moe_q8 = 0, moe_q4 = 0, act_mul_q8 = 0, moe_combine = 0, hc_ops = 0, batch_ar = 0;
+        bool ready() const {
+            return gemm_q8 && gemm_q4 && gemm_w4a8 && gemm_f32 && quant_batch && batch_rms_q8 && batch_gdn &&
+                   batch_fa2 && ar_res_rms_q8 && qk_rope && kv_store && router_topk && moe_q8 && moe_q4 &&
+                   act_mul_q8 && moe_combine && hc_ops && batch_ar;
+        }
     } batch_k;
+    // Batched M-token prefill/verify scratch arena: every 1-token value at [va, va+bytes) maps to
+    // batch_values + (va - values) * batch_M with stride = bytes.
+    uint64_t batch_values = 0;
+    uint32_t batch_M = 0;
+    bool batch_eligible = false;
+    uint64_t batch_ar_va = 0;
+    struct BatchOpMeta {
+        uint32_t stride_elems = 0;  // per-token element stride of the strided input (0 = dense op.rows*op.cols)
+        uint32_t sub_off_bytes = 0; // byte offset inside that per-token value (e.g. z in qkvz, gate in qg, inj in li)
+    };
+    std::vector<BatchOpMeta> batch_op_meta;
+    std::map<uint64_t, vm::VjExpertGemvDesc> expert_descs_host;
+    std::vector<uint32_t> body_op_end;  // index of first head-launch op in prog_host (or prog_host.size())
     // Per-sequence state this rank owns (KV / latent caches, GDN state + conv ring + 16-slot rollback, indexer pools),
     // named for tests and the scorecard: (name, va, bytes).
     struct StateBuf { std::string name; uint64_t va = 0, bytes = 0; };
@@ -253,8 +272,8 @@ private:
     bool restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap, std::string* why);
     bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                     std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why);
-    // Pipelined multi-token prefill (B2): skips LM-head & per-token IoBlock D2H on non-final prompt tokens,
-    // synchronising at chunk boundaries and downloading logits only for the final prompt token.
+    // True M-token batched prefill chunk over vj_vm_gemm.hsaco + vj_vm_batch_ops.hsaco (1 doorbell/chunk).
+    bool prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why);
     bool prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next, std::string* why);
     std::shared_ptr<Backend> be_;
     Options opt_;
