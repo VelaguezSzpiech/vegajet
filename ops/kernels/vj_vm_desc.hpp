@@ -28,7 +28,13 @@ enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheB
                  // Producers (ArResRmsQ8 / ActMulQ8 / QuantizeF32): write a sub-4-bit ready activation instead of the
                  // int8 one, i.e. signed int4 codes packed two per byte plus the float2 per-32 scale pair this
                  // contract requires, so a GemvQ3Dot8/GemvQ2Dot8 consumes the producer output with no repack step.
-                 Sub4Activation=1u<<17 };
+                 Sub4Activation=1u<<17,
+                 // PagedKvStore: the cache planes are FP32 (k/v copied as FP32, F32KvInput implied); the hy_v4
+                 // indexer rows [value | gate] that KPoolGate reads as floats.
+                 F32Cache=1u<<18,
+                 // ActMulF32 / ActMulQ8 (SiLU): ggml_swiglu_clamp with limit = op.eps:
+                 // silu(min(a, limit)) * clamp(b, -limit, limit) (hy_v4 routed experts, limit 10).
+                 SwigluClamp=1u<<19 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
 struct alignas(16) VjVmLaunchDesc { uint32_t num_ops,cache_policy,flags,reserved; };
 static_assert(sizeof(VjVmLaunchDesc)==16,"VM launch ABI");

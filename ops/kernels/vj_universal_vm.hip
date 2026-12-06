@@ -176,7 +176,9 @@ __device__ void element_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32
     const auto* b=reinterpret_cast<const float*>(op.ptr1);
     for(uint64_t i=uint64_t(wg)*kThreads+tid;i<uint64_t(op.rows)*op.cols;i+=uint64_t(nwg)*kThreads) {
         if(op.opcode==ConvertF32ToF16)reinterpret_cast<uint16_t*>(op.ptr1)[i]=__half_as_ushort(__float2half_rn(a[i]));
-        else reinterpret_cast<float*>(op.ptr2)[i]=op.opcode==ResidualAddF32?a[i]+b[i]:activation_f32(a[i],op.flags)*b[i];
+        else if(op.opcode==ResidualAddF32)reinterpret_cast<float*>(op.ptr2)[i]=a[i]+b[i];
+        else{float g=a[i],u=b[i];if(op.flags&SwigluClamp){g=fminf(g,op.eps);u=fmaxf(-op.eps,fminf(u,op.eps));}
+             reinterpret_cast<float*>(op.ptr2)[i]=activation_f32(g,op.flags)*u;}
     }
 }
 // defined below with the activation producers; shared by quantize_f32, residual_rms_q8 and act_mul_q8
@@ -435,12 +437,19 @@ __device__ void moe_combine(const VjVmOpDesc& op,uint32_t tid) {
 __device__ __forceinline__ void unknown(uint32_t* status,uint32_t tid) { if(tid==0&&status)atomicOr(status,1u); }
 
 // Shared by the attention block (so a GQA / MLA / GDN layer is one launch) and the aux block.
-__device__ void kv_store(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
+__device__ __attribute__((noinline)) void kv_store(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid,uint32_t* status){
 const auto& s=*reinterpret_cast<const KvStoreDesc*>(op.ptr0);
             vegajet::vmmath::KvSlots sl;
             if(s.page_tokens&&s.position/s.page_tokens<s.pages&&
                vegajet::vmmath::kv_slots(s,reinterpret_cast<const unsigned*>(s.page_table)[s.position/s.page_tokens],&sl)){
                 const bool f32=(op.flags&F32KvInput)!=0u;
+                if(op.flags&F32Cache){  // FP32 planes: the indexer's [value | gate] rows
+                    for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<sl.k_width;i+=uint64_t(nwg)*blockDim.x)
+                        reinterpret_cast<float*>(s.k_cache)[sl.k_base+i]=reinterpret_cast<const float*>(s.k)[i];
+                    for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<sl.v_width;i+=uint64_t(nwg)*blockDim.x)
+                        reinterpret_cast<float*>(s.v_cache)[sl.v_base+i]=reinterpret_cast<const float*>(s.v)[i];
+                    return;
+                }
                 for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<sl.k_width;i+=uint64_t(nwg)*blockDim.x)
                     reinterpret_cast<uint16_t*>(s.k_cache)[sl.k_base+i]=f32?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.k)[i])):reinterpret_cast<const uint16_t*>(s.k)[i];
                 for(uint64_t i=uint64_t(wg)*blockDim.x+tid;i<sl.v_width;i+=uint64_t(nwg)*blockDim.x)

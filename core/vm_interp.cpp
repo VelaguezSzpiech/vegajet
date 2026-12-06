@@ -397,6 +397,13 @@ bool paged_kv_store(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     if (!vmm::kv_slots(s, table[logical], &sl))
         return fail(why, "physical page " + std::to_string(table[logical]) + " is outside the " +
                              std::to_string(s.pages) + " mapped pages");
+    if (op.flags & vm::F32Cache) {  // FP32 planes, FP32 rows: a plain copy
+        float* kf = mem.ptr<float>(s.k_cache, sl.k_base + sl.k_width);
+        float* vf = mem.ptr<float>(s.v_cache, sl.v_base + sl.v_width);
+        std::memcpy(kf + sl.k_base, mem.ptr<float>(s.k, sl.k_width), sl.k_width * 4);
+        std::memcpy(vf + sl.v_base, mem.ptr<float>(s.v, sl.v_width), sl.v_width * 4);
+        return true;
+    }
     uint16_t* kc = mem.ptr<uint16_t>(s.k_cache, sl.k_base + sl.k_width);
     uint16_t* vc = mem.ptr<uint16_t>(s.v_cache, sl.v_base + sl.v_width);
     if (op.flags & vm::F32KvInput) {
@@ -482,6 +489,16 @@ bool quantize_f32(Memory& mem, const vm::VjVmOpDesc& op) {
     return true;
 }
 
+// act(a) * b, with SwigluClamp: silu(min(a, eps)) * clamp(b, -eps, eps) (ggml_swiglu_clamp).
+float swiglu_term(float a, float b, const vm::VjVmOpDesc& op) {
+    if (op.flags & vm::SwigluClamp) {
+        const float l = op.eps;
+        a = std::min(a, l);
+        b = std::max(-l, std::min(b, l));
+    }
+    return activation(a, op.flags) * b;
+}
+
 // ResidualAddF32 / ActMulF32 / ConvertF32ToF16 (element_f32): ptr0/ptr1 in, ptr2 out [rows,cols].
 bool element_f32(Memory& mem, const vm::VjVmOpDesc& op) {
     const uint64_t n = uint64_t(op.rows) * op.cols;
@@ -495,7 +512,7 @@ bool element_f32(Memory& mem, const vm::VjVmOpDesc& op) {
     const float* b = mem.ptr<float>(op.ptr1, n);
     float* o = mem.ptr<float>(op.ptr2, n);
     for (uint64_t i = 0; i < n; ++i)
-        o[i] = op.opcode == vm::ResidualAddF32 ? a[i] + b[i] : activation(a[i], op.flags) * b[i];
+        o[i] = op.opcode == vm::ResidualAddF32 ? a[i] + b[i] : swiglu_term(a[i], b[i], op);
     return true;
 }
 
