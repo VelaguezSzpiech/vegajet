@@ -216,11 +216,16 @@ if(NOT VEGAJET_CPU_ONLY)
     # whose invalid-geometry guards reported success. The target name is unchanged because
     # ${VEGAJET_HSACO_DIR}/vj_universal_vm.hsaco is referenced by the VM test runner and lane files.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_universal_vm.hip")
-        # 0 SGPR spills: the LICM build spills 10-16 SGPRs into VGPR lanes in 7 of the 9 block kernels.
+        # -disable-machine-licm is not an optimisation preference here: the LICM build spills SGPRs into VGPR lanes
+        # in 7 of the 9 block kernels, and an SGPR spill steals the lanes the occupancy budget is computed from, so
+        # vj_hsaco_gate refuses it. The twin below (vj_universal_vm_nolicm, same source and flags) is the name the
+        # KFD loader opens.
         vj_add_hsaco(vj_universal_vm   ops/kernels/vj_universal_vm.hip -mllvm -disable-machine-licm)
     else()
         message(WARNING "ops/kernels/vj_universal_vm.hip is missing: the universal VM target cannot be registered")
     endif()
+    # Eq3 differential GDN tree (conv pre-pass / frozen-root verify / deferred commit). -fno-unroll-loops keeps the
+    # three kernels' .text far inside the 32 KB SQC L1I window; the plan is one dense launch of 240 x 256 threads.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_vm_spec_ops.hip")
         vj_add_hsaco(vj_vm_spec_ops     ops/kernels/vj_vm_spec_ops.hip -fno-unroll-loops)
     endif()

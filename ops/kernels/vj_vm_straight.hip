@@ -374,6 +374,7 @@ __device__ __forceinline__ bool hc_norm_q8_240wg(uint64_t hc_va, uint64_t mo_va,
         if (!bar_glc(bar_base, bar_slot, nwg, sense + 8u, status)) return false;
         ss_va = hc.li;
     }
+    if (hc.hc == 0u || hc.hc > 8u) { if (tid == 0u && status) atomicOr(status, 1u); return false; }
     __shared__ float s_inv[8];
     if (tid < hc.hc && tid < 8u) {
         GPtr<const float> sp = as_gptr<const float>(ss_va);
@@ -533,7 +534,7 @@ __device__ __forceinline__ void hc_up_reduce_q8(const HcSiteDesc& hc,
     }
 }
 
-// Proven vj_vm_ar.hpp tile-pipelined AR + FUSED HcPost (or hc==1 residual) + sum-of-squares atomicAdd!
+// Proven vj_vm_ar.hpp tile-pipelined AR + FUSED HcPost (or hc==1 residual) + per-tile sum-of-squares!
 // Deletes post-AR mo HBM2 round-trip, deletes MoE post-AR bar_glc (do_bar=false), and feeds 240-WG hc_norm_q8_240wg!
 static __device__ __forceinline__ bool ar_tile_hcpost_ss(
     uint64_t ar_va, uint32_t epoch_ovr, uint64_t hc_va, uint64_t inj_va, uint64_t ss_out_va,
@@ -1101,6 +1102,7 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
                 GPtr<const float> q = as_gptr<const float>(d->qg_out) + qh * hd;
                 for (uint32_t i = flane; i < hd; i += 64u) sq[i] = ld_f32_glc_pipe(&q[i]) * d->scale;
                 asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+                __builtin_amdgcn_wave_barrier();
                 float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f, mx = -1e30f, l = 0.0f;
                 const float qv0 = active_l ? sq[i4 + 0u] : 0.0f;
                 const float qv1 = active_l ? sq[i4 + 1u] : 0.0f;
@@ -1185,9 +1187,14 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
 static __device__ __forceinline__ bool moe_phase1_phase2_device(
     const MoeStraightDesc* d, uint8_t* s_pool, uint32_t wg, uint32_t nwg, uint32_t tid, uint32_t wave, uint32_t lane,
     uint32_t sense, uint32_t* status, bool run_shared_gu = false) {
+    if (d->top_k == 0u || d->top_k > 32u || d->hc > 4u) {
+        if (tid == 0u && status) atomicOr(status, 1u);
+        return false;
+    }
     const uint32_t cols = d->d, c4n = cols >> 2, nb_d = cols >> 5;
     const uint32_t sub = tid & 31u, hw = tid >> 5;
     const uint32_t rtr_wgs = (d->experts + 1u) >> 1;  // 2 rows/WG -> 128 WGs for 256 experts (ZERO 2x tail!)
+    const uint32_t rtr_active = (rtr_wgs < nwg) ? rtr_wgs : nwg;
     const uint32_t shg_wg = rtr_wgs;
     const uint32_t sh_tiles = (run_shared_gu && d->sh_ff > 0u) ? (d->sh_ff >> 3) : 0u;
     const uint32_t sh_wg0 = rtr_wgs + (d->shg_w ? 1u : 0u);
@@ -1204,7 +1211,7 @@ static __device__ __forceinline__ bool moe_phase1_phase2_device(
             GPtr<const float> rb = d->rtr_b ? as_gptr<const float>(d->rtr_b) : nullptr;
             GPtr<float> lg = as_gptr<float>(d->rtr_lg);
             const uint32_t half_w = wave >> 1, local_t = tid & 127u;
-            for (uint32_t r_base = wg * 2u; r_base < d->experts; r_base += rtr_wgs * 2u) {
+            for (uint32_t r_base = wg * 2u; r_base < d->experts; r_base += rtr_active * 2u) {
                 const uint32_t r = r_base + half_w;
                 float a = 0.0f;
                 if (r < d->experts) {

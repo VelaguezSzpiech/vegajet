@@ -19,6 +19,8 @@
 #include "core/vm_weight_upload.hpp"
 #include "ops/kernels/vj_vm_engram.hpp"
 #include "ops/kernels/vj_vm_straight_desc.hpp"
+// Eq3 GDN tree launch plan / FP32 tape contract, shared verbatim with ops/kernels/vj_vm_spec_ops.hip.
+#include "ops/kernels/vj_vm_spec_ops_ref.hpp"
 #include "ops/universal_support.hpp"
 
 #include <fcntl.h>
@@ -38,6 +40,10 @@ namespace vegajet::vmengine {
 namespace {
 
 constexpr uint64_t kAlign = 256;
+// Eq3 GDN tree candidate width: the tape, the plan's record stride and pa[] are sized for it, while the kernels
+// themselves are dimension-generic (up to vm::kMaxTreeTokens). 8 covers the draft widths the spec cascade submits
+// and keeps the per-layer scratch at a few hundred KiB.
+constexpr uint32_t kEq3TreeNodes = 8u;
 
 bool is_gemv(uint32_t op) { return vmplan::is_gemv_op(op); }
 
@@ -91,11 +97,22 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
     if (std::getenv("VJ_VM_OP_PROFILE")) e->opt_.cache_policy |= 0x80000000u;
     if (const char* fd = std::getenv("VEGAJET_FAST_DOT8"); fd && std::strcmp(fd, "1") == 0)
         e->opt_.cache_policy |= 0x40000000u;
+    // Eq3 GDN tree wiring. Off by default: with the toggle unset or != "1" no tree scratch is allocated and the
+    // GDN ops keep the sequential/batched kernels, so the default runtime path is unchanged.
+    if (const char* eq3 = std::getenv("VEGAJET_EQ3_GDN_TREE")) e->eq3_gdn_ = std::strcmp(eq3, "1") == 0;
     if (const char* dep = std::getenv("VEGAJET_DEP_RATIO")) {
         const double r = std::max(0.0, std::min(0.99, std::atof(dep)));
         e->opt_.cache_policy |= (static_cast<uint32_t>(std::lround(r * 255.0)) & 0xffu) << 16;
     }
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
+    if (e->opt_.tp > 1 && e->plan_.replicate_mixer) {
+        std::fprintf(stderr,
+                     "[vegajet] WARNING: TP=%u running with replicated token mixer (KV/GDN state & mixer weights "
+                     "triplicated across ranks; %s).\n",
+                     e->opt_.tp,
+                     std::getenv("VEGAJET_REPLICATE_MIXER") ? "VEGAJET_REPLICATE_MIXER=1"
+                                                            : "head/group geometry not evenly shardable");
+    }
     e->plan_hc_ = ex.description().dims.hc_streams;
     e->spec_plan_ = e->opt_.spec_plan;
     if (!e->plan_.complete()) return fail("the token plan has unimplemented capabilities: " + e->plan_.summary());
@@ -937,6 +954,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         };
         struct LayerState {
             uint64_t k = 0, v = 0, pages = 0, latent = 0, rot = 0, gstate = 0, conv = 0, rollback = 0;
+            // Eq3 GDN tree scratch: the FP32 commit tape, its 72 B VjGdnTreePlan, the 40 B VjVmTreeDesc and
+            // pa[8]. Allocated only under VEGAJET_EQ3_GDN_TREE=1.
+            uint64_t tree_tape = 0, tree_plan = 0, tree_desc = 0, tree_pa = 0;
+            uint64_t tree_conv = 0, tree_rec = 0;  // tree-owned normalised rows / per-node raw outputs
             uint64_t raw = 0, keys = 0, scores = 0, sel = 0;
             uint64_t ple_hist = 0, ple_norms = 0;  // PLE layer: conv history, [ple_norm_key | ple_norm_query] FP32
             uint32_t ple_k = 0;                    // PLE conv kernel width
@@ -1008,6 +1029,27 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     ok = (q.gstate = state_buf(p + "gdn_state", st, true)) &&
                          (q.conv = state_buf(p + "gdn_conv_ring", uint64_t(q.ch) * std::max(D.conv_kernel, 2u) * 4, true)) &&
                          (q.rollback = state_buf(p + "gdn_rollback_x16", st * 16, false));  // scratch ring, no zero-upload on reset
+                    // Eq3 GDN tree scratch (VEGAJET_EQ3_GDN_TREE=1): the FP32 commit tape for the 8 candidate nodes plus
+                    // the plan / descriptor / parent array the verify reads. Every size comes from the shared
+                    // contract header, so host and code object cannot drift apart. Names avoid "gdn" on purpose:
+                    // state_buf() files any "gdn*" region of a per-sequence buffer into the rollback list, and none
+                    // of this is rolled back (the tape is verify evidence, not state). Nothing here is written yet.
+                    if (ok && eq3_gdn_) {
+                        const uint64_t tape_b =
+                            vmspec::tape_floats(q.nv, kEq3TreeNodes, D.gdn_k_dim, D.gdn_v_dim) * 4;
+                        ok = (q.tree_tape = state_buf("eq3_tree_tape", tape_b, false)) != 0 &&
+                             (q.tree_plan = state_buf("eq3_tree_plan", sizeof(vmspec::VjGdnTreePlan), false)) != 0 &&
+                             (q.tree_desc = state_buf("eq3_tree_desc", sizeof(vm::VjVmTreeDesc), false)) != 0 &&
+                             (q.tree_pa = state_buf("eq3_tree_pa", kEq3TreeNodes * sizeof(int32_t), false)) != 0 &&
+                             // The tree owns its own planes: the chain's conv rows are raw (the sequential delta
+                             // normalises q/k inside its row step) and nothing may overwrite them, so the norm pass
+                             // seeds these from the chain's rows instead of editing them in place.
+                             (q.tree_conv = state_buf("eq3_tree_conv",
+                                                      uint64_t(kEq3TreeNodes + 1u) * q.ch * 4u, false)) != 0 &&
+                             (q.tree_rec = state_buf("eq3_tree_rec",
+                                                     uint64_t(kEq3TreeNodes + 1u) * q.nv * D.gdn_v_dim * 4u,
+                                                     false)) != 0;
+                    }
                     break;
                 }
             }
@@ -1265,6 +1307,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     ad.n = tp;
                     ad.rows = m.d_model;
                     ad.tile_rows = 256;
+                    ad.epoch = 1;
+                    ad.reserved[1] = static_cast<uint32_t>(m.d_model);  // uniform RX bank stride across narrower ARs
                     if (opt_.cache_policy & 0x40000000u) ad.reserved[0] |= vmar::kArFlagFp16Wire;
                     d.aux0 = static_cast<uint32_t>(ars.size());  // patched to a VA below
                     ars.push_back(ad);
@@ -1891,6 +1935,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         d.ptr3 = 0;
                         d.eps = 1.0f;
                     }
+                    if (d.cols > 512u)
+                        return fail("layer " + std::to_string(l.layer) + ": " + role + " experts " +
+                                    std::to_string(d.cols) + " > 512 router limit");
                 } else if (o.op == vm::MoeExpertCombine) {
                     d.ptr0 = R(0);
                     d.ptr1 = o.reads.size() > 2 ? R(2) : 0;  // the shared expert's output, added by the combine
@@ -2046,6 +2093,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             // Surgical L1D coherency pass: because vmflow::allocate() assigns disjoint 256-B-aligned offsets to every
             // value within the same launch, only phases that perform in-place / previously-read writes (or unannotated
             // launches) need buffer_wbinvl1 (bit 31 of GridBarrier::aux0). All other intra-launch barriers keep L1D warm.
+            // VJ_VM_FORCE_FLUSH_L1=1: treat EVERY grid barrier as needing buffer_wbinvl1. Diagnostic for the case
+            // where a workgroup reads a line another workgroup wrote without an invalidation between them: which
+            // CU a WG lands on is a scheduling decision, so such a read is right or wrong per run, and the token
+            // only flips where the top-2 gap is small.
+            // Diagnostic only, default OFF: forcing the invalidation on all 941 barriers moved one process to
+            // 3/4 but three cold processes gave 1/4, 3/4, 2/4 against 1/4, 2/4, 1/4 without it -- indistinguishable,
+            // so it is not a fix and must not ship as a default.
+            const bool force_flush_l1 = std::getenv("VJ_VM_FORCE_FLUSH_L1") != nullptr;
             std::map<std::pair<size_t, size_t>, const vmflow::OpFlow*> op_map;
             for (const auto& of : flow.ops) op_map[{of.launch, of.index}] = &of;
             for (size_t li = 0; li < plan_.launches.size() && li < range.size(); ++li) {
@@ -2054,10 +2109,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 bool launch_annotated = true;
                 for (size_t k = 0; k < l.ops.size(); ++k)
                     if (l.ops[k] != vm::GridBarrier && !op_map.count({li, k})) { launch_annotated = false; break; }
-                if (!launch_annotated) {
+                if (!launch_annotated || force_flush_l1) {
                     for (size_t k = 0; k < l.ops.size(); ++k)
                         if (l.ops[k] == vm::GridBarrier) prog[base + k].aux0 |= 0x80000000u;
-                    continue;
+                    if (!launch_annotated) continue;
                 }
                 std::vector<std::pair<uint64_t, uint64_t>> seen_read_ranges;
                 bool phase_flush = false;
@@ -2251,6 +2306,67 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_moe_straight", &s.straight_k.moe);
             try_k("vj_vm_moe_tp_straight", &s.straight_k.moe_tp);
             try_k("vj_vm_head_straight", &s.straight_k.head);
+            // Eq3 GDN tree pair from vj_vm_spec_ops.hsaco. Resolved unconditionally (a missing code object just
+            // leaves them 0, which is what the dispatch arm tests) so the launch decision never depends on the
+            // order the optional modules happened to load in.
+            try_k("vj_gdn_tree_norm_kernel", &s.batch_k.gdn_tree_norm);
+            try_k("vj_gdn_tree_conv_kernel", &s.batch_k.gdn_tree_conv);
+            try_k("vj_gdn_tree_verify_kernel", &s.batch_k.gdn_tree_verify);
+            try_k("vj_gdn_tree_commit_kernel", &s.batch_k.gdn_tree_commit);
+            // Eq3 GDN tree plans (VEGAJET_EQ3_GDN_TREE=1): publish the per-layer parent array, descriptor and launch plan
+            // so the dispatch arm below has real device pointers. Publishing is not launching -- `launchable` is
+            // derived from the plan's own completeness, and this increment cannot complete it (see below).
+            if (eq3_gdn_) {
+                for (const auto& op : s.prog_host) {
+                    if (op.opcode != vm::GdnDelta) continue;
+                    vm::GdnDesc gd{};
+                    const uint64_t soff = op.ptr0 - s.side_va;
+                    if (soff + sizeof gd > s.side_host.size()) continue;  // side plane is host-mirrored
+                    std::memcpy(&gd, s.side_host.data() + soff, sizeof gd);
+                    // The GdnDesc state VA is the layer's handle: setup is the only place that knows both it and
+                    // the layer's tree scratch, so the dispatch loop can look the pair up from the op alone.
+                    const LayerState* ls = nullptr;
+                    for (const auto& l : lst)
+                        if (l.tree_plan && l.gstate == gd.state) { ls = &l; break; }
+                    if (!ls) continue;
+                    vm::VjVmTreeDesc td{};
+                    td.tree_pa_ptr = ls->tree_pa;
+                    td.gdn_tape_ptr = ls->tree_tape;
+                    td.batch_tokens = kEq3TreeNodes;  // must equal VjVmLaunchDesc::batch_tokens at launch time
+                    td.split_k_parts = 1;             // no Split-K: the tree verify reduces in one pass
+                    td.row_global_offset = 0;         // set per TP rank once the tree path is the one that runs
+                    td.commit_node_a = 0;             // reject everything, write nothing
+                    td.commit_mode = 0;               // Mode B (tape replay); inert while commit_node_a == 0
+                    td.reserved = 0;
+                    vmspec::VjGdnTreePlan plan{};
+                    plan.gdn = op.ptr0;      // the live GdnDesc, patched per token in place
+                    plan.tree = ls->tree_desc;
+                    plan.ring_in = ls->conv;  // the frozen pre-history C_0, read-only while commit_node_a == 0
+                    plan.conv_dim = ls->ch;   // 2*nk*dk + nv*dv, this rank's [q | k | v] channels
+                    plan.conv_k = D.conv_kernel;
+                    plan.conv_tree = ls->tree_conv;  // normalised rows the tree kernels read and write
+                    plan.rec_out = ls->tree_rec;     // per-node raw outputs the verifier scores
+                    plan.stride_in = ls->ch;         // the chain's conv / raw rows are conv_dim apart (batch_ops mode 4)
+                    plan.ring_in = ls->conv;         // C_0, conv-dim major [conv_dim][K-1]: read-only before commit
+                    plan.ring_out = 0;               // leave the chain's ring untouched
+                    plan.node_bias = -1;             // node m is candidate token m-1 (node 0 is the frozen root)
+                    plan.flags = 0;
+                    // The launch needs every plane the verify actually reads plus the descriptor pair. conv_w and
+                    // raw_in stay 0: they belong to the tree conv pre-pass, and the engine's chain topology feeds
+                    // the verify from the chain's own conv rows through the normalisation pass instead.
+                    s.eq3_tree[gd.state].plan_va = ls->tree_plan;
+                    s.eq3_tree[gd.state].launchable = ls->tree_conv && ls->tree_rec && ls->tree_tape && ls->tree_pa &&
+                                                      gd.conv && gd.alpha && gd.beta && gd.state;
+                    // Every node attaches to the frozen root S_0 (pa[m] == 0): the only tree the verify can be
+                    // handed before the parent chain is built.
+                    int32_t pa0[kEq3TreeNodes] = {};
+                    std::string tw;
+                    if (!be_->upload(rank, ls->tree_pa, pa0, sizeof pa0, &tw) ||
+                        !be_->upload(rank, ls->tree_desc, &td, sizeof td, &tw) ||
+                        !be_->upload(rank, ls->tree_plan, &plan, sizeof plan, &tw))
+                        return fail("layer state: eq3 gdn tree: " + tw);
+                }
+            }
             // Determine body op range (exclude final head launch where layer < 0) and batch eligibility.
             uint32_t body_end = static_cast<uint32_t>(s.prog_host.size());
             if (!plan_.launches.empty() && plan_.launches.back().layer < 0 && range.size() == plan_.launches.size())
@@ -2507,8 +2623,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 const uint64_t sbar_bytes = std::max<uint64_t>(uint64_t(plan_.launches.size()) * 10ull * kBarrierSlotBytes, kAlign);
                 const uint64_t sbar_va = a.alloc(sbar_bytes, kAlign, kfd::Tier::HOT);
                 if (sbar_va) s.seq_regions.push_back({sbar_va, sbar_bytes});
-                const uint64_t moe_tmp_va = a.alloc(16384ull, kAlign, kfd::Tier::HOT);
-                if (moe_tmp_va) s.seq_regions.push_back({moe_tmp_va, 16384ull});
+                // 24576 B = three non-overlapping 8 KiB scratch slices for one MoE launch: the Sub4 activation
+                // (efq), its per-block scales (efs) and the FFN output (fo).
+                const uint64_t moe_tmp_va = a.alloc(24576ull, kAlign, kfd::Tier::HOT);
+                if (moe_tmp_va) s.seq_regions.push_back({moe_tmp_va, 24576ull});
                 const uint64_t hc_ss_va = a.alloc(256ull, kAlign, kfd::Tier::HOT);
                 if (hc_ss_va) s.seq_regions.push_back({hc_ss_va, 256ull});
                 bool prev_wrote_hc_ss = false;
@@ -2526,9 +2644,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 uint32_t matched = 0, attn_total = 0, attn_matched = 0, ar_matched = 0;
                 const bool subprof = (std::getenv("VJ_VM_SUBPROF") != nullptr && s.batch_toks_va != 0);
                 bool prof_gdn_set = false, prof_gqa_set = false, prof_moe_set = false;
-                const auto ar_index_of = [&](uint64_t ar_va) -> uint32_t {
-                    if (!ar_va || !s.ar_va || ar_va < s.ar_va) return 0u;
-                    return static_cast<uint32_t>((ar_va - s.ar_va) / sizeof(vmar::ArTileDesc));
+                const auto ar_index_of = [&](uint64_t ar_va, bool* valid) -> uint32_t {
+                    if (!ar_va) return 0u;
+                    if (!s.ar_va || ar_va < s.ar_va) { if (valid) *valid = false; return 0u; }
+                    const uint64_t diff = ar_va - s.ar_va;
+                    if ((diff % sizeof(vmar::ArTileDesc)) != 0 ||
+                        (diff / sizeof(vmar::ArTileDesc)) >= s.ar_host.size()) {
+                        if (valid) *valid = false;
+                        return 0u;
+                    }
+                    return static_cast<uint32_t>(diff / sizeof(vmar::ArTileDesc));
                 };
                 const auto append_desc = [&](const void* ptr, size_t sz) -> uint64_t {
                     while (dblob.size() % 16 != 0) dblob.push_back(0);
@@ -2565,7 +2690,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     out.hc = n0.rows;
                     out.d = n0.cols;
                     out.hc_rank = g1.rows > n0.rows ? (g1.rows - n0.rows) : 0u;
-                    if (out.hc_rank == 0 || out.hc_rank > 512u || (out.hc_rank & 31u) != 0u) return false;
+                    if (out.hc == 0 || out.hc > 4u || out.hc_rank == 0 || out.hc_rank > 512u || (out.hc_rank & 31u) != 0u)
+                        return false;
                     if (red_f32) *red_f32 = r4.ptr2;
                     if (red_q8) *red_q8 = r4.ptr3;
                     if (red_sc) *red_sc = r4.ptr4;
@@ -2636,12 +2762,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             gd.silu_gate = (ops[idx + 4].flags & vm::SiluGate) ? 1u : 0u;
                             gd.out_w = ops[idx + 5].ptr0; gd.out_s = ops[idx + 5].ptr1; gd.mo = ops[idx + 5].ptr4;
                             idx += 6;
+                            bool ar_ok = true;
                             if (idx < ops.size() && ops[idx].opcode == vm::ArTile) {
                                 gd.ar_desc = ops[idx].ptr0;
-                                gd.ar_idx = ar_index_of(gd.ar_desc);
+                                gd.ar_idx = ar_index_of(gd.ar_desc, &ar_ok);
                                 ++idx;
                             }
-                            if (idx < ops.size() && ops[idx].opcode == vm::HcPost) {
+                            if (ar_ok && idx < ops.size() && ops[idx].opcode == vm::HcPost) {
                                 ++idx;
                                 if (parse_hc(ops, idx, gd.hc_ffn, nullptr, nullptr, &gd.fcur, &gd.fcq, &gd.fcs) &&
                                     idx == ops.size() && gd.dk <= 128u && gd.nk > 0u &&
@@ -2703,12 +2830,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             qa.oq = ops[idx + 7].ptr3; qa.os = ops[idx + 7].ptr4;
                             qa.o_w = ops[idx + 8].ptr0; qa.o_s = ops[idx + 8].ptr1; qa.mo = ops[idx + 8].ptr4;
                             idx += 9;
+                            bool ar_ok = true;
                             if (idx < ops.size() && ops[idx].opcode == vm::ArTile) {
                                 qa.ar_desc = ops[idx].ptr0;
-                                qa.ar_idx = ar_index_of(qa.ar_desc);
+                                qa.ar_idx = ar_index_of(qa.ar_desc, &ar_ok);
                                 ++idx;
                             }
-                            if (idx < ops.size() && ops[idx].opcode == vm::HcPost) {
+                            if (ar_ok && idx < ops.size() && ops[idx].opcode == vm::HcPost) {
                                 ++idx;
                                 if (parse_hc(ops, idx, qa.hc_ffn, nullptr, nullptr, &qa.fcur, &qa.fcq, &qa.fcs) &&
                                     idx == ops.size() && qa.head_dim <= 256u && qa.page_tokens > 0u &&
@@ -2798,8 +2926,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             } else if (op.opcode == vm::MoeExpertCombine) {
                                 md.fo = op.ptr3;
                             } else if (op.opcode == vm::ArTile) {
+                                bool ar_ok = true;
                                 md.ar_desc = op.ptr0;
-                                md.ar_idx = ar_index_of(md.ar_desc);
+                                md.ar_idx = ar_index_of(md.ar_desc, &ar_ok);
+                                if (!ar_ok) { unsupported = true; break; }
                             } else if (op.opcode == vm::HcPost) {
                                 md.hc_buf = op.ptr0;
                                 md.hc = op.rows;
@@ -2809,8 +2939,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                 unsupported = true; break;
                             }
                         }
+                        if (moe_tmp_va && md.ar_desc == 0ull) md.fo = moe_tmp_va + 16384ull;
                         if (!unsupported && has_rtr && has_topk && has_eg && has_eu && has_ed &&
-                            md.top_k > 0u && md.top_k <= 64u &&
+                            md.top_k > 0u && md.top_k <= 32u && md.hc <= 4u &&
                             md.efq && md.efs && md.eq && md.es && md.fo && md.d <= 2048u && md.experts <= 512u) {
                             if (subprof && !prof_moe_set) {
                                 md.prof_va = s.batch_toks_va + 256ull;
@@ -4219,6 +4350,7 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
                 bar_host[ai].rows = s.ar_host[ai].rows * M;
                 bar_host[ai].tile_rows = 2048;
                 bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
+                bar_host[ai].reserved[1] = bar_host[ai].rows;
             }
             if (!be_->upload(r.ranks[t], s.batch_ar_va, bar_host.data(), bar_host.size() * sizeof(vmar::ArTileDesc), why))
                 return false;
@@ -4344,6 +4476,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             const uint32_t min_tr = (bar_host[ai].rows + 63u) / 64u;
             bar_host[ai].tile_rows = std::max<uint32_t>(2048u, (min_tr + 255u) & ~255u);
             bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
+            bar_host[ai].reserved[1] = bar_host[ai].rows;
         }
         if (!bar_host.empty() &&
             !be_->upload(r.ranks[t], s.batch_ar_va, bar_host.data(), bar_host.size() * sizeof(vmar::ArTileDesc), why))
@@ -4387,7 +4520,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             } else if (op.opcode == vm::GemvQ8Dp4a) {
                 if (op.flags & vm::ExpertIndexed) {
                     const auto& e = s.expert_descs_host.at(op.ptr3);
-                    const bool use_lds = (M >= 8u && e.experts > 0u && (op.cols & 31u) == 0u && bk.grouped_moe_q8_lds);
+                    const bool use_lds = (M >= 8u && M <= 512u && e.experts > 0u && (op.cols & 31u) == 0u && bk.grouped_moe_q8_lds);
                     const bool dedup = use_lds || (M >= 16u && e.experts > 0u);
                     bd.kernel_object = use_lds ? bk.grouped_moe_q8_lds : bk.moe_q8;
                     bd.grid_x = (use_lds ? ((op.rows + 63u) / 64u) : ((op.rows + 7u) / 8u)) * 256u;
@@ -4426,7 +4559,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 const uint32_t xd_mul = (act4 && (op.flags & vm::Sub4Activation)) ? 2u : 1u;
                 if (op.flags & vm::ExpertIndexed) {
                     const auto& e = s.expert_descs_host.at(op.ptr3);
-                    const bool use_lds = (act4 && M >= 8u && e.experts > 0u && (op.cols & 31u) == 0u && bk.grouped_moe_q4_lds);
+                    const bool use_lds = (act4 && M >= 8u && M <= 512u && e.experts > 0u && (op.cols & 31u) == 0u && bk.grouped_moe_q4_lds);
                     if (use_lds) {
                         bd.kernel_object = bk.grouped_moe_q4_lds;
                         bd.grid_x = ((op.rows + 63u) / 64u) * 256u;
@@ -4719,24 +4852,53 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 const uint64_t off = op.ptr0 - s.side_va;
                 vm::GdnDesc gd{};
                 std::memcpy(&gd, s.side_host.data() + off, sizeof gd);
-                bd.kernel_object = bk.batch_gdn;
-                bd.grid_x = ((gd.nv * gd.dv + 3u) / 4u) * 256u;
-                ap.push(bva_of(s, gd.conv));
-                ap.push(bva_of(s, gd.alpha, bm.sub_off_bytes));
-                ap.push(bva_of(s, gd.beta));
-                ap.push(gd.dt_bias);
-                ap.push(gd.a);
-                ap.push(gd.state);
-                ap.push(snap_va_of(gd.state));
-                ap.push(bva_of(s, gd.out));
-                ap.push(M);
-                ap.push(gd.nk);
-                ap.push(gd.nv);
-                ap.push(gd.dk);
-                ap.push(gd.dv);
-                ap.push(2u * gd.nk * gd.dk + gd.nv * gd.dv);
-                ap.push(bm.stride_elems ? bm.stride_elems : gd.nv);
-                ap.push(gd.eps);
+                const auto eq3 = s.eq3_tree.find(gd.state);
+                if (eq3 != s.eq3_tree.end() && eq3->second.launchable && bk.gdn_tree_verify) {
+                    // Eq3 frozen-root differential verify: one plan, one fixed 240 x 256 launch that streams S_0
+                    // once and leaves it untouched, writing only the FP32 tape. commit_node_a stays 0, so the
+                    // commit half of the pair never runs and S_0 / C_0 keep the sequential path's values.
+                    bd.kernel_object = bk.gdn_tree_verify;
+                    bd.grid_x = vmspec::kWgs * vmspec::kThreads;
+                    ap.push(eq3->second.plan_va);
+                } else {
+                    // Eq3 (VEGAJET_EQ3_GDN_TREE=1): the tree's normalise pass and frozen-root verify run BEFORE
+                    // the chain's delta, so both see S_0 as the layer entered it. They write only tree-owned
+                    // planes -- conv_tree, the FP32 tape and rec_out -- never state, the chain's conv rows, C_0
+                    // or gd.out, so this pair cannot move a single token. It is a measurement path, not a lever:
+                    // it costs two dispatches per GDN layer, and the dispatch it could ever save is the rollback.
+                    if (eq3 != s.eq3_tree.end() && eq3->second.launchable) {
+                        for (const uint64_t ko : {bk.gdn_tree_norm, bk.gdn_tree_verify}) {
+                            if (!ko) continue;
+                            BatchDispatch tb{};
+                            tb.barrier = bd.barrier;
+                            tb.kernel_object = ko;
+                            tb.grid_x = vmspec::kWgs * vmspec::kThreads;
+                            tb.grid_y = 1;
+                            ArgPack tap{tb.kernarg, 0};
+                            tap.push(eq3->second.plan_va);
+                            tb.kernarg_bytes = tap.off;
+                            ds.push_back(tb);
+                        }
+                    }
+                    bd.kernel_object = bk.batch_gdn;
+                    bd.grid_x = ((gd.nv * gd.dv + 3u) / 4u) * 256u;
+                    ap.push(bva_of(s, gd.conv));
+                    ap.push(bva_of(s, gd.alpha, bm.sub_off_bytes));
+                    ap.push(bva_of(s, gd.beta));
+                    ap.push(gd.dt_bias);
+                    ap.push(gd.a);
+                    ap.push(gd.state);
+                    ap.push(snap_va_of(gd.state));
+                    ap.push(bva_of(s, gd.out));
+                    ap.push(M);
+                    ap.push(gd.nk);
+                    ap.push(gd.nv);
+                    ap.push(gd.dk);
+                    ap.push(gd.dv);
+                    ap.push(2u * gd.nk * gd.dk + gd.nv * gd.dv);
+                    ap.push(bm.stride_elems ? bm.stride_elems : gd.nv);
+                    ap.push(gd.eps);
+                }
             } else if (op.opcode == vm::PleGate) {
                 bd.kernel_object = bk.ple_gate;
                 bd.grid_x = M * op.rows * 256u;
@@ -5753,7 +5915,13 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
     // engines never dispatch them). Exactly one variant is loaded -- the twins define the same symbols: the
     // -disable-machine-licm build, the only one with 0 SGPR spills (the LICM build spills 2-4 SGPRs to VGPR lanes
     // in 7 of 9 kernels, which the runtime's zero-spill preflight refuses).
-    const std::string vm_obj = kfd::resolve_hsaco_dir(hsaco_dir) + "/vj_universal_vm_nolicm.hsaco";
+    const std::string resolved_dir = kfd::resolve_hsaco_dir(hsaco_dir);
+    std::string vm_obj = resolved_dir + "/vj_universal_vm_nolicm.hsaco";
+    if (std::FILE* vf = std::fopen(vm_obj.c_str(), "rb")) {
+        std::fclose(vf);
+    } else {
+        vm_obj = resolved_dir + "/vj_universal_vm.hsaco";
+    }
     if (!b->dev_.load_code_object(vm_obj, &e)) return fail("loading " + vm_obj + ": " + e);
     // routed IQ experts (Kernel::MoeIq): their per-type kernels are a second gated object, loaded when built
     const std::string iq_obj = kfd::resolve_hsaco_dir(hsaco_dir) + "/vj_vm_moe_iq.hsaco";

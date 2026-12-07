@@ -122,12 +122,16 @@ VJ_AR_HD void ar_pause() {
 // can be at most one AllReduce ahead of a peer (it needs that peer's flag to finish the next one), so the bank it
 // pushes into is never the one the peer is still reducing, and a flag already advanced by one still satisfies the
 // waiter instead of being missed.
-VJ_AR_HD uint64_t ar_bank(const ArTileDesc& d) { return static_cast<uint64_t>(d.epoch & 1u) * d.n * d.rows; }
+VJ_AR_HD uint32_t ar_row_stride(const ArTileDesc& d) { return d.reserved[1] > d.rows ? d.reserved[1] : d.rows; }
+VJ_AR_HD uint64_t ar_bank(const ArTileDesc& d) {
+    return static_cast<uint64_t>(d.epoch & 1u) * d.n * ar_row_stride(d);
+}
 VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint32_t step) {
     const float* part = reinterpret_cast<const float*>(d.partial);
     const uint32_t r0 = t * d.tile_rows, r1 = r0 + d.tile_rows < d.rows ? r0 + d.tile_rows : d.rows;
-    if ((d.reserved[0] & kArFlagFp16Wire) && ((r0 & 7u) == 0u) && ((r1 & 7u) == 0u) && ((d.rows & 7u) == 0u)) {
-        const uint32_t pairs_row = d.rows >> 1;
+    const uint32_t row_stride = ar_row_stride(d);
+    if ((d.reserved[0] & kArFlagFp16Wire) && ((r0 & 7u) == 0u) && ((r1 & 7u) == 0u) && ((row_stride & 7u) == 0u)) {
+        const uint32_t pairs_row = row_stride >> 1;
         const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
         for (uint32_t c = 0; c < d.n; ++c) {
             uint32_t* dst = reinterpret_cast<uint32_t*>(d.peer_rx[c]) + bank_p + static_cast<uint64_t>(d.me) * pairs_row;
@@ -165,7 +169,7 @@ VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint
     const bool aligned = ((r0 & 3u) == 0u) && ((d.rows & 3u) == 0u) && ((d.partial & 15u) == 0u);
 #endif
     for (uint32_t c = 0; c < d.n; ++c) {
-        float* dst = reinterpret_cast<float*>(d.peer_rx[c]) + ar_bank(d) + static_cast<uint64_t>(d.me) * d.rows;
+        float* dst = reinterpret_cast<float*>(d.peer_rx[c]) + ar_bank(d) + static_cast<uint64_t>(d.me) * row_stride;
 #if defined(__HIP_DEVICE_COMPILE__)
         if (aligned && (reinterpret_cast<uint64_t>(dst) & 15u) == 0u) {
             const float4* p4 = reinterpret_cast<const float4*>(part + r0);
@@ -190,6 +194,7 @@ VJ_AR_HD void ar_post_flags(const ArTileDesc& d, uint32_t t) {
 // Leader only: bounded wait for every card's flag of tile t. false = timed out (a peer never arrived).
 // Uses s_memrealtime() (2.0 s at 100 MHz) on gfx906 so timeouts are clock-rate independent.
 VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
+    if (d.epoch == 0u) return false;
     const uint32_t tiles = ar_tiles(d);
     for (uint32_t c = 0; c < d.n; ++c) {
         const uint32_t* f = reinterpret_cast<const uint32_t*>(d.flag) + static_cast<uint64_t>(c) * tiles + t;
@@ -213,8 +218,9 @@ VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
 }
 // Element r of the reduced tile, summed in card order.
 VJ_AR_HD float ar_reduce_elem(const ArTileDesc& d, uint32_t r) {
-    if ((d.reserved[0] & kArFlagFp16Wire) && ((d.rows & 1u) == 0u)) {
-        const uint32_t pairs_row = d.rows >> 1;
+    const uint32_t row_stride = ar_row_stride(d);
+    if ((d.reserved[0] & kArFlagFp16Wire) && ((row_stride & 1u) == 0u)) {
+        const uint32_t pairs_row = row_stride >> 1;
         const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
         const uint32_t* rx = reinterpret_cast<const uint32_t*>(d.rx) + bank_p;
         const uint32_t p = r >> 1, sh = (r & 1u) << 4;
@@ -225,7 +231,7 @@ VJ_AR_HD float ar_reduce_elem(const ArTileDesc& d, uint32_t r) {
     }
     const float* rx = reinterpret_cast<const float*>(d.rx) + ar_bank(d);
     float s = 0.0f;
-    for (uint32_t c = 0; c < d.n; ++c) s += ar_load_rx(rx + static_cast<uint64_t>(c) * d.rows + r);
+    for (uint32_t c = 0; c < d.n; ++c) s += ar_load_rx(rx + static_cast<uint64_t>(c) * row_stride + r);
     return s;
 }
 
@@ -233,9 +239,10 @@ VJ_AR_HD float ar_reduce_elem(const ArTileDesc& d, uint32_t r) {
 VJ_AR_HD void ar_reduce_tile(const ArTileDesc& d, uint32_t t, uint32_t tid, uint32_t threads) {
     const uint32_t r0 = t * d.tile_rows;
     const uint32_t r1 = (r0 + d.tile_rows < d.rows) ? (r0 + d.tile_rows) : d.rows;
+    const uint32_t row_stride = ar_row_stride(d);
     float* out = reinterpret_cast<float*>(d.out);
-    if ((d.reserved[0] & kArFlagFp16Wire) && ((r0 & 1u) == 0u) && ((r1 & 1u) == 0u) && ((d.rows & 1u) == 0u)) {
-        const uint32_t pairs_row = d.rows >> 1;
+    if ((d.reserved[0] & kArFlagFp16Wire) && ((r0 & 1u) == 0u) && ((r1 & 1u) == 0u) && ((row_stride & 1u) == 0u)) {
+        const uint32_t pairs_row = row_stride >> 1;
         const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
         const uint32_t* rx = reinterpret_cast<const uint32_t*>(d.rx) + bank_p;
         const uint32_t p0 = r0 >> 1, p1 = r1 >> 1;

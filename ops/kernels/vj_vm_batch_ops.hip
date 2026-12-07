@@ -942,7 +942,7 @@ void vj_vm_grouped_moe_q8_lds_kernel(const int8_t* __restrict__ w_base,
     const uint32_t tid = threadIdx.x;
     const uint32_t n0 = blockIdx.x * 64u;
     const uint32_t eid = blockIdx.y;
-    if (n0 >= rows || eid >= n_experts || cols == 0u) return;
+    if (n0 >= rows || eid >= n_experts || cols == 0u || M > 512u) return;
 
     __shared__ uint32_t s_mk[512];
     __shared__ uint32_t s_cnt;
@@ -1130,7 +1130,7 @@ void vj_vm_grouped_moe_q4_lds_kernel(const uint32_t* __restrict__ w_base,
     const uint32_t tid = threadIdx.x;
     const uint32_t n0 = blockIdx.x * 64u;
     const uint32_t eid = blockIdx.y;
-    if (n0 >= rows || eid >= n_experts || cols == 0u) return;
+    if (n0 >= rows || eid >= n_experts || cols == 0u || M > 512u) return;
 
     __shared__ uint32_t s_mk[512];
     __shared__ uint32_t s_cnt;

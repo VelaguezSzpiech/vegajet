@@ -155,9 +155,25 @@ bool allocate(Flow& f, const std::function<uint64_t(const std::string&, int32_t)
     std::vector<const Value*> placed;
     uint64_t top = 0;
     for (Value* v : order) {
-        std::vector<std::pair<uint64_t, uint64_t>> busy;  // byte ranges of live-overlapping placed values
-        for (const Value* p : placed)
-            if (!(p->last < v->def || v->last < p->def)) busy.push_back({p->offset, p->offset + p->bytes});
+        std::vector<std::pair<uint64_t, uint64_t>> busy;  // byte ranges of placed values v may not reuse
+        for (const Value* p : placed) {
+            // Two values of ONE launch never share bytes, even when their phases do not overlap. A launch the
+            // engine collapses into a straight super-kernel runs its phases in a single dispatch, where only the
+            // barriers the kernel author kept apart still separate access -- and a fusion drops the plan's
+            // GridBarriers between the ops it merges. Measured on Qwen4-35B-A3B: the allocator put L0.eq at
+            // L0.fo + 4096 (eq dies in the down-GEMV phase, the combine writes fo two phases later), the fused MoE
+            // then wrote fo rows 1024..2047 over the activation the other workgroups were still reading, and the
+            // token changed on all 4 of 4 runs. The same rule is what makes tensor parallel deterministic: at TP=3
+            // the layer-3 attention launch (L3.acq/L3.acs, the normalized-and-quantized mixer input) shared bytes
+            // with L3.aq (the Q8 activation the Q/K/V GEMV reads) and L3.oq, so the first full-attention layer
+            // produced a different qg_out on every run and the token diverged in 3 of 3 cold processes; TP=2 was
+            // clean only because a different shard size happened to lay the arena out without the overlap, and
+            // 1/4 became 4/4 at TP=3 once this rule was in place. Reuse ACROSS launches stays legal: those are
+            // separate dispatches and the AQL queue orders them (core/vm_aql.hpp:5).
+            const bool same_launch = v->launch != SIZE_MAX && v->launch == p->launch;
+            if (same_launch || !(p->last < v->def || v->last < p->def))
+                busy.push_back({p->offset, p->offset + p->bytes});
+        }
         std::sort(busy.begin(), busy.end());
         uint64_t off = 0;
         for (const auto& [b, e] : busy) {
@@ -180,9 +196,17 @@ bool check_layout(const Flow& f, std::string* why) {
             const Value& a = *v[i];
             const Value& b = *v[j];
             const bool live = !(a.last < b.def || b.last < a.def);
+            // one launch is one dispatch: its phases are only as separate as the kernel keeps them, so its values
+            // may not share bytes even when their live ranges do not overlap (see allocate()).
+            const bool one_launch = a.launch != SIZE_MAX && a.launch == b.launch;
             const bool bytes = a.offset < b.offset + b.bytes && b.offset < a.offset + a.bytes;
-            if (live && bytes) {
+            if (!bytes) continue;
+            if (live) {
                 if (why) *why = a.name + " and " + b.name + " are live together and share bytes";
+                return false;
+            }
+            if (one_launch) {
+                if (why) *why = a.name + " and " + b.name + " belong to one launch and share bytes";
                 return false;
             }
         }

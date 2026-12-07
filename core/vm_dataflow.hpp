@@ -4,7 +4,9 @@
 //   1. no value is read before it is written (host-written values count as written before the first launch),
 //   2. no value is written without being read before its next write (dropped outputs; '!' sinks exempt, and the
 //      last write of a token-global '$' value is exempt: it persists to the next token's reset),
-//   3. values whose live ranges overlap never share bytes (checked pairwise on the final layout).
+//   3. values whose live ranges overlap never share bytes, and two values of one launch never share bytes at all
+//      (checked pairwise on the final layout): a launch is one dispatch, so phase separation inside it is only as
+//      real as the kernel keeps it, and a fusion may drop the GridBarriers that separate the plan's phases.
 // Ops of one phase (between GridBarriers) run concurrently, so a value written in a phase may not be touched by any
 // other op of that phase. Names: "$x" token-global; "!logits" a sink; anything else is layer-local and becomes
 // "L<layer>.<name>" ("H.<name>" outside the layers), so one layer never sees another layer's value.
@@ -53,8 +55,9 @@ struct Flow {
 // values the host writes before the first launch of every token (the embedding row into "$x", zeros into "$res").
 Flow analyze(const vmplan::TokenPlan& plan, const std::vector<std::string>& host_writes = {"$x", "$res"});
 
-// Interval allocation: values sorted by first write, each placed at the lowest aligned offset not overlapping a
-// value whose live range intersects its own. bytes(base, layer) sizes a value for this rank; 0 refuses.
+// Interval allocation: values sorted by first write, each placed at the lowest aligned offset that overlaps neither a
+// value whose live range intersects its own nor any other value of its own launch. bytes(base, layer) sizes a value
+// for this rank; 0 refuses.
 bool allocate(Flow& f, const std::function<uint64_t(const std::string& base, int32_t layer)>& bytes, uint64_t align,
               std::string* why);
 

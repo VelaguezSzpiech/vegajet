@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -90,7 +91,9 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
     const bool has_gdn = std::any_of(d.mixer.begin(), d.mixer.end(), [](blueprint::Mixer m) { return m == blueprint::Mixer::Gdn; });
     const bool gdn_shardable = !has_gdn || (D.gdn_k_groups >= tp && D.gdn_v_heads > 0 && D.gdn_v_heads % D.gdn_k_groups == 0);
     const bool gqa_shardable = D.n_q_heads >= tp;
-    p.replicate_mixer = !(tp > 1 && gdn_shardable && gqa_shardable && std::getenv("VEGAJET_REPLICATE_MIXER") == nullptr);
+    const char* rep_env = std::getenv("VEGAJET_REPLICATE_MIXER");
+    const bool force_rep = rep_env && std::strcmp(rep_env, "1") == 0;
+    p.replicate_mixer = !(tp > 1 && gdn_shardable && gqa_shardable && !force_rep);
     std::map<std::string, std::vector<uint32_t>> gaps;
     std::vector<std::string> order;
     const auto need = [&](const std::string& cap, int32_t L) {

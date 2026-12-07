@@ -700,7 +700,7 @@ __device__ __attribute__((noinline)) void quant_block(bool s4,uint32_t b,uint32_
     float sum=static_cast<float>(code);
     sum+=__shfl_xor(sum,16,32u);sum+=__shfl_xor(sum,8,32u);sum+=__shfl_xor(sum,4,32u);
     sum+=__shfl_xor(sum,2,32u);sum+=__shfl_xor(sum,1,32u);
-    if((sub&1u)==0u&&i<cols)
+    if((sub&1u)==0u)
         q[static_cast<uint64_t>(b)*16u+(sub>>1)]=static_cast<int8_t>((static_cast<uint32_t>(code)&0xFu)|(odd<<4));
     if(sub==0u){sc[2u*b]=d;sc[2u*b+1u]=d*sum;}
 }

@@ -337,9 +337,42 @@ void dataflow_invariants_fire() {
         f.values["L0.b"].offset = f.values["L0.a"].offset;  // force a and b (live together) onto the same bytes
         check(!vf::check_layout(f, &why) && why.find("share bytes") != std::string::npos,
               "dataflow: two live values on the same bytes are refused", why);
-        // values whose ranges do not overlap may share: a (dead after ActMulQ8) and the output projection's input
-        check(f.arena_bytes < 1024 * f.values.size(), "dataflow: dead values' bytes are reused",
-              std::to_string(f.arena_bytes));
+        // ...but never ACROSS a launch boundary in the other direction: one launch is one dispatch, so its own
+        // values keep their bytes even when their phases do not overlap (a fusion may drop the barriers that
+        // separate them). This plan is a single launch, so nothing inside it may be reused at all.
+        check(f.values["L0.a"].offset != f.values["L0.q"].offset,
+              "dataflow: one launch does not reuse its own bytes",
+              std::to_string(f.values["L0.a"].offset) + "/" + std::to_string(f.values["L0.q"].offset));
+    }
+    {  // 3b: phase-disjoint values of ONE launch keep their own bytes, while the same reuse one launch later still
+        //    happens (that reuse is what keeps the arena small). This is the Qwen4 MoE defect in miniature: eq dies
+        //    in the down-GEMV phase and the combine writes fo two phases later, the allocator overlapped the two, and
+        //    the fused kernel ran both phases in one dispatch -- so fo[4096:8192) sat on eq[0:4096) while other
+        //    workgroups were still reading it.
+        auto p = one({{vm::ArResRmsQ8, "n,s,$res<$x,$res"}, B, {vm::GemvQ8Dp4a, "a<n,s"}, B,
+                      {vm::ActMulQ8, "q,qs<a"}, B, {vm::GemvQ8Dp4a, "c<q,qs"}, B, {vm::GemvQ8Dp4a, "$x<c,qs"}});
+        const auto alloc = [](vf::Flow& fl) {
+            std::string why;
+            return fl.ok() && vf::allocate(fl, [](const std::string&, int32_t) { return uint64_t(1000); }, 256, &why) &&
+                   vf::check_layout(fl, &why);
+        };
+        vf::Flow same = vf::analyze(p);
+        check(alloc(same), "dataflow: a one-launch plan allocates and lays out cleanly");
+        check(same.values["L0.a"].offset != same.values["L0.c"].offset,
+              "dataflow: phase-disjoint values of one launch never share bytes",
+              std::to_string(same.values["L0.a"].offset) + "/" + std::to_string(same.values["L0.c"].offset));
+        vmplan::Launch later;  // the identical shape one launch later: d is written after c died
+        later.layer = 0;
+        later.ops = {vm::GemvQ8Dp4a, vm::GridBarrier, vm::GemvQ8Dp4a};
+        later.roles = {"", "", ""};
+        later.io = {"d<$x,qs", "", "$x<d,qs"};
+        auto p2 = p;
+        p2.launches.push_back(later);
+        vf::Flow two = vf::analyze(p2);
+        check(alloc(two), "dataflow: a two-launch plan allocates and lays out cleanly");
+        check(two.arena_bytes < uint64_t(1000) * two.values.size(),
+              "dataflow: values of different launches still share bytes",
+              std::to_string(two.arena_bytes) + " of " + std::to_string(1000 * two.values.size()));
     }
 }
 

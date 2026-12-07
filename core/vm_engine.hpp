@@ -163,7 +163,14 @@ struct RankState {
     std::vector<std::pair<uint64_t, uint64_t>> seq_regions;        // (va, bytes)
     std::vector<std::pair<uint64_t, uint64_t>> recurrent_regions;  // GDN / PLE recurrent state only (LumoTree rollback)
     std::vector<uint64_t> recurrent_snap_vas;                      // on-GPU HBM2 snapshot buffers (0 B PCIe bounce)
-    static constexpr uint32_t kMaxVerifySnap = 3;                  // per-slot post-m snapshots for M<=4 (0 replay!)
+    // Post-m recurrent snapshots, one slot per speculative candidate. The writers save slot m for every m with
+    // (m + 1) < M and rollback restores slot acc <= M - 2, so a batch of M needs exactly M - 1 slots; M <= 8 is the
+    // widest the MTP and suffix-trie drafters can produce (kMaxBatchTokens = 8), hence 7. Every reachable partial
+    // accept then rolls back with a ~0.1 ms slot copy instead of restore_recurrent + prefill_chunk(1 + acc): at
+    // M = 5 that is ~1,450 dispatches instead of ~2,900 (the forward is still prefill_chunk's ~1,390 there --
+    // use_verify_super is capped at M <= 4 by vj_vm_verify.hip's own 3-slot bound). Costs HBM only: the snapshot
+    // set grows 193.8 -> 452.2 MiB across the three ranks on Qwen4-35B-A3B (+258 MiB).
+    static constexpr uint32_t kMaxVerifySnap = 7;
     std::map<uint64_t, std::pair<uint64_t, uint64_t>> recurrent_snap_map;  // live_va -> {snap_base_va, slot_bytes}
     struct BatchKernels {
         uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;
@@ -174,6 +181,9 @@ struct RankState {
         uint64_t ar_res_rms_q8 = 0, qk_rope = 0, kv_store = 0, router_topk = 0;
         uint64_t moe_q8 = 0, moe_q4 = 0, act_mul_q8 = 0, moe_combine = 0, hc_ops = 0, batch_ar = 0, batch_argmax = 0;
         uint64_t ple_gate = 0, ple_conv = 0, mtp_fuse = 0, memcpy_u32 = 0;
+        // Eq3 GDN tree pair (vj_vm_spec_ops.hsaco, VEGAJET_EQ3_GDN=1). Deliberately absent from ready(): the tree
+        // launches must never gate batch_eligible, or a build without the code object loses the batched path.
+        uint64_t gdn_tree_norm = 0, gdn_tree_conv = 0, gdn_tree_verify = 0, gdn_tree_commit = 0;
         bool ready() const {
             return gemm_q8 && gemm_q4 && gemm_w4a8 && gemm_f32 && quant_batch && batch_rms_q8 && batch_gdn &&
                    batch_fa2 && ar_res_rms_q8 && qk_rope && kv_store && router_topk && moe_q8 && moe_q4 &&
@@ -210,6 +220,12 @@ struct RankState {
     bool batch_eligible = false;
     uint64_t batch_ar_va = 0;
     uint64_t batch_toks_va = 0;
+    // Eq3 GDN tree scratch (VEGAJET_EQ3_GDN=1): one entry per GDN layer, keyed by the GdnDesc state VA, which is
+    // unique to the layer. `launchable` is the launch precondition, not a feature flag: setup publishes it only
+    // when the conv pre-pass rows and the raw projection rows the verify reads actually exist (see the GdnDelta
+    // dispatch arm), so an unwired tree keeps the sequential path.
+    struct Eq3Tree { uint64_t plan_va = 0; bool launchable = false; };
+    std::map<uint64_t, Eq3Tree> eq3_tree;
     struct BatchOpMeta {
         uint32_t stride_elems = 0;  // per-token element stride of the strided input (0 = dense op.rows*op.cols)
         uint32_t sub_off_bytes = 0; // byte offset inside that per-token value (e.g. z in qkvz, gate in qg, inj in li)
@@ -256,10 +272,6 @@ struct RankState {
     } mtp;
 };
 
-constexpr uint32_t kRingTokens = 96;  // VJ_VM_RING_HASH: ring rows = context positions an instrumented run may touch
-// VJ_VM_RING_HASH: slot 0 is the token-global boundary buffer ($hc, the residual stream); slots 1..4 are the
-// per-launch extras an attention block publishes (Q post-rope, flash output, Q8 activation, its scales).
-constexpr uint32_t kRingSlots = 5;
 constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_policy u32, status u64, pad
 constexpr uint64_t kBarrierSlotBytes = 128;  // grid barrier: counter line + sense line (64 B apart)
 
@@ -349,6 +361,9 @@ private:
     EngramHost eng_;
     PleHost ple_;
     uint32_t plan_hc_ = 0;  // hyper-connection streams ($hc = plan_hc_ copies of the embedding)
+    // VEGAJET_EQ3_GDN=1: allocate the Eq3 GDN tree scratch and allow the tree verify launch. Unset or 0 leaves
+    // every tree allocation, upload and dispatch out of the binary's runtime path (today's behaviour).
+    bool eq3_gdn_ = false;
     std::atomic<uint64_t> resets_{0};
     std::atomic<uint32_t> active_sessions_{0};
     std::vector<std::string> gaps_;
