@@ -25,6 +25,7 @@ namespace vegajet::vmar {
 constexpr uint32_t kMaxCards = 4;
 constexpr uint32_t kSpinCap = 5000000u;
 constexpr uint32_t kArFlagFp16Wire = 1u;  // pack 2x FP16 per u32 over PCIe BAR0, accumulate FP32 on RX
+constexpr uint32_t kPeerFlagU32Stride = 1024u;  // 64 x 64 B isolated MTYPE_UC lines per peer (kArFlagPeerBytes / 4)
 
 struct alignas(16) ArTileDesc {
     uint64_t partial;              // this card's FP32 partial [rows]
@@ -185,19 +186,19 @@ VJ_AR_HD void ar_push_tile(const ArTileDesc& d, uint32_t t, uint32_t lane0, uint
     ar_fence_system();
 }
 VJ_AR_HD void ar_post_flags(const ArTileDesc& d, uint32_t t) {
+    if (ar_tiles(d) > 64u) return;
     ar_fence_system();
-    const uint32_t tiles = ar_tiles(d);
+    const uint64_t off = static_cast<uint64_t>(d.me) * kPeerFlagU32Stride + static_cast<uint64_t>(t & 63u) * 16u;
     for (uint32_t c = 0; c < d.n; ++c)
-        __atomic_store_n(reinterpret_cast<uint32_t*>(d.peer_flag[c]) + static_cast<uint64_t>(d.me) * tiles + t, d.epoch,
-                         __ATOMIC_RELEASE);
+        __atomic_store_n(reinterpret_cast<uint32_t*>(d.peer_flag[c]) + off, d.epoch, __ATOMIC_RELEASE);
 }
 // Leader only: bounded wait for every card's flag of tile t. false = timed out (a peer never arrived).
 // Uses s_memrealtime() (2.0 s at 100 MHz) on gfx906 so timeouts are clock-rate independent.
 VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
-    if (d.epoch == 0u) return false;
-    const uint32_t tiles = ar_tiles(d);
+    if (d.epoch == 0u || ar_tiles(d) > 64u) return false;
     for (uint32_t c = 0; c < d.n; ++c) {
-        const uint32_t* f = reinterpret_cast<const uint32_t*>(d.flag) + static_cast<uint64_t>(c) * tiles + t;
+        const uint32_t* f = reinterpret_cast<const uint32_t*>(d.flag) +
+                            static_cast<uint64_t>(c) * kPeerFlagU32Stride + static_cast<uint64_t>(t & 63u) * 16u;
 #if defined(__HIP_DEVICE_COMPILE__)
         constexpr uint64_t kTimeoutTicks = 200000000ULL;
         const uint64_t t0 = ar_clock();

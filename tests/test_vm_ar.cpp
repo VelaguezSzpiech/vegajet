@@ -33,11 +33,10 @@ struct Cluster {
     std::vector<std::vector<float>> partial, out, rx;
     std::vector<std::vector<uint32_t>> flag;
     Cluster(uint32_t n_, uint32_t rows_, uint32_t tile_) : n(n_), rows(rows_), tile(tile_) {
-        const uint32_t tiles = (rows + tile - 1) / tile;
         partial.assign(n, std::vector<float>(rows));
         out.assign(n, std::vector<float>(rows, -1.0f));
         rx.assign(n, std::vector<float>(2ull * n * rows, 0.0f));  // two banks (vmar::ar_bank)
-        flag.assign(n, std::vector<uint32_t>(static_cast<size_t>(n) * tiles, 0u));
+        flag.assign(n, std::vector<uint32_t>(static_cast<size_t>(n) * kPeerFlagU32Stride, 0u));
     }
     ArTileDesc desc(uint32_t me, uint32_t epoch) {
         ArTileDesc d{};

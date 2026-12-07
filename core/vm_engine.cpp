@@ -456,15 +456,22 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         s.act = a.alloc(2 * width * 4, kAlign, kfd::Tier::HOT);
         if (tp > 1) {
             // two receive banks ([2][tp][rows], vmar::ar_bank); reserve top 512 B of 16 KiB UC flag slice for 8-byte tropical argmax
-            const uint64_t rx_b = 2ull * tp * m.d_model * 4;
+            const uint64_t rx_b = std::min<uint64_t>(
+                2ull * tp * uint64_t(std::max<uint32_t>(RankState::kMaxVerifySnap + 1u, 16u)) * m.d_model * 4ull,
+                kfd::kArSlotBytes);
             const uint64_t fl_b = kfd::kArFlagGpuBytes;
-            if (!be_->peer_buffers(rank, rx_b, fl_b, &s.rx, &s.flag)) {  // no peer window: arena + share()
+            if (be_->peer_buffers(rank, kfd::kArGpuBytes, fl_b, &s.rx, &s.flag)) {
+                s.rx_bytes = kfd::kArGpuBytes;
+            } else if (be_->peer_buffers(rank, rx_b, fl_b, &s.rx, &s.flag)) {
+                s.rx_bytes = rx_b;
+            } else {  // no peer window: arena + share()
                 s.rx = a.alloc(rx_b, kAlign, kfd::Tier::HOT);
                 s.flag = a.alloc(fl_b, kAlign, kfd::Tier::HOT);
                 if (!s.rx || !s.flag) return fail("rank " + std::to_string(rank) + ": no room for AllReduce buffers");
                 std::string sw;
                 if (!be_->share(rank, s.rx, rx_b, &sw) || !be_->share(rank, s.flag, fl_b, &sw))
                     return fail("rank " + std::to_string(rank) + ": peer mapping failed: " + sw);
+                s.rx_bytes = rx_b;
             }
             s.argmax_pair_va = s.flag + fl_b - 512ull;
             s.argmax_flag_va = s.flag + fl_b - 256ull;
@@ -2407,8 +2414,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
             if (elig) {
                 uint32_t bm = 0;
+                const uint64_t ar_wire_b = (opt_.cache_policy & 0x40000000u) ? 2ull : 4ull;
                 for (uint32_t cand : {512u, 256u, 128u, 64u, 32u, 16u}) {
-                    if (uint64_t(cand) * s.values_bytes <= 2560ull * 1024ull * 1024ull) { bm = cand; break; }
+                    const bool ar_fits = (tp <= 1 || s.rx_bytes == 0 ||
+                                          uint64_t(cand) * m.d_model * 2ull * tp * ar_wire_b <= s.rx_bytes);
+                    if (ar_fits && uint64_t(cand) * s.values_bytes <= 2560ull * 1024ull * 1024ull) { bm = cand; break; }
                 }
                 if (bm > 0) {
                     const uint64_t bva = a.alloc(uint64_t(bm) * s.values_bytes, kAlign, kfd::Tier::COLD);
@@ -2607,6 +2617,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                                : (k == vmplan::Kernel::Attn) ? s.verify_k.attn_block
                                                                                              : s.verify_k.ffn_block;
                                             bd.grid_x = opt_.workgroups * 256u;
+                                            bd.barrier = true;
                                             const uint32_t op0 = range[li].first;
                                             const uint32_t nops = range[li].second;
                                             const uint64_t p_va = vp_va + uint64_t(op0) * sizeof(vm::VjVmOpDesc);
@@ -3906,10 +3917,11 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         if (!st.ar_host.empty()) {  // AllReduce i of this token gets epoch base + i: unique, increasing, never 0
             if (st.straight_all_ar && be_->computes()) {
                 // Zero-upload AR epoch fast path: pass (epoch_base << 2) | bar_sense directly in kernarg+12!
-                if (st.epoch + st.ar_host.size() + 2u >= (1u << 29)) st.epoch = 0;
-                straight_epoch_base = st.epoch + 1u;
+                straight_epoch_base = (st.epoch + 1u == 0u) ? 1u : (st.epoch + 1u);
                 // Advance by an odd stride so (ep & 1) strictly alternates double-buffered BAR0 banks in vj_vm_head_straight!
-                st.epoch += static_cast<uint32_t>(st.ar_host.size()) + ((st.ar_host.size() & 1u) == 0u ? 1u : 0u);
+                const uint32_t step_ep = static_cast<uint32_t>(st.ar_host.size()) + ((st.ar_host.size() & 1u) == 0u ? 1u : 0u);
+                st.epoch += step_ep;
+                if (st.epoch == 0u) st.epoch = 1u;
             } else {
                 for (size_t i = 0; i < st.ar_host.size(); ++i) {
                     st.epoch = st.epoch + 1 == 0 ? 1 : st.epoch + 1;
@@ -4414,9 +4426,16 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
                 bar_host[ai].partial = bva_of(s, s.ar_host[ai].partial);
                 bar_host[ai].out = bva_of(s, s.ar_host[ai].out);
                 bar_host[ai].rows = s.ar_host[ai].rows * M;
-                bar_host[ai].tile_rows = 2048;
-                bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
+                const uint32_t min_tr = (bar_host[ai].rows + 63u) / 64u;
+                bar_host[ai].tile_rows = std::max<uint32_t>(2048u, (min_tr + 255u) & ~255u);
+                if (opt_.cache_policy & 0x40000000u) bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
+                else bar_host[ai].reserved[0] &= ~vmar::kArFlagFp16Wire;
                 bar_host[ai].reserved[1] = bar_host[ai].rows;
+                const uint64_t wire_b = (bar_host[ai].reserved[0] & vmar::kArFlagFp16Wire) ? 2ull : 4ull;
+                if (s.rx_bytes && uint64_t(bar_host[ai].rows) * 2ull * r.ranks.size() * wire_b > s.rx_bytes) {
+                    if (why) *why = "verify_batch: AR payload exceeds RX buffer";
+                    return false;
+                }
             }
             if (!be_->upload(r.ranks[t], s.batch_ar_va, bar_host.data(), bar_host.size() * sizeof(vmar::ArTileDesc), why))
                 return false;
@@ -4541,8 +4560,14 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             bar_host[ai].rows = s.ar_host[ai].rows * M;
             const uint32_t min_tr = (bar_host[ai].rows + 63u) / 64u;
             bar_host[ai].tile_rows = std::max<uint32_t>(2048u, (min_tr + 255u) & ~255u);
-            bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
+            if (opt_.cache_policy & 0x40000000u) bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
+            else bar_host[ai].reserved[0] &= ~vmar::kArFlagFp16Wire;
             bar_host[ai].reserved[1] = bar_host[ai].rows;
+            const uint64_t wire_b = (bar_host[ai].reserved[0] & vmar::kArFlagFp16Wire) ? 2ull : 4ull;
+            if (s.rx_bytes && uint64_t(bar_host[ai].rows) * 2ull * r.ranks.size() * wire_b > s.rx_bytes) {
+                if (why) *why = "prefill_chunk: AR payload exceeds RX buffer";
+                return false;
+            }
         }
         if (!bar_host.empty() &&
             !be_->upload(r.ranks[t], s.batch_ar_va, bar_host.data(), bar_host.size() * sizeof(vmar::ArTileDesc), why))
@@ -5508,8 +5533,8 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
             auto& st = r.st[t];
             if (!be_->upload(r.ranks[t], st.mtp_head_hcq_va, hcq.data(), hcq.size(), why)) return false;
             if (!be_->upload(r.ranks[t], st.mtp_head_hcs_va, hcs.data(), hcs.size() * 4u, why)) return false;
-            if (st.epoch + 2u >= (1u << 29)) st.epoch = 0;
-            const uint32_t ep = ++st.epoch;
+            st.epoch = (st.epoch + 1u == 0u) ? 1u : (st.epoch + 1u);
+            const uint32_t ep = st.epoch;
             const uint32_t sense = st.mtp_head_sense & 3u;
             st.mtp_head_sense = (st.mtp_head_sense + 1u) & 3u;
             BatchDispatch bd{};

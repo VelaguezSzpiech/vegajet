@@ -136,7 +136,7 @@ struct WeightRec {
 };
 
 struct RankState {
-    uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
+    uint64_t io = 0, act = 0, rx = 0, rx_bytes = 0, flag = 0, programs = 0, kernargs = 0;
     uint64_t argmax_pair_va = 0, argmax_flag_va = 0;  // BAR0 tail slots for 8-byte tropical argmax semiring
     uint64_t mtp_head_desc_va = 0, mtp_head_hcq_va = 0, mtp_head_hcs_va = 0, mtp_head_bar_va = 0;
     uint32_t mtp_head_sense = 0;

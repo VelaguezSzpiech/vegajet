@@ -458,6 +458,7 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
                 (tree_row(static_cast<int32_t>(m), c.nb) * (c.nv << (c.flags & kPlanFlagFusedBa)) + h) * 4u);
             sm_ell[m] = sm_ell[p] + gdn_log_decay(am, decay_bias, decay_a);
         }
+        __syncthreads();
 
 
         // Pair dots: one lane group per (m, ancestor-or-self) pair, the group's 16 lanes summing the slices.
