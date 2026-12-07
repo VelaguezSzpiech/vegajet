@@ -416,8 +416,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         s.io = a.alloc(sizeof(IoBlock), kAlign, kfd::Tier::HOT);
         s.act = a.alloc(2 * width * 4, kAlign, kfd::Tier::HOT);
         if (tp > 1) {
-            // two receive banks ([2][tp][rows], vmar::ar_bank) so back-to-back AllReduces never share a buffer
-            const uint64_t rx_b = 2ull * tp * m.d_model * 4, fl_b = uint64_t(tp) * ((m.d_model + 255) / 256) * 4;
+            // two receive banks ([2][tp][rows], vmar::ar_bank); reserve top 512 B of 16 KiB UC flag slice for 8-byte tropical argmax
+            const uint64_t rx_b = 2ull * tp * m.d_model * 4;
+            const uint64_t fl_b = kfd::kArFlagGpuBytes;
             if (!be_->peer_buffers(rank, rx_b, fl_b, &s.rx, &s.flag)) {  // no peer window: arena + share()
                 s.rx = a.alloc(rx_b, kAlign, kfd::Tier::HOT);
                 s.flag = a.alloc(fl_b, kAlign, kfd::Tier::HOT);
@@ -426,6 +427,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 if (!be_->share(rank, s.rx, rx_b, &sw) || !be_->share(rank, s.flag, fl_b, &sw))
                     return fail("rank " + std::to_string(rank) + ": peer mapping failed: " + sw);
             }
+            s.argmax_pair_va = s.flag + fl_b - 512ull;
+            s.argmax_flag_va = s.flag + fl_b - 256ull;
         }
         if (!s.io || !s.act) return fail("rank " + std::to_string(rank) + ": no room for the workspace");
         s.seq_regions.push_back({s.act, 2 * width * 4});
@@ -2842,6 +2845,34 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         hd.d = ops[5].cols;
                         hd.eps = ops[0].eps;
                         if (prev_wrote_hc_ss && hc_ss_va) hd.hc_ss_va = hc_ss_va;
+                        if (tp > 1 && s.head_sharded && s.argmax_pair_va && s.argmax_flag_va) {
+                            for (uint32_t c = 0; c < tp && c < 4u; ++c) {
+                                hd.peer_pair[c] = rep.st[c].argmax_pair_va;
+                                hd.peer_flag[c] = rep.st[c].argmax_flag_va;
+                            }
+                            hd.me = t;
+                            hd.tp_n = tp;
+                            s.has_device_tropical_argmax = true;
+                            // Dedicated 3-way sharded tropical LM-head descriptor for embedded MTP drafter (blk.40)
+                            const uint64_t mhq = a.alloc((hd.d + 127ull) & ~127ull, kAlign, kfd::Tier::HOT);
+                            const uint64_t mhs = a.alloc((((hd.d >> 5) * 4ull) + 127ull) & ~127ull, kAlign, kfd::Tier::HOT);
+                            const uint64_t mhb = a.alloc(4ull * kBarrierSlotBytes, kAlign, kfd::Tier::HOT);
+                            const uint64_t mhd = a.alloc(sizeof(vm::HeadStraightDesc), kAlign, kfd::Tier::HOT);
+                            if (mhq && mhs && mhb && mhd) {
+                                vm::HeadStraightDesc mdesc = hd;
+                                mdesc.hc_out.hc = 0u;  // skip output_hc (blk.40 already ran it on rank 0)
+                                mdesc.hc_ss_va = 0ull;
+                                mdesc.bar_base = mhb;
+                                mdesc.hcq = mhq;
+                                mdesc.hcs = mhs;
+                                if (be_->upload(rank, mhd, &mdesc, sizeof mdesc, why)) {
+                                    s.mtp_head_desc_va = mhd;
+                                    s.mtp_head_hcq_va = mhq;
+                                    s.mtp_head_hcs_va = mhs;
+                                    s.mtp_head_bar_va = mhb;
+                                }
+                            }
+                        }
                         const uint64_t doff = append_desc(&hd, sizeof hd);
                         pending.push_back({true, s.straight_k.head, doff, li});
                         ok_match = true;
@@ -2936,11 +2967,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (mplan.complete() && !mplan.launches.empty()) {
                         vmflow::Flow mflow = vmflow::analyze(mplan, mplan.host_writes);
                         if (mflow.errors.empty()) {
-                            // If trunk output.weight is TP-sharded, upload a full-vocab copy on rank 0 for MTP
-                            // so blk.<mtp> scores the full vocabulary (zero shortlist truncation misses).
+                            // If trunk output.weight is TP-sharded and tropical 3-way MTP head is NOT available,
+                            // upload a full-vocab copy on rank 0 for MTP so blk.<mtp> scores the full vocabulary.
                             WeightRec full_out_rec{};
                             bool have_full_out = false;
-                            if (s.head_sharded && streamer) {
+                            const bool use_tropical_mtp_head = (tp > 1 && s.head_sharded && s.mtp_head_desc_va != 0ull && s.straight_k.head != 0ull);
+                            if (s.head_sharded && streamer && !use_tropical_mtp_head) {
                                 if (const GgufTensorInfo* gi = streamer->find("output.weight")) {
                                     const uint64_t fcols = gi->ne[0], frows = gi->ne[1];
                                     TensorImage fimg;
@@ -3343,6 +3375,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                     mst->prog_host = std::move(mprog);
                                     mst->batch_op_meta = std::move(mmeta);
                                     mst->body_op_end = {m_body_end ? m_body_end : static_cast<uint32_t>(mst->prog_host.size())};
+                                    // Locate final output.weight GEMV so 3-way sharded tropical head can take over its (hcq, hcs)
+                                    for (uint32_t oi = mst->body_op_end[0]; oi < mst->prog_host.size(); ++oi) {
+                                        if (mst->prog_host[oi].opcode == vm::GemvQ8Dp4a &&
+                                            mst->prog_host[oi].cols == m_E &&
+                                            mst->prog_host[oi].rows >= 10000u) {
+                                            s.mtp.head_gemv_op_idx = oi;
+                                            s.mtp.head_hcq_va = mst->prog_host[oi].ptr2;
+                                            s.mtp.head_hcs_va = mst->prog_host[oi].ptr3;
+                                        }
+                                    }
                                     s.mtp.layer_id = mL;
                                     s.mtp.hc = m_hc;
                                     s.mtp.d_model = m_E;
@@ -3591,6 +3633,12 @@ bool VmEngine::reset_sequence(Replica& r, std::string* why) {
             const std::vector<uint8_t> zero(bytes, 0);
             if (!be_->upload(r.ranks[t], va, zero.data(), zero.size(), why)) return false;
         }
+        if (t == 0 && r.st[0].mtp.ready && r.st[0].mtp.st) {
+            for (const auto& [va, bytes] : r.st[0].mtp.st->seq_regions) {
+                const std::vector<uint8_t> zero(bytes, 0);
+                if (!be_->upload(r.ranks[0], va, zero.data(), zero.size(), why)) return false;
+            }
+        }
     }
     resets_.fetch_add(1);
     return true;
@@ -3688,9 +3736,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         if (!st.ar_host.empty()) {  // AllReduce i of this token gets epoch base + i: unique, increasing, never 0
             if (st.straight_all_ar && be_->computes()) {
                 // Zero-upload AR epoch fast path: pass (epoch_base << 2) | bar_sense directly in kernarg+12!
-                if (st.epoch + st.ar_host.size() >= (1u << 29)) st.epoch = 0;
+                if (st.epoch + st.ar_host.size() + 2u >= (1u << 29)) st.epoch = 0;
                 straight_epoch_base = st.epoch + 1u;
-                st.epoch += static_cast<uint32_t>(st.ar_host.size());
+                // Advance by an odd stride so (ep & 1) strictly alternates double-buffered BAR0 banks in vj_vm_head_straight!
+                st.epoch += static_cast<uint32_t>(st.ar_host.size()) + ((st.ar_host.size() & 1u) == 0u ? 1u : 0u);
             } else {
                 for (size_t i = 0; i < st.ar_host.size(); ++i) {
                     st.epoch = st.epoch + 1 == 0 ? 1 : st.epoch + 1;
@@ -3821,7 +3870,7 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             return true;
         }
         if (r.st[0].has_device_argmax && io.next >= 0) {
-            if (r.ranks.size() > 1 && r.st[0].head_sharded) {
+            if (r.ranks.size() > 1 && r.st[0].head_sharded && !r.st[0].has_device_tropical_argmax) {
                 static_assert(offsetof(IoBlock, reserved) + 11 * sizeof(uint32_t) - offsetof(IoBlock, next) == 52,
                               "IoBlock::reserved[11] must be +52 bytes from IoBlock::next");
                 float best_v = -3.402823466e+38f;
@@ -4866,7 +4915,11 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
     }
     // 3. Layer blk.L (+ head & argmax when draft_out != nullptr)
     const uint32_t body_end = s.body_op_end.empty() ? 0u : s.body_op_end[0];
-    const uint32_t op_end = draft_out ? static_cast<uint32_t>(s.prog_host.size()) : body_end;
+    const bool use_tropical_head =
+        (draft_out != nullptr && M == 1u && r.ranks.size() > 1 && r0.head_sharded &&
+         r0.straight_k.head != 0ull && r0.mtp_head_desc_va != 0ull && r0.mtp.head_gemv_op_idx > 0u);
+    const uint32_t op_end =
+        !draft_out ? body_end : (use_tropical_head ? r0.mtp.head_gemv_op_idx : static_cast<uint32_t>(s.prog_host.size()));
     bool argmax_dispatched = false;
     bool need_barrier = true;
     for (uint32_t i = 0; i < op_end; ++i) {
@@ -5174,7 +5227,7 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
         bd.kernarg_bytes = ap.off;
         ds.push_back(bd);
     }
-    if (draft_out && !argmax_dispatched && s.logits_va && s.logits_n) {
+    if (draft_out && !use_tropical_head && !argmax_dispatched && s.logits_va && s.logits_n) {
         BatchDispatch bd{};
         ArgPack ap{bd.kernarg, 0};
         bd.kernel_object = bk.batch_argmax;
@@ -5189,6 +5242,45 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
     }
     if (!be_->submit_batch_dispatches(r.ranks[0], ds, why)) return false;
     if (!be_->wait(r.ranks[0], why)) return false;
+    if (draft_out && use_tropical_head) {
+        // 3-way sharded full-vocab LM head + deterministic 8-byte BAR0 tropical argmax across all TP ranks!
+        const uint32_t E = r0.mtp.d_model;
+        std::vector<uint8_t> hcq(E);
+        std::vector<float> hcs(E >> 5);
+        if (!be_->download(r.ranks[0], hcq.data(), bva_of(s, r0.mtp.head_hcq_va), hcq.size(), why)) return false;
+        if (!be_->download(r.ranks[0], hcs.data(), bva_of(s, r0.mtp.head_hcs_va), hcs.size() * 4u, why)) return false;
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            auto& st = r.st[t];
+            if (!be_->upload(r.ranks[t], st.mtp_head_hcq_va, hcq.data(), hcq.size(), why)) return false;
+            if (!be_->upload(r.ranks[t], st.mtp_head_hcs_va, hcs.data(), hcs.size() * 4u, why)) return false;
+            if (st.epoch + 2u >= (1u << 29)) st.epoch = 0;
+            const uint32_t ep = ++st.epoch;
+            const uint32_t sense = st.mtp_head_sense & 3u;
+            st.mtp_head_sense = (st.mtp_head_sense + 1u) & 3u;
+            BatchDispatch bd{};
+            bd.kernel_object = st.straight_k.head;
+            bd.grid_x = 240u * 256u;
+            ArgPack ap{bd.kernarg, 0};
+            ap.push(st.mtp_head_desc_va);
+            ap.push(0u);
+            ap.push((ep << 2) | sense);
+            ap.push(st.io + offsetof(IoBlock, status));
+            bd.kernarg_bytes = ap.off;
+            std::vector<BatchDispatch> one{bd};
+            if (!be_->submit_batch_dispatches(r.ranks[t], one, why)) return false;
+        }
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            if (!be_->wait(r.ranks[t], why)) return false;
+        }
+        IoBlock io{};
+        if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
+        if (io.status) {
+            if (why) *why = "mtp tropical head status " + std::to_string(io.status);
+            return false;
+        }
+        draft_out[0] = io.next;
+        return true;
+    }
     if (draft_out) {
         std::vector<uint32_t> pairs(size_t(M) * 2u, 0u);
         if (!be_->download(r.ranks[0], pairs.data(), s.batch_toks_va, pairs.size() * sizeof(uint32_t), why)) return false;
@@ -5359,15 +5451,17 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                             }
                         }
                     }
+                    const bool batch_verify_on = std::getenv("VEGAJET_BATCH_VERIFY_OFF") == nullptr;
                     if (acc > 0) {
                         // Sync MTP KV cache at [pos0 .. pos0+acc-1] with exact trunk hidden states.
-                        if (!mtp_run(r, accepted.data(), trunk_hid_bva, pos0, static_cast<uint32_t>(acc), nullptr, &why)) {
+                        const uint64_t sync_hid = batch_verify_on ? trunk_hid_bva : trunk_hid_1;
+                        if (!mtp_run(r, accepted.data(), sync_hid, pos0, static_cast<uint32_t>(acc), nullptr, &why)) {
                             res.finish = serve::FinishReason::Error;
                             res.error = why;
                             return res;
                         }
                     }
-                    last_hid_va = trunk_hid_bva + static_cast<uint64_t>(acc) * hid_bytes;
+                    last_hid_va = batch_verify_on ? (trunk_hid_bva + static_cast<uint64_t>(acc) * hid_bytes) : trunk_hid_1;
                 }
                 pos += static_cast<uint32_t>(1 + acc);
                 spec_verified += draft.size();

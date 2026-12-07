@@ -352,7 +352,9 @@ __device__ __forceinline__ bool hc_norm_q8_240wg(uint64_t hc_va, uint64_t mo_va,
         GPtr<float> hc_buf = as_gptr<float>(hc_va);
         GPtr<const float> inj = prev_inj_va ? as_gptr<const float>(prev_inj_va) : nullptr;
         for (uint32_t s = wg; s < hc.hc; s += nwg) {
-            const float pw = (mo_va && inj) ? vmm::hc_post_weight_gated(inj, hc.hc, s) : 0.0f;
+            const float pw = (mo_va && inj)
+                ? (2.0f / (1.0f + __expf(-ld_f32_glc_pipe(&inj[s]) * (1.0f / static_cast<float>(hc.hc)))))
+                : 0.0f;
             const uint32_t s_off = s * d;
             float ss = 0.0f;
             for (uint32_t c = tid; c < d; c += kThreads) {
@@ -546,7 +548,8 @@ static __device__ __forceinline__ bool ar_tile_hcpost_ss(
         reinterpret_cast<uint32_t*>(&d)[tid] = as_gptr<const uint32_t>(ar_va)[tid];
     }
     if (hc_n > 1u && inj_va && tid < hc_n && tid < 8u) {
-        s_pw[tid] = vmm::hc_post_weight_gated(as_gptr<const float>(inj_va), hc_n, tid);
+        GPtr<const float> inj_p = as_gptr<const float>(inj_va);
+        s_pw[tid] = 2.0f / (1.0f + __expf(-ld_f32_glc_pipe(&inj_p[tid]) * (1.0f / static_cast<float>(hc_n))));
     }
     __syncthreads();
     if (tid == 0u && epoch_ovr) d.epoch = epoch_ovr;
@@ -567,6 +570,7 @@ static __device__ __forceinline__ bool ar_tile_hcpost_ss(
             if (!ar_ok) { if (tid == 0u && status) atomicOr(status, 2u); return false; }
             asm volatile("buffer_wbinvl1" ::: "memory");
             vegajet::vmar::ar_reduce_tile(d, t, tid, kThreads);
+            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
             __syncthreads();
             const uint32_t r0 = t * d.tile_rows;
             const uint32_t r1 = (r0 + d.tile_rows < d.rows) ? (r0 + d.tile_rows) : d.rows;
@@ -575,7 +579,7 @@ static __device__ __forceinline__ bool ar_tile_hcpost_ss(
                 const float pw = (hc_n > 1u) ? s_pw[s] : 1.0f;
                 float ss = 0.0f;
                 for (uint32_t r = r0 + tid; r < r1; r += kThreads) {
-                    const float x = fmaf(mo[r], pw, hc[s * cols + r]);
+                    const float x = fmaf(ld_f32_glc_pipe(&mo[r]), pw, ld_f32_glc_pipe(&hc[s * cols + r]));
                     hc[s * cols + r] = x;
                     ss = fmaf(x, x, ss);
                 }
@@ -918,8 +922,8 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
     #pragma nounroll
     for (uint32_t stage = 0u; stage < 2u; ++stage) {
         const HcSiteDesc& hc = (stage == 0u) ? d->hc_attn : d->hc_ffn;
-        const uint64_t ss_va = (stage == 0u) ? d->hc_ss_va : (d->ar_desc ? d->hc_ffn.li : 0ull);
-        const uint64_t mo_va = (stage == 0u || d->ar_desc != 0ull) ? 0ull : d->mo;
+        const uint64_t ss_va = (stage == 0u) ? d->hc_ss_va : 0ull;
+        const uint64_t mo_va = (stage == 0u) ? 0ull : d->mo;
         const uint64_t inj_va = (stage == 0u) ? 0ull : (d->hc_attn.li + static_cast<uint64_t>(d->hc_attn.hc_rank) * 4ull);
         const uint32_t s_cur = (stage == 0u) ? sense : (sense + 4u);
         if (!hc_norm_q8_240wg(d->hc_buf, mo_va, inj_va, ss_va, hc, d->eps,
@@ -1013,17 +1017,11 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
         if (!bar_glc(d->bar_base, 3u, nwg, sense, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 4u, wg, tid);
 
-        // Fused QkNormRopeKv + PagedKvStore (DELETES PagedKvStore bar_glc!)
+        // QkNormRopeKv (proven 8acb071: Q and K in parallel, AS1 GPtr + pipelined glc loads!)
         const uint32_t hd = d->head_dim, half = (d->rot_dim ? d->rot_dim : hd) >> 1;
         const uint32_t lane = tid & 63u, wave = tid >> 6;
         const float pos_f = static_cast<float>(pos_in);
         GPtr<const float> invf = as_gptr<const float>(d->inv_freq);
-        const uint32_t pg_cur = as_gptr<const uint32_t>(d->page_table)[pos_in / d->page_tokens];
-        const uint32_t off_cur = pos_in % d->page_tokens;
-        const uint64_t kv_base = (static_cast<uint64_t>(pg_cur) * d->page_tokens + off_cur) * kv_dim;
-        GPtr<uint16_t> kc_cur = as_gptr<uint16_t>(d->k_cache) + kv_base;
-        GPtr<uint16_t> vc_cur = as_gptr<uint16_t>(d->v_cache) + kv_base;
-        GPtr<const float> vo_cur = as_gptr<const float>(d->v_out);
         for (uint32_t h = wg * 4u + wave; h < d->q_heads + d->kv_heads; h += nwg * 4u) {
             const bool is_q = (h < d->q_heads);
             const uint32_t lh = is_q ? h : (h - d->q_heads);
@@ -1039,48 +1037,49 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
                 const float ang = invf ? (pos_f * invf[i])
                                        : (pos_f * __powf(10000.0f, -2.0f * static_cast<float>(i) / static_cast<float>(half * 2u)));
                 __sincosf(ang, &s, &c);
-                const float a = v[i], b = v[i + half];
-                const float r0 = a * c - b * s, r1 = b * c + a * s;
-                if (is_q) {
-                    v[i] = r0;
-                    v[i + half] = r1;
-                } else {
-                    kc_cur[lh * hd + i] = __half_as_ushort(__float2half_rn(r0));
-                    kc_cur[lh * hd + i + half] = __half_as_ushort(__float2half_rn(r1));
-                }
+                const float a = ld_f32_glc_pipe(&v[i]), b = ld_f32_glc_pipe(&v[i + half]);
+                v[i] = a * c - b * s;
+                v[i + half] = b * c + a * s;
             }
-            if (!is_q) {
-                for (uint32_t i = 2u * half + lane; i < hd; i += 64u)
-                    kc_cur[lh * hd + i] = __half_as_ushort(__float2half_rn(v[i]));
-                for (uint32_t i = lane; i < hd; i += 64u)
-                    vc_cur[lh * hd + i] = __half_as_ushort(__float2half_rn(ld_f32_glc_pipe(&vo_cur[lh * hd + i])));
+        }
+        if (!bar_glc(d->bar_base, 4u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 5u, wg, tid);
+
+        // PagedKvStore (AS1 GPtr!)
+        {
+            const uint32_t kv_dim2 = d->kv_heads * d->head_dim;
+            const uint32_t pg = as_gptr<const uint32_t>(d->page_table)[pos_in / d->page_tokens];
+            const uint32_t off = pos_in % d->page_tokens;
+            const uint64_t base = (static_cast<uint64_t>(pg) * d->page_tokens + off) * kv_dim2;
+            GPtr<uint16_t> kc = as_gptr<uint16_t>(d->k_cache) + base;
+            GPtr<uint16_t> vc = as_gptr<uint16_t>(d->v_cache) + base;
+            GPtr<const float> ko = as_gptr<const float>(d->k_out);
+            GPtr<const float> vo = as_gptr<const float>(d->v_out);
+            for (uint32_t i = wg * kThreads + tid; i < kv_dim2; i += nwg * kThreads) {
+                kc[i] = __half_as_ushort(__float2half_rn(ld_f32_glc_pipe(&ko[i])));
+                vc[i] = __half_as_ushort(__float2half_rn(ld_f32_glc_pipe(&vo[i])));
             }
         }
         if (!bar_glc(d->bar_base, 5u, nwg, sense, status)) return;
-        VJ_PROF_STAMP(&d->prof_va, 5u, wg, tid);
         VJ_PROF_STAMP(&d->prof_va, 6u, wg, tid);
 
-        // Fused FlashDecodeGqa + GatedNorm(GateOnly sigmoid) + Q8 (DELETES GatedNorm bar_glc + attn_out HBM2 traffic!)
+        // FlashDecodeGqa (proven 8acb071, 1 Wave64 per Q head, 4 elems/lane)
         {
             const uint32_t t_fd = fresh_tid();
             const uint32_t flane = t_fd & 63u, fwave = t_fd >> 6;
-            const uint32_t fsub = flane & 31u, fhw = flane >> 5;
             float* s_q = reinterpret_cast<float*>(s_gemv_xq);
             GPtr<const uint32_t> pt = as_gptr<const uint32_t>(d->page_table);
             GPtr<const uint16_t> kc = as_gptr<const uint16_t>(d->k_cache);
             GPtr<const uint16_t> vc = as_gptr<const uint16_t>(d->v_cache);
-            GPtr<const float> gz = as_gptr<const float>(d->qg_out) + q_dim;
-            GPtr<int8_t> oq_p = as_gptr<int8_t>(d->oq);
-            GPtr<float> os_p = as_gptr<float>(d->os);
             const uint32_t ctx = pos_in + 1u;
             const uint32_t i4 = flane * 4u;
             const bool active_l = (i4 < hd);
-            const uint32_t nb_hd = hd >> 5;
             float* sq = s_q + fwave * 256u;
             for (uint32_t qh = wg * 4u + fwave; qh < d->q_heads; qh += nwg * 4u) {
                 const uint32_t kvh = (qh + d->q_head_off) / d->gqa_group;
                 GPtr<const float> q = as_gptr<const float>(d->qg_out) + qh * hd;
                 for (uint32_t i = flane; i < hd; i += 64u) sq[i] = ld_f32_glc_pipe(&q[i]) * d->scale;
+                asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
                 float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f, mx = -1e30f, l = 0.0f;
                 const float qv0 = active_l ? sq[i4 + 0u] : 0.0f;
                 const float qv1 = active_l ? sq[i4 + 1u] : 0.0f;
@@ -1112,36 +1111,42 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
                     mx = nmx;
                 }
                 const float inv_l = l > 0.0f ? (1.0f / l) : 0.0f;
+                GPtr<float> o = as_gptr<float>(d->attn_out) + qh * hd;
                 if (active_l) {
-                    float r0 = o0 * inv_l, r1 = o1 * inv_l, r2 = o2 * inv_l, r3 = o3 * inv_l;
-                    if (d->gated_q) {
-                        const float4 gv = ld_f32x4_glc_pipe(reinterpret_cast<GPtr<const float4>>(&gz[qh * hd + i4]));
-                        r0 *= vmm::sigmoid(gv.x); r1 *= vmm::sigmoid(gv.y);
-                        r2 *= vmm::sigmoid(gv.z); r3 *= vmm::sigmoid(gv.w);
-                    }
-                    sq[i4 + 0u] = r0; sq[i4 + 1u] = r1; sq[i4 + 2u] = r2; sq[i4 + 3u] = r3;
-                }
-                asm volatile("" ::: "memory");
-                for (uint32_t b = fhw; b < nb_hd; b += 2u) {
-                    const uint32_t c = b * 32u + fsub;
-                    quant_q8_32_g(qh * nb_hd + b, qh * hd + c, q_dim, sq[c], oq_p, os_p, fsub);
+                    o[i4 + 0u] = o0 * inv_l; o[i4 + 1u] = o1 * inv_l;
+                    o[i4 + 2u] = o2 * inv_l; o[i4 + 3u] = o3 * inv_l;
                 }
             }
             __syncthreads();
         }
-        if (!bar_glc(d->bar_base, 7u, nwg, sense, status)) return;
+        if (!bar_glc(d->bar_base, 6u, nwg, sense, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 7u, wg, tid);
+
+        // GatedNorm (GateOnly sigmoid) + Q8
+        {
+            const uint32_t sub = tid & 31u, hw = tid >> 5;
+            const uint32_t nb_q = q_dim >> 5;
+            GPtr<const float> ao = as_gptr<const float>(d->attn_out);
+            GPtr<const float> gz = as_gptr<const float>(d->qg_out) + q_dim;
+            GPtr<int8_t> oq = as_gptr<int8_t>(d->oq);
+            GPtr<float> os = as_gptr<float>(d->os);
+            for (uint32_t b = wg * 8u + hw; b < nb_q; b += nwg * 8u) {
+                const uint32_t c = b * 32u + sub;
+                float v = (c < q_dim) ? ld_f32_glc_pipe(&ao[c]) : 0.0f;
+                if (d->gated_q && c < q_dim) v *= (1.0f / (1.0f + __expf(-ld_f32_glc_pipe(&gz[c]))));
+                quant_q8_32_g(b, c, q_dim, v, oq, os, sub);
+            }
+        }
+        if (!bar_glc(d->bar_base, 7u, nwg, sense, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 8u, wg, tid);
 
         // attn_output GEMV + optional TP ArTile fused with HcPost + ss_mid!
-        mubuf_gemv_q8_8r<true>(d->o_w, d->o_s, d->oq, d->os, d->mo, d->hc_attn.d, q_dim, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
+        mubuf_gemv_q8_8r(d->o_w, d->o_s, d->oq, d->os, d->mo, d->hc_attn.d, q_dim, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
         if (!bar_glc(d->bar_base, 8u, nwg, sense, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 9u, wg, tid);
         if (d->ar_desc) {
             const uint32_t ep = (sense_in >> 2) ? ((sense_in >> 2) + d->ar_idx) : 0u;
-            const uint64_t next_inj = d->hc_attn.li + static_cast<uint64_t>(d->hc_attn.hc_rank) * 4ull;
-            if (!ar_tile_hcpost_ss(d->ar_desc, ep, d->hc_buf, next_inj, d->hc_ffn.li,
-                                   d->hc_ffn.hc, d->hc_ffn.d, d->bar_base, 9u, sense, wg, nwg, status, true)) return;
+            if (!ar_tile_straight_sync(d->ar_desc, ep, d->bar_base, 9u, sense, wg, nwg, tid, status, true)) return;
         }
         VJ_PROF_STAMP(&d->prof_va, 10u, wg, tid);
     }
@@ -1391,7 +1396,7 @@ static __device__ __forceinline__ void moe_phase5_ar_hc_device(
         const uint32_t tot = d->hc * cols;
         for (uint32_t i = wg * kThreads + tid; i < tot; i += nwg * kThreads) {
             const uint32_t s = i / cols, c = i % cols;
-            const float w = vmm::hc_post_weight_gated(inj, d->hc, s);
+            const float w = 2.0f / (1.0f + __expf(-ld_f32_glc_pipe(&inj[s]) * (1.0f / static_cast<float>(d->hc))));
             hc[i] = fmaf(ld_f32_glc_pipe(&fo[c]), w, hc[i]);
         }
     }
@@ -1862,6 +1867,47 @@ void vj_vm_head_straight(const HeadStraightDesc* __restrict__ d, uint32_t /*pos_
             float gv = s_bv[0]; uint32_t gi = s_bi[0];
             for (uint32_t w = 1u; w < 4u; ++w)
                 if (s_bv[w] > gv || (s_bv[w] == gv && s_bi[w] < gi)) { gv = s_bv[w]; gi = s_bi[w]; }
+            if (d->tp_n > 1u && d->peer_pair[d->me] != 0ull && d->peer_flag[d->me] != 0ull) {
+                // Deterministic 8-byte (float z_r, uint32_t global_idx_r) BAR0 tropical argmax semiring reduction.
+                const uint32_t ep = (sense_in >> 2) ? (sense_in >> 2) : 1u;
+                const uint32_t bank = (ep & 1u) * d->tp_n;
+                const ArgmaxPair mine{gv, gi};
+                for (uint32_t c = 0u; c < d->tp_n; ++c) {
+                    auto* dst = reinterpret_cast<ArgmaxPair*>(d->peer_pair[c]) + bank + d->me;
+                    *dst = mine;
+                }
+                vegajet::vmar::ar_fence_system();
+                for (uint32_t c = 0u; c < d->tp_n; ++c) {
+                    __atomic_store_n(reinterpret_cast<uint32_t*>(d->peer_flag[c]) + d->me, ep, __ATOMIC_RELEASE);
+                }
+                constexpr uint64_t kTimeoutTicks = 200000000ULL;
+                const uint64_t t0 = vegajet::vmar::ar_clock();
+                bool ok = true;
+                for (uint32_t c = 0u; c < d->tp_n && ok; ++c) {
+                    const uint32_t* f = reinterpret_cast<const uint32_t*>(d->peer_flag[d->me]) + c;
+                    while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - ep) < 0) {
+                        if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks) { ok = false; break; }
+                        vegajet::vmar::ar_pause();
+                    }
+                }
+                if (!ok) {
+                    if (status) atomicOr(status, 2u);
+                    return;
+                }
+                asm volatile("buffer_wbinvl1" ::: "memory");
+                vegajet::vmar::ar_fence_system();
+                const uint32_t* rx = reinterpret_cast<const uint32_t*>(reinterpret_cast<const ArgmaxPair*>(d->peer_pair[d->me]) + bank);
+                float best_v = -INFINITY;
+                uint32_t best_i = 0xffffffffu;
+                for (uint32_t c = 0u; c < d->tp_n; ++c) {
+                    const uint32_t vb = vegajet::vmar::ar_load_rx_u32(rx + c * 2u);
+                    const uint32_t ib = vegajet::vmar::ar_load_rx_u32(rx + c * 2u + 1u);
+                    const float pv = __uint_as_float(vb);
+                    if (pv > best_v || (pv == best_v && ib < best_i)) { best_v = pv; best_i = ib; }
+                }
+                gv = best_v;
+                gi = best_i;
+            }
             *reinterpret_cast<int32_t*>(d->out_next) = static_cast<int32_t>(gi);
             *reinterpret_cast<float*>(d->out_next + 52ull) = gv;
         }

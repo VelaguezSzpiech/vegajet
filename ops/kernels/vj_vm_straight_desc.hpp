@@ -150,6 +150,9 @@ struct alignas(16) HeadStraightDesc {
     uint32_t d;
     float eps;
     uint64_t hc_ss_va;        // optional [hc] FP32 precomputed sum-of-squares from last MoE
+    uint64_t peer_pair[4];    // per-rank BAR0 mailbox [2][tp_n] of ArgmaxPair (8 B each, bank = epoch & 1)
+    uint64_t peer_flag[4];    // per-rank BAR0 flag [tp_n] (u32 epoch)
+    uint32_t me, tp_n;        // this rank index and total TP ranks (<= 1 = local only)
 };
 static_assert(std::is_trivially_copyable<HeadStraightDesc>::value, "HeadStraightDesc POD");
 

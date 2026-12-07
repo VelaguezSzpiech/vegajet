@@ -137,6 +137,9 @@ struct WeightRec {
 
 struct RankState {
     uint64_t io = 0, act = 0, rx = 0, flag = 0, programs = 0, kernargs = 0;
+    uint64_t argmax_pair_va = 0, argmax_flag_va = 0;  // BAR0 tail slots for 8-byte tropical argmax semiring
+    uint64_t mtp_head_desc_va = 0, mtp_head_hcq_va = 0, mtp_head_hcs_va = 0, mtp_head_bar_va = 0;
+    uint32_t mtp_head_sense = 0;
     // step 2 value arena (core/vm_dataflow.hpp): the token stream $x, the residual $res, the head's logits
     uint64_t values = 0, values_bytes = 0, x_va = 0, res_va = 0, logits_va = 0;
     // gated hyper-connection plans (core/vm_lower_qwen4exp.hpp): the hc-wide streams $hc and the PLE rows $pe
@@ -145,6 +148,7 @@ struct RankState {
     uint32_t bar_sense = 0;           // alternating barrier sense (1 <-> 2) avoids per-token bar zeroing upload
     bool bar_primed = false;          // the arena sense was zeroed once; later resets must NOT re-zero it (see reset_sequence)
     bool has_device_argmax = false;   // true when head launch runs ReduceArgmax into IoBlock::next
+    bool has_device_tropical_argmax = false;  // true when straight LM head reduces 8-byte ArgmaxPair over BAR0
     bool head_sharded = false;        // true when output.weight is row-sharded across TP ranks
     uint64_t head_row0 = 0;           // global vocab row offset of this rank's LM-head shard
     std::vector<vmar::ArTileDesc> ar_host;  // AllReduce tile descriptors (epoch rewritten per token)
@@ -246,10 +250,16 @@ struct RankState {
         uint64_t hid_va = 0;  // $hc or $x inside st->values
         uint64_t full_out_w_va = 0, full_out_s_va = 0;  // full-vocab output.weight on rank 0 when trunk head is sharded
         uint32_t full_out_rows = 0, full_out_cols = 0;
+        uint32_t head_gemv_op_idx = 0;  // op index of output.weight GEMV in st->prog_host (for 3-way sharded tropical head)
+        uint64_t head_hcq_va = 0, head_hcs_va = 0;  // Q8 activation + scales feeding output.weight
         std::shared_ptr<RankState> st;
     } mtp;
 };
 
+constexpr uint32_t kRingTokens = 96;  // VJ_VM_RING_HASH: ring rows = context positions an instrumented run may touch
+// VJ_VM_RING_HASH: slot 0 is the token-global boundary buffer ($hc, the residual stream); slots 1..4 are the
+// per-launch extras an attention block publishes (Q post-rope, flash output, Q8 activation, its scales).
+constexpr uint32_t kRingSlots = 5;
 constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_policy u32, status u64, pad
 constexpr uint64_t kBarrierSlotBytes = 128;  // grid barrier: counter line + sense line (64 B apart)
 
