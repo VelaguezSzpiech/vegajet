@@ -127,4 +127,23 @@ struct alignas(16) MoeStraightDesc {
 };
 static_assert(std::is_trivially_copyable<MoeStraightDesc>::value, "MoeStraightDesc POD");
 
+// Straight-line LM Head persistent super-kernel:
+// Optional HC pre-mix (hc > 1) -> LDS-cached MUBUF dwordx4 LM-head GEMV with in-register argmax (ZERO logits HBM write!)
+// -> 1-WG final argmax writing io.next (int32) and io.reserved[11] (float best_val at +52 B from out_next).
+struct alignas(16) HeadStraightDesc {
+    uint64_t hc_buf;          // $hc [hc, d] FP32
+    uint64_t bar_base;        // 4 contiguous 128-byte barrier slots
+    HcSiteDesc hc_out;        // output_hc_* (hc > 1)
+    uint64_t hcq, hcs;        // [d] Q8 + [d/32] FP32
+    uint64_t lm_w, lm_s;      // output.weight [vocab_local, d] Q8
+    uint64_t part_val;        // scratch [256] FP32 (reuse logits_va!)
+    uint64_t part_idx;        // scratch [256] u32  (reuse logits_va + 1024!)
+    uint64_t out_next;        // &io.next (int32; best_val written at +52 bytes = io.reserved[11])
+    uint32_t vocab_local;     // this rank's rows of output.weight
+    uint32_t row0;            // global token id offset (s.head_row0)
+    uint32_t d;
+    float eps;
+};
+static_assert(std::is_trivially_copyable<HeadStraightDesc>::value, "HeadStraightDesc POD");
+
 }  // namespace vegajet::vm

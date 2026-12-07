@@ -2106,6 +2106,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_gqa_straight", &s.straight_k.gqa);
             try_k("vj_vm_moe_straight", &s.straight_k.moe);
             try_k("vj_vm_moe_tp_straight", &s.straight_k.moe_tp);
+            try_k("vj_vm_head_straight", &s.straight_k.head);
             // Determine body op range (exclude final head launch where layer < 0) and batch eligibility.
             uint32_t body_end = static_cast<uint32_t>(s.prog_host.size());
             if (!plan_.launches.empty() && plan_.launches.back().layer < 0 && range.size() == plan_.launches.size())
@@ -2506,7 +2507,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                 }
                             }
                         }
-                    } else if (k == vmplan::Kernel::Attn) {
+                    } else if (k == vmplan::Kernel::Attn && plan_.launches[li].layer >= 0) {
                         ++attn_total;
                         vm::GqaStraightDesc qa{};
                         qa.bar_base = bar_base;
@@ -2658,6 +2659,42 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             ++matched;
                             if (md.ar_desc) ++ar_matched;
                         }
+                    } else if (k == vmplan::Kernel::Attn && plan_.launches[li].layer < 0 &&
+                               !std::getenv("VJ_TOPK_DUMP") && s.has_device_argmax && s.logits_va &&
+                               ops.size() >= 6 && ops[0].opcode == vm::HcNorm && ops[1].opcode == vm::GemvQ8Dp4a &&
+                               ops[2].opcode == vm::HcActScale && ops[3].opcode == vm::GemvQ8Dp4a &&
+                               ops[4].opcode == vm::HcReduce && ops[5].opcode == vm::GemvQ8Dp4a &&
+                               ops[5].cols <= 4096u) {
+                        vm::HeadStraightDesc hd{};
+                        hd.hc_buf = ops[0].ptr0;
+                        hd.bar_base = bar_base;
+                        hd.hc_out.hc = ops[0].rows;
+                        hd.hc_out.d = ops[0].cols;
+                        hd.hc_out.hc_rank = ops[1].rows;
+                        hd.hc_out.norm_w = ops[0].ptr1;
+                        hd.hc_out.xn = ops[0].ptr2;
+                        hd.hc_out.xq = ops[0].ptr3;
+                        hd.hc_out.xd = ops[0].ptr4;
+                        hd.hc_out.down_w = ops[1].ptr0;
+                        hd.hc_out.down_s = ops[1].ptr1;
+                        hd.hc_out.li = ops[1].ptr4;
+                        hd.hc_out.up_w = ops[3].ptr0;
+                        hd.hc_out.up_s = ops[3].ptr1;
+                        hd.hcq = ops[4].ptr3;
+                        hd.hcs = ops[4].ptr4;
+                        hd.lm_w = ops[5].ptr0;
+                        hd.lm_s = ops[5].ptr1;
+                        hd.part_val = s.logits_va;
+                        hd.part_idx = s.logits_va + 1024ull;
+                        hd.out_next = s.io + offsetof(IoBlock, next);
+                        hd.vocab_local = ops[5].rows;
+                        hd.row0 = static_cast<uint32_t>(s.head_row0);
+                        hd.d = ops[5].cols;
+                        hd.eps = ops[0].eps;
+                        const uint64_t doff = append_desc(&hd, sizeof hd);
+                        pending.push_back({true, s.straight_k.head, doff, li});
+                        ok_match = true;
+                        ++matched;
                     }
                     if (!ok_match) pending.push_back({false, 0ull, 0ull, li});
                 }

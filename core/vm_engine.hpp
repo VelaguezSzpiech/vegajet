@@ -189,8 +189,8 @@ struct RankState {
         bool ready() const { return gdn_block && attn_block && ffn_block; }
     } verify_k;
     struct StraightKernels {
-        uint64_t ple = 0, gdn = 0, gqa = 0, moe = 0, moe_tp = 0;
-        bool ready() const { return ple && gdn && gqa && moe && moe_tp; }
+        uint64_t ple = 0, gdn = 0, gqa = 0, moe = 0, moe_tp = 0, head = 0;
+        bool ready() const { return ple && gdn && gqa && moe && moe_tp && head; }
     } straight_k;
     uint64_t straight_desc_va = 0;
     std::vector<uint8_t> straight_desc_host;
