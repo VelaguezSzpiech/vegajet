@@ -326,7 +326,7 @@ void vj_vm_batch_moe_q8_kernel(const int8_t* __restrict__ w_base,
     }
     const uint32_t eid = blockIdx.y;
     if (eid >= n_experts) return;
-    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_mk[128];
     __shared__ uint32_t s_cnt;
     if (tid == 0u) s_cnt = 0u;
     __syncthreads();
@@ -334,11 +334,11 @@ void vj_vm_batch_moe_q8_kernel(const int8_t* __restrict__ w_base,
     for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
         if (ids_all[idx] == eid) {
             const uint32_t pos = atomicAdd(&s_cnt, 1u);
-            if (pos < 64u) s_mk[pos] = idx;
+            if (pos < 128u) s_mk[pos] = idx;
         }
     }
     __syncthreads();
-    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    const uint32_t cnt = (s_cnt < 128u) ? s_cnt : 128u;
     if (cnt == 0u || r >= rows) return;
     const bool stream = (cnt <= 1u);
     const int8_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_i8 + static_cast<uint64_t>(r) * cols;
@@ -464,7 +464,7 @@ void vj_vm_batch_moe_q4_kernel(const uint32_t* __restrict__ w_base,
     }
     const uint32_t eid = blockIdx.y;
     if (eid >= n_experts) return;
-    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_mk[128];
     __shared__ uint32_t s_cnt;
     if (tid == 0u) s_cnt = 0u;
     __syncthreads();
@@ -472,11 +472,11 @@ void vj_vm_batch_moe_q4_kernel(const uint32_t* __restrict__ w_base,
     for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
         if (ids_all[idx] == eid) {
             const uint32_t pos = atomicAdd(&s_cnt, 1u);
-            if (pos < 64u) s_mk[pos] = idx;
+            if (pos < 128u) s_mk[pos] = idx;
         }
     }
     __syncthreads();
-    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    const uint32_t cnt = (s_cnt < 128u) ? s_cnt : 128u;
     if (cnt == 0u || r >= rows) return;
     const bool stream = (cnt <= 1u);
     const uint32_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_u32 + static_cast<uint64_t>(r) * wrow;
@@ -923,7 +923,7 @@ void vj_vm_grouped_moe_q8_lds_kernel(const int8_t* __restrict__ w_base,
     const uint32_t eid = blockIdx.y;
     if (n0 >= rows || eid >= n_experts || cols == 0u) return;
 
-    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_mk[128];
     __shared__ uint32_t s_cnt;
     if (tid == 0u) s_cnt = 0u;
     __syncthreads();
@@ -931,11 +931,11 @@ void vj_vm_grouped_moe_q8_lds_kernel(const int8_t* __restrict__ w_base,
     for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
         if (ids_all[idx] == eid) {
             const uint32_t pos = atomicAdd(&s_cnt, 1u);
-            if (pos < 64u) s_mk[pos] = idx;
+            if (pos < 128u) s_mk[pos] = idx;
         }
     }
     __syncthreads();
-    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    const uint32_t cnt = (s_cnt < 128u) ? s_cnt : 128u;
     if (cnt == 0u) return;
 
     const uint32_t nb = cols >> 5;
@@ -1051,7 +1051,7 @@ void vj_vm_grouped_moe_q4_lds_kernel(const uint32_t* __restrict__ w_base,
     const uint32_t eid = blockIdx.y;
     if (n0 >= rows || eid >= n_experts || cols == 0u) return;
 
-    __shared__ uint32_t s_mk[64];
+    __shared__ uint32_t s_mk[128];
     __shared__ uint32_t s_cnt;
     if (tid == 0u) s_cnt = 0u;
     __syncthreads();
@@ -1059,11 +1059,11 @@ void vj_vm_grouped_moe_q4_lds_kernel(const uint32_t* __restrict__ w_base,
     for (uint32_t idx = tid; idx < tot_mk; idx += kThreads) {
         if (ids_all[idx] == eid) {
             const uint32_t pos = atomicAdd(&s_cnt, 1u);
-            if (pos < 64u) s_mk[pos] = idx;
+            if (pos < 128u) s_mk[pos] = idx;
         }
     }
     __syncthreads();
-    const uint32_t cnt = (s_cnt < 64u) ? s_cnt : 64u;
+    const uint32_t cnt = (s_cnt < 128u) ? s_cnt : 128u;
     if (cnt == 0u) return;
 
     const uint32_t nb = cols >> 5;

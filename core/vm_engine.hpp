@@ -50,6 +50,7 @@ struct BatchDispatch {
     uint32_t wg_x = 256, wg_y = 1, wg_z = 1;
     uint8_t kernarg[128] = {};
     uint32_t kernarg_bytes = 0;
+    bool barrier = true;
 };
 
 class Backend {

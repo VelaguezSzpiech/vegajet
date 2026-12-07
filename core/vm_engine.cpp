@@ -1947,8 +1947,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
             if (elig) {
                 uint32_t bm = 0;
-                for (uint32_t cand : {64u, 32u, 16u}) {
-                    if (uint64_t(cand) * s.values_bytes <= 512ull * 1024ull * 1024ull) { bm = cand; break; }
+                for (uint32_t cand : {128u, 64u, 32u, 16u}) {
+                    if (uint64_t(cand) * s.values_bytes <= 768ull * 1024ull * 1024ull) { bm = cand; break; }
                 }
                 if (bm > 0) {
                     const uint64_t bva = a.alloc(uint64_t(bm) * s.values_bytes, kAlign, kfd::Tier::COLD);
@@ -2315,7 +2315,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             auto mst = std::make_shared<RankState>();
                             mst->batch_k = s.batch_k;
                             mst->values_bytes = mflow.arena_bytes;
-                            mst->batch_M = std::min<uint32_t>(s.batch_M, 64u);
+                            mst->batch_M = s.batch_M;
                             mst->values = m_alloc_ok ? a.alloc(mst->values_bytes, kAlign, kfd::Tier::COLD) : 0;
                             mst->batch_values =
                                 m_alloc_ok ? a.alloc(uint64_t(mst->batch_M) * mst->values_bytes, kAlign, kfd::Tier::COLD) : 0;
@@ -3481,7 +3481,8 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             bar_host[ai].partial = bva_of(s, s.ar_host[ai].partial);
             bar_host[ai].out = bva_of(s, s.ar_host[ai].out);
             bar_host[ai].rows = s.ar_host[ai].rows * M;
-            bar_host[ai].tile_rows = 2048;
+            const uint32_t min_tr = (bar_host[ai].rows + 63u) / 64u;
+            bar_host[ai].tile_rows = std::max<uint32_t>(2048u, (min_tr + 255u) & ~255u);
             bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
         }
         if (!bar_host.empty() &&
@@ -3500,10 +3501,16 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             return it == s.recurrent_snap_map.end() ? 0ull : it->second.first;
         };
         bool argmax_dispatched = false;
+        bool need_barrier = true;
         for (uint32_t i = 0; i < op_end; ++i) {
             const vm::VjVmOpDesc& op = s.prog_host[i];
-            if (op.opcode == vm::GridBarrier) continue;
+            if (op.opcode == vm::GridBarrier) {
+                need_barrier = true;
+                continue;
+            }
             BatchDispatch bd{};
+            bd.barrier = need_barrier || (op.opcode == vm::ArTile);
+            need_barrier = (op.opcode == vm::ArTile) || ((op.flags & vm::BarrierAfter) != 0u);
             ArgPack ap{bd.kernarg, 0};
             if (op.opcode == vm::ArResRmsQ8) {
                 bd.kernel_object = bk.ar_res_rms_q8;
@@ -3540,7 +3547,8 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                     ap.push(e.s_stride / 2u);
                     ap.push(dedup ? e.experts : 0u);
                 } else {
-                    const bool use_lds = (M >= 16u) && ((op.cols & 31u) == 0u) && bk.gemm_q8_lds;
+                    const uint32_t lds_wgs = ((op.rows + 63u) / 64u) * ((M + 31u) / 32u);
+                    const bool use_lds = (M >= 16u) && ((op.cols & 31u) == 0u) && (lds_wgs >= 24u) && bk.gemm_q8_lds;
                     bd.kernel_object = use_lds ? bk.gemm_q8_lds : bk.gemm_q8;
                     bd.grid_x = (use_lds ? ((op.rows + 63u) / 64u) : ((op.rows + 7u) / 8u)) * 256u;
                     bd.grid_y = use_lds ? ((M + 31u) / 32u) : ((M + 3u) / 4u);
@@ -3618,7 +3626,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             } else if (op.opcode == vm::GemvF32) {
                 bd.kernel_object = bk.gemm_f32;
                 bd.grid_x = ((op.rows + 63u) / 64u) * 256u;
-                bd.grid_y = (M + 3u) / 4u;
+                bd.grid_y = (M + 31u) / 32u;
                 ap.push(op.ptr0);
                 ap.push(bva_of(s, op.ptr1));
                 ap.push(op.ptr3);
@@ -3932,6 +3940,23 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
         std::fprintf(stderr, "[vegajet] prefill_chunk pos0=%u M=%u batch_M=%u val_B=%llu dispatches=%zu\n",
                      pos0, M, r.st[0].batch_M, static_cast<unsigned long long>(r.st[0].values_bytes), max_d);
     }
+    if (std::getenv("VJ_VM_BATCH_SYNC") && pos0 == 0 && M >= 16u) {
+        for (size_t di = 0; di < max_d; ++di) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                if (di >= rank_dispatches[t].size()) continue;
+                std::vector<BatchDispatch> one{rank_dispatches[t][di]};
+                if (!be_->submit_batch_dispatches(r.ranks[t], one, why)) return false;
+            }
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                if (di >= rank_dispatches[t].size()) continue;
+                if (!be_->wait(r.ranks[t], why)) return false;
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const auto& d0 = rank_dispatches[0][std::min(di, rank_dispatches[0].size() - 1)];
+            std::fprintf(stderr, "[vegajet] batch_sync d=%zu grid=(%u,%u) %.3fms\n", di, d0.grid_x / 256u, d0.grid_y, ms);
+        }
+    } else {
     constexpr size_t kDispatchChunk = 1900;
     for (size_t off = 0; off < max_d; off += kDispatchChunk) {
         for (size_t t = 0; t < r.ranks.size(); ++t) {
@@ -3945,6 +3970,7 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             if (off >= rank_dispatches[t].size()) continue;
             if (!be_->wait(r.ranks[t], why)) return false;
         }
+    }
     }
     IoBlock io{};
     if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
@@ -4384,7 +4410,9 @@ bool VmEngine::prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uin
     if (use_batch) {
         if (*pos == 0 && !reset_sequence(r, why)) return false;
         const size_t batch_n = prompt.size() - 1;  // run tokens [0..N-2] in M=batch_M chunks, final token via step()
-        const uint32_t max_m = r.st[0].batch_M;
+        const uint32_t max_m = (r.st[0].mtp.ready && r.st[0].mtp.st)
+                                   ? std::min(r.st[0].batch_M, r.st[0].mtp.st->batch_M)
+                                   : r.st[0].batch_M;
         const uint64_t trunk_hid_base = r.st[0].hc_va ? r.st[0].hc_va : r.st[0].res_va;
         const uint64_t trunk_bva =
             (trunk_hid_base && trunk_hid_base >= r.st[0].values && trunk_hid_base < r.st[0].values + r.st[0].values_bytes)
@@ -4769,7 +4797,7 @@ public:
             const auto it = kern_.find({r, d.kernel_object});
             if (it == kern_.end() ||
                 !dev_.enqueue_kernel(r, *it->second, d.grid_x, d.grid_y, d.grid_z, d.wg_x, d.wg_y, d.wg_z,
-                                     d.kernarg, d.kernarg_bytes)) {
+                                     d.kernarg, d.kernarg_bytes, d.barrier)) {
                 if (why) *why = "enqueue_kernel (batch) failed";
                 return false;
             }
