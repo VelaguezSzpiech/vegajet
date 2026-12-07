@@ -478,14 +478,16 @@ DotSpread measure_order_spread(uint32_t dk, uint32_t trials, uint64_t seed, bool
     return r;
 }
 
-// One chronological chain step with a selectable reduction order inside the prediction dot. Algebraically
-// identical to vmspec::gdn_col_step, which is this with order A.
+// One chronological chain step with a selectable reduction order inside the prediction dot. Identical to
+// vmspec::gdn_col_step, which is this with order A -- including the single-rounding fmaf state update, because the
+// device chain (vj_universal_vm.hip gdn_delta) folds it that way and the product-plus form alone moves the state by
+// ~1.2e-7 over an eight-node path.
 void col_step_with(float* s, const float* k, float v, float g, float b, uint32_t dk,
                    float (*dot)(const float*, const float*, uint32_t)) {
     for (uint32_t i = 0; i < dk; ++i) s[i] = s[i] * g;
     const float pred = dot(s, k, dk);
     const float delta = b * (v - pred);
-    for (uint32_t i = 0; i < dk; ++i) s[i] = s[i] + k[i] * delta;
+    for (uint32_t i = 0; i < dk; ++i) s[i] = fmaf(k[i], delta, s[i]);
 }
 
 // Mode B (parity) commit replay of accepted node a, structurally the mode-0 branch of vmspec::tree_commit_ref:
@@ -671,6 +673,427 @@ void run_eq3_numerics() {
     expect(worst_dlogit < 1e-5, "EQ3: the order-mismatched commit moves no logit by more than 1e-5");
 }
 
+// ============================================================================================================
+// Planned commit-mapping proof: the SEQUENTIAL CHAIN's own reduction order, simulated on both sides.
+//
+// vj_gdn_tree_commit_kernel's Mode B replay is being re-pointed at the chain's row step instead of the contract's
+// 16-slice butterfly, to reach 0 ULP against the device chain. That holds only if the mapping it reproduces is
+// exactly the device chain's, so this block models that mapping from ops/kernels/vj_universal_vm.hip gdn_delta
+// (dk <= 128) and runs it twice -- once as the sequential chain over the accepted path (chain_orderA) and once as
+// the Mode B tape replay (replay_orderA):
+//
+//   lane l owns key rows l and (l + 64 when dk > 64);
+//   pred = wave_sum(fmaf(s0, k0*k_inv, s1*(k1*k_inv))), wave_sum = xor 32, 16, 8, 4, 2, 1 over 64 lanes;
+//   s *= g first, delta = (v - pred) * b, s = fmaf(k*_inv, delta, s).
+//
+// The two sides transcribe the wave sum independently -- an in-place level loop on the chain side, six explicit
+// staging levels on the replay side -- so a lane-index or level-order slip in one transcription cannot hide in the
+// other; the parity asserted below is between two independently written implementations of one specification, over
+// two independently written input paths (conv rows / raw alpha / beta / S_0 against the FP32 tape).
+//
+// k_inv is the identity here. The tree's conv_tree rows are already unit-normalised by the separate norm pass, so
+// k*_inv is a uniform per-row scale, and scaling every element by one constant changes no association; modelling
+// it as exactly 1.0 keeps the counter-check below about the reduction order and nothing else.
+//
+// Counter-check. The same device row step driven by the contract's gdn_col_dot must NOT be bit-identical: that is
+// what proves this test is sensitive to the order rather than comparing two copies of one function. vmspec's own
+// row step additionally uses a product-plus state update where the device uses fmaf, so the header oracle is
+// reported as a magnitude only and is not used to attribute the difference.
+// ============================================================================================================
+
+constexpr uint32_t kChainLanes = 64u;
+constexpr float kPoison = 1234.5f;
+
+// One lane partial of the chain's pred dot (gdn_delta): lane l owns key row l and, at dk > 64, row l + 64. The key
+// is pre-scaled by k_inv and both terms are folded by a single fma.
+float chain_lane_partial(const float* s, const float* k, uint32_t lane, uint32_t dk, float kinv) {
+    const float k0 = k[lane] * kinv;
+    if (dk > kChainLanes) {
+        const float k1 = k[lane + kChainLanes] * kinv;
+        return fmaf(s[lane], k0, s[lane + kChainLanes] * k1);
+    }
+    return s[lane] * k0;
+}
+
+// wave_sum, chain-side transcription: the xor butterfly in place, offsets 32, 16, 8, 4, 2, 1.
+float wave_sum64_chain(const float* s, const float* k, uint32_t dk, float kinv) {
+    float p[kChainLanes];
+    for (uint32_t l = 0; l < kChainLanes; ++l) p[l] = chain_lane_partial(s, k, l, dk, kinv);
+    for (uint32_t off = kChainLanes / 2u; off != 0u; off >>= 1u)
+        for (uint32_t l = 0; l < off; ++l) p[l] = p[l] + p[l + off];
+    return p[0];
+}
+
+// wave_sum, replay-side transcription: the same six levels, each with its own staging buffer.
+float wave_sum64_replay(const float* s, const float* k, uint32_t dk, float kinv) {
+    float l0[kChainLanes], l1[32], l2[16], l3[8], l4[4], l5[2];
+    for (uint32_t i = 0; i < kChainLanes; ++i) l0[i] = chain_lane_partial(s, k, i, dk, kinv);
+    for (uint32_t i = 0; i < 32u; ++i) l1[i] = l0[i] + l0[i + 32u];   // xor 32
+    for (uint32_t i = 0; i < 16u; ++i) l2[i] = l1[i] + l1[i + 16u];   // xor 16
+    for (uint32_t i = 0; i < 8u; ++i) l3[i] = l2[i] + l2[i + 8u];     // xor 8
+    for (uint32_t i = 0; i < 4u; ++i) l4[i] = l3[i] + l3[i + 4u];     // xor 4
+    for (uint32_t i = 0; i < 2u; ++i) l5[i] = l4[i] + l4[i + 2u];     // xor 2
+    return l5[0] + l5[1];                                            // xor 1
+}
+
+float dot_chain_order(const float* s, const float* k, uint32_t dk) { return wave_sum64_chain(s, k, dk, 1.0f); }
+float dot_chain_order_replay(const float* s, const float* k, uint32_t dk) {
+    return wave_sum64_replay(s, k, dk, 1.0f);
+}
+
+// The chain's row step, verbatim from gdn_delta: s *= g, pred in the chain's order, delta = (v - pred) * b,
+// s = fmaf(k, delta, s). Same shape as vmspec::gdn_col_step, different association and an fma state update.
+void row_step_chain_order(float* s, const float* k, float v, float g, float b, uint32_t dk,
+                          float (*dot)(const float*, const float*, uint32_t)) {
+    for (uint32_t i = 0; i < dk; ++i) s[i] = s[i] * g;
+    const float pred = dot(s, k, dk);
+    const float delta = (v - pred) * b;
+    for (uint32_t i = 0; i < dk; ++i) s[i] = fmaf(k[i], delta, s[i]);
+}
+
+// chain_orderA: the sequential chain over the accepted path with the device row step. Reads the conv rows, the raw
+// alpha / beta planes and S_0 directly and never the tape, exactly like vmspec::tree_chain_ref.
+void chain_orderA_ref(const VjGdnTreePlan& plan, uint32_t a, float (*dot)(const float*, const float*, uint32_t),
+                      float* state_out, float* out) {
+    const vm::GdnDesc& d = *plan_gdn(plan);
+    const vm::VjVmTreeDesc& t = *plan_tree(plan);
+    const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
+    const float* conv = plan_floats(plan.conv_tree);
+    const float* alpha = plan_floats(d.alpha);
+    const float* beta = plan_floats(d.beta);
+    const float* dt = plan_floats(d.dt_bias);
+    const float* ssm = plan_floats(d.a);
+    const float* s0 = plan_floats(d.state);
+    const uint32_t nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const int32_t nb = plan.node_bias;
+    uint32_t path[kMaxNodes];
+    const uint32_t np = tree_path(pa, a, path);
+    for (uint32_t h = 0; h < nv; ++h) {
+        const uint32_t hk = h % nk;
+        const float* krows = conv + static_cast<uint64_t>(nk) * dk + static_cast<uint64_t>(hk) * dk;
+        const float* vrows = conv + 2ull * nk * dk + static_cast<uint64_t>(h) * dv;
+        const float* qa = conv + static_cast<uint64_t>(tree_row(static_cast<int32_t>(a), nb)) * plan.conv_dim +
+                          static_cast<uint64_t>(hk) * dk;
+        float s[kMaxGdnDim];
+        for (uint32_t j = 0; j < dv; ++j) {
+            for (uint32_t i = 0; i < dk; ++i) s[i] = s0[(static_cast<uint64_t>(h) * dv + j) * dk + i];
+            for (uint32_t e = 0; e < np; ++e) {
+                const uint32_t m = path[e];
+                const uint32_t rm = tree_row(static_cast<int32_t>(m), nb);   // engine rows are token-major
+                const float* km = krows + static_cast<uint64_t>(rm) * plan.conv_dim;
+                const float v = vrows[static_cast<uint64_t>(rm) * plan.conv_dim + j];
+                row_step_chain_order(s, km, v,
+                                     gdn_decay_chain(alpha[static_cast<uint64_t>(rm) * nv + h], dt[h], ssm[h]),
+                                     vmmath::sigmoid(beta[static_cast<uint64_t>(rm) * nv + h]), dk, dot);
+            }
+            for (uint32_t i = 0; i < dk; ++i) state_out[(static_cast<uint64_t>(h) * dv + j) * dk + i] = s[i];
+            if (out) out[static_cast<uint64_t>(h) * dv + j] = dot(s, qa, dk);
+        }
+    }
+}
+
+// replay_orderA: the Mode B tape replay with the same row step -- the mapping the commit kernel will implement.
+// Reads only the FP32 tape and S_0, writes to caller buffers, and at a == 0 writes nothing at all.
+void replay_orderA_ref(const VjGdnTreePlan& plan, uint32_t a, float (*dot)(const float*, const float*, uint32_t),
+                       float* state_out, float* out) {
+    if (a == 0u) return;
+    const vm::GdnDesc& d = *plan_gdn(plan);
+    const vm::VjVmTreeDesc& t = *plan_tree(plan);
+    const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
+    const float* tape = plan_floats(t.gdn_tape_ptr);
+    const float* conv = plan_floats(plan.conv_tree);
+    const float* dt = plan_floats(d.dt_bias);
+    const float* ssm = plan_floats(d.a);
+    const float* s0 = plan_floats(d.state);
+    const uint32_t M = t.batch_tokens, nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const int32_t nb = plan.node_bias;
+    uint32_t path[kMaxNodes];
+    const uint32_t np = tree_path(pa, a, path);
+    for (uint32_t h = 0; h < nv; ++h) {
+        const uint32_t hk = h % nk;
+        const float* base = tape + static_cast<uint64_t>(h) * (M + 1u) * tape_record_floats(dk, dv);
+        const float* qa = conv + static_cast<uint64_t>(tree_row(static_cast<int32_t>(a), nb)) * plan.conv_dim +
+                          static_cast<uint64_t>(hk) * dk;
+        float s[kMaxGdnDim];
+        for (uint32_t j = 0; j < dv; ++j) {
+            for (uint32_t i = 0; i < dk; ++i) s[i] = s0[(static_cast<uint64_t>(h) * dv + j) * dk + i];
+            for (uint32_t e = 0; e < np; ++e) {
+                const float* r = base + static_cast<uint64_t>(path[e]) * tape_record_floats(dk, dv);
+                row_step_chain_order(s, r + tape_k_off(), r[tape_v_off(dk) + j],
+                                     gdn_decay_chain(r[kTapeAlpha], dt[h], ssm[h]), r[kTapeBeta], dk, dot);
+            }
+            for (uint32_t i = 0; i < dk; ++i) state_out[(static_cast<uint64_t>(h) * dv + j) * dk + i] = s[i];
+            if (out) out[static_cast<uint64_t>(h) * dv + j] = dot(s, qa, dk);
+        }
+    }
+}
+
+// Level-by-level dump of the two reduction orders on one real dot, so the association difference is inspectable
+// rather than a magnitude.
+void report_order_difference(const float* s, const float* k, uint32_t dk) {
+    float p[kChainLanes];
+    for (uint32_t l = 0; l < kChainLanes; ++l) p[l] = chain_lane_partial(s, k, l, dk, 1.0f);
+    const float chain = wave_sum64_chain(s, k, dk, 1.0f);
+    std::printf("    chain order : 64 lanes x %u row(s)   ", dk / kChainLanes);
+    for (uint32_t off = kChainLanes / 2u; off != 0u; off >>= 1u) {
+        for (uint32_t l = 0; l < off; ++l) p[l] = p[l] + p[l + off];
+        std::printf("xor%u:%.9e ", off, double(p[0]));
+    }
+    const uint32_t n = dk / kLaneGroups;
+    float q[kLaneGroups];
+    for (uint32_t g = 0; g < kLaneGroups; ++g) q[g] = gdn_slice_dot(s + g * n, k + g * n, n);
+    std::printf("\n    16-slice    : %u lanes x %u row(s)  ", kLaneGroups, n);
+    float t16[16];
+    for (uint32_t g = 0; g < 16u; ++g) t16[g] = q[g];
+    for (uint32_t half = 8u; half != 0u; half >>= 1u) {
+        for (uint32_t g = 0; g < half; ++g) t16[g] = t16[g] + t16[g + half];
+        std::printf("xor%u:%.9e ", half, double(t16[0]));
+    }
+    const float serial = gdn_col_dot(s, k, dk);
+    std::printf("\n    same vectors, same row step, only the association differs: |dA| = %.3e (%u ULP)\n",
+                double(std::fabs(double(chain) - double(serial))), ulp_diff(chain, serial));
+}
+
+// If chain_orderA and replay_orderA ever differ they share their row step, so the difference can only be an INPUT
+// mapping. This walks the first differing column token by token and prints what each side feeds the shared step --
+// which is where a wrong lane or a wrong row of the plan would show up.
+void report_mapping_mismatch(const VjGdnTreePlan& plan, uint32_t a, const float* chain_state,
+                             const float* replay_state) {
+    const vm::GdnDesc& d = *plan_gdn(plan);
+    const vm::VjVmTreeDesc& t = *plan_tree(plan);
+    const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
+    const float* tape = plan_floats(t.gdn_tape_ptr);
+    const float* conv = plan_floats(plan.conv_tree);
+    const float* alpha = plan_floats(d.alpha);
+    const float* beta = plan_floats(d.beta);
+    const float* dt = plan_floats(d.dt_bias);
+    const float* ssm = plan_floats(d.a);
+    const float* s0 = plan_floats(d.state);
+    const uint32_t M = t.batch_tokens, nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const int32_t nb = plan.node_bias;
+    uint32_t path[kMaxNodes];
+    const uint32_t np = tree_path(pa, a, path);
+    size_t idx = 0;
+    const size_t nst = static_cast<size_t>(nv) * dv * dk;
+    while (idx < nst && std::memcmp(&chain_state[idx], &replay_state[idx], sizeof(float)) == 0) ++idx;
+    if (idx == nst) return;
+    const uint32_t h = static_cast<uint32_t>(idx / (static_cast<size_t>(dv) * dk));
+    const uint32_t j = static_cast<uint32_t>((idx / dk) % dv);
+    const uint32_t hk = h % nk;
+    const float* krows = conv + static_cast<uint64_t>(nk) * dk + static_cast<uint64_t>(hk) * dk;
+    const float* vrows = conv + 2ull * nk * dk + static_cast<uint64_t>(h) * dv;
+    const float* base = tape + static_cast<uint64_t>(h) * (M + 1u) * tape_record_floats(dk, dv);
+    std::printf("    first differing state element: h=%u j=%u i=%zu  |dS| = %.3e (%u ULP)\n", h, j, idx % dk,
+                double(std::fabs(double(chain_state[idx]) - double(replay_state[idx]))),
+                ulp_diff(chain_state[idx], replay_state[idx]));
+    float sc[kMaxGdnDim], sr[kMaxGdnDim];
+    for (uint32_t i = 0; i < dk; ++i) {
+        sc[i] = s0[(static_cast<uint64_t>(h) * dv + j) * dk + i];
+        sr[i] = sc[i];
+    }
+    for (uint32_t e = 0; e < np; ++e) {
+        const uint32_t m = path[e];
+        const uint32_t rm = tree_row(static_cast<int32_t>(m), nb);
+        const float* r = base + static_cast<uint64_t>(m) * tape_record_floats(dk, dv);
+        const float* km = krows + static_cast<uint64_t>(rm) * plan.conv_dim;
+        const float vc = vrows[static_cast<uint64_t>(rm) * plan.conv_dim + j];
+        const float gc = gdn_decay_chain(alpha[static_cast<uint64_t>(rm) * nv + h], dt[h], ssm[h]);
+        const float gr = gdn_decay_chain(r[kTapeAlpha], dt[h], ssm[h]);
+        const float bc = vmmath::sigmoid(beta[static_cast<uint64_t>(rm) * nv + h]);
+        double kd = 0.0;
+        for (uint32_t i = 0; i < dk; ++i)
+            kd = std::max(kd, std::fabs(double(km[i]) - double(r[tape_k_off() + i])));
+        std::printf("      e=%u node=%u  g %s  b %s  |k_conv-k_tape|=%.3e  |v_conv-v_tape|=%.3e", e, m,
+                    std::memcmp(&gc, &gr, sizeof gc) == 0 ? "same" : "DIFF", std::memcmp(&bc, &r[kTapeBeta], sizeof bc) == 0 ? "same" : "DIFF",
+                    kd, double(std::fabs(double(vc) - double(r[tape_v_off(dk) + j]))));
+        row_step_chain_order(sc, km, vc, gc, bc, dk, dot_chain_order);
+        row_step_chain_order(sr, r + tape_k_off(), r[tape_v_off(dk) + j], gr, r[kTapeBeta], dk, dot_chain_order_replay);
+        double sd = 0.0;
+        for (uint32_t i = 0; i < dk; ++i) sd = std::max(sd, std::fabs(double(sc[i]) - double(sr[i])));
+        std::printf("  |dS| after = %.3e\n", double(sd));
+    }
+}
+
+// Per-token trace of the two associations driven over the SAME chain-side inputs: the pred each produces, their
+// ULP gap, and how far the two states have drifted after each token. This is the "which association step differs"
+// evidence, and it is exercised on the counter-check's real difference (not only on a parity failure).
+void report_association_growth(const VjGdnTreePlan& plan, uint32_t a, const float* state_a, const float* state_b,
+                               const char* other_name) {
+    const vm::GdnDesc& d = *plan_gdn(plan);
+    const vm::VjVmTreeDesc& t = *plan_tree(plan);
+    const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
+    const float* conv = plan_floats(plan.conv_tree);
+    const float* alpha = plan_floats(d.alpha);
+    const float* beta = plan_floats(d.beta);
+    const float* dt = plan_floats(d.dt_bias);
+    const float* ssm = plan_floats(d.a);
+    const float* s0 = plan_floats(d.state);
+    const uint32_t nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const int32_t nb = plan.node_bias;
+    uint32_t path[kMaxNodes];
+    const uint32_t np = tree_path(pa, a, path);
+    const size_t nst = static_cast<size_t>(nv) * dv * dk;
+    size_t idx = 0;
+    while (idx < nst && std::memcmp(&state_a[idx], &state_b[idx], sizeof(float)) == 0) ++idx;
+    if (idx == nst || np == 0u) return;
+    const uint32_t h = static_cast<uint32_t>(idx / (static_cast<size_t>(dv) * dk));
+    const uint32_t j = static_cast<uint32_t>((idx / dk) % dv);
+    const uint32_t hk = h % nk;
+    const float* krows = conv + static_cast<uint64_t>(nk) * dk + static_cast<uint64_t>(hk) * dk;
+    const float* vrows = conv + 2ull * nk * dk + static_cast<uint64_t>(h) * dv;
+    float sa[kMaxGdnDim], sb[kMaxGdnDim];
+    for (uint32_t i = 0; i < dk; ++i) {
+        sa[i] = s0[(static_cast<uint64_t>(h) * dv + j) * dk + i];
+        sb[i] = sa[i];
+    }
+    std::printf("    association step trace, same inputs both sides (first differing column h=%u j=%u, chain order "
+                "vs %s):\n",
+                h, j, other_name);
+    for (uint32_t e = 0; e < np; ++e) {
+        const uint32_t m = path[e];
+        const uint32_t rm = tree_row(static_cast<int32_t>(m), nb);
+        const float* km = krows + static_cast<uint64_t>(rm) * plan.conv_dim;
+        const float v = vrows[static_cast<uint64_t>(rm) * plan.conv_dim + j];
+        const float g = gdn_decay_chain(alpha[static_cast<uint64_t>(rm) * nv + h], dt[h], ssm[h]);
+        const float b = vmmath::sigmoid(beta[static_cast<uint64_t>(rm) * nv + h]);
+        const float pred_a = dot_chain_order(sa, km, dk);
+        const float pred_b = gdn_col_dot(sb, km, dk);
+        row_step_chain_order(sa, km, v, g, b, dk, dot_chain_order);
+        row_step_chain_order(sb, km, v, g, b, dk, gdn_col_dot);
+        double sd = 0.0;
+        for (uint32_t i = 0; i < dk; ++i) sd = std::max(sd, std::fabs(double(sa[i]) - double(sb[i])));
+        std::printf("      e=%u node=%2u pred %.9e vs %.9e  |dpred|=%.3e (%u ULP)  |dS| after = %.3e\n", e, m,
+                    double(pred_a), double(pred_b), double(std::fabs(double(pred_a) - double(pred_b))),
+                    ulp_diff(pred_a, pred_b), sd);
+    }
+}
+
+// The grid: every M x topology x a combination, at dk = dv = 64 and 128, nv = 32, nk = 8.
+void run_commit_mapping_proof() {
+    const Case trees[] = {{"chain", pa_chain}, {"binary", pa_binary}, {"star", pa_star}, {"mixed", pa_mixed}};
+    const uint32_t widths[] = {1u, 4u, 8u, 16u};
+    const uint32_t dims[][2] = {{64u, 64u}, {128u, 128u}};
+    const uint32_t nk = 8u, nv = 32u;
+    uint32_t cases = 0u, parity_ok = 0u, paths = 0u, order_diff = 0u;
+    double worst_order_ds = 0.0, worst_oracle_ds = 0.0, worst_parity_ds = 0.0, worst_update_ds = 0.0;
+
+    std::printf("\n== PLANNED COMMIT MAPPING: the chain's own reduction order on both sides ==\n");
+    for (const auto& dim : dims) {
+        const uint32_t dk = dim[0], dv = dim[1];
+        bool dumped = false;   // one association dump + trace per dk (64 covers dk <= 64, 128 covers the l/l+64 pair)
+        for (uint32_t nodes : widths) {
+            for (const Case& cs : trees) {
+                const uint32_t accepts[] = {0u, nodes > 1u ? nodes / 2u : 1u, nodes};
+                for (uint32_t ai = 0; ai < 3u; ++ai) {
+                    if (ai == 2u && accepts[2] == accepts[1]) continue;   // M = 1: the partial node is the full path
+                    const uint32_t a = accepts[ai];
+                    const uint64_t seed = 0x51ed270bull + 977ull * nodes + 31ull * a + 8191ull * dk + 13ull * cases;
+                    Fixture f(nodes, nk, nv, dk, dv, cs.pa_fn, seed);
+                    const std::vector<float> s0 = f.state;
+                    tree_conv_ref(f.plan);
+                    tree_verify_ref(f.plan);
+                    const size_t nst = s0.size(), nout = f.out.size();
+                    std::vector<float> cst(nst, 0.0f), cout_(nout, 0.0f);          // chain_orderA
+                    std::vector<float> rst(nst, kPoison), rout(nout, kPoison);     // replay_orderA
+                    std::vector<float> sst(nst, 0.0f), sout(nout, 0.0f);           // device row step, 16-slice dot
+                    std::vector<float> ost(nst, 0.0f), oout(nout, 0.0f);           // vmspec::tree_chain_ref
+                    chain_orderA_ref(f.plan, a, dot_chain_order, cst.data(), cout_.data());
+                    replay_orderA_ref(f.plan, a, dot_chain_order_replay, rst.data(), rout.data());
+                    ++cases;
+
+                    if (a == 0u) {
+                        expect(std::memcmp(cst.data(), s0.data(), nst * sizeof(float)) == 0,
+                               "commit mapping: chain_orderA leaves S_0 untouched at a == 0");
+                        bool untouched = true;
+                        for (float x : rst) untouched = untouched && (x == kPoison);
+                        for (float x : rout) untouched = untouched && (x == kPoison);
+                        expect(untouched, "commit mapping: replay_orderA is a 0-byte no-op at a == 0");
+                        ++parity_ok;
+                        std::printf("  dk=%3u dv=%3u nk=%u nv=%u M=%2u %-6s a= 0 | reject: chain state == S_0, replay "
+                                    "0-byte no-op\n",
+                                    dk, dv, nk, nv, nodes, cs.name);
+                        continue;
+                    }
+
+                    chain_orderA_ref(f.plan, a, gdn_col_dot, sst.data(), sout.data());
+                    tree_chain_ref(f.plan, a, ost.data(), oout.data());
+                    const size_t bad_state = first_diff(cst, rst);
+                    const size_t bad_out = first_diff(cout_, rout);
+                    const bool parity = bad_state == nst && bad_out == nout;
+                    expect(parity, "commit mapping: replay_orderA is bit-identical to chain_orderA (state and out)");
+                    if (parity) ++parity_ok;
+                    if (!parity) {
+                        worst_parity_ds = std::max(worst_parity_ds, max_abs_diff(cst, rst));
+                        report_mapping_mismatch(f.plan, a, cst.data(), rst.data());
+                    }
+
+                    // Counter-check: same device row step, contract dot order. Only the association differs.
+                    const size_t ord_state = first_diff(cst, sst);
+                    const size_t ord_out = first_diff(cout_, sout);
+                    const bool order_matters = ord_state != nst || ord_out != nout;
+                    expect(order_matters, "commit mapping: the chain order is not the contract's 16-slice order");
+                    if (order_matters) ++order_diff;
+                    ++paths;
+                    const double d_order = max_abs_diff(cst, sst);
+                    const double d_oracle = max_abs_diff(cst, ost);
+                    // sst and ost share the dot order and differ only in the state update: the device folds it
+                    // with fmaf, vmspec::gdn_col_step uses product-plus. Same reduction order, two roundings.
+                    const double d_update = max_abs_diff(sst, ost);
+                    worst_order_ds = std::max(worst_order_ds, d_order);
+                    worst_oracle_ds = std::max(worst_oracle_ds, d_oracle);
+                    worst_update_ds = std::max(worst_update_ds, d_update);
+
+                    std::printf("  dk=%3u dv=%3u nk=%u nv=%u M=%2u %-6s a=%2u | replay==chain %s | vs 16-slice order, "
+                                "same row step: %zu/%zu state elems differ, max|dS|=%.3e | whole serial oracle "
+                                "max|dS|=%.3e\n",
+                                dk, dv, nk, nv, nodes, cs.name, a, parity ? "memcmp 0" : "MISMATCH", nst - ord_state,
+                                nst, d_order, d_oracle);
+
+                    if (!dumped && a >= 3u) {   // first path long enough for the drift to be visible
+                        dumped = true;
+                        uint32_t path[kMaxNodes];
+                        (void)tree_path(f.pa.data(), a, path);   // fills `path`; node path[0] is all we need
+                        const float* conv = plan_floats(f.plan.conv_tree);
+                        const float* s0p = plan_floats(f.gdn.state);
+                        const float* krow = conv + static_cast<uint64_t>(path[0]) * f.plan.conv_dim +
+                                            static_cast<uint64_t>(nk) * dk;
+                        // Pick an S_0 column whose two orders really disagree, so the dump is about a difference
+                        // that exists rather than about a dot that happens to round the same way.
+                        const uint64_t ncols = static_cast<uint64_t>(nv) * dv;
+                        uint64_t col = 0;
+                        for (; col < ncols; ++col) {
+                            const float da = dot_chain_order(s0p + col * dk, krow, dk);
+                            const float db = gdn_col_dot(s0p + col * dk, krow, dk);
+                            if (std::memcmp(&da, &db, sizeof(float)) != 0) break;
+                        }
+                        if (col == ncols) col = 0;
+                        std::printf("    association dump on a real dot (S_0 column h=%u j=%u, k row of node %u):\n",
+                                    static_cast<uint32_t>(col / dv), static_cast<uint32_t>(col % dv), path[0]);
+                        report_order_difference(s0p + col * dk, krow, dk);
+                        report_association_growth(f.plan, a, cst.data(), sst.data(), "the 16-slice dot");
+                    }
+                }
+            }
+        }
+    }
+
+    std::printf("  -- planned commit mapping summary: %u grid cases, dk = dv in {64, 128}, nk = %u, nv = %u --\n", cases,
+                nk, nv);
+    std::printf("     chain_orderA vs replay_orderA: memcmp-identical state AND accepted-node output in %u/%u cases%s\n",
+                parity_ok, cases, parity_ok == cases ? "" : "  <-- the planned mapping does NOT close");
+    std::printf("     same device row step with the contract's 16-slice dot differs in %u/%u accepted paths "
+                "(the order is what this test is sensitive to)\n",
+                order_diff, paths);
+    std::printf("     max|dS| from the association alone (16-slice vs chain order): %.3e; whole serial oracle "
+                "(order + fmaf update): %.3e\n",
+                worst_order_ds, worst_oracle_ds);
+    std::printf("     max|dS| from the state-update form alone (same dot order both sides): %.3e"
+                " -- zero because gdn_col_step now folds with fmaf, as gdn_delta does\n",
+                worst_update_ds);
+    if (worst_parity_ds > 0.0)
+        std::printf("     PARITY FAILURE: max|dS| between chain_orderA and replay_orderA = %.3e\n", worst_parity_ds);
+}
+
 }  // namespace
 
 int main() {
@@ -697,6 +1120,7 @@ int main() {
     run_gamma_law();
     run_tape_control(2u, 64u, 64u, 0xfeedfacecafebeefull);
     run_eq3_numerics();
+    run_commit_mapping_proof();
 
     std::printf("\n%d passed, %d failed\n", int(g_pass), int(g_fail));
     return g_fail == 0 ? 0 : 1;

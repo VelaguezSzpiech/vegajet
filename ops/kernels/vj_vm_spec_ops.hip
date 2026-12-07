@@ -279,100 +279,74 @@ __device__ __forceinline__ void verify_column(const TreeCtx c, __amdgpu_buffer_r
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// (3) Commit one column group of head h: Mode B replays the accepted path, Mode A applies the low-rank form.
+// (3) Commit one value column of head h, one column per WAVE: lane owns key rows lane and lane + 64, which is the
+// sequential chain's own Split-V mapping (vj_universal_vm.hip gdn_delta) rather than the verify kernels' 16-lane
+// slice split. Mode B replays the tape with the chain's arithmetic in the chain's order, so the committed state is
+// bit-identical to the chain and rollback needs no replay pass:
+//     s *= g;  pred = wave_sum(fmaf(s0, k0, s1 * k1));  delta = (v - pred) * b;  s = fmaf(k, delta, s)
+// The tape's k is already k * k_inv (vj_gdn_tree_norm_kernel divides it in this same wave_sum order), and g comes
+// from gdn_decay_chain, which is the chain's __expf rather than the oracle's expf.
 // ---------------------------------------------------------------------------------------------------------------
-template <uint32_t SLICE>
-__device__ __forceinline__ void commit_column(const TreeCtx c, uint32_t h, uint32_t col, uint32_t row0,
-                                              uint32_t rg, const uint32_t* sm_path, uint32_t np) {
+__device__ __forceinline__ void commit_column(const TreeCtx c, uint32_t h, uint32_t col, uint32_t lane,
+                                              const uint32_t* sm_path, uint32_t np) {
     const uint32_t dk = c.dk, dv = c.dv, hk = h % c.nk;
+    const bool v0 = lane < dk, v1 = (lane + 64u) < dk;
     const __amdgpu_buffer_rsrc_t rs = make_srd(reinterpret_cast<uint64_t>(c.state));
     const __amdgpu_buffer_rsrc_t rc = make_srd(reinterpret_cast<uint64_t>(c.conv));
     const __amdgpu_buffer_rsrc_t rt = make_srd(reinterpret_cast<uint64_t>(c.tape));
-    float s[SLICE];
-    const uint32_t s_byte = ((h * dv + col) * dk + row0) * 4u;
-    #pragma unroll
-    for (uint32_t i = 0; i < SLICE / 4u; ++i) {
-        const float4 v = mubuf_f32x4_nt(rs, s_byte + i * 16u);
-        s[4u * i] = v.x;
-        s[4u * i + 1u] = v.y;
-        s[4u * i + 2u] = v.z;
-        s[4u * i + 3u] = v.w;
-    }
-
+    const uint32_t s_byte = (h * dv + col) * dk * 4u;
+    float s0 = v0 ? mubuf_f32_c(rs, s_byte + lane * 4u) : 0.0f;
+    float s1 = v1 ? mubuf_f32_c(rs, s_byte + (lane + 64u) * 4u) : 0.0f;
     const float dt_bias = c.dt[h], ssm_a = c.ssm[h];
+
     if (c.mode == 0u) {
         #pragma nounroll
         for (uint32_t e = 0; e < np; ++e) {
             const uint32_t m = sm_path[e];
-            const uint64_t roff = tape_record_off(h, m, c.M, dk, dv);
-            const float g = gdn_decay(mubuf_f32_c(rt, static_cast<uint32_t>((roff + kTapeAlpha) * 4u)), dt_bias,
-                                      ssm_a);
-            const float b = mubuf_f32_c(rt, static_cast<uint32_t>((roff + kTapeBeta) * 4u));
-            const float v = mubuf_f32_c(rt, static_cast<uint32_t>((roff + tape_v_off(dk) + col) * 4u));
-            const uint32_t k_byte = (roff + tape_k_off() + row0) * 4u;
-            float kreg[SLICE];
-            float pred = 0.0f;
-            #pragma unroll
-            for (uint32_t i = 0; i < SLICE; ++i) s[i] = s[i] * g;   // row scale first, as the chain does
-            #pragma unroll
-            for (uint32_t i = 0; i < SLICE / 4u; ++i) {
-                const float4 kv = mubuf_f32x4_c(rt, k_byte + i * 16u);
-                kreg[4u * i] = kv.x;
-                kreg[4u * i + 1u] = kv.y;
-                kreg[4u * i + 2u] = kv.z;
-                kreg[4u * i + 3u] = kv.w;
-            }
-            #pragma unroll
-            for (uint32_t i = 0; i < SLICE; ++i) pred = fmaf(s[i], kreg[i], pred);
-            pred = butterfly16(pred);
-            const float delta = b * (v - pred);
-            #pragma unroll
-            for (uint32_t i = 0; i < SLICE; ++i) s[i] = s[i] + kreg[i] * delta;
+            const uint32_t roff = static_cast<uint32_t>(tape_record_off(h, m, c.M, dk, dv));
+            const float g = gdn_decay_chain(mubuf_f32_c(rt, (roff + kTapeAlpha) * 4u), dt_bias, ssm_a);
+            const float b = mubuf_f32_c(rt, (roff + kTapeBeta) * 4u);
+            const float v = mubuf_f32_c(rt, (roff + tape_v_off(dk) + col) * 4u);
+            const uint32_t k_off = (roff + tape_k_off()) * 4u;
+            const float k0 = v0 ? mubuf_f32_c(rt, k_off + lane * 4u) : 0.0f;
+            const float k1 = v1 ? mubuf_f32_c(rt, k_off + (lane + 64u) * 4u) : 0.0f;
+            s0 *= g;
+            s1 *= g;
+            const float pred = wave_sum64(fmaf(s0, k0, s1 * k1));
+            const float delta = (v - pred) * b;
+            s0 = fmaf(k0, delta, s0);
+            s1 = fmaf(k1, delta, s1);
         }
     } else {
-        const uint64_t roff_a = tape_record_off(h, c.a, c.M, dk, dv);
-        const float ell_a = mubuf_f32_c(rt, static_cast<uint32_t>((roff_a + kTapeEll) * 4u));
+        // Mode A: S_a = Gamma_{0->a} S_0 + sum_j Gamma_{j->a} u_j k_j^T in one pass, same lane mapping.
+        const uint32_t roff_a = static_cast<uint32_t>(tape_record_off(h, c.a, c.M, dk, dv));
+        const float ell_a = mubuf_f32_c(rt, (roff_a + kTapeEll) * 4u);
         const float g0 = gdn_gamma(ell_a, 0.0f);
-        #pragma unroll
-        for (uint32_t i = 0; i < SLICE; ++i) s[i] = g0 * s[i];
+        s0 *= g0;
+        s1 *= g0;
         #pragma nounroll
         for (uint32_t e = 0; e < np; ++e) {
             const uint32_t m = sm_path[e];
-            const uint64_t roff = tape_record_off(h, m, c.M, dk, dv);
-            const float ell_m = mubuf_f32_c(rt, static_cast<uint32_t>((roff + kTapeEll) * 4u));
-            const float um = mubuf_f32_c(rt, static_cast<uint32_t>((roff + tape_u_off(dk, dv) + col) * 4u));
-            const float gu = gdn_gamma(ell_a, ell_m) * um;
-            const uint32_t k_byte = (roff + tape_k_off() + row0) * 4u;
-            #pragma unroll
-            for (uint32_t i = 0; i < SLICE / 4u; ++i) {
-                const float4 kv = mubuf_f32x4_c(rt, k_byte + i * 16u);
-                s[4u * i] = fmaf(gu, kv.x, s[4u * i]);
-                s[4u * i + 1u] = fmaf(gu, kv.y, s[4u * i + 1u]);
-                s[4u * i + 2u] = fmaf(gu, kv.z, s[4u * i + 2u]);
-                s[4u * i + 3u] = fmaf(gu, kv.w, s[4u * i + 3u]);
-            }
+            const uint32_t roff = static_cast<uint32_t>(tape_record_off(h, m, c.M, dk, dv));
+            const float ell_m = mubuf_f32_c(rt, (roff + kTapeEll) * 4u);
+            const float gu = gdn_gamma(ell_a, ell_m) *
+                             mubuf_f32_c(rt, (roff + tape_u_off(dk, dv) + col) * 4u);
+            const uint32_t k_off = (roff + tape_k_off()) * 4u;
+            if (v0) s0 = fmaf(gu, mubuf_f32_c(rt, k_off + lane * 4u), s0);
+            if (v1) s1 = fmaf(gu, mubuf_f32_c(rt, k_off + (lane + 64u) * 4u), s1);
         }
     }
 
-    // One write of S, then the accepted node's output <S_a, q_a> out of the same registers.
-    const uint64_t s_base = reinterpret_cast<uint64_t>(c.state + (static_cast<uint64_t>(h) * dv + col) * dk + row0);
-    GPtr<float4> sw = as_gptr<float4>(s_base);
-    #pragma unroll
-    for (uint32_t i = 0; i < SLICE / 4u; ++i) {
-        sw[i] = make_float4(s[4u * i], s[4u * i + 1u], s[4u * i + 2u], s[4u * i + 3u]);
-    }
-    const uint32_t q_byte = (tree_row(static_cast<int32_t>(c.a), c.nb) * c.cd + hk * dk + row0) * 4u;
-    float o = 0.0f;
-    #pragma unroll
-    for (uint32_t i = 0; i < SLICE / 4u; ++i) {
-        const float4 qv = mubuf_f32x4_c(rc, q_byte + i * 16u);
-        o = fmaf(s[4u * i], qv.x, o);
-        o = fmaf(s[4u * i + 1u], qv.y, o);
-        o = fmaf(s[4u * i + 2u], qv.z, o);
-        o = fmaf(s[4u * i + 3u], qv.w, o);
-    }
-    o = butterfly16(o);
-    if (rg == 0u && c.out) c.out[static_cast<uint64_t>(h) * dv + col] = o;
+    // One write of S_a, then the accepted node's output <S_a, q_a> * 1/sqrt(dv) out of the same registers, in the
+    // chain's own order (out_scale applied after the reduction, as vj_universal_vm.hip does).
+    const uint64_t s_base = reinterpret_cast<uint64_t>(c.state + (static_cast<uint64_t>(h) * dv + col) * dk);
+    if (v0) *as_gptr<float>(s_base + lane * 4u) = s0;
+    if (v1) *as_gptr<float>(s_base + (lane + 64u) * 4u) = s1;
+    const uint32_t q_off = (tree_row(static_cast<int32_t>(c.a), c.nb) * c.cd + hk * dk) * 4u;
+    const float q0 = v0 ? mubuf_f32_c(rc, q_off + lane * 4u) : 0.0f;
+    const float q1 = v1 ? mubuf_f32_c(rc, q_off + (lane + 64u) * 4u) : 0.0f;
+    const float o = wave_sum64(fmaf(s0, q0, s1 * q1)) * (1.0f / sqrtf(static_cast<float>(dv)));
+    if (lane == 0u && c.out) c.out[static_cast<uint64_t>(h) * dv + col] = o;
 }
 
 }  // namespace
@@ -591,11 +565,9 @@ void vj_gdn_tree_commit_kernel(const VjGdnTreePlan* __restrict__ plan) {
     if (!tree_geom_ok(c) || c.pa == nullptr || c.tape == nullptr || c.conv == nullptr) return;
     if (c.a == 0u) return;                    // reject everything: 0-byte no-op, no S and no C_0 write
     if (c.a > c.M || c.mode > 1u) return;
-    const uint32_t blocks = (c.dv + kColsPerWg - 1u) / kColsPerWg;
+    const uint32_t blocks = (c.dv + 3u) / 4u;   // one value column per wave, four per workgroup
     const uint32_t units = c.nv * blocks;
     const uint32_t tid = threadIdx.x, wave = tid >> 6, lane = tid & 63;
-    const uint32_t cg = lane >> 4u, rg = lane & 15u;
-    const uint32_t slice = c.dk / kLaneGroups;
 
     __shared__ uint32_t sm_path[kNodePlane];
 
@@ -608,16 +580,9 @@ void vj_gdn_tree_commit_kernel(const VjGdnTreePlan* __restrict__ plan) {
     }
 
     for (uint32_t u = blockIdx.x; u < units; u += gridDim.x) {
-        const uint32_t h = u / blocks, c0 = (u - h * blocks) * kColsPerWg;
-        const uint32_t col = c0 + wave * 4u + cg;
-        if (col < c.dv) {
-            const uint32_t row0 = rg * slice;
-            if (slice == 8u) {
-                commit_column<8>(c, h, col, row0, rg, sm_path, np);
-            } else if (slice == 4u) {
-                commit_column<4>(c, h, col, row0, rg, sm_path, np);
-            }
-        }
+        const uint32_t h = u / blocks, c0 = (u - h * blocks) * 4u;
+        const uint32_t col = c0 + wave;
+        if (col < c.dv) commit_column(c, h, col, lane, sm_path, np);
     }
 
     // The conv ring of the accepted path: the three newest raw projections become the pre-history C_a. One

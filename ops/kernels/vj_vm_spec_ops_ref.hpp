@@ -151,6 +151,18 @@ VJ_SPEC_HD float gdn_log_decay(float alpha, float dt_bias, float ssm_a) {
 VJ_SPEC_HD float gdn_decay(float alpha, float dt_bias, float ssm_a) {
     return expf(gdn_log_decay(alpha, dt_bias, ssm_a));
 }
+// The SEQUENTIAL KERNEL's own decay, not the oracle's: vj_universal_vm.hip gdn_delta computes
+// __expf(softplus(alpha + dt_bias) * ssm_a), and __expf is the hardware exponential, not expf. The two disagree in
+// the last bit for a large fraction of inputs, which is exactly the ULP gap that stops Mode B from reproducing the
+// chain; every consumer that has to match the device chain uses this one. On the host the two are the same call,
+// so the CPU oracle stays self-consistent either way.
+VJ_SPEC_HD float gdn_decay_chain(float alpha, float dt_bias, float ssm_a) {
+#if defined(__HIPCC__) || defined(__HIP__)
+    return __expf(gdn_log_decay(alpha, dt_bias, ssm_a));
+#else
+    return expf(gdn_log_decay(alpha, dt_bias, ssm_a));
+#endif
+}
 VJ_SPEC_HD float gdn_gamma(float ell_m, float ell_j) { return expf(ell_m - ell_j); }
 
 // Canonical key-dimension reduction. The 128-key dot of every GDN column is split into kLaneGroups slices of
@@ -184,7 +196,10 @@ VJ_SPEC_HD void gdn_col_step(float* s, const float* k, float v, float g, float b
     for (uint32_t i = 0; i < dk; ++i) s[i] = s[i] * g;
     const float pred = gdn_col_dot(s, k, dk);
     const float delta = b * (v - pred);
-    for (uint32_t i = 0; i < dk; ++i) s[i] = s[i] + k[i] * delta;
+    // fmaf, not s + k*delta: the device chain folds the update with a single-rounding fma (vj_universal_vm.hip
+    // gdn_delta), and the plain product-plus form alone moves the state by ~1.2e-7 over an 8-node path, which is a
+    // second, independent ULP source from the reduction order.
+    for (uint32_t i = 0; i < dk; ++i) s[i] = fmaf(k[i], delta, s[i]);
 }
 
 // ---- plan accessors ----------------------------------------------------------------------------------------
@@ -376,7 +391,8 @@ inline void tree_commit_ref(const VjGdnTreePlan& plan) {
             if (t.commit_mode == 0u) {
                 for (uint32_t e = 0; e < np; ++e) {
                     const float* r = base + static_cast<uint64_t>(path[e]) * tape_record_floats(dk, dv);
-                    gdn_col_step(s, r + tape_k_off(), r[tape_v_off(dk) + j], gdn_decay(r[kTapeAlpha], dt[h], ssm[h]),
+                    gdn_col_step(s, r + tape_k_off(), r[tape_v_off(dk) + j],
+                                 gdn_decay_chain(r[kTapeAlpha], dt[h], ssm[h]),
                                  r[kTapeBeta], dk);
                 }
             } else {
@@ -447,7 +463,7 @@ inline void tree_chain_ref(const VjGdnTreePlan& plan, uint32_t a, float* state_o
                 const uint32_t m = path[e];
                 const float* km = krows + static_cast<uint64_t>(m) * plan.conv_dim;
                 const float v = vrows[static_cast<uint64_t>(m) * plan.conv_dim + j];
-                gdn_col_step(s, km, v, gdn_decay(alpha[static_cast<uint64_t>(m) * nv + h], dt[h], ssm[h]),
+                gdn_col_step(s, km, v, gdn_decay_chain(alpha[static_cast<uint64_t>(m) * nv + h], dt[h], ssm[h]),
                              vmmath::sigmoid(beta[static_cast<uint64_t>(m) * nv + h]), dk);
             }
             for (uint32_t i = 0; i < dk; ++i) state_out[(static_cast<uint64_t>(h) * dv + j) * dk + i] = s[i];

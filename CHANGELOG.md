@@ -39,6 +39,18 @@
   kernels now use the engine's layout, and a plan `node_bias` frames node `m` onto the engine's token row `m-1`
   (`-1`) without biasing a pointer. Unknown plan flags and any other frame are refused by `tree_geom_ok`.
 
+### Changed
+- **Eq3 Mode B commit now replays in the sequential chain's own order.** `vj_gdn_tree_commit_kernel` used the verify
+  kernels' 16-lane slice split; the chain (`vj_universal_vm.hip gdn_delta`) uses Split-V wave64 with lane *l* owning
+  key rows *l* and *l+64* and a xor 32..1 reduction. The two orders disagree on 56 of 56 accepted paths (up to
+  1.79e-07 in the state), so Mode B could not be a 0 ULP rollback of the chain whatever the tape held. The commit
+  kernel is rewritten to the chain's mapping -- one value column per wave, two state registers per lane -- and drops
+  from VGPR 60 / `.text` 5256 B to VGPR 47 / `.text` 3972 B, still 0 B spill and 0 SGPR spills.
+- **`gdn_col_step` folds the state update with `fmaf`**, matching `gdn_delta`. The product-plus form alone moved the
+  state by 1.19e-07 over an eight-node path -- a second, independent ULP source from the reduction order.
+- **`gdn_decay_chain`**: the tape replay uses the chain's own `__expf` rather than the oracle's `expf`, which disagree
+  in the last bit for a large fraction of inputs.
+
 ### Added
 - **`vj_gdn_tree_norm_kernel`** (240 x 256): seeds the tree's own conv plane from the sequential path's conv rows,
   applying the chain's own `l2_inv` in the chain's own reduction order. Normalising inside the verify kernel cost
