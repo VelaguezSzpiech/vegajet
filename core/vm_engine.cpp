@@ -2423,7 +2423,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         s.batch_toks_va = btok;
                         s.batch_eligible = true;
                         // Allocate on-GPU HBM2 LumoTree snapshot buffers for recurrent regions (0 B PCIe bounce).
-                        // Allocate kMaxVerifySnap contiguous slots per region so step_batch(M<=4) saves post-m states
+                        // Allocate kMaxVerifySnap contiguous slots per region so step_batch(M<=12) saves post-m states
                         // directly and restores slot `acc` in ~0.1 ms with ZERO second replay pass.
                         if (s.batch_k.memcpy_u32 && !s.recurrent_regions.empty()) {
                             s.recurrent_snap_vas.reserve(s.recurrent_regions.size());
@@ -2439,7 +2439,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                 s.recurrent_snap_map.clear();
                             }
                         }
-                        // Build persistent 81-dispatch verify program for M = 2..4 (vj_vm_verify.hsaco).
+                        // Build persistent 81-dispatch verify program for M = 2..12 (vj_vm_verify.hsaco).
                         if (s.verify_k.ready() && s.has_device_argmax && range.size() == plan_.launches.size() &&
                             !s.prog_host.empty()) {
                             bool v_ok = true;
@@ -4278,7 +4278,7 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
         toks.push_back(root_tok);
         toks.insert(toks.end(), draft.begin(), draft.end());
         std::vector<int32_t> preds(M, -1);
-        const bool use_verify_super = (M <= 4u) && r.st[0].verify_eligible &&
+        const bool use_verify_super = (M <= 12u) && r.st[0].verify_eligible &&
                                       std::getenv("VEGAJET_VERIFY_SUPER_OFF") == nullptr;
         const bool use_eq3 = eq3_gdn_ && !use_verify_super && fast_slots && M <= kEq3TreeNodes &&
                              r.st[0].batch_k.gdn_tree_norm && r.st[0].batch_k.gdn_tree_verify &&
@@ -4350,7 +4350,7 @@ struct ArgPack {
 
 bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, int32_t* preds_out,
                             bool save_verify_snaps, std::string* why) {
-    if (M == 0u || M > 4u) return (why ? (*why = "verify_batch: invalid M", false) : false);
+    if (M == 0u || M > 12u) return (why ? (*why = "verify_batch: invalid M", false) : false);
     const auto bva_of = [](const RankState& s, uint64_t va) -> uint64_t {
         if (!va || va < s.values || va >= s.values + s.values_bytes) return va;
         return s.batch_values + (va - s.values) * s.batch_M;
@@ -5643,7 +5643,7 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     int mtp_k_cfg = 3;
     bool mtp_k_fixed = false;
     if (const char* ev = std::getenv("VEGAJET_MTP_K")) {
-        mtp_k_cfg = std::max(0, std::min(7, std::atoi(ev)));
+        mtp_k_cfg = std::max(0, std::min(static_cast<int>(RankState::kMaxVerifySnap), std::atoi(ev)));
         mtp_k_fixed = true;
     }
     double ema_accept = 1.5;  // live acceptance governor (adjusts K in [1..3] by default on rolling acceptance)

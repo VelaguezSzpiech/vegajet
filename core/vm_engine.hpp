@@ -165,13 +165,10 @@ struct RankState {
     std::vector<bool> recurrent_is_gdn_state;                      // aligned with recurrent_regions; Eq3 commits gdn_state directly
     std::vector<uint64_t> recurrent_snap_vas;                      // on-GPU HBM2 snapshot buffers (0 B PCIe bounce)
     // Post-m recurrent snapshots, one slot per speculative candidate. The writers save slot m for every m with
-    // (m + 1) < M and rollback restores slot acc <= M - 2, so a batch of M needs exactly M - 1 slots; M <= 8 is the
-    // widest the MTP and suffix-trie drafters can produce (kMaxBatchTokens = 8), hence 7. Every reachable partial
-    // accept then rolls back with a ~0.1 ms slot copy instead of restore_recurrent + prefill_chunk(1 + acc): at
-    // M = 5 that is ~1,450 dispatches instead of ~2,900 (the forward is still prefill_chunk's ~1,390 there --
-    // use_verify_super is capped at M <= 4 by vj_vm_verify.hip's own 3-slot bound). Costs HBM only: the snapshot
-    // set grows 193.8 -> 452.2 MiB across the three ranks on Qwen4-35B-A3B (+258 MiB).
-    static constexpr uint32_t kMaxVerifySnap = 7;
+    // (m + 1) < M and rollback restores slot acc <= M - 2, so a batch of M needs exactly M - 1 slots; M <= 12
+    // matches vj_vm_verify.hip's kMaxM = 12 bound, hence 11. Every reachable partial accept then rolls back with a
+    // ~0.1 ms slot copy instead of restore_recurrent + prefill_chunk(1 + acc).
+    static constexpr uint32_t kMaxVerifySnap = 11;
     std::map<uint64_t, std::pair<uint64_t, uint64_t>> recurrent_snap_map;  // live_va -> {snap_base_va, slot_bytes}
     struct BatchKernels {
         uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;

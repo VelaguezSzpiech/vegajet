@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Persistent 81-dispatch multi-token verify super-kernels (M = 1..4) for gfx906.
+// Persistent 81-dispatch multi-token verify super-kernels (M = 1..12) for gfx906.
 // Executes the exact same block partition as vj_universal_vm.hip (GdnBlock, AttnBlock, FfnBlock)
 // with 1 doorbell per verify step, streaming dense & deduplicated routed-MoE weights ONCE across M tokens,
 // and saving LumoTree post-m recurrent snapshots directly in-kernel (zero rollback replay).
@@ -16,7 +16,7 @@ namespace {
 using namespace vegajet::vm;
 namespace vmm = vegajet::vmmath;
 constexpr uint32_t kThreads = 256;
-constexpr uint32_t kMaxM = 4;
+constexpr uint32_t kMaxM = 12;
 
 struct alignas(16) VerifyOpMeta {
     uint64_t snap_va;       // LumoTree snapshot base VA (GdnConv/GdnDelta/PleConv); 0 = none
@@ -300,7 +300,7 @@ __device__ __forceinline__ bool common_verify_op(const VjVmOpDesc& op, const Ver
     return false;
 }
 
-// Dense Q8 GEMV streaming W ONCE across M tokens (M <= 4)
+// Dense Q8 GEMV streaming W in 4-token tiles across M tokens (M <= 12)
 __device__ __forceinline__ void verify_gemv_q8_dense(const VjVmOpDesc& op, uint32_t M, uint32_t wg, uint32_t nwg, uint32_t tid) {
     const auto* w = reinterpret_cast<const int8_t*>(op.ptr0);
     const auto* wd = reinterpret_cast<const uint16_t*>(op.ptr1);
@@ -309,30 +309,34 @@ __device__ __forceinline__ void verify_gemv_q8_dense(const VjVmOpDesc& op, uint3
     auto* y = reinterpret_cast<float*>(op.ptr4);
     const uint32_t cols = op.cols, rows = op.rows;
     const uint32_t ns = (cols + 31u) >> 5, n16 = cols >> 4;
-    const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0u;
+    const bool stream = ((op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0u) && (M <= 4u);
     const uint32_t sub = tid & 31u, hw = tid >> 5;
     for (uint32_t r = wg * 8u + hw; r < rows; r += nwg * 8u) {
         const int8_t* wr = w + static_cast<uint64_t>(r) * cols;
         const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
-        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-        for (uint32_t t = sub; t < n16; t += 32u) {
-            const uint4 wv = load_u32x4(wr + (t << 4), stream);
-            const uint32_t b = t >> 1;
-            const float ws = f16(wdr[b]);
-            for (uint32_t m = 0u; m < M; ++m) {
-                const uint4 xv = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m) * cols + (t << 4));
-                int32_t d = dot4(wv.x, xv.x); d = dot4(wv.y, xv.y, d); d = dot4(wv.z, xv.z, d); d = dot4(wv.w, xv.w, d);
-                const float prod = static_cast<float>(d) * (ws * xd[static_cast<uint64_t>(m) * ns + b]);
-                if (m == 0u) a0 += prod;
-                else if (m == 1u) a1 += prod;
-                else if (m == 2u) a2 += prod;
-                else a3 += prod;
+        for (uint32_t m0 = 0u; m0 < M; m0 += 4u) {
+            const uint32_t bm = (M - m0 < 4u) ? (M - m0) : 4u;
+            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+            for (uint32_t t = sub; t < n16; t += 32u) {
+                const uint4 wv = load_u32x4(wr + (t << 4), stream);
+                const uint32_t b = t >> 1;
+                const float ws = f16(wdr[b]);
+                for (uint32_t dm = 0u; dm < bm; ++dm) {
+                    const uint32_t m = m0 + dm;
+                    const uint4 xv = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m) * cols + (t << 4));
+                    int32_t d = dot4(wv.x, xv.x); d = dot4(wv.y, xv.y, d); d = dot4(wv.z, xv.z, d); d = dot4(wv.w, xv.w, d);
+                    const float prod = static_cast<float>(d) * (ws * xd[static_cast<uint64_t>(m) * ns + b]);
+                    if (dm == 0u) a0 += prod;
+                    else if (dm == 1u) a1 += prod;
+                    else if (dm == 2u) a2 += prod;
+                    else a3 += prod;
+                }
             }
-        }
-        for (uint32_t m = 0u; m < M; ++m) {
-            float av = (m == 0u) ? a0 : (m == 1u) ? a1 : (m == 2u) ? a2 : a3;
-            av = warp32_sum(av);
-            if (sub == 0u) y[static_cast<uint64_t>(m) * rows + r] = av;
+            for (uint32_t dm = 0u; dm < bm; ++dm) {
+                float av = (dm == 0u) ? a0 : (dm == 1u) ? a1 : (dm == 2u) ? a2 : a3;
+                av = warp32_sum(av);
+                if (sub == 0u) y[static_cast<uint64_t>(m0 + dm) * rows + r] = av;
+            }
         }
     }
 }
@@ -447,7 +451,7 @@ __device__ __forceinline__ void verify_gdn_conv(const VjVmOpDesc& op, const Veri
             for (uint32_t k = 0u; k + 1u < K1; ++k) st[k] = st[k + 1u];
             if (K1 > 0u) st[K1 - 1u] = x;
             out[static_cast<uint64_t>(m) * ch + c] = acc / (1.0f + __expf(-acc));
-            if (snap && m < 3u) {
+            if (snap && (m + 1u) < M && m < (kMaxM - 1u)) {
                 float* sn = snap + static_cast<uint64_t>(m) * st_floats + static_cast<uint64_t>(c) * K1;
                 for (uint32_t k = 0u; k < K1; ++k) sn[k] = st[k];
             }
@@ -483,7 +487,7 @@ __device__ __forceinline__ void verify_gdn_delta(const VjVmOpDesc& op, const Ver
             const float delta = (conv[2ull * nk * dk + e] - wave_sum(fmaf(s0, k0, s1 * k1))) * bv;
             if (lane < dk) { s0 = fmaf(k0, delta, s0); s_ptr[lane] = s0; }
             if (lane + 64u < dk) { s1 = fmaf(k1, delta, s1); s_ptr[lane + 64u] = s1; }
-            if (save_snaps && meta.snap_va && m < 3u) {
+            if (save_snaps && meta.snap_va && (m + 1u) < M && m < (kMaxM - 1u)) {
                 float* sn = reinterpret_cast<float*>(meta.snap_va) + (static_cast<uint64_t>(m) * total + e) * dk;
                 if (lane < dk) sn[lane] = s0;
                 if (lane + 64u < dk) sn[lane + 64u] = s1;
@@ -550,7 +554,7 @@ __device__ __forceinline__ void verify_ple_conv(const VjVmOpDesc& op, const Veri
             }
             const float silu = acc / (1.0f + __expf(-acc));
             hid_all[static_cast<uint64_t>(m) * ch + c] += gated_all[static_cast<uint64_t>(m) * ch + c] + silu;
-            if (snap && m < 3u && hist_len > 0u) {
+            if (snap && (m + 1u) < M && m < (kMaxM - 1u) && hist_len > 0u) {
                 float* sn = snap + static_cast<uint64_t>(m) * hist_floats + static_cast<uint64_t>(c) * hist_len;
                 for (uint32_t h = 0u; h < hist_len; ++h) sn[h] = hc[h];
             }
@@ -798,9 +802,10 @@ __device__ void verify_router_topk(const VjVmOpDesc& op, uint32_t M, uint32_t wg
     }
 }
 
-// EVICT-deduplicated routed MoE Q4Dot8/Q4A8 GEMV across M <= 4 tokens:
-// Each unique active expert's weights are streamed ONCE across all tokens that selected it.
-__device__ void verify_gemv_q4(const VjVmOpDesc& op, uint32_t M, bool act4, uint32_t wg, uint32_t nwg, uint32_t tid) {
+// EVICT-deduplicated routed MoE Q4Dot8/Q4A8 GEMV across M <= 12 tokens:
+// Each unique active expert's weights are streamed in 4-hit chunks across all tokens that selected it.
+__device__ void verify_gemv_q4(const VjVmOpDesc& op, uint32_t M, bool act4, uint32_t wg, uint32_t nwg, uint32_t tid,
+                               uint32_t* status) {
     const auto* w_base = reinterpret_cast<const uint32_t*>(op.ptr0);
     const auto* wd_base = reinterpret_cast<const uint16_t*>(op.ptr1);
     const auto* x_all = reinterpret_cast<const uint8_t*>(op.ptr2);
@@ -830,7 +835,7 @@ __device__ void verify_gemv_q4(const VjVmOpDesc& op, uint32_t M, bool act4, uint
         }
         return;
     }
-    // Routed ExpertIndexed: deduplicate active experts across M * k slots (<= 32 slots for M <= 4, k <= 8)
+    // Routed ExpertIndexed: deduplicate active experts across M * k slots (fail closed if tot_mk > 128 or nu > 128)
     const auto& e = *reinterpret_cast<const VjExpertGemvDesc*>(op.ptr3);
     const auto* ids_all = reinterpret_cast<const uint32_t*>(e.ids);
     const auto* xd_all = reinterpret_cast<const float*>(e.x_scales);
@@ -840,31 +845,42 @@ __device__ void verify_gemv_q4(const VjVmOpDesc& op, uint32_t M, bool act4, uint
     const uint64_t xd_stride = static_cast<uint64_t>(nb) * xd_mul;
     const uint64_t w_stride_u32 = e.w_stride / 4u, s_stride_u16 = e.s_stride / 2u;
 
-    __shared__ uint32_t s_ueid[32];
-    __shared__ uint8_t s_cnt[32];
-    __shared__ uint8_t s_mk[32][4];
+    constexpr uint32_t kMaxUnique = 128u;
+    __shared__ uint32_t s_ueid[kMaxUnique];
+    __shared__ uint8_t s_cnt[kMaxUnique];
+    __shared__ uint8_t s_mk[kMaxUnique][kMaxM];
     __shared__ uint32_t s_nu;
+    __shared__ uint32_t s_ovf;
     if (tid == 0u) {
         uint32_t nu = 0u;
-        for (uint32_t mk = 0u; mk < tot_mk && mk < 32u; ++mk) {
+        uint32_t ovf = (tot_mk > 128u) ? 1u : 0u;
+        const uint32_t lim = (tot_mk <= 128u) ? tot_mk : 128u;
+        for (uint32_t mk = 0u; mk < lim && !ovf; ++mk) {
             const uint32_t eid = ids_all[mk];
             if (eid >= e.experts) continue;
             uint32_t found = nu;
             for (uint32_t u = 0u; u < nu; ++u) {
-                if (s_ueid[u] == eid && s_cnt[u] < 4u) { found = u; break; }
+                if (s_ueid[u] == eid && s_cnt[u] < kMaxM) { found = u; break; }
             }
-            if (found == nu && nu < 32u) {
+            if (found == nu) {
+                if (nu >= kMaxUnique) { ovf = 1u; break; }
                 s_ueid[nu] = eid;
                 s_cnt[nu] = 0u;
                 ++nu;
             }
-            if (found < 32u) {
+            if (s_cnt[found] < kMaxM) {
                 s_mk[found][s_cnt[found]++] = static_cast<uint8_t>(mk);
+            } else {
+                ovf = 1u;
+                break;
             }
         }
         s_nu = nu;
+        s_ovf = ovf;
+        if (ovf && status) atomicOr(status, 4u);
     }
     __syncthreads();
+    if (s_ovf) return;
     const uint32_t nu = s_nu;
     const uint32_t row_tiles = (rows + 7u) >> 3;
     const uint32_t total_tiles = nu * row_tiles;
@@ -878,23 +894,26 @@ __device__ void verify_gemv_q4(const VjVmOpDesc& op, uint32_t M, bool act4, uint
         const bool stream = (nc == 1u);
         const uint32_t* wr = w_base + static_cast<uint64_t>(eid) * w_stride_u32 + static_cast<uint64_t>(r) * nb * 4u;
         const uint16_t* wdr = wd_base + static_cast<uint64_t>(eid) * s_stride_u16 + static_cast<uint64_t>(r) * nb;
-        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
-        for (uint32_t b = sub; b < nb; b += 32u) {
-            const uint4 wv = load_u32x4(wr + b * 4u, stream);
-            const float ws = f16(wdr[b]);
-            for (uint32_t j = 0u; j < nc; ++j) {
-                const uint32_t mkj = s_mk[u][j];
-                const uint64_t xrj = split_act ? mkj : (mkj / k);
-                const uint4 xj = *reinterpret_cast<const uint4*>(x_all + xrj * xrow_b + b * 16u);
-                int32_t dj = dot8(wv.x, xj.x); dj = dot8(wv.y, xj.y, dj); dj = dot8(wv.z, xj.z, dj); dj = dot8(wv.w, xj.w, dj);
-                const float p = static_cast<float>(dj) * (ws * xd_all[xrj * xd_stride + b * xd_mul]);
-                if (j == 0u) a0 += p; else if (j == 1u) a1 += p; else if (j == 2u) a2 += p; else a3 += p;
+        for (uint32_t j0 = 0u; j0 < nc; j0 += 4u) {
+            const uint32_t bj = (nc - j0 < 4u) ? (nc - j0) : 4u;
+            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+            for (uint32_t b = sub; b < nb; b += 32u) {
+                const uint4 wv = load_u32x4(wr + b * 4u, stream);
+                const float ws = f16(wdr[b]);
+                for (uint32_t dj = 0u; dj < bj; ++dj) {
+                    const uint32_t mkj = s_mk[u][j0 + dj];
+                    const uint64_t xrj = split_act ? mkj : (mkj / k);
+                    const uint4 xj = *reinterpret_cast<const uint4*>(x_all + xrj * xrow_b + b * 16u);
+                    int32_t d = dot8(wv.x, xj.x); d = dot8(wv.y, xj.y, d); d = dot8(wv.z, xj.z, d); d = dot8(wv.w, xj.w, d);
+                    const float p = static_cast<float>(d) * (ws * xd_all[xrj * xd_stride + b * xd_mul]);
+                    if (dj == 0u) a0 += p; else if (dj == 1u) a1 += p; else if (dj == 2u) a2 += p; else a3 += p;
+                }
             }
-        }
-        for (uint32_t j = 0u; j < nc; ++j) {
-            float av = (j == 0u) ? a0 : (j == 1u) ? a1 : (j == 2u) ? a2 : a3;
-            av = warp32_sum(av);
-            if (sub == 0u) y_all[static_cast<uint64_t>(s_mk[u][j]) * rows + r] = av;
+            for (uint32_t dj = 0u; dj < bj; ++dj) {
+                float av = (dj == 0u) ? a0 : (dj == 1u) ? a1 : (dj == 2u) ? a2 : a3;
+                av = warp32_sum(av);
+                if (sub == 0u) y_all[static_cast<uint64_t>(s_mk[u][j0 + dj]) * rows + r] = av;
+            }
         }
     }
 }
@@ -1062,7 +1081,7 @@ void vj_vm_verify_ffn_block(const VjVmOpDesc* __restrict__ program,
                             uint32_t* __restrict__ status) {
     (void)pos0;
     VJ_VERIFY_LOOP_BEGIN
-        else if (op.opcode == GemvQ4Dot8 || op.opcode == GemvQ4A8) verify_gemv_q4(op, M, op.opcode == GemvQ4Dot8, wg, nwg, tid);
+        else if (op.opcode == GemvQ4Dot8 || op.opcode == GemvQ4A8) verify_gemv_q4(op, M, op.opcode == GemvQ4Dot8, wg, nwg, tid, status);
         else if (op.opcode == GemvQ8Dp4a) verify_gemv_q8_experts(op, M, wg, nwg, tid);
         else if (op.opcode == GemvF32) verify_gemv_f32(op, M, wg, nwg, tid);
         else if (op.opcode == MoeRouterTopK) verify_router_topk(op, M, wg, nwg, tid);
