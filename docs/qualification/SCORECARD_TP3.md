@@ -25,3 +25,5 @@
 - **`vj_prefill_w4a8.hsaco` / `vj_prefill_seq.hsaco`:** `max VGPR=63 / 54`, `0` SGPR spills, `0 B` private spill, `.text=3,064 / 6,700 B`, `lds_dword=0`
 - **CPU `-Werror` `ctest`:** `332/336` passed (4 pre-existing unrelated failures: `test_cli_reference`, `test_interp_dense_qwen3`, `test_interp_qwen4exp_e2e`, `test_universal_e2e`)
 - **Privacy Audit (`tools/privacy_audit.sh`):** `PASS (rc=0)`
+
+See [`EXPERIMENT_LOG.md`](EXPERIMENT_LOG.md) for the complete chronological record of all changes, measured outcomes, bug fixes, and reverted/ruled-out experiments across `feat/universal-engine`.
