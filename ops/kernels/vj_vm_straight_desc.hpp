@@ -55,9 +55,9 @@ struct alignas(16) GdnStraightDesc {
     uint64_t fcur, fcq, fcs;  // [d] FP32, [d] Q8, [d/32] FP32
     uint64_t efq, efs;        // optional Sub4Activation [d/2] int4, [2*d/32] FP32 (0 = unused)
     uint32_t nk, nv, dk, dv;
-    uint32_t conv_k, qkvz_rows, ba_rows, sub4_ffn;
+    uint32_t conv_k, qkvz_rows, ba_rows, ar_idx;
     float eps;
-    uint32_t pad;
+    uint32_t silu_gate;
 };
 static_assert(std::is_trivially_copyable<GdnStraightDesc>::value, "GdnStraightDesc POD");
 
@@ -85,7 +85,7 @@ struct alignas(16) GqaStraightDesc {
     uint64_t efq, efs;        // optional Sub4Activation
     uint32_t q_heads, kv_heads, head_dim, rot_dim;
     uint32_t page_tokens, gqa_group, q_head_off, gated_q;
-    uint32_t sub4_ffn, pos;   // pos patched per token (4 bytes!)
+    uint32_t ar_idx, pos;     // pos passed in kernarg+8; ar_idx = index in ar_host
     float scale, eps;
 };
 static_assert(std::is_trivially_copyable<GqaStraightDesc>::value, "GqaStraightDesc POD");
@@ -123,6 +123,7 @@ struct alignas(16) MoeStraightDesc {
     uint32_t d, ff_local, sh_ff, experts;
     uint32_t top_k, hc, hc_rank, router_flags;
     float router_scale, eps;
+    uint32_t ar_idx, pad0;
 };
 static_assert(std::is_trivially_copyable<MoeStraightDesc>::value, "MoeStraightDesc POD");
 

@@ -189,13 +189,16 @@ struct RankState {
         bool ready() const { return gdn_block && attn_block && ffn_block; }
     } verify_k;
     struct StraightKernels {
-        uint64_t ple = 0, gdn = 0, gqa = 0, moe = 0;
-        bool ready() const { return ple && gdn && gqa && moe; }
+        uint64_t ple = 0, gdn = 0, gqa = 0, moe = 0, moe_tp = 0;
+        bool ready() const { return ple && gdn && gqa && moe && moe_tp; }
     } straight_k;
     uint64_t straight_desc_va = 0;
     std::vector<uint8_t> straight_desc_host;
     std::vector<uint64_t> straight_pos_offs;  // byte offsets of GqaStraightDesc::pos in straight_desc_host
+    std::vector<uint8_t> launch_is_straight;  // 1 = straight-line launch (offset 8 = pos, offset 12 = (epoch<<2)|sense)
     uint32_t straight_launches_matched = 0;
+    bool straight_all_attn = false;
+    bool straight_all_ar = false;
     uint64_t verify_prog_va = 0, verify_side_va = 0, verify_meta_va = 0;
     std::vector<BatchDispatch> verify_dispatches;
     bool verify_eligible = false;

@@ -1982,6 +1982,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_gdn_straight", &s.straight_k.gdn);
             try_k("vj_vm_gqa_straight", &s.straight_k.gqa);
             try_k("vj_vm_moe_straight", &s.straight_k.moe);
+            try_k("vj_vm_moe_tp_straight", &s.straight_k.moe_tp);
             // Determine body op range (exclude final head launch where layer < 0) and batch eligibility.
             uint32_t body_end = static_cast<uint32_t>(s.prog_host.size());
             if (!plan_.launches.empty() && plan_.launches.back().layer < 0 && range.size() == plan_.launches.size())
@@ -2235,6 +2236,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             if (s.straight_k.ready() && !std::getenv("VJ_VM_NO_STRAIGHT") &&
                 range.size() == plan_.launches.size() && s.launches.size() == plan_.launches.size() &&
                 !s.prog_host.empty()) {
+                const uint64_t sbar_bytes = std::max<uint64_t>(uint64_t(plan_.launches.size()) * 10ull * kBarrierSlotBytes, kAlign);
+                const uint64_t sbar_va = a.alloc(sbar_bytes, kAlign, kfd::Tier::HOT);
+                if (sbar_va) s.seq_regions.push_back({sbar_va, sbar_bytes});
                 std::vector<uint8_t> dblob;
                 dblob.reserve(plan_.launches.size() * 384);
                 struct PendingLaunch {
@@ -2246,7 +2250,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 std::vector<PendingLaunch> pending;
                 pending.reserve(plan_.launches.size() + 4);
                 std::vector<uint64_t> pos_offs;
-                uint32_t matched = 0;
+                uint32_t matched = 0, attn_total = 0, attn_matched = 0, ar_matched = 0;
+                const auto ar_index_of = [&](uint64_t ar_va) -> uint32_t {
+                    if (!ar_va || !s.ar_va || ar_va < s.ar_va) return 0u;
+                    return static_cast<uint32_t>((ar_va - s.ar_va) / sizeof(vmar::ArTileDesc));
+                };
                 const auto append_desc = [&](const void* ptr, size_t sz) -> uint64_t {
                     while (dblob.size() % 16 != 0) dblob.push_back(0);
                     const uint64_t off = dblob.size();
@@ -2289,7 +2297,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     idx += 5;
                     return true;
                 };
-                for (size_t li = 0; li < plan_.launches.size(); ++li) {
+                for (size_t li = 0; sbar_va && li < plan_.launches.size(); ++li) {
                     const uint32_t op0 = range[li].first, nops = range[li].second;
                     std::vector<vm::VjVmOpDesc> ops;
                     ops.reserve(nops);
@@ -2297,19 +2305,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         if (s.prog_host[op0 + j].opcode != vm::GridBarrier) ops.push_back(s.prog_host[op0 + j]);
                     }
                     const auto k = plan_.launches[li].kernel;
-                    const uint64_t bar_base = s.bar + uint64_t(li) * 10ull * kBarrierSlotBytes;
-                    uint64_t next_efq = 0, next_efs = 0;
-                    if (li + 1 < plan_.launches.size() && plan_.launches[li + 1].kernel == vmplan::Kernel::Ffn) {
-                        const uint32_t f0 = range[li + 1].first, fn = range[li + 1].second;
-                        for (uint32_t j = 0; j < fn; ++j) {
-                            const auto& qop = s.prog_host[f0 + j];
-                            if (qop.opcode == vm::QuantizeF32 && (qop.flags & vm::Sub4Activation)) {
-                                next_efq = qop.ptr1;
-                                next_efs = qop.ptr2;
-                                break;
-                            }
-                        }
-                    }
+                    const uint64_t bar_base = sbar_va + uint64_t(li) * 10ull * kBarrierSlotBytes;
                     bool ok_match = false;
                     if (k == vmplan::Kernel::Gdn) {
                         vm::GdnStraightDesc gd{};
@@ -2362,30 +2358,33 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                 gd.nk = gside.nk; gd.nv = gside.nv; gd.dk = gside.dk; gd.dv = gside.dv;
                             }
                             gd.ssm_nw = ops[idx + 4].ptr1; gd.oq = ops[idx + 4].ptr3; gd.os = ops[idx + 4].ptr4;
+                            gd.silu_gate = (ops[idx + 4].flags & vm::SiluGate) ? 1u : 0u;
                             gd.out_w = ops[idx + 5].ptr0; gd.out_s = ops[idx + 5].ptr1; gd.mo = ops[idx + 5].ptr4;
                             idx += 6;
                             if (idx < ops.size() && ops[idx].opcode == vm::ArTile) {
                                 gd.ar_desc = ops[idx].ptr0;
+                                gd.ar_idx = ar_index_of(gd.ar_desc);
                                 ++idx;
                             }
                             if (idx < ops.size() && ops[idx].opcode == vm::HcPost) {
                                 ++idx;
                                 if (parse_hc(ops, idx, gd.hc_ffn, nullptr, nullptr, &gd.fcur, &gd.fcq, &gd.fcs) &&
-                                    idx == ops.size() && gd.dk <= 128u && gd.nk > 0u) {
-                                    if (next_efq && next_efs) {
-                                        gd.efq = next_efq;
-                                        gd.efs = next_efs;
-                                        gd.sub4_ffn = 1;
-                                    }
+                                    idx == ops.size() && gd.dk <= 128u && gd.nk > 0u &&
+                                    gd.hc_buf && gd.acq && gd.acs && gd.qkvz_w && gd.ba_w && gd.conv_w &&
+                                    gd.conv_st && gd.conv_out && gd.dt_bias && gd.a_arr && gd.gdn_st &&
+                                    gd.gdn_out && gd.ssm_nw && gd.oq && gd.os && gd.out_w && gd.mo &&
+                                    gd.fcur && gd.fcq && gd.fcs) {
                                     const uint64_t doff = append_desc(&gd, sizeof gd);
                                     if (gd.has_ple) pending.push_back({true, s.straight_k.ple, doff, li});
                                     pending.push_back({true, s.straight_k.gdn, doff, li});
                                     ok_match = true;
                                     ++matched;
+                                    if (gd.ar_desc) ++ar_matched;
                                 }
                             }
                         }
                     } else if (k == vmplan::Kernel::Attn) {
+                        ++attn_total;
                         vm::GqaStraightDesc qa{};
                         qa.bar_base = bar_base;
                         size_t idx = 0;
@@ -2401,9 +2400,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             qa.q_w = ops[idx].ptr0; qa.q_s = ops[idx].ptr1; qa.qg_out = ops[idx].ptr4;
                             qa.k_w = ops[idx + 1].ptr0; qa.k_s = ops[idx + 1].ptr1; qa.k_out = ops[idx + 1].ptr4;
                             qa.v_w = ops[idx + 2].ptr0; qa.v_s = ops[idx + 2].ptr1; qa.v_out = ops[idx + 2].ptr4;
-                            qa.q_nw = ops[idx + 3].ptr1; qa.inv_freq = ops[idx + 3].ptr2;
+                            qa.q_nw = ops[idx + 3].ptr1; qa.inv_freq = ops[idx + 3].ptr3;
                             qa.q_heads = ops[idx + 3].rows; qa.head_dim = ops[idx + 3].cols;
-                            qa.rot_dim = ops[idx + 3].aux0;
+                            qa.rot_dim = ops[idx + 3].ptr4 ? static_cast<uint32_t>(ops[idx + 3].ptr4) : qa.head_dim;
                             qa.k_nw = ops[idx + 4].ptr1; qa.kv_heads = ops[idx + 4].rows;
                             qa.gated_q = (ops[idx].rows == 2u * qa.q_heads * qa.head_dim) ? 1u : 0u;
                             vm::KvStoreDesc kvside{};
@@ -2425,26 +2424,29 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             idx += 9;
                             if (idx < ops.size() && ops[idx].opcode == vm::ArTile) {
                                 qa.ar_desc = ops[idx].ptr0;
+                                qa.ar_idx = ar_index_of(qa.ar_desc);
                                 ++idx;
                             }
                             if (idx < ops.size() && ops[idx].opcode == vm::HcPost) {
                                 ++idx;
                                 if (parse_hc(ops, idx, qa.hc_ffn, nullptr, nullptr, &qa.fcur, &qa.fcq, &qa.fcs) &&
-                                    idx == ops.size() && qa.head_dim <= 256u && qa.page_tokens > 0u) {
-                                    if (next_efq && next_efs) {
-                                        qa.efq = next_efq;
-                                        qa.efs = next_efs;
-                                        qa.sub4_ffn = 1;
-                                    }
+                                    idx == ops.size() && qa.head_dim <= 256u && qa.page_tokens > 0u &&
+                                    qa.hc_buf && qa.acq && qa.acs && qa.q_w && qa.k_w && qa.v_w &&
+                                    qa.qg_out && qa.k_out && qa.v_out && qa.k_cache && qa.v_cache &&
+                                    qa.page_table && qa.attn_out && qa.oq && qa.os && qa.o_w && qa.mo &&
+                                    qa.fcur && qa.fcq && qa.fcs && qa.gqa_group > 0u) {
                                     const uint64_t doff = append_desc(&qa, sizeof qa);
                                     pos_offs.push_back(doff + offsetof(vm::GqaStraightDesc, pos));
                                     pending.push_back({true, s.straight_k.gqa, doff, li});
                                     ok_match = true;
                                     ++matched;
+                                    ++attn_matched;
+                                    if (qa.ar_desc) ++ar_matched;
                                 }
                             }
                         }
-                    } else if (k == vmplan::Kernel::Ffn && plan_.launches[li].layer >= 0) {
+                    } else if (k == vmplan::Kernel::Ffn && plan_.launches[li].layer >= 0 &&
+                               !std::getenv("VJ_VM_NO_STRAIGHT_MOE")) {
                         vm::MoeStraightDesc md{};
                         md.bar_base = bar_base;
                         bool has_eg = false, has_eu = false, has_ed = false, has_rtr = false, has_topk = false;
@@ -2508,6 +2510,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                 md.fo = op.ptr3;
                             } else if (op.opcode == vm::ArTile) {
                                 md.ar_desc = op.ptr0;
+                                md.ar_idx = ar_index_of(md.ar_desc);
                             } else if (op.opcode == vm::HcPost) {
                                 md.hc_buf = op.ptr0;
                                 md.hc = op.rows;
@@ -2521,9 +2524,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             md.top_k > 0u && md.top_k <= 64u &&
                             md.efq && md.efs && md.eq && md.es && md.fo && md.d <= 2048u && md.experts <= 512u) {
                             const uint64_t doff = append_desc(&md, sizeof md);
-                            pending.push_back({true, s.straight_k.moe, doff, li});
+                            const uint32_t nb_ff = (md.ff_local + 31u) >> 5;
+                            const uint32_t nb_sh = md.sh_ff >> 5;
+                            const bool use_moe_tp =
+                                nb_ff <= 8u && nb_sh <= 8u && md.top_k <= 16u &&
+                                (md.top_k * md.ff_local) <= md.d && (md.ff_local & 7u) == 0u &&
+                                (md.sh_ff == 0u || (md.sh_ff <= md.experts && (md.sh_ff & 7u) == 0u));
+                            pending.push_back({true, use_moe_tp ? s.straight_k.moe_tp : s.straight_k.moe, doff, li});
                             ok_match = true;
                             ++matched;
+                            if (md.ar_desc) ++ar_matched;
                         }
                     }
                     if (!ok_match) pending.push_back({false, 0ull, 0ull, li});
@@ -2536,6 +2546,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         s.straight_desc_host = std::move(dblob);
                         s.straight_pos_offs = std::move(pos_offs);
                         s.straight_launches_matched = matched;
+                        s.straight_all_attn = (attn_total > 0 && attn_matched == attn_total);
+                        s.straight_all_ar = (!s.ar_host.empty() && ar_matched == s.ar_host.size());
+                        s.launch_is_straight.assign(pending.size(), 0);
                         s.kernargs = kava;
                         std::vector<kfd::TokenLaunch> new_launches;
                         std::vector<uint8_t> new_ka(pending.size() * kKernargBytes, 0);
@@ -2543,6 +2556,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         const uint64_t st_va = s.io + offsetof(IoBlock, status);
                         for (size_t i = 0; i < pending.size(); ++i) {
                             const auto& pl = pending[i];
+                            s.launch_is_straight[i] = pl.is_straight ? 1 : 0;
                             kfd::TokenLaunch tl = s.launches[pl.orig_li];
                             tl.kernarg = kava + i * kKernargBytes;
                             if (!pl.is_straight) {
@@ -3276,6 +3290,13 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     }
     for (size_t t = 0; t < r.ranks.size(); ++t) {  // position-dependent descriptor words for this token
         RankState& s = r.st[t];
+        if (s.straight_all_attn) {
+            // Fast path: pos is passed directly in kernarg+8 of vj_vm_gqa_straight -> ZERO PCIe uploads!
+            for (size_t li = 0; li < s.launches.size() && li < s.launch_is_straight.size(); ++li) {
+                if (s.launch_is_straight[li]) std::memcpy(s.kernarg_host.data() + li * kKernargBytes + 8, &pos, 4);
+            }
+            continue;
+        }
         if (s.dyn.empty()) continue;
         auto& gprog = s.gpu_prog_host.empty() ? s.prog_host : s.gpu_prog_host;
         auto* prog = reinterpret_cast<uint8_t*>(gprog.data());
@@ -3339,20 +3360,31 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             in.next = -1;
             if (!be_->upload(r.ranks[t], st.io, &in, sizeof in, why)) return false;
         }
+        uint32_t straight_epoch_base = 0;
+        if (!st.ar_host.empty()) {  // AllReduce i of this token gets epoch base + i: unique, increasing, never 0
+            if (st.straight_all_ar && be_->computes()) {
+                // Zero-upload AR epoch fast path: pass (epoch_base << 2) | bar_sense directly in kernarg+12!
+                if (st.epoch + st.ar_host.size() >= (1u << 29)) st.epoch = 0;
+                straight_epoch_base = st.epoch + 1u;
+                st.epoch += static_cast<uint32_t>(st.ar_host.size());
+            } else {
+                for (size_t i = 0; i < st.ar_host.size(); ++i) {
+                    st.epoch = st.epoch + 1 == 0 ? 1 : st.epoch + 1;
+                    st.ar_host[i].epoch = st.epoch;
+                }
+                if (!be_->upload(r.ranks[t], st.ar_va, st.ar_host.data(), st.ar_host.size() * sizeof(vmar::ArTileDesc), why))
+                    return false;
+            }
+        }
         if (st.bar && be_->computes()) {
             // Alternate barrier sense (1 <-> 2) in kernarg cache_policy low 2 bits -> 0 B per-token bar zeroing upload!
             st.bar_sense = (st.bar_sense == 1u) ? 2u : 1u;
-            const uint32_t cp = (opt_.cache_policy & ~3u) | st.bar_sense;
-            for (size_t li = 0; li < st.launches.size(); ++li)
+            const uint32_t cp_vm = (opt_.cache_policy & ~3u) | st.bar_sense;
+            const uint32_t cp_st = (straight_epoch_base << 2) | st.bar_sense;
+            for (size_t li = 0; li < st.launches.size(); ++li) {
+                const uint32_t cp = (li < st.launch_is_straight.size() && st.launch_is_straight[li]) ? cp_st : cp_vm;
                 std::memcpy(st.kernarg_host.data() + li * kKernargBytes + 12, &cp, 4);
-        }
-        if (!st.ar_host.empty()) {  // AllReduce i of this token gets epoch base + i: unique, increasing, never 0
-            for (size_t i = 0; i < st.ar_host.size(); ++i) {
-                st.epoch = st.epoch + 1 == 0 ? 1 : st.epoch + 1;
-                st.ar_host[i].epoch = st.epoch;
             }
-            if (!be_->upload(r.ranks[t], st.ar_va, st.ar_host.data(), st.ar_host.size() * sizeof(vmar::ArTileDesc), why))
-                return false;
         }
     }
     const auto t_gpu0 = clk::now();
