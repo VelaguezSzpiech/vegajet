@@ -38,8 +38,10 @@ struct TensorImage {
 };
 
 // rows x cols of `disk_type` at `src` (whole disk rows) -> device image. projection = false: FP32 vector image.
+// Optional diag_gamma folds W_tilde = W * diag(gamma) losslessly into the decoded FP32 rows prior to native repacking.
 bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* src, uint64_t rows, uint64_t cols,
-                  bool projection, TensorImage* out, std::string* why);
+                  bool projection, TensorImage* out, std::string* why, const float* diag_gamma = nullptr,
+                  uint64_t diag_gamma_len = 0, uint64_t diag_gamma_off = 0);
 
 // Bytes of one disk row (0: unsupported type or unaligned).
 uint64_t disk_row_bytes(uint32_t disk_type, uint64_t cols);
@@ -61,13 +63,14 @@ public:
     // [c0, c1) only when c1 > 0 (a reduction-dimension slice for a K-split projection): both must be multiples of
     // the disk type's block size; each row is compacted to that block range before the repack.
     bool image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
-               TensorImage* out, std::string* why, uint64_t c0 = 0, uint64_t c1 = 0);
+               TensorImage* out, std::string* why, uint64_t c0 = 0, uint64_t c1 = 0,
+               const float* diag_gamma = nullptr, uint64_t diag_gamma_len = 0);
     // Routed experts of a 3-D tensor [cols, per, experts]: the same per-expert images as calling image() on each
     // expert slice of rows [r0, r1) and concatenating them plane by plane, built in parallel with `threads`
     // workers (0 = hardware_concurrency, capped at 16). At most ~2x threads part images are alive at once.
     bool image_experts(const std::string& name, quant::NativeFormat fmt, uint64_t experts, uint64_t per, uint64_t r0,
                        uint64_t r1, TensorImage* out, std::string* why, unsigned threads = 0, uint64_t c0 = 0,
-                       uint64_t c1 = 0);
+                       uint64_t c1 = 0, const float* diag_gamma = nullptr, uint64_t diag_gamma_len = 0);
     // Reads the whole payload of `name` into host memory with parallel large reads; until release_preload() (or the
     // next preload), image() / image_experts() of that tensor cut their rows from this copy instead of the disk, so a
     // tensor sliced for several ranks is read once.

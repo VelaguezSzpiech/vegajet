@@ -338,7 +338,7 @@ __device__ __attribute__((noinline)) void element_f32(const VjVmOpDesc& op,uint3
     }
 }
 // defined below with the activation producers; shared by quantize_f32, residual_rms_q8 and act_mul_q8
-__device__ __attribute__((noinline)) void quant_block(bool s4,uint32_t b,uint32_t i,uint32_t cols,float v,int8_t* q,float* sc,uint32_t sub);
+__device__ __attribute__((noinline)) void quant_block(bool s4,uint32_t b,uint32_t i,uint32_t cols,float v,int8_t* q,float* sc,uint32_t sub,float scale_mul=1.0f);
 __device__ void quantize_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid) {
     const uint64_t nb=(uint64_t(op.cols)+31u)/32u;const unsigned lane=tid&31u;
     const bool s4=(op.flags&Sub4Activation)!=0u;
@@ -465,9 +465,11 @@ __device__ void rms_f32(const VjVmOpDesc& op,unsigned wg,unsigned nwg,unsigned t
         float inv=rsqrtf(wave_sum(ss)/op.cols+op.eps);
         for(unsigned b=half;b<nb;b+=2u){
             const unsigned c=b*32u+sub;
-            const float v=(c<op.cols)?input[off+c]*inv*weights[c]:0.0f;
+            const bool collapse = (weights == nullptr && output == nullptr && q != nullptr);
+            const float x = (c < op.cols) ? input[off+c] : 0.0f;
+            const float v = collapse ? x : ((c < op.cols) ? x * inv * (weights ? weights[c] : 1.0f) : 0.0f);
             if(output&&c<op.cols)output[off+c]=v;
-            if(q)quant_block(false,b,c,op.cols,v,q+off,sc+static_cast<uint64_t>(row)*nb,sub);
+            if(q)quant_block(false,b,c,op.cols,v,q+off,sc+static_cast<uint64_t>(row)*nb,sub,collapse ? inv : 1.0f);
         }
     }
 }
@@ -482,8 +484,9 @@ __device__ void residual_rms_q8(const VjVmOpDesc& op,uint32_t tid) {
     const float inv=rsqrtf((sums[0]+sums[1]+sums[2]+sums[3])/static_cast<float>(D)+op.eps);
     const bool s4=(op.flags&Sub4Activation)!=0u;
     for(uint32_t b=tid>>5;b<(D+31u)/32u;b+=8u) {
-        const uint32_t i=b*32u+(tid&31u); const float v=(i<D)?residual[i]*inv*g[i]:0.0f;
-        quant_block(s4,b,i,D,v,q,scales,tid&31u);
+        const uint32_t i=b*32u+(tid&31u);
+        const float v=(i<D)?(g ? residual[i]*inv*g[i] : residual[i]):0.0f;
+        quant_block(s4,b,i,D,v,q,scales,tid&31u,g ? 1.0f : inv);
     }
 }
 
@@ -680,15 +683,15 @@ __device__ __attribute__((noinline)) void router_topk(const VjVmOpDesc& op, uint
 // must be zeroed once before the first launch (cols a multiple of 32 needs nothing).
 // Not inlined: three producers call it, and one shared body keeps every kernel inside its code budget.
 __device__ __attribute__((noinline)) void quant_block(bool s4,uint32_t b,uint32_t i,uint32_t cols,float v,
-                                                     int8_t* q,float* sc,uint32_t sub){
+                                                     int8_t* q,float* sc,uint32_t sub,float scale_mul){
     const float mx=warp32_max(fabsf(v));
     if(!s4){
-        const float d=mx*(1.0f/127.0f),id=mx>0.0f?127.0f/mx:0.0f;
+        const float d=mx*(1.0f/127.0f)*scale_mul,id=mx>0.0f?127.0f/mx:0.0f;
         if(i<cols)q[i]=static_cast<int8_t>(max(-127,min(127,__float2int_rn(v*id))));
         if(sub==0u)sc[b]=d;
         return;
     }
-    const float d=mx*(1.0f/7.0f),id=mx>0.0f?7.0f/mx:0.0f;
+    const float d=mx*(1.0f/7.0f)*scale_mul,id=mx>0.0f?7.0f/mx:0.0f;
     int32_t code=0;
     if(i<cols)code=max(-8,min(7,__float2int_rn(v*id)));
     // The odd lane of a byte hands its code to the even lane, which writes the whole byte: a byte write per lane pair
@@ -981,8 +984,14 @@ __device__ void gated_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_
         #pragma unroll 1
         for(uint32_t b=hw;b<nb;b+=8u){
             const uint32_t c=b*32u+sub;
-            const float v=(c<C)?vmm::gated_norm_elem(x[base+c],inv,w[c],z[base+c],(op.flags&SiluGate)!=0u):0.0f;
-            if(fq)quant_block(false,b,c,C,v,reinterpret_cast<int8_t*>(op.ptr3)+base,reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(r)*nb,sub);
+            const bool collapse = (w == nullptr && fq);
+            float v = 0.0f;
+            if (c < C) {
+                const float g = z[base+c];
+                const float gv = (op.flags&SiluGate) ? (g / (1.0f + __expf(-g))) : (1.0f / (1.0f + __expf(-g)));
+                v = collapse ? (x[base+c] * gv) : (x[base+c] * inv * (w ? w[c] : 1.0f) * gv);
+            }
+            if(fq)quant_block(false,b,c,C,v,reinterpret_cast<int8_t*>(op.ptr3)+base,reinterpret_cast<float*>(op.ptr4)+static_cast<uint64_t>(r)*nb,sub,collapse ? inv : 1.0f);
             else if(c<C)reinterpret_cast<float*>(op.ptr3)[base+c]=v;
         }
     }

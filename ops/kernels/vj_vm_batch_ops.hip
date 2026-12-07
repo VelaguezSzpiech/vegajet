@@ -55,15 +55,15 @@ __device__ __forceinline__ int32_t dot8(uint32_t a, uint32_t b, int32_t c = 0) {
 __device__ __forceinline__ float f16(uint16_t x) { return __half2float(__ushort_as_half(x)); }
 
 __device__ __forceinline__ void quant_block_b(bool s4, uint32_t b, uint32_t c, uint32_t cols, float v, int8_t* q,
-                                              float* sc, uint32_t sub) {
+                                              float* sc, uint32_t sub, float scale_mul = 1.0f) {
     const float mx = warp32_max(fabsf(v));
     if (!s4) {
-        const float d = mx * (1.0f / 127.0f), id = mx > 0.0f ? 127.0f / mx : 0.0f;
+        const float d = mx * (1.0f / 127.0f) * scale_mul, id = mx > 0.0f ? 127.0f / mx : 0.0f;
         if (c < cols) q[c] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * id))));
         if (sub == 0u) sc[b] = d;
         return;
     }
-    const float d = mx * (1.0f / 7.0f), id = mx > 0.0f ? 7.0f / mx : 0.0f;
+    const float d = mx * (1.0f / 7.0f) * scale_mul, id = mx > 0.0f ? 7.0f / mx : 0.0f;
     const int32_t code = (c < cols) ? max(-8, min(7, __float2int_rn(v * id))) : 0;
     const uint32_t odd = __shfl_down(static_cast<uint32_t>(code) & 0xFu, 1u, 32u);
     const float sum = warp32_sum(static_cast<float>(code));
@@ -111,8 +111,8 @@ void vj_vm_batch_ar_res_rms_q8_kernel(const float* __restrict__ x_all,
     float* sc = sc_all + static_cast<uint64_t>(m) * nb * (sub4 ? 2u : 1u);
     for (uint32_t b = hw; b < nb; b += 8u) {
         const uint32_t c = b * 32u + sub;
-        const float v = (c < cols) ? (res[c] * inv * g[c]) : 0.0f;
-        quant_block_b(sub4 != 0u, b, c, cols, v, q, sc, sub);
+        const float v = (c < cols) ? (g ? (res[c] * inv * g[c]) : res[c]) : 0.0f;
+        quant_block_b(sub4 != 0u, b, c, cols, v, q, sc, sub, g ? 1.0f : inv);
     }
 }
 
@@ -671,12 +671,17 @@ void vj_vm_batch_hc_ops_kernel(uint32_t mode,
         const float inv = vegajet::vmmath::rms_inv(sp[0] + sp[1] + sp[2] + sp[3], p1, eps);
         for (uint32_t b = hw; b < nb; b += 8u) {
             const uint32_t col = b * 32u + sub;
-            const float v = (col < p1) ? vegajet::vmmath::gated_norm_elem(
-                                             xr[col], inv, b_in[col], zr[col], (flags & vegajet::vm::SiluGate) != 0u)
-                                       : 0.0f;
-            if (flags & vegajet::vm::CanonicalQ8_1)
+            const bool fq = (flags & vegajet::vm::CanonicalQ8_1) != 0u;
+            const bool collapse = (b_in == nullptr && fq);
+            float v = 0.0f;
+            if (col < p1) {
+                const float g = zr[col];
+                const float gv = (flags & vegajet::vm::SiluGate) ? (g / (1.0f + __expf(-g))) : (1.0f / (1.0f + __expf(-g)));
+                v = collapse ? (xr[col] * gv) : (xr[col] * inv * (b_in ? b_in[col] : 1.0f) * gv);
+            }
+            if (fq)
                 quant_block_b(false, b, col, p1, v, reinterpret_cast<int8_t*>(out0) + static_cast<uint64_t>(mr) * p1,
-                              reinterpret_cast<float*>(out1) + static_cast<uint64_t>(mr) * nb, sub);
+                              reinterpret_cast<float*>(out1) + static_cast<uint64_t>(mr) * nb, sub, collapse ? inv : 1.0f);
             else if (col < p1)
                 reinterpret_cast<float*>(out0)[static_cast<uint64_t>(mr) * p1 + col] = v;
         }

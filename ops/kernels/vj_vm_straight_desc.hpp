@@ -46,7 +46,7 @@ struct alignas(16) GdnStraightDesc {
     uint64_t qkvz_out, ba_out;// scratch [qkvz_rows], [2*nv] FP32
     uint64_t conv_w, conv_st, conv_out; // ssm_conv1d [ch, K], state [ch, K-1], out [ch]
     uint64_t dt_bias, a_arr, gdn_st, gdn_out; // GdnDelta
-    uint64_t ssm_nw;          // ssm_norm [dv] FP32
+    uint64_t ssm_nw;          // ssm_norm [dv] FP32 (0 = gamma absorbed into out_w; scalar inv folded into Q8_1 scale)
     uint64_t oq, os;          // scratch [nv*dv] Q8 + FP32 scales
     uint64_t out_w, out_s;    // ssm_out [d, nv*dv] Q8
     uint64_t mo;              // scratch [d] FP32

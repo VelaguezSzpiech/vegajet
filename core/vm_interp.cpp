@@ -609,7 +609,7 @@ bool moe_combine(Memory& mem, const vm::VjVmOpDesc& op) {
 bool rms_f32(Memory& mem, const vm::VjVmOpDesc& op) {
     if (!op.rows || !op.cols) return true;
     const float* in = mem.ptr<float>(op.ptr0, uint64_t(op.rows) * op.cols);
-    const float* w = mem.ptr<float>(op.ptr1, op.cols);
+    const float* w = op.ptr1 ? mem.ptr<float>(op.ptr1, op.cols) : nullptr;
     float* out = op.ptr2 ? mem.ptr<float>(op.ptr2, uint64_t(op.rows) * op.cols) : nullptr;
     const uint32_t nb = (op.cols + 31u) >> 5;
     const bool fq = (op.flags & vm::CanonicalQ8_1) != 0u;
@@ -621,15 +621,19 @@ bool rms_f32(Memory& mem, const vm::VjVmOpDesc& op) {
         float ss = 0.0f;
         for (uint32_t c = 0; c < op.cols; ++c) ss = std::fma(in[row + c], in[row + c], ss);
         const float inv = vmm::rms_inv(ss, op.cols, op.eps);
+        const bool collapse = (w == nullptr && out == nullptr && q != nullptr && sc != nullptr);
         for (uint32_t b = 0; b < nb; ++b) {
             const uint32_t base = b * 32u, n = std::min(32u, op.cols - base);
             for (uint32_t j = 0; j < n; ++j) {
-                const float v = in[row + base + j] * inv * w[base + j];
+                const float v = collapse ? in[row + base + j] : (in[row + base + j] * inv * (w ? w[base + j] : 1.0f));
                 if (out) out[row + base + j] = v;
                 vb[j] = v;
             }
             for (uint32_t j = n; j < 32u; ++j) vb[j] = 0.0f;
-            if (q && sc) store_block(false, base, n, vb, q + row, sc + uint64_t(r) * nb);
+            if (q && sc) {
+                store_block(false, base, n, vb, q + row, sc + uint64_t(r) * nb);
+                if (collapse) sc[uint64_t(r) * nb + b] *= inv;
+            }
         }
     }
     return true;
@@ -643,7 +647,7 @@ bool ar_res_rms_q8(Memory& mem, const vm::VjVmOpDesc& op) {
     const bool sub4 = (op.flags & vm::Sub4Activation) != 0;
     const float* x = mem.ptr<float>(op.ptr0, D);
     float* residual = mem.ptr<float>(op.ptr1, D);
-    const float* g = mem.ptr<float>(op.ptr2, D);
+    const float* g = op.ptr2 ? mem.ptr<float>(op.ptr2, D) : nullptr;
     const uint32_t nb = (D + 31u) >> 5;
     int8_t* q = mem.ptr<int8_t>(op.ptr3, sub4 ? nb * 16u : D);
     float* scales = mem.ptr<float>(op.ptr4, nb * (sub4 ? 2u : 1u));
@@ -658,11 +662,19 @@ bool ar_res_rms_q8(Memory& mem, const vm::VjVmOpDesc& op) {
     float v[32];
     for (uint32_t b = 0; b < nb; ++b) {
         const uint32_t base = b * 32u, n = std::min(32u, D - base);
-        for (uint32_t j = 0; j < n; ++j) v[j] = residual[base + j] * inv * g[base + j];
+        for (uint32_t j = 0; j < n; ++j) v[j] = g ? (residual[base + j] * inv * g[base + j]) : residual[base + j];
         // Lanes past the last column contribute 0, exactly like the padded warp; store_block scales over all 32, so
         // the padded lanes must be neutral rather than stale.
         for (uint32_t j = n; j < 32u; ++j) v[j] = 0.0f;
         store_block(sub4, base, n, v, q, scales);
+        if (!g) {
+            if (sub4) {
+                scales[2u * b] *= inv;
+                scales[2u * b + 1u] *= inv;
+            } else {
+                scales[b] *= inv;
+            }
+        }
     }
     return true;
 }
@@ -761,7 +773,7 @@ bool gated_norm(Memory& mem, const vm::VjVmOpDesc& op) {
         }
         return true;
     }
-    const float* w = mem.ptr<float>(op.ptr1, C);
+    const float* w = op.ptr1 ? mem.ptr<float>(op.ptr1, C) : nullptr;
     const bool silu_gate = (op.flags & vm::SiluGate) != 0u;
     const uint32_t nb = (C + 31u) >> 5;
     int8_t* q = fq ? mem.ptr<int8_t>(op.ptr3, n) : nullptr;
@@ -774,14 +786,18 @@ bool gated_norm(Memory& mem, const vm::VjVmOpDesc& op) {
         const float inv = vmm::rms_inv(ss, C, op.eps);
         if (!fq) {
             for (uint32_t c = 0; c < C; ++c)
-                out[base + c] = vmm::gated_norm_elem(x[base + c], inv, w[c], z[base + c], silu_gate);
+                out[base + c] = vmm::gated_norm_elem(x[base + c], inv, w ? w[c] : 1.0f, z[base + c], silu_gate);
         } else {
             for (uint32_t b = 0; b < nb; ++b) {
                 const uint32_t b0 = b * 32u, cnt = std::min(32u, C - b0);
-                for (uint32_t j = 0; j < cnt; ++j)
-                    vb[j] = vmm::gated_norm_elem(x[base + b0 + j], inv, w[b0 + j], z[base + b0 + j], silu_gate);
+                for (uint32_t j = 0; j < cnt; ++j) {
+                    const float zv = z[base + b0 + j];
+                    const float gv = silu_gate ? (zv * vmm::sigmoid(zv)) : vmm::sigmoid(zv);
+                    vb[j] = w ? (x[base + b0 + j] * inv * w[b0 + j] * gv) : (x[base + b0 + j] * gv);
+                }
                 for (uint32_t j = cnt; j < 32u; ++j) vb[j] = 0.0f;
                 store_block(false, b0, cnt, vb, q + base, sc + uint64_t(r) * nb);
+                if (!w) sc[uint64_t(r) * nb + b] *= inv;
             }
         }
     }

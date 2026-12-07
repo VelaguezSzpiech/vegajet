@@ -2,6 +2,7 @@
 #include "core/vm_weight_upload.hpp"
 
 #include "core/host_tiering.hpp"
+#include "core/rmsnorm_absorb.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -49,9 +50,11 @@ uint64_t disk_row_bytes(uint32_t disk_type, uint64_t cols) {
 }
 
 bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* src, uint64_t rows, uint64_t cols,
-                  bool projection, TensorImage* out, std::string* why) {
+                  bool projection, TensorImage* out, std::string* why, const float* diag_gamma,
+                  uint64_t diag_gamma_len, uint64_t diag_gamma_off) {
     const auto t = static_cast<quant::DiskQuantType>(disk_type);
     *out = TensorImage{};
+    const bool fold_gamma = (diag_gamma != nullptr && diag_gamma_len > 0);
     try {
         if (!projection) {
             std::vector<float> f(rows * cols);
@@ -64,32 +67,54 @@ bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* sr
                     if (!quant::DecoderRegistry::instance().decode_row_f32(t, src + r * rb, f.data() + r * cols, cols))
                         throw std::invalid_argument("row decode failed");
             }
+            if (fold_gamma)
+                rmsnorm_absorb::apply_diag_gamma_rows(f.data(), rows, cols, diag_gamma, diag_gamma_len, diag_gamma_off);
             append(*out, f);
             return true;
+        }
+        std::vector<float> folded_f32;
+        const uint8_t* rep_src = src;
+        quant::DiskQuantType rep_t = t;
+        if (fold_gamma) {
+            if (fmt == quant::NativeFormat::VJ_IQ_PACKED)
+                throw std::invalid_argument("cannot fold RMSNorm gamma into lossless VJ_IQ_PACKED");
+            folded_f32.resize(rows * cols);
+            if (t == quant::DiskQuantType::F32) {
+                std::memcpy(folded_f32.data(), src, folded_f32.size() * 4);
+            } else {
+                const uint64_t rb = disk_row_bytes(disk_type, cols);
+                if (!rb) throw std::invalid_argument("no CPU decoder for ggml type " + std::to_string(disk_type));
+                for (uint64_t r = 0; r < rows; ++r)
+                    if (!quant::DecoderRegistry::instance().decode_row_f32(t, src + r * rb, folded_f32.data() + r * cols, cols))
+                        throw std::invalid_argument("row decode failed for RMSNorm diagonal absorption");
+            }
+            rmsnorm_absorb::apply_diag_gamma_rows(folded_f32.data(), rows, cols, diag_gamma, diag_gamma_len, diag_gamma_off);
+            rep_src = reinterpret_cast<const uint8_t*>(folded_f32.data());
+            rep_t = quant::DiskQuantType::F32;
         }
         const auto R = static_cast<uint32_t>(rows), C = static_cast<uint32_t>(cols);
         switch (fmt) {
             case quant::NativeFormat::VJ_Q8_DP4A: {
-                const auto p = quant::repack_to_vj_q8(t, src, R, C);
+                const auto p = quant::repack_to_vj_q8(rep_t, rep_src, R, C);
                 append(*out, p.qs);
                 append(*out, p.ds);
                 return true;
             }
             case quant::NativeFormat::VJ_Q4_DOT8: {
-                const auto p = quant::repack_to_vj_q4_dot8(t, src, R, C);
+                const auto p = quant::repack_to_vj_q4_dot8(rep_t, rep_src, R, C);
                 append(*out, p.qs);
                 append(*out, p.ds);
                 return true;
             }
             case quant::NativeFormat::VJ_Q4_A8: {
-                const auto p = quant::repack_to_vj_q4_a8(t, src, R, C);
+                const auto p = quant::repack_to_vj_q4_a8(rep_t, rep_src, R, C);
                 append(*out, p.qs);
                 append(*out, p.dm);
                 return true;
             }
             case quant::NativeFormat::VJ_Q3_DOT8:
             case quant::NativeFormat::VJ_Q2_DOT8: {
-                const auto p = quant::repack_to_vj_sub4(t, src, R, C, fmt, quant::sub4_group_for(rows, cols));
+                const auto p = quant::repack_to_vj_sub4(rep_t, rep_src, R, C, fmt, quant::sub4_group_for(rows, cols));
                 append(*out, p.qs);
                 append(*out, p.dm);
                 return true;
@@ -158,7 +183,8 @@ bool WeightStreamer::locate(const std::string& name, std::string* path, uint64_t
 }
 
 bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
-                           TensorImage* out, std::string* why, uint64_t c0, uint64_t c1) {
+                           TensorImage* out, std::string* why, uint64_t c0, uint64_t c1,
+                           const float* diag_gamma, uint64_t diag_gamma_len) {
     const GgufTensorInfo* t = find(name);
     if (!t) {
         if (why) *why = name + " is not in the artifact";
@@ -173,7 +199,8 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
     const uint64_t len = (r1 - r0) * rb;
     if (!pre_name_.empty() && name == pre_name_ && r1 * rb <= pre_bytes_ && c1 == 0) {  // preloaded whole rows: no copy
         std::string e;
-        if (!device_image(fmt, t->type, front_.p.get() + r0 * rb, r1 - r0, cols, projection, out, &e)) {
+        if (!device_image(fmt, t->type, front_.p.get() + r0 * rb, r1 - r0, cols, projection, out, &e,
+                          diag_gamma, diag_gamma_len, 0)) {
             if (why) *why = name + ": " + e;
             return false;
         }
@@ -221,7 +248,8 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
                 }
                 std::memcpy(sl.data() + r * n, rowf.data() + c0, n * 4);
             }
-            if (!device_image(fmt, 0 /* F32 */, reinterpret_cast<const uint8_t*>(sl.data()), rows, n, projection, out, &e)) {
+            if (!device_image(fmt, 0 /* F32 */, reinterpret_cast<const uint8_t*>(sl.data()), rows, n, projection, out, &e,
+                              diag_gamma, diag_gamma_len, c0)) {
                 if (why) *why = name + ": " + e;
                 return false;
             }
@@ -239,7 +267,8 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
         for (uint64_t r = 0; r < r1 - r0; ++r) std::memmove(buf.get() + r * sb, buf.get() + r * rb + off, sb);
         out_cols = c1 - c0;
     }
-    if (!device_image(fmt, t->type, buf.get(), r1 - r0, out_cols, projection, out, &e)) {
+    if (!device_image(fmt, t->type, buf.get(), r1 - r0, out_cols, projection, out, &e,
+                      diag_gamma, diag_gamma_len, c1 > 0 ? c0 : 0)) {
         if (why) *why = name + ": " + e;
         return false;
     }
@@ -253,7 +282,7 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
 
 bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat fmt, uint64_t experts, uint64_t per,
                                    uint64_t r0, uint64_t r1, TensorImage* out, std::string* why, unsigned threads,
-                                   uint64_t c0, uint64_t c1) {
+                                   uint64_t c0, uint64_t c1, const float* diag_gamma, uint64_t diag_gamma_len) {
     if (!out) return false;
     // keep the caller's capacity: a reused image is not page-faulted in again for every tensor
     out->bytes.clear();
@@ -275,7 +304,7 @@ bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat 
     // into their place in the final image, plane by plane in expert order: byte-identical to the serial concatenation
     TensorImage head;
     std::string e0;
-    if (!image(name, fmt, true, r0, r1, &head, &e0, c0, c1)) return fail(e0.empty() ? name + ": expert 0 failed" : e0);
+    if (!image(name, fmt, true, r0, r1, &head, &e0, c0, c1, diag_gamma, diag_gamma_len)) return fail(e0.empty() ? name + ": expert 0 failed" : e0);
     const uint64_t planes = head.plane_off.empty() ? 1 : head.plane_off.size();
     std::vector<uint64_t> plane_bytes(planes);
     uint64_t total = 0;
@@ -310,7 +339,7 @@ bool WeightStreamer::image_experts(const std::string& name, quant::NativeFormat 
             const uint64_t i = next.fetch_add(1, std::memory_order_relaxed) + 1;  // expert 0 is placed above
             if (i >= experts) return;
             std::string m;
-            bool ok = image(name, fmt, true, i * per + r0, i * per + r1, &part, &ew, c0, c1);
+            bool ok = image(name, fmt, true, i * per + r0, i * per + r1, &part, &ew, c0, c1, diag_gamma, diag_gamma_len);
             if (!ok) m = ew.empty() ? name + ": expert " + std::to_string(i) + " failed" : ew;
             else if (!place(i, part)) m = name + ": expert images disagree on the plane geometry";
             if (!m.empty()) {  // the first failing expert in order: same message as the serial loop

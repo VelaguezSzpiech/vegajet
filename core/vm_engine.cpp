@@ -5,6 +5,7 @@
 #include "core/vm_lower_hy4.hpp"
 #include "core/rope_table.hpp"
 #include "core/quant_repacker.hpp"
+#include "core/rmsnorm_absorb.hpp"
 #include <numeric>
 
 #include "core/engram_hash.hpp"
@@ -439,6 +440,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         std::string uw;
         if (!be_->upload(rank, s.io, &io, sizeof io, &uw)) return fail(uw);
     }
+    rmsnorm_absorb::AbsorptionPlan rms_absorb;
     // weights, tensor-major: each tensor is read from disk once (one large sequential read, WeightStreamer::preload)
     // and every rank's slice is cut from that copy, instead of each rank re-reading its third of every expert in small
     // reads, rank after rank (hy4 TP=3: 0.4 GB/s, ~220 s). VJ_ATTACH_PROFILE prints the phases per rank.
@@ -453,6 +455,105 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         std::vector<Prof> prof(tp);
         double read_s = 0;
         const auto t_up0 = clk::now();
+        // Lossless load-time RMSNorm diagonal absorption (W_tilde = W * diag(gamma)):
+        // 100% model-agnostic dataflow pass over TokenPlan + vmflow::Flow; guards out non-linear consumers,
+        // lossless VJ_IQ_PACKED tensors, and shared/tied tensors (e.g. token_embd.weight).
+        std::map<std::string, std::vector<float>> absorbed_gammas;
+        if (opt_.upload_weights && std::getenv("VEGAJET_NO_RMSNORM_ABSORB") == nullptr) {
+            if (!streamer) {
+                streamer = std::make_unique<WeightStreamer>();
+                std::string ow;
+                if (!streamer->open(ex.artifact(), &ow)) return fail("weights: " + ow);
+            }
+            const vmflow::Flow abs_flow = vmflow::analyze(plan_, plan_.host_writes);
+            if (abs_flow.ok() && abs_flow.unannotated.empty()) {
+                std::map<std::string, size_t> w_by_name;
+                for (size_t wi = 0; wi < w.size(); ++wi) w_by_name[w[wi].name] = wi;
+                const auto resolve_role = [&](int32_t layer, const std::string& raw_role) -> std::string {
+                    std::string role = raw_role;
+                    std::string base;
+                    uint64_t r0 = 0, r1 = 0;
+                    if (vmplan::role_rows(role, &base, &r0, &r1)) role = base;
+                    size_t at = 0;
+                    while (at <= role.size()) {
+                        const size_t bar = role.find('|', at);
+                        std::string alt = bar == std::string::npos ? role.substr(at) : role.substr(at, bar - at);
+                        if (!alt.empty() && alt.back() == '?') alt.pop_back();
+                        if (!alt.empty()) {
+                            const std::string full =
+                                alt[0] == '/' ? alt.substr(1)
+                                              : (layer < 0 ? alt : "blk." + std::to_string(layer) + "." + alt);
+                            if (w_by_name.count(full)) return full;
+                        }
+                        if (bar == std::string::npos) break;
+                        at = bar + 1;
+                    }
+                    return {};
+                };
+                const auto can_absorb_weight = [&](const std::string& w_name, const std::string& n_name) -> bool {
+                    if (w_name == "token_embd.weight") return false;  // tied embedding is also read by non-linear lookup
+                    const auto wit = w_by_name.find(w_name);
+                    const auto nit = w_by_name.find(n_name);
+                    if (wit == w_by_name.end() || nit == w_by_name.end()) return false;
+                    const size_t wi = wit->second, ni = nit->second;
+                    if (w[wi].host || w[ni].host) return false;
+                    if (w[wi].cols == 0 || w[ni].cols == 0 || (w[wi].cols % w[ni].cols) != 0) return false;
+                    const bool is_proj = w[wi].cols > 1 && !w[wi].f32 &&
+                                         ex.tensors()[wi].role != quant::TensorRole::Other &&
+                                         ex.tensors()[wi].shape.size() >= 2;
+                    if (is_proj) {
+                        const auto fmt = (ex.tensors()[wi].role == quant::TensorRole::RoutedMoE && !w[wi].rank0_only)
+                                             ? ex.formats().expert
+                                             : ex.formats().dense;
+                        if (fmt == quant::NativeFormat::VJ_IQ_PACKED) return false;
+                    }
+                    // Verify K-slices (if any) align with gamma_len so (c0 + c) % gamma_len is exact.
+                    if (!w[wi].ksplit.empty()) {
+                        for (const auto& kr : w[wi].ksplit)
+                            if ((kr.begin % w[ni].cols) != 0 || (kr.end % w[ni].cols) != 0) return false;
+                    }
+                    if (!w[wi].pieces.empty() && w[wi].mode == vmsplit::Mode::Cols) {
+                        for (const auto& pvec : w[wi].pieces)
+                            for (const auto& cr : pvec)
+                                if ((cr.begin % w[ni].cols) != 0 || (cr.end % w[ni].cols) != 0) return false;
+                    }
+                    return true;
+                };
+                rms_absorb = rmsnorm_absorb::plan_rmsnorm_absorption(plan_, abs_flow, resolve_role, can_absorb_weight);
+                // Load FP32 gamma vectors for all candidate absorbed norms and validate finiteness/magnitude.
+                std::vector<std::string> bad_norms;
+                for (const auto& kv : rms_absorb.norm_to_ops) {
+                    const std::string& nname = kv.first;
+                    const GgufTensorInfo* gi = streamer->find(nname);
+                    if (!gi) {
+                        bad_norms.push_back(nname);
+                        continue;
+                    }
+                    uint64_t rows_all = 1;
+                    for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
+                    TensorImage nimg;
+                    std::string nw;
+                    if (!streamer->image(nname, quant::NativeFormat::VJ_Q8_DP4A, false, 0, rows_all, &nimg, &nw) ||
+                        nimg.bytes.size() != rows_all * gi->ne[0] * 4ull) {
+                        bad_norms.push_back(nname);
+                        continue;
+                    }
+                    std::vector<float> gvec(rows_all * gi->ne[0]);
+                    std::memcpy(gvec.data(), nimg.bytes.data(), nimg.bytes.size());
+                    if (!rmsnorm_absorb::gamma_is_absorbable(gvec.data(), gvec.size())) {
+                        bad_norms.push_back(nname);
+                        continue;
+                    }
+                    absorbed_gammas.emplace(nname, std::move(gvec));
+                }
+                for (const std::string& bn : bad_norms) rms_absorb.drop_norm(bn);
+                if (!rms_absorb.absorbed_ops.empty()) {
+                    std::fprintf(stderr,
+                                 "[vegajet] rmsnorm_absorb: %zu norm ops absorbed into %zu projection tensors\n",
+                                 rms_absorb.absorbed_ops.size(), rms_absorb.weight_to_norm.size());
+                }
+            }
+        }
         if (opt_.upload_weights) {  // disk -> host copy -> per-rank device image -> 4 MiB staging -> arena VA
             if (!streamer) {
                 streamer = std::make_unique<WeightStreamer>();
@@ -516,11 +617,22 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     TensorImage& img = imgs[t];
                     std::string iw;
                     const auto t_img = clk::now();
+                    const float* abs_g = nullptr;
+                    uint64_t abs_glen = 0;
+                    if (const std::string* nname = rms_absorb.norm_for_weight(rec.name)) {
+                        const auto git = absorbed_gammas.find(*nname);
+                        if (git != absorbed_gammas.end() && !git->second.empty()) {
+                            abs_g = git->second.data();
+                            abs_glen = git->second.size();
+                        }
+                    }
                     if (!projection && !has_pieces) {
-                        if (!streamer->image(rec.name, fmt, false, 0, rows_all, &img, &iw)) return fail("weights: " + iw);
+                        if (!streamer->image(rec.name, fmt, false, 0, rows_all, &img, &iw, 0, 0, abs_g, abs_glen))
+                            return fail("weights: " + iw);
                     } else if (!projection && has_pieces) {
                         TensorImage full;
-                        if (!streamer->image(rec.name, fmt, false, 0, rows_all, &full, &iw)) return fail("weights: " + iw);
+                        if (!streamer->image(rec.name, fmt, false, 0, rows_all, &full, &iw, 0, 0, abs_g, abs_glen))
+                            return fail("weights: " + iw);
                         const uint64_t elem_b = w[i].cols * 4ull;
                         img.plane_off = {0};
                         img.bytes.clear();
@@ -536,7 +648,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         size_t n_planes = 0;
                         for (const auto& rg : w[i].pieces[t]) {
                             TensorImage pimg;
-                            if (!streamer->image_experts(rec.name, fmt, 1, w[i].per, rg.begin, rg.end, &pimg, &iw))
+                            if (!streamer->image_experts(rec.name, fmt, 1, w[i].per, rg.begin, rg.end, &pimg, &iw, 0, 0, 0,
+                                                         abs_g, abs_glen))
                                 return fail("weights: " + iw);
                             if (n_planes == 0) n_planes = pimg.plane_off.size();
                             const uint64_t e0 = n_planes > 1 ? pimg.plane_off[1] : pimg.bytes.size();
@@ -559,7 +672,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         size_t n_planes = 0;
                         for (const auto& cg : w[i].pieces[t]) {
                             TensorImage pimg;
-                            if (!streamer->image_experts(rec.name, fmt, 1, R, 0, R, &pimg, &iw, 0, cg.begin, cg.end))
+                            if (!streamer->image_experts(rec.name, fmt, 1, R, 0, R, &pimg, &iw, 0, cg.begin, cg.end,
+                                                         abs_g, abs_glen))
                                 return fail("weights: " + iw);
                             if (n_planes == 0) n_planes = pimg.plane_off.size();
                             const uint64_t e0 = n_planes > 1 ? pimg.plane_off[1] : pimg.bytes.size();
@@ -590,7 +704,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         const shard::Range r = w[i].split[t];
                         const bool k = !w[i].ksplit.empty();
                         if (!streamer->image_experts(rec.name, fmt, w[i].experts, w[i].per, r.begin, r.end, &img, &iw, 0,
-                                                     k ? w[i].ksplit[t].begin : 0, k ? w[i].ksplit[t].end : 0))
+                                                     k ? w[i].ksplit[t].begin : 0, k ? w[i].ksplit[t].end : 0,
+                                                     abs_g, abs_glen))
                             return fail("weights: " + iw);
                     }
                     const auto t_reo = clk::now();
@@ -1473,7 +1588,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         }
                     } else if (o.op == vm::RmsF32) {
                         d.ptr0 = R(0);
-                        d.ptr1 = gamma();
+                        const bool abs_norm = rms_absorb.is_absorbed(o.launch, o.index);
+                        d.ptr1 = abs_norm ? 0ull : gamma();
                         if (o.writes.size() == 2) {
                             d.ptr2 = 0;
                             d.ptr3 = W(0);
@@ -1491,7 +1607,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         }
                         d.rows = 1;
                         d.cols = static_cast<uint32_t>(bytes_of(o.reads[0]) / 4);
-                        if (!d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
+                        if (!abs_norm && !d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
                     } else if (o.op == vm::QkNormRopeKv) {  // split-half RoPE of the rotary slice (rows were reordered)
                         const uint32_t rp = std::max(D.qk_rope, 2u);
                         const bool swa = L < bd.sliding.size() && bd.sliding[L];
@@ -1576,11 +1692,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     d.ptr3 = 0;
                 } else if (o.op == vm::RmsF32) {
                     d.ptr0 = R(0);
-                    d.ptr1 = gamma();
+                    const bool abs_norm = rms_absorb.is_absorbed(o.launch, o.index);
+                    d.ptr1 = abs_norm ? 0ull : gamma();
                     d.ptr2 = W(0);
                     d.rows = 1;
                     d.cols = static_cast<uint32_t>(dm);
-                    if (!d.ptr1) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
+                    if (!abs_norm && !d.ptr1) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
                 } else if (o.op == vm::GemvIqPacked) {  // x / y (and the expert selection) into the side descriptors
                     int64_t g0 = -1, g1 = -1;
                     for (const auto& sp : side_ptrs)
@@ -1639,12 +1756,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 } else if (o.op == vm::ArResRmsQ8) {
                     d.ptr0 = R(0);
                     d.ptr1 = R(1);
-                    d.ptr2 = gamma();
+                    const bool abs_norm = rms_absorb.is_absorbed(o.launch, o.index);
+                    d.ptr2 = abs_norm ? 0ull : gamma();
                     d.ptr3 = W(0);
                     d.ptr4 = W(1);
                     d.rows = 1;
                     d.cols = static_cast<uint32_t>(dm);
-                    if (!d.ptr2) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
+                    if (!abs_norm && !d.ptr2) return fail("layer " + std::to_string(l.layer) + ": norm weight " + role + " not bound");
                 } else if (o.op == vm::QkNormRopeKv) {
                     const uint32_t hd = std::max(D.head_dim, 1u);
                     const bool off = l.layer >= 0 && size_t(l.layer) < bd.no_rope.size() && bd.no_rope[size_t(l.layer)];
@@ -1682,14 +1800,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     if (o.writes.size() >= 2) d.flags |= vm::CanonicalQ8_1;
                     s.batch_op_meta[idx].stride_elems = static_cast<uint32_t>(bytes_of(o.reads[1]) / 4);
                     if (!role.empty() && L < lst.size()) {  // GDN output: per v-head RMS * ssm_norm * sigmoid(z)
-                        d.ptr1 = gamma();
+                        const bool abs_norm = rms_absorb.is_absorbed(o.launch, o.index);
+                        d.ptr1 = abs_norm ? 0ull : gamma();
                         d.rows = lst[L].nv;
                         d.cols = D.gdn_v_dim;
                         if (base_of(o.reads[1]) == "qkvz") {
                             d.ptr2 += 4ull * lst[L].ch;  // fused: z follows the conv channels
                             s.batch_op_meta[idx].sub_off_bytes = 4u * lst[L].ch;
                         }
-                        if (!d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
+                        if (!abs_norm && !d.ptr1) return fail("layer " + std::to_string(L) + ": norm weight " + role + " not bound");
                     } else {
                         d.flags |= vm::GateOnly;
                         d.rows = 1;
@@ -2500,7 +2619,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                     idx == ops.size() && gd.dk <= 128u && gd.nk > 0u &&
                                     gd.hc_buf && gd.acq && gd.acs && gd.qkvz_w && gd.ba_w && gd.conv_w &&
                                     gd.conv_st && gd.conv_out && gd.dt_bias && gd.a_arr && gd.gdn_st &&
-                                    gd.gdn_out && gd.ssm_nw && gd.oq && gd.os && gd.out_w && gd.mo &&
+                                    gd.gdn_out && gd.oq && gd.os && gd.out_w && gd.mo &&
                                     gd.fcur && gd.fcq && gd.fcs) {
                                     if (subprof && !prof_gdn_set) {
                                         gd.prof_va = s.batch_toks_va;

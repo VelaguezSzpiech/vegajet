@@ -160,9 +160,9 @@ __device__ __forceinline__ void quant_q8_32(uint32_t blk, uint32_t col, uint32_t
 }
 
 __device__ __forceinline__ void quant_q8_32_g(uint32_t blk, uint32_t col, uint32_t cols, float v,
-                                              GPtr<int8_t> q, GPtr<float> sc, uint32_t sub) {
+                                              GPtr<int8_t> q, GPtr<float> sc, uint32_t sub, float scale_mul = 1.0f) {
     const float mx = warp32_max(fabsf(v));
-    const float d = mx * (1.0f / 127.0f);
+    const float d = mx * (1.0f / 127.0f) * scale_mul;
     const float inv = mx > 0.0f ? (127.0f / mx) : 0.0f;
     const uint32_t b0 = static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv))))));
     const uint32_t b1 = __shfl_down(b0, 1, 32);
@@ -534,100 +534,22 @@ __device__ __forceinline__ bool ar_tile_straight_sync(uint64_t ar_va, uint32_t e
     if (tid == 0u && epoch_ovr) d.epoch = epoch_ovr;
     __syncthreads();
     const uint32_t tiles = vegajet::vmar::ar_tiles(d);
-    // 4-WG parallel BAR0 FP16 AR for M=1: glc=1 on d.partial (immune to stale L1D!) + full bar_glc (100% race-free!)
-    const uint32_t n_act = (tiles < 4u) ? tiles : 4u;
-    if (wg < n_act) {
-        const uint32_t pairs_row = d.rows >> 1;
-        const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
-        const __amdgpu_buffer_rsrc_t srd_part = make_srd(d.partial);
-        const uint32_t nq_tot = d.rows >> 3;
-        const uint32_t q_per_wg = (nq_tot + n_act - 1u) / n_act;
-        const uint32_t q0 = wg * q_per_wg;
-        const uint32_t q1 = (q0 + q_per_wg < nq_tot) ? (q0 + q_per_wg) : nq_tot;
-        for (uint32_t i = q0 + tid; i < q1; i += kThreads) {
-            const uint32_t r = i << 3;
-            const float4 p0 = mubuf_f32x4_glc(srd_part, r << 2);
-            const float4 p1 = mubuf_f32x4_glc(srd_part, (r + 4u) << 2);
-            const uint32_t w0 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.x)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.y)) << 16);
-            const uint32_t w1 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.z)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.w)) << 16);
-            const uint32_t w2 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.x)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.y)) << 16);
-            const uint32_t w3 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.z)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.w)) << 16);
-            const uint4 pkt = make_uint4(w0, w1, w2, w3);
-            for (uint32_t c = 0u; c < d.n; ++c) {
-                if (c == d.me) continue;
-                as_gptr<uint4>(d.peer_rx[c] + (bank_p + static_cast<uint64_t>(d.me) * pairs_row) * 4ull)[i] = pkt;
-            }
+    if (wg < tiles) {
+        asm volatile("buffer_wbinvl1" ::: "memory");  // coherent read of d.partial written before bar_glc
+        for (uint32_t t = wg; t < tiles; t += nwg) {
+            vegajet::vmar::ar_push_tile(d, t, tid, kThreads);
+            __syncthreads();
+            if (tid == 0u) vegajet::vmar::ar_post_flags(d, t);
         }
-        vegajet::vmar::ar_fence_system();
-        __syncthreads();
         __shared__ uint32_t ar_ok;
-        if (tid == 0u) {
-            vegajet::vmar::ar_fence_system();
-            for (uint32_t c = 0u; c < d.n; ++c) {
-                if (c == d.me) continue;
-                __atomic_store_n(as_gptr<uint32_t>(d.peer_flag[c]) + static_cast<uint64_t>(d.me) * tiles + wg, d.epoch, __ATOMIC_RELEASE);
-            }
-            bool ok = true;
-            constexpr uint64_t kTimeoutTicks = 200000000ULL;
-            const uint64_t t0 = vegajet::vmar::ar_clock();
-            for (uint32_t c = 0u; c < d.n; ++c) {
-                if (c == d.me) continue;
-                GPtr<const uint32_t> fc = as_gptr<const uint32_t>(d.flag) + static_cast<uint64_t>(c) * tiles + wg;
-                while (static_cast<int32_t>(__atomic_load_n(fc, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
-                    if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks) { ok = false; break; }
-                    __builtin_amdgcn_s_sleep(1);
-                }
-                if (!ok) break;
-            }
-            if (ok) vegajet::vmar::ar_fence_system();
-            ar_ok = ok ? 1u : 0u;
+        for (uint32_t t = wg; t < tiles; t += nwg) {
+            if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
+            __syncthreads();
+            if (!ar_ok) { if (tid == 0u && status) atomicOr(status, 2u); return false; }
+            asm volatile("buffer_wbinvl1" ::: "memory");
+            vegajet::vmar::ar_reduce_tile(d, t, tid, kThreads);
+            __syncthreads();
         }
-        __syncthreads();
-        if (!ar_ok) { if (tid == 0u && status) atomicOr(status, 2u); return false; }
-        asm volatile("buffer_wbinvl1" ::: "memory");
-        GPtr<const uint32_t> rx = as_gptr<const uint32_t>(d.rx) + bank_p;
-        GPtr<float> out = as_gptr<float>(d.out);
-        const uint32_t p0 = q0 << 2, p1 = q1 << 2;
-        for (uint32_t p = p0 + tid; p < p1; p += kThreads) {
-            if (d.n == 3u) {
-                const uint32_t c_a = (d.me == 0u) ? 1u : 0u;
-                const uint32_t c_b = (d.me == 2u) ? 1u : 2u;
-                uint32_t wa, wb;
-                asm volatile(
-                    "global_load_dword %0, %2, off glc slc\n\t"
-                    "global_load_dword %1, %3, off glc slc\n\t"
-                    "s_waitcnt vmcnt(0)"
-                    : "=&v"(wa), "=&v"(wb)
-                    : "v"(rx + static_cast<uint64_t>(c_a) * pairs_row + p),
-                      "v"(rx + static_cast<uint64_t>(c_b) * pairs_row + p)
-                    : "memory");
-                for (uint32_t k = 0u; k < 2u; ++k) {
-                    const uint32_t sh = k << 4;
-                    const float lk = vegajet::vmar::ar_f16_to_f32(vegajet::vmar::ar_f32_to_f16(mubuf_f32_glc(srd_part, (p * 2u + k) << 2)));
-                    const float ak = vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>((wa >> sh) & 0xffffu));
-                    const float bk = vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>((wb >> sh) & 0xffffu));
-                    const float v0 = (d.me == 0u) ? lk : ak;
-                    const float v1 = (d.me == 1u) ? lk : ((d.me == 0u) ? ak : bk);
-                    const float v2 = (d.me == 2u) ? lk : bk;
-                    out[p * 2u + k] = (v0 + v1) + v2;
-                }
-            } else {
-                float s0 = 0.0f, s1 = 0.0f;
-                for (uint32_t c = 0u; c < d.n; ++c) {
-                    if (c == d.me) {
-                        s0 += vegajet::vmar::ar_f16_to_f32(vegajet::vmar::ar_f32_to_f16(mubuf_f32_glc(srd_part, (p * 2u) << 2)));
-                        s1 += vegajet::vmar::ar_f16_to_f32(vegajet::vmar::ar_f32_to_f16(mubuf_f32_glc(srd_part, (p * 2u + 1u) << 2)));
-                    } else {
-                        const uint32_t wc = vegajet::vmar::ar_load_rx_u32(reinterpret_cast<const uint32_t*>(d.rx) + bank_p + static_cast<uint64_t>(c) * pairs_row + p);
-                        s0 += vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>(wc & 0xffffu));
-                        s1 += vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>(wc >> 16));
-                    }
-                }
-                out[p * 2u] = s0;
-                out[p * 2u + 1u] = s1;
-            }
-        }
-        __syncthreads();
     }
     return bar_glc(bar_base, bar_slot, nwg, sense, status);
 }
@@ -638,7 +560,7 @@ __device__ __forceinline__ bool ar_tile_straight_sync(uint64_t ar_va, uint32_t e
 #define VJ_PROF_STAMP(pva_ptr, idx, wg, tid) do { const void* _p = (pva_ptr); asm volatile("" : "+s"(_p) :: "memory"); } while (0)
 #define VJ_PROF_ENABLED 0
 #else
-static __device__ __forceinline__ void prof_stamp(const uint64_t* pva_ptr, uint32_t idx, uint32_t wg, uint32_t tid) {
+static __device__ __attribute__((noinline)) void prof_stamp(const uint64_t* pva_ptr, uint32_t idx, uint32_t wg, uint32_t tid) {
     if (__builtin_expect(wg == 0u && tid == 0u, 0)) {
         const uint64_t pva = *reinterpret_cast<const volatile uint64_t*>(pva_ptr);
         if (pva) as_gptr<uint64_t>(pva)[idx] = __builtin_amdgcn_s_memrealtime();
@@ -897,9 +819,10 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
                         const float g = ld_f32_glc_pipe(&zr[c]);
                         const float xr_v = ld_f32_glc_pipe(&xr[c]);
                         const float gv = d->silu_gate ? (g / (1.0f + __expf(-g))) : (1.0f / (1.0f + __expf(-g)));
-                        v = xr_v * inv * gn_w[c] * gv;
+                        // Absorbed RMSNorm (gn_w == nullptr): skip gamma load + elementwise inv mul; fold inv into Q8_1 block scale!
+                        v = gn_w ? (xr_v * inv * gn_w[c] * gv) : (xr_v * gv);
                     }
-                    quant_q8_32_g(b, c, d->dv, v, qr, sr, sub);
+                    quant_q8_32_g(b, c, d->dv, v, qr, sr, sub, gn_w ? 1.0f : inv);
                 }
                 __syncthreads();
             }

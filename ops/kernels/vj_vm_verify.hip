@@ -123,8 +123,8 @@ __device__ __forceinline__ void quant_block_t(uint32_t blk, uint32_t col, uint32
         if (sub == 0u) sc[blk] = d;
     }
 }
-__device__ __forceinline__ void quant_block(bool sub4, uint32_t blk, uint32_t col, uint32_t cols, float v,
-                                            int8_t* q, float* sc, uint32_t sub) {
+__device__ __attribute__((noinline)) void quant_block(bool sub4, uint32_t blk, uint32_t col, uint32_t cols, float v,
+                                                      int8_t* q, float* sc, uint32_t sub) {
     if (sub4) quant_block_t<true>(blk, col, cols, v, q, sc, sub);
     else quant_block_t<false>(blk, col, cols, v, q, sc, sub);
 }
@@ -182,7 +182,7 @@ __device__ __forceinline__ bool common_verify_op(const VjVmOpDesc& op, const Ver
             float* sc = sc_all + static_cast<uint64_t>(m) * nb * (s4 ? 2u : 1u);
             for (uint32_t blk = hw; blk < nb; blk += 8u) {
                 const uint32_t c = blk * 32u + sub;
-                const float v = (c < cols) ? (res[c] * inv * w[c]) : 0.0f;
+                const float v = (c < cols) ? (res[c] * inv * (w ? w[c] : 1.0f)) : 0.0f;
                 quant_block(s4, blk, c, cols, v, q, sc, sub);
             }
             __syncthreads();
@@ -410,16 +410,17 @@ __device__ __forceinline__ void verify_gated_norm(const VjVmOpDesc& op, const Ve
                 if (c < p1) {
                     const float g = zr[c];
                     const float act = silu ? (g / (1.0f + __expf(-g))) : (1.0f / (1.0f + __expf(-g)));
-                    v = xr[c] * inv * b[c] * act;
+                    v = b ? (xr[c] * inv * b[c] * act) : (xr[c] * act);
                 }
                 quant_block_t<false>(blk, c, p1, v, qr, sr, sub);
+                if (!b && sub == 0u) sr[blk] *= inv;
             }
         } else {
             float* yr = out0 + static_cast<uint64_t>(idx) * p1;
             for (uint32_t c = tid; c < p1; c += kThreads) {
                 const float g = zr[c];
                 const float act = silu ? (g / (1.0f + __expf(-g))) : (1.0f / (1.0f + __expf(-g)));
-                yr[c] = xr[c] * inv * b[c] * act;
+                yr[c] = xr[c] * inv * (b ? b[c] : 1.0f) * act;
             }
         }
         __syncthreads();
