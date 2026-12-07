@@ -32,6 +32,20 @@
 - `tools/check_eq1_eq3_gates.sh`: offline ISA + privacy gate over `vj_universal_vm*.hsaco` and
   `vj_vm_spec_ops.hsaco` (0 B spill, 0 SGPR spills, VGPR <= 64, `.text` < 24576 B, `lds_dword == 0`).
 
+### Fixed
+- **Eq3 conv-ring layout and node frame.** The tree kernels indexed the frozen conv ring `[K-1][conv_dim]` while the
+  engine packs it `[conv_dim][K-1]` (oldest first inside a channel, exactly as `vj_universal_vm.hip gdn_conv` and
+  `vj_vm_batch_ops.hip` mode 4 walk it), so every tap after the first read a neighbouring channel's history. The
+  kernels now use the engine's layout, and a plan `node_bias` frames node `m` onto the engine's token row `m-1`
+  (`-1`) without biasing a pointer. Unknown plan flags and any other frame are refused by `tree_geom_ok`.
+
+### Added
+- **`vj_gdn_tree_norm_kernel`** (240 x 256): seeds the tree's own conv plane from the sequential path's conv rows,
+  applying the chain's own `l2_inv` in the chain's own reduction order. Normalising inside the verify kernel cost
+  32 B of VGPR spill at the 64-VGPR gate, which is why it is a separate pass; the chain's raw conv rows are never
+  written. Gate: VGPR 28, 0 B spill, 0 SGPR spills, `.text` 1940 B, `lds_dword 0`.
+- **`VjGdnTreePlan::conv_tree`** (88 B plan, additive): the tree's own normalised `[M+1][conv_dim]` plane.
+
 ### Notes
 - The Eq3 arm (`VEGAJET_EQ3_GDN_TREE`) is wired and default-off, and is inert on today's builds: the launch is
   gated on plan producers (conv weights, raw rows, ring/rec outputs) that do not exist yet, and the GDN conv ring

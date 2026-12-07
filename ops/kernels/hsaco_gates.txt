@@ -313,6 +313,7 @@ vj_vm_head_straight tiled
 # Eq3 low-rank differential GDN tree (ops/kernels/vj_vm_spec_ops.hip): 240 x 256 persistent wave shape, one plan
 # per launch. conv is the tree pre-pass (no LDS reduction), verify holds the S_0 register slice + the L/A staging,
 # commit replays the FP32 tape (Mode B) or does the single-pass low-rank write (Mode A).
+vj_gdn_tree_norm_kernel tiled
 vj_gdn_tree_conv_kernel tiled
 vj_gdn_tree_verify_kernel tiled
 vj_gdn_tree_commit_kernel tiled

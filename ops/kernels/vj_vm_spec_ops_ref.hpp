@@ -47,8 +47,11 @@ constexpr uint32_t kMaxNodes = vm::kMaxTreeTokens;              // nodes 1..M, p
 constexpr uint32_t kNodePlane = kMaxNodes + 1u;                 // node-indexed planes are 0..M
 
 // ---- causal conv pre-pass ----------------------------------------------------------------------------------
-// The three pre-history taps of the root come from the frozen conv ring C_0, which is laid out exactly as
-// vj_prefill_gdn_conv_l2_gate_kernel reads it: 3 rows of conv_dim, oldest first, at ring_head * 3 * conv_dim.
+// The three pre-history taps of the root come from the frozen conv ring C_0, which is laid out exactly as the
+// engine stores it (core/vm_engine.cpp gdn_conv_ring, written by vj_universal_vm.hip gdn_conv and
+// vj_vm_batch_ops.hip): CONV-DIM MAJOR, [conv_dim][kRingRows], oldest first inside a channel. `ring[ch][k]`
+// multiplies tap weight w[ch][k], so the row stride is 1 and the channel stride is kRingRows; a ring laid out
+// [kRingRows][conv_dim] would read a neighbouring channel's history and silently corrupt every conv tap.
 constexpr uint32_t kRingRows = 3u;
 // conv_pre must be the silu of the same four-tap fma chain the sequential conv kernel builds; the tree pre-pass
 // reuses vmmath::gdn_conv_channel so both sides share one definition of the channel arithmetic.
@@ -98,14 +101,33 @@ struct alignas(8) VjGdnTreePlan {
     uint64_t raw_in;    // const float* [M+1][stride_in] raw projections of the M candidates (conv taps)
     uint64_t ring_in;   // const float* 3 x conv_dim pre-history, oldest first (C_0: read-only pre-commit)
     uint64_t ring_out;  // float* 3 x conv_dim post-commit pre-history (0 = leave C_0 untouched)
+    uint64_t conv_tree; // float* [M+1][conv_dim] the tree's own conved+normalised rows (norm pass writes, others read)
     uint64_t rec_out;   // float* [M+1][nv][dv] per-node raw outputs the verifier scores (0 = skip)
     uint32_t stride_in; // floats between rows of raw_in
     uint32_t conv_dim;  // 2*nk*dk + nv*dv
     uint32_t conv_k;    // causal conv width K in [1, 4]; GDN uses 4
-    uint32_t reserved;  // 0
+    int32_t node_bias;  // GdnDesc row of node m is (m + node_bias); 0 = node-indexed planes, -1 = token rows
+    uint32_t flags;     // Flag bits below
 };
-static_assert(sizeof(VjGdnTreePlan) == 72 && offsetof(VjGdnTreePlan, stride_in) == 56,
-              "GDN tree launch plan ABI");
+static_assert(sizeof(VjGdnTreePlan) == 88 && offsetof(VjGdnTreePlan, stride_in) == 64 &&
+              offsetof(VjGdnTreePlan, conv_dim) == 68 && offsetof(VjGdnTreePlan, node_bias) == 76 &&
+              offsetof(VjGdnTreePlan, flags) == 80, "GDN tree launch plan ABI");
+
+// Plan flags. No bit is defined yet: the kernels refuse a non-zero value rather than silently ignoring a meaning
+// they do not implement, so a future mode has to be taught to every entry point at once.
+//
+// Why the tree owns its conv plane instead of reading GdnDesc::conv: the chain's conv rows are raw (the sequential
+// delta kernel L2-normalises q and k inside its own row step) and the tree needs normalised rows. Normalising
+// inside verify cost 32 B of VGPR spill -- a private segment the loader gate rightly refuses -- so the
+// normalisation is a separate 240 x 256 pass (vj_gdn_tree_norm_kernel) that seeds conv_tree from the chain's rows.
+
+// GdnDesc row of node m. The engine's planes are token-major and node m is candidate token m-1 (node 0 is the
+// frozen root and has no row of its own), so it publishes node_bias = -1 rather than biasing a pointer, which
+// could point before the arena.
+VJ_SPEC_HD uint32_t tree_row(int32_t m, int32_t node_bias) {
+    const int32_t r = m + node_bias;
+    return (r < 0) ? 0u : static_cast<uint32_t>(r);
+}
 
 // ---- tree scalar maths (shared verbatim by the kernels and the oracle) -------------------------------------
 VJ_SPEC_HD uint32_t tree_depth(const int32_t* pa, uint32_t m) {
@@ -203,14 +225,14 @@ inline int32_t conv_tap(const int32_t* pa, uint32_t m, uint32_t lag, uint32_t* r
 // Tree conv1d pre-pass: conv node rows out of the M sampled raw rows plus the frozen ring. Writes node rows
 // 1..M of GdnDesc::conv only; C_0 is read, never written.
 inline void tree_conv_ref(const VjGdnTreePlan& plan) {
-    const vm::GdnDesc& d = *plan_gdn(plan);
     const vm::VjVmTreeDesc& t = *plan_tree(plan);
     const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
     const float* w = plan_floats(plan.conv_w);
     const float* raw = plan_floats(plan.raw_in);
     const float* ring = plan_floats(plan.ring_in);
-    float* conv = plan_mut_floats(d.conv);
+    float* conv = plan_mut_floats(plan.conv_tree);
     const uint32_t M = t.batch_tokens, K = plan.conv_k, cd = plan.conv_dim;
+    const int32_t nb = plan.node_bias;
     float taps[kRingRows];
     for (uint32_t m = 1; m <= M; ++m) {
         for (uint32_t ch = 0; ch < cd; ++ch) {
@@ -218,11 +240,12 @@ inline void tree_conv_ref(const VjGdnTreePlan& plan) {
             for (uint32_t t = 0; t + 1u < K; ++t) {
                 uint32_t slot = 0;
                 const int32_t src = conv_tap(pa, m, K - 1u - t, &slot);
-                taps[t] = (src < 0) ? ring[static_cast<uint64_t>(slot) * cd + ch]
-                                    : raw[static_cast<uint64_t>(src) * plan.stride_in + ch];
+                taps[t] = (src < 0) ? ring[static_cast<uint64_t>(ch) * kRingRows + slot]
+                                    : raw[static_cast<uint64_t>(tree_row(src, nb)) * plan.stride_in + ch];
             }
-            const float x = raw[static_cast<uint64_t>(m) * plan.stride_in + ch];
-            conv[static_cast<uint64_t>(m) * cd + ch] = vmmath::gdn_conv_channel(taps, w + ch * K, x, K);
+            const float x = raw[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * plan.stride_in + ch];
+            conv[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * cd + ch] =
+                vmmath::gdn_conv_channel(taps, w + ch * K, x, K);
         }
     }
 }
@@ -240,7 +263,7 @@ inline void tree_verify_ref(const VjGdnTreePlan& plan) {
     const vm::VjVmTreeDesc& t = *plan_tree(plan);
     const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
     float* tape = reinterpret_cast<float*>(static_cast<uintptr_t>(t.gdn_tape_ptr));
-    const float* conv = plan_floats(d.conv);
+    const float* conv = plan_floats(plan.conv_tree);
     const float* alpha = plan_floats(d.alpha);
     const float* beta = plan_floats(d.beta);
     const float* dt = plan_floats(d.dt_bias);
@@ -248,6 +271,7 @@ inline void tree_verify_ref(const VjGdnTreePlan& plan) {
     const float* s0 = plan_floats(d.state);
     float* rec = plan.rec_out ? plan_mut_floats(plan.rec_out) : nullptr;
     const uint32_t M = t.batch_tokens, nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const int32_t nb = plan.node_bias;
     if (M == 0u || M > kMaxNodes) return;
 
     for (uint32_t h = 0; h < nv; ++h) {
@@ -263,24 +287,28 @@ inline void tree_verify_ref(const VjGdnTreePlan& plan) {
         ell[0] = 0.0f;
         for (uint32_t m = 1; m <= M; ++m) {
             float* r = base + static_cast<uint64_t>(m) * tape_record_floats(dk, dv);
-            const float am = alpha[static_cast<uint64_t>(m) * nv + h];
+            const float am = alpha[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * nv + h];
             ell[m] = ell[pa[m]] + gdn_log_decay(am, dt[h], ssm[h]);
             r[kTapeAlpha] = am;
-            r[kTapeBeta] = vmmath::sigmoid(beta[static_cast<uint64_t>(m) * nv + h]);
+            r[kTapeBeta] = vmmath::sigmoid(beta[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * nv + h]);
             r[kTapeEll] = ell[m];
             r[kTapeEll + 1u] = 0.0f;
-            for (uint32_t i = 0; i < dk; ++i) r[tape_k_off() + i] = krows[static_cast<uint64_t>(m) * row_step + i];
-            for (uint32_t j = 0; j < dv; ++j) r[tape_v_off(dk) + j] = vrows[static_cast<uint64_t>(m) * row_step + j];
+            for (uint32_t i = 0; i < dk; ++i)
+                r[tape_k_off() + i] =
+                    krows[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * row_step + i];
+            for (uint32_t j = 0; j < dv; ++j)
+                r[tape_v_off(dk) + j] =
+                    vrows[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * row_step + j];
         }
         // Pair dots that do not depend on the value column: <k_j, k_m> and <k_j, q_m> over the ancestor pairs.
         float kk[kNodePlane][kNodePlane], kq[kNodePlane][kNodePlane];
         for (uint32_t m = 1; m <= M; ++m) {
-            const float* km = krows + static_cast<uint64_t>(m) * row_step;
-            const float* qm = qrows + static_cast<uint64_t>(m) * row_step;
+            const float* km = krows + static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * row_step;
+            const float* qm = qrows + static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * row_step;
             const uint32_t dep = tree_depth(pa, m);
             for (uint32_t lag = 0; lag <= dep; ++lag) {
                 const int32_t j = tree_ancestor(pa, m, lag);   // lag 0 == m itself
-                const float* kj = krows + static_cast<uint64_t>(j) * row_step;
+                const float* kj = krows + static_cast<uint64_t>(tree_row(j, nb)) * row_step;
                 if (j != static_cast<int32_t>(m)) kk[j][m] = gdn_col_dot(kj, km, dk);
                 kq[j][m] = gdn_col_dot(kj, qm, dk);
             }
@@ -291,8 +319,8 @@ inline void tree_verify_ref(const VjGdnTreePlan& plan) {
             u[0] = 0.0f;
             for (uint32_t m = 1; m <= M; ++m) {
                 float* r = base + static_cast<uint64_t>(m) * tape_record_floats(dk, dv);
-                const float* km = krows + static_cast<uint64_t>(m) * row_step;
-                const float* qm = qrows + static_cast<uint64_t>(m) * row_step;
+                const float* km = krows + static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * row_step;
+                const float* qm = qrows + static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * row_step;
                 const float pm = gdn_col_dot(scol, km, dk);
                 const float y0 = gdn_col_dot(scol, qm, dk);
                 const float g0 = gdn_gamma(ell[m], 0.0f);
@@ -326,19 +354,21 @@ inline void tree_commit_ref(const VjGdnTreePlan& plan) {
     if (a == 0u) return;
     const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
     const float* tape = plan_floats(t.gdn_tape_ptr);
-    const float* conv = plan_floats(d.conv);
+    const float* conv = plan_floats(plan.conv_tree);
     const float* dt = plan_floats(d.dt_bias);
     const float* ssm = plan_floats(d.a);
     float* state = plan_mut_floats(d.state);
     float* out = d.out ? plan_mut_floats(d.out) : nullptr;
     const uint32_t M = t.batch_tokens, nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const int32_t nb = plan.node_bias;
     uint32_t path[kMaxNodes];
     const uint32_t np = tree_path(pa, a, path);
 
     for (uint32_t h = 0; h < nv; ++h) {
         const uint32_t hk = h % nk;
         const float* base = tape + static_cast<uint64_t>(h) * (M + 1u) * tape_record_floats(dk, dv);
-        const float* qa = conv + static_cast<uint64_t>(a) * plan.conv_dim + static_cast<uint64_t>(hk) * dk;
+        const float* qa = conv + static_cast<uint64_t>(tree_row(static_cast<int32_t>(a), nb)) * plan.conv_dim +
+                          static_cast<uint64_t>(hk) * dk;
         float s[kMaxGdnDim];
         for (uint32_t j = 0; j < dv; ++j) {
             float* scol = state + (static_cast<uint64_t>(h) * dv + j) * dk;
@@ -375,11 +405,14 @@ inline void tree_commit_ref(const VjGdnTreePlan& plan) {
         const int32_t p2 = (p1 != 0) ? pa[p1] : 0;
         const uint32_t cd = plan.conv_dim;
         for (uint32_t ch = 0; ch < cd; ++ch) {
-            const float old1 = ring_in[cd + ch];
-            const float old2 = ring_in[2ull * cd + ch];
-            ring_out[ch] = (p2 != 0) ? raw[static_cast<uint64_t>(p2) * plan.stride_in + ch] : old1;
-            ring_out[cd + ch] = (p1 != 0) ? raw[static_cast<uint64_t>(p1) * plan.stride_in + ch] : old2;
-            ring_out[2ull * cd + ch] = raw[static_cast<uint64_t>(a) * plan.stride_in + ch];
+            const float old1 = ring_in[static_cast<uint64_t>(ch) * kRingRows + 1u];
+            const float old2 = ring_in[static_cast<uint64_t>(ch) * kRingRows + 2u];
+            ring_out[static_cast<uint64_t>(ch) * kRingRows] =
+                (p2 != 0) ? raw[static_cast<uint64_t>(tree_row(p2, nb)) * plan.stride_in + ch] : old1;
+            ring_out[static_cast<uint64_t>(ch) * kRingRows + 1u] =
+                (p1 != 0) ? raw[static_cast<uint64_t>(tree_row(p1, nb)) * plan.stride_in + ch] : old2;
+            ring_out[static_cast<uint64_t>(ch) * kRingRows + 2u] =
+                raw[static_cast<uint64_t>(tree_row(static_cast<int32_t>(a), nb)) * plan.stride_in + ch];
         }
     }
 }
@@ -391,20 +424,22 @@ inline void tree_chain_ref(const VjGdnTreePlan& plan, uint32_t a, float* state_o
     const vm::GdnDesc& d = *plan_gdn(plan);
     const vm::VjVmTreeDesc& t = *plan_tree(plan);
     const int32_t* pa = reinterpret_cast<const int32_t*>(static_cast<uintptr_t>(t.tree_pa_ptr));
-    const float* conv = plan_floats(d.conv);
+    const float* conv = plan_floats(plan.conv_tree);
     const float* alpha = plan_floats(d.alpha);
     const float* beta = plan_floats(d.beta);
     const float* dt = plan_floats(d.dt_bias);
     const float* ssm = plan_floats(d.a);
     const float* s0 = plan_floats(d.state);
     const uint32_t nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const int32_t nb = plan.node_bias;
     uint32_t path[kMaxNodes];
     const uint32_t np = tree_path(pa, a, path);
     for (uint32_t h = 0; h < nv; ++h) {
         const uint32_t hk = h % nk;
         const float* krows = conv + static_cast<uint64_t>(nk) * dk + static_cast<uint64_t>(hk) * dk;
         const float* vrows = conv + 2ull * nk * dk + static_cast<uint64_t>(h) * dv;
-        const float* qa = conv + static_cast<uint64_t>(a) * plan.conv_dim + static_cast<uint64_t>(hk) * dk;
+        const float* qa = conv + static_cast<uint64_t>(tree_row(static_cast<int32_t>(a), nb)) * plan.conv_dim +
+                          static_cast<uint64_t>(hk) * dk;
         float s[kMaxGdnDim];
         for (uint32_t j = 0; j < dv; ++j) {
             for (uint32_t i = 0; i < dk; ++i) s[i] = s0[(static_cast<uint64_t>(h) * dv + j) * dk + i];

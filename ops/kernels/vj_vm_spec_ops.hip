@@ -81,6 +81,18 @@ __device__ __forceinline__ float ld_f32(const float* p) {
 }
 
 // The 16-lane half of the canonical reduction: XOR butterfly 8, 4, 2, 1 over the column group's lanes.
+// The chain's own 64-lane reduction order (vj_universal_vm.hip wave_sum): xor 32, 16, 8, 4, 2, 1. The normalisation
+// pass below uses it so the tree's q / k norms are the chain's, not merely equal to them.
+__device__ __forceinline__ float wave_sum64(float v) {
+    v += __shfl_xor(v, 32, 64);
+    v += __shfl_xor(v, 16, 64);
+    v += __shfl_xor(v, 8, 64);
+    v += __shfl_xor(v, 4, 64);
+    v += __shfl_xor(v, 2, 64);
+    v += __shfl_xor(v, 1, 64);
+    return v;
+}
+
 __device__ __forceinline__ float butterfly16(float v) {
     v += __shfl_xor(v, 8, 16);
     v += __shfl_xor(v, 4, 16);
@@ -105,6 +117,9 @@ struct TreeCtx {
     float* out;
     float* ring_out;
     uint32_t M, nk, nv, dk, dv, cd, stride_in, a, mode;
+    int32_t nb;        // GdnDesc row of node m is tree_row(m, nb); the engine publishes -1 (node m = token m-1)
+    uint32_t flags;    // plan flags: 0 today, and tree_geom_ok refuses anything else
+    float eps;         // GdnDesc::eps, the same epsilon the chain hands l2_inv
 };
 
 __device__ __forceinline__ TreeCtx tree_ctx(const VjGdnTreePlan* plan) {
@@ -113,7 +128,7 @@ __device__ __forceinline__ TreeCtx tree_ctx(const VjGdnTreePlan* plan) {
     TreeCtx c;
     c.pa = reinterpret_cast<const int32_t*>(uniform_u64(t->tree_pa_ptr));
     c.tape = reinterpret_cast<float*>(uniform_u64(t->gdn_tape_ptr));
-    c.conv = reinterpret_cast<float*>(uniform_u64(d->conv));
+    c.conv = reinterpret_cast<float*>(uniform_u64(plan->conv_tree));
     c.alpha = reinterpret_cast<const float*>(uniform_u64(d->alpha));
     c.beta = reinterpret_cast<const float*>(uniform_u64(d->beta));
     c.dt = reinterpret_cast<const float*>(uniform_u64(d->dt_bias));
@@ -133,6 +148,9 @@ __device__ __forceinline__ TreeCtx tree_ctx(const VjGdnTreePlan* plan) {
     c.stride_in = plan->stride_in;
     c.a = t->commit_node_a;
     c.mode = t->commit_mode;
+    c.nb = plan->node_bias;
+    c.flags = plan->flags;
+    c.eps = d->eps;
     return c;
 }
 
@@ -143,6 +161,11 @@ __device__ __forceinline__ bool tree_geom_ok(const TreeCtx c) {
     if (!(c.M >= 1u && c.M <= kMaxNodes && c.nk >= 1u && c.nv >= 1u && c.dv >= 1u && c.dv <= kMaxGdnDim &&
           c.cd >= 2u * c.nk * c.dk + c.nv * c.dv)) return false;
     if (!(c.dk == 64u || c.dk == 128u)) return false;
+    // Only the frames the engine publishes are accepted: node-indexed planes (0) or candidate-token rows (-1).
+    // Anything else would index a row nobody allocated, which is exactly the out-of-bounds read this guard exists
+    // to refuse. Unknown plan flags are refused too, so a future bit cannot be silently ignored.
+    if (c.nb > 0 || c.nb < -1) return false;
+    if (c.flags != 0u) return false;
     for (uint32_t m = 1; m <= c.M; ++m) {
         const int32_t p = c.pa[m];
         if (p < 0 || p >= static_cast<int32_t>(m)) return false;
@@ -162,14 +185,18 @@ __device__ __forceinline__ void conv_node_channel(const TreeCtx c, uint32_t m, u
         const uint32_t lag = K - 1u - t;
         if (lag <= dep) {
             const int32_t src = tree_ancestor(c.pa, m, lag);
-            taps[t] = ld_f32(c.raw + static_cast<uint64_t>(src) * c.stride_in + ch);
+            taps[t] = ld_f32(c.raw + static_cast<uint64_t>(tree_row(static_cast<int32_t>(src), c.nb)) * c.stride_in + ch);
         } else {
+            // C_0 is conv-dim major ([conv_dim][K-1], oldest first inside a channel) because that is how the
+            // engine's ring is packed and how the sequential conv kernel walks it. The row stride is 1 and the
+            // channel stride is kRingRows.
             const uint64_t slot = kRingRows - (lag - dep);
-            taps[t] = ld_f32(c.ring_in + slot * c.cd + ch);
+            taps[t] = ld_f32(c.ring_in + static_cast<uint64_t>(ch) * kRingRows + slot);
         }
     }
-    const float x = ld_f32(c.raw + static_cast<uint64_t>(m) * c.stride_in + ch);
-    as_gptr<float>(reinterpret_cast<uint64_t>(c.conv))[static_cast<uint64_t>(m) * c.cd + ch] =
+    const float x = ld_f32(c.raw + static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), c.nb)) * c.stride_in + ch);
+    as_gptr<float>(reinterpret_cast<uint64_t>(c.conv))[
+        static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), c.nb)) * c.cd + ch] =
         vmmath::gdn_conv_channel(taps, w + ch * K, x, K);
 }
 
@@ -203,9 +230,11 @@ __device__ __forceinline__ void verify_column(const TreeCtx c, __amdgpu_buffer_r
     const uint32_t tstep = tape_record_floats(dk, dv);
     // q sits nk * dk floats ahead of k in the conv row: one running offset plus a uniform delta.
     const uint32_t qdelta = c.nk * dk * 4u;
-    uint32_t koff = (c.cd + c.nk * dk + hk * dk + row0) * 4u;
+    uint32_t koff = (tree_row(1, c.nb) * c.cd + c.nk * dk + hk * dk + row0) * 4u;
     #pragma nounroll
     for (uint32_t m = 1; m <= c.M; ++m) {
+        // The chain normalises q and k inside its delta kernel; when the caller hands us its raw conv rows the
+        // same l2_inv must be applied here, or p_m / y0_m are scaled by |k| / |q|.
         float pk = 0.0f;
         #pragma unroll
         for (uint32_t i = 0; i < SLICE / 4u; ++i) {
@@ -227,7 +256,7 @@ __device__ __forceinline__ void verify_column(const TreeCtx c, __amdgpu_buffer_r
         }
         pq = butterfly16(pq);   // y0_m = S_0 q_m
 
-        const float bm = mubuf_f32_c(rt, (toff + kTapeBeta) * 4u);
+        const float bm = mubuf_f32_c(rt, (toff + kTapeBeta) * 4u);   // the tape already holds sigmoid(beta)
         const float ell_m = sm_ell[m];
         const float g0 = gdn_gamma(ell_m, 0.0f);
         const uint32_t dep = tree_depth(c.pa, m);
@@ -332,7 +361,7 @@ __device__ __forceinline__ void commit_column(const TreeCtx c, uint32_t h, uint3
     for (uint32_t i = 0; i < SLICE / 4u; ++i) {
         sw[i] = make_float4(s[4u * i], s[4u * i + 1u], s[4u * i + 2u], s[4u * i + 3u]);
     }
-    const uint32_t q_byte = (c.a * c.cd + hk * dk + row0) * 4u;
+    const uint32_t q_byte = (tree_row(static_cast<int32_t>(c.a), c.nb) * c.cd + hk * dk + row0) * 4u;
     float o = 0.0f;
     #pragma unroll
     for (uint32_t i = 0; i < SLICE / 4u; ++i) {
@@ -347,6 +376,57 @@ __device__ __forceinline__ void commit_column(const TreeCtx c, uint32_t h, uint3
 }
 
 }  // namespace
+
+// (0) Normalisation pass. Seeds the tree's own conv plane from the sequential path's conv rows: q and k divided by
+// the chain's own 1/sqrt(<x,x> + eps), v copied through. One wave per row, lane owning row elements lane and
+// lane + 64. GdnDesc::conv itself is never written -- the chain still reads its raw rows afterwards.
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_gdn_tree_norm_kernel(const VjGdnTreePlan* __restrict__ plan) {
+    const vm::GdnDesc* d = reinterpret_cast<const vm::GdnDesc*>(uniform_u64(plan->gdn));
+    const vm::VjVmTreeDesc* t = reinterpret_cast<const vm::VjVmTreeDesc*>(uniform_u64(plan->tree));
+    if (plan->flags != 0u || plan->conv_tree == 0u || t->tree_pa_ptr == 0u) return;
+    const uint32_t M = t->batch_tokens, nk = d->nk, nv = d->nv, dk = d->dk, dv = d->dv, cd = plan->conv_dim;
+    const int32_t nb = plan->node_bias;
+    if (M < 1u || M > kMaxNodes || nk < 1u || nv < 1u || dv < 1u || dv > kMaxGdnDim) return;
+    if (!(dk == 64u || dk == 128u) || cd < 2u * nk * dk + nv * dv || nb > 0 || nb < -1) return;
+    const __amdgpu_buffer_rsrc_t rs = make_srd(uniform_u64(d->conv));
+    float* dst = reinterpret_cast<float*>(uniform_u64(plan->conv_tree));
+    const uint32_t lane = threadIdx.x & 63u, wave = threadIdx.x >> 6u;
+    const uint32_t per_node = 2u * nk + nv;   // q rows, k rows, v rows
+    const uint64_t items = static_cast<uint64_t>(M) * per_node;
+    const uint64_t step = static_cast<uint64_t>(gridDim.x) * 4u;
+    for (uint64_t it = static_cast<uint64_t>(blockIdx.x) * 4u + wave; it < items; it += step) {
+        const uint32_t m = static_cast<uint32_t>(it / per_node) + 1u;
+        const uint32_t r = static_cast<uint32_t>(it - static_cast<uint64_t>(m - 1u) * per_node);
+        const uint64_t row_off = static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * cd;
+        uint64_t off;
+        uint32_t width;
+        bool norm;
+        if (r < nk) {   // q of kv-head r
+            off = row_off + static_cast<uint64_t>(r) * dk;
+            width = dk;
+            norm = true;
+        } else if (r < 2u * nk) {   // k of kv-head r - nk
+            off = row_off + static_cast<uint64_t>(nk) * dk + static_cast<uint64_t>(r - nk) * dk;
+            width = dk;
+            norm = true;
+        } else {   // v of v-head r - 2 nk: copied verbatim
+            off = row_off + 2ull * nk * dk + static_cast<uint64_t>(r - 2u * nk) * dv;
+            width = dv;
+            norm = false;
+        }
+        const bool v0 = lane < width, v1 = (lane + 64u) < width;
+        float a = v0 ? mubuf_f32_c(rs, static_cast<uint32_t>(off + lane) * 4u) : 0.0f;
+        float b = v1 ? mubuf_f32_c(rs, static_cast<uint32_t>(off + lane + 64u) * 4u) : 0.0f;
+        if (norm) {
+            const float inv = vmmath::l2_inv(wave_sum64(fmaf(a, a, b * b)), d->eps);
+            a *= inv;
+            b *= inv;
+        }
+        if (v0) dst[off + lane] = a;
+        if (v1) dst[off + lane + 64u] = b;
+    }
+}
 
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_gdn_tree_conv_kernel(const VjGdnTreePlan* __restrict__ plan) {
@@ -365,7 +445,7 @@ void vj_gdn_tree_conv_kernel(const VjGdnTreePlan* __restrict__ plan) {
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
     const TreeCtx c = tree_ctx(plan);
-    if (!tree_geom_ok(c) || c.pa == nullptr || c.tape == nullptr) return;
+    if (!tree_geom_ok(c) || c.pa == nullptr || c.tape == nullptr || c.conv == nullptr) return;
     const uint32_t blocks = (c.dv + kColsPerWg - 1u) / kColsPerWg;
     const uint32_t units = c.nv * blocks;
     const uint32_t tid = threadIdx.x, wave = tid >> 6, lane = tid & 63;
@@ -400,9 +480,11 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
         sm_ell[0] = 0.0f;
         for (uint32_t m = 1; m <= c.M; ++m) {
             const int32_t p = c.pa[m];
-            const float am = mubuf_f32_c(ra, (m * c.nv + h) * 4u);
+            const float am = mubuf_f32_c(ra,
+                (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u);
             sm_ell[m] = sm_ell[p] + gdn_log_decay(am, decay_bias, decay_a);
         }
+
 
         // Pair dots: one lane group per (m, ancestor-or-self) pair, the group's 16 lanes summing the slices.
         uint32_t npairs = 0;
@@ -418,9 +500,10 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
                 acc += cnt;
             }
             const int32_t q = tree_ancestor(c.pa, m, lag);
-            const uint32_t km_byte = (m * c.cd + c.nk * c.dk + hk * c.dk + rg * slice) * 4u;
-            const uint32_t kq_byte = (q * c.cd + c.nk * c.dk + hk * c.dk + rg * slice) * 4u;
-            const uint32_t qm_byte = (m * c.cd + hk * c.dk + rg * slice) * 4u;
+            const uint32_t km_byte = (tree_row(static_cast<int32_t>(m), c.nb) * c.cd + c.nk * c.dk + hk * c.dk +
+                                      rg * slice) * 4u;
+            const uint32_t kq_byte = (tree_row(q, c.nb) * c.cd + c.nk * c.dk + hk * c.dk + rg * slice) * 4u;
+            const uint32_t qm_byte = (tree_row(static_cast<int32_t>(m), c.nb) * c.cd + hk * c.dk + rg * slice) * 4u;
             float kk = 0.0f, kqf = 0.0f;
             for (uint32_t i = 0; i < slice / 4u; ++i) {
                 const float4 km = mubuf_f32x4_c(rc, km_byte + i * 16u);
@@ -439,7 +522,8 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
             kqf = butterfly16(kqf);
             if (rg == 0u) {
                 const float gq = gdn_gamma(sm_ell[m], sm_ell[q]);
-                const float bm = vmmath::sigmoid(mubuf_f32_c(rb, (m * c.nv + h) * 4u));
+                const float bm = vmmath::sigmoid(
+                    mubuf_f32_c(rb, (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u));
                 lds_l[m * kNodePlane + q] = (q == static_cast<int32_t>(m)) ? 0.0f : bm * gq * kk;
                 lds_a[m * kNodePlane + q] = gq * kqf;
             }
@@ -475,19 +559,23 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
             const uint32_t rec_bytes = tape_record_floats(c.dk, c.dv) * 4u;
             const uint32_t row_bytes = c.cd * 4u;
             uint32_t toff = static_cast<uint32_t>(tape_record_off(h, 1u, c.M, c.dk, c.dv) * 4u);
-            uint32_t koff = (c.cd + c.nk * c.dk + hk * c.dk) * 4u;
-            uint32_t voff = (c.cd + 2u * c.nk * c.dk + h * c.dv) * 4u;
+            uint32_t koff = (tree_row(1, c.nb) * c.cd + c.nk * c.dk + hk * c.dk) * 4u;
+            uint32_t voff = (tree_row(1, c.nb) * c.cd + 2u * c.nk * c.dk + h * c.dv) * 4u;
             GPtr<float> tape = as_gptr<float>(reinterpret_cast<uint64_t>(c.tape));
             for (uint32_t m = 1; m <= c.M; ++m, toff += rec_bytes, koff += row_bytes, voff += row_bytes) {
                 if (tid < c.dk) {
+                    // conv_tree already holds the normalised k the chain's row step multiplies by, never the raw
+                    // conv value: Mode B replays from this tape alone, so anything else breaks rollback.
                     tape[(toff >> 2) + tape_k_off() + tid] = mubuf_f32_c(rc, koff + tid * 4u);
                 } else if (tid - c.dk < c.dv) {
                     tape[(toff >> 2) + tape_v_off(c.dk) + (tid - c.dk)] = mubuf_f32_c(rc, voff + (tid - c.dk) * 4u);
                 }
                 if (tid == 0u) {
                     float* r = c.tape + (toff >> 2);
-                    r[kTapeAlpha] = mubuf_f32_c(ra, (m * c.nv + h) * 4u);
-                    r[kTapeBeta] = vmmath::sigmoid(mubuf_f32_c(rb, (m * c.nv + h) * 4u));
+                    r[kTapeAlpha] = mubuf_f32_c(
+                        ra, (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u);
+                    r[kTapeBeta] = vmmath::sigmoid(mubuf_f32_c(
+                        rb, (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u));
                     r[kTapeEll] = sm_ell[m];
                     r[kTapeEll + 1u] = 0.0f;
                 }
@@ -500,7 +588,7 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_gdn_tree_commit_kernel(const VjGdnTreePlan* __restrict__ plan) {
     const TreeCtx c = tree_ctx(plan);
-    if (!tree_geom_ok(c) || c.pa == nullptr || c.tape == nullptr) return;
+    if (!tree_geom_ok(c) || c.pa == nullptr || c.tape == nullptr || c.conv == nullptr) return;
     if (c.a == 0u) return;                    // reject everything: 0-byte no-op, no S and no C_0 write
     if (c.a > c.M || c.mode > 1u) return;
     const uint32_t blocks = (c.dv + kColsPerWg - 1u) / kColsPerWg;
@@ -539,15 +627,22 @@ void vj_gdn_tree_commit_kernel(const VjGdnTreePlan* __restrict__ plan) {
         const int32_t p1 = c.pa[c.a];
         const int32_t p2 = (p1 != 0) ? c.pa[p1] : 0;
         for (uint32_t ch = tid; ch < c.cd; ch += kThreads) {
-            const float old1 = ld_f32(c.ring_in + c.cd + ch);
-            const float old2 = ld_f32(c.ring_in + 2ull * c.cd + ch);
-            const float r0 = (p2 != 0) ? ld_f32(c.raw + static_cast<uint64_t>(p2) * c.stride_in + ch) : old1;
-            const float r1 = (p1 != 0) ? ld_f32(c.raw + static_cast<uint64_t>(p1) * c.stride_in + ch) : old2;
-            const float r2 = ld_f32(c.raw + static_cast<uint64_t>(c.a) * c.stride_in + ch);
+            // C_0 and C_a are conv-dim major: channel ch owns the three consecutive slots ch*kRingRows + 0..2.
+            const uint64_t rb0 = static_cast<uint64_t>(ch) * kRingRows;
+            const float old1 = ld_f32(c.ring_in + rb0 + 1u);
+            const float old2 = ld_f32(c.ring_in + rb0 + 2u);
+            const float r0 = (p2 != 0)
+                                 ? ld_f32(c.raw + static_cast<uint64_t>(tree_row(p2, c.nb)) * c.stride_in + ch)
+                                 : old1;
+            const float r1 = (p1 != 0)
+                                 ? ld_f32(c.raw + static_cast<uint64_t>(tree_row(p1, c.nb)) * c.stride_in + ch)
+                                 : old2;
+            const float r2 = ld_f32(c.raw + static_cast<uint64_t>(tree_row(static_cast<int32_t>(c.a), c.nb)) *
+                                                             c.stride_in + ch);
             GPtr<float> ring = as_gptr<float>(reinterpret_cast<uint64_t>(c.ring_out));
-            ring[ch] = r0;
-            ring[c.cd + ch] = r1;
-            ring[2ull * c.cd + ch] = r2;
+            ring[rb0] = r0;
+            ring[rb0 + 1u] = r1;
+            ring[rb0 + 2u] = r2;
         }
     }
 }
