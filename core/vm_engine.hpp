@@ -162,6 +162,7 @@ struct RankState {
     // start from the same state as a fresh process). KV / recurrent state join this list when they are allocated.
     std::vector<std::pair<uint64_t, uint64_t>> seq_regions;        // (va, bytes)
     std::vector<std::pair<uint64_t, uint64_t>> recurrent_regions;  // GDN / PLE recurrent state only (LumoTree rollback)
+    std::vector<bool> recurrent_is_gdn_state;                      // aligned with recurrent_regions; Eq3 commits gdn_state directly
     std::vector<uint64_t> recurrent_snap_vas;                      // on-GPU HBM2 snapshot buffers (0 B PCIe bounce)
     // Post-m recurrent snapshots, one slot per speculative candidate. The writers save slot m for every m with
     // (m + 1) < M and rollback restores slot acc <= M - 2, so a batch of M needs exactly M - 1 slots; M <= 8 is the
@@ -224,7 +225,13 @@ struct RankState {
     // unique to the layer. `launchable` is the launch precondition, not a feature flag: setup publishes it only
     // when the conv pre-pass rows and the raw projection rows the verify reads actually exist (see the GdnDelta
     // dispatch arm), so an unwired tree keeps the sequential path.
-    struct Eq3Tree { uint64_t plan_va = 0; bool launchable = false; };
+    struct Eq3Tree {
+        uint64_t plan_va = 0;
+        uint64_t desc_va = 0;
+        uint64_t tape_va = 0;
+        uint64_t pa_va = 0;
+        bool launchable = false;
+    };
     std::map<uint64_t, Eq3Tree> eq3_tree;
     struct BatchOpMeta {
         uint32_t stride_elems = 0;  // per-token element stride of the strided input (0 = dense op.rows*op.cols)
@@ -343,14 +350,16 @@ private:
               bool check_io = true);
     bool snapshot_recurrent(Replica& r, std::vector<std::vector<std::vector<uint8_t>>>* snap, std::string* why);
     bool restore_recurrent(Replica& r, const std::vector<std::vector<std::vector<uint8_t>>>& snap, std::string* why);
-    bool restore_recurrent_slot(Replica& r, uint32_t slot, std::string* why);
+    bool restore_recurrent_slot(Replica& r, uint32_t slot, std::string* why, bool skip_gdn_state = false);
+    bool commit_eq3_gdn(Replica& r, uint32_t M, uint32_t commit_a, std::string* why);
     bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                     std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why);
     bool verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, int32_t* preds_out,
                       bool save_verify_snaps, std::string* why);
     // True M-token batched prefill chunk over vj_vm_gemm.hsaco + vj_vm_batch_ops.hsaco (1 doorbell/chunk).
     bool prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why,
-                       int32_t* preds_out = nullptr, bool save_verify_snaps = false);
+                       int32_t* preds_out = nullptr, bool save_verify_snaps = false,
+                       bool use_eq3_verify = false);
     bool mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_t pos0, uint32_t M, int32_t* draft_out,
                  std::string* why);
     bool prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next, std::string* why);

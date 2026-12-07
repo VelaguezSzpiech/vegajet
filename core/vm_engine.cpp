@@ -956,7 +956,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             uint64_t k = 0, v = 0, pages = 0, latent = 0, rot = 0, gstate = 0, conv = 0, rollback = 0;
             // Eq3 GDN tree scratch: the FP32 commit tape, its 72 B VjGdnTreePlan, the 40 B VjVmTreeDesc and
             // pa[8]. Allocated only under VEGAJET_EQ3_GDN_TREE=1.
-            uint64_t tree_tape = 0, tree_plan = 0, tree_desc = 0, tree_pa = 0;
+            uint64_t tree_tape = 0, tree_plan = 0, tree_desc = 0, tree_pa = 0, tree_gdn_desc = 0;
             uint64_t tree_conv = 0, tree_rec = 0;  // tree-owned normalised rows / per-node raw outputs
             uint64_t raw = 0, keys = 0, scores = 0, sel = 0;
             uint64_t ple_hist = 0, ple_norms = 0;  // PLE layer: conv history, [ple_norm_key | ple_norm_query] FP32
@@ -973,8 +973,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             s.state.push_back({name, va, bytes});
             if (per_sequence) {
                 s.seq_regions.push_back({va, bytes});
-                if (name.find("gdn") != std::string::npos || name.find("ple_hist") != std::string::npos)
+                if (name.find("gdn") != std::string::npos || name.find("ple_hist") != std::string::npos) {
                     s.recurrent_regions.push_back({va, bytes});
+                    s.recurrent_is_gdn_state.push_back(name.find("gdn_state") != std::string::npos);
+                }
             }
             return va;
         };
@@ -1040,7 +1042,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         ok = (q.tree_tape = state_buf("eq3_tree_tape", tape_b, false)) != 0 &&
                              (q.tree_plan = state_buf("eq3_tree_plan", sizeof(vmspec::VjGdnTreePlan), false)) != 0 &&
                              (q.tree_desc = state_buf("eq3_tree_desc", sizeof(vm::VjVmTreeDesc), false)) != 0 &&
-                             (q.tree_pa = state_buf("eq3_tree_pa", kEq3TreeNodes * sizeof(int32_t), false)) != 0 &&
+                             (q.tree_pa = state_buf("eq3_tree_pa", (kEq3TreeNodes + 1u) * sizeof(int32_t), false)) != 0 &&
+                             (q.tree_gdn_desc = state_buf("eq3_tree_gdn_desc", sizeof(vm::GdnDesc), false)) != 0 &&
                              // The tree owns its own planes: the chain's conv rows are raw (the sequential delta
                              // normalises q/k inside its row step) and nothing may overwrite them, so the norm pass
                              // seeds these from the chain's rows instead of editing them in place.
@@ -2316,52 +2319,66 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             // Eq3 GDN tree plans (VEGAJET_EQ3_GDN_TREE=1): publish the per-layer parent array, descriptor and launch plan
             // so the dispatch arm below has real device pointers. Publishing is not launching -- `launchable` is
             // derived from the plan's own completeness, and this increment cannot complete it (see below).
-            if (eq3_gdn_) {
-                for (const auto& op : s.prog_host) {
+            if (eq3_gdn_ && s.batch_eligible) {
+                const auto bva_setup = [&](uint64_t va, uint32_t sub_off = 0) -> uint64_t {
+                    if (!va || va < s.values || va >= s.values + s.values_bytes) return va;
+                    const uint64_t base = va - sub_off;
+                    return s.batch_values + (base - s.values) * s.batch_M + sub_off;
+                };
+                for (size_t oi = 0; oi < s.prog_host.size(); ++oi) {
+                    const auto& op = s.prog_host[oi];
                     if (op.opcode != vm::GdnDelta) continue;
                     vm::GdnDesc gd{};
                     const uint64_t soff = op.ptr0 - s.side_va;
                     if (soff + sizeof gd > s.side_host.size()) continue;  // side plane is host-mirrored
                     std::memcpy(&gd, s.side_host.data() + soff, sizeof gd);
-                    // The GdnDesc state VA is the layer's handle: setup is the only place that knows both it and
-                    // the layer's tree scratch, so the dispatch loop can look the pair up from the op alone.
                     const LayerState* ls = nullptr;
                     for (const auto& l : lst)
                         if (l.tree_plan && l.gstate == gd.state) { ls = &l; break; }
                     if (!ls) continue;
+                    const auto& bm = s.batch_op_meta[oi];
+                    const uint32_t ab_stride = bm.stride_elems ? bm.stride_elems : gd.nv;
+                    const bool ab_ok = (ab_stride == gd.nv || ab_stride == 2u * gd.nv);
+                    vm::GdnDesc tgd = gd;
+                    tgd.conv = bva_setup(gd.conv);
+                    tgd.alpha = bva_setup(gd.alpha, bm.sub_off_bytes);
+                    tgd.beta = bva_setup(gd.beta);
+                    tgd.out = bva_setup(gd.out);
                     vm::VjVmTreeDesc td{};
                     td.tree_pa_ptr = ls->tree_pa;
                     td.gdn_tape_ptr = ls->tree_tape;
-                    td.batch_tokens = kEq3TreeNodes;  // must equal VjVmLaunchDesc::batch_tokens at launch time
-                    td.split_k_parts = 1;             // no Split-K: the tree verify reduces in one pass
-                    td.row_global_offset = 0;         // set per TP rank once the tree path is the one that runs
-                    td.commit_node_a = 0;             // reject everything, write nothing
-                    td.commit_mode = 0;               // Mode B (tape replay); inert while commit_node_a == 0
+                    td.batch_tokens = kEq3TreeNodes;
+                    td.split_k_parts = 1;
+                    td.row_global_offset = 0;
+                    td.commit_node_a = 0;
+                    td.commit_mode = 0;  // Mode B (chronological chain replay)
                     td.reserved = 0;
                     vmspec::VjGdnTreePlan plan{};
-                    plan.gdn = op.ptr0;      // the live GdnDesc, patched per token in place
+                    plan.gdn = ls->tree_gdn_desc;
                     plan.tree = ls->tree_desc;
-                    plan.ring_in = ls->conv;  // the frozen pre-history C_0, read-only while commit_node_a == 0
-                    plan.conv_dim = ls->ch;   // 2*nk*dk + nv*dv, this rank's [q | k | v] channels
+                    plan.ring_in = ls->conv;
+                    plan.conv_dim = ls->ch;
                     plan.conv_k = D.conv_kernel;
-                    plan.conv_tree = ls->tree_conv;  // normalised rows the tree kernels read and write
-                    plan.rec_out = ls->tree_rec;     // per-node raw outputs the verifier scores
-                    plan.stride_in = ls->ch;         // the chain's conv / raw rows are conv_dim apart (batch_ops mode 4)
-                    plan.ring_in = ls->conv;         // C_0, conv-dim major [conv_dim][K-1]: read-only before commit
-                    plan.ring_out = 0;               // leave the chain's ring untouched
-                    plan.node_bias = -1;             // node m is candidate token m-1 (node 0 is the frozen root)
-                    plan.flags = 0;
-                    // The launch needs every plane the verify actually reads plus the descriptor pair. conv_w and
-                    // raw_in stay 0: they belong to the tree conv pre-pass, and the engine's chain topology feeds
-                    // the verify from the chain's own conv rows through the normalisation pass instead.
+                    plan.conv_tree = ls->tree_conv;
+                    plan.rec_out = tgd.out ? tgd.out : ls->tree_rec;
+                    plan.stride_in = ls->ch;
+                    plan.ring_out = 0;
+                    plan.node_bias = -1;  // node m is candidate token m-1
+                    plan.flags = (ab_stride == 2u * gd.nv) ? vmspec::kPlanFlagFusedBa : 0u;
+                    plan.rec_scale = gd.dv ? (1.0f / std::sqrt(static_cast<float>(gd.dv))) : 1.0f;
                     s.eq3_tree[gd.state].plan_va = ls->tree_plan;
-                    s.eq3_tree[gd.state].launchable = ls->tree_conv && ls->tree_rec && ls->tree_tape && ls->tree_pa &&
-                                                      gd.conv && gd.alpha && gd.beta && gd.state;
-                    // Every node attaches to the frozen root S_0 (pa[m] == 0): the only tree the verify can be
-                    // handed before the parent chain is built.
-                    int32_t pa0[kEq3TreeNodes] = {};
+                    s.eq3_tree[gd.state].desc_va = ls->tree_desc;
+                    s.eq3_tree[gd.state].tape_va = ls->tree_tape;
+                    s.eq3_tree[gd.state].pa_va = ls->tree_pa;
+                    s.eq3_tree[gd.state].launchable = ab_ok && ls->tree_gdn_desc && ls->tree_conv && ls->tree_tape &&
+                                                      ls->tree_pa && ls->tree_desc && tgd.conv && tgd.alpha &&
+                                                      tgd.beta && tgd.out && gd.state;
+                    // Sequential draft chain: node 1 attaches to S_0 (pa[1]=0), node m to node m-1 (pa[m]=m-1).
+                    int32_t pa_chain[kEq3TreeNodes + 1u] = {};
+                    for (uint32_t m = 1; m <= kEq3TreeNodes; ++m) pa_chain[m] = static_cast<int32_t>(m - 1u);
                     std::string tw;
-                    if (!be_->upload(rank, ls->tree_pa, pa0, sizeof pa0, &tw) ||
+                    if (!be_->upload(rank, ls->tree_pa, pa_chain, sizeof pa_chain, &tw) ||
+                        !be_->upload(rank, ls->tree_gdn_desc, &tgd, sizeof tgd, &tw) ||
                         !be_->upload(rank, ls->tree_desc, &td, sizeof td, &tw) ||
                         !be_->upload(rank, ls->tree_plan, &plan, sizeof plan, &tw))
                         return fail("layer state: eq3 gdn tree: " + tw);
@@ -4176,16 +4193,18 @@ bool VmEngine::restore_recurrent(Replica& r, const std::vector<std::vector<std::
     return true;
 }
 
-bool VmEngine::restore_recurrent_slot(Replica& r, uint32_t slot, std::string* why) {
+bool VmEngine::restore_recurrent_slot(Replica& r, uint32_t slot, std::string* why, bool skip_gdn_state) {
     if (slot >= RankState::kMaxVerifySnap) return (why ? (*why = "restore_recurrent_slot: slot out of range", false) : false);
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         const auto& regs = r.st[t].recurrent_regions;
+        const auto& is_gdn = r.st[t].recurrent_is_gdn_state;
         const auto& snaps = r.st[t].recurrent_snap_vas;
         if (!r.st[t].batch_k.memcpy_u32 || snaps.size() != regs.size())
             return (why ? (*why = "restore_recurrent_slot: GPU snapshot buffers unavailable", false) : false);
         std::vector<BatchDispatch> ds;
         ds.reserve(regs.size());
         for (size_t j = 0; j < regs.size(); ++j) {
+            if (skip_gdn_state && j < is_gdn.size() && is_gdn[j]) continue;
             const uint64_t n_u32 = regs[j].second / 4ull;
             if (!n_u32) continue;
             const uint64_t src_va = snaps[j] + uint64_t(slot) * regs[j].second;
@@ -4202,6 +4221,42 @@ bool VmEngine::restore_recurrent_slot(Replica& r, uint32_t slot, std::string* wh
     }
     for (size_t t = 0; t < r.ranks.size(); ++t)
         if (!r.st[t].recurrent_regions.empty() && !be_->wait(r.ranks[t], why)) return false;
+    return true;
+}
+
+bool VmEngine::commit_eq3_gdn(Replica& r, uint32_t M, uint32_t commit_a, std::string* why) {
+    if (commit_a == 0u || M == 0u || M > kEq3TreeNodes) return true;
+    for (size_t t = 0; t < r.ranks.size(); ++t) {
+        const RankState& s = r.st[t];
+        const uint64_t ko = s.batch_k.gdn_tree_commit;
+        if (!ko) continue;
+        std::vector<BatchDispatch> ds;
+        ds.reserve(s.eq3_tree.size());
+        for (const auto& [state_va, eq3] : s.eq3_tree) {
+            if (!eq3.launchable || !eq3.desc_va) continue;
+            vm::VjVmTreeDesc td{};
+            td.tree_pa_ptr = eq3.pa_va;
+            td.gdn_tape_ptr = eq3.tape_va;
+            td.batch_tokens = M;
+            td.split_k_parts = 1;
+            td.row_global_offset = 0;
+            td.commit_node_a = commit_a;
+            td.commit_mode = 0;
+            td.reserved = 0;
+            if (!be_->upload(r.ranks[t], eq3.desc_va, &td, sizeof td, why)) return false;
+            BatchDispatch bd{};
+            bd.barrier = false;
+            bd.kernel_object = ko;
+            bd.grid_x = vmspec::kWgs * vmspec::kThreads;
+            bd.grid_y = 1;
+            std::memcpy(bd.kernarg, &eq3.plan_va, 8);
+            bd.kernarg_bytes = 8;
+            ds.push_back(bd);
+        }
+        if (!ds.empty() && !be_->submit_batch_dispatches(r.ranks[t], ds, why)) return false;
+    }
+    for (size_t t = 0; t < r.ranks.size(); ++t)
+        if (!r.st[t].eq3_tree.empty() && !be_->wait(r.ranks[t], why)) return false;
     return true;
 }
 
@@ -4225,9 +4280,13 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
         std::vector<int32_t> preds(M, -1);
         const bool use_verify_super = (M <= 4u) && r.st[0].verify_eligible &&
                                       std::getenv("VEGAJET_VERIFY_SUPER_OFF") == nullptr;
+        const bool use_eq3 = eq3_gdn_ && !use_verify_super && fast_slots && M <= kEq3TreeNodes &&
+                             r.st[0].batch_k.gdn_tree_norm && r.st[0].batch_k.gdn_tree_verify &&
+                             r.st[0].batch_k.gdn_tree_commit && !r.st[0].eq3_tree.empty();
         const bool ok = use_verify_super
                             ? verify_batch(r, toks.data(), pos0, M, preds.data(), /*save_verify_snaps=*/fast_slots, why)
-                            : prefill_chunk(r, toks.data(), pos0, M, why, preds.data(), /*save_verify_snaps=*/fast_slots);
+                            : prefill_chunk(r, toks.data(), pos0, M, why, preds.data(),
+                                            /*save_verify_snaps=*/fast_slots, /*use_eq3_verify=*/use_eq3);
         if (!ok) {
             if (use_ring && !fast_slots && !lumo_snap.empty()) restore_recurrent(r, lumo_snap, nullptr);
             return false;
@@ -4238,9 +4297,16 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
             ++acc;
         }
         *bonus_out = preds[acc];
-        // LumoTree rollback: KV cache is append-only (pos stays at pos0 + 1 + acc); only GDN/PLE recurrent state
-        // needs rollback on partial accept. With fast_slots, post-m states were saved in-kernel -> 0.1 ms copy, 0 replay!
-        if (use_ring && acc < draft.size()) {
+        // LumoTree rollback / Eq3 deferred commit:
+        //   - Eq3: S_0 stayed frozen during verify; commit node a = 1 + acc via Mode B, and restore only
+        //     non-gdn_state recurrent regions (conv_ring / ple_hist) if acc < draft.size().
+        //   - Baseline: if acc < draft.size(), restore post-m slot `acc`.
+        if (use_eq3) {
+            if (!commit_eq3_gdn(r, M, static_cast<uint32_t>(1u + acc), why)) return false;
+            if (use_ring && acc < draft.size()) {
+                if (!restore_recurrent_slot(r, static_cast<uint32_t>(acc), why, /*skip_gdn_state=*/true)) return false;
+            }
+        } else if (use_ring && acc < draft.size()) {
             if (fast_slots) {
                 if (!restore_recurrent_slot(r, static_cast<uint32_t>(acc), why)) return false;
             } else {
@@ -4399,7 +4465,7 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
 }
 
 bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why,
-                             int32_t* preds_out, bool save_verify_snaps) {
+                             int32_t* preds_out, bool save_verify_snaps, bool use_eq3_verify) {
     if (M == 0) return true;
     const auto bva_of = [](const RankState& s, uint64_t va, uint32_t sub_off = 0) -> uint64_t {
         if (!va || va < s.values || va >= s.values + s.values_bytes) return va;
@@ -4481,6 +4547,21 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
         if (!bar_host.empty() &&
             !be_->upload(r.ranks[t], s.batch_ar_va, bar_host.data(), bar_host.size() * sizeof(vmar::ArTileDesc), why))
             return false;
+        if (use_eq3_verify && eq3_gdn_ && M <= kEq3TreeNodes) {
+            for (const auto& [state_va, eq3] : s.eq3_tree) {
+                if (!eq3.launchable || !eq3.desc_va) continue;
+                vm::VjVmTreeDesc td{};
+                td.tree_pa_ptr = eq3.pa_va;
+                td.gdn_tape_ptr = eq3.tape_va;
+                td.batch_tokens = M;
+                td.split_k_parts = 1;
+                td.row_global_offset = 0;
+                td.commit_node_a = 0;
+                td.commit_mode = 0;
+                td.reserved = 0;
+                if (!be_->upload(r.ranks[t], eq3.desc_va, &td, sizeof td, why)) return false;
+            }
+        }
 
         auto& ds = rank_dispatches[t];
         const uint32_t body_end = s.body_op_end.empty() ? 0u : s.body_op_end[0];
@@ -4853,33 +4934,23 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                 vm::GdnDesc gd{};
                 std::memcpy(&gd, s.side_host.data() + off, sizeof gd);
                 const auto eq3 = s.eq3_tree.find(gd.state);
-                if (eq3 != s.eq3_tree.end() && eq3->second.launchable && bk.gdn_tree_verify) {
-                    // Eq3 frozen-root differential verify: one plan, one fixed 240 x 256 launch that streams S_0
-                    // once and leaves it untouched, writing only the FP32 tape. commit_node_a stays 0, so the
-                    // commit half of the pair never runs and S_0 / C_0 keep the sequential path's values.
+                if (use_eq3_verify && eq3_gdn_ && M <= kEq3TreeNodes &&
+                    eq3 != s.eq3_tree.end() && eq3->second.launchable &&
+                    bk.gdn_tree_norm && bk.gdn_tree_verify) {
+                    BatchDispatch tb{};
+                    tb.barrier = bd.barrier;
+                    tb.kernel_object = bk.gdn_tree_norm;
+                    tb.grid_x = vmspec::kWgs * vmspec::kThreads;
+                    tb.grid_y = 1;
+                    ArgPack tap{tb.kernarg, 0};
+                    tap.push(eq3->second.plan_va);
+                    tb.kernarg_bytes = tap.off;
+                    ds.push_back(tb);
+                    bd.barrier = true;
                     bd.kernel_object = bk.gdn_tree_verify;
                     bd.grid_x = vmspec::kWgs * vmspec::kThreads;
                     ap.push(eq3->second.plan_va);
                 } else {
-                    // Eq3 (VEGAJET_EQ3_GDN_TREE=1): the tree's normalise pass and frozen-root verify run BEFORE
-                    // the chain's delta, so both see S_0 as the layer entered it. They write only tree-owned
-                    // planes -- conv_tree, the FP32 tape and rec_out -- never state, the chain's conv rows, C_0
-                    // or gd.out, so this pair cannot move a single token. It is a measurement path, not a lever:
-                    // it costs two dispatches per GDN layer, and the dispatch it could ever save is the rollback.
-                    if (eq3 != s.eq3_tree.end() && eq3->second.launchable) {
-                        for (const uint64_t ko : {bk.gdn_tree_norm, bk.gdn_tree_verify}) {
-                            if (!ko) continue;
-                            BatchDispatch tb{};
-                            tb.barrier = bd.barrier;
-                            tb.kernel_object = ko;
-                            tb.grid_x = vmspec::kWgs * vmspec::kThreads;
-                            tb.grid_y = 1;
-                            ArgPack tap{tb.kernarg, 0};
-                            tap.push(eq3->second.plan_va);
-                            tb.kernarg_bytes = tap.off;
-                            ds.push_back(tb);
-                        }
-                    }
                     bd.kernel_object = bk.batch_gdn;
                     bd.grid_x = ((gd.nv * gd.dv + 3u) / 4u) * 256u;
                     ap.push(bva_of(s, gd.conv));
@@ -5570,7 +5641,11 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
             : r0.mtp.hid_va;
     uint64_t last_hid_va = trunk_hid_1;
     int mtp_k_cfg = 3;
-    if (const char* ev = std::getenv("VEGAJET_MTP_K")) mtp_k_cfg = std::max(0, std::min(4, std::atoi(ev)));
+    bool mtp_k_fixed = false;
+    if (const char* ev = std::getenv("VEGAJET_MTP_K")) {
+        mtp_k_cfg = std::max(0, std::min(7, std::atoi(ev)));
+        mtp_k_fixed = true;
+    }
     double ema_accept = 1.5;  // live acceptance governor (adjusts K in [1..3] by default on rolling acceptance)
     for (int32_t i = 0; i < req.max_tokens;) {
         if (next == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), next) != opt_.stop.end()) {
@@ -5591,7 +5666,8 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                     cs.draft.size(), std::min<size_t>(vm::kMaxBatchTokens - 1u, static_cast<size_t>(req.max_tokens - i)));
                 draft.assign(cs.draft.begin(), cs.draft.begin() + static_cast<std::ptrdiff_t>(max_k));
             } else if (r0.mtp.ready && mtp_k_cfg > 0 && last_hid_va && pos > 0 && i < req.max_tokens) {
-                int gov_k = (ema_accept >= 2.2) ? 4 : (ema_accept >= 1.2) ? 3 : (ema_accept >= 0.4) ? 2 : 1;
+                int gov_k = mtp_k_fixed ? mtp_k_cfg
+                                        : ((ema_accept >= 2.2) ? 4 : (ema_accept >= 1.2) ? 3 : (ema_accept >= 0.4) ? 2 : 1);
                 const size_t K = std::min<size_t>(
                     static_cast<size_t>(std::min(mtp_k_cfg, gov_k)),
                     std::min<size_t>(r0.batch_M > 1 ? r0.batch_M - 1u : 1u, static_cast<size_t>(req.max_tokens - i)));

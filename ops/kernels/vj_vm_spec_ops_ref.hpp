@@ -108,10 +108,14 @@ struct alignas(8) VjGdnTreePlan {
     uint32_t conv_k;    // causal conv width K in [1, 4]; GDN uses 4
     int32_t node_bias;  // GdnDesc row of node m is (m + node_bias); 0 = node-indexed planes, -1 = token rows
     uint32_t flags;     // Flag bits below
+    float rec_scale;    // optional output scale applied to rec_out (0.0f = 1.0f)
 };
 static_assert(sizeof(VjGdnTreePlan) == 88 && offsetof(VjGdnTreePlan, stride_in) == 64 &&
               offsetof(VjGdnTreePlan, conv_dim) == 68 && offsetof(VjGdnTreePlan, node_bias) == 76 &&
-              offsetof(VjGdnTreePlan, flags) == 80, "GDN tree launch plan ABI");
+              offsetof(VjGdnTreePlan, flags) == 80 && offsetof(VjGdnTreePlan, rec_scale) == 84,
+              "GDN tree launch plan ABI");
+
+constexpr uint32_t kPlanFlagFusedBa  = 1u;  // alpha/beta row stride is 2*nv (fused [beta | alpha])
 
 // Plan flags. No bit is defined yet: the kernels refuse a non-zero value rather than silently ignoring a meaning
 // they do not implement, so a future mode has to be taught to every entry point at once.
@@ -286,7 +290,9 @@ inline void tree_verify_ref(const VjGdnTreePlan& plan) {
     const float* s0 = plan_floats(d.state);
     float* rec = plan.rec_out ? plan_mut_floats(plan.rec_out) : nullptr;
     const uint32_t M = t.batch_tokens, nk = d.nk, nv = d.nv, dk = d.dk, dv = d.dv;
+    const uint32_t ab_stride = (plan.flags & kPlanFlagFusedBa) ? (2u * nv) : nv;
     const int32_t nb = plan.node_bias;
+    const float rscale = (plan.rec_scale != 0.0f) ? plan.rec_scale : 1.0f;
     if (M == 0u || M > kMaxNodes) return;
 
     for (uint32_t h = 0; h < nv; ++h) {
@@ -302,10 +308,10 @@ inline void tree_verify_ref(const VjGdnTreePlan& plan) {
         ell[0] = 0.0f;
         for (uint32_t m = 1; m <= M; ++m) {
             float* r = base + static_cast<uint64_t>(m) * tape_record_floats(dk, dv);
-            const float am = alpha[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * nv + h];
+            const float am = alpha[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * ab_stride + h];
             ell[m] = ell[pa[m]] + gdn_log_decay(am, dt[h], ssm[h]);
             r[kTapeAlpha] = am;
-            r[kTapeBeta] = vmmath::sigmoid(beta[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * nv + h]);
+            r[kTapeBeta] = vmmath::sigmoid(beta[static_cast<uint64_t>(tree_row(static_cast<int32_t>(m), nb)) * ab_stride + h]);
             r[kTapeEll] = ell[m];
             r[kTapeEll + 1u] = 0.0f;
             for (uint32_t i = 0; i < dk; ++i)
@@ -351,7 +357,7 @@ inline void tree_verify_ref(const VjGdnTreePlan& plan) {
                 const float o = g0 * y0 + kq[m][m] * acc + asum;       // A_{m,m} = Gamma_{m->m} <k_m, q_m>
                 u[m] = acc;
                 r[tape_u_off(dk, dv) + j] = acc;
-                if (rec) rec[(static_cast<uint64_t>(m) * nv + h) * dv + j] = o;
+                if (rec) rec[(static_cast<uint64_t>(nb == -1 ? (m - 1u) : m) * nv + h) * dv + j] = o * rscale;
             }
         }
     }

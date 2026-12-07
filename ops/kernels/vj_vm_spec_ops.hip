@@ -118,7 +118,7 @@ struct TreeCtx {
     float* ring_out;
     uint32_t M, nk, nv, dk, dv, cd, stride_in, a, mode;
     int32_t nb;        // GdnDesc row of node m is tree_row(m, nb); the engine publishes -1 (node m = token m-1)
-    uint32_t flags;    // plan flags: 0 today, and tree_geom_ok refuses anything else
+    uint32_t flags;    // plan flags: bit 0 = kPlanFlagScaleRec, bit 1 = kPlanFlagFusedBa (ab_stride = 2*nv)
     float eps;         // GdnDesc::eps, the same epsilon the chain hands l2_inv
 };
 
@@ -165,7 +165,7 @@ __device__ __forceinline__ bool tree_geom_ok(const TreeCtx c) {
     // Anything else would index a row nobody allocated, which is exactly the out-of-bounds read this guard exists
     // to refuse. Unknown plan flags are refused too, so a future bit cannot be silently ignored.
     if (c.nb > 0 || c.nb < -1) return false;
-    if (c.flags != 0u) return false;
+    if ((c.flags & ~kPlanFlagFusedBa) != 0u) return false;
     for (uint32_t m = 1; m <= c.M; ++m) {
         const int32_t p = c.pa[m];
         if (p < 0 || p >= static_cast<int32_t>(m)) return false;
@@ -358,7 +358,7 @@ extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_gdn_tree_norm_kernel(const VjGdnTreePlan* __restrict__ plan) {
     const vm::GdnDesc* d = reinterpret_cast<const vm::GdnDesc*>(uniform_u64(plan->gdn));
     const vm::VjVmTreeDesc* t = reinterpret_cast<const vm::VjVmTreeDesc*>(uniform_u64(plan->tree));
-    if (plan->flags != 0u || plan->conv_tree == 0u || t->tree_pa_ptr == 0u) return;
+    if ((plan->flags & ~kPlanFlagFusedBa) != 0u || plan->conv_tree == 0u || t->tree_pa_ptr == 0u) return;
     const uint32_t M = t->batch_tokens, nk = d->nk, nv = d->nv, dk = d->dk, dv = d->dv, cd = plan->conv_dim;
     const int32_t nb = plan->node_bias;
     if (M < 1u || M > kMaxNodes || nk < 1u || nv < 1u || dv < 1u || dv > kMaxGdnDim) return;
@@ -455,7 +455,7 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
         for (uint32_t m = 1; m <= c.M; ++m) {
             const int32_t p = c.pa[m];
             const float am = mubuf_f32_c(ra,
-                (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u);
+                (tree_row(static_cast<int32_t>(m), c.nb) * (c.nv << (c.flags & kPlanFlagFusedBa)) + h) * 4u);
             sm_ell[m] = sm_ell[p] + gdn_log_decay(am, decay_bias, decay_a);
         }
 
@@ -497,7 +497,7 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
             if (rg == 0u) {
                 const float gq = gdn_gamma(sm_ell[m], sm_ell[q]);
                 const float bm = vmmath::sigmoid(
-                    mubuf_f32_c(rb, (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u));
+                    mubuf_f32_c(rb, (tree_row(static_cast<int32_t>(m), c.nb) * (c.nv << (c.flags & kPlanFlagFusedBa)) + h) * 4u));
                 lds_l[m * kNodePlane + q] = (q == static_cast<int32_t>(m)) ? 0.0f : bm * gq * kk;
                 lds_a[m * kNodePlane + q] = gq * kqf;
             }
@@ -520,9 +520,10 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
             const uint32_t cc = c0 + tid;
             uint32_t foff = static_cast<uint32_t>(tape_record_off(h, 1u, c.M, c.dk, c.dv));
             uint32_t rf = static_cast<uint32_t>(h) * c.dv + cc;
+            const float rscale = (plan->rec_scale != 0.0f) ? plan->rec_scale : 1.0f;
             for (uint32_t m = 1; m <= c.M; ++m, foff += tstep, rf += c.nv * c.dv) {
                 c.tape[foff + tape_u_off(c.dk, c.dv) + cc] = sm_u[m * kColsPerWg + tid];
-                if (c.rec) c.rec[rf] = sm_o[m * kColsPerWg + tid];
+                if (c.rec) c.rec[rf] = sm_o[m * kColsPerWg + tid] * rscale;
             }
         }
 
@@ -547,9 +548,9 @@ void vj_gdn_tree_verify_kernel(const VjGdnTreePlan* __restrict__ plan) {
                 if (tid == 0u) {
                     float* r = c.tape + (toff >> 2);
                     r[kTapeAlpha] = mubuf_f32_c(
-                        ra, (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u);
+                        ra, (tree_row(static_cast<int32_t>(m), c.nb) * (c.nv << (c.flags & kPlanFlagFusedBa)) + h) * 4u);
                     r[kTapeBeta] = vmmath::sigmoid(mubuf_f32_c(
-                        rb, (tree_row(static_cast<int32_t>(m), c.nb) * c.nv + h) * 4u));
+                        rb, (tree_row(static_cast<int32_t>(m), c.nb) * (c.nv << (c.flags & kPlanFlagFusedBa)) + h) * 4u));
                     r[kTapeEll] = sm_ell[m];
                     r[kTapeEll + 1u] = 0.0f;
                 }
