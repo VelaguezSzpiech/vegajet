@@ -614,6 +614,7 @@ Exit codes: 0 bit-exact and every hop sampled, 1 pipeline failure or a logits mi
 | :--- | :--- | :--- |
 | `VEGAJET_PROMOTER` | CPU AutoCut runtime / `vj_promoter_trace` only | `auto` or `off`, default `off`; explicit CPU mode flag > this environment value > mode-file setting. Unknown values fail closed unless overridden by a valid flag. Frozen GPU decode and serving do not consume it. |
 | `VEGAJET_CACHE_DIR` | CPU pack-cache API | Optional cache directory override; CLI planning does not publish cache files. |
+| `VEGAJET_EQ3_GDN_TREE` | Universal VM engine (`run --universal`) | `1` arms the Eq3 differential GDN tree (`ops/kernels/vj_vm_spec_ops.hsaco`); default unset/`0` keeps the shipped GDN path byte-identical. The arm still requires the conv-ring and raw-row producers, so it is inert on today's builds even when set. |
 | `XDG_CACHE_HOME` | CPU pack-cache API, `doctor --fix` | Cache base; uses `vegajet/packs` below it. Otherwise uses the user cache directory derived from `HOME`. Explicit API directory takes priority over both variables. `doctor --fix` creates `vegajet/` below it. |
 | `XDG_CONFIG_HOME` | `doctor --fix`, `vegajet setup` | Config base; `doctor --fix` writes `vegajet/vegajet.toml` and `systemd/user/vegajet.service` below it. Unset: `HOME/.config`. |
 | `VEGAJET_HOST` | Shared configuration / server | Bind address; non-loopback still requires explicit CLI LAN opt-in. |
