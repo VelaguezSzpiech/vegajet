@@ -2,6 +2,44 @@
 
 ## Unreleased (sprint/v0.2-base)
 
+### Fixed
+- **SGPR spilling is now gated as hard as VGPR spilling.** The messagepack metadata reader in
+  `core/kfd_runtime.cpp` never parsed `.sgpr_spill_count` / `.vgpr_spill_count`, so a spilling kernel loaded green:
+  the default `vj_universal_vm.hsaco` build spilled 10-16 SGPRs into VGPR lanes in 7 of its 9 block kernels while
+  reporting 0 B scratch. `gate::evaluate()` now fails on any nonzero SGPR spill, both counts are parsed into
+  `LoadedKernel`, the build gate prints `max_sgpr_spills`, and `vj_universal_vm` builds with
+  `-disable-machine-licm` so both VM twins are 0-spill. One named frozen parity oracle keeps a printed exemption
+  (`gate::lane_sgpr_spill_waived`), shared by the loader and the build gate.
+- **Deterministic barrier sense across sequence resets.** The kernels wait for an exact sense match
+  (`vj_vm_straight.hip:99`), but `reset_sequence()` restored `bar_sense = 0`, so each run's first barrier expected
+  the value the previous run leaves behind when it used the slot an odd number of times; a lost zero-upload race
+  then released waiters before all workgroups arrived and consumed half-written scratch, silently. On the 3x MI50
+  rig, Qwen4-35B-A3B TP=3, identical binary and command: 2/3 token-identical before, 3/3 after (raw M=1 and MTP).
+
+### Added
+- **Minimax (water-filling) bandwidth partitioner** (`shard::minimax_tiles` / `minimax_rows`): minimises the
+  slowest rank's share instead of largest-remainder apportionment, which minimises the sum of remainders and can
+  hand the spare unit to a card that is not the bottleneck. Exact on the mandated vectors at 871:745:871
+  (512/16 -> 176/160/176, 14336/32 -> 5024/4288/5024, 248320/64 -> 86976/74368/86976), wired into the TP planner
+  at a per-tensor quantum. Existing Hamilton paths are bit-identical for every pre-existing caller.
+- **Eq3 low-rank differential GDN tree** (`ops/kernels/vj_vm_spec_ops.hip`): conv pre-pass / frozen-root
+  differential verify / deferred Mode A-B commit at 240x256 wave64, with the FP32 commit tape that must never be
+  narrowed (Mode B replays it for 0 ULP rollback). Gated at VGPR 25/64/60, 0 B spill, 0 SGPR spills, `.text`
+  2212/5640/5264 B, `lds_dword 0`. CPU reference twin plus `tests/test_gdn_tree_diff.cpp`: Mode B memcmp-identical
+  on state and accepted-node output across 45 (M in 1/4/8/16 x topology x a) cases, Mode A worst 1.19e-07 against
+  a 1e-6 bound, and an FP16 tape shown to break exact rollback. `VjVmTreeDesc` is additive (40 B, reached through
+  `GdnDelta`'s unused `ptr1` behind `Flag::TreeBatch`), so existing descriptors and `M == 1` are unchanged.
+- `tools/check_eq1_eq3_gates.sh`: offline ISA + privacy gate over `vj_universal_vm*.hsaco` and
+  `vj_vm_spec_ops.hsaco` (0 B spill, 0 SGPR spills, VGPR <= 64, `.text` < 24576 B, `lds_dword == 0`).
+
+### Notes
+- The Eq3 arm (`VEGAJET_EQ3_GDN_TREE`) is wired and default-off, and is inert on today's builds: the launch is
+  gated on plan producers (conv weights, raw rows, ring/rec outputs) that do not exist yet, and the GDN conv ring
+  is still transposed between the engine (`[conv_dim][K-1]`) and the tree kernels (`[K-1][conv_dim]`).
+- Measured neutral on Qwen4-35B-A3B TP=3 (raw M=1 and live MTP, 3/3 token identity both sides); the shard-policy
+  and LM-head minimax changes were reverted in this pass because they broke `test_universal_e2e` (a 64-row test
+  head cannot give 3 ranks a whole 64-row unit) and bought no measured speed.
+
 ## 0.1.3 (2026-12-02) - Phase A gate
 
 Gate A (VJ-111) on the 3x MI50 rig with row A6 (TP=3 Hybrid tg128, -1.09 % vs v0.1.2) downgraded by the owner;
