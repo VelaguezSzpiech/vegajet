@@ -150,14 +150,9 @@ __device__ __forceinline__ bool bar_glc(uint64_t bar_base, uint32_t slot, uint32
 // (bar_glc_subset permanently retired — full bar_glc is 100% race-free and faster!)
 
 // Tile-local producer-consumer flags in sbar_va slots 2..9 (bar_base + 256..1279 = 256 uint32_t entries).
-// Encodes monotonic tag = (tok_ep << 4) | (phase & 0xFu) with wrap-safe signed comparison and L1D invalidate on acquire.
-__device__ __forceinline__ uint32_t ld_u32_glc_slc(GPtr<const uint32_t> p) {
-    uint32_t v;
-    asm volatile("global_load_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
-    return v;
-}
-__device__ __forceinline__ void st_u32_glc_slc(GPtr<uint32_t> p, uint32_t v) {
-    asm volatile("global_store_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)\n" :: "v"(p), "v"(v) : "memory");
+// L2-coherent glc=1, slc=0 (intra-GPU across 60 CUs sharing L2; zero HBM2 bypass or __threadfence/wbinvl1 overhead).
+__device__ __forceinline__ void st_u32_glc(GPtr<uint32_t> p, uint32_t v) {
+    asm volatile("global_store_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" :: "v"(p), "v"(v) : "memory");
 }
 __device__ __forceinline__ uint32_t tile_flag_tag(uint32_t tok_ep, uint32_t phase) {
     return (tok_ep << 4) | (phase & 0xFu);
@@ -166,18 +161,18 @@ __device__ __forceinline__ void tile_flag_post(uint64_t bar_base, uint32_t wg, u
     asm volatile("s_waitcnt vmcnt(0)\n" ::: "memory");
     __syncthreads();
     if (threadIdx.x == 0u) {
-        __threadfence();
-        st_u32_glc_slc(as_gptr<uint32_t>(bar_base) + 64u + wg, tag);
+        st_u32_glc(as_gptr<uint32_t>(bar_base) + 64u + wg, tag);
     }
 }
-__device__ __forceinline__ bool tile_flag_wait(GPtr<const uint32_t> flag_ptr, uint32_t expected_tag, uint32_t* status) {
+__device__ __forceinline__ bool tile_flag_wait(GPtr<const uint32_t> flag_ptr, uint32_t expected_tag,
+                                               uint32_t* status, bool inv_l1 = false) {
     __shared__ uint32_t s_to;
     if (threadIdx.x == 0u) {
         s_to = 0u;
         bool done = false;
         #pragma nounroll
         for (uint32_t spin = 0u; spin < 5000000u; ++spin) {
-            if (static_cast<int32_t>(ld_u32_glc_slc(flag_ptr) - expected_tag) >= 0) { done = true; break; }
+            if (static_cast<int32_t>(ld_u32_glc(flag_ptr) - expected_tag) >= 0) { done = true; break; }
             __builtin_amdgcn_s_sleep(1);
         }
         if (!done) {
@@ -187,7 +182,7 @@ __device__ __forceinline__ bool tile_flag_wait(GPtr<const uint32_t> flag_ptr, ui
     }
     __syncthreads();
     if (s_to != 0u) return false;
-    asm volatile("buffer_wbinvl1" ::: "memory");
+    if (inv_l1) asm volatile("buffer_wbinvl1" ::: "memory");
     return true;
 }
 __device__ __forceinline__ uint32_t mod_nwg(uint32_t x, uint32_t nwg) {
@@ -195,22 +190,22 @@ __device__ __forceinline__ uint32_t mod_nwg(uint32_t x, uint32_t nwg) {
     while (x >= nwg) x -= nwg;
     return x;
 }
-// Parallel multi-flag wait: each active thread polls tile_flags[idx] for its expected_tag.
-// All threads in the WG MUST call this.
+// Parallel multi-flag wait: each active thread polls tile_flags[idx] for its expected_tag (L2-hot glc=1, slc=0).
+// All threads in the WG MUST call this. Set inv_l1=true only if subsequent reads bypass glc=1.
 __device__ __forceinline__ void tile_flag_wait_par(uint64_t bar_base, uint32_t idx, bool active,
-                                                   uint32_t expected_tag, uint32_t* status) {
+                                                   uint32_t expected_tag, uint32_t* status, bool inv_l1 = false) {
     if (active) {
         GPtr<const uint32_t> fp = as_gptr<const uint32_t>(bar_base) + 64u + idx;
         uint32_t spin = 0u;
         #pragma nounroll
-        while (spin < 5000000u && static_cast<int32_t>(ld_u32_glc_slc(fp) - expected_tag) < 0) {
+        while (spin < 5000000u && static_cast<int32_t>(ld_u32_glc(fp) - expected_tag) < 0) {
             __builtin_amdgcn_s_sleep(1);
             ++spin;
         }
         if (spin == 5000000u && status) atomicOr(status, 2u);
     }
     __syncthreads();
-    asm volatile("buffer_wbinvl1" ::: "memory");
+    if (inv_l1) asm volatile("buffer_wbinvl1" ::: "memory");
 }
 
 // Coherent Q8 quantization of a 32-element half-wave into LDS (packed 32-bit stores, zero ds_write_b8!)
@@ -418,7 +413,7 @@ __device__ __forceinline__ bool hc_norm_q8_240wg(uint64_t hc_va, uint64_t mo_va,
         for (uint32_t s = wg; s < hc.hc; s += nwg) {
             const float pw = (mo_va && inj)
                 ? (2.0f / (1.0f + __expf(-ld_f32_glc_pipe(&inj[s]) * (1.0f / static_cast<float>(hc.hc)))))
-                : 0.0f;
+                : ((mo_va && hc.hc == 1u) ? 1.0f : 0.0f);
             const uint32_t s_off = s * d;
             float ss = 0.0f;
             for (uint32_t c = tid; c < d; c += kThreads) {
@@ -456,17 +451,16 @@ __device__ __forceinline__ bool hc_norm_q8_240wg(uint64_t hc_va, uint64_t mo_va,
     GPtr<float> xn = as_gptr<float>(hc.xn);
     GPtr<int8_t> xq = as_gptr<int8_t>(hc.xq);
     GPtr<float> xd = as_gptr<float>(hc.xd);
-    if (hw == 0u) {
-        for (uint32_t gblk = wg; gblk < tot_blk; gblk += nwg) {
-            const uint32_t s = gblk / nb;
-            const uint32_t b = gblk % nb;
-            const uint32_t c = b * 32u + sub;
-            const uint32_t idx = s * d + c;
-            const float xv = mubuf_f32_glc(srd_hc, idx << 2);
-            const float v = xv * s_inv[s] * nw[idx];
-            xn[idx] = v;
-            quant_q8_32_g(gblk, idx, hc.hc * d, v, xq, xd, sub);
-        }
+    // 8-warp parallel block-32 norm + Q8 across all 256 threads/WG (eliminates 7/8-warp idle stall!)
+    for (uint32_t gblk = wg * 8u + hw; gblk < tot_blk; gblk += nwg * 8u) {
+        const uint32_t s = gblk / nb;
+        const uint32_t b = gblk % nb;
+        const uint32_t c = b * 32u + sub;
+        const uint32_t idx = s * d + c;
+        const float xv = mubuf_f32_glc(srd_hc, idx << 2);
+        const float v = xv * s_inv[s] * nw[idx];
+        xn[idx] = v;
+        quant_q8_32_g(gblk, idx, hc.hc * d, v, xq, xd, sub);
     }
     return true;
 }
@@ -558,22 +552,24 @@ __device__ __forceinline__ void hc_up_reduce_q8(const HcSiteDesc& hc,
     const uint32_t sub16 = tid & 15u, row_in_wg = tid >> 4;  // 16 rows in parallel (4 channels x 4 streams)
     const float inv_hc = 1.0f / static_cast<float>(hc.hc);
     for (uint32_t blk = wg; blk < nb_d; blk += nwg) {
-        // 32 channels split into 8 mini-batches of 4 channels; unroll 2 for MLP=2 weight streaming!
-        #pragma unroll 2
+        // 32 channels split into 8 mini-batches of 4 channels
+        #pragma nounroll
         for (uint32_t mb = 0u; mb < 8u; ++mb) {
             const uint32_t ch = blk * 32u + mb * 4u + (row_in_wg >> 2);
             const uint32_t s = row_in_wg & 3u;
             const uint32_t row = s * d + ch;
             float a = 0.0f;
-            if (sub16 < n16_k && s < hc.hc && ch < d) {
-                const uint4 wv = mubuf_x4_nt(srd_w, row * K + (sub16 << 4));
-                const uint4 xv = *reinterpret_cast<const uint4*>(s_lq + (sub16 << 4));
-                const uint32_t bk = sub16 >> 1;
-                int32_t dp = dot4(wv.x, xv.x);
-                dp = dot4(wv.y, xv.y, dp);
-                dp = dot4(wv.z, xv.z, dp);
-                dp = dot4(wv.w, xv.w, dp);
-                a = static_cast<float>(dp) * (f16(wd[static_cast<uint64_t>(row) * nb_k + bk]) * s_ls[bk]);
+            if (s < hc.hc && ch < d) {
+                for (uint32_t t = sub16; t < n16_k; t += 16u) {
+                    const uint4 wv = mubuf_x4_nt(srd_w, row * K + (t << 4));
+                    const uint4 xv = *reinterpret_cast<const uint4*>(s_lq + (t << 4));
+                    const uint32_t bk = t >> 1;
+                    int32_t dp = dot4(wv.x, xv.x);
+                    dp = dot4(wv.y, xv.y, dp);
+                    dp = dot4(wv.z, xv.z, dp);
+                    dp = dot4(wv.w, xv.w, dp);
+                    a = fmaf(static_cast<float>(dp), f16(wd[static_cast<uint64_t>(row) * nb_k + bk]) * s_ls[bk], a);
+                }
             }
             a += __shfl_xor(a, 8, 16);
             a += __shfl_xor(a, 4, 16);
@@ -797,7 +793,8 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
     #pragma nounroll
     for (uint32_t stage = 0u; stage < 2u; ++stage) {
         const HcSiteDesc& hc = (stage == 0u) ? d->hc_attn : d->hc_ffn;
-        const uint64_t ss_va = (stage == 0u) ? d->hc_ss_va : (d->ar_desc ? d->hc_ffn.li : 0ull);
+        const uint64_t ss_mid = (d->ar_desc && d->hc_ffn.li) ? d->hc_ffn.li : 0ull;
+        const uint64_t ss_va = (stage == 0u) ? d->hc_ss_va : ss_mid;
         const uint64_t mo_va = (stage == 0u || d->ar_desc != 0ull) ? 0ull : d->mo;
         const uint64_t inj_va = (stage == 0u) ? 0ull : (d->hc_attn.li + static_cast<uint64_t>(d->hc_attn.hc_rank) * 4ull);
         const uint32_t s_cur = (stage == 0u) ? (sense + 8u) : (sense + 28u);
