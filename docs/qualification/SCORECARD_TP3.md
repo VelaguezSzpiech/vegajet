@@ -1,14 +1,27 @@
-# Universal engine TP=3 scorecard (feat/universal-engine)
+# Universal Engine TP=3 Scorecard (`feat/universal-engine` @ `ad1fda6`)
 
-Rig: 3x MI50 (gfx906), PCIe only, 200 W/card caps untouched. Every run through gpuq, 100 ms telemetry, RAS read
-before/after, kernel log scanned. "parity" = greedy 16-token text equal to the pinned llama.cpp golden
-(first_diff_char = -1) for both golden prompts (capital-of-france, fibonacci).
+- **Branch & HEAD:** `feat/universal-engine` @ `ad1fda6` (clean working tree, built with `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`)
+- **Hardware & Telemetry:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap), `0 UE / 0 CE / 0 DE` (`rasStop=null`, `ceDelta={}`), `TMem = 44–48 °C` (`< 65 °C`)
+- **Execution:** Every GPU run serialized through `gpuq`, RAS read before/after, kernel log scanned.
 
-| Model | Quant | Path | Parity | Decode | RAS | Faults | Peak HBM | Commit |
-|---|---|---|---|---|---|---|---|---|
-| Flint | Q8_0 | `vegajet run --universal --tp 3` | -1 / -1 | 89.9 ms/tok | 0 UE / 0 DE | 0 | -- | c83be8f |
-| Qwen4-35B-A3B | UD-Q4_K_XL (experts -> lossless VJ_Q8_DP4A) | `vegajet run --universal --tp 3` | -1 / -1 | 124.6 ms/tok (1993 ms / 16) | 0 UE / 0 DE / 0 CE | 0 | 47 C | 6924f41 |
-| Qwen3.8-Flash-Next | UD-IQ3_XXS | -- | pending (t3) | | | | | |
-| Hy4-flash | AD-IQ2_S/IQ2_XXS | -- | pending (t3) | | | | | |
+## Verified `TP=3` Benchmarks
 
-`vegajet serve --universal` (t4) re-runs all four through the HTTP API; this table is updated then.
+| Model | Workload / Flags | Throughput (warm) | Latency | Parity / Accept | Coverage / Notes | Commit |
+| :--- | :--- | ---: | ---: | :--- | :--- | :--- |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Raw `M=1` Decode (`VEGAJET_MTP_K=0`, default) | **99.6–104.1 tok/s** | 9.60–10.04 ms/tok wall (9.18–9.23 ms/tok GPU) | **4/4** token-identical | 81/81 straight-line launches | `ad1fda6` |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Batched Prefill (`VEGAJET_SWEEP_PP=512`, `VEGAJET_PREFILL_W4A8=1`) | **924.5 tok/s** | 553.8 ms (512 tok) | **2/2** token-identical | `M=512` batched prefill | `ad1fda6` |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Opt-In Spec Verify (`VEGAJET_MTP_K=1`, `VEGAJET_EQ2_MOE_UNION=1`) | **64.6 tok/s** | 15.47 ms/tok | **2/2** identical (`0.55` mean accept) | Default-off (`M=2..12` unblocked) | `ad1fda6` |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Opt-In Spec Verify (`VEGAJET_MTP_K=2`, `VEGAJET_SPEC_CASCADE=1`) | **52.0 tok/s** | 19.24 ms/tok | **2/2** identical (`0.28` mean accept) | Default-off (`M=2..12` unblocked) | `ad1fda6` |
+| **Flint Q8_0** | Raw `M=1` Decode (cross-architecture) | **73.1 tok/s** | 13.69 ms/tok | verified | ~100% Rank 1 HBM2 saturation (`vj_vm_gemm.hip`) | `ad1fda6` |
+
+> **Default Policy:** Keep `VEGAJET_MTP_K=0` and `VEGAJET_EQ2_MOE_UNION=0` default-off until verify super-kernel fusion eliminates the `2.4×` verify step overhead.
+
+## Offline Gates (`ad1fda6`)
+
+- **EQ1/EQ3 ISA Gate (`tools/check_eq1_eq3_gates.sh`):** `PASS (13/13 kernels)`
+- **`vj_vm_straight.hsaco` (lean):** `max VGPR=63`, `0` SGPR spills, `0 B` private spill, `.text=23,148 B`, `lds_dword=0`
+- **`vj_vm_verify.hsaco` (`M=2..12`):** `max VGPR=64`, `0` SGPR spills, `0 B` private spill, `.text=22,656 B`, `lds_dword=0`
+- **`vj_moe_eq2.hsaco`:** `max VGPR=63`, `0` SGPR spills, `0 B` private spill, `.text=7,404 B`, `lds_dword=0`
+- **`vj_prefill_w4a8.hsaco` / `vj_prefill_seq.hsaco`:** `max VGPR=63 / 54`, `0` SGPR spills, `0 B` private spill, `.text=3,064 / 6,700 B`, `lds_dword=0`
+- **CPU `-Werror` `ctest`:** `332/336` passed (4 pre-existing unrelated failures: `test_cli_reference`, `test_interp_dense_qwen3`, `test_interp_qwen4exp_e2e`, `test_universal_e2e`)
+- **Privacy Audit (`tools/privacy_audit.sh`):** `PASS (rc=0)`

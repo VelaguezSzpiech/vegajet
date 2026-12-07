@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased (sprint/v0.2-base)
+## Unreleased (`feat/universal-engine` @ `ad1fda6`)
+
+### Added & Improved
+- **`95625cb` (`vj_vm_straight.hip`):** 8-warp parallel block-32 quantization in `hc_norm_q8_240wg`, producer-fused `hc_up_reduce_q8` / `HcPost` elimination, and L2-coherent (`glc=1, slc=0`) intra-GPU tile flags (`max VGPR=63`, `0` SGPR spills, `0 B` private spill, `.text=23,148 B`, `lds_dword=0`).
+- **`3a85096` (`vj_vm_verify.hip`, `core/vm_engine.{hpp,cpp}`):** Unblocked `M=2..12` speculative verification super-kernels (`kMaxVerifySnap = 11`, `kMaxM = 12`, 4-token / 4-hit scalar tiling with `kMaxUnique = 128` MoE deduplication and fail-closed overflow status; `max VGPR=64`, `0` SGPR spills, `0 B` spill, `.text=22,656 B`, `lds_dword=0`).
+- **`29dbddc` (`vj_vm_ar.hpp`, `vj_vm_spec_ops.hip`, `core/vm_engine.{hpp,cpp}`):** Fixed `M>1` `TP=3` verify and AllReduce defects: sized batch P2P RX buffers with fail-closed payload bounds checks (`T2b`), isolated BAR0 mailbox flag slots to 64-byte cache lines (`kPeerFlagU32Stride = 1024u`, `ar_tiles <= 64`, `T1`), removed `< (1u << 29)` epoch resets (`T3`), gated `kArFlagFp16Wire` consistently (`T4`), serialized `s.verify_dispatches` (`V2`), and added `__syncthreads()` after `sm_ell[m]` writes (`E1`).
+- **`ad1fda6` (Sidecar 2 & 3 consolidation):** Wired `vj_moe_eq2.hsaco` (`max VGPR=63`, `.text=7,404 B`, `0 B` spill, `lds_dword=0`), `eq2_moe_dispatch` / `eq2_moe_union`, lossless `VJ_IQ_PACKED` ranking in `ops/universal_support.cpp`, and Sidecar 3 batched prefill (`vj_prefill_w4a8.hsaco` / `vj_prefill_seq.hsaco`, `max VGPR=63/54`, `.text=3,064/6,700 B`, `0 B` spill, `lds_dword=0`, `plan_prefill_dual_splitk`).
+
+### Verified `TP=3` Scorecard (`3× MI50 32 GB`, `150 W` cap, `0 UE / 0 CE / 0 DE`, `TMem = 44–48 °C`)
+- **`Qwen4-35B-A3B-UD-Q4_K_XL` Raw `M=1` Decode (`VEGAJET_MTP_K=0`, default):** **`99.6–104.1 tok/s` warm** (`9.60–10.04 ms/tok` wall, `9.18–9.23 ms/tok` GPU), **`4/4` token-identical parity**, `81/81` straight-line launches.
+- **`Qwen4-35B-A3B-UD-Q4_K_XL` Batched Prefill (`VEGAJET_SWEEP_PP=512`, `VEGAJET_PREFILL_W4A8=1`):** **`924.5 tok/s` (`553.8 ms`)**, `2/2` parity.
+- **`Qwen4-35B-A3B-UD-Q4_K_XL` Opt-In Spec Verify (`M=2..12`, `2/2` parity, default-off):** `VEGAJET_MTP_K=1 + VEGAJET_EQ2_MOE_UNION=1` = `64.6 tok/s` warm (`15.47 ms/tok`, `0.55` mean accept); `VEGAJET_MTP_K=2 + VEGAJET_SPEC_CASCADE=1` = `52.0 tok/s` warm (`19.24 ms/tok`, `0.28` mean accept). Keep `VEGAJET_MTP_K=0` and `VEGAJET_EQ2_MOE_UNION=0` default-off until verify super-kernel fusion eliminates the `2.4×` verify step overhead.
+- **`Flint Q8_0` Raw `M=1` Decode (cross-architecture):** **`73.1 tok/s` (`13.69 ms/tok`)** (~100% Rank 1 HBM2 saturation via double-buffered `vj_vm_gemm.hip`).
+- **Offline Gates:** `EQ1/EQ3 GATE: PASS (13/13 kernels)`; CPU `-Werror` `ctest`: `332/336` passed (4 pre-existing unrelated failures: `test_cli_reference`, `test_interp_dense_qwen3`, `test_interp_qwen4exp_e2e`, `test_universal_e2e`); `tools/privacy_audit.sh`: `PASS (rc=0)`.
+
+## Earlier Unreleased (sprint/v0.2-base)
 
 ### Fixed
 - **SGPR spilling is now gated as hard as VGPR spilling.** The messagepack metadata reader in

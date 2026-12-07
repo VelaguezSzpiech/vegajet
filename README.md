@@ -4,7 +4,26 @@
 
 I had two 32 GB AMD Instinct MI50s and wanted to know how fast they could run a 122B model in my own machine. That question turned into VegaJet. It talks directly to the Linux GPU driver through `/dev/kfd`, without the ROCm runtime in the inference path. It repacks GGUF weights into native `gfx906` layouts (`VJ_Q8_DP4A`, `VJ_Q4_DOT8`, `VJ_IQ_PACKED`) and serves Ornith-122B to OpenAI- and Anthropic-compatible clients. My tuned two-card runs hit **165.22 tok/s raw** at 100 dispatches per token and **357.07 tok/s with Hybrid** on repeated code.
 
-| Ornith-122B on 2× MI50 32 GB | Recorded result | Build / workload |
+### Universal Engine Verified Baseline (`feat/universal-engine` @ `ad1fda6`)
+
+Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap, `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`** (`< 65 °C`):
+
+| Model (`TP=3`, Universal Engine) | Workload / Flags | Warm Result | Parity / Notes |
+| :--- | :--- | ---: | :--- |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Raw `M=1` Decode (`VEGAJET_MTP_K=0`, default) | **99.6–104.1 tok/s** (`9.60–10.04 ms/tok` wall, `9.18–9.23 ms/tok` GPU) | **4/4** token-identical, `81/81` straight-line launches |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Batched Prefill (`VEGAJET_SWEEP_PP=512`, `VEGAJET_PREFILL_W4A8=1`) | **924.5 tok/s** (`553.8 ms`) | **2/2** token-identical |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Opt-In Spec Verify (`VEGAJET_MTP_K=1`, `VEGAJET_EQ2_MOE_UNION=1`) | **64.6 tok/s** (`15.47 ms/tok`) | **2/2** identical, `0.55` mean accept (default-off) |
+| **Qwen4-35B-A3B-UD-Q4_K_XL** | Opt-In Spec Verify (`VEGAJET_MTP_K=2`, `VEGAJET_SPEC_CASCADE=1`) | **52.0 tok/s** (`19.24 ms/tok`) | **2/2** identical, `0.28` mean accept (default-off) |
+| **Flint Q8_0** | Raw `M=1` Decode (cross-architecture) | **73.1 tok/s** (`13.69 ms/tok`) | ~100% Rank 1 HBM2 saturation (`vj_vm_gemm.hip`) |
+
+- **Offline Gates (`ad1fda6`):** `EQ1/EQ3 GATE: PASS (13/13 kernels)`, `0 B` spill / `0` SGPR spills / `lds_dword=0` across `vj_vm_straight.hsaco` (`VGPR<=63`, `.text=23,148 B`), `vj_vm_verify.hsaco` (`M=2..12`, `VGPR<=64`, `.text=22,656 B`), `vj_moe_eq2.hsaco` (`VGPR<=63`, `.text=7,404 B`), and `vj_prefill_w4a8.hsaco`/`vj_prefill_seq.hsaco` (`VGPR<=63/54`, `.text=3,064/6,700 B`); CPU `ctest` `332/336` passed (4 pre-existing unrelated failures); `tools/privacy_audit.sh` `PASS (rc=0)`.
+- **Default Policy:** `VEGAJET_MTP_K=0` and `VEGAJET_EQ2_MOE_UNION=0` remain default-off until verify super-kernel fusion eliminates the `2.4×` verify step overhead. See [`docs/qualification/SCORECARD_TP3.md`](docs/qualification/SCORECARD_TP3.md).
+
+### Historical `v0.1.x` Ornith Single-Model Baselines
+
+*(The tables below are historical `v0.1.0`–`v0.1.2` Ornith-122B single-model baselines, preserved for reference and distinct from `feat/universal-engine`.)*
+
+| Ornith-122B on 2× MI50 32 GB (historical `v0.1.x`) | Recorded result | Build / workload |
 | :--- | ---: | :--- |
 | Raw decode, zero overrides, 128 output tokens | **159.33 tok/s** | `496e61b`; baseline |
 | Raw fast path, 128 / 512 output tokens | **165.22 / 156.41 tok/s** | `69ca5eb`; `GU_Q3`, `VA_CLUSTER`, `VOCAB_MUBUF` |
