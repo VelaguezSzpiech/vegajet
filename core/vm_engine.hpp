@@ -182,6 +182,8 @@ struct RankState {
         // Eq3 GDN tree pair (vj_vm_spec_ops.hsaco, VEGAJET_EQ3_GDN=1). Deliberately absent from ready(): the tree
         // launches must never gate batch_eligible, or a build without the code object loses the batched path.
         uint64_t gdn_tree_norm = 0, gdn_tree_conv = 0, gdn_tree_verify = 0, gdn_tree_commit = 0;
+        // Sidecar 3 batched-prefill optional kernels (vj_prefill_w4a8.hsaco, vj_prefill_seq.hsaco); absent from ready().
+        uint64_t prefill_w4a8 = 0, prefill_seq_fa2 = 0, prefill_seq_gdn = 0, prefill_seq_gdn_normq = 0;
         bool ready() const {
             return gemm_q8 && gemm_q4 && gemm_w4a8 && gemm_f32 && quant_batch && batch_rms_q8 && batch_gdn &&
                    batch_fa2 && ar_res_rms_q8 && qk_rope && kv_store && router_topk && moe_q8 && moe_q4 &&

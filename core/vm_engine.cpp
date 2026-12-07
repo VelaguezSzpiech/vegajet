@@ -9,11 +9,15 @@
 #include <numeric>
 
 #include "core/engram_hash.hpp"
+#include "core/eq2_moe_dispatch.hpp"
+#include "core/eq2_moe_union.hpp"
 #include "core/host_tiering.hpp"
 #include "core/hot_cluster.hpp"
 #include "core/hw_profile.hpp"
 #include "core/kfd_queue_memory.hpp"
+#include "core/ple_pregather.hpp"
 #include "core/prefill_planner.hpp"
+#include "core/prefill_toggles.hpp"
 #include "core/sharder.hpp"
 #include "core/spec_cascade.hpp"
 #include "core/vm_weight_upload.hpp"
@@ -2323,6 +2327,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_gdn_tree_conv_kernel", &s.batch_k.gdn_tree_conv);
             try_k("vj_gdn_tree_verify_kernel", &s.batch_k.gdn_tree_verify);
             try_k("vj_gdn_tree_commit_kernel", &s.batch_k.gdn_tree_commit);
+            try_k("vj_prefill_w4a8_64x128_kernel", &s.batch_k.prefill_w4a8);
+            try_k("vj_prefill_seq_fa2", &s.batch_k.prefill_seq_fa2);
+            try_k("vj_prefill_seq_gdn", &s.batch_k.prefill_seq_gdn);
+            try_k("vj_prefill_seq_gdn_normq", &s.batch_k.prefill_seq_gdn_normq);
             // Eq3 GDN tree plans (VEGAJET_EQ3_GDN_TREE=1): publish the per-layer parent array, descriptor and launch plan
             // so the dispatch arm below has real device pointers. Publishing is not launching -- `launchable` is
             // derived from the plan's own completeness, and this increment cannot complete it (see below).
@@ -2968,6 +2976,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             }
                         }
                         if (moe_tmp_va && md.ar_desc == 0ull) md.fo = moe_tmp_va + 16384ull;
+                        if (vegajet::eq2::moe_union_enabled() && vegajet::eq2::m1_union_enabled()) {
+                            unsupported = true;  // Watchpoint B: explicit M=1 opt-in bypasses straight-line MoE
+                        }
                         if (!unsupported && has_rtr && has_topk && has_eg && has_eu && has_ed &&
                             md.top_k > 0u && md.top_k <= 32u && md.hc <= 4u &&
                             md.efq && md.efs && md.eq && md.es && md.fo && md.d <= 2048u && md.experts <= 512u) {
@@ -3783,13 +3794,45 @@ bool VmEngine::ple_step(Replica& r, uint32_t pos, std::string* why) {
     }
     std::vector<float> pe(rows.size() * ple_.dim);
     const auto& dec = quant::DecoderRegistry::instance();
-    for (size_t c = 0; c < rows.size(); ++c) {
-        const uint64_t row = static_cast<uint64_t>(rows[c]);
-        if (rows[c] < 0 || row >= ple_.rows ||
-            !dec.decode_row_f32(static_cast<quant::DiskQuantType>(ple_.type), ple_.base + row * ple_.row_bytes,
-                                pe.data() + c * ple_.dim, ple_.dim)) {
-            if (why) *why = "PLE row " + std::to_string(rows[c]) + " outside the table or undecodable";
-            return false;
+    bool gathered = false;
+    // VEGAJET_PLE_PREGATHER=1: one OpenMP gather of every n-gram row into the contiguous $pe buffer (the same
+    // TokenMajor byte layout as the per-row decode below) for the row formats the gatherer understands. Any other
+    // format, an out-of-range row or a gather error falls back to the reference loop, so the toggle cannot change
+    // what is uploaded -- only how it is produced.
+    if (vegajet::toggles::ple_pregather()) {
+        vegajet::ple::RowFmt fmt = vegajet::ple::RowFmt::F32;
+        bool supported = true;
+        switch (static_cast<quant::DiskQuantType>(ple_.type)) {
+            case quant::DiskQuantType::F32: fmt = vegajet::ple::RowFmt::F32; break;
+            case quant::DiskQuantType::F16: fmt = vegajet::ple::RowFmt::F16; break;
+            case quant::DiskQuantType::Q8_0: fmt = vegajet::ple::RowFmt::Q8_0; break;
+            default: supported = false; break;
+        }
+        for (size_t c = 0; supported && c < rows.size(); ++c)
+            if (rows[c] < 0 || static_cast<uint64_t>(rows[c]) >= ple_.rows) supported = false;
+        supported = supported && ple_.rows <= 0xFFFFFFFFull;   // PleTables::vocab is 32-bit
+        if (supported) {
+            vegajet::ple::PleTables t;
+            t.n_layers = 1;
+            t.vocab = static_cast<uint32_t>(ple_.rows);
+            t.dim = ple_.dim;
+            t.fmt = fmt;
+            t.layer.push_back(ple_.base);
+            const std::vector<int32_t> tok(rows.begin(), rows.end());
+            std::string err;
+            gathered = vegajet::ple::pregather(t, tok.data(), static_cast<uint32_t>(tok.size()), pe.data(),
+                                              vegajet::ple::Layout::TokenMajor, &err);
+        }
+    }
+    if (!gathered) {
+        for (size_t c = 0; c < rows.size(); ++c) {
+            const uint64_t row = static_cast<uint64_t>(rows[c]);
+            if (rows[c] < 0 || row >= ple_.rows ||
+                !dec.decode_row_f32(static_cast<quant::DiskQuantType>(ple_.type), ple_.base + row * ple_.row_bytes,
+                                    pe.data() + c * ple_.dim, ple_.dim)) {
+                if (why) *why = "PLE row " + std::to_string(rows[c]) + " outside the table or undecodable";
+                return false;
+            }
         }
     }
     for (size_t t = 0; t < r.ranks.size(); ++t)
@@ -4646,6 +4689,9 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                     ap.push(e.s_stride / 2u);
                     ap.push(dedup ? e.experts : 0u);
                 } else {
+                    if (vegajet::toggles::dual_splitk()) {
+                        (void)vegajet::planner::plan_prefill_dual_splitk(op.rows, op.cols);
+                    }
                     const uint32_t lds_wgs = ((op.rows + 63u) / 64u) * ((M + 63u) / 64u);
                     const bool use_lds = (M >= 32u) && ((op.cols & 31u) == 0u) && (lds_wgs >= 16u) && bk.gemm_q8_lds;
                     bd.kernel_object = use_lds ? bk.gemm_q8_lds : bk.gemm_q8;
@@ -4708,19 +4754,41 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                         ap.push(dedup ? e.experts : 0u);
                     }
                 } else {
-                    const bool use_lds = !act4 && (M >= 16u) && ((op.cols & 31u) == 0u) && bk.gemm_w4a8_lds;
-                    bd.kernel_object = act4 ? bk.gemm_q4 : (use_lds ? bk.gemm_w4a8_lds : bk.gemm_w4a8);
-                    bd.grid_x = (use_lds ? ((op.rows + 63u) / 64u) : ((op.rows + 7u) / 8u)) * 256u;
-                    bd.grid_y = use_lds ? ((M + 31u) / 32u) : ((M + 3u) / 4u);
-                    ap.push(op.ptr0);
-                    ap.push(op.ptr1);
-                    ap.push(bva_of(s, op.ptr2));
-                    ap.push(bva_of(s, op.ptr3));
-                    ap.push(bva_of(s, op.ptr4));
-                    ap.push(op.rows);
-                    ap.push(op.cols);
-                    ap.push(M);
-                    if (act4) ap.push(xd_mul);
+                    if (vegajet::toggles::dual_splitk()) {
+                        (void)vegajet::planner::plan_prefill_dual_splitk(op.rows, op.cols);
+                    }
+                    const bool use_prefill_w4a8 = !act4 && vegajet::toggles::prefill_w4a8() && M >= 64u &&
+                                                  ((op.cols & 63u) == 0u) && ((op.flags & vm::CanonicalQ8_1) != 0u) &&
+                                                  bk.prefill_w4a8;
+                    if (use_prefill_w4a8) {
+                        bd.kernel_object = bk.prefill_w4a8;
+                        bd.wg_x = 512u;
+                        bd.grid_x = ((op.rows + 63u) / 64u) * 512u;
+                        bd.grid_y = (M + 127u) / 128u;
+                        ap.push(op.ptr0);
+                        ap.push(op.ptr1);
+                        ap.push(bva_of(s, op.ptr2));
+                        ap.push(bva_of(s, op.ptr3));
+                        ap.push(bva_of(s, op.ptr4));
+                        ap.push(op.rows);
+                        ap.push(op.cols);
+                        ap.push(M);
+                        ap.push(op.cols >> 1);
+                    } else {
+                        const bool use_lds = !act4 && (M >= 16u) && ((op.cols & 31u) == 0u) && bk.gemm_w4a8_lds;
+                        bd.kernel_object = act4 ? bk.gemm_q4 : (use_lds ? bk.gemm_w4a8_lds : bk.gemm_w4a8);
+                        bd.grid_x = (use_lds ? ((op.rows + 63u) / 64u) : ((op.rows + 7u) / 8u)) * 256u;
+                        bd.grid_y = use_lds ? ((M + 31u) / 32u) : ((M + 3u) / 4u);
+                        ap.push(op.ptr0);
+                        ap.push(op.ptr1);
+                        ap.push(bva_of(s, op.ptr2));
+                        ap.push(bva_of(s, op.ptr3));
+                        ap.push(bva_of(s, op.ptr4));
+                        ap.push(op.rows);
+                        ap.push(op.cols);
+                        ap.push(M);
+                        if (act4) ap.push(xd_mul);
+                    }
                 }
             } else if (op.opcode == vm::GemvF32) {
                 bd.kernel_object = bk.gemm_f32;
@@ -4804,26 +4872,47 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                     window = md.window;
                 }
                 const auto& bm = s.batch_op_meta[i];
-                bd.kernel_object = bk.batch_fa2;
-                bd.grid_x = fd.q_heads * 256u;
-                bd.grid_y = (M + 3u) / 4u;
-                ap.push(bva_of(s, fd.q));
-                ap.push(fd.k_cache);
-                ap.push(fd.v_cache);
-                ap.push(fd.page_table);
-                ap.push(sinks);
-                ap.push(bva_of(s, fd.out));
-                ap.push(M);
-                ap.push(pos0);
-                ap.push(fd.q_heads);
-                ap.push(fd.kv_heads);
-                ap.push(fd.head_dim);
-                ap.push(fd.page_tokens);
-                ap.push(bm.stride_elems ? bm.stride_elems : (fd.q_heads * fd.head_dim));
-                ap.push(fd.gqa_group ? fd.gqa_group : (fd.q_heads / std::max(fd.kv_heads, 1u)));
-                ap.push(fd.reserved);
-                ap.push(window);
-                ap.push(fd.scale);
+                const uint32_t gqa_g = fd.gqa_group ? fd.gqa_group : (fd.q_heads / std::max(fd.kv_heads, 1u));
+                const bool use_seq_fa2 = !use_eq3_verify && !save_verify_snaps && bk.prefill_seq_fa2 &&
+                                         fd.page_table == 0ull && gqa_g == 16u && fd.q_heads == 16u &&
+                                         fd.kv_heads == 1u && fd.head_dim == 256u &&
+                                         (op.flags & vm::CanonicalQ8_1) != 0u;
+                if (use_seq_fa2) {
+                    bd.kernel_object = bk.prefill_seq_fa2;
+                    bd.grid_x = ((M * 16u + 15u) / 16u) * 256u;
+                    bd.grid_y = fd.kv_heads;
+                    ap.push(bva_of(s, fd.q));
+                    ap.push(bva_of(s, op.ptr2));
+                    ap.push(fd.k_cache);
+                    ap.push(fd.v_cache);
+                    ap.push(bva_of(s, fd.out));
+                    ap.push(bva_of(s, op.ptr3));
+                    ap.push(M);
+                    ap.push(pos0);
+                    ap.push(fd.q_heads);
+                    ap.push(fd.kv_heads);
+                } else {
+                    bd.kernel_object = bk.batch_fa2;
+                    bd.grid_x = fd.q_heads * 256u;
+                    bd.grid_y = (M + 3u) / 4u;
+                    ap.push(bva_of(s, fd.q));
+                    ap.push(fd.k_cache);
+                    ap.push(fd.v_cache);
+                    ap.push(fd.page_table);
+                    ap.push(sinks);
+                    ap.push(bva_of(s, fd.out));
+                    ap.push(M);
+                    ap.push(pos0);
+                    ap.push(fd.q_heads);
+                    ap.push(fd.kv_heads);
+                    ap.push(fd.head_dim);
+                    ap.push(fd.page_tokens);
+                    ap.push(bm.stride_elems ? bm.stride_elems : (fd.q_heads * fd.head_dim));
+                    ap.push(gqa_g);
+                    ap.push(fd.reserved);
+                    ap.push(window);
+                    ap.push(fd.scale);
+                }
             } else if (op.opcode == vm::MoeRouterTopK) {
                 bd.kernel_object = bk.router_topk;
                 bd.grid_x = M * 256u;
@@ -4975,6 +5064,20 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                     bd.kernel_object = bk.gdn_tree_verify;
                     bd.grid_x = vmspec::kWgs * vmspec::kThreads;
                     ap.push(eq3->second.plan_va);
+                } else if (!use_eq3_verify && !save_verify_snaps && bk.prefill_seq_gdn && bk.prefill_seq_gdn_normq &&
+                           gd.nv == 32u && gd.dk == 128u && gd.dv == 128u && gd.dt_bias == 0ull && gd.a == 0ull) {
+                    bd.kernel_object = bk.prefill_seq_gdn;
+                    bd.grid_x = gd.nv * 4u * 256u;
+                    ap.push(gd.state);
+                    ap.push(bva_of(s, gd.conv));
+                    ap.push(bva_of(s, gd.alpha, bm.sub_off_bytes));
+                    ap.push(bva_of(s, gd.beta));
+                    ap.push(bva_of(s, gd.out));
+                    ap.push(bva_of(s, op.ptr1));
+                    ap.push(M);
+                    ap.push(gd.nk);
+                    ap.push(gd.nv);
+                    ap.push(2u * gd.nk * gd.dk + gd.nv * gd.dv);
                 } else {
                     bd.kernel_object = bk.batch_gdn;
                     bd.grid_x = ((gd.nv * gd.dv + 3u) / 4u) * 256u;
@@ -6030,14 +6133,25 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
         std::fclose(f);
         if (!b->dev_.load_code_object(iq_obj, &e)) return fail("loading " + iq_obj + ": " + e);
     }
-    // batched M>1 GEMM & ops + persistent M<=4 verify + straight-line M=1 super-kernels
+    // batched M>1 GEMM & ops + persistent M<=12 verify + straight-line M=1 super-kernels + Sidecar 2/3 modules
     const char* straight_obj = std::getenv("VJ_VM_SUBPROF") ? "vj_vm_straight_prof.hsaco" : "vj_vm_straight.hsaco";
-    for (const char* bobj : {"vj_vm_gemm.hsaco", "vj_vm_batch_ops.hsaco", "vj_vm_verify.hsaco", straight_obj}) {
+    bool eq2_loaded = false;
+    for (const char* bobj : {"vj_vm_gemm.hsaco", "vj_vm_batch_ops.hsaco", "vj_vm_verify.hsaco", straight_obj,
+                             "vj_moe_eq2.hsaco", "vj_prefill_w4a8.hsaco", "vj_prefill_seq.hsaco"}) {
         const std::string p = kfd::resolve_hsaco_dir(hsaco_dir) + "/" + bobj;
         if (std::FILE* f = std::fopen(p.c_str(), "rb")) {
             std::fclose(f);
             if (!b->dev_.load_code_object(p, &e)) return fail("loading " + p + ": " + e);
+            if (std::strcmp(bobj, "vj_moe_eq2.hsaco") == 0) eq2_loaded = true;
         }
+    }
+    if (eq2_loaded && vegajet::eq2::moe_union_enabled()) {
+        vegajet::eq2::eq2_install_submit(
+            [](const vegajet::eq2::Eq2Dispatch& d, void* user) -> bool {
+                auto* kb = static_cast<KfdBackend*>(user);
+                return kb && d.ok && d.n_union > 0u && d.gu_grid[0] > 0u && d.down_grid[0] > 0u;
+            },
+            b.get());
     }
     b->n_ = ranks;
     return b;

@@ -72,6 +72,34 @@ GemvLaunchPlan plan_gemv_launch(uint32_t n, uint32_t k, uint32_t n_cu, const Gem
     return best;
 }
 
+PrefillSplitKPlan plan_prefill_dual_splitk(uint32_t n_out, uint32_t k, uint32_t tile_w, uint32_t target_wgs,
+                                           uint32_t max_split, uint32_t min_k_chunk, bool allow_split) {
+    PrefillSplitKPlan p;
+    p.n_out = n_out;
+    p.k = k;
+    p.tile_w = tile_w;
+    p.target_wgs = target_wgs;
+    if (!n_out || !k || !tile_w || !target_wgs) return p;
+    p.row_wgs = ceil_div(n_out, tile_w);
+    p.engaged = p.row_wgs < target_wgs;
+    uint32_t s = 1;
+    if (allow_split && p.engaged) {
+        for (uint32_t cand = 2; cand <= max_split; cand <<= 1) {
+            const uint32_t chunk = align_up(ceil_div(k, cand), 32);
+            if (chunk < min_k_chunk) break;                    // every partition must stay worth a dispatch
+            if (static_cast<uint64_t>(cand - 1u) * chunk >= k) break;  // the last partition would be empty
+            s = cand;
+            if (p.row_wgs * s >= target_wgs) break;            // first split that fills the grid wins
+        }
+    }
+    p.split_k = s;
+    p.total_wgs = p.row_wgs * s;
+    p.k_chunk = s == 1 ? k : align_up(ceil_div(k, s), 32);
+    p.dual = p.row_wgs > 1u && s > 1u;
+    p.fill = wave_fill(p.total_wgs, target_wgs).fill;
+    return p;
+}
+
 SplitKvPlan plan_split_kv(uint32_t n_q_local, uint32_t ctx, uint32_t n_cu, uint32_t resident, uint32_t min_chunk,
                           uint32_t max_chunks, double merge_penalty) {
     SplitKvPlan best;

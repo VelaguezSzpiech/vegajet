@@ -47,17 +47,19 @@ int main() {
                 VJ_CHECK(std::memcmp(a.data(), b.data(), a.size() * 4) == 0);
             }
         }
-        // Timing at M = 512 (informational).
-        std::vector<int32_t> tok(512);
-        for (auto& x : tok) x = static_cast<int32_t>(rng() % vocab);
-        std::vector<float> out(size_t(L) * 512 * dim);
-        const auto t0 = std::chrono::steady_clock::now();
-        const int reps = 5;
-        for (int r = 0; r < reps; ++r) VJ_CHECK(pregather(pt, tok.data(), 512, out.data(), Layout::LayerMajor));
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / reps;
-        std::printf("  %s: 48 x 512 x %u -> %.1f MiB FP32 in %.2f ms (%.1f GB/s written)\n",
-                    f == RowFmt::F32 ? "F32 " : f == RowFmt::F16 ? "F16 " : "Q8_0", dim, out.size() * 4.0 / (1 << 20), ms,
-                    out.size() * 4.0 / (ms * 1e6));
+        // Timing (informational) at the three batch sizes the prefill planner uses: M = 64, 512, 2048.
+        for (uint32_t M : {64u, 512u, 2048u}) {
+            std::vector<int32_t> tok(M);
+            for (auto& x : tok) x = static_cast<int32_t>(rng() % vocab);
+            std::vector<float> out(size_t(L) * M * dim);
+            const int reps = M >= 2048u ? 2 : 5;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int r = 0; r < reps; ++r) VJ_CHECK(pregather(pt, tok.data(), M, out.data(), Layout::LayerMajor));
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / reps;
+            std::printf("  %s: 48 x %u x %u -> %.1f MiB FP32 in %.2f ms (%.1f GB/s written)\n",
+                        f == RowFmt::F32 ? "F32 " : f == RowFmt::F16 ? "F16 " : "Q8_0", M, dim, out.size() * 4.0 / (1 << 20), ms,
+                        out.size() * 4.0 / (ms * 1e6));
+        }
         // Bad input: out-of-range token -> false, output untouched.
         std::vector<int32_t> bad = {1, 2, static_cast<int32_t>(vocab)};
         std::vector<float> o(size_t(L) * 3 * dim, 7.0f);
@@ -68,7 +70,8 @@ int main() {
         VJ_CHECK(!pregather(pt, bad.data(), 3, o.data(), Layout::LayerMajor, &err));
         PleTables broken = pt;
         broken.layer.pop_back();
-        VJ_CHECK(!pregather(broken, tok.data(), 1, o.data(), Layout::LayerMajor, &err));
+        const int32_t one = 0;
+        VJ_CHECK(!pregather(broken, &one, 1, o.data(), Layout::LayerMajor, &err));
     }
     PleTables q8{1, 1, 48, RowFmt::Q8_0, {nullptr}};
     std::string err;

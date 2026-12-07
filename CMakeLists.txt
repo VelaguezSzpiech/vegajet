@@ -100,6 +100,10 @@ add_library(vegajet_core STATIC
     core/evict_controller.cpp
     core/evict_depth.cpp
     core/route_union.cpp
+    core/eq2_moe_union.cpp
+    core/eq2_union_planner.cpp
+    core/eq2_quant_repack.cpp
+    core/eq2_moe_dispatch.cpp
     core/tp3_plan.cpp
     core/async_table_prefetch.cpp
     core/warm_bench.cpp
@@ -202,6 +206,8 @@ if(NOT VEGAJET_CPU_ONLY)
     endfunction()
 
     vj_add_hsaco(vj_sub4_dot8 ops/kernels/vj_sub4_dot8.hip)
+    # Equation 2 MoE expert-union kernels: a standalone code object, never folded into vj_universal_vm.
+    vj_add_hsaco(vj_moe_eq2 ops/kernels/vj_moe_eq2.hip -Wno-pragma-once-outside-header)
     vj_add_hsaco(vj_verify_moe ops/kernels/vj_verify_moe.hip)
     vj_add_hsaco(vj_milo ops/kernels/vj_milo.hip)
     vj_add_hsaco(vj_kfd_base           ops/kernels/vj_kfd_base.hip)
@@ -272,6 +278,11 @@ if(NOT VEGAJET_CPU_ONLY)
         endif()
         vj_add_hsaco(vj_prefill_fa2    ops/kernels/vj_prefill_fa2.hip)
         vj_add_hsaco(vj_prefill_gemm   ops/kernels/vj_prefill_gemm.hip)
+        # Standalone double-buffered W4A8 prefill GEMM (64x128x64, v_dot4_i32_i8). A separate code object so
+        # vj_prefill_gemm.hsaco and vj_universal_vm.hsaco stay untouched; dispatched only with VEGAJET_PREFILL_W4A8=1.
+        vj_add_hsaco(vj_prefill_w4a8  ops/kernels/vj_prefill_w4a8.hip)
+        # Combined prefill sequence object: 16:1 head-packed FA2 + the 128-WG WY/Neumann GDN pair.
+        vj_add_hsaco(vj_prefill_seq   ops/kernels/vj_prefill_seq.hip)
         vj_add_hsaco(vj_prefill_dot8   ops/kernels/vj_prefill_dot8.hip)
         vj_add_hsaco(vj_prefill_dot8_fwht ops/kernels/vj_prefill_dot8_fwht.hip)
         vj_add_hsaco(vj_prefill_moe_iq_lds ops/kernels/vj_prefill_moe_iq_lds.hip)
@@ -414,6 +425,12 @@ vj_test(test_gdn_batch_order)
 vj_test(test_spec_gate)
 target_compile_options(test_gdn_batch_order PRIVATE -ffp-contract=off)
 vj_test(test_q4_dot8)
+# Equation 2: expert-union planning, the split-plane repacker, and the end-to-end MoE parity oracle. The parity
+# test compiles with -ffp-contract=off so its rounding matches the golden inputs on FMA-capable hosts.
+vj_test(test_eq2_union_planner)
+vj_test(test_eq2_quant_repack)
+vj_test(test_eq2_e2e_parity)
+set_source_files_properties(tests/test_eq2_e2e_parity.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 vj_test(test_verify_path)
 # ---- Radix prefix cache (KV blocks + recurrent-state snapshots) and B=1..8 continuous batching (serving_prefix_batching) ----
 target_sources(vegajet_core PRIVATE core/prefix_cache.cpp core/cont_batch.cpp)
@@ -422,6 +439,9 @@ vj_test(test_decode_vocab_mubuf_argmax)
 vj_test(test_moe_route_group)
 vj_test(test_prefill_planner)
 vj_test(test_prefill_ref)
+vj_test(test_prefill_w4a8)
+vj_test(test_prefill_dual_splitk)
+vj_test(test_prefill_toggles)
 vj_test(test_prefill_dot8_kld)
 vj_test(test_prefill_dot8_fwht_kld)
 vj_test(test_prefill_moe_iq_lds)

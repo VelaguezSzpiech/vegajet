@@ -10,6 +10,8 @@
 //    ops/kernels/vj_ornith_ops.hip) with a per-element error bound, plus the FP16 wire reference.
 #pragma once
 
+#include "core/launch_planner.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -110,6 +112,13 @@ struct Plan {
     GdnPlan gdn;
     AttnPlan attn;
     AllReducePlan ar;
+    // Dense-projection launch shape: N tiling x K split for the skinny projections (VEGAJET_DUAL_SPLITK gates it).
+    struct DenseSplitK {
+        std::string name;
+        uint32_t rows = 0, k = 0;
+        planner::PrefillSplitKPlan splitk;
+    };
+    std::vector<DenseSplitK> dense_splitk;
 };
 
 Plan plan(const ModelDims& dims, const Request& req);

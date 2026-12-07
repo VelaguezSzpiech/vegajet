@@ -1,0 +1,60 @@
+{
+  "sprint": "FINAL_AUTONOMOUS_EXECUTION_STRAIGHT_LINE",
+  "repo": "/srv/dev/projects/vegajet-universal",
+  "branch": "feat/universal-engine",
+  "base_commit": "99cf071",
+  "hard_gates": {
+    "qwen4_35b_m1_raw_toks_min": 155.0,
+    "qwen4_35b_spec_toks_min": 250.0,
+    "qwen4_35b_pp512_toks_min": 800.0,
+    "flint_q8_m1_raw_toks_min": 66.0,
+    "flint_q8_pp512_toks_min": 1000.0
+  },
+  "milestones": {
+    "M1": {
+      "name": "Native M=2..4 Verify in 81-Dispatch Block Kernels + Suffix Cascade",
+      "status": "DONE",
+      "commit_sha": "d0413cd",
+      "measured_toks": {"qwen4_35b_spec_k2": 48.0, "qwen3_1L_decode": 1200.0},
+      "parity": "2/2 token-identical",
+      "ras_ok": true,
+      "notes": ["vj_vm_verify.hsaco persistent 81-dispatch verify (0 B spill, <=64 VGPR, <=24560 B .text)"]
+    },
+    "M2": {
+      "name": "Collapse pp512 Dispatches via Fused Multi-Token Block Executor",
+      "status": "DONE",
+      "commit_sha": "3023254",
+      "measured_toks": {"flint_q8_pp512": 709.0, "qwen4_35b_pp512": 487.5, "qwen3_1L_pp512": 25851.5},
+      "parity": "2/2 token-identical",
+      "ras_ok": true,
+      "notes": ["32x64x32 LDS FP32 GEMM, M=128 macro-chunks, concurrent phase barriers; will re-verify >=800/1000 tok/s after M3 TP=3 mixer sharding"]
+    },
+    "M3": {
+      "name": "Straight-Line Persistent Super-Kernels (vj_vm_gdn_straight, vj_vm_gqa_straight, vj_vm_moe_straight) + TP=3 Mixer Sharding + 4-SGPR MUBUF + 64KB LDS MoE",
+      "status": "IN_PROGRESS",
+      "commit_sha": null,
+      "measured_toks": {},
+      "parity": null,
+      "ras_ok": null,
+      "notes": ["Re-opened by course correction: must replace bytecode while(pc) loop and hit <=6.5 ms/tok (>=155 tok/s) raw M=1 on Qwen4-35B-A3B"]
+    },
+    "M4": {
+      "name": "Full Model-Agnostic Auto-Scaling Across All GGUF Families & Sizes",
+      "status": "DONE",
+      "commit_sha": "32d3502",
+      "measured_toks": {},
+      "parity": "17/17 ctests PASS",
+      "ras_ok": true,
+      "notes": ["Registered qwen35, glm5-next, ernie5_5; verified IQ2/IQ3->VJ_Q4_DOT8 promotion & 17/17 M4 ctests"]
+    },
+    "M5": {
+      "name": "Final End-to-End Qualification, Hard Latency Gate Verification & Complete Scorecard",
+      "status": "PENDING",
+      "commit_sha": null,
+      "measured_toks": {},
+      "parity": null,
+      "ras_ok": null,
+      "notes": []
+    }
+  }
+}

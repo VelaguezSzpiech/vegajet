@@ -135,6 +135,22 @@ Plan plan(const ModelDims& dm, const Request& rq) {
     p.ar.use_int8 = rq.allow_int8_wire;
     p.ar.use_sdma = (p.ar.use_int8 ? p.ar.int8_bytes : p.ar.fp16_bytes) >= rq.sdma_min_bytes;
 
+    // Dense-projection launch shape: the same Dual Split-K plan the prefill dispatcher reads for skinny hc_* /
+    // TP=3 projections. With VEGAJET_DUAL_SPLITK unset every entry stays the plain 1-D grid.
+    {
+        auto add_proj = [&](const char* n, uint32_t rows) {
+            Plan::DenseSplitK d;
+            d.name = n;
+            d.rows = rows;
+            d.k = dm.D;
+            d.splitk = planner::plan_prefill_dual_splitk(rows, dm.D, 64);
+            p.dense_splitk.push_back(d);
+        };
+        add_proj("attn_qkv", dm.attn_qkv_rows);
+        if (dm.n_attn_layers) add_proj("attn_o", dm.attn_o_cols);
+        if (dm.n_gdn_layers) add_proj("gdn_out", dm.gdn_out_cols);
+    }
+
     p.ok = true;
     return p;
 }
@@ -160,6 +176,12 @@ std::string describe(const Plan& p) {
                   static_cast<double>(p.ar.int8_bytes) / 1048576.0, p.ar.int8_chunks,
                   p.ar.use_int8 ? "int8" : "fp16", p.ar.use_sdma ? "yes" : "no");
     s += line;
+    for (const auto& d : p.dense_splitk) {
+        std::snprintf(line, sizeof(line), "  splitk %-9s rows=%u k=%u -> %ux%u = %u WGs (%s)\n", d.name.c_str(), d.rows,
+                      d.k, d.splitk.row_wgs, d.splitk.split_k, d.splitk.total_wgs,
+                      d.splitk.dual ? "dual" : (d.splitk.engaged ? "engaged" : "1-D"));
+        s += line;
+    }
     return s;
 }
 

@@ -137,6 +137,7 @@ vj_moe_down_combine_f32_kernel stream
 vj_prefill_fa2_quant_kernel tiled
 vj_prefill_fa2_quant_f32q_kernel tiled
 vj_prefill_gqa_fa2 tiled
+vj_prefill_w4a8_64x128_kernel tiled
 vj_prefill_gemm_q4a8_64x128_kernel tiled
 vj_prefill_gemm_q4a8_64x64_kernel tiled
 vj_prefill_moe_gu_iq2s_tiled_kernel tiled
@@ -147,6 +148,11 @@ vj_prefill_gdn_normq_kernel tiled
 vj_prefill_gdn_wy_split_kernel tiled
 vj_prefill_gdn_128wg tiled
 vj_prefill_gdn_128wg_normq tiled
+# Combined prefill sequence object (ops/kernels/vj_prefill_seq.hip): the same 16:1 FA2 and 128-WG GDN sources
+# under seq_* names, so the runtime's one-kernel-per-name map never shadows the per-mixer code objects.
+vj_prefill_seq_fa2 tiled
+vj_prefill_seq_gdn tiled
+vj_prefill_seq_gdn_normq tiled
 vj_prefill_moe_down_iq3_tiled_kernel tiled
 vj_prefill_moe_gu_iq2s_lds32x64_kernel tiled
 vj_prefill_moe_down_iq3_lds32x64_kernel tiled
@@ -317,3 +323,8 @@ vj_gdn_tree_norm_kernel tiled
 vj_gdn_tree_conv_kernel tiled
 vj_gdn_tree_verify_kernel tiled
 vj_gdn_tree_commit_kernel tiled
+# Equation 2 MoE expert-union kernels (ops/kernels/vj_moe_eq2.hip). All three take a runtime batch M = 1..8 over a
+# deduced expert union, so they are tiled: <= 64 VGPR. The M = 1 path inside them is sized for 48 VGPR and reported.
+vj_moe_eq2_gu_dot8_kernel tiled
+vj_moe_eq2_down_dot8_kernel tiled
+vj_moe_eq2_gu_q3_kernel tiled

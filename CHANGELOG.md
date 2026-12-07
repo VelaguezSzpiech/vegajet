@@ -17,6 +17,16 @@
   rig, Qwen4-35B-A3B TP=3, identical binary and command: 2/3 token-identical before, 3/3 after (raw M=1 and MTP).
 
 ### Added
+- **Batched-prefill sidecar** (`vj_prefill_w4a8.hsaco`, `vj_prefill_seq.hsaco`, Dual Split-K planner, PLE
+  pre-gather): a standalone double-buffered 64x128x64 W4A8 prefill GEMM (`v_dot4_i32_i8`, 68 B padded LDS rows,
+  register-targeted `buffer_load_dwordx4` with `LDS=0`, 63 VGPR, 0 B private, `.text` 3064 B, `lds_dword 0`), a
+  combined 16:1 head-packed FA2 + 128-WG WY/Neumann GDN sequence object (54 VGPR max, 0 B spill, `lds_dword 0`),
+  `plan_prefill_dual_splitk()` (engages Split-K when `ceil(N_out / 64) < 240`, i.e. skinny `hc_*` / TP=3
+  projections), and the one-shot OpenMP PLE pre-gather in the VM host step. All three levers are default-off
+  behind `VEGAJET_PREFILL_W4A8` / `VEGAJET_PLE_PREGATHER` / `VEGAJET_DUAL_SPLITK`. CPU references:
+  `tests/test_prefill_w4a8.cpp` (double-buffered pipeline == the documented sequential order bit for bit,
+  max_rel_err < 1e-3 vs double), `tests/test_prefill_dual_splitk.cpp`, `tests/test_prefill_toggles.cpp`; the PLE
+  gather benchmark covers M = 64 / 512 / 2048.
 - **Minimax (water-filling) bandwidth partitioner** (`shard::minimax_tiles` / `minimax_rows`): minimises the
   slowest rank's share instead of largest-remainder apportionment, which minimises the sum of remainders and can
   hand the spare unit to a card that is not the bottleneck. Exact on the mandated vectors at 871:745:871

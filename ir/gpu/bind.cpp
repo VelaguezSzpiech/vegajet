@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ir/gpu/bind.hpp"
+#include "core/eq2_moe_dispatch.hpp"
+#include "core/eq2_moe_union.hpp"
 #include <algorithm>
 #include <cstring>
 #include <cmath>
@@ -25,7 +27,32 @@ void supported(const Graph& g, const Node& n, const BindOptions& options) {
     auto in = [&](size_t i) -> const ValueDesc& { return g.values.at(n.inputs.at(i)); };
     switch (n.kind) {
     case OpKind::Linear: case OpKind::RMSNorm: case OpKind::ResidualAdd:
-    case OpKind::ExpertLinear: case OpKind::View: break;
+    case OpKind::ExpertLinear:
+        // Opt-in MoE expert union (VEGAJET_EQ2_MOE_UNION=1): a graph whose expert geometry the union kernels cannot
+        // serve fails closed here, at bind time, instead of being launched down a path that would silently fall back
+        // after the weights are uploaded. With the toggle off this branch is a no-op.
+        if (vegajet::eq2::moe_union_enabled()) {
+            const auto& w = g.values.at(n.inputs.at(2));
+            require(w.shape.size() == 3, "unsupported ExpertLinear weight rank");
+            const vegajet::eq2::UnionGeometry geom{u32(w.shape[0]), u32(w.shape[1]), u32(w.shape[2]),
+                                                   u32(g.values.at(n.inputs.at(1)).shape[1]), 1u};
+            const char* why = vegajet::eq2::union_geometry_violation(geom);
+            require(why == nullptr, why ? why : "moe union geometry");
+            // Watchpoint C, structural half. A VJ_Q3_DOT8 plane packs 32 weights into a 12 B block that shares one
+            // FP16 scale, and a VJ_Q4_DOT8 plane needs the same 32-column group, so both formats are only decodable
+            // on widths that are whole 32-column groups. A graph whose expert width breaks that cannot carry a 3-bit
+            // plane at all and is refused here rather than being requantized silently at upload time. The
+            // format-aware half of the guard -- VJ_Q3_DOT8 may not be requested for an LM head, router, shared
+            // expert, dense mixer or MTP draft tensor -- is enforced where a plane format is requested
+            // (eq2_plane_layout / eq2_repack_plane), because bind sees only a packed blob and cannot tell 3-bit from
+            // 4-bit; eq2_union_role_violation() applies the same rule to every dispatch request.
+            require(w.shape[1] % vegajet::eq2::kQuantumCols == 0,
+                    "moe union: expert width is not a whole number of 32-column scale groups");
+            require(w.shape[2] % vegajet::eq2::kQuantumCols == 0,
+                    "moe union: model width is not a whole number of 32-column scale groups");
+        }
+        break;
+    case OpKind::View: break;
     case OpKind::ExpertCombine:
         u32(element_count(g.values[n.outputs[0]].shape)); break;
     case OpKind::Embed:

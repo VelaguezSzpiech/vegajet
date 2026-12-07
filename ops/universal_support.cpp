@@ -400,11 +400,13 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (force_q2 && iq_expert && avail[kQ2] && fits_arena(cand_bytes[kQ2])) {
             best = kQ2;
         } else if (fast_dot8 && iq_expert) {
-            if (avail[kQ4] && fits_arena(cand_bytes[kQ4])) best = kQ4;
-            else if (!cand_lossy[kQ2] && avail[kQ2] && fits_arena(cand_bytes[kQ2])) best = kQ2;
-            else if (avail[kQ3] && fits_arena(cand_bytes[kQ3])) best = kQ3;
-            else if (avail[kQ2] && fits_arena(cand_bytes[kQ2])) best = kQ2;
+            if (avail[kQ4] && !cand_lossy[kQ4] && fits_arena(cand_bytes[kQ4])) best = kQ4;
+            else if (avail[kQ2] && !cand_lossy[kQ2] && fits_arena(cand_bytes[kQ2])) best = kQ2;
+            else if (avail[kQ3] && !cand_lossy[kQ3] && fits_arena(cand_bytes[kQ3])) best = kQ3;
             else if (avail[kIq] && fits(cand_bytes[kIq])) best = kIq;
+            else if (policy.allow_lossy_requant && avail[kQ4] && fits_arena(cand_bytes[kQ4])) best = kQ4;
+            else if (policy.allow_lossy_requant && avail[kQ3] && fits_arena(cand_bytes[kQ3])) best = kQ3;
+            else if (policy.allow_lossy_requant && avail[kQ2] && fits_arena(cand_bytes[kQ2])) best = kQ2;
         } else if (iq_expert && avail[kIq] && fits(cand_bytes[kIq])) {
             best = kIq;
         } else if (fast_dot8 && !iq_expert && avail[kQ4] && fits_arena(cand_bytes[kQ4]) &&

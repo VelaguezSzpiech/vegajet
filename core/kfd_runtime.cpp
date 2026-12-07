@@ -4,6 +4,7 @@
 #include "core/kfd_queue_memory.hpp"
 #include "core/gpu_select.hpp"
 #include "core/hsaco_gate.hpp"
+#include "core/prefill_toggles.hpp"
 #include "core/sdma_packets.hpp"
 
 #include <algorithm>
@@ -1330,6 +1331,9 @@ bool Device::load_hsaco_dir(const std::string& hsaco_dir, std::string* err) {
         "vj_verify_moe.hsaco",
         "vj_prefill_fa2.hsaco",
         "vj_prefill_gemm.hsaco",
+        // Combined FA2 + 128-WG GDN sequence object (seq_* kernel names, so it never shadows the per-mixer
+        // objects). The standalone W4A8 GEMM is loaded below only when its lever is armed.
+        "vj_prefill_seq.hsaco",
         "vj_prefill_dot8.hsaco",
         "vj_prefill_dot8_fwht.hsaco",
         "vj_prefill_moe_iq_lds.hsaco",
@@ -1366,6 +1370,14 @@ bool Device::load_hsaco_dir(const std::string& hsaco_dir, std::string* err) {
         if (fs::exists(p, ec)) {
             if (!load_code_object(p.string(), err)) return false;
         }
+    }
+    // VEGAJET_PREFILL_W4A8: the standalone double-buffered W4A8 GEMM is armed only on request, so a default run
+    // does not pay for its code object. The dispatch site in the Ornith engine is oracle-frozen; this loader gate
+    // is the runtime half that lives outside the frozen file.
+    if (vegajet::toggles::prefill_w4a8()) {
+        const fs::path p = fs::path(dir) / "vj_prefill_w4a8.hsaco";
+        std::error_code ec;
+        if (fs::exists(p, ec) && !load_code_object(p.string(), err)) return false;
     }
     return true;
 }

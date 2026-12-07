@@ -14,6 +14,8 @@
 // deterministic plan. plan_split_kv() does the same for decode attention when the local query heads cannot fill the CUs.
 #pragma once
 
+#include "core/prefill_toggles.hpp"
+
 #include <cstdint>
 #include <vector>
 
@@ -64,5 +66,22 @@ struct SplitKvPlan {
 // chunk_tokens is a multiple of 64 and >= min_chunk_tokens (unless the whole context is one chunk).
 SplitKvPlan plan_split_kv(uint32_t n_q_local, uint32_t ctx_tokens, uint32_t n_cu, uint32_t resident_per_cu = 1,
                           uint32_t min_chunk_tokens = 256, uint32_t max_chunks = 64, double merge_penalty = 0.002);
+
+// ---- Prefill dense-projection Split-K -------------------------------------------------------------------------
+// A prefill GEMM workgroup owns 64 output rows x 128 tokens (or 64 x 64). On a skinny local width -- TP=3 shards,
+// hc_* projections -- the N tiling alone leaves fewer than one full 240-WG grid: row_wgs = ceil(N_out / w) < 240.
+// The planner then splits K as well ("dual" = N tiling x K split), taking the smallest power-of-two split that
+// fills the grid while every partition keeps >= min_k_chunk elements (multiple of 32) and the last partition is
+// non-empty. allow_split defaults to the VEGAJET_DUAL_SPLITK toggle: with it off the plan stays the plain 1-D grid.
+struct PrefillSplitKPlan {
+    uint32_t n_out = 0, k = 0, tile_w = 0, target_wgs = 0;
+    uint32_t row_wgs = 0, split_k = 1, total_wgs = 0, k_chunk = 0;  // k_chunk: K per split (32-multiple when split)
+    bool engaged = false;  // ceil(N_out / w) < target_wgs: the projection is skinny enough to consider Split-K
+    bool dual = false;     // N tiling and K split are both active
+    double fill = 0.0;     // total_wgs / (waves * target_wgs)
+};
+PrefillSplitKPlan plan_prefill_dual_splitk(uint32_t n_out, uint32_t k, uint32_t tile_w = 64,
+                                           uint32_t target_wgs = 240, uint32_t max_split = 8,
+                                           uint32_t min_k_chunk = 64, bool allow_split = toggles::dual_splitk());
 
 } // namespace vegajet::planner

@@ -5,6 +5,7 @@
 #include "tests/test_common.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <random>
 
 using namespace vegajet::prefill;
@@ -73,6 +74,30 @@ void test_ornith_plan() {
         rq.macro_m = 512;
         const Plan p = plan(dm, rq);
         VJ_CHECK(p.ok && p.macro_m == 112u && p.n_macro == 1u);   // clamped to the prompt (multiple of 16)
+    }
+    {
+        // Dual Split-K: off by default, engaged for the skinny dense projections only with VEGAJET_DUAL_SPLITK=1.
+        Request rq;
+        rq.prompt_tokens = 512;
+        rq.macro_m = 512;
+        const Plan off = plan(dm, rq);
+        VJ_CHECK(off.dense_splitk.size() == 3u);
+        for (const auto& d : off.dense_splitk) VJ_CHECK(d.splitk.split_k == 1 && !d.splitk.dual);
+        VJ_CHECK(off.dense_splitk[0].name == "attn_qkv" && off.dense_splitk[0].splitk.row_wgs == 136u);
+        setenv("VEGAJET_DUAL_SPLITK", "1", 1);
+        const Plan on = plan(dm, rq);
+        unsetenv("VEGAJET_DUAL_SPLITK");
+        for (const auto& d : on.dense_splitk) {
+            VJ_CHECK(d.splitk.engaged && d.splitk.split_k > 1 && d.splitk.dual);
+            VJ_CHECK(d.splitk.total_wgs == d.splitk.row_wgs * d.splitk.split_k);
+            VJ_CHECK(d.splitk.total_wgs >= 240u);                  // the split fills the 240-WG grid
+        }
+        VJ_CHECK(on.dense_splitk[0].splitk.split_k == 2u);         // 136 row tiles -> 2 x 136 = 272
+        VJ_CHECK(on.dense_splitk[1].splitk.split_k == 4u);         // 64 row tiles -> 4 x 64 = 256
+        std::printf("[planner] dual Split-K on: qkv %ux%u, o %ux%u, gdn %ux%u WGs\n",
+                    on.dense_splitk[0].splitk.row_wgs, on.dense_splitk[0].splitk.split_k,
+                    on.dense_splitk[1].splitk.row_wgs, on.dense_splitk[1].splitk.split_k,
+                    on.dense_splitk[2].splitk.row_wgs, on.dense_splitk[2].splitk.split_k);
     }
 }
 
