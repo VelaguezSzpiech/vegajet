@@ -134,28 +134,44 @@ void vj_vm_batch_qk_rope_kernel(float* __restrict__ v_all,
     const uint32_t wave = tid >> 6, lane = tid & 63u;
     const uint32_t h = blockIdx.x * 4u + wave;
     const uint32_t m = blockIdx.y;
-    if (h >= heads || m >= M) return;
+    const bool active = (h < heads && m < M);
     const uint32_t rdim = rot ? rot : hd;
     const uint32_t half = rdim >> 1;
-    float* vh = v_all + static_cast<uint64_t>(m) * tok_stride + static_cast<uint64_t>(h) * hd;
-    float ss = 0.0f;
-    for (uint32_t i = lane; i < hd; i += 64u) ss = fmaf(vh[i], vh[i], ss);
-    const float inv = skip_rms ? 1.0f : rsqrtf(wave64_sum(ss) / static_cast<float>(hd) + eps);
-    const float theta = static_cast<float>(pos0 + m);
-    for (uint32_t p = lane; p < half; p += 64u) {
-        const float a = vh[p] * inv * (skip_rms ? 1.0f : g[p]);
-        const float b = vh[p + half] * inv * (skip_rms ? 1.0f : g[p + half]);
-        float s, c;
-        if (invf) {
-            sincosf(theta * invf[p], &s, &c);
-        } else {
-            const float ang = theta * __powf(10000.0f, -2.0f * static_cast<float>(p) / static_cast<float>(rdim));
-            __sincosf(ang, &s, &c);
+    __shared__ float s_qk[1024];  // 4 waves x 256 floats (4 KiB): B1 LDS staging eliminates partial-RoPE global RAW
+    float* sb = s_qk + wave * 256u;
+    float* vh = active ? (v_all + static_cast<uint64_t>(m) * tok_stride + static_cast<uint64_t>(h) * hd) : nullptr;
+    if (active && hd <= 256u) {
+        float ss = 0.0f;
+        for (uint32_t i = lane; i < hd; i += 64u) {
+            const float x = vh[i];
+            sb[i] = x;
+            ss = fmaf(x, x, ss);
         }
-        vh[p] = a * c - b * s;
-        vh[p + half] = a * s + b * c;
+        const float inv = skip_rms ? 1.0f : rsqrtf(wave64_sum(ss) / static_cast<float>(hd) + eps);
+        if (!skip_rms) {
+            for (uint32_t i = lane; i < hd; i += 64u) sb[i] = sb[i] * inv * g[i];
+        }
     }
-    for (uint32_t p = rdim + lane; p < hd; p += 64u) vh[p] = vh[p] * inv * (skip_rms ? 1.0f : g[p]);
+    asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+    __syncthreads();
+    if (active && hd <= 256u) {
+        const float theta = static_cast<float>(pos0 + m);
+        for (uint32_t p = lane; p < half; p += 64u) {
+            const float a = sb[p], b = sb[p + half];
+            float s, c;
+            if (invf) {
+                sincosf(theta * invf[p], &s, &c);
+            } else {
+                const float ang = theta * __powf(10000.0f, -2.0f * static_cast<float>(p) / static_cast<float>(rdim));
+                __sincosf(ang, &s, &c);
+            }
+            vh[p] = a * c - b * s;
+            vh[p + half] = a * s + b * c;
+        }
+        if (!skip_rms) {
+            for (uint32_t p = rdim + lane; p < hd; p += 64u) vh[p] = sb[p];
+        }
+    }
 }
 
 // 3. Batched M-token FP32 -> FP16 PagedKvStore at pos0 + m. Grid: x = ceil(width / 256), y = M, block = 256.

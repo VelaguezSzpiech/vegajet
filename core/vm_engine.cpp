@@ -198,7 +198,24 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         std::fprintf(stderr, " r%u(%s)=%.1f%%", t, bdfs[t].c_str(), sctx.weights[t] * 100.0);
                     }
                     std::fprintf(stderr, "\n");
+                } else {
+                    std::string missing;
+                    for (uint32_t t = 0; t < tp; ++t) {
+                        if (bw[t] <= 0.0) {
+                            if (!missing.empty()) missing += ", ";
+                            missing += "r" + std::to_string(t) + "(" + bdfs[t] + ")";
+                        }
+                    }
+                    std::fprintf(stderr,
+                                 "[vegajet] WARNING: hw_profile.json (%s) missing PCIe BDF(s) [%s] — refusing silent "
+                                 "1:1:1 fallback; run 'vegajet doctor' to recalibrate.\n",
+                                 hp_path.c_str(), missing.c_str());
                 }
+            } else {
+                std::fprintf(stderr,
+                             "[vegajet] WARNING: hw_profile.json (%s) unavailable or empty for TP=%u — run "
+                             "'vegajet doctor' to calibrate per-card bandwidths.\n",
+                             hp_path.c_str(), tp);
             }
         }
     }
@@ -365,11 +382,16 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         kfd::KfdArena& a = be_->arena(rank);
         RankState& s = rep.st[t];
         const hotva::Plan hp = hotva::plan_hot_cluster(cands, opt_.hot_chunks);
-        std::string hw;
-        if (!hotva::apply_hot_cluster(a, hp, &hw)) return fail("rank " + std::to_string(rank) + " hot tier: " + hw);
         std::map<std::string, uint64_t> hot_va;
-        for (const auto& h : hp.hot) hot_va[h.name] = a.slab.va + h.offset;
-        s.hot_bytes = hp.hot_bytes;
+        if (a.hot_limit == 0) {
+            std::string hw;
+            if (!hotva::apply_hot_cluster(a, hp, &hw)) return fail("rank " + std::to_string(rank) + " hot tier: " + hw);
+            for (const auto& h : hp.hot) hot_va[h.name] = a.slab.va + h.offset;
+            s.hot_bytes = hp.hot_bytes;
+        } else {
+            // Env Trap 1: VEGAJET_VA_CLUSTER / VEGAJET_VA_HOT_MIB already initialized hot_limit != 0; skip re-enabling tiers.
+            s.hot_bytes = a.hot_limit;
+        }
         for (auto& x : w) {
             const auto it = hot_va.find(x.name);
             WeightRec rec;

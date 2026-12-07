@@ -570,24 +570,44 @@ __device__ void verify_qk_rope(const VjVmOpDesc& op, const VerifyOpMeta& meta, u
     const bool skip_rms = (op.flags & SkipRms) != 0u;
     const uint32_t lane = tid & 63u, wave = tid >> 6;
     const uint32_t tot = M * heads;
-    for (uint32_t idx = wg * 4u + wave; idx < tot; idx += nwg * 4u) {
-        const uint32_t m = idx / heads, h = idx % heads;
-        float* v = x_all + static_cast<uint64_t>(m) * stride + static_cast<uint64_t>(h) * hd;
-        if (!skip_rms) {
+    __shared__ float s_qk[1024];  // 4 waves x 256 floats (4 KiB): V1 LDS staging eliminates partial-RoPE global RAW
+    float* sb = s_qk + wave * 256u;
+    for (uint32_t base = wg * 4u; base < tot; base += nwg * 4u) {
+        const uint32_t idx = base + wave;
+        const bool active = (idx < tot);
+        const uint32_t m = active ? (idx / heads) : 0u;
+        const uint32_t h = active ? (idx % heads) : 0u;
+        float* v = active ? (x_all + static_cast<uint64_t>(m) * stride + static_cast<uint64_t>(h) * hd) : nullptr;
+        if (active && hd <= 256u) {
             float ss = 0.0f;
-            for (uint32_t i = lane; i < hd; i += 64u) ss = fmaf(v[i], v[i], ss);
-            const float inv = rsqrtf(wave_sum(ss) / static_cast<float>(hd) + op.eps);
-            for (uint32_t i = lane; i < hd; i += 64u) v[i] = v[i] * inv * (w ? w[i] : 1.0f);
+            for (uint32_t i = lane; i < hd; i += 64u) {
+                const float x = v[i];
+                sb[i] = x;
+                ss = fmaf(x, x, ss);
+            }
+            if (!skip_rms) {
+                const float inv = rsqrtf(wave_sum(ss) / static_cast<float>(hd) + op.eps);
+                for (uint32_t i = lane; i < hd; i += 64u) sb[i] = sb[i] * inv * (w ? w[i] : 1.0f);
+            }
         }
-        const float pos = static_cast<float>(pos0 + m);
-        for (uint32_t i = lane; i < half; i += 64u) {
-            const float ang = pos * inv_freq[i];
-            float s, c;
-            __sincosf(ang, &s, &c);
-            const float a = v[i], b = v[i + half];
-            v[i] = a * c - b * s;
-            v[i + half] = b * c + a * s;
+        asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+        __syncthreads();
+        if (active && hd <= 256u) {
+            const float pos = static_cast<float>(pos0 + m);
+            for (uint32_t i = lane; i < half; i += 64u) {
+                const float ang = pos * inv_freq[i];
+                float s, c;
+                __sincosf(ang, &s, &c);
+                const float a = sb[i], b = sb[i + half];
+                v[i] = a * c - b * s;
+                v[i + half] = b * c + a * s;
+            }
+            if (!skip_rms) {
+                for (uint32_t i = 2u * half + lane; i < hd; i += 64u) v[i] = sb[i];
+            }
         }
+        asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+        __syncthreads();
     }
 }
 

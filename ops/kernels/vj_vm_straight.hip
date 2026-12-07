@@ -664,7 +664,7 @@ void vj_vm_ple_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
     mubuf_gemv_q8_8r(d->ple_kw, d->ple_ks, d->pe_q, d->pe_s, d->ple_pk, hcd, d->pe_dim, wg, nwg, tid);
     mubuf_gemv_q8_8r(d->ple_vw, d->ple_vs, d->pe_q, d->pe_s, d->ple_pv, d->hc_attn.d, d->pe_dim, wg, nwg, tid);
     if (!bar_glc(d->bar_base, 1u, nwg, sense, status)) return;
-    __shared__ float s_red[12];
+    __shared__ float s_red[16];
     const uint32_t hc = d->hc_attn.hc, dm = d->hc_attn.d;
     for (uint32_t s = wg; s < hc; s += nwg) {
         float kk = 0.0f, qq = 0.0f, qk = 0.0f;
@@ -681,6 +681,7 @@ void vj_vm_ple_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
         const float ik = vmm::rms_inv(s_red[0] + s_red[1] + s_red[2] + s_red[3], dm, d->eps);
         const float iq = vmm::rms_inv(s_red[4] + s_red[5] + s_red[6] + s_red[7], dm, d->eps);
         const float gate = vmm::ple_gate((s_red[8] + s_red[9] + s_red[10] + s_red[11]) * ik * iq, dm);
+        __syncthreads();
         float ss = 0.0f;
         for (uint32_t i = tid; i < dm; i += kThreads) {
             const float gv = ld_f32_glc(reinterpret_cast<const float*>(d->ple_pv) + i) * gate;
@@ -688,9 +689,9 @@ void vj_vm_ple_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
             ss = fmaf(gv, gv, ss);
         }
         ss = wave_sum(ss);
-        if (lane == 0u) s_red[wave] = ss;
+        if (lane == 0u) s_red[12u + wave] = ss;
         __syncthreads();
-        const float inv_c = vmm::rms_inv(s_red[0] + s_red[1] + s_red[2] + s_red[3], dm, d->eps);
+        const float inv_c = vmm::rms_inv(s_red[12] + s_red[13] + s_red[14] + s_red[15], dm, d->eps);
         for (uint32_t i = tid; i < dm; i += kThreads) {
             const float gv = reinterpret_cast<float*>(d->ple_pg)[s * dm + i];
             reinterpret_cast<float*>(d->ple_pn)[s * dm + i] = gv * inv_c * reinterpret_cast<const float*>(d->ple_cnw)[s * dm + i];
@@ -864,13 +865,14 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
         if (!bar_glc(d->bar_base, 9u, nwg, sense, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 6u, wg, tid);
 
-        // Fused GatedNorm+Q8 -> LDS s_gemv_xq/s_gemv_xd (DELETES GatedNorm bar_glc + oq/os HBM2 traffic!)
+        // Fused GatedNorm+Q8 -> LDS s_gemv_xq/s_gemv_xd (strictly gated on dv==128 && total<=8192)
+        const bool ssm_lds_ok = (d->dv == 128u && total <= 8192u);
         {
             GPtr<const float> gn_w = as_gptr<const float>(d->ssm_nw);
             GPtr<const float> z_base = as_gptr<const float>(d->qkvz_out) + ch;
             int8_t* sq_i8 = reinterpret_cast<int8_t*>(s_gemv_xq);
             const uint32_t hw_in_w = lane >> 5;
-            if (d->dv == 128u && total <= 8192u) {
+            if (ssm_lds_ok) {
                 for (uint32_t h = wave; h < d->nv; h += 4u) {
                     GPtr<const float> xr = gdn_out_p + h * 128u;
                     GPtr<const float> zr = z_base + h * 128u;
@@ -888,12 +890,13 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
                     quant_q8_32(h * 4u + 2u + hw_in_w, h * 128u + lane + 64u, total, v1, sq_i8, s_gemv_xd, sub, sm);
                 }
             }
+            asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
             __syncthreads();
         }
         VJ_PROF_STAMP(&d->prof_va, 7u, wg, tid);
 
-        // ssm_out GEMV (reading ready LDS Q8!) + optional TP ArTile fused with HcPost + ss_mid!
-        mubuf_gemv_q8_8r<true>(d->out_w, d->out_s, d->oq, d->os, d->mo, d->hc_attn.d, total, wg, nwg, tid, s_gemv_xq, s_gemv_xd, true);
+        // ssm_out GEMV (reuse_lds strictly gated on ssm_lds_ok) + optional TP ArTile fused with HcPost + ss_mid!
+        mubuf_gemv_q8_8r<true>(d->out_w, d->out_s, d->oq, d->os, d->mo, d->hc_attn.d, total, wg, nwg, tid, s_gemv_xq, s_gemv_xd, ssm_lds_ok);
         if (!bar_glc(d->bar_base, 1u, nwg, sense + 4u, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 8u, wg, tid);
         if (d->ar_desc) {
@@ -1017,30 +1020,48 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
         if (!bar_glc(d->bar_base, 3u, nwg, sense, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 4u, wg, tid);
 
-        // QkNormRopeKv (proven 8acb071: Q and K in parallel, AS1 GPtr + pipelined glc loads!)
+        // S1: QkNormRopeKv staged through LDS + __syncthreads() (zero global RAW on cross-lane RoPE reads!)
         const uint32_t hd = d->head_dim, half = (d->rot_dim ? d->rot_dim : hd) >> 1;
         const uint32_t lane = tid & 63u, wave = tid >> 6;
         const float pos_f = static_cast<float>(pos_in);
         GPtr<const float> invf = as_gptr<const float>(d->inv_freq);
-        for (uint32_t h = wg * 4u + wave; h < d->q_heads + d->kv_heads; h += nwg * 4u) {
+        float* s_rope = reinterpret_cast<float*>(s_gemv_xq) + wave * 256u;
+        const uint32_t tot_h = d->q_heads + d->kv_heads;
+        asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+        __syncthreads();
+        for (uint32_t h_base = wg * 4u; h_base < tot_h; h_base += nwg * 4u) {
+            const uint32_t h = h_base + wave;
+            const bool active_h = (h < tot_h);
             const bool is_q = (h < d->q_heads);
             const uint32_t lh = is_q ? h : (h - d->q_heads);
-            GPtr<float> v = as_gptr<float>(is_q ? d->qg_out : d->k_out) + lh * hd;
-            GPtr<const float> nw = as_gptr<const float>(is_q ? d->q_nw : d->k_nw);
-            float ss = 0.0f;
-            for (uint32_t i = lane; i < hd; i += 64u) { const float x = ld_f32_glc_pipe(&v[i]); ss = fmaf(x, x, ss); }
-            const float inv = vmm::rms_inv(wave_sum(ss), hd, d->eps);
-            for (uint32_t i = lane; i < hd; i += 64u) v[i] = ld_f32_glc_pipe(&v[i]) * inv * (nw ? nw[i] : 1.0f);
-            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
-            for (uint32_t i = lane; i < half; i += 64u) {
-                float s, c;
-                const float ang = invf ? (pos_f * invf[i])
-                                       : (pos_f * __powf(10000.0f, -2.0f * static_cast<float>(i) / static_cast<float>(half * 2u)));
-                __sincosf(ang, &s, &c);
-                const float a = ld_f32_glc_pipe(&v[i]), b = ld_f32_glc_pipe(&v[i + half]);
-                v[i] = a * c - b * s;
-                v[i + half] = b * c + a * s;
+            GPtr<float> v = active_h ? (as_gptr<float>(is_q ? d->qg_out : d->k_out) + lh * hd) : nullptr;
+            GPtr<const float> nw = active_h ? as_gptr<const float>(is_q ? d->q_nw : d->k_nw) : nullptr;
+            if (active_h) {
+                float ss = 0.0f;
+                for (uint32_t i = lane; i < hd; i += 64u) {
+                    const float x = ld_f32_glc_pipe(&v[i]);
+                    s_rope[i] = x;
+                    ss = fmaf(x, x, ss);
+                }
+                const float inv = vmm::rms_inv(wave_sum(ss), hd, d->eps);
+                for (uint32_t i = lane; i < hd; i += 64u) s_rope[i] = s_rope[i] * inv * (nw ? nw[i] : 1.0f);
             }
+            asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+            __syncthreads();
+            if (active_h) {
+                for (uint32_t i = lane; i < half; i += 64u) {
+                    float s, c;
+                    const float ang = invf ? (pos_f * invf[i])
+                                           : (pos_f * __powf(10000.0f, -2.0f * static_cast<float>(i) / static_cast<float>(half * 2u)));
+                    __sincosf(ang, &s, &c);
+                    const float a = s_rope[i], b = s_rope[i + half];
+                    v[i] = a * c - b * s;
+                    v[i + half] = b * c + a * s;
+                }
+                for (uint32_t i = 2u * half + lane; i < hd; i += 64u) v[i] = s_rope[i];
+            }
+            asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+            __syncthreads();
         }
         if (!bar_glc(d->bar_base, 4u, nwg, sense, status)) return;
         VJ_PROF_STAMP(&d->prof_va, 5u, wg, tid);
@@ -1117,6 +1138,7 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
                     o[i4 + 2u] = o2 * inv_l; o[i4 + 3u] = o3 * inv_l;
                 }
             }
+            asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
             __syncthreads();
         }
         if (!bar_glc(d->bar_base, 6u, nwg, sense, status)) return;
