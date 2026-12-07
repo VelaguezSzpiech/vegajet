@@ -2130,8 +2130,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
             if (elig) {
                 uint32_t bm = 0;
-                for (uint32_t cand : {128u, 64u, 32u, 16u}) {
-                    if (uint64_t(cand) * s.values_bytes <= 768ull * 1024ull * 1024ull) { bm = cand; break; }
+                for (uint32_t cand : {512u, 256u, 128u, 64u, 32u, 16u}) {
+                    if (uint64_t(cand) * s.values_bytes <= 2560ull * 1024ull * 1024ull) { bm = cand; break; }
                 }
                 if (bm > 0) {
                     const uint64_t bva = a.alloc(uint64_t(bm) * s.values_bytes, kAlign, kfd::Tier::COLD);
@@ -4147,11 +4147,11 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
                     ap.push(e.s_stride / 2u);
                     ap.push(dedup ? e.experts : 0u);
                 } else {
-                    const uint32_t lds_wgs = ((op.rows + 63u) / 64u) * ((M + 31u) / 32u);
-                    const bool use_lds = (M >= 16u) && ((op.cols & 31u) == 0u) && (lds_wgs >= 24u) && bk.gemm_q8_lds;
+                    const uint32_t lds_wgs = ((op.rows + 63u) / 64u) * ((M + 63u) / 64u);
+                    const bool use_lds = (M >= 32u) && ((op.cols & 31u) == 0u) && (lds_wgs >= 16u) && bk.gemm_q8_lds;
                     bd.kernel_object = use_lds ? bk.gemm_q8_lds : bk.gemm_q8;
                     bd.grid_x = (use_lds ? ((op.rows + 63u) / 64u) : ((op.rows + 7u) / 8u)) * 256u;
-                    bd.grid_y = use_lds ? ((M + 31u) / 32u) : ((M + 3u) / 4u);
+                    bd.grid_y = use_lds ? ((M + 63u) / 64u) : ((M + 3u) / 4u);
                     ap.push(op.ptr0);
                     ap.push(op.ptr1);
                     ap.push(bva_of(s, op.ptr2));
