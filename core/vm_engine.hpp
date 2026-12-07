@@ -143,6 +143,7 @@ struct RankState {
     uint64_t hc_va = 0, pe_va = 0;
     uint64_t bar = 0, bar_bytes = 0;  // grid barrier slots (kBarrierSlotBytes each), zeroed on sequence reset
     uint32_t bar_sense = 0;           // alternating barrier sense (1 <-> 2) avoids per-token bar zeroing upload
+    bool bar_primed = false;          // the arena sense was zeroed once; later resets must NOT re-zero it (see reset_sequence)
     bool has_device_argmax = false;   // true when head launch runs ReduceArgmax into IoBlock::next
     bool head_sharded = false;        // true when output.weight is row-sharded across TP ranks
     uint64_t head_row0 = 0;           // global vocab row offset of this rank's LM-head shard

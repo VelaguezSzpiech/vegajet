@@ -1338,6 +1338,10 @@ bool Device::load_hsaco_dir(const std::string& hsaco_dir, std::string* err) {
         "vj_spec_flash.hsaco",
         "vj_spec_gdn.hsaco",
         "vj_gdn_treewy.hsaco",
+        // Eq3 low-rank differential GDN tree (ops/kernels/vj_vm_spec_ops.hip): tree conv pre-pass + frozen-root
+        // verify + deferred commit. Loaded only when the build produced it; the VM resolves the three kernels but
+        // launches them only under VEGAJET_EQ3_GDN=1.
+        "vj_vm_spec_ops.hsaco",
         "vj_gdn_wire_pack.hsaco",
         "vj_dflash2.hsaco",
         "vj_ornith_super.hsaco",
@@ -1458,6 +1462,7 @@ bool Device::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
 
     struct MsgPackKernelMeta {
         uint32_t vgpr_count = 0, sgpr_count = 0, group_seg = 0, priv_seg = 0, wavefront = 64, max_wg = 256;
+        uint32_t vgpr_spill_count = 0, sgpr_spill_count = 0;
         bool valid = false;
     };
     std::unordered_map<std::string, MsgPackKernelMeta> mp_meta;
@@ -1577,6 +1582,8 @@ bool Device::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
                                     else if (fk == ".private_segment_fixed_size" && r.read_uint(uv)) { km.priv_seg = static_cast<uint32_t>(uv); }
                                     else if (fk == ".wavefront_size" && r.read_uint(uv)) { km.wavefront = static_cast<uint32_t>(uv); }
                                     else if (fk == ".max_flat_workgroup_size" && r.read_uint(uv)) { km.max_wg = static_cast<uint32_t>(uv); }
+                                    else if (fk == ".vgpr_spill_count" && r.read_uint(uv)) { km.vgpr_spill_count = static_cast<uint32_t>(uv); }
+                                    else if (fk == ".sgpr_spill_count" && r.read_uint(uv)) { km.sgpr_spill_count = static_cast<uint32_t>(uv); }
                                     else { r.skip(); }
                                 }
                                 if (kname.empty() && ksym.size() > 3 && ksym.compare(ksym.size() - 3, 3, ".kd") == 0) {
@@ -1631,11 +1638,14 @@ bool Device::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
             if (km.sgpr_count > 0u) lk.sgpr_count = km.sgpr_count;
             lk.group_segment_fixed_size   = km.group_seg;
             lk.private_segment_fixed_size = std::max(lk.private_segment_fixed_size, km.priv_seg);
+            lk.vgpr_spill_count = km.vgpr_spill_count;
+            lk.sgpr_spill_count = km.sgpr_spill_count;
             if (km.wavefront > 0u) lk.wavefront_size = km.wavefront;
             if (km.max_wg > 0u) lk.max_flat_workgroup_size = km.max_wg;
             lk.from_msgpack_note = true;
         }
-        // HARD RUNTIME GATE (same table as the build gate): 0 B spill, VGPR class limit, code < 24576 B.
+        // HARD RUNTIME GATE (same table as the build gate): 0 B spill, 0 SGPR spills, VGPR class limit,
+        // code < 24576 B. VJ_ALLOW_SPILLS waives only the scratch/VGPR-spill counts, never the SGPR one.
         {
             std::string why;
             const auto fs = fn_sizes.find(kname);
@@ -1643,7 +1653,9 @@ bool Device::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
                 ? (why = "kernel '" + kname + "': no function symbol (cannot check code size)", gate::GateResult::Fail)
                 : (lk.vgpr_count == 0u)
                 ? (why = "kernel '" + kname + "': no vgpr_count metadata (cannot check occupancy)", gate::GateResult::Fail)
-                : gate::evaluate(gate::find_entry(kname), kname, lk.vgpr_count, gate::allow_spills() ? 0u : lk.private_segment_fixed_size, fs->second, &why);
+                : gate::evaluate(gate::find_entry(kname), kname, lk.vgpr_count,
+                                 gate::allow_spills() ? 0u : lk.sgpr_spill_count,
+                                 gate::allow_spills() ? 0u : lk.private_segment_fixed_size, fs->second, &why);
             if (gr == gate::GateResult::Fail) {
                 if (err) *err = "FATAL: code-object gate: " + why + " in " + hsaco_path;
                 free_buffer(cbuf);

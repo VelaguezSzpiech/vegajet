@@ -16,19 +16,29 @@ int main() {
     const GateEntry waived{"w", KernelClass::Tiled, 96};
     std::string why;
 
-    VJ_CHECK(evaluate(&stream, "s", 48, 0, 1000, &why) == GateResult::Ok);
-    VJ_CHECK(evaluate(&stream, "s", 49, 0, 1000, &why) == GateResult::Fail);
-    VJ_CHECK(evaluate(&tiled, "t", 64, 0, 24575, &why) == GateResult::Ok);
-    VJ_CHECK(evaluate(&tiled, "t", 65, 0, 1000, &why) == GateResult::Fail);
-    VJ_CHECK(evaluate(&tiled, "t", 20, 0, 24576, &why) == GateResult::Fail);          // code size is strict <
-    VJ_CHECK(evaluate(&tiled, "t", 20, 16, 1000, &why) == GateResult::Fail);          // any spill
-    VJ_CHECK(evaluate(nullptr, "new_kernel", 8, 0, 100, &why) == GateResult::Fail);   // unlisted
+    VJ_CHECK(evaluate(&stream, "s", 48, 0, 0, 1000, &why) == GateResult::Ok);
+    VJ_CHECK(evaluate(&stream, "s", 49, 0, 0, 1000, &why) == GateResult::Fail);
+    VJ_CHECK(evaluate(&tiled, "t", 64, 0, 0, 24575, &why) == GateResult::Ok);
+    VJ_CHECK(evaluate(&tiled, "t", 65, 0, 0, 1000, &why) == GateResult::Fail);
+    VJ_CHECK(evaluate(&tiled, "t", 20, 0, 0, 24576, &why) == GateResult::Fail);          // code size is strict <
+    VJ_CHECK(evaluate(&tiled, "t", 20, 0, 16, 1000, &why) == GateResult::Fail);          // any spill
+    VJ_CHECK(evaluate(nullptr, "new_kernel", 8, 0, 0, 100, &why) == GateResult::Fail);   // unlisted
     VJ_CHECK(why.find("new_kernel") != std::string::npos);
-    VJ_CHECK(evaluate(&waived, "w", 96, 0, 1000, &why) == GateResult::OkWaived);
-    VJ_CHECK(evaluate(&waived, "w", 80, 0, 1000, &why) == GateResult::OkWaived);
-    VJ_CHECK(evaluate(&waived, "w", 97, 0, 1000, &why) == GateResult::Fail);          // ratchet
-    VJ_CHECK(evaluate(&waived, "w", 64, 0, 1000, &why) == GateResult::Fail);          // stale waiver
-    VJ_CHECK(evaluate(&waived, "w", 96, 8, 1000, &why) == GateResult::Fail);          // waiver never covers spill
+    VJ_CHECK(evaluate(&waived, "w", 96, 0, 0, 1000, &why) == GateResult::OkWaived);
+    VJ_CHECK(evaluate(&waived, "w", 80, 0, 0, 1000, &why) == GateResult::OkWaived);
+    VJ_CHECK(evaluate(&waived, "w", 97, 0, 0, 1000, &why) == GateResult::Fail);          // ratchet
+    VJ_CHECK(evaluate(&waived, "w", 64, 0, 0, 1000, &why) == GateResult::Fail);          // stale waiver
+    VJ_CHECK(evaluate(&waived, "w", 96, 0, 8, 1000, &why) == GateResult::Fail);          // waiver never covers spill
+    // SGPR spilling is gated exactly like VGPR spilling: with a 0 B private segment gfx9 spills SGPRs into VGPR
+    // lanes, so a spilling kernel consumes the lanes its occupancy is computed from.
+    VJ_CHECK(evaluate(&tiled, "t", 20, 1, 0, 1000, &why) == GateResult::Fail);            // any SGPR spill
+    VJ_CHECK(why.find("sgpr_spill_count") != std::string::npos);
+    VJ_CHECK(evaluate(&tiled, "t", 20, 0, 0, 1000, &why) == GateResult::Ok);              // and 0 is fine
+    // The one named exemption (a frozen parity oracle) still passes, and only by name.
+    VJ_CHECK(lane_sgpr_spill_waived("ornith_vocab_argmax_q4a8_batch16_kernel"));
+    VJ_CHECK(!lane_sgpr_spill_waived("vj_vm_attn_block"));
+    VJ_CHECK(evaluate(&tiled, "ornith_vocab_argmax_q4a8_batch16_kernel", 20, 100, 0, 1000, &why) == GateResult::Ok);
+    VJ_CHECK(evaluate(&tiled, "some_other_kernel", 20, 100, 0, 1000, &why) == GateResult::Fail);
 
     // The compiled-in manifest is well formed: unique names, waivers above their class limit.
     std::set<std::string> seen;

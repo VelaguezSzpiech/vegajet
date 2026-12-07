@@ -42,7 +42,11 @@ enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheB
                  // Phase C: canonical block-32 (int8[32], fp16 d, fp16 s) Q8_1 activation ABI.
                  CanonicalQ8_1=1u<<21,
                  // M3: Fuse HcActScale(silu(x/hc)) + Q8 quant directly into GemvQ8Dp4a LDS prologue (cols <= 512).
-                 FuseHcActScaleInput=1u<<22 };
+                 FuseHcActScaleInput=1u<<22,
+                 // GdnDelta only: ptr1 (unused by the straight-line GDN path) points to a VjVmTreeDesc, which carries
+                 // the batch width, the Split-K parts and the differential-tree commit state. Clear keeps the
+                 // single-token M == 1 path byte-for-byte as it is today.
+                 TreeBatch=1u<<23 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
 // Phase C batch-ready launch ABI: M >= 1 (0 treated as 1), SSA scratch sized for kMaxBatchTokens = 8.
 constexpr uint32_t kMaxBatchTokens = 8u;
@@ -299,6 +303,45 @@ static_assert(offsetof(ArgmaxDesc,rows)==80 && offsetof(ArgmaxDesc,row_offset)==
               offsetof(ArgmaxDesc,epoch)==96,"ArgmaxDesc field offsets");
 static_assert(std::is_standard_layout<ArgmaxDesc>::value && std::is_trivially_copyable<ArgmaxDesc>::value,
               "ArgmaxDesc must be standard layout & trivially copyable");
+
+// ---- batch / Split-K / differential-tree extension (Flag::TreeBatch) -----------------------------------------------
+//
+// GdnDelta reads this at the op's ptr1, a slot the straight-line GDN path has never used (it reads ptr0 -> GdnDesc
+// only), so every existing descriptor keeps its exact size and field offsets and an M == 1 launch is byte-identical
+// to today's. Nothing here is model specific: all seven fields are filled from the launch geometry by the binder.
+//
+// The GDN tree verify is bounded by kMaxTreeTokens rather than kMaxBatchTokens on purpose: the VM GEMM/GEMV kernels
+// hold the verify batch in register arrays sized for 8 tokens, so widening kMaxBatchTokens would drop tokens 8..15
+// silently. The tree kernels (ops/kernels/vj_vm_spec_ops.hip) build their own M <= 16 arrays, hence their own bound.
+constexpr uint32_t kMaxTreeTokens = 16u;
+
+// tree_pa: int32_t pa[M], pa[m] in [0, m-1] (0 = root), a topological parent in DFS pre-order.
+// gdn_tape: the FP32 commit tape, one record per node: (k, v, u_tilde, alpha, beta, ell). It is FP32 and must never
+//   be narrowed to FP16: Mode B replays it to reproduce the chain at 0 ULP, and a narrowed tape breaks rollback.
+// Modes: 0 = Mode B (chronological register replay over the accepted path, bit-exact chain), 1 = Mode A (single-pass
+//   low-rank differential commit). commit_node_a == 0 is a 0-byte no-op (nothing accepted, no state written).
+struct alignas(8) VjVmTreeDesc {
+    uint64_t tree_pa_ptr;        // const int32_t pa[M]; 0 when commit_node_a == 0 (no path to re-enter)
+    uint64_t gdn_tape_ptr;       // FP32 commit tape base; 0 outside Mode B
+    uint32_t batch_tokens;       // M in [1, kMaxTreeTokens]; must equal VjVmLaunchDesc::batch_tokens
+    uint32_t split_k_parts;      // S_K in [1, 8]; 1 = standard row-parallel (no Split-K), the default
+    uint32_t row_global_offset;  // v_r^lo: this rank's first output row, for the Tropical Argmax tie-break/head offset
+    uint32_t commit_node_a;      // accepted node a in [0, M]; 0 = reject everything, write nothing
+    uint32_t commit_mode;        // 0 = Mode B (bit-exact chain replay), 1 = Mode A (differential tree commit)
+    uint32_t reserved;           // 0; keeps the struct 8-byte clean for a future widening
+};
+static_assert(sizeof(VjVmTreeDesc)==40 && alignof(VjVmTreeDesc)==8,"GDN tree descriptor ABI");
+static_assert(offsetof(VjVmTreeDesc,batch_tokens)==16 && offsetof(VjVmTreeDesc,split_k_parts)==20 &&
+              offsetof(VjVmTreeDesc,row_global_offset)==24 && offsetof(VjVmTreeDesc,commit_node_a)==28 &&
+              offsetof(VjVmTreeDesc,commit_mode)==32,"GDN tree descriptor field offsets");
+static_assert(std::is_standard_layout<VjVmTreeDesc>::value && std::is_trivially_copyable<VjVmTreeDesc>::value,
+              "GDN tree descriptor must be standard layout & trivially copyable");
+// A tree batch that the engine cannot legally describe is a descriptor bug, not a slow path: M == 0 would mean an
+// empty verify and S_K == 0 or > 8 a Split-K the reduction tree does not have.
+constexpr bool tree_desc_ok(const VjVmTreeDesc& t) {
+    return t.batch_tokens >= 1u && t.batch_tokens <= kMaxTreeTokens && t.split_k_parts <= 8u &&
+           t.commit_node_a <= t.batch_tokens && t.commit_mode <= 1u;
+}
 } // namespace vegajet::vm
 
 // RmsF32: rows vectors of cols FP32. ptr0=input, ptr1=norm[cols], ptr2=output.

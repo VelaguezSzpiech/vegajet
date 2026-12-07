@@ -2,10 +2,12 @@
 #include "core/tp3_plan.hpp"
 
 #include "core/hw_profile.hpp"
+#include "core/tp_shares.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <numeric>
 
 namespace vegajet::tp3 {
 
@@ -33,13 +35,99 @@ std::vector<shard::Range> split_rows_unit(uint64_t rows, const std::vector<doubl
     return r;
 }
 
+// b=32 quant block of every native target format. core/vm_engine.cpp slices a repacked down projection at 32 and
+// only follows a coarser disk block for a bit-exact VJ_IQ_PACKED projection, so 32 is the block floor here;
+// Tp3Config carries no disk type to refine it with.
+constexpr uint32_t kQuantBlock = 32;
+
+// One tensor's row split plus the facts the plan has to report about it.
+struct RowSplit {
+    std::vector<shard::Range> ranges;
+    uint64_t quantum = 1;  // every range but the clamped final one is a whole multiple of this
+    uint64_t unit = 1;     // the requested row unit the quantum was derived from
+    bool fine = false;     // the requested unit is finer than the quant block (reported, never coarsened)
+    std::string note;      // non-empty: the quantum could not be honoured, and this is why
+};
+
+// shard::minimax_rows at whole-quantum boundaries: the quantum is the row unit widened to the quant block, so it is
+// the row unit itself for every whole-block unit (32, 64, 128 ...) and coarser only for a unit the block does not
+// divide. The leftover rows go to the rank that keeps the slowest rank's load lowest -- that rank sets the layer
+// time, which is why this is minimax and not largest remainder.
+RowSplit rows_at_quantum(uint64_t rows, const std::vector<double>& bw, uint32_t row_unit) {
+    RowSplit s;
+    s.unit = std::max<uint32_t>(1, row_unit);
+    s.quantum = s.unit >= kQuantBlock ? std::lcm(s.unit, static_cast<uint64_t>(kQuantBlock)) : s.unit;
+    s.fine = s.unit < kQuantBlock;
+    s.ranges = shard::minimax_rows(rows, s.quantum, bw);
+    size_t workers = 0;
+    for (double w : bw) workers += w > 0.0 ? 1u : 0u;
+    const uint64_t tiles = rows / s.quantum + (rows % s.quantum ? 1 : 0);
+    // Fewer whole quanta than ranks with work: minimax would leave a card idle, so fall back to the old split at the
+    // finer row unit and report that the coarser quantum was not reachable instead of idling a rank.
+    if (s.quantum > s.unit && tiles < workers) {
+        s.note = std::to_string(tiles) + " whole " + std::to_string(s.quantum) + "-row quanta cannot cover " +
+                 std::to_string(workers) + " ranks; fell back to the " + std::to_string(s.unit) + "-row unit";
+        s.quantum = s.unit;
+        s.ranges = split_rows_unit(rows, bw, row_unit);
+    }
+    // QUANTUM-ALIGNMENT LAW: a boundary that is not a whole quantum would hand a rank a partial row unit, and the
+    // down projection's matching K slice with it. Never emit one: drop to the old split at the row unit, which every
+    // boundary is a multiple of by construction, and let the check say the coarser quantum was refused.
+    for (const auto& r : s.ranges) {
+        if (r.end == rows || r.size() % s.quantum == 0) continue;
+        s.note = "range [" + std::to_string(r.begin) + ", " + std::to_string(r.end) + ") is not a whole " +
+                 std::to_string(s.quantum) + "-row quantum; refused, fell back to the " + std::to_string(s.unit) +
+                 "-row unit";
+        s.quantum = s.unit;
+        s.ranges = split_rows_unit(rows, bw, row_unit);
+        break;
+    }
+    return s;
+}
+
+std::string sizes_of(const std::vector<shard::Range>& r) {
+    std::string s;
+    for (size_t i = 0; i < r.size(); ++i) s += (i ? " / " : "") + std::to_string(r[i].size());
+    return s;
+}
+
+std::string q_heads_of(const shard::AttnShardPlan& p) {
+    std::vector<shard::Range> r;
+    r.reserve(p.gpus.size());
+    for (const auto& g : p.gpus) r.push_back(g.q_heads);
+    return sizes_of(r);
+}
+
+std::string k_groups_of(const std::vector<shard::GdnShard>& g) {
+    std::vector<shard::Range> r;
+    r.reserve(g.size());
+    for (const auto& s : g) r.push_back(s.k_groups);
+    return sizes_of(r);
+}
+
+// A row split is a check of its own so that the quantum it honours, the per-rank sizes and any reason it could not
+// honour it are reported instead of being buried in the byte totals.
+Check rows_check(const std::string& name, const char* what, uint64_t rows, const RowSplit& s) {
+    Check c{name, s.note.empty(), std::string(what) + " " + std::to_string(rows) + " rows -> " + sizes_of(s.ranges) +
+                                      " at a " + std::to_string(s.quantum) + "-row quantum"};
+    if (s.fine)
+        c.detail += " (row unit " + std::to_string(s.unit) + " is finer than the " + std::to_string(kQuantBlock) +
+                    "-element quant block: the gate/up rows stay whole, the matching down-projection K slice is not)";
+    if (!s.note.empty()) c.detail += "; " + s.note;
+    return c;
+}
+
 // One entry per rank in `bw`: the shard geometry that rank owns and the resident weight bytes it costs. TP=3 (the
 // detailed planner) and the N-generic placement layer share this accounting, so a DP replica and a TP rank can
 // never disagree about what the model costs. The token embedding stays on the host and is not counted.
+// `split_checks` receives the quantum / size report of every discrete split (null: the caller has no split to
+// report, e.g. a DP replica holding the whole model).
 void fill_gpu_weights(const ops::ModelDesc& m, const std::vector<double>& bw, double bits_dense, double bits_expert,
-                      double bits_head, uint32_t row_unit, std::vector<GpuPlan>* out) {
+                      double bits_head, uint32_t row_unit, std::vector<GpuPlan>* out,
+                      std::vector<Check>* split_checks) {
     const double d = m.d_model;
-    const auto attn = shard::plan_attention(m.attn.n_q_heads, m.attn.n_kv_heads, bw);
+    const auto attn = shard::plan_attention(m.attn.n_q_heads, m.attn.n_kv_heads, bw, false,
+                                            shard::OrnithPolicy::Auto, shard::Alloc::Minimax);
     const uint32_t L = m.n_layers();
     uint32_t n_gqa = 0, n_gdn = 0, n_dense = 0, n_moe = 0;
     for (uint32_t l = 0; l < L; ++l) {
@@ -47,13 +135,26 @@ void fill_gpu_weights(const ops::ModelDesc& m, const std::vector<double>& bw, do
         (m.ffn[l] == ops::FfnKind::Moe ? n_moe : n_dense)++;
     }
     std::vector<shard::GdnShard> gdn;
-    if (n_gdn) gdn = shard::plan_gdn(m.gdn.n_k_groups, m.gdn.n_v_heads, bw);
-    const auto ffn = split_rows_unit(m.dense_ff, bw, row_unit);
-    const auto erows = split_rows_unit(m.moe.expert_ff, bw, row_unit);
-    const auto srows = split_rows_unit(m.moe.shared_ff, bw, row_unit);
-    const auto whole = shard::split_experts(m.moe.n_experts, bw);
-    const auto vocab = split_rows_unit(m.vocab, bw, row_unit);
+    if (n_gdn) gdn = shard::plan_gdn(m.gdn.n_k_groups, m.gdn.n_v_heads, bw, shard::Alloc::Minimax);
+    const RowSplit ffn = rows_at_quantum(m.dense_ff, bw, row_unit);
+    const RowSplit erows = rows_at_quantum(m.moe.expert_ff, bw, row_unit);
+    const RowSplit srows = rows_at_quantum(m.moe.shared_ff, bw, row_unit);
+    const RowSplit vocab = rows_at_quantum(m.vocab, bw, row_unit);
+    // Whole experts are the unit (one expert per quantum), apportioned by the same minimax rule as everything else.
+    const auto whole = shard::minimax_rows(m.moe.n_experts, 1, bw);
     const double bd = bits_dense / 8, be = bits_expert / 8, bh = bits_head / 8;
+
+    if (split_checks) {
+        if (n_dense && m.dense_ff)
+            split_checks->push_back(rows_check("split.ffn_rows", "dense FF rows:", m.dense_ff, ffn));
+        if (n_moe) split_checks->push_back(rows_check("split.expert_rows", "expert FF rows:", m.moe.expert_ff, erows));
+        if (n_moe && m.moe.shared_ff)
+            split_checks->push_back(rows_check("split.shared_rows", "shared expert rows:", m.moe.shared_ff, srows));
+        if (m.vocab) split_checks->push_back(rows_check("split.vocab_rows", "vocab rows:", m.vocab, vocab));
+        std::string detail = "q heads " + q_heads_of(attn) + " at a 1-head quantum";
+        if (n_gdn) detail += ", gdn K groups " + k_groups_of(gdn) + " at a 1-group quantum";
+        split_checks->push_back(Check{"split.heads", true, detail});
+    }
 
     out->assign(bw.size(), GpuPlan{});
     for (size_t g = 0; g < bw.size(); ++g) {
@@ -69,21 +170,22 @@ void fill_gpu_weights(const ops::ModelDesc& m, const std::vector<double>& bw, do
             const double qkv = d * (2.0 * nk * m.gdn.head_k_dim + nv * m.gdn.head_v_dim);
             bytes += n_gdn * (qkv + 2.0 * d * nv * m.gdn.head_v_dim + 2.0 * d * nv) * bd;  // qkv, z + out, a/b
         }
-        gp.ffn_rows = ffn[g];
-        bytes += n_dense * 3.0 * d * double(ffn[g].size()) * bd;
+        gp.ffn_rows = ffn.ranges[g];
+        bytes += n_dense * 3.0 * d * double(ffn.ranges[g].size()) * bd;
         if (n_moe) {
             if (m.moe.shard == ops::ExpertShard::WholeExperts) {
                 gp.experts = whole[g];
                 bytes += n_moe * double(whole[g].size()) * 3.0 * d * m.moe.expert_ff * be;
             } else {
-                gp.expert_rows = erows[g];
+                gp.expert_rows = erows.ranges[g];
                 gp.experts = {0, m.moe.n_experts};
-                bytes += n_moe * double(m.moe.n_experts) * 3.0 * d * double(erows[g].size()) * be;
+                bytes += n_moe * double(m.moe.n_experts) * 3.0 * d * double(erows.ranges[g].size()) * be;
             }
-            bytes += n_moe * (3.0 * d * double(srows[g].size()) + d * m.moe.n_experts) * bd;  // shared expert, router
+            // shared expert, router
+            bytes += n_moe * (3.0 * d * double(srows.ranges[g].size()) + d * m.moe.n_experts) * bd;
         }
-        gp.vocab_rows = vocab[g];
-        bytes += double(vocab[g].size()) * d * bh;
+        gp.vocab_rows = vocab.ranges[g];
+        bytes += double(vocab.ranges[g].size()) * d * bh;
         gp.weight_bytes = bytes;
     }
 }
@@ -175,6 +277,49 @@ bool load_power_caps_from_profile(Tp3Config* cfg, std::string* err, const std::s
     return true;
 }
 
+bool load_shares_from_profile(Tp3Config* cfg, std::string* err, const std::string& path) {
+    if (!cfg) {
+        if (err) *err = "null config";
+        return false;
+    }
+    const std::string forced = path.empty() ? hw::forced_profile_path() : path;
+    const std::string file = forced.empty() ? hw::default_path() : forced;
+    hw::Profile prof;
+    std::string why;
+    if (!hw::load(file, prof, &why)) {
+        if (err) *err = "no usable hw profile at " + file + ": " + why;
+        return false;
+    }
+    // Shares are a claim about the three cards being planned, so the profile has to describe exactly those; and they
+    // are taken by hw::Profile index, never by array position (same rule as the caps above), because the bandwidth
+    // measurement belongs to a card and not to a slot in the file.
+    if (prof.gpus.size() != kGpus) {
+        if (err)
+            *err = "hw profile at " + file + " describes " + std::to_string(prof.gpus.size()) +
+                   " GPUs; a TP=" + std::to_string(kGpus) + " config needs exactly " + std::to_string(kGpus);
+        return false;
+    }
+    std::vector<uint32_t> cards(kGpus);
+    for (uint32_t g = 0; g < kGpus; ++g) {
+        if (!prof.find(g)) {
+            if (err) *err = "hw profile at " + file + " has no entry with index " + std::to_string(g);
+            return false;
+        }
+        cards[g] = g;
+    }
+    std::string bw_why;
+    const std::vector<double> w = tpshare::bandwidth_weights(prof, cards, &bw_why);
+    if (w.size() != kGpus || !bw_why.empty()) {
+        if (err) *err = "no usable per-card bandwidth in the hw profile at " + file + ": " + bw_why;
+        return false;
+    }
+    Tp3Config tmp = *cfg;
+    for (uint32_t g = 0; g < kGpus; ++g) tmp.share[g] = w[g];
+    *cfg = tmp;
+    if (err) err->clear();
+    return true;
+}
+
 std::string Plan::summary() const {
     std::string s;
     for (uint32_t g = 0; g < kGpus; ++g) {
@@ -205,7 +350,8 @@ Plan plan_tp3(const ops::ModelDesc& m, const Tp3Config& cfg) {
     if (!shares_ok || !model_ok) return p;
 
     std::vector<GpuPlan> geo;
-    fill_gpu_weights(m, weights(cfg), cfg.bits_dense, cfg.bits_expert, cfg.bits_head, cfg.row_unit, &geo);
+    fill_gpu_weights(m, weights(cfg), cfg.bits_dense, cfg.bits_expert, cfg.bits_head, cfg.row_unit, &geo,
+                     &p.checks);
     for (uint32_t g = 0; g < kGpus; ++g) {
         p.gpu[g] = geo[g];
         p.total_weight_bytes += geo[g].weight_bytes;
@@ -399,7 +545,8 @@ PlacementPlan plan_placement(const ops::ModelDesc& m, const PlacementRequest& re
         for (uint32_t g = 0; g < n; ++g) detail += (g ? " / " : "") + fmt("%.3f", shares[g]);
         p.checks.push_back({"shares", true, detail + " (from measured per-card bandwidth)"});
         std::vector<GpuPlan> geo;
-        fill_gpu_weights(m, shares, req.bits_dense, req.bits_expert, req.bits_head, req.row_unit, &geo);
+        fill_gpu_weights(m, shares, req.bits_dense, req.bits_expert, req.bits_head, req.row_unit, &geo,
+                         &p.checks);
         p.gpu.assign(n, PlacementGpuPlan{});
         double total = 0.0;
         for (uint32_t g = 0; g < n; ++g) total += geo[g].weight_bytes;
@@ -449,7 +596,8 @@ PlacementPlan plan_placement(const ops::ModelDesc& m, const PlacementRequest& re
             return a < b;
         });
         std::vector<GpuPlan> whole;
-        fill_gpu_weights(m, {1.0}, req.bits_dense, req.bits_expert, req.bits_head, req.row_unit, &whole);
+        // A DP replica holds every weight, so there is no split to report.
+        fill_gpu_weights(m, {1.0}, req.bits_dense, req.bits_expert, req.bits_head, req.row_unit, &whole, nullptr);
         const double replica_bytes =
             req.model_weight_bytes ? double(req.model_weight_bytes) : (whole.empty() ? 0.0 : whole[0].weight_bytes);
         p.unique_weight_bytes = replica_bytes;

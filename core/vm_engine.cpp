@@ -3422,7 +3422,16 @@ bool VmEngine::ple_step(Replica& r, uint32_t pos, std::string* why) {
 bool VmEngine::reset_sequence(Replica& r, std::string* why) {
     r.history.clear();
     for (size_t t = 0; t < r.ranks.size(); ++t) {
-        r.st[t].bar_sense = 0;
+        // The kernels wait on an EXACT sense match (vj_vm_straight.hip:99 `ld_u32_glc(&bar[16]) == sense`), so
+        // putting the sense back to 0 at every reset makes each run's first barrier expect 1 -- precisely what the
+        // previous run leaves behind whenever it used the slot an odd number of times. If the zero-upload of the bar
+        // region then loses the race with the next dispatch, waiters are released before the other workgroups arrive
+        // and consume half-written scratch silently (io.status stays 0, so nothing reports it). Keep the sequence
+        // alternating across resets instead; it is primed once, when the arena is first zeroed.
+        if (!r.st[t].bar_primed) {
+            r.st[t].bar_sense = 0;
+            r.st[t].bar_primed = true;
+        }
         for (const auto& [va, bytes] : r.st[t].seq_regions) {
             const std::vector<uint8_t> zero(bytes, 0);
             if (!be_->upload(r.ranks[t], va, zero.data(), zero.size(), why)) return false;

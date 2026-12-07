@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // gfx906 code-object gates shared by the build (tools/hsaco_gate_main.cpp) and the KFD loader:
-//   private_segment_fixed_size == 0, vgpr_count <= 48 (stream) / 64 (tiled), kernel code < 24576 B.
+//   private_segment_fixed_size == 0, vgpr_spill_count == 0, sgpr_spill_count == 0,
+//   vgpr_count <= 48 (stream) / 64 (tiled), kernel code < 24576 B.
+// SGPR spilling is gated as hard as VGPR spilling: with a 0 B private segment gfx9 spills SGPRs into VGPR lanes
+// (v_writelane/v_readlane), which steals the same lanes the occupancy budget is computed from, so a spilling kernel
+// is not a kernel that fits. One frozen-oracle kernel carries a named, printed exemption -- see
+// lane_sgpr_spill_waived().
 // The per-kernel table is generated at configure time from ops/kernels/hsaco_gates.txt.
 #pragma once
 
@@ -31,7 +36,14 @@ inline uint32_t class_limit(KernelClass k) { return k == KernelClass::Stream ? k
 // Pure decision. `entry` == nullptr means the kernel is not in the manifest. `why` gets a one-line reason
 // for Fail and for OkWaived.
 GateResult evaluate(const GateEntry* entry, const std::string& kernel, uint32_t vgpr_count,
-                    uint32_t private_segment_fixed_size, uint64_t code_bytes, std::string* why);
+                    uint32_t sgpr_spill_count, uint32_t private_segment_fixed_size, uint64_t code_bytes,
+                    std::string* why);
+
+// The single named exemption from the sgpr_spill_count == 0 gate, shared by the build gate and the loader preflight
+// so there is exactly one list. ornith_vocab_argmax_q4a8_batch16_kernel is a frozen parity oracle (v0.1.2 129/129)
+// that TheRock 7.12 compiles to 100 SGPR lanes; rewriting it would put that result at risk, so the exemption is
+// printed on every gated build instead of being silent. Any other spilling kernel fails.
+bool lane_sgpr_spill_waived(const std::string& kernel);
 
 // Compiled-in manifest.
 const std::vector<GateEntry>& manifest();
@@ -47,7 +59,7 @@ std::unordered_map<std::string, uint64_t> elf_function_sizes(const uint8_t* data
 
 struct FileGateReport {
     bool ok = false;
-    uint32_t kernels = 0, waived = 0, max_vgpr = 0;
+    uint32_t kernels = 0, waived = 0, max_vgpr = 0, max_sgpr_spills = 0;
     uint64_t max_code_bytes = 0;
     std::vector<std::string> failures;
     std::vector<std::string> waivers;

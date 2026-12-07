@@ -226,6 +226,10 @@ struct LoadedKernel {
     uint32_t kernarg_size = 0;
     uint32_t vgpr_count = 0;
     uint32_t sgpr_count = 0;
+    // .vgpr_spill_count / .sgpr_spill_count from amdhsa.kernels. Both are gated to 0 at load: with a 0 B private
+    // segment gfx9 spills SGPRs into VGPR lanes, so a spilling kernel consumes the lanes its occupancy needs.
+    uint32_t vgpr_spill_count = 0;
+    uint32_t sgpr_spill_count = 0;
     uint32_t wavefront_size = 64;
     uint32_t max_flat_workgroup_size = 256;
     uint32_t resident_waves_per_simd = 4;

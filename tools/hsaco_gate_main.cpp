@@ -11,8 +11,8 @@ int main(int argc, char** argv) {
         const auto rep = vegajet::gate::check_code_object_file(argv[i]);
         for (const auto& w : rep.waivers) std::printf("WARNING: hsaco gate waiver: %s\n", w.c_str());
         for (const auto& e : rep.failures) std::fprintf(stderr, "FATAL: hsaco gate: %s [%s]\n", e.c_str(), argv[i]);
-        std::printf("hsaco gate %s: %s | %u kernels, %u waived, max vgpr_count=%u, max code=%llu B, 0 B spill\n",
-                    rep.ok ? "PASS" : "FAIL", argv[i], rep.kernels, rep.waived, rep.max_vgpr,
+        std::printf("hsaco gate %s: %s | %u kernels, %u waived, max vgpr_count=%u, max sgpr_spills=%u, max code=%llu B, 0 B spill\n",
+                    rep.ok ? "PASS" : "FAIL", argv[i], rep.kernels, rep.waived, rep.max_vgpr, rep.max_sgpr_spills,
                     static_cast<unsigned long long>(rep.max_code_bytes));
         if (!rep.ok) rc = 1;
     }

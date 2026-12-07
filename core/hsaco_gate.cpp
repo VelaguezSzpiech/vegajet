@@ -63,18 +63,21 @@ bool validate_load_no_spill(const uint8_t* data, size_t size, std::string* why) 
     // enforces. Only kernels listed here get it; any scratch or VGPR spill on them is still refused.
     // ornith_vocab_argmax_q4a8_batch16_kernel: frozen-oracle Q4 verify argmax (vj_w75_vocab_q4a8.hip), 100 SGPR /
     // 57 VGPR / 0 B private under TheRock 7.12; the same code object produced the v0.1.2 129/129 parity results.
-    static const char* const kLaneSgprSpillWaived[] = {"ornith_vocab_argmax_q4a8_batch16_kernel"};
     for (auto& k : co.kernels) {
         if (!k.sgpr_spill_count || k.private_segment_fixed_size || k.vgpr_spill_count) continue;
-        for (const char* name : kLaneSgprSpillWaived)
-            if (k.name == name) { k.sgpr_spill_count = 0; break; }
+        if (lane_sgpr_spill_waived(k.name)) k.sgpr_spill_count = 0;
     }
     if (planner::validate_no_scratch(co, why)) return true;
     return allow_spills();
 }
 
+bool lane_sgpr_spill_waived(const std::string& kernel) {
+    return kernel == "ornith_vocab_argmax_q4a8_batch16_kernel";
+}
+
 GateResult evaluate(const GateEntry* entry, const std::string& kernel, uint32_t vgpr_count,
-                    uint32_t private_segment_fixed_size, uint64_t code_bytes, std::string* why) {
+                    uint32_t sgpr_spill_count, uint32_t private_segment_fixed_size, uint64_t code_bytes,
+                    std::string* why) {
     auto fail = [&](const std::string& msg) {
         if (why) *why = "kernel '" + kernel + "': " + msg;
         return GateResult::Fail;
@@ -82,6 +85,9 @@ GateResult evaluate(const GateEntry* entry, const std::string& kernel, uint32_t 
     if (!entry) return fail("not listed in ops/kernels/hsaco_gates.txt (classify it as stream or tiled)");
     if (private_segment_fixed_size != 0u)
         return fail("private_segment_fixed_size=" + std::to_string(private_segment_fixed_size) + " B (must be 0 B)");
+    if (sgpr_spill_count != 0u && !lane_sgpr_spill_waived(kernel))
+        return fail("sgpr_spill_count=" + std::to_string(sgpr_spill_count) +
+                    " (must be 0: an SGPR spilling kernel is spilling into VGPR lanes and does not fit)");
     if (code_bytes >= kMaxCodeBytes)
         return fail("code size " + std::to_string(code_bytes) + " B (must be < " + std::to_string(kMaxCodeBytes) + " B)");
     const uint32_t limit = class_limit(entry->klass);
@@ -154,8 +160,10 @@ FileGateReport check_code_object_file(const std::string& path) {
         if (it == sizes.end()) { rep.failures.push_back("kernel '" + k.name + "': no function symbol (cannot check code size)"); continue; }
         rep.max_vgpr = std::max(rep.max_vgpr, k.vgpr_count);
         rep.max_code_bytes = std::max<uint64_t>(rep.max_code_bytes, it->second);
+        rep.max_sgpr_spills = std::max<uint32_t>(rep.max_sgpr_spills, k.sgpr_spill_count);
         std::string why;
-        const GateResult r = evaluate(find_entry(k.name), k.name, k.vgpr_count, k.private_segment_fixed_size, it->second, &why);
+        const GateResult r = evaluate(find_entry(k.name), k.name, k.vgpr_count, k.sgpr_spill_count,
+                                      k.private_segment_fixed_size, it->second, &why);
         if (r == GateResult::Fail) rep.failures.push_back(why);
         else if (r == GateResult::OkWaived) { ++rep.waived; rep.waivers.push_back(why); }
     }

@@ -4,9 +4,17 @@
 // all-reduce schedule (direct all-to-all or ring) with a cost model and an exact CPU simulation.
 //
 // Sharding reuses core/sharder (HEAD): attention by query heads with GQA KV replication (sequence sharding for a
-// single latent KV), gated-delta-net by K groups, FFN / split-FF experts by 32-row units, whole experts by count,
-// LM head by vocab rows. The plan reports per-GPU weight bytes and how far the realized split is from the target
-// (head granularity makes attention coarse; FFN rows are fine-grained).
+// single latent KV), gated-delta-net by K groups, FFN / split-FF experts by row units, whole experts by count,
+// LM head by vocab rows. Every one of those discrete splits is apportioned by shard::minimax_tiles (through
+// shard::minimax_rows for rows and shard::Alloc::Minimax for heads and K groups), not by largest remainder: the
+// leftover rows / heads have to go to the rank that keeps the *slowest* rank's share lowest, since that rank sets
+// the layer time. The plan reports per-GPU weight bytes, how far the realized split is from the target (head
+// granularity makes attention coarse; FFN rows are fine-grained), and the quantum every row boundary is a multiple
+// of (Tp3Config::row_unit), so a split that cannot honour it is reported instead of silently truncated.
+//
+// The shares are weights: the legacy 31.7 / 34.1 / 34.1 % default, or the measured per-card bandwidth once
+// load_shares_from_profile() has run (core/tp_shares.hpp bandwidth_weights). An absent or invalid profile returns
+// false and leaves the config alone, so a plan without a profile keeps exactly the fixed split.
 //
 // Power: with three cards the per-GPU cap ceiling is 150 W (the rule release/contrib/hardware/set_power_cap.sh
 // enforces: 200 W for <= 2 GPUs, 150 W for 3+), floor 50 W, and optionally caps + host draw <= PSU budget.
@@ -71,7 +79,7 @@ struct Tp3Config {
     double host_gbs = 10.0;         // host-bounce bandwidth for non-P2P pairs
     bool shared_egress = true;      // a GPU's concurrent sends share its uplink
     double bits_dense = 4.5, bits_expert = 3.0, bits_head = 8.5;
-    uint32_t row_unit = shard::kRowUnit;  // FFN / expert / vocab row granularity (HEAD's split_rows uses 32)
+    uint32_t row_unit = shard::kRowUnit;  // row quantum of the FFN / expert / vocab splits (32 = one b=32 block)
     double balance_tolerance = 0.03;      // max |realized - target| share before the balance check fails
 };
 
@@ -106,6 +114,13 @@ std::vector<Check> check_power(const Tp3Config& cfg);
 // falls back to the conservative 150 W default instead of silently loosening the check.
 // Empty path -> VEGAJET_HW_PROFILE, else hw::default_path().
 bool load_power_caps_from_profile(Tp3Config* cfg, std::string* err = nullptr, const std::string& path = {});
+
+// Adopt the rig's measured per-card bandwidth as the plan's shares: bw_hbm_gbs of the profile's gpu0..gpu{kGpus-1},
+// matched by hw::Profile index and normalised by core/tp_shares.hpp bandwidth_weights. Reading a profile that is
+// absent, unreadable, sized for a different rank count, or missing a usable bandwidth for any of the cards returns
+// false with the reason and leaves cfg untouched, so the caller keeps the fixed default split instead of planning
+// against a guess. Empty path -> VEGAJET_HW_PROFILE, else hw::default_path().
+bool load_shares_from_profile(Tp3Config* cfg, std::string* err = nullptr, const std::string& path = {});
 
 // ---- dynamic placement: N=1, TP=2..4, DP=N
 //

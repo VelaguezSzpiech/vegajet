@@ -66,10 +66,11 @@ target_compile_options(test_spec_discovery PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_spec_discovery COMMAND test_spec_discovery)
 set_tests_properties(test_spec_discovery PROPERTIES TIMEOUT 120)
 
-# The universal VM super-kernels are registered by the top-level CMakeLists as vj_universal_vm (plain -O3, gated).
-# The directive's build of them adds -mllvm -disable-machine-licm; the top-level file is not edited from a lane, so
-# that variant is a second gated object here. Both must pass vj_hsaco_gate (tiled: VGPR <= 64, 0 B spill) and
-# vj_isa_scan (lds_dword == 0).
+# The universal VM super-kernels are registered by the top-level CMakeLists as vj_universal_vm, with the same
+# -mllvm -disable-machine-licm the loader's variant uses: both builds are 0 SGPR spill, because the LICM build spills
+# 10-16 SGPRs into VGPR lanes and vj_hsaco_gate now refuses that. This target keeps the file name vm_engine.cpp
+# opens (vj_universal_vm_nolicm.hsaco); both objects must pass vj_hsaco_gate (tiled: VGPR <= 64, 0 B spill, 0 SGPR
+# spills) and vj_isa_scan (lds_dword == 0).
 if(NOT VEGAJET_CPU_ONLY)
     vj_add_hsaco(vj_universal_vm_nolicm ops/kernels/vj_universal_vm.hip -mllvm -disable-machine-licm)
 endif()
