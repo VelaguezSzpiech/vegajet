@@ -163,14 +163,21 @@ __device__ __forceinline__ void mubuf_gemv_q8_1wg(uint64_t w_va, uint64_t s_va, 
     }
 }
 
-// 4-SGPR MUBUF Q8 GEMV: 8-row/WG streaming (32-elem/iter, 8 v_dot4 per scale/FMA, glc L2-resident x)
+// 4-SGPR MUBUF Q8 GEMV: 8-row/WG streaming (32-elem/iter, 8 v_dot4 per scale/FMA, LDS-cached x when cols<=4096)
 __device__ __forceinline__ void mubuf_gemv_q8_8r(uint64_t w_va, uint64_t s_va, uint64_t x_va, uint64_t xd_va,
                                                  uint64_t y_va, uint32_t rows, uint32_t cols,
-                                                 uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                                 uint32_t wg, uint32_t nwg, uint32_t tid,
+                                                 uint4* s_xq = nullptr, float* s_xd = nullptr) {
     const uint32_t nb = cols >> 5;
     const __amdgpu_buffer_rsrc_t srd_w = make_srd(w_va);
     const __amdgpu_buffer_rsrc_t srd_x = make_srd(x_va);
     const __amdgpu_buffer_rsrc_t srd_xd = make_srd(xd_va);
+    const bool use_lds = (s_xq != nullptr && s_xd != nullptr && cols <= 4096u);
+    if (use_lds) {
+        for (uint32_t t = tid; t < (cols >> 4); t += kThreads) s_xq[t] = mubuf_x4_glc(srd_x, t << 4);
+        for (uint32_t b = tid; b < nb; b += kThreads) s_xd[b] = __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
+        __syncthreads();
+    }
     const auto* wd = reinterpret_cast<const uint16_t*>(s_va);
     auto* y = reinterpret_cast<float*>(y_va);
     const uint32_t sub = tid & 31u, hw = tid >> 5;
@@ -181,9 +188,9 @@ __device__ __forceinline__ void mubuf_gemv_q8_8r(uint64_t w_va, uint64_t s_va, u
         for (uint32_t b = sub; b < nb; b += 32u) {
             const uint4 w0 = mubuf_x4_nt(srd_w, row_off + (b << 5));
             const uint4 w1 = mubuf_x4_nt(srd_w, row_off + (b << 5) + 16u);
-            const uint4 x0 = mubuf_x4_glc(srd_x, b << 5);
-            const uint4 x1 = mubuf_x4_glc(srd_x, (b << 5) + 16u);
-            const float xs = __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
+            const uint4 x0 = use_lds ? s_xq[b * 2u] : mubuf_x4_glc(srd_x, b << 5);
+            const uint4 x1 = use_lds ? s_xq[b * 2u + 1u] : mubuf_x4_glc(srd_x, (b << 5) + 16u);
+            const float xs = use_lds ? s_xd[b] : __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
             int32_t d = dot4(w0.x, x0.x);
             d = dot4(w0.y, x0.y, d);
             d = dot4(w0.z, x0.z, d);
@@ -197,6 +204,7 @@ __device__ __forceinline__ void mubuf_gemv_q8_8r(uint64_t w_va, uint64_t s_va, u
         a = warp32_sum(a);
         if (sub == 0u) y[r] = a;
     }
+    if (use_lds) __syncthreads();
 }
 
 // Fused HC pre-mix stage A: HcNorm + Q8 (and optional fused HcPost update of $hc in registers!)
@@ -426,6 +434,8 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pad*/,
     const uint32_t sense = sense_in & 3u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5, lane = tid & 63u, wave = tid >> 6;
+    __shared__ uint4 s_gemv_xq[256];
+    __shared__ float s_gemv_xd[128];
     asm volatile("buffer_wbinvl1" ::: "memory");  // 1x launch-entry L1D flush only!
 
     // Stage 1 (stage=0: hc_attn_pre) -> GDN -> Stage 3 (stage=1: fused HcPost + hc_ffn_pre)
@@ -450,7 +460,7 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pad*/,
         if (!bar_glc(d->bar_base, 6u, nwg, sense, status)) return;
 
         // Stage 2: GDN (qkvz || ba -> GdnConv -> GdnDelta -> GatedNorm+Q8 -> ssm_out -> [ArTile])
-        mubuf_gemv_q8_8r(d->qkvz_w, d->qkvz_s, d->acq, d->acs, d->qkvz_out, d->qkvz_rows, d->hc_attn.d, wg, nwg, tid);
+        mubuf_gemv_q8_8r(d->qkvz_w, d->qkvz_s, d->acq, d->acs, d->qkvz_out, d->qkvz_rows, d->hc_attn.d, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
         mubuf_gemv_q8_1wg(d->ba_w, d->ba_s, d->acq, d->acs, d->ba_out, d->ba_rows, d->hc_attn.d, wg, nwg, tid);
         if (!bar_glc(d->bar_base, 7u, nwg, sense, status)) return;
 
@@ -529,7 +539,7 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pad*/,
         if (!bar_glc(d->bar_base, 0u, nwg, sense + 4u, status)) return;
 
         // ssm_out GEMV + optional TP ArTile
-        mubuf_gemv_q8_8r(d->out_w, d->out_s, d->oq, d->os, d->mo, d->hc_attn.d, total, wg, nwg, tid);
+        mubuf_gemv_q8_8r(d->out_w, d->out_s, d->oq, d->os, d->mo, d->hc_attn.d, total, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
         if (!bar_glc(d->bar_base, 1u, nwg, sense + 4u, status)) return;
         if (d->ar_desc) {
             const uint32_t ep = (sense_in >> 2) ? ((sense_in >> 2) + d->ar_idx) : 0u;
@@ -546,6 +556,8 @@ extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, uint32_t sense_in, uint32_t* __restrict__ status) {
     const uint32_t sense = sense_in & 3u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
+    __shared__ uint4 s_gemv_xq[256];
+    __shared__ float s_gemv_xd[128];
     asm volatile("buffer_wbinvl1" ::: "memory");
 
     // Stage 1 (stage=0: hc_attn_pre) -> GQA -> Stage 3 (stage=1: fused HcPost + hc_ffn_pre)
@@ -571,7 +583,7 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
         // Stage 2: Q || K || V (use 2-step loop for K/V to keep VGPR <= 64 and 0 B private spill)
         const uint32_t q_dim = d->q_heads * d->head_dim;
         const uint32_t kv_dim = d->kv_heads * d->head_dim;
-        mubuf_gemv_q8_8r(d->q_w, d->q_s, d->acq, d->acs, d->qg_out, d->gated_q ? (2u * q_dim) : q_dim, d->hc_attn.d, wg, nwg, tid);
+        mubuf_gemv_q8_8r(d->q_w, d->q_s, d->acq, d->acs, d->qg_out, d->gated_q ? (2u * q_dim) : q_dim, d->hc_attn.d, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
         for (uint32_t kv = 0u; kv < 2u; ++kv) {
             mubuf_gemv_q8_1wg(kv ? d->v_w : d->k_w, kv ? d->v_s : d->k_s,
                               d->acq, d->acs, kv ? d->v_out : d->k_out, kv_dim, d->hc_attn.d, wg, nwg, tid);
@@ -674,7 +686,7 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
         if (!bar_glc(d->bar_base, 7u, nwg, sense, status)) return;
 
         // attn_output GEMV + optional TP ArTile
-        mubuf_gemv_q8_8r(d->o_w, d->o_s, d->oq, d->os, d->mo, d->hc_attn.d, q_dim, wg, nwg, tid);
+        mubuf_gemv_q8_8r(d->o_w, d->o_s, d->oq, d->os, d->mo, d->hc_attn.d, q_dim, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
         if (!bar_glc(d->bar_base, 8u, nwg, sense, status)) return;
         if (d->ar_desc) {
             const uint32_t ep = (sense_in >> 2) ? ((sense_in >> 2) + d->ar_idx) : 0u;

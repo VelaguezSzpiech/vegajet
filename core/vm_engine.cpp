@@ -57,6 +57,7 @@ struct Weight {
     uint64_t experts = 1, per = 0;     // projections: experts in the tensor, rows per expert
     std::vector<shard::Range> split;   // per rank: [begin, end) of each expert's rows
     std::vector<shard::Range> ksplit;  // per rank: [begin, end) of the input columns (K-split projections)
+    std::vector<std::vector<shard::Range>> pieces;  // per rank: multi-range bands (GDN QKV/conv/dt/a/out)
     vmsplit::Mode mode = vmsplit::Mode::Rows;
     bool f32 = false;  // a dense FP32 image (the lossless router read by GemvF32), replicated on every rank
     bool rank0_only = false;  // embedded MTP layer: kept whole on rank 0 only (zero draft AllReduce)
@@ -209,9 +210,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
                 sctx.ff_unit = std::lcm(sctx.ff_unit, std::max(fi->block_elems, 1u));
     for (const auto& t : ex.tensors())
-        if (t.name.find("attn_output") != std::string::npos)
+        if ((t.name.find("attn_output") != std::string::npos || t.name.find("ssm_out") != std::string::npos) &&
+            ex.formats().dense == quant::NativeFormat::VJ_IQ_PACKED)
             if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
                 sctx.attn_out_block = std::max(sctx.attn_out_block, std::max(fi->block_elems, 1u));
+    if (sctx.attn_out_block < 32u) sctx.attn_out_block = 32u;
     std::set<std::string> f32_roles;  // tensors the plan reads through GemvF32
     for (const auto& l : plan_.launches)
         for (size_t i = 0; i < l.ops.size(); ++i) {
@@ -223,7 +226,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     std::set<std::string> host_tables;
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
     for (const auto& t : ex.tensors()) {
-        Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0, 0, false, 1, 0, {}, {}, vmsplit::Mode::Rows};
+        Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0, 0, false, 1, 0, {}, {}, {}, vmsplit::Mode::Rows};
         const bool is_mtp_layer =
             x.layer >= 0 && std::find(spec_plan_.mtp_layer_ids.begin(), spec_plan_.mtp_layer_ids.end(),
                                       static_cast<uint32_t>(x.layer)) != spec_plan_.mtp_layer_ids.end();
@@ -241,11 +244,38 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             x.bytes = x.rows * x.cols * 4;
             x.split.assign(tp, shard::Range{0, x.per});
         } else if (t.role == quant::TensorRole::Other || t.shape.size() < 2) {
-            uint64_t n = 1;
-            for (uint64_t d : t.shape) n *= d;
-            x.bytes = n * 4;
-            x.rows = n;
-            x.cols = 1;
+            const std::string rel = t.name.rfind("blk.", 0) == 0 ? t.name.substr(t.name.find('.', 4) + 1) : t.name;
+            const bool whole = is_mtp_layer || (std::find(plan_.replicated_roles.begin(), plan_.replicated_roles.end(), rel) !=
+                                                plan_.replicated_roles.end());
+            const bool is_vec = t.shape.size() < 2;
+            const uint64_t r_full = is_vec ? (t.shape.empty() ? 1 : t.shape[0]) : t.shape[1];
+            const uint64_t c_full = is_vec ? 1 : t.shape[0];
+            bool sharded_other = false;
+            if (tp > 1 && !plan_.replicate_mixer && !whole) {
+                const vmsplit::Split sp = vmsplit::split_for(sctx, t.name, r_full, c_full, is_vec);
+                if (!sp.gap && !sp.pieces.empty() && sp.pieces.size() == tp) {
+                    x.pieces = sp.pieces;
+                    x.mode = sp.mode;
+                    x.cols = c_full;
+                    uint64_t widest = 0;
+                    for (uint32_t rt = 0; rt < tp; ++rt) {
+                        uint64_t s_len = 0;
+                        for (const auto& rg : sp.pieces[rt]) s_len += rg.size();
+                        x.split.push_back({0, s_len});
+                        widest = std::max(widest, s_len);
+                    }
+                    x.rows = widest;
+                    x.bytes = widest * c_full * 4;
+                    sharded_other = true;
+                }
+            }
+            if (!sharded_other) {
+                uint64_t n = 1;
+                for (uint64_t d : t.shape) n *= d;
+                x.bytes = n * 4;
+                x.rows = n;
+                x.cols = 1;
+            }
         } else {
             x.expert = t.role == quant::TensorRole::RoutedMoE;
             // Preserve embedded MTP layer routed experts in dense native format (Q8_0, ~0.16 GiB) for high acceptance.
@@ -269,23 +299,38 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             } else {
                 sp = vmsplit::split_for(sctx, t.name, x.per, x.cols, false);
             }
-            if (!sp.pieces.empty() || sp.mode == vmsplit::Mode::Vector) {
-                // multi-range (GDN head bands) and per-head vector splits are defined by the policy but not yet
-                // implemented here: keep the 32-row cut and name the gap (never silently)
+            if (sp.mode == vmsplit::Mode::Vector) {
                 sp.mode = vmsplit::Mode::Rows;
                 sp.ranges = shard::split_rows(x.per, sctx.weights.size() == tp ? sctx.weights : std::vector<double>(tp, 1.0),
                                               shard::kRowUnit);
                 sp.pieces.clear();
                 sp.gap = true;
-                sp.why = "multi-range / per-head vector TP split of " + t.name.substr(t.name.find('.', 4) + 1) +
-                         " not implemented in the engine yet";
+                sp.why = "per-head vector TP split on projection " + t.name + " not supported";
             }
             x.mode = sp.mode;
             if (sp.gap) {
                 const std::string g = "TP split: " + sp.why;
                 if (std::find(gaps_.begin(), gaps_.end(), g) == gaps_.end()) gaps_.push_back(g);
             }
-            if (sp.mode == vmsplit::Mode::Rows) {
+            if (!sp.pieces.empty() && sp.pieces.size() == tp) {
+                x.pieces = sp.pieces;
+                if (sp.mode == vmsplit::Mode::Rows) {
+                    for (uint32_t rt = 0; rt < tp; ++rt) {
+                        uint64_t s_len = 0;
+                        for (const auto& rg : sp.pieces[rt]) s_len += rg.size();
+                        x.split.push_back({0, s_len});
+                    }
+                } else {
+                    x.split.assign(tp, shard::Range{0, x.per});
+                    if (sp.mode == vmsplit::Mode::Cols) {
+                        for (uint32_t rt = 0; rt < tp; ++rt) {
+                            uint64_t s_len = 0;
+                            for (const auto& rg : sp.pieces[rt]) s_len += rg.size();
+                            x.ksplit.push_back({0, s_len});
+                        }
+                    }
+                }
+            } else if (sp.mode == vmsplit::Mode::Rows) {
                 x.split = sp.ranges;
             } else {
                 x.split.assign(tp, shard::Range{0, x.per});  // every rank holds all output rows
@@ -443,7 +488,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     disk_types[t] = gi->type;
                     uint64_t rows_all = 1;
                     for (uint32_t d = 1; d < gi->n_dims; ++d) rows_all *= gi->ne[d];
-                    const bool projection = w[i].cols > 1 && !w[i].f32;
+                    const bool has_pieces = !w[i].pieces.empty();
+                    const bool projection = w[i].cols > 1 && !w[i].f32 &&
+                                            ex.tensors()[i].role != quant::TensorRole::Other &&
+                                            ex.tensors()[i].shape.size() >= 2;
                     is_proj[t] = projection;
                     const auto fmt = (ex.tensors()[i].role == quant::TensorRole::RoutedMoE && !w[i].rank0_only)
                                          ? ex.formats().expert
@@ -456,7 +504,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         if (k && w[i].ksplit[t].size() == 0) continue;
                     }
                     // Deduplicate identical replicated slices (avoids 3x redundant CPU repacking on replicated tensors).
-                    if (t > 0 && has_img[0] &&
+                    if (t > 0 && has_img[0] && !has_pieces &&
                         (!projection ||
                          (w[i].split[t].begin == w[i].split[0].begin && w[i].split[t].end == w[i].split[0].end &&
                           (w[i].ksplit.empty() ||
@@ -468,8 +516,76 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     TensorImage& img = imgs[t];
                     std::string iw;
                     const auto t_img = clk::now();
-                    if (!projection) {
+                    if (!projection && !has_pieces) {
                         if (!streamer->image(rec.name, fmt, false, 0, rows_all, &img, &iw)) return fail("weights: " + iw);
+                    } else if (!projection && has_pieces) {
+                        TensorImage full;
+                        if (!streamer->image(rec.name, fmt, false, 0, rows_all, &full, &iw)) return fail("weights: " + iw);
+                        const uint64_t elem_b = w[i].cols * 4ull;
+                        img.plane_off = {0};
+                        img.bytes.clear();
+                        for (const auto& rg : w[i].pieces[t]) {
+                            const uint64_t off = rg.begin * elem_b;
+                            const uint64_t len = rg.size() * elem_b;
+                            if (off + len > full.bytes.size()) return fail("weights: " + rec.name + ": piece out of bounds");
+                            img.bytes.insert(img.bytes.end(), full.bytes.begin() + static_cast<std::ptrdiff_t>(off),
+                                             full.bytes.begin() + static_cast<std::ptrdiff_t>(off + len));
+                        }
+                    } else if (has_pieces && w[i].mode == vmsplit::Mode::Rows) {
+                        std::vector<uint8_t> p0, p1;
+                        size_t n_planes = 0;
+                        for (const auto& rg : w[i].pieces[t]) {
+                            TensorImage pimg;
+                            if (!streamer->image_experts(rec.name, fmt, 1, w[i].per, rg.begin, rg.end, &pimg, &iw))
+                                return fail("weights: " + iw);
+                            if (n_planes == 0) n_planes = pimg.plane_off.size();
+                            const uint64_t e0 = n_planes > 1 ? pimg.plane_off[1] : pimg.bytes.size();
+                            p0.insert(p0.end(), pimg.bytes.begin(), pimg.bytes.begin() + static_cast<std::ptrdiff_t>(e0));
+                            if (n_planes > 1)
+                                p1.insert(p1.end(), pimg.bytes.begin() + static_cast<std::ptrdiff_t>(e0), pimg.bytes.end());
+                        }
+                        img.plane_off.clear();
+                        img.plane_off.push_back(0);
+                        img.bytes.swap(p0);
+                        if (n_planes > 1) {
+                            img.plane_off.push_back(img.bytes.size());
+                            img.bytes.insert(img.bytes.end(), p1.begin(), p1.end());
+                        }
+                    } else if (has_pieces && w[i].mode == vmsplit::Mode::Cols) {
+                        const uint64_t R = w[i].per;
+                        std::vector<TensorImage> pimgs;
+                        pimgs.reserve(w[i].pieces[t].size());
+                        uint64_t tot_p0 = 0, tot_p1 = 0;
+                        size_t n_planes = 0;
+                        for (const auto& cg : w[i].pieces[t]) {
+                            TensorImage pimg;
+                            if (!streamer->image_experts(rec.name, fmt, 1, R, 0, R, &pimg, &iw, 0, cg.begin, cg.end))
+                                return fail("weights: " + iw);
+                            if (n_planes == 0) n_planes = pimg.plane_off.size();
+                            const uint64_t e0 = n_planes > 1 ? pimg.plane_off[1] : pimg.bytes.size();
+                            tot_p0 += e0;
+                            if (n_planes > 1) tot_p1 += (pimg.bytes.size() - e0);
+                            pimgs.push_back(std::move(pimg));
+                        }
+                        img.plane_off.clear();
+                        img.plane_off.push_back(0);
+                        img.bytes.resize(tot_p0 + tot_p1);
+                        uint8_t* dst0 = img.bytes.data();
+                        uint8_t* dst1 = img.bytes.data() + tot_p0;
+                        for (uint64_t r = 0; r < R; ++r) {
+                            for (const auto& pimg : pimgs) {
+                                const uint64_t e0 = n_planes > 1 ? pimg.plane_off[1] : pimg.bytes.size();
+                                const uint64_t rb0 = e0 / R;
+                                std::memcpy(dst0, pimg.bytes.data() + r * rb0, rb0);
+                                dst0 += rb0;
+                                if (n_planes > 1) {
+                                    const uint64_t rb1 = (pimg.bytes.size() - e0) / R;
+                                    std::memcpy(dst1, pimg.bytes.data() + e0 + r * rb1, rb1);
+                                    dst1 += rb1;
+                                }
+                            }
+                        }
+                        if (n_planes > 1) img.plane_off.push_back(tot_p0);
                     } else {
                         const shard::Range r = w[i].split[t];
                         const bool k = !w[i].ksplit.empty();
@@ -481,16 +597,17 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                     prof[t].image_s += secs(t_img, t_reo);
                     const auto& dd = ex.description().dims;
                     const uint64_t qrows = 2ull * dd.n_q_heads * dd.head_dim;
-                    if (plan_.replicate_mixer && projection && w[i].experts == 1 && rec.name.size() > 14 &&
+                    const uint64_t local_qrows = projection ? w[i].split[t].size() : 0ull;
+                    if (projection && w[i].experts == 1 && rec.name.size() > 14 &&
                         rec.name.compare(rec.name.size() - 14, 14, ".attn_q.weight") == 0 && dd.head_dim &&
-                        w[i].split[t].size() == qrows && rows_all == qrows) {
+                        rows_all == qrows && local_qrows > 0 && (local_qrows % (2ull * dd.head_dim)) == 0) {
                         std::vector<uint8_t> out(img.bytes.size());
                         for (size_t pl = 0; pl < img.plane_off.size(); ++pl) {
                             const uint64_t b0 = img.plane_off[pl];
                             const uint64_t b1 = pl + 1 < img.plane_off.size() ? img.plane_off[pl + 1] : img.bytes.size();
-                            if ((b1 - b0) % qrows) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
-                            const uint64_t rb = (b1 - b0) / qrows, half = qrows / 2, hd = dd.head_dim;
-                            for (uint64_t o = 0; o < qrows; ++o) {
+                            if ((b1 - b0) % local_qrows) return fail("weights: " + rec.name + ": plane " + std::to_string(pl) + " is not row-major");
+                            const uint64_t rb = (b1 - b0) / local_qrows, half = local_qrows / 2, hd = dd.head_dim;
+                            for (uint64_t o = 0; o < local_qrows; ++o) {
                                 const uint64_t h = (o % half) / hd, j = o % hd;
                                 const uint64_t src = h * 2 * hd + (o < half ? 0 : hd) + j;
                                 std::memcpy(out.data() + b0 + o * rb, img.bytes.data() + b0 + src * rb, rb);
@@ -738,8 +855,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                          (q.rot = state_buf(p + "rot_key_cache", uint64_t(ctx) * D.qk_rope * 2, false));
                     break;
                 case blueprint::Mixer::Gdn: {
-                    q.nv = share(D.gdn_v_heads);
-                    q.nk = share(D.gdn_k_groups);
+                    vmsplit::GdnHeads gh;
+                    if (tp > 1 && !plan_.replicate_mixer && vmsplit::gdn_heads(sctx, &gh, nullptr) && t < gh.k_groups.size()) {
+                        q.nk = static_cast<uint32_t>(gh.k_groups[t].size());
+                        q.nv = q.nk * (gh.n_v_heads / std::max(gh.n_k_groups, 1u));
+                    } else {
+                        q.nv = share(D.gdn_v_heads);
+                        q.nk = share(D.gdn_k_groups);
+                    }
                     q.ch = 2 * q.nk * D.gdn_k_dim + q.nv * D.gdn_v_dim;  // this rank's [q | k | v] conv channels
                     const uint64_t st = uint64_t(q.nv) * D.gdn_v_dim * D.gdn_k_dim * 4;
                     ok = (q.gstate = state_buf(p + "gdn_state", st, true)) &&

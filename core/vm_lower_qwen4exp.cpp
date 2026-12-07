@@ -5,6 +5,7 @@
 #include "core/vm_lower_qwen4exp.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -86,7 +87,10 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
     TokenPlan p;
     const blueprint::Dims& D = d.dims;
     p.n_layers = D.n_layers;
-    p.replicate_mixer = true;
+    const bool has_gdn = std::any_of(d.mixer.begin(), d.mixer.end(), [](blueprint::Mixer m) { return m == blueprint::Mixer::Gdn; });
+    const bool gdn_shardable = !has_gdn || (D.gdn_k_groups >= tp && D.gdn_v_heads > 0 && D.gdn_v_heads % D.gdn_k_groups == 0);
+    const bool gqa_shardable = D.n_q_heads >= tp;
+    p.replicate_mixer = !(tp > 1 && gdn_shardable && gqa_shardable && std::getenv("VEGAJET_REPLICATE_MIXER") == nullptr);
     std::map<std::string, std::vector<uint32_t>> gaps;
     std::vector<std::string> order;
     const auto need = [&](const std::string& cap, int32_t L) {
@@ -154,6 +158,7 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
                 a.phase({{vm::GdnDelta, "", fused_gdn ? "go<cv,ba" : "go<cv,al,be"}});
                 a.phase({{vm::GatedNorm, "ssm_norm.weight", fused_gdn ? "oq,os<go,qkvz" : "oq,os<go,z"}});
                 a.phase({{vm::GemvQ8Dp4a, "ssm_out.weight", "mo<oq,os"}});
+                if (tp > 1 && !p.replicate_mixer) a.phase({{vm::ArTile, "", "mo<mo"}});
                 break;
             }
             case blueprint::Mixer::Gqa:
@@ -167,6 +172,7 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
                 a.phase({{vm::FlashDecodeGqa, "", "o<qg"}});
                 a.phase({{vm::GatedNorm, "", "oq,os<o,qg"}});
                 a.phase({{vm::GemvQ8Dp4a, "attn_output.weight", "mo<oq,os"}});
+                if (tp > 1 && !p.replicate_mixer) a.phase({{vm::ArTile, "", "mo<mo"}});
                 break;
             }
             case blueprint::Mixer::Mla:
@@ -272,17 +278,22 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
     }
     if (dense_attn_bound) p.max_ctx = D.idx_top_k;
 
-    // whole on every rank: everything except the routed / shared experts (and the replicated FP32 routers)
+    // whole on every rank: HC streams, PLE, per-channel norms, shared gate router, and (when replicate_mixer) mixer weights
     for (const char* site : {"attn", "ffn"})
         for (const char* t : {"norm.weight", "up.weight", "down.weight", "inject.weight", "down_inject.weight"})
             p.replicated_roles.push_back(std::string("hc_") + site + "_" + t);
-    for (const char* t : {"attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "attn_q_norm.weight",
-                          "attn_k_norm.weight", "attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight",
-                          "ssm_beta_alpha.weight", "ssm_alpha.weight", "ssm_beta.weight", "ssm_conv1d.weight", "ssm_dt.bias",
-                          "ssm_a", "ssm_norm.weight", "ssm_out.weight", "ple_key.weight", "ple_value.weight",
-                          "ple_norm_key.weight", "ple_norm_query.weight", "ple_norm_conv.weight", "ple_conv1d.weight",
+    for (const char* t : {"attn_q_norm.weight", "attn_k_norm.weight", "ssm_norm.weight",
+                          "ple_key.weight", "ple_value.weight", "ple_norm_key.weight", "ple_norm_query.weight",
+                          "ple_norm_conv.weight", "ple_conv1d.weight",
                           "ffn_gate_inp_shexp.weight", "output_hc_norm.weight", "output_hc_down.weight", "output_hc_up.weight"})
         p.replicated_roles.push_back(t);
+    if (p.replicate_mixer) {
+        for (const char* t : {"attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
+                              "attn_qkv_gate.weight", "attn_qkv.weight", "attn_gate.weight",
+                              "ssm_beta_alpha.weight", "ssm_alpha.weight", "ssm_beta.weight", "ssm_conv1d.weight",
+                              "ssm_dt.bias", "ssm_a", "ssm_out.weight"})
+            p.replicated_roles.push_back(t);
+    }
 
     for (const auto& c : order) p.missing.push_back({c, gaps[c]});
     return p;
