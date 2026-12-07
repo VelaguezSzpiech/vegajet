@@ -2363,6 +2363,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 const uint64_t sbar_bytes = std::max<uint64_t>(uint64_t(plan_.launches.size()) * 10ull * kBarrierSlotBytes, kAlign);
                 const uint64_t sbar_va = a.alloc(sbar_bytes, kAlign, kfd::Tier::HOT);
                 if (sbar_va) s.seq_regions.push_back({sbar_va, sbar_bytes});
+                const uint64_t moe_tmp_va = a.alloc(16384ull, kAlign, kfd::Tier::HOT);
+                if (moe_tmp_va) s.seq_regions.push_back({moe_tmp_va, 16384ull});
                 std::vector<uint8_t> dblob;
                 dblob.reserve(plan_.launches.size() * 384);
                 struct PendingLaunch {
@@ -2375,6 +2377,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 pending.reserve(plan_.launches.size() + 4);
                 std::vector<uint64_t> pos_offs;
                 uint32_t matched = 0, attn_total = 0, attn_matched = 0, ar_matched = 0;
+                const bool subprof = (std::getenv("VJ_VM_SUBPROF") != nullptr && s.batch_toks_va != 0);
+                bool prof_gdn_set = false, prof_gqa_set = false, prof_moe_set = false;
                 const auto ar_index_of = [&](uint64_t ar_va) -> uint32_t {
                     if (!ar_va || !s.ar_va || ar_va < s.ar_va) return 0u;
                     return static_cast<uint32_t>((ar_va - s.ar_va) / sizeof(vmar::ArTileDesc));
@@ -2498,6 +2502,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                     gd.conv_st && gd.conv_out && gd.dt_bias && gd.a_arr && gd.gdn_st &&
                                     gd.gdn_out && gd.ssm_nw && gd.oq && gd.os && gd.out_w && gd.mo &&
                                     gd.fcur && gd.fcq && gd.fcs) {
+                                    if (subprof && !prof_gdn_set) {
+                                        gd.prof_va = s.batch_toks_va;
+                                        prof_gdn_set = true;
+                                    }
                                     const uint64_t doff = append_desc(&gd, sizeof gd);
                                     if (gd.has_ple) pending.push_back({true, s.straight_k.ple, doff, li});
                                     pending.push_back({true, s.straight_k.gdn, doff, li});
@@ -2559,6 +2567,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                     qa.qg_out && qa.k_out && qa.v_out && qa.k_cache && qa.v_cache &&
                                     qa.page_table && qa.attn_out && qa.oq && qa.os && qa.o_w && qa.mo &&
                                     qa.fcur && qa.fcq && qa.fcs && qa.gqa_group > 0u) {
+                                    if (subprof && !prof_gqa_set) {
+                                        qa.prof_va = s.batch_toks_va + 128ull;
+                                        prof_gqa_set = true;
+                                    }
                                     const uint64_t doff = append_desc(&qa, sizeof qa);
                                     pos_offs.push_back(doff + offsetof(vm::GqaStraightDesc, pos));
                                     pending.push_back({true, s.straight_k.gqa, doff, li});
@@ -2602,9 +2614,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                     md.eg_w = op.ptr0; md.eg_s = op.ptr1;
                                     md.eg_w_stride = it->second.w_stride; md.eg_s_stride = it->second.s_stride;
                                     md.ff_local = op.rows;
+                                    if (moe_tmp_va) md.efq = moe_tmp_va;  // dedicated non-aliasing 8 KiB scratch (deletes bar_glc(3)!)
                                     has_eg = true;
                                 } else if (!has_eu) {
                                     md.eu_w = op.ptr0; md.eu_s = op.ptr1;
+                                    if (moe_tmp_va) md.efs = moe_tmp_va + 8192ull;  // dedicated non-aliasing 8 KiB scratch for Shared GU!
                                     has_eu = true;
                                 } else if (!has_ed) {
                                     md.ed_w = op.ptr0; md.ed_s = op.ptr1;
@@ -2647,6 +2661,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         if (!unsupported && has_rtr && has_topk && has_eg && has_eu && has_ed &&
                             md.top_k > 0u && md.top_k <= 64u &&
                             md.efq && md.efs && md.eq && md.es && md.fo && md.d <= 2048u && md.experts <= 512u) {
+                            if (subprof && !prof_moe_set) {
+                                md.prof_va = s.batch_toks_va + 256ull;
+                                prof_moe_set = true;
+                            }
                             const uint64_t doff = append_desc(&md, sizeof md);
                             const uint32_t nb_ff = (md.ff_local + 31u) >> 5;
                             const uint32_t nb_sh = md.sh_ff >> 5;
@@ -3705,6 +3723,31 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             const double down = std::chrono::duration<double, std::milli>(t_end - t_gpu1).count();
             std::fprintf(stderr, "[vegajet] step_profile pos=%u prep=%.2fms gpu=%.2fms down=%.2fms total=%.2fms\n",
                          pos, prep, gpu, down, prep + gpu + down);
+        }
+        if (std::getenv("VJ_VM_SUBPROF") && pos == 8) {
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                if (!r.st[t].batch_toks_va) continue;
+                uint64_t ts[48]{};
+                if (be_->download(r.ranks[t], ts, r.st[t].batch_toks_va, sizeof(ts), why)) {
+                    auto us = [](uint64_t a, uint64_t b) -> double { return (b > a) ? double(b - a) / 100.0 : 0.0; };
+                    std::fprintf(stderr,
+                        "[vegajet] SUBPROF GPU%zu GDN(L0,us): norm0=%.1f hc_dn0=%.1f hc_up0=%.1f qkvz_ba=%.1f conv=%.1f delta=%.1f gnorm=%.1f ssm_out=%.1f ar=%.1f post_norm=%.1f hc_dn1=%.1f hc_up1=%.1f | tot=%.1f\n",
+                        t, us(ts[0], ts[1]), us(ts[1], ts[2]), us(ts[2], ts[3]), us(ts[3], ts[4]),
+                        us(ts[4], ts[5]), us(ts[5], ts[6]), us(ts[6], ts[7]), us(ts[7], ts[8]),
+                        us(ts[8], ts[9]), us(ts[9], ts[11]), us(ts[11], ts[12]), us(ts[12], ts[13]), us(ts[0], ts[13]));
+                    const uint64_t* g = ts + 16;
+                    std::fprintf(stderr,
+                        "[vegajet] SUBPROF GPU%zu GQA(L3,us): norm0=%.1f hc_dn0=%.1f hc_up0=%.1f qkv=%.1f qknorm=%.1f kvst=%.1f flash=%.1f gnorm=%.1f o_proj=%.1f ar=%.1f post_norm=%.1f hc_dn1=%.1f hc_up1=%.1f | tot=%.1f\n",
+                        t, us(g[0], g[1]), us(g[1], g[2]), us(g[2], g[3]), us(g[3], g[4]),
+                        us(g[4], g[5]), us(g[5], g[6]), us(g[6], g[7]), us(g[7], g[8]),
+                        us(g[8], g[9]), us(g[9], g[10]), us(g[10], g[11]), us(g[11], g[12]), us(g[12], g[13]), us(g[0], g[13]));
+                    const uint64_t* m = ts + 32;
+                    std::fprintf(stderr,
+                        "[vegajet] SUBPROF GPU%zu MOE(L0,us): rtr=%.1f topk=%.1f gate_up=%.1f quant=%.1f down=%.1f ar_post=%.1f | tot=%.1f | gap_gdn0_moe0=%.1f span_L0_L2=%.1f\n",
+                        t, us(m[0], m[6]), us(m[6], m[1]), us(m[1], m[2]), us(m[2], m[3]), us(m[3], m[4]), us(m[4], m[5]), us(m[0], m[5]),
+                        us(ts[13], m[0]), us(ts[0], g[0]));
+                }
+            }
         }
         return true;
     }
@@ -5466,7 +5509,8 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
         if (!b->dev_.load_code_object(iq_obj, &e)) return fail("loading " + iq_obj + ": " + e);
     }
     // batched M>1 GEMM & ops + persistent M<=4 verify + straight-line M=1 super-kernels
-    for (const char* bobj : {"vj_vm_gemm.hsaco", "vj_vm_batch_ops.hsaco", "vj_vm_verify.hsaco", "vj_vm_straight.hsaco"}) {
+    const char* straight_obj = std::getenv("VJ_VM_SUBPROF") ? "vj_vm_straight_prof.hsaco" : "vj_vm_straight.hsaco";
+    for (const char* bobj : {"vj_vm_gemm.hsaco", "vj_vm_batch_ops.hsaco", "vj_vm_verify.hsaco", straight_obj}) {
         const std::string p = kfd::resolve_hsaco_dir(hsaco_dir) + "/" + bobj;
         if (std::FILE* f = std::fopen(p.c_str(), "rb")) {
             std::fclose(f);

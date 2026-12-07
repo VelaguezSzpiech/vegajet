@@ -280,11 +280,14 @@ int run_universal_run(const std::vector<std::string>& args) {
     if (sweep > 0) {  // warm sweep: one load, N runs, coarse stage times, token identity vs run 0
         std::fprintf(stderr, "[vegajet] sweep: load + upload %.1f ms (once)\n", open_ms);
         std::string first;
+        std::vector<std::string> first_pieces;
         uint32_t same = 0;
         for (uint32_t run = 0; run < sweep; ++run) {
             std::string text;
+            std::vector<std::string> pieces;   // one entry per sink call, so a divergence can name its position
             const auto t0 = std::chrono::steady_clock::now();
-            const serve::GenerateResult r = s.exec->generate_fn()(rq, [&text](std::string_view piece) {
+            const serve::GenerateResult r = s.exec->generate_fn()(rq, [&text, &pieces](std::string_view piece) {
+                pieces.emplace_back(piece.data(), piece.size());
                 text.append(piece.data(), piece.size());
                 return true;
             });
@@ -293,8 +296,25 @@ int run_universal_run(const std::vector<std::string>& args) {
                 std::fprintf(stderr, "[vegajet] sweep run %u: %s\n", run, r.error.c_str());
                 return 3;
             }
-            if (run == 0) first = text;
+            if (run == 0) {
+                first = text;
+                first_pieces = pieces;
+            }
             const bool ident = text == first;
+            if (!ident) {
+                std::fprintf(stderr, "[vegajet] sweep mismatch run %u:\n  run0: [%s]\n  run%u: [%s]\n",
+                             run, first.c_str(), run, text.c_str());
+                // Name the position of the first divergence: a mismatch at the very first token is a different bug
+                // from one at the last, and only the index tells them apart.
+                size_t k = 0;
+                while (k < pieces.size() && k < first_pieces.size() && pieces[k] == first_pieces[k]) ++k;
+                std::fprintf(stderr,
+                             "[vegajet] sweep first divergence: run %u at token %zu (%zu vs %zu tokens): run0=[%s] "
+                             "run%u=[%s]\n",
+                             run, k, first_pieces.size(), pieces.size(),
+                             k < first_pieces.size() ? first_pieces[k].c_str() : "<end>",
+                             run, k < pieces.size() ? pieces[k].c_str() : "<end>");
+            }
             same += ident;
             const double tps = (r.completion_tokens && r.decode_ms > 0.0)
                                    ? (static_cast<double>(r.completion_tokens) * 1000.0 / r.decode_ms)

@@ -57,23 +57,61 @@ __device__ __forceinline__ uint4 mubuf_x4_nt(__amdgpu_buffer_rsrc_t rsrc, uint32
 __device__ __forceinline__ uint4 mubuf_x4_glc(__amdgpu_buffer_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u) {
     return __builtin_bit_cast(uint4, __builtin_amdgcn_raw_buffer_load_b128(rsrc, voff, soff, 1));
 }
+__device__ __forceinline__ uint2 mubuf_x2_glc(__amdgpu_buffer_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u) {
+    return __builtin_bit_cast(uint2, __builtin_amdgcn_raw_buffer_load_b64(rsrc, voff, soff, 1));
+}
 __device__ __forceinline__ uint32_t mubuf_u32_glc(__amdgpu_buffer_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u) {
     return __builtin_amdgcn_raw_buffer_load_b32(rsrc, voff, soff, 1);
 }
+__device__ __forceinline__ float mubuf_f32_glc(__amdgpu_buffer_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u) {
+    return __uint_as_float(__builtin_amdgcn_raw_buffer_load_b32(rsrc, voff, soff, 1));
+}
+__device__ __forceinline__ float4 mubuf_f32x4_glc(__amdgpu_buffer_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u) {
+    return __builtin_bit_cast(float4, __builtin_amdgcn_raw_buffer_load_b128(rsrc, voff, soff, 1));
+}
+__device__ __forceinline__ float4 mubuf_f32x4_nt(__amdgpu_buffer_rsrc_t rsrc, uint32_t voff, uint32_t soff = 0u) {
+    return __builtin_bit_cast(float4, __builtin_amdgcn_raw_buffer_load_b128(rsrc, voff, soff, 3));
+}
+__device__ __forceinline__ uint32_t fresh_tid() {
+    uint32_t t = threadIdx.x;
+    asm volatile("" : "+v"(t));
+    return t;
+}
+
+template <typename T>
+using GPtr = T __attribute__((address_space(1)))*;
+
+template <typename T>
+__device__ __forceinline__ GPtr<T> as_gptr(uint64_t va) {
+    return reinterpret_cast<GPtr<T>>(va);
+}
+
 __device__ __forceinline__ float ld_f32_glc(const float* p) {
     float v;
     asm volatile("global_load_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
     return v;
 }
-__device__ __forceinline__ float ld_f32_glc_pipe(const float* p) {
-    return ld_f32_glc(p);
-}
-__device__ __forceinline__ uint32_t ld_u32_glc(const uint32_t* p) {
-    uint32_t v;
-    asm volatile("global_load_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
+__device__ __forceinline__ float ld_f32_glc_pipe(GPtr<const float> p) {
+    float v;
+    asm volatile("global_load_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
     return v;
 }
-__device__ __forceinline__ uint16_t ld_u16_glc(const uint16_t* p) {
+__device__ __forceinline__ float4 ld_f32x4_glc_pipe(GPtr<const float4> p) {
+    float4 v;
+    asm volatile("global_load_dwordx4 %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
+    return v;
+}
+__device__ __forceinline__ uint2 ld_u32x2_glc_pipe(GPtr<const uint2> p) {
+    uint2 v;
+    asm volatile("global_load_dwordx2 %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
+    return v;
+}
+__device__ __forceinline__ uint32_t ld_u32_glc(GPtr<const uint32_t> p) {
+    uint32_t v;
+    asm volatile("global_load_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
+    return v;
+}
+__device__ __forceinline__ uint16_t ld_u16_glc(GPtr<const uint16_t> p) {
     uint32_t v;
     asm volatile("global_load_ushort %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
     return static_cast<uint16_t>(v);
@@ -81,7 +119,7 @@ __device__ __forceinline__ uint16_t ld_u16_glc(const uint16_t* p) {
 
 // L2-coherent grid barrier (matches vj_ornith_mega.hip grid_barrier_glc_only: ZERO __threadfence() / buffer_wbinvl1_vol!)
 __device__ __forceinline__ bool bar_glc(uint64_t bar_base, uint32_t slot, uint32_t n_wgs, uint32_t sense, uint32_t* status) {
-    uint32_t* bar = reinterpret_cast<uint32_t*>(bar_base + static_cast<uint64_t>(slot) * 128ull);
+    GPtr<uint32_t> bar = as_gptr<uint32_t>(bar_base + static_cast<uint64_t>(slot) * 128ull);
     asm volatile("s_waitcnt vmcnt(0)\n" ::: "memory");
     __syncthreads();
     __shared__ uint32_t timed_out;
@@ -109,6 +147,8 @@ __device__ __forceinline__ bool bar_glc(uint64_t bar_base, uint32_t slot, uint32
     return timed_out == 0u;
 }
 
+// (bar_glc_subset permanently retired — full bar_glc is 100% race-free and faster!)
+
 // Coherent Q8 quantization of a 32-element half-wave
 __device__ __forceinline__ void quant_q8_32(uint32_t blk, uint32_t col, uint32_t cols, float v,
                                             int8_t* q, float* sc, uint32_t sub) {
@@ -116,6 +156,21 @@ __device__ __forceinline__ void quant_q8_32(uint32_t blk, uint32_t col, uint32_t
     const float d = mx * (1.0f / 127.0f);
     const float inv = mx > 0.0f ? (127.0f / mx) : 0.0f;
     if (col < cols) q[col] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv))));
+    if (sub == 0u) sc[blk] = d;
+}
+
+__device__ __forceinline__ void quant_q8_32_g(uint32_t blk, uint32_t col, uint32_t cols, float v,
+                                              GPtr<int8_t> q, GPtr<float> sc, uint32_t sub) {
+    const float mx = warp32_max(fabsf(v));
+    const float d = mx * (1.0f / 127.0f);
+    const float inv = mx > 0.0f ? (127.0f / mx) : 0.0f;
+    const uint32_t b0 = static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv))))));
+    const uint32_t b1 = __shfl_down(b0, 1, 32);
+    const uint32_t b2 = __shfl_down(b0, 2, 32);
+    const uint32_t b3 = __shfl_down(b0, 3, 32);
+    if ((sub & 3u) == 0u && col < cols) {
+        reinterpret_cast<GPtr<uint32_t>>(q)[col >> 2] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+    }
     if (sub == 0u) sc[blk] = d;
 }
 
@@ -132,17 +187,18 @@ __device__ __forceinline__ void quant_sub4_32(uint32_t blk, uint32_t col, uint32
     if (sub == 0u) { sc[blk * 2u] = d; sc[blk * 2u + 1u] = d * static_cast<float>(sum); }
 }
 
-// 4-SGPR MUBUF Q8 GEMV: 2-row/WG mode (2 Wave64s per row -> 130 WGs for 260 rows, zero 2x tail!)
+// 4-SGPR MUBUF Q8 GEMV: 2-row/WG mode (2 Wave64s per row -> 130 WGs for 260 rows, zero 2x tail, L2-hot x!)
 __device__ __forceinline__ void mubuf_gemv_q8_2r(uint64_t w_va, uint64_t s_va, uint64_t x_va, uint64_t xd_va,
                                                  uint64_t y_va, uint32_t rows, uint32_t cols,
-                                                 uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                                 uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/) {
+    const uint32_t tid = fresh_tid();
     __shared__ float s_part[4];
     const uint32_t nb = cols >> 5, n16 = cols >> 4;
     const __amdgpu_buffer_rsrc_t srd_w = make_srd(w_va);
     const __amdgpu_buffer_rsrc_t srd_x = make_srd(x_va);
     const __amdgpu_buffer_rsrc_t srd_xd = make_srd(xd_va);
-    const auto* wd = reinterpret_cast<const uint16_t*>(s_va);
-    auto* y = reinterpret_cast<float*>(y_va);
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(s_va);
+    GPtr<float> y = as_gptr<float>(y_va);
     const uint32_t lane = tid & 63u, wave = tid >> 6;
     const uint32_t half_w = wave >> 1, local_t = tid & 127u;  // 2 rows/WG, 128 threads/row
     for (uint32_t r_base = wg * 2u; r_base < rows; r_base += nwg * 2u) {
@@ -150,7 +206,8 @@ __device__ __forceinline__ void mubuf_gemv_q8_2r(uint64_t w_va, uint64_t s_va, u
         float a = 0.0f;
         if (r < rows) {
             const uint32_t row_off = r * cols;
-            const uint16_t* wdr = wd + static_cast<uint64_t>(r) * nb;
+            GPtr<const uint16_t> wdr = wd + static_cast<uint64_t>(r) * nb;
+            #pragma unroll 2
             for (uint32_t t = local_t; t < n16; t += 128u) {
                 const uint4 wv = mubuf_x4_nt(srd_w, row_off + (t << 4));
                 const uint4 xv = mubuf_x4_glc(srd_x, t << 4);
@@ -174,18 +231,19 @@ __device__ __forceinline__ void mubuf_gemv_q8_2r(uint64_t w_va, uint64_t s_va, u
 // 4-SGPR MUBUF Q8 GEMV: 1-WG/row small-row mode (e.g. ba 64x2048, k/v 512x2048)
 __device__ __forceinline__ void mubuf_gemv_q8_1wg(uint64_t w_va, uint64_t s_va, uint64_t x_va, uint64_t xd_va,
                                                   uint64_t y_va, uint32_t rows, uint32_t cols,
-                                                  uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                                  uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/) {
+    const uint32_t tid = fresh_tid();
     __shared__ float s_part[4];
     const uint32_t nb = cols >> 5, n16 = cols >> 4;
     const __amdgpu_buffer_rsrc_t srd_w = make_srd(w_va);
     const __amdgpu_buffer_rsrc_t srd_x = make_srd(x_va);
     const __amdgpu_buffer_rsrc_t srd_xd = make_srd(xd_va);
-    const auto* wd = reinterpret_cast<const uint16_t*>(s_va);
-    auto* y = reinterpret_cast<float*>(y_va);
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(s_va);
+    GPtr<float> y = as_gptr<float>(y_va);
     const uint32_t lane = tid & 63u, wave = tid >> 6;
     for (uint32_t r = wg; r < rows; r += nwg) {
         const uint32_t row_off = r * cols;
-        const uint16_t* wdr = wd + static_cast<uint64_t>(r) * nb;
+        GPtr<const uint16_t> wdr = wd + static_cast<uint64_t>(r) * nb;
         float a = 0.0f;
         for (uint32_t t = tid; t < n16; t += kThreads) {
             const uint4 wv = mubuf_x4_nt(srd_w, row_off + (t << 4));
@@ -207,91 +265,183 @@ __device__ __forceinline__ void mubuf_gemv_q8_1wg(uint64_t w_va, uint64_t s_va, 
 }
 
 // 4-SGPR MUBUF Q8 GEMV: 8-row/WG streaming (32-elem/iter, 8 v_dot4 per scale/FMA, LDS-cached x when cols<=4096)
+// When x_va is FP32 (xd_va == 0), quantizes FP32 directly into LDS s_xq/s_xd in registers (zero HBM2 Q8 round-trip!).
 __device__ __forceinline__ void mubuf_gemv_q8_8r(uint64_t w_va, uint64_t s_va, uint64_t x_va, uint64_t xd_va,
                                                  uint64_t y_va, uint32_t rows, uint32_t cols,
-                                                 uint32_t wg, uint32_t nwg, uint32_t tid,
-                                                 uint4* s_xq = nullptr, float* s_xd = nullptr) {
+                                                 uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/,
+                                                 uint4* s_xq = nullptr, float* s_xd = nullptr,
+                                                 bool reuse_lds = false, bool end_sync = true) {
+    const uint32_t tid = fresh_tid();
     const uint32_t nb = cols >> 5;
     const __amdgpu_buffer_rsrc_t srd_w = make_srd(w_va);
     const __amdgpu_buffer_rsrc_t srd_x = make_srd(x_va);
-    const __amdgpu_buffer_rsrc_t srd_xd = make_srd(xd_va);
     const bool use_lds = (s_xq != nullptr && s_xd != nullptr && cols <= 4096u);
-    if (use_lds) {
-        for (uint32_t t = tid; t < (cols >> 4); t += kThreads) s_xq[t] = mubuf_x4_glc(srd_x, t << 4);
-        for (uint32_t b = tid; b < nb; b += kThreads) s_xd[b] = __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
-        __syncthreads();
-    }
-    const auto* wd = reinterpret_cast<const uint16_t*>(s_va);
-    auto* y = reinterpret_cast<float*>(y_va);
     const uint32_t sub = tid & 31u, hw = tid >> 5;
+    if (use_lds && !reuse_lds) {
+        if (xd_va == 0ull) {
+            // Single-sync register-packed FP32 -> LDS Q8 quant (MLP=8 loads, 0 extra __syncthreads()!)
+            uint32_t* sq_u32 = reinterpret_cast<uint32_t*>(s_xq);
+            for (uint32_t b = hw; b < nb; b += 8u) {
+                const uint32_t c = b * 32u + sub;
+                const float v = (c < cols) ? mubuf_f32_glc(srd_x, c << 2) : 0.0f;
+                const float mx = warp32_max(fabsf(v));
+                const float inv = mx > 0.0f ? (127.0f / mx) : 0.0f;
+                const uint32_t b0 = static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv))))));
+                const uint32_t b1 = __shfl_down(b0, 1, 32);
+                const uint32_t b2 = __shfl_down(b0, 2, 32);
+                const uint32_t b3 = __shfl_down(b0, 3, 32);
+                if ((sub & 3u) == 0u && c < cols) sq_u32[c >> 2] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+                if (sub == 0u) s_xd[b] = mx * (1.0f / 127.0f);
+            }
+            __syncthreads();
+        } else {
+            const __amdgpu_buffer_rsrc_t srd_xd = make_srd(xd_va);
+            for (uint32_t t = tid; t < (cols >> 4); t += kThreads) s_xq[t] = mubuf_x4_glc(srd_x, t << 4);
+            for (uint32_t b = tid; b < nb; b += kThreads) s_xd[b] = __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
+            __syncthreads();
+        }
+    }
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(s_va);
+    GPtr<float> y = as_gptr<float>(y_va);
     for (uint32_t r = wg * 8u + hw; r < rows; r += nwg * 8u) {
         const uint32_t row_off = r * cols;
-        const uint16_t* wdr = wd + static_cast<uint64_t>(r) * nb;
+        GPtr<const uint16_t> wdr = wd + static_cast<uint64_t>(r) * nb;
         float a = 0.0f;
-        for (uint32_t b = sub; b < nb; b += 32u) {
+        for (uint32_t b = sub; b < nb; b += 64u) {
+            const uint32_t b1 = b + 32u;
+            const bool has1 = (b1 < nb);
+            // Issue ALL 4x 128-bit weight loads in flight BEFORE dot4 (true 4-in-flight HBM2 prefetch)!
             const uint4 w0 = mubuf_x4_nt(srd_w, row_off + (b << 5));
             const uint4 w1 = mubuf_x4_nt(srd_w, row_off + (b << 5) + 16u);
+            const uint4 w2 = has1 ? mubuf_x4_nt(srd_w, row_off + (b1 << 5)) : make_uint4(0u, 0u, 0u, 0u);
+            const uint4 w3 = has1 ? mubuf_x4_nt(srd_w, row_off + (b1 << 5) + 16u) : make_uint4(0u, 0u, 0u, 0u);
             const uint4 x0 = use_lds ? s_xq[b * 2u] : mubuf_x4_glc(srd_x, b << 5);
             const uint4 x1 = use_lds ? s_xq[b * 2u + 1u] : mubuf_x4_glc(srd_x, (b << 5) + 16u);
-            const float xs = use_lds ? s_xd[b] : __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
-            int32_t d = dot4(w0.x, x0.x);
-            d = dot4(w0.y, x0.y, d);
-            d = dot4(w0.z, x0.z, d);
-            d = dot4(w0.w, x0.w, d);
-            d = dot4(w1.x, x1.x, d);
-            d = dot4(w1.y, x1.y, d);
-            d = dot4(w1.z, x1.z, d);
-            d = dot4(w1.w, x1.w, d);
-            a = fmaf(static_cast<float>(d), f16(wdr[b]) * xs, a);
+            const float xs0 = use_lds ? s_xd[b] : mubuf_f32_glc(make_srd(xd_va), b << 2);
+            int32_t d0 = dot4(w0.x, x0.x); d0 = dot4(w0.y, x0.y, d0); d0 = dot4(w0.z, x0.z, d0); d0 = dot4(w0.w, x0.w, d0);
+            d0 = dot4(w1.x, x1.x, d0); d0 = dot4(w1.y, x1.y, d0); d0 = dot4(w1.z, x1.z, d0); d0 = dot4(w1.w, x1.w, d0);
+            a = fmaf(static_cast<float>(d0), f16(wdr[b]) * xs0, a);
+            if (has1) {
+                const uint4 x2 = use_lds ? s_xq[b1 * 2u] : mubuf_x4_glc(srd_x, b1 << 5);
+                const uint4 x3 = use_lds ? s_xq[b1 * 2u + 1u] : mubuf_x4_glc(srd_x, (b1 << 5) + 16u);
+                const float xs1 = use_lds ? s_xd[b1] : mubuf_f32_glc(make_srd(xd_va), b1 << 2);
+                int32_t d1 = dot4(w2.x, x2.x); d1 = dot4(w2.y, x2.y, d1); d1 = dot4(w2.z, x2.z, d1); d1 = dot4(w2.w, x2.w, d1);
+                d1 = dot4(w3.x, x3.x, d1); d1 = dot4(w3.y, x3.y, d1); d1 = dot4(w3.z, x3.z, d1); d1 = dot4(w3.w, x3.w, d1);
+                a = fmaf(static_cast<float>(d1), f16(wdr[b1]) * xs1, a);
+            }
         }
         a = warp32_sum(a);
         if (sub == 0u) y[r] = a;
     }
-    if (use_lds) __syncthreads();
+    if (use_lds && end_sync) __syncthreads();
 }
 
-// Fused HC pre-mix stage A: HcNorm + Q8 (and optional fused HcPost update of $hc in registers!)
+// Fused HC pre-mix stage A: HcNorm + Q8 (and optional fused HcPost update of $hc in LDS — single HBM2 read!)
 __device__ __forceinline__ void hc_post_norm_q8(uint64_t hc_va, uint64_t mo_va, uint64_t prev_inj_va,
                                                 const HcSiteDesc& hc, float eps,
-                                                uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                                uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/,
+                                                float* s_x = nullptr) {
+    const uint32_t tid = fresh_tid();
     __shared__ float s_sum[4];
     const uint32_t lane = tid & 63u, wave = tid >> 6;
     const uint32_t sub = tid & 31u, hw = tid >> 5;
     const uint32_t d = hc.d, nb = d >> 5;
-    auto* hc_buf = reinterpret_cast<float*>(hc_va);
-    const auto* mo = mo_va ? reinterpret_cast<const float*>(mo_va) : nullptr;
-    const auto* inj = prev_inj_va ? reinterpret_cast<const float*>(prev_inj_va) : nullptr;
-    const auto* nw = reinterpret_cast<const float*>(hc.norm_w);
-    auto* xn = reinterpret_cast<float*>(hc.xn);
-    auto* xq = reinterpret_cast<int8_t*>(hc.xq);
-    auto* xd = reinterpret_cast<float*>(hc.xd);
+    GPtr<float> hc_buf = as_gptr<float>(hc_va);
+    const __amdgpu_buffer_rsrc_t srd_hc = make_srd(hc_va);
+    const __amdgpu_buffer_rsrc_t srd_mo = make_srd(mo_va ? mo_va : hc_va);
+    GPtr<const float> inj = prev_inj_va ? as_gptr<const float>(prev_inj_va) : nullptr;
+    GPtr<const float> nw = as_gptr<const float>(hc.norm_w);
+    GPtr<float> xn = as_gptr<float>(hc.xn);
+    GPtr<int8_t> xq = as_gptr<int8_t>(hc.xq);
+    GPtr<float> xd = as_gptr<float>(hc.xd);
+    const bool use_sx = (s_x != nullptr && d <= 2048u);
     for (uint32_t s = wg; s < hc.hc; s += nwg) {
-        const float pw = (mo && inj) ? (2.0f / (1.0f + __expf(-ld_f32_glc_pipe(&inj[s]) * (1.0f / static_cast<float>(hc.hc))))) : 0.0f;
-        float* x = hc_buf + static_cast<uint64_t>(s) * d;
+        const float pw = (mo_va && inj) ? (2.0f / (1.0f + __expf(-ld_f32_glc_pipe(&inj[s]) * (1.0f / static_cast<float>(hc.hc))))) : 0.0f;
+        const uint32_t s_off = s * d;
+        GPtr<float> x = hc_buf + s_off;
+        GPtr<float4> x4 = reinterpret_cast<GPtr<float4>>(x);
+        float4* sx4 = reinterpret_cast<float4*>(s_x);
+        const uint32_t d4 = d >> 2;
         float ss = 0.0f;
-        for (uint32_t c = tid; c < d; c += kThreads) {
-            float xv = ld_f32_glc_pipe(&x[c]);
-            if (mo) {
-                xv = fmaf(ld_f32_glc_pipe(&mo[c]), pw, xv);
-                x[c] = xv;
+        for (uint32_t c4 = tid; c4 < d4; c4 += kThreads) {
+            float4 xv = mubuf_f32x4_glc(srd_hc, (s_off + (c4 << 2)) << 2);
+            if (mo_va) {
+                const float4 mv = mubuf_f32x4_glc(srd_mo, c4 << 4);
+                xv.x = fmaf(mv.x, pw, xv.x); xv.y = fmaf(mv.y, pw, xv.y);
+                xv.z = fmaf(mv.z, pw, xv.z); xv.w = fmaf(mv.w, pw, xv.w);
+                x4[c4] = xv;
             }
-            ss = fmaf(xv, xv, ss);
+            if (use_sx) sx4[c4] = xv;
+            ss = fmaf(xv.x, xv.x, fmaf(xv.y, xv.y, fmaf(xv.z, xv.z, fmaf(xv.w, xv.w, ss))));
         }
         ss = wave_sum(ss);
         if (lane == 0u) s_sum[wave] = ss;
         __syncthreads();
         const float inv = rsqrtf((s_sum[0] + s_sum[1] + s_sum[2] + s_sum[3]) / static_cast<float>(d) + eps);
-        const float* wr = nw + static_cast<uint64_t>(s) * d;
-        float* xnr = xn + static_cast<uint64_t>(s) * d;
-        int8_t* xqr = xq + static_cast<uint64_t>(s) * d;
-        float* xdr = xd + static_cast<uint64_t>(s) * nb;
+        GPtr<const float> wr = nw + static_cast<uint64_t>(s) * d;
+        GPtr<float> xnr = xn + static_cast<uint64_t>(s) * d;
+        GPtr<int8_t> xqr = xq + static_cast<uint64_t>(s) * d;
+        GPtr<float> xdr = xd + static_cast<uint64_t>(s) * nb;
         for (uint32_t b = hw; b < nb; b += 8u) {
             const uint32_t c = b * 32u + sub;
-            const float v = (c < d) ? (x[c] * inv * wr[c]) : 0.0f;
+            const float xv = (c < d) ? (use_sx ? s_x[c] : x[c]) : 0.0f;
+            const float v = (c < d) ? (xv * inv * wr[c]) : 0.0f;
             if (c < d) xnr[c] = v;
-            quant_q8_32(b, c, d, v, xqr, xdr, sub);
+            quant_q8_32_g(b, c, d, v, xqr, xdr, sub);
         }
         __syncthreads();
+    }
+}
+
+// 240-WG Fused HC pre-mix stage C (8 channels/WG -> 256 tiles = ALL 240 WGs active, 4x more CUs, MLP=2, ZERO inner __syncthreads()!)
+// Writes reduced FP32 directly to out_f32_va (zero acq/acs/fcq/fcs HBM2 round-trips; consumers quantize in LDS!).
+__device__ __forceinline__ void hc_up_reduce_f32_240wg(const HcSiteDesc& hc, uint64_t out_f32_va,
+                                                       uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/) {
+    const uint32_t tid = fresh_tid();
+    __shared__ alignas(16) int8_t s_lq[512];
+    __shared__ float s_ls[16];
+    const uint32_t K = hc.hc_rank, nb_k = K >> 5, n16_k = K >> 4;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    const __amdgpu_buffer_rsrc_t srd_li = make_srd(hc.li);
+    for (uint32_t b = hw; b < nb_k; b += 8u) {
+        const uint32_t c = b * 32u + sub;
+        const float v = (c < K) ? vmm::hc_act_scale(mubuf_f32_glc(srd_li, c << 2), hc.hc) : 0.0f;
+        quant_q8_32(b, c, K, v, s_lq, s_ls, sub);
+    }
+    __syncthreads();
+
+    const uint32_t d = hc.d;
+    const __amdgpu_buffer_rsrc_t srd_w = make_srd(hc.up_w);
+    const __amdgpu_buffer_rsrc_t srd_xn = make_srd(hc.xn);
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(hc.up_s);
+    GPtr<float> of32 = as_gptr<float>(out_f32_va);
+    const uint32_t s = sub >> 3, t8 = sub & 7u;  // 8 channels/WG (hw=0..7) x 4 streams (s=0..3) x 8 threads/stream!
+    const float inv_hc = 1.0f / static_cast<float>(hc.hc);
+    for (uint32_t ch = wg * 8u + hw; ch < d; ch += nwg * 8u) {
+        const uint32_t row = s * d + ch;
+        float a = 0.0f;
+        if (s < hc.hc) {
+            const uint32_t roff = row * K;
+            GPtr<const uint16_t> wdr = wd + static_cast<uint64_t>(row) * nb_k;
+            #pragma unroll 2
+            for (uint32_t t = t8; t < n16_k; t += 8u) {
+                const uint4 wv = mubuf_x4_nt(srd_w, roff + (t << 4));
+                const uint4 xv = *reinterpret_cast<const uint4*>(s_lq + (t << 4));
+                const uint32_t bk = t >> 1;
+                int32_t dp = dot4(wv.x, xv.x);
+                dp = dot4(wv.y, xv.y, dp);
+                dp = dot4(wv.z, xv.z, dp);
+                dp = dot4(wv.w, xv.w, dp);
+                a = fmaf(static_cast<float>(dp), f16(wdr[bk]) * s_ls[bk], a);
+            }
+        }
+        a += __shfl_xor(a, 4, 8);
+        a += __shfl_xor(a, 2, 8);
+        a += __shfl_xor(a, 1, 8);
+        float g = (t8 == 0u && s < hc.hc) ? (mubuf_f32_glc(srd_xn, row << 2) / (1.0f + __expf(-a))) : 0.0f;
+        g += __shfl_xor(g, 8, 32);
+        g += __shfl_xor(g, 16, 32);
+        if (sub == 0u) of32[ch] = g * inv_hc;
     }
 }
 
@@ -300,17 +450,18 @@ __device__ __forceinline__ void hc_post_norm_q8(uint64_t hc_va, uint64_t mo_va, 
 __device__ __forceinline__ void hc_up_reduce_q8(const HcSiteDesc& hc,
                                                 uint64_t out_f32_va, uint64_t out_q8_va, uint64_t out_sc_va,
                                                 uint64_t out_s4q_va, uint64_t out_s4s_va,
-                                                uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                                uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/) {
+    const uint32_t tid = fresh_tid();
     __shared__ alignas(16) int8_t s_lq[512];
     __shared__ float s_ls[16];
     __shared__ float s_v[32];  // 32 channels reduced per WG -> quantize 1 block-32 directly!
     const uint32_t K = hc.hc_rank, nb_k = K >> 5, n16_k = K >> 4;
     const uint32_t sub = tid & 31u, hw = tid >> 5;
-    // 1. Quantize silu(li[0..K-1] / hc) into LDS once per WG
-    const auto* li = reinterpret_cast<const float*>(hc.li);
+    // 1. Quantize silu(li[0..K-1] / hc) into LDS once per WG (L2-cached glc=1, slc=0!)
+    const __amdgpu_buffer_rsrc_t srd_li = make_srd(hc.li);
     for (uint32_t b = hw; b < nb_k; b += 8u) {
         const uint32_t c = b * 32u + sub;
-        const float v = (c < K) ? vmm::hc_act_scale(ld_f32_glc_pipe(&li[c]), hc.hc) : 0.0f;
+        const float v = (c < K) ? vmm::hc_act_scale(mubuf_f32_glc(srd_li, c << 2), hc.hc) : 0.0f;
         quant_q8_32(b, c, K, v, s_lq, s_ls, sub);
     }
     __syncthreads();
@@ -319,18 +470,19 @@ __device__ __forceinline__ void hc_up_reduce_q8(const HcSiteDesc& hc,
     //    4 Wave64s x 4 streams/wave (16 lanes/stream) -> wave64-register reduction across all 4 streams (ZERO inner __syncthreads()!)
     const uint32_t d = hc.d, nb_d = d >> 5;
     const __amdgpu_buffer_rsrc_t srd_w = make_srd(hc.up_w);
-    const auto* xn = reinterpret_cast<const float*>(hc.xn);
-    const auto* wd = reinterpret_cast<const uint16_t*>(hc.up_s);
-    auto* of32 = out_f32_va ? reinterpret_cast<float*>(out_f32_va) : nullptr;
-    auto* oq8 = reinterpret_cast<int8_t*>(out_q8_va);
-    auto* osc = reinterpret_cast<float*>(out_sc_va);
+    const __amdgpu_buffer_rsrc_t srd_xn = make_srd(hc.xn);
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(hc.up_s);
+    GPtr<float> of32 = out_f32_va ? as_gptr<float>(out_f32_va) : nullptr;
+    GPtr<int8_t> oq8 = as_gptr<int8_t>(out_q8_va);
+    GPtr<float> osc = as_gptr<float>(out_sc_va);
     auto* os4q = out_s4q_va ? reinterpret_cast<uint8_t*>(out_s4q_va) : nullptr;
     auto* os4s = out_s4s_va ? reinterpret_cast<float*>(out_s4s_va) : nullptr;
 
     const uint32_t sub16 = tid & 15u, row_in_wg = tid >> 4;  // 16 rows in parallel (4 channels x 4 streams)
     const float inv_hc = 1.0f / static_cast<float>(hc.hc);
     for (uint32_t blk = wg; blk < nb_d; blk += nwg) {
-        // 32 channels split into 8 mini-batches of 4 channels (each 4 channels x 4 streams = 16 rows = 256 threads!)
+        // 32 channels split into 8 mini-batches of 4 channels; unroll 2 for MLP=2 weight streaming!
+        #pragma unroll 2
         for (uint32_t mb = 0u; mb < 8u; ++mb) {
             const uint32_t ch = blk * 32u + mb * 4u + (row_in_wg >> 2);
             const uint32_t s = row_in_wg & 3u;
@@ -350,60 +502,155 @@ __device__ __forceinline__ void hc_up_reduce_q8(const HcSiteDesc& hc,
             a += __shfl_xor(a, 4, 16);
             a += __shfl_xor(a, 2, 16);
             a += __shfl_xor(a, 1, 16);
-            // Lane 0 of each 16-lane group has g[s, ch]; combine across 4 streams in LDS!
-            __shared__ float s_g[16];
-            if (sub16 == 0u) s_g[row_in_wg] = (s < hc.hc && ch < d) ? (ld_f32_glc(&xn[row]) / (1.0f + __expf(-a))) : 0.0f;
-            __syncthreads();
-            if (tid < 4u) {
-                const uint32_t c_loc = mb * 4u + tid;
-                s_v[c_loc] = (s_g[tid * 4u + 0u] + s_g[tid * 4u + 1u] + s_g[tid * 4u + 2u] + s_g[tid * 4u + 3u]) * inv_hc;
-            }
-            __syncthreads();
+            // Wave64 register butterfly across all 4 streams (lanes 0,16,32,48) -> ZERO __syncthreads() in mb loop!
+            float g = (sub16 == 0u && s < hc.hc && ch < d) ? (mubuf_f32_glc(srd_xn, row << 2) / (1.0f + __expf(-a))) : 0.0f;
+            g += __shfl_xor(g, 16, 64);
+            g += __shfl_xor(g, 32, 64);
+            if ((tid & 63u) == 0u) s_v[mb * 4u + (tid >> 6)] = g * inv_hc;
         }
+        __syncthreads();
         // First 32 threads quantize the 32 channels in registers -> Q8 + optional F32 + optional Sub4!
         if (tid < 32u) {
             const uint32_t col = blk * 32u + tid;
             const float v = s_v[tid];
             if (of32 && col < d) of32[col] = v;
-            quant_q8_32(blk, col, d, v, oq8, osc, tid);
+            quant_q8_32_g(blk, col, d, v, oq8, osc, tid);
             if (os4q && os4s) quant_sub4_32(blk, col, d, v, os4q, os4s, tid);
         }
         __syncthreads();
     }
 }
 
-__device__ __forceinline__ void ar_tile_straight(uint64_t ar_va, uint32_t epoch_ovr, uint32_t wg, uint32_t nwg, uint32_t tid, uint32_t* status) {
+__device__ __forceinline__ bool ar_tile_straight_sync(uint64_t ar_va, uint32_t epoch_ovr, uint64_t bar_base,
+                                                      uint32_t bar_slot, uint32_t sense,
+                                                      uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/, uint32_t* status,
+                                                      bool /*wake_all*/ = true) {
+    const uint32_t tid = fresh_tid();
     __shared__ vegajet::vmar::ArTileDesc d;
     if (tid < sizeof(vegajet::vmar::ArTileDesc) / 4u) {
-        reinterpret_cast<uint32_t*>(&d)[tid] = reinterpret_cast<const uint32_t*>(ar_va)[tid];
+        reinterpret_cast<uint32_t*>(&d)[tid] = as_gptr<const uint32_t>(ar_va)[tid];
     }
     __syncthreads();
     if (tid == 0u && epoch_ovr) d.epoch = epoch_ovr;
     __syncthreads();
     const uint32_t tiles = vegajet::vmar::ar_tiles(d);
-    for (uint32_t t = wg; t < tiles; t += nwg) {
-        vegajet::vmar::ar_push_tile(d, t, tid, kThreads);
+    // 4-WG parallel BAR0 FP16 AR for M=1: glc=1 on d.partial (immune to stale L1D!) + full bar_glc (100% race-free!)
+    const uint32_t n_act = (tiles < 4u) ? tiles : 4u;
+    if (wg < n_act) {
+        const uint32_t pairs_row = d.rows >> 1;
+        const uint64_t bank_p = static_cast<uint64_t>(d.epoch & 1u) * d.n * pairs_row;
+        const __amdgpu_buffer_rsrc_t srd_part = make_srd(d.partial);
+        const uint32_t nq_tot = d.rows >> 3;
+        const uint32_t q_per_wg = (nq_tot + n_act - 1u) / n_act;
+        const uint32_t q0 = wg * q_per_wg;
+        const uint32_t q1 = (q0 + q_per_wg < nq_tot) ? (q0 + q_per_wg) : nq_tot;
+        for (uint32_t i = q0 + tid; i < q1; i += kThreads) {
+            const uint32_t r = i << 3;
+            const float4 p0 = mubuf_f32x4_glc(srd_part, r << 2);
+            const float4 p1 = mubuf_f32x4_glc(srd_part, (r + 4u) << 2);
+            const uint32_t w0 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.x)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.y)) << 16);
+            const uint32_t w1 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.z)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p0.w)) << 16);
+            const uint32_t w2 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.x)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.y)) << 16);
+            const uint32_t w3 = static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.z)) | (static_cast<uint32_t>(vegajet::vmar::ar_f32_to_f16(p1.w)) << 16);
+            const uint4 pkt = make_uint4(w0, w1, w2, w3);
+            for (uint32_t c = 0u; c < d.n; ++c) {
+                if (c == d.me) continue;
+                as_gptr<uint4>(d.peer_rx[c] + (bank_p + static_cast<uint64_t>(d.me) * pairs_row) * 4ull)[i] = pkt;
+            }
+        }
+        vegajet::vmar::ar_fence_system();
         __syncthreads();
-        if (tid == 0u) vegajet::vmar::ar_post_flags(d, t);
+        __shared__ uint32_t ar_ok;
+        if (tid == 0u) {
+            vegajet::vmar::ar_fence_system();
+            for (uint32_t c = 0u; c < d.n; ++c) {
+                if (c == d.me) continue;
+                __atomic_store_n(as_gptr<uint32_t>(d.peer_flag[c]) + static_cast<uint64_t>(d.me) * tiles + wg, d.epoch, __ATOMIC_RELEASE);
+            }
+            bool ok = true;
+            constexpr uint64_t kTimeoutTicks = 200000000ULL;
+            const uint64_t t0 = vegajet::vmar::ar_clock();
+            for (uint32_t c = 0u; c < d.n; ++c) {
+                if (c == d.me) continue;
+                GPtr<const uint32_t> fc = as_gptr<const uint32_t>(d.flag) + static_cast<uint64_t>(c) * tiles + wg;
+                while (static_cast<int32_t>(__atomic_load_n(fc, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
+                    if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks) { ok = false; break; }
+                    __builtin_amdgcn_s_sleep(1);
+                }
+                if (!ok) break;
+            }
+            if (ok) vegajet::vmar::ar_fence_system();
+            ar_ok = ok ? 1u : 0u;
+        }
+        __syncthreads();
+        if (!ar_ok) { if (tid == 0u && status) atomicOr(status, 2u); return false; }
+        asm volatile("buffer_wbinvl1" ::: "memory");
+        GPtr<const uint32_t> rx = as_gptr<const uint32_t>(d.rx) + bank_p;
+        GPtr<float> out = as_gptr<float>(d.out);
+        const uint32_t p0 = q0 << 2, p1 = q1 << 2;
+        for (uint32_t p = p0 + tid; p < p1; p += kThreads) {
+            if (d.n == 3u) {
+                const uint32_t c_a = (d.me == 0u) ? 1u : 0u;
+                const uint32_t c_b = (d.me == 2u) ? 1u : 2u;
+                uint32_t wa, wb;
+                asm volatile(
+                    "global_load_dword %0, %2, off glc slc\n\t"
+                    "global_load_dword %1, %3, off glc slc\n\t"
+                    "s_waitcnt vmcnt(0)"
+                    : "=&v"(wa), "=&v"(wb)
+                    : "v"(rx + static_cast<uint64_t>(c_a) * pairs_row + p),
+                      "v"(rx + static_cast<uint64_t>(c_b) * pairs_row + p)
+                    : "memory");
+                for (uint32_t k = 0u; k < 2u; ++k) {
+                    const uint32_t sh = k << 4;
+                    const float lk = vegajet::vmar::ar_f16_to_f32(vegajet::vmar::ar_f32_to_f16(mubuf_f32_glc(srd_part, (p * 2u + k) << 2)));
+                    const float ak = vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>((wa >> sh) & 0xffffu));
+                    const float bk = vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>((wb >> sh) & 0xffffu));
+                    const float v0 = (d.me == 0u) ? lk : ak;
+                    const float v1 = (d.me == 1u) ? lk : ((d.me == 0u) ? ak : bk);
+                    const float v2 = (d.me == 2u) ? lk : bk;
+                    out[p * 2u + k] = (v0 + v1) + v2;
+                }
+            } else {
+                float s0 = 0.0f, s1 = 0.0f;
+                for (uint32_t c = 0u; c < d.n; ++c) {
+                    if (c == d.me) {
+                        s0 += vegajet::vmar::ar_f16_to_f32(vegajet::vmar::ar_f32_to_f16(mubuf_f32_glc(srd_part, (p * 2u) << 2)));
+                        s1 += vegajet::vmar::ar_f16_to_f32(vegajet::vmar::ar_f32_to_f16(mubuf_f32_glc(srd_part, (p * 2u + 1u) << 2)));
+                    } else {
+                        const uint32_t wc = vegajet::vmar::ar_load_rx_u32(reinterpret_cast<const uint32_t*>(d.rx) + bank_p + static_cast<uint64_t>(c) * pairs_row + p);
+                        s0 += vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>(wc & 0xffffu));
+                        s1 += vegajet::vmar::ar_f16_to_f32(static_cast<uint16_t>(wc >> 16));
+                    }
+                }
+                out[p * 2u] = s0;
+                out[p * 2u + 1u] = s1;
+            }
+        }
+        __syncthreads();
     }
-    __shared__ uint32_t ar_ok;
-    for (uint32_t t = wg; t < tiles; t += nwg) {
-        if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
-        __syncthreads();
-        if (!ar_ok) { if (tid == 0u && status) atomicOr(status, 2u); return; }
-        vegajet::vmar::ar_reduce_tile(d, t, tid, kThreads);
-        __syncthreads();
-    }
+    return bar_glc(bar_base, bar_slot, nwg, sense, status);
 }
 
 }  // namespace
 
-// ====================================================================================================
-// 0. STRAIGHT-LINE PLE INJECTION KERNEL (dispatched only on PLE table layers, e.g. 2/40 layers)
+#ifdef VJ_VM_LEAN
+#define VJ_PROF_STAMP(pva_ptr, idx, wg, tid) do { const void* _p = (pva_ptr); asm volatile("" : "+s"(_p) :: "memory"); } while (0)
+#define VJ_PROF_ENABLED 0
+#else
+static __device__ __forceinline__ void prof_stamp(const uint64_t* pva_ptr, uint32_t idx, uint32_t wg, uint32_t tid) {
+    if (__builtin_expect(wg == 0u && tid == 0u, 0)) {
+        const uint64_t pva = *reinterpret_cast<const volatile uint64_t*>(pva_ptr);
+        if (pva) as_gptr<uint64_t>(pva)[idx] = __builtin_amdgcn_s_memrealtime();
+    }
+}
+#define VJ_PROF_STAMP(pva_ptr, idx, wg, tid) prof_stamp((pva_ptr), (idx), (wg), (tid))
+#define VJ_PROF_ENABLED 1
+#endif
 // ====================================================================================================
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_ple_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in*/, uint32_t sense_in, uint32_t* __restrict__ status) {
-    const uint32_t sense = sense_in & 3u;
+    const uint32_t sense = (sense_in & 3u) + 1u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5, lane = tid & 63u, wave = tid >> 6;
     asm volatile("buffer_wbinvl1" ::: "memory");
@@ -473,58 +720,129 @@ void vj_vm_ple_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
 // ====================================================================================================
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in*/, uint32_t sense_in, uint32_t* __restrict__ status) {
-    const uint32_t sense = sense_in & 3u;
+    const uint32_t sense = (sense_in & 3u) + 1u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5, lane = tid & 63u, wave = tid >> 6;
-    __shared__ uint4 s_gemv_xq[256];
-    __shared__ float s_gemv_xd[128];
+    __shared__ uint4 s_gemv_xq[512];
+    __shared__ float s_gemv_xd[256];
+    VJ_PROF_STAMP(&d->prof_va, 0u, wg, tid);
     asm volatile("buffer_wbinvl1" ::: "memory");  // 1x launch-entry L1D flush only!
 
     // Stage 1 (stage=0: hc_attn_pre) -> GDN -> Stage 3 (stage=1: fused HcPost + hc_ffn_pre)
+    #pragma nounroll
     for (uint32_t stage = 0u; stage < 2u; ++stage) {
         const HcSiteDesc& hc = (stage == 0u) ? d->hc_attn : d->hc_ffn;
         const uint64_t mo_va = (stage == 0u) ? 0ull : d->mo;
         const uint64_t inj_va = (stage == 0u) ? 0ull : (d->hc_attn.li + static_cast<uint64_t>(d->hc_attn.hc_rank) * 4ull);
         const uint32_t s_cur = (stage == 0u) ? sense : (sense + 4u);
         const uint32_t b_off = (stage == 0u) ? 4u : 3u;
-        hc_post_norm_q8(d->hc_buf, mo_va, inj_va, hc, d->eps, wg, nwg, tid);
+        hc_post_norm_q8(d->hc_buf, mo_va, inj_va, hc, d->eps, wg, nwg, tid, reinterpret_cast<float*>(s_gemv_xq));
         if (!bar_glc(d->bar_base, b_off, nwg, s_cur, status)) return;
-        mubuf_gemv_q8_1wg(hc.down_w, hc.down_s, hc.xq, hc.xd, hc.li,
-                          hc.hc_rank + hc.hc, hc.hc * hc.d, wg, nwg, tid);
+        VJ_PROF_STAMP(&d->prof_va, stage == 0u ? 1u : 11u, wg, tid);
+        const uint32_t dn_rows = hc.hc_rank + hc.hc;
+        mubuf_gemv_q8_2r(hc.down_w, hc.down_s, hc.xq, hc.xd, hc.li, dn_rows, hc.hc * hc.d, wg, nwg, tid);
         if (!bar_glc(d->bar_base, b_off + 1u, nwg, s_cur, status)) return;
-        hc_up_reduce_q8(hc,
-                        (stage == 0u) ? 0ull : d->fcur,
-                        (stage == 0u) ? d->acq : d->fcq,
-                        (stage == 0u) ? d->acs : d->fcs,
-                        0ull, 0ull,
-                        wg, nwg, tid);
-        if (stage == 1u) break;
+        VJ_PROF_STAMP(&d->prof_va, stage == 0u ? 2u : 12u, wg, tid);
+        hc_up_reduce_f32_240wg(hc, (stage == 0u) ? d->mo : d->fcur, wg, nwg, tid);
+        if (stage == 1u) {
+#if VJ_PROF_ENABLED
+            if (__builtin_expect(*reinterpret_cast<const volatile uint64_t*>(&d->prof_va) != 0ull, 0)) {
+                if (!bar_glc(d->bar_base, b_off + 2u, nwg, s_cur, status)) return;
+                VJ_PROF_STAMP(&d->prof_va, 13u, wg, tid);
+            }
+#endif
+            break;
+        }
         if (!bar_glc(d->bar_base, 6u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 3u, wg, tid);
 
-        // Stage 2: GDN (qkvz || ba -> GdnConv -> GdnDelta -> GatedNorm+Q8 -> ssm_out -> [ArTile])
-        mubuf_gemv_q8_8r(d->qkvz_w, d->qkvz_s, d->acq, d->acs, d->qkvz_out, d->qkvz_rows, d->hc_attn.d, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
-        mubuf_gemv_q8_1wg(d->ba_w, d->ba_s, d->acq, d->acs, d->ba_out, d->ba_rows, d->hc_attn.d, wg, nwg, tid);
+        // Stage 2: CONCURRENT qkvz || ba sharing 1x inline LDS quant of d->mo (ZERO 8-WG sequential ba tail!)
+        {
+            const GdnStraightDesc* dp = d;
+            asm volatile("" : "+s"(dp) :: "memory");
+            const uint32_t t_q = fresh_tid();
+            const uint32_t qsub = t_q & 31u, qhw = t_q >> 5;
+            const uint32_t cols = dp->hc_attn.d, nb = cols >> 5;
+            const __amdgpu_buffer_rsrc_t srd_x = make_srd(dp->mo);
+            uint32_t* sq_u32 = reinterpret_cast<uint32_t*>(s_gemv_xq);
+            for (uint32_t b = qhw; b < nb; b += 8u) {
+                const uint32_t c = b * 32u + qsub;
+                const float v = (c < cols) ? mubuf_f32_glc(srd_x, c << 2) : 0.0f;
+                const float mx = warp32_max(fabsf(v));
+                const float inv = mx > 0.0f ? (127.0f / mx) : 0.0f;
+                const uint32_t b0 = static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv))))));
+                const uint32_t b1 = __shfl_down(b0, 1, 32), b2 = __shfl_down(b0, 2, 32), b3 = __shfl_down(b0, 3, 32);
+                if ((qsub & 3u) == 0u && c < cols) sq_u32[c >> 2] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+                if (qsub == 0u) s_gemv_xd[b] = mx * (1.0f / 127.0f);
+            }
+            __syncthreads();
+            const uint32_t q_tiles = (dp->qkvz_rows + 7u) >> 3;
+            const uint32_t b_tiles = (dp->ba_rows + 7u) >> 3;
+            const uint32_t tot_tiles = q_tiles + b_tiles;
+            for (uint32_t tile = wg; tile < tot_tiles; tile += nwg) {
+                const bool is_q = (tile < q_tiles);
+                const uint32_t r = (is_q ? tile : (tile - q_tiles)) * 8u + qhw;
+                const uint32_t rows = is_q ? dp->qkvz_rows : dp->ba_rows;
+                if (r >= rows) continue;
+                const __amdgpu_buffer_rsrc_t srd_w = make_srd(is_q ? dp->qkvz_w : dp->ba_w);
+                GPtr<const uint16_t> wdr = as_gptr<const uint16_t>(is_q ? dp->qkvz_s : dp->ba_s) + static_cast<uint64_t>(r) * nb;
+                GPtr<float> y = as_gptr<float>(is_q ? dp->qkvz_out : dp->ba_out);
+                const uint32_t row_off = r * cols;
+                float a = 0.0f;
+                for (uint32_t b = qsub; b < nb; b += 64u) {
+                    const uint32_t b1 = b + 32u;
+                    const bool has1 = (b1 < nb);
+                    const uint4 w0 = mubuf_x4_nt(srd_w, row_off + (b << 5));
+                    const uint4 w1 = mubuf_x4_nt(srd_w, row_off + (b << 5) + 16u);
+                    const uint4 w2 = has1 ? mubuf_x4_nt(srd_w, row_off + (b1 << 5)) : make_uint4(0u, 0u, 0u, 0u);
+                    const uint4 w3 = has1 ? mubuf_x4_nt(srd_w, row_off + (b1 << 5) + 16u) : make_uint4(0u, 0u, 0u, 0u);
+                    const uint4 x0 = s_gemv_xq[b * 2u], x1 = s_gemv_xq[b * 2u + 1u];
+                    int32_t d0 = dot4(w0.x, x0.x); d0 = dot4(w0.y, x0.y, d0); d0 = dot4(w0.z, x0.z, d0); d0 = dot4(w0.w, x0.w, d0);
+                    d0 = dot4(w1.x, x1.x, d0); d0 = dot4(w1.y, x1.y, d0); d0 = dot4(w1.z, x1.z, d0); d0 = dot4(w1.w, x1.w, d0);
+                    a = fmaf(static_cast<float>(d0), f16(wdr[b]) * s_gemv_xd[b], a);
+                    if (has1) {
+                        const uint4 x2 = s_gemv_xq[b1 * 2u], x3 = s_gemv_xq[b1 * 2u + 1u];
+                        int32_t d1 = dot4(w2.x, x2.x); d1 = dot4(w2.y, x2.y, d1); d1 = dot4(w2.z, x2.z, d1); d1 = dot4(w2.w, x2.w, d1);
+                        d1 = dot4(w3.x, x3.x, d1); d1 = dot4(w3.y, x3.y, d1); d1 = dot4(w3.z, x3.z, d1); d1 = dot4(w3.w, x3.w, d1);
+                        a = fmaf(static_cast<float>(d1), f16(wdr[b1]) * s_gemv_xd[b1], a);
+                    }
+                }
+                a = warp32_sum(a);
+                if (qsub == 0u) y[r] = a;
+            }
+            __syncthreads();
+        }
         if (!bar_glc(d->bar_base, 7u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 4u, wg, tid);
 
         const uint32_t total = d->nv * d->dv, ch = 2u * d->nk * d->dk + total, K1 = d->conv_k - 1u;
-        for (uint32_t c = wg * kThreads + tid; c < ch; c += nwg * kThreads) {
-            const float x = ld_f32_glc(reinterpret_cast<const float*>(d->qkvz_out) + c);
-            const float* wc = reinterpret_cast<const float*>(d->conv_w) + static_cast<uint64_t>(c) * d->conv_k;
-            float* st = reinterpret_cast<float*>(d->conv_st) + static_cast<uint64_t>(c) * K1;
-            float acc = x * wc[K1];
-            for (uint32_t k = 0u; k < K1; ++k) acc = fmaf(st[k], wc[k], acc);
-            for (uint32_t k = 0u; k + 1u < K1; ++k) st[k] = st[k + 1u];
-            if (K1 > 0u) st[K1 - 1u] = x;
-            reinterpret_cast<float*>(d->conv_out)[c] = acc / (1.0f + __expf(-acc));
+        {
+            GPtr<const float> qkvz_p = as_gptr<const float>(d->qkvz_out);
+            GPtr<const float> cw_p = as_gptr<const float>(d->conv_w);
+            GPtr<float> cs_p = as_gptr<float>(d->conv_st);
+            GPtr<float> co_p = as_gptr<float>(d->conv_out);
+            for (uint32_t c = wg * kThreads + tid; c < ch; c += nwg * kThreads) {
+                const float x = ld_f32_glc_pipe(&qkvz_p[c]);
+                GPtr<const float> wc = cw_p + static_cast<uint64_t>(c) * d->conv_k;
+                GPtr<float> st = cs_p + static_cast<uint64_t>(c) * K1;
+                float acc = x * wc[K1];
+                for (uint32_t k = 0u; k < K1; ++k) acc = fmaf(st[k], wc[k], acc);
+                for (uint32_t k = 0u; k + 1u < K1; ++k) st[k] = st[k + 1u];
+                if (K1 > 0u) st[K1 - 1u] = x;
+                co_p[c] = acc / (1.0f + __expf(-acc));
+            }
         }
         if (!bar_glc(d->bar_base, 8u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 5u, wg, tid);
 
-        // GdnDelta (1 Wave64 per (h, j), pipelined glc loads, 0 extra SRDs!)
+        // GdnDelta (1 Wave64 per (h, j), AS1 GPtr + LLVM-pipelined glc loads!)
         const float out_scale = rsqrtf(static_cast<float>(d->dv));
-        const auto* conv = reinterpret_cast<const float*>(d->conv_out);
-        const auto* ba = reinterpret_cast<const float*>(d->ba_out);
-        const auto* dtb = reinterpret_cast<const float*>(d->dt_bias);
-        const auto* aa = reinterpret_cast<const float*>(d->a_arr);
+        GPtr<const float> conv = as_gptr<const float>(d->conv_out);
+        GPtr<const float> ba = as_gptr<const float>(d->ba_out);
+        GPtr<const float> dtb = as_gptr<const float>(d->dt_bias);
+        GPtr<const float> aa = as_gptr<const float>(d->a_arr);
+        GPtr<float> gdn_st_p = as_gptr<float>(d->gdn_st);
+        GPtr<float> gdn_out_p = as_gptr<float>(d->gdn_out);
         for (uint32_t e = wg * 4u + wave; e < total; e += nwg * 4u) {
             const uint32_t h = e / d->dv, kh = h % d->nk, dk = d->dk;
             const float v = ld_f32_glc_pipe(&conv[2u * d->nk * dk + e]);
@@ -538,26 +856,29 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
             const float bv = vmm::sigmoid(b_in);
             const float q_inv = vmm::l2_inv(wave_sum(fmaf(q0, q0, q1 * q1)), d->eps);
             const float k_inv = vmm::l2_inv(wave_sum(fmaf(k0, k0, k1 * k1)), d->eps);
-            float* s_ptr = reinterpret_cast<float*>(d->gdn_st) + static_cast<uint64_t>(e) * dk;
+            GPtr<float> s_ptr = gdn_st_p + static_cast<uint64_t>(e) * dk;
             float s0 = (lane < dk) ? s_ptr[lane] * gv : 0.0f;
             float s1 = (lane + 64u < dk) ? s_ptr[lane + 64u] * gv : 0.0f;
             const float delta = (v - wave_sum(fmaf(s0, k0 * k_inv, s1 * (k1 * k_inv)))) * bv;
             if (lane < dk) { s0 = fmaf(k0 * k_inv, delta, s0); s_ptr[lane] = s0; }
             if (lane + 64u < dk) { s1 = fmaf(k1 * k_inv, delta, s1); s_ptr[lane + 64u] = s1; }
             const float o = wave_sum(fmaf(s0, q0 * q_inv, s1 * (q1 * q_inv))) * out_scale;
-            if (lane == 0u) reinterpret_cast<float*>(d->gdn_out)[e] = o;
+            if (lane == 0u) gdn_out_p[e] = o;
         }
         if (!bar_glc(d->bar_base, 9u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 6u, wg, tid);
 
-        // GatedNorm + Q8 (ssm_norm * gate(z), pipelined glc loads!)
+        // GatedNorm + Q8 (ssm_norm * gate(z), AS1 GPtr + pipelined glc loads!)
         {
             __shared__ float s_gn[4];
             const uint32_t nb_dv = d->dv >> 5;
-            const auto* gn_w = reinterpret_cast<const float*>(d->ssm_nw);
-            const auto* z_base = reinterpret_cast<const float*>(d->qkvz_out) + ch;
+            GPtr<const float> gn_w = as_gptr<const float>(d->ssm_nw);
+            GPtr<const float> z_base = as_gptr<const float>(d->qkvz_out) + ch;
+            GPtr<int8_t> oq_p = as_gptr<int8_t>(d->oq);
+            GPtr<float> os_p = as_gptr<float>(d->os);
             for (uint32_t h = wg; h < d->nv; h += nwg) {
-                const float* xr = reinterpret_cast<const float*>(d->gdn_out) + h * d->dv;
-                const float* zr = z_base + h * d->dv;
+                GPtr<const float> xr = gdn_out_p + h * d->dv;
+                GPtr<const float> zr = z_base + h * d->dv;
                 float ss = 0.0f;
                 for (uint32_t c = tid; c < d->dv; c += kThreads) {
                     const float v = ld_f32_glc_pipe(&xr[c]);
@@ -567,8 +888,8 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
                 if (lane == 0u) s_gn[wave] = ss;
                 __syncthreads();
                 const float inv = vmm::rms_inv(s_gn[0] + s_gn[1] + s_gn[2] + s_gn[3], d->dv, d->eps);
-                int8_t* qr = reinterpret_cast<int8_t*>(d->oq) + h * d->dv;
-                float* sr = reinterpret_cast<float*>(d->os) + h * nb_dv;
+                GPtr<int8_t> qr = oq_p + h * d->dv;
+                GPtr<float> sr = os_p + h * nb_dv;
                 for (uint32_t b = hw; b < nb_dv; b += 8u) {
                     const uint32_t c = b * 32u + sub;
                     float v = 0.0f;
@@ -578,21 +899,23 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
                         const float gv = d->silu_gate ? (g / (1.0f + __expf(-g))) : (1.0f / (1.0f + __expf(-g)));
                         v = xr_v * inv * gn_w[c] * gv;
                     }
-                    quant_q8_32(b, c, d->dv, v, qr, sr, sub);
+                    quant_q8_32_g(b, c, d->dv, v, qr, sr, sub);
                 }
                 __syncthreads();
             }
         }
         if (!bar_glc(d->bar_base, 0u, nwg, sense + 4u, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 7u, wg, tid);
 
-        // ssm_out GEMV + optional TP ArTile
+        // ssm_out GEMV + optional TP ArTile (subset broadcast barrier!)
         mubuf_gemv_q8_8r(d->out_w, d->out_s, d->oq, d->os, d->mo, d->hc_attn.d, total, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
         if (!bar_glc(d->bar_base, 1u, nwg, sense + 4u, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 8u, wg, tid);
         if (d->ar_desc) {
             const uint32_t ep = (sense_in >> 2) ? ((sense_in >> 2) + d->ar_idx) : 0u;
-            ar_tile_straight(d->ar_desc, ep, wg, nwg, tid, status);
-            if (!bar_glc(d->bar_base, 2u, nwg, sense + 4u, status)) return;
+            if (!ar_tile_straight_sync(d->ar_desc, ep, d->bar_base, 2u, sense + 4u, wg, nwg, tid, status, false)) return;
         }
+        VJ_PROF_STAMP(&d->prof_va, 9u, wg, tid);
     }
 }
 
@@ -601,56 +924,125 @@ void vj_vm_gdn_straight(const GdnStraightDesc* __restrict__ d, uint32_t /*pos_in
 // ====================================================================================================
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, uint32_t sense_in, uint32_t* __restrict__ status) {
-    const uint32_t sense = sense_in & 3u;
+    const uint32_t sense = (sense_in & 3u) + 1u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
-    __shared__ uint4 s_gemv_xq[256];
-    __shared__ float s_gemv_xd[128];
+    __shared__ uint4 s_gemv_xq[512];
+    __shared__ float s_gemv_xd[256];
     asm volatile("buffer_wbinvl1" ::: "memory");
+    VJ_PROF_STAMP(&d->prof_va, 0u, wg, tid);
 
     // Stage 1 (stage=0: hc_attn_pre) -> GQA -> Stage 3 (stage=1: fused HcPost + hc_ffn_pre)
+    #pragma nounroll
     for (uint32_t stage = 0u; stage < 2u; ++stage) {
         const HcSiteDesc& hc = (stage == 0u) ? d->hc_attn : d->hc_ffn;
         const uint64_t mo_va = (stage == 0u) ? 0ull : d->mo;
         const uint64_t inj_va = (stage == 0u) ? 0ull : (d->hc_attn.li + static_cast<uint64_t>(d->hc_attn.hc_rank) * 4ull);
         const uint32_t s_cur = (stage == 0u) ? sense : (sense + 4u);
-        hc_post_norm_q8(d->hc_buf, mo_va, inj_va, hc, d->eps, wg, nwg, tid);
+        hc_post_norm_q8(d->hc_buf, mo_va, inj_va, hc, d->eps, wg, nwg, tid, reinterpret_cast<float*>(s_gemv_xq));
         if (!bar_glc(d->bar_base, 0u, nwg, s_cur, status)) return;
-        mubuf_gemv_q8_1wg(hc.down_w, hc.down_s, hc.xq, hc.xd, hc.li,
-                          hc.hc_rank + hc.hc, hc.hc * hc.d, wg, nwg, tid);
+        VJ_PROF_STAMP(&d->prof_va, stage == 0u ? 1u : 11u, wg, tid);
+        const uint32_t dn_rows = hc.hc_rank + hc.hc;
+        mubuf_gemv_q8_2r(hc.down_w, hc.down_s, hc.xq, hc.xd, hc.li, dn_rows, hc.hc * hc.d, wg, nwg, tid);
         if (!bar_glc(d->bar_base, 1u, nwg, s_cur, status)) return;
-        hc_up_reduce_q8(hc,
-                        (stage == 0u) ? 0ull : d->fcur,
-                        (stage == 0u) ? d->acq : d->fcq,
-                        (stage == 0u) ? d->acs : d->fcs,
-                        0ull, 0ull,
-                        wg, nwg, tid);
-        if (stage == 1u) break;
+        VJ_PROF_STAMP(&d->prof_va, stage == 0u ? 2u : 12u, wg, tid);
+        hc_up_reduce_f32_240wg(hc, (stage == 0u) ? d->mo : d->fcur, wg, nwg, tid);
+        if (stage == 1u) {
+#if VJ_PROF_ENABLED
+            if (__builtin_expect(*reinterpret_cast<const volatile uint64_t*>(&d->prof_va) != 0ull, 0)) {
+                if (!bar_glc(d->bar_base, 2u, nwg, s_cur, status)) return;
+                VJ_PROF_STAMP(&d->prof_va, 13u, wg, tid);
+            }
+#endif
+            break;
+        }
         if (!bar_glc(d->bar_base, 2u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 3u, wg, tid);
 
-        // Stage 2: Q || K || V (all 3 via 8-row/WG LDS-cached MUBUF!)
+        // Stage 2: CONCURRENT Q || K || V sharing 1x inline LDS quant of d->mo (ZERO 16-WG sequential K/V tails!)
         const uint32_t q_dim = d->q_heads * d->head_dim;
         const uint32_t kv_dim = d->kv_heads * d->head_dim;
-        mubuf_gemv_q8_8r(d->q_w, d->q_s, d->acq, d->acs, d->qg_out, d->gated_q ? (2u * q_dim) : q_dim, d->hc_attn.d, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
-        for (uint32_t kv = 0u; kv < 2u; ++kv) {
-            mubuf_gemv_q8_8r(kv ? d->v_w : d->k_w, kv ? d->v_s : d->k_s,
-                             d->acq, d->acs, kv ? d->v_out : d->k_out, kv_dim, d->hc_attn.d, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
+        {
+            const GqaStraightDesc* dp = d;
+            asm volatile("" : "+s"(dp) :: "memory");
+            const uint32_t t_q = fresh_tid();
+            const uint32_t sub = t_q & 31u, hw = t_q >> 5;
+            const uint32_t cols = dp->hc_attn.d, nb = cols >> 5;
+            const __amdgpu_buffer_rsrc_t srd_x = make_srd(dp->mo);
+            uint32_t* sq_u32 = reinterpret_cast<uint32_t*>(s_gemv_xq);
+            for (uint32_t b = hw; b < nb; b += 8u) {
+                const uint32_t c = b * 32u + sub;
+                const float v = (c < cols) ? mubuf_f32_glc(srd_x, c << 2) : 0.0f;
+                const float mx = warp32_max(fabsf(v));
+                const float inv = mx > 0.0f ? (127.0f / mx) : 0.0f;
+                const uint32_t b0 = static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv))))));
+                const uint32_t b1 = __shfl_down(b0, 1, 32), b2 = __shfl_down(b0, 2, 32), b3 = __shfl_down(b0, 3, 32);
+                if ((sub & 3u) == 0u && c < cols) sq_u32[c >> 2] = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+                if (sub == 0u) s_gemv_xd[b] = mx * (1.0f / 127.0f);
+            }
+            __syncthreads();
+            const uint32_t q_rows = dp->gated_q ? (2u * q_dim) : q_dim;
+            const uint32_t q_tiles = (q_rows + 7u) >> 3;
+            const uint32_t kv_tiles = (kv_dim + 7u) >> 3;
+            const uint32_t tot_tiles = q_tiles + 2u * kv_tiles;
+            for (uint32_t tile = wg; tile < tot_tiles; tile += nwg) {
+                const GqaStraightDesc* d2 = dp;
+                asm volatile("" : "+s"(d2) :: "memory");
+                uint64_t w_va, s_va, y_va;
+                uint32_t r, rows;
+                if (tile < q_tiles) {
+                    w_va = d2->q_w; s_va = d2->q_s; y_va = d2->qg_out; r = tile * 8u + hw; rows = q_rows;
+                } else if (tile < q_tiles + kv_tiles) {
+                    w_va = d2->k_w; s_va = d2->k_s; y_va = d2->k_out; r = (tile - q_tiles) * 8u + hw; rows = kv_dim;
+                } else {
+                    w_va = d2->v_w; s_va = d2->v_s; y_va = d2->v_out; r = (tile - q_tiles - kv_tiles) * 8u + hw; rows = kv_dim;
+                }
+                if (r >= rows) continue;
+                const __amdgpu_buffer_rsrc_t srd_w = make_srd(w_va);
+                GPtr<const uint16_t> wdr = as_gptr<const uint16_t>(s_va) + static_cast<uint64_t>(r) * nb;
+                GPtr<float> y = as_gptr<float>(y_va);
+                const uint32_t row_off = r * cols;
+                float a = 0.0f;
+                for (uint32_t b = sub; b < nb; b += 64u) {
+                    const uint32_t b1 = b + 32u;
+                    const bool has1 = (b1 < nb);
+                    const uint4 w0 = mubuf_x4_nt(srd_w, row_off + (b << 5));
+                    const uint4 w1 = mubuf_x4_nt(srd_w, row_off + (b << 5) + 16u);
+                    const uint4 w2 = has1 ? mubuf_x4_nt(srd_w, row_off + (b1 << 5)) : make_uint4(0u, 0u, 0u, 0u);
+                    const uint4 w3 = has1 ? mubuf_x4_nt(srd_w, row_off + (b1 << 5) + 16u) : make_uint4(0u, 0u, 0u, 0u);
+                    const uint4 x0 = s_gemv_xq[b * 2u], x1 = s_gemv_xq[b * 2u + 1u];
+                    int32_t d0 = dot4(w0.x, x0.x); d0 = dot4(w0.y, x0.y, d0); d0 = dot4(w0.z, x0.z, d0); d0 = dot4(w0.w, x0.w, d0);
+                    d0 = dot4(w1.x, x1.x, d0); d0 = dot4(w1.y, x1.y, d0); d0 = dot4(w1.z, x1.z, d0); d0 = dot4(w1.w, x1.w, d0);
+                    a = fmaf(static_cast<float>(d0), f16(wdr[b]) * s_gemv_xd[b], a);
+                    if (has1) {
+                        const uint4 x2 = s_gemv_xq[b1 * 2u], x3 = s_gemv_xq[b1 * 2u + 1u];
+                        int32_t d1 = dot4(w2.x, x2.x); d1 = dot4(w2.y, x2.y, d1); d1 = dot4(w2.z, x2.z, d1); d1 = dot4(w2.w, x2.w, d1);
+                        d1 = dot4(w3.x, x3.x, d1); d1 = dot4(w3.y, x3.y, d1); d1 = dot4(w3.z, x3.z, d1); d1 = dot4(w3.w, x3.w, d1);
+                        a = fmaf(static_cast<float>(d1), f16(wdr[b1]) * s_gemv_xd[b1], a);
+                    }
+                }
+                a = warp32_sum(a);
+                if (sub == 0u) y[r] = a;
+            }
+            __syncthreads();
         }
         if (!bar_glc(d->bar_base, 3u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 4u, wg, tid);
 
-        // QkNormRopeKv (Q and K in parallel)
+        // QkNormRopeKv (Q and K in parallel, AS1 GPtr + pipelined glc loads!)
         const uint32_t hd = d->head_dim, half = (d->rot_dim ? d->rot_dim : hd) >> 1;
         const uint32_t lane = tid & 63u, wave = tid >> 6;
         const float pos_f = static_cast<float>(pos_in);
-        const auto* invf = reinterpret_cast<const float*>(d->inv_freq);
+        GPtr<const float> invf = as_gptr<const float>(d->inv_freq);
         for (uint32_t h = wg * 4u + wave; h < d->q_heads + d->kv_heads; h += nwg * 4u) {
             const bool is_q = (h < d->q_heads);
             const uint32_t lh = is_q ? h : (h - d->q_heads);
-            float* v = reinterpret_cast<float*>(is_q ? d->qg_out : d->k_out) + lh * hd;
-            const float* nw = reinterpret_cast<const float*>(is_q ? d->q_nw : d->k_nw);
+            GPtr<float> v = as_gptr<float>(is_q ? d->qg_out : d->k_out) + lh * hd;
+            GPtr<const float> nw = as_gptr<const float>(is_q ? d->q_nw : d->k_nw);
             float ss = 0.0f;
-            for (uint32_t i = lane; i < hd; i += 64u) { const float x = ld_f32_glc(&v[i]); ss = fmaf(x, x, ss); }
+            for (uint32_t i = lane; i < hd; i += 64u) { const float x = ld_f32_glc_pipe(&v[i]); ss = fmaf(x, x, ss); }
             const float inv = vmm::rms_inv(wave_sum(ss), hd, d->eps);
-            for (uint32_t i = lane; i < hd; i += 64u) v[i] = ld_f32_glc(&v[i]) * inv * (nw ? nw[i] : 1.0f);
+            for (uint32_t i = lane; i < hd; i += 64u) v[i] = ld_f32_glc_pipe(&v[i]) * inv * (nw ? nw[i] : 1.0f);
+            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
             for (uint32_t i = lane; i < half; i += 64u) {
                 float s, c;
                 const float ang = invf ? (pos_f * invf[i])
@@ -662,84 +1054,111 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
             }
         }
         if (!bar_glc(d->bar_base, 4u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 5u, wg, tid);
 
-        // PagedKvStore
+        // PagedKvStore (AS1 GPtr!)
         {
-            const uint32_t pg = reinterpret_cast<const uint32_t*>(d->page_table)[pos_in / d->page_tokens];
+            const uint32_t kv_dim2 = d->kv_heads * d->head_dim;
+            const uint32_t pg = as_gptr<const uint32_t>(d->page_table)[pos_in / d->page_tokens];
             const uint32_t off = pos_in % d->page_tokens;
-            const uint64_t base = (static_cast<uint64_t>(pg) * d->page_tokens + off) * kv_dim;
-            auto* kc = reinterpret_cast<uint16_t*>(d->k_cache) + base;
-            auto* vc = reinterpret_cast<uint16_t*>(d->v_cache) + base;
-            for (uint32_t i = wg * kThreads + tid; i < kv_dim; i += nwg * kThreads) {
-                kc[i] = __half_as_ushort(__float2half_rn(ld_f32_glc(reinterpret_cast<const float*>(d->k_out) + i)));
-                vc[i] = __half_as_ushort(__float2half_rn(ld_f32_glc(reinterpret_cast<const float*>(d->v_out) + i)));
+            const uint64_t base = (static_cast<uint64_t>(pg) * d->page_tokens + off) * kv_dim2;
+            GPtr<uint16_t> kc = as_gptr<uint16_t>(d->k_cache) + base;
+            GPtr<uint16_t> vc = as_gptr<uint16_t>(d->v_cache) + base;
+            GPtr<const float> ko = as_gptr<const float>(d->k_out);
+            GPtr<const float> vo = as_gptr<const float>(d->v_out);
+            for (uint32_t i = wg * kThreads + tid; i < kv_dim2; i += nwg * kThreads) {
+                kc[i] = __half_as_ushort(__float2half_rn(ld_f32_glc_pipe(&ko[i])));
+                vc[i] = __half_as_ushort(__float2half_rn(ld_f32_glc_pipe(&vo[i])));
             }
         }
         if (!bar_glc(d->bar_base, 5u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 6u, wg, tid);
 
-        // FlashDecodeGqa (1 Wave64 per q_head, Q in LDS -> 0 B spill & <= 52 VGPR!)
+        // FlashDecodeGqa (1 Wave64 per q_head, vectorized uint2=4xFP16 K/V loads, zero per-halfword vmcnt(0)!)
         {
-            __shared__ float s_q[4 * 256];
-            const auto* pt = reinterpret_cast<const uint32_t*>(d->page_table);
-            const auto* kc = reinterpret_cast<const uint16_t*>(d->k_cache);
-            const auto* vc = reinterpret_cast<const uint16_t*>(d->v_cache);
+            const uint32_t t_fd = fresh_tid();
+            const uint32_t flane = t_fd & 63u, fwave = t_fd >> 6;
+            float* s_q = reinterpret_cast<float*>(s_gemv_xq);
+            GPtr<const uint32_t> pt = as_gptr<const uint32_t>(d->page_table);
+            GPtr<const uint16_t> kc = as_gptr<const uint16_t>(d->k_cache);
+            GPtr<const uint16_t> vc = as_gptr<const uint16_t>(d->v_cache);
             const uint32_t ctx = pos_in + 1u;
-            float* sq = s_q + wave * 256u;
-            for (uint32_t qh = wg * 4u + wave; qh < d->q_heads; qh += nwg * 4u) {
+            const uint32_t i4 = flane * 4u;
+            const bool active_l = (i4 < hd);
+            float* sq = s_q + fwave * 256u;
+            for (uint32_t qh = wg * 4u + fwave; qh < d->q_heads; qh += nwg * 4u) {
                 const uint32_t kvh = (qh + d->q_head_off) / d->gqa_group;
-                const float* q = reinterpret_cast<const float*>(d->qg_out) + qh * hd;
-                for (uint32_t i = lane; i < hd; i += 64u) sq[i] = ld_f32_glc(&q[i]) * d->scale;
+                GPtr<const float> q = as_gptr<const float>(d->qg_out) + qh * hd;
+                for (uint32_t i = flane; i < hd; i += 64u) sq[i] = ld_f32_glc_pipe(&q[i]) * d->scale;
                 float o0 = 0.0f, o1 = 0.0f, o2 = 0.0f, o3 = 0.0f, mx = -1e30f, l = 0.0f;
+                const float qv0 = active_l ? sq[i4 + 0u] : 0.0f;
+                const float qv1 = active_l ? sq[i4 + 1u] : 0.0f;
+                const float qv2 = active_l ? sq[i4 + 2u] : 0.0f;
+                const float qv3 = active_l ? sq[i4 + 3u] : 0.0f;
                 for (uint32_t t = 0u; t < ctx; ++t) {
                     const uint32_t pg = pt[t / d->page_tokens], off = t % d->page_tokens;
                     const uint64_t b = (static_cast<uint64_t>(pg) * d->page_tokens + off) * kv_dim + kvh * hd;
                     float s = 0.0f;
-                    for (uint32_t i = lane; i < hd; i += 64u) s = fmaf(sq[i], f16(ld_u16_glc(&kc[b + i])), s);
+                    if (active_l) {
+                        const uint2 kv = ld_u32x2_glc_pipe(reinterpret_cast<GPtr<const uint2>>(&kc[b + i4]));
+                        const float2 k01 = __half22float2(*reinterpret_cast<const __half2*>(&kv.x));
+                        const float2 k23 = __half22float2(*reinterpret_cast<const __half2*>(&kv.y));
+                        s = fmaf(qv0, k01.x, fmaf(qv1, k01.y, fmaf(qv2, k23.x, qv3 * k23.y)));
+                    }
                     s = wave_sum(s);
                     const float nmx = fmaxf(mx, s);
                     const float a = __expf(mx - nmx), bv = __expf(s - nmx);
                     l = l * a + bv;
-                    o0 = o0 * a + ((lane < hd) ? bv * f16(ld_u16_glc(&vc[b + lane])) : 0.0f);
-                    o1 = o1 * a + ((lane + 64u < hd) ? bv * f16(ld_u16_glc(&vc[b + lane + 64u])) : 0.0f);
-                    o2 = o2 * a + ((lane + 128u < hd) ? bv * f16(ld_u16_glc(&vc[b + lane + 128u])) : 0.0f);
-                    o3 = o3 * a + ((lane + 192u < hd) ? bv * f16(ld_u16_glc(&vc[b + lane + 192u])) : 0.0f);
+                    if (active_l) {
+                        const uint2 vv = ld_u32x2_glc_pipe(reinterpret_cast<GPtr<const uint2>>(&vc[b + i4]));
+                        const float2 v01 = __half22float2(*reinterpret_cast<const __half2*>(&vv.x));
+                        const float2 v23 = __half22float2(*reinterpret_cast<const __half2*>(&vv.y));
+                        o0 = fmaf(bv, v01.x, o0 * a);
+                        o1 = fmaf(bv, v01.y, o1 * a);
+                        o2 = fmaf(bv, v23.x, o2 * a);
+                        o3 = fmaf(bv, v23.y, o3 * a);
+                    }
                     mx = nmx;
                 }
                 const float inv_l = l > 0.0f ? (1.0f / l) : 0.0f;
-                float* o = reinterpret_cast<float*>(d->attn_out) + qh * hd;
-                if (lane < hd) o[lane] = o0 * inv_l;
-                if (lane + 64u < hd) o[lane + 64u] = o1 * inv_l;
-                if (lane + 128u < hd) o[lane + 128u] = o2 * inv_l;
-                if (lane + 192u < hd) o[lane + 192u] = o3 * inv_l;
+                GPtr<float> o = as_gptr<float>(d->attn_out) + qh * hd;
+                if (active_l) {
+                    o[i4 + 0u] = o0 * inv_l; o[i4 + 1u] = o1 * inv_l;
+                    o[i4 + 2u] = o2 * inv_l; o[i4 + 3u] = o3 * inv_l;
+                }
             }
+            __syncthreads();
         }
         if (!bar_glc(d->bar_base, 6u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 7u, wg, tid);
 
-        // GatedNorm (GateOnly sigmoid) + Q8
+        // GatedNorm (GateOnly sigmoid) + Q8 (AS1 GPtr + subset barrier!)
         {
             const uint32_t sub = tid & 31u, hw = tid >> 5;
             const uint32_t nb_q = q_dim >> 5;
-            const auto* ao = reinterpret_cast<const float*>(d->attn_out);
-            const auto* gz = reinterpret_cast<const float*>(d->qg_out) + q_dim;
-            auto* oq = reinterpret_cast<int8_t*>(d->oq);
-            auto* os = reinterpret_cast<float*>(d->os);
+            GPtr<const float> ao = as_gptr<const float>(d->attn_out);
+            GPtr<const float> gz = as_gptr<const float>(d->qg_out) + q_dim;
+            GPtr<int8_t> oq = as_gptr<int8_t>(d->oq);
+            GPtr<float> os = as_gptr<float>(d->os);
             for (uint32_t b = wg * 8u + hw; b < nb_q; b += nwg * 8u) {
                 const uint32_t c = b * 32u + sub;
-                float v = (c < q_dim) ? ld_f32_glc(&ao[c]) : 0.0f;
-                if (d->gated_q && c < q_dim) v *= (1.0f / (1.0f + __expf(-ld_f32_glc(&gz[c]))));
-                quant_q8_32(b, c, q_dim, v, oq, os, sub);
+                float v = (c < q_dim) ? ld_f32_glc_pipe(&ao[c]) : 0.0f;
+                if (d->gated_q && c < q_dim) v *= (1.0f / (1.0f + __expf(-ld_f32_glc_pipe(&gz[c]))));
+                quant_q8_32_g(b, c, q_dim, v, oq, os, sub);
             }
         }
         if (!bar_glc(d->bar_base, 7u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 8u, wg, tid);
 
-        // attn_output GEMV + optional TP ArTile
+        // attn_output GEMV + optional TP ArTile (subset broadcast barrier!)
         mubuf_gemv_q8_8r(d->o_w, d->o_s, d->oq, d->os, d->mo, d->hc_attn.d, q_dim, wg, nwg, tid, s_gemv_xq, s_gemv_xd);
         if (!bar_glc(d->bar_base, 8u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 9u, wg, tid);
         if (d->ar_desc) {
             const uint32_t ep = (sense_in >> 2) ? ((sense_in >> 2) + d->ar_idx) : 0u;
-            ar_tile_straight(d->ar_desc, ep, wg, nwg, tid, status);
-            if (!bar_glc(d->bar_base, 9u, nwg, sense, status)) return;
+            if (!ar_tile_straight_sync(d->ar_desc, ep, d->bar_base, 9u, sense, wg, nwg, tid, status, false)) return;
         }
+        VJ_PROF_STAMP(&d->prof_va, 10u, wg, tid);
     }
 }
 
@@ -753,37 +1172,55 @@ void vj_vm_gqa_straight(const GqaStraightDesc* __restrict__ d, uint32_t pos_in, 
 // ====================================================================================================
 static __device__ __forceinline__ bool moe_phase1_phase2_device(
     const MoeStraightDesc* d, uint8_t* s_pool, uint32_t wg, uint32_t nwg, uint32_t tid, uint32_t wave, uint32_t lane,
-    uint32_t sense, uint32_t* status) {
-    const uint32_t cols = d->d, c4n = cols >> 2;
-    // Phase 1: Router FP32 GEMV (float4 coalesced + LDS xf) + Shared Gate scalar on wg == nwg-1
-    {
+    uint32_t sense, uint32_t* status, bool run_shared_gu = false) {
+    const uint32_t cols = d->d, c4n = cols >> 2, nb_d = cols >> 5;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    const uint32_t rtr_wgs = (d->experts + 1u) >> 1;  // 2 rows/WG -> 128 WGs for 256 experts (ZERO 2x tail!)
+    const uint32_t shg_wg = rtr_wgs;
+    const uint32_t sh_tiles = (run_shared_gu && d->sh_ff > 0u) ? (d->sh_ff >> 3) : 0u;
+    const uint32_t sh_wg0 = rtr_wgs + (d->shg_w ? 1u : 0u);
+    const uint32_t p1_active = sh_wg0 + sh_tiles;
+    // Phase 1: 2-row/WG Router (0..127) || Shared Gate (128) || Shared Expert Gate+Up (129..129+sh_tiles-1)!
+    if (wg < sh_wg0) {
         auto* s_xf = reinterpret_cast<float4*>(s_pool);                  // 8192 B (up to cols=2048)
         auto* s_part = reinterpret_cast<float*>(s_pool + 8192u);         // 16 B
-        const auto* xf4 = reinterpret_cast<const float4*>(d->fcur);
-        for (uint32_t c = tid; c < c4n; c += kThreads) s_xf[c] = xf4[c];
+        const __amdgpu_buffer_rsrc_t srd_xf = make_srd(d->fcur);
+        for (uint32_t c = tid; c < c4n; c += kThreads) s_xf[c] = mubuf_f32x4_glc(srd_xf, c << 4);
         __syncthreads();
-        const auto* rw = reinterpret_cast<const float4*>(d->rtr_w);
-        const auto* rb = d->rtr_b ? reinterpret_cast<const float*>(d->rtr_b) : nullptr;
-        auto* lg = reinterpret_cast<float*>(d->rtr_lg);
-        for (uint32_t r = wg; r < d->experts; r += nwg) {
-            const float4* wr = rw + static_cast<uint64_t>(r) * c4n;
-            float a = 0.0f;
-            for (uint32_t c = tid; c < c4n; c += kThreads) {
-                const float4 wv = wr[c], xv = s_xf[c];
-                a = fmaf(wv.x, xv.x, a); a = fmaf(wv.y, xv.y, a);
-                a = fmaf(wv.z, xv.z, a); a = fmaf(wv.w, xv.w, a);
+        if (wg < rtr_wgs) {
+            const __amdgpu_buffer_rsrc_t srd_rw = make_srd(d->rtr_w);
+            GPtr<const float> rb = d->rtr_b ? as_gptr<const float>(d->rtr_b) : nullptr;
+            GPtr<float> lg = as_gptr<float>(d->rtr_lg);
+            const uint32_t half_w = wave >> 1, local_t = tid & 127u;
+            for (uint32_t r_base = wg * 2u; r_base < d->experts; r_base += rtr_wgs * 2u) {
+                const uint32_t r = r_base + half_w;
+                float a = 0.0f;
+                if (r < d->experts) {
+                    const uint32_t roff = r * (cols << 2);
+                    #pragma unroll 4
+                    for (uint32_t c = local_t; c < c4n; c += 128u) {
+                        const float4 wv = mubuf_f32x4_nt(srd_rw, roff + (c << 4));
+                        const float4 xv = s_xf[c];
+                        a = fmaf(wv.x, xv.x, a); a = fmaf(wv.y, xv.y, a);
+                        a = fmaf(wv.z, xv.z, a); a = fmaf(wv.w, xv.w, a);
+                    }
+                    a = wave_sum(a);
+                }
+                if (lane == 0u) s_part[wave] = a;
+                __syncthreads();
+                if (tid < 2u && (r_base + tid) < d->experts) {
+                    const uint32_t rr = r_base + tid;
+                    lg[rr] = (s_part[tid * 2u] + s_part[tid * 2u + 1u]) + (rb ? rb[rr] : 0.0f);
+                }
+                __syncthreads();
             }
-            a = wave_sum(a);
-            if (lane == 0u) s_part[wave] = a;
-            __syncthreads();
-            if (tid == 0u) lg[r] = (s_part[0] + s_part[1] + s_part[2] + s_part[3]) + (rb ? rb[r] : 0.0f);
-            __syncthreads();
-        }
-        if (d->shg_w && wg == (nwg - 1u)) {
-            const auto* sw = reinterpret_cast<const float4*>(d->shg_w);
+        } else if (d->shg_w && wg == shg_wg) {
+            const __amdgpu_buffer_rsrc_t srd_sw = make_srd(d->shg_w);
             float a = 0.0f;
+            #pragma unroll 2
             for (uint32_t c = tid; c < c4n; c += kThreads) {
-                const float4 wv = sw[c], xv = s_xf[c];
+                const float4 wv = mubuf_f32x4_nt(srd_sw, c << 4);
+                const float4 xv = s_xf[c];
                 a = fmaf(wv.x, xv.x, a); a = fmaf(wv.y, xv.y, a);
                 a = fmaf(wv.z, xv.z, a); a = fmaf(wv.w, xv.w, a);
             }
@@ -792,76 +1229,166 @@ static __device__ __forceinline__ bool moe_phase1_phase2_device(
             __syncthreads();
             if (tid == 0u) {
                 const float z = s_part[0] + s_part[1] + s_part[2] + s_part[3];
-                reinterpret_cast<float*>(d->sh_wt)[0] = 1.0f / (1.0f + __expf(-z));
+                as_gptr<float>(d->sh_wt)[0] = 1.0f / (1.0f + __expf(-z));
             }
             __syncthreads();
+        }
+    } else if (sh_tiles > 0u && wg < p1_active) {
+        // Shared Expert Gate+Up runs IN PARALLEL with Router on idle WGs 129..129+sh_tiles-1!
+        // Quantizes d->fcur directly into LDS sm_xq/sm_xd (zero fcq/fcs HBM2 round-trip!), writes to non-aliasing d->efs ($eu)!
+        auto* sm_xq_b = reinterpret_cast<int8_t*>(s_pool);               // 2048 B
+        auto* sm_xd = reinterpret_cast<float*>(s_pool + 2048u);          // 256 B
+        const __amdgpu_buffer_rsrc_t srd_xf = make_srd(d->fcur);
+        for (uint32_t b = hw; b < nb_d; b += 8u) {
+            const uint32_t c = b * 32u + sub;
+            const float v = (c < cols) ? mubuf_f32_glc(srd_xf, c << 2) : 0.0f;
+            quant_q8_32(b, c, cols, v, sm_xq_b, sm_xd, sub);
+        }
+        __syncthreads();
+        const uint4* sm_xq = reinterpret_cast<const uint4*>(sm_xq_b);
+        const __amdgpu_buffer_rsrc_t srd_sg = make_srd(d->sg_w);
+        const __amdgpu_buffer_rsrc_t srd_su = make_srd(d->su_w);
+        GPtr<const uint16_t> sgs = as_gptr<const uint16_t>(d->sg_s);
+        GPtr<const uint16_t> sus = as_gptr<const uint16_t>(d->su_s);
+        GPtr<float> sh_tmp = as_gptr<float>(d->efs);
+        const uint32_t r = (wg - sh_wg0) * 8u + hw;
+        if (r < d->sh_ff) {
+            const uint32_t roff = r * cols;
+            float ag = 0.0f, au = 0.0f;
+            #pragma unroll 2
+            for (uint32_t b = sub; b < nb_d; b += 32u) {
+                const uint4 x0 = sm_xq[b * 2u], x1 = sm_xq[b * 2u + 1u];
+                const float xs = sm_xd[b];
+                const uint4 wg0 = mubuf_x4_nt(srd_sg, roff + (b << 5));
+                const uint4 wg1 = mubuf_x4_nt(srd_sg, roff + (b << 5) + 16u);
+                int32_t dg = dot4(wg0.x, x0.x); dg = dot4(wg0.y, x0.y, dg); dg = dot4(wg0.z, x0.z, dg); dg = dot4(wg0.w, x0.w, dg);
+                dg = dot4(wg1.x, x1.x, dg); dg = dot4(wg1.y, x1.y, dg); dg = dot4(wg1.z, x1.z, dg); dg = dot4(wg1.w, x1.w, dg);
+                ag = fmaf(static_cast<float>(dg), f16(sgs[static_cast<uint64_t>(r) * nb_d + b]) * xs, ag);
+                const uint4 wu0 = mubuf_x4_nt(srd_su, roff + (b << 5));
+                const uint4 wu1 = mubuf_x4_nt(srd_su, roff + (b << 5) + 16u);
+                int32_t du = dot4(wu0.x, x0.x); du = dot4(wu0.y, x0.y, du); du = dot4(wu0.z, x0.z, du); du = dot4(wu0.w, x0.w, du);
+                du = dot4(wu1.x, x1.x, du); du = dot4(wu1.y, x1.y, du); du = dot4(wu1.z, x1.z, du); du = dot4(wu1.w, x1.w, du);
+                au = fmaf(static_cast<float>(du), f16(sus[static_cast<uint64_t>(r) * nb_d + b]) * xs, au);
+            }
+            ag = warp32_sum(ag);
+            au = warp32_sum(au);
+            if (sub == 0u) sh_tmp[r] = (ag / (1.0f + __expf(-ag))) * au;
         }
     }
     if (!bar_glc(d->bar_base, 0u, nwg, sense, status)) return false;
+    VJ_PROF_STAMP(&d->prof_va, 6u, wg, tid);
 
-    // Phase 2: Wave64 DPP Top-K on wg == 0 (< 2 us!)
-    if (wg == 0u) {
-        auto* s_prob = reinterpret_cast<float*>(s_pool);                 // 2048 B
-        auto* s_sel = reinterpret_cast<float*>(s_pool + 2048u);          // 2048 B
-        auto* s_val = reinterpret_cast<float*>(s_pool + 4096u);          // 16 B
-        auto* s_idx = reinterpret_cast<uint32_t*>(s_pool + 4112u);       // 16 B
-        const auto* lg = reinterpret_cast<const float*>(d->rtr_lg);
+    // Phase 2 (ZERO wg==0 bottleneck, ZERO grid barrier!):
+    // EVERY WG's wave-0 runs register-resident Wave64 Top-K directly from L2-hot 1 KiB rtr_lg
+    // and stores s_eids/s_wts in persistent LDS tail [8960..9216)!
+    auto* s_eids = reinterpret_cast<uint32_t*>(s_pool + 8960u);          // 128 B (up to top_k=32)
+    auto* s_wts  = reinterpret_cast<float*>(s_pool + 9088u);             // 128 B (up to top_k=32)
+    {
+        const __amdgpu_buffer_rsrc_t srd_lg = make_srd(d->rtr_lg);
         const bool sig = (d->router_flags & SigmoidRouter) != 0u;
         const bool norm = (d->router_flags & RouterNorm) != 0u;
-        for (uint32_t e = tid; e < d->experts && e < 512u; e += kThreads) {
-            const float z = ld_f32_glc(&lg[e]);
-            const float p = sig ? (1.0f / (1.0f + __expf(-z))) : z;
-            s_prob[e] = p;
-            s_sel[e] = p;
-        }
-        __syncthreads();
-        auto* ids = reinterpret_cast<uint32_t*>(d->ids);
-        auto* wt = reinterpret_cast<float*>(d->wt);
-        float mx = -INFINITY;
-        for (uint32_t j = 0u; j < d->top_k; ++j) {
-            float bv = -INFINITY;
-            uint32_t bi = 0xffffffffu;
-            for (uint32_t e = tid; e < d->experts && e < 512u; e += kThreads) {
-                const float v = s_sel[e];
-                if (v > bv || (v == bv && e < bi)) { bv = v; bi = e; }
-            }
-            #pragma unroll
-            for (uint32_t off = 32u; off > 0u; off >>= 1) {
-                const float ov = __shfl_xor(bv, off, 64);
-                const uint32_t oi = __shfl_xor(bi, off, 64);
-                if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
-            }
-            if (lane == 0u) { s_val[wave] = bv; s_idx[wave] = bi; }
-            __syncthreads();
-            if (tid == 0u) {
-                float gv = s_val[0];
-                uint32_t gi = s_idx[0];
-                for (uint32_t w = 1u; w < 4u; ++w)
-                    if (s_val[w] > gv || (s_val[w] == gv && s_idx[w] < gi)) { gv = s_val[w]; gi = s_idx[w]; }
-                if (j == 0u) mx = gv;
-                ids[j] = gi;
-                if (gi < 512u) s_sel[gi] = -INFINITY;
-            }
-            __syncthreads();
-        }
-        if (tid == 0u) {
-            if (sig) {
-                float sum = 0.0f;
-                for (uint32_t j = 0u; j < d->top_k; ++j) { const float p = s_prob[ids[j]]; wt[j] = p; sum += p; }
-                if (norm) {
-                    const float den = sum < vmm::kRouterNormClamp ? vmm::kRouterNormClamp : sum;
-                    for (uint32_t j = 0u; j < d->top_k; ++j) wt[j] /= den;
+        if (d->experts <= 256u) {
+            if (tid < 64u) {
+                float v[4];
+                #pragma unroll
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    const uint32_t e = tid + k * 64u;
+                    if (e < d->experts) {
+                        const float z = mubuf_f32_glc(srd_lg, e << 2);
+                        v[k] = sig ? (1.0f / (1.0f + __expf(-z))) : z;
+                    } else {
+                        v[k] = -INFINITY;
+                    }
                 }
-                if (d->router_scale != 0.0f && d->router_scale != 1.0f)
-                    for (uint32_t j = 0u; j < d->top_k; ++j) wt[j] *= d->router_scale;
-            } else {
-                float denom = 0.0f;
-                for (uint32_t j = 0u; j < d->top_k; ++j) { const float ev = __expf(s_prob[ids[j]] - mx); wt[j] = ev; denom += ev; }
-                for (uint32_t j = 0u; j < d->top_k; ++j) wt[j] /= denom;
+                float mx = -INFINITY, sig_sum = 0.0f;
+                for (uint32_t j = 0u; j < d->top_k; ++j) {
+                    float bv = v[0]; uint32_t bi = tid;
+                    if (v[1] > bv) { bv = v[1]; bi = tid + 64u; }
+                    if (v[2] > bv) { bv = v[2]; bi = tid + 128u; }
+                    if (v[3] > bv) { bv = v[3]; bi = tid + 192u; }
+                    #pragma unroll
+                    for (uint32_t off = 32u; off > 0u; off >>= 1) {
+                        const float ov = __shfl_xor(bv, off, 64);
+                        const uint32_t oi = __shfl_xor(bi, off, 64);
+                        if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+                    }
+                    if (j == 0u) mx = bv;
+                    if (tid == 0u) { s_eids[j] = bi; s_wts[j] = bv; sig_sum += bv; }
+                    if (bi == tid) v[0] = -INFINITY;
+                    else if (bi == tid + 64u) v[1] = -INFINITY;
+                    else if (bi == tid + 128u) v[2] = -INFINITY;
+                    else if (bi == tid + 192u) v[3] = -INFINITY;
+                }
+                if (tid == 0u) {
+                    if (sig) {
+                        const float inv = norm ? (1.0f / (sig_sum < vmm::kRouterNormClamp ? vmm::kRouterNormClamp : sig_sum)) : 1.0f;
+                        const float sc = (d->router_scale != 0.0f) ? (inv * d->router_scale) : inv;
+                        for (uint32_t j = 0u; j < d->top_k; ++j) s_wts[j] *= sc;
+                    } else {
+                        float denom = 0.0f;
+                        for (uint32_t j = 0u; j < d->top_k; ++j) { const float ev = __expf(s_wts[j] - mx); s_wts[j] = ev; denom += ev; }
+                        const float inv = 1.0f / denom;
+                        for (uint32_t j = 0u; j < d->top_k; ++j) s_wts[j] *= inv;
+                    }
+                }
             }
+            __syncthreads();
+        } else {
+            auto* s_prob = reinterpret_cast<float*>(s_pool);                 // 2048 B
+            auto* s_val = reinterpret_cast<float*>(s_pool + 2048u);          // 16 B
+            auto* s_idx = reinterpret_cast<uint32_t*>(s_pool + 2064u);       // 16 B
+            auto* s_sel = reinterpret_cast<float*>(s_pool + 2112u);          // 2048 B
+            float mx = -INFINITY;
+            for (uint32_t e = tid; e < d->experts && e < 512u; e += kThreads) {
+                const float z = mubuf_f32_glc(srd_lg, e << 2);
+                const float p = sig ? (1.0f / (1.0f + __expf(-z))) : z;
+                s_prob[e] = p; s_sel[e] = p;
+            }
+            __syncthreads();
+            for (uint32_t j = 0u; j < d->top_k; ++j) {
+                float bv = -INFINITY; uint32_t bi = 0xffffffffu;
+                for (uint32_t e = tid; e < d->experts && e < 512u; e += kThreads) {
+                    const float v = s_sel[e];
+                    if (v > bv || (v == bv && e < bi)) { bv = v; bi = e; }
+                }
+                #pragma unroll
+                for (uint32_t off = 32u; off > 0u; off >>= 1) {
+                    const float ov = __shfl_xor(bv, off, 64);
+                    const uint32_t oi = __shfl_xor(bi, off, 64);
+                    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+                }
+                if (lane == 0u) { s_val[wave] = bv; s_idx[wave] = bi; }
+                __syncthreads();
+                if (tid == 0u) {
+                    float gv = s_val[0]; uint32_t gi = s_idx[0];
+                    for (uint32_t w = 1u; w < 4u; ++w)
+                        if (s_val[w] > gv || (s_val[w] == gv && s_idx[w] < gi)) { gv = s_val[w]; gi = s_idx[w]; }
+                    if (j == 0u) mx = gv;
+                    s_eids[j] = gi;
+                    if (gi < 512u) s_sel[gi] = -INFINITY;
+                }
+                __syncthreads();
+            }
+            if (tid == 0u) {
+                if (sig) {
+                    float sum = 0.0f;
+                    for (uint32_t j = 0u; j < d->top_k; ++j) { const float p = s_prob[s_eids[j]]; s_wts[j] = p; sum += p; }
+                    if (norm) {
+                        const float den = sum < vmm::kRouterNormClamp ? vmm::kRouterNormClamp : sum;
+                        for (uint32_t j = 0u; j < d->top_k; ++j) s_wts[j] /= den;
+                    }
+                    if (d->router_scale != 0.0f && d->router_scale != 1.0f)
+                        for (uint32_t j = 0u; j < d->top_k; ++j) s_wts[j] *= d->router_scale;
+                } else {
+                    float denom = 0.0f;
+                    for (uint32_t j = 0u; j < d->top_k; ++j) { const float ev = __expf(s_prob[s_eids[j]] - mx); s_wts[j] = ev; denom += ev; }
+                    for (uint32_t j = 0u; j < d->top_k; ++j) s_wts[j] /= denom;
+                }
+            }
+            __syncthreads();
         }
     }
-    return bar_glc(d->bar_base, 1u, nwg, sense, status);
+    return true;
 }
 
 static __device__ __forceinline__ void moe_phase5_ar_hc_device(
@@ -869,26 +1396,25 @@ static __device__ __forceinline__ void moe_phase5_ar_hc_device(
     uint32_t wg, uint32_t nwg, uint32_t tid, uint32_t* status) {
     if (d->ar_desc) {
         const uint32_t ep = (sense_in >> 2) ? ((sense_in >> 2) + d->ar_idx) : 0u;
-        ar_tile_straight(d->ar_desc, ep, wg, nwg, tid, status);
-        if (!bar_glc(d->bar_base, bar_slot, nwg, sense, status)) return;
+        if (!ar_tile_straight_sync(d->ar_desc, ep, d->bar_base, bar_slot, sense, wg, nwg, tid, status)) return;
     }
     if (d->hc > 1u) {
         const uint32_t cols = d->d;
-        const auto* inj = reinterpret_cast<const float*>(d->li_ffn + static_cast<uint64_t>(d->hc_rank) * 4ull);
-        const auto* fo = reinterpret_cast<const float*>(d->fo);
-        auto* hc = reinterpret_cast<float*>(d->hc_buf);
+        GPtr<const float> inj = as_gptr<const float>(d->li_ffn + static_cast<uint64_t>(d->hc_rank) * 4ull);
+        GPtr<const float> fo = as_gptr<const float>(d->fo);
+        GPtr<float> hc = as_gptr<float>(d->hc_buf);
         const uint32_t tot = d->hc * cols;
         for (uint32_t i = wg * kThreads + tid; i < tot; i += nwg * kThreads) {
             const uint32_t s = i / cols, c = i % cols;
             const float w = vmm::hc_post_weight_gated(inj, d->hc, s);
-            hc[i] = fmaf(ld_f32_glc(&fo[c]), w, hc[i]);
+            hc[i] = fmaf(ld_f32_glc_pipe(&fo[c]), w, hc[i]);
         }
     }
 }
 
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_moe_tp_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pos_in*/, uint32_t sense_in, uint32_t* __restrict__ status) {
-    const uint32_t sense = sense_in & 3u;
+    const uint32_t sense = (sense_in & 3u) + 1u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5, lane = tid & 63u, wave = tid >> 6;
     const uint32_t cols = d->d, nb_d = cols >> 5;
@@ -896,157 +1422,155 @@ void vj_vm_moe_tp_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pos
     const uint32_t nb_sh = d->sh_ff >> 5;
     __shared__ alignas(16) uint8_t s_pool[9216];  // 9 KB reused across all phases -> <= 16 KB/WG -> 4 WGs/CU (240 WGs)!
     asm volatile("buffer_wbinvl1" ::: "memory");
+    VJ_PROF_STAMP(&d->prof_va, 0u, wg, tid);
 
-    if (!moe_phase1_phase2_device(d, s_pool, wg, nwg, tid, wave, lane, sense, status)) return;
+    const bool sh_in_p1 = (d->sh_ff > 0u) && (d->efs != 0ull) &&
+                          (((d->experts + 1u) >> 1) + 1u + (d->sh_ff >> 3) <= nwg);
+    if (!moe_phase1_phase2_device(d, s_pool, wg, nwg, tid, wave, lane, sense, status, sh_in_p1)) return;
+    VJ_PROF_STAMP(&d->prof_va, 1u, wg, tid);
 
-    // Phase 3 (240-WG TP>=2 fast path):
-    //   - Routed Gate+Up: 8 rows/WG (e.g. 192 WGs), writes FP32 silu(gate)*up -> d->fo[0..top_k*ff_local-1]
-    //   - Shared Gate+Up: 8 rows/WG (e.g. 24 WGs, in parallel on remaining WGs!), writes FP32 silu(gate)*up -> d->rtr_lg[0..sh_ff-1]
+    // Phase 3 (Fused Gate+Up -> SiLU*Up -> block-32 Sub4 directly to d->eq/d->es! ZERO Phase 4 quant!):
     {
         auto* sm_efq_b = s_pool;                                         // 1024 B
         auto* sm_efs = reinterpret_cast<float*>(s_pool + 1024u);         // 512 B
-        const auto* xf = reinterpret_cast<const float*>(d->fcur);
-        for (uint32_t b = hw; b < nb_d; b += 8u) {
-            const uint32_t c = b * 32u + sub;
-            quant_sub4_32(b, c, cols, (c < cols) ? xf[c] : 0.0f, sm_efq_b, sm_efs, sub);
-        }
-        __syncthreads();
-        const uint4* sm_efq = reinterpret_cast<const uint4*>(sm_efq_b);
-        const uint32_t g8_per_exp = d->ff_local >> 3;
-        const uint32_t r_tiles = d->top_k * g8_per_exp;
-        const uint32_t sh_tiles = d->sh_ff >> 3;
-        const uint32_t wrow_bytes = nb_d * 16u;
-        auto* fo_tmp = reinterpret_cast<float*>(d->fo);
-        for (uint32_t tile = wg; tile < r_tiles; tile += nwg) {
-            const uint32_t j = tile / g8_per_exp;
-            const uint32_t r = (tile % g8_per_exp) * 8u + hw;
-            const uint32_t eid = __builtin_amdgcn_readfirstlane(ld_u32_glc(reinterpret_cast<const uint32_t*>(d->ids) + j));
-            if (eid >= d->experts) continue;
-            const __amdgpu_buffer_rsrc_t srd_g = make_srd(d->eg_w + static_cast<uint64_t>(eid) * d->eg_w_stride);
-            const __amdgpu_buffer_rsrc_t srd_u = make_srd(d->eu_w + static_cast<uint64_t>(eid) * d->eg_w_stride);
-            const auto* gs = reinterpret_cast<const uint16_t*>(d->eg_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
-            const auto* us = reinterpret_cast<const uint16_t*>(d->eu_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
-            const uint32_t roff = r * wrow_bytes;
-            float ag = 0.0f, au = 0.0f;
-            for (uint32_t b = sub; b < nb_d; b += 32u) {
-                const uint4 xv = sm_efq[b];
-                const float xs = sm_efs[b * 2u];
-                const uint4 wgv = mubuf_x4_nt(srd_g, roff + b * 16u);
-                int32_t dg = dot8(wgv.x, xv.x); dg = dot8(wgv.y, xv.y, dg); dg = dot8(wgv.z, xv.z, dg); dg = dot8(wgv.w, xv.w, dg);
-                ag = fmaf(static_cast<float>(dg), f16(gs[static_cast<uint64_t>(r) * nb_d + b]) * xs, ag);
-                const uint4 wuv = mubuf_x4_nt(srd_u, roff + b * 16u);
-                int32_t du = dot8(wuv.x, xv.x); du = dot8(wuv.y, xv.y, du); du = dot8(wuv.z, xv.z, du); du = dot8(wuv.w, xv.w, du);
-                au = fmaf(static_cast<float>(du), f16(us[static_cast<uint64_t>(r) * nb_d + b]) * xs, au);
+        auto* sm_act = reinterpret_cast<float*>(s_pool + 1536u);         // 128 B
+        const uint32_t r_tiles = d->top_k * nb_ff;
+        const uint32_t sh_tiles = sh_in_p1 ? 0u : nb_sh;
+        const uint32_t p3_wgs = r_tiles + sh_tiles;
+        const uint32_t n_act3 = (p3_wgs < nwg) ? p3_wgs : nwg;
+        if (wg < n_act3) {
+            const __amdgpu_buffer_rsrc_t srd_xf = make_srd(d->fcur);
+            for (uint32_t b = hw; b < nb_d; b += 8u) {
+                const uint32_t c = b * 32u + sub;
+                quant_sub4_32(b, c, cols, (c < cols) ? mubuf_f32_glc(srd_xf, c << 2) : 0.0f, sm_efq_b, sm_efs, sub);
             }
-            ag = warp32_sum(ag);
-            au = warp32_sum(au);
-            if (sub == 0u) fo_tmp[j * d->ff_local + r] = (ag / (1.0f + __expf(-ag))) * au;
-        }
-        if (d->sh_ff > 0u) {
-            auto* sm_xq = reinterpret_cast<uint4*>(s_pool + 1536u);      // 2048 B
-            auto* sm_xd = reinterpret_cast<float*>(s_pool + 3584u);      // 256 B
-            bool loaded_x = false;
-            const __amdgpu_buffer_rsrc_t srd_sg = make_srd(d->sg_w);
-            const __amdgpu_buffer_rsrc_t srd_su = make_srd(d->su_w);
-            const auto* sgs = reinterpret_cast<const uint16_t*>(d->sg_s);
-            const auto* sus = reinterpret_cast<const uint16_t*>(d->su_s);
-            auto* sh_tmp = reinterpret_cast<float*>(d->rtr_lg);
-            for (uint32_t st = wg; st < r_tiles + sh_tiles; st += nwg) {
-                if (st < r_tiles) continue;
-                if (!loaded_x) {
-                    const __amdgpu_buffer_rsrc_t srd_x = make_srd(d->fcq);
-                    const __amdgpu_buffer_rsrc_t srd_xd = make_srd(d->fcs);
-                    for (uint32_t t = tid; t < (cols >> 4); t += kThreads) sm_xq[t] = mubuf_x4_glc(srd_x, t << 4);
-                    for (uint32_t b = tid; b < nb_d; b += kThreads) sm_xd[b] = __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
-                    __syncthreads();
-                    loaded_x = true;
+            __syncthreads();
+            const uint4* sm_efq = reinterpret_cast<const uint4*>(sm_efq_b);
+            const uint32_t wrow_bytes = nb_d * 16u;
+            const uint32_t* s_eids = reinterpret_cast<const uint32_t*>(s_pool + 8960u);
+            for (uint32_t tile = wg; tile < r_tiles; tile += nwg) {
+                const uint32_t j = tile / nb_ff;
+                const uint32_t blk = tile % nb_ff;
+                const uint32_t eid = __builtin_amdgcn_readfirstlane(s_eids[j]);
+                if (eid >= d->experts) continue;
+                const __amdgpu_buffer_rsrc_t srd_g = make_srd(d->eg_w + static_cast<uint64_t>(eid) * d->eg_w_stride);
+                const __amdgpu_buffer_rsrc_t srd_u = make_srd(d->eu_w + static_cast<uint64_t>(eid) * d->eg_w_stride);
+                GPtr<const uint16_t> gs = as_gptr<const uint16_t>(d->eg_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
+                GPtr<const uint16_t> us = as_gptr<const uint16_t>(d->eu_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
+                for (uint32_t g4 = 0u; g4 < 4u; ++g4) {
+                    const uint32_t r = blk * 32u + g4 * 8u + hw;
+                    float ag = 0.0f, au = 0.0f;
+                    if (r < d->ff_local) {
+                        const uint32_t roff = r * wrow_bytes;
+                        for (uint32_t b = sub; b < nb_d; b += 64u) {
+                            const uint32_t b1 = b + 32u;
+                            const bool has1 = (b1 < nb_d);
+                            const uint4 wgv0 = mubuf_x4_nt(srd_g, roff + b * 16u);
+                            const uint4 wuv0 = mubuf_x4_nt(srd_u, roff + b * 16u);
+                            const uint4 wgv1 = has1 ? mubuf_x4_nt(srd_g, roff + b1 * 16u) : make_uint4(0u, 0u, 0u, 0u);
+                            const uint4 wuv1 = has1 ? mubuf_x4_nt(srd_u, roff + b1 * 16u) : make_uint4(0u, 0u, 0u, 0u);
+                            const uint4 xv0 = sm_efq[b];
+                            const float xs0 = sm_efs[b * 2u];
+                            int32_t dg0 = dot8(wgv0.x, xv0.x); dg0 = dot8(wgv0.y, xv0.y, dg0); dg0 = dot8(wgv0.z, xv0.z, dg0); dg0 = dot8(wgv0.w, xv0.w, dg0);
+                            ag = fmaf(static_cast<float>(dg0), f16(gs[static_cast<uint64_t>(r) * nb_d + b]) * xs0, ag);
+                            int32_t du0 = dot8(wuv0.x, xv0.x); du0 = dot8(wuv0.y, xv0.y, du0); du0 = dot8(wuv0.z, xv0.z, du0); du0 = dot8(wuv0.w, xv0.w, du0);
+                            au = fmaf(static_cast<float>(du0), f16(us[static_cast<uint64_t>(r) * nb_d + b]) * xs0, au);
+                            if (has1) {
+                                const uint4 xv1 = sm_efq[b1];
+                                const float xs1 = sm_efs[b1 * 2u];
+                                int32_t dg1 = dot8(wgv1.x, xv1.x); dg1 = dot8(wgv1.y, xv1.y, dg1); dg1 = dot8(wgv1.z, xv1.z, dg1); dg1 = dot8(wgv1.w, xv1.w, dg1);
+                                ag = fmaf(static_cast<float>(dg1), f16(gs[static_cast<uint64_t>(r) * nb_d + b1]) * xs1, ag);
+                                int32_t du1 = dot8(wuv1.x, xv1.x); du1 = dot8(wuv1.y, xv1.y, du1); du1 = dot8(wuv1.z, xv1.z, du1); du1 = dot8(wuv1.w, xv1.w, du1);
+                                au = fmaf(static_cast<float>(du1), f16(us[static_cast<uint64_t>(r) * nb_d + b1]) * xs1, au);
+                            }
+                        }
+                    }
+                    ag = warp32_sum(ag);
+                    au = warp32_sum(au);
+                    if (sub == 0u) sm_act[g4 * 8u + hw] = (ag / (1.0f + __expf(-ag))) * au;
                 }
-                const uint32_t r = (st - r_tiles) * 8u + hw;
-                const uint32_t roff = r * cols;
-                float ag = 0.0f, au = 0.0f;
-                for (uint32_t b = sub; b < nb_d; b += 32u) {
-                    const uint4 x0 = sm_xq[b * 2u], x1 = sm_xq[b * 2u + 1u];
-                    const float xs = sm_xd[b];
-                    const uint4 wg0 = mubuf_x4_nt(srd_sg, roff + (b << 5));
-                    const uint4 wg1 = mubuf_x4_nt(srd_sg, roff + (b << 5) + 16u);
-                    int32_t dg = dot4(wg0.x, x0.x); dg = dot4(wg0.y, x0.y, dg); dg = dot4(wg0.z, x0.z, dg); dg = dot4(wg0.w, x0.w, dg);
-                    dg = dot4(wg1.x, x1.x, dg); dg = dot4(wg1.y, x1.y, dg); dg = dot4(wg1.z, x1.z, dg); dg = dot4(wg1.w, x1.w, dg);
-                    ag = fmaf(static_cast<float>(dg), f16(sgs[static_cast<uint64_t>(r) * nb_d + b]) * xs, ag);
-                    const uint4 wu0 = mubuf_x4_nt(srd_su, roff + (b << 5));
-                    const uint4 wu1 = mubuf_x4_nt(srd_su, roff + (b << 5) + 16u);
-                    int32_t du = dot4(wu0.x, x0.x); du = dot4(wu0.y, x0.y, du); du = dot4(wu0.z, x0.z, du); du = dot4(wu0.w, x0.w, du);
-                    du = dot4(wu1.x, x1.x, du); du = dot4(wu1.y, x1.y, du); du = dot4(wu1.z, x1.z, du); du = dot4(wu1.w, x1.w, du);
-                    au = fmaf(static_cast<float>(du), f16(sus[static_cast<uint64_t>(r) * nb_d + b]) * xs, au);
+                __syncthreads();
+                if (tid < 32u) {
+                    const uint32_t c = blk * 32u + tid;
+                    uint8_t* eq_j = reinterpret_cast<uint8_t*>(d->eq) + static_cast<uint64_t>(j) * nb_ff * 16u;
+                    float* es_j = reinterpret_cast<float*>(d->es) + static_cast<uint64_t>(j) * nb_ff * 2u;
+                    quant_sub4_32(blk, c, d->ff_local, (c < d->ff_local) ? sm_act[tid] : 0.0f, eq_j, es_j, tid);
                 }
-                ag = warp32_sum(ag);
-                au = warp32_sum(au);
-                if (sub == 0u) sh_tmp[r] = (ag / (1.0f + __expf(-ag))) * au;
+                __syncthreads();
             }
         }
+        if (!bar_glc(d->bar_base, 2u, nwg, sense, status)) return;
     }
-    if (!bar_glc(d->bar_base, 2u, nwg, sense, status)) return;
+    VJ_PROF_STAMP(&d->prof_va, 2u, wg, tid);
 
-    // Phase 4 (240/240 WGs = 100% GPU!): Quantize d->fo -> LDS s_eq/s_es and d->rtr_lg -> LDS s_xq/s_xs,
-    // sync bar_glc(3), then 8 rows/WG x 4 waves!
+    // Phase 4 (240/240 WGs = 100% GPU!): ZERO quant_sub4_32! Direct coalesced L2 load of ready Sub4 d->eq/d->es -> LDS!
     {
         auto* s_eq_b = s_pool;                                           // 2048 B
         auto* s_es = reinterpret_cast<float*>(s_pool + 2048u);           // 1024 B
         auto* s_xq_b = reinterpret_cast<int8_t*>(s_pool + 3072u);        // 256 B
         auto* s_xs = reinterpret_cast<float*>(s_pool + 3328u);           // 32 B
-        auto* s_eids = reinterpret_cast<uint32_t*>(s_pool + 3360u);      // 64 B
-        auto* s_wts = reinterpret_cast<float*>(s_pool + 3424u);          // 64 B
-        auto (*s_wred)[8] = reinterpret_cast<float (*)[8]>(s_pool + 3488u); // 128 B
-        const __amdgpu_buffer_rsrc_t srd_fo = make_srd(d->fo);
+        auto (*s_wred)[8] = reinterpret_cast<float (*)[8]>(s_pool + 3360u); // 128 B
+        const uint32_t* s_eids = reinterpret_cast<const uint32_t*>(s_pool + 8960u);
+        const float* s_wts = reinterpret_cast<const float*>(s_pool + 9088u);
         const uint32_t tot_eb = d->top_k * nb_ff;
-        for (uint32_t eb = hw; eb < tot_eb; eb += 8u) {
-            const uint32_t j = eb / nb_ff, blk = eb % nb_ff;
-            const uint32_t c = blk * 32u + sub;
-            const float v = (c < d->ff_local) ? __uint_as_float(mubuf_u32_glc(srd_fo, (j * d->ff_local + c) << 2)) : 0.0f;
-            quant_sub4_32(eb, eb * 32u + sub, tot_eb * 32u, v, s_eq_b, s_es, sub);
+        const __amdgpu_buffer_rsrc_t srd_eq = make_srd(d->eq);
+        const __amdgpu_buffer_rsrc_t srd_es = make_srd(d->es);
+        uint4* s_eq_w = reinterpret_cast<uint4*>(s_eq_b);
+        for (uint32_t eb = tid; eb < tot_eb; eb += kThreads) s_eq_w[eb] = mubuf_x4_glc(srd_eq, eb << 4);
+        for (uint32_t i = tid; i < tot_eb * 2u; i += kThreads) s_es[i] = mubuf_f32_glc(srd_es, i << 2);
+        if (d->sh_ff > 0u && hw < nb_sh) {
+            const __amdgpu_buffer_rsrc_t srd_sh = make_srd(d->efs);
+            const uint32_t c = hw * 32u + sub;
+            const float v = (c < d->sh_ff) ? mubuf_f32_glc(srd_sh, c << 2) : 0.0f;
+            quant_q8_32(hw, c, d->sh_ff, v, s_xq_b, s_xs, sub);
         }
-        if (d->sh_ff > 0u) {
-            const __amdgpu_buffer_rsrc_t srd_sh = make_srd(d->rtr_lg);
-            if (hw < nb_sh) {
-                const uint32_t c = hw * 32u + sub;
-                const float v = (c < d->sh_ff) ? __uint_as_float(mubuf_u32_glc(srd_sh, c << 2)) : 0.0f;
-                quant_q8_32(hw, c, d->sh_ff, v, s_xq_b, s_xs, sub);
-            }
-        }
-        if (tid < d->top_k) {
-            s_eids[tid] = ld_u32_glc(reinterpret_cast<const uint32_t*>(d->ids) + tid);
-            s_wts[tid] = ld_f32_glc(reinterpret_cast<const float*>(d->wt) + tid);
-        }
-        if (!bar_glc(d->bar_base, 3u, nwg, sense, status)) return;
+        __syncthreads();
+        VJ_PROF_STAMP(&d->prof_va, 3u, wg, tid);
 
         const uint4* s_eq = reinterpret_cast<const uint4*>(s_eq_b);
         const uint4* s_xq = reinterpret_cast<const uint4*>(s_xq_b);
         const uint32_t wrow_bytes = nb_ff * 16u;
         const uint32_t sub8 = lane & 7u, r_in_w = lane >> 3;
-        const float sw_v = d->shg_w ? ld_f32_glc(reinterpret_cast<const float*>(d->sh_wt)) : 1.0f;
+        const float sw_v = d->shg_w ? ld_f32_glc_pipe(as_gptr<const float>(d->sh_wt)) : 1.0f;
         const __amdgpu_buffer_rsrc_t srd_sd = make_srd(d->sd_w);
-        const auto* sds = reinterpret_cast<const uint16_t*>(d->sd_s);
-        auto* fo = reinterpret_cast<float*>(d->fo);
+        GPtr<const uint16_t> sds = as_gptr<const uint16_t>(d->sd_s);
+        GPtr<float> fo = as_gptr<float>(d->fo);
         for (uint32_t r_base = wg * 8u; r_base < cols; r_base += nwg * 8u) {
             const uint32_t r = r_base + r_in_w;
             float wa = 0.0f;
             if (r < cols) {
                 const uint32_t roff = r * wrow_bytes;
-                for (uint32_t j = wave; j < d->top_k; j += 4u) {
-                    const uint32_t eid = s_eids[j];
-                    if (eid >= d->experts) continue;
-                    const __amdgpu_buffer_rsrc_t srd_ed = make_srd(d->ed_w + static_cast<uint64_t>(eid) * d->ed_w_stride);
-                    const auto* eds = reinterpret_cast<const uint16_t*>(d->ed_s + static_cast<uint64_t>(eid) * d->ed_s_stride);
-                    float aj = 0.0f;
-                    if (sub8 < nb_ff) {
-                        const uint4 wv = mubuf_x4_nt(srd_ed, roff + sub8 * 16u);
-                        const uint4 xv = s_eq[j * nb_ff + sub8];
-                        int32_t dp = dot8(wv.x, xv.x); dp = dot8(wv.y, xv.y, dp); dp = dot8(wv.z, xv.z, dp); dp = dot8(wv.w, xv.w, dp);
-                        aj = static_cast<float>(dp) * (f16(eds[static_cast<uint64_t>(r) * nb_ff + sub8]) * s_es[(j * nb_ff + sub8) * 2u]);
+                for (uint32_t j = wave; j < d->top_k; j += 8u) {
+                    const uint32_t j1 = j + 4u;
+                    const uint32_t eid0 = s_eids[j];
+                    const uint32_t eid1 = (j1 < d->top_k) ? s_eids[j1] : d->experts;
+                    const bool ok0 = (eid0 < d->experts) && (sub8 < nb_ff);
+                    const bool ok1 = (eid1 < d->experts) && (sub8 < nb_ff);
+                    // Issue BOTH experts' 128-bit weight loads simultaneously before dot8 (2x HBM2 MLP)!
+                    const uint4 wv0 = ok0 ? mubuf_x4_nt(make_srd(d->ed_w + static_cast<uint64_t>(eid0) * d->ed_w_stride), roff + sub8 * 16u) : make_uint4(0u, 0u, 0u, 0u);
+                    const uint4 wv1 = ok1 ? mubuf_x4_nt(make_srd(d->ed_w + static_cast<uint64_t>(eid1) * d->ed_w_stride), roff + sub8 * 16u) : make_uint4(0u, 0u, 0u, 0u);
+                    if (eid0 < d->experts) {
+                        float aj0 = 0.0f;
+                        if (sub8 < nb_ff) {
+                            const uint4 xv0 = s_eq[j * nb_ff + sub8];
+                            GPtr<const uint16_t> eds0 = as_gptr<const uint16_t>(d->ed_s + static_cast<uint64_t>(eid0) * d->ed_s_stride);
+                            int32_t dp0 = dot8(wv0.x, xv0.x); dp0 = dot8(wv0.y, xv0.y, dp0); dp0 = dot8(wv0.z, xv0.z, dp0); dp0 = dot8(wv0.w, xv0.w, dp0);
+                            aj0 = static_cast<float>(dp0) * (f16(eds0[static_cast<uint64_t>(r) * nb_ff + sub8]) * s_es[(j * nb_ff + sub8) * 2u]);
+                        }
+                        aj0 += __shfl_xor(aj0, 4, 8); aj0 += __shfl_xor(aj0, 2, 8); aj0 += __shfl_xor(aj0, 1, 8);
+                        wa = fmaf(s_wts[j], aj0, wa);
                     }
-                    aj += __shfl_xor(aj, 4, 8);
-                    aj += __shfl_xor(aj, 2, 8);
-                    aj += __shfl_xor(aj, 1, 8);
-                    wa = fmaf(s_wts[j], aj, wa);
+                    if (eid1 < d->experts) {
+                        float aj1 = 0.0f;
+                        if (sub8 < nb_ff) {
+                            const uint4 xv1 = s_eq[j1 * nb_ff + sub8];
+                            GPtr<const uint16_t> eds1 = as_gptr<const uint16_t>(d->ed_s + static_cast<uint64_t>(eid1) * d->ed_s_stride);
+                            int32_t dp1 = dot8(wv1.x, xv1.x); dp1 = dot8(wv1.y, xv1.y, dp1); dp1 = dot8(wv1.z, xv1.z, dp1); dp1 = dot8(wv1.w, xv1.w, dp1);
+                            aj1 = static_cast<float>(dp1) * (f16(eds1[static_cast<uint64_t>(r) * nb_ff + sub8]) * s_es[(j1 * nb_ff + sub8) * 2u]);
+                        }
+                        aj1 += __shfl_xor(aj1, 4, 8); aj1 += __shfl_xor(aj1, 2, 8); aj1 += __shfl_xor(aj1, 1, 8);
+                        wa = fmaf(s_wts[j1], aj1, wa);
+                    }
                 }
                 if (d->sh_ff > 0u && wave == 0u) {
                     float ash = 0.0f;
@@ -1074,12 +1598,19 @@ void vj_vm_moe_tp_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pos
         }
     }
     if (!bar_glc(d->bar_base, 4u, nwg, sense, status)) return;
+    VJ_PROF_STAMP(&d->prof_va, 4u, wg, tid);
     moe_phase5_ar_hc_device(d, 5u, sense_in, sense, wg, nwg, tid, status);
+#if VJ_PROF_ENABLED
+    if (__builtin_expect(*reinterpret_cast<const volatile uint64_t*>(&d->prof_va) != 0ull, 0)) {
+        if (!bar_glc(d->bar_base, 6u, nwg, sense, status)) return;
+        VJ_PROF_STAMP(&d->prof_va, 5u, wg, tid);
+    }
+#endif
 }
 
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_moe_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pad*/, uint32_t sense_in, uint32_t* __restrict__ status) {
-    const uint32_t sense = sense_in & 3u;
+    const uint32_t sense = (sense_in & 3u) + 1u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5, lane = tid & 63u, wave = tid >> 6;
     const uint32_t cols = d->d, nb_d = cols >> 5;
@@ -1105,15 +1636,16 @@ void vj_vm_moe_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pad*/,
         const uint4* sm_efq = reinterpret_cast<const uint4*>(sm_efq_b);
         const uint32_t total_tiles = d->top_k * nb_ff;
         const uint32_t wrow_bytes = nb_d * 16u;
+        const uint32_t* s_eids = reinterpret_cast<const uint32_t*>(s_pool + 8960u);
         for (uint32_t tile = wg; tile < total_tiles; tile += nwg) {
             const uint32_t j = tile / nb_ff;
             const uint32_t blk = tile % nb_ff;
-            const uint32_t eid = __builtin_amdgcn_readfirstlane(ld_u32_glc(reinterpret_cast<const uint32_t*>(d->ids) + j));
+            const uint32_t eid = __builtin_amdgcn_readfirstlane(s_eids[j]);
             if (eid >= d->experts) continue;
             const __amdgpu_buffer_rsrc_t srd_g = make_srd(d->eg_w + static_cast<uint64_t>(eid) * d->eg_w_stride);
             const __amdgpu_buffer_rsrc_t srd_u = make_srd(d->eu_w + static_cast<uint64_t>(eid) * d->eg_w_stride);
-            const auto* gs = reinterpret_cast<const uint16_t*>(d->eg_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
-            const auto* us = reinterpret_cast<const uint16_t*>(d->eu_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
+            GPtr<const uint16_t> gs = as_gptr<const uint16_t>(d->eg_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
+            GPtr<const uint16_t> us = as_gptr<const uint16_t>(d->eu_s + static_cast<uint64_t>(eid) * d->eg_s_stride);
             for (uint32_t g4 = 0u; g4 < 4u; ++g4) {
                 const uint32_t r = blk * 32u + g4 * 8u + hw;
                 float ag = 0.0f, au = 0.0f;
@@ -1144,16 +1676,18 @@ void vj_vm_moe_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pad*/,
             __syncthreads();
         }
     }
-    // Phase 3b: Shared expert Fused Gate+Up -> SiLU*Up -> Q8
+    // Phase 3b: Shared expert Fused Gate+Up -> SiLU*Up -> Q8 (quantizes d->fcur directly into LDS!)
     if (d->sh_ff > 0u) {
-        auto* sm_xq = reinterpret_cast<uint4*>(s_pool);                  // 2048 B
+        auto* sm_xq_b = reinterpret_cast<int8_t*>(s_pool);               // 2048 B
         auto* sm_xd = reinterpret_cast<float*>(s_pool + 2048u);          // 256 B
         auto* sm_sact = reinterpret_cast<float*>(s_pool + 2304u);        // 128 B
-        const __amdgpu_buffer_rsrc_t srd_x = make_srd(d->fcq);
-        const __amdgpu_buffer_rsrc_t srd_xd = make_srd(d->fcs);
-        for (uint32_t t = tid; t < (cols >> 4); t += kThreads) sm_xq[t] = mubuf_x4_glc(srd_x, t << 4);
-        for (uint32_t b = tid; b < nb_d; b += kThreads) sm_xd[b] = __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
+        const __amdgpu_buffer_rsrc_t srd_xf = make_srd(d->fcur);
+        for (uint32_t b = hw; b < nb_d; b += 8u) {
+            const uint32_t c = b * 32u + sub;
+            quant_q8_32(b, c, cols, (c < cols) ? mubuf_f32_glc(srd_xf, c << 2) : 0.0f, sm_xq_b, sm_xd, sub);
+        }
         __syncthreads();
+        const uint4* sm_xq = reinterpret_cast<const uint4*>(sm_xq_b);
         const __amdgpu_buffer_rsrc_t srd_sg = make_srd(d->sg_w);
         const __amdgpu_buffer_rsrc_t srd_su = make_srd(d->su_w);
         const auto* sgs = reinterpret_cast<const uint16_t*>(d->sg_s);
@@ -1194,20 +1728,22 @@ void vj_vm_moe_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pad*/,
     // Generic Phase 4 (8 rows/WG):
     {
         const uint32_t wrow_bytes = nb_ff * 16u;
-        auto* fo = reinterpret_cast<float*>(d->fo);
-        const float sw_v = d->shg_w ? ld_f32_glc(reinterpret_cast<const float*>(d->sh_wt)) : 1.0f;
+        GPtr<float> fo = as_gptr<float>(d->fo);
+        const float sw_v = d->shg_w ? ld_f32_glc_pipe(as_gptr<const float>(d->sh_wt)) : 1.0f;
         const __amdgpu_buffer_rsrc_t srd_sd = make_srd(d->sd_w);
-        const auto* sds = reinterpret_cast<const uint16_t*>(d->sd_s);
+        GPtr<const uint16_t> sds = as_gptr<const uint16_t>(d->sd_s);
         const __amdgpu_buffer_rsrc_t srd_xq = make_srd(d->xq);
         const __amdgpu_buffer_rsrc_t srd_xs = make_srd(d->xs);
         for (uint32_t r = wg * 8u + hw; r < cols; r += nwg * 8u) {
+            const uint32_t* s_eids = reinterpret_cast<const uint32_t*>(s_pool + 8960u);
+            const float* s_wts = reinterpret_cast<const float*>(s_pool + 9088u);
             float total_a = 0.0f;
             for (uint32_t j = 0u; j < d->top_k; ++j) {
-                const uint32_t eid = __builtin_amdgcn_readfirstlane(ld_u32_glc(reinterpret_cast<const uint32_t*>(d->ids) + j));
+                const uint32_t eid = __builtin_amdgcn_readfirstlane(s_eids[j]);
                 if (eid >= d->experts) continue;
-                const float wj = ld_f32_glc(reinterpret_cast<const float*>(d->wt) + j);
+                const float wj = s_wts[j];
                 const __amdgpu_buffer_rsrc_t srd_ed = make_srd(d->ed_w + static_cast<uint64_t>(eid) * d->ed_w_stride);
-                const auto* eds = reinterpret_cast<const uint16_t*>(d->ed_s + static_cast<uint64_t>(eid) * d->ed_s_stride);
+                GPtr<const uint16_t> eds = as_gptr<const uint16_t>(d->ed_s + static_cast<uint64_t>(eid) * d->ed_s_stride);
                 const __amdgpu_buffer_rsrc_t srd_eq = make_srd(d->eq + static_cast<uint64_t>(j) * wrow_bytes);
                 const __amdgpu_buffer_rsrc_t srd_es = make_srd(d->es + static_cast<uint64_t>(j) * nb_ff * 8u);
                 const uint32_t roff = r * wrow_bytes;
@@ -1253,7 +1789,7 @@ void vj_vm_moe_straight(const MoeStraightDesc* __restrict__ d, uint32_t /*pad*/,
 // ====================================================================================================
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_head_straight(const HeadStraightDesc* __restrict__ d, uint32_t /*pos_in*/, uint32_t sense_in, uint32_t* __restrict__ status) {
-    const uint32_t sense = sense_in & 3u;
+    const uint32_t sense = (sense_in & 3u) + 1u;
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
     const uint32_t sub = tid & 31u, hw = tid >> 5, lane = tid & 63u, wave = tid >> 6;
     asm volatile("buffer_wbinvl1" ::: "memory");
@@ -1281,12 +1817,12 @@ void vj_vm_head_straight(const HeadStraightDesc* __restrict__ d, uint32_t /*pos_
     for (uint32_t b = tid; b < nb; b += kThreads) s_xd[b] = __uint_as_float(mubuf_u32_glc(srd_xd, b << 2));
     __syncthreads();
 
-    const auto* wd = reinterpret_cast<const uint16_t*>(d->lm_s);
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(d->lm_s);
     float bv = -INFINITY;
     uint32_t bi = 0xffffffffu;
     for (uint32_t r = wg * 8u + hw; r < d->vocab_local; r += nwg * 8u) {
         const uint32_t row_off = r * cols;
-        const uint16_t* wdr = wd + static_cast<uint64_t>(r) * nb;
+        GPtr<const uint16_t> wdr = wd + static_cast<uint64_t>(r) * nb;
         float a = 0.0f;
         for (uint32_t b = sub; b < nb; b += 32u) {
             const uint4 w0 = mubuf_x4_nt(srd_w, row_off + (b << 5));

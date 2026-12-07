@@ -58,6 +58,7 @@ struct alignas(16) GdnStraightDesc {
     uint32_t conv_k, qkvz_rows, ba_rows, ar_idx;
     float eps;
     uint32_t silu_gate;
+    uint64_t prof_va;
 };
 static_assert(std::is_trivially_copyable<GdnStraightDesc>::value, "GdnStraightDesc POD");
 
@@ -87,6 +88,7 @@ struct alignas(16) GqaStraightDesc {
     uint32_t page_tokens, gqa_group, q_head_off, gated_q;
     uint32_t ar_idx, pos;     // pos passed in kernarg+8; ar_idx = index in ar_host
     float scale, eps;
+    uint64_t prof_va;
 };
 static_assert(std::is_trivially_copyable<GqaStraightDesc>::value, "GqaStraightDesc POD");
 
@@ -124,6 +126,7 @@ struct alignas(16) MoeStraightDesc {
     uint32_t top_k, hc, hc_rank, router_flags;
     float router_scale, eps;
     uint32_t ar_idx, pad0;
+    uint64_t prof_va;
 };
 static_assert(std::is_trivially_copyable<MoeStraightDesc>::value, "MoeStraightDesc POD");
 
