@@ -178,6 +178,18 @@ struct RankState {
     // batch_values + (va - values) * batch_M with stride = bytes.
     uint64_t batch_values = 0;
     uint32_t batch_M = 0;
+    struct VerifyOpMeta {
+        uint64_t snap_va = 0;
+        uint32_t stride_elems = 0;
+        uint32_t pad = 0;
+    };
+    struct VerifyKernels {
+        uint64_t gdn_block = 0, attn_block = 0, ffn_block = 0;
+        bool ready() const { return gdn_block && attn_block && ffn_block; }
+    } verify_k;
+    uint64_t verify_prog_va = 0, verify_side_va = 0, verify_meta_va = 0;
+    std::vector<BatchDispatch> verify_dispatches;
+    bool verify_eligible = false;
     bool batch_eligible = false;
     uint64_t batch_ar_va = 0;
     uint64_t batch_toks_va = 0;
@@ -298,6 +310,8 @@ private:
     bool restore_recurrent_slot(Replica& r, uint32_t slot, std::string* why);
     bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                     std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why);
+    bool verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, int32_t* preds_out,
+                      bool save_verify_snaps, std::string* why);
     // True M-token batched prefill chunk over vj_vm_gemm.hsaco + vj_vm_batch_ops.hsaco (1 doorbell/chunk).
     bool prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why,
                        int32_t* preds_out = nullptr, bool save_verify_snaps = false);

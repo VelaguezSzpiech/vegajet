@@ -301,3 +301,6 @@ vj_vm_gemm_q8_lds_kernel tiled
 vj_vm_gemm_w4a8_lds_kernel tiled
 vj_vm_grouped_moe_q8_lds_kernel tiled
 vj_vm_grouped_moe_q4_lds_kernel tiled
+vj_vm_verify_gdn_block tiled
+vj_vm_verify_attn_block tiled
+vj_vm_verify_ffn_block tiled
