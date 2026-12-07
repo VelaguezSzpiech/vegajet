@@ -209,6 +209,7 @@ struct RankState {
     // ptr0 / ptr1 point at, and the per-token fields patched before every step (position-dependent words in the
     // program and in this block). Host copies are kept so a step rewrites them without reading back.
     std::vector<vm::VjVmOpDesc> prog_host;
+    std::vector<vm::VjVmOpDesc> gpu_prog_host;  // compacted/fused M=1 GPU program matching s.programs
     std::vector<uint8_t> side_host;
     uint64_t side_va = 0;
     struct Dyn { uint8_t side; uint32_t off; uint8_t kind; uint32_t arg; };  // kind: 0 pos, 1 pos+1, 2 ceil((pos+1)/arg), 3 pos/arg

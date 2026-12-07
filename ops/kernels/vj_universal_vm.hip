@@ -119,7 +119,29 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
             return;
         }
         // Short-K packing (e.g. hc_*_up [8192x256]): 16 lanes/row (16 rows/WG) eliminates 50% idle lanes.
+        // When FuseHcActScaleInput is set, op.ptr2 holds FP32 input (cols <= 512) and op.aux0 = hc_streams:
+        // fuse silu(x/hc) + Q8 quant into LDS once per WG (eliminates HcActScale op + GridBarrier + L1D wipe!).
         if (n16 <= 16u) {
+            __shared__ int8_t s_q[512];
+            __shared__ float s_sc[16];
+            const int8_t* x_src = x;
+            const float* xd_src = xd;
+            if ((op.flags & FuseHcActScaleInput) && op.cols <= 512u) {
+                const uint32_t sub = tid & 31u, hw = tid >> 5;
+                const auto* xf = reinterpret_cast<const float*>(op.ptr2);
+                for (uint32_t b = hw; b < ns; b += 8u) {
+                    const uint32_t c = b * 32u + sub;
+                    const float v = (c < op.cols) ? vmm::hc_act_scale(xf[c], op.aux0) : 0.0f;
+                    const float mx = warp32_max(fabsf(v));
+                    const float d = mx * (1.0f / 127.0f);
+                    const float inv = mx > 0.0f ? (127.0f / mx) : 0.0f;
+                    if (c < op.cols) s_q[c] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * inv))));
+                    if (sub == 0u) s_sc[b] = d;
+                }
+                __syncthreads();
+                x_src = s_q;
+                xd_src = s_sc;
+            }
             const uint32_t sub16 = tid & 15u, row_in_wg = tid >> 4;
             for (uint32_t r = wg * 16u + row_in_wg; r < op.rows; r += nwg * 16u) {
                 const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
@@ -127,13 +149,13 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
                 float a = 0.0f;
                 if (sub16 < n16) {
                     const uint4 wv = load_u32x4(wr + (sub16 << 4), stream);
-                    const uint4 xv = load_u32x4(x + (sub16 << 4), false);
+                    const uint4 xv = *reinterpret_cast<const uint4*>(x_src + (sub16 << 4));
                     const uint32_t b = sub16 >> 1;
                     int32_t d = dot4(wv.x, xv.x);
                     d = dot4(wv.y, xv.y, d);
                     d = dot4(wv.z, xv.z, d);
                     d = dot4(wv.w, xv.w, d);
-                    a = static_cast<float>(d) * (f16(wdr[b]) * xd[b]);
+                    a = static_cast<float>(d) * (f16(wdr[b]) * xd_src[b]);
                 }
                 a += __shfl_xor(a, 8, 16);
                 a += __shfl_xor(a, 4, 16);
@@ -148,14 +170,19 @@ __device__ void gemv_q8(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
             const int8_t* wr = w + static_cast<uint64_t>(r) * op.cols;
             const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
             float a = 0.0f;
-            for (uint32_t t = sub; t < n16; t += 32u) {
-                const uint4 wv = load_u32x4(wr + (t << 4), stream);
-                const uint4 xv = load_u32x4(x + (t << 4), false);
-                const uint32_t b = t >> 1;
-                int32_t d = dot4(wv.x, xv.x);
-                d = dot4(wv.y, xv.y, d);
-                d = dot4(wv.z, xv.z, d);
-                d = dot4(wv.w, xv.w, d);
+            for (uint32_t b = sub; b < ns; b += 32u) {
+                const uint4 w0 = load_u32x4(wr + (b << 5), stream);
+                const uint4 w1 = load_u32x4(wr + (b << 5) + 16u, stream);
+                const uint4 x0 = load_u32x4(x + (b << 5), false);
+                const uint4 x1 = load_u32x4(x + (b << 5) + 16u, false);
+                int32_t d = dot4(w0.x, x0.x);
+                d = dot4(w0.y, x0.y, d);
+                d = dot4(w0.z, x0.z, d);
+                d = dot4(w0.w, x0.w, d);
+                d = dot4(w1.x, x1.x, d);
+                d = dot4(w1.y, x1.y, d);
+                d = dot4(w1.z, x1.z, d);
+                d = dot4(w1.w, x1.w, d);
                 a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
             }
             a = warp32_sum(a);

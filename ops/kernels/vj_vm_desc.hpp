@@ -40,7 +40,9 @@ enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheB
                  // Phase C: persistent work-stealing atomicAdd MoE tile queue over (expert, n_tile) pairs.
                  WorkStealMoe=1u<<20,
                  // Phase C: canonical block-32 (int8[32], fp16 d, fp16 s) Q8_1 activation ABI.
-                 CanonicalQ8_1=1u<<21 };
+                 CanonicalQ8_1=1u<<21,
+                 // M3: Fuse HcActScale(silu(x/hc)) + Q8 quant directly into GemvQ8Dp4a LDS prologue (cols <= 512).
+                 FuseHcActScaleInput=1u<<22 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
 // Phase C batch-ready launch ABI: M >= 1 (0 treated as 1), SSA scratch sized for kMaxBatchTokens = 8.
 constexpr uint32_t kMaxBatchTokens = 8u;

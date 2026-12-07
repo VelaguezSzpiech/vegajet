@@ -1849,18 +1849,67 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             std::string sw;
             if (!be_->upload(rank, s.side_va, side.data(), side.size(), &sw)) return fail(sw);
         }
+        // M3 peephole: fuse HcActScale(CanonicalQ8_1, ptr1==0, cols<=512) -> GridBarrier -> GemvQ8Dp4a(!ExpertIndexed)
+        // into GemvQ8Dp4a(FuseHcActScaleInput) on the M=1 GPU program (eliminates 80 ops + 80 GridBarriers + 80 L1D wipes).
+        // Keep s.prog_host + range untouched for prefill_chunk and verify_batch; remap s.dyn offsets for gpu_prog.
+        std::vector<vm::VjVmOpDesc> gpu_prog = prog;
+        std::vector<std::pair<uint32_t, uint32_t>> gpu_range = range;
+        if (be_->computes() && (opt_.cache_policy & 0x40000000u)) {
+            std::vector<vm::VjVmOpDesc> compacted;
+            compacted.reserve(prog.size());
+            std::vector<uint32_t> old_to_new(prog.size(), 0u);
+            for (size_t li = 0; li < range.size(); ++li) {
+                const uint32_t r0 = range[li].first, n = range[li].second;
+                const uint32_t new_r0 = static_cast<uint32_t>(compacted.size());
+                for (uint32_t j = 0; j < n; ++j) {
+                    const uint32_t idx = r0 + j;
+                    if (j + 2u < n && prog[idx].opcode == vm::HcActScale && prog[idx].ptr1 == 0ull &&
+                        (prog[idx].flags & vm::CanonicalQ8_1) != 0u && prog[idx].cols > 0u && prog[idx].cols <= 512u &&
+                        (prog[idx].cols & 15u) == 0u && prog[idx + 1u].opcode == vm::GridBarrier &&
+                        prog[idx + 1u].ptr0 != 0ull && prog[idx + 2u].opcode == vm::GemvQ8Dp4a &&
+                        (prog[idx + 2u].flags & vm::ExpertIndexed) == 0u && prog[idx + 2u].cols == prog[idx].cols &&
+                        prog[idx + 2u].ptr2 == prog[idx].ptr2 && prog[idx + 2u].ptr3 == prog[idx].ptr3) {
+                        vm::VjVmOpDesc fused = prog[idx + 2u];
+                        fused.flags |= vm::FuseHcActScaleInput;
+                        fused.ptr2 = prog[idx].ptr0;
+                        fused.aux0 = prog[idx].aux0;
+                        const uint32_t ni = static_cast<uint32_t>(compacted.size());
+                        old_to_new[idx] = ni;
+                        old_to_new[idx + 1u] = ni;
+                        old_to_new[idx + 2u] = ni;
+                        compacted.push_back(fused);
+                        j += 2u;
+                        continue;
+                    }
+                    old_to_new[idx] = static_cast<uint32_t>(compacted.size());
+                    compacted.push_back(prog[idx]);
+                }
+                gpu_range[li] = {new_r0, static_cast<uint32_t>(compacted.size()) - new_r0};
+            }
+            if (compacted.size() < prog.size()) {
+                for (auto& dy : dyn) {
+                    if (dy.side == 0) {
+                        const uint32_t old_op = dy.off / sizeof(vm::VjVmOpDesc);
+                        const uint32_t field_off = dy.off % sizeof(vm::VjVmOpDesc);
+                        if (old_op < old_to_new.size())
+                            dy.off = old_to_new[old_op] * static_cast<uint32_t>(sizeof(vm::VjVmOpDesc)) + field_off;
+                    }
+                }
+                gpu_prog = std::move(compacted);
+            }
+        }
         s.side_host = side;
         s.dyn = dyn;
-        s.programs = a.alloc(prog.size() * sizeof(vm::VjVmOpDesc), kAlign, kfd::Tier::HOT);
-        s.kernargs = a.alloc(range.size() * kKernargBytes, kAlign, kfd::Tier::HOT);
+        s.programs = a.alloc(gpu_prog.size() * sizeof(vm::VjVmOpDesc), kAlign, kfd::Tier::HOT);
+        s.kernargs = a.alloc(gpu_range.size() * kKernargBytes, kAlign, kfd::Tier::HOT);
         if (!s.programs || !s.kernargs || (!ars.empty() && !ar_va)) return fail("no room for the token programs");
-        std::vector<uint8_t> ka(range.size() * kKernargBytes, 0);
+        std::vector<uint8_t> ka(gpu_range.size() * kKernargBytes, 0);
         std::string uw;
-        for (size_t i = 0; i < range.size(); ++i) {
-            const uint64_t pva = s.programs + uint64_t(range[i].first) * sizeof(vm::VjVmOpDesc);
+        for (size_t i = 0; i < gpu_range.size(); ++i) {
+            const uint64_t pva = s.programs + uint64_t(gpu_range[i].first) * sizeof(vm::VjVmOpDesc);
             const uint64_t st = s.io + offsetof(IoBlock, status);
             std::memcpy(&ka[i * kKernargBytes], &pva, 8);
-            std::memcpy(&ka[i * kKernargBytes + 8], &range[i].second, 4);
+            std::memcpy(&ka[i * kKernargBytes + 8], &gpu_range[i].second, 4);
             std::memcpy(&ka[i * kKernargBytes + 12], &opt_.cache_policy, 4);
             std::memcpy(&ka[i * kKernargBytes + 16], &st, 8);
             uint64_t ko = 0;
@@ -1879,8 +1928,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         }
         s.kernarg_host = ka;
         s.prog_host = prog;
+        s.gpu_prog_host = std::move(gpu_prog);
         s.bound_gemvs = bound_gemvs;
-        if (!be_->upload(rank, s.programs, prog.data(), prog.size() * sizeof(vm::VjVmOpDesc), &uw) ||
+        if (!be_->upload(rank, s.programs, s.gpu_prog_host.data(), s.gpu_prog_host.size() * sizeof(vm::VjVmOpDesc), &uw) ||
             !be_->upload(rank, s.kernargs, ka.data(), ka.size(), &uw) ||
             (!ars.empty() && !be_->upload(rank, ar_va, ars.data(), ars.size() * sizeof(vmar::ArTileDesc), &uw)))
             return fail(uw);
@@ -2877,7 +2927,8 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     for (size_t t = 0; t < r.ranks.size(); ++t) {  // position-dependent descriptor words for this token
         RankState& s = r.st[t];
         if (s.dyn.empty()) continue;
-        auto* prog = reinterpret_cast<uint8_t*>(s.prog_host.data());
+        auto& gprog = s.gpu_prog_host.empty() ? s.prog_host : s.gpu_prog_host;
+        auto* prog = reinterpret_cast<uint8_t*>(gprog.data());
         bool prog_dirty = false, side_dirty = false;
         for (const auto& dy : s.dyn) {
             const uint32_t a = std::max<uint32_t>(dy.arg, 1);
@@ -2887,7 +2938,7 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             else prog_dirty = true;
         }
         if (prog_dirty &&
-            !be_->upload(r.ranks[t], s.programs, s.prog_host.data(), s.prog_host.size() * sizeof(vm::VjVmOpDesc), why))
+            !be_->upload(r.ranks[t], s.programs, gprog.data(), gprog.size() * sizeof(vm::VjVmOpDesc), why))
             return false;
         if (side_dirty && !s.side_host.empty() &&
             !be_->upload(r.ranks[t], s.side_va, s.side_host.data(), s.side_host.size(), why))
@@ -4079,10 +4130,16 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
     const uint32_t body_end = s.body_op_end.empty() ? 0u : s.body_op_end[0];
     const uint32_t op_end = draft_out ? static_cast<uint32_t>(s.prog_host.size()) : body_end;
     bool argmax_dispatched = false;
+    bool need_barrier = true;
     for (uint32_t i = 0; i < op_end; ++i) {
         const vm::VjVmOpDesc& op = s.prog_host[i];
-        if (op.opcode == vm::GridBarrier) continue;
+        if (op.opcode == vm::GridBarrier) {
+            need_barrier = true;
+            continue;
+        }
         BatchDispatch bd{};
+        bd.barrier = need_barrier;
+        need_barrier = (op.flags & vm::BarrierAfter) != 0u;
         ArgPack ap{bd.kernarg, 0};
         const auto& bm = s.batch_op_meta[i];
         if (op.opcode == vm::ArResRmsQ8) {
