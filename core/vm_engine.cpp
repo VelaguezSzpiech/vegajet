@@ -2484,6 +2484,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 if (sbar_va) s.seq_regions.push_back({sbar_va, sbar_bytes});
                 const uint64_t moe_tmp_va = a.alloc(16384ull, kAlign, kfd::Tier::HOT);
                 if (moe_tmp_va) s.seq_regions.push_back({moe_tmp_va, 16384ull});
+                const uint64_t hc_ss_va = a.alloc(256ull, kAlign, kfd::Tier::HOT);
+                if (hc_ss_va) s.seq_regions.push_back({hc_ss_va, 256ull});
+                bool prev_wrote_hc_ss = false;
                 std::vector<uint8_t> dblob;
                 dblob.reserve(plan_.launches.size() * 384);
                 struct PendingLaunch {
@@ -2625,10 +2628,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                         gd.prof_va = s.batch_toks_va;
                                         prof_gdn_set = true;
                                     }
+                                    if (prev_wrote_hc_ss && !gd.has_ple && hc_ss_va) gd.hc_ss_va = hc_ss_va;
                                     const uint64_t doff = append_desc(&gd, sizeof gd);
                                     if (gd.has_ple) pending.push_back({true, s.straight_k.ple, doff, li});
                                     pending.push_back({true, s.straight_k.gdn, doff, li});
                                     ok_match = true;
+                                    prev_wrote_hc_ss = false;
                                     ++matched;
                                     if (gd.ar_desc) ++ar_matched;
                                 }
@@ -2690,10 +2695,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                         qa.prof_va = s.batch_toks_va + 128ull;
                                         prof_gqa_set = true;
                                     }
+                                    if (prev_wrote_hc_ss && hc_ss_va) qa.hc_ss_va = hc_ss_va;
                                     const uint64_t doff = append_desc(&qa, sizeof qa);
                                     pos_offs.push_back(doff + offsetof(vm::GqaStraightDesc, pos));
                                     pending.push_back({true, s.straight_k.gqa, doff, li});
                                     ok_match = true;
+                                    prev_wrote_hc_ss = false;
                                     ++matched;
                                     ++attn_matched;
                                     if (qa.ar_desc) ++ar_matched;
@@ -2784,13 +2791,19 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                 md.prof_va = s.batch_toks_va + 256ull;
                                 prof_moe_set = true;
                             }
-                            const uint64_t doff = append_desc(&md, sizeof md);
                             const uint32_t nb_ff = (md.ff_local + 31u) >> 5;
                             const uint32_t nb_sh = md.sh_ff >> 5;
                             const bool use_moe_tp =
                                 nb_ff <= 8u && nb_sh <= 8u && md.top_k <= 16u &&
                                 (md.top_k * md.ff_local) <= md.d && (md.ff_local & 7u) == 0u &&
                                 (md.sh_ff == 0u || (md.sh_ff <= md.experts && (md.sh_ff & 7u) == 0u));
+                            if (use_moe_tp && md.hc > 1u && md.ar_desc != 0ull && hc_ss_va != 0ull) {
+                                md.hc_ss_va = hc_ss_va;
+                                prev_wrote_hc_ss = true;
+                            } else {
+                                prev_wrote_hc_ss = false;
+                            }
+                            const uint64_t doff = append_desc(&md, sizeof md);
                             pending.push_back({true, use_moe_tp ? s.straight_k.moe_tp : s.straight_k.moe, doff, li});
                             ok_match = true;
                             ++matched;
@@ -2828,12 +2841,17 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         hd.row0 = static_cast<uint32_t>(s.head_row0);
                         hd.d = ops[5].cols;
                         hd.eps = ops[0].eps;
+                        if (prev_wrote_hc_ss && hc_ss_va) hd.hc_ss_va = hc_ss_va;
                         const uint64_t doff = append_desc(&hd, sizeof hd);
                         pending.push_back({true, s.straight_k.head, doff, li});
                         ok_match = true;
+                        prev_wrote_hc_ss = false;
                         ++matched;
                     }
-                    if (!ok_match) pending.push_back({false, 0ull, 0ull, li});
+                    if (!ok_match) {
+                        pending.push_back({false, 0ull, 0ull, li});
+                        prev_wrote_hc_ss = false;
+                    }
                 }
                 if (matched > 0 && !dblob.empty()) {
                     const uint64_t dva = a.alloc(dblob.size(), kAlign, kfd::Tier::HOT);

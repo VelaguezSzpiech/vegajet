@@ -59,6 +59,7 @@ struct alignas(16) GdnStraightDesc {
     float eps;
     uint32_t silu_gate;
     uint64_t prof_va;
+    uint64_t hc_ss_va;        // optional [hc] FP32 precomputed sum-of-squares from prior MoE (0 = compute in-kernel)
 };
 static_assert(std::is_trivially_copyable<GdnStraightDesc>::value, "GdnStraightDesc POD");
 
@@ -89,6 +90,7 @@ struct alignas(16) GqaStraightDesc {
     uint32_t ar_idx, pos;     // pos passed in kernarg+8; ar_idx = index in ar_host
     float scale, eps;
     uint64_t prof_va;
+    uint64_t hc_ss_va;        // optional [hc] FP32 precomputed sum-of-squares from prior MoE (0 = compute in-kernel)
 };
 static_assert(std::is_trivially_copyable<GqaStraightDesc>::value, "GqaStraightDesc POD");
 
@@ -127,6 +129,7 @@ struct alignas(16) MoeStraightDesc {
     float router_scale, eps;
     uint32_t ar_idx, pad0;
     uint64_t prof_va;
+    uint64_t hc_ss_va;        // optional [hc] FP32 sum-of-squares output written in AR+HcPost epilogue for next layer
 };
 static_assert(std::is_trivially_copyable<MoeStraightDesc>::value, "MoeStraightDesc POD");
 
@@ -146,6 +149,7 @@ struct alignas(16) HeadStraightDesc {
     uint32_t row0;            // global token id offset (s.head_row0)
     uint32_t d;
     float eps;
+    uint64_t hc_ss_va;        // optional [hc] FP32 precomputed sum-of-squares from last MoE
 };
 static_assert(std::is_trivially_copyable<HeadStraightDesc>::value, "HeadStraightDesc POD");
 
