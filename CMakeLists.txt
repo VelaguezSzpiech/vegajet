@@ -368,6 +368,14 @@ vj_test(test_aql_ring_deadlock)
 vj_test(test_quant_unpackers)
 vj_test(test_ornith_loader)
 vj_test(test_sharder)
+# Eq1 minimax bandwidth partitioning (the water-filling split and the planner wiring) and the tropical (max, +)
+# argmax reduce over the 8-byte ArgmaxPair wire ABI. Both CPU only.
+vj_test(test_minimax_sharder)
+vj_test(test_tropical_argmax)
+# Eq3 differential GDN tree: Mode B 0 ULP vs the sequential FP32 chain, Mode A < 1e-6, and the FP32-tape rollback
+# negative control (CPU reference only; no device).
+vj_test(test_gdn_tree_diff)
+target_sources(test_gdn_tree_diff PRIVATE core/fp_oracles.cpp)
 vj_test(test_gdn_vshard)
 vj_test(test_raw_token_reference)
 vj_test(test_top8_wg0)
