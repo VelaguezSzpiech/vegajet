@@ -26,6 +26,7 @@
 
 #include "core/kfd_device.hpp"
 #include "core/spec_discovery.hpp"
+#include "core/spec_tree.hpp"
 #include "core/universal_executor.hpp"
 #include "core/vm_aql.hpp"
 #include "core/vm_layer_program.hpp"
@@ -35,11 +36,14 @@
 #include "ops/kernels/vj_vm_desc.hpp"
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace vegajet::vmengine {
@@ -107,6 +111,7 @@ struct Options {
     std::vector<int32_t> stop;           // further end-of-generation tokens (Tokenizer::eog), e.g. a chat turn's eot
     bool upload_weights = true;          // stream every tensor's device image into its arena VA at setup
     uint32_t ctx = 4096;                 // context tokens the per-sequence state (KV / latent / indexer) is sized for
+    uint32_t max_batch_slots = 1;        // concurrent continuous-batch sequence slots per replica (1..11)
     std::string draft_path;              // optional companion draft GGUF (DFlash2 / DFly2)
     spec::SpecPlan spec_plan;            // metadata-driven speculative plan (from spec::discover_speculation)
     std::function<std::vector<int32_t>(const serve::GenerateRequest&)> tokenize;  // required
@@ -160,8 +165,10 @@ struct RankState {
     uint32_t bound_gemvs = 0;        // GEMV descriptors resolved by canonical name
     // Per-sequence device regions, zeroed at position 0 of every request (warm --sweep runs and serve requests
     // start from the same state as a fresh process). KV / recurrent state join this list when they are allocated.
-    std::vector<std::pair<uint64_t, uint64_t>> seq_regions;        // (va, bytes)
+    std::vector<std::pair<uint64_t, uint64_t>> seq_regions;        // (va, single_slot_bytes)
     std::vector<std::pair<uint64_t, uint64_t>> recurrent_regions;  // GDN / PLE recurrent state only (LumoTree rollback)
+    std::map<uint64_t, uint64_t> slot_stride_bytes;                // base_va -> single-slot byte stride when max_batch_slots > 1
+    uint32_t max_batch_slots = 1;
     std::vector<bool> recurrent_is_gdn_state;                      // aligned with recurrent_regions; Eq3 commits gdn_state directly
     std::vector<uint64_t> recurrent_snap_vas;                      // on-GPU HBM2 snapshot buffers (0 B PCIe bounce)
     // Post-m recurrent snapshots, one slot per speculative candidate. The writers save slot m for every m with
@@ -172,7 +179,7 @@ struct RankState {
     std::map<uint64_t, std::pair<uint64_t, uint64_t>> recurrent_snap_map;  // live_va -> {snap_base_va, slot_bytes}
     struct BatchKernels {
         uint64_t gemm_q8 = 0, gemm_q4 = 0, gemm_w4a8 = 0, gemm_f32 = 0;
-        uint64_t gemm_q8_lds = 0, gemm_w4a8_lds = 0;
+        uint64_t gemm_q8_lds = 0, gemm_w4a8_lds = 0, gemm_w4a4_lds = 0;
         uint64_t grouped_moe_q8_lds = 0, grouped_moe_q4_lds = 0;
         uint64_t evict_moe_q4 = 0, evict_moe_q8 = 0;
         uint64_t quant_batch = 0, batch_rms_q8 = 0, batch_gdn = 0, batch_fa2 = 0;
@@ -201,8 +208,13 @@ struct RankState {
     };
     struct VerifyKernels {
         uint64_t gdn_block = 0, attn_block = 0, ffn_block = 0;
+        uint64_t moe_tp_straight = 0, gdn_straight = 0, gqa_straight = 0, head_straight = 0;
         bool ready() const { return gdn_block && attn_block && ffn_block; }
     } verify_k;
+    uint64_t verify_straight_desc_va = 0;
+    uint64_t verify_straight_bar_va = 0;
+    uint32_t verify_straight_sense = 0;
+    std::vector<uint8_t> verify_is_straight;  // 0=bytecode, 1=moe/head(M,sense), 2=gdn(M,sense|save_snaps), 3=gqa(M,pos0,sense)
     struct StraightKernels {
         uint64_t ple = 0, gdn = 0, gqa = 0, moe = 0, moe_tp = 0, head = 0;
         bool ready() const { return ple && gdn && gqa && moe && moe_tp && head; }
@@ -243,6 +255,8 @@ struct RankState {
     // named for tests and the scorecard: (name, va, bytes).
     struct StateBuf { std::string name; uint64_t va = 0, bytes = 0; };
     std::vector<StateBuf> state;
+    struct KvCacheBuf { uint64_t k_va = 0, v_va = 0, row_bytes = 0; };
+    std::vector<KvCacheBuf> kv_caches;
     // Side descriptors (KvStoreDesc, VjVmFlashDesc, LatentDesc, GdnDesc, IndexerDesc, AttnMaskDesc) the stateful ops'
     // ptr0 / ptr1 point at, and the per-token fields patched before every step (position-dependent words in the
     // program and in this block). Host copies are kept so a step rewrites them without reading back.
@@ -274,6 +288,11 @@ struct RankState {
         uint32_t full_out_rows = 0, full_out_cols = 0;
         uint32_t head_gemv_op_idx = 0;  // op index of output.weight GEMV in st->prog_host (for 3-way sharded tropical head)
         uint64_t head_hcq_va = 0, head_hcs_va = 0;  // Q8 activation + scales feeding output.weight
+        bool straight_ready = false;
+        bool local_fr_head = false;
+        uint64_t straight_gqa_va = 0, straight_moe_va = 0, straight_head_va = 0;
+        uint64_t straight_bar_va = 0;
+        uint32_t straight_sense = 0;
         std::shared_ptr<RankState> st;
     } mtp;
 };
@@ -281,13 +300,33 @@ struct RankState {
 constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_policy u32, status u64, pad
 constexpr uint64_t kBarrierSlotBytes = 128;  // grid barrier: counter line + sense line (64 B apart)
 
+struct BatchJob {
+    std::vector<int32_t> prompt;
+    int32_t max_tokens = 1;
+    serve::TokenSink sink;
+    serve::GenerateResult res;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+};
+
 struct Replica {
     std::vector<uint32_t> ranks;  // backend ranks
     std::vector<RankState> st;
-    std::vector<int32_t> history;  // tokens of the current sequence (Engram n-gram hash)
+    std::vector<int32_t> history;  // tokens of the current sequence (slot 0, Engram / PLE n-gram hash)
+    std::vector<std::vector<int32_t>> slot_history;  // per-slot token history for continuous batching (slots 0..max_batch_slots-1)
     std::vector<uint8_t> emb_raw;  // persistent per-token scratch (zero heap allocs in step())
+    std::vector<uint8_t> zero_scratch;  // per-replica zero buffer for fast reset_slot()
     std::vector<float> emb_row, emb_zeros, emb_hc;
     std::mutex mu;
+    // Continuous batching scheduler (active only when max_batch_slots > 1 && verify_eligible)
+    std::mutex sched_mu;
+    std::condition_variable sched_cv;
+    std::deque<BatchJob*> pending_jobs;
+    std::atomic<uint32_t> inflight_jobs{0};
+    bool sched_stop = false;
+    bool sched_active = false;
+    std::thread sched_thread;
 };
 
 // HY4 Engram on the host: the hash parameters and the mapped n-gram table (never uploaded, never mlocked).
@@ -353,15 +392,24 @@ private:
     bool commit_eq3_gdn(Replica& r, uint32_t M, uint32_t commit_a, std::string* why);
     bool step_batch(Replica& r, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t pos0,
                     std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why);
+    bool step_tree(Replica& r, const spec::VerifyTree& tree, uint32_t tree_kind, uint32_t pos0,
+                   std::vector<int32_t>* accepted_out, int32_t* bonus_out,
+                   std::vector<uint32_t>* path_rows_out, std::string* why);
     bool verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, int32_t* preds_out,
-                      bool save_verify_snaps, std::string* why);
+                      bool save_verify_snaps, std::string* why, uint32_t tree_kind = 0u);
     // True M-token batched prefill chunk over vj_vm_gemm.hsaco + vj_vm_batch_ops.hsaco (1 doorbell/chunk).
     bool prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, std::string* why,
                        int32_t* preds_out = nullptr, bool save_verify_snaps = false,
-                       bool use_eq3_verify = false);
+                       bool use_eq3_verify = false, uint32_t slot_id = 0u);
+    // Multi-sequence weight-once decode step (B = 1..12 independent sequences on one replica, 1 doorbell).
+    bool step_decode_batch(Replica& r, const uint32_t* slot_ids, const uint32_t* slot_pos, const int32_t* toks,
+                           uint32_t B, int32_t* preds_out, std::string* why);
+    bool reset_slot(Replica& r, uint32_t slot_id, std::string* why);
     bool mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_t pos0, uint32_t M, int32_t* draft_out,
-                 std::string* why);
+                 std::string* why, int32_t* draft_out2 = nullptr);
     bool prefill_batch(Replica& r, const std::vector<int32_t>& prompt, uint32_t* pos, int32_t* next, std::string* why);
+    void batch_worker_loop(Replica& r);
+    serve::GenerateResult generate_batched(Replica& r, const serve::GenerateRequest& req, const serve::TokenSink& sink);
     std::shared_ptr<Backend> be_;
     Options opt_;
     vmplan::TokenPlan plan_;

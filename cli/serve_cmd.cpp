@@ -23,9 +23,11 @@
 #include "vegajet/runtime_adapter.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 namespace vegajet::cli {
@@ -143,6 +145,7 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--slots") { if (!value(v) || !parse_uint(v, 1, 64, n)) return fail("--slots takes 1..64"); c.slots = static_cast<uint32_t>(n); c.slots_given = true; }
         else if (a == "--max-queue") { if (!value(v) || !parse_uint(v, 1, 4096, n)) return fail("--max-queue takes 1..4096"); c.max_queue = static_cast<uint32_t>(n); }
         else if (a == "--tp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--tp takes 1..8"); c.tp = static_cast<uint32_t>(n); }
+        else if (a == "--dp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--dp takes 1..8"); c.dp = static_cast<uint32_t>(n); }
         else if (a == "--ctx") { if (!value(v) || !parse_uint(v, 256, 1u << 20, n)) return fail("--ctx takes 256..1048576"); c.ctx = static_cast<uint32_t>(n); c.ctx_given = true; }
         else if (a == "--hsaco-dir") { if (!value(c.hsaco_dir)) return fail("--hsaco-dir needs a directory"); }
         else if (a == "--request-log") { if (!value(c.request_log) || c.request_log.empty()) return fail("--request-log needs a file"); }
@@ -319,6 +322,7 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     // ---- engine
     std::unique_ptr<MockEngine> mock;
     serve::EngineHandle handle;
+    std::vector<serve::EngineHandle> dp_handles;
     IEngine* engine = nullptr;
     sched::BatchEngine* batch = nullptr;
     int32_t eos = -1;
@@ -346,9 +350,11 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         }
         const uint32_t n_sel = devs.empty() ? static_cast<uint32_t>(gpus.all ? 0 : gpus.indices.size())
                                             : static_cast<uint32_t>(picked.size());
-        if (c.tp == 0) c.tp = std::max<uint32_t>(1, n_sel);
-        if (n_sel && c.tp != n_sel) {
-            std::fprintf(stderr, "[vegajet] --tp %u does not match the %u GPU(s) selected (%s)\n", c.tp, n_sel, gpusel::canonical(gpus).c_str());
+        const uint32_t dp = std::max<uint32_t>(1u, c.dp);
+        if (c.tp == 0) c.tp = std::max<uint32_t>(1u, n_sel ? (n_sel / dp) : 1u);
+        if (n_sel && c.tp * dp != n_sel) {
+            std::fprintf(stderr, "[vegajet] --tp %u x --dp %u does not match the %u GPU(s) selected (%s)\n",
+                         c.tp, dp, n_sel, gpusel::canonical(gpus).c_str());
             return 2;
         }
         const auto plan_req = build_serve_plan_request(c, c.tp);
@@ -360,21 +366,50 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
             return 1;
         }
         vegajet::log(LogLevel::Debug, "runtime plan resolved for serve on backend=" + runtime_plan.backend.name);
-        serve::EngineSpec spec;
-        spec.model_path = c.model_path;
-        spec.architecture = architecture;
-        for (size_t i : picked) spec.gpu_indices.push_back(static_cast<uint32_t>(i));
-        spec.tp = c.tp;
-        spec.context = c.ctx;
-        spec.hsaco_dir = c.hsaco_dir;
-        spec.backend_name = runtime_plan.backend.name;
-        spec.features = plan_req.requested_features;
-        if (!serve::EngineRegistry::instance().create(spec, handle, &err)) {
-            std::fprintf(stderr, "[vegajet] %s\n", err.c_str());
-            return 3;
+        if (dp > 1u) {
+            dp_handles.resize(dp);
+            for (uint32_t r = 0; r < dp; ++r) {
+                serve::EngineSpec spec;
+                spec.model_path = c.model_path;
+                spec.architecture = architecture;
+                for (uint32_t j = 0; j < c.tp; ++j) {
+                    const size_t idx = static_cast<size_t>(r * c.tp + j);
+                    if (idx < picked.size()) spec.gpu_indices.push_back(static_cast<uint32_t>(picked[idx]));
+                }
+                spec.tp = c.tp;
+                spec.context = c.ctx;
+                spec.hsaco_dir = c.hsaco_dir;
+                spec.backend_name = runtime_plan.backend.name;
+                spec.features = plan_req.requested_features;
+                std::printf("[vegajet] DP replica %u/%u: loading on GPU(s)", r + 1u, dp);
+                for (uint32_t g : spec.gpu_indices) std::printf(" %u", g);
+                std::printf("...\n");
+                std::fflush(stdout);
+                if (!serve::EngineRegistry::instance().create(spec, dp_handles[r], &err)) {
+                    std::fprintf(stderr, "[vegajet] DP replica %u/%u failed: %s\n", r + 1u, dp, err.c_str());
+                    return 3;
+                }
+            }
+            engine = dp_handles[0].engine.get();
+            batch = nullptr;
+            handle.description = dp_handles[0].description + " x dp=" + std::to_string(dp);
+        } else {
+            serve::EngineSpec spec;
+            spec.model_path = c.model_path;
+            spec.architecture = architecture;
+            for (size_t i : picked) spec.gpu_indices.push_back(static_cast<uint32_t>(i));
+            spec.tp = c.tp;
+            spec.context = c.ctx;
+            spec.hsaco_dir = c.hsaco_dir;
+            spec.backend_name = runtime_plan.backend.name;
+            spec.features = plan_req.requested_features;
+            if (!serve::EngineRegistry::instance().create(spec, handle, &err)) {
+                std::fprintf(stderr, "[vegajet] %s\n", err.c_str());
+                return 3;
+            }
+            engine = handle.engine.get();
+            batch = handle.batch.get();
         }
-        engine = handle.engine.get();
-        batch = handle.batch.get();
         eos = tok.eos();
         if (c.model_id.empty()) c.model_id = base_name(c.model_path);
     }
@@ -520,6 +555,44 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         }
         loop = std::make_unique<sched::ServeLoop>(sc, *batch, h, spec_ctl.get());
         gen = loop->generate_fn();
+    } else if (dp_handles.size() > 1u) {
+        const uint32_t dp_n = static_cast<uint32_t>(dp_handles.size());
+        so.workers = dp_n;
+        so.max_queue = std::max<uint32_t>(so.max_queue, dp_n * 4u);
+        struct DpPool {
+            std::mutex mu;
+            std::condition_variable cv;
+            std::vector<bool> busy;
+            std::vector<serve::GenerateFn> fns;
+        };
+        auto pool = std::make_shared<DpPool>();
+        pool->busy.assign(dp_n, false);
+        pool->fns.reserve(dp_n);
+        for (uint32_t r = 0; r < dp_n; ++r) {
+            pool->fns.push_back(have_tok ? serve::make_engine_generate_fn(*dp_handles[r].engine, tok, fmt, chat_opt)
+                                         : serve::make_engine_generate_fn(*dp_handles[r].engine));
+        }
+        gen = [pool](const serve::GenerateRequest& req, const std::function<bool(std::string_view)>& cb) -> serve::GenerateResult {
+            uint32_t slot = 0;
+            {
+                std::unique_lock<std::mutex> lk(pool->mu);
+                pool->cv.wait(lk, [&] {
+                    for (uint32_t i = 0; i < pool->busy.size(); ++i) {
+                        if (!pool->busy[i]) { slot = i; pool->busy[i] = true; return true; }
+                    }
+                    return false;
+                });
+            }
+            struct Guard {
+                std::shared_ptr<DpPool> p;
+                uint32_t s;
+                ~Guard() {
+                    { std::lock_guard<std::mutex> lk(p->mu); p->busy[s] = false; }
+                    p->cv.notify_one();
+                }
+            } g{pool, slot};
+            return pool->fns[slot](req, cb);
+        };
     } else {
         so.workers = 1;
         gen = have_tok ? serve::make_engine_generate_fn(*engine, tok, fmt, chat_opt) : serve::make_engine_generate_fn(*engine);

@@ -208,6 +208,10 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
     bool iq_expert = false;  // some routed expert is stored in an IQ type (2..21, 22, 23, 29: IQ*), not a K / legacy quant
     std::string first_untyped_expert;
     std::unordered_set<std::string> seen;
+    const bool dense_w4_env = (std::getenv("VEGAJET_DENSE_W4") != nullptr &&
+                               std::string(std::getenv("VEGAJET_DENSE_W4")) == "1");
+    const quant::NativeFormat dense_fmt = dense_w4_env ? quant::NativeFormat::VJ_Q4_DOT8
+                                                       : quant::NativeFormat::VJ_Q8_DP4A;
     for (const auto& t : tensors) {
         if (!t.present) return refuse(t.name, role_op(t.role, quant::NativeFormat::VJ_Q8_DP4A),
                                       "tensor missing from the artifact", t.shape);
@@ -287,17 +291,15 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                 }
             }
         } else {
-            if (!add_checked(&dense_bytes, tensor_bytes(quant::NativeFormat::VJ_Q8_DP4A, t.disk_type, r, cols)))
+            if (!add_checked(&dense_bytes, tensor_bytes(dense_fmt, t.disk_type, r, cols)))
                 return refuse(t.name, "GemvQ8Dp4a", "dense footprint overflows 64 bits", t.shape);
         }
         // Rounding slack, reported so a caller can see why a nominal fair share was refused.
         if (r != 0 && frac < 1.0) {
-            const uint64_t ideal = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8
-                                                                      : quant::NativeFormat::VJ_Q8_DP4A,
+            const uint64_t ideal = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8 : dense_fmt,
                                                 t.disk_type, exact_r, cols);
             const double share = static_cast<double>(ideal) * frac;
-            const uint64_t rounded = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8
-                                                                        : quant::NativeFormat::VJ_Q8_DP4A,
+            const uint64_t rounded = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8 : dense_fmt,
                                                   t.disk_type, r, cols);
             if (static_cast<double>(rounded) > share) {
                 const uint64_t over = rounded - static_cast<uint64_t>(share);
@@ -463,7 +465,7 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (t.role == quant::TensorRole::Other) continue;
         const uint64_t cols = t.shape[0], rows = t.shape[1];
         const uint64_t r = rows_here(rows, frac);
-        const quant::NativeFormat fmt = is_expert_role(t.role) ? expert_fmt : quant::NativeFormat::VJ_Q8_DP4A;
+        const quant::NativeFormat fmt = is_expert_role(t.role) ? expert_fmt : dense_fmt;
         const uint64_t step = tensor_bytes(fmt, t.disk_type, r, cols);
         if (!add_checked(&running, step))
             return refuse(t.name, role_op(t.role, fmt), "cumulative footprint overflows 64 bits", t.shape);
@@ -476,7 +478,7 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
     }
 
     if (out) {
-        out->dense = quant::NativeFormat::VJ_Q8_DP4A;
+        out->dense = dense_fmt;
         out->expert = expert_fmt;
         out->dense_bytes = dense_bytes;
         out->expert_bytes = expert_bytes;

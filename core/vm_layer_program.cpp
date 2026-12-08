@@ -52,8 +52,8 @@ const std::vector<Opcode>& kernel_opcodes(Kernel k) {
     static const std::vector<Opcode> ffn = with({vm::GemvQ4A8, vm::GemvQ4Dot8, vm::GemvQ8Dp4a, vm::GemvQ3Dot8, vm::GemvQ2Dot8,
                                                  vm::GemvF32, vm::ResidualAddF32, vm::ActMulF32,
                                                  vm::MoeRouterTopK, vm::ActMulQ8, vm::MoeExpertCombine});
-    static const std::vector<Opcode> ffn_iq = with({vm::GemvQ8Dp4a, vm::GemvIqPacked, vm::MoeRouterTopK, vm::ActMulQ8,
-                                                    vm::MoeExpertCombine});
+    static const std::vector<Opcode> ffn_iq = with({vm::GemvQ8Dp4a, vm::GemvF32, vm::GemvIqPacked, vm::MoeRouterTopK,
+                                                    vm::ActMulQ8, vm::MoeExpertCombine});
     static const std::vector<Opcode> aux = {vm::RmsF32,      vm::ResidualAddF32,  vm::ActMulF32,    vm::ConvertF32ToF16,
                                             vm::QuantizeF32, vm::GemvF32,         vm::PagedKvStore, vm::MoeGateUpF32,
                                             vm::MoeDownF32,  vm::LatentAttention, vm::GatedDelta,   vm::MoeExpertCombine,

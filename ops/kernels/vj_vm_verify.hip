@@ -32,6 +32,18 @@ __device__ __forceinline__ float f16(uint16_t x) { return __half2float(__ushort_
 __device__ __forceinline__ int32_t dot4(uint32_t a, uint32_t b, int32_t c = 0) {
     return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
 }
+__device__ __forceinline__ uint32_t s4x4_to_s8x4(uint32_t nib4) {
+    const uint32_t lo = nib4 & 0x0F0F0F0Fu;
+    const uint32_t s = lo & 0x08080808u;
+    return lo | (((s << 4) - s) << 1);
+}
+__device__ __forceinline__ uint4 perm_x16_for_w4(uint4 x) {
+    return make_uint4(
+        __builtin_amdgcn_perm(x.y, x.x, 0x06040200u),
+        __builtin_amdgcn_perm(x.y, x.x, 0x07050301u),
+        __builtin_amdgcn_perm(x.w, x.z, 0x06040200u),
+        __builtin_amdgcn_perm(x.w, x.z, 0x07050301u));
+}
 __device__ __forceinline__ int32_t dot8(uint32_t a, uint32_t b, int32_t c = 0) {
     return __builtin_amdgcn_sdot8(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
 }
@@ -312,8 +324,35 @@ __device__ __forceinline__ void verify_gemv_q8_dense(const VjVmOpDesc& op, uint3
     const bool stream = ((op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0u) && (M <= 4u);
     const uint32_t sub = tid & 31u, hw = tid >> 5;
     for (uint32_t r = wg * 8u + hw; r < rows; r += nwg * 8u) {
-        const int8_t* wr = w + static_cast<uint64_t>(r) * cols;
         const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
+#if VJ_DENSE_W4
+        const uint32_t* wr = reinterpret_cast<const uint32_t*>(w) + static_cast<uint64_t>(r) * (cols >> 3);
+        for (uint32_t m0 = 0u; m0 < M; m0 += 4u) {
+            const uint32_t bm = (M - m0 < 4u) ? (M - m0) : 4u;
+            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+            for (uint32_t b = sub; b < ns; b += 32u) {
+                const uint4 wv = load_u32x4(wr + (b << 2), stream);
+                const float ws = f16(wdr[b]);
+                const uint32_t u0 = s4x4_to_s8x4(wv.x), u1 = s4x4_to_s8x4(wv.x >> 4);
+                const uint32_t u2 = s4x4_to_s8x4(wv.y), u3 = s4x4_to_s8x4(wv.y >> 4);
+                const uint32_t u4 = s4x4_to_s8x4(wv.z), u5 = s4x4_to_s8x4(wv.z >> 4);
+                const uint32_t u6 = s4x4_to_s8x4(wv.w), u7 = s4x4_to_s8x4(wv.w >> 4);
+                for (uint32_t dm = 0u; dm < bm; ++dm) {
+                    const uint32_t m = m0 + dm;
+                    const uint4 x0 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m) * cols + (b << 5));
+                    const uint4 x1 = *reinterpret_cast<const uint4*>(x + static_cast<uint64_t>(m) * cols + (b << 5) + 16u);
+                    const uint4 xa = perm_x16_for_w4(x0), xb = perm_x16_for_w4(x1);
+                    int32_t d = dot4(u0, xa.x); d = dot4(u1, xa.y, d); d = dot4(u2, xa.z, d); d = dot4(u3, xa.w, d);
+                    d = dot4(u4, xb.x, d); d = dot4(u5, xb.y, d); d = dot4(u6, xb.z, d); d = dot4(u7, xb.w, d);
+                    const float prod = static_cast<float>(d) * (ws * xd[static_cast<uint64_t>(m) * ns + b]);
+                    if (dm == 0u) a0 += prod;
+                    else if (dm == 1u) a1 += prod;
+                    else if (dm == 2u) a2 += prod;
+                    else a3 += prod;
+                }
+            }
+#else
+        const int8_t* wr = w + static_cast<uint64_t>(r) * cols;
         for (uint32_t m0 = 0u; m0 < M; m0 += 4u) {
             const uint32_t bm = (M - m0 < 4u) ? (M - m0) : 4u;
             float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
@@ -332,6 +371,7 @@ __device__ __forceinline__ void verify_gemv_q8_dense(const VjVmOpDesc& op, uint3
                     else a3 += prod;
                 }
             }
+#endif
             for (uint32_t dm = 0u; dm < bm; ++dm) {
                 float av = (dm == 0u) ? a0 : (dm == 1u) ? a1 : (dm == 2u) ? a2 : a3;
                 av = warp32_sum(av);
@@ -431,24 +471,38 @@ __device__ __forceinline__ void verify_gated_norm(const VjVmOpDesc& op, const Ve
     }
 }
 
+__device__ __forceinline__ uint32_t v_tree_parent(uint32_t tk, uint32_t m) {
+    const uint32_t p0 = m - 1u;
+    const uint32_t p2 = (m <= 2u) ? 0u : (m - 2u);
+    const uint32_t p3 = p0 >> 1;
+    return (tk == 0u) ? p0 : ((tk == 1u) ? 0u : ((tk == 2u) ? p2 : p3));
+}
+
 __device__ __forceinline__ void verify_gdn_conv(const VjVmOpDesc& op, const VerifyOpMeta& meta, uint32_t M,
-                                bool save_snaps, uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                uint32_t cfg, uint32_t wg, uint32_t nwg, uint32_t tid,
+                                const uint32_t* __restrict__ status) {
     const auto* a = reinterpret_cast<const float*>(op.ptr0);
     const auto* w = reinterpret_cast<const float*>(op.ptr1);
     auto* state = reinterpret_cast<float*>(op.ptr2);
     auto* out = reinterpret_cast<float*>(op.ptr3);
-    auto* snap = save_snaps ? reinterpret_cast<float*>(meta.snap_va) : nullptr;
+    auto* snap = (cfg & 0x1cu) ? reinterpret_cast<float*>(meta.snap_va) : nullptr;
     const uint32_t ch = op.rows, K = op.cols, K1 = K - 1u;
     const uint32_t in_stride = meta.stride_elems ? meta.stride_elems : ch;
     const uint64_t st_floats = static_cast<uint64_t>(ch) * K1;
+    const uint32_t tk = (cfg >> 3) & 3u;
     for (uint32_t c = wg * kThreads + tid; c < ch; c += nwg * kThreads) {
         const float* wc = w + static_cast<uint64_t>(c) * K;
-        float* st = state + static_cast<uint64_t>(c) * K1;
+        float* st0 = state + static_cast<uint64_t>(c) * K1;
         for (uint32_t m = 0u; m < M; ++m) {
+            float* st = (cfg & 0x20u) ? (st0 + static_cast<uint64_t>(status[1u + m] >> 24) * st_floats) : st0;
+            const uint32_t par = v_tree_parent(tk, m);
+            const float* src = (tk != 0u && snap && m > 0u && par != m - 1u)
+                                   ? (snap + static_cast<uint64_t>(par) * st_floats + static_cast<uint64_t>(c) * K1)
+                                   : st;
             const float x = a[static_cast<uint64_t>(m) * in_stride + c];
             float acc = x * wc[K1];
-            for (uint32_t k = 0u; k < K1; ++k) acc = fmaf(st[k], wc[k], acc);
-            for (uint32_t k = 0u; k + 1u < K1; ++k) st[k] = st[k + 1u];
+            for (uint32_t k = 0u; k < K1; ++k) acc = fmaf(src[k], wc[k], acc);
+            for (uint32_t k = 0u; k + 1u < K1; ++k) st[k] = src[k + 1u];
             if (K1 > 0u) st[K1 - 1u] = x;
             out[static_cast<uint64_t>(m) * ch + c] = acc / (1.0f + __expf(-acc));
             if (snap && (m + 1u) < M && m < (kMaxM - 1u)) {
@@ -461,11 +515,16 @@ __device__ __forceinline__ void verify_gdn_conv(const VjVmOpDesc& op, const Veri
 
 // GDN recurrence in registers across M tokens (loads & stores state ONCE, saves LumoTree snapshots in-kernel)
 __device__ __forceinline__ void verify_gdn_delta(const VjVmOpDesc& op, const VerifyOpMeta& meta, uint32_t M,
-                                 bool save_snaps, uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                 uint32_t cfg, uint32_t wg, uint32_t nwg, uint32_t tid,
+                                 const uint32_t* __restrict__ status) {
     const auto* gp = reinterpret_cast<const GdnDesc*>(op.ptr0);
     const uint32_t lane = tid & 63u, wave = tid >> 6;
+    const uint32_t tk = (cfg >> 3) & 3u;
     for (uint32_t m = 0u; m < M; ++m) {
         const uint32_t total = gp->nv * gp->dv;
+        const uint32_t sid = (cfg & 0x20u) ? (status[1u + m] >> 24) : 0u;
+        const uint32_t par = v_tree_parent(tk, m);
+        const bool use_par = (tk != 0u && meta.snap_va != 0ull && m > 0u && par != m - 1u);
         for (uint32_t e = wg * 4u + wave; e < total; e += nwg * 4u) {
             const uint32_t dk = gp->dk, dv = gp->dv, nk = gp->nk, nv = gp->nv;
             const uint32_t h = e / dv, kh = h % nk;
@@ -475,19 +534,22 @@ __device__ __forceinline__ void verify_gdn_delta(const VjVmOpDesc& op, const Ver
             const float gv = __expf(vmm::softplus(reinterpret_cast<const float*>(gp->alpha)[static_cast<uint64_t>(m) * a_str + h] +
                                                   reinterpret_cast<const float*>(gp->dt_bias)[h]) *
                                     reinterpret_cast<const float*>(gp->a)[h]);
-            const float bv = vmm::sigmoid(reinterpret_cast<const float*>(gp->beta)[static_cast<uint64_t>(m) * nv + h]);
+            const float bv = vmm::sigmoid(reinterpret_cast<const float*>(gp->beta)[static_cast<uint64_t>(m) * a_str + h]);
             const float* k_ptr = conv + static_cast<uint64_t>(nk + kh) * dk;
             float k0 = (lane < dk) ? k_ptr[lane] : 0.0f;
             float k1 = (lane + 64u < dk) ? k_ptr[lane + 64u] : 0.0f;
             const float k_inv = vmm::l2_inv(wave_sum(fmaf(k0, k0, k1 * k1)), gp->eps);
             k0 *= k_inv; k1 *= k_inv;
-            float* s_ptr = reinterpret_cast<float*>(gp->state) + static_cast<uint64_t>(e) * dk;
-            float s0 = (lane < dk) ? s_ptr[lane] * gv : 0.0f;
-            float s1 = (lane + 64u < dk) ? s_ptr[lane + 64u] * gv : 0.0f;
+            float* s_ptr = reinterpret_cast<float*>(gp->state) + (static_cast<uint64_t>(sid) * total + e) * dk;
+            const float* s_in = use_par
+                                    ? (reinterpret_cast<const float*>(meta.snap_va) + (static_cast<uint64_t>(par) * total + e) * dk)
+                                    : s_ptr;
+            float s0 = (lane < dk) ? s_in[lane] * gv : 0.0f;
+            float s1 = (lane + 64u < dk) ? s_in[lane + 64u] * gv : 0.0f;
             const float delta = (conv[2ull * nk * dk + e] - wave_sum(fmaf(s0, k0, s1 * k1))) * bv;
             if (lane < dk) { s0 = fmaf(k0, delta, s0); s_ptr[lane] = s0; }
             if (lane + 64u < dk) { s1 = fmaf(k1, delta, s1); s_ptr[lane + 64u] = s1; }
-            if (save_snaps && meta.snap_va && (m + 1u) < M && m < (kMaxM - 1u)) {
+            if ((cfg & 0x1cu) != 0u && meta.snap_va && (m + 1u) < M && m < (kMaxM - 1u)) {
                 float* sn = reinterpret_cast<float*>(meta.snap_va) + (static_cast<uint64_t>(m) * total + e) * dk;
                 if (lane < dk) sn[lane] = s0;
                 if (lane + 64u < dk) sn[lane + 64u] = s1;
@@ -522,8 +584,7 @@ __device__ __forceinline__ void verify_ple_gate(const VjVmOpDesc& op, uint32_t M
         __syncthreads();
         const float inv_k = rsqrtf((s_red[0] + s_red[1] + s_red[2] + s_red[3]) / static_cast<float>(d) + op.eps);
         const float inv_q = rsqrtf((s_red[4] + s_red[5] + s_red[6] + s_red[7]) / static_cast<float>(d) + op.eps);
-        const float dot = (s_red[8] + s_red[9] + s_red[10] + s_red[11]) * inv_k * inv_q * rsqrtf(static_cast<float>(d));
-        const float gate = 1.0f / (1.0f + __expf(-dot));
+        const float gate = vmm::ple_gate((s_red[8] + s_red[9] + s_red[10] + s_red[11]) * inv_k * inv_q, d);
         for (uint32_t i = tid; i < d; i += kThreads)
             reinterpret_cast<float*>(op.ptr4)[idx * d + i] = reinterpret_cast<const float*>(op.ptr2)[m * d + i] * gate;
         __syncthreads();
@@ -531,25 +592,32 @@ __device__ __forceinline__ void verify_ple_gate(const VjVmOpDesc& op, uint32_t M
 }
 
 __device__ __forceinline__ void verify_ple_conv(const VjVmOpDesc& op, const VerifyOpMeta& meta, uint32_t M,
-                                bool save_snaps, uint32_t wg, uint32_t nwg, uint32_t tid) {
+                                uint32_t cfg, uint32_t wg, uint32_t nwg, uint32_t tid,
+                                const uint32_t* __restrict__ status) {
     const auto* norm_all = reinterpret_cast<const float*>(op.ptr0);
     const auto* w = reinterpret_cast<const float*>(op.ptr1);
     auto* hist = reinterpret_cast<float*>(op.ptr2);
     const auto* gated_all = reinterpret_cast<const float*>(op.ptr3);
     auto* hid_all = reinterpret_cast<float*>(op.ptr4);
-    auto* snap = save_snaps ? reinterpret_cast<float*>(meta.snap_va) : nullptr;
+    auto* snap = (cfg & 0x1cu) ? reinterpret_cast<float*>(meta.snap_va) : nullptr;
     const uint32_t ch = op.rows, K = op.cols, dil = op.aux0 ? op.aux0 : 1u;
     const uint32_t hist_len = (K - 1u) * dil;
     const uint64_t hist_floats = static_cast<uint64_t>(ch) * hist_len;
+    const uint32_t tk = (cfg >> 3) & 3u;
     for (uint32_t c = wg * kThreads + tid; c < ch; c += nwg * kThreads) {
         const float* wc = w + static_cast<uint64_t>(c) * K;
-        float* hc = hist + static_cast<uint64_t>(c) * hist_len;
+        float* hc0 = hist + static_cast<uint64_t>(c) * hist_len;
         for (uint32_t m = 0u; m < M; ++m) {
+            float* hc = (cfg & 0x20u) ? (hc0 + static_cast<uint64_t>(status[1u + m] >> 24) * hist_floats) : hc0;
+            const uint32_t par = v_tree_parent(tk, m);
+            const float* src = (tk != 0u && snap && m > 0u && hist_len > 0u && par != m - 1u)
+                                   ? (snap + static_cast<uint64_t>(par) * hist_floats + static_cast<uint64_t>(c) * hist_len)
+                                   : hc;
             const float x = norm_all[static_cast<uint64_t>(m) * ch + c];
             float acc = x * wc[K - 1u];
-            for (uint32_t k = 0u; k + 1u < K; ++k) acc = fmaf(hc[k * dil], wc[k], acc);
+            for (uint32_t k = 0u; k + 1u < K; ++k) acc = fmaf(src[k * dil], wc[k], acc);
             if (hist_len > 0u) {
-                for (uint32_t h = 0u; h + 1u < hist_len; ++h) hc[h] = hc[h + 1u];
+                for (uint32_t h = 0u; h + 1u < hist_len; ++h) hc[h] = src[h + 1u];
                 hc[hist_len - 1u] = x;
             }
             const float silu = acc / (1.0f + __expf(-acc));
@@ -636,7 +704,7 @@ __device__ void verify_kv_store(const VjVmOpDesc& op, uint32_t M, uint32_t pos0,
     }
 }
 
-__device__ void verify_flash_gqa(const VjVmOpDesc& op, uint32_t M, uint32_t pos0,
+__device__ void verify_flash_gqa(const VjVmOpDesc& op, const VerifyOpMeta& meta, uint32_t M, uint32_t pos0,
                                  uint32_t wg, uint32_t nwg, uint32_t tid) {
     const auto& f = *reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);
     const auto* q_all = reinterpret_cast<const float*>(f.q);
@@ -649,7 +717,8 @@ __device__ void verify_flash_gqa(const VjVmOpDesc& op, uint32_t M, uint32_t pos0
     const uint32_t q_off = f.reserved;
     const uint32_t lane = tid & 63u, wave = tid >> 6;
     const uint32_t tot = M * qh_n;
-    const uint32_t stride_q = qh_n * hd;
+    const uint32_t stride_q = meta.stride_elems ? meta.stride_elems : (qh_n * hd);
+    const uint32_t stride_o = qh_n * hd;
     const uint32_t kv_w = kvh_n * hd;
     for (uint32_t idx = wg * 4u + wave; idx < tot; idx += nwg * 4u) {
         const uint32_t m = idx / qh_n, qh = idx % qh_n;
@@ -681,7 +750,7 @@ __device__ void verify_flash_gqa(const VjVmOpDesc& op, uint32_t M, uint32_t pos0
             mx = nmx;
         }
         const float inv_l = l > 0.0f ? (1.0f / l) : 0.0f;
-        float* o = out_all + static_cast<uint64_t>(m) * stride_q + static_cast<uint64_t>(qh) * hd;
+        float* o = out_all + static_cast<uint64_t>(m) * stride_o + static_cast<uint64_t>(qh) * hd;
         if (lane < hd) o[lane] = o0 * inv_l;
         if (lane + 64u < hd) o[lane + 64u] = o1 * inv_l;
         if (lane + 128u < hd) o[lane + 128u] = o2 * inv_l;
@@ -1025,7 +1094,6 @@ __device__ void verify_element_f32(const VjVmOpDesc& op, uint32_t M, uint32_t wg
 #define VJ_VERIFY_LOOP_BEGIN \
     const uint32_t tid0 = threadIdx.x, wg0 = blockIdx.x, nwg0 = gridDim.x; \
     const uint32_t sense_ov = cfg & 3u; \
-    const bool save_snaps = (cfg & 4u) != 0u; \
     asm volatile("buffer_wbinvl1" ::: "memory"); \
     for (uint32_t pc = 0u; pc < num_ops; ++pc) { \
         const VjVmOpDesc& op = program[pc]; \
@@ -1048,12 +1116,16 @@ void vj_vm_verify_gdn_block(const VjVmOpDesc* __restrict__ program,
                             uint32_t* __restrict__ status) {
     (void)pos0;
     VJ_VERIFY_LOOP_BEGIN
+#if VJ_DENSE_W4
+        else if (op.opcode == GemvQ4A8) verify_gemv_q8_dense(op, M, wg, nwg, tid);
+#else
         else if (op.opcode == GemvQ8Dp4a) verify_gemv_q8_dense(op, M, wg, nwg, tid);
-        else if (op.opcode == GdnConv) verify_gdn_conv(op, mt, M, save_snaps, wg, nwg, tid);
-        else if (op.opcode == GdnDelta) verify_gdn_delta(op, mt, M, save_snaps, wg, nwg, tid);
+#endif
+        else if (op.opcode == GdnConv) verify_gdn_conv(op, mt, M, cfg, wg, nwg, tid, status);
+        else if (op.opcode == GdnDelta) verify_gdn_delta(op, mt, M, cfg, wg, nwg, tid, status);
         else if (op.opcode == GatedNorm) verify_gated_norm(op, mt, M, wg, nwg, tid);
         else if (op.opcode == PleGate) verify_ple_gate(op, M, wg, nwg, tid);
-        else if (op.opcode == PleConv) verify_ple_conv(op, mt, M, save_snaps, wg, nwg, tid);
+        else if (op.opcode == PleConv) verify_ple_conv(op, mt, M, cfg, wg, nwg, tid, status);
     VJ_VERIFY_LOOP_END
 }
 
@@ -1067,11 +1139,10 @@ void vj_vm_verify_attn_block(const VjVmOpDesc* __restrict__ program,
         else if (op.opcode == GemvF32) verify_gemv_f32(op, M, wg, nwg, tid);
         else if (op.opcode == QkNormRopeKv) verify_qk_rope(op, mt, M, pos0, wg, nwg, tid);
         else if (op.opcode == PagedKvStore) verify_kv_store(op, M, pos0, wg, nwg, tid);
-        else if (op.opcode == FlashDecodeGqa) verify_flash_gqa(op, M, pos0, wg, nwg, tid);
+        else if (op.opcode == FlashDecodeGqa) verify_flash_gqa(op, mt, M, pos0, wg, nwg, tid);
         else if (op.opcode == GatedNorm) verify_gated_norm(op, mt, M, wg, nwg, tid);
         else if (op.opcode == ReduceArgmax) verify_argmax(op, M, wg, nwg, tid);
     VJ_VERIFY_LOOP_END
-    (void)save_snaps;
 }
 
 extern "C" __global__ __launch_bounds__(kThreads, 4)
@@ -1089,5 +1160,4 @@ void vj_vm_verify_ffn_block(const VjVmOpDesc* __restrict__ program,
         else if (op.opcode == MoeExpertCombine) verify_moe_combine(op, M, wg, nwg, tid);
         else if (op.opcode == ResidualAddF32 || op.opcode == ActMulF32) verify_element_f32(op, M, wg, nwg, tid);
     VJ_VERIFY_LOOP_END
-    (void)save_snaps;
 }

@@ -93,6 +93,7 @@ add_library(vegajet_core STATIC
     core/moe_offload.cpp
     core/suffix_trie.cpp
     core/spec_cascade.cpp
+    core/spec_tree.cpp
     core/paged_kv.cpp
     core/ple_pregather.cpp
     core/doctor_rules.cpp
@@ -243,9 +244,15 @@ if(NOT VEGAJET_CPU_ONLY)
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_vm_verify.hip")
         vj_add_hsaco(vj_vm_verify      ops/kernels/vj_vm_verify.hip -mllvm -disable-machine-licm -fno-unroll-loops)
+        vj_add_hsaco(vj_vm_verify_w4   ops/kernels/vj_vm_verify.hip -DVJ_DENSE_W4=1 -mllvm -disable-machine-licm -fno-unroll-loops)
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_vm_verify_straight.hip")
+        vj_add_hsaco(vj_vm_verify_straight    ops/kernels/vj_vm_verify_straight.hip -mllvm -disable-machine-licm -fno-unroll-loops)
+        vj_add_hsaco(vj_vm_verify_straight_w4 ops/kernels/vj_vm_verify_straight.hip -DVJ_DENSE_W4=1 -mllvm -disable-machine-licm -fno-unroll-loops)
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_vm_straight.hip")
         vj_add_hsaco(vj_vm_straight      ops/kernels/vj_vm_straight.hip -DVJ_VM_LEAN=1 -mllvm -disable-machine-licm -fno-unroll-loops)
+        vj_add_hsaco(vj_vm_straight_w4   ops/kernels/vj_vm_straight.hip -DVJ_VM_LEAN=1 -DVJ_DENSE_W4=1 -mllvm -disable-machine-licm -fno-unroll-loops)
         vj_add_hsaco(vj_vm_straight_prof ops/kernels/vj_vm_straight.hip -mllvm -disable-machine-licm -fno-unroll-loops)
     endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels/vj_ornith_ar.hip")

@@ -625,29 +625,53 @@ void vj_vm_batch_gdn_kernel(const float* __restrict__ conv_all,   // [M][conv_st
         return x;
     };
 
+    __shared__ float s_q[128];
+    __shared__ float s_k[128];
+    const bool shared_qk = ((dv & 3u) == 0u) && (dk <= 128u);
     for (uint32_t m = 0u; m < M; ++m) {
         const float* conv = conv_all + static_cast<uint64_t>(m) * conv_stride;
         const float* q_ptr = conv + static_cast<uint64_t>(kh) * dk;
         const float* k_ptr = conv + static_cast<uint64_t>(nk) * dk + static_cast<uint64_t>(kh) * dk;
+        float qn0, qn1, kn0, kn1;
+        if (shared_qk) {
+            if (wave == 0u) {
+                const float q0 = v0 ? q_ptr[lane] : 0.0f, q1 = v1 ? q_ptr[lane + 64u] : 0.0f;
+                const float q_inv = vegajet::vmmath::l2_inv(wsum(fmaf(q0, q0, q1 * q1)), eps);
+                if (v0) s_q[lane] = q0 * q_inv;
+                if (v1) s_q[lane + 64u] = q1 * q_inv;
+            } else if (wave == 1u) {
+                const float k0 = v0 ? k_ptr[lane] : 0.0f, k1 = v1 ? k_ptr[lane + 64u] : 0.0f;
+                const float k_inv = vegajet::vmmath::l2_inv(wsum(fmaf(k0, k0, k1 * k1)), eps);
+                if (v0) s_k[lane] = k0 * k_inv;
+                if (v1) s_k[lane + 64u] = k1 * k_inv;
+            }
+            __syncthreads();
+            qn0 = v0 ? s_q[lane] : 0.0f; qn1 = v1 ? s_q[lane + 64u] : 0.0f;
+            kn0 = v0 ? s_k[lane] : 0.0f; kn1 = v1 ? s_k[lane + 64u] : 0.0f;
+        } else {
+            const float q0 = v0 ? q_ptr[lane] : 0.0f, q1 = v1 ? q_ptr[lane + 64u] : 0.0f;
+            const float k0 = v0 ? k_ptr[lane] : 0.0f, k1 = v1 ? k_ptr[lane + 64u] : 0.0f;
+            const float q_inv = vegajet::vmmath::l2_inv(wsum(fmaf(q0, q0, q1 * q1)), eps);
+            const float k_inv = vegajet::vmmath::l2_inv(wsum(fmaf(k0, k0, k1 * k1)), eps);
+            qn0 = q0 * q_inv; qn1 = q1 * q_inv;
+            kn0 = k0 * k_inv; kn1 = k1 * k_inv;
+        }
         const float v = conv[2ull * nk * dk + static_cast<uint64_t>(h) * dv + j];
         const float gv = __expf(vegajet::vmmath::softplus(alpha_all[static_cast<uint64_t>(m) * ab_stride + h] + dt_b) * a_h);
         const float bv = vegajet::vmmath::sigmoid(beta_all[static_cast<uint64_t>(m) * ab_stride + h]);
-        const float q0 = v0 ? q_ptr[lane] : 0.0f, q1 = v1 ? q_ptr[lane + 64u] : 0.0f;
-        const float k0 = v0 ? k_ptr[lane] : 0.0f, k1 = v1 ? k_ptr[lane + 64u] : 0.0f;
-        const float q_inv = vegajet::vmmath::l2_inv(wsum(fmaf(q0, q0, q1 * q1)), eps);
-        const float k_inv = vegajet::vmmath::l2_inv(wsum(fmaf(k0, k0, k1 * k1)), eps);
         s0 *= gv; s1 *= gv;
-        const float pred = wsum(fmaf(s0, k0 * k_inv, s1 * (k1 * k_inv)));
+        const float pred = wsum(fmaf(s0, kn0, s1 * kn1));
         const float delta = (v - pred) * bv;
-        s0 = fmaf(k0 * k_inv, delta, s0);
-        s1 = fmaf(k1 * k_inv, delta, s1);
-        const float o = wsum(fmaf(s0, q0 * q_inv, s1 * (q1 * q_inv))) * out_scale;
+        s0 = fmaf(kn0, delta, s0);
+        s1 = fmaf(kn1, delta, s1);
+        const float o = wsum(fmaf(s0, qn0, s1 * qn1)) * out_scale;
         if (lane == 0u) out_all[static_cast<uint64_t>(m) * total + e] = o;
         if (snap_state && (m + 1u) < M) {
             float* sn = snap_state + (static_cast<uint64_t>(m) * total + e) * dk;
             if (v0) sn[lane] = s0;
             if (v1) sn[lane + 64u] = s1;
         }
+        if (shared_qk) __syncthreads();
     }
     if (v0) s_ptr[lane] = s0;
     if (v1) s_ptr[lane + 64u] = s1;
@@ -969,6 +993,101 @@ void vj_vm_gemm_w4a8_lds_kernel(const uint32_t* __restrict__ w,
         a11 = fmaf(static_cast<float>(d11), sa1 * sb1, a11);
         a12 = fmaf(static_cast<float>(d12), sa1 * sb2, a12);
         a13 = fmaf(static_cast<float>(d13), sa1 * sb3, a13);
+        __syncthreads();
+    }
+
+    const uint32_t gm0 = m0 + ty * 2u, gm1 = gm0 + 1u;
+    const uint32_t gn0 = n0 + tx * 4u;
+    if (gm0 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 0u] = a00;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 1u] = a01;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 2u] = a02;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 3u] = a03;
+    }
+    if (gm1 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 0u] = a10;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 1u] = a11;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 2u] = a12;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 3u] = a13;
+    }
+}
+
+// 32x64 LDS-tiled W4A4 prefill GEMM (v_dot8_i32_i4: 2x peak gfx906 compute, ZERO weight unpacking, 0 B spill!)
+// Quantizes the 32x32 Q8 activation tile on-the-fly in LDS to block-32 symmetric INT4 [-7..+7] (8 nibbles/u32),
+// matching Dense W4 native 2's-complement s4 nibble order directly for v_dot8_i32_i4!
+// Grid: x = ceil(rows / 64), y = ceil(M / 32), Block: 256 (16x16 threads, 2x4 micro-tile = 8 accs/thread).
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_gemm_w4a4_lds_kernel(const uint32_t* __restrict__ w,
+                                const uint16_t* __restrict__ wd,
+                                const int8_t* __restrict__ x,
+                                const float* __restrict__ xd,
+                                float* __restrict__ y,
+                                uint32_t rows,
+                                uint32_t cols,
+                                uint32_t M) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t n0 = blockIdx.x * 64u;
+    const uint32_t m0 = blockIdx.y * 32u;
+    if (n0 >= rows || m0 >= M || cols == 0u) return;
+
+    const uint32_t nb = cols >> 5;
+    const uint32_t wrow = cols >> 3;
+    const uint32_t ty = tid >> 4;
+    const uint32_t tx = tid & 15u;
+    const uint32_t hw = tid >> 5;
+    const uint32_t sub = tid & 31u;
+    const uint32_t lr = tid >> 2;
+    const uint32_t lc = tid & 3u;
+
+    __shared__ uint32_t sA[32][5];
+    __shared__ uint32_t sB[64][5];
+    __shared__ float sAs[32];
+    __shared__ float sBs[64];
+
+    float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
+    float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
+
+    const bool n_ok = (n0 + lr) < rows;
+    const uint32_t* wr = w + static_cast<uint64_t>(n0 + lr) * wrow;
+
+    for (uint32_t bk = 0u; bk < nb; ++bk) {
+        // 1. On-the-fly Q8 -> block-32 symmetric INT4 [-7..+7] activation packing into sA[32][4]
+        for (uint32_t dm = hw; dm < 32u; dm += 8u) {
+            const uint32_t gm = m0 + dm;
+            const float v = (gm < M) ? static_cast<float>(x[static_cast<uint64_t>(gm) * cols + bk * 32u + sub]) : 0.0f;
+            const float mx = warp32_max(fabsf(v));
+            const float inv = (mx > 0.0f) ? (7.0f / mx) : 0.0f;
+            uint32_t q = static_cast<uint32_t>(max(-7, min(7, __float2int_rn(v * inv)))) & 0xFu;
+            q |= (__shfl_down(q, 1, 32) & 0xFu) << 4;
+            q |= (__shfl_down(q, 2, 32) & 0xFFu) << 8;
+            q |= (__shfl_down(q, 4, 32) & 0xFFFFu) << 16;
+            if ((sub & 7u) == 0u) sA[dm][sub >> 3] = q;
+            if (sub == 0u) sAs[dm] = (gm < M) ? (xd[static_cast<uint64_t>(gm) * nb + bk] * mx * (1.0f / 7.0f)) : 0.0f;
+        }
+        // 2. Direct 1-instruction native s4 weight load (ZERO unpacking!)
+        sB[lr][lc] = n_ok ? wr[bk * 4u + lc] : 0u;
+        if (tid < 64u) sBs[tid] = (n0 + tid < rows) ? f16(wd[static_cast<uint64_t>(n0 + tid) * nb + bk]) : 0.0f;
+        __syncthreads();
+
+        // 3. 2x4 micro-tile via v_dot8_i32_i4 (256 MACs in 8 dot8 instructions per K-block!)
+        int32_t d00 = 0, d01 = 0, d02 = 0, d03 = 0;
+        int32_t d10 = 0, d11 = 0, d12 = 0, d13 = 0;
+        const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+        const uint32_t c0 = tx * 4u;
+        #pragma unroll
+        for (uint32_t k = 0u; k < 4u; ++k) {
+            const uint32_t av0 = sA[r0][k], av1 = sA[r1][k];
+            const uint32_t bv0 = sB[c0 + 0u][k], bv1 = sB[c0 + 1u][k];
+            const uint32_t bv2 = sB[c0 + 2u][k], bv3 = sB[c0 + 3u][k];
+            d00 = dot8(av0, bv0, d00); d01 = dot8(av0, bv1, d01); d02 = dot8(av0, bv2, d02); d03 = dot8(av0, bv3, d03);
+            d10 = dot8(av1, bv0, d10); d11 = dot8(av1, bv1, d11); d12 = dot8(av1, bv2, d12); d13 = dot8(av1, bv3, d13);
+        }
+        const float sa0 = sAs[r0], sa1 = sAs[r1];
+        const float sb0 = sBs[c0 + 0u], sb1 = sBs[c0 + 1u], sb2 = sBs[c0 + 2u], sb3 = sBs[c0 + 3u];
+        a00 = fmaf(static_cast<float>(d00), sa0 * sb0, a00); a01 = fmaf(static_cast<float>(d01), sa0 * sb1, a01);
+        a02 = fmaf(static_cast<float>(d02), sa0 * sb2, a02); a03 = fmaf(static_cast<float>(d03), sa0 * sb3, a03);
+        a10 = fmaf(static_cast<float>(d10), sa1 * sb0, a10); a11 = fmaf(static_cast<float>(d11), sa1 * sb1, a11);
+        a12 = fmaf(static_cast<float>(d12), sa1 * sb2, a12); a13 = fmaf(static_cast<float>(d13), sa1 * sb3, a13);
         __syncthreads();
     }
 

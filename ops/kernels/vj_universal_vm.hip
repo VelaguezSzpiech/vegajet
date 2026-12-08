@@ -1533,6 +1533,7 @@ void vj_vm_ffn_iq_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,
         // GemvIqPacked would need a second decoder set plus 52 B of scratch. Both are refused through status bit 0
         // instead of running dense and writing the wrong rows (in a VJ_IQ_PACKED FFN the routed GEMVs are GemvIqPacked).
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid,fast_mode);
+        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid,fast_mode);
         else if(op.opcode==GemvIqPacked)gemv_iq_packed(op,wg,nwg,tid,status);
         else if(op.opcode==MoeRouterTopK){router_topk(op,tid);const uint32_t db=(cache_policy>>16)&0xffu;if(db&&wg==0u&&tid==0u&&op.aux0>1u)dep_prune_topk(reinterpret_cast<uint32_t*>(op.ptr1),reinterpret_cast<float*>(op.ptr2),op.aux0,db);}
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);

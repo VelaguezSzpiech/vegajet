@@ -36,6 +36,7 @@ struct ServeConfig : Config {
     uint32_t slots = 1;
     uint32_t max_queue = 16;
     uint32_t tp = 0;              // 0: number of selected GPUs
+    uint32_t dp = 1;              // data-parallel replicas (zero-AR multi-replica serving, --universal)
     uint32_t ctx = 8192;
     std::string chat_format = "auto";
     bool enable_thinking = false;

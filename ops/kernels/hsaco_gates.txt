@@ -305,6 +305,7 @@ vj_vm_batch_ple_conv_kernel stream
 vj_vm_mtp_fuse_kernel stream
 vj_vm_gemm_q8_lds_kernel tiled
 vj_vm_gemm_w4a8_lds_kernel tiled
+vj_vm_gemm_w4a4_lds_kernel tiled
 vj_vm_grouped_moe_q8_lds_kernel tiled
 vj_vm_grouped_moe_q4_lds_kernel tiled
 vj_vm_verify_gdn_block tiled
@@ -316,6 +317,10 @@ vj_vm_gqa_straight tiled
 vj_vm_moe_straight tiled
 vj_vm_moe_tp_straight tiled
 vj_vm_head_straight tiled
+vj_vm_moe_tp_verify_straight tiled
+vj_vm_head_verify_straight tiled
+vj_vm_gdn_verify_straight tiled
+vj_vm_gqa_verify_straight tiled
 # Eq3 low-rank differential GDN tree (ops/kernels/vj_vm_spec_ops.hip): 240 x 256 persistent wave shape, one plan
 # per launch. conv is the tree pre-pass (no LDS reduction), verify holds the S_0 register slice + the L/A staging,
 # commit replays the FP32 tape (Mode B) or does the single-pass low-rank write (Mode A).
