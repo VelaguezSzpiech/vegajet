@@ -2665,6 +2665,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                             (s.verify_k.moe_tp_straight != 0ull || s.verify_k.gdn_straight != 0ull ||
                                                              s.verify_k.gqa_straight != 0ull || s.verify_k.head_straight != 0ull) &&
                                                             !std::getenv("VJ_VM_NO_VERIFY_STRAIGHT");
+                                        const bool xray_prof_on = (std::getenv("VJ_XRAY_JSON") != nullptr ||
+                                                                   std::getenv("VJ_VERIFY_SUBPROF") != nullptr);
                                         if (try_vs) {
                                             const uint64_t vsb_bytes = std::max<uint64_t>(uint64_t(plan_.launches.size()) * 22ull * kBarrierSlotBytes, kAlign);
                                             const uint64_t vsb_va = a.alloc(vsb_bytes, kAlign, kfd::Tier::HOT);
@@ -2673,6 +2675,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                 if (be_->upload(rank, vsb_va, zbuf.data(), vsb_bytes, why)) {
                                                     s.verify_straight_bar_va = vsb_va;
                                                     s.verify_straight_sense = 0u;
+                                                }
+                                            }
+                                            if (xray_prof_on) {
+                                                const uint64_t vp_va_buf = a.alloc(512ull, kAlign, kfd::Tier::HOT);
+                                                if (vp_va_buf) {
+                                                    std::vector<uint8_t> zprof(512u, 0u);
+                                                    if (be_->upload(rank, vp_va_buf, zprof.data(), 512u, why)) {
+                                                        s.verify_prof_va = vp_va_buf;
+                                                    }
                                                 }
                                             }
                                         }
@@ -2851,6 +2862,20 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                     md.d <= 2048u && md.experts <= 256u &&
                                                     md.top_k * ((md.ff_local + 31u) >> 5) <= 128u && md.sh_ff <= 512u &&
                                                     md.sh_ff <= md.d && (md.sh_ff == 0u || (md.xq && md.xs))) {
+                                                    s.xray_dims.n_moe += 1u;
+                                                    s.xray_dims.d = md.d;
+                                                    s.xray_dims.hc = md.hc;
+                                                    if (md.hc_rank) s.xray_dims.hc_rank = md.hc_rank;
+                                                    s.xray_dims.experts = md.experts;
+                                                    s.xray_dims.top_k = md.top_k;
+                                                    s.xray_dims.ff_local = md.ff_local;
+                                                    s.xray_dims.sh_ff = md.sh_ff;
+                                                    if (s.xray_dims.prof_moe_li < 0 &&
+                                                        s.xray_dims.prof_gdn_layer >= 0 &&
+                                                        plan_.launches[li].layer == s.xray_dims.prof_gdn_layer) {
+                                                        s.xray_dims.prof_moe_layer = plan_.launches[li].layer;
+                                                        s.xray_dims.prof_moe_li = static_cast<int32_t>(li);
+                                                    }
                                                     const uint64_t doff = (vstraight_descs.size() + 15u) & ~uint64_t(15u);
                                                     vstraight_descs.resize(doff + sizeof md, 0u);
                                                     std::memcpy(vstraight_descs.data() + doff, &md, sizeof md);
@@ -2908,6 +2933,14 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                             gd.conv_st && gd.conv_out && gd.dt_bias && gd.a_arr && gd.gdn_st &&
                                                             gd.gdn_out && gd.oq && gd.os && gd.out_w && gd.mo &&
                                                             gd.fcur && gd.fcq && gd.fcs) {
+                                                            s.xray_dims.n_gdn += 1u;
+                                                            s.xray_dims.nk = gd.nk; s.xray_dims.nv = gd.nv;
+                                                            s.xray_dims.dk = gd.dk; s.xray_dims.dv = gd.dv;
+                                                            if (gd.hc_attn.hc_rank) s.xray_dims.hc_rank = gd.hc_attn.hc_rank;
+                                                            if (s.xray_dims.prof_gdn_li < 0) {
+                                                                s.xray_dims.prof_gdn_layer = plan_.launches[li].layer;
+                                                                s.xray_dims.prof_gdn_li = static_cast<int32_t>(li);
+                                                            }
                                                             const uint64_t doff = (vstraight_descs.size() + 15u) & ~uint64_t(15u);
                                                             vstraight_descs.resize(doff + sizeof gd, 0u);
                                                             std::memcpy(vstraight_descs.data() + doff, &gd, sizeof gd);
@@ -2970,6 +3003,13 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                             qa.qg_out && qa.k_out && qa.v_out && qa.k_cache && qa.v_cache &&
                                                             qa.page_table && qa.attn_out && qa.oq && qa.os && qa.o_w && qa.mo &&
                                                             qa.fcur && qa.fcq && qa.fcs && qa.gqa_group > 0u) {
+                                                            s.xray_dims.n_gqa += 1u;
+                                                            s.xray_dims.q_heads = qa.q_heads; s.xray_dims.kv_heads = qa.kv_heads;
+                                                            s.xray_dims.head_dim = qa.head_dim; s.xray_dims.gated_q = qa.gated_q;
+                                                            if (s.xray_dims.prof_gqa_li < 0) {
+                                                                s.xray_dims.prof_gqa_layer = plan_.launches[li].layer;
+                                                                s.xray_dims.prof_gqa_li = static_cast<int32_t>(li);
+                                                            }
                                                             const uint64_t doff = (vstraight_descs.size() + 15u) & ~uint64_t(15u);
                                                             vstraight_descs.resize(doff + sizeof qa, 0u);
                                                             std::memcpy(vstraight_descs.data() + doff, &qa, sizeof qa);
@@ -2996,6 +3036,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                     hd.part_val = s.logits_va;
                                                     hd.part_idx = s.logits_va + 16384ull;
                                                     hd.out_next = s.batch_toks_va;
+                                                    s.xray_dims.vocab_local = hd.vocab_local;
                                                     const uint64_t doff = (vstraight_descs.size() + 15u) & ~uint64_t(15u);
                                                     vstraight_descs.resize(doff + sizeof hd, 0u);
                                                     std::memcpy(vstraight_descs.data() + doff, &hd, sizeof hd);
@@ -5074,14 +5115,19 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
         //   - Eq3: S_0 stayed frozen during verify; commit node a = 1 + acc via Mode B, and restore only
         //     non-gdn_state recurrent regions (conv_ring / ple_hist) if acc < draft.size().
         //   - Baseline: if acc < draft.size(), restore post-m slot `acc`.
+        r.xray.rollback_us = 0.0;
         if (use_eq3) {
             if (!commit_eq3_gdn(r, M, static_cast<uint32_t>(1u + acc), why)) return false;
             if (use_ring && acc < draft.size()) {
+                const auto tr0 = std::chrono::steady_clock::now();
                 if (!restore_recurrent_slot(r, static_cast<uint32_t>(acc), why, /*skip_gdn_state=*/true)) return false;
+                r.xray.rollback_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tr0).count();
             }
         } else if (use_ring && acc < draft.size()) {
             if (fast_slots) {
+                const auto tr0 = std::chrono::steady_clock::now();
                 if (!restore_recurrent_slot(r, static_cast<uint32_t>(acc), why)) return false;
+                r.xray.rollback_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - tr0).count();
             } else {
                 if (!restore_recurrent(r, lumo_snap, why)) return false;
                 if (!prefill_chunk(r, toks.data(), pos0, static_cast<uint32_t>(1u + acc), why, nullptr)) return false;
@@ -5196,8 +5242,10 @@ bool VmEngine::step_tree(Replica& r, const spec::VerifyTree& tree, uint32_t tree
 bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint32_t M, int32_t* preds_out,
                             bool save_verify_snaps, std::string* why, uint32_t tree_kind) {
     const bool vprof = std::getenv("VJ_VERIFY_PROF") != nullptr;
+    const bool xray_on = (std::getenv("VJ_XRAY_JSON") != nullptr || std::getenv("VJ_VERIFY_SUBPROF") != nullptr);
+    const bool t_on = vprof || xray_on;
     using vclk = std::chrono::steady_clock;
-    const auto vt0 = vprof ? vclk::now() : vclk::time_point{};
+    const auto vt0 = t_on ? vclk::now() : vclk::time_point{};
     if (M == 0u || M > 12u) return (why ? (*why = "verify_batch: invalid M", false) : false);
     const auto bva_of = [](const RankState& s, uint64_t va) -> uint64_t {
         if (!va || va < s.values || va >= s.values + s.values_bytes) return va;
@@ -5288,7 +5336,7 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
             }
         }
     }
-    const auto vt_emb = vprof ? vclk::now() : vclk::time_point{};
+    const auto vt_emb = t_on ? vclk::now() : vclk::time_point{};
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         RankState& s = r.st[t];
         if (s.x_va && !be_->upload(r.ranks[t], bva_of(s, s.x_va), rows_x.data(), rows_x.size() * 4, why)) return false;
@@ -5359,7 +5407,7 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
             }
         }
     }
-    const auto vt_up = vprof ? vclk::now() : vclk::time_point{};
+    const auto vt_up = t_on ? vclk::now() : vclk::time_point{};
     static int vprof_step_idx = 0;
     const bool vprof_split = vprof && (vprof_step_idx == 2);
     ++vprof_step_idx;
@@ -5390,7 +5438,7 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
         for (size_t t = 0; t < r.ranks.size(); ++t)
             if (!be_->wait(r.ranks[t], why)) return false;
     }
-    const auto vt_gpu = vprof ? vclk::now() : vclk::time_point{};
+    const auto vt_gpu = t_on ? vclk::now() : vclk::time_point{};
     if (vprof && vprof_step_idx <= 4) {
         std::fprintf(stderr, "[vegajet] verify_prof(M=%u step=%d): emb=%.2f up=%.2f gpu=%.2f ms\n",
                      M, vprof_step_idx - 1,
@@ -5426,6 +5474,34 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
             }
         }
         for (uint32_t m = 0; m < M; ++m) preds_out[m] = static_cast<int32_t>(pairs[2u * m]);
+    }
+    if (xray_on) {
+        const auto vt_dl = vclk::now();
+        r.xray.emb_us = std::chrono::duration<double, std::micro>(vt_emb - vt0).count();
+        r.xray.upload_us = std::chrono::duration<double, std::micro>(vt_up - vt_emb).count();
+        r.xray.gpu_us = std::chrono::duration<double, std::micro>(vt_gpu - vt_up).count();
+        r.xray.download_us = std::chrono::duration<double, std::micro>(vt_dl - vt_gpu).count();
+        r.xray.M = M;
+        r.xray.pos0 = pos0;
+        r.xray.has_subprof = (r.st[0].verify_straight_bar_va != 0ull && !r.st[0].verify_is_straight.empty());
+        if (r.xray.has_subprof) {
+            const size_t nL = r.st[0].verify_is_straight.size();
+            const size_t stride_b = 22u * kBarrierSlotBytes;
+            std::vector<uint8_t> raw_bar(nL * stride_b);
+            r.xray.all_ts.resize(r.ranks.size());
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                r.xray.all_ts[t].assign(nL, std::array<uint64_t, 16>{});
+                const auto& st = r.st[t];
+                if (st.verify_straight_bar_va &&
+                    be_->download(r.ranks[t], raw_bar.data(), st.verify_straight_bar_va, raw_bar.size(), nullptr)) {
+                    for (size_t li = 0; li < nL; ++li) {
+                        if (st.verify_is_straight[li] != 0u) {
+                            std::memcpy(r.xray.all_ts[t][li].data(), raw_bar.data() + li * stride_b + 128u, 16u * sizeof(uint64_t));
+                        }
+                    }
+                }
+            }
+        }
     }
     return true;
 }
@@ -7149,18 +7225,49 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     }
     double ema_accept = 0.70;  // live acceptance governor (Pareto-tuned for Track 3 straight-line verify timings)
     const bool spec_prof = std::getenv("VJ_SPEC_PROF") != nullptr;
+    const char* xray_path = std::getenv("VJ_XRAY_JSON");
+    std::FILE* xray_fp = (xray_path && *xray_path) ? std::fopen(xray_path, "w") : nullptr;
+    struct XrayClose { std::FILE* fp; ~XrayClose() { if (fp) std::fclose(fp); } } xray_guard{xray_fp};
+    std::vector<int32_t> xray_tokens;
+    if (xray_fp) {
+        const bool dw4 = (std::getenv("VEGAJET_DENSE_W4") != nullptr && std::strcmp(std::getenv("VEGAJET_DENSE_W4"), "1") == 0);
+        const bool rf16 = (std::getenv("VEGAJET_ROUTER_F16") != nullptr && std::strcmp(std::getenv("VEGAJET_ROUTER_F16"), "1") == 0);
+        std::fprintf(xray_fp,
+                     "{\"type\":\"meta\",\"tp\":%zu,\"dense_w4\":%s,\"router_f16\":%s,\"prompt_tokens\":%zu,"
+                     "\"d\":%u,\"hc\":%u,\"hc_rank\":%u,\"experts\":%u,\"top_k\":%u,\"sh_ff\":%u,"
+                     "\"n_gdn\":%u,\"n_gqa\":%u,\"n_moe\":%u,\"n_launches\":%zu,"
+                     "\"prof_gdn_layer\":%d,\"prof_gqa_layer\":%d,\"prof_moe_layer\":%d,"
+                     "\"head_dim\":%u,\"gated_q\":%u,\"dk\":%u,\"dv\":%u,\"ranks\":[",
+                     r.ranks.size(), dw4 ? "true" : "false", rf16 ? "true" : "false", prompt.size(),
+                     r0.xray_dims.d, r0.xray_dims.hc, r0.xray_dims.hc_rank,
+                     r0.xray_dims.experts, r0.xray_dims.top_k, r0.xray_dims.sh_ff,
+                     r0.xray_dims.n_gdn, r0.xray_dims.n_gqa, r0.xray_dims.n_moe, plan_.launches.size(),
+                     r0.xray_dims.prof_gdn_layer, r0.xray_dims.prof_gqa_layer, r0.xray_dims.prof_moe_layer,
+                     r0.xray_dims.head_dim, r0.xray_dims.gated_q, r0.xray_dims.dk, r0.xray_dims.dv);
+        for (size_t t = 0; t < r.ranks.size(); ++t) {
+            const auto& xd = r.st[t].xray_dims;
+            std::fprintf(xray_fp,
+                         "%s{\"rank\":%zu,\"ff_local\":%u,\"q_heads\":%u,\"kv_heads\":%u,\"nk\":%u,\"nv\":%u,\"vocab_local\":%u}",
+                         t ? "," : "", t, xd.ff_local, xd.q_heads, xd.kv_heads, xd.nk, xd.nv, xd.vocab_local);
+        }
+        std::fprintf(xray_fp, "]}\n");
+    }
+    uint64_t xray_step_idx = 0;
     double t_mtp_draft_ms = 0.0, t_verify_ms = 0.0, t_mtp_sync_ms = 0.0;
     uint64_t n_mtp_draft = 0, n_verify = 0, n_mtp_sync = 0;
     std::vector<int32_t> pending_mtp_toks;
     uint64_t pending_mtp_hid = 0;
     uint32_t pending_mtp_pos = 0;
     for (int32_t i = 0; i < req.max_tokens;) {
+        const auto xray_iter_t0 = xray_fp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        double xray_mtp_us = 0.0;
         if (next == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), next) != opt_.stop.end()) {
             res.finish = serve::FinishReason::Stop;
             break;
         }
         ++res.completion_tokens;
         ++i;
+        if (xray_fp) xray_tokens.push_back(next);
         if (sc_cfg.enabled) cascade.commit(next);
         if (!sink(opt_.detokenize(next))) break;
         if (i >= req.max_tokens && be_->computes()) break;
@@ -7304,7 +7411,7 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                     draft.reserve(K);
                     int32_t in_tok = next;
                     uint64_t hid = last_hid_va;
-                    const auto td0 = spec_prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                    const auto td0 = (spec_prof || xray_fp) ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     for (size_t k = 0; k < K; ++k) {
                         int32_t dtok = -1;
                         uint32_t m_ran = 1u;
@@ -7335,9 +7442,13 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                         in_tok = dtok;
                         hid = mtp_hid_bva + uint64_t(m_ran - 1u) * hid_bytes;
                     }
-                    if (spec_prof) {
-                        t_mtp_draft_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td0).count();
-                        n_mtp_draft += K;
+                    if (spec_prof || xray_fp) {
+                        const double d_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - td0).count();
+                        xray_mtp_us += d_us;
+                        if (spec_prof) {
+                            t_mtp_draft_ms += d_us * 1e-3;
+                            n_mtp_draft += K;
+                        }
                     }
                     used_mtp = true;
                 }
@@ -7398,6 +7509,138 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                 spec_verified += draft.size();
                 spec_accepted += acc;
                 bool stopped = false;
+                if (xray_fp) {
+                    const double wall_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - xray_iter_t0).count();
+                    const double accounted_us = xray_mtp_us + r.xray.emb_us + r.xray.upload_us + r.xray.gpu_us +
+                                                r.xray.download_us + r.xray.rollback_us;
+                    const double other_us = std::max(0.0, wall_us - accounted_us);
+                    auto dus = [](uint64_t a, uint64_t b) -> double {
+                        const uint32_t a32 = static_cast<uint32_t>(a), b32 = static_cast<uint32_t>(b);
+                        const uint32_t diff = b32 - a32;
+                        return (a != 0ull && b != 0ull && diff < 0x80000000u) ? (double(diff) / 25.0) : 0.0;
+                    };
+                    auto bwus = [](uint64_t v) -> double { return double(v >> 32) / 25.0; };
+                    std::fprintf(xray_fp,
+                                 "{\"type\":\"step\",\"step\":%llu,\"pos\":%u,\"M\":%u,\"K\":%zu,\"accepted\":%zu,"
+                                 "\"used_mtp\":%s,\"wall_us\":%.1f,\"mtp_us\":%.1f,\"emb_us\":%.1f,\"upload_us\":%.1f,"
+                                 "\"gpu_us\":%.1f,\"download_us\":%.1f,\"rollback_us\":%.1f,\"other_host_us\":%.1f,\"ranks\":[",
+                                 static_cast<unsigned long long>(xray_step_idx++), pos0,
+                                 static_cast<unsigned>(1u + draft.size()), draft.size(), acc,
+                                 used_mtp ? "true" : "false", wall_us, xray_mtp_us, r.xray.emb_us, r.xray.upload_us,
+                                 r.xray.gpu_us, r.xray.download_us, r.xray.rollback_us, other_us);
+                    if (r.xray.has_subprof) {
+                        const size_t nL = r.st[0].verify_is_straight.size();
+                        for (size_t t = 0; t < r.xray.all_ts.size(); ++t) {
+                            const auto& ats = r.xray.all_ts[t];
+                            const auto& vis = r.st[t].verify_is_straight;
+                            double gdn_hc_an = 0, gdn_hc_ad = 0, gdn_hc_au = 0, gdn_qkvz = 0, gdn_dg = 0, gdn_out = 0;
+                            double gdn_ar = 0, gdn_ar_wait = 0, gdn_hc_fn = 0, gdn_hc_fd = 0, gdn_hc_fu = 0, gdn_tot = 0, gdn_bar = 0;
+                            double gqa_hc_an = 0, gqa_hc_ad = 0, gqa_hc_au = 0, gqa_qkv = 0, gqa_qkn = 0, gqa_fl = 0, gqa_o = 0;
+                            double gqa_ar = 0, gqa_ar_wait = 0, gqa_hc_fn = 0, gqa_hc_fd = 0, gqa_hc_fu = 0, gqa_tot = 0, gqa_bar = 0;
+                            double moe_p1 = 0, moe_p23 = 0, moe_p4 = 0, moe_p5 = 0, moe_ar_wait = 0, moe_tot = 0, moe_bar = 0;
+                            double head_hc_n = 0, head_hc_d = 0, head_hc_u = 0, head_gemv = 0, head_red = 0, head_tot = 0, head_bar = 0;
+                            // Per-individual-barrier spin-wait accumulators (from packed high-32 bits of bar_base+128[phase])
+                            double b_gdn_an = 0, b_gdn_ad = 0, b_gdn_au = 0, b_gdn_qkvz = 0, b_gdn_dg = 0, b_gdn_out = 0, b_gdn_fn = 0, b_gdn_fd = 0;
+                            double b_gqa_an = 0, b_gqa_ad = 0, b_gqa_au = 0, b_gqa_qkv = 0, b_gqa_qkn = 0, b_gqa_fl = 0, b_gqa_o = 0, b_gqa_fn = 0, b_gqa_fd = 0;
+                            double b_moe_p1 = 0, b_moe_p23 = 0, b_moe_p4 = 0;
+                            double b_head_n = 0, b_head_d = 0, b_head_u = 0, b_head_gemv = 0;
+                            double aql_gap_sum = 0;
+                            uint32_t aql_gap_cnt = 0;
+                            uint64_t prev_end = 0;
+                            std::vector<uint32_t> moe_u;
+                            moe_u.reserve(48);
+                            uint64_t first_ts = 0, last_ts = 0;
+                            for (size_t li = 0; li < nL; ++li) {
+                                if (vis[li] == 0u) { prev_end = 0; continue; }
+                                const auto& g = ats[li];
+                                if (g[0] == 0ull || g[15] <= g[0]) { prev_end = 0; continue; }
+                                if (first_ts == 0ull) first_ts = g[0];
+                                last_ts = g[15];
+                                if (prev_end != 0ull && g[0] > prev_end) {
+                                    aql_gap_sum += dus(prev_end, g[0]);
+                                    ++aql_gap_cnt;
+                                }
+                                prev_end = g[15];
+                                const auto k = plan_.launches[li].kernel;
+                                const int layer = plan_.launches[li].layer;
+                                if (k == vmplan::Kernel::Gdn) {
+                                    gdn_hc_an += dus(g[0], g[1]); gdn_hc_ad += dus(g[1], g[2]); gdn_hc_au += dus(g[2], g[3]);
+                                    gdn_qkvz += dus(g[3], g[4]); gdn_dg += dus(g[4], g[6]); gdn_out += dus(g[6], g[7]);
+                                    gdn_ar += dus(g[7], g[8]); gdn_ar_wait += double(g[5]) / 25.0;
+                                    gdn_hc_fn += dus(g[8], g[10]); gdn_hc_fd += dus(g[10], g[11]); gdn_hc_fu += dus(g[11], g[15]);
+                                    gdn_tot += dus(g[0], g[15]); gdn_bar += double(g[14]) / 25.0;
+                                    b_gdn_an += bwus(g[1]); b_gdn_ad += bwus(g[2]); b_gdn_au += bwus(g[3]);
+                                    b_gdn_qkvz += bwus(g[4]); b_gdn_dg += bwus(g[6]); b_gdn_out += bwus(g[7]);
+                                    b_gdn_fn += bwus(g[10]); b_gdn_fd += bwus(g[11]);
+                                } else if (k == vmplan::Kernel::Attn && layer >= 0) {
+                                    gqa_hc_an += dus(g[0], g[1]); gqa_hc_ad += dus(g[1], g[2]); gqa_hc_au += dus(g[2], g[3]);
+                                    gqa_qkv += dus(g[3], g[4]); gqa_qkn += dus(g[4], g[5]); gqa_fl += dus(g[5], g[7]);
+                                    gqa_o += dus(g[7], g[9]); gqa_ar += dus(g[9], g[10]); gqa_ar_wait += double(g[6]) / 25.0;
+                                    gqa_hc_fn += dus(g[10], g[12]); gqa_hc_fd += dus(g[12], g[13]); gqa_hc_fu += dus(g[13], g[15]);
+                                    gqa_tot += dus(g[0], g[15]); gqa_bar += double(g[14]) / 25.0;
+                                    b_gqa_an += bwus(g[1]); b_gqa_ad += bwus(g[2]); b_gqa_au += bwus(g[3]);
+                                    b_gqa_qkv += bwus(g[4]); b_gqa_qkn += bwus(g[5]); b_gqa_fl += bwus(g[7]);
+                                    b_gqa_o += bwus(g[9]); b_gqa_fn += bwus(g[12]); b_gqa_fd += bwus(g[13]);
+                                } else if (k == vmplan::Kernel::Ffn) {
+                                    moe_p1 += dus(g[0], g[1]); moe_p23 += dus(g[1], g[3]); moe_p4 += dus(g[3], g[5]);
+                                    moe_p5 += dus(g[5], g[15]); moe_ar_wait += double(g[7]) / 25.0;
+                                    moe_tot += dus(g[0], g[15]); moe_bar += double(g[14]) / 25.0;
+                                    b_moe_p1 += bwus(g[1]); b_moe_p23 += bwus(g[3]); b_moe_p4 += bwus(g[5]);
+                                    moe_u.push_back(static_cast<uint32_t>(g[12]));
+                                } else {
+                                    head_hc_n += dus(g[0], g[1]); head_hc_d += dus(g[1], g[2]); head_hc_u += dus(g[2], g[3]);
+                                    head_gemv += dus(g[3], g[4]); head_red += dus(g[4], g[15]);
+                                    head_tot += dus(g[0], g[15]); head_bar += double(g[14]) / 25.0;
+                                    b_head_n += bwus(g[1]); b_head_d += bwus(g[2]); b_head_u += bwus(g[3]); b_head_gemv += bwus(g[4]);
+                                }
+                            }
+                            const double span_us = dus(first_ts, last_ts);
+                            const double u_mean = moe_u.empty() ? 0.0 :
+                                (double(std::accumulate(moe_u.begin(), moe_u.end(), 0ull)) / double(moe_u.size()));
+                            std::fprintf(xray_fp,
+                                         "%s{\"rank\":%zu,\"aql_gap_sum_us\":%.1f,\"aql_gap_cnt\":%u,\"gpu_span_us\":%.1f,"
+                                         "\"bar_wait_sum_us\":%.1f,\"pcie_wait_sum_us\":%.1f,\"unique_experts_mean\":%.2f,"
+                                         "\"gdn\":{\"hc_attn_norm\":%.1f,\"hc_attn_down\":%.1f,\"hc_attn_up\":%.1f,"
+                                         "\"qkvz_conv_ba\":%.1f,\"delta_gnorm\":%.1f,\"ssm_out\":%.1f,\"ar_hcpost\":%.1f,"
+                                         "\"ar_wait\":%.1f,\"hc_ffn_norm\":%.1f,\"hc_ffn_down\":%.1f,\"hc_ffn_up\":%.1f,"
+                                         "\"bar_wait\":%.1f,\"total\":%.1f},"
+                                         "\"gqa\":{\"hc_attn_norm\":%.1f,\"hc_attn_down\":%.1f,\"hc_attn_up\":%.1f,"
+                                         "\"qkv\":%.1f,\"qknorm_kv\":%.1f,\"flash_gnorm\":%.1f,\"o_proj\":%.1f,\"ar_hcpost\":%.1f,"
+                                         "\"ar_wait\":%.1f,\"hc_ffn_norm\":%.1f,\"hc_ffn_down\":%.1f,\"hc_ffn_up\":%.1f,"
+                                         "\"bar_wait\":%.1f,\"total\":%.1f},"
+                                         "\"moe\":{\"p1_rtr_sh\":%.1f,\"p23_topk_gu\":%.1f,"
+                                         "\"p4_down\":%.1f,\"p5_ar_hcpost\":%.1f,\"ar_wait\":%.1f,\"bar_wait\":%.1f,\"total\":%.1f},"
+                                         "\"head\":{\"hc_norm\":%.1f,\"hc_down\":%.1f,\"hc_up\":%.1f,\"lm_gemv\":%.1f,"
+                                         "\"argmax\":%.1f,\"bar_wait\":%.1f,\"total\":%.1f},"
+                                         "\"bar_phases\":{"
+                                         "\"gdn.hc_attn_norm\":%.1f,\"gdn.hc_attn_down\":%.1f,\"gdn.hc_attn_up\":%.1f,"
+                                         "\"gdn.qkvz_conv_ba\":%.1f,\"gdn.delta_gnorm\":%.1f,\"gdn.ssm_out\":%.1f,"
+                                         "\"gdn.hc_ffn_norm\":%.1f,\"gdn.hc_ffn_down\":%.1f,"
+                                         "\"gqa.hc_attn_norm\":%.1f,\"gqa.hc_attn_down\":%.1f,\"gqa.hc_attn_up\":%.1f,"
+                                         "\"gqa.qkv\":%.1f,\"gqa.qknorm_kv\":%.1f,\"gqa.flash_gnorm\":%.1f,\"gqa.o_proj\":%.1f,"
+                                         "\"gqa.hc_ffn_norm\":%.1f,\"gqa.hc_ffn_down\":%.1f,"
+                                         "\"moe.p1_rtr_sh\":%.1f,\"moe.p23_topk_gu\":%.1f,\"moe.p4_down\":%.1f,"
+                                         "\"head.hc_norm\":%.1f,\"head.hc_down\":%.1f,\"head.hc_up\":%.1f,\"head.lm_gemv\":%.1f},"
+                                         "\"moe_u\":[",
+                                         t ? "," : "", t, aql_gap_sum, aql_gap_cnt, span_us,
+                                         gdn_bar + gqa_bar + moe_bar + head_bar,
+                                         gdn_ar_wait + gqa_ar_wait + moe_ar_wait, u_mean,
+                                         gdn_hc_an, gdn_hc_ad, gdn_hc_au, gdn_qkvz, gdn_dg, gdn_out, gdn_ar, gdn_ar_wait,
+                                         gdn_hc_fn, gdn_hc_fd, gdn_hc_fu, gdn_bar, gdn_tot,
+                                         gqa_hc_an, gqa_hc_ad, gqa_hc_au, gqa_qkv, gqa_qkn, gqa_fl, gqa_o, gqa_ar, gqa_ar_wait,
+                                         gqa_hc_fn, gqa_hc_fd, gqa_hc_fu, gqa_bar, gqa_tot,
+                                         moe_p1, moe_p23, moe_p4, moe_p5, moe_ar_wait, moe_bar, moe_tot,
+                                         head_hc_n, head_hc_d, head_hc_u, head_gemv, head_red, head_bar, head_tot,
+                                         b_gdn_an, b_gdn_ad, b_gdn_au, b_gdn_qkvz, b_gdn_dg, b_gdn_out, b_gdn_fn, b_gdn_fd,
+                                         b_gqa_an, b_gqa_ad, b_gqa_au, b_gqa_qkv, b_gqa_qkn, b_gqa_fl, b_gqa_o, b_gqa_fn, b_gqa_fd,
+                                         b_moe_p1, b_moe_p23, b_moe_p4, b_head_n, b_head_d, b_head_u, b_head_gemv);
+                            for (size_t ui = 0; ui < moe_u.size(); ++ui)
+                                std::fprintf(xray_fp, "%s%u", ui ? "," : "", moe_u[ui]);
+                            std::fprintf(xray_fp, "]}");
+                        }
+                    }
+                    std::fprintf(xray_fp, "]}\n");
+                }
                 for (int32_t atok : accepted) {
                     if (atok == opt_.eos || std::find(opt_.stop.begin(), opt_.stop.end(), atok) != opt_.stop.end()) {
                         res.finish = serve::FinishReason::Stop;
@@ -7406,6 +7649,7 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                     }
                     ++res.completion_tokens;
                     ++i;
+                    if (xray_fp) xray_tokens.push_back(atok);
                     cascade.commit(atok);
                     if (!sink(opt_.detokenize(atok))) {
                         stopped = true;
@@ -7464,6 +7708,21 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                      n_mtp_draft ? (t_mtp_draft_ms / double(n_mtp_draft)) : 0.0,
                      t_mtp_sync_ms, static_cast<unsigned long long>(n_mtp_sync),
                      n_mtp_sync ? (t_mtp_sync_ms / double(n_mtp_sync)) : 0.0);
+    }
+    if (xray_fp) {
+        const double dec_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        std::fprintf(xray_fp,
+                     "{\"type\":\"summary\",\"prompt_tokens\":%zu,\"completion_tokens\":%u,"
+                     "\"prefill_ms\":%.2f,\"decode_ms\":%.2f,\"tok_s\":%.2f,"
+                     "\"spec_verified\":%llu,\"spec_accepted\":%llu,\"mean_accept\":%.3f,\"tokens\":[",
+                     prompt.size(), res.completion_tokens, res.prefill_ms, dec_ms,
+                     dec_ms > 0.0 ? (double(res.completion_tokens) * 1000.0 / dec_ms) : 0.0,
+                     static_cast<unsigned long long>(spec_verified),
+                     static_cast<unsigned long long>(spec_accepted), res.mean_accept());
+        for (size_t ti = 0; ti < xray_tokens.size(); ++ti)
+            std::fprintf(xray_fp, "%s%d", ti ? "," : "", xray_tokens[ti]);
+        std::fprintf(xray_fp, "]}\n");
+        std::fflush(xray_fp);
     }
     return res;
 }
@@ -7699,8 +7958,12 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
     // batched M>1 GEMM & ops + persistent M<=12 verify + straight-line M=1 super-kernels + Sidecar 2/3 modules
     const bool dense_w4_k = (std::getenv("VEGAJET_DENSE_W4") != nullptr &&
                              std::strcmp(std::getenv("VEGAJET_DENSE_W4"), "1") == 0);
+    const bool xray_prof_k = (std::getenv("VJ_XRAY_JSON") != nullptr ||
+                              std::getenv("VJ_VERIFY_SUBPROF") != nullptr);
     const char* verify_obj = dense_w4_k ? "vj_vm_verify_w4.hsaco" : "vj_vm_verify.hsaco";
-    const char* vstraight_obj = dense_w4_k ? "vj_vm_verify_straight_w4.hsaco" : "vj_vm_verify_straight.hsaco";
+    const char* vstraight_obj = dense_w4_k
+                                    ? (xray_prof_k ? "vj_vm_verify_straight_w4_prof.hsaco" : "vj_vm_verify_straight_w4.hsaco")
+                                    : (xray_prof_k ? "vj_vm_verify_straight_prof.hsaco" : "vj_vm_verify_straight.hsaco");
     const char* straight_obj = dense_w4_k
                                    ? "vj_vm_straight_w4.hsaco"
                                    : (std::getenv("VJ_VM_SUBPROF") ? "vj_vm_straight_prof.hsaco" : "vj_vm_straight.hsaco");

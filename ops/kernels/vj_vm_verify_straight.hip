@@ -232,6 +232,9 @@ __device__ __attribute__((noinline)) void tile_flag_sync(
     uint64_t bar_base, uint32_t wg, uint32_t n_prod, uint32_t nwg,
     uint32_t sense, uint32_t phase, uint32_t* status) {
     const uint32_t tid = fresh_tid();
+#ifdef VJ_VERIFY_SUBPROF
+    const uint64_t t_b0 = __builtin_expect((wg | tid) == 0u, 0) ? __builtin_amdgcn_s_memrealtime() : 0ull;
+#endif
     const uint32_t tag = (sense << 4) | (phase & 0xFu);
     const uint32_t lim = (n_prod < nwg) ? n_prod : nwg;
     if (wg < lim) {
@@ -250,6 +253,15 @@ __device__ __attribute__((noinline)) void tile_flag_sync(
         if (spin == 5000000u && status) atomicOr(status, 2u);
     }
     __syncthreads();
+#ifdef VJ_VERIFY_SUBPROF
+    if (__builtin_expect(((wg) | (tid)) == 0u, 0)) {
+        const uint64_t t_b1 = __builtin_amdgcn_s_memrealtime();
+        const uint32_t dt = static_cast<uint32_t>(t_b1 - t_b0);
+        GPtr<uint64_t> prof = as_gptr<uint64_t>(bar_base + 128ull);
+        prof[phase & 15u] = (static_cast<uint64_t>(dt) << 32) | static_cast<uint64_t>(static_cast<uint32_t>(t_b1));
+        prof[14u] = (phase == 1u) ? static_cast<uint64_t>(dt) : (prof[14u] + static_cast<uint64_t>(dt));
+    }
+#endif
 }
 
 __device__ __attribute__((noinline)) uint32_t ar_tile_hcpost_ss_verify_m(
@@ -263,6 +275,22 @@ __device__ __attribute__((noinline)) void hc_post_verify_m(
 __device__ __attribute__((noinline)) void hc_post_ss_verify_m(
     uint64_t hc_buf_va, uint64_t mo_va, uint64_t inj_va, uint64_t ss_va,
     uint32_t hc_li, uint32_t cols_M, uint32_t wg, uint32_t nwg);
+
+#ifdef VJ_VERIFY_SUBPROF
+static __device__ __attribute__((noinline)) void vprof_bar_ts(uint64_t bar_base, uint32_t idx, uint32_t wg, uint32_t tid) {
+    if (__builtin_expect((wg | tid) == 0u, 0))
+        as_gptr<uint64_t>(bar_base + 128ull)[idx] = __builtin_amdgcn_s_memrealtime();
+}
+static __device__ __attribute__((noinline)) void vprof_bar_u64(uint64_t bar_base, uint32_t idx, uint32_t val, uint32_t wg, uint32_t tid) {
+    if (__builtin_expect((wg | tid) == 0u, 0))
+        as_gptr<uint64_t>(bar_base + 128ull)[idx] = static_cast<uint64_t>(val);
+}
+#define VJ_VPROF_BAR(bar_va_ptr, idx, wg, tid) vprof_bar_ts(*(bar_va_ptr), (idx), (wg), (tid))
+#define VJ_VPROF_BAR_U64(bar_va_ptr, idx, val, wg, tid) vprof_bar_u64(*(bar_va_ptr), (idx), static_cast<uint32_t>(val), (wg), (tid))
+#else
+#define VJ_VPROF_BAR(bar_va_ptr, idx, wg, tid) do {} while (0)
+#define VJ_VPROF_BAR_U64(bar_va_ptr, idx, val, wg, tid) do {} while (0)
+#endif
 
 }  // namespace
 
@@ -289,6 +317,7 @@ void vj_vm_moe_tp_verify_straight(const MoeStraightDesc* __restrict__ d,
     const uint32_t nb_sh = d->sh_ff >> 5;
     const uint32_t top_k = d->top_k;
     const uint32_t experts = d->experts;
+    VJ_VPROF_BAR(&d->bar_base, 0u, wg, tid);
 
     // 12 KiB LDS pool (<= 16 KiB/WG -> 4 WGs/CU = 240 WGs = 16 waves/CU!)
     __shared__ alignas(16) uint8_t s_pool[12288];
@@ -623,8 +652,12 @@ void vj_vm_moe_tp_verify_straight(const MoeStraightDesc* __restrict__ d,
         auto* s_efq_b = s_pool;
         auto* s_efs   = reinterpret_cast<float*>(s_pool + 6144u);
         const bool inline_ef = (M <= 5u && nb_d <= 64u);
-        const bool split4_gu = inline_ef && (nu * nb_ff < nwg) && (M * top_k * nb_ff <= 256u);
-        const uint32_t total_tiles = split4_gu ? (nu * nb_ff * 4u) : (nu * nb_ff);
+        const uint32_t split_sh = (inline_ef && (M * top_k * nb_ff <= 256u))
+                                      ? ((nu * nb_ff * 4u <= nwg) ? 2u : ((nu * nb_ff * 2u <= nwg) ? 1u : 0u))
+                                      : 0u;
+        const uint32_t split_k = 1u << split_sh;
+        const uint32_t g4_cnt = 4u >> split_sh;
+        const uint32_t total_tiles = nu * nb_ff * split_k;
         auto* sm_act = reinterpret_cast<float*>(s_pool + 8704u); // 4 * 32 floats = 512 B (ends at 9216, zero overlap with s_ueid!)
         if (inline_ef) {
             const __amdgpu_buffer_rsrc_t srd_xf = make_srd(d->fcur);
@@ -651,9 +684,10 @@ void vj_vm_moe_tp_verify_straight(const MoeStraightDesc* __restrict__ d,
         const uint4* s_efq = reinterpret_cast<const uint4*>(s_efq_b);
 
         for (uint32_t tile = wg; tile < total_tiles; tile += nwg) {
-            const uint32_t ub = split4_gu ? (tile >> 2) : tile;
-            const uint32_t g4_beg = split4_gu ? (tile & 3u) : 0u;
-            const uint32_t g4_end = split4_gu ? (g4_beg + 1u) : 4u;
+            const uint32_t ub = tile >> split_sh;
+            const uint32_t part = tile & (split_k - 1u);
+            const uint32_t g4_beg = part * g4_cnt;
+            const uint32_t g4_end = g4_beg + g4_cnt;
             const uint32_t u = ub / nb_ff;
             const uint32_t blk = ub % nb_ff;
             const uint32_t eid = __builtin_amdgcn_readfirstlane(s_ueid[u]);
@@ -717,15 +751,17 @@ void vj_vm_moe_tp_verify_straight(const MoeStraightDesc* __restrict__ d,
                         float au = (dj == 0u) ? au0 : (dj == 1u) ? au1 : (dj == 2u) ? au2 : au3;
                         ag = warp32_sum(ag);
                         au = warp32_sum(au);
-                        if (sub == 0u) sm_act[dj * 32u + (split4_gu ? 0u : (g4 * 8u)) + hw] = (ag / (1.0f + __expf(-ag))) * au;
+                        if (sub == 0u) sm_act[dj * 32u + (g4 - g4_beg) * 8u + hw] = (ag / (1.0f + __expf(-ag))) * au;
                     }
                 }
                 __syncthreads();
-                if (split4_gu) {
-                    if (tid < bj * 8u) {
-                        const uint32_t dj = tid >> 3, o8 = tid & 7u;
+                if (split_sh > 0u) {
+                    const uint32_t elem_sh = 5u - split_sh;
+                    const uint32_t elems = 1u << elem_sh;
+                    if (tid < bj * elems) {
+                        const uint32_t dj = tid >> elem_sh, oe = tid & (elems - 1u);
                         const uint32_t mkj = s_mk[u * kMaxM + j0 + dj];
-                        as_gptr<float>(d->efq)[(mkj * nb_ff + blk) * 32u + g4_beg * 8u + o8] = sm_act[dj * 32u + o8];
+                        as_gptr<float>(d->efq)[(mkj * nb_ff + blk) * 32u + g4_beg * 8u + oe] = sm_act[dj * 32u + oe];
                     }
                     asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
                     __threadfence();
@@ -734,15 +770,15 @@ void vj_vm_moe_tp_verify_straight(const MoeStraightDesc* __restrict__ d,
                     if (tid == 0u) {
                         const uint32_t mk0_c = s_mk[u * kMaxM + j0];
                         GPtr<uint32_t> cp = as_gptr<uint32_t>(d->efs) + mk0_c * nb_ff + blk;
-                        s_gu_last = ((__atomic_fetch_add(cp, 1u, __ATOMIC_RELAXED) & 3u) == 3u) ? 1u : 0u;
+                        s_gu_last = ((__atomic_fetch_add(cp, 1u, __ATOMIC_RELAXED) & (split_k - 1u)) == (split_k - 1u)) ? 1u : 0u;
                     }
                     __syncthreads();
                     if (s_gu_last && hw < bj) {
                         const uint32_t mkj = s_mk[u * kMaxM + j0 + hw];
                         const uint32_t c = blk * 32u + sub;
                         const float v = (c < d->ff_local)
-                            ? (((sub >> 3) == g4_beg) ? sm_act[hw * 32u + (sub & 7u)]
-                                                      : mubuf_f32_glc(make_srd(d->efq), ((mkj * nb_ff + blk) * 32u + sub) << 2))
+                            ? (((sub >> elem_sh) == part) ? sm_act[hw * 32u + (sub & (elems - 1u))]
+                                                          : mubuf_f32_glc(make_srd(d->efq), ((mkj * nb_ff + blk) * 32u + sub) << 2))
                             : 0.0f;
                         uint8_t* eq_j = reinterpret_cast<uint8_t*>(d->eq) + static_cast<uint64_t>(mkj) * nb_ff * 16u;
                         float* es_j = reinterpret_cast<float*>(d->es) + static_cast<uint64_t>(mkj) * nb_ff * 2u;
@@ -951,6 +987,8 @@ void vj_vm_moe_tp_verify_straight(const MoeStraightDesc* __restrict__ d,
         const uint64_t next_ss_va = ss_mode ? (d->bar_base + (22ull + 10ull) * 128ull) : 0ull;
         hc_post_ss_verify_m(d->hc_buf, d->fo, d->li_ffn, next_ss_va, (li_s << 8) | d->hc, (d->d << 8) | M, wg, nwg);
     }
+    VJ_VPROF_BAR_U64(&d->bar_base, 12u, static_cast<uint64_t>(s_meta[0]), wg, tid);
+    VJ_VPROF_BAR(&d->bar_base, 15u, wg, tid);
 }
 
 // ============================================================================
@@ -1076,6 +1114,12 @@ __device__ __attribute__((noinline)) uint32_t ar_tile_hcpost_ss_verify_m(
                     }
                 }
                 s_ok = ok;
+#ifdef VJ_VERIFY_SUBPROF
+                if (wg == 0u) {
+                    const uint32_t wslot = (phase == 8u) ? 5u : ((phase == 10u) ? 6u : 7u);
+                    as_gptr<uint64_t>(bar_base + 128ull)[wslot] = vegajet::vmar::ar_clock() - t0;
+                }
+#endif
             }
             __syncthreads();
             if (!s_ok) { if (tid == 0u && status) atomicOr(status, 2u); return 0u; }
@@ -1207,6 +1251,10 @@ __device__ __attribute__((noinline)) uint32_t ar_tile_hcpost_ss_verify_m(
         }
         __syncthreads();
     }
+#ifdef VJ_VERIFY_SUBPROF
+    if (__builtin_expect(((wg) | (tid)) == 0u, 0))
+        as_gptr<uint64_t>(bar_base + 128ull)[phase & 15u] = __builtin_amdgcn_s_memrealtime();
+#endif
     return fused_hc ? 1u : 2u;
 }
 
@@ -1823,6 +1871,7 @@ void vj_vm_head_verify_straight(const HeadStraightDesc* __restrict__ d,
     __shared__ alignas(16) uint4 s_hq[512];  // 8192 B (shared with hc_pre_verify -> <= 12 KB total LDS!)
     __shared__ float s_hd[256];              // 1024 B
     asm volatile("buffer_wbinvl1" ::: "memory");
+    VJ_VPROF_BAR(&d->bar_base, 0u, wg, tid);
 
     if (d->hc_out.hc > 1u) {
         const uint64_t prev_ss_va = (has_prev_ss && d->hc_out.d == 2048u && M * d->hc_out.hc <= 48u)
@@ -2049,6 +2098,7 @@ void vj_vm_head_verify_straight(const HeadStraightDesc* __restrict__ d,
             out_pairs[2u * m + 1u] = __float_as_uint(gv);
         }
     }
+    VJ_VPROF_BAR(&d->bar_base, 15u, wg, tid);
 }
 
 // ============================================================================
@@ -2068,6 +2118,7 @@ void vj_vm_gdn_verify_straight(const GdnStraightDesc* __restrict__ d,
     const uint32_t sub = tid & 31u, hw = tid >> 5, lane = tid & 63u, wave = tid >> 6;
     const uint64_t d_va = reinterpret_cast<uint64_t>(d);
     asm volatile("buffer_wbinvl1" ::: "memory");
+    VJ_VPROF_BAR(&d->bar_base, 0u, wg, tid);
 
     // 1. 240-WG HC Attn Pre-Mix -> F32 d->mo (phases 1, 2, 3)
     if (d->hc_attn.hc > 1u) {
@@ -2290,6 +2341,7 @@ void vj_vm_gdn_verify_straight(const GdnStraightDesc* __restrict__ d,
         hc_pre_verify(d->hc_ffn, d->hc_buf, d->eps, d->fcur, 0ull, 0ull,
                       d->bar_base, 10u, M, sense, wg, nwg, tid, status, false, true, ss_va);
     }
+    VJ_VPROF_BAR(&d->bar_base, 15u, wg, tid);
 }
 
 // ============================================================================
@@ -2316,6 +2368,7 @@ void vj_vm_gqa_verify_straight(const GqaStraightDesc* __restrict__ d,
     const uint32_t q_rows = d->gated_q ? (2u * q_dim) : q_dim;
     const uint64_t d_va = reinterpret_cast<uint64_t>(d);
     asm volatile("buffer_wbinvl1" ::: "memory");
+    VJ_VPROF_BAR(&d->bar_base, 0u, wg, tid);
 
     // 1. 240-WG HC Attn Pre-Mix -> F32 d->mo (phases 1, 2, 3)
     if (d->hc_attn.hc > 1u) {
@@ -2609,4 +2662,5 @@ void vj_vm_gqa_verify_straight(const GqaStraightDesc* __restrict__ d,
         hc_pre_verify(d->hc_ffn, d->hc_buf, d->eps, d->fcur, 0ull, 0ull,
                       d->bar_base, 12u, M, sense, wg, nwg, tid, status, false, true, ss_va);
     }
+    VJ_VPROF_BAR(&d->bar_base, 15u, wg, tid);
 }

@@ -213,7 +213,18 @@ struct RankState {
     } verify_k;
     uint64_t verify_straight_desc_va = 0;
     uint64_t verify_straight_bar_va = 0;
+    uint64_t verify_prof_va = 0;
     uint32_t verify_straight_sense = 0;
+    struct XrayDims {
+        uint32_t d = 0, hc = 0, hc_rank = 0;
+        uint32_t experts = 0, top_k = 0, ff_local = 0, sh_ff = 0;
+        uint32_t q_heads = 0, kv_heads = 0, head_dim = 0, gated_q = 0;
+        uint32_t nk = 0, nv = 0, dk = 0, dv = 0;
+        uint32_t vocab_local = 0;
+        uint32_t n_gdn = 0, n_gqa = 0, n_moe = 0;
+        int32_t prof_gdn_layer = -1, prof_gqa_layer = -1, prof_moe_layer = -1;
+        int32_t prof_gdn_li = -1, prof_gqa_li = -1, prof_moe_li = -1;
+    } xray_dims;
     std::vector<uint8_t> verify_is_straight;  // 0=bytecode, 1=moe/head(M,sense), 2=gdn(M,sense|save_snaps), 3=gqa(M,pos0,sense)
     struct StraightKernels {
         uint64_t ple = 0, gdn = 0, gqa = 0, moe = 0, moe_tp = 0, head = 0;
@@ -327,6 +338,13 @@ struct Replica {
     bool sched_stop = false;
     bool sched_active = false;
     std::thread sched_thread;
+    struct XrayStep {
+        double emb_us = 0.0, upload_us = 0.0, gpu_us = 0.0, download_us = 0.0, rollback_us = 0.0;
+        uint32_t M = 0, pos0 = 0;
+        bool has_subprof = false;
+        // Full per-rank, per-launch 16x uint64_t timestamps from bar_base+128 (zero extrapolation!)
+        std::vector<std::vector<std::array<uint64_t, 16>>> all_ts;
+    } xray;
 };
 
 // HY4 Engram on the host: the hash parameters and the mapped n-gram table (never uploaded, never mlocked).
