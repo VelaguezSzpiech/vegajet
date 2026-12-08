@@ -208,7 +208,7 @@ struct RankState {
     };
     struct VerifyKernels {
         uint64_t gdn_block = 0, attn_block = 0, ffn_block = 0;
-        uint64_t moe_tp_straight = 0, gdn_straight = 0, gqa_straight = 0, head_straight = 0;
+        uint64_t moe_tp_straight = 0, gdn_straight = 0, gqa_straight = 0, head_straight = 0, ple_straight = 0;
         bool ready() const { return gdn_block && attn_block && ffn_block; }
     } verify_k;
     uint64_t verify_straight_desc_va = 0;
@@ -225,7 +225,9 @@ struct RankState {
         int32_t prof_gdn_layer = -1, prof_gqa_layer = -1, prof_moe_layer = -1;
         int32_t prof_gdn_li = -1, prof_gqa_li = -1, prof_moe_li = -1;
     } xray_dims;
-    std::vector<uint8_t> verify_is_straight;  // 0=bytecode, 1=moe/head(M,sense), 2=gdn(M,sense|save_snaps), 3=gqa(M,pos0,sense)
+    std::vector<uint8_t> verify_is_straight;  // indexed by launch li: 0=bytecode, 1=moe/head, 2=gdn, 3=gqa
+    std::vector<uint32_t> verify_disp_li;     // parallel to verify_dispatches: launch index li
+    std::vector<uint8_t> verify_disp_kind;    // parallel to verify_dispatches: 0=bytecode, 1=moe/head, 2=gdn, 3=gqa, 4=ple
     struct StraightKernels {
         uint64_t ple = 0, gdn = 0, gqa = 0, moe = 0, moe_tp = 0, head = 0;
         bool ready() const { return ple && gdn && gqa && moe && moe_tp && head; }

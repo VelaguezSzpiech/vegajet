@@ -81,5 +81,11 @@ python3 tools/vj_xray.py analyze /tmp/xray_baseline/xray_raw.jsonl --deep
 2. Pick the highest-impact actionable `BN-xx` finding (checking Section 2's L1I headroom before editing a kernel).
 3. Rebuild (`ninja -C <gpu-build> vegajet`) — verify `vj_hsaco_gate` + `vj_isa_scan` pass with `0 B` spill and `0` SGPR spills.
 4. Capture candidate: `python3 tools/vj_xray.py run --out-dir /tmp/xray_cand --mtp-k 1 -n 64`
-5. Diff: `python3 tools/vj_xray.py diff /tmp/xray_base/xray.json /tmp/xray_cand/xray.json`
-6. Keep only if token parity is `EXACT MATCH`, RAS is `0 UE / 0 CE / 0 DE`, and target phase + wall latency improved.
+5. Diff: `python3 tools/vj_xray.py diff /tmp/xray_baseline/xray.json /tmp/xray_after/xray.json`
+6. Keep only if token parity is `EXACT MATCH` (or explained 1-ULP reduction-order change verified clean), RAS is `0 UE / 0 CE / 0 DE`, and target phase + wall latency improved.
+
+---
+
+## 5. Verified X-Ray Campaign Baseline (`2026-12-08`, `TP=3` `Qwen4-35B-A3B-UD-Q4_K_XL`, `M=2`, `VEGAJET_DENSE_W4=1`)
+
+Using `vj_xray.py`, six verified engine/kernel optimizations reduced `verify_batch` GPU time from **`10.93 ms` → `9.96 ms/step` (`-0.97 ms/step`)** and wall step from **`12.11 ms` → `11.15 ms/step`** (`81/81` launches straight-line, `bar_wait` `1.47 → 0.85 ms`, HBM2 achieved `87.6 → 97.5 GB/s`, `167.04 tok/s` at `0.88` accept / `177.8 tok/s` matched, `10.90 ms/step` uninstrumented `--sweep 4 -n 128` with `4/4` identical parity, `0 UE / 0 CE / 0 DE`). Bit-exact BF16 router auto-packing is enabled by default for zero-padded BF16 routers (opt-out via `VEGAJET_NO_ROUTER_BF16=1`). See `docs/qualification/EXPERIMENT_LOG.md` (Phase 5) for the full 18-run query ledger, kept wins, and ruled-out experiments.

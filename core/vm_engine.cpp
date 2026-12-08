@@ -2353,6 +2353,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             try_k("vj_vm_gdn_verify_straight", &s.verify_k.gdn_straight);
             try_k("vj_vm_gqa_verify_straight", &s.verify_k.gqa_straight);
             try_k("vj_vm_head_verify_straight", &s.verify_k.head_straight);
+            try_k("vj_vm_ple_verify_straight", &s.verify_k.ple_straight);
             try_k("vj_vm_ple_straight", &s.straight_k.ple);
             try_k("vj_vm_gdn_straight", &s.straight_k.gdn);
             try_k("vj_vm_gqa_straight", &s.straight_k.gqa);
@@ -2656,11 +2657,15 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                         s.verify_side_va = vs_va;
                                         s.verify_meta_va = vm_va;
                                         s.verify_dispatches.clear();
-                                        s.verify_dispatches.reserve(plan_.launches.size());
+                                        s.verify_dispatches.reserve(plan_.launches.size() + 4u);
                                         s.verify_is_straight.assign(plan_.launches.size(), 0u);
+                                        s.verify_disp_li.clear();
+                                        s.verify_disp_kind.clear();
                                         std::vector<uint8_t> vstraight_descs;
-                                        struct VSPending { size_t li; uint64_t doff; uint64_t kobj; uint8_t kind; };
+                                        struct VSPending { size_t li; uint64_t doff; uint64_t kobj; uint8_t kind; uint64_t ple_doff = 0; uint8_t has_ple = 0; };
                                         std::vector<VSPending> vs_pending;
+                                        size_t ple_bar_slot = 0;
+                                        constexpr size_t kMaxVerifyPleSlots = 8u;
                                         const bool try_vs = be_->name() == "kfd" &&
                                                             (s.verify_k.moe_tp_straight != 0ull || s.verify_k.gdn_straight != 0ull ||
                                                              s.verify_k.gqa_straight != 0ull || s.verify_k.head_straight != 0ull) &&
@@ -2668,7 +2673,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                         const bool xray_prof_on = (std::getenv("VJ_XRAY_JSON") != nullptr ||
                                                                    std::getenv("VJ_VERIFY_SUBPROF") != nullptr);
                                         if (try_vs) {
-                                            const uint64_t vsb_bytes = std::max<uint64_t>(uint64_t(plan_.launches.size()) * 22ull * kBarrierSlotBytes, kAlign);
+                                            const uint64_t vsb_bytes = std::max<uint64_t>(uint64_t(plan_.launches.size() + kMaxVerifyPleSlots) * 22ull * kBarrierSlotBytes, kAlign);
                                             const uint64_t vsb_va = a.alloc(vsb_bytes, kAlign, kfd::Tier::HOT);
                                             if (vsb_va) {
                                                 std::vector<uint8_t> zbuf(vsb_bytes, 0u);
@@ -2744,9 +2749,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                 vm::MoeStraightDesc md{};
                                                 md.bar_base = vbar_base;
                                                 bool has_eg = false, has_eu = false, has_ed = false, has_rtr = false, has_topk = false;
-                                                bool unsupported = false, rtr_is_f16 = false;
+                                                bool unsupported = false, rtr_is_f16 = false, rtr_is_bf16 = false;
                                                 const bool want_rtr_f16 = (std::getenv("VEGAJET_ROUTER_F16") != nullptr &&
                                                                            std::atoi(std::getenv("VEGAJET_ROUTER_F16")) != 0);
+                                                const bool no_rtr_bf16 = (std::getenv("VEGAJET_NO_ROUTER_BF16") != nullptr &&
+                                                                          std::atoi(std::getenv("VEGAJET_NO_ROUTER_BF16")) != 0);
                                                 for (uint32_t j = 0; j < nops; ++j) {
                                                     const auto& op = vprog[op0 + j];
                                                     if (op.opcode == vm::GridBarrier) continue;
@@ -2754,43 +2761,58 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                         if (!has_rtr) {
                                                             md.rtr_w = op.ptr0; md.fcur = op.ptr1; md.rtr_lg = op.ptr2; md.rtr_b = op.ptr3;
                                                             md.experts = op.rows; md.d = op.cols;
-                                                            if (want_rtr_f16 && md.rtr_w && md.experts > 0u && (md.d & 7u) == 0u) {
+                                                            if (md.rtr_w && md.experts > 0u && (md.d & 7u) == 0u && (want_rtr_f16 || !no_rtr_bf16)) {
                                                                 const size_t n_el = size_t(md.experts) * size_t(md.d);
-                                                                std::vector<float> f32_buf(n_el);
-                                                                if (be_->download(rank, f32_buf.data(), md.rtr_w, n_el * sizeof(float), why)) {
-                                                                    std::vector<uint16_t> f16_buf(n_el);
-                                                                    for (size_t ei = 0; ei < n_el; ++ei) {
-                                                                        uint32_t u = 0;
-                                                                        std::memcpy(&u, &f32_buf[ei], 4);
-                                                                        const uint32_t sign = (u >> 16) & 0x8000u;
-                                                                        const int32_t exp = int32_t((u >> 23) & 0xffu) - 127 + 15;
-                                                                        uint32_t mant = u & 0x007fffffu;
-                                                                        uint16_t h = 0;
-                                                                        if (exp <= 0) {
-                                                                            if (exp >= -10) {
-                                                                                mant |= 0x00800000u;
-                                                                                const uint32_t sh = uint32_t(14 - exp);
-                                                                                const uint32_t rb = (1u << (sh - 1u));
-                                                                                h = uint16_t(sign | ((mant + rb - 1u + ((mant >> sh) & 1u)) >> sh));
-                                                                            } else {
-                                                                                h = uint16_t(sign);
-                                                                            }
-                                                                        } else if (exp >= 31) {
-                                                                            h = uint16_t(sign | 0x7c00u);
-                                                                        } else {
-                                                                            const uint32_t r = mant + 0x00000fffu + ((mant >> 13) & 1u);
-                                                                            if (r & 0x00800000u) {
-                                                                                h = uint16_t(sign | ((exp + 1 >= 31) ? 0x7c00u : (uint32_t(exp + 1) << 10)));
-                                                                            } else {
-                                                                                h = uint16_t(sign | (uint32_t(exp) << 10) | (r >> 13));
-                                                                            }
+                                                                std::vector<uint32_t> u32_buf(n_el);
+                                                                if (be_->download(rank, u32_buf.data(), md.rtr_w, n_el * sizeof(uint32_t), why)) {
+                                                                    bool exact_bf16 = !want_rtr_f16;
+                                                                    if (exact_bf16) {
+                                                                        for (size_t ei = 0; ei < n_el; ++ei) {
+                                                                            if ((u32_buf[ei] & 0xFFFFu) != 0u) { exact_bf16 = false; break; }
                                                                         }
-                                                                        f16_buf[ei] = h;
                                                                     }
-                                                                    const uint64_t f16_va = a.alloc(n_el * sizeof(uint16_t), kAlign, kfd::Tier::HOT);
-                                                                    if (f16_va && be_->upload(rank, f16_va, f16_buf.data(), n_el * sizeof(uint16_t), why)) {
-                                                                        md.rtr_w = f16_va;
-                                                                        rtr_is_f16 = true;
+                                                                    if (exact_bf16) {
+                                                                        std::vector<uint16_t> bf16_buf(n_el);
+                                                                        for (size_t ei = 0; ei < n_el; ++ei) bf16_buf[ei] = uint16_t(u32_buf[ei] >> 16);
+                                                                        const uint64_t bf16_va = a.alloc(n_el * sizeof(uint16_t), kAlign, kfd::Tier::HOT);
+                                                                        if (bf16_va && be_->upload(rank, bf16_va, bf16_buf.data(), n_el * sizeof(uint16_t), why)) {
+                                                                            md.rtr_w = bf16_va;
+                                                                            rtr_is_bf16 = true;
+                                                                        }
+                                                                    } else if (want_rtr_f16) {
+                                                                        std::vector<uint16_t> f16_buf(n_el);
+                                                                        for (size_t ei = 0; ei < n_el; ++ei) {
+                                                                            const uint32_t u = u32_buf[ei];
+                                                                            const uint32_t sign = (u >> 16) & 0x8000u;
+                                                                            const int32_t exp = int32_t((u >> 23) & 0xffu) - 127 + 15;
+                                                                            uint32_t mant = u & 0x007fffffu;
+                                                                            uint16_t h = 0;
+                                                                            if (exp <= 0) {
+                                                                                if (exp >= -10) {
+                                                                                    mant |= 0x00800000u;
+                                                                                    const uint32_t sh = uint32_t(14 - exp);
+                                                                                    const uint32_t rb = (1u << (sh - 1u));
+                                                                                    h = uint16_t(sign | ((mant + rb - 1u + ((mant >> sh) & 1u)) >> sh));
+                                                                                } else {
+                                                                                    h = uint16_t(sign);
+                                                                                }
+                                                                            } else if (exp >= 31) {
+                                                                                h = uint16_t(sign | 0x7c00u);
+                                                                            } else {
+                                                                                const uint32_t r = mant + 0x00000fffu + ((mant >> 13) & 1u);
+                                                                                if (r & 0x00800000u) {
+                                                                                    h = uint16_t(sign | ((exp + 1 >= 31) ? 0x7c00u : (uint32_t(exp + 1) << 10)));
+                                                                                } else {
+                                                                                    h = uint16_t(sign | (uint32_t(exp) << 10) | (r >> 13));
+                                                                                }
+                                                                            }
+                                                                            f16_buf[ei] = h;
+                                                                        }
+                                                                        const uint64_t f16_va = a.alloc(n_el * sizeof(uint16_t), kAlign, kfd::Tier::HOT);
+                                                                        if (f16_va && be_->upload(rank, f16_va, f16_buf.data(), n_el * sizeof(uint16_t), why)) {
+                                                                            md.rtr_w = f16_va;
+                                                                            rtr_is_f16 = true;
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -2802,7 +2824,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                         if (!has_topk) {
                                                             md.ids = op.ptr1; md.wt = op.ptr2;
                                                             md.top_k = std::min(op.aux0, op.cols);
-                                                            md.router_flags = op.flags | (dep_byte << 24) | (rtr_is_f16 ? 0x00800000u : 0u);
+                                                            md.router_flags = op.flags | (dep_byte << 24) |
+                                                                              (rtr_is_f16 ? 0x00800000u : 0u) |
+                                                                              (rtr_is_bf16 ? 0x00400000u : 0u);
                                                             md.router_scale = op.eps;
                                                             has_topk = true;
                                                         } else {
@@ -2892,9 +2916,40 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                 }
                                                 vm::GdnStraightDesc gd{};
                                                 gd.bar_base = vbar_base;
+                                                vm::PleVerifyDesc pd{};
+                                                bool has_ple = false;
                                                 size_t idx = 0;
                                                 uint64_t hc_buf = 0, dummy_f32 = 0;
                                                 const auto is_dg = [](uint32_t opc) { return opc == vm::GemvQ8Dp4a || opc == vm::GemvQ4A8; };
+                                                if (s.verify_k.ple_straight && ple_bar_slot < kMaxVerifyPleSlots &&
+                                                    vops.size() >= 6 && vops[0].opcode == vm::QuantizeF32 &&
+                                                    is_dg(vops[1].opcode) && is_dg(vops[2].opcode) &&
+                                                    vops[3].opcode == vm::PleGate && vops[4].opcode == vm::HcNorm &&
+                                                    vops[5].opcode == vm::PleConv) {
+                                                    has_ple = true;
+                                                    pd.bar_base = s.verify_straight_bar_va +
+                                                                  uint64_t(plan_.launches.size() + ple_bar_slot) * 22ull * kBarrierSlotBytes;
+                                                    pd.pe_in = vops[0].ptr0;
+                                                    pd.pe_q = vops[0].ptr1;
+                                                    pd.pe_s = vops[0].ptr2;
+                                                    pd.pe_dim = vops[0].cols;
+                                                    pd.ple_kw = vops[1].ptr0;
+                                                    pd.ple_ks = vops[1].ptr1;
+                                                    pd.ple_pk = vops[1].ptr4;
+                                                    pd.ple_vw = vops[2].ptr0;
+                                                    pd.ple_vs = vops[2].ptr1;
+                                                    pd.ple_pv = vops[2].ptr4;
+                                                    pd.ple_nw = vops[3].ptr3;
+                                                    pd.ple_pg = vops[3].ptr4;
+                                                    pd.ple_cnw = vops[4].ptr1;
+                                                    pd.ple_pn = vops[4].ptr2;
+                                                    pd.ple_cw = vops[5].ptr1;
+                                                    pd.ple_hist = vops[5].ptr2;
+                                                    pd.ple_k = vops[5].cols;
+                                                    pd.ple_dil = vops[5].aux0;
+                                                    pd.ple_snap = vmeta[vorig[5]].snap_va;
+                                                    idx = 6;
+                                                }
                                                 if (parse_vhc(vops, idx, gd.hc_attn, &hc_buf, &gd.eps, &dummy_f32, &gd.acq, &gd.acs) &&
                                                     idx + 5 < vops.size() &&
                                                     is_dg(vops[idx].opcode) && is_dg(vops[idx + 1].opcode) &&
@@ -2941,10 +2996,21 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                                 s.xray_dims.prof_gdn_layer = plan_.launches[li].layer;
                                                                 s.xray_dims.prof_gdn_li = static_cast<int32_t>(li);
                                                             }
+                                                            uint64_t ple_doff = 0;
+                                                            if (has_ple) {
+                                                                pd.hc_buf = gd.hc_buf;
+                                                                pd.hc = gd.hc_attn.hc;
+                                                                pd.d = gd.hc_attn.d;
+                                                                pd.eps = gd.eps;
+                                                                ple_doff = (vstraight_descs.size() + 15u) & ~uint64_t(15u);
+                                                                vstraight_descs.resize(ple_doff + sizeof pd, 0u);
+                                                                std::memcpy(vstraight_descs.data() + ple_doff, &pd, sizeof pd);
+                                                                ++ple_bar_slot;
+                                                            }
                                                             const uint64_t doff = (vstraight_descs.size() + 15u) & ~uint64_t(15u);
                                                             vstraight_descs.resize(doff + sizeof gd, 0u);
                                                             std::memcpy(vstraight_descs.data() + doff, &gd, sizeof gd);
-                                                            vs_pending.push_back({li, doff, s.verify_k.gdn_straight, 2u});
+                                                            vs_pending.push_back({li, doff, s.verify_k.gdn_straight, 2u, ple_doff, has_ple ? uint8_t(1u) : uint8_t(0u)});
                                                         }
                                                     }
                                                 }
@@ -3076,6 +3142,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                 s.verify_straight_desc_va = vsd_va;
                                                 const uint32_t zero = 0u;
                                                 const uint64_t st_va = s.io + offsetof(IoBlock, status);
+                                                std::vector<uint64_t> ple_doff_by_li(plan_.launches.size(), 0ull);
+                                                std::vector<uint8_t> has_ple_by_li(plan_.launches.size(), 0u);
                                                 for (const auto& vp : vs_pending) {
                                                     auto& bd = s.verify_dispatches[vp.li];
                                                     bd.kernel_object = vp.kobj;
@@ -3095,12 +3163,44 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                         bd.kernarg_bytes = 24;
                                                     }
                                                     s.verify_is_straight[vp.li] = vp.kind;
+                                                    if (vp.has_ple) {
+                                                        has_ple_by_li[vp.li] = 1u;
+                                                        ple_doff_by_li[vp.li] = vp.ple_doff;
+                                                    }
                                                 }
+                                                std::vector<BatchDispatch> expanded;
+                                                expanded.reserve(plan_.launches.size() + ple_bar_slot);
+                                                s.verify_disp_li.reserve(plan_.launches.size() + ple_bar_slot);
+                                                s.verify_disp_kind.reserve(plan_.launches.size() + ple_bar_slot);
+                                                for (size_t li = 0; li < plan_.launches.size(); ++li) {
+                                                    if (has_ple_by_li[li]) {
+                                                        BatchDispatch pbd = s.verify_dispatches[li];
+                                                        pbd.kernel_object = s.verify_k.ple_straight;
+                                                        const uint64_t pdva = vsd_va + ple_doff_by_li[li];
+                                                        std::memcpy(pbd.kernarg + 0, &pdva, 8);
+                                                        std::memcpy(pbd.kernarg + 8, &zero, 4);
+                                                        std::memcpy(pbd.kernarg + 12, &zero, 4);
+                                                        std::memcpy(pbd.kernarg + 16, &st_va, 8);
+                                                        pbd.kernarg_bytes = 24;
+                                                        expanded.push_back(pbd);
+                                                        s.verify_disp_li.push_back(static_cast<uint32_t>(li));
+                                                        s.verify_disp_kind.push_back(4u);
+                                                    }
+                                                    expanded.push_back(s.verify_dispatches[li]);
+                                                    s.verify_disp_li.push_back(static_cast<uint32_t>(li));
+                                                    s.verify_disp_kind.push_back(s.verify_is_straight[li]);
+                                                }
+                                                s.verify_dispatches = std::move(expanded);
                                                 if (t == 0) {
-                                                    std::fprintf(stderr, "[vegajet] verify_straight: matched %zu/%zu launches (%zu B descs)\n",
-                                                                 vs_pending.size(), plan_.launches.size(), vstraight_descs.size());
+                                                    std::fprintf(stderr, "[vegajet] verify_straight: matched %zu/%zu launches (%zu dispatches, %zu B descs)\n",
+                                                                 vs_pending.size(), plan_.launches.size(), s.verify_dispatches.size(), vstraight_descs.size());
                                                 }
                                             }
+                                        }
+                                        if (s.verify_disp_li.empty()) {
+                                            s.verify_disp_li.resize(plan_.launches.size());
+                                            s.verify_disp_kind.assign(plan_.launches.size(), 0u);
+                                            for (size_t li = 0; li < plan_.launches.size(); ++li) s.verify_disp_li[li] = static_cast<uint32_t>(li);
                                         }
                                         s.verify_eligible = true;
                                     }
@@ -5356,7 +5456,7 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
                 bar_host[ai].out = bva_of(s, s.ar_host[ai].out);
                 bar_host[ai].rows = s.ar_host[ai].rows * M;
                 const uint32_t min_tr = (bar_host[ai].rows + 63u) / 64u;
-                bar_host[ai].tile_rows = std::max<uint32_t>(2048u, (min_tr + 255u) & ~255u);
+                bar_host[ai].tile_rows = std::max<uint32_t>(256u, (min_tr + 255u) & ~255u);
                 if (opt_.cache_policy & 0x40000000u) bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
                 else bar_host[ai].reserved[0] &= ~vmar::kArFlagFp16Wire;
                 bar_host[ai].reserved[1] = bar_host[ai].rows;
@@ -5373,13 +5473,14 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
         s.verify_straight_sense = ((s.verify_straight_sense + 1u) & 0x07ffffffu);
         if (s.verify_straight_sense == 0u) s.verify_straight_sense = 1u;
         const uint32_t cfg = (s.bar_sense & 3u) | (save_verify_snaps ? 4u : 0u) | ((tree_kind & 3u) << 3);
-        const size_t nL = s.verify_dispatches.size();
-        for (size_t li = 0; li < nL; ++li) {
-            auto& bd = s.verify_dispatches[li];
-            const uint8_t kind = (li < s.verify_is_straight.size()) ? s.verify_is_straight[li] : 0u;
-            const bool prev_moe = (li > 0 && plan_.launches[li - 1].kernel == vmplan::Kernel::Ffn &&
-                                   s.verify_is_straight[li - 1] == 1u);
-            const bool next_straight = (li + 1 < nL && s.verify_is_straight[li + 1] != 0u);
+        const size_t nD = s.verify_dispatches.size();
+        for (size_t di = 0; di < nD; ++di) {
+            auto& bd = s.verify_dispatches[di];
+            const size_t li = (di < s.verify_disp_li.size()) ? s.verify_disp_li[di] : di;
+            const uint8_t kind = (di < s.verify_disp_kind.size()) ? s.verify_disp_kind[di] : 0u;
+            const bool prev_moe = (di > 0 && s.verify_disp_kind[di - 1] == 1u &&
+                                   plan_.launches[s.verify_disp_li[di - 1]].kernel == vmplan::Kernel::Ffn);
+            const bool next_straight = (di + 1 < nD && s.verify_disp_kind[di + 1] != 0u && s.verify_disp_kind[di + 1] != 4u);
             if (kind == 1u) {
                 const bool is_moe = (plan_.launches[li].kernel == vmplan::Kernel::Ffn);
                 const uint32_t s_word = s.verify_straight_sense |
@@ -5400,6 +5501,12 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
                 std::memcpy(bd.kernarg + 8, &M, 4);
                 std::memcpy(bd.kernarg + 12, &pos0, 4);
                 std::memcpy(bd.kernarg + 16, &gqa_word, 4);
+            } else if (kind == 4u) {
+                const uint32_t ple_word = s.verify_straight_sense |
+                                          ((tree_kind & 3u) << 28) |
+                                          (save_verify_snaps ? 0x80000000u : 0u);
+                std::memcpy(bd.kernarg + 8, &M, 4);
+                std::memcpy(bd.kernarg + 12, &ple_word, 4);
             } else {
                 std::memcpy(bd.kernarg + 20, &M, 4);
                 std::memcpy(bd.kernarg + 24, &pos0, 4);
@@ -5613,13 +5720,14 @@ bool VmEngine::step_decode_batch(Replica& r, const uint32_t* slot_ids, const uin
         if (s.verify_straight_sense == 0u) s.verify_straight_sense = 1u;
         const uint32_t cfg = (s.bar_sense & 3u) | 0x20u;  // bit 5 = batch_seq_mode for Launch 0 bytecode
         const uint32_t zero_pos = 0u;
-        const size_t nL = s.verify_dispatches.size();
-        for (size_t li = 0; li < nL; ++li) {
-            auto& bd = s.verify_dispatches[li];
-            const uint8_t kind = (li < s.verify_is_straight.size()) ? s.verify_is_straight[li] : 0u;
-            const bool prev_moe = (li > 0 && plan_.launches[li - 1].kernel == vmplan::Kernel::Ffn &&
-                                   s.verify_is_straight[li - 1] == 1u);
-            const bool next_straight = (li + 1 < nL && s.verify_is_straight[li + 1] != 0u);
+        const size_t nD = s.verify_dispatches.size();
+        for (size_t di = 0; di < nD; ++di) {
+            auto& bd = s.verify_dispatches[di];
+            const size_t li = (di < s.verify_disp_li.size()) ? s.verify_disp_li[di] : di;
+            const uint8_t kind = (di < s.verify_disp_kind.size()) ? s.verify_disp_kind[di] : 0u;
+            const bool prev_moe = (di > 0 && s.verify_disp_kind[di - 1] == 1u &&
+                                   plan_.launches[s.verify_disp_li[di - 1]].kernel == vmplan::Kernel::Ffn);
+            const bool next_straight = (di + 1 < nD && s.verify_disp_kind[di + 1] != 0u && s.verify_disp_kind[di + 1] != 4u);
             if (kind == 1u) {
                 const bool is_moe = (plan_.launches[li].kernel == vmplan::Kernel::Ffn);
                 const uint32_t s_word = s.verify_straight_sense |
@@ -5635,6 +5743,10 @@ bool VmEngine::step_decode_batch(Replica& r, const uint32_t* slot_ids, const uin
                 std::memcpy(bd.kernarg + 8, &B, 4);
                 std::memcpy(bd.kernarg + 12, &max_pos, 4);
                 std::memcpy(bd.kernarg + 16, &gqa_word, 4);
+            } else if (kind == 4u) {
+                const uint32_t ple_word = s.verify_straight_sense | 0x08000000u;
+                std::memcpy(bd.kernarg + 8, &B, 4);
+                std::memcpy(bd.kernarg + 12, &ple_word, 4);
             } else {
                 std::memcpy(bd.kernarg + 20, &B, 4);
                 std::memcpy(bd.kernarg + 24, &zero_pos, 4);

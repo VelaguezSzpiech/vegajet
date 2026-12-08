@@ -63,6 +63,26 @@ struct alignas(16) GdnStraightDesc {
 };
 static_assert(std::is_trivially_copyable<GdnStraightDesc>::value, "GdnStraightDesc POD");
 
+// Straight-line M-token PLE verify descriptor (dispatched right before GdnStraightDesc when a layer has PLE).
+struct alignas(16) PleVerifyDesc {
+    uint64_t hc_buf;          // $hc [M, hc, d] FP32 (in/out)
+    uint64_t bar_base;        // dedicated 22-slot barrier block (isolated from GDN bar_base)
+    uint64_t pe_in;           // $pe [M, pe_dim] FP32
+    uint64_t pe_q, pe_s;      // scratch [M, pe_dim] Q8 + [M, pe_dim/32] FP32
+    uint64_t ple_kw, ple_ks;  // ple_key [hc*d, pe_dim] Q8/Q4A8
+    uint64_t ple_vw, ple_vs;  // ple_value [d, pe_dim] Q8/Q4A8
+    uint64_t ple_pk, ple_pv;  // scratch [M, hc*d], [M, d] FP32
+    uint64_t ple_nw, ple_pg;  // ple_norm_key [2, hc, d], scratch pg [M, hc*d]
+    uint64_t ple_cnw, ple_pn; // ple_norm_conv [hc, d], scratch pn [M, hc*d]
+    uint64_t ple_cw, ple_hist;// ple_conv1d [hc*d, K], hist [hc*d, (K-1)*dil]
+    uint64_t ple_snap;        // LumoTree snapshot VA (0 = none)
+    uint32_t hc, d, pe_dim, ple_k;
+    uint32_t ple_dil;
+    float eps;
+    uint32_t pad0, pad1;
+};
+static_assert(std::is_trivially_copyable<PleVerifyDesc>::value, "PleVerifyDesc POD");
+
 // Straight-line GQA block descriptor:
 // hc_attn_pre -> (Q || K || V) -> QkNormRopeKv -> PagedKvStore -> FlashDecodeGqa -> GatedNorm+Q8
 // -> attn_output -> [optional ArTile] -> fused(HcPost + hc_ffn_norm_q8) -> hc_ffn_down -> hc_ffn_up_reduce_q8_sub4.

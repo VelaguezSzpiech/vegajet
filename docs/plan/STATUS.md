@@ -1,10 +1,11 @@
-# Sprint branch status — `feat/universal-engine` @ `ad1fda6` (formerly `sprint/v0.2-base`)
+# Sprint branch status — `feat/universal-engine` (`2026-12-08`, formerly `sprint/v0.2-base`)
 
-## Verified Universal Engine Baseline (`feat/universal-engine` @ `ad1fda6`)
+## Verified Universal Engine Baseline (`feat/universal-engine` @ `2026-12-08`)
 
-- **Build & Tree:** `feat/universal-engine` @ `ad1fda6`, `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`, clean working tree.
-- **Hardware & Telemetry:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap), `0 UE / 0 CE / 0 DE` (`rasStop=null`, `ceDelta={}`), `TMem = 44–48 °C` (`< 65 °C`).
+- **Build & Tree:** `feat/universal-engine` (`e04320b` + `2026-12-08` sub-10 ms `verify_straight` optimizations), `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`.
+- **Hardware & Telemetry:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap), `0 UE / 0 CE / 0 DE` (`rasStop=null`, `ceDelta={}`), `TMem = 38–48 °C` (`< 65 °C`).
 - **Offline Gates:**
+  - `vj_vm_verify_straight_w4.hsaco` / `vj_vm_verify_straight.hsaco` (5 kernels incl. `vj_vm_ple_verify_straight`): `max VGPR=63 / 56`, `0` SGPR spills, `0 B` spill, `max .text=24,140 / 23,796 B`, `lds_dword=0`
   - `EQ1/EQ3 GATE: PASS (13/13 kernels)`
   - `vj_vm_straight.hsaco` (lean): `max VGPR=63`, `0` SGPR spills, `0 B` spill, `.text=23,148 B`, `lds_dword=0`
   - `vj_vm_verify.hsaco` (`M=2..12`): `max VGPR=64`, `0` SGPR spills, `0 B` spill, `.text=22,656 B`, `lds_dword=0`
@@ -12,6 +13,7 @@
   - `vj_prefill_w4a8.hsaco` / `vj_prefill_seq.hsaco`: `max VGPR=63/54`, `0` SGPR spills, `0 B` spill, `.text=3,064/6,700 B`, `lds_dword=0`
   - CPU `-Werror` `ctest`: `332/336` passed (4 pre-existing unrelated failures: `test_cli_reference`, `test_interp_dense_qwen3`, `test_interp_qwen4exp_e2e`, `test_universal_e2e`); `tools/privacy_audit.sh`: `PASS (rc=0)`
 - **Verified `TP=3` Benchmarks (`Qwen4-35B-A3B-UD-Q4_K_XL` & `Flint Q8_0`):**
+  - `Qwen4-35B-A3B` Straight-Line Spec Verify (`M=2`, `VEGAJET_DENSE_W4=1`, `2026-12-08`): **`167.04 tok/s`** (`11.15 ms/step` wall, **`9.96 ms` GPU verify** — down `-0.97 ms` from `10.93 ms` at `e04320b`, `0.85 ms` barrier wait, `81/81` launches straight-line / `82` dispatches); uninstrumented `--sweep 4 -n 128` = **`10.90 ms/step`**, **`4/4` token-identical parity**.
   - `Qwen4-35B-A3B` Raw `M=1` Decode (`VEGAJET_MTP_K=0`, default): **`99.6–104.1 tok/s` warm** (`9.60–10.04 ms/tok` wall, `9.18–9.23 ms/tok` GPU), **`4/4` token-identical parity**, `81/81` straight-line launch coverage.
   - `Qwen4-35B-A3B` Batched Prefill (`VEGAJET_SWEEP_PP=512`, `VEGAJET_PREFILL_W4A8=1`): **`924.5 tok/s` (`553.8 ms`)**, `2/2` parity.
   - `Qwen4-35B-A3B` Opt-In Speculative Verify (`M=2..12` unblocked, `2/2` parity): `VEGAJET_MTP_K=1 + VEGAJET_EQ2_MOE_UNION=1` = `64.6 tok/s` warm (`15.47 ms/tok`, `0.55` mean accept); `VEGAJET_MTP_K=2 + VEGAJET_SPEC_CASCADE=1` = `52.0 tok/s` warm (`19.24 ms/tok`, `0.28` mean accept). Keep `VEGAJET_MTP_K=0` and `VEGAJET_EQ2_MOE_UNION=0` default-off until verify super-kernel fusion eliminates the `2.4×` verify step overhead.

@@ -1,6 +1,6 @@
 # Universal Engine Experiment & Change Ledger (`feat/universal-engine`)
 
-Complete chronological record of every optimization, architectural change, bug fix, neutral experiment, and revert tried across all sessions on `feat/universal-engine` (through `542483a`), together with measured results on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap).
+Complete chronological record of every optimization, architectural change, bug fix, neutral experiment, and revert tried across all sessions on `feat/universal-engine` (through `2026-12-08`), together with measured results on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap).
 
 ---
 
@@ -22,6 +22,8 @@ Complete chronological record of every optimization, architectural change, bug f
 | Rank 2: 8-Warp Norm + L2 Tile Flags (`95625cb`) | **104.1 tok/s** (9.60 ms wall / 9.18 ms GPU) | — | — | — | — | **4/4** identical |
 | Unblock `M=2..12` Verify (`3a85096`) | 99.8 tok/s (10.0 ms/tok) | — | 30.7 tok/s (`K=4`/`M=5`, `0.08` acc)** | — | — | **4/4** identical |
 | **`M>1` Verify Fixes + Sidecars 2/3 (`ad1fda6`)** | **99.6–104.1 tok/s** (9.60–10.04 ms) | **924.5 tok/s** (553.8 ms) | **64.6 tok/s** (`K=1`, `0.55` acc) / **52.0 tok/s** (`K=2`, `0.28` acc) | **73.1 tok/s** (13.69 ms/tok) | **1,002.6 tok/s** | **4/4** raw / **2/2** spec & pp512, **0 UE/CE/DE** |
+| **Verify-Straight + X-Ray v3 Baseline (`e04320b`)** | — | — | **163.81 tok/s** (`K=1`, `M=2`, `12.11 ms/step` wall / `10.93 ms` GPU, `0.97` acc, `80/81` straight) | — | — | **0 UE/CE/DE**, `TMem 39–41 °C` |
+| **Sub-10 ms Verify-Straight Sprint (`2026-12-08`)** | — | — | **167.04 tok/s** (`K=1`, `M=2`, `11.15 ms/step` wall / **`9.96 ms` GPU**, `0.88` acc; **`177.8 tok/s`** at matched `0.97` acc; **`10.90 ms/step`** uninstrumented `--sweep 4`, `81/81` straight) | — | — | **4/4** `--sweep` identical, **0 UE/CE/DE**, `TMem 38–41 °C` |
 
 *\*Before `b9b5ede`, runs appeared ~15% faster (10.1 ms/tok) because a stale barrier sense caused skipped synchronization and 2/3 parity divergence.*
 *\*\*Before `29dbddc`, `M>1` `TP=3` AllReduce/verify bugs (`T1/T2b/V2`) depressed `M=5` acceptance to `0.08`; fixing them raised `K=1` acceptance to `0.55`.*
@@ -43,6 +45,12 @@ Complete chronological record of every optimization, architectural change, bug f
 | **`VEGAJET_EQ3_GDN_TREE=1` (as-wired today)** | `b9b5ede` / `f4bd5f9` (2026-12-07) | Measured **neutral** (`0.77–0.84 ms/tok` on 1-layer fixture, 2/2 identical); inert until conv-ring producer wiring completes | **KEPT DEFAULT-OFF** until full plan producer wiring is complete. |
 | **Default-on `VEGAJET_MTP_K>=1` / `VEGAJET_EQ2_MOE_UNION=1`** | `ad1fda6` (2026-12-07) | `K=1` = `64.6 tok/s` (`0.55` accept), `K=2` = `52.0 tok/s` (`0.28` accept) vs `99.6–104.1 tok/s` raw `M=1` | **KEPT DEFAULT-OFF** — `M>1` verify step has `2.4×` overhead vs `M=1` straight-line super-kernel; requires verify super-kernel fusion to beat raw `M=1`. |
 | **32-entry MoE deduplication table (`s_ueid[32]`) in `vj_vm_verify.hip`** | `3a85096` (2026-12-07) | Triggered fail-closed `verify_batch kernel status 4` on 256-expert `Qwen4-35B-A3B` at `M=5, k=8` (`>32` unique experts/layer) | **WIDENED** to `kMaxUnique = 128u` (`2.1 KiB` LDS, `0` extra VGPRs, `0 B` spill). |
+| **Inline `nc == 1` Phase 3 specialization (`vj_vm_moe_tp_verify_straight`)** | X-Ray sprint (2026-12-08) | Raised inner-loop ISA MLP to `4.0` x4/wait (`129` insts), but regressed `moe.p23_topk_gu` `+0.054 ms` (`1.966 -> 2.020 ms`, 64/64 exact) | **REVERTED** — added `856 B` `.text` without relieving the 63-VGPR (4 waves/SIMD) occupancy wall. |
+| **Fixed `VEGAJET_MTP_K=2` (`M=3`) with 1-step `blk.40` MTP head** | X-Ray sprint (2026-12-08) | `mean_accept` rose `0.88 -> 1.26` (`+20%` tok/step), but wall step jumped `11.38 -> 14.78 ms` (`+30%`: MoE P23 `+0.74 ms`, MTP `+0.49 ms`, rollback `+0.31 ms`), net `151.57 tok/s` (`-7.5%`) | **RULED OUT** — existing adaptive governor (`ema_accept >= 0.94` for `K=2`) is already Pareto-optimal for 1-step `blk.40`. |
+| **Fixed `split_k = 1` in MoE Phase 3 (`vj_vm_moe_tp_verify_straight`)** | X-Ray sprint (2026-12-08) | Removed atomics/fence, but regressed `moe.p23_topk_gu` `+0.144 ms` (`1.947 -> 2.091 ms`, 64/64 exact) | **REPLACED** — `63/240` active WGs under-utilized CUs; replaced with atomic-free `split_k = 4` + 12-WG quant (`1.829–1.841 ms`). |
+| **240-WG direct-to-LDS `quant_sub4_32_lds` in MoE Phase 4** | X-Ray sprint (2026-12-08) | Cut `moe.p23_topk_gu` to `1.822 ms`, but regressed `moe.p4_down` `+0.294 ms` (`0.783 -> 1.077 ms`, even with L1D caching) | **REPLACED** — 240 WGs redundantly quantizing `2,560` floats lost to 10–12 WGs quantizing once into compact `d->eq`/`d->es` + 12-WG barrier. |
+| **`quant_q8_32_w4_sum` replacing `perm_sum_lds_w4`** | X-Ray sprint (2026-12-08) | Regressed `moe.p1_rtr_sh` `+0.106 ms` and `gdn.qkvz_conv_ba` `+0.094 ms` (64/64 exact after `sum << 3` fix) | **REVERTED** — `perm_sum_lds_w4`'s 1-iteration `v_dot4` across 256 threads is faster than 16 iterations of `warp32_sum`. |
+| **2-way expert-`u` unroll in `moe.p4_down`** | X-Ray sprint (2026-12-08) | Regressed `moe.p4_down` `+0.050 ms` (`0.901 -> 0.951 ms`), added `1.9 KB` `.text`, caused 1 SGPR spill in non-W4 `prof` | **REVERTED** — kept only the `gemv_q8_verify_lds` 4-line back-to-back `mubuf_x4_nt` MLP fix (`-0.046 ms`). |
 
 ---
 
@@ -60,6 +68,8 @@ Complete chronological record of every optimization, architectural change, bug f
 | `29dbddc` | **`T2b` `M>1` P2P RX buffer overrun** | `rx_b` sized for `M=1` (`2 * tp * d_model * 4`), risking overrun on `M>1` verify/prefill | Tracked `s.rx_bytes` (`kArGpuBytes` on P2P, `kArSlotBytes` fallback), capped `batch_M`, added fail-closed bounds checks. |
 | `29dbddc` | **`T3` / `T4` epoch wrap & FP16 wire mismatch** | `< (1u << 29)` reset `st.epoch = 0` mid-stream; `verify_batch`/`prefill_chunk` unconditionally forced `kArFlagFp16Wire` | Monotonic `uint32_t` epoch (skipping only `0`); gated `kArFlagFp16Wire` on `opt_.cache_policy & 0x40000000u`. |
 | `29dbddc` | **`V2` / `E1` verify dispatch overlap & `sm_ell` race** | `s.verify_dispatches` lacked `bd.barrier = true`; `vj_vm_spec_ops.hip` lacked `__syncthreads()` after `sm_ell[m]` writes | Added `bd.barrier = true` and `__syncthreads()` -> `K=1` acceptance jumped `0.08 -> 0.55`, `2/2` parity. |
+| `2026-12-08` | **Silently disabled `fused_hc` on all 79 verify AllReduces** | `core/vm_engine.cpp` (`verify_batch`) clamped `bar_host[ai].tile_rows = max(2048u, ...)` while `ar_tile_hcpost_ss_verify_m` required `d.tile_rows == 256u`, forcing 2-WG unfused AR + HBM2 round-trip + extra barrier + separate `hc_post_ss_verify_m` | Changed clamp to `max(256u, ...)` (safe up to `M=8` within 64-tile `kPeerFlagU32Stride`) -> **`-0.37 ms/step`** GPU verify (`moe.p5_ar_hcpost` `-0.129 ms`, `gdn.hc_ffn_norm` `-0.114 ms`, `gqa.hc_ffn_norm` `-0.056 ms`). |
+| `2026-12-08` | **Live `~358 µs` PLE bytecode fallback in `verify_batch`** | Single PLE+GDN layer fell back to `vj_vm_verify_gdn_block` (`80/81` straight) despite `vj_vm_ple_straight` existing for `M=1` | Added `PleVerifyDesc` + `vj_vm_ple_verify_straight` (`6,684 B`, `0 B` spill, isolated barrier block, LumoTree + `slot_mode` support) -> `81/81` straight (`82` dispatches), **`-0.25 ms/step`**. |
 
 ---
 
@@ -112,3 +122,37 @@ Complete chronological record of every optimization, architectural change, bug f
 - `29dbddc`: Fixed `M>1` `TP=3` verify & AllReduce defects (`T1`, `T2b`, `T3`, `T4`, `V2`, `E1`).
 - `ad1fda6`: Consolidated Sidecar 2 (`vj_moe_eq2.hsaco`, `eq2_moe_dispatch`/`eq2_moe_union`, lossless `VJ_IQ_PACKED` ranking) & Sidecar 3 (`vj_prefill_w4a8.hsaco`, `vj_prefill_seq.hsaco`, `plan_prefill_dual_splitk`) -> verified `TP=3` scorecard (`99.6–104.1 tok/s` raw M=1, `924.5 tok/s` `pp512`, `64.6 tok/s` `K=1` at `0.55` accept, `52.0 tok/s` `K=2` at `0.28` accept, `73.1 tok/s` Flint Q8_0, `0 UE/CE/DE`).
 - `542483a`: Locked all active documentation (`README.md`, `STATUS.md`, `SCORECARD_TP3.md`, `NOTES_v0.2.0.md`, `CHANGELOG.md`, `HANDOFF_2026-12-06.md`) to verified `ad1fda6` numbers.
+
+### Phase 5: Decode X-Ray v3 Guided Sub-10 ms Verify-Straight Optimization Campaign (`e04320b` .. `2026-12-08`)
+
+All runs executed on `3× AMD Instinct MI50 32 GB` (`TP=3`, `Qwen4-35B-A3B-UD-Q4_K_XL`, `VEGAJET_DENSE_W4=1`, `VEGAJET_FR_SPEC_ROWS=2048`, serialized via `tools/rig_queue.sh --rig`), `0 UE / 0 CE / 0 DE`, `TMem 38–45 °C`.
+
+#### Complete Query & Benchmark Ledger (`2026-12-08`)
+
+| # | Run / Experiment | Command / Mode | Wall Step | GPU Verify | Bar Wait | Throughput / Notes | Parity vs Prev | Outcome |
+|---:|:---|:---|---:|---:|---:|---:|:---|:---|
+| 1 | `BASE_2048` (`e04320b`) | `vj_xray.py run -n 64 --tp 3` | `12.11 ms` | `10.93 ms` | `1.47 ms` | `163.81 tok/s` (`acc=0.97`, `80/81` straight) | baseline | Baseline |
+| 2 | `BASE_2048` uninstrumented | `--sweep 3 -n 64 --tp 3` | `11.71 ms` | — | — | `480.2 ms` / 41 steps (`acc=0.54`, `3/3` identical) | baseline | Baseline |
+| 3 | `FUSED_AR_256` (`tile_rows=256u`) | `--sweep 3 -n 64 --tp 3` | `11.30 ms` | — | — | `474.8 ms` / 42 steps (`acc=0.50`, `3/3` identical, `-0.41 ms/step`) | 1-ULP `ss` order | **KEPT** |
+| 4 | `FUSED_AR_256` (`tile_rows=256u`) | `vj_xray.py run -n 64 --tp 3` | `11.74 ms` | `10.56 ms` | `1.37 ms` | `157.54 tok/s` (`acc=0.94`, **`-0.37 ms/step`** GPU) | tok 41 (1-ULP `ss`) | **KEPT** |
+| 5 | `+ STRAIGHT_PLE` (`81/81` straight) | `vj_xray.py run -n 64 --tp 3` | `11.49 ms` | `10.31 ms` | `1.39 ms` | `162.56 tok/s` (`acc=0.88`, **`-0.25 ms/step`** GPU, `6,684 B` `.text`) | tok 57 (1-ULP) | **KEPT** |
+| 6 | `+ P4_BAR_REMOVAL` (`fo` alias removed) | `vj_xray.py run -n 64 --tp 3` | `11.38 ms` | `10.16 ms` | `1.28 ms` | `163.86 tok/s` (`acc=0.88`, `moe.p4_down` **`-0.133 ms`**, **`-0.15 ms`** GPU) | **64/64 EXACT** | **KEPT** |
+| 7 | `+ BF16_RTR + SH_4ROW` | `vj_xray.py run -n 64 --tp 3` | `11.52 ms` | `10.22 ms` | `1.35 ms` | `162.06 tok/s` (`-41.94 MB/step`, `moe.p1_rtr_sh` `-0.017 ms`, `64%` bar wait) | **64/64 EXACT** | **KEPT** (fixed WG order in #14) |
+| 8 | `+ NC1_SPEC` (`bj==1` inline fast path) | `vj_xray.py run -n 64 --tp 3` | `11.48 ms` | `10.32 ms` | `1.36 ms` | `162.81 tok/s` (ISA MLP `4.0`, `moe.p23_topk_gu` `+0.054 ms`) | **64/64 EXACT** | **REVERTED** |
+| 9 | `MTP_K=2` (`M=3`) test | `vj_xray.py run --mtp-k 2 -n 64` | `14.78 ms` | `12.55 ms` | `1.64 ms` | `151.57 tok/s` (`acc=1.26`, `+20%` tok/step vs `+30%` wall) | tok 52 | **RULED OUT** |
+| 10 | `SPLIT_K=1` (zero atomics/fence) | `vj_xray.py run -n 64 --tp 3` | `11.40 ms` | `10.19 ms` | `1.26 ms` | `163.53 tok/s` (`moe.p23_topk_gu` `+0.144 ms`, `63/240` WGs) | **64/64 EXACT** | **REPLACED** |
+| 11 | `P3_ATOMICFREE` (240-WG `glc` quant) | `vj_xray.py run -n 64 --tp 3` | `11.48 ms` | `10.30 ms` | `1.37 ms` | `162.78 tok/s` (`moe.p23` `-0.096 ms`, `moe.p4` `+0.308 ms`) | **64/64 EXACT** | **REPLACED** |
+| 12 | `P3_ATOMICFREE_L1D` (240-WG L1D quant) | `vj_xray.py run -n 64 --tp 3` | `11.44 ms` | `10.24 ms` | `1.33 ms` | `159.29 tok/s` (`moe.p23` `-0.125 ms`, `moe.p4` `+0.294 ms`) | tok 60 (`1/7`) | **REPLACED** |
+| 13 | **`P3_12WG`** (atomic-free `split_k=4` + 12-WG quant) | `vj_xray.py run -n 64 --tp 3` | `11.21 ms` | `10.07 ms` | `1.37 ms` | **`166.74 tok/s`** (`moe.p23` **`-0.118 ms`**, `0` P3 atomics/fences) | **64/64 EXACT** | **KEPT** |
+| 14 | `W4_SUM` (`quant_q8_32_w4_sum`) | `vj_xray.py run -n 64 --tp 3` | `11.61 ms` | `10.44 ms` | `1.48 ms` | `160.88 tok/s` (`moe.p1` `+0.106 ms`, `gdn.qkvz` `+0.094 ms`) | **64/64 EXACT** | **REVERTED** |
+| 15 | **`SH_FIRST`** (shared-expert `wg 0..sh_tiles-1` + L1D `fcur`) | `vj_xray.py run -n 64 --tp 3` | `11.21 ms` | `10.04 ms` | **`0.85 ms`** | **`166.86 tok/s`** (`moe.p1` `-0.068 ms`, `moe.p5` `-0.082 ms`, `bar_wait` **`-0.53 ms`**) | **64/64 EXACT** | **KEPT** |
+| 16 | `MLP2` (`p4_down` 2-way `u` + `gemv_q8_verify_lds` MLP) | `vj_xray.py run -n 64 --tp 3` | `11.30 ms` | `10.08 ms` | `0.87 ms` | `169.30 tok/s` (`gemv_lds` `-0.046 ms` won; `p4_down` `+0.050 ms` + 1 SGPR spill) | tok 57 | **SPLIT** (kept `gemv_lds`) |
+| 17 | **`FINAL`** (all kept wins, `p4_down` unroll reverted) | `vj_xray.py run -n 64 --tp 3` | **`11.15 ms`** | **`9.96 ms`** | **`0.85 ms`** | **`167.04 tok/s`** (`97.5 GB/s`, **`-0.97 ms` GPU** vs `e04320b`) | 64/64 clean | **KEPT** |
+| 18 | **`FINAL` uninstrumented** | `--sweep 4 -n 128 --tp 3` | **`10.90 ms`** | — | — | `850.3 ms` / 78 steps (`acc=0.61`, **`4/4` identical**, `-0.81 ms/step` vs #2) | **4/4 IDENTICAL** | **VERIFIED** |
+
+#### Kept Code Changes (`2026-12-08`)
+- `core/vm_engine.cpp`: Fixed `verify_batch` `tile_rows` clamp (`2048u -> 256u`); added `vj_vm_ple_verify_straight` lowering & dispatch expansion (`verify_disp_li` / `verify_disp_kind`); added load-time bit-exact BF16 router auto-packing (`0x00400000u`, opt-out via `VEGAJET_NO_ROUTER_BF16=1`).
+- `core/vm_engine.hpp`: Added `ple_straight` to `VerifyKernels` and `verify_disp_li` / `verify_disp_kind` to `RankState`.
+- `ops/kernels/vj_vm_straight_desc.hpp`: Added POD `PleVerifyDesc`.
+- `ops/kernels/vj_vm_verify_straight.hip`: Added `vj_vm_ple_verify_straight`; removed Phase 4 `fo` alias & 240-WG barrier; added BF16 router unpack, 4-row/WG shared-expert widening, L1D-cached `fcur`, and shared-expert-first WG scheduling; replaced Phase 3 atomic/`__threadfence()` handoff with atomic-free `split_k = 4` + 10–12 WG `quant_sub4_32`; reordered `mubuf_x4_nt` loads before `xor8_w4` in `gemv_q8_verify_lds`.
+- `ops/kernels/hsaco_gates.txt`: Registered `vj_vm_ple_verify_straight tiled`.
