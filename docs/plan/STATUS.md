@@ -1,6 +1,17 @@
-# Sprint branch status — `feat/universal-engine` (`2026-12-08`, formerly `sprint/v0.2-base`)
+# Sprint branch status — `feat/universal-engine` (`2026-12-09`, formerly `sprint/v0.2-base`)
 
-## Verified Universal Engine Baseline (`feat/universal-engine` @ `2026-12-08`)
+## Active Frontier Campaign (`2026-12-09` — Raw Decode First)
+
+- **Strategic Pivot:** Small models (`Qwen4-35B-A3B`, `Flint Q8_0`) are **retired as primary optimization targets** (Phase B checkpoint locked at `1658cb2`). All optimization now targets **100B–300B+ quantized frontier MoE models** on `3× AMD Instinct MI50 32 GB` (`96 GiB` VRAM, measured pure HBM2 ceilings **`857.0 : 761.1 : 857.2 GB/s`**).
+- **North-Star Targets (single-session, single-stream, full `3× MI50` utilization):**
+  - **Raw `M=1` Decode (EXCLUSIVE CURRENT FOCUS):** **`200–300 tok/s`**
+  - **MTP / Speculative Decode (deferred):** **`600 tok/s`**
+  - **Prefill (deferred):** **`2,000 tok/s`**
+- **Primary Test & Optimization Model:** **`Hy4-flash-AD-IQ2`** (2-shard GGUF, `80 GB`, 100% VRAM-resident, `hy_v4_flash`, `42` layers, `d=3072`, `512` experts `top-16`, `MLA 256-d`, `iHC`, `Engram`, `IQ2_S/IQ2_XXS`).
+- **Secondary Cross-Architecture Verification Model:** **`ERNIE-5.5-Flash-Preview-IQ2_XXS`** (5-shard GGUF, `78 GB`, 100% VRAM-resident, `ernie5_5`, `43` layers, `d=4096`, `512` experts `top-10`, Latent MoE, `HCA/MLA`, `IQ2_XXS`).
+- **Handoff & Silicon Ceilings:** See [`docs/HANDOFF_2026-12-09.md`](../HANDOFF_2026-12-09.md) for the measured MI50 HBM2 ceiling microbenchmark (`W4A8_63v` vs lean `<=40 VGPR` `W4A8`/`W4A4_dot8`/`Q3_dot8`/`Q2_dot8`) and the exact next-session execution plan.
+
+## Verified Phase B Checkpoint (`1658cb2`, `2026-12-08`)
 
 - **Build & Tree:** `feat/universal-engine` (`e04320b` + `2026-12-08` sub-10 ms `verify_straight` optimizations), `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`.
 - **Hardware & Telemetry:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap), `0 UE / 0 CE / 0 DE` (`rasStop=null`, `ceDelta={}`), `TMem = 38–48 °C` (`< 65 °C`).

@@ -21,6 +21,17 @@ THE CORE LAW OF VEGAJET: RELENTLESS, DEEP-SILICON, MODEL-AGNOSTIC PERFECTION
 3. **IRONCLAD HARDWARE, ISA & PARITY DISCIPLINE (SPEED WITHOUT COMPROMISE):**
    - Insane ambition never excuses sloppiness: compile with `$VEGAJET_ROCM_PATH/bin/hipcc` (TheRock 7.12), verify every `.hsaco` via `llvm-objdump-18` (`0 B` private spill, `0` SGPR spills, `VGPR <= 48` streaming GEMV / `<= 64` super-kernel & tiled GEMM, `.text < 24,576 B`, `lds_dword == 0`, no `buffer_load_dwordx4 ... lds`), verify `2/2` / `129/129` parity on every lossless path, keep `tools/privacy_audit.sh` at `rc=0`, leave frozen `qwen4exp` files untouched (`ops/kernels/vj_qwen4exp.hip`, `ops/qwen4exp_launch.hpp`, `models/qwen4exp/*`), and run every GPU command via `gpuq run` under active power/clock limits (`NO reboot`, `NO upp`, `NO amdmemtweak`, `NO amdvbflash`; halt on `TMem >= 65°C` or `UE/DE > 0`).
 
+4. **FRONTIER-SCALE NORTH-STAR GOALS & ACTIVE TARGET POLICY (PERMANENT, `2026-12-09`):**
+   - **Stop optimizing for small models (`Qwen4-35B-A3B`, `Flint Q8_0`).** Those are retired from primary optimization work (keep only for CI/regression if needed). All future engine architecture and performance work targets **frontier-scale 100B–300B+ quantized MoE models** running single-session, single-stream at **maximum utilization of all `3× MI50 32 GB` GPUs (`96 GiB` VRAM, `857 : 761 : 857 GB/s` HBM2)**.
+   - **North-Star Throughput Targets (`3× MI50`, single-session, single-stream):**
+     - **Raw Decode (`M=1`, CURRENT EXCLUSIVE FOCUS):** **`200–300 tok/s`**
+     - **MTP / Speculative Decode (DEFERRED until raw decode is saturated):** **`600 tok/s`**
+     - **Prefill (DEFERRED until raw decode is saturated):** **`2,000 tok/s`**
+   - **Current Session Focus:** **Raw `M=1` decode ONLY.** Do NOT spend time on MTP or prefill until raw decode approaches physical HBM2/VALU ceilings on frontier models.
+   - **Primary Frontier Test & Optimization Model:** **`Hy4-flash-AD-IQ2`** (`Hy4-flash-AD-IQ2_S-IQ2_XXS`, 2-shard GGUF — `80 GB` total, `100%` VRAM-resident on `3× MI50`, `hy_v4_flash`, `42` layers, `d=3072`, `512` routed experts `top-16`, `ff_exp=1536`, `MLA 256-d`, `iHC`, `Engram`, `IQ2_S/IQ2_XXS`).
+   - **Secondary Cross-Architecture Verification Model:** **`ERNIE-5.5-Flash-Preview-IQ2_XXS`** (5-shard GGUF — `78 GB` total, `100%` VRAM-resident, `ernie5_5`, `43` layers, `d=4096`, `512` routed experts `top-10`, Latent MoE, `HCA/MLA`, `IQ2_XXS`) — used to prove every optimization is 100% model-agnostic.
+   - **Tertiary `>96 GiB` Tiering Stress Tests (later):** `GLM-5.3-Flash-UD-Q2_K_XL` (`102 GB`, `glm5-next`) and `Hy4-flash-Q4_K_M` (`98 GB`).
+
 ---
 
 ## Operational Notes & Proven Technical Constraints (Non-Contradictory)
