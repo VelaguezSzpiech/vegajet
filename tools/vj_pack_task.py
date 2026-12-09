@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Pack a JSON optimization spec into a deterministic, worker-neutral TASK.md."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import shlex
+import sqlite3
+import sys
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from vj_opt_store import history
+
+ROOT = Path(__file__).resolve().parents[1]
+PROTECTED = frozenset({
+    'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'LICENSE', 'DCO.md', 'CONTRIBUTING.md', 'README.md',
+    'THIRD_PARTY_NOTICES.md', 'CMakeLists.txt', 'ops/privacy_baseline.txt', 'ops/kernels/hsaco_gates.txt',
+    'docs/CONTRACTS.md', 'docs/PERMANENT_DIRECTIVE.md', 'ops/kernels/vj_qwen4exp.hip', 'ops/qwen4exp_launch.hpp',
+    'core/hsaco_gate.cpp', 'core/hsaco_gate.hpp', 'core/hsaco_isa_scan.cpp', 'core/hsaco_isa_scan.hpp',
+})
+PROTECTED_DIRS = ('tools/', 'tests/', 'cmake/', 'docs/kb/', 'release/', 'state/', 'runs/', 'models/qwen4exp/')
+JUDGE_KEYS = {'op': str, 'op_arg': list, 'op_gpu': bool, 'model': str, 'model_id': str,
+              'prompt': str, 'tp': int, 'tokens': int, 'jobs': int, 'rig_timeout': int,
+              'baseline_build': str}
+
+
+def editable(name):
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_./+-]*', name):
+        raise ValueError(f'invalid editable path: {name!r}')
+    path = PurePosixPath(name)
+    if (path.as_posix() != name or '..' in path.parts or any(part.startswith('.') for part in path.parts)
+            or name in PROTECTED or name.startswith(PROTECTED_DIRS) or path.name == 'CMakeLists.txt'
+            or path.suffix == '.cmake' or name == 'TASK.md'):
+        raise ValueError(f'protected or non-canonical editable path: {name}')
+    return name
+
+
+def allowed_paths(names):
+    if not isinstance(names, list) or not 1 <= len(names) <= 2:
+        raise ValueError('allowed_files must contain one or two paths')
+    paths = [editable(name) for name in names]
+    if len(set(paths)) != len(paths):
+        raise ValueError('duplicate editable path')
+    return tuple(paths)
+
+
+def check_file(root, name):
+    path = root / name
+    if path.resolve() != path or not path.is_file():
+        raise ValueError(f'expected a regular non-symlink file: {name}')
+    return path
+
+
+def one_line(text, limit):
+    return ' '.join(text.split()).encode('utf-8')[:limit].decode('utf-8', errors='ignore')
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    objective: str
+    metric: str
+    ceiling: int | float
+    allowed: tuple[str, ...]
+    tier: int
+    xray_brief: Path | None
+    judge_args: tuple[str, ...]
+
+
+def load_task(spec, root):
+    data = json.loads(spec.read_text(encoding='utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError('task spec must be a JSON object')
+    if set(data) - {'id', 'objective', 'metric', 'ceiling', 'allowed_files', 'tier', 'xray_brief', 'judge'}:
+        raise ValueError('unknown task spec field')
+    task_id, objective, metric, ceiling, tier = (data.get(key) for key in ('id', 'objective', 'metric', 'ceiling', 'tier'))
+    if not isinstance(task_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', task_id):
+        raise ValueError('task id must be a short stable identifier')
+    if (not isinstance(objective, str) or not objective.strip() or len(objective.encode()) > 360
+            or not isinstance(metric, str) or not metric.strip() or len(metric.encode()) > 72):
+        raise ValueError('provide a short objective and named metric (with units)')
+    if type(ceiling) not in (int, float) or not math.isfinite(ceiling) or ceiling <= 0:
+        raise ValueError('metric ceiling must be positive and finite')
+    if type(tier) is not int or tier not in range(4):
+        raise ValueError('tier must be an integer in 0..3')
+    allowed = allowed_paths(data.get('allowed_files'))
+    for name in allowed:
+        check_file(root, name)
+    brief = data.get('xray_brief')
+    if brief is not None and not isinstance(brief, str):
+        raise ValueError('xray_brief must be a path')
+    judge = data.get('judge', {})
+    if not isinstance(judge, dict) or set(judge) - set(JUDGE_KEYS):
+        raise ValueError('invalid judge settings; only benchmark inputs can be specified in a task')
+    flags = []
+    for key, value in sorted(judge.items()):
+        kind = JUDGE_KEYS[key]
+        if type(value) is not kind or (kind is list and not all(type(v) is str for v in value)):
+            raise ValueError(f'invalid judge setting: {key}')
+        flag = '--' + key.replace('_', '-')
+        if kind is bool:
+            if value:
+                flags.append(flag)
+        elif kind is list:
+            flags.extend(flag + '=' + arg for arg in value)
+        elif key in ('model', 'baseline_build'):
+            flags.append(flag + '=' + str((root / value).resolve()))
+        else:
+            flags.append(flag + '=' + str(value))
+    return Task(task_id, one_line(objective, 360), one_line(metric, 72), ceiling, allowed,
+                tier, (root / brief).resolve() if brief else None, tuple(flags))
+
+
+def judge_command(task):
+    return ['tools/vj_judge.py', '--tier', str(task.tier), '--task-id', task.id, *task.judge_args]
+
+
+def task_markdown(task, state_dir, seed):
+    past = history(state_dir, task.id, failures_only=True)
+    failed = '\n'.join(f'- `{row["candidate_sha"][:12]}` {row["status"]}: '
+                       f'{one_line(row["failure_reason"], 105)}' for row in past)
+    if not failed:
+        failed = '- No failed attempts for this target in the local ledger.'
+        if seed.is_file():
+            end = next((line for line in seed.read_text().splitlines() if line.startswith('- ')), '')
+            if end:
+                failed += '\n- Historical control: ' + one_line(re.sub(r'\[([^]]+)\]\([^)]*\)', r'\1', end[2:]), 155)
+    if task.xray_brief:
+        with task.xray_brief.open('rb') as stream:
+            card = stream.read(1800).decode('utf-8', errors='ignore').strip()
+    else:
+        card = 'No trace supplied. Treat the objective as a hypothesis, not a measured bottleneck. Use the grader for evidence.'
+    allowed = '\n'.join(f'- `{path}`' for path in task.allowed)
+    command = shlex.join(judge_command(task))
+    if '\n' in command or '\r' in command or '```' in command:
+        raise ValueError('judge command is not representable as one shell line')
+    head = f'''# {task.id}
+
+## Quantitative objective
+
+{task.objective}
+
+- Metric: {task.metric}
+- Ceiling: {task.ceiling:g} (lower is better).
+- Keep the workload, input, and measurement boundary constant when comparing candidates. The stated ceiling is the target, not a baseline result. Do not trade token parity or ISA compliance for a lower number.
+- The chosen tier determines what evidence is available. If it has no performance metric, report that limitation instead of claiming the ceiling was reached. Use the same dimensions, descriptor contract, and quantization fidelity for all comparisons.
+
+## Allowed files
+
+{allowed}
+
+Edit only the listed regular files. Leave tests, build rules, guardrails, repository metadata, and this task card unchanged. Do not add generated or ignored outputs to the worktree. Return edits for review rather than creating a commit or moving a ref. The controller discards any worktree with changes outside this exact list.
+
+## Bottleneck card
+
+'''
+    tail = f'''
+
+## Last five failed attempts for this target
+
+{failed}
+
+Evidence is newest first. A failed gate does not imply the bottleneck hypothesis was wrong; distinguish incorrect results and rejected performance measurements from build or environment problems. Do not repeat a failed idea without identifying what changed.
+
+## Verification
+
+```sh
+{command}
+```
+
+Run from the candidate worktree. The controller supplies its own build, baseline revision, and ledger paths when it invokes the same judge. The grader, not the worker's exit status or benchmark estimate, decides whether the candidate can advance. Stop rather than changing the workload, substituting a cached artifact, or suppressing a failed check.
+'''
+    budget = 4096 - len((head + tail).encode())
+    if budget < 64:
+        raise ValueError('task fields and judge settings exceed the task-card budget')
+    if len(card.encode()) > budget:
+        card = card.encode()[:budget - 25].decode('utf-8', errors='ignore').rstrip() + '\n[card excerpt truncated]'
+    text = head + card + tail
+    if len(text.encode()) < 2048:
+        text += ('\nFor a comparable result, keep rank count, prompt, emitted-token accounting, and input format '
+                 'the same. An unavailable measurement is not a pass on the quantitative objective.\n')
+    if not 2048 <= len(text.encode()) <= 4096:
+        raise ValueError('task card falls outside 2–4 KiB')
+    return text
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--task', type=Path, required=True)
+    ap.add_argument('--repo', type=Path, default=ROOT)
+    ap.add_argument('--state-dir', type=Path, default=Path('state'))
+    ap.add_argument('--output', type=Path, default=Path('TASK.md'))
+    args = ap.parse_args()
+    root = args.repo.resolve()
+    try:
+        task = load_task(args.task, root)
+        text = task_markdown(task, (root / args.state_dir).resolve(), root / 'docs/kb/DEAD_ENDS_SEED.md')
+        args.output.write_text(text, encoding='utf-8')
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f'vj_pack_task: {exc}', file=sys.stderr)
+        return 4
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

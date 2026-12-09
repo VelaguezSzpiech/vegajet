@@ -2,6 +2,7 @@
 
 - [Theory](THEORY.md): calibrated ceilings and measured hardware floors.
 - [Dead-end seed](DEAD_ENDS_SEED.md): archived evidence, available without local runs.
+- [Local optimization loop](LOOP.md): task specs, worktree execution, and the raw API worker.
 - The judge writes `state/vj_opt.db` and regenerates the local `EXPERIMENT_LEDGER.tsv` (40 newest results) and `DEAD_ENDS.md` (seed plus 12 measured rejections). SQLite is the full history. These outputs and `runs/` are not tracked.
 
 ## Grade a change

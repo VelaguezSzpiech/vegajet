@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Run a trusted local worker command in detached VegaJet worktrees and keep only judged diffs."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from vj_judge import BUILD_ISA_FAIL, ENV_BLOCKER, NO_SPEEDUP, PASS, clean_env
+from vj_opt_store import history, record
+from vj_pack_task import ROOT, check_file, judge_command, load_task, task_markdown
+
+PLATEAU = 5
+
+
+class OutOfScope(Exception):
+    pass
+
+
+def git(root, *args):
+    return subprocess.check_output(['git', '-c', 'core.hooksPath=/dev/null', *args], cwd=root,
+                                   stderr=subprocess.PIPE, text=True).rstrip('\n')
+
+
+def check_main(root, expected=None):
+    if git(root, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError('controller worktree is dirty; refusing to run or promote')
+    branch = git(root, 'symbolic-ref', 'HEAD')
+    head = git(root, 'rev-parse', 'HEAD')
+    if expected is not None and (branch, head) != expected:
+        raise ValueError('controller branch or HEAD changed during the attempt; refusing to promote')
+    return branch, head
+
+
+def check_scope(root, parent, allowed, task_bytes, git_link):
+    link = root / '.git'
+    card = root / 'TASK.md'
+    if link.is_symlink() or not link.is_file() or link.read_bytes() != git_link:
+        raise OutOfScope('worker changed the worktree Git link')
+    if card.is_symlink() or not card.is_file() or card.read_bytes() != task_bytes:
+        raise OutOfScope('worker changed TASK.md')
+    if git(root, 'rev-parse', 'HEAD') != parent:
+        raise OutOfScope('worker changed the detached HEAD')
+    try:
+        git(root, 'symbolic-ref', '-q', 'HEAD')
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+    else:
+        raise OutOfScope('worker attached the worktree to a branch')
+    index = git(root, 'ls-files', '-v', '-z')
+    if any(not entry.startswith('H ') for entry in index.split('\0') if entry):
+        raise OutOfScope('worker changed index visibility flags or left unmerged entries')
+    rows = git(root, '-c', 'core.fileMode=true', 'status', '--porcelain=v1', '-z', '--no-renames',
+               '--untracked-files=all', '--ignored=matching').split('\0')
+    changed = set()
+    forbidden = set()
+    for row in filter(None, rows):
+        status, name = row[:2], row[3:]
+        if status == '??' and name == 'TASK.md':
+            continue
+        if name not in allowed or status not in {' M', 'M ', 'MM'}:
+            forbidden.add(name)
+        else:
+            try:
+                check_file(root, name)
+            except ValueError:
+                forbidden.add(name)
+            changed.add(name)
+    if forbidden:
+        raise OutOfScope('edits outside the task allowlist or non-regular edits: ' + ', '.join(sorted(forbidden)))
+    # Mode changes are not file content edits. Compare both index and filesystem
+    # to the approved base, since one can cancel out the other's diff.
+    for revisions in [('--cached', parent), (parent,)]:
+        output = git(root, '-c', 'core.fileMode=true', 'diff', '--raw', '--no-renames', '--no-abbrev', *revisions)
+        if any(line[1:7] != line[8:14] for line in output.splitlines() if line.startswith(':')):
+            raise OutOfScope('worker changed a tracked file mode')
+    return sorted(changed)
+
+
+def run_worker(command, worktree, task, worker_id):
+    env = dict(os.environ, VJ_TASK_FILE=str(worktree / 'TASK.md'), VJ_TASK_ID=task.id,
+               VJ_WORKER_ID=worker_id, PYTHONDONTWRITEBYTECODE='1')
+    # Do not let inherited Git environment redirect worker operations to the
+    # controller's index or path. The POSIX shell command itself is caller-owned.
+    for key in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE'):
+        env.pop(key, None)
+    proc = subprocess.Popen(['/bin/sh', '-c', command], cwd=worktree, env=env, start_new_session=True)
+    try:
+        return proc.wait()
+    finally:
+        # A worker may have left helpers in its process group after its shell exited.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
+def plateau(state_dir, task):
+    rows = history(state_dir, task.id, limit=PLATEAU)
+    return len(rows) == PLATEAU and all(row['status'] != 'PASS' for row in rows)
+
+
+def log_rejection(args, task, root, parent, state, status, reason):
+    model_id = next((arg.split('=', 1)[1] for arg in task.judge_args if arg.startswith('--model-id=')), '')
+    run_id = record(state, root / 'docs/kb', ROOT / 'docs/kb/DEAD_ENDS_SEED.md', status=status,
+                    parent_sha=parent, candidate_sha=parent, worker_id=args.worker_id, model_id=model_id,
+                    task_id=task.id, tier=task.tier, failure_reason=reason)
+    print(f'{reason} (run_id={run_id})', file=sys.stderr)
+    return status
+
+
+def attempt(args, task, root, state, builds, worktree):
+    expected = check_main(root)
+    parent = expected[1]
+    git(root, 'worktree', 'add', '--detach', str(worktree), parent)
+    try:
+        for path in task.allowed:
+            if not git(worktree, 'ls-files', '--error-unmatch', '--', path):
+                raise ValueError(f'not a tracked editable file: {path}')
+            check_file(worktree, path)
+        git_link = (worktree / '.git').read_bytes()
+        task_bytes = task_markdown(task, state, ROOT / 'docs/kb/DEAD_ENDS_SEED.md').encode()
+        (worktree / 'TASK.md').write_bytes(task_bytes)
+        worker_rc = run_worker(args.worker_cmd, worktree, task, args.worker_id)
+        check_main(root, expected)
+        try:
+            changes = check_scope(worktree, parent, task.allowed, task_bytes, git_link)
+        except OutOfScope as exc:
+            log_rejection(args, task, root, parent, state, BUILD_ISA_FAIL, str(exc))
+            raise
+        if worker_rc:
+            return log_rejection(args, task, root, parent, state, BUILD_ISA_FAIL, f'worker exited {worker_rc}')
+        (worktree / 'TASK.md').unlink()  # the local card can contain private paths
+        candidate = parent
+        if changes:
+            git(worktree, 'add', '--', *changes)
+            staged = git(worktree, 'diff', '--cached', '--name-only', '-z', '--no-renames').split('\0')
+            if set(filter(None, staged)) != set(changes):
+                raise OutOfScope('staged changes do not match the reviewed candidate paths')
+            git(worktree, '-c', 'commit.gpgSign=false', 'commit', '-qm', f'opt: {task.id}')
+            candidate = git(worktree, 'rev-parse', 'HEAD')
+        cmd = judge_command(task)
+        invocation = [sys.executable, str(ROOT / cmd[0]), *cmd[1:], '--repo', str(worktree),
+                      '--parent-sha', parent, '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'),
+                      '--worker-id', args.worker_id, '--configure', '--promotion', '--isa-build', str(builds / 'gpu'),
+                      '--cpu-build', str(builds / 'cpu')]
+        baseline = worktree.with_name('baseline')
+        has_model = any(flag.startswith('--model=') for flag in task.judge_args)
+        has_baseline = any(flag.startswith('--baseline-build=') for flag in task.judge_args)
+        prepare_base = (task.tier == 3 or (task.tier == 2 and has_model)) and not (has_baseline and args.max_iters == 1)
+        if prepare_base:
+            # After a keep, the next iteration compares against the new HEAD.
+            git(root, 'worktree', 'add', '--detach', str(baseline), parent)
+            invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(builds / 'base-gpu')]
+        try:
+            rc = subprocess.run(invocation, cwd=worktree, env=clean_env()).returncode
+        finally:
+            if prepare_base:
+                git(root, 'worktree', 'remove', '--force', '--', str(baseline))
+        if rc == PASS:
+            check_main(root, expected)
+            if candidate != parent:
+                git(root, 'merge', '--ff-only', '--no-edit', candidate)
+                if git(root, 'rev-parse', 'HEAD') != candidate:
+                    raise ValueError('fast-forward did not promote the judged candidate')
+                print(f'kept {candidate}')
+            else:
+                print('pass: no changes to promote')
+        elif not 1 <= rc <= ENV_BLOCKER:
+            raise ValueError(f'judge returned unexpected code {rc}')
+        return rc
+    finally:
+        git(root, 'worktree', 'remove', '--force', '--', str(worktree))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--repo', type=Path, default=ROOT)
+    ap.add_argument('--task', type=Path, required=True)
+    ap.add_argument('--tier', type=int, choices=range(4), required=True)
+    ap.add_argument('--max-iters', type=int, required=True)
+    ap.add_argument('--worker-cmd', required=True)
+    ap.add_argument('--worker-id', default='local')
+    ap.add_argument('--build-root', type=Path, help='parent directory for disposable Ninja build trees')
+    args = ap.parse_args()
+    state = None
+    try:
+        root = Path(git(args.repo, 'rev-parse', '--show-toplevel')).resolve()
+        check_main(root)
+        task = load_task(args.task, root)
+        if task.tier != args.tier or args.max_iters < 1:
+            raise ValueError('--tier must match the spec and --max-iters must be positive')
+        state = root / 'state'
+        state.mkdir(exist_ok=True)
+        bulk = os.environ.get('DEV_BULK')
+        build_root = args.build_root or (Path(bulk) / 'vj-opt-builds' if bulk else Path(tempfile.gettempdir()))
+        build_root = build_root.resolve()
+        build_root.mkdir(parents=True, exist_ok=True)
+        last = ENV_BLOCKER
+        with (state / 'vj_loop.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with tempfile.TemporaryDirectory(prefix='vj-loop-', dir=state) as worktrees, \
+                    tempfile.TemporaryDirectory(prefix='vj-opt-', dir=build_root) as builds:
+                for _ in range(args.max_iters):
+                    if plateau(state, task):
+                        print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
+                        return NO_SPEEDUP
+                    last = attempt(args, task, root, state, Path(builds), Path(worktrees) / 'candidate')
+                    if last == ENV_BLOCKER:
+                        return last
+                if plateau(state, task):
+                    print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
+                    return NO_SPEEDUP
+        return last
+    except OutOfScope:
+        return BUILD_ISA_FAIL
+    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+        detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
+        print(f'ENV_BLOCKER: {detail or "interrupted"}', file=sys.stderr)
+        return ENV_BLOCKER
+
+
+if __name__ == '__main__':
+    sys.exit(main())
