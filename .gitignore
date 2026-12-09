@@ -3,11 +3,13 @@ build*/
 __pycache__/
 .claude/
 
-# telemetry raw artifacts (JSON/MD summaries are tracked)
-runs/*.csv
-runs/*.log
-runs/*.bin
-runs/.*_isa.json
+# Local optimization results (including generated knowledge-base views)
+/state/
+/runs/
+/docs/kb/EXPERIMENT_LEDGER.tsv
+/docs/kb/DEAD_ENDS.md
+/docs/kb/.EXPERIMENT_LEDGER.tsv.*
+/docs/kb/.DEAD_ENDS.md.*
 
 # eval/reference outputs are produced on the rig, never committed
 rig-results/

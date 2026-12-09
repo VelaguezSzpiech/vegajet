@@ -1,7 +1,7 @@
 # VegaJet technical implementation — index
 
-This is the entry point for implementing `docs/masterplan/03_ROADMAP_v3_SPRINT.md`
-(task list: `backlog/ISSUES_v3_SPRINT.csv`, fleet procedure: `docs/masterplan/04_HARNESS_RUNBOOK.md`).
+This is the entry point for implementing `docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md`
+(task list: `backlog/ISSUES_v3_SPRINT.csv`, fleet procedure: `docs/archive/masterplan/04_HARNESS_RUNBOOK.md`).
 Every task id has one primary technical document. Each document gives: current state in code,
 target design, exact files and interfaces, PR-sized steps (<= 600 lines), CPU tests vs rig tests
 with commands, the iteration loop, and risks. What is already implemented on this branch is in

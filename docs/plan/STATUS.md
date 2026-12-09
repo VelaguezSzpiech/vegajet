@@ -9,7 +9,7 @@
   - **Prefill (deferred):** **`2,000 tok/s`**
 - **Primary Test & Optimization Model:** **`Hy4-flash-AD-IQ2`** (2-shard GGUF, `80 GB`, 100% VRAM-resident, `hy_v4_flash`, `42` layers, `d=3072`, `512` experts `top-16`, `MLA 256-d`, `iHC`, `Engram`, `IQ2_S/IQ2_XXS`).
 - **Secondary Cross-Architecture Verification Model:** **`ERNIE-5.5-Flash-Preview-IQ2_XXS`** (5-shard GGUF, `78 GB`, 100% VRAM-resident, `ernie5_5`, `43` layers, `d=4096`, `512` experts `top-10`, Latent MoE, `HCA/MLA`, `IQ2_XXS`).
-- **Handoff & Silicon Ceilings:** See [`docs/HANDOFF_2026-12-09.md`](../HANDOFF_2026-12-09.md) for the measured MI50 HBM2 ceiling microbenchmark (`W4A8_63v` vs lean `<=40 VGPR` `W4A8`/`W4A4_dot8`/`Q3_dot8`/`Q2_dot8`) and the exact next-session execution plan.
+- **Handoff & Silicon Ceilings:** See [archived handoff](../archive/HANDOFF_2026-12-09.md) for the measured MI50 HBM2 ceiling microbenchmark (`W4A8_63v` vs lean `<=40 VGPR` `W4A8`/`W4A4_dot8`/`Q3_dot8`/`Q2_dot8`) and the exact next-session execution plan.
 
 ## Verified Phase B Checkpoint (`1658cb2`, `2026-12-08`)
 

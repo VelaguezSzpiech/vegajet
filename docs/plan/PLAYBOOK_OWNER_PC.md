@@ -82,7 +82,7 @@ The full list is in `docs/plan/STATUS.md` → "Known issues for the owner". In s
   opt stage), then push. Conflicting lanes are rebased by the lane, not resolved in the integration tree.
 - Contract changes (`include/vegajet/*`) go to a draft PR with the proposal as commit 1 and the code that uses it
   stacked as commit 2.
-- Orchestration background: `docs/ORCHESTRATION_PLAYBOOK.md`, `docs/masterplan/`, `docs/CONDUCTOR_PROMPT.md`,
+- Orchestration background: `docs/ORCHESTRATION_PLAYBOOK.md`, `docs/archive/masterplan/`, `docs/CONDUCTOR_PROMPT.md`,
   `docs/WORKER_PROMPT.md`. Technical plans per phase: `docs/plan/TECH_*.md`; repository map: `docs/REPO_MAP.md`.
 
 ## 7. Lessons from the CPU VM (avoid repeating them)

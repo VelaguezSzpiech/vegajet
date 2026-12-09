@@ -81,6 +81,7 @@ void print_run_usage(std::FILE* f) {
                  "  --hsaco-dir DIR    code-object directory (default: VEGAJET_HSACO_DIR)\n"
                  "  --sweep N          N runs of the prompt in one process (weights loaded once, sequence state\n"
                  "                     re-zeroed per run); per-run stage times and token identity vs run 0\n"
+                 "  --sweep-token-ids  emit exact IDs from each timed single-stream sweep sample\n"
                  "  --attach-only      bind, upload and allocate state, then exit without dispatching a token\n"
                  "  --raw              tokenize the prompt as given (no chat template), for completion-style parity\n"
                  "  --strict-f32       disable fast DP4A/DOT8 kernel & tier promotion (bit-exact float debug path)\n"
@@ -94,12 +95,14 @@ struct Session {
     bpe::ChatFormat fmt = bpe::ChatFormat::ChatML;
     bpe::ChatOptions chat;
     int32_t eos = -1;
+    std::vector<int32_t>* sweep_ids = nullptr;  // filled by the normal decode callback, never by profiler kernels
     std::unique_ptr<universal::Executor> exec;
 };
 
 // 0 when the executor is open and the engine attached; otherwise the exit code to return, already reported.
 int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint32_t dp, uint32_t ctx,
-         const std::string& draft_path, const std::string& hsaco, Session& s, uint32_t max_batch_slots = 1u) {
+         const std::string& draft_path, const std::string& hsaco, Session& s, uint32_t max_batch_slots = 1u,
+         bool capture_sweep_ids = false) {
     std::string err;
     bpe::Vocab vocab;
     if (!bpe::read_gguf_vocab(artifact, vocab, &err) || !s.tok.load(vocab, &err)) {
@@ -121,6 +124,12 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
         return s.tok.encode(text, s.tok.add_bos());
     };
     hooks.detokenize = [&s](int32_t id) { return s.tok.is_special(id) ? std::string() : s.tok.token_bytes(id); };
+    if (capture_sweep_ids) {
+        hooks.detokenize = [&s](int32_t id) {
+            if (s.sweep_ids) s.sweep_ids->push_back(id);
+            return s.tok.is_special(id) ? std::string() : s.tok.token_bytes(id);
+        };
+    }
 
     std::string dir = hsaco;
     if (dir.empty()) {
@@ -159,7 +168,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco, draft_path;
     uint32_t tp = 1, dp = 1, batch = 1, ctx = 0, n_predict = 16, sweep = 0;
-    bool attach_only = false, raw = false, strict_f32 = false;
+    bool attach_only = false, raw = false, strict_f32 = false, sweep_token_ids = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         auto next = [&]() -> std::string { return i + 1 < args.size() ? args[++i] : std::string(); };
@@ -218,6 +227,8 @@ int run_universal_run(const std::vector<std::string>& args) {
                 return 2;
             }
             sweep = static_cast<uint32_t>(n);
+        } else if (a == "--sweep-token-ids") {
+            sweep_token_ids = true;
         } else if (a == "--raw") {  // the prompt verbatim, no chat template
             raw = true;
         } else if (a == "--strict-f32") {  // opt-in strict bit-exact float path (disables fast DOT8/DP4A)
@@ -264,9 +275,13 @@ int run_universal_run(const std::vector<std::string>& args) {
         // Zero-config fast DP4A/DOT8 default unless user explicitly exported VEGAJET_FAST_DOT8=0.
         ::setenv("VEGAJET_FAST_DOT8", "1", 0);
     }
+    if (sweep_token_ids && (!sweep || dp != 1 || batch != 1 || attach_only)) {
+        std::fprintf(stderr, "[vegajet] --sweep-token-ids requires a single-stream --sweep\n");
+        return 2;
+    }
     Session s;
     const auto t_open = std::chrono::steady_clock::now();
-    const int rc = open("run", artifact, tp, dp, ctx, draft_path, hsaco, s, batch);
+    const int rc = open("run", artifact, tp, dp, ctx, draft_path, hsaco, s, batch, sweep_token_ids);
     if (rc != 0) return rc;
     const double open_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_open).count();
@@ -294,6 +309,11 @@ int run_universal_run(const std::vector<std::string>& args) {
         for (uint32_t run = 0; run < sweep; ++run) {
             std::string text;
             std::vector<std::string> pieces;   // one entry per sink call, so a divergence can name its position
+            std::vector<int32_t> ids;
+            if (sweep_token_ids) {
+                ids.reserve(n_predict);
+                s.sweep_ids = &ids;
+            }
             const auto t0 = std::chrono::steady_clock::now();
             const serve::GenerateResult r = s.exec->generate_fn()(rq, [&text, &pieces](std::string_view piece) {
                 pieces.emplace_back(piece.data(), piece.size());
@@ -301,6 +321,7 @@ int run_universal_run(const std::vector<std::string>& args) {
                 return true;
             });
             const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            s.sweep_ids = nullptr;
             if (!r.error.empty()) {
                 std::fprintf(stderr, "[vegajet] sweep run %u: %s\n", run, r.error.c_str());
                 return 3;
@@ -335,6 +356,16 @@ int run_universal_run(const std::vector<std::string>& args) {
                          r.completion_tokens ? r.decode_ms / r.completion_tokens : 0.0, tps,
                          static_cast<unsigned long long>(r.spec_accepted),
                          static_cast<unsigned long long>(r.spec_verified), r.mean_accept(), ident ? "==" : "!=");
+            // File/log work is outside both decode_ms and the per-sample wall timer.
+            if (sweep_token_ids) {
+                if (ids.size() != r.completion_tokens) {
+                    std::fprintf(stderr, "[vegajet] sweep token ID count does not match emitted tokens\n");
+                    return 3;
+                }
+                std::fprintf(stderr, "[vegajet] sweep token IDs %u:", run);
+                for (int32_t id : ids) std::fprintf(stderr, " %d", id);
+                std::fputc('\n', stderr);
+            }
         }
         std::fprintf(stderr, "[vegajet] sweep: %u/%u runs token-identical to run 0\n", same, sweep);
         if (const char* spp = std::getenv("VEGAJET_SWEEP_PP"); spp && std::atoi(spp) > 0) {

@@ -472,7 +472,7 @@ tools/rig_queue.sh --cards 0 -- ./build/vj_capacity_bench --model <model-file> -
   <https://kernel-internals.org/io-uring/fixed-buffers>
 * io_uring for DBMSs (when registration pays, queue depth) — <https://arxiv.org/html/2512.04859v1>
 * AMDKFD userptr/HMM page tracking, `ALLOC_MEMORY_OF_GPU` variants — <https://lwn.net/Articles/1052806/>
-* Audit §7 (the RAM-bandwidth law this plan encodes) — `docs/masterplan/02_AUDIT.md`
+* Audit §7 (the RAM-bandwidth law this plan encodes) — `docs/archive/masterplan/02_AUDIT.md`
 
 ---
 
@@ -1445,8 +1445,8 @@ and dma-buf are the only items that can be legitimately blocked on hardware.
 20. Building an ABI checker with libabigail — <https://developers.redhat.com/blog/2020/04/02/how-to-write-an-abi-compliance-checker-using-libabigail>
 21. abi-compliance-checker / symbol versioning case — <https://abicheck.github.io/abicheck/reference/examples/case13_symbol_versioning>
 
-**In-repo references used throughout:** `AGENTS.md`, `docs/masterplan/02_AUDIT.md` (§7 RAM law, §5
-XGMI/hardware), `docs/masterplan/03_ROADMAP_v2.md` (standing gates), `docs/masterplan/03_ROADMAP_v3_SPRINT.md`
+**In-repo references used throughout:** `AGENTS.md`, `docs/archive/masterplan/02_AUDIT.md` (§7 RAM law, §5
+XGMI/hardware), `docs/archive/masterplan/03_ROADMAP_v2.md` (standing gates), `docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md`
 (Phase D window), `docs/specs/DOCKING_SDK.md` (licence options, three docking surfaces),
 `docs/briefs/A0_contracts_claude.md` (contract list), `backlog/ISSUES_v3_SPRINT.csv` (acceptance
 strings), `backlog/WEEK1_CHECKLIST.md` (hygiene commands).

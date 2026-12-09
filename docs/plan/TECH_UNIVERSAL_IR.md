@@ -55,7 +55,7 @@ the regression tool's looser 2% default. A pack that changes weight values needs
 quality evaluation as well as correctness tests. No new runtime ROCm dependency.
 
 The critical dependency chain is contracts → VJ-204 → VJ-205 → VJ-209
-(`docs/masterplan/03_ROADMAP_v3_SPRINT.md:21-27`). VJ-201 follows VJ-200;
+(`docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md:21-27`). VJ-201 follows VJ-200;
 VJ-209 additionally waits for measured scores VJ-206, solver VJ-207 and CPU path
 VJ-208. CPU-path development can proceed beside VJ-204 without modifying its math.
 
@@ -1113,7 +1113,7 @@ t_cpu_cold = cold_traffic_bytes / measured_RAM_BW + measured_unpack_compute
 Include D2H/H2D payload/batch cost and per-layer cold-hit probability, queueing,
 route dispatch, CPU NUMA contention and combine overhead. The audit explicitly
 identifies omitted per-layer round trips and unmeasured pruning quality as
-blocking assumptions (`docs/masterplan/02_AUDIT.md:43-44,94-108`); its example
+blocking assumptions (`docs/archive/masterplan/02_AUDIT.md:43-44,94-108`); its example
 quality/speed tables remain projections, not calibration evidence.
 Do not confuse a cold
 fraction of experts with the fraction of traffic they receive. Fit coefficients
@@ -1830,7 +1830,7 @@ tiny synthetic VM tests as additional regression tests, not the only oracle.
 | Missing frozen contracts or lane ownership | Documentation can proceed; code work waits for VJ-100/VJ-104 review | Compatibility/ownership approval |
 
 The Day-6 Ornith-only fallback is explicitly allowed by
-`docs/masterplan/03_ROADMAP_v3_SPRINT.md:79-86`; it must not be relabelled
+`docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md:79-86`; it must not be relabelled
 “general AutoCut” or satisfy VJ-209. No new agent sessions are needed to follow
 this plan. Parallel work is by independently reviewed PR seams, not concurrent
 ownership of the same rig device.

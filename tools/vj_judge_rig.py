@@ -1,0 +1,211 @@
+"""Serialized, thermally supervised production decode and token parity for vj_judge."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from vj_judge import (ENV_BLOCKER, NO_SPEEDUP, PARITY_FAIL, ROOT, Reject, clean_env,
+                      compare_arms, configured, git, ninja, parse_sweep, read_cache, require, under)
+
+
+class Health:
+    def __init__(self):
+        self.cards = []
+        for entry in sorted(Path('/sys/class/drm').glob('card[0-9]*/device')):
+            if (entry / 'vendor').read_text().strip() != '0x1002':
+                continue
+            hwmon = [p for p in (entry / 'hwmon').glob('hwmon*') if (p / 'name').read_text().strip() == 'amdgpu']
+            require(len(hwmon) == 1, 'missing or ambiguous AMD GPU hwmon')
+            mem = [p.with_name(p.name.replace('_label', '_input')) for p in hwmon[0].glob('temp*_label')
+                   if p.read_text().strip().lower() in {'mem', 'memory', 'hbm'}]
+            ras = sorted((entry / 'ras').glob('*_err_count'))
+            require(len(mem) == 1 and (entry / 'ras/umc_err_count') in ras,
+                    'GPU memory temperature or UMC RAS telemetry unavailable')
+            self.cards.append((mem[0], hwmon[0] / 'power1_cap', ras))
+        require(self.cards and os.access('/dev/kfd', os.R_OK | os.W_OK), 'accessible KFD and AMD GPU telemetry required')
+        self.check()
+
+    def check(self):
+        for idx, (mem, cap, ras) in enumerate(self.cards):
+            tmem = int(mem.read_text()) / 1000
+            require(0 < tmem < 65, f'card {idx}: TMem={tmem:g} C (requires <65 C and valid telemetry)')
+            require(int(cap.read_text()) > 0, f'card {idx}: no readable active power cap')
+            for block in ras:
+                counters = dict(re.findall(r'^\s*(ue|de):\s*(\d+)\s*$', block.read_text(), re.MULTILINE))
+                require('ue' in counters and (block.stem != 'umc_err_count' or 'de' in counters),
+                        f'card {idx}: incomplete RAS counters for {block.stem}')
+                require(not any(int(value) for value in counters.values()),
+                        f'card {idx}: nonzero UE/DE in {block.stem}')
+
+
+def queue_command(root, timeout, command):
+    require(shutil.which('gpuq'), 'gpuq is required for GPU jobs')
+    require((root / 'tools/rig_queue.sh').is_file(), 'missing rig_queue.sh')
+    return ['gpuq', 'run', '--exclusive', '--wait', '0', '--purpose', 'VegaJet optimization gate',
+            '--max-sec', str(timeout), '--', 'bash', str(root / 'tools/rig_queue.sh'),
+            '--rig', '--timeout', str(timeout), '--', *command]
+
+
+def monitored(cmd, env, prefix, health, deadline):
+    health.check()
+    with prefix.with_suffix('.stdout').open('wb') as stdout, prefix.with_suffix('.stderr').open('wb') as stderr:
+        proc = subprocess.Popen(cmd, env=env, stdout=stdout, stderr=stderr, start_new_session=True)
+        try:
+            while proc.poll() is None:
+                require(time.monotonic() < deadline, 'rig window timed out')
+                health.check()
+                time.sleep(0.1)
+            health.check()
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+    return proc.returncode, prefix.with_suffix('.stderr').read_text(errors='replace')
+
+
+def parity_tokens(stderr, samples, count, failure):
+    rows = re.findall(r'^\[vegajet\] sweep token IDs (\d+):((?: [0-9]+)*)$', stderr, re.MULTILINE)
+    require([int(idx) for idx, _ in rows] == list(range(samples)),
+            'missing timed token IDs (the production binary must support --sweep-token-ids)', failure)
+    ids = [[int(token) for token in line.split()] for _, line in rows]
+    require(count > 0 and all(len(row) == count for row in ids), 'timed token counts do not match exact IDs', failure)
+    require(all(row == ids[0] for row in ids), 'timed greedy token IDs diverged within one arm', failure)
+    return ids[0]
+
+
+def run_window(spec, output):
+    health = Health()
+    require(spec['tp'] <= len(health.cards), 'insufficient verified GPU ranks')
+    deadline = time.monotonic() + spec['timeout']
+    env = clean_env()
+    env.update(VJ_ALLOW_GPU='1', VEGAJET_SPEC_CASCADE='0', VEGAJET_MTP_K='0', VEGAJET_TREE_SPEC='0')
+    for key in ('VJ_GPU_DEVICES', 'VEGAJET_CARD_MASK', 'VEGAJET_CONFIG'):
+        env.pop(key, None)
+    results = []
+    reference = None
+    for idx, arm in enumerate(spec['arms']):
+        if idx and spec['timed']:
+            for _ in range(20):
+                require(time.monotonic() < deadline, 'rig window timed out during cooldown')
+                health.check()
+                time.sleep(1)
+        cmd = [arm['bin'], 'run', '--universal', '--raw', '--model', spec['model'], '--tp', str(spec['tp']),
+               '--prompt', spec['prompt'], '-n', str(spec['tokens']), '--hsaco-dir', arm['hsaco']]
+        samples = 4 if spec['timed'] else 1
+        rc, stderr = monitored(cmd + ['--sweep', str(samples), '--sweep-token-ids'], env,
+                               output / f'{idx}-sweep', health, deadline)
+        status = PARITY_FAIL if arm['name'] == 'candidate' else ENV_BLOCKER
+        require(rc == 0, f'{arm["name"]} production sweep exited {rc}; see run logs', status)
+        try:
+            ms, count = parse_sweep(stderr, repetitions=samples - 1)
+        except ValueError as exc:
+            raise Reject(status, f'{arm["name"]}: {exc}') from exc
+        tokens = parity_tokens(stderr, samples, count, status)
+        if reference is None:
+            reference = tokens
+        require(tokens == reference, f'{arm["name"]} timed token IDs differ from baseline', status)
+        results.append(ms if spec['timed'] else None)
+    return results
+
+
+def worker_main(config: Path):
+    result = {}
+    try:
+        result['metrics'] = run_window(json.loads(config.read_text()), config.parent)
+        result['status'] = 0
+    except (Reject, ValueError, KeyError, OSError, KeyboardInterrupt) as exc:
+        result.update(status=exc.status if isinstance(exc, Reject) else ENV_BLOCKER,
+                      reason=str(exc) or 'rig window interrupted')
+    (config.parent / 'result.json').write_text(json.dumps(result))
+    return result['status']
+
+
+def build_signature(cache):
+    paths = {'CMAKE_CXX_COMPILER', 'CMAKE_C_COMPILER', 'CMAKE_TOOLCHAIN_FILE', 'VEGAJET_ROCM_PATH',
+             'VEGAJET_HIPCC', 'VEGAJET_OFFLOAD_BUNDLER', 'VEGAJET_LLVM_OBJDUMP'}
+    ignored = {'VEGAJET_HSACO_DIR', 'VEGAJET_GIT_COMMIT', 'VEGAJET_PYTHON3', 'VEGAJET_CCACHE',
+               'VEGAJET_ENABLE_PACKAGING', 'VEGAJET_REMOTE_WERROR'}
+    return {key: str(Path(value).resolve()) if key in paths and value else value for key, value in cache.items()
+            if key in paths or key == 'CMAKE_BUILD_TYPE' or re.match(r'CMAKE_.*_FLAGS(?:_|$)', key)
+            or key.startswith('VEGAJET_') and key not in ignored and not key.endswith('-STRINGS')}
+
+
+def evaluate(ctx, timed=True):
+    args, root = ctx.args, ctx.root
+    require(args.baseline_build and args.model and args.prompt,
+            'rig/parity requires --baseline-build, --model and --prompt')
+    require(1 <= args.tp <= 8 and 2 <= args.tokens <= 4096 and args.rig_timeout > 0,
+            'invalid TP, token count or rig timeout')
+    model = under(root, args.model)
+    require(model.is_file(), f'model file is missing: {model}')
+    candidate = under(root, args.isa_build)
+    baseline = under(root, args.baseline_build)
+    require(candidate != baseline, 'baseline and candidate must use distinct builds')
+    if args.baseline_repo is not None:
+        base_root = under(root, args.baseline_repo)
+    else:
+        base_cache = read_cache(baseline)
+        base_root = Path(base_cache.get('CMAKE_HOME_DIRECTORY', '')).resolve()
+    require(base_root != root and git(base_root, 'rev-parse', 'HEAD') == ctx.fields['parent_sha']
+            and not git(base_root, 'status', '--porcelain', '--untracked-files=normal'),
+            'baseline source must be a separate clean checkout at --parent-sha')
+    arms = []
+    previous = None
+    for name, checkout, build in [('base', base_root, baseline), ('candidate', root, candidate)]:
+        cache = configured(checkout, build, cpu=False, configure=args.configure and (name == 'candidate' or args.baseline_repo is not None))
+        signature = build_signature(cache)
+        if previous is not None:
+            mismatches = sorted(key for key in previous.keys() | signature.keys()
+                                if previous.get(key) != signature.get(key))
+            require(not mismatches, 'baseline and candidate build settings differ: ' + ', '.join(mismatches))
+        previous = signature
+        ninja(checkout, build, args.jobs, 'vegajet')
+        binary = build / 'vegajet'
+        hsaco = under(build, cache.get('VEGAJET_HSACO_DIR', 'hsaco'))
+        require(binary.is_file() and hsaco.is_dir(), f'{name} production artifacts are missing')
+        help_out = subprocess.run([str(binary), 'run', '--universal', '--help'], cwd=checkout,
+                                  env=clean_env(), capture_output=True, text=True, check=False)
+        require(help_out.returncode == 0 and '--sweep-token-ids' in help_out.stdout,
+                f'{name} binary lacks exact timed token IDs; build from the revision with the sweep reporting support')
+        arms.append(dict(name=name, bin=str(binary), hsaco=str(hsaco)))
+    if timed:
+        arms.append(dict(arms[0], name='base-after'))
+    require(arms[0]['hsaco'] != arms[1]['hsaco'], 'baseline and candidate must not share HSACO artifacts')
+    health = Health()
+    require(args.tp <= len(health.cards), 'insufficient verified GPU ranks')
+    runs = under(root, args.state_dir).parent / 'runs'
+    runs.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix='rig-', dir=runs))
+    config = output / 'config.json'
+    config.write_text(json.dumps(dict(arms=arms, tp=args.tp, tokens=args.tokens, prompt=args.prompt,
+                                      model=str(model), timeout=args.rig_timeout, timed=timed)))
+    print(f'Rig artifacts: {output}', flush=True)
+    command = queue_command(ROOT, args.rig_timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
+                                                    '--_rig-window', str(config)])
+    proc = subprocess.run(command, cwd=root, env=dict(clean_env(), RIG_N_CARDS=str(len(health.cards)),
+                                                       RIG_RESULTS=str(runs)), check=False)
+    result_path = output / 'result.json'
+    require(result_path.is_file(), f'rig queue/supervisor did not complete (rc={proc.returncode})')
+    result = json.loads(result_path.read_text())
+    if result['status'] == PARITY_FAIL:
+        ctx.fields['parity_ok'] = 0
+    require(result['status'] == 0, result.get('reason', 'rig failure'), result['status'])
+    require(proc.returncode == 0, f'rig supervisor exited {proc.returncode}')
+    ctx.fields['parity_ok'] = 1
+    if timed:
+        before, candidate_ms, after = result['metrics']
+        ctx.fields['metric_ms'] = candidate_ms
+        print(f'base/candidate/base: {before:.4f} / {candidate_ms:.4f} / {after:.4f} ms/emitted token')
+        require(compare_arms(before, candidate_ms, after), 'candidate did not beat both baselines by >1.0%', NO_SPEEDUP)

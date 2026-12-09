@@ -1,0 +1,5 @@
+# Pre-existing CPU CTest failures at ce5d13dc7bd47d8a864f674099a8076c3745cb01
+test_cli_reference
+test_interp_dense_qwen3
+test_interp_qwen4exp_e2e
+test_universal_e2e

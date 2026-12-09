@@ -8,7 +8,7 @@ CORS for an exact allow-list, and gives the Advisor pane its table; the Windows 
 branch `p/vj216`, §2.7); the VJ-214 signed catalog, download jobs and `goal`/`kv_bits` sliders are still open.
 **Scope:** VJ-215, VJ-216, VJ-222. VJ-203 (reference eval runs) is owned elsewhere and is not covered.
 **Inputs:** `docs/specs/UI_AND_WINDOWS.md`, `docs/specs/DOCKING_SDK.md`,
-`docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/masterplan/03_ROADMAP_v3_SPRINT.md`,
+`docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md`,
 `backlog/ISSUES_v3_SPRINT.csv`, and the current server in `core/server.cpp` / `core/server.hpp`.
 
 ---
