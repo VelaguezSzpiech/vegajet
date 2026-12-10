@@ -18,9 +18,9 @@ class ReviewLoop(unittest.TestCase):
     git = fixture.Harness.git
     assert_clean = fixture.Harness.assert_clean
 
-    def loop(self, worker, *extra):
+    def loop(self, worker, *extra, iterations=1):
         return subprocess.run([sys.executable, str(TOOLS / 'vj_loop.py'), '--repo', str(self.repo),
-            '--task', str(self.spec), '--tier', '2', '--max-iters', '1',
+            '--task', str(self.spec), '--tier', '2', '--max-iters', str(iterations),
             '--build-root', str(self.local / 'builds'), '--worker-cmd', worker, *extra],
             cwd=self.repo, capture_output=True, text=True, timeout=30)
 
@@ -33,7 +33,8 @@ class ReviewLoop(unittest.TestCase):
     def test_review_receives_exact_diff_and_bootstrap_archives_without_promoting(self):
         review = ('test -s "$VJ_TASK_FILE" && grep -q "^+candidate$" "$VJ_DIFF_FILE" && '
                   f'cp "$VJ_DIFF_FILE" {self.local / "reviewed.diff"} && cmp -s "$VJ_DIFF_FILE" -')
-        run = self.loop('printf "candidate\\n" > payload.txt', '--review-cmd', review, '--no-promote')
+        run = self.loop('printf "candidate\\n" > payload.txt', '--review-cmd', review, '--no-promote',
+                        iterations=3)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.head)
         paths = list((self.repo / 'runs').rglob('*.diff'))
@@ -41,6 +42,7 @@ class ReviewLoop(unittest.TestCase):
         self.assertIn('+candidate\n', paths[0].read_text())
         self.assertEqual(paths[0].read_bytes(), (self.local / 'reviewed.diff').read_bytes())
         self.assertIn(str(paths[0]), run.stdout)
+        self.assertEqual(run.stdout.count('archived candidate diff'), 1)  # stops after the archived pass
         self.assert_clean()
 
     def test_archive_only_cannot_promote(self):

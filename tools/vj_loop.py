@@ -318,7 +318,8 @@ def main():
                         print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
                         return NO_SPEEDUP
                     last = attempt(args, task, root, state, Path(builds), Path(worktrees) / 'candidate')
-                    if last == ENV_BLOCKER:
+                    # An archived pass leaves the parent unchanged; retrying would redo the same work.
+                    if last == ENV_BLOCKER or (last == PASS and args.no_promote):
                         return last
                 if plateau(state, task.id):
                     print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
