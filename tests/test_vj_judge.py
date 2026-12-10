@@ -83,6 +83,9 @@ class JudgeTest(unittest.TestCase):
                 self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=ccache', run.call_args.args[0])
         with patch('vj_judge.shutil.which', return_value=None):
             self.assertEqual(vj_judge.ccache_env({'DEV_BULK': '/bulk'}), {'DEV_BULK': '/bulk'})
+        with patch.dict('os.environ', {}, clear=False):
+            os.environ.pop('PYTHONDONTWRITEBYTECODE', None)
+            self.assertEqual(vj_judge.clean_env()['PYTHONDONTWRITEBYTECODE'], '1')
         with tempfile.TemporaryDirectory() as tmp:
             xfail = Path(tmp) / 'x.txt'
             xfail.write_text('')

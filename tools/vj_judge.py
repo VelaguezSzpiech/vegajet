@@ -131,6 +131,9 @@ def ccache_env(env):
 
 def clean_env():
     env = ccache_env(os.environ.copy())
+    # Gate children (CTest Python cases, tool unittests) must not write __pycache__ into the candidate: the
+    # post-review cleanliness check counts ignored files too.
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
     rocm = rocm_path()
     if rocm:
         # Forward one toolchain to every CMake (re)configure, build and child judge.
