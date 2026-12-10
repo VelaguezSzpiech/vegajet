@@ -2,13 +2,13 @@
 
 - [Theory](THEORY.md): calibrated ceilings and measured hardware floors.
 - [Dead-end seed](DEAD_ENDS_SEED.md): archived evidence, available without local runs.
-- [Local optimization loop](LOOP.md): task specs, worktree execution, and the raw API worker.
+- [Local optimization loop](LOOP.md): `tools/vj_loop.py`, the single entry point for spec selection, workers, review, knob sweeps and judging.
 - The judge writes `state/vj_opt.db` and regenerates the local `EXPERIMENT_LEDGER.tsv` (40 newest results) and `DEAD_ENDS.md` (seed plus 12 measured rejections). SQLite is the full history. These outputs and `runs/` are not tracked.
 
 ## Grade a change
 
 ```sh
-tools/vj_judge.py --tier 0 --isa-build "$GPU_BUILD"
+tools/vj_judge.py --tier 0   # --isa-build defaults to $VJ_ISA_BUILD, else $DEV_BULK/vj-universal/gpu-gate
 tools/vj_judge.py --tier 0 --isa-build "$GPU_BUILD" --parent-sha "$BASE_SHA" \
   --baseline-repo "$BASE_REPO" --baseline-build "$BASE_BUILD"
 tools/vj_judge.py --tier 1 --op gemv --isa-build "$GPU_BUILD"

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Select an eligible JSON spec using measured X-Ray fractions.
+"""Select the next eligible JSON spec (vj_loop calls this when --task is omitted).
 
---completed is an explicit operator assertion, not inferred from PASS rows.
+Ranking uses measured X-Ray fractions when --xray is given, otherwise spec order.
+--completed TASK_ID records an explicit operator attestation in state/vj_opt.db;
+completion is never inferred from PASS rows.
 Fractions use the largest single matching finding, never sums of overlapping ranks.
 The speedup is a hypothetical Amdahl bound, not a measured improvement.
 """
@@ -10,8 +12,9 @@ import json
 import math
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
-from vj_opt_store import plateau
+from vj_opt_store import attest, completed as attested, plateau
 from vj_pack_task import ROOT, load_task
 
 CHECKS = {
@@ -46,8 +49,9 @@ def read_xray(path):
 def select_next(spec_dir, root, report, completed, speedup, state_dir=None):
     if not math.isfinite(speedup) or speedup <= 1:
         raise ValueError('local speedup must be finite and greater than 1')
+    report = report or {'summary': {}, 'findings': []}
     wall = report.get('summary', {}).get('wall_step_ms')
-    if type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0:
+    if report['findings'] and (type(wall) not in (int, float) or not math.isfinite(wall) or wall <= 0):
         raise ValueError('X-Ray report requires measured wall_step_ms')
     findings = report.get('findings', [])
     candidates = []
@@ -82,23 +86,41 @@ def select_next(spec_dir, root, report, completed, speedup, state_dir=None):
     return sorted(candidates, key=lambda x: (x['fraction'] is None, -(x['fraction'] or 0), x['task_id']))[0] if candidates else None
 
 
+def spec_ids(spec_dir):
+    ids = set()
+    for path in Path(spec_dir).glob('*.json'):
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and 'id' in data:
+            ids.add(data['id'])
+    return ids
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command', choices=['next'], nargs='?', default='next')
-    p.add_argument('--spec-dir', type=Path, default=ROOT / 'docs/specs')
     p.add_argument('--repo', type=Path, default=ROOT)
-    p.add_argument('--xray', type=Path, required=True, help='xray_brief.md or X-Ray JSON report')
+    p.add_argument('--spec-dir', type=Path, help='task specs (default: REPO/docs/specs)')
+    p.add_argument('--xray', type=Path, help='xray_brief.md or X-Ray JSON report used for ranking')
     p.add_argument('--state-dir', type=Path, help='SQLite directory (default: REPO/state)')
     p.add_argument('--completed', action='append', default=[], metavar='TASK_ID',
-                   help='manually attest completion after independent validation; never inferred from PASS')
+                   help='record a human attestation after independent validation; never inferred from PASS')
     p.add_argument('--speedup', type=float, default=2.0, help='hypothetical local speedup')
     args = p.parse_args()
     try:
         root = args.repo.resolve()
-        result = select_next(args.spec_dir, root, read_xray(args.xray), set(args.completed), args.speedup,
-                             args.state_dir or root / 'state')
+        spec_dir = args.spec_dir or root / 'docs/specs'
+        state = args.state_dir or root / 'state'
+        unknown = set(args.completed) - spec_ids(spec_dir)
+        if unknown:
+            raise ValueError('unknown task id: ' + ', '.join(sorted(unknown)))
+        if args.completed:
+            head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            for task_id in args.completed:
+                attest(state, task_id, head)
+                print(f'attested {task_id} at {head}')
+        report = read_xray(args.xray) if args.xray else None
+        result = select_next(spec_dir, root, report, attested(state), args.speedup, state)
         print(json.dumps(result, indent=2))
-    except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
+    except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         p.exit(4, f'vj_orchestrate: {exc}\n')
 
 

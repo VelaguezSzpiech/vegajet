@@ -75,10 +75,9 @@ class DiscoveryTests(unittest.TestCase):
                             '--kb-dir', str(kb), '--invalidate', failed[-1]], check=True)
             self.assertEqual(pick()['task_id'], 'top')
 
-    def test_evidence_pack_and_world_roundtrip(self):
+    def test_evidence_pack_roundtrip(self):
         from vj_pack_task import load_task, task_markdown, judge_command
-        from vj_kb_retrieve import retrieve
-        from vj_world_model import add, next_hypothesis, record as record_hyp, tree
+        from vj_opt_store import retrieve
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             state = base / 'state'
@@ -107,11 +106,27 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertEqual(retrieve(state, ['HBM_BOUND']), [])
             self.assertNotIn('Measured coalescing', task_markdown(task, state, base / 'seed'))
-            add(state, 'h1', 'a', 'task', 'reduce traffic', 2)
-            self.assertEqual(next_hypothesis(state)['hyp_id'], 'h1')
-            record_hyp(state, 'h1', 'measured', -2.0)
-            self.assertIsNone(next_hypothesis(state))
-            self.assertEqual(tree(state)[0]['actual_delta_ms'], -2.0)
+
+    def test_completed_attestation_persists_and_needs_no_xray(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            specs, state = base / 'specs', base / 'state'
+            specs.mkdir()
+            common = {'objective': 'Improve', 'metric': 'ms', 'ceiling': 2,
+                      'allowed_files': ['core/vm_split_policy.cpp'], 'tier': 2}
+            (specs / 'a.json').write_text(json.dumps(dict(common, id='a')))
+            (specs / 'b.json').write_text(json.dumps(dict(common, id='b', requires=['a'])))
+            command = [sys.executable, str(ROOT / 'tools/vj_orchestrate.py'), '--spec-dir', str(specs),
+                       '--state-dir', str(state)]
+            self.assertEqual(json.loads(subprocess.check_output(command, text=True))['task_id'], 'a')
+            out = subprocess.check_output([*command, '--completed', 'a'], text=True)
+            self.assertIn('attested a at ', out)
+            self.assertEqual(store.completed(state), {'a'})
+            # The attestation is durable: a later call without --completed skips 'a' and unlocks 'b'.
+            self.assertEqual(json.loads(subprocess.check_output(command, text=True))['task_id'], 'b')
+            bad = subprocess.run([*command, '--completed', 'nope'], capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 4)
+            self.assertIn('unknown task id', bad.stderr)
 
 
 if __name__ == '__main__':

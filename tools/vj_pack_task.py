@@ -14,8 +14,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from vj_kb_retrieve import retrieve
-from vj_opt_store import TAGS, history
+from vj_opt_store import TAGS, history, retrieve
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = frozenset({

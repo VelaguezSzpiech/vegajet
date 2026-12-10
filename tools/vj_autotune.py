@@ -128,8 +128,9 @@ def tune(args):
     if bounded_run(['git', 'ls-files', '--error-unmatch', '--', source], root, deadline, capture=True)[0] or \
        bounded_run(['git', 'diff', '--quiet', 'HEAD', '--', source], root, deadline, capture=True)[0]:
         raise ValueError('the tracked knob module must start clean')
-    run_dir = root / 'runs'
-    run_dir.mkdir(exist_ok=True)
+    # vj_loop keeps sweep artifacts outside the candidate worktree.
+    run_dir = Path(getattr(args, 'runs_dir', None) or root / 'runs').resolve()
+    run_dir.mkdir(parents=True, exist_ok=True)
     with (run_dir / 'autotune.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         artifact = Path(tempfile.mkdtemp(prefix='autotune-', dir=run_dir))

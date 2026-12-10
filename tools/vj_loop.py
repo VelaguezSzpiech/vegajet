@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run a trusted local worker command in detached VegaJet worktrees and keep only judged diffs."""
+"""Single entry point of the optimization loop; keeps only judged diffs.
+
+spec selection (vj_orchestrate, when --task is omitted) -> TASK.md (vj_pack_task + measured
+wins from vj_opt_store) -> detached worktree + --worker-cmd -> optional Tier 1 knob sweep
+(vj_autotune) -> vj_judge (gates, optional --review-cmd, SQLite ledger) -> promote or archive.
+"""
 
 from __future__ import annotations
 
@@ -15,8 +20,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from vj_judge import BUILD_ISA_FAIL, ENV_BLOCKER, NO_SPEEDUP, PASS, clean_env
-from vj_opt_store import plateau, record
+from vj_autotune import parse_knob, tune
+from vj_judge import (BUILD_ISA_FAIL, ENV_BLOCKER, GPU_OPERATORS, NO_SPEEDUP, PASS, Reject, clean_env,
+                      configured, jobs_default, ninja)
+from vj_opt_store import completed, plateau, record
+from vj_orchestrate import read_xray, select_next
 from vj_pack_task import ROOT, check_file, judge_command, load_task, task_markdown
 
 
@@ -127,6 +135,41 @@ def log_rejection(args, task, root, parent, state, status, reason):
     return status
 
 
+def autotune_target(args, task):
+    """Validate the optional Tier 1 sweep: a GPU operator bench and one allowed HIP module."""
+    if not args.autotune_knob:
+        return None
+    op = next((arg.split('=', 1)[1] for arg in task.judge_args if arg.startswith('--op=')), None)
+    if op not in GPU_OPERATORS:
+        raise ValueError('--autotune-knob requires a task judge.op naming a GPU operator: ' + ', '.join(sorted(GPU_OPERATORS)))
+    modules = [p for p in task.allowed if p.startswith('ops/kernels/') and p.endswith(('.hip', '.hiph'))]
+    source = args.autotune_source or (modules[0] if len(modules) == 1 else None)
+    if source not in modules:
+        raise ValueError('--autotune-source must name one allowed ops/kernels HIP module')
+    return op, source
+
+
+def autotune_step(args, task, root, parent, state, worktree, builds, target):
+    """Warm the candidate's GPU build, then run the bounded knob sweep in the worktree."""
+    op, source = target
+    build = builds / 'gpu'
+    try:
+        configured(worktree, build, cpu=False, configure=True)
+        ninja(worktree, build, jobs_default(), f'bench_op_{op}', 'vj_hsaco_gate', 'vj_isa_scan')
+    except Reject as exc:
+        return log_rejection(args, task, root, parent, state, exc.status, f'autotune warm-up: {exc}')
+    left = remaining(args.deadline)
+    sweep = argparse.Namespace(repo=worktree, source=source, isa_build=build, op=op, knob=args.autotune_knob,
+                               max_seconds=19.5 if left is None else min(19.5, left - 1),
+                               runs_dir=builds / 'autotune')
+    try:
+        rc = tune(sweep)
+    except (Reject, ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        return log_rejection(args, task, root, parent, state, ENV_BLOCKER, f'autotune: {exc}')
+    print('autotune: kept winning knobs' if rc == PASS else 'autotune: no >1% win; knobs unchanged')
+    return None
+
+
 def attempt(args, task, root, state, builds, worktree):
     expected = check_main(root)
     parent = expected[1]
@@ -148,6 +191,11 @@ def attempt(args, task, root, state, builds, worktree):
             raise
         if worker_rc:
             return log_rejection(args, task, root, parent, state, BUILD_ISA_FAIL, f'worker exited {worker_rc}')
+        if args.autotune:
+            blocked = autotune_step(args, task, root, parent, state, worktree, builds, args.autotune)
+            if blocked is not None:
+                return blocked
+            changes = check_scope(worktree, parent, task.allowed, task_bytes, git_link)
         (worktree / 'TASK.md').unlink()  # the local card can contain private paths
         candidate = parent
         if changes:
@@ -213,8 +261,10 @@ def attempt(args, task, root, state, builds, worktree):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--repo', type=Path, default=ROOT)
-    ap.add_argument('--task', type=Path, required=True)
-    ap.add_argument('--tier', type=int, choices=range(4), required=True)
+    ap.add_argument('--task', '--spec', dest='task', type=Path,
+                    help='JSON spec (default: next eligible docs/specs entry via vj_orchestrate)')
+    ap.add_argument('--xray', type=Path, help='xray_brief.md or JSON used to rank specs when --task is omitted')
+    ap.add_argument('--tier', type=int, choices=range(4), help='must match the spec (default: the spec tier)')
     ap.add_argument('--max-iters', type=int, required=True)
     ap.add_argument('--worker-cmd', required=True)
     ap.add_argument('--worker-id', default='local')
@@ -222,13 +272,27 @@ def main():
     ap.add_argument('--max-wall-min', type=float, help='shared wall-clock budget in minutes')
     ap.add_argument('--no-promote', action='store_true', help='archive a passing diff instead of promoting')
     ap.add_argument('--build-root', type=Path, help='parent directory for disposable Ninja build trees')
+    ap.add_argument('--autotune-knob', action='append', type=parse_knob, default=[], metavar='VJ_TUNE_NAME=A,B',
+                    help='after the worker, sweep this compile-time knob with the Tier 1 operator gate')
+    ap.add_argument('--autotune-source', help='allowed HIP module holding the knobs (default: the only one)')
     args = ap.parse_args()
     started = time.monotonic()
     state = None
     try:
         root = Path(git(args.repo, 'rev-parse', '--show-toplevel')).resolve()
         check_main(root)
+        state = root / 'state'
+        if args.task is None:
+            report = read_xray(args.xray) if args.xray else None
+            selected = select_next(root / 'docs/specs', root, report, completed(state), 2.0, state)
+            if selected is None:
+                raise ValueError('no eligible spec: all are attested complete, plateaued, or blocked by requires')
+            args.task = Path(selected['spec'])
+            print(f'selected spec {selected["task_id"]}' +
+                  (f' ({selected["tag"]}, {selected["fraction"]:.0%} of wall)' if selected['fraction'] else ''))
         task = load_task(args.task, root)
+        args.tier = task.tier if args.tier is None else args.tier
+        args.autotune = autotune_target(args, task)
         if args.max_wall_min is not None and (not math.isfinite(args.max_wall_min) or args.max_wall_min <= 0):
             raise ValueError('--max-wall-min must be positive and finite')
         args.deadline = started + args.max_wall_min * 60 if args.max_wall_min is not None else None
@@ -239,7 +303,6 @@ def main():
 
         if task.tier != args.tier or args.max_iters < 1:
             raise ValueError('--tier must match the spec and --max-iters must be positive')
-        state = root / 'state'
         state.mkdir(exist_ok=True)
         bulk = os.environ.get('DEV_BULK')
         build_root = args.build_root or (Path(bulk) / 'vj-opt-builds' if bulk else Path(tempfile.gettempdir()))

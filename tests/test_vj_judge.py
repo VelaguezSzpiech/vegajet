@@ -2,6 +2,7 @@
 """CPU-only tests for the evaluation plane; no GPU or external service."""
 
 import csv
+import os
 import json
 from contextlib import closing
 import sqlite3
@@ -34,6 +35,41 @@ class JudgeTest(unittest.TestCase):
                     lease_seconds(600)
         finally:
             DEADLINE.reset(token)
+
+    def test_isa_build_default_and_rocm_forwarding(self):
+        import vj_judge  # pyright: ignore[reportMissingImports]
+        with tempfile.TemporaryDirectory() as tmp:
+            bulk = Path(tmp).resolve()
+            gate = bulk / 'vj-universal/gpu-gate'
+            rocm = bulk / 'rocm'
+            with patch.dict('os.environ', {'DEV_BULK': str(bulk)}, clear=False):
+                for key in ('VJ_ISA_BUILD', 'VEGAJET_ROCM_PATH'):
+                    os.environ.pop(key, None)
+                self.assertEqual(vj_judge.default_isa_build(), Path('build-gpu'))
+                self.assertIsNone(vj_judge.rocm_path())
+                gate.mkdir(parents=True)
+                (gate / 'CMakeCache.txt').write_text(f'VEGAJET_ROCM_PATH:PATH={rocm}\n')
+                self.assertEqual(vj_judge.default_isa_build(), gate)
+                self.assertEqual(vj_judge.parser().parse_args(['--tier', '0']).isa_build, gate)
+                self.assertEqual(vj_judge.parser().parse_args(['--tier', '0', '--isa-build', 'x']).isa_build, Path('x'))
+                # The gate build's toolchain is forwarded to every child build and judge.
+                self.assertEqual(vj_judge.clean_env()['VEGAJET_ROCM_PATH'], str(rocm))
+                os.environ['VEGAJET_ROCM_PATH'] = str(bulk / 'explicit')
+                self.assertEqual(vj_judge.clean_env()['VEGAJET_ROCM_PATH'], str(bulk / 'explicit'))
+                # A build configured against another ROCm (e.g. the system default) is refused.
+                build = bulk / 'other'
+                build.mkdir()
+                (build / 'build.ninja').write_text('')
+                tool = bulk / 'tool'
+                tool.write_text('')
+                (build / 'CMakeCache.txt').write_text(
+                    f'CMAKE_HOME_DIRECTORY:INTERNAL={bulk}\nVEGAJET_CPU_ONLY:BOOL=OFF\nVEGAJET_ROCM_PATH:PATH={rocm}\n'
+                    f'VEGAJET_HIPCC:FILEPATH={tool}\nVEGAJET_LLVM_OBJDUMP:FILEPATH={tool}\n'
+                    f'VEGAJET_OFFLOAD_BUNDLER:FILEPATH={tool}\n')
+                with self.assertRaisesRegex(vj_judge.Reject, 'uses ROCm'):
+                    vj_judge.configured(bulk, build, cpu=False)
+                os.environ['VEGAJET_ROCM_PATH'] = str(rocm)
+                vj_judge.configured(bulk, build, cpu=False)
 
     def test_operator_worker_stops_on_in_window_health_violation(self):
         from vj_judge import ENV_BLOCKER, Reject

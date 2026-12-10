@@ -112,6 +112,48 @@ class ReviewLoop(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assert_clean()
 
+    def test_loop_selects_next_spec_and_honours_attestation(self):
+        specs = self.repo / 'docs/specs'
+        specs.mkdir(parents=True)
+        (specs / 'fixture.json').write_text(self.spec.read_text())
+        self.git('add', 'docs')
+        self.git('commit', '-qm', 'queue')
+        command = [sys.executable, str(TOOLS / 'vj_loop.py'), '--repo', str(self.repo), '--max-iters', '1',
+                   '--build-root', str(self.local / 'builds'), '--worker-cmd', 'test "$VJ_TASK_ID" = fixture']
+        run = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('selected spec fixture', run.stdout)
+        subprocess.run([sys.executable, str(TOOLS / 'vj_orchestrate.py'), '--repo', str(self.repo),
+                        '--completed', 'fixture'], check=True, capture_output=True)
+        run = subprocess.run(command, cwd=self.repo, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+        self.assertIn('no eligible spec', run.stderr)
+        self.assert_clean()
+
+    def test_autotune_requires_a_gpu_operator_task(self):
+        run = self.loop('true', '--autotune-knob', 'VJ_TUNE_A=1,2')
+        self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
+        self.assertIn('requires a task judge.op', run.stderr)
+        self.assert_clean()
+
+    def test_autotune_step_sweeps_inside_the_candidate_worktree(self):
+        import argparse
+        import vj_loop  # pyright: ignore[reportMissingImports]
+        task = argparse.Namespace(judge_args=('--op=gemv',), allowed=('ops/kernels/vj_x.hip', 'core/a.cpp'))
+        args = argparse.Namespace(autotune_knob=[('VJ_TUNE_A', (1, 2))], autotune_source=None, deadline=None)
+        target = vj_loop.autotune_target(args, task)
+        self.assertEqual(target, ('gemv', 'ops/kernels/vj_x.hip'))
+        builds, worktree = self.local / 'b', self.local / 'wt'
+        with patch.object(vj_loop, 'configured') as configured, patch.object(vj_loop, 'ninja') as ninja, \
+                patch.object(vj_loop, 'tune', return_value=3) as tune:
+            self.assertIsNone(vj_loop.autotune_step(args, task, self.repo, 'p', self.local, worktree, builds, target))
+        configured.assert_called_once_with(worktree, builds / 'gpu', cpu=False, configure=True)
+        self.assertIn('bench_op_gemv', ninja.call_args.args)
+        sweep = tune.call_args.args[0]
+        self.assertEqual((sweep.repo, sweep.isa_build, sweep.runs_dir, sweep.op, sweep.source),
+                         (worktree, builds / 'gpu', builds / 'autotune', 'gemv', 'ops/kernels/vj_x.hip'))
+        self.assertLess(sweep.max_seconds, 20)
+
 
 if __name__ == '__main__':
     unittest.main()

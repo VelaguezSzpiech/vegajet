@@ -90,8 +90,33 @@ def git(root, *args):
     return run(['git', *args], root, capture=True, failure=ENV_BLOCKER).rstrip('\n')
 
 
+def default_isa_build():
+    """Explicit VJ_ISA_BUILD, else the shared warm gate build under DEV_BULK, else ./build-gpu."""
+    if os.environ.get('VJ_ISA_BUILD'):
+        return Path(os.environ['VJ_ISA_BUILD'])
+    bulk = os.environ.get('DEV_BULK')
+    gate = Path(bulk) / 'vj-universal' / 'gpu-gate' if bulk else None
+    return gate if gate is not None and (gate / 'CMakeCache.txt').is_file() else Path('build-gpu')
+
+
+def rocm_path():
+    """The qualified toolchain: VEGAJET_ROCM_PATH, else the one the default gate build was configured with."""
+    if os.environ.get('VEGAJET_ROCM_PATH'):
+        return os.environ['VEGAJET_ROCM_PATH']
+    cache = default_isa_build() / 'CMakeCache.txt'
+    if cache.is_file():
+        for line in cache.read_text(errors='replace').splitlines():
+            if line.startswith('VEGAJET_ROCM_PATH:'):
+                return line.split('=', 1)[1] or None
+    return None
+
+
 def clean_env():
     env = os.environ.copy()
+    rocm = rocm_path()
+    if rocm:
+        # Forward one toolchain to every CMake (re)configure, build and child judge.
+        env['VEGAJET_ROCM_PATH'] = rocm
     for key in ('VJ_ALLOW_GPU', 'VJ_ALLOW_SPILLS', 'VJ_TEST_GPU', 'VJ_XRAY_JSON',
                 'VJ_VERIFY_SUBPROF', 'VJ_VM_SUBPROF', 'VJ_VM_OP_PROFILE', 'VJ_VM_PROFILE',
                 'VJ_ATTACH_PROFILE', 'VJ_VM_SYNC', 'VJ_VM_TRACE', 'VJ_TOPK_DUMP',
@@ -131,13 +156,15 @@ def read_cache(build):
 
 
 def configured(root, build, *, cpu, configure=False):
+    rocm = None if cpu else rocm_path()
     if not (build / 'CMakeCache.txt').is_file() and configure:
-        require(cpu or os.environ.get('VEGAJET_ROCM_PATH'),
+        # CMake would otherwise silently fall back to the system ROCm default.
+        require(cpu or (rocm and (Path(rocm) / 'bin/hipcc').is_file()),
                 'set VEGAJET_ROCM_PATH to the qualified TheRock toolchain before configuring GPU builds')
         cmd = ['cmake', '-S', str(root), '-B', str(build), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
                '-DVEGAJET_CPU_ONLY=' + ('ON' if cpu else 'OFF')]
         if not cpu:
-            cmd += ['-DVEGAJET_ROCM_PATH=' + os.environ['VEGAJET_ROCM_PATH']]
+            cmd += ['-DVEGAJET_ROCM_PATH=' + rocm]
         run(cmd, root, env=clean_env(), failure=ENV_BLOCKER)
     cache = read_cache(build)
     require(Path(cache.get('CMAKE_HOME_DIRECTORY', '')).resolve() == root,
@@ -147,6 +174,8 @@ def configured(root, build, *, cpu, configure=False):
     if not cpu:
         for key in ('VEGAJET_HIPCC', 'VEGAJET_LLVM_OBJDUMP', 'VEGAJET_OFFLOAD_BUNDLER'):
             require(Path(cache.get(key, '/')).is_file(), f'{build}: {key} is missing')
+        require(not rocm or Path(cache.get('VEGAJET_ROCM_PATH', '/')).resolve() == Path(rocm).resolve(),
+                f'{build} uses ROCm {cache.get("VEGAJET_ROCM_PATH")!r}, not VEGAJET_ROCM_PATH={rocm!r}')
     return cache
 
 
@@ -558,7 +587,8 @@ def parser():
     ap.add_argument('--task-id', default='manual')
     ap.add_argument('--jobs', type=int, default=jobs_default())
     ap.add_argument('--cpu-build', type=Path, default=Path('build-cpu'))
-    ap.add_argument('--isa-build', type=Path, default=Path(os.environ.get('VJ_ISA_BUILD', 'build-gpu')))
+    ap.add_argument('--isa-build', type=Path, default=default_isa_build(),
+                    help='GPU Ninja build (default: $VJ_ISA_BUILD, else $DEV_BULK/vj-universal/gpu-gate when configured)')
     ap.add_argument('--configure', action='store_true', help='initialize a missing Ninja build')
     ap.add_argument('--promotion', action='store_true', help='require prerequisites for promotion of a changed candidate')
     ap.add_argument('--op', type=Path, help='GPU operator short name or legacy tests/bench_op_*.cpp path')

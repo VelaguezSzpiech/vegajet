@@ -42,17 +42,31 @@ def migrate(db):
         run_id TEXT NOT NULL, tag TEXT NOT NULL, baseline_ms REAL NOT NULL,
         architecture TEXT NOT NULL, pattern TEXT NOT NULL,
         PRIMARY KEY(run_id, tag), FOREIGN KEY(run_id) REFERENCES runs(run_id))''')
+    db.execute('''CREATE TABLE IF NOT EXISTS completions (
+        task_id TEXT PRIMARY KEY NOT NULL, timestamp TEXT NOT NULL, head_sha TEXT NOT NULL)''')
+
+
+def readonly(state_dir):
+    path = (Path(state_dir) / 'vj_opt.db').resolve()
+    if not path.is_file():
+        return None
+    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30)
+    db.row_factory = sqlite3.Row
+    return closing(db)
+
+
+def tables(db):
+    return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
 def history(state_dir: Path, task_id: str, *, failures_only=False, limit=5):
-    path = (state_dir / 'vj_opt.db').resolve()
-    if not path.is_file():
+    handle = readonly(state_dir)
+    if handle is None:
         return []
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30)) as db:
-        db.row_factory = sqlite3.Row
+    with handle as db:
         cols = {r[1] for r in db.execute('PRAGMA table_info(runs)')}
         if not cols:
-            return []  # The hypothesis store can initialize the database first.
+            return []  # Attestation can initialize the database first.
         where = 'WHERE task_id = ?' + (' AND valid = 1' if 'valid' in cols else '')
         where += " AND status != 'PASS'" if failures_only else ''
         return list(db.execute('SELECT * FROM runs ' + where + RECENT, (task_id, limit)))
@@ -61,6 +75,54 @@ def history(state_dir: Path, task_id: str, *, failures_only=False, limit=5):
 def plateau(state_dir, task_id):
     rows = history(state_dir, task_id, limit=PLATEAU)
     return len(rows) == PLATEAU and all(row['status'] != 'PASS' for row in rows)
+
+
+def retrieve(state_dir, tags, limit=3):
+    """Top explicitly evidenced, parity-checked gfx906 wins for the given stall tags."""
+    tags = sorted(set(tags))
+    if set(tags) - TAGS:
+        raise ValueError('unknown stall tag')
+    handle = readonly(state_dir) if tags else None
+    if handle is None:
+        return []
+    with handle as db:
+        if 'evidence' not in tables(db) or 'valid' not in {r[1] for r in db.execute('PRAGMA table_info(runs)')}:
+            return []
+        rows = db.execute('''SELECT r.run_id,r.task_id,r.candidate_sha,r.metric_ms,e.baseline_ms,
+            e.tag,e.pattern,(e.baseline_ms-r.metric_ms)/e.baseline_ms AS score
+            FROM runs r JOIN evidence e ON e.run_id=r.run_id
+            WHERE r.valid=1 AND r.status='PASS' AND r.parity_ok=1 AND r.metric_ms>0
+            AND e.baseline_ms>r.metric_ms AND e.architecture='gfx906'
+            AND e.tag IN (''' + ','.join('?' for _ in tags) + ''')
+            ORDER BY score DESC,r.run_id,e.tag''', tags)
+        wins, seen = [], set()
+        for row in rows:
+            if row['run_id'] not in seen:
+                wins.append(dict(row))
+                seen.add(row['run_id'])
+                if len(wins) == limit:
+                    break
+        return wins
+
+
+def completed(state_dir):
+    """Task ids a human attested as independently verified (never inferred from PASS rows)."""
+    handle = readonly(state_dir)
+    if handle is None:
+        return set()
+    with handle as db:
+        if 'completions' not in tables(db):
+            return set()
+        return {row[0] for row in db.execute('SELECT task_id FROM completions')}
+
+
+def attest(state_dir: Path, task_id: str, head_sha: str):
+    Path(state_dir).mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(Path(state_dir) / 'vj_opt.db', timeout=30)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        migrate(db)
+        db.execute('INSERT OR REPLACE INTO completions VALUES (?,?,?)',
+                   (task_id, datetime.now(timezone.utc).isoformat(timespec='seconds'), head_sha))
 
 
 @contextmanager
