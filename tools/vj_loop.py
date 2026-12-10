@@ -2,8 +2,9 @@
 """Single entry point of the optimization loop; keeps only judged diffs.
 
 spec selection (vj_orchestrate, when --task is omitted) -> TASK.md (vj_pack_task + measured
-wins from vj_opt_store) -> detached worktree + --worker-cmd -> optional Tier 1 knob sweep
-(vj_autotune) -> vj_judge (gates, optional --review-cmd, SQLite ledger) -> promote or archive.
+wins from vj_opt_store) -> detached worktree + time-limited --worker-cmd -> optional Tier 1 knob
+sweep (vj_autotune) -> fast gates (Tier 0 on kernel edits, Tier 1 op vs. the parent, Tier 2a
+targeted CTest) -> for winners only: vj_judge full gates, --review-cmd, Tier 3 -> promote or archive.
 """
 
 from __future__ import annotations
@@ -12,12 +13,15 @@ import argparse
 import fcntl
 import math
 import os
+import re
+import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from vj_autotune import parse_knob, tune
@@ -126,6 +130,64 @@ def run_worker(command, worktree, task, worker_id, deadline=None):
     return bounded(['/bin/sh', '-c', command], cwd=worktree, env=env, deadline=deadline)
 
 
+RUN_ID = re.compile(r'\btier=\d run_id=([0-9a-f]{32})\b')
+
+
+def fast_judge(args, task, root, state, worktree, builds, parent, *flags):
+    """One fast-stage judge call, ledgered as TASK:fast so it cannot mask or reset the task's plateau."""
+    cmd = [sys.executable, str(ROOT / 'tools/vj_judge.py'), *flags, '--repo', str(worktree), '--parent-sha', parent,
+           '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'), '--worker-id', args.worker_id,
+           '--task-id', f'{task.id}:fast', '--configure', '--isa-build', str(builds / 'gpu'),
+           '--cpu-build', str(builds / 'cpu')]
+    if args.deadline is not None:
+        cmd += ['--wall-deadline', str(args.deadline)]
+    proc = subprocess.run(cmd, cwd=worktree, env=clean_env(), capture_output=True, text=True)
+    print(proc.stdout, end='')
+    print(proc.stderr, end='', file=sys.stderr)
+    match = RUN_ID.findall(proc.stdout + proc.stderr)
+    row = None
+    if match:
+        with closing(sqlite3.connect(state / 'vj_opt.db', timeout=30)) as db:
+            row = db.execute('SELECT metric_ms, failure_reason FROM runs WHERE run_id=?', (match[-1],)).fetchone()
+    metric = row[0] if row and isinstance(row[0], float) and math.isfinite(row[0]) and row[0] > 0 else None
+    return proc.returncode, metric, (row[1] if row else '') or f'judge exited {proc.returncode}'
+
+
+def gpu_op_flags(task):
+    op = next((arg.split('=', 1)[1] for arg in task.judge_args if arg.startswith('--op=')), None)
+    if op not in GPU_OPERATORS:
+        return None
+    return ['--tier', '1', *(arg for arg in task.judge_args if arg.startswith(('--op=', '--op-arg=', '--op-gpu')))]
+
+
+def fast_gates(args, task, root, state, worktree, builds, parent, changes, base_ms):
+    """Cheap gates first; returns a logged rejection status, or None when the candidate earns full gating."""
+    stages = []
+    if any(path.startswith('ops/kernels/') for path in changes):
+        stages.append(('Tier 0', ['--tier', '0', '--fast']))
+    op = gpu_op_flags(task)
+    if op:
+        stages.append(('Tier 1', op))
+    if task.test_regex:
+        stages.append(('Tier 2a', ['--tier', '2', '--test-regex', task.test_regex]))
+    candidate_ms = None
+    for name, flags in stages:
+        rc, metric, reason = fast_judge(args, task, root, state, worktree, builds, parent, *flags)
+        if rc != PASS:
+            if not 1 <= rc <= ENV_BLOCKER:
+                raise ValueError(f'judge returned unexpected code {rc}')
+            return log_rejection(args, task, root, parent, state, rc, f'fast {name}: {reason}')
+        if name == 'Tier 1':
+            candidate_ms = metric
+    if op and base_ms is not None and candidate_ms is not None and not candidate_ms < 0.99 * base_ms:
+        return log_rejection(args, task, root, parent, state, NO_SPEEDUP,
+                             f'fast Tier 1: {candidate_ms:.4f} ms vs parent {base_ms:.4f} ms is not >1.0% faster')
+    if stages:
+        print('fast gates passed' + (f' (Tier 1 {base_ms:.4f} -> {candidate_ms:.4f} ms)'
+                                     if base_ms is not None and candidate_ms is not None else ''))
+    return None
+
+
 def log_rejection(args, task, root, parent, state, status, reason):
     model_id = next((arg.split('=', 1)[1] for arg in task.judge_args if arg.startswith('--model-id=')), '')
     run_id = record(state, root / 'docs/kb', ROOT / 'docs/kb/DEAD_ENDS_SEED.md', status=status,
@@ -180,9 +242,27 @@ def attempt(args, task, root, state, builds, worktree):
                 raise ValueError(f'not a tracked editable file: {path}')
             check_file(worktree, path)
         git_link = (worktree / '.git').read_bytes()
+        base_ms = args.parent_op_ms.get(parent, False)
+        if base_ms is False:
+            # Measure the parent once in the same build tree; the candidate must beat it by >1%.
+            base_ms = None
+            if gpu_op_flags(task):
+                rc, base_ms, reason = fast_judge(args, task, root, state, worktree, builds, parent, *gpu_op_flags(task))
+                if rc != PASS:
+                    print(f'parent Tier 1 unmeasured ({reason}); escalation uses the fast gates only', file=sys.stderr)
+            args.parent_op_ms[parent] = base_ms
         task_bytes = task_markdown(task, state, ROOT / 'docs/kb/DEAD_ENDS_SEED.md').encode()
         (worktree / 'TASK.md').write_bytes(task_bytes)
-        worker_rc = run_worker(args.worker_cmd, worktree, task, args.worker_id, args.deadline)
+        leash = time.monotonic() + args.worker_timeout_sec
+        try:
+            worker_rc = run_worker(args.worker_cmd, worktree, task, args.worker_id,
+                                   leash if args.deadline is None else min(leash, args.deadline))
+        except TimeoutError:
+            if args.deadline is not None and time.monotonic() >= args.deadline:
+                raise
+            check_main(root, expected)
+            return log_rejection(args, task, root, parent, state, BUILD_ISA_FAIL,
+                                 f'worker exceeded --worker-timeout-sec={args.worker_timeout_sec:g}')
         check_main(root, expected)
         try:
             changes = check_scope(worktree, parent, task.allowed, task_bytes, git_link)
@@ -208,6 +288,10 @@ def attempt(args, task, root, state, builds, worktree):
                 raise OutOfScope('staged changes do not match the reviewed candidate paths')
             git(worktree, '-c', 'commit.gpgSign=false', 'commit', '-qm', f'opt: {task.id}')
             candidate = git(worktree, 'rev-parse', 'HEAD')
+            # Review, the full suite and the rig are spent only on candidates that pass the fast gates.
+            rejected = fast_gates(args, task, root, state, worktree, builds, parent, changes, base_ms)
+            if rejected is not None:
+                return rejected
         cmd = judge_command(task)
         invocation = [sys.executable, str(ROOT / cmd[0]), *cmd[1:], '--repo', str(worktree),
                       '--parent-sha', parent, '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'),
@@ -271,6 +355,8 @@ def main():
     ap.add_argument('--max-iters', type=int, required=True)
     ap.add_argument('--worker-cmd', required=True)
     ap.add_argument('--worker-id', default='local')
+    ap.add_argument('--worker-timeout-sec', type=float, default=300,
+                    help='per-attempt worker limit; a slower worker is rejected and the loop moves on')
     ap.add_argument('--review-cmd', help='trusted shell reviewer; diff on stdin and VJ_DIFF_FILE')
     ap.add_argument('--max-wall-min', type=float, help='shared wall-clock budget in minutes')
     ap.add_argument('--no-promote', action='store_true', help='archive a passing diff instead of promoting')
@@ -306,6 +392,9 @@ def main():
 
         if task.tier != args.tier or args.max_iters < 1:
             raise ValueError('--tier must match the spec and --max-iters must be positive')
+        if not math.isfinite(args.worker_timeout_sec) or args.worker_timeout_sec <= 0:
+            raise ValueError('--worker-timeout-sec must be positive and finite')
+        args.parent_op_ms = {}
         state.mkdir(exist_ok=True)
         bulk = os.environ.get('DEV_BULK')
         build_root = args.build_root or (Path(bulk) / 'vj-opt-builds' if bulk else Path(tempfile.gettempdir()))
@@ -314,19 +403,29 @@ def main():
         last = ENV_BLOCKER
         with (state / 'vj_loop.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with tempfile.TemporaryDirectory(prefix='vj-loop-', dir=state) as worktrees, \
-                    tempfile.TemporaryDirectory(prefix='vj-opt-', dir=build_root) as builds:
+            # Stable paths (under the lock) give identical compiler command lines across runs, so the
+            # shared ccache hits; the trees are still wiped before and after every loop.
+            worktrees, builds = state / 'vj-loop', build_root / 'vj-loop'
+            for path in (worktrees, builds):
+                shutil.rmtree(path, ignore_errors=True)
+            git(root, 'worktree', 'prune')
+            worktrees.mkdir()
+            builds.mkdir()
+            try:
                 for _ in range(args.max_iters):
                     if plateau(state, task.id):
                         print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
                         return NO_SPEEDUP
-                    last = attempt(args, task, root, state, Path(builds), Path(worktrees) / 'candidate')
+                    last = attempt(args, task, root, state, builds, worktrees / 'candidate')
                     # An archived pass leaves the parent unchanged; retrying would redo the same work.
                     if last == ENV_BLOCKER or (last == PASS and args.no_promote):
                         return last
                 if plateau(state, task.id):
                     print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
                     return NO_SPEEDUP
+            finally:
+                shutil.rmtree(worktrees, ignore_errors=True)
+                shutil.rmtree(builds, ignore_errors=True)
         return last
     except OutOfScope:
         return BUILD_ISA_FAIL

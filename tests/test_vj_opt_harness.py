@@ -230,6 +230,11 @@ class Harness(unittest.TestCase):
                 self.assertTrue(2048 <= len(card.encode()) < 4096)
                 self.assertIn('VEGAJET_MTP_K=0', card)
                 self.assertIn('bit-exact', card)
+                self.assertIn('Do NOT run full `ctest`', card)
+                if path.name[:2] != '00':
+                    # Fast Tier 2a metadata stays out of the final gate and the worker's command line.
+                    self.assertTrue(task.test_regex and 'test_interp_hy4_tiny' in task.test_regex)
+                    self.assertNotIn('--test-regex', ' '.join(task.judge_args) + card)
 
 
 def load_tests(loader, suite, _pattern):

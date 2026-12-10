@@ -32,6 +32,7 @@
     "prompt": "Explain how a checksum detects a corrupted file.",
     "tp": 3,
     "tokens": 129,
-    "rig_timeout": 600
+    "rig_timeout": 600,
+    "test_regex": "^(test_vm_split_policy|test_vm_flags_hy4|test_vm_interp_hy4|test_offline_ref_hy4_tp3|test_interp_hy4_tiny)$"
   }
 }

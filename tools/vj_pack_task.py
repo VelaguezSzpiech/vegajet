@@ -26,7 +26,7 @@ PROTECTED = frozenset({
 PROTECTED_DIRS = ('tools/', 'tests/', 'cmake/', 'docs/kb/', 'release/', 'state/', 'runs/', 'models/qwen4exp/')
 JUDGE_KEYS = {'op': str, 'op_arg': list, 'op_gpu': bool, 'model': str, 'model_id': str,
               'prompt': str, 'tp': int, 'tokens': int, 'jobs': int, 'rig_timeout': int,
-              'baseline_build': str, 'model_env': str}
+              'baseline_build': str, 'model_env': str, 'test_regex': str}
 
 
 def editable(name):
@@ -76,6 +76,7 @@ class Task:
     requires: tuple[str, ...] = ()
     model_env: str | None = None
     archive_only: bool = False
+    test_regex: str | None = None  # Tier 2a CTest selection for the loop's fast stage
 
 
 def load_task(spec, root):
@@ -119,8 +120,16 @@ def load_task(spec, root):
     tags, requires = lines('stall_tags', 6), lines('requires', 20)
     if set(tags) - TAGS or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', x) for x in requires):
         raise ValueError('invalid stall tag or prerequisite id')
+    test_regex = judge.get('test_regex')
+    if test_regex is not None:
+        try:
+            re.compile(test_regex)
+        except (TypeError, re.error) as exc:
+            raise ValueError(f'invalid judge.test_regex: {exc}') from exc
     flags = []
     for key, value in sorted(judge.items()):
+        if key == 'test_regex':
+            continue  # used only by the loop's fast Tier 2a stage, never by the final gate
         if key == 'model_env':
             if os.environ.get(value):
                 flags.append('--model=' + os.environ[value])
@@ -140,7 +149,7 @@ def load_task(spec, root):
             flags.append(flag + '=' + str(value))
     return Task(task_id, one_line(objective, 360), one_line(metric, 72), ceiling, allowed,
                 tier, (root / brief).resolve() if brief else None, tuple(flags), layout, stop, tags, requires,
-                model_env, archive_only)
+                model_env, archive_only, test_regex)
 
 
 def judge_command(task):
@@ -188,7 +197,7 @@ def task_markdown(task, state_dir, seed):
 
 {allowed}
 
-Edit only the listed regular files. Leave tests, build rules, guardrails, repository metadata, and this task card unchanged. Do not add generated or ignored outputs to the worktree. Return edits for review rather than creating a commit or moving a ref. The controller discards any worktree with changes outside this exact list.
+Edit ONLY the listed regular files, then exit immediately. Do NOT run full `ctest`, full builds, or `tools/vj_judge.py`: the controller builds and gates once, under a short worker time limit. Leave tests, build rules, guardrails, metadata and this card unchanged; add no generated files; do not commit. Out-of-list changes discard the worktree.
 
 ## Bottleneck card
 
@@ -217,7 +226,7 @@ Evidence is newest first. A failed gate does not imply the bottleneck hypothesis
 {command}
 ```
 
-Run from the candidate worktree. The controller supplies its own build, baseline revision, and ledger paths when it invokes the same judge. The grader, not the worker's exit status or benchmark estimate, decides whether the candidate can advance. Stop rather than changing the workload, substituting a cached artifact, or suppressing a failed check.
+The controller runs this after you exit (fast gates first, review and full gates only for winners); do not run it yourself. The grader, not your exit status or estimate, decides whether the candidate advances. Never change the workload or suppress a failed check.
 '''
     budget = 4096 - len((head + tail).encode())
     if budget < 64:
@@ -225,9 +234,18 @@ Run from the candidate worktree. The controller supplies its own build, baseline
     if len(card.encode()) > budget:
         card = card.encode()[:budget - 25].decode('utf-8', errors='ignore').rstrip() + '\n[card excerpt truncated]'
     text = head + card + tail
+    notes = ['For a comparable result, keep rank count, prompt, emitted-token accounting, and input format the same.',
+             'An unavailable measurement is not a pass on the quantitative objective.',
+             'Prefer the smallest edit that addresses the stated bottleneck; unrelated cleanups dilute the evidence.',
+             'Derive every size, split and launch decision from tensor metadata and descriptors, not from model names.',
+             'If the objective cannot be met within the allowed files, make no edit and explain why in one line.',
+             'Keep numerical results bit-identical unless the objective explicitly allows a measured tolerance.']
     if len(text.encode()) < 2048:
-        text += ('\nFor a comparable result, keep rank count, prompt, emitted-token accounting, and input format '
-                 'the same. An unavailable measurement is not a pass on the quantitative objective.\n')
+        text += '\n'
+        for note in notes:
+            if len(text.encode()) >= 2048:
+                break
+            text += note + '\n'
     if not 2048 <= len(text.encode()) <= 4096:
         raise ValueError('task card falls outside 2–4 KiB')
     return text

@@ -34,6 +34,7 @@
     "prompt": "Explain how a checksum detects a corrupted file.",
     "tp": 3,
     "tokens": 129,
-    "rig_timeout": 600
+    "rig_timeout": 600,
+    "test_regex": "^(test_sub4|test_sub4_dot8|test_universal_sub4_tiers|test_interp_hy4_tiny)$"
   }
 }

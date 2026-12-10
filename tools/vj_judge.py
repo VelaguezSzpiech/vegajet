@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import statistics
@@ -111,8 +112,25 @@ def rocm_path():
     return None
 
 
+def ccache_env(env):
+    """Share one persistent compiler cache across disposable worktree builds (explicit settings win)."""
+    if not shutil.which('ccache'):
+        return env
+    bulk = env.get('DEV_BULK')
+    if bulk:
+        env.setdefault('CCACHE_DIR', str(Path(bulk) / 'vj-universal' / 'ccache'))
+        # Rewrite paths under the shared parent of checkouts and build trees to relative ones.
+        base = os.path.commonpath([str(ROOT.resolve().parent), str(Path(bulk).resolve())])
+        if base != os.sep:
+            env.setdefault('CCACHE_BASEDIR', base)
+    env.setdefault('CCACHE_MAXSIZE', '20G')
+    env.setdefault('CCACHE_NOHASHDIR', '1')
+    env.setdefault('CCACHE_COMPILERCHECK', 'content')
+    return env
+
+
 def clean_env():
-    env = os.environ.copy()
+    env = ccache_env(os.environ.copy())
     rocm = rocm_path()
     if rocm:
         # Forward one toolchain to every CMake (re)configure, build and child judge.
@@ -134,8 +152,10 @@ def jobs_default():
     return len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1
 
 
-def ctest_command(build, xfail, jobs):
+def ctest_command(build, xfail, jobs, regex=None):
     cmd = ['ctest', '--test-dir', str(build), '-j', str(jobs), '--no-tests=error', '--output-on-failure']
+    if regex:
+        cmd += ['--tests-regex', regex]
     names = [line for line in xfail.read_text(encoding='utf-8').splitlines()
              if line and not line.startswith('#')]
     # The file stores escaped literals, never regex programs. Anchor the union
@@ -163,6 +183,8 @@ def configured(root, build, *, cpu, configure=False):
                 'set VEGAJET_ROCM_PATH to the qualified TheRock toolchain before configuring GPU builds')
         cmd = ['cmake', '-S', str(root), '-B', str(build), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
                '-DVEGAJET_CPU_ONLY=' + ('ON' if cpu else 'OFF')]
+        if shutil.which('ccache'):
+            cmd += ['-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache']
         if not cpu:
             cmd += ['-DVEGAJET_ROCM_PATH=' + rocm]
         run(cmd, root, env=clean_env(), failure=ENV_BLOCKER)
@@ -358,7 +380,8 @@ def tier_isa(ctx):
     require((root / GATE_MANIFEST).is_file(), 'missing HSACO gate manifest')
     build = under(root, args.isa_build)
     cache = configured(root, build, cpu=False, configure=args.configure)
-    ninja(root, build, args.jobs, 'vegajet', 'vj_hsaco_gate', 'vj_isa_scan')
+    # --fast builds only the gate tools and the affected code objects, not the whole production binary.
+    ninja(root, build, args.jobs, *(() if args.fast else ('vegajet',)), 'vj_hsaco_gate', 'vj_isa_scan')
     baseline = None
     if (changes_build(ctx.changed) or GATE_MANIFEST in ctx.changed) and args.baseline_build is not None:
         from vj_judge_rig import build_signature
@@ -492,15 +515,34 @@ def tier_op(ctx):
         run(cmd, root, env=clean_env())
 
 
+def targeted_tests(root, build, regex):
+    """Ninja targets of the CTest cases selected by regex (Tier 2a builds nothing else)."""
+    listing = run(['ctest', '--test-dir', str(build), '-N', '--tests-regex', regex], root, capture=True,
+                  failure=PARITY_FAIL)
+    names = set(re.findall(r'^\s*Test\s+#\d+: (\S+)$', listing, re.MULTILINE))
+    require(names, f'--test-regex {regex!r} selects no CTest case', PARITY_FAIL)
+    targets = run(['ninja', '-C', str(build), '-t', 'targets', 'all'], root, capture=True)
+    known = {row.split(':', 1)[0] for row in targets.splitlines()}
+    return sorted(names & known)
+
+
 def tier_smoke(ctx, include_model=True):
     args, root = ctx.args, ctx.root
     build = under(root, args.cpu_build)
     initial = not (build / 'CMakeCache.txt').is_file()
     configured(root, build, cpu=True, configure=args.configure)
-    if args.configure or initial or any(Path(p).suffix in {'.c', '.cpp', '.cc', '.h', '.hpp', '.cmake'}
-                                        or p.endswith('CMakeLists.txt') for p in ctx.changed):
-        ninja(root, build, args.jobs)
+    native = any(Path(p).suffix in {'.c', '.cpp', '.cc', '.h', '.hpp', '.cmake'} or p.endswith('CMakeLists.txt')
+                 for p in ctx.changed)
     require((build / 'CTestTestfile.cmake').is_file(), f'no configured CTest suite at {build}')
+    if args.test_regex:
+        # Tier 2a: build and run only the selected cases (the tool unittests guard tools/, which workers cannot edit).
+        targets = targeted_tests(root, build, args.test_regex)
+        if targets and (args.configure or initial or native):
+            ninja(root, build, args.jobs, *targets)
+        run(ctest_command(build, root / XFAIL, args.jobs, args.test_regex), root, env=clean_env(), failure=PARITY_FAIL)
+        return
+    if args.configure or initial or native:
+        ninja(root, build, args.jobs)
     run(ctest_command(build, root / XFAIL, args.jobs), root, env=clean_env(), failure=PARITY_FAIL)
     for pattern in ('test_vj_judge.py', 'test_vj_xray.py', 'test_vj_opt_harness.py'):
         if (root / 'tests' / pattern).is_file():
@@ -590,6 +632,8 @@ def parser():
     ap.add_argument('--isa-build', type=Path, default=default_isa_build(),
                     help='GPU Ninja build (default: $VJ_ISA_BUILD, else $DEV_BULK/vj-universal/gpu-gate when configured)')
     ap.add_argument('--configure', action='store_true', help='initialize a missing Ninja build')
+    ap.add_argument('--fast', action='store_true', help='Tier 0: build only gate tools and affected code objects')
+    ap.add_argument('--test-regex', help='Tier 2a: build and run only the matching CTest cases')
     ap.add_argument('--promotion', action='store_true', help='require prerequisites for promotion of a changed candidate')
     ap.add_argument('--op', type=Path, help='GPU operator short name or legacy tests/bench_op_*.cpp path')
     ap.add_argument('--op-arg', action='append', default=[])

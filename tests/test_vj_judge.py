@@ -71,6 +71,24 @@ class JudgeTest(unittest.TestCase):
                 os.environ['VEGAJET_ROCM_PATH'] = str(rocm)
                 vj_judge.configured(bulk, build, cpu=False)
 
+    def test_ccache_is_shared_and_tier2a_selects_tests(self):
+        import vj_judge  # pyright: ignore[reportMissingImports]
+        with patch('vj_judge.shutil.which', return_value='/usr/bin/ccache'):
+            env = vj_judge.ccache_env({'DEV_BULK': '/bulk', 'CCACHE_MAXSIZE': '5G'})
+            self.assertEqual((env['CCACHE_DIR'], env['CCACHE_MAXSIZE'], env['CCACHE_NOHASHDIR'],
+                              env['CCACHE_COMPILERCHECK']), ('/bulk/vj-universal/ccache', '5G', '1', 'content'))
+            with tempfile.TemporaryDirectory() as tmp, patch('vj_judge.run', side_effect=vj_judge.Reject(4, 'stop')) as run:
+                with self.assertRaises(vj_judge.Reject):
+                    vj_judge.configured(Path(tmp), Path(tmp) / 'b', cpu=True, configure=True)
+                self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=ccache', run.call_args.args[0])
+        with patch('vj_judge.shutil.which', return_value=None):
+            self.assertEqual(vj_judge.ccache_env({'DEV_BULK': '/bulk'}), {'DEV_BULK': '/bulk'})
+        with tempfile.TemporaryDirectory() as tmp:
+            xfail = Path(tmp) / 'x.txt'
+            xfail.write_text('')
+            cmd = vj_judge.ctest_command(Path(tmp), xfail, 2, '^(a|b)$')
+            self.assertEqual(cmd[cmd.index('--tests-regex') + 1], '^(a|b)$')
+
     def test_operator_worker_stops_on_in_window_health_violation(self):
         from vj_judge import ENV_BLOCKER, Reject
         from vj_judge_rig import operator_worker

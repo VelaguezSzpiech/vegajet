@@ -140,6 +140,60 @@ class ReviewLoop(unittest.TestCase):
         self.assertIn('no eligible spec', run.stderr)
         self.assert_clean()
 
+    def two_stage_fixture(self, regex):
+        with (self.repo / 'CMakeLists.txt').open('a') as cml:
+            cml.write('add_test(NAME bad COMMAND "${CMAKE_COMMAND}" -E false)\n')
+        self.git('commit', '-qam', 'one slow/broken case outside the targeted set')
+        spec = json.loads(self.spec.read_text())
+        spec['judge'] = {'test_regex': regex}
+        self.spec.write_text(json.dumps(spec))
+        return self.local / 'reviewed'
+
+    def test_fast_tier2a_failure_skips_review_and_full_gates(self):
+        marker = self.two_stage_fixture('^bad$')
+        run = self.loop('printf "candidate\\n" > payload.txt', '--review-cmd', f'touch {marker}')
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn('fast Tier 2a', run.stderr)
+        self.assertFalse(marker.exists())
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.repo / 'state/vj_opt.db')) as db:
+            rows = db.execute('SELECT task_id, status FROM runs ORDER BY rowid').fetchall()
+        self.assertEqual(rows, [('fixture:fast', 'PARITY_FAIL'), ('fixture', 'PARITY_FAIL')])
+        self.assert_clean()
+
+    def test_fast_tier2a_runs_only_the_targeted_cases_before_full_gates(self):
+        marker = self.two_stage_fixture('^good$')
+        run = self.loop('printf "candidate\\n" > payload.txt', '--review-cmd', f'touch {marker}')
+        self.assertIn('fast gates passed', run.stdout)
+        # The full suite still includes the broken case, so the winner fails Tier 2b before review.
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertFalse(marker.exists())
+        self.assert_clean()
+
+    def test_worker_timeout_rejects_the_attempt_and_moves_on(self):
+        started = time.monotonic()
+        run = self.loop('sleep 5', '--worker-timeout-sec', '0.5', iterations=2)
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(run.stderr.count('worker exceeded --worker-timeout-sec=0.5'), 2)
+        self.assertLess(time.monotonic() - started, 4.5)
+        self.assert_clean()
+
+    def test_tier1_escalation_needs_a_real_win_over_the_parent(self):
+        import argparse
+        import vj_loop  # pyright: ignore[reportMissingImports]
+        task = argparse.Namespace(id='t', judge_args=('--op=gemv', '--op-arg=--quick'), test_regex=None)
+        args = argparse.Namespace()
+        for candidate_ms, expected in ((9.95, 3), (9.85, None)):
+            with patch.object(vj_loop, 'fast_judge', return_value=(0, candidate_ms, '')) as judge, \
+                    patch.object(vj_loop, 'log_rejection', side_effect=lambda *a: a[5]):
+                self.assertEqual(vj_loop.fast_gates(args, task, None, None, None, None, 'p', ['core/a.cpp'], 10.0),
+                                 expected)
+            self.assertEqual(judge.call_args.args[7:], ('--tier', '1', '--op=gemv', '--op-arg=--quick'))
+        with patch.object(vj_loop, 'fast_judge', return_value=(0, None, '')) as judge:
+            vj_loop.fast_gates(args, task, None, None, None, None, 'p', ['ops/kernels/k.hip'], 10.0)
+        self.assertEqual([call.args[7:9] for call in judge.call_args_list], [('--tier', '0'), ('--tier', '1')])
+
     def test_autotune_requires_a_gpu_operator_task(self):
         run = self.loop('true', '--autotune-knob', 'VJ_TUNE_A=1,2')
         self.assertEqual(run.returncode, 4, run.stdout + run.stderr)
