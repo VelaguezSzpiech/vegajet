@@ -178,6 +178,17 @@ if(NOT VEGAJET_CPU_ONLY)
         set(extra_flags ${ARGN})
         set(extra_gates)
         set(extra_deps)
+        # Source-local device modules are included rather than compiled as
+        # separate objects; declare them for every variant of the source.
+        get_filename_component(src_stem "${src_file}" NAME_WE)
+        set(module_dir "${CMAKE_CURRENT_SOURCE_DIR}/ops/kernels")
+        if(src_stem MATCHES "^(vj_ornith_gqa_kvq|vj_ornith_super_x|vj_universal_vm)$")
+            list(APPEND extra_deps "${module_dir}/${src_stem}_gemv.hiph")
+        elseif(src_stem STREQUAL "vj_vm_straight")
+            list(APPEND extra_deps "${module_dir}/vj_vm_straight_hc.hiph" "${module_dir}/vj_vm_straight_moe.hiph")
+        elseif(src_stem STREQUAL "vj_ornith_mega")
+            list(APPEND extra_deps "${module_dir}/vj_ornith_mega_moe.hiph")
+        endif()
         if(name STREQUAL "vj_ornith_mega")
             find_program(VEGAJET_PYTHON3 python3 REQUIRED)
             list(APPEND extra_gates COMMAND "${VEGAJET_PYTHON3}"

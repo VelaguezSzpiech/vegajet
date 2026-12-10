@@ -1,0 +1,38 @@
+{
+  "id": "02_sub4_dot8_bitplane_and_rmsnorm_absorb",
+  "objective": "Drive zero-LUT signed sub4 dot8 below 4.2 VALU instructions per useful weight byte, while folding eligible diagonal RMSNorm scales into projections.",
+  "metric": "VALU instructions/weight byte",
+  "ceiling": 4.2,
+  "allowed_files": [
+    "ops/kernels/vj_sub4_dot8.hip",
+    "core/vm_weight_upload.cpp"
+  ],
+  "tier": 3,
+  "stall_tags": [
+    "HBM_BOUND",
+    "VGPR_CAPPED"
+  ],
+  "layout": [
+    "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
+    "Extract signed 2/3-bit planes in registers; preserve group scale/zero-point semantics.",
+    "Use v_dot8_i32_i4 only when activation layout permits the same oracle result; count unpack/correction VALU.",
+    "Fold gamma into eligible columns before packing; refuse if rounding changes represented weights or token IDs."
+  ],
+  "stop": [
+    "Require fewer than 4.2 VALU inst/byte on affected shape and no private/SGPR spill or LUT load.",
+    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash.",
+    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
+  ],
+  "requires": [
+    "00_unblock_hy4_sub4_alignment"
+  ],
+  "judge": {
+    "model_env": "VJ_HY4_MODEL",
+    "model_id": "hy4-flash-raw",
+    "op": "gemv",
+    "prompt": "Explain how a checksum detects a corrupted file.",
+    "tp": 3,
+    "tokens": 129,
+    "rig_timeout": 600
+  }
+}

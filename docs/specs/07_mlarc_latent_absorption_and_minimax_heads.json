@@ -1,0 +1,37 @@
+{
+  "id": "07_mlarc_latent_absorption_and_minimax_heads",
+  "objective": "Avoid materializing expanded MLA K state; shard query heads by minimax time while keeping compact DSA indexers replicated.",
+  "metric": "ms/emitted token",
+  "ceiling": 5,
+  "allowed_files": [
+    "core/vm_lower_hy4.cpp",
+    "core/vm_split_policy.cpp"
+  ],
+  "tier": 3,
+  "stall_tags": [
+    "HBM_BOUND",
+    "LOW_WG_STALL"
+  ],
+  "layout": [
+    "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
+    "Contract (q_t W_UQ) W_UK sequentially in latent space; keep the RoPE terms separate.",
+    "Choose integer rank head counts minimizing max_i(work_i / measured_BW_i); preserve whole dependency groups.",
+    "Replicate compact DSA indexer metadata/state and use global head offsets for uneven shards."
+  ],
+  "stop": [
+    "Rank head ranges must be contiguous, complete, nonoverlapping and correct for uneven bandwidth.",
+    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash.",
+    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
+  ],
+  "requires": [
+    "00_unblock_hy4_sub4_alignment"
+  ],
+  "judge": {
+    "model_env": "VJ_HY4_MODEL",
+    "model_id": "hy4-flash-raw",
+    "prompt": "Explain how a checksum detects a corrupted file.",
+    "tp": 3,
+    "tokens": 129,
+    "rig_timeout": 600
+  }
+}

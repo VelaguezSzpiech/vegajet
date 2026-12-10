@@ -173,6 +173,7 @@ ornith_m1_moe_super_kernel tiled
 ornith_m1_moe_super_q3_kernel tiled
 # vj_ornith_super_x.hsaco: opt-in AR tile tags / DN_K4 build of the same super-kernels (-DVJ_SUPER_EXT=1)
 ornith_m1_gdn_super_kernel_x tiled
+# The persistent GEMV source module is shared by the x/l builds; fused entries remain tiled.
 ornith_m1_gqa_super_kernel_x tiled
 ornith_m1_moe_super_kernel_x tiled
 ornith_m1_moe_super_q3_kernel_x tiled
@@ -191,6 +192,7 @@ vj_dflash2_vocab_topk16_kernel tiled
 vj_vm_attn_block tiled
 vj_vm_ffn_block tiled
 vj_vm_aux_block tiled
+# The VM and its nolicm twin share the packed GEMV source module; these are fused entries.
 vj_vm_gdn_block tiled
 vj_vm_mla_block tiled
 vj_vm_ffn_iq_block tiled
@@ -255,8 +257,11 @@ vj_sub4_q3_gemm_xor tiled
 vj_milo_vx stream
 vj_milo_apply stream
 
+# The two Q3 kernels share the MoE body in vj_ornith_mega_moe.hiph.
 ornith_m1_gdn_moe_loop_q3_kernel tiled
 ornith_m1_gqa_moe_q3_kernel tiled
+# The embedded persistent Q4A8 GEMV helper is maintained in vj_ornith_gqa_kvq_gemv.hiph;
+# this remains the same fused GQA entry point and is gated as tiled.
 ornith_m1_gqa_super_kvq_kernel tiled
 vj_verify_gu_q3_pair_kernel tiled
 vj_moe_weight_major_f16 stream
@@ -315,6 +320,7 @@ vj_vm_ple_straight tiled
 vj_vm_gdn_straight tiled
 vj_vm_gqa_straight tiled
 vj_vm_moe_straight tiled
+# The straight variants share the HC and MoE source modules; the enclosing MoE entry remains tiled.
 vj_vm_moe_tp_straight tiled
 vj_vm_head_straight tiled
 vj_vm_moe_tp_verify_straight tiled

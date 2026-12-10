@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 import shlex
 import sqlite3
@@ -13,7 +14,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from vj_opt_store import history
+from vj_kb_retrieve import retrieve
+from vj_opt_store import TAGS, history
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = frozenset({
@@ -25,7 +27,7 @@ PROTECTED = frozenset({
 PROTECTED_DIRS = ('tools/', 'tests/', 'cmake/', 'docs/kb/', 'release/', 'state/', 'runs/', 'models/qwen4exp/')
 JUDGE_KEYS = {'op': str, 'op_arg': list, 'op_gpu': bool, 'model': str, 'model_id': str,
               'prompt': str, 'tp': int, 'tokens': int, 'jobs': int, 'rig_timeout': int,
-              'baseline_build': str}
+              'baseline_build': str, 'model_env': str}
 
 
 def editable(name):
@@ -69,13 +71,20 @@ class Task:
     tier: int
     xray_brief: Path | None
     judge_args: tuple[str, ...]
+    layout: tuple[str, ...] = ()
+    stop: tuple[str, ...] = ()
+    stall_tags: tuple[str, ...] = ()
+    requires: tuple[str, ...] = ()
+    model_env: str | None = None
+    archive_only: bool = False
 
 
 def load_task(spec, root):
     data = json.loads(spec.read_text(encoding='utf-8'))
     if not isinstance(data, dict):
         raise ValueError('task spec must be a JSON object')
-    if set(data) - {'id', 'objective', 'metric', 'ceiling', 'allowed_files', 'tier', 'xray_brief', 'judge'}:
+    if set(data) - {'id', 'objective', 'metric', 'ceiling', 'allowed_files', 'tier', 'xray_brief', 'judge',
+                    'layout', 'stop', 'stall_tags', 'requires', 'archive_only'}:
         raise ValueError('unknown task spec field')
     task_id, objective, metric, ceiling, tier = (data.get(key) for key in ('id', 'objective', 'metric', 'ceiling', 'tier'))
     if not isinstance(task_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', task_id):
@@ -87,6 +96,9 @@ def load_task(spec, root):
         raise ValueError('metric ceiling must be positive and finite')
     if type(tier) is not int or tier not in range(4):
         raise ValueError('tier must be an integer in 0..3')
+    archive_only = data.get('archive_only', False)
+    if type(archive_only) is not bool:
+        raise ValueError('archive_only must be a boolean')
     allowed = allowed_paths(data.get('allowed_files'))
     for name in allowed:
         check_file(root, name)
@@ -96,8 +108,24 @@ def load_task(spec, root):
     judge = data.get('judge', {})
     if not isinstance(judge, dict) or set(judge) - set(JUDGE_KEYS):
         raise ValueError('invalid judge settings; only benchmark inputs can be specified in a task')
+    model_env = judge.get('model_env')
+    if model_env is not None and (not isinstance(model_env, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', model_env) or 'model' in judge):
+        raise ValueError('model_env must be an environment variable name and cannot accompany model')
+    def lines(key, maximum):
+        value = data.get(key, [])
+        if not isinstance(value, list) or len(value) > maximum or any(not isinstance(x, str) or not x.strip() or '\n' in x or '\r' in x or len(x.encode()) > 120 for x in value):
+            raise ValueError(f'invalid {key}')
+        return tuple(value)
+    layout, stop = lines('layout', 20), lines('stop', 20)
+    tags, requires = lines('stall_tags', 6), lines('requires', 20)
+    if set(tags) - TAGS or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', x) for x in requires):
+        raise ValueError('invalid stall tag or prerequisite id')
     flags = []
     for key, value in sorted(judge.items()):
+        if key == 'model_env':
+            if os.environ.get(value):
+                flags.append('--model=' + os.environ[value])
+            continue
         kind = JUDGE_KEYS[key]
         if type(value) is not kind or (kind is list and not all(type(v) is str for v in value)):
             raise ValueError(f'invalid judge setting: {key}')
@@ -112,10 +140,13 @@ def load_task(spec, root):
         else:
             flags.append(flag + '=' + str(value))
     return Task(task_id, one_line(objective, 360), one_line(metric, 72), ceiling, allowed,
-                tier, (root / brief).resolve() if brief else None, tuple(flags))
+                tier, (root / brief).resolve() if brief else None, tuple(flags), layout, stop, tags, requires,
+                model_env, archive_only)
 
 
 def judge_command(task):
+    if task.model_env and not any(arg.startswith('--model=') for arg in task.judge_args):
+        raise ValueError(f'required model environment variable {task.model_env} is not set')
     return ['tools/vj_judge.py', '--tier', str(task.tier), '--task-id', task.id, *task.judge_args]
 
 
@@ -135,7 +166,12 @@ def task_markdown(task, state_dir, seed):
     else:
         card = 'No trace supplied. Treat the objective as a hypothesis, not a measured bottleneck. Use the grader for evidence.'
     allowed = '\n'.join(f'- `{path}`' for path in task.allowed)
-    command = shlex.join(judge_command(task))
+    command_args = ['tools/vj_judge.py', '--tier', str(task.tier), '--task-id', task.id, *task.judge_args]
+    if task.model_env:
+        command_args = [arg for arg in command_args if not arg.startswith('--model=')]
+    command = shlex.join(command_args)
+    if task.model_env:
+        command += ' --model "$' + task.model_env + '"'
     if '\n' in command or '\r' in command or '```' in command:
         raise ValueError('judge command is not representable as one shell line')
     head = f'''# {task.id}
@@ -158,7 +194,17 @@ Edit only the listed regular files. Leave tests, build rules, guardrails, reposi
 ## Bottleneck card
 
 '''
+    extras = ''
+    for title, items in (('Layout', task.layout), ('Stop criteria', task.stop)):
+        if items:
+            extras += '\n## ' + title + '\n\n' + '\n'.join('- ' + x for x in items) + '\n'
+    brief_tags = set(re.findall(r'\b(?:' + '|'.join(sorted(TAGS)) + r')\b', card))
+    wins = retrieve(state_dir, set(task.stall_tags) | brief_tags)
+    if wins:
+        extras += '\n## Proven gfx906 patterns (verify applicability)\n\n' + '\n'.join(
+            f'- {one_line(w["pattern"], 180)} ({w["tag"]}, {w["baseline_ms"]:g} → {w["metric_ms"]:g} ms; run {w["run_id"]})' for w in wins) + '\n'
     tail = f'''
+{extras}
 
 ## Last five failed attempts for this target
 

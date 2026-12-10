@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,22 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 
 class JudgeTest(unittest.TestCase):
+    def test_wall_budget_limits_or_refuses_gpu_lease(self):
+        from vj_judge import DEADLINE, Reject, lease_seconds  # pyright: ignore[reportMissingImports]
+
+        self.assertEqual(lease_seconds(600), 600)
+        now = time.monotonic()
+        token = DEADLINE.set(now + 12.5)
+        try:
+            with patch('vj_judge.time.monotonic', return_value=now):
+                self.assertEqual(lease_seconds(600), 11)
+                self.assertEqual(lease_seconds(5), 5)
+            with patch('vj_judge.time.monotonic', return_value=now + 11):
+                with self.assertRaisesRegex(Reject, 'insufficient wall time'):
+                    lease_seconds(600)
+        finally:
+            DEADLINE.reset(token)
+
     def test_operator_worker_stops_on_in_window_health_violation(self):
         from vj_judge import ENV_BLOCKER, Reject
         from vj_judge_rig import operator_worker
@@ -70,12 +87,21 @@ class JudgeTest(unittest.TestCase):
                     'add_custom_target(generated ALL DEPENDS hsaco/generated.hsaco)\n')
                 subprocess.run(['cmake', '-S', str(root), '-B', str(root / 'build'), '-G', 'Ninja'],
                                check=True, capture_output=True)
+                gate = root / 'build/generated/hsaco_gates.inc'
+                gate.parent.mkdir()
+                gate.write_text('fixture gate\n')
             build = candidate / 'build'
             ctx = SimpleNamespace(root=candidate, changed={'CMakeLists.txt'})
             def selected():
                 return {obj.name for obj in affected_objects(ctx, build, read_cache(build),
                                                               baseline=(base, base / 'build'))}
             self.assertEqual(selected(), {'rebuilt.hsaco', 'generated.hsaco'})
+            ctx.changed.add('ops/kernels/hsaco_gates.txt')
+            self.assertEqual(selected(), {'rebuilt.hsaco', 'generated.hsaco'})
+            gate = build / 'generated/hsaco_gates.inc'
+            gate.write_text('different gate\n')
+            self.assertEqual(selected(), {'vj_kfd_base.hsaco', 'unchanged.hsaco', 'rebuilt.hsaco', 'generated.hsaco'})
+            ctx.changed.remove('ops/kernels/hsaco_gates.txt')
             ctx.changed.add('ops/shared.hiph')
             self.assertEqual(selected(), {'vj_kfd_base.hsaco', 'unchanged.hsaco', 'rebuilt.hsaco', 'generated.hsaco'})
             ninja = ['ninja', '-C', str(build), 'generated']

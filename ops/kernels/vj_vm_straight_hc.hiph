@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Included in the original translation unit to preserve device code generation.
+// 240-WG HC norm + Q8 using precomputed sum-of-squares ss_va[0..hc-1] (ALL 240 WGs active: 1 block-32/WG!).
+// When ss_va == 0 (L0 or TP=1), computes ss[0..hc-1] into hc.li[0..hc-1] first (optional HcPost if mo_va != 0) + 1 bar_glc.
+__device__ __forceinline__ bool hc_norm_q8_240wg(uint64_t hc_va, uint64_t mo_va, uint64_t prev_inj_va, uint64_t ss_va,
+                                                 const HcSiteDesc& hc, float eps,
+                                                 uint64_t bar_base, uint32_t bar_slot, uint32_t sense,
+                                                 uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/, uint32_t* status) {
+    const uint32_t tid = fresh_tid();
+    const uint32_t lane = tid & 63u, wave = tid >> 6;
+    const uint32_t d = hc.d, nb = d >> 5;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    const uint32_t tot_blk = hc.hc * nb;
+    uint32_t ss_tiles = (d + 255u) >> 8;  // matches ArTileDesc tile_rows=256 (8 tiles for d=2048)
+    if (ss_va == 0ull) {
+        ss_tiles = 1u;
+        __shared__ float s_sum[4];
+        const __amdgpu_buffer_rsrc_t srd_hc0 = make_srd(hc_va);
+        const __amdgpu_buffer_rsrc_t srd_mo0 = make_srd(mo_va ? mo_va : hc_va);
+        GPtr<float> hc_buf = as_gptr<float>(hc_va);
+        GPtr<const float> inj = prev_inj_va ? as_gptr<const float>(prev_inj_va) : nullptr;
+        for (uint32_t s = wg; s < hc.hc; s += nwg) {
+            const float pw = (mo_va && inj)
+                ? (2.0f / (1.0f + __expf(-ld_f32_glc_pipe(&inj[s]) * (1.0f / static_cast<float>(hc.hc)))))
+                : ((mo_va && hc.hc == 1u) ? 1.0f : 0.0f);
+            const uint32_t s_off = s * d;
+            float ss = 0.0f;
+            for (uint32_t c = tid; c < d; c += kThreads) {
+                float x = mubuf_f32_glc(srd_hc0, (s_off + c) << 2);
+                if (mo_va) {
+                    x = fmaf(mubuf_f32_glc(srd_mo0, c << 2), pw, x);
+                    hc_buf[s_off + c] = x;
+                }
+                ss = fmaf(x, x, ss);
+            }
+            ss = wave_sum(ss);
+            if (lane == 0u) s_sum[wave] = ss;
+            __syncthreads();
+            if (tid == 0u) as_gptr<float>(hc.li)[s] = s_sum[0] + s_sum[1] + s_sum[2] + s_sum[3];
+            __syncthreads();
+        }
+        if (!bar_glc(bar_base, bar_slot, nwg, sense + 8u, status)) return false;
+        ss_va = hc.li;
+    }
+    if (hc.hc == 0u || hc.hc > 8u) { if (tid == 0u && status) atomicOr(status, 1u); return false; }
+    __shared__ float s_inv[8];
+    if (tid < hc.hc && tid < 8u) {
+        GPtr<const float> sp = as_gptr<const float>(ss_va);
+        float ss = 0.0f;
+        if (ss_tiles > 1u) {
+            for (uint32_t t = 0u; t < ss_tiles; ++t) ss += ld_f32_glc_pipe(&sp[tid * ss_tiles + t]);
+        } else {
+            ss = ld_f32_glc_pipe(&sp[tid]);
+        }
+        s_inv[tid] = rsqrtf(ss / static_cast<float>(d) + eps);
+    }
+    __syncthreads();
+    const __amdgpu_buffer_rsrc_t srd_hc = make_srd(hc_va);
+    GPtr<const float> nw = as_gptr<const float>(hc.norm_w);
+    GPtr<float> xn = as_gptr<float>(hc.xn);
+    GPtr<int8_t> xq = as_gptr<int8_t>(hc.xq);
+    GPtr<float> xd = as_gptr<float>(hc.xd);
+    // 8-warp parallel block-32 norm + Q8 across all 256 threads/WG (eliminates 7/8-warp idle stall!)
+    for (uint32_t gblk = wg * 8u + hw; gblk < tot_blk; gblk += nwg * 8u) {
+        const uint32_t s = gblk / nb;
+        const uint32_t b = gblk % nb;
+        const uint32_t c = b * 32u + sub;
+        const uint32_t idx = s * d + c;
+        const float xv = mubuf_f32_glc(srd_hc, idx << 2);
+        const float v = xv * s_inv[s] * nw[idx];
+        xn[idx] = v;
+        quant_q8_32_g(gblk, idx, hc.hc * d, v, xq, xd, sub);
+    }
+    return true;
+}
+
+// 240-WG Fused HC pre-mix stage C (8 channels/WG, 8 threads/stream = 128B bursts, 2x prefetch, 100% 256-thread occupancy!)
+__device__ __forceinline__ void hc_up_reduce_f32_240wg(const HcSiteDesc& hc, uint64_t out_f32_va,
+                                                       uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/) {
+    const uint32_t tid = fresh_tid();
+    __shared__ alignas(16) int8_t s_lq[512];
+    __shared__ float s_ls[16];
+    const uint32_t K = hc.hc_rank, nb_k = K >> 5, n16_k = K >> 4;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    const __amdgpu_buffer_rsrc_t srd_li = make_srd(hc.li);
+    for (uint32_t b = hw; b < nb_k; b += 8u) {
+        const uint32_t c = b * 32u + sub;
+        const float v = (c < K) ? vmm::hc_act_scale(mubuf_f32_glc(srd_li, c << 2), hc.hc) : 0.0f;
+        quant_q8_32(b, c, K, v, s_lq, s_ls, sub);
+    }
+    __syncthreads();
+#if VJ_DENSE_W4
+    {
+        uint4* s_lq4 = reinterpret_cast<uint4*>(s_lq);
+        for (uint32_t i = tid; i < n16_k; i += kThreads) s_lq4[i] = perm_x16_for_w4(s_lq4[i]);
+        __syncthreads();
+    }
+#endif
+
+    const uint32_t d = hc.d;
+    const __amdgpu_buffer_rsrc_t srd_w = make_srd(hc.up_w);
+    const __amdgpu_buffer_rsrc_t srd_xn = make_srd(hc.xn);
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(hc.up_s);
+    GPtr<float> of32 = as_gptr<float>(out_f32_va);
+    const uint32_t s = sub >> 3, t8 = sub & 7u;
+    const float inv_hc = 1.0f / static_cast<float>(hc.hc);
+    for (uint32_t ch = wg * 8u + hw; ch < d; ch += nwg * 8u) {
+        const uint32_t row = s * d + ch;
+        float a = 0.0f;
+        if (s < hc.hc) {
+            GPtr<const uint16_t> wdr = wd + static_cast<uint64_t>(row) * nb_k;
+#if VJ_DENSE_W4
+            const uint32_t roff = row * (K >> 1);
+            const uint4* s_lq4 = reinterpret_cast<const uint4*>(s_lq);
+            for (uint32_t b = t8; b < nb_k; b += 8u) {
+                const uint4 w0 = mubuf_x4_nt(srd_w, roff + (b << 4));
+                a = fmaf(static_cast<float>(dot32_w4_a8(w0, s_lq4[b * 2u], s_lq4[b * 2u + 1u])), f16(wdr[b]) * s_ls[b], a);
+            }
+#else
+            const uint32_t roff = row * K;
+            for (uint32_t t = t8; t < n16_k; t += 16u) {
+                const uint32_t t1 = t + 8u;
+                const bool h1 = (t1 < n16_k);
+                const uint4 w0 = mubuf_x4_nt(srd_w, roff + (t << 4));
+                const uint4 w1 = h1 ? mubuf_x4_nt(srd_w, roff + (t1 << 4)) : make_uint4(0u, 0u, 0u, 0u);
+                const uint32_t b0 = t >> 1, b1 = t1 >> 1;
+                const uint16_t s0 = wdr[b0];
+                const uint16_t s1 = h1 ? wdr[b1] : 0u;
+                const uint4 x0 = *reinterpret_cast<const uint4*>(s_lq + (t << 4));
+                int32_t d0 = dot4(w0.x, x0.x); d0 = dot4(w0.y, x0.y, d0); d0 = dot4(w0.z, x0.z, d0); d0 = dot4(w0.w, x0.w, d0);
+                a = fmaf(static_cast<float>(d0), f16(s0) * s_ls[b0], a);
+                if (h1) {
+                    const uint4 x1 = *reinterpret_cast<const uint4*>(s_lq + (t1 << 4));
+                    int32_t d1 = dot4(w1.x, x1.x); d1 = dot4(w1.y, x1.y, d1); d1 = dot4(w1.z, x1.z, d1); d1 = dot4(w1.w, x1.w, d1);
+                    a = fmaf(static_cast<float>(d1), f16(s1) * s_ls[b1], a);
+                }
+            }
+#endif
+        }
+        a += __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(a), 0xB1, 0xF, 0xF, true));
+        a += __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(a), 0x4E, 0xF, 0xF, true));
+        a += swz32<0x101F>(a);
+        float g = (t8 == 0u && s < hc.hc) ? (mubuf_f32_glc(srd_xn, row << 2) / (1.0f + __expf(-a))) : 0.0f;
+        g += swz32<0x201F>(g);
+        g += swz32<0x401F>(g);
+        if (sub == 0u) of32[ch] = g * inv_hc;
+    }
+}
+
+// Fused HC pre-mix stage C: quantize silu(li/hc) into LDS + hc_up GEMV + HcReduce + Q8 (+ optional F32 & Sub4)!
+// Eliminates HcActScale, g[hc*d] HBM2 buffer, HcReduce, and QuantizeF32(Sub4) — 4 ops -> 1 pass!
+__device__ __forceinline__ void hc_up_reduce_q8(const HcSiteDesc& hc,
+                                                uint64_t out_f32_va, uint64_t out_q8_va, uint64_t out_sc_va,
+                                                uint64_t out_s4q_va, uint64_t out_s4s_va,
+                                                uint32_t wg, uint32_t nwg, uint32_t /*tid_in*/) {
+    const uint32_t tid = fresh_tid();
+    __shared__ alignas(16) int8_t s_lq[512];
+    __shared__ float s_ls[16];
+    __shared__ float s_v[32];  // 32 channels reduced per WG -> quantize 1 block-32 directly!
+    const uint32_t K = hc.hc_rank, nb_k = K >> 5, n16_k = K >> 4;
+    const uint32_t sub = tid & 31u, hw = tid >> 5;
+    // 1. Quantize silu(li[0..K-1] / hc) into LDS once per WG (L2-cached glc=1, slc=0!)
+    const __amdgpu_buffer_rsrc_t srd_li = make_srd(hc.li);
+    for (uint32_t b = hw; b < nb_k; b += 8u) {
+        const uint32_t c = b * 32u + sub;
+        const float v = (c < K) ? vmm::hc_act_scale(mubuf_f32_glc(srd_li, c << 2), hc.hc) : 0.0f;
+        quant_q8_32(b, c, K, v, s_lq, s_ls, sub);
+    }
+    __syncthreads();
+#if VJ_DENSE_W4
+    {
+        uint4* s_lq4 = reinterpret_cast<uint4*>(s_lq);
+        for (uint32_t i = tid; i < n16_k; i += kThreads) s_lq4[i] = perm_x16_for_w4(s_lq4[i]);
+        __syncthreads();
+    }
+#endif
+
+    // 2. Each WG processes 32 output channels (1 block-32!) at a time:
+    //    4 Wave64s x 4 streams/wave (16 lanes/stream) -> wave64-register reduction across all 4 streams (ZERO inner __syncthreads()!)
+    const uint32_t d = hc.d, nb_d = d >> 5;
+    const __amdgpu_buffer_rsrc_t srd_w = make_srd(hc.up_w);
+    const __amdgpu_buffer_rsrc_t srd_xn = make_srd(hc.xn);
+    GPtr<const uint16_t> wd = as_gptr<const uint16_t>(hc.up_s);
+    GPtr<float> of32 = out_f32_va ? as_gptr<float>(out_f32_va) : nullptr;
+    GPtr<int8_t> oq8 = as_gptr<int8_t>(out_q8_va);
+    GPtr<float> osc = as_gptr<float>(out_sc_va);
+    auto* os4q = out_s4q_va ? reinterpret_cast<uint8_t*>(out_s4q_va) : nullptr;
+    auto* os4s = out_s4s_va ? reinterpret_cast<float*>(out_s4s_va) : nullptr;
+
+    const uint32_t sub16 = tid & 15u, row_in_wg = tid >> 4;  // 16 rows in parallel (4 channels x 4 streams)
+    const float inv_hc = 1.0f / static_cast<float>(hc.hc);
+    for (uint32_t blk = wg; blk < nb_d; blk += nwg) {
+        // 32 channels split into 8 mini-batches of 4 channels
+        #pragma nounroll
+        for (uint32_t mb = 0u; mb < 8u; ++mb) {
+            const uint32_t ch = blk * 32u + mb * 4u + (row_in_wg >> 2);
+            const uint32_t s = row_in_wg & 3u;
+            const uint32_t row = s * d + ch;
+            float a = 0.0f;
+            if (s < hc.hc && ch < d) {
+#if VJ_DENSE_W4
+                const uint4* s_lq4 = reinterpret_cast<const uint4*>(s_lq);
+                for (uint32_t bk = sub16; bk < nb_k; bk += 16u) {
+                    const uint4 wv = mubuf_x4_nt(srd_w, row * (K >> 1) + (bk << 4));
+                    a = fmaf(static_cast<float>(dot32_w4_a8(wv, s_lq4[bk * 2u], s_lq4[bk * 2u + 1u])),
+                             f16(wd[static_cast<uint64_t>(row) * nb_k + bk]) * s_ls[bk], a);
+                }
+#else
+                for (uint32_t t = sub16; t < n16_k; t += 16u) {
+                    const uint4 wv = mubuf_x4_nt(srd_w, row * K + (t << 4));
+                    const uint4 xv = *reinterpret_cast<const uint4*>(s_lq + (t << 4));
+                    const uint32_t bk = t >> 1;
+                    int32_t dp = dot4(wv.x, xv.x);
+                    dp = dot4(wv.y, xv.y, dp);
+                    dp = dot4(wv.z, xv.z, dp);
+                    dp = dot4(wv.w, xv.w, dp);
+                    a = fmaf(static_cast<float>(dp), f16(wd[static_cast<uint64_t>(row) * nb_k + bk]) * s_ls[bk], a);
+                }
+#endif
+            }
+            a += __shfl_xor(a, 8, 16);
+            a += __shfl_xor(a, 4, 16);
+            a += __shfl_xor(a, 2, 16);
+            a += __shfl_xor(a, 1, 16);
+            // Wave64 register butterfly across all 4 streams (lanes 0,16,32,48) -> ZERO __syncthreads() in mb loop!
+            float g = (sub16 == 0u && s < hc.hc && ch < d) ? (mubuf_f32_glc(srd_xn, row << 2) / (1.0f + __expf(-a))) : 0.0f;
+            g += __shfl_xor(g, 16, 64);
+            g += __shfl_xor(g, 32, 64);
+            if ((tid & 63u) == 0u) s_v[mb * 4u + (tid >> 6)] = g * inv_hc;
+        }
+        __syncthreads();
+        // First 32 threads quantize the 32 channels in registers -> Q8 + optional F32 + optional Sub4!
+        if (tid < 32u) {
+            const uint32_t col = blk * 32u + tid;
+            const float v = s_v[tid];
+            if (of32 && col < d) of32[col] = v;
+            quant_q8_32_g(blk, col, d, v, oq8, osc, tid);
+            if (os4q && os4s) quant_sub4_32(blk, col, d, v, os4q, os4s, tid);
+        }
+        __syncthreads();
+    }
+}

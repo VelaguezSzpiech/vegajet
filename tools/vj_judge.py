@@ -8,11 +8,14 @@ import json
 import math
 import os
 import re
+import signal
 import sqlite3
 import statistics
 import subprocess
 import sys
 import tempfile
+import time
+from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 
@@ -20,8 +23,10 @@ from vj_opt_store import STATUSES, record
 
 ROOT = Path(__file__).resolve().parents[1]
 XFAIL = 'tools/vj_baseline_xfail.txt'
+GATE_MANIFEST = 'ops/kernels/hsaco_gates.txt'
 PASS, BUILD_ISA_FAIL, PARITY_FAIL, NO_SPEEDUP, ENV_BLOCKER = range(5)
 GPU_OPERATORS = frozenset({'gemv', 'router_topk', 'hc_epilogue', 'ar_bar0'})
+DEADLINE: ContextVar[float | None] = ContextVar('judge_deadline', default=None)
 
 
 class Reject(Exception):
@@ -35,8 +40,45 @@ def require(ok, reason, status=ENV_BLOCKER):
         raise Reject(status, reason)
 
 
+def wall_remaining():
+    deadline = DEADLINE.get()
+    if deadline is None:
+        return None
+    seconds = deadline - time.monotonic()
+    require(seconds > 0, 'maximum wall time exceeded')
+    return seconds
+
+
+def lease_seconds(requested):
+    remaining = wall_remaining()
+    # gpuq fails fast when busy and owns lease cancellation. Leave time to
+    # collect its result; never kill the queue process group from the caller.
+    limit = requested if remaining is None else min(requested, math.floor(remaining - 1))
+    require(limit > 0, 'insufficient wall time for a GPU lease')
+    return limit
+
+
+def run_process(command, *, input=None, capture_output=False, **kwargs):
+    remaining = wall_remaining()
+    if remaining is None:
+        return subprocess.run(command, input=input, capture_output=capture_output, **kwargs)
+    with subprocess.Popen(command, start_new_session=True, stdin=subprocess.PIPE if input is not None else None,
+                          **({'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE} if capture_output else {}),
+                          **kwargs) as proc:
+        try:
+            out, err = proc.communicate(input, timeout=remaining)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            raise
+    return subprocess.CompletedProcess(command, proc.returncode, out, err)
+
+
 def run(command, cwd, *, env=None, capture=False, failure=BUILD_ISA_FAIL):
-    proc = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=capture)
+    proc = run_process(command, cwd=cwd, env=env, text=True, capture_output=capture)
     if proc.returncode:
         if capture:
             print(proc.stdout + proc.stderr, file=sys.stderr, end='')
@@ -218,9 +260,15 @@ def affected_objects(ctx, build, cache, baseline=None):
     objects = hsaco_targets(root, build, cache)
     sources = ctx.changed
     kernel_sources = {p for p in sources if p.endswith(('.hip', '.hiph'))}
-    gate_inputs = {'ops/kernels/hsaco_gates.txt', 'core/hsaco_gate.cpp', 'core/hsaco_gate.hpp',
+    gate_inputs = {GATE_MANIFEST, 'core/hsaco_gate.cpp', 'core/hsaco_gate.hpp',
                    'core/hsaco_isa_scan.cpp', 'core/hsaco_isa_scan.hpp', 'tools/hsaco_gate_main.cpp',
                    'tools/vj_isa_scan_main.cpp'}
+    if GATE_MANIFEST in sources and baseline is not None:
+        # Compare what the compiler consumes, not a second manifest parser.
+        table = Path('generated/hsaco_gates.inc')
+        current_table, base_table = build / table, baseline[1] / table
+        if current_table.is_file() and base_table.is_file() and current_table.read_bytes() == base_table.read_bytes():
+            gate_inputs.remove(GATE_MANIFEST)
     inputs = {obj: hsaco_inputs(root, build, target) for obj, target in objects.items()} if sources else {}
     current = hsaco_recipes(root, build, cache, objects, inputs) if inputs else {}
     # Ninja does not invalidate downstream outputs for order-only dependencies.
@@ -278,12 +326,12 @@ def affected_objects(ctx, build, cache, baseline=None):
 
 def tier_isa(ctx):
     root, args = ctx.root, ctx.args
-    require((root / 'ops/kernels/hsaco_gates.txt').is_file(), 'missing HSACO gate manifest')
+    require((root / GATE_MANIFEST).is_file(), 'missing HSACO gate manifest')
     build = under(root, args.isa_build)
     cache = configured(root, build, cpu=False, configure=args.configure)
     ninja(root, build, args.jobs, 'vegajet', 'vj_hsaco_gate', 'vj_isa_scan')
     baseline = None
-    if changes_build(ctx.changed) and args.baseline_build is not None:
+    if (changes_build(ctx.changed) or GATE_MANIFEST in ctx.changed) and args.baseline_build is not None:
         from vj_judge_rig import build_signature
         base_build = under(root, args.baseline_build)
         base_root = (under(root, args.baseline_repo) if args.baseline_repo else
@@ -320,7 +368,7 @@ def tier_isa(ctx):
     with tempfile.TemporaryDirectory(prefix='vj-isa-') as tmp:
         listing = Path(tmp) / 'disassembly.txt'
         with listing.open('wb') as stream:
-            proc = subprocess.run([objdump, '-d', '--mcpu=' + cache.get('VEGAJET_GFX_ARCH', 'gfx906'),
+            proc = run_process([objdump, '-d', '--mcpu=' + cache.get('VEGAJET_GFX_ARCH', 'gfx906'),
                                    *map(str, objects)], stdout=stream, cwd=root, env=clean_env())
         require(proc.returncode == 0 and listing.stat().st_size > 0, 'LLVM could not disassemble the code objects',
                 BUILD_ISA_FAIL)
@@ -389,9 +437,10 @@ def tier_op(ctx):
         hsaco = under(build, cache.get('VEGAJET_HSACO_DIR', 'hsaco'))
         output = Path(tempfile.mkdtemp(prefix='op-', dir=runs_dir))
         config = output / 'operator.json'
-        config.write_text(json.dumps(dict(cmd=[*cmd[:1], str(hsaco), *cmd[1:]], timeout=args.rig_timeout)))
+        timeout = lease_seconds(args.rig_timeout)
+        config.write_text(json.dumps(dict(cmd=[*cmd[:1], str(hsaco), *cmd[1:]], timeout=timeout)))
         print(f'Operator artifacts: {output}', flush=True)
-        cmd = queue_command(root, args.rig_timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
+        cmd = queue_command(root, timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
                                                     '--_op-window', str(config)])
         env = dict(clean_env(), RIG_N_CARDS=str(len(health.cards)), RIG_RESULTS=str(runs_dir))
         env.pop('VJ_GPU_DEVICES', None)
@@ -456,6 +505,32 @@ def compare_arms(base_before, candidate, base_after):
     return Decimal(str(candidate)) < Decimal('0.99') * min(Decimal(str(base_before)), Decimal(str(base_after)))
 
 
+def review(ctx):
+    args = ctx.args
+    require(args.review_task is not None and args.review_task.is_file(), 'review task card is missing')
+    candidate = git(ctx.root, 'rev-parse', 'HEAD')
+    diff_result = run_process(['git', 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames',
+                               ctx.fields['parent_sha'], candidate, '--'], cwd=ctx.root, capture_output=True)
+    require(diff_result.returncode == 0, 'could not generate candidate diff')
+    diff = diff_result.stdout
+    assert isinstance(diff, bytes)
+    with tempfile.TemporaryDirectory(prefix='vj-review-') as directory:
+        directory = Path(directory)
+        task = directory / 'TASK.md'
+        task.write_bytes(args.review_task.read_bytes())
+        patch = directory / 'candidate.diff'
+        patch.write_bytes(diff)
+        env = dict(clean_env(), VJ_TASK_FILE=str(task), VJ_DIFF_FILE=str(patch), VJ_TOOL_ROOT=str(ROOT),
+                   VJ_TASK_ID=args.task_id, VJ_WORKER_ID=args.worker_id, PYTHONDONTWRITEBYTECODE='1')
+        for key in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE'):
+            env.pop(key, None)
+        proc = run_process(['/bin/sh', '-c', args.review_cmd], cwd=directory, env=env, input=diff)
+    require(proc.returncode == 0, f'reviewer rejected candidate (exit {proc.returncode})', BUILD_ISA_FAIL)
+    require(git(ctx.root, 'rev-parse', 'HEAD') == candidate and
+            not git(ctx.root, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching'),
+            'reviewer changed or polluted candidate worktree', BUILD_ISA_FAIL)
+
+
 class Context:
     def __init__(self, args):
         self.args = args
@@ -496,6 +571,9 @@ def parser():
     ap.add_argument('--tp', type=int, default=1)
     ap.add_argument('--tokens', type=int, default=64)
     ap.add_argument('--rig-timeout', type=int, default=600)
+    ap.add_argument('--review-cmd', help='trusted shell reviewer')
+    ap.add_argument('--review-task', type=Path, help=argparse.SUPPRESS)
+    ap.add_argument('--wall-deadline', type=float, help=argparse.SUPPRESS)
     return ap
 
 
@@ -509,10 +587,12 @@ def main(argv=None):
     args = parser().parse_args(argv)
     ctx = Context(args)
     status, reason = PASS, ''
+    token = DEADLINE.set(args.wall_deadline)
     try:
         require(args.jobs > 0, '--jobs must be positive')
+        require(args.wall_deadline is None or math.isfinite(args.wall_deadline), 'invalid wall deadline')
         ctx.prepare()
-        if args.promotion and ctx.changed and args.tier:
+        if args.promotion and (ctx.changed or args.tier == 3) and args.tier:
             require(args.tier != 1 or args.op is not None, 'Tier 1 cannot promote changes without an operator benchmark')
             native = any(Path(path).suffix in {'.cpp', '.cc', '.c', '.hpp', '.h', '.hip', '.hiph', '.cuh'}
                          for path in ctx.changed)
@@ -522,13 +602,26 @@ def main(argv=None):
                 run(['bash', 'tools/privacy_audit.sh'], ctx.root)
             if args.tier in (1, 3):
                 tier_smoke(ctx, include_model=False)
-        (tier_isa, tier_op, tier_smoke, evaluate)[args.tier](ctx)
+        if args.tier == 3:
+            tier_op(ctx)
+            if args.review_cmd:
+                review(ctx)
+            evaluate(ctx)
+        else:
+            (tier_isa, tier_op, tier_smoke)[args.tier](ctx)
+            if args.review_cmd:
+                review(ctx)
+        wall_remaining()
     except Reject as exc:
         status, reason = exc.status, str(exc)
+    except subprocess.TimeoutExpired:
+        status, reason = ENV_BLOCKER, 'maximum wall time exceeded'
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         status, reason = ENV_BLOCKER, str(exc)
     except KeyboardInterrupt:
         status, reason = ENV_BLOCKER, 'interrupted'
+    finally:
+        DEADLINE.reset(token)
     try:
         run_id = record(under(ctx.root, args.state_dir), under(ctx.root, args.kb_dir),
                         ROOT / 'docs/kb/DEAD_ENDS_SEED.md', status=status, failure_reason=reason, **ctx.fields)

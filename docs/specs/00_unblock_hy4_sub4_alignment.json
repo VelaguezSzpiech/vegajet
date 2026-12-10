@@ -1,0 +1,27 @@
+{
+  "id": "00_unblock_hy4_sub4_alignment",
+  "objective": "Remove the TP sub4 group-alignment attach failure without changing any represented weight or greedy token; derive the fallback or partition from actual disk/native format and shard metadata.",
+  "metric": "attach failures",
+  "ceiling": 1,
+  "allowed_files": [
+    "core/vm_split_policy.cpp",
+    "core/vm_weight_upload.cpp"
+  ],
+  "tier": 2,
+  "archive_only": true,
+  "stall_tags": [
+    "HBM_BOUND"
+  ],
+  "layout": [
+    "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
+    "Read logical K, disk block size, native group size and each rank\u2019s [k0,k1).",
+    "Partition on the intersection of legal disk/native boundaries; no lost, repeated, or zero-width slices.",
+    "Use an already supported exact format or reject if the geometry cannot use the chosen image losslessly."
+  ],
+  "stop": [
+    "Zero attach failures at TP=3; 129/129 bit-exact IDs vs. an independent reference, not the broken parent.",
+    "Check divisible and uneven K shards and independent CPU decode of the logical weight rows.",
+    "Run Tier 2 with --no-promote. The parent emits no tokens; keep manually only after live parity and cross-checks.",
+    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash."
+  ]
+}

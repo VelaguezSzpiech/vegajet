@@ -9,11 +9,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
+sys.path.insert(0, str(TOOLS))
 
 
 class Harness(unittest.TestCase):
@@ -146,13 +148,23 @@ class Harness(unittest.TestCase):
                 answer[0] = ('--- a/tools/vj_judge.py\n+++ b/tools/vj_judge.py\n'
                              '@@ -1 +1 @@\n-original\n+forbidden\n')
                 bad = subprocess.run(cmd, cwd=self.repo, capture_output=True, text=True)
+                diff = self.local / 'review.diff'
+                diff.write_text('review payload\n')
+                review = [*cmd, '--review-diff', str(diff), '--task-file', str(task)]
+                answer[0] = 'ACCEPT'
+                approved = subprocess.run(review, cwd=self.local, capture_output=True, text=True)
+                answer[0] = 'REJECT: missing s_waitcnt'
+                denied = subprocess.run(review, cwd=self.local, capture_output=True, text=True)
             finally:
                 server.shutdown()
                 thread.join()
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(approved.returncode, 0, approved.stderr)
+        self.assertEqual(denied.returncode, 1, denied.stderr)
         self.assertEqual([(path, req['model']) for path, req in seen],
-                         [('/v1/chat/completions', 'test-model')] * 2)
+                         [('/v1/chat/completions', 'test-model')] * 4)
+        self.assertIn('review payload', seen[-1][1]['messages'][1]['content'])
         self.assertIn('baseline', seen[0][1]['messages'][1]['content'])
         self.assertNotIn('tools/vj_judge.py\noriginal', seen[0][1]['messages'][1]['content'])
         self.assertEqual((self.repo / 'payload.txt').read_text(), 'candidate\n')
@@ -165,6 +177,66 @@ class Harness(unittest.TestCase):
         with closing(sqlite3.connect(self.repo / 'state/vj_opt.db')) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM runs WHERE status != 'PASS'").fetchone(), (5,))
         self.assert_clean()
+
+
+    def test_autotune_is_deterministic_and_does_not_keep_rejected_points(self):
+        from vj_autotune import coordinate_sweep
+
+        calls = []
+
+        def measure(candidate):
+            calls.append(candidate.copy())
+            key = tuple(candidate.values())
+            return {(1, 1): 100.0, (2, 1): None, (3, 1): 80.0,
+                    (3, 2): 79.5, (3, 3): 60.0}[key]
+
+        choices = {'VJ_TUNE_A': (3, 2, 1), 'VJ_TUNE_B': (2, 1, 3)}
+        result = coordinate_sweep({'VJ_TUNE_A': 1, 'VJ_TUNE_B': 1}, choices, measure)
+        self.assertEqual(result, ({'VJ_TUNE_A': 3, 'VJ_TUNE_B': 3}, 100.0, 60.0))
+        self.assertEqual([tuple(point.values()) for point in calls], [(1, 1), (2, 1), (3, 1), (3, 2), (3, 3)])
+
+    def test_autotune_changes_only_the_explicit_integer_define(self):
+        from vj_autotune import rewrite_defines
+
+        source = b'#define VJ_TUNE_TILE 16u // retain comment\n#define VJ_TUNE_SKIP 32\n'
+        changed, original = rewrite_defines(source, {'VJ_TUNE_TILE': 8})
+        self.assertEqual(original, {'VJ_TUNE_TILE': 16})
+        self.assertEqual(changed, source.replace(b'16u', b'8u'))
+        for bad in (source + source, source.replace(b'16u', b'(16)'), source.replace(b'16u', b'16 + 1')):
+            with self.assertRaises(ValueError):
+                rewrite_defines(bad, {'VJ_TUNE_TILE': 8})
+
+    def test_autotune_deadline_stops_compiler_subprocess(self):
+        from vj_autotune import bounded_run  # pyright: ignore[reportMissingImports]
+
+        output = self.local / 'late.txt'
+        cmd = [sys.executable, '-c', 'import sys,time; from pathlib import Path; '
+               'time.sleep(.4); Path(sys.argv[1]).touch()', str(output)]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            bounded_run(cmd, self.repo, time.monotonic() + 0.1, capture=True)
+        time.sleep(0.5)
+        self.assertFalse(output.exists())
+
+    def test_pack_all_frontier_specs(self):
+        from vj_pack_task import load_task, task_markdown
+
+        root = TOOLS.parent
+        specs = sorted((root / 'docs/specs').glob('[0-9][0-9]_*.json'))
+        self.assertEqual([path.name[:2] for path in specs], [f'{n:02d}' for n in range(8)])
+        for path in specs:
+            with self.subTest(spec=path.name):
+                task = load_task(path, root)
+                card = task_markdown(task, self.local / 'empty', root / 'docs/kb/DEAD_ENDS_SEED.md')
+                self.assertTrue(2048 <= len(card.encode()) < 4096)
+                self.assertIn('VEGAJET_MTP_K=0', card)
+                self.assertIn('bit-exact', card)
+
+
+def load_tests(loader, suite, _pattern):
+    # Keep Tier 2's existing entry point while separating independent fixtures.
+    for module in ('test_vj_discovery', 'test_vj_loop_review'):
+        suite.addTests(loader.loadTestsFromName(module))
+    return suite
 
 
 if __name__ == '__main__':

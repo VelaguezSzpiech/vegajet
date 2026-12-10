@@ -1,0 +1,37 @@
+{
+  "id": "01_static_vram_desc_and_async_host",
+  "objective": "Remove repeated descriptor uploads and hide Engram cold-table lookup behind GPU work while preserving dependency order and output IDs.",
+  "metric": "ms/emitted token",
+  "ceiling": 5,
+  "allowed_files": [
+    "core/vm_engine.cpp",
+    "core/vm_engine.hpp"
+  ],
+  "tier": 3,
+  "stall_tags": [
+    "AQL_GAP",
+    "LOW_WG_STALL"
+  ],
+  "layout": [
+    "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
+    "Allocate each static VjVmOpDesc table once per replica after addresses are final.",
+    "Separate position, epoch, and token-dependent fields; publish before consumer enqueue.",
+    "Overlap only independent Engram reads; join before upload and verify cancellation/reuse of sequence slots."
+  ],
+  "stop": [
+    "No static descriptor writes after load; fail on stale position/epoch or token divergence.",
+    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash.",
+    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
+  ],
+  "requires": [
+    "00_unblock_hy4_sub4_alignment"
+  ],
+  "judge": {
+    "model_env": "VJ_HY4_MODEL",
+    "model_id": "hy4-flash-raw",
+    "prompt": "Explain how a checksum detects a corrupted file.",
+    "tp": 3,
+    "tokens": 129,
+    "rig_timeout": 600
+  }
+}

@@ -1,6 +1,13 @@
-"""Local experiment history shared by the standalone optimization tools."""
+#!/usr/bin/env python3
+"""Local experiment history shared by the standalone optimization tools.
 
+Use --evidence RUN_ID --tag TAG --baseline-ms N --architecture gfx906 --pattern TEXT
+to attach an explicit, measured comparison to a passing run. --invalidate RUN_ID
+removes a bad run from all derived views without deleting the original record.
+"""
+import argparse
 import csv
+import math
 import os
 import sqlite3
 import tempfile
@@ -22,16 +29,38 @@ COLUMNS = ('run_id', 'timestamp', 'parent_sha', 'candidate_sha', 'worker_id', 'm
            'task_id', 'tier', 'metric_ms', 'hbm_gbps', 'vgprs', 'text_bytes',
            'parity_ok', 'status', 'failure_reason')
 RECENT = ' ORDER BY rowid DESC LIMIT ?'
+TAGS = frozenset(('HBM_BOUND', 'VGPR_CAPPED', 'L1I_BOXED', 'LOW_WG_STALL', 'BAR0_WAIT', 'AQL_GAP'))
+PLATEAU = 5
+
+
+def migrate(db):
+    db.execute(SCHEMA)
+    if 'valid' not in {r[1] for r in db.execute('PRAGMA table_info(runs)')}:
+        db.execute('ALTER TABLE runs ADD COLUMN valid INTEGER NOT NULL DEFAULT 1 CHECK(valid IN (0,1))')
+    db.execute('CREATE INDEX IF NOT EXISTS runs_task ON runs(task_id)')
+    db.execute('''CREATE TABLE IF NOT EXISTS evidence (
+        run_id TEXT NOT NULL, tag TEXT NOT NULL, baseline_ms REAL NOT NULL,
+        architecture TEXT NOT NULL, pattern TEXT NOT NULL,
+        PRIMARY KEY(run_id, tag), FOREIGN KEY(run_id) REFERENCES runs(run_id))''')
 
 
 def history(state_dir: Path, task_id: str, *, failures_only=False, limit=5):
-    path = state_dir / 'vj_opt.db'
+    path = (state_dir / 'vj_opt.db').resolve()
     if not path.is_file():
         return []
-    where = 'WHERE task_id = ?' + (" AND status != 'PASS'" if failures_only else '')
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=30)) as db:
         db.row_factory = sqlite3.Row
+        cols = {r[1] for r in db.execute('PRAGMA table_info(runs)')}
+        if not cols:
+            return []  # The hypothesis store can initialize the database first.
+        where = 'WHERE task_id = ?' + (' AND valid = 1' if 'valid' in cols else '')
+        where += " AND status != 'PASS'" if failures_only else ''
         return list(db.execute('SELECT * FROM runs ' + where + RECENT, (task_id, limit)))
+
+
+def plateau(state_dir, task_id):
+    rows = history(state_dir, task_id, limit=PLATEAU)
+    return len(rows) == PLATEAU and all(row['status'] != 'PASS' for row in rows)
 
 
 @contextmanager
@@ -45,32 +74,77 @@ def atomic_text(path: Path):
         Path(tmp).unlink(missing_ok=True)
 
 
+def export(db, kb_dir, seed):
+    kb_dir.mkdir(parents=True, exist_ok=True)
+    with atomic_text(kb_dir / 'EXPERIMENT_LEDGER.tsv') as stream:
+        writer = csv.writer(stream, delimiter='\t', lineterminator='\n')
+        writer.writerow((*COLUMNS, 'valid'))
+        writer.writerows(db.execute('SELECT ' + ','.join(COLUMNS) + ',valid FROM runs WHERE valid=1' + RECENT, (40,)))
+    dead = db.execute("SELECT timestamp,task_id,substr(candidate_sha,1,12),status,failure_reason "
+                      "FROM runs WHERE valid=1 AND status IN ('PARITY_FAIL','NO_SPEEDUP')" + RECENT, (12,))
+    with atomic_text(kb_dir / 'DEAD_ENDS.md') as stream:
+        stream.write(seed.read_text(encoding='utf-8').rstrip() if seed.is_file() else '# Dead ends')
+        stream.write('\n\n## Recent measured dead ends\n\n')
+        for stamp, task, sha, outcome, reason in dead:
+            clean = lambda text: ' '.join(text.split())[:180].replace('`', "'")
+            stream.write(f'- {stamp[:10]} `{clean(task)}` `{sha}` {outcome}: {clean(reason)}\n')
+
+
 def record(state_dir: Path, kb_dir: Path, seed: Path, *, status: int, **fields):
-    row: dict[str, object] = dict.fromkeys(COLUMNS)
+    row = dict.fromkeys(COLUMNS)
     row.update(fields, run_id=uuid4().hex, status=STATUSES[status],
                timestamp=datetime.now(timezone.utc).isoformat(timespec='seconds'))
     state_dir.mkdir(parents=True, exist_ok=True)
-    kb_dir.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(state_dir / 'vj_opt.db', timeout=30)) as db:
-        db.execute(SCHEMA)
-        db.execute('CREATE INDEX IF NOT EXISTS runs_task ON runs(task_id)')
-        with db:
-            db.execute('INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                       tuple(row[k] for k in COLUMNS))
-        # Use a second transaction so export failures never erase results, while
-        # concurrent writers cannot render a newer view and then overwrite it.
         with db:
             db.execute('BEGIN IMMEDIATE')
-            with atomic_text(kb_dir / 'EXPERIMENT_LEDGER.tsv') as stream:
-                writer = csv.writer(stream, delimiter='\t', lineterminator='\n')
-                writer.writerow(COLUMNS)
-                writer.writerows(db.execute('SELECT * FROM runs' + RECENT, (40,)))
-            dead = db.execute("SELECT timestamp,task_id,substr(candidate_sha,1,12),status,failure_reason "
-                              "FROM runs WHERE status IN ('PARITY_FAIL','NO_SPEEDUP')" + RECENT, (12,))
-            with atomic_text(kb_dir / 'DEAD_ENDS.md') as stream:
-                stream.write(seed.read_text(encoding='utf-8').rstrip() if seed.is_file() else '# Dead ends')
-                stream.write('\n\n## Recent measured dead ends\n\n')
-                for stamp, task, sha, outcome, reason in dead:
-                    clean = lambda text: ' '.join(text.split())[:180].replace('`', "'")
-                    stream.write(f'- {stamp[:10]} `{clean(task)}` `{sha}` {outcome}: {clean(reason)}\n')
+            migrate(db)
+            db.execute('INSERT INTO runs (' + ','.join(COLUMNS) + ') VALUES (' + ','.join('?' for _ in COLUMNS) + ')',
+                       tuple(row[k] for k in COLUMNS))
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            export(db, kb_dir, seed)
     return row['run_id']
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--state-dir', type=Path, default=Path('state'))
+    ap.add_argument('--kb-dir', type=Path, default=Path('docs/kb'))
+    ap.add_argument('--seed', type=Path, default=Path(__file__).resolve().parents[1] / 'docs/kb/DEAD_ENDS_SEED.md')
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument('--invalidate', metavar='RUN_ID')
+    group.add_argument('--evidence', metavar='RUN_ID')
+    ap.add_argument('--tag', choices=sorted(TAGS))
+    ap.add_argument('--baseline-ms', type=float)
+    ap.add_argument('--architecture')
+    ap.add_argument('--pattern')
+    args = ap.parse_args()
+    try:
+        path = args.state_dir / 'vj_opt.db'
+        if not path.is_file():
+            raise ValueError('ledger does not exist')
+        with closing(sqlite3.connect(path, timeout=30)) as db:
+            db.execute('BEGIN IMMEDIATE')
+            migrate(db)
+            if args.invalidate:
+                if db.execute('UPDATE runs SET valid=0 WHERE run_id=?', (args.invalidate,)).rowcount != 1:
+                    raise ValueError('unknown run id')
+                export(db, args.kb_dir, args.seed)
+            else:
+                if (not args.tag or args.baseline_ms is None or not math.isfinite(args.baseline_ms)
+                        or args.baseline_ms <= 0 or args.architecture != 'gfx906' or not args.pattern
+                        or len(args.pattern.encode()) > 240 or '\n' in args.pattern):
+                    raise ValueError('evidence requires a tag, positive baseline, gfx906 and compact pattern')
+                row = db.execute('SELECT status,metric_ms,parity_ok,valid FROM runs WHERE run_id=?', (args.evidence,)).fetchone()
+                if not row or row[0] != 'PASS' or row[1] is None or not math.isfinite(row[1]) or row[1] <= 0 or row[1] >= args.baseline_ms or row[2] != 1 or row[3] != 1:
+                    raise ValueError('evidence requires a valid parity-checked measured improvement')
+                db.execute('INSERT OR REPLACE INTO evidence VALUES (?,?,?,?,?)',
+                           (args.evidence, args.tag, args.baseline_ms, args.architecture, args.pattern))
+            db.commit()
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        ap.exit(4, f'vj_opt_store: {exc}\n')
+
+
+if __name__ == '__main__':
+    main()

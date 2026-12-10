@@ -1,0 +1,39 @@
+{
+  "id": "05_ihc_240wg_collapse",
+  "objective": "Collapse the rank-zero Hyper-Connection epilogue into one 240-WG path without intermediate residual, norm, or Q8_1 round trips.",
+  "metric": "ms/emitted token",
+  "ceiling": 5,
+  "allowed_files": [
+    "ops/kernels/vj_vm_straight.hip",
+    "core/vm_engine.cpp"
+  ],
+  "tier": 3,
+  "stall_tags": [
+    "AQL_GAP",
+    "BAR0_WAIT",
+    "L1I_BOXED"
+  ],
+  "layout": [
+    "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
+    "Select hc_streams > 1 and hc_rank = 0 from descriptors; preserve fallback for other geometries.",
+    "Carry AR + HcPost + HcPre + RmsF32 + Q8_1 in one 240-WG pass with the existing fences.",
+    "Keep peer epochs, canonical sum order, normalization epsilon and quantization rounding."
+  ],
+  "stop": [
+    "Exactly one eligible epilogue dispatch; no changed behavior at rank > 0 or single-stream.",
+    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash.",
+    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
+  ],
+  "requires": [
+    "00_unblock_hy4_sub4_alignment"
+  ],
+  "judge": {
+    "model_env": "VJ_HY4_MODEL",
+    "model_id": "hy4-flash-raw",
+    "op": "hc_epilogue",
+    "prompt": "Explain how a checksum detects a corrupted file.",
+    "tp": 3,
+    "tokens": 129,
+    "rig_timeout": 600
+  }
+}

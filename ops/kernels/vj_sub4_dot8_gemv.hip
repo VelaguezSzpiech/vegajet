@@ -15,6 +15,9 @@
 #include <hip/hip_fp16.h>
 #include <stdint.h>
 
+// Keep the existing default. Explicit candidates are measured with --op gemv.
+#define VJ_TUNE_SUB4_MIN_WG 4
+
 namespace {
 
 __device__ __forceinline__ uint64_t uniform_u64(uint64_t v) {
@@ -112,7 +115,7 @@ __device__ __forceinline__ void sub4_dot8_gemv_impl(
 
 } // namespace
 
-extern "C" __global__ __launch_bounds__(64, 4)
+extern "C" __global__ __launch_bounds__(64, VJ_TUNE_SUB4_MIN_WG)
 void vj_sub4_q3_dot8_gemv(
     const uint32_t* __restrict__ w_qs,
     const uint32_t* __restrict__ w_dm,
@@ -124,7 +127,7 @@ void vj_sub4_q3_dot8_gemv(
     sub4_dot8_gemv_impl<3>(w_qs, w_dm, x_q8, x_ds, y_out, rows, cols);
 }
 
-extern "C" __global__ __launch_bounds__(64, 4)
+extern "C" __global__ __launch_bounds__(64, VJ_TUNE_SUB4_MIN_WG)
 void vj_sub4_q2_dot8_gemv(
     const uint32_t* __restrict__ w_qs,
     const uint32_t* __restrict__ w_dm,

@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 
 from vj_judge import (ENV_BLOCKER, NO_SPEEDUP, PARITY_FAIL, ROOT, Reject, clean_env,
-                      compare_arms, configured, git, ninja, parse_sweep, read_cache, require, under)
+                      compare_arms, configured, git, lease_seconds, ninja, parse_sweep, read_cache,
+                      require, run_process, under)
 
 
 def amd_drm_devices(drm):
@@ -197,8 +198,8 @@ def evaluate(ctx, timed=True):
         binary = build / 'vegajet'
         hsaco = under(build, cache.get('VEGAJET_HSACO_DIR', 'hsaco'))
         require(binary.is_file() and hsaco.is_dir(), f'{name} production artifacts are missing')
-        help_out = subprocess.run([str(binary), 'run', '--universal', '--help'], cwd=checkout,
-                                  env=clean_env(), capture_output=True, text=True, check=False)
+        help_out = run_process([str(binary), 'run', '--universal', '--help'], cwd=checkout,
+                               env=clean_env(), capture_output=True, text=True)
         require(help_out.returncode == 0 and '--sweep-token-ids' in help_out.stdout,
                 f'{name} binary lacks exact timed token IDs; build from the revision with the sweep reporting support')
         arms.append(dict(name=name, bin=str(binary), hsaco=str(hsaco)))
@@ -211,10 +212,11 @@ def evaluate(ctx, timed=True):
     runs.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix='rig-', dir=runs))
     config = output / 'config.json'
+    timeout = lease_seconds(args.rig_timeout)
     config.write_text(json.dumps(dict(arms=arms, tp=args.tp, tokens=args.tokens, prompt=args.prompt,
-                                      model=str(model), timeout=args.rig_timeout, timed=timed)))
+                                      model=str(model), timeout=timeout, timed=timed)))
     print(f'Rig artifacts: {output}', flush=True)
-    command = queue_command(ROOT, args.rig_timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
+    command = queue_command(ROOT, timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
                                                     '--_rig-window', str(config)])
     proc = subprocess.run(command, cwd=root, env=dict(clean_env(), RIG_N_CARDS=str(len(health.cards)),
                                                        RIG_RESULTS=str(runs)), check=False)

@@ -1,0 +1,38 @@
+{
+  "id": "04_router_bf16_pack_and_wave64_topk",
+  "objective": "Load original BF16 router values losslessly and reduce exact Wave64 Top-K synchronization overhead, without fixed expert counts or approximate score ties.",
+  "metric": "VGPR/router kernel",
+  "ceiling": 40,
+  "allowed_files": [
+    "core/vm_router_f32.hpp",
+    "ops/kernels/vj_vm_router.hpp"
+  ],
+  "tier": 3,
+  "stall_tags": [
+    "VGPR_CAPPED",
+    "LOW_WG_STALL"
+  ],
+  "layout": [
+    "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
+    "Use a lossless BF16 image only for FP32 values with zero low 16 bits; preserve exact FP32 GEMV order.",
+    "Reduction key is (score descending, expert ID ascending); selection keeps the existing gating normalization and bias.",
+    "Use one ballot for each eligible Wave64 selection stage and merge generic tiles for arbitrary E and k."
+  ],
+  "stop": [
+    "Reject >40 VGPR, near-tie ID swaps, or reduced coverage of both softmax and sigmoid+bias.",
+    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash.",
+    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
+  ],
+  "requires": [
+    "00_unblock_hy4_sub4_alignment"
+  ],
+  "judge": {
+    "model_env": "VJ_HY4_MODEL",
+    "model_id": "hy4-flash-raw",
+    "op": "router_topk",
+    "prompt": "Explain how a checksum detects a corrupted file.",
+    "tp": 3,
+    "tokens": 129,
+    "rig_timeout": 600
+  }
+}

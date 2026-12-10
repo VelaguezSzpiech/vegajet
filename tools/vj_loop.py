@@ -5,19 +5,19 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import math
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from vj_judge import BUILD_ISA_FAIL, ENV_BLOCKER, NO_SPEEDUP, PASS, clean_env
-from vj_opt_store import history, record
+from vj_opt_store import plateau, record
 from vj_pack_task import ROOT, check_file, judge_command, load_task, task_markdown
-
-PLATEAU = 5
 
 
 class OutOfScope(Exception):
@@ -85,18 +85,22 @@ def check_scope(root, parent, allowed, task_bytes, git_link):
     return sorted(changed)
 
 
-def run_worker(command, worktree, task, worker_id):
-    env = dict(os.environ, VJ_TASK_FILE=str(worktree / 'TASK.md'), VJ_TASK_ID=task.id,
-               VJ_WORKER_ID=worker_id, PYTHONDONTWRITEBYTECODE='1')
-    # Do not let inherited Git environment redirect worker operations to the
-    # controller's index or path. The POSIX shell command itself is caller-owned.
-    for key in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE'):
-        env.pop(key, None)
-    proc = subprocess.Popen(['/bin/sh', '-c', command], cwd=worktree, env=env, start_new_session=True)
+def remaining(deadline):
+    if deadline is None:
+        return None
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError('maximum wall time exceeded')
+    return seconds
+
+
+def bounded(command, *, cwd, env, deadline):
+    proc = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True)
     try:
-        return proc.wait()
+        return proc.wait(timeout=remaining(deadline))
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError('maximum wall time exceeded') from exc
     finally:
-        # A worker may have left helpers in its process group after its shell exited.
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -104,9 +108,14 @@ def run_worker(command, worktree, task, worker_id):
         proc.wait()
 
 
-def plateau(state_dir, task):
-    rows = history(state_dir, task.id, limit=PLATEAU)
-    return len(rows) == PLATEAU and all(row['status'] != 'PASS' for row in rows)
+def run_worker(command, worktree, task, worker_id, deadline=None):
+    env = dict(os.environ, VJ_TASK_FILE=str(worktree / 'TASK.md'), VJ_TASK_ID=task.id,
+               VJ_WORKER_ID=worker_id, PYTHONDONTWRITEBYTECODE='1')
+    # Do not let inherited Git environment redirect worker operations to the
+    # controller's index or path. The POSIX shell command itself is caller-owned.
+    for key in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE'):
+        env.pop(key, None)
+    return bounded(['/bin/sh', '-c', command], cwd=worktree, env=env, deadline=deadline)
 
 
 def log_rejection(args, task, root, parent, state, status, reason):
@@ -130,7 +139,7 @@ def attempt(args, task, root, state, builds, worktree):
         git_link = (worktree / '.git').read_bytes()
         task_bytes = task_markdown(task, state, ROOT / 'docs/kb/DEAD_ENDS_SEED.md').encode()
         (worktree / 'TASK.md').write_bytes(task_bytes)
-        worker_rc = run_worker(args.worker_cmd, worktree, task, args.worker_id)
+        worker_rc = run_worker(args.worker_cmd, worktree, task, args.worker_id, args.deadline)
         check_main(root, expected)
         try:
             changes = check_scope(worktree, parent, task.allowed, task_bytes, git_link)
@@ -153,6 +162,10 @@ def attempt(args, task, root, state, builds, worktree):
                       '--parent-sha', parent, '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'),
                       '--worker-id', args.worker_id, '--configure', '--promotion', '--isa-build', str(builds / 'gpu'),
                       '--cpu-build', str(builds / 'cpu')]
+        if args.review_cmd:
+            card = builds / 'review-task.md'
+            card.write_bytes(task_bytes)
+            invocation += ['--review-cmd', args.review_cmd, '--review-task', str(card)]
         baseline = worktree.with_name('baseline')
         has_model = any(flag.startswith('--model=') for flag in task.judge_args)
         has_baseline = any(flag.startswith('--baseline-build=') for flag in task.judge_args)
@@ -162,13 +175,28 @@ def attempt(args, task, root, state, builds, worktree):
             git(root, 'worktree', 'add', '--detach', str(baseline), parent)
             invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(builds / 'base-gpu')]
         try:
+            if args.deadline is not None:
+                invocation += ['--wall-deadline', str(args.deadline)]
+            # The judge owns build/review cancellation and lets gpuq close its lease.
             rc = subprocess.run(invocation, cwd=worktree, env=clean_env()).returncode
         finally:
             if prepare_base:
                 git(root, 'worktree', 'remove', '--force', '--', str(baseline))
         if rc == PASS:
             check_main(root, expected)
-            if candidate != parent:
+            remaining(args.deadline)
+            if git(worktree, 'rev-parse', 'HEAD') != candidate or git(worktree, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching'):
+                raise OutOfScope('candidate changed or became dirty after judging')
+            if args.no_promote:
+                runs = root / 'runs'
+                runs.mkdir(exist_ok=True)
+                if runs.is_symlink() or subprocess.run(['git', 'check-ignore', '-q', '--', 'runs/vj-artifact.diff'], cwd=root).returncode:
+                    raise ValueError('runs/ must be a non-symlink ignored directory')
+                diff = subprocess.check_output(['git', 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames', parent, candidate, '--'], cwd=worktree)
+                with tempfile.NamedTemporaryFile(prefix=f'{task.id}-', suffix='.diff', dir=runs, delete=False) as artifact:
+                    artifact.write(diff)
+                print(f'archived candidate diff: {artifact.name}')
+            elif candidate != parent:
                 git(root, 'merge', '--ff-only', '--no-edit', candidate)
                 if git(root, 'rev-parse', 'HEAD') != candidate:
                     raise ValueError('fast-forward did not promote the judged candidate')
@@ -190,13 +218,25 @@ def main():
     ap.add_argument('--max-iters', type=int, required=True)
     ap.add_argument('--worker-cmd', required=True)
     ap.add_argument('--worker-id', default='local')
+    ap.add_argument('--review-cmd', help='trusted shell reviewer; diff on stdin and VJ_DIFF_FILE')
+    ap.add_argument('--max-wall-min', type=float, help='shared wall-clock budget in minutes')
+    ap.add_argument('--no-promote', action='store_true', help='archive a passing diff instead of promoting')
     ap.add_argument('--build-root', type=Path, help='parent directory for disposable Ninja build trees')
     args = ap.parse_args()
+    started = time.monotonic()
     state = None
     try:
         root = Path(git(args.repo, 'rev-parse', '--show-toplevel')).resolve()
         check_main(root)
         task = load_task(args.task, root)
+        if args.max_wall_min is not None and (not math.isfinite(args.max_wall_min) or args.max_wall_min <= 0):
+            raise ValueError('--max-wall-min must be positive and finite')
+        args.deadline = started + args.max_wall_min * 60 if args.max_wall_min is not None else None
+        if task.archive_only and not args.no_promote:
+            raise ValueError('archive-only task requires --no-promote')
+        if args.no_promote and not args.review_cmd:
+            raise ValueError('--no-promote requires --review-cmd')
+
         if task.tier != args.tier or args.max_iters < 1:
             raise ValueError('--tier must match the spec and --max-iters must be positive')
         state = root / 'state'
@@ -211,13 +251,13 @@ def main():
             with tempfile.TemporaryDirectory(prefix='vj-loop-', dir=state) as worktrees, \
                     tempfile.TemporaryDirectory(prefix='vj-opt-', dir=build_root) as builds:
                 for _ in range(args.max_iters):
-                    if plateau(state, task):
+                    if plateau(state, task.id):
                         print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
                         return NO_SPEEDUP
                     last = attempt(args, task, root, state, Path(builds), Path(worktrees) / 'candidate')
                     if last == ENV_BLOCKER:
                         return last
-                if plateau(state, task):
+                if plateau(state, task.id):
                     print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
                     return NO_SPEEDUP
         return last
