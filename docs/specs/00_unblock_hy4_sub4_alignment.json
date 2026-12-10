@@ -4,6 +4,7 @@
   "metric": "attach failures",
   "ceiling": 1,
   "allowed_files": [
+    "core/quant_repacker.hpp",
     "core/vm_engine.cpp",
     "core/vm_weight_upload.cpp"
   ],
@@ -14,15 +15,21 @@
   ],
   "layout": [
     "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
-    "Read logical K, disk block size, native group size and each rank\u2019s [k0,k1).",
-    "The FF/K partition unit (ff_unit) must cover the chosen image's native group, not only an IQ disk block.",
-    "Partition on the intersection of legal disk/native boundaries; no lost, repeated, or zero-width slices.",
-    "Use an already supported exact format or reject if the geometry cannot use the chosen image losslessly."
+    "Add ONE quant_repacker.hpp helper: K unit of a (native format, disk type) pair; the only source of sub4 groups.",
+    "Unit: IQ_PACKED = disk block; Q2/Q3_DOT8 = the sub4 group (64); 32-block targets = 32. Never from slice geometry.",
+    "Planner (ff_unit, attn_out_block), slice check and sub4 repack group all call that helper with the same inputs.",
+    "No tensor-name matching: K-split consumers are Mode::Cols from vmsplit::split_for; formats from TensorRole.",
+    "Companion rows (gate/up, biases) share ff_ranges with their down projection, so one ff_unit keeps them aligned.",
+    "Fail closed: a zero-width or unit-misaligned K slice is a planner error and an upload error, never whole rows.",
+    "Keep 32-unit formats on their current partitions; only Cols tensors with wider units change."
   ],
   "stop": [
-    "Zero attach failures at TP=3; 129/129 bit-exact IDs vs. an independent reference, not the broken parent.",
-    "Check divisible and uneven K shards and independent CPU decode of the logical weight rows.",
-    "Run Tier 2 with --no-promote. The parent emits no tokens; keep manually only after live parity and cross-checks.",
-    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash."
-  ]
+    "Zero attach failures at TP=3; exact IDs vs an independent reference, not the broken parent.",
+    "Split-vs-unsplit sub4 codes and scales byte-identical for uneven K shards (keeper adds the CPU unit test).",
+    "Run Tier 2 with --no-promote. Keep manually only after live parity and cross-checks.",
+    "Hy4-Flash primary; bit-exact greedy cross-check on ERNIE-5.5-Flash; DeepSeek-V4-Flash only if available."
+  ],
+  "judge": {
+    "test_regex": "^(test_vm_split_policy|test_vm_weight_upload_parallel|test_sub4|test_sub4_pack|test_universal_sub4_tiers|test_vjpack_upload|test_vm_flags_hy4|test_interp_hy4_tiny)$"
+  }
 }

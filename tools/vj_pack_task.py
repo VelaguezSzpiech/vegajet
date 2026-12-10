@@ -41,8 +41,9 @@ def editable(name):
 
 
 def allowed_paths(names):
-    if not isinstance(names, list) or not 1 <= len(names) <= 2:
-        raise ValueError('allowed_files must contain one or two paths')
+    # Three paths admit a shared helper plus its two call sites; anything wider is a new architectural spec.
+    if not isinstance(names, list) or not 1 <= len(names) <= 3:
+        raise ValueError('allowed_files must contain one to three paths')
     paths = [editable(name) for name in names]
     if len(set(paths)) != len(paths):
         raise ValueError('duplicate editable path')

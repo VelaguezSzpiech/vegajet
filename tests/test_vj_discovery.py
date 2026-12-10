@@ -107,6 +107,14 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(retrieve(state, ['HBM_BOUND']), [])
             self.assertNotIn('Measured coalescing', task_markdown(task, state, base / 'seed'))
 
+    def test_allowlist_admits_a_helper_and_two_call_sites_but_no_more(self):
+        from vj_pack_task import allowed_paths
+        three = ['core/quant_repacker.hpp', 'core/vm_engine.cpp', 'core/vm_weight_upload.cpp']
+        self.assertEqual(allowed_paths(three), tuple(three))
+        for bad in ([], three + ['core/vm_split_policy.cpp'], ['core/a.cpp', 'core/a.cpp'], ['tests/x.cpp']):
+            with self.assertRaises(ValueError):
+                allowed_paths(bad)
+
     def test_completed_attestation_persists_and_needs_no_xray(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
