@@ -41,8 +41,13 @@ enum class Mode : uint8_t {
                     // `ranges` or `pieces` index elements of the vector
 };
 
+// Which Context unit governs a Mode::Cols split's K boundaries: the FF width (ff_unit, shared with the gate / up
+// rows and their biases through ff_ranges) or the attention / SSM output heads (attn_out_block).
+enum class KFamily : uint8_t { None = 0, Ff = 1, Head = 2 };
+
 struct Split {
     Mode mode = Mode::Replicate;
+    KFamily k_family = KFamily::None;  // set exactly when mode == Mode::Cols
     std::vector<shard::Range> ranges;  // per rank: one range of output rows (Rows) / input columns (Cols) / elements
                                        // (Vector); empty for Replicate
     // Per rank: several disjoint ranges, in tensor order, concatenated by the loader. A GDN rank owns its V heads one

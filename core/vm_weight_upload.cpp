@@ -49,6 +49,21 @@ uint64_t disk_row_bytes(uint32_t disk_type, uint64_t cols) {
     return quant::DecoderRegistry::instance().row_bytes(static_cast<quant::DiskQuantType>(disk_type), cols);
 }
 
+bool k_slice_ok(quant::NativeFormat fmt, uint32_t disk_type, uint64_t cols, uint64_t c0, uint64_t c1, std::string* why) {
+    const uint32_t unit = quant::native_k_unit(fmt, static_cast<quant::DiskQuantType>(disk_type));
+    if (c1 <= c0 || c1 > cols) {
+        if (why) *why = "K slice [" + std::to_string(c0) + ", " + std::to_string(c1) + ") of a " + std::to_string(cols) +
+                        "-column row is empty or out of range";
+        return false;
+    }
+    if (!unit || c0 % unit || c1 % unit) {
+        if (why) *why = "K slice [" + std::to_string(c0) + ", " + std::to_string(c1) + ") is not whole " +
+                        std::to_string(unit) + "-column units of its " + quant::native_format_name(fmt) + " image";
+        return false;
+    }
+    return true;
+}
+
 bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* src, uint64_t rows, uint64_t cols,
                   bool projection, TensorImage* out, std::string* why, const float* diag_gamma,
                   uint64_t diag_gamma_len, uint64_t diag_gamma_off) {
@@ -114,7 +129,8 @@ bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* sr
             }
             case quant::NativeFormat::VJ_Q3_DOT8:
             case quant::NativeFormat::VJ_Q2_DOT8: {
-                const auto p = quant::repack_to_vj_sub4(rep_t, rep_src, R, C, fmt, quant::sub4_group_for(rows, cols));
+                // The same unit the planner cut on: a slice image keeps the whole-row image's affine groups.
+                const auto p = quant::repack_to_vj_sub4(rep_t, rep_src, R, C, fmt, quant::native_k_unit(fmt, rep_t));
                 append(*out, p.qs);
                 append(*out, p.dm);
                 return true;
@@ -230,20 +246,24 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
         st_.disk_bytes += len;
     }
     uint64_t out_cols = cols;
-    if (c1 > 0) {  // K slice: keep the block range [c0, c1) of every row, in place (the slice is never wider)
+    const bool k_slice = c0 != 0 || c1 != 0;
+    if (k_slice && !k_slice_ok(fmt, t->type, cols, c0, c1, &e)) {  // fail closed before any repack
+        if (why) *why = name + ": " + e;
+        return false;
+    }
+    if (k_slice) {  // K slice: keep the block range [c0, c1) of every row, in place (the slice is never wider)
         const quant::FormatInfo* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t->type));
         const uint64_t be = fi ? fi->block_elems : 0, bb = fi ? fi->block_bytes : 0;
-        // a repacked 32-block target (VJ_Q8_DP4A / VJ_Q4_DOT8 / sub-4 tiers) quantises per 32 decoded values, so a
-        // slice on a 32 boundary inside a wider disk block (Q5_K / Q6_K: 256) is cut from the decoded rows instead:
-        // byte-identical to the same columns of the whole-row image
-        if (be && fmt != quant::NativeFormat::VJ_IQ_PACKED && c1 > c0 && c1 <= cols && (c0 % be || c1 % be) &&
-            c0 % 32 == 0 && c1 % 32 == 0) {
+        // a repacked target quantises per native K unit of decoded values (k_slice_ok checked it), so a slice
+        // inside a wider disk block (Q5_K / Q6_K / IQ2: 256) is cut from the decoded rows instead: byte-identical
+        // to the same columns of the whole-row image
+        if (be && fmt != quant::NativeFormat::VJ_IQ_PACKED && (c0 % be || c1 % be)) {
             const auto& dec = quant::DecoderRegistry::instance();
             const uint64_t n = c1 - c0, rows = r1 - r0;
             std::vector<float> rowf(cols), sl(rows * n);
             for (uint64_t r = 0; r < rows; ++r) {
                 if (!dec.decode_row_f32(static_cast<quant::DiskQuantType>(t->type), buf.get() + r * rb, rowf.data(), cols)) {
-                    if (why) *why = name + ": row " + std::to_string(r0 + r) + " cannot be decoded for a 32-aligned K slice";
+                    if (why) *why = name + ": row " + std::to_string(r0 + r) + " cannot be decoded for a K slice";
                     return false;
                 }
                 std::memcpy(sl.data() + r * n, rowf.data() + c0, n * 4);
@@ -258,7 +278,7 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
             st_.image_bytes += out->bytes.size();
             return true;
         }
-        if (!be || c1 <= c0 || c1 > cols || c0 % be || c1 % be) {
+        if (!be || c0 % be || c1 % be) {
             if (why) *why = name + ": column slice [" + std::to_string(c0) + ", " + std::to_string(c1) +
                             ") is not aligned to the " + std::to_string(be) + "-element disk block";
             return false;
@@ -268,7 +288,7 @@ bool WeightStreamer::image(const std::string& name, quant::NativeFormat fmt, boo
         out_cols = c1 - c0;
     }
     if (!device_image(fmt, t->type, buf.get(), r1 - r0, out_cols, projection, out, &e,
-                      diag_gamma, diag_gamma_len, c1 > 0 ? c0 : 0)) {
+                      diag_gamma, diag_gamma_len, c0)) {
         if (why) *why = name + ": " + e;
         return false;
     }

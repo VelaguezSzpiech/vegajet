@@ -45,6 +45,9 @@ bool device_image(quant::NativeFormat fmt, uint32_t disk_type, const uint8_t* sr
 
 // Bytes of one disk row (0: unsupported type or unaligned).
 uint64_t disk_row_bytes(uint32_t disk_type, uint64_t cols);
+// K slice [c0, c1) of a `cols`-wide row for a `fmt` image built from `disk_type` rows: nonempty, inside the row and
+// on whole quant::native_k_unit boundaries (the planner cuts on the same unit). [0, 0) means "no slice".
+bool k_slice_ok(quant::NativeFormat fmt, uint32_t disk_type, uint64_t cols, uint64_t c0, uint64_t c1, std::string* why);
 
 struct StreamStats {
     uint64_t tensors = 0, image_bytes = 0, disk_bytes = 0, chunks = 0, staging_swaps = 0;
@@ -60,8 +63,8 @@ public:
     // File and absolute byte offset of a tensor's payload (for host-mapped tables).
     bool locate(const std::string& name, std::string* path, uint64_t* offset) const;
     // Reads rows [r0, r1) of `name` (rows = all dims past the first, folded) and builds the image. Columns
-    // [c0, c1) only when c1 > 0 (a reduction-dimension slice for a K-split projection): both must be multiples of
-    // the disk type's block size; each row is compacted to that block range before the repack.
+    // [c0, c1) unless both are 0 (a reduction-dimension slice for a K-split projection): k_slice_ok() must hold;
+    // whole disk blocks are compacted in place, other unit-aligned slices are cut from the decoded rows.
     bool image(const std::string& name, quant::NativeFormat fmt, bool projection, uint64_t r0, uint64_t r1,
                TensorImage* out, std::string* why, uint64_t c0 = 0, uint64_t c1 = 0,
                const float* diag_gamma = nullptr, uint64_t diag_gamma_len = 0);

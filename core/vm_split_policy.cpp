@@ -244,6 +244,7 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
     // the cut a gap falls back to: 32-row output ranges, reported, never silent
     const auto gap = [&](const std::string& why) {
         s.mode = Mode::Rows;
+        s.k_family = KFamily::None;
         s.ranges = shard::split_rows(rows, weights_of(c), shard::kRowUnit);
         s.pieces.clear();
         s.gap = true;
@@ -365,6 +366,7 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
                 }
             }
             s.mode = Mode::Cols;
+            s.k_family = KFamily::Head;
             s.why = "input columns of this rank's V heads: partial sums, summed by the block's AllReduce";
             return s;
         }
@@ -412,6 +414,7 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
             return gap(r + " has " + std::to_string(width) + (cols_split ? " input columns" : " rows") + ", expected " +
                        std::to_string(D.n_q_heads) + " heads x " + std::to_string(unit));
         s.mode = cols_split ? Mode::Cols : Mode::Rows;
+        if (cols_split) s.k_family = KFamily::Head;
         s.ranges = scale(h, unit);
         if (cols_split && !block_aligned(s.ranges, block_unit(c)))
             return gap("attn_output head slices (" + std::to_string(unit) +
@@ -456,11 +459,13 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
             return s;
         }
         s.mode = r == "attn_output.weight" ? Mode::Cols : Mode::Rows;
+        if (s.mode == Mode::Cols) s.k_family = KFamily::Head;
         s.ranges = scale(kv ? kvh : qh, width / heads);
         if (s.mode == Mode::Cols)
             for (const auto& x : s.ranges)
                 if (x.begin % std::max(c.attn_out_block, 1u) || x.end % std::max(c.attn_out_block, 1u)) {
                     s.mode = Mode::Rows;
+                    s.k_family = KFamily::None;
                     s.ranges = shard::split_rows(rows, weights_of(c), shard::kRowUnit);
                     s.gap = true;
                     s.why = "attn_output head slices are not aligned to its " + std::to_string(c.attn_out_block) +
@@ -477,6 +482,7 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
         const uint64_t ff = up ? rows : cols;
         s.ranges = ff_ranges(c, ff);
         s.mode = up ? Mode::Rows : Mode::Cols;
+        if (!up) s.k_family = KFamily::Ff;
         s.why = up ? "FF rows" : "input columns of the local FF rows";
         return s;
     }

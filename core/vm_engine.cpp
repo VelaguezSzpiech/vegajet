@@ -189,8 +189,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
     // 192/160/160 at TP=3), a routed-expert tensor per expert (each rank holds the same FF-row slice of every
     // expert, never a run of whole experts), vectors replicated
     std::vector<Weight> w;
-    // TP split context: FF ranges in units of lcm(32, the down projections' disk block) so their K slices are
-    // block-aligned on disk
+    // TP split context: K-split boundaries in whole native-image K units (quant::native_k_unit), set below
     vmsplit::Context sctx;
     sctx.dims = &ex.description().dims;
     sctx.desc = &ex.description();
@@ -260,20 +259,6 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
         }
     }
-    for (const auto& t : ex.tensors())
-        // only a bit-exact VJ_IQ_PACKED slice must follow the disk block; repacked 32-block targets slice at 32
-        // (core/vm_weight_upload.cpp: Qwen4's Q5_K / Q6_K down_exps would give 512 / 256 = 2 units for 3 ranks)
-        if (t.name.find("ffn_down") != std::string::npos &&
-            (t.role == quant::TensorRole::RoutedMoE ? ex.formats().expert : ex.formats().dense) ==
-                quant::NativeFormat::VJ_IQ_PACKED)
-            if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
-                sctx.ff_unit = std::lcm(sctx.ff_unit, std::max(fi->block_elems, 1u));
-    for (const auto& t : ex.tensors())
-        if ((t.name.find("attn_output") != std::string::npos || t.name.find("ssm_out") != std::string::npos) &&
-            ex.formats().dense == quant::NativeFormat::VJ_IQ_PACKED)
-            if (const auto* fi = quant::DecoderRegistry::instance().find(static_cast<quant::DiskQuantType>(t.disk_type)))
-                sctx.attn_out_block = std::max(sctx.attn_out_block, std::max(fi->block_elems, 1u));
-    if (sctx.attn_out_block < 32u) sctx.attn_out_block = 32u;
     std::set<std::string> f32_roles;  // tensors the plan reads through GemvF32
     for (const auto& l : plan_.launches)
         for (size_t i = 0; i < l.ops.size(); ++i) {
@@ -284,28 +269,67 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         }
     std::set<std::string> host_tables;
     for (const auto& tb : ex.description().tables) host_tables.insert(tb.tensor);
+    // Native format, MTP-layer and whole-tensor rules shared by the K-unit pass and the split loop below.
+    const bool mtp_q8 = (std::getenv("VEGAJET_MTP_EXPERT_Q8") != nullptr);
+    const auto in_mtp_layer = [&](int layer) {
+        return layer >= 0 && std::find(spec_plan_.mtp_layer_ids.begin(), spec_plan_.mtp_layer_ids.end(),
+                                       static_cast<uint32_t>(layer)) != spec_plan_.mtp_layer_ids.end();
+    };
+    const auto native_format = [&](const auto& t, bool mtp_layer) {
+        // Upload embedded MTP experts in expert native format (Q4_DOT8, 2x less HBM2 + enables straight-line verify
+        // super-kernel); export VEGAJET_MTP_EXPERT_Q8=1 to keep Q8_0 routed experts on blk.<mtp>.
+        const bool expert = t.role == quant::TensorRole::RoutedMoE;
+        return (expert && (!mtp_layer || !mtp_q8)) ? ex.formats().expert : ex.formats().dense;
+    };
+    const auto kept_whole = [&](const std::string& name, bool mtp_layer) {
+        const std::string rel = name.rfind("blk.", 0) == 0 ? name.substr(name.find('.', 4) + 1) : name;
+        return mtp_layer || std::find(plan_.replicated_roles.begin(), plan_.replicated_roles.end(), rel) !=
+                                plan_.replicated_roles.end();
+    };
+    const auto f32_operand = [&](const std::string& name) {
+        return (name.rfind("blk.", 0) == 0 && f32_roles.count(name.substr(name.find('.', 4) + 1))) ||
+               f32_roles.count("/" + name);
+    };
+    // K units: a K-split projection is cut only on whole K units of its own native image, so every rank's K slice
+    // is byte-identical to those columns of the unsplit image. The split rule says which unit governs the cut
+    // (vmsplit::KFamily); FF companions (gate / up rows and their biases) share ff_ranges with the down projection,
+    // so one ff_unit keeps them aligned. Formats whose unit is 32 leave the default partition unchanged.
+    sctx.ff_unit = 32;
+    sctx.attn_out_block = 32;
+    if (tp > 1)
+        for (const auto& t : ex.tensors()) {
+            if (t.role == quant::TensorRole::Other || t.shape.size() < 2 || host_tables.count(t.name) ||
+                f32_operand(t.name))
+                continue;
+            const bool mtp_layer = in_mtp_layer(layer_of(t.name));
+            if (kept_whole(t.name, mtp_layer)) continue;
+            const bool expert = t.role == quant::TensorRole::RoutedMoE;
+            const uint64_t experts = expert && m.moe.n_experts && t.shape[1] % m.moe.n_experts == 0 ? m.moe.n_experts : 1;
+            const vmsplit::Split sp = vmsplit::split_for(sctx, t.name, t.shape[1] / experts, t.shape[0], false);
+            if (sp.mode != vmsplit::Mode::Cols) continue;
+            const uint32_t unit = quant::native_k_unit(native_format(t, mtp_layer),
+                                                       static_cast<quant::DiskQuantType>(t.disk_type));
+            if (!unit) return fail(t.name + ": its native image has no K unit (no CPU decoder for the disk type)");
+            uint32_t& governing = sp.k_family == vmsplit::KFamily::Ff ? sctx.ff_unit : sctx.attn_out_block;
+            governing = std::lcm(governing, unit);
+        }
     for (const auto& t : ex.tensors()) {
         Weight x{t.name, layer_of(t.name), 0, 0, 0, false, 1.0, 0, false, 1, 0, {}, {}, {}, vmsplit::Mode::Rows};
-        const bool is_mtp_layer =
-            x.layer >= 0 && std::find(spec_plan_.mtp_layer_ids.begin(), spec_plan_.mtp_layer_ids.end(),
-                                      static_cast<uint32_t>(x.layer)) != spec_plan_.mtp_layer_ids.end();
+        const bool is_mtp_layer = in_mtp_layer(x.layer);
         x.rank0_only = is_mtp_layer;
         if (host_tables.count(t.name)) {  // n-gram tables stay host-mapped; rows are gathered per token
             x.host = true;
             w.push_back(x);
             continue;
         }
-        const bool f32_blk = t.name.rfind("blk.", 0) == 0 && f32_roles.count(t.name.substr(t.name.find('.', 4) + 1));
-        if ((f32_blk || f32_roles.count("/" + t.name)) && t.shape.size() >= 2) {  // "/name": a global role
+        if (f32_operand(t.name) && t.shape.size() >= 2) {  // "/name": a global role
             x.f32 = true;  // GemvF32 operand: decoded FP32 rows, every rank holds the whole matrix
             x.cols = t.shape[0];
             x.per = x.rows = std::accumulate(t.shape.begin() + 1, t.shape.end(), uint64_t(1), std::multiplies<uint64_t>());
             x.bytes = x.rows * x.cols * 4;
             x.split.assign(tp, shard::Range{0, x.per});
         } else if (t.role == quant::TensorRole::Other || t.shape.size() < 2) {
-            const std::string rel = t.name.rfind("blk.", 0) == 0 ? t.name.substr(t.name.find('.', 4) + 1) : t.name;
-            const bool whole = is_mtp_layer || (std::find(plan_.replicated_roles.begin(), plan_.replicated_roles.end(), rel) !=
-                                                plan_.replicated_roles.end());
+            const bool whole = kept_whole(t.name, is_mtp_layer);
             const bool is_vec = t.shape.size() < 2;
             const uint64_t r_full = is_vec ? (t.shape.empty() ? 1 : t.shape[0]) : t.shape[1];
             const uint64_t c_full = is_vec ? 1 : t.shape[0];
@@ -337,16 +361,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
         } else {
             x.expert = t.role == quant::TensorRole::RoutedMoE;
-            // Upload embedded MTP experts in expert native format (Q4_DOT8, 2x less HBM2 + enables straight-line verify super-kernel);
-            // export VEGAJET_MTP_EXPERT_Q8=1 to keep Q8_0 routed experts on blk.<mtp>.
-            const bool mtp_q8 = (std::getenv("VEGAJET_MTP_EXPERT_Q8") != nullptr);
-            const auto fmt = (x.expert && (!is_mtp_layer || !mtp_q8)) ? ex.formats().expert : ex.formats().dense;
+            const auto fmt = native_format(t, is_mtp_layer);
             x.cols = t.shape[0];
             x.experts = x.expert && m.moe.n_experts && t.shape[1] % m.moe.n_experts == 0 ? m.moe.n_experts : 1;
             x.per = t.shape[1] / x.experts;
-            const std::string rel = t.name.rfind("blk.", 0) == 0 ? t.name.substr(t.name.find('.', 4) + 1) : t.name;
-            const bool whole = is_mtp_layer || (std::find(plan_.replicated_roles.begin(), plan_.replicated_roles.end(), rel) !=
-                                                plan_.replicated_roles.end());
+            const bool whole = kept_whole(t.name, is_mtp_layer);
             const bool shard_head = (tp > 1 && t.name == "output.weight" && x.per >= uint64_t(tp) * shard::kRowUnit &&
                                      std::getenv("VEGAJET_REPLICATE_HEAD") == nullptr);
             vmsplit::Split sp;
@@ -399,6 +418,24 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             }
             if (x.split.size() != tp || (sp.mode == vmsplit::Mode::Cols && x.ksplit.size() != tp))
                 return fail(x.name + ": split does not cover " + std::to_string(tp) + " ranks");
+            if (sp.mode == vmsplit::Mode::Cols) {
+                // Fail closed: an empty K slice would reach the uploader as "no slice" (whole rows, summed twice
+                // by the AllReduce), and a cut inside a K unit cannot be represented by the native image.
+                const uint32_t unit = quant::native_k_unit(fmt, static_cast<quant::DiskQuantType>(t.disk_type));
+                for (uint32_t rt = 0; rt < tp; ++rt) {
+                    const std::vector<shard::Range> one{sp.ranges.size() == tp ? sp.ranges[rt] : shard::Range{}};
+                    const auto& cuts = sp.pieces.size() == tp ? sp.pieces[rt] : one;
+                    uint64_t width = 0;
+                    for (const auto& c : cuts) {
+                        if (!unit || c.begin % unit || c.end % unit)
+                            return fail(x.name + ": rank " + std::to_string(rt) + " K slice [" + std::to_string(c.begin) +
+                                        ", " + std::to_string(c.end) + ") is not whole " + std::to_string(unit) +
+                                        "-column units of its " + quant::native_format_name(fmt) + " image");
+                        width += c.size();
+                    }
+                    if (!width) return fail(x.name + ": rank " + std::to_string(rt) + " gets a zero-width K slice");
+                }
+            }
             uint64_t widest = 0, kwide = x.cols;
             for (const auto& r : x.split) widest = std::max(widest, r.size());
             if (!x.ksplit.empty()) {

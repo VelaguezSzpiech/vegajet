@@ -149,10 +149,28 @@ inline double sub4_bpw(NativeFormat f, bool tcc_xor = false) {
     const double codes = sub4_bits(f) * 4.0 / 32.0;
     return 8.0 * (codes + (tcc_xor ? 4.0 / 32.0 : 4.0 / 64.0));
 }
-// 64 when the row is 64-aligned (the layout default); 0 = cannot be packed. A 128 group is only a coarser
-// variant (half the metadata, double the step), so it is never chosen automatically.
+// The sub4 metadata group the engine packs with (the layout default). A 128 group is only a coarser variant
+// (half the metadata, double the step), so it is never chosen automatically.
+inline constexpr uint32_t kSub4Group = 64;
+// kSub4Group when the row is kSub4Group-aligned; 0 = cannot be packed.
 inline uint32_t sub4_group_for(uint64_t rows, uint64_t cols) {
-    return rows && cols && cols % 64 == 0 ? 64u : 0u;
+    return rows && cols && cols % kSub4Group == 0 ? kSub4Group : 0u;
+}
+// K unit of a native image: the column granularity at which a K slice of a `fmt` image built from `disk`
+// rows is byte-identical to the same columns of the whole-row image, so a TP K split must cut on multiples
+// of it. VJ_IQ_PACKED streams disk blocks as stored; the sub4 tiers quantise per kSub4Group decoded values;
+// every other repacked target quantises per 32 values. 0 = no CPU decoder for an IQ-packed source.
+// The one source of K-slice and sub4 group geometry for the planner, the slice check and the repacker.
+inline uint32_t native_k_unit(NativeFormat fmt, DiskQuantType disk) {
+    if (fmt == NativeFormat::VJ_Q2_DOT8 || fmt == NativeFormat::VJ_Q3_DOT8) return kSub4Group;
+    if (fmt == NativeFormat::VJ_IQ_PACKED) {
+        const FormatInfo* fi = DecoderRegistry::instance().find(disk);
+        if (!fi || !fi->block_elems) return 0;
+        uint32_t a = 32, b = fi->block_elems;  // lcm(32, block) without <numeric> in this header
+        while (b) { const uint32_t r = a % b; a = b; b = r; }
+        return 32 / a * fi->block_elems;
+    }
+    return 32;
 }
 // Bytes of one row of codes plus its metadata share (the guard words belong to the whole tensor).
 inline uint64_t sub4_row_bytes(NativeFormat f, uint64_t cols, uint32_t group = 64, bool tcc_xor = false) {
