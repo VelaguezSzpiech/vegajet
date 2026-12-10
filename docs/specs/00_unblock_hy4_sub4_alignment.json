@@ -4,7 +4,7 @@
   "metric": "attach failures",
   "ceiling": 1,
   "allowed_files": [
-    "core/vm_split_policy.cpp",
+    "core/vm_engine.cpp",
     "core/vm_weight_upload.cpp"
   ],
   "tier": 2,
@@ -15,6 +15,7 @@
   "layout": [
     "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
     "Read logical K, disk block size, native group size and each rank\u2019s [k0,k1).",
+    "The FF/K partition unit (ff_unit) must cover the chosen image's native group, not only an IQ disk block.",
     "Partition on the intersection of legal disk/native boundaries; no lost, repeated, or zero-width slices.",
     "Use an already supported exact format or reject if the geometry cannot use the chosen image losslessly."
   ],
