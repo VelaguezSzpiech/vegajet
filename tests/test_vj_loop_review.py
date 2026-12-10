@@ -45,6 +45,14 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(run.stdout.count('archived candidate diff'), 1)  # stops after the archived pass
         self.assert_clean()
 
+    def test_no_promote_does_not_archive_a_no_op_worker(self):
+        run = self.loop('true', '--review-cmd', 'exit 0', '--no-promote', iterations=2)
+        self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+        self.assertEqual(run.stderr.count('worker produced no changes'), 2)
+        self.assertFalse(list((self.repo / 'runs').rglob('*.diff')) if (self.repo / 'runs').exists() else [])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), self.head)
+        self.assert_clean()
+
     def test_archive_only_cannot_promote(self):
         spec = json.loads(self.spec.read_text())
         spec['archive_only'] = True

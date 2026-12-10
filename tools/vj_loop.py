@@ -197,6 +197,9 @@ def attempt(args, task, root, state, builds, worktree):
                 return blocked
             changes = check_scope(worktree, parent, task.allowed, task_bytes, git_link)
         (worktree / 'TASK.md').unlink()  # the local card can contain private paths
+        if not changes and args.no_promote:
+            # Nothing to review or archive; a judged no-op would read as a passing candidate.
+            return log_rejection(args, task, root, parent, state, NO_SPEEDUP, 'worker produced no changes')
         candidate = parent
         if changes:
             git(worktree, 'add', '--', *changes)
