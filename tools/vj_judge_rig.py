@@ -17,12 +17,19 @@ from vj_judge import (ENV_BLOCKER, NO_SPEEDUP, PARITY_FAIL, ROOT, Reject, clean_
                       compare_arms, configured, git, ninja, parse_sweep, read_cache, require, under)
 
 
+def amd_drm_devices(drm):
+    # cardN-DP-M and other connector nodes may also have a device link.
+    cards = [path for path in drm.iterdir() if re.fullmatch(r'card[0-9]+', path.name)]
+    for card in sorted(cards, key=lambda path: int(path.name[4:])):
+        device = card / 'device'
+        if (device / 'vendor').read_text().strip() == '0x1002':
+            yield device
+
+
 class Health:
     def __init__(self):
         self.cards = []
-        for entry in sorted(Path('/sys/class/drm').glob('card[0-9]*/device')):
-            if (entry / 'vendor').read_text().strip() != '0x1002':
-                continue
+        for entry in amd_drm_devices(Path('/sys/class/drm')):
             hwmon = [p for p in (entry / 'hwmon').glob('hwmon*') if (p / 'name').read_text().strip() == 'amdgpu']
             require(len(hwmon) == 1, 'missing or ambiguous AMD GPU hwmon')
             mem = [p.with_name(p.name.replace('_label', '_input')) for p in hwmon[0].glob('temp*_label')
@@ -130,6 +137,21 @@ def worker_main(config: Path):
                       reason=str(exc) or 'rig window interrupted')
     (config.parent / 'result.json').write_text(json.dumps(result))
     return result['status']
+
+
+def operator_worker(config: Path):
+    try:
+        spec = json.loads(config.read_text())
+        health = Health()
+        env = dict(clean_env(), VJ_ALLOW_GPU='1')
+        env.pop('VJ_GPU_DEVICES', None)
+        rc, stderr = monitored(spec['cmd'], env, config, health, time.monotonic() + spec['timeout'])
+        print(config.with_suffix('.stdout').read_text(errors='replace'), end='')
+        print(stderr, file=sys.stderr, end='')
+        return rc
+    except (Reject, ValueError, KeyError, OSError, KeyboardInterrupt) as exc:
+        print(f'operator rig: {str(exc) or "interrupted"}', file=sys.stderr)
+        return ENV_BLOCKER
 
 
 def build_signature(cache):

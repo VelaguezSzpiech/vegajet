@@ -9,13 +9,19 @@
 
 ```sh
 tools/vj_judge.py --tier 0 --isa-build "$GPU_BUILD"
-tools/vj_judge.py --tier 1 --op tests/bench_op_example.cpp
+tools/vj_judge.py --tier 0 --isa-build "$GPU_BUILD" --parent-sha "$BASE_SHA" \
+  --baseline-repo "$BASE_REPO" --baseline-build "$BASE_BUILD"
+tools/vj_judge.py --tier 1 --op gemv --isa-build "$GPU_BUILD"
 tools/vj_judge.py --tier 2 --cpu-build build-cpu
 tools/vj_judge.py --tier 3 --parent-sha "$BASE_SHA" --baseline-build "$BASE_BUILD" \
   --isa-build "$GPU_BUILD" --model "$MODEL" --prompt "$PROMPT" --tp 3 --tokens 64
 ```
 
-Tier 0 builds incrementally and checks the manifest, strict spill/size/ISA rules and privacy. The strict check grades affected code objects (a model-independent reference object for host-only changes); the normal build still gates all objects it generates. A legacy lane-only spill waiver is not accepted on an affected object. Tier 1 is optional and an omitted operator is logged as unmeasured. Use an existing `tests/bench_op_*.cpp` with a Ninja target named after its stem; for device operators add `--op-gpu`.
+Tier 0 builds incrementally and checks the manifest, strict spill/size/ISA rules and privacy. The strict check grades affected code objects (a model-independent reference object for host-only changes); the normal build still gates all objects it generates. A legacy lane-only spill waiver is not accepted on an affected object. Tier 1 is optional and an omitted operator is logged as unmeasured.
+
+After a CMake edit, Tier 0 scans every code object unless given a separate clean parent checkout with matching build settings. With that baseline it compares the generated Ninja rules and inputs, applying the same strict limits to new or changed code objects and conservatively scanning rules with unknown generated inputs. Adding a host benchmark target that only consumes existing code objects does not modify their build rules.
+
+Tier 1 GPU operators are `gemv`, `router_topk`, `hc_epilogue`, and `ar_bar0`. Each builds its standalone target and gated code objects, then runs under the rig queue with thermal and ECC monitoring. The CPU oracle checks poisoned-output writes, three identical trials, and an in-place input mutation before fenced timing. Effective weight bytes/s is not a hardware HBM counter. The physics check compares each shape to the matched card's `hw_profile.json` calibration (physical memory-clock estimate or reference ceiling when missing). BAR0 reports both collective latencies, not HBM throughput. The JSON in `runs/op-*/operator.stdout` includes timing, bandwidth, and efficiency for every shape. Top-level metrics and the SQLite row use the middle shape by latency (upper middle for an even count).
 
 Tier 2 runs parallel CPU CTest and the installed optimization tool tests. Only exact names in `tools/vj_baseline_xfail.txt` are excluded; similarly named tests remain active. Add `--model`, `--prompt`, `--isa-build` and `--baseline-build` for optional tiny-model GPU token parity.
 

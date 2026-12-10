@@ -21,6 +21,7 @@ from vj_opt_store import STATUSES, record
 ROOT = Path(__file__).resolve().parents[1]
 XFAIL = 'tools/vj_baseline_xfail.txt'
 PASS, BUILD_ISA_FAIL, PARITY_FAIL, NO_SPEEDUP, ENV_BLOCKER = range(5)
+GPU_OPERATORS = frozenset({'gemv', 'router_topk', 'hc_epilogue', 'ar_bar0'})
 
 
 class Reject(Exception):
@@ -112,7 +113,9 @@ def ninja(root, build, jobs, *targets):
 
 
 def changed_paths(root, parent):
-    return set(filter(None, git(root, 'diff', '--name-only', '--no-renames', '-z', parent, '--').split('\0')))
+    tracked = git(root, 'diff', '--name-only', '--no-renames', '-z', parent, '--')
+    untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z')
+    return set(filter(None, (tracked + untracked).split('\0')))
 
 
 def source_includes(root, source, cache):
@@ -142,9 +145,7 @@ def include_closure(root, inputs, cache):
     return seen
 
 
-def affected_objects(ctx, build, cache):
-    """Use CMake/Ninja's actual code-object inputs, not filenames or timestamps."""
-    root = ctx.root
+def hsaco_targets(root, build, cache):
     hsaco = under(build, cache.get('VEGAJET_HSACO_DIR', 'hsaco'))
     targets = run(['ninja', '-C', str(build), '-t', 'targets', 'all'], root, capture=True)
     objects = {}
@@ -154,21 +155,104 @@ def affected_objects(ctx, build, cache):
             if obj.parent == hsaco:
                 objects.setdefault(obj, target)
     require(objects, 'no .hsaco targets in the configured Ninja graph')
+    return objects
+
+
+def hsaco_inputs(root, build, target):
+    query = run(['ninja', '-C', str(build), '-t', 'query', target], root, capture=True)
+    return tuple(line.strip() for line in query.partition('  outputs:')[0].splitlines()[2:])
+
+
+def hsaco_recipes(root, build, cache, objects, object_inputs):
+    """Compare the generated rule and every RHS dependency, not its consumers."""
+    roots = {str(root): '$SOURCE', cache['CMAKE_HOME_DIRECTORY']: '$SOURCE',
+             str(build): '$BUILD', cache.get('CMAKE_CACHEFILE_DIR', str(build)): '$BUILD'}
+    rocm = cache.get('VEGAJET_ROCM_PATH')
+    if rocm:
+        # Compare actual toolchain locations (build_signature checks these),
+        # not which spelling of an equivalent symlink CMake preserved.
+        roots[rocm] = roots[str(Path(rocm).resolve())] = '$ROCM'
+    pattern = re.compile('|'.join(re.escape(p) + r'''(?=[/\s"']|$)''' for p in sorted(roots, key=len, reverse=True)))
+
+    def normalize(value):
+        return pattern.sub(lambda match: roots[match[0]], value)
+    compdb = json.loads(run(['ninja', '-C', str(build), '-t', 'compdb', 'CUSTOM_COMMAND'], root, capture=True))
+    commands = {entry['output']: entry['command'] for entry in compdb}
+    recipes = {}
+    includes = {}
+    for obj, target in objects.items():
+        require(target in commands, f'missing recipe for {target}', BUILD_ISA_FAIL)
+        inputs = object_inputs[obj]
+        # A generated input can change without its filename changing. Existing
+        # gate executables are validators, not compiler inputs; any other
+        # generated dependency keeps this object in the strict scan.
+        def source_or_gate(entry):
+            if entry in {'vj_hsaco_gate', 'vj_isa_scan'}:
+                return True
+            if entry.startswith('|| '):
+                # CMake adds these host-link/CUDA ordering edges via the gate
+                # executables. Unknown order-only targets may generate a header.
+                return entry[3:] in {'vj_hsaco_gate', 'vj_isa_scan', 'libvegajet_core.a',
+                                    'libvj_planner.a', 'vj_offload_cuda'}
+            p = Path(entry.removeprefix('| '))
+            return (p.is_absolute() and p.resolve().is_relative_to(root)
+                    and not p.resolve().is_relative_to(build) and p.is_file())
+
+        if not all(map(source_or_gate, inputs)):
+            continue
+        direct = {p.relative_to(root).as_posix() for entry in inputs
+                  if (p := under(build, entry.removeprefix('| '))).is_relative_to(root)
+                  and not entry.startswith('|| ')}
+        recipes[obj.name] = (normalize(commands[target]), tuple(map(normalize, inputs)),
+                             frozenset(include_closure(root, direct, includes)))
+    return recipes
+
+
+def changes_build(sources):
+    return any(p == 'CMakeLists.txt' or p.startswith('cmake/') or p.endswith('/CMakeLists.txt') for p in sources)
+
+
+def affected_objects(ctx, build, cache, baseline=None):
+    """Use CMake/Ninja's actual code-object inputs, not filenames or timestamps."""
+    root = ctx.root
+    objects = hsaco_targets(root, build, cache)
     sources = ctx.changed
     kernel_sources = {p for p in sources if p.endswith(('.hip', '.hiph'))}
-    build_changed = any(p == 'CMakeLists.txt' or p.startswith('cmake/') or p.endswith('/CMakeLists.txt')
-                        for p in sources)
-    if build_changed:
+    gate_inputs = {'ops/kernels/hsaco_gates.txt', 'core/hsaco_gate.cpp', 'core/hsaco_gate.hpp',
+                   'core/hsaco_isa_scan.cpp', 'core/hsaco_isa_scan.hpp', 'tools/hsaco_gate_main.cpp',
+                   'tools/vj_isa_scan_main.cpp'}
+    inputs = {obj: hsaco_inputs(root, build, target) for obj, target in objects.items()} if sources else {}
+    current = hsaco_recipes(root, build, cache, objects, inputs) if inputs else {}
+    # Ninja does not invalidate downstream outputs for order-only dependencies.
+    # Rebuild unknown rules on any change, including non-CMake generator inputs.
+    selected = {obj: target for obj, target in objects.items() if inputs and obj.name not in current}
+    for obj in selected:
+        obj.unlink(missing_ok=True)
+    if sources & gate_inputs or (changes_build(sources) and baseline is None):
         return objects
-    selected, covered = {}, set()
-    candidates = {p for p in sources if p.startswith(('core/', 'ops/', 'ir/', 'models/', 'include/'))}
+    covered = set()
+    if changes_build(sources) and baseline is not None:
+        base_root, base_build = baseline
+        base_cache = read_cache(base_build)
+        base_objects = hsaco_targets(base_root, base_build, base_cache)
+        removed = {obj.name for obj in base_objects} - {obj.name for obj in objects}
+        require(not removed, 'code objects removed from the Ninja graph: ' + ', '.join(sorted(removed)), BUILD_ISA_FAIL)
+        base_inputs = {obj: hsaco_inputs(base_root, base_build, target) for obj, target in base_objects.items()}
+        previous = hsaco_recipes(base_root, base_build, base_cache, base_objects, base_inputs)
+        for obj, target in objects.items():
+            old, new = previous.get(obj.name), current.get(obj.name)
+            if new is not None and new != old:
+                selected[obj] = target
+            if new is not None and (old is None or old[2] != new[2]):
+                obj.unlink(missing_ok=True)  # A transitive include may have disappeared from the checkout.
+    candidates = (sources if baseline is not None else
+                  {p for p in sources if p.startswith(('core/', 'ops/', 'ir/', 'models/', 'include/'))})
     includes = {}
     if candidates:
         for obj, target in objects.items():
-            query = run(['ninja', '-C', str(build), '-t', 'query', target], root, capture=True)
             direct = set()
-            for line in query.partition('  outputs:')[0].splitlines()[2:]:
-                path = under(build, line.strip().lstrip('|').strip())
+            for entry in inputs[obj]:
+                path = under(build, entry.lstrip('|').strip())
                 if path.is_relative_to(root):
                     direct.add(path.relative_to(root).as_posix())
             matches = include_closure(root, direct, includes) & candidates
@@ -198,7 +282,23 @@ def tier_isa(ctx):
     build = under(root, args.isa_build)
     cache = configured(root, build, cpu=False, configure=args.configure)
     ninja(root, build, args.jobs, 'vegajet', 'vj_hsaco_gate', 'vj_isa_scan')
-    objects = affected_objects(ctx, build, cache)
+    baseline = None
+    if changes_build(ctx.changed) and args.baseline_build is not None:
+        from vj_judge_rig import build_signature
+        base_build = under(root, args.baseline_build)
+        base_root = (under(root, args.baseline_repo) if args.baseline_repo else
+                     Path(read_cache(base_build).get('CMAKE_HOME_DIRECTORY', '')).resolve())
+        require(base_root != root and base_build != build and git(base_root, 'rev-parse', 'HEAD') == ctx.fields['parent_sha']
+                and not git(base_root, 'status', '--porcelain', '--untracked-files=normal'),
+                'ISA graph baseline must be a separate clean checkout at --parent-sha')
+        configured(base_root, base_build, cpu=False, configure=args.configure)
+        # Let Ninja regenerate an existing baseline graph after checkout changes.
+        ninja(base_root, base_build, args.jobs, 'build.ninja')
+        require(build_signature(read_cache(base_build)) == build_signature(cache),
+                'ISA graph baseline and candidate build settings differ')
+        baseline = (base_root, base_build)
+    objects = affected_objects(ctx, build, cache, baseline)
+    print(f'Tier 0: strict ISA on {len(objects)} code object(s)' + (' (parent build graph compared)' if baseline else ''))
     ninja(root, build, args.jobs, *objects.values())
     reports = []
     for tool in ('vj_hsaco_gate', 'vj_isa_scan'):
@@ -228,25 +328,88 @@ def tier_isa(ctx):
     run(['bash', 'tools/privacy_audit.sh'], root)
 
 
+def parse_op_summary(output, op):
+    lines = [line for line in output.splitlines() if line.lstrip().startswith('{')]
+    require(len(lines) == 1, 'expected exactly one GPU operator JSON summary', PARITY_FAIL)
+    try:
+        summary = json.loads(lines[0])
+    except ValueError as exc:
+        raise Reject(PARITY_FAIL, 'malformed GPU operator JSON summary') from exc
+    require(isinstance(summary, dict) and summary.get('op') == op, 'operator summary name mismatch', PARITY_FAIL)
+    shapes = summary.get('shapes')
+    if not isinstance(shapes, list) or not shapes or not all(isinstance(s, dict) and s for s in shapes):
+        raise Reject(PARITY_FAIL, 'operator summary has no shape evidence')
+    for key in ('oracle_ok', 'determinism_ok', 'staleness_ok', 'sync_ok', 'physics_ok'):
+        require(summary.get(key) is True, f'operator rejected: {key} is not true', PARITY_FAIL)
+
+    def metrics(record):
+        values = []
+        for key, upper in (('median_us', math.inf), ('hbm_gbps', math.inf), ('eff_pct', 105)):
+            value = record.get(key)
+            if (not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 <= value <= upper
+                    or value == math.inf or (key == 'median_us' and value <= 0)):
+                raise Reject(PARITY_FAIL, f'invalid operator {key}')
+            values.append(value)
+        return values
+
+    aggregate = metrics(summary)
+    if op in GPU_OPERATORS:
+        rows = sorted(map(metrics, shapes), key=lambda row: row[0])
+        require(aggregate == rows[len(rows) // 2], 'operator summary must match the middle measured shape', PARITY_FAIL)
+    for key, maximum in (('vgprs', 40 if op == 'gemv' else 64), ('text_bytes', 24575)):
+        value = summary.get(key)
+        require(type(value) is int and 0 < value <= maximum, f'invalid operator {key}', BUILD_ISA_FAIL)
+    return summary
+
+
+def gpu_operator(args):
+    return args.op is not None and (args.op_gpu or str(args.op) in GPU_OPERATORS or
+                                    args.op.stem.removeprefix('bench_op_') in GPU_OPERATORS)
+
+
 def tier_op(ctx):
     args, root = ctx.args, ctx.root
     if not args.op:
         print('Tier 1: no operator selected (not measured)')
         return
-    source = under(root, args.op)
+    short_name = re.fullmatch(r'[a-z][a-z0-9_]*', str(args.op))
+    source = under(root, Path('tests') / f'bench_op_{args.op}.cpp' if short_name else args.op)
     require(source.parent == root / 'tests' and source.is_file() and source.match('bench_op_*.cpp'),
-            '--op must name an existing tests/bench_op_*.cpp source')
-    build = under(root, args.isa_build if args.op_gpu else args.cpu_build)
-    configured(root, build, cpu=not args.op_gpu, configure=args.configure)
+            '--op must name an existing operator or tests/bench_op_*.cpp source')
+    gpu = gpu_operator(args)
+    build = under(root, args.isa_build if gpu else args.cpu_build)
+    cache = configured(root, build, cpu=not gpu, configure=args.configure)
     ninja(root, build, args.jobs, source.stem)
     cmd = [str(build / source.stem), *args.op_arg]
-    if args.op_gpu:
+    if gpu:
         from vj_judge_rig import Health, queue_command
         health = Health()
         runs_dir = under(root, args.state_dir).parent / 'runs'
-        cmd = queue_command(root, args.rig_timeout, ['env', 'VJ_ALLOW_GPU=1', *cmd])
-        run(cmd, root, env=dict(clean_env(), RIG_N_CARDS=str(len(health.cards)), RIG_RESULTS=str(runs_dir)))
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        hsaco = under(build, cache.get('VEGAJET_HSACO_DIR', 'hsaco'))
+        output = Path(tempfile.mkdtemp(prefix='op-', dir=runs_dir))
+        config = output / 'operator.json'
+        config.write_text(json.dumps(dict(cmd=[*cmd[:1], str(hsaco), *cmd[1:]], timeout=args.rig_timeout)))
+        print(f'Operator artifacts: {output}', flush=True)
+        cmd = queue_command(root, args.rig_timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
+                                                    '--_op-window', str(config)])
+        env = dict(clean_env(), RIG_N_CARDS=str(len(health.cards)), RIG_RESULTS=str(runs_dir))
+        env.pop('VJ_GPU_DEVICES', None)
+        proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
         health.check()
+        print(proc.stdout, end='')
+        print(proc.stderr, end='', file=sys.stderr)
+        require(proc.returncode == 0 or any(line.lstrip().startswith('{') for line in proc.stdout.splitlines()),
+                f'GPU operator or rig queue exited {proc.returncode} without a summary')
+        try:
+            summary = parse_op_summary(proc.stdout, source.stem.removeprefix('bench_op_'))
+        except Reject as exc:
+            if exc.status == PARITY_FAIL:
+                ctx.fields['parity_ok'] = 0
+            raise
+        require(proc.returncode == 0, f'GPU operator or rig queue exited {proc.returncode}')
+        ctx.fields.update(metric_ms=summary['median_us'] / 1000, hbm_gbps=summary['hbm_gbps'],
+                          vgprs=summary['vgprs'], text_bytes=summary['text_bytes'], parity_ok=1)
     else:
         run(cmd, root, env=clean_env())
 
@@ -323,7 +486,7 @@ def parser():
     ap.add_argument('--isa-build', type=Path, default=Path(os.environ.get('VJ_ISA_BUILD', 'build-gpu')))
     ap.add_argument('--configure', action='store_true', help='initialize a missing Ninja build')
     ap.add_argument('--promotion', action='store_true', help='require prerequisites for promotion of a changed candidate')
-    ap.add_argument('--op', type=Path)
+    ap.add_argument('--op', type=Path, help='GPU operator short name or legacy tests/bench_op_*.cpp path')
     ap.add_argument('--op-arg', action='append', default=[])
     ap.add_argument('--op-gpu', action='store_true')
     ap.add_argument('--baseline-build', type=Path, help='production build from a clean parent checkout')
@@ -337,10 +500,12 @@ def parser():
 
 
 def main(argv=None):
-    from vj_judge_rig import evaluate, worker_main
+    from vj_judge_rig import evaluate, operator_worker, worker_main
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) == 2 and argv[0] == '--_rig-window':
         return worker_main(Path(argv[1]))
+    if len(argv) == 2 and argv[0] == '--_op-window':
+        return operator_worker(Path(argv[1]))
     args = parser().parse_args(argv)
     ctx = Context(args)
     status, reason = PASS, ''
@@ -351,7 +516,7 @@ def main(argv=None):
             require(args.tier != 1 or args.op is not None, 'Tier 1 cannot promote changes without an operator benchmark')
             native = any(Path(path).suffix in {'.cpp', '.cc', '.c', '.hpp', '.h', '.hip', '.hiph', '.cuh'}
                          for path in ctx.changed)
-            if args.tier == 3 or native or args.op_gpu:
+            if args.tier == 3 or native or gpu_operator(args):
                 tier_isa(ctx)
             else:
                 run(['bash', 'tools/privacy_audit.sh'], ctx.root)

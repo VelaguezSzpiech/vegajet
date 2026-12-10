@@ -554,6 +554,13 @@ void serve_e2e(const std::string& artifact) {
     Rig rig = attach(artifact, 1, 1);
     std::printf("  engine %s, %.2f MiB of device weights at the settled formats\n", rig.ex->engine()->name().c_str(),
                 static_cast<double>(rig.ex->model_bytes()) / (1024.0 * 1024.0));
+    // Check the production result directly: the HTTP route can estimate time
+    // when the engine omits it, whereas the optimization gate must fail closed.
+    GenerateRequest req;
+    req.max_tokens = 6;
+    const auto direct = rig.ex->generate_fn()(req, [](std::string_view) { return true; });
+    VJ_CHECK(direct.error.empty() && direct.completion_tokens == 6);
+    VJ_CHECK(direct.prefill_ms > 0.0 && direct.decode_ms > 0.0);
     ServerOptions o;
     o.port = 0;  // ephemeral: the port is read back from port()
     o.model_id = kModel;

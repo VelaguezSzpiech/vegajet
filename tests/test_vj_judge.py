@@ -2,6 +2,7 @@
 """CPU-only tests for the evaluation plane; no GPU or external service."""
 
 import csv
+import json
 from contextlib import closing
 import sqlite3
 import subprocess
@@ -9,12 +10,119 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
 
 class JudgeTest(unittest.TestCase):
+    def test_operator_worker_stops_on_in_window_health_violation(self):
+        from vj_judge import ENV_BLOCKER, Reject
+        from vj_judge_rig import operator_worker
+
+        class HealthProbe:
+            calls = 0
+
+            def check(self):
+                self.calls += 1
+                if self.calls == 2:
+                    raise Reject(ENV_BLOCKER, 'injected thermal violation')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'operator.json'
+            config.write_text(json.dumps({'cmd': [sys.executable, '-c', 'import time; time.sleep(30)'], 'timeout': 5}))
+            probe = HealthProbe()
+            with patch('vj_judge_rig.Health', return_value=probe):
+                self.assertEqual(operator_worker(config), ENV_BLOCKER)
+            self.assertEqual(probe.calls, 2)
+            self.assertTrue(config.with_suffix('.stdout').is_file())
+
+    def test_build_only_registration_keeps_strict_isa_on_changed_recipes(self):
+        from vj_judge import affected_objects, read_cache
+        with tempfile.TemporaryDirectory() as tmp:
+            base, candidate = [Path(tmp).resolve() / name for name in ('base', 'candidate')]
+            for root in (base, candidate):
+                root.mkdir()
+                (root / 'ops').mkdir()
+                (root / 'ops/shared.hiph').write_text('// fixture\n')
+                (root / 'ops/kernel.hip').write_text('#include "shared.hiph"\n')
+                (root / 'ops/generated.input').write_text('old\n')
+                changed_recipe = 'different' if root == candidate else 'same'
+                (root / 'CMakeLists.txt').write_text(
+                    'cmake_minimum_required(VERSION 3.16)\nproject(Fixture NONE)\n'
+                    'foreach(name IN ITEMS vj_kfd_base unchanged rebuilt)\n'
+                    '  set(option same)\n'
+                    '  if(name STREQUAL "rebuilt")\n'
+                    f'    set(option {changed_recipe})\n'
+                    '  endif()\n'
+                    '  add_custom_command(OUTPUT hsaco/${name}.hsaco\n'
+                    '    COMMAND ${CMAKE_COMMAND} -E echo ${option} ${CMAKE_CURRENT_SOURCE_DIR}/ops/kernel.hip\n'
+                    '    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ops/kernel.hip VERBATIM)\n'
+                    '  add_custom_target(${name} ALL DEPENDS hsaco/${name}.hsaco)\n'
+                    'endforeach()\n'
+                    'add_custom_target(generate_header COMMAND ${CMAKE_COMMAND} -E copy '
+                    '${CMAKE_CURRENT_SOURCE_DIR}/ops/generated.input generated.h)\n'
+                    'add_custom_command(OUTPUT hsaco/generated.hsaco\n'
+                    '  COMMAND ${CMAKE_COMMAND} -E copy generated.h hsaco/generated.hsaco DEPENDS generate_header\n'
+                    '  ${CMAKE_CURRENT_SOURCE_DIR}/ops/kernel.hip)\n'
+                    'add_custom_target(generated ALL DEPENDS hsaco/generated.hsaco)\n')
+                subprocess.run(['cmake', '-S', str(root), '-B', str(root / 'build'), '-G', 'Ninja'],
+                               check=True, capture_output=True)
+            build = candidate / 'build'
+            ctx = SimpleNamespace(root=candidate, changed={'CMakeLists.txt'})
+            def selected():
+                return {obj.name for obj in affected_objects(ctx, build, read_cache(build),
+                                                              baseline=(base, base / 'build'))}
+            self.assertEqual(selected(), {'rebuilt.hsaco', 'generated.hsaco'})
+            ctx.changed.add('ops/shared.hiph')
+            self.assertEqual(selected(), {'vj_kfd_base.hsaco', 'unchanged.hsaco', 'rebuilt.hsaco', 'generated.hsaco'})
+            ninja = ['ninja', '-C', str(build), 'generated']
+            subprocess.run(ninja, check=True, capture_output=True)
+            artifact = build / 'hsaco/generated.hsaco'
+            self.assertEqual(artifact.read_text(), 'old\n')
+            (candidate / 'ops/generated.input').write_text('new\n')
+            ctx.changed = {'ops/generated.input'}
+            picked = affected_objects(ctx, build, read_cache(build))
+            self.assertIn(artifact, picked)
+            subprocess.run(ninja, check=True, capture_output=True)
+            self.assertEqual(artifact.read_text(), 'new\n')
+
+    def test_gpu_operator_summary_requires_complete_success_evidence(self):
+        from vj_judge import PARITY_FAIL, Reject, parse_op_summary
+        shape = dict(n=160, k=544, median_us=40.0, hbm_gbps=85.0, eff_pct=10.0)
+        data = dict(op='gemv', shapes=[shape], median_us=40.0,
+                    hbm_gbps=85.0, eff_pct=10.0, vgprs=32, text_bytes=4096,
+                    oracle_ok=True, determinism_ok=True, staleness_ok=True,
+                    sync_ok=True, physics_ok=True)
+        self.assertEqual(parse_op_summary('diagnostic\n' + json.dumps(data), 'gemv'), data)
+        for field in ('oracle_ok', 'determinism_ok', 'staleness_ok', 'sync_ok', 'physics_ok'):
+            with self.subTest(field=field), self.assertRaises(Reject) as err:
+                parse_op_summary(json.dumps(dict(data, **{field: False})), 'gemv')
+            self.assertEqual(err.exception.status, PARITY_FAIL)
+        for bad in (dict(data, median_us=float('nan')), dict(data, vgprs=True),
+                    dict(data, hbm_gbps=90.0), dict(data, shapes=[dict(n=160, k=544)]),
+                    dict(data, shapes=[dict(shape, eff_pct=110.0)]),
+                    dict(data, op='other'), dict(data, eff_pct=105.01), dict(data, shapes=[])):
+            with self.assertRaises(Reject):
+                parse_op_summary(json.dumps(bad), 'gemv')
+        for output in ('no JSON summary', (json.dumps(data) + '\n') * 2):
+            with self.assertRaises(Reject):
+                parse_op_summary(output, 'gemv')
+
+    def test_rig_card_discovery_ignores_drm_connectors(self):
+        from vj_judge_rig import amd_drm_devices
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp)
+            for name, vendor in [('card1', '0x1002'), ('card2', '0x10de'),
+                                 ('card10', '0x1002'), ('card2-DP-1', None)]:
+                device = drm / name / 'device'
+                device.mkdir(parents=True)
+                if vendor:
+                    (device / 'vendor').write_text(vendor)
+            self.assertEqual(list(amd_drm_devices(drm)), [drm / 'card1/device', drm / 'card10/device'])
+
     def test_operator_optional_run_is_recorded_and_exported(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / 'state'

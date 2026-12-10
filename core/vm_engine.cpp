@@ -7305,11 +7305,6 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     }
     const auto t1 = std::chrono::steady_clock::now();
     res.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    struct DecodeClock {  // decode_ms on every exit path below
-        serve::GenerateResult& r;
-        std::chrono::steady_clock::time_point t;
-        ~DecodeClock() { r.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count(); }
-    } clock{res, t1};
     res.finish = serve::FinishReason::Length;
     uint64_t spec_verified = 0, spec_accepted = 0;
     const RankState& r0 = r.st[0];
@@ -7821,8 +7816,11 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                      t_mtp_sync_ms, static_cast<unsigned long long>(n_mtp_sync),
                      n_mtp_sync ? (t_mtp_sync_ms / double(n_mtp_sync)) : 0.0);
     }
+    // Set successful decode timing before returning: a local destructor runs
+    // after a non-elided move, and its update would miss the returned result.
+    res.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
     if (xray_fp) {
-        const double dec_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        const double dec_ms = res.decode_ms;
         std::fprintf(xray_fp,
                      "{\"type\":\"summary\",\"prompt_tokens\":%zu,\"completion_tokens\":%u,"
                      "\"prefill_ms\":%.2f,\"decode_ms\":%.2f,\"tok_s\":%.2f,"
