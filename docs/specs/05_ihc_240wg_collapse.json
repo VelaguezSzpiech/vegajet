@@ -21,7 +21,8 @@
   ],
   "stop": [
     "Exactly one eligible epilogue dispatch; no changed behavior at rank > 0 or single-stream.",
-    "Hy4-Flash primary; stop without bit-exact greedy cross-checks on DeepSeek-V4-Flash and ERNIE-5.5-Flash.",
+    "Hy4-Flash primary: strict bit-exact 16/16 greedy parity vs the libllama fibonacci golden.",
+    "Cross-check Qwen4-35B-A3B base vs candidate 16/16 identical; DeepSeek/ERNIE deferred (blocked).",
     "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
   ],
   "requires": [
