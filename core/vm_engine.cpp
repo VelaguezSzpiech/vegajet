@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <thread>
 #include <filesystem>
 
@@ -7664,9 +7665,9 @@ void VmEngine::batch_worker_loop(Replica& r) {
                 continue;
             }
             j->res.completion_tokens += 1u;
-            const bool keep = j->sink ? j->sink(opt_.detokenize(out_tok)) : true;
-            if (!keep || static_cast<int32_t>(j->res.completion_tokens) >= j->max_tokens) {
-                finish_slot(s, serve::FinishReason::Length);
+            const serve::SinkResult sent = j->sink ? j->sink(opt_.detokenize(out_tok)) : serve::SinkResult(true);
+            if (!sent || static_cast<int32_t>(j->res.completion_tokens) >= j->max_tokens) {
+                finish_slot(s, sent.client_gone() ? serve::FinishReason::Cancelled : serve::FinishReason::Length);
                 continue;
             }
             slots[s].next_tok = out_tok;
@@ -7684,6 +7685,8 @@ serve::GenerateResult VmEngine::generate_batched(Replica& r, const serve::Genera
         return job.res;
     }
     job.max_tokens = std::max(req.max_tokens, 1);
+    if (req.context_limit && !serve::fit_generation_context(job.prompt.size(), std::min(req.context_limit, opt_.ctx),
+                                                            job.max_tokens, job.res)) return job.res;
     job.sink = sink;
     job.res.prompt_tokens = static_cast<uint32_t>(job.prompt.size());
     struct InflightGuard {
@@ -7701,7 +7704,7 @@ serve::GenerateResult VmEngine::generate_batched(Replica& r, const serve::Genera
     return std::move(job.res);
 }
 
-serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, const serve::TokenSink& sink) {
+serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& request, const serve::TokenSink& sink) {
     const vmaudit::Flush audit_flush{audit_.get()};
     serve::GenerateResult res;
     struct ActiveGuard {
@@ -7719,9 +7722,9 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
         }
     }
     Replica& r = *reps_[rep_idx];
-    if (r.sched_active) return generate_batched(r, req, sink);
+    if (r.sched_active) return generate_batched(r, request, sink);
     std::lock_guard<std::mutex> lk(r.mu);
-    const std::vector<int32_t> prompt = opt_.tokenize(req);
+    const std::vector<int32_t> prompt = opt_.tokenize(request);
     if (prompt.empty()) {
         res.finish = serve::FinishReason::Error;
         res.error = "empty prompt";
@@ -7733,6 +7736,15 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
         const auto token = index ? std::strtoul(index, nullptr, 10) : 0ul;
         if (token < 48) r.parity_position = prompt.size() - 1 + token;
     }
+    int32_t max_tokens = request.max_tokens;
+    if (request.context_limit && !serve::fit_generation_context(prompt.size(), std::min(request.context_limit, opt_.ctx),
+                                                                max_tokens, res)) return res;
+    std::optional<serve::GenerateRequest> capped;
+    if (max_tokens != request.max_tokens) {
+        capped = request;
+        capped->max_tokens = max_tokens;
+    }
+    const auto& req = capped ? *capped : request;
     // Zero-Tax CPU Suffix Trie speculative cascade (auto-enabled by default, auto-disabled when B >= 3).
     spec_cascade::CascadeConfig sc_base;
     sc_base.enabled = true;

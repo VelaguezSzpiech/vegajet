@@ -94,7 +94,7 @@ void print_serve_usage(std::FILE* f) {
                  "Usage: vegajet serve <model-file>|--model FILE [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--ctx T]\n"
                  "                     [--slots N] [--hsaco-dir DIR] [--dry-run] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
-                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--spec off|suffix|auto|slimspec]\n"
+                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--max-tokens-cap N] [--spec off|suffix|auto|slimspec]\n"
                  "          [--role both|prefill|decode]\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
@@ -146,6 +146,10 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--max-queue") { if (!value(v) || !parse_uint(v, 1, 4096, n)) return fail("--max-queue takes 1..4096"); c.max_queue = static_cast<uint32_t>(n); }
         else if (a == "--tp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--tp takes 1..8"); c.tp = static_cast<uint32_t>(n); }
         else if (a == "--dp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--dp takes 1..8"); c.dp = static_cast<uint32_t>(n); }
+        else if (a == "--max-tokens-cap") {
+            if (!value(v) || !parse_uint(v, 1, 1u << 20, n)) return fail("--max-tokens-cap takes 1..1048576");
+            c.max_tokens_cap = static_cast<uint32_t>(n);
+        }
         else if (a == "--ctx") { if (!value(v) || !parse_uint(v, 256, 1u << 20, n)) return fail("--ctx takes 256..1048576"); c.ctx = static_cast<uint32_t>(n); c.ctx_given = true; }
         else if (a == "--hsaco-dir") { if (!value(c.hsaco_dir)) return fail("--hsaco-dir needs a directory"); }
         else if (a == "--request-log") { if (!value(c.request_log) || c.request_log.empty()) return fail("--request-log needs a file"); }
@@ -636,6 +640,7 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     so.advisor_json = advisor_handler(advisor_spec);
     so.advisor_jobs = c.mock ? advisor_jobs_handler(advisor_spec, MockAdvisorJobs{model_dir, catalog})
                              : advisor_jobs_handler(advisor_spec);
+    so.max_tokens_cap = c.max_tokens_cap ? std::min(c.max_tokens_cap, so.context_length) : so.context_length;
     serve::OpenAiServer srv(so, gen);
     srv_ptr = &srv;
     if (!srv.start(&err)) {
@@ -649,11 +654,13 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
                 static_cast<unsigned>(srv.port()), so.model_id.c_str(),
                 c.mock ? (loop ? "mock+scheduler" : "mock") : handle.description.c_str(), static_cast<unsigned>(so.workers),
                 gpusel::canonical(gpus).c_str());
-    std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s  API_KEY=vegajet-local\n"
+    std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s\n"
+                "[vegajet]   Auth:          %s\n"
                 "[vegajet]   Anthropic API: ANTHROPIC_BASE_URL=http://%s:%u  MODEL=%s\n"
                 "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/completions  POST /v1/messages  GET /metrics\n"
                 "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET|POST /vj/v1/plan  GET /vj/v1/advisor  GET|POST|DELETE /vj/v1/advisor/jobs  GET /vj/v1/logs?since=SEQ\n",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str(),
+                so.api_key.empty() ? "no key required" : "API key required (Authorization: Bearer)",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str());
     if (cors_origins.empty())
         std::printf("[vegajet]   CORS:         same-origin only (no Access-Control-Allow-Origin)\n");

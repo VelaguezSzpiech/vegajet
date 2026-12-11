@@ -460,7 +460,9 @@ serve::GenerateResult ServeLoop::run(const serve::GenerateRequest& r, const serv
     res.prompt_tokens = static_cast<uint32_t>(prompt.size());
     std::unique_lock<std::mutex> lk(mu_);
     if (stop_) { res.error = "scheduler stopped"; return res; }
-    const uint64_t id = sched_.submit(prompt, static_cast<uint32_t>(std::max(1, r.max_tokens)), hooks_.eos);
+    int32_t max_tokens = std::max(1, r.max_tokens);
+    if (!serve::fit_generation_context(prompt.size(), r.context_limit, max_tokens, res)) return res;
+    const uint64_t id = sched_.submit(prompt, static_cast<uint32_t>(max_tokens), hooks_.eos);
     if (hooks_.spec_off && hooks_.spec_off(r)) spec_off_.insert(id);
     Mailbox& box = mail_[id];
     work_cv_.notify_one();

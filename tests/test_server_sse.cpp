@@ -5,6 +5,7 @@
 // max_tokens -> "length", usage/timings, keep-alive, pipelining, Expect: 100-continue, error statuses, queue-full 503,
 // client disconnect cancelling generation, the IEngine adapter on the HEAD MockEngine, and clean shutdown.
 #include "core/json_lite.hpp"
+#include "core/metrics.hpp"
 #include "core/server.hpp"
 #include "core/server_engine_adapter.hpp"
 #include "tests/test_common.hpp"
@@ -209,7 +210,7 @@ Sse parse_sse(const std::string& body) {
 }
 
 std::string chat_body(const std::string& extra) {
-    return "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"be brief\"},"
+    return "{\"messages\":[{\"role\":\"system\",\"content\":\"be brief\"},"
            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]" + extra + "}";
 }
 
@@ -221,6 +222,41 @@ void wait_for(const std::function<bool()>& pred, int ms = 3000) {
 } // namespace
 
 int main() {
+    // Normal connection saturation leaves capacity for health and metrics.
+    {
+        MockGen gen;
+        ServerOptions opt;
+        opt.port = 0;
+        opt.max_connections = 1;
+        opt.metrics_text = [] { return std::string("test_metric 1\n"); };
+        OpenAiServer server(opt, std::ref(gen));
+        VJ_CHECK(server.start());
+        const int occupied = connect_local(server.port());
+        VJ_CHECK(occupied >= 0);
+        send_str(occupied, req_text("GET", "/health", ""));
+        Resp response;
+        std::string buf;
+        VJ_CHECK(read_resp(occupied, response, buf) && response.status == 200);
+        VJ_CHECK(request(server.port(), "GET", "/health").status == 200);
+        VJ_CHECK(request(server.port(), "GET", "/metrics").status == 200);
+        response = request(server.port(), "GET", "/v1/models");
+        VJ_CHECK(response.status == 503 && response.headers.count("retry-after"));
+        ::close(occupied);
+    }
+
+    // A configured JSON node budget rejects even a well-formed request before dispatch.
+    {
+        MockGen gen;
+        ServerOptions opt;
+        opt.port = 0;
+        opt.max_json_nodes = 1;
+        OpenAiServer server(opt, std::ref(gen));
+        VJ_CHECK(server.start());
+        VJ_CHECK(request(server.port(), "POST", "/v1/chat/completions", chat_body("")).status == 413);
+        VJ_CHECK(gen.calls == 0);
+        VJ_CHECK(request(server.port(), "GET", "/health").status == 200);
+    }
+
     // ---- StopMatcher unit checks.
     {
         StopMatcher sm({"END", "\n\n"});
@@ -246,7 +282,8 @@ int main() {
     opt.context_length = 32768;
     opt.max_body_bytes = 64 * 1024;
     opt.max_queue = 1;
-    auto srv = std::make_unique<OpenAiServer>(opt, [&](const GenerateRequest& r, const TokenSink& s) { return mock(r, s); });
+    metrics::Registry metrics;
+    auto srv = std::make_unique<OpenAiServer>(opt, metrics::instrument(std::ref(mock), metrics));
     std::string err;
     VJ_CHECK(srv->start(&err));
     const uint16_t port = srv->port();
@@ -272,7 +309,7 @@ int main() {
                                          "\"repeat_penalty\":1.1,\"seed\":1234,\"max_tokens\":100"));
         VJ_CHECK(r.status == 200);
         const auto j = parse_json(r.body);
-        VJ_CHECK(j.get("object")->str == "chat.completion" && j.get("model")->str == "m");
+        VJ_CHECK(j.get("object")->str == "chat.completion" && j.get("model")->str == opt.model_id);
         const auto& ch = j.get("choices")->arr[0];
         VJ_CHECK(ch.get("message")->get("role")->str == "assistant");
         VJ_CHECK(ch.get("message")->get("content")->str == kFull);
@@ -348,6 +385,21 @@ int main() {
         ::close(fd);
     }
 
+    // Model IDs are validated before dispatch in every compatible endpoint.
+    for (const char* path : {"/v1/chat/completions", "/v1/messages", "/v1/completions"}) {
+        const std::string fields = std::string_view(path) == "/v1/completions"
+            ? "\"prompt\":\"hi\"" : "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]";
+        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":true}").status == 400);
+        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":\"different\"}").status == 200);  // names are not enforced (OpenAI-client compatibility)
+        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":\"" + std::string(129, 'm') + "\"}").status == 400);
+    }
+    {
+        const Sse stream = parse_sse(request(port, "POST", "/v1/chat/completions", chat_body(",\"stream\":true")).body);
+        VJ_CHECK(stream.chunks.size() > 2);
+        VJ_CHECK(stream.chunks.front().get("model") && stream.chunks.back().get("model"));
+        for (const auto& chunk : stream.chunks) VJ_CHECK(chunk.get("model"));  // every chunk carries "model"
+    }
+
     // ---- errors
     {
         VJ_CHECK(request(port, "POST", "/v1/chat/completions", "{not json").status == 400);
@@ -383,6 +435,7 @@ int main() {
         VJ_CHECK(mock.last_cancelled && mock.last_emitted < 200);
         VJ_CHECK(ms < 1000.0);
         wait_for([&] { return srv->stats().cancelled >= 1; });
+        VJ_CHECK(metrics.exposition().find("vegajet_requests_cancelled_total 1\n") != std::string::npos);
         std::printf("  disconnect: generator stopped %.1f ms after client close, %d pieces emitted of %zu\n", ms,
                     mock.last_emitted.load(), kPieces.size() * 200);
         mock.delay_ms = 0;
@@ -426,6 +479,10 @@ int main() {
         const Sse sse = parse_sse(request(s2.port(), "POST", "/v1/chat/completions", chat_body(",\"stream\":true,\"max_tokens\":3")).body);
         VJ_CHECK(sse.done && sse.content == "Hello from VegaJet" && sse.finish == "length");
         s2.stop();
+        o.context_length = 1;
+        OpenAiServer tiny(o, make_engine_generate_fn(engine));
+        VJ_CHECK(tiny.start(&err));
+        VJ_CHECK(request(tiny.port(), "POST", "/v1/chat/completions", chat_body("")).status == 400);
     }
 
     std::printf("test_server_sse: health/models/JSON/SSE/stop/length/keep-alive/pipelining/100-continue/errors/503/"

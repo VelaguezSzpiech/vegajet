@@ -36,7 +36,9 @@ struct Value {
 
 class Parser {
 public:
-    explicit Parser(std::string_view s, int max_depth = 64) : s_(s), max_depth_(max_depth) {}
+    explicit Parser(std::string_view s, int max_depth = 64, size_t max_nodes = static_cast<size_t>(-1))
+        : s_(s), max_depth_(max_depth), nodes_left_(max_nodes) {}
+    bool node_limit_hit() const { return node_limit_hit_; }
     bool parse(Value& out) {
         ws();
         if (!val(out, 0)) return false;
@@ -54,6 +56,8 @@ private:
     }
     bool val(Value& v, int depth) {
         if (depth > max_depth_ || i_ >= s_.size()) return false;
+        if (nodes_left_ == 0) { node_limit_hit_ = true; return false; }
+        --nodes_left_;
         const char c = s_[i_];
         if (c == '{') return object(v, depth);
         if (c == '[') return array(v, depth);
@@ -187,6 +191,8 @@ private:
     std::string_view s_;
     size_t i_ = 0;
     int max_depth_;
+    size_t nodes_left_;
+    bool node_limit_hit_ = false;
 };
 
 inline bool parse(std::string_view s, Value& out) { return Parser(s).parse(out); }

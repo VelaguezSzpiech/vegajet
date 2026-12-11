@@ -39,6 +39,9 @@ std::string mini_gguf() {  // tokenizer-only GGUF with an architecture that has 
 int main() {
     // ---- argument parsing
     cli::ServeConfig c;
+    // A configured generation token cap is enforced by CLI parsing.
+    VJ_CHECK(parse({"--mock", "--max-tokens-cap", "7"}, c) == 0);
+    VJ_CHECK(parse({"--mock", "--max-tokens-cap", "0"}, c) != 0);
     VJ_CHECK(parse({"--mock"}, c) == 0 && c.mock && c.slots == 1 && c.port == 8080 && c.host == "127.0.0.1");
     VJ_CHECK(parse({"m-model", "--port", "0", "--host", "0.0.0.0", "--slots", "4", "--max-queue", "8", "--tp", "2", "--ctx", "4096",
                     "--chat-format", "qwen3", "--enable-thinking", "--reasoning-format", "none", "--hsaco-dir", "h", "--model-id", "x"},

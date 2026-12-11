@@ -571,7 +571,8 @@ int run_universal_serve(const std::vector<std::string>& args) {
     so.api_key = c.api_key;
     so.port = c.port;
     so.model_id = c.model_id.empty() ? base_name(c.model_path) : c.model_id;
-    so.context_length = c.ctx;
+    so.context_length = s.exec->context_reserve().ctx;
+    so.max_tokens_cap = c.max_tokens_cap ? std::min(c.max_tokens_cap, so.context_length) : so.context_length;
     so.max_queue = c.max_queue;
     so.parse_reasoning = c.parse_reasoning;
     so.workers = total_slots;

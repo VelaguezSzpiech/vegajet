@@ -83,6 +83,7 @@ struct GenerateRequest {
     bool spec_off = false;
     // Optional per-token logprob callback set by the server when logprobs == true; called right before TokenSink.
     std::function<void(const TokenLogprobInfo&)> on_logprob;
+    uint32_t context_limit = 0;  // server limit supplied to tokenized generation adapters
 };
 
 struct GenerateResult {
@@ -94,12 +95,35 @@ struct GenerateResult {
     uint64_t spec_verified = 0;
     uint64_t spec_accepted = 0;
     double mean_accept() const { return spec_verified ? static_cast<double>(spec_accepted) / static_cast<double>(spec_verified) : 0.0; }
-    std::string error;               // non-empty: request failed (HTTP 500 unless streaming already started)
+    std::string error;               // non-empty: request failed
+    int http_status = 0;             // error status; 0 defaults to HTTP 500
 };
 
 // Receives one decoded token piece (any bytes; may split UTF-8 sequences). Returns false when generation must stop
 // (client gone, stop sequence hit, max_tokens reached, or server shutting down).
-using TokenSink = std::function<bool(std::string_view piece)>;
+// Both the context size and the prompt length are measured in actual tokens.
+inline bool fit_generation_context(size_t prompt_tokens, uint32_t context, int32_t& max_tokens, GenerateResult& res) {
+    if (!context) return true;
+    if (prompt_tokens >= context) {
+        res.finish = FinishReason::Error;
+        res.http_status = 400;
+        res.error = "tokenized prompt leaves no generation room in the model context";
+        return false;
+    }
+    if (max_tokens > 0 && static_cast<uint32_t>(max_tokens) > context - prompt_tokens)
+        max_tokens = static_cast<int32_t>(context - prompt_tokens);
+    return true;
+}
+
+struct SinkResult {
+    enum class State { Continue, Stop, ClientGone };
+    State state;
+    SinkResult(bool keep_going) : state(keep_going ? State::Continue : State::Stop) {}
+    explicit SinkResult(State s) : state(s) {}
+    operator bool() const { return state == State::Continue; }
+    bool client_gone() const { return state == State::ClientGone; }
+};
+using TokenSink = std::function<SinkResult(std::string_view piece)>;
 using GenerateFn = std::function<GenerateResult(const GenerateRequest&, const TokenSink&)>;
 
 // ---- speculative drafting policy: one decision, shared by every front end ------------------------
@@ -191,8 +215,11 @@ struct ServerOptions {
     int32_t max_tokens_cap = 0;         // 0: no cap
     size_t max_header_bytes = 16 * 1024;
     size_t max_body_bytes = 8u << 20;
+    size_t max_json_nodes = 65536;
+    size_t max_model_name_len = 128;
     size_t max_queue = 16;              // queued + running generations
     size_t max_connections = 256;
+    size_t reserve_connections = 2;  // overflow slots restricted to /health and /metrics
     int idle_timeout_ms = 30000;        // idle keep-alive / slow-header connections are closed after this
     int send_timeout_ms = 10000;        // a client that stops reading for this long is dropped
     bool parse_reasoning = true;        // split a leading <think>...</think> into reasoning_content

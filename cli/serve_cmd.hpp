@@ -35,6 +35,7 @@ struct ServeConfig : Config {
     std::string model_id;         // default: "vegajet-mock-gfx906" (mock) or the model file name
     uint32_t slots = 1;
     uint32_t max_queue = 16;
+    uint32_t max_tokens_cap = 0;  // 0 uses the selected context limit
     uint32_t tp = 0;              // 0: number of selected GPUs
     uint32_t dp = 1;              // data-parallel replicas (zero-AR multi-replica serving, --universal)
     uint32_t ctx = 8192;

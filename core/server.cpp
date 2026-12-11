@@ -243,9 +243,9 @@ std::string http_response(int status, std::string_view ctype, std::string_view b
     return h;
 }
 
-std::string error_json(std::string_view msg, std::string_view type) {
+std::string error_json(std::string_view msg, std::string_view type, std::string_view code = {}) {
     return "{\"error\":{\"message\":" + json::quote(msg) + ",\"type\":" + json::quote(type) +
-           ",\"param\":null,\"code\":null}}";
+           ",\"param\":null,\"code\":" + (code.empty() ? std::string("null") : json::quote(code)) + "}}";
 }
 
 std::string error_response(int status, std::string_view msg, bool keep_alive, const std::string& extra = {},
@@ -654,7 +654,11 @@ void set_nonblocking(int fd, bool on) {
 // Server
 // =================================================================================================
 struct OpenAiServer::Impl {
+    enum class Lane { Normal, Monitor, Reject };
+    static constexpr size_t kRejectSlots = 8;
+
     struct Conn {
+        Lane lane = Lane::Normal;
         int fd = -1;
         std::string in, out;
         bool close_after = false;
@@ -714,9 +718,19 @@ struct OpenAiServer::Impl {
         epoll_ctl(ep, op, fd, &ev);
     }
 
-    void close_conn(int fd) {
-        epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr);
+    static void close_gracefully(int fd) {
+        // Finish the response before discarding unread request bytes.
+        ::shutdown(fd, SHUT_WR);
+        char buf[4096];
+        for (int i = 0; i < 32; ++i)
+            if (::recv(fd, buf, sizeof(buf), MSG_DONTWAIT) <= 0) break;
         ::close(fd);
+    }
+
+    void close_conn(int fd, bool graceful = false) {
+        epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr);
+        if (graceful) close_gracefully(fd);
+        else ::close(fd);
         conns.erase(fd);
     }
 
@@ -733,7 +747,7 @@ struct OpenAiServer::Impl {
             close_conn(fd);
             return false;
         }
-        if (c.close_after || c.peer_closed) { close_conn(fd); return false; }
+        if (c.close_after || c.peer_closed) { close_conn(fd, true); return false; }
         watch(fd, false, EPOLL_CTL_MOD);
         return true;
     }
@@ -770,7 +784,16 @@ struct OpenAiServer::Impl {
             c.in.erase(0, p.consumed);
             c.sent_continue = false;
             ++n_requests;
-            route(fd, req);
+            try {
+                route(fd, req);
+            } catch (...) {
+                auto current = conns.find(fd);
+                if (current != conns.end() && !current->second.busy) {
+                    try { respond(fd, error_response(500, "request processing failed", false), false); }
+                    catch (...) { close_conn(fd); }
+                }
+                return;
+            }
         }
     }
 
@@ -790,6 +813,13 @@ struct OpenAiServer::Impl {
         // it with 401 would break every allow-listed cross-origin UI. It returns no data: a 204 and, only for a
         // listed origin, the CORS headers.
         const std::string origin = cors_origin(req);
+        const Lane lane = conns.at(fd).lane;
+        if (lane == Lane::Reject || (lane == Lane::Monitor && path != "/health" && path != "/metrics")) {
+            ++n_rejected;
+            respond(fd, error_response(503, "server busy: connection limit reached", false,
+                                       "Retry-After: 1\r\n", origin), false);
+            return;
+        }
         if (req.method == "OPTIONS") {
             const std::string cors_extra = "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
                                            "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
@@ -985,9 +1015,23 @@ struct OpenAiServer::Impl {
                 return;
             }
             json::Value root;
-            if (!json::parse(req.body, root)) {
-                fail(400, "request body is not valid JSON");
+            json::Parser parser(req.body, 64, opt.max_json_nodes);
+            try {
+                if (!parser.parse(root)) {
+                    if (parser.node_limit_hit()) fail(413, "request body exceeds the JSON value limit");
+                    else fail(400, "request body is not valid JSON");
+                    return;
+                }
+            } catch (const std::bad_alloc&) {
+                fail(413, "request body is too expensive to parse");
                 return;
+            }
+            if (const auto* model = root.get("model"); model && !model->is_null()) {
+                if (!model->is_string()) { fail(400, "'model' must be a string"); return; }
+                if (model->str.size() > opt.max_model_name_len) {
+                    fail(400, "'model' is longer than the configured limit");
+                    return;
+                }
             }
             Job job;
             std::string err;
@@ -1000,6 +1044,7 @@ struct OpenAiServer::Impl {
                 fail(400, err);
                 return;
             }
+            job.req.context_limit = opt.context_length;
             {
                 std::lock_guard<std::mutex> lk(mu);
                 if (in_flight >= opt.max_queue || stopping) {
@@ -1007,13 +1052,13 @@ struct OpenAiServer::Impl {
                     fail(503, "server busy: generation queue is full", "Retry-After: 1\r\n");
                     return;
                 }
-                ++in_flight;
                 job.fd = fd;
                 job.anthropic = anth;
                 job.completion = cmpl;
                 job.keep_alive = ka;
                 job.cors_origin = origin;
                 jobs.push_back(std::move(job));
+                ++in_flight;
             }
             auto it = conns.find(fd);
             it->second.busy = true;
@@ -1046,7 +1091,7 @@ struct OpenAiServer::Impl {
         process_input(fd);
         auto again = conns.find(fd);
         if (again != conns.end() && again->second.peer_closed && !again->second.busy && again->second.out.empty())
-            close_conn(fd);
+            close_conn(fd, true);
     }
 
     void drain_done() {
@@ -1058,7 +1103,7 @@ struct OpenAiServer::Impl {
             Conn& c = it->second;
             c.busy = false;
             if (!x.keep_alive || stopping || c.peer_closed) {
-                ::close(x.fd);  // already removed from epoll
+                close_gracefully(x.fd);  // already removed from epoll
                 conns.erase(it);
                 continue;
             }
@@ -1078,10 +1123,27 @@ struct OpenAiServer::Impl {
                 if (errno == EINTR) continue;
                 return;  // EAGAIN or a transient error
             }
-            if (conns.size() >= opt.max_connections) { ::close(fd); continue; }
+            // Keep the overflow pool bounded, including sockets awaiting a 503.
+            Lane lane = Lane::Normal;
+            if (conns.size() >= opt.max_connections) {
+                size_t normal = 0, monitor = 0, reject = 0;
+                for (const auto& entry : conns) {
+                    switch (entry.second.lane) {
+                        case Lane::Normal: ++normal; break;
+                        case Lane::Monitor: ++monitor; break;
+                        case Lane::Reject: ++reject; break;
+                    }
+                }
+                if (normal >= opt.max_connections) {
+                    if (monitor < opt.reserve_connections) lane = Lane::Monitor;
+                    else if (reject < kRejectSlots) lane = Lane::Reject;
+                    else { ::close(fd); continue; }
+                }
+            }
             const int one = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             Conn c;
+            c.lane = lane;
             c.fd = fd;
             c.last_ms = now_ms();
             conns.emplace(fd, std::move(c));
@@ -1116,7 +1178,7 @@ struct OpenAiServer::Impl {
                 if (conns.count(fd) && (e & EPOLLRDHUP)) {
                     auto& c = conns[fd];
                     c.peer_closed = true;
-                    if (!c.busy && c.out.empty()) close_conn(fd);
+                    if (!c.busy && c.out.empty()) close_conn(fd, true);
                 }
             }
             const int64_t t = now_ms();
@@ -1153,7 +1215,7 @@ struct OpenAiServer::Impl {
         return (p.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) == 0;
     }
 
-    void run_job(Job& job) {
+    void run_job(Job& job, bool& released) {
         const int fd = job.fd;
         set_nonblocking(fd, false);
         timeval tv{opt.send_timeout_ms / 1000, (opt.send_timeout_ms % 1000) * 1000};
@@ -1167,9 +1229,11 @@ struct OpenAiServer::Impl {
         const std::string id = (cmpl ? "cmpl-" : "chatcmpl-") + seq_suffix;
         const std::string ts = std::to_string(static_cast<long long>(std::time(nullptr)));
         const std::string model = json::quote(rq.model);
-        auto chunk = [&](const std::string& delta, const char* finish, const std::string& lp_field = {}) {
+        auto chunk = [&](const std::string& delta, const char* finish, const std::string& lp_field = {},
+                         bool include_model = true) {  // OpenAI clients expect "model" in every chunk
             std::string out = "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
-                              ",\"model\":" + model + ",\"choices\":[{\"index\":0,\"delta\":" + delta;
+                              (include_model ? ",\"model\":" + model : std::string()) +
+                              ",\"choices\":[{\"index\":0,\"delta\":" + delta;
             if (!lp_field.empty()) out += ",\"logprobs\":" + lp_field;
             out += ",\"finish_reason\":" + (finish ? json::quote(finish) : std::string("null")) + "}]}\n\n";
             return out;
@@ -1194,7 +1258,7 @@ struct OpenAiServer::Impl {
             } else {
                 const std::string lp_init = rq.logprobs ? "null" : "";
                 gone = !send_blocking(fd, head + (anth ? enc.start()
-                                                       : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr, lp_init)));
+                                                       : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr, lp_init, true)));
             }
         }
 
@@ -1286,8 +1350,9 @@ struct OpenAiServer::Impl {
             parser.push(text, ev);
             deliver(ev);
         };
-        const TokenSink sink = [&](std::string_view piece) -> bool {
-            if (gone || stopping) return false;
+        const TokenSink sink = [&](std::string_view piece) -> SinkResult {
+            if (gone) return SinkResult(SinkResult::State::ClientGone);
+            if (stopping) return false;
             const uint32_t step_idx = pieces;
             if (pieces++ == 0) t_first = Clock::now();
             TokenLogprobInfo cur_lp;
@@ -1304,11 +1369,11 @@ struct OpenAiServer::Impl {
                 step_lps.push_back(std::move(cur_lp));
             }
             emit(emitted);
-            if (gone) return false;
+            if (gone) return SinkResult(SinkResult::State::ClientGone);
             if (sm.stopped()) return false;
             if (!cmpl && parser.done()) return false;  // parallel_tool_calls = false: the first call ends the turn
             if (static_cast<int32_t>(pieces) >= rq.max_tokens) { hit_length = true; return false; }
-            if (!peer_alive(fd)) { gone = true; return false; }
+            if (!peer_alive(fd)) { gone = true; return SinkResult(SinkResult::State::ClientGone); }
             return true;
         };
 
@@ -1336,22 +1401,24 @@ struct OpenAiServer::Impl {
         {
             std::lock_guard<std::mutex> lk(mu);
             --in_flight;
+            released = true;
         }
 
         bool keep_alive = false;
         if (gone || stopping) {
             ++n_cancelled;
         } else if (!res.error.empty()) {
-            ++n_errors;
+            const int status = res.http_status ? res.http_status : 500;
+            if (status < 500) ++n_rejected; else ++n_errors;
             if (stream) {
-                send_blocking(fd, anth ? enc.error("api_error", res.error)
-                                       : "data: " + error_json(res.error, "server_error") + "\n\ndata: [DONE]\n\n");
+                send_blocking(fd, anth ? enc.error(anthropic::error_type(status), res.error)
+                                       : "data: " + error_json(res.error, status < 500 ? "invalid_request_error" : "server_error") + "\n\ndata: [DONE]\n\n");
             } else {
                 keep_alive = job.keep_alive;
-                send_blocking(fd, anth ? http_response(500, "application/json",
-                                                       anthropic::error_json("api_error", res.error), keep_alive, {},
+                send_blocking(fd, anth ? http_response(status, "application/json",
+                                                       anthropic::error_json(anthropic::error_type(status), res.error), keep_alive, {},
                                                        job.cors_origin)
-                                       : error_response(500, res.error, keep_alive, {}, job.cors_origin));
+                                       : error_response(status, res.error, keep_alive, {}, job.cors_origin));
             }
         } else {
             FinishReason fr = sm.stopped() ? FinishReason::Stop : hit_length ? FinishReason::Length : res.finish;
@@ -1403,7 +1470,7 @@ struct OpenAiServer::Impl {
                     keep_alive = false;
             } else if (stream) {
                 ++n_streamed;
-                std::string tail = chunk("{}", finish_reason_name(fr), rq.logprobs ? "null" : "");
+                std::string tail = chunk("{}", finish_reason_name(fr), rq.logprobs ? "null" : "", true);
                 if (job.include_usage)
                     tail += "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
                             ",\"model\":" + model + ",\"choices\":[],\"usage\":" + usage + ",\"timings\":" + timings +
@@ -1460,7 +1527,21 @@ struct OpenAiServer::Impl {
                     continue;
                 }
             }
-            run_job(job);
+            bool released = false;
+            try {
+                run_job(job, released);
+            } catch (...) {
+                // A stream may already have emitted HTTP 200; close rather than writing another status.
+                if (!job.req.stream && !released)
+                    send_blocking(job.fd, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (!released) --in_flight;
+                    done.push_back({job.fd, false});
+                }
+                ++n_errors;
+                wake();
+            }
         }
     }
 };
