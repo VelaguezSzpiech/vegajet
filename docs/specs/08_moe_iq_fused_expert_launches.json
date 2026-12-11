@@ -1,8 +1,8 @@
 {
   "id": "08_moe_iq_fused_expert_launches",
-  "objective": "Cut the standalone lossless VJ_IQ_PACKED expert launch chain per MoE layer (gate, up, activation, down) to fewer launches without changing any represented weight or greedy token.",
-  "metric": "standalone launches/MoE layer",
-  "ceiling": 2,
+  "objective": "Cut the 32 ms/token spent in the standalone lossless VJ_IQ_PACKED expert kernels (vj_vm_moe_iq: 123 launches/token, ~260 us each, far off the HBM roofline) by decoding each IQ block once per wave, bit-identically.",
+  "metric": "ms/token outside the VM program (X-Ray LAUNCH_BOUND)",
+  "ceiling": 8,
   "allowed_files": [
     "ops/kernels/vj_vm_moe_iq.hip",
     "core/vm_lower_hy4.cpp",
@@ -16,10 +16,11 @@
   ],
   "layout": [
     "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
-    "Fuse gate+up expert GEMVs into one launch when descriptor metadata gives both the same disk type and shape.",
-    "Fold the clamped SwiGLU (ActMulF32) into the fused launch; keep FP32 math and the reference evaluation order.",
-    "Keep VJ_IQ_PACKED lossless at disk bits; per-type kernels stay single-decoder within the 48-VGPR stream class.",
-    "Fall back to the existing per-tensor launches for any shape or type the fused path does not cover."
+    "Today each lane decodes one weight per iteration (iq_weight per element) and refetches grid, signs and scale.",
+    "Decode each disk block once per wave (lanes take contiguous grid groups) into LDS, then read back strided.",
+    "Keep each lane's fmaf sequence (k = lane, lane+64, ...) and wave_sum unchanged: outputs must be bit-identical.",
+    "Keep VJ_IQ_PACKED at disk bits; per-type kernels stay single-decoder; no LDS-direct loads (gate lds_dword == 0).",
+    "Optional second step: fuse gate+up launches when metadata gives both the same disk type and shape."
   ],
   "stop": [
     "Reject private/SGPR spills, .text >= 24,576 B, lds_dword loads, or any change to a stored weight.",
