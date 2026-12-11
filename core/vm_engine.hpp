@@ -43,6 +43,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <thread>
 #include <vector>
 
@@ -346,6 +347,13 @@ struct Replica {
         bool has_subprof = false;
         // Full per-rank, per-launch 16x uint64_t timestamps from bar_base+128 (zero extrapolation!)
         std::vector<std::vector<std::array<uint64_t, 16>>> all_ts;
+        // Raw M=1 step(): host work before submit, submit + wait on every rank, the VJ_VM_OP_PROFILE in-program
+        // buckets (ms, rank 0; m1_has_op only when the profile bit is set) and, under VJ_VM_SYNC, per-kernel
+        // (launch count, ms) of the serialized launches.
+        double m1_pre_us = 0.0, m1_gpu_us = 0.0;
+        bool m1_has_op = false;
+        double m1_op_ms[10] = {};
+        std::vector<std::tuple<std::string, uint32_t, double>> m1_kinds;
     } xray;
 };
 

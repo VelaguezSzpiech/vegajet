@@ -4768,6 +4768,11 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                     bool check_io) {
     using clk = std::chrono::steady_clock;
     const auto t_step0 = clk::now();
+    static const bool xray_m1 = std::getenv("VJ_XRAY_JSON") != nullptr;  // diagnostics only: no state otherwise
+    if (xray_m1) {
+        r.xray.m1_has_op = false;
+        r.xray.m1_kinds.clear();
+    }
     if (pos == 0 && !reset_sequence(r, why)) return false;
     if (eng_.on) {
         if (!engram_step(r, tok, pos, why)) return false;
@@ -4927,6 +4932,8 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 }
             }
         }
+        if (xray_m1)
+            for (const auto& [kn, p] : by_k) r.xray.m1_kinds.emplace_back(kn, p.first, p.second);
         if (pos == 0) {
             std::fprintf(stderr, "[vegajet] sync_breakdown pos=0:");
             for (const auto& [kn, p] : by_k)
@@ -4953,12 +4960,20 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             if (!be_->wait(r.ranks[t], why)) return false;
     }
     const auto t_gpu1 = clk::now();
+    if (xray_m1) {
+        r.xray.m1_pre_us = std::chrono::duration<double, std::micro>(t_gpu0 - t_step0).count();
+        r.xray.m1_gpu_us = std::chrono::duration<double, std::micro>(t_gpu1 - t_gpu0).count();
+    }
     if (!need_logits && !check_io && be_->computes()) {
         *next = -1;
         return true;
     }
     IoBlock io;
     if (!be_->download(r.ranks[0], &io, r.st[0].io, sizeof io, why)) return false;
+    if (xray_m1 && (opt_.cache_policy & 0x80000000u)) {
+        r.xray.m1_has_op = true;
+        for (int b = 0; b < 10; ++b) r.xray.m1_op_ms[b] = double(io.reserved[b]) / 25000.0;
+    }
     if ((opt_.cache_policy & 0x80000000u) && pos <= 1) {
         static const char* kBN[10] = {"GridBar", "GemvQ8", "GemvQ4", "GemvSub4/IQ", "RouterTopK",
                                       "ActMul", "MoeComb", "ArTile", "Norm/HC/Q", "Other"};
@@ -7829,6 +7844,36 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
             return res;
         }
         last_hid_va = trunk_hid_1;
+        if (xray_fp) {  // raw M=1 step: wall = host before submit + submit/wait + everything after (IO, sampling, sink)
+            const double wall_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - xray_iter_t0).count();
+            static const char* kBN[10] = {"GridBar", "GemvQ8", "GemvQ4", "GemvSub4/IQ", "RouterTopK",
+                                          "ActMul", "MoeComb", "ArTile", "Norm/HC/Q", "Other"};
+            size_t n_iq = 0;
+            for (const auto& l : plan_.launches) n_iq += l.kernel == vmplan::Kernel::MoeIq;
+            std::fprintf(xray_fp,
+                         "{\"type\":\"m1\",\"step\":%llu,\"pos\":%u,\"wall_us\":%.1f,\"pre_us\":%.1f,\"gpu_us\":%.1f,"
+                         "\"post_us\":%.1f,\"launches\":%zu,\"moe_iq_launches\":%zu,\"op_ms\":",
+                         static_cast<unsigned long long>(xray_step_idx++), pos - 1u, wall_us, r.xray.m1_pre_us,
+                         r.xray.m1_gpu_us, std::max(0.0, wall_us - r.xray.m1_pre_us - r.xray.m1_gpu_us),
+                         plan_.launches.size(), n_iq);
+            if (r.xray.m1_has_op) {
+                for (int b = 0; b < 10; ++b)
+                    std::fprintf(xray_fp, "%s\"%s\":%.3f", b ? "," : "{", kBN[b], r.xray.m1_op_ms[b]);
+                std::fprintf(xray_fp, "}");
+            } else {
+                std::fprintf(xray_fp, "null");
+            }
+            std::fprintf(xray_fp, ",\"kinds\":");
+            if (!r.xray.m1_kinds.empty()) {
+                for (size_t ki = 0; ki < r.xray.m1_kinds.size(); ++ki)
+                    std::fprintf(xray_fp, "%s\"%s\":[%u,%.3f]", ki ? "," : "{", std::get<0>(r.xray.m1_kinds[ki]).c_str(),
+                                 std::get<1>(r.xray.m1_kinds[ki]), std::get<2>(r.xray.m1_kinds[ki]));
+                std::fprintf(xray_fp, "}");
+            } else {
+                std::fprintf(xray_fp, "null");
+            }
+            std::fprintf(xray_fp, "}\n");
+        }
     }
     res.spec_verified = spec_verified;
     res.spec_accepted = spec_accepted;

@@ -29,7 +29,7 @@ COLUMNS = ('run_id', 'timestamp', 'parent_sha', 'candidate_sha', 'worker_id', 'm
            'task_id', 'tier', 'metric_ms', 'hbm_gbps', 'vgprs', 'text_bytes',
            'parity_ok', 'status', 'failure_reason')
 RECENT = ' ORDER BY rowid DESC LIMIT ?'
-TAGS = frozenset(('HBM_BOUND', 'VGPR_CAPPED', 'L1I_BOXED', 'LOW_WG_STALL', 'BAR0_WAIT', 'AQL_GAP'))
+TAGS = frozenset(('HBM_BOUND', 'VGPR_CAPPED', 'L1I_BOXED', 'LOW_WG_STALL', 'BAR0_WAIT', 'AQL_GAP', 'HOST_BOUND'))
 PLATEAU = 5
 
 

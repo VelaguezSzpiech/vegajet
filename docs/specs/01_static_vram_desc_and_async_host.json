@@ -10,7 +10,8 @@
   "tier": 3,
   "stall_tags": [
     "AQL_GAP",
-    "LOW_WG_STALL"
+    "LOW_WG_STALL",
+    "HOST_BOUND"
   ],
   "layout": [
     "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",

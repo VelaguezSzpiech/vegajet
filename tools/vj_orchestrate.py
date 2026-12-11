@@ -24,6 +24,7 @@ CHECKS = {
     'LOW_WG_STALL': 'Compare workgroup imbalance and barrier-wait samples.',
     'BAR0_WAIT': 'Measure peer wait, topology and collective latency.',
     'AQL_GAP': 'Inspect queue gaps and dispatch batching without changing semantics.',
+    'HOST_BOUND': 'Measure host work before submit and after the wait on the critical path.',
 }
 
 

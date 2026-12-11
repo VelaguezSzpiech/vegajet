@@ -577,10 +577,11 @@ def _check_report(report):
 
 def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_before=None, health_after=None):
     objects = [json.loads(line) for line in raw_path.read_text().splitlines() if line.strip()]
-    if any(not isinstance(obj, dict) or obj.get('type') not in ('meta', 'step', 'summary') for obj in objects):
+    if any(not isinstance(obj, dict) or obj.get('type') not in ('meta', 'step', 'm1', 'summary') for obj in objects):
         raise ValueError('invalid trace record')
     metas = [x for x in objects if x['type'] == 'meta']
     steps = [x for x in objects if x['type'] == 'step']
+    m1 = raw_m1_summary([x for x in objects if x['type'] == 'm1'])
     summaries = [x for x in objects if x['type'] == 'summary']
     if len(metas) != 1 or len(summaries) > 1 or not (steps or summaries):
         raise ValueError('trace needs one meta and either a step or a completed summary')
@@ -592,7 +593,7 @@ def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_be
         raise ValueError('invalid tp')
     raw_summary = summaries[0] if summaries else {}
     validate_tokens(raw_summary.get('tokens'), raw_summary.get('completion_tokens'))
-    if not steps and (raw_summary.get('tokens') is None or raw_summary.get('completion_tokens') is None):
+    if not steps and not m1 and (raw_summary.get('tokens') is None or raw_summary.get('completion_tokens') is None):
         raise ValueError('summary-only trace requires completion tokens and exact token IDs')
     if not isinstance(meta.get('ranks', []), list):
         raise ValueError('invalid shard metadata')
@@ -724,8 +725,10 @@ def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_be
         if len(spans) == tp:
             outside.append(max(0, s['gpu_us'] - max(spans)) / 1000)
     residuals = [x['inside_span_residual_ms'] for x in per_rank.values() if x['inside_span_residual_ms'] is not None]
+    if not steps and m1:  # raw M=1 decode: the step records are the m1 records
+        wall, gpu, M = m1['wall_ms'], m1['gpu_ms'], 1
     summary = {
-        'wall_step_ms': wall, 'gpu_verify_ms': gpu, 'median_M': M, 'steps_warm': len(warm),
+        'wall_step_ms': wall, 'gpu_verify_ms': gpu, 'median_M': M, 'steps_warm': len(warm) or (m1 or {}).get('steps_warm', 0),
         'inside_span_residual_ms': rd(max(residuals)) if len(residuals) == tp else None,
         'outside_span_unassigned_ms': rd(med(outside)) if len(outside) == len(warm) else None,
         'l0_bytecode_ms': None, 'card_bw_gbps': card_bw or None,
@@ -736,6 +739,7 @@ def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_be
         summary[key] = _number(val, key) if val is not None else None
     summary['host_ms'] = {key: rd(metric(key)) for key in
                           ('mtp_us', 'emb_us', 'upload_us', 'download_us', 'rollback_us', 'other_host_us')}
+    summary['raw_m1'] = m1
     for key in ('tok_s',):
         if summary[key] is not None: _number(summary[key], key)
     dense = meta.get('dense_w4'); prod = hsaco_dir / ('vj_vm_verify_straight_w4.hsaco' if dense else 'vj_vm_verify_straight.hsaco')
@@ -777,6 +781,77 @@ def _target(source):
     return None
 
 
+# VJ_VM_OP_PROFILE buckets -> stall tag. Only a bucket that measures the tagged quantity is tagged (GridBar is the
+# barrier wait the LOW_WG_STALL check compares); the rest are shown UNTAGGED and never ranked: ArTile mixes reduce
+# work with peer wait, and GEMV buckets carry no byte count to establish HBM_BOUND.
+M1_BUCKET_TAGS = {'GridBar': ('LOW_WG_STALL', 'grid barrier wait inside the VM program'),
+                  'ArTile': (None, 'AllReduce tiles (reduce work + peer wait, not separable)'),
+                  'Gemv': (None, 'in-program GEMV (Q8 + Q4 + sub4/IQ); no byte count, not HBM-classified'),
+                  'RouterTopK': (None, 'router GEMV + top-k'), 'Norm/HC/Q': (None, 'norm, hyper-connection, quant'),
+                  'Other': (None, 'other in-program ops'), 'ActMul': (None, 'activation'), 'MoeComb': (None, 'MoE combine')}
+
+
+def _med(values):
+    return statistics.median(values) if values else None
+
+
+def raw_m1_summary(records):
+    """Median raw M=1 step decomposition (first step dropped when >= 4): wall = pre (host before submit) + gpu
+    (submit + wait on every rank) + post; gpu = in-program buckets + outside (launch/queue gaps and launches the VM
+    profile does not see, e.g. standalone vj_vm_moe_iq experts). Kernel times only under VJ_VM_SYNC (serialized)."""
+    if not records:
+        return None
+    for x in records:
+        for k in ('wall_us', 'pre_us', 'gpu_us', 'post_us'):
+            if _number(x.get(k), k) < 0:
+                raise ValueError(f'negative {k}')
+        if x['pre_us'] + x['gpu_us'] > x['wall_us'] + .2:
+            raise ValueError('raw M=1 host + GPU time exceeds step wall time')
+        if x.get('op_ms') is not None and not isinstance(x['op_ms'], dict):
+            raise ValueError('invalid op_ms')
+        if x.get('kinds') is not None and not isinstance(x['kinds'], dict):
+            raise ValueError('invalid kinds')
+    warm = records[1:] if len(records) >= 4 else records
+    ms = lambda key: round(_med([x[key] for x in warm]) / 1000, 3)
+    out = {'steps_warm': len(warm), 'wall_ms': ms('wall_us'), 'pre_ms': ms('pre_us'), 'gpu_ms': ms('gpu_us'),
+           'post_ms': ms('post_us'), 'launches': warm[-1].get('launches'), 'moe_iq_launches': warm[-1].get('moe_iq_launches'),
+           'op_ms': None, 'in_program_ms': None, 'outside_program_ms': None, 'kinds_ms': None}
+    ops = [x['op_ms'] for x in warm if x.get('op_ms')]
+    if ops and len(ops) == len(warm):
+        names = sorted({k for o in ops for k in o})
+        op = {k: round(_med([_number(o.get(k, 0), k) for o in ops]), 3) for k in names}
+        inside = [sum(_number(v, 'op') for v in o.values()) for o in ops]
+        out['op_ms'] = op
+        out['in_program_ms'] = round(_med(inside), 3)
+        out['outside_program_ms'] = round(_med([max(0.0, x['gpu_us'] / 1000 - i) for x, i in zip(warm, inside)]), 3)
+    kinds = [x['kinds'] for x in warm if x.get('kinds')]
+    if kinds and len(kinds) == len(warm):
+        names = sorted({k for o in kinds for k in o})
+        out['kinds_ms'] = {k: [kinds[-1].get(k, [0, 0])[0], round(_med([_number(o.get(k, [0, 0])[1], k) for o in kinds]), 3)]
+                           for k in names}
+    return out
+
+
+def raw_m1_findings(m1, add):
+    if not m1:
+        return
+    src = 'core/vm_engine.cpp:step'
+    add('HOST_BOUND', 'm1.host_pre_submit', m1['pre_ms'], 'host work before submit (engram, descriptors, embedding uploads)', src)
+    add('HOST_BOUND', 'm1.host_post', m1['post_ms'], 'IO readback, sampling and per-token host work', src)
+    if m1['outside_program_ms'] is not None:  # standalone kernels and queue gaps together: not one stall class
+        add('UNTAGGED', 'm1.gpu_outside_program', m1['outside_program_ms'],
+            f"GPU wait outside VM buckets: {m1['moe_iq_launches']}/{m1['launches']} standalone MoeIq launches + queue gaps", src)
+    if m1['op_ms']:
+        op = dict(m1['op_ms'])
+        op['Gemv'] = sum(op.pop(k, 0) for k in ('GemvQ8', 'GemvQ4', 'GemvSub4/IQ'))
+        for name, value in op.items():
+            tag, detail = M1_BUCKET_TAGS.get(name, (None, 'in-program bucket'))
+            if value > 0:
+                add(tag or 'UNTAGGED', f'm1.op.{name}', round(value, 3), detail, src)
+    for name, (count, value) in (m1['kinds_ms'] or {}).items():
+        add('UNTAGGED', f'm1.sync.{name}', value, f'{count} launches, VJ_VM_SYNC serialized (includes per-launch sync)', src)
+
+
 def ranked_findings(report):
     prod = report['hsaco']['production']
     evidence = []
@@ -784,6 +859,8 @@ def ranked_findings(report):
     def add(tag, phase, ms, detail, source, rank=None):
         evidence.append(dict(tag=tag, phase=phase, evidence_ms=ms, detail=detail,
                              target=_target(source), rank=rank))
+
+    raw_m1_findings(report['summary'].get('raw_m1'), add)
 
     kernel_times = {}
     for p in report['phases']:
@@ -822,7 +899,12 @@ def render_brief(report, deep=False):
         f"Inside-span residual {fmt(s['inside_span_residual_ms'])} ms; outside-span unassigned "
         f"{fmt(s['outside_span_unassigned_ms'])} ms (not attributed to bytecode).",
     ]
-    if not s['steps_warm']:
+    m1 = s.get('raw_m1')
+    if m1:
+        lines.append(f"Raw M=1: host pre {m1['pre_ms']} ms + GPU {m1['gpu_ms']} ms (in-program {fmt(m1['in_program_ms'])}, "
+                     f"outside {fmt(m1['outside_program_ms'])}) + post {m1['post_ms']} ms; "
+                     f"{m1['launches']} launches/token, {m1['moe_iq_launches']} MoeIq.")
+    elif not s['steps_warm']:
         lines.append('No phase samples: the engine emits step/subphase records only for speculative verify.')
     kernels = [(v['l1i_headroom_bytes'], k, v['text_bytes']) for k, v in prod.get('kernels', {}).items()
                if 'l1i_headroom_bytes' in v and 'text_bytes' in v]
