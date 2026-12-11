@@ -18,25 +18,26 @@
 - Verified 2026-12-11: 200 s continuous Hy4 TP=3 decode, the fixed card at 1140 MHz memory clock throughout,
   ThrottlerStatus 0x0 on every SMU sample, VrMem1 peak 118, TMem peak 66 C, RAS 0 on all cards.
 
-## Calibration (2026-12-11, post-fix, 200 W caps, WARM)
-Method: 30 s concurrent heat soak on all cards (TMem 64-70 C), then `vegajet doctor --bench` three times back to back
-(median shown; runs agreed within 0.2 %) and `tests/bench_p2p_bw.cpp` (median of 7 x 100 x 4 MiB per ordered pair,
-1 s warm-up each, every copy read back and verified). Cards named by role (A, B, C in KFD order).
-| Card | Link | mclk | HBM read (GB/s) | TP=3 share |
+## Calibration (2026-12-11 19:30, all cards at 1140 MHz, 200 W caps, WARM)
+Method: 30 s concurrent heat soak (TMem 65-69 C), then HBM-read calibration (`vegajet doctor --bench`) back to back
+(runs 1 and 3; run 2 hit a doctor stream-dispatch fault, see below) and P2P (median of 7 x 100 x 4 MiB per ordered
+pair, 1 s warm-up each, every copy read back and verified). RAS 0 UE / 0 CE / 0 DE before and after.
+| Card | Link | mclk | HBM read (GB/s, run 1 / run 3) | TP=3 share |
 |---|---|---|---|---|
-| A | Gen3 x16 | 1140 MHz | 839.9 | 34.66 % |
-| B (x8 slot) | Gen3 x8 | 1000 MHz | 743.8 | 30.69 % |
-| C (hot-VrMem card, fixed) | Gen3 x16 | 1140 MHz | 839.7 | 34.65 % |
-| Aggregate | | | 2423.4 (2.42 TB/s) | |
+| A | Gen3 x16 | 1140 MHz | 841.3 / 841.9 | 33.38 % |
+| B (x8 slot) | Gen3 x8 | 1140 MHz | 841.5 / 840.8 | 33.33 % |
+| C (hot-VrMem card, fixed) | Gen3 x16 | 1140 MHz | 841.2 / 839.7 | 33.29 % |
+| Aggregate | | | 2522.4 (2.52 TB/s) | |
 
-B's lower HBM figure is its 1000 MHz memory clock (743.8 / 839.8 = 0.886 ~ 1000 / 1140); the pin came from the
-previous, CE-prone card in that slot. Raising the replacement to 1140 MHz is staged for owner approval.
+B ran at 1000 MHz (743.8 GB/s warm) until 2026-12-11: that pin belonged to the previous CE-prone card in the slot.
 
 P2P write over the peer-BAR AllReduce path (GB/s):
 | src -> dst | GB/s | | src -> dst | GB/s |
 |---|---|---|---|---|
-| A -> C | 13.06 | | C -> A | 13.04 |
-| A -> B | 6.88 | | B -> A | 6.86 |
-| B -> C | 6.84 | | C -> B | 6.88 |
-A <-> C run on x16 links (~83 % of Gen3 x16); every pair touching B is limited by its x8 slot (~87 % of Gen3 x8),
-which a memory-clock change cannot alter.
+| A -> C | 12.98 | | C -> A | 12.98 |
+| A -> B | 6.88 | | B -> A | 6.85 |
+| B -> C | 6.84 | | C -> B | 6.87 |
+A <-> C run on x16 links (~82 % of Gen3 x16); every pair touching B is capped by its x8 slot (~87 % of Gen3 x8).
+
+Open issue: one of three back-to-back `doctor --bench` runs raised a CPF permission page fault on all three cards at
+once in the same process (software, not a card: RAS stayed 0) and fell back to sysfs estimates (758.1 GB/s each).

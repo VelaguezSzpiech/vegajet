@@ -21,7 +21,7 @@ Compact, compaction-proof snapshot of active blockers, proven facts, refuted hyp
 
 - **Rig Topology:** 3x AMD MI50 (`gfx906`, 32 GiB each), TheRock 7.12, 200 W caps (1200 W PSU; `docs/RIG_POLICY.md`), PCIe-only (**no XGMI bridge**).
 - **GPU Build Gate (J0):** `gpu-gfx906` builds clean with TheRock 7.12; **42/42 code objects** pass `hsaco` gate with **0 B private** (zero register spill).
-- **Sysfs & Calibration:** `doctor --json` passes **30 PASS / 0 WARN / 0 FAIL** on 3 real MI50s (RAS 0); `doctor --bench` HBM stream (`s_memrealtime`) calibrated warm at **839.9 / 743.8 / 839.7 GB/s** (2026-12-11, post card-48 fix; P2P table in `docs/RIG_POLICY.md`).
+- **Sysfs & Calibration:** `doctor --json` passes **30 PASS / 0 WARN / 0 FAIL** on 3 real MI50s (RAS 0); `doctor --bench` HBM stream (`s_memrealtime`) calibrated warm at **841.9 / 840.8 / 839.7 GB/s**, all at 1140 MHz (2026-12-11; P2P table in `docs/RIG_POLICY.md`).
 - **Baseline Perf & Parity (TP=3):** Raw tg128 **177.56 tok/s**, Tier-1 code parity **32/32 PASS**; standalone C ABI consumer (`VJ-403-devices`) PASS (1 device, 240 SIMD, 32 GiB).
 - **CPU Gate:** `sprint/v0.2-base` passes **250/250 ctest**, `tools/ci_regression.py --cpu-only --stages opt` 249/249, and `tools/privacy_audit.sh` `rc=0`.
 - **Wave 2 Structural Speedups (`lane/infra/structural-speedups`):**
