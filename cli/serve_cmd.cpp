@@ -649,11 +649,13 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
                 static_cast<unsigned>(srv.port()), so.model_id.c_str(),
                 c.mock ? (loop ? "mock+scheduler" : "mock") : handle.description.c_str(), static_cast<unsigned>(so.workers),
                 gpusel::canonical(gpus).c_str());
-    std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s  API_KEY=vegajet-local\n"
+    std::printf("[vegajet]   OpenAI API:    BASE_URL=http://%s:%u/v1  MODEL=%s\n"
+                "[vegajet]   Auth:          %s\n"
                 "[vegajet]   Anthropic API: ANTHROPIC_BASE_URL=http://%s:%u  MODEL=%s\n"
                 "[vegajet]   Endpoints:     GET /health  GET /v1/models  POST /v1/chat/completions  POST /v1/completions  POST /v1/messages  GET /metrics\n"
                 "[vegajet]                  Web UI:       GET /  GET /vj/v1/rig  GET|POST /vj/v1/plan  GET /vj/v1/advisor  GET|POST|DELETE /vj/v1/advisor/jobs  GET /vj/v1/logs?since=SEQ\n",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str(),
+                so.api_key.empty() ? "no key required" : "API key required (Authorization: Bearer)",
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str());
     if (cors_origins.empty())
         std::printf("[vegajet]   CORS:         same-origin only (no Access-Control-Allow-Origin)\n");
