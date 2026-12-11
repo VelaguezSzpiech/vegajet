@@ -84,12 +84,18 @@ HEARTBEAT_SEC = 30.0
 MAX_WAIT_DEFAULT = 3600
 VRAM_FREE_MB = 512
 
+def policy_cap_default(n_cards: int | None = None) -> int:
+    """Per-card cap of the reference rig (docs/RIG_POLICY.md): 1200 W PSU -> 200 W for up to 3 MI50s, 150 W from 4."""
+    n = expected_mi50() if n_cards is None else n_cards
+    return 200 if n <= 3 else 150
+
+
 DEFAULT_POLICY = {
     "hard_max_sec": 1800,
     "hard_loads": 4,
     "burst_sec": 180,
-    "burst_over_w": 200,
-    "policy_cap_w": 200,
+    "burst_over_w": None,   # None: policy_cap_default() for the expected card count (resolved in policy())
+    "policy_cap_w": None,
     "campaign_max_sec": 21600,
     "campaign_loads": 16,
     "ras_watch": True,
@@ -232,6 +238,9 @@ def policy() -> dict:
             got = _coerce(key, os.environ[env], env)
             if got is not None:
                 pol[key] = got
+    for key in ("policy_cap_w", "burst_over_w"):
+        if pol[key] is None:
+            pol[key] = policy_cap_default()
     return pol
 
 

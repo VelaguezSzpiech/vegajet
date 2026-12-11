@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/kfd_device.hpp"
+#include "core/kfd_swap_guard.hpp"
 #include "core/kfd_aql.hpp"
 #include "core/kfd_queue_memory.hpp"
 #include "core/gpu_select.hpp"
@@ -297,6 +298,8 @@ bool Device::swap_code_dir(const std::string&, std::vector<std::string>*, std::s
     if (err) *err = "cannot swap code objects in a CPU-only build (runtime not open)";
     return false;
 }
+void Device::mark_dispatch_epoch() {}
+void Device::close_dispatch_epoch() {}
 std::vector<std::string> Device::loaded_module_names() const { return {}; }
 const LoadedKernel* Device::get_kernel(size_t, const std::string&) const { return nullptr; }
 void Device::reset_allreduce_mailboxes() {}
@@ -1299,6 +1302,20 @@ bool Device::reload_all_hsacos(std::string* err) {
     return true;
 }
 
+void Device::close_dispatch_epoch() {
+    if (!load_closed_) {
+        load_names_ = std::move(dispatched_names_);
+        load_closed_ = true;
+    } else if (!dispatched_names_.empty()) {  // gaps between runs dispatch nothing; they are not epochs
+        run_epochs_.push_back(std::move(dispatched_names_));
+    }
+    dispatched_names_.clear();
+}
+
+void Device::mark_dispatch_epoch() {
+    if (record_dispatches_) close_dispatch_epoch();
+}
+
 bool Device::swap_code_dir(const std::string& dir, std::vector<std::string>* swapped, std::string* err) {
     namespace fs = std::filesystem;
     const auto slurp = [](const std::string& p, std::string* out) {
@@ -1307,11 +1324,11 @@ bool Device::swap_code_dir(const std::string& dir, std::vector<std::string>* swa
         out->assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         return true;
     };
-    if (!dispatch_log_valid_) {
-        if (err) *err = "load-time dispatches were not recorded (call record_dispatches(true) before loading)";
+    if (!dispatch_log_valid_ || !record_dispatches_) {
+        if (err) *err = "dispatches were not recorded (call record_dispatches(true) before loading)";
         return false;
     }
-    record_dispatches_ = false;
+    close_dispatch_epoch();
     std::vector<std::pair<std::string, std::string>> plan;  // module name, new path
     for (const auto& m : loaded_modules_) {
         const std::string next = (fs::path(dir) / fs::path(m.path).filename()).string();
@@ -1321,11 +1338,10 @@ bool Device::swap_code_dir(const std::string& dir, std::vector<std::string>* swa
             return false;
         }
         if (a == b) continue;
-        for (const auto& kn : m.kernel_names)
-            if (dispatched_names_.count(kn)) {
-                if (err) *err = "module " + m.name + " changed and its kernel " + kn + " ran while the model loaded";
-                return false;
-            }
+        if (std::string why = swap_refusal(m.name, m.kernel_names, load_names_, run_epochs_); !why.empty()) {
+            if (err) *err = why;
+            return false;
+        }
         plan.emplace_back(m.name, next);
     }
     for (const auto& [name, next] : plan) {
@@ -1334,6 +1350,7 @@ bool Device::swap_code_dir(const std::string& dir, std::vector<std::string>* swa
         if (!reload_hsaco(name, err)) return false;
         if (swapped) swapped->push_back(name);
     }
+    run_epochs_.clear();  // the next arm is judged on its own runs
     return true;
 }
 

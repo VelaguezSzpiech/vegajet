@@ -55,6 +55,26 @@ def _wait_for_file(
 
 
 class TestGpuqCardSubset(unittest.TestCase):
+    def test_policy_cap_follows_the_card_count(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gpuq_cs", Path(__file__).resolve().parents[1] / "tools" / "gpuq_card_subset.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual([mod.policy_cap_default(n) for n in (1, 2, 3, 4, 8)], [200, 200, 200, 150, 150])
+        old = os.environ.get("GPUQ_EXPECTED_MI50")
+        try:
+            os.environ["GPUQ_EXPECTED_MI50"] = "4"
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["GPUQ_STATE_DIR"] = tmp
+                pol = mod.policy()
+            self.assertEqual((pol["policy_cap_w"], pol["burst_over_w"]), (150, 150))
+        finally:
+            os.environ.pop("GPUQ_STATE_DIR", None)
+            if old is None:
+                os.environ.pop("GPUQ_EXPECTED_MI50", None)
+            else:
+                os.environ["GPUQ_EXPECTED_MI50"] = old
+
     def test_check_default_cap_and_burst_boundary(self) -> None:
         common = ["check", "--max-sec", "300", "--load-sec", "0", "--margin", "0"]
         default = self._run_cli(common)

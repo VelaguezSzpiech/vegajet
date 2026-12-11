@@ -358,6 +358,7 @@ int run_universal_run(const std::vector<std::string>& args) {
         for (uint32_t run = 0; run < sweep; ++run) {
             if (run && sweep_cooldown_ms)  // idle between bursts; before t0, so no timer includes it
                 std::this_thread::sleep_for(std::chrono::milliseconds(sweep_cooldown_ms));
+            if (s.backend) s.backend->mark_dispatch_epoch();  // warm A/B: one dispatch epoch per run
             std::string text;
             std::vector<std::string> pieces;   // one entry per sink call, so a divergence can name its position
             std::vector<int32_t> ids;

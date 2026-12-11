@@ -625,6 +625,7 @@ add_test(NAME test_apply_handoff_selftest
 # ---- Alpha portability (core/portability): relaxed rig-specific doctor checks, device-access probe, fit check ----
 target_sources(vegajet_core PRIVATE core/portability.cpp)
 vj_test(test_portability)
+vj_test(test_kfd_swap_guard)
 
 add_test(NAME vegajet_cli_help COMMAND vegajet --help)
 # Use an empty synthetic host; a CPU-only build must never probe the test runner's GPUs.
