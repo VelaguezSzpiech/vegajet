@@ -1038,8 +1038,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         if (const auto it = by_name.find(key); !n.empty() && it != by_name.end()) {
                             const auto& w = s.weights[it->second];
                             bytes = w.image_bytes ? w.image_bytes : w.bytes;
-                            if (n.find("_exps") != std::string::npos && D.n_experts > 0)
-                                bytes = bytes * std::min(D.top_k, D.n_experts) / D.n_experts;
+                            if (w.experts > 1)  // routed experts: a token reads top_k of the bound expert slabs
+                                bytes = bytes * std::min<uint64_t>(D.top_k, w.experts) / w.experts;
                             // Per-head MLA matrices are kept whole on every rank; each rank reads its head share.
                             if ((l.ops[i] == vm::LatentAttention || l.ops[i] == vm::MlaAbsorb) && l.layer >= 0 && tp > 1 &&
                                 !plan_.replicate_mixer) {
@@ -8193,6 +8193,26 @@ public:
     }
     std::string rank_bdf(uint32_t r) const override {
         return r < dev_.devices().size() ? dev_.devices()[r].bdf : std::string();
+    }
+    void track_load_dispatches() override { dev_.record_dispatches(true); }
+    bool swap_code(const std::string& dir, std::vector<std::string>* swapped, std::string* why) override {
+        std::vector<std::pair<std::pair<uint32_t, uint64_t>, std::string>> names;  // pointers die on reload
+        names.reserve(kern_.size());
+        for (const auto& [key, k] : kern_) names.emplace_back(key, k->name);
+        std::string e;
+        if (!dev_.swap_code_dir(dir, swapped, &e)) {
+            if (why) *why = e;
+            return false;
+        }
+        for (const auto& [key, name] : names) {
+            const kfd::LoadedKernel* k = dev_.get_kernel(key.first, name);
+            if (!k) {
+                if (why) *why = "kernel " + name + " is missing from " + dir;
+                return false;
+            }
+            kern_[key] = k;
+        }
+        return true;
     }
     kfd::Device dev_;
     uint32_t n_ = 0;

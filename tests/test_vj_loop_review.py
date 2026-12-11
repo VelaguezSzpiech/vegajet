@@ -212,6 +212,23 @@ class ReviewLoop(unittest.TestCase):
         self.assertEqual(os.path.relpath(cand, vj_loop.slot_build(cand, 'gpu')),
                          os.path.relpath(base, vj_loop.slot_build(base, 'gpu')))
 
+    def test_baseline_key_follows_toolchain_content_not_its_path(self):
+        import vj_loop
+        task = type('T', (), {'judge_args': ['--op=gemv']})()
+        with tempfile.TemporaryDirectory() as tmp:
+            hipcc = Path(tmp) / 'hipcc'
+            hipcc.write_text('v1')
+            cache = {'CMAKE_BUILD_TYPE': 'Release', 'VEGAJET_HIPCC': str(hipcc)}
+            with patch('vj_loop.read_cache', return_value=cache):
+                first = vj_loop.baseline_key(task, Path(tmp))
+                hipcc.write_text('v2 upgraded in place')
+                os.utime(hipcc, ns=(1, 2))
+                second = vj_loop.baseline_key(task, Path(tmp))
+            with patch('vj_loop.read_cache', side_effect=OSError):
+                self.assertIsNone(vj_loop.baseline_key(task, Path(tmp)))
+        self.assertTrue(first.startswith('tier1:'))
+        self.assertNotEqual(first, second)
+
     def test_parent_baselines_are_cached_per_commit_and_gate_key(self):
         import vj_opt_store
         with tempfile.TemporaryDirectory() as tmp:

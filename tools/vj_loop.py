@@ -29,7 +29,8 @@ from pathlib import Path
 
 from vj_autotune import parse_knob, tune
 from vj_judge import (BUILD_ISA_FAIL, ENV_BLOCKER, GPU_OPERATORS, NO_SPEEDUP, PARITY_FAIL, PASS, Reject, clean_env,
-                      configured, jobs_default, ninja)
+                      configured, jobs_default, ninja, read_cache)
+from vj_judge_rig import build_signature
 from vj_opt_store import STATUSES, cached_baseline, completed, plateau, record, record_attempt, store_baseline
 from vj_orchestrate import read_xray, select_next
 from vj_pack_task import ROOT, check_file, judge_command, load_task, task_markdown
@@ -168,13 +169,34 @@ def fast_judge(args, task, root, state, worktree, builds, parent, *flags):
     return proc.returncode, metric, (row[1] if row else '') or f'judge exited {proc.returncode}'
 
 
-def baseline_key(task):
-    """Cache key of the parent's Tier 1 metric: the operator flags and the toolchain (the commit is the other half)."""
-    flags = gpu_op_flags(task)
-    if not flags:
+def toolchain_identity(build):
+    """The build's toolchain by content, not by path: resolved build settings plus size and mtime of every compiler
+    binary they name, so a reinstall or upgrade at the same path changes the identity."""
+    try:
+        signature = build_signature(read_cache(build))
+    except (OSError, ValueError):
         return None
-    ident = json.dumps([flags, os.environ.get('VEGAJET_ROCM_PATH', '')])
-    return 'tier1:' + hashlib.sha256(ident.encode()).hexdigest()[:16]
+    tools = {}
+    for key, value in sorted(signature.items()):
+        path = Path(value) if isinstance(value, str) and value.startswith('/') else None
+        if path and path.is_file():
+            st = path.resolve().stat()
+            tools[key] = [str(path.resolve()), st.st_size, st.st_mtime_ns]
+    clang = Path(signature.get('VEGAJET_ROCM_PATH') or '/nonexistent') / 'llvm/bin/clang'
+    if clang.is_file():
+        st = clang.resolve().stat()
+        tools['device_clang'] = [str(clang.resolve()), st.st_size, st.st_mtime_ns]
+    return signature, tools
+
+
+def baseline_key(task, build):
+    """Cache key of the parent's Tier 1 metric: operator flags plus the toolchain identity (the commit is the other
+    half). None (no caching) when the toolchain cannot be identified."""
+    flags = gpu_op_flags(task)
+    ident = toolchain_identity(build) if flags else None
+    if not ident:
+        return None
+    return 'tier1:' + hashlib.sha256(json.dumps([flags, ident], sort_keys=True).encode()).hexdigest()[:24]
 
 
 def gpu_op_flags(task):
@@ -276,7 +298,7 @@ def attempt(args, task, root, state, builds, worktree):
             check_file(worktree, path)
         git_link = (worktree / '.git').read_bytes()
         base_ms = args.parent_op_ms.get(parent, False)
-        key = baseline_key(task)
+        key = baseline_key(task, slot_build(worktree, 'gpu'))
         if base_ms is False and key:
             base_ms = cached_baseline(state, parent, key)  # this commit was measured by an earlier loop
             if base_ms is not None:
@@ -357,6 +379,8 @@ def attempt(args, task, root, state, builds, worktree):
             # After a keep, the next iteration compares against the new HEAD.
             git(root, 'worktree', 'add', '--detach', str(baseline), parent)
             invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(slot_build(baseline, 'gpu'))]
+        if task.tier == 3:
+            invocation.append('--warm-hsaco')  # device-code-only candidates share one model load (cold otherwise)
         try:
             if args.deadline is not None:
                 invocation += ['--wall-deadline', str(args.deadline)]

@@ -210,6 +210,79 @@ SWEEP_COOLDOWN_MS = 10000   # idle between runs inside one process (outside ever
 ARM_COOLDOWN_S = 20         # idle between arms (and before the first timed arm's load)
 
 
+WARM_REFUSED = 5            # `run --universal --warm-arms` exit code: the code swap needs a cold reload
+WARM_ARM = re.compile(r'^\[vegajet\] warm arm (\d+): .*$', re.MULTILINE)
+
+
+def host_inputs(build: Path):
+    """Every source and header the production host binary is compiled from (absolute paths): the binary's ninja
+    inputs plus the compiler-recorded header deps of its objects."""
+    def tool(*args):
+        out = run_process(['ninja', '-C', str(build), '-t', *args], capture_output=True, text=True)
+        require(out.returncode == 0, f'ninja -t {args[0]} failed in {build}')
+        return out.stdout
+    inputs = tool('inputs', 'vegajet').split()
+    objects = [path for path in inputs if path.endswith('.o')]
+    deps = [line.strip() for line in tool('deps', *objects).splitlines() if line.startswith(' ')] if objects else []
+    return {os.path.normpath(build / path) for path in inputs + deps if not path.endswith(('.o', '.a', '.so'))}
+
+
+def warm_ineligible(root: Path, build: Path, parent: str):
+    """None when the candidate differs from its parent only in device code (code objects can be hot-swapped under
+    resident weights); otherwise the reason a cold reload per arm is required."""
+    changed = git(root, 'diff', '--name-only', parent, 'HEAD').split()
+    build_files = [name for name in changed if name == 'CMakeLists.txt' or name.startswith('cmake/')
+                   or name.endswith('.cmake')]
+    if build_files:
+        return 'build configuration changed: ' + ', '.join(build_files[:3])
+    host = host_inputs(build)
+    hits = [name for name in changed if os.path.normpath(root / name) in host]
+    if hits:
+        return 'host code changed: ' + ', '.join(hits[:3])
+    return None
+
+
+def arm_results(stderr, samples, timed, names, reference=None):
+    """Per-arm (ms, tokens) from one warm process: its stderr is split at the 'warm arm K' markers."""
+    marks = list(WARM_ARM.finditer(stderr))
+    require([int(m.group(1)) for m in marks] == list(range(len(names))), 'warm sweep output is missing arm markers')
+    results = []
+    for idx, mark in enumerate(marks):
+        chunk = stderr[mark.end():marks[idx + 1].start() if idx + 1 < len(marks) else len(stderr)]
+        status = PARITY_FAIL if names[idx] == 'candidate' else ENV_BLOCKER
+        try:
+            ms, count = parse_sweep(chunk, repetitions=samples - 1)
+        except ValueError as exc:
+            raise Reject(status, f'{names[idx]}: {exc}') from exc
+        tokens = parity_tokens(chunk, samples, count, status)
+        reference = tokens if reference is None else reference
+        require(tokens == reference, f'{names[idx]} timed token IDs differ from baseline', status)
+        results.append(ms if timed else None)
+    return results
+
+
+def run_warm(spec, output, env, health, deadline):
+    """All arms in one process: weights load once, device code is swapped before each arm. None = refused."""
+    warm = spec['warm']
+    samples = SWEEP_RUNS
+    cmd = [warm['bin'], 'run', '--universal', '--raw', '--model', spec['model'], '--tp', str(spec['tp']),
+           '--prompt', spec['prompt'], '-n', str(spec['tokens']), '--hsaco-dir', spec['arms'][0]['hsaco'],
+           '--sweep', str(samples), '--sweep-token-ids', '--sweep-cooldown-ms', str(SWEEP_COOLDOWN_MS),
+           '--warm-arms', ','.join(arm['hsaco'] for arm in spec['arms']),
+           '--warm-arm-cooldown-ms', str(ARM_COOLDOWN_S * 1000)]
+    rc, stderr = monitored(cmd, env, output / 'warm-sweep', health, deadline)
+    if rc == WARM_REFUSED:
+        reason = re.search(r'warm swap refused: (.*)', stderr)
+        print(f'warm Tier 3 refused ({reason.group(1) if reason else "no reason"}); cold reload per arm', flush=True)
+        return None
+    names = [arm['name'] for arm in spec['arms']]
+    reached = len(WARM_ARM.findall(stderr))
+    failing = names[max(reached - 1, 0)] if reached else names[0]
+    require(rc == 0, f'{failing} production sweep exited {rc} (warm); see run logs',
+            PARITY_FAIL if failing == 'candidate' else ENV_BLOCKER)
+    return arm_results(stderr, samples, True, names)
+
+
 def run_window(spec, output):
     health = Health()
     require(spec['tp'] <= len(health.cards), 'insufficient verified GPU ranks')
@@ -218,6 +291,18 @@ def run_window(spec, output):
     env.update(VJ_ALLOW_GPU='1', VEGAJET_SPEC_CASCADE='0', VEGAJET_MTP_K='0', VEGAJET_TREE_SPEC='0')
     for key in ('VJ_GPU_DEVICES', 'VEGAJET_CARD_MASK', 'VEGAJET_CONFIG'):
         env.pop(key, None)
+    t0 = time.monotonic()
+    if spec.get('warm') and spec['timed']:
+        results = run_warm(spec, output, env, health, deadline)
+        if results is not None:
+            spec['mode'] = 'warm'
+            spec['window_s'] = round(time.monotonic() - t0, 1)
+            return results
+        for _ in range(ARM_COOLDOWN_S):
+            require(time.monotonic() < deadline, 'rig window timed out during cooldown')
+            health.check()
+            time.sleep(1)
+    spec['mode'] = 'cold'
     results = []
     reference = None
     for idx, arm in enumerate(spec['arms']):
@@ -243,14 +328,16 @@ def run_window(spec, output):
             reference = tokens
         require(tokens == reference, f'{arm["name"]} timed token IDs differ from baseline', status)
         results.append(ms if spec['timed'] else None)
+    spec['window_s'] = round(time.monotonic() - t0, 1)
     return results
 
 
 def worker_main(config: Path):
     result = {}
     try:
-        result['metrics'] = run_window(json.loads(config.read_text()), config.parent)
-        result['status'] = 0
+        spec = json.loads(config.read_text())
+        result['metrics'] = run_window(spec, config.parent)
+        result.update(status=0, mode=spec.get('mode'), window_s=spec.get('window_s'))
     except (Reject, ValueError, KeyError, OSError, KeyboardInterrupt) as exc:
         result.update(status=exc.status if isinstance(exc, Reject) else ENV_BLOCKER,
                       reason=str(exc) or 'rig window interrupted')
@@ -303,6 +390,7 @@ def evaluate(ctx, timed=True):
             and not git(base_root, 'status', '--porcelain', '--untracked-files=normal'),
             'baseline source must be a separate clean checkout at --parent-sha')
     arms = []
+    help_text = []
     previous = None
     for name, checkout, build in [('base', base_root, baseline), ('candidate', root, candidate)]:
         cache = configured(checkout, build, cpu=False, configure=args.configure and (name == 'candidate' or args.baseline_repo is not None))
@@ -323,6 +411,17 @@ def evaluate(ctx, timed=True):
         require(not timed or '--sweep-cooldown-ms' in help_out.stdout,
                 f'{name} binary lacks --sweep-cooldown-ms; build both arms from a revision with bounded sweep bursts')
         arms.append(dict(name=name, bin=str(binary), hsaco=str(hsaco)))
+        help_text.append(help_out.stdout)
+    warm = None
+    if timed and getattr(args, 'warm_hsaco', False):
+        reason = warm_ineligible(root, candidate, ctx.fields['parent_sha'])
+        if reason is None and '--warm-arms' not in help_text[0]:
+            reason = 'the baseline binary lacks --warm-arms'
+        if reason is None:
+            warm = dict(bin=arms[0]['bin'])
+            print('Tier 3 mode: warm (one load; device code swapped base -> candidate -> base)', flush=True)
+        else:
+            print(f'Tier 3 mode: cold ({reason})', flush=True)
     if timed:
         arms.append(dict(arms[0], name='base-after'))
     require(arms[0]['hsaco'] != arms[1]['hsaco'], 'baseline and candidate must not share HSACO artifacts')
@@ -334,7 +433,7 @@ def evaluate(ctx, timed=True):
     config = output / 'config.json'
     timeout = lease_seconds(args.rig_timeout)
     config.write_text(json.dumps(dict(arms=arms, tp=args.tp, tokens=args.tokens, prompt=args.prompt,
-                                      model=str(model), timeout=timeout, timed=timed)))
+                                      model=str(model), timeout=timeout, timed=timed, warm=warm)))
     print(f'Rig artifacts: {output}', flush=True)
     command = queue_command(ROOT, timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
                                                     '--_rig-window', str(config)])
@@ -348,6 +447,8 @@ def evaluate(ctx, timed=True):
     require(result['status'] == 0, result.get('reason', 'rig failure'), result['status'])
     require(proc.returncode == 0, f'rig supervisor exited {proc.returncode}')
     ctx.fields['parity_ok'] = 1
+    if result.get('mode'):
+        print(f'Tier 3 window: {result["mode"]}, {result.get("window_s")} s on the rig', flush=True)
     if timed:
         before, candidate_ms, after = result['metrics']
         ctx.fields['metric_ms'] = candidate_ms

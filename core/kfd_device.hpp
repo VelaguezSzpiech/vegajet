@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -331,6 +332,14 @@ class Device {
     bool reload_all_hsacos(std::string* err = nullptr);
     std::vector<std::string> loaded_module_names() const;
     uint64_t reload_generation() const { return reload_generation_; }
+    // Warm A/B code swap (judge Tier 3): record the kernels dispatched while a model loads, then reload every module
+    // whose file differs in `dir` (same file names). Refused when a changed module had a kernel run before the swap
+    // (its effect -- e.g. a weight repack -- would stay from the old code); recording stops at the first swap.
+    void record_dispatches(bool on) {
+        record_dispatches_ = on;
+        dispatch_log_valid_ |= on;
+    }
+    bool swap_code_dir(const std::string& dir, std::vector<std::string>* swapped, std::string* err = nullptr);
 
     const LoadedKernel* get_kernel(size_t gpu_idx, const std::string& name) const;
     const std::vector<DeviceInfo>& devices() const { return devices_; }
@@ -460,6 +469,9 @@ class Device {
     std::vector<LoadedModule> loaded_modules_;
     std::string last_hsaco_dir_;
     uint64_t reload_generation_ = 0;
+    bool record_dispatches_ = false;
+    bool dispatch_log_valid_ = false;
+    std::unordered_set<std::string> dispatched_names_;
     std::vector<std::unordered_map<std::string, LoadedKernel>> kernels_;
 
     KfdBuffer host_pinned_arena_;

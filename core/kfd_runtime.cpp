@@ -293,6 +293,10 @@ bool Device::reload_all_hsacos(std::string* err) {
     if (err) *err = "cannot reload code objects in a CPU-only build (runtime not open)";
     return false;
 }
+bool Device::swap_code_dir(const std::string&, std::vector<std::string>*, std::string* err) {
+    if (err) *err = "cannot swap code objects in a CPU-only build (runtime not open)";
+    return false;
+}
 std::vector<std::string> Device::loaded_module_names() const { return {}; }
 const LoadedKernel* Device::get_kernel(size_t, const std::string&) const { return nullptr; }
 void Device::reset_allreduce_mailboxes() {}
@@ -1295,6 +1299,44 @@ bool Device::reload_all_hsacos(std::string* err) {
     return true;
 }
 
+bool Device::swap_code_dir(const std::string& dir, std::vector<std::string>* swapped, std::string* err) {
+    namespace fs = std::filesystem;
+    const auto slurp = [](const std::string& p, std::string* out) {
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return false;
+        out->assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        return true;
+    };
+    if (!dispatch_log_valid_) {
+        if (err) *err = "load-time dispatches were not recorded (call record_dispatches(true) before loading)";
+        return false;
+    }
+    record_dispatches_ = false;
+    std::vector<std::pair<std::string, std::string>> plan;  // module name, new path
+    for (const auto& m : loaded_modules_) {
+        const std::string next = (fs::path(dir) / fs::path(m.path).filename()).string();
+        std::string a, b;
+        if (!slurp(m.path, &a) || !slurp(next, &b)) {
+            if (err) *err = "cannot read " + m.path + " or " + next;
+            return false;
+        }
+        if (a == b) continue;
+        for (const auto& kn : m.kernel_names)
+            if (dispatched_names_.count(kn)) {
+                if (err) *err = "module " + m.name + " changed and its kernel " + kn + " ran while the model loaded";
+                return false;
+            }
+        plan.emplace_back(m.name, next);
+    }
+    for (const auto& [name, next] : plan) {
+        for (auto& m : loaded_modules_)
+            if (m.name == name) m.path = next;
+        if (!reload_hsaco(name, err)) return false;
+        if (swapped) swapped->push_back(name);
+    }
+    return true;
+}
+
 bool Device::load_hsaco_dir(const std::string& hsaco_dir, std::string* err) {
     namespace fs = std::filesystem;
     const std::string dir = resolve_hsaco_dir(hsaco_dir);
@@ -1700,6 +1742,7 @@ bool Device::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
                              uint32_t block_x, uint32_t block_y, uint32_t block_z,
                              const void* kernargs, size_t kernarg_bytes,
                              bool barrier, uint32_t dynamic_lds_bytes) {
+    if (record_dispatches_) dispatched_names_.insert(kernel.name);
     if (dlog_fd_ >= 0)
         dprintf(dlog_fd_, "E rank=%zu seq=%llu kernel=%s grid=%ux%ux%u block=%ux%ux%u kernarg=%zu barrier=%d\n", gpu_idx,
                 static_cast<unsigned long long>(++dlog_seq_), kernel.name.c_str(), grid_x, grid_y, grid_z, block_x, block_y, block_z,
