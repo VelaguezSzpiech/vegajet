@@ -6,6 +6,10 @@
 // on the new code, so state written by per-run kernels is refreshed before anything is timed. A changed module is
 // therefore swappable only if none of its kernels ran while the model loaded and every one of its kernels that ran
 // during the previous arm ran in every one of that arm's runs. Anything else needs a cold reload.
+//
+// Limits: the check sees kernel names (every engine dispatch goes through Device::enqueue_kernel), not what a kernel
+// writes; a per-run kernel that keeps first-call state would pass. The judge therefore treats a warm window as a
+// screen and confirms every warm WIN with a cold window before it can promote (tools/vj_judge_rig.py evaluate).
 #pragma once
 
 #include <string>

@@ -282,6 +282,36 @@ class JudgeTest(unittest.TestCase):
             self.assertEqual(vj_judge_rig.production_targets(Path('/b')),
                              ['vegajet', 'hsaco_vj_kfd_base', 'hsaco_vj_vm_moe_iq'])
 
+    def test_warm_win_is_confirmed_cold_and_losses_stand(self):
+        import vj_judge_rig
+        calls = []
+
+        def window(results):
+            def run(warm):
+                calls.append('warm' if warm else 'cold')
+                return results.pop(0)
+            return run
+
+        win = dict(mode='warm', metrics=[100.0, 90.0, 100.0])
+        cold = dict(mode='cold', metrics=[100.0, 99.5, 100.0])
+        self.assertEqual(vj_judge_rig.tier3_result(window([win, cold]), {'bin': 'b'})['metrics'], [100.0, 99.5, 100.0])
+        self.assertEqual(calls, ['warm', 'cold'])
+        calls.clear()
+        loss = dict(mode='warm', metrics=[100.0, 110.0, 100.0])
+        self.assertEqual(vj_judge_rig.tier3_result(window([loss]), {'bin': 'b'})['metrics'], [100.0, 110.0, 100.0])
+        self.assertEqual(calls, ['warm'])
+        calls.clear()
+        refused = dict(mode='cold', metrics=[100.0, 90.0, 100.0])  # warm refused -> already cold, no second window
+        vj_judge_rig.tier3_result(window([refused]), {'bin': 'b'})
+        self.assertEqual(calls, ['warm'])
+
+    def test_tmem_stop_can_only_be_lowered(self):
+        import vj_judge_rig
+        self.assertEqual(vj_judge_rig.tmem_stop_c({}), 75.0)
+        self.assertEqual(vj_judge_rig.tmem_stop_c({'VJ_TMEM_STOP_C': '70'}), 70.0)
+        for raised in ('80', '95', 'abc', '-1', '0'):
+            self.assertEqual(vj_judge_rig.tmem_stop_c({'VJ_TMEM_STOP_C': raised}), 75.0, raised)
+
     def test_warm_tier3_requires_device_only_changes(self):
         import vj_judge_rig
         with tempfile.TemporaryDirectory() as tmp:

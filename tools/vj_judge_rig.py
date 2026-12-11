@@ -18,9 +18,20 @@ from vj_judge import (ENV_BLOCKER, NO_SPEEDUP, PARITY_FAIL, ROOT, Reject, clean_
                       require, run_process, under)
 
 
-# Owner policy (2026-12-11): graceful HBM-temperature stop 5 C below mi50-guard's instant kill at 80 C (firmware HBM
-# limit 94 C). Override with VJ_TMEM_STOP_C; UE/DE must stay 0 regardless.
-TMEM_STOP_C = float(os.environ.get('VJ_TMEM_STOP_C', '75'))
+# Owner policy (2026-12-11, docs/RIG_POLICY.md): graceful HBM-temperature stop 5 C below mi50-guard's instant kill at
+# 80 C (firmware HBM limit 94 C). VJ_TMEM_STOP_C may only LOWER it (stricter runs); values above 75 C are ignored.
+TMEM_POLICY_C = 75.0
+
+
+def tmem_stop_c(env=os.environ):
+    try:
+        wanted = float(env.get('VJ_TMEM_STOP_C', TMEM_POLICY_C))
+    except ValueError:
+        return TMEM_POLICY_C
+    return min(wanted, TMEM_POLICY_C) if wanted > 0 else TMEM_POLICY_C
+
+
+TMEM_STOP_C = tmem_stop_c()
 
 def amd_drm_devices(drm):
     # cardN-DP-M and other connector nodes may also have a device link.
@@ -293,6 +304,22 @@ def run_warm(spec, output, env, health, deadline):
     return arm_results(stderr, samples, True, names)
 
 
+def tier3_result(window, warm):
+    """Run the timed window; a WARM win is a screen only. The swap guard sees kernel names, not what a kernel writes,
+    so a candidate that wins warm is re-measured in a cold window (fresh model load per arm) and only the cold numbers
+    can promote. Warm losses stand: a false reject costs a retry, never a wrong promotion."""
+    result = window(warm)
+    before, candidate_ms, after = result['metrics']
+    print(f'base/candidate/base: {before:.4f} / {candidate_ms:.4f} / {after:.4f} ms/emitted token', flush=True)
+    if result.get('mode') == 'warm' and compare_arms(before, candidate_ms, after):
+        print('warm Tier 3 win: confirming with a cold window before it can promote', flush=True)
+        result = window(None)
+        before, candidate_ms, after = result['metrics']
+        print(f'cold confirmation base/candidate/base: {before:.4f} / {candidate_ms:.4f} / {after:.4f} ms/emitted token',
+              flush=True)
+    return result
+
+
 def run_window(spec, output):
     health = Health()
     require(spec['tp'] <= len(health.cards), 'insufficient verified GPU ranks')
@@ -439,28 +466,32 @@ def evaluate(ctx, timed=True):
     require(args.tp <= len(health.cards), 'insufficient verified GPU ranks')
     runs = under(root, args.state_dir).parent / 'runs'
     runs.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix='rig-', dir=runs))
-    config = output / 'config.json'
     timeout = lease_seconds(args.rig_timeout)
-    config.write_text(json.dumps(dict(arms=arms, tp=args.tp, tokens=args.tokens, prompt=args.prompt,
-                                      model=str(model), timeout=timeout, timed=timed, warm=warm)))
-    print(f'Rig artifacts: {output}', flush=True)
-    command = queue_command(ROOT, timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
-                                                    '--_rig-window', str(config)])
-    proc = subprocess.run(command, cwd=root, env=dict(clean_env(), RIG_N_CARDS=str(len(health.cards)),
-                                                       RIG_RESULTS=str(runs)), check=False)
-    result_path = output / 'result.json'
-    require(result_path.is_file(), f'rig queue/supervisor did not complete (rc={proc.returncode})')
-    result = json.loads(result_path.read_text())
-    if result['status'] == PARITY_FAIL:
-        ctx.fields['parity_ok'] = 0
-    require(result['status'] == 0, result.get('reason', 'rig failure'), result['status'])
-    require(proc.returncode == 0, f'rig supervisor exited {proc.returncode}')
-    ctx.fields['parity_ok'] = 1
-    if result.get('mode'):
-        print(f'Tier 3 window: {result["mode"]}, {result.get("window_s")} s on the rig', flush=True)
+
+    def window(warm_spec):
+        output = Path(tempfile.mkdtemp(prefix='rig-', dir=runs))
+        config = output / 'config.json'
+        config.write_text(json.dumps(dict(arms=arms, tp=args.tp, tokens=args.tokens, prompt=args.prompt,
+                                          model=str(model), timeout=timeout, timed=timed, warm=warm_spec)))
+        print(f'Rig artifacts: {output}', flush=True)
+        command = queue_command(ROOT, timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
+                                                        '--_rig-window', str(config)])
+        proc = subprocess.run(command, cwd=root, env=dict(clean_env(), RIG_N_CARDS=str(len(health.cards)),
+                                                           RIG_RESULTS=str(runs)), check=False)
+        result_path = output / 'result.json'
+        require(result_path.is_file(), f'rig queue/supervisor did not complete (rc={proc.returncode})')
+        result = json.loads(result_path.read_text())
+        if result['status'] == PARITY_FAIL:
+            ctx.fields['parity_ok'] = 0
+        require(result['status'] == 0, result.get('reason', 'rig failure'), result['status'])
+        require(proc.returncode == 0, f'rig supervisor exited {proc.returncode}')
+        ctx.fields['parity_ok'] = 1
+        if result.get('mode'):
+            print(f'Tier 3 window: {result["mode"]}, {result.get("window_s")} s on the rig', flush=True)
+        return result
+
+    result = tier3_result(window, warm) if timed else window(warm)
     if timed:
         before, candidate_ms, after = result['metrics']
         ctx.fields['metric_ms'] = candidate_ms
-        print(f'base/candidate/base: {before:.4f} / {candidate_ms:.4f} / {after:.4f} ms/emitted token')
         require(compare_arms(before, candidate_ms, after), 'candidate did not beat both baselines by >1.0%', NO_SPEEDUP)
