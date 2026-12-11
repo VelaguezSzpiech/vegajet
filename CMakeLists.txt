@@ -197,7 +197,9 @@ if(NOT VEGAJET_CPU_ONLY)
         endif()
         add_custom_command(
             OUTPUT "${hsaco_out}"
-            COMMAND "${VEGAJET_HIPCC}" --genco --offload-arch=${VEGAJET_GFX_ARCH} -O3
+            # -fuse-cuid=none: no per-path __hip_cuid_<hash> symbol, so identical sources give byte-identical code
+            # objects in every worktree (judge warm A/B compares them to decide which modules to hot-swap).
+            COMMAND "${VEGAJET_HIPCC}" --genco --offload-arch=${VEGAJET_GFX_ARCH} -O3 -fuse-cuid=none
                     -I "${CMAKE_CURRENT_SOURCE_DIR}"
                     ${extra_flags}
                     -o "${bundle_out}" "${CMAKE_CURRENT_SOURCE_DIR}/${src_file}"
