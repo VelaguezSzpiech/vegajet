@@ -4855,7 +4855,6 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     if (focus_cycle) {
         if (r.xray.m1_focus_cycle.empty()) {
             r.xray.m1_focus_cycle.push_back(0u);
-            r.xray.m1_focus_cycle.push_back(kXraySyncSlot);  // one serialized step: per-kernel launch times
             for (const auto& s : r.st)
                 for (const auto& d : (s.gpu_prog_host.empty() ? s.prog_host : s.gpu_prog_host))
                     if (vm::prof_bucket_of(d.opcode) == 9u && d.opcode <= vm::kProfFocusMask &&
@@ -4865,10 +4864,7 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         }
         focus = r.xray.m1_focus_cycle[pos % r.xray.m1_focus_cycle.size()];
     }
-    const bool sync_step = focus == kXraySyncSlot;
-    if (sync_step) focus = 0u;
     r.xray.m1_focus = focus;
-    r.xray.m1_sync = sync_step;
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         RankState& st = r.st[t];
         if (!be_->computes() || pos == 0 || (opt_.cache_policy & 0x80000000u)) {
@@ -4912,7 +4908,7 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         }
     }
     const auto t_gpu0 = clk::now();
-    if (sync_step || std::getenv("VJ_VM_SYNC")) {  // diagnostics: one launch at a time on every rank, name the first that stalls
+    if (std::getenv("VJ_VM_SYNC")) {  // diagnostics: one launch at a time on every rank, name the first that stalls
         std::map<std::string, std::pair<uint32_t, double>> by_k;
         for (size_t i = 0; i < r.st[0].launches.size(); ++i) {
             const auto tl0 = clk::now();
@@ -4957,8 +4953,10 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 }
             }
         }
-        if (xray_m1)
+        if (xray_m1) {
+            r.xray.m1_sync = true;  // serialized step: per-kernel times, inflated wall
             for (const auto& [kn, p] : by_k) r.xray.m1_kinds.emplace_back(kn, p.first, p.second);
+        }
         if (pos == 0) {
             std::fprintf(stderr, "[vegajet] sync_breakdown pos=0:");
             for (const auto& [kn, p] : by_k)

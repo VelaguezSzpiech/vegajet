@@ -128,23 +128,21 @@ class Xray(unittest.TestCase):
                         gpu_us=88900.0 + (40000 if sync else 0), post_us=0.0 + 0 * i, launches=294,
                         moe_iq_launches=123, focus=focus, sync=sync, op_ms=o, kinds=kinds)
         steps = [step(0)]
-        for i in range(1, 25):  # cycle: plain, sync, GatedDelta (13), FlashDecodeGqa (5)
-            slot = i % 4
+        for i in range(1, 25):  # cycle: plain, GatedDelta (13), FlashDecodeGqa (5)
+            slot = i % 3
             steps.append(step(i) if slot == 0 else
-                         step(i, sync=True, kinds={'vj_vm_moe_iq': [123, 25.0], 'vj_vm_ffn_block': [41, 30.0]}) if slot == 1 else
-                         step(i, focus=13, other=15.0) if slot == 2 else step(i, focus=5, other=6.0))
+                         step(i, focus=13, other=15.0) if slot == 1 else step(i, focus=5, other=6.0))
         write_trace(raw, [meta, *steps, summary])
         brief = self.path / 'brief.md'
         report = self.analyze(raw, '--out-brief', brief)
         s = report['summary']
         m1 = s['raw_m1']
-        self.assertEqual(s['wall_step_ms'], 90.0)  # sync steps never enter the wall median
+        self.assertEqual(s['wall_step_ms'], 90.0)
         self.assertEqual(m1['in_program_ms'], 57.1)
         self.assertEqual(m1['outside_program_ms'], 31.8)
         self.assertEqual(m1['other_ops_ms'], {'FlashDecodeGqa': 6.0, 'GatedDelta': 15.0})
         tags = {f['phase']: (f['tag'], f['evidence_ms']) for f in report['findings']}
-        self.assertEqual(tags['m1.launch.vj_vm_moe_iq'], ('LAUNCH_BOUND', 25.0))
-        self.assertEqual(tags['m1.gpu_outside_rest'], ('AQL_GAP', 6.8))
+        self.assertEqual(tags['m1.gpu_outside_program'], ('LAUNCH_BOUND', 31.8))
         self.assertEqual(tags['m1.op.Other.GatedDelta'], ('GDN_MIXER', 15.0))
         self.assertEqual(tags['m1.op.Other.FlashDecodeGqa'], ('ATTN_MIXER', 6.0))
         self.assertEqual(tags['m1.op.Other.unsplit'], ('UNTAGGED', 2.5))
@@ -159,8 +157,24 @@ class Xray(unittest.TestCase):
         from vj_orchestrate import read_xray, select_next
         picked = select_next(TOOL.parents[1] / 'docs/specs', TOOL.parents[1], read_xray(self.output),
                              ['00_unblock_hy4_sub4_alignment'], 2.0)
-        self.assertEqual((picked['tag'], picked['evidence_ms']), ('LAUNCH_BOUND', 25.0))
-        self.assertAlmostEqual(picked['fraction'], 25.0 / 90.0, places=6)
+        self.assertEqual((picked['task_id'], picked['tag'], picked['evidence_ms']),
+                         ('08_moe_iq_fused_expert_launches', 'LAUNCH_BOUND', 31.8))
+        self.assertAlmostEqual(picked['fraction'], 31.8 / 90.0, places=6)
+
+    def test_serialized_steps_split_standalone_kernels_and_stay_out_of_the_wall(self):
+        raw = trace(self.path)
+        meta, _, summary = [json.loads(line) for line in raw.read_text().splitlines()]
+        op = {'GemvQ8': 10.0, 'Other': 5.0}
+        rows = [dict(type='m1', step=i, wall_us=50000.0, pre_us=1000.0, gpu_us=48000.0, post_us=1000.0, launches=10,
+                     moe_iq_launches=4, focus=0, sync=False, op_ms=op, kinds=None) for i in range(6)]
+        rows.append(dict(rows[0], step=6, wall_us=90000.0, gpu_us=88000.0, sync=True,
+                         kinds={'vj_vm_moe_iq': [4, 25.0], 'vj_vm_ffn_block': [2, 40.0]}))
+        write_trace(raw, [meta, *rows, summary])
+        report = self.analyze(raw)
+        self.assertEqual(report['summary']['wall_step_ms'], 50.0)
+        tags = {f['phase']: (f['tag'], f['evidence_ms']) for f in report['findings']}
+        self.assertEqual(tags['m1.launch.vj_vm_moe_iq'], ('LAUNCH_BOUND', 25.0))
+        self.assertEqual(tags['m1.gpu_outside_rest'], ('AQL_GAP', 8.0))
 
     def test_raw_m1_host_time_cannot_exceed_wall(self):
         raw = trace(self.path)

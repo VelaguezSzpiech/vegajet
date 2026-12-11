@@ -879,9 +879,12 @@ def raw_m1_findings(m1, add):
                 standalone += share
                 add(KIND_TAGS[name], f'm1.launch.{name}', share,
                     f'{count} standalone launches/token outside the VM program (sync-step time, capped)', src)
-        add('AQL_GAP' if m1['kinds_ms'] is not None else 'UNTAGGED', 'm1.gpu_outside_rest', round(outside - standalone, 3),
-            'GPU wait outside VM buckets not attributed to standalone kernels (queue gaps, launch latency)'
-            if m1['kinds_ms'] is not None else 'GPU wait outside VM buckets (no sync step to split it)', src)
+        if m1['kinds_ms'] is not None:  # a VJ_VM_SYNC capture split the standalone kernels out
+            add('AQL_GAP', 'm1.gpu_outside_rest', round(outside - standalone, 3),
+                'GPU wait outside VM buckets not attributed to standalone kernels (queue gaps, launch latency)', src)
+        else:  # everything the VM program does not time: standalone kernels + inter-launch gaps
+            add('LAUNCH_BOUND', 'm1.gpu_outside_program', outside,
+                f"{m1['moe_iq_launches']} standalone MoeIq + gaps between {m1['launches']} launches/token", src)
     if m1['op_ms']:
         op = dict(m1['op_ms'])
         op['Gemv'] = sum(op.pop(k, 0) for k in ('GemvQ8', 'GemvQ4', 'GemvSub4/IQ'))
