@@ -33,10 +33,50 @@ __device__ __forceinline__ void refuse(uint32_t* status, uint32_t tid) {
     if (tid == 0 && status) atomicOr(status, 1u);
 }
 
+// Weights k0..k0+3 of block `blk` (k0 % 4 == 0), each exactly as vmm::iq_weight computes it, sharing one metadata
+// decode across the four (same 8-weight group). Defined for IQ2_XXS and IQ2_S; other types keep the per-element loop.
+template <uint32_t T>
+__device__ __forceinline__ void block_weights4(const vmm::IqBlocks& B, uint64_t blk, uint32_t k0, float* w) {
+    namespace iqt = vegajet::ggml_tables;
+    if constexpr (T == 16u) {  // IQ2_XXS
+        const float d = vmm::half_to_float(B.u16(blk, 0));
+        const uint32_t ib = k0 / 32, l = (k0 % 32) / 8, j0 = k0 % 8;
+        const uint32_t a1 = B.u32(blk, 2 + 8 * ib + 4);
+        const uint8_t gi = B.byte(blk, 2 + 8 * ib + l);
+        const float db = d * (0.5f + static_cast<float>(a1 >> 28)) * 0.25f;
+        const uint8_t signs = iqt::ksigns_iq2xs[(a1 >> (7 * l)) & 127];
+        const uint64_t grid = iqt::iq2xxs_grid[gi];
+#pragma unroll
+        for (uint32_t t = 0; t < 4u; ++t) {
+            const uint32_t jj = j0 + t;
+            const uint8_t gv = static_cast<uint8_t>(grid >> (8 * jj));
+            w[t] = db * static_cast<float>(gv) * ((signs & iqt::kmask_iq2xs[jj]) ? -1.0f : 1.0f);
+        }
+    } else if constexpr (T == 22u) {  // IQ2_S
+        const float d = vmm::half_to_float(B.u16(blk, 0));
+        const uint32_t ib = k0 / 32, l = (k0 % 32) / 8, j0 = k0 % 8;
+        const uint8_t sc = B.byte(blk, 74 + ib);
+        const float db = d * (0.5f + static_cast<float>(l < 2 ? (sc & 0xf) : (sc >> 4))) * 0.25f;
+        const uint8_t qh = B.byte(blk, 66 + ib);
+        const uint32_t idx = B.byte(blk, 2 + 4 * ib + l) | ((static_cast<uint32_t>(qh) << (8 - 2 * l)) & 0x300u);
+        const uint8_t signs = B.byte(blk, 34 + 4 * ib + l);
+        const uint64_t grid = iqt::iq2s_grid[idx];
+#pragma unroll
+        for (uint32_t t = 0; t < 4u; ++t) {
+            const uint32_t jj = j0 + t;
+            const uint8_t gv = static_cast<uint8_t>(grid >> (8 * jj));
+            w[t] = db * static_cast<float>(gv) * ((signs & iqt::kmask_iq2xs[jj]) ? -1.0f : 1.0f);
+        }
+    } else {
+        (void)B; (void)blk; (void)k0; (void)w;  // unused: other types never take the chunked path
+    }
+}
+
 // One wave per (selected expert, row); lanes stride the columns and decode each weight from the expert's planes.
 template <uint32_t T>
 __device__ void moe_iq(const VjVmOpDesc* program, uint32_t num_ops, uint32_t* status) {
     const uint32_t tid = threadIdx.x, wg = blockIdx.x, nwg = gridDim.x;
+    __shared__ float s_strip[kThreads / 64u][256];  // one decoded 256-column chunk per wave
     if (num_ops != 1) { refuse(status, tid); return; }
     const VjVmOpDesc& op = program[0];
     if (op.opcode != GemvIqPacked || !(op.flags & ExpertIndexed)) { refuse(status, tid); return; }
@@ -68,8 +108,30 @@ __device__ void moe_iq(const VjVmOpDesc* program, uint32_t num_ops, uint32_t* st
         const auto* x = reinterpret_cast<const float*>(g.x + uint64_t(j) * e.x_stride);
         const uint64_t first = uint64_t(r) * nb;
         float acc = 0.0f;
+        // 256-column chunks: the wave decodes the chunk once (lane l takes weights 4l..4l+3, one shared metadata
+        // decode) into its LDS strip, then each lane reads back k = c + lane + 64 i in the original order. Same
+        // weight values (block_weights4 repeats iq_weight's expressions), same fmaf sequence, same wave_sum: the
+        // output is bit-identical to the per-element loop, which still covers a tail that is not a whole chunk.
+        float* strip = s_strip[wave];
+        // only the types block_weights4 shares a decode for; the others keep the per-element loop (and registers)
+        constexpr bool kChunked = T == 16u || T == 22u;
+        const uint32_t whole = (kChunked && E <= 256u && 256u % E == 0u) ? g.cols - g.cols % 256u : 0u;
 #pragma unroll 1
-        for (uint32_t k = lane; k < g.cols; k += 64u) acc = fmaf(vmm::iq_weight(B, T, first + k / E, k % E), x[k], acc);
+        for (uint32_t c = 0; kChunked && c < whole; c += 256u) {
+            const uint32_t k0 = c + 4u * lane;
+            float w[4];
+            block_weights4<T>(B, first + k0 / E, k0 % E, w);
+            __builtin_amdgcn_wave_barrier();  // the previous chunk's reads are done before the strip is rewritten
+            strip[4u * lane + 0u] = w[0]; strip[4u * lane + 1u] = w[1];
+            strip[4u * lane + 2u] = w[2]; strip[4u * lane + 3u] = w[3];
+            __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+            __builtin_amdgcn_wave_barrier();
+            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
+#pragma unroll
+            for (uint32_t i = 0; i < 4u; ++i) acc = fmaf(strip[lane + 64u * i], x[c + lane + 64u * i], acc);
+        }
+#pragma unroll 1
+        for (uint32_t k = whole + lane; k < g.cols; k += 64u) acc = fmaf(vmm::iq_weight(B, T, first + k / E, k % E), x[k], acc);
         acc = wave_sum(acc);
         if (lane == 0u) reinterpret_cast<float*>(g.y)[uint64_t(j) * g.rows + r] = acc;
     }
