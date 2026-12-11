@@ -71,6 +71,9 @@ class WizardCase(unittest.TestCase):
         env = dict(os.environ)
         env.update({"HOME": self.home, "XDG_CONFIG_HOME": self.xdg})
         env.pop("VEGAJET_API_KEY", None)
+        cli = env.pop("VJ_TEST_SETUP_CLI", None)
+        if cli and "--vegajet-bin" not in args:
+            args = (*args, "--vegajet-bin", cli)
         proc = subprocess.run([sys.executable, SETUP] + list(args), cwd=ROOT, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         return proc.returncode, proc.stdout, proc.stderr
@@ -100,6 +103,9 @@ class DryRunTest(WizardCase):
         self.assertEqual(rc, 0, err)
         doc = json.loads(out)
         self.assertEqual(doc["schema"], "vegajet-setup/1")
+        if os.environ.get("VJ_TEST_SETUP_CLI"):
+            self.assertEqual(doc["doctor_fix"]["command"][0], os.environ["VJ_TEST_SETUP_CLI"])
+            self.assertEqual(doc["doctor_fix"]["status"], "ok")
         self.assertTrue(doc["dry_run"])
         self.assertEqual(doc["applied"], [])
         self.assertEqual(doc["cards"], ["mi50-32", "mi50-32"])

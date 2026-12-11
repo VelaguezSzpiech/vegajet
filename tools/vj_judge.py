@@ -633,15 +633,26 @@ def targeted_tests(root, build, regex):
 def run_ctest(ctx, build, regex=None):
     args, root = ctx.args, ctx.root
     cmd = ctest_command(build, root / XFAIL, args.jobs, regex)
-    proc = run_process(cmd, cwd=root, env=clean_env(), capture_output=True, text=True)
+    env = clean_env()
+    # Avoid spinning OpenMP teams competing with the other parallel CPU tests.
+    env.setdefault('OMP_WAIT_POLICY', 'PASSIVE')
+    # Exercise this build's CLI, not an unrelated installation or launcher on PATH.
+    env.pop('VJ_TEST_SETUP_CLI', None)
+    cli = build / 'vegajet'
+    if cli.is_file() and os.access(cli, os.X_OK):
+        env['VJ_TEST_SETUP_CLI'] = str(cli.resolve())
+    proc = run_process(cmd, cwd=root, env=env, capture_output=True, text=True)
     print(proc.stdout, end='')
     print(proc.stderr, end='', file=sys.stderr)
+    failed_tests, skipped_tests = [], []
+    for name, outcome in re.findall(r'^\s*\d+\s+-\s+(.+?)\s+\(([^)]+)\)', proc.stdout, re.MULTILINE):
+        (skipped_tests if outcome == 'Skipped' else failed_tests).append(name)
     result = dict(test_regex=regex, exit_code=proc.returncode,
-                  failed_tests=re.findall(r'^\s*\d+\s+-\s+(\S+)\s+\(', proc.stdout, re.MULTILINE))
+                  failed_tests=failed_tests, skipped_tests=skipped_tests)
     counts = re.search(r'(\d+) tests failed out of (\d+)', proc.stdout)
     if counts:
         failed, total = map(int, counts.groups())
-        result.update(passed_count=total - failed, total_count=total)
+        result.update(passed_count=total - failed - len(skipped_tests), total_count=total)
     if proc.returncode:
         result['diagnostics_tail'] = (proc.stdout + proc.stderr)[-6000:]
         ctx.fields['parity_ok'] = 0

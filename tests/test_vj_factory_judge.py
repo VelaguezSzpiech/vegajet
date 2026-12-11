@@ -16,6 +16,22 @@ import vj_judge  # pyright: ignore[reportMissingImports]
 
 
 class FactoryJudge(unittest.TestCase):
+    def test_ctest_uses_cpu_cli_and_separates_skips(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            cli = build / 'vegajet'
+            cli.touch(mode=0o755)
+            ctx = SimpleNamespace(root=vj_judge.ROOT, args=SimpleNamespace(jobs=2), feedback={})
+            result = subprocess.CompletedProcess([], 0,
+                '100% tests passed, 0 tests failed out of 3\n\t2 - optional (Skipped)\n', '')
+            with patch.object(vj_judge, 'run_process', return_value=result) as run:
+                vj_judge.run_ctest(ctx, build)
+            env = run.call_args.kwargs['env']
+            self.assertEqual(env.get('VJ_TEST_SETUP_CLI'), str(cli))
+            self.assertEqual(ctx.feedback['tier2']['skipped_tests'], ['optional'])
+            self.assertEqual(ctx.feedback['tier2']['passed_count'], 2)
+
     def test_from_xray_requires_supported_coverage_before_touching_builds(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'xray_shapes.json'
