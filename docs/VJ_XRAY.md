@@ -19,6 +19,8 @@ Live capture uses `gpuq` and `tools/rig_queue.sh`. Use a fresh output directory 
 
 ## Shape ledger and automatic task cards
 
+At `d91f0ff`, pair `vegajet plan --audit-json` with `VJ_PLAN_AUDIT_JSON` during capture to compare static and live decisions. The [December 11 capture](STATE.md) yielded 86 rows in `xray_shapes.json` and 12 ranked cards via `vj_xray.py run --emit-specs`. `vj_judge.py --tier 1 --from-xray` found one exact fixture (`hc_post_ind_4x3072`). A task card describes a candidate optimization, not necessarily a matching benchmark fixture.
+
 ```sh
 tools/vj_xray.py run --model "$MODEL" --bin "$GPU_BUILD/vegajet" \
   --hsaco-dir "$GPU_BUILD/hsaco" --tp 3 --out-dir runs/xray-shapes \

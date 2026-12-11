@@ -4,12 +4,18 @@
 
 I had two 32 GB AMD Instinct MI50s and wanted to know how fast they could run a 122B model in my own machine. That question turned into VegaJet. It talks directly to the Linux GPU driver through `/dev/kfd`, without the ROCm runtime in the inference path. It repacks GGUF weights into native `gfx906` layouts (`VJ_Q8_DP4A`, `VJ_Q4_DOT8`, `VJ_IQ_PACKED`) and serves Ornith-122B to OpenAI- and Anthropic-compatible clients. My tuned two-card runs hit **165.22 tok/s raw** at 100 dispatches per token and **357.07 tok/s with Hybrid** on repeated code.
 
-### Universal Engine Verified Baseline (`feat/universal-engine` @ `ad1fda6`)
+### Universal engine: December 11, 2026
 
-> **Historical development baseline:** The scorecard below was measured at 150 W per card. For current hardware
+The [factory at `d91f0ff`](docs/STATE.md) audits a model, profiles raw decode and generates ranked optimization tasks. Start with `tools/vj_auto.py --model <gguf>` in a [configured controller checkout](docs/kb/LOOP.md#model-driven-controller). The HY4-Flash raw M=1 reference is **71.90 ms/tok** (Spec 08, `49aafb2`, strict 16/16 parity).
+
+The [reference rig](docs/RIG_POLICY.md) runs three MI50s at 200 W each and 1140 MHz MCLK, with 2.52 TB/s warm HBM2 bandwidth and a 75 °C harness stop.
+
+### Historical Universal Engine Baseline (`feat/universal-engine` @ `ad1fda6`)
+
+> **Historical development baseline:** The scorecard below used the earlier, lower power cap. For current hardware
 > limits and the separate December 11 calibration, see [rig policy](docs/RIG_POLICY.md).
 
-Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap, TheRock 7.12 selected via `VEGAJET_ROCM_PATH`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`** (`< 65 °C`):
+Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, earlier cap, TheRock 7.12 selected via `VEGAJET_ROCM_PATH`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`**:
 
 | Model (`TP=3`, Universal Engine) | Workload / Flags | Warm Result | Parity / Notes |
 | :--- | :--- | ---: | :--- |
@@ -40,7 +46,7 @@ These tuned results are from development builds, not a benchmark of the download
 
 v0.1.2 is a source release with two bit-exact speedups, both on by default. Measured on 3× MI50 32 GB with Ornith-122B, decode-only, 129/129 against raw decode:
 
-| Workload (TP=3, 150 W per card) | v0.1.1 | v0.1.2 |
+| Workload (TP=3, historical caps) | v0.1.1 | v0.1.2 |
 | :--- | ---: | ---: |
 | Raw decode, 128 output tokens | 174.0 tok/s | **175.6 tok/s** |
 | Hybrid speculative decode, repeated code, 128 / 512 tokens | 390.9 / 384.6 tok/s | **418.2 / 412.0 tok/s** |
@@ -203,7 +209,7 @@ release/linux/make-bundle.sh --no-build --build-dir build-gpu --gpu-build --rocm
 ## Recorded 3× MI50 32 GB scorecard (`v0.1.1`)
 
 Measured on three AMD Instinct MI50 32 GB cards (`gfx906`, TheRock / ROCm 7.12.0, `TP=3` with bandwidth-proportional
-shards, 150 W cap, BAR0 P2P). The scorecard runs used development build `226d3eb`, which has the same defaults as
+shards, earlier power cap, BAR0 P2P). The scorecard runs used development build `226d3eb`, which has the same defaults as
 v0.1.1. The engine stayed resident (`vegajet bench <model-file> --tp 3 --gpu 0,1,2 --interactive-fifo <fifo>`, with
 `--draft-model <DFlash2 drafter> --mask-embedding <mask>` loaded) and each line is one warm `run` variant with no
 environment overrides. Every run in the session recorded **0 UE / 0 DE**, and the memory temperature peaked at
@@ -294,7 +300,7 @@ The engine never writes sysfs and contains no clock, voltage, fan, VBIOS or memo
 
 ## Projected scaling: other models and rigs
 
-**Estimates, not benchmarks or alpha support.** These roofline scenarios assume the model-specific loaders and kernels are implemented. The two-card budget is 64 GiB HBM2; the three-card scenario assumes 96 GiB HBM2, 64 GiB host DDR4 and a 150 W cap per card for these historical projections; the current rig uses 200 W per card (see `docs/RIG_POLICY.md`). Speculative rates depend on draft acceptance; offloaded rates also depend on how often experts must be fetched. No three-card rate below has been measured.
+**Estimates, not benchmarks or alpha support.** These roofline scenarios assume the model-specific loaders and kernels are implemented. The two-card budget is 64 GiB HBM2; the three-card scenario assumes 96 GiB HBM2, 64 GiB host DDR4 and the original lower power cap for these historical projections; the current rig uses 200 W per card (see `docs/RIG_POLICY.md`). Speculative rates depend on draft acceptance; offloaded rates also depend on how often experts must be fetched. No three-card rate below has been measured.
 
 | Model and quantization | MI50s | Raw decode (tok/s) | Speculative decode (tok/s) | Prefill, 2,048 inputs (tok/s) | Assumed placement |
 | :--- | ---: | ---: | ---: | ---: | :--- |

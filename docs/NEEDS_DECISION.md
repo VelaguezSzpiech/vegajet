@@ -127,12 +127,12 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ## DEC-002: Rig Fan Policy
 
-- **Context:** Unattended daytime PR smoke runs and nightly soaks load 3x MI50 cards (150 W caps at the time; 200 W since 2026-12-05). VegaJet's safety rules forbid unapproved hardware/sysfs control writes.
-- **Recommended Default (Option A):** Keep fan control **read-only** inside VegaJet (managed by host OS / BMC / owner script). Add a software thermal guardrail in rig runners that logs edge/junction/HBM temperatures to job JSON and aborts cleanly if HBM > 85 C or junction > 95 C.
+- **Context:** Unattended daytime PR smoke runs and nightly soaks load 3x MI50 cards (currently 200 W each). VegaJet's safety rules forbid unapproved hardware/sysfs control writes.
+- **Recommended Default (Option A):** Keep fan control **read-only** inside VegaJet (managed by host OS / BMC / owner script). Add a software thermal guardrail in rig runners that logs edge/junction/HBM temperatures to job JSON and stops at HBM ≥ 75 °C under [rig policy](RIG_POLICY.md), before the independent guard limits of 80 °C HBM / 90 °C junction.
 - **Options:**
   - **Option A (Recommended):** Host-managed fans + VegaJet read-only thermal telemetry and abort guardrail.
   - **Option B:** Permit `rig_run.py` to set a fixed safe PWM floor (e.g., 60%) only when invoked with an explicit `--allow-fan-floor` flag by the owner.
-  - **Option C:** Owner manually locks fans before starting each tmux rig session; no automated thermal abort.
+  - **Option C:** Owner manually locks fans before starting each tmux rig session; mandatory thermal stops still apply.
 
 ---
 

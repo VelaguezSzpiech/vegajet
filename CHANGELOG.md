@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased (`feat/universal-engine` @ `2026-12-08`)
+## Unreleased (`feat/universal-engine` @ `2026-12-11`)
+
+### Model-driven optimization factory (`d91f0ff`)
+
+- Added static and live plan audits, executed-shape X-Ray cards, exact Tier 1 replay and `tools/vj_auto.py --model <gguf>`. See the [capture and starting queue](docs/STATE.md).
+- Added resident-weight Tier 3 screening with cold confirmation, structured retry feedback and cross-worktree build reuse. Configured Tier 0 took 47.4 s; Tier 2 took 43.0 s on an existing build.
+- Updated the [three-card calibration](docs/RIG_POLICY.md) to 2.52 TB/s warm HBM2. Earlier scorecards retain their original conditions.
 
 ### Added & Improved (`2026-12-08` Sub-10 ms Verify-Straight Sprint)
 - **Fused-AR `tile_rows = 256u` fix (`core/vm_engine.cpp`):** Fixed `verify_batch` clamping `bar_host[ai].tile_rows` to `2048u` instead of `256u`, unlocking 16-WG fused 4-wave `AR + HcPost + 8-seg SS` across all 79 straight-line AllReduces (`-0.37 ms/step` GPU verify).
@@ -17,7 +23,7 @@
 - **`29dbddc` (`vj_vm_ar.hpp`, `vj_vm_spec_ops.hip`, `core/vm_engine.{hpp,cpp}`):** Fixed `M>1` `TP=3` verify and AllReduce defects: sized batch P2P RX buffers with fail-closed payload bounds checks (`T2b`), isolated BAR0 mailbox flag slots to 64-byte cache lines (`kPeerFlagU32Stride = 1024u`, `ar_tiles <= 64`, `T1`), removed `< (1u << 29)` epoch resets (`T3`), gated `kArFlagFp16Wire` consistently (`T4`), serialized `s.verify_dispatches` (`V2`), and added `__syncthreads()` after `sm_ell[m]` writes (`E1`).
 - **`ad1fda6` (Sidecar 2 & 3 consolidation):** Wired `vj_moe_eq2.hsaco` (`max VGPR=63`, `.text=7,404 B`, `0 B` spill, `lds_dword=0`), `eq2_moe_dispatch` / `eq2_moe_union`, lossless `VJ_IQ_PACKED` ranking in `ops/universal_support.cpp`, and Sidecar 3 batched prefill (`vj_prefill_w4a8.hsaco` / `vj_prefill_seq.hsaco`, `max VGPR=63/54`, `.text=3,064/6,700 B`, `0 B` spill, `lds_dword=0`, `plan_prefill_dual_splitk`).
 
-### Verified `TP=3` Scorecard (`3× MI50 32 GB`, `150 W` cap, `0 UE / 0 CE / 0 DE`, `TMem = 44–48 °C`)
+### Historical `TP=3` Scorecard (`3× MI50 32 GB`, earlier power cap, `0 UE / 0 CE / 0 DE`, `TMem = 44–48 °C`)
 - **`Qwen4-35B-A3B-UD-Q4_K_XL` Raw `M=1` Decode (`VEGAJET_MTP_K=0`, default):** **`99.6–104.1 tok/s` warm** (`9.60–10.04 ms/tok` wall, `9.18–9.23 ms/tok` GPU), **`4/4` token-identical parity**, `81/81` straight-line launches.
 - **`Qwen4-35B-A3B-UD-Q4_K_XL` Batched Prefill (`VEGAJET_SWEEP_PP=512`, `VEGAJET_PREFILL_W4A8=1`):** **`924.5 tok/s` (`553.8 ms`)**, `2/2` parity.
 - **`Qwen4-35B-A3B-UD-Q4_K_XL` Opt-In Spec Verify (`M=2..12`, `2/2` parity, default-off):** `VEGAJET_MTP_K=1 + VEGAJET_EQ2_MOE_UNION=1` = `64.6 tok/s` warm (`15.47 ms/tok`, `0.55` mean accept); `VEGAJET_MTP_K=2 + VEGAJET_SPEC_CASCADE=1` = `52.0 tok/s` warm (`19.24 ms/tok`, `0.28` mean accept). Keep `VEGAJET_MTP_K=0` and `VEGAJET_EQ2_MOE_UNION=0` default-off until verify super-kernel fusion eliminates the `2.4×` verify step overhead.
@@ -53,7 +59,7 @@
   gather benchmark covers M = 64 / 512 / 2048.
 - **Minimax (water-filling) bandwidth partitioner** (`shard::minimax_tiles` / `minimax_rows`): minimises the
   slowest rank's share instead of largest-remainder apportionment, which minimises the sum of remainders and can
-  hand the spare unit to a card that is not the bottleneck. Exact on the mandated vectors at 871:745:871
+  hand the spare unit to a card that is not the bottleneck. Exact on the historical asymmetric test vectors
   (512/16 -> 176/160/176, 14336/32 -> 5024/4288/5024, 248320/64 -> 86976/74368/86976), wired into the TP planner
   at a per-tensor quantum. Existing Hamilton paths are bit-identical for every pre-existing caller.
 - **Eq3 low-rank differential GDN tree** (`ops/kernels/vj_vm_spec_ops.hip`): conv pre-pass / frozen-root

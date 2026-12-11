@@ -1,8 +1,9 @@
 # Optimization knowledge base
 
+- [Factory certification and starting queue](../STATE.md): `tools/vj_auto.py --model <gguf>` drives the model-level campaign.
 - [Theory](THEORY.md): calibrated ceilings and measured hardware floors.
 - [Dead-end seed](DEAD_ENDS_SEED.md): archived evidence, available without local runs.
-- [Local optimization loop](LOOP.md): `tools/vj_loop.py`, the single entry point for spec selection, workers, review, knob sweeps and judging.
+- [Local optimization loop](LOOP.md): `tools/vj_loop.py`, the per-spec entry point for spec selection, workers, review, knob sweeps and judging.
 - The judge writes `state/vj_opt.db` and regenerates the local `EXPERIMENT_LEDGER.tsv` (40 newest results) and `DEAD_ENDS.md` (seed plus 12 measured rejections). SQLite is the full history. These outputs and `runs/` are not tracked.
 
 ## Grade a change

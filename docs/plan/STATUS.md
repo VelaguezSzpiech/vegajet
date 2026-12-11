@@ -5,7 +5,8 @@ Latest evidence indexed here: **2026-12-11**, on the `feat/universal-engine` lin
 ## Active frontier campaign: raw decode first
 
 - **Scope:** `M=1` raw decode on 100B–300B+ quantized frontier MoE models. Qwen4-35B-A3B and Flint remain regression references, not primary optimization targets. The calibrated 3× MI50 rig has 96 GiB VRAM, PCIe P2P without XGMI, 1140 MHz HBM2 on all cards and about 2.52 TB/s aggregate warm HBM read. See the [dated calibration](../RIG_POLICY.md#calibration-2026-12-11-1930-all-cards-at-1140-mhz-200-w-caps-warm) and do not compare it as if measured under the older caps and clocks.
-- **Latest attestation:** [Spec 00](../qualification/SPEC00_HY4_RAW_M1.md) passed 16/16 strict Hy4 golden parity, repeated token-identically, and passed 16/16 Qwen4 base-vs-candidate. The same record logs the current raw-decode timings and blocked cross-checks. Use the [experiment ledger](../qualification/EXPERIMENT_LOG.md) and [TP=3 scorecard](../qualification/SCORECARD_TP3.md) for dated results, not release support claims.
+- **HY4-Flash anchor:** Spec 08 (`49aafb2`), 71.90 ms/tok raw M=1 with strict 16/16 parity. See the [merged factory and starting queue](../STATE.md).
+- **Earlier attestation:** [Spec 00](../qualification/SPEC00_HY4_RAW_M1.md) passed 16/16 strict Hy4 golden parity, repeated token-identically, and passed 16/16 Qwen4 base-vs-candidate. The same record logs the earlier raw-decode timings and blocked cross-checks. Use the [experiment ledger](../qualification/EXPERIMENT_LOG.md) and [TP=3 scorecard](../qualification/SCORECARD_TP3.md) for dated results, not release support claims.
 - **North-Star Targets (single-session, single-stream, full `3× MI50` utilization):**
   - **Raw `M=1` Decode (EXCLUSIVE CURRENT FOCUS):** **`200–300 tok/s`**
   - **MTP / Speculative Decode (deferred):** **`600 tok/s`**
@@ -29,7 +30,7 @@ Latest evidence indexed here: **2026-12-11**, on the `feat/universal-engine` lin
 ## Verified Phase B Checkpoint (`1658cb2`, `2026-12-08`)
 
 - **Build & Tree:** `feat/universal-engine` (`e04320b` + `2026-12-08` sub-10 ms `verify_straight` optimizations), built with TheRock 7.12 via `VEGAJET_ROCM_PATH`.
-- **Historical hardware conditions:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P), at 150 W caps and HBM below 65 °C. See the [rig policy](../RIG_POLICY.md) for current limits and the separate December 11 calibration.
+- **Historical hardware conditions:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P), under the earlier power and thermal limits. See the [rig policy](../RIG_POLICY.md) for current limits and the separate December 11 calibration.
 - **Offline Gates:**
   - `vj_vm_verify_straight_w4.hsaco` / `vj_vm_verify_straight.hsaco` (5 kernels incl. `vj_vm_ple_verify_straight`): `max VGPR=63 / 56`, `0` SGPR spills, `0 B` spill, `max .text=24,140 / 23,796 B`, `lds_dword=0`
   - `EQ1/EQ3 GATE: PASS (13/13 kernels)`
@@ -49,7 +50,7 @@ Latest evidence indexed here: **2026-12-11**, on the `feat/universal-engine` lin
 
 ## Historical `sprint/v0.2-base` Status (Base: `origin/main` @ `8bc6001`, v0.1.2)
 Every "done" below means **code + CPU tests pass**; GPU behaviour is unverified until its `MANUAL_RUN.sh` step
-has passed on the rig. **First rig contact 2026-12-01** (3x MI50 gfx906, TheRock 7.12, 150 W caps, PCIe only, no
+has passed on the rig. **First rig contact 2026-12-01** (3x MI50 gfx906, TheRock 7.12, earlier caps, PCIe only, no
 XGMI): see "Rig runs" below — only the ids listed there have any rig evidence.
 
 ## Rig runs

@@ -1,6 +1,6 @@
 # Local optimization loop
 
-`tools/vj_loop.py` is the only entry point. One invocation runs the whole pipeline:
+Use `tools/vj_auto.py --model <gguf>` for a campaign or `tools/vj_loop.py` for a single spec. One invocation runs the whole pipeline:
 
 1. **Select** — without `--task`/`--spec`, the next eligible spec in [`docs/specs`](../specs/) is chosen (`vj_orchestrate`). `--xray "$XRAY_BRIEF"` ranks by the largest measured finding per task; without it, spec order is used. Attested, plateaued (five consecutive non-passing attempts) and `requires`-blocked specs are skipped. `--tier` defaults to the spec's tier.
 2. **Pack** — a deterministic 2–4 KiB `TASK.md` with the objective, allowlist, layout/stop rules, the last five failures and measured gfx906 wins for the spec's stall tags (`vj_pack_task`, `vj_opt_store`).
@@ -22,7 +22,7 @@ Optional fields: `xray_brief`, `layout`, `stop`, `stall_tags`, `requires`, `arch
 
 In a clean, dedicated branch checkout, configure the trusted `VJ_WORKER` and `VJ_REVIEW` commands below and the qualified GPU toolchain. Preview with `tools/vj_auto.py --model "$MODEL" --dry-run`; remove `--dry-run` to allow reviewed local promotions. The controller reads TP from the hardware profile unless overridden. It saves a static plan audit and a live audit alongside the [X-Ray](../VJ_XRAY.md) scan, processes measured opportunities in descending wasted time, and rescans after each keep. It skips work at 85% calibrated bandwidth or above, below 1% wall share, or after five rejected attempts. Unsupported shapes are not wins.
 
-`tools/vj_judge.py --tier 1 --from-xray "$SCAN/xray_shapes.json"` selects only exact bench cases. The loop caches parent operator measurements by SHA, build and rig identity. `judge_feedback.json` records per-stage evidence; rejected attempts feed the next task card. Set `VJ_PARITY_TRACE=1` to replay the first differing token with launch checksums outside the timing window.
+`tools/vj_judge.py --tier 1 --from-xray "$SCAN/xray_shapes.json"` selects only exact bench cases. The loop caches parent operator measurements by SHA, build and rig identity. `judge_feedback.json` records per-stage evidence; the loop injects that feedback into the next `TASK.md` after rejection. Set `VJ_PARITY_TRACE=1` to replay the first differing token with launch checksums outside the timing window.
 
 `vj_loop.py --warm-screen` requests `vj_judge.py --warm-hsaco`. Only eligible device changes reuse weights. Host/build changes require cold loads, as do warm wins and parity failures before a decisive verdict. Each arm uses three bursts of at most 48 tokens. The controller ends with a cold comparison against the original revision; with no keep, `--certify-only` checks repeatability on distinct builds of the same clean revision and cannot promote.
 
@@ -52,7 +52,7 @@ The numbered specs target raw M=1 only (`VEGAJET_MTP_K=0`). Task 00 is archive-o
 tools/vj_loop.py --tier 2 --max-iters 3 --max-wall-min 60 --worker-cmd "$VJ_WORKER" --review-cmd "$VJ_REVIEW" --no-promote
 ```
 
-The broken parent cannot supply a Hy4 parity reference, so an archived CPU-green diff is not a keep: apply it only after the live reference, CPU oracle and cross-model checks from the card. Then record the human attestation, which later selections honour:
+Historically, the pre-Spec 00 parent could not supply a Hy4 parity reference, so an archived CPU-green diff is not a keep: apply it only after the live reference, CPU oracle and cross-model checks from the card. Then record the human attestation, which later selections honour:
 
 ```sh
 python3 tools/vj_orchestrate.py --completed 00_unblock_hy4_sub4_alignment
