@@ -151,7 +151,7 @@ __device__ __forceinline__ void ar_tiles_op(const VjVmOpDesc& op, uint32_t wg, u
     }
     __shared__ uint32_t ar_ok;
     for (uint32_t t = wg; t < tiles; t += nwg) {
-        if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
+        if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t, status) ? 1u : 0u;
         __syncthreads();
         if (!ar_ok) { if (tid == 0u && status) atomicOr(status, 2u); return; }
         vegajet::vmar::ar_reduce_tile(d, t, tid, kThreads);

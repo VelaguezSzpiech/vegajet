@@ -735,7 +735,7 @@ void vj_vm_batch_ar_kernel(const vegajet::vmar::ArTileDesc* __restrict__ desc, u
     }
     __shared__ uint32_t ar_ok;
     for (uint32_t t = wg; t < tiles; t += nwg) {
-        if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
+        if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t, status) ? 1u : 0u;
         __syncthreads();
         if (!ar_ok) {
             if (tid == 0u && status) atomicOr(status, 2u);

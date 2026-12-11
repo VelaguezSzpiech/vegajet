@@ -5006,7 +5006,20 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         std::fprintf(stderr, "\n");
     }
     if (io.status) {
-        if (why) *why = "kernel status " + std::to_string(io.status) + (io.status & 2 ? " (AllReduce timeout)" : " (bad descriptor)");
+        if (why) {
+            *why = "kernel status " + std::to_string(io.status) + (io.status & 2 ? " (AllReduce timeout)" : " (bad descriptor)");
+            // first timed-out wait per rank (ops/kernels/vj_vm_ar.hpp ar_note_timeout): site, tag, expected, observed.
+            // site 0 = no wait timed out on that rank; "observed" is meaningful only where the site recorded it.
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                IoBlock rio{};
+                if (t ? !be_->download(r.ranks[t], &rio, r.st[t].io, sizeof rio, nullptr) : (rio = io, false)) continue;
+                char buf[160];
+                std::snprintf(buf, sizeof buf, "; rank %zu status %u first wait site %u tag %u expected 0x%04x observed 0x%08x",
+                              t, rio.status, rio.reserved[10] >> 24, (rio.reserved[10] >> 16) & 0xffu,
+                              rio.reserved[10] & 0xffffu, rio.reserved[11]);
+                *why += buf;
+            }
+        }
         return false;
     }
     static const bool topk_dump = std::getenv("VJ_TOPK_DUMP") != nullptr;  // diagnostics: rank 0's top-5 logits per step

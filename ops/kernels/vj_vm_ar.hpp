@@ -116,6 +116,35 @@ VJ_AR_HD bool ar_spin_abort(const uint32_t* status, uint32_t spin) {
     return false;
 #endif
 }
+// Timeout forensics in the IO block: the first wait of a rank to time out records where and on what, in status[11]
+// (site << 24 | tag << 16 | expected & 0xffff) and status[12] (the flag value it last read, where recorded); the host
+// prints both when the step fails. Those words are IoBlock::reserved[10..11] (MTP draft id, sharded-head max logit),
+// which the host reads only after a step whose status is 0 -- and a recorded timeout always sets status bit 1.
+enum ArWaitSite : uint32_t { kSiteBarGlc = 1, kSiteTileFlag = 2, kSiteTileFlagPar = 3, kSiteStraightLocal = 4,
+                             kSiteStraightPeer = 5, kSiteHeadPeer = 6, kSiteVmArgmax = 7, kSiteGridBarrier = 8,
+                             kSiteArTile = 9 };
+#if defined(__HIP_DEVICE_COMPILE__)
+__device__ __forceinline__ void ar_note_timeout(uint32_t* status, uint32_t site, uint32_t tag,
+                                                                 uint32_t expected, uint32_t observed) {
+    if (!status) return;
+    if (atomicCAS(status + 11, 0u, (site << 24) | ((tag & 0xffu) << 16) | (expected & 0xffffu)) == 0u)
+        atomicExch(status + 12, observed);
+    atomicOr(status, 2u);
+}
+// The same record without the observed flag (status[12] stays 0): for wait sites inlined into many copies.
+__device__ __forceinline__ void ar_note_site(uint32_t* status, uint32_t site, uint32_t tag, uint32_t expected) {
+    if (!status) return;
+    atomicCAS(status + 11, 0u, (site << 24) | ((tag & 0xffu) << 16) | (expected & 0xffffu));
+    atomicOr(status, 2u);
+}
+#else
+inline void ar_note_timeout(uint32_t* status, uint32_t, uint32_t, uint32_t, uint32_t) {
+    if (status) *status |= 2u;
+}
+inline void ar_note_site(uint32_t* status, uint32_t, uint32_t, uint32_t) {
+    if (status) *status |= 2u;
+}
+#endif
 VJ_AR_HD void ar_fence_system() {
 #if defined(__HIP_DEVICE_COMPILE__)
     asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
@@ -210,7 +239,9 @@ VJ_AR_HD void ar_post_flags(const ArTileDesc& d, uint32_t t) {
 }
 // Leader only: bounded wait for every card's flag of tile t. false = timed out (a peer never arrived).
 // Uses s_memrealtime() (2.0 s at 100 MHz) on gfx906 so timeouts are clock-rate independent.
-VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
+// status (optional): the rank's IO status word -- a prior timeout aborts the wait (ar_spin_abort) and a timeout
+// here records its forensics (ar_note_timeout).
+VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t, uint32_t* status = nullptr) {
     if (d.epoch == 0u || ar_tiles(d) > 64u) return false;
     for (uint32_t c = 0; c < d.n; ++c) {
         const uint32_t* f = reinterpret_cast<const uint32_t*>(d.flag) +
@@ -218,8 +249,11 @@ VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t) {
 #if defined(__HIP_DEVICE_COMPILE__)
         constexpr uint64_t kTimeoutTicks = 200000000ULL;
         const uint64_t t0 = ar_clock();
-        while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
-            if ((ar_clock() - t0) >= kTimeoutTicks) return false;
+        for (uint32_t spin = 0u; static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0; ++spin) {
+            if ((ar_clock() - t0) >= kTimeoutTicks || ar_spin_abort(status, spin)) {
+                ar_note_site(status, kSiteArTile, (c << 6) | (t & 63u), d.epoch);  // inlined in many kernels: no reload
+                return false;
+            }
             ar_pause();
         }
 #else

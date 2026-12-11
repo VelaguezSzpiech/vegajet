@@ -1218,7 +1218,7 @@ __device__ __attribute__((noinline)) uint32_t ar_tile_hcpost_ss_verify_m(
             if (tid == 0u) vegajet::vmar::ar_post_flags(d, t);
         }
         for (uint32_t t = wg; t < tiles; t += nwg) {
-            if (tid == 0u) s_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
+            if (tid == 0u) s_ok = vegajet::vmar::ar_wait_tile(d, t, status) ? 1u : 0u;
             __syncthreads();
             if (!s_ok) { if (tid == 0u && status) atomicOr(status, 2u); return 0u; }
             vegajet::vmar::ar_reduce_tile(d, t, tid, kThreads);

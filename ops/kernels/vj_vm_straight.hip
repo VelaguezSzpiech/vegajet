@@ -174,7 +174,7 @@ static __device__ __attribute__((noinline)) void bar_glc_leaf(uint64_t bar_base,
                 if (vegajet::vmar::ar_clock() - t0 >= kSpinTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) break;
                 __builtin_amdgcn_s_sleep(1);
             }
-            if (!done && status) atomicOr(status, 2u);
+            if (!done) vegajet::vmar::ar_note_timeout(status, vegajet::vmar::kSiteBarGlc, slot, sense, ld_u32_glc(&bar[16]));
         }
     }
     __syncthreads();
@@ -219,7 +219,7 @@ __device__ __forceinline__ bool tile_flag_wait(GPtr<const uint32_t> flag_ptr, ui
         }
         if (!done) {
             s_to = 1u;
-            if (status) atomicOr(status, 2u);
+            if (status) atomicOr(status, 2u);  // intra-GPU flag: bounded + sticky, no forensics (.text budget)
         }
     }
     __syncthreads();
@@ -242,7 +242,7 @@ __device__ __forceinline__ void tile_flag_wait_par(uint64_t bar_base, uint32_t i
         #pragma nounroll
         for (uint32_t spin = 0u; static_cast<int32_t>(ld_u32_glc(fp) - expected_tag) < 0; ++spin) {
             if (vegajet::vmar::ar_clock() - t0 >= kSpinTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) {
-                if (status) atomicOr(status, 2u);
+                vegajet::vmar::ar_note_site(status, vegajet::vmar::kSiteTileFlagPar, idx, expected_tag);
                 break;
             }
             __builtin_amdgcn_s_sleep(1);
@@ -666,14 +666,20 @@ static __device__ __forceinline__ bool ar_tile_hcpost_ss_leaf(
             const uint64_t t0 = vegajet::vmar::ar_clock();
             uint32_t ok = 1u;
             for (uint32_t spin = 0u; static_cast<int32_t>(ld_u32_glc(arr_p + 1u) - d.epoch) < 0; ++spin) {
-                if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) { ok = 0u; break; }
+                if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) {
+                    vegajet::vmar::ar_note_site(status, vegajet::vmar::kSiteStraightLocal, d.me, d.epoch);
+                    ok = 0u; break;
+                }
                 __builtin_amdgcn_s_sleep(1);
             }
             for (uint32_t c = 0u; c < d.n && ok; ++c) {
                 if (c == d.me) continue;
                 GPtr<const uint32_t> fp = as_gptr<const uint32_t>(d.flag) + static_cast<uint64_t>(c) * vegajet::vmar::kPeerFlagU32Stride;
                 for (uint32_t spin = 0u; static_cast<int32_t>(ld_u32_glc(fp) - d.epoch) < 0; ++spin) {
-                    if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) { ok = 0u; break; }
+                    if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) {
+                        vegajet::vmar::ar_note_site(status, vegajet::vmar::kSiteStraightPeer, c, d.epoch);
+                        ok = 0u; break;
+                    }
                     __builtin_amdgcn_s_sleep(1);
                 }
             }
@@ -769,7 +775,7 @@ static __device__ __forceinline__ bool ar_tile_hcpost_ss_leaf(
     }
     GPtr<float> hc = as_gptr<float>(hc_va);
     for (uint32_t t = wg; t < tiles; t += nwg) {
-        if (tid == 0u) s_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
+        if (tid == 0u) s_ok = vegajet::vmar::ar_wait_tile(d, t, status) ? 1u : 0u;
         __syncthreads();
         if (!s_ok) { if (tid == 0u && status) atomicOr(status, 2u); return false; }
         asm volatile("buffer_wbinvl1" ::: "memory");
@@ -835,7 +841,7 @@ __device__ __forceinline__ bool ar_tile_straight_sync(uint64_t ar_va, uint32_t e
         }
         __shared__ uint32_t ar_ok;
         for (uint32_t t = wg; t < tiles; t += nwg) {
-            if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t) ? 1u : 0u;
+            if (tid == 0u) ar_ok = vegajet::vmar::ar_wait_tile(d, t, status) ? 1u : 0u;
             __syncthreads();
             if (!ar_ok) { if (tid == 0u && status) atomicOr(status, 2u); return false; }
             asm volatile("buffer_wbinvl1" ::: "memory");
@@ -2178,7 +2184,10 @@ void vj_vm_head_straight(const HeadStraightDesc* __restrict__ d, uint32_t /*pos_
                 for (uint32_t c = 0u; c < d->tp_n && ok; ++c) {
                     const uint32_t* f = reinterpret_cast<const uint32_t*>(d->peer_flag[d->me]) + c;
                     for (uint32_t spin = 0u; static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - ep) < 0; ++spin) {
-                        if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) { ok = false; break; }
+                        if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) {
+                            vegajet::vmar::ar_note_site(status, vegajet::vmar::kSiteHeadPeer, c, ep);
+                            ok = false; break;
+                        }
                         vegajet::vmar::ar_pause();
                     }
                 }

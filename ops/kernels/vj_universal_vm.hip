@@ -1016,7 +1016,7 @@ __device__ __attribute__((noinline)) void ar_tiles_op(const VjVmOpDesc& op,uint3
     }
     __shared__ uint32_t ar_ok;
     for(uint32_t t=wg;t<tiles;t+=nwg){
-        if(tid==0u)ar_ok=vegajet::vmar::ar_wait_tile(d,t)?1u:0u;
+        if(tid==0u)ar_ok=vegajet::vmar::ar_wait_tile(d,t,status)?1u:0u;
         __syncthreads();
         if(!ar_ok){if(tid==0u&&status)atomicOr(status,2u);return;}
         vegajet::vmar::ar_reduce_tile(d,t,tid,kThreads);
@@ -1088,7 +1088,7 @@ __device__ __attribute__((noinline)) void reduce_argmax_op(const VjVmOpDesc& op,
             for (uint32_t spin = 0u; static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0; ++spin) {
                 if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks ||
                     vegajet::vmar::ar_spin_abort(status, spin)) {
-                    if (status) atomicOr(status, 2u);
+                    vegajet::vmar::ar_note_timeout(status, vegajet::vmar::kSiteVmArgmax, c, d.epoch, __atomic_load_n(f, __ATOMIC_ACQUIRE));
                     return;
                 }
                 __builtin_amdgcn_s_sleep(1);
@@ -1128,7 +1128,8 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
                 if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks ||
                     vegajet::vmar::ar_spin_abort(status, spin)) {
                     timed_out = 1u;
-                    if (status) atomicOr(status, kStatusBarrierTimeout);
+                    vegajet::vmar::ar_note_timeout(status, vegajet::vmar::kSiteGridBarrier, 0u, sense,
+                                                   __atomic_load_n(&bar[16], __ATOMIC_ACQUIRE));
                     break;
                 }
                 __builtin_amdgcn_s_sleep(1);
