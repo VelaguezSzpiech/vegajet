@@ -1,3 +1,4 @@
+import os
 import csv
 import json
 import sqlite3
@@ -7,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -98,7 +100,8 @@ class DiscoveryTests(unittest.TestCase):
             self.assertIn('first', card)
             self.assertIn('stop now', card)
             self.assertIn('"$VJ_HY4_MODEL"', card)
-            with self.assertRaises(ValueError):
+            with patch.dict(os.environ, {}), self.assertRaises(ValueError):  # Tier 3 gates export the model var
+                os.environ.pop('VJ_HY4_MODEL', None)
                 judge_command(task)
             self.assertTrue(2048 <= len(card.encode()) <= 4096)
             result = subprocess.run([sys.executable, str(ROOT / 'tools/vj_opt_store.py'), '--state-dir', str(state),
