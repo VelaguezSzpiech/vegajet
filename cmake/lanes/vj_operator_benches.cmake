@@ -17,5 +17,7 @@ if(NOT VEGAJET_CPU_ONLY)
     vj_operator_bench(hc_epilogue hsaco_vj_universal_vm hsaco_vj_ornith_ar)
     vj_operator_bench(ar_bar0 hsaco_vj_universal_vm)
     vj_operator_bench(moe_iq hsaco_vj_vm_moe_iq)
+    vj_operator_bench(latent_attn hsaco_vj_universal_vm)
     target_compile_options(bench_op_moe_iq PRIVATE -ffp-contract=off)  # the host oracle replays exact fmaf/add order
+    target_compile_options(bench_op_latent_attn PRIVATE -ffp-contract=off)
 endif()

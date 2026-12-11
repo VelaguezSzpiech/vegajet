@@ -1,11 +1,11 @@
 {
   "id": "07_mlarc_latent_absorption_and_minimax_heads",
-  "objective": "Avoid materializing expanded MLA K state; shard query heads by minimax time while keeping compact DSA indexers replicated.",
-  "metric": "ms/emitted token",
-  "ceiling": 5,
+  "objective": "Cut LatentAttention's per-token barrier latency bit-identically: reduce several tokens' scores per barrier.",
+  "metric": "ms/token in LatentAttention (X-Ray ATTN_MIXER m1.op.Other.LatentAttention)",
+  "ceiling": 6,
   "allowed_files": [
-    "core/vm_lower_hy4.cpp",
-    "core/vm_split_policy.cpp"
+    "ops/kernels/vj_universal_vm.hip",
+    "tests/bench_op_latent_attn.cpp"
   ],
   "tier": 3,
   "stall_tags": [
@@ -15,9 +15,9 @@
   ],
   "layout": [
     "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
-    "Contract (q_t W_UQ) W_UK sequentially in latent space; keep the RoPE terms separate.",
-    "Choose integer rank head counts minimizing max_i(work_i / measured_BW_i); preserve whole dependency groups.",
-    "Replicate compact DSA indexer metadata/state and use global head offsets for uneven shards."
+    "1 WG per head walks tokens with 2 block barriers and a dependent load each: latency-bound, not HBM-bound.",
+    "Keep each token's per-thread fmaf order, wave_sum, 4-wave sum and online-softmax order exactly.",
+    "Accumulators may live in registers (rank <= 512 = 2 per thread); keep vj_vm_mla_block under 24576 B, 64 VGPRs."
   ],
   "stop": [
     "Rank head ranges must be contiguous, complete, nonoverlapping and correct for uneven bandwidth.",
@@ -35,6 +35,7 @@
     "tp": 3,
     "tokens": 48,
     "rig_timeout": 600,
-    "test_regex": "^(test_vm_split_policy|test_vm_flags_hy4|test_vm_interp_hy4|test_offline_ref_hy4_tp3|test_interp_hy4_tiny)$"
+    "test_regex": "^(test_vm_split_policy|test_vm_flags_hy4|test_vm_interp_hy4|test_offline_ref_hy4_tp3|test_interp_hy4_tiny)$",
+    "op": "latent_attn"
   }
 }

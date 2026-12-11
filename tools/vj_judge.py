@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 XFAIL = 'tools/vj_baseline_xfail.txt'
 GATE_MANIFEST = 'ops/kernels/hsaco_gates.txt'
 PASS, BUILD_ISA_FAIL, PARITY_FAIL, NO_SPEEDUP, ENV_BLOCKER = range(5)
-GPU_OPERATORS = frozenset({'gemv', 'router_topk', 'hc_epilogue', 'ar_bar0', 'moe_iq'})
+GPU_OPERATORS = frozenset({'gemv', 'router_topk', 'hc_epilogue', 'ar_bar0', 'moe_iq', 'latent_attn'})
 DEADLINE: ContextVar[float | None] = ContextVar('judge_deadline', default=None)
 
 
