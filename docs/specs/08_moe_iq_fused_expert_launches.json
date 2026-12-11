@@ -36,7 +36,7 @@
     "model_id": "hy4-flash-raw",
     "prompt": "Explain how a checksum detects a corrupted file.",
     "tp": 3,
-    "tokens": 129,
+    "tokens": 48,
     "rig_timeout": 600,
     "test_regex": "^(test_vm_interp_iq|test_vm_layer_program|test_hy4_ops|test_interp_hy4_tiny|test_vm_flags_hy4|test_vm_interp_hy4)$",
     "op": "moe_iq"

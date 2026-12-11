@@ -34,7 +34,7 @@
     "op": "router_topk",
     "prompt": "Explain how a checksum detects a corrupted file.",
     "tp": 3,
-    "tokens": 129,
+    "tokens": 48,
     "rig_timeout": 600,
     "test_regex": "^(test_vm_router_f32|test_router_s240|router_recipes_cpu|test_moe_route_group|test_interp_hy4_tiny)$"
   }

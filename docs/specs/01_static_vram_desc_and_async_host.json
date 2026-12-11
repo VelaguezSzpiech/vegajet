@@ -33,7 +33,7 @@
     "model_id": "hy4-flash-raw",
     "prompt": "Explain how a checksum detects a corrupted file.",
     "tp": 3,
-    "tokens": 129,
+    "tokens": 48,
     "rig_timeout": 600,
     "test_regex": "^(test_vram_planner|test_vram_headroom|test_vm_aql|test_async_table_prefetch|test_vm_flags_hy4|test_vm_interp_hy4|test_interp_hy4_tiny)$"
   },

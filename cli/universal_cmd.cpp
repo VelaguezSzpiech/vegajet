@@ -82,6 +82,8 @@ void print_run_usage(std::FILE* f) {
                  "  --sweep N          N runs of the prompt in one process (weights loaded once, sequence state\n"
                  "                     re-zeroed per run); per-run stage times and token identity vs run 0\n"
                  "  --sweep-token-ids  emit exact IDs from each timed single-stream sweep sample\n"
+                 "  --sweep-cooldown-ms MS  idle MS between sweep runs (0..60000), outside every timer: bounded load\n"
+                 "                     bursts instead of one continuous soak\n"
                  "  --attach-only      bind, upload and allocate state, then exit without dispatching a token\n"
                  "  --raw              tokenize the prompt as given (no chat template), for completion-style parity\n"
                  "  --strict-f32       disable fast DP4A/DOT8 kernel & tier promotion (bit-exact float debug path)\n"
@@ -167,7 +169,7 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 // ---- run ----------------------------------------------------------------------------------------------------
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco, draft_path;
-    uint32_t tp = 1, dp = 1, batch = 1, ctx = 0, n_predict = 16, sweep = 0;
+    uint32_t tp = 1, dp = 1, batch = 1, ctx = 0, n_predict = 16, sweep = 0, sweep_cooldown_ms = 0;
     bool attach_only = false, raw = false, strict_f32 = false, sweep_token_ids = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -229,6 +231,13 @@ int run_universal_run(const std::vector<std::string>& args) {
             sweep = static_cast<uint32_t>(n);
         } else if (a == "--sweep-token-ids") {
             sweep_token_ids = true;
+        } else if (a == "--sweep-cooldown-ms") {
+            v = next();
+            if (!parse_uint(v, 0, 60000, n)) {
+                std::fprintf(stderr, "[vegajet] run --universal: --sweep-cooldown-ms takes 0..60000\n");
+                return 2;
+            }
+            sweep_cooldown_ms = static_cast<uint32_t>(n);
         } else if (a == "--raw") {  // the prompt verbatim, no chat template
             raw = true;
         } else if (a == "--strict-f32") {  // opt-in strict bit-exact float path (disables fast DOT8/DP4A)
@@ -307,6 +316,8 @@ int run_universal_run(const std::vector<std::string>& args) {
         std::vector<std::string> first_pieces;
         uint32_t same = 0;
         for (uint32_t run = 0; run < sweep; ++run) {
+            if (run && sweep_cooldown_ms)  // idle between bursts; before t0, so no timer includes it
+                std::this_thread::sleep_for(std::chrono::milliseconds(sweep_cooldown_ms));
             std::string text;
             std::vector<std::string> pieces;   // one entry per sink call, so a divergence can name its position
             std::vector<int32_t> ids;

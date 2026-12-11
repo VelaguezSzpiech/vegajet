@@ -187,6 +187,38 @@ class JudgeTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn('leader exited, group still alive', prefix.with_suffix('.stop').read_text())
 
+    def test_timed_rig_runs_bounded_bursts_with_idle_gaps(self):
+        import vj_judge_rig
+        calls = []
+
+        class Healthy:
+            cards = [0, 1, 2]
+
+            def check(self):
+                pass
+
+        def fake_monitored(cmd, env, prefix, health, deadline):
+            calls.append(cmd)
+            n = int(cmd[cmd.index('--sweep') + 1])
+            rows = []
+            for run in range(n):
+                rows.append(f'[vegajet] sweep run {run}: 9 prompt + 3 generated, wall 300.0 ms (prefill 10.0, decode 270.0, '
+                            f'90.00 ms/token, 11.1 tok/s, spec=0/0 mean_accept=0.00), tokens == run 0')
+                rows.append(f'[vegajet] sweep token IDs {run}: 5 6 7')
+            return 0, '\n'.join(rows) + '\n'
+
+        spec = dict(tp=3, timeout=600, timed=True, model='m', prompt='p', tokens=48,
+                    arms=[dict(name='base', bin='b', hsaco='h'), dict(name='candidate', bin='c', hsaco='h2')])
+        with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.Health', return_value=Healthy()), \
+                patch('vj_judge_rig.monitored', side_effect=fake_monitored), patch('vj_judge_rig.ARM_COOLDOWN_S', 0):
+            ms = vj_judge_rig.run_window(spec, Path(tmp))
+        self.assertEqual(ms, [90.0, 90.0])
+        for cmd in calls:
+            self.assertEqual(cmd[cmd.index('-n') + 1], '48')
+            self.assertEqual(cmd[cmd.index('--sweep') + 1], str(vj_judge_rig.SWEEP_RUNS))
+            self.assertEqual(cmd[cmd.index('--sweep-cooldown-ms') + 1], '10000')
+        self.assertLessEqual(vj_judge_rig.SWEEP_RUNS, 4)
+
     def test_rig_reports_the_dispatches_in_flight_per_rank(self):
         from vj_judge_rig import unfinished_batches
         with tempfile.TemporaryDirectory() as tmp:

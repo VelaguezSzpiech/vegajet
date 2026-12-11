@@ -198,6 +198,14 @@ def parity_tokens(stderr, samples, count, failure):
     return ids[0]
 
 
+# Timed arms run short bursts with idle gaps instead of one continuous soak: a long uninterrupted decode at full power
+# pushes a marginal card into a sustained-load clock collapse (2026-12-11: 4 x 129 tokens, ~48 s at full load, pinned
+# card 48 at 923 / 350 MHz and the host guard killed the run). Spec judge.tokens sets the burst length.
+SWEEP_RUNS = 3              # run 0 warms, runs 1..2 are timed (median)
+SWEEP_COOLDOWN_MS = 10000   # idle between runs inside one process (outside every timer)
+ARM_COOLDOWN_S = 20         # idle between arms (and before the first timed arm's load)
+
+
 def run_window(spec, output):
     health = Health()
     require(spec['tp'] <= len(health.cards), 'insufficient verified GPU ranks')
@@ -210,14 +218,15 @@ def run_window(spec, output):
     reference = None
     for idx, arm in enumerate(spec['arms']):
         if idx and spec['timed']:
-            for _ in range(20):
+            for _ in range(ARM_COOLDOWN_S):
                 require(time.monotonic() < deadline, 'rig window timed out during cooldown')
                 health.check()
                 time.sleep(1)
         cmd = [arm['bin'], 'run', '--universal', '--raw', '--model', spec['model'], '--tp', str(spec['tp']),
                '--prompt', spec['prompt'], '-n', str(spec['tokens']), '--hsaco-dir', arm['hsaco']]
-        samples = 4 if spec['timed'] else 1
-        rc, stderr = monitored(cmd + ['--sweep', str(samples), '--sweep-token-ids'], env,
+        samples = SWEEP_RUNS if spec['timed'] else 1
+        burst = ['--sweep-cooldown-ms', str(SWEEP_COOLDOWN_MS)] if samples > 1 else []
+        rc, stderr = monitored(cmd + ['--sweep', str(samples), '--sweep-token-ids', *burst], env,
                                output / f'{idx}-sweep', health, deadline)
         status = PARITY_FAIL if arm['name'] == 'candidate' else ENV_BLOCKER
         require(rc == 0, f'{arm["name"]} production sweep exited {rc}; see run logs', status)
@@ -307,6 +316,8 @@ def evaluate(ctx, timed=True):
                                env=clean_env(), capture_output=True, text=True)
         require(help_out.returncode == 0 and '--sweep-token-ids' in help_out.stdout,
                 f'{name} binary lacks exact timed token IDs; build from the revision with the sweep reporting support')
+        require(not timed or '--sweep-cooldown-ms' in help_out.stdout,
+                f'{name} binary lacks --sweep-cooldown-ms; build both arms from a revision with bounded sweep bursts')
         arms.append(dict(name=name, bin=str(binary), hsaco=str(hsaco)))
     if timed:
         arms.append(dict(arms[0], name='base-after'))

@@ -36,7 +36,7 @@
     "op": "ar_bar0",
     "prompt": "Explain how a checksum detects a corrupted file.",
     "tp": 3,
-    "tokens": 129,
+    "tokens": 48,
     "rig_timeout": 600,
     "test_regex": "^(test_ar_fused|test_ar_tp3_alltoall|test_hy4_ops|test_moe_route_group|test_interp_hy4_tiny)$"
   }
