@@ -385,12 +385,10 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                     rep = c;
             if (rep >= 0) best = rep;
         }
-        // Type-driven expert tier promotion (100% model-agnostic):
-        // - Strict mode (VEGAJET_FAST_DOT8=0 / --strict-f32): IQ experts stay bit-exact VJ_IQ_PACKED.
-        // - Fast DOT8 mode (default in CLI, VEGAJET_FAST_DOT8=1):
-        //     * Any IQ-typed routed experts (IQ2_*, IQ3_*) promote at load time to VJ_Q4_DOT8 (4.5 bpw, native
-        //       v_dot8_i32_i4 fused in vj_vm_ffn_block, 2L+1 dispatches) whenever it fits inside the VRAM budget;
-        //       otherwise fall back to zero-LUT VJ_Q2_DOT8 (if forced) or VJ_IQ_PACKED.
+        // Type-driven expert tier promotion (100% model-agnostic, keyed on the disk type only):
+        // - IQ-typed routed experts (non-uniform grid) keep the lossless VJ_IQ_PACKED whenever it fits, in strict
+        //   and fast DOT8 mode alike; a uniform requant (VJ_Q4 / Q3 / Q2_DOT8) is taken only when VJ_IQ_PACKED does
+        //   not fit, or on the explicit opt-in VEGAJET_FORCE_Q2_DOT8=1.
         //     * Any non-IQ sub-6.5-bpw K-quant experts (Q4_K/Q5_K/Q6_K) promote to VJ_Q4_DOT8 (~1.9x less VRAM & HBM2).
         const bool force_q2 = std::getenv("VEGAJET_FORCE_Q2_DOT8") != nullptr &&
                               std::string(std::getenv("VEGAJET_FORCE_Q2_DOT8")) == "1";
@@ -402,10 +400,10 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (force_q2 && iq_expert && avail[kQ2] && fits_arena(cand_bytes[kQ2])) {
             best = kQ2;
         } else if (fast_dot8 && iq_expert) {
-            if (avail[kQ4] && !cand_lossy[kQ4] && fits_arena(cand_bytes[kQ4])) best = kQ4;
+            if (avail[kIq] && fits(cand_bytes[kIq])) best = kIq;
+            else if (avail[kQ4] && !cand_lossy[kQ4] && fits_arena(cand_bytes[kQ4])) best = kQ4;
             else if (avail[kQ2] && !cand_lossy[kQ2] && fits_arena(cand_bytes[kQ2])) best = kQ2;
             else if (avail[kQ3] && !cand_lossy[kQ3] && fits_arena(cand_bytes[kQ3])) best = kQ3;
-            else if (avail[kIq] && fits(cand_bytes[kIq])) best = kIq;
             else if (policy.allow_lossy_requant && avail[kQ4] && fits_arena(cand_bytes[kQ4])) best = kQ4;
             else if (policy.allow_lossy_requant && avail[kQ3] && fits_arena(cand_bytes[kQ3])) best = kQ3;
             else if (policy.allow_lossy_requant && avail[kQ2] && fits_arena(cand_bytes[kQ2])) best = kQ2;

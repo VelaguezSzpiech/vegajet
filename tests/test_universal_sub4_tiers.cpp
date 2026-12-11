@@ -6,7 +6,9 @@
 // and every budget is DERIVED from tensor_bytes() so each case lands exactly on the boundary it names.
 #include "ops/universal_support.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -317,8 +319,31 @@ void test_native_two_bit_tier() {
     }
 }
 
+// Lossless first in fast DOT8 mode too: IQ-typed experts keep VJ_IQ_PACKED whenever it fits; the uniform sub4
+// requant is an explicit opt-in (VEGAJET_FORCE_Q2_DOT8=1).
+void test_fast_dot8_keeps_iq_packed() {
+    constexpr uint32_t kIQ2_XXS = 16;
+    const auto ts = moe_tensors(kIQ2_XXS);
+    const Footprint f = footprint(ts);
+    const uint64_t roomy = (f.dense + std::max(f.iq, f.q2)) * 2;
+    ::setenv("VEGAJET_FAST_DOT8", "1", 1);
+    ::unsetenv("VEGAJET_FORCE_Q2_DOT8");
+    FormatDecision d;
+    Refusal r;
+    bool ok = vegajet::universal::choose_formats(moe_model(), ts, roomy, 1.0, FormatPolicy{}, &d, &r);
+    check(ok && d.expert == NativeFormat::VJ_IQ_PACKED, "fast DOT8: IQ2_XXS experts keep VJ_IQ_PACKED when it fits",
+          ok ? d.expert_note : r.describe());
+    ::setenv("VEGAJET_FORCE_Q2_DOT8", "1", 1);
+    ok = vegajet::universal::choose_formats(moe_model(), ts, roomy, 1.0, FormatPolicy{}, &d, &r);
+    check(ok && d.expert == NativeFormat::VJ_Q2_DOT8, "VEGAJET_FORCE_Q2_DOT8=1 opts in to the lossy sub4 tier",
+          ok ? d.expert_note : r.describe());
+    ::unsetenv("VEGAJET_FORCE_Q2_DOT8");
+    ::unsetenv("VEGAJET_FAST_DOT8");
+}
+
 int main() {
     test_native_two_bit_tier();
+    test_fast_dot8_keeps_iq_packed();
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     test_footprints_order();
     test_chain();
