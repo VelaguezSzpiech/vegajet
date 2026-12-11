@@ -1014,10 +1014,6 @@ struct OpenAiServer::Impl {
                 fail(405, "method not allowed", "Allow: POST\r\n");
                 return;
             }
-            if (req.body.size() > opt.max_chat_body_bytes) {
-                fail(413, "request body exceeds the generation endpoint limit");
-                return;
-            }
             json::Value root;
             json::Parser parser(req.body, 64, opt.max_json_nodes);
             try {
@@ -1214,10 +1210,9 @@ struct OpenAiServer::Impl {
     }
 
     static bool peer_alive(int fd) {
-        // RDHUP only means the peer finished sending; it can still read our response.
-        pollfd p{fd, 0, 0};
+        pollfd p{fd, POLLRDHUP, 0};
         if (::poll(&p, 1, 0) < 0) return true;
-        return (p.revents & (POLLHUP | POLLERR | POLLNVAL)) == 0;
+        return (p.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) == 0;
     }
 
     void run_job(Job& job, bool& released) {
