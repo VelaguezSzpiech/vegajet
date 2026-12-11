@@ -18,6 +18,37 @@ enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,Fla
                      KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42,
                      // Phase C distributed 8-byte (max_val, global_vocab_idx) argmax
                      ReduceArgmax=43 };
+// VJ_VM_OP_PROFILE bucket of an opcode (IoBlock::reserved[0..9]): 0 GridBar, 1 GemvQ8, 2 GemvQ4, 3 GemvSub4/IQ,
+// 4 RouterTopK, 5 ActMul, 6 MoeComb, 7 ArTile, 8 Norm/HC/Q, 9 Other. Shared by the kernels and the host profiler.
+// A nonzero focus opcode (cache_policy bits 8..13, profile mode only) is timed alone in bucket 9; the rest of
+// "Other" then folds into bucket 5, so one run attributes Other opcode by opcode across steps.
+constexpr uint32_t kProfFocusShift = 8u, kProfFocusMask = 0x3fu;
+constexpr uint32_t prof_bucket_of(uint32_t opc) {
+    return opc == GridBarrier ? 0u
+         : opc == GemvQ8Dp4a ? 1u
+         : (opc == GemvQ4Dot8 || opc == GemvQ4A8) ? 2u
+         : (opc == GemvQ2Dot8 || opc == GemvQ3Dot8 || opc == GemvIqPacked) ? 3u
+         : opc == MoeRouterTopK ? 4u
+         : (opc == ActMulQ8 || opc == ActMulF32) ? 5u
+         : opc == MoeExpertCombine ? 6u
+         : opc == ArTile ? 7u
+         : (opc == HcNorm || opc == HcActScale || opc == HcReduce || opc == HcPost || opc == RmsF32 ||
+            opc == QuantizeF32 || opc == ArResRmsQ8) ? 8u
+         : 9u;
+}
+constexpr uint32_t prof_bucket_focus(uint32_t opc, uint32_t focus) {
+    return (focus != 0u && opc == focus) ? 9u
+         : (focus != 0u && prof_bucket_of(opc) == 9u) ? 5u
+         : prof_bucket_of(opc);
+}
+static_assert(ReduceArgmax <= kProfFocusMask, "profile focus field holds every opcode");
+// prof_bucket_of for every 6-bit opcode, as a table: kernels read one byte instead of a compare chain.
+struct ProfBucketLut { uint8_t b[kProfFocusMask + 1u]; };
+constexpr ProfBucketLut make_prof_bucket_lut() {
+    ProfBucketLut l{};
+    for (uint32_t i = 0; i <= kProfFocusMask; ++i) l.b[i] = static_cast<uint8_t>(prof_bucket_of(i));
+    return l;
+}
 enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheBypass=1u<<3,GeGluActivation=1u<<4,F32KvInput=1u<<5,SkipRms=1u<<6,F16LatentCache=1u<<7,
                  HcFlat=1u<<8,HcIndependent=1u<<9,SiluGate=1u<<10,GateOnly=1u<<11,F16Weights=1u<<12,
                  SigmoidRouter=1u<<13,RouterNorm=1u<<14,

@@ -296,5 +296,23 @@ class JudgeTest(unittest.TestCase):
             parse_sweep('\n'.join(rows).replace('spec=0/0', 'spec=0/1'), 3)
 
 
+    def test_review_ignores_residue_that_predates_it(self):
+        from types import SimpleNamespace
+        import vj_judge  # pyright: ignore[reportMissingImports]
+        with tempfile.TemporaryDirectory() as tmp:
+            task = Path(tmp) / 'TASK.md'
+            task.write_text('card')
+            args = SimpleNamespace(review_cmd='true', review_task=task, task_id='t', worker_id='w')
+            ctx = SimpleNamespace(args=args, root=Path(tmp), fields={'parent_sha': 'p'})
+            done = SimpleNamespace(returncode=0, stdout=b'diff')
+            for after, ok in ((['!! state/'], True), (['!! state/', '?? stray.txt'], False)):
+                with patch('vj_judge.git', return_value='c'), patch('vj_judge.run_process', return_value=done), \
+                        patch('vj_judge.worktree_residue', side_effect=[['!! state/'], after]):
+                    if ok:
+                        vj_judge.review(ctx)
+                    else:
+                        with self.assertRaises(vj_judge.Reject):
+                            vj_judge.review(ctx)
+
 if __name__ == '__main__':
     unittest.main()

@@ -311,6 +311,8 @@ struct RankState {
     } mtp;
 };
 
+// X-Ray profiling cycle slot that runs one step a launch at a time (not an opcode: above kProfFocusMask).
+constexpr uint32_t kXraySyncSlot = 0xffffffffu;
 constexpr uint32_t kKernargBytes = 32;  // program u64, num_ops u32, cache_policy u32, status u64, pad
 constexpr uint64_t kBarrierSlotBytes = 128;  // grid barrier: counter line + sense line (64 B apart)
 
@@ -353,6 +355,9 @@ struct Replica {
         double m1_pre_us = 0.0, m1_gpu_us = 0.0;
         bool m1_has_op = false;
         double m1_op_ms[10] = {};
+        uint32_t m1_focus = 0;                  // opcode timed alone in bucket 9 this step (0: none)
+        bool m1_sync = false;                   // this step ran one launch at a time (per-kernel times, inflated wall)
+        std::vector<uint32_t> m1_focus_cycle;   // {0, each "Other" opcode of the programs}
         std::vector<std::tuple<std::string, uint32_t, double>> m1_kinds;
     } xray;
 };

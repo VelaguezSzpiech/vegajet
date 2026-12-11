@@ -4771,6 +4771,7 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     static const bool xray_m1 = std::getenv("VJ_XRAY_JSON") != nullptr;  // diagnostics only: no state otherwise
     if (xray_m1) {
         r.xray.m1_has_op = false;
+        r.xray.m1_sync = false;
         r.xray.m1_kinds.clear();
     }
     if (pos == 0 && !reset_sequence(r, why)) return false;
@@ -4848,6 +4849,26 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
             if (r.st[t].hc_va && !be_->upload(r.ranks[t], r.st[t].hc_va, r.emb_hc.data(), r.emb_hc.size() * 4, why)) return false;
         }
     }
+    // X-Ray op profile: time one "Other" opcode alone per step, cycling {none, each Other opcode of the program}.
+    uint32_t focus = 0u;
+    const bool focus_cycle = xray_m1 && (opt_.cache_policy & 0x80000000u);
+    if (focus_cycle) {
+        if (r.xray.m1_focus_cycle.empty()) {
+            r.xray.m1_focus_cycle.push_back(0u);
+            r.xray.m1_focus_cycle.push_back(kXraySyncSlot);  // one serialized step: per-kernel launch times
+            for (const auto& s : r.st)
+                for (const auto& d : (s.gpu_prog_host.empty() ? s.prog_host : s.gpu_prog_host))
+                    if (vm::prof_bucket_of(d.opcode) == 9u && d.opcode <= vm::kProfFocusMask &&
+                        std::find(r.xray.m1_focus_cycle.begin(), r.xray.m1_focus_cycle.end(), d.opcode) ==
+                            r.xray.m1_focus_cycle.end())
+                        r.xray.m1_focus_cycle.push_back(d.opcode);
+        }
+        focus = r.xray.m1_focus_cycle[pos % r.xray.m1_focus_cycle.size()];
+    }
+    const bool sync_step = focus == kXraySyncSlot;
+    if (sync_step) focus = 0u;
+    r.xray.m1_focus = focus;
+    r.xray.m1_sync = sync_step;
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         RankState& st = r.st[t];
         if (!be_->computes() || pos == 0 || (opt_.cache_policy & 0x80000000u)) {
@@ -4875,19 +4896,23 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                     return false;
             }
         }
-        if (st.bar && be_->computes()) {
+        if ((st.bar || focus_cycle) && be_->computes()) {
             // Alternate barrier sense (1 <-> 2) in kernarg cache_policy low 2 bits -> 0 B per-token bar zeroing upload!
-            st.bar_sense = (st.bar_sense == 1u) ? 2u : 1u;
-            const uint32_t cp_vm = (opt_.cache_policy & ~3u) | st.bar_sense;
+            if (st.bar) st.bar_sense = (st.bar_sense == 1u) ? 2u : 1u;
+            const uint32_t keep = st.bar ? ~3u : ~0u;  // without barriers the low bits keep their setup value
+            const uint32_t cp_vm = (opt_.cache_policy & keep & ~(vm::kProfFocusMask << vm::kProfFocusShift)) |
+                                   (st.bar ? st.bar_sense : 0u) | (focus << vm::kProfFocusShift);
             const uint32_t cp_st = (straight_epoch_base << 2) | st.bar_sense;
             for (size_t li = 0; li < st.launches.size(); ++li) {
-                const uint32_t cp = (li < st.launch_is_straight.size() && st.launch_is_straight[li]) ? cp_st : cp_vm;
+                const bool straight = li < st.launch_is_straight.size() && st.launch_is_straight[li];
+                if (straight && !st.bar) continue;  // focus-only rewrite: straight launches keep their setup word
+                const uint32_t cp = straight ? cp_st : cp_vm;
                 std::memcpy(st.kernarg_host.data() + li * kKernargBytes + 12, &cp, 4);
             }
         }
     }
     const auto t_gpu0 = clk::now();
-    if (std::getenv("VJ_VM_SYNC")) {  // diagnostics: one launch at a time on every rank, name the first that stalls
+    if (sync_step || std::getenv("VJ_VM_SYNC")) {  // diagnostics: one launch at a time on every rank, name the first that stalls
         std::map<std::string, std::pair<uint32_t, double>> by_k;
         for (size_t i = 0; i < r.st[0].launches.size(); ++i) {
             const auto tl0 = clk::now();
@@ -7852,10 +7877,10 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
             for (const auto& l : plan_.launches) n_iq += l.kernel == vmplan::Kernel::MoeIq;
             std::fprintf(xray_fp,
                          "{\"type\":\"m1\",\"step\":%llu,\"pos\":%u,\"wall_us\":%.1f,\"pre_us\":%.1f,\"gpu_us\":%.1f,"
-                         "\"post_us\":%.1f,\"launches\":%zu,\"moe_iq_launches\":%zu,\"op_ms\":",
+                         "\"post_us\":%.1f,\"launches\":%zu,\"moe_iq_launches\":%zu,\"focus\":%u,\"sync\":%s,\"op_ms\":",
                          static_cast<unsigned long long>(xray_step_idx++), pos - 1u, wall_us, r.xray.m1_pre_us,
                          r.xray.m1_gpu_us, std::max(0.0, wall_us - r.xray.m1_pre_us - r.xray.m1_gpu_us),
-                         plan_.launches.size(), n_iq);
+                         plan_.launches.size(), n_iq, r.xray.m1_focus, r.xray.m1_sync ? "true" : "false");
             if (r.xray.m1_has_op) {
                 for (int b = 0; b < 10; ++b)
                     std::fprintf(xray_fp, "%s\"%s\":%.3f", b ? "," : "{", kBN[b], r.xray.m1_op_ms[b]);

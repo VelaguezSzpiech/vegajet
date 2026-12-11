@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 
-from vj_opt_store import STATUSES, record
+from vj_opt_store import STATUSES, record, record_stages
 
 ROOT = Path(__file__).resolve().parents[1]
 XFAIL = 'tools/vj_baseline_xfail.txt'
@@ -582,6 +582,7 @@ def compare_arms(base_before, candidate, base_after):
 def review(ctx):
     args = ctx.args
     require(args.review_task is not None and args.review_task.is_file(), 'review task card is missing')
+    before = set(worktree_residue(ctx.root))
     candidate = git(ctx.root, 'rev-parse', 'HEAD')
     diff_result = run_process(['git', 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames',
                                ctx.fields['parent_sha'], candidate, '--'], cwd=ctx.root, capture_output=True)
@@ -600,7 +601,8 @@ def review(ctx):
             env.pop(key, None)
         proc = run_process(['/bin/sh', '-c', args.review_cmd], cwd=directory, env=env, input=diff)
     require(proc.returncode == 0, f'reviewer rejected candidate (exit {proc.returncode})', BUILD_ISA_FAIL)
-    require(git(ctx.root, 'rev-parse', 'HEAD') == candidate and not worktree_residue(ctx.root),
+    # Only what appeared or changed during the review counts: earlier build or ledger residue is not the reviewer's.
+    require(git(ctx.root, 'rev-parse', 'HEAD') == candidate and set(worktree_residue(ctx.root)) <= before,
             'reviewer changed or polluted candidate worktree', BUILD_ISA_FAIL)
 
 
@@ -617,6 +619,15 @@ class Context:
         self.fields = dict(parent_sha='', candidate_sha='', worker_id=args.worker_id,
                            model_id=args.model_id, task_id=args.task_id, tier=args.tier)
         self.changed = set()
+        self.stages = {}
+
+    def stage(self, name, fn, *args, **kwargs):
+        """Run one gate stage and accumulate its wall seconds (recorded even when the stage rejects)."""
+        t0 = time.monotonic()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            self.stages[name] = self.stages.get(name, 0.0) + time.monotonic() - t0
 
     def prepare(self):
         self.fields['candidate_sha'] = git(self.root, 'rev-parse', '--verify', 'HEAD')
@@ -674,25 +685,26 @@ def main(argv=None):
         require(args.jobs > 0, '--jobs must be positive')
         require(args.wall_deadline is None or math.isfinite(args.wall_deadline), 'invalid wall deadline')
         ctx.prepare()
+        stage = ctx.stage
         if args.promotion and (ctx.changed or args.tier == 3) and args.tier:
             require(args.tier != 1 or args.op is not None, 'Tier 1 cannot promote changes without an operator benchmark')
             native = any(Path(path).suffix in {'.cpp', '.cc', '.c', '.hpp', '.h', '.hip', '.hiph', '.cuh'}
                          for path in ctx.changed)
             if args.tier == 3 or native or gpu_operator(args):
-                tier_isa(ctx)
+                stage('build_isa_s', tier_isa, ctx)
             else:
-                run(['bash', 'tools/privacy_audit.sh'], ctx.root)
+                stage('privacy_s', run, ['bash', 'tools/privacy_audit.sh'], ctx.root)
             if args.tier in (1, 3):
-                tier_smoke(ctx, include_model=False)
+                stage('tests_s', tier_smoke, ctx, include_model=False)
         if args.tier == 3:
-            tier_op(ctx)
+            stage('tier1_s', tier_op, ctx)
             if args.review_cmd:
-                review(ctx)
-            evaluate(ctx)
+                stage('review_s', review, ctx)
+            stage('tier3_s', evaluate, ctx)
         else:
-            (tier_isa, tier_op, tier_smoke)[args.tier](ctx)
+            stage(('build_isa_s', 'tier1_s', 'tests_s')[args.tier], (tier_isa, tier_op, tier_smoke)[args.tier], ctx)
             if args.review_cmd:
-                review(ctx)
+                stage('review_s', review, ctx)
         wall_remaining()
     except Reject as exc:
         status, reason = exc.status, str(exc)
@@ -710,6 +722,12 @@ def main(argv=None):
     except (OSError, sqlite3.Error) as exc:
         print(f'ENV_BLOCKER: ledger write/export failed: {exc}', file=sys.stderr)
         return ENV_BLOCKER
+    try:
+        record_stages(under(ctx.root, args.state_dir), run_id, ctx.stages)
+    except (OSError, sqlite3.Error) as exc:
+        print(f'stage times not recorded: {exc}', file=sys.stderr)
+    if ctx.stages:
+        print('stage times: ' + ' '.join(f'{k}={v:.1f}' for k, v in ctx.stages.items()))
     print(f'{STATUSES[status]} tier={args.tier} run_id={run_id}' + (f': {reason}' if reason else ''),
           file=sys.stderr if status else sys.stdout)
     return status

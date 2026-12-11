@@ -120,36 +120,47 @@ class Xray(unittest.TestCase):
     def test_raw_m1_records_give_a_measured_amdahl_ranking(self):
         raw = trace(self.path)
         meta, _, summary = [json.loads(line) for line in raw.read_text().splitlines()]
-        op = {'GridBar': 3.5, 'GemvQ8': 10.7, 'GemvQ4': 0.0, 'GemvSub4/IQ': 0.0, 'RouterTopK': 2.3, 'ActMul': 0.2,
-              'MoeComb': 0.3, 'ArTile': 3.8, 'Norm/HC/Q': 13.0, 'Other': 14.3}
-        steps = [dict(type='m1', step=i, pos=5 + i, wall_us=86000.0 + i, pre_us=2000.0, gpu_us=82000.0,
-                      post_us=2000.0 + i, launches=294, moe_iq_launches=205, op_ms=op,
-                      kinds=None) for i in range(5)]
+        op = {'GridBar': 2.2, 'GemvQ8': 11.9, 'GemvQ4': 0.0, 'GemvSub4/IQ': 0.0, 'RouterTopK': 2.3, 'ActMul': 0.2,
+              'MoeComb': 0.3, 'ArTile': 3.8, 'Norm/HC/Q': 12.9, 'Other': 23.5}
+        def step(i, focus=0, sync=False, other=None, kinds=None):
+            o = dict(op, Other=other if other is not None else op['Other'])
+            return dict(type='m1', step=i, pos=5 + i, wall_us=90000.0 + (40000 if sync else 0), pre_us=1100.0,
+                        gpu_us=88900.0 + (40000 if sync else 0), post_us=0.0 + 0 * i, launches=294,
+                        moe_iq_launches=123, focus=focus, sync=sync, op_ms=o, kinds=kinds)
+        steps = [step(0)]
+        for i in range(1, 25):  # cycle: plain, sync, GatedDelta (13), FlashDecodeGqa (5)
+            slot = i % 4
+            steps.append(step(i) if slot == 0 else
+                         step(i, sync=True, kinds={'vj_vm_moe_iq': [123, 25.0], 'vj_vm_ffn_block': [41, 30.0]}) if slot == 1 else
+                         step(i, focus=13, other=15.0) if slot == 2 else step(i, focus=5, other=6.0))
         write_trace(raw, [meta, *steps, summary])
         brief = self.path / 'brief.md'
         report = self.analyze(raw, '--out-brief', brief)
         s = report['summary']
-        self.assertEqual(s['wall_step_ms'], 86.002)  # median of the warm steps (first dropped)
-        self.assertEqual(s['gpu_verify_ms'], 82.0)
-        self.assertEqual(s['raw_m1']['in_program_ms'], 48.1)
-        self.assertEqual(s['raw_m1']['outside_program_ms'], 33.9)
+        m1 = s['raw_m1']
+        self.assertEqual(s['wall_step_ms'], 90.0)  # sync steps never enter the wall median
+        self.assertEqual(m1['in_program_ms'], 57.1)
+        self.assertEqual(m1['outside_program_ms'], 31.8)
+        self.assertEqual(m1['other_ops_ms'], {'FlashDecodeGqa': 6.0, 'GatedDelta': 15.0})
         tags = {f['phase']: (f['tag'], f['evidence_ms']) for f in report['findings']}
-        self.assertEqual(tags['m1.gpu_outside_program'], ('UNTAGGED', 33.9))  # MoeIq kernels + gaps: not one class
-        self.assertEqual(tags['m1.op.Gemv'], ('UNTAGGED', 10.7))  # no byte count: not HBM-classified
-        self.assertEqual(tags['m1.op.ArTile'], ('UNTAGGED', 3.8))
-        self.assertEqual(tags['m1.op.GridBar'], ('LOW_WG_STALL', 3.5))
-        self.assertEqual(tags['m1.host_post'], ('HOST_BOUND', 2.002))
-        text = brief.read_text()
-        self.assertIn('Raw M=1: host pre 2.0 ms', text)
+        self.assertEqual(tags['m1.launch.vj_vm_moe_iq'], ('LAUNCH_BOUND', 25.0))
+        self.assertEqual(tags['m1.gpu_outside_rest'], ('AQL_GAP', 6.8))
+        self.assertEqual(tags['m1.op.Other.GatedDelta'], ('GDN_MIXER', 15.0))
+        self.assertEqual(tags['m1.op.Other.FlashDecodeGqa'], ('ATTN_MIXER', 6.0))
+        self.assertEqual(tags['m1.op.Other.unsplit'], ('UNTAGGED', 2.5))
+        self.assertEqual(tags['m1.op.Gemv'], ('GEMV_STREAM', 11.9))
+        self.assertEqual(tags['m1.op.Norm/HC/Q'], ('HC_EPILOGUE', 12.9))
+        self.assertEqual(tags['m1.op.ArTile'], ('ALLREDUCE', 3.8))
+        self.assertEqual(tags['m1.op.RouterTopK'], ('ROUTER', 2.3))
+        self.assertEqual(tags['m1.op.GridBar'], ('LOW_WG_STALL', 2.2))
         self.assertLess(brief.stat().st_size, 2048)
+        self.assertIn('Raw M=1: host pre 1.1 ms', brief.read_text())
         sys.path.insert(0, str(TOOL.parent))
         from vj_orchestrate import read_xray, select_next
-        for source in (brief, self.output):
-            picked = select_next(TOOL.parents[1] / 'docs/specs', TOOL.parents[1], read_xray(source),
-                                 ['00_unblock_hy4_sub4_alignment'], 2.0)
-            self.assertEqual((picked['task_id'], picked['tag'], picked['evidence_ms']),
-                             ('01_static_vram_desc_and_async_host', 'LOW_WG_STALL', 3.5))
-            self.assertAlmostEqual(picked['fraction'], 3.5 / 86.002, places=6)
+        picked = select_next(TOOL.parents[1] / 'docs/specs', TOOL.parents[1], read_xray(self.output),
+                             ['00_unblock_hy4_sub4_alignment'], 2.0)
+        self.assertEqual((picked['tag'], picked['evidence_ms']), ('LAUNCH_BOUND', 25.0))
+        self.assertAlmostEqual(picked['fraction'], 25.0 / 90.0, places=6)
 
     def test_raw_m1_host_time_cannot_exceed_wall(self):
         raw = trace(self.path)

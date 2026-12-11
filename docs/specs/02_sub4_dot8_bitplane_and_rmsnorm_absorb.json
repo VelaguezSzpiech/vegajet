@@ -9,6 +9,7 @@
   ],
   "tier": 3,
   "stall_tags": [
+    "GEMV_STREAM",
     "HBM_BOUND",
     "VGPR_CAPPED"
   ],

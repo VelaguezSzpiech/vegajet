@@ -5,6 +5,7 @@ Use --evidence RUN_ID --tag TAG --baseline-ms N --architecture gfx906 --pattern 
 to attach an explicit, measured comparison to a passing run. --invalidate RUN_ID
 removes a bad run from all derived views without deleting the original record.
 """
+import json
 import argparse
 import csv
 import math
@@ -29,7 +30,9 @@ COLUMNS = ('run_id', 'timestamp', 'parent_sha', 'candidate_sha', 'worker_id', 'm
            'task_id', 'tier', 'metric_ms', 'hbm_gbps', 'vgprs', 'text_bytes',
            'parity_ok', 'status', 'failure_reason')
 RECENT = ' ORDER BY rowid DESC LIMIT ?'
-TAGS = frozenset(('HBM_BOUND', 'VGPR_CAPPED', 'L1I_BOXED', 'LOW_WG_STALL', 'BAR0_WAIT', 'AQL_GAP', 'HOST_BOUND'))
+TAGS = frozenset(('HBM_BOUND', 'VGPR_CAPPED', 'L1I_BOXED', 'LOW_WG_STALL', 'BAR0_WAIT', 'AQL_GAP', 'HOST_BOUND',
+                  'LAUNCH_BOUND', 'GEMV_STREAM', 'HC_EPILOGUE', 'ALLREDUCE', 'ROUTER', 'ATTN_MIXER', 'GDN_MIXER',
+                  'MOE_FFN', 'ENGRAM'))
 PLATEAU = 5
 
 
@@ -44,6 +47,13 @@ def migrate(db):
         PRIMARY KEY(run_id, tag), FOREIGN KEY(run_id) REFERENCES runs(run_id))''')
     db.execute('''CREATE TABLE IF NOT EXISTS completions (
         task_id TEXT PRIMARY KEY NOT NULL, timestamp TEXT NOT NULL, head_sha TEXT NOT NULL)''')
+    # Per-stage wall seconds: judge stages keyed by the judge run, loop stages keyed by the attempt.
+    db.execute('''CREATE TABLE IF NOT EXISTS stage_times (
+        run_id TEXT NOT NULL, stage TEXT NOT NULL, seconds REAL NOT NULL CHECK(seconds >= 0),
+        PRIMARY KEY(run_id, stage))''')
+    db.execute('''CREATE TABLE IF NOT EXISTS loop_attempts (
+        attempt_id TEXT PRIMARY KEY NOT NULL, timestamp TEXT NOT NULL, task_id TEXT NOT NULL,
+        worker_id TEXT NOT NULL, parent_sha TEXT NOT NULL, outcome TEXT NOT NULL, stages_json TEXT NOT NULL)''')
 
 
 def readonly(state_dir):
@@ -167,6 +177,29 @@ def record(state_dir: Path, kb_dir: Path, seed: Path, *, status: int, **fields):
             db.execute('BEGIN IMMEDIATE')
             export(db, kb_dir, seed)
     return row['run_id']
+
+
+def record_stages(state_dir: Path, run_id: str, stages: dict):
+    """Judge stage wall seconds for one judge run (build, tests, tier1, review, tier3, ...)."""
+    if not stages:
+        return
+    with closing(sqlite3.connect(Path(state_dir) / 'vj_opt.db', timeout=30)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        migrate(db)
+        db.executemany('INSERT OR REPLACE INTO stage_times VALUES (?,?,?)',
+                       [(run_id, k, round(float(v), 3)) for k, v in stages.items()])
+
+
+def record_attempt(state_dir: Path, task_id: str, worker_id: str, parent_sha: str, outcome: str, stages: dict):
+    """One vj_loop attempt: worker, fast gates, judge, promotion check and total wall seconds."""
+    attempt_id = uuid4().hex
+    with closing(sqlite3.connect(Path(state_dir) / 'vj_opt.db', timeout=30)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        migrate(db)
+        db.execute('INSERT INTO loop_attempts VALUES (?,?,?,?,?,?,?)',
+                   (attempt_id, datetime.now(timezone.utc).isoformat(timespec='seconds'), task_id, worker_id,
+                    parent_sha, outcome, json.dumps({k: round(float(v), 3) for k, v in stages.items()}, sort_keys=True)))
+    return attempt_id
 
 
 def main():

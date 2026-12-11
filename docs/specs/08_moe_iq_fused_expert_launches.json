@@ -1,0 +1,42 @@
+{
+  "id": "08_moe_iq_fused_expert_launches",
+  "objective": "Cut the standalone lossless VJ_IQ_PACKED expert launch chain per MoE layer (gate, up, activation, down) to fewer launches without changing any represented weight or greedy token.",
+  "metric": "standalone launches/MoE layer",
+  "ceiling": 2,
+  "allowed_files": [
+    "ops/kernels/vj_vm_moe_iq.hip",
+    "core/vm_lower_hy4.cpp",
+    "core/vm_engine.cpp"
+  ],
+  "tier": 3,
+  "stall_tags": [
+    "LAUNCH_BOUND",
+    "AQL_GAP",
+    "MOE_FFN"
+  ],
+  "layout": [
+    "Raw M=1 only: VEGAJET_MTP_K=0, suffix/tree speculation off. No model-name execution branches.",
+    "Fuse gate+up expert GEMVs into one launch when descriptor metadata gives both the same disk type and shape.",
+    "Fold the clamped SwiGLU (ActMulF32) into the fused launch; keep FP32 math and the reference evaluation order.",
+    "Keep VJ_IQ_PACKED lossless at disk bits; per-type kernels stay single-decoder within the 48-VGPR stream class.",
+    "Fall back to the existing per-tensor launches for any shape or type the fused path does not cover."
+  ],
+  "stop": [
+    "Reject private/SGPR spills, .text >= 24,576 B, lds_dword loads, or any change to a stored weight.",
+    "Hy4-Flash primary: strict bit-exact 16/16 greedy parity vs the libllama fibonacci golden.",
+    "Cross-check Qwen4-35B-A3B base vs candidate 16/16 identical; DeepSeek/ERNIE deferred (blocked).",
+    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
+  ],
+  "requires": [
+    "00_unblock_hy4_sub4_alignment"
+  ],
+  "judge": {
+    "model_env": "VJ_HY4_MODEL",
+    "model_id": "hy4-flash-raw",
+    "prompt": "Explain how a checksum detects a corrupted file.",
+    "tp": 3,
+    "tokens": 129,
+    "rig_timeout": 600,
+    "test_regex": "^(test_vm_interp_iq|test_vm_layer_program|test_hy4_ops|test_interp_hy4_tiny|test_vm_flags_hy4|test_vm_interp_hy4)$"
+  }
+}

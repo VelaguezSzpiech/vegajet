@@ -222,7 +222,7 @@ class Harness(unittest.TestCase):
 
         root = TOOLS.parent
         specs = sorted((root / 'docs/specs').glob('[0-9][0-9]_*.json'))
-        self.assertEqual([path.name[:2] for path in specs], [f'{n:02d}' for n in range(8)])
+        self.assertEqual([path.name[:2] for path in specs], [f'{n:02d}' for n in range(9)])
         for path in specs:
             with self.subTest(spec=path.name):
                 task = load_task(path, root)
@@ -242,6 +242,40 @@ def load_tests(loader, suite, _pattern):
     for module in ('test_vj_discovery', 'test_vj_loop_review'):
         suite.addTests(loader.loadTestsFromName(module))
     return suite
+
+class StageLedger(unittest.TestCase):
+    def test_stage_times_and_attempts_are_recorded(self):
+        import vj_opt_store as store
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            store.record_stages(state, 'r1', {'build_isa_s': 12.25, 'review_s': 40.0})
+            attempt = store.record_attempt(state, 't', 'w', 'abc', 'PASS', {'worker_s': 30.0, 'total_s': 95.5})
+            with closing(sqlite3.connect(state / 'vj_opt.db')) as db:
+                self.assertEqual(sorted(db.execute('SELECT stage, seconds FROM stage_times WHERE run_id=?', ('r1',))),
+                                 [('build_isa_s', 12.25), ('review_s', 40.0)])
+                row = db.execute('SELECT task_id, outcome, stages_json FROM loop_attempts WHERE attempt_id=?',
+                                 (attempt,)).fetchone()
+            self.assertEqual(row[:2], ('t', 'PASS'))
+            self.assertEqual(json.loads(row[2]), {'total_s': 95.5, 'worker_s': 30.0})
+
+    def test_xray_brief_reaches_the_task_card(self):
+        import dataclasses
+        from vj_loop import xray_brief_path
+        from vj_pack_task import load_task, task_markdown
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            report = tmp / 'xray.json'
+            report.write_text('{}')
+            self.assertIsNone(xray_brief_path(report))
+            brief = tmp / 'xray_brief.md'
+            brief.write_text('# VegaJet X-Ray v4\nWall 90.1 ms; GPU 88.9 ms\n## Ranked evidence\n- LAUNCH_BOUND m1.x: 32.0 ms; d\n')
+            self.assertEqual(xray_brief_path(report), brief.resolve())
+            self.assertEqual(xray_brief_path(brief), brief.resolve())
+            spec = sorted((TOOLS.parent / 'docs/specs').glob('02_*.json'))[0]
+            task = dataclasses.replace(load_task(spec, TOOLS.parent), xray_brief=brief.resolve())
+            card = task_markdown(task, tmp / 'state', tmp / 'seed.md')
+            self.assertIn('LAUNCH_BOUND m1.x: 32.0 ms', card)
+            self.assertNotIn('No trace supplied', card)
 
 
 if __name__ == '__main__':

@@ -10,6 +10,7 @@ targeted CTest) -> for winners only: vj_judge full gates, --review-cmd, Tier 3 -
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import fcntl
 import math
 import os
@@ -25,9 +26,9 @@ from contextlib import closing
 from pathlib import Path
 
 from vj_autotune import parse_knob, tune
-from vj_judge import (BUILD_ISA_FAIL, ENV_BLOCKER, GPU_OPERATORS, NO_SPEEDUP, PASS, Reject, clean_env,
+from vj_judge import (BUILD_ISA_FAIL, ENV_BLOCKER, GPU_OPERATORS, NO_SPEEDUP, PARITY_FAIL, PASS, Reject, clean_env,
                       configured, jobs_default, ninja)
-from vj_opt_store import completed, plateau, record
+from vj_opt_store import STATUSES, completed, plateau, record, record_attempt
 from vj_orchestrate import read_xray, select_next
 from vj_pack_task import ROOT, check_file, judge_command, load_task, task_markdown
 
@@ -197,6 +198,14 @@ def log_rejection(args, task, root, parent, state, status, reason):
     return status
 
 
+def xray_brief_path(xray):
+    """The Markdown brief behind --xray (a JSON report's sibling xray_brief.md), or None."""
+    if xray is None:
+        return None
+    brief = xray if xray.suffix == '.md' else xray.with_name('xray_brief.md')
+    return brief.resolve() if brief.is_file() else None
+
+
 def autotune_target(args, task):
     """Validate the optional Tier 1 sweep: a GPU operator bench and one allowed HIP module."""
     if not args.autotune_knob:
@@ -235,6 +244,7 @@ def autotune_step(args, task, root, parent, state, worktree, builds, target):
 def attempt(args, task, root, state, builds, worktree):
     expected = check_main(root)
     parent = expected[1]
+    args.attempt_parent = parent
     git(root, 'worktree', 'add', '--detach', str(worktree), parent)
     try:
         for path in task.allowed:
@@ -254,15 +264,18 @@ def attempt(args, task, root, state, builds, worktree):
         task_bytes = task_markdown(task, state, ROOT / 'docs/kb/DEAD_ENDS_SEED.md').encode()
         (worktree / 'TASK.md').write_bytes(task_bytes)
         leash = time.monotonic() + args.worker_timeout_sec
+        t_worker = time.monotonic()
         try:
             worker_rc = run_worker(args.worker_cmd, worktree, task, args.worker_id,
                                    leash if args.deadline is None else min(leash, args.deadline))
         except TimeoutError:
+            args.clock['worker_s'] = time.monotonic() - t_worker
             if args.deadline is not None and time.monotonic() >= args.deadline:
                 raise
             check_main(root, expected)
             return log_rejection(args, task, root, parent, state, BUILD_ISA_FAIL,
                                  f'worker exceeded --worker-timeout-sec={args.worker_timeout_sec:g}')
+        args.clock['worker_s'] = time.monotonic() - t_worker
         check_main(root, expected)
         try:
             changes = check_scope(worktree, parent, task.allowed, task_bytes, git_link)
@@ -289,7 +302,9 @@ def attempt(args, task, root, state, builds, worktree):
             git(worktree, '-c', 'commit.gpgSign=false', 'commit', '-qm', f'opt: {task.id}')
             candidate = git(worktree, 'rev-parse', 'HEAD')
             # Review, the full suite and the rig are spent only on candidates that pass the fast gates.
+            t_fast = time.monotonic()
             rejected = fast_gates(args, task, root, state, worktree, builds, parent, changes, base_ms)
+            args.clock['fast_gates_s'] = time.monotonic() - t_fast
             if rejected is not None:
                 return rejected
         cmd = judge_command(task)
@@ -313,7 +328,9 @@ def attempt(args, task, root, state, builds, worktree):
             if args.deadline is not None:
                 invocation += ['--wall-deadline', str(args.deadline)]
             # The judge owns build/review cancellation and lets gpuq close its lease.
+            t_judge = time.monotonic()
             rc = subprocess.run(invocation, cwd=worktree, env=clean_env()).returncode
+            args.clock['judge_s'] = time.monotonic() - t_judge
         finally:
             if prepare_base:
                 git(root, 'worktree', 'remove', '--force', '--', str(baseline))
@@ -332,6 +349,16 @@ def attempt(args, task, root, state, builds, worktree):
                     artifact.write(diff)
                 print(f'archived candidate diff: {artifact.name}')
             elif candidate != parent:
+                if args.promotion_cmd:
+                    t_promo = time.monotonic()
+                    env = dict(clean_env(), VJ_CANDIDATE_GPU_BUILD=str(builds / 'gpu'),
+                               VJ_BASE_GPU_BUILD=str(builds / 'base-gpu'), VJ_CANDIDATE_SHA=candidate,
+                               VJ_TASK_ID=task.id, PYTHONDONTWRITEBYTECODE='1')
+                    promo = subprocess.run(['/bin/sh', '-c', args.promotion_cmd], cwd=worktree, env=env).returncode
+                    args.clock['promotion_s'] = time.monotonic() - t_promo
+                    if promo:
+                        return log_rejection(args, task, root, parent, state, PARITY_FAIL,
+                                             f'promotion gate exited {promo}; candidate {candidate[:12]} not kept')
                 git(root, 'merge', '--ff-only', '--no-edit', candidate)
                 if git(root, 'rev-parse', 'HEAD') != candidate:
                     raise ValueError('fast-forward did not promote the judged candidate')
@@ -364,6 +391,8 @@ def main():
     ap.add_argument('--autotune-knob', action='append', type=parse_knob, default=[], metavar='VJ_TUNE_NAME=A,B',
                     help='after the worker, sweep this compile-time knob with the Tier 1 operator gate')
     ap.add_argument('--autotune-source', help='allowed HIP module holding the knobs (default: the only one)')
+    ap.add_argument('--promotion-cmd', help='trusted live gate run after a judged PASS and before the fast-forward '
+                    '(env VJ_CANDIDATE_GPU_BUILD, VJ_BASE_GPU_BUILD, VJ_CANDIDATE_SHA); nonzero rejects as PARITY_FAIL')
     args = ap.parse_args()
     started = time.monotonic()
     state = None
@@ -380,6 +409,9 @@ def main():
             print(f'selected spec {selected["task_id"]}' +
                   (f' ({selected["tag"]}, {selected["fraction"]:.0%} of wall)' if selected['fraction'] else ''))
         task = load_task(args.task, root)
+        brief = xray_brief_path(args.xray)
+        if brief is not None:  # the measured card the selection used, also shown to the worker and reviewer
+            task = dataclasses.replace(task, xray_brief=brief)
         args.tier = task.tier if args.tier is None else args.tier
         args.autotune = autotune_target(args, task)
         if args.max_wall_min is not None and (not math.isfinite(args.max_wall_min) or args.max_wall_min <= 0):
@@ -416,7 +448,17 @@ def main():
                     if plateau(state, task.id):
                         print('Plateau: five consecutive non-passing attempts; provide a new architectural spec.')
                         return NO_SPEEDUP
-                    last = attempt(args, task, root, state, builds, worktrees / 'candidate')
+                    args.clock = {}
+                    last = None
+                    t_attempt = time.monotonic()
+                    try:
+                        last = attempt(args, task, root, state, builds, worktrees / 'candidate')
+                    finally:
+                        args.clock['total_s'] = time.monotonic() - t_attempt
+                        outcome = STATUSES[last] if isinstance(last, int) and 0 <= last < len(STATUSES) else 'ERROR'
+                        print('attempt stages: ' + ' '.join(f'{k}={v:.1f}' for k, v in args.clock.items()))
+                        record_attempt(state, task.id, args.worker_id, getattr(args, 'attempt_parent', ''),
+                                       outcome, args.clock)
                     # An archived pass leaves the parent unchanged; retrying would redo the same work.
                     if last == ENV_BLOCKER or (last == PASS and args.no_promote):
                         return last

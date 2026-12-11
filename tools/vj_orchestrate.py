@@ -25,6 +25,15 @@ CHECKS = {
     'BAR0_WAIT': 'Measure peer wait, topology and collective latency.',
     'AQL_GAP': 'Inspect queue gaps and dispatch batching without changing semantics.',
     'HOST_BOUND': 'Measure host work before submit and after the wait on the critical path.',
+    'LAUNCH_BOUND': 'Count standalone launches outside the VM program; fuse or batch them without changing math.',
+    'GEMV_STREAM': 'Compare GEMV bytes per token with calibrated bandwidth before changing tiling.',
+    'HC_EPILOGUE': 'Profile norm, hyper-connection and quant epilogues; fuse only order-preserving steps.',
+    'ALLREDUCE': 'Separate AllReduce reduce work from peer wait before changing the collective.',
+    'ROUTER': 'Check router GEMV and exact top-k cost; keep tie order.',
+    'ATTN_MIXER': 'Profile attention mixer ops (rope, KV store, flash decode, latent attention).',
+    'GDN_MIXER': 'Profile gated delta net ops (conv, delta rule, gated norm).',
+    'MOE_FFN': 'Profile MoE activation and combine ops around the expert GEMVs.',
+    'ENGRAM': 'Profile Engram / PLE row gather and gate ops.',
 }
 
 
@@ -65,7 +74,7 @@ def select_next(spec_dir, root, report, completed, speedup, state_dir=None):
         if task.id in ids:
             raise ValueError('duplicate task id')
         ids.add(task.id)
-        if task.id in completed or not set(task.requires) <= set(completed):
+        if task.id in completed or task.parked or not set(task.requires) <= set(completed):
             continue
         if state_dir is not None and plateau(state_dir, task.id):
             continue

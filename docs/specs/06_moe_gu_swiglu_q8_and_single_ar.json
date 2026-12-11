@@ -9,6 +9,8 @@
   ],
   "tier": 3,
   "stall_tags": [
+    "ALLREDUCE",
+    "MOE_FFN",
     "BAR0_WAIT",
     "HBM_BOUND",
     "L1I_BOXED"

@@ -9,6 +9,7 @@
   ],
   "tier": 3,
   "stall_tags": [
+    "ROUTER",
     "VGPR_CAPPED",
     "LOW_WG_STALL"
   ],

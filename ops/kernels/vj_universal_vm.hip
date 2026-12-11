@@ -1139,17 +1139,12 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
     if (flush_l1) asm volatile("buffer_wbinvl1" ::: "memory");
     return timed_out == 0u;
 }
-__device__ __forceinline__ uint32_t prof_bucket(uint32_t opc) {
-    if (opc == GridBarrier) return 0u;
-    if (opc == GemvQ8Dp4a) return 1u;
-    if (opc == GemvQ4Dot8 || opc == GemvQ4A8) return 2u;
-    if (opc == GemvQ2Dot8 || opc == GemvQ3Dot8 || opc == GemvIqPacked) return 3u;
-    if (opc == MoeRouterTopK) return 4u;
-    if (opc == ActMulQ8 || opc == ActMulF32) return 5u;
-    if (opc == MoeExpertCombine) return 6u;
-    if (opc == ArTile) return 7u;
-    if (opc == HcNorm || opc == HcActScale || opc == HcReduce || opc == HcPost || opc == RmsF32 || opc == QuantizeF32 || opc == ArResRmsQ8) return 8u;
-    return 9u;
+__constant__ ProfBucketLut kProfBucketLut = make_prof_bucket_lut();
+// prof_bucket_focus via the table (one scalar byte load; opcodes past the 6-bit field count as Other)
+__device__ __forceinline__ uint32_t prof_bucket(uint32_t opc, uint32_t cache_policy) {
+    const uint32_t focus = (cache_policy >> kProfFocusShift) & kProfFocusMask;
+    const uint32_t b = opc <= kProfFocusMask ? kProfBucketLut.b[opc] : 9u;
+    return (focus != 0u && opc == focus) ? 9u : (focus != 0u && b == 9u) ? 5u : b;
 }
 // GridBarrier: ptr0 == 0 ends the launch (the host orders the next one, the original behaviour); ptr0 != 0 is
 // an in-kernel barrier on that scratch line with aux0 as this barrier's sense value, so one launch can run every
@@ -1184,7 +1179,7 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t sense_
 #define VJ_VM_LOOP_END \
         else unknown(status,tid); \
         __syncthreads(); \
-        if(prof_mode && wg0==0u && tid0==0u && status) atomicAdd(&status[1u + prof_bucket(op.opcode)], static_cast<uint32_t>(static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t_prof0)); \
+        if(prof_mode && wg0==0u && tid0==0u && status) atomicAdd(&status[1u + prof_bucket(op.opcode, cache_policy)], static_cast<uint32_t>(static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t_prof0)); \
         if(op.flags&BarrierAfter)return; }
 
 // Attention-family kernels come in a plain and a "+ sparse indexer" variant (same launch count: a layer uses the one

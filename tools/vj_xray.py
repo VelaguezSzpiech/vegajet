@@ -781,14 +781,33 @@ def _target(source):
     return None
 
 
-# VJ_VM_OP_PROFILE buckets -> stall tag. Only a bucket that measures the tagged quantity is tagged (GridBar is the
-# barrier wait the LOW_WG_STALL check compares); the rest are shown UNTAGGED and never ranked: ArTile mixes reduce
-# work with peer wait, and GEMV buckets carry no byte count to establish HBM_BOUND.
+# Raw M=1 time classes. Every class names where measured GPU time goes; vj_orchestrate ranks specs whose
+# stall_tags list the class (CHECKS says what to verify before claiming the mechanism).
 M1_BUCKET_TAGS = {'GridBar': ('LOW_WG_STALL', 'grid barrier wait inside the VM program'),
-                  'ArTile': (None, 'AllReduce tiles (reduce work + peer wait, not separable)'),
-                  'Gemv': (None, 'in-program GEMV (Q8 + Q4 + sub4/IQ); no byte count, not HBM-classified'),
-                  'RouterTopK': (None, 'router GEMV + top-k'), 'Norm/HC/Q': (None, 'norm, hyper-connection, quant'),
-                  'Other': (None, 'other in-program ops'), 'ActMul': (None, 'activation'), 'MoeComb': (None, 'MoE combine')}
+                  'ArTile': ('ALLREDUCE', 'AllReduce tiles (reduce work + peer wait)'),
+                  'Gemv': ('GEMV_STREAM', 'in-program GEMV (Q8 + Q4 + sub4/IQ)'),
+                  'RouterTopK': ('ROUTER', 'router GEMV + top-k'),
+                  'Norm/HC/Q': ('HC_EPILOGUE', 'norm, hyper-connection, activation quant'),
+                  'ActMul': ('MOE_FFN', 'activation multiply'), 'MoeComb': ('MOE_FFN', 'MoE expert combine')}
+# "Other" opcodes (ops/kernels/vj_vm_desc.hpp prof_bucket_of == 9) by family.
+OPCODE_TAGS = {'QkNormRopeKv': 'ATTN_MIXER', 'FlashDecodeGqa': 'ATTN_MIXER', 'PagedKvStore': 'ATTN_MIXER',
+               'LatentAttention': 'ATTN_MIXER', 'MlaAbsorb': 'ATTN_MIXER', 'IndexerScore': 'ATTN_MIXER',
+               'IndexerTopK': 'ATTN_MIXER', 'KPool': 'ATTN_MIXER', 'KPoolGate': 'ATTN_MIXER',
+               'GatedDelta': 'GDN_MIXER', 'GdnConv': 'GDN_MIXER', 'GdnDelta': 'GDN_MIXER', 'GatedNorm': 'GDN_MIXER',
+               'MoeGateUpF32': 'MOE_FFN', 'MoeDownF32': 'MOE_FFN', 'EngramRows': 'ENGRAM', 'EngramGate': 'ENGRAM',
+               'EngramDelta': 'ENGRAM', 'PleGate': 'ENGRAM', 'PleConv': 'ENGRAM', 'GemvF32': 'GEMV_STREAM',
+               'ResidualAddF32': 'HC_EPILOGUE', 'ConvertF32ToF16': 'HC_EPILOGUE', 'ReduceArgmax': 'GEMV_STREAM'}
+# Standalone launch kernels (vmplan::kernel_name) outside the VM program -> class.
+KIND_TAGS = {'vj_vm_moe_iq': 'LAUNCH_BOUND'}
+
+
+@lru_cache(maxsize=1)
+def opcode_names():
+    """Opcode number -> name, read from the VM descriptor ABI header."""
+    text = (REPO_ROOT / 'ops/kernels/vj_vm_desc.hpp').read_text(errors='replace')
+    body = text[text.index('enum Opcode'):]
+    body = body[:body.index('};')]
+    return {int(v): k for k, v in re.findall(r'\b([A-Za-z][A-Za-z0-9]*)=(\d+)', body)}
 
 
 def _med(values):
@@ -797,8 +816,10 @@ def _med(values):
 
 def raw_m1_summary(records):
     """Median raw M=1 step decomposition (first step dropped when >= 4): wall = pre (host before submit) + gpu
-    (submit + wait on every rank) + post; gpu = in-program buckets + outside (launch/queue gaps and launches the VM
-    profile does not see, e.g. standalone vj_vm_moe_iq experts). Kernel times only under VJ_VM_SYNC (serialized)."""
+    (submit + wait on every rank) + post; gpu = in-program buckets + outside (standalone launches + queue gaps).
+    Under VJ_VM_OP_PROFILE the engine cycles steps through {plain, one serialized 'sync' step, one focus opcode
+    per step}: bucket totals come from plain steps, each Other opcode from its focus steps (bucket 9 holds it
+    alone), per-kernel launch times from sync steps. Sync steps never enter wall or GPU medians."""
     if not records:
         return None
     for x in records:
@@ -811,21 +832,32 @@ def raw_m1_summary(records):
             raise ValueError('invalid op_ms')
         if x.get('kinds') is not None and not isinstance(x['kinds'], dict):
             raise ValueError('invalid kinds')
+        if type(x.get('focus', 0)) is not int or x.get('focus', 0) < 0:
+            raise ValueError('invalid focus opcode')
     warm = records[1:] if len(records) >= 4 else records
-    ms = lambda key: round(_med([x[key] for x in warm]) / 1000, 3)
-    out = {'steps_warm': len(warm), 'wall_ms': ms('wall_us'), 'pre_ms': ms('pre_us'), 'gpu_ms': ms('gpu_us'),
-           'post_ms': ms('post_us'), 'launches': warm[-1].get('launches'), 'moe_iq_launches': warm[-1].get('moe_iq_launches'),
-           'op_ms': None, 'in_program_ms': None, 'outside_program_ms': None, 'kinds_ms': None}
-    ops = [x['op_ms'] for x in warm if x.get('op_ms')]
-    if ops and len(ops) == len(warm):
-        names = sorted({k for o in ops for k in o})
-        op = {k: round(_med([_number(o.get(k, 0), k) for o in ops]), 3) for k in names}
-        inside = [sum(_number(v, 'op') for v in o.values()) for o in ops]
-        out['op_ms'] = op
+    timed = [x for x in warm if not x.get('sync')]
+    if not timed:
+        raise ValueError('raw M=1 trace has no unserialized steps')
+    ms = lambda key: round(_med([x[key] for x in timed]) / 1000, 3)
+    out = {'steps_warm': len(timed), 'wall_ms': ms('wall_us'), 'pre_ms': ms('pre_us'), 'gpu_ms': ms('gpu_us'),
+           'post_ms': ms('post_us'), 'launches': timed[-1].get('launches'), 'moe_iq_launches': timed[-1].get('moe_iq_launches'),
+           'op_ms': None, 'in_program_ms': None, 'outside_program_ms': None, 'other_ops_ms': None, 'kinds_ms': None}
+    plain = [x for x in timed if not x.get('focus') and x.get('op_ms')]
+    if plain:
+        names = sorted({k for x in plain for k in x['op_ms']})
+        out['op_ms'] = {k: round(_med([_number(x['op_ms'].get(k, 0), k) for x in plain]), 3) for k in names}
+        inside = [sum(_number(v, 'op') for v in x['op_ms'].values()) for x in plain]
         out['in_program_ms'] = round(_med(inside), 3)
-        out['outside_program_ms'] = round(_med([max(0.0, x['gpu_us'] / 1000 - i) for x, i in zip(warm, inside)]), 3)
+        out['outside_program_ms'] = round(_med([max(0.0, x['gpu_us'] / 1000 - i) for x, i in zip(plain, inside)]), 3)
+    focused = {}
+    for x in timed:
+        if x.get('focus') and x.get('op_ms'):
+            focused.setdefault(x['focus'], []).append(_number(x['op_ms'].get('Other', 0), 'Other'))
+    if focused:
+        names = opcode_names()
+        out['other_ops_ms'] = {names.get(k, f'op{k}'): round(_med(v), 3) for k, v in sorted(focused.items())}
     kinds = [x['kinds'] for x in warm if x.get('kinds')]
-    if kinds and len(kinds) == len(warm):
+    if kinds:
         names = sorted({k for o in kinds for k in o})
         out['kinds_ms'] = {k: [kinds[-1].get(k, [0, 0])[0], round(_med([_number(o.get(k, [0, 0])[1], k) for o in kinds]), 3)]
                            for k in names}
@@ -838,18 +870,33 @@ def raw_m1_findings(m1, add):
     src = 'core/vm_engine.cpp:step'
     add('HOST_BOUND', 'm1.host_pre_submit', m1['pre_ms'], 'host work before submit (engram, descriptors, embedding uploads)', src)
     add('HOST_BOUND', 'm1.host_post', m1['post_ms'], 'IO readback, sampling and per-token host work', src)
-    if m1['outside_program_ms'] is not None:  # standalone kernels and queue gaps together: not one stall class
-        add('UNTAGGED', 'm1.gpu_outside_program', m1['outside_program_ms'],
-            f"GPU wait outside VM buckets: {m1['moe_iq_launches']}/{m1['launches']} standalone MoeIq launches + queue gaps", src)
+    outside = m1['outside_program_ms']
+    if outside is not None:
+        standalone = 0.0
+        for name, (count, value) in (m1['kinds_ms'] or {}).items():
+            if name in KIND_TAGS:
+                share = round(min(value, outside - standalone), 3)  # serialized time, capped by what is outside
+                standalone += share
+                add(KIND_TAGS[name], f'm1.launch.{name}', share,
+                    f'{count} standalone launches/token outside the VM program (sync-step time, capped)', src)
+        add('AQL_GAP' if m1['kinds_ms'] is not None else 'UNTAGGED', 'm1.gpu_outside_rest', round(outside - standalone, 3),
+            'GPU wait outside VM buckets not attributed to standalone kernels (queue gaps, launch latency)'
+            if m1['kinds_ms'] is not None else 'GPU wait outside VM buckets (no sync step to split it)', src)
     if m1['op_ms']:
         op = dict(m1['op_ms'])
         op['Gemv'] = sum(op.pop(k, 0) for k in ('GemvQ8', 'GemvQ4', 'GemvSub4/IQ'))
+        other = op.pop('Other', 0)
         for name, value in op.items():
             tag, detail = M1_BUCKET_TAGS.get(name, (None, 'in-program bucket'))
             if value > 0:
                 add(tag or 'UNTAGGED', f'm1.op.{name}', round(value, 3), detail, src)
-    for name, (count, value) in (m1['kinds_ms'] or {}).items():
-        add('UNTAGGED', f'm1.sync.{name}', value, f'{count} launches, VJ_VM_SYNC serialized (includes per-launch sync)', src)
+        split = m1.get('other_ops_ms') or {}
+        for name, value in split.items():
+            if value > 0:
+                add(OPCODE_TAGS.get(name, 'UNTAGGED'), f'm1.op.Other.{name}', value, 'Other opcode timed alone', src)
+        rest = round(other - sum(split.values()), 3)
+        if rest > 0.05:
+            add('UNTAGGED', 'm1.op.Other.unsplit', rest, 'Other time not attributed to a focus opcode', src)
 
 
 def ranked_findings(report):

@@ -78,6 +78,7 @@ class Task:
     model_env: str | None = None
     archive_only: bool = False
     test_regex: str | None = None  # Tier 2a CTest selection for the loop's fast stage
+    parked: str | None = None      # why selection skips this spec (an explicit --task still runs it)
 
 
 def load_task(spec, root):
@@ -85,7 +86,7 @@ def load_task(spec, root):
     if not isinstance(data, dict):
         raise ValueError('task spec must be a JSON object')
     if set(data) - {'id', 'objective', 'metric', 'ceiling', 'allowed_files', 'tier', 'xray_brief', 'judge',
-                    'layout', 'stop', 'stall_tags', 'requires', 'archive_only'}:
+                    'layout', 'stop', 'stall_tags', 'requires', 'archive_only', 'parked'}:
         raise ValueError('unknown task spec field')
     task_id, objective, metric, ceiling, tier = (data.get(key) for key in ('id', 'objective', 'metric', 'ceiling', 'tier'))
     if not isinstance(task_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', task_id):
@@ -97,6 +98,9 @@ def load_task(spec, root):
         raise ValueError('metric ceiling must be positive and finite')
     if type(tier) is not int or tier not in range(4):
         raise ValueError('tier must be an integer in 0..3')
+    parked = data.get('parked')
+    if parked is not None and (not isinstance(parked, str) or not parked.strip() or len(parked) > 200):
+        raise ValueError('parked must be a short reason string')
     archive_only = data.get('archive_only', False)
     if type(archive_only) is not bool:
         raise ValueError('archive_only must be a boolean')
@@ -150,7 +154,7 @@ def load_task(spec, root):
             flags.append(flag + '=' + str(value))
     return Task(task_id, one_line(objective, 360), one_line(metric, 72), ceiling, allowed,
                 tier, (root / brief).resolve() if brief else None, tuple(flags), layout, stop, tags, requires,
-                model_env, archive_only, test_regex)
+                model_env, archive_only, test_regex, parked)
 
 
 def judge_command(task):
