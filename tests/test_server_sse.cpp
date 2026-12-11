@@ -508,6 +508,10 @@ int main() {
         const Sse sse = parse_sse(request(s2.port(), "POST", "/v1/chat/completions", chat_body(",\"stream\":true,\"max_tokens\":3")).body);
         VJ_CHECK(sse.done && sse.content == "Hello from VegaJet" && sse.finish == "length");
         s2.stop();
+        o.context_length = 1;
+        OpenAiServer tiny(o, make_engine_generate_fn(engine));
+        VJ_CHECK(tiny.start(&err));
+        VJ_CHECK(request(tiny.port(), "POST", "/v1/chat/completions", chat_body("")).status == 400);
     }
 
     std::printf("test_server_sse: health/models/JSON/SSE/stop/length/keep-alive/pipelining/100-continue/errors/503/"

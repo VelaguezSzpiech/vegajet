@@ -83,6 +83,7 @@ struct GenerateRequest {
     bool spec_off = false;
     // Optional per-token logprob callback set by the server when logprobs == true; called right before TokenSink.
     std::function<void(const TokenLogprobInfo&)> on_logprob;
+    uint32_t context_limit = 0;  // server limit supplied to tokenized generation adapters
 };
 
 struct GenerateResult {
@@ -94,11 +95,26 @@ struct GenerateResult {
     uint64_t spec_verified = 0;
     uint64_t spec_accepted = 0;
     double mean_accept() const { return spec_verified ? static_cast<double>(spec_accepted) / static_cast<double>(spec_verified) : 0.0; }
-    std::string error;               // non-empty: request failed (HTTP 500 unless streaming already started)
+    std::string error;               // non-empty: request failed
+    int http_status = 0;             // error status; 0 defaults to HTTP 500
 };
 
 // Receives one decoded token piece (any bytes; may split UTF-8 sequences). Returns false when generation must stop
 // (client gone, stop sequence hit, max_tokens reached, or server shutting down).
+// Both the context size and the prompt length are measured in actual tokens.
+inline bool fit_generation_context(size_t prompt_tokens, uint32_t context, int32_t& max_tokens, GenerateResult& res) {
+    if (!context) return true;
+    if (prompt_tokens >= context) {
+        res.finish = FinishReason::Error;
+        res.http_status = 400;
+        res.error = "tokenized prompt leaves no generation room in the model context";
+        return false;
+    }
+    if (max_tokens > 0 && static_cast<uint32_t>(max_tokens) > context - prompt_tokens)
+        max_tokens = static_cast<int32_t>(context - prompt_tokens);
+    return true;
+}
+
 struct SinkResult {
     enum class State { Continue, Stop, ClientGone };
     State state;

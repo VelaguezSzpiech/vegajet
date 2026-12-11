@@ -423,7 +423,7 @@ serve::GenerateFn instrument(serve::GenerateFn inner, Registry& reg, JsonlLogger
             rec.tpot_ms = n > 1 ? ms(last - first) / static_cast<double>(n - 1) : 0.0;
             rec.e2e_ms = ms(t1 - t0);
             if (threw || !res.error.empty()) {
-                rec.status = 500;
+                rec.status = !threw && res.http_status ? res.http_status : 500;
                 rec.finish = "error";
             } else {
                 rec.finish = serve::finish_reason_name(res.finish);

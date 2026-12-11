@@ -1055,6 +1055,7 @@ struct OpenAiServer::Impl {
                 fail(400, err);
                 return;
             }
+            job.req.context_limit = opt.context_length;
             {
                 std::lock_guard<std::mutex> lk(mu);
                 if (in_flight >= opt.max_queue || stopping) {
@@ -1419,16 +1420,17 @@ struct OpenAiServer::Impl {
         if (gone || stopping) {
             ++n_cancelled;
         } else if (!res.error.empty()) {
-            ++n_errors;
+            const int status = res.http_status ? res.http_status : 500;
+            if (status < 500) ++n_rejected; else ++n_errors;
             if (stream) {
-                send_blocking(fd, anth ? enc.error("api_error", res.error)
-                                       : "data: " + error_json(res.error, "server_error") + "\n\ndata: [DONE]\n\n");
+                send_blocking(fd, anth ? enc.error(anthropic::error_type(status), res.error)
+                                       : "data: " + error_json(res.error, status < 500 ? "invalid_request_error" : "server_error") + "\n\ndata: [DONE]\n\n");
             } else {
                 keep_alive = job.keep_alive;
-                send_blocking(fd, anth ? http_response(500, "application/json",
-                                                       anthropic::error_json("api_error", res.error), keep_alive, {},
+                send_blocking(fd, anth ? http_response(status, "application/json",
+                                                       anthropic::error_json(anthropic::error_type(status), res.error), keep_alive, {},
                                                        job.cors_origin)
-                                       : error_response(500, res.error, keep_alive, {}, job.cors_origin));
+                                       : error_response(status, res.error, keep_alive, {}, job.cors_origin));
             }
         } else {
             FinishReason fr = sm.stopped() ? FinishReason::Stop : hit_length ? FinishReason::Length : res.finish;

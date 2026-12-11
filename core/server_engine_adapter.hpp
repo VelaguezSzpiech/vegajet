@@ -33,6 +33,10 @@ inline GenerateResult run_engine(IEngine& engine, const std::vector<int32_t>& pr
     // Stop sequences stay in the server's StopMatcher (it also handles pieces that straddle tokens).
     GenerateResult res;
     res.prompt_tokens = static_cast<uint32_t>(prompt.size());
+    const uint32_t engine_context = engine.model_info().context_length;
+    const auto context = r.context_limit && engine_context ? std::min(r.context_limit, engine_context)
+                        : r.context_limit ? r.context_limit : engine_context;
+    if (!fit_generation_context(prompt.size(), context, gp.max_tokens, res)) return res;
     res.finish = FinishReason::Length;
     engine.generate(prompt, gp, [&](const TokenEvent& ev) {
         if (ev.prompt_tokens) res.prompt_tokens = ev.prompt_tokens;
@@ -55,7 +59,7 @@ inline GenerateResult run_engine(IEngine& engine, const std::vector<int32_t>& pr
             if (!sent) return false;
         }
         if (ev.is_eos) {
-            res.finish = (!eos_token && static_cast<int32_t>(ev.completion_tokens) >= r.max_tokens) ? FinishReason::Length
+            res.finish = (!eos_token && static_cast<int32_t>(ev.completion_tokens) >= gp.max_tokens) ? FinishReason::Length
                                                                                                    : FinishReason::Stop;
             return false;
         }
