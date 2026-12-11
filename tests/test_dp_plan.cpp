@@ -170,6 +170,7 @@ int main() {
         // TP=4 on the same per-card data (three measured cards plus a fourth at the slowest measured bandwidth).
         tp3::PlacementRequest req = request_for(prof, tp3::Mode::Tp, 3);
         req.gpus.push_back(req.gpus[1]);
+        for (auto& g : req.gpus) g.power_cap_w = 150.0;  // rig policy: 150 W per card from 4 cards (1200 W PSU)
         req.links.assign(4, std::vector<tp3::Link>(4));
         for (uint32_t s = 0; s < 4; ++s)
             for (uint32_t d = 0; d < 4; ++d)
@@ -237,6 +238,26 @@ int main() {
                 c.detail.find("whole-model replica needs") != std::string::npos)
                 refused = true;
         check(refused, "the refusal names the replica and the card capacity");
+
+        // The rig policy ceiling follows the card count: 200 W is fine for three cards, refused for four.
+        check(tp3::policy_cap_ceiling_w(3) == 200.0 && tp3::policy_cap_ceiling_w(4) == 150.0,
+              "policy ceiling is 200 W up to 3 cards, 150 W from 4");
+        tp3::PlacementRequest hot = req;
+        hot.cap_ceiling_w = 300.0;  // a permissive request ceiling cannot lift the policy
+        for (auto& g : hot.gpus) g.power_cap_w = 200.0;
+        bool cap3_ok = true;
+        for (const auto& c : tp3::plan_placement(m, hot).checks)
+            if (c.name.compare(0, 13, "power.cap.gpu") == 0) cap3_ok = cap3_ok && c.ok;
+        check(cap3_ok, "200 W per card passes with three cards");
+        hot.gpus.push_back(hot.gpus.back());
+        if (!hot.links.empty()) {
+            for (auto& row : hot.links) row.push_back(row.back());
+            hot.links.push_back(hot.links.back());
+        }
+        bool cap4_refused = false;
+        for (const auto& c : tp3::plan_placement(m, hot).checks)
+            if (c.name.compare(0, 13, "power.cap.gpu") == 0 && !c.ok) cap4_refused = true;
+        check(cap4_refused, "200 W per card is refused with four cards");
 
         // More replicas than cards is refused.
         tp3::PlacementRequest over = req;

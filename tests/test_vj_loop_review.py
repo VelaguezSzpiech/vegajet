@@ -243,6 +243,34 @@ class ReviewLoop(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vj_opt_store.store_baseline(state, sha, 'tier1:k', 0.0)
 
+    def test_baseline_key_changes_with_the_rig_power_cap_or_clock(self):
+        import argparse
+        import vj_loop  # pyright: ignore[reportMissingImports]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prof = root / 'hw_profile.json'
+            prof.write_text('{"gpus": [{"mclk_mhz": 1140, "power_cap_w": 200}]}')
+            dev = root / 'drm/card1/device'
+            (dev / 'hwmon/hwmon3').mkdir(parents=True)
+            (dev / 'hwmon/hwmon3/power1_cap').write_text('200000000\n')
+            (dev / 'pp_dpm_mclk').write_text('0: 350Mhz \n1: 800Mhz \n2: 1140Mhz *\n')
+            rig = vj_loop.rig_identity(root / 'drm', prof)
+            self.assertIsNotNone(rig)
+            (dev / 'hwmon/hwmon3/power1_cap').write_text('150000000\n')
+            self.assertNotEqual(vj_loop.rig_identity(root / 'drm', prof), rig)
+            (dev / 'hwmon/hwmon3/power1_cap').write_text('200000000\n')
+            (dev / 'pp_dpm_mclk').write_text('0: 350Mhz \n1: 800Mhz \n2: 1000Mhz *\n')
+            self.assertNotEqual(vj_loop.rig_identity(root / 'drm', prof), rig)
+            self.assertIsNone(vj_loop.rig_identity(root / 'drm', root / 'missing.json'))
+            self.assertIsNone(vj_loop.rig_identity(root / 'nodrm', prof))
+            task = argparse.Namespace(judge_args=('--op=gemv',))
+            with patch.object(vj_loop, 'toolchain_identity', return_value={'clang': [1, 2]}):
+                a = vj_loop.baseline_key(task, root, rig=['p', ['200000000', '2: 1140Mhz *']])
+                b = vj_loop.baseline_key(task, root, rig=['p', ['200000000', '2: 1000Mhz *']])
+                self.assertTrue(a and b and a != b)
+                with patch.object(vj_loop, 'rig_identity', return_value=None):
+                    self.assertIsNone(vj_loop.baseline_key(task, root))
+
     def test_autotune_step_sweeps_inside_the_candidate_worktree(self):
         import argparse
         import vj_loop  # pyright: ignore[reportMissingImports]

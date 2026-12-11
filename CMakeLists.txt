@@ -198,7 +198,7 @@ if(NOT VEGAJET_CPU_ONLY)
         add_custom_command(
             OUTPUT "${hsaco_out}"
             # -fuse-cuid=none: no per-path __hip_cuid_<hash> symbol, so identical sources give byte-identical code
-            # objects in every worktree (judge warm A/B compares them to decide which modules to hot-swap).
+            # objects in every worktree (reproducible artifacts; code-object diffs show only real changes).
             COMMAND "${VEGAJET_HIPCC}" --genco --offload-arch=${VEGAJET_GFX_ARCH} -O3 -fuse-cuid=none
                     -I "${CMAKE_CURRENT_SOURCE_DIR}"
                     ${extra_flags}
@@ -625,7 +625,6 @@ add_test(NAME test_apply_handoff_selftest
 # ---- Alpha portability (core/portability): relaxed rig-specific doctor checks, device-access probe, fit check ----
 target_sources(vegajet_core PRIVATE core/portability.cpp)
 vj_test(test_portability)
-vj_test(test_kfd_swap_guard)
 
 add_test(NAME vegajet_cli_help COMMAND vegajet --help)
 # Use an empty synthetic host; a CPU-only build must never probe the test runner's GPUs.

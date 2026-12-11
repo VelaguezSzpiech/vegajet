@@ -8194,27 +8194,6 @@ public:
     std::string rank_bdf(uint32_t r) const override {
         return r < dev_.devices().size() ? dev_.devices()[r].bdf : std::string();
     }
-    void track_load_dispatches() override { dev_.record_dispatches(true); }
-    void mark_dispatch_epoch() override { dev_.mark_dispatch_epoch(); }
-    bool swap_code(const std::string& dir, std::vector<std::string>* swapped, std::string* why) override {
-        std::vector<std::pair<std::pair<uint32_t, uint64_t>, std::string>> names;  // pointers die on reload
-        names.reserve(kern_.size());
-        for (const auto& [key, k] : kern_) names.emplace_back(key, k->name);
-        std::string e;
-        if (!dev_.swap_code_dir(dir, swapped, &e)) {
-            if (why) *why = e;
-            return false;
-        }
-        for (const auto& [key, name] : names) {
-            const kfd::LoadedKernel* k = dev_.get_kernel(key.first, name);
-            if (!k) {
-                if (why) *why = "kernel " + name + " is missing from " + dir;
-                return false;
-            }
-            kern_[key] = k;
-        }
-        return true;
-    }
     kfd::Device dev_;
     uint32_t n_ = 0;
     std::map<std::pair<uint32_t, uint64_t>, const kfd::LoadedKernel*> kern_;

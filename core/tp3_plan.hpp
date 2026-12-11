@@ -144,6 +144,10 @@ struct PlacementGpu {
     uint32_t link_width = 0;    // host slot width in lanes (0 = unknown); x16 beats x8 for weight load and PLE reads
 };
 
+// Per-card power ceiling of the reference rig (docs/RIG_POLICY.md, set_power_cap.sh): a 1200 W PSU allows 200 W per
+// card for up to 3 cards and 150 W from 4. Planning checks every card against min(request ceiling, this).
+inline double policy_cap_ceiling_w(size_t n_gpus) { return n_gpus <= 3 ? 200.0 : 150.0; }
+
 struct PlacementRequest {
     Mode mode = Mode::Tp;
     uint32_t replicas = 0;              // DP only: whole-model replicas, 0 = one per GPU

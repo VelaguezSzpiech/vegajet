@@ -510,12 +510,13 @@ PlacementPlan plan_placement(const ops::ModelDesc& m, const PlacementRequest& re
                           m.attn.n_kv_heads > 0 && m.attn.head_dim > 0 && m.attn.n_q_heads % m.attn.n_kv_heads == 0;
     p.checks.push_back({"model", model_ok, model_ok ? m.arch : "incomplete ModelDesc (dims, heads or per-layer kinds)"});
     double caps = 0.0;
+    const double ceiling_w = std::min(req.cap_ceiling_w, policy_cap_ceiling_w(n));
     for (uint32_t g = 0; g < n; ++g) {
         const double w = req.gpus[g].power_cap_w;
         caps += w;
         Check c{"power.cap.gpu" + std::to_string(g), true, fmt("%.0f W", w)};
         if (w <= 0.0) { c.ok = false; c.detail = "no measured power cap: the card is not usable for planning"; }
-        else if (!(w <= req.cap_ceiling_w)) { c.ok = false; c.detail = fmt("%.0f W exceeds the %.0f W ceiling", w, req.cap_ceiling_w); }
+        else if (!(w <= ceiling_w)) { c.ok = false; c.detail = fmt("%.0f W exceeds the %.0f W ceiling", w, ceiling_w) + " for " + std::to_string(n) + " cards"; }
         else if (!(w >= req.cap_floor_w)) { c.ok = false; c.detail = fmt("%.0f W is below the %.0f W floor", w, req.cap_floor_w); }
         p.checks.push_back(c);
     }

@@ -219,60 +219,6 @@ class JudgeTest(unittest.TestCase):
             self.assertEqual(cmd[cmd.index('--sweep-cooldown-ms') + 1], '10000')
         self.assertLessEqual(vj_judge_rig.SWEEP_RUNS, 4)
 
-    def test_warm_tier3_loads_once_and_falls_back_cold_when_the_swap_is_refused(self):
-        import vj_judge_rig
-
-        class Healthy:
-            cards = [0, 1, 2]
-
-            def check(self):
-                pass
-
-        def sweep_rows(n, ms, ids='5 6 7'):
-            rows = []
-            for run in range(n):
-                rows.append(f'[vegajet] sweep run {run}: 9 prompt + 3 generated, wall 300.0 ms (prefill 10.0, '
-                            f'decode {3 * ms:.1f}, {ms:.2f} ms/token, 11.1 tok/s, spec=0/0 mean_accept=0.00), '
-                            'tokens == run 0')
-                rows.append(f'[vegajet] sweep token IDs {run}: {ids}')
-            return rows
-
-        def run(outcome, cand_ids='5 6 7'):
-            calls = []
-
-            def fake_monitored(cmd, env, prefix, health, deadline):
-                calls.append(cmd)
-                n = int(cmd[cmd.index('--sweep') + 1])
-                if '--warm-arms' not in cmd:
-                    return 0, '\n'.join(sweep_rows(n, 90.0)) + '\n'
-                if outcome == 'refused':
-                    return 5, '[vegajet] warm swap refused: module vj_kfd_base changed and its kernel x ran\n'
-                rows = ['[vegajet] sweep: load + upload 85000.0 ms (once)']
-                for arm, ms in enumerate((90.0, 80.0, 90.0)):
-                    rows.append(f'[vegajet] warm arm {arm}: code from h{arm} (1 modules swapped, 9.0 ms)')
-                    rows += sweep_rows(n, ms, cand_ids if arm == 1 else '5 6 7')
-                return 0, '\n'.join(rows) + '\n'
-
-            spec = dict(tp=3, timeout=600, timed=True, model='m', prompt='p', tokens=48, warm=dict(bin='b'),
-                        arms=[dict(name='base', bin='b', hsaco='h0'), dict(name='candidate', bin='c', hsaco='h1'),
-                              dict(name='base-after', bin='b', hsaco='h0')])
-            with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.Health', return_value=Healthy()), \
-                    patch('vj_judge_rig.monitored', side_effect=fake_monitored), \
-                    patch('vj_judge_rig.ARM_COOLDOWN_S', 0):
-                return vj_judge_rig.run_window(spec, Path(tmp)), spec, calls
-
-        ms, spec, calls = run('ok')
-        self.assertEqual((ms, spec['mode'], len(calls)), ([90.0, 80.0, 90.0], 'warm', 1))
-        warm = calls[0]
-        self.assertEqual(warm[warm.index('--warm-arms') + 1], 'h0,h1,h0')
-        self.assertEqual(warm[warm.index('--hsaco-dir') + 1], 'h0')
-        self.assertEqual(warm[warm.index('--sweep-cooldown-ms') + 1], '10000')
-        ms, spec, calls = run('refused')
-        self.assertEqual((ms, spec['mode'], len(calls)), ([90.0, 90.0, 90.0], 'cold', 4))
-        with self.assertRaises(vj_judge_rig.Reject) as caught:
-            run('ok', cand_ids='5 6 8')
-        self.assertEqual(caught.exception.status, vj_judge_rig.PARITY_FAIL)
-
     def test_rig_builds_every_gated_code_object_with_the_binary(self):
         import vj_judge_rig
         listing = 'vegajet: CXX_EXECUTABLE_LINKER\nhsaco_vj_vm_moe_iq: phony\nhsaco_vj_kfd_base: phony\n' \
@@ -282,56 +228,12 @@ class JudgeTest(unittest.TestCase):
             self.assertEqual(vj_judge_rig.production_targets(Path('/b')),
                              ['vegajet', 'hsaco_vj_kfd_base', 'hsaco_vj_vm_moe_iq'])
 
-    def test_warm_win_is_confirmed_cold_and_losses_stand(self):
-        import vj_judge_rig
-        calls = []
-
-        def window(results):
-            def run(warm):
-                calls.append('warm' if warm else 'cold')
-                return results.pop(0)
-            return run
-
-        win = dict(mode='warm', status=0, metrics=[100.0, 90.0, 100.0])
-        cold = dict(mode='cold', status=0, metrics=[100.0, 99.5, 100.0])
-        self.assertEqual(vj_judge_rig.tier3_result(window([win, cold]), {'bin': 'b'})['metrics'], [100.0, 99.5, 100.0])
-        self.assertEqual(calls, ['warm', 'cold'])
-        calls.clear()
-        loss = dict(mode='warm', status=0, metrics=[100.0, 110.0, 100.0])
-        self.assertEqual(vj_judge_rig.tier3_result(window([loss]), {'bin': 'b'})['metrics'], [100.0, 110.0, 100.0])
-        self.assertEqual(calls, ['warm'])
-        calls.clear()
-        refused = dict(mode='cold', status=0, metrics=[100.0, 90.0, 100.0])  # warm refused -> already cold
-        vj_judge_rig.tier3_result(window([refused]), {'bin': 'b'})
-        self.assertEqual(calls, ['warm'])
-        calls.clear()
-        bad = dict(mode='warm', status=vj_judge_rig.PARITY_FAIL, reason='tokens differ')
-        cold_ok = dict(mode='cold', status=0, metrics=[100.0, 101.0, 100.0])
-        self.assertEqual(vj_judge_rig.tier3_result(window([bad, cold_ok]), {'bin': 'b'})['status'], 0)
-        self.assertEqual(calls, ['warm', 'cold'])  # a warm parity failure never stands on its own
-        calls.clear()
-        self.assertEqual(vj_judge_rig.tier3_result(window([dict(bad), dict(cold_ok)]), {'bin': 'b'}, timed=False)['mode'], 'cold')
-
     def test_tmem_stop_can_only_be_lowered(self):
         import vj_judge_rig
         self.assertEqual(vj_judge_rig.tmem_stop_c({}), 75.0)
         self.assertEqual(vj_judge_rig.tmem_stop_c({'VJ_TMEM_STOP_C': '70'}), 70.0)
         for raised in ('80', '95', 'abc', '-1', '0'):
             self.assertEqual(vj_judge_rig.tmem_stop_c({'VJ_TMEM_STOP_C': raised}), 75.0, raised)
-
-    def test_warm_tier3_requires_device_only_changes(self):
-        import vj_judge_rig
-        with tempfile.TemporaryDirectory() as tmp:
-            root, build = Path(tmp) / 'src', Path(tmp) / 'build-gpu'
-            host = {os.path.normpath(root / 'core/vm_engine.cpp'), os.path.normpath(root / 'ops/kernels/vj_vm_ar.hpp')}
-            for changed, verdict in [('ops/kernels/vj_vm_moe_iq.hip\ntools/x.py', None),
-                                     ('ops/kernels/vj_vm_ar.hpp', 'host code changed'),
-                                     ('core/vm_engine.cpp', 'host code changed'),
-                                     ('cmake/lanes/x.cmake', 'build configuration changed')]:
-                with patch('vj_judge_rig.git', return_value=changed), \
-                        patch('vj_judge_rig.host_inputs', return_value=host):
-                    reason = vj_judge_rig.warm_ineligible(root, build, 'a' * 40)
-                self.assertTrue(reason is None if verdict is None else reason.startswith(verdict), (changed, reason))
 
     def test_rig_reports_the_dispatches_in_flight_per_rank(self):
         from vj_judge_rig import unfinished_batches

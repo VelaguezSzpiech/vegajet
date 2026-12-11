@@ -189,14 +189,34 @@ def toolchain_identity(build):
     return signature, tools
 
 
-def baseline_key(task, build):
-    """Cache key of the parent's Tier 1 metric: operator flags plus the toolchain identity (the commit is the other
-    half). None (no caching) when the toolchain cannot be identified."""
+def rig_identity(sysfs=Path('/sys/class/drm'), profile=None):
+    """What a cached GPU metric was measured on: the calibrated hw_profile.json (clocks, caps, bandwidth) and every
+    card's live power cap and active memory clock. A power-cap or clock change therefore invalidates cached numbers.
+    None (no caching) when there is no profile or no card."""
+    profile = Path(profile or os.environ.get('VEGAJET_HW_PROFILE') or Path.home() / '.config/vegajet/hw_profile.json')
+    try:
+        ident = [hashlib.sha256(profile.read_bytes()).hexdigest()]
+    except OSError:
+        return None
+    for dev in sorted(sysfs.glob('card[0-9]*/device')):
+        caps = sorted(dev.glob('hwmon/hwmon*/power1_cap'))
+        try:
+            mclk = next((line for line in (dev / 'pp_dpm_mclk').read_text().splitlines() if line.endswith('*')), '')
+            ident.append([caps[0].read_text().strip() if caps else '', mclk.strip()])
+        except OSError:
+            continue
+    return ident if len(ident) > 1 else None
+
+
+def baseline_key(task, build, rig=None):
+    """Cache key of the parent's Tier 1 metric: operator flags, the toolchain identity and the rig identity (the
+    commit is the other half). None (no caching) when either identity is unknown."""
     flags = gpu_op_flags(task)
     ident = toolchain_identity(build) if flags else None
-    if not ident:
+    rig = rig if rig is not None else (rig_identity() if flags else None)
+    if not ident or not rig:
         return None
-    return 'tier1:' + hashlib.sha256(json.dumps([flags, ident], sort_keys=True).encode()).hexdigest()[:24]
+    return 'tier1:' + hashlib.sha256(json.dumps([flags, ident, rig], sort_keys=True).encode()).hexdigest()[:24]
 
 
 def gpu_op_flags(task):
@@ -379,9 +399,6 @@ def attempt(args, task, root, state, builds, worktree):
             # After a keep, the next iteration compares against the new HEAD.
             git(root, 'worktree', 'add', '--detach', str(baseline), parent)
             invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(slot_build(baseline, 'gpu'))]
-        if task.tier == 3 and args.warm_screen:
-            # Opt-in speed mode: warm losses stand as screen verdicts, wins and parity failures are re-run cold.
-            invocation.append('--warm-hsaco')
         try:
             if args.deadline is not None:
                 invocation += ['--wall-deadline', str(args.deadline)]
@@ -437,9 +454,6 @@ def main():
                     help='JSON spec (default: next eligible docs/specs entry via vj_orchestrate)')
     ap.add_argument('--xray', type=Path, help='xray_brief.md or JSON used to rank specs when --task is omitted')
     ap.add_argument('--tier', type=int, choices=range(4), help='must match the spec (default: the spec tier)')
-    ap.add_argument('--warm-screen', action='store_true',
-        help='Tier 3: one model load with device-code hot swap; warm losses stand as screen verdicts, wins and '
-             'parity failures are re-run cold (default: every Tier 3 window is cold)')
     ap.add_argument('--max-iters', type=int, required=True)
     ap.add_argument('--worker-cmd', required=True)
     ap.add_argument('--worker-id', default='local')

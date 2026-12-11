@@ -664,9 +664,6 @@ def parser():
     ap.add_argument('--tp', type=int, default=1)
     ap.add_argument('--tokens', type=int, default=64)
     ap.add_argument('--rig-timeout', type=int, default=600)
-    ap.add_argument('--warm-hsaco', action='store_true',
-                    help='Tier 3: when the candidate changes device code only, load the weights once and hot-swap the '
-                         'code objects base -> candidate -> base (falls back to a cold reload per arm otherwise)')
     ap.add_argument('--review-cmd', help='trusted shell reviewer')
     ap.add_argument('--review-task', type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--wall-deadline', type=float, help=argparse.SUPPRESS)

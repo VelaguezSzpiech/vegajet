@@ -89,16 +89,6 @@ public:
     // True when submitted programs really execute (GPU, CPU interpreter): the engine then gathers the embedding row
     // and reads the head's logits per token. The bookkeeping mock does not compute and keeps the IoBlock path.
     virtual bool computes() const { return true; }
-    // Judge warm A/B: point every kernel this backend resolved at the same-named kernel of the code objects in `dir`
-    // (host state, weights and kernargs untouched). Only valid when host code is identical between the arms.
-    virtual void track_load_dispatches() {}  // call before the model loads when swap_code will be used
-    virtual void mark_dispatch_epoch() {}    // warm A/B: call before every sweep run (core/kfd_swap_guard.hpp)
-    virtual bool swap_code(const std::string& dir, std::vector<std::string>* swapped, std::string* why) {
-        (void)dir;
-        (void)swapped;
-        if (why) *why = "this backend cannot swap code objects";
-        return false;
-    }
 };
 
 // The token path's IO block (one per rank, 64 B).
