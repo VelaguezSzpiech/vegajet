@@ -107,7 +107,7 @@ paths:
               with `top_logprobs` (VEGAJET_LOGITS_DUMP_TOPK, 1..20, default 20;
               VEGAJET_LOGITS_DUMP_ID sets the record id prefix). Same record
               shape as the eval dump.
-        status: tracked as VJ-203 in docs/plan/TECH_EVAL_API.md
+        status: tracked as VJ-203 in docs/archive/plan/TECH_EVAL_API.md
       requestBody:
         required: true
         content:
