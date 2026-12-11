@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -331,6 +332,16 @@ class Device {
     bool reload_all_hsacos(std::string* err = nullptr);
     std::vector<std::string> loaded_module_names() const;
     uint64_t reload_generation() const { return reload_generation_; }
+    // Warm A/B code swap (judge Tier 3): record which kernels run while the model loads and in each sweep run
+    // (mark_dispatch_epoch() before every run), then reload every module whose file differs in `dir` (same file
+    // names). Refused unless each changed module passes kfd::swap_refusal (core/kfd_swap_guard.hpp): none of its
+    // kernels ran during load, and the ones that ran in the previous arm ran in every run of it.
+    void record_dispatches(bool on) {
+        record_dispatches_ = on;
+        dispatch_log_valid_ |= on;
+    }
+    void mark_dispatch_epoch();
+    bool swap_code_dir(const std::string& dir, std::vector<std::string>* swapped, std::string* err = nullptr);
 
     const LoadedKernel* get_kernel(size_t gpu_idx, const std::string& name) const;
     const std::vector<DeviceInfo>& devices() const { return devices_; }
@@ -460,6 +471,13 @@ class Device {
     std::vector<LoadedModule> loaded_modules_;
     std::string last_hsaco_dir_;
     uint64_t reload_generation_ = 0;
+    bool record_dispatches_ = false;
+    bool dispatch_log_valid_ = false;
+    bool load_closed_ = false;                         // the load epoch ends at the first epoch mark or swap
+    std::unordered_set<std::string> dispatched_names_;  // current epoch
+    std::unordered_set<std::string> load_names_;        // kernels that ran while the model loaded
+    std::vector<std::unordered_set<std::string>> run_epochs_;  // one per sweep run since the last swap
+    void close_dispatch_epoch();
     std::vector<std::unordered_map<std::string, LoadedKernel>> kernels_;
 
     KfdBuffer host_pinned_arena_;

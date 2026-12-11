@@ -576,14 +576,17 @@ def _check_report(report):
                 _number(value, key)
 
 
-def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_before=None, health_after=None):
+def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_before=None, health_after=None,
+                  *, shape_data=False):
     objects = [json.loads(line) for line in raw_path.read_text().splitlines() if line.strip()]
-    if any(not isinstance(obj, dict) or obj.get('type') not in ('meta', 'step', 'm1', 'm1_bytes', 'summary')
+    if any(not isinstance(obj, dict) or obj.get('type') not in ('meta', 'step', 'm1', 'm1_bytes', 'm1_shape', 'summary')
            for obj in objects):
         raise ValueError('invalid trace record')
     metas = [x for x in objects if x['type'] == 'meta']
     steps = [x for x in objects if x['type'] == 'step']
-    m1 = raw_m1_summary([x for x in objects if x['type'] == 'm1'])
+    m1_records = [x for x in objects if x['type'] == 'm1']
+    shape_records = [x for x in objects if x['type'] == 'm1_shape']
+    m1 = raw_m1_summary(m1_records)
     byte_model = m1_byte_model([x for x in objects if x['type'] == 'm1_bytes'])
     summaries = [x for x in objects if x['type'] == 'summary']
     if len(metas) != 1 or len(summaries) > 1 or not (steps or summaries):
@@ -616,6 +619,10 @@ def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_be
             raise ValueError(f'invalid encoding flag {k}')
     if meta.get('prof_moe_layer') is not None and type(meta['prof_moe_layer']) is not int:
         raise ValueError('invalid profiled MoE layer')
+    straight_obj = meta.get('m1_straight_hsaco')
+    if straight_obj is not None and straight_obj not in ('vj_vm_straight.hsaco', 'vj_vm_straight_w4.hsaco',
+                                                         'vj_vm_straight_prof.hsaco'):
+        raise ValueError('invalid M=1 straight code object')
     if card_bw and (len(card_bw) != tp or any(_number(x, 'card bandwidth') <= 0 for x in card_bw)):
         raise ValueError('provide one positive bandwidth per rank')
     groups = {'gdn': ['hc_attn_norm','hc_attn_down','hc_attn_up','qkvz_conv_ba','delta_gnorm','ssm_out','ar_hcpost','hc_ffn_norm','hc_ffn_down','hc_ffn_up'], 'gqa': ['hc_attn_norm','hc_attn_down','hc_attn_up','qkv','qknorm_kv','flash_gnorm','o_proj','ar_hcpost','hc_ffn_norm','hc_ffn_down','hc_ffn_up'], 'moe': ['p1_rtr_sh','p23_topk_gu','p4_down','p5_ar_hcpost'], 'head': ['hc_norm','hc_down','hc_up','lm_gemv','argmax']}
@@ -759,12 +766,21 @@ def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_be
         'moe_unique_experts': {str(rank): rd(val, 2) for rank, val in u.items()},
     }
     _check_report(report)
+    bw = rank_bandwidths(byte_model, card_bw, tp) if m1 or shape_records else []
     if m1:
-        bw = rank_bandwidths(byte_model, card_bw, tp)
-        limits = m1_kernel_limits(hsaco_dir, objdump_bin)
+        saw_straight = any(r.get('opcode') == 0 and isinstance(r.get('kernel'), str)
+                           and r['kernel'].endswith('_straight') for r in shape_records)
+        limits = m1_kernel_limits(hsaco_dir, objdump_bin, straight_obj if saw_straight else None)
         report['raw_m1_roofline'] = m1_roofline(m1, byte_model, bw, limits, tp)
         report['raw_m1_kernels'] = limits
         report['sanity'] = m1_sanity(m1, report['raw_m1_roofline'])
+    if shape_records or shape_data:
+        from vj_xray_shapes import aggregate_shapes, decorate, exact_shapes
+
+        rows = (exact_shapes(shape_records, m1_records, tp, bw, opcode_names())
+                if shape_records else aggregate_shapes(report, byte_model, bw) if m1 else [])
+        report['executed_shapes'] = decorate(rows, report.get('raw_m1_kernels', {}), gate_classes(),
+                                             opcode_functions(), _target)
     report['findings'] = ranked_findings(report)
     return report
 
@@ -964,11 +980,12 @@ def gate_classes():
     return out
 
 
-def m1_kernel_limits(hsaco_dir, objdump_bin):
+def m1_kernel_limits(hsaco_dir, objdump_bin, straight_obj=None):
     """Static limits of the kernels raw M=1 decode runs: .text bytes, L1I headroom, VGPRs vs the gate class."""
     classes = gate_classes()
     out = {}
-    for name in ('vj_universal_vm.hsaco', 'vj_vm_moe_iq.hsaco'):
+    names = ('vj_universal_vm.hsaco', 'vj_vm_moe_iq.hsaco') + ((straight_obj,) if straight_obj else ())
+    for name in names:
         path = Path(hsaco_dir) / name
         if not path.is_file():
             continue
@@ -1023,8 +1040,9 @@ def m1_roofline(m1, model, bw, limits, tp):
         roofline_ms = round(max(roof), 4) if roof else None
         eff = round(100.0 * roofline_ms / ms, 1) if roofline_ms else None
         kernels = sorted({k for r in per_rank for row in per_rank[r] for k in _kernels_for(row[2], limits)})
+        plan_kernels = sorted({row[2] for rank in per_rank.values() for row in rank})
         opcodes = sorted({names.get(row[1], f'op{row[1]}') for r in per_rank for row in per_rank[r]},
-                         key=lambda n: -sum(row[4] for row in per_rank.get(0, []) if names.get(row[1]) == n))
+                         key=lambda n: (-sum(row[4] for row in per_rank.get(0, []) if names.get(row[1]) == n), n))
         if name.startswith('Other.') and not opcodes:
             opcodes = [name.split('.', 1)[1]]
         if name == 'GridBar':
@@ -1058,6 +1076,7 @@ def m1_roofline(m1, model, bw, limits, tp):
             if lim else None
         out.append({'bucket': name, 'ms': round(ms, 3), 'rank_bytes': rank_bytes, 'ops_per_token': ops,
                     'roofline_ms': roofline_ms, 'hbm_eff_pct': eff, 'opcodes': opcodes, 'kernels': kernels,
+                    'plan_kernels': plan_kernels,
                     'tightest_kernel': ({'name': next(k for k in kernels if limits[k] is worst), **worst}
                                         if worst else None),
                     'causes': causes, 'target': target})
@@ -1233,6 +1252,8 @@ def cmd_run(args):
     model = args.model or find_default_model()
     if not model or not Path(model).is_file():
         raise ValueError('pass --model or set VEGAJET_MODEL to a readable model file')
+    if not 1 <= args.n <= 48:
+        raise ValueError('capture bursts require 1..48 tokens')
     out = Path(args.out_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     raw = out / 'xray_raw.jsonl'
@@ -1246,16 +1267,28 @@ def cmd_run(args):
         env['VEGAJET_DENSE_W4'] = '0'
     for kv in args.env or []:
         key, sep, value = kv.partition('=')
-        if not sep or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) or key in ('VJ_ALLOW_SPILLS', 'VJ_ALLOW_GPU', 'VJ_XRAY_JSON', 'VEGAJET_HSACO_DIR'):
+        if not sep or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) or key in ('VJ_ALLOW_SPILLS', 'VJ_ALLOW_GPU', 'VJ_XRAY_JSON', 'VEGAJET_HSACO_DIR', 'VJ_TMEM_STOP_C', 'VEGAJET_QUEUE_USERPTR'):
             raise ValueError('--env expects NAME=VALUE (guard variables cannot be overridden)')
         env[key] = value
     env.pop('VJ_ALLOW_SPILLS', None)
+    if args.emit_specs:
+        if args.mtp_k not in (None, 0):
+            raise ValueError('--emit-specs captures raw M=1; do not enable MTP')
+        env.pop('VJ_VM_SYNC', None)  # its serialized steps cannot populate the warm timings
+        env.update(VEGAJET_MTP_K='0', VEGAJET_SPEC_CASCADE='0', VEGAJET_TREE_SPEC='0',
+                   VJ_VM_OP_PROFILE='1', VJ_XRAY_SHAPES='1')
     env.update(VJ_XRAY_JSON=str(raw), VEGAJET_HSACO_DIR=str(Path(args.hsaco_dir).resolve()), VJ_ALLOW_GPU='1')
     health = Health()
     env['RIG_N_CARDS'] = str(len(health.cards))
     env['RIG_RESULTS'] = str(out)
-    cmd = queue_command(REPO_ROOT, 900, [str(Path(args.bin).resolve()), 'run', '--universal', '--model', model,
-                                         '--tp', str(args.tp), '--prompt', args.prompt, '-n', str(args.n)])
+    capture = [str(Path(args.bin).resolve()), 'run', '--universal', *(['--raw'] if args.emit_specs else []),
+               '--model', model, '--tp', str(args.tp), '--prompt', args.prompt, '-n', str(args.n)]
+    # Supervise the engine inside the lease, not gpuq itself. Before/after samples alone miss short trips.
+    config = out / 'capture.json'
+    with config.open('x') as stream:
+        json.dump(dict(cmd=capture, timeout=890, xray=True), stream)
+    cmd = queue_command(REPO_ROOT, 900, [sys.executable, str(REPO_ROOT / 'tools/vj_judge.py'),
+                                         '--_op-window', str(config)])
     before = sample_gpu_health()
     proc = subprocess.run(cmd, env=env, text=True, capture_output=True)
     after = sample_gpu_health()
@@ -1265,8 +1298,11 @@ def cmd_run(args):
     if proc.returncode:
         print(proc.stderr, file=sys.stderr, end='')
         return proc.returncode
-    report = analyze_trace(raw, Path(args.hsaco_dir), Path(args.gate_bin), Path(args.objdump_bin), args.card_bw, before, after)
+    report = analyze_trace(raw, Path(args.hsaco_dir), Path(args.gate_bin), Path(args.objdump_bin), args.card_bw,
+                           before, after, shape_data=bool(args.emit_specs))
     brief = render_brief(report)
+    if args.emit_specs:
+        write_shape_specs(report, args.emit_specs, out)
     (out / 'xray.json').write_text(json.dumps(report, indent=2, allow_nan=False))
     (out / 'xray_brief.md').write_text(brief)
     (out / 'xray_deep.md').write_text(render_brief(report, True))
@@ -1275,11 +1311,22 @@ def cmd_run(args):
 
 
 def cmd_analyze(args):
-    report=analyze_trace(Path(args.raw),Path(args.hsaco_dir),Path(args.gate_bin),Path(args.objdump_bin),args.card_bw)
+    report=analyze_trace(Path(args.raw),Path(args.hsaco_dir),Path(args.gate_bin),Path(args.objdump_bin),args.card_bw,
+                         shape_data=bool(args.emit_specs))
     brief=render_brief(report,args.deep)
+    if args.emit_specs:
+        anchor = args.out_json or args.out_brief or args.raw
+        write_shape_specs(report, args.emit_specs, Path(anchor).resolve().parent)
     if args.out_json: Path(args.out_json).write_text(json.dumps(report,indent=2,allow_nan=False))
     if args.out_brief: Path(args.out_brief).write_text(brief)
     print(brief); return 0
+
+
+def write_shape_specs(report, destination, report_dir):
+    from vj_xray_shapes import emit_specs
+
+    emit_specs(report['executed_shapes'], report['meta']['tp'], Path(destination),
+               report_dir / 'xray_shapes.json', REPO_ROOT)
 
 
 def cmd_diff(args):
@@ -1354,7 +1401,7 @@ def main() -> int:
     p_run = sub.add_parser("run", help="Run live query on GPU and produce X-Ray v4 reports")
     p_run.add_argument("--model", default=None)
     p_run.add_argument("--tp", type=int, default=1)
-    p_run.add_argument("-n", type=int, default=64)
+    p_run.add_argument("-n", type=int, default=48)
     p_run.add_argument("--prompt", default=DEFAULT_PROMPT)
     p_run.add_argument("--mtp-k", type=int, default=None)
     p_run.add_argument("--fr-spec-rows", type=int, default=None)
@@ -1366,6 +1413,7 @@ def main() -> int:
     p_run.add_argument("--gate-bin", default=str(DEFAULT_GATE_BIN))
     p_run.add_argument("--objdump-bin", default=str(DEFAULT_OBJDUMP))
     p_run.add_argument("--card-bw", type=float, nargs="+", default=DEFAULT_CARD_BW_GBPS)
+    p_run.add_argument("--emit-specs", type=Path, metavar="DIR", help="write ranked raw M=1 shapes and task cards")
     p_run.set_defaults(func=cmd_run)
 
     p_an = sub.add_parser("analyze", help="Analyze an existing xray_raw.jsonl")
@@ -1377,6 +1425,7 @@ def main() -> int:
     p_an.add_argument("--gate-bin", default=str(DEFAULT_GATE_BIN))
     p_an.add_argument("--objdump-bin", default=str(DEFAULT_OBJDUMP))
     p_an.add_argument("--card-bw", type=float, nargs="+", default=DEFAULT_CARD_BW_GBPS)
+    p_an.add_argument("--emit-specs", type=Path, metavar="DIR", help="write shape manifest and offline task cards")
     p_an.set_defaults(func=cmd_analyze)
 
     p_df = sub.add_parser("diff", help="Diff two xray.json reports")

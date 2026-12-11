@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <filesystem>
 
 namespace vegajet::vmengine {
 
@@ -75,6 +76,97 @@ struct Weight {
     bool f32 = false;  // a dense FP32 image (the lossless router read by GemvF32), replicated on every rank
     bool rank0_only = false;  // embedded MTP layer: kept whole on rank 0 only (zero draft AllReduce)
 };
+
+int audit_layer(const std::string& name) {
+    return name.rfind("blk.", 0) == 0 ? std::atoi(name.c_str() + 4) : -1;
+}
+
+bool straight_enabled(const vmplan::TokenPlan& plan, vmaudit::Report* audit) {
+    const bool disabled = std::getenv("VJ_VM_NO_STRAIGHT") != nullptr;
+    if (disabled) {
+        const int gate_line = __LINE__ - 1;
+        if (audit) for (size_t li = 0; li < plan.launches.size(); ++li) {
+            const auto& l = plan.launches[li];
+            if (l.kernel != vmplan::Kernel::MoeIq)
+                audit->record("bytecode_fallback", __FILE__, gate_line, "std::getenv(\"VJ_VM_NO_STRAIGHT\") != nullptr",
+                              "VJ_VM_NO_STRAIGHT is set", "VJ_VM_NO_STRAIGHT unset", l.layer, std::to_string(li));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool bytecode_launch(const vmplan::Launch& l) { return l.kernel != vmplan::Kernel::MoeIq; }
+
+// Every bound ArTile appends one descriptor in token-plan order.
+std::vector<std::pair<size_t, int>> ar_owners(const vmplan::TokenPlan& plan) {
+    std::vector<std::pair<size_t, int>> owners;
+    for (size_t li = 0; li < plan.launches.size(); ++li)
+        for (auto op : plan.launches[li].ops)
+            if (op == vm::ArTile) owners.emplace_back(li, plan.launches[li].layer);
+    return owners;
+}
+
+uint32_t batch_ar_tile_rows(uint32_t rows, bool multisequence, vmaudit::Report* audit = nullptr,
+                            int layer = -1, size_t ar = 0, bool static_bound = false) {
+    const uint32_t min_tr = (rows + 63u) / 64u;
+    const uint32_t tile_rows = std::max<uint32_t>(multisequence ? 2048u : 256u, (min_tr + 255u) & ~255u);
+    // vj_vm_verify_straight's ar_tile_hcpost_ss_verify_m requires exactly 256 rows per tile.
+    if (tile_rows != 256u) VJ_AUDIT_AT(audit, "unfused_ar_clamp", "tile_rows != 256u",
+                    std::string(multisequence ? "multi-sequence" : "verify") +
+                        (static_bound ? " (if using straight AR+HcPost): tile_rows >= " :
+                         ": rows=" + std::to_string(rows) + ", tile_rows=") + std::to_string(tile_rows),
+                    "tile_rows=256 for fused AR+HcPost", layer, std::to_string(ar));
+    return tile_rows;
+}
+
+void audit_plan(const universal::Executor& ex, const vmplan::TokenPlan& plan, uint32_t tp, vmaudit::Report* audit) {
+    if (!audit) return;
+    const auto& d = ex.description().dims;
+    if (tp > 1 && plan.replicate_mixer) {
+        const int gate_line = __LINE__ - 1;
+        const char* forced = std::getenv("VEGAJET_REPLICATE_MIXER");
+        const std::string actual = "tp=" + std::to_string(tp) + ", replicate_mixer=true, force=" +
+                                   (forced ? forced : "unset") + ", q_heads=" + std::to_string(d.n_q_heads) +
+                                   ", kv_heads=" + std::to_string(d.n_kv_heads) +
+                                   ", gdn_k_groups=" + std::to_string(d.gdn_k_groups) +
+                                   ", gdn_v_heads=" + std::to_string(d.gdn_v_heads);
+        for (uint32_t layer = 0; layer < plan.n_layers; ++layer)
+            audit->record("replicated_mixer", __FILE__, gate_line, "tp > 1 && plan.replicate_mixer", actual,
+                          "replicate_mixer=false at requested TP", static_cast<int>(layer), "token mixer");
+    }
+    const auto& formats = ex.formats();
+    if (formats.expert != quant::NativeFormat::VJ_Q4_DOT8) {
+        const int gate_line = __LINE__ - 1;
+        for (const auto& t : ex.tensors()) if (t.role == quant::TensorRole::RoutedMoE)
+            audit->record("format_downgrade", __FILE__, gate_line, "formats.expert != VJ_Q4_DOT8",
+                          std::string(quant::native_format_name(formats.expert)) + "; " + formats.expert_note,
+                          "VJ_Q4_DOT8 passes support/budget and wins format selection", audit_layer(t.name), t.name);
+    }
+    std::map<std::string, const universal::TensorSpec*> tensors;
+    for (const auto& t : ex.tensors()) tensors.emplace(t.name, &t);
+    std::set<int32_t> router_layers;
+    for (const auto& l : plan.launches)
+        if (l.layer >= 0 && std::find(l.ops.begin(), l.ops.end(), vm::MoeRouterTopK) != l.ops.end())
+            router_layers.insert(l.layer);
+    for (size_t li = 0; li < plan.launches.size(); ++li) {
+        const auto& l = plan.launches[li];
+        if (l.kernel == vmplan::Kernel::MoeIq) VJ_AUDIT_AT(audit, "standalone_launch", "l.kernel == vmplan::Kernel::MoeIq",
+                        "dedicated IQ expert GEMV launch", "expert GEMV in a fused VM block", l.layer, std::to_string(li));
+        if (!router_layers.count(l.layer)) continue;
+        for (size_t oi = 0; oi < l.ops.size(); ++oi) {
+            // Match the canonical bound router matrix, not any other F32 GEMV in the same block.
+            if (l.ops[oi] != vm::GemvF32 || l.roles[oi] != "ffn_gate_inp.weight") continue;
+            const auto it = tensors.find("blk." + std::to_string(l.layer) + "." + l.roles[oi]);
+            if (it == tensors.end() || it->second->shape.size() < 2) continue;
+            const auto& t = *it->second;
+            if (t.disk_type == static_cast<uint32_t>(quant::DiskQuantType::BF16)) VJ_AUDIT_AT(
+                            audit, "bf16_router_packing", "t.disk_type == BF16 for the bound GemvF32 router",
+                            "BF16 disk -> " + std::to_string(t.shape[1]) + "x" + std::to_string(t.shape[0]) + " FP32 device matrix",
+                            "lossless BF16 storage (FP32 accumulation)", l.layer, t.name);
+        }
+    }
+}
 
 }  // namespace
 
@@ -119,6 +211,16 @@ std::unique_ptr<VmEngine> VmEngine::create(const universal::Executor& ex, std::s
         e->opt_.cache_policy |= (static_cast<uint32_t>(std::lround(r * 255.0)) & 0xffu) << 16;
     }
     e->plan_ = vmplan::build_token_plan(ex.description(), ex.formats().expert, e->opt_.tp);
+    if (const char* path = vmaudit::output_path()) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(path, ex.artifact(), ec))
+            std::fprintf(stderr, "[vegajet] plan audit output must not be the model artifact\n");
+        else
+            e->audit_ = std::make_unique<vmaudit::Report>(path, true, e->opt_.tp, e->plan_.n_layers);
+    }
+    const vmaudit::Flush audit_flush{e->audit_.get()};
+    const vmaudit::Scope audit_scope(e->audit_.get());
+    audit_plan(ex, e->plan_, e->opt_.tp, e->audit_.get());
     if (e->opt_.tp > 1 && e->plan_.replicate_mixer) {
         std::fprintf(stderr,
                      "[vegajet] WARNING: TP=%u running with replicated token mixer (KV/GDN state & mixer weights "
@@ -1717,7 +1819,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 return -1;
             };
             std::vector<std::pair<size_t, vm::VjExpertGemvDesc>> expert_descs;  // (op, descriptor) -> ptr3 below
-            if (std::getenv("VJ_VM_TRACE")) {
+            if (std::getenv("VJ_VM_TRACE") || std::getenv("VJ_PARITY_TRACE")) {
                 // only values a later launch reads (or token-boundary values): the arena reuses a slot once its value
                 // is dead, so a value consumed inside its own launch no longer holds its bytes at the launch's end
                 s.launch_writes.assign(plan_.launches.size(), {});
@@ -2357,6 +2459,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         if (!s.programs || !s.kernargs || (!ars.empty() && !ar_va)) return fail("no room for the token programs");
         std::vector<uint8_t> ka(gpu_range.size() * kKernargBytes, 0);
         std::string uw;
+        const bool xray_shapes = std::getenv("VJ_XRAY_JSON") && std::getenv("VJ_XRAY_SHAPES");
         for (size_t i = 0; i < gpu_range.size(); ++i) {
             const uint64_t pva = s.programs + uint64_t(gpu_range[i].first) * sizeof(vm::VjVmOpDesc);
             const uint64_t st = s.io + offsetof(IoBlock, status);
@@ -2376,6 +2479,10 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 kn += "_" + std::to_string(ty);
             }
             if (!be_->kernel(rank, kn, &ko, &uw)) return fail("kernel " + kn + ": " + uw);
+            if (xray_shapes) {
+                s.xray_launch_symbols.push_back(kn);
+                s.xray_launch_plan_index.push_back(i);
+            }
             s.launches.push_back({ko, s.kernargs + i * kKernargBytes, opt_.workgroups * 256u, 256, 0});
         }
         s.kernarg_host = ka;
@@ -3252,6 +3359,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                                 s.verify_disp_kind.reserve(plan_.launches.size() + ple_bar_slot);
                                                 for (size_t li = 0; li < plan_.launches.size(); ++li) {
                                                     if (has_ple_by_li[li]) {
+                                                        VJ_AUDIT_AT(audit_.get(), "standalone_launch", "has_ple_by_li[li]",
+                                                                    "separate verify PLE dispatch", "PLE fused into verify mixer",
+                                                                    plan_.launches[li].layer, std::to_string(li));
                                                         BatchDispatch pbd = s.verify_dispatches[li];
                                                         pbd.kernel_object = s.verify_k.ple_straight;
                                                         const uint64_t pdva = vsd_va + ple_doff_by_li[li];
@@ -3291,7 +3401,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
             // Straight-line persistent M=1 super-kernels (vj_vm_straight.hsaco):
             // Dynamically lower matching GDN, GQA, and MoE launches from s.prog_host into flat POD descriptors,
             // eliminating the bytecode switch(op) loop, mid-block L1D wipes, and intermediate HBM2 buffers.
-            if (be_->name() == "kfd" && s.straight_k.ready() && !std::getenv("VJ_VM_NO_STRAIGHT") &&
+            const bool allow_straight = straight_enabled(plan_, audit_.get());
+            if (be_->name() == "kfd" && s.straight_k.ready() && allow_straight &&
                 range.size() == plan_.launches.size() && s.launches.size() == plan_.launches.size() &&
                 !s.prog_host.empty()) {
                 const uint64_t sbar_bytes = std::max<uint64_t>(uint64_t(plan_.launches.size()) * 10ull * kBarrierSlotBytes, kAlign);
@@ -3625,6 +3736,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         if (vegajet::eq2::moe_union_enabled() && vegajet::eq2::m1_union_enabled()) {
                             unsupported = true;  // Watchpoint B: explicit M=1 opt-in bypasses straight-line MoE
                         }
+                        const int moe_gate_line = __LINE__ + 1;
                         if (!unsupported && has_rtr && has_topk && has_eg && has_eu && has_ed &&
                             md.top_k > 0u && md.top_k <= 32u && md.hc <= 4u &&
                             md.efq && md.efs && md.eq && md.es && md.fo && md.d <= 2048u && md.experts <= 512u) {
@@ -3649,6 +3761,19 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             ok_match = true;
                             ++matched;
                             if (md.ar_desc) ++ar_matched;
+                        } else if (audit_) {
+                            audit_->record("bytecode_fallback", __FILE__, moe_gate_line,
+                                "!(!unsupported && has_rtr && has_topk && has_eg && has_eu && has_ed && "
+                                "0<top_k<=32 && hc<=4 && efq && efs && eq && es && fo && d<=2048 && experts<=512)",
+                                "unsupported=" + std::to_string(unsupported) + ", router/topk/eg/eu/ed=" +
+                                    std::to_string(has_rtr) + "/" + std::to_string(has_topk) + "/" +
+                                    std::to_string(has_eg) + "/" + std::to_string(has_eu) + "/" +
+                                    std::to_string(has_ed) + ", all scratch bound=" +
+                                    std::to_string(bool(md.efq && md.efs && md.eq && md.es && md.fo)) +
+                                    ", top_k=" + std::to_string(md.top_k) + ", hc=" + std::to_string(md.hc) +
+                                    ", d=" + std::to_string(md.d) + ", experts=" + std::to_string(md.experts),
+                                "supported opcodes, all stages and scratch bound, 0<top_k<=32, hc<=4, d<=2048, experts<=512",
+                                plan_.launches[li].layer, std::to_string(li));
                         }
                     } else if (k == vmplan::Kernel::Attn && plan_.launches[li].layer < 0 &&
                                !std::getenv("VJ_TOPK_DUMP") && s.has_device_argmax && s.logits_va &&
@@ -3730,6 +3855,11 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         ++matched;
                     }
                     if (!ok_match) {
+                        if (bytecode_launch(plan_.launches[li]))
+                            VJ_AUDIT_AT(audit_.get(), "bytecode_fallback", "!ok_match",
+                                        std::string("M=1 ") + vmplan::kernel_name(k) + " with " + std::to_string(ops.size()) +
+                                            " non-barrier ops did not match a straight-line descriptor",
+                                        "ok_match=true", plan_.launches[li].layer, std::to_string(li));
                         pending.push_back({false, 0ull, 0ull, li});
                         prev_wrote_hc_ss = false;
                     }
@@ -3747,20 +3877,34 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         s.launch_is_straight.assign(pending.size(), 0);
                         s.kernargs = kava;
                         std::vector<kfd::TokenLaunch> new_launches;
+                        std::vector<std::string> xray_symbols;
+                        std::vector<size_t> xray_plan_indices;
                         std::vector<uint8_t> new_ka(pending.size() * kKernargBytes, 0);
                         new_launches.reserve(pending.size());
                         const uint64_t st_va = s.io + offsetof(IoBlock, status);
                         for (size_t i = 0; i < pending.size(); ++i) {
                             const auto& pl = pending[i];
+                            if (xray_shapes) xray_plan_indices.push_back(pl.orig_li);
                             s.launch_is_straight[i] = pl.is_straight ? 1 : 0;
                             kfd::TokenLaunch tl = s.launches[pl.orig_li];
                             tl.kernarg = kava + i * kKernargBytes;
                             if (!pl.is_straight) {
+                                if (xray_shapes) xray_symbols.push_back(s.xray_launch_symbols[pl.orig_li]);
                                 new_launches.push_back(tl);
                                 std::memcpy(new_ka.data() + i * kKernargBytes,
                                             s.kernarg_host.data() + pl.orig_li * kKernargBytes, kKernargBytes);
                             } else {
                                 tl.kernel_object = pl.kobj;
+                                if (xray_shapes) {
+                                    const auto& sk = s.straight_k;
+                                    xray_symbols.emplace_back(pl.kobj == sk.ple ? "vj_vm_ple_straight" :
+                                        pl.kobj == sk.gdn ? "vj_vm_gdn_straight" : pl.kobj == sk.gqa ? "vj_vm_gqa_straight" :
+                                        pl.kobj == sk.moe ? "vj_vm_moe_straight" : pl.kobj == sk.moe_tp ? "vj_vm_moe_tp_straight" :
+                                        "vj_vm_head_straight");
+                                }
+                                if (tl.kernel_object == s.straight_k.ple) VJ_AUDIT_AT(audit_.get(), "standalone_launch",
+                                    "tl.kernel_object == s.straight_k.ple", "separate M=1 PLE dispatch",
+                                    "PLE fused into straight mixer", plan_.launches[pl.orig_li].layer, std::to_string(pl.orig_li));
                                 new_launches.push_back(tl);
                                 const uint64_t ptr = dva + pl.desc_off;
                                 const uint32_t zero = 0u;
@@ -3773,13 +3917,39 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                             }
                         }
                         s.launches = std::move(new_launches);
+                        if (xray_shapes) {
+                            s.xray_launch_symbols = std::move(xray_symbols);
+                            s.xray_launch_plan_index = std::move(xray_plan_indices);
+                        }
                         s.kernarg_host = std::move(new_ka);
                         (void)be_->upload(rank, kava, s.kernarg_host.data(), s.kernarg_host.size(), why);
                         if (t == 0)
                             std::fprintf(stderr, "[vegajet] straight_m1: matched %u/%zu launches (%zu dispatches, %zu B descs)\n",
                                          matched, plan_.launches.size(), s.launches.size(), s.straight_desc_host.size());
+                    } else if (audit_) {
+                        for (const auto& pl : pending) if (pl.is_straight)
+                            VJ_AUDIT_AT(audit_.get(), "bytecode_fallback", "!(dva && kava && upload(straight descriptors))",
+                                        "descriptor_alloc=" + std::to_string(bool(dva)) + ", kernarg_alloc=" +
+                                            std::to_string(bool(kava)) + ", descriptors_ready=false",
+                                        "descriptor_alloc=1, kernarg_alloc=1, descriptors_ready=true",
+                                        plan_.launches[pl.orig_li].layer, std::to_string(pl.orig_li));
                     }
+                } else if (!sbar_va && audit_) {
+                    for (size_t li = 0; li < plan_.launches.size(); ++li) if (bytecode_launch(plan_.launches[li]))
+                        VJ_AUDIT_AT(audit_.get(), "bytecode_fallback", "!sbar_va", "straight-line barrier allocation failed",
+                                    "straight-line barrier allocation succeeds", plan_.launches[li].layer, std::to_string(li));
                 }
+            } else if (audit_ && allow_straight) {
+                const std::string actual = "backend=" + be_->name() + ", straight_k.ready=" +
+                                           std::to_string(s.straight_k.ready()) + ", ranges=" + std::to_string(range.size()) +
+                                           ", bound launches=" + std::to_string(s.launches.size()) + ", host ops=" +
+                                           std::to_string(s.prog_host.size());
+                for (size_t li = 0; li < plan_.launches.size(); ++li) if (bytecode_launch(plan_.launches[li]))
+                    VJ_AUDIT_AT(audit_.get(), "bytecode_fallback",
+                                "!(backend == kfd && straight_k.ready() && range/setup match && !prog_host.empty())",
+                                actual, "backend=kfd, straight_k.ready=1, ranges and bound launches=" +
+                                    std::to_string(plan_.launches.size()) + ", host ops>0",
+                                plan_.launches[li].layer, std::to_string(li));
             }
             // Rank-0 embedded MTP drafter (blk.<mtp_idx>.* lowered at tp=1, zero draft AllReduce).
             if (t == 0 && !spec_plan_.mtp_layer_ids.empty() && s.batch_eligible && be_->computes()) {
@@ -4805,6 +4975,39 @@ bool VmEngine::reset_slot(Replica& r, uint32_t slot_id, std::string* why) {
     return true;
 }
 
+static void xray_straight_dims(xray::Shape& shape, const RankState& st, size_t li, std::string_view symbol) {
+    uint64_t va = 0;
+    std::memcpy(&va, st.kernarg_host.data() + li * kKernargBytes, sizeof va);
+    const uint64_t base = st.straight_desc_va;
+    const auto& blob = st.straight_desc_host;
+    if (symbol == "vj_vm_gqa_straight") {
+        if (auto d = xray::descriptor<vm::GqaStraightDesc>(va, base, blob)) {
+            shape.number("q_heads", d->q_heads); shape.number("kv_heads", d->kv_heads);
+            shape.number("head_dim", d->head_dim); shape.number("rot", d->rot_dim);
+            shape.number("gqa_group", d->gqa_group);
+        }
+    } else if (symbol == "vj_vm_gdn_straight" || symbol == "vj_vm_ple_straight") {
+        if (auto d = xray::descriptor<vm::GdnStraightDesc>(va, base, blob)) {
+            if (symbol == "vj_vm_ple_straight") {
+                shape.number("pe_dim", d->pe_dim); shape.number("ple_k", d->ple_k); shape.number("ple_dil", d->ple_dil);
+            } else {
+                shape.number("nk", d->nk); shape.number("nv", d->nv);
+                shape.number("dk", d->dk); shape.number("dv", d->dv); shape.number("conv_k", d->conv_k);
+            }
+            shape.number("d", d->hc_attn.d); shape.number("hc", d->hc_attn.hc);
+        }
+    } else if (symbol == "vj_vm_moe_straight" || symbol == "vj_vm_moe_tp_straight") {
+        if (auto d = xray::descriptor<vm::MoeStraightDesc>(va, base, blob)) {
+            shape.number("d", d->d); shape.number("ff_local", d->ff_local); shape.number("sh_ff", d->sh_ff);
+            shape.number("experts", d->experts); shape.number("top_k", d->top_k);
+        }
+    } else if (symbol == "vj_vm_head_straight") {
+        if (auto d = xray::descriptor<vm::HeadStraightDesc>(va, base, blob)) {
+            shape.number("d", d->d); shape.number("vocab_local", d->vocab_local);
+        }
+    }
+}
+
 bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::string* why, bool need_logits,
                     bool check_io) {
     using clk = std::chrono::steady_clock;
@@ -4814,6 +5017,8 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         r.xray.m1_has_op = false;
         r.xray.m1_sync = false;
         r.xray.m1_kinds.clear();
+        r.xray.shape_sample = false;
+        r.xray.m1_shapes.clear();
     }
     if (pos == 0 && !reset_sequence(r, why)) return false;
     if (eng_.on) {
@@ -4893,6 +5098,16 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
     // X-Ray op profile: time one "Other" opcode alone per step, cycling {none, each Other opcode of the program}.
     uint32_t focus = 0u;
     const bool focus_cycle = xray_m1 && (opt_.cache_policy & 0x80000000u);
+    const bool xray_device_sample = r.xray.capture_shapes && focus_cycle && need_logits && !std::getenv("VJ_VM_SYNC") &&
+        be_->name() == "kfd" && std::all_of(r.st.begin(), r.st.end(), [&](const RankState& st) {
+            const auto& lead = r.st[0];
+            if (st.launches.size() != lead.launches.size() || st.xray_launch_symbols.size() != st.launches.size() ||
+                st.xray_launch_plan_index != lead.xray_launch_plan_index) return false;
+            return std::equal(st.xray_launch_symbols.begin(), st.xray_launch_symbols.end(), lead.xray_launch_symbols.begin(),
+                [](std::string_view a, std::string_view b) {
+                    return a == b || (a.find("vj_vm_moe_iq_") == 0 && b.find("vj_vm_moe_iq_") == 0);
+                });
+        });
     if (focus_cycle) {
         if (r.xray.m1_focus_cycle.empty()) {
             r.xray.m1_focus_cycle.push_back(0u);
@@ -4903,7 +5118,11 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                             r.xray.m1_focus_cycle.end())
                         r.xray.m1_focus_cycle.push_back(d.opcode);
         }
-        focus = r.xray.m1_focus_cycle[pos % r.xray.m1_focus_cycle.size()];
+        focus = r.xray.shape_baseline && !std::getenv("VJ_VM_SYNC") ? 0u :
+            r.xray.m1_focus_cycle[pos % r.xray.m1_focus_cycle.size()];
+        if (xray_device_sample && std::find(r.xray.m1_focus_cycle.begin(), r.xray.m1_focus_cycle.end(),
+                                           vm::LatentAttention) != r.xray.m1_focus_cycle.end())
+            focus = vm::LatentAttention;
     }
     r.xray.m1_focus = focus;
     for (size_t t = 0; t < r.ranks.size(); ++t) {
@@ -4949,7 +5168,8 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
         }
     }
     const auto t_gpu0 = clk::now();
-    if (std::getenv("VJ_VM_SYNC")) {  // diagnostics: one launch at a time on every rank, name the first that stalls
+    const bool parity_trace = pos == r.parity_position;
+    if (parity_trace || std::getenv("VJ_VM_SYNC")) {  // serialize only the diagnostic position or explicit sync run
         std::map<std::string, std::pair<uint32_t, double>> by_k;
         for (size_t i = 0; i < r.st[0].launches.size(); ++i) {
             const auto tl0 = clk::now();
@@ -4971,6 +5191,27 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                                std::to_string(plan_.launches[i].layer) + ") rank " + std::to_string(t) +
                                (ok ? "" : " stalled: " + w) + " status " + std::to_string(io.status);
                     return false;
+                }
+            }
+            if (parity_trace) {
+                for (size_t t = 0; t < r.ranks.size(); ++t) {
+                    const auto& st = r.st[t];
+                    if (i >= st.launch_writes.size()) return false;
+                    // Hash live launch outputs only: stale arena slots and absolute addresses are not evidence.
+                    uint64_t digest = 14695981039346656037ull, bytes = 0;
+                    std::vector<uint8_t> buf;
+                    for (const auto& w : st.launch_writes[i]) {
+                        for (uint64_t off = 0; off < w.bytes;) {
+                            buf.resize(std::min<uint64_t>(w.bytes - off, 1u << 20));
+                            if (!be_->download(r.ranks[t], buf.data(), w.va + off, buf.size(), why)) return false;
+                            for (auto byte : buf) digest = (digest ^ byte) * 1099511628211ull;
+                            off += buf.size();
+                            bytes += buf.size();
+                        }
+                    }
+                    std::fprintf(stderr, "[vj-parity] %u %zu %zu %d %s %llu %016llx\n", pos, i, t,
+                                 int(plan_.launches[i].layer), vmplan::kernel_name(plan_.launches[i].kernel),
+                                 static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(digest));
                 }
             }
             const double lms = std::chrono::duration<double, std::milli>(clk::now() - tl0).count();
@@ -5004,6 +5245,74 @@ bool VmEngine::step(Replica& r, int32_t tok, uint32_t pos, int32_t* next, std::s
                 std::fprintf(stderr, " %s(%ux)=%.2fms", kn.c_str(), p.first, p.second);
             std::fprintf(stderr, "\n");
         }
+    } else if (xray_device_sample) {
+        // Separate from the parity trace. Submit all peers before waiting; a launch may contain a collective.
+        // Preserve the actual kernel and its bound descriptor list. Read deltas from the existing VM counters,
+        // never distribute a multi-op bucket or attribute host dispatch latency to a device descriptor.
+        std::vector<IoBlock> before(r.ranks.size());  // reset above by the ordinary op-profile path
+        for (size_t li = 0; li < r.st[0].launches.size(); ++li) {
+            const auto begin = clk::now();
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                const auto& st = r.st[t];
+                const auto ka = st.kernarg_host.begin() + li * kKernargBytes;
+                if (!be_->submit_token(r.ranks[t], {st.launches[li]}, {ka, ka + kKernargBytes}, why)) return false;
+            }
+            for (uint32_t rank : r.ranks) if (!be_->wait(rank, why)) return false;
+            const double dispatch_us = std::chrono::duration<double, std::micro>(clk::now() - begin).count();
+            for (size_t t = 0; t < r.ranks.size(); ++t) {
+                const auto& st = r.st[t];
+                const auto& symbol = st.xray_launch_symbols[li];
+                IoBlock after{};
+                if (!be_->download(r.ranks[t], &after, st.io, sizeof after, why)) return false;
+                if (after.status) {
+                    if (why) *why = "X-Ray shape sample: " + symbol + " status " + std::to_string(after.status);
+                    return false;
+                }
+                const auto& tl = st.launches[li];
+                xray::Record dispatch{symbol, t, li, 0, {}, {}, {}, {}};
+                dispatch.shape.number("grid_x", tl.grid_x);
+                dispatch.shape.number("wg_x", tl.workgroup_x);
+                const bool straight = li < st.launch_is_straight.size() && st.launch_is_straight[li];
+                if (straight) xray_straight_dims(dispatch.shape, st, li, symbol);
+                if (t == 0) dispatch.dispatch_us = dispatch_us; // one host interval for the whole TP launch
+                r.xray.m1_shapes.push_back(std::move(dispatch));
+                if (!straight) {
+                    uint64_t va = 0;
+                    uint32_t n = 0, cp = 0;
+                    const auto* ka = st.kernarg_host.data() + li * kKernargBytes;
+                    std::memcpy(&va, ka, 8);
+                    std::memcpy(&n, ka + 8, 4);
+                    std::memcpy(&cp, ka + 12, 4);
+                    const uint64_t off = va - st.programs;
+                    const uint64_t first = off / sizeof(vm::VjVmOpDesc);
+                    if (va < st.programs || off % sizeof(vm::VjVmOpDesc) || first > st.gpu_prog_host.size() ||
+                        n > st.gpu_prog_host.size() - first) {
+                        if (why) *why = "X-Ray shape sample: invalid bound program range for " + symbol;
+                        return false;
+                    }
+                    const auto* ops = n ? &st.gpu_prog_host[first] : nullptr;
+                    const size_t executed = xray::executed_ops(ops, n);
+                    const bool profiled = symbol.size() >= 6 && symbol.compare(symbol.size() - 6, 6, "_block") == 0 &&
+                                          symbol != "vj_vm_aux_block";
+                    const double ticks = profiled ?
+                        be_->xray_ticks_per_us(r.ranks[t]) : 0.0;
+                    const auto times = xray::bucket_times(ops, executed, (cp >> vm::kProfFocusShift) & vm::kProfFocusMask,
+                                                         before[t].reserved, after.reserved, ticks);
+                    const size_t first_record = r.xray.m1_shapes.size();
+                    for (size_t j = 0; j < executed; ++j) {
+                        xray::Record record{symbol, t, li, j + 1, xray::bound_shape(ops[j], st.side_va, st.side_host),
+                                            times[j], {}, {}};
+                        if (j >= 2 && ops[j - 1].opcode == vm::GridBarrier &&
+                            xray::dependency(r.xray.m1_shapes[first_record + j - 2].shape, record.shape))
+                            record.previous = j - 1;
+                        r.xray.m1_shapes.push_back(std::move(record));
+                    }
+                }
+                before[t] = after;
+            }
+        }
+        r.xray.m1_sync = true;
+        r.xray.shape_sample = true;
     } else {
         const bool skip_head = !need_logits && be_->computes() && plan_.launches.size() > 1 &&
                                plan_.launches.back().layer < 0 &&
@@ -5566,6 +5875,7 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
         }
     }
     const auto vt_emb = t_on ? vclk::now() : vclk::time_point{};
+    const auto audit_ar = audit_ ? ar_owners(plan_) : std::vector<std::pair<size_t, int>>{};
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         RankState& s = r.st[t];
         if (s.x_va && !be_->upload(r.ranks[t], bva_of(s, s.x_va), rows_x.data(), rows_x.size() * 4, why)) return false;
@@ -5584,8 +5894,10 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
                 bar_host[ai].partial = bva_of(s, s.ar_host[ai].partial);
                 bar_host[ai].out = bva_of(s, s.ar_host[ai].out);
                 bar_host[ai].rows = s.ar_host[ai].rows * M;
-                const uint32_t min_tr = (bar_host[ai].rows + 63u) / 64u;
-                bar_host[ai].tile_rows = std::max<uint32_t>(256u, (min_tr + 255u) & ~255u);
+                const bool can_audit = ai < audit_ar.size() && audit_ar[ai].first < s.verify_is_straight.size() &&
+                                       s.verify_is_straight[audit_ar[ai].first] != 0u;
+                bar_host[ai].tile_rows = batch_ar_tile_rows(bar_host[ai].rows, false,
+                    can_audit ? audit_.get() : nullptr, can_audit ? audit_ar[ai].second : -1, ai);
                 if (opt_.cache_policy & 0x40000000u) bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
                 else bar_host[ai].reserved[0] &= ~vmar::kArFlagFp16Wire;
                 bar_host[ai].reserved[1] = bar_host[ai].rows;
@@ -5811,6 +6123,7 @@ bool VmEngine::step_decode_batch(Replica& r, const uint32_t* slot_ids, const uin
         io_in.reserved[m] = ((slot_ids[m] & 0xffu) << 24) | (slot_pos[m] & 0x00ffffffu);
         if (slot_pos[m] > max_pos) max_pos = slot_pos[m];
     }
+    const auto audit_ar = audit_ ? ar_owners(plan_) : std::vector<std::pair<size_t, int>>{};
     for (size_t t = 0; t < r.ranks.size(); ++t) {
         RankState& s = r.st[t];
         if (!be_->upload(r.ranks[t], s.io, &io_in, sizeof io_in, why)) return false;
@@ -5830,8 +6143,10 @@ bool VmEngine::step_decode_batch(Replica& r, const uint32_t* slot_ids, const uin
                 bar_host[ai].partial = bva_of(s, s.ar_host[ai].partial);
                 bar_host[ai].out = bva_of(s, s.ar_host[ai].out);
                 bar_host[ai].rows = s.ar_host[ai].rows * B;
-                const uint32_t min_tr = (bar_host[ai].rows + 63u) / 64u;
-                bar_host[ai].tile_rows = std::max<uint32_t>(2048u, (min_tr + 255u) & ~255u);
+                const bool can_audit = ai < audit_ar.size() && audit_ar[ai].first < s.verify_is_straight.size() &&
+                                       s.verify_is_straight[audit_ar[ai].first] != 0u;
+                bar_host[ai].tile_rows = batch_ar_tile_rows(bar_host[ai].rows, true,
+                    can_audit ? audit_.get() : nullptr, can_audit ? audit_ar[ai].second : -1, ai);
                 if (opt_.cache_policy & 0x40000000u) bar_host[ai].reserved[0] |= vmar::kArFlagFp16Wire;
                 else bar_host[ai].reserved[0] &= ~vmar::kArFlagFp16Wire;
                 bar_host[ai].reserved[1] = bar_host[ai].rows;
@@ -6577,6 +6892,9 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
             ds.push_back(bd);
         }
         if (run_head && !argmax_dispatched && s.logits_va && s.logits_n) {
+            VJ_AUDIT_AT(audit_.get(), "standalone_launch", "run_head && !argmax_dispatched && s.logits_va && s.logits_n",
+                        "prefill head scheduled; no argmax op dispatched; logits=" + std::to_string(s.logits_n),
+                        "argmax already bound to the head program", -1, "prefill argmax");
             BatchDispatch bd{};
             ArgPack ap{bd.kernarg, 0};
             bd.kernel_object = bk.batch_argmax;
@@ -7384,6 +7702,7 @@ serve::GenerateResult VmEngine::generate_batched(Replica& r, const serve::Genera
 }
 
 serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, const serve::TokenSink& sink) {
+    const vmaudit::Flush audit_flush{audit_.get()};
     serve::GenerateResult res;
     struct ActiveGuard {
         std::atomic<uint32_t>& c;
@@ -7409,6 +7728,11 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
         return res;
     }
     res.prompt_tokens = static_cast<uint32_t>(prompt.size());
+    if (const char* trace = std::getenv("VJ_PARITY_TRACE"); trace && !std::strcmp(trace, "1")) {
+        const char* index = std::getenv("VJ_PARITY_INDEX");
+        const auto token = index ? std::strtoul(index, nullptr, 10) : 0ul;
+        if (token < 48) r.parity_position = prompt.size() - 1 + token;
+    }
     // Zero-Tax CPU Suffix Trie speculative cascade (auto-enabled by default, auto-disabled when B >= 3).
     spec_cascade::CascadeConfig sc_base;
     sc_base.enabled = true;
@@ -7468,13 +7792,16 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
     if (xray_fp) {
         const bool dw4 = (std::getenv("VEGAJET_DENSE_W4") != nullptr && std::strcmp(std::getenv("VEGAJET_DENSE_W4"), "1") == 0);
         const bool rf16 = (std::getenv("VEGAJET_ROUTER_F16") != nullptr && std::strcmp(std::getenv("VEGAJET_ROUTER_F16"), "1") == 0);
+        const char* m1_straight_hsaco = dw4 ? "vj_vm_straight_w4.hsaco" :
+            (std::getenv("VJ_VM_SUBPROF") ? "vj_vm_straight_prof.hsaco" : "vj_vm_straight.hsaco");
         std::fprintf(xray_fp,
                      "{\"type\":\"meta\",\"tp\":%zu,\"dense_w4\":%s,\"router_f16\":%s,\"prompt_tokens\":%zu,"
+                     "\"m1_straight_hsaco\":\"%s\","
                      "\"d\":%u,\"hc\":%u,\"hc_rank\":%u,\"experts\":%u,\"top_k\":%u,\"sh_ff\":%u,"
                      "\"n_gdn\":%u,\"n_gqa\":%u,\"n_moe\":%u,\"n_launches\":%zu,"
                      "\"prof_gdn_layer\":%d,\"prof_gqa_layer\":%d,\"prof_moe_layer\":%d,"
                      "\"head_dim\":%u,\"gated_q\":%u,\"dk\":%u,\"dv\":%u,\"ranks\":[",
-                     r.ranks.size(), dw4 ? "true" : "false", rf16 ? "true" : "false", prompt.size(),
+                     r.ranks.size(), dw4 ? "true" : "false", rf16 ? "true" : "false", prompt.size(), m1_straight_hsaco,
                      r0.xray_dims.d, r0.xray_dims.hc, r0.xray_dims.hc_rank,
                      r0.xray_dims.experts, r0.xray_dims.top_k, r0.xray_dims.sh_ff,
                      r0.xray_dims.n_gdn, r0.xray_dims.n_gqa, r0.xray_dims.n_moe, plan_.launches.size(),
@@ -7927,7 +8254,13 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                 return res;
             }
         }
-        if (!step(r, next, pos++, &next, &why, true)) {
+        const bool sample_shapes = xray_fp && std::getenv("VJ_XRAY_SHAPES") && xray_step_idx < 64;
+        r.xray.capture_shapes = sample_shapes && xray_step_idx % 8 == 1;
+        r.xray.shape_baseline = sample_shapes && xray_step_idx % 8 == 2;
+        const bool ok_step = step(r, next, pos++, &next, &why, true);
+        r.xray.capture_shapes = false;
+        r.xray.shape_baseline = false;
+        if (!ok_step) {
             res.finish = serve::FinishReason::Error;
             res.error = why;
             return res;
@@ -7961,7 +8294,10 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
             } else {
                 std::fprintf(xray_fp, "null");
             }
+            if (r.xray.shape_sample) std::fputs(",\"shape_sample\":true", xray_fp);
             std::fprintf(xray_fp, "}\n");
+            if (r.xray.shape_sample)
+                for (const auto& shape : r.xray.m1_shapes) shape.write(xray_fp, xray_step_idx - 1);
         }
     }
     res.spec_verified = spec_verified;
@@ -8194,6 +8530,31 @@ public:
     std::string rank_bdf(uint32_t r) const override {
         return r < dev_.devices().size() ? dev_.devices()[r].bdf : std::string();
     }
+    double xray_ticks_per_us(uint32_t r) const override {
+        return r < dev_.devices().size() && dev_.devices()[r].gfx_target_version == 90006 ? 25.0 : 0.0;
+    }
+    void track_load_dispatches() override { dev_.record_dispatches(true); }
+    void mark_dispatch_epoch() override { dev_.mark_dispatch_epoch(); }
+    bool swap_code(const std::string& dir, std::vector<std::string>* swapped, std::string* why) override {
+        std::vector<std::pair<std::pair<uint32_t, uint64_t>, std::string>> names;  // pointers die on reload
+        names.reserve(kern_.size());
+        for (const auto& [key, k] : kern_) names.emplace_back(key, k->name);
+        std::string e;
+        if (!dev_.swap_code_dir(dir, swapped, &e)) {
+            if (why) *why = e;
+            return false;
+        }
+        for (const auto& [key, name] : names) {
+            const kfd::LoadedKernel* k = dev_.get_kernel(key.first, name);
+            if (!k) {
+                if (why) *why = "kernel " + name + " is missing from " + dir;
+                return false;
+            }
+            kern_[key] = k;
+        }
+        return true;
+    }
+    bool reset_peer_state() override { dev_.reset_allreduce_mailboxes(); return true; }
     kfd::Device dev_;
     uint32_t n_ = 0;
     std::map<std::pair<uint32_t, uint64_t>, const kfd::LoadedKernel*> kern_;
@@ -8281,3 +8642,33 @@ universal::EngineFactory make_factory(Options opt, std::shared_ptr<Backend> back
 }
 
 }  // namespace vegajet::vmengine
+
+bool vegajet::vmaudit::write_static(const universal::Executor& ex, uint32_t tp, const std::string& path, std::string* why) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(path, ex.artifact(), ec)) {
+        if (why) *why = "plan audit output must not be the model artifact";
+        return false;
+    }
+    const auto& bd = ex.description();
+    const auto plan = vmplan::build_token_plan(bd, ex.formats().expert, tp);
+    Report audit(path, false, tp, plan.n_layers);
+    const Scope scope(&audit);
+    vmengine::audit_plan(ex, plan, tp, &audit);
+    vmengine::straight_enabled(plan, &audit);
+    if (tp > 1) {
+        const auto ar = vmengine::ar_owners(plan);
+        for (size_t i = 0; i < ar.size(); ++i) {
+            const auto& l = plan.launches[ar[i].first];
+            if (std::find(l.ops.begin(), l.ops.end(), vm::HcPost) != l.ops.end())
+                (void)vmengine::batch_ar_tile_rows(0, true, &audit, ar[i].second, i, true);
+        }
+        // This is the metadata split proposal, not a reconstruction of placement or any rank's allocations.
+        const vmsplit::Context ctx{&bd.dims, &bd, tp, {}, 32, 32};
+        for (const auto& t : ex.tensors()) {
+            if (t.shape.empty()) continue;
+            const bool vec = t.shape.size() == 1;
+            (void)vmsplit::split_for(ctx, t.name, vec ? t.shape[0] : t.shape[1], vec ? 1 : t.shape[0], vec);
+        }
+    }
+    return audit.write(why);
+}

@@ -517,6 +517,7 @@ target_sources(vegajet_core PRIVATE core/prefill_sched.cpp)
 vj_test(test_prefill_sched)
 vj_test(test_ple_pregather)
 vj_test(test_doctor_mock_sysfs)
+vj_test(test_doctor_dispatch)
 vj_test(test_hw_preflight)
 vj_test(test_platform_doctor)
 vj_test(test_kv_quant_oracle)
@@ -625,6 +626,10 @@ add_test(NAME test_apply_handoff_selftest
 # ---- Alpha portability (core/portability): relaxed rig-specific doctor checks, device-access probe, fit check ----
 target_sources(vegajet_core PRIVATE core/portability.cpp)
 vj_test(test_portability)
+vj_test(test_kfd_swap_guard)
+vj_test(test_warm_checkpoint)
+# MockBackend pulls vm_engine from core, which calls tensor_bytes in models.
+target_link_libraries(test_warm_checkpoint PRIVATE vegajet_core vegajet_models)
 
 add_test(NAME vegajet_cli_help COMMAND vegajet --help)
 # Use an empty synthetic host; a CPU-only build must never probe the test runner's GPUs.

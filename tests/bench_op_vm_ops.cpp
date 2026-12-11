@@ -7,6 +7,7 @@
 // step at rounding ties, expert ids exactly; each case also reports an FNV-1a digest of its output bits so two builds
 // can be compared for bit-identical results.
 #include "tests/bench_op_common.hpp"
+#include "tests/bench_op_shape_filter.hpp"
 #include "core/vm_interp.hpp"
 #include "ops/kernels/vj_vm_desc.hpp"
 #include <cstdio>
@@ -76,12 +77,24 @@ class Builder {
     kfd::KfdArena& a_;
 };
 
-std::vector<Case> cases(kfd::KfdArena& a) {
-    Builder b(a);
-    std::vector<Case> all;
+struct CaseFixture {
+    std::string name, kernel;
+    std::function<void(Case&, Builder&)> init;
+};
+
+std::string vm_case_json(const std::string& name, const std::string& kernel_name) {
+    return "{\"case\":\"" + name + "\",\"kernel\":\"" + kernel_name + "\"}";
+}
+
+std::vector<CaseFixture> selected_cases(int argc, char** argv) {
+    const auto filter = ShapeFilter::parse(argc, argv, {"case", "kernel"});
+    std::vector<CaseFixture> selected;
+    const auto add = [&](std::string name, std::string kernel_name, auto init) {
+        if (filter.matches({{"case", name}, {"kernel", kernel_name}}))
+            selected.push_back({std::move(name), std::move(kernel_name), std::move(init)});
+    };
     // GemvQ8Dp4a: Q8_0 weights int8 [rows][cols] + fp16 row scales [rows][cols/32], int8 activation + fp32 scales.
-    for (auto [rows, cols] : {std::pair{4096u, 3072u}, {1536u, 3072u}, {3072u, 4096u}}) {
-        Case c{"gemv_q8_" + std::to_string(rows) + "x" + std::to_string(cols), "vj_vm_mla_block"};
+    const auto init_gemv = [](Case& c, Builder& b, uint32_t rows, uint32_t cols) {
         const uint32_t ns = cols / 32;
         std::vector<int8_t> w(size_t(rows) * cols), x(cols);
         std::vector<uint16_t> wd(size_t(rows) * ns);
@@ -95,11 +108,13 @@ std::vector<Case> cases(kfd::KfdArena& a) {
         op.ptr0 = b.in(c, w, Kind::I8); op.ptr1 = b.in(c, wd); op.ptr2 = b.in(c, x, Kind::I8); op.ptr3 = b.in(c, xd);
         op.ptr4 = b.out(c, size_t(rows) * 4, Kind::F32);
         c.bytes = w.size() + wd.size() * 2 + x.size() + xd.size() * 4 + rows * 4ull;
-        all.push_back(std::move(c));
+    };
+    for (const auto& size : {std::pair{4096u, 3072u}, {1536u, 3072u}, {3072u, 4096u}}) {
+        add("gemv_q8_" + std::to_string(size.first) + "x" + std::to_string(size.second), "vj_vm_mla_block",
+            [size, init_gemv](Case& c, Builder& b) { init_gemv(c, b, size.first, size.second); });
     }
     // RmsF32 (weighted, FP32 out + canonical Q8_1 codes/scales) over 1 and 4 hyper-connection rows.
-    for (uint32_t rows : {1u, 4u}) {
-        Case c{"rms_f32_q8_r" + std::to_string(rows), "vj_vm_mla_block"};
+    const auto init_rms = [](Case& c, Builder& b, uint32_t rows) {
         const uint32_t cols = 3072, nb = cols / 32;
         std::vector<float> x(size_t(rows) * cols), g(cols);
         for (size_t i = 0; i < x.size(); ++i) x[i] = pattern(i, 199, 1.0f / 32);
@@ -109,23 +124,25 @@ std::vector<Case> cases(kfd::KfdArena& a) {
         op.ptr0 = b.in(c, x); op.ptr1 = b.in(c, g); op.ptr2 = b.out(c, x.size() * 4, Kind::F32);
         op.ptr3 = b.out(c, x.size(), Kind::I8); op.ptr4 = b.out(c, size_t(rows) * nb * 4, Kind::F32);
         c.bytes = x.size() * 9ull + g.size() * 4 + rows * nb * 4ull;
-        all.push_back(std::move(c));
-    }
+    };
+    for (uint32_t rows : {1u, 4u})
+        add("rms_f32_q8_r" + std::to_string(rows), "vj_vm_mla_block",
+            [rows, init_rms](Case& c, Builder& b) { init_rms(c, b, rows); });
     // QuantizeF32 (canonical int8 codes + fp32 block scales + dequantized plane).
-    for (uint32_t cols : {3072u, 1536u}) {
-        Case c{"quantize_f32_" + std::to_string(cols), "vj_vm_ffn_block"};
+    const auto init_quant = [](Case& c, Builder& b, uint32_t cols) {
         std::vector<float> x(cols);
         for (size_t i = 0; i < x.size(); ++i) x[i] = pattern(i, 211, 1.0f / 16);
         auto& op = c.op;
-        op.opcode = vm::QuantizeF32; op.rows = 1; op.cols = cols;
+        op.opcode = vm::QuantizeF32; op.rows = 1; op.cols = cols; op.flags = vm::CanonicalQ8_1;
         op.ptr0 = b.in(c, x); op.ptr1 = b.out(c, cols, Kind::I8); op.ptr2 = b.out(c, cols / 32 * 4, Kind::F32);
         op.ptr3 = b.out(c, cols * 4ull, Kind::F32);
         c.bytes = cols * 9ull + cols / 8;
-        all.push_back(std::move(c));
-    }
+    };
+    for (uint32_t cols : {3072u, 1536u})
+        add("quantize_f32_" + std::to_string(cols), "vj_vm_ffn_block",
+            [cols, init_quant](Case& c, Builder& b) { init_quant(c, b, cols); });
     // HcNorm over 4 streams with per-element gamma, FP32 out + canonical Q8_1.
-    {
-        Case c{"hc_norm_q8_4x3072", "vj_vm_ffn_block"};
+    add("hc_norm_q8_4x3072", "vj_vm_ffn_block", [](Case& c, Builder& b) {
         const uint32_t rows = 4, cols = 3072, nb = cols / 32;
         std::vector<float> x(size_t(rows) * cols), g(x.size());
         for (size_t i = 0; i < x.size(); ++i) { x[i] = pattern(i, 173, 1.0f / 8); g[i] = 1.0f + pattern(i, 29, 1.0f / 128); }
@@ -134,11 +151,9 @@ std::vector<Case> cases(kfd::KfdArena& a) {
         op.ptr0 = b.in(c, x); op.ptr1 = b.in(c, g); op.ptr2 = b.out(c, x.size() * 4, Kind::F32);
         op.ptr3 = b.out(c, x.size(), Kind::I8); op.ptr4 = b.out(c, size_t(rows) * nb * 4, Kind::F32);
         c.bytes = x.size() * 13ull + rows * nb * 4ull;
-        all.push_back(std::move(c));
-    }
+    });
     // HcPost, independent (pre/post halves with base and scale): x[h][i] += arg[i] * w(h), in place.
-    {
-        Case c{"hc_post_ind_4x3072", "vj_vm_ffn_block"};
+    add("hc_post_ind_4x3072", "vj_vm_ffn_block", [](Case& c, Builder& b) {
         const uint32_t rows = 4, cols = 3072;
         std::vector<float> x(size_t(rows) * cols), arg(cols), gate(2 * rows), base(2 * rows), scale{0.75f, 1.25f};
         for (size_t i = 0; i < x.size(); ++i) x[i] = pattern(i, 131, 1.0f / 16);
@@ -151,11 +166,9 @@ std::vector<Case> cases(kfd::KfdArena& a) {
         op.ptr0 = b.inout(c, x); op.ptr1 = b.in(c, arg); op.ptr2 = b.in(c, gate); op.ptr3 = b.in(c, base);
         op.ptr4 = b.in(c, scale);
         c.bytes = x.size() * 8ull + arg.size() * 4;
-        all.push_back(std::move(c));
-    }
+    });
     // MoeRouterTopK: sigmoid + selection bias + renormalized weights, 512 experts, top-16 (from logits).
-    for (bool norm : {true, false}) {
-        Case c{std::string("router_sigmoid_512k16") + (norm ? "_norm" : ""), "vj_vm_ffn_block"};
+    const auto init_router = [](Case& c, Builder& b, bool norm) {
         const uint32_t experts = 512, k = 16;
         std::vector<float> logits(experts), bias(experts);
         for (uint32_t e = 0; e < experts; ++e) {  // distinct values: no ties in the selection
@@ -168,9 +181,12 @@ std::vector<Case> cases(kfd::KfdArena& a) {
         op.ptr0 = b.in(c, logits); op.ptr1 = b.out(c, k * 4, Kind::U32); op.ptr2 = b.out(c, k * 4, Kind::F32);
         op.ptr3 = b.in(c, bias);
         c.bytes = experts * 8ull + k * 8;
-        all.push_back(std::move(c));
-    }
-    return all;
+    };
+    for (bool norm : {true, false})
+        add(std::string("router_sigmoid_512k16") + (norm ? "_norm" : ""), "vj_vm_ffn_block",
+            [norm, init_router](Case& c, Builder& b) { init_router(c, b, norm); });
+    require_matching_shape(!selected.empty());
+    return selected;
 }
 
 std::vector<uint8_t> collect(const Case& c, const std::function<std::vector<uint8_t>(const Buf&)>& read) {
@@ -282,13 +298,14 @@ void bench(kfd::Device& dev, const std::string& vm, Case& c, Summary& summary, d
     for (uint8_t x : bits) fnv = (fnv ^ x) * 1099511628211ull;
     char digest[24];
     std::snprintf(digest, sizeof digest, "%016llx", static_cast<unsigned long long>(fnv));
-    summary.sample("{\"case\":\"" + c.name + "\",\"kernel\":\"" + c.kernel + "\",\"digest\":\"" + digest + "\"}", us,
+    summary.sample(shape_digest(vm_case_json(c.name, c.kernel), digest), us,
                    c.bytes, peak);
 }
 } // namespace
 
 int main(int argc, char** argv) try {
-    const auto dir = code_path(argc, argv);
+    const auto selected = selected_cases(argc, argv);
+    const auto dir = code_path(argc - (argc == 3), argv); // Keep the shared authorization gate.
     kfd::Device dev;
     std::string why;
     check(dev.init(0.25, 16, &why), why);
@@ -299,7 +316,13 @@ int main(int argc, char** argv) try {
     const auto peak = peak_gbs(dev.devices().at(0));
     auto& a = dev.vram_arena(0);
     a.reset();
-    auto all = cases(a);
+    Builder b(a);
+    std::vector<Case> all;
+    for (const auto& fixture : selected) {
+        auto& c = all.emplace_back(fixture.name, fixture.kernel);
+        fixture.init(c, b);
+    }
     for (auto& c : all) bench(dev, vm, c, summary, peak);
+    require_matching_shape(!summary.samples.empty());
     return summary.print("vm_ops");
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 4; }

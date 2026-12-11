@@ -30,6 +30,7 @@ from pathlib import Path
 from vj_autotune import parse_knob, tune
 from vj_judge import (BUILD_ISA_FAIL, ENV_BLOCKER, GPU_OPERATORS, NO_SPEEDUP, PARITY_FAIL, PASS, Reject, clean_env,
                       configured, jobs_default, ninja, read_cache)
+from vj_judge_feedback import SCHEMA_VERSION, attach_operator_delta, read_json, retry_card, write_json
 from vj_judge_rig import build_signature
 from vj_opt_store import STATUSES, cached_baseline, completed, plateau, record, record_attempt, store_baseline
 from vj_orchestrate import read_xray, select_next
@@ -149,18 +150,29 @@ def slot_peer(worktree, name):
     return worktree.parent.with_name(name) / 'src'
 
 
+def judge_env():
+    env = clean_env()
+    if os.environ.get('VJ_PARITY_TRACE') == '1':
+        env['VJ_PARITY_TRACE'] = '1'  # Only the judge selects the mismatching step for a separate replay.
+    return env
+
+
 def fast_judge(args, task, root, state, worktree, builds, parent, *flags):
     """One fast-stage judge call, ledgered as TASK:fast so it cannot mask or reset the task's plateau."""
+    feedback_path = builds / 'fast-judge-feedback.json'
+    feedback_path.unlink(missing_ok=True)
     cmd = [sys.executable, str(ROOT / 'tools/vj_judge.py'), *flags, '--repo', str(worktree), '--parent-sha', parent,
            '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'), '--worker-id', args.worker_id,
            '--task-id', f'{task.id}:fast', '--configure', '--isa-build', str(slot_build(worktree, 'gpu')),
-           '--cpu-build', str(slot_build(worktree, 'cpu'))]
+           '--cpu-build', str(slot_build(worktree, 'cpu')), '--feedback', str(feedback_path)]
     if args.deadline is not None:
         cmd += ['--wall-deadline', str(args.deadline)]
-    proc = subprocess.run(cmd, cwd=worktree, env=clean_env(), capture_output=True, text=True)
+    proc = subprocess.run(cmd, cwd=worktree, env=judge_env(), capture_output=True, text=True)
     print(proc.stdout, end='')
     print(proc.stderr, end='', file=sys.stderr)
     match = RUN_ID.findall(proc.stdout + proc.stderr)
+    feedback = read_json(feedback_path)
+    args.last_fast_feedback = feedback if feedback and match and feedback.get('run_id') == match[-1] else None
     row = None
     if match:
         with closing(sqlite3.connect(state / 'vj_opt.db', timeout=30)) as db:
@@ -195,16 +207,25 @@ def rig_identity(sysfs=Path('/sys/class/drm'), profile=None):
     None (no caching) when there is no profile or no card."""
     profile = Path(profile or os.environ.get('VEGAJET_HW_PROFILE') or Path.home() / '.config/vegajet/hw_profile.json')
     try:
-        ident = [hashlib.sha256(profile.read_bytes()).hexdigest()]
+        ident: list = [hashlib.sha256(profile.read_bytes()).hexdigest()]
     except OSError:
         return None
     for dev in sorted(sysfs.glob('card[0-9]*/device')):
+        if not re.fullmatch(r'card[0-9]+', dev.parent.name):
+            continue  # DRM connector symlinks are not GPU ranks.
         caps = sorted(dev.glob('hwmon/hwmon*/power1_cap'))
         try:
-            mclk = next((line for line in (dev / 'pp_dpm_mclk').read_text().splitlines() if line.endswith('*')), '')
-            ident.append([caps[0].read_text().strip() if caps else '', mclk.strip()])
+            vendor = dev / 'vendor'
+            if vendor.is_file() and vendor.read_text().strip() != '0x1002':
+                continue
+            mclk = next((line.strip() for line in (dev / 'pp_dpm_mclk').read_text().splitlines()
+                         if line.rstrip().endswith('*')), '')
+            cap = caps[0].read_text().strip() if caps else ''
+            if not (cap and mclk):
+                return None
+            ident.append([cap, mclk.strip()])
         except OSError:
-            continue
+            return None
     return ident if len(ident) > 1 else None
 
 
@@ -230,7 +251,7 @@ def fast_gates(args, task, root, state, worktree, builds, parent, changes, base_
     """Cheap gates first; returns a logged rejection status, or None when the candidate earns full gating."""
     stages = []
     if any(path.startswith('ops/kernels/') for path in changes):
-        stages.append(('Tier 0', ['--tier', '0', '--fast']))
+        stages.append(('Tier 0', ['--tier', '0', '--fast', *getattr(args, 'fast_isa_baseline', [])]))
     op = gpu_op_flags(task)
     if op:
         stages.append(('Tier 1', op))
@@ -239,26 +260,57 @@ def fast_gates(args, task, root, state, worktree, builds, parent, changes, base_
     candidate_ms = None
     for name, flags in stages:
         rc, metric, reason = fast_judge(args, task, root, state, worktree, builds, parent, *flags)
+        data = getattr(args, 'last_fast_feedback', None)
+        if data and name == 'Tier 1':
+            candidate = tier1_measurement(data)
+            base = getattr(args, 'parent_op_summary', None)
+            if candidate and base:
+                attach_operator_delta(data['evidence']['tier1'][0], base)
+        if data:
+            args.fast_evidence[name] = data
         if rc != PASS:
             if not 1 <= rc <= ENV_BLOCKER:
                 raise ValueError(f'judge returned unexpected code {rc}')
-            return log_rejection(args, task, root, parent, state, rc, f'fast {name}: {reason}')
+            return log_rejection(args, task, root, parent, state, rc, f'fast {name}: {reason}', data)
         if name == 'Tier 1':
             candidate_ms = metric
     if op and base_ms is not None and candidate_ms is not None and not candidate_ms < 0.99 * base_ms:
         return log_rejection(args, task, root, parent, state, NO_SPEEDUP,
-                             f'fast Tier 1: {candidate_ms:.4f} ms vs parent {base_ms:.4f} ms is not >1.0% faster')
+                             f'fast Tier 1: {candidate_ms:.4f} ms vs parent {base_ms:.4f} ms is not >1.0% faster',
+                             getattr(args, 'fast_evidence', {}).get('Tier 1'))
     if stages:
         print('fast gates passed' + (f' (Tier 1 {base_ms:.4f} -> {candidate_ms:.4f} ms)'
                                      if base_ms is not None and candidate_ms is not None else ''))
     return None
 
 
-def log_rejection(args, task, root, parent, state, status, reason):
+def tier1_measurement(data):
+    if not data:
+        return None
+    entries = data.get('evidence', {}).get('tier1', [])
+    return entries[0].get('candidate') if len(entries) == 1 else None
+
+
+def retry_feedback_path(state, task_id):
+    return state / 'retry_feedback' / hashlib.sha256(task_id.encode()).hexdigest() / 'judge_feedback.json'
+
+
+def remember_rejection(args, task, parent, state, status, reason, run_id, data=None):
+    previous = data or {}
+    fast = getattr(args, 'fast_evidence', {})
+    fast = {name: item['evidence'] for name, item in fast.items() if item is not data}
+    write_json(retry_feedback_path(state, task.id), dict(
+        previous, schema_version=SCHEMA_VERSION, run_id=run_id, task_id=task.id, parent_sha=parent,
+        status=STATUSES[status], reason=reason, fast_gates=fast))
+
+
+def log_rejection(args, task, root, parent, state, status, reason, data=None):
     model_id = next((arg.split('=', 1)[1] for arg in task.judge_args if arg.startswith('--model-id=')), '')
     run_id = record(state, root / 'docs/kb', ROOT / 'docs/kb/DEAD_ENDS_SEED.md', status=status,
-                    parent_sha=parent, candidate_sha=parent, worker_id=args.worker_id, model_id=model_id,
+                    parent_sha=parent, candidate_sha=data.get('candidate_sha', parent) if data else parent,
+                    worker_id=args.worker_id, model_id=model_id,
                     task_id=task.id, tier=task.tier, failure_reason=reason)
+    remember_rejection(args, task, parent, state, status, reason, run_id, data)
     print(f'{reason} (run_id={run_id})', file=sys.stderr)
     return status
 
@@ -310,6 +362,11 @@ def attempt(args, task, root, state, builds, worktree):
     expected = check_main(root)
     parent = expected[1]
     args.attempt_parent = parent
+    args.last_fast_feedback = None
+    args.fast_evidence = {}
+    args.fast_isa_baseline = []
+    baseline = slot_peer(worktree, 'baseline')
+    baseline_added = False
     git(root, 'worktree', 'add', '--detach', str(worktree), parent)
     try:
         for path in task.allowed:
@@ -317,26 +374,53 @@ def attempt(args, task, root, state, builds, worktree):
                 raise ValueError(f'not a tracked editable file: {path}')
             check_file(worktree, path)
         git_link = (worktree / '.git').read_bytes()
-        base_ms = args.parent_op_ms.get(parent, False)
-        key = baseline_key(task, slot_build(worktree, 'gpu'))
+        base_ms = False
+        args.parent_op_summary = None
+        gpu_build = slot_build(worktree, 'gpu')
+        op = gpu_op_flags(task)
+        if op and not (gpu_build / 'CMakeCache.txt').is_file():
+            # A fresh slot needs its compiler identity before the first cache lookup.
+            try:
+                configured(worktree, gpu_build, cpu=False, configure=True)
+            except Reject:
+                pass  # The measured judge invocation below reports the actual blocker.
+        key = baseline_key(task, gpu_build)
+        if key and (parent, key) in args.parent_op_ms:
+            base_ms, args.parent_op_summary = args.parent_op_ms[parent, key]
         if base_ms is False and key:
-            base_ms = cached_baseline(state, parent, key)  # this commit was measured by an earlier loop
+            base_ms = cached_baseline(state, parent, key)
+            args.parent_op_summary = read_json(state / 'tier1_baselines' / parent / (key.removeprefix('tier1:') + '.json'))
             if base_ms is not None:
                 print(f'parent Tier 1 baseline {base_ms:.4f} ms reused from state/vj_opt.db ({parent[:12]})')
-                args.parent_op_ms[parent] = base_ms
+                args.parent_op_ms[parent, key] = (base_ms, args.parent_op_summary)
+            else:
+                base_ms = False
         if base_ms is False:
             # Measure the parent once in the same build tree; the candidate must beat it by >1%.
             base_ms = None
-            if gpu_op_flags(task):
+            if op:
                 t_base = time.monotonic()
-                rc, base_ms, reason = fast_judge(args, task, root, state, worktree, builds, parent, *gpu_op_flags(task))
+                rc, base_ms, reason = fast_judge(args, task, root, state, worktree, builds, parent, *op)
                 args.clock['baseline_s'] = time.monotonic() - t_base
                 if rc != PASS:
+                    if rc == ENV_BLOCKER:
+                        return log_rejection(args, task, root, parent, state, rc, f'parent Tier 1: {reason}',
+                                             args.last_fast_feedback)
+                    base_ms = None
                     print(f'parent Tier 1 unmeasured ({reason}); escalation uses the fast gates only', file=sys.stderr)
-                elif base_ms and key:
-                    store_baseline(state, parent, key, base_ms)
-            args.parent_op_ms[parent] = base_ms
-        task_bytes = task_markdown(task, state, ROOT / 'docs/kb/DEAD_ENDS_SEED.md').encode()
+                else:
+                    args.parent_op_summary = tier1_measurement(args.last_fast_feedback)
+                    if base_ms and key and key == baseline_key(task, gpu_build):
+                        if args.parent_op_summary:
+                            write_json(state / 'tier1_baselines' / parent / (key.removeprefix('tier1:') + '.json'),
+                                       args.parent_op_summary)
+                        store_baseline(state, parent, key, base_ms)
+                        args.parent_op_ms[parent, key] = (base_ms, args.parent_op_summary)
+        previous = read_json(retry_feedback_path(state, task.id))
+        if not previous or previous.get('task_id') != task.id or previous.get('parent_sha') != parent:
+            previous = None
+        card = task_markdown(task, state, ROOT / 'docs/kb/DEAD_ENDS_SEED.md')
+        task_bytes = retry_card(card, previous).encode()
         (worktree / 'TASK.md').write_bytes(task_bytes)
         leash = time.monotonic() + args.worker_timeout_sec
         t_worker = time.monotonic()
@@ -378,37 +462,45 @@ def attempt(args, task, root, state, builds, worktree):
             candidate = git(worktree, 'rev-parse', 'HEAD')
             # Review, the full suite and the rig are spent only on candidates that pass the fast gates.
             t_fast = time.monotonic()
+            if any(path.startswith('ops/kernels/') for path in changes):
+                git(root, 'worktree', 'add', '--detach', str(baseline), parent)
+                baseline_added = True
+                args.fast_isa_baseline = ['--baseline-repo', str(baseline),
+                                          '--baseline-build', str(slot_build(baseline, 'gpu'))]
             rejected = fast_gates(args, task, root, state, worktree, builds, parent, changes, base_ms)
             args.clock['fast_gates_s'] = time.monotonic() - t_fast
             if rejected is not None:
                 return rejected
         cmd = judge_command(task)
+        full_feedback = builds / 'full-judge-feedback.json'
+        full_feedback.unlink(missing_ok=True)
         invocation = [sys.executable, str(ROOT / cmd[0]), *cmd[1:], '--repo', str(worktree),
                       '--parent-sha', parent, '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'),
                       '--worker-id', args.worker_id, '--configure', '--promotion', '--isa-build', str(slot_build(worktree, 'gpu')),
-                      '--cpu-build', str(slot_build(worktree, 'cpu'))]
+                      '--cpu-build', str(slot_build(worktree, 'cpu')), '--feedback', str(full_feedback)]
         if args.review_cmd:
             card = builds / 'review-task.md'
             card.write_bytes(task_bytes)
             invocation += ['--review-cmd', args.review_cmd, '--review-task', str(card)]
-        baseline = slot_peer(worktree, 'baseline')
+            if args.review_cache:
+                invocation += ['--review-cache', str(state / 'review_cache')]
         has_model = any(flag.startswith('--model=') for flag in task.judge_args)
         has_baseline = any(flag.startswith('--baseline-build=') for flag in task.judge_args)
         prepare_base = (task.tier == 3 or (task.tier == 2 and has_model)) and not (has_baseline and args.max_iters == 1)
         if prepare_base:
             # After a keep, the next iteration compares against the new HEAD.
-            git(root, 'worktree', 'add', '--detach', str(baseline), parent)
+            if not baseline_added:
+                git(root, 'worktree', 'add', '--detach', str(baseline), parent)
+                baseline_added = True
             invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(slot_build(baseline, 'gpu'))]
-        try:
-            if args.deadline is not None:
-                invocation += ['--wall-deadline', str(args.deadline)]
-            # The judge owns build/review cancellation and lets gpuq close its lease.
-            t_judge = time.monotonic()
-            rc = subprocess.run(invocation, cwd=worktree, env=clean_env()).returncode
-            args.clock['judge_s'] = time.monotonic() - t_judge
-        finally:
-            if prepare_base:
-                git(root, 'worktree', 'remove', '--force', '--', str(baseline))
+        if task.tier == 3 and getattr(args, 'warm_screen', False):
+            invocation.append('--warm-hsaco')
+        if args.deadline is not None:
+            invocation += ['--wall-deadline', str(args.deadline)]
+        # The judge owns build/review cancellation and lets gpuq close its lease.
+        t_judge = time.monotonic()
+        rc = subprocess.run(invocation, cwd=worktree, env=judge_env()).returncode
+        args.clock['judge_s'] = time.monotonic() - t_judge
         if rc == PASS:
             check_main(root, expected)
             remaining(args.deadline)
@@ -440,10 +532,17 @@ def attempt(args, task, root, state, builds, worktree):
                 print(f'kept {candidate}')
             else:
                 print('pass: no changes to promote')
+            retry_feedback_path(state, task.id).unlink(missing_ok=True)
         elif not 1 <= rc <= ENV_BLOCKER:
             raise ValueError(f'judge returned unexpected code {rc}')
+        else:
+            data = read_json(full_feedback)
+            if data and data.get('task_id') == task.id and data.get('candidate_sha') == candidate:
+                remember_rejection(args, task, parent, state, rc, data['reason'], data['run_id'], data)
         return rc
     finally:
+        if baseline_added:
+            git(root, 'worktree', 'remove', '--force', '--', str(baseline))
         git(root, 'worktree', 'remove', '--force', '--', str(worktree))
 
 
@@ -454,12 +553,16 @@ def main():
                     help='JSON spec (default: next eligible docs/specs entry via vj_orchestrate)')
     ap.add_argument('--xray', type=Path, help='xray_brief.md or JSON used to rank specs when --task is omitted')
     ap.add_argument('--tier', type=int, choices=range(4), help='must match the spec (default: the spec tier)')
+    ap.add_argument('--warm-screen', action='store_true',
+        help='Tier 3: one model load with device-code hot swap; warm losses stand as screen verdicts, wins and '
+             'parity failures are re-run cold (default: every Tier 3 window is cold)')
     ap.add_argument('--max-iters', type=int, required=True)
     ap.add_argument('--worker-cmd', required=True)
     ap.add_argument('--worker-id', default='local')
     ap.add_argument('--worker-timeout-sec', type=float, default=300,
                     help='per-attempt worker limit; a slower worker is rejected and the loop moves on')
     ap.add_argument('--review-cmd', help='trusted shell reviewer; diff on stdin and VJ_DIFF_FILE')
+    ap.add_argument('--review-cache', action='store_true', help='reuse exact passing reviews for an unchanged reviewer policy')
     ap.add_argument('--max-wall-min', type=float, help='shared wall-clock budget in minutes')
     ap.add_argument('--no-promote', action='store_true', help='archive a passing diff instead of promoting')
     ap.add_argument('--build-root', type=Path, help='parent directory for disposable Ninja build trees')
@@ -496,6 +599,8 @@ def main():
             raise ValueError('archive-only task requires --no-promote')
         if args.no_promote and not args.review_cmd:
             raise ValueError('--no-promote requires --review-cmd')
+        if args.review_cache and not args.review_cmd:
+            raise ValueError('--review-cache requires --review-cmd')
 
         if task.tier != args.tier or args.max_iters < 1:
             raise ValueError('--tier must match the spec and --max-iters must be positive')

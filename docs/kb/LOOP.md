@@ -18,6 +18,14 @@ A task is JSON (keep specs with local inputs under `state/`):
 
 Optional fields: `xray_brief`, `layout`, `stop`, `stall_tags`, `requires`, `archive_only`, and `judge` benchmark inputs (`model`/`model_env`, `model_id`, `prompt`, `tp`, `tokens`, `op`, `op_arg`, `op_gpu`). A ceiling is an objective, not permission to bypass the judge. Tier 3 needs a model and prompt; the loop prepares fresh baseline and candidate checkouts. GPU builds use `VEGAJET_ROCM_PATH`, or the toolchain of the warm gate build at `$DEV_BULK/vj-universal/gpu-gate`; a build configured against another ROCm is refused. `--build-root` chooses build storage (default `$DEV_BULK/vj-opt-builds`); the loop's worktree and build trees use stable paths, wiped before and after each run, so the shared ccache (`$DEV_BULK/vj-universal/ccache`, 20 GB, content compiler check, set by the judge when `ccache` exists) hits across runs. `--max-wall-min` covers worker, build, sweep and review and caps GPU leases; `gpuq` owns lease cancellation. A machine or hardware blocker ends the loop without retrying.
 
+## Model-driven controller
+
+In a clean, dedicated branch checkout, configure the trusted `VJ_WORKER` and `VJ_REVIEW` commands below and the qualified GPU toolchain. Preview with `tools/vj_auto.py --model "$MODEL" --dry-run`; remove `--dry-run` to allow reviewed local promotions. The controller reads TP from the hardware profile unless overridden. It saves a static plan audit and a live audit alongside the [X-Ray](../VJ_XRAY.md) scan, processes measured opportunities in descending wasted time, and rescans after each keep. It skips work at 85% calibrated bandwidth or above, below 1% wall share, or after five rejected attempts. Unsupported shapes are not wins.
+
+`tools/vj_judge.py --tier 1 --from-xray "$SCAN/xray_shapes.json"` selects only exact bench cases. The loop caches parent operator measurements by SHA, build and rig identity. `judge_feedback.json` records per-stage evidence; rejected attempts feed the next task card. Set `VJ_PARITY_TRACE=1` to replay the first differing token with launch checksums outside the timing window.
+
+`vj_loop.py --warm-screen` requests `vj_judge.py --warm-hsaco`. Only eligible device changes reuse weights. Host/build changes require cold loads, as do warm wins and parity failures before a decisive verdict. Each arm uses three bursts of at most 48 tokens. The controller ends with a cold comparison against the original revision; with no keep, `--certify-only` checks repeatability on distinct builds of the same clean revision and cannot promote.
+
 ## Workers and reviewers
 
 Workers and reviewers are trusted shell commands: worktrees and review directories are **not** OS sandboxes, and review is not proof of parity. Workers edit only the allowed files and do not commit. The reviewer sees the exact diff on stdin and `$VJ_DIFF_FILE`, plus the card in `$VJ_TASK_FILE`; only exit 0 accepts.

@@ -25,7 +25,9 @@
 #include "core/server_engine_adapter.hpp"
 #include "core/universal_executor.hpp"
 #include "core/vm_engine.hpp"
+#include "core/warm_checkpoint.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -84,11 +86,15 @@ void print_run_usage(std::FILE* f) {
                  "  --sweep-token-ids  emit exact IDs from each timed single-stream sweep sample\n"
                  "  --sweep-cooldown-ms MS  idle MS between sweep runs (0..60000), outside every timer: bounded load\n"
                  "                     bursts instead of one continuous soak\n"
+                 "  --warm-arms D1,D2,..  judge A/B in one load: before each arm, swap the device code to the code\n"
+                 "                     objects in Di (host code must be identical), then run the whole --sweep;\n"
+                 "                     exit 5 when a swap is refused (cold reload needed)\n"
+                 "  --warm-arm-cooldown-ms MS  idle MS before every arm after the first (0..60000)\n"
                  "  --attach-only      bind, upload and allocate state, then exit without dispatching a token\n"
                  "  --raw              tokenize the prompt as given (no chat template), for completion-style parity\n"
                  "  --strict-f32       disable fast DP4A/DOT8 kernel & tier promotion (bit-exact float debug path)\n"
                  "  Exit codes: 0 ok, 1 artifact / tokenizer unreadable or refused, 2 usage error,\n"
-                 "              3 the VM engine could not attach or generation failed.\n");
+                 "              3 the VM engine could not attach or generation failed, 5 warm code swap refused.\n");
 }
 
 // ---- the tokenizer, chat template and executor a universal command needs -------------------------------------
@@ -99,12 +105,13 @@ struct Session {
     int32_t eos = -1;
     std::vector<int32_t>* sweep_ids = nullptr;  // filled by the normal decode callback, never by profiler kernels
     std::unique_ptr<universal::Executor> exec;
+    std::shared_ptr<vmengine::Backend> backend;  // kept only for --warm-arms (code swap between judge arms)
 };
 
 // 0 when the executor is open and the engine attached; otherwise the exit code to return, already reported.
 int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint32_t dp, uint32_t ctx,
          const std::string& draft_path, const std::string& hsaco, Session& s, uint32_t max_batch_slots = 1u,
-         bool capture_sweep_ids = false) {
+         bool capture_sweep_ids = false, bool keep_backend = false) {
     std::string err;
     bpe::Vocab vocab;
     if (!bpe::read_gguf_vocab(artifact, vocab, &err) || !s.tok.load(vocab, &err)) {
@@ -146,11 +153,22 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
     // The factory is the only thing that can fail below the support gate, so its failure is reported as the
     // engine being unavailable (3) rather than as an unreadable artifact (1).
     bool attach_failed = false;
-    opt.engine_factory = [hooks, dir, draft_path, &attach_failed](const universal::Executor& ex, std::string* why) {
+    std::shared_ptr<vmengine::Backend>* keep = keep_backend ? &s.backend : nullptr;
+    opt.engine_factory = [hooks, dir, draft_path, keep, &attach_failed](const universal::Executor& ex, std::string* why) {
         vmengine::Options h = hooks;
         GgufFile gf;
         if (gf.open(ex.artifact())) h.spec_plan = spec::discover_speculation(gf, ex.description(), draft_path);
-        auto engine = vmengine::make_factory(h, {}, dir)(ex, why);
+        std::shared_ptr<vmengine::Backend> be;
+        if (keep) {
+            be = vmengine::open_kfd_backend(h.tp * h.dp, dir, why);
+            if (!be) {
+                attach_failed = true;
+                return std::unique_ptr<universal::Engine>();
+            }
+            be->track_load_dispatches();
+            *keep = be;
+        }
+        auto engine = vmengine::make_factory(h, be, dir)(ex, why);
         if (!engine) attach_failed = true;
         return engine;
     };
@@ -169,7 +187,8 @@ int open(const std::string& cmd, const std::string& artifact, uint32_t tp, uint3
 // ---- run ----------------------------------------------------------------------------------------------------
 int run_universal_run(const std::vector<std::string>& args) {
     std::string artifact, prompt, hsaco, draft_path;
-    uint32_t tp = 1, dp = 1, batch = 1, ctx = 0, n_predict = 16, sweep = 0, sweep_cooldown_ms = 0;
+    uint32_t tp = 1, dp = 1, batch = 1, ctx = 0, n_predict = 16, sweep = 0, sweep_cooldown_ms = 0, arm_cooldown_ms = 0;
+    std::vector<std::string> warm_arms;
     bool attach_only = false, raw = false, strict_f32 = false, sweep_token_ids = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -238,6 +257,24 @@ int run_universal_run(const std::vector<std::string>& args) {
                 return 2;
             }
             sweep_cooldown_ms = static_cast<uint32_t>(n);
+        } else if (a == "--warm-arms") {
+            v = next();
+            for (size_t p = 0; p <= v.size();) {
+                const size_t q = std::min(v.find(',', p), v.size());
+                if (q > p) warm_arms.push_back(v.substr(p, q - p));
+                p = q + 1;
+            }
+            if (warm_arms.empty()) {
+                std::fprintf(stderr, "[vegajet] run --universal: --warm-arms needs DIR[,DIR...]\n");
+                return 2;
+            }
+        } else if (a == "--warm-arm-cooldown-ms") {
+            v = next();
+            if (!parse_uint(v, 0, 60000, n)) {
+                std::fprintf(stderr, "[vegajet] run --universal: --warm-arm-cooldown-ms takes 0..60000\n");
+                return 2;
+            }
+            arm_cooldown_ms = static_cast<uint32_t>(n);
         } else if (a == "--raw") {  // the prompt verbatim, no chat template
             raw = true;
         } else if (a == "--strict-f32") {  // opt-in strict bit-exact float path (disables fast DOT8/DP4A)
@@ -288,9 +325,13 @@ int run_universal_run(const std::vector<std::string>& args) {
         std::fprintf(stderr, "[vegajet] --sweep-token-ids requires a single-stream --sweep\n");
         return 2;
     }
+    if (!warm_arms.empty() && (!sweep || attach_only)) {
+        std::fprintf(stderr, "[vegajet] --warm-arms requires --sweep\n");
+        return 2;
+    }
     Session s;
     const auto t_open = std::chrono::steady_clock::now();
-    const int rc = open("run", artifact, tp, dp, ctx, draft_path, hsaco, s, batch, sweep_token_ids);
+    const int rc = open("run", artifact, tp, dp, ctx, draft_path, hsaco, s, batch, sweep_token_ids, !warm_arms.empty());
     if (rc != 0) return rc;
     const double open_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_open).count();
@@ -310,14 +351,15 @@ int run_universal_run(const std::vector<std::string>& args) {
     turn.content = prompt;
     rq.messages.push_back(std::move(turn));
 
-    if (sweep > 0) {  // warm sweep: one load, N runs, coarse stage times, token identity vs run 0
-        std::fprintf(stderr, "[vegajet] sweep: load + upload %.1f ms (once)\n", open_ms);
+    // warm sweep: one load, N runs, coarse stage times, token identity vs run 0
+    const auto run_sweep = [&]() -> int {
         std::string first;
         std::vector<std::string> first_pieces;
         uint32_t same = 0;
         for (uint32_t run = 0; run < sweep; ++run) {
             if (run && sweep_cooldown_ms)  // idle between bursts; before t0, so no timer includes it
                 std::this_thread::sleep_for(std::chrono::milliseconds(sweep_cooldown_ms));
+            if (s.backend) s.backend->mark_dispatch_epoch();  // warm A/B: one dispatch epoch per run
             std::string text;
             std::vector<std::string> pieces;   // one entry per sink call, so a divergence can name its position
             std::vector<int32_t> ids;
@@ -397,6 +439,41 @@ int run_universal_run(const std::vector<std::string>& args) {
             }
         }
         return same == sweep ? 0 : 3;
+    };
+    if (sweep > 0) {
+        std::fprintf(stderr, "[vegajet] sweep: load + upload %.1f ms (once)\n", open_ms);
+        if (warm_arms.empty()) return run_sweep();
+        const auto* vm = dynamic_cast<const vmengine::VmEngine*>(s.exec->engine());
+        vmengine::WarmCheckpoint checkpoint;
+        std::string capture_error;
+        if (!s.backend || !vm || vm->replicas().size() != 1 || batch != 1 || !raw ||
+            !checkpoint.capture(*s.backend, *vm->replicas().front(), &capture_error)) {
+            std::fprintf(stderr, "[vegajet] warm swap refused: cannot checkpoint single-replica raw state: %s\n",
+                         capture_error.c_str());
+            return 5;
+        }
+        for (size_t arm = 0; arm < warm_arms.size(); ++arm) {
+            if (arm && arm_cooldown_ms)  // idle between arms, outside every timer
+                std::this_thread::sleep_for(std::chrono::milliseconds(arm_cooldown_ms));
+            std::vector<std::string> swapped;
+            std::string why;
+            const auto t_swap = std::chrono::steady_clock::now();
+            if (arm && !checkpoint.restore(*s.backend, *vm->replicas().front(), &why)) {
+                std::fprintf(stderr, "[vegajet] warm swap refused: state restore failed: %s\n", why.c_str());
+                return 5;
+            }
+            if (!s.backend->swap_code(warm_arms[arm], &swapped, &why)) {
+                std::fprintf(stderr, "[vegajet] warm swap refused: %s\n", why.c_str());
+                return 5;
+            }
+            std::string names;
+            for (const auto& m : swapped) names += (names.empty() ? "" : ",") + m;
+            std::fprintf(stderr, "[vegajet] warm arm %zu: code from %s (%zu modules swapped%s%s, %.1f ms)\n", arm,
+                         warm_arms[arm].c_str(), swapped.size(), names.empty() ? "" : ": ", names.c_str(),
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_swap).count());
+            if (const int arc = run_sweep(); arc != 0) return arc;
+        }
+        return 0;
     }
 
     if (dp > 1 || batch > 1) {  // DP=N x B=M continuous-batching swarm

@@ -11,6 +11,7 @@ happens before any device node is opened, so running this test never touches the
 
 Usage: test_cli_universal.py [--binary PATH]
 """
+import json
 import os
 import struct
 import subprocess
@@ -182,6 +183,53 @@ def main(argv):
 
         def run(*args):
             return subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=300, env=env)
+
+        legacy_home = Path(tmp) / 'legacy-home'
+        legacy_profile = legacy_home / '.config' / 'vegajet' / 'hw_profile.json'
+        legacy_profile.parent.mkdir(parents=True)
+        legacy_gpu = {'n_cu': 60, 'sclk_ghz': 1.725, 'mclk_mhz': 1140, 'bw_hbm_gbs': 841, 'eta': .55}
+        legacy_profile.write_text(json.dumps({'gpus': [legacy_gpu, {**legacy_gpu, 'bw_hbm_gbs': 829}]}, indent=2))
+        legacy_env = {**env, 'HOME': str(legacy_home)}
+        legacy_env.pop('VEGAJET_HW_PROFILE')
+        legacy_audit = Path(tmp) / 'legacy-audit.json'
+        legacy_plan = subprocess.run([str(binary), 'plan', '--model', str(model), '--audit-json', str(legacy_audit)],
+                                     capture_output=True, text=True, timeout=300, env=legacy_env)
+        check(legacy_plan.returncode == 0 and legacy_audit.is_file() and
+              json.loads(legacy_audit.read_text())['tp'] == 2 and 'roofline' in legacy_plan.stderr.lower() and
+              'no usable hardware profile' not in legacy_plan.stderr,
+              'default-path compact roofline profile supplies TP and calibration', legacy_plan.stderr.strip())
+        invalid_profile = Path(tmp) / 'invalid-profile.json'
+        invalid_profile.write_text(json.dumps({'schema': 999, 'gpus': [legacy_gpu]}))
+        invalid_env = {**legacy_env, 'VEGAJET_HW_PROFILE': str(invalid_profile)}
+        invalid_audit = Path(tmp) / 'invalid-audit.json'
+        invalid_plan = subprocess.run([str(binary), 'plan', '--model', str(model), '--audit-json', str(invalid_audit)],
+                                      capture_output=True, text=True, timeout=300, env=invalid_env)
+        check(invalid_plan.returncode != 0 and not invalid_audit.exists() and 'unsupported schema' in invalid_plan.stderr,
+              'invalid pinned profile cannot masquerade as compact calibration', invalid_plan.stderr.strip())
+
+        audit = Path(tmp) / 'plan-audit.json'
+        env_audit = Path(tmp) / 'env-audit.json'
+        env['VJ_PLAN_AUDIT_JSON'] = str(env_audit)
+        env['VJ_VM_NO_STRAIGHT'] = '1'
+        planned = run('plan', '--model', str(model), '--tp', '1', '--audit-json', str(audit))
+        check(planned.returncode == 0 and audit.is_file() and not env_audit.exists(),
+              'static audit works offline and explicit path overrides env', planned.stderr.strip())
+        if audit.is_file():
+            data = json.loads(audit.read_text())
+            check(data['mode'] == 'static', 'static report declares its provenance')
+            rows = [f for f in data['findings'] if f['category'] == 'bytecode_fallback']
+            check(any(f['affected_layer_count'] == 2 and f['layers'] == [0, 1] and
+                      'VJ_VM_NO_STRAIGHT' in f['predicate'] and f['actual'] != f['expected'] and
+                      f['site'].startswith('core/vm_engine.cpp:') for f in rows),
+                  'bytecode fallback aggregates distinct layers at the actual gate', repr(rows))
+        planned = run('plan', str(model), '--tp', '1')
+        check(planned.returncode == 0 and env_audit.is_file(), 'env-only audit works', planned.stderr.strip())
+        broken = run('plan', '--model', str(model), '--audit-json', str(Path(tmp) / 'missing' / 'audit.json'))
+        check(broken.returncode != 0 and 'audit' in broken.stderr.lower(), 'unwritable audit path is reported')
+        clobber = run('plan', '--model', str(model), '--audit-json', str(model))
+        check(clobber.returncode != 0 and model.read_bytes()[:4] == b'GGUF', 'audit cannot overwrite its model')
+        env.pop('VJ_PLAN_AUDIT_JSON')
+        env.pop('VJ_VM_NO_STRAIGHT')
 
         # --universal --help is a usage path: exit 0, and it names the flag it is documenting.
         helped = run("run", "--universal", "--help")

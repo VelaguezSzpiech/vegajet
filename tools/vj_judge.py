@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -20,6 +21,8 @@ from contextvars import ContextVar
 from decimal import Decimal
 from pathlib import Path
 
+from vj_judge_feedback import SCHEMA_VERSION, attach_operator_delta, differences, isa_evidence, read_json, write_json
+from vj_judge_shapes import measured_filter, measured_shape, xray_shapes
 from vj_opt_store import STATUSES, record, record_stages
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,8 +122,9 @@ def ccache_env(env):
     bulk = env.get('DEV_BULK')
     if bulk:
         env.setdefault('CCACHE_DIR', str(Path(bulk) / 'vj-universal' / 'ccache'))
-        # Rewrite paths under the shared parent of checkouts and build trees to relative ones.
-        base = os.path.commonpath([str(ROOT.resolve().parent), str(Path(bulk).resolve())])
+        # Include the primary source volume even when this invocation is already in a bulk worktree.
+        base = os.path.commonpath([str(ROOT.parent), os.path.abspath(bulk),
+                                   os.path.abspath(env.get('DEV_ROOT') or ROOT.parent)])
         if base != os.sep:
             env.setdefault('CCACHE_BASEDIR', base)
     env.setdefault('CCACHE_MAXSIZE', '20G')
@@ -140,8 +144,8 @@ def clean_env():
         env['VEGAJET_ROCM_PATH'] = rocm
     for key in ('VJ_ALLOW_GPU', 'VJ_ALLOW_SPILLS', 'VJ_TEST_GPU', 'VJ_XRAY_JSON',
                 'VJ_VERIFY_SUBPROF', 'VJ_VM_SUBPROF', 'VJ_VM_OP_PROFILE', 'VJ_VM_PROFILE',
-                'VJ_ATTACH_PROFILE', 'VJ_VM_SYNC', 'VJ_VM_TRACE', 'VJ_TOPK_DUMP',
-                'VJ_SPEC_PROF', 'VJ_SPEC_TRACE', 'VEGAJET_OP_PROFILE', 'VEGAJET_LOGITS_DUMP',
+                'VJ_ATTACH_PROFILE', 'VJ_VM_SYNC', 'VJ_VM_TRACE', 'VJ_TOPK_DUMP', 'VJ_PARITY_TRACE',
+                'VJ_PARITY_INDEX', 'VJ_PLAN_AUDIT_JSON', 'VJ_SPEC_PROF', 'VJ_SPEC_TRACE', 'VEGAJET_OP_PROFILE', 'VEGAJET_LOGITS_DUMP',
                 'VEGAJET_HSACO_DIR', 'VEGAJET_SWEEP_PP', 'VEGAJET_QUEUE_USERPTR'):
         env.pop(key, None)
     return env
@@ -378,15 +382,28 @@ def affected_objects(ctx, build, cache, baseline=None):
     return selected
 
 
+def scan_isa(root, tools, objects):
+    reports = []
+    for tool in ('vj_hsaco_gate', 'vj_isa_scan'):
+        proc = run_process([str(tools / tool), *map(str, objects)], cwd=root, env=clean_env(),
+                           capture_output=True, text=True)
+        print(proc.stdout, end='')
+        print(proc.stderr, end='', file=sys.stderr)
+        reports.append(proc)
+    return isa_evidence(reports[0].stdout, reports[0].stderr, reports[1].stdout), all(
+        proc.returncode == 0 for proc in reports)
+
+
 def tier_isa(ctx):
     root, args = ctx.root, ctx.args
+    evidence = ctx.feedback.setdefault('tier0', {})
     require((root / GATE_MANIFEST).is_file(), 'missing HSACO gate manifest')
     build = under(root, args.isa_build)
     cache = configured(root, build, cpu=False, configure=args.configure)
     # --fast builds only the gate tools and the affected code objects, not the whole production binary.
     ninja(root, build, args.jobs, *(() if args.fast else ('vegajet',)), 'vj_hsaco_gate', 'vj_isa_scan')
     baseline = None
-    if (changes_build(ctx.changed) or GATE_MANIFEST in ctx.changed) and args.baseline_build is not None:
+    if args.baseline_build is not None:
         from vj_judge_rig import build_signature
         base_build = under(root, args.baseline_build)
         base_root = (under(root, args.baseline_repo) if args.baseline_repo else
@@ -403,20 +420,30 @@ def tier_isa(ctx):
     objects = affected_objects(ctx, build, cache, baseline)
     print(f'Tier 0: strict ISA on {len(objects)} code object(s)' + (' (parent build graph compared)' if baseline else ''))
     ninja(root, build, args.jobs, *objects.values())
-    reports = []
-    for tool in ('vj_hsaco_gate', 'vj_isa_scan'):
-        out = run([str(build / tool), *map(str, objects)], root, env=clean_env(), capture=True)
-        print(out, end='')
-        reports.append(out)
-    meta = re.findall(r'\| (\d+) kernels, \d+ waived, max vgpr_count=(\d+), max sgpr_spills=(\d+), '
-                      r'max code=(\d+) B, (\d+) B spill', reports[0])
-    isa = re.findall(r'\bOK kernels=(\d+) instructions=(\d+) text=\d+ B lds_dword=(\d+)', reports[1])
-    require(len(meta) == len(isa) == len(objects), 'incomplete HSACO gate output', BUILD_ISA_FAIL)
-    ctx.fields['vgprs'] = max(int(row[1]) for row in meta)
-    ctx.fields['text_bytes'] = max(int(row[3]) for row in meta)
-    require(all(int(kernels) and int(sgpr) == int(private) == 0 and int(size) < 24576
-                for kernels, _, sgpr, size, private in meta)
-            and all(int(kernels) and int(insns) and int(lds) == 0 for kernels, insns, lds in isa),
+    observed, ok = scan_isa(root, build, objects)
+    evidence['candidate'] = observed
+    if baseline:
+        base_root, base_build = baseline
+        names = {path.name for path in objects}
+        base_objects = {path: target for path, target in hsaco_targets(base_root, base_build, read_cache(base_build)).items()
+                        if path.name in names}
+        if base_objects:
+            try:
+                ninja(base_root, base_build, args.jobs, *base_objects.values())
+                previous, _ = scan_isa(base_root, build, base_objects)
+                evidence['baseline'] = previous
+                evidence['delta'] = {name: differences(previous[name], observed[name])
+                                     for name in previous.keys() & observed.keys()}
+            except (OSError, Reject) as exc:
+                evidence['baseline_error'] = str(exc)
+    require(len(observed) == len(objects) and all(row.get('kernels') and row.get('scanned_kernels')
+                                                  for row in observed.values()),
+            'incomplete HSACO gate output', BUILD_ISA_FAIL)
+    ctx.fields['vgprs'] = max(row['vgprs'] for row in observed.values())
+    ctx.fields['text_bytes'] = max(row['text_bytes'] for row in observed.values())
+    require(ok and all(row['metadata_ok'] and row['isa_ok'] and row['sgpr_spills'] == row['private_spill_bytes'] == 0
+                       and row['text_bytes'] < 24576 and row['instructions'] and row['lds_dword_loads'] == 0
+                       for row in observed.values()),
             'strict ISA limits failed; inspect gate metrics above', BUILD_ISA_FAIL)
     # CMake's native gate enforces the manifest's stream/tiled VGPR ceilings and ratchets.
     objdump = os.environ.get('LLVM_OBJDUMP', 'llvm-objdump-18')
@@ -427,18 +454,28 @@ def tier_isa(ctx):
                                    *map(str, objects)], stdout=stream, cwd=root, env=clean_env())
         require(proc.returncode == 0 and listing.stat().st_size > 0, 'LLVM could not disassemble the code objects',
                 BUILD_ISA_FAIL)
-        run([str(build / 'vj_isa_scan'), '--text', str(listing)], root, env=clean_env())
+        text_scan = run_process([str(build / 'vj_isa_scan'), '--text', str(listing)], cwd=root, env=clean_env(),
+                                capture_output=True, text=True)
+        print(text_scan.stdout, end='')
+        print(text_scan.stderr, end='', file=sys.stderr)
+        evidence['disassembly'] = dict(exit_code=text_scan.returncode,
+                                       findings=[line.strip() for line in text_scan.stdout.splitlines()
+                                                 if line.startswith('  ')])
+        require(text_scan.returncode == 0, 'disassembly ISA scan rejected the code objects', BUILD_ISA_FAIL)
     run(['bash', 'tools/privacy_audit.sh'], root)
 
 
-def parse_op_summary(output, op):
+def parse_op_summary(output, op, *, evidence=None, arm='candidate'):
     lines = [line for line in output.splitlines() if line.lstrip().startswith('{')]
     require(len(lines) == 1, 'expected exactly one GPU operator JSON summary', PARITY_FAIL)
     try:
         summary = json.loads(lines[0])
+        json.dumps(summary, allow_nan=False)
     except ValueError as exc:
         raise Reject(PARITY_FAIL, 'malformed GPU operator JSON summary') from exc
     require(isinstance(summary, dict) and summary.get('op') == op, 'operator summary name mismatch', PARITY_FAIL)
+    if evidence is not None:
+        evidence[arm] = summary
     shapes = summary.get('shapes')
     if not isinstance(shapes, list) or not shapes or not all(isinstance(s, dict) and s for s in shapes):
         raise Reject(PARITY_FAIL, 'operator summary has no shape evidence')
@@ -472,25 +509,83 @@ def gpu_operator(args):
 
 def tier_op(ctx):
     args, root = ctx.args, ctx.root
+    baseline = None
+    if args.tier == 1 and args.baseline_build is not None and (args.from_xray is not None or gpu_operator(args)):
+        baseline = operator_baseline(ctx)
+
+    def measure(op, flags, requested=None):
+        if baseline is None:
+            return measure_operator(ctx, op, flags, requested)
+        evidence = dict(flags=list(flags), requested_shape=requested)
+        ctx.feedback.setdefault('tier1', []).append(evidence)
+        measure_operator(ctx, op, flags, requested, baseline=baseline, evidence=evidence)
+        try:
+            return measure_operator(ctx, op, flags, requested, evidence=evidence)
+        finally:
+            if 'baseline' in evidence and 'candidate' in evidence:
+                attach_operator_delta(evidence, evidence['baseline'])
+
+    if args.from_xray is not None:
+        coverage = ctx.xray_coverage if ctx.xray_coverage is not None else list(
+            xray_shapes(under(root, args.from_xray), GPU_OPERATORS))
+        for op, flag, shape in coverage:
+            measure(Path(op), [flag], shape)
+        return
     if not args.op:
         print('Tier 1: no operator selected (not measured)')
         return
-    short_name = re.fullmatch(r'[a-z][a-z0-9_]*', str(args.op))
-    source = under(root, Path('tests') / f'bench_op_{args.op}.cpp' if short_name else args.op)
+    summary = measure(args.op, args.op_arg)
+    if summary is not None:
+        ctx.fields.update(metric_ms=summary['median_us'] / 1000, hbm_gbps=summary['hbm_gbps'],
+                          vgprs=summary['vgprs'], text_bytes=summary['text_bytes'], parity_ok=1)
+
+
+def operator_baseline(ctx):
+    from vj_judge_rig import build_signature
+
+    args, root = ctx.args, ctx.root
+    baseline, candidate = under(root, args.baseline_build), under(root, args.isa_build)
+    base_root = (under(root, args.baseline_repo) if args.baseline_repo else
+                 Path(read_cache(baseline).get('CMAKE_HOME_DIRECTORY', '')).resolve())
+    require(base_root != root and baseline != candidate and git(base_root, 'rev-parse', 'HEAD') == ctx.fields['parent_sha']
+            and not git(base_root, 'status', '--porcelain', '--untracked-files=normal'),
+            'operator baseline must be a separate clean checkout at --parent-sha')
+    base_cache = configured(base_root, baseline, cpu=False, configure=args.configure)
+    cache = configured(root, candidate, cpu=False, configure=args.configure)
+    require(build_signature(base_cache) == build_signature(cache), 'operator baseline and candidate build settings differ')
+    return base_root, baseline, base_cache
+
+
+def measure_operator(ctx, op, flags, requested=None, *, baseline=None, evidence=None):
+    args, root = ctx.args, ctx.root
+    if baseline is not None:
+        root = baseline[0]
+    short_name = re.fullmatch(r'[a-z][a-z0-9_]*', str(op))
+    source = under(root, Path('tests') / f'bench_op_{op}.cpp' if short_name else op)
     require(source.parent == root / 'tests' and source.is_file() and source.match('bench_op_*.cpp'),
             '--op must name an existing operator or tests/bench_op_*.cpp source')
-    gpu = gpu_operator(args)
-    build = under(root, args.isa_build if gpu else args.cpu_build)
-    cache = configured(root, build, cpu=not gpu, configure=args.configure)
+    op_name = source.stem.removeprefix('bench_op_')
+    gpu = args.op_gpu or op_name in GPU_OPERATORS
+    if evidence is None:
+        evidence = dict(requested_shape=requested, flags=list(flags))
+        ctx.feedback.setdefault('tier1', []).append(evidence)
+    evidence['op'] = op_name
+    arm = 'baseline' if baseline else 'candidate'
+    if baseline is None:
+        build = under(root, args.isa_build if gpu else args.cpu_build)
+        cache = configured(root, build, cpu=not gpu, configure=args.configure)
+    else:
+        _, build, cache = baseline
     ninja(root, build, args.jobs, source.stem)
-    cmd = [str(build / source.stem), *args.op_arg]
+    cmd = [str(build / source.stem), *flags]
     if gpu:
         from vj_judge_rig import Health, queue_command
         health = Health()
-        runs_dir = under(root, args.state_dir).parent / 'runs'
+        runs_dir = under(ctx.root, args.state_dir).parent / 'runs'
         runs_dir.mkdir(parents=True, exist_ok=True)
         hsaco = under(build, cache.get('VEGAJET_HSACO_DIR', 'hsaco'))
         output = Path(tempfile.mkdtemp(prefix='op-', dir=runs_dir))
+        evidence[arm + '_artifacts'] = str(output)
         config = output / 'operator.json'
         timeout = lease_seconds(args.rig_timeout)
         config.write_text(json.dumps(dict(cmd=[*cmd[:1], str(hsaco), *cmd[1:]], timeout=timeout)))
@@ -506,14 +601,20 @@ def tier_op(ctx):
         require(proc.returncode == 0 or any(line.lstrip().startswith('{') for line in proc.stdout.splitlines()),
                 f'GPU operator or rig queue exited {proc.returncode} without a summary')
         try:
-            summary = parse_op_summary(proc.stdout, source.stem.removeprefix('bench_op_'))
+            summary = parse_op_summary(proc.stdout, op_name, evidence=evidence, arm=arm)
+            require((requested is None or measured_shape(summary['shapes'], requested)) and
+                    all(measured_filter(summary['shapes'], flag) for flag in flags if flag.startswith('--shape=')),
+                    f'{op_name} did not measure the requested shape', PARITY_FAIL)
         except Reject as exc:
+            if baseline:
+                raise Reject(ENV_BLOCKER, f'operator baseline rejected: {exc}') from exc
             if exc.status == PARITY_FAIL:
                 ctx.fields['parity_ok'] = 0
             raise
         require(proc.returncode == 0, f'GPU operator or rig queue exited {proc.returncode}')
-        ctx.fields.update(metric_ms=summary['median_us'] / 1000, hbm_gbps=summary['hbm_gbps'],
-                          vgprs=summary['vgprs'], text_bytes=summary['text_bytes'], parity_ok=1)
+        if not baseline:
+            ctx.fields['parity_ok'] = 1
+        return summary
     else:
         run(cmd, root, env=clean_env())
 
@@ -529,6 +630,25 @@ def targeted_tests(root, build, regex):
     return sorted(names & known)
 
 
+def run_ctest(ctx, build, regex=None):
+    args, root = ctx.args, ctx.root
+    cmd = ctest_command(build, root / XFAIL, args.jobs, regex)
+    proc = run_process(cmd, cwd=root, env=clean_env(), capture_output=True, text=True)
+    print(proc.stdout, end='')
+    print(proc.stderr, end='', file=sys.stderr)
+    result = dict(test_regex=regex, exit_code=proc.returncode,
+                  failed_tests=re.findall(r'^\s*\d+\s+-\s+(\S+)\s+\(', proc.stdout, re.MULTILINE))
+    counts = re.search(r'(\d+) tests failed out of (\d+)', proc.stdout)
+    if counts:
+        failed, total = map(int, counts.groups())
+        result.update(passed_count=total - failed, total_count=total)
+    if proc.returncode:
+        result['diagnostics_tail'] = (proc.stdout + proc.stderr)[-6000:]
+        ctx.fields['parity_ok'] = 0
+    ctx.feedback['tier2'] = result
+    require(proc.returncode == 0, f'ctest exited {proc.returncode}', PARITY_FAIL)
+
+
 def tier_smoke(ctx, include_model=True):
     args, root = ctx.args, ctx.root
     build = under(root, args.cpu_build)
@@ -542,11 +662,11 @@ def tier_smoke(ctx, include_model=True):
         targets = targeted_tests(root, build, args.test_regex)
         if targets and (args.configure or initial or native):
             ninja(root, build, args.jobs, *targets)
-        run(ctest_command(build, root / XFAIL, args.jobs, args.test_regex), root, env=clean_env(), failure=PARITY_FAIL)
+        run_ctest(ctx, build, args.test_regex)
         return
     if args.configure or initial or native:
         ninja(root, build, args.jobs)
-    run(ctest_command(build, root / XFAIL, args.jobs), root, env=clean_env(), failure=PARITY_FAIL)
+    run_ctest(ctx, build)
     for pattern in ('test_vj_judge.py', 'test_vj_xray.py', 'test_vj_opt_harness.py'):
         if (root / 'tests' / pattern).is_file():
             run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', pattern], root,
@@ -582,6 +702,7 @@ def compare_arms(base_before, candidate, base_after):
 def review(ctx):
     args = ctx.args
     require(args.review_task is not None and args.review_task.is_file(), 'review task card is missing')
+    assert args.review_task is not None
     before = set(worktree_residue(ctx.root))
     candidate = git(ctx.root, 'rev-parse', 'HEAD')
     diff_result = run_process(['git', 'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames',
@@ -589,10 +710,30 @@ def review(ctx):
     require(diff_result.returncode == 0, 'could not generate candidate diff')
     diff = diff_result.stdout
     assert isinstance(diff, bytes)
+    task_bytes = args.review_task.read_bytes()
+    cache_dir = getattr(args, 'review_cache', None)
+    evidence = getattr(ctx, 'feedback', {})
+    cache_file = None
+    receipt = None
+    # This opt-in cache is for stable, trusted reviewer policies. Never attest a dirty tracked tree.
+    if cache_dir and not any(row.startswith('??') for row in before) and not git(
+            ctx.root, 'status', '--porcelain', '--untracked-files=no'):
+        review_key = hashlib.sha256(json.dumps([
+            SCHEMA_VERSION, ctx.fields['parent_sha'], args.review_cmd, args.task_id, args.worker_id,
+            hashlib.sha256(task_bytes).hexdigest(), hashlib.sha256(diff).hexdigest(),
+        ]).encode()).hexdigest()
+        cache_file = under(ctx.root, cache_dir) / (review_key + '.json')
+        receipt = dict(key=review_key, status='PASS')
+        if read_json(cache_file) == receipt:
+            require(git(ctx.root, 'rev-parse', 'HEAD') == candidate and set(worktree_residue(ctx.root)) <= before,
+                    'candidate changed during review cache lookup', BUILD_ISA_FAIL)
+            evidence['review'] = dict(cache='hit', status='PASS')
+            print('Review: reused exact passing review')
+            return
     with tempfile.TemporaryDirectory(prefix='vj-review-') as directory:
         directory = Path(directory)
         task = directory / 'TASK.md'
-        task.write_bytes(args.review_task.read_bytes())
+        task.write_bytes(task_bytes)
         patch = directory / 'candidate.diff'
         patch.write_bytes(diff)
         env = dict(clean_env(), VJ_TASK_FILE=str(task), VJ_DIFF_FILE=str(patch), VJ_TOOL_ROOT=str(ROOT),
@@ -600,10 +741,14 @@ def review(ctx):
         for key in ('GIT_DIR', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE'):
             env.pop(key, None)
         proc = run_process(['/bin/sh', '-c', args.review_cmd], cwd=directory, env=env, input=diff)
+    evidence['review'] = dict(cache='miss' if cache_file else 'disabled', exit_code=proc.returncode)
     require(proc.returncode == 0, f'reviewer rejected candidate (exit {proc.returncode})', BUILD_ISA_FAIL)
     # Only what appeared or changed during the review counts: earlier build or ledger residue is not the reviewer's.
     require(git(ctx.root, 'rev-parse', 'HEAD') == candidate and set(worktree_residue(ctx.root)) <= before,
             'reviewer changed or polluted candidate worktree', BUILD_ISA_FAIL)
+    if cache_file and receipt:
+        write_json(cache_file, receipt)
+    evidence['review']['status'] = 'PASS'
 
 
 def worktree_residue(root):
@@ -620,12 +765,18 @@ class Context:
                            model_id=args.model_id, task_id=args.task_id, tier=args.tier)
         self.changed = set()
         self.stages = {}
+        self.feedback = {}
+        self.failed_stage = None
+        self.xray_coverage: list | None = None
 
     def stage(self, name, fn, *args, **kwargs):
         """Run one gate stage and accumulate its wall seconds (recorded even when the stage rejects)."""
         t0 = time.monotonic()
         try:
             return fn(*args, **kwargs)
+        except Exception:
+            self.failed_stage = name
+            raise
         finally:
             self.stages[name] = self.stages.get(name, 0.0) + time.monotonic() - t0
 
@@ -657,14 +808,19 @@ def parser():
     ap.add_argument('--op', type=Path, help='GPU operator short name or legacy tests/bench_op_*.cpp path')
     ap.add_argument('--op-arg', action='append', default=[])
     ap.add_argument('--op-gpu', action='store_true')
+    ap.add_argument('--from-xray', type=Path, help='Tier 1: run each supported exact shape in xray_shapes.json')
+    ap.add_argument('--feedback', type=Path, help='judge feedback output (default: STATE_DIR/judge_feedback.json)')
     ap.add_argument('--baseline-build', type=Path, help='production build from a clean parent checkout')
     ap.add_argument('--baseline-repo', type=Path, help='parent checkout when initializing a baseline build')
     ap.add_argument('--model', type=Path)
     ap.add_argument('--prompt')
     ap.add_argument('--tp', type=int, default=1)
-    ap.add_argument('--tokens', type=int, default=64)
+    ap.add_argument('--tokens', type=int, default=48)
+    ap.add_argument('--warm-hsaco', action='store_true', help='Tier 3: resident weights, cold confirmation of wins')
+    ap.add_argument('--certify-only', action='store_true', help='cold Tier 3 repeatability on identical clean revisions only')
     ap.add_argument('--rig-timeout', type=int, default=600)
     ap.add_argument('--review-cmd', help='trusted shell reviewer')
+    ap.add_argument('--review-cache', type=Path, help='opt-in exact PASS cache directory for a stable trusted reviewer')
     ap.add_argument('--review-task', type=Path, help=argparse.SUPPRESS)
     ap.add_argument('--wall-deadline', type=float, help=argparse.SUPPRESS)
     return ap
@@ -685,12 +841,19 @@ def main(argv=None):
         require(args.jobs > 0, '--jobs must be positive')
         require(args.wall_deadline is None or math.isfinite(args.wall_deadline), 'invalid wall deadline')
         ctx.prepare()
+        from vj_judge_rig import check_certification
+        check_certification(ctx)
+        require(args.from_xray is None or (args.tier == 1 and args.op is None and not args.op_arg and not args.op_gpu),
+                '--from-xray is a Tier 1 alternative to --op, --op-arg and --op-gpu')
+        if args.from_xray is not None:
+            ctx.xray_coverage = ctx.stage('shape_input_s', xray_shapes, under(ctx.root, args.from_xray), GPU_OPERATORS)
         stage = ctx.stage
         if args.promotion and (ctx.changed or args.tier == 3) and args.tier:
-            require(args.tier != 1 or args.op is not None, 'Tier 1 cannot promote changes without an operator benchmark')
+            require(args.tier != 1 or args.op is not None or args.from_xray is not None,
+                    'Tier 1 cannot promote changes without an operator benchmark')
             native = any(Path(path).suffix in {'.cpp', '.cc', '.c', '.hpp', '.h', '.hip', '.hiph', '.cuh'}
                          for path in ctx.changed)
-            if args.tier == 3 or native or gpu_operator(args):
+            if args.tier == 3 or native or gpu_operator(args) or args.from_xray is not None:
                 stage('build_isa_s', tier_isa, ctx)
             else:
                 stage('privacy_s', run, ['bash', 'tools/privacy_audit.sh'], ctx.root)
@@ -726,6 +889,17 @@ def main(argv=None):
         record_stages(under(ctx.root, args.state_dir), run_id, ctx.stages)
     except (OSError, sqlite3.Error) as exc:
         print(f'stage times not recorded: {exc}', file=sys.stderr)
+    try:
+        state = under(ctx.root, args.state_dir)
+        evidence = dict(schema_version=SCHEMA_VERSION, run_id=run_id, status=STATUSES[status], reason=reason,
+                        failed_stage=ctx.failed_stage, stages_s=ctx.stages, **ctx.fields, evidence=ctx.feedback)
+        write_json(state / 'judge_feedback' / run_id / 'judge_feedback.json', evidence)
+        feedback_path = under(ctx.root, args.feedback) if args.feedback else state / 'judge_feedback.json'
+        write_json(feedback_path, evidence)
+        print(f'Judge feedback: {feedback_path}')
+    except (OSError, ValueError) as exc:
+        print(f'ENV_BLOCKER: judge feedback write failed: {exc}', file=sys.stderr)
+        return ENV_BLOCKER
     if ctx.stages:
         print('stage times: ' + ' '.join(f'{k}={v:.1f}' for k, v in ctx.stages.items()))
     print(f'{STATUSES[status]} tier={args.tier} run_id={run_id}' + (f': {reason}' if reason else ''),

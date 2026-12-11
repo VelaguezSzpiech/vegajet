@@ -1208,12 +1208,21 @@ uint64_t name_hash(const std::string& n) {
     return h;
 }
 
-std::string small_model(const std::string& tag, const char* arch, const MetaFn& meta, uint32_t order) {
+std::string small_model(const std::string& tag, const char* arch, const MetaFn& meta, uint32_t order,
+                        bool audit_types = false) {
+    const auto write = [audit_types](const std::vector<uint8_t>& bytes, const std::string& name) {
+        if (!audit_types) return vjtest::write_temp(bytes, name);
+        const auto path = name + "_" + std::to_string(getpid()) + ".bin";
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        VJ_CHECK(out.good());
+        return path;
+    };
     vjtest::GgufWriter probe;
     meta(probe);
     probe.tensor("token_embd.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
     probe.tensor("output.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
-    const std::string pp = vjtest::write_temp(probe.build(), tag + "_probe");
+    const std::string pp = write(probe.build(), tag + "_probe");
     vegajet::GgufFile f;
     std::string err;
     bp::Description d;
@@ -1243,7 +1252,12 @@ std::string small_model(const std::string& tag, const char* arch, const MetaFn& 
                          t.name.find("_hc_") != std::string::npos || t.name.find("hc_") == 0 ||
                          t.name.find("per_layer_token_embd") != std::string::npos;
         const bool keep_q8 = t.name.find("engram_kv.weight") != std::string::npos;
-        if (f32 && !keep_q8) {
+        if (audit_types && (t.name.find(".ffn_gate_inp.weight") != std::string::npos ||
+                            vegajet::universal::classify_tensor(t.name) == vegajet::quant::TensorRole::RoutedMoE)) {
+            // BF16 router and losslessly packed IQ4_NL experts, both representable by the fixture's shapes.
+            const uint32_t type = t.name.find(".ffn_gate_inp.weight") != std::string::npos ? 30u : 20u;
+            w.tensor(t.name, ne, type, std::vector<uint8_t>(vegajet::ggml_row_bytes(type, ne[0]) * (n / ne[0]), 0));
+        } else if (f32 && !keep_q8) {
             std::vector<uint8_t> data(n * 4);
             for (uint64_t i = 0; i < n; ++i) {
                 const float v = 0.001f * float((i * 2654435761ull + seed) % 2001) - 1.0f;
@@ -1263,7 +1277,7 @@ std::string small_model(const std::string& tag, const char* arch, const MetaFn& 
             w.tensor(t.name, ne, kQ8_0, data);
         }
     }
-    return vjtest::write_temp(w.build(), tag);
+    return write(w.build(), tag);
 }
 
 void hy4_meta(vjtest::GgufWriter& w) {
@@ -1363,6 +1377,65 @@ void hy4_engine() {
     vm_engine_case("hy4", p, 1, 1);
     vm_engine_case("hy4", p, 3, 1);
     std::remove(p.c_str());
+}
+
+void plan_audit() {
+    namespace ve = vegajet::vmengine;
+    namespace json = vegajet::json;
+    const std::string model = small_model("audit_vm", "hy_v4_flash", hy4_meta, 0, true);
+    const std::string path = model + ".json";
+    auto verify = [&](const char* mode, const char* name, unsigned count) {
+        std::ifstream in(path);
+        std::string text((std::istreambuf_iterator<char>(in)), {});
+        json::Value object;
+        const bool valid = json::Parser(text).parse(object);
+        const auto* provenance = valid ? object.get("mode") : nullptr;
+        const auto* findings = valid ? object.get("findings") : nullptr;
+        bool seen = false;
+        if (provenance && provenance->str == mode && findings && findings->is_array())
+            for (const auto& f : findings->arr) {
+                const auto* category = f.get("category");
+                const auto* n = f.get("affected_layer_count");
+                const auto* site = f.get("site");
+                const auto* actual = f.get("actual");
+                const auto* expected = f.get("expected");
+                if (category && category->str == name && n && n->num == count && site &&
+                    site->str.rfind("core/", 0) == 0 && actual && expected && actual->str != expected->str)
+                    seen = true;
+            }
+        check(seen, "audit records rejection site, values and distinct layer count", std::string(mode) + " " + name);
+    };
+    vegajet::universal::ExecutorOptions opt;
+    opt.artifact = model;
+    opt.tp = 3;
+    opt.vram_budget_bytes = 30 * kGiB;
+    std::string why;
+    auto ex = vegajet::universal::open_executor(opt, &why);
+    check(ex && ex->ok() && vegajet::vmaudit::write_static(*ex, opt.tp, path, &why), "offline VM audit", why);
+    verify("static", "replicated_mixer", 4);
+    verify("static", "format_downgrade", 3);
+    verify("static", "standalone_launch", 3);
+    verify("static", "unfused_ar_clamp", 4);
+    verify("static", "bf16_router_packing", 3);
+    std::remove(path.c_str());
+    auto be = std::make_shared<ve::MockBackend>(opt.tp, 32 * kGiB, toy_next);
+    ve::Options vo;
+    vo.tp = opt.tp;
+    vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{1}; };
+    vo.detokenize = [](int32_t) { return std::string(); };
+    const char* old_audit = std::getenv("VJ_PLAN_AUDIT_JSON");
+    const std::string saved = old_audit ? old_audit : "";
+    const bool present = old_audit != nullptr;
+    ::setenv("VJ_PLAN_AUDIT_JSON", path.c_str(), 1);
+    auto vm = ex && ex->ok() ? ve::VmEngine::create(*ex, be, vo, &why) : nullptr;
+    if (present) ::setenv("VJ_PLAN_AUDIT_JSON", saved.c_str(), 1);
+    else ::unsetenv("VJ_PLAN_AUDIT_JSON");
+    check(bool(vm), "live audit VM attaches on the mock backend", why);
+    verify("live", "replicated_mixer", 4);
+    verify("live", "standalone_launch", 3);
+    verify("live", "bf16_router_packing", 3);
+    std::remove(path.c_str());
+    std::remove(model.c_str());
 }
 
 // ---- tensor-order independence: the same model written in three tensor orders binds and uploads identically ----
@@ -1648,8 +1721,13 @@ void speculation_policy() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 2 && std::string_view(argv[1]) == "--plan-audit-only") {
+        plan_audit();
+        return failures ? 1 : 0;
+    }
+    plan_audit();
     vegajet::hw::Profile prof;
     if (!load_profile(&prof)) return 1;
     speculation_policy();

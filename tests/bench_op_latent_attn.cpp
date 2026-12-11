@@ -5,6 +5,7 @@
 // exp approximation) differs from std::exp, so outputs are compared with a tight relative tolerance; each shape also
 // reports an FNV-1a digest of the output bits so two builds can be checked for bit-identical results.
 #include "tests/bench_op_common.hpp"
+#include "tests/bench_op_shape_filter.hpp"
 #include "ops/kernels/vj_vm_desc.hpp"
 #include <cstdio>
 #include <limits>
@@ -42,9 +43,31 @@ float wave_sum(std::vector<float> v) {  // v has 64 lanes; xor 32, 16, 8, 4, 2, 
 }
 
 struct Shape { uint32_t heads, tokens, window, ratio; bool sinks, sel; };
+constexpr uint32_t rank = 512, rot = 64, out_dim = 256;
+
+std::vector<Shape> selected_shapes(int argc, char** argv) {
+    const auto filter = ShapeFilter::parse(argc, argv, {"heads", "tokens", "window", "sinks", "sel"});
+    std::vector<Shape> selected;
+    for (const Shape& sh : {Shape{11, 73, 0, 1, false, false}, Shape{22, 73, 0, 1, true, false},
+                            Shape{22, 600, 512, 1, true, false}, Shape{11, 300, 0, 4, false, true}}) {
+        if (filter.matches({{"heads", std::to_string(sh.heads)}, {"tokens", std::to_string(sh.tokens)},
+                            {"window", std::to_string(sh.window)}, {"sinks", shape_bool(sh.sinks)},
+                            {"sel", shape_bool(sh.sel)}}))
+            selected.push_back(sh);
+    }
+    require_matching_shape(!selected.empty());
+    return selected;
+}
+
+std::string latent_shape_json(const Shape& sh) {
+    return "{\"heads\":" + std::to_string(sh.heads) + ",\"tokens\":" + std::to_string(sh.tokens) +
+           ",\"window\":" + std::to_string(sh.window) + ",\"sinks\":" + shape_bool(sh.sinks) +
+           ",\"sel\":" + shape_bool(sh.sel) + ",\"ratio\":" + std::to_string(sh.ratio) +
+           ",\"rank\":" + std::to_string(rank) + ",\"rot\":" + std::to_string(rot) +
+           ",\"out_dim\":" + std::to_string(out_dim) + '}';
+}
 
 void bench(kfd::Device& dev, const kfd::LoadedKernel& kern, const Shape& sh, Summary& summary, double peak) {
-    constexpr uint32_t rank = 512, rot = 64, out_dim = 256;
     auto& a = dev.vram_arena(0);
     a.reset();
     const uint32_t H = sh.heads, T = sh.tokens;
@@ -165,16 +188,14 @@ void bench(kfd::Device& dev, const kfd::LoadedKernel& kern, const Shape& sh, Sum
     for (float f : bits) { uint32_t x; std::memcpy(&x, &f, 4); for (int i = 0; i < 4; ++i) fnv = (fnv ^ ((x >> (8 * i)) & 0xff)) * 1099511628211ull; }
     char digest[24]; std::snprintf(digest, sizeof digest, "%016llx", static_cast<unsigned long long>(fnv));
     const uint32_t live_tokens = T - ((sh.window == 0 || T <= sh.window) ? 0 : T - sh.window);
-    const std::string shape = "{\"heads\":" + std::to_string(H) + ",\"tokens\":" + std::to_string(T) +
-        ",\"window\":" + std::to_string(sh.window) + ",\"sinks\":" + (sh.sinks ? "true" : "false") +
-        ",\"sel\":" + (sh.sel ? "true" : "false") + ",\"digest\":\"" + digest + "\"}";
-    summary.sample(shape, us, 2ull * live_tokens * (rank + rot) + 4ull * H * (rank + rot + size_t(out_dim) * rank + out_dim),
-                   peak);
+    summary.sample(shape_digest(latent_shape_json(sh), digest), us,
+                   2ull * live_tokens * (rank + rot) + 4ull * H * (rank + rot + size_t(out_dim) * rank + out_dim), peak);
 }
 } // namespace
 
 int main(int argc, char** argv) try {
-    const auto dir = code_path(argc, argv);
+    const auto selected = selected_shapes(argc, argv);
+    const auto dir = code_path(argc - (argc == 3), argv); // Keep the shared authorization gate.
     kfd::Device dev;
     std::string why;
     check(dev.init(0.125, 16, &why), why);
@@ -182,11 +203,10 @@ int main(int argc, char** argv) try {
     load(dev, dir + "/vj_kfd_base.hsaco", 0);
     load(dev, vm, 0);
     Summary summary;
-    const auto& k = kernel(dev, 0, vm, "vj_vm_mla_block", summary);
+    const std::string kernel_name = "vj_vm_mla_block";
+    const auto& k = kernel(dev, 0, vm, kernel_name, summary);
     const auto peak = peak_gbs(dev.devices().at(0));
-    // Hy4-Flash TP=3 per-rank head counts (32 or 64 heads / 3), short and window-length contexts, sinks / sparse select.
-    for (const Shape& sh : {Shape{11, 73, 0, 1, false, false}, Shape{22, 73, 0, 1, true, false},
-                            Shape{22, 600, 512, 1, true, false}, Shape{11, 300, 0, 4, false, true}})
-        bench(dev, k, sh, summary, peak);
+    for (const auto& sh : selected) bench(dev, k, sh, summary, peak);
+    require_matching_shape(!summary.samples.empty());
     return summary.print("latent_attn");
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 4; }

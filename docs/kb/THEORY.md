@@ -5,7 +5,7 @@ These are rig observations, not defaults. Recalibrate on the installed topology 
 | Probe | Measurement | Scope |
 |---|---:|---|
 | Peak pure HBM2 stream, 480 workgroups | **955.38 GB/s per card** | Measured on one gfx906 MI50 (GPU 0); [probe](../archive/plan/UNIVERSAL_SPEED_OF_LIGHT_PLAN.md#5-live-execution-status--measured-progress-featuniversal-engine). Not a measured value for every card. |
-| `mubuf_x4_nt`, 256 MiB | 857.0 / 761.1 / 857.2 GB/s | Separate three-card calibration at the recorded 150 W cap; [capture](../archive/HANDOFF_2026-12-09.md#3-measured-mi50-silicon-ceilings-2026-12-09-microbenchmark). Not the peak ceiling. |
+| Warm HBM2 read, TP=3 | 841.6 / 841.2 / 840.5 GB/s | [Reference calibration](../RIG_POLICY.md#calibration-2026-12-11-1930-all-cards-at-1140-mhz-200-w-caps-warm), 200 W per card, 1140 MHz. Use the local profile for placement. |
 | BAR0 peer all-reduce, FP16, 6 KiB, TP=3 | 12.09 µs best, 12.12 µs mean | 64 rounds, zero verification errors; [probe](../qwen4_deep_telemetry_audit.md#2-platform-read-only-probes) |
 | 25 GiB streaming span | 816 / 715 / 819 GB/s | Older calibrated read probe with TLB pressure on the same GPU class; [probe](../qwen4_deep_telemetry_audit.md#hbm2-read-probe-vj_qwen4exp_gpu-none---hbm-probe-gbs-25-mhz-gpu-clock-calibrated-against-host) |
 

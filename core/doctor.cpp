@@ -1,4 +1,5 @@
 #include "core/doctor.hpp"
+#include "core/doctor_dispatch.hpp"
 #include "core/hw_profile.hpp"
 #include "core/portability.hpp"
 #ifndef VEGAJET_CPU_ONLY
@@ -788,11 +789,10 @@ bool calibrate_and_save_hw_profile(const std::string& out_path) {
                 if (!cg[g].fill || !cg[g].verify || !cg[g].chunk_va || !cg[g].err_va || !cg[g].ticks_va) { ok = false; break; }
             }
             if (ok) {
-                for (size_t g = 0; g < G; ++g) {
+                ok = dispatch_group(G, [&](size_t g) {
                     const FillArgs fa{cg[g].chunk_va, kNVec, 0x5eed906u, 0u};
-                    ok = ok && rt.dispatch_async(g, *cg[g].fill, kWgs * 256u, 1, 1, 256, 1, 1, &fa, sizeof(fa));
-                }
-                for (size_t g = 0; g < G; ++g) ok = ok && rt.wait_idle(g);
+                    return rt.dispatch_async(g, *cg[g].fill, kWgs * 256u, 1, 1, 256, 1, 1, &fa, sizeof(fa));
+                }, [&](size_t g) { return rt.wait_idle(g); });
             }
             std::vector<uint64_t> ticks(2u * kWgs);
             auto now_s = []() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
@@ -803,11 +803,10 @@ bool calibrate_and_save_hw_profile(const std::string& out_path) {
             for (size_t g = 0; ok && g < G; ++g) ok = ok && rt.upload_to_vram(g, cg[g].err_va, &zero, sizeof(zero));
             while (ok && now_s() < t_meas_end) {
                 const double t0 = now_s();
-                for (size_t g = 0; g < G; ++g) {
+                ok = dispatch_group(G, [&](size_t g) {
                     const VerifyArgs va{cg[g].chunk_va, kNVec, 0x5eed906u, 0u, cg[g].err_va, cg[g].ticks_va};
-                    ok = ok && rt.dispatch_async(g, *cg[g].verify, kWgs * 256u, 1, 1, 256, 1, 1, &va, sizeof(va));
-                }
-                for (size_t g = 0; g < G; ++g) ok = ok && rt.wait_idle(g);
+                    return rt.dispatch_async(g, *cg[g].verify, kWgs * 256u, 1, 1, 256, 1, 1, &va, sizeof(va));
+                }, [&](size_t g) { return rt.wait_idle(g); });
                 const double t1 = now_s();
                 if (!ok || t0 < t_warm_end) continue;
                 for (size_t g = 0; g < G; ++g) {
@@ -829,11 +828,18 @@ bool calibrate_and_save_hw_profile(const std::string& out_path) {
                     }
                 }
             }
-            if (!ok)
-                std::fprintf(stderr, "[WARN] roofline calibration: HBM stream dispatch failed; using sysfs estimates\n");
+            for (size_t g = 0; ok && g < G; ++g) {
+                uint32_t errors = 0;
+                ok = rt.download_from_vram(g, &errors, cg[g].err_va, sizeof(errors)) && errors == 0;
+            }
+            if (!ok || measured_bw_gbs.size() != G) {
+                std::fprintf(stderr, "[ERROR] roofline calibration: incomplete or invalid HBM stream; profile unchanged\n");
+                return false;
+            }
         } else {
-            std::fprintf(stderr, "[WARN] roofline calibration: KFD runtime unavailable (%s); using sysfs estimates\n",
+            std::fprintf(stderr, "[ERROR] roofline calibration: KFD runtime unavailable (%s); profile unchanged\n",
                          kerr.empty() ? "no GPU" : kerr.c_str());
+            return false;
         }
     }
 #endif

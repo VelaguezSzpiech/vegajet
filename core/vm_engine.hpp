@@ -24,6 +24,8 @@
 // numerics: kernel outputs come from a host callback.
 #pragma once
 
+#include "core/vm_plan_audit.hpp"
+
 #include "core/kfd_device.hpp"
 #include "core/spec_discovery.hpp"
 #include "core/spec_tree.hpp"
@@ -32,6 +34,7 @@
 #include "core/vm_layer_program.hpp"
 #include "core/vm_lower_qwen4exp.hpp"
 #include "core/vm_weight_upload.hpp"
+#include "core/vm_xray_shape.hpp"
 #include "ops/kernels/vj_vm_ar.hpp"
 #include "ops/kernels/vj_vm_desc.hpp"
 
@@ -86,9 +89,21 @@ public:
     virtual bool wait(uint32_t rank, std::string* why) = 0;
     // PCI BDF of `rank` (e.g. "dddd:bb:dd.f") for hw_profile.json bandwidth-weighted TP sharding; empty on mocks.
     virtual std::string rank_bdf(uint32_t rank) const { (void)rank; return {}; }
+    virtual double xray_ticks_per_us(uint32_t rank) const { (void)rank; return 0.0; }
     // True when submitted programs really execute (GPU, CPU interpreter): the engine then gathers the embedding row
     // and reads the head's logits per token. The bookkeeping mock does not compute and keeps the IoBlock path.
     virtual bool computes() const { return true; }
+    // Judge warm A/B: point every kernel this backend resolved at the same-named kernel of the code objects in `dir`
+    // (host state, weights and kernargs untouched). Only valid when host code is identical between the arms.
+    virtual bool reset_peer_state() { return false; }
+    virtual void track_load_dispatches() {}  // call before the model loads when swap_code will be used
+    virtual void mark_dispatch_epoch() {}    // warm A/B: call before every sweep run (core/kfd_swap_guard.hpp)
+    virtual bool swap_code(const std::string& dir, std::vector<std::string>* swapped, std::string* why) {
+        (void)dir;
+        (void)swapped;
+        if (why) *why = "this backend cannot swap code objects";
+        return false;
+    }
 };
 
 // The token path's IO block (one per rank, 64 B).
@@ -229,6 +244,8 @@ struct RankState {
     // X-Ray raw M=1 byte model: "bucket|opcode number|kernel" -> {ops, weight bytes read per token} for this rank, from
     // the plan's tensor roles and this rank's weight records (routed-expert tensors scaled by top_k / n_experts).
     std::map<std::string, std::pair<uint32_t, uint64_t>> xray_bytes;
+    std::vector<std::string> xray_launch_symbols; // opt-in, indexed by final M=1 dispatch (not plan layer)
+    std::vector<size_t> xray_launch_plan_index;
     std::vector<uint8_t> verify_is_straight;  // indexed by launch li: 0=bytecode, 1=moe/head, 2=gdn, 3=gqa
     std::vector<uint32_t> verify_disp_li;     // parallel to verify_dispatches: launch index li
     std::vector<uint8_t> verify_disp_kind;    // parallel to verify_dispatches: 0=bytecode, 1=moe/head, 2=gdn, 3=gqa, 4=ple
@@ -344,6 +361,7 @@ struct Replica {
     bool sched_stop = false;
     bool sched_active = false;
     std::thread sched_thread;
+    uint64_t parity_position = ~uint64_t{0};  // one requested diagnostic position, never a timing sample
     struct XrayStep {
         double emb_us = 0.0, upload_us = 0.0, gpu_us = 0.0, download_us = 0.0, rollback_us = 0.0;
         uint32_t M = 0, pos0 = 0;
@@ -360,6 +378,10 @@ struct Replica {
         bool m1_sync = false;                   // VJ_VM_SYNC step: one launch at a time (per-kernel times, inflated wall)
         std::vector<uint32_t> m1_focus_cycle;   // {0, each "Other" opcode of the programs}
         std::vector<std::tuple<std::string, uint32_t, double>> m1_kinds;
+        bool capture_shapes = false;  // set only around sampled raw generation steps
+        bool shape_baseline = false;  // collect an adjacent un-serialized, unfocused wall measurement
+        bool shape_sample = false;
+        std::vector<xray::Record> m1_shapes;
     } xray;
 };
 
@@ -447,6 +469,7 @@ private:
     std::shared_ptr<Backend> be_;
     Options opt_;
     vmplan::TokenPlan plan_;
+    std::unique_ptr<vmaudit::Report> audit_;
     spec::SpecPlan spec_plan_;
     EngramHost eng_;
     PleHost ple_;

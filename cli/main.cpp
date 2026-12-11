@@ -4,6 +4,7 @@
 #include <algorithm>
 #include "cli/inspect.hpp"
 #include "cli/plan_rig.hpp"
+#include "cli/plan_audit.hpp"
 #include "cli/serve_cmd.hpp"
 #include "cli/universal_cmd.hpp"
 #include "core/config.hpp"
@@ -61,6 +62,7 @@ void print_usage(const char* prog) {
 
 void print_plan_usage() {
     std::printf("CPU reference: vegajet plan <model> [--cards mi50-32:3] [--json] [--context N]\n"
+                "VM audit: vegajet plan --model PATH --audit-json PATH [--tp N] [--ctx N] [--vram-gib N]\n"
                 "AutoCut estimate: vegajet autocut --explain [<model> | --model catalog-key]\n"
                 "Legacy dry-run Usage: vegajet plan <model-file> [--tp N] [--vram-gib G] [--bw-gbs B[,B...]] [--ctx T] [--reuse R]\n"
                 "                    [--draft <draft-file>] [--hsaco <code-object>]... [--prompt TEXT] [--gpu SPEC]\n"
@@ -379,6 +381,10 @@ int run_cli(int argc, char** argv) {
     vegajet::set_log_level(config.log_level);
     // Serve consumes the same common configuration into its typed options.
     if (cmd != "serve") args.swap(common_args);
+
+    if (cmd == "plan" && (vegajet::vmaudit::output_path() ||
+                          std::find(args.begin(), args.end(), "--audit-json") != args.end()))
+        return vegajet::cli::run_plan_audit(args);
 
     if (cmd == "autocut" || (cmd == "plan" && !vegajet::cli::wants_rig_plan(args) && vegajet::cli::reference_plan_args(args)))
         return vegajet::cli::run_reference_plan(cmd, args);

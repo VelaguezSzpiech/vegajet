@@ -2,6 +2,7 @@
 #include "core/vm_split_policy.hpp"
 
 #include "core/tp_shares.hpp"
+#include "core/vm_plan_audit.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -264,26 +265,35 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
     }
     // ---- replicated: a selection every rank must agree on, and the stream mixers. None of their output is summed
     // by the block AllReduce, which is what lets them be computed redundantly instead of split.
-    if (starts(r, "indexer.") || starts(r, "indexer_")) {
+    if (starts(r, "indexer.") || starts(r, "indexer_")) { VJ_AUDIT_AT(
+                    vmaudit::active, "replicated_mixer", "starts(r, \"indexer.\") || starts(r, \"indexer_\")",
+                    "replicated", "rank-local indexer with common global top-k", layer, r);
         s.why = "replicated: the indexer only ranks keys and IndexerTopK must select the same keys on every rank "
                 "(a split would need its scores reduced before the top-k)";
         return s;
     }
-    if (starts(r, "hc_") || starts(r, "output_hc_") || starts(r, "nextn.hc_head_")) {
+    if (starts(r, "hc_") || starts(r, "output_hc_") || starts(r, "nextn.hc_head_")) { VJ_AUDIT_AT(
+                    vmaudit::active, "replicated_mixer", "starts(r, \"hc_\") || starts(r, \"output_hc_\") || starts(r, \"nextn.hc_head_\")",
+                    "replicated", "sharded hyper-connection stream", layer, r);
         s.why = "replicated: the hyper-connection mix runs on the replicated hc x d stream stack, and HcReduce writes "
                 "that stack whole";
         return s;
     }
-    if (starts(r, "ple_") || r == "per_layer_token_embd.weight") {
+    if (starts(r, "ple_") || r == "per_layer_token_embd.weight") { VJ_AUDIT_AT(
+                    vmaudit::active, "replicated_mixer", "starts(r, \"ple_\") || r == \"per_layer_token_embd.weight\"",
+                    "replicated", "sharded PLE stream", layer, r);
         s.why = "replicated: the PLE gate adds the full-width per-layer input to the replicated stream";
         return s;
     }
-    if (starts(r, "engram_")) {
+    if (starts(r, "engram_")) { VJ_AUDIT_AT(vmaudit::active, "replicated_mixer", "starts(r, \"engram_\")",
+                    "replicated", "sharded Engram stream", layer, r);
         s.why = "replicated: EngramDelta adds its keys and values into the replicated hc stream stack";
         return s;
     }
     if (r == "attn_q_a.weight" || r == "attn_q_a_norm.weight" || r == "attn_kv_a_mqa.weight" ||
-        r == "attn_kv_a_norm.weight") {
+        r == "attn_kv_a_norm.weight") { VJ_AUDIT_AT(vmaudit::active, "replicated_mixer",
+                    "r is attn_q_a.weight, attn_q_a_norm.weight, attn_kv_a_mqa.weight, or attn_kv_a_norm.weight",
+                    "replicated single shared KV latent", "share latent computation without redundant projection", layer, r);
         s.why = "replicated: the MLA latent (q_a / kv_a and their norms) is the one shared KV head, and every rank "
                 "needs the same low-rank basis for its q_b head slice";
         return s;
