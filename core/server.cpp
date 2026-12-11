@@ -654,7 +654,11 @@ void set_nonblocking(int fd, bool on) {
 // Server
 // =================================================================================================
 struct OpenAiServer::Impl {
+    enum class Lane { Normal, Monitor, Reject };
+    static constexpr size_t kRejectSlots = 8;
+
     struct Conn {
+        Lane lane = Lane::Normal;
         int fd = -1;
         std::string in, out;
         bool close_after = false;
@@ -800,6 +804,13 @@ struct OpenAiServer::Impl {
         // it with 401 would break every allow-listed cross-origin UI. It returns no data: a 204 and, only for a
         // listed origin, the CORS headers.
         const std::string origin = cors_origin(req);
+        const Lane lane = conns.at(fd).lane;
+        if (lane == Lane::Reject || (lane == Lane::Monitor && path != "/health" && path != "/metrics")) {
+            ++n_rejected;
+            respond(fd, error_response(503, "server busy: connection limit reached", false,
+                                       "Retry-After: 1\r\n", origin), false);
+            return;
+        }
         if (req.method == "OPTIONS") {
             const std::string cors_extra = "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
                                            "Access-Control-Allow-Headers: Content-Type, Authorization\r\n"
@@ -1088,10 +1099,27 @@ struct OpenAiServer::Impl {
                 if (errno == EINTR) continue;
                 return;  // EAGAIN or a transient error
             }
-            if (conns.size() >= opt.max_connections) { ::close(fd); continue; }
+            // Keep the overflow pool bounded, including sockets awaiting a 503.
+            Lane lane = Lane::Normal;
+            if (conns.size() >= opt.max_connections) {
+                size_t normal = 0, monitor = 0, reject = 0;
+                for (const auto& entry : conns) {
+                    switch (entry.second.lane) {
+                        case Lane::Normal: ++normal; break;
+                        case Lane::Monitor: ++monitor; break;
+                        case Lane::Reject: ++reject; break;
+                    }
+                }
+                if (normal >= opt.max_connections) {
+                    if (monitor < opt.reserve_connections) lane = Lane::Monitor;
+                    else if (reject < kRejectSlots) lane = Lane::Reject;
+                    else { ::close(fd); continue; }
+                }
+            }
             const int one = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             Conn c;
+            c.lane = lane;
             c.fd = fd;
             c.last_ms = now_ms();
             conns.emplace(fd, std::move(c));

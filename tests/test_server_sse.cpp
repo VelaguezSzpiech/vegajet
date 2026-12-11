@@ -250,6 +250,28 @@ int main() {
         }
     }
 
+    // Normal connection saturation leaves capacity for health and metrics.
+    {
+        MockGen gen;
+        ServerOptions opt;
+        opt.port = 0;
+        opt.max_connections = 1;
+        opt.metrics_text = [] { return std::string("test_metric 1\n"); };
+        OpenAiServer server(opt, std::ref(gen));
+        VJ_CHECK(server.start());
+        const int occupied = connect_local(server.port());
+        VJ_CHECK(occupied >= 0);
+        send_str(occupied, req_text("GET", "/health", ""));
+        Resp response;
+        std::string buf;
+        VJ_CHECK(read_resp(occupied, response, buf) && response.status == 200);
+        VJ_CHECK(request(server.port(), "GET", "/health").status == 200);
+        VJ_CHECK(request(server.port(), "GET", "/metrics").status == 200);
+        response = request(server.port(), "GET", "/v1/models");
+        VJ_CHECK(response.status == 503 && response.headers.count("retry-after"));
+        ::close(occupied);
+    }
+
     // ---- StopMatcher unit checks.
     {
         StopMatcher sm({"END", "\n\n"});

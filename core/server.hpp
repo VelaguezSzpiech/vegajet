@@ -193,6 +193,7 @@ struct ServerOptions {
     size_t max_body_bytes = 8u << 20;
     size_t max_queue = 16;              // queued + running generations
     size_t max_connections = 256;
+    size_t reserve_connections = 2;  // overflow slots restricted to /health and /metrics
     int idle_timeout_ms = 30000;        // idle keep-alive / slow-header connections are closed after this
     int send_timeout_ms = 10000;        // a client that stops reading for this long is dropped
     bool parse_reasoning = true;        // split a leading <think>...</think> into reasoning_content
