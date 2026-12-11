@@ -86,6 +86,9 @@ class JudgeTest(unittest.TestCase):
         with patch.dict('os.environ', {}, clear=False):
             os.environ.pop('PYTHONDONTWRITEBYTECODE', None)
             self.assertEqual(vj_judge.clean_env()['PYTHONDONTWRITEBYTECODE'], '1')
+        status = '!! tools/__pycache__/\n!! tests/x.pyc\n?? stray.txt\n M core/a.cpp'
+        with patch('vj_judge.git', return_value=status):
+            self.assertEqual(vj_judge.worktree_residue(Path('.')), ['?? stray.txt', ' M core/a.cpp'])
         with tempfile.TemporaryDirectory() as tmp:
             xfail = Path(tmp) / 'x.txt'
             xfail.write_text('')

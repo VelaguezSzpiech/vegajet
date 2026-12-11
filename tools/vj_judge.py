@@ -600,9 +600,14 @@ def review(ctx):
             env.pop(key, None)
         proc = run_process(['/bin/sh', '-c', args.review_cmd], cwd=directory, env=env, input=diff)
     require(proc.returncode == 0, f'reviewer rejected candidate (exit {proc.returncode})', BUILD_ISA_FAIL)
-    require(git(ctx.root, 'rev-parse', 'HEAD') == candidate and
-            not git(ctx.root, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching'),
+    require(git(ctx.root, 'rev-parse', 'HEAD') == candidate and not worktree_residue(ctx.root),
             'reviewer changed or polluted candidate worktree', BUILD_ISA_FAIL)
+
+
+def worktree_residue(root):
+    """Changed, untracked or ignored paths, minus Python bytecode caches (harness imports, never review output)."""
+    rows = git(root, 'status', '--porcelain', '--untracked-files=all', '--ignored=matching').splitlines()
+    return [row for row in rows if '__pycache__/' not in row and not row.endswith('.pyc')]
 
 
 class Context:
