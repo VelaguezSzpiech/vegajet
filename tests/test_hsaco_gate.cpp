@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Code-object gate decisions (class limits, waiver ratchet, stale waiver, unlisted kernel, code size, spill),
+// Code-object gate decisions (class limits, waiver ratchet, stale waiver warning, unlisted kernel, code size, spill),
 // the live PCIe link classifier and its sysfs string parsers. Pure logic, no GPU toolchain.
 #include "core/doctor.hpp"
 #include "core/hsaco_gate.hpp"
@@ -27,7 +27,11 @@ int main() {
     VJ_CHECK(evaluate(&waived, "w", 96, 0, 0, 1000, &why) == GateResult::OkWaived);
     VJ_CHECK(evaluate(&waived, "w", 80, 0, 0, 1000, &why) == GateResult::OkWaived);
     VJ_CHECK(evaluate(&waived, "w", 97, 0, 0, 1000, &why) == GateResult::Fail);          // ratchet
-    VJ_CHECK(evaluate(&waived, "w", 64, 0, 0, 1000, &why) == GateResult::Fail);          // stale waiver
+    VJ_CHECK(evaluate(&waived, "w", 64, 0, 0, 1000, &why) == GateResult::OkWaived);      // stale waiver: warn
+    VJ_CHECK(why.find("stale waiver") != std::string::npos);
+    VJ_CHECK(evaluate(&waived, "w", 64, 4, 0, 1000, &why) == GateResult::Fail);           // stale waiver + SGPR spill
+    VJ_CHECK(evaluate(&waived, "w", 64, 0, 8, 1000, &why) == GateResult::Fail);           // stale waiver + scratch
+    VJ_CHECK(evaluate(&waived, "w", 64, 0, 0, 24576, &why) == GateResult::Fail);          // stale waiver + code size
     VJ_CHECK(evaluate(&waived, "w", 96, 0, 8, 1000, &why) == GateResult::Fail);          // waiver never covers spill
     // SGPR spilling is gated exactly like VGPR spilling: with a 0 B private segment gfx9 spills SGPRs into VGPR
     // lanes, so a spilling kernel consumes the lanes its occupancy is computed from.
@@ -37,7 +41,8 @@ int main() {
     // The one named exemption (a frozen parity oracle) still passes, and only by name.
     VJ_CHECK(lane_sgpr_spill_waived("ornith_vocab_argmax_q4a8_batch16_kernel"));
     VJ_CHECK(!lane_sgpr_spill_waived("vj_vm_attn_block"));
-    VJ_CHECK(evaluate(&tiled, "ornith_vocab_argmax_q4a8_batch16_kernel", 20, 100, 0, 1000, &why) == GateResult::Ok);
+    VJ_CHECK(evaluate(&tiled, "ornith_vocab_argmax_q4a8_batch16_kernel", 20, 100, 0, 1000, &why) == GateResult::OkWaived);
+    VJ_CHECK(why.find("lane SGPR spill waiver") != std::string::npos);
     VJ_CHECK(evaluate(&tiled, "some_other_kernel", 20, 100, 0, 1000, &why) == GateResult::Fail);
 
     // The compiled-in manifest is well formed: unique names, waivers above their class limit.

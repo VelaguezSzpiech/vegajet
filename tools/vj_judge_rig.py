@@ -63,23 +63,128 @@ def queue_command(root, timeout, command):
             '--rig', '--timeout', str(timeout), '--', *command]
 
 
+DRAIN_SECONDS = 20  # SIGINT lets the runtime stop at an idle queue boundary before SIGKILL tears queues down
+
+
+def kfd_evicted_ms(pid):
+    """KFD's per-process queue eviction time summed over GPUs (each eviction is a CWSR save/restore), or None."""
+    total, seen = 0, False
+    try:
+        for stats in Path(f'/sys/class/kfd/kfd/proc/{pid}').glob('stats_*'):
+            total += int((stats / 'evicted_ms').read_text())
+            seen = True
+    except (OSError, ValueError):
+        return None
+    return total if seen else None
+
+
+def kernel_log(since, path):
+    """Best-effort copy of the kernel log since the arm started (GPU faults, resets) next to the arm's output."""
+    try:
+        proc = subprocess.run(['journalctl', '-k', '--no-pager', '-o', 'short-precise', '--since', since],
+                              capture_output=True, text=True, timeout=30)
+        lines = [ln for ln in proc.stdout.splitlines() if re.search(r'amdgpu|kfd|drm', ln)]
+        path.write_text('\n'.join(lines[-400:]) + '\n')
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def stop(proc, prefix, reason):
+    """Record why, then SIGINT the whole process group, drain until every member is gone (bounded), and SIGKILL the
+    group if anything -- the leader or a child it left behind -- is still alive."""
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%S')
+    with prefix.with_suffix('.stop').open('a') as log:
+        log.write(f'{stamp} mono={time.monotonic():.3f} stopping pid {proc.pid}: {reason}\n')
+        try:
+            os.killpg(proc.pid, signal.SIGINT)
+        except ProcessLookupError:
+            pass
+        end = time.monotonic() + DRAIN_SECONDS
+        while time.monotonic() < end and (proc.poll() is None or group_alive(proc.pid)):
+            time.sleep(0.1)
+        if proc.poll() is None or group_alive(proc.pid):
+            log.write(f'{time.strftime("%H:%M:%S")} group alive {DRAIN_SECONDS} s after SIGINT; SIGKILL\n')
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        proc.wait()
+
+
+def unfinished_batches(path):
+    """Per rank: the dispatches (E records) submitted after the last completed batch (C upto_seq) -- the kernels in
+    flight when the arm died."""
+    last_c, pending = {}, {}
+    try:
+        lines = path.read_text(errors='replace').splitlines()
+    except OSError:
+        return ''
+    for line in lines:  # the last line can be cut off by a kill: skip anything malformed
+        kind, _, rest = line.partition(' ')
+        fields = dict(f.split('=', 1) for f in rest.split() if '=' in f)
+        rank = fields.get('rank')
+        try:
+            if kind == 'C':
+                last_c[rank] = int(fields['upto_seq'])
+                pending[rank] = [p for p in pending.get(rank, []) if p[0] > last_c[rank]]
+            elif kind == 'E':
+                pending.setdefault(rank, []).append((int(fields['seq']), line))
+        except (KeyError, ValueError):
+            continue
+    out = []
+    for rank in sorted(pending, key=str):
+        rows = pending[rank]
+        out.append(f'rank {rank}: last completed seq {last_c.get(rank)}; {len(rows)} dispatches after it')
+        out.extend('  ' + line for _, line in rows[-12:])
+    return '\n'.join(out) + '\n'
+
+
 def monitored(cmd, env, prefix, health, deadline):
     health.check()
+    since = time.strftime('%Y-%m-%d %H:%M:%S')
+    evicted = None
+    dispatch_log = prefix.with_suffix('.dispatch.log')
+    env = dict(env, VEGAJET_DISPATCH_LOG=str(dispatch_log))
     with prefix.with_suffix('.stdout').open('wb') as stdout, prefix.with_suffix('.stderr').open('wb') as stderr:
         proc = subprocess.Popen(cmd, env=env, stdout=stdout, stderr=stderr, start_new_session=True)
+        reason = 'interrupted'
         try:
             while proc.poll() is None:
-                require(time.monotonic() < deadline, 'rig window timed out')
+                reason = 'rig window timed out'
+                require(time.monotonic() < deadline, reason)
+                reason = 'GPU health check failed'
                 health.check()
+                sample = kfd_evicted_ms(proc.pid)
+                evicted = sample if sample is not None else evicted
                 time.sleep(0.1)
             health.check()
+        except BaseException as exc:
+            reason = f'{reason}: {exc}' if str(exc) else reason
+            raise
         finally:
-            if proc.poll() is None:
+            if proc.poll() is None or group_alive(proc.pid):  # a leader that exited may leave group members behind
+                stop(proc, prefix, reason if proc.poll() is None else f'{reason}: leader exited, group still alive')
+            if proc.returncode != 0:
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                proc.wait()
+                    kernel_log(since, prefix.with_suffix('.kernel.log'))
+                    prefix.with_suffix('.inflight.txt').write_text(unfinished_batches(dispatch_log))
+                except Exception as exc:  # evidence is best effort: never replace the real verdict
+                    print(f'vj_judge_rig: failure evidence not written: {exc}', file=sys.stderr)
+            else:
+                dispatch_log.unlink(missing_ok=True)
+            if evicted:
+                with prefix.with_suffix('.stderr').open('a') as err:
+                    err.write(f'[vj_judge_rig] KFD queue evictions (CWSR) during this arm: {evicted} ms\n')
     return proc.returncode, prefix.with_suffix('.stderr').read_text(errors='replace')
 
 

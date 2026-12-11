@@ -116,6 +116,88 @@ class JudgeTest(unittest.TestCase):
             self.assertEqual(probe.calls, 2)
             self.assertTrue(config.with_suffix('.stdout').is_file())
 
+    def test_rig_stop_drains_with_sigint_and_records_why(self):
+        from vj_judge import ENV_BLOCKER, Reject
+        from vj_judge_rig import operator_worker
+
+        class HealthProbe:
+            calls = 0
+
+            def check(self):
+                self.calls += 1
+                if self.calls == 3:
+                    raise Reject(ENV_BLOCKER, 'injected telemetry failure')
+
+        # the child exits 130 on SIGINT, the way the KFD runtime drains at an idle boundary
+        child = ('import signal, sys, time\n'
+                 'signal.signal(signal.SIGINT, lambda *a: sys.exit(130))\n'
+                 'time.sleep(30)\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'operator.json'
+            config.write_text(json.dumps({'cmd': [sys.executable, '-c', child], 'timeout': 20}))
+            with patch('vj_judge_rig.Health', return_value=HealthProbe()), patch('vj_judge_rig.kernel_log'):
+                started = time.monotonic()
+                self.assertEqual(operator_worker(config), ENV_BLOCKER)
+            self.assertLess(time.monotonic() - started, 10)  # drained by SIGINT, no SIGKILL timeout
+            stop_log = config.with_suffix('.stop').read_text()
+            self.assertIn('GPU health check failed: injected telemetry failure', stop_log)
+            self.assertNotIn('SIGKILL', stop_log)
+
+    def test_rig_stop_kills_a_child_left_behind_by_the_group_leader(self):
+        from vj_judge_rig import group_alive, stop
+        # the leader exits on SIGINT; its child ignores SIGINT and must still be killed with the group
+        leader = ('import signal, subprocess, sys, time\n'
+                  'child = subprocess.Popen([sys.executable, "-c", "import signal, time; '
+                  'signal.signal(signal.SIGINT, signal.SIG_IGN); print(1, flush=True); time.sleep(60)"], '
+                  'stdout=subprocess.PIPE)\n'
+                  'child.stdout.readline()\n'  # SIGINT is ignored from here on
+                  'print(child.pid, flush=True)\n'
+                  'signal.signal(signal.SIGINT, lambda *a: sys.exit(130))\n'
+                  'time.sleep(60)\n')
+        with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.DRAIN_SECONDS', 1.5):
+            prefix = Path(tmp) / 'arm.json'
+            proc = subprocess.Popen([sys.executable, '-c', leader], stdout=subprocess.PIPE, text=True,
+                                    start_new_session=True)
+            child = int(proc.stdout.readline())
+            stop(proc, prefix, 'test')
+            deadline = time.monotonic() + 5
+            while group_alive(proc.pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(group_alive(proc.pid))
+            self.assertIn('SIGKILL', prefix.with_suffix('.stop').read_text())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child, 0)
+
+    def test_rig_monitor_stops_members_left_behind_by_an_exited_leader(self):
+        from vj_judge_rig import group_alive, monitored
+
+        class Healthy:
+            def check(self):
+                pass
+
+        # the leader starts a SIGINT-ignoring child and exits 0 at once; the window must not leave the child running
+        leader = ('import subprocess, sys\n'
+                  'c = subprocess.Popen([sys.executable, "-c", "import signal, time; '
+                  'signal.signal(signal.SIGINT, signal.SIG_IGN); print(1, flush=True); time.sleep(60)"], '
+                  'stdout=subprocess.PIPE)\n'
+                  'c.stdout.readline()\n')
+        with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.DRAIN_SECONDS', 1.0):
+            prefix = Path(tmp) / 'arm.json'
+            rc, _ = monitored([sys.executable, '-c', leader], dict(os.environ), prefix, Healthy(), time.monotonic() + 30)
+            self.assertEqual(rc, 0)
+            self.assertIn('leader exited, group still alive', prefix.with_suffix('.stop').read_text())
+
+    def test_rig_reports_the_dispatches_in_flight_per_rank(self):
+        from vj_judge_rig import unfinished_batches
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'd.log'
+            log.write_text('E rank=0 seq=1 kernel=a\nE rank=1 seq=1 kernel=a\nS rank=0 upto_seq=1\nC rank=0 upto_seq=1\n'
+                           'E rank=0 seq=2 kernel=vj_vm_moe_iq_16\nE rank=1 seq=2 kernel=b\nC rank=1 upto_seq=')  # cut off
+            text = unfinished_batches(log)
+        self.assertIn('rank 0: last completed seq 1; 1 dispatches after it', text)
+        self.assertIn('vj_vm_moe_iq_16', text)
+        self.assertIn('rank 1: last completed seq None; 2 dispatches after it', text)
+
     def test_build_only_registration_keeps_strict_isa_on_changed_recipes(self):
         from vj_judge import affected_objects, read_cache
         with tempfile.TemporaryDirectory() as tmp:
