@@ -273,6 +273,15 @@ class JudgeTest(unittest.TestCase):
             run('ok', cand_ids='5 6 8')
         self.assertEqual(caught.exception.status, vj_judge_rig.PARITY_FAIL)
 
+    def test_rig_builds_every_gated_code_object_with_the_binary(self):
+        import vj_judge_rig
+        listing = 'vegajet: CXX_EXECUTABLE_LINKER\nhsaco_vj_vm_moe_iq: phony\nhsaco_vj_kfd_base: phony\n' \
+                  'hsaco/vj_kfd_base.hsaco: CUSTOM\nvj_kfd_base_hsaco: phony\nbench_op_gemv: X\n'
+        done = subprocess.CompletedProcess([], 0, stdout=listing)
+        with patch('vj_judge_rig.run_process', return_value=done):
+            self.assertEqual(vj_judge_rig.production_targets(Path('/b')),
+                             ['vegajet', 'hsaco_vj_kfd_base', 'hsaco_vj_vm_moe_iq'])
+
     def test_warm_tier3_requires_device_only_changes(self):
         import vj_judge_rig
         with tempfile.TemporaryDirectory() as tmp:

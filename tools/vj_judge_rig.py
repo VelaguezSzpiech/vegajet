@@ -214,6 +214,16 @@ WARM_REFUSED = 5            # `run --universal --warm-arms` exit code: the code 
 WARM_ARM = re.compile(r'^\[vegajet\] warm arm (\d+): .*$', re.MULTILINE)
 
 
+def production_targets(build: Path):
+    """The production binary plus every gated code object it may open at runtime. The hsaco_* targets are not
+    dependencies of `vegajet` (they are found by directory at runtime), so a fresh build of `vegajet` alone lacks
+    e.g. vj_vm_moe_iq.hsaco and the engine refuses to attach."""
+    out = run_process(['ninja', '-C', str(build), '-t', 'targets', 'all'], capture_output=True, text=True)
+    require(out.returncode == 0, f'ninja -t targets failed in {build}')
+    names = {line.split(':', 1)[0] for line in out.stdout.splitlines()}
+    return ['vegajet', *sorted(name for name in names if re.fullmatch(r'hsaco_[A-Za-z0-9_]+', name))]
+
+
 def host_inputs(build: Path):
     """Every source and header the production host binary is compiled from (absolute paths): the binary's ninja
     inputs plus the compiler-recorded header deps of its objects."""
@@ -400,7 +410,7 @@ def evaluate(ctx, timed=True):
                                 if previous.get(key) != signature.get(key))
             require(not mismatches, 'baseline and candidate build settings differ: ' + ', '.join(mismatches))
         previous = signature
-        ninja(checkout, build, args.jobs, 'vegajet')
+        ninja(checkout, build, args.jobs, *production_targets(build))
         binary = build / 'vegajet'
         hsaco = under(build, cache.get('VEGAJET_HSACO_DIR', 'hsaco'))
         require(binary.is_file() and hsaco.is_dir(), f'{name} production artifacts are missing')
