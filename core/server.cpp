@@ -243,9 +243,9 @@ std::string http_response(int status, std::string_view ctype, std::string_view b
     return h;
 }
 
-std::string error_json(std::string_view msg, std::string_view type) {
+std::string error_json(std::string_view msg, std::string_view type, std::string_view code = {}) {
     return "{\"error\":{\"message\":" + json::quote(msg) + ",\"type\":" + json::quote(type) +
-           ",\"param\":null,\"code\":null}}";
+           ",\"param\":null,\"code\":" + (code.empty() ? std::string("null") : json::quote(code)) + "}}";
 }
 
 std::string error_response(int status, std::string_view msg, bool keep_alive, const std::string& extra = {},
@@ -1030,6 +1030,20 @@ struct OpenAiServer::Impl {
                 fail(413, "request body is too expensive to parse");
                 return;
             }
+            if (const auto* model = root.get("model"); model && !model->is_null()) {
+                if (!model->is_string()) { fail(400, "'model' must be a string"); return; }
+                if (model->str.size() > opt.max_model_name_len) {
+                    fail(400, "'model' is longer than the configured limit");
+                    return;
+                }
+                if (!model->str.empty() && model->str != opt.model_id) {
+                    const std::string msg = "requested model is not served here";
+                    const auto body = anth ? anthropic::error_json("not_found_error", msg)
+                                           : error_json(msg, "invalid_request_error", "model_not_found");
+                    respond(fd, http_response(404, "application/json", body, ka, {}, origin), ka);
+                    return;
+                }
+            }
             Job job;
             std::string err;
             const bool ok = anth ? anthropic::parse_request(
@@ -1226,9 +1240,11 @@ struct OpenAiServer::Impl {
         const std::string id = (cmpl ? "cmpl-" : "chatcmpl-") + seq_suffix;
         const std::string ts = std::to_string(static_cast<long long>(std::time(nullptr)));
         const std::string model = json::quote(rq.model);
-        auto chunk = [&](const std::string& delta, const char* finish, const std::string& lp_field = {}) {
+        auto chunk = [&](const std::string& delta, const char* finish, const std::string& lp_field = {},
+                         bool include_model = false) {
             std::string out = "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
-                              ",\"model\":" + model + ",\"choices\":[{\"index\":0,\"delta\":" + delta;
+                              (include_model ? ",\"model\":" + model : std::string()) +
+                              ",\"choices\":[{\"index\":0,\"delta\":" + delta;
             if (!lp_field.empty()) out += ",\"logprobs\":" + lp_field;
             out += ",\"finish_reason\":" + (finish ? json::quote(finish) : std::string("null")) + "}]}\n\n";
             return out;
@@ -1253,7 +1269,7 @@ struct OpenAiServer::Impl {
             } else {
                 const std::string lp_init = rq.logprobs ? "null" : "";
                 gone = !send_blocking(fd, head + (anth ? enc.start()
-                                                       : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr, lp_init)));
+                                                       : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr, lp_init, true)));
             }
         }
 
@@ -1464,7 +1480,7 @@ struct OpenAiServer::Impl {
                     keep_alive = false;
             } else if (stream) {
                 ++n_streamed;
-                std::string tail = chunk("{}", finish_reason_name(fr), rq.logprobs ? "null" : "");
+                std::string tail = chunk("{}", finish_reason_name(fr), rq.logprobs ? "null" : "", true);
                 if (job.include_usage)
                     tail += "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
                             ",\"model\":" + model + ",\"choices\":[],\"usage\":" + usage + ",\"timings\":" + timings +

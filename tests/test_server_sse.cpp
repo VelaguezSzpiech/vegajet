@@ -210,7 +210,7 @@ Sse parse_sse(const std::string& body) {
 }
 
 std::string chat_body(const std::string& extra) {
-    return "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"be brief\"},"
+    return "{\"messages\":[{\"role\":\"system\",\"content\":\"be brief\"},"
            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]" + extra + "}";
 }
 
@@ -338,7 +338,7 @@ int main() {
                                          "\"repeat_penalty\":1.1,\"seed\":1234,\"max_tokens\":100"));
         VJ_CHECK(r.status == 200);
         const auto j = parse_json(r.body);
-        VJ_CHECK(j.get("object")->str == "chat.completion" && j.get("model")->str == "m");
+        VJ_CHECK(j.get("object")->str == "chat.completion" && j.get("model")->str == opt.model_id);
         const auto& ch = j.get("choices")->arr[0];
         VJ_CHECK(ch.get("message")->get("role")->str == "assistant");
         VJ_CHECK(ch.get("message")->get("content")->str == kFull);
@@ -412,6 +412,21 @@ int main() {
         std::string buf;
         VJ_CHECK(read_resp(fd, r, buf) && r.status == 200);
         ::close(fd);
+    }
+
+    // Model IDs are validated before dispatch in every compatible endpoint.
+    for (const char* path : {"/v1/chat/completions", "/v1/messages", "/v1/completions"}) {
+        const std::string fields = std::string_view(path) == "/v1/completions"
+            ? "\"prompt\":\"hi\"" : "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]";
+        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":true}").status == 400);
+        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":\"different\"}").status == 404);
+        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":\"" + std::string(129, 'm') + "\"}").status == 400);
+    }
+    {
+        const Sse stream = parse_sse(request(port, "POST", "/v1/chat/completions", chat_body(",\"stream\":true")).body);
+        VJ_CHECK(stream.chunks.size() > 2);
+        VJ_CHECK(stream.chunks.front().get("model") && stream.chunks.back().get("model"));
+        VJ_CHECK(!stream.chunks[1].get("model"));
     }
 
     // ---- errors

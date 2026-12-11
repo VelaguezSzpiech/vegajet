@@ -201,6 +201,7 @@ struct ServerOptions {
     size_t max_body_bytes = 8u << 20;
     size_t max_chat_body_bytes = 1u << 20;
     size_t max_json_nodes = 65536;
+    size_t max_model_name_len = 128;
     size_t max_queue = 16;              // queued + running generations
     size_t max_connections = 256;
     size_t reserve_connections = 2;  // overflow slots restricted to /health and /metrics
