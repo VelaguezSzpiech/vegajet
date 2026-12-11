@@ -18,19 +18,25 @@
 - Verified 2026-12-11: 200 s continuous Hy4 TP=3 decode, the fixed card at 1140 MHz memory clock throughout,
   ThrottlerStatus 0x0 on every SMU sample, VrMem1 peak 118, TMem peak 66 C, RAS 0 on all cards.
 
-## Calibration (2026-12-11, post-fix, 200 W caps; `vegajet doctor --bench`, `tests/bench_p2p_bw.cpp`)
-Cards are named by role (A, B, C in KFD order); exact identities live in the host's `hw_profile.json`.
+## Calibration (2026-12-11, post-fix, 200 W caps, WARM)
+Method: 30 s concurrent heat soak on all cards (TMem 64-70 C), then `vegajet doctor --bench` three times back to back
+(median shown; runs agreed within 0.2 %) and `tests/bench_p2p_bw.cpp` (median of 7 x 100 x 4 MiB per ordered pair,
+1 s warm-up each, every copy read back and verified). Cards named by role (A, B, C in KFD order).
 | Card | Link | mclk | HBM read (GB/s) | TP=3 share |
 |---|---|---|---|---|
-| A | Gen3 x16 | 1140 MHz | 838.4 | 34.65 % |
-| B (x8 slot) | Gen3 x8 | 1000 MHz | 741.5 | 30.64 % |
-| C (hot-VrMem card, fixed) | Gen3 x16 | 1140 MHz | 840.1 | 34.71 % |
-| Aggregate | | | 2420.0 (2.42 TB/s) | |
+| A | Gen3 x16 | 1140 MHz | 839.9 | 34.66 % |
+| B (x8 slot) | Gen3 x8 | 1000 MHz | 743.8 | 30.69 % |
+| C (hot-VrMem card, fixed) | Gen3 x16 | 1140 MHz | 839.7 | 34.65 % |
+| Aggregate | | | 2423.4 (2.42 TB/s) | |
 
-P2P write over the peer-BAR AllReduce path (4 MiB x 100 per ordered pair, every copy read back and verified):
+B's lower HBM figure is its 1000 MHz memory clock (743.8 / 839.8 = 0.886 ~ 1000 / 1140); the pin came from the
+previous, CE-prone card in that slot. Raising the replacement to 1140 MHz is staged for owner approval.
+
+P2P write over the peer-BAR AllReduce path (GB/s):
 | src -> dst | GB/s | | src -> dst | GB/s |
 |---|---|---|---|---|
-| A -> C | 13.14 | | C -> A | 13.06 |
-| A -> B | 6.88 | | B -> A | 6.85 |
-| B -> C | 6.87 | | C -> B | 6.90 |
-A <-> C run on x16 links (~83 % of Gen3 x16); every pair touching B is limited by its x8 slot (~87 % of Gen3 x8).
+| A -> C | 13.06 | | C -> A | 13.04 |
+| A -> B | 6.88 | | B -> A | 6.86 |
+| B -> C | 6.84 | | C -> B | 6.88 |
+A <-> C run on x16 links (~83 % of Gen3 x16); every pair touching B is limited by its x8 slot (~87 % of Gen3 x8),
+which a memory-clock change cannot alter.
