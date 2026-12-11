@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # CPU CI portability repair
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 ## Done in branch `p/ci-green`
 
 - Ubuntu 24.04's NumPy 1.26.4 regenerates identical fixture inputs but F32

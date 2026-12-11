@@ -1,5 +1,7 @@
 # Technical plan — vj-eval, reference runs, scoring curves, docking API
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 Covers **VJ-202** (harness), **VJ-203** (reference runs), **VJ-206**
 (`.vjscore` and `q(p)`), and **VJ-221** (OpenAPI, client, C ABI, recipes).
 

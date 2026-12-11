@@ -1,4 +1,6 @@
 # Brief B8 — Easy run on any Linux MI50 box (OpenCode + Gemini A · Days 1–10)
+
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 

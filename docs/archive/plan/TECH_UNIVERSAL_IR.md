@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Universal IR: production implementation and parity plan
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 **Scope:** VJ-204 (critical path), VJ-205, VJ-208, VJ-209, VJ-201 and VJ-110.
 **Source baseline:** `b962a2c43f026bc5d7e67f9a0a6b340792fb8a2f`.
 **Status:** implementation proposal grounded in that tree, not implementation or rig evidence.
@@ -136,7 +138,7 @@ The checked-in built-in reference is only a gated 32-token code sample, with a
 VJ-105 must supply and freeze the exact 129-token/case manifest and legacy dumps;
 the new wrapper must reject the built-in 32/32 as insufficient rather than silently
 promote it to a full reference gate.
-`docs/TESTING_FRAMEWORK.md:19-58` describes CPU, module and full-commit tiers.
+`docs/archive/TESTING_FRAMEWORK.md:19-58` describes CPU, module and full-commit tiers.
 Freeze numerical behavior, not an imaginary absence of instrumentation.
 
 ### 2.3 VJ-208: existing host/offload primitives and limitations
@@ -434,7 +436,7 @@ LDS. `ExecutablePlan` owns immutable bindings and arg templates; `ExecutionConte
 owns runtime, sequence state, scratch, events and cancellation state. Arg blocks
 use explicit ABI PODs plus `static_assert` size/offset tests; never memcpy `Node`.
 
-Initial catalog entries reuse modules in `docs/TESTING_FRAMEWORK.md:8-15`:
+Initial catalog entries reuse modules in `docs/archive/TESTING_FRAMEWORK.md:8-15`:
 `vj_ornith_ar`, `vj_ornith_gemm`, `vj_ornith_attn`, `vj_ornith_moe`,
 `vj_ornith_moe_m1`, `vj_ornith_vocab`. Build a checked-in symbol/ABI table from
 the actual `ornith_gpu.cpp:302-456` handle set and its load calls; use exact
@@ -750,7 +752,7 @@ Add `agent/ONBOARD_MODEL.md` with the role-table registration, required op/attrs
 shape/state checks, CPU fixture, independent logits reference, catalog bindings
 and exact qualification commands. Onboarding must require no new model-specific
 HIP file; an unsupported semantic op becomes a reviewed shared op first. This is
-the concrete onboarding deliverable required by `docs/briefs/B3_universal_ir_codex.md:10`.
+the concrete onboarding deliverable required by `docs/archive/briefs/B3_universal_ir_codex.md:10`.
 
 ### 5.4 VJ-208 — full cold-expert path, rings and asynchronous transport
 
@@ -1794,7 +1796,7 @@ ordered when enabled; don't measure traced runs as production throughput.
 7. Rebuild only the changed module/host target; reuse captured weights and
    activations. Re-run the exactness gate before perf, then nightly full parity.
    Hot reload is allowed only with runtime queue drain and re-audited modules
-   (`docs/TESTING_FRAMEWORK.md:51`); outstanding cold-copy tickets must drain too.
+   (`docs/archive/TESTING_FRAMEWORK.md:51`); outstanding cold-copy tickets must drain too.
 
 ### 8.3 Tolerances are evidence categories, not escape hatches
 

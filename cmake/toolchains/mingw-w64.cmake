@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # VJ-216: MinGW-w64 cross-compile toolchain for the remote-node client, producing a single static
 # vegajet.exe from the same tree. Used by .github/workflows/windows.yml; the local box does not ship this
-# compiler (documented in docs/plan/TECH_UI_WINDOWS_DOCKING.md §2.7), so nothing installs it system-wide.
+# compiler (documented in docs/archive/plan/TECH_UI_WINDOWS_DOCKING.md §2.7), so nothing installs it system-wide.
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 

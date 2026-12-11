@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # VegaJet repository map (VJ-101)
 
+> Historical snapshot; see the [root repo map](../../REPO_MAP.md) for current information.
+
 Revision mapped: `74d343c` (branch `p/vj101`, integration base `sprint/v0.2-base`).
 Scope: a static map of the integration tree, derived from the build files and the
 source itself. Every line number and size below was read from that revision; this
@@ -255,7 +257,7 @@ means the change needs a GPU run to certify behaviour.
 | 22 | Split `eval/score.py` into metrics, scoring and CLI | `eval/score.py` — 939 lines | extraction | VJ-206 | CPU |
 | 23 | Fold the draft IR schema into `ir/` | `ir/graph.hpp:3` includes `universal_draft/core/universal_ir.hpp`; two trees, one schema (`docs/CONTRACTS.md:143` calls the draft tree canonical) | coupling | VJ-204 | CPU |
 | 24 | Unify the three-file doctor implementation | `core/doctor.cpp` 873, `core/doctor_rules.cpp` 527, `core/doctor_fix.cpp` 404; each has its own `to_json` (`doctor_rules.cpp:516`, `doctor_fix.cpp:379`) and escape helper | extraction | VJ-218 | CPU |
-| 25 | Consolidate the two VJ-102 state descriptions | `docs/plan/TECH_PHASE_A_INFRA.md:91` and `docs/plan/TECH_PHASE_D.md:1190` both describe the same hygiene item with different remaining actions | docs drift | owner | CPU |
+| 25 | Consolidate the two VJ-102 state descriptions | `docs/archive/plan/TECH_PHASE_A_INFRA.md:91` and `docs/archive/plan/TECH_PHASE_D.md:1190` both describe the same hygiene item with different remaining actions | docs drift | owner | CPU |
 
 Not on this list: `models/ornith/ornith_gpu.cpp` is deliberately frozen (item 1
 only says do not split it); `include/vegajet/*` is a frozen contract and is not a

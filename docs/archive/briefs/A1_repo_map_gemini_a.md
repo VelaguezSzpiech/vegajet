@@ -1,4 +1,6 @@
 # Brief A1 — Repo map + refactor list (Gemini A · Day 1)
+
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
 > Paste this into the agent as its task. It must also load `AGENTS.md` at the repo root.
 > Report back as a PR with the AGENTS.md template. End every session with a handoff note.
 
@@ -6,7 +8,7 @@
 
 **Goal:** give the refactor a factual map, read from the whole repository at once.
 
-**Deliver `docs/REPO_MAP.md`:**
+**Deliver `docs/archive/REPO_MAP.md`:**
 1. Module graph (core/, models/, kernels/, cli/, server/, tools/) with line counts and dependencies.
 2. Everything model-specific inside `models/ornith/ornith_gpu.cpp`, tagged by which future IR op or contract it becomes.
 3. Inventory of staged code in sidecar tracks and Codex `universal_draft/` worktrees: what's done, what's stubbed, what conflicts with main.

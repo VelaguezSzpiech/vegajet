@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Technical plan — Advisor + easy-run QoL (VJ-214, VJ-217, VJ-218, VJ-219, VJ-220)
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 Status: **CPU half of VJ-214, the VJ-219 error catalogue and the CPU halves of
 VJ-217 (packaging, plus the CI workflow and its install test) and VJ-218 (setup
 wizard, user unit, `doctor --fix`, verified model download) are done.** The GPU

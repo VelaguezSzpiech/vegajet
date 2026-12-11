@@ -118,7 +118,7 @@ plan, card identities and ISA; validation must preserve rank-to-card association
 rather than merely matching an unordered identity set. The branch-only CPU cache envelope in `core/autopack/cache.hpp` now has bounded
 serialization/validation and atomic publication. It is not the materialized
 `PackFormat` directory ABI and is never consumed by serving; see
-`docs/plan/TECH_PLANNER_AUTOCUT_CORE.md` for its limits and invalidation rules.
+`docs/archive/plan/TECH_PLANNER_AUTOCUT_CORE.md` for its limits and invalidation rules.
 
 ## Cut/offload — `include/vegajet/autocut.hpp`, `offload.hpp`
 

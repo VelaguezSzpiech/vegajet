@@ -5,10 +5,10 @@ reported by `docs/plan/STATUS.md`, and what the owner does at the end. Sources:
 
 | Gate | Release | Plan section |
 |---|---|---|
-| VJ-111 | `v0.1.3` (Phase A) | `docs/plan/TECH_PHASE_A_INFRA.md` §"VJ-111 — nightly gate / release" |
-| VJ-222 | `v0.2.0` "Plug & Play" (Phase B) | `docs/plan/TECH_UI_WINDOWS_DOCKING.md` §3 |
+| VJ-111 | `v0.1.3` (Phase A) | `docs/archive/plan/TECH_PHASE_A_INFRA.md` §"VJ-111 — nightly gate / release" |
+| VJ-222 | `v0.2.0` "Plug & Play" (Phase B) | `docs/archive/plan/TECH_UI_WINDOWS_DOCKING.md` §3 |
 | VJ-313 | `v0.3.0` (Phase C) | `docs/plan/TECH_PHASE_C.md` §9 |
-| VJ-404 | `v1.0-rc` | `docs/plan/TECH_PHASE_D.md` §6 |
+| VJ-404 | `v1.0-rc` | `docs/archive/plan/TECH_PHASE_D.md` §6 |
 
 **State vocabulary.** `MET (CPU)` = the check is a CPU check and passes on this branch.
 `NEEDS RIG` = the check needs the GPU rig (or two hosts / a Windows box) and has a step in
@@ -123,7 +123,7 @@ Entry (`TECH_UI_WINDOWS_DOCKING.md` §3.1): dependencies VJ-201/209/210/211/212/
 
 | # | Check | Exact command | State |
 |---|---|---|---|
-| B0 | Entry: version bumped, `CHANGELOG.md` updated, notes drafted | `grep -n 'project(VegaJet VERSION 0.2.0' CMakeLists.txt` (the integrator's release commit, not a lane edit — `docs/NEEDS_DECISION.md` DEC-009), `CHANGELOG.md`, `release/docs/NOTES_v0.2.0.md` (the draft lives there; `docs/release/` holds the gate docs) | NEEDS INTEGRATOR (one commit after the gate evidence) |
+| B0 | Entry: version bumped, `CHANGELOG.md` updated, notes drafted | `grep -n 'project(VegaJet VERSION 0.2.0' CMakeLists.txt` (the integrator's release commit, not a lane edit — `docs/NEEDS_DECISION.md` DEC-009), `CHANGELOG.md`, `docs/release/NOTES_v0.2.0.md` (the draft lives there; `docs/release/` holds the gate docs) | NEEDS INTEGRATOR (one commit after the gate evidence) |
 | B1 | CPU build + CI report | `cmake -S . -B build-gate -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON && cmake --build build-gate -j2 && python3 tools/ci_regression.py --cpu-only --jobs 2 --report ci-report.json` — pass: `opt`, `san`, `selftests`, `privacy` all passing | **MET (CPU) 2026-12-01** — `GATE_NIGHT.sh B` on this branch: `ci-cpu` PASS (`opt` 264/264, `san` 263/263, `selftests` 4, `privacy` PASS), build `-Werror` clean, `ctest` 265 registered with the two GPU-only skips. The old `test_transport_roce` use-after-free is gone: `land_local()` drops a write into a deregistered region |
 | B2 | Privacy audit | `bash tools/privacy_audit.sh; echo rc=$?` → `rc=0` | **MET (CPU) 2026-12-01** — `bash tools/privacy_audit.sh` `rc=0` (`PRIVACY AUDIT: PASS` over the tree and the commit range since `8bc6001`) |
 | B3 | UI static test (both ways) | `python3 -m unittest tests.python.test_ui_static` and `ctest --test-dir build-gate -R '^test_ui_static$' --output-on-failure` | **MET (CPU) 2026-12-01** — both ways: `python3 -m unittest tests.python.test_ui_static` PASS and `ctest -R '^test_ui_static$'` PASS (row `ui-static` / `ui-ctest` in `GATE_NIGHT.sh B`) |
@@ -147,9 +147,9 @@ Rig evidence on file (rig-results/2026-12-01): J1 PASS, J2 PASS, VJ-213 PASS, VJ
 PASS, VJ-221 PASS, VJ-403-devices PASS; VJ-208 and VJ-206 are still partial. What that run does
 **not** contain is B5 (browser screenshots), B7 (advisor accuracy), B8 (Windows LAN run) and B9
 (three-distro first token), and B6's TP=1 arm is impossible on this model. The gate is therefore
-deferred rather than tagged, and `release/docs/NOTES_v0.2.0.md` names each missing row.
+deferred rather than tagged, and `docs/release/NOTES_v0.2.0.md` names each missing row.
 
-Tag (by the integrator, after every row above is green or named in `release/docs/NOTES_v0.2.0.md`
+Tag (by the integrator, after every row above is green or named in `docs/release/NOTES_v0.2.0.md`
 as a known limitation):
 
 ```bash

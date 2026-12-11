@@ -1,8 +1,7 @@
 # Rig policy and calibration (owner-approved 2026-12-11)
 
 ## Power and thermal policy (permanent)
-- PSU: 1200 W. Power cap: **200 W per MI50** on all three cards (`/etc/workstation/gpu-power.conf`,
-  3 x 200 W = 600 W). Do not propose or apply 150 W downgrades.
+- Power-cap ceiling on the reference 1200 W PSU: **200 W per MI50 for up to three cards; 150 W per MI50 from four cards onward**. The calibrated three-card rig runs at 200 W per card (600 W total); do not downgrade it to 150 W.
 - Agent / harness / judge HBM (TMem) hard stop: **75 C** (`tools/vj_judge_rig.py` `TMEM_STOP_C`;
   `VJ_TMEM_STOP_C` can only lower it). That is 5 C below `mi50-guard`'s instant SIGKILL (>= 80 C HBM / edge / VR, >= 90 C junction);
   the firmware HBM limit is 94 C. RAS must stay at **0 UE / 0 DE** (any non-zero count is a hard stop).

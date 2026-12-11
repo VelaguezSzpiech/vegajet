@@ -14,7 +14,7 @@ Do exactly ONE task per run, in this order:
 1. CLAIM  `python3 tools/board.py next --claim`
    - "already_working_on": resume that task (read its PR handoff note).
    - "idle": exit with a one-line summary. The loop restarts you later.
-   - "claimed": note the task id, its brief (docs/briefs/, matched by lane), spec
+   - "claimed": note the task id, its brief (docs/archive/briefs/, matched by lane), spec
      (docs/specs/), contract headers (docs/CONTRACTS.md) and acceptance criteria.
 
 2. BRANCH  `git fetch origin && git switch -c lane/<id>-<slug> origin/main`

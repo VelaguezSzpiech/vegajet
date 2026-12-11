@@ -7,7 +7,7 @@
 #   * the CPU job prints "100% tests passed" and the two "ok" summaries (test_kv_ship, test_scheduler_remote).
 #
 # Two-node GPU run (later, second box of the same platform class). BLOCKED until `vegajet serve` grows the peer
-# endpoint described in docs/plan/TECH_PHASE_D.md §4.10 (next step): the role split, the 48 B manifest, the page
+# endpoint described in docs/archive/plan/TECH_PHASE_D.md §4.10 (next step): the role split, the 48 B manifest, the page
 # shipping and the decode-node import all exist and are CPU-tested, but no flag makes a serving node ship KV yet.
 # When it lands, run these two jobs on the two boxes at the same time (same model, same --ctx/--tp) and compare
 # against a single-node run: pass = every request completes on the pair, decode tokens/second within 5% of the

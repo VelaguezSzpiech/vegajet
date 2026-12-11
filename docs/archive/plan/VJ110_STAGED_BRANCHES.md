@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # VJ-110 staged-branch disposition
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 ## Audit boundary
 
 Audited **21 local staged refs**, including every local `v12/*` and the

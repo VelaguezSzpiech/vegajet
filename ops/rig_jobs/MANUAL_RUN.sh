@@ -991,7 +991,7 @@ else
 fi
 
 # ---- Items with no GPU step on this rig (CPU-only, docs, owner actions, absent hardware, gates) -------------
-skip VJ-101 "docs only (docs/REPO_MAP.md)"
+skip VJ-101 "docs only (docs/archive/REPO_MAP.md)"
 skip VJ-102 "docs + owner hygiene actions (docs/HYGIENE_OWNER_CHECKLIST.md)"
 skip VJ-103 "owner action, no code"
 skip VJ-104 "CPU-only; covered by ctest"

@@ -6,7 +6,7 @@
 # true`, so a failure is visible in the checks list but does not block a merge.
 # Flip the three `continue-on-error` lines to false (and drop this paragraph's
 # "non-blocking" wording) once the first full run is green — the acceptance
-# record lives in docs/plan/TECH_ADVISOR_QOL.md section 4.4.
+# record lives in docs/archive/plan/TECH_ADVISOR_QOL.md section 4.4.
 #
 # Scope: CPU only. The GPU path (gated TheRock code objects, the rig acceptance
 # run) is ops/rig_jobs/MANUAL_RUN.sh on the rig, not this workflow.

@@ -6,11 +6,10 @@ I had two 32 GB AMD Instinct MI50s and wanted to know how fast they could run a 
 
 ### Universal Engine Verified Baseline (`feat/universal-engine` @ `ad1fda6`)
 
-> **Rig today (2026-12-11):** 200 W per card on a 1200 W PSU, HBM2 at 1140 MHz on all three cards, warm HBM read
-> 841.9 / 840.8 / 839.7 GB/s (2.52 TB/s), agent/harness HBM stop 75 °C. The scorecard below was measured earlier at
-> 150 W caps; see `docs/RIG_POLICY.md`.
+> **Historical development baseline:** The scorecard below was measured at 150 W per card. For current hardware
+> limits and the separate December 11 calibration, see [rig policy](docs/RIG_POLICY.md).
 
-Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap, `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`** (`< 65 °C`):
+Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap, TheRock 7.12 selected via `VEGAJET_ROCM_PATH`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`** (`< 65 °C`):
 
 | Model (`TP=3`, Universal Engine) | Workload / Flags | Warm Result | Parity / Notes |
 | :--- | :--- | ---: | :--- |
@@ -76,6 +75,8 @@ I came to this through PC hardware, then 3D and software, then local inference. 
 > Commercial licensing outside the AGPL-3.0 terms is available on request.
 
 ## Supported configuration
+
+This table describes the published `v0.1.x` alpha, not all development-branch capabilities. For development evidence, see the [project status](docs/plan/STATUS.md).
 
 | Component | Alpha support |
 | :--- | :--- |
@@ -274,35 +275,20 @@ each of them on `0 B` private spill.
 
 ## Explore the engine with your coding agent
 
-Start with the [CPU-only build](#build-from-source). Ask your agent to trace one streamed request from [`cli/serve_cmd.cpp`](cli/serve_cmd.cpp) into [`core/server.cpp`](core/server.cpp), then run [`test_server_sse`](tests/test_server_sse.cpp) before changing it. For model work, start with the [onboarding playbook](agent/ONBOARD_MODEL.md).
+Start with [AGENTS.md](AGENTS.md) for agent guidance, the [repository map](REPO_MAP.md) for entry points, and the [CPU-only build](#build-from-source). To explore serving, trace one streamed request from [`cli/serve_cmd.cpp`](cli/serve_cmd.cpp) into [`core/server.cpp`](core/server.cpp), then run [`test_server_sse`](tests/test_server_sse.cpp) before changing it. For model work, start with the [onboarding playbook](agent/ONBOARD_MODEL.md).
 
 ## Layout
 
-```text
-core/             GGUF reader, decoders/packers, roofline knapsack, TCC layout, sharder, launch planner,
-                  KV / SSM planners, speculative decoding, KFD runtime, sampler, OpenAI & Anthropic server, metrics
-ops/              OpDesc / OpGraph descriptors, step planner, gfx906 kernels & sealed alpha ISA headers
-models/           model plugins (Ornith GPU backend + live streaming server + plan-only plugins)
-cli/              vegajet: inspect | plan | bench | run | serve | doctor | soak | top | chat
-agent/            onboarding playbook, model template, verification harness
-hardware/         read-only gfx906 / P2P / ECC host checks
-contrib/          optional host helpers (udev/systemd templates; power-cap script writes only with --apply)
-tests/            CPU & GPU unit/integration tests (ctest)
-universal_draft/  experimental 3-kernel zero-spill universal-IR / VM prototype with CPU + live GPU tests
-release/          CLI reference, operations guide, alpha notes and Linux bundle tooling (release/linux/)
-```
+See [REPO_MAP.md](REPO_MAP.md) for subsystem entry points and the tracked directory inventory.
 
 ## Safety
 
-VegaJet drives the GPUs without the HIP runtime's guard rails. Before you run anything:
+VegaJet drives the GPUs without the HIP runtime's guard rails. Follow [rig policy](docs/RIG_POLICY.md) for reference-rig power caps, thermal and RAS stops; consult the release's support table for the configurations it has qualified.
 
 - Run `vegajet doctor`; fix every FAIL and read the WARN items.
-- Run one GPU job at a time, on the two-card configuration described above.
-- MI50 and MI60 are passively cooled server cards: provide forced airflow. VegaJet does not control fans. A
-  completed run ends with a fatal telemetry gate on power (`<= 205 W` 10 s rolling avg for `N <= 3`, `< 270 W` peak)
-  and HBM temperature (`< 75 °C`, docs/RIG_POLICY.md), and live serving checks temperature and ECC deltas between requests, but these do
-  not replace an independent hardware thermal guard.
-- Stop on any uncorrectable ECC error or kernel fault.
+- Run one GPU job at a time. Agent and harness live runs use the rig broker.
+- MI50 and MI60 are passively cooled server cards: provide forced airflow. VegaJet does not control fans. Engine telemetry and serving checks do not replace an independent hardware thermal guard.
+- Stop on any uncorrectable or deferred RAS error, kernel fault, or agent/harness HBM reading at or above 75 °C. The guard threshold is separate; don't wait for it.
 
 The engine never writes sysfs and contains no clock, voltage, fan, VBIOS or memory-timing tooling.
 

@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Hardware lane technical plan
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 Status: VJ-210 and the CPU part of VJ-213 done in branch; no GPU qualification
 is implied. VJ-104 remains a formal
 integration gate; the owner authorized branch-only preparatory work before it.

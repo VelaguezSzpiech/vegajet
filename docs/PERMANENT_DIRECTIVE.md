@@ -1,6 +1,6 @@
 # PERMANENT ENGINE CONSTITUTION — VEGAJET UNIVERSAL ENGINE
 
-> **Authority:** This document is the supreme, permanent engineering constitution for VegaJet (`AGENTS.md`, `GEMINI.md`, `docs/PERMANENT_DIRECTIVE.md`, enforced by `tools/stop_gate.sh`). Every session, compaction, and subagent MUST obey it without exception.
+> **Authority:** These engineering requirements apply across sessions, compactions, and subagents, subject to owner instructions, [rig policy](RIG_POLICY.md) for hardware and safety, and the canonical agent guide [AGENTS.md](../AGENTS.md). [`tools/stop_gate.sh`](../tools/stop_gate.sh) checks the core-law marker below.
 
 ================================================================================
 THE CORE LAW OF VEGAJET: RELENTLESS, DEEP-SILICON, MODEL-AGNOSTIC PERFECTION
@@ -22,7 +22,7 @@ THE CORE LAW OF VEGAJET: RELENTLESS, DEEP-SILICON, MODEL-AGNOSTIC PERFECTION
    - Insane ambition never excuses sloppiness: compile with `$VEGAJET_ROCM_PATH/bin/hipcc` (TheRock 7.12), verify every `.hsaco` via `llvm-objdump-18` (`0 B` private spill, `0` SGPR spills, `VGPR <= 48` streaming GEMV / `<= 64` super-kernel & tiled GEMM, `.text < 24,576 B`, `lds_dword == 0`, no `buffer_load_dwordx4 ... lds`), verify `2/2` / `129/129` parity on every lossless path, keep `tools/privacy_audit.sh` at `rc=0`, leave frozen `qwen4exp` files untouched (`ops/kernels/vj_qwen4exp.hip`, `ops/qwen4exp_launch.hpp`, `models/qwen4exp/*`), and run every GPU command via `gpuq run` under active power/clock limits (`NO reboot`, `NO upp`, `NO amdmemtweak`, `NO amdvbflash`; halt on `TMem >= 75°C` or `UE/DE > 0`; see `docs/RIG_POLICY.md`).
 
 4. **FRONTIER-SCALE NORTH-STAR GOALS & ACTIVE TARGET POLICY (PERMANENT, `2026-12-09`):**
-   - **Stop optimizing for small models (`Qwen4-35B-A3B`, `Flint Q8_0`).** Those are retired from primary optimization work (keep only for CI/regression if needed). All future engine architecture and performance work targets **frontier-scale 100B–300B+ quantized MoE models** running single-session, single-stream at **maximum utilization of all `3× MI50 32 GB` GPUs (`96 GiB` VRAM, `857 : 761 : 857 GB/s` HBM2)**.
+   - **Stop optimizing for small models (`Qwen4-35B-A3B`, `Flint Q8_0`).** Those are retired from primary optimization work (keep only for CI/regression if needed). All future engine architecture and performance work targets **frontier-scale 100B–300B+ quantized MoE models** running single-session, single-stream at **maximum utilization of all `3× MI50 32 GB` GPUs (`96 GiB` VRAM; see [rig calibration](RIG_POLICY.md) for measured HBM2 bandwidth)**.
    - **North-Star Throughput Targets (`3× MI50`, single-session, single-stream):**
      - **Raw Decode (`M=1`, CURRENT EXCLUSIVE FOCUS):** **`200–300 tok/s`**
      - **MTP / Speculative Decode (DEFERRED until raw decode is saturated):** **`600 tok/s`**

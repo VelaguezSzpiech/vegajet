@@ -27,7 +27,7 @@ exist; two (Vulkan, PP) need a new seam. The seams, and who owns them:
 
 ### 0.1 Contract headers this plan codes against
 
-`include/vegajet/` does not exist yet — VJ-100 freezes it (see `docs/briefs/A0_contracts_claude.md`). Phase C is
+`include/vegajet/` does not exist yet — VJ-100 freezes it (see `docs/archive/briefs/A0_contracts_claude.md`). Phase C is
 written against these intended headers; where a Phase C item needs a field that the contract does not have, the step
 is marked **contract:** and must land as its own PR *before* the dependent step, per `AGENTS.md`.
 
@@ -833,7 +833,7 @@ single-queue version fails the acceptance. A second queue needs its own ring-spa
 | change | `cli/bench.cpp` | `--promoter=auto\|off`, `--skew <profile>`, metrics `promo_admits`, `promo_us`, `promo_hit_rate`, `promo_stall_us` |
 
 Contract touch: `Plan::offload.hot_set` (expert ids per layer) and `OffloadBackend::promote(batch) → future` — the
-latter is already described in `docs/briefs/A0_contracts_claude.md` ("submit hidden state … → future result"), so the
+latter is already described in `docs/archive/briefs/A0_contracts_claude.md` ("submit hidden state … → future result"), so the
 promoter implements the same future/poll discipline and needs only a `promote` overload. **contract:** PR first.
 
 ### 5.4 PR-sized steps

@@ -41,7 +41,7 @@ if(NOT VEGAJET_GFX_ARCH MATCHES "^gfx9(06|08)$")
 endif()
 
 # Upstream toolchain. Any llvm.org clang >= 18 can target amdgcn; 21.1.8 is the qualified
-# version (see docs/plan/TECH_HARDWARE.md, VJ-212).
+# version (see docs/archive/plan/TECH_HARDWARE.md, VJ-212).
 find_program(VJ212_CLANG NAMES clang-22 clang-21 clang-20 clang-19 clang-18 clang REQUIRED
              DOC "Upstream clang used to build the code objects")
 # Follow the /usr/bin/clang-21 -> /usr/lib/llvm-21/bin/clang-21 symlink so the sibling

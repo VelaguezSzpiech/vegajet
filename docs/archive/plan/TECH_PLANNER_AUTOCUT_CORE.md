@@ -1,5 +1,7 @@
 # Technical plan: shared planner and AutoCut core
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 Scope: VJ-100, VJ-200, VJ-201, VJ-207, VJ-209 (planner side). This branch is CPU-only.
 Authority: `docs/CONTRACTS.md`, the sprint backlog, `docs/specs/AUTOPACK.md`,
 `docs/specs/AUTOCUT.md`, `docs/specs/MODEL_ADVISOR.md`, and the executable reference
@@ -11,7 +13,7 @@ measurements, and additional cards cannot erase host-bandwidth/synchronization c
 | Issue | Exact paths | Responsibility / state |
 |---|---|---|
 | VJ-100 | `include/vegajet/{planner,autopack,autocut,ir,transport,error}.hpp` | Compilable contracts; existing hardware/metadata/shard/IR types reused |
-| VJ-100 | `docs/CONTRACTS.md`, `docs/contracts.openapi.json`, `.github/CODEOWNERS`, `docs/briefs/*.md` | Ownership, review process, later-phase reservations, exact brief references |
+| VJ-100 | `docs/CONTRACTS.md`, `docs/contracts.openapi.json`, `.github/CODEOWNERS`, `docs/archive/briefs/*.md` | Ownership, review process, later-phase reservations, exact brief references |
 | VJ-200 | `planner/planner.cpp` | Pure `solve`, prediction/refusal/explain and row-sharding facade |
 | VJ-200 | `planner/catalog.cpp` | Python model budgets and card inventory; accepts measured profiles separately |
 | VJ-200 | `cmake/lanes/planner.cmake` | Small `vj_planner` static library plus independent CPU test targets |

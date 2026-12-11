@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # VegaJet Canonical Project State
 
+> Historical snapshot; see the [project status](../plan/STATUS.md) for current information.
+
 Compact, compaction-proof snapshot of active blockers, proven facts, refuted hypotheses, ticket exclusions, and quickstart commands. Machine-readable exclusion state is managed by `tools/state_ledger.py`.
 
 ---

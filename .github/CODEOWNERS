@@ -20,4 +20,4 @@
 # B5 hardware; B6/B7/B9 advisor and APIs
 /core/hw_profile* @VelaguezSzpiech
 /cli/ @VelaguezSzpiech
-/docs/briefs/ @VelaguezSzpiech
+/docs/archive/briefs/ @VelaguezSzpiech

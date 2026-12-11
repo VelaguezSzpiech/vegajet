@@ -50,7 +50,7 @@ jobs:
   # Upstream-clang code objects: no ROCm, no hipcc, no AMD device bitcode. BLOCKING end to end:
   #   * compile: every vj_add_hsaco() target except VJ212_UPSTREAM_BLOCKED (the four kernels
   #     clang 21 cannot lower today, each with its exact error in cmake/lanes/vj212.cmake and
-  #     docs/plan/TECH_HARDWARE.md). A target that upstream clang stops compiling fails here.
+  #     docs/archive/plan/TECH_HARDWARE.md). A target that upstream clang stops compiling fails here.
   #   * audit: zero-private-segment / VGPR-ceiling / ISA rules against the pinned measured
   #     findings in ops/hsaco_upstream_baseline.json. Any new finding, any growth, or a
   #     changed code-object count fails the job; improvements only print (and tighten the pin).

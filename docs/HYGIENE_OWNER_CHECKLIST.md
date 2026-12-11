@@ -4,7 +4,7 @@
 These are the VJ-102 actions that a lane may not perform: remote branch deletion,
 GitHub settings, releases/tags, Discussions, branch protection and any history
 rewrite. The lane produced the in-repo artifacts (`DCO.md`, the DCO section in
-`CONTRIBUTING.md`, `METRICS_MANIFEST.md`, `docs/REPO_MAP.md`) and this checklist.
+`CONTRIBUTING.md`, `METRICS_MANIFEST.md`, `REPO_MAP.md`) and this checklist.
 Nothing here was executed against GitHub from the lane.
 
 Observed state below is from the worktree at revision `74d343c`
@@ -109,7 +109,7 @@ git push origin --delete p/contract
 
 ## 2. AGPL release state
 
-Current expectation from `docs/plan/TECH_PHASE_D.md` §7: `v0.1.2-agpl` is the
+Current expectation from `docs/archive/plan/TECH_PHASE_D.md` §7: `v0.1.2-agpl` is the
 AGPL release; the `v0.1.0-alpha.1` pre-release still carries the withdrawn bundle
 and must be removed **with its tag**.
 
@@ -215,7 +215,7 @@ Discussions if it is already enabled, and do not change repository visibility.
 CI. Owner actions, in order:
 
 1. Decide the inbound rule (`DCO.md` assumes DCO; option C in
-   `docs/plan/TECH_PHASE_D.md` §8.1 would need a CLA instead). Do not ship the bot
+   `docs/archive/plan/TECH_PHASE_D.md` §8.1 would need a CLA instead). Do not ship the bot
    before that decision.
 2. Add a DCO workflow (`.github/workflows/dco.yml`) or install the Probot DCO
    app. A workflow change is owner-only and is not part of this lane.

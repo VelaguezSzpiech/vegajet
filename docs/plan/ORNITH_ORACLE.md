@@ -86,7 +86,7 @@ lane requires a rig job, and no new hardware parity or performance claim is made
 
 ## Controlled sidecars
 
-See [VJ110_STAGED_BRANCHES.md](VJ110_STAGED_BRANCHES.md) for all staged-ref decisions,
+See [VJ110_STAGED_BRANCHES.md](../archive/plan/VJ110_STAGED_BRANCHES.md) for all staged-ref decisions,
 source provenance, flags, and test commands. All five options default OFF and build
 only independent CPU tools/tests. Turning them on cannot select a different legacy
 kernel chain or inference engine. Future IR/AutoPack/AutoCut engine flags remain owned

@@ -22,7 +22,7 @@ using Headers = std::vector<std::pair<std::string, std::string>>;
 using BodySink = std::function<bool(std::string_view)>;
 
 // Parses http://host[:port][/base]. https:// is rejected by name rather than downgraded: v1 has no TLS stack
-// and expects a TLS-terminating reverse proxy (see docs/plan/TECH_UI_WINDOWS_DOCKING.md §2.4).
+// and expects a TLS-terminating reverse proxy (see docs/archive/plan/TECH_UI_WINDOWS_DOCKING.md §2.4).
 bool parse_url(const std::string& url, Url& out, std::string* err);
 
 // Sends one request and streams the de-chunked body into on_body; returning false aborts the transfer.

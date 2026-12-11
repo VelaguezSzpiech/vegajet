@@ -55,7 +55,7 @@ File fields: `host`, `port`, `api_key`, `log_level`, `spec`, `role`, `spec_slims
 When a key is set every HTTP route requires `Authorization: Bearer KEY`; invalid,
 missing or duplicate authorization headers receive a 401 JSON `VJ_UNAUTHORIZED`
 error. Empty key disables auth. TLS must be provided separately on untrusted networks.
-See `docs/plan/TECH_PHASE_A_INFRA.md` for the supported TOML subset and error codes.
+See `docs/archive/plan/TECH_PHASE_A_INFRA.md` for the supported TOML subset and error codes.
 
 ### GPU selection (`--gpu`, `VJ_GPU_DEVICES`)
 

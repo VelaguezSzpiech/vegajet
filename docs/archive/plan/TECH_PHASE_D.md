@@ -1,5 +1,7 @@
 # TECH_PHASE_D — Phase D deep technical plan
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 **Scope:** VJ-400 (552B-class capacity mode), VJ-401 (RoCEv2 transport), VJ-402 (disaggregated
 prefill/decode + radix prefix cache), VJ-403 (`libvegajet-kfd` + `sdk-v1` freeze), VJ-404 (v1.0-rc
 gate), plus the procedural items VJ-102 (hygiene sweep), VJ-103 and VJ-104 (owner steps).
@@ -68,7 +70,7 @@ costs 5.52 µs of wire time alone. **The 6 µs figure is only reachable as a lat
 
 ## 1. Contract headers Phase D adds
 
-`docs/briefs/A0_contracts_claude.md` already specifies `include/vegajet/` with `HwProfile`, `Plan`,
+`docs/archive/briefs/A0_contracts_claude.md` already specifies `include/vegajet/` with `HwProfile`, `Plan`,
 `PackFormat`, `ModelGraph`, `OffloadBackend`, `Transport`, REST. None of it exists in the tree yet
 (`git ls-tree lane/contracts-planner` shows only the brief). Phase D needs three headers frozen
 before code starts, one `contract:` PR each, all approved by the owner under VJ-104:
@@ -1448,5 +1450,5 @@ and dma-buf are the only items that can be legitimately blocked on hardware.
 **In-repo references used throughout:** `AGENTS.md`, `docs/archive/masterplan/02_AUDIT.md` (§7 RAM law, §5
 XGMI/hardware), `docs/archive/masterplan/03_ROADMAP_v2.md` (standing gates), `docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md`
 (Phase D window), `docs/specs/DOCKING_SDK.md` (licence options, three docking surfaces),
-`docs/briefs/A0_contracts_claude.md` (contract list), `backlog/ISSUES_v3_SPRINT.csv` (acceptance
+`docs/archive/briefs/A0_contracts_claude.md` (contract list), `backlog/ISSUES_v3_SPRINT.csv` (acceptance
 strings), `backlog/WEEK1_CHECKLIST.md` (hygiene commands).

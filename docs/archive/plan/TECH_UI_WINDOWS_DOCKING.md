@@ -1,5 +1,7 @@
 # Tech plan — Embedded web UI (VJ-215), Windows client (VJ-216), Phase B gate (VJ-222)
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 **Status:** first UI slice implemented and **served by the binary** (`GET /`, `GET /ui/*`, VJ-215 step 2, branch
 `w3/uiserve`); **step 3 on `p/vj215-api`** serves the page data as JSON (`GET /vj/v1/rig`, `/vj/v1/plan`,
 `/vj/v1/logs`); **step 4 on `p/vj215c`** adds `GET /vj/v1/advisor` (the reference catalog ranked by the CPU
@@ -8,7 +10,7 @@ CORS for an exact allow-list, and gives the Advisor pane its table; the Windows 
 branch `p/vj216`, §2.7); the VJ-214 signed catalog, download jobs and `goal`/`kv_bits` sliders are still open.
 **Scope:** VJ-215, VJ-216, VJ-222. VJ-203 (reference eval runs) is owned elsewhere and is not covered.
 **Inputs:** `docs/specs/UI_AND_WINDOWS.md`, `docs/specs/DOCKING_SDK.md`,
-`docs/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md`,
+`docs/archive/briefs/B6_B7_B9_advisor_ui_docking.md`, `docs/archive/masterplan/03_ROADMAP_v3_SPRINT.md`,
 `backlog/ISSUES_v3_SPRINT.csv`, and the current server in `core/server.cpp` / `core/server.hpp`.
 
 ---
@@ -863,7 +865,7 @@ handoff note listing open items and the exact command that reproduces the curren
 
 ## 8. Done in this branch
 
-- `docs/plan/TECH_UI_WINDOWS_DOCKING.md` — this plan.
+- `docs/archive/plan/TECH_UI_WINDOWS_DOCKING.md` — this plan.
 - `ui/index.html`, `ui/app.js`, `ui/style.css` — first VJ-215 slice: hash-routed Rig / Advisor / Plan / Chat / API /
   Logs; `/health`, `/v1/models`, `/metrics`, `/v1/chat/completions` and `/v1/messages`; SSE streaming with
   reasoning, tool calls, usage and stop; copyable API snippets; raw metrics log view; node URL + optional key;

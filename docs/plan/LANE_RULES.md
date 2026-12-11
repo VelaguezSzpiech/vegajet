@@ -4,8 +4,7 @@ Repo: github.com/VelaguezSzpiech/vegajet (AGPL-3.0 C++/HIP LLM engine for AMD MI
 no ROCm runtime). Integration branch: `sprint/v0.2-base`. You work in ONE worktree on ONE branch; the parent
 merges your branch. There is NO GPU on this machine.
 
-Read first: `AGENTS.md`, `docs/plan/TECHNICAL_IMPLEMENTATION.md`, `docs/plan/STATUS.md`, `docs/CONTRACTS.md`,
-and the plan section of your task in `docs/plan/TECH_*.md`.
+These rules describe this sprint's CPU-only lanes, not current repository-wide policy. Start with [AGENTS.md](../../AGENTS.md) for current guidance. For the sprint, see the [technical implementation index](TECHNICAL_IMPLEMENTATION.md), [status history](STATUS.md), [contracts](../CONTRACTS.md) and the plan for the assigned task.
 
 ## Scope
 - Touch ONLY the files your brief owns. If you must change a file outside your list, keep it minimal and name it

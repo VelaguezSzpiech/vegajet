@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Phase A infrastructure: implementation and integration plan
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 Scope: VJ-101, VJ-102, VJ-105 through VJ-111. Source of acceptance is
 `backlog/ISSUES_v3_SPRINT.csv`, supported by the sprint roadmap, audit, and
-`docs/briefs/A2_refactor_hardening.md` / `B8_easy_run_qol.md`.
+`docs/archive/briefs/A2_refactor_hardening.md` / `B8_easy_run_qol.md`.
 The oracle stays frozen. CPU checks cannot certify GPU parity, throughput,
 resource use, ECC, or the complete CI matrix.
 
@@ -11,7 +13,7 @@ resource use, ECC, or the complete CI matrix.
 
 | Ticket | Branch result | Remaining gate |
 | --- | --- | --- |
-| VJ-101 | `docs/REPO_MAP.md`: integration map, build/test targets, 25 ranked file:line refactor items | Owner review; GPU/rig parity is not certified by a map |
+| VJ-101 | `docs/archive/REPO_MAP.md`: integration map, build/test targets, 25 ranked file:line refactor items | Owner review; GPU/rig parity is not certified by a map |
 | VJ-102 | In-repo artifacts: `METRICS_MANIFEST.md`, `DCO.md`, DCO section in `CONTRIBUTING.md`, `docs/HYGIENE_OWNER_CHECKLIST.md` | Owner actions (branches, releases, Discussions, DCO bot, branch protection, PolyForm wording, METRICS json generator) |
 | VJ-105 | **Tooling done**: `tools/golden_capture.py` (one rig command per capture, every GPU step through `tools/rig_queue.sh`, `--dry-run` on CPU) and `tools/golden_compare.py` (parity / KLD / perf / hw gates, documented tolerances); CPU tests in `cmake/lanes/golden.cmake` | Publish actual rig artifacts under `rig-results/golden` (needs the rig) |
 | VJ-106 | Shared config, stable errors and leveled logger; common CLI initialization and serve wiring; CPU tests | Incremental migration of legacy per-command diagnostics is intentionally not an oracle rewrite |
@@ -88,7 +90,7 @@ Record at most 25 PR-sized items with file:line references from the integration
 revision. Separate extraction candidates from frozen code and note CPU vs rig
 ownership. Do not equate this technical plan with that ticket's separate artifact.
 
-**Done in this branch.** `docs/REPO_MAP.md` maps all 30 top-level directories and
+**Done in this branch.** `docs/archive/REPO_MAP.md` maps all 30 top-level directories and
 the named subsystems (with `cli/main.cpp:180`, `core/kfd_runtime.cpp`,
 `core/engine_factory.cpp:8`, `models/registry.cpp:22`, `ops/layer_plan.cpp:213`,
 `core/server.cpp:386`, `tools/ci_regression.py`), the principal build targets and
@@ -406,6 +408,6 @@ resolve the baseline audit behavior.
   runs, including both producer schedules, with real io_uring. GCC TSan needed
   process-local ASLR disabling (`setarch -R`) to avoid its pre-main unexpected
   memory mapping error. No race suppressions. Reproduction commands are in
-  `docs/TESTING_FRAMEWORK.md`.
+  `docs/archive/TESTING_FRAMEWORK.md`.
 - **Exact next step:** merge the branch and run the integration CPU suite;
   update the parent-owned STATUS entry. No GPU work or rig job is needed.

@@ -1,8 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Owner playbook: continue the sprint on your own PC (Threadripper + MI50 rig)
 
-This playbook takes over from the CPU-only integration VM. Everything below is on `sprint/v0.2-base`
-on GitHub. Nothing was ever run on a GPU. Read `docs/plan/STATUS.md` for the state of each of the 55 ids.
+> Historical owner playbook for `sprint/v0.2-base`, written before that sprint's first rig contact. See [project status](STATUS.md) for the recorded rig results and [rig policy](../RIG_POLICY.md) for current hardware limits.
 
 ## 1. Get the code
 
@@ -54,7 +53,7 @@ J5/J5a IR binding (VJ-204) → VJ-201 pack verify → VJ-107 AQL soak → VJ-400
 
 `docs/release/GATES.md` lists every row of each gate with its command. `ops/rig_jobs/GATE_NIGHT.sh A|B|C|rc`
 runs the CPU rows (gate A needs about 36 minutes for `ci-cpu` on the VM; use `timeout 3600`). Rig rows come from
-`MANUAL_RUN.sh`. Draft release notes: `release/docs/NOTES_v0.2.0.md`, `NOTES_v0.3.0.md`, `NOTES_v1.0-rc.md`
+`MANUAL_RUN.sh`. Draft release notes: [v0.2.0](../release/NOTES_v0.2.0.md), [v0.3.0](../release/NOTES_v0.3.0.md), [v1.0-rc](../release/NOTES_v1.0-rc.md)
 (`v0.1.3` is the last entry of `release/ALPHA_NOTES.md`, which keeps VJ-111's own naming).
 Tags are cut by the integrator session after the gate evidence passes (`git tag -a vX.Y.Z`, or `-s` when a signing
 key is configured); the owner decision of 2026-12-01 gives the agents that autonomy (`docs/NEEDS_DECISION.md`
@@ -83,7 +82,7 @@ The full list is in `docs/plan/STATUS.md` → "Known issues for the owner". In s
 - Contract changes (`include/vegajet/*`) go to a draft PR with the proposal as commit 1 and the code that uses it
   stacked as commit 2.
 - Orchestration background: `docs/ORCHESTRATION_PLAYBOOK.md`, `docs/archive/masterplan/`, `docs/CONDUCTOR_PROMPT.md`,
-  `docs/WORKER_PROMPT.md`. Technical plans per phase: `docs/plan/TECH_*.md`; repository map: `docs/REPO_MAP.md`.
+  `docs/WORKER_PROMPT.md`. See the [sprint technical plans](TECHNICAL_IMPLEMENTATION.md) and the [current repository map](../../REPO_MAP.md).
 
 ## 7. Lessons from the CPU VM (avoid repeating them)
 

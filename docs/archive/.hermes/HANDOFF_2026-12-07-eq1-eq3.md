@@ -1,5 +1,7 @@
 # Handoff 2026-12-07 — Equation 1 (TP / minimax / tropical argmax / split-K) + Equation 3 (differential GDN tree)
 
+> Historical snapshot; see [AGENTS.md](../../../AGENTS.md) for current guidance.
+
 Branch `feat/universal-engine`. **Committed, not pushed.** Four commits on top of `bf9c7a4`:
 
 | SHA | What |
@@ -11,7 +13,7 @@ Branch `feat/universal-engine`. **Committed, not pushed.** Four commits on top o
 | `215b30c` | CHANGELOG entry |
 
 **The ~1,000-line pre-existing WIP is deliberately NOT committed.** It is still in the working tree
-(`.hermes/HANDOFF_2026-12-06.md`, `CMakeLists.txt`, `cli/universal_cmd.cpp`, `core/vm_engine.cpp`,
+(`docs/archive/.hermes/HANDOFF_2026-12-06.md`, `CMakeLists.txt`, `cli/universal_cmd.cpp`, `core/vm_engine.cpp`,
 `core/vm_engine.hpp`, `ops/kernels/vj_vm_straight.hip`, `ops/kernels/vj_vm_straight_desc.hpp`) and snapshotted at
 `/srv/dev-bulk/vj-universal/backup/preexisting-wip-bf9c7a4.patch`. My hunks were staged out of the shared files with
 `git apply --cached`, so the two are separated.
