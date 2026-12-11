@@ -784,7 +784,16 @@ struct OpenAiServer::Impl {
             c.in.erase(0, p.consumed);
             c.sent_continue = false;
             ++n_requests;
-            route(fd, req);
+            try {
+                route(fd, req);
+            } catch (...) {
+                auto current = conns.find(fd);
+                if (current != conns.end() && !current->second.busy) {
+                    try { respond(fd, error_response(500, "request processing failed", false), false); }
+                    catch (...) { close_conn(fd); }
+                }
+                return;
+            }
         }
     }
 
@@ -1005,9 +1014,20 @@ struct OpenAiServer::Impl {
                 fail(405, "method not allowed", "Allow: POST\r\n");
                 return;
             }
+            if (req.body.size() > opt.max_chat_body_bytes) {
+                fail(413, "request body exceeds the generation endpoint limit");
+                return;
+            }
             json::Value root;
-            if (!json::parse(req.body, root)) {
-                fail(400, "request body is not valid JSON");
+            json::Parser parser(req.body, 64, opt.max_json_nodes);
+            try {
+                if (!parser.parse(root)) {
+                    if (parser.node_limit_hit()) fail(413, "request body exceeds the JSON value limit");
+                    else fail(400, "request body is not valid JSON");
+                    return;
+                }
+            } catch (const std::bad_alloc&) {
+                fail(413, "request body is too expensive to parse");
                 return;
             }
             Job job;
@@ -1028,13 +1048,13 @@ struct OpenAiServer::Impl {
                     fail(503, "server busy: generation queue is full", "Retry-After: 1\r\n");
                     return;
                 }
-                ++in_flight;
                 job.fd = fd;
                 job.anthropic = anth;
                 job.completion = cmpl;
                 job.keep_alive = ka;
                 job.cors_origin = origin;
                 jobs.push_back(std::move(job));
+                ++in_flight;
             }
             auto it = conns.find(fd);
             it->second.busy = true;
@@ -1192,7 +1212,7 @@ struct OpenAiServer::Impl {
         return (p.revents & (POLLHUP | POLLERR | POLLNVAL)) == 0;
     }
 
-    void run_job(Job& job) {
+    void run_job(Job& job, bool& released) {
         const int fd = job.fd;
         set_nonblocking(fd, false);
         timeval tv{opt.send_timeout_ms / 1000, (opt.send_timeout_ms % 1000) * 1000};
@@ -1376,6 +1396,7 @@ struct OpenAiServer::Impl {
         {
             std::lock_guard<std::mutex> lk(mu);
             --in_flight;
+            released = true;
         }
 
         bool keep_alive = false;
@@ -1500,7 +1521,21 @@ struct OpenAiServer::Impl {
                     continue;
                 }
             }
-            run_job(job);
+            bool released = false;
+            try {
+                run_job(job, released);
+            } catch (...) {
+                // A stream may already have emitted HTTP 200; close rather than writing another status.
+                if (!job.req.stream && !released)
+                    send_blocking(job.fd, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (!released) --in_flight;
+                    done.push_back({job.fd, false});
+                }
+                ++n_errors;
+                wake();
+            }
         }
     }
 };

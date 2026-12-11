@@ -273,6 +273,19 @@ int main() {
         ::close(occupied);
     }
 
+    // A configured JSON node budget rejects even a well-formed request before dispatch.
+    {
+        MockGen gen;
+        ServerOptions opt;
+        opt.port = 0;
+        opt.max_json_nodes = 1;
+        OpenAiServer server(opt, std::ref(gen));
+        VJ_CHECK(server.start());
+        VJ_CHECK(request(server.port(), "POST", "/v1/chat/completions", chat_body("")).status == 413);
+        VJ_CHECK(gen.calls == 0);
+        VJ_CHECK(request(server.port(), "GET", "/health").status == 200);
+    }
+
     // ---- StopMatcher unit checks.
     {
         StopMatcher sm({"END", "\n\n"});
