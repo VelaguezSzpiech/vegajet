@@ -17,7 +17,7 @@ Sweep stderr (cli/universal_cmd.cpp), one process, N runs of the same prompt:
     [vegajet] sweep run 1: <error text>
     [vegajet] sweep: 4/4 runs token-identical to run 0
 
-Reported: max hbm_c (with the first crossing of the 75 C soft / 80 C hard ceilings from AGENTS.md), max and mean
+Reported: max hbm_c (with the first crossing of the 75 C soft / 80 C hard ceilings in docs/RIG_POLICY.md), max and mean
 power_w, the share of samples holding sclk / mclk within --hold-frac of that file's peak, and the throttle
 count (samples whose 'throttle' cell is non-zero, plus the runs and the milliseconds they lasted). The sweep side
 gives decode tok/s per run and whether every run was token-identical to run 0.
@@ -37,7 +37,7 @@ SCHEMA = "vegajet.universal_bench.v1"
 DEFAULT_COLUMNS = ["t_ms", "sclk", "mclk", "socclk", "vddgfx_mv", "power_w", "edge_c", "junction_c", "hbm_c",
                    "busy", "throttle"]
 
-# AGENTS.md thermal stop rules: HBM (TMem) 75 C soft ceiling, 80 C hard kill.
+# docs/RIG_POLICY.md thermal stop rules: HBM (TMem) 75 C soft ceiling, 80 C hard kill.
 HBM_SOFT_C = 75.0
 HBM_HARD_C = 80.0
 
@@ -395,7 +395,7 @@ def render_markdown(card):
     lines.append("")
     limits = (card.get("series") or [{}])[0].get("limits") or {}
     if limits:
-        lines.append("Thresholds: HBM soft {} C, hard {} C (AGENTS.md); clock hold = share of samples within "
+        lines.append("Thresholds: HBM soft {} C, hard {} C (docs/RIG_POLICY.md); clock hold = share of samples within "
                      "{} of the peak.".format(limits.get("hbm_soft_c"), limits.get("hbm_hard_c"),
                                               limits.get("hold_frac")))
         lines.append("")
