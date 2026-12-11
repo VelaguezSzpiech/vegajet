@@ -167,9 +167,11 @@ static __device__ __attribute__((noinline)) void bar_glc_leaf(uint64_t bar_base,
             __atomic_store_n(&bar[16], sense, __ATOMIC_RELEASE);
         } else {
             bool done = false;
+            const uint64_t t0 = vegajet::vmar::ar_clock();
             #pragma nounroll
-            for (uint32_t spin = 0u; spin < 5000000u; ++spin) {
+            for (uint32_t spin = 0u;; ++spin) {
                 if (ld_u32_glc(&bar[16]) == sense) { done = true; break; }
+                if (vegajet::vmar::ar_clock() - t0 >= kSpinTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) break;
                 __builtin_amdgcn_s_sleep(1);
             }
             if (!done && status) atomicOr(status, 2u);
@@ -208,9 +210,11 @@ __device__ __forceinline__ bool tile_flag_wait(GPtr<const uint32_t> flag_ptr, ui
     if (threadIdx.x == 0u) {
         s_to = 0u;
         bool done = false;
+        const uint64_t t0 = vegajet::vmar::ar_clock();
         #pragma nounroll
-        for (uint32_t spin = 0u; spin < 5000000u; ++spin) {
+        for (uint32_t spin = 0u;; ++spin) {
             if (static_cast<int32_t>(ld_u32_glc(flag_ptr) - expected_tag) >= 0) { done = true; break; }
+            if (vegajet::vmar::ar_clock() - t0 >= kSpinTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) break;
             __builtin_amdgcn_s_sleep(1);
         }
         if (!done) {
@@ -234,13 +238,15 @@ __device__ __forceinline__ void tile_flag_wait_par(uint64_t bar_base, uint32_t i
                                                    uint32_t expected_tag, uint32_t* status, bool inv_l1 = false) {
     if (active) {
         GPtr<const uint32_t> fp = as_gptr<const uint32_t>(bar_base) + 64u + idx;
-        uint32_t spin = 0u;
+        const uint64_t t0 = vegajet::vmar::ar_clock();
         #pragma nounroll
-        while (spin < 5000000u && static_cast<int32_t>(ld_u32_glc(fp) - expected_tag) < 0) {
+        for (uint32_t spin = 0u; static_cast<int32_t>(ld_u32_glc(fp) - expected_tag) < 0; ++spin) {
+            if (vegajet::vmar::ar_clock() - t0 >= kSpinTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) {
+                if (status) atomicOr(status, 2u);
+                break;
+            }
             __builtin_amdgcn_s_sleep(1);
-            ++spin;
         }
-        if (spin == 5000000u && status) atomicOr(status, 2u);
     }
     __syncthreads();
     if (inv_l1) asm volatile("buffer_wbinvl1" ::: "memory");
@@ -659,15 +665,15 @@ static __device__ __forceinline__ bool ar_tile_hcpost_ss_leaf(
             constexpr uint64_t kTimeoutTicks = 200000000ULL;
             const uint64_t t0 = vegajet::vmar::ar_clock();
             uint32_t ok = 1u;
-            while (static_cast<int32_t>(ld_u32_glc(arr_p + 1u) - d.epoch) < 0) {
-                if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks) { ok = 0u; break; }
+            for (uint32_t spin = 0u; static_cast<int32_t>(ld_u32_glc(arr_p + 1u) - d.epoch) < 0; ++spin) {
+                if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) { ok = 0u; break; }
                 __builtin_amdgcn_s_sleep(1);
             }
             for (uint32_t c = 0u; c < d.n && ok; ++c) {
                 if (c == d.me) continue;
                 GPtr<const uint32_t> fp = as_gptr<const uint32_t>(d.flag) + static_cast<uint64_t>(c) * vegajet::vmar::kPeerFlagU32Stride;
-                while (static_cast<int32_t>(ld_u32_glc(fp) - d.epoch) < 0) {
-                    if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks) { ok = 0u; break; }
+                for (uint32_t spin = 0u; static_cast<int32_t>(ld_u32_glc(fp) - d.epoch) < 0; ++spin) {
+                    if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) { ok = 0u; break; }
                     __builtin_amdgcn_s_sleep(1);
                 }
             }
@@ -2171,8 +2177,8 @@ void vj_vm_head_straight(const HeadStraightDesc* __restrict__ d, uint32_t /*pos_
                 bool ok = true;
                 for (uint32_t c = 0u; c < d->tp_n && ok; ++c) {
                     const uint32_t* f = reinterpret_cast<const uint32_t*>(d->peer_flag[d->me]) + c;
-                    while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - ep) < 0) {
-                        if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks) { ok = false; break; }
+                    for (uint32_t spin = 0u; static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - ep) < 0; ++spin) {
+                        if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || vegajet::vmar::ar_spin_abort(status, spin)) { ok = false; break; }
                         vegajet::vmar::ar_pause();
                     }
                 }

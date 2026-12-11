@@ -100,6 +100,22 @@ VJ_AR_HD uint64_t ar_clock() {
     return 0ull;
 #endif
 }
+// Sticky spin abort. Once any wait of this rank has timed out (status bit 1 = 2u), every later wait of the step --
+// in this and in the launches still queued behind it -- gives up instead of spinning its own full timeout: a lost
+// peer then drains the rank in about one timeout and the host sees the status, instead of keeping the card busy at
+// idle clocks for minutes (a supervisor kills such a process with waves resident). Polled every 64 iterations, so a
+// wait that is satisfied quickly never reads it.
+VJ_AR_HD bool ar_spin_abort(const uint32_t* status, uint32_t spin) {
+#if defined(__HIP_DEVICE_COMPILE__)
+    if ((spin & 63u) != 63u || !status) return false;
+    uint32_t v;
+    asm volatile("global_load_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(status) : "memory");
+    return (v & 2u) != 0u;
+#else
+    (void)status; (void)spin;
+    return false;
+#endif
+}
 VJ_AR_HD void ar_fence_system() {
 #if defined(__HIP_DEVICE_COMPILE__)
     asm volatile("s_waitcnt vmcnt(0)" ::: "memory");

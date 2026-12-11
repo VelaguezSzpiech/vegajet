@@ -1085,8 +1085,9 @@ __device__ __attribute__((noinline)) void reduce_argmax_op(const VjVmOpDesc& op,
         const uint64_t t0 = static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime());
         for (uint32_t c = 0u; c < d.n; ++c) {
             const uint32_t* f = reinterpret_cast<const uint32_t*>(d.peer_flag[d.me]) + c;
-            while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
-                if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks) {
+            for (uint32_t spin = 0u; static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0; ++spin) {
+                if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks ||
+                    vegajet::vmar::ar_spin_abort(status, spin)) {
                     if (status) atomicOr(status, 2u);
                     return;
                 }
@@ -1123,8 +1124,9 @@ __device__ __forceinline__ bool grid_barrier(uint32_t* bar, uint32_t n_wgs, uint
             __atomic_store_n(&bar[16], sense, __ATOMIC_RELEASE);
         } else {
             const uint64_t t0 = static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime());
-            while (__atomic_load_n(&bar[16], __ATOMIC_ACQUIRE) != sense) {
-                if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks) {
+            for (uint32_t spin = 0u; __atomic_load_n(&bar[16], __ATOMIC_ACQUIRE) != sense; ++spin) {
+                if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0) >= kSpinTimeoutTicks ||
+                    vegajet::vmar::ar_spin_abort(status, spin)) {
                     timed_out = 1u;
                     if (status) atomicOr(status, kStatusBarrierTimeout);
                     break;
