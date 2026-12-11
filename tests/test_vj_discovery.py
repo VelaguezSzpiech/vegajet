@@ -94,14 +94,15 @@ class DiscoveryTests(unittest.TestCase):
             spec.write_text(json.dumps({'id':'task','objective':'Reduce latency','metric':'ms','ceiling':5,
                 'allowed_files':['core/vm_split_policy.cpp'], 'tier':3, 'layout':['first'], 'stop':['stop now'],
                 'stall_tags':['HBM_BOUND'], 'requires':['task00'], 'judge':{'model_env':'VJ_HY4_MODEL'}}))
+            self.enterContext(patch.dict(os.environ))  # Tier 3 gates export the model var; load_task reads it
+            os.environ.pop('VJ_HY4_MODEL', None)
             task = load_task(spec, ROOT)
             card = task_markdown(task, state, base / 'seed')
             self.assertIn('Measured coalescing', card)
             self.assertIn('first', card)
             self.assertIn('stop now', card)
             self.assertIn('"$VJ_HY4_MODEL"', card)
-            with patch.dict(os.environ, {}), self.assertRaises(ValueError):  # Tier 3 gates export the model var
-                os.environ.pop('VJ_HY4_MODEL', None)
+            with self.assertRaises(ValueError):
                 judge_command(task)
             self.assertTrue(2048 <= len(card.encode()) <= 4096)
             result = subprocess.run([sys.executable, str(ROOT / 'tools/vj_opt_store.py'), '--state-dir', str(state),
