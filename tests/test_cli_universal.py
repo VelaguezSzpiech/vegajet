@@ -147,7 +147,7 @@ PROFILE_JSON = """{
   "gpus": [
     {"index": 0, "id": "gpu0", "n_cu": 60, "cu": 60, "vram_bytes": 34359738368, "mem": "HBM2", "bus_bits": 4096,
      "mem_clock_mhz": 1140, "mclk_mhz": 1140, "sclk_ghz": 1.725, "bw_gbs": 839.772, "bw_hbm_gbs": 839.772,
-     "power_cap_w": 175, "eta": 0.55}
+     "power_cap_w": 200, "eta": 0.55}
   ]
 }
 """

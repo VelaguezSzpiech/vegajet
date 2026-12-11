@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// core/tp3_plan: pure TP=3 sharding of a hybrid GDN/GQA MoE and a dense GQA descriptor (31.7/34.1/34.1 shares,
+// core/tp3_plan: pure TP=3 sharding of a hybrid GDN/GQA MoE and a dense GQA descriptor (uneven 31.7/34.1/34.1 fixture shares; default 33.4/33.3/33.3,
 // balance, VRAM), power-cap rules, and the direct / ring all-reduce schedules: exact CPU simulation (bit-identical
 // ranks, canonical order for direct), chunk coverage, malformed schedules, and the cost model.
 #include "core/tp3_plan.hpp"
@@ -52,7 +52,14 @@ bool has_fail(const std::vector<Check>& cs, const std::string& name, const std::
 } // namespace
 
 int main() {
-    const Tp3Config cfg;
+    // Uneven-share arithmetic fixture (the pre-2026-12-11 split, when one card ran a slower memory clock); the default
+    // split is now even (33.4 / 33.3 / 33.3 %) and is checked separately below.
+    const Tp3Config cfg = [] {
+        Tp3Config c;
+        c.share = {0.317, 0.341, 0.341};
+        return c;
+    }();
+    VJ_CHECK(Tp3Config{}.share == (std::array<double, kGpus>{0.334, 0.333, 0.333}));
     // ---- sharding. Dense: fine-grained rows, within 1 % of the shares at the default 32-row unit.
     {
         const ops::ModelDesc m = dense_gqa();
@@ -108,8 +115,8 @@ int main() {
         VJ_CHECK(check_power(cfg).size() == 3);
         for (const auto& c : check_power(cfg)) VJ_CHECK(c.ok);
         Tp3Config c = cfg;
-        c.power_cap_w = {150, 160, 150};
-        VJ_CHECK(has_fail(check_power(c), "power.cap.gpu1", "exceeds the 150 W per-GPU ceiling for 3 GPUs"));
+        c.power_cap_w = {200, 210, 200};
+        VJ_CHECK(has_fail(check_power(c), "power.cap.gpu1", "exceeds the 200 W per-GPU ceiling for 3 GPUs"));
         c.power_cap_w = {40, 150, 150};
         VJ_CHECK(has_fail(check_power(c), "power.cap.gpu0", "below the 50 W floor"));
         c.power_cap_w = {150, 150, 150};
@@ -118,7 +125,7 @@ int main() {
         VJ_CHECK(has_fail(check_power(c), "power.psu_budget", "caps 450 W + host 120 W"));
         c.psu_budget_w = 750;
         for (const auto& x : check_power(c)) VJ_CHECK(x.ok);
-        c.power_cap_w = {150, 151, 150};
+        c.power_cap_w = {150, 201, 150};
         VJ_CHECK(has_fail(plan_tp3(dense_gqa(), c).checks, "power.cap.gpu1", "ceiling"));
     }
     // ---- all-reduce schedules: exact simulation

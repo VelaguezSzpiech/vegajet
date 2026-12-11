@@ -115,7 +115,7 @@ int run_bench(const std::string& cmd, const std::vector<std::string>& args) {
     std::vector<std::string> hsaco;
     uint32_t tp = 1, ctx = 32768;
     bool tp_set = false, ctx_set = false, chunk_set = false, suffix_set = false;
-    double max_drop_pct = 2.0, kld_max = 0.02, tmem_max_c = 65.0;
+    double max_drop_pct = 2.0, kld_max = 0.02, tmem_max_c = 75.0;  // docs/RIG_POLICY.md HBM hard stop
     double vram_gib = 32.0, reuse = 1.0;
     bool suffix_decode = false;
     bool fr_spec_cli = false;  // --fr-spec given; otherwise VEGAJET_FR_SPEC_ROWS decides

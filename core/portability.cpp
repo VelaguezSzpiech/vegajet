@@ -41,7 +41,7 @@ Verdict p2p_links(size_t n_gpus, bool kfd_matched, uint32_t links) {
 }
 
 Verdict power_cap(double cap_w, size_t n_gpus) {
-    const double ref = n_gpus >= 3 ? 150.0 : 200.0;
+    const double ref = n_gpus >= 4 ? 150.0 : 200.0;  // reference rig: 1200 W PSU, 3 x 200 W
     char d[200];
     std::snprintf(d, sizeof(d), "power1_cap=%.1f W (reference rig budget <= %.0f W per GPU at N=%zu)", cap_w, ref, n_gpus);
     if (cap_w <= ref + 0.5) return {CheckStatus::Pass, d};

@@ -31,7 +31,7 @@ constexpr uint64_t kLargeBar = 32ULL * kGiB;
 Verdict bar0(uint64_t bar0_bytes, bool under_44bit);
 // Fewer KFD P2P links than N-1 on a multi-GPU host: WARN (run N=1 workers instead of TP). Single GPU: PASS, n/a.
 Verdict p2p_links(size_t n_gpus, bool kfd_matched, uint32_t links);
-// Power cap above the reference rig's PSU budget (200 W for N<=2, 150 W for N>=3): WARN with the budget to check.
+// Power cap above the reference rig's PSU budget (1200 W PSU: 200 W for N<=3, 150 W for N>=4): WARN with the budget to check.
 Verdict power_cap(double cap_w, size_t n_gpus);
 // GPU count: 1 is a valid alpha setup (TP=1, swarm worker); WARN only to say which runners need more.
 Verdict gpu_count(size_t n_gpus);

@@ -12,7 +12,7 @@ Compact, compaction-proof snapshot of active blockers, proven facts, refuted hyp
 | **Frozen Oracle Batch (`DEC-001`)** | `models/ornith/ornith_gpu.cpp`: J1 page fault (`:4817`), golden-capture hardcodes, 4 feature hooks (`VJ-206`, `VJ-302`, `VJ-303`, `VJ-204`) | Owner approval of `oracle-staging` batched PR (`docs/NEEDS_DECISION.md`) |
 | **TP=2 Golden Recapture (`VJ-105`)** | First PASS ran at TP=3 despite TP=2 label (`bench --tp` GPU-visibility bug now fixed) | Recapture J1 at true `--tp 2 --cards 0,1` on rig |
 | **Hybrid Code-Lossless Drift** | TP=3 hybrid tg128 hit 190.83 tok/s but code-lossless was 29/129 vs claimed 129/129 | Evidence-gated investigation (CPU/micro-model check first) |
-| **Card 45 Status (`DEC-003`)** | Lower measured HBM stream / stability watchlist on one rig card | Owner decision on soft quarantine (`docs/NEEDS_DECISION.md`) |
+| **Card status (`DEC-003`)** | The former CE-prone card was replaced; all three now run at 1140 MHz with similar warm HBM bandwidth | Reassess the historical quarantine decision against the replacement card (`docs/NEEDS_DECISION.md`) |
 | **Open Policy & Contract Decisions (`DEC-002..008`)** | Fan policy, release tags, merge-to-`main` criteria, PR #9 (`VJ-207`), PR #10 (`VJ-209`), CI strictness/glibc floor & `VJ-102` hygiene | Owner quick-approve in `docs/NEEDS_DECISION.md` |
 
 ---

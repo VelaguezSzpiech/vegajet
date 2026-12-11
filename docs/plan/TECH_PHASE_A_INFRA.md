@@ -160,7 +160,7 @@ so a partial set is never mistaken for a complete one.
 `tools/golden_compare.py` gates, with the numbers documented in its docstring:
 exact parity (0 tolerance), mean KLD ≤ 0.045 nats plus top-1 agreement ≥ 0.99 on
 the full-vocabulary logits (`eval/kld.py` reads VJLG directly), no throughput
-metric down more than 2% with spill 0 B / UE 0 / DE 0 / TMem < 65 °C (reuses
+metric down more than 2% with spill 0 B / UE 0 / DE 0 / TMem < 75 °C (65 °C before 2026-12-11) (reuses
 `tools/bench_compare.py`), and identical hardware identity (CUs, memory kind,
 clocks, power cap; calibrated bandwidth may drift 3%). Blocked on the rig: a real
 capture. CPU coverage is `golden_tools_cpu` and `test_sampler_logits_dump`

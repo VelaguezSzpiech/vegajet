@@ -27,7 +27,7 @@ namespace {
 
 constexpr uint64_t k32GiB         = 32ULL * 1024ULL * 1024ULL * 1024ULL;
 constexpr uint64_t k44BitCeiling  = 0x100000000000ULL;
-constexpr double   kTmemWarnC     = 70.0;
+constexpr double   kTmemWarnC     = 75.0;  // HBM hard stop (docs/RIG_POLICY.md)
 
 std::string trim(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n");
@@ -635,7 +635,7 @@ DoctorReport run_doctor() {
             add_check("gpu." + g.bdf + ".tmem", g.tmem_c < kTmemWarnC ? CheckStatus::Pass : CheckStatus::Fail, buf);
         }
 
-        // N-aware PSU power cap sanity (200 W max for N<=2, 150 W max for N>=3)
+        // N-aware PSU power cap sanity (reference rig, 1200 W PSU: 200 W max for N<=3, 150 W for N>=4)
         if (g.power_cap_w >= 0.0) {
             // The reference rig's PSU budget; on other hosts a stock cap above it is information, not a failure.
             const auto v = portability::power_cap(g.power_cap_w, N);

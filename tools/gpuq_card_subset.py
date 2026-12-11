@@ -88,8 +88,8 @@ DEFAULT_POLICY = {
     "hard_max_sec": 1800,
     "hard_loads": 4,
     "burst_sec": 180,
-    "burst_over_w": 150,
-    "policy_cap_w": 150,
+    "burst_over_w": 200,
+    "policy_cap_w": 200,
     "campaign_max_sec": 21600,
     "campaign_loads": 16,
     "ras_watch": True,
@@ -2317,7 +2317,7 @@ def _make_fake_sysfs(root: str, n_cards: int = 3) -> list[str]:
             "w",
             encoding="utf-8",
         ) as fh:
-            fh.write("150000000\n")
+            fh.write("200000000\n")
         with open(
             os.path.join(base, "ras", "gfx_err_count"),
             "w",
@@ -2540,7 +2540,7 @@ def build_parser() -> argparse.ArgumentParser:
     ck = sub.add_parser("check", help="validate a plan before queueing (never takes the card)")
     ck.add_argument("--loads", type=int, default=1)
     ck.add_argument("--max-sec", type=int, default=DEFAULT_MAX_SEC)
-    ck.add_argument("--caps", type=int, default=150)
+    ck.add_argument("--caps", type=int, default=policy()["policy_cap_w"])
     ck.add_argument("--load-sec", type=int, default=80, help="measured WARM seconds per engine load")
     ck.add_argument("--cold-load-sec", type=int, default=0, help="measured COLD seconds per engine load")
     ck.add_argument("--margin", type=int, default=60, help="seconds of work besides the loads")

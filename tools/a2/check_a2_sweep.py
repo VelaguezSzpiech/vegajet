@@ -366,8 +366,8 @@ def check_stdout(text: str, exit_code: int, require_tg512: bool, gate: Gate) -> 
                  f"section {si + 1}: golden parity {v.get('parity')!r} != '32/32'")
         gate.req(int(v.get("ecc_ue", 0)) == 0 and int(v.get("ecc_de", 0)) == 0,
                  f"section {si + 1}: ECC deltas ue={v.get('ecc_ue')} de={v.get('ecc_de')}")
-        gate.req(float(v.get("tmem_c", 999.0)) < 65.0,
-                 f"section {si + 1}: TMem {v.get('tmem_c')} C >= 65 C")
+        gate.req(float(v.get("tmem_c", 999.0)) < 75.0,
+                 f"section {si + 1}: TMem {v.get('tmem_c')} C >= 75 C")
         data[f"section{si + 1}"] = rec
 
     if len(data.get("section1", {})) and len(data.get("section2", {})):
@@ -390,8 +390,8 @@ def check_stdout(text: str, exit_code: int, require_tg512: bool, gate: Gate) -> 
                          f"summary variant {i + 1}: lossless {v.get('lossless')!r} != '32/32'")
                 gate.req(int(v.get("ecc_ue", 0)) == 0 and int(v.get("ecc_de", 0)) == 0,
                          f"summary variant {i + 1}: ECC deltas non-zero")
-                gate.req(float(v.get("tmem_c", 999.0)) < 65.0,
-                         f"summary variant {i + 1}: TMem {v.get('tmem_c')} C >= 65 C")
+                gate.req(float(v.get("tmem_c", 999.0)) < 75.0,
+                         f"summary variant {i + 1}: TMem {v.get('tmem_c')} C >= 75 C")
             gate.req(sv[0].get("disp_per_tok") == sv[1].get("disp_per_tok"),
                      "summary disp_per_tok differs between variants")
 
@@ -509,7 +509,7 @@ def _synth_stdout(pass_case: bool, mutate: str | None) -> str:
     lines.append('{"event":"sweep_summary","variants":[%s]}' % ",".join(sv))
     lines.append("[TELEM] power1_input: worst 10 s rolling avg=100.0 W (mean=90.0 W, <=205 W) | "
                  "worst 1 s avg=110.0 W (info) | instantaneous peak=120.0 W (<270 W) | "
-                 "max_TMem=50.0 C (<65 C) | 100 samples -> PASS")
+                 "max_TMem=50.0 C (<75 C) | 100 samples -> PASS")
     return "\n".join(lines) + "\n"
 
 

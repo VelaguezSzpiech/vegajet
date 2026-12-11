@@ -106,7 +106,7 @@ bool write_file(const std::string& path, const Record& r, std::string* err, bool
 struct CompareLimits {
     double max_drop_pct = 2.0;
     double kld_max = 0.02;
-    double tmem_max_c = 65.0;
+    double tmem_max_c = 75.0;  // docs/RIG_POLICY.md HBM hard stop
 };
 struct CompareCheck {
     std::string metric, kind;  // kind: throughput | quality | telemetry | health | identity

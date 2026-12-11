@@ -14,7 +14,7 @@
 ## Verified Phase B Checkpoint (`1658cb2`, `2026-12-08`)
 
 - **Build & Tree:** `feat/universal-engine` (`e04320b` + `2026-12-08` sub-10 ms `verify_straight` optimizations), `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`.
-- **Hardware & Telemetry:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap), `0 UE / 0 CE / 0 DE` (`rasStop=null`, `ceDelta={}`), `TMem = 38–48 °C` (`< 65 °C`).
+- **Hardware & Telemetry (2026-12-11):** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P), **200 W** caps on a 1200 W PSU, HBM2 1140 MHz on all cards, warm HBM 841.9 / 840.8 / 839.7 GB/s (2.52 TB/s), `0 UE / 0 CE / 0 DE`, agent/harness HBM stop `< 75 °C` (`docs/RIG_POLICY.md`). Earlier scorecard rows were measured at 150 W, `< 65 °C`.
 - **Offline Gates:**
   - `vj_vm_verify_straight_w4.hsaco` / `vj_vm_verify_straight.hsaco` (5 kernels incl. `vj_vm_ple_verify_straight`): `max VGPR=63 / 56`, `0` SGPR spills, `0 B` spill, `max .text=24,140 / 23,796 B`, `lds_dword=0`
   - `EQ1/EQ3 GATE: PASS (13/13 kernels)`

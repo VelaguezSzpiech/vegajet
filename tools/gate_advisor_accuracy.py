@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """VegaJet gate B7: VJ-214 advisor accuracy, predicted vs measured within +-10 % (stdlib only).
 
-  gate_advisor_accuracy.py predict --cars 0.317:0.341:0.341 --models ornith-122b,qwen3-30b-a3b \\
+  gate_advisor_accuracy.py predict --cars 0.334:0.333:0.333 --models ornith-122b,qwen3-30b-a3b \\
                              [--catalog FILE] [--quality 0.9] [--out advisor.json] [--plan FILE]
   gate_advisor_accuracy.py score --predicted advisor.json --measured DIR [--tol 10] [--report FILE]
   gate_advisor_accuracy.py --self-test
@@ -56,7 +56,7 @@ def load(path):
 
 
 def cars_from_share(share):
-    """'0.317:0.341:0.341' -> ['mi50-32'] * 3 (one card per share; the share itself is checked below)."""
+    """'0.334:0.333:0.333' -> ['mi50-32'] * 3 (one card per share; the share itself is checked below)."""
     parts = [part.strip() for part in (share or "").split(":") if part.strip()]
     if not parts:
         return ["mi50-32"]
@@ -133,7 +133,7 @@ def build_case(row, card, tol):
 
 
 def self_test():
-    assert cars_from_share("0.317:0.341:0.341") == ["mi50-32"] * 3
+    assert cars_from_share("0.334:0.333:0.333") == ["mi50-32"] * 3
     assert cars_from_share("") == ["mi50-32"]
     assert measured_tok_s({"throughput": {"raw_m1_tok_s": 175.54}}) == 175.54
     assert measured_tok_s({"throughput": {}}) is None and measured_tok_s(None) is None
@@ -152,7 +152,7 @@ def self_test():
 
     # predict: the real planner, no device, a canned table for one model.
     plan_module = load_module("vegajet_plan_st", TOOLS / "vegajet_plan.py")
-    cards = cars_from_share("0.317:0.341:0.341")
+    cards = cars_from_share("0.334:0.333:0.333")
     good = predict(None, plan_module, "ornith-122b", cards, 128.0, 40.0, 32768, 0.98, 0.90)
     assert good["predicted_tok_s"] > 0 and good["quant"] and good["cars"] == 3, good
     assert good["route"].startswith("vegajet_plan")
@@ -231,7 +231,7 @@ def main(argv=None):
                    help="comma list of planner model ids, each optionally =TP (e.g. ornith-122b=2,ornith-122b=3)")
     p.add_argument("--source", action="append", metavar="ID=FILE",
                    help="predict ID at the precision of FILE (size / parameters), not the advisor's own quant pick")
-    p.add_argument("--cars", default="0.317:0.341:0.341", help="per-card share of the rig (one entry per card)")
+    p.add_argument("--cars", default="0.334:0.333:0.333", help="per-card share of the rig (one entry per card)")
     p.add_argument("--catalog", help="catalog JSON to register extra models through tools/vegajet_fit.py")
     p.add_argument("--manifest", help="detached SHA-256 manifest of the catalog")
     p.add_argument("--sha256", help="expected catalog SHA-256")

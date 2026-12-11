@@ -77,8 +77,9 @@ private:
     uint64_t samples_ = 0;
 };
 
-inline double average_limit(size_t cards) { return cards >= 3 ? 155.0 : 205.0; }
-inline double cap_limit(size_t cards) { return cards >= 3 ? 150.0 : 200.0; }
+// Reference rig (docs/RIG_POLICY.md): 1200 W PSU, 200 W per card for up to 3 cards; 150 W per card from 4 cards.
+inline double average_limit(size_t cards) { return cards >= 4 ? 155.0 : 205.0; }
+inline double cap_limit(size_t cards) { return cards >= 4 ? 150.0 : 200.0; }
 
 enum class Verdict { pass, incomplete, fail };
 inline const char* name(Verdict v) { return v == Verdict::fail ? "FAIL" : (v == Verdict::incomplete ? "INCOMPLETE" : "PASS"); }
@@ -104,7 +105,7 @@ struct Card {
     }
     Verdict verdict(size_t cards) const {
         // Known violations remain FAIL even if some other telemetry is missing.
-        if (power.avg_w() > average_limit(cards) || power.peak_w() >= 270.0 || tmem_max_c >= 65.0 ||
+        if (power.avg_w() > average_limit(cards) || power.peak_w() >= 270.0 || tmem_max_c >= 75.0 ||
             cap_max_w > cap_limit(cards) || (cap_min_w != cap_max_w && std::isfinite(cap_min_w))) return Verdict::fail;
         if (missing || power.observed_s() <= 0 || !std::isfinite(tmem_max_c) || !std::isfinite(cap_w))
             return Verdict::incomplete;
@@ -137,7 +138,7 @@ inline Summary summarize(const std::vector<Card>& cards, double extra_tmem_c = u
         s.samples += c.power.samples();
     }
     max_observed(s.tmem_max_c, extra_tmem_c);
-    if (s.tmem_max_c >= 65.0) s.verdict = Verdict::fail;
+    if (s.tmem_max_c >= 75.0) s.verdict = Verdict::fail;
     return s;
 }
 
@@ -162,7 +163,7 @@ inline std::string report(const std::vector<Card>& cards, double extra_tmem_c = 
     std::snprintf(line, sizeof(line),
         "[TELEM] power1_input: %s rolling avg=%.6f W (mean=%.6f W, <=%.0f W) | "
         "window=%.6f s window_kind=%s hold=previous | worst 1 s avg=%.6f W (info; short observed if <1 s) | "
-        "instantaneous peak=%.6f W (<270 W) | max_TMem=%.6f C (<65 C) | %llu samples -> %s\n",
+        "instantaneous peak=%.6f W (<270 W) | max_TMem=%.6f C (<75 C) | %llu samples -> %s\n",
         s.window_s >= 10.0 ? "worst 10 s" : "short observed", s.avg_w, s.mean_w, average_limit(cards.size()),
         s.window_s, s.window_kind, s.avg1s_w, s.peak_w, s.tmem_max_c,
         static_cast<unsigned long long>(s.samples), name(s.verdict));

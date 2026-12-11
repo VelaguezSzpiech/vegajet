@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure TP=3 planner: every layer split across three gfx906 GPUs (no pipeline stages), asymmetric shares
-// (default 31.7 / 34.1 / 34.1 %: the GPU behind the slower link gets less work), power-cap checks, and a P2P
+// (default 33.4 / 33.3 / 33.3 %: the warm-calibrated HBM split, docs/RIG_POLICY.md), power-cap checks, and a P2P
 // all-reduce schedule (direct all-to-all or ring) with a cost model and an exact CPU simulation.
 //
 // Sharding reuses core/sharder (HEAD): attention by query heads with GQA KV replication (sequence sharding for a
@@ -12,12 +12,12 @@
 // granularity makes attention coarse; FFN rows are fine-grained), and the quantum every row boundary is a multiple
 // of (Tp3Config::row_unit), so a split that cannot honour it is reported instead of silently truncated.
 //
-// The shares are weights: the legacy 31.7 / 34.1 / 34.1 % default, or the measured per-card bandwidth once
+// The shares are weights: the 33.4 / 33.3 / 33.3 % default (all cards ~841 GB/s), or the measured per-card bandwidth once
 // load_shares_from_profile() has run (core/tp_shares.hpp bandwidth_weights). An absent or invalid profile returns
 // false and leaves the config alone, so a plan without a profile keeps exactly the fixed split.
 //
-// Power: with three cards the per-GPU cap ceiling is 150 W (the rule release/contrib/hardware/set_power_cap.sh
-// enforces: 200 W for <= 2 GPUs, 150 W for 3+), floor 50 W, and optionally caps + host draw <= PSU budget.
+// Power: with three cards the per-GPU cap ceiling is 200 W (the rule release/contrib/hardware/set_power_cap.sh
+// enforces on the 1200 W reference PSU: 200 W for <= 3 GPUs, 150 W for 4+), floor 50 W, and optionally caps + host draw <= PSU budget.
 //
 // All-reduce of a row-parallel output (B bytes, partial sums on every GPU):
 //   Direct: phase 0 reduce-scatter (each GPU sends chunk_j of its partial to owner j; the owner sums the three
@@ -64,13 +64,12 @@ struct Link {
 };
 
 struct Tp3Config {
-    std::array<double, kGpus> share = {0.317, 0.341, 0.341};
-    std::array<double, kGpus> power_cap_w = {150.0, 150.0, 150.0};
-    // Per-GPU ceiling with three cards. The default is the conservative repo rule
-    // (release/contrib/hardware/set_power_cap.sh: 150 W for 3+ GPUs); call
-    // load_power_caps_from_profile() to adopt the rig's measured caps from hw_profile.json
-    // (175 W per card on the MI50 x3 box) instead of loosening this by hand.
-    double cap_ceiling_w = 150.0;
+    std::array<double, kGpus> share = {0.334, 0.333, 0.333};
+    std::array<double, kGpus> power_cap_w = {200.0, 200.0, 200.0};
+    // Per-GPU ceiling with three cards: the repo rule (release/contrib/hardware/set_power_cap.sh: 200 W for up to
+    // 3 GPUs on the 1200 W reference PSU); call load_power_caps_from_profile() to adopt the rig's measured caps from
+    // hw_profile.json (200 W per card on the MI50 x3 box) instead of changing this by hand.
+    double cap_ceiling_w = 200.0;
     double cap_floor_w = 50.0;
     double psu_budget_w = 0.0;      // 0: not checked
     double host_w = 0.0;            // non-GPU draw counted against the PSU budget
@@ -111,7 +110,7 @@ std::vector<Check> check_power(const Tp3Config& cfg);
 // Adopt the rig's measured per-card caps from hw_profile.json: fills power_cap_w[] from each GPU
 // (up to kGpus) and sets cap_ceiling_w to the highest measured cap. Reading a profile that is
 // absent, unreadable or missing a positive cap returns false and leaves cfg untouched, so a caller
-// falls back to the conservative 150 W default instead of silently loosening the check.
+// falls back to the 200 W repo default instead of silently loosening the check.
 // Empty path -> VEGAJET_HW_PROFILE, else hw::default_path().
 bool load_power_caps_from_profile(Tp3Config* cfg, std::string* err = nullptr, const std::string& path = {});
 
@@ -131,7 +130,7 @@ bool load_shares_from_profile(Tp3Config* cfg, std::string* err = nullptr, const 
 // host link, which is why the widest slot is preferred when there are fewer replicas than cards.
 //
 // The choice is data driven: shares come from the measured per-card bandwidth in hw_profile.json (not the fixed
-// 31.7 / 34.1 / 34.1 %), capacity from its per-card VRAM, and the AllReduce model from its link matrix (a pair
+// 33.4 / 33.3 / 33.3 %), capacity from its per-card VRAM, and the AllReduce model from its link matrix (a pair
 // without direct peer access bounces through the host, which costs twice the bytes at half the bandwidth).
 // A replica that does not fit its card is refused rather than planned into an out-of-memory start.
 enum class Mode : uint8_t { Tp = 0, Dp = 1 };
@@ -151,7 +150,7 @@ struct PlacementRequest {
     std::vector<PlacementGpu> gpus;
     std::vector<std::vector<Link>> links;  // links[src][dst]; empty = every pair bounces through the host
     double host_gbs = 10.0;             // host bounce bandwidth
-    double cap_ceiling_w = 150.0;       // conservative repo rule; placement_request_from_profile adopts the measured cap
+    double cap_ceiling_w = 200.0;       // repo rule (3 GPUs, 1200 W PSU); placement_request_from_profile adopts the measured cap
     double cap_floor_w = 50.0;
     double psu_budget_w = 0.0;          // 0: not checked
     double host_w = 0.0;

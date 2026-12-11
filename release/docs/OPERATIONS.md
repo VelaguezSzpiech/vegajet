@@ -117,8 +117,8 @@ There are two ways to use three cards.
 2. **The host passes the checks in sections 1–3:** `doctor` has no FAIL, `--live-link` was checked under load, and
    the compute GPUs have no desktop clients.
 3. **All three cards run the identical VBIOS** (`doctor` enforces VBIOS parity) and have no ECC CE delta trend.
-4. **Power caps are 150 W per GPU** (`set_power_cap.sh 150 --apply`). The PSU budget covers 3 × 150 W plus the host
-   at the rolling 155 W gate.
+4. **Power caps are 200 W per GPU** on the 1200 W reference PSU (`set_power_cap.sh 200 --apply`). The PSU budget
+   covers 3 × 200 W plus the host at the rolling 205 W gate; with 4 or more cards the ceiling is 150 W (155 W gate).
 5. **Each card passes on its own (N=1)** before you combine them:
    - parity `32/32` against the Tier-1 reference and `129/129 (first_diff = -1)` on the lossless speculative modes;
    - the thermal and ECC gates;
@@ -127,11 +127,11 @@ There are two ways to use three cards.
 ### 4.2 TP=3
 
 1. **Plan on the CPU.** Use `core/tp3_plan` (`plan_tp3()`) with the measured per-GPU bandwidth shares. The reference
-   plan is 31.7 / 34.1 / 34.1 %; the card in the narrower slot gets the smallest share.
+   plan is 33.4 / 33.3 / 33.3 % (A / B / C in KFD order); the x8-slot card has similar HBM bandwidth but slower P2P links.
    - **Balance:** at `expert_ff = 512` with the default 32-row unit, the experts split 5/6/5 and one GPU streams 37.5 %
      of expert bytes. Use `row_unit = 16` (`split_rows(..., 16)`) or whole-expert sharding; both are within 1 % of
      target. The planner reports the 32-row case as a failed balance check.
-   - **VRAM and power:** every GPU's weights + KV + workspace fit in its VRAM, and every cap is ≤ 150 W.
+   - **VRAM and power:** every GPU's weights + KV + workspace fit in its VRAM, and every cap is ≤ 200 W for up to three cards (≤ 150 W for four or more).
    - **All-reduce:** direct (2 phases, summed in a fixed order, so the result is bit-identical on every rank) is the
      planner's choice at decode sizes; it chooses ring only when the per-link bandwidth makes ring cheaper. FP16 is
      the all-reduce wire format. The INT8 wire stays opt-in.
@@ -139,7 +139,7 @@ There are two ways to use three cards.
    - parity is exact (`32/32`, `129/129`);
    - TMem, UE / DE and power stay inside the section 2 gates;
    - no kernel faults appear.
-3. **Soak** for at least 10 minutes at TP=3 under telemetry, then record the scorecard.
+3. **Qualify under telemetry** using owner-approved bounded runs; routine Tier 3 sweeps use 3 × 48-token bursts with 10 s gaps (20 s between arms). Stop at TMem ≥ 75 C or any UE / DE. See `docs/RIG_POLICY.md` before scheduling a longer soak; then record the scorecard.
 4. **Gate:** `tools/regression_gate.py <tp2-or-previous-scorecard> <tp3-scorecard>`.
 
 ### 4.3 3× swarm
@@ -182,7 +182,7 @@ Every published number comes from a recorded run, with its commit, flags and mea
 # regression: candidate vs baseline scorecard (JSON or text; VegaJet [BENCH]/[PARITY]/telemetry lines are understood)
 python3 tools/regression_gate.py baseline.json candidate.json
 #   fails on: > 2 % throughput drop on any tok/s metric (or a baseline metric missing from the candidate),
-#             KLD > 0.045, inexact parity, spill > 0, TMem >= 65 C, UE > 0 or DE > 0
+#             KLD > 0.045, inexact parity, spill > 0, TMem >= 75 C, UE > 0 or DE > 0
 
 # readiness: no "fill from final scorecard" placeholder may remain in README.md or release/docs/*.md
 python3 tools/regression_gate.py --release-check

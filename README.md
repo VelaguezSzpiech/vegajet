@@ -6,6 +6,10 @@ I had two 32 GB AMD Instinct MI50s and wanted to know how fast they could run a 
 
 ### Universal Engine Verified Baseline (`feat/universal-engine` @ `ad1fda6`)
 
+> **Rig today (2026-12-11):** 200 W per card on a 1200 W PSU, HBM2 at 1140 MHz on all three cards, warm HBM read
+> 841.9 / 840.8 / 839.7 GB/s (2.52 TB/s), agent/harness HBM stop 75 °C. The scorecard below was measured earlier at
+> 150 W caps; see `docs/RIG_POLICY.md`.
+
 Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap, `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`** (`< 65 °C`):
 
 | Model (`TP=3`, Universal Engine) | Workload / Flags | Warm Result | Parity / Notes |
@@ -295,8 +299,8 @@ VegaJet drives the GPUs without the HIP runtime's guard rails. Before you run an
 - Run `vegajet doctor`; fix every FAIL and read the WARN items.
 - Run one GPU job at a time, on the two-card configuration described above.
 - MI50 and MI60 are passively cooled server cards: provide forced airflow. VegaJet does not control fans. A
-  completed run ends with a fatal telemetry gate on power (`<= 205 W` 10 s rolling avg for `N <= 2`, `< 270 W` peak)
-  and HBM temperature (`< 65 °C`), and live serving checks temperature and ECC deltas between requests, but these do
+  completed run ends with a fatal telemetry gate on power (`<= 205 W` 10 s rolling avg for `N <= 3`, `< 270 W` peak)
+  and HBM temperature (`< 75 °C`, docs/RIG_POLICY.md), and live serving checks temperature and ECC deltas between requests, but these do
   not replace an independent hardware thermal guard.
 - Stop on any uncorrectable ECC error or kernel fault.
 
@@ -304,7 +308,7 @@ The engine never writes sysfs and contains no clock, voltage, fan, VBIOS or memo
 
 ## Projected scaling: other models and rigs
 
-**Estimates, not benchmarks or alpha support.** These roofline scenarios assume the model-specific loaders and kernels are implemented. The two-card budget is 64 GiB HBM2; the three-card scenario assumes 96 GiB HBM2, 64 GiB host DDR4 and a 150 W cap per card. Speculative rates depend on draft acceptance; offloaded rates also depend on how often experts must be fetched. No three-card rate below has been measured.
+**Estimates, not benchmarks or alpha support.** These roofline scenarios assume the model-specific loaders and kernels are implemented. The two-card budget is 64 GiB HBM2; the three-card scenario assumes 96 GiB HBM2, 64 GiB host DDR4 and a 150 W cap per card for these historical projections; the current rig uses 200 W per card (see `docs/RIG_POLICY.md`). Speculative rates depend on draft acceptance; offloaded rates also depend on how often experts must be fetched. No three-card rate below has been measured.
 
 | Model and quantization | MI50s | Raw decode (tok/s) | Speculative decode (tok/s) | Prefill, 2,048 inputs (tok/s) | Assumed placement |
 | :--- | ---: | ---: | ---: | ---: | :--- |

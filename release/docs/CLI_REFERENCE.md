@@ -170,7 +170,7 @@ unsupported metadata or invalid/unreadable score.
 | `--compare GOLDEN CANDIDATE` | CPU-only comparison of two scorecards (no model, no device): throughput drop, KLD, TMem, spill, parity, first divergence, RAS. Exit 0 pass, 1 regression. |
 | `--max-drop PCT` | `--compare`: allowed throughput drop, default 2%. |
 | `--kld-max X` | `--compare`: maximum `kld.dot8_prefill_kld`, default 0.02. |
-| `--tmem-max C` | `--compare`: maximum TMem, default 65 C. |
+| `--tmem-max C` | `--compare`: maximum TMem, default 75 C. |
 | `--ar-wire fp16\|int8` | All-reduce wire format. |
 | `--fuse-router`, `--no-fuse-router` | Fused MoE router kernel (default on). |
 | `--gdn-splitv`, `--no-gdn-splitv` | Split-V GatedDeltaNet decode (default on). |
@@ -320,7 +320,7 @@ effect: only the flag selects a backend, so a queued rig job cannot pick Vulkan 
 
 Rig-specific properties are reported as WARN, not FAIL, so other hosts get an informative report: a BAR0 smaller than
 32 GiB or above the 44-bit ceiling, fewer KFD P2P links than N-1, a single GPU, and a power cap above the reference
-PSU budget (200 W per GPU for N <= 2, 150 W for N >= 3). Device access is checked with `stat()` only (no device node
+PSU budget (200 W per GPU for N <= 3, 150 W for N >= 4). Device access is checked with `stat()` only (no device node
 is opened): a missing `/dev/kfd` or render node, or one the user cannot read and write, FAILs with the owning group and
 the `usermod` line that fixes it. ECC errors, HBM temperature and unsafe kernel flags still FAIL. `--gsf12` keeps the
 reference rig's strict rule set.

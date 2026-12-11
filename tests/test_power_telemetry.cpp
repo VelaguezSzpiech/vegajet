@@ -52,8 +52,10 @@ int main() {
     near(hot.power.avg1s_w(), 220.0);
     VJ_CHECK(constant("card0", 205.0).verdict(2) == Verdict::pass);
     VJ_CHECK(constant("card0", 205.01).verdict(2) == Verdict::fail);
-    VJ_CHECK(constant("card0", 155.0).verdict(3) == Verdict::pass);
-    VJ_CHECK(constant("card0", 155.01).verdict(3) == Verdict::fail);
+    VJ_CHECK(constant("card0", 205.0).verdict(3) == Verdict::pass);   // 3 x 200 W on the 1200 W reference PSU
+    VJ_CHECK(constant("card0", 205.01).verdict(3) == Verdict::fail);
+    VJ_CHECK(constant("card0", 155.0).verdict(4) == Verdict::pass);   // 4+ cards: 150 W caps, 155 W gate
+    VJ_CHECK(constant("card0", 155.01).verdict(4) == Verdict::fail);
 
     // Irregular intervals use elapsed time, not sample counts or a nominal 250 ms.
     PowerWindow uneven;
@@ -114,7 +116,7 @@ int main() {
     over_cap.observe(0.0, missing, missing, 225.0);
     VJ_CHECK(over_cap.verdict(2) == Verdict::fail);
     Card warm = constant("card0", 150.0);
-    warm.observe(101.0, 150.0, 65.0, 150.0);
+    warm.observe(101.0, 150.0, 75.0, 150.0);
     VJ_CHECK(warm.verdict(2) == Verdict::fail);
     hot.observe(101.0, 220.0, missing, 150.0);
     VJ_CHECK(hot.verdict(2) == Verdict::fail);

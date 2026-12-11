@@ -61,8 +61,8 @@ std::string engine_log(double raw, double pp512, double pp2048, unsigned code_ma
     s += fmt("[BENCH pp2048 M=%-2u  ] %.2f tok/s (WY_GDN=%s, 0 SOLVE_TRI, first_tok=%d)\n", 512u, pp2048, "ON", 1234);
     if (dot8_kld_line) s += "[KLD dot8 prefill] 0.00089 (held-out multi-domain prompts)\n";
     s += fmt("[TELEM] power1_input: worst 10 s rolling avg=%.1f W (<=%.0f W) | worst 1 s avg=%.1f W (info) | "
-             "instantaneous peak=%.1f W (<270 W) | max_TMem=%.1f C (<65 C) | %llu samples -> %s\n",
-             avg_w, 205.0, avg_w + 9, 241.0, tmem, 400ull, (avg_w <= 205 && tmem < 65) ? "PASS" : "FAIL");
+             "instantaneous peak=%.1f W (<270 W) | max_TMem=%.1f C (<75 C) | %llu samples -> %s\n",
+             avg_w, 205.0, avg_w + 9, 241.0, tmem, 400ull, (avg_w <= 205 && tmem < 75) ? "PASS" : "FAIL");
     s += "unrelated line 99 tok/s\n";
     return s;
 }
@@ -231,7 +231,7 @@ int main(int argc, char** argv) {
         std::ofstream(d / "cand_ok.json") << to_json(ok);
         Record bad = base_record("dot8");
         bad.prefill_path = "w4a8";
-        parse_log(engine_log(31.0, 1400.0, 1433.0, 31, 66.0, 180.0, true, false), bad);  // -6.3 % raw, parity 31/32, TMem 66
+        parse_log(engine_log(31.0, 1400.0, 1433.0, 31, 76.0, 180.0, true, false), bad);  // -6.3 % raw, parity 31/32, TMem 76
         bad.dot8_kld = 0.051;
         bad.spill_bytes_max = 16;
         bad.gpus_before = base.gpus_after;

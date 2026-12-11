@@ -191,7 +191,10 @@ int main() {
         VJ_CHECK(st(run_on(f, Mode::Gsf12Preflight), "gpu.gpu0.psu_power_cap") == Status::Fail);
         f.put("sys/devices/pcihost0/rp0/up0/dn0/gpu0/hwmon/hwmon0/power1_cap", "175000000\n");
         VJ_CHECK(st(run_on(f), "gpu.gpu0.psu_power_cap") == Status::Pass);
-        f.add_gpu(2);  // N = 3: the limit drops to 150 W
+        f.add_gpu(2);  // N = 3 on the 1200 W reference PSU: the limit stays 200 W
+        r = run_on(f);
+        VJ_CHECK(st(r, "gpu.gpu0.psu_power_cap") == Status::Pass);
+        f.put("sys/devices/pcihost0/rp0/up0/dn0/gpu0/hwmon/hwmon0/power1_cap", "210000000\n");
         r = run_on(f);
         VJ_CHECK(st(r, "gpu.gpu0.psu_power_cap") == Status::Warn && st(r, "gpu.gpu2.p2p_links") == Status::Warn);  // 1 < N-1
         r = run_on(f, Mode::Gsf12Preflight);
@@ -207,9 +210,9 @@ int main() {
             o.sleep_fn = [&](uint32_t, uint32_t i) { f.put(pin, seq[i]); };
             return run(o);
         };
-        r = sampled({"140000000", "160000000", "165000000"});  // N = 3: mean 155 W -> pass
+        r = sampled({"190000000", "210000000", "215000000"});  // N = 3: mean 205 W -> pass
         VJ_CHECK(st(r, "gpu.gpu0.power_draw") == Status::Pass && r.gpus[0].power_samples_w.size() == 3);
-        r = sampled({"150000000", "170000000", "160000000"});  // mean 160 W > 155 W
+        r = sampled({"200000000", "220000000", "210000000"});  // mean 210 W > 205 W
         VJ_CHECK(st(r, "gpu.gpu0.power_draw") == Status::Fail);
         r = sampled({"20000000", "275000000"});                // peak >= 270 W
         VJ_CHECK(st(r, "gpu.gpu0.power_draw") == Status::Fail && detail_has(r, "gpu.gpu0.power_draw", "peak 275.0"));
@@ -226,8 +229,8 @@ int main() {
         Fixture f;
         f.healthy(2);
         const std::string g0 = "sys/devices/pcihost0/rp0/up0/dn0/gpu0", g1 = "sys/devices/pcihost0/rp1/up1/dn1/gpu1";
-        for (auto [mc, want] : {std::pair<const char*, Status>{"64900", Status::Pass}, {"65000", Status::Warn},
-                                {"69900", Status::Warn}, {"70000", Status::Fail}}) {
+        for (auto [mc, want] : {std::pair<const char*, Status>{"69900", Status::Pass}, {"70000", Status::Warn},
+                                {"74900", Status::Warn}, {"75000", Status::Fail}}) {
             f.put(g0 + "/hwmon/hwmon0/temp3_input", mc);
             VJ_CHECK(st(run_on(f), "gpu.gpu0.tmem") == want);
         }

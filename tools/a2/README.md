@@ -83,7 +83,7 @@ Expected enqueue counts per variant (`AB_TG512=1`): 36 GDN layers x 2 ranks x
   stage1+stage2 pair; every other kernel/grid/block/barrier and S/C order identical
   (seq/kernarg dropped because the extra packet changes them);
 - stdout: both variants `ok`, golden parity 32/32, candidate `vs_base=129/129
-  (first_diff=-1)`, equal `disp/tok`, ECC ue/de = 0, TMem < 65 C, final telemetry
+  (first_diff=-1)`, equal `disp/tok`, ECC ue/de = 0, TMem < 75 C, final telemetry
   PASS or SKIPPED (samples absent);
 - engine exit 0; KFD drained after each arm.
 

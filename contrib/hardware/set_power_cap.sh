@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Set hwmon power1_cap on every gfx906 GPU, within the PSU-safe ceiling for the number of GPUs.
 #   ROOT=<fixture root> ./set_power_cap.sh <watts> [--apply]     (default ROOT=/, default mode: dry run)
-# Ceilings: <= 200 W per GPU with 1-2 GPUs, <= 150 W with 3 or more (shared PSU budget). Requests above the ceiling,
+# Ceilings (1200 W reference PSU): <= 200 W per GPU with 1-3 GPUs, <= 150 W with 4 or more (shared PSU budget). Requests above the ceiling,
 # below the driver's power1_cap_min, above power1_cap_max, or under 50 W are refused. Without --apply nothing is
 # written; with --apply the value is written in microwatts and read back. Writing the real /sys needs root.
 set -euo pipefail
@@ -23,7 +23,7 @@ for dev in "$ROOT"/sys/bus/pci/devices/*; do
 done
 N=${#caps[@]}
 (( N > 0 )) || { echo "no gfx906 hwmon power1_cap found" >&2; exit 1; }
-CEIL=200; (( N >= 3 )) && CEIL=150
+CEIL=200; (( N >= 4 )) && CEIL=150
 if (( W > CEIL )); then echo "refused: $W W exceeds the $CEIL W per-GPU ceiling for $N GPU(s)" >&2; exit 1; fi
 if (( W < 50 )); then echo "refused: $W W is below the 50 W floor" >&2; exit 1; fi
 UW=$(( W * 1000000 ))

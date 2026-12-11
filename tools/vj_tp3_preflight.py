@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Offline bring-up planner for a third MI50 (N = 3, 3 x 32 GB, 150 W per card). CPU only, standard library only.
+"""Offline bring-up planner for a third MI50 (N = 3, 3 x 32 GB, 200 W per card). CPU only, standard library only.
 It never opens a device node, never reads /sys and never writes outside the paths it is given.
 
 Subcommands
   profile <model-file> [<shard> ...]       Read the GGUF header(s) (metadata + tensor table, never the weights) and
                                            print a model profile (JSON): dims and exact bytes per tensor role.
   plan --profile <profile.json|model-file> TP=3 plan: exact balanced and bandwidth-asymmetric splits of the routed
-       [--shares 0.317,0.341,0.341]      experts (split-FF in row units, whole-expert EP), the expected M=1 MoE
+       [--shares 0.334,0.333,0.333]      experts (split-FF in row units, whole-expert EP), the expected M=1 MoE
        [--vram-gib 32] [--ctx 32768]     imbalance, per-GPU VRAM (resident + KV + workspace) and the headroom for
        [--reserve-gib 2.0] [--json]      promoting all layers' routed experts to VJ_Q4_DOT8 (additive: next to the
                                            source planes, as the static promotion does; replace: instead of them).
@@ -41,8 +41,8 @@ from fractions import Fraction
 GIB = 1 << 30
 ARENA_GIB = 30.5            # what Runtime::init reserves on a 32 GB card
 WORKSPACE_GIB = 1.5         # runner headroom constant (ornith_gpu.cpp DOT8 auto plan)
-CAP_W_N3 = 150.0            # per-card cap with 3+ cards (OPERATIONS.md 4.1, core/tp3_plan)
-REF_SHARES = (0.317, 0.341, 0.341)
+CAP_W_N3 = 200.0            # per-card cap with 3 cards, 1200 W PSU (docs/RIG_POLICY.md, core/tp3_plan)
+REF_SHARES = (0.334, 0.333, 0.333)
 ROW_UNIT = 32               # split-FF row unit (core/sharder kRowUnit)
 DOT8_TILE = 256
 

@@ -99,10 +99,12 @@ def run(argv):
 class Arithmetic(unittest.TestCase):
     def test_apportion(self):
         self.assertEqual(tp.apportion(32, [1, 1, 1]), [11, 11, 10])
-        self.assertEqual(tp.apportion(32, tp.REF_SHARES), [10, 11, 11])
+        self.assertEqual(tp.apportion(32, tp.REF_SHARES), [11, 11, 10])   # even 2026-12-11 split
+        self.assertEqual(tp.apportion(32, (0.317, 0.341, 0.341)), [10, 11, 11])  # uneven fixture
         self.assertEqual(tp.apportion(4, [1, 1, 1]), [2, 1, 1])
         self.assertEqual(tp.apportion(256, [1, 1, 1]), [86, 85, 85])
-        self.assertEqual(tp.apportion(256, tp.REF_SHARES), [81, 88, 87])
+        self.assertEqual(tp.apportion(256, tp.REF_SHARES), [86, 85, 85])
+        self.assertEqual(tp.apportion(256, (0.317, 0.341, 0.341)), [81, 88, 87])
         self.assertEqual(sum(tp.apportion(97, [0.2, 0.5, 0.3])), 97)
 
     def test_dot8_layout_matches_engine(self):
@@ -164,7 +166,7 @@ class ProfileAndPlan(unittest.TestCase):
         self.assertEqual(p["file_bytes"], sum(tp.tensor_bytes(ne, tt) for _, ne, tt in self.tensors))
 
     def test_plan_split_ff_and_ep(self):
-        p = tp.plan(tp.build_profile([self.path]), list(tp.REF_SHARES), 32.0, 4096, 2.0)
+        p = tp.plan(tp.build_profile([self.path]), [0.317, 0.341, 0.341], 32.0, 4096, 2.0)  # uneven fixture split
         v = p["variants"]
         self.assertEqual(v["split_ff_balanced"]["local_ff"], [512, 256, 256])  # IQ3_XXS Down: 256-column unit
         self.assertEqual(v["split_ff_balanced"]["m1_moe_vs_tp2"], 1.0)        # the 512 GPU streams what TP=2 does
@@ -283,7 +285,7 @@ class Swarm(unittest.TestCase):
         self.assertEqual(mut(lambda m: m["workers"][0].update(port=80)), ["ports_unique"])
         self.assertEqual(mut(lambda m: m["workers"][1].update(max_queue=2)), ["max_queue_1", "operations_md_forms"])
         self.assertEqual(mut(lambda m: m["router"].update(listen="0.0.0.0:8090")), ["router_loopback"])
-        self.assertEqual(mut(lambda m: m.update(power_cap_w=200)), ["power_cap"])
+        self.assertEqual(mut(lambda m: m.update(power_cap_w=210)), ["power_cap"])
         m = tp.swarm_manifest()
         m["workers"][0]["port"] = 9999  # stale commands block
         self.assertIn("commands_consistent", self.failed(self.validate(m)))

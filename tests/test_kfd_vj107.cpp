@@ -161,12 +161,12 @@ void t25_power() {
         VJ_CHECK(c.verdict(3) == Verdict::pass);
         VJ_CHECK(report({c}).find("avg=150.000000 W") != std::string::npos);
     }
-    // Keep the N-aware policy read-only: 200 W is allowed with two cards, not
-    // three. No runtime power-cap/clock writes are part of the T-25 fix.
+    // Keep the N-aware policy read-only: 200 W is allowed with up to three cards (1200 W reference PSU), not
+    // four. No runtime power-cap/clock writes are part of the T-25 fix.
     Card c;
     c.observe(0, 150, 50, 200);
     c.observe(1, 150, 50, 200);
-    VJ_CHECK(c.verdict(2) == Verdict::pass && c.verdict(3) == Verdict::fail);
+    VJ_CHECK(c.verdict(3) == Verdict::pass && c.verdict(4) == Verdict::fail);
 }
 } // namespace
 

@@ -30,7 +30,7 @@ Then iterate in ~5 seconds per kernel edit:
 ```bash
 tools/vj_dev.sh vj_ornith_moe_m1 --stage moe --m 1,5,16
 ```
-`vj_dev.sh` compiles ONLY the target `.hsaco`, enforces `vj_hsaco_gate` + `vj_isa_scan`, executes `vegajet_layer_test` against `$VEGAJET_GOLDEN_DIR` with `s_memrealtime()` timing and 6-block RAS ECC checks (`0 UE / 0 DE`, `TMem < 65 C`), and prints a 6-line status + JSON scorecard.
+`vj_dev.sh` compiles ONLY the target `.hsaco`, enforces `vj_hsaco_gate` + `vj_isa_scan`, executes `vegajet_layer_test` against `$VEGAJET_GOLDEN_DIR` with `s_memrealtime()` timing and 6-block RAS ECC checks (`0 UE / 0 DE`, `TMem < 75 C`), and prints a 6-line status + JSON scorecard.
 
 ### Tier 2 — Warm 48-Layer Hot-Reload & `--sweep` (`tools/vj_bench_warm.sh`)
 Eliminate cold 42 GiB model reloads during multi-variant sweeps and iterative kernel tuning:

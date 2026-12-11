@@ -80,8 +80,8 @@ expect 2 "usage" "$C/set_power_cap.sh" abc
 expect 2 "usage" "$C/set_power_cap.sh" 180 --force
 expect 0 "gpu1: power1_cap 150 W -> 180 W" "$C/set_power_cap.sh" 180 --apply
 [[ $(cat "$cap0") == 180000000 ]] || die "apply did not write power1_cap"; ok
-gpu 2  # three GPUs: the ceiling drops to 150 W
-expect 1 "exceeds the 150 W per-GPU ceiling for 3 GPU(s)" "$C/set_power_cap.sh" 180 --apply
+gpu 2  # three GPUs: 200 W ceiling on the 1200 W reference PSU
+expect 1 "exceeds the 200 W per-GPU ceiling for 3 GPU(s)" "$C/set_power_cap.sh" 210 --apply
 expect 0 "gpu2: power1_cap 150 W -> 140 W" "$C/set_power_cap.sh" 140 --apply
 rm -r "$FX/sys/bus/pci/devices/"gpu*
 expect 1 "no gfx906 hwmon power1_cap found" "$C/set_power_cap.sh" 140

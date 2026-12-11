@@ -127,7 +127,7 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ## DEC-002: Rig Fan Policy
 
-- **Context:** Unattended daytime PR smoke runs and nightly soaks load 3x MI50 cards (150 W caps). VegaJet's safety rules forbid unapproved hardware/sysfs control writes.
+- **Context:** Unattended daytime PR smoke runs and nightly soaks load 3x MI50 cards (150 W caps at the time; 200 W since 2026-12-05). VegaJet's safety rules forbid unapproved hardware/sysfs control writes.
 - **Recommended Default (Option A):** Keep fan control **read-only** inside VegaJet (managed by host OS / BMC / owner script). Add a software thermal guardrail in rig runners that logs edge/junction/HBM temperatures to job JSON and aborts cleanly if HBM > 85 C or junction > 95 C.
 - **Options:**
   - **Option A (Recommended):** Host-managed fans + VegaJet read-only thermal telemetry and abort guardrail.
@@ -136,13 +136,10 @@ Structured queue of currently open owner decisions. Each item includes a **Recom
 
 ---
 
-## DEC-003: Card 45 Quarantine / Status
+## DEC-003: Former x8-slot card quarantine / status
 
-- **Context (corrected 2026-12-01 from rig evidence):** the card in slot 1 (index 1) measures 746 GB/s at 1000 MHz
-  memory clock vs 841 GB/s at 1140 MHz on its siblings, and reports steady correctable HBM errors (UE/DE 0).
-  It is **not** the cause of the TP=2 garbage seen on pairs that include it: with a forced even split the same pair
-  decoded 32/32 with Hybrid 129/129 (341.9 tok/s); the failure was the uneven 15/17 attention split, fixed in the
-  sharder. Its only measured cost is bandwidth.
+- **Current context (2026-12-11):** the former CE-prone x8-slot card has been replaced. The replacement runs at 1140 MHz and measured 840.8 GB/s warm; all three cards have similar HBM bandwidth. RAS must remain 0 UE / 0 DE. See `docs/RIG_POLICY.md`; reassess this historical quarantine decision for the replacement.
+- **Historical context (2026-12-01):** the former card measured 746 GB/s at 1000 MHz versus 841 GB/s at 1140 MHz on its siblings and reported correctable HBM errors. It was not the cause of the TP=2 garbage: a forced even split decoded 32/32 with Hybrid 129/129 (341.9 tok/s); the uneven attention split was fixed in the sharder.
 - **Recommended Default (Option C):** keep it in full rotation with RAS/ECC deltas logged on every job (rig_run.py
   and gpuq already do this) and stop the run on any UE/DE.
 - **Options:**

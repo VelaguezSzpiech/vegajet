@@ -378,8 +378,8 @@ Report run(const Options& opt) {
                  "VBIOS differs across GPUs (or unreadable); only the reference 2x-BAR0 P2P setup needs matching VBIOS");
     }
 
-    const double cap_lim = N >= 3 ? L.cap_w_large : L.cap_w_small;
-    const double avg_lim = N >= 3 ? L.avg_w_large : L.avg_w_small;
+    const double cap_lim = N >= 4 ? L.cap_w_large : L.cap_w_small;  // docs/RIG_POLICY.md: 3 x 200 W on 1200 W
+    const double avg_lim = N >= 4 ? L.avg_w_large : L.avg_w_small;
     for (size_t gi = 0; gi < N; ++gi) {
         const GpuFacts& g = rep.gpus[gi];
         const std::string pre = "gpu." + g.dev + ".";

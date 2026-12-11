@@ -299,7 +299,7 @@ if include("heavy"):
         },
         {
             "id": "VJ-201",
-            "cmd": f"{bdir}/vj_pack_write {heavy_model} {rdir}/VJ-201.vjpack --tp 2 --bw 841.2,839.7",
+            "cmd": f"{bdir}/vj_pack_write {heavy_model} {rdir}/VJ-201.vjpack --tp 2 --bw 841.9,839.7",
         },
         {
             "id": "VJ-201-pack-verify",
@@ -773,7 +773,7 @@ step J8 "Gate B7: VJ-214 advisor vs measured decode tok/s (DEC-013: Ornith-122B,
 b7_models=${VJ_B7_MODELS:-ornith-122b=2,ornith-122b=3}
 b7_cards=${VJ_B6_CARDS:-0,1,2}
 mkdir -p "$RUN/gate-b7"
-python3 tools/gate_advisor_accuracy.py predict --models "$b7_models" --cars 0.317:0.341:0.341 --ctx 2048 \
+python3 tools/gate_advisor_accuracy.py predict --models "$b7_models" --cars 0.334:0.333:0.333 --ctx 2048 \
     --source "ornith-122b=$VEGAJET_MODEL_PATH" \
     --out "$RUN/gate-b7/advisor.json" > "$RUN/gate-b7/predict.txt" 2>&1 \
     || { cat "$RUN/gate-b7/predict.txt"; die "B7 prediction, see $RUN/gate-b7/predict.txt"; }

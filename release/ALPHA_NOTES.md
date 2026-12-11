@@ -1,5 +1,7 @@
 # VegaJet v0.1.3
 
+> Historical release measurements used 150 W caps; current rig policy is in `docs/RIG_POLICY.md`.
+
 v0.1.3 is a source release on `sprint/v0.2-base`, the Phase A gate (VJ-111). No binary bundle; build it from source.
 
 - **Binary version string:** `vegajet 0.1.3`; the CMake project version is `0.1.3`.

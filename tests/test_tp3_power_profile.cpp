@@ -45,13 +45,13 @@ std::string write_profile(const char* name) {
 }
 
 void test_default_ceiling_rejects_the_rig() {
-    // The conservative default exists on purpose; it is what makes 175 W hardware look invalid.
+    // The default ceiling (200 W, 3 cards on the 1200 W reference PSU) exists on purpose: caps above it look invalid.
     vegajet::tp3::Tp3Config cfg;
-    cfg.power_cap_w = {175.0, 175.0, 175.0};
+    cfg.power_cap_w = {210.0, 210.0, 210.0};
     const auto checks = vegajet::tp3::check_power(cfg);
     bool failed = false;
     for (const auto& c : checks) failed = failed || !c.ok;
-    check(failed, "the 150 W default still flags 175 W caps (fallback is conservative, not silently loosened)");
+    check(failed, "the 200 W default still flags 210 W caps (fallback is not silently loosened)");
 }
 
 void test_loader_adopts_measured_caps() {
@@ -122,7 +122,7 @@ void test_wrong_gpu_count_refuses() {
         check(!ok, one ? "a 1-GPU profile cannot describe a TP=3 config"
                        : "a 4-GPU profile cannot describe a TP=3 config",
               err);
-        check(cfg.power_cap_w[0] == 150.0 && cfg.power_cap_w[1] == 150.0 && cfg.power_cap_w[2] == 150.0,
+        check(cfg.power_cap_w[0] == 200.0 && cfg.power_cap_w[1] == 200.0 && cfg.power_cap_w[2] == 200.0,
               "a refused GPU count leaves the caps untouched");
         std::remove(path.c_str());
     }

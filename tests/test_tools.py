@@ -163,7 +163,7 @@ LOG = """\
 [BENCH pp2048 M=8   ] 410.22 tok/s (WY_GDN=on, 0 SOLVE_TRI, first_tok=42)
 [PARITY code  vs Tier-1 llama.cpp] 32/32 exact greedy tokens -> PASS
 [PROFILE M=1 GPU0 48L] gdn_qkv=1.10ms gdn_rec=0.90ms gdn_out=0.70ms gqa_qkv+o=0.60ms rtr=0.20ms moe_gu=9.00ms moe_dn=7.00ms lm=1.10ms p2p_ar96=1.50ms | sum=22.10ms
-[TELEM] power1_input: worst 10 s rolling avg=180.2 W (<=205 W) | worst 1 s avg=190.0 W (info) | instantaneous peak=240.0 W (<270 W) | max_TMem=61.0 C (<65 C) | 900 samples -> PASS
+[TELEM] power1_input: worst 10 s rolling avg=180.2 W (<=205 W) | worst 1 s avg=190.0 W (info) | instantaneous peak=240.0 W (<270 W) | max_TMem=61.0 C (<75 C) | 900 samples -> PASS
 """
 
 
@@ -193,7 +193,7 @@ class ScorecardTest(unittest.TestCase):
             "avg1s=nan W window1s=0 s peak=nan W max_TMem=nan C observed=0 s samples=0 missing=1 -> INCOMPLETE",
             "[TELEM] power1_input: short observed rolling avg=220 W (mean=220 W, <=205 W) | "
             "window=0.125 s window_kind=short_observed hold=previous | worst 1 s avg=220 W (info) | "
-            "instantaneous peak=220 W (<270 W) | max_TMem=51 C (<65 C) | 2 samples -> FAIL",
+            "instantaneous peak=220 W (<270 W) | max_TMem=51 C (<75 C) | 2 samples -> FAIL",
         ]
         parsed = sc.parse(lines)
         t = parsed["telem"]
@@ -217,7 +217,7 @@ class ScorecardTest(unittest.TestCase):
     def test_zero_power_is_observed_not_missing(self):
         r = sc.parse(["[TELEM] power1_input: short observed rolling avg=0 W (mean=0 W, <=205 W) | "
                       "window=0.25 s window_kind=short_observed hold=previous | instantaneous peak=0 W (<270 W) | "
-                      "max_TMem=40 C (<65 C) | 2 samples -> PASS"])
+                      "max_TMem=40 C (<75 C) | 2 samples -> PASS"])
         self.assertEqual(r["telem"]["rolling_avg_w"], 0)
         self.assertIn("avg 0 W", sc.format_text(r))
 

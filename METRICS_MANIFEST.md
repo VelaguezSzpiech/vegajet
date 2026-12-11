@@ -160,7 +160,7 @@ and the exact argv and duration of each step.
 
 `tools/golden_compare.py` gates: exact token parity (0 tolerance), mean KLD
 ≤ 0.045 nats and top-1 agreement ≥ 0.99 on the logits, no throughput metric down
-more than 2%, spill 0 B, UE 0 / DE 0, TMem < 65 °C.
+more than 2%, spill 0 B, UE 0 / DE 0, TMem < 75 °C (docs/RIG_POLICY.md; was 65 °C before 2026-12-11).
 
 ## 5. Auxiliary surfaces
 

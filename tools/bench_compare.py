@@ -222,7 +222,7 @@ def self_test():
     r = compare_docs(doc(), doc(spill={"private_segment_bytes_max": 256}))
     assert not r["ok"] and any(x["kind"] == "spill" and x["status"] == "fail" for x in r["checks"])
 
-    r = compare_docs(doc(), doc(telemetry={"tmem_max_c": 66.0}))
+    r = compare_docs(doc(), doc(telemetry={"tmem_max_c": 76.0}))
     assert not r["ok"] and any(x["kind"] == "tmem" and x["status"] == "fail" for x in r["checks"])
 
     r = compare_docs(doc(), doc(ras={"gpu0": {"umc": {"ue": 1, "de": 0}}}))

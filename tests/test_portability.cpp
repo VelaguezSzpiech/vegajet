@@ -62,7 +62,9 @@ int main() {
     VJ_CHECK(portability::power_cap(150.0, 2).status == CheckStatus::Pass);
     VJ_CHECK(portability::power_cap(200.0, 2).status == CheckStatus::Pass);
     VJ_CHECK(portability::power_cap(225.0, 1).status == CheckStatus::Warn);       // stock MI50 cap on a 1-GPU host
-    VJ_CHECK(portability::power_cap(178.0, 3).status == CheckStatus::Warn);       // N>=3 budget is 150 W
+    VJ_CHECK(portability::power_cap(200.0, 3).status == CheckStatus::Pass);       // 1200 W PSU: 3 x 200 W
+    VJ_CHECK(portability::power_cap(210.0, 3).status == CheckStatus::Warn);
+    VJ_CHECK(portability::power_cap(178.0, 4).status == CheckStatus::Warn);       // N>=4 budget is 150 W
     VJ_CHECK(has(portability::power_cap(225.0, 1).detail, "PSU"));
     VJ_CHECK(portability::gpu_count(1).status == CheckStatus::Warn && has(portability::gpu_count(1).detail, "N=1"));
     VJ_CHECK(portability::gpu_count(2).status == CheckStatus::Pass);

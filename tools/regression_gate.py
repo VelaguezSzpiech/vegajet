@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Release regression gate for VegaJet benchmark scorecards (stdlib only).
 
-  regression_gate.py BASELINE CANDIDATE [--max-drop 2.0] [--kld-max 0.045] [--tmem-max 65] [--json]
+  regression_gate.py BASELINE CANDIDATE [--max-drop 2.0] [--kld-max 0.045] [--tmem-max 75] [--json]
   regression_gate.py --release-check [FILE ...]      (default: README.md and release/docs/*.md)
   regression_gate.py --self-test
 

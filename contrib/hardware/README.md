@@ -9,7 +9,7 @@ and no machine-specific paths. GPUs are found by vendor `0x1002` and device ID `
 | :--- | :--- | :--- |
 | `check_boot_flags.sh` | never | Kernel ≥ 7.0. An explicit `amdgpu.vm_block_size=` / `amdgpu.vm_size=` FAILs (never set VM geometry). A missing `vm_fragment_size=9`, `amdgpu.noretry=1`, a missing `iommu=pt`, or a `ppfeaturemask` that keeps PCIe DPM (bit 2) each WARN. |
 | `gsf12_preflight.sh` | never | G-SF-12 gate before a power-play table write. Checks that no process holds `/dev/kfd`, that the guard, fan and sensor-reader daemons are stopped, and that `pp_dpm_mclk` level 0 = 350 MHz. `--post` checks that the daemons are running again afterwards. |
-| `set_power_cap.sh <W> [--apply]` | only with `--apply` | Sets `power1_cap` on every gfx906. Ceilings: ≤ 200 W/GPU for 1–2 GPUs, ≤ 150 W/GPU for 3 or more. Refuses values outside the driver's `power1_cap_min..max` and below 50 W. Dry run by default. Reads the value back after writing. |
+| `set_power_cap.sh <W> [--apply]` | only with `--apply` | Sets `power1_cap` on every gfx906. Ceilings (1200 W reference PSU): ≤ 200 W/GPU for 1–3 GPUs, ≤ 150 W/GPU for 4 or more. Refuses values outside the driver's `power1_cap_min..max` and below 50 W. Dry run by default. Reads the value back after writing. |
 
 ## Notes
 
@@ -27,6 +27,6 @@ and no machine-specific paths. GPUs are found by vendor `0x1002` and device ID `
   `GUARD_UNITS`, `FAN_UNITS` and `READER_UNITS`.
 - **Power caps are per GPU.** The N-aware ceilings come from a shared-PSU budget. The alpha GPU executor is
   two-card only; the 3+ card ceilings are for the roadmap. The engine's telemetry gate separately keeps the 10 s
-  rolling `power1_input` average ≤ 205 W (N ≤ 2) or ≤ 155 W (N ≥ 3), and the instantaneous draw < 270 W.
+  rolling `power1_input` average ≤ 205 W (N ≤ 3) or ≤ 155 W (N ≥ 4), and the instantaneous draw < 270 W.
 - **The same rules exist in C++** in the engine's `core/doctor_rules` (root-relative, fixture-tested). There they
   are combined with PCIe host-link, HBM2 TMem, 6-block RAS ECC, BAR0, VBIOS-parity and KFD-topology checks.

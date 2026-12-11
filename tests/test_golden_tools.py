@@ -41,8 +41,8 @@ HW = {
     "schema": 1,
     "arch": "gfx906",
     "gpus": [{"index": 0, "id": "gpu0", "bdf": "<masked>", "cu": 60, "mem": "HBM2", "bus_bits": 4096,
-              "vram_bytes": 34359738368, "mem_clock_mhz": 1000.0, "sclk_ghz": 1.725, "bw_gbs": 800.0,
-              "power_cap_w": 300.0}],
+              "vram_bytes": 34359738368, "mem_clock_mhz": 1140.0, "sclk_ghz": 1.725, "bw_gbs": 841.9,
+              "power_cap_w": 200.0}],
 }
 
 

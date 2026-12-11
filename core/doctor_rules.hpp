@@ -33,10 +33,10 @@ enum class Mode : uint8_t {
 };
 
 struct Limits {
-    double cap_w_small = 200.0, cap_w_large = 150.0;   // power1_cap ceiling for N <= 2 / N >= 3 GPUs
+    double cap_w_small = 200.0, cap_w_large = 150.0;   // power1_cap ceiling for N <= 3 / N >= 4 GPUs (1200 W PSU)
     double avg_w_small = 205.0, avg_w_large = 155.0;   // power1_input mean ceiling (rolling-average gate)
     double peak_w = 270.0;                             // instantaneous ceiling
-    double tmem_warn_c = 65.0, tmem_fail_c = 70.0;     // HBM2 temp3_input bands
+    double tmem_warn_c = 70.0, tmem_fail_c = 75.0;     // HBM2 temp3_input bands
     double uclk0_mhz = 350.0;                          // G-SF-12 invariant FreqTableUclk/0
     double min_link_gts = 7.9;                         // host link must be Gen3-capable
 };

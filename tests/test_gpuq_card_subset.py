@@ -30,7 +30,7 @@ def _make_fake_sysfs(root: Path, n_cards: int = 3) -> list[str]:
         _write_text(base / "vendor", "0x1002\n")
         _write_text(base / "device", "0x66a1\n")
         _write_text(base / "mem_info_vram_used", "0\n")
-        _write_text(base / "hwmon" / f"hwmon{idx}" / "power1_cap", "150000000\n")
+        _write_text(base / "hwmon" / f"hwmon{idx}" / "power1_cap", "200000000\n")
         _write_text(base / "ras" / "gfx_err_count", "ue: 0\nce: 0\nde: 0\n")
         devs.append(dev)
     (root / "class" / "kfd" / "kfd" / "proc").mkdir(parents=True, exist_ok=True)
@@ -55,6 +55,15 @@ def _wait_for_file(
 
 
 class TestGpuqCardSubset(unittest.TestCase):
+    def test_check_default_cap_and_burst_boundary(self) -> None:
+        common = ["check", "--max-sec", "300", "--load-sec", "0", "--margin", "0"]
+        default = self._run_cli(common)
+        self.assertEqual(default.returncode, 0, default.stderr + default.stdout)
+        self.assertIn("200 W", default.stdout)
+        over = self._run_cli(common + ["--caps", "201"])
+        self.assertEqual(over.returncode, 1, over.stderr + over.stdout)
+        self.assertIn("burst allowance", over.stdout)
+
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory(prefix="test-gpuq-subset-")
         self.base = Path(self._td.name)

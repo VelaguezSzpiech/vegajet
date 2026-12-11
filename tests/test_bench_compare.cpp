@@ -70,7 +70,7 @@ int main() {
         bad_kld.dot8_kld = 0.05;
         VJ_CHECK(!compare(doc(), bad_kld, limits).ok);
         Record hot = doc();
-        hot.tmem_max_c = 70.0;
+        hot.tmem_max_c = 76.0;
         VJ_CHECK(!compare(doc(), hot, limits).ok);
         Record spilled = doc();
         spilled.spill_bytes_max = 4096;

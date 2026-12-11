@@ -1,5 +1,7 @@
 # Qwen4-35B-A3B on 3× MI50: deep telemetry audit and HBM2 roofline breakdown
 
+> Historical measurements from 2026-12-04; clocks, power caps, topology and thermal policy have since changed. For the current rig see `docs/RIG_POLICY.md`.
+
 Branch `feat/qwen4exp-native`, measured from `cd03dd3` plus the instrumentation in this commit
 (`--hbm-probe`, per-stage `VJ_Q4_TIMELINE`, weight-byte accounting). Runner: `vj_qwen4exp_gpu`. Date: 2026-12-04.
 GPU indices are KFD order (gpu0, gpu1, gpu2). Every number below comes from a logged run; estimates are marked.

@@ -10,7 +10,7 @@ need privileges are recorded as skipped with the reason). Phases:
   3. live     : 20 Hz sampler: sysfs clocks/power/busy/temps + gpu_metrics v1.0 (VR temps, UMC/GFX activity, throttle
                 bits) per card; host CPU utilisation, context switches/s, interrupts/s; RAS ECC before/after.
   4. engine   : resident warm engine (bench/warm.sh); raw M=1 with SUPER_PROFILE=2 + per-WG dump, raw unprofiled,
-                Hybrid with VERIFY_PROFILE=1 + BYTES breakdown, Hybrid unprofiled. Abort on UE/DE > 0, new CE, HBM >= 65 C,
+                Hybrid with VERIFY_PROFILE=1 + BYTES breakdown, Hybrid unprofiled. Abort on UE/DE > 0, new CE, HBM >= 75 C,
                 watchdog/fault, engine exit.
   5. pmc      : rocprof only if the engine links the HSA runtime (VegaJet is KFD-direct -> skipped with reason).
   6. analysis : per-WG stage stats + AR skew (w16_telemetry), Hybrid verify fit over M, byte floors, dispatch gaps,
@@ -285,7 +285,7 @@ def safety(ecc0):
         if v.get('ce', 0) > e0.get('ce', 0):
             bad.append(f'{b} CE +{v["ce"] - e0.get("ce", 0)}')
         hbm = float(rd(((glob.glob(f'/sys/bus/pci/devices/{b}/hwmon/hwmon*') or [''])[0]) + '/temp3_input', '0') or 0) / 1e3
-        if hbm >= 65:
+        if hbm >= 75:
             bad.append(f'{b} HBM {hbm:.0f} C')
     if LATCH and os.path.exists(LATCH):
         bad.append('TRIPPED latch present')

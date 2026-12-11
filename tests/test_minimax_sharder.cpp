@@ -378,12 +378,12 @@ int main() {
         tp3::Tp3Config untouched;
         check(!tp3::load_shares_from_profile(&untouched, &err, path) && !err.empty(),
               "a profile for two cards cannot plan three", err);
-        check(untouched.share == std::array<double, 3>{0.317, 0.341, 0.341},
+        check(untouched.share == std::array<double, 3>{0.334, 0.333, 0.333},
               "a refused load leaves the default split alone");
         std::remove(path.c_str());
         check(!tp3::load_shares_from_profile(&untouched, &err, path) && !err.empty(), "a missing profile is refused",
               err);
-        check(untouched.share == std::array<double, 3>{0.317, 0.341, 0.341},
+        check(untouched.share == std::array<double, 3>{0.334, 0.333, 0.333},
               "a missing profile leaves the default split alone");
     }
 
