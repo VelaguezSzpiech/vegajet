@@ -18,6 +18,10 @@ from vj_judge import (ENV_BLOCKER, NO_SPEEDUP, PARITY_FAIL, ROOT, Reject, clean_
                       require, run_process, under)
 
 
+# Owner policy (2026-12-11): graceful HBM-temperature stop 5 C below mi50-guard's instant kill at 80 C (firmware HBM
+# limit 94 C). Override with VJ_TMEM_STOP_C; UE/DE must stay 0 regardless.
+TMEM_STOP_C = float(os.environ.get('VJ_TMEM_STOP_C', '75'))
+
 def amd_drm_devices(drm):
     # cardN-DP-M and other connector nodes may also have a device link.
     cards = [path for path in drm.iterdir() if re.fullmatch(r'card[0-9]+', path.name)]
@@ -45,7 +49,7 @@ class Health:
     def check(self):
         for idx, (mem, cap, ras) in enumerate(self.cards):
             tmem = int(mem.read_text()) / 1000
-            require(0 < tmem < 65, f'card {idx}: TMem={tmem:g} C (requires <65 C and valid telemetry)')
+            require(0 < tmem < TMEM_STOP_C, f'card {idx}: TMem={tmem:g} C (requires <{TMEM_STOP_C:g} C and valid telemetry)')
             require(int(cap.read_text()) > 0, f'card {idx}: no readable active power cap')
             for block in ras:
                 counters = dict(re.findall(r'^\s*(ue|de):\s*(\d+)\s*$', block.read_text(), re.MULTILINE))

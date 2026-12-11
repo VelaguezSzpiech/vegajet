@@ -226,6 +226,9 @@ struct RankState {
         int32_t prof_gdn_layer = -1, prof_gqa_layer = -1, prof_moe_layer = -1;
         int32_t prof_gdn_li = -1, prof_gqa_li = -1, prof_moe_li = -1;
     } xray_dims;
+    // X-Ray raw M=1 byte model: "bucket|opcode number|kernel" -> {ops, weight bytes read per token} for this rank, from
+    // the plan's tensor roles and this rank's weight records (routed-expert tensors scaled by top_k / n_experts).
+    std::map<std::string, std::pair<uint32_t, uint64_t>> xray_bytes;
     std::vector<uint8_t> verify_is_straight;  // indexed by launch li: 0=bytecode, 1=moe/head, 2=gdn, 3=gqa
     std::vector<uint32_t> verify_disp_li;     // parallel to verify_dispatches: launch index li
     std::vector<uint8_t> verify_disp_kind;    // parallel to verify_dispatches: 0=bytecode, 1=moe/head, 2=gdn, 3=gqa, 4=ple

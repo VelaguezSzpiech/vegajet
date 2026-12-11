@@ -51,6 +51,11 @@ def migrate(db):
     db.execute('''CREATE TABLE IF NOT EXISTS stage_times (
         run_id TEXT NOT NULL, stage TEXT NOT NULL, seconds REAL NOT NULL CHECK(seconds >= 0),
         PRIMARY KEY(run_id, stage))''')
+    # Measured baselines of an unchanged commit, reused instead of re-measuring it: key names the gate and its
+    # inputs (e.g. 'tier1:<op>:<args digest>'), so a different operator, shape set or toolchain never collides.
+    db.execute('''CREATE TABLE IF NOT EXISTS baselines (
+        sha TEXT NOT NULL, key TEXT NOT NULL, metric_ms REAL NOT NULL CHECK(metric_ms > 0), timestamp TEXT NOT NULL,
+        PRIMARY KEY(sha, key))''')
     db.execute('''CREATE TABLE IF NOT EXISTS loop_attempts (
         attempt_id TEXT PRIMARY KEY NOT NULL, timestamp TEXT NOT NULL, task_id TEXT NOT NULL,
         worker_id TEXT NOT NULL, parent_sha TEXT NOT NULL, outcome TEXT NOT NULL, stages_json TEXT NOT NULL)''')
@@ -188,6 +193,29 @@ def record_stages(state_dir: Path, run_id: str, stages: dict):
         migrate(db)
         db.executemany('INSERT OR REPLACE INTO stage_times VALUES (?,?,?)',
                        [(run_id, k, round(float(v), 3)) for k, v in stages.items()])
+
+
+def cached_baseline(state_dir: Path, sha: str, key: str):
+    """metric_ms measured earlier for this exact commit and gate key, or None."""
+    handle = readonly(state_dir)
+    if handle is None:
+        return None
+    with handle as db:
+        if 'baselines' not in tables(db):
+            return None
+        row = db.execute('SELECT metric_ms FROM baselines WHERE sha=? AND key=?', (sha, key)).fetchone()
+        return float(row[0]) if row else None
+
+
+def store_baseline(state_dir: Path, sha: str, key: str, metric_ms: float):
+    if not (isinstance(metric_ms, (int, float)) and math.isfinite(metric_ms) and metric_ms > 0) or len(sha) < 40:
+        raise ValueError('baseline needs a full commit sha and a positive finite metric')
+    Path(state_dir).mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(Path(state_dir) / 'vj_opt.db', timeout=30)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        migrate(db)
+        db.execute('INSERT OR REPLACE INTO baselines VALUES (?,?,?,?)',
+                   (sha, key, float(metric_ms), datetime.now(timezone.utc).isoformat(timespec='seconds')))
 
 
 def record_attempt(state_dir: Path, task_id: str, worker_id: str, parent_sha: str, outcome: str, stages: dict):

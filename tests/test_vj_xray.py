@@ -161,6 +161,80 @@ class Xray(unittest.TestCase):
                          ('08_moe_iq_fused_expert_launches', 'LAUNCH_BOUND', 31.8))
         self.assertAlmostEqual(picked['fraction'], 31.8 / 90.0, places=6)
 
+    def m1_trace(self, raw, op_scale=1.0, with_bytes=True):
+        meta, _, summary = [json.loads(line) for line in trace(self.path).read_text().splitlines()]
+        op = {'GridBar': 2.0, 'GemvQ8': 10.0, 'GemvQ4': 0.0, 'GemvSub4/IQ': 0.0, 'RouterTopK': 2.0, 'ActMul': 0.2,
+              'MoeComb': 0.3, 'ArTile': 3.0, 'Norm/HC/Q': 12.0 * op_scale, 'Other': 20.0}
+        rows = [dict(type='m1', step=i, wall_us=70000.0, pre_us=1000.0, gpu_us=68000.0, post_us=1000.0, launches=100,
+                     moe_iq_launches=40, focus=14 if i % 2 else 0, sync=False,
+                     op_ms=dict(op, Other=18.0 if i % 2 else 20.0), kinds=None) for i in range(12)]
+        # opcodes: 3 GemvQ8Dp4a, 11 RmsF32, 14 LatentAttention, 41 GemvIqPacked (vj_vm_desc.hpp enum)
+        model = [dict(type='m1_bytes', rank=r, bdf='', rows=[
+            ['GemvQ8', 3, 'vj_vm_ffn_block', 10, 6_400_000_000 + r],      # uneven shards: not replicated
+            ['Norm/HC/Q', 11, 'vj_vm_mla_block', 20, 2_000_000],          # same on every rank: replicated
+            ['Other', 14, 'vj_vm_mla_block', 2, 1_200_000_000],
+            ['outside', 41, 'vj_vm_moe_iq', 40, 400_000_000]]) for r in range(3)]
+        write_trace(raw, [meta, *(model if with_bytes else []), *rows, summary])
+
+    def test_raw_m1_roofline_reports_bytes_efficiency_limits_and_sources(self):
+        raw = self.path / 'm1.jsonl'
+        self.m1_trace(raw)
+        brief = self.path / 'brief.md'
+        report = self.analyze(raw, '--card-bw', 800, 800, 800, '--out-brief', brief)
+        roof = {e['bucket']: e for e in report['raw_m1_roofline']}
+        gemv = roof['Gemv']
+        self.assertEqual(gemv['rank_bytes'], [6_400_000_000, 6_400_000_001, 6_400_000_002])
+        self.assertAlmostEqual(gemv['roofline_ms'], 8.0, places=4)
+        self.assertEqual(gemv['hbm_eff_pct'], 80.0)
+        self.assertIn('HBM_BOUND', gemv['causes'])
+        self.assertNotIn('REPLICATED_3X', gemv['causes'])
+        self.assertIn('REPLICATED_3X', roof['Norm/HC/Q']['causes'])
+        self.assertIn('LATENCY_BOUND', roof['Norm/HC/Q']['causes'])
+        self.assertEqual(roof['Other.LatentAttention']['opcodes'], ['LatentAttention'])
+        self.assertRegex(roof['Other.LatentAttention']['target'], r'^ops/kernels/vj_universal_vm\.hip:\d+$')
+        self.assertRegex(roof['Norm/HC/Q']['target'], r'^ops/kernels/vj_universal_vm\.hip:\d+$')
+        self.assertIn('LAUNCH_BOUND', roof['outside']['causes'])
+        self.assertIn('LOW_WG_STALL', roof['GridBar']['causes'])
+        self.assertIn('BAR0_WAIT', roof['ArTile']['causes'])
+        found = {f['phase']: f for f in report['findings']}
+        self.assertEqual(found['m1.op.Gemv']['target'], gemv['target'])
+        self.assertIn('causes', found['m1.gpu_outside_program'])
+        text = brief.read_text()
+        self.assertLess(len(text.encode()), 2048)
+        self.assertIn('HBM eff %', text)
+        self.assertIn('REPLICATED_3X', text)
+        self.assertEqual(report['sanity'], [])
+
+    def test_raw_m1_rejects_corrupted_profiles_and_flags_faster_than_hbm(self):
+        raw = self.path / 'bad.jsonl'
+        self.m1_trace(raw, op_scale=10.0)  # in-program buckets exceed the step's GPU time
+        result = run('analyze', raw)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('corrupted profile', result.stderr)
+        self.m1_trace(raw)
+        report = self.analyze(raw, '--card-bw', 100, 100, 100)  # a GEMV faster than this "HBM" is impossible
+        self.assertTrue(any('faster than the roofline' in n for n in report['sanity']))
+
+    def test_raw_m1_diff_compares_buckets_and_hides_empty_phases(self):
+        before, after = self.path / 'a.jsonl', self.path / 'b.jsonl'
+        self.m1_trace(before)
+        self.m1_trace(after, op_scale=0.5)
+        ra, rb = self.path / 'a.json', self.path / 'b.json'
+        for raw, out in ((before, ra), (after, rb)):
+            result = run('analyze', raw, '--out-json', out, '--card-bw', 800, 800, 800)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        text = run('diff', ra, rb).stdout
+        self.assertIn('## Raw M=1 buckets', text)
+        self.assertIn('| Norm/HC/Q | 12.000 | 6.000 | -6.000 | -50.0 |', text)
+        self.assertNotIn('## Phase deltas', text)
+        self.assertIn('Token parity: EXACT MATCH', text)
+
+    def test_raw_m1_without_byte_model_still_ranks(self):
+        raw = self.path / 'nob.jsonl'
+        self.m1_trace(raw, with_bytes=False)
+        report = self.analyze(raw)
+        self.assertTrue(all(e['roofline_ms'] is None for e in report['raw_m1_roofline']))
+
     def test_serialized_steps_split_standalone_kernels_and_stay_out_of_the_wall(self):
         raw = trace(self.path)
         meta, _, summary = [json.loads(line) for line in raw.read_text().splitlines()]

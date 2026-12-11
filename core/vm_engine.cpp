@@ -1018,6 +1018,47 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
         const blueprint::Description& bd = ex.description();
         const blueprint::Dims& D = bd.dims;
         const uint32_t ctx = std::max<uint32_t>(opt_.ctx, 16);
+        if (std::getenv("VJ_XRAY_JSON")) {  // profiling hook only: the X-Ray byte model, never read by execution
+            static const char* kBucket[10] = {"GridBar", "GemvQ8", "GemvQ4", "GemvSub4/IQ", "RouterTopK",
+                                              "ActMul", "MoeComb", "ArTile", "Norm/HC/Q", "Other"};
+            s.xray_bytes.clear();
+            for (const auto& l : plan_.launches)
+                for (size_t i = 0; i < l.ops.size(); ++i) {
+                    if (l.ops[i] == vm::GridBarrier) continue;
+                    uint64_t bytes = 0;
+                    const std::string& role = i < l.roles.size() ? l.roles[i] : std::string();
+                    size_t a = 0;
+                    while (!role.empty() && a <= role.size()) {  // first bound alternative of "a|b|c?"
+                        size_t e = role.find('|', a);
+                        if (e == std::string::npos) e = role.size();
+                        std::string n = role.substr(a, e - a);
+                        if (!n.empty() && n.back() == '?') n.pop_back();
+                        const std::string key = (!n.empty() && n[0] == '/') ? n.substr(1)
+                                              : (l.layer < 0 ? n : "blk." + std::to_string(l.layer) + "." + n);
+                        if (const auto it = by_name.find(key); !n.empty() && it != by_name.end()) {
+                            const auto& w = s.weights[it->second];
+                            bytes = w.image_bytes ? w.image_bytes : w.bytes;
+                            if (n.find("_exps") != std::string::npos && D.n_experts > 0)
+                                bytes = bytes * std::min(D.top_k, D.n_experts) / D.n_experts;
+                            // Per-head MLA matrices are kept whole on every rank; each rank reads its head share.
+                            if ((l.ops[i] == vm::LatentAttention || l.ops[i] == vm::MlaAbsorb) && l.layer >= 0 && tp > 1 &&
+                                !plan_.replicate_mixer) {
+                                const uint32_t H = bd.q_heads.empty() ? D.n_q_heads : bd.q_heads[l.layer];
+                                const auto r = shard::split_heads_even(H, tp);
+                                if (H && t < r.size()) bytes = bytes * r[t].size() / H;
+                            }
+                            break;
+                        }
+                        a = e + 1;
+                    }
+                    const bool in_program = l.kernel != vmplan::Kernel::MoeIq;
+                    const std::string bucket = in_program ? kBucket[vm::prof_bucket_of(l.ops[i])] : "outside";
+                    auto& slot = s.xray_bytes[bucket + "|" + std::to_string(static_cast<uint32_t>(l.ops[i])) + "|" +
+                                              vmplan::kernel_name(l.kernel)];
+                    slot.first += 1;
+                    slot.second += bytes;
+                }
+        }
         const auto share = [&](uint32_t n) -> uint32_t {
             if (n == 0) return 0;
             if (plan_.replicate_mixer) return n;  // every rank runs the whole mixer
@@ -7446,6 +7487,18 @@ serve::GenerateResult VmEngine::generate(const serve::GenerateRequest& req, cons
                          t ? "," : "", t, xd.ff_local, xd.q_heads, xd.kv_heads, xd.nk, xd.nv, xd.vocab_local);
         }
         std::fprintf(xray_fp, "]}\n");
+        for (size_t t = 0; t < r.ranks.size(); ++t) {  // per-rank byte model: [bucket, opcode, kernel, ops, bytes]
+            std::fprintf(xray_fp, "{\"type\":\"m1_bytes\",\"rank\":%zu,\"bdf\":\"%s\",\"rows\":[", t,
+                         be_->rank_bdf(r.ranks[t]).c_str());
+            size_t k = 0;
+            for (const auto& [key, v] : r.st[t].xray_bytes) {
+                const size_t a = key.find('|'), b = key.find('|', a + 1);
+                std::fprintf(xray_fp, "%s[\"%s\",%s,\"%s\",%u,%llu]", k++ ? "," : "", key.substr(0, a).c_str(),
+                             key.substr(a + 1, b - a - 1).c_str(), key.substr(b + 1).c_str(), v.first,
+                             static_cast<unsigned long long>(v.second));
+            }
+            std::fprintf(xray_fp, "]}\n");
+        }
     }
     uint64_t xray_step_idx = 0;
     double t_mtp_draft_ms = 0.0, t_verify_ms = 0.0, t_mtp_sync_ms = 0.0;

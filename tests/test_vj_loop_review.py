@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """CPU-only integration tests for review and loop circuit breaker."""
 import json
+import os
 import subprocess
+import tempfile
 import sys
 import time
 import unittest
@@ -200,6 +202,30 @@ class ReviewLoop(unittest.TestCase):
         self.assertIn('requires a task judge.op', run.stderr)
         self.assert_clean()
 
+    def test_loop_slots_keep_builds_beside_the_worktree_for_shared_ccache(self):
+        import vj_loop
+        cand = Path('/x/vj-loop/candidate/src')
+        self.assertEqual(vj_loop.slot_build(cand, 'gpu'), Path('/x/vj-loop/candidate/build-gpu'))
+        base = vj_loop.slot_peer(cand, 'baseline')
+        self.assertEqual(base, Path('/x/vj-loop/baseline/src'))
+        # Same relative path from every build tree to its sources -> identical compiler command lines.
+        self.assertEqual(os.path.relpath(cand, vj_loop.slot_build(cand, 'gpu')),
+                         os.path.relpath(base, vj_loop.slot_build(base, 'gpu')))
+
+    def test_parent_baselines_are_cached_per_commit_and_gate_key(self):
+        import vj_opt_store
+        with tempfile.TemporaryDirectory() as tmp:
+            state, sha = Path(tmp), 'a' * 40
+            self.assertIsNone(vj_opt_store.cached_baseline(state, sha, 'tier1:k'))
+            vj_opt_store.store_baseline(state, sha, 'tier1:k', 0.25)
+            self.assertEqual(vj_opt_store.cached_baseline(state, sha, 'tier1:k'), 0.25)
+            self.assertIsNone(vj_opt_store.cached_baseline(state, sha, 'tier1:other'))
+            self.assertIsNone(vj_opt_store.cached_baseline(state, 'b' * 40, 'tier1:k'))
+            with self.assertRaises(ValueError):
+                vj_opt_store.store_baseline(state, 'abc', 'tier1:k', 1.0)
+            with self.assertRaises(ValueError):
+                vj_opt_store.store_baseline(state, sha, 'tier1:k', 0.0)
+
     def test_autotune_step_sweeps_inside_the_candidate_worktree(self):
         import argparse
         import vj_loop  # pyright: ignore[reportMissingImports]
@@ -211,11 +237,11 @@ class ReviewLoop(unittest.TestCase):
         with patch.object(vj_loop, 'configured') as configured, patch.object(vj_loop, 'ninja') as ninja, \
                 patch.object(vj_loop, 'tune', return_value=3) as tune:
             self.assertIsNone(vj_loop.autotune_step(args, task, self.repo, 'p', self.local, worktree, builds, target))
-        configured.assert_called_once_with(worktree, builds / 'gpu', cpu=False, configure=True)
+        configured.assert_called_once_with(worktree, worktree.parent / 'build-gpu', cpu=False, configure=True)
         self.assertIn('bench_op_gemv', ninja.call_args.args)
         sweep = tune.call_args.args[0]
         self.assertEqual((sweep.repo, sweep.isa_build, sweep.runs_dir, sweep.op, sweep.source),
-                         (worktree, builds / 'gpu', builds / 'autotune', 'gemv', 'ops/kernels/vj_x.hip'))
+                         (worktree, worktree.parent / 'build-gpu', builds / 'autotune', 'gemv', 'ops/kernels/vj_x.hip'))
         self.assertLess(sweep.max_seconds, 20)
 
 

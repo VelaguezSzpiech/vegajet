@@ -1,11 +1,10 @@
 {
   "id": "07_mlarc_latent_absorption_and_minimax_heads",
   "objective": "Cut LatentAttention's per-token barrier latency bit-identically: reduce several tokens' scores per barrier.",
-  "metric": "ms/token in LatentAttention (X-Ray ATTN_MIXER m1.op.Other.LatentAttention)",
+  "metric": "ms/token in LatentAttention (X-Ray m1.op.Other)",
   "ceiling": 6,
   "allowed_files": [
-    "ops/kernels/vj_universal_vm.hip",
-    "tests/bench_op_latent_attn.cpp"
+    "ops/kernels/vj_universal_vm.hip"
   ],
   "tier": 3,
   "stall_tags": [

@@ -409,7 +409,7 @@ def disassemble_isa_profile(hsaco_path: Path, objdump_bin: Path) -> dict[str, An
     return funcs
 
 
-def inspect_hsaco(hsaco_path: Path, gate_bin: Path, objdump_bin: Path) -> dict[str, Any]:
+def inspect_hsaco(hsaco_path: Path, gate_bin: Path, objdump_bin: Path, disassemble: bool = True) -> dict[str, Any]:
     res: dict[str, Any] = {"path": str(hsaco_path), "exists": hsaco_path.exists(), "kernels": {}, "isa": {}}
     if not hsaco_path.exists():
         return res
@@ -454,7 +454,8 @@ def inspect_hsaco(hsaco_path: Path, gate_bin: Path, objdump_bin: Path) -> dict[s
                 res['kernels'].setdefault(row['name'], {}).update(vgpr_count=row['vgpr_count'])
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-    res["isa"] = disassemble_isa_profile(hsaco_path, objdump_bin)
+    if disassemble:
+        res["isa"] = disassemble_isa_profile(hsaco_path, objdump_bin)
     return res
 
 
@@ -577,11 +578,13 @@ def _check_report(report):
 
 def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_before=None, health_after=None):
     objects = [json.loads(line) for line in raw_path.read_text().splitlines() if line.strip()]
-    if any(not isinstance(obj, dict) or obj.get('type') not in ('meta', 'step', 'm1', 'summary') for obj in objects):
+    if any(not isinstance(obj, dict) or obj.get('type') not in ('meta', 'step', 'm1', 'm1_bytes', 'summary')
+           for obj in objects):
         raise ValueError('invalid trace record')
     metas = [x for x in objects if x['type'] == 'meta']
     steps = [x for x in objects if x['type'] == 'step']
     m1 = raw_m1_summary([x for x in objects if x['type'] == 'm1'])
+    byte_model = m1_byte_model([x for x in objects if x['type'] == 'm1_bytes'])
     summaries = [x for x in objects if x['type'] == 'summary']
     if len(metas) != 1 or len(summaries) > 1 or not (steps or summaries):
         raise ValueError('trace needs one meta and either a step or a completed summary')
@@ -740,6 +743,8 @@ def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_be
     summary['host_ms'] = {key: rd(metric(key)) for key in
                           ('mtp_us', 'emb_us', 'upload_us', 'download_us', 'rollback_us', 'other_host_us')}
     summary['raw_m1'] = m1
+    if m1 and byte_model and len(byte_model) != tp:
+        raise ValueError('byte model must cover every rank')
     for key in ('tok_s',):
         if summary[key] is not None: _number(summary[key], key)
     dense = meta.get('dense_w4'); prod = hsaco_dir / ('vj_vm_verify_straight_w4.hsaco' if dense else 'vj_vm_verify_straight.hsaco')
@@ -754,6 +759,12 @@ def analyze_trace(raw_path, hsaco_dir, gate_bin, objdump_bin, card_bw, health_be
         'moe_unique_experts': {str(rank): rd(val, 2) for rank, val in u.items()},
     }
     _check_report(report)
+    if m1:
+        bw = rank_bandwidths(byte_model, card_bw, tp)
+        limits = m1_kernel_limits(hsaco_dir, objdump_bin)
+        report['raw_m1_roofline'] = m1_roofline(m1, byte_model, bw, limits, tp)
+        report['raw_m1_kernels'] = limits
+        report['sanity'] = m1_sanity(m1, report['raw_m1_roofline'])
     report['findings'] = ranked_findings(report)
     return report
 
@@ -834,6 +845,13 @@ def raw_m1_summary(records):
             raise ValueError('invalid kinds')
         if type(x.get('focus', 0)) is not int or x.get('focus', 0) < 0:
             raise ValueError('invalid focus opcode')
+        if x.get('op_ms'):
+            vals = [_number(v, 'op bucket') for v in x['op_ms'].values()]
+            if any(v < 0 for v in vals):
+                raise ValueError('negative op bucket time')
+            if sum(vals) > x['gpu_us'] / 1000 + 0.5:
+                raise ValueError(f"step {x.get('step')}: in-program buckets {sum(vals):.3f} ms exceed GPU "
+                                 f"{x['gpu_us'] / 1000:.3f} ms (corrupted profile)")
     warm = records[1:] if len(records) >= 4 else records
     timed = [x for x in warm if not x.get('sync')]
     if not timed:
@@ -864,9 +882,206 @@ def raw_m1_summary(records):
     return out
 
 
-def raw_m1_findings(m1, add):
+
+# ---- raw M=1 roofline: per-bucket bytes (engine m1_bytes records), calibrated HBM bandwidth per card, kernel limits,
+# root-cause tags and device-source pointers. Everything is derived from trace metadata and the repository, never
+# from model names.
+VM_SOURCE = 'ops/kernels/vj_universal_vm.hip'
+GATE_MANIFEST = 'ops/kernels/hsaco_gates.txt'
+GATE_CLASS_VGPR = {'stream': 48, 'tiled': 64}
+HW_PROFILE = Path(os.environ.get('VEGAJET_HW_PROFILE') or Path.home() / '.config/vegajet/hw_profile.json')
+GEMV_BUCKETS = ('GemvQ8', 'GemvQ4', 'GemvSub4/IQ')
+
+
+def m1_byte_model(records):
+    """{rank: {'bdf': str, 'rows': [(bucket, opcode, kernel, ops, bytes)]}} from the engine's m1_bytes records."""
+    model = {}
+    for rec in records:
+        rank, rows = rec.get('rank'), rec.get('rows')
+        if type(rank) is not int or rank < 0 or rank in model or not isinstance(rows, list):
+            raise ValueError('invalid or duplicate m1_bytes rank')
+        clean = []
+        for row in rows:
+            if (not isinstance(row, list) or len(row) != 5 or not isinstance(row[0], str) or type(row[1]) is not int
+                    or not isinstance(row[2], str) or type(row[3]) is not int or type(row[4]) is not int
+                    or row[3] < 0 or row[4] < 0):
+                raise ValueError('invalid m1_bytes row')
+            clean.append(tuple(row))
+        model[rank] = {'bdf': rec.get('bdf') if isinstance(rec.get('bdf'), str) else '', 'rows': clean}
+    return model
+
+
+def rank_bandwidths(model, card_bw, tp):
+    """Per-rank calibrated HBM GB/s: --card-bw wins, else hw_profile.json matched by the rank's BDF / unique_id."""
+    if card_bw:
+        return [float(x) for x in card_bw]
+    try:
+        gpus = json.loads(HW_PROFILE.read_text()).get('gpus', [])
+    except (OSError, ValueError):
+        return [None] * tp
+    out = []
+    for rank in range(tp):
+        bdf = (model.get(rank) or {}).get('bdf', '')
+        uid = ''
+        try:
+            uid = (Path('/sys/bus/pci/devices') / bdf / 'unique_id').read_text().strip().lower() if bdf else ''
+        except OSError:
+            pass
+        bw = None
+        for g in gpus:
+            if (uid and g.get('unique_id') == uid) or (bdf and g.get('bdf') == bdf):
+                for key in ('bw_hbm_gbs', 'bw_gbs'):
+                    v = g.get(key)
+                    if isinstance(v, (int, float)) and 0 < v <= 1600:
+                        bw = float(v)
+                        break
+                break
+        out.append(bw)
+    return out
+
+
+@lru_cache(maxsize=1)
+def opcode_functions():
+    """Opcode name -> device function, parsed from the VM dispatch chains ('op.opcode==A||...)func(')."""
+    text = (REPO_ROOT / VM_SOURCE).read_text(errors='replace')
+    out = {}
+    for m in re.finditer(r'if\s*\(((?:op\.opcode==\w+(?:\|\|)?)+)\)\s*\{?\s*(?:const\s+auto&\s*\w+=[^;]*;)?'
+                         r'(?:const\s+bool\s+\w+=)?\s*([a-z_][a-z0-9_]*)\s*[<(]', text):
+        for name in re.findall(r'op\.opcode==(\w+)', m.group(1)):
+            out.setdefault(name, m.group(2))
+    return out
+
+
+def gate_classes():
+    out = {}
+    try:
+        for line in (REPO_ROOT / GATE_MANIFEST).read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and not line.startswith('#'):
+                out[parts[0]] = (parts[1], int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None)
+    except OSError:
+        pass
+    return out
+
+
+def m1_kernel_limits(hsaco_dir, objdump_bin):
+    """Static limits of the kernels raw M=1 decode runs: .text bytes, L1I headroom, VGPRs vs the gate class."""
+    classes = gate_classes()
+    out = {}
+    for name in ('vj_universal_vm.hsaco', 'vj_vm_moe_iq.hsaco'):
+        path = Path(hsaco_dir) / name
+        if not path.is_file():
+            continue
+        info = inspect_hsaco(path, Path('/nonexistent'), Path(objdump_bin), disassemble=False)
+        for kname, k in info.get('kernels', {}).items():
+            cls, waiver = classes.get(kname, ('tiled', None))
+            limit = waiver or GATE_CLASS_VGPR.get(cls, 64)
+            out[kname] = {'hsaco': name, 'text_bytes': k.get('text_bytes'), 'l1i_headroom_bytes': k.get('l1i_headroom_bytes'),
+                          'vgpr_count': k.get('vgpr_count'), 'vgpr_limit': limit, 'gate_class': cls}
+    return out
+
+
+def _kernels_for(kernel, limits):
+    """Plan kernel name (vmplan::kernel_name) -> hsaco symbols (a family stem matches its instantiations)."""
+    return sorted(k for k in limits if k == kernel or k.startswith(kernel + '_'))
+
+
+def m1_roofline(m1, model, bw, limits, tp):
+    """One entry per measured raw M=1 bucket: measured ms, bytes per rank, roofline ms, HBM efficiency, kernels,
+    static limits, root-cause tags and the device-source pointer."""
+    names = opcode_names()
+    funcs = opcode_functions()
+
+    def rows_for(match):
+        per_rank = {r: [row for row in (model.get(r) or {}).get('rows', []) if match(row)] for r in range(tp)}
+        return per_rank
+
+    buckets = []
+    op = dict(m1.get('op_ms') or {})
+    gemv = sum(op.pop(k, 0) for k in GEMV_BUCKETS)
+    if gemv:
+        buckets.append(('Gemv', gemv, lambda row: row[0] in GEMV_BUCKETS))
+    other = op.pop('Other', 0)
+    for name, ms in op.items():
+        buckets.append((name, ms, lambda row, n=name: row[0] == n))
+    split = m1.get('other_ops_ms') or {}
+    for name, ms in split.items():
+        buckets.append((f'Other.{name}', ms, lambda row, n=name: row[0] == 'Other' and names.get(row[1]) == n))
+    rest = round(other - sum(split.values()), 3)
+    if rest > 0.05:
+        buckets.append(('Other.unsplit', rest, lambda row: False))
+    if m1.get('outside_program_ms') is not None:
+        buckets.append(('outside', m1['outside_program_ms'], lambda row: row[0] == 'outside'))
+    out = []
+    for name, ms, match in buckets:
+        if not ms or ms <= 0:
+            continue
+        per_rank = rows_for(match)
+        rank_bytes = [sum(row[4] for row in per_rank[r]) for r in range(tp)]
+        ops = sum(row[3] for row in per_rank.get(0, []))
+        roof = [b / (bw[r] * 1e6) if bw[r] and b else 0.0 for r, b in enumerate(rank_bytes)] if model else []
+        roofline_ms = round(max(roof), 4) if roof else None
+        eff = round(100.0 * roofline_ms / ms, 1) if roofline_ms else None
+        kernels = sorted({k for r in per_rank for row in per_rank[r] for k in _kernels_for(row[2], limits)})
+        opcodes = sorted({names.get(row[1], f'op{row[1]}') for r in per_rank for row in per_rank[r]},
+                         key=lambda n: -sum(row[4] for row in per_rank.get(0, []) if names.get(row[1]) == n))
+        if name.startswith('Other.') and not opcodes:
+            opcodes = [name.split('.', 1)[1]]
+        if name == 'GridBar':
+            opcodes = ['GridBarrier']
+        fn = next((funcs[o] for o in opcodes if o in funcs), None)
+        if name == 'GridBar':
+            fn = 'barrier_op'
+        if name == 'outside':
+            target = _target('ops/kernels/vj_vm_moe_iq.hip:vj_vm_moe_iq') or 'ops/kernels/vj_vm_moe_iq.hip'
+        else:
+            target = _target(f'{VM_SOURCE}:{fn}') if fn else None
+        causes = []
+        if name == 'outside':
+            causes.append('LAUNCH_BOUND')
+        if name == 'GridBar':
+            causes.append('LOW_WG_STALL')
+        if name == 'ArTile':
+            causes.append('BAR0_WAIT')
+        if tp > 1 and rank_bytes[0] > 0 and len(set(rank_bytes)) == 1 and name != 'outside':
+            causes.append(f'REPLICATED_{tp}X')
+        if eff is not None and eff >= 70:
+            causes.append('HBM_BOUND')
+        elif eff is not None and rank_bytes and max(rank_bytes) > 0 and eff < 25 and name not in ('GridBar', 'ArTile'):
+            causes.append('LATENCY_BOUND')
+        lim = [limits[k] for k in kernels if k in limits]
+        if any(x['l1i_headroom_bytes'] is not None and x['l1i_headroom_bytes'] < 1024 for x in lim):
+            causes.append('L1I_BOXED')
+        if any(x['vgpr_count'] and x['vgpr_limit'] and x['vgpr_count'] >= x['vgpr_limit'] - 4 for x in lim):
+            causes.append('VGPR_CAPPED')
+        worst = min(lim, key=lambda x: x['l1i_headroom_bytes'] if x['l1i_headroom_bytes'] is not None else 1 << 30) \
+            if lim else None
+        out.append({'bucket': name, 'ms': round(ms, 3), 'rank_bytes': rank_bytes, 'ops_per_token': ops,
+                    'roofline_ms': roofline_ms, 'hbm_eff_pct': eff, 'opcodes': opcodes, 'kernels': kernels,
+                    'tightest_kernel': ({'name': next(k for k in kernels if limits[k] is worst), **worst}
+                                        if worst else None),
+                    'causes': causes, 'target': target})
+    return sorted(out, key=lambda e: -e['ms'])
+
+
+def m1_sanity(m1, roofline):
+    """Trace sanity: impossible timings raise in raw_m1_summary; suspicious ones are reported here."""
+    notes = []
+    if m1.get('in_program_ms') is not None and m1['in_program_ms'] > m1['gpu_ms'] + 0.2:
+        raise ValueError('in-program bucket time exceeds GPU time')
+    for e in roofline:
+        if e['hbm_eff_pct'] is not None and e['hbm_eff_pct'] > 110:
+            notes.append(f"{e['bucket']}: {e['hbm_eff_pct']}% of calibrated HBM (faster than the roofline: timing or "
+                         'byte model is wrong)')
+    if m1.get('steps_warm', 0) < 8:
+        notes.append(f"only {m1.get('steps_warm', 0)} warm steps (use >= 32 tokens for stable medians)")
+    return notes
+
+
+def raw_m1_findings(m1, add, roof=None):
     if not m1:
         return
+    roof = roof or {}
     src = 'core/vm_engine.cpp:step'
     add('HOST_BOUND', 'm1.host_pre_submit', m1['pre_ms'], 'host work before submit (engram, descriptors, embedding uploads)', src)
     add('HOST_BOUND', 'm1.host_post', m1['post_ms'], 'IO readback, sampling and per-token host work', src)
@@ -884,19 +1099,21 @@ def raw_m1_findings(m1, add):
                 'GPU wait outside VM buckets not attributed to standalone kernels (queue gaps, launch latency)', src)
         else:  # everything the VM program does not time: standalone kernels + inter-launch gaps
             add('LAUNCH_BOUND', 'm1.gpu_outside_program', outside,
-                f"{m1['moe_iq_launches']} standalone MoeIq + gaps between {m1['launches']} launches/token", src)
+                f"{m1['moe_iq_launches']} standalone MoeIq + gaps between {m1['launches']} launches/token", src,
+                extra=roof.get('outside'))
     if m1['op_ms']:
         op = dict(m1['op_ms'])
-        op['Gemv'] = sum(op.pop(k, 0) for k in ('GemvQ8', 'GemvQ4', 'GemvSub4/IQ'))
+        op['Gemv'] = sum(op.pop(k, 0) for k in GEMV_BUCKETS)
         other = op.pop('Other', 0)
         for name, value in op.items():
             tag, detail = M1_BUCKET_TAGS.get(name, (None, 'in-program bucket'))
             if value > 0:
-                add(tag or 'UNTAGGED', f'm1.op.{name}', round(value, 3), detail, src)
+                add(tag or 'UNTAGGED', f'm1.op.{name}', round(value, 3), detail, src, extra=roof.get(name))
         split = m1.get('other_ops_ms') or {}
         for name, value in split.items():
             if value > 0:
-                add(OPCODE_TAGS.get(name, 'UNTAGGED'), f'm1.op.Other.{name}', value, 'Other opcode timed alone', src)
+                add(OPCODE_TAGS.get(name, 'UNTAGGED'), f'm1.op.Other.{name}', value, 'Other opcode timed alone', src,
+                    extra=roof.get(f'Other.{name}'))
         rest = round(other - sum(split.values()), 3)
         if rest > 0.05:
             add('UNTAGGED', 'm1.op.Other.unsplit', rest, 'Other time not attributed to a focus opcode', src)
@@ -906,11 +1123,16 @@ def ranked_findings(report):
     prod = report['hsaco']['production']
     evidence = []
 
-    def add(tag, phase, ms, detail, source, rank=None):
-        evidence.append(dict(tag=tag, phase=phase, evidence_ms=ms, detail=detail,
-                             target=_target(source), rank=rank))
+    def add(tag, phase, ms, detail, source, rank=None, extra=None):
+        row = dict(tag=tag, phase=phase, evidence_ms=ms, detail=detail, target=_target(source), rank=rank)
+        if extra:
+            row.update(causes=extra['causes'], hbm_eff_pct=extra['hbm_eff_pct'], roofline_ms=extra['roofline_ms'],
+                       rank_bytes=extra['rank_bytes'], kernels=extra['kernels'])
+            row['target'] = extra['target'] or row['target']
+        evidence.append(row)
 
-    raw_m1_findings(report['summary'].get('raw_m1'), add)
+    roof = {e['bucket']: e for e in report.get('raw_m1_roofline') or []}
+    raw_m1_findings(report['summary'].get('raw_m1'), add, roof)
 
     kernel_times = {}
     for p in report['phases']:
@@ -956,8 +1178,9 @@ def render_brief(report, deep=False):
                      f"{m1['launches']} launches/token, {m1['moe_iq_launches']} MoeIq.")
     elif not s['steps_warm']:
         lines.append('No phase samples: the engine emits step/subphase records only for speculative verify.')
-    kernels = [(v['l1i_headroom_bytes'], k, v['text_bytes']) for k, v in prod.get('kernels', {}).items()
-               if 'l1i_headroom_bytes' in v and 'text_bytes' in v]
+    ksrc = report.get('raw_m1_kernels') or prod.get('kernels', {})
+    kernels = [(v['l1i_headroom_bytes'], k, v['text_bytes']) for k, v in ksrc.items()
+               if v.get('l1i_headroom_bytes') is not None and v.get('text_bytes') is not None]
     if kernels:
         left, name, size = min(kernels)
         lines.append(f'.text worst: {name[:80]} {size} B; headroom {left} B to {L1I_LIMIT_BYTES} B.')
@@ -965,9 +1188,27 @@ def render_brief(report, deep=False):
         lines.append(f'.text headroom to {L1I_LIMIT_BYTES} B: N/A.')
     lines.append('## Ranked evidence')
     findings = report['findings'] if deep else report['findings'][:6]
+    if report.get('sanity'):
+        lines.append('Sanity: ' + '; '.join(report['sanity'])[:300])
+    if report.get('raw_m1_roofline'):
+        lines.append('Format: TAG bucket ms | max-rank MB | HBM eff % (roofline ms) | tightest kernel .text/left VGPR/limit '
+                     '| causes | source')
     for row in findings:
         rank = f" rank {row['rank']}" if row['rank'] is not None else ''
-        line = f"- {row['tag']} {row['phase']}{rank}: {fmt(row['evidence_ms'])} ms; {row['detail']}; target {fmt(row['target'])}"
+        if 'causes' in row:
+            e = (report.get('raw_m1_roofline') and next((x for x in report['raw_m1_roofline']
+                                                         if f"m1.op.{x['bucket']}" == row['phase']
+                                                         or (x['bucket'] == 'outside' and row['phase'] ==
+                                                             'm1.gpu_outside_program')), None)) or {}
+            tk = e.get('tightest_kernel') or {}
+            kern = (f"{tk['name']} {tk['text_bytes']}B/{tk['l1i_headroom_bytes']}B {tk['vgpr_count']}/{tk['vgpr_limit']}"
+                    if tk else 'N/A')
+            mb = max(row['rank_bytes']) / 1e6 if row.get('rank_bytes') else None
+            line = (f"- {row['tag']} {row['phase'].removeprefix('m1.op.')}: {fmt(row['evidence_ms'])} ms | "
+                    f"{'N/A' if mb is None else f'{mb:.2f}'} MB | {fmt(row['hbm_eff_pct'])}% ({fmt(row['roofline_ms'])}) | "
+                    f"{kern} | {' '.join(row['causes']) or '-'} | {fmt(row['target'])}")
+        else:
+            line = f"- {row['tag']} {row['phase']}{rank}: {fmt(row['evidence_ms'])} ms; {row['detail']}; target {fmt(row['target'])}"
         if not deep and len(('\n'.join([*lines, line]) + '\n').encode()) >= 2048:
             break
         lines.append(line)
@@ -1053,19 +1294,52 @@ def cmd_diff(args):
     validate_tokens(tb, b['summary'].get('completion_tokens'))
     parity = None if not ta or not tb else ta == tb
     lines.append('- Token parity: ' + ('N/A' if parity is None else ('EXACT MATCH' if parity else 'DRIFT')))
+    ma, mb = a['summary'].get('raw_m1'), b['summary'].get('raw_m1')
+    fmt = lambda x: 'N/A' if x is None else f'{x:.3f}'
+    if ma and mb:
+        lines.append('## Raw M=1 step')
+        for k in ('wall_ms', 'pre_ms', 'gpu_ms', 'in_program_ms', 'outside_program_ms', 'post_ms', 'launches'):
+            x, y = ma.get(k), mb.get(k)
+            d = f' ({y - x:+.3f})' if isinstance(x, (int, float)) and isinstance(y, (int, float)) else ''
+            lines.append(f'- {k}: {x} → {y}{d}')
+        ra = {e['bucket']: e for e in a.get('raw_m1_roofline') or []}
+        rb = {e['bucket']: e for e in b.get('raw_m1_roofline') or []}
+        if not ra and not rb:  # older reports: buckets straight from the step medians
+            for side, m, dst in ((0, ma, ra), (1, mb, rb)):
+                for k, v in (m.get('op_ms') or {}).items():
+                    dst[k] = {'ms': v}
+                for k, v in (m.get('other_ops_ms') or {}).items():
+                    dst[f'Other.{k}'] = {'ms': v}
+                if m.get('outside_program_ms') is not None:
+                    dst['outside'] = {'ms': m['outside_program_ms']}
+        rows = []
+        for name in set(ra) | set(rb):
+            x, y = ra.get(name, {}).get('ms'), rb.get(name, {}).get('ms')
+            d = y - x if x is not None and y is not None else None
+            if (x or 0) < 0.05 and (y or 0) < 0.05:
+                continue
+            rows.append((name, x, y, d, ra.get(name, {}).get('hbm_eff_pct'), rb.get(name, {}).get('hbm_eff_pct')))
+        lines += ['## Raw M=1 buckets (sorted by |Δ|)', '| Bucket | Before ms | After ms | Δ ms | Δ % | Eff % before | Eff % after |',
+                  '|---|---:|---:|---:|---:|---:|---:|']
+        for name, x, y, d, ex, ey in sorted(rows, key=lambda r: (r[3] is None, -abs(r[3] or 0))):
+            pct = f'{100 * d / x:+.1f}' if d is not None and x else 'N/A'
+            lines.append(f'| {name} | {fmt(x)} | {fmt(y)} | {fmt(d)} | {pct} | '
+                         f"{'N/A' if ex is None else ex} | {'N/A' if ey is None else ey} |")
     pa = {x['phase']: x for x in a['phases']}
     pb = {x['phase']: x for x in b['phases']}
     rows = []
     for name in sorted(set(pa) | set(pb)):
         left, right = pa.get(name, {}), pb.get(name, {})
         x, y = left.get('step_ms'), right.get('step_ms')
+        if x is None and y is None:
+            continue  # no samples on either side (raw M=1 has no verify phases)
         delta = y - x if x is not None and y is not None else None
         rows.append((name, x, y, delta, left.get('achieved_gbps'), right.get('achieved_gbps')))
-    lines += ['## Phase deltas', '| Phase | Before ms | After ms | Δ ms | Before GB/s | After GB/s |',
-              '|---|---:|---:|---:|---:|---:|']
-    fmt = lambda x: 'N/A' if x is None else f'{x:.3f}'
-    for name, x, y, delta, gx, gy in sorted(rows, key=lambda row: (row[3] is None, -abs(row[3] or 0))):
-        lines.append(' | '.join(['| ' + name, *map(fmt, (x, y, delta, gx, gy)), '|']))
+    if rows:
+        lines += ['## Phase deltas', '| Phase | Before ms | After ms | Δ ms | Before GB/s | After GB/s |',
+                  '|---|---:|---:|---:|---:|---:|']
+        for name, x, y, delta, gx, gy in sorted(rows, key=lambda row: (row[3] is None, -abs(row[3] or 0))):
+            lines.append(' | '.join(['| ' + name, *map(fmt, (x, y, delta, gx, gy)), '|']))
     text = '\n'.join(lines) + '\n'
     if args.out:
         Path(args.out).write_text(text)

@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import fcntl
+import hashlib
+import json
 import math
 import os
 import re
@@ -28,7 +30,7 @@ from pathlib import Path
 from vj_autotune import parse_knob, tune
 from vj_judge import (BUILD_ISA_FAIL, ENV_BLOCKER, GPU_OPERATORS, NO_SPEEDUP, PARITY_FAIL, PASS, Reject, clean_env,
                       configured, jobs_default, ninja)
-from vj_opt_store import STATUSES, completed, plateau, record, record_attempt
+from vj_opt_store import STATUSES, cached_baseline, completed, plateau, record, record_attempt, store_baseline
 from vj_orchestrate import read_xray, select_next
 from vj_pack_task import ROOT, check_file, judge_command, load_task, task_markdown
 
@@ -134,12 +136,24 @@ def run_worker(command, worktree, task, worker_id, deadline=None):
 RUN_ID = re.compile(r'\btier=\d run_id=([0-9a-f]{32})\b')
 
 
+def slot_build(worktree, kind):
+    """Build tree of a loop slot. Every slot is <slot>/src (the git worktree) next to <slot>/build-<kind>, so every
+    compiler command line sees the same ../src/... paths: with CCACHE_BASEDIR the shared ccache hits across the
+    candidate, the baseline and every later run (a fresh slot measured 98.5% hits) and nothing lands in the worktree,
+    which the cleanliness checks scan."""
+    return worktree.parent / f'build-{kind}'
+
+
+def slot_peer(worktree, name):
+    return worktree.parent.with_name(name) / 'src'
+
+
 def fast_judge(args, task, root, state, worktree, builds, parent, *flags):
     """One fast-stage judge call, ledgered as TASK:fast so it cannot mask or reset the task's plateau."""
     cmd = [sys.executable, str(ROOT / 'tools/vj_judge.py'), *flags, '--repo', str(worktree), '--parent-sha', parent,
            '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'), '--worker-id', args.worker_id,
-           '--task-id', f'{task.id}:fast', '--configure', '--isa-build', str(builds / 'gpu'),
-           '--cpu-build', str(builds / 'cpu')]
+           '--task-id', f'{task.id}:fast', '--configure', '--isa-build', str(slot_build(worktree, 'gpu')),
+           '--cpu-build', str(slot_build(worktree, 'cpu'))]
     if args.deadline is not None:
         cmd += ['--wall-deadline', str(args.deadline)]
     proc = subprocess.run(cmd, cwd=worktree, env=clean_env(), capture_output=True, text=True)
@@ -152,6 +166,15 @@ def fast_judge(args, task, root, state, worktree, builds, parent, *flags):
             row = db.execute('SELECT metric_ms, failure_reason FROM runs WHERE run_id=?', (match[-1],)).fetchone()
     metric = row[0] if row and isinstance(row[0], float) and math.isfinite(row[0]) and row[0] > 0 else None
     return proc.returncode, metric, (row[1] if row else '') or f'judge exited {proc.returncode}'
+
+
+def baseline_key(task):
+    """Cache key of the parent's Tier 1 metric: the operator flags and the toolchain (the commit is the other half)."""
+    flags = gpu_op_flags(task)
+    if not flags:
+        return None
+    ident = json.dumps([flags, os.environ.get('VEGAJET_ROCM_PATH', '')])
+    return 'tier1:' + hashlib.sha256(ident.encode()).hexdigest()[:16]
 
 
 def gpu_op_flags(task):
@@ -223,7 +246,7 @@ def autotune_target(args, task):
 def autotune_step(args, task, root, parent, state, worktree, builds, target):
     """Warm the candidate's GPU build, then run the bounded knob sweep in the worktree."""
     op, source = target
-    build = builds / 'gpu'
+    build = slot_build(worktree, 'gpu')
     try:
         configured(worktree, build, cpu=False, configure=True)
         ninja(worktree, build, jobs_default(), f'bench_op_{op}', 'vj_hsaco_gate', 'vj_isa_scan')
@@ -253,13 +276,23 @@ def attempt(args, task, root, state, builds, worktree):
             check_file(worktree, path)
         git_link = (worktree / '.git').read_bytes()
         base_ms = args.parent_op_ms.get(parent, False)
+        key = baseline_key(task)
+        if base_ms is False and key:
+            base_ms = cached_baseline(state, parent, key)  # this commit was measured by an earlier loop
+            if base_ms is not None:
+                print(f'parent Tier 1 baseline {base_ms:.4f} ms reused from state/vj_opt.db ({parent[:12]})')
+                args.parent_op_ms[parent] = base_ms
         if base_ms is False:
             # Measure the parent once in the same build tree; the candidate must beat it by >1%.
             base_ms = None
             if gpu_op_flags(task):
+                t_base = time.monotonic()
                 rc, base_ms, reason = fast_judge(args, task, root, state, worktree, builds, parent, *gpu_op_flags(task))
+                args.clock['baseline_s'] = time.monotonic() - t_base
                 if rc != PASS:
                     print(f'parent Tier 1 unmeasured ({reason}); escalation uses the fast gates only', file=sys.stderr)
+                elif base_ms and key:
+                    store_baseline(state, parent, key, base_ms)
             args.parent_op_ms[parent] = base_ms
         task_bytes = task_markdown(task, state, ROOT / 'docs/kb/DEAD_ENDS_SEED.md').encode()
         (worktree / 'TASK.md').write_bytes(task_bytes)
@@ -310,20 +343,20 @@ def attempt(args, task, root, state, builds, worktree):
         cmd = judge_command(task)
         invocation = [sys.executable, str(ROOT / cmd[0]), *cmd[1:], '--repo', str(worktree),
                       '--parent-sha', parent, '--state-dir', str(state), '--kb-dir', str(root / 'docs/kb'),
-                      '--worker-id', args.worker_id, '--configure', '--promotion', '--isa-build', str(builds / 'gpu'),
-                      '--cpu-build', str(builds / 'cpu')]
+                      '--worker-id', args.worker_id, '--configure', '--promotion', '--isa-build', str(slot_build(worktree, 'gpu')),
+                      '--cpu-build', str(slot_build(worktree, 'cpu'))]
         if args.review_cmd:
             card = builds / 'review-task.md'
             card.write_bytes(task_bytes)
             invocation += ['--review-cmd', args.review_cmd, '--review-task', str(card)]
-        baseline = worktree.with_name('baseline')
+        baseline = slot_peer(worktree, 'baseline')
         has_model = any(flag.startswith('--model=') for flag in task.judge_args)
         has_baseline = any(flag.startswith('--baseline-build=') for flag in task.judge_args)
         prepare_base = (task.tier == 3 or (task.tier == 2 and has_model)) and not (has_baseline and args.max_iters == 1)
         if prepare_base:
             # After a keep, the next iteration compares against the new HEAD.
             git(root, 'worktree', 'add', '--detach', str(baseline), parent)
-            invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(builds / 'base-gpu')]
+            invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(slot_build(baseline, 'gpu'))]
         try:
             if args.deadline is not None:
                 invocation += ['--wall-deadline', str(args.deadline)]
@@ -351,8 +384,8 @@ def attempt(args, task, root, state, builds, worktree):
             elif candidate != parent:
                 if args.promotion_cmd:
                     t_promo = time.monotonic()
-                    env = dict(clean_env(), VJ_CANDIDATE_GPU_BUILD=str(builds / 'gpu'),
-                               VJ_BASE_GPU_BUILD=str(builds / 'base-gpu'), VJ_CANDIDATE_SHA=candidate,
+                    env = dict(clean_env(), VJ_CANDIDATE_GPU_BUILD=str(slot_build(worktree, 'gpu')),
+                               VJ_BASE_GPU_BUILD=str(slot_build(baseline, 'gpu')), VJ_CANDIDATE_SHA=candidate,
                                VJ_TASK_ID=task.id, PYTHONDONTWRITEBYTECODE='1')
                     promo = subprocess.run(['/bin/sh', '-c', args.promotion_cmd], cwd=worktree, env=env).returncode
                     args.clock['promotion_s'] = time.monotonic() - t_promo
@@ -435,9 +468,9 @@ def main():
         last = ENV_BLOCKER
         with (state / 'vj_loop.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # Stable paths (under the lock) give identical compiler command lines across runs, so the
-            # shared ccache hits; the trees are still wiped before and after every loop.
-            worktrees, builds = state / 'vj-loop', build_root / 'vj-loop'
+            # Stable slot paths (under the lock): <slots>/<slot>/src + <slots>/<slot>/build-*, identical compiler
+            # command lines across slots and runs (see slot_build); the trees are wiped before and after every loop.
+            worktrees, builds = build_root / 'vj-loop', build_root / 'vj-loop-work'
             for path in (worktrees, builds):
                 shutil.rmtree(path, ignore_errors=True)
             git(root, 'worktree', 'prune')
@@ -452,7 +485,7 @@ def main():
                     last = None
                     t_attempt = time.monotonic()
                     try:
-                        last = attempt(args, task, root, state, builds, worktrees / 'candidate')
+                        last = attempt(args, task, root, state, builds, worktrees / 'candidate' / 'src')
                     finally:
                         args.clock['total_s'] = time.monotonic() - t_attempt
                         outcome = STATUSES[last] if isinstance(last, int) and 0 <= last < len(STATUSES) else 'ERROR'

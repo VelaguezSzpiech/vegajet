@@ -20,4 +20,14 @@ if(NOT VEGAJET_CPU_ONLY)
     vj_operator_bench(latent_attn hsaco_vj_universal_vm)
     target_compile_options(bench_op_moe_iq PRIVATE -ffp-contract=off)  # the host oracle replays exact fmaf/add order
     target_compile_options(bench_op_latent_attn PRIVATE -ffp-contract=off)
+    vj_operator_bench(vm_ops hsaco_vj_universal_vm)
+    # Rig calibration (P2P write bandwidth over the peer-BAR path), not a judged operator.
+    add_executable(bench_p2p_bw tests/bench_p2p_bw.cpp)
+    target_link_libraries(bench_p2p_bw PRIVATE vegajet_core Threads::Threads)
+    target_compile_options(bench_p2p_bw PRIVATE ${VJ_WARN})
+    add_dependencies(bench_p2p_bw hsaco_vj_kfd_base)
+    target_sources(bench_op_vm_ops PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_interp.cpp
+                   ${PROJECT_SOURCE_DIR}/core/vm_interp_qwen4exp.cpp ${PROJECT_SOURCE_DIR}/core/vm_interp_hy4.cpp)
+    target_include_directories(bench_op_vm_ops PRIVATE ${PROJECT_SOURCE_DIR})
+    target_compile_options(bench_op_vm_ops PRIVATE -ffp-contract=off)
 endif()
