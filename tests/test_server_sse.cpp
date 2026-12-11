@@ -419,14 +419,14 @@ int main() {
         const std::string fields = std::string_view(path) == "/v1/completions"
             ? "\"prompt\":\"hi\"" : "\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]";
         VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":true}").status == 400);
-        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":\"different\"}").status == 404);
+        VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":\"different\"}").status == 200);  // names are not enforced (OpenAI-client compatibility)
         VJ_CHECK(request(port, "POST", path, "{" + fields + ",\"model\":\"" + std::string(129, 'm') + "\"}").status == 400);
     }
     {
         const Sse stream = parse_sse(request(port, "POST", "/v1/chat/completions", chat_body(",\"stream\":true")).body);
         VJ_CHECK(stream.chunks.size() > 2);
         VJ_CHECK(stream.chunks.front().get("model") && stream.chunks.back().get("model"));
-        VJ_CHECK(!stream.chunks[1].get("model"));
+        for (const auto& chunk : stream.chunks) VJ_CHECK(chunk.get("model"));  // every chunk carries "model"
     }
 
     // ---- errors

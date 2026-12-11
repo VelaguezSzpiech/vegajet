@@ -1036,13 +1036,6 @@ struct OpenAiServer::Impl {
                     fail(400, "'model' is longer than the configured limit");
                     return;
                 }
-                if (!model->str.empty() && model->str != opt.model_id) {
-                    const std::string msg = "requested model is not served here";
-                    const auto body = anth ? anthropic::error_json("not_found_error", msg)
-                                           : error_json(msg, "invalid_request_error", "model_not_found");
-                    respond(fd, http_response(404, "application/json", body, ka, {}, origin), ka);
-                    return;
-                }
             }
             Job job;
             std::string err;
@@ -1242,7 +1235,7 @@ struct OpenAiServer::Impl {
         const std::string ts = std::to_string(static_cast<long long>(std::time(nullptr)));
         const std::string model = json::quote(rq.model);
         auto chunk = [&](const std::string& delta, const char* finish, const std::string& lp_field = {},
-                         bool include_model = false) {
+                         bool include_model = true) {  // OpenAI clients expect "model" in every chunk
             std::string out = "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
                               (include_model ? ",\"model\":" + model : std::string()) +
                               ",\"choices\":[{\"index\":0,\"delta\":" + delta;
