@@ -714,9 +714,19 @@ struct OpenAiServer::Impl {
         epoll_ctl(ep, op, fd, &ev);
     }
 
-    void close_conn(int fd) {
-        epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr);
+    static void close_gracefully(int fd) {
+        // Finish the response before discarding unread request bytes.
+        ::shutdown(fd, SHUT_WR);
+        char buf[4096];
+        for (int i = 0; i < 32; ++i)
+            if (::recv(fd, buf, sizeof(buf), MSG_DONTWAIT) <= 0) break;
         ::close(fd);
+    }
+
+    void close_conn(int fd, bool graceful = false) {
+        epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr);
+        if (graceful) close_gracefully(fd);
+        else ::close(fd);
         conns.erase(fd);
     }
 
@@ -733,7 +743,7 @@ struct OpenAiServer::Impl {
             close_conn(fd);
             return false;
         }
-        if (c.close_after || c.peer_closed) { close_conn(fd); return false; }
+        if (c.close_after || c.peer_closed) { close_conn(fd, true); return false; }
         watch(fd, false, EPOLL_CTL_MOD);
         return true;
     }
@@ -1046,7 +1056,7 @@ struct OpenAiServer::Impl {
         process_input(fd);
         auto again = conns.find(fd);
         if (again != conns.end() && again->second.peer_closed && !again->second.busy && again->second.out.empty())
-            close_conn(fd);
+            close_conn(fd, true);
     }
 
     void drain_done() {
@@ -1058,7 +1068,7 @@ struct OpenAiServer::Impl {
             Conn& c = it->second;
             c.busy = false;
             if (!x.keep_alive || stopping || c.peer_closed) {
-                ::close(x.fd);  // already removed from epoll
+                close_gracefully(x.fd);  // already removed from epoll
                 conns.erase(it);
                 continue;
             }
@@ -1116,7 +1126,7 @@ struct OpenAiServer::Impl {
                 if (conns.count(fd) && (e & EPOLLRDHUP)) {
                     auto& c = conns[fd];
                     c.peer_closed = true;
-                    if (!c.busy && c.out.empty()) close_conn(fd);
+                    if (!c.busy && c.out.empty()) close_conn(fd, true);
                 }
             }
             const int64_t t = now_ms();
@@ -1148,9 +1158,10 @@ struct OpenAiServer::Impl {
     }
 
     static bool peer_alive(int fd) {
-        pollfd p{fd, POLLRDHUP, 0};
+        // RDHUP only means the peer finished sending; it can still read our response.
+        pollfd p{fd, 0, 0};
         if (::poll(&p, 1, 0) < 0) return true;
-        return (p.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)) == 0;
+        return (p.revents & (POLLHUP | POLLERR | POLLNVAL)) == 0;
     }
 
     void run_job(Job& job) {

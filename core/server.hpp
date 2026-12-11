@@ -22,7 +22,7 @@
 //
 // Threads: one epoll I/O thread (accept, parse, small responses, keep-alive) and one generation worker. A GPU engine
 // runs one sequence at a time, so requests queue FIFO (up to max_queue; beyond that 503 + Retry-After).
-// The worker owns a connection while it generates; it detects client disconnects (send failure or POLLRDHUP) and
+// The worker owns a connection while it generates; it detects disconnects (not write half-closes) and
 // returns false from the TokenSink so the engine stops early. Stop sequences, max_tokens and UTF-8 boundaries are
 // enforced here, so every GenerateFn gets them for free.
 // Function calling and reasoning (core/tool_call_parser): requests may carry "tools" / "tool_choice" /

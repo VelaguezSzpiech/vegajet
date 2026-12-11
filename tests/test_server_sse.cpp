@@ -221,6 +221,35 @@ void wait_for(const std::function<bool()>& pred, int ms = 3000) {
 } // namespace
 
 int main() {
+    // A client may finish sending its request before reading the response.
+    {
+        MockGen gen;
+        ServerOptions opt;
+        opt.port = 0;
+        opt.model_id = "m";
+        OpenAiServer server(opt, std::ref(gen));
+        VJ_CHECK(server.start());
+        for (const bool stream : {false, true}) {
+            const int fd = connect_local(server.port());
+            VJ_CHECK(fd >= 0);
+            send_str(fd, req_text("POST", "/v1/chat/completions",
+                                  chat_body(stream ? ",\"stream\":true" : "")));
+            VJ_CHECK(::shutdown(fd, SHUT_WR) == 0);
+            Resp response;
+            std::string buf;
+            VJ_CHECK(read_resp(fd, response, buf));
+            VJ_CHECK(response.status == 200);
+            if (stream) {
+                const Sse sse = parse_sse(response.body);
+                VJ_CHECK(sse.done && sse.content == kFull);
+            } else {
+                const auto json = parse_json(response.body);
+                VJ_CHECK(json.get("choices")->arr[0].get("message")->get("content")->str == kFull);
+            }
+            ::close(fd);
+        }
+    }
+
     // ---- StopMatcher unit checks.
     {
         StopMatcher sm({"END", "\n\n"});
