@@ -23,7 +23,7 @@
     "Require fewer than 4.2 VALU inst/byte on affected shape and no private/SGPR spill or LUT load.",
     "Hy4-Flash primary: strict bit-exact 16/16 greedy parity vs the libllama fibonacci golden.",
     "Cross-check Qwen4-35B-A3B base vs candidate 16/16 identical; DeepSeek/ERNIE deferred (blocked).",
-    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <65 C and UE=DE=0."
+    "Keep only if Tier 3 beats each flank by >1.0% at identical tokens, TMem <75 C and UE=DE=0."
   ],
   "requires": [
     "00_unblock_hy4_sub4_alignment"

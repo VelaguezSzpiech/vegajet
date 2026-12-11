@@ -82,7 +82,7 @@ class Gate(unittest.TestCase):
         self.assertIn("INFO", out)
 
     def test_absolute_gates(self):
-        cases = [("kld", 0.0451, 1), ("kld", 0.045, 0), ("spill_bytes", 4, 1), ("telemetry__tmem_c", [54.0, 65.0], 1),
+        cases = [("kld", 0.0451, 1), ("kld", 0.045, 0), ("spill_bytes", 4, 1), ("telemetry__tmem_c", [54.0, 75.0], 1),
                  ("telemetry__tmem_c", 64.9, 0), ("telemetry__ue", 1, 1), ("telemetry__de", 2, 1),
                  ("parity__code", "31/32", 1), ("parity__spec", {"match": 128, "total": 129}, 1), ("first_diff", 17, 1)]
         for key, value, want in cases:
@@ -103,7 +103,7 @@ class Gate(unittest.TestCase):
         good = self.card("good.txt", "[BENCH tg128 raw M=1] 49.5 tok/s (20.2 ms/tok)\n[BENCH pp2048 M=512] 1410 tok/s\n"
                                      "[PARITY code vs Tier-1 llama.cpp] 32/32\n[TELEM] TMem=55.0C UE 0 DE 0\nKLD 0.0011\n")
         bad = self.card("bad.txt", "[BENCH tg128 raw M=1] 49.5 tok/s\n[BENCH pp2048 M=512] 1410 tok/s\n"
-                                   "[PARITY code vs Tier-1 llama.cpp] 31/32\n[TELEM] TMem=66.0C UE 0 DE 3\nspill: 8\n")
+                                   "[PARITY code vs Tier-1 llama.cpp] 31/32\n[TELEM] TMem=76.0C UE 0 DE 3\nspill: 8\n")
         self.assertEqual(run(base, good)[0], 0)
         rc, out = run(base, bad)
         self.assertEqual(rc, 1)

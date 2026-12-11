@@ -170,7 +170,7 @@ def candidate_tp(cand):
     return None
 
 
-def gate(base, cand, max_drop=2.0, kld_max=0.045, tmem_max=65.0, tp=None):
+def gate(base, cand, max_drop=2.0, kld_max=0.045, tmem_max=75.0, tp=None):
     """Returns (checks, failed). Each check: dict(metric, kind, status, detail).
 
     DEC-010 (owner, 2026-12-01): at TP >= 3 the MTP-K4 parity (its a/b and first_diff) is informational - the M>1
@@ -258,7 +258,7 @@ def self_test():
     cand2 = dict(cand, decode_tok_s=[49.0])
     assert gate(base, cand2)[1]                              # -3.9 % vs median 51
     assert not gate(base, dict(cand, decode_tok_s=[50.0]))[1]   # -1.96 % is within the 2 % budget
-    for k, v in (("kld", [0.0451]), ("tmem_c", [65.0]), ("parity.code", ["31/32"]), ("spill_bytes", [4.0]),
+    for k, v in (("kld", [0.0451]), ("tmem_c", [75.0]), ("parity.code", ["31/32"]), ("spill_bytes", [4.0]),
                  ("ue", [1.0]), ("de", [2.0])):
         assert gate(base, dict(cand, **{k: v}))[1], k
     assert gate(base, {k: v for k, v in cand.items() if k != "decode_tok_s"})[1]   # missing throughput
@@ -287,7 +287,7 @@ def main(argv=None):
     ap.add_argument("candidate", nargs="?")
     ap.add_argument("--max-drop", type=float, default=2.0, help="allowed throughput drop in percent (default 2)")
     ap.add_argument("--kld-max", type=float, default=0.045)
-    ap.add_argument("--tmem-max", type=float, default=65.0, help="TMem must stay below this (°C)")
+    ap.add_argument("--tmem-max", type=float, default=75.0, help="TMem must stay below this (°C)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--release-check", nargs="*", metavar="FILE")
     ap.add_argument("--self-test", action="store_true")

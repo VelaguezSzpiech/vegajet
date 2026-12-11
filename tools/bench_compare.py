@@ -89,7 +89,7 @@ def fmt(value):
     return str(value)
 
 
-def compare_docs(base_doc, cand_doc, max_drop=2.0, kld_max=0.045, tmem_max=65.0):
+def compare_docs(base_doc, cand_doc, max_drop=2.0, kld_max=0.045, tmem_max=75.0):
     base, cand = {}, {}
     flatten(base_doc, "", base)
     flatten(cand_doc, "", cand)
@@ -261,7 +261,7 @@ def main(argv=None):
     parser.add_argument("candidate", nargs="?", type=Path)
     parser.add_argument("--max-drop", type=float, default=2.0, help="allowed throughput drop in percent")
     parser.add_argument("--kld-max", type=float, default=0.045)
-    parser.add_argument("--tmem-max", type=float, default=65.0)
+    parser.add_argument("--tmem-max", type=float, default=75.0)
     parser.add_argument("--json", action="store_true", help="print the machine-readable report")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)

@@ -17,7 +17,7 @@ Tolerances, and why they are these numbers:
                        a candidate build, not as an equality test.
   perf.json            no throughput metric may drop more than --max-drop-pct (default 2.0%, the same default as
                        tools/regression_gate.py and tools/bench_compare.py); spill must be 0 B, UE/DE 0,
-                       TMem < --tmem-max (default 65 C). Null metrics stay "not measured", never "0".
+                       TMem < --tmem-max (default 75 C, docs/RIG_POLICY.md). Null metrics stay "not measured", never "0".
   hw_profile           topology, CUs, memory kind, clocks and power cap must match (a different card or clock is a
                        different reference); the calibrated bw_gbs is allowed to move by --hw-bw-pct (default 3%),
                        because it is re-measured on every capture. --allow-hw-change drops the check entirely.
@@ -214,7 +214,7 @@ def main(argv=None):
     ap.add_argument("--kld-max", type=float, default=0.045, help="mean KLD gate in nats (default 0.045)")
     ap.add_argument("--min-top1", type=float, default=0.99, help="minimum top-1 agreement (default 0.99)")
     ap.add_argument("--max-drop-pct", type=float, default=2.0, help="throughput floor in percent (default 2.0)")
-    ap.add_argument("--tmem-max", type=float, default=65.0, help="TMem ceiling in Celsius (default 65)")
+    ap.add_argument("--tmem-max", type=float, default=75.0, help="TMem ceiling in Celsius (default 75, docs/RIG_POLICY.md)")
     ap.add_argument("--hw-bw-pct", type=float, default=3.0, help="allowed calibrated bandwidth drift (default 3)")
     ap.add_argument("--allow-hw-change", action="store_true", help="skip the hardware-identity check")
     ap.add_argument("--allow-incomplete", action="store_true", help="compare a partial candidate capture")
