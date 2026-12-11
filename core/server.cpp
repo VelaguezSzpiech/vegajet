@@ -1325,8 +1325,9 @@ struct OpenAiServer::Impl {
             parser.push(text, ev);
             deliver(ev);
         };
-        const TokenSink sink = [&](std::string_view piece) -> bool {
-            if (gone || stopping) return false;
+        const TokenSink sink = [&](std::string_view piece) -> SinkResult {
+            if (gone) return SinkResult(SinkResult::State::ClientGone);
+            if (stopping) return false;
             const uint32_t step_idx = pieces;
             if (pieces++ == 0) t_first = Clock::now();
             TokenLogprobInfo cur_lp;
@@ -1343,11 +1344,11 @@ struct OpenAiServer::Impl {
                 step_lps.push_back(std::move(cur_lp));
             }
             emit(emitted);
-            if (gone) return false;
+            if (gone) return SinkResult(SinkResult::State::ClientGone);
             if (sm.stopped()) return false;
             if (!cmpl && parser.done()) return false;  // parallel_tool_calls = false: the first call ends the turn
             if (static_cast<int32_t>(pieces) >= rq.max_tokens) { hit_length = true; return false; }
-            if (!peer_alive(fd)) { gone = true; return false; }
+            if (!peer_alive(fd)) { gone = true; return SinkResult(SinkResult::State::ClientGone); }
             return true;
         };
 

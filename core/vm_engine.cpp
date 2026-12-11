@@ -7346,9 +7346,9 @@ void VmEngine::batch_worker_loop(Replica& r) {
                 continue;
             }
             j->res.completion_tokens += 1u;
-            const bool keep = j->sink ? j->sink(opt_.detokenize(out_tok)) : true;
-            if (!keep || static_cast<int32_t>(j->res.completion_tokens) >= j->max_tokens) {
-                finish_slot(s, serve::FinishReason::Length);
+            const serve::SinkResult sent = j->sink ? j->sink(opt_.detokenize(out_tok)) : serve::SinkResult(true);
+            if (!sent || static_cast<int32_t>(j->res.completion_tokens) >= j->max_tokens) {
+                finish_slot(s, sent.client_gone() ? serve::FinishReason::Cancelled : serve::FinishReason::Length);
                 continue;
             }
             slots[s].next_tok = out_tok;

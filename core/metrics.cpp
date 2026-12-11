@@ -405,10 +405,13 @@ serve::GenerateFn instrument(serve::GenerateFn inner, Registry& reg, JsonlLogger
         const auto t0 = Clock::now();
         Clock::time_point first{}, last{};
         uint32_t n = 0;
+        bool disconnected = false;
         const serve::TokenSink counted = [&](std::string_view piece) {
             last = Clock::now();
             if (n++ == 0) first = last;
-            return sink(piece);
+            const auto result = sink(piece);
+            disconnected = disconnected || result.client_gone();
+            return result;
         };
         serve::GenerateResult res;
         auto finish = [&](bool threw) {
@@ -432,6 +435,8 @@ serve::GenerateFn instrument(serve::GenerateFn inner, Registry& reg, JsonlLogger
         };
         try {
             res = inner(req, counted);
+            // Some generators only stop; the sink still knows why.
+            if (disconnected && res.error.empty()) res.finish = serve::FinishReason::Cancelled;
         } catch (...) {
             finish(true);
             throw;

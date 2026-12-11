@@ -5,6 +5,7 @@
 // max_tokens -> "length", usage/timings, keep-alive, pipelining, Expect: 100-continue, error statuses, queue-full 503,
 // client disconnect cancelling generation, the IEngine adapter on the HEAD MockEngine, and clean shutdown.
 #include "core/json_lite.hpp"
+#include "core/metrics.hpp"
 #include "core/server.hpp"
 #include "core/server_engine_adapter.hpp"
 #include "tests/test_common.hpp"
@@ -297,7 +298,8 @@ int main() {
     opt.context_length = 32768;
     opt.max_body_bytes = 64 * 1024;
     opt.max_queue = 1;
-    auto srv = std::make_unique<OpenAiServer>(opt, [&](const GenerateRequest& r, const TokenSink& s) { return mock(r, s); });
+    metrics::Registry metrics;
+    auto srv = std::make_unique<OpenAiServer>(opt, metrics::instrument(std::ref(mock), metrics));
     std::string err;
     VJ_CHECK(srv->start(&err));
     const uint16_t port = srv->port();
@@ -434,6 +436,7 @@ int main() {
         VJ_CHECK(mock.last_cancelled && mock.last_emitted < 200);
         VJ_CHECK(ms < 1000.0);
         wait_for([&] { return srv->stats().cancelled >= 1; });
+        VJ_CHECK(metrics.exposition().find("vegajet_requests_cancelled_total 1\n") != std::string::npos);
         std::printf("  disconnect: generator stopped %.1f ms after client close, %d pieces emitted of %zu\n", ms,
                     mock.last_emitted.load(), kPieces.size() * 200);
         mock.delay_ms = 0;

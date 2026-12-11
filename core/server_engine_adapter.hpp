@@ -50,7 +50,9 @@ inline GenerateResult run_engine(IEngine& engine, const std::vector<int32_t>& pr
                     info.top_logprobs.push_back(TopLogprob{t.token, t.logprob});
                 r.on_logprob(info);
             }
-            if (!sink(ev.text)) return false;
+            const auto sent = sink(ev.text);
+            if (sent.client_gone()) res.finish = FinishReason::Cancelled;
+            if (!sent) return false;
         }
         if (ev.is_eos) {
             res.finish = (!eos_token && static_cast<int32_t>(ev.completion_tokens) >= r.max_tokens) ? FinishReason::Length

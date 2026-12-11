@@ -99,7 +99,15 @@ struct GenerateResult {
 
 // Receives one decoded token piece (any bytes; may split UTF-8 sequences). Returns false when generation must stop
 // (client gone, stop sequence hit, max_tokens reached, or server shutting down).
-using TokenSink = std::function<bool(std::string_view piece)>;
+struct SinkResult {
+    enum class State { Continue, Stop, ClientGone };
+    State state;
+    SinkResult(bool keep_going) : state(keep_going ? State::Continue : State::Stop) {}
+    explicit SinkResult(State s) : state(s) {}
+    operator bool() const { return state == State::Continue; }
+    bool client_gone() const { return state == State::ClientGone; }
+};
+using TokenSink = std::function<SinkResult(std::string_view piece)>;
 using GenerateFn = std::function<GenerateResult(const GenerateRequest&, const TokenSink&)>;
 
 // ---- speculative drafting policy: one decision, shared by every front end ------------------------
