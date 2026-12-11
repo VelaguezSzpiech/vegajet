@@ -379,8 +379,9 @@ def attempt(args, task, root, state, builds, worktree):
             # After a keep, the next iteration compares against the new HEAD.
             git(root, 'worktree', 'add', '--detach', str(baseline), parent)
             invocation += ['--baseline-repo', str(baseline), '--baseline-build', str(slot_build(baseline, 'gpu'))]
-        if task.tier == 3:
-            invocation.append('--warm-hsaco')  # device-code-only candidates share one model load (cold otherwise)
+        if task.tier == 3 and args.warm_screen:
+            # Opt-in speed mode: warm losses stand as screen verdicts, wins and parity failures are re-run cold.
+            invocation.append('--warm-hsaco')
         try:
             if args.deadline is not None:
                 invocation += ['--wall-deadline', str(args.deadline)]
@@ -436,6 +437,9 @@ def main():
                     help='JSON spec (default: next eligible docs/specs entry via vj_orchestrate)')
     ap.add_argument('--xray', type=Path, help='xray_brief.md or JSON used to rank specs when --task is omitted')
     ap.add_argument('--tier', type=int, choices=range(4), help='must match the spec (default: the spec tier)')
+    ap.add_argument('--warm-screen', action='store_true',
+        help='Tier 3: one model load with device-code hot swap; warm losses stand as screen verdicts, wins and '
+             'parity failures are re-run cold (default: every Tier 3 window is cold)')
     ap.add_argument('--max-iters', type=int, required=True)
     ap.add_argument('--worker-cmd', required=True)
     ap.add_argument('--worker-id', default='local')

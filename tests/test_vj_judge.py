@@ -292,18 +292,25 @@ class JudgeTest(unittest.TestCase):
                 return results.pop(0)
             return run
 
-        win = dict(mode='warm', metrics=[100.0, 90.0, 100.0])
-        cold = dict(mode='cold', metrics=[100.0, 99.5, 100.0])
+        win = dict(mode='warm', status=0, metrics=[100.0, 90.0, 100.0])
+        cold = dict(mode='cold', status=0, metrics=[100.0, 99.5, 100.0])
         self.assertEqual(vj_judge_rig.tier3_result(window([win, cold]), {'bin': 'b'})['metrics'], [100.0, 99.5, 100.0])
         self.assertEqual(calls, ['warm', 'cold'])
         calls.clear()
-        loss = dict(mode='warm', metrics=[100.0, 110.0, 100.0])
+        loss = dict(mode='warm', status=0, metrics=[100.0, 110.0, 100.0])
         self.assertEqual(vj_judge_rig.tier3_result(window([loss]), {'bin': 'b'})['metrics'], [100.0, 110.0, 100.0])
         self.assertEqual(calls, ['warm'])
         calls.clear()
-        refused = dict(mode='cold', metrics=[100.0, 90.0, 100.0])  # warm refused -> already cold, no second window
+        refused = dict(mode='cold', status=0, metrics=[100.0, 90.0, 100.0])  # warm refused -> already cold
         vj_judge_rig.tier3_result(window([refused]), {'bin': 'b'})
         self.assertEqual(calls, ['warm'])
+        calls.clear()
+        bad = dict(mode='warm', status=vj_judge_rig.PARITY_FAIL, reason='tokens differ')
+        cold_ok = dict(mode='cold', status=0, metrics=[100.0, 101.0, 100.0])
+        self.assertEqual(vj_judge_rig.tier3_result(window([bad, cold_ok]), {'bin': 'b'})['status'], 0)
+        self.assertEqual(calls, ['warm', 'cold'])  # a warm parity failure never stands on its own
+        calls.clear()
+        self.assertEqual(vj_judge_rig.tier3_result(window([dict(bad), dict(cold_ok)]), {'bin': 'b'}, timed=False)['mode'], 'cold')
 
     def test_tmem_stop_can_only_be_lowered(self):
         import vj_judge_rig

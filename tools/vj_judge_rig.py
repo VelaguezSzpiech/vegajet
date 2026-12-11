@@ -304,19 +304,26 @@ def run_warm(spec, output, env, health, deadline):
     return arm_results(stderr, samples, True, names)
 
 
-def tier3_result(window, warm):
-    """Run the timed window; a WARM win is a screen only. The swap guard sees kernel names, not what a kernel writes,
-    so a candidate that wins warm is re-measured in a cold window (fresh model load per arm) and only the cold numbers
-    can promote. Warm losses stand: a false reject costs a retry, never a wrong promotion."""
+def tier3_result(window, warm, timed=True):
+    """Run the rig window; a WARM window is only a screen. The swap guard sees kernel names, not what a kernel writes,
+    so anything a warm window could promote or blame on the candidate is re-measured cold (fresh model load per arm):
+    a warm win, and a warm parity failure. Only a warm LOSS stands, as a screen verdict (it can cost a retry, never a
+    wrong promotion or a wrong parity verdict). Callers that need cold evidence for every verdict leave --warm-hsaco
+    off, which is the default."""
     result = window(warm)
+    if result.get('mode') != 'warm':
+        return result
+    if result['status'] == PARITY_FAIL:
+        print('warm Tier 3 parity failure: re-checking in a cold window before it counts', flush=True)
+        return window(None)
+    if result['status'] != 0 or not timed:
+        return result
     before, candidate_ms, after = result['metrics']
     print(f'base/candidate/base: {before:.4f} / {candidate_ms:.4f} / {after:.4f} ms/emitted token', flush=True)
-    if result.get('mode') == 'warm' and compare_arms(before, candidate_ms, after):
+    if compare_arms(before, candidate_ms, after):
         print('warm Tier 3 win: confirming with a cold window before it can promote', flush=True)
-        result = window(None)
-        before, candidate_ms, after = result['metrics']
-        print(f'cold confirmation base/candidate/base: {before:.4f} / {candidate_ms:.4f} / {after:.4f} ms/emitted token',
-              flush=True)
+        return window(None)
+    print('warm Tier 3 loss stands as a screen verdict (no cold re-check)', flush=True)
     return result
 
 
@@ -481,17 +488,20 @@ def evaluate(ctx, timed=True):
         result_path = output / 'result.json'
         require(result_path.is_file(), f'rig queue/supervisor did not complete (rc={proc.returncode})')
         result = json.loads(result_path.read_text())
-        if result['status'] == PARITY_FAIL:
-            ctx.fields['parity_ok'] = 0
-        require(result['status'] == 0, result.get('reason', 'rig failure'), result['status'])
-        require(proc.returncode == 0, f'rig supervisor exited {proc.returncode}')
-        ctx.fields['parity_ok'] = 1
+        result['_rc'] = proc.returncode
         if result.get('mode'):
             print(f'Tier 3 window: {result["mode"]}, {result.get("window_s")} s on the rig', flush=True)
         return result
 
-    result = tier3_result(window, warm) if timed else window(warm)
+    result = tier3_result(window, warm, timed)
+    if result['status'] == PARITY_FAIL:
+        ctx.fields['parity_ok'] = 0
+    require(result['status'] == 0, result.get('reason', 'rig failure'), result['status'])
+    require(result['_rc'] == 0, f'rig supervisor exited {result["_rc"]}')
+    ctx.fields['parity_ok'] = 1
     if timed:
         before, candidate_ms, after = result['metrics']
+        if result.get('mode') != 'warm':
+            print(f'base/candidate/base ({result.get("mode", "cold")}): {before:.4f} / {candidate_ms:.4f} / {after:.4f} ms/emitted token')
         ctx.fields['metric_ms'] = candidate_ms
         require(compare_arms(before, candidate_ms, after), 'candidate did not beat both baselines by >1.0%', NO_SPEEDUP)
