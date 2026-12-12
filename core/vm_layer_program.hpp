@@ -26,6 +26,8 @@ namespace vegajet::vmplan {
 // MoeIq: one expert-indexed GemvIqPacked per launch (ops/kernels/vj_vm_moe_iq.hip); kernel_name() is the family stem
 // and the engine appends the bound tensor's GGML type (vj_vm_moe_iq_18 for IQ3_XXS).
 enum class Kernel : uint8_t { Attn = 0, Ffn = 1, Aux = 2, Gdn = 3, Mla = 4, Qsa = 5, Index = 6, FfnIq = 7, Engram = 8, MoeIq = 9 };
+// Metadata only: absent or Unknown never implies either storage layout.
+enum class ActivationLayout : uint8_t { Unknown, Shared, SelectedSlot };
 const char* kernel_name(Kernel k);
 
 // Opcodes each VM kernel dispatches (mirrors the switch in vj_universal_vm.hip).
@@ -48,6 +50,8 @@ struct Launch {
     // Parallel to ops: the values the op writes and reads, "w1,w2<r1,r2" (core/vm_dataflow.hpp). "$name" is
     // token-global, "!name" a sink, anything else layer-local. Empty = not annotated yet (reported, never guessed).
     std::vector<std::string> io;
+    // Parallel to ops when emitted by a lowerer; missing entries are Unknown.
+    std::vector<ActivationLayout> activation_layout;
     uint32_t barriers() const;
 };
 

@@ -25,17 +25,20 @@ struct B {  // phases of one launch: ops of a phase are independent, a GridBarri
     struct Op {
         Opcode op;
         std::string role, io;
+        ActivationLayout layout = ActivationLayout::Unknown;
     };
     void phase(std::initializer_list<Op> ops) {
         if (!l.ops.empty()) {
             l.ops.push_back(vm::GridBarrier);
             l.roles.emplace_back();
             l.io.emplace_back();
+            l.activation_layout.push_back(ActivationLayout::Unknown);
         }
         for (const Op& o : ops) {
             l.ops.push_back(o.op);
             l.roles.push_back(o.role);
             l.io.push_back(o.io);
+            l.activation_layout.push_back(o.layout);
         }
     }
 };
@@ -226,10 +229,10 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
             }
             push(f2);
             B gi(Kernel::MoeIq, li), ui(Kernel::MoeIq, li), am(Kernel::Aux, li), di(Kernel::MoeIq, li);
-            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<fcur,ids"}});
-            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<fcur,ids"}});
+            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<fcur,ids", ActivationLayout::Shared}});
+            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<fcur,ids", ActivationLayout::Shared}});
             am.phase({{vm::ActMulF32, "", "ea<eg,eu"}});
-            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids"}});
+            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids", ActivationLayout::SelectedSlot}});
             push(gi);
             push(ui);
             push(am);
@@ -250,12 +253,12 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
         }
         const std::string exp_in = sub4_eg ? "efq,efs,ids" : "fcq,fcs,ids";
         if (shexp) {
-            f2.phase({{eg, "ffn_gate_exps.weight", "eg<" + exp_in},
-                      {eg, "ffn_up_exps.weight", "eu<" + exp_in},
+            f2.phase({{eg, "ffn_gate_exps.weight", "eg<" + exp_in, ActivationLayout::Shared},
+                      {eg, "ffn_up_exps.weight", "eu<" + exp_in, ActivationLayout::Shared},
                       {vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<fcq,fcs"},
                       {vm::GemvQ8Dp4a, "ffn_up_shexp.weight", "xu<fcq,fcs"}});
             f2.phase({{vm::ActMulQ8, "", "eq,es<eg,eu"}, {vm::ActMulQ8, "", "xq,xs<xg,xu"}});
-            f2.phase({{eg, "ffn_down_exps.weight", "ed<eq,es,ids"}, {vm::GemvQ8Dp4a, "ffn_down_shexp.weight", "sd<xq,xs"}});
+            f2.phase({{eg, "ffn_down_exps.weight", "ed<eq,es,ids", ActivationLayout::SelectedSlot}, {vm::GemvQ8Dp4a, "ffn_down_shexp.weight", "sd<xq,xs"}});
             if (shgate) {
                 f2.phase({{vm::MoeExpertCombine, "", "fr<ed,wt"}});
                 f2.phase({{vm::MoeExpertCombine, "", "fo<sd,sw,fr"}});  // k = 1: fr + sigmoid(gate) * sd
@@ -263,9 +266,9 @@ TokenPlan lower_qwen4exp(const blueprint::Description& d, quant::NativeFormat ex
                 f2.phase({{vm::MoeExpertCombine, "", "fo<ed,wt,sd"}});
             }
         } else {
-            f2.phase({{eg, "ffn_gate_exps.weight", "eg<" + exp_in}, {eg, "ffn_up_exps.weight", "eu<" + exp_in}});
+            f2.phase({{eg, "ffn_gate_exps.weight", "eg<" + exp_in, ActivationLayout::Shared}, {eg, "ffn_up_exps.weight", "eu<" + exp_in, ActivationLayout::Shared}});
             f2.phase({{vm::ActMulQ8, "", "eq,es<eg,eu"}});
-            f2.phase({{eg, "ffn_down_exps.weight", "ed<eq,es,ids"}});
+            f2.phase({{eg, "ffn_down_exps.weight", "ed<eq,es,ids", ActivationLayout::SelectedSlot}});
             f2.phase({{vm::MoeExpertCombine, "", "fo<ed,wt"}});
         }
         if (tp > 1) f2.phase({{vm::ArTile, "", "fo<fo"}});

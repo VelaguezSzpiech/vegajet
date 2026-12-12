@@ -2,6 +2,7 @@
 #include "core/vm_engine.hpp"
 #include "core/vm_split_policy.hpp"
 #include "core/vm_dataflow.hpp"
+#include "core/vm_activation_layout.hpp"
 #include "core/vm_lower_hy4.hpp"
 #include "core/rope_table.hpp"
 #include "core/quant_repacker.hpp"
@@ -1841,6 +1842,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                 const size_t idx = first[o.launch] + o.index;
                 vm::VjVmOpDesc& d = prog[idx];
                 const vmplan::Launch& l = plan_.launches[o.launch];
+                if (vmplan::activation_layout_malformed(l))
+                    return fail("activation layout count differs from op count at launch " + std::to_string(o.launch));
                 const std::string& role = l.roles[o.index];
                 const auto R = [&](size_t i) { return V(o.reads.at(i)); };
                 const auto W = [&](size_t i) { return V(o.writes.at(i)); };
@@ -2010,7 +2013,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         std::memcpy(&cols, side.data() + g0 + offsetof(vm::IqGemvDesc, cols), 4);
                         const uint64_t ids_va = R(1);
                         // gate / up share the token's activation; down reads expert j's own slice of the silu-mul
-                        const uint64_t xs = role.find("down") != std::string::npos ? 4ull * cols : 0;
+                        const bool split = vmplan::split_activation(vmplan::activation_layout_at(l, o.index),
+                                                                    role.find("down") != std::string::npos);
+                        const uint64_t xs = split ? 4ull * cols : 0;
                         std::memcpy(side.data() + g1 + offsetof(vm::VjExpertIqGemvDesc, ids), &ids_va, 8);
                         std::memcpy(side.data() + g1 + offsetof(vm::VjExpertIqGemvDesc, x_stride), &xs, 8);
                         d.flags |= vm::NonTemporalWeights;
@@ -2048,7 +2053,8 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                         expert_descs.push_back({idx, ed});
                         d.rows = static_cast<uint32_t>(wr->rows / wr->experts);  // one expert's local rows
                         d.flags |= vm::NonTemporalWeights | vm::ExpertIndexed;
-                        if (role.find("down") != std::string::npos) d.flags |= vm::ExpertSplitAct;
+                        if (vmplan::split_activation(vmplan::activation_layout_at(l, o.index),
+                                                     role.find("down") != std::string::npos)) d.flags |= vm::ExpertSplitAct;
                         if (o.op == vm::GemvQ4Dot8) d.flags |= vm::Sub4Activation;
                     }
                 } else if (o.op == vm::ArResRmsQ8) {
@@ -4161,6 +4167,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                 for (const auto& of : mflow.ops) mop_map[{of.launch, of.index}] = &of;
                                 for (size_t li = 0; mok && li < mplan.launches.size(); ++li) {
                                     const auto& ml = mplan.launches[li];
+                                    if (vmplan::activation_layout_malformed(ml)) { mok = false; break; }
                                     if (ml.layer < 0 && m_body_end == 0) m_body_end = static_cast<uint32_t>(mprog.size());
                                     for (size_t oi = 0; mok && oi < ml.ops.size(); ++oi) {
                                         const vm::Opcode opc = ml.ops[oi];
@@ -4201,7 +4208,9 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
                                             if (wr->experts > 1) {
                                                 d.flags |= vm::ExpertIndexed;
                                                 if (opc == vm::GemvQ4Dot8) d.flags |= vm::Sub4Activation;
-                                                if (role.find("down") != std::string::npos) d.flags |= vm::ExpertSplitAct;
+                                                if (vmplan::split_activation(vmplan::activation_layout_at(ml, oi),
+                                                                             role.find("down") != std::string::npos))
+                                                    d.flags |= vm::ExpertSplitAct;
                                                 vm::VjExpertGemvDesc ed{};
                                                 ed.ids = mR(2);
                                                 ed.x_scales = mR(1);

@@ -22,17 +22,20 @@ struct B {  // phases of one launch: ops of a phase are independent, a GridBarri
     struct Op {
         Opcode op;
         std::string role, io;
+        ActivationLayout layout = ActivationLayout::Unknown;
     };
     void phase(std::initializer_list<Op> ops) {
         if (!l.ops.empty()) {
             l.ops.push_back(vm::GridBarrier);
             l.roles.emplace_back();
             l.io.emplace_back();
+            l.activation_layout.push_back(ActivationLayout::Unknown);
         }
         for (const Op& o : ops) {
             l.ops.push_back(o.op);
             l.roles.push_back(o.role);
             l.io.push_back(o.io);
+            l.activation_layout.push_back(o.layout);
         }
     }
 };
@@ -181,10 +184,10 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         if (iq) {
             push(f);
             B gi(Kernel::MoeIq, li), ui(Kernel::MoeIq, li), am(Kernel::Aux, li), di(Kernel::MoeIq, li);
-            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids"}});
-            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids"}});
+            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids", ActivationLayout::Shared}});
+            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids", ActivationLayout::Shared}});
             am.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});  // ggml_swiglu_clamp
-            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids"}});
+            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids", ActivationLayout::SelectedSlot}});
             push(gi);
             push(ui);
             push(am);
@@ -192,9 +195,9 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             f = B(Kernel::Ffn, li);
         } else {
             f.phase({{vm::QuantizeF32, "", "uq,us<u"}});
-            f.phase({{eg, "ffn_gate_exps.weight", "eg<uq,us,ids"}, {eg, "ffn_up_exps.weight", "eu<uq,us,ids"}});
+            f.phase({{eg, "ffn_gate_exps.weight", "eg<uq,us,ids", ActivationLayout::Shared}, {eg, "ffn_up_exps.weight", "eu<uq,us,ids", ActivationLayout::Shared}});
             f.phase({{vm::ActMulQ8, "expert_swiglu_limit", "eaq,eas<eg,eu"}});  // fused ggml_swiglu_clamp + quantize
-            f.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids"}});
+            f.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids", ActivationLayout::SelectedSlot}});
         }
         f.phase({{vm::MoeExpertCombine, "", "lm<ed,wt"}});  // sum_j w_j d_j, latent wide
         if (tp > 1) {

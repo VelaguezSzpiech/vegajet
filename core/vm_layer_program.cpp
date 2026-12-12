@@ -100,18 +100,21 @@ struct Builder {
     Launch l;
     explicit Builder(Kernel k, int32_t layer) { l.kernel = k; l.layer = layer; }
     void phase(std::initializer_list<Opcode> ops, std::initializer_list<std::string> roles = {},
-               std::initializer_list<std::string> io = {}) {
+               std::initializer_list<std::string> io = {}, std::initializer_list<ActivationLayout> layouts = {}) {
         if (!l.ops.empty()) {
             l.ops.push_back(vm::GridBarrier);
             l.roles.emplace_back();
             l.io.emplace_back();
+            l.activation_layout.push_back(ActivationLayout::Unknown);
         }
         auto r = roles.begin();
         auto f = io.begin();
+        auto x = layouts.begin();
         for (Opcode op : ops) {
             l.ops.push_back(op);
             l.roles.emplace_back(r != roles.end() ? *r++ : "");
             l.io.emplace_back(f != io.end() ? *f++ : "");
+            l.activation_layout.push_back(x != layouts.end() ? *x++ : ActivationLayout::Unknown);
         }
     }
 };
@@ -358,6 +361,9 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
         } else {
             const bool latent = d.ffn[L] == blueprint::Ffn::LatentMoe;  // dataflow not annotated yet (reported)
             const auto io = [latent, plain](const char* s) { return latent || !plain ? std::string() : std::string(s); };
+            // Generic latent/non-plain and IQ input layout are unproven; leave Unknown.
+            const auto shared = !latent && plain && eg != vm::GemvIqPacked ? ActivationLayout::Shared : ActivationLayout::Unknown;
+            const auto slots = !latent && plain && eg != vm::GemvIqPacked ? ActivationLayout::SelectedSlot : ActivationLayout::Unknown;
             f.phase({vm::ArResRmsQ8}, {"ffn_norm.weight"}, {io("fn,fs,$res<$x,$res")});
             if (latent) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_down.weight"});  // d -> latent
             if (!latent && plain && kernel_runs(f.l.kernel, vm::GemvF32)) {
@@ -383,15 +389,15 @@ TokenPlan build_token_plan(const blueprint::Description& d, quant::NativeFormat 
             if (shexp) {
                 f.phase({eg, eg, vm::GemvQ8Dp4a, vm::GemvQ8Dp4a},
                         {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_gate_shexp.weight", "ffn_up_shexp.weight"},
-                        {io("eg<fn,fs,ids"), io("eu<fn,fs,ids"), io("sg<fn,fs"), io("su<fn,fs")});
+                        {io("eg<fn,fs,ids"), io("eu<fn,fs,ids"), io("sg<fn,fs"), io("su<fn,fs")}, {shared, shared});
                 f.phase({vm::ActMulQ8, vm::ActMulQ8}, {}, {io("eq,es<eg,eu"), io("sq,ss<sg,su")});
                 f.phase({eg, vm::GemvQ8Dp4a}, {"ffn_down_exps.weight", "ffn_down_shexp.weight"},
-                        {io("ed<eq,es,ids"), io("sd<sq,ss")});
+                        {io("ed<eq,es,ids"), io("sd<sq,ss")}, {slots});
                 f.phase({vm::MoeExpertCombine}, {}, {io("$x<ed,wt,sd")});  // sum_k w_k ed_k + the shared expert
             } else {
-                f.phase({eg, eg}, {"ffn_gate_exps.weight", "ffn_up_exps.weight"}, {io("eg<fn,fs,ids"), io("eu<fn,fs,ids")});
+                f.phase({eg, eg}, {"ffn_gate_exps.weight", "ffn_up_exps.weight"}, {io("eg<fn,fs,ids"), io("eu<fn,fs,ids")}, {shared, shared});
                 f.phase({vm::ActMulQ8}, {}, {io("eq,es<eg,eu")});
-                f.phase({eg}, {"ffn_down_exps.weight"}, {io("ed<eq,es,ids")});
+                f.phase({eg}, {"ffn_down_exps.weight"}, {io("ed<eq,es,ids")}, {slots});
                 f.phase({vm::MoeExpertCombine}, {}, {io("$x<ed,wt")});
             }
             if (latent) f.phase({vm::GemvQ8Dp4a}, {"ffn_routed_up.weight"});  // latent -> d
