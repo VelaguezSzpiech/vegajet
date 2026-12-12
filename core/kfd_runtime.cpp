@@ -279,6 +279,8 @@ bool Device::open(std::string* err) {
     return false;
 }
 bool Device::init(double, size_t, std::string* err) { return open(err); }
+bool Device::prepare_compute(double, size_t, std::string* err) { return open(err); }
+bool Device::activate_compute_ranks(size_t, std::string* err) { return open(err); }
 void Device::shutdown() { open_ = false; }
 bool Device::load_code_object(const std::string&, std::string* err) {
     if (err) *err = "code objects cannot be loaded in a CPU-only build";
@@ -370,9 +372,20 @@ bool Device::open(std::string* err) {
 }
 
 bool Device::init(double vram_arena_gib, size_t host_pinned_mb, std::string* err) {
+    if (open_ && active_compute_ranks_ == devices_.size()) return true;
+    if (!prepare_compute(vram_arena_gib, host_pinned_mb, err)) return false;
+    if (activate_compute_ranks(devices_.size(), err)) return true;
+    shutdown();
+    return false;
+}
+
+bool Device::prepare_compute(double vram_arena_gib, size_t host_pinned_mb, std::string* err) {
+    if (open_ || kfd_fd_ >= 0) {
+        if (err) *err = "compute device already prepared";
+        return false;
+    }
     if (const char* dl = std::getenv("VEGAJET_DISPATCH_LOG"); dl && dl[0] && dlog_fd_ < 0)
         dlog_fd_ = ::open(dl, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-    if (open_) return true;
     {
         // bench/run/doctor own no handler: SIGINT and SIGTERM both drain. serve installs its own after init.
         for (int sig : {SIGINT, SIGTERM}) {
@@ -558,8 +571,8 @@ bool Device::init(double vram_arena_gib, size_t host_pinned_mb, std::string* err
     }
 
     for (size_t i = 0; i < devices_.size(); ++i) {
-        if (!create_aql_queue(i)) {
-            if (err) *err = "Failed to create AQL queue on GPU " + std::to_string(i);
+        if (!prepare_aql_queue(i)) {
+            if (err) *err = "Failed to prepare AQL queue on GPU " + std::to_string(i);
             shutdown();
             return false;
         }
@@ -835,7 +848,7 @@ bool Device::alloc_queue_gtt(size_t gpu_idx, uint64_t bytes, uint32_t extra, Kfd
     return true;
 }
 
-bool Device::create_aql_queue(size_t gpu_idx) {
+bool Device::prepare_aql_queue(size_t gpu_idx) {
     auto& q = queues_[gpu_idx];
     q.gpu_idx      = static_cast<uint32_t>(gpu_idx);
     q.ring_packets = 2048u;
@@ -893,7 +906,10 @@ bool Device::create_aql_queue(size_t gpu_idx) {
                     q.eop_buf, false)) return false;
 
     // 3. CWSR buffer (GTT, 2 MiB-aligned VA)
-    const uint32_t cwsr_req_size = devices_[gpu_idx].cwsr_size + devices_[gpu_idx].ctl_stack_size;
+    q.ctl_stack_request = devices_[gpu_idx].ctl_stack_size;
+    if (devices_[gpu_idx].cwsr_size > UINT32_MAX - q.ctl_stack_request) return false;
+    q.cwsr_request = devices_[gpu_idx].cwsr_size + q.ctl_stack_request;
+    const uint32_t cwsr_req_size = q.cwsr_request;
     if (cwsr_req_size > 0) {
         const uint64_t cwsr_total = align_up(static_cast<uint64_t>(cwsr_req_size) + 65536ULL, 4096ULL);
         const uint64_t cwsr_va = reserve_va(cwsr_total, 0x200000ULL);
@@ -934,11 +950,54 @@ bool Device::create_aql_queue(size_t gpu_idx) {
     q.kernarg_va       = q.kernarg_buf.va;
     q.kernarg_capacity = 512;
     q.kernarg_slot     = 0;
+    return true;
+}
 
-    // 5. Create AQL Compute Queue
+// Single-threaded startup only. No rank can publish until all participants
+// are ready. Roll back partially created queues before returning failure.
+bool Device::activate_compute_ranks(size_t count, std::string* err) {
+    if (!open_ || !count || count > queues_.size() || active_compute_ranks_) {
+        if (err) *err = "invalid compute queue activation";
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!activate_aql_queue(i)) {
+            if (err) *err = "failed to activate AQL queue on rank " + std::to_string(i);
+            shutdown();
+            return false;
+        }
+    }
+    active_compute_ranks_ = count;
+    return true;
+}
+
+bool Device::activate_aql_queue(size_t gpu_idx) {
+    if (!open_ || gpu_idx >= queues_.size() || gpu_idx >= devices_.size()) return false;
+    auto& q = queues_[gpu_idx];
+    if (q.activation_failed) return false;
+    if (q.queue_active) return q.doorbell != nullptr;
+    // Never retry a partially created queue. shutdown owns the queue as soon
+    // as CREATE succeeds, including when the doorbell cannot be mapped.
+    q.activation_failed = true;
+    const auto& ctrl = q.rw_ptr_buf;
+    if (!ctrl.host_ptr || ctrl.size < 4096 || ctrl.va != reinterpret_cast<uint64_t>(ctrl.host_ptr) ||
+        ctrl.owner_gpu_id != devices_[gpu_idx].gpu_id || !q.ring_buf.host_ptr || !q.kernarg_host ||
+        !q.ring_packets || q.ring_buf.size > UINT32_MAX ||
+        q.ring_buf.size != uint64_t(q.ring_packets) * sizeof(AqlDispatchPacket) ||
+        q.cwsr_request > q.cwsr_buf.size || q.ctl_stack_request > q.cwsr_request ||
+        (q.cwsr_request && !q.cwsr_buf.va) ||
+        reinterpret_cast<uint64_t>(q.write_ptr) != ctrl.va + 0x38 ||
+        reinterpret_cast<uint64_t>(q.read_ptr) != ctrl.va + 0x80 ||
+        reinterpret_cast<uint64_t>(q.completion_sig) != ctrl.va + 0x200) {
+        std::fprintf(stderr, "[vegajet::kfd] invalid AQL queue mapping on rank %zu\n", gpu_idx);
+        return false;
+    }
+    if (dlog_fd_ >= 0)
+        dprintf(dlog_fd_, "Q rank=%zu phase=create ctrl=0x%llx ring=0x%llx\n", gpu_idx,
+                static_cast<unsigned long long>(ctrl.va), static_cast<unsigned long long>(q.ring_buf.va));
     kfd_ioctl_create_queue_args cargs{};
     cargs.ring_base_address        = q.ring_buf.va;
-    cargs.ring_size                = static_cast<uint32_t>(ring_bytes);
+    cargs.ring_size                = static_cast<uint32_t>(q.ring_buf.size);
     cargs.gpu_id                   = devices_[gpu_idx].gpu_id;
     cargs.queue_type               = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
     cargs.queue_percentage         = KFD_MAX_QUEUE_PERCENTAGE;
@@ -948,9 +1007,12 @@ bool Device::create_aql_queue(size_t gpu_idx) {
     cargs.eop_buffer_address       = q.eop_buf.va;
     cargs.eop_buffer_size          = 4096ULL;
     cargs.ctx_save_restore_address = q.cwsr_buf.va;
-    cargs.ctx_save_restore_size    = cwsr_req_size;
-    cargs.ctl_stack_size           = devices_[gpu_idx].ctl_stack_size;
-    if (kfd_ioctl(kfd_fd_, AMDKFD_IOC_CREATE_QUEUE, &cargs) != 0) return false;
+    cargs.ctx_save_restore_size    = q.cwsr_request;
+    cargs.ctl_stack_size           = q.ctl_stack_request;
+    if (kfd_ioctl(kfd_fd_, AMDKFD_IOC_CREATE_QUEUE, &cargs) != 0) {
+        std::fprintf(stderr, "[vegajet::kfd] AQL create failed on rank %zu: %s\n", gpu_idx, std::strerror(errno));
+        return false;
+    }
     q.queue_id     = cargs.queue_id;
     q.queue_active = true;
 
@@ -968,6 +1030,7 @@ bool Device::create_aql_queue(size_t gpu_idx) {
     if (q.doorbell_map == MAP_FAILED) { q.doorbell_map = nullptr; return false; }
     q.doorbell = reinterpret_cast<volatile uint64_t*>(reinterpret_cast<uint8_t*>(q.doorbell_map) + db_in_page);
     q.next_write_idx = 0;
+    q.activation_failed = false;
     return true;
 }
 
@@ -1131,6 +1194,7 @@ void Device::destroy_sdma_queue(size_t gpu_idx) {
 }
 
 void Device::shutdown() {
+    active_compute_ranks_ = 0;
     for (size_t i = 0; i < sdma_.size(); ++i) destroy_sdma_queue(i);
     sdma_.clear();
     sdma_errors_.clear();
@@ -1759,6 +1823,7 @@ bool Device::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
                              uint32_t block_x, uint32_t block_y, uint32_t block_z,
                              const void* kernargs, size_t kernarg_bytes,
                              bool barrier, uint32_t dynamic_lds_bytes) {
+    if (gpu_idx >= active_compute_ranks_) return false;
     if (record_dispatches_) dispatched_names_.insert(kernel.name);
     if (dlog_fd_ >= 0)
         dprintf(dlog_fd_, "E rank=%zu seq=%llu kernel=%s grid=%ux%ux%u block=%ux%ux%u kernarg=%zu barrier=%d\n", gpu_idx,
@@ -1839,6 +1904,7 @@ bool Device::submit_batch(size_t gpu_idx) {
             std::_Exit(130);
         }
     }
+    if (gpu_idx >= active_compute_ranks_) return false;
     auto& q = queues_[gpu_idx];
     if (dlog_fd_ >= 0) dprintf(dlog_fd_, "S rank=%zu upto_seq=%llu\n", gpu_idx, static_cast<unsigned long long>(dlog_seq_));
     if (!aql_wait_space(q, 1u, 5000000ULL)) return false;
@@ -1865,6 +1931,7 @@ bool Device::submit_batch(size_t gpu_idx) {
 }
 
 void Device::ring_doorbell(size_t gpu_idx) {
+    if (gpu_idx >= active_compute_ranks_) return;
     auto& q = queues_[gpu_idx];
     (void)aql_publish_packets(q);
 }
@@ -1880,7 +1947,9 @@ bool Device::dispatch_async(size_t gpu_idx, const LoadedKernel& kernel,
 }
 
 bool Device::wait_idle(size_t gpu_idx, uint64_t timeout_us) {
+    if (!open_ || gpu_idx >= queues_.size() || queues_[gpu_idx].activation_failed) return false;
     auto& q = queues_[gpu_idx];
+    if (!q.queue_active) return true;
     if (!aql_wait_completion(q, timeout_us)) {
         std::fprintf(stderr, "[vegajet::kfd] completion failed GPU %zu (sig=%lld rptr=%llu wptr=%llu)\n", gpu_idx,
                      static_cast<long long>(__atomic_load_n(&q.completion_sig->value, __ATOMIC_ACQUIRE)),

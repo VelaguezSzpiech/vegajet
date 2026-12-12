@@ -8587,7 +8587,7 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
         return fail("the universal engine runs only with kernel-owned GTT queue memory; unset VEGAJET_QUEUE_USERPTR");
     auto b = std::make_shared<KfdBackend>();
     std::string e;
-    if (!b->dev_.init(30.5, 64, &e)) return fail("kfd init: " + e);
+    if (!b->dev_.prepare_compute(30.5, 64, &e)) return fail("kfd prepare: " + e);
     if (b->dev_.num_gpus() < ranks)
         return fail("need " + std::to_string(ranks) + " GPUs, found " + std::to_string(b->dev_.num_gpus()));
     if (!b->dev_.load_hsaco_dir(hsaco_dir, &e)) return fail("loading " + hsaco_dir + ": " + e);
@@ -8632,6 +8632,7 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
             if (std::strcmp(bobj, "vj_moe_eq2.hsaco") == 0) eq2_loaded = true;
         }
     }
+    if (!b->dev_.activate_compute_ranks(ranks, &e)) return fail("kfd activation: " + e);
     if (eq2_loaded && vegajet::eq2::moe_union_enabled()) {
         vegajet::eq2::eq2_install_submit(
             [](const vegajet::eq2::Eq2Dispatch& d, void* user) -> bool {

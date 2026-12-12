@@ -241,6 +241,9 @@ struct KfdAqlQueue {
     uint32_t gpu_idx = 0;
     uint32_t queue_id = 0;
     bool queue_active = false;
+    bool activation_failed = false;
+    uint32_t cwsr_request = 0;
+    uint32_t ctl_stack_request = 0;
     uint32_t ring_packets = 2048;
     KfdBuffer ring_buf;
     KfdBuffer eop_buf;
@@ -317,6 +320,9 @@ class Device {
     // Opens /dev/kfd with default arena sizing (30.5 GiB ceiling, 64 MiB pinned staging).
     bool open(std::string* err);
     bool init(double vram_arena_gib, size_t host_pinned_mb, std::string* err = nullptr);
+    // Load code between these calls. Finish activation before exposing the device.
+    bool prepare_compute(double vram_arena_gib, size_t host_pinned_mb, std::string* err);
+    bool activate_compute_ranks(size_t count, std::string* err);
     void shutdown();
 
     // Loads a single unbundled gfx906 .hsaco onto all open GPUs (hard-asserts private_segment_fixed_size == 0!).
@@ -432,6 +438,7 @@ class Device {
 
   private:
     friend class Runtime; // internal executor facade; never part of the shared ABI
+    friend struct QueueStartupTest;
     struct LoadedModule {
         std::string name;
         std::string path;
@@ -441,7 +448,8 @@ class Device {
 
 #ifndef VEGAJET_CPU_ONLY
     uint64_t reserve_va(uint64_t size, uint64_t align = 0x200000ULL);
-    bool create_aql_queue(size_t gpu_idx);
+    bool prepare_aql_queue(size_t gpu_idx);
+    bool activate_aql_queue(size_t gpu_idx);
     void destroy_aql_queue(size_t gpu_idx);
     bool create_sdma_queue(size_t gpu_idx);
     void destroy_sdma_queue(size_t gpu_idx);
@@ -490,6 +498,7 @@ class Device {
     uint64_t va_cursor_ = 0;
     uint64_t va_limit_ = 0;
     bool open_ = false;
+    size_t active_compute_ranks_ = 0;
 };
 
 } // namespace vegajet::kfd

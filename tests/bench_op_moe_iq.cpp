@@ -330,10 +330,11 @@ int main(int argc, char** argv) try {
     const auto dir = code_path(argc - (argc == 3), argv);
     Device dev;
     std::string why;
-    check(dev.init(0.5, 16, &why), why);
+    check(dev.prepare_compute(0.5, 16, &why), why);
     const auto path = dir + "/vj_vm_moe_iq.hsaco";
     load(dev, dir + "/vj_kfd_base.hsaco", 0);
     load(dev, path, 0);
+    check(dev.activate_compute_ranks(1, &why), why);
     Summary summary;
     const double peak = peak_gbs(dev.devices().at(0));
     if (paired) {
