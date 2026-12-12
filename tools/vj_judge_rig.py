@@ -110,14 +110,14 @@ def kfd_evicted_ms(pid):
 
 
 def kernel_log(since, path):
-    """Best-effort copy of the kernel log since the arm started (GPU faults, resets) next to the arm's output."""
-    try:
-        proc = subprocess.run(['journalctl', '-k', '--no-pager', '-o', 'short-precise', '--since', since],
-                              capture_output=True, text=True, timeout=30)
-        lines = [ln for ln in proc.stdout.splitlines() if re.search(r'amdgpu|kfd|drm', ln)]
-        path.write_text('\n'.join(lines[-400:]) + '\n')
-    except (OSError, subprocess.SubprocessError):
-        pass
+    """Scan the entire arm, including faults on ranks not used by the benchmark."""
+    proc = subprocess.run(['journalctl', '-k', '--no-pager', '-o', 'short-precise', '--since', since],
+                          capture_output=True, text=True, errors='replace', timeout=30)
+    require(proc.returncode == 0 and not proc.stderr.strip(), 'kernel journal unavailable for GPU fault check')
+    lines = [ln for ln in proc.stdout.splitlines() if re.search(r'amdgpu|kfd|drm', ln, re.I)]
+    path.write_text('\n'.join(lines) + '\n')
+    return any(re.search(r'page fault|VM_L2_PROTECTION_FAULT_STATUS|GPU reset begin|queue preemption failed',
+                         ln, re.I) for ln in lines)
 
 
 def group_alive(pgid):
@@ -205,9 +205,14 @@ def monitored(cmd, env, prefix, health, deadline):
         finally:
             if proc.poll() is None or group_alive(proc.pid):  # a leader that exited may leave group members behind
                 stop(proc, prefix, reason if proc.poll() is None else f'{reason}: leader exited, group still alive')
-            if proc.returncode != 0:
+            journal_error = None
+            try:
+                if kernel_log(since, prefix.with_suffix('.kernel.log')):
+                    journal_error = 'GPU fault in kernel journal; stop and inspect the rig'
+            except (OSError, subprocess.SubprocessError, Reject) as exc:
+                journal_error = f'GPU fault check unavailable: {exc}'
+            if proc.returncode != 0 or journal_error:
                 try:
-                    kernel_log(since, prefix.with_suffix('.kernel.log'))
                     prefix.with_suffix('.inflight.txt').write_text(unfinished_batches(dispatch_log))
                 except Exception as exc:  # evidence is best effort: never replace the real verdict
                     print(f'vj_judge_rig: failure evidence not written: {exc}', file=sys.stderr)
@@ -216,6 +221,8 @@ def monitored(cmd, env, prefix, health, deadline):
             if evicted:
                 with prefix.with_suffix('.stderr').open('a') as err:
                     err.write(f'[vj_judge_rig] KFD queue evictions (CWSR) during this arm: {evicted} ms\n')
+    if journal_error:
+        raise Reject(ENV_BLOCKER, journal_error)
     return proc.returncode, prefix.with_suffix('.stderr').read_text(errors='replace')
 
 

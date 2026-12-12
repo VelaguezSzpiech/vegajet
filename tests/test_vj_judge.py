@@ -168,6 +168,22 @@ class JudgeTest(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
 
+    def test_rig_monitor_rejects_kernel_fault_after_zero_exit(self):
+        from vj_judge import ENV_BLOCKER, Reject
+        from vj_judge_rig import monitored
+        healthy = SimpleNamespace(check=lambda: None)
+        cmd = [sys.executable, '-c', 'import os,pathlib; pathlib.Path(os.environ["VEGAJET_DISPATCH_LOG"]).write_text("E rank=0 seq=1\\n")']
+        fault = 'kernel: amdgpu: [gfxhub0] no-retry page fault (src_id:0 ring:24)'
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / 'capture.json'
+            journal = subprocess.CompletedProcess([], 0, fault + '\n' + 'amdgpu: idle\n' * 401, '')
+            with patch('vj_judge_rig.subprocess.run', return_value=journal):
+                with self.assertRaises(Reject) as caught:
+                    monitored(cmd, dict(os.environ), prefix, healthy, time.monotonic() + 10)
+            self.assertEqual(caught.exception.status, ENV_BLOCKER)
+            self.assertIn(fault, prefix.with_suffix('.kernel.log').read_text())
+            self.assertTrue(prefix.with_suffix('.dispatch.log').exists())
+
     def test_rig_monitor_stops_members_left_behind_by_an_exited_leader(self):
         from vj_judge_rig import group_alive, monitored
 
