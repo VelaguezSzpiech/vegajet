@@ -33,12 +33,28 @@ def tmem_stop_c(env=os.environ):
 
 TMEM_STOP_C = tmem_stop_c()
 
+def is_evdi_display(device):
+    try:
+        bus = (device / 'subsystem').resolve(strict=True)
+        return bus.name == 'platform' and (device / 'driver').resolve(strict=True) == bus / 'drivers/evdi'
+    except OSError:
+        return False
+
+
 def amd_drm_devices(drm):
     # cardN-DP-M and other connector nodes may also have a device link.
     cards = [path for path in drm.iterdir() if re.fullmatch(r'card[0-9]+', path.name)]
     for card in sorted(cards, key=lambda path: int(path.name[4:])):
         device = card / 'device'
-        if (device / 'vendor').read_text().strip() == '0x1002':
+        try:
+            vendor = (device / 'vendor').read_text().strip()
+        except FileNotFoundError:
+            # EVDI platform displays have no PCI vendor. Fail closed for
+            # missing PCI devices, unknown drivers and broken sysfs links.
+            if is_evdi_display(device):
+                continue
+            raise
+        if vendor == '0x1002':
             yield device
 
 

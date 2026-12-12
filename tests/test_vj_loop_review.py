@@ -256,6 +256,14 @@ class ReviewLoop(unittest.TestCase):
             (dev / 'pp_dpm_mclk').write_text('0: 350Mhz \n1: 800Mhz \n2: 1140Mhz *\n')
             rig = vj_loop.rig_identity(root / 'drm', prof)
             self.assertIsNotNone(rig)
+            display = root / 'drm/card4/device'
+            display.mkdir(parents=True)
+            self.assertIsNone(vj_loop.rig_identity(root / 'drm', prof))
+            driver = root / 'platform/drivers/evdi'
+            driver.mkdir(parents=True)
+            (display / 'subsystem').symlink_to(root / 'platform')
+            (display / 'driver').symlink_to(driver)
+            self.assertEqual(vj_loop.rig_identity(root / 'drm', prof), rig)
             (dev / 'hwmon/hwmon3/power1_cap').write_text('150000000\n')
             self.assertNotEqual(vj_loop.rig_identity(root / 'drm', prof), rig)
             (dev / 'hwmon/hwmon3/power1_cap').write_text('200000000\n')

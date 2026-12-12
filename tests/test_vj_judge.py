@@ -444,6 +444,30 @@ class JudgeTest(unittest.TestCase):
                     (device / 'vendor').write_text(vendor)
             self.assertEqual(list(amd_drm_devices(drm)), [drm / 'card1/device', drm / 'card10/device'])
 
+    def test_rig_card_discovery_only_skips_confirmed_platform_evdi(self):
+        from vj_judge_rig import amd_drm_devices
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp)
+            amd = drm / 'card0/device'
+            amd.mkdir(parents=True)
+            (amd / 'vendor').write_text('0x1002')
+            virtual = drm / 'card1/device'
+            virtual.mkdir(parents=True)
+            for bus, driver in [('platform', 'evdi'), ('pci', 'evdi'), ('platform', 'amdgpu')]:
+                target = drm / bus / 'drivers' / driver
+                target.mkdir(parents=True)
+                (virtual / 'subsystem').symlink_to(drm / bus)
+                (virtual / 'driver').symlink_to(target)
+                if (bus, driver) == ('platform', 'evdi'):
+                    self.assertEqual(list(amd_drm_devices(drm)), [amd])
+                else:
+                    with self.assertRaises(FileNotFoundError):
+                        list(amd_drm_devices(drm))
+                (virtual / 'driver').unlink()
+                (virtual / 'subsystem').unlink()
+            with self.assertRaises(FileNotFoundError):
+                list(amd_drm_devices(drm))
+
     def test_operator_optional_run_is_recorded_and_exported(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / 'state'
