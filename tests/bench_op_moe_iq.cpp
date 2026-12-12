@@ -190,6 +190,20 @@ std::vector<float> iq_shared_reference(const IqShape& s, const vmm::IqDims& d,
     return out;
 }
 
+std::vector<float> iq_split_reference(const IqShape& s, const vmm::IqDims& d,
+                                      const vegajet::quant::PackedVjIq& w, const PlaneStrides& stride,
+                                      const std::vector<uint32_t>& ids, const std::vector<float>& x, size_t pitch) {
+    std::vector<float> out;
+    out.reserve(uint64_t(s.k) * s.rows);
+    for (size_t j = 0; j < ids.size(); ++j) {
+        const uint64_t id = ids[j];
+        const vmm::IqBlocks b{{w.scale_plane.data() + id * stride[0], w.sign_plane.data() + id * stride[1],
+                              w.index_plane.data() + id * stride[2]}, s.type, d};
+        for (uint32_t r = 0; r < s.rows; ++r) out.push_back(iq_wave_row(b, s.cols, r, x.data() + j * pitch));
+    }
+    return out;
+}
+
 constexpr std::string_view kPairMode = "--paired-control";
 constexpr IqShape kPairShape{16, 16, 512, 1536, false, 512};  // Synthetic weights/IDs; shared-x rank geometry.
 
@@ -321,6 +335,94 @@ void run_paired_control(Device& dev, const LoadedKernel& kern, double peak, Summ
             std::to_string(x.size() * sizeof(float)) + ",\"synthetic\":true}";
     summary.sample(json, us, bytes, peak);
 }
+
+// Standalone behavior for incompatible or empty projections. No fusion or selection path is involved.
+void check_paired_standalone(Device& dev, const LoadedKernel& kern, Flags& flags) {
+    constexpr uint32_t type = kPairShape.type, cols = 256, max_rows = 3, pool = 4, padding = 64;
+    struct Case {
+        const char* name;
+        uint32_t rows[2], cols[2];
+        bool pad_up = false;
+    };
+    constexpr Case cases[] = {
+        {"split-stride", {3, 3}, {cols, cols}, true},
+        {"unequal-rows", {3, 2}, {cols, cols}},
+        {"gate-zero-rows", {0, 3}, {cols, cols}},
+        {"up-zero-rows", {3, 0}, {cols, cols}},
+        {"both-zero-rows", {0, 0}, {cols, cols}},
+        {"gate-zero-cols", {3, 3}, {0, cols}},
+        {"up-zero-cols", {3, 3}, {cols, 0}},
+        {"both-zero-cols", {3, 3}, {0, 0}},
+    };
+    const std::vector<uint32_t> ids{3, 0, 3};  // Repeated expert: slots 0 and 2 must still read different x.
+    const auto k = static_cast<uint32_t>(ids.size());
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<float> poison(k * max_rows + 2, nan);  // Include a guard on each side of the payload.
+    vmm::IqDims d{};
+    check(vmm::iq_dims(type, d) && d.block_elems == cols, "unsupported standalone IQ pair geometry");
+    auto& a = dev.vram_arena(0);
+    const auto upload = [&](const auto& data) {
+        const auto va = a.alloc(data.size() * sizeof(data[0]));
+        put(dev, 0, va, data);
+        return va;
+    };
+    for (const auto& c : cases) {
+        a.reset();
+        PairOutput expected{poison, poison};
+        std::array<uint64_t, 2> y{};
+        std::array<Kernarg, 2> args{};
+        for (size_t p = 0; p < args.size(); ++p) {
+            const uint32_t r = c.rows[p], ncols = c.cols[p];
+            y[p] = upload(poison);
+            vm::IqGemvDesc g{0, 0, 0, 0, y[p] + sizeof(float), r, ncols, type, 0};
+            vm::VjExpertIqGemvDesc e{};
+            e.k = k; e.experts = pool;
+            // Empty operations must be successful no-ops even without mapped operands.
+            if (r && ncols) {
+                const size_t pitch = cols + (c.pad_up && p == 1 ? padding : 0);
+                std::vector<float> x(k * (cols + padding), nan);
+                for (uint32_t j = 0; j < k; ++j) {
+                    auto slot = x.begin() + j * pitch;
+                    std::fill_n(slot, cols, 0.0f);
+                    slot[j + p] = (p == 0 ? 1.0f : -1.0f) * float(j + 1);
+                }
+                // One block per row; finite, distinct scales and legal zero index/sign metadata.
+                std::vector<uint8_t> disk(pool * r * d.block_bytes);
+                for (uint32_t b = 0; b < pool * r; ++b) {
+                    const uint16_t scale = static_cast<uint16_t>(0x1400u + 32u * (b + 16u * p));
+                    std::memcpy(&disk[b * d.block_bytes], &scale, sizeof scale);
+                }
+                const auto w = vegajet::quant::repack_to_vj_iq(static_cast<vegajet::quant::DiskQuantType>(type),
+                                                              disk.data(), pool * r, ncols);
+                const PlaneStrides stride{w.scale_plane.size() / pool, w.sign_plane.size() / pool,
+                                          w.index_plane.size() / pool};
+                g.scale_plane = upload(w.scale_plane); g.sign_plane = upload(w.sign_plane);
+                g.index_plane = upload(w.index_plane); g.x = upload(x);
+                e.ids = upload(ids); e.x_stride = pitch * sizeof(float);
+                e.scale_stride = stride[0]; e.sign_stride = stride[1]; e.index_stride = stride[2];
+                const auto out = iq_split_reference({type, k, r, ncols, true, pool}, d, w, stride, ids, x, pitch);
+                std::copy(out.begin(), out.end(), expected[p].begin() + 1);
+            }
+            vm::VjVmOpDesc op{};
+            op.opcode = vm::GemvIqPacked; op.flags = vm::ExpertIndexed; op.rows = r; op.cols = ncols;
+            op.ptr0 = upload(std::vector<vm::IqGemvDesc>{g});
+            op.ptr1 = upload(std::vector<vm::VjExpertIqGemvDesc>{e});
+            args[p] = {upload(std::vector<vm::VjVmOpDesc>{op}), 1u, 0u, upload(std::vector<uint32_t>{0u})};
+        }
+        for (const auto& ka : args)
+            check(dev.enqueue_kernel(0, kern, kWorkgroups * 256, 1, 1, 256, 1, 1, &ka, sizeof ka),
+                  "standalone paired moe_iq enqueue failed");
+        check(dev.submit_batch(0) && dev.wait_idle(0), "standalone paired moe_iq submit/wait failed");
+        for (size_t p = 0; p < args.size(); ++p) {
+            const auto status = get<uint32_t>(dev, 0, args[p].status, 1)[0];
+            const bool output_ok = same_bits(get<float>(dev, 0, y[p], poison.size()), expected[p]);
+            flags.oracle_ok &= status == 0u && output_ok;
+            if (status != 0u || !output_ok)
+                std::cerr << "standalone pair " << c.name << ' ' << (p == 0 ? "gate" : "up")
+                          << ": status=" << status << " output_ok=" << output_ok << '\n';
+        }
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -341,6 +443,8 @@ int main(int argc, char** argv) try {
         const std::string name = "vj_vm_moe_iq_" + std::to_string(kPairShape.type);
         const auto& kern = kernel(dev, 0, path, name, summary);
         run_paired_control(dev, kern, peak, summary);
+        // Separate correctness phase: don't warm or add samples to the original timed control.
+        check_paired_standalone(dev, kern, summary.flags);
         return summary.print("moe_iq_paired_control");
     }
     for (const auto& s : shapes) {
