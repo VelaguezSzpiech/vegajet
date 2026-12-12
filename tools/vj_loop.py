@@ -349,6 +349,7 @@ def autotune_step(args, task, root, parent, state, worktree, builds, target):
     left = remaining(args.deadline)
     sweep = argparse.Namespace(repo=worktree, source=source, isa_build=build, op=op, knob=args.autotune_knob,
                                max_seconds=19.5 if left is None else min(19.5, left - 1),
+                               op_args=tuple(a for a in task.judge_args if a.startswith('--op-arg=')),
                                runs_dir=builds / 'autotune')
     try:
         rc = tune(sweep)

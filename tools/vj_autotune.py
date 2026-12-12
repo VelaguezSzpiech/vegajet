@@ -164,7 +164,8 @@ def tune(args):
             count += 1
             name = f'autotune-{count}'
             cmd = [sys.executable, str(ROOT / 'tools/vj_judge.py'), '--repo', str(root), '--tier', '1',
-                   '--op', args.op, '--isa-build', str(build), '--wall-deadline', str(deadline),
+                   '--op', args.op, *getattr(args, 'op_args', ()), '--isa-build', str(build),
+                   '--wall-deadline', str(deadline),
                    '--task-id', name, '--state-dir', str(artifact / 'state'), '--kb-dir', str(artifact / 'kb')]
             with (artifact / (name + '.log')).open('w', encoding='utf-8') as log:
                 status = subprocess.run(cmd, cwd=root, env=clean_env(), stdout=log, stderr=log).returncode

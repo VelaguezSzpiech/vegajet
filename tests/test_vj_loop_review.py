@@ -271,6 +271,34 @@ class ReviewLoop(unittest.TestCase):
                 with patch.object(vj_loop, 'rig_identity', return_value=None):
                     self.assertIsNone(vj_loop.baseline_key(task, root))
 
+    def test_autotune_forwards_exact_selector_to_inner_judge(self):
+        import argparse
+        import vj_loop  # pyright: ignore[reportMissingImports]
+        import vj_autotune  # pyright: ignore[reportMissingImports]
+        selector = '--op-arg=--shape=cols=512,experts=512,k=16,rows=1536,split_x=true,type=22,x_stride=2048'
+        source = 'ops/kernels/vj_x.hip'
+        module = self.repo / source
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text('#define VJ_TUNE_A 1\n')
+        self.git('add', source)
+        self.git('commit', '-m', 'test knob')
+        task = argparse.Namespace(judge_args=('--op=moe_iq', selector), allowed=(source,))
+        args = argparse.Namespace(autotune_knob=[('VJ_TUNE_A', (1, 2))], autotune_source=None, deadline=None)
+        target = vj_loop.autotune_target(args, task)
+        commands = []
+
+        def capture(cmd, **kwargs):
+            commands.append(cmd)
+            raise RuntimeError('captured judge')
+
+        with patch.object(vj_loop, 'configured'), patch.object(vj_loop, 'ninja'), \
+                patch.object(vj_autotune, 'dependent_objects', return_value=[]), \
+                patch.object(vj_autotune, 'bounded_run', return_value=(0, '')), \
+                patch.object(vj_autotune.subprocess, 'run', side_effect=capture), \
+                self.assertRaisesRegex(RuntimeError, 'captured judge'):
+            vj_loop.autotune_step(args, task, self.repo, 'p', self.local, self.repo, self.local / 'b', target)
+        self.assertEqual([arg for arg in commands[0] if arg.startswith('--op-arg=')], [selector])
+
     def test_autotune_step_sweeps_inside_the_candidate_worktree(self):
         import argparse
         import vj_loop  # pyright: ignore[reportMissingImports]
