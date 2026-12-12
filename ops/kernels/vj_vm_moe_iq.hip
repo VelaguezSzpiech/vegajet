@@ -42,14 +42,22 @@ __device__ __forceinline__ void block_weights4(const vmm::IqBlocks& B, uint64_t 
         const float d = vmm::half_to_float(B.u16(blk, 0));
         const uint32_t ib = k0 / 32, l = (k0 % 32) / 8, j0 = k0 % 8;
         const uint32_t a1 = B.u32(blk, 2 + 8 * ib + 4);
-        const uint8_t gi = B.byte(blk, 2 + 8 * ib + l);
+        const uint32_t gi = B.byte(blk, 2 + 8 * ib + l);
+        // Keep the index byte in the converged metadata load group. Otherwise
+        // gfx906 can sink it into the even-only load and add a serial VM wait.
+        asm volatile("" : : "v"(gi));
         const float db = d * (0.5f + static_cast<float>(a1 >> 28)) * 0.25f;
         const uint8_t signs = iqt::ksigns_iq2xs[(a1 >> (7 * l)) & 127];
-        const uint64_t grid = iqt::iq2xxs_grid[gi];
+        // Full IQ16 chunk: adjacent lanes share blk, ib and l; only j0 differs (0 or 4).
+        // The even lane loads both halves; the odd lane starts with zero. After
+        // reconvergence, pair-swap [1,0,3,2] supplies the odd lane's high dword.
+        const uint64_t grid = j0 == 0u ? iqt::iq2xxs_grid[gi] : 0u;
+        const uint32_t peer_hi = __builtin_amdgcn_mov_dpp(grid >> 32, 0xb1, 0xf, 0xf, true);
+        const uint32_t half = static_cast<uint32_t>(grid) | peer_hi;
 #pragma unroll
         for (uint32_t t = 0; t < 4u; ++t) {
             const uint32_t jj = j0 + t;
-            const uint8_t gv = static_cast<uint8_t>(grid >> (8 * jj));
+            const uint8_t gv = static_cast<uint8_t>(half >> (8 * t));
             w[t] = db * static_cast<float>(gv) * ((signs & iqt::kmask_iq2xs[jj]) ? -1.0f : 1.0f);
         }
     } else if constexpr (T == 22u) {  // IQ2_S
