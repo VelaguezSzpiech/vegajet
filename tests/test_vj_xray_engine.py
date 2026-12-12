@@ -52,6 +52,15 @@ int main() {
     assert(xr::dependency(xr::bound_shape(program[0], base, side), shape));
     xr::Record row{"vj_vm_mla_block", 1, 2, 3, shape, times[2], {}, 1};
     row.write(stdout, 7);
+    vm::IqGemvDesc g{};
+    vm::VjExpertIqGemvDesc e{};
+    e.x_stride = 3072;
+    desc.opcode = vm::GemvIqPacked; desc.flags = vm::ExpertIndexed;
+    desc.ptr1 = base + sizeof g;
+    side.resize(sizeof g + sizeof e);
+    std::memcpy(side.data(), &g, sizeof g);
+    std::memcpy(side.data()+sizeof g, &e, sizeof e);
+    assert(xr::bound_shape(desc, base, side).fields.find("\"x_stride\":3072") != std::string::npos);
 }
 '''
 

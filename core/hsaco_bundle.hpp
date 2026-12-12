@@ -73,6 +73,29 @@ struct Gfx906Budget {
     uint32_t wavefront_size = 64;    // gfx906 is wave64
 };
 
+// Offline tri-state verdict: Unknown (missing metadata) is never a pass.
+enum class TriState { Unknown, Pass, Fail };
+const char* to_string(TriState s);
+
+enum class ArgClass {
+    Unknown,   // no .value_kind, or a value_kind this reader does not classify
+    Explicit,  // user-visible kernel argument (by_value, global_buffer, ...)
+    Hidden,    // compiler/runtime-injected argument (value_kind "hidden_*")
+};
+
+// One `.args` entry. Every field is optional in the metadata; has_* records presence.
+struct KernelArg {
+    std::string name;
+    std::string value_kind;
+    uint64_t offset = 0;
+    uint64_t size = 0;
+    bool has_name = false;
+    bool has_offset = false;
+    bool has_size = false;
+    bool has_value_kind = false;
+    ArgClass cls = ArgClass::Unknown;
+};
+
 struct KernelInfo {
     std::string name;
     uint32_t vgpr_count = 0;
@@ -82,9 +105,69 @@ struct KernelInfo {
     uint32_t kernarg_segment_size = 0;
     uint32_t wavefront_size = 0;
     uint32_t max_flat_workgroup_size = 0;
+    // false when the metadata has no .max_flat_workgroup_size (then the value above is meaningless).
+    bool has_max_flat_workgroup_size = false;
+    // `.args` present (possibly empty) vs missing. Missing => args is empty and all arg checks are Unknown.
+    // Parsed args are already validated: no duplicate fields, no overflow, nothing past kernarg_segment_size,
+    // no overlap between args that carry both .offset and .size.
+    bool has_args = false;
+    std::vector<KernelArg> args;
     bool within_budget = false;
     std::vector<std::string> problems;
 };
+
+// Explicit argument ABI the VM engine expects (core/vm_engine.cpp:2467): offsets 0/8/12/16, widths 8/4/4/8.
+// Hidden args may sit after them, so kernarg_segment_size may exceed kVmExplicitArgBytes.
+struct ArgSlot {
+    uint64_t offset;
+    uint64_t size;
+    const char* value_kind;
+};
+// Declared order matters: explicit args are compared positionally (never sorted), so equal-width swaps fail.
+constexpr std::array<ArgSlot, 4> kVmExplicitArgs = {{{0, 8, "global_buffer"},
+                                                     {8, 4, "by_value"},
+                                                     {12, 4, "by_value"},
+                                                     {16, 8, "global_buffer"}}};
+constexpr uint64_t kVmExplicitArgBytes = 24;
+
+// Fail: definite mismatch (short kernarg segment, explicit arg whose recognized value_kind/offset/size differs
+// from its declared-order slot, extra explicit arg, or fewer than 4 explicit args when every arg is classified).
+// Pass: exactly the four explicit args in declared order matching slot offset/size/value_kind, every arg
+// classified, and every arg (hidden included) carrying offset and size. Unknown: .args missing, or any arg
+// lacks value_kind/offset/size so it cannot be ruled out (incomplete hidden offset/size included) and nothing
+// else fails. `why` (optional) receives a human-readable reason for Fail/Unknown.
+TriState compare_vm_explicit_args(const KernelInfo& kernel, std::string* why = nullptr);
+
+// Offline launch request. Grid is in workgroups (blocks), block in work-items per workgroup.
+struct LaunchRequest {
+    uint64_t grid[3] = {1, 1, 1};
+    uint64_t block[3] = {1, 1, 1};
+    bool has_dynamic_lds = true;  // false => dynamic LDS not known => LDS check Unknown
+    uint64_t dynamic_lds_bytes = 0;
+};
+
+struct LaunchLimits {
+    uint32_t max_workgroup_threads = 1024;           // hardware cap on block.x*block.y*block.z
+    uint32_t max_block_dim[3] = {1024, 1024, 1024};  // per-dimension block cap
+    uint64_t max_grid_work_items = UINT32_MAX;       // HSA dispatch: grid size in work-items fits 32 bits, per dim
+    uint32_t max_lds_bytes = 65536;                  // static + dynamic LDS per workgroup
+};
+
+struct LaunchCheck {
+    TriState state = TriState::Unknown;     // Fail if any failure, else Unknown if any unknowns, else Pass
+    std::vector<std::string> failures;
+    std::vector<std::string> unknowns;
+    uint64_t total_lds_bytes = 0;           // valid only when lds_known
+    bool lds_known = false;
+    uint64_t workgroup_threads = 0;         // valid only when no overflow (0 on overflow)
+};
+
+// Zero dimensions, overflowing products/sums, block/grid caps, kernel .max_flat_workgroup_size (Unknown if the
+// metadata lacks it) and static+dynamic LDS vs limits.max_lds_bytes are all checked without wrapping.
+// Wave-per-workgroup occupancy is bounded implicitly by max_workgroup_threads / kernel wavefront_size; no
+// runtime occupancy code is consulted or changed.
+LaunchCheck check_launch_limits(const KernelInfo& kernel, const LaunchRequest& req,
+                                const LaunchLimits& limits = {});
 
 struct CodeObjectReport {
     bool ok = false;

@@ -813,13 +813,35 @@ bool describe(const GgufFile& f, Description& out, std::string* err, const Bluep
 TensorCheck check_tensors(const GgufFile& f, const Description& d) {
     TensorCheck c;
     std::set<std::string> known;
-    auto problem = [&](const std::string& s) { if (c.problems.size() < 32) c.problems.push_back(s); };
+    std::vector<std::string> missing, shape_errors, unexpected;
+    // Reserve room for every category even when an earlier one has many failures.
+    auto dims = [](const auto& shape) {
+        std::string result = "[";
+        for (size_t i = 0; i < shape.size(); ++i)
+            result += (i ? "," : "") + std::to_string(shape[i]);
+        return result + "]";
+    };
+    auto expected = [&](const TensorSpec& s) {
+        std::string result;
+        const size_t limit = std::min<size_t>(s.shapes.size(), 8);
+        for (size_t i = 0; i < limit; ++i) result += (i ? " or " : "") + dims(s.shapes[i]);
+        if (s.shapes.size() > limit) result += " or ...";
+        return result.empty() ? std::string("<no alternatives>") : result;
+    };
+    auto actual = [&](const GgufTensorInfo& t) {
+        std::vector<uint64_t> shape(t.ne, t.ne + t.n_dims);
+        return dims(shape);
+    };
     for (const auto& s : d.tensors) {
         ++c.checked;
         known.insert(s.name);
         const GgufTensorInfo* t = f.tensor(s.name);
         if (!t) {
-            if (s.required) { ++c.missing_required; problem("missing " + s.name); }
+            if (s.required) {
+                ++c.missing_required;
+                if (missing.size() < 11)
+                    missing.push_back("missing " + s.name + " expected " + expected(s) + " actual <absent>");
+            }
             else ++c.missing_optional;
             continue;
         }
@@ -833,13 +855,19 @@ TensorCheck check_tensors(const GgufFile& f, const Description& d) {
         }
         if (!match) {
             ++c.bad_shape;
-            std::string got = "[";
-            for (uint32_t i = 0; i < t->n_dims; ++i) got += (i ? "," : "") + std::to_string(t->ne[i]);
-            problem("shape " + s.name + " " + got + "]");
+            if (shape_errors.size() < 11)
+                shape_errors.push_back("shape " + s.name + " expected " + expected(s) + " actual " + actual(*t));
         }
     }
     for (const auto& t : f.tensors())
-        if (!known.count(t.name)) { ++c.unexpected; problem("unexpected " + t.name); }
+        if (!known.count(t.name)) {
+            ++c.unexpected;
+            if (unexpected.size() < 10)
+                unexpected.push_back("unexpected " + t.name + " expected <absent> actual " + actual(t));
+        }
+    c.problems.insert(c.problems.end(), missing.begin(), missing.end());
+    c.problems.insert(c.problems.end(), shape_errors.begin(), shape_errors.end());
+    c.problems.insert(c.problems.end(), unexpected.begin(), unexpected.end());
     return c;
 }
 

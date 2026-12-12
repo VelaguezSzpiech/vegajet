@@ -393,7 +393,126 @@ struct MsgPack {
     }
 };
 
+bool parse_args(MsgPack& r, size_t depth, const std::string& kernel_label, std::vector<KernelArg>& out,
+                std::vector<std::string>& problems) {
+    size_t count = 0;
+    if (!r.arr_len(count)) {
+        problems.push_back(kernel_label + ".args is not an array");
+        return false;
+    }
+    if (count > 4096) {
+        problems.push_back(kernel_label + ".args declares an implausible number of arguments");
+        return r.fail(".args too large");
+    }
+    out.clear();
+    for (size_t i = 0; i < count; ++i) {
+        const std::string label = kernel_label + ".args[" + std::to_string(i) + "] ";
+        size_t fields = 0;
+        if (!r.map_len(fields)) {
+            problems.push_back(label + "is not a map");
+            return false;
+        }
+        KernelArg a;
+        std::unordered_set<std::string> seen;
+        for (size_t f = 0; f < fields; ++f) {
+            std::string key;
+            if (!r.str(key)) return false;
+            if (!seen.insert(key).second) {
+                problems.push_back(label + "repeats field '" + key + "'");
+                return r.fail("duplicate .args field '" + key + "'");
+            }
+            if (key == ".name") {
+                if (!r.str(a.name)) return false;
+                a.has_name = true;
+            } else if (key == ".offset") {
+                if (!r.number(a.offset)) {
+                    problems.push_back(label + ".offset is not a non-negative integer");
+                    return false;
+                }
+                a.has_offset = true;
+            } else if (key == ".size") {
+                if (!r.number(a.size)) {
+                    problems.push_back(label + ".size is not a non-negative integer");
+                    return false;
+                }
+                a.has_size = true;
+            } else if (key == ".value_kind") {
+                if (!r.str(a.value_kind)) {
+                    problems.push_back(label + ".value_kind is not a string");
+                    return false;
+                }
+                a.has_value_kind = true;
+            } else if (!r.skip(depth + 1)) {
+                return false;
+            }
+        }
+        if (a.has_value_kind) {
+            static const char* kExplicit[] = {"by_value", "global_buffer", "dynamic_shared_pointer",
+                                              "image",    "sampler",       "pipe",
+                                              "queue"};
+            if (a.value_kind.empty()) {
+                problems.push_back(label + "has an empty .value_kind");
+                return r.fail("empty .value_kind");
+            }
+            if (a.value_kind.rfind("hidden_", 0) == 0) {
+                a.cls = ArgClass::Hidden;
+            } else {
+                for (const char* k : kExplicit)
+                    if (a.value_kind == k) a.cls = ArgClass::Explicit;
+            }
+        }
+        if (a.has_size && a.size == 0) {
+            problems.push_back(label + "has a zero .size");
+            return r.fail("zero-size argument");
+        }
+        if (a.has_offset && a.has_size && a.offset > UINT64_MAX - a.size) {
+            problems.push_back(label + ".offset + .size overflows");
+            return r.fail("argument offset+size overflow");
+        }
+        out.push_back(std::move(a));
+    }
+    return true;
+}
+
+// Cross-checks parsed args against the kernarg segment: bounds and pairwise overlap.
+bool validate_args(const std::string& kernel, uint64_t kernarg, const std::vector<KernelArg>& args,
+                   std::vector<std::string>& problems, MsgPack& r) {
+    std::vector<const KernelArg*> sized;
+    for (const auto& a : args) {
+        if (a.has_offset && a.offset >= kernarg) {
+            problems.push_back("kernel '" + kernel + "': .args offset " + std::to_string(a.offset) +
+                               " lies outside kernarg_segment_size " + std::to_string(kernarg));
+            return r.fail("argument offset outside kernarg segment");
+        }
+        if (a.has_offset && a.has_size) {
+            if (a.offset + a.size > kernarg) {
+                problems.push_back("kernel '" + kernel + "': .args range [" + std::to_string(a.offset) + ", " +
+                                   std::to_string(a.offset + a.size) + ") exceeds kernarg_segment_size " +
+                                   std::to_string(kernarg));
+                return r.fail("argument exceeds kernarg segment");
+            }
+            sized.push_back(&a);
+        }
+    }
+    std::sort(sized.begin(), sized.end(), [](const KernelArg* x, const KernelArg* y) {
+        return x->offset != y->offset ? x->offset < y->offset : x->size < y->size;
+    });
+    for (size_t i = 1; i < sized.size(); ++i) {
+        const KernelArg& prev = *sized[i - 1];
+        const KernelArg& cur = *sized[i];
+        if (prev.offset + prev.size > cur.offset) {
+            problems.push_back("kernel '" + kernel + "': .args overlap: [" + std::to_string(prev.offset) + ", " +
+                               std::to_string(prev.offset + prev.size) + ") and [" + std::to_string(cur.offset) +
+                               ", " + std::to_string(cur.offset + cur.size) + ")");
+            return r.fail("overlapping .args");
+        }
+    }
+    return true;
+}
+
 struct KernelFields {
+    std::vector<KernelArg> args;
+    bool has_args = false;
     std::string name, symbol;
     bool has_name = false, has_symbol = false;
     uint64_t vgpr = 0, sgpr = 0, group = 0, priv = 0, kernarg = 0, wavefront = 0, max_wg = 0;
@@ -450,6 +569,12 @@ bool parse_kernel(MsgPack& r, size_t depth, KernelInfo& out, std::vector<std::st
         } else if (key == ".max_flat_workgroup_size") {
             if (!r.number(k.max_wg)) return false;
             k.has_max_wg = true;
+        } else if (key == ".args") {
+            if (!parse_args(r, depth, "kernel metadata ", k.args, problems)) {
+                if (r.err.empty()) r.fail("malformed .args");
+                return false;
+            }
+            k.has_args = true;
         } else if (!r.skip(depth + 1)) {
             return false;
         }
@@ -482,9 +607,13 @@ bool parse_kernel(MsgPack& r, size_t depth, KernelInfo& out, std::vector<std::st
             return false;
         }
     }
+    if (k.has_args && !validate_args(k.name, k.kernarg, k.args, problems, r)) return false;
     bool ok = true;
     out = KernelInfo{};
     out.name = k.name;
+    out.has_args = k.has_args;
+    out.args = std::move(k.args);
+    out.has_max_flat_workgroup_size = k.has_max_wg;
     out.vgpr_count = clamp_u32(k.vgpr, k.name, ".vgpr_count", problems, ok);
     out.sgpr_count = clamp_u32(k.sgpr, k.name, ".sgpr_count", problems, ok);
     out.group_segment_fixed_size = clamp_u32(k.group, k.name, ".group_segment_fixed_size", problems, ok);
@@ -1001,6 +1130,122 @@ bool verify_bundle(const Manifest& manifest, const std::string& root, const Gfx9
 
 bool verify_bundle(const Manifest& manifest, const std::string& root, BundleReport& out, std::string* err) {
     return verify_bundle(manifest, root, Gfx906Budget{}, out, err);
+}
+
+const char* to_string(TriState s) {
+    switch (s) {
+        case TriState::Pass: return "pass";
+        case TriState::Fail: return "fail";
+        default: return "unknown";
+    }
+}
+
+TriState compare_vm_explicit_args(const KernelInfo& kernel, std::string* why) {
+    auto verdict = [&](TriState s, const std::string& msg) {
+        if (why) *why = msg;
+        return s;
+    };
+    if (!kernel.has_args) return verdict(TriState::Unknown, ".args metadata is missing");
+    if (kernel.kernarg_segment_size < kVmExplicitArgBytes) {
+        return verdict(TriState::Fail, "kernarg_segment_size " + std::to_string(kernel.kernarg_segment_size) +
+                                           " < " + std::to_string(kVmExplicitArgBytes) + " explicit bytes");
+    }
+
+    // An arg of unclassified kind may be explicit, so declared-order positions are uncertain after it.
+    bool unclassified = false;  // some arg has no/unknown value_kind
+    bool incomplete = false;    // some arg lacks offset or size (any class)
+    for (const auto& a : kernel.args) {
+        if (a.cls == ArgClass::Unknown) unclassified = true;
+        if (!a.has_offset || !a.has_size) incomplete = true;
+    }
+    // A slot "may match" when every present field equals it; absent offset/size cannot contradict.
+    auto may_match = [](const KernelArg& a, const ArgSlot& s) {
+        return a.value_kind == s.value_kind && (!a.has_offset || a.offset == s.offset) &&
+               (!a.has_size || a.size == s.size);
+    };
+    size_t pos = 0;
+    for (const auto& a : kernel.args) {
+        if (a.cls != ArgClass::Explicit) continue;
+        const std::string label = "explicit arg '" + a.name + "' (" + a.value_kind + ")";
+        if (!unclassified) {
+            if (pos >= kVmExplicitArgs.size()) return verdict(TriState::Fail, "more than 4 explicit arguments");
+            if (!may_match(a, kVmExplicitArgs[pos]))
+                return verdict(TriState::Fail, label + " at declared position " + std::to_string(pos) +
+                                                   " does not match the expected slot");
+        } else {
+            bool any = false;
+            for (const auto& s : kVmExplicitArgs) any = any || may_match(a, s);
+            if (!any) return verdict(TriState::Fail, label + " matches no expected slot");
+        }
+        ++pos;
+    }
+    if (pos > kVmExplicitArgs.size()) return verdict(TriState::Fail, "more than 4 explicit arguments");
+    if (!unclassified && pos != kVmExplicitArgs.size())
+        return verdict(TriState::Fail, "found " + std::to_string(pos) + " of 4 explicit arguments");
+    if (unclassified || incomplete)
+        return verdict(TriState::Unknown, "an argument lacks value_kind, offset or size; cannot be fully verified");
+    if (why) why->clear();
+    return TriState::Pass;
+}
+
+LaunchCheck check_launch_limits(const KernelInfo& kernel, const LaunchRequest& req, const LaunchLimits& limits) {
+    LaunchCheck c;
+    auto fail = [&](const std::string& m) { c.failures.push_back(m); };
+    static const char* kDim[3] = {"x", "y", "z"};
+    bool dims_ok = true;
+    for (int i = 0; i < 3; ++i) {
+        if (req.block[i] == 0 || req.grid[i] == 0) {
+            fail(std::string("zero launch dimension ") + kDim[i]);
+            dims_ok = false;
+            continue;
+        }
+        if (req.block[i] > limits.max_block_dim[i]) {
+            fail(std::string("block.") + kDim[i] + "=" + std::to_string(req.block[i]) + " exceeds " +
+                 std::to_string(limits.max_block_dim[i]));
+            dims_ok = false;
+        }
+        if (req.block[i] > limits.max_grid_work_items || req.grid[i] > limits.max_grid_work_items / req.block[i]) {
+            fail(std::string("grid.") + kDim[i] + " * block." + kDim[i] + " exceeds " +
+                 std::to_string(limits.max_grid_work_items) + " work-items (or overflows)");
+            dims_ok = false;
+        }
+    }
+    if (dims_ok) {
+        // Custom limits may allow dims whose product exceeds 64 bits (e.g. 2^22 * 2^22 * 2^20): check each step.
+        uint64_t threads = req.block[0];
+        bool overflow = false;
+        for (int i = 1; i < 3 && !overflow; ++i) {
+            if (req.block[i] > UINT64_MAX / threads) overflow = true;
+            else threads *= req.block[i];
+        }
+        if (overflow) {
+            fail("block.x * block.y * block.z overflows 64 bits");
+        } else {
+            c.workgroup_threads = threads;
+            if (threads > limits.max_workgroup_threads)
+                fail("workgroup of " + std::to_string(threads) + " threads exceeds " +
+                     std::to_string(limits.max_workgroup_threads));
+            if (!kernel.has_max_flat_workgroup_size) {
+                c.unknowns.push_back("kernel metadata has no .max_flat_workgroup_size");
+            } else if (threads > kernel.max_flat_workgroup_size) {
+                fail("workgroup of " + std::to_string(threads) + " threads exceeds kernel max_flat_workgroup_size " +
+                     std::to_string(kernel.max_flat_workgroup_size));
+            }
+        }
+    }
+    if (!req.has_dynamic_lds) {
+        c.unknowns.push_back("dynamic LDS size is not known");
+    } else if (req.dynamic_lds_bytes > UINT64_MAX - kernel.group_segment_fixed_size) {
+        fail("static + dynamic LDS overflows");
+    } else {
+        c.total_lds_bytes = uint64_t(kernel.group_segment_fixed_size) + req.dynamic_lds_bytes;
+        c.lds_known = true;
+        if (c.total_lds_bytes > limits.max_lds_bytes)
+            fail("static " + std::to_string(kernel.group_segment_fixed_size) + " + dynamic " +
+                 std::to_string(req.dynamic_lds_bytes) + " B LDS exceeds " + std::to_string(limits.max_lds_bytes));
+    }
+    c.state = !c.failures.empty() ? TriState::Fail : !c.unknowns.empty() ? TriState::Unknown : TriState::Pass;
+    return c;
 }
 
 } // namespace vegajet::bundle

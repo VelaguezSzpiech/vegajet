@@ -108,10 +108,13 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
     // Every tensor in the file must be one the blueprint lowers, at the shape it lowers it at. An extra tensor is
     // a refusal too: it is a weight with no verified lowering path, not something to skip.
     const blueprint::TensorCheck tc = blueprint::check_tensors(file, desc);
-    if (!tc.ok() || tc.unexpected != 0)
+    if (!tc.ok() || tc.unexpected != 0) {
+        std::string examples;
+        for (const auto& problem : tc.problems) examples += (examples.empty() ? "" : "; ") + problem;
         return fail("universal executor: " + opt.artifact + " does not match the " + desc.blueprint + " tensor map (" +
                     std::to_string(tc.missing_required) + " missing, " + std::to_string(tc.bad_shape) + " misshapen, " +
-                    std::to_string(tc.unexpected) + " unexpected): " + (tc.problems.empty() ? "" : tc.problems.front()));
+                    std::to_string(tc.unexpected) + " unexpected): " + examples);
+    }
 
     // The pre-tokenizer is chosen from tokenizer.ggml.pre; a value with no verified split rule is refused rather
     // than tokenized with a neighbour's regex.

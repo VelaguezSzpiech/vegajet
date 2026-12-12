@@ -603,7 +603,7 @@ def measure_operator(ctx, op, flags, requested=None, *, baseline=None, evidence=
         try:
             summary = parse_op_summary(proc.stdout, op_name, evidence=evidence, arm=arm)
             require((requested is None or measured_shape(summary['shapes'], requested)) and
-                    all(measured_filter(summary['shapes'], flag) for flag in flags if flag.startswith('--shape=')),
+                    all(measured_filter(summary['shapes'], flag, op_name) for flag in flags if flag.startswith('--shape=')),
                     f'{op_name} did not measure the requested shape', PARITY_FAIL)
         except Reject as exc:
             if baseline:

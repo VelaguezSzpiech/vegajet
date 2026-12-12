@@ -8,7 +8,37 @@ import re
 
 # These benches implement the selector protocol. Other GPU operators may still
 # run unfiltered through --op, but do not claim exact X-Ray coverage.
-FILTER_OPERATORS = frozenset({'vm_ops', 'latent_attn'})
+FILTER_OPERATORS = frozenset({'vm_ops', 'latent_attn', 'moe_iq'})
+
+
+IQ_KEYS = ('type', 'k', 'rows', 'cols', 'experts', 'x_stride', 'split_x')
+
+
+def iq_identity(shape):
+    if any(type(shape.get(k)) is not int for k in IQ_KEYS[:-1]) or type(shape.get('split_x')) is not bool:
+        return None
+    if shape['x_stride'] != (4 * shape['cols'] if shape['split_x'] else 0):
+        return None
+    fixture = (shape['type'], shape['k'], shape['rows'], shape['cols'], shape['split_x'])
+    if shape['experts'] == 32:
+        if fixture[0] not in (16, 22) or fixture[1:] not in {
+                (16, 512, 1536, False), (16, 512, 1536, True), (8, 37, 768, True)}:
+            return None
+    elif shape['experts'] != 512 or fixture not in {(16, 16, 512, 1536, False), (22, 16, 1536, 512, True)}:
+        return None
+    return {k: shape[k] for k in IQ_KEYS}
+
+
+def iq_filter(shape):
+    """Match descriptor geometry only. Expert IDs and input values are synthetic."""
+    if not isinstance(shape, dict) or set(shape) - {'opcode', 'kernel', 'flags', 'M', *IQ_KEYS}:
+        return None
+    # The standalone kernel checks ExpertIndexed and ignores NonTemporalWeights.
+    if (shape.get('opcode') != 'GemvIqPacked' or shape.get('kernel') != f"vj_vm_moe_iq_{shape.get('type')}"
+            or type(shape.get('flags')) is not int or shape['flags'] not in (32768, 32769)
+            or type(shape.get('M', 1)) is not int or shape.get('M', 1) != 1):
+        return None
+    return iq_identity(shape)
 
 
 def shape_filter(shape):
@@ -43,6 +73,11 @@ def xray_shapes(path, supported_ops):
         shape = row.get('tier1_filter', row.get('shape'))
         if 'tier1_filter' in row and shape is None:
             continue  # X-Ray recognized the operator but could not certify a bench-native filter.
+        if op == 'moe_iq':
+            expected = iq_filter(row.get('shape'))
+            if (row.get('granularity') != 'descriptor' or expected is None
+                    or json.dumps(expected, sort_keys=True) != json.dumps(shape, sort_keys=True)):
+                raise ValueError('unverified IQ fixture identity')
         flag = shape_filter(shape)
         # A latent-attention fixture also echoes the fixed dimensions and
         # compression ratio that the producer checked but did not pass as flags.
@@ -75,7 +110,7 @@ def measured_shape(shapes, requested):
     return all(type(row.get(key)) is type(value) and row[key] == value for key, value in requested.items())
 
 
-def measured_filter(shapes, flag):
+def measured_filter(shapes, flag, op=None):
     """For a user-provided bench flag, compare the emitted, canonical scalar values."""
     if not shapes or not flag.startswith('--shape='):
         return False
@@ -83,6 +118,11 @@ def measured_filter(shapes, flag):
     keys = [pair.partition('=')[0] for pair in requested]
     if len(set(keys)) != len(keys):
         return False
+    if op == 'moe_iq':
+        if len(shapes) != 1 or not isinstance(shapes[0], dict):
+            return False
+        if set(keys) != set(IQ_KEYS) or iq_identity(shapes[0]) is None:
+            return False
     for row in shapes:
         measured = []
         for pair in requested:

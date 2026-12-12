@@ -6,6 +6,7 @@
 // mutations caught (missing / reshaped / unexpected tensors), missing structural keys rejected, lowering to HEAD's
 // ModelDesc + build_step_plan on 1 and 3 GPUs, and PLE / Engram rows streamed out of the GGUF by the prefetcher.
 #include "models/model_blueprints.hpp"
+#include "core/universal_executor.hpp"
 #include "tests/test_common.hpp"
 
 #include <fcntl.h>
@@ -304,6 +305,36 @@ int main() {
              find_by_name("flint") && find_by_name("glm5-flash") && find_by_name("ernie5-flash") &&
              find_by_name("deepseek-v4-flash") && !find_by_name("nope"));
     std::string err;
+    {
+        Description d;
+        for (int i = 0; i < 40; ++i) d.tensors.push_back({"missing." + std::to_string(i), {{1}}, true});
+        d.tensors.push_back({"bad.weight", {{4, 0}, {8, 2}}, true});
+        d.tensors.push_back({"wild.weight", {{4, 0}}, true});
+        d.tensors.push_back({"alternate.weight", {{4, 0}, {8, 2}}, true});
+        d.tensors.push_back({"optional.weight", {{1}}, false});
+        const auto meta = [](vjtest::GgufWriter& w) { w.kv_str("general.architecture", "fixture"); };
+        const auto path = write(meta, {{"bad.weight", {{5, 3}}, true}, {"wild.weight", {{4, 3}}, true},
+                                       {"alternate.weight", {{8, 2}}, true}, {"extra.weight", {{1}}, true}}, "bp_bounded");
+        GgufFile f;
+        VJ_CHECK(f.open(path));
+        const auto c = check_tensors(f, d);
+        VJ_CHECK(c.checked == 44 && c.present == 3 && c.missing_required == 40 && c.missing_optional == 1);
+        VJ_CHECK(c.bad_shape == 1 && c.unexpected == 1 && !c.ok() && c.problems.size() <= 32);
+        bool missing = false, shape = false, unexpected = false;
+        for (const auto& s : c.problems) {
+            missing |= s.find("missing missing.") != std::string::npos;
+            shape |= s.find("shape bad.weight") != std::string::npos && s.find("[4,0]") != std::string::npos &&
+                     s.find("[8,2]") != std::string::npos && s.find("[5,3]") != std::string::npos;
+            unexpected |= s.find("unexpected extra.weight") != std::string::npos;
+        }
+        VJ_CHECK(missing && shape && unexpected);
+        VJ_CHECK(c.problems == check_tensors(f, d).problems);
+        Description clean;
+        clean.tensors = {{"wild.weight", {{4, 0}}, true}};
+        const auto u = check_tensors(f, clean);
+        VJ_CHECK(u.ok() && u.unexpected == 3);
+        std::remove(path.c_str());
+    }
     // ---- qwen3.8-flash-next
     {
         std::string path;
@@ -334,6 +365,13 @@ int main() {
         VJ_CHECK(g.open(p2));
         const TensorCheck c = check_tensors(g, d);
         VJ_CHECK(!c.ok() && c.missing_required == 2 && c.bad_shape == 1 && c.unexpected == 1);
+        universal::ExecutorOptions invalid;
+        invalid.artifact = p2;
+        std::string refusal;
+        VJ_CHECK(!universal::open_executor(invalid, &refusal));
+        VJ_CHECK(refusal.find("missing blk.0.attn_qkv.weight") != std::string::npos &&
+                 refusal.find("shape blk.5.ffn_up_exps.weight") != std::string::npos &&
+                 refusal.find("unexpected blk.7.ffn_down_shared.weight") != std::string::npos);
         std::printf("  flash-next mutations caught: %s; %s; %s\n", c.problems[0].c_str(), c.problems[1].c_str(), c.problems[2].c_str());
         std::remove(p2.c_str());
         std::remove(path.c_str());

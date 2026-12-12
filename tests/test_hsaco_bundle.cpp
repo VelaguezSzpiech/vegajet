@@ -7,6 +7,7 @@
 //    and tensor patterns, plus negative cases that must be rejected rather than guessed.
 #include "core/gguf_arch_detect.hpp"
 #include "core/hsaco_bundle.hpp"
+#include "core/grid_planner.hpp"
 #include "tests/test_common.hpp"
 
 #include <cstdio>
@@ -80,6 +81,8 @@ struct KernSpec {
     bool duplicate_vgpr = false;
     std::string symbol{};  // default: name + ".kd"
     uint64_t vgpr = 32, sgpr = 24, lds = 0, priv = 0, kernarg = 272, wavefront = 64, max_wg = 256;
+    enum class Args { Absent, Empty, Valid, Overlap, Swapped, Duplicate, Overflow, PastEnd, Incomplete, HiddenMissing };
+    Args args = Args::Absent;
 };
 
 std::vector<uint8_t> metadata(const std::vector<KernSpec>& kernels,
@@ -97,7 +100,30 @@ std::vector<uint8_t> metadata(const std::vector<KernSpec>& kernels,
         if (k.emit_name) ++fields;
         if (k.emit_symbol) ++fields;
         if (k.emit_vgpr) fields += k.duplicate_vgpr ? 2 : 1;
-        m.map(fields);
+        using A = KernSpec::Args;
+        m.map(fields + (k.args != A::Absent));
+        if (k.args != A::Absent) {
+            m.str(".args");
+            m.arr(k.args == A::Empty ? 0 : 5);
+            if (k.args != A::Empty) {
+                const auto arg = [&](uint64_t offset, uint64_t size, const char* kind) {
+                    const bool dup = k.args == A::Duplicate && offset == 0;
+                    const bool omit = (k.args == A::Incomplete && offset == 0) ||
+                                      (k.args == A::HiddenMissing && offset == 24);
+                    m.map(3 + dup - omit);
+                    m.str(".offset"); m.u(offset);
+                    if (dup) { m.str(".offset"); m.u(offset); }
+                    if (!omit) { m.str(".size"); m.u(size); }
+                    m.str(".value_kind"); m.str(kind);
+                };
+                arg(0, 8, "global_buffer");
+                arg(k.args == A::Overlap ? 4 : k.args == A::Swapped ? 12 : 8, 4, "by_value");
+                arg(k.args == A::Swapped ? 8 : 12, 4, "by_value");
+                arg(16, 8, "global_buffer");
+                arg(k.args == A::Overflow ? UINT64_MAX : k.args == A::PastEnd ? k.kernarg : 24,
+                    8, "hidden_global_offset_x");
+            }
+        }
         if (k.emit_name) {
             m.str(".name");
             m.str(k.name);
@@ -502,6 +528,56 @@ int main() {
         dup_field.duplicate_vgpr = true;
         elf = make_elf({make_note(metadata({dup_field}))});
         VJ_CHECK(!bundle::inspect_code_object(elf.bytes.data(), elf.bytes.size()).ok);
+
+        using A = KernSpec::Args;
+        using V = bundle::TriState;
+        const auto inspect = [](A args) {
+            KernSpec spec{"vj_abi"};
+            spec.args = args;
+            const auto obj = make_elf({make_note(metadata({spec}))});
+            return bundle::inspect_code_object(obj.bytes.data(), obj.bytes.size());
+        };
+        for (auto args : {A::Overlap, A::Duplicate, A::Overflow, A::PastEnd}) VJ_CHECK(!inspect(args).ok);
+        for (auto args : {A::Absent, A::Incomplete, A::HiddenMissing, A::Empty, A::Swapped, A::Valid}) {
+            const auto report = inspect(args);
+            VJ_CHECK(report.ok && report.kernels.size() == 1);
+            const auto verdict = bundle::compare_vm_explicit_args(report.kernels.at(0));
+            VJ_CHECK(verdict == (args == A::Valid ? V::Pass : args == A::Empty || args == A::Swapped ? V::Fail : V::Unknown));
+        }
+        auto kernel = inspect(A::Valid).kernels.at(0);
+        kernel.group_segment_fixed_size = 4096;
+        bundle::LaunchRequest launch;
+        launch.block[0] = 256;
+        launch.dynamic_lds_bytes = 61440;
+        const auto checked = bundle::check_launch_limits(kernel, launch);
+        VJ_CHECK(checked.state == V::Pass && checked.total_lds_bytes == 65536);
+        VJ_CHECK(planner::compute_gfx906_occupancy(kernel.vgpr_count, kernel.sgpr_count, checked.total_lds_bytes,
+                                                  checked.workgroup_threads).resident_wgs_per_cu == 1);
+        for (uint64_t bytes : {uint64_t(61441), UINT64_MAX}) {
+            launch.dynamic_lds_bytes = bytes;
+            VJ_CHECK(bundle::check_launch_limits(kernel, launch).state == V::Fail);
+        }
+        launch.dynamic_lds_bytes = 0;
+        launch.has_dynamic_lds = false;
+        VJ_CHECK(bundle::check_launch_limits(kernel, launch).state == V::Unknown);
+        launch.has_dynamic_lds = true;
+        for (uint64_t x : {uint64_t(0), uint64_t(257), UINT64_MAX}) {
+            launch.block[0] = x;
+            VJ_CHECK(bundle::check_launch_limits(kernel, launch).state == V::Fail);
+        }
+        launch.block[0] = 256;
+        launch.grid[0] = UINT64_MAX;
+        VJ_CHECK(bundle::check_launch_limits(kernel, launch).state == V::Fail);
+        launch.grid[0] = 1;
+        bundle::LaunchLimits wide;
+        for (auto& limit : wide.max_block_dim) limit = UINT32_MAX;
+        launch.block[0] = launch.block[1] = 1u << 22;
+        launch.block[2] = 1u << 20;
+        VJ_CHECK(bundle::check_launch_limits(kernel, launch, wide).state == V::Fail);
+        launch.block[0] = 256;
+        launch.block[1] = launch.block[2] = 1;
+        kernel.has_max_flat_workgroup_size = false;
+        VJ_CHECK(bundle::check_launch_limits(kernel, launch).state == V::Unknown);
 
         // Trailing bytes after the metadata map.
         elf = make_elf({make_note(metadata({KernSpec{}}, "amdgcn-amd-amdhsa--gfx906", true, true))});

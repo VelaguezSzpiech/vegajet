@@ -77,6 +77,7 @@ inline Shape bound_shape(const vm::VjVmOpDesc& op, uint64_t side_va, const std::
             if (op.flags & vm::ExpertIndexed) {
                 if (auto e = descriptor<vm::VjExpertIqGemvDesc>(op.ptr1, side_va, side)) {
                     s.number("k", e->k); s.number("experts", e->experts); s.flag("split_x", e->x_stride != 0);
+                    s.number("x_stride", e->x_stride);
                     s.inputs[1] = e->ids;
                 }
             }

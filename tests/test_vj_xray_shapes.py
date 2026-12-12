@@ -28,6 +28,23 @@ def sample(step, rank, slot, opcode, shape, us, size, **fields):
 
 
 class ShapeSpecs(unittest.TestCase):
+    def test_iq_fixture_identity_requires_matching_descriptor(self):
+        import vj_xray_shapes as xr  # pyright: ignore[reportMissingImports]
+        for ty in (16, 22):
+            for k, rows, cols, split in [(16, 512, 1536, False), (16, 512, 1536, True), (8, 37, 768, True)]:
+                identity = dict(type=ty, k=k, rows=rows, cols=cols, experts=32, split_x=split,
+                                x_stride=cols * 4 if split else 0)
+                shape = dict(identity, opcode='GemvIqPacked', kernel=f'vj_vm_moe_iq_{ty}', flags=32769)
+                def selector(raw):
+                    return xr._coverage(dict(granularity='descriptor', shape=raw))[3]
+                with self.subTest(identity=identity):
+                    self.assertEqual(selector(shape), identity)
+                    for changes in (dict(experts=511), dict(kernel='vj_vm_moe_iq_17'), dict(flags=0),
+                                    dict(x_stride=1), dict(extra=1), dict(split_x=int(split))):
+                        self.assertIsNone(selector(dict(shape, **changes)))
+                    for key in ('experts', 'x_stride', 'flags'):
+                        self.assertIsNone(selector({k: v for k, v in shape.items() if k != key}))
+
     def setUp(self):
         # Keep writes inside the worktree when verifying the delegated task.
         scratch = tempfile.TemporaryDirectory(dir=os.environ.get('VJ_XRAY_TEST_TMPDIR'))

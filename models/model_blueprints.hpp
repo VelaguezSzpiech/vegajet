@@ -149,7 +149,7 @@ struct HostTableShard {
 
 struct TensorCheck {
     uint32_t checked = 0, present = 0, missing_required = 0, missing_optional = 0, bad_shape = 0, unexpected = 0;
-    std::vector<std::string> problems;  // first 32
+    std::vector<std::string> problems;  // bounded examples from each failure category (at most 32 total)
     bool ok() const { return missing_required == 0 && bad_shape == 0; }
 };
 

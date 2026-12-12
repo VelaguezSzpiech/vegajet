@@ -47,6 +47,8 @@ public:
         return filter;
     }
 
+    size_t size() const { return fields_.size(); }
+
     bool matches(std::initializer_list<Field> actual) const {
         for (const auto& wanted : fields_) {
             bool found = false;
