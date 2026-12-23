@@ -1,0 +1,5 @@
+vj_ds41_ep3_dispatch_post=128
+vj_ds41_ep3_dispatch_wait=128
+vj_ds41_ep3_combine_post=128
+vj_ds41_ep3_combine_reduce=128
+vj_ds41_ep3_alltoall_fused=128

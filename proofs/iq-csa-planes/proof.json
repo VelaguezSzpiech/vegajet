@@ -1,0 +1,41 @@
+{
+  "claim": "Four workgroups per local head for long FP32 attention, raw step at saturated selection, default RAM scenario",
+  "baseline_us": 37272.38,
+  "forecast_us": 35272.38,
+  "inputs": [
+    {
+      "name": "short_overhead_us",
+      "value": 626.1,
+      "label": "MEASURED",
+      "source": "UPDATE 24"
+    },
+    {
+      "name": "growth_us",
+      "value": 4600,
+      "label": "MEASURED",
+      "source": "UPDATE 25: 13.9 - 9.3 ms CSA chain"
+    },
+    {
+      "name": "CU",
+      "value": 60,
+      "label": "DERIVED",
+      "source": "sealed 3x_mi50_gfx906"
+    },
+    {
+      "name": "sync_and_traffic_us",
+      "value": 20,
+      "label": "DERIVED",
+      "source": "PROOF.md HBM, LDS and synchronization budget"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "less than 2000 us saved per token at pos 1000..1999, mismatch vs scalar CPU, stale planes, or short regression > 2 percent"
+}

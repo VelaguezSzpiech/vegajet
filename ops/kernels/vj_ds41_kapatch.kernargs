@@ -1,0 +1,5 @@
+# Keep in sync with ops/kernels/vj_ds41_kapatch_abi.hpp (KapatchArgs).
+vj_ds41_kapatch=120
+vj_ds41_kapatch_retire=120
+vj_ds41_kapatch_noop=80
+vj_ds41_kapatch_verify=80

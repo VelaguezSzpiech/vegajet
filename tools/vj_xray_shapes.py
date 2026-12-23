@@ -11,6 +11,7 @@ import re
 from statistics import mean
 from typing import Any
 
+from vj_judge_shapes import iq_filter
 from vj_opt_store import TAGS
 from vj_pack_task import load_task, one_line, task_markdown
 
@@ -202,7 +203,7 @@ def _coverage(row):
         return 'latent_attn', VM, 'latent_attention', selector
     if kinds == ['GemvIqPacked'] and kernels and all(k == 'vj_vm_moe_iq' or
                                                      re.fullmatch(r'vj_vm_moe_iq_\d+', k) for k in kernels):
-        return 'moe_iq', MOE, 'moe_iq', None  # bench reports shapes but does not accept a case filter
+        return 'moe_iq', MOE, 'moe_iq', iq_filter(shape) if row['granularity'] == 'descriptor' else None
     if len(kinds) == 1 and kinds[0] in VM_CASES and VM_CASES[kinds[0]][0] in kernels:
         opcode = kinds[0]
         kernel, prefix = VM_CASES[opcode]

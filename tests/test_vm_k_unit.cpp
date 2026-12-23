@@ -3,7 +3,10 @@
 // sub4 repack group: uneven bandwidth-weighted FF splits land on whole units, FF companions (gate / up rows) match
 // the down projection's K columns, empty or misaligned K slices are refused, and every rank's sub4 slice image is
 // byte-identical (codes and scale / zero words) to the same columns of the unsplit image.
+#include "tests/test_common.hpp"
 #include "models/model_blueprints.hpp"
+#include <sys/wait.h>
+#include <unistd.h>
 #include "core/quant_repacker.hpp"
 #include "core/vm_split_policy.hpp"
 #include "core/vm_weight_upload.hpp"
@@ -49,8 +52,128 @@ std::vector<uint32_t> plane(const ve::TensorImage& img, size_t p) {
 }  // namespace
 
 int main() {
+    // Isolate each negative case: legacy VJ_CHECK and overflow bugs can terminate a child.
+    for (int test = 0; test < 7; ++test) {
+        std::fflush(nullptr);
+        const pid_t pid = fork();
+        if (pid == 0) {
+            bool pass = false;
+            std::string err;
+            ve::TensorImage img;
+            const auto f32 = static_cast<uint32_t>(q::DiskQuantType::F32);
+            if (test < 2) {
+                vjtest::GgufWriter w;
+                std::vector<float> a(64, 1.f), b(64, 2.f);
+                auto bytes = [](const std::vector<float>& x) {
+                    const auto* p = reinterpret_cast<const uint8_t*>(x.data());
+                    return std::vector<uint8_t>(p, p + x.size() * sizeof(float));
+                };
+                w.tensor("A", {32, 2}, f32, bytes(a));
+                w.tensor("B", {32, 2}, f32, bytes(b));
+                const auto path = vjtest::write_temp(w.build(), "b5follow");
+                ve::WeightStreamer s;
+                if (s.open(path, &err)) {
+                    if (test == 0) {
+                        ve::TensorImage valid;
+                        pass = s.image("A", q::NativeFormat::VJ_Q8_DP4A, false, 0, 2, &valid, &err) &&
+                               valid.bytes.size() == a.size() * sizeof(float) &&
+                               std::memcmp(valid.bytes.data(), a.data(), valid.bytes.size()) == 0;
+                        err.clear();
+                        pass = !s.image("A", q::NativeFormat::VJ_Q8_DP4A, false, 2, 4, &img, &err) && !err.empty() && pass;
+                        for (bool cached : {false, true}) {
+                            if (cached && !s.preload("A", &err)) pass = false;
+                            const auto before = s.stats();
+                            for (const auto end : {0u, 16u, 64u}) {
+                                err.clear();
+                                const bool ok = s.image("A", q::NativeFormat::VJ_Q8_DP4A, false, 0, 2, &img, &err,
+                                                        end == 0 ? 16 : 0, end);
+                                if (ok || err.find("K slice") == std::string::npos ||
+                                    s.stats().disk_bytes != before.disk_bytes || s.stats().tensors != before.tensors) {
+                                    std::fprintf(stderr, "invalid K cut: cached=%d end=%u accepted=%d read=%llu\n",
+                                                 int(cached), end, int(ok),
+                                                 static_cast<unsigned long long>(s.stats().disk_bytes - before.disk_bytes));
+                                    pass = false;
+                                }
+                            }
+                        }
+                        // Corrupt only the synthetic streamer's owned metadata after header validation.
+                        // Both products wrap to a plausible short read without checked arithmetic.
+                        auto& meta = *const_cast<vegajet::GgufTensorInfo*>(s.find("A"));
+                        const auto original = meta;
+                        for (bool async : {false, true}) {
+                            meta.n_dims = async ? 3 : 2;
+                            meta.ne[1] = async ? (uint64_t{1} << 63) + 1 : (uint64_t{1} << 57) + 1;
+                            meta.ne[2] = 2;
+                            const auto before = s.stats().disk_bytes;
+                            err.clear();
+                            if (async) s.prefetch("A");
+                            if (s.preload("A", &err) || err.empty() || s.stats().disk_bytes != before) {
+                                std::fprintf(stderr, "preload overflow not refused: async=%d\n", int(async));
+                                pass = false;
+                            }
+                        }
+                        meta = original;
+                        pass = s.preload("A", &err) && pass;
+                    } else {
+                        pass = !s.image_experts("A", q::NativeFormat::VJ_Q8_DP4A, uint64_t{1} << 63, 1, 0, 1, &img, &err, 1) && !err.empty();
+                        err.clear();
+                        pass = !s.image_experts("A", q::NativeFormat::VJ_Q8_DP4A, 3, 1, 0, 1, &img, &err, 1) && !err.empty() && pass;
+                        err.clear();
+                        pass = !s.image_experts("A", q::NativeFormat::VJ_Q8_DP4A, uint64_t{1} << 63, 3, 0, 1, &img, &err, 1) && !err.empty() && pass;
+                        ve::TensorImage x, y, combined;
+                        err.clear();
+                        pass = s.image("A", q::NativeFormat::VJ_Q8_DP4A, true, 0, 1, &x, &err) &&
+                               s.image("A", q::NativeFormat::VJ_Q8_DP4A, true, 1, 2, &y, &err) &&
+                               s.image_experts("A", q::NativeFormat::VJ_Q8_DP4A, 2, 1, 0, 1, &combined, &err, 2) &&
+                               combined.plane_off.size() == 2 && combined.bytes.size() == x.bytes.size() + y.bytes.size() &&
+                               combined.plane_off[1] == x.plane_off[1] + y.plane_off[1] &&
+                               std::memcmp(combined.bytes.data(), x.bytes.data(), x.plane_off[1]) == 0 &&
+                               std::memcmp(combined.bytes.data() + x.plane_off[1], y.bytes.data(), y.plane_off[1]) == 0 &&
+                               std::memcmp(combined.bytes.data() + combined.plane_off[1], x.bytes.data() + x.plane_off[1], x.bytes.size() - x.plane_off[1]) == 0 &&
+                               std::memcmp(combined.bytes.data() + combined.plane_off[1] + x.bytes.size() - x.plane_off[1], y.bytes.data() + y.plane_off[1], y.bytes.size() - y.plane_off[1]) == 0 && pass;
+                    }
+                }
+                std::remove(path.c_str());
+            } else {
+                const q::NativeFormat formats[] = {q::NativeFormat::VJ_Q8_DP4A, q::NativeFormat::VJ_Q4_DOT8,
+                    q::NativeFormat::VJ_Q4_A8, q::NativeFormat::VJ_Q3_DOT8, q::NativeFormat::VJ_Q2_DOT8};
+                std::vector<float> src(48, 1.f);
+                pass = !ve::device_image(formats[test - 2], f32, reinterpret_cast<const uint8_t*>(src.data()),
+                                          1, 48, true, &img, &err) && !err.empty();
+            }
+            _exit(pass ? 0 : 1);
+        }
+        int status = 0;
+        const bool waited = pid > 0 && waitpid(pid, &status, 0) == pid;
+        check(waited && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+              std::string("review negative ") + std::to_string(test + 1));
+    }
     const auto f32 = static_cast<uint32_t>(q::DiskQuantType::F32);
+    {
+        uint8_t src[18]{};
+        ve::TensorImage img;
+        std::string err;
+        const bool ok = ve::device_image(q::NativeFormat::VJ_IQ_PACKED,
+            static_cast<uint32_t>(q::DiskQuantType::IQ4_NL), src, uint64_t{1} << 32, 32, true, &img, &err);
+        check(!ok && !err.empty(), "oversized rows rejected before narrowing");
+        err.clear();
+        check(!ve::device_image(q::NativeFormat::VJ_IQ_PACKED, static_cast<uint32_t>(q::DiskQuantType::IQ4_NL),
+              src, 1, 33, true, &img, &err) && !err.empty(), "misaligned IQ reports failure");
+        err.clear();
+        check(!ve::device_image(q::NativeFormat::VJ_Q8_DP4A, f32, src, UINT32_MAX, UINT32_MAX,
+              false, &img, &err) && !err.empty(), "float byte overflow rejected");
+        const size_t short_bytes = sizeof(src) - 1;
+        err.clear();
+        check(!ve::device_image(q::NativeFormat::VJ_IQ_PACKED, static_cast<uint32_t>(q::DiskQuantType::IQ4_NL),
+              src, 1, 32, true, &img, &err, nullptr, 0, 0, &short_bytes) && !err.empty(), "short IQ source rejected");
+        const size_t full_bytes = sizeof(src);
+        check(ve::device_image(q::NativeFormat::VJ_IQ_PACKED, static_cast<uint32_t>(q::DiskQuantType::IQ4_NL),
+              src, 1, 32, true, &img, &err, nullptr, 0, 0, &full_bytes) && img.bytes.size() == full_bytes,
+              "complete IQ source packed");
+    }
     // --- the unit is a property of (native format, disk type), never of a slice's geometry ---
+    check(ve::disk_row_bytes(static_cast<uint32_t>(q::DiskQuantType::F32), (uint64_t{1} << 62) + 1) == 0,
+          "disk row byte count must not wrap to four bytes");
     check(q::native_k_unit(q::NativeFormat::VJ_Q2_DOT8, q::DiskQuantType::IQ2_XXS) == q::kSub4Group &&
               q::native_k_unit(q::NativeFormat::VJ_Q3_DOT8, q::DiskQuantType::F32) == q::kSub4Group,
           "sub4 tiers: the sub4 group, whatever the source");

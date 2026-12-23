@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stage 1 of a step over several chats: kernel VJ_STAGE1_LANES, whose wave t picks the experts of row t with
+// VJ_ROUTER_TOPK(args, t). A macro, not a template: the wrapping would change the register allocation of the proven kernel.
+#pragma once
+#ifndef VJ_STAGE1_KA
+#define VJ_STAGE1_KA Stage1LanesKA
+#endif
+#include "ops/kernels/m5n/vj_m5n_lanes_abi.hpp"
+#include "ops/kernels/m5n/vj_m5n_lanes_rows.hiph"
+#include "ops/kernels/m5n/vj_m5n_overlap_m_body.hiph"
+#include "ops/kernels/vj_m5n_gdp_stage.hiph"
+
+#ifndef VJ_M5N_PART2  // the second half of vj_m5n_lanes.hip has its own kernels only
+extern "C" __global__ __launch_bounds__(256) __attribute__((amdgpu_num_vgpr(48))) void VJ_STAGE1_LANES(const VJ_STAGE1_KA) {
+    const auto* k = VJ_KERNARG(Stage1LanesKA);
+    const LaneRows& rows = *(const LaneRows*)&k->rows;
+    uint32_t g = blockIdx.x;
+    if (g < k->s.gdp_wgs) {  // one set of nh x 4 groups per lane
+        GdpKA a = *(const GdpKA*)&k->s.gdp;
+        const uint32_t nh = a.nh, run = rows.run[g / (nh * 4u)], first = run & 0xFFu;
+        const RowAt r = row_at(rows, first);
+        a.pos = r.pos;
+        a.m = run >> 8;
+        a.proj += uint64_t(first) * a.proj_stride * 4u;
+        a.out += uint64_t(first) * a.out_stride * 4u;
+        a.rec += uint64_t(first) * nh * 16u;
+        a.conv_ring += uint64_t(r.lane) * (8u * nh * 704u * 4u);
+        a.s_ring += uint64_t(r.lane) * (8u * nh * 64u * 128u * 4u);
+        return vjm5ngdp::step4_stage_wg<false>(a, g % nh, g / nh % 4u);
+    }
+    g -= k->s.gdp_wgs;
+    if (g < k->s.ln_wgs) return layernorm_wg(*(const m5n::LayerNormArgs*)&k->s.ln, make_uint3(g, 0u, 0u));
+    g -= k->s.ln_wgs;
+    const uint32_t wave = __builtin_amdgcn_readfirstlane(threadIdx.x >> 6);
+    if (k->s.moe_waves) {
+#ifdef VJ_STAGE1_SPLIT
+        if (g < 2u) {  // wave w of group g routes row 4 g + w; no group waits for the other
+            if (g * 4u + wave < k->s.plan.M) VJ_ROUTER_TOPK(*(const m5n::RouterArgs*)&k->s.router, g * 4u + wave);
+            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");  // the picks of every wave are written before the count
+            __shared__ uint32_t last;
+            __syncthreads();
+            if (threadIdx.x == 0u) last = __hip_atomic_fetch_add((VJ_KERNARG(Stage1SplitKA))->routed, 1u, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT) & 1u;
+            __syncthreads();
+            if (!last) return;
+            return router_plan_wg<true>(*(const m5n::PlanArgs*)&k->s.plan, make_uint3(0u, 0u, 0u));
+        }
+        g -= 2u;
+#else
+        if (g == 0u) {  // wave w routes rows w and w + 4, then the group plans the expert items of all rows
+            const auto& router = *(const m5n::RouterArgs*)&k->s.router;
+            if (wave < k->s.plan.M) VJ_ROUTER_TOPK(router, wave);
+            // Not a loop: its invariants would stay in registers over both rows and spill.
+            if (wave + 4u < k->s.plan.M) VJ_ROUTER_TOPK(router, wave + 4u);
+            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+            __syncthreads();
+            return router_plan_wg<true>(*(const m5n::PlanArgs*)&k->s.plan, make_uint3(0u, 0u, 0u));
+        }
+        --g;
+#endif
+    }
+    uint32_t w = g * 4u + wave;
+    if (w < k->s.moe_waves) return quant_wg(*(const m5n::QuantArgs*)&k->s.quant, make_uint3(w % 12u, w / 12u, 0u));
+    w -= k->s.moe_waves;
+    if (w >= k->s.attn_waves) return;
+    const uint32_t kv = 4u * k->s.ln_wgs;  // attention blocks: one layernorm group per row
+    if (w < kv) {
+        m5n::KvAppendArgs a = *(const m5n::KvAppendArgs*)&k->s.kv;
+        const RowAt r = row_at(rows, w >> 2);
+        a.pos = r.lane * rows.lane_rows + r.pos - (w >> 2);
+        return kv_append_wg(a, make_uint3(w & 3u, w >> 2, 0u));
+    }
+    attn_q_wg(*(const m5n::AttnQArgs*)&k->s.q, make_uint3((w - kv) & 1u, (w - kv) >> 1, 0u));
+}
+#endif

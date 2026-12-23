@@ -1,0 +1,7 @@
+{
+ "claim":"FP32 card-to-card gather and rank-zero HC residual post in the next HC pre submission, per raw step, independent of input and FFN fanouts. First of its kind, no kernel baseline.",
+ "baseline_us":45040.38,"forecast_us":44736.78,
+ "inputs":[{"name":"overhead_us","label":"MEASURED","value":935.3,"source":"sealed UPDATE 22"},{"name":"post_us","label":"MEASURED","value":4.674,"source":"astra/work/postbench3.log minimum of 11 x 2000, post22bench.cpp -O3 -march=znver1"},{"name":"system_dispatch_us","label":"MEASURED","value":2.47,"source":"qwen4-race COMMON UPDATE 32"},{"name":"peer_GBs","label":"MEASURED","value":[12.98,6.85],"source":"COMMON budget"},{"name":"rank0_GBs","label":"MEASURED","value":14.12,"source":"COMMON UPDATE 11"},{"name":"hbm_GBs","label":"MEASURED","value":787,"source":"COMMON UPDATE 10"},{"name":"sites","value":77,"label":"DERIVED","source":"40 attention + 40 FFN less two before Engram and final"}],
+ "iron_rule":[["ram-prove","--model","ds41_iq1m_tp3","--proposal","p.json"]],
+ "refuted_if":"any different HC stream on identical input, nonzero status, or saving below 303 us per full M1 step in repeated paired runs"
+}

@@ -1,6 +1,6 @@
 # Universal Engine TP=3 Scorecard (`feat/universal-engine` @ `2026-12-08`)
 
-- **Branch & HEAD:** `feat/universal-engine` (`e04320b` + `2026-12-08` sub-10 ms `verify_straight` sprint, built with `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`)
+- **Branch & HEAD:** `feat/universal-engine` (`e04320b` + `2026-12-08` sub-10 ms `verify_straight` sprint, built with `-DVEGAJET_ROCM_PATH=<TheRock-7.12-prefix>`)
 > Historical scorecard: measured at 150 W caps before 2026-12-05; current rig and thermal policy: `docs/RIG_POLICY.md`.
 
 - **Hardware & Telemetry:** `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap), `0 UE / 0 CE / 0 DE` (`rasStop=null`, `ceDelta={}`), `TMem = 38–48 °C` (`< 65 °C`)

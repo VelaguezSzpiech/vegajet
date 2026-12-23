@@ -1,0 +1,25 @@
+{
+  "id": "flow-mirror",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 635.7,
+    "extra_bytes": [
+      0,
+      0,
+      158138368
+    ]
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "t41/a42 vs a42mix MRI: 48.96-36.2 - 2*1.27 launch - 2*1.27 publication proxy, round down"
+    },
+    "extra_bytes": {
+      "label": "DERIVED",
+      "source": "rank2 80*(24*81920 + two pages) +192 KiB streams"
+    }
+  },
+  "refuted_if": "under 280 us raw saving, cap exceeded, failed drains or mismatch"
+}

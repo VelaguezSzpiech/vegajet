@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Kernel VJ_UP_WIDE for up to VJ_UP_ROWS rows; included once per size. Macros, not a template: the wrapping would change the
+// register allocation of the proven kernel.
+#include "ops/kernels/m5n/vj_m5n_overlap_m_body.hiph"
+
+// vj_m5n_up_lat_fast_m with 16 waves a group: a group holds the latents of four rows (256 threads each), a group of the
+// product 32 matrix rows, two per wave instead of eight. red.nchunk 1 or 2.
+extern "C" __global__ __launch_bounds__(1024) __attribute__((amdgpu_num_vgpr(48))) void VJ_UP_WIDE(const UpLatFastKA) {
+    constexpr uint32_t MM = VJ_UP_ROWS;
+    __shared__ union { fastm::SetLds<MM> gemv; float sq[4][12]; } lds;
+    const auto* k = VJ_KERNARG(UpLatFastKA);
+    const uint32_t m = k->m, tile = blockIdx.x, tiles = MM > 4u ? (m + 3u) >> 2 : 1u, tid = threadIdx.x & 255u;
+    const FastSeg& up = *(const FastSeg*)&k->up;
+    if (tile >= tiles) return fastm::seg_wg<MM, 16u>(up, tile - tiles, k->rg, m, lds.gemv);
+    // All lanes of a wave belong to one row: a scalar row number, or the experts' offsets take ten vector registers.
+    const uint32_t slot = threadIdx.x >> 8, t = MM > 4u ? tile * 4u + VJ_UNIFORM(slot) : slot;
+    constexpr uint32_t E = m5n::kLatent / 256u;
+    const AllreduceKA& ar = *(const AllreduceKA*)&k->ar;
+    const m5n::ReduceArgs& red = *(const m5n::ReduceArgs*)&k->red;
+    const bool in = t < m;
+    float v[E];
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) v[e] = 0.0f;
+    if (in) {
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e) {
+            const uint32_t i = tid + e * 256u;
+            v[e] = red.nchunk == 1u ? reduce_row<1, true>(red, t, i) : reduce_row<2, true>(red, t, i);
+        }
+        if (!ar_cells<E>(ar, MM > 4u ? tile : 0u, v)) return;  // thread 256 (t % 4) + i of tile t / 4 carries value i of row t
+        float* x = ar.x + m * kMixDim + t * m5n::kLatent + tid;
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e) x[e * 256u] = v[e];
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e) {
+            const float s = wave_add(v[e] * v[e]);
+            if ((tid & 63u) == 0u) lds.sq[slot][e * 4u + (tid >> 6)] = s;
+        }
+    }
+    __syncthreads();
+    if (!in) return;
+    float total = 0.0f;
+#pragma unroll
+    for (uint32_t w = 0; w < 4u * E; ++w) total += lds.sq[slot][w];
+    const float inv = 1.0f / sqrtf(total * (1.0f / float(m5n::kLatent)) + k->norm.eps);
+    float mine = 0.0f;
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e)
+        if (k->lat_first == e * 256u) mine = v[e] * inv * k->norm.gamma[tid + e * 256u];
+    k->norm.out[size_t(t) * up.y_stride + tid] = mine;
+    const size_t at = size_t(t) * up.y_q_cols + up.rows + tid;
+    fastm::store_q8_lane(mine, up.y_xq + at, (tid & 31u) == 0u ? up.y_xd + (at >> 5) : nullptr);
+}
+#undef VJ_UP_WIDE
+#undef VJ_UP_ROWS

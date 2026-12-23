@@ -1,0 +1,29 @@
+{
+  "claim": "Standalone launch sensitivity per prefill input at sealed common overhead",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 30903.77399588272,
+  "inputs": [
+    {
+      "name": "agent launch us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race UPDATE 32"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Mismatch in logits, planes or picks; slower tile or <240 us/input saved at 1024+ on matched full tiles"
+}

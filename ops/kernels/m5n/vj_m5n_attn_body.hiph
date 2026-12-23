@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include <hip/hip_runtime.h>
+// NemoChonk sparse (DSA) multi-query attention on gfx906: LayerNorm, KV / indexer-key quantisation, indexer score,
+// top-2048 selection, chunked attention over the selected keys and the chunk merge. M = 1 and batched tokens use
+// the same kernels. score_s = sum_h w_h relu(q_h . k_s); attention scale 1/16; no positional encoding.
+#include "m5n_dev.hiph"
+
+using namespace m5n;
+
+namespace {
+
+// int8 quantise one 128-element block held as lane l = elements l and l+64; returns the block scale.
+__device__ __forceinline__ float quant128(float v0, float v1, uint8_t* dst) {
+    const uint32_t l = M5N_LANE;
+    float amax = fmaxf(fabsf(v0), fabsf(v1));
+    for (uint32_t o = 32; o; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 64));
+    const float sc = amax * (1.0f / 127.0f), inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+    uint32_t w0 = uint32_t(int(rintf(v0 * inv))) & 255u, w1 = uint32_t(int(rintf(v1 * inv))) & 255u;
+    w0 |= __shfl_xor(w0 << 8, 1, 64);
+    w1 |= __shfl_xor(w1 << 8, 1, 64);
+    w0 |= __shfl_xor(w0 << 16, 2, 64);
+    w1 |= __shfl_xor(w1 << 16, 2, 64);
+    if ((l & 3u) == 0u) {
+        reinterpret_cast<uint32_t*>(dst)[l >> 2] = w0;
+        reinterpret_cast<uint32_t*>(dst)[16u + (l >> 2)] = w1;
+    }
+    return sc;
+}
+
+__device__ __forceinline__ uint32_t f32_key(float f) {  // monotonic unsigned image of a float
+    const uint32_t u = __builtin_bit_cast(uint32_t, f);
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+
+// Calls f(index, value) for every i = first + k*stride < end, eight loads in flight.
+template <class F>
+__device__ __forceinline__ void for_scores(const float* sc, uint32_t first, uint32_t stride, uint32_t end, F f) {
+#pragma unroll 1
+    for (uint32_t base = first; base < end; base += 8u * stride) {
+        float v[8];
+#pragma unroll
+        for (uint32_t k = 0; k < 8u; ++k) v[k] = sc[base + k * stride < end ? base + k * stride : base];
+#pragma unroll
+        for (uint32_t k = 0; k < 8u; ++k)
+            if (base + k * stride < end) f(base + k * stride, v[k]);
+    }
+}
+
+// In-place inclusive scan of one value per thread over a 256-thread group (recursive doubling, double buffer).
+// Returns this thread's inclusive prefix; `total` receives the sum over all threads.
+__device__ __forceinline__ uint32_t scan256(uint32_t v, uint32_t (*buf)[256], uint32_t& total) {
+    const uint32_t tid = threadIdx.x;
+    buf[0][tid] = v;
+    __syncthreads();
+    uint32_t cur = 0u;
+    for (uint32_t k = 1u; k < 256u; k <<= 1) {
+        buf[cur ^ 1u][tid] = buf[cur][tid] + (tid >= k ? buf[cur][tid - k] : 0u);
+        __syncthreads();
+        cur ^= 1u;
+    }
+    const uint32_t mine = buf[cur][tid];
+    total = buf[cur][255];
+    __syncthreads();
+    return mine;
+}
+
+}  // namespace
+
+__device__ __forceinline__ void layernorm_wg(const LayerNormArgs& a, const uint3 b) {  // grid n, block 256
+    __shared__ float red[4];
+    const uint32_t n = b.x, tid = threadIdx.x, l = M5N_LANE, wave = tid >> 6;
+    const float* x = a.in + size_t(n) * a.dim;
+    float s = 0.0f;
+    for (uint32_t i = tid; i < a.dim; i += 256u) s += x[i];
+    for (uint32_t o = 32; o; o >>= 1) s += __shfl_xor(s, o, 64);
+    if (l == 0) red[wave] = s;
+    __syncthreads();
+    const float mean = ((red[0] + red[1]) + (red[2] + red[3])) / float(a.dim);
+    __syncthreads();
+    float v = 0.0f;
+    for (uint32_t i = tid; i < a.dim; i += 256u) v += (x[i] - mean) * (x[i] - mean);
+    for (uint32_t o = 32; o; o >>= 1) v += __shfl_xor(v, o, 64);
+    if (l == 0) red[wave] = v;
+    __syncthreads();
+    const float inv = 1.0f / sqrtf(((red[0] + red[1]) + (red[2] + red[3])) / float(a.dim) + a.eps);
+    for (uint32_t i = tid; i < a.dim; i += 256u)
+        a.out[size_t(n) * a.dim + i] = (x[i] - mean) * inv * a.w[i] + a.b[i];
+}
+
+__device__ __forceinline__ void kv_append_wg(const KvAppendArgs& a, const uint3 b) {  // grid (4, n), block 64: block 0,1 = k halves, 2,3 = v halves
+    const uint32_t l = M5N_LANE, blk = b.x, n = b.y;
+    const float* src = (blk < 2u ? a.k : a.v) + size_t(n) * kHeadDim + (blk & 1u) * 128u;
+    uint8_t* row = a.kv + size_t(a.pos + n) * kKvRow;
+    const float sc = quant128(src[l], src[l + 64u], row + blk * 128u);
+    if (l == 0u) reinterpret_cast<float*>(row + 512u)[blk] = sc;
+}
+
+__device__ __forceinline__ void attn_q_wg(const AttnQArgs& a, const uint3 b) {  // grid (2, n*nh), block 64
+    const uint32_t l = M5N_LANE, half = b.x, r = b.y;
+    const float* src = a.q + size_t(r) * kHeadDim + half * 128u;
+    uint8_t* row = a.out + size_t(r) * kQRow;
+    const float sc = quant128(src[l], src[l + 64u], row + half * 128u);
+    if (l == 0u) reinterpret_cast<float*>(row + 256u)[half] = sc;
+}
+
+__device__ __forceinline__ void idx_prep_wg(const IdxPrepArgs& a, const uint3 b) {  // grid M, block 256: wave w = query head w; wave 0 also the key
+    const uint32_t t = b.x, l = M5N_LANE, wave = threadIdx.x >> 6;
+    {
+        const float* q = a.q + (size_t(t) * kIdxHeads + wave) * kIdxDim;
+        uint8_t* qr = a.iq + (size_t(t) * kIdxHeads + wave) * kIkeyRow;
+        const float sc = quant128(q[l], q[l + 64u], qr);
+        if (l == 0u) reinterpret_cast<float*>(qr + 128u)[0] = sc;
+    }
+    if (wave == 0u) {
+        const float* k = a.k + size_t(t) * kIdxDim;
+        uint8_t* row = a.ikey + size_t(a.pos + t) * kIkeyRow;
+        const float sc = quant128(k[l], k[l + 64u], row);
+        if (l == 0u) reinterpret_cast<float*>(row + 128u)[0] = sc;
+        if (l < kIdxHeads) a.iw[t * kIdxHeads + l] = a.wp[t * kIdxHeads + l] * 0.044194173824159216f;  // 1/sqrt(512)
+    }
+}
+
+// Rows of 132 and 264 bytes start on 4-byte boundaries: tell the compiler, uint4 alone promises 16.
+typedef unsigned int Uint4At4 __attribute__((ext_vector_type(4), aligned(4)));
+static_assert(alignof(Uint4At4) == 4 && sizeof(Uint4At4) == 16);
+__device__ __forceinline__ uint4 load_u4(const uint8_t* p, uint32_t i) {
+    const Uint4At4 v = reinterpret_cast<const Uint4At4*>(p)[i];
+    return make_uint4(v.x, v.y, v.z, v.w);
+}
+__device__ __forceinline__ void idx_score_wg(const IdxScoreArgs& a, const uint3 b) {  // grid (M, ceil(nmax/64)), block 64: lane = key
+    __shared__ uint4 lq[kIdxHeads * 8];
+    __shared__ float lqs[kIdxHeads], lw[kIdxHeads];
+    const uint32_t t = b.x, l = M5N_LANE, s = b.y * 64u + l;
+    for (uint32_t i = l; i < kIdxHeads * 8u; i += 64u) {
+        const uint8_t* qr = a.iq + (size_t(t) * kIdxHeads + (i >> 3)) * kIkeyRow;
+        lq[i] = load_u4(qr, i & 7u);
+    }
+    if (l < kIdxHeads) {
+        lqs[l] = *reinterpret_cast<const float*>(a.iq + (size_t(t) * kIdxHeads + l) * kIkeyRow + 128u);
+        lw[l] = a.iw[t * kIdxHeads + l];
+    }
+    __syncthreads();
+    if (s > a.pos + t || s >= a.nmax) return;
+    const uint8_t* row = a.ikey + size_t(s) * kIkeyRow;
+    int dot[kIdxHeads] = {0, 0, 0, 0};
+#pragma unroll
+    for (uint32_t j = 0; j < 8; ++j) {
+        const uint4 k = load_u4(row, j);
+#pragma unroll
+        for (uint32_t h = 0; h < kIdxHeads; ++h) {
+            const uint4 q = lq[h * 8u + j];
+            dot[h] = sdot4(k.w, q.w, sdot4(k.z, q.z, sdot4(k.y, q.y, sdot4(k.x, q.x, dot[h]))));
+        }
+    }
+    const float ks = *reinterpret_cast<const float*>(row + 128u);
+    float score = 0.0f;
+#pragma unroll
+    for (uint32_t h = 0; h < kIdxHeads; ++h) score += fmaxf(float(dot[h]) * (lqs[h] * ks), 0.0f) * lw[h];
+    a.score[size_t(t) * a.nmax + s] = score;
+}
+
+__device__ __forceinline__ void idx_select_wg(const IdxSelectArgs& a, const uint3 b) {  // grid M, block 256
+    __shared__ uint32_t hist[256], buf[2][256], thr_s, rem_s;
+    const uint32_t t = b.x, tid = threadIdx.x;
+    const uint32_t vis = a.pos + t + 1u, n = vis < a.nmax ? vis : a.nmax;
+    if (n <= a.topk) return;  // every visible key is selected: the attention kernel uses the identity
+    const float* sc = a.score + size_t(t) * a.nmax;
+    // Radix select: key of rank topk from the top, and how many keys equal to it are still wanted.
+    uint32_t prefix = 0u, want = a.topk;
+    for (int pass = 3; pass >= 0; --pass) {
+        const uint32_t sh = uint32_t(pass) * 8u;
+        hist[tid] = 0u;
+        __syncthreads();
+        for_scores(sc, tid, 256u, n, [&](uint32_t, float v) {
+            const uint32_t key = f32_key(v);
+            if (pass == 3 || (key >> (sh + 8u)) == prefix) atomicAdd(&hist[(key >> sh) & 255u], 1u);
+        });
+        __syncthreads();
+        // Thread r holds digit 255 - r, so the inclusive scan counts keys with that digit or a larger one.
+        uint32_t total;
+        const uint32_t mine = hist[255u - tid], upto = scan256(mine, buf, total);
+        if (upto >= want && upto - mine < want) { thr_s = 255u - tid; rem_s = want - (upto - mine); }
+        __syncthreads();
+        prefix = (prefix << 8) | thr_s;
+        want = rem_s;
+        __syncthreads();
+    }
+    // Emit in ascending position order: 256 contiguous segments, counted then written.
+    const uint32_t seg = (n + 255u) / 256u, lo = tid * seg < n ? tid * seg : n, hi = lo + seg < n ? lo + seg : n;
+    uint32_t cg = 0u, ce = 0u;
+    for_scores(sc, lo, 1u, hi, [&](uint32_t, float v) {
+        const uint32_t key = f32_key(v);
+        cg += key > prefix;
+        ce += key == prefix;
+    });
+    uint32_t unused;
+    const uint32_t ties_before = scan256(ce, buf, unused) - ce;
+    uint32_t left = ties_before < want ? (ce < want - ties_before ? ce : want - ties_before) : 0u;
+    const uint32_t mine = cg + left;
+    uint32_t o = scan256(mine, buf, unused) - mine;
+    for_scores(sc, lo, 1u, hi, [&](uint32_t i, float v) {
+        const uint32_t key = f32_key(v);
+        bool keep = key > prefix;
+        if (key == prefix && left) { keep = true; --left; }
+        if (keep) a.sel[size_t(t) * kAttnTopk + o++] = i;
+    });
+}
+
+constexpr uint32_t kChunkPartial = 4 * kMaxLocalHeads * kHeadDim;  // floats
+// OwnLds: the per-wave partial outputs are a static LDS array; otherwise the caller hands over dynamic LDS (the compiler
+// ignores a register limit when static LDS alone already bounds the waves per SIMD).
+// Keys: value rows in flight per wave. Fewer cost fewer registers; the sums run over the keys in the same order.
+template <bool OwnLds = true, uint32_t Keys = 6u>
+__device__ __forceinline__ void attn_chunk_wg(const AttnChunkArgs& a, const uint3 b, float* partial = nullptr) {  // grid (M, nchunk), block 256
+    __shared__ uint4 lq[kMaxLocalHeads * 16];
+    __shared__ float lqs[kMaxLocalHeads * 2];
+    __shared__ float ls[kChunk * kMaxLocalHeads];  // scores, then probabilities
+    __shared__ float lm[kMaxLocalHeads], lsum[kMaxLocalHeads];
+    __shared__ float lo4_static[OwnLds ? kChunkPartial : 1u];  // per-wave partial outputs
+    float* const lo4 = OwnLds ? lo4_static : partial;
+    const uint32_t t = b.x, c = b.y, tid = threadIdx.x, l = M5N_LANE, wave = tid >> 6;
+    const uint32_t vis = a.pos + t + 1u, nsel = vis < a.topk ? vis : a.topk;
+    const bool dense = vis <= a.topk;
+    const uint32_t first = c * kChunk, cnt = nsel > first ? (nsel - first < kChunk ? nsel - first : kChunk) : 0u;
+    if (!cnt) return;  // vj_m5n_attn_merge only reads the chunks that hold keys
+    const uint32_t nh = a.nh;
+    float* stat = a.stat + (size_t(t) * a.nchunk + c) * nh * 2u;
+    for (uint32_t i = tid; i < nh * 16u; i += 256u) {
+        const uint8_t* qr = a.q + (size_t(t) * nh + (i >> 4)) * kQRow;
+        lq[i] = load_u4(qr, i & 15u);
+    }
+    if (tid < nh * 2u)
+        lqs[tid] = reinterpret_cast<const float*>(a.q + (size_t(t) * nh + (tid >> 1)) * kQRow + 256u)[tid & 1u];
+    __syncthreads();
+    // Scores: thread = key.
+    if (tid < cnt) {
+        const uint32_t pos = dense ? first + tid : a.sel[size_t(t) * kAttnTopk + first + tid];
+        const uint8_t* row = a.kv + size_t(pos) * kKvRow;
+        const float ks0 = reinterpret_cast<const float*>(row + 512u)[0], ks1 = reinterpret_cast<const float*>(row + 512u)[1];
+        int d0[kMaxLocalHeads], d1[kMaxLocalHeads];
+#pragma unroll
+        for (uint32_t h = 0; h < kMaxLocalHeads; ++h) d0[h] = d1[h] = 0;
+#pragma unroll 1
+        for (uint32_t jj = 0; jj < 8u; jj += 2u) {  // four loads in flight
+            uint4 k0[2], k1[2];
+#pragma unroll
+            for (uint32_t j = 0; j < 2u; ++j) {
+                k0[j] = load_u4(row, jj + j);
+                k1[j] = load_u4(row, 8u + jj + j);
+            }
+#pragma unroll
+            for (uint32_t h = 0; h < kMaxLocalHeads; ++h) {
+                if (h >= nh) continue;
+#pragma unroll
+                for (uint32_t j = 0; j < 2u; ++j) {
+                    const uint4 q0 = lq[h * 16u + jj + j], q1 = lq[h * 16u + 8u + jj + j];
+                    d0[h] = sdot4(k0[j].w, q0.w, sdot4(k0[j].z, q0.z, sdot4(k0[j].y, q0.y, sdot4(k0[j].x, q0.x, d0[h]))));
+                    d1[h] = sdot4(k1[j].w, q1.w, sdot4(k1[j].z, q1.z, sdot4(k1[j].y, q1.y, sdot4(k1[j].x, q1.x, d1[h]))));
+                }
+            }
+        }
+#pragma unroll
+        for (uint32_t h = 0; h < kMaxLocalHeads; ++h)
+            if (h < nh)
+                ls[tid * kMaxLocalHeads + h] =
+                    (float(d0[h]) * (lqs[h * 2u] * ks0) + float(d1[h]) * (lqs[h * 2u + 1u] * ks1)) * 0.0625f;
+    }
+    __syncthreads();
+    __shared__ float wr[4 * kMaxLocalHeads];
+    for (uint32_t h = 0; h < nh; ++h) {  // thread = key: wave reduction, then the two key waves
+        float m = tid < cnt ? ls[tid * kMaxLocalHeads + h] : -3.4e38f;
+        for (uint32_t o = 32; o; o >>= 1) m = fmaxf(m, __shfl_xor(m, o, 64));
+        if (l == 0u) wr[wave * kMaxLocalHeads + h] = m;
+    }
+    __syncthreads();
+    if (tid < nh) lm[tid] = fmaxf(fmaxf(wr[tid], wr[kMaxLocalHeads + tid]), fmaxf(wr[2 * kMaxLocalHeads + tid], wr[3 * kMaxLocalHeads + tid]));
+    __syncthreads();
+    for (uint32_t h = 0; h < nh; ++h) {
+        const float p = tid < cnt ? expf(ls[tid * kMaxLocalHeads + h] - lm[h]) : 0.0f;
+        if (tid < cnt) ls[tid * kMaxLocalHeads + h] = p;
+        float v = p;
+        for (uint32_t o = 32; o; o >>= 1) v += __shfl_xor(v, o, 64);
+        if (l == 0u) wr[wave * kMaxLocalHeads + h] = v;
+    }
+    __syncthreads();
+    if (tid < nh) lsum[tid] = (wr[tid] + wr[kMaxLocalHeads + tid]) + (wr[2 * kMaxLocalHeads + tid] + wr[3 * kMaxLocalHeads + tid]);
+    __syncthreads();
+    // Values: lane = four output dims, each wave a quarter of the chunk's keys.
+    {
+        float acc[kMaxLocalHeads][4];
+#pragma unroll
+        for (uint32_t h = 0; h < kMaxLocalHeads; ++h)
+#pragma unroll
+            for (uint32_t d = 0; d < 4; ++d) acc[h][d] = 0.0f;
+#pragma unroll 1
+        for (uint32_t base = wave; base < cnt; base += 4u * Keys) {  // keys s = base, base+4, .. in flight
+            uint32_t v[Keys];
+            float vs[Keys];
+#pragma unroll
+            for (uint32_t i = 0; i < Keys; ++i) {
+                const uint32_t s = base + 4u * i < cnt ? base + 4u * i : base;
+                const uint32_t pos = dense ? first + s : a.sel[size_t(t) * kAttnTopk + first + s];
+                const uint8_t* row = a.kv + size_t(pos) * kKvRow;
+                v[i] = reinterpret_cast<const uint32_t*>(row + 256u)[l];
+                vs[i] = reinterpret_cast<const float*>(row + 520u)[l >> 5];
+            }
+#pragma unroll
+            for (uint32_t i = 0; i < Keys; ++i) {
+                const uint32_t s = base + 4u * i;
+                if (s >= cnt) continue;
+                float x[4];
+#pragma unroll
+                for (uint32_t d = 0; d < 4; ++d) x[d] = float(int8_t(v[i] >> (8u * d))) * vs[i];
+#pragma unroll
+                for (uint32_t h = 0; h < kMaxLocalHeads; ++h) {
+                    if constexpr (!OwnLds)  // a branch per head: its weight is loaded where it is used
+                        if (h >= nh) break;
+                    const float p = h < nh ? ls[s * kMaxLocalHeads + h] : 0.0f;
+#pragma unroll
+                    for (uint32_t d = 0; d < 4; ++d) acc[h][d] += p * x[d];
+                }
+            }
+        }
+#pragma unroll
+        for (uint32_t h = 0; h < kMaxLocalHeads; ++h)
+            if (h < nh)
+#pragma unroll
+                for (uint32_t d = 0; d < 4; ++d) lo4[(wave * kMaxLocalHeads + h) * kHeadDim + l * 4u + d] = acc[h][d];
+    }
+    __syncthreads();
+    for (uint32_t i = tid; i < nh * kHeadDim; i += 256u) {
+        const uint32_t h = i / kHeadDim, d = i % kHeadDim;
+        float o = 0.0f;
+#pragma unroll
+        for (uint32_t w = 0; w < 4; ++w) o += lo4[(w * kMaxLocalHeads + h) * kHeadDim + d];
+        a.part[(size_t(t) * a.nchunk + c) * nh * kHeadDim + i] = o;
+    }
+    if (tid < nh) { stat[tid * 2u] = lm[tid]; stat[tid * 2u + 1u] = lsum[tid]; }
+}
+
+__device__ __forceinline__ void attn_merge_wg(const AttnMergeArgs& a, const uint3 b) {  // grid (nh, M), block 256: thread = output dim
+    const uint32_t h = b.x, t = b.y, d = threadIdx.x;
+    const uint32_t vis = a.pos + t + 1u, nsel = vis < a.topk ? vis : a.topk, nc = (nsel + kChunk - 1u) / kChunk;
+    float m = -3.4e38f;
+    for (uint32_t c = 0; c < nc; ++c) m = fmaxf(m, a.stat[((size_t(t) * a.nchunk + c) * a.nh + h) * 2u]);
+    float num = 0.0f, den = 0.0f;
+    for (uint32_t c = 0; c < nc; ++c) {
+        const float* st = a.stat + ((size_t(t) * a.nchunk + c) * a.nh + h) * 2u;
+        const float f = expf(st[0] - m);
+        num += f * a.part[((size_t(t) * a.nchunk + c) * a.nh + h) * kHeadDim + d];
+        den += f * st[1];
+    }
+    a.out[(size_t(t) * a.nh + h) * kHeadDim + d] = num / den;
+}

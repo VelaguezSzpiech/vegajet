@@ -120,15 +120,95 @@ __device__ void quantize_f32(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint3
 // fast=true (VEGAJET_FAST_DOT8=1): 64-lane coalesced Wave64 float4 wave_sum (4 rows/WG, zero LDS, 64x fewer serial FMAs).
 // fast=false: bit-identical serial per-row FMA chain, 8 rows/WG staged through 8.2 KB LDS.
 constexpr uint32_t kGemvRows = 8u, kGemvCols = kThreads, kGemvPitch = kGemvCols + 1u;
+__device__ __attribute__((noinline)) void gemv_bf16(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid) {
+    const auto* wb = reinterpret_cast<const uint8_t*>(op.ptr0);
+    const auto* x4 = reinterpret_cast<const float4*>(op.ptr1);
+    const uint32_t lane = tid & 63u, wave = tid >> 6;
+    if ((op.cols & 7u) == 0u) {
+        const uint32_t n8 = op.cols >> 3;
+        const uint64_t rbytes = static_cast<uint64_t>(op.cols) * 2u;
+        for (uint32_t r = wg * 4u + wave; r < op.rows; r += nwg * 4u) {
+            const uint8_t* wr = wb + static_cast<uint64_t>(r) * rbytes;
+            float a = 0.0f;
+            for (uint32_t c = lane; c < n8; c += 64u) {
+                const uint4 p = load_u32x4(wr + static_cast<uint64_t>(c) * 16u, true);
+                const float4 x0 = x4[c * 2u], x1 = x4[c * 2u + 1u];
+                a = fmaf(__uint_as_float(p.x << 16), x0.x, a);
+                a = fmaf(__uint_as_float(p.x & 0xffff0000u), x0.y, a);
+                a = fmaf(__uint_as_float(p.y << 16), x0.z, a);
+                a = fmaf(__uint_as_float(p.y & 0xffff0000u), x0.w, a);
+                a = fmaf(__uint_as_float(p.z << 16), x1.x, a);
+                a = fmaf(__uint_as_float(p.z & 0xffff0000u), x1.y, a);
+                a = fmaf(__uint_as_float(p.w << 16), x1.z, a);
+                a = fmaf(__uint_as_float(p.w & 0xffff0000u), x1.w, a);
+            }
+            a = wave_sum(a);
+            if (lane == 0u) reinterpret_cast<float*>(op.ptr2)[r] = a + (op.ptr3 ? reinterpret_cast<const float*>(op.ptr3)[r] : 0.0f);
+        }
+        return;
+    }
+    const auto* wb2 = reinterpret_cast<const uint32_t*>(op.ptr0);
+    const auto* x2 = reinterpret_cast<const float2*>(op.ptr1);
+    const uint32_t n2 = op.cols >> 1;
+    for (uint32_t r = wg * 4u + wave; r < op.rows; r += nwg * 4u) {
+        const uint32_t* w2 = wb2 + static_cast<uint64_t>(r) * n2;
+        float a = 0.0f;
+        for (uint32_t c = lane; c < n2; c += 64u) {
+            const uint32_t p = w2[c];
+            const float2 xv = x2[c];
+            a = fmaf(__uint_as_float(p << 16), xv.x, a);
+            a = fmaf(__uint_as_float(p & 0xffff0000u), xv.y, a);
+        }
+        a = wave_sum(a);
+        if (lane == 0u) reinterpret_cast<float*>(op.ptr2)[r] = a + (op.ptr3 ? reinterpret_cast<const float*>(op.ptr3)[r] : 0.0f);
+    }
+}
+// Dense (not expert-indexed) VJ_Q4_DOT8 GEMV: the non-expert, 4-bit-activation path of gemv_q4 above, arithmetic for
+// arithmetic, without its expert table / split-activation branches. vj_vm_mla_block and vj_vm_index_block (the DS41
+// W4 attention trunk, opcode GemvQ4Dot8) inline this one: the generic gemv_q4 does not fit vj_vm_mla_block's code
+// ceiling, and calling it out of line costs 48 B of private segment (a gated violation).
+__device__ __forceinline__ void gemv_q4_dot8_dense(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid) {
+    const uint32_t sub = tid & 31u, hw = tid >> 5, nb = (op.cols + 31u) >> 5, wrow = (op.cols + 7u) >> 3;
+    if (nb == 0u || op.rows == 0u || (op.flags & ExpertIndexed)) return;
+    const bool stream = (op.flags & (NonTemporalWeights | DynamicCacheBypass)) != 0;
+    const uint32_t xd_mul = (op.flags & Sub4Activation) ? 2u : 1u;
+    const auto* w = reinterpret_cast<const uint32_t*>(op.ptr0);
+    const auto* wd = reinterpret_cast<const uint16_t*>(op.ptr1);
+    const auto* x = reinterpret_cast<const uint32_t*>(op.ptr2);
+    const auto* xd = reinterpret_cast<const float*>(op.ptr3);
+    auto* y = reinterpret_cast<float*>(op.ptr4);
+    for (uint32_t r = wg * 8u + hw; r < op.rows; r += nwg * 8u) {
+        const uint32_t* wr = w + static_cast<uint64_t>(r) * wrow;
+        const uint16_t* wdr = wd + static_cast<uint64_t>(r) * nb;
+        float a = 0.0f;
+        for (uint32_t b = sub; b < nb; b += 32u) {
+            const uint4 wv = load_u32x4(wr + static_cast<uint64_t>(b) * 4u, stream);
+            const uint4 xv = load_u32x4(x + static_cast<uint64_t>(b) * 4u, false);
+            int32_t d = dot8(wv.x, xv.x);
+            d = dot8(wv.y, xv.y, d);
+            d = dot8(wv.z, xv.z, d);
+            d = dot8(wv.w, xv.w, d);
+            a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b * xd_mul], a);
+        }
+        a = warp32_sum(a);
+        if (sub == 0u) y[r] = a;
+    }
+}
 __device__ __attribute__((noinline)) void gemv_f32(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, bool fast) {
+    // Genesis: dense W4 x A8 (GemvQ4A8) shares this outlined call site, so no block kernel grows by a call
+    // (ops/kernels/vj_genesis_q4_dot4.hiph; vj_vm_mla_block has 12 B of code headroom).
+    if (op.opcode == GemvQ4A8) { gemv_q4a8_dense(op, wg, nwg, tid); return; }
+    // DS41 dense VJ_Q4_DOT8 projection (W4 trunk): force-inlined here so the outlined function stays leaf-level
+    // (0 B private segment) while vj_vm_mla_block keeps its 24 KiB .text headroom.
+    if (op.opcode == GemvQ4Dot8) { gemv_q4_dot8_dense(op, wg, nwg, tid); return; }
     const auto* w = reinterpret_cast<const float*>(op.ptr0);
     const auto* x = reinterpret_cast<const float*>(op.ptr1);
-    if (fast) {
+    if (fast && (op.cols & 3u) == 0u) {
         const uint32_t lane = tid & 63u, wave = tid >> 6;
-        if (op.rows <= nwg * 2u && (op.cols & 3u) == 0u && op.cols >= 256u) {
+        const uint32_t n4 = op.cols >> 2;
+        const auto* x4 = reinterpret_cast<const float4*>(x);
+        if (op.rows <= nwg * 2u && op.cols >= 256u) {
             __shared__ float sp[4];
-            const uint32_t n4 = op.cols >> 2;
-            const auto* x4 = reinterpret_cast<const float4*>(x);
             for (uint32_t r = wg; r < op.rows; r += nwg) {
                 const auto* w4 = reinterpret_cast<const float4*>(w + static_cast<uint64_t>(r) * op.cols);
                 float a = 0.0f;
@@ -149,10 +229,17 @@ __device__ __attribute__((noinline)) void gemv_f32(const VjVmOpDesc& op, uint32_
             }
             return;
         }
+        const uint32_t n2 = op.cols >> 1;
+        const auto* x2 = reinterpret_cast<const float2*>(x);
         for (uint32_t r = wg * 4u + wave; r < op.rows; r += nwg * 4u) {
-            const float* wr = w + static_cast<uint64_t>(r) * op.cols;
+            const auto* w2 = reinterpret_cast<const float2*>(w + static_cast<uint64_t>(r) * op.cols);
             float a = 0.0f;
-            for (uint32_t c = lane; c < op.cols; c += 64u) a = fmaf(wr[c], x[c], a);
+            #pragma unroll 1
+            for (uint32_t c = lane; c < n2; c += 64u) {
+                const float2 wv = w2[c], xv = x2[c];
+                a = fmaf(wv.x, xv.x, a);
+                a = fmaf(wv.y, xv.y, a);
+            }
             a = wave_sum(a);
             if (lane == 0u) reinterpret_cast<float*>(op.ptr2)[r] = a + (op.ptr3 ? reinterpret_cast<const float*>(op.ptr3)[r] : 0.0f);
         }
@@ -212,12 +299,18 @@ __device__ void rms_f32(const VjVmOpDesc& op,unsigned wg,unsigned nwg,unsigned t
     auto* output=reinterpret_cast<float*>(op.ptr2);
     auto* q=(op.flags&CanonicalQ8_1)?reinterpret_cast<int8_t*>(op.ptr3):nullptr;
     auto* sc=reinterpret_cast<float*>(op.ptr4);
-    const unsigned lane=tid&63u, sub=lane&31u, half=lane>>5, nb=(op.cols+31u)/32u;
-    for(unsigned row=4*wg+tid/64;row<op.rows;row+=4*nwg){
+    const unsigned lane=tid&63u, sub=lane&31u, nb=(op.cols+31u)/32u;
+    const bool single = (op.rows == 1u);
+    if (single && wg * 8u >= nb) return;
+    const unsigned r_start = single ? 0u : (4u * wg + (tid >> 6));
+    const unsigned r_step  = single ? 1u : (4u * nwg);
+    const unsigned b_start = single ? (wg * 8u + (tid >> 5)) : (lane >> 5);
+    const unsigned b_step  = single ? (nwg * 8u) : 2u;
+    for(unsigned row=r_start;row<op.rows;row+=r_step){
         auto off=static_cast<uint64_t>(row)*op.cols;float ss=0;
         for(unsigned c=lane;c<op.cols;c+=64){float x=input[off+c];ss=fmaf(x,x,ss);}
         float inv=rsqrtf(wave_sum(ss)/op.cols+op.eps);
-        for(unsigned b=half;b<nb;b+=2u){
+        for(unsigned b=b_start;b<nb;b+=b_step){
             const unsigned c=b*32u+sub;
             const bool collapse = (weights == nullptr && output == nullptr && q != nullptr);
             const float x = (c < op.cols) ? input[off+c] : 0.0f;
@@ -348,16 +441,13 @@ __device__ __attribute__((noinline)) void router_topk(const VjVmOpDesc& op, uint
     const uint32_t experts = op.cols, k = min(op.aux0, experts);
     const bool sig = (op.flags & SigmoidRouter) != 0u;
     const float* bias = sig ? reinterpret_cast<const float*>(op.ptr3) : nullptr;
-    __shared__ float s_val[4];
-    __shared__ uint32_t s_idx[4];
-    __shared__ float s_sel[512];
-    __shared__ float s_prob[512];
+    __shared__ float s_cv[64];
+    __shared__ uint32_t s_ci[64];
     const uint32_t lane = tid & 63u, wave = tid >> 6;
     for (uint32_t t = blockIdx.x; t < op.rows; t += gridDim.x) {
         const float* row = logits + static_cast<uint64_t>(t) * experts;
         uint32_t* out_ids = ids + static_cast<uint64_t>(t) * k;
         float* out_w = weights + static_cast<uint64_t>(t) * k;
-        // Instant 1-expert fast path (e.g. shared-expert sigmoid gate): zero LDS, zero barriers.
         if (experts == 1u && k == 1u) {
             if (tid == 0u) {
                 out_ids[0] = 0u;
@@ -367,63 +457,81 @@ __device__ __attribute__((noinline)) void router_topk(const VjVmOpDesc& op, uint
             }
             continue;
         }
-        if (experts <= 512u) {
-            for (uint32_t e = tid; e < experts; e += kThreads) {
-                const float z = row[e];
-                if (sig) {
-                    const float p = vegajet::vmmath::router_sigmoid(z);
-                    s_prob[e] = p;
-                    s_sel[e] = p + (bias ? bias[e] : 0.0f);
-                } else {
-                    s_prob[e] = z;
-                    s_sel[e] = z;
-                }
+        if (experts <= 512u && k <= 16u) {
+            const uint32_t e0 = wave * 128u + lane;
+            const uint32_t e1 = e0 + 64u;
+            float v0 = -INFINITY, v1 = -INFINITY;
+            if (e0 < experts) {
+                const float z = row[e0];
+                v0 = sig ? (vegajet::vmmath::router_sigmoid(z) + (bias ? bias[e0] : 0.0f)) : z;
             }
-            __syncthreads();
-            float mx = -INFINITY;
+            if (e1 < experts) {
+                const float z = row[e1];
+                v1 = sig ? (vegajet::vmmath::router_sigmoid(z) + (bias ? bias[e1] : 0.0f)) : z;
+            }
+            #pragma unroll 1
             for (uint32_t j = 0u; j < k; ++j) {
-                float bv = -INFINITY;
-                uint32_t bi = 0xffffffffu;
-                for (uint32_t e = tid; e < experts; e += kThreads) {
-                    const float v = s_sel[e];
-                    if (v > bv || (v == bv && e < bi)) { bv = v; bi = e; }
-                }
+                float bv = v0;
+                uint32_t bi = e0;
+                if (v1 > bv) { bv = v1; bi = e1; }
                 #pragma unroll
                 for (uint32_t off = 32u; off > 0u; off >>= 1) {
                     const float ov = __shfl_xor(bv, off, 64);
                     const uint32_t oi = __shfl_xor(bi, off, 64);
                     if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
                 }
-                if (lane == 0u) { s_val[wave] = bv; s_idx[wave] = bi; }
-                __syncthreads();
-                if (tid == 0u) {
-                    float gv = s_val[0];
-                    uint32_t gi = s_idx[0];
-                    for (uint32_t w = 1u; w < 4u; ++w)
-                        if (s_val[w] > gv || (s_val[w] == gv && s_idx[w] < gi)) { gv = s_val[w]; gi = s_idx[w]; }
-                    if (j == 0u) mx = gv;
-                    out_ids[j] = gi;
-                    if (gi < experts) s_sel[gi] = -INFINITY;
-                }
-                __syncthreads();
-            }
-            if (tid == 0u) {
-                if (sig) {
-                    float sum = 0.0f;
-                    for (uint32_t j = 0u; j < k; ++j) { const float p = s_prob[out_ids[j]]; out_w[j] = p; sum += p; }
-                    if (op.flags & RouterNorm) {
-                        const float d = sum < vegajet::vmmath::kRouterNormClamp ? vegajet::vmmath::kRouterNormClamp : sum;
-                        for (uint32_t j = 0u; j < k; ++j) out_w[j] /= d;
-                    }
-                    if (op.eps != 0.0f && op.eps != 1.0f)
-                        for (uint32_t j = 0u; j < k; ++j) out_w[j] *= op.eps;
-                } else {
-                    float denom = 0.0f;
-                    for (uint32_t j = 0u; j < k; ++j) { const float ev = __expf(s_prob[out_ids[j]] - mx); out_w[j] = ev; denom += ev; }
-                    for (uint32_t j = 0u; j < k; ++j) out_w[j] /= denom;
-                }
+                if (lane == 0u) { s_cv[wave * k + j] = bv; s_ci[wave * k + j] = bi; }
+                if (bi == e0) v0 = -INFINITY;
+                else if (bi == e1) v1 = -INFINITY;
             }
             __syncthreads();
+            if (wave == 0u) {
+                const uint32_t total_c = 4u * k;
+                float cv = (lane < total_c) ? s_cv[lane] : -INFINITY;
+                uint32_t ci = (lane < total_c) ? s_ci[lane] : 0xffffffffu;
+                float mx = -INFINITY;
+                #pragma unroll 1
+                for (uint32_t j = 0u; j < k; ++j) {
+                    float bv = cv;
+                    uint32_t bi = ci;
+                    #pragma unroll
+                    for (uint32_t off = 32u; off > 0u; off >>= 1) {
+                        const float ov = __shfl_xor(bv, off, 64);
+                        const uint32_t oi = __shfl_xor(bi, off, 64);
+                        if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+                    }
+                    if (lane == 0u) {
+                        if (j == 0u) mx = bv;
+                        out_ids[j] = bi;
+                    }
+                    if (ci == bi) cv = -INFINITY;
+                }
+                if (lane == 0u) {
+                    if (sig) {
+                        float sum = 0.0f;
+                        for (uint32_t j = 0u; j < k; ++j) {
+                            const float p = vegajet::vmmath::router_sigmoid(row[out_ids[j]]);
+                            out_w[j] = p;
+                            sum += p;
+                        }
+                        if (op.flags & RouterNorm) {
+                            const float d = sum < vegajet::vmmath::kRouterNormClamp ? vegajet::vmmath::kRouterNormClamp : sum;
+                            for (uint32_t j = 0u; j < k; ++j) out_w[j] /= d;
+                        }
+                        if (op.eps != 0.0f && op.eps != 1.0f)
+                            for (uint32_t j = 0u; j < k; ++j) out_w[j] *= op.eps;
+                    } else {
+                        float denom = 0.0f;
+                        for (uint32_t j = 0u; j < k; ++j) {
+                            const float ev = __expf(row[out_ids[j]] - mx);
+                            out_w[j] = ev;
+                            denom += ev;
+                        }
+                        for (uint32_t j = 0u; j < k; ++j) out_w[j] /= denom;
+                    }
+                }
+            }
+            if (op.rows > 1u) __syncthreads();
         }
     }
 }
@@ -466,7 +574,10 @@ __device__ void act_mul_q8(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_
     for(uint32_t b=wg*8u+(tid>>5);b<nb;b+=nwg*8u) {
         const uint32_t i=b*32u+sub;float v=0;
         if(i<op.cols){float g=gate[i],u=up[i];if(op.flags&SwigluClamp){g=fminf(g,op.eps);u=fmaxf(-op.eps,fminf(u,op.eps));}
-            float act=(op.flags&GeGluActivation)?(0.5f*g*(1.0f+tanhf(0.7978845608f*(g+0.044715f*g*g*g)))):(g/(1.0f+__expf(-g)));v=act*u;}
+            float act=(op.flags&GeGluActivation)?(0.5f*g*(1.0f+tanhf(0.7978845608f*(g+0.044715f*g*g*g)))):(g/(1.0f+__expf(-g)));
+            // SiluClampPost (bailingmoe3, llama.cpp): min(silu(g), L) * clamp(u, -L, L), L = op.eps
+            if(op.flags&SiluClampPost){act=fminf(act,op.eps);u=fmaxf(-op.eps,fminf(u,op.eps));}
+            v=act*u;}
         quant_block(s4,b,i,op.cols,v,q,ds,sub);
     }
 }
@@ -503,69 +614,311 @@ const auto& s=*reinterpret_cast<const KvStoreDesc*>(op.ptr0);
                     reinterpret_cast<uint16_t*>(s.v_cache)[sl.v_base+i]=f32?__half_as_ushort(__float2half_rn(reinterpret_cast<const float*>(s.v)[i])):reinterpret_cast<const uint16_t*>(s.v)[i];
             }else unknown(status,tid);
 }
-// One load path for FP16 and FP32 caches (a select, not a branch), so the loops are not versioned per cache type.
-__device__ __forceinline__ float lat_load(uint64_t base,uint64_t idx,bool h16){
-    const uint32_t w=reinterpret_cast<const uint32_t*>(base)[h16?(idx>>1):idx];
-    return h16?f16(static_cast<uint16_t>(w>>((idx&1u)*16u))):__uint_as_float(w);
+// Absorbed MLA attention (latency-optimised, same math as the serial online-softmax kernel).
+// Each 512-token chunk is split into: phase 1, the four physical waves each score a different token in parallel
+// (one token per wave, all rank/rotary loads issued without the old per-load branch on the cache type, no barrier
+// per token); phase 2, the online softmax over the chunk scores with no per-token barrier, accumulating the two
+// weighted-latent elements each thread owns in registers. The value projection is unchanged.
+// Limits refused through status bit 0 (fail closed, never truncated): rank % 64 == 0 and <= 512, rot_dim even
+// and <= 64.
+__device__ __forceinline__ float lat_word(uint64_t row, uint32_t boff, uint32_t sh, uint32_t hv) {
+    using GU32 = const uint32_t __attribute__((address_space(1)))*;
+    const uint32_t w = *reinterpret_cast<GU32>(row + boff);
+    const float hf = f16(static_cast<uint16_t>(w >> sh));
+    return hv != 0u ? hf : __uint_as_float(w);
 }
-// Absorbed MLA attention: 1 WG per head accumulates weighted_latent[rank] in 2 KB LDS over t = t0..tokens-1,
-// then dots with value_proj ONCE (eliminates T x redundant value_proj reads and 128x redundant score recomputation).
-__device__ void latent_attention(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid) {
-    const bool h16 = (op.flags & F16LatentCache) != 0u;
-    const auto& a = *reinterpret_cast<const LatentDesc*>(op.ptr0);
-    const auto* q = reinterpret_cast<const float*>(a.query);
-    const auto* rq = reinterpret_cast<const float*>(a.rot_query);
-    const auto* proj = reinterpret_cast<const float*>(a.value_proj);
-    const auto* mk = reinterpret_cast<const AttnMaskDesc*>(op.ptr1);
-    const float* sinks = mk ? reinterpret_cast<const float*>(mk->sinks) : nullptr;
-    const uint32_t* sel = mk ? reinterpret_cast<const uint32_t*>(mk->sel) : nullptr;
-    const uint32_t ratio = (mk && mk->ratio) ? mk->ratio : 1u;
-    const uint32_t t0 = vmm::window_start(a.tokens, mk ? mk->window : 0u);
-    const uint32_t lane = tid & 63u, wave = tid >> 6;
-    __shared__ float s_lat[512];
-    __shared__ float s_part[4];
-    for (uint32_t h = wg; h < a.heads; h += nwg) {
-        const float* qh = q + static_cast<uint64_t>(h) * a.rank;
-        const float* rqh = rq + static_cast<uint64_t>(h) * a.rot_dim;
-        for (uint32_t k = tid; k < a.rank; k += kThreads) s_lat[k] = 0.0f;
-        float mx = sinks ? sinks[h] : -INFINITY;
-        float den = sinks ? 1.0f : 0.0f;
-        __syncthreads();
-        for (uint32_t t = t0; t < a.tokens; ++t) {
-            if (sel) {
-                const uint32_t b = t / ratio;
-                if (((sel[b >> 5] >> (b & 31u)) & 1u) == 0u) continue;
+__device__ __forceinline__ uint32_t lat_uni32(uint32_t x) { return static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int32_t>(x))); }
+__device__ __forceinline__ uint64_t lat_uni64(uint64_t x) {
+    return (static_cast<uint64_t>(lat_uni32(static_cast<uint32_t>(x >> 32))) << 32) | lat_uni32(static_cast<uint32_t>(x));
+}
+__device__ __forceinline__ uint64_t lat_v64(uint64_t x) { asm volatile("" : "+v"(x)); return x; }
+__device__ __forceinline__ uint32_t lat_v32(uint32_t x) { asm volatile("" : "+v"(x)); return x; }
+// Deterministic 7-WG Split-KV handoff (GFX906 ISA law): producers write partials with global_store_dword ... glc slc,
+// drain with s_waitcnt vmcnt(0)/lgkmcnt(0), threadfence, then release a per-head barrier; the consumer phase
+// executes buffer_wbinvl1 after the barrier before reading the partials in fixed split order.
+using LatGPF = const float __attribute__((address_space(1)))*;
+__device__ __forceinline__ void lat_st_u32_glc_slc(uint64_t p, uint32_t v) {
+    asm volatile("global_store_dword %0, %1, off glc slc" :: "v"(p), "v"(v) : "memory");
+}
+__device__ __forceinline__ void lat_st_f32_glc_slc(uint64_t p, float v) {
+    lat_st_u32_glc_slc(p, __float_as_uint(v));
+}
+__device__ __forceinline__ uint32_t lat_ld_u32_glc_slc(uint64_t p) {
+    uint32_t v;
+    asm volatile("global_load_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(p) : "memory");
+    return v;
+}
+// Outlined value up-projection (fits in the callee-saved-free VGPR pool -> 0 B scratch, and leaves
+// vj_vm_mla_block under the 24 KiB .text ceiling with the Split-KV attention inlined).
+__device__ __attribute__((noinline)) void latent_value_proj(
+    const VjVmOpDesc& op, uint32_t wgnh, uint32_t tid, float* s_at) {
+    using GPFS = float __attribute__((address_space(1)))*;
+    using GPF = const float __attribute__((address_space(1)))*;
+    using GB8 = const uint8_t __attribute__((address_space(1)))*;
+    const uint32_t wg = wgnh & 0xffu, nwg = (wgnh >> 8) & 0xffu, h = wgnh >> 16;
+    const uint32_t lane = tid & 63u, wave = __builtin_amdgcn_readfirstlane(tid >> 6);
+    float* s_lat = s_at;
+    float* s_lv = s_at + 512u;
+    const LatentDesc& a0 = *reinterpret_cast<const LatentDesc __attribute__((address_space(4)))*>(lat_uni64(op.ptr0));
+    const uint32_t rank_g = a0.rank, heads_g = a0.heads;
+            uint32_t pseed;
+            asm volatile("s_mov_b32 %0, 0" : "=s"(pseed));
+            const LatentDesc* ap = reinterpret_cast<const LatentDesc*>(op.ptr0 + static_cast<uint64_t>(pseed));
+            const uint32_t rank = rank_g + pseed;
+            const uint32_t out_dim = ap->output_dim + pseed;
+            const bool vq8_p = (op.aux0 + pseed) == 8u;
+            const uint32_t wph = (heads_g > 0u && nwg >= heads_g) ? (nwg / heads_g) : 1u;
+            const uint32_t sub_wg = wph > 1u ? (wg % wph) : 0u;
+            const GB8 proj = reinterpret_cast<GB8>(ap->value_proj);
+            uint32_t* s_lq = reinterpret_cast<uint32_t*>(s_lv);
+            float* s_ld = s_lv + 128u;
+            const bool vq8_512 = vq8_p && (rank == 512u);
+            if (vq8_512) {
+                if (tid < 128u) {
+                    const uint32_t b32 = tid >> 3, s8 = tid & 7u;
+                    const float4 v = reinterpret_cast<const float4*>(s_lat)[tid];
+                    float mx = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+                    mx = fmaxf(mx, __shfl_xor(mx, 4, 64));
+                    mx = fmaxf(mx, __shfl_xor(mx, 2, 64));
+                    mx = fmaxf(mx, __shfl_xor(mx, 1, 64));
+                    const float id = mx > 0.0f ? (127.0f / mx) : 0.0f;
+                    const uint32_t q0 = static_cast<uint32_t>(max(-127, min(127, __float2int_rn(v.x * id)))) & 0xffu;
+                    const uint32_t q1 = static_cast<uint32_t>(max(-127, min(127, __float2int_rn(v.y * id)))) & 0xffu;
+                    const uint32_t q2 = static_cast<uint32_t>(max(-127, min(127, __float2int_rn(v.z * id)))) & 0xffu;
+                    const uint32_t q3 = static_cast<uint32_t>(max(-127, min(127, __float2int_rn(v.w * id)))) & 0xffu;
+                    s_lq[tid] = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
+                    if (s8 == 0u) s_ld[b32] = mx * (1.0f / 127.0f);
+                }
+                __syncthreads();
             }
-            float sc = 0.0f;
-            for (uint32_t k = tid; k < a.rank; k += kThreads)
-                sc = fmaf(qh[k], lat_load(a.latent, static_cast<uint64_t>(t) * a.rank + k, h16), sc);
-            for (uint32_t k = tid; k < a.rot_dim; k += kThreads)
-                sc = fmaf(rqh[k], lat_load(a.rot_key, static_cast<uint64_t>(t) * a.rot_dim + k, h16), sc);
-            sc = wave_sum(sc);
-            if (lane == 0u) s_part[wave] = sc;
+            const uint32_t d_stride = wph * 4u;
+            const uint64_t row_bytes = vq8_p ? static_cast<uint64_t>(rank >> 5) * 34u : static_cast<uint64_t>(rank) * 4u;
+            for (uint32_t d = sub_wg * 4u + wave; d < out_dim; d += d_stride) {
+                const uint64_t j = static_cast<uint64_t>(h) * out_dim + d;
+                const GB8 pj = proj + j * row_bytes;
+                float acc = 0.0f;
+                if (vq8_512) {
+                    using GU16 = const uint16_t __attribute__((address_space(1)))*;
+                    const uint32_t blk = lane >> 2, sub4 = lane & 3u;
+                    const GU16 bp = reinterpret_cast<GU16>(pj + blk * 34u);
+                    const float wd = f16(bp[0]);
+                    const uint32_t w0 = static_cast<uint32_t>(bp[1u + sub4 * 4u]) | (static_cast<uint32_t>(bp[2u + sub4 * 4u]) << 16);
+                    const uint32_t w1 = static_cast<uint32_t>(bp[3u + sub4 * 4u]) | (static_cast<uint32_t>(bp[4u + sub4 * 4u]) << 16);
+                    int32_t idot = dot4(w0, s_lq[blk * 8u + sub4 * 2u], 0);
+                    idot = dot4(w1, s_lq[blk * 8u + sub4 * 2u + 1u], idot);
+                    acc = (wd * s_ld[blk]) * static_cast<float>(idot);
+                } else if (vq8_p) {
+                    using GI8 = const int8_t __attribute__((address_space(1)))*;
+                    using GU16 = const uint16_t __attribute__((address_space(1)))*;
+                    #pragma unroll 1
+                    for (uint32_t k = lane; k < rank; k += 64u) {
+                        const GB8 b = pj + (k >> 5) * 34u;
+                        const float v = static_cast<float>(reinterpret_cast<GI8>(b)[2u + (k & 31u)]) * f16(*reinterpret_cast<GU16>(b));
+                        acc = fmaf(v, s_lat[k], acc);
+                    }
+                } else {
+                    const GPF pjf = reinterpret_cast<GPF>(pj);
+                    #pragma unroll 1
+                    for (uint32_t k = lane; k < rank; k += 64u) acc = fmaf(pjf[k], s_lat[k], acc);
+                }
+                acc = wave_sum(acc);
+                if (lane == 0u) reinterpret_cast<GPFS>(ap->out)[j] = acc;
+            }
             __syncthreads();
-            const float score = (s_part[0] + s_part[1] + s_part[2] + s_part[3]) * a.scale;
-            const float next = fmaxf(mx, score);
-            const float keep = isinf(mx) ? 0.0f : __expf(mx - next);
-            const float w = __expf(score - next);
-            den = den * keep + w;
-            mx = next;
-            for (uint32_t k = tid; k < a.rank; k += kThreads)
-                s_lat[k] = fmaf(w, lat_load(a.latent, static_cast<uint64_t>(t) * a.rank + k, h16), s_lat[k] * keep);
+}
+template <bool kAllowSplit>
+__device__ __attribute__((always_inline)) void latent_attention(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, uint32_t* status) {
+    using GPFS = float __attribute__((address_space(1)))*;
+    using GPF = const float __attribute__((address_space(1)))*;
+    using GU32 = const uint32_t __attribute__((address_space(1)))*;
+    using GB8 = const uint8_t __attribute__((address_space(1)))*;
+    const uint32_t flags_u = lat_uni32(op.flags);
+    const bool h16 = (flags_u & F16LatentCache) != 0u;
+    const bool vq8 = op.aux0 == 8u;
+    uint32_t rank_g, heads_g;
+    {
+        const uint64_t d = lat_uni64(op.ptr0);
+        const LatentDesc& a = *reinterpret_cast<const LatentDesc __attribute__((address_space(4)))*>(d);
+        rank_g = a.rank;
+        heads_g = a.heads;
+        if (rank_g > 512u || (rank_g & 63u) != 0u || a.rot_dim > 64u || (a.rot_dim & 1u) != 0u ||
+            (op.aux0 != 0u && (!vq8 || (rank_g & 31u) != 0u))) {
+            unknown(status, tid);
+            return;
+        }
+    }
+    const uint32_t lane = tid & 63u, wave = __builtin_amdgcn_readfirstlane(tid >> 6);
+    __shared__ float s_at[1024];
+    float* s_lat = s_at;
+    float* s_lv = s_at + 512u;
+    const uint32_t wph0 = (heads_g > 0u && nwg >= heads_g) ? (nwg / heads_g) : 1u;
+    if (wg >= (wph0 > 1u ? heads_g * wph0 : nwg)) return;
+    uint32_t h = wph0 > 1u ? (wg / wph0) : wg;
+    for (;;) {
+        {
+            const uint64_t d = lat_uni64(op.ptr0);
+            const LatentDesc& a = *reinterpret_cast<const LatentDesc __attribute__((address_space(4)))*>(d);
+            const uint32_t rank = rank_g, rot = lat_v32(a.rot_dim);
+            const uint32_t tokens = lat_v32(a.tokens);
+            const float scale = __uint_as_float(lat_v32(__float_as_uint(a.scale)));
+            const GPF qh = reinterpret_cast<GPF>(lat_v64(a.query)) + static_cast<uint64_t>(h) * rank;
+            const GPF rqh = reinterpret_cast<GPF>(lat_v64(a.rot_query)) + static_cast<uint64_t>(h) * rot;
+            const uint64_t rot_key_va = lat_v64(a.rot_key);
+            const auto* mk = reinterpret_cast<const AttnMaskDesc*>(lat_v64(op.ptr1));
+            const GPF sinks = mk ? reinterpret_cast<GPF>(lat_v64(mk->sinks)) : nullptr;
+            const GU32 sel = mk ? reinterpret_cast<GU32>(lat_v64(mk->sel)) : nullptr;
+            const uint32_t ratio = (mk && mk->ratio) ? mk->ratio : 1u;
+            const uint32_t t0 = vmm::window_start(tokens, mk ? mk->window : 0u);
+            const uint32_t h_v = lat_v32(h), wph_v = lat_v32(wph0);
+            const bool split_kv = kAllowSplit && (op.ptr2 != 0ull) && (wph_v > 1u);
+            uint32_t tok_lo = t0, tok_hi = tokens;
+            const uint32_t nt = tokens > t0 ? (tokens - t0) : 0u;
+            if constexpr (kAllowSplit) {
+                if (split_kv) {
+                    const uint32_t sp = wg % wph_v;
+                    tok_lo = t0 + static_cast<uint32_t>((static_cast<uint64_t>(nt) * sp) / wph_v);
+                    tok_hi = t0 + static_cast<uint32_t>((static_cast<uint64_t>(nt) * (sp + 1u)) / wph_v);
+                }
+            }
+            for (uint32_t k = tid; k < 512u; k += kThreads) s_lat[k] = k < rank ? qh[k] : 0.0f;
+            const float qr = (rot != 0u && lane < rot) ? rqh[lane] : 0.0f;
+            __syncthreads();
+            const uint32_t esh = h16 ? 1u : 2u;
+            const uint32_t row_b = rank << esh, rot_b = rot << esh;
+            uint32_t hv = h16 ? 1u : 0u, vds = h16 ? 128u : 256u;
+            asm volatile("" : "+v"(hv), "+v"(vds));
+            const uint32_t vo = h16 ? ((lane >> 1) << 2) : (lane << 2);
+            const uint32_t sh = (lane & 1u) << 4;
+            const uint32_t vor = lane < rot ? vo : 0u;
+            const uint32_t o0 = vo + vds * ((wave * 64u < rank) ? wave : 0u);
+            const uint32_t o1 = vo + vds * ((wave * 64u + 256u < rank) ? (wave + 4u) : 0u);
+            const bool split_p = split_kv;
+            float mx = split_p ? -INFINITY : (sinks ? sinks[h] : -INFINITY);
+            float den = split_p ? 0.0f : (sinks ? 1.0f : 0.0f);
+            float acc0 = 0.0f, acc1 = 0.0f;
+            for (uint32_t c0 = tok_lo; c0 < tok_hi; c0 += 512u) {
+                const uint32_t c1 = min(tok_hi, c0 + 512u);
+                #pragma unroll 1
+                for (uint32_t t = c0 + wave; t < c1; t += 4u) {
+                    if (sel) {
+                        const uint32_t b = t / ratio;
+                        if (((sel[b >> 5] >> (b & 31u)) & 1u) == 0u) {
+                            if (lane == 0u) s_lv[t - c0] = -INFINITY;
+                            continue;
+                        }
+                    }
+                    const uint64_t lrow = a.latent + static_cast<uint64_t>(t) * row_b;
+                    const uint64_t rrow = rot ? rot_key_va + static_cast<uint64_t>(t) * rot_b : lrow;
+                    float sc = 0.0f;
+                    #pragma unroll 1
+                    for (uint32_t w = 0; w < 4u; ++w) {
+                        const uint32_t cw0 = (w * 64u < rank) ? w : 0u;
+                        const uint32_t cw1 = (w * 64u + 256u < rank) ? (w + 4u) : 0u;
+                        sc = fmaf(s_lat[w * 64u + lane], lat_word(lrow, vo + vds * cw0, sh, hv), sc);
+                        sc = fmaf(s_lat[w * 64u + 256u + lane], lat_word(lrow, vo + vds * cw1, sh, hv), sc);
+                    }
+                    sc = fmaf(qr, lat_word(rrow, vor, sh, hv), sc);
+                    const float total = wave_sum(sc);
+                    if (lane == 0u) s_lv[t - c0] = total;
+                }
+                __syncthreads();
+                #pragma unroll 1
+                for (uint32_t t = c0; t < c1; ++t) {
+                    const uint64_t lrow = a.latent + static_cast<uint64_t>(t) * row_b;
+                    const float l0 = lat_word(lrow, o0, sh, hv);
+                    const float l1 = lat_word(lrow, o1, sh, hv);
+                    const float sum = s_lv[t - c0];
+                    if (sum != -INFINITY) {
+                        const float score = sum * scale;
+                        const float next = fmaxf(mx, score);
+                        const float keep = isinf(mx) ? 0.0f : __expf(mx - next);
+                        const float w = __expf(score - next);
+                        den = den * keep + w;
+                        mx = next;
+                        acc0 = fmaf(w, l0, acc0 * keep);
+                        acc1 = fmaf(w, l1, acc1 * keep);
+                    }
+                }
+                __syncthreads();
+            }
+            float out0, out1;
+            if constexpr (kAllowSplit) {
+                if (split_kv) {
+                    // MlaSplitScore: publish this split's unnormalised partials with glc slc, drain, fence.
+                    constexpr uint64_t kSlotBytes = 528ull * 4ull;
+                    const uint64_t ws_va = lat_v64(static_cast<uint64_t>(op.ptr2));
+                    const uint64_t slot = ws_va + static_cast<uint64_t>(wg) * kSlotBytes;
+                    lat_st_f32_glc_slc(slot + static_cast<uint64_t>(tid) * 4ull, acc0);
+                    lat_st_f32_glc_slc(slot + static_cast<uint64_t>(tid + 256u) * 4ull, acc1);
+                    if (tid == 0u) {
+                        lat_st_f32_glc_slc(slot + 512ull * 4ull, mx);
+                        lat_st_f32_glc_slc(slot + 513ull * 4ull, den);
+                    }
+                    asm volatile("s_waitcnt vmcnt(0)\n\ts_waitcnt lgkmcnt(0)" ::: "memory");
+                    __syncthreads();
+                    // Per-head barrier on isolated 128 B slots (counter at +0, toggling sense at +64).
+                    const uint64_t hbar = ws_va + 240ull * kSlotBytes + static_cast<uint64_t>(h_v) * 128ull;
+                    if (tid == 0u) {
+                        __threadfence();
+                        const uint32_t old_sense = lat_ld_u32_glc_slc(hbar + 64ull);
+                        using LGPU32 = uint32_t __attribute__((address_space(1)))*;
+                        LGPU32 hb = reinterpret_cast<LGPU32>(hbar);
+                        const uint32_t arrived = __atomic_fetch_add(&hb[0], 1u, __ATOMIC_RELAXED) + 1u;
+                        if (arrived == wph_v) {
+                            lat_st_u32_glc_slc(hbar, 0u);
+                            asm volatile("s_waitcnt vmcnt(0)\n\ts_waitcnt lgkmcnt(0)" ::: "memory");
+                            __threadfence();
+                            lat_st_u32_glc_slc(hbar + 64ull, old_sense ^ 1u);
+                        } else {
+                            const uint64_t t0s = static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime());
+                            for (uint32_t spin = 0u;; ++spin) {
+                                if (lat_ld_u32_glc_slc(hbar + 64ull) != old_sense) break;
+                                if ((static_cast<uint64_t>(__builtin_amdgcn_s_memrealtime()) - t0s) >= kSpinTimeoutTicks ||
+                                    vegajet::vmar::ar_spin_abort(status, spin)) {
+                                    unknown(status, tid);
+                                    break;
+                                }
+                                __builtin_amdgcn_s_sleep(1);
+                            }
+                        }
+                    }
+                    __syncthreads();
+                    asm volatile("buffer_wbinvl1" ::: "memory");
+                    __syncthreads();
+                    // MlaSplitMerge: fixed split order 0..wph0-1, identical across every WG of the head.
+                    const LatGPF hb_f = reinterpret_cast<LatGPF>(ws_va + static_cast<uint64_t>(h_v) * static_cast<uint64_t>(wph_v) * kSlotBytes);
+                    const float sink = sinks ? sinks[h_v] : -INFINITY;
+                    float M = sink;
+                    for (uint32_t sp = 0u; sp < wph_v; ++sp) M = fmaxf(M, hb_f[static_cast<uint64_t>(sp) * 528ull + 512ull]);
+                    float den_tot = 0.0f; out0 = 0.0f; out1 = 0.0f;
+                    if (sinks && M != -INFINITY) den_tot = __expf(sink - M);
+                    for (uint32_t sp = 0u; sp < wph_v; ++sp) {
+                        const uint64_t off = static_cast<uint64_t>(sp) * 528ull;
+                        const float ms = hb_f[off + 512ull];
+                        if (ms == -INFINITY) continue;
+                        const float w = __expf(ms - M);
+                        den_tot = fmaf(hb_f[off + 513ull], w, den_tot);
+                        out0 = fmaf(hb_f[off + static_cast<uint64_t>(tid)], w, out0);
+                        out1 = fmaf(hb_f[off + static_cast<uint64_t>(tid + 256u)], w, out1);
+                    }
+                    const float inv = den_tot > 0.0f ? (1.0f / den_tot) : 0.0f;
+                    out0 *= inv; out1 *= inv;
+                } else {
+                    const float inv_den = den > 0.0f ? (1.0f / den) : 0.0f;
+                    out0 = acc0 * inv_den; out1 = acc1 * inv_den;
+                }
+            } else {
+                const float inv_den = den > 0.0f ? (1.0f / den) : 0.0f;
+                out0 = acc0 * inv_den; out1 = acc1 * inv_den;
+            }
+            if (tid < rank) s_lat[tid] = out0;
+            if (tid + 256u < rank) s_lat[tid + 256u] = out1;
             __syncthreads();
         }
-        const float inv_den = den > 0.0f ? (1.0f / den) : 0.0f;
-        for (uint32_t k = tid; k < a.rank; k += kThreads) s_lat[k] *= inv_den;
-        __syncthreads();
-        for (uint32_t d = wave; d < a.output_dim; d += 4u) {
-            const uint64_t j = static_cast<uint64_t>(h) * a.output_dim + d;
-            const float* pj = proj + j * a.rank;
-            float acc = 0.0f;
-            for (uint32_t k = lane; k < a.rank; k += 64u) acc = fmaf(pj[k], s_lat[k], acc);
-            acc = wave_sum(acc);
-            if (lane == 0u) reinterpret_cast<float*>(a.out)[j] = acc;
-        }
-        __syncthreads();
+        latent_value_proj(op, (wg & 0xffu) | ((nwg & 0xffu) << 8) | (h << 16), tid, s_at);
+        if (nwg >= heads_g) break;
+        h += nwg;
+        if (h >= heads_g) break;
     }
 }
 __device__ void gated_delta(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
@@ -590,10 +943,16 @@ __device__ void hc_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t t
     const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
     auto* o=reinterpret_cast<float*>(op.ptr2); const uint32_t R=op.rows,C=op.cols;
     if(op.flags&HcFlat){
-        const uint64_t n=uint64_t(R)*C; float ss=0.0f;
+        // w29 s4(c): ONE statistic per token over the whole flattened stream. Workgroup 0 alone reduces it and writes the
+        // (n-element, 80 KB for a 4 x 5120 mHC stream) normalised copy; the other workgroups do nothing here and meet it
+        // at the next GridBarrier. Before, every workgroup that owned an output slice re-read the full stream (80 x 80 KB of
+        // L2 traffic for a 20,480-element statistic). Same per-thread accumulation order as before: bit-identical result.
+        if(wg!=0u)return;
+        const uint64_t n=uint64_t(R)*C;
+        float ss=0.0f;
         for(uint64_t i=tid;i<n;i+=kThreads)ss=fmaf(x[i],x[i],ss);
         const float inv=vmm::rms_inv(block_sum(ss,tid),static_cast<uint32_t>(n),op.eps);
-        for(uint64_t i=uint64_t(wg)*kThreads+tid;i<n;i+=uint64_t(nwg)*kThreads)o[i]=x[i]*inv;
+        for(uint64_t i=tid;i<n;i+=kThreads)o[i]=x[i]*inv;
         return;
     }
     auto* q=(op.flags&CanonicalQ8_1)?reinterpret_cast<int8_t*>(op.ptr3):nullptr; auto* sc=reinterpret_cast<float*>(op.ptr4);
@@ -614,18 +973,74 @@ __device__ void hc_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t t
 __device__ __attribute__((noinline)) void hc_post_op(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     const uint32_t hc=op.rows,d=op.cols; const bool ind=(op.flags&HcIndependent)!=0u;
     const uint64_t stride=uint64_t(nwg)*kThreads,first=uint64_t(wg)*kThreads+tid;
+    if (uint64_t(wg) * kThreads >= uint64_t(hc) * d) return;
     auto* r=reinterpret_cast<float*>(op.ptr0); const auto* out=reinterpret_cast<const float*>(op.ptr1);
     const auto* g=reinterpret_cast<const float*>(op.ptr2);
     const auto* base=reinterpret_cast<const float*>(op.ptr3); const auto* sc=reinterpret_cast<const float*>(op.ptr4);
     const float mag=__uint_as_float(op.aux0);
-    for(uint64_t i=first;i<uint64_t(hc)*d;i+=stride){
-        const uint32_t c=static_cast<uint32_t>(i/d);
-        const float w=ind?vmm::hc_post_weight_independent(g,base,sc,hc,c,mag,op.eps):vmm::hc_post_weight_gated(g,hc,c);
-        r[i]=fmaf(out[i%d],w,r[i]);
+    if (hc <= 8u) {
+        if (uint64_t(wg) * kThreads >= d) return;
+        __shared__ float ws[8];
+        if (tid < hc)
+            ws[tid] = ind ? vmm::hc_post_weight_independent(g, base, sc, hc, tid, mag, op.eps)
+                          : vmm::hc_post_weight_gated(g, hc, tid);
+        // Wave zero computes the original rms_f32 reduction once per WG. Preserve
+        // every lane result and publish it alongside the HC coefficients.
+        __shared__ float inverse[64];
+        // The binder proves both source vectors stay disjoint from the updated streams.
+        const bool norm = op.opcode != HcPost;
+        const float *x = out, *add = nullptr, *gamma = nullptr;
+        if (norm) {
+            const auto& in = *reinterpret_cast<const PostNormInputs*>(op.ptr1);
+            x = reinterpret_cast<const float*>(in.x);
+            add = reinterpret_cast<const float*>(in.add);
+            gamma = reinterpret_cast<const float*>(in.gamma);
+            if (tid < 64u) {
+                float ss = 0.0f;
+                for (uint32_t i = tid; i < d; i += 64u) {
+                    const float v = add ? x[i] + add[i] : x[i];
+                    ss = fmaf(v, v, ss);
+                }
+                inverse[tid] = rsqrtf(wave_sum(ss) / d + in.eps);
+            }
+        }
+        __syncthreads();
+        const float inv = norm ? inverse[tid & 63u] : 1.0f;
+        for (uint64_t col = first; col < d; col += stride) {
+            const float v = add ? x[col] + add[col] : x[col];
+            const float ov = norm ? v * inv * gamma[col] : v;
+            for (uint32_t c = 0u; c < hc; ++c) {
+                const uint64_t idx = uint64_t(c) * d + col;
+                r[idx] = fmaf(ov, ws[c], r[idx]);
+            }
+        }
+    } else {
+        for(uint64_t i=first;i<uint64_t(hc)*d;i+=stride){
+            const uint32_t c=static_cast<uint32_t>(i/d);
+            const float w=ind?vmm::hc_post_weight_independent(g,base,sc,hc,c,mag,op.eps):vmm::hc_post_weight_gated(g,hc,c);
+            r[i]=fmaf(out[i%d],w,r[i]);
+        }
+    }
+}
+__device__ __attribute__((noinline)) void hc_reduce_ind(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    const uint32_t hc=op.rows,d=op.cols,nb=(d+31u)/32u,sub=tid&31u,hw=tid>>5;
+    if(wg*8u>=nb)return;
+    const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
+    auto* y=reinterpret_cast<float*>(op.ptr2);
+    const auto* base=reinterpret_cast<const float*>(op.ptr3); const auto* sc=reinterpret_cast<const float*>(op.ptr4);
+    __shared__ float pc[8];
+    if(tid<hc)pc[tid]=vmm::hc_pre_coeff(g,base,sc,tid,op.eps);
+    __syncthreads();
+    for(uint32_t b=wg*8u+hw;b<nb;b+=nwg*8u){
+        const uint32_t col=b*32u+sub;
+        if(col<d&&y){
+            float s=0.0f;
+            for(uint32_t c=0u;c<hc;++c)s+=x[uint64_t(c)*d+col]*pc[c];
+            y[col]=s;
+        }
     }
 }
 __device__ void hc_elementwise(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
-    asm volatile("" : "+v"(tid), "+s"(wg), "+s"(nwg));
     const uint32_t hc=op.rows,d=op.cols; const bool ind=(op.flags&HcIndependent)!=0u;
     const uint32_t sub=tid&31u, hw=tid>>5;
     if(op.opcode==HcActScale){
@@ -639,6 +1054,7 @@ __device__ void hc_elementwise(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uin
             if(q)quant_block(false,b,c,op.cols,v,q,sc,sub);
         }
     }else if(op.opcode==HcReduce){
+        if(ind&&hc<=8u){hc_reduce_ind(op,wg,nwg,tid);return;}
         const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* g=reinterpret_cast<const float*>(op.ptr1);
         auto* y=reinterpret_cast<float*>(op.ptr2);
         const auto* base=reinterpret_cast<const float*>(op.ptr3); const auto* sc=reinterpret_cast<const float*>(op.ptr4);
@@ -713,6 +1129,9 @@ __device__ void gdn_delta(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint3
                                  vmm::l2_inv(qs, g.eps), vmm::l2_inv(ks, g.eps));
     }
 }
+// kRowGate: GateRowBroadcast (bailingmoe3 MLA, GateOnly) -- one gate per row (= head): element c reads z[c / cols].
+// Only vj_vm_mla_block instantiates it, so every other block kernel keeps its code (and its 24 KiB headroom).
+template<bool kRowGate=false>
 __device__ void gated_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
     asm volatile("" : "+v"(tid), "+s"(wg), "+s"(nwg));
     const auto* x=reinterpret_cast<const float*>(op.ptr0); const auto* w=reinterpret_cast<const float*>(op.ptr1);
@@ -724,7 +1143,8 @@ __device__ void gated_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_
         #pragma unroll 1
         for(uint32_t b=wg*8u+hw;b<nb;b+=nwg*8u){
             const uint32_t c=b*32u+sub;
-            const float v=(c<total)?x[c]*vmm::sigmoid(z[c]):0.0f;
+            const uint32_t zi=(kRowGate&&(op.flags&GateRowBroadcast))?c/C:c;
+            const float v=(c<total)?x[c]*vmm::sigmoid(z[zi]):0.0f;
             if(fq)quant_block(false,b,c,total,v,reinterpret_cast<int8_t*>(op.ptr3),reinterpret_cast<float*>(op.ptr4),sub);
             else if(c<total)reinterpret_cast<float*>(op.ptr3)[c]=v;
         }
@@ -750,21 +1170,35 @@ __device__ void gated_norm(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_
         }
     }
 }
-__device__ void mla_absorb(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+// noinline: MLA-only, once per layer; outlining it (1.5 KB) is what leaves vj_vm_mla_block room for GemvQ4A8.
+__device__ __attribute__((noinline)) void mla_absorb(const VjVmOpDesc& op,uint32_t wg,uint32_t nwg,uint32_t tid){
+    struct Q8Block { uint16_t d; int8_t qs[32]; };
     const auto* q=reinterpret_cast<const float*>(op.ptr0); auto* o=reinterpret_cast<float*>(op.ptr2);
     const bool h16=(op.flags&F16Weights)!=0u;
-    const auto* w32=h16?nullptr:reinterpret_cast<const float*>(op.ptr1);
+    const bool q8=(op.ptr3!=0u);
+    const auto* w32=(h16||q8)?nullptr:reinterpret_cast<const float*>(op.ptr1);
     const auto* w16=h16?reinterpret_cast<const uint16_t*>(op.ptr1):nullptr;
-    const uint32_t nope=op.aux0&0xffffu,stride=op.aux0>>16;
+    const auto w8=reinterpret_cast<const Q8Block __attribute__((address_space(1)))*>(op.ptr3);
+    const uint32_t nope=op.aux0&0xffffu,stride=op.aux0>>16,blocks=nope>>5;
     const uint32_t sub=tid&31u,hw=tid>>5;
     const uint64_t total=uint64_t(op.rows)*op.cols;
     for(uint64_t e=uint64_t(wg)*8u+hw;e<total;e+=uint64_t(nwg)*8u){
         const uint32_t h=static_cast<uint32_t>(e/op.cols);
-        const uint64_t row=e*nope, qb=uint64_t(h)*stride;
+        const uint64_t qb=uint64_t(h)*stride;
         float s=0.0f;
-        for(uint32_t n=sub;n<nope;n+=32u){
-            const float wv=h16?f16(w16[row+n]):w32[row+n];
-            s=fmaf(wv,q[qb+n],s);
+        if(q8){
+            const auto qg=reinterpret_cast<const float __attribute__((address_space(1)))*>(op.ptr0);
+            const auto wr=w8+e*blocks;
+            for(uint32_t b=0;b<blocks;++b){
+                const float wv=static_cast<float>(wr[b].qs[sub])*f16(wr[b].d);
+                s=fmaf(wv,qg[qb+b*32u+sub],s);
+            }
+        }else{
+            const uint64_t row=e*nope;
+            for(uint32_t n=sub;n<nope;n+=32u){
+                const float wv=h16?f16(w16[row+n]):w32[row+n];
+                s=fmaf(wv,q[qb+n],s);
+            }
         }
         s=warp32_sum(s);
         if(sub==0u)o[e]=s;
@@ -1189,7 +1623,7 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t sense_
 // its capabilities need), which keeps every kernel under the 24 KiB code ceiling.
 #define VJ_VM_GQA_OPS \
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid,fast_mode); \
-        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid,fast_mode); \
+        else if(op.opcode==GemvF32||op.opcode==GemvQ4A8)gemv_f32(op,wg,nwg,tid,fast_mode); \
         else if(op.opcode==ReduceArgmax)reduce_argmax_op(op,wg,tid,status); \
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status); \
         else if(op.opcode==FlashDecodeGqa){const auto& f=*reinterpret_cast<const VjVmFlashDesc*>(op.ptr0);flash_gqa(f,reinterpret_cast<const AttnMaskDesc*>(op.ptr1),tid,status);} \
@@ -1197,12 +1631,12 @@ __device__ __forceinline__ bool barrier_op(const VjVmOpDesc& op, uint32_t sense_
         else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
 #define VJ_VM_MLA_OPS \
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid,fast_mode); \
-        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid,fast_mode); \
+        else if(op.opcode==GemvF32||op.opcode==GemvQ4A8||op.opcode==GemvQ4Dot8)gemv_f32(op,wg,nwg,tid,fast_mode); \
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status); \
         else if(op.opcode==MlaAbsorb)mla_absorb(op,wg,nwg,tid); \
-        else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid); \
+        else if(op.opcode==LatentAttention)latent_attention<true>(op,wg,nwg,tid,status); \
         else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status); \
-        else if(op.opcode==GatedNorm)gated_norm(op,wg,nwg,tid);
+        else if(op.opcode==GatedNorm)gated_norm<true>(op,wg,nwg,tid);
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_attn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
@@ -1233,6 +1667,7 @@ void vj_vm_gdn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_mla_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
+        else if(op.opcode==PostNormHcPost||op.opcode==ResidualPostNormHcPost)hc_post_op(op,wg,nwg,tid);
     VJ_VM_MLA_OPS
     VJ_VM_LOOP_END
 }
@@ -1242,6 +1677,7 @@ extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_index_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid,fast_mode);
+        else if(op.opcode==GemvQ4Dot8)gemv_q4_dot8_dense(op,wg,nwg,tid);
         else if(op.opcode==QkNormRopeKv)qk_norm_rope(op,wg,nwg,tid,status);
         else if(op.opcode==IndexerScore)indexer_score(op,wg,nwg,tid);
         else if(op.opcode==IndexerTopK)indexer_topk(op,wg,tid);
@@ -1255,6 +1691,7 @@ extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_engram_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid,fast_mode);
+        else if(op.opcode==GemvQ4A8)gemv_f32(op,wg,nwg,tid,fast_mode);  // Genesis W4 engram_kv (VEGAJET_GENESIS_ENGRAM_W4)
         else if(op.opcode==EngramRows)engram_rows(op,wg,nwg,tid);
         else if(op.opcode==EngramGate)engram_gate_op(op,wg,nwg,tid);
         else if(op.opcode==EngramDelta)engram_delta(op,wg,nwg,tid);
@@ -1263,13 +1700,15 @@ void vj_vm_engram_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
+        else if(op.opcode==PostNormHcPost||op.opcode==ResidualPostNormHcPost)hc_post_op(op,wg,nwg,tid);
         // Routed experts (Flag::ExpertIndexed) are an FFN-only shape: the FFN GEMVs carry their own expert loop and
         // write y[j * rows + r], while the attention kernels keep the dense GEMV and their code size.
+        else if(op.opcode==GemvQ4A8&&!(op.flags&ExpertIndexed))gemv_f32(op,wg,nwg,tid,fast_mode);  // dense W4 (Genesis)
         else if(op.opcode==GemvQ4A8||op.opcode==GemvQ4Dot8)gemv_q4(op,wg,nwg,tid,op.opcode==GemvQ4Dot8,status);
         else if(op.opcode==GemvQ8Dp4a)gemv_q8_experts(op,wg,nwg,tid,status,fast_mode);
         else if(op.opcode==GemvQ3Dot8)gemv_sub4<3>(op,wg,nwg,tid,status);
         else if(op.opcode==GemvQ2Dot8)gemv_sub4<2>(op,wg,nwg,tid,status);
-        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid,fast_mode);
+        else if(op.opcode==GemvF32){if(op.flags&Bf16Weights)gemv_bf16(op,wg,nwg,tid);else gemv_f32(op,wg,nwg,tid,fast_mode);}
         else if(op.opcode==ResidualAddF32||op.opcode==ActMulF32)element_f32(op,wg,nwg,tid);
         else if(op.opcode==MoeRouterTopK){router_topk(op,tid);const uint32_t db=(cache_policy>>16)&0xffu;if(db&&wg==0u&&tid==0u&&op.aux0>1u)dep_prune_topk(reinterpret_cast<uint32_t*>(op.ptr1),reinterpret_cast<float*>(op.ptr2),op.aux0,db);}
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
@@ -1281,11 +1720,12 @@ void vj_vm_ffn_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
 extern "C" __global__ __launch_bounds__(kThreads,4)
 void vj_vm_ffn_iq_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uint32_t cache_policy,uint32_t* __restrict__ status){
     VJ_VM_LOOP_BEGIN
+        else if(op.opcode==PostNormHcPost||op.opcode==ResidualPostNormHcPost)hc_post_op(op,wg,nwg,tid);
         // No expert mode in this kernel: its code budget is the six IQ decoders, and an expert-indexed GemvQ8Dp4a or
         // GemvIqPacked would need a second decoder set plus 52 B of scratch. Both are refused through status bit 0
         // instead of running dense and writing the wrong rows (in a VJ_IQ_PACKED FFN the routed GEMVs are GemvIqPacked).
         else if(op.opcode==GemvQ8Dp4a)gemv_q8(op,wg,nwg,tid,fast_mode);
-        else if(op.opcode==GemvF32)gemv_f32(op,wg,nwg,tid,fast_mode);
+        else if(op.opcode==GemvF32){if(op.flags&Bf16Weights)gemv_bf16(op,wg,nwg,tid);else gemv_f32(op,wg,nwg,tid,fast_mode);}
         else if(op.opcode==GemvIqPacked)gemv_iq_packed(op,wg,nwg,tid,status);
         else if(op.opcode==MoeRouterTopK){router_topk(op,tid);const uint32_t db=(cache_policy>>16)&0xffu;if(db&&wg==0u&&tid==0u&&op.aux0>1u)dep_prune_topk(reinterpret_cast<uint32_t*>(op.ptr1),reinterpret_cast<float*>(op.ptr2),op.aux0,db);}
         else if(op.opcode==ActMulQ8)act_mul_q8(op,wg,nwg,tid);
@@ -1305,7 +1745,7 @@ void vj_vm_aux_block(const VjVmOpDesc* __restrict__ program,uint32_t num_ops,uin
         else if(op.opcode==PagedKvStore)kv_store(op,wg,nwg,tid,status);
         else if(op.opcode==MoeGateUpF32)moe_gate_up_f32(*reinterpret_cast<const MoeF32Desc*>(op.ptr0),wg,nwg,tid,status);
         else if(op.opcode==MoeDownF32)moe_down_f32(*reinterpret_cast<const MoeF32Desc*>(op.ptr0),wg,nwg,tid,status);
-        else if(op.opcode==LatentAttention)latent_attention(op,wg,nwg,tid);
+        else if(op.opcode==LatentAttention)latent_attention<false>(op,wg,nwg,tid,status);
         else if(op.opcode==GatedDelta)gated_delta(op,wg,nwg,tid);
         else if(op.opcode==MoeExpertCombine)moe_combine(op,tid);
         else if(op.opcode==ReduceArgmax)reduce_argmax_op(op,wg,tid,status);

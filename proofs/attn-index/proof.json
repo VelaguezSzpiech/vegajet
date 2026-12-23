@@ -1,0 +1,29 @@
+{
+  "claim": "Isolate one distributed full-length L20 score on sealed raw token, 16-head tiles plus DPP",
+  "baseline_us": 32197.773995882693,
+  "forecast_us": 32077.77399588275,
+  "inputs": [
+    {
+      "name": "base_us",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    },
+    {
+      "name": "score_us",
+      "value": 994,
+      "label": "MEASURED",
+      "source": "UPDATE 28a"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "L20 1M score fails to save 120 us or whole distributed index slower, or any changed score bit, mask or pick"
+}

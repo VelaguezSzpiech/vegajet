@@ -532,6 +532,87 @@ void vj_vm_gemm_f32_kernel(const float* __restrict__ w,
     }
 }
 
+// Batched M-token GemvF32 over a BF16 weight image (Flag::Bf16Weights, Genesis PW-06 router: the FP32 rows with the
+// low 16 bits verified zero, stored as their upper halves). Same tiling, grid and kernarg ABI as
+// vj_vm_gemm_f32_kernel; each weight widens exactly (bits << 16), as gemv_bf16 in vj_universal_vm.hip does.
+// Grid: x = ceil(rows / 64), y = ceil(M / 32), block = 256 (16x16 threads).
+extern "C" __global__ __launch_bounds__(kThreads, 4)
+void vj_vm_gemm_bf16_kernel(const uint16_t* __restrict__ w,
+                           const float* __restrict__ x,
+                           const float* __restrict__ bias,
+                           float* __restrict__ y,
+                           uint32_t rows,
+                           uint32_t cols,
+                           uint32_t M) {
+    const uint32_t tid = threadIdx.x;
+    const uint32_t n0 = blockIdx.x * 64u;
+    const uint32_t m0 = blockIdx.y * 32u;
+    if (n0 >= rows || m0 >= M || cols == 0u) return;
+
+    const uint32_t ty = tid >> 4;          // 0..15 (2 tokens -> 32)
+    const uint32_t tx = tid & 15u;         // 0..15 (4 rows -> 64)
+    const uint32_t ar = tid >> 3;          // 0..31 (token row for sA)
+    const uint32_t ac = (tid & 7u) << 2;   // 0,4,8..28 (4 floats per thread)
+    const uint32_t br = tid >> 2;          // 0..63 (weight row for sB)
+    const uint32_t bc = (tid & 3u) << 3;   // 0,8,16,24 (8 floats per thread)
+
+    __shared__ float sA[32][33];
+    __shared__ float sB[64][33];
+
+    const uint32_t gm0 = m0 + ty * 2u, gm1 = gm0 + 1u;
+    const uint32_t gn0 = n0 + tx * 4u;
+    const float b0 = (bias && gn0 + 0u < rows) ? bias[gn0 + 0u] : 0.0f;
+    const float b1 = (bias && gn0 + 1u < rows) ? bias[gn0 + 1u] : 0.0f;
+    const float b2 = (bias && gn0 + 2u < rows) ? bias[gn0 + 2u] : 0.0f;
+    const float b3 = (bias && gn0 + 3u < rows) ? bias[gn0 + 3u] : 0.0f;
+    float a00 = b0, a01 = b1, a02 = b2, a03 = b3;
+    float a10 = b0, a11 = b1, a12 = b2, a13 = b3;
+
+    const bool m_ok = (m0 + ar) < M;
+    const bool n_ok = (n0 + br) < rows;
+    const float* xr = x + static_cast<uint64_t>(m0 + ar) * cols;
+    const uint16_t* wr = w + static_cast<uint64_t>(n0 + br) * cols;
+
+    for (uint32_t k0 = 0u; k0 < cols; k0 += 32u) {
+        #pragma unroll
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            const uint32_t c = k0 + ac + i;
+            sA[ar][ac + i] = (m_ok && c < cols) ? xr[c] : 0.0f;
+        }
+        #pragma unroll
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            const uint32_t c = k0 + bc + i;
+            sB[br][bc + i] = (n_ok && c < cols) ? __uint_as_float(static_cast<uint32_t>(wr[c]) << 16) : 0.0f;
+        }
+        __syncthreads();
+        const uint32_t r0 = ty * 2u, r1 = r0 + 1u;
+        const uint32_t c0 = tx * 4u;
+        #pragma unroll 4
+        for (uint32_t kk = 0u; kk < 32u; ++kk) {
+            const float av0 = sA[r0][kk], av1 = sA[r1][kk];
+            const float bv0 = sB[c0 + 0u][kk], bv1 = sB[c0 + 1u][kk];
+            const float bv2 = sB[c0 + 2u][kk], bv3 = sB[c0 + 3u][kk];
+            a00 = fmaf(av0, bv0, a00); a01 = fmaf(av0, bv1, a01);
+            a02 = fmaf(av0, bv2, a02); a03 = fmaf(av0, bv3, a03);
+            a10 = fmaf(av1, bv0, a10); a11 = fmaf(av1, bv1, a11);
+            a12 = fmaf(av1, bv2, a12); a13 = fmaf(av1, bv3, a13);
+        }
+        __syncthreads();
+    }
+    if (gm0 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 0u] = a00;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 1u] = a01;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 2u] = a02;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm0) * rows + gn0 + 3u] = a03;
+    }
+    if (gm1 < M) {
+        if (gn0 + 0u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 0u] = a10;
+        if (gn0 + 1u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 1u] = a11;
+        if (gn0 + 2u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 2u] = a12;
+        if (gn0 + 3u < rows) y[static_cast<uint64_t>(gm1) * rows + gn0 + 3u] = a13;
+    }
+}
+
 // Batched M-token fused RMSNorm / HcNorm + optional Q8 quantization.
 // Grid: x = M * rows_per_tok, block = 256. If q != nullptr, also writes Q8 int8[M*rows_per_tok*cols] + sc[M*rows_per_tok*nb].
 extern "C" __global__ __launch_bounds__(kThreads, 4)

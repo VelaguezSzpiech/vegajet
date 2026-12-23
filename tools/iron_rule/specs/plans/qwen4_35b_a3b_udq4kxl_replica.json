@@ -1,0 +1,50 @@
+{
+ "arena": {
+  "bytes": 27945000000,
+  "holds": "one copy of weights, drafter and state for 8 chats of 4096 tokens, engine build2, one card",
+  "source": "claude/work/bench/first.log: 'copy 0: 27.94 GB on the card' (rounded up to the next 5 MB); widths 1..4 with MTP, 3 and 8 with chats"
+ },
+ "hw_id": "3x_mi50_gfx906",
+ "min_m": 1,
+ "probed_widths": [
+  1,
+  2,
+  3,
+  4,
+  8
+ ],
+ "ranks": [
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 0,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 26533342720
+  },
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 1,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 26533342720
+  },
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 2,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 26533342720
+  }
+ ],
+ "row_bytes": 1,
+ "schema_version": 1,
+ "scope": "Weights DERIVED from the tensor table; arena MEASURED: one copy of weights, drafter and state for 8 chats of 4096 tokens, engine build2, one card",
+ "source": "tools/build_qwen4_spec.py",
+ "source_sha256": "3da7bef127bb2d2cf72ad2a5541c4417509489464103cf99d547623be1658d00",
+ "spec_id": "qwen4_35b_a3b_udq4kxl_replica",
+ "spec_type": "resident_plan",
+ "widths_note": "widths the engine has run:"
+}

@@ -73,8 +73,10 @@ bool convert_q4_0_exact_dot8(DiskQuantType disk, const uint8_t* src, uint32_t ro
 
 bool convert_iq_packed(DiskQuantType disk, const uint8_t* src, uint32_t rows, uint32_t cols, NativeTensor& out) {
     if (!iq_packable(disk)) return false;
+    auto packed = repack_to_vj_iq(disk, src, rows, cols);
+    if (!packed.rows || !packed.cols) return false;
     start(out, NativeFormat::VJ_IQ_PACKED, disk, rows, cols, true);
-    out.iq = repack_to_vj_iq(disk, src, rows, cols);
+    out.iq = std::move(packed);
     return true;
 }
 
@@ -228,23 +230,48 @@ ScaleGuardReport guard_native_tensor(NativeTensor& t, TensorRole role, const std
 
 // ------------------------------------------------------------------------------------------------- dequant + metrics
 bool dequantize_native(const NativeTensor& t, std::vector<float>& out) {
-    out.assign(static_cast<size_t>(t.rows) * t.cols, 0.0f);
+    if (t.format == NativeFormat::VJ_IQ_PACKED) {
+        if (t.rows != t.iq.rows || t.cols != t.iq.cols || t.source != t.iq.orig_type)
+            return false;
+        return dequantize_vj_iq_checked(t.iq, out);
+    }
+    if (!t.rows || !t.cols || t.cols % 32 ||
+        static_cast<size_t>(t.rows) > std::numeric_limits<size_t>::max() / t.cols)
+        return false;
+    const size_t elements = static_cast<size_t>(t.rows) * t.cols;
+    size_t qs_bytes = 0;
     switch (t.format) {
         case NativeFormat::VJ_Q8_DP4A:
-            if (t.q8.qs.size() != out.size()) return false;
-            dequantize_vj_q8(t.q8, out.data());
-            return true;
-        case NativeFormat::VJ_Q4_DOT8: {
-            const uint32_t qs_raw = t.cols / 2u, ds_raw = t.cols / 16u;
-            const size_t qs_bytes = static_cast<size_t>(t.rows) * t.qs_layout.stride_bytes;
-            if (t.qs_layout.stride_bytes < qs_raw || t.ds_layout.stride_bytes < ds_raw ||
-                t.device_image.size() != qs_bytes + static_cast<size_t>(t.rows) * t.ds_layout.stride_bytes)
+            if (t.q8.rows != t.rows || t.q8.cols != t.cols ||
+                t.q8.qs.size() != elements || t.q8.ds.size() != elements / 32)
                 return false;
+            break;
+        case NativeFormat::VJ_Q4_DOT8: {
+            const size_t qs_stride = t.qs_layout.stride_bytes, ds_stride = t.ds_layout.stride_bytes;
+            const size_t max = std::numeric_limits<size_t>::max();
+            if (qs_stride < t.cols / 2u || ds_stride < t.cols / 16u ||
+                t.rows > max / qs_stride || t.rows > max / ds_stride)
+                return false;
+            qs_bytes = static_cast<size_t>(t.rows) * qs_stride;
+            const size_t ds_bytes = static_cast<size_t>(t.rows) * ds_stride;
+            if (qs_bytes > max - ds_bytes || t.device_image.size() != qs_bytes + ds_bytes)
+                return false;
+            break;
+        }
+        default:
+            return false;
+    }
+    try {
+        std::vector<float> decoded(elements);
+        if (t.format == NativeFormat::VJ_Q8_DP4A) {
+            dequantize_vj_q8(t.q8, decoded.data());
+        } else {
+            const uint32_t qs_raw = t.cols / 2u, ds_raw = t.cols / 16u;
             PackedVjQ4Dot8 p;  // read back through the skewed device image, not the host copy
             p.rows = t.rows;
             p.cols = t.cols;
-            p.qs.resize(static_cast<size_t>(t.rows) * t.cols / 8);
-            p.ds.resize(static_cast<size_t>(t.rows) * t.cols / 32);
+            p.qs.resize(elements / 8);
+            p.ds.resize(elements / 32);
             auto* qs = reinterpret_cast<uint8_t*>(p.qs.data());
             auto* ds = reinterpret_cast<uint8_t*>(p.ds.data());
             for (uint32_t r = 0; r < t.rows; ++r) {
@@ -254,14 +281,14 @@ bool dequantize_native(const NativeTensor& t, std::vector<float>& out) {
                             t.device_image.data() + qs_bytes + static_cast<size_t>(r) * t.ds_layout.stride_bytes,
                             ds_raw);
             }
-            dequantize_vj_q4_dot8(p, out.data());
-            return true;
+            dequantize_vj_q4_dot8(p, decoded.data());
         }
-        case NativeFormat::VJ_IQ_PACKED:
-            dequantize_vj_iq(t.iq, out.data());
-            return true;
-        default:
-            return false;
+        out.swap(decoded);
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    } catch (const std::length_error&) {
+        return false;
     }
 }
 

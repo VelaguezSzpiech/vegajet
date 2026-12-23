@@ -1,0 +1,16 @@
+{
+  "id": "attn-mid-radix",
+  "before": {
+    "layer_overhead_us": 562.096
+  },
+  "after": {
+    "layer_overhead_us": 552.096
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28f plus one isolated L20 select t47/idx48.log; PROOF.md"
+    }
+  },
+  "refuted_if": "L20 at 32767 saves less than 400 us on idx_select, slower end to end at 17001 or 32767, or any changed pick or mask"
+}

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// router_topk_wg without its chain of lane shuffles: ten rounds of 18 dependent ds_bpermute each were most of stage 1.
+// Same keys, same order (largest key, ties to the lowest expert), same sum of the picked sigmoids in pick order.
+#pragma once
+#include "ops/kernels/m5n/vj_m5n_moe_body.hiph"
+
+#ifdef M5N_EMU
+inline uint64_t vj_ballot(bool p) {
+    uint64_t m = p ? uint64_t(1) << M5N_LANE : 0u;
+    for (uint32_t o = 32; o; o >>= 1) m |= __shfl_xor(m, o, 64);
+    return m;
+}
+inline float vj_readlane(float v, uint32_t lane) { return __shfl_xor(v, M5N_LANE ^ (lane & 63u), 64); }
+#else
+__device__ __forceinline__ uint64_t vj_ballot(bool p) { return __builtin_amdgcn_ballot_w64(p); }
+__device__ __forceinline__ float vj_readlane(float v, uint32_t lane) {
+    return __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, v), int(lane)));
+}
+#endif
+
+// Items: a step of one row, whose ten experts are the items (as router_topk_wg does with a.items).
+template <bool Items = false>
+__device__ __forceinline__ void router_topk_quick_wg(const RouterArgs& a, const uint32_t t) {  // one wave: row t
+    constexpr float kNone = -3.4e38f;
+    const uint32_t l = M5N_LANE;
+    const float* lg = a.logits + size_t(t) * kExperts;
+    float key[8], sig[8];
+#pragma unroll
+    for (uint32_t i = 0; i < 8u; ++i) {
+        const uint32_t e = i * 64u + l;
+        sig[i] = 1.0f / (1.0f + expf(-lg[e]));
+        key[i] = sig[i] + a.bias[e];
+    }
+    float wsel = 0.0f, sum = 0.0f;
+    uint32_t idsel = 0u;
+#pragma clang loop unroll(disable)
+    for (uint32_t k = 0; k < kTopK; ++k) {
+        float m = kNone;
+#pragma unroll
+        for (uint32_t i = 0; i < 8u; ++i) m = fmaxf(m, key[i]);
+        m = fmaxf(m, vjred::lane_xor<1u>(m));
+        m = fmaxf(m, vjred::lane_xor<2u>(m));
+        m = fmaxf(m, vjred::lane_xor<4u>(m));
+        m = fmaxf(m, vjred::lane_xor<8u>(m));
+        const float top = fmaxf(fmaxf(vj_readlane(m, 0u), vj_readlane(m, 16u)), fmaxf(vj_readlane(m, 32u), vj_readlane(m, 48u)));
+        uint32_t id = 0x7fffffffu;
+        float s = 0.0f;  // sigmoid of the picked expert, in the lane that holds it
+#pragma unroll
+        for (uint32_t j = 0; j < 8u; ++j) {  // the lowest i with a hit wins, there the lowest lane
+            const uint32_t i = 7u - j;
+            const uint64_t hit = vj_ballot(key[i] == top && top > kNone);
+            if (hit) id = i * 64u + uint32_t(__builtin_ctzll(hit));
+        }
+#pragma unroll
+        for (uint32_t i = 0; i < 8u; ++i)
+            if (i * 64u + l == id) s = sig[i], key[i] = kNone;
+        const float rs = id < kExperts ? vj_readlane(s, id & 63u) : 0.0f;
+        if (l == k) idsel = id, wsel = rs;
+        sum += rs;
+    }
+    if (l < kTopK) {
+        a.ids[t * kTopK + l] = int32_t(idsel);
+        a.w[t * kTopK + l] = wsel / sum * a.scale;
+        if constexpr (Items) {
+            Item& it = a.items[l];
+            it.expert = idsel;
+            it.ntok = 1u;
+            it.tok[0] = 0u;
+            a.tokref[l] = l * kItemTok;
+            if (l == 0u) a.nitems[0] = kTopK;
+        }
+    }
+}

@@ -1,0 +1,1 @@
+{"kernel_symbol":"vj_ds41_idx_score_mx4","verdict":"PROVED","code_constraints":{"max_vgpr":64,"max_lds_bytes":8192,"max_spills":0,"max_text_bytes":24575,"max_flat_load":0,"max_s_bfe_i64":0,"max_v_mul_lo_u32":32,"min_waves_per_simd":4},"abi":{"kernarg_bytes":44,"hidden_block_count_x_offset":null},"block_size":256}

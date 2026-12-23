@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-wide",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 548.02
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "PROOF.md, UPDATE 28f baseline"
+    }
+  },
+  "refuted_if": "Mismatch, lease error, or FFN improvement below 37.76 us/input on matched full tiles"
+}

@@ -72,3 +72,31 @@ void kfd_stamp_clock_u64(uint64_t* __restrict__ dst, uint32_t idx) {
         dst[idx] = __builtin_amdgcn_s_memrealtime();
     }
 }
+
+// Zero-sync tag MRI stamp (VJ_DS41_TAG_MRI=1): one thread, one workgroup, one s_memrealtime store.
+// Launched at wg=1/grid=1 between rank-0 dispatches inside the same AQL batch; no host sync, no fence overhead.
+extern "C" __global__ __launch_bounds__(64, 8)
+void vj_kfd_stamp_realtime(uint64_t* __restrict__ dst, uint32_t idx) {
+    if (blockIdx.x == 0u && threadIdx.x == 0u) {
+        dst[idx] = __builtin_amdgcn_s_memrealtime();
+    }
+}
+
+// One independent dword patch per lane, one contiguous input tile per WG.
+// Records are {destination VA, source byte offset or immediate value, dword count}.
+// All destinations are disjoint, and the final AQL barrier publishes them together.
+extern "C" __global__ __launch_bounds__(256, 4)
+void kfd_step_inputs(const uint8_t* __restrict__ data, const uint4* __restrict__ records,
+                     uint32_t tiles, uint32_t patches) {
+    const uint32_t wg = blockIdx.x, tid = threadIdx.x;
+    const bool bulk = wg < tiles;
+    const uint32_t index = bulk ? wg : tiles + (wg - tiles) * 256u + tid;
+    if (index >= tiles + patches) return;
+    const uint4 r = records[index];
+    // Destination VAs are global memory: address_space(1) emits global_store (no generic flat ops).
+    using G32 = uint32_t __attribute__((address_space(1)))*;
+    using GC32 = const uint32_t __attribute__((address_space(1)))*;
+    auto* dst = reinterpret_cast<G32>(uint64_t(r.x) | (uint64_t(r.y) << 32));
+    if (!bulk) *dst = r.z;
+    else if (tid < r.w) dst[tid] = reinterpret_cast<GC32>(reinterpret_cast<uint64_t>(data) + r.z)[tid];
+}

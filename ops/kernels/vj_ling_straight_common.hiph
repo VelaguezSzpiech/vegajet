@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Device helpers shared by the three straight-line Ling-3.2-Air kernels.  Compiled by hipcc for gfx906, and by
+// g++ -DVJ_CPU_EMU for the offline CPU parity harness (the SAME source, so the parity test exercises the real
+// instruction order of the reduction loops).
+//
+// Every routine below is a bit-for-bit transcription of the VegaJet VM routine named next to it, because the
+// fused kernels must produce the same FP32 bytes as the ops they replace:
+//   vj_quant_block()        <-> vj_universal_vm.hip: quant_block(false, ...)   [residual_rms_q8 / rms_f32]
+//   vj_quant_div()          <-> vj_universal_vm.hip: quantize_f32              [KDA post y]
+//   vj_half_sum32()         <-> warp32_sum                                     [xor 16,8,4,2,1 in a half wave]
+//   vj_wave_sum64()         <-> wave_sum                                       [xor 32,16,8,4,2,1]
+//   vj_half_max32()         <-> warp32_max
+//   vj_gemv_q8_row()        <-> gemv_q8 fast path, 8 rows/WG branch (32 lanes/row, 2 uint4 per block)
+//   vj_gemv_router_row()    <-> gemv_f32 fast path, 4 rows/WG branch (64 lanes/row, float2 stride 64)
+//   vj_gemv_router_row_bf16 <-> gemv_bf16 (16 B BF16 chunks, 8 values, lane stride 64)
+#pragma once
+
+#include <cstdint>
+
+#if defined(VJ_CPU_EMU)
+#include "vj_cpu_emu.hpp"
+#define VJ_DEV static inline
+#else
+#include <hip/hip_runtime.h>
+#define VJ_DEV __device__ __forceinline__
+#endif
+
+namespace vjling {
+namespace straight {
+
+// --------------------------------------------------------------------------------------------------------
+// Primitives
+// --------------------------------------------------------------------------------------------------------
+#if defined(VJ_CPU_EMU)
+VJ_DEV int32_t dot4(uint32_t a, uint32_t b, int32_t c = 0) { return vjemu::sdot4(a, b, c); }
+// Same operand order as the device versions below: each step exchanges the pre-update value of the partner.
+VJ_DEV float half_sum32(float v) {
+    v += vjemu::wave_xor(v, 16u);
+    v += vjemu::wave_xor(v, 8u);
+    v += vjemu::wave_xor(v, 4u);
+    v += vjemu::wave_xor(v, 2u);
+    return v + vjemu::wave_xor(v, 1u);
+}
+VJ_DEV float wave_sum64(float v) {
+    v += vjemu::wave_xor(v, 32u);
+    v += vjemu::wave_xor(v, 16u);
+    v += vjemu::wave_xor(v, 8u);
+    v += vjemu::wave_xor(v, 4u);
+    v += vjemu::wave_xor(v, 2u);
+    return v + vjemu::wave_xor(v, 1u);
+}
+VJ_DEV float half_max32(float v) {
+    v = fmaxf(v, vjemu::wave_xor(v, 16u));
+    v = fmaxf(v, vjemu::wave_xor(v, 8u));
+    v = fmaxf(v, vjemu::wave_xor(v, 4u));
+    v = fmaxf(v, vjemu::wave_xor(v, 2u));
+    return fmaxf(v, vjemu::wave_xor(v, 1u));
+}
+VJ_DEV float  f16_to_f32(uint16_t h) { return vjemu::half_to_float(h); }
+VJ_DEV void   load16(const void* p, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) {
+    const uint4 v = *reinterpret_cast<const uint4*>(p);
+    x = v.x; y = v.y; z = v.z; w = v.w;
+}
+VJ_DEV void   load16_stream(const void* p, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) { load16(p, x, y, z, w); }
+VJ_DEV void   load16lds(const void* p, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) { load16(p, x, y, z, w); }
+#else
+__device__ __forceinline__ int32_t dot4(uint32_t a, uint32_t b, int32_t c = 0) {
+    return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+// Value of lane (lane ^ m) of the same half wave: ds_swizzle bit-mask mode (and = 0x1f, or = 0, xor = m).
+// This is the VM's warp32_sum / warp32_max form -- ds_swizzle instead of __shfl_xor, so the exchange needs no
+// address VGPR and no ds_bpermute.  Bit-identical to the xor form: it stays inside the 32-lane row.
+template <uint32_t M>
+__device__ __forceinline__ float swz32(float v) {
+    return __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(v), static_cast<int>((M << 10) | 0x1fu)));
+}
+__device__ __forceinline__ float half_sum32(float v) {
+    v += swz32<16>(v);
+    v += swz32<8>(v);
+    v += swz32<4>(v);
+    v += swz32<2>(v);
+    return v + swz32<1>(v);
+}
+__device__ __forceinline__ float wave_sum64(float v) {
+    v += __shfl_xor(v, 32, 64);   // the only step that crosses the half-wave boundary
+    v += swz32<16>(v);
+    v += swz32<8>(v);
+    v += swz32<4>(v);
+    v += swz32<2>(v);
+    return v + swz32<1>(v);
+}
+__device__ __forceinline__ float half_max32(float v) {
+    v = fmaxf(v, swz32<16>(v));
+    v = fmaxf(v, swz32<8>(v));
+    v = fmaxf(v, swz32<4>(v));
+    v = fmaxf(v, swz32<2>(v));
+    return fmaxf(v, swz32<1>(v));
+}
+__device__ __forceinline__ float f16_to_f32(uint16_t h) { return __half2float(__ushort_as_half(h)); }
+// 16 B global load; `stream` = the VM's NonTemporalWeights hint for a plane read exactly once.
+__device__ __forceinline__ void load16(const void* p, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) {
+    const uint4 v = *reinterpret_cast<const uint4*>(p);
+    x = v.x; y = v.y; z = v.z; w = v.w;
+}
+__device__ __forceinline__ void load16_stream(const void* p, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) {
+    using v4 = uint32_t __attribute__((ext_vector_type(4)));
+    const v4 v = __builtin_nontemporal_load(reinterpret_cast<const v4*>(p));
+    x = v[0]; y = v[1]; z = v[2]; w = v[3];
+}
+__device__ __forceinline__ void load16lds(const void* p, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) {
+    const uint4 v = *reinterpret_cast<const uint4*>(p);
+    x = v.x; y = v.y; z = v.z; w = v.w;
+}
+#endif
+
+// --------------------------------------------------------------------------------------------------------
+// Q8_1 activation quantizers (one 32-element block per half-wave; `sub` is the lane, 0 writes the scale)
+// --------------------------------------------------------------------------------------------------------
+// quant_block(false, ...): d = mx * (1/127) * scale_mul, id = (mx > 0) ? 127/mx : 0.
+// Used by residual_rms_q8 (ArResRmsQ8) and rms_f32, i.e. the KDA pre staging and the FFN norm.
+VJ_DEV void quant_block(float v, uint32_t c, uint32_t cols, float scale_mul, uint32_t sub,
+                        int8_t* q, float* sc, uint32_t b) {
+    const float mx = half_max32(fabsf(v));
+    const float d = mx * (1.0f / 127.0f) * scale_mul;
+    const float id = mx > 0.0f ? 127.0f / mx : 0.0f;
+    if (c < cols) q[c] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(v * id))));
+    if (sub == 0u) sc[b] = d;
+}
+
+// quantize_f32 (Opcode::QuantizeF32): scale = mx/127 (a division, not a multiply), and the guard is isfinite().
+// Used by the KDA post kernel to quantize the recurrence output y.
+VJ_DEV void quant_div(float v, uint32_t c, uint32_t cols, uint32_t sub, int8_t* q, float* sc, uint32_t b) {
+    const float mx = half_max32(fabsf(v));
+    const float scale = mx / 127.0f;
+    const float inverse = mx > 0.0f ? 127.0f / mx : 0.0f;
+    if (c < cols) {
+        const float scaled = isfinite(inverse) ? v * inverse : (v / mx) * 127.0f;
+        q[c] = static_cast<int8_t>(max(-127, min(127, __float2int_rn(scaled))));
+    }
+    if (sub == 0u) sc[b] = scale;
+}
+
+// --------------------------------------------------------------------------------------------------------
+// One row of a Q8_0 x Q8_1 block dot product, exactly the VM's gemv_q8 fast path (8 rows/WG branch):
+//   for b = lane; b < ns; b += 32:  a = fmaf(int32 dot32, f16(scale_w[b]) * scale_x[b], a)
+//   y = warp32_sum(a)               written by lane 0 only
+// The int32 dot of a 32-element block is order-independent (integer, no saturation), so the only ordering
+// that has to match is the fmaf chain over b and the half-wave butterfly.
+// --------------------------------------------------------------------------------------------------------
+VJ_DEV float gemv_q8_row(const int8_t* __restrict__ wr, const uint16_t* __restrict__ wdr,
+                         const int8_t* xq, const float* xs, uint32_t ns, uint32_t sub) {
+    float a = 0.0f;
+    for (uint32_t b = sub; b < ns; b += 32u) {
+        uint32_t w0x, w0y, w0z, w0w, w1x, w1y, w1z, w1w;
+        uint32_t x0x, x0y, x0z, x0w, x1x, x1y, x1z, x1w;
+        load16_stream(wr + (b << 5), w0x, w0y, w0z, w0w);
+        load16_stream(wr + (b << 5) + 16u, w1x, w1y, w1z, w1w);
+        load16lds(xq + (b << 5), x0x, x0y, x0z, x0w);
+        load16lds(xq + (b << 5) + 16u, x1x, x1y, x1z, x1w);
+        int32_t d = dot4(w0x, x0x);
+        d = dot4(w0y, x0y, d);
+        d = dot4(w0z, x0z, d);
+        d = dot4(w0w, x0w, d);
+        d = dot4(w1x, x1x, d);
+        d = dot4(w1y, x1y, d);
+        d = dot4(w1z, x1z, d);
+        d = dot4(w1w, x1w, d);
+        a = fmaf(static_cast<float>(d), f16_to_f32(wdr[b]) * xs[b], a);
+    }
+    return half_sum32(a);
+}
+
+// The KDA pre kernel runs a whole LDS-staged row block of one projection: rows r = ... + hw, stride 8.
+VJ_DEV void gemv_q8_block(const int8_t* __restrict__ w, const uint16_t* __restrict__ wd,
+                          const int8_t* xq, const float* xs, uint32_t r0, uint32_t r1, uint32_t d, uint32_t ns,
+                          uint32_t sub, uint32_t hw, float* __restrict__ y) {
+    for (uint32_t r = r0 + hw; r < r1; r += kRowsPerWg) {
+        const int8_t* wr = w + static_cast<uint64_t>(r) * d;
+        const uint16_t* wdr = wd + static_cast<uint64_t>(r) * ns;
+        const float a = gemv_q8_row(wr, wdr, xq, xs, ns, sub);
+        if (sub == 0u) y[r] = a;
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------
+// Router rows.  gemv_f32 fast path, `rows <= nwg*2` false branch (64 lanes/row, float2 stride 64): the
+// production stack runs VEGAJET_FAST_DOT8=1 (cli/universal_cmd.cpp sets it), so the logits are the wave64
+// butterfly of 64 strided float2 chunks.  x4 is the LDS copy of the normalized vector.
+// --------------------------------------------------------------------------------------------------------
+VJ_DEV float gemv_router_row_f32(const void* __restrict__ wr, const float* x, uint32_t d, uint32_t lane) {
+    const float2* w2 = reinterpret_cast<const float2*>(wr);
+    const float2* x2 = reinterpret_cast<const float2*>(x);
+    const uint32_t n2 = d >> 1;
+    float a = 0.0f;
+    for (uint32_t c = lane; c < n2; c += 64u) {
+        const float2 wv = w2[c];
+        const float2 xv = x2[c];
+        a = fmaf(wv.x, xv.x, a);
+        a = fmaf(wv.y, xv.y, a);
+    }
+    return wave_sum64(a);
+}
+
+// gemv_bf16: 8 BF16 values per 16 B chunk, lane stride 64, wave64 butterfly.  A BF16 load shifted left by 16
+// is exactly the FP32 value it stores, so this path is bit-identical to gemv_f32 on the same numbers when the
+// F32 plane already has zero low mantissa bits (measured: all 41 router tensors do).
+VJ_DEV float gemv_router_row_bf16(const void* __restrict__ wr, const float4* x4, uint32_t d, uint32_t lane) {
+    const uint32_t n8 = d >> 3;
+    const uint8_t* wb = reinterpret_cast<const uint8_t*>(wr);
+    float a = 0.0f;
+    for (uint32_t c = lane; c < n8; c += 64u) {
+        uint32_t px, py, pz, pw;
+        load16_stream(wb + (static_cast<uint64_t>(c) << 4), px, py, pz, pw);
+        const float4 x0 = x4[c * 2u], x1 = x4[c * 2u + 1u];
+        a = fmaf(__uint_as_float(px << 16), x0.x, a);
+        a = fmaf(__uint_as_float(px & 0xffff0000u), x0.y, a);
+        a = fmaf(__uint_as_float(py << 16), x0.z, a);
+        a = fmaf(__uint_as_float(py & 0xffff0000u), x0.w, a);
+        a = fmaf(__uint_as_float(pz << 16), x1.x, a);
+        a = fmaf(__uint_as_float(pz & 0xffff0000u), x1.y, a);
+        a = fmaf(__uint_as_float(pw << 16), x1.z, a);
+        a = fmaf(__uint_as_float(pw & 0xffff0000u), x1.w, a);
+    }
+    return wave_sum64(a);
+}
+
+// --------------------------------------------------------------------------------------------------------
+// VEGAJET_ROUTER_Q8=1 fast router row: VJ_Q8_DP4A weight image (plane 0 [rows][cols] int8 codes, plane 1
+// [rows][cols/32] FP16 block scales right after it) against the already-staged Q8_1 activation (s_q / s_sc),
+// using 128-bit raw_buffer_load_b128 weight loads and v_dot4_i32_i8. 32 lanes own one row (`sub` = lane in the
+// half-wave), matching gemv_q8_row's half_sum32 reduction and block fmaf order; `roff`/`soff` are the row's
+// byte offsets into the two planes. The W4 twin stages s_q in the permuted SoA layout (8 dword slices); two
+// v_perm_b32 per 8 elements restore the linear code order the VJ_Q8_DP4A row uses.
+// --------------------------------------------------------------------------------------------------------
+#if defined(VJ_CPU_EMU)
+typedef const void* VjRouterSrd;
+VJ_DEV VjRouterSrd router_make_srd(const void* p) { return p; }
+VJ_DEV void router_load16_nt(VjRouterSrd r, uint32_t off, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) {
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(r) + off);
+    x = p[0]; y = p[1]; z = p[2]; w = p[3];
+}
+VJ_DEV uint32_t router_load_b16_nt(VjRouterSrd r, uint32_t off) {
+    const uint16_t* p = reinterpret_cast<const uint16_t*>(reinterpret_cast<const uint8_t*>(r) + off);
+    return p[0];
+}
+#else
+typedef __amdgpu_buffer_rsrc_t VjRouterSrd;
+VJ_DEV VjRouterSrd router_make_srd(uint64_t va) {
+    const uint32_t lo = __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(va));
+    const uint32_t hi = __builtin_amdgcn_readfirstlane(static_cast<uint32_t>(va >> 32));
+    const uint64_t u = (static_cast<uint64_t>(hi) << 32) | lo;
+    return __builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(u), static_cast<short>(0), 0x7FFFFFFF,
+                                             0x00027000);
+}
+// Streaming (glc+slc=1) 128-bit MUBUF weight load; LLVM tracks its waitcnt.
+VJ_DEV void router_load16_nt(VjRouterSrd r, uint32_t off, uint32_t& x, uint32_t& y, uint32_t& z, uint32_t& w) {
+    const uint4 v = __builtin_bit_cast(uint4, __builtin_amdgcn_raw_buffer_load_b128(r, off, 0u, 3));
+    x = v.x; y = v.y; z = v.z; w = v.w;
+}
+VJ_DEV uint32_t router_load_b16_nt(VjRouterSrd r, uint32_t off) {
+    return __builtin_amdgcn_raw_buffer_load_b16(r, off, 0u, 3);
+}
+#endif
+
+struct RouterQ8Planes {
+    VjRouterSrd codes;
+    VjRouterSrd scales;
+};
+
+VJ_DEV RouterQ8Planes router_q8_planes(const void* rw, uint32_t rrows, uint32_t d) {
+    const uint8_t* codes = reinterpret_cast<const uint8_t*>(rw);
+    const uint8_t* scales = codes + static_cast<uint64_t>(rrows) * d;
+#if defined(VJ_CPU_EMU)
+    return RouterQ8Planes{codes, scales};
+#else
+    return RouterQ8Planes{router_make_srd(reinterpret_cast<uint64_t>(codes)),
+                          router_make_srd(reinterpret_cast<uint64_t>(scales))};
+#endif
+}
+
+VJ_DEV uint32_t router_q8_perm(uint32_t src0, uint32_t src1, uint32_t sel) {
+#if defined(VJ_CPU_EMU)
+    const uint64_t in = (static_cast<uint64_t>(src0) << 32) | src1;
+    uint32_t out = 0;
+#pragma unroll
+    for (uint32_t i = 0; i < 4u; ++i) {
+        const uint32_t b = (sel >> (8u * i)) & 7u;
+        out |= static_cast<uint32_t>((in >> (8u * b)) & 0xffu) << (8u * i);
+    }
+    return out;
+#else
+    return __builtin_amdgcn_perm(src0, src1, sel);
+#endif
+}
+
+VJ_DEV uint32_t router_q8_row_off(uint32_t r, uint32_t stride) {
+#if defined(VJ_CPU_EMU)
+    return r * stride;
+#else
+    return __umul24(r, stride);
+#endif
+}
+
+// SoA Q8_1 activation (VJ_Q4_DOT8 staging: word 2j = bytes [8j+0,2,4,6], word 2j+1 = bytes [8j+1,3,5,7]).
+template <uint32_t MAXNB>
+VJ_DEV float gemv_router_row_q8_soa(const RouterQ8Planes& p, uint32_t roff, uint32_t soff, uint32_t nb,
+                                    const uint32_t* __restrict__ sq, const float* __restrict__ xs, uint32_t sub) {
+    float a = 0.0f;
+    for (uint32_t b = sub; b < nb; b += 32u) {
+        uint32_t w0x, w0y, w0z, w0w, w1x, w1y, w1z, w1w;
+        router_load16_nt(p.codes, roff + (b << 5), w0x, w0y, w0z, w0w);
+        router_load16_nt(p.codes, roff + (b << 5) + 16u, w1x, w1y, w1z, w1w);
+        const uint32_t wd = router_load_b16_nt(p.scales, soff + (b << 1));
+        int32_t d = 0;
+        {
+            const uint32_t e = sq[b], o = sq[MAXNB + b];
+            d = dot4(w0x, router_q8_perm(o, e, 0x05010400u), d);
+            d = dot4(w0y, router_q8_perm(o, e, 0x07030602u), d);
+        }
+        {
+            const uint32_t e = sq[2u * MAXNB + b], o = sq[3u * MAXNB + b];
+            d = dot4(w0z, router_q8_perm(o, e, 0x05010400u), d);
+            d = dot4(w0w, router_q8_perm(o, e, 0x07030602u), d);
+        }
+        {
+            const uint32_t e = sq[4u * MAXNB + b], o = sq[5u * MAXNB + b];
+            d = dot4(w1x, router_q8_perm(o, e, 0x05010400u), d);
+            d = dot4(w1y, router_q8_perm(o, e, 0x07030602u), d);
+        }
+        {
+            const uint32_t e = sq[6u * MAXNB + b], o = sq[7u * MAXNB + b];
+            d = dot4(w1z, router_q8_perm(o, e, 0x05010400u), d);
+            d = dot4(w1w, router_q8_perm(o, e, 0x07030602u), d);
+        }
+        a = fmaf(static_cast<float>(d), f16_to_f32(static_cast<uint16_t>(wd)) * xs[b], a);
+    }
+    return half_sum32(a);
+}
+
+// Linear Q8_1 activation (int8 s_q[d]): the same VJ_Q8_DP4A row with no byte permute.
+VJ_DEV float gemv_router_row_q8_lin(const RouterQ8Planes& p, uint32_t roff, uint32_t soff, uint32_t nb,
+                                    const int8_t* __restrict__ xq, const float* __restrict__ xs, uint32_t sub) {
+    float a = 0.0f;
+    for (uint32_t b = sub; b < nb; b += 32u) {
+        uint32_t w0x, w0y, w0z, w0w, w1x, w1y, w1z, w1w;
+        router_load16_nt(p.codes, roff + (b << 5), w0x, w0y, w0z, w0w);
+        router_load16_nt(p.codes, roff + (b << 5) + 16u, w1x, w1y, w1z, w1w);
+        const uint32_t wd = router_load_b16_nt(p.scales, soff + (b << 1));
+        uint32_t x0x, x0y, x0z, x0w, x1x, x1y, x1z, x1w;
+        load16lds(xq + (b << 5), x0x, x0y, x0z, x0w);
+        load16lds(xq + (b << 5) + 16u, x1x, x1y, x1z, x1w);
+        int32_t d = dot4(w0x, x0x);
+        d = dot4(w0y, x0y, d);
+        d = dot4(w0z, x0z, d);
+        d = dot4(w0w, x0w, d);
+        d = dot4(w1x, x1x, d);
+        d = dot4(w1y, x1y, d);
+        d = dot4(w1z, x1z, d);
+        d = dot4(w1w, x1w, d);
+        a = fmaf(static_cast<float>(d), f16_to_f32(static_cast<uint16_t>(wd)) * xs[b], a);
+    }
+    return half_sum32(a);
+}
+
+// sum over m of o[r + 32m]^2: the `sq` one half-wave of vj_kda_recur_chunk_kernel accumulates.
+VJ_DEV float kda_row_sq(const float* o, uint32_t r) {
+    const float o0 = o[r], o1 = o[r + 32u], o2 = o[r + 64u], o3 = o[r + 96u];
+    float sq = o0 * o0;
+    sq = fmaf(o1, o1, sq);
+    sq = fmaf(o2, o2, sq);
+    return fmaf(o3, o3, sq);
+}
+
+}  // namespace straight
+}  // namespace vjling

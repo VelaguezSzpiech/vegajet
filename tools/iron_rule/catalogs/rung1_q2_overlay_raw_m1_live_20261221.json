@@ -1,0 +1,95 @@
+{
+ "date": "2026-12-21",
+ "experiment": "raw_m1_q2_overlay_full40L_live_3x_mi50",
+ "evidence": "SILICON_VERIFIED speed; quality NOT yet measured by KL",
+ "scoreboard": "bounded_quality",
+ "binary_sha256": "78d569c9a345d7fc4d36178b06ec98a55604622e8c31aadf50bfef4b7990e77d",
+ "hsaco_count": 376,
+ "overlay": "$VJ_MODEL_ROOT/deepseek/v4.1-flash-1214-giga-fitq-q2ovl/vj_q2_routed.ovl",
+ "overlay_sha256": "dbd804f74b6d1103618c1af5c89bbc72ab25da9531d430b622c70476ad933f74",
+ "q2_layers": 40,
+ "results": {
+  "Prose64_clean": {
+   "t3_tok_s": 60.3,
+   "q2_tok_s": 85.09,
+   "speedup_x": 1.411,
+   "q2_decode_ms": 752.12,
+   "t3_decode_ms": 1061.27,
+   "q2_prefill_ms": 486.11,
+   "max_tmem_c": 51,
+   "t3_sha": "67cc56b570da",
+   "q2_sha": "3ec3b43df4d0",
+   "output_identical": false
+  },
+  "Code64_clean": {
+   "t3_tok_s": 61.42,
+   "q2_tok_s": 87.11,
+   "speedup_x": 1.4183,
+   "q2_decode_ms": 734.67,
+   "t3_decode_ms": 1041.96,
+   "q2_prefill_ms": 678.24,
+   "max_tmem_c": 52,
+   "t3_sha": "ddd05b03abae",
+   "q2_sha": "ddd05b03abae",
+   "output_identical": true
+  },
+  "Repeat128_clean": {
+   "t3_tok_s": 60.45,
+   "q2_tok_s": 88.03,
+   "speedup_x": 1.4564,
+   "q2_decode_ms": 1453.99,
+   "t3_decode_ms": 2117.53,
+   "q2_prefill_ms": 1336.27,
+   "max_tmem_c": 54,
+   "t3_sha": "5aea9ba528f7",
+   "q2_sha": "5aea9ba528f7",
+   "output_identical": true
+  },
+  "Prose64_warm": {
+   "t3_tok_s": 62.35,
+   "q2_tok_s": 91.99,
+   "speedup_x": 1.4755,
+   "q2_decode_ms": 695.7,
+   "t3_decode_ms": 1026.5,
+   "q2_prefill_ms": 25.73,
+   "max_tmem_c": 54,
+   "t3_sha": "67cc56b570da",
+   "q2_sha": "3ec3b43df4d0",
+   "output_identical": false
+  },
+  "Code64_warm": {
+   "t3_tok_s": 63.29,
+   "q2_tok_s": 92.2,
+   "speedup_x": 1.4568,
+   "q2_decode_ms": 694.12,
+   "t3_decode_ms": 1011.18,
+   "q2_prefill_ms": 27.56,
+   "max_tmem_c": 54,
+   "t3_sha": "ddd05b03abae",
+   "q2_sha": "ddd05b03abae",
+   "output_identical": true
+  },
+  "Repeat128_warm": {
+   "t3_tok_s": 60.45,
+   "q2_tok_s": 87.54,
+   "speedup_x": 1.4479,
+   "q2_decode_ms": 1462.27,
+   "t3_decode_ms": 2117.28,
+   "q2_prefill_ms": 25.85,
+   "max_tmem_c": 54,
+   "t3_sha": "5aea9ba528f7",
+   "q2_sha": "5aea9ba528f7",
+   "output_identical": true
+  }
+ },
+ "raw_files": {
+  "h128_w38": "0d4caf7768c9265201df65e4919c458f9bd800096a23b37ba6f30dba5815107b",
+  "q2_overlay": "17dc7c359cfa0320691e45cd5984790d2b72669cc6246a958a83c1eb4fad9d17"
+ },
+ "raw_dir": "tools/iron_rule_workers/opus_q2_ffn_wiring/live/",
+ "conditions": "Paired back-to-back runs with 3-4 offline subagent lanes throttled to 0.75 CPU each (Neon and the KL/RC2 lanes ending during the window), so both arms carry some host noise. T3 h128 measured 60.3-63.3 tok/s here versus 67.78 sealed and 64.7-68.0 for raw_m1_base earlier today; repeat on an idle host before sealing.",
+ "caveats": [
+  "Prose64 output differs from T3; Code64 and Repeat128 outputs are byte-identical over 64/128 tokens. This is not a quality certificate.",
+  "Run with KL evidence before any promotion."
+ ]
+}

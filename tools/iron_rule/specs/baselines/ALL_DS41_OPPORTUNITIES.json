@@ -1,0 +1,1855 @@
+{
+  "schema_version": "1.0",
+  "source_catalog": "full_ds41_lift.json",
+  "source_catalog_file_count": 222,
+  "source_catalog_kernel_count": 415,
+  "arch": "gfx906",
+  "hw_id": "3x_mi50_gfx906",
+  "scoring": {
+    "weights_per_axis": 25.0,
+    "composite": "sum(25 * clamped_axis_severity); max 100",
+    "axes": {
+      "lds_occupancy": "waves_per_cu < 20; severity=(20-waves_per_cu)/20",
+      "vgpr_tier": "41<=vgpr<=48 and tier gain available; severity=1.0",
+      "l1i_pressure": "l1i_utilization_pct > 85; severity=(pct-85)/15 clamped",
+      "latency_or_barrier": "max(low_x4, high_barriers); low_x4: x4_loads>0, waits>0, x4_per_wait<1.8, severity=(1.8-x4w)/1.8; high_barriers: s_barrier>=5, severity=(barriers-4)/16"
+    },
+    "tie_breakers": [
+      "score desc",
+      "axis_count desc",
+      "hsaco asc",
+      "kernel asc"
+    ]
+  },
+  "summary": {
+    "kernels_scanned": 415,
+    "kernels_with_any_opportunity": 275,
+    "axis_counts": {
+      "lds_occupancy": 54,
+      "vgpr_tier": 33,
+      "l1i_pressure": 33,
+      "latency_or_barrier": 258,
+      "low_x4_per_wait": 206,
+      "high_barriers": 155
+    },
+    "multi_axis_kernels": 82,
+    "top_n": 25
+  },
+  "top_opportunities": [
+    {
+      "rank": 1,
+      "hsaco": "vj_ds41_verify_m6.hsaco",
+      "kernel": "vj_verify_down_m6",
+      "score": 76.954,
+      "axis_count": 4,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.2,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 0.8782
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 100,
+        "lds_bytes": 15292,
+        "text_bytes": 17372,
+        "text_kib": 16.965,
+        "l1i_utilization_pct": 106.03,
+        "waves_per_simd": 5,
+        "waves_per_cu": 16,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": true,
+        "lds_target_bytes": 12800,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 25,
+        "s_waitcnt_vmcnt0": 114,
+        "x4_per_wait": 0.219,
+        "s_barrier": 11,
+        "vmem_ops": 131,
+        "valu_ops": 1569,
+        "lds_ops": 107,
+        "total_instructions": 3388,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 5
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 15292,
+          "metric": "lds_bytes",
+          "op": "<=",
+          "target": 12800
+        },
+        {
+          "before": 17372,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 114,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 25,
+          "op": "<=",
+          "target": 91,
+          "target_x4_per_wait": 0.27472527472527475
+        },
+        {
+          "before": 11,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 10
+        }
+      ]
+    },
+    {
+      "rank": 2,
+      "hsaco": "vj_ds41_verify_m6_v2.hsaco",
+      "kernel": "vj_verify_down_m6_v2",
+      "score": 76.954,
+      "axis_count": 4,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.2,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 0.8782
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 100,
+        "lds_bytes": 15292,
+        "text_bytes": 17372,
+        "text_kib": 16.965,
+        "l1i_utilization_pct": 106.03,
+        "waves_per_simd": 5,
+        "waves_per_cu": 16,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": true,
+        "lds_target_bytes": 12800,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 25,
+        "s_waitcnt_vmcnt0": 114,
+        "x4_per_wait": 0.219,
+        "s_barrier": 11,
+        "vmem_ops": 131,
+        "valu_ops": 1569,
+        "lds_ops": 107,
+        "total_instructions": 3388,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 5
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 15292,
+          "metric": "lds_bytes",
+          "op": "<=",
+          "target": 12800
+        },
+        {
+          "before": 17372,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 114,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 25,
+          "op": "<=",
+          "target": 91,
+          "target_x4_per_wait": 0.27472527472527475
+        },
+        {
+          "before": 11,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 10
+        }
+      ]
+    },
+    {
+      "rank": 3,
+      "hsaco": "vj_ds41_verify_m6.hsaco",
+      "kernel": "vj_verify_gu_m6",
+      "score": 74.625,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 0.985
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 79,
+        "lds_bytes": 10392,
+        "text_bytes": 23820,
+        "text_kib": 23.262,
+        "l1i_utilization_pct": 145.39,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 1,
+        "s_waitcnt_vmcnt0": 37,
+        "x4_per_wait": 0.027,
+        "s_barrier": 15,
+        "vmem_ops": 255,
+        "valu_ops": 1891,
+        "lds_ops": 162,
+        "total_instructions": 4665,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 4
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 23820,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 37,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 1,
+          "op": "<=",
+          "target": 29,
+          "target_x4_per_wait": 0.034482758620689655
+        },
+        {
+          "before": 15,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 14
+        }
+      ]
+    },
+    {
+      "rank": 4,
+      "hsaco": "vj_ds41_raw_mega.hsaco",
+      "kernel": "vj_ds41_raw_mega",
+      "score": 53.88,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.4,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 0.8177,
+        "latency_or_barrier": 0.9375
+      },
+      "metrics": {
+        "vgpr_count": 38,
+        "sgpr_count": 58,
+        "lds_bytes": 20856,
+        "text_bytes": 15936,
+        "text_kib": 15.562,
+        "l1i_utilization_pct": 97.27,
+        "waves_per_simd": 6,
+        "waves_per_cu": 12,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": true,
+        "lds_target_bytes": 16384,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 22,
+        "s_waitcnt_vmcnt0": 52,
+        "x4_per_wait": 0.423,
+        "s_barrier": 19,
+        "vmem_ops": 98,
+        "valu_ops": 1709,
+        "lds_ops": 78,
+        "total_instructions": 3122,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 4
+      },
+      "proposals": [
+        {
+          "before": 20856,
+          "metric": "lds_bytes",
+          "op": "<=",
+          "target": 16384
+        },
+        {
+          "before": 15936,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 52,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 22,
+          "op": "<=",
+          "target": 41,
+          "target_x4_per_wait": 0.5365853658536586
+        },
+        {
+          "before": 19,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 18
+        }
+      ]
+    },
+    {
+      "rank": 5,
+      "hsaco": "vj_ds41_hc_attn_boundary_fused.hsaco",
+      "kernel": "vj_ds41_hc_attn_boundary_fused",
+      "score": 53.6,
+      "axis_count": 4,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.4,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0153,
+        "latency_or_barrier": 0.7287
+      },
+      "metrics": {
+        "vgpr_count": 43,
+        "sgpr_count": 100,
+        "lds_bytes": 21016,
+        "text_bytes": 13964,
+        "text_kib": 13.637,
+        "l1i_utilization_pct": 85.23,
+        "waves_per_simd": 5,
+        "waves_per_cu": 12,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": true,
+        "lds_target_bytes": 16384,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 3,
+        "vmem_x4_loads": 21,
+        "s_waitcnt_vmcnt0": 43,
+        "x4_per_wait": 0.488,
+        "s_barrier": 15,
+        "vmem_ops": 86,
+        "valu_ops": 1439,
+        "lds_ops": 128,
+        "total_instructions": 2714,
+        "limiting_profile": "OCCUPANCY_CAPPED",
+        "reconfiguration_proposals": 4
+      },
+      "proposals": [
+        {
+          "before": 43,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 21016,
+          "metric": "lds_bytes",
+          "op": "<=",
+          "target": 16384
+        },
+        {
+          "before": 43,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 21,
+          "op": "<=",
+          "target": 34,
+          "target_x4_per_wait": 0.6176470588235294
+        },
+        {
+          "before": 15,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 14
+        }
+      ]
+    },
+    {
+      "rank": 6,
+      "hsaco": "vj_ds41_verify_wob_moe_m12.hsaco",
+      "kernel": "vj_ds41_verify_wob_moe_m12",
+      "score": 51.953,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.1406,
+        "latency_or_barrier": 0.9375
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 46,
+        "lds_bytes": 9320,
+        "text_bytes": 14272,
+        "text_kib": 13.938,
+        "l1i_utilization_pct": 87.11,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 36,
+        "s_waitcnt_vmcnt0": 58,
+        "x4_per_wait": 0.621,
+        "s_barrier": 19,
+        "vmem_ops": 112,
+        "valu_ops": 1413,
+        "lds_ops": 72,
+        "total_instructions": 2753,
+        "limiting_profile": "BARRIER_BOUND",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 58,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 36,
+          "op": "<=",
+          "target": 46,
+          "target_x4_per_wait": 0.782608695652174
+        },
+        {
+          "before": 19,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 18
+        }
+      ]
+    },
+    {
+      "rank": 7,
+      "hsaco": "vj_ds41_router_fused.hsaco",
+      "kernel": "vj_ds41_router_fused",
+      "score": 51.594,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.4,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 0.6637
+      },
+      "metrics": {
+        "vgpr_count": 33,
+        "sgpr_count": 54,
+        "lds_bytes": 20500,
+        "text_bytes": 16844,
+        "text_kib": 16.449,
+        "l1i_utilization_pct": 102.81,
+        "waves_per_simd": 6,
+        "waves_per_cu": 12,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": true,
+        "lds_target_bytes": 16384,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 23,
+        "s_waitcnt_vmcnt0": 38,
+        "x4_per_wait": 0.605,
+        "s_barrier": 8,
+        "vmem_ops": 58,
+        "valu_ops": 2601,
+        "lds_ops": 24,
+        "total_instructions": 3486,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 4
+      },
+      "proposals": [
+        {
+          "before": 20500,
+          "metric": "lds_bytes",
+          "op": "<=",
+          "target": 16384
+        },
+        {
+          "before": 16844,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 38,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 23,
+          "op": "<=",
+          "target": 30,
+          "target_x4_per_wait": 0.7666666666666667
+        },
+        {
+          "before": 8,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 7
+        }
+      ]
+    },
+    {
+      "rank": 8,
+      "hsaco": "vj_ds41_fitq_shared.hsaco",
+      "kernel": "vj_ds41_fitq_combine",
+      "score": 51.528,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": false
+      },
+      "severity": {
+        "lds_occupancy": 0.2,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.8611
+      },
+      "metrics": {
+        "vgpr_count": 44,
+        "sgpr_count": 53,
+        "lds_bytes": 13348,
+        "text_bytes": 4644,
+        "text_kib": 4.535,
+        "l1i_utilization_pct": 28.34,
+        "waves_per_simd": 5,
+        "waves_per_cu": 16,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": true,
+        "lds_target_bytes": 12800,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 4,
+        "vmem_x4_loads": 4,
+        "s_waitcnt_vmcnt0": 16,
+        "x4_per_wait": 0.25,
+        "s_barrier": 4,
+        "vmem_ops": 36,
+        "valu_ops": 336,
+        "lds_ops": 26,
+        "total_instructions": 913,
+        "limiting_profile": "VMEM_LATENCY",
+        "reconfiguration_proposals": 4
+      },
+      "proposals": [
+        {
+          "before": 44,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 13348,
+          "metric": "lds_bytes",
+          "op": "<=",
+          "target": 12800
+        },
+        {
+          "before": 16,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 4,
+          "op": "<=",
+          "target": 12,
+          "target_x4_per_wait": 0.3333333333333333
+        },
+        {
+          "before": 4,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 3
+        }
+      ]
+    },
+    {
+      "rank": 9,
+      "hsaco": "vj_ds41_verify_down_m6_v3.hsaco",
+      "kernel": "vj_verify_down_gemv_v3_m6",
+      "score": 51.229,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.2936,
+        "latency_or_barrier": 0.7556
+      },
+      "metrics": {
+        "vgpr_count": 41,
+        "sgpr_count": 58,
+        "lds_bytes": 12056,
+        "text_bytes": 14648,
+        "text_kib": 14.305,
+        "l1i_utilization_pct": 89.4,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 1,
+        "vmem_x4_loads": 11,
+        "s_waitcnt_vmcnt0": 25,
+        "x4_per_wait": 0.44,
+        "s_barrier": 16,
+        "vmem_ops": 57,
+        "valu_ops": 1233,
+        "lds_ops": 198,
+        "total_instructions": 2843,
+        "limiting_profile": "BARRIER_BOUND",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 41,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 25,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 11,
+          "op": "<=",
+          "target": 20,
+          "target_x4_per_wait": 0.55
+        },
+        {
+          "before": 16,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 15
+        }
+      ]
+    },
+    {
+      "rank": 10,
+      "hsaco": "vj_ds41_raw_idx_score_select.hsaco",
+      "kernel": "vj_ds41_raw_idx_score_select",
+      "score": 50.0,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": false,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 1.0
+      },
+      "metrics": {
+        "vgpr_count": 40,
+        "sgpr_count": 78,
+        "lds_bytes": 6152,
+        "text_bytes": 17280,
+        "text_kib": 16.875,
+        "l1i_utilization_pct": 105.47,
+        "waves_per_simd": 6,
+        "waves_per_cu": 24,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 0,
+        "s_waitcnt_vmcnt0": 28,
+        "x4_per_wait": 0.0,
+        "s_barrier": 53,
+        "vmem_ops": 39,
+        "valu_ops": 1949,
+        "lds_ops": 95,
+        "total_instructions": 3590,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 2
+      },
+      "proposals": [
+        {
+          "before": 17280,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 53,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 52
+        }
+      ]
+    },
+    {
+      "rank": 11,
+      "hsaco": "vj_ds41_raw_wob_stage0.hsaco",
+      "kernel": "vj_ds41_raw_wob_stage0",
+      "score": 50.0,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 1.0
+      },
+      "metrics": {
+        "vgpr_count": 40,
+        "sgpr_count": 48,
+        "lds_bytes": 9528,
+        "text_bytes": 19120,
+        "text_kib": 18.672,
+        "l1i_utilization_pct": 116.7,
+        "waves_per_simd": 6,
+        "waves_per_cu": 24,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 30,
+        "s_waitcnt_vmcnt0": 62,
+        "x4_per_wait": 0.484,
+        "s_barrier": 22,
+        "vmem_ops": 140,
+        "valu_ops": 2077,
+        "lds_ops": 77,
+        "total_instructions": 3661,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 19120,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 62,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 30,
+          "op": "<=",
+          "target": 49,
+          "target_x4_per_wait": 0.6122448979591837
+        },
+        {
+          "before": 22,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 21
+        }
+      ]
+    },
+    {
+      "rank": 12,
+      "hsaco": "vj_ds41_tail_fused.hsaco",
+      "kernel": "vj_ds41_idx_tail_fused",
+      "score": 50.0,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 1.0
+      },
+      "metrics": {
+        "vgpr_count": 40,
+        "sgpr_count": 76,
+        "lds_bytes": 10244,
+        "text_bytes": 22392,
+        "text_kib": 21.867,
+        "l1i_utilization_pct": 136.67,
+        "waves_per_simd": 6,
+        "waves_per_cu": 24,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 8,
+        "s_waitcnt_vmcnt0": 71,
+        "x4_per_wait": 0.113,
+        "s_barrier": 51,
+        "vmem_ops": 97,
+        "valu_ops": 2464,
+        "lds_ops": 70,
+        "total_instructions": 4317,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 22392,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 71,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 8,
+          "op": "<=",
+          "target": 56,
+          "target_x4_per_wait": 0.14285714285714285
+        },
+        {
+          "before": 51,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 50
+        }
+      ]
+    },
+    {
+      "rank": 13,
+      "hsaco": "vj_ds41_verify_m6_v2.hsaco",
+      "kernel": "vj_verify_gu_m6_v2",
+      "score": 49.614,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 1.0,
+        "latency_or_barrier": 0.9846
+      },
+      "metrics": {
+        "vgpr_count": 35,
+        "sgpr_count": 81,
+        "lds_bytes": 10424,
+        "text_bytes": 23492,
+        "text_kib": 22.941,
+        "l1i_utilization_pct": 143.38,
+        "waves_per_simd": 6,
+        "waves_per_cu": 24,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 1,
+        "s_waitcnt_vmcnt0": 36,
+        "x4_per_wait": 0.028,
+        "s_barrier": 11,
+        "vmem_ops": 254,
+        "valu_ops": 1748,
+        "lds_ops": 150,
+        "total_instructions": 4623,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 23492,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 36,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 1,
+          "op": "<=",
+          "target": 28,
+          "target_x4_per_wait": 0.03571428571428571
+        },
+        {
+          "before": 11,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 10
+        }
+      ]
+    },
+    {
+      "rank": 14,
+      "hsaco": "vj_ds41_verify_trunk_mega_post.hsaco",
+      "kernel": "vj_ds41_verify_trunk_mega_post",
+      "score": 49.471,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": false,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.6663,
+        "latency_or_barrier": 0.3125
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 56,
+        "lds_bytes": 8660,
+        "text_bytes": 15564,
+        "text_kib": 15.199,
+        "l1i_utilization_pct": 95.0,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 106,
+        "s_waitcnt_vmcnt0": 41,
+        "x4_per_wait": 2.585,
+        "s_barrier": 9,
+        "vmem_ops": 247,
+        "valu_ops": 1531,
+        "lds_ops": 60,
+        "total_instructions": 2900,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 15564,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 9,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 8
+        }
+      ]
+    },
+    {
+      "rank": 15,
+      "hsaco": "vj_ds41_verify_trunk_mega_pre.hsaco",
+      "kernel": "vj_ds41_verify_trunk_mega_pre",
+      "score": 49.44,
+      "axis_count": 4,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": true,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": false,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.1,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.7526,
+        "latency_or_barrier": 0.125
+      },
+      "metrics": {
+        "vgpr_count": 45,
+        "sgpr_count": 88,
+        "lds_bytes": 6916,
+        "text_bytes": 15776,
+        "text_kib": 15.406,
+        "l1i_utilization_pct": 96.29,
+        "waves_per_simd": 5,
+        "waves_per_cu": 18,
+        "waves_per_wg": 3,
+        "threads_per_wg": 192,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 5,
+        "vmem_x4_loads": 55,
+        "s_waitcnt_vmcnt0": 19,
+        "x4_per_wait": 2.895,
+        "s_barrier": 6,
+        "vmem_ops": 129,
+        "valu_ops": 1689,
+        "lds_ops": 62,
+        "total_instructions": 2630,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 45,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 15776,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 6,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 5
+        }
+      ]
+    },
+    {
+      "rank": 16,
+      "hsaco": "vj_ds41_k7_moe.hsaco",
+      "kernel": "vj_ds41_k7_down",
+      "score": 48.75,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": false
+      },
+      "severity": {
+        "lds_occupancy": 0.2,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.75
+      },
+      "metrics": {
+        "vgpr_count": 43,
+        "sgpr_count": 68,
+        "lds_bytes": 13348,
+        "text_bytes": 6812,
+        "text_kib": 6.652,
+        "l1i_utilization_pct": 41.58,
+        "waves_per_simd": 5,
+        "waves_per_cu": 16,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": true,
+        "lds_target_bytes": 12800,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 3,
+        "vmem_x4_loads": 9,
+        "s_waitcnt_vmcnt0": 20,
+        "x4_per_wait": 0.45,
+        "s_barrier": 4,
+        "vmem_ops": 49,
+        "valu_ops": 580,
+        "lds_ops": 40,
+        "total_instructions": 1311,
+        "limiting_profile": "VMEM_LATENCY",
+        "reconfiguration_proposals": 4
+      },
+      "proposals": [
+        {
+          "before": 43,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 13348,
+          "metric": "lds_bytes",
+          "op": "<=",
+          "target": 12800
+        },
+        {
+          "before": 20,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 9,
+          "op": "<=",
+          "target": 16,
+          "target_x4_per_wait": 0.5625
+        },
+        {
+          "before": 4,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 3
+        }
+      ]
+    },
+    {
+      "rank": 17,
+      "hsaco": "vj_ds41_csa_fast.hsaco",
+      "kernel": "vj_ds41_csa_fast",
+      "score": 46.528,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": false
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.8611
+      },
+      "metrics": {
+        "vgpr_count": 42,
+        "sgpr_count": 50,
+        "lds_bytes": 12404,
+        "text_bytes": 5088,
+        "text_kib": 4.969,
+        "l1i_utilization_pct": 31.05,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 2,
+        "vmem_x4_loads": 2,
+        "s_waitcnt_vmcnt0": 8,
+        "x4_per_wait": 0.25,
+        "s_barrier": 3,
+        "vmem_ops": 13,
+        "valu_ops": 578,
+        "lds_ops": 33,
+        "total_instructions": 1010,
+        "limiting_profile": "VMEM_LATENCY",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 42,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 8,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 2,
+          "op": "<=",
+          "target": 6,
+          "target_x4_per_wait": 0.3333333333333333
+        },
+        {
+          "before": 3,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 2
+        }
+      ]
+    },
+    {
+      "rank": 18,
+      "hsaco": "vj_ds41_raw_wob_mega.hsaco",
+      "kernel": "vj_ds41_raw_wob_mega",
+      "score": 45.02,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 0.8633,
+        "latency_or_barrier": 0.9375
+      },
+      "metrics": {
+        "vgpr_count": 40,
+        "sgpr_count": 48,
+        "lds_bytes": 9464,
+        "text_bytes": 16048,
+        "text_kib": 15.672,
+        "l1i_utilization_pct": 97.95,
+        "waves_per_simd": 6,
+        "waves_per_cu": 24,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 30,
+        "s_waitcnt_vmcnt0": 58,
+        "x4_per_wait": 0.517,
+        "s_barrier": 19,
+        "vmem_ops": 109,
+        "valu_ops": 1759,
+        "lds_ops": 73,
+        "total_instructions": 3143,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 16048,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 58,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 30,
+          "op": "<=",
+          "target": 46,
+          "target_x4_per_wait": 0.6521739130434783
+        },
+        {
+          "before": 19,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 18
+        }
+      ]
+    },
+    {
+      "rank": 19,
+      "hsaco": "vj_ds41_verify_fast_dense_tile_m4.hsaco",
+      "kernel": "vj_verify_fast_dense_tile_m4",
+      "score": 44.213,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.7685
+      },
+      "metrics": {
+        "vgpr_count": 47,
+        "sgpr_count": 74,
+        "lds_bytes": 5120,
+        "text_bytes": 6484,
+        "text_kib": 6.332,
+        "l1i_utilization_pct": 39.58,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 7,
+        "vmem_x4_loads": 5,
+        "s_waitcnt_vmcnt0": 12,
+        "x4_per_wait": 0.417,
+        "s_barrier": 6,
+        "vmem_ops": 32,
+        "valu_ops": 524,
+        "lds_ops": 46,
+        "total_instructions": 1259,
+        "limiting_profile": "VMEM_LATENCY",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 47,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 12,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 5,
+          "op": "<=",
+          "target": 9,
+          "target_x4_per_wait": 0.5555555555555556
+        },
+        {
+          "before": 6,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 5
+        }
+      ]
+    },
+    {
+      "rank": 20,
+      "hsaco": "vj_ds41_verify_dense_v2.hsaco",
+      "kernel": "vj_verify_dense_v2_m6_w4a4",
+      "score": 44.048,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": false
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.7619
+      },
+      "metrics": {
+        "vgpr_count": 44,
+        "sgpr_count": 50,
+        "lds_bytes": 7712,
+        "text_bytes": 3596,
+        "text_kib": 3.512,
+        "l1i_utilization_pct": 21.95,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 4,
+        "vmem_x4_loads": 3,
+        "s_waitcnt_vmcnt0": 7,
+        "x4_per_wait": 0.429,
+        "s_barrier": 2,
+        "vmem_ops": 13,
+        "valu_ops": 323,
+        "lds_ops": 42,
+        "total_instructions": 666,
+        "limiting_profile": "VMEM_LATENCY",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 44,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 7,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 3,
+          "op": "<=",
+          "target": 5,
+          "target_x4_per_wait": 0.6
+        },
+        {
+          "before": 2,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 1
+        }
+      ]
+    },
+    {
+      "rank": 21,
+      "hsaco": "vj_ds41_verify_wob_moe_m4.hsaco",
+      "kernel": "vj_ds41_verify_wob_moe_m4",
+      "score": 43.75,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.75
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 56,
+        "lds_bytes": 5352,
+        "text_bytes": 12876,
+        "text_kib": 12.574,
+        "l1i_utilization_pct": 78.59,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 38,
+        "s_waitcnt_vmcnt0": 58,
+        "x4_per_wait": 0.655,
+        "s_barrier": 16,
+        "vmem_ops": 106,
+        "valu_ops": 1257,
+        "lds_ops": 48,
+        "total_instructions": 2510,
+        "limiting_profile": "BARRIER_BOUND",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 58,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 38,
+          "op": "<=",
+          "target": 46,
+          "target_x4_per_wait": 0.8260869565217391
+        },
+        {
+          "before": 16,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 15
+        }
+      ]
+    },
+    {
+      "rank": 22,
+      "hsaco": "vj_ds41_verify_wob_moe_m6.hsaco",
+      "kernel": "vj_ds41_verify_wob_moe_m6",
+      "score": 43.75,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.75
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 47,
+        "lds_bytes": 7816,
+        "text_bytes": 12632,
+        "text_kib": 12.336,
+        "l1i_utilization_pct": 77.1,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 37,
+        "s_waitcnt_vmcnt0": 57,
+        "x4_per_wait": 0.649,
+        "s_barrier": 16,
+        "vmem_ops": 107,
+        "valu_ops": 1245,
+        "lds_ops": 51,
+        "total_instructions": 2451,
+        "limiting_profile": "BARRIER_BOUND",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 57,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 37,
+          "op": "<=",
+          "target": 45,
+          "target_x4_per_wait": 0.8222222222222222
+        },
+        {
+          "before": 16,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 15
+        }
+      ]
+    },
+    {
+      "rank": 23,
+      "hsaco": "vj_ds41_verify_macro_dense.hsaco",
+      "kernel": "vj_verify_macro_w4a8",
+      "score": 43.241,
+      "axis_count": 3,
+      "flags": {
+        "lds_occupancy": true,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": false
+      },
+      "severity": {
+        "lds_occupancy": 0.1,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.6296
+      },
+      "metrics": {
+        "vgpr_count": 41,
+        "sgpr_count": 48,
+        "lds_bytes": 3456,
+        "text_bytes": 4184,
+        "text_kib": 4.086,
+        "l1i_utilization_pct": 25.54,
+        "waves_per_simd": 5,
+        "waves_per_cu": 18,
+        "waves_per_wg": 3,
+        "threads_per_wg": 192,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 1,
+        "vmem_x4_loads": 2,
+        "s_waitcnt_vmcnt0": 3,
+        "x4_per_wait": 0.667,
+        "s_barrier": 2,
+        "vmem_ops": 15,
+        "valu_ops": 400,
+        "lds_ops": 38,
+        "total_instructions": 730,
+        "limiting_profile": "VMEM_LATENCY",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 41,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 3,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 2,
+          "op": "<=",
+          "target": 2,
+          "target_x4_per_wait": 1.0
+        },
+        {
+          "before": 2,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 1
+        }
+      ]
+    },
+    {
+      "rank": 24,
+      "hsaco": "vj_ds41_verify_router_onepass.hsaco",
+      "kernel": "vj_ds41_verify_router_onepass",
+      "score": 42.477,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": true,
+        "l1i_pressure": false,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": false
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 1.0,
+        "l1i_pressure": 0.0,
+        "latency_or_barrier": 0.6991
+      },
+      "metrics": {
+        "vgpr_count": 48,
+        "sgpr_count": 68,
+        "lds_bytes": 100,
+        "text_bytes": 13332,
+        "text_kib": 13.02,
+        "l1i_utilization_pct": 81.37,
+        "waves_per_simd": 5,
+        "waves_per_cu": 20,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": 40,
+        "vgpr_drop": 8,
+        "vmem_x4_loads": 13,
+        "s_waitcnt_vmcnt0": 24,
+        "x4_per_wait": 0.542,
+        "s_barrier": 4,
+        "vmem_ops": 32,
+        "valu_ops": 2267,
+        "lds_ops": 9,
+        "total_instructions": 2774,
+        "limiting_profile": "COMPUTE_DENSE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 48,
+          "metric": "vgpr_count",
+          "op": "<=",
+          "target": 40,
+          "target_waves_per_simd": 6
+        },
+        {
+          "before": 24,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 13,
+          "op": "<=",
+          "target": 19,
+          "target_x4_per_wait": 0.6842105263157895
+        },
+        {
+          "before": 4,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 3
+        }
+      ]
+    },
+    {
+      "rank": 25,
+      "hsaco": "vj_ds41_verify_macro_router.hsaco",
+      "kernel": "vj_verify_macro_router",
+      "score": 41.962,
+      "axis_count": 2,
+      "flags": {
+        "lds_occupancy": false,
+        "vgpr_tier": false,
+        "l1i_pressure": true,
+        "latency_or_barrier": true,
+        "low_x4_per_wait": true,
+        "high_barriers": true
+      },
+      "severity": {
+        "lds_occupancy": 0.0,
+        "vgpr_tier": 0.0,
+        "l1i_pressure": 0.9007,
+        "latency_or_barrier": 0.7778
+      },
+      "metrics": {
+        "vgpr_count": 40,
+        "sgpr_count": 72,
+        "lds_bytes": 2340,
+        "text_bytes": 16140,
+        "text_kib": 15.762,
+        "l1i_utilization_pct": 98.51,
+        "waves_per_simd": 6,
+        "waves_per_cu": 24,
+        "waves_per_wg": 4,
+        "threads_per_wg": 256,
+        "wg_source": "assumed",
+        "lds_limiter": false,
+        "lds_target_bytes": null,
+        "target_vgpr_cap": null,
+        "vgpr_drop": null,
+        "vmem_x4_loads": 10,
+        "s_waitcnt_vmcnt0": 25,
+        "x4_per_wait": 0.4,
+        "s_barrier": 5,
+        "vmem_ops": 39,
+        "valu_ops": 2361,
+        "lds_ops": 27,
+        "total_instructions": 3440,
+        "limiting_profile": "L1I_PRESSURE",
+        "reconfiguration_proposals": 3
+      },
+      "proposals": [
+        {
+          "before": 16140,
+          "metric": "text_bytes",
+          "op": "<=",
+          "target": 14744
+        },
+        {
+          "before": 25,
+          "metric": "s_waitcnt_vmcnt0",
+          "min_x4_loads": 10,
+          "op": "<=",
+          "target": 20,
+          "target_x4_per_wait": 0.5
+        },
+        {
+          "before": 5,
+          "metric": "s_barrier",
+          "op": "<=",
+          "target": 4
+        }
+      ]
+    }
+  ]
+}

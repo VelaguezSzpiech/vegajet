@@ -1,0 +1,7 @@
+{
+ "claim":"Scenario cost per committed code token (including bonus) with draft-only symmetric Q2/64 DFly2 vs delivered FP4 DFly2, M6. Includes target expert capacity recovered. Not a claim vs raw.",
+ "baseline_us":11697.56,"forecast_us":11389.94,
+ "inputs":[{"name":"draft expert elements","value":13589544960,"label":"DERIVED","source":"B6 config and tensor headers, 3 layers x128 experts x3 matrices"},{"name":"FP4 hot GiB","value":70.2,"label":"DERIVED","source":"COMMON corrected budget"},{"name":"M6 draft and verify us prior engine","value":[5370,20300],"label":"MEASURED","source":"OVERNIGHT_HANDOFF depth curve and verify baseline, different runs; proxy only"},{"name":"M6 cold union/layer FP4 and Q2 placements","value":[2.27751,1.88564],"label":"DERIVED","source":"astra/work/scenario.log actual contiguous 6-row unions layers 0-2, not draft traces"},{"name":"code committed per block FP4 proxy and Q2 scenario","value":[4.011,3.8],"label":"ESTIMATE","source":"OVERNIGHT_HANDOFF earlier pack CPU result, assume 5.3% loss for Q2; test required"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.3143"]],
+ "refuted_if":"Any target or verifier change, unsafe KV restore, or lower committed tokens/time on held-out code/prose than FP4, raw or DSpark. Disable when not ahead. Refit beyond 20%."
+}

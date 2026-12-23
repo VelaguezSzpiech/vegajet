@@ -64,9 +64,20 @@ VJ_AR_HD uint16_t ar_f32_to_f16(float f) {
     const uint32_t sign = (u >> 16) & 0x8000u;
     const int32_t exp = static_cast<int32_t>((u >> 23) & 0xffu) - 127 + 15;
     if (exp <= 0) return static_cast<uint16_t>(sign);
-    if (exp >= 31) return static_cast<uint16_t>(sign | 0x7c00u);
+    // Match the device RNE overflow boundary even in the truncating host model.
+    if ((u & 0x7fffffffu) >= 0x477ff000u) return static_cast<uint16_t>(sign | 0x7c00u);
     return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | ((u >> 13) & 0x3ffu));
 #endif
+}
+// Check the converted bits, not FP32 finiteness: finite sums can overflow the wire.
+VJ_AR_HD bool ar_finite_pair(uint32_t w) {
+    return (w & 0x7c00u) != 0x7c00u && (w & 0x7c000000u) != 0x7c000000u;
+}
+VJ_AR_HD bool ar_finite_half(float value) {
+    return (ar_f32_to_f16(value) & 0x7c00u) != 0x7c00u;
+}
+VJ_AR_HD uint32_t ar_pack_pair(float lo, float hi) {
+    return uint32_t(ar_f32_to_f16(lo)) | (uint32_t(ar_f32_to_f16(hi)) << 16);
 }
 VJ_AR_HD float ar_f16_to_f32(uint16_t h) {
 #if defined(__HIP_DEVICE_COMPILE__)
@@ -112,8 +123,7 @@ VJ_AR_HD bool ar_spin_abort(const uint32_t* status, uint32_t spin) {
     asm volatile("global_load_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)\n" : "=&v"(v) : "v"(status) : "memory");
     return (v & 2u) != 0u;
 #else
-    (void)status; (void)spin;
-    return false;
+    return (spin & 63u) == 63u && status && (*status & 2u);
 #endif
 }
 // Timeout forensics in the IO block: the first wait of a rank to time out records where and on what, in status[11]
@@ -134,8 +144,11 @@ __device__ __forceinline__ void ar_note_timeout(uint32_t* status, uint32_t site,
 // The same record without the observed flag (status[12] stays 0): for wait sites inlined into many copies.
 __device__ __forceinline__ void ar_note_site(uint32_t* status, uint32_t site, uint32_t tag, uint32_t expected) {
     if (!status) return;
-    atomicCAS(status + 11, 0u, (site << 24) | ((tag & 0xffu) << 16) | (expected & 0xffffu));
-    atomicOr(status, 2u);
+    // IoBlock status is global even when the descriptor was staged in LDS.
+    using GlobalWord = uint32_t __attribute__((address_space(1)))*;
+    auto word = reinterpret_cast<GlobalWord>(reinterpret_cast<uint64_t>(status));
+    atomicCAS(word + 11, 0u, (site << 24) | ((tag & 0xffu) << 16) | (expected & 0xffffu));
+    atomicOr(word, 2u);
 }
 #else
 inline void ar_note_timeout(uint32_t* status, uint32_t, uint32_t, uint32_t, uint32_t) {
@@ -259,7 +272,10 @@ VJ_AR_HD bool ar_wait_tile(const ArTileDesc& d, uint32_t t, uint32_t* status = n
 #else
         uint32_t spin = 0;
         while (static_cast<int32_t>(__atomic_load_n(f, __ATOMIC_ACQUIRE) - d.epoch) < 0) {
-            if (++spin >= kSpinCap) return false;
+            if (++spin >= kSpinCap || ar_spin_abort(status, spin)) {
+                ar_note_site(status, kSiteArTile, (c << 6) | (t & 63u), d.epoch);
+                return false;
+            }
             ar_pause();
         }
 #endif

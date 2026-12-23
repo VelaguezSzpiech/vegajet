@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-order",
+  "before": {
+    "miss_rate": 0.034590277777777775
+  },
+  "after": {
+    "miss_rate": 0.021847222222222223
+  },
+  "evidence": {
+    "miss_rate": {
+      "label": "DERIVED",
+      "source": "t26/long26 test-prose, use.place; after.json ram-replay full context and 64-row layer unions in PROOF.md"
+    }
+  },
+  "refuted_if": "Refute if layer order yields more than 6292 copies on test-prose with 36 slots, wrong task, altered route order in output, or slower prefill."
+}

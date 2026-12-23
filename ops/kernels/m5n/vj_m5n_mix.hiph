@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// write_mix of one forward row (WriteMixKA); 1024 threads. given: this thread's values of u (elements tid + 1024 e).
+#pragma once
+#include "ops/kernels/m5n/vj_m5n_fmv.hiph"
+
+namespace vegajet::m5n {
+
+// Q8 form of x (this thread's elements tid + 1024 e), arithmetic of the GEMV prologue. A block is 32 consecutive lanes.
+template <uint32_t E>
+__device__ __forceinline__ void store_q8(uint8_t* q, const float* x) {
+    const uint32_t tid = threadIdx.x;
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) {
+        float amax = fabsf(x[e]);
+        for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 32));
+        const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+        const uint32_t i = tid + e * 1024u;
+        reinterpret_cast<int8_t*>(q)[i] = static_cast<int8_t>(roundf(x[e] * id));
+        if (!(tid & 31u)) reinterpret_cast<float*>(q + kMixDim)[i >> 5] = static_cast<float>(static_cast<_Float16>(dd));
+    }
+}
+
+// QRows: Read.q holds the Q8 form of every row (kQ8RowBytes apart); otherwise of a single row.
+inline constexpr size_t kQ8RowBytes = kMixDim + kMixDim / 32u * 4u;
+template <bool QRows = false>
+__device__ __forceinline__ void write_mix_wg(const WriteMixKA& a, const uint32_t bx, const float* given = nullptr) {
+    constexpr uint32_t E = kMixDim / 1024u;
+    __shared__ float part[2][16];
+    const uint32_t tid = threadIdx.x;
+    const size_t row = size_t(bx) * kMixDim;  // s [rows][3][dim], u/u2/out [rows][dim]
+    float* S = a.s + 3u * row;
+    const bool two = a.nreads > 1u, one = a.nreads > 0u, wr = given || a.u != nullptr, add = a.u2 != nullptr;
+    float st[E][3], u[E], u2[E], g0[E], g1[E];
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) {
+        const uint32_t i = tid + e * 1024u;
+#pragma unroll
+        for (uint32_t s = 0; s < 3u; ++s) st[e][s] = S[s * kMixDim + i];
+        u[e] = given ? given[e] : wr ? a.u[row + i] : 0.0f;
+        u2[e] = add ? a.u2[row + i] : 0.0f;
+        g0[e] = one ? a.read[0].gamma[i] : 0.0f;
+        g1[e] = two ? a.read[1].gamma[i] : 0.0f;
+    }
+    float v0[E], v1[E], q0 = 0.0f, q1 = 0.0f;
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) {
+        const uint32_t i = tid + e * 1024u;
+        if (wr) {
+            const float w = u[e] + u2[e];
+#pragma unroll
+            for (uint32_t s = 0; s < 3u; ++s) {
+                st[e][s] = st[e][s] * a.keep[s] + a.write[s] * w;
+                S[s * kMixDim + i] = st[e][s];
+            }
+        }
+        v0[e] = a.read[0].g[0] * st[e][0] + a.read[0].g[1] * st[e][1] + a.read[0].g[2] * st[e][2];
+        v1[e] = a.read[1].g[0] * st[e][0] + a.read[1].g[1] * st[e][1] + a.read[1].g[2] * st[e][2];
+        q0 += v0[e] * v0[e];
+        q1 += v1[e] * v1[e];
+    }
+    if (!one) return;
+    q0 = wave_add(q0);
+    q1 = wave_add(q1);
+    if ((tid & 63u) == 0u) part[0][tid >> 6] = q0, part[1][tid >> 6] = q1;
+    __syncthreads();
+    q0 = q1 = 0.0f;
+#pragma unroll
+    for (uint32_t w = 0; w < 16u; ++w) q0 += part[0][w], q1 += part[1][w];
+    const float k0 = rsqrtf(q0 / float(kMixDim) + a.eps), k1 = rsqrtf(q1 / float(kMixDim) + a.eps);
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) a.read[0].out[row + tid + e * 1024u] = v0[e] = v0[e] * k0 * g0[e];
+    if (a.read[0].q) store_q8<E>(a.read[0].q + (QRows ? bx * kQ8RowBytes : 0u), v0);
+    if (!two) return;
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) a.read[1].out[row + tid + e * 1024u] = v1[e] = v1[e] * k1 * g1[e];
+    if (a.read[1].q) store_q8<E>(a.read[1].q + (QRows ? bx * kQ8RowBytes : 0u), v1);
+}
+
+}  // namespace vegajet::m5n

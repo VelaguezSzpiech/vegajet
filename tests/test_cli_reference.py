@@ -22,6 +22,7 @@ ROOT = Path(os.environ.get("VJ_CLI_SRC") or Path(__file__).resolve().parent.pare
 DOC = ROOT / "release/docs/CLI_REFERENCE.md"
 BIN = os.environ.get("VEGAJET_BIN")
 HELP = {"--help", "-h"}
+UNREACHABLE = {"prune"}  # dispatched in cli/main.cpp after the unknown-subcommand gate: refused with VJ-E0035, rc 2
 FLAG_RE = re.compile(r"(?<![\w./-])(--?[a-z][a-z0-9]*(?:-[a-z0-9]+)*)")  # not inside a path
 
 
@@ -240,8 +241,12 @@ class CliReference(unittest.TestCase):
                                              "--config", "--host", "--port", "--api-key", "--log-level", "--spec",
                                              "--role"})
         self.assertEqual(m["subcommands"], {"plan", "autocut", "bench", "run", "soak", "doctor", "serve", "inspect", "top", "chat", "qualify",
-                                           "features", "vk-smoke"})
+                                           "features", "vk-smoke", "prune"})
         self.assertIn("--request-log", m["flags"]["`vegajet serve`"])
+        self.assertLessEqual({"--dp", "--max-tokens-cap"}, m["flags"]["`vegajet serve`"])
+        # read through a helper in core/eq2_moe_dispatch.cpp; must stay visible to the scan (no getenv(name))
+        self.assertLessEqual({"VEGAJET_EQ2_STAGGER", "VEGAJET_EQ2_M1", "VEGAJET_EQ2_MOE_UNION"}, m["env"])
+        self.assertEqual(m["env_opaque"], [])
         self.assertEqual(m["flags"]["`vegajet chat`"], {"--url", "--model", "--system", "--max-tokens", "--temperature", "--no-stream"})
         for v in ("VEGAJET_ENABLE_SUPER", "VJ_IO_URING", "VJ_GPU_DEVICES"):
             self.assertIn(v, m["env"])
@@ -254,10 +259,15 @@ class CliReference(unittest.TestCase):
         doc = doc.replace("Exit codes: 0 soak passed, 1 data-pattern errors found, 2 usage error, 3", "Exit codes: 0 soak passed, 1 data-pattern errors found, 2 usage error, 4")
         doc = doc.replace("| 3 | GPU backend", "| 4 | GPU backend")
         doc = doc.replace("| `VEGAJET_NO_AUTO_DOT8` | Ornith GPU bench | `1` disables", "| `VEGAJET_NO_AUTO_DOT8` | Ornith GPU bench | Set to disable")
+        doc = re.sub(r"^\| `prune` \|.*\n", "", doc, flags=re.M)
+        doc = doc.replace("| `--dp N` | Data-parallel", "| `--dpx N` | Data-parallel")
+        doc = re.sub(r"^\| `VEGAJET_EQ2_M1` \|.*\n", "", doc, flags=re.M)
         d = "\n".join(drift(doc, self.m))
         for needle in ("--mock is in the code but not documented", "--frobnicate is documented but not in the code",
                        "VJ_NOT_READ is documented", "VJ_IO_URING is in the code", "cli/soak.cpp returns 3",
-                       "exit-code table: 3 is in the code", "VEGAJET_NO_AUTO_DOT8 is tested for '1'"):
+                       "exit-code table: 3 is in the code", "VEGAJET_NO_AUTO_DOT8 is tested for '1'",
+                       "subcommands: prune is in the code", "`vegajet serve`: --dp is in the code",
+                       "`vegajet serve`: --dpx is documented", "environment: VEGAJET_EQ2_M1 is in the code"):
             self.assertIn(needle, d)
         m = dict(self.m, usage=dict(self.m["usage"]))
         m["usage"]["`vegajet serve`"] = m["usage"]["`vegajet serve`"] - {"--slots"}
@@ -270,12 +280,32 @@ class CliReference(unittest.TestCase):
             self.assertEqual(p.returncode, 0, args)
             return p.stdout + p.stderr
         top = help_of()
-        for s in self.m["subcommands"] | {"--gpu", "VJ_GPU_DEVICES", "VJ_IO_URING", "VEGAJET_ENABLE_SUPER", "Exit codes"}:
+        # `prune` is in the code but unreachable (see test_unreachable_prune_is_refused): it must not be advertised.
+        for s in (self.m["subcommands"] - UNREACHABLE) | {"--gpu", "VJ_GPU_DEVICES", "VJ_IO_URING", "VEGAJET_ENABLE_SUPER", "Exit codes"}:
             self.assertIn(s, top)
+        self.assertNotRegex(top, r"(?m)^\s+\S*vegajet prune\b")
         for sub, sec in (("inspect", "`vegajet inspect`"), ("doctor", "`vegajet doctor`"), ("serve", "`vegajet serve`"),
                          ("top", "`vegajet top`"), ("chat", "`vegajet chat`"), ("qualify", "`vegajet qualify`")):
             self.assertEqual(flags_in_text(help_of(sub)) - HELP - {"--gpu"}, self.m["flags"][sec], sub)
         self.assertIn("bench --dry-run", help_of("plan"))
+
+    @unittest.skipUnless(BIN and Path(BIN).exists(), "VEGAJET_BIN not set")
+    def test_unreachable_prune_is_refused(self):
+        # Regression: cli/main.cpp has a `cmd == "prune"` branch after the unknown-subcommand gate, so the dispatcher
+        # refuses it. Enabling it must be a deliberate change that updates this test, the doc row and the help text.
+        if not BIN:
+            self.fail("VEGAJET_BIN not set")
+        for args in (["prune", "--help"], ["prune", "--dry-run", "model-file"]):
+            p = subprocess.run([BIN, *args], capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 2, args)
+            self.assertIn("VJ-E0035", p.stderr, args)
+            self.assertIn("unknown subcommand: prune", p.stderr, args)
+            self.assertNotIn("--target-vram", p.stdout + p.stderr, args)
+        row = re.search(r"^\| `prune` \|(.*)$", DOC.read_text(), re.M)
+        if row is None:
+            self.fail("missing prune refusal in reference")
+        self.assertIn("Not reachable", row.group(1))
+        self.assertIn("VJ-E0035", row.group(1))
 
 
 if __name__ == "__main__":

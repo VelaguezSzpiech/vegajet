@@ -1,0 +1,1 @@
+{"id":"flow-wave-score","before":{"layer_overhead_us":666.1},"after":{"layer_overhead_us":651.1},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"UPDATE 27b plus isolated 4 compact score passes at 234 vs 84 us each from t34/idx-dist.log"}},"refuted_if":"compact score exceeds 84 us each at 1M or any different pick, score or mask, or short regression"}

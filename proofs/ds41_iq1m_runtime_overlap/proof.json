@@ -1,0 +1,71 @@
+{
+  "claim": "Submitting vegajet::ram::Tier::fetch() for cold routed-expert shards immediately after router top-6, overlapping SDMA copies (34.89 GB/s measured under concurrent HBM reads, -6.1%..-8.7% HBM cost per UPDATE 10) behind Q5_K shared-expert and resident routed-expert GPU compute (both exact FP32-ref and Q8-fast paths) before Tier::wait() + cold add_to_out=1 launch reduces raw M=1 token latency from 24280 us (blocking copy-before-compute) to 21874 us (-2406 us) at 26.7% random miss, and to ~10.8 ms (~92 tok/s DERIVED) if UPDATE 12's 4.2% miss curve holds across all 40 layers.",
+  "baseline_us": 24280.0,
+  "forecast_us": 21874.0,
+  "inputs": [
+    {
+      "name": "active_routed_bytes_per_token",
+      "value": 1794908160,
+      "label": "DERIVED",
+      "source": "40 layers x 6 active experts from meta/iq1m_allocation.txt exact GGML block sizes"
+    },
+    {
+      "name": "h2d_concurrent_3links_gbs",
+      "value": 34.89,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 10 measured 3-link SDMA bandwidth under full concurrent HBM reads (vs 34.95 alone)"
+    },
+    {
+      "name": "hbm_concurrent_slowdown_pct",
+      "value": 8.7,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 10 measured MI50 HBM read bandwidth under concurrent SDMA: 787/811/788 vs 862/863/862 GB/s (-8.7/-6.1/-8.7%)"
+    },
+    {
+      "name": "alt423_effective_h2d_gbs",
+      "value": 32.2,
+      "label": "DERIVED",
+      "source": "Alternating 4/2/3 & 3/2/4 shard split matching 14.06 / 7.16 / 14.07 GB/s links (neon/PLAN.md)"
+    },
+    {
+      "name": "overlap_window_per_layer_us",
+      "value": 60.0,
+      "label": "ESTIMATE",
+      "source": "Shared expert Q5_K (3 x 2.7 MB/card @ 787 GB/s = 10.3 us) + 4-5 resident routed experts (~20 us) + router/dispatch overlap (~30 us) = ~60 us/layer x 40 layers = 2400 us"
+    },
+    {
+      "name": "empty_launch_us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race/COMMON.md UPDATE 32 on MI50 gfx906"
+    }
+  ],
+  "iron_rule": [
+    [
+      "offload",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--mode",
+      "pcie_stream",
+      "--offload-frac",
+      "0.267",
+      "--overlap"
+    ],
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "raw_m1",
+      "--delta-ms",
+      "-2.41",
+      "--target-tok-s",
+      "45"
+    ]
+  ],
+  "refuted_if": "Card-measured SDMA overlap behind shared + resident GPU compute yields < 1.0 ms/tok savings over blocking copy-then-compute, OR overlapped resident+cold split diverges from fused 6-expert output beyond FP32 rounding, OR any lease leaks / fails to release on error."
+}

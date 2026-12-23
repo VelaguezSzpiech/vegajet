@@ -1,0 +1,29 @@
+{
+  "claim": "Two FP32 down rows per half wave; conditional raw step bound",
+  "baseline_us": 32672.38,
+  "forecast_us": 32546.78,
+  "inputs": [
+    {
+      "name": "layer_overhead_us",
+      "value": 626.1,
+      "label": "MEASURED",
+      "source": "UPDATE 24"
+    },
+    {
+      "name": "exposed_us_per_layer",
+      "value": 3.14,
+      "label": "DERIVED",
+      "source": "626.1 minus 54.85 * (6*32 + 18*2) / (2*1990) us using q525 hot_down and hs25 slot control"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "less than 125.6 us saved per matched raw step, any equal-input failure, spill or occupancy below 6 waves per SIMD"
+}

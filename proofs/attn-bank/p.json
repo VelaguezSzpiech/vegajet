@@ -1,0 +1,16 @@
+{
+  "id": "attn-bank",
+  "before": {
+    "layer_overhead_us": 567.8312000000001
+  },
+  "after": {
+    "layer_overhead_us": 566.3312000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28f plus one isolated L20 score t47/idx48.log; PROOF.md"
+    }
+  },
+  "refuted_if": "Last five distributed L20 score stamps average above 685.248 us, no index gain or different score bits/masks/picks"
+}

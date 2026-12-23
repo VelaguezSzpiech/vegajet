@@ -18,6 +18,8 @@ struct Config {
     // File layer only: comma-separated CORS origin allow-list. `--cors-origin` / VEGAJET_CORS_ORIGINS layer over
     // it (flag > env > file); empty = same-origin only, no Access-Control-Allow-Origin at all.
     std::string cors_origins;
+    // Pack opt-outs need the explicit flag (then environment), not an implicit file/default value.
+    std::string explicit_spec;
 };
 using ConfigEnv = std::function<const char*(const char*)>;
 // Flat TOML subset: host, port, api_key, log_level, spec, role, spec_slimspec_weights, cors_origins.

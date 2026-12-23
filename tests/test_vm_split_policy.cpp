@@ -81,6 +81,16 @@ int main() {
               int(vs::Mode::Vector) == 3,
           "Mode keeps the engine's wire values (Replicate 0 / Rows 1 / Cols 2) and appends Vector");
 
+    {
+        vs::Context c;
+        c.tp = 1;
+        const auto matrix = vs::split_for(c, "projection.weight", 97, 32, false);
+        check(matrix.mode == vs::Mode::Rows && str(matrix.ranges) == "0-97" && !matrix.gap,
+              "single rank owns the entire matrix including the ragged tail");
+        const auto vector = vs::split_for(c, "norm.weight", 97, 1, true);
+        check(vector.mode == vs::Mode::Replicate && vector.ranges.empty(), "single-rank vector stays replicated");
+    }
+
     {  // Flash-Next attention: 24 query heads, 2 KV heads, head_dim 256, d 2560, expert FF 640
         bp::Description d;
         d.dims.n_q_heads = 24;

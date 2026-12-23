@@ -15,6 +15,7 @@
 #include "core/quant_repacker.hpp"
 
 #include "core/hsaco_bundle.hpp"
+#include "core/fast_load.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -517,7 +518,10 @@ bool read_group(const Loaded& pk, uint32_t rank, const Loaded::Group& g, void* d
     if (bytes != n || g.payload_offset > pk.rank_bytes[rank] || n > pk.rank_bytes[rank] - g.payload_offset) return false;
     const int fd = ::open(pk.path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    const bool ok = read_at(fd, dst, size_t(n), abs_offset(pk, rank, g));
+    const unsigned fthreads = fastload::env_threads();
+    const bool ok = (fthreads >= 2 && n >= (1ull << 20))
+                        ? fastload::parallel_pread(fd, dst, n, abs_offset(pk, rank, g), fthreads)
+                        : read_at(fd, dst, size_t(n), abs_offset(pk, rank, g));
     ::close(fd);
     return ok;
 }

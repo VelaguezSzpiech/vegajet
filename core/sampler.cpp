@@ -27,14 +27,18 @@ double counter_uniform(uint64_t seed, uint64_t step) {
     return static_cast<double>(splitmix64(seed ^ (step * 0x9E3779B97F4A7C15ull)) >> 11) * 0x1.0p-53;
 }
 
-Sampler::Sampler(SamplerParams p) : p_(p) {}
+Sampler::Sampler(SamplerParams p) : p_(p) {
+    if (p.presence_penalty != 0 && p.presence_window) presence_.emplace(p.presence_window);
+}
 
 void Sampler::reset() {
+    if (presence_) presence_->reset();
     recent_.clear();
     step_ = 0;
 }
 
 void Sampler::accept(int32_t id) {
+    if (presence_) presence_->accept(id);
     ++step_;
     if (p_.repeat_last_n == 0) return;
     recent_.push_back(id);
@@ -54,6 +58,8 @@ void Sampler::apply_penalty(std::vector<Candidate>& c) const {
 int32_t Sampler::pick(std::vector<Candidate>& c) {
     if (c.empty()) return -1;
     apply_penalty(c);
+    if (presence_) for (auto& x : c)
+        if (presence_->contains(x.id)) x.logit -= p_.presence_penalty;
     // Non-finite logits never win (NaN would break the ordering).
     c.erase(std::remove_if(c.begin(), c.end(), [](const Candidate& x) { return std::isnan(x.logit); }), c.end());
     if (c.empty()) return -1;
@@ -107,6 +113,7 @@ int32_t Sampler::pick(std::vector<Candidate>& c) {
 int32_t Sampler::sample(const float* logits, size_t n) {
     if (!logits || n == 0) return -1;
     if (p_.temperature <= 0.0f && (p_.repeat_penalty == 1.0f || recent_.empty())) {
+        if (presence_) return presence_->greedy(logits, n, p_.presence_penalty);
         // Greedy fast path: one pass, no allocation.
         size_t best = n;
         for (size_t i = 0; i < n; ++i)

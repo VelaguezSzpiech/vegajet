@@ -1,0 +1,1 @@
+{"measurement_ok":true,"q2_eta":0.965377,"q2_gbs":810.626705,"q2_us":3929.120000,"q2_bytes":3185049600,"stream_eta":0.972226,"stream_us":3901.440000,"t3_eta":0.500941,"t3_gbs":420.640449,"t3_us":7587.680000,"t3_bytes":3191685120,"speedup_x":2.569500,"eta_ratio_q2_over_t3":1.927125,"decode_overhead":0.007045,"reps":5,"hbm_peak_gbs":839.7,"q2_pass":true}

@@ -31,7 +31,7 @@ from vj_autotune import parse_knob, tune
 from vj_judge import (BUILD_ISA_FAIL, ENV_BLOCKER, GPU_OPERATORS, NO_SPEEDUP, PARITY_FAIL, PASS, Reject, clean_env,
                       configured, jobs_default, ninja, read_cache)
 from vj_judge_feedback import SCHEMA_VERSION, attach_operator_delta, read_json, retry_card, write_json
-from vj_judge_rig import build_signature
+from vj_judge_rig import build_signature, is_evdi_display
 from vj_opt_store import STATUSES, cached_baseline, completed, plateau, record, record_attempt, store_baseline
 from vj_orchestrate import read_xray, select_next
 from vj_pack_task import ROOT, check_file, judge_command, load_task, task_markdown
@@ -216,6 +216,8 @@ def rig_identity(sysfs=Path('/sys/class/drm'), profile=None):
         caps = sorted(dev.glob('hwmon/hwmon*/power1_cap'))
         try:
             vendor = dev / 'vendor'
+            if not vendor.exists() and is_evdi_display(dev):
+                continue
             if vendor.is_file() and vendor.read_text().strip() != '0x1002':
                 continue
             mclk = next((line.strip() for line in (dev / 'pp_dpm_mclk').read_text().splitlines()
@@ -349,6 +351,7 @@ def autotune_step(args, task, root, parent, state, worktree, builds, target):
     left = remaining(args.deadline)
     sweep = argparse.Namespace(repo=worktree, source=source, isa_build=build, op=op, knob=args.autotune_knob,
                                max_seconds=19.5 if left is None else min(19.5, left - 1),
+                               op_args=tuple(a for a in task.judge_args if a.startswith('--op-arg=')),
                                runs_dir=builds / 'autotune')
     try:
         rc = tune(sweep)

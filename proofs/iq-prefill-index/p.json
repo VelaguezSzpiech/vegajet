@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-index",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 630.7
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "t34/idx-dist.log compact 16384; see PROOF.md"
+    }
+  },
+  "refuted_if": "saving below 480 us per input across the four masked sites or any different pick"
+}

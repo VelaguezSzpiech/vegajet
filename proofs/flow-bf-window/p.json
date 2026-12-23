@@ -1,0 +1,1 @@
+{"id":"flow-bf-window","before":{"layer_overhead_us":642.7},"after":{"layer_overhead_us":637.6},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"UPDATE 28 BF16 router and seven compressor projections; 40->10 dependent load groups on half non-read non-launch span"}},"refuted_if":"less than 204 us per step, unequal output, spills or gate failure"}

@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// W88 tree verify (VJ_DS41_VERIFY_TREE=1, default 0): DSpark Markov step twins for the top-2 branching tree.
+// Included from vj_dspark_ultra_v3.hip inside namespace vjdsparkv3 only for VJ_MARKOV_TREE_ONLY (the separate
+// vj_dspark_markov_tree.hsaco) and for the CPU emulation test (VJ_CPU_EMU + VJ_MARKOV_TREE_EMU). The linear
+// objects (vj_dspark_ultra_v3.hsaco, vj_dspark_markov_conf.hsaco) do not see this file and stay byte-identical.
+//
+// Both twins reuse MarkovStepV3Args unchanged; the unused `reserved` word carries the tree slot VA
+// (u32 [2] = {b1, b2}). Every row's bias/score arithmetic is the exact markov_body sequence; only the fold carries
+// more candidates, and head_wins (a total order) makes every fold order-independent:
+//   Mode 1 (Top2, depth-1 step): best = the linear winner (bit-identical out_next), runner-up -> tree[0] (b1).
+//   Mode 2 (Dual, depth-2 step): the primary token (a1, linear) and a second token read from tree[0] (b1) share
+//          one weight stream; primary -> out_next (a2, bit-identical), secondary -> tree[1] (b2).
+// TP exchange: the primary record keeps the linear mailbox stripe; the extra record uses a disjoint stripe at
+// +kTreeMailboxOff, so the double-buffered linear stripes of other launches are never overlapped.
+
+inline constexpr unsigned kTreeMailboxOff = 128u;  // inside the 256 B per-rank argmax pair region
+enum : unsigned { kTreeTop2 = 1u, kTreeDual = 2u };
+
+// Every accumulator starts at -inf, never NaN. Ordered comparisons reject
+// NaN candidates just like head_wins against a non-NaN accumulator. Use
+// bitwise predicates to avoid branching on equal scores (including +/-0).
+V3_DEV bool tree_wins(float v, unsigned i, float best, unsigned id) {
+    return (v > best) | ((v == best) & (i < id));
+}
+V3_DEV void tree_merge(float& v, unsigned& i, float other, unsigned j) {
+    const bool win = tree_wins(other, j, v, i);
+    v = win ? other : v;
+    i = win ? j : i;
+}
+// Branch-free (selects only): reference-based branches made the compiler demote the pair to scratch.
+V3_DEV void tree_top2_insert(float& v0, unsigned& i0, float& v1, unsigned& i1, float v, unsigned i) {
+    const bool w0 = tree_wins(v, i, v0, i0), w1 = tree_wins(v, i, v1, i1);
+    const float n1 = w0 ? v0 : (w1 ? v : v1);
+    const unsigned m1 = w0 ? i0 : (w1 ? i : i1);
+    v0 = w0 ? v : v0;
+    i0 = w0 ? i : i0;
+    v1 = n1;
+    i1 = m1;
+}
+// Wave64 fold of (v0,i0) with a second candidate pair (Top2: runner-up; Dual: independent second argmax).
+template<unsigned Mode>
+V3_DEV void tree_wave_fold(float& v0, unsigned& i0, float& v1, unsigned& i1) {
+#pragma unroll 1
+    for (unsigned s = 32; s; s >>= 1) {
+        const float o0 = __shfl_xor(v0, s, 64), o1 = __shfl_xor(v1, s, 64);
+        unsigned j0 = i0, j1 = i1;
+        v3_shfl_xor_u(j0, s);
+        v3_shfl_xor_u(j1, s);
+        if constexpr (Mode == kTreeTop2) {
+            tree_top2_insert(v0, i0, v1, i1, o0, j0);
+            tree_top2_insert(v0, i0, v1, i1, o1, j1);
+        } else {
+            tree_merge(v0, i0, o0, j0);
+            tree_merge(v1, i1, o1, j1);
+        }
+    }
+}
+template<unsigned Mode>
+V3_DEV void tree_fold(float& v0, unsigned& i0, float& v1, unsigned& i1, float o0, unsigned j0, float o1, unsigned j1) {
+    if constexpr (Mode == kTreeTop2) {
+        tree_top2_insert(v0, i0, v1, i1, o0, j0);
+        tree_top2_insert(v0, i0, v1, i1, o1, j1);
+    } else {
+        tree_merge(v0, i0, o0, j0);
+        tree_merge(v1, i1, o1, j1);
+    }
+}
+
+template<bool Fused, unsigned Mode>
+V3_DEV void markov_tree_body(const MarkovStepV3Args& a) {
+    const unsigned tid = threadIdx.x, lane = tid & 63u;
+    const unsigned group = tid / 64;
+    const unsigned nwg = gridDim.x - unsigned(Fused);
+    const unsigned wg = blockIdx.x - unsigned(Fused);
+    const unsigned rows = a.rows, cols = Fused ? 256u : a.cols;
+    constexpr bool Dual = Mode == kTreeDual;
+    const unsigned tok = at<const uint32_t>(a.token_id_ptr)[0];
+    const unsigned tok2 = Dual ? at<const uint32_t>(a.reserved)[0] : 0u;
+    __shared__ float sv[4], sv2[4];
+    __shared__ unsigned sid[4], sid2[4], last;
+    __shared__ float semb[Fused ? 1 : 1024];
+    __shared__ float semb2[(Fused || !Dual) ? 1 : 1024];
+    const bool staged = !Fused && cols <= 1024u;
+    F2H pair[2]{}, pair2[2]{};
+    if constexpr (Fused) {
+        if (tok < a.vocab) {
+            const uint64_t row = a.table + 1024ull * tok;
+            pair[0] = ld_f2(row, lane);
+            pair[1] = ld_f2(row, lane + 64u);
+        }
+        if constexpr (Dual) {
+            if (tok2 < a.vocab) {
+                const uint64_t row = a.table + 1024ull * tok2;
+                pair2[0] = ld_f2(row, lane);
+                pair2[1] = ld_f2(row, lane + 64u);
+            }
+        }
+    }
+    if (staged) {
+        const auto table = at<const float>(a.table) + (tok < a.vocab ? uint64_t(tok) * cols : 0ull);
+        for (unsigned i = tid; i < cols; i += 256u)
+            semb[i] = tok < a.vocab ? table[i] : 0.f;
+        if constexpr (Dual) {
+            const auto table2 = at<const float>(a.table) + (tok2 < a.vocab ? uint64_t(tok2) * cols : 0ull);
+            for (unsigned i = tid; i < cols; i += 256u)
+                semb2[i] = tok2 < a.vocab ? table2[i] : 0.f;
+        }
+        __syncthreads();
+    }
+    if (!Fused && wg == 0) {
+        if (staged) {
+            for (unsigned i = tid; i < cols; i += 256u) at<float>(a.me_out)[i] = semb[i];
+        } else {
+            for (unsigned i = tid; i < cols; i += 256u)
+                at<float>(a.me_out)[i] = tok < a.vocab ? at<const float>(a.table)[uint64_t(tok) * cols + i] : 0.f;
+        }
+    }
+    const unsigned g0 = wg * 4u + group, gstride = nwg * 4u;
+    float bv = -INFINITY, bv2 = -INFINITY;
+    unsigned bi = ~0u, bi2 = ~0u;
+    const unsigned ncol2 = cols / 2;
+#pragma unroll 1
+    for (unsigned r = g0; r < rows; r += gstride) {
+        float z = 0.f, z2 = 0.f;
+        for (unsigned j = lane; j < ncol2; j += 64) {
+            const unsigned idx = r * ncol2 + j;
+            float wx, wy;
+            if (a.format == vjdsparkstraight::BF16) {
+                const unsigned u = at<const uint32_t>(a.w)[idx];
+                wx = as_f32(u << 16); wy = as_f32(u & 0xffff0000u);
+            } else if (a.format == vjdsparkv2::kQ8Exact) {
+                const unsigned q = at<const uint16_t>(a.w)[idx];
+                const float sc = at<const float>(a.w + uint64_t(rows) * cols)[idx / 16];
+                wx = decode_markov(int8_t(q), sc);
+                wy = decode_markov(int8_t(q >> 8), sc);
+            } else {
+                const F2H w2 = ld_f2(a.w, idx);
+                wx = w2.x; wy = w2.y;
+            }
+            float x, y;
+            if constexpr (Fused) { x = pair[j / 64].x; y = pair[j / 64].y; }
+            else if (staged) { x = semb[2 * j]; y = semb[2 * j + 1]; }
+            else if (tok < a.vocab) {
+                const auto emb = at<const float>(a.table) + uint64_t(tok) * cols + 2 * j;
+                x = emb[0]; y = emb[1];
+            } else { x = 0.f; y = 0.f; }
+            z = fmaf(wy, y, fmaf(wx, x, z));
+            if constexpr (Dual) {
+                float x2, y2;
+                if constexpr (Fused) { x2 = j < 64u ? pair2[0].x : pair2[1].x; y2 = j < 64u ? pair2[0].y : pair2[1].y; }
+                else if (staged) { x2 = semb2[2 * j]; y2 = semb2[2 * j + 1]; }
+                else if (tok2 < a.vocab) {
+                    const auto emb = at<const float>(a.table) + uint64_t(tok2) * cols + 2 * j;
+                    x2 = emb[0]; y2 = emb[1];
+                } else { x2 = 0.f; y2 = 0.f; }
+                z2 = fmaf(wy, y2, fmaf(wx, x2, z2));
+            }
+        }
+        z = sum32(z + __shfl_xor(z, 32, 64));
+        if constexpr (Dual) z2 = sum32(z2 + __shfl_xor(z2, 32, 64));
+        if (!lane) {
+            if (a.bias_out) at<float>(a.bias_out)[r] = z;
+            const float base = at<const float>(a.base_x)[r];
+            const float score = base + z;
+            const unsigned id = a.rowmap ? at<const unsigned>(a.rowmap)[r] : a.row0 + r;
+            if constexpr (Dual) {
+                tree_merge(bv, bi, score, id);
+                tree_merge(bv2, bi2, base + z2, id);
+            } else {
+                tree_top2_insert(bv, bi, bv2, bi2, score, id);
+            }
+        }
+    }
+    if (lane == 0) {
+        sv[group] = bv; sid[group] = bi;
+        sv2[group] = bv2; sid2[group] = bi2;
+    }
+    __syncthreads();
+    if (tid == 0) {
+        float v = -INFINITY, v2 = -INFINITY;
+        unsigned id = ~0u, id2 = ~0u;
+#pragma unroll 1
+        for (unsigned j = 0; j < 4; ++j) tree_fold<Mode>(v, id, v2, id2, sv[j], sid[j], sv2[j], sid2[j]);
+        // Two contiguous planes of (value, id); same 16 B/WG private scratch.
+        // The last WG reads one coalesced 64-bit candidate per lane per plane.
+        at<unsigned>(a.part)[2 * wg] = as_u32(v);
+        at<unsigned>(a.part)[2 * wg + 1] = id;
+        at<unsigned>(a.part)[2 * (nwg + wg)] = as_u32(v2);
+        at<unsigned>(a.part)[2 * (nwg + wg) + 1] = id2;
+        last = v3_atomic_add(at<unsigned>(a.counter), 1u) + 1u == nwg;
+    }
+    __syncthreads();
+    if (!last) return;
+    float v = -INFINITY, v2 = -INFINITY;
+    unsigned id = ~0u, id2 = ~0u;
+    for (unsigned p = tid; p < nwg; p += 256) {
+        const uint64_t pr = raw_b64(a.part, 8u * p), pr2 = raw_b64(a.part, 8u * (nwg + p));
+        tree_fold<Mode>(v, id, v2, id2, as_f32(unsigned(pr)), unsigned(pr >> 32), as_f32(unsigned(pr2)),
+                        unsigned(pr2 >> 32));
+    }
+    tree_wave_fold<Mode>(v, id, v2, id2);
+    if (!lane) { sv[group] = v; sid[group] = id; sv2[group] = v2; sid2[group] = id2; }
+    __syncthreads();
+    if (tid == 0) {
+#pragma unroll 1
+        for (unsigned j = 1; j < 4; ++j) tree_fold<Mode>(v, id, v2, id2, sv[j], sid[j], sv2[j], sid2[j]);
+        v3_reset(at<unsigned>(a.counter));
+#ifndef VJ_CPU_EMU
+        if (a.tp_n > 1) {
+            const unsigned epoch = a.epoch, me = a.me;
+            const uint64_t off = (uint64_t((epoch & 1u) * a.tp_n) + me) * 8ull;
+            for (unsigned c = 0; c < a.tp_n; ++c) {
+                const uint64_t dst = a.peer_pair[c] + off;
+                vegajet::bar0::store_nt4(dst, as_u32(v));
+                vegajet::bar0::store_nt4(dst + 4ull, id);
+                vegajet::bar0::store_nt4(dst + kTreeMailboxOff, as_u32(v2));
+                vegajet::bar0::store_nt4(dst + kTreeMailboxOff + 4ull, id2);
+            }
+            vegajet::bar0::drain_own_stores();
+            __threadfence_system();
+            for (unsigned c = 0; c < a.tp_n; ++c)
+                vegajet::bar0::store_nt4(a.peer_flag[c] + uint64_t(me) * 4ull, epoch);
+            vegajet::bar0::drain_own_stores();
+            const uint64_t t0 = vegajet::vmar::ar_clock();
+            bool ready = true;
+            for (unsigned c = 0; c < a.tp_n && ready; ++c) {
+                const uint64_t flag = a.peer_flag[me] + uint64_t(c) * 4ull;
+                for (unsigned spin = 0;; ++spin) {
+                    const unsigned seen = vegajet::bar0::load_nt4(flag);
+                    if (int32_t(seen - epoch) >= 0) break;
+                    if (vegajet::vmar::ar_clock() - t0 >= kTimeoutTicks ||
+                        ((spin & 63u) == 63u && abort_requested(a.status))) {
+                        note_timeout(a.status, vegajet::vmar::kSiteHeadPeer, c, epoch, seen);
+                        ready = false;
+                        break;
+                    }
+                    __builtin_amdgcn_s_sleep(1);
+                }
+            }
+            id = ~0u;
+            id2 = ~0u;
+            if (ready) {
+                __threadfence_system();
+                const uint64_t rx = a.peer_pair[me] + uint64_t(epoch & 1u) * a.tp_n * 8ull;
+                v = -INFINITY;
+                v2 = -INFINITY;
+                for (unsigned c = 0; c < a.tp_n; ++c) {
+                    const uint64_t rc = rx + uint64_t(c) * 8ull;
+                    tree_fold<Mode>(v, id, v2, id2, as_f32(vegajet::bar0::load_nt4(rc)), vegajet::bar0::load_nt4(rc + 4ull),
+                                    as_f32(vegajet::bar0::load_nt4(rc + kTreeMailboxOff)),
+                                    vegajet::bar0::load_nt4(rc + kTreeMailboxOff + 4ull));
+                }
+            }
+        }
+        vegajet::bar0::store_nt4(a.out_next, id);
+        vegajet::bar0::store_nt4(a.reserved + (Dual ? 4ull : 0ull), id2);
+        vegajet::bar0::drain_own_stores();
+#else
+        at<unsigned>(a.out_next)[0] = id;
+        at<unsigned>(a.reserved)[Dual ? 1 : 0] = id2;
+#endif
+    }
+}
+
+// Confidence side WG of vj_dspark_markov_conf (blockIdx.x == 0), verbatim.
+V3_DEV void markov_tree_conf_wg(const MarkovConfArgs& b) {
+    const unsigned i = threadIdx.x, tok = at<const unsigned>(b.step.token_id_ptr)[0];
+    const float e = tok < b.step.vocab ? at<const float>(b.step.table)[256ull * tok + i] : 0.f;
+    at<float>(b.step.me_out)[i] = e;
+    float v = 0.f;
+    for (unsigned j = i; j < b.dim; j += 256)
+        v = fmaf(at<const float>(b.hidden)[j], at<const float>(b.weight)[j], v);
+    __shared__ float sums[256];
+    sums[i] = fmaf(e, at<const float>(b.weight)[b.dim + i], v);
+    __syncthreads();
+#pragma unroll 1
+    for (unsigned s = 128; s; s >>= 1) {
+        if (i < s) sums[i] += sums[i + s];
+        __syncthreads();
+    }
+    if (!i) at<float>(b.confidence)[0] = sums[0];
+    w4_drain_all();
+}
+
+V3_ENTRY void vj_dspark_markov_step_top2_v3(MarkovStepV3Args a) { markov_tree_body<false, kTreeTop2>(a); }
+V3_ENTRY void vj_dspark_markov_step_dual_v3(MarkovStepV3Args a) { markov_tree_body<false, kTreeDual>(a); }
+V3_ENTRY void vj_dspark_markov_conf_top2(MarkovConfArgs b) {
+    if (blockIdx.x) { markov_tree_body<true, kTreeTop2>(b.step); return; }
+    markov_tree_conf_wg(b);
+}
+V3_ENTRY void vj_dspark_markov_conf_dual(MarkovConfArgs b) {
+    if (blockIdx.x) { markov_tree_body<true, kTreeDual>(b.step); return; }
+    markov_tree_conf_wg(b);
+}

@@ -256,6 +256,14 @@ class ReviewLoop(unittest.TestCase):
             (dev / 'pp_dpm_mclk').write_text('0: 350Mhz \n1: 800Mhz \n2: 1140Mhz *\n')
             rig = vj_loop.rig_identity(root / 'drm', prof)
             self.assertIsNotNone(rig)
+            display = root / 'drm/card4/device'
+            display.mkdir(parents=True)
+            self.assertIsNone(vj_loop.rig_identity(root / 'drm', prof))
+            driver = root / 'platform/drivers/evdi'
+            driver.mkdir(parents=True)
+            (display / 'subsystem').symlink_to(root / 'platform')
+            (display / 'driver').symlink_to(driver)
+            self.assertEqual(vj_loop.rig_identity(root / 'drm', prof), rig)
             (dev / 'hwmon/hwmon3/power1_cap').write_text('150000000\n')
             self.assertNotEqual(vj_loop.rig_identity(root / 'drm', prof), rig)
             (dev / 'hwmon/hwmon3/power1_cap').write_text('200000000\n')
@@ -270,6 +278,34 @@ class ReviewLoop(unittest.TestCase):
                 self.assertTrue(a and b and a != b)
                 with patch.object(vj_loop, 'rig_identity', return_value=None):
                     self.assertIsNone(vj_loop.baseline_key(task, root))
+
+    def test_autotune_forwards_exact_selector_to_inner_judge(self):
+        import argparse
+        import vj_loop  # pyright: ignore[reportMissingImports]
+        import vj_autotune  # pyright: ignore[reportMissingImports]
+        selector = '--op-arg=--shape=cols=512,experts=512,k=16,rows=1536,split_x=true,type=22,x_stride=2048'
+        source = 'ops/kernels/vj_x.hip'
+        module = self.repo / source
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text('#define VJ_TUNE_A 1\n')
+        self.git('add', source)
+        self.git('commit', '-m', 'test knob')
+        task = argparse.Namespace(judge_args=('--op=moe_iq', selector), allowed=(source,))
+        args = argparse.Namespace(autotune_knob=[('VJ_TUNE_A', (1, 2))], autotune_source=None, deadline=None)
+        target = vj_loop.autotune_target(args, task)
+        commands = []
+
+        def capture(cmd, **kwargs):
+            commands.append(cmd)
+            raise RuntimeError('captured judge')
+
+        with patch.object(vj_loop, 'configured'), patch.object(vj_loop, 'ninja'), \
+                patch.object(vj_autotune, 'dependent_objects', return_value=[]), \
+                patch.object(vj_autotune, 'bounded_run', return_value=(0, '')), \
+                patch.object(vj_autotune.subprocess, 'run', side_effect=capture), \
+                self.assertRaisesRegex(RuntimeError, 'captured judge'):
+            vj_loop.autotune_step(args, task, self.repo, 'p', self.local, self.repo, self.local / 'b', target)
+        self.assertEqual([arg for arg in commands[0] if arg.startswith('--op-arg=')], [selector])
 
     def test_autotune_step_sweeps_inside_the_candidate_worktree(self):
         import argparse

@@ -171,7 +171,7 @@ public:
         // The backend unregisters its arena in its destructor (after drain) before this
         // runs; this object never unregisters on the backend's behalf.
         if (!opened_) return;
-        if (arena_.host_ptr) rt_.free_buffer(arena_);
+        if (arena_.host_ptr && !rt_.release_buffer(arena_)) return;   // uncertain: keep record, never shutdown/close
         arena_ = kfd::KfdBuffer{};
         rt_.shutdown();
         opened_ = false;
@@ -190,6 +190,12 @@ public:
         kfd::KfdBuffer buf;
         if (!rt_.register_userptr_pinned(p, n, buf, false)) {
             err_ = "pinned USERPTR registration failed";
+            // A partial MAP whose rollback was refused leaves a live BO over these pages: tell the backend not to
+            // unlock or unmap them, instead of reporting an ordinary clean failure.
+            if (kfd::Device::host_range_retained(p, n)) {
+                err_ += "; BO ownership uncertain, arena retained";
+                throw vegajet::offload::ArenaOwnershipUncertain(err_);
+            }
             return false;
         }
         arena_ = buf;
@@ -198,10 +204,10 @@ public:
     }
     void unregister_arena(size_t n) {
         if (!arena_.host_ptr || n != arena_.size) throw std::runtime_error("unregister mismatch");
-        // The run has drained here. free_buffer is the runtime's only unregister path
-        // and reports refusals only through its own state, so a failure surfaces as a
-        // live registration over pages about to be unmapped, never as a false count.
-        rt_.free_buffer(arena_);
+        // The run has drained here. A refused release means the BO may still reach these pages: throwing from the
+        // unregister hook ends in terminate (the backend never unmaps on an uncertain unregister), so the pages
+        // and the registration stay for process teardown and no false count is recorded.
+        if (!rt_.release_buffer(arena_)) throw std::runtime_error("arena BO release refused; ownership uncertain");
         arena_ = kfd::KfdBuffer{};
         ++unregistrations_;
     }
@@ -287,13 +293,23 @@ public:
         std::memset(host, 0x5a, static_cast<size_t>(bytes));
         kfd::KfdBuffer bulk_buf;
         if (!rt_.register_userptr_pinned(host, static_cast<size_t>(bytes), bulk_buf, false)) {
-            munmap(host, static_cast<size_t>(bytes));
-            r.error = "bulk host buffer registration failed";
+            if (kfd::Device::host_range_retained(host, static_cast<size_t>(bytes)))
+                r.error = "bulk host buffer registration failed; BO ownership uncertain, pages retained";
+            else {
+                munmap(host, static_cast<size_t>(bytes));
+                r.error = "bulk host buffer registration failed";
+            }
             return r;
         }
+        // Pages go back to the OS only after the runtime verified the BO release. A refused release keeps the
+        // mapping, fails the result and leaves the registry entry (host_range_retained) answering for the range.
         struct Release {
-            kfd::Device& rt; kfd::KfdBuffer& b; void* p; size_t n;
-            ~Release() { rt.free_buffer(b); munmap(p, n); }
+            kfd::Device& rt; kfd::KfdBuffer& b; void* p; size_t n; bool done = false, released = false;
+            bool run() {
+                if (!done) { done = true; released = rt.release_buffer(b); if (released) munmap(p, n); }
+                return released;
+            }
+            ~Release() { run(); }
         } release{rt_, bulk_buf, host, static_cast<size_t>(bytes)};
         const uint64_t host_va = bulk_buf.va;
         bool sdma_ran = false;
@@ -312,9 +328,11 @@ public:
             }
         } catch (const std::exception& e) {
             r.error = e.what();
+            if (!release.run()) r.error += "; bulk BO release refused, pages retained";
             return r;
         }
         const double dt = now_s() - t0;
+        if (!release.run()) { r.error = "bulk BO release refused; ownership uncertain, pages retained"; return r; }
         r.ok = dt > 0;
         r.used_sdma = sdma_ran;
         r.gb_s = r.ok ? double(bytes) * 2.0 * double(iters) / dt / 1e9 : 0.0;

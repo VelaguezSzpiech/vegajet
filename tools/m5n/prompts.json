@@ -1,0 +1,6 @@
+[
+ {"id":"prose","max_new":128,"text":"The history of the printing press is usually told as a story about a single inventor, but the longer one looks at it, the more it becomes a story about paper, ink, metal and money. Explain what changed in European cities during the first fifty years after movable type arrived, and why"},
+ {"id":"code","max_new":128,"text":"Write a Python class LRUCache with get and put in O(1) time using a dictionary and a doubly linked list. Include type hints and a short test.\n\n```python\nclass LRUCache:\n"},
+ {"id":"json","max_new":128,"text":"Return a JSON array of five fictional books. Each object has the keys title, author, year, pages and tags.\n\n[\n  {\n    \"title\":"},
+ {"id":"repeat","max_new":128,"text":"Copy the following line exactly four times.\nalpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima\n"}
+]

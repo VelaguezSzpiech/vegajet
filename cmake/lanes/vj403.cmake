@@ -5,7 +5,8 @@ enable_language(C)
 
 function(vj403_library target cpu_stub)
     add_library(${target} SHARED core/kfd_runtime.cpp core/kfd_capi.cpp
-        core/gpu_select.cpp core/host_preflight.cpp core/hsaco_gate.cpp core/grid_planner.cpp)
+        core/gpu_select.cpp core/host_preflight.cpp core/vram_planner.cpp core/hsaco_gate.cpp core/grid_planner.cpp
+        core/hsaco_bundle.cpp)
     target_include_directories(${target} PUBLIC
         $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
         PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/generated")
@@ -45,6 +46,7 @@ target_link_libraries(test_kfd_cabi PRIVATE vegajet_kfd_stub)
 target_compile_options(test_kfd_cabi PRIVATE ${VJ_WARN} -Werror -UNDEBUG)
 add_test(NAME test_kfd_cabi COMMAND test_kfd_cabi)
 add_executable(test_kfd_capi_mock tests/test_kfd_capi_mock.cpp core/kfd_capi.cpp core/gpu_select.cpp)
+target_compile_definitions(test_kfd_capi_mock PRIVATE VJ_KFD_MOCK_INSPECT_LEASES=1)
 target_include_directories(test_kfd_capi_mock PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/include")
 target_compile_options(test_kfd_capi_mock PRIVATE ${VJ_WARN} -Werror -UNDEBUG)
 add_test(NAME test_kfd_capi_mock COMMAND test_kfd_capi_mock)

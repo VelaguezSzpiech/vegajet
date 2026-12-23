@@ -1,0 +1,11 @@
+{
+ "claim":"UPDATE 12 scenario transfer us/raw token extrapolating real early-layer held-out placement to 40 layers, 76 GiB vs uniform, alternating 423/324.",
+ "baseline_us":16134.07,"forecast_us":3143.40,
+ "inputs":[
+  {"name":"hot GiB","value":76,"label":"ESTIMATE","source":"COMMON UPDATE 12"},
+  {"name":"GB/s","value":[14.06,7.16,14.07],"label":"MEASURED","source":"COMMON simultaneous ROCr copies"},
+  {"name":"early misses of 11520 at 273 hot per layer","value":641,"label":"MEASURED","source":"astra/work/scenario.log layers 0-2 real held out"}
+ ],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.2896"]],
+ "refuted_if":"Held-out bytes exceed 80% of uniform, miss waits rise, or hot set does not fit. Do not enable placement by default without held-out traces."
+}

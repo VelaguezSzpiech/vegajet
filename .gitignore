@@ -3,6 +3,25 @@ build*/
 __pycache__/
 .claude/
 
+# Local configuration, credentials and model downloads
+.env
+.env.*
+!.env.example
+/vegajet.toml
+/CMakeUserPresets.json
+/weights/
+*.safetensors
+
+# Out-of-tree tools also emit artifacts at the checkout root
+/hsaco/
+/logs/
+/compile_commands.json
+/ci-report.json
+*.hsaco
+*.o
+.pytest_cache/
+.venv/
+
 # Local optimization results (including generated knowledge-base views)
 /state/
 /runs/

@@ -1,0 +1,20 @@
+{
+  "date": "2026-12-21",
+  "experiment": "opus_whole_ffn_v5_1launch_live_3x_mi50",
+  "binary_sha256": "058b819522bf8e9db166a6add58c6990c1bba7a4a60dad8b4a9bcd22cbd93bd0",
+  "hsaco_count": 379,
+  "flag": "VJ_DS41_WHOLE_LAYER_V5=1",
+  "marker": "[vj-whole-v5] template_build ranks=3 sites=40 ffn_packets=6->1 (whole_ffn_v5 360x256: entry|G2|gu+shared_down|G2|requant+down|G2|LL10 FP16x2+epoch) G2=3/site",
+  "launches_per_tok": "543 -> 303 (-240)",
+  "text_bytes": 30324,
+  "vgpr": 39,
+  "prompt_tokens": 21,
+  "gen_tokens": 64,
+  "prefill_ms": 381.7,
+  "decode_ms": 974.7,
+  "wall_ms": 1358.4,
+  "tok_s": 65.66,
+  "ms_per_tok": 15.23,
+  "output_exact": true,
+  "lesson_for_iron_rule": "First-ever 1-launch-per-layer 30.3 KiB Whole-FFN megakernel ran bit-exact across 40 layers x 64 tokens (-240 launches/tok: 543->303) at 65.66 tok/s (+3.1% over v4 63.69, flat vs v2 66.46 / stock 66.1-67.8). Proves definitively that Raw M=1 T3 decode on MI50 is NOT launch-count bound: T3 VALU unpack (eta=0.49 vs FP8 0.78) + 30.3 KiB L1I misses offset -1.08 ms of deleted launches. Real 2x-3x user-facing wins now come from Stage B (117K KD draft weights on top of RC2 Surgical 8.35ms TTFT / 294.22 Repeat128) or 2-bit/dynamic-k byte+VALU diet."
+}

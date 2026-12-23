@@ -1,0 +1,7 @@
+{
+ "claim":"First of its kind, no baseline. Local B6 attention us for all three layers and five corrections, single-pass online vs split score+read; not a claim over W11",
+ "baseline_us":2453.01632,"forecast_us":1631.95755,
+ "inputs":[{"name":"latent payload bytes on widest rank","value":729808896,"label":"DERIVED","source":"W11 dfly2_ref.py and engine_f3 cuts, 24 heads, 640 context and 6 own slots"},{"name":"split/online effective GB/s","value":[600,450],"label":"ESTIMATE","source":"70/52 percent of UPDATE 10 measured 862 HBM GB/s; no L2 credit"},{"name":"dispatch us","value":1.27,"label":"MEASURED","source":"qwen4 UPDATE 32 via Neon PLAN"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.3143"]],
+ "refuted_if":"Wrong sink, mask, causal bias, gate or rotation vs W11 CPU; over 1958 us for all eight passes (refit), or slower than separate streams."
+}

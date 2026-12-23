@@ -1,0 +1,16 @@
+{
+  "id": "flow-bf64",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 543.2
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28d router 18 us less 3932160/862000 reads, halve excess and round down"
+    }
+  },
+  "refuted_if": "under 240 us saving per matched raw step vs hs42, weight mismatch, router relL2>1e-4 or fails UPDATE 28f quality"
+}

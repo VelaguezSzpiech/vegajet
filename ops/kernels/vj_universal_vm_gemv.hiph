@@ -189,6 +189,8 @@ __device__ void gemv_q8_experts(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg,
     }
 }
 
+#include "ops/kernels/vj_genesis_q4_dot4.hiph"
+
 // Q4A8/Q4DOT8: flat (expert, row) half-wave64 DPP (8 rows/WG) + 128-bit dwordx4 + k_start TCC stagger + 2-stage prefetch.
 __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid, bool act4, uint32_t* status) {
     const bool ex = (op.flags & ExpertIndexed) != 0u, split = ex && (op.flags & ExpertSplitAct) != 0u;
@@ -226,20 +228,13 @@ __device__ void gemv_q4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_
                 d = dot8(wv.w, xv.w, d);
                 a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b * xd_mul], a);
             } else {
-                const uint32_t wx[4] = {wv.x, wv.y, wv.z, wv.w};
-                const int8_t* xa = reinterpret_cast<const int8_t*>(x) + static_cast<uint64_t>(b) * 32u;
-                int32_t d = 0;
-                for (uint32_t ji = 0; ji < 32u; ji += 4u) {
-                    const uint32_t packed = wx[ji >> 3], sh = (ji & 7u) * 4u;
-                    uint32_t q = 0, xv = *reinterpret_cast<const uint32_t*>(xa + ji);
-                    #pragma unroll
-                    for (uint32_t z = 0; z < 4u; ++z) {
-                        int32_t n = (packed >> (sh + z * 4u)) & 15u;
-                        n = (n ^ 8) - 8;
-                        q |= (static_cast<uint32_t>(n) & 255u) << (z * 8u);
-                    }
-                    d = dot4(q, xv, d);
-                }
+                // Same int32 block dot as the former per-nibble int8 rebuild (vj_genesis_q4_dot4.hiph), 4x fewer VALU.
+                const uint8_t* xa = x + static_cast<uint64_t>(b) * 32u;
+                const uint4 x0 = load_u32x4(xa, false), x1 = load_u32x4(xa + 16u, false);
+                int32_t d = gq4_word_dot(wv.x, x0.x, x0.y, 0);
+                d = gq4_word_dot(wv.y, x0.z, x0.w, d);
+                d = gq4_word_dot(wv.z, x1.x, x1.y, d);
+                d = gq4_word_dot(wv.w, x1.z, x1.w, d);
                 a = fmaf(static_cast<float>(d), f16(wdr[b]) * xd[b], a);
             }
         }

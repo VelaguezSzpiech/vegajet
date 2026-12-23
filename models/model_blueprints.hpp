@@ -13,6 +13,10 @@
 //   qwen3-moe            qwen3moe (llama.cpp): GQA + routed MoE
 //   flint                flint (core/flint_blueprint.cpp): gated GQA with per-head QK norm and attention sinks,
 //                        leading dense blocks, routed MoE, sliding-window layers and a per-layer RoPE gate
+//   ling3                bailingmoe3 (Ling-3.2): hybrid Kimi delta attention (KDA) + absorbed MLA with a per-head
+//                        sigmoid gate (the layer kind from attention.head_count_kv: 0 = KDA), leading dense blocks,
+//                        sigmoid router with exp_probs_b and group-limited selection, one shared expert, per-layer
+//                        post-SiLU clamps, one nextn (MTP) block
 //   deepseek / dflash    refused by name: no base DeepSeek GGUF has confirmed a layout; a dflash file is a draft
 //                        (describe_draft), and a table-only shard is read by describe_table_shard
 //
@@ -32,7 +36,8 @@
 
 namespace vegajet::blueprint {
 
-enum class Mixer : uint8_t { Gdn = 0, Gqa = 1, Swa = 2, Mla = 3 };
+// Kda: Kimi delta attention; its state geometry is the GDN one (Dims::gdn_* hold it, nk = nv heads, dk = dv).
+enum class Mixer : uint8_t { Gdn = 0, Gqa = 1, Swa = 2, Mla = 3, Kda = 4 };
 enum class Ffn : uint8_t { Dense = 0, Moe = 1, LatentMoe = 2 };
 const char* mixer_name(Mixer m);
 const char* ffn_name(Ffn f);
@@ -52,6 +57,10 @@ struct Dims {
     uint32_t idx_kpool_tail = 0;  // HY4: the token's own (partial) pool is always kept and does not take a top-k pick
     uint32_t expert_gating = 1, expert_norm = 0;  // router: 1 softmax, 2 sigmoid; renormalize the chosen weights
     float expert_scale = 0.0f;                    // expert_weights_scale (0 / 1 = none)
+    // group-limited routing (expert_group_count / expert_group_used_count): 0 / 1 = every expert eligible
+    uint32_t expert_groups = 0, expert_groups_used = 0;
+    // KDA safe gate g = kda_gate_lower_bound * sigmoid(ssm_a * (f + dt_bias)) (kda.gate_lower_bound, < 0 when set)
+    float kda_gate_lower_bound = 0.0f;
     uint32_t ngram_lookups = 0;  // hash lookups per token into the n-gram table (heads_per_ngram x (ngram - 1))
     // RoPE, llama.cpp's own keys and defaults (llama-model.cpp hparams / llama-context.cpp):
     //   <arch>.rope.freq_base                        (default 10000)
@@ -120,6 +129,9 @@ struct Description {
     std::vector<uint32_t> table_layers;  // layers that read the n-gram table (PLE / Engram injection)
     // per layer: the routed-expert SwiGLU clamp (<arch>.swiglu_clamp_exp, ggml_swiglu_clamp); empty / 0 = none
     std::vector<float> swiglu_clamp_exp;
+    // per layer: the shared-expert / dense-FFN clamp (<arch>.swiglu_clamp_shexp); empty / 0 = none. Which clamp form
+    // applies (pre- or post-SiLU) is the lowering's business: llama.cpp picks it by architecture.
+    std::vector<float> swiglu_clamp_shexp;
     EngramHash engram;                   // HY4 Engram hash parameters (empty for PLE-form tables)
     std::vector<TensorSpec> tensors;
     std::vector<TableSpec> tables;
@@ -127,6 +139,21 @@ struct Description {
     uint32_t count(Mixer m) const;
     uint32_t count(Ffn f) const;
 };
+
+// Mixer kind of an MTP / nextn block, which is not a stack entry: `Description::mixer` holds one entry per main
+// layer only, so a block at index `layer` usually has no entry of its own (a blueprint that does map it may carry
+// one). The block's own attention tensors are the authority -- an MLA head stores the low-rank KV pair
+// (attn_kv_a_mqa) and a GQA head stores fused q/k/v (attn_q + attn_k) -- and the stack decides only when neither
+// settles it (a GDN / recurrent head). Deriving the kind instead of assuming Gqa is what keeps an MLA nextn head
+// lowerable: a GQA plan binds attn_q / attn_k / attn_v roles an MLA block does not store, and every one of them
+// then fails to resolve.
+inline Mixer mtp_mixer_for(const std::vector<Mixer>& mixer, uint32_t layer, bool block_has_kv_a_mqa,
+                           bool block_has_q, bool block_has_k) {
+    if (block_has_kv_a_mqa) return Mixer::Mla;
+    if (block_has_q && block_has_k) return Mixer::Gqa;
+    if (!mixer.empty()) return mixer[layer < mixer.size() ? layer : mixer.size() - 1];
+    return Mixer::Gqa;
+}
 
 // A companion draft model (DFlash-style block drafter conditioned on target hidden states). Never run on its
 // own; describe_draft() extracts what the speculative cascade needs to wire it to its target.
@@ -149,7 +176,7 @@ struct HostTableShard {
 
 struct TensorCheck {
     uint32_t checked = 0, present = 0, missing_required = 0, missing_optional = 0, bad_shape = 0, unexpected = 0;
-    std::vector<std::string> problems;  // first 32
+    std::vector<std::string> problems;  // bounded examples from each failure category (at most 32 total)
     bool ok() const { return missing_required == 0 && bad_shape == 0; }
 };
 

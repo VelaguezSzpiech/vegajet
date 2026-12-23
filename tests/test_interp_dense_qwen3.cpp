@@ -21,6 +21,7 @@
 #include "core/universal_executor.hpp"
 #include "core/vm_engine.hpp"
 #include "core/vm_interp.hpp"
+#include "core/vm_capture_io.hpp"
 #include "core/vm_interp_backend.hpp"
 #include "core/vm_layer_program.hpp"
 #include "models/model_blueprints.hpp"
@@ -30,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -601,7 +603,7 @@ struct EngineRun {
     std::vector<float> logits;
     std::string error;
     ve::InterpBackend::Stats stats;
-    uint32_t logits_n = 0, tp = 0;
+    uint32_t logits_n = 0, tp = 0, shard0_n = 0;  // shard0_n: rows of the vocabulary held by rank 0
     bool ok = false;
     // probes: the engine's $x / $res after the last step and the first op's int8 output, dequantised
     std::vector<float> x_final, res_final, first_norm;
@@ -610,8 +612,19 @@ struct EngineRun {
 
 std::function<void(ve::InterpBackend&)> g_setup;  // VJ_TRACE: installs the per-op hook
 
+// The reference applies each RMSNorm gamma before its Q8 quantisation; the engine's default load-time gamma absorption
+// folds it into the weights, which is a different (equally valid) rounding: the first-token logits then differ by 1-3 %
+// and a near-tie flips a greedy token of this random model. The per-op oracle is therefore run with absorption off
+// (where it agrees to 1e-6). This is a strict gamma-off control only; it does NOT show that default (absorbed)
+// execution is numerically correct -- the absorbed path is covered by test_rmsnorm_absorb.
+// Batched prefill/verify is NOT overridden: the engine must pick the per-token path from the backend's capability.
+struct GammaOffControl {
+    GammaOffControl() { ::setenv("VEGAJET_NO_RMSNORM_ABSORB", "1", 1); }
+    ~GammaOffControl() { ::unsetenv("VEGAJET_NO_RMSNORM_ABSORB"); }
+};
+
 EngineRun run_engine(const std::string& path, const Shape& s, uint32_t tp, const std::vector<int32_t>& prompt,
-                     int32_t n_gen, uint32_t ctx) {
+                     int32_t n_gen, uint32_t ctx, bool force_host_argmax = false) {
     EngineRun run;
     run.tp = tp;
     if (std::getenv("VJ_TEST_GPU")) {  // the same fixture on the real KFD backend (GPU build, VJ_ALLOW_GPU=1)
@@ -661,6 +674,7 @@ EngineRun run_engine(const std::string& path, const Shape& s, uint32_t tp, const
         run.ok = true;
         return run;
     }
+    const GammaOffControl per_token;
     auto be = std::make_shared<ve::InterpBackend>(tp, 4 * kGiB);
     if (g_setup) g_setup(*be);
     auto rec = std::make_shared<std::vector<int32_t>>();
@@ -693,6 +707,14 @@ EngineRun run_engine(const std::string& path, const Shape& s, uint32_t tp, const
     ve::InterpBackend::Workspace ws;
     ws.act_bytes = 2ull * std::max<uint64_t>({s.D, s.ff, s.eff, 1u}) * 4;
     be->attach(eng->replicas()[0]->st, ws);
+    if (force_host_argmax) {
+        auto& ranks = eng->replicas()[0]->st;
+        if (ranks.size() < 2 || !ranks[0].head_sharded) {
+            run.error = "host argmax control requires vocabulary sharding";
+            return run;
+        }
+        for (auto& rank : ranks) rank.has_device_argmax = false;
+    }
     vegajet::serve::GenerateRequest rq;
     rq.max_tokens = n_gen;
     const auto res = ex->generate_fn()(rq, [](std::string_view) { return true; });
@@ -704,12 +726,54 @@ EngineRun run_engine(const std::string& path, const Shape& s, uint32_t tp, const
     run.tokens = *rec;
     const auto& st = eng->replicas()[0]->st[0];
     run.logits_n = st.logits_n;
+    // A generation that returns no error must still have executed: tokens emitted, at least one interpreted token,
+    // a finish reason that is not an error, and a logits region that can be read back.
+    if (res.finish == vegajet::serve::FinishReason::Error) {
+        run.error = "generate finished with an error and an empty reason";
+        return run;
+    }
+    if (run.tokens.size() != size_t(n_gen) || be->stats().tokens == 0 || !st.logits_va || !st.logits_n) {
+        run.error = "generate returned no tokens (finish " + std::string(vegajet::serve::finish_reason_name(res.finish)) +
+                    ", " + std::to_string(be->stats().tokens) + " interpreted tokens)";
+        return run;
+    }
     if (st.logits_va && st.logits_n) {
-        run.logits.resize(st.logits_n);
-        if (!be->download(0, run.logits.data(), st.logits_va, run.logits.size() * 4, nullptr)) {
-            run.error = "logits read-back failed";
-            return run;
+        // A vocabulary-sharded head leaves each rank only its own rows [head_row0, head_row0 + logits_n): gather every
+        // rank's slice by its row offset so the full-vocabulary vector is what is compared (rank 0's slice alone is a
+        // fraction of it). A replicated head holds the whole vocabulary on every rank, which rank 0 reads.
+        const auto& reps0 = eng->replicas()[0]->st;
+        const bool sharded = reps0.size() > 1 && st.head_sharded;
+        run.logits.assign(s.V, std::numeric_limits<float>::quiet_NaN());
+        uint64_t covered = 0;
+        for (size_t t = 0; t < (sharded ? reps0.size() : 1u); ++t) {
+            const auto& rs = reps0[t];
+            std::string dwhy;
+            std::vector<float> part(rs.logits_n);
+            if (!be->download(eng->replicas()[0]->ranks[t], part.data(), rs.logits_va, part.size() * 4, &dwhy)) {
+                run.error = "logits read-back failed on rank " + std::to_string(t) + ": " + dwhy + " (VA " +
+                            std::to_string(rs.logits_va) + ", " + std::to_string(part.size() * 4) + " B, " +
+                            std::to_string(be->stats().tokens) + " interpreted tokens, finish " +
+                            vegajet::serve::finish_reason_name(res.finish) + ")";
+                run.logits.clear();
+                return run;
+            }
+            const uint64_t row0 = sharded ? rs.head_row0 : 0;
+            if (row0 != covered || part.empty() || part.size() > run.logits.size() - covered) {
+                run.error = "rank " + std::to_string(t) + " logits slice is not a contiguous vocabulary partition";
+                run.logits.clear();
+                return run;
+            }
+            std::copy(part.begin(), part.end(), run.logits.begin() + static_cast<std::ptrdiff_t>(row0));
+            covered += part.size();
         }
+        for (float v : run.logits)  // every row of the vocabulary must have been written by some rank
+            if (!std::isfinite(v)) {
+                run.error = "gathered logits have unwritten rows (head slices do not cover the vocabulary)";
+                run.logits.clear();
+                return run;
+            }
+        run.logits_n = s.V;
+        run.shard0_n = st.logits_n;
     }
     const auto grab = [&](uint64_t va, std::vector<float>* dst) {
         if (!va) return;
@@ -814,9 +878,12 @@ Outcome run_family(const std::string& family, const Fixture& fx, uint32_t tp, co
         const int32_t t = argmax(logits);
         out.ref_toks.push_back(t);
         fed.push_back(t);
-        logits = ref.step(t, static_cast<uint32_t>(fed.size()) - 1);
+        // The engine stops after it emits the last token (it does not run a step for it: VmEngine::generate breaks
+        // when max_tokens is reached on a computing backend), so its final logits / $x / $res are those that produced
+        // that token. Step the reference the same number of times so both sides sit at the same position.
+        if (i + 1 < n_gen) logits = ref.step(t, static_cast<uint32_t>(fed.size()) - 1);
     }
-    out.ref_logits = logits;  // the engine runs one more step than it emits, so this is the same position
+    out.ref_logits = logits;
     out.ref_res = ref.st.res;
     out.ref_x = ref.last_x;
     out.ref_norm0 = ref.last_norm0;
@@ -838,7 +905,102 @@ Outcome run_family(const std::string& family, const Fixture& fx, uint32_t tp, co
 
 }  // namespace
 
+
+namespace {
+namespace cap = vegajet::vmcapture;
+cap::Config config() {
+    cap::Config c; c.enabled=true; c.n_steps=5;
+    c.boundaries={{0,0,0,vm::ArResRmsQ8},{0,16,0,vm::ArResRmsQ8},
+      {0,21,0,vm::ActMulQ8},{0,24,1,vm::ArResRmsQ8},{0,40,1,vm::ArResRmsQ8},
+      {0,45,1,vm::ActMulQ8}};
+    return c;
+}
+cap::Config final_config() {
+    cap::Config c; c.enabled=true; c.first_step=3; c.n_steps=2;
+    c.boundaries.push_back({0,48,2,vm::ArResRmsQ8}); return c;
+}
+bool equal_run(const EngineRun& a,const EngineRun& b) {
+    const auto& x=a.stats; const auto& y=b.stats;
+    return a.ok && b.ok && a.tokens==b.tokens && !a.logits.empty() && a.logits.size()==b.logits.size() &&
+      std::memcmp(a.logits.data(),b.logits.data(),a.logits.size()*sizeof(float))==0 &&
+      x.tokens==y.tokens && x.launches==y.launches && x.ops==y.ops && x.ar_ops==y.ar_ops &&
+      x.expert_ops==y.expert_ops && x.flash_rebased==y.flash_rebased;
+}
+int capture_e2e() {
+    const auto fx=make_fixture(false,"d01_synthetic");
+    const std::vector<int32_t> prompt={11,22,33,44};
+    auto run=[&](){ return run_engine(fx.path,fx.s,1,prompt,2,16); };
+    g_setup={}; auto base=run();
+    cap::Capture disabled(cap::Config{}); bool disabled_refused=false;
+    g_setup=[&](ve::InterpBackend& be){ auto g=cap::TraceGuard::attach(be,disabled); disabled_refused=!g && !be.trace; };
+    auto off=run(); check(disabled_refused && disabled.samples().empty() && disabled.bytes()==0,"disabled guard refused without capture");
+    check(equal_run(base,off),"default-off exact tokens logits and stats");
+    cap::Capture enabled(config()), final_ref(final_config()); bool attached=false, immediate=true, observed=false;
+    g_setup=[&](ve::InterpBackend& be){
+      { auto g=cap::TraceGuard::attach(be,enabled); attached=bool(g) && bool(be.trace); }
+      check(!be.trace,"guard clears callback");
+      be.trace=[&](uint32_t r,size_t i,const vm::VjVmOpDesc& op) noexcept {
+        final_ref.on_op(r,i,op,be.memory(),be.stats().tokens);
+        auto n=enabled.samples().size();
+        if (!std::getenv("D01_RED")) enabled.on_op(r,i,op,be.memory(),be.stats().tokens);
+        if(enabled.samples().size()>n) {
+          observed=true; const auto& a=enabled.samples()[n];
+          uint64_t va=op.opcode==vm::ActMulQ8 ? op.ptr2 : op.ptr1;
+          immediate = immediate && be.memory().contains(va,a.data.size()) &&
+              std::memcmp(a.data.data(),be.memory().raw(va,a.data.size()),a.data.size())==0;
+        }
+      };
+    };
+    auto on=run(); std::string why;
+    check(attached,"enabled guard attaches"); check(equal_run(base,on),"enabled exact tokens logits and stats");
+    bool ef=enabled.finish(&why); std::printf("enabled status=%d error=%s count=%zu steps=%llu\n",ef,enabled.error(),enabled.samples().size(),(unsigned long long)on.stats.tokens); check(ef,"enabled complete: "+why);
+    check(enabled.samples().size()==80,"enabled expected 80 output samples");
+    check(final_ref.finish(&why) && final_ref.samples().size()==6,"final norm on both emitted steps");
+    check(observed && immediate,"callback immediately copies actual post-op bytes");
+    auto limited=config(); limited.max_samples=1; cap::Capture over(limited);
+    g_setup=[&](ve::InterpBackend& be){be.trace=[&](uint32_t r,size_t i,const vm::VjVmOpDesc& op) noexcept {over.on_op(r,i,op,be.memory(),be.stats().tokens);};};
+    auto capped=run(); check(equal_run(base,capped),"over-cap preserves exact tokens logits and stats");
+    check(!over.finish(&why) && std::string(over.error()).find("cap")!=std::string::npos && over.samples().empty(),"over-cap fails atomically");
+    cap::Capture injected(config()), final_injected(final_config()); bool did_inject=false;
+    g_setup=[&](ve::InterpBackend& be){be.trace=[&](uint32_t r,size_t i,const vm::VjVmOpDesc& op) noexcept {
+      if(r==0 && i==21 && be.stats().tokens==4 && op.opcode==vm::ActMulQ8) {
+        auto& m=const_cast<vegajet::vminterp::Memory&>(be.memory());
+        if(m.contains(op.ptr2,op.cols) && op.cols>5) {m.raw(op.ptr2,op.cols)[5]^=8; did_inject=true;}
+      }
+      injected.on_op(r,i,op,be.memory(),be.stats().tokens);
+      final_injected.on_op(r,i,op,be.memory(),be.stats().tokens);
+    };};
+    auto fault=run(); bool inf=injected.finish(&why); std::printf("injected status=%d error=%s count=%zu\n",inf,injected.error(),injected.samples().size()); check(inf,"injected capture complete: "+why);
+    check(final_injected.finish(&why) && final_injected.samples().size()==6,"injected final norms complete");
+    check(did_inject && fault.ok && !equal_run(base,fault),"fault sensitivity exact equality predicate");
+    check(fault.logits.size()==base.logits.size() && !base.logits.empty() && std::memcmp(base.logits.data(),fault.logits.data(),base.logits.size()*sizeof(float))!=0,"fault changes final logits bytes");
+    bool first=false, subsequent=false; const auto& a=enabled.samples(); const auto& b=injected.samples();
+    if(a.size()==b.size()) for(size_t j=0;j<a.size();++j) {
+      bool different=a[j].data!=b[j].data;
+      if(different && !first) {first=true; check(a[j].step==4 && a[j].index==21 && a[j].output==0 && a[j].data.size()>5 && (a[j].data[5]^b[j].data[5])==8,"fault first exact key byte and bit");}
+      else if(first && different) subsequent=true;
+    }
+    check(first && subsequent,"fault observed and propagated to later output");
+    cap::Capture reference2(config()), final_ref2(final_config());
+    g_setup=[&](ve::InterpBackend& be){be.trace=[&](uint32_t r,size_t i,const vm::VjVmOpDesc& op) noexcept {reference2.on_op(r,i,op,be.memory(),be.stats().tokens); final_ref2.on_op(r,i,op,be.memory(),be.stats().tokens);};};
+    auto on2=run(); check(equal_run(base,on2) && reference2.finish(&why),"second reference run complete");
+    check(final_ref2.finish(&why) && final_ref2.samples().size()==6,"second final norms complete");
+    const char* dir=std::getenv("TMPDIR");
+    check(dir && cap::write_capture(enabled,dir,"ref.vjcap",&why),"write reference");
+    check(dir && cap::write_capture(reference2,dir,"ref2.vjcap",&why),"write second reference");
+    check(dir && cap::write_capture(injected,dir,"inj.vjcap",&why),"write injection");
+    check(dir && cap::write_capture(final_ref,dir,"final-ref.vjcap",&why),"write final reference");
+    check(dir && cap::write_capture(final_ref2,dir,"final-ref2.vjcap",&why),"write second final reference");
+    check(dir && cap::write_capture(final_injected,dir,"final-inj.vjcap",&why),"write final injection");
+    check(dir && !cap::write_capture(over,dir,"over.vjcap",&why),"reject over-cap write");
+    check(dir && !cap::write_capture(disabled,dir,"off.vjcap",&why),"reject disabled write");
+    g_setup={}; std::remove(fx.path.c_str());
+    std::printf("D01 E1 %s (%d failures)\n",failures?"FAILED":"PASS",failures); return failures?1:0;
+}
+}
+
 int main() {
+    if (std::getenv("D01_E2E")) return capture_e2e();
     std::printf("test_interp_dense_qwen3: the universal VM engine on the CPU interpreter (dense + qwen3moe)\n");
     const std::vector<int32_t> prompt = {11, 22, 33, 44};
     const int32_t n_gen = 8;
@@ -920,6 +1082,30 @@ int main() {
                     er.logits.empty() ? -1 : argmax(er.logits), head_of(er.logits, 6).c_str());
         return 0;
     }
+    {   // explicit capability and direct refusal: the interpreter has no batched (M>1) dispatch
+        ve::InterpBackend ib(1, 1 * kGiB);
+        ve::MockBackend mb(1, 1 * kGiB, [](const std::vector<int32_t>&) { return int32_t(0); });
+        check(!ib.supports_batch_dispatch(), "InterpBackend advertises no batch dispatch capability");
+        check(!mb.supports_batch_dispatch(), "Backend default batch dispatch capability is false (MockBackend)");
+        std::string why;
+        const bool sub_ok = ib.submit_batch_dispatches(0, std::vector<ve::BatchDispatch>(1), &why);
+        check(!sub_ok && why.find("no batched") != std::string::npos,
+              "direct submit_batch_dispatches on InterpBackend is refused with an explicit reason: " + why);
+    }
+    {   // default environment (no batch overrides), prompt >= 4 tokens: the engine must fall back to per-token prefill
+        const Fixture nfx = make_fixture(false, "interp_dense_default");
+        check(prompt.size() >= 4, "default-fallback prompt is long enough to be batch-eligible");
+        const EngineRun nr = run_engine(nfx.path, nfx.s, 1, prompt, n_gen, ctx);
+        check(nr.ok && !nr.tokens.empty(),
+              "default prefill (no VEGAJET_BATCH_* override) falls back to per-token on InterpBackend: " + nr.error);
+        if (!std::getenv("VJ_TEST_GPU")) {
+            const auto host = run_engine(nfx.path, nfx.s, 3, prompt, n_gen, ctx, true);
+            check(host.ok && host.shard0_n && !nr.tokens.empty() && nr.tokens.front() >= int32_t(host.shard0_n),
+                  "host reduction exercises a winner outside rank zero: " + host.error);
+            check(host.ok && host.tokens == nr.tokens, "host reduction matches full-vocabulary greedy tokens");
+        }
+        std::remove(nfx.path.c_str());
+    }
     std::vector<Fixture> fixtures;
     fixtures.push_back(make_fixture(false, "interp_dense"));
     fixtures.push_back(make_fixture(true, "interp_qwen3moe"));
@@ -983,6 +1169,13 @@ int main() {
                 std::printf("\n");
             }
             check(out.tokens_match, family + " TP=" + std::to_string(tp) + ": greedy tokens match the reference");
+            if (tp > 1 && out.run.shard0_n && out.run.shard0_n < out.run.logits_n) {
+                // the fixture must exercise the cross-rank argmax: a winner held by a rank other than rank 0 (a reduce
+                // that only ever returned rank 0's local winner would fail the token check above)
+                bool other = false;
+                for (int32_t t : out.ref_toks) other = other || uint32_t(t) >= out.run.shard0_n;
+                check(other, family + " TP=" + std::to_string(tp) + ": a reference token is won by a rank other than rank 0");
+            }
             if (family == "flint")  // sinks (float softmax in the kernel, double here) flip single Q8 roundings that the
                                     // router amplifies over 12 steps; per-op layer parity is exact up to that noise
                 check(argmax(out.run.logits) == argmax(out.ref_logits),

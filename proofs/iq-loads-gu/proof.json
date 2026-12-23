@@ -1,0 +1,29 @@
+{
+  "claim": "iq-loads-gu standalone raw M1 step sensitivity (sealed UPDATE 26 common overhead)",
+  "baseline_us": 33251.77399588268,
+  "forecast_us": 33154.063995882614,
+  "inputs": [
+    {
+      "name": "baseline overhead us",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "less than 97.71 us per raw step or weight bit error or >40 VGPR or extra waits in paired loop"
+}

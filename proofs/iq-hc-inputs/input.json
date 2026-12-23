@@ -1,0 +1,5 @@
+{
+ "id":"iq-hc-inputs","before":{},"after":{"layer_overhead_us":926.62175},
+ "evidence":{"layer_overhead_us":{"label":"DERIVED","source":"UPDATE 22 overhead 935.30 less 87 input projections x (2x1.27 empty dispatch plus 1.45 upload) /40 (qwen4-race COMMON UPDATE 32, COMMON UPDATE 11, GGUF q_a, kv and compressor shapes). No credit for host fences."}},
+ "refuted_if":"any bitwise disagreement in 87 equal-input GEMVs or saving under 347 us per step on repeated paired M1"
+}

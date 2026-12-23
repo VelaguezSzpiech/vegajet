@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -330,9 +331,32 @@ bool test_dataflow_planner_guards() {
     return true;
 }
 
+// A folded norm weight must reach every image, or the load must fail: the 4-bit trunk rewrite once dropped attn_norm in
+// all 40 DS4.1 layers because the kernel was told to skip a weight that the packer had never been given.
+bool test_fold_never_lost() {
+    using namespace rmsnorm_absorb;
+    const auto bad = [](const char* w) { std::fprintf(stderr, "FAIL fold guard: %s\n", w); return false; };
+    if (!upload_path_takes_gamma(true, false, false, false, false)) return bad("FP8 -> packed image takes a gamma");
+    if (!upload_path_takes_gamma(false, false, false, false, false)) return bad("plain image takes a gamma");
+    if (upload_path_takes_gamma(true, true, false, true, false)) return bad("4-bit wo_a rewrite");
+    if (upload_path_takes_gamma(true, false, true, false, false)) return bad("4-bit wq_a / wkv rewrite");
+    if (upload_path_takes_gamma(true, false, false, true, false)) return bad("native FP8");
+    if (upload_path_takes_gamma(true, false, false, false, true)) return bad("BF16");
+    const float g[2] = {0.5f, 2.0f};
+    GammaUse none{}, used{g}, dropped{g};
+    if (none.take() || none.taken || none.lost()) return bad("no gamma is never lost");
+    if (used.take() != g || used.lost()) return bad("a taken gamma is not lost");
+    if (!dropped.lost()) return bad("an untaken gamma must be reported");
+    const std::map<std::string, std::string> plan{{"a.weight", "n"}, {"b.weight", "n"}};
+    if (first_unfolded(plan, std::set<std::string>{"a.weight"}) != "b.weight") return bad("missing tensor not named");
+    if (!first_unfolded(plan, std::set<std::string>{"a.weight", "b.weight"}).empty()) return bad("complete plan rejected");
+    return true;
+}
+
 }  // namespace
 
 int main() {
+    if (!test_fold_never_lost()) return 1;
     if (!test_scalar_collapse_bit_identical()) return 1;
     if (!test_q8_dp4a_absorption_equivalence()) return 1;
     if (!test_tiled_gated_norm_k_sliced_absorption()) return 1;

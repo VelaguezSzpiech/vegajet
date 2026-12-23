@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import statistics
+import time
 import subprocess
 import sys
 from pathlib import Path
@@ -1247,7 +1248,7 @@ def render_brief(report, deep=False):
 
 
 def cmd_run(args):
-    from vj_judge_rig import Health, queue_command
+    from vj_judge_rig import Health, bind_journal, check_journal, queue_command, supervisor_identity, worker_deadline
 
     model = args.model or find_default_model()
     if not model or not Path(model).is_file():
@@ -1285,8 +1286,13 @@ def cmd_run(args):
                '--model', model, '--tp', str(args.tp), '--prompt', args.prompt, '-n', str(args.n)]
     # Supervise the engine inside the lease, not gpuq itself. Before/after samples alone miss short trips.
     config = out / 'capture.json'
+    worker_deadline(890)
+    runs = REPO_ROOT / 'runs'
+    runs.mkdir(parents=True, exist_ok=True)
+    since = bind_journal(health, {}, runs)
     with config.open('x') as stream:
-        json.dump(dict(cmd=capture, timeout=890, xray=True), stream)
+        json.dump(dict(cmd=capture, timeout=890, xray=True, journal_since=since,
+                       supervisor=supervisor_identity(), lease_deadline=time.monotonic() + 900), stream)
     cmd = queue_command(REPO_ROOT, 900, [sys.executable, str(REPO_ROOT / 'tools/vj_judge.py'),
                                          '--_op-window', str(config)])
     before = sample_gpu_health()
@@ -1294,6 +1300,7 @@ def cmd_run(args):
     after = sample_gpu_health()
     (out / 'run_stdout.txt').write_text(proc.stdout)
     (out / 'run_stderr.txt').write_text(proc.stderr)
+    check_journal(since, out / 'final.kernel.log')
     health.check()
     if proc.returncode:
         print(proc.stderr, file=sys.stderr, end='')

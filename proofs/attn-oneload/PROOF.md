@@ -1,0 +1,5 @@
+# Issue both Q5 activation vectors in the weight round
+
+MEASURED hs34 rank 0 123 us/layer (UPDATE 28). DERIVED conditional sensitivity, not a measured gain. MEASURED hs42 qb/oa/ob 36.43/33.47/38.07 us (main/work/t41/a42/mri.tsv rank 0 stamps /320), vs 126.35 combined hs41. Preserve hs42 geometry and paired payload (42 Mi weights = 30.28 MB / 787 GB/s = 38.5 us reads). Instead of a second VM group for the odd nibble input after consuming the even one, launch both 32-byte vectors alongside the 32-byte weight tuple, one dependency window per 16 values. Use the paired header extraction developed in pairblocks to fit; no xor16, no block duplication. DERIVED 10 us saving requires 2*10/(107.97-38.5)=28.8% of excess time sensitive to two serialized load rounds, assuming all of the second round overlaps and no occupancy loss. Not additive with pairblocks. Same order, no barriers before or after.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 642.7 - 10 = 632.7 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

@@ -1,0 +1,29 @@
+{
+  "claim": "iq-down-sdwa standalone raw M1 step sensitivity (sealed UPDATE 27b common overhead)",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 31091.3939958827,
+  "inputs": [
+    {
+      "name": "iq2_down",
+      "value": 1019.46,
+      "label": "MEASURED",
+      "source": "main/work/t40/s40/mri.tsv rank 0 IQ2 Down grouped by meta/iq1m_allocation.txt"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 112.38 us saved/step, spills, ggml mismatch or FP32 drift"
+}

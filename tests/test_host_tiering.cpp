@@ -3,6 +3,7 @@
 // PAGEOUT log order with the fallback recorded), StreamReader byte-exactness for aligned, unaligned-start
 // and unaligned-tail ranges on both the io_uring path and the simulated-unavailable (preadv) path, the
 // x16-only bulk H2D selection, and the host / VRAM split for a 122 GiB model on 3 x 32 GiB cards.
+#include <filesystem>
 #include "core/host_tiering.hpp"
 #include "tests/test_common.hpp"
 
@@ -31,7 +32,7 @@ struct TempFile {
     std::string path;
     uint64_t bytes = 0;
     explicit TempFile(uint64_t n) : bytes(n) {
-        path = "/tmp/vj-tiering-XXXXXX";  // the task pins temp files under /tmp
+        path = (std::filesystem::temp_directory_path() / "vj-tiering-XXXXXX").string();
         const int fd = mkstemp(path.data());
         VJ_CHECK(fd >= 0);
         std::vector<uint8_t> buf(static_cast<size_t>(std::min<uint64_t>(n, kMiB)));
@@ -129,7 +130,7 @@ void test_mapping_and_window_advice() {
     unmap_host_table(&t);
     VJ_CHECK(t.map == nullptr && t.fd == -1 && t.bytes == 0);
     HostTable missing;
-    VJ_CHECK(!map_host_table("/tmp/vj-tiering-does-not-exist", &missing, &err));
+    VJ_CHECK(!map_host_table((std::filesystem::temp_directory_path() / "vj-tiering-does-not-exist").string(), &missing, &err));
     VJ_CHECK(missing.map == nullptr && missing.fd == -1 && !err.empty());
 }
 

@@ -93,6 +93,7 @@ struct ParserOptions {
     std::vector<std::string> known_tools;  // non-empty: calls to other names fall back to content
     std::string id_prefix = "call_";       // tool-call ids are id_prefix + index
     std::string prefill;                   // generation_prefill(): consumed silently before the first piece
+    bool reasoning_tags = false;           // chat: recognize repeated/echoed markers, not just a leading block
 };
 
 struct Event {
@@ -107,21 +108,24 @@ class StreamParser {
 public:
     explicit StreamParser(ParserOptions opt = {});
     void push(std::string_view piece, std::vector<Event>& out);
-    void finish(std::vector<Event>& out);  // end of generation: flushes held text, resolves an open block
-    bool done() const { return done_; }    // parallel == false and one call completed: stop generating
+    void finish(std::vector<Event>& out, bool interrupted = false);  // never infer a call on loop abort
+    bool done() const { return done_; }    // single call complete or DSML buffer exhausted: stop generating
     uint32_t tool_calls() const { return n_calls_; }
     uint32_t malformed() const { return n_malformed_; }
 
 private:
-    enum class State : uint8_t { Start, Content, Reasoning, ToolCall };
+    enum class State : uint8_t { Start, Content, Reasoning, ToolCall, Dsml };
     void run(std::vector<Event>& out, bool final);
     void emit(Event::Kind k, std::string_view s, std::vector<Event>& out);
     bool close_call(bool closed, std::vector<Event>& out);  // true: valid call emitted
+    void close_dsml(std::string_view body, std::vector<Event>& out);
 
     ParserOptions opt_;
     State st_ = State::Start;
     std::string buf_;        // unclassified text (held back: possible tag prefix / trailing whitespace)
     std::string body_;       // current <tool_call> body
+    size_t ds_scan_ = 0, ds_tag_ = std::string::npos;  // DSML framing cursor in buf_
+    bool ds_parameter_ = false, ds_legacy_ = false;
     size_t body_prefill_ = 0;  // leading bytes of body_ that came from the prefill (not model output)
     std::string ws_before_;    // whitespace dropped before the open <tool_call> (restored if it falls back)
     bool trim_ws_ = false;   // drop whitespace right after </think> / </tool_call> / <think>

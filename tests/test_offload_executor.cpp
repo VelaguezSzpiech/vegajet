@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <filesystem>
 #include "core/offload/executor.hpp"
 #include <cassert>
 #include <cmath>
@@ -36,7 +37,8 @@ int main() {
     assert(cpu_only.miss(0,matrix,act,&y) && y==32);
     // Instantiate the actual table -> read -> CPU miss pipeline, with both
     // requested I/O backends (io_uring may use the documented sandbox fallback).
-    char path[]="/tmp/vj-executor-XXXXXX";
+    std::string pattern = (std::filesystem::temp_directory_path() / "vj-executor-XXXXXX").string();
+    char* path = pattern.data();
     int fd=mkstemp(path); assert(fd>=0);
     std::vector<uint8_t> row(4096,0); std::memcpy(row.data(),w,sizeof(w));
     assert(write(fd,row.data(),row.size())==static_cast<ssize_t>(row.size()));

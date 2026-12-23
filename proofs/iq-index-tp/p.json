@@ -1,0 +1,16 @@
+{
+  "id": "iq-index-tp",
+  "before": {
+    "layer_overhead_us": 748.9893659701493
+  },
+  "after": {
+    "layer_overhead_us": 738.9023706908921
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 26 and wave_score ISA issue floor, UPDATE 10 and link measurements, PROOF.md"
+    }
+  },
+  "refuted_if": "any stale row, pick, score or mask mismatch, or <370 us saved per full raw step net of peer publication at 1M"
+}

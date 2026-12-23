@@ -1,0 +1,1 @@
+{"id":"flow-mix","before":{"layer_overhead_us":642.7},"after":{"layer_overhead_us":627.7},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"UPDATE 28: half overlap of min(24,27)+min(23,18), debit 2*1.27 launch and 2*3.1/2 weight contention, round down"}},"refuted_if":"less than 600 us saved per matched raw step, any incorrect output, stale read, spill or failed drain"}

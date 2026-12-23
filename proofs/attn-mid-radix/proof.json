@@ -1,0 +1,41 @@
+{
+  "claim": "Existing mask-producing radix for midlength index, isolate one L20 selector at 32767 on sealed token",
+  "baseline_us": 27979.613995882686,
+  "forecast_us": 27579.61399588265,
+  "inputs": [
+    {
+      "name": "base_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    },
+    {
+      "name": "L20_select_17001_us",
+      "value": 274.08,
+      "label": "MEASURED",
+      "source": "main/work/t47/idx48.log L20 idx_select"
+    },
+    {
+      "name": "L20_select_32767_us",
+      "value": 515.84,
+      "label": "MEASURED",
+      "source": "main/work/t47/idx48.log L20 idx_select"
+    },
+    {
+      "name": "L20_select_32768_us",
+      "value": 58.4,
+      "label": "MEASURED",
+      "source": "main/work/t47/idx48.log L20 idx_select"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "L20 at 32767 saves less than 400 us on idx_select, slower end to end at 17001 or 32767, or any changed pick or mask"
+}

@@ -6,6 +6,10 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <cstdlib>
+#include <initializer_list>
+#include <string>
+#include <vector>
 
 namespace vegajet::rig {
 
@@ -15,11 +19,17 @@ constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 
 bool contains(const std::string& s, const char* needle) { return s.find(needle) != std::string::npos; }
 
+bool ends_with(const std::string& s, const char* suffix) {
+    const size_t n = std::char_traits<char>::length(suffix);
+    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
 uint64_t ceil_div(uint64_t a, uint64_t b) { return b ? (a + b - 1) / b : 0; }
 
 uint64_t bytes_at_bpw(uint64_t elems, double bpw) { return static_cast<uint64_t>(static_cast<double>(elems) * bpw / 8.0 + 0.5); }
 
 uint64_t disk_bytes_of(const TensorEntry& t) {
+    if (t.bytes) return t.bytes;  // the container declared the storage size
     const uint64_t b = ggml_row_bytes(t.type, t.elems);
     return b ? b : bytes_at_bpw(t.elems, quant::disk_bits_per_weight(static_cast<quant::DiskQuantType>(t.type)));
 }
@@ -58,9 +68,20 @@ Kind classify_tensor(const std::string& name, uint32_t n_dims) {
     if (name == "token_embd.weight") return Kind::Embed;
     if (name == "output.weight") return Kind::Output;
     if (n_dims <= 1 || contains(name, "norm") || contains(name, ".bias")) return Kind::Norm;
-    if (contains(name, "_exps")) return Kind::RoutedExpert;
-    if (contains(name, "_shexp")) return Kind::SharedExpert;
-    if (contains(name, "ffn_gate_inp")) return Kind::Router;
+    // Hugging Face spellings, matched by the role a name encodes rather than by a checkpoint: the embedding
+    // and head are the ends of the residual stream, `<...>.experts.` is the routed bank, `shared_expert` its
+    // always-on sibling, and `.gate.weight` / `.router.` the routing logits.
+    if (ends_with(name, "embed_tokens.weight")) return Kind::Embed;
+    if (ends_with(name, "lm_head.weight")) return Kind::Output;
+    if (ends_with(name, "_scale_inv") || ends_with(name, ".scale_inv") || ends_with(name, ".scales") ||
+        ends_with(name, ".scale"))
+        return Kind::Norm;  // blockwise-quant scale grid: metadata, never a weight matrix
+    if (contains(name, "shared_expert") || contains(name, "_shexp")) return Kind::SharedExpert;
+    if (contains(name, ".experts.") || contains(name, "_exps") || ends_with(name, ".experts"))
+        return Kind::RoutedExpert;
+    if (contains(name, "gate_inp") || ends_with(name, ".gate.weight") || contains(name, ".router.") ||
+        ends_with(name, ".router.weight"))
+        return Kind::Router;
     return Kind::Dense;
 }
 
@@ -107,7 +128,7 @@ bool summarize_gguf(const GgufFile& f, ModelSummary& m, std::string* err) {
 
     std::set<std::string> kv_layers;
     for (const auto& t : f.tensors()) {
-        m.tensors.push_back({t.name, t.type, t.n_dims, t.n_elems()});
+        m.tensors.push_back({t.name, t.type, t.n_dims, t.n_elems(), 0});
         if (t.name.rfind("blk.", 0) == 0 &&
             (contains(t.name, ".attn_k.") || contains(t.name, ".attn_qkv.") || contains(t.name, ".attn_kv_a_mqa.")))
             kv_layers.insert(t.name.substr(0, t.name.find('.', 4)));
@@ -131,6 +152,124 @@ bool summarize_gguf(const GgufFile& f, ModelSummary& m, std::string* err) {
         m.n_head_kv = 1;
         m.head_dim = (lora + rope + 1) / 2;  // 2 * head_dim elements per layer and token (K slot + V slot)
     }
+    return true;
+}
+
+namespace {
+
+// A config field, probed through the spellings checkpoints actually use. First hit wins, so the order is the
+// preference order and no checkpoint name is special-cased.
+uint64_t cfg_u64(const SafetensorsSet& s, std::initializer_list<const char*> keys) {
+    for (const char* k : keys) {
+        double v = 0;
+        if (s.config_num(k, v) && v >= 0) return static_cast<uint64_t>(v);
+    }
+    return 0;
+}
+
+// "Ernie5_5_MoeForCausalLM" -> "ernie5_5_moe": the training-objective suffix names no block structure, so it
+// is dropped and the rest is snake_cased. This is how an architecture label becomes a descriptor key without
+// the key itself being written down anywhere.
+std::string arch_key_of(std::string name) {
+    for (const char* suffix : {"ForCausalLM", "ForConditionalGeneration", "ForSequenceClassification"})
+        if (ends_with(name, suffix)) name.resize(name.size() - std::char_traits<char>::length(suffix));
+    std::string out;
+    out.reserve(name.size() + 4);
+    for (size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        const bool upper = c >= 'A' && c <= 'Z';
+        if (upper && i > 0 && name[i - 1] != '_' && !(name[i - 1] >= 'A' && name[i - 1] <= 'Z')) out += '_';
+        out += upper ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out;
+}
+
+// "model.layers.<n>.x" -> "model.layers.<n>" plus the index; empty when the name is not inside an indexed
+// block scope.
+std::string block_scope(const std::string& name, std::string& index) {
+    size_t pos = 0;
+    while ((pos = name.find('.', pos + 1)) != std::string::npos) {
+        size_t i = pos + 1, j = i;
+        while (j < name.size() && name[j] >= '0' && name[j] <= '9') ++j;
+        if (j > i && j < name.size() && name[j] == '.') {
+            index = name.substr(i, j - i);
+            return name.substr(0, j);
+        }
+    }
+    return {};
+}
+
+}  // namespace
+
+bool summarize_safetensors(const SafetensorsSet& s, ModelSummary& m, std::string* err) {
+    m = ModelSummary{};
+    const json::Value* cfg = s.config();
+    if (cfg) {
+        const json::Value* archs = cfg->get("architectures");
+        if (archs && archs->is_array() && !archs->arr.empty() && archs->arr[0].is_string())
+            m.arch = arch_key_of(archs->arr[0].str);
+        if (m.arch.empty()) {
+            const json::Value* mt = cfg->get("model_type");
+            if (mt && mt->is_string()) m.arch = arch_key_of(mt->str);
+        }
+    }
+    if (m.arch.empty()) {
+        if (err) *err = "no architecture: the checkpoint declares neither architectures[] nor model_type";
+        return false;
+    }
+
+    m.n_layer = cfg_u64(s, {"num_hidden_layers", "n_layer", "num_layers", "decoder_layers"});
+    m.n_embd = cfg_u64(s, {"hidden_size", "n_embd", "d_model", "model_dim"});
+    m.n_head = cfg_u64(s, {"num_attention_heads", "n_head", "hybrid_mla_num_attention_heads"});
+    m.n_head_kv = cfg_u64(s, {"num_key_value_heads", "n_head_kv", "hybrid_mla_num_key_value_heads"});
+    m.head_dim = cfg_u64(s, {"head_dim", "attention_head_dim"});
+    if (!m.head_dim && m.n_head) m.head_dim = m.n_embd / m.n_head;
+    m.n_ctx_train = cfg_u64(s, {"max_position_embeddings", "n_ctx_train", "seq_length", "n_positions"});
+    m.n_expert = cfg_u64(s, {"n_routed_experts", "num_experts", "n_expert", "moe_num_experts", "num_local_experts"});
+    m.n_expert_used = cfg_u64(s, {"num_experts_per_tok", "n_expert_used", "moe_top_k", "top_k_experts"});
+    if (!m.n_head_kv) m.n_head_kv = m.n_head;
+
+    // Per-layer KV geometry from the checkpoint's own tensors: a compressed-KV layer stores one latent whose
+    // width is the narrow end of its KV projections, and the config's per-layer compression list says how many
+    // tokens share one entry. Nothing here knows which architecture it is looking at.
+    std::vector<int64_t> ratios;
+    const bool has_ratio = s.config_int_array("compress_ratios", ratios);
+    const uint64_t rope = cfg_u64(s, {"qk_rope_head_dim", "hybrid_mla_qk_rope_head_dim", "qk_pos_emb_head_dim"});
+    std::map<std::string, uint64_t> kv_width;  // scope -> narrowest KV projection output rows
+    std::map<std::string, int64_t> scope_index;
+    for (const auto& t : s.tensors()) {
+        m.tensors.push_back({t.name, t.disk_type == kUnknownDiskType ? 0u : t.disk_type, t.n_dims,
+                             t.n_elems(), t.n_bytes});
+        if (t.n_dims != 2) continue;
+        if (ends_with(t.name, "_scale_inv") || ends_with(t.name, ".scale_inv")) continue;  // scale grid
+        const size_t dot = t.name.rfind('.');
+        const std::string leaf = dot == std::string::npos ? t.name : t.name.substr(0, dot);
+        if (leaf.find("kv") == std::string::npos) continue;
+        std::string idx;
+        const std::string scope = block_scope(t.name, idx);
+        if (scope.empty() || t.ne[0] == 0) continue;
+        auto it = kv_width.find(scope);
+        if (it == kv_width.end() || t.ne[0] < it->second) kv_width[scope] = t.ne[0];
+        scope_index[scope] = std::strtoll(idx.c_str(), nullptr, 10);
+    }
+
+    std::map<std::string, uint64_t> kv_layers;  // scope -> per-token elements
+    for (const auto& entry : kv_width) {
+        int64_t ratio = 1;
+        const int64_t index = scope_index[entry.first];
+        if (has_ratio && index >= 0 && static_cast<size_t>(index) < ratios.size() &&
+            ratios[static_cast<size_t>(index)] > 0)
+            ratio = ratios[static_cast<size_t>(index)];
+        kv_layers[entry.first] = ceil_div(entry.second + rope, static_cast<uint64_t>(ratio));
+        if (ratio > 1) ++m.n_compressed_kv_layers;
+    }
+    for (const auto& entry : kv_layers) m.kv_elems_per_token += entry.second;
+    m.n_kv_layers = kv_layers.empty() ? m.n_layer : kv_layers.size();
+
+    // A latent-attention block keeps one KV head: the compressed latent *is* the cache, so the per-token cost
+    // must not be multiplied by the query head count.
+    if (m.kv_elems_per_token) m.n_head_kv = 1;
     return true;
 }
 
@@ -208,6 +347,7 @@ RigPlan plan_rig(const ModelSummary& m, const RigSpec& rig_in) {
     // ---- per disk type: target, crossover law
     std::map<uint32_t, TypeDecision> dec;
     for (const auto& e : m.tensors) {
+        if (m.prequantized) break;
         if (classify_tensor(e.name, e.n_dims) == Kind::Norm) continue;
         auto& d = dec[e.type];
         d.disk_type = e.type;
@@ -237,13 +377,20 @@ RigPlan plan_rig(const ModelSummary& m, const RigSpec& rig_in) {
     // ---- KV per token per GPU
     const uint64_t kv_bytes = rig.kv_bits == 8 ? 1 : 2;
     const uint64_t heads_per_gpu = m.n_head_kv ? ceil_div(m.n_head_kv, rig.gpus) : 0;
-    p.kv_bytes_per_token = 2 * m.n_kv_layers * heads_per_gpu * m.head_dim * kv_bytes;
+    if (m.kv_elems_per_token) {
+        // The checkpoint stated its own KV geometry (compressed latents included), so size the cache from that
+        // rather than from a head/head_dim product that a compressed-KV block does not obey. The cache is
+        // replicated on every rank: a latent is not head-splittable.
+        p.kv_bytes_per_token = m.kv_elems_per_token * kv_bytes;
+    } else {
+        p.kv_bytes_per_token = 2 * m.n_kv_layers * heads_per_gpu * m.head_dim * kv_bytes;
+    }
     const uint64_t ctx = rig.ctx;
 
     // ---- budget: revert byte-growing repacks with the lowest ms-saved per extra byte until it fits
     Totals t = totals_for(m, dec);
     auto gpus = breakdown(m, rig, t, p.kv_bytes_per_token, ctx, 1.0);
-    if (min_free(gpus) < 0) {
+    if (!m.prequantized && min_free(gpus) < 0) {
         std::vector<std::pair<double, uint32_t>> roi;
         const double read_frac = m.n_expert ? static_cast<double>(std::max<uint64_t>(1, m.n_expert_used)) / m.n_expert : 1.0;
         for (const auto& kv : dec) {
@@ -318,6 +465,10 @@ std::string format_rig_plan(const ModelSummary& m, const RigSpec& rig, const Rig
                   rig.gpus, rig.vram_gib, rig.n_cu, rig.bw_gbs, rig.gpus, rig.ctx, rig.kv_bits == 8 ? "q8" : "f16",
                   gib(static_cast<double>(std::max<uint64_t>(rig.reserve_bytes, 2ull << 30))).c_str(), p.i_star);
     o += b;
+    if (m.prequantized) {
+        o += "Layout: already native - the pack stores VJ_Q2/Q3_DOT8 and VJ_Q8_DP4A planes as they load, so no\n";
+        o += "        repack decision applies (see the inspect breakdown for the per-format split).\n";
+    } else {
     o += "Repacking (crossover law: repack iff bw_new / bw_old > bpw_new / bpw_old)\n";
     std::snprintf(b, sizeof b, "  %-8s %7s %9s  %-13s %13s %17s %15s  %s\n", "type", "tensors", "disk GiB", "target",
                   "bpw old->new", "bw old->new GB/s", "bw | bpw ratio", "decision");
@@ -329,6 +480,7 @@ std::string format_rig_plan(const ModelSummary& m, const RigSpec& rig, const Rig
                       d.bpw_old, d.bpw_new, d.bw_old, d.bw_new, d.bw_old > 0 ? d.bw_new / d.bw_old : 0.0,
                       d.bpw_old > 0 ? d.bpw_new / d.bpw_old : 0.0, decision_name(d.decision));
         o += b;
+    }
     }
     o += "\nPer-GPU VRAM (GiB)\n";
     std::snprintf(b, sizeof b, "  %-4s %8s %8s %8s %8s %8s %8s %8s %8s %8s %8s\n", "gpu", "vram", "dense", "experts",

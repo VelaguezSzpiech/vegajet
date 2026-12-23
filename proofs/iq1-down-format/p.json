@@ -1,0 +1,16 @@
+{
+  "id": "iq1-down-format",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 641.27525
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t41/a42/mri.tsv rank 0 hot_down IQ1_S us /8; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 56.99 us/step saved, wrong format, flat loads, spills or FP32 change"
+}

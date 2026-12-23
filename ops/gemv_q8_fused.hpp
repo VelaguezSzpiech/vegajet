@@ -30,6 +30,7 @@ struct GemvQ8FusedKA {
 static_assert(sizeof(GemvQ8FusedKA) == 192, "GemvQ8FusedKA kernarg layout");
 
 constexpr uint32_t kGemvQ8FusedMaxM = 4;
+constexpr uint32_t kGemvCrelu2 = 2;  // output mode of vj_gemv_q8_fused_act
 
 // lanes per row for a given K (multiple of 16 columns per lane-step)
 inline constexpr uint32_t gemv_q8_fused_lanes(uint32_t cols) {

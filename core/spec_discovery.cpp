@@ -107,11 +107,12 @@ SpecPlan discover_speculation(const GgufFile& target, const blueprint::Descripti
     }
 
     // Rollback by mixer kind.
-    p.state_ring = d.count(blueprint::Mixer::Gdn) > 0;
+    const uint32_t recurrent = d.count(blueprint::Mixer::Gdn) + d.count(blueprint::Mixer::Kda);  // KDA: GDN-shaped state
+    p.state_ring = recurrent > 0;
     p.state_ring_slots = p.state_ring ? 6u : 0u;
     p.kv_truncate = d.count(blueprint::Mixer::Gqa) + d.count(blueprint::Mixer::Swa) + d.count(blueprint::Mixer::Mla) > 0;
     p.indexer_pool_rollback = std::find(d.sparse_indexer.begin(), d.sparse_indexer.end(), true) != d.sparse_indexer.end();
-    if (p.state_ring) p.notes.push_back("6-slot FP32 recurrent-state ring for " + std::to_string(d.count(blueprint::Mixer::Gdn)) + " GDN layers");
+    if (p.state_ring) p.notes.push_back("6-slot FP32 recurrent-state ring for " + std::to_string(recurrent) + " GDN / KDA layers");
     return p;
 }
 

@@ -1,0 +1,16 @@
+{
+  "id": "iq-q5-mask",
+  "before": {
+    "layer_overhead_us": 693.9
+  },
+  "after": {
+    "layer_overhead_us": 680.2569892473118
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 26 and hs28 MRI scaled by header loop instruction delta in PROOF.md"
+    }
+  },
+  "refuted_if": "gain below 545 us per token on long text, spills, a changed decoded bit, logit difference, or below six waves per SIMD"
+}

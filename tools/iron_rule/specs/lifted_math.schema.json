@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Iron Rule gfx906 static code-object catalog v1",
+  "type": "object",
+  "required": ["schema_version", "arch", "hw_id", "hw_sha256", "file_count", "kernel_count", "files", "definitions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "1.0"}, "arch": {"const": "gfx906"},
+    "hw_id": {"type": "string"}, "hw_sha256": {"$ref": "#/$defs/hash"},
+    "file_count": {"$ref": "#/$defs/positive"}, "kernel_count": {"$ref": "#/$defs/positive"},
+    "definitions": {"type": "object", "additionalProperties": {"type": "string"}},
+    "files": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/file"}}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "uint": {"type": "integer", "minimum": 0},
+    "positive": {"type": "integer", "minimum": 1},
+    "optionalCount": {"type": ["integer", "null"], "minimum": 0},
+    "ratio": {"type": ["number", "null"], "minimum": 0},
+    "file": {
+      "type": "object", "additionalProperties": false,
+      "required": ["hsaco", "sha256", "text_section_bytes", "kernels"],
+      "properties": {
+        "hsaco": {"type": "string", "minLength": 1}, "sha256": {"$ref": "#/$defs/hash"},
+        "text_section_bytes": {"$ref": "#/$defs/positive"},
+        "kernels": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/kernel"}}
+      }
+    },
+    "kernel": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "text_address", "text_bytes", "vgpr_count", "sgpr_count", "vgpr_spill_count", "sgpr_spill_count", "lds_bytes", "scratch_bytes", "kernarg_bytes", "hidden_block_count_x_offset", "max_flat_workgroup_size", "required_workgroup_size", "waves_per_simd", "waves_per_cu", "instruction_mix", "opcode_histogram", "math_ir", "reconfiguration_proposals"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "text_address": {"$ref": "#/$defs/uint"}, "text_bytes": {"type": "integer", "minimum": 4, "multipleOf": 4},
+        "vgpr_count": {"type": "integer", "minimum": 0, "maximum": 256}, "sgpr_count": {"$ref": "#/$defs/uint"},
+        "vgpr_spill_count": {"$ref": "#/$defs/optionalCount"}, "sgpr_spill_count": {"$ref": "#/$defs/optionalCount"},
+        "lds_bytes": {"$ref": "#/$defs/uint"}, "scratch_bytes": {"$ref": "#/$defs/uint"},
+        "kernarg_bytes": {"$ref": "#/$defs/uint"}, "hidden_block_count_x_offset": {"$ref": "#/$defs/optionalCount"},
+        "max_flat_workgroup_size": {"$ref": "#/$defs/positive"},
+        "required_workgroup_size": {"type": ["array", "null"], "minItems": 3, "maxItems": 3, "items": {"$ref": "#/$defs/positive"}},
+        "waves_per_simd": {"$ref": "#/$defs/positive"}, "waves_per_cu": {"$ref": "#/$defs/positive"},
+        "opcode_histogram": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#/$defs/positive"}},
+        "instruction_mix": {"$ref": "#/$defs/mix"}, "math_ir": {"$ref": "#/$defs/math"},
+        "reconfiguration_proposals": {"type": "array", "items": {"$ref": "#/$defs/proposal"}}
+      }
+    },
+    "mix": {
+      "type": "object",
+      "required": ["total_instructions", "vmem_x4_loads", "vmem_other_loads", "vmem_stores", "vmem_atomics", "lds_reads", "lds_writes", "valu_dp4a", "valu_fma", "valu_other", "salu", "smem", "scalar_control", "s_waitcnt", "s_waitcnt_vmcnt0", "s_waitcnt_lgkmcnt0", "s_barrier", "global_atomics_or_bar0_ops", "coherent_vmem_candidates", "other", "hazards"],
+      "properties": {
+        "hazards": {"type": "object", "required": ["flat_*", "s_bfe_i64", "v_mul_lo_u32"], "additionalProperties": {"$ref": "#/$defs/uint"}}
+      },
+      "additionalProperties": {"$ref": "#/$defs/uint"}
+    },
+    "math": {
+      "type": "object", "additionalProperties": false,
+      "required": ["vmem_ops", "valu_ops", "lds_ops", "x4_per_wait", "lds_to_vmem_ratio", "valu_to_vmem_ratio", "l1i_utilization_pct", "limiting_profile", "occupancy_headroom", "wg_scenario"],
+      "properties": {
+        "vmem_ops": {"$ref": "#/$defs/uint"}, "valu_ops": {"$ref": "#/$defs/uint"}, "lds_ops": {"$ref": "#/$defs/uint"},
+        "x4_per_wait": {"type": "number", "minimum": 0}, "lds_to_vmem_ratio": {"$ref": "#/$defs/ratio"},
+        "valu_to_vmem_ratio": {"$ref": "#/$defs/ratio"}, "l1i_utilization_pct": {"type": "number", "exclusiveMinimum": 0},
+        "limiting_profile": {"enum": ["VMEM_LATENCY", "BARRIER_BOUND", "OCCUPANCY_CAPPED", "L1I_PRESSURE", "COMPUTE_DENSE"]},
+        "occupancy_headroom": {
+          "type": "object", "required": ["can_gain_tier", "target_vgpr_cap", "vgpr_drop", "target_waves_per_simd", "target_waves_per_cu"],
+          "properties": {"can_gain_tier": {"type": "boolean"}}, "additionalProperties": {"$ref": "#/$defs/optionalCount"}
+        },
+        "wg_scenario": {
+          "type": "object", "required": ["threads_per_wg", "source", "waves_per_wg", "waves_per_cu", "lds_target_bytes"],
+          "properties": {"source": {"enum": ["assumed", "user", "required"]}, "lds_target_bytes": {"$ref": "#/$defs/optionalCount"}},
+          "additionalProperties": {"$ref": "#/$defs/uint"}
+        }
+      }
+    },
+    "proposal": {
+      "type": "object", "required": ["schema_version", "id", "title", "workload", "kernels", "kernel_spec", "code_constraints", "lever", "abi", "wg_source"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1}, "title": {"type": "string"}, "schema_version": {"const": "1.0"},
+        "workload": {"enum": ["repeat128", "prose64", "code64", "raw_m1", "prefill3200"]},
+        "kernels": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "object", "required": ["name", "delta_ms"]}},
+        "kernel_spec": {"type": "object", "required": ["threads_per_wg", "vgpr", "sgpr", "lds_bytes", "text_bytes", "private_segment_fixed_size", "vgpr_spill_count"], "additionalProperties": {"$ref": "#/$defs/uint"}},
+        "code_constraints": {"type": "object", "required": ["max_vgpr", "max_spills", "max_text_bytes"]},
+        "abi": {"type": "object", "required": ["kernarg_bytes", "hidden_block_count_x_offset"]},
+        "lever": {
+          "type": "object", "required": ["metric", "before", "op", "target"],
+          "properties": {
+            "metric": {"enum": ["vgpr_count", "lds_bytes", "text_bytes", "s_waitcnt_vmcnt0", "s_waitcnt_lgkmcnt0", "s_barrier"]},
+            "before": {"$ref": "#/$defs/positive"}, "op": {"const": "<="}, "target": {"$ref": "#/$defs/uint"}
+          }
+        }
+      }
+    }
+  }
+}

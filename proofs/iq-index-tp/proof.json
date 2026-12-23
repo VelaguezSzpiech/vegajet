@@ -1,0 +1,47 @@
+{
+  "claim": "Independent TP3 issue sensitivity for four dense wave-score calls at 1M, common select and other index costs excluded on both sides",
+  "baseline_us": 35455.349,
+  "forecast_us": 35051.869,
+  "inputs": [
+    {
+      "name": "score_lane_ops_per_head",
+      "value": 22,
+      "label": "DERIVED",
+      "source": "wave_score ISA hs30"
+    },
+    {
+      "name": "peak_fp32_TF",
+      "value": 13.4,
+      "label": "DERIVED",
+      "source": "sealed hardware 3x_mi50_gfx906"
+    },
+    {
+      "name": "slow_peer_GB_s",
+      "value": 6.85,
+      "label": "MEASURED",
+      "source": "COMMON budget"
+    },
+    {
+      "name": "fast_peer_GB_s",
+      "value": 12.98,
+      "label": "MEASURED",
+      "source": "COMMON budget"
+    },
+    {
+      "name": "overhead_us",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "any stale row, pick, score or mask mismatch, or <370 us saved per full raw step net of peer publication at 1M"
+}

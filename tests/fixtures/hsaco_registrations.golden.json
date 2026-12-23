@@ -1,0 +1,491 @@
+{
+ "_comment": "Ground truth captured from `cmake --trace-expand --trace-format=json-v1` of the unmodified 846b9c5 native gfx906 configure: every vj_add_hsaco() call in execution order. Independent of cmake/hsaco_manifest.cmake.",
+ "blocked": [
+  "vj_ornith_super",
+  "vj_ornith_super_x",
+  "vj_ornith_super_l",
+  "vj_flash_decode_splitkv"
+ ],
+ "entries": [
+  {
+   "name": "vj_sub4_dot8",
+   "src": "ops/kernels/vj_sub4_dot8.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_moe_eq2",
+   "src": "ops/kernels/vj_moe_eq2.hip",
+   "flags": [
+    "-Wno-pragma-once-outside-header"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_verify_moe",
+   "src": "ops/kernels/vj_verify_moe.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_milo",
+   "src": "ops/kernels/vj_milo.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_kfd_base",
+   "src": "ops/kernels/vj_kfd_base.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_quant_ops",
+   "src": "ops/kernels/vj_quant_ops.hiph",
+   "flags": [
+    "-Wno-pragma-once-outside-header",
+    "-x",
+    "hip"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_l4",
+   "src": "ops/kernels/vj_ornith_l4.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_kvq",
+   "src": "ops/kernels/vj_kvq.hip",
+   "flags": [
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_kv_flash_ops",
+   "src": "ops/kernels/vj_kv_flash_ops.hiph",
+   "flags": [
+    "-Wno-pragma-once-outside-header",
+    "-x",
+    "hip"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ssm_neumann_ops",
+   "src": "ops/kernels/vj_ssm_neumann_ops.hiph",
+   "flags": [
+    "-Wno-pragma-once-outside-header",
+    "-x",
+    "hip"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vegajet_megakernel_vm",
+   "src": "ops/kernels/vegajet_megakernel_vm.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_universal_vm",
+   "src": "ops/kernels/vj_universal_vm.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_spec_ops",
+   "src": "ops/kernels/vj_vm_spec_ops.hip",
+   "flags": [
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_gemm",
+   "src": "ops/kernels/vj_vm_gemm.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_batch_ops",
+   "src": "ops/kernels/vj_vm_batch_ops.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ds41_driftguard",
+   "src": "ops/kernels/vj_ds41_driftguard.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_verify",
+   "src": "ops/kernels/vj_vm_verify.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_verify_w4",
+   "src": "ops/kernels/vj_vm_verify.hip",
+   "flags": [
+    "-DVJ_DENSE_W4=1",
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_verify_straight",
+   "src": "ops/kernels/vj_vm_verify_straight.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_verify_straight_w4",
+   "src": "ops/kernels/vj_vm_verify_straight.hip",
+   "flags": [
+    "-DVJ_DENSE_W4=1",
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_verify_straight_prof",
+   "src": "ops/kernels/vj_vm_verify_straight.hip",
+   "flags": [
+    "-DVJ_VERIFY_SUBPROF=1",
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_verify_straight_w4_prof",
+   "src": "ops/kernels/vj_vm_verify_straight.hip",
+   "flags": [
+    "-DVJ_DENSE_W4=1",
+    "-DVJ_VERIFY_SUBPROF=1",
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_straight",
+   "src": "ops/kernels/vj_vm_straight.hip",
+   "flags": [
+    "-DVJ_VM_LEAN=1",
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_straight_w4",
+   "src": "ops/kernels/vj_vm_straight.hip",
+   "flags": [
+    "-DVJ_VM_LEAN=1",
+    "-DVJ_DENSE_W4=1",
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_vm_straight_prof",
+   "src": "ops/kernels/vj_vm_straight.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_ar",
+   "src": "ops/kernels/vj_ornith_ar.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_gemm",
+   "src": "ops/kernels/vj_ornith_gemm.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_attn",
+   "src": "ops/kernels/vj_ornith_attn.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_gdn_sv8",
+   "src": "ops/kernels/vj_ornith_gdn_sv8.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_moe",
+   "src": "ops/kernels/vj_ornith_moe.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_acceptmoe_plain",
+   "src": "ops/kernels/vj_acceptmoe_plain.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_moe_m1",
+   "src": "ops/kernels/vj_ornith_moe_m1.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_router_s240",
+   "src": "ops/kernels/vj_ornith_router_s240.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_vocab",
+   "src": "ops/kernels/vj_ornith_vocab.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_spec_flash",
+   "src": "ops/kernels/vj_spec_flash.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_spec_gdn",
+   "src": "ops/kernels/vj_spec_gdn.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_gdn_treewy",
+   "src": "ops/kernels/vj_gdn_treewy_verify.hiph",
+   "flags": [
+    "-Wno-pragma-once-outside-header",
+    "-x",
+    "hip",
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_gdn_wire_pack",
+   "src": "ops/kernels/vj_gdn_wire_pack.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_moe_dot8",
+   "src": "ops/kernels/vj_moe_dot8.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_moe_lru_refill_dot8",
+   "src": "ops/kernels/vj_moe_lru_refill_dot8.hiph",
+   "flags": [
+    "-Wno-pragma-once-outside-header",
+    "-x",
+    "hip"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_fa2",
+   "src": "ops/kernels/vj_prefill_fa2.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_gemm",
+   "src": "ops/kernels/vj_prefill_gemm.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_w4a8",
+   "src": "ops/kernels/vj_prefill_w4a8.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_seq",
+   "src": "ops/kernels/vj_prefill_seq.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_dot8",
+   "src": "ops/kernels/vj_prefill_dot8.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_dot8_fwht",
+   "src": "ops/kernels/vj_prefill_dot8_fwht.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_moe_iq_lds",
+   "src": "ops/kernels/vj_prefill_moe_iq_lds.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_prefill_gdn",
+   "src": "ops/kernels/vj_prefill_gdn.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_moe_down_grouped",
+   "src": "ops/kernels/vj_moe_down_grouped.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_dflash2",
+   "src": "ops/kernels/vj_dflash2.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_gqa_kvq",
+   "src": "ops/kernels/vj_ornith_gqa_kvq.hip",
+   "flags": [
+    "-fno-unroll-loops"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_super",
+   "src": "ops/kernels/vj_ornith_super.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_super_x",
+   "src": "ops/kernels/vj_ornith_super_x.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_super_l",
+   "src": "ops/kernels/vj_ornith_super_x.hip",
+   "flags": [
+    "-DVJ_SUPER_LEAN=1",
+    "-mllvm",
+    "-disable-machine-licm"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_ornith_mega",
+   "src": "ops/kernels/vj_ornith_mega.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_w75_vocab_q4a8",
+   "src": "ops/kernels/vj_w75_vocab_q4a8.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_flash_decode_splitkv",
+   "src": "ops/kernels/vj_flash_decode_splitkv.hiph",
+   "flags": [
+    "-Wno-pragma-once-outside-header",
+    "-x",
+    "hip"
+   ],
+   "lane": "root"
+  },
+  {
+   "name": "vj_wire_normal",
+   "src": "ops/kernels/vj_wire_normal.hip",
+   "flags": [],
+   "lane": "root"
+  },
+  {
+   "name": "vj_qwen4exp",
+   "src": "ops/kernels/vj_qwen4exp.hip",
+   "flags": [],
+   "lane": "qwen4exp"
+  },
+  {
+   "name": "vj_gemv_q8_fused",
+   "src": "ops/kernels/vj_gemv_q8_fused.hip",
+   "flags": [],
+   "lane": "qwen4exp"
+  },
+  {
+   "name": "vj_universal_vm_nolicm",
+   "src": "ops/kernels/vj_universal_vm.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm"
+   ],
+   "lane": "sub4_universal"
+  },
+  {
+   "name": "vj_sub4_dot8_gemv",
+   "src": "ops/kernels/vj_sub4_dot8_gemv.hip",
+   "flags": [],
+   "lane": "vj304"
+  },
+  {
+   "name": "vj_moe_weight_major",
+   "src": "ops/kernels/vj_moe_weight_major.hip",
+   "flags": [],
+   "lane": "vj305"
+  },
+  {
+   "name": "vj_vm_moe_iq",
+   "src": "ops/kernels/vj_vm_moe_iq.hip",
+   "flags": [
+    "-mllvm",
+    "-disable-machine-licm"
+   ],
+   "lane": "vm_moe_iq"
+  }
+ ]
+}

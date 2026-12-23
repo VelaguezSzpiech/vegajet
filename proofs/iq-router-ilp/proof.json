@@ -1,0 +1,29 @@
+{
+  "claim": "Four BF16 pairs in flight per router lane; conditional raw step bound",
+  "baseline_us": 32672.38,
+  "forecast_us": 32353.18,
+  "inputs": [
+    {
+      "name": "layer_overhead_us",
+      "value": 626.1,
+      "label": "MEASURED",
+      "source": "UPDATE 24"
+    },
+    {
+      "name": "exposed_us_per_layer",
+      "value": 7.98,
+      "label": "DERIVED",
+      "source": "626.1 minus 33.90 * 16/68 us from q525 MRI and hs25 BF16 loop, four iterations per branch"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "less than 319.2 us saved per matched raw step, any equal-input failure, spill or occupancy below 6 waves per SIMD"
+}

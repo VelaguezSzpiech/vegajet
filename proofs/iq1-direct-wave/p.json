@@ -1,0 +1,16 @@
+{
+  "id": "iq1-direct-wave",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 544.392
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t41/a42/mri.tsv rank 0 full resident IQ1_S GU median; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 192.32 us/step versus hs42, incorrect mixed operands, wrong answers or spills"
+}

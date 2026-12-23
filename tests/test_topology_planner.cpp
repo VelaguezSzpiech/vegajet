@@ -4,6 +4,7 @@
 //   * first-boot calibration through an injectable backend, cache hit, forced recalibration, estimate fallback;
 //   * N=1 all-reduce elision, N=2/3/4 bandwidth-proportional TP, N=8 TP=4 x 2 swarm, multi-instance swarm;
 //   * asymmetric capacity clamping, hard capacity failures, 16/32 GiB boundaries, P2P matrix selection.
+#include <filesystem>
 #include "core/hw_profile.hpp"
 #include "core/topology_planner.hpp"
 #include "tests/test_common.hpp"
@@ -251,7 +252,7 @@ void test_hw_profile_json() {
 
     // Synthetic /proc/meminfo parsing converts kB (KiB) to decimal GB and fails closed on missing/malformed files.
     {
-        const std::string meminfo = "/tmp/vegajet_test_meminfo_" + std::to_string(getpid()) + ".txt";
+        const std::string meminfo = (std::filesystem::temp_directory_path() / "vegajet_test_meminfo_").string() + std::to_string(getpid()) + ".txt";
         write_file(meminfo, "MemTotal:       131072000 kB\nMemFree:        1000000 kB\n");
         const double gb = hw::probe_host_ram_gb(meminfo.c_str());
         VJ_CHECK(std::fabs(gb - 131072000.0 * 1024.0 / 1e9) < 1e-9);
@@ -263,7 +264,7 @@ void test_hw_profile_json() {
 }
 
 void test_calibration() {
-    const std::string path = "/tmp/vegajet_test_hwprof_" + std::to_string(getpid()) + ".json";
+    const std::string path = (std::filesystem::temp_directory_path() / "vegajet_test_hwprof_").string() + std::to_string(getpid()) + ".json";
     const std::string path_est = path + ".est";
     const std::string path_v2 = path + ".v2";
     std::remove(path.c_str());

@@ -6,7 +6,7 @@
 #   lavapipe  -- build with -DVEGAJET_VULKAN=ON, validate every module with spirv-val, then run the
 #                oracle test. A skipped oracle fails the job: on this runner a skip means lavapipe
 #                did not load, and a green job that ran nothing is worse than a red one.
-#   default   -- the KFD build must not change: no Vulkan target, no Vulkan test, option OFF.
+#   default   -- the KFD build must not change: no Vulkan target, option OFF, no Vulkan test except the CPU-only test_vk_device_select.
 name: Vulkan compute
 on:
   push:
@@ -77,12 +77,42 @@ jobs:
           set -euo pipefail
           cmake -S . -B build-default -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
           grep -q 'VEGAJET_VULKAN:BOOL=OFF' build-default/CMakeCache.txt
-          if ninja -C build-default -t targets | grep -q 'vj_vk\|test_vk_ops'; then
+          targets=$(ninja -C build-default -t targets all)
+          [[ -n "$targets" ]] || { echo "::error::Empty Ninja target listing"; exit 1; }
+          # vj_vk_kernels is the CLI's always-built stub when the backend is off.
+          forbidden=$(awk -F: '$1 ~ /^(vj_vk|test_vk_ops)/ && $1 != "vj_vk_kernels"' <<< "$targets")
+          if [[ -n "$forbidden" ]]; then
+            printf '%s\n' "$forbidden"
             echo "::error::Vulkan targets must not exist in the default build"
             exit 1
           fi
-          if ctest --test-dir build-default -N | grep -q 'test_vk'; then
-            echo "::error::Vulkan tests must not be registered in the default build"
+          echo "default build: no Vulkan backend targets, option OFF"
+      # test_vk_device_select is pure logic (cmake/lanes/vulkan.cmake registers it in every configuration on
+      # purpose); any other Vulkan-named test needs a loader/ICD and must not exist here. The listing is
+      # captured, not piped, so a failing ctest (or an unparsable listing) fails the step instead of
+      # reading as "no Vulkan tests".
+      - name: Default build registers no Vulkan test except the CPU-only selector
+        run: |
+          set -euo pipefail
+          listing=$(ctest --test-dir build-default -N)
+          printf '%s\n' "$listing"
+          total=$(printf '%s\n' "$listing" | sed -n 's/^Total Tests: *//p')
+          names=$(printf '%s\n' "$listing" | sed -n 's/^ *Test *#[0-9]*: *//p')
+          parsed=$(printf '%s\n' "$names" | awk 'NF { n++ } END { print n + 0 }')
+          case "$total" in ''|*[!0-9]*|0)
+            echo "::error::ctest -N gave no usable test count"; exit 1;;
+          esac
+          if [ "$parsed" != "$total" ]; then
+            echo "::error::parsed $parsed test names but ctest reports $total"; exit 1
+          fi
+          selector=$(printf '%s\n' "$names" | awk '$0 == "test_vk_device_select" { n++ } END { print n + 0 }')
+          if [ "$selector" != 1 ]; then
+            echo "::error::test_vk_device_select must be registered exactly once (found $selector)"; exit 1
+          fi
+          others=$(printf '%s\n' "$names" | awk 'tolower($0) ~ /vk|vulkan/ && $0 != "test_vk_device_select"')
+          if [ -n "$others" ]; then
+            echo "::error::Vulkan tests must not be registered in the default build:"
+            printf '%s\n' "$others"
             exit 1
           fi
-          echo "default build: no Vulkan targets, no Vulkan tests, option OFF"
+          echo "default build: no Vulkan tests besides the CPU-only test_vk_device_select"

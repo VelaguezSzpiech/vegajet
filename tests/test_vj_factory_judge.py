@@ -83,14 +83,21 @@ class FactoryJudge(unittest.TestCase):
                 if command[0] != 'offline-fake-queue':
                     return real_run(command, **kwargs)
                 config = json.loads(Path(command[-1]).read_text())
+                self.assertEqual(config['journal_since'], '@1767258000')
                 self.assertEqual(config['cmd'][-1], '--shape=case=requested')
                 return subprocess.CompletedProcess(command, 0, json.dumps(summary), '')
 
             with (patch.object(vj_judge, 'configured', return_value={}), patch.object(vj_judge, 'ninja'),
-                  patch('vj_judge_rig.Health'), patch('vj_judge_rig.queue_command', side_effect=lambda r, t, cmd: [
+                  patch('vj_judge_rig._journal_start', None), patch('vj_judge_rig.Health') as health,
+                  patch('vj_judge_rig.kernel_log', return_value=False) as journal,
+                  patch('vj_judge_rig.queue_command', side_effect=lambda r, t, cmd: [
                       'offline-fake-queue', cmd[-1]]), patch.object(subprocess, 'run', side_effect=no_gpu),
                   contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO())):
+                health.return_value.journal_since = '@1767258000'
                 rc = vj_judge.main(['--tier', '1', '--from-xray', str(path), '--state-dir', str(state), '--kb-dir', tmp])
+                journal.assert_called_once()
+                self.assertEqual(journal.call_args.args[0], health.return_value.journal_since)
+                self.assertEqual(journal.call_args.args[1].name, 'final.kernel.log')
             feedback = json.loads((state / 'judge_feedback.json').read_text())
             self.assertEqual(rc, vj_judge.PARITY_FAIL)
             self.assertEqual(feedback['failed_stage'], 'tier1_s')

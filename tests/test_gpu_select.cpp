@@ -6,6 +6,7 @@
 // helpers (extract_gpu_option, apply_gpu_option exporting VJ_GPU_DEVICES, `--gpu list`).
 #include "cli/serve_cmd.hpp"
 #include "core/gpu_select.hpp"
+#include "core/kfd_device.hpp"
 #include "tests/test_common.hpp"
 
 #include <filesystem>
@@ -86,8 +87,7 @@ int main() {
         unsetenv("VJ_GPU_DEVICES");
     }
     // ---- synthetic KFD topology: CPU node, two gfx906 in reverse PCI order, one non-gfx906 GPU
-    const char* tmp = std::getenv("TMPDIR");
-    const fs::path root = fs::path(tmp && *tmp ? tmp : "/tmp") / ("vj-gpusel-" + std::to_string(::getpid()));
+    const fs::path root = fs::temp_directory_path() / ("vj-gpusel-" + std::to_string(::getpid()));
     {
         const fs::path n = root / "sys/class/kfd/kfd/topology/nodes";
         put(n / "0/properties", "cpu_cores_count 16\nsimd_count 0\ngfx_target_version 0\nlocation_id 0\n");
@@ -107,6 +107,28 @@ int main() {
         VJ_CHECK(t.find("selection: 1") != std::string::npos && t.find("4444") != std::string::npos && t.find("32.0") != std::string::npos);
         VJ_CHECK(gpusel::scan_topology((root / "missing").string()).empty());
         VJ_CHECK(gpusel::format_list({}, P("all")).find("no gfx906") == 0);
+    }
+    // The runtime's selection call must reject two selected nodes with the same
+    // nonzero physical location, before arena preflight or device opens.
+    {
+        std::string err;
+        auto meta = [](unsigned node, unsigned domain, unsigned location) {
+            kfd::DeviceInfo d;
+            d.node_id = node; d.domain = domain; d.location_id = location;
+            return d;
+        };
+        std::vector<kfd::DeviceInfo> alias = {meta(1, 0, 257), meta(2, 0, 257)};
+        unsetenv("VJ_GPU_DEVICES");
+        VJ_CHECK(!gpusel::filter_from_env(alias, &err));
+        VJ_CHECK(err.find("alias") != std::string::npos);
+        setenv("VJ_GPU_DEVICES", "0", 1);
+        alias = {meta(1, 0, 257), meta(2, 0, 257)};
+        VJ_CHECK(gpusel::filter_from_env(alias, &err) && alias.size() == 1);
+        unsetenv("VJ_GPU_DEVICES");
+        std::vector<kfd::DeviceInfo> distinct = {meta(1, 0, 257), meta(2, 0, 258), meta(3, 1, 257)};
+        VJ_CHECK(gpusel::filter_from_env(distinct, &err));
+        std::vector<kfd::DeviceInfo> unknown = {meta(1, 0, 0), meta(2, 0, 0)};
+        VJ_CHECK(gpusel::filter_from_env(unknown, &err));
     }
     // ---- CLI helpers
     {

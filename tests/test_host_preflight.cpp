@@ -4,12 +4,14 @@
 // the doctor host checks (kernel, amdgpu/KFD, ROCm toolchain, supported configuration) on synthetic root trees.
 // No device node is opened and nothing outside a temporary directory is read.
 #include "core/host_preflight.hpp"
+#include "core/kfd_device.hpp"
 #include "tests/test_common.hpp"
 
 #include <cerrno>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -69,8 +71,34 @@ void test_arena_budget() {
     const auto none = check_arena({}, kOrnithArenaGiB, kOrnithGpus, "R");
     VJ_CHECK(!none.ok && has(none.message, "found 0 GPUs.") && !has(none.message, "soak --gib"));
 
-    // Unknown sizes are not held against the budget (the runtime reports its own allocation error then).
+    // Advisory checks tolerate unknown sizes; runtime admission must not.
     VJ_CHECK(check_arena({0, 0}, kOrnithArenaGiB, kOrnithGpus, "R").ok);
+    const auto unknown = check_runtime_arena({k32GB, 0}, 1.0);
+    VJ_CHECK(!unknown.ok && has(unknown.message, "GPU 1") && has(unknown.message, "unknown"));
+    VJ_CHECK(!check_runtime_arena({k32GB}, -1.0).ok);
+    VJ_CHECK(!check_runtime_arena({k32GB}, std::numeric_limits<double>::quiet_NaN()).ok);
+    VJ_CHECK(!check_runtime_arena({k32GB}, std::numeric_limits<double>::infinity()).ok);
+    VJ_CHECK(check_runtime_arena({2 * kGiB}, 1.0).ok);
+    VJ_CHECK(!check_runtime_arena({2 * kGiB - 1}, 1.0).ok);
+    VJ_CHECK(!check_runtime_arena({2 * kGiB + 1}, 1.0 + 1.0 / kGiB).ok);
+    vegajet::kfd::DeviceInfo a, b;
+    a.location_id = 1;
+    b.location_id = 2;
+    a.vram_bytes = b.vram_bytes = 2 * kGiB;
+    VJ_CHECK(check_runtime_devices({a, b}, 1.0).ok);  // host mailbox
+    a.p2p_links_count = b.p2p_links_count = 1;
+    VJ_CHECK(!check_runtime_devices({a, b}, 1.0).ok);
+    a.vram_bytes += vegajet::kfd::kArGpuBytes + vegajet::kfd::kArFlagGpuBytes;
+    b.vram_bytes = a.vram_bytes;
+    VJ_CHECK(check_runtime_devices({a, b}, 1.0).ok);
+    --b.vram_bytes;
+    VJ_CHECK(!check_runtime_devices({a, b}, 1.0).ok);
+    b = a;
+    VJ_CHECK(!check_runtime_devices({a, b}, 1.0).ok);
+    b.domain = 1;
+    VJ_CHECK(check_runtime_devices({a, b}, 1.0).ok);
+    b.location_id = 0;
+    VJ_CHECK(!check_runtime_devices({a, b}, 1.0).ok);
 
     // The generic runtime guard (min 1 GPU) on a 16 GB card: the old 30.5 GiB soak arena is refused up front,
     // the --gib-sized one fits.
@@ -214,6 +242,28 @@ int main() {
     test_rocm();
     test_supported_config_and_host_checks();
     test_open_hint();
+    // A total-capacity fit must not admit allocations when other users consume VRAM.
+    {
+        vegajet::kfd::DeviceInfo d{}; d.location_id = 1; d.vram_bytes = 4 * kGiB;
+        VJ_CHECK(check_runtime_devices({d}, 2.0, {3 * kGiB}).ok);
+        VJ_CHECK(!check_runtime_devices({d}, 2.0, {3 * kGiB - 1}).ok);
+        VJ_CHECK(!check_runtime_devices({d}, 2.0, {}).ok);
+        VJ_CHECK(!check_runtime_devices({d}, 2.0, {5 * kGiB}).ok);
+        VJ_CHECK(!check_runtime_devices({d, d}, 1.0, {4 * kGiB, 4 * kGiB}).ok);
+        TempRoot root; d.drm_render_minor = 128;
+        auto base = root.dir / "sys/class/drm/renderD128/device";
+        VJ_CHECK(!check_runtime_free_memory({d}, 2.0, root.dir.string()).ok);
+        put(base / "mem_info_vram_total", std::to_string(4 * kGiB));
+        put(base / "mem_info_vram_used", std::to_string(kGiB));
+        VJ_CHECK(check_runtime_free_memory({d}, 2.0, root.dir.string()).ok);
+        auto alias = d;
+        alias.location_id = 2;
+        VJ_CHECK(!check_runtime_free_memory({d, alias}, 1.0, root.dir.string()).ok);
+        put(base / "mem_info_vram_used", std::to_string(kGiB + 1));
+        VJ_CHECK(!check_runtime_free_memory({d}, 2.0, root.dir.string()).ok);
+        put(base / "mem_info_vram_used", "-1");
+        VJ_CHECK(!check_runtime_free_memory({d}, 2.0, root.dir.string()).ok);
+    }
     std::printf("test_host_preflight: PASS\n");
     return 0;
 }

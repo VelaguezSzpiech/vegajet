@@ -18,6 +18,7 @@
 // server bind failure).
 #pragma once
 
+#include "cli/pack_sampling.hpp"
 #include "core/gpu_select.hpp"
 #include "core/config.hpp"
 
@@ -35,6 +36,7 @@ struct ServeConfig : Config {
     std::string model_id;         // default: "vegajet-mock-gfx906" (mock) or the model file name
     uint32_t slots = 1;
     uint32_t max_queue = 16;
+    uint32_t max_body_mib = 0;    // 0: use ServerOptions default
     uint32_t max_tokens_cap = 0;  // 0 uses the selected context limit
     uint32_t tp = 0;              // 0: number of selected GPUs
     uint32_t dp = 1;              // data-parallel replicas (zero-AR multi-replica serving, --universal)
@@ -48,9 +50,12 @@ struct ServeConfig : Config {
     std::vector<std::string> cors_origin_flags;  // --cors-origin, repeatable (flag layer of the CORS allow-list)
     std::string model_dir;        // --model-dir: where a downloaded model would land (the advisor shows it)
     bool metrics_hw = false;      // --metrics-hw: GPU sysfs telemetry (read-only) in GET /metrics
-    bool dry_run = false;         // --dry-run: print auto defaults and exit before tokenizer/engine
+    bool dry_run = false;         // --dry-run: print the plan without an engine; DS4.1 also validates the tokenizer
     bool ctx_given = false, slots_given = false;
+    bool raw = false;             // --raw: disable the DS4.1 pack auto-default stack (no verify/cascade/vram defaults)
+    bool spec_explicit = false;   // --spec or VJ_SPEC was explicitly supplied; `--spec off` opts out of auto defaults
     bool help = false;
+    PackSampling pack_sampling;
 };
 
 // Parses the arguments after "serve" (the --gpu option is extracted earlier). 0 on success, 2 on a usage error.

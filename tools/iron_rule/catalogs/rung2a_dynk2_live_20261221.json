@@ -1,0 +1,22 @@
+{
+  "date": "2026-12-21",
+  "experiment": "rung2a_raw_m1_dynk2_t080_live_3x_mi50",
+  "binary_sha256": "804b19d9860a",
+  "hsaco_count": 374,
+  "base_warm": {
+    "Prose64": 67.91,
+    "Code64": 67.3,
+    "Repeat128": 64.95
+  },
+  "dynk2_t080_warm": {
+    "Prose64": 62.51,
+    "Code64": 62.18,
+    "Repeat128": 59.76
+  },
+  "delta_pct": {
+    "Prose64": -7.95,
+    "Code64": -7.61,
+    "Repeat128": -7.99
+  },
+  "lesson_for_iron_rule": "Early-exit Dynamic-k (kmin=2, thresh=0.80) on a fixed 6-slot grid regressed Raw M=1 by -7.6% to -8.0% on live 3x MI50 silicon (67.91 -> 62.51 Prose64, 67.30 -> 62.18 Code64, 64.95 -> 59.76 Repeat128). Dynamic-k cannot win with early-exit branches on a fixed grid + unpruned launches; it only pays if the dispatch grid is compacted or paired with Q2 2.25-bpw (which just proved 810.6 GB/s / eta=0.9654 / 2.57x vs T3)."
+}

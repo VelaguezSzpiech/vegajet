@@ -33,6 +33,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vegajet::fr_spec {
@@ -228,7 +229,11 @@ private:
 constexpr uint32_t kRowsPreset32K = 32768u;
 constexpr uint32_t kRowsPreset64K = 65536u;
 constexpr const char* kRowsEnv  = "VEGAJET_FR_SPEC_ROWS";   // unset / "0" / "off" = FR-Spec off (default)
-constexpr const char* kTableEnv = "VEGAJET_FR_SPEC_TABLE";  // reserved for a corpus-table loader; not read yet
+constexpr const char* kTableEnv = "VEGAJET_FR_SPEC_TABLE";  // optional corpus frequency table (load_frequency_table)
+// MTP draft-head shortlist (opt-in, default off): top-N frequent rows of the embedded nextn block's LM head.
+// "1"/"on"/"true"/"yes" selects default_rows (the SpecPlan 32K/64K preset); a row count or "<n>k" is parsed by
+// parse_rows_spec; unset / "" / "0" / "off" / "none" disables it. Requested rows are rounded up to kRowGranule.
+constexpr const char* kMtpShortlistEnv = "VEGAJET_MTP_SHORTLIST";
 
 uint32_t row_granule(const VocabSplit& split, Balance balance);
 // Smallest multiple of `granule` >= requested (0 stays 0; saturates at the largest multiple below 2^32).
@@ -336,5 +341,38 @@ std::vector<double> table_scores(const FrequencyTable& t, uint32_t vocab, PriorC
 // returned ASCENDING (the order that keeps the first-max tie rule of the full head).
 bool select_draft_vocab(const std::vector<double>& scores, uint32_t vocab, uint32_t rows,
                         const std::vector<int32_t>& must, std::vector<int32_t>* out, std::string* err);
+
+// ---------------------------------------------------------------------------------------------------------
+// MTP draft-head shortlist helpers (per-rank compact head on a contiguous TP vocab split).
+// ---------------------------------------------------------------------------------------------------------
+// VEGAJET_MTP_SHORTLIST parsed: 0 = disabled; "1"/"on"/"true"/"yes" -> default_rows; otherwise parse_rows_spec().
+// Invalid values disable the shortlist and explain why in *note.
+uint32_t mtp_shortlist_request_from_env(uint32_t default_rows, std::string* note = nullptr);
+
+// Top `rows` token ids by score inside [begin, end), always keeping the `must` ids that lie in the range; the
+// result is sorted ascending by token id (so the draft head's lowest-row tie rule equals the full-head rule).
+bool select_draft_vocab_range(const std::vector<double>& scores, uint32_t vocab, uint32_t begin, uint32_t end,
+                              uint32_t rows, const std::vector<int32_t>& must, std::vector<int32_t>* out,
+                              std::string* err);
+
+struct MtpShortlistPlan {
+    bool active = false;
+    uint32_t rows = 0;                              // total selected rows (multiple of 256)
+    std::vector<uint32_t> rank_rows;                // compact rows per rank (sum == rows, exact shard owns)
+    std::vector<uint32_t> rank_base;                // global shortlist row base of each rank
+    std::vector<std::vector<int32_t>> rank_tokens;  // [rank][local row] -> full token id, ascending per rank
+    std::vector<int32_t> row_to_token;              // global shortlist row -> full token id
+    std::vector<int32_t> token_to_row;              // full token id -> global shortlist row, -1 if absent
+};
+
+// Build the per-rank shortlist for `rank_ranges` (each rank's contiguous global output.weight row range).
+// Splits `requested_rows` (rounded up to kRowGranule) across the ranks proportionally to their row ranges so
+// every TP rank shares the compact head work (64-row largest-remainder quotas, e.g. 10944/10944/10880 for
+// 32768 rows over 52416/52416/52352), and selects each rank's top tokens by score inside its own range; must
+// ids are always included. Scores must have one entry per token; ties break by lower token id.
+bool build_mtp_shortlist(const std::vector<double>& scores, uint32_t vocab,
+                         const std::vector<std::pair<uint32_t, uint32_t>>& rank_ranges,
+                         uint32_t requested_rows, const std::vector<int32_t>& must,
+                         MtpShortlistPlan* out, std::string* err);
 
 } // namespace vegajet::fr_spec

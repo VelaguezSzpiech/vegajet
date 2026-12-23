@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -221,6 +222,33 @@ load::Plan qkv_call(const load::Loaded& pk, const load::Mode& mode, uint32_t ran
 } // namespace
 
 int main() {
+    {
+        vjtest::GgufWriter writer;
+        writer.tensor("blk.0.ffn_gate.weight", {64, 128}, 20, encode(GgmlType::IQ4_NL, 64 * 128, 11));
+        const auto path = vjtest::write_temp(writer.build(), "iq_plane_bounds");
+        GgufFile f;
+        VJ_CHECK(f.open(path));
+        std::remove(path.c_str());
+        pl::Group g;
+        g.tensor = "blk.0.ffn_gate.weight";
+        g.format = pl::NativeFormat::VjIqPacked;
+        g.source_type = 20; g.first = 127; g.rows = 1; g.cn = 64; g.bytes = 36;
+        auto& seg = g.segs.emplace_back();
+        seg.tensor = g.tensor; seg.source_type = g.source_type;
+        seg.first = g.first; seg.rows = g.rows; seg.cn = g.cn;
+        VJ_CHECK(pl::detail::produce_one(f, g).bytes.size() == g.bytes);
+        const auto rejected = [&](const pl::Group& bad) {
+            try { (void)pl::detail::produce_one(f, bad); }
+            catch (const std::runtime_error&) { return true; }
+            return false;
+        };
+        auto bad = g; bad.cb = bad.segs[0].cb = 1; VJ_CHECK(rejected(bad));
+        bad = g; bad.segs[0].first = 0; VJ_CHECK(rejected(bad));
+        bad = g; bad.first = bad.segs[0].first = 128; VJ_CHECK(rejected(bad));
+        bad = g; bad.first = bad.segs[0].first = UINT64_MAX; VJ_CHECK(rejected(bad));
+        bad = g; bad.cn = bad.segs[0].cn = 32; bad.bytes = 18; VJ_CHECK(rejected(bad));
+        bad = g; bad.source_type = bad.segs[0].source_type = 18; VJ_CHECK(rejected(bad));
+    }
     // 1. Selection: unset by default, --pack wins over the environment, blank environment means unset.
     expect(load::resolve_pack_path(nullptr, "").empty(), "unset env/flag selects no pack");
     expect(load::resolve_pack_path("", "").empty(), "empty env selects no pack");

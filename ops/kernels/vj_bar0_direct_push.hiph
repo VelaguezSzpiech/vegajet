@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// vj_bar0_direct_push.hiph -- model-agnostic register-to-BAR0 direct push for FP16-wire AllReduce (TP=3).
+//
+// Install at ops/kernels/vj_bar0_direct_push.hiph. Depends only on ops/kernels/vj_vm_ar.hpp (ArTileDesc,
+// kArFlagFp16Wire, kPeerFlagU32Stride, ar_clock / ar_spin_abort / ar_note_site / ar_f32_to_f16), so it builds in the
+// DS41 tree (verified-src-v25-final / w33), which has no vj_ling_straight_ar.hiph.
+//
+// Ported from the proven Ling discipline: direct_push_3() / push_pair_3() in genesis-exp vj_ling_kq_moe.hip
+// (ffn_post_kq_w4, +0.12 ms/tok in ds-v9-03) and mla_direct_push_3() in vj_ling_mla_w4.hip. Reusable by:
+//   * DS41 routed/shared MoE down, k = 7          (producer of the "mo" AllReduce of ffn_post)
+//   * MLA wo_b                                     (only when the mixer is sharded, i.e. not the TP=3 replicated plan)
+//   * hc_post_ar_fused                             (the AR that feeds the fused hc_post)
+//
+// Wire format (identical to vmar::ar_push_tile on the FP16 wire, so ar_reduce_tile / the straight reduce are unchanged):
+//   word index  = bank + me * half + (row >> 1)    bank = (epoch & 1) * n * half,  half = row_stride / 2
+//   word value  = f16(v_even) | f16(v_odd) << 16   (round-to-nearest-even, __float2half_rn)
+//   flag slot   = peer_flag[c] + me * kPeerFlagU32Stride + (tile & 63) * 16     (u32 units)
+//
+// Protocol rules this header enforces (all four were requirements of the lane):
+//   R1  publish side: EVERY wave drains its own payload stores (vmcnt is per wave), one barrier, then ONE thread runs
+//       `s_waitcnt vmcnt(0); __threadfence_system();` and stores the flags with release semantics.
+//   R2  every flag comparison is wrap-safe: (int32_t)(flag - epoch) >= 0, never `==` / `>` / unsigned `<`.
+//   R3  acquire side: after the flags are seen, the waiting thread executes `buffer_wbinvl1_vol` (via
+//       __threadfence_system(), which lowers to it on gfx906) before the workgroup barrier, so the L1 of this CU
+//       holds no pre-flag copy of the peers' payload. One invalidate covers all waves of the workgroup (L1 is per CU).
+//   R4  tile aliasing: ar_tiles(d) <= 64 is a precondition of every entry point (flag index is tile & 63). A
+//       descriptor that violates it never takes the fast path and the leader raises the timeout status instead of
+//       silently reusing a live flag slot.
+#pragma once
+
+#include <cstdint>
+
+#if defined(__HIPCC__) || defined(__HIP__)
+#include <hip/hip_fp16.h>  // vj_vm_ar.hpp uses __float2half_rn / __ushort_as_half but does not include it
+#endif
+#include "ops/kernels/vj_vm_ar.hpp"
+
+#if defined(__HIPCC__) || defined(__HIP__)
+#define VJ_B0_DEV __device__ __forceinline__
+#else
+#define VJ_B0_DEV inline
+#endif
+
+namespace vegajet::bar0 {
+
+using vegajet::vmar::ArTileDesc;
+
+constexpr uint32_t kFlagTiles = 64u;                // flag index is [peer][tile & 63]
+constexpr uint64_t kTimeoutTicks = 200000000ull;    // s_memrealtime 100 MHz => 2.0 s (same as vmar)
+
+// ---------------------------------------------------------------------------------------------- host + device
+// ar_tiles(d) <= 64. Host: assert at descriptor build time. Device: part of the fast-path predicate.
+VJ_AR_HD bool tiles_alias_free(const ArTileDesc& d) {
+    return d.tile_rows != 0u && vegajet::vmar::ar_tiles(d) <= kFlagTiles;
+}
+
+// Smallest multiple of `quantum` (default 256) for which ceil(rows / tile_rows) <= 64. For d = 5120: M=1..3 -> 256,
+// M=4..6 -> 512, M=7..8 -> 768 (batch_ar_tile_rows in vm_engine.cpp computes the same value).
+VJ_AR_HD uint32_t min_alias_free_tile_rows(uint32_t rows, uint32_t quantum = 256u) {
+    const uint32_t min_tr = (rows + kFlagTiles - 1u) / kFlagTiles;
+    return ((min_tr + quantum - 1u) / quantum) * quantum;
+}
+
+// L6: the receive buffer holds [2 banks][n cards][row_stride] words of `wire_bytes`. For M tokens of d_model rows
+// the need is M * 2 * tp * d_model * wire_bytes (same formula as ds41::guards::rx_fits).
+VJ_AR_HD bool rx_fits(uint32_t M, uint32_t tp, uint32_t d_model, uint32_t wire_bytes, uint64_t capacity_bytes) {
+    return uint64_t(M) * 2ull * tp * d_model * wire_bytes <= capacity_bytes;
+}
+
+// R2: wrap-safe "flag has reached epoch".
+VJ_AR_HD bool epoch_reached(uint32_t flag, uint32_t epoch) { return static_cast<int32_t>(flag - epoch) >= 0; }
+
+// Monitored K7 shares this word with mark_status(). Never clear a concurrent
+// fault. The leader alone sets the verdict that the WG broadcasts through LDS.
+VJ_B0_DEV void reject_partial(uint32_t* status) {
+    if (status) {
+#if defined(__HIP_DEVICE_COMPILE__)
+        using GlobalWord = uint32_t __attribute__((address_space(1)))*;
+        atomicOr(reinterpret_cast<GlobalWord>(reinterpret_cast<uint64_t>(status)), 2u);
+#else
+        __atomic_fetch_or(status, 2u, __ATOMIC_RELAXED);
+#endif
+        vegajet::vmar::ar_fence_system();
+    }
+}
+
+template <class PublishWait>
+VJ_B0_DEV bool publish_verdict(uint32_t tid, uint32_t& shared_ok, uint32_t* status, bool reject,
+                               PublishWait publish_wait) {
+    if (tid == 0u) {
+        if (reject) {
+            reject_partial(status);
+            shared_ok = 0u;
+        } else {
+            shared_ok = publish_wait() ? 1u : 0u;
+        }
+    }
+#if defined(__HIP_DEVICE_COMPILE__)
+    __syncthreads();
+#endif
+    return shared_ok != 0u;
+}
+
+// ---------------------------------------------------------------------------------------------- device
+#if defined(__HIP_DEVICE_COMPILE__)
+
+// Fast-path predicate; uniform per workgroup. r0 / r1 are the tile's first / one-past-last row in the SAME row
+// index space as push_pair_3's `row_even` (for M > 1 the caller passes token_base + r, token_base = m * rows_per_token,
+// and must guarantee rows_per_token is even so a pair never straddles two tokens).
+VJ_B0_DEV bool direct_push_3(const ArTileDesc& d, uint32_t r0, uint32_t r1, uint32_t rows_per_token = 0u) {
+    return ((d.reserved[0] & vegajet::vmar::kArFlagFp16Wire) != 0u) && (d.n == 3u) && d.epoch != 0u &&
+           ((r0 & 1u) == 0u) && ((r1 & 1u) == 0u) &&
+           ((vegajet::vmar::ar_row_stride(d) & 1u) == 0u) &&
+           (rows_per_token == 0u || (rows_per_token & 1u) == 0u) &&
+           tiles_alias_free(d);  // R4
+}
+
+// One 4 B payload store to a peer's BAR0 receive slot: non-temporal (glc slc), fire and forget, no waitcnt.
+VJ_B0_DEV void store_nt4(uint64_t dst, uint32_t v) {
+    asm volatile("global_store_dword %0, %1, off glc slc" ::"v"(dst), "v"(v) : "memory");
+}
+
+// glc slc load that waits for itself (same asm as vmar::ar_load_rx_u32): never served from L1.
+VJ_B0_DEV uint32_t load_nt4(uint64_t src) {
+    uint32_t v;
+    asm volatile("global_load_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)" : "=&v"(v) : "v"(src) : "memory");
+    return v;
+}
+
+// Pack rows (row_even, row_even + 1) as FP16 and store the word into all three cards' receive slots
+// (peer_rx[me] is this card's own buffer, which the reduce reads like any other card's slot).
+VJ_B0_DEV bool push_pair_3(const ArTileDesc& d, uint32_t row_even, float v0, float v1) {
+    const uint32_t half = vegajet::vmar::ar_row_stride(d) >> 1;
+    const uint64_t word = static_cast<uint64_t>(d.epoch & 1u) * d.n * half +
+                          static_cast<uint64_t>(d.me) * half + (row_even >> 1);
+    const uint32_t w = vegajet::vmar::ar_pack_pair(v0, v1);
+    const uint64_t o = 4ull * word;
+    store_nt4(d.peer_rx[0] + o, w);
+    store_nt4(d.peer_rx[1] + o, w);
+    store_nt4(d.peer_rx[2] + o, w);
+    return vegajet::vmar::ar_finite_pair(w);
+}
+
+// R1 step 1: EVERY lane of EVERY wave of the producing workgroup, after its last push_pair_3 / push_tile store and
+// before the workgroup barrier. vmcnt and lgkmcnt are per wave: draining only on the leader leaves the other waves'
+// stores unordered against the flag.
+VJ_B0_DEV void drain_own_stores() { asm volatile("s_waitcnt vmcnt(0)\n\ts_waitcnt lgkmcnt(0)" ::: "memory"); }
+
+// R1 step 2: leader only, after the barrier that follows drain_own_stores(). Posts flag [me][t] = epoch on every card.
+VJ_B0_DEV void leader_publish(const ArTileDesc& d, uint32_t tile) {
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+    __threadfence_system();  // gfx906: buffer_wbinvl1_vol + release fence; the flag store below cannot pass it
+    const uint64_t off = static_cast<uint64_t>(d.me) * vegajet::vmar::kPeerFlagU32Stride +
+                         static_cast<uint64_t>(tile & (kFlagTiles - 1u)) * 16u;
+    // Release order = the vmcnt(0) + system fence above, then this glc+slc store (explicit global_store_dword: a generic
+    // pointer atomic would lower to flat_store_dword, which the code-object gate rejects).
+    for (uint32_t c = 0u; c < d.n; ++c) store_nt4(d.peer_flag[c] + 4ull * off, d.epoch);
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+}
+
+template <bool kBuiltinLoad>
+VJ_B0_DEV uint32_t load_poll_word(uint64_t addr) {
+    if constexpr (kBuiltinLoad) {
+        // Non-temporal for gfx906 glc+slc. Clang does not retain volatile on this builtin's IR load,
+        // so put a compiler memory clobber at each poll to prevent hoisting or reusing the loaded word.
+        asm volatile("" ::: "memory");
+        using PollPtr = const uint32_t __attribute__((address_space(1)))*;
+        return __builtin_nontemporal_load(reinterpret_cast<PollPtr>(addr));
+    } else {
+        return load_nt4(addr);
+    }
+}
+
+template <bool kBuiltinLoad>
+VJ_B0_DEV bool spin_abort(const uint32_t* status, uint32_t spin) {
+    if constexpr (kBuiltinLoad) {
+        return (spin & 63u) == 63u && status &&
+               (load_poll_word<true>(reinterpret_cast<uint64_t>(status)) & 2u) != 0u;
+    } else {
+        return vegajet::vmar::ar_spin_abort(status, spin);
+    }
+}
+
+// Only for atomics-free kernels whose writers all publish the same abort
+// value. Never use this store on the monitored K7/FITQ status word.
+VJ_B0_DEV void sticky_abort(uint64_t status) {
+    if (!status) return;
+    store_nt4(status, 2u);
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+}
+
+template <bool kRecordSite>
+VJ_B0_DEV void note_wait_failure(uint32_t* status, uint32_t tag, uint32_t epoch) {
+    if constexpr (kRecordSite) {
+        vegajet::vmar::ar_note_site(status, vegajet::vmar::kSiteArTile, tag, epoch);
+    } else {
+        sticky_abort(reinterpret_cast<uint64_t>(status));
+    }
+}
+
+// R2 + R3: leader only. Bounded wait for every card's flag of `tile`, then the acquire invalidate. false = timed out
+// (sets status bit 1, optionally records the site word, and skips consuming the payload).
+// Callers with a single status word can record failure themselves with atomicOr;
+// they must still pass the word for sticky aborts in later queued collectives.
+template <bool kBuiltinLoad = false, bool kRecordSite = true>
+VJ_B0_DEV bool leader_wait(const ArTileDesc& d, uint32_t tile, uint32_t* status, bool report = true) {
+    if (d.epoch == 0u || !tiles_alias_free(d)) {  // R4: never wait on an aliased slot
+        if (report) note_wait_failure<kRecordSite>(status, 0xffu, d.epoch);
+        return false;
+    }
+    const uint64_t t0 = vegajet::vmar::ar_clock();
+    for (uint32_t c = 0u; c < d.n; ++c) {
+        const uint64_t f = d.flag + 4ull * (static_cast<uint64_t>(c) * vegajet::vmar::kPeerFlagU32Stride +
+                                            static_cast<uint64_t>(tile & (kFlagTiles - 1u)) * 16u);
+        for (uint32_t spin = 0u; !epoch_reached(load_poll_word<kBuiltinLoad>(f), d.epoch); ++spin) {
+            if ((vegajet::vmar::ar_clock() - t0) >= kTimeoutTicks || spin_abort<kBuiltinLoad>(status, spin)) {
+                if (report) note_wait_failure<kRecordSite>(status, (c << 6) | (tile & 63u), d.epoch);
+                return false;
+            }
+            vegajet::vmar::ar_pause();
+        }
+    }
+    __threadfence_system();  // R3: buffer_wbinvl1_vol acquire; one CU-wide L1 invalidate covers every wave of the WG
+    return true;
+}
+
+// Whole publish + wait sequence of one workgroup that owns `tile` (fast path or not: the payload was already pushed
+// by push_pair_3 / ar_push_tile). Every thread of the workgroup must call it. The verdict travels through a function-
+// local __shared__ word (a generic pointer to LDS would lower to flat_store, which the code-object gate rejects).
+// leader_wait() sets status bit 1 (= 2u), so no extra status write is needed.
+template <bool kBuiltinLoad = false, bool kRecordSite = true>
+VJ_B0_DEV bool publish_and_wait(const ArTileDesc& d, uint32_t tile, uint32_t tid, uint32_t* status,
+                                bool leader_reject = false) {
+    __shared__ uint32_t s_ok;
+    drain_own_stores();
+    __syncthreads();
+    return publish_verdict(tid, s_ok, status, leader_reject, [&] {
+        leader_publish(d, tile);
+        return leader_wait<kBuiltinLoad, kRecordSite>(d, tile, status);
+    });
+}
+
+#endif  // __HIP_DEVICE_COMPILE__
+
+}  // namespace vegajet::bar0

@@ -1,0 +1,35 @@
+{
+ "hw_id": "3x_mi50_gfx906",
+ "ranks": [
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 0,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 10235265856
+  },
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 1,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 8643597664
+  },
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 2,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 8643523936
+  }
+ ],
+ "schema_version": 1,
+ "scope": "DERIVED weights-only placement (tp3, qwen4_lane layout) from the tensor table; no measured engine arena, chat states not included.",
+ "source": "tools/build_qwen4_spec.py",
+ "source_sha256": "3da7bef127bb2d2cf72ad2a5541c4417509489464103cf99d547623be1658d00",
+ "spec_id": "qwen4_35b_a3b_udq4kxl_tp3",
+ "spec_type": "resident_plan"
+}

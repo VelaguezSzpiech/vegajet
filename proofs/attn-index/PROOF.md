@@ -1,0 +1,5 @@
+# Keep keys resident across two query stripes
+
+MEASURED UPDATE 28a L20 score 994 us at 1M, UPDATE 27b overhead 642.7 us/layer. DERIVED isolation per iq-list-emit: add just this full-length score to common overhead, before 642.7 + 994/40, after 642.7 + 874/40. Not a forecast of the whole 1M decode. Same launch and links: 349440/349440/349696 rows (68 B keys, 4 B output), same 16 KiB query per 32 keys, two peer returns ~1.4 MB each. At 6.85 GB/s x8 return alone costs 204 us; no credit taken. No extra reads of keys, no new scratch.
+
+DERIVED: LDS 16384 -> 8192 B makes six instead of four resident waves/SIMD possible at <=40 VGPR; ceiling latency hiding 1-4/6=1/3. Saving 120 us needs 360 us of occupancy-sensitive work net of two added barriers per 32 heads (publication of second stripe and protecting reuse of first stripe). Replace 96 cross-lane LDS permutes per row with DPP xor in the same order, targeting their dependency chain, no extra credit. No reduction changes: xor4 is xor7 followed by xor3. Entire eight-lane segments present or masked, tail still participates in publication. Reject if score bits differ. No stacking with threshold or selector trials.

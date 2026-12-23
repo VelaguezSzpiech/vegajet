@@ -1,0 +1,486 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include <hip/hip_runtime.h>
+// NemoChonk latent MoE on gfx906: router top-10, work-item plan, two-matrix MXFP4 experts (squared-ReLU clamp
+// fused), token reduction, latent RMSNorm. M = 1 (decode), M = 4 (verify) and M <= 512 (prefill) use the same code.
+#include "m5n_dev.hiph"
+#include "ops/kernels/vj_wave_reduce.hiph"
+#include "ops/kernels/vj_global_ptr.hiph"
+
+using namespace m5n;
+
+__device__ __forceinline__ void quant_wg(const QuantArgs& a, const uint3 b) {  // grid (ceil(dim/64), n), block 64
+    const uint32_t l = M5N_LANE, base = b.x * 64u, n = b.y;
+    const uint32_t count = a.dim - base < 64u ? a.dim - base : 64u;
+    const uint32_t c = base + (a.split ? split_src(l) : l);
+    float v = l < count ? a.in[size_t(n) * a.dim + c] : 0.0f;
+    if (a.crelu2) v = crelu2(v);
+    quant_store64(v, a.q + size_t(n) * a.dim + base, a.s + size_t(n) * (a.dim / 32u) + b.x * 2u, count);
+}
+
+// keys = sigmoid(logit) + bias select the top 10; weights use the unbiased sigmoid, normalised and scaled.
+__device__ __forceinline__ void router_topk_wg(const RouterArgs& a, const uint3 b) {  // grid M, block 64
+    const uint32_t l = M5N_LANE, t = b.x;
+    const float* lg = a.logits + size_t(t) * kExperts;
+    float key[8], sig[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        const uint32_t e = uint32_t(i) * 64u + l;
+        sig[i] = 1.0f / (1.0f + expf(-lg[e]));
+        key[i] = sig[i] + a.bias[e];
+    }
+    // Lane k keeps pick k. Not unrolled: ten copies were 11 KB of straight code and cost more in instruction
+    // fetches than the selection itself.
+    float wsel = 0.0f;
+    int idsel = 0;
+    float sum = 0.0f;
+#pragma clang loop unroll(disable)
+    for (uint32_t k = 0; k < kTopK; ++k) {
+        float rk = -3.4e38f, rs = 0.0f;
+        int ri = 0x7fffffff;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            if (key[i] > rk) { rk = key[i]; ri = int(i * 64 + l); rs = sig[i]; }
+        }
+        for (uint32_t o = 32; o; o >>= 1) {  // ties: lowest expert id
+            const float ok = __shfl_xor(rk, o, 64), os = __shfl_xor(rs, o, 64);
+            const int oi = __shfl_xor(ri, o, 64);
+            if (ok > rk || (ok == rk && oi < ri)) { rk = ok; ri = oi; rs = os; }
+        }
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+            if (int(i * 64 + l) == ri) key[i] = -3.4e38f;
+        if (l == k) { idsel = ri; wsel = rs; }
+        sum += rs;
+    }
+    if (l < kTopK) {
+        a.ids[t * kTopK + l] = idsel;
+        a.w[t * kTopK + l] = wsel / sum * a.scale;
+        if (a.items && t == 0u) {  // ten single-token items
+            Item& it = a.items[l];
+            it.expert = uint32_t(idsel);
+            it.ntok = 1u;
+            it.tok[0] = 0u;
+            a.tokref[l] = l * kItemTok;
+            if (l == 0u) a.nitems[0] = kTopK;
+        }
+    }
+}
+
+// Group (token, expert) pairs into items of <= 4 tokens, experts ascending. The order of tokens inside one
+// expert's items is scheduling dependent; results do not depend on it (every token sums its experts in the
+// order of its own router row).
+// Scan: the item bases come from a scan over the workgroup instead of one thread's loop over all experts.
+template <bool Scan = false>
+__device__ __forceinline__ void router_plan_wg(const PlanArgs& a, const uint3 b) {  // grid 1, block 256
+    __shared__ uint32_t cnt[kExperts], base[kExperts], fill[kExperts];
+    const uint32_t tid = threadIdx.x, n = a.M * kTopK;
+    for (uint32_t e = tid; e < kExperts; e += 256u) { cnt[e] = 0; fill[e] = 0; }
+    __syncthreads();
+    for (uint32_t i = tid; i < n; i += 256u) atomicAdd(&cnt[a.ids[i]], 1u);
+    __syncthreads();
+    if constexpr (Scan) {
+        __shared__ uint32_t wsum[4];
+        const uint32_t e0 = tid * 2u, lane = tid & 63u, w = tid >> 6;
+        const uint32_t n0 = (cnt[e0] + kItemTok - 1u) / kItemTok, n1 = (cnt[e0 + 1u] + kItemTok - 1u) / kItemTok;
+        uint32_t inc = n0 + n1;
+#pragma unroll
+        for (uint32_t d = 1u; d < 64u; d <<= 1) {  // lanes with bit d set add the total of the d lanes below their group
+            const uint32_t below = M5N_SHFL(inc, ((lane & ~(2u * d - 1u)) | (d - 1u)));
+            if (lane & d) inc += below;
+        }
+        if (lane == 63u) wsum[w] = inc;
+        __syncthreads();
+        const uint32_t before = (w > 0u ? wsum[0] : 0u) + (w > 1u ? wsum[1] : 0u) + (w > 2u ? wsum[2] : 0u);
+        base[e0] = before + inc - n0 - n1;
+        base[e0 + 1u] = before + inc - n1;
+        if (tid == 255u) a.nitems[0] = before + inc;
+    } else if (tid == 0) {
+        uint32_t acc = 0;
+        for (uint32_t e = 0; e < kExperts; ++e) { base[e] = acc; acc += (cnt[e] + kItemTok - 1u) / kItemTok; }
+        a.nitems[0] = acc;
+    }
+    __syncthreads();
+    for (uint32_t e = tid; e < kExperts; e += 256u) {
+        for (uint32_t k = 0; k * kItemTok < cnt[e]; ++k) {
+            const uint32_t left = cnt[e] - k * kItemTok;
+            a.items[base[e] + k].expert = e;
+            a.items[base[e] + k].ntok = left < kItemTok ? left : kItemTok;
+        }
+    }
+    for (uint32_t i = tid; i < n; i += 256u) {
+        const uint32_t e = uint32_t(a.ids[i]);
+        const uint32_t pos = atomicAdd(&fill[e], 1u);
+        const uint32_t item = base[e] + pos / kItemTok, slot = pos % kItemTok;
+        a.items[item].tok[slot] = i / kTopK;
+        a.tokref[i] = item * kItemTok + slot;
+    }
+}
+
+namespace {
+
+// UE8M0 exponent byte of the pack image: 2^(e-128), e == 0 -> 0.
+__device__ __forceinline__ float expert_scale(uint32_t e) { return __builtin_bit_cast(float, e ? (e - 1u) << 23 : 0u); }
+
+// Row `row` of an expert matrix [R][C] over column blocks [b0, b1) against NT activation rows held in LDS:
+// acc[t] += (integer dot of codes and int8 activations of one 32-block) * (d * act_scale).
+// Code lines of four blocks (64 B) are loaded together; with PF the next group is issued before the current one
+// is consumed, so global-memory latency overlaps the decode. (Scalar loads of the activations inside the block
+// loop serialised the whole row, hence the LDS copy.)
+constexpr uint32_t kActQ = 96;   // uint4 per activation row: hs <= 1536 int8
+constexpr uint32_t kActS = 48;   // scales per activation row
+template <uint32_t T>
+struct ActLds { uint4 q[T * kActQ]; float s[T * kActS]; };
+
+template <class Lds>
+__device__ __forceinline__ void load_acts(Lds& L, uint32_t ntok, const int8_t* const* act,
+                                          const float* const* acts, uint32_t qoff, uint32_t nq) {  // qoff in uint4 (2 per block)
+    for (uint32_t t = 0; t < ntok; ++t) {
+        const uint4* src = reinterpret_cast<const uint4*>(act[t]) + qoff;
+        for (uint32_t i = threadIdx.x; i < nq; i += 64u) L.q[t * kActQ + i] = src[i];
+        for (uint32_t i = threadIdx.x; i < nq / 2u; i += 64u) L.s[t * kActS + i] = acts[t][qoff / 2u + i];
+    }
+    __syncthreads();
+}
+
+// load_acts through explicit global pointers: the pointers of an array indexed at run time are not recognised as global
+// and would be read with flat instructions. The kernels that are not on a default path keep the plain form.
+template <class Lds>
+__device__ __forceinline__ void load_acts_global(Lds& L, uint32_t ntok, const int8_t* const* act,
+                                                 const float* const* acts, uint32_t qoff, uint32_t nq) {
+    for (uint32_t t = 0; t < ntok; ++t) {
+        const auto src = VJ_GLOBAL_PTR(const uint4, reinterpret_cast<uintptr_t>(act[t])) + qoff;
+        const auto ssrc = VJ_GLOBAL_PTR(const float, reinterpret_cast<uintptr_t>(acts[t])) + qoff / 2u;
+        for (uint32_t i = threadIdx.x; i < nq; i += 64u) L.q[t * kActQ + i] = src[i];
+        for (uint32_t i = threadIdx.x; i < nq / 2u; i += 64u) L.s[t * kActS + i] = ssrc[i];
+    }
+    __syncthreads();
+}
+
+// Segment `seg` (lane & 3) of a row: blocks b0+seg, b0+seg+4, ... so that four neighbouring lanes read one
+// whole 64 B line of codes. The caller sums the four lanes. Activation block b lives at LDS index b - b0.
+#ifndef VJ_M5N_PF
+#define VJ_M5N_PF 6
+#endif
+#ifndef VJ_M5N_PF2
+#define VJ_M5N_PF2 0
+#endif
+#ifndef VJ_M5N_PF4
+#define VJ_M5N_PF4 0
+#endif
+constexpr uint32_t kPf = VJ_M5N_PF;  // loads in flight per lane (6 x 16 B codes): VGPR ceiling
+
+template <uint32_t NT, class Lds>
+__device__ __forceinline__ void block_dot(uint4 wq, float d, uint32_t k, const Lds& L, float* acc) {
+    const uint32_t w[4] = {wq.x, wq.y, wq.z, wq.w};
+#ifdef M5N_LOADONLY  // bandwidth probe: same loads, no decode
+    for (uint32_t t = 0; t < NT; ++t) acc[t] += float(w[0] ^ w[1] ^ w[2] ^ w[3]) * d;
+    return;
+#endif
+    int s[NT];
+    float as[NT];
+    uint4 av0[NT], av1[NT];
+#pragma unroll
+    for (uint32_t t = 0; t < NT; ++t) {
+        av0[t] = L.q[t * kActQ + 2u * k];
+        av1[t] = L.q[t * kActQ + 2u * k + 1u];
+        as[t] = L.s[t * kActS + k];
+        s[t] = 0;
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const uint32_t lo = e2m1_i8(w[j] & 0x0F0F0F0Fu), hi = e2m1_i8((w[j] >> 4) & 0x0F0F0F0Fu);
+#pragma unroll
+        for (uint32_t t = 0; t < NT; ++t) {
+            const uint4 av = j < 2 ? av0[t] : av1[t];
+            const uint32_t x = (j & 1) ? av.z : av.x, y = (j & 1) ? av.w : av.y;
+            s[t] = sdot4(hi, y, sdot4(lo, x, s[t]));
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < NT; ++t) acc[t] = acc[t] + float(s[t]) * (d * as[t]);
+}
+
+// The same sums with the order of the decode pinned, so that its intermediates are not all in registers at once.
+template <uint32_t NT, class Lds>
+__device__ __forceinline__ void block_dot_tight(uint4 wq, float d, uint32_t k, const Lds& L, float* acc) {
+    uint32_t w[4] = {wq.x, wq.y, wq.z, wq.w};
+    int s[NT];
+    float as[NT];
+    uint4 av0[NT], av1[NT];
+    constexpr bool kHalves = NT > 2u;  // 36 registers of activations: read the second half after the first is used
+#pragma unroll
+    for (uint32_t t = 0; t < NT; ++t) {
+        av0[t] = L.q[t * kActQ + 2u * k];
+        if constexpr (!kHalves) {
+            av1[t] = L.q[t * kActQ + 2u * k + 1u];
+            as[t] = L.s[t * kActS + k];
+        }
+        s[t] = 0;
+    }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        if constexpr (kHalves)
+            if (j == 2) {
+#pragma unroll
+                for (uint32_t t = 0; t < NT; ++t) VJ_AFTER(k, s[t]);
+#pragma unroll
+                for (uint32_t t = 0; t < NT; ++t) {
+                    av1[t] = L.q[t * kActQ + 2u * k + 1u];
+                    as[t] = L.s[t * kActS + k];
+                }
+            }
+        const uint32_t lo = e2m1_i8(w[j] & 0x0F0F0F0Fu);
+        VJ_AFTER(w[j], lo);
+        const uint32_t hi = e2m1_i8((w[j] >> 4) & 0x0F0F0F0Fu);
+#pragma unroll
+        for (uint32_t t = 0; t < NT; ++t) {
+            const uint4 av = j < 2 ? av0[t] : av1[t];
+            const uint32_t x = (j & 1) ? av.z : av.x, y = (j & 1) ? av.w : av.y;
+            s[t] = sdot4(hi, y, sdot4(lo, x, s[t]));
+        }
+        if (j < 3) VJ_AFTER(w[j + 1], s[NT - 1u]);  // decode the next word when this one is consumed
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < NT; ++t) acc[t] = acc[t] + float(s[t]) * (d * as[t]);
+}
+
+// PF > 0 loads in flight: every load of the segment is issued before the first one is consumed.
+template <uint32_t NT, uint32_t PF, class Lds>
+__device__ __forceinline__ void expert_row(const uint8_t* rec, uint32_t R, uint32_t C, uint32_t row,
+                                           uint32_t b0, uint32_t b1, const Lds& L, float* acc) {
+    const uint32_t seg = M5N_LANE & 3u;
+    const uint4* wp = reinterpret_cast<const uint4*>(rec) + size_t(row) * (C / 32u);
+    const uint8_t* dp = rec + size_t(R) * (C / 2u) + size_t(row) * (C / 32u);  // exponent bytes
+    const uint32_t n = b1 > b0 + seg ? (b1 - b0 - seg + 3u) / 4u : 0u;
+    if constexpr (PF > 0u) {
+#pragma unroll 1
+        for (uint32_t base = 0; base < n; base += PF) {
+            uint4 w[PF];
+            float d[PF];
+#pragma unroll
+            for (uint32_t i = 0; i < PF; ++i) {
+                const uint32_t b = b0 + seg + 4u * (base + i), j = b < b1 ? b : b1 - 1u;
+                w[i] = wp[j];
+                d[i] = expert_scale(dp[j]);
+            }
+#pragma unroll
+            for (uint32_t i = 0; i < PF; ++i)
+                if (base + i < n) block_dot<NT>(w[i], d[i], seg + 4u * (base + i), L, acc);
+        }
+    } else {
+#pragma unroll 1
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t k = seg + 4u * i;
+            block_dot<NT>(wp[b0 + k], expert_scale(dp[b0 + k]), k, L, acc);
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < NT; ++t) {
+        acc[t] += vjred::lane_xor<1u>(acc[t]);
+        acc[t] += vjred::lane_xor<2u>(acc[t]);
+    }
+}
+
+// expert_row for the kernels held to 48 registers: same loads and the same sums in the same order. The record is the same
+// for the whole workgroup, so addresses are scalar bases (codes; exponent bytes) plus one 32-bit block number per lane,
+// which also drives the clamp and the loop.
+template <uint32_t NT, uint32_t PF, class Lds>
+__device__ __forceinline__ void expert_row_tight(const uint8_t* rec, uint32_t R, uint32_t C, uint32_t row,
+                                                 uint32_t b0, uint32_t b1, const Lds& L, float* out) {
+    float acc[NT];  // not `out`: the caller indexes it at run time, which would keep all its entries in registers
+#pragma unroll
+    for (uint32_t t = 0; t < NT; ++t) acc[t] = 0.0f;
+    const uint32_t seg = M5N_LANE & 3u;
+    uintptr_t codes = reinterpret_cast<uintptr_t>(rec), expos = codes + size_t(R) * (C / 2u);
+    uint32_t first = row * (C / 32u) + b0, nb = b1 > b0 ? b1 - b0 : 0u;
+    VJ_OPAQUE_S(codes);
+    VJ_OPAQUE_S(expos);
+    VJ_FIRST_LANE(nb);  // computed in vector registers, the same in all lanes
+    VJ_OPAQUE(first);
+    const auto code = [&](uint32_t k) { return uint4(*VJ_GLOBAL_PTR(const uint4, codes + (first + k) * 16u)); };
+    const auto scale = [&](uint32_t k) {  // expert_scale with its constant in a scalar register
+        const uint32_t e = *VJ_GLOBAL_PTR(const uint8_t, expos + (first + k));
+        uint32_t m = 0xFF800000u;
+        VJ_OPAQUE_S(m);
+        return __builtin_bit_cast(float, e ? (e << 23) + m : 0u);
+    };
+    if constexpr (PF > 0u) {
+#pragma unroll 1
+        for (uint32_t k = seg; k < nb; k += 4u * PF) {
+            uint4 w[PF];
+            float d[PF];
+            VJ_OPAQUE(k);
+            uint32_t q = k;  // index of the activations: one register for all PF blocks
+            VJ_OPAQUE(q);
+#pragma unroll
+            for (uint32_t i = 0; i < PF; ++i) {
+                const uint32_t j = k + 4u * i < nb - 1u ? k + 4u * i : nb - 1u;  // nb > k here
+                w[i] = code(j);
+                d[i] = scale(j);
+            }
+            M5N_SCHED_BARRIER();  // all PF loads are issued here, none is sunk into the branch of its block
+#pragma unroll
+            for (uint32_t i = 0; i < PF; ++i)
+                if (i == 0u || int(k) < int(nb) - int(4u * i))  // k + 4i < nb, without keeping the sums in registers
+                    block_dot_tight<NT>(w[i], d[i], q + 4u * i, L, acc);
+        }
+    } else {
+#pragma unroll 1
+        for (uint32_t k = seg; k < nb; k += 4u) {
+            VJ_OPAQUE(k);
+            block_dot_tight<NT>(code(k), scale(k), k, L, acc);
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < NT; ++t) {
+        acc[t] += vjred::lane_xor<1u>(acc[t]);
+        acc[t] += vjred::lane_xor<2u>(acc[t]);
+        out[t] = acc[t];
+    }
+}
+
+}  // namespace
+
+// h[item][slot] = crelu2(W1 z[tok]), int8 in split order + one scale per 32 hidden rows.
+// One workgroup is 64 hidden rows; thread = (row tid>>2, segment tid&3).
+// One: every item holds one token (the merged one-token launches); the four-token path sets the register count.
+template <bool One = false, bool Tight = false>
+__device__ __forceinline__ void moe_up_wg(const UpArgs& a, const uint3 b) {  // grid (item_capacity, ceil(hs/64)), block 256
+    const uint32_t item = b.x, tile = b.y, tid = threadIdx.x, l = M5N_LANE;
+    if (item >= a.nitems[0]) return;
+    const Item& it = a.items[item];
+    const uint32_t ntok = One ? 1u : it.ntok;
+    const uint8_t* rec = a.w1 + uint64_t(it.expert) * a.w1_stride;
+    const uint32_t count = a.hs - tile * 64u < 64u ? a.hs - tile * 64u : 64u;
+    const uint32_t r = tid >> 2;
+    float acc[kItemTok] = {0.0f, 0.0f, 0.0f, 0.0f};
+    const int8_t* act[kItemTok];
+    const float* acts[kItemTok];
+#pragma unroll
+    for (uint32_t t = 0; t < kItemTok; ++t) {
+        const uint32_t tk = it.tok[t < ntok ? t : 0];
+        act[t] = a.z + size_t(tk) * kLatent;
+        acts[t] = a.zs + size_t(tk) * kLatBlk;
+    }
+    __shared__ ActLds<One ? 1u : kItemTok> L;
+    __shared__ float row_acc[(One ? 1u : kItemTok) * 64];
+    if constexpr (Tight) load_acts_global(L, ntok, act, acts, 0, 2u * kLatBlk);
+    else load_acts(L, ntok, act, acts, 0, 2u * kLatBlk);
+    if (Tight && r < count) {
+        if (ntok == 1) expert_row_tight<1, kPf>(rec, a.hs, kLatent, tile * 64u + r, 0, kLatBlk, L, acc);
+        else if (ntok == 2) expert_row_tight<2, VJ_M5N_PF2>(rec, a.hs, kLatent, tile * 64u + r, 0, kLatBlk, L, acc);
+        else expert_row_tight<kItemTok, VJ_M5N_PF4>(rec, a.hs, kLatent, tile * 64u + r, 0, kLatBlk, L, acc);
+    } else if (r < count) {
+        if constexpr (One) expert_row<1, kPf>(rec, a.hs, kLatent, tile * 64u + r, 0, kLatBlk, L, acc);
+        else if (ntok == 1) expert_row<1, kPf>(rec, a.hs, kLatent, tile * 64u + r, 0, kLatBlk, L, acc);
+        else if (ntok == 2) expert_row<2, VJ_M5N_PF2>(rec, a.hs, kLatent, tile * 64u + r, 0, kLatBlk, L, acc);
+        else expert_row<kItemTok, VJ_M5N_PF4>(rec, a.hs, kLatent, tile * 64u + r, 0, kLatBlk, L, acc);
+    }
+    if ((tid & 3u) == 0u)
+        for (uint32_t t = 0; t < ntok; ++t) row_acc[t * 64u + r] = acc[t];
+    __syncthreads();
+    if (tid < 64u) {
+        for (uint32_t t = 0; t < ntok; ++t) {
+            const size_t slot = size_t(item) * kItemTok + t;
+            const float v = l < count ? crelu2(row_acc[t * 64u + split_src(l)]) : 0.0f;
+            quant_store64(v, a.h + slot * a.hs + tile * 64u, a.hsc + slot * (a.hs / 32u) + tile * 2u, count);
+        }
+    }
+}
+
+// part[item][slot][chunk][row] = sum over the chunk's hidden columns of W2[row][c] h[c].
+// A tile is block / 4 rows: grid (item_capacity, 12, nchunk) at block 256, (item_capacity, 3, nchunk) at block 1024.
+template <bool One = false>
+__device__ __forceinline__ void moe_down_wg(const DownArgs& a, const uint3 b, const uint32_t tile_rows = 64u) {
+    const uint32_t item = b.x, tile = b.y, chunk = b.z, tid = threadIdx.x;
+    if (item >= a.nitems[0]) return;
+    const Item& it = a.items[item];
+    const uint32_t ntok = One ? 1u : it.ntok, row = tile * tile_rows + (tid >> 2);
+    const uint32_t nb = a.hs / 32u;
+    const uint32_t b0 = chunk * nb / a.nchunk, b1 = (chunk + 1u) * nb / a.nchunk;
+    const uint8_t* rec = a.w2 + uint64_t(it.expert) * a.w2_stride;
+    float acc[kItemTok];  // set by the path of its token count
+    const int8_t* act[kItemTok];
+    const float* acts[kItemTok];
+#pragma unroll
+    for (uint32_t t = 0; t < kItemTok; ++t) {
+        const size_t slot = size_t(item) * kItemTok + (t < ntok ? t : 0);
+        act[t] = a.h + slot * a.hs;
+        acts[t] = a.hsc + slot * (a.hs / 32u);
+    }
+    __shared__ ActLds<One ? 1u : kItemTok> L;
+    load_acts_global(L, ntok, act, acts, 2u * b0, 2u * (b1 - b0));
+    if constexpr (One) expert_row_tight<1, kPf>(rec, kLatent, a.hs, row, b0, b1, L, acc);
+    else if (ntok == 1) expert_row_tight<1, kPf>(rec, kLatent, a.hs, row, b0, b1, L, acc);
+    else if (ntok == 2) expert_row_tight<2, VJ_M5N_PF2>(rec, kLatent, a.hs, row, b0, b1, L, acc);
+        else expert_row_tight<kItemTok, VJ_M5N_PF4>(rec, kLatent, a.hs, row, b0, b1, L, acc);
+    if ((tid & 3u) == 0u)
+        for (uint32_t t = 0; t < ntok; ++t)
+            a.part[((size_t(item) * kItemTok + t) * a.nchunk + chunk) * kLatent + row] = acc[t];
+}
+
+// Weighted sum of the 10 selected experts' partials for one token (this rank's share of the latent).
+namespace {
+template <uint32_t NC, bool Tight = false>
+__device__ __forceinline__ float reduce_row(const ReduceArgs& a, uint32_t t, uint32_t r) {
+    float x[kTopK * NC], w[kTopK];
+    uintptr_t part = reinterpret_cast<uintptr_t>(a.part);
+    if constexpr (Tight) {  // scalar base plus 32-bit byte offsets (the partials of all items are a few MB)
+        VJ_OPAQUE_S(part);
+        VJ_OPAQUE(r);
+    }
+#pragma unroll
+    for (uint32_t k = 0; k < kTopK; ++k) {
+        const uint32_t ref = a.tokref[t * kTopK + k];
+        const float* p = a.part + size_t(ref) * NC * kLatent + r;
+        w[k] = a.w[t * kTopK + k];
+#pragma unroll
+        for (uint32_t c = 0; c < NC; ++c)
+            x[k * NC + c] = Tight ? *VJ_GLOBAL_PTR(const float, part + ((ref * NC + c) * kLatent * 4u + r * 4u))
+                                  : p[size_t(c) * kLatent];
+    }
+    float v = 0.0f;
+#pragma unroll
+    for (uint32_t k = 0; k < kTopK; ++k) {
+        float s = 0.0f;
+#pragma unroll
+        for (uint32_t c = 0; c < NC; ++c) s += x[k * NC + c];
+        v += w[k] * s;
+    }
+    return v;
+}
+}  // namespace
+
+__device__ __forceinline__ void moe_reduce_wg(const ReduceArgs& a, const uint3 b) {  // grid (12, M), block 64; nchunk 1, 2 or 4
+    const uint32_t r = b.x * 64u + M5N_LANE, t = b.y;
+    const float v = a.nchunk == 4u ? reduce_row<4>(a, t, r)
+                  : a.nchunk == 2u ? reduce_row<2>(a, t, r) : reduce_row<1>(a, t, r);
+    a.latent[size_t(t) * kLatent + r] = v;
+}
+
+// routed_expert_norm: RMSNorm over the full latent (after the rank partials are summed).
+__device__ __forceinline__ void moe_norm_wg(const NormArgs& a, const uint3 b) {  // grid M, block 256
+    __shared__ float sq[4];
+    const uint32_t t = b.x, tid = threadIdx.x, l = M5N_LANE, wave = tid >> 6;
+    float v[3];
+    float s = 0.0f;
+#pragma unroll
+    for (uint32_t i = 0; i < 3; ++i) {
+        const uint32_t r = i * 256u + tid;
+        float x = 0.0f;
+        for (uint32_t p = 0; p < a.nparts; ++p) x += a.latent[(size_t(p) * a.M + t) * kLatent + r];
+        v[i] = x;
+        s += x * x;
+    }
+    for (uint32_t o = 32; o; o >>= 1) s += __shfl_xor(s, o, 64);
+    if (l == 0) sq[wave] = s;
+    __syncthreads();
+    const float total = (sq[0] + sq[1]) + (sq[2] + sq[3]);
+    const float inv = 1.0f / sqrtf(total * (1.0f / float(kLatent)) + a.eps);
+#pragma unroll
+    for (uint32_t i = 0; i < 3; ++i) {
+        const uint32_t r = i * 256u + tid;
+        a.out[size_t(t) * kLatent + r] = v[i] * inv * a.gamma[r];
+    }
+}

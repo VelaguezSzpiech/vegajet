@@ -202,7 +202,7 @@ def scorecard(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('model', help='GGUF model path')
-    parser.add_argument('--bin', default='/srv/dev-bulk/vj-universal/gpu-gate/vegajet')
+    parser.add_argument('--bin', default=os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'build', 'gpu-gfx906', 'vegajet'))
     parser.add_argument('--report', required=True)
     parser.add_argument('--golden', help='JSON containing prompt and generated_text')
     parser.add_argument('--prompt', default='Count to six.')

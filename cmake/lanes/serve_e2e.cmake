@@ -5,7 +5,7 @@
 # requests without opening /dev/kfd or taking a gpuq slot.
 add_executable(test_universal_serve_e2e ${PROJECT_SOURCE_DIR}/tests/test_universal_serve_e2e.cpp)
 target_include_directories(test_universal_serve_e2e PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(test_universal_serve_e2e PRIVATE vegajet_models vegajet_core Threads::Threads)
+target_link_libraries(test_universal_serve_e2e PRIVATE vegajet_models vegajet_core vegajet_models Threads::Threads)
 target_compile_options(test_universal_serve_e2e PRIVATE ${VJ_WARN} -UNDEBUG)
 add_test(NAME test_universal_serve_e2e COMMAND test_universal_serve_e2e)
 set_tests_properties(test_universal_serve_e2e PROPERTIES TIMEOUT 300)

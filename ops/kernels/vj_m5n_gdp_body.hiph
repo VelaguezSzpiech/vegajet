@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// Gated DeltaProduct mixer core for gfx906. ABI: vj_m5n_gdp_abi.hpp, semantics: core/m5n_gdp_reference.hpp.
+//
+// Register-resident state: one workgroup owns one head. Thread t = (row r = t>>2, quad p = t&3) holds the
+// 32 state values S[r][32p .. 32p+31] across all Householder steps and tokens. The 64 rows are independent,
+// and a row's dot products are two quad shuffles (no LDS, no barrier inside a token's three updates).
+#if !defined(VJ_M5N_GDP_CPU_EMU)
+#include <hip/hip_runtime.h>
+#define VJ_GDP_DEV __device__ __forceinline__
+#define VJ_GDP_KERNEL extern "C" __global__ __launch_bounds__(256, 4)
+#define VJ_GDP_SHARED __shared__ __attribute__((aligned(16)))
+#endif
+#include "vj_m5n_gdp_abi.hpp"
+#include "vj_global_ptr.hiph"
+#if defined(VJ_M5N_GDP_CPU_EMU)
+#define VJ_GDP_SCHED_FENCE(v) ((void)0)
+#else
+// Orders the surrounding LDS loads: without it they are clustered up front and the kernels spill.
+#define VJ_GDP_SCHED_FENCE(v) asm volatile("" : "+v"(v) : : "memory")
+#endif
+
+namespace vjm5ngdp {
+using vegajet::m5n::GdpKA;
+using vegajet::m5n::kGdpRecElems;
+
+constexpr uint32_t kConv = 704, kState = 64 * 128, kTile = 16, kConvBurst = 2;
+
+VJ_GDP_DEV float wave_sum(float v) {
+#pragma unroll
+    for (int o = 32; o > 0; o >>= 1) v += __shfl_xor(v, o, 64);
+    return v;
+}
+VJ_GDP_DEV float quad_sum(float v) {
+    v += __shfl_xor(v, 1, 64);
+    v += __shfl_xor(v, 2, 64);
+    return v;
+}
+VJ_GDP_DEV float sigm(float v) { return 1.0f / (1.0f + __expf(-v)); }
+VJ_GDP_DEV float f16f(uint16_t bits) {
+    _Float16 v;
+    __builtin_memcpy(&v, &bits, 2);
+    return static_cast<float>(v);
+}
+
+VJ_GDP_DEV uint32_t channel(uint32_t nh, uint32_t h, uint32_t i) {
+    if (i < 128u) return h * 128u + i;
+    if (i < 512u) {
+        const uint32_t m = i - 128u;
+        return nh * 128u + ((m >> 7) * nh + h) * 128u + (m & 127u);
+    }
+    const uint32_t m = i - 512u;
+    return nh * 512u + ((m >> 6) * nh + h) * 64u + (m & 63u);
+}
+
+// Conv + SiLU of this thread's channels into y[704]. past(d, c) returns the raw input d tokens back.
+template <class Past>
+VJ_GDP_DEV void conv_token(const GdpKA& a, uint32_t tid, uint32_t h, const float* __restrict__ u, float* y, Past past) {
+    const float4* w = VJ_GLOBAL_PTR(const float4, a.conv_w);
+    // The loads of kConvBurst of the thread's channels are in flight together.
+#pragma unroll
+    for (uint32_t g = 0; g < 3u; g += kConvBurst) {
+        float4 wc[kConvBurst];
+        float now[kConvBurst], h1[kConvBurst], h2[kConvBurst], h3[kConvBurst];
+#pragma unroll
+        for (uint32_t n = 0; n < kConvBurst; ++n) {
+            const uint32_t i = tid + (g + n) * 256u;
+            if (g + n >= 3u || i >= kConv) continue;
+            const uint32_t c = channel(a.nh, h, i);
+            wc[n] = w[c];
+            now[n] = u[c];
+            h1[n] = past(1u, c);
+            h2[n] = past(2u, c);
+            h3[n] = past(3u, c);
+        }
+#pragma unroll
+        for (uint32_t n = 0; n < kConvBurst; ++n) {
+            const uint32_t i = tid + (g + n) * 256u;
+            if (g + n >= 3u || i >= kConv) continue;
+            float acc = wc[n].w * now[n];
+            acc = fmaf(wc[n].z, h1[n], acc);
+            acc = fmaf(wc[n].y, h2[n], acc);
+            acc = fmaf(wc[n].x, h3[n], acc);
+            y[i] = acc * sigm(acc);
+        }
+    }
+}
+
+// decay logit (row 0) and the three beta logits (rows 1..3) of head h -> ab[4]. Q8 rows, fp32 x.
+// Thread t owns columns 8t + 2048g .. +7 of all four rows; a pass issues all its loads together (x once,
+// the four weight rows, four scales), so the whole projection is two memory round trips per 4096 columns.
+// ss[16] is LDS scratch (wave partial sums).
+VJ_GDP_DEV void gate_logits(const GdpKA& a, uint32_t tid, uint32_t h, const float* __restrict__ x, float* ab,
+                            float* ss) {
+    const uint32_t wave = tid >> 6, lane = tid & 63u;
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t i = tid * 8u; i < a.dim; i += 2048u) {
+        const float4 x0 = *reinterpret_cast<const float4*>(x + i);
+        const float4 x1 = *reinterpret_cast<const float4*>(x + i + 4u);
+        uint2 w[4];
+        float d[4];
+#pragma unroll
+        for (uint32_t r = 0; r < 4u; ++r) {
+            const uint32_t row = r == 0u ? h : (r - 1u) * a.nh + h;
+            const uint64_t q = (r == 0u ? a.w_decay : a.w_beta) + uint64_t(row) * a.dim;
+            w[r] = *reinterpret_cast<const uint2*>(q + i);
+            d[r] = f16f(reinterpret_cast<const uint16_t*>(r == 0u ? a.w_decay_d : a.w_beta_d)
+                            [uint64_t(row) * (a.dim >> 5) + (i >> 5)]);
+        }
+#pragma unroll
+        for (uint32_t r = 0; r < 4u; ++r) {
+            float p = static_cast<float>(static_cast<int8_t>(w[r].x)) * x0.x;
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].x >> 8)), x0.y, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].x >> 16)), x0.z, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].x >> 24)), x0.w, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y)), x1.x, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y >> 8)), x1.y, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y >> 16)), x1.z, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y >> 24)), x1.w, p);
+            acc[r] = fmaf(d[r], p, acc[r]);
+        }
+    }
+#pragma unroll
+    for (uint32_t r = 0; r < 4u; ++r) {
+        const float v = wave_sum(acc[r]);
+        if (lane == 0u) ss[r * 4u + wave] = v;
+    }
+    __syncthreads();
+    if (tid < 4u) ab[tid] = (ss[tid * 4u] + ss[tid * 4u + 1u]) + (ss[tid * 4u + 2u] + ss[tid * 4u + 3u]);
+}
+
+// L2 norm of the q and k blocks of y[0..512) in place (q additionally scaled by 1/sqrt(128)).
+// Wave w of pass p covers the 64 elements at 256p + 64w; two waves make one 128-block. ss[8] is scratch.
+VJ_GDP_DEV void l2_norm(uint32_t tid, float* y, float* ss) {
+    const uint32_t wave = tid >> 6;
+#pragma unroll
+    for (uint32_t p = 0; p < 2u; ++p) {
+        const float v = y[p * 256u + tid];
+        const float s = wave_sum(v * v);
+        if ((tid & 63u) == 0u) ss[p * 4u + wave] = s;
+    }
+    __syncthreads();
+#pragma unroll
+    for (uint32_t p = 0; p < 2u; ++p) {
+        const uint32_t i = p * 256u + tid, b = i >> 7;
+        float inv = rsqrtf(ss[2u * b] + ss[2u * b + 1u] + 1e-6f);
+        if (b == 0u) inv *= 0.08838834764831845f;  // 1/sqrt(128)
+        y[i] *= inv;
+    }
+}
+
+VJ_GDP_DEV float gate_z(const GdpKA& a, uint32_t tid, uint32_t h, uint32_t t) {
+    return VJ_GLOBAL_PTR(const float, a.proj)[uint64_t(t) * a.proj_stride + a.nh * kConv + h * 64u + (tid >> 2)];
+}
+
+VJ_GDP_DEV float decay_of(const GdpKA& a, uint32_t h, float logit) {
+    const float z = logit + VJ_GLOBAL_PTR(const float, a.dt_bias)[h];
+    const float sp = z > 20.0f ? z : log1pf(__expf(z));
+    return __expf(VJ_GLOBAL_PTR(const float, a.neg_exp_a)[h] * sp);
+}
+
+// Three Householder updates of this thread's 32 state values followed by S.q. rec: q | k0 k1 k2 | v0 v1 v2.
+// Sum over the threads that share a state row: 4 (N = 8, a quad) or 16 (N = 2, the 4-way split).
+template <uint32_t N>
+VJ_GDP_DEV float row_sum(float v) {
+    v = quad_sum(v);
+    if (N == 2u) {
+        v += __shfl_xor(v, 4, 64);
+        v += __shfl_xor(v, 8, 64);
+    }
+    return v;
+}
+
+template <uint32_t N = 8u>
+VJ_GDP_DEV float recur(float (&s)[4u * N], const float* __restrict__ rec, float g, float b0, float b1, float b2,
+                       uint32_t r, uint32_t c0) {
+#pragma unroll
+    for (uint32_t j = 0; j < 3u; ++j) {
+        const float4* k = reinterpret_cast<const float4*>(rec + 128u + j * 128u + c0);
+        float pred = 0.0f;
+#pragma unroll
+        for (uint32_t c = 0; c < N; ++c) {
+            const float4 kk = k[c];
+            pred = fmaf(s[4u * c], kk.x, pred);
+            pred = fmaf(s[4u * c + 1u], kk.y, pred);
+            pred = fmaf(s[4u * c + 2u], kk.z, pred);
+            pred = fmaf(s[4u * c + 3u], kk.w, pred);
+            VJ_GDP_SCHED_FENCE(pred);
+        }
+        pred = row_sum<N>(pred);
+        const float gj = j == 0u ? g : 1.0f;
+        const float beta = j == 0u ? b0 : (j == 1u ? b1 : b2);
+        const float dv = beta * (rec[512u + j * 64u + r] - gj * pred);
+#pragma unroll
+        for (uint32_t c = 0; c < N; ++c) {
+            const float4 kk = k[c];
+            s[4u * c] = fmaf(dv, kk.x, gj * s[4u * c]);
+            s[4u * c + 1u] = fmaf(dv, kk.y, gj * s[4u * c + 1u]);
+            s[4u * c + 2u] = fmaf(dv, kk.z, gj * s[4u * c + 2u]);
+            s[4u * c + 3u] = fmaf(dv, kk.w, gj * s[4u * c + 3u]);
+            VJ_GDP_SCHED_FENCE(s[4u * c + 3u]);
+        }
+    }
+    const float4* q = reinterpret_cast<const float4*>(rec + c0);
+    float o = 0.0f;
+#pragma unroll
+    for (uint32_t c = 0; c < N; ++c) {
+        const float4 qq = q[c];
+        o = fmaf(s[4u * c], qq.x, o);
+        o = fmaf(s[4u * c + 1u], qq.y, o);
+        o = fmaf(s[4u * c + 2u], qq.z, o);
+        o = fmaf(s[4u * c + 3u], qq.w, o);
+            VJ_GDP_SCHED_FENCE(o);
+    }
+    return row_sum<N>(o);
+}
+
+template <uint32_t N = 8u>
+VJ_GDP_DEV void load_state(const GdpKA& a, uint32_t h, float (&s)[4u * N], uint32_t first) {
+    const float4* src = reinterpret_cast<const float4*>(
+        VJ_GLOBAL_PTR(const float, a.s_ring) + (uint64_t(a.pos & 7u) * a.nh + h) * kState
+        + first);
+#pragma unroll
+    for (uint32_t c = 0; c < N; ++c) {
+        float4 v = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (a.pos != 0u) v = src[c];
+        s[4u * c] = v.x;
+        s[4u * c + 1u] = v.y;
+        s[4u * c + 2u] = v.z;
+        s[4u * c + 3u] = v.w;
+    }
+}
+template <uint32_t N = 8u>
+VJ_GDP_DEV void store_state(const GdpKA& a, uint32_t first, uint32_t h, uint32_t position, const float (&s)[4u * N]) {
+    float4* dst = reinterpret_cast<float4*>(
+        VJ_GLOBAL_PTR(float, a.s_ring) + (uint64_t(position & 7u) * a.nh + h) * kState
+        + first);
+#pragma unroll
+    for (uint32_t c = 0; c < N; ++c) dst[c] = make_float4(s[4u * c], s[4u * c + 1u], s[4u * c + 2u], s[4u * c + 3u]);
+}
+
+// o * silu(z), RMS over the head's 64 rows, times the weight. rn[4] is LDS scratch. Writes out[h*64 + r].
+VJ_GDP_DEV void gate_norm(const GdpKA& a, uint32_t tid, uint32_t h, uint32_t t, float o, float z, float onorm, float* rn) {
+    const uint32_t r = tid >> 2, wave = tid >> 6, p = tid & 3u;
+    const float v = o * (z * sigm(z));
+    const float ss = wave_sum(p == 0u ? v * v : 0.0f);
+    if ((tid & 63u) == 0u) rn[wave] = ss;
+    __syncthreads();
+    const float inv = rsqrtf((rn[0] + rn[1] + rn[2] + rn[3]) * (1.0f / 64.0f) + 1e-5f);
+    if (p == 0u)
+        VJ_GLOBAL_PTR(float, a.out)[uint64_t(t) * a.out_stride + h * 64u + r] =
+            v * inv * onorm;
+}
+
+
+// Single-token decode with each head spread over 4 workgroups (grid nh x 4). Workgroup q owns state rows
+// 16q .. 16q+15: 16 threads share a row and hold 8 state floats each, a quarter of the per-thread recurrence
+// work of the unsplit step. Every workgroup computes the whole q/k convolution (it needs qhat, khat) and only
+// its own v rows. It writes o * silu(z) WITHOUT the per-head RMSNorm, which spans all 64 rows: the consumer
+// applies it (vj_gemv_q8_fused_hnorm, fused into the activation quantization of the output projection).
+VJ_GDP_DEV void step4_wg(const GdpKA& a, const uint32_t h, const uint32_t q) {
+    VJ_GDP_SHARED float y[kConv];
+    VJ_GDP_SHARED float ab[4];
+    VJ_GDP_SHARED float scratch[8];
+    VJ_GDP_SHARED float gs[16];
+    const uint32_t tid = threadIdx.x;
+    const uint32_t ch = a.nh * kConv;
+    float* ring = VJ_GLOBAL_PTR(float, a.conv_ring);
+    float s[8];
+    load_state<2u>(a, h, s, (q * 16u + (tid >> 4)) * 128u + (tid & 15u) * 8u);
+    for (uint32_t t = 0; t < a.m; ++t) {
+        uint32_t tv = tid;  // opaque per token, as in vj_m5n_gdp_step
+        VJ_GDP_SCHED_FENCE(tv);
+        const uint32_t pos = a.pos + t, r = q * 16u + (tv >> 4), c0 = (tv & 15u) * 8u;
+        const float* u = VJ_GLOBAL_PTR(const float, a.proj) + uint64_t(t) * a.proj_stride;
+        const float z = VJ_GLOBAL_PTR(const float, a.proj)[uint64_t(t) * a.proj_stride + a.nh * kConv + h * 64u + r];
+        // This thread's conv channels: the 512 q/k channels and the 3 x 16 v channels of this workgroup's rows.
+        const float4* w = VJ_GLOBAL_PTR(const float4, a.conv_w);
+        // Two channels of loads in flight (three at once exceeds the 64-VGPR budget).
+#pragma unroll
+        for (uint32_t g = 0; g < 3u; g += 2u) {
+            float4 wc[2];
+            float now[2], h1[2], h2[2], h3[2];
+            uint32_t idx[2], chn[2];
+#pragma unroll
+            for (uint32_t n = 0; n < 2u; ++n) {
+                idx[n] = kConv;
+                if (g + n >= 3u) continue;
+                const uint32_t k = tv + (g + n) * 256u, e = k - 512u;
+                idx[n] = k < 512u ? k : (k < 560u ? 512u + (e >> 4) * 64u + q * 16u + (e & 15u) : kConv);
+                if (idx[n] >= kConv) continue;
+                const uint32_t c = chn[n] = channel(a.nh, h, idx[n]);
+                wc[n] = w[c];
+                now[n] = u[c];
+                // Earlier tokens of this call come from proj (another workgroup may own their ring write),
+                // older ones from the ring.
+                auto past = [&](uint32_t d) {
+                    if (t >= d) return VJ_GLOBAL_PTR(const float, a.proj)[uint64_t(t - d) * a.proj_stride + c];
+                    return pos >= d ? ring[uint64_t((pos - d) & 7u) * ch + c] : 0.0f;
+                };
+                h1[n] = past(1u);
+                h2[n] = past(2u);
+                h3[n] = past(3u);
+            }
+#pragma unroll
+            for (uint32_t n = 0; n < 2u; ++n) {
+                if (idx[n] >= kConv) continue;
+                float acc = wc[n].w * now[n];
+                acc = fmaf(wc[n].z, h1[n], acc);
+                acc = fmaf(wc[n].y, h2[n], acc);
+                acc = fmaf(wc[n].x, h3[n], acc);
+                y[idx[n]] = acc * sigm(acc);
+                if (q == 0u || idx[n] >= 512u) ring[uint64_t(pos & 7u) * ch + chn[n]] = now[n];
+            }
+        }
+        gate_logits(a, tv, h, VJ_GLOBAL_PTR(const float, a.x) + uint64_t(t) * a.x_stride, ab, gs);
+        __syncthreads();
+        l2_norm(tv, y, scratch);
+        __syncthreads();
+        const float o = recur<2u>(s, y, decay_of(a, h, ab[0]), sigm(ab[1]), sigm(ab[2]), sigm(ab[3]), r, c0);
+        store_state<2u>(a, r * 128u + c0, h, pos + 1u, s);
+        if (c0 == 0u)
+            VJ_GLOBAL_PTR(float, a.out)[uint64_t(t) * a.out_stride + h * 64u + r] = o * (z * sigm(z));
+        __syncthreads();  // y and ab are overwritten by the next token
+    }
+}
+
+}  // namespace vjm5ngdp

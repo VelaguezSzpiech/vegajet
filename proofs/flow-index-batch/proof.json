@@ -1,0 +1,7 @@
+{
+ "claim":"One submission and four-wide host transform per active index query, isolated raw step sensitivity",
+ "baseline_us":31203.77,"forecast_us":30739.77,
+ "inputs":[{"name":"overhead_us","value":642.7,"label":"MEASURED","source":"UPDATE 27b"},{"name":"scalar_query_us","value":86.31,"label":"MEASURED","source":"flow/work/bench.cpp min of four means, -O2"},{"name":"saving_per_layer_us","value":11.6,"label":"DERIVED","source":"8*(86.31/2+5*2.47+2*1.27)/40 rounded down, qwen4-race UPDATE 32"}],
+ "iron_rule":[["ram-prove","--model","ds41_iq1m_tp3","--proposal","p.json"]],
+ "refuted_if":"less than 464 us saved per token above position 1024 or any output difference"
+}

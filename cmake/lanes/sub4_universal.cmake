@@ -30,7 +30,7 @@ set_tests_properties(test_sub4_dot8 PROPERTIES TIMEOUT 120)
 # Five-family end-to-end: GGUF bytes -> open_executor -> formats -> TP/DP/N=1 placement -> spec policy.
 add_executable(test_universal_e2e ${PROJECT_SOURCE_DIR}/tests/test_universal_e2e.cpp)
 target_include_directories(test_universal_e2e PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(test_universal_e2e PRIVATE vegajet_models vegajet_core Threads::Threads)
+target_link_libraries(test_universal_e2e PRIVATE vegajet_models vegajet_core vegajet_models Threads::Threads)
 target_compile_options(test_universal_e2e PRIVATE ${VJ_WARN} -UNDEBUG)
 target_compile_definitions(test_universal_e2e PRIVATE VEGAJET_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME test_universal_e2e COMMAND test_universal_e2e)
@@ -71,9 +71,7 @@ set_tests_properties(test_spec_discovery PROPERTIES TIMEOUT 120)
 # 10-16 SGPRs into VGPR lanes and vj_hsaco_gate now refuses that. This target keeps the file name vm_engine.cpp
 # opens (vj_universal_vm_nolicm.hsaco); both objects must pass vj_hsaco_gate (tiled: VGPR <= 64, 0 B spill, 0 SGPR
 # spills) and vj_isa_scan (lds_dword == 0).
-if(NOT VEGAJET_CPU_ONLY)
-    vj_add_hsaco(vj_universal_vm_nolicm ops/kernels/vj_universal_vm.hip -mllvm -disable-machine-licm)
-endif()
+# vj_universal_vm_nolicm is registered in cmake/hsaco_manifest.cmake (lane sub4_universal, GPU builds only).
 
 # CPU oracle for the VM model-family math (ops/kernels/vj_vm_math.hpp, shared with the gfx906 kernel).
 add_executable(test_vm_ops ${PROJECT_SOURCE_DIR}/tests/test_vm_ops.cpp)
@@ -118,7 +116,9 @@ add_test(NAME test_spec_runtime COMMAND test_spec_runtime)
 set_tests_properties(test_spec_runtime PROPERTIES TIMEOUT 120)
 
 # Universal VM engine behind open_executor (KFD backend in GPU builds, guarded by VJ_ALLOW_GPU=1; mock in ctest).
-target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_engine.cpp ${PROJECT_SOURCE_DIR}/core/vm_weight_upload.cpp)
+# VJ_HY4_FAST_BATCH=1: the Opus AC M = 2..8 Hy4 verify batch (host descriptors + dispatch emission).
+target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/vm_engine.cpp ${PROJECT_SOURCE_DIR}/core/vm_weight_upload.cpp
+               ${PROJECT_SOURCE_DIR}/core/hy4_fast_batch.cpp)
 
 # hy_v4_flash: Engram host hash + gated-softmax kpool / Engram VM math vs a literal port of hy-v4-flash.cpp.
 target_sources(vegajet_core PRIVATE ${PROJECT_SOURCE_DIR}/core/engram_hash.cpp)

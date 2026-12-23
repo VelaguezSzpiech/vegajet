@@ -1,0 +1,82 @@
+{
+  "schema_version": "2.0",
+  "kind": "phrase_mtp",
+  "id": "phrase_mtp_prose64_M4",
+  "title": "Variable-length phrase MTP on prose64: E[accept] 2.4 -> 3.0 at verify budget M=4",
+  "description": "Phrase histogram [2:3,3:4,4:3] gives E[accept]=3.0; incremental FITQ routed + BAR0 verify cost is priced exactly at M 3->4.",
+  "workload": "prose64",
+  "scope": "step",
+  "target_tok_s": 85.0,
+  "expected_step_ms_delta": 1.2367162509536835,
+  "expected_accepted": 3.0,
+  "expected_dispatch_delta": 0,
+  "claims": {
+    "min_speedup": 1.1,
+    "max_dispatch_delta": 0
+  },
+  "flags": [
+    {
+      "name": "VEGAJET_DS41_PHRASE_MTP",
+      "value": "1"
+    }
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_verify_wob_ar_v6_m3",
+      "abi": {
+        "kernarg_bytes": 488,
+        "hidden_block_count_x_offset": 232
+      },
+      "dispatches": 40,
+      "grid": 1024,
+      "active_wgs": 1024,
+      "block_size": 256,
+      "vgpr": 38,
+      "sgpr": 45,
+      "lds_bytes": 6000,
+      "dynamic_lds_bytes": 0,
+      "text_bytes": 7000,
+      "vgpr_spill_count": 0,
+      "sgpr_spill_count": 0,
+      "private_segment_fixed_size": 0,
+      "uses_dynamic_stack": false,
+      "hbm_bytes": 1000000000,
+      "ops_dp4a": 2000000000,
+      "flops_fp16": 0,
+      "flops_fp32": 0,
+      "bar0_bytes": 0,
+      "bar0_syncs": 0,
+      "delta_ms": 0.0,
+      "notes": "M3 verify kernel retained; wider phrase budget M4 reuses grouped verify path."
+    }
+  ],
+  "phrase_mtp": {
+    "phrase_histogram": [
+      {
+        "phrase_len": 2,
+        "steps": 3
+      },
+      {
+        "phrase_len": 3,
+        "steps": 4
+      },
+      {
+        "phrase_len": 4,
+        "steps": 3
+      }
+    ],
+    "verify_budget_M": 4,
+    "baseline_M": 3,
+    "verify_cost_delta_ms": 1.2367162509536835,
+    "draft_ms_delta": 0.0,
+    "aql_packets_delta": 0,
+    "target_buckets": [
+      "vj_ds41_verify_wob_ar_v6_m3",
+      "vj_verify_macro_attn",
+      "vj_verify_macro_chain_ultra",
+      "vj_verify_dense_v5_m3_w4a8",
+      "vj_verify_pmc_hc6",
+      "vj_woa_w4_verify_v3"
+    ]
+  }
+}

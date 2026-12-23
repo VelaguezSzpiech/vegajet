@@ -1,0 +1,47 @@
+{
+  "claim": "Hide host vector residuals of completed prefill rows under the next attention or FFN stripe, per full-tile input",
+  "baseline_us": 27463.77399588272,
+  "forecast_us": 26863.77399588272,
+  "inputs": [
+    {
+      "name": "vector post us per 80 sites",
+      "value": 827,
+      "label": "MEASURED",
+      "source": "astra/work/after48.log"
+    },
+    {
+      "name": "unhidden rows of 128",
+      "value": 24,
+      "label": "DERIVED",
+      "source": "8 attention + 16 FFN, see PROOF.md"
+    },
+    {
+      "name": "attention us",
+      "value": 5846.4,
+      "label": "MEASURED",
+      "source": "main/work/t43/pre2000.log"
+    },
+    {
+      "name": "ffn us",
+      "value": 6016.5,
+      "label": "MEASURED",
+      "source": "main/work/t43/pre2000.log"
+    },
+    {
+      "name": "overhead us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Wrong state, premature consumption, or whole-tile saving below 480 us/input with vector post"
+}

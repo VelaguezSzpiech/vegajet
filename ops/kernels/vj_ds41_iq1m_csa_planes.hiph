@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "vj_ds41_lane_dpp.hiph"
+#include "vj_ds41_iq1m_e2m1.hpp"
+// IQ FP32 port of vj_ds41_sol_csa.hip. a.os is independent per rank;
+// 24 counters at status+2304 are zeroed by the existing header upload.
+// Publication never spins: only the last workgroup consumes the planes.
+template<unsigned N>
+__device__ __forceinline__ void iq_csa_split(vjds41spec::MlaLatentArgs a,IqCsaScratch& scratch) {
+    using F2 = float __attribute__((ext_vector_type(2)));
+    using G2 = F2 __attribute__((address_space(1)));
+    using F4 = float __attribute__((ext_vector_type(4)));
+    using G4 = const F4 __attribute__((address_space(1)));
+    using G = float __attribute__((address_space(1)));
+    constexpr unsigned pitch=520;
+    const unsigned tid=threadIdx.x, lane=tid%64, wave=__builtin_amdgcn_readfirstlane(tid/64);
+    const unsigned head=blockIdx.x/N, plane=blockIdx.x%N;
+    unsigned cv=0;
+    if (!csa_validate_args(a,&cv) || a.flags!=1 || a.heads>24 || head>=a.heads ||
+        a.pos>=1048576 || cv>1048576 || (a.os&15)) {
+        if (a.status && !tid && !blockIdx.x) *reinterpret_cast<csa_gu32*>(a.status)=1;
+        return;
+    }
+    auto& p=scratch.split;
+    auto& lut=p.lut;
+    const auto q=reinterpret_cast<G4*>(a.qh)+head*128+lane*2;
+    const F4 x=q[0], y=q[1];
+    const float qr[8]={x.x,x.y,x.z,x.w,y.x,y.y,y.z,y.w};
+    lut[tid]=csa_e4m3_scaled8(tid);
+    const unsigned lo=a.pos<127 ? 127-a.pos : 0, end=128+min(cv,a.n_sel);
+    float m=-1e30f, l=0.f;
+    float sums[8]{};
+    // The final transpose is dead during scoring. Publish this plane's
+    // ordered selection with the LUT, including holes as unsigned IDs.
+    p.values[1][tid]=vj_csa::f2u(vj_csa::e8m0_dec(uint8_t(tid))*256.f);
+    p.values[0][tid]=128+N*tid+plane<end ?
+        reinterpret_cast<csa_gci32*>(a.sel)[N*tid+plane] : cv;
+    __syncthreads();
+    const auto consume=[&](const float* kv) {
+        float dot=0.f;
+        #pragma unroll
+        for (int j=0;j<8;++j) dot+=qr[j]*kv[j];
+        dot=vjlane::half_sum(dot);
+        const float s=(dot+__shfl_xor(dot,32,64))*a.softmax_scale;
+        if (s>m) {
+            const float al=csa_exp_le0(m-s);
+            m=s; l=fmaf(l,al,1.f);
+            #pragma unroll
+            for (int j=0;j<8;++j) sums[j]=fmaf(sums[j],al,kv[j]);
+        } else {
+            const float w=csa_exp_le0(s-m);
+            l+=w;
+            #pragma unroll
+            for (int j=0;j<8;++j) sums[j]=fmaf(w,kv[j],sums[j]);
+        }
+    };
+    unsigned t=lo+((plane-lo)&(N-1))+N*wave;
+    struct Window { uint64_t payload; unsigned scale; };
+    const auto window=[&](unsigned i) {
+        const unsigned slot=(a.pos+1+i)&127;
+        auto row=reinterpret_cast<csa_gcu8*>(a.win)+slot*a.win_stride;
+        return Window{reinterpret_cast<csa_gcu64*>(row)[lane],row[512+lane/4]};
+    };
+    const auto update_window=[&](Window v) {
+        const float bs=vj_csa::u2f(p.values[1][v.scale]);
+        float kv[8];
+        #pragma unroll
+        for (int j=0;j<8;j++) kv[j]=lut[uint8_t(v.payload>>(8*j))]*bs;
+        consume(kv);
+    };
+    #pragma nounroll
+    for (;t<128;t+=4*N) {
+        const auto a0=window(t);
+        t+=4*N;
+        const auto a1=t<128 ? window(t) : Window{};
+        __builtin_amdgcn_sched_barrier(0);
+        update_window(a0);
+        if (t>=128) break; // retain the first compressed index on odd tails
+        update_window(a1);
+    }
+    struct Packed { unsigned w, scale; };
+    const auto load=[&](unsigned idx) {
+        if (idx>=cv) return Packed{};
+        auto row=reinterpret_cast<csa_gcu8*>(a.cmp)+size_t(idx)*a.cmp_stride;
+        return Packed{reinterpret_cast<csa_gcu32*>(row)[lane],row[256+lane/2]};
+    };
+    const auto update=[&](Packed v) {
+        const float bs=lut[v.scale]*256.f;
+        float kv[8];
+        iq_e2::decode(v.w,bs,kv);
+        consume(kv);
+    };
+    #pragma nounroll
+    for (;t<end;t+=16*N) {
+        // At most 128 picks per plane. The four reads per wave use
+        // staged indices no higher than 127+12, padded with cv.
+        const auto j=(t-128)/N;
+        unsigned pick[4];
+        Packed v[4];
+        #pragma unroll
+        for (unsigned k=0;k<4;k++) {
+            pick[k]=__builtin_amdgcn_readfirstlane(p.values[0][j+4*k]);
+            v[k]=load(pick[k]);
+        }
+        __builtin_amdgcn_sched_barrier(0);
+        #pragma unroll
+        for (unsigned k=0;k<4;k++) if (pick[k]<cv) update(v[k]);
+    }
+    auto planes=reinterpret_cast<G*>(a.os)+head*N*pitch;
+    auto dst=planes+plane*pitch;
+    if (!lane) { p.scores[wave]=m; p.alpha[wave]=l; }
+    __syncthreads();
+    if (!tid) {
+        float mx=-1e30f, den=0.f;
+        for (int i=0;i<4;++i) mx=fmaxf(mx,p.scores[i]);
+        for (int i=0;i<4;++i) {
+            const float scale=csa_exp_le0(p.scores[i]-mx);
+            den=fmaf(scale,p.alpha[i],den);
+            p.alpha[i]=scale;
+        }
+        p.scores[0]=mx; p.den=den;
+    }
+    __syncthreads();
+    // Transpose even and odd columns through the same scratch. Delay
+    // both stores until after reuse to avoid draining VM at the barriers.
+    F2 acc{};
+    #pragma unroll
+    for (unsigned half=0;half<2;++half) {
+        #pragma unroll
+        for (unsigned j=0;j<4;++j) p.values[wave][64*j+lane]=vj_csa::f2u(sums[2*j+half]);
+        __syncthreads();
+        float v=0.f;
+        #pragma unroll
+        for (int i=0;i<4;++i) v=fmaf(p.alpha[i],vj_csa::u2f(p.values[i][tid]),v);
+        acc[half]=v;
+        if (!half) __syncthreads();
+    }
+    // Rotate the low eight thread bits by two for the transposed store.
+    const unsigned pair=((tid<<2)|wave)&255;
+    __builtin_nontemporal_store(acc,reinterpret_cast<G2*>(dst)+pair);
+    if (!tid) { dst[512]=p.scores[0]; dst[513]=p.den; }
+    __threadfence();
+    __syncthreads();
+    auto count=reinterpret_cast<csa_gu32*>(a.status+2304)+head;
+    if (!tid) p.last=__hip_atomic_fetch_add(count,1u,__ATOMIC_ACQ_REL,__HIP_MEMORY_SCOPE_AGENT)==N-1;
+    __syncthreads();
+    if (!p.last) return;
+    __threadfence();
+    // a.os and all pitches are 16-byte aligned. Two waves read the
+    // published vectors, all waves participate in alpha publication.
+    F4 part[4];
+    if (tid<128) {
+        #pragma unroll
+        for (int j=0;j<4;++j)
+            part[j]=__builtin_nontemporal_load(reinterpret_cast<G4*>(planes+j*pitch)+tid);
+    }
+    // No decodes remain after the plane retirement barrier.
+    auto& alpha=p.lut;
+    if (!tid) {
+        const float sink=reinterpret_cast<csa_gcf32*>(a.sink)[head];
+        float mx=-1e30f;
+        for (unsigned j=0;j<N;++j) mx=fmaxf(mx,planes[j*pitch+512]);
+        mx=fmaxf(mx,sink);
+        float sum=0;
+        for (unsigned j=0;j<N;++j) {
+            const auto v=planes+j*pitch;
+            const float al=csa_exp_le0(v[512]-mx);
+            alpha[j]=al;
+            sum+=v[513]*al;
+        }
+        p.den=sum+csa_exp_le0(sink-mx);
+    }
+    __syncthreads();
+    if (tid<128) {
+        F4 result{};
+        #pragma unroll
+        for (unsigned b=0;b<N;b+=4) {
+            if (b) {
+                #pragma unroll
+                for (unsigned j=0;j<4;++j)
+                    part[j]=__builtin_nontemporal_load(reinterpret_cast<G4*>(planes+(b+j)*pitch)+tid);
+            }
+            #pragma unroll
+            for (unsigned d=0;d<4;++d) {
+                const float u=fmaf(part[1][d],alpha[b+1],part[0][d]*alpha[b]);
+                const float v=fmaf(part[3][d],alpha[b+3],part[2][d]*alpha[b+2]);
+                result[d]=b ? result[d]+(u+v) : u+v;
+            }
+        }
+        auto out=reinterpret_cast<G2*>(a.oq)+head*256+2*tid;
+        out[0]=F2{result.x/p.den,result.y/p.den};
+        out[1]=F2{result.z/p.den,result.w/p.den};
+    }
+}
+
+__device__ __forceinline__ void iq_csa_planes(vjds41spec::MlaLatentArgs a,IqCsaScratch& scratch) {
+    if (a.os&1) {
+        --a.os;
+        iq_csa_split<8>(a,scratch);
+    } else iq_csa_split<4>(a,scratch);
+}

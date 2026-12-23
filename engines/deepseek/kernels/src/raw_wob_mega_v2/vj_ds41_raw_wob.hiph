@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#define VJ_DS41_ATTN_CHAIN_ONLY
+#include "vj_ds41_trunk_gemv_b.hip"
+#undef VJ_DS41_ATTN_CHAIN_ONLY
+
+namespace vjraw {
+using namespace vjds41trunk_b;
+#if defined(VJ_DS41_TRUNK_GEMV_B_CPU_EMU)
+#define RAW_DEV inline
+#else
+#define RAW_DEV __device__ __forceinline__
+#endif
+
+RAW_DEV uint16_t pack4(float x, float y, float z, float w, float inv) {
+    const auto nib = [=](float f) {
+        const int c = tb_rne(f * inv);
+        return unsigned(c > 7 ? 7 : c < -8 ? -8 : c) & 15u;
+    };
+    return nib(x) | nib(y) << 4 | nib(z) << 8 | nib(w) << 12;
+}
+
+RAW_DEV void pack8(uint4 v, float inv, unsigned& lo, unsigned& hi, int& s) {
+    const unsigned p[4] = {v.x, v.y, v.z, v.w};
+    const auto quant = [=](float f) {
+        const int c = tb_rne(f * inv);
+        return c > 127 ? 127 : c < -127 ? -127 : c;
+    };
+    lo = hi = 0;
+    s = 0;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int a = quant(tb_u2f(p[i] << 16)), b = quant(tb_u2f(p[i] & 0xffff0000u));
+        lo |= (unsigned(a) & 255) << (8*i);
+        hi |= (unsigned(b) & 255) << (8*i);
+        s += a + b;
+    }
+}
+
+#if !defined(VJ_DS41_TRUNK_GEMV_B_CPU_EMU)
+
+// Four contiguous FP32s per lane. Eight lanes quantize a whole block, with
+// no byte-pair shuffle or read/modify/write to the packed LDS destination.
+template<bool Strip = false, unsigned Threads = 256>
+RAW_DEV void stage4(uint64_t x, uint32_t nb, uint4* q, float* scale) {
+    static_assert(!Strip || Threads == 256);
+    const auto src = tb_make_srd(x);
+    const unsigned tid = threadIdx.x;
+    const auto stage = [&](unsigned j, uint4 raw) {
+        const float4 v = __builtin_bit_cast(float4, raw);
+        float m = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+        m = fmaxf(m, tb_swz32<0x101F>(m));
+        m = fmaxf(m, tb_swz32<0x081F>(m));
+        m = fmaxf(m, tb_swz32<0x041F>(m));
+        const float inv = m > 0.f ? 7.f / m : 0.f;
+        reinterpret_cast<uint16_t*>(q)[j] = pack4(v.x, v.y, v.z, v.w, inv);
+        if (!(j & 7)) scale[j >> 3] = m * (1.f / 7.f);
+    };
+    // The standalone strip binder guarantees at least 2048 columns.
+    if constexpr (Strip) {
+        const auto v0 = tb_ld128_cached(src, tid * 16);
+        const auto v1 = tb_ld128_cached(src, tid * 16 + 4096);
+        using Reg = uint32_t __attribute__((ext_vector_type(4)));
+        asm volatile("" :: "v"(__builtin_bit_cast(Reg, v0)), "v"(__builtin_bit_cast(Reg, v1)));
+        stage(tid, v0);
+        stage(tid + 256, v1);
+    }
+    #pragma nounroll
+    for (unsigned j = tid + (Strip ? 512 : 0); j < nb * 8; j += Threads)
+        stage(j, tb_ld128_cached(src, j * 16));
+    __syncthreads();
+}
+
+#endif
+
+// Keep the full 32-lane butterfly. Interleave two output rows across
+// stripes, sharing each LDS read and keeping the two FMA chains separate.
+RAW_DEV void wob_pair(const TrunkGemvBArgs& a, unsigned row, unsigned lane, const uint4* q, const float* scale,
+                      float& y0, float& y1) {
+    const auto w = tb_make_srd(a.w), s = tb_make_srd(a.ws);
+    const unsigned nb = a.cols >> 5;
+    const unsigned b = row * nb + lane;
+    const auto fetch = [&](unsigned k) { return tb_fetch<kW4A4>(w, s, k*16, k*2, 0); };
+    const auto a0 = fetch(b), a1 = fetch(b+32), b0 = fetch(b+nb), b1 = fetch(b+nb+32);
+#if !defined(VJ_DS41_TRUNK_GEMV_B_CPU_EMU)
+    using Reg = uint32_t __attribute__((ext_vector_type(4)));
+    asm volatile("" :: "v"(__builtin_bit_cast(Reg, a0.lo)), "v"(__builtin_bit_cast(Reg, a1.lo)),
+                       "v"(__builtin_bit_cast(Reg, b0.lo)), "v"(__builtin_bit_cast(Reg, b1.lo)),
+                       "v"(a0.scale), "v"(a1.scale), "v"(b0.scale), "v"(b1.scale));
+#endif
+    const auto acc = [&](TrunkBlock v, unsigned j, float r) {
+        return tb_accumulate<kW4A4>(v, q, nullptr, scale, nullptr, j, r);
+    };
+    float r0 = acc(a1, lane+32, acc(a0, lane, 0.f));
+    float r1 = acc(b1, lane+32, acc(b0, lane, 0.f));
+    if (lane+64 < nb) {
+        const auto v0 = fetch(b+64), v1 = fetch(b+nb+64);
+        r0 = acc(v0, lane+64, r0);
+        r1 = acc(v1, lane+64, r1);
+    }
+    if (lane+96 < nb) {
+        const auto v0 = fetch(b+96), v1 = fetch(b+nb+96);
+        r0 = acc(v0, lane+96, r0);
+        r1 = acc(v1, lane+96, r1);
+    }
+    y0 = r0;
+    y1 = r1;
+}
+// Tile producer: a single row live across the loop, with at least two
+// stripes of independent loads. Keep exactly wob_pair's ordered lane FMAs.
+RAW_DEV float tile_lane(TrunkSrd w, TrunkSrd s, unsigned row, unsigned lane, const uint4* q, const float* scale,
+                        unsigned nb) {
+#ifdef VJ_HC_FN_BF16
+    const unsigned b = hc_offset24(row, nb) + lane;
+#elif defined(VJ_WOB_T59) && !defined(VJ_DS41_TRUNK_GEMV_B_CPU_EMU)
+    const unsigned b = wob_offset24(row, nb) + lane;
+#else
+    const unsigned b = row * nb + lane;
+#endif
+    const auto fetch = [&](unsigned j) { return tb_fetch<kW4A4>(w, s, b * 16, b * 2, j); };
+    const auto acc = [&](TrunkBlock v, unsigned j, float sum) {
+        return tb_accumulate<kW4A4>(v, q, nullptr, scale, nullptr, lane + j, sum);
+    };
+    if (nb == 96) {
+        // A complete three-stripe slice in one independent load batch.
+        const unsigned k = row * 96 + lane;
+        const auto v0 = tb_fetch<kW4A4>(w, s, k * 16, k * 2, 0);
+        const auto v1 = tb_fetch<kW4A4>(w, s, k * 16, k * 2, 32);
+        const auto v2 = tb_fetch<kW4A4>(w, s, k * 16, k * 2, 64);
+#if !defined(VJ_DS41_TRUNK_GEMV_B_CPU_EMU)
+        __builtin_amdgcn_sched_barrier(0);
+#endif
+        return acc(v2, 64, acc(v1, 32, acc(v0, 0, 0.f)));
+    }
+    const auto v0 = fetch(0), v1 = fetch(32);
+    float y = acc(v1, 32, acc(v0, 0, 0.f));
+    if (lane + 64 < nb) y = acc(fetch(64), 64, y);
+    if (lane + 96 < nb) y = acc(fetch(96), 96, y);
+    return y;
+}
+#undef RAW_DEV
+} // namespace vjraw

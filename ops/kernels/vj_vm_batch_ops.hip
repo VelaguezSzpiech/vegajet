@@ -865,6 +865,9 @@ void vj_vm_batch_ple_conv_kernel(const float* __restrict__ xn_all,
 
 // 13. Batched M-token Embedded MTP input fusion:
 //     cat[m][s] = [rms_norm(emb[m], enorm) ; rms_norm(hid[m][s], hnorm[s])] -> Q8_1 / Sub4.
+//     hpre != null: hid is the PRE-norm FP32 residual r and the hidden the nextn block expects is the trunk's
+//     post-head-norm h = rms_norm(r, hpre) (llama.cpp h_nextn = build_norm(inpL, output_norm)); the kernel applies
+//     both norms exactly: h = r * hpre * a, a = rsqrt(mean(r^2) + eps); hnorm(h) = h * hn * rsqrt(mean(h^2) + eps).
 // Grid: x = M * hc, block = 256.
 extern "C" __global__ __launch_bounds__(kThreads, 4)
 void vj_vm_mtp_fuse_kernel(const float* __restrict__ emb_all,
@@ -877,7 +880,8 @@ void vj_vm_mtp_fuse_kernel(const float* __restrict__ emb_all,
                            uint32_t hc,
                            uint32_t E,
                            uint32_t sub4,
-                           float eps) {
+                           float eps,
+                           const float* __restrict__ hpre) {
     const uint32_t idx = blockIdx.x;
     const uint32_t tid = threadIdx.x;
     if (hc == 0u || E == 0u) return;
@@ -887,22 +891,30 @@ void vj_vm_mtp_fuse_kernel(const float* __restrict__ emb_all,
     const float* emb = emb_all + static_cast<uint64_t>(m) * E;
     const float* hs = hid_all + (static_cast<uint64_t>(m) * hc + s) * E;
     const float* hn = hnorm + static_cast<uint64_t>(s) * E;
-    float se = 0.0f, sh = 0.0f;
+    const bool pre = hpre != nullptr;
+    float se = 0.0f, sh = 0.0f, sr = 0.0f;
     for (uint32_t i = tid; i < E; i += kThreads) {
-        const float ev = emb[i], hv = hs[i];
+        const float ev = emb[i], rv = hs[i];
+        const float hv = pre ? rv * hpre[i] : rv;
         se = fmaf(ev, ev, se);
         sh = fmaf(hv, hv, sh);
+        sr = fmaf(rv, rv, sr);
     }
-    __shared__ float sp_e[4], sp_h[4];
+    __shared__ float sp_e[4], sp_h[4], sp_r[4];
     se = wave64_sum(se);
     sh = wave64_sum(sh);
+    sr = wave64_sum(sr);
     if ((tid & 63u) == 0u) {
         sp_e[tid >> 6] = se;
         sp_h[tid >> 6] = sh;
+        sp_r[tid >> 6] = sr;
     }
     __syncthreads();
-    const float ie = rsqrtf((sp_e[0] + sp_e[1] + sp_e[2] + sp_e[3]) / static_cast<float>(E) + eps);
-    const float ih = rsqrtf((sp_h[0] + sp_h[1] + sp_h[2] + sp_h[3]) / static_cast<float>(E) + eps);
+    const float fE = static_cast<float>(E);
+    const float ie = rsqrtf((sp_e[0] + sp_e[1] + sp_e[2] + sp_e[3]) / fE + eps);
+    // pre: a = 1 / rms(r) (the trunk head norm), h = (r * hpre) * a, so mean(h^2) = a^2 * mean((r * hpre)^2).
+    const float a = pre ? rsqrtf((sp_r[0] + sp_r[1] + sp_r[2] + sp_r[3]) / fE + eps) : 1.0f;
+    const float ih = a * rsqrtf(a * a * (sp_h[0] + sp_h[1] + sp_h[2] + sp_h[3]) / fE + eps);
     const uint32_t nb_e = (E + 31u) >> 5;
     const uint32_t nb_tot = 2u * nb_e;
     const uint32_t sub = tid & 31u, hw = tid >> 5;
@@ -916,7 +928,7 @@ void vj_vm_mtp_fuse_kernel(const float* __restrict__ emb_all,
     }
     for (uint32_t b = hw; b < nb_e; b += 8u) {
         const uint32_t c = b * 32u + sub;
-        const float v = (c < E) ? (hs[c] * ih * hn[c]) : 0.0f;
+        const float v = (c < E) ? ((pre ? hs[c] * hpre[c] : hs[c]) * ih * hn[c]) : 0.0f;
         quant_block_b(sub4 != 0u, nb_e + b, E + c, 2u * E, v, q, sc, sub);
     }
 }

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Included within vjburst. Compact the active rows before entering the K loop.
+// Alternate two four-owner banks; publication also retires the preceding bank.
+VJ_V_DEV uint4 expand(uint4 w, bool shared) {
+    if (shared) return w;
+    // Pack the eight Q3 stripe words as four XOR-biased nibble pairs.
+    // Their order is 0,2,1,3,4,6,5,7; transpose the activation once at fill.
+    using vjpmc::biased_stripes;
+    return {biased_stripes(w.x, w.z << 2), biased_stripes(w.x >> 2, w.z << 1), biased_stripes(w.y, w.z),
+            biased_stripes(w.y >> 2, w.z >> 1)};
+}
+VJ_V_DEV void panel(const GuArgs& a, unsigned e, unsigned map, unsigned n, unsigned ob, bool shared, Tile& x) {
+    const unsigned bytes = shared ? 16 : 12;
+    const auto& g = a.gu;
+    const auto src = make_srd(a.scratch + offsetof(Scratch, x) + (shared ? sizeof(Scratch::x[0]) : 0));
+    const auto gate = make_srd(shared ? g.sh_gate_img : g.gate_img + e * g.expert_stride);
+    const auto up = make_srd(shared ? g.sh_up_img : g.up_img + e * g.expert_stride);
+#pragma nounroll
+    for (unsigned r = 0; r < 32; r += 8) {
+        float ga[4]{}, ua[4]{};
+#pragma nounroll
+        for (unsigned k = 0; k < blocks; k += 32) {
+            // Five K slices per r: flip the starting bank on each row group.
+            const unsigned bank = ((k / 32 + r / 8) & 1u) * 4;
+            uint4 gw, uw;
+            unsigned gm, um;
+            {
+                const unsigned t = tid_now(), j = t / 32, l = t % 32;
+                uint4 lo{}, hi{}, ss{};
+                if (j < n) {
+                    const unsigned m = (map >> (4 * j)) & 15u;
+                    const unsigned i = tile_mul(m * blocks + k + l, sizeof(v3::Q8Block));
+                    lo = ld_b128<0>(src, i);
+                    hi = ld_b128<0>(src, i + 16);
+                    ss = ld_b128<0>(src, i + 32);
+                }
+                {
+                    const unsigned t = tid_now(), b = k + t % 32;
+                    const unsigned off = tile_mul(ob * 32 + r + t / 32, (bytes + 2) * blocks);
+                    const unsigned meta = off + blocks * bytes + 2 * (b & ~1u);
+                    const unsigned code = off + tile_mul(b, bytes);
+                    gw = ld_b128<3>(gate, code);
+                    uw = ld_b128<3>(up, code);
+                    gm = ld_b32<3>(gate, meta);
+                    um = ld_b32<3>(up, meta);
+                    __builtin_amdgcn_sched_barrier(0);
+                    // Publish while the independent gate/up burst is in flight.
+                    if (j < n) {
+                        x.lo[bank + j][l] = shared ? lo : uint4{lo.x, lo.z, lo.y, lo.w};
+                        x.hi[bank + j][l] = shared ? hi : uint4{hi.x, hi.z, hi.y, hi.w};
+                        x.ss[bank + j][l] = {ss.x, ss.y};
+                    }
+                    // Shared uses an integral zero point of 8. The correction
+                    // is exactly representable in FP32 for every Q8 block.
+                    if (shared) {
+                        gm = 0x48000000u | ((gm >> (16 * (b & 1))) & 65535);
+                        um = 0x48000000u | ((um >> (16 * (b & 1))) & 65535);
+                    }
+                    gw = expand(gw, shared);
+                    uw = expand(uw, shared);
+                }
+                __syncthreads();
+                const unsigned lane = tid_now() % 32;
+#pragma unroll
+                for (unsigned m = 0; m < 4; ++m)
+                    if (m < n) {
+                        asm volatile(""
+                                     : "+v"(gw.x), "+v"(gw.y), "+v"(gw.z), "+v"(gw.w), "+v"(gm), "+v"(uw.x), "+v"(uw.y),
+                                       "+v"(uw.z), "+v"(uw.w), "+v"(um));
+                        const auto l = x.lo[bank + m][lane];
+                        int dg = dot_q4_bias_lo(gw, l), du = dot_q4_bias_lo(uw, l);
+                        asm volatile("" : "+v"(dg), "+v"(du)::"memory");
+                        const auto h = x.hi[bank + m][lane];
+                        dg = dot_q4_bias_hi(gw, h, dg);
+                        du = dot_q4_bias_hi(uw, h, du);
+                        const auto ss = x.ss[bank + m][lane];
+                        const auto add = [&](int d, unsigned meta, float acc) {
+                            const float v = fmaf(-h2f(meta >> 16), float(int(ss.y)), float(d));
+                            return fmaf(h2f(meta) * __uint_as_float(ss.x), v, acc);
+                        };
+                        ga[m] = add(dg, gm, ga[m]);
+                        ua[m] = add(du, um, ua[m]);
+                        __builtin_amdgcn_sched_barrier(0);
+                    }
+            }
+        }
+#pragma unroll
+        for (unsigned j = 0; j < 4; ++j)
+            if (j < n) {
+                const unsigned m = (map >> (4 * j)) & 15u;
+                const float gv = sum32(ga[j]);
+                const float uv = sum32(ua[j]);
+                unsigned t = tid_now();
+                if (!(t % 32)) {
+                    x.y[0][m][r + t / 32] = gv;
+                    x.y[1][m][r + t / 32] = uv;
+                }
+            }
+    }
+}
+
+// Twenty slices per panel: bank 1 ends each panel, bank 0 starts the next.
+VJ_V_DEV void project(const GuArgs& a, unsigned e, unsigned own, unsigned ob, bool shared, Tile& x) {
+#pragma nounroll
+    while (own) {
+        unsigned map = 0, n = 0;
+#pragma nounroll
+        for (; n < 4 && own; ++n, own &= own - 1)
+            map |= unsigned(__builtin_ctz(own)) << (4 * n);
+        panel(a, e, map, n, ob, shared, x);
+    }
+}
+
+// Singletons fit their entire activation in LDS. No global
+// activation reloads or WG syncs between the four groups of eight rows.
+VJ_V_DEV void sparse(const GuArgs& a, unsigned e, unsigned own, unsigned ob, Tile& x) {
+    const auto& g = a.gu;
+    const unsigned m = __builtin_ctz(own), l = tid_now();
+    if (l < blocks) {
+        const auto src = make_srd(a.scratch + offsetof(Scratch, x) + m * blocks * sizeof(v3::Q8Block));
+        const unsigned addr = tile_mul(l, sizeof(v3::Q8Block));
+        const auto lo = ld_b128<0>(src, addr), hi = ld_b128<0>(src, addr + 16);
+        const auto ss = ld_b128<0>(src, addr + 32);
+        __builtin_amdgcn_sched_barrier(0);
+        x.lo[l / 32][l % 32] = lo;
+        x.hi[l / 32][l % 32] = hi;
+        x.ss[l / 32][l % 32] = {ss.x, ss.y};
+    }
+    __syncthreads();
+    const auto gate = make_srd(g.gate_img + e * g.expert_stride), up = make_srd(g.up_img + e * g.expert_stride);
+    // Stagger gate and up: at most three live tuples, including the next
+    // stripe. Prefetch across the first row reduction, never across tasks.
+    constexpr unsigned stride = blocks * 14, stripes = blocks / 32;
+    const unsigned half = l / 32, lane = l % 32;
+    const unsigned base = tile_mul(half, stride);
+    const unsigned vc = base + tile_mul(lane, 12), vm = base + (lane / 2) * 4;
+    struct Weight { uint4 q; unsigned meta; };
+#pragma nounroll
+    for (unsigned r = 0; r < 32; r += 16) {
+        const unsigned row = (ob * 32 + r) * stride;
+        const auto load = [&](auto rs, unsigned j) {
+            const unsigned off = row + (j / stripes) * 8 * stride, k = (j % stripes) * 32;
+            const auto q = __builtin_amdgcn_raw_buffer_load_b128(rs, vc, off + k * 12, 3u);
+            return Weight{__builtin_bit_cast(uint4, q),
+                          __builtin_amdgcn_raw_buffer_load_b32(rs, vm, off + blocks * 12 + k * 2, 3u)};
+        };
+        Weight g0 = load(gate, 0), u0 = load(up, 0);
+        __builtin_amdgcn_sched_barrier(0);
+        float ga = 0, ua = 0;
+#pragma unroll
+        for (unsigned j = 0; j < 2 * stripes; ++j) {
+            const Weight gw = g0;
+            if (j + 1 < 2 * stripes) g0 = load(gate, j + 1);
+            __builtin_amdgcn_sched_barrier(0);
+            const unsigned k = j % stripes;
+            const auto lo = x.lo[k][lane], hi = x.hi[k][lane];
+            const auto ss = x.ss[k][lane];
+            const auto add = [&](Weight w, float acc) {
+                asm volatile("" :: "v"(w.q.w));
+                const int d = dot_q3_hi(w.q.y, w.q.z, hi, dot_q3_lo(w.q.x, w.q.z, lo));
+                return fmaf(h2f(w.meta) * __uint_as_float(ss.x),
+                            fmaf(-h2f(w.meta >> 16), float(int(ss.y)), float(d)), acc);
+            };
+            ga = add(gw, ga);
+            __builtin_amdgcn_sched_barrier(0);
+            const Weight uw = u0;
+            if (j + 1 < 2 * stripes) u0 = load(up, j + 1);
+            __builtin_amdgcn_sched_barrier(0);
+            ua = add(uw, ua);
+            __builtin_amdgcn_sched_barrier(0);
+            if (k == stripes - 1) {
+                const float gv = sum32(ga), uv = sum32(ua);
+                if (!lane) {
+                    const unsigned dst = r + j / stripes * 8 + half;
+                    x.y[0][m][dst] = gv;
+                    x.y[1][m][dst] = uv;
+                }
+                ga = ua = 0;
+            }
+        }
+    }
+}

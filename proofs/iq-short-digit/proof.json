@@ -1,0 +1,29 @@
+{
+  "claim": "iq-short-digit standalone raw M1 step sensitivity (sealed UPDATE 26 common overhead)",
+  "baseline_us": 33251.77399588268,
+  "forecast_us": 33044.773995882744,
+  "inputs": [
+    {
+      "name": "short twelve mean us",
+      "value": 67.5866666667,
+      "label": "MEASURED",
+      "source": "main/work/t34/idx-dist.log"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "sum of first twelve short idx_select MRI above 500 us, wrong ties or slower held-out chat"
+}

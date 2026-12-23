@@ -1,0 +1,41 @@
+{
+  "claim": "Tile eight FP32 hyperconnection rows in one prefill grid at each of two sites, per input",
+  "baseline_us": 27463.77399588272,
+  "forecast_us": 26823.77399588272,
+  "inputs": [
+    {
+      "name": "rank zero HC site us",
+      "value": 21,
+      "label": "MEASURED",
+      "source": "UPDATE 28h"
+    },
+    {
+      "name": "read GB/s",
+      "value": 787,
+      "label": "MEASURED",
+      "source": "UPDATE 10"
+    },
+    {
+      "name": "groups per site",
+      "value": 49,
+      "label": "DERIVED",
+      "source": "48 half dots and one collapse"
+    },
+    {
+      "name": "overhead us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Any wrong coefficient, status, output or stale row, slower tile or less than 512 us/input combined prepare and router gain"
+}

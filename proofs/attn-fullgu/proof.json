@@ -1,0 +1,29 @@
+{
+  "claim": "Use a whole wave for a fused shared Q5 gate and up row; conditional raw token sensitivity, sealed RAM scenario",
+  "baseline_us": 27463.773995882675,
+  "forecast_us": 27223.773995882628,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "COMMON UPDATE 28f/28d hs42"
+    },
+    {
+      "name": "target_block_us",
+      "value": 28.0,
+      "label": "MEASURED",
+      "source": "COMMON UPDATE 28f/28d hs42"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "long MRI gain below 6 us/layer averaged over all layers, no matched token gain, or failed parity (same inputs and next-token loss)"
+}

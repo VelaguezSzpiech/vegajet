@@ -1,0 +1,35 @@
+{
+  "claim": "Loop-invariant Q5_K header masks at saturated chat length, raw decode",
+  "baseline_us": 33251.774,
+  "forecast_us": 32706.054,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    },
+    {
+      "name": "q5_us",
+      "value": 164,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    },
+    {
+      "name": "gu_us",
+      "value": 35,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "gain below 545 us per token on long text, spills, a changed decoded bit, logit difference, or below six waves per SIMD"
+}

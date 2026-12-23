@@ -1,0 +1,1 @@
+{"id":"iq-qa-window","before":{},"after":{"layer_overhead_us":763.16},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"UPDATE 23 766.5 minus 32/40*(5.143-2.47-0.027+21680/14120), CPU isolated no-trig, SYSTEM launch, HBM and wire opportunity; see PROOF.md"}},"refuted_if":"less than 133 us per raw step saved, window byte change or local norm error >1e-6"}

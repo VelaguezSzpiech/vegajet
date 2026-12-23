@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-pair",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 543.2
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28d and held-out pairing count in PROOF.md"
+    }
+  },
+  "refuted_if": "Mismatch, slower tile, or FFN improvement below 192 us/input on matched full tiles"
+}

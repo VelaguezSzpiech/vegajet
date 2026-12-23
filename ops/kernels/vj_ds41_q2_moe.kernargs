@@ -1,0 +1,11 @@
+vj_verify_gu_prep_m4_compact=192
+vj_verify_gu_prep_m6_compact=192
+vj_verify_gu_m4_compact=192
+vj_verify_gu_m6_compact=192
+vj_verify_gu_m4_q2=192
+vj_verify_gu_m6_q2=192
+vj_verify_down_m4_q2=112
+vj_verify_down_m6_q2=112
+vj_ds41_k7_gu_q2=112
+vj_ds41_k7_down_q2=256
+vj_ds41_k7_down_q2_compute=256

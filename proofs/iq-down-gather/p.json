@@ -1,0 +1,16 @@
+{
+  "id": "iq-down-gather",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 637.5942500000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t34/mri34/mri.tsv rank 0 hot_down IQ1_S and IQ2_XXS summed /8; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 204.23 us saved/step, spills, ggml mismatch or changed FP32 results"
+}

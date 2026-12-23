@@ -3,5 +3,5 @@
 # on the CPU (MockBackend, no uploads, never /dev/kfd).
 add_executable(vj_vm_plan_probe ${PROJECT_SOURCE_DIR}/tools/vm_plan_probe.cpp)
 target_include_directories(vj_vm_plan_probe PRIVATE ${PROJECT_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(vj_vm_plan_probe PRIVATE vegajet_models vegajet_core Threads::Threads)
+target_link_libraries(vj_vm_plan_probe PRIVATE vegajet_models vegajet_core vegajet_models Threads::Threads)
 target_compile_options(vj_vm_plan_probe PRIVATE ${VJ_WARN})

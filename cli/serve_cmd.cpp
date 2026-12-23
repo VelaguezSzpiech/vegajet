@@ -22,10 +22,17 @@
 #include "core/tool_call_parser.hpp"
 #include "vegajet/runtime_adapter.hpp"
 
+#include "core/ds41_bringup.hpp"
+#include "core/ds41_chat.hpp"
+#include "cli/ds41_pack.hpp"
+#include "core/pack_tokenizer.hpp"
+#include "core/vm_engine.hpp"
+
 #include <algorithm>
 #include <condition_variable>
-#include <csignal>
+#include "core/quiesce.hpp"
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -33,11 +40,6 @@
 namespace vegajet::cli {
 
 namespace {
-
-serve::OpenAiServer* g_server = nullptr;
-void on_signal(int) {
-    if (g_server) g_server->request_stop();
-}
 
 bool parse_uint(const std::string& s, uint64_t lo, uint64_t hi, uint64_t& out) {
     if (s.empty() || s.size() > 10 || s.find_first_not_of("0123456789") != std::string::npos) return false;
@@ -91,16 +93,21 @@ runtime::LoadPlanRequest build_serve_plan_request(const ServeConfig& c, uint32_t
 
 void print_serve_usage(std::FILE* f) {
     std::fprintf(f,
-                 "Usage: vegajet serve <model-file>|--model FILE [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--ctx T]\n"
+                 "Usage: vegajet serve <model-file|DS4.1-pack-dir> [--gpu IDX[,IDX|A-B]...|all|list] [--tp N] [--dp N] [--ctx T]\n"
                  "                     [--slots N] [--hsaco-dir DIR] [--dry-run] [common options]\n"
                  "       vegajet serve --mock [--gguf TOKENIZER-FILE] [--slots N] [common options]\n"
-                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--max-tokens-cap N] [--spec off|suffix|auto|slimspec]\n"
-                 "          [--role both|prefill|decode]\n"
+                 "  common: [--config FILE] [--log-level LEVEL] [--api-key KEY] [--host 127.0.0.1] [--port 8080] [--model-id NAME] [--max-queue 16] [--max-body-mib 64] [--max-tokens-cap N] [--spec off|suffix|auto|slimspec]\n"
+                 "          [--raw] [--role both|prefill|decode]\n"
+                 "  DS4.1: --presence-penalty [-2,2] --presence-window N (20480); --host-logits enables per-request\n"
+                 "         penalties without a nonzero default. VJ_LOOP_GUARD=1 stops on loops (redraw with nonzero penalty).\n"
                  "  LAN requires explicit --host 0.0.0.0; prefer VEGAJET_API_KEY over a command-line secret.\n"
                  "          [--chat-format auto|chatml|qwen25|qwen3|ornith] [--enable-thinking] [--reasoning-format auto|none]\n"
                  "          [--request-log FILE] [--metrics-hw] [--spec-slimspec FILE] [--cors-origin ORIGIN]...\n"
                  "  --gpu       GPUs this process may use (positions in `vegajet serve --gpu list`); overrides VJ_GPU_DEVICES\n"
+                 "  --dp        data-parallel replicas, 1..8. serve: --tp defaults to GPUs/dp and --tp x --dp must equal the selected GPUs;\n"
+                 "              universal mode (serve with the universal-engine option): --tp defaults to 1, is not checked against --gpu, and --slots is split across replicas\n"
                  "  --slots     concurrent sequences (continuous batching; needs an engine with a batch path, e.g. --mock)\n"
+                 "              DS4.1 defaults to 1; VJ_DS41_MULTI_SLOT=1 permits 2..8 greedy slots, each limited to floor(ctx/slots)\n"
                  "  --model-dir DIR  where a downloaded model lands (advisor download row; --mock writes nothing)\n"
                  "  --request-log  append one JSON line per request (timings, token counts; never prompt text)\n"
                  "  --metrics-hw   add read-only GPU sysfs telemetry (temperatures, power, RAS ECC) to GET /metrics\n"
@@ -113,6 +120,7 @@ void print_serve_usage(std::FILE* f) {
                  "              for more, or use VEGAJET_CORS_ORIGINS / the `cors_origins` config key. Default: no\n"
                  "              CORS at all, the embedded UI is same-origin\n"
                  "  --dry-run      print the auto-chosen tp/ctx/batch/kv/spec with one reason line each, then exit 0\n"
+                 "  --raw       DS4.1 packs: do not auto-enable the promoted lossless serve stack (verify/cascade/VRAM kernargs)\n"
                  "  --role      node role in a disaggregated prefill/decode pair: both (default), prefill (hand the KV\n"
                  "              off after the first token), decode (wait for a shipped prefix, never prefill);\n"
                  "              VJ_ROLE overrides it, vegajet.toml key `role`; needs --slots > 1 on the batch path\n"
@@ -124,6 +132,7 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
     auto remaining = args;
     try {
         static_cast<Config&>(c) = load_config(remaining);
+        c.spec_explicit = !c.explicit_spec.empty();
     } catch (const Error& e) {
         return fail(std::string(error_code_name(e.code())) + ": " + e.what());
     }
@@ -146,6 +155,10 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--max-queue") { if (!value(v) || !parse_uint(v, 1, 4096, n)) return fail("--max-queue takes 1..4096"); c.max_queue = static_cast<uint32_t>(n); }
         else if (a == "--tp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--tp takes 1..8"); c.tp = static_cast<uint32_t>(n); }
         else if (a == "--dp") { if (!value(v) || !parse_uint(v, 1, 8, n)) return fail("--dp takes 1..8"); c.dp = static_cast<uint32_t>(n); }
+        else if (a == "--max-body-mib") {
+            if (!value(v) || !parse_uint(v, 1, 256, n)) return fail("--max-body-mib takes 1..256");
+            c.max_body_mib = static_cast<uint32_t>(n);
+        }
         else if (a == "--max-tokens-cap") {
             if (!value(v) || !parse_uint(v, 1, 1u << 20, n)) return fail("--max-tokens-cap takes 1..1048576");
             c.max_tokens_cap = static_cast<uint32_t>(n);
@@ -161,6 +174,11 @@ int parse_serve_args(const std::vector<std::string>& args, ServeConfig& c, std::
         else if (a == "--model-dir") { if (!value(c.model_dir) || c.model_dir.empty()) return fail("--model-dir needs a directory"); }
         else if (a == "--metrics-hw") c.metrics_hw = true;
         else if (a == "--dry-run") c.dry_run = true;
+        else if (a == "--raw") c.raw = true;
+        else if (a == "--host-logits") c.pack_sampling.host_logits = true;
+        else if (a == "--presence-penalty" || a == "--presence-window") {
+            if (!value(v) || !c.pack_sampling.parse(a, v)) return fail("invalid value for " + a);
+        }
         else if (a == "--chat-format") {
             bpe::ChatFormat f;
             if (!value(v) || (v != "auto" && !chat_format_from(v, f))) return fail("--chat-format takes auto|chatml|qwen25|qwen3|ornith");
@@ -222,6 +240,7 @@ int apply_gpu_option(const std::string* spec, gpusel::Selection& out, bool* list
 }
 
 int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpus) {
+    vj_install_quiesce_signals();
     ServeConfig c;
     std::string err;
     if (parse_serve_args(args, c, &err) != 0) {
@@ -244,6 +263,109 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         std::fprintf(stderr, "[vegajet] %s\n", err.c_str());
         print_serve_usage(stderr);
         return 2;
+    }
+
+    const bool pack = !c.mock && bringup::is_pack_dir(c.model_path);
+    if (!pack && (c.pack_sampling.penalty || c.pack_sampling.host_logits)) {
+        std::fprintf(stderr, "presence sampling needs a DS4.1 pack\n");
+        return 2;
+    }
+    const bool host_logits = pack && c.pack_sampling.needs_host_logits();
+    const bool allow_presence = pack && c.pack_sampling.allow_presence();
+    bpe::Tokenizer tok;
+    // Pack objects must outlive the GenerateFn, and the executor must outlive the VM engine.
+    std::unique_ptr<universal::Executor> pack_executor;
+    std::unique_ptr<universal::Engine> pack_engine;
+    if (pack) {
+        if (const char* error = ds41_slot_error(c.slots)) {
+            std::fprintf(stderr, "[vegajet] %s\n", error);
+            return 2;
+        }
+        vjpack::manifest::Manifest manifest;
+        if (!manifest.load(c.model_path, &err) || manifest.arch != "deepseek_v41") {
+            std::fprintf(stderr, "[vegajet] pack manifest: %s\n", err.empty() ? "serve supports DeepSeek V4.1 packs only" : err.c_str());
+            return 1;
+        }
+        if (c.dp != 1 || c.chat_format != "auto" || (!c.spec_explicit && c.spec != "off") || c.role != "both") {
+            std::fprintf(stderr, "[vegajet] DS4.1 pack serve requires --dp 1, --chat-format auto, --spec off, --role both\n");
+            return 2;
+        }
+        Ds41PackOptions request;
+        request.tp = c.tp;
+        request.ctx = c.ctx_given ? c.ctx : 0;
+        request.slots = c.slots;
+        request.raw_engine = c.raw;
+        request.explicit_spec = c.explicit_spec;
+        request.host_logits = host_logits;
+        Ds41PackPolicy policy;
+        if (!configure_ds41_pack(c.model_path, gpus, c.dry_run, request, policy)) return 2;
+        c.tp = policy.tp;
+        c.ctx = policy.ctx;
+        c.slots = policy.slots;
+        if (c.slots > 1 && c.pack_sampling.penalty != 0) {
+            std::fprintf(stderr, "DS4.1 multi-slot does not support presence penalties\n");
+            return 2;
+        }
+        bringup::Options bo;
+        bo.tp = c.tp;
+        bo.probe_payload = !c.dry_run;
+        bringup::Result r;
+        if (!bringup::open_and_plan(c.model_path, bo, &r, &err) || !r.ok()) {
+            std::fprintf(stderr, "[vegajet] pack validation failed: %s\n", err.c_str());
+            for (const auto& e : r.wc.errors) std::fprintf(stderr, "  %s\n", e.c_str());
+            return 1;
+        }
+        std::string tok_dir;
+        if (!load_ds41_tokenizer(r, tok, tok_dir, err)) {
+            std::fprintf(stderr, "[vegajet] pack tokenizer: %s\n", err.c_str());
+            return 1;
+        }
+        for (const auto& warning : r.wc.warnings) std::fprintf(stderr, "[vegajet] %s\n", warning.c_str());
+        if (!c.dry_run && !r.engram_sources.empty() && r.engram_tables_path.empty()) return 1;
+        if (c.model_id.empty()) c.model_id = std::filesystem::path(c.model_path).lexically_normal().filename().string();
+        if (c.model_id.empty()) c.model_id = std::filesystem::path(c.model_path).parent_path().filename().string();
+        if (c.dry_run) {
+            serve::GenerateRequest probe;
+            probe.messages.push_back({"user", "Hello"});
+            const auto ids = ds41chat::tokenize(tok, probe, c.enable_thinking);
+            const bool mega = std::any_of(r.plan.launches.begin(), r.plan.launches.end(),
+                                         [](const auto& l) { return l.attrs.count("hc_mega") != 0; });
+            std::printf("== serve dry-run %s\n  architecture: %s\n  tokenizer: %s/tokenizer.json (BOS=%d EOS=%d)\n"
+                        "  chat: DeepSeek-V4.1 + DSML (%zu probe tokens)\n  Engram hash tables: %s\n"
+                        "  plan: shard_attn=%d hc_mega=%d fast_prefill=%d\n  would serve TP=%u ctx=%u slots=%u\n",
+                        c.model_path.c_str(), r.manifest.arch.c_str(), tok_dir.c_str(), tok.bos(), tok.eos(), ids.size(),
+                        r.engram_sources.empty() ? "not needed" : r.engram_tables_path.empty() ? "MISSING (live startup blocked)"
+                                                                                            : r.engram_tables_path.c_str(),
+                        int(r.plan.shard_attn_tp3), int(mega), int(r.plan.fast_prefill), c.tp, c.ctx, c.slots);
+            return 0;
+        }
+        std::vector<bringup::SourceTensor> overrides;
+        if (!bringup::resolve_source_overrides(r, &overrides, &err) ||
+            !(pack_executor = bringup::build_executor(r, overrides, &err))) {
+            std::fprintf(stderr, "[vegajet] pack executor: %s\n", err.c_str());
+            return 3;
+        }
+        vmengine::Options opt;
+        opt.tp = c.tp;
+        opt.dp = 1;
+        opt.ctx = c.ctx;
+        opt.max_batch_slots = c.slots;
+        opt.eos = tok.eos();
+        opt.stop = tok.eog();
+        opt.plan_override = std::make_shared<const vmplan::TokenPlan>(std::move(r.plan));
+        opt.ds41_engram_sources = std::move(r.engram_sources);
+        opt.ds41_engram_tables = std::move(r.engram_tables_path);
+        for (auto& ov : overrides) opt.source_overrides.emplace(ov.name, std::move(ov.bytes));
+        // The VM serializes calls into this mutable per-server prompt cache, not whole turns.
+        opt.tokenize = [cache = ds41chat::CachedTokenizer(tok), thinking = c.enable_thinking]
+                       (const serve::GenerateRequest& req) mutable { return cache.tokenize(req, thinking); };
+        opt.detokenize = [&tok](int32_t id) { return tok.token_bytes(id); };
+        if (c.hsaco_dir.empty()) if (const char* hs = std::getenv("VEGAJET_HSACO_DIR")) c.hsaco_dir = hs;
+        pack_engine = vmengine::make_factory(std::move(opt), {}, c.hsaco_dir)(*pack_executor, &err);
+        if (!pack_engine) {
+            std::fprintf(stderr, "[vegajet] pack VM attach failed: %s\n", err.c_str());
+            return 3;
+        }
     }
 
     if (c.dry_run) {
@@ -292,7 +414,7 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         return 0;
     }
 
-    if (!c.mock) {
+    if (!c.mock && !pack) {
         const char* value=std::getenv("VEGAJET_GPU_BATCH");
         if (value) {
             char* end=nullptr;
@@ -304,12 +426,11 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         }
     }
     // ---- tokenizer + chat template
-    bpe::Tokenizer tok;
     bpe::ChatFormat fmt = bpe::ChatFormat::ChatML;
     bool have_tok = false;
     std::string architecture;
     const std::string tok_path = c.mock ? c.tokenizer_gguf : c.model_path;
-    if (!tok_path.empty()) {
+    if (!pack && !tok_path.empty()) {
         bpe::Vocab vocab;
         if (!bpe::read_gguf_vocab(tok_path, vocab, &err) || !tok.load(vocab, &err)) {
             std::fprintf(stderr, "[vegajet] cannot read the tokenizer of %s: %s\n", tok_path.c_str(), err.c_str());
@@ -330,7 +451,9 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     IEngine* engine = nullptr;
     sched::BatchEngine* batch = nullptr;
     int32_t eos = -1;
-    if (c.mock) {
+    if (pack) {
+        handle.description = "DS4.1 pack VM";
+    } else if (c.mock) {
         const auto plan_req = build_serve_plan_request(c, 1);
         const auto runtime_plan = runtime::RuntimeAdapter::instance().resolve_plan(plan_req);
         if (!runtime_plan.ok) {
@@ -417,7 +540,8 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         eos = tok.eos();
         if (c.model_id.empty()) c.model_id = base_name(c.model_path);
     }
-    if (c.slots > 1 && !batch) {
+    const bool ds41_ms = pack && ds41_multi_slot_enabled() && c.slots > 1u;
+    if (c.slots > 1 && !batch && !ds41_ms) {
         std::fprintf(stderr, "[vegajet] note: this engine has no batch path; --slots %u -> 1\n", c.slots);
         c.slots = 1;
     }
@@ -437,16 +561,37 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
     so.api_key = c.api_key;
     so.port = c.port;
     so.model_id = c.model_id.empty() ? "vegajet-mock-gfx906" : c.model_id;
-    so.context_length = c.ctx;
+    so.total_context = c.ctx;
+    so.ctx_per_slot = ds41_ms ? (c.ctx / c.slots) : 0u;
+    so.context_length = ds41_ms ? so.ctx_per_slot : c.ctx;
+    so.tp_ranks = c.tp ? c.tp : 1;
+    if (!c.mock) {
+        auto path = std::filesystem::path(c.model_path).lexically_normal();
+        if (path.filename().empty()) path = path.parent_path();
+        so.pack_name = path.filename().string();
+        so.status_sysfs_root = gpusel::sysfs_root() + "/sys";
+    }
     so.max_queue = std::max<uint32_t>(c.max_queue, c.slots);
+    if (c.max_body_mib) so.max_body_bytes = size_t(c.max_body_mib) << 20;
     so.parse_reasoning = c.parse_reasoning;
-    so.workers = c.slots;
+    so.ds41_chat = pack;
+    so.allow_presence = !ds41_ms && allow_presence;
+    so.host_logits = host_logits;
+    so.presence_penalty = c.pack_sampling.penalty;
+    so.presence_window = c.pack_sampling.window;
+    so.ds41_thinking = c.enable_thinking;
+    // Pack requests queue behind one worker unless VJ_DS41_MULTI_SLOT=1 opted into multi-slot continuous batching.
+    so.workers = (pack && !ds41_ms) ? 1u : c.slots;
     // Declared before `loop`: ServeLoop holds raw pointers to both, so they must outlive it (reverse-order destroy).
     std::unique_ptr<evict::EvictController> spec_ctl;
     std::unique_ptr<spec::SuffixSpecDrafter> spec_drafter;
     std::unique_ptr<sched::ServeLoop> loop;
     serve::GenerateFn gen;
-    if (batch && c.slots > 1) {
+    if (pack_engine) {
+        gen = [&pack_engine](const serve::GenerateRequest& r, const serve::TokenSink& sink) {
+            return pack_engine->generate(r, sink);
+        };
+    } else if (batch && c.slots > 1) {
         sched::SchedulerConfig sc;
         sc.max_slots = c.slots;
         if (!c.mock) {
@@ -647,9 +792,6 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
         std::fprintf(stderr, "[vegajet] server start failed: %s\n", err.c_str());
         return 3;
     }
-    g_server = &srv;
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
     std::printf("[vegajet] OpenAI server listening on http://%s:%u (model=%s, engine=%s, slots=%u, gpus=%s)\n", so.host.c_str(),
                 static_cast<unsigned>(srv.port()), so.model_id.c_str(),
                 c.mock ? (loop ? "mock+scheduler" : "mock") : handle.description.c_str(), static_cast<unsigned>(so.workers),
@@ -669,7 +811,6 @@ int run_serve(const std::vector<std::string>& args, const gpusel::Selection& gpu
                     cors_source.c_str());
     std::fflush(stdout);
     srv.wait();
-    g_server = nullptr;
     return 0;
 }
 

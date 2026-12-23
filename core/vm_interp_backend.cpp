@@ -152,6 +152,8 @@ bool InterpBackend::submit_token(uint32_t rank, const std::vector<kfd::TokenLaun
     };
     if (rank >= ranks()) return fail("submit_token: bad rank " + std::to_string(rank));
     if (launches.empty()) return fail("submit_token: no launches");
+    for (const auto& l : launches)  // vj_kda / vj_ling_* standalone dispatches have no CPU interpretation
+        if (l.direct_kernarg) return fail("submit_token: the interpreter cannot run a standalone (non-bytecode) launch");
     if (kernargs.size() != launches.size() * kKernargBytes)
         return fail("submit_token: kernarg block is " + std::to_string(kernargs.size()) + " B for " +
                     std::to_string(launches.size()) + " launches");
@@ -281,7 +283,11 @@ bool InterpBackend::run_one(uint32_t rank, const vm::VjVmOpDesc& op, size_t inde
         // expert-indexed GEMVs and TP-offset flash heads (VjVmFlashDesc::reserved) are executed by core/vm_interp
         // itself, exactly as the kernel does; the backend only orders ops and performs the cross-rank ArTile
         std::string step;
-        if (vminterp::run_op(mem_, op, &step)) {
+        static_assert(offsetof(IoBlock, reserved) + 11 * sizeof(uint32_t) == offsetof(IoBlock, next) + 52);
+        const bool ok = op.opcode == vm::ReduceArgmax
+                            ? vminterp::run_token_argmax(mem_, op, io_va_.at(rank) + offsetof(IoBlock, next), &step)
+                            : vminterp::run_op(mem_, op, &step);
+        if (ok) {
             ++stats_.ops;
             return true;
         }

@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""vegajet-run: download, build and serve the model-specific VegaJet engines on three MI50 32 GB cards.
+
+  ./vegajet-run list                       the models and their state on this computer
+  ./vegajet-run doctor                     cards, driver access, compiler
+  ./vegajet-run download qwen4             weights from Hugging Face, pinned revision, SHA-256 checked, resumable
+  ./vegajet-run build qwen4                engine and kernels (CPU only)
+  ./vegajet-run serve qwen4                OpenAI-style server on 127.0.0.1; Ctrl-C stops it and frees the cards
+
+Weights go to weights/<name> and builds to build/engines/<name> below $VEGAJET_HOME (default: this checkout)."""
+import argparse, glob, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
+
+REPO = pathlib.Path(__file__).resolve().parent
+HOME = pathlib.Path(os.environ.get("VEGAJET_HOME") or REPO).resolve()
+ENGINES = json.loads((REPO / "engines/engines.json").read_text())
+for f in (f for e in ENGINES.values() for f in e["files"] if "ext" in f):
+    f["path"] += "." + f["ext"]
+ROCM = os.environ.get("VEGAJET_ROCM_PATH") or os.environ.get("ROCM_PATH") or "/opt/rocm"
+CARDS = 3
+
+
+def die(text, code=1):
+    print("vegajet-run: " + text, file=sys.stderr)
+    sys.exit(code)
+
+
+def model_dir(a):
+    return pathlib.Path(a.model).resolve() if getattr(a, "model", None) else HOME / "weights" / a.name
+
+
+def build_dir(name):
+    return HOME / "build/engines" / name
+
+
+def mi50():
+    """PCI folders of the Vega 20 cards the amdgpu driver holds."""
+    out = []
+    for d in sorted(glob.glob("/sys/bus/pci/drivers/amdgpu/*:*")):
+        try:
+            if pathlib.Path(d, "device").read_text().strip() in ("0x66a0", "0x66a1"):
+                out.append(pathlib.Path(d))
+        except OSError:
+            pass
+    return out
+
+
+def sensors(card, label):
+    return [f[:-5] + "input" for f in glob.glob(f"{card}/hwmon/hwmon*/temp*_label") if open(f).read().strip() == label]
+
+
+# ---- download ---------------------------------------------------------------------------------------------------------
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while b := f.read(16 << 20):
+            h.update(b)
+    return h.hexdigest()
+
+
+def file_ok(d, f, full=False):
+    p = d / pathlib.Path(f["path"]).name
+    return p.is_file() and p.stat().st_size == f["size"] and (not full or "sha256" not in f or digest(p) == f["sha256"])
+
+
+def download(a):
+    e, d = ENGINES[a.name], model_dir(a)
+    if not e["files"]:
+        die(e["note"] + " Guide: " + e["guide"])
+    d.mkdir(parents=True, exist_ok=True)
+    todo = [f for f in e["files"] if not file_ok(d, f)]
+    need = sum(f["size"] for f in todo) - sum(p.stat().st_size for p in d.glob("*.part"))
+    if need > shutil.disk_usage(d).free:
+        die(f"{d} needs {need / 1e9:.0f} GB more free space")
+    for f in todo:
+        p = d / pathlib.Path(f["path"]).name
+        part = p.with_name(p.name + ".part")
+        url = f"https://huggingface.co/{f['repo']}/resolve/{f['rev']}/{f['path']}"
+        print(f"{p.name}: {f['size'] / 1e9:.1f} GB", flush=True)
+        if not part.exists() or part.stat().st_size < f["size"]:
+            if subprocess.call(["curl", "-fL", "--retry", "8", "--retry-delay", "5", "-C", "-", "-o", str(part), url]):
+                die("download stopped; the same command resumes it")
+        if part.stat().st_size != f["size"] or ("sha256" in f and digest(part) != f["sha256"]):
+            die(f"{part} is damaged (size or SHA-256); delete it and download again")
+        part.rename(p)
+    if a.verify:
+        bad = [f["path"] for f in e["files"] if not file_ok(d, f, True)]
+        if bad:
+            die("checksum differs: " + ", ".join(bad))
+    print(f"OK: {a.name} weights are complete in {d}")
+
+
+# ---- build ------------------------------------------------------------------------------------------------------------
+def run(cmd, **k):
+    print("+ " + " ".join(map(str, cmd)), flush=True)
+    if subprocess.call(list(map(str, cmd)), **k):
+        die("build failed")
+
+
+def tested_kernels(which, out):
+    """Copy the kernels the measured engine ran with into the build, checked."""
+    src = REPO / "engines/deepseek/kernels"
+    (out / "hsaco").mkdir(exist_ok=True)
+    for line in (src / "SHA256SUMS").read_text().splitlines():
+        want, path = line.split()
+        if path.startswith(which + "/"):
+            if digest(src / path) != want:
+                die(f"{src / path} is damaged; get the repository again")
+            shutil.copyfile(src / path, out / "hsaco" / pathlib.Path(path).name)
+    lines = [f"{digest(f)} {f.stat().st_size} {f.name}\n" for f in sorted((out / "hsaco").glob("*.hsaco"))]
+    (out / "hsaco/SHA256SUMS").write_text("".join(lines))  # the engine refuses a kernel that is not in this list
+
+
+def build(a):
+    if a.name != "deepseek-iq1m" and not os.access(ROCM + "/bin/hipcc", os.X_OK):
+        die(f"no hipcc in {ROCM}/bin; set VEGAJET_ROCM_PATH to a ROCm that can compile for gfx906")
+    out = build_dir(a.name)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "BUILT").unlink(missing_ok=True)
+    env = dict(os.environ, VEGAJET_ROCM_PATH=ROCM, JOBS=str(a.jobs))
+    if a.name == "qwen4":
+        run(["sh", REPO / "tools/q4/build_q4.sh", out], env=env)
+        run(["sh", REPO / "tools/q4/build_serve.sh", out], env=env)
+    elif a.name == "mistral-nano":
+        run(["sh", REPO / "tools/m5n/build_engine.sh", out], env=env)
+    elif a.name == "deepseek":
+        names = (REPO / "engines/deepseek/kernels.txt").read_text().split()
+        run(["cmake", "-S", REPO, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVEGAJET_CPU_ONLY=OFF", f"-DVEGAJET_ROCM_PATH={ROCM}"], env=env)
+        run(["cmake", "--build", out, "-j", a.jobs, "--target", "vegajet", *(f"hsaco/{n}.hsaco" for n in names)], env=env)
+        tested_kernels("live", out)
+    else:
+        run(["cmake", "-S", REPO, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVEGAJET_CPU_ONLY=ON"], env=env)
+        run(["bash", REPO / "engines/build_iq1m.sh", out], env=env)
+        tested_kernels("iq1m", out)
+    (out / "BUILT").write_text("ok\n")
+    print(f"OK: {a.name} is built in {out}")
+
+
+# ---- serve ------------------------------------------------------------------------------------------------------------
+def command(a):
+    """The server's command line and environment. Switches of experiments never reach it."""
+    b, d = build_dir(a.name), model_dir(a)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("VJ_", "VEGAJET_")) or k == "VJ_GPU_DEVICES"}
+    port = str(a.port or ENGINES[a.name]["port"])
+    if not (b / "BUILT").exists():
+        die(f"not built yet: ./vegajet-run build {a.name}")
+    if a.name == "deepseek":
+        if not (d / "pack.json").is_file():
+            die(f"no pack in {d}. " + ENGINES[a.name]["note"] + " Guide: " + ENGINES[a.name]["guide"])
+        if not a.engram or not (pathlib.Path(a.engram) / "model-00047-of-00048.safetensors").exists():
+            die("--engram must name the folder with model-00047-of-00048.safetensors and model-00048-of-00048.safetensors")
+        engram, state = str(pathlib.Path(a.engram).resolve()), HOME / "state/deepseek"
+        cache = state / "prefix-cache"
+        cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+        cache.chmod(0o700)
+        raw = state / "raw.env"
+        raw.write_text((REPO / "engines/deepseek/raw.env").read_text() + f"VJ_DS41_ENGRAM_DIR={engram}\n")
+        for line in (REPO / "engines/deepseek/live.env").read_text().splitlines():
+            if line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                env[k] = v
+        ctx = str(a.ctx or 1048576)
+        env.update(VJ_DS41_ENGRAM_DIR=engram, VJ_DS41_RAW_ENV=str(raw), VJ_PREFIX_CACHE_DIR=str(cache), VEGAJET_CTX=ctx)
+        return [str(b / "vegajet"), "serve", str(d), "--gpu", "0,1,2", "--tp", "3", "--slots", "1", "--ctx", ctx, "--hsaco-dir", str(b / "hsaco"),
+                "--host", "127.0.0.1", "--model-id", "ds41", "--max-body-mib", "64", "--enable-thinking", "--reasoning-format", "auto", "--port", port], env
+    missing = [f["path"] for f in ENGINES[a.name]["files"] if not file_ok(d, f)]
+    if missing:
+        die(f"weights missing in {d}: {', '.join(missing)}. Run: ./vegajet-run download {a.name}")
+    if a.name == "qwen4":
+        g, p = (str(d / pathlib.Path(f["path"]).name) for f in ENGINES[a.name]["files"])
+        return [str(b / "vj_q4_serve"), "--kdir", str(b), "--gguf", g, "--ple-gguf", p, "--port", port, "--chats", str(a.chats), "--max-seq", str(a.ctx or 32768), "--effort", a.effort], env
+    return [sys.executable, str(REPO / "tools/m5n/nano.py"), "--port", port, "serve", "--lanes", str(min(a.chats, 4)), "--engine", str(b / "vj_m5n_engine"),
+            "--model", str(d), "--tokenizer", str(d / "tekken.json")], env
+
+
+def serve(a):
+    if a.name == "deepseek-iq1m":
+        die(ENGINES[a.name]["note"] + " Guide: " + ENGINES[a.name]["guide"])
+    cmd, env = command(a)
+    if a.dry_run:
+        print(" ".join(cmd))
+        return
+    if shutil.which("gpuq") and not os.environ.get("GPUQ_JOB_ID"):  # a shared rig with the VegaJet card queue: ask it first
+        sec = int(a.hours * 3600)
+        os.execvp("gpuq", ["gpuq", "run", "--exclusive", "--wait", str(a.wait), "--max-sec", str(sec), "--stop-on-disconnect",
+                           *(["--campaign", "--reason", "vegajet-run"] if sec > 1800 else []), "--purpose", "vegajet-run-" + a.name, "--", sys.executable, *sys.argv])
+    cards = mi50()
+    if len(cards) != CARDS:
+        die(f"these engines need exactly {CARDS} MI50 32 GB cards, found {len(cards)}")
+    limit = {"mem": 72, "junction": 90 if a.name != "deepseek" else 82}  # the engines pause themselves earlier; this is the last stop
+    watch = {k: [s for c in cards for s in sensors(c, k)] for k in limit}
+    if any(len(v) != CARDS for v in watch.values()):
+        die("cannot read the memory and junction temperature of every card")
+    read = lambda k: max(int(open(f).read()) // 1000 for f in watch[k])
+    end = time.monotonic() + 180
+    while read("mem") > 56:
+        if time.monotonic() > end:
+            die("the cards are too warm to start (memory above 56 C)")
+        time.sleep(2)
+    asked = []
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # before the start: the server must not inherit an ignored Ctrl-C
+        signal.signal(s, lambda *_: asked.append(1))
+    p = subprocess.Popen(cmd, env=dict(env, VJ_ALLOW_GPU="1"), start_new_session=True)
+    code, sent, fails = None, 0, 0
+    while p.poll() is None:
+        try:
+            hot = [f"{k} {read(k)} C" for k in limit if read(k) >= limit[k]]
+            fails = 0
+        except (OSError, ValueError):
+            fails += 1
+            hot = ["no temperature readings"] if fails > 15 else []
+        if hot and code is None:
+            print("STOPPED: " + ", ".join(hot), file=sys.stderr)
+            code = 75
+        if (asked or code) and not sent:
+            sent = time.monotonic()
+            p.send_signal(signal.SIGINT)
+        elif sent and time.monotonic() - sent > 40:
+            p.terminate()
+            sent = time.monotonic()
+        time.sleep(0.2)
+    sys.exit(code if code is not None else 0 if asked else p.returncode)
+
+
+# ---- information -----------------------------------------------------------------------------------------------------
+def show(a):
+    for n, e in ENGINES.items():
+        a.name = n
+        d = model_dir(a)
+        have = (d / "pack.json").is_file() if n == "deepseek" else all(file_ok(d, f) for f in e["files"])
+        print(f"{n:14} {e['title']}\n{'':14} {e['status']}; weights: {'yes' if have else 'no'}; built: {'yes' if (build_dir(n) / 'BUILT').exists() else 'no'}\n{'':14} {e['speed']}\n{'':14} guide: {e['guide']}")
+
+
+def doctor(a):
+    cards, bad = mi50(), 0
+
+    def check(ok, text):
+        nonlocal bad
+        bad += not ok
+        print(("ok    " if ok else "WRONG ") + text)
+    check(len(cards) == CARDS, f"{len(cards)} MI50 or Radeon VII class cards (needs {CARDS} MI50 32 GB)")
+    for c in cards:
+        vram = int((c / "mem_info_vram_total").read_text()) / 2**30
+        vis = int((c / "mem_info_vis_vram_total").read_text()) / 2**30
+        check(vram > 31 and vis > 31, f"{c.name}: {vram:.0f} GB memory, {vis:.0f} GB visible over PCIe (large BAR / Above 4G decoding)")
+        check(bool(sensors(c, "mem") and sensors(c, "junction")), f"{c.name}: temperature sensors")
+    if shutil.which("gpuq"):
+        print("ok    /dev/kfd is opened through the gpuq card queue")
+    else:
+        check(os.access("/dev/kfd", os.R_OK | os.W_OK), "/dev/kfd is accessible (group render)")
+    check(os.access(ROCM + "/bin/hipcc", os.X_OK), f"compiler {ROCM}/bin/hipcc")
+    for t in ("cmake", "ninja", "g++", "curl"):
+        check(shutil.which(t) is not None, t)
+    ram = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    check(ram >= 60, f"{ram:.0f} GB host memory (tested with 64 GB)")
+    sys.exit(bool(bad))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    s = p.add_subparsers(dest="what", required=True)
+    s.add_parser("list").set_defaults(go=show)
+    s.add_parser("doctor").set_defaults(go=doctor)
+    for name, go in (("download", download), ("build", build), ("serve", serve)):
+        q = s.add_parser(name)
+        q.add_argument("name", choices=ENGINES)
+        q.set_defaults(go=go)
+        if name != "build":
+            q.add_argument("--model", help="folder of the weights or the pack (default weights/<name>)")
+        if name == "download":
+            q.add_argument("--verify", action="store_true", help="also compare the checksums of files that are already there")
+        if name == "build":
+            q.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
+        if name == "serve":
+            q.add_argument("--port", type=int)
+            q.add_argument("--ctx", type=int, help="context: qwen4 up to 32768, deepseek up to 1048576; mistral-nano is fixed at 8192")
+            q.add_argument("--chats", type=int, default=4, choices=range(1, 9), help="chats at the same time (qwen4 up to 8, mistral-nano up to 4)")
+            q.add_argument("--effort", default="high", choices=("high", "xhigh", "low", "off"), help="qwen4: thinking")
+            q.add_argument("--engram", help="deepseek: folder with checkpoint shards 47 and 48")
+            q.add_argument("--dry-run", action="store_true", help="check the files and print the command, open no card")
+            q.add_argument("--hours", type=float, default=0.5, help="only with a gpuq card queue: longest run")
+            q.add_argument("--wait", type=int, default=0, help="only with a gpuq card queue: seconds to wait for the cards")
+    a = p.parse_args()
+    a.go(a)
+
+
+if __name__ == "__main__":
+    main()

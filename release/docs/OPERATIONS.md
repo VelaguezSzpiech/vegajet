@@ -96,6 +96,19 @@ under G-SF-12.
 
 ---
 
+### Judge journal continuity
+
+The judge and X-Ray keep `rig-journal-start` in their runs directory. This is the first window's
+Unix timestamp, not a cursor that advances on success. A later window deliberately rechecks the
+available kernel journal from that time, including gaps between processes. Keep the same runs
+directory throughout a campaign. A missing journal, invalid timestamp or scan timeout blocks work.
+Journal rotation and reboot can remove history; this file is not proof of recovery or log retention.
+
+After a fault, stop device work and preserve the private runs directory, including the anchor and
+kernel logs. Never remove the anchor to retry. Only the owner may retire a campaign after reviewing
+the incident and confirming recovery: with all workers stopped, archive the entire directory intact
+and explicitly authorize a new campaign with a fresh runs directory. Other safety holds still apply.
+
 ## 4. TP=3 and the 3× swarm
 
 v0.1.1 runs the GPU engine at `TP=3` (`vegajet bench <model-file> --tp 3 --gpu 0,1,2`). The bring-up procedure
@@ -171,6 +184,28 @@ There are two ways to use three cards.
 3. **Per worker**, run the same N=1 gates (parity, telemetry) as in 4.1. Then run `api_stress_test.py --url
    http://127.0.0.1:<router-port>` against the router to check determinism (SHA-256 of identical requests),
    disconnects and back-pressure under real load.
+
+### 4.4 Host caches (on by default)
+
+The CLI and `vegajet serve` size the host-RAM caches together at startup (the prefix-cache and Engram startup log lines print
+`host caches … GiB: prefix … + engram LRU …`):
+the total is the smallest of 24 GiB, 40 % of MemTotal, and MemAvailable − 8 GiB. The prefix KV cache gets
+≤ 12 GiB and ≤ 60 % of that total; the Engram row LRU gets the rest, up to 8 GiB.
+
+| Env | Default | Meaning |
+|---|---|---|
+| `VEGAJET_PREFIX_CACHE` | on | `0` turns the prompt-prefix KV cache off |
+| `VEGAJET_PREFIX_CACHE_GIB` | 12 | prefix-cache RAM request (clamped by the budget) |
+| `VJ_PREFIX_CACHE_DIR` / `VEGAJET_PREFIX_CACHE_SPILL` | `/var/cache/vegajet/prefix` | provision a private writable directory for the service user, or set `VJ_PREFIX_CACHE_DIR` to your existing cache on a bulk volume; falls back to RAM if unavailable; `VEGAJET_PREFIX_CACHE_SPILL=0` keeps the cache in RAM only. The spill keeps 16 GiB of the volume free |
+| `VJ_PREFIX_CACHE_NAMESPACE` | — | extra namespace salt; set it (or clear the directory) after local kernel edits on an unchanged commit |
+| `VEGAJET_PREFIX_CACHE_DECODE` | off | also store anchors captured during decode (not yet proven bit-exact on silicon) |
+| `VJ_DS41_ENGRAM_LRU_GIB` | from the budget | explicit Engram LRU size (0.0625–12 GiB) |
+| `VJ_DS41_ENGRAM_HIT_UNIFIED`, `VJ_DS41_VERIFY_EN_HIT_UNIFIED` | on | `0` restores the split Engram submit on all-hit steps |
+| `VJ_DSPARK_TEMPLATE_CACHE` | on | `0` re-bakes the DSpark proposal every step (legacy) |
+| `VJ_AQL_TEMPLATE_SLOTS` | 14336 | kernarg template region per queue (1 KiB slots); `0` = legacy 2048-slot pool |
+
+Spill records carry checksums and are validated on restart. A corrupt record is dropped and that request
+prefills from scratch.
 
 ---
 

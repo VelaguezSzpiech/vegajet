@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Body of the Q8 GEMV with fused activation quantization; workgroup (bx, slot) of the launch described by k.
+#pragma once
+#include <hip/hip_runtime.h>
+#include <cstdint>
+
+#include "ops/gemv_q8_fused.hpp"
+#include "ops/kernels/vj_wave_reduce.hiph"
+#include "ops/kernels/vj_global_ptr.hiph"
+
+using vegajet::ops::GemvQ8FusedKA;
+
+#ifndef VJ_GEMV_ROWS
+#define VJ_GEMV_ROWS 1  // input rows quantized per round trip when M > 1
+#endif
+#ifndef VJ_GEMV_MBURST
+#define VJ_GEMV_MBURST 1  // row groups per pass when M > 1
+#endif
+#ifndef VJ_GEMV_BURST
+#define VJ_GEMV_BURST 2  // M = 1 row groups per pass (needs an even rg to cover every row group)
+#endif
+
+namespace {
+
+constexpr uint32_t kQuantBurst = 3u;  // 1024-column chunks in flight (K = 3072: one round trip per token)
+
+__device__ __forceinline__ int32_t gemv_sdot4(uint32_t a, uint32_t b, int32_t c) {
+    return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+
+// relu(16 tanh(v / 16))^2, as in vj_m5n_act
+__device__ __forceinline__ float gemv_crelu2(float v) {
+    const float c = 16.0f * tanhf(fmaxf(v, 0.0f) * 0.0625f);
+    return c * c;
+}
+
+template <class T>
+__device__ __forceinline__ T pick(uint32_t s, T a0, T a1, T a2, T a3) {  // select without dynamic kernarg indexing
+    return s == 0u ? a0 : (s == 1u ? a1 : (s == 2u ? a2 : a3));
+}
+
+template <uint32_t M>
+__device__ __forceinline__ void rows_dot(const int8_t* __restrict__ wq, const uint16_t* __restrict__ wd,
+                                         const int8_t* sq, const float* sd, uint32_t K, uint32_t G, uint32_t lr,
+                                         float* __restrict__ y, uint32_t y_stride, uint32_t row, uint32_t accumulate,
+                                         float scale) {
+    const uint4* w4 = reinterpret_cast<const uint4*>(wq);
+    const uint32_t n16 = K >> 4, nb = K >> 5;
+    float acc[M];
+#pragma unroll
+    for (uint32_t t = 0; t < M; ++t) acc[t] = 0.0f;
+    uint32_t first = lr;
+#if VJ_GEMV_ROWS > 1
+    VJ_OPAQUE(first);  // no lane-dependent partial addresses kept across the row loop of the caller
+#endif
+    for (uint32_t i = first; i < n16; i += G) {
+        const uint4 w = w4[i];
+        _Float16 wh;
+        const uint16_t wbits = wd[i >> 1];
+        __builtin_memcpy(&wh, &wbits, 2);
+        const float ws = static_cast<float>(wh);
+#pragma unroll
+        for (uint32_t t = 0; t < M; ++t) {
+            const uint4 x = reinterpret_cast<const uint4*>(sq + t * K)[i];
+            const int32_t dp = gemv_sdot4(w.w, x.w, gemv_sdot4(w.z, x.z, gemv_sdot4(w.y, x.y, gemv_sdot4(w.x, x.x, 0))));
+            acc[t] = fmaf(ws * sd[t * nb + (i >> 1)], static_cast<float>(dp), acc[t]);
+        }
+    }
+    constexpr uint32_t N = vjred::pow2(M);
+    float a[N];
+#pragma unroll
+    for (uint32_t n = 0; n < N; ++n) a[n] = n < M ? acc[n] : 0.0f;
+    vjred::sum<N>(a, G, lr);
+    if (lr < M) {
+        uint32_t t = lr;
+#if VJ_GEMV_ROWS > 1
+        VJ_OPAQUE(t);
+#endif
+        float* yp = y + uint64_t(t) * y_stride + row;
+        *yp = accumulate == vegajet::ops::kGemvCrelu2 ? gemv_crelu2(a[0]) : accumulate ? *yp + a[0] * scale : a[0] * scale;
+    }
+}
+
+// R row groups of this lane per pass (rows row, row + step, ...): their loads are issued together, so a wave has
+// R times the bytes in flight. Per-row arithmetic and its order are those of rows_dot.
+template <uint32_t M, uint32_t R>
+__device__ __forceinline__ void rows_dot_burst(const int8_t* __restrict__ wq, const uint16_t* __restrict__ wd,
+                                               const int8_t* sq, const float* sd, uint32_t K, uint32_t G, uint32_t lr,
+                                               float* __restrict__ y, uint32_t y_stride, uint32_t row, uint32_t step,
+                                               uint32_t accumulate, float scale) {
+    const uint32_t n16 = K >> 4, nb = K >> 5;
+    float acc[R][M];
+#pragma unroll
+    for (uint32_t r = 0; r < R; ++r)
+#pragma unroll
+        for (uint32_t t = 0; t < M; ++t) acc[r][t] = 0.0f;
+    uint32_t first = lr;
+#if VJ_GEMV_ROWS > 1
+    VJ_OPAQUE(first);
+#endif
+    for (uint32_t i = first; i < n16; i += G) {
+        uint4 w[R];
+        uint16_t wbits[R];
+#pragma unroll
+        for (uint32_t r = 0; r < R; ++r) {
+            w[r] = reinterpret_cast<const uint4*>(wq + uint64_t(r * step) * K)[i];
+            wbits[r] = wd[uint64_t(r * step) * nb + (i >> 1)];
+        }
+#pragma unroll
+        for (uint32_t t = 0; t < M; ++t) {
+            const uint4 x = reinterpret_cast<const uint4*>(sq + t * K)[i];
+            const float xd = sd[t * nb + (i >> 1)];
+#pragma unroll
+            for (uint32_t r = 0; r < R; ++r) {
+                _Float16 wh;
+                __builtin_memcpy(&wh, &wbits[r], 2);
+                const float ws = static_cast<float>(wh);
+                const int32_t dp = gemv_sdot4(w[r].w, x.w, gemv_sdot4(w[r].z, x.z, gemv_sdot4(w[r].y, x.y, gemv_sdot4(w[r].x, x.x, 0))));
+                acc[r][t] = fmaf(ws * xd, static_cast<float>(dp), acc[r][t]);
+            }
+        }
+    }
+    constexpr uint32_t N = vjred::pow2(R * M);
+    float a[N];
+#pragma unroll
+    for (uint32_t n = 0; n < N; ++n) a[n] = n < R * M ? acc[n / M][n % M] : 0.0f;
+    vjred::sum<N>(a, G, lr);
+    if (lr < R * M) {
+        float* yp = y + uint64_t(lr % M) * y_stride + row + (lr / M) * step;
+        *yp = accumulate == vegajet::ops::kGemvCrelu2 ? gemv_crelu2(a[0]) : accumulate ? *yp + a[0] * scale : a[0] * scale;
+    }
+}
+
+} // namespace
+
+namespace {
+
+// One: a single input row and no expert bank (ids may then hold the row in Q8 form: int8 [cols], fp32 scale per 32), as in the merged stage launches (fewer registers).
+template <bool HNorm, bool Act, bool One = false>
+__device__ __forceinline__ void gemv_q8_body(const GemvQ8FusedKA& k, const uint32_t bx, const uint32_t slot, const float* onorm) {
+    extern __shared__ __attribute__((aligned(16))) uint8_t lds[];
+    const uint32_t K = k.cols, nb = K >> 5, tid = threadIdx.x;
+    const bool expert = !One && k.ids != 0;
+    const uint32_t mode = Act ? vegajet::ops::kGemvCrelu2 : k.accumulate;
+    const uint32_t M = One || expert ? 1u : k.m;
+    const uint32_t xrow = expert ? (k.x_group ? slot / k.x_group : slot) : 0u;
+    int8_t* sq = reinterpret_cast<int8_t*>(lds);
+    float* sd = reinterpret_cast<float*>(lds + M * K);
+
+    // 1) quantize the M input rows into LDS (identical arithmetic to vj_q4x_quant_q8). Thread t owns the
+    //    four consecutive values 4t..4t+3 of every 1024-column chunk, and the loads of kQuantBurst chunks are
+    //    issued together: the prologue is latency-bound, one dependent load per chunk cost ~15 us per launch.
+    //    A 32-column block is eight consecutive threads.
+    const uint32_t* pre = One && !HNorm ? VJ_GLOBAL_PTR(const uint32_t, k.ids) : nullptr;  // One: x already in Q8 form
+    if (pre) {
+        const uint4* src = reinterpret_cast<const uint4*>(pre);
+        for (uint32_t i = tid; i < (K + nb * 4u) / 16u; i += 256u) reinterpret_cast<uint4*>(sq)[i] = src[i];
+    }
+#if VJ_GEMV_ROWS > 1  // several rows' loads in flight: the round trips of the prologue do not grow with M
+    constexpr uint32_t QR = VJ_GEMV_ROWS;
+    const bool wide = !HNorm && M > 1u;
+    if (wide) {
+        const float* x0 = VJ_GLOBAL_PTR(const float, k.x);
+        for (uint32_t t0 = 0; t0 < M; t0 += QR)
+            for (uint32_t base = 0; base < K; base += kQuantBurst * 1024u) {
+                float4 v[QR][kQuantBurst];
+#pragma unroll
+                for (uint32_t r = 0; r < QR; ++r)
+#pragma unroll
+                    for (uint32_t c = 0; c < kQuantBurst; ++c) {
+                        const uint32_t i = base + c * 1024u + tid * 4u;
+                        v[r][c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                        if (i < K && t0 + r < M) v[r][c] = *reinterpret_cast<const float4*>(x0 + uint64_t(t0 + r) * k.x_stride + i);
+                    }
+#pragma unroll
+                for (uint32_t r = 0; r < QR; ++r)
+#pragma unroll
+                    for (uint32_t c = 0; c < kQuantBurst; ++c) {
+                        const uint32_t i = base + c * 1024u + tid * 4u, t = t0 + r;
+                        const float4 f = v[r][c];
+                        float amax = fmaxf(fmaxf(fabsf(f.x), fabsf(f.y)), fmaxf(fabsf(f.z), fabsf(f.w)));
+                        // __shfl_xor(amax, 4 / 2 / 1, 8) as lane moves: no LDS round trip, no permute masks in registers
+                        amax = fmaxf(amax, vjred::lane_xor<4u>(amax));
+                        amax = fmaxf(amax, vjred::lane_xor<2u>(amax));
+                        amax = fmaxf(amax, vjred::lane_xor<1u>(amax));
+                        const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+                        if (i < K && t < M) {
+                            const uint32_t q0 = static_cast<uint8_t>(static_cast<int8_t>(roundf(f.x * id)));
+                            const uint32_t q1 = static_cast<uint8_t>(static_cast<int8_t>(roundf(f.y * id)));
+                            const uint32_t q2 = static_cast<uint8_t>(static_cast<int8_t>(roundf(f.z * id)));
+                            const uint32_t q3 = static_cast<uint8_t>(static_cast<int8_t>(roundf(f.w * id)));
+                            *reinterpret_cast<uint32_t*>(sq + t * K + i) = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
+                            if ((i & 31u) == 0u) sd[t * nb + (i >> 5)] = static_cast<float>(static_cast<_Float16>(dd));
+                        }
+                    }
+            }
+    }
+#else
+    constexpr bool wide = false;
+#endif
+    for (uint32_t t = 0; t < M && !pre && !wide; ++t) {
+        const float* x = VJ_GLOBAL_PTR(const float, k.x) + uint64_t(xrow + t) * k.x_stride;
+        constexpr uint32_t burst = HNorm ? 1u : kQuantBurst;  // HNorm: K is small (nh * 64)
+        for (uint32_t base = 0; base < K; base += burst * 1024u) {
+            float4 v[burst], nw[burst];
+#pragma unroll
+            for (uint32_t c = 0; c < burst; ++c) {
+                const uint32_t i = base + c * 1024u + tid * 4u;
+                v[c] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                if (i < K) v[c] = *reinterpret_cast<const float4*>(x + i);
+                if (HNorm && i < K) nw[c] = *reinterpret_cast<const float4*>(onorm + i);
+            }
+#pragma unroll
+            for (uint32_t c = 0; c < burst; ++c) {
+                const uint32_t i = base + c * 1024u + tid * 4u;
+                if (HNorm) {  // a head of 64 values is 16 consecutive lanes
+                    float ss = v[c].x * v[c].x + v[c].y * v[c].y + v[c].z * v[c].z + v[c].w * v[c].w;
+                    for (int o = 8; o > 0; o >>= 1) ss += __shfl_xor(ss, o, 64);
+                    const float inv = rsqrtf(ss * (1.0f / 64.0f) + 1e-5f);
+                    if (i < K) {
+                        v[c].x = v[c].x * inv * nw[c].x;
+                        v[c].y = v[c].y * inv * nw[c].y;
+                        v[c].z = v[c].z * inv * nw[c].z;
+                        v[c].w = v[c].w * inv * nw[c].w;
+                    }
+                }
+                float amax = fmaxf(fmaxf(fabsf(v[c].x), fabsf(v[c].y)), fmaxf(fabsf(v[c].z), fabsf(v[c].w)));
+                for (int o = 4; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 8));
+                const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+                if (i < K) {
+                    const uint32_t q0 = static_cast<uint8_t>(static_cast<int8_t>(roundf(v[c].x * id)));
+                    const uint32_t q1 = static_cast<uint8_t>(static_cast<int8_t>(roundf(v[c].y * id)));
+                    const uint32_t q2 = static_cast<uint8_t>(static_cast<int8_t>(roundf(v[c].z * id)));
+                    const uint32_t q3 = static_cast<uint8_t>(static_cast<int8_t>(roundf(v[c].w * id)));
+                    *reinterpret_cast<uint32_t*>(sq + t * K + i) = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24);
+                    if ((i & 31u) == 0u) sd[t * nb + (i >> 5)] = static_cast<float>(static_cast<_Float16>(dd));
+                }
+            }
+        }
+    }
+    __syncthreads();
+
+    // 2) segment of this workgroup (wave-uniform)
+    uint32_t s = 0;
+    while (s + 1u < k.nseg && bx >= pick(s, k.wg_end[0], k.wg_end[1], k.wg_end[2], k.wg_end[3])) ++s;
+    const uint32_t wg0 = s == 0u ? 0u : pick(s - 1u, k.wg_end[0], k.wg_end[1], k.wg_end[2], k.wg_end[3]);
+    const uint32_t rows = pick(s, k.rows[0], k.rows[1], k.rows[2], k.rows[3]);
+    const uint32_t ys = pick(s, k.y_stride[0], k.y_stride[1], k.y_stride[2], k.y_stride[3]);
+    const uint64_t wqb = pick(s, k.wq[0], k.wq[1], k.wq[2], k.wq[3]);
+    const uint64_t wdb = pick(s, k.wd[0], k.wd[1], k.wd[2], k.wd[3]);
+    float* y = VJ_GLOBAL_PTR(float, pick(s, k.y[0], k.y[1], k.y[2], k.y[3])) + uint64_t(slot) * (expert ? ys : 0u);
+    const uint64_t base_row = expert ? uint64_t(VJ_GLOBAL_PTR(const int32_t, k.ids)[slot]) * rows : 0u;
+
+    const uint32_t n16 = K >> 4;
+    const uint32_t G = n16 >= 64u ? 64u : (n16 >= 32u ? 32u : 16u);
+    const uint32_t rpw = 64u / G, lane = tid & 63u, lr = lane & (G - 1u);
+    const uint32_t rpg = 4u * rpw;
+    uint32_t it = 0;
+#if VJ_GEMV_BURST > 1
+    if (M == 1u)
+        for (; it + VJ_GEMV_BURST <= k.rg; it += VJ_GEMV_BURST) {
+            const uint32_t row = ((bx - wg0) * k.rg + it) * rpg + (tid >> 6) * rpw + lane / G;
+            if (row + (VJ_GEMV_BURST - 1u) * rpg >= rows) break;  // the tail takes the single-row path below
+            const uint64_t grow = base_row + row;
+            rows_dot_burst<1, VJ_GEMV_BURST>(VJ_GLOBAL_PTR(const int8_t, wqb) + grow * K,
+                                             VJ_GLOBAL_PTR(const uint16_t, wdb) + grow * nb, sq, sd, K, G, lr, y,
+                                             ys, row, rpg, mode, k.scale);
+        }
+#endif
+#if VJ_GEMV_MBURST > 1
+    if (M > 1u)
+        for (; it + VJ_GEMV_MBURST <= k.rg; it += VJ_GEMV_MBURST) {
+            const uint32_t row = ((bx - wg0) * k.rg + it) * rpg + (tid >> 6) * rpw + lane / G;
+            if (row + (VJ_GEMV_MBURST - 1u) * rpg >= rows) break;
+            const uint64_t grow = base_row + row;
+            const int8_t* wq = VJ_GLOBAL_PTR(const int8_t, wqb) + grow * K;
+            const uint16_t* wd = VJ_GLOBAL_PTR(const uint16_t, wdb) + grow * nb;
+            switch (M) {
+                case 2: rows_dot_burst<2, VJ_GEMV_MBURST>(wq, wd, sq, sd, K, G, lr, y, ys, row, rpg, mode, k.scale); break;
+                case 3: rows_dot_burst<3, VJ_GEMV_MBURST>(wq, wd, sq, sd, K, G, lr, y, ys, row, rpg, mode, k.scale); break;
+                default: rows_dot_burst<4, VJ_GEMV_MBURST>(wq, wd, sq, sd, K, G, lr, y, ys, row, rpg, mode, k.scale); break;
+            }
+        }
+#endif
+    for (; it < k.rg; ++it) {
+        uint32_t row = ((bx - wg0) * k.rg + it) * rpg + (tid >> 6) * rpw + lane / G;
+#if VJ_GEMV_ROWS > 1
+        VJ_OPAQUE(row);  // else every address derived from it is carried through this loop in registers of its own
+#endif
+        if (row >= rows) break;  // rows grow with it: a sub-group (shared row) leaves together
+        const uint64_t grow = base_row + row;
+        const int8_t* wq = VJ_GLOBAL_PTR(const int8_t, wqb) + grow * K;
+        const uint16_t* wd = VJ_GLOBAL_PTR(const uint16_t, wdb) + grow * nb;
+        switch (M) {
+            case 1: rows_dot<1>(wq, wd, sq, sd, K, G, lr, y, ys, row, mode, k.scale); break;
+            case 2: rows_dot<2>(wq, wd, sq, sd, K, G, lr, y, ys, row, mode, k.scale); break;
+            case 3: rows_dot<3>(wq, wd, sq, sd, K, G, lr, y, ys, row, mode, k.scale); break;
+            default: rows_dot<4>(wq, wd, sq, sd, K, G, lr, y, ys, row, mode, k.scale); break;
+        }
+    }
+}
+
+} // namespace

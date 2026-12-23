@@ -1,0 +1,29 @@
+{
+  "claim": "iq2-wave-down standalone raw M1 step sensitivity (sealed UPDATE 28f common overhead)",
+  "baseline_us": 27463.773995882675,
+  "forecast_us": 27419.253995882747,
+  "inputs": [
+    {
+      "name": "down",
+      "value": 977.84,
+      "label": "MEASURED",
+      "source": "main/work/t41/a42/mri.tsv rank 0 stamped hot_down across all IQ2 layers per step"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 44.52 us/step versus b28b95b, incorrect mixed operands, wrong answers or spills"
+}

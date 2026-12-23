@@ -1,0 +1,16 @@
+{
+  "id": "iq-short-digit",
+  "before": {
+    "layer_overhead_us": 693.9
+  },
+  "after": {
+    "layer_overhead_us": 688.725
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t34/idx-dist.log; see PROOF.md"
+    }
+  },
+  "refuted_if": "sum of first twelve short idx_select MRI above 500 us, wrong ties or slower held-out chat"
+}

@@ -1,0 +1,5 @@
+# Joint shared gate and up issue
+
+MEASURED hs34 rank 0 29 us/layer (UPDATE 28). DERIVED conditional sensitivity, not a measured gain. Each 768x5120 matrix is 2703360 bytes. Together 6.27 us at 862 GB/s; non-read budget 22.73 us. Currently separate gate and up VM issue and drain for each of 20 iterations, with only 384 waves (1.6/SIMD). Launch both weight streams ahead of the first consume, reducing serialized groups 40 to 20. Recovering 7 us requires 14 of 22.73 non-read us to be exposed memory dependencies; equivalent to removing ~95 CU cycles per iteration (7*1745*60/7680). Test this optimistic case, reject spills. Only compiler scheduling hints change; same x and sx, no barrier or ABI change. Compare against issue, not summable with its Q5 GU effect.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 642.7 - 7 = 635.7 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

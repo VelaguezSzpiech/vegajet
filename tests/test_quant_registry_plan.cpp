@@ -9,6 +9,19 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <cstdlib>
+#include <new>
+
+static bool limit_alloc = false;
+static std::size_t allocation_limit = 4096;
+static unsigned oversized_allocs = 0;
+__attribute__((noinline)) void* operator new(std::size_t n) {
+    if (limit_alloc && n > allocation_limit) { ++oversized_allocs; throw std::bad_alloc(); }
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+__attribute__((noinline)) void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
 
 using namespace vegajet;
 using namespace vegajet::quant;
@@ -164,6 +177,66 @@ void test_q4_dot8_tcc_skew() {
     nt.device_image.pop_back();
     std::vector<float> back;
     VJ_CHECK(!dequantize_native(nt, back));
+}
+
+void test_non_iq_rejection() {
+    const std::vector<float> sentinel = {42.0f, -7.0f};
+    auto reject = [&](const NativeTensor& t) {
+        std::vector<float> out = sentinel;
+        VJ_CHECK(!dequantize_native(t, out));
+        VJ_CHECK(out == sentinel);
+    };
+    NativeTensor q8;
+    q8.format = NativeFormat::VJ_Q8_DP4A;
+    q8.rows = q8.q8.rows = 1;
+    q8.cols = q8.q8.cols = 64;
+    q8.q8.qs.assign(64, 1);
+    q8.q8.ds.assign(2, 0x3c00);
+    auto bad = q8;
+    bad.q8.qs.pop_back(); reject(bad);
+    bad = q8; bad.q8.cols = 96; bad.q8.ds.push_back(0x3c00); reject(bad);
+    bad = q8; bad.q8.rows = 2; reject(bad);
+    bad = q8; bad.q8.ds.pop_back(); reject(bad);
+    bad = q8; bad.q8.ds.push_back(0); reject(bad);
+    bad = q8; bad.cols = bad.q8.cols = 63; bad.q8.qs.pop_back(); reject(bad);
+    bad = q8; bad.rows = bad.q8.rows = 0; reject(bad);
+
+    const auto disk = make_disk(GgmlType::Q4_0, 1, 64);
+    NativeTensor q4;
+    VJ_CHECK(UnpackerRegistry::instance().convert(GgmlType::Q4_0, disk.data(), disk.size(), 1, 64, q4));
+    bad = q4; bad.device_image.pop_back(); reject(bad);
+    bad = q4; bad.device_image.push_back(0); reject(bad);
+    bad = q4; bad.qs_layout.stride_bytes = 1; reject(bad);
+    bad = q4; bad.ds_layout.stride_bytes = 1; reject(bad);
+    bad = q4; bad.cols = 63; reject(bad);
+    bad = q4; bad.rows = 0; reject(bad);
+    for (auto t : {q8, q4}) {
+        t.rows = UINT32_MAX;
+        t.cols = UINT32_MAX - 31;
+        if (t.format == NativeFormat::VJ_Q8_DP4A) {
+            t.q8.rows = t.rows;
+            t.q8.cols = t.cols;
+        }
+        std::vector<float> out = sentinel;
+        oversized_allocs = 0;
+        allocation_limit = 4096;
+        limit_alloc = true;
+        bool ok = true, threw = false;
+        try { ok = dequantize_native(t, out); } catch (const std::bad_alloc&) { threw = true; }
+        limit_alloc = false;
+        VJ_CHECK(!ok && !threw && oversized_allocs == 0 && out == sentinel);
+    }
+    for (const auto* t : {&q8, &q4}) {
+        std::vector<float> out = sentinel;
+        allocation_limit = 16;
+        oversized_allocs = 0;
+        limit_alloc = true;
+        bool ok = true, threw = false;
+        try { ok = dequantize_native(*t, out); } catch (const std::bad_alloc&) { threw = true; }
+        limit_alloc = false;
+        VJ_CHECK(!ok && !threw && oversized_allocs > 0);
+        VJ_CHECK(out == sentinel);
+    }
 }
 
 void test_plugin_and_validation() {
@@ -385,7 +458,7 @@ void test_summarize_gguf() {
     // No architecture: refused.
     vjtest::GgufWriter w2;
     w2.kv_u32("x.block_count", 1);
-    const std::string p2 = vjtest::write_temp(w2.build(), "bin");
+    const std::string p2 = vjtest::write_temp(w2.build(), "bin2");
     GgufFile f2;
     VJ_CHECK(f2.open(p2));
     VJ_CHECK(!rig::summarize_gguf(f2, m, &err) && err.find("architecture") != std::string::npos);
@@ -394,7 +467,67 @@ void test_summarize_gguf() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "g1") == 0) {
+        const auto disk = make_disk(GgmlType::IQ3_XXS, 1, 256);
+        NativeTensor t;
+        VJ_CHECK(UnpackerRegistry::instance().convert(GgmlType::IQ3_XXS, disk.data(), disk.size(), 1, 256, t));
+        std::vector<float> out = {42.0f};
+        auto wrong_type = t;
+        wrong_type.source = GgmlType::Q4_0;
+        VJ_CHECK(!dequantize_native(wrong_type, out));
+        VJ_CHECK(out == std::vector<float>{42.0f});
+        allocation_limit = 512;
+        limit_alloc = true;
+        bool allocation_ok = true, allocation_threw = false;
+        try { allocation_ok = dequantize_native(t, out); } catch (const std::bad_alloc&) { allocation_threw = true; }
+        limit_alloc = false;
+        VJ_CHECK(!allocation_ok && !allocation_threw && oversized_allocs == 1);
+        VJ_CHECK(out == std::vector<float>{42.0f});
+        oversized_allocs = 0;
+        allocation_limit = 4096;
+        t.rows = t.iq.rows = 64;
+        bool ok = false, threw = false;
+        limit_alloc = true;
+        try { ok = dequantize_native(t, out); } catch (const std::bad_alloc&) { threw = true; }
+        limit_alloc = false;
+        VJ_CHECK(!threw && !ok && oversized_allocs == 0);
+        VJ_CHECK(out == std::vector<float>{42.0f});
+        return 0;
+    }
+    {
+        const auto disk = make_disk(GgmlType::IQ3_XXS, 1, 256);
+        NativeTensor t;
+        VJ_CHECK(UnpackerRegistry::instance().convert(GgmlType::IQ3_XXS, disk.data(), disk.size(), 1, 256, t));
+        std::vector<float> out = {42.0f};
+        auto bad = t;
+        bad.iq.index_plane.push_back(0);
+        VJ_CHECK(!dequantize_native(bad, out));
+        VJ_CHECK(out == std::vector<float>{42.0f});
+        bad = t;
+        bad.rows = 2;
+        VJ_CHECK(!dequantize_native(bad, out));
+        VJ_CHECK(out == std::vector<float>{42.0f});
+        bad = t;
+        bad.iq.cols = 512;
+        VJ_CHECK(!dequantize_native(bad, out));
+        VJ_CHECK(out == std::vector<float>{42.0f});
+        std::vector<float> bounded(258, 42.0f);
+        VJ_CHECK(!dequantize_vj_iq_checked(t.iq, bounded.data() + 1, 255));
+        VJ_CHECK(bounded == std::vector<float>(258, 42.0f));
+        VJ_CHECK(!dequantize_vj_iq_checked(t.iq, nullptr, 256));
+        bad = t;
+        bad.iq.scale_plane.pop_back();
+        VJ_CHECK(!dequantize_vj_iq_checked(bad.iq, bounded.data() + 1, 256));
+        VJ_CHECK(bounded == std::vector<float>(258, 42.0f));
+        VJ_CHECK(!dequantize_native(bad, out));
+        VJ_CHECK(out == std::vector<float>{42.0f});
+        VJ_CHECK(dequantize_vj_iq_checked(t.iq, bounded.data() + 1, 256));
+        VJ_CHECK(bounded.front() == 42.0f && bounded.back() == 42.0f);
+        VJ_CHECK(dequantize_native(t, out));
+        VJ_CHECK(std::equal(out.begin(), out.end(), bounded.begin() + 1));
+    }
+    test_non_iq_rejection();
     test_round_trip_table();
     test_q4_dot8_tcc_skew();
     test_plugin_and_validation();

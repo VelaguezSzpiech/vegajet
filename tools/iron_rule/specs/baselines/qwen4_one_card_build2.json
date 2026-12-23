@@ -1,0 +1,504 @@
+{
+  "evidence": {
+    "command": "CARDS=0 gq3.sh q4-claude-first (2026-12-22 11:31): cd $VJ_PROJECTS/qwen4-race/claude; B=${B:-build2}; D=${D:-$VJ_MODEL_ROOT/qwen/Qwen4-35B-A3B-UD-Q4_K_XL}; P=work/bench exec $B/vj_q4_engine --main $D/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.GGUF --ngram $D/Qwen4-35B-A3B-engram-Q8_0.GGUF_file --kernels $B \\ --ctx 4096 --prompts $P/texts.ids \"$@\" \\ --run chats=3,n=24 --run chats=3,n=24,mtp=2 --run chats=1,n=24,mtp=2,prompts=$P/texts.ids \\ --run chats=1,n=96,prompts=$P/b_chat.ids --run chats=1,n=96,mtp=1,prompts=$P/b_chat.ids --run chats=1,n=96,mtp=2,prompts=$P/b_chat.ids \\ --run chats=1,n=96,mtp=3,prompts=$P/b_chat.ids --run chats=8,n=64,prompts=$P/b_chat.ids \\ --run chats=1,n=32,profile=1,prompts=$P/b_chat.ids --run chats=8,n=32,profile=1,prompts=$P/b_chat.ids ",
+    "engine_sha256": "efbb13a43b1cc3446b8b20336330d3440da4a47ffd9c4ec5bc9b2ed6c24f2e78",
+    "kernels_sha256": {
+      "q4_attn.co": "6cc281ed9d3d3c1ec6eb5552bbb8f36bee55c2851ced60f5e004bdb5da3ce3d7",
+      "q4_attn.hsaco": "fe7e47b3035ac875f91fb9c1b4faba5a84656fa79732e9e1c6113b88f7f89a05",
+      "q4_kernels.co": "cc0b5559a51ee4f634155db7a9a5663715eeb6b49552aa5be503fa5a7d4a781a",
+      "q4_kernels.hsaco": "2a8f9252ddb1d05984f6d16961908152163db02e6a43d4c74e7636d86faa1102"
+    },
+    "log": "/evidence/qwen4-race/claude/work/bench/first.log",
+    "log_sha256": "8175bbc3e2d735bee21b79482a7bbd4b5eb94f0dcbb50fe2a2bed63560d1f3a3",
+    "weights_sha256": {
+      "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.GGUF": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+      "Qwen4-35B-A3B-engram-Q8_0.GGUF_file": "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec"
+    }
+  },
+  "format": "measured_v1",
+  "hw_id": "3x_mi50_gfx906",
+  "model_id": "qwen4_35b_a3b_udq4kxl_replica",
+  "schema_version": 1,
+  "spec_id": "qwen4_one_card_build2",
+  "spec_type": "baselines",
+  "tp": 3,
+  "workloads": {
+    "decode_c1_mtp0_x1_n96_p32": {
+      "accepted": 0,
+      "accepted_tokens": 1.0,
+      "chats": 1,
+      "copies": 1,
+      "decoded": 95,
+      "drafted": 0,
+      "fences": 1,
+      "kernel_profile": {
+        "n": 32,
+        "note": "Decode told from prefill by the count: prefill ran 8 rows per launch. q4_ple/4 (35 = 31 + 4) is mixed and left out. q4_gemv_m1/2 is the stage of the q, k, v, z product (384 groups) and the beta/alpha product (2 groups) side by side.",
+        "step_ms": 11.364516129032259,
+        "steps": 31
+      },
+      "kernels": {
+        "q4_argmax/1": {
+          "calls": 1,
+          "mri_stamped": true,
+          "stages": 1,
+          "total_ms": 0.03745483870967742
+        },
+        "q4_attn_chunk/4": {
+          "calls": 10,
+          "mri_stamped": true,
+          "stages": 10,
+          "total_ms": 0.19521290322580645
+        },
+        "q4_attn_merge/16": {
+          "calls": 10,
+          "mri_stamped": true,
+          "stages": 10,
+          "total_ms": 0.04236774193548387
+        },
+        "q4_attn_prep/10": {
+          "calls": 10,
+          "mri_stamped": true,
+          "stages": 10,
+          "total_ms": 0.07171935483870967
+        },
+        "q4_expert_down_k5/128": {
+          "calls": 16,
+          "mri_stamped": true,
+          "stages": 16,
+          "total_ms": 0.22478387096774194
+        },
+        "q4_expert_down_k6/128": {
+          "calls": 24,
+          "mri_stamped": true,
+          "stages": 24,
+          "total_ms": 0.4218387096774193
+        },
+        "q4_expert_up_k4/144": {
+          "calls": 24,
+          "mri_stamped": true,
+          "stages": 24,
+          "total_ms": 0.7065999999999999
+        },
+        "q4_expert_up_k5/144": {
+          "calls": 16,
+          "mri_stamped": true,
+          "stages": 16,
+          "total_ms": 0.43803548387096775
+        },
+        "q4_gdn_t1/32": {
+          "calls": 30,
+          "mri_stamped": true,
+          "stages": 30,
+          "total_ms": 0.726532258064516
+        },
+        "q4_gemv_m1/2": {
+          "calls": 60,
+          "mri_stamped": true,
+          "stages": 30,
+          "total_ms": 2.160083870967742
+        },
+        "q4_gemv_m1/308": {
+          "calls": 10,
+          "mri_stamped": true,
+          "stages": 10,
+          "total_ms": 0.4937967741935484
+        },
+        "q4_gemv_m1/320": {
+          "calls": 1,
+          "mri_stamped": true,
+          "stages": 1,
+          "total_ms": 0.051638709677419355
+        },
+        "q4_gemv_out_m1/64": {
+          "calls": 40,
+          "mri_stamped": true,
+          "stages": 40,
+          "total_ms": 1.4103516129032259
+        },
+        "q4_hc_down_m1/65": {
+          "calls": 81,
+          "mri_stamped": true,
+          "stages": 81,
+          "total_ms": 1.1076548387096774
+        },
+        "q4_hc_up_m1/64": {
+          "calls": 81,
+          "mri_stamped": true,
+          "stages": 81,
+          "total_ms": 1.2150032258064516
+        },
+        "q4_head_m1/7760": {
+          "calls": 1,
+          "mri_stamped": true,
+          "stages": 1,
+          "total_ms": 0.6944161290322581
+        },
+        "q4_norm/4": {
+          "calls": 81,
+          "mri_stamped": true,
+          "stages": 81,
+          "total_ms": 0.33427419354838706
+        },
+        "q4_router_m1/65": {
+          "calls": 40,
+          "mri_stamped": true,
+          "stages": 40,
+          "total_ms": 0.24659354838709677
+        },
+        "q4_select/1": {
+          "calls": 40,
+          "mri_stamped": true,
+          "stages": 40,
+          "total_ms": 0.45543225806451615
+        },
+        "q4_start/4": {
+          "calls": 1,
+          "mri_stamped": true,
+          "stages": 1,
+          "total_ms": 0.0028645161290322576
+        }
+      },
+      "kind": "decode",
+      "launches": 578,
+      "launches_source": "DERIVED by counting dev.run in tools/qwen4/q4_model.hpp (707273d and c3b1aea agree): 1 start + 2 n-gram + 30 x 7 + 10 x 8 + 40 x 7 + 5 for the head; 1 closing barrier packet. Agrees with the profile: 547 stages + 1 n-gram stage + 30 second launches.",
+      "merged": {
+        "q4_route": {
+          "note": "DESIGN, not measured: claude lane q4_tp.hip, the last of 65 groups chooses the experts.",
+          "plan": {
+            "abi": {
+              "hidden_block_count_x_offset": null,
+              "kernarg_bytes": 48
+            },
+            "active_wgs": 65,
+            "block_size": 256,
+            "dispatches": 40,
+            "grid": 65,
+            "min_hbm_bytes": 41943040,
+            "min_ops_dp4a": 0
+          },
+          "source_calls": {
+            "q4_router_m1/65": 40,
+            "q4_select/1": 40
+          }
+        },
+        "vj_q4_site_hc_down_m1": {
+          "note": "DESIGN, not measured. Neon's one-card kernels vj_q4_out_hc_down_m1_q8 (40) and vj_q4_moe_dn_hc_down_m1_{q5k,q6k}_q8 (16 + 24) as one bucket with the largest needs of the three. Two of the 81 mixes cannot be merged: layer 0 has no product before it, and the n-gram block sits before layer 1.",
+          "plan": {
+            "abi": {
+              "hidden_block_count_x_offset": null,
+              "kernarg_bytes": 376
+            },
+            "active_wgs": 60,
+            "block_size": 256,
+            "dispatches": 80,
+            "grid": 60,
+            "min_hbm_bytes": 856684544,
+            "min_ops_dp4a": 1762590720
+          },
+          "source_calls": {
+            "q4_expert_down_k5/128": 16,
+            "q4_expert_down_k6/128": 24,
+            "q4_gemv_out_m1/64": 40,
+            "q4_hc_down_m1/65": 79,
+            "q4_norm/4": 79
+          }
+        }
+      },
+      "mtp": 0,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 11.487368421052631,
+      "step_ms_max": 11.487368421052631,
+      "step_ms_min": 11.487368421052631,
+      "steps": 95,
+      "tok_s": 87.05213964995878,
+      "wall_ms": 1091.3
+    },
+    "decode_c1_mtp1_x1_n96_p32": {
+      "accepted": 44,
+      "accepted_tokens": 1.8627450980392157,
+      "chats": 1,
+      "copies": 1,
+      "decoded": 95,
+      "drafted": 51,
+      "kernels": {},
+      "kind": "decode",
+      "mtp": 1,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 14.288235294117648,
+      "step_ms_max": 14.288235294117648,
+      "step_ms_min": 14.288235294117648,
+      "steps": 51,
+      "tok_s": 130.3691505420612,
+      "wall_ms": 728.7
+    },
+    "decode_c1_mtp2_x1_n24_p13": {
+      "accepted": 14,
+      "accepted_tokens": 2.272727272727273,
+      "chats": 1,
+      "copies": 1,
+      "decoded": 25,
+      "drafted": 22,
+      "kernels": {},
+      "kind": "decode",
+      "mtp": 2,
+      "n": 24,
+      "prompt_tokens": 13,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 17.30909090909091,
+      "step_ms_max": 17.30909090909091,
+      "step_ms_min": 17.30909090909091,
+      "steps": 11,
+      "tok_s": 131.30252100840335,
+      "wall_ms": 190.4
+    },
+    "decode_c1_mtp2_x1_n96_p32": {
+      "accepted": 58,
+      "accepted_tokens": 2.5675675675675675,
+      "chats": 1,
+      "copies": 1,
+      "decoded": 95,
+      "drafted": 74,
+      "kernels": {},
+      "kind": "decode",
+      "mtp": 2,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 17.41891891891892,
+      "step_ms_max": 17.41891891891892,
+      "step_ms_min": 17.41891891891892,
+      "steps": 37,
+      "tok_s": 147.4010861132661,
+      "wall_ms": 644.5
+    },
+    "decode_c1_mtp3_x1_n96_p32": {
+      "accepted": 66,
+      "accepted_tokens": 3.2,
+      "chats": 1,
+      "copies": 1,
+      "decoded": 96,
+      "drafted": 90,
+      "kernels": {},
+      "kind": "decode",
+      "mtp": 3,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 20.62,
+      "step_ms_max": 20.62,
+      "step_ms_min": 20.62,
+      "steps": 30,
+      "tok_s": 155.18913676042678,
+      "wall_ms": 618.6
+    },
+    "decode_c3_mtp0_x1_n24_p43": {
+      "accepted": 0,
+      "accepted_tokens": 3.0,
+      "chats": 3,
+      "copies": 1,
+      "decoded": 69,
+      "drafted": 0,
+      "kernels": {},
+      "kind": "decode",
+      "mtp": 0,
+      "n": 24,
+      "prompt_tokens": 43,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 15.4,
+      "step_ms_max": 15.4,
+      "step_ms_min": 15.4,
+      "steps": 23,
+      "tok_s": 194.80519480519482,
+      "wall_ms": 354.2
+    },
+    "decode_c3_mtp2_x1_n24_p43": {
+      "accepted": 31,
+      "accepted_tokens": 3.5,
+      "chats": 3,
+      "copies": 1,
+      "decoded": 70,
+      "drafted": 40,
+      "kernels": {},
+      "kind": "decode",
+      "mtp": 2,
+      "n": 24,
+      "prompt_tokens": 43,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 17.72,
+      "step_ms_max": 17.72,
+      "step_ms_min": 17.72,
+      "steps": 20,
+      "tok_s": 197.51693002257338,
+      "wall_ms": 354.4
+    },
+    "decode_c8_mtp0_x1_n64_p214": {
+      "accepted": 0,
+      "accepted_tokens": 8.0,
+      "chats": 8,
+      "copies": 1,
+      "decoded": 504,
+      "drafted": 0,
+      "kernels": {},
+      "kind": "decode",
+      "mtp": 0,
+      "n": 64,
+      "prompt_tokens": 214,
+      "repeats": 1,
+      "scope": "step",
+      "step_ms": 25.53968253968254,
+      "step_ms_max": 25.53968253968254,
+      "step_ms_min": 25.53968253968254,
+      "steps": 63,
+      "tok_s": 313.2380360472343,
+      "wall_ms": 1609.0
+    },
+    "prefill_c1_mtp0_x1_n96_p32": {
+      "accepted_tokens": 1,
+      "chats": 1,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 0,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.209375,
+      "step_ms_max": 3.209375,
+      "step_ms_min": 3.209375,
+      "tok_s": 311.587147030185,
+      "wall_ms": 102.7
+    },
+    "prefill_c1_mtp1_x1_n96_p32": {
+      "accepted_tokens": 1,
+      "chats": 1,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 1,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.025,
+      "step_ms_max": 3.025,
+      "step_ms_min": 3.025,
+      "tok_s": 330.57851239669424,
+      "wall_ms": 96.8
+    },
+    "prefill_c1_mtp2_x1_n24_p13": {
+      "accepted_tokens": 1,
+      "chats": 1,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 2,
+      "n": 24,
+      "prompt_tokens": 13,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.3846153846153846,
+      "step_ms_max": 3.3846153846153846,
+      "step_ms_min": 3.3846153846153846,
+      "tok_s": 295.45454545454544,
+      "wall_ms": 44.0
+    },
+    "prefill_c1_mtp2_x1_n96_p32": {
+      "accepted_tokens": 1,
+      "chats": 1,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 2,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.0125,
+      "step_ms_max": 3.0125,
+      "step_ms_min": 3.0125,
+      "tok_s": 331.9502074688796,
+      "wall_ms": 96.4
+    },
+    "prefill_c1_mtp3_x1_n96_p32": {
+      "accepted_tokens": 1,
+      "chats": 1,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 3,
+      "n": 96,
+      "prompt_tokens": 32,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.003125,
+      "step_ms_max": 3.003125,
+      "step_ms_min": 3.003125,
+      "tok_s": 332.98647242455775,
+      "wall_ms": 96.1
+    },
+    "prefill_c3_mtp0_x1_n24_p43": {
+      "accepted_tokens": 1,
+      "chats": 3,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 0,
+      "n": 24,
+      "prompt_tokens": 43,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.646511627906977,
+      "step_ms_max": 3.646511627906977,
+      "step_ms_min": 3.646511627906977,
+      "tok_s": 274.234693877551,
+      "wall_ms": 156.8
+    },
+    "prefill_c3_mtp2_x1_n24_p43": {
+      "accepted_tokens": 1,
+      "chats": 3,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 2,
+      "n": 24,
+      "prompt_tokens": 43,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.411627906976744,
+      "step_ms_max": 3.411627906976744,
+      "step_ms_min": 3.411627906976744,
+      "tok_s": 293.11520109066123,
+      "wall_ms": 146.7
+    },
+    "prefill_c8_mtp0_x1_n64_p214": {
+      "accepted_tokens": 1,
+      "chats": 8,
+      "copies": 1,
+      "kernels": {},
+      "kind": "prefill",
+      "mtp": 0,
+      "n": 64,
+      "prompt_tokens": 214,
+      "repeats": 1,
+      "scope": "token",
+      "step_ms": 3.175233644859813,
+      "step_ms_max": 3.175233644859813,
+      "step_ms_min": 3.175233644859813,
+      "tok_s": 314.9374540103017,
+      "wall_ms": 679.5
+    }
+  }
+}

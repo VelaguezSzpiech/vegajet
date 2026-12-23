@@ -1,0 +1,16 @@
+{
+  "id": "iq-list-emit",
+  "before": {
+    "layer_overhead_us": 706.025
+  },
+  "after": {
+    "layer_overhead_us": 695.1
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t34/idx-dist.log; see PROOF.md"
+    }
+  },
+  "refuted_if": "median idx_pack plus incremental idx_select above 48 us at 1M or any different id"
+}

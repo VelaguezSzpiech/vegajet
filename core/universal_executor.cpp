@@ -56,6 +56,9 @@ quant::TensorRole classify_tensor(const std::string& name) {
     // they would be handed a projection format they cannot have. Depthwise convolutions ([kernel, channels],
     // 4 values per channel) are small F32 filters, not projections.
     if (has(name, "norm") || has(name, ".bias") || has(name, "conv1d")) return quant::TensorRole::Other;
+    // ssm_a is one decay scalar per head; bailingmoe3 (llama.cpp SSM_A_NOSCAN) stores it 2-D as [1, n_head], which
+    // must not be mistaken for a projection. Exact suffix: ".ssm_alpha.weight" is a real projection.
+    if (name.size() > 6 && name.compare(name.size() - 6, 6, ".ssm_a") == 0) return quant::TensorRole::Other;
     if (has(name, ".attn_") || has(name, ".ffn_") || has(name, ".wq") || has(name, ".wk") || has(name, ".wv") ||
         has(name, ".wo") || has(name, "linear_attn") || has(name, "ssm_") || has(name, "hc_") ||
         has(name, ".indexer") || has(name, ".ple_") || has(name, ".engram_"))
@@ -108,10 +111,13 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
     // Every tensor in the file must be one the blueprint lowers, at the shape it lowers it at. An extra tensor is
     // a refusal too: it is a weight with no verified lowering path, not something to skip.
     const blueprint::TensorCheck tc = blueprint::check_tensors(file, desc);
-    if (!tc.ok() || tc.unexpected != 0)
+    if (!tc.ok() || tc.unexpected != 0) {
+        std::string examples;
+        for (const auto& problem : tc.problems) examples += (examples.empty() ? "" : "; ") + problem;
         return fail("universal executor: " + opt.artifact + " does not match the " + desc.blueprint + " tensor map (" +
                     std::to_string(tc.missing_required) + " missing, " + std::to_string(tc.bad_shape) + " misshapen, " +
-                    std::to_string(tc.unexpected) + " unexpected): " + (tc.problems.empty() ? "" : tc.problems.front()));
+                    std::to_string(tc.unexpected) + " unexpected): " + examples);
+    }
 
     // The pre-tokenizer is chosen from tokenizer.ggml.pre; a value with no verified split rule is refused rather
     // than tokenized with a neighbour's regex.
@@ -206,6 +212,18 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
             if (policy.format_bw_gbs.empty()) policy.format_bw_gbs = prof.format_bw_gbs;
         }
     }
+    // The KDA + MLA hybrid (bailingmoe3, core/vm_lower_bailingmoe3.hpp is_kda_mla_family: a KDA layer, every mixer
+    // KDA or MLA, plain residual) streams K-quant / Q8_0 / Q4_0 routed experts in place (vj_ling_kq_*): never let
+    // the format gate repack them lossily. Decided from metadata here because vegajet_models does not link the
+    // vmplan lowering.
+    {
+        const auto& mx = exec->desc_.mixer;
+        const bool kda = std::any_of(mx.begin(), mx.end(), [](blueprint::Mixer x) { return x == blueprint::Mixer::Kda; });
+        const bool kda_mla = std::all_of(mx.begin(), mx.end(), [](blueprint::Mixer x) {
+            return x == blueprint::Mixer::Kda || x == blueprint::Mixer::Mla;
+        });
+        if (kda && kda_mla && exec->desc_.dims.hc_streams <= 1 && !mx.empty()) policy.native_kquant_experts = true;
+    }
     const double share = opt.tp == 0 ? 1.0 : 1.0 / static_cast<double>(opt.tp);
     exec->ok_ = choose_formats(exec->model_, tensors, budget, share, policy, &exec->formats_, &exec->refusal_);
     if (!exec->ok_)
@@ -229,6 +247,23 @@ std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string*
         exec->engine_ = std::move(e);
     }
     if (err) err->clear();
+    return exec;
+}
+
+std::unique_ptr<Executor> make_pack_executor(const std::string& artifact, blueprint::Description desc,
+                                             const ops::ModelDesc& model, std::vector<TensorSpec> tensors,
+                                             const FormatDecision& formats, uint64_t budget) {
+    if (artifact.empty()) return nullptr;
+    auto exec = std::unique_ptr<Executor>(new Executor());
+    exec->ok_ = true;
+    exec->artifact_ = artifact;
+    exec->blueprint_ = desc.blueprint;
+    exec->desc_ = std::move(desc);
+    exec->model_ = model;
+    exec->formats_ = formats;
+    exec->tensors_ = std::move(tensors);
+    exec->budget_ = budget;
+    exec->model_bytes_ = formats.total_bytes;
     return exec;
 }
 

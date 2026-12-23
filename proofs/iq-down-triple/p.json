@@ -1,0 +1,16 @@
+{
+  "id": "iq-down-triple",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 547.6500000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "t47/a48/mri.tsv IQ1_S + IQ2_XXS rank 0; hs50 ISA; UPDATE 28h GU-LIMIT; see PROOF.md"
+    }
+  },
+  "refuted_if": "Below 62 us/step vs hs50 on common Down sites, extra x loads, changed outputs, lost waves or spills."
+}

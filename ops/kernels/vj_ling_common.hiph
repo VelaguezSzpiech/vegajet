@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared device helpers for the bailingmoe3 (Ling-3.2-Air) KDA and grouped-router kernels.
+// Compiles for gfx906 under hipcc, or for the host CPU emulator under -DVJ_CPU_EMU.
+#pragma once
+
+#if defined(VJ_CPU_EMU)
+#include "vj_cpu_emu.hpp"
+#define VJ_DEV static inline
+#else
+#include <hip/hip_runtime.h>
+#define VJ_DEV __device__ __forceinline__
+#endif
+
+#include "vj_ling_abi.hpp"
+
+namespace vjling {
+
+// Value of lane (lane ^ M) of the same wave64. M < 32: ds_swizzle bit-mask mode (and=0x1f, or=0, xor=M),
+// no address VGPR and no LDS traffic. M == 32: ds_bpermute via __shfl_xor. All 64 lanes must execute it.
+template <uint32_t M> VJ_DEV float xor_f32(float v) {
+#if defined(VJ_CPU_EMU)
+    return vjemu::wave_xor(v, M);
+#else
+    if constexpr (M < 32u) {
+        return __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(v), static_cast<int>((M << 10) | 0x1fu)));
+    } else {
+        return __shfl_xor(v, static_cast<int>(M), 64);
+    }
+#endif
+}
+
+template <uint32_t M> VJ_DEV uint32_t xor_u32(uint32_t v) {
+#if defined(VJ_CPU_EMU)
+    return vjemu::wave_xor(v, M);
+#else
+    if constexpr (M < 32u) {
+        return static_cast<uint32_t>(__builtin_amdgcn_ds_swizzle(static_cast<int>(v), static_cast<int>((M << 10) | 0x1fu)));
+    } else {
+        return static_cast<uint32_t>(__shfl_xor(static_cast<int>(v), static_cast<int>(M), 64));
+    }
+#endif
+}
+
+// Sum over the 32 lanes of a half-wave (lanes 0..31 and 32..63 reduce independently). Butterfly, so every
+// lane of the half ends with the identical bit pattern (same operand order on every lane: a + b where a is
+// the lane's own partial; IEEE add is commutative so lane and partner compute the same value).
+VJ_DEV float half_sum32(float v) {
+    v += xor_f32<16>(v);
+    v += xor_f32<8>(v);
+    v += xor_f32<4>(v);
+    v += xor_f32<2>(v);
+    v += xor_f32<1>(v);
+    return v;
+}
+
+VJ_DEV float wave_sum64(float v) {
+    v = half_sum32(v);
+    v += xor_f32<32>(v);
+    return v;
+}
+
+// ggml_vec_sigmoid_f32 / ggml_sigmoid: 1 / (1 + expf(-x))
+VJ_DEV float sigmoid_ref(float x) { return 1.0f / (1.0f + expf(-x)); }
+// ggml_silu_f32: x / (1 + expf(-x))
+VJ_DEV float silu_ref(float x) { return x / (1.0f + expf(-x)); }
+
+}  // namespace vjling

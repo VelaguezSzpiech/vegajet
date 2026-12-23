@@ -123,12 +123,34 @@ struct PackedVjSub4 {
     std::vector<uint32_t> qs, dm;
     size_t total_bytes() const { return (qs.size()+dm.size())*4; }
 };
+// Typed condition: finite, well-formed weights whose per-group affine metadata (FP16 scale or zero point) is not
+// representable. It is a property of the values, not of the input's validity, so a caller that rescaled the weights
+// (an RMSNorm gamma fold) may treat it as "this rescaling is not representable" and fall back. Every malformed-input
+// failure (no decoder, row decode, geometry, non-finite source) stays a plain std::invalid_argument. Derives from
+// std::invalid_argument, so existing handlers and the message are unchanged.
+class Sub4MetadataRangeError : public std::invalid_argument {
+public:
+    using std::invalid_argument::invalid_argument;
+};
 PackedVjSub4 pack_f32_to_vj_sub4(const float*, uint32_t rows, uint32_t cols,
                                NativeFormat, uint32_t group = 64);
 PackedVjSub4 pack_f16_to_vj_sub4(const uint16_t*, uint32_t rows, uint32_t cols,
                                NativeFormat, uint32_t group = 64);
 uint32_t sub4_code(const PackedVjSub4&, size_t index);
 void dequantize_vj_sub4(const PackedVjSub4&, float*);
+// Load-time sub-4 transcode (Q3_DOT8 -> Q2_DOT8, same group-64 affine layout, no rotation): decode the source
+// codes back to FP32 and re-pack the target lattice. Also the planar-bank twin used by the DS41 uploader: each
+// expert slab is `rows` x `cols`, code plane carries (or omits) four trailing zero guard words per expert and the
+// metadata plane is rows x cols/group words; output is always the guarded planar layout the engine row-interleaves.
+PackedVjSub4 transcode_vj_sub4(const PackedVjSub4& src, NativeFormat dst);
+PackedVjSub4 transcode_vj_sub4_q3_to_q2(const PackedVjSub4& src);
+// In-place single slab for use inside an expert loader worker. On error the image may be partially written.
+bool transcode_planar_expert_q3_to_q2(std::vector<uint8_t>& image, uint64_t& meta_off, uint32_t rows,
+                                      uint32_t cols, uint32_t group, std::string* why);
+bool transcode_planar_bank_q3_to_q2(const uint8_t* src_codes, size_t src_codes_bytes, const uint8_t* src_meta,
+                                    size_t src_meta_bytes, uint32_t experts, uint32_t rows_per_expert, uint32_t cols,
+                                    uint32_t group, std::vector<uint8_t>* out_codes, std::vector<uint8_t>* out_meta,
+                                    std::string* why);
 // x: consecutive signed int4 codes represented as int8, scale per block32.
 // Integer dot and sum, then affine epilogue. Output [M,rows].
 void gemv_vj_sub4(const PackedVjSub4&, const int8_t* x, const float* scales,
@@ -259,11 +281,21 @@ PackedVjQ4A8 repack_to_vj_q4_a8(DiskQuantType t, const uint8_t* src, uint32_t ro
 void quantize_q4a8_row(const float* row, uint8_t* qs_row, uint32_t* dm, uint32_t cols);
 void quantize_q8_row(const float* row, int8_t* qs_row, uint16_t* ds, uint32_t cols);
 
+// Checked forward: exact source extent and representable nonempty shape required;
+// failure leaves out unchanged. The legacy overload cannot verify source extent.
+bool repack_to_vj_iq_checked(DiskQuantType t, const uint8_t* src, size_t src_bytes,
+                             uint64_t rows, uint64_t cols, PackedVjIq& out);
 PackedVjIq repack_to_vj_iq(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols);
 
 void dequantize_vj_q8(const PackedVjQ8& p, float* out);
 void dequantize_vj_q4_dot8(const PackedVjQ4Dot8& p, float* out);
 void dequantize_vj_q4_a8(const PackedVjQ4A8& p, float* out);
+// Malformed or empty IQ images return an empty inverse; dequantize leaves output untouched.
+// Nonempty images require complete rows and exact plane lengths for the registered disk schema.
+// Checked variant requires capacity in float elements; failure leaves output untouched.
+bool dequantize_vj_iq_checked(const PackedVjIq& p, float* out, size_t out_elements);
+// Reconstruct once, validate before allocating decoded output, and swap only on success.
+bool dequantize_vj_iq_checked(const PackedVjIq& p, std::vector<float>& out);
 void dequantize_vj_iq(const PackedVjIq& p, float* out);
 std::vector<uint8_t> unpack_vj_iq_to_disk(const PackedVjIq& p);  // exact inverse of repack_to_vj_iq
 

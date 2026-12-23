@@ -1,0 +1,29 @@
+{
+  "claim": "Prefill route order in isolation per input row with unchanged M1 compute: no claim for batched matrix throughput",
+  "baseline_us": 31940.390527537224,
+  "forecast_us": 31017.99135505411,
+  "inputs": [
+    {
+      "name": "base miss per lookup",
+      "value": 0.034590277777777775,
+      "label": "DERIVED",
+      "source": "t26/long26 test-prose, use.place; after.json ram-replay full context and 64-row layer unions in PROOF.md"
+    },
+    {
+      "name": "copies for 1200 input tokens",
+      "value": 6292,
+      "label": "DERIVED",
+      "source": "t26/long26 test-prose, use.place; after.json ram-replay full context and 64-row layer unions in PROOF.md"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Refute if layer order yields more than 6292 copies on test-prose with 36 slots, wrong task, altered route order in output, or slower prefill."
+}

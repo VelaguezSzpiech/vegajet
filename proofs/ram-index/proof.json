@@ -1,0 +1,7 @@
+{
+ "claim":"CPU slot management us/raw token on 36 slots/rank, 25% cold synthetic routing, blocking 4-byte sentinel per shard, no DMA",
+ "baseline_us":199.875,"forecast_us":100,
+ "inputs":[{"name":"scan us/token at 12,36,384 slots/rank","value":[127.373,199.875,1544.585],"label":"MEASURED","source":"astra/work/before.log bench.cpp e6ca739 -O3"},{"name":"extra index ns/cold call","value":50,"label":"ESTIMATE","source":"hash probes and intrusive list updates"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.25"]],
+ "refuted_if":"Wrong/stale data, indexed CPU time scales with slots at fixed TP and slot size, or slower at 36 slots/rank. Refit beyond 20%."
+}

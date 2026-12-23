@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One arrival counter per token, shared with verify_pre across ordered dispatches.
+#if defined(VJ_HC_SUPER) && defined(VJ_HC_PRE_STREAM)
+#define HC_ENTRY vj_ds41_verify_hc_pre_super
+#elif defined(VJ_HC_SUPER)
+#define HC_ENTRY vj_ds41_verify_hc_mix_super
+#elif defined(VJ_HC_PRE_STREAM)
+#define HC_ENTRY vj_ds41_verify_hc_pre_stream
+#else
+#define HC_ENTRY vj_ds41_verify_hc_mix_collapse_m
+#endif
+static __device__ __forceinline__ void combined_hc(const sp::HcArgs& a, uint64_t arrivals) {
+    const uint32_t m = blockIdx.y, tid = threadIdx.x;
+#ifdef VJ_HC_SUPER
+    constexpr uint32_t groups = sp::kSuperMixGroups;
+    const uint32_t r = 2 * blockIdx.x;
+    __shared__ float dots2[8];
+#else
+    constexpr uint32_t groups = sp::kMixRows;
+    const uint32_t r = blockIdx.x;
+#endif
+    __shared__ float dots[8], squares[8], inv;
+    __shared__ uint32_t won;
+    const auto tmp = vjg<sp::Scratch>(a.scratch);
+#ifndef VJ_HC_PRE_STREAM
+    // Every WG checks the immutable verdicts before publishing anything.
+    const uint32_t tiles = (a.flags & sp::kMixArV4) ? sp::kArV4Tiles :
+                               (a.flags & sp::kMixArV2) ? sp::kArV2Tiles : vjds41batch::kTiles;
+    const uint32_t lane = tid & 63;
+    if (__ballot(lane < tiles && tmp->failed[lane])) {
+        if (!m && !r && !tid) *vjg<uint32_t>(a.status) |= 2u;
+        return;
+    }
+    if (*vjgc<uint32_t>(a.status)) return;
+#endif
+    const auto row = &tmp->row[m];
+    const auto h = vjgc<float>(a.hc) + m*H;
+    if (r < sp::kMixRows) {
+        const auto w = vjgc<float>(a.hc_fn) + r*H;
+        F4 d{}, q{};
+        // Keep the four independent FMA chains and the reduction order for each row.
+#ifdef VJ_HC_SUPER
+        F4 d2{};
+        #pragma nounroll
+#else
+        #pragma unroll 2
+#endif
+        for (uint32_t off = 0; off < H; off += 1024) {
+            const uint32_t i = tid*4 + off;
+            const F4 x = load4(h+i), wt = load4(w+i);
+#ifdef VJ_HC_SUPER
+            const F4 wt2 = load4(w+H+i);
+#endif
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                d[j] = fmaf(x[j],wt[j],d[j]);
+#ifdef VJ_HC_SUPER
+                d2[j] = fmaf(x[j],wt2[j],d2[j]);
+#endif
+                if (!r) q[j] = fmaf(x[j],x[j],q[j]);
+            }
+        }
+        const float dot = reduce(d,dots,tid);
+#ifdef VJ_HC_SUPER
+        const float dot2 = reduce(d2,dots2,tid);
+#endif
+        if (!r) {
+            const float x2 = reduce(q,squares,tid);
+            if (!tid) row->x2 = x2;
+        }
+        const auto ctr = vjg<uint32_t>(arrivals)+m;
+        if (!tid) {
+            row->dot[r] = dot;
+#ifdef VJ_HC_SUPER
+            row->dot[r+1] = dot2;
+#endif
+            __threadfence();
+            // Last arrival only; no WG waits for any other WG to be scheduled.
+            won = atomicInc(ctr, groups-1) == groups-1;
+        }
+        __syncthreads();
+        if (won && tid < 32) {
+            __threadfence();
+            sinkhorn(a,row,m,tid);
+        }
+        return;
+    }
+    // Independent of the new coefficients: consume the previous site's pre_in.
+    if (!(a.flags & ~(sp::kMixArV2 | sp::kMixArV4))) return;
+    const F4 p = load4(vjgc<float>(a.pre_in)+m*4);
+    F4 q{};
+    #pragma nounroll
+    for (uint32_t i = tid*4; i < D; i += 1024) {
+        const F4 z = collapse4(p,h+i);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) q[j] = fmaf(z[j],z[j],q[j]);
+    }
+    const float x2 = reduce(q,squares,tid);
+    if (!tid) inv = 1.f / sqrtf(x2 / D + a.norm_eps);
+    __syncthreads();
+    #pragma nounroll
+    for (uint32_t c = tid; c < D; c += 256) {
+#ifdef VJ_HC_PRE_STREAM
+        float raw = vjf::hc_verify_collapse(p[0],p[1],p[2],p[3],h[c],h[D+c],h[2*D+c],h[3*D+c]);
+#else
+        float raw = sp::collapse(p[0],p[1],p[2],p[3],h[c],h[D+c],h[2*D+c],h[3*D+c]);
+#endif
+        emit_hc(a,m,c,raw,inv);
+    }
+}
+extern "C" __global__ __launch_bounds__(256, 6)
+void HC_ENTRY(const sp::HcArgs a, uint64_t arrivals) {
+    combined_hc(a, arrivals);
+    __builtin_amdgcn_s_waitcnt(0);
+}
+#undef HC_ENTRY

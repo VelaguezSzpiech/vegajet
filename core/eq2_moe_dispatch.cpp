@@ -15,8 +15,9 @@ namespace {
 int g_stagger = -1;
 int g_m1 = -1;
 
-int read_flag(const char* name) {
-    const char* v = std::getenv(name);
+// `v` is the value of a getenv("VEGAJET_...") written at the call site, so every variable this module reads stays a
+// literal in the source (tests/test_cli_reference.py can only check release/docs/CLI_REFERENCE.md against literals).
+int read_flag(const char* v) {
     return (v && std::strcmp(v, "1") == 0) ? 1 : 0;
 }
 
@@ -110,14 +111,14 @@ bool all_finite(const std::vector<float>& v) {
 // Watchpoints A and B
 // ---------------------------------------------------------------------------------------------------
 bool stagger_enabled() {
-    if (g_stagger < 0) g_stagger = read_flag("VEGAJET_EQ2_STAGGER");
+    if (g_stagger < 0) g_stagger = read_flag(std::getenv("VEGAJET_EQ2_STAGGER"));
     return g_stagger == 1;
 }
 
 void stagger_set_enabled_for_test(int value) { g_stagger = value > 0 ? 1 : (value == 0 ? 0 : -1); }
 
 bool m1_union_enabled() {
-    if (g_m1 < 0) g_m1 = read_flag("VEGAJET_EQ2_M1");
+    if (g_m1 < 0) g_m1 = read_flag(std::getenv("VEGAJET_EQ2_M1"));
     return g_m1 == 1;
 }
 

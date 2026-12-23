@@ -1,0 +1,35 @@
+{
+  "claim": "Mirror HC post and run mix independently on rank 2 during rank 0 collapse and projection",
+  "baseline_us": 31203.77,
+  "forecast_us": 30923.77,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    },
+    {
+      "name": "saving_per_layer_us",
+      "value": 7,
+      "label": "DERIVED",
+      "source": "t41/a42 vs a42mix MRI: 48.96-36.2 - 2*1.27 launch - 2*1.27 publication proxy, round down"
+    },
+    {
+      "name": "rank2_bytes",
+      "value": 158138368,
+      "label": "DERIVED",
+      "source": "80*(24*81920+8192)+192 KiB"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 280 us raw saving, cap exceeded, failed drains or mismatch"
+}

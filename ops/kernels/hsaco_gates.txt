@@ -9,8 +9,10 @@
 
 vegajet_megakernel_vm tiled
 kfd_memcpy_u32 tiled
+kfd_step_inputs tiled
 kfd_memset_u32 tiled
 kfd_stamp_clock_u64 tiled
+vj_kfd_stamp_realtime tiled
 vj_flash_decode_mixed_kv_kernel tiled
 vj_flash_decode_lse_merge_kernel tiled
 ornith_embed_q8_kernel tiled
@@ -191,6 +193,18 @@ vj_dflash2_swiglu_quant_kernel tiled
 vj_dflash2_vocab_topk16_kernel tiled
 vj_vm_attn_block tiled
 vj_vm_ffn_block tiled
+vj_hy4_straight_block tiled
+vj_hy4_ffn_post_straight tiled
+vj_hy4_mla_straight tiled
+# Opus AC: Hy4 M <= 8 verify batch kernels (vj_hy4_mla_batch / vj_hy4_ffn_batch / vj_vm_moe_iq_16_22_batch.hsaco)
+vj_hy4b_gemv tiled
+vj_hy4b_gemv_w tiled
+vj_hy4b_router tiled
+vj_hy4b_absorb_kv tiled
+vj_hy4b_attend tiled
+vj_hy4b_value_gate tiled
+vj_hy4b_hc tiled
+vj_vm_moe_iq_16_22_batch tiled
 vj_vm_aux_block tiled
 # The VM and its nolicm twin share the packed GEMV source module; these are fused entries.
 vj_vm_gdn_block tiled
@@ -205,6 +219,7 @@ vj_vm_evict_moe_q4_kernel tiled
 vj_vm_gemm_w4a8_kernel tiled
 vj_vm_evict_moe_q8_kernel tiled
 vj_vm_gemm_f32_kernel tiled
+vj_vm_gemm_bf16_kernel tiled
 vj_vm_batch_rms_q8_kernel stream
 vj_vm_batch_gdn_kernel tiled
 vj_vm_batch_fa2_kernel tiled
@@ -219,6 +234,7 @@ vj_vm_batch_moe_combine_kernel stream
 vj_vm_batch_hc_ops_kernel tiled
 vj_vm_batch_ar_kernel tiled
 vj_vm_batch_argmax_kernel stream
+vj_ds41_drift_probe stream
 
 # Sealed Q8_0/Q4_0 Split-KV FlashDecoding pair (ops/kernels/vj_flash_decode_splitkv.hiph;
 # host contract: ops/flash_decode_splitkv_launch.hpp).
@@ -289,6 +305,7 @@ vj_q4x_gemv_q5k stream
 vj_q4x_gemv_q6k stream
 vj_q4x_gemv_iq4nl stream
 vj_gemv_q8_fused stream
+vj_gemv_q8_fused_hnorm stream
 vj_q4x_stamp stream
 vj_q4x_bw_read stream
 vj_q4x_argmax_part tiled
@@ -297,9 +314,11 @@ vj_q4x_hc_rmsq tiled
 vj_q4x_hc_down stream
 vj_q4x_hc_post tiled
 vj_vm_engram_block tiled
+vj_vm_lat_block tiled 84
 
 # expert-indexed GemvIqPacked, one per GGML IQ type (ops/kernels/vj_vm_moe_iq.hip)
 vj_vm_moe_iq_16 stream 64
+vj_vm_moe_iq_16_22 stream
 vj_vm_moe_iq_18 stream 64
 vj_vm_moe_iq_20 stream
 vj_vm_moe_iq_22 stream 64
@@ -323,6 +342,10 @@ vj_vm_moe_straight tiled
 # The straight variants share the HC and MoE source modules; the enclosing MoE entry remains tiled.
 vj_vm_moe_tp_straight tiled
 vj_vm_head_straight tiled
+# Genesis W4 LM head (VJ_Q4_DOT8 output.weight) on the Q8 straight objects; same body, LmW4=true.
+vj_vm_head_straight_q4 tiled
+# bailingmoe3 LM head on the Q8 straight objects: Q8 rows in the bytecode fast gemv_q8 fmaf order (bit-identical logits).
+vj_vm_head_straight_b32 tiled
 vj_vm_moe_tp_verify_straight tiled
 vj_vm_head_verify_straight tiled
 vj_vm_gdn_verify_straight tiled
@@ -340,3 +363,1016 @@ vj_gdn_tree_commit_kernel tiled
 vj_moe_eq2_gu_dot8_kernel tiled
 vj_moe_eq2_down_dot8_kernel tiled
 vj_moe_eq2_gu_q3_kernel tiled
+
+# DFly2-B6 block drafter (ops/kernels/vj_dfly2_hy4.hip, core/dfly2_drafter.cpp, cmake/lanes/dfly2.cmake). 256-thread
+# WGs, wave64, 0 B private spill. Every kernel is launch_bounds(kT, 4); the Q8 expert / vocabulary scans are stream
+# kernels over disjoint outputs (PyTorch "Stream" semantics) and the rest coordinate through LDS reductions, so tiled.
+vj_dfly2_context stream
+vj_dfly2_attn tiled
+vj_dfly2_norm tiled
+vj_dfly2_hc_pre tiled
+vj_dfly2_hc_post tiled
+vj_dfly2_gate tiled
+vj_dfly2_top stream
+vj_dfly2_seed stream
+vj_dfly2_silu stream
+vj_dfly2_proj_m1 tiled
+vj_dfly2_proj_m6 tiled
+vj_dfly2_q2_gu tiled
+vj_dfly2_q2_down tiled
+vj_dfly2_fp4_gu tiled
+vj_dfly2_fp4_down tiled
+vj_dfly2_rms_kernel tiled
+vj_dfly2_concat_norm_kernel tiled
+vj_dfly2_rope_kernel tiled
+vj_dfly2_head_gemm_kernel tiled
+vj_dfly2_mla_attn_kernel tiled
+vj_dfly2_router_kernel tiled
+vj_dfly2_expert_q8_kernel stream
+vj_dfly2_swiglu_kernel tiled
+vj_dfly2_moe_combine_kernel tiled
+vj_dfly2_hc_mix_kernel tiled
+vj_dfly2_add3_kernel tiled
+vj_dfly2_embed_q8_kernel tiled
+vj_dfly2_argmax_kernel tiled
+vj_dfly2_abi_rotsplit_v1 tiled
+# DeepSeek-H: multi-workgroup batched BAR0 AllReduce for an M = 2..8 verify chunk (VJ_BAR0_AR_BATCH=1), one launch
+# for all M tokens of an ArTile. Compiled with -mllvm -disable-machine-licm like the rest of the batch family.
+vj_vm_bar0_ar_batch tiled
+# bailingmoe3 (Ling-3.2-Air) standalone kernels (ling32_full_integration.patch). Custom by-value kernarg structs
+# (ops/kernels/vj_ling_abi.hpp), dispatched by VmEngine as BatchDispatch entries of their own plan launches
+# (vmplan::Kernel::Kda / LingRouter / LingKq); never folded into vj_universal_vm.
+# KDA recurrence: one 1024-thread WG per head (state in VGPRs, 62 VGPR).
+vj_kda_recur_chunk_kernel tiled
+# group-limited sigmoid top-8 router: one 512-thread WG per token.
+vj_ling_group_router_top8_kernel tiled
+# in-place GGUF K-quant / Q8_0 / Q4_0 routed experts, 8 lanes per row (K = 256 per rank at TP=3). The two Q6_K-up
+# gate+up variants are 4-wave (tiled): under TheRock 7.12 they do not fit 48 VGPRs without scratch.
+vj_ling_kq_gu_1212 stream
+vj_ling_kq_gu_1214 tiled
+vj_ling_kq_gu_1412 stream
+vj_ling_kq_gu_1414 tiled
+vj_ling_kq_gu_0808 stream
+vj_ling_kq_gu_0202 stream
+vj_ling_kq_down_12 stream
+vj_ling_kq_down_13 stream
+vj_ling_kq_down_14 stream
+vj_ling_kq_down_08 stream
+vj_ling_kq_down_02 stream
+vj_ling_kq_requant stream
+vj_ling_kq_gu_q8_1212 stream
+vj_ling_kq_gu_q8_1214 tiled
+vj_ling_kq_gu_q8_1412 stream
+vj_ling_kq_gu_q8_1414 tiled
+vj_ling_kq_gu_q8_0808 stream
+vj_ling_kq_gu_q8_0202 stream
+# bailingmoe3 straight-line decode (ops/kernels/vj_ling_straight.hip, independent-wave streaming GEMVs): the four
+# fused dense-projection phases of the KDA / FFN blocks, dispatched as their own plan launches (vmplan::Kernel::
+# LingKdaPre / LingKdaPost / LingFfnPre / LingFfnPost). 34-37 VGPRs, 0 spill, 0 B private segment, no MUBUF->LDS
+# dword load, so they are held to the 4-wave `stream` limit like the rest of the family.
+vj_ling_kda_pre_q8 stream
+vj_ling_kda_post_q8 stream
+# VJ_LING_FUSE_KDA_POST=1 (opt-in): recurrence + post in one launch, 40 VGPRs.
+vj_ling_kda_recur_post_q8 stream
+# VJ_LING_FUSE_KDA_FULL=1 (opt-in): the whole KDA block in one launch, 41 VGPRs.
+vj_ling_kda_full_q8 stream
+vj_ling_ffn_pre_q8 stream
+vj_ling_ffn_post_q8 stream
+# VJ_LING_FUSE_DOWN=1 opt-in (vj_ling_ffn_post_kq.hsaco): routed down + FFN tail in one dispatch, one 1024-thread
+# work-group per AllReduce tile. 38-48 VGPRs, 0 spill, 0 B private segment.
+vj_ling_ffn_post_kq_12 stream
+vj_ling_ffn_post_kq_13 stream
+vj_ling_ffn_post_kq_14 stream
+vj_ling_ffn_post_kq_08 stream
+vj_ling_ffn_post_kq_02 stream
+# VJ_LING_FUSE_FFN_PRE_GU=1 opt-in (vj_ling_ffn_pre_gu.hsaco): FFN pre phase, router and routed gate / up in one dispatch.
+# 41-48 VGPRs, 0 spill, 13976 B LDS.
+vj_ling_ffn_pre_gu_1212 stream
+vj_ling_ffn_pre_gu_1214 stream
+vj_ling_ffn_pre_gu_1412 stream
+vj_ling_ffn_pre_gu_1414 stream
+vj_ling_ffn_pre_gu_0808 stream
+vj_ling_ffn_pre_gu_0202 stream
+# ... and the VEGAJET_DENSE_W4=1 twins (same object): shared-expert gate / up decoded as VJ_Q4_DOT8.
+# 41-48 VGPRs, 0 spill, 14296 B LDS.
+vj_ling_ffn_pre_gu_w4_1212 stream
+vj_ling_ffn_pre_gu_w4_1214 stream
+vj_ling_ffn_pre_gu_w4_1412 stream
+vj_ling_ffn_pre_gu_w4_1414 stream
+vj_ling_ffn_pre_gu_w4_0808 stream
+vj_ling_ffn_pre_gu_w4_0202 stream
+# VEGAJET_DENSE_W4=1 opt-in dense W4 twins (ops/kernels/vj_ling_dense_w4.hip): the same four straight-line phases
+# decoding VJ_Q4_DOT8 (4.5 bpw XOR-8) dense projections. 37-44 VGPRs, 0 spill, 0 B private segment, no MUBUF->LDS
+# dword load, so they are held to the same 4-wave `stream` limit as the Q8 family.
+vj_ling_kda_pre_w4 stream
+vj_ling_kda_post_w4 stream
+# VJ_LING_FUSE_KDA_POST=1 with VEGAJET_DENSE_W4=1: recurrence + post in one launch, 45 VGPRs.
+vj_ling_kda_recur_post_w4 stream
+# VJ_LING_FUSE_KDA_FULL=1 with VEGAJET_DENSE_W4=1: the whole KDA block in one launch, 46 VGPRs.
+vj_ling_kda_full_w4 stream
+vj_ling_ffn_pre_w4 stream
+vj_ling_ffn_post_w4 stream
+# VJ_LING_W4_MLA_STRAIGHT=1 (default ON under VEGAJET_DENSE_W4=1, ops/kernels/vj_ling_mla_w4.hip): the four straight-line
+# W4 MLA phases (VJ_Q4_DOT8 dense projections + FP16 attn_k_b / attn_v_b). 26-39 VGPRs, 0 spill, 0 flat_ops.
+vj_ling_mla_proj_w4 stream
+vj_ling_mla_post_w4 stream
+vj_ling_mla_latent_w4 stream
+vj_ling_mla_out_w4 stream
+# ... and the VEGAJET_LING_VERIFY=2..6 M-token forms (vj_ling_verify_m.hsaco): dense weights read once per row for all
+# M tokens, KV store positions pos..pos+M-1, MlaAbsorb / value up-projection once per row, causal 0..pos+m attention.
+vj_ling_mla_proj_w4_m stream
+vj_ling_mla_post_w4_m stream
+vj_ling_mla_latent_w4_m stream
+vj_ling_mla_out_w4_m stream
+# VJ_LING_FUSE_DOWN=1 with VEGAJET_DENSE_W4=1 (vj_ling_ffn_post_kq_w4.hsaco): routed down + FFN tail, 37-48 VGPRs.
+vj_ling_ffn_post_kq_w4_12 stream
+vj_ling_ffn_post_kq_w4_13 stream
+vj_ling_ffn_post_kq_w4_14 stream
+vj_ling_ffn_post_kq_w4_08 stream
+vj_ling_ffn_post_kq_w4_02 stream
+# VEGAJET_LING_VERIFY=2..6 (ops/kernels/vj_ling_verify_m.hip): the Q8 phases and the routed experts for M tokens per launch.
+vj_ling_kda_pre_q8_m stream
+vj_ling_kda_post_q8_m stream
+vj_ling_ffn_shexp_q8_m stream
+vj_ling_router_m stream
+# fused M-token launches: recurrence + post (T = M snapshots) and shared-expert + router halves of ffn_pre
+vj_ling_kda_recur_post_q8_m stream
+vj_ling_ffn_pre_q8_m stream
+vj_ling_ffn_post_q8_m stream
+vj_ling_kq_gu_q8_m_1212 stream
+vj_ling_kq_gu_q8_m_1214 stream
+vj_ling_kq_gu_q8_m_1412 stream
+vj_ling_kq_gu_q8_m_1414 stream
+vj_ling_kq_gu_q8_m_0808 stream
+vj_ling_kq_gu_q8_m_0202 stream
+vj_ling_kq_down_m_12 stream
+vj_ling_kq_down_m_13 stream
+vj_ling_kq_down_m_14 stream
+vj_ling_kq_down_m_08 stream
+vj_ling_kq_down_m_02 stream
+# ... the VJ_Q4_DOT8 twins of the dense phases (VEGAJET_DENSE_W4=1), and the routed down + FFN tail in one launch
+# (VJ_LING_FUSE_DOWN=1) for both dense formats.
+vj_ling_kda_pre_w4_m stream
+vj_ling_kda_post_w4_m stream
+vj_ling_ffn_shexp_w4_m stream
+vj_ling_kda_recur_post_w4_m stream
+vj_ling_ffn_pre_w4_m stream
+vj_ling_ffn_post_w4_m stream
+vj_ling_ffn_post_kq_m_12 stream
+vj_ling_ffn_post_kq_m_13 stream
+vj_ling_ffn_post_kq_m_14 stream
+vj_ling_ffn_post_kq_m_08 stream
+vj_ling_ffn_post_kq_m_02 stream
+vj_ling_ffn_post_kq_w4_m_12 stream
+vj_ling_ffn_post_kq_w4_m_13 stream
+vj_ling_ffn_post_kq_w4_m_14 stream
+vj_ling_ffn_post_kq_w4_m_08 stream
+vj_ling_ffn_post_kq_w4_m_02 stream
+vj_prefill_gemm_q8_32x64_kernel tiled
+vj_prefill_gemm_q8_64x64_kernel tiled
+vj_prefill_gemm_q8_32x64_h16_kernel tiled
+vj_prefill_gemm_q8_64x64_h16_kernel tiled
+# DS41-1214 large-M prefill suite (ops/kernels/vj_prefill_gemm_q8.hip, vj_mla_flash_prefill.hip,
+# vj_prefill_moe_q3_grouped.hip): tiled Q8 GEMM, causal Flash-MLA prefill, grouped Q3/W4 MoE prefill.
+vj_mla_flash_prefill tiled
+vj_prefill_moe_q3_prep tiled
+vj_prefill_moe_q3_gu4 tiled
+vj_prefill_moe_q3_gu8 tiled
+vj_prefill_moe_q3_dn4 tiled
+vj_prefill_moe_q3_dn8 tiled
+vj_prefill_moe_q3_dns4 tiled
+vj_prefill_moe_q3_dns8 tiled
+vj_prefill_moe_q3_combine tiled
+vj_moe_csr_build tiled
+vj_moe_gu32 tiled
+vj_moe_dn8 tiled
+vj_moe_dns8 tiled
+vj_epilogue_swiglu_q8 stream
+vj_epilogue_mla_gate_q8 stream
+
+vj_ling_head_straight_q8 stream
+vj_ling_head_straight_w4 stream
+# ds-v2-04-mtp-fast-draft (8 rank-0 blk.42 streaming draft kernels)
+vj_ling_mtp_mla_proj_q8 stream
+vj_ling_mtp_mla_post_q8 stream
+vj_ling_mtp_latent_q8 stream
+vj_ling_mtp_attn_out_q8 stream
+vj_ling_mtp_ffn_pre_q8 stream
+vj_ling_mtp_ffn_mid_q8 stream
+vj_ling_mtp_ffn_down_q8 stream
+vj_ling_mtp_headnorm_q8 stream
+# VEGAJET_DENSE_W4=1 twin MTP draft kernels (dense VJ_Q4_DOT8 via GemvQ4A8 + routed VJ_Q4_DOT8/Sub4)
+vj_ling_mtp_mla_proj_w4 stream
+vj_ling_mtp_attn_out_w4 stream
+vj_ling_mtp_ffn_pre_w4 stream
+vj_ling_mtp_ffn_mid_w4 stream
+vj_ling_mtp_ffn_down_w4 stream
+
+# ---- DS41-1214 split objects (w16 Step 0.4): w3 router (r1..r6 x k3/k6), w4 MLA o_lora / KV ring ----
+_ZN7vjdelta24window_ring_write_kernelEPKtPhjjjjj tiled
+vj_ds41_ring_fuse tiled
+_ZN7vjdelta21attn_idx_build_kernelEPiPKijjjjj tiled
+_ZN7vjdelta16kv_gather_kernelENS_10GatherArgsE tiled
+_ZN7vjdelta17olora_wo_a_kernelILi1EEEvPKtS2_Pvjjjjjj tiled
+_ZN7vjdelta17olora_wo_a_kernelILi2EEEvPKtS2_Pvjjjjjj tiled
+_ZN7vjdelta17olora_wo_a_kernelILi4EEEvPKtS2_Pvjjjjjj tiled
+_ZN7vjdelta17olora_wo_a_kernelILi8EEEvPKtS2_Pvjjjjjj tiled
+_ZN7vjdelta21olora_wo_a_fp8_kernelILi1EEEvPKtPKhPvjjjjjj tiled
+_ZN7vjdelta21olora_wo_a_fp8_kernelILi2EEEvPKtPKhPvjjjjjj tiled
+_ZN7vjdelta21olora_wo_a_fp8_kernelILi4EEEvPKtPKhPvjjjjjj tiled
+_ZN7vjdelta21olora_wo_a_fp8_kernelILi8EEEvPKtPKhPvjjjjjj tiled
+_ZN7vjdelta25olora_wo_a_fp8_37v_kernelEPKtPKhPvjjjjjj tiled
+# VJ_DS41_WOA_W4=1 (default 0): load-time FP8 -> VJ_Q4_DOT8 grouped wo_a, 16 rows/WG, XOR-8 nibble dot, <=40 VGPR.
+_ZN7vjdelta20olora_wo_a_w4_kernelEPKtPKhPvjjjjjj stream
+vj_mla_olora_w4_ultra stream
+vj_mla_olora_w4_v2 stream
+vj_woa_w4_verify stream
+vj_dspark_woa_w4 stream
+vj_dspark_woa_prep_v2 stream
+vj_dspark_woa_w4_v2 stream
+vj_dspark_tile_w4a4_v2 stream
+vj_dspark_markov_v2 stream
+vj_dspark_argpart_v2 stream
+vj_dspark_argmax_v2 stream
+vj_dspark_f32_v3_batch stream
+vj_dspark_moe_gu_v3_batch stream
+vj_dspark_moe_down_v3_batch stream
+vj_dspark_tile_w4a4_v3 stream
+vj_dspark_qb_store_v3 stream
+vj_dspark_ob_hcpost_v3 stream
+vj_dspark_attention_v3_batch tiled
+vj_dspark_markov_step_v3 stream
+vj_dspark_markov_conf stream
+vj_dspark_v4_qkv stream
+vj_dspark_v4_attention stream
+vj_dspark_v4_woa stream
+vj_dspark_v4_ob stream
+vj_dspark_v4_router stream
+vj_dspark_v4_gu stream
+vj_dspark_v4_down stream
+vj_dspark_v5_gu stream
+vj_dspark_v5_down stream
+vj_dspark_v6_woa stream
+vj_dspark_v6_ob stream
+vj_dspark_v4_lookup stream
+vj_dspark_v4_head stream
+vj_dspark_markov_step_top2_v3 stream
+vj_dspark_markov_step_dual_v3 stream
+vj_dspark_markov_conf_top2 stream
+vj_dspark_markov_conf_dual stream
+vj_woa_w4_verify_v3 stream
+vj_woa_w4_verify_prep_v3 stream
+vj_woa_w4_verify_v2_m4 stream
+vj_woa_w4_verify_v2_m12 stream
+vj_woa_w4_verify_v4 tiled
+vj_router_sqrtsf_topp_r1k3 tiled
+vj_router_sqrtsf_topp_r1k6 tiled
+vj_router_sqrtsf_topp_r2k3 tiled
+vj_router_sqrtsf_topp_r2k6 tiled
+vj_router_sqrtsf_topp_r3k3 tiled
+vj_router_sqrtsf_topp_r3k6 tiled
+vj_ds41_router_logits_r3k6 stream
+vj_ds41_router_onepass stream
+vj_ds41_router_super stream
+vj_ds41_verify_router_r3k6 stream
+vj_router_sqrtsf_topp_r4k3 tiled
+vj_router_sqrtsf_topp_r4k6 tiled
+vj_router_sqrtsf_topp_r5k3 tiled
+vj_router_sqrtsf_topp_r5k6 tiled
+vj_router_sqrtsf_topp_r6k3 tiled
+vj_router_sqrtsf_topp_r6k6 tiled
+# ---- DS41-1214 standalone kernels (w24): mHC split + Sinkhorn / pre / post / f32->bf16, two-level candidate selection ----
+vj_ds41_hc_split_sinkhorn tiled
+vj_ds41_hc_pre tiled
+vj_ds41_hc_post tiled
+vj_ds41_hc_pre_fused tiled
+# VJ_DS41_HC_PRE_FAST=1 decode twin: 16-chunk split-K mix + zero-LDS collapse (35 VGPR, 264 B LDS, 0 spill).
+vj_ds41_hc_pre_fast tiled
+vj_ds41_hc_pre_v2 tiled
+vj_ds41_fitq_act_bridge stream
+vj_ds41_verify_hc_pre tiled
+vj_ds41_hc_post_ar_fused tiled
+vj_ds41_hc_boundary_fused tiled
+vj_ds41_hc_boundary_mega tiled
+# VJ_DS41_HC_MEGA_V2=1 opt-in tile-resident boundary: on-the-fly hc_pre dots + single arrival, <=40 VGPR / 0 spill.
+vj_ds41_hc_boundary_mega_v2 tiled
+vj_ds41_hc_boundary_v3 tiled
+vj_ds41_verify_hc_boundary_m stream
+vj_verify_macro_select stream
+vj_verify_macro_chain stream
+vj_verify_macro_router stream
+vj_verify_macro_router_m1 stream
+vj_verify_macro_router_pipe stream
+vj_ds41_verify_moe_prep_fused stream
+vj_ds41_verify_moe_prep_pre6 stream
+vj_ds41_verify_moe_prep_fused12 stream
+vj_ds41_verify_moe_prep_pre12 stream
+vj_verify_macro_ar stream
+vj_verify_macro_w4a4 stream
+vj_verify_macro_q8 stream
+vj_verify_macro_w4a8 stream
+vj_verify_macro_attn stream
+vj_verify_macro_reduce stream
+vj_ds41_verify_mla_fused_short stream
+vj_ds41_verify_mla_fused_long stream
+vj_ds41_verify_ar_post_m stream
+vj_ds41_verify_ar_post_m_v2 stream
+vj_ds41_verify_ar_post_m_v3 stream
+vj_ds41_verify_ar_post_m_v4 stream
+vj_ds41_verify_ar_post_v5 stream
+vj_ds41_verify_ar_post_v5_i8 stream
+vj_ds41_verify_combine_v5_i8 stream
+vj_ds41_verify_combine_v5 stream
+vj_ds41_verify_main_tap stream
+vj_ds41_verify_seed_norm12 stream
+vj_ds41_verify_seed_quant12 stream
+vj_ds41_verify_seed_q8wave12 stream
+vj_ds41_verify_seed_w4a8_12 stream
+vj_ds41_verify_hc_mix_m stream
+vj_ds41_verify_hc_mix_collapse_m stream
+vj_ds41_verify_hc_pre_stream stream
+vj_ds41_verify_hc_mix_super stream
+vj_ds41_verify_hc_pre_super stream
+vj_ds41_verify_seed stream
+# VJ_DS41_SHARD_ENGRAM_AND_TAIL=1 fused raw non-core tail (both kernels <=40 VGPR, 10,244 B LDS).
+vj_ds41_idx_front_fused stream
+vj_ds41_idx_tail_fused stream
+vj_ds41_kv_comp_fused stream
+# VJ_DS41_RAW_IDX_FUSE=1 fused raw M=1 idx fp4 + idx_score + idx_select_fast, <=40 VGPR.
+vj_ds41_raw_idx_score_select stream
+# VJ_DS41_IKEY_MXFP4=1 packed MXFP4 ikey twins (vj_ds41_raw_idx_score_select_mx4.hsaco, vj_ds41_ikey_mx4.hsaco).
+vj_ds41_raw_idx_score_select_mx4 stream
+vj_ds41_ikey_mx4_write tiled
+vj_ds41_idx_score_mx4 tiled
+vj_ds41_ikey_mx4_write_m stream
+vj_ds41_idx_score_mx4_m stream
+vj_ds41_ikey_mx4_write_m12 stream
+vj_ds41_idx_score_mx4_m12 stream
+vj_ds41_verify_seed_q8 stream
+vj_ds41_verify_seed_bf16 stream
+vj_ds41_verify_enraw tiled
+vj_ds41_fp4_row_fast_m stream
+vj_ds41_idx_score_m stream
+vj_ds41_idx_select_fast_m stream
+vj_ds41_pool_m stream
+vj_ds41_pool_m12 stream
+vj_ds41_fp4_row_fast_m12 stream
+vj_ds41_idx_score_m12 stream
+vj_ds41_idx_select_fast_m12 stream
+vj_ds41_verify_hc_collapse_m stream
+vj_ds41_hc_attn_boundary_fused tiled
+vj_ds41_f32_to_bf16 tiled
+vj_ds41_cand_select tiled
+vj_ds41_cand_apply tiled
+# ---- DS41-1214 minimal parity CSA kernels (w1): core ops object + split csa_attn object ----
+vj_ds41_rope_tail tiled
+vj_ds41_rope_tail_multi tiled
+vj_ds41_rope_ring_fused tiled
+vj_ds41_attn_chain stream
+vj_ds41_fp4_row tiled
+vj_ds41_fp4_row_fast tiled
+vj_ds41_pool tiled
+vj_ds41_idx_score tiled
+vj_ds41_idx_select tiled
+vj_ds41_idx_select_fast tiled
+vj_ds41_csa_attn tiled
+vj_ds41_iq1m_csa_f32 tiled
+vj_ds41_iq1m_peer_post stream
+vj_ds41_iq1m_prepare stream
+vj_ds41_iq1m_compact stream
+vj_ds41_iq1m_gather stream
+vj_ds41_iq1m_wave_score tiled
+vj_ds41_iq1m_prefill_pair tiled
+vj_ds41_iq1m_prefill_q5x4 tiled
+vj_ds41_iq1m_prefill_hc8 tiled
+vj_ds41_iq1m_hist stream
+vj_ds41_iq1m_digit stream
+vj_ds41_iq1m_count stream
+vj_ds41_iq1m_emit stream
+vj_ds41_csa_attn_ultra stream
+vj_ds41_csa_fast tiled
+# VJ_DS41_VERIFY_BATCH_ATTN=1: independent verify rows on grid.z (strict <=40 VGPR).
+vj_ds41_verify_rope_ring_m stream
+vj_ds41_verify_csa_attn_m stream
+# VJ_DS41_VERIFY_WOA_CSA_V2=1 shared-KV M-token CSA attention + split merge stream
+vj_ds41_verify_csa_v2 stream
+vj_ds41_verify_csa_v2_reduce stream
+# VJ_DS41_VERIFY_BATCH_ATTN_LONG=1: snapshot fused into ring, plus Split-KV partial and reduce dispatches.
+vj_ds41_verify_rope_ring_long_m stream
+vj_ds41_verify_csa_splitkv_m stream
+vj_ds41_verify_csa_splitkv_reduce_m stream
+vj_ds41_verify_csa_mshared_m4 stream
+vj_ds41_verify_csa_mshared_m6 stream
+# VJ_DS41_VERIFY_TREE=1 (W87 lane 4): top-2 tree verify twins (strict <=40 VGPR, <=12 KiB LDS).
+vj_ds41_verify_rope_ring_tree_m12 stream
+vj_ds41_verify_csa_splitkv_tree_m stream
+vj_ds41_verify_csa_splitkv_reduce_tree_m stream
+vj_ds41_verify_tree_commit_m12 stream
+vj_ds41_pool_tree_m stream
+vj_ds41_fp4_row_fast_tree_m stream
+vj_ds41_idx_score_tree_m stream
+vj_ds41_ikey_mx4_write_tree_m stream
+vj_ds41_idx_score_mx4_tree_m stream
+vj_ds41_idx_select_fast_tree_m12 stream
+vj_ds41_engram tiled
+vj_ds41_engram_gather stream
+vj_ds41_engram_batch_gather stream
+vj_ds41_router_top6_kernel tiled
+vj_ds41_router_top6_136_kernel tiled
+vj_ds41_verify_router_top6_136 stream
+vj_ds41_raw_router_top6_136 stream
+vj_ds41_verify_router_top6_v2 stream
+vj_ds41_router_top3_kernel tiled
+vj_ds41_k7_quant tiled
+vj_ds41_k7_gu tiled
+vj_ds41_k7_gu_fused tiled
+vj_ds41_k7_down tiled
+vj_ds41_k7_gu_fused_ultra tiled
+vj_ds41_k7_down_ultra tiled
+# V3 additionally enforces <=40 VGPR, LDS budgets and no atomics in vj_strict_gate.py.
+vj_ds41_raw_gu stream
+vj_ds41_raw_down stream
+vj_ds41_raw_down_compute stream
+vj_ds41_raw_woa stream
+vj_ds41_raw_wob stream
+vj_ds41_raw_mega stream
+vj_ds41_sol_mega stream
+vj_ds41_raw_wob_bar0 stream
+vj_ds41_raw_wob_bar0_w4 stream
+vj_ds41_raw_mega_recv stream
+vj_ds41_raw_ar_hc_recv stream
+vj_ds41_raw_router_272 stream
+vj_ds41_sol_dual stream
+vj_ds41_sol_dual_v2 stream
+vj_ds41_sol_dual_v3 stream
+vj_ds41_sol_dual_bf16 stream
+vj_ds41_raw_wob_mega_bf16 stream
+vj_ds41_sol_chain stream
+vj_ds41_sol_csa stream
+vj_ds41_sol_csa_woa stream
+vj_ds41_sol_csa_v2 stream
+vj_ds41_k7_gu_v3 stream
+vj_ds41_k7_down_v3 stream
+vj_ds41_k7_gu_v2 stream
+vj_ds41_k7_down_v2 stream
+vj_ds41_k7_down_compute stream
+vj_ds41_k7_down_v2_compute stream
+# Staged 6-wave VJ_Q2_DOT8 k=7 MoE gate/up kernel: zero-LUT 2-bit bit-plane v_dot8_i32_i4, <= 40 VGPR / 0 spill.
+vj_ds41_k7_q2 tiled
+# DS41 trunk GEMV design B: 2 rows/wave, two-deep raw_buffer_load_b128 streaming, 37 VGPR / 0 spill.
+vj_ds41_trunk_gemv_b stream
+vj_ds41_trunk_gemv_b_v2 stream
+# DS41 fused dual-output Q8 trunk GEMV (wq_a + wkv, VJ_DS41_FUSE_QKV=1): same design B per-half-wave math, <= 40 VGPR.
+vj_ds41_trunk_gemv_dual stream
+vj_ds41_dual_qkv_rms stream
+# Narrow-M variants, 4 output rows per 128-thread workgroup.
+vj_ds41_trunk_gemv_b_ultra stream
+vj_ds41_trunk_gemv_dual_ultra stream
+vj_ds41_dual_qkv_rms_v2 stream
+# DS41 Dual Split-K trunk GEMV for narrow projections (<240 output tiles): deterministic chunk partials, <= 40 VGPR.
+vj_ds41_trunk_gemv_sk stream
+vj_ds41_head stream
+# DS41 DSpark 2-bit draft LM head (VJ_DS41_DSPARK_HEAD_Q2=1): zero-LUT VJ_Q2_DOT8 bit-plane v_dot8_i32_i4, <= 40 VGPR.
+vj_ds41_head_q2 stream
+# Two-stage lossless 2-bit screen LM head (VJ_DS41_HEAD_Q2_SCREEN=1): stage-1 top-256 candidate emitter, <= 40 VGPR.
+vj_ds41_head_q2_screen stream
+# Two-stage lossless 2-bit screen LM head: stage-2 exact VJ_Q4_DOT8/FP16 rescore of the 256 candidates + BAR0 argmax.
+vj_ds41_head_rescore stream
+vj_ds41_head_rescore_list stream
+vj_ds41_head_batch_m4 tiled
+vj_ds41_head_batch_m6 tiled
+vj_ds41_head_batch_prep tiled
+# Opt-in VJ_DS41_LMHEAD_SHORTLIST_FAST=1: fused FR-Spec shortlist / full-vocab
+# head + Wave64 tropical argmax (0 scratch, <=48 VGPR, <=8192 B LDS, b64 loads).
+vj_ds41_head_sl_m1 stream
+vj_ds41_head_sl_m4 stream
+vj_ds41_head_sl_m6 stream
+vj_ds41_head_sl_m12 stream
+vj_ds41_router_logits tiled
+vj_ds41_verify_router_logits stream
+vj_ds41_verify_router_logits_v2 stream
+vj_ds41_verify_router_logits_v3 stream
+vj_ds41_verify_router_top6_v3 stream
+# VJ_DS41_VERIFY_ROUTER_ONEPASS=1: one-launch BF16 logits + Wave64 DPP Top-6, <=40 VGPR, 0 spill, zero LDS.
+vj_ds41_verify_router_onepass stream
+# FITQ 1.0 device-header GEMV and inverse H128 / clamped SwiGLU.
+vj_ds41_fitq_t2_gemv_hdr stream
+vj_ds41_fitq_t2p5_gemv_hdr stream
+vj_ds41_fitq_t3_gemv_hdr stream
+vj_ds41_fitq_t3_routed_hdr stream
+vj_ds41_fitq_groups stream
+vj_ds41_fitq_groups_prune stream
+vj_ds41_fitq_ep3_project stream
+vj_ds41_fitq_ep3_bridge stream
+vj_ds41_fitq_t3_verify_m stream
+vj_ds41_fitq_w4_pack stream
+vj_ds41_fitq_w4_gu stream
+vj_ds41_fitq_w4_gu_act stream
+vj_ds41_fitq_w4_gu_act_retile stream
+vj_ds41_fitq_shared_gu_fused_t1 stream
+vj_ds41_fitq_shared_gu_fused_t2 stream
+vj_ds41_fitq_shared_gu_fused_t3 stream
+vj_ds41_fitq_shared_gu_fused_t4 stream
+vj_ds41_fitq_shared_gu_fused_t5 stream
+vj_ds41_fitq_shared_gu_fused_t6 stream
+vj_ds41_fitq_shared_combine_m6 stream
+vj_ds41_fitq_shared_combine_m12 stream
+vj_ds41_fitq_w4_act stream
+vj_ds41_fitq_w4_combine stream
+vj_ds41_fitq_t3_gu_m stream
+vj_ds41_fitq_t3_gu_m_g37 stream
+vj_prefill_fitq_groups stream
+vj_prefill_fitq_project stream
+vj_prefill_fitq_bridge stream
+vj_ds41_fitq_gu_bridge_m stream
+vj_ds41_fitq_t3_gu_hdr stream
+vj_ds41_fitq_gu_shared stream
+vj_ds41_raw_wob_stage0 stream
+vj_ds41_fitq_raw_gu stream
+vj_ds41_fitq_raw_down stream
+vj_ds41_fitq_raw_down_h128 stream
+vj_ds41_fitq_down_h128 stream
+vj_ds41_fitq_down_h128_m stream
+vj_ds41_fitq_shared_gu tiled
+vj_ds41_fitq_shared_gu_v2 stream
+vj_ds41_fitq_combine tiled
+vj_ds41_fitq_combine_pair tiled
+vj_ds41_fitq_inverse_hdr stream
+# Rung 2a opt-in Raw M=1 dynamic-k (VJ_DS41_RAW_DYNK_MIN/THRESH): stock FITQ bodies + uniform pruning prologue.
+vj_ds41_fitq_t3_gu_dynk stream
+vj_ds41_fitq_gu_bridge_dynk stream
+vj_ds41_fitq_down_h128_dynk stream
+vj_ds41_fitq_raw_down_h128_dynk stream
+# Rung 1 standalone silicon probes (bench_q2_streamer only): Q2 2.25-bpw dp4a GEMV, its stream-only control, G1 T3 control.
+vj_ds41_q2_dp4a_streamer stream
+vj_ds41_q2_stream_only stream
+vj_moonshot_g1_streamer stream
+# Production VJ_Q2G64 routed FFN, Raw M=1 (VJ_DS41_Q2_ROUTED_OVERLAY / REPACK_AT_LOAD): lane == row dp4a GU (stage 7) and down + H128 (stage 15).
+vj_ds41_q2_gu_raw stream
+vj_ds41_q2_down_raw stream
+# Raw pre-normalised FFN router logits (VJ_DS41_ZERO_VM_BLOCKS=1): exact VM gemv_bf16/gemv_f32 order, <= 40 VGPR.
+vj_ds41_router_gemv tiled
+# Single-pass fused router (VJ_DS41_ROUTER_FUSED=1): norm + 128-bit GEMV + wave64 DPP bitonic Top-6, <= 64 VGPR / 0 spill.
+vj_ds41_router_fused tiled
+# Recipe-D 136-expert fused raw-logits + zero-LDS Wave64 DPP Top-6 (VJ_DS41_ROUTER_136_ULTRA=1), <= 36 VGPR, 0 spill.
+vj_ds41_router_136_ultra tiled
+# DS41 tiny standalone RmsF32 (+ optional Sub4 / Q8_1 quant), one 256-thread WG, <= 32 VGPR / 0 spill.
+vj_ds41_micro_rms tiled
+vj_ds41_micro_aux tiled
+vj_ds41_rms_quant tiled
+vj_ds41_quant_aux tiled
+# Deterministic 7-WG Split-KV sparse MLA (VJ_DS41_CSA_SPLITKV=1): 42 VGPR, 0 LDS, ~7.6 KB .text
+vj_mla_splitkv tiled
+# 2-WG fused pair (block 0 = attn_q_a_norm 1280 mode 0/1, block 1 = attn_kv_norm 512 mode 2), <= 32 VGPR / 0 spill.
+vj_ds41_rms_quant_pair tiled
+# VJ_DS41_HC_PRE_FAST=1 512-thread vectorised pair twin (<=40 VGPR, 4 B LDS, 0 spill).
+vj_ds41_rms_quant_pair_fast tiled
+vj_ds41_verify_rms tiled
+vj_ds41_verify_rms_pair tiled
+# ---- DSpark 32K-shortlist draft head (w21): shortlist GEMV + argmax, opt-in via VEGAJET_DSPARK_SHORTLIST ----
+vj_dspark_shortlist_gemv_bf16_m6 tiled
+vj_dspark_shortlist_argmax_bf16_m6 tiled
+# ---- DSpark / DS41 separated speculative verify (Opus Spec 3): M<=4 object and M=5..6 object ----
+vj_verify_gu_m4 tiled
+vj_verify_down_m4 tiled
+vj_verify_gu_m6 tiled
+vj_verify_down_m6 tiled
+# VJ_DS41_VERIFY_MOE_V2=1 (opt-in, default OFF): weight-once M<=4 down + owner-only activation GU twins.
+vj_verify_gu_m4_v2 tiled
+vj_verify_down_m4_v2 tiled
+vj_verify_gu_m6_v2 tiled
+vj_verify_gu_m4_v3 stream
+vj_verify_gu_m6_v3 stream
+vj_verify_gu_prep_m4_v3 stream
+vj_verify_gu_prep_m6_v3 stream
+# V4 owner-compacted K slabs (staging + weight pass); strict gate caps M4 at 40 and M6 at 48 VGPR.
+vj_verify_gu_m4_v4 stream
+vj_verify_gu_m6_v4 stream
+vj_verify_gu_m4_v5 stream
+vj_verify_gu_m6_v5 stream
+vj_verify_gu_m4_v6 stream
+vj_verify_gu_m6_v6 stream
+vj_verify_gu_prep_m4_compact stream
+vj_verify_gu_prep_m6_compact stream
+vj_verify_gu_m4_compact stream
+vj_verify_gu_m6_compact stream
+vj_verify_gu_m4_q2 stream
+vj_verify_gu_m6_q2 stream
+vj_verify_down_m4_q2 stream
+vj_verify_down_m6_q2 stream
+vj_ds41_k7_gu_q2 stream
+vj_ds41_k7_down_q2 stream
+vj_ds41_k7_down_q2_compute stream
+vj_verify_gu_prep_m4_v4 stream
+vj_verify_gu_prep_m6_v4 stream
+vj_verify_down_m6_v2 tiled
+# Compute-only verify down; the strict gate tightens the M4 register cap.
+vj_verify_down_gemv_v3_m4 tiled
+vj_verify_down_gemv_v3_m6 tiled
+vj_verify_down_gemv_v4_m4 tiled
+vj_verify_down_gemv_v4_m6 tiled
+# VJ_DS41_VERIFY_REG_TILE=1: 2D register-tiled weight-once dense trunk GEMV, 48 VGPR / 0 spills, 4-row wave tile.
+vj_verify_dense_tile_m4 stream
+vj_verify_dense_tile_m6 stream
+vj_verify_fast_dense_tile_m4 stream
+vj_verify_fast_dense_tile_m6 stream
+# V2: strict gate enforces <=40 VGPR for M4 and <=48 for M6 in the shared object.
+vj_verify_dense_v2_m4_w4a4 stream
+vj_verify_dense_v2_m4_q8 stream
+vj_verify_dense_v2_m4_w4a8 stream
+vj_verify_dense_v2_m6_w4a4 stream
+vj_verify_dense_v2_m6_q8 stream
+vj_verify_dense_v2_m6_w4a8 stream
+vj_verify_dense_v3_m4_w4a4 stream
+vj_verify_dense_v3_m4_q8 stream
+vj_verify_dense_v3_m4_w4a8 stream
+vj_verify_dense_v3_m6_w4a4 stream
+vj_verify_dense_v3_m6_q8 stream
+vj_verify_dense_v3_m6_w4a8 stream
+# VJ_DS41_VERIFY_QKV_DUAL=1: shared-activation dual-output Q8/W4A8 verify dense entry (grid = wg_A + wg_B).
+vj_verify_dense_v3_m4_dual stream
+vj_verify_dense_v3_m6_dual stream
+vj_verify_dense_v4_m4_w4a4 stream
+vj_verify_dense_v4_m4_q8 stream
+vj_verify_dense_v4_m4_w4a8 stream
+vj_verify_dense_v4_m4_dual stream
+vj_verify_dense_v4_m6_w4a4 stream
+vj_verify_dense_v4_m6_q8 stream
+vj_verify_dense_v4_m6_w4a8 stream
+vj_verify_dense_v4_m6_dual stream
+vj_verify_dense_v5_m12_w4a4 stream
+vj_verify_dense_v5_m12_q8 stream
+vj_verify_dense_v5_m12_w4a8 stream
+vj_verify_pmc_gu2 stream
+vj_verify_pmc_gu4 stream
+vj_verify_pmc_gu6 stream
+vj_verify_pmc_gu12 stream
+vj_verify_pmc_prep12 stream
+vj_verify_pmc_down2 stream
+vj_verify_pmc_down4 stream
+vj_verify_pmc_down6 stream
+vj_verify_pmc_down12 stream
+vj_verify_pmc_hc6 stream
+vj_verify_pmc_pre6 stream
+vj_verify_pmc_hc12 stream
+vj_verify_pmc_pre12 stream
+vj_verify_gu_prep_m12_compact stream
+vj_verify_gu_m12_compact stream
+vj_verify_down_v5_m12 stream
+vj_verify_hc_collapse_v2_m12 stream
+vj_verify_hc_pre_v2_m12 stream
+vj_woa_w4_verify_prep_v3_m12 stream
+vj_woa_w4_verify_v3_m12 stream
+vj_woa_w4_verify_pair12 stream
+vj_ds41_verify_router_onepass_m12 stream
+vj_ds41_head_batch_m12 stream
+vj_verify_dense_v5_m1_w4a4 stream
+vj_verify_dense_v5_m1_q8 stream
+vj_verify_dense_v5_m1_w4a8 stream
+vj_verify_dense_v5_m2_w4a4 stream
+vj_verify_dense_v5_m2_q8 stream
+vj_verify_dense_v5_m2_w4a8 stream
+vj_verify_dense_v5_m4_w4a4 stream
+vj_verify_dense_v5_m4_q8 stream
+vj_verify_dense_v5_m4_w4a8 stream
+vj_verify_dense_v5_m6_w4a4 stream
+vj_verify_dense_v5_m6_q8 stream
+vj_verify_dense_v5_m6_w4a8 stream
+vj_verify_dense_v5_quant stream
+vj_verify_dense_v5_m4_w4a4_fx stream
+vj_verify_dense_v5_m4_q8_fx stream
+vj_verify_dense_v5_m4_w4a8_fx stream
+vj_verify_dense_v5_m6_w4a4_fx stream
+vj_verify_dense_v5_m6_q8_fx stream
+vj_verify_dense_v5_m6_w4a8_fx stream
+vj_verify_dense_v6_m6_w4a8 tiled
+vj_verify_dense_v6_m6_w4a4 stream
+vj_verify_down_v5 stream
+vj_verify_down_v5_combine stream
+vj_verify_hc_collapse_v2 stream
+vj_verify_hc_pre_v2 stream
+vj_dspark_lookup stream
+vj_dspark_argmax stream
+vj_dspark_confidence stream
+vj_dspark_attention stream
+vj_dspark_attention_batch stream
+vj_dspark_block_store stream
+vj_dspark_tile_w4a4 stream
+vj_dspark_tile_w4a8 tiled
+vj_dspark_tile_q8_wave stream
+vj_dspark_tile_q8_halfwave tiled
+vj_dspark_tile_q8_wg stream
+vj_dspark_tile_w4a8_m3 stream
+vj_dspark_tile_q8_halfwave_m3 stream
+vj_dspark_tile_q8_ffn stream
+vj_dspark_tile_norm stream
+vj_dspark_qkv_norm stream
+vj_dspark_qkv_dense stream
+vj_dspark_tile_quant stream
+vj_dspark_f32 stream
+vj_dspark_moe_gu stream
+vj_dspark_moe_down stream
+vj_ds41_hc_pre_fused_batch stream
+vj_ds41_hc_post_batch stream
+vj_router_sqrtsf_topp_r2k3_batch stream
+vj_router_sqrtsf_topp_r1k3_batch stream
+vj_dspark_f32_batch stream
+vj_dspark_moe_gu_batch stream
+vj_dspark_moe_down_batch stream
+vj_dspark_lookup_batch stream
+vj_dspark_confidence_batch stream
+vj_ds41_hc_pre_batch stream
+vj_ds41_hc_post_ar_fused_batch stream
+vj_ds41_raw_wob_mega stream
+vj_ds41_raw_wob_mega_v2 stream
+vj_ds41_raw_wob_stage0_v2 stream
+vj_ds41_raw_wob_mega_59 stream
+vj_ds41_raw_wob_mega_t64 stream
+vj_prefill_q4_rt tiled
+vj_ds41_idx_score_i8_m tiled
+vj_ds41_verify_ar_post_v5_opt stream
+vj_ds41_verify_combine_v5_opt stream
+vj_ds41_verify_combine_rq stream
+vj_ds41_verify_short_rq stream
+vj_verify_short_rms1 stream
+vj_verify_short_rms2 stream
+vj_ds41_verify_m2_sol stream
+vj_ds41_verify_trunk_sol4 stream
+vj_ds41_verify_trunk_sol stream
+vj_ds41_verify_trunk_sol12 stream
+# VJ_DS41_VERIFY_AR_V6=1 (opt-in): fused verify wo_b W4A4 + attention BAR0 AR + HC epilogue, 40 x 1024.
+vj_ds41_verify_wob_ar_v6_m4 stream
+vj_ds41_verify_wob_ar_v6_m6 stream
+vj_ds41_verify_wob_ar_v6_m12 stream
+# VJ_DS41_VERIFY_BAR0_INT8=1 (opt-in): INT8 block-128 (144 B RX, 132 B wire) twin of wob_ar_v6.
+vj_ds41_verify_wob_ar_v6_i8_m4 stream
+vj_ds41_verify_wob_ar_v6_i8_m6 stream
+vj_ds41_verify_wob_ar_v6_i8_m12 stream
+vj_ds41_verify_wob_moe_m4 stream
+vj_ds41_verify_wob_moe_m6 stream
+vj_ds41_verify_wob_moe_m12 stream
+# V7: hard 40 VGPR ceiling in strict gate, no waivers.
+vj_ds41_verify_wob_ar_v7_m4 stream
+vj_ds41_verify_wob_ar_v7_m6 stream
+vj_ds41_verify_wob_ar_v7_m12 stream
+# VJ_DS41_VERIFY_MEGA_FUSE=1 (opt-in): verify wo_a W4 + wo_b activation quant in one dispatch, 32 rows x 512 thr.
+vj_woa_w4_verify_v3_q stream
+vj_verify_dense_v5_m4_w4a4_fq stream
+vj_verify_dense_v5_m4_q8_fq stream
+vj_verify_dense_v5_m4_w4a8_fq stream
+vj_verify_dense_v5_m6_w4a4_fq stream
+vj_verify_dense_v5_m6_q8_fq stream
+vj_verify_dense_v5_m6_w4a8_fq stream
+vj_verify_dense_v5_m4_pair_w4a4_q8 stream
+vj_verify_dense_v5_m4_pair_w4a4_w4a8 stream
+vj_verify_dense_v5_m4_pair_q8_w4a8 stream
+vj_verify_dense_v5_m6_pair_w4a4_q8 stream
+vj_verify_dense_v5_m6_pair_w4a4_w4a8 stream
+vj_verify_dense_v5_m6_pair_q8_w4a8 stream
+vj_verify_macro_router_v2 stream
+vj_verify_macro_hc_router6 stream
+vj_verify_pmc_hc6_v2 stream
+vj_verify_pmc_pre6_v2 stream
+vj_verify_pmc_pre6_flat stream
+vj_verify_pmc_hc6_flat stream
+vj_verify_macro_chain_flat stream
+vj_ds41_micro_rms_flat stream
+
+# W90 M=2/M=3 ultra-lean + dense pair kernels (<=40 VGPR, 0 spills)
+vj_ds41_verify_wob_ar_v6_m1 stream
+vj_ds41_verify_wob_ar_v6_i8_m1 stream
+vj_woa_w4_verify_v3_q_m1 stream
+vj_ds41_verify_wob_ar_v6_m2 stream
+vj_ds41_verify_wob_ar_v6_m3 stream
+vj_verify_dense_pair_m12_q8 stream
+vj_verify_dense_pair_m12_w4a8 stream
+vj_verify_dense_pair_m4_q8 stream
+vj_verify_dense_pair_m4_w4a8 stream
+vj_verify_dense_pair_m6_q8 stream
+vj_verify_dense_pair_m6_w4a8 stream
+vj_verify_dense_turbo_m6_q8 stream
+vj_verify_dense_turbo_m6_w4a8 stream
+vj_verify_dense_v5_m3_q8 stream
+vj_verify_dense_v5_m3_w4a4 stream
+vj_verify_dense_v5_m3_w4a8 stream
+vj_verify_macro_chain_ultra stream
+vj_verify_pmc_down3 stream
+vj_verify_pmc_gu3 stream
+
+# VJ_DS41_VERIFY_TRUNK_MEGA=1: ordered octet projections and last-arriver RMS.
+vj_ds41_verify_trunk_mega_pre stream
+vj_ds41_verify_trunk_mega_post stream
+# VJ_DS41_FITQ_FAST_PREFILL_V2=1 (opt-in): B=128..256 register-tiled FITQ grouped GEMM prefill.
+vj_prefill_fitq_groups_v2 stream
+vj_prefill_fitq_project_v2 stream 64
+vj_prefill_fitq_project_tile4 stream 64
+vj_prefill_fitq_bridge_v2 stream
+vj_prefill_fitq_inverse_inplace_v2 stream
+# VJ_DS41_MOE_EP3=1 (opt-in): Hybrid TP3-Attn/EP3-MoE BAR0 all-to-all.
+vj_ds41_ep3_dispatch_post stream
+vj_ds41_ep3_dispatch_wait stream
+vj_ds41_ep3_combine_post stream
+vj_ds41_ep3_combine_reduce stream
+vj_ds41_ep3_alltoall_fused stream
+# VJ_DS41_GPU_KAPATCH=1 (opt-in): gate, retirement and token-indexed BF16 verify seed.
+vj_ds41_kapatch stream
+vj_ds41_kapatch_retire stream
+vj_ds41_kapatch_noop stream
+vj_ds41_kapatch_verify stream
+vj_m5n_gdp_step tiled
+vj_m5n_gdp_step4 tiled
+vj_m5n_gdp_prep tiled
+vj_m5n_gdp_recur tiled
+vj_m5n_gdp_finish tiled
+vj_gemv_q8_fused_act stream
+vj_m5n_ar_mix tiled
+vj_m5n_ar_push_f16 tiled
+vj_m5n_ar_recv_writemix_q8 tiled
+vj_m5n_ar_recv_latnorm_q8 tiled
+vj_m5n_ar_rsag_f16 tiled
+vj_m5n_ar_rsag_writemix_q8 tiled
+vj_m5n_layernorm tiled
+vj_m5n_kv_append tiled
+vj_m5n_attn_q tiled
+vj_m5n_idx_prep tiled
+vj_m5n_idx_score tiled
+vj_m5n_idx_select tiled
+vj_m5n_attn_chunk tiled
+vj_m5n_attn_merge tiled
+vj_m5n_attn_down tiled
+vj_m5n_idx_score_batch tiled
+vj_m5n_attn_chunk_fast tiled
+vj_m5n_attn_merge_q8 tiled
+vj_m5n_mtp_prep_q8 tiled
+vj_m5n_mtp_norm_q8 tiled
+vj_m5n_sattn_prep_kvik tiled
+vj_m5n_draft_1bit_screen stream
+vj_m5n_draft_rerank_q8 stream
+vj_m5n_draft_cand_top2 tiled
+vj_m5n_draft_pack_1bit tiled
+vj_m5n_gdp_gates_batch tiled
+vj_m5n_gdp_prep_fast tiled
+vj_m5n_gdp_recur8 tiled
+vj_m5n_gdp_gates_v2 tiled
+vj_m5n_gdp_recur7 tiled
+vj_m5n_gdp_recur16 tiled
+vj_m5n_gdp_finish_q8 tiled
+vj_m5n_gemm_q8_32x32 tiled
+vj_m5n_gemm_q8_32x32_crelu2_q8 tiled
+vj_m5n_gemm_q8_32x32_splitq8 tiled
+vj_m5n_gemm_q8_32x32_l2 tiled
+vj_m5n_gemm_q8_32x32_crelu2_q8_l2 tiled
+vj_m5n_gemm_q8_32x32_splitq8_l2 tiled
+vj_m5n_gemm_q8_32x32_sk tiled
+vj_m5n_gemm_q8_32x32_sk_l2 tiled
+vj_m5n_sk_reduce_fp32 tiled
+vj_m5n_sk_reduce_crelu2_q8 tiled
+vj_m5n_sk_reduce_splitq8 tiled
+vj_m5n_router_gemm_bf16_sk4 tiled
+vj_m5n_router_gemm_f32_sk4 tiled
+vj_m5n_gemv_set_fast_m2 stream
+vj_m5n_gemv_set_fast_m3 stream
+vj_m5n_gemv_set_fast_m4 stream
+vj_m5n_gemv_set_split_m5 stream
+vj_m5n_gemv_set_split_m6 stream
+vj_m5n_gemv_set_split_m7 stream
+vj_m5n_gemv_set_split_m8 stream
+vj_m5n_gemv_set_fast_m6 stream
+vj_m5n_gemv_set_fast_m8 stream
+vj_m5n_write_mix tiled
+vj_m5n_embed tiled
+vj_m5n_argmax_part tiled
+vj_m5n_argmax_final tiled
+vj_m5n_allreduce tiled
+vj_m5n_act tiled
+vj_m5n_fmv stream
+vj_m5n_fmv_bf16 stream
+vj_m5n_quant tiled
+vj_m5n_router_topk tiled
+vj_m5n_router_plan tiled
+vj_m5n_moe_up tiled
+vj_m5n_moe_down tiled
+vj_m5n_moe_reduce tiled
+vj_m5n_moe_norm tiled
+vj_m5n_reduce_allreduce tiled
+vj_m5n_router_plan_fast tiled
+vj_m5n_moe_up_p01_push tiled
+vj_m5n_moe_up_b2 tiled
+vj_m5n_moe_up_b0 tiled
+vj_m5n_moe_up_b1 tiled
+vj_m5n_moe_down_p01 tiled
+vj_m5n_moe_down_b2 tiled
+vj_m5n_moe_down_b0 tiled
+vj_m5n_moe_down_b1 tiled
+vj_m5n_moe_reduce_push_f16 tiled
+vj_m5n_mtp_front tiled
+vj_m5n_gemv_set_m stream
+vj_m5n_gemv_set_m_f32 stream
+vj_m5n_stage1_m tiled
+vj_m5n_stage2_m tiled
+vj_m5n_ar_mix_m tiled
+vj_m5n_down_mix tiled
+vj_m5n_up_lat tiled
+vj_m5n_down_mix_fast_m tiled
+vj_m5n_ar_mix_fast_m tiled
+vj_m5n_write_mix_fast_m tiled
+vj_m5n_up_lat_fast_m2 tiled
+vj_m5n_up_lat_fast_m4 tiled
+vj_m5n_up_lat_fast_m8 tiled
+vj_m5n_stage1_lanes tiled
+vj_m5n_stage1_lanes_quick tiled
+vj_m5n_up_lat_wide_m4 tiled
+vj_m5n_stage1_lanes_split tiled
+vj_m5n_up_lat_wide_m6 tiled
+vj_m5n_up_lat_wide_m8 tiled
+vj_m5n_stage2_lanes_m4 tiled
+vj_m5n_stage2_lanes_m8 tiled
+vj_m5n_idx_score_lanes tiled
+vj_m5n_idx_select_lanes tiled
+vj_m5n_attn_chunk_lanes tiled
+vj_m5n_attn_merge_lanes tiled
+vj_m5n_stage2_fast_m2 tiled
+vj_m5n_stage2_fast_m4 tiled
+vj_m5n_layernorm_q8 tiled
+vj_m5n_sattn_prep_qkvik tiled
+vj_m5n_idx_prep_q tiled
+vj_m5n_router_topk_sk4 tiled
+vj_m5n_embed_batch tiled
+vj_m5n_write_mix_q8 tiled
+vj_m5n_gemv_set stream
+vj_m5n_gemv_set_f32 stream
+vj_m5n_stage1 tiled
+vj_m5n_stage1_quick tiled
+vj_m5n_gemm_q8_wide tiled
+vj_m5n_gemm_q8_wide_sk tiled
+vj_m5n_router_gemm_wide tiled
+vj_m5n_up_lat_wide_m1 tiled
+vj_m5n_stage1_fast_m tiled
+vj_m5n_stage2 tiled
+vj_m5n_state_copy stream
+vj_m5n_page_copy stream
+
+# VJ_DS41_DENSE_TRUNK_FUSED=1: M=12 dense+rms and WoA+quant fused entries (opt-in object).
+vj_verify_dense_v5_m12_w4a8_trunk stream
+vj_woa_w4_verify_v3_q_m12 stream
+# VJ_DS41_BAR0_AR_OVERLAP=1 (opt-in) split-publish BAR0 AllReduce kernels.
+vj_ds41_fitq_w4_combine_ar stream
+vj_ds41_verify_trunk_mega_post_push stream
+vj_ds41_verify_ar_consume stream
+# VJ_DS41_MULTISLOT_BATCH_OPT=1 slot-aware batched decode (new objects only; linear objects unchanged).
+vj_ds41_slot_rope_m stream
+vj_ds41_slot_csa_attn_m stream
+vj_ds41_slot_pool_m stream
+vj_ds41_slot_fp4_row_fast_m stream
+vj_ds41_slot_ikey_mx4_write_m stream
+vj_ds41_slot_idx_score_m stream
+vj_ds41_slot_idx_score_mx4_m stream
+vj_ds41_slot_idx_select_fast_m stream
+# VJ_DS41_RAW_SHARED_MEGA / VJ_DS41_VERIFY_SHARED_MEGA: shared expert + combine + exchange in one launch; bench-only router id record.
+vj_ds41_fitq_shared_mega_m1 stream
+vj_ds41_fitq_shared_mega_m4 stream
+vj_ds41_fitq_shared_mega_m6 stream
+vj_ds41_fitq_shared_pre_m4 stream
+vj_ds41_fitq_shared_pre_m6 stream
+vj_ds41_verify_wob59r_m4 stream
+vj_ds41_verify_wob59r_m6 stream
+vj_ds41_fitq_groups_trace tiled
+# DS4.1 GSQ-RCO IQ1_M routed-expert kernels (M=1 and M=2..6, all 5 IQ types, both 3/3/3 and 4/2/3-3/2/4 layouts).
+vj_ds41_iq1m_act_quant stream
+vj_ds41_iq1m_gu_m1_iq1s stream
+vj_ds41_iq1m_gu_m1_iq1m stream
+vj_ds41_iq1m_gu_m1_iq2xxs stream
+vj_ds41_iq1m_gu_m1_iq2xs stream
+vj_ds41_iq1m_gu_m1_iq2s stream
+vj_ds41_iq1m_down_m1_iq1s stream
+vj_ds41_iq1m_down_m1_iq1m stream
+vj_ds41_iq1m_down_m1_iq2xxs stream
+vj_ds41_iq1m_down_m1_iq2xs stream
+vj_ds41_iq1m_down_m1_iq2s stream
+vj_ds41_iq1m_gu_batch_iq1s stream
+vj_ds41_iq1m_gu_batch_iq1m stream
+vj_ds41_iq1m_gu_batch_iq2xxs stream
+vj_ds41_iq1m_gu_batch_iq2xs stream
+vj_ds41_iq1m_gu_batch_iq2s stream
+vj_ds41_iq1m_down_batch_iq1s stream
+vj_ds41_iq1m_down_batch_iq1m stream
+vj_ds41_iq1m_down_batch_iq2xxs stream
+vj_ds41_iq1m_down_batch_iq2xs stream
+vj_ds41_iq1m_down_batch_iq2s stream
+vj_ds41_iq1m_dense_q5k stream
+vj_ds41_iq1m_dense_q5k_gu stream
+vj_ds41_iq1m_dense_q8_0 stream
+vj_ds41_iq1m_dense_bf16 stream
+vj_ds41_iq1m_dense_q5k_f32 stream
+vj_ds41_iq1m_dense_q5k_gu_f32 stream
+vj_ds41_iq1m_dense_q8_0_f32 stream
+vj_ds41_iq1m_down_m1_f32_iq1m stream
+vj_ds41_iq1m_down_m1_f32_iq1s stream
+vj_ds41_iq1m_down_m1_f32_iq2s stream
+vj_ds41_iq1m_down_m1_f32_iq2xs stream
+vj_ds41_iq1m_down_m1_f32_iq2xxs stream
+vj_ds41_iq1m_gu_m1_f32_iq1m stream
+vj_ds41_iq1m_gu_m1_f32_iq1s stream
+vj_ds41_iq1m_gu_m1_f32_iq2s stream
+vj_ds41_iq1m_gu_m1_f32_iq2xs stream
+vj_ds41_iq1m_gu_m1_f32_iq2xxs stream

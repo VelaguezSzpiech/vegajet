@@ -1,0 +1,16 @@
+{
+  "id": "iq-csa-planes",
+  "before": {
+    "layer_overhead_us": 741.1
+  },
+  "after": {
+    "layer_overhead_us": 691.1
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 24 626.1 + UPDATE 25 4600/40; scale growth by 24/60 CU fill, debit 38 * 20 us for plane synchronization and traffic, PROOF.md"
+    }
+  },
+  "refuted_if": "less than 2000 us saved per token at pos 1000..1999, mismatch vs scalar CPU, stale planes, or short regression > 2 percent"
+}

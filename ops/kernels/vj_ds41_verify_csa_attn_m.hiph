@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Verify twin of csa_attn_ultra. Included after the shared CSA device helpers.
+#include "vj_ds41_csa_attn_ultra_wave.hiph"
+#include "vj_ds41_verify_attn_abi.hpp"
+#include "vj_ds41_verify_tree.hpp"
+
+// Only called for t in [lo, 128). If a later verify row owns this slot,
+// the live image is too new: read the evicted key from its undo snapshot.
+VJ_CSA_HD uint64_t verify_csa_window_va(uint64_t win, uint64_t undo, uint32_t pos,
+                                       uint32_t m, uint32_t M, uint32_t t) {
+    using namespace vjds41verifyattn;
+    const uint32_t slot = (pos + 1u + t) & (kSlots - 1u);
+    const uint32_t owner = (t + 1u + m) & (kSlots - 1u);
+    return (owner > m && owner < M) ? undo + owner * kWinBytes : win + slot * kWinBytes;
+}
+
+// Physical row m at logical position offset `at` (linear verify: at == m; tree verify: at == depth(m)).
+VJ_CSA_HD vjds41spec::MlaLatentArgs verify_csa_row_at(vjds41verifyattn::CsaAttnMArgs a, uint32_t m, uint32_t at) {
+    a.csa.pos += at;
+    a.csa.qh += uint64_t(m) * a.q_stride;
+    a.csa.oq += uint64_t(m) * a.out_stride;
+    a.csa.sel += uint64_t(m) * a.sel_stride;
+    return a.csa;
+}
+VJ_CSA_HD vjds41spec::MlaLatentArgs verify_csa_row(vjds41verifyattn::CsaAttnMArgs a, uint32_t m) {
+    return verify_csa_row_at(a, m, m);
+}
+// Tree-verify row context (VJ_DS41_VERIFY_TREE=1 objects only; the linear instantiation never reads it).
+struct VerifyCsaTree {
+    uint64_t anc = 0, win = 0, cmp = 0;
+    uint32_t m = 0, d = 0, pos0 = 0;
+};
+
+#ifdef VJ_DS41_CSA_CPU_EMU
+using VerifyCsaPartial = vjds41verifyattn::CsaPartial;
+#else
+typedef __attribute__((address_space(1))) vjds41verifyattn::CsaPartial VerifyCsaPartial;
+#endif
+
+template <bool Split = false, bool Tree = false>
+#ifdef VJ_DS41_CSA_CPU_EMU
+inline
+#else
+__device__ __forceinline__
+#endif
+void verify_csa_body(vjds41spec::MlaLatentArgs a, uint64_t undo, uint32_t m_row, uint32_t M,
+                     bool short_ultra, uint32_t wph = 1u
+#ifdef VJ_MACRO_WOA
+                     , vjmacro::WoA woa = {}
+#endif
+                     , VerifyCsaTree tree = {}
+                     ) {
+    using namespace vjds41spec;
+    using namespace vjds41verifyattn;
+    constexpr uint32_t kSlots = vjds41verifyattn::kSlots;
+#ifdef VJ_DS41_CSA_CPU_EMU
+    using GQ = const float4;
+#else
+    typedef __attribute__((address_space(1))) const float4 GQ;
+#endif
+    uint32_t cv = 0u;
+    const uint32_t h0 = csa_head0(a), lh = csa_local_heads(a);
+    const uint32_t nl = (a.flags >> kMlaClearLeftShift) & kMlaClearCountMask;
+    const uint32_t nr = (a.flags >> kMlaClearRightShift) & kMlaClearCountMask;
+    if (!csa_validate_args(a, &cv) || !(a.flags & kMlaFlagBf16Out) || gridDim.x != lh ||
+            nl > h0 || nr > a.heads - h0 - lh || nl + nr > lh ||
+            (Split && (!a.os || wph < 2u || wph > kMaxWph || gridDim.y != wph || M > kMaxRows))) {
+        if (a.status && blockIdx.x == 0u && (!Split || blockIdx.y == 0u) && m_row == 0u && threadIdx.x == 0u)
+            *reinterpret_cast<csa_gu32*>(uintptr_t(a.status)) = 1u;
+#ifndef VJ_DS41_CSA_CPU_EMU
+        __builtin_amdgcn_s_waitcnt(0);
+#endif
+        return;
+    }
+    __shared__ float lut4[256], lut2[16], wm[4], wl[4];
+    __shared__ float win_sc[256];
+    __shared__ float2 partial[4][256];
+    // Disjoint LUTs and planes: no barrier between last decode and plane writes.
+    // Identity selection needs no storage. Beyond the cap each index is read
+    // once by one wave, directly from the immutable selection row.
+    const auto e4 = lut4;
+    const auto e2 = lut2;
+
+    const uint32_t local = blockIdx.x, head = h0 + local, tid = threadIdx.x;
+    const uint32_t wave = csa_ultra_uniform(tid >> 6u), lane = tid & 63u;
+    const uint32_t active_lo = a.pos >= 127u ? 0u : 127u - a.pos;
+    const uint32_t n = a.n_sel < cv ? a.n_sel : cv;
+    // W72 VJ_DS41_SKIP_IDX_SHORT: identity selection while cv <= n_sel;
+    // never read a stale sel image (the query-side indexer launches are skipped).
+    const bool short_idx = cv <= a.n_sel;
+    uint32_t lo = active_lo, hi = kSlots + n;
+    if constexpr (Split) {
+        const uint32_t sp = blockIdx.y;
+        if (a.pos >= kSlots) {
+            // Exactly the scalar split boundaries, including a split that spans both codecs.
+            const uint32_t total = hi - lo;
+            lo = active_lo + total * sp / wph;
+            hi = active_lo + total * (sp + 1u) / wph;
+        } else if (sp != 0u) return;
+    }
+#if defined(VJ_VERIFY_TREE) && !defined(VJ_DS41_CSA_CPU_EMU)
+    float qr[8];
+    vj_csa::tree_load_pairs(reinterpret_cast<csa_gcf32*>(uintptr_t(a.qh)) + local * 512u + 8u * lane, qr);
+#else
+    // Same aligned x4 loads and register-resident Q as ultra.
+    GQ* q = reinterpret_cast<GQ*>(uintptr_t(a.qh)) + local * 128u + 2u * lane;
+    const float4 q0 = q[0], q1 = q[1];
+#endif
+    e4[tid] = csa_e4m3_scaled8(tid);
+    if (tid < 16u) e2[tid] = vj_csa::e2m1_dec(tid);
+    const auto* sel = reinterpret_cast<csa_gci32*>(uintptr_t(a.sel));
+    win_sc[tid] = vj_csa::e8m0_dec(static_cast<uint8_t>(tid)) * 256.0f;
+    __syncthreads();
+#if !defined(VJ_VERIFY_TREE) || defined(VJ_DS41_CSA_CPU_EMU)
+    const float qr[8] = {q0.x, q0.y, q0.z, q0.w, q1.x, q1.y, q1.z, q1.w};
+#endif
+    float acc[8] = {}, m = -1e30f, l = 0.0f;
+    const auto visit = [&](const float (&kv)[8]) {
+        float dot = 0.0f;
+#pragma unroll
+        for (uint32_t k = 0; k < 8u; ++k) {
+#if !defined(VJ_DS41_CSA_CPU_EMU)
+            if (Split && k == 4u) __builtin_amdgcn_sched_barrier(0);
+#endif
+            if constexpr (Split) dot = fmaf(qr[k], kv[k], dot);
+            else dot += qr[k] * kv[k];
+        }
+        const float s = csa_ultra_sum64(dot) * a.softmax_scale;
+        if (s > m) {
+            const float al = csa_exp_le0(m - s);
+            l = Split ? fmaf(l, al, 1.0f) : l * al + 1.0f;
+#pragma unroll
+            for (uint32_t k = 0; k < 8u; ++k)
+                acc[k] = Split ? fmaf(acc[k], al, kv[k]) : acc[k] * al + kv[k];
+            m = s;
+        } else {
+            const float w = csa_exp_le0(s - m);
+            l += w;
+#pragma unroll
+            for (uint32_t k = 0; k < 8u; ++k)
+                acc[k] = Split ? fmaf(w, kv[k], acc[k]) : acc[k] + w * kv[k];
+        }
+    };
+    // Same increasing t order per wave as the scalar kernel. Splitting the
+    // two decode loops avoids keeping both codec paths live across a join.
+    const uint32_t first = lo + ((wave - lo) & 3u);
+    const uint32_t win_hi = Split && hi < kSlots ? hi : kSlots;
+    // One packed row ahead per wave. Never speculate across a split or
+    // ring boundary: resolve each row's undo ownership independently.
+    struct Packed { uint64_t codes; uint32_t sc; };
+    const auto fetch = [&](uint32_t t) {
+        uint64_t va;
+        if constexpr (Tree) va = vjds41tree::window_va(a.win, tree.win, tree.pos0, tree.anc, tree.m, tree.d, t);
+        else va = verify_csa_window_va(a.win, undo, a.pos, m_row, M, t);
+        const auto* row = reinterpret_cast<csa_gcu8*>(uintptr_t(va));
+        Packed p;
+#ifdef VJ_DS41_CSA_CPU_EMU
+        __builtin_memcpy(&p.codes, row + lane * 8u, 8);
+#else
+        p.codes = *reinterpret_cast<const csa_gcu64*>(row + lane * 8u);
+#endif
+        p.sc = row[512u + (lane >> 2u)];
+        return p;
+    };
+    if (first < win_hi) {
+        Packed next = fetch(first);
+        for (uint32_t t = first; t < win_hi; t += 4u) {
+            const Packed cur = next;
+            if (t + 4u < win_hi) next = fetch(t + 4u);
+            const float scale = win_sc[cur.sc];
+            float kv[8];
+#pragma unroll
+            for (uint32_t k = 0; k < 8u; ++k)
+                kv[k] = e4[(cur.codes >> (8u * k)) & 255u] * scale;
+            visit(kv);
+        }
+    }
+    const uint32_t cmp_lo = Split && lo > kSlots ? lo - kSlots : 0u;
+    const uint32_t cmp_hi = Split ? (hi > kSlots ? hi - kSlots : 0u) : n;
+    for (uint32_t j = Split ? cmp_lo + ((wave - cmp_lo) & 3u) : wave; j < cmp_hi; j += 4u) {
+        const int32_t idx = short_idx ? int32_t(j) : csa_ultra_uniform(sel[j]);
+        if (idx < 0 || uint32_t(idx) >= cv) continue;
+        csa_gcu8* row;
+        if constexpr (Tree)
+            // Rows completed at depth >= 1 live in the reader's ancestor scratch row (ratio = pad; pad 0 = fixed cv).
+            row = reinterpret_cast<csa_gcu8*>(uintptr_t(vjds41tree::entry_va(a.cmp, a.cmp_stride, tree.cmp, a.cmp_stride,
+                                                                             tree.pos0, a.pad, tree.anc, tree.m,
+                                                                             uint32_t(idx))));
+        else row = reinterpret_cast<csa_gcu8*>(uintptr_t(a.cmp)) + uint32_t(idx) * size_t(a.cmp_stride);
+        uint32_t codes;
+#ifdef VJ_DS41_CSA_CPU_EMU
+        __builtin_memcpy(&codes, row + lane * 4u, 4);
+#else
+        codes = *reinterpret_cast<const csa_gcu32*>(row + lane * 4u);
+#endif
+        const float scale = e4[row[256u + (lane >> 1u)]] * 256.0f;
+        float kv[8];
+#pragma unroll
+        for (uint32_t k = 0; k < 8u; ++k) kv[k] = e2[(codes >> (4u * k)) & 15u] * scale;
+        visit(kv);
+    }
+#pragma unroll
+    for (uint32_t j = 0; j < 4u; ++j)
+        partial[wave][4u * lane + j] = {acc[2u * j], acc[2u * j + 1u]};
+    if (!lane) { wm[wave] = m; wl[wave] = l; }
+    __syncthreads();
+    // Replicate the same ordered merge per wave instead of broadcasting
+    // through lane zero, LDS and a second workgroup barrier.
+    float alpha[4], den = 0.0f;
+    {
+        float mx = wm[0];
+#pragma unroll
+        for (uint32_t j = 1; j < 4u; ++j) if (wm[j] > mx) mx = wm[j];
+        float sum = 0.0f;
+#pragma unroll
+        for (uint32_t j = 0; j < 4u; ++j) {
+            const float al = csa_exp_le0(wm[j] - mx);
+            alpha[j] = al;
+            sum = Split ? fmaf(wl[j], al, sum) : sum + wl[j] * al;
+        }
+        if constexpr (Split) {
+            auto* p = reinterpret_cast<VerifyCsaPartial*>(uintptr_t(a.os)) + partial_slot(m_row, lh, local, wph, blockIdx.y);
+            if (!tid) { p->max = mx; p->sum = sum; }
+        } else {
+            den = sum + csa_exp_le0(reinterpret_cast<csa_gcf32*>(uintptr_t(a.sink))[head] - mx);
+        }
+    }
+    const auto plane = [&](uint32_t w) -> float2 { return partial[w][tid]; };
+    const float2 a0 = plane(0), a1 = plane(1), a2 = plane(2), a3 = plane(3);
+    // Same pairwise FMA tree and BF16 round before inverse RoPE; both elements of a RoPE pair are local.
+    const auto value = [&](float p0, float p1, float p2, float p3) {
+        const float p01 = fmaf(p1, alpha[1], p0 * alpha[0]);
+        const float p23 = fmaf(p3, alpha[3], p2 * alpha[2]);
+        if constexpr (Split) return p01 + p23;
+        else return vj_csa::bf16_round((p01 + p23) / den);
+    };
+    if constexpr (Split) {
+        auto* p = reinterpret_cast<VerifyCsaPartial*>(uintptr_t(a.os)) + partial_slot(m_row, lh, local, wph, blockIdx.y);
+        p->acc[2u * tid] = value(a0.x, a1.x, a2.x, a3.x);
+        p->acc[2u * tid + 1u] = value(a0.y, a1.y, a2.y, a3.y);
+#ifndef VJ_DS41_CSA_CPU_EMU
+        __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+#endif
+        return;
+    }
+    float x = value(a0.x, a1.x, a2.x, a3.x), y = value(a0.y, a1.y, a2.y, a3.y);
+    if (tid >= 224u) {
+        const float angle = float(a.pos) * reinterpret_cast<csa_gcf32*>(uintptr_t(a.rope))[tid - 224u];
+        float sn, cs, rx, ry;
+        vj_csa::sincosf_local(angle, &sn, &cs);
+        vj_csa::rope_pair(x, y, cs, sn, -1, &rx, &ry);
+        x = rx; y = ry;
+    }
+    auto* out = reinterpret_cast<csa_gu32*>(uintptr_t(a.oq));
+    const unsigned pair = uint32_t(vj_csa::f32_to_bf16(x)) | (uint32_t(vj_csa::f32_to_bf16(y)) << 16u);
+    out[head * 256u + tid] = pair;
+#ifdef VJ_MACRO_WOA
+    vjmacro::emit(woa, head, m_row, pair);
+    if (local < nl + nr) vjmacro::emit(woa, (local < nl ? h0 - nl : h0 + lh - nl) + local, m_row, 0);
+#endif
+    // Long/non-ultra scalar clears all foreign heads. Short ultra clears only
+    // the adjacent head rows that this rank's grouped wo_a can read.
+    if (!short_ultra) {
+        for (uint32_t h = local; h < a.heads; h += lh)
+            if (h < h0 || h >= h0 + lh) out[h * 256u + tid] = 0u;
+    } else if (local < nl + nr) {
+        const uint32_t h = (local < nl ? h0 - nl : h0 + lh - nl) + local;
+        out[h * 256u + tid] = 0u;
+    }
+#ifndef VJ_DS41_CSA_CPU_EMU
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+#endif
+}
+
+#if defined(VJ_MACRO_WOA) && !defined(VJ_MACRO_REDUCE)
+extern "C" __global__ __launch_bounds__(256, 5) __attribute__((amdgpu_num_vgpr(40)))
+void vj_verify_macro_attn(vjmacro::Short p) {
+    const unsigned m = blockIdx.z;
+    const auto row = verify_csa_row(p.base, m);
+    verify_csa_body(row, p.base.undo, m, gridDim.z, p.base.ultra_short && row.pos < vjds41verifyattn::kSlots, 1, p.woa);
+    __builtin_amdgcn_s_waitcnt(0);
+}
+#elif defined(VJ_DS41_CSA_CPU_EMU) || (VJ_DS41_CSA_PART == 5 && !defined(VJ_MACRO_REDUCE) && !defined(VJ_VERIFY_TREE))
+extern "C" __global__ __launch_bounds__(256, 6)
+#ifndef VJ_DS41_CSA_CPU_EMU
+__attribute__((amdgpu_num_vgpr(40)))
+#endif
+void vj_ds41_verify_csa_attn_m(vjds41verifyattn::CsaAttnMArgs a) {
+    const uint32_t m = blockIdx.z;
+    const auto row = verify_csa_row(a, m);
+    verify_csa_body(row, a.undo, m, gridDim.z, a.ultra_short && row.pos < vjds41verifyattn::kSlots);
+}
+#endif
+
+#if defined(VJ_DS41_CSA_CPU_EMU) || (VJ_DS41_CSA_PART == 6 && !defined(VJ_VERIFY_TREE))
+extern "C" __global__ __launch_bounds__(256, 6)
+#ifndef VJ_DS41_CSA_CPU_EMU
+__attribute__((amdgpu_num_vgpr(40)))
+#endif
+void vj_ds41_verify_csa_splitkv_m(vjds41verifyattn::CsaSplitKvMArgs a) {
+    const uint32_t m = blockIdx.z;
+    verify_csa_body<true>(verify_csa_row(a.attn, m), a.attn.undo, m, gridDim.z, false, a.wph);
+}
+#endif
+#if defined(VJ_DS41_CSA_CPU_EMU) || (VJ_DS41_CSA_PART == 6 && defined(VJ_VERIFY_TREE))
+// Tree twin: physical row m = blockIdx.z, logical position pos0 + depth(m); window and compressed reads follow
+// the ancestor chain. Always the Split-KV body (10 KiB LDS); short rows (pos < 128) use only split 0.
+extern "C" __global__ __launch_bounds__(256, 6)
+#ifndef VJ_DS41_CSA_CPU_EMU
+__attribute__((amdgpu_num_vgpr(40)))
+#endif
+void vj_ds41_verify_csa_splitkv_tree_m(vjds41tree::CsaTreeArgs a) {
+    const uint32_t m = blockIdx.z, d = vjds41tree::depth(a.anc, m);
+    VerifyCsaTree tree;
+    tree.anc = a.anc; tree.win = a.tree_win; tree.cmp = a.tree_cmp;
+    tree.m = m; tree.d = d; tree.pos0 = a.split.attn.csa.pos;
+    verify_csa_body<true, true>(verify_csa_row_at(a.split.attn, m, d), 0u, m, gridDim.z, false, a.split.wph
+#ifdef VJ_MACRO_WOA
+                                , vjmacro::WoA{}
+#endif
+                                , tree);
+}
+
+#endif
+#if defined(VJ_MACRO_REDUCE) || defined(VJ_DS41_CSA_CPU_EMU) || VJ_DS41_CSA_PART == 6
+#ifdef VJ_MACRO_REDUCE
+__device__ __forceinline__ void macro_reduce(const vjmacro::Long& packet) {
+    const auto& args = packet.base;
+#define VJ_REDUCE_ROW(attn, m) verify_csa_row(attn, m)
+#include "vj_ds41_verify_csa_reduce_body.hiph"
+#undef VJ_REDUCE_ROW
+}
+extern "C" __global__ __launch_bounds__(256, 6)
+void vj_verify_macro_reduce(vjmacro::Long packet) {
+    macro_reduce(packet);
+    __builtin_amdgcn_s_waitcnt(0);
+}
+#else
+#if defined(VJ_DS41_CSA_CPU_EMU) || !defined(VJ_VERIFY_TREE)
+extern "C" __global__ __launch_bounds__(256, 6)
+void vj_ds41_verify_csa_splitkv_reduce_m(vjds41verifyattn::CsaSplitKvMArgs args) {
+#define VJ_REDUCE_ROW(attn, m) verify_csa_row(attn, m)
+#include "vj_ds41_verify_csa_reduce_body.hiph"
+#undef VJ_REDUCE_ROW
+}
+#endif
+#if defined(VJ_DS41_CSA_CPU_EMU) || defined(VJ_VERIFY_TREE)
+extern "C" __global__ __launch_bounds__(256, 6)
+void vj_ds41_verify_csa_splitkv_reduce_tree_m(vjds41tree::CsaTreeArgs targs) {
+    const auto& args = targs.split;
+#define VJ_REDUCE_ROW(attn, m) verify_csa_row_at(attn, m, vjds41tree::depth(targs.anc, m))
+#include "vj_ds41_verify_csa_reduce_body.hiph"
+#undef VJ_REDUCE_ROW
+}
+#endif
+#endif
+#endif

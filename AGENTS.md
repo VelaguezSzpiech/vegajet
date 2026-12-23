@@ -11,6 +11,8 @@ When sources disagree, the higher one wins:
 5. Dated status, plan and release notes: historical context only. Numbers in them hold for the conditions they state.
 
 ## Rules
+- Use the [agent skills index](.agents/skills/README.md) to choose a parent guide, then follow its links to the references for your task.
+  Treat skills as guidance, not permission to override rig policy or your assigned scope.
 - Use [`docs/kb/`](docs/kb/) for measured ceilings, experiment history, and known dead ends.
 - Run optimization work through `tools/vj_loop.py` ([LOOP](docs/kb/LOOP.md)); grade changes with `tools/vj_judge.py --tier N`.
 - Keep execution model-agnostic: derive decisions from metadata and descriptors, not model names.

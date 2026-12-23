@@ -1,0 +1,29 @@
+{
+  "claim": "iq-prefill-ffn standalone raw M1 step sensitivity (sealed UPDATE 27b common overhead)",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 31003.77399588278,
+  "inputs": [
+    {
+      "name": "empty agent dispatch us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race COMMON UPDATE 32 agent flush"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "saving below 200 us/input on 64 resident rows, changed partial or premature release"
+}

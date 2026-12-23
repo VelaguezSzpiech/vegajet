@@ -1,0 +1,35 @@
+{
+  "claim": "IQ1_S down addressing and scheduling, raw decode at 1000+",
+  "baseline_us": 33251.774,
+  "forecast_us": 33122.964,
+  "inputs": [
+    {
+      "name": "layer_count",
+      "value": 16,
+      "label": "DERIVED",
+      "source": "meta/iq1m_allocation.txt"
+    },
+    {
+      "name": "kernel_us",
+      "value": 53,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    },
+    {
+      "name": "overhead_us",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "gain below 128 us per matched raw step at position 1000+, wrong Q1 grid bit or changed logits or any spill"
+}

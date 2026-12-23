@@ -35,6 +35,7 @@ Reserve context_reserve(const blueprint::Description& d, uint32_t ctx, uint32_t 
             case blueprint::Mixer::Mla:
                 r.kv_bytes += c * (uint64_t(D.kv_lora) + D.qk_rope) * 2;  // latent + rotary key, FP16
                 break;
+            case blueprint::Mixer::Kda:  // GDN-shaped state (Dims::gdn_*): [q | k | v] conv ring + [nv, dv, dk]
             case blueprint::Mixer::Gdn: {
                 const uint32_t nv = ceil_share(D.gdn_v_heads, tp, gated_hc), nk = ceil_share(D.gdn_k_groups, tp, gated_hc);
                 const uint64_t st = uint64_t(nv) * D.gdn_v_dim * D.gdn_k_dim * 4;

@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// step4_wg (vj_m5n_gdp_body.hiph) for the merged stage launches, within 48 vector registers and without flat loads. The
+// same operations on the same values in the same order per result, hence the same bits; what differs:
+//  - the four gate rows are read through global pointers with scalar row bases, so a load holds a 32-bit index instead of
+//    a 64-bit address in vector registers;
+//  - the convolution's q/k pass has no per-channel branch (a thread's two channels always exist) and its v pass loads and
+//    uses its one channel in one block: values that cross such branches stay allocated through the whole token loop.
+#pragma once
+#include "vj_m5n_gdp_body.hiph"
+
+namespace vjm5ngdp {
+
+// gate_logits with the addressing described above.
+VJ_GDP_DEV void gate_logits_stage(const GdpKA& a, uint32_t tid, uint32_t h, const float* __restrict__ x, float* ab,
+                                  float* ss) {
+    const uint32_t wave = tid >> 6, lane = tid & 63u;
+    uint64_t wrow[4], drow[4], xrow = reinterpret_cast<uint64_t>(x);
+    // Opaque: otherwise a row is addressed relative to another one, which takes a 64-bit vector add.
+#pragma unroll
+    for (uint32_t r = 0; r < 4u; ++r) {
+        const uint32_t row = r == 0u ? h : (r - 1u) * a.nh + h;
+        wrow[r] = (r == 0u ? a.w_decay : a.w_beta) + uint64_t(row) * a.dim;
+        drow[r] = (r == 0u ? a.w_decay_d : a.w_beta_d) + uint64_t(row) * (a.dim >> 5) * 2u;
+        VJ_OPAQUE_S(wrow[r]);
+        VJ_OPAQUE_S(drow[r]);
+    }
+    VJ_OPAQUE_S(xrow);
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t col = tid * 8u; col < a.dim; col += 2048u) {
+        uint32_t i = col;
+        VJ_OPAQUE(i);  // no induction pointers
+        const float4 x0 = *VJ_GLOBAL_PTR(const float4, xrow + i * 4u);  // 32-bit byte offsets: scalar-base addresses
+        const float4 x1 = *VJ_GLOBAL_PTR(const float4, xrow + i * 4u + 16u);
+        uint2 w[4];
+        float d[4];
+#pragma unroll
+        for (uint32_t r = 0; r < 4u; ++r) {
+            w[r] = VJ_GLOBAL_PTR(const uint2, wrow[r])[i >> 3];
+            d[r] = f16f(VJ_GLOBAL_PTR(const uint16_t, drow[r])[i >> 5]);
+        }
+#pragma unroll
+        for (uint32_t r = 0; r < 4u; ++r) {
+            float p = static_cast<float>(static_cast<int8_t>(w[r].x)) * x0.x;
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].x >> 8)), x0.y, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].x >> 16)), x0.z, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].x >> 24)), x0.w, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y)), x1.x, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y >> 8)), x1.y, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y >> 16)), x1.z, p);
+            p = fmaf(static_cast<float>(static_cast<int8_t>(w[r].y >> 24)), x1.w, p);
+            acc[r] = fmaf(d[r], p, acc[r]);
+        }
+    }
+#pragma unroll
+    for (uint32_t r = 0; r < 4u; ++r) {
+        const float v = wave_sum(acc[r]);
+        if (lane == 0u) ss[r * 4u + wave] = v;
+    }
+    __syncthreads();
+    if (tid < 4u) ab[tid] = (ss[tid * 4u] + ss[tid * 4u + 1u]) + (ss[tid * 4u + 2u] + ss[tid * 4u + 3u]);
+}
+
+// Gates: false if the gate logits of every row are already in a.rec [m][nh][4] (gate_rows_wg in the launch before).
+template <bool Gates = true>
+VJ_GDP_DEV void step4_stage_wg(const GdpKA& a, const uint32_t h, const uint32_t q) {
+    VJ_GDP_SHARED float y[kConv];
+    VJ_GDP_SHARED float ab[4];
+    VJ_GDP_SHARED float scratch[8];
+    VJ_GDP_SHARED float gs[16];
+    const uint32_t tid = threadIdx.x;
+    const uint32_t ch = a.nh * kConv;
+    float* ring = VJ_GLOBAL_PTR(float, a.conv_ring);
+    const float4* w = VJ_GLOBAL_PTR(const float4, a.conv_w);
+    float s[8];
+    load_state<2u>(a, h, s, (q * 16u + (tid >> 4)) * 128u + (tid & 15u) * 8u);
+    for (uint32_t t = 0; t < a.m; ++t) {
+        uint32_t tv = tid;  // opaque per token, as in vj_m5n_gdp_step
+        VJ_GDP_SCHED_FENCE(tv);
+        const uint32_t pos = a.pos + t, r = q * 16u + (tv >> 4), c0 = (tv & 15u) * 8u;
+        const float* u = VJ_GLOBAL_PTR(const float, a.proj) + uint64_t(t) * a.proj_stride;
+        const float z = u[a.nh * kConv + h * 64u + r];
+        // Earlier tokens of this call come from proj (another workgroup may own their ring write), older ones from the
+        // ring.
+        const auto past = [&](uint32_t d, uint32_t c) {
+            if (t >= d) return VJ_GLOBAL_PTR(const float, a.proj)[uint64_t(t - d) * a.proj_stride + c];
+            return pos >= d ? ring[uint64_t((pos - d) & 7u) * ch + c] : 0.0f;
+        };
+        const auto conv = [&](const float4& wc, float now, float h1, float h2, float h3) {
+            float acc = wc.w * now;
+            acc = fmaf(wc.z, h1, acc);
+            acc = fmaf(wc.y, h2, acc);
+            acc = fmaf(wc.x, h3, acc);
+            return acc * sigm(acc);
+        };
+        {  // q/k channels tv and tv + 256: both channels' loads in flight together
+            float4 wc[2];
+            float now[2], h1[2], h2[2], h3[2];
+            uint32_t chn[2];
+#pragma unroll
+            for (uint32_t n = 0; n < 2u; ++n) {
+                const uint32_t i = tv + n * 256u;
+                const uint32_t c = chn[n] = i < 128u ? h * 128u + i : a.nh * 128u + (((i - 128u) >> 7) * a.nh + h) * 128u + ((i - 128u) & 127u);
+                wc[n] = w[c];
+                now[n] = u[c];
+                h1[n] = past(1u, c);
+                h2[n] = past(2u, c);
+                h3[n] = past(3u, c);
+            }
+#pragma unroll
+            for (uint32_t n = 0; n < 2u; ++n) {
+                y[tv + n * 256u] = conv(wc[n], now[n], h1[n], h2[n], h3[n]);
+                if (q == 0u) ring[uint64_t(pos & 7u) * ch + chn[n]] = now[n];
+            }
+        }
+        if (tv < 48u) {  // the 3 x 16 v channels of this workgroup's rows
+            const uint32_t i = 512u + (tv >> 4) * 64u + q * 16u + (tv & 15u), c = channel(a.nh, h, i);
+            const float4 wc = w[c];
+            const float now = u[c], h1 = past(1u, c), h2 = past(2u, c), h3 = past(3u, c);
+            y[i] = conv(wc, now, h1, h2, h3);
+            ring[uint64_t(pos & 7u) * ch + c] = now;
+        }
+        if constexpr (Gates) gate_logits_stage(a, tv, h, VJ_GLOBAL_PTR(const float, a.x) + uint64_t(t) * a.x_stride, ab, gs);
+        else if (tv < 4u) ab[tv] = VJ_GLOBAL_PTR(const float, a.rec)[(uint64_t(t) * a.nh + h) * 4u + tv];
+        __syncthreads();
+        l2_norm(tv, y, scratch);
+        __syncthreads();
+        const float o = recur<2u>(s, y, decay_of(a, h, ab[0]), sigm(ab[1]), sigm(ab[2]), sigm(ab[3]), r, c0);
+        store_state<2u>(a, r * 128u + c0, h, pos + 1u, s);
+        if (c0 == 0u)
+            VJ_GLOBAL_PTR(float, a.out)[uint64_t(t) * a.out_stride + h * 64u + r] = o * (z * sigm(z));
+        __syncthreads();  // y and ab are overwritten by the next token
+    }
+}
+
+// The gate logits of head h for all rows of the call, once per head instead of once per workgroup of step4_stage_wg.
+VJ_GDP_DEV void gate_rows_wg(const GdpKA& a, const uint32_t h, float* ab, float* gs) {
+    for (uint32_t t = 0; t < a.m; ++t) {
+        uint32_t tv = threadIdx.x;
+        VJ_GDP_SCHED_FENCE(tv);
+        gate_logits_stage(a, tv, h, VJ_GLOBAL_PTR(const float, a.x) + uint64_t(t) * a.x_stride, ab, gs);
+        if (tv < 4u) VJ_GLOBAL_PTR(float, a.rec)[(uint64_t(t) * a.nh + h) * 4u + tv] = ab[tv];
+        __syncthreads();
+    }
+}
+
+}  // namespace vjm5ngdp

@@ -1,0 +1,29 @@
+{
+  "claim": "iq-hc-pairs standalone raw M1 step sensitivity (sealed UPDATE 26 common overhead)",
+  "baseline_us": 33251.77399588268,
+  "forecast_us": 32975.773995882795,
+  "inputs": [
+    {
+      "name": "HC pre pair us/layer",
+      "value": 47.0,
+      "label": "MEASURED",
+      "source": "UPDATE 27"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "HC pre pair above 40.1 us/layer or changed layer-paired output or slower raw step"
+}

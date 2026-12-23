@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_dataflow.hpp"
+#include "core/ds41_verify_rows.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace vegajet::vmflow {
 
@@ -214,3 +216,90 @@ bool check_layout(const Flow& f, std::string* why) {
 }
 
 }  // namespace vegajet::vmflow
+
+namespace vegajet::vmengine::ds41rows {
+
+Layout make_layout(const vmflow::Flow& flow, uint64_t scalar, size_t launches, uint64_t align,
+                   std::string_view hidden_export, const vmplan::TokenPlan* compact_plan) {
+    Layout layout;
+    layout.launches.resize(launches);
+    // Match the straight DSpark verify probe and replay. Proposal-only temporaries
+    // use the scalar arena; keep all shared seed operands and external bindings.
+    const auto proposal = [&](size_t li) {
+        if (!compact_plan) return false;
+        const auto& attrs = compact_plan->launches.at(li).attrs;
+        return attrs.count("dspark_straight") && attrs.count("draft_only");
+    };
+    std::set<std::string> live;
+    uint64_t score_capacity = 0;
+    bool ordered_scores = true;
+    if (compact_plan) for (const auto& op : flow.ops) {
+        if (proposal(op.launch)) continue;
+        const auto& launch = compact_plan->launches.at(op.launch);
+        for (const auto* names : {&op.reads, &op.writes}) for (const auto& name : *names) {
+            live.insert(name);
+            const auto& v = flow.values.at(name);
+            if (v.base == "isc") {
+                // Score and select finish ALL rows before the next layer's
+                // standalone run. Reserve max(ctx/ratio) rows once; retain each
+                // launch's actual row stride, including ratio-two sources.
+                ordered_scores &= launch.layer == v.layer && vmplan::is_standalone(launch.kernel);
+                score_capacity = std::max(score_capacity, v.bytes);
+            }
+        }
+    }
+    // Other scratch uses equal row strides to keep different tokens disjoint
+    // even in token-inner segments. Never coalesce
+    // different roles, state, host inputs, exports or overlapping lifetimes.
+    static const std::set<std::string> scratch = {
+        "isc", "an", "fn", "ob", "qh", "ac", "fc", "fo", "fr", "mo", "oa", "iq", "iqf",
+        // Layer-local Q/KV projections, Engram projection/gather and K7 intermediates.
+        // Equal *physical* widths only (including macro-router padding). Do not
+        // pool the exported router IDs/weights or any persistent cache rows.
+        "arq", "ars", "qr", "qn", "qq", "qs", "kv", "kvn", "ekv_local", "ekv",
+        "lg", "keq", "kes", "kesum",
+        // HC post/mix temporaries only; cross-layer carries ($fpost etc.)
+        // are token globals, excluded by the layer check below.
+        "amx", "apre", "apost", "acomb", "fmx", "fpost", "fcomb"};
+    struct Slot { uint64_t offset; std::vector<const vmflow::Value*> users; };
+    std::map<std::pair<std::string, uint64_t>, Slot> slots;
+    std::map<std::string, Span> bindings;
+    for (const auto& [name, value] : flow.values) {
+        Span span{scalar + value.offset, value.bytes, layout.bytes_per_token};
+        uint64_t capacity = value.bytes;
+        if (compact_plan && value.layer >= 0 && name != hidden_export) {
+            if (!live.count(name)) continue;
+            if (scratch.count(value.base)) {
+                if (ordered_scores && value.base == "isc") capacity = score_capacity;
+                auto& slot = slots[{value.base, capacity}];
+                if (slot.users.empty()) slot.offset = span.offset;
+                if (std::all_of(slot.users.begin(), slot.users.end(), [&](const auto* other) {
+                        return other->layer != value.layer &&
+                               (other->last < value.def || value.last < other->def);
+                    })) {
+                    span.offset = slot.offset;
+                    slot.users.push_back(&value);
+                }
+            }
+        }
+        if (span.offset == layout.bytes_per_token)
+            layout.bytes_per_token += (capacity + align - 1) / align * align;
+        bindings.emplace(name, span);
+        if (name[0] == '$' || name == "!logits" || name == "!hnx" || name == hidden_export)
+            layout.external.push_back(span);
+    }
+    for (const auto& op : flow.ops) {
+        if (proposal(op.launch)) continue;
+        auto& dst = layout.launches[op.launch];
+        for (const auto* names : {&op.reads, &op.writes}) {
+            for (const auto& name : *names) {
+                const auto& span = bindings.at(name);
+                if (std::none_of(dst.begin(), dst.end(), [&](const Span& s) { return s.offset == span.offset; }))
+                    dst.push_back(span);
+            }
+        }
+    }
+    return layout;
+}
+
+}  // namespace vegajet::vmengine::ds41rows

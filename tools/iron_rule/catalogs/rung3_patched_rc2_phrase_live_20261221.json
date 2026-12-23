@@ -1,0 +1,42 @@
+{
+  "date": "2026-12-21",
+  "experiment": "rung3_patched_rc2_ttft_phrase_live_3x_mi50",
+  "binary_sha256": "8337ec862e92",
+  "hsaco_count": 368,
+  "patch": "astra_rung3_117k_kd_phrase_rc2/fix_rc2_kd_phrase.patch",
+  "results": {
+    "Prose64_clean": {
+      "tok_s": 72.29,
+      "decode_ms": 885.37,
+      "sha": "57ac156f89cf",
+      "match": true
+    },
+    "Code64_clean": {
+      "tok_s": 128.13,
+      "decode_ms": 499.48,
+      "sha": "a10dc92b6b52",
+      "match": true
+    },
+    "Repeat128_clean": {
+      "tok_s": 292.52,
+      "decode_ms": 437.57,
+      "sha": "5aea9ba528f7",
+      "match": true
+    },
+    "Prose64_warm": {
+      "tok_s": 226.86,
+      "decode_ms": 282.11,
+      "warm_ttft_ms": 10.49,
+      "sha": "57ac156f89cf",
+      "match": true
+    },
+    "Code64_warm": {
+      "tok_s": 243.37,
+      "decode_ms": 262.97,
+      "warm_ttft_ms": 8.76,
+      "sha": "a10dc92b6b52",
+      "match": true
+    }
+  },
+  "note": "Fixing the TTFT_ZERO_COPY vs MTP_PHRASE_SLOTS N-1/N restore mismatch unlocked 226.86 tok/s Prose64_warm (3.08x vs W33 73.70) and 243.37 tok/s Code64_warm (1.82x vs W33 133.75) at 8.76-10.49 ms Warm TTFT with 100% exact W33 SHA parity on warm/prefix-matched continuations; clean novel prose remains 72.29/128.13 pending 117K KD."
+}

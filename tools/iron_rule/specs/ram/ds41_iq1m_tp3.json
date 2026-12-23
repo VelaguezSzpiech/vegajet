@@ -1,0 +1,278 @@
+{
+  "blocks": 9,
+  "cache": {
+    "ordinary_slots": 36,
+    "planes": [
+      [
+        524288,
+        288,
+        2
+      ],
+      [
+        524288,
+        68,
+        2
+      ],
+      [
+        524288,
+        288,
+        2
+      ],
+      [
+        524288,
+        68,
+        2
+      ],
+      [
+        524288,
+        288,
+        2
+      ],
+      [
+        524288,
+        68,
+        2
+      ],
+      [
+        1048576,
+        288,
+        1
+      ],
+      [
+        1048576,
+        68,
+        1
+      ]
+    ],
+    "policy": "per card, oldest use out first; lent slots end when the context reaches them (ram_cache.hpp, ram_kv_tail.hpp, ram_engine.hpp)",
+    "slot_bytes": [
+      4382720,
+      2191360,
+      4382720
+    ]
+  },
+  "cold_cuts": [
+    [
+      4,
+      2,
+      3
+    ],
+    [
+      3,
+      2,
+      4
+    ]
+  ],
+  "context_tokens": 1048576,
+  "defaults": {
+    "cards_experts_per_layer": 275,
+    "dense_bytes": [
+      2589826572,
+      2186121228,
+      2589822988
+    ],
+    "extra_bytes": [
+      0,
+      0,
+      0
+    ],
+    "fetch_fixed_us": 84.12,
+    "layer_overhead_us": 549.2,
+    "miss_rate": 0.0244,
+    "overlap": true,
+    "rows": 1
+  },
+  "expert_bytes_by_layer": [
+    6912000,
+    6912000,
+    6912000,
+    6912000,
+    6912000,
+    7188480,
+    7649280,
+    7649280,
+    8386560,
+    7649280,
+    7649280,
+    8386560,
+    7649280,
+    7649280,
+    6912000,
+    6912000,
+    7649280,
+    6912000,
+    7649280,
+    6912000,
+    8386560,
+    6912000,
+    6912000,
+    7188480,
+    8017920,
+    9123840,
+    7649280,
+    7649280,
+    7649280,
+    7649280,
+    7649280,
+    6912000,
+    7188480,
+    6912000,
+    6912000,
+    6912000,
+    6912000,
+    7188480,
+    8202240,
+    9861120
+  ],
+  "experts": 384,
+  "fetch": {
+    "data_sha256": "dc4594ecf0c46669fd3c1b439509902ff82509c9af38aa332b3b2e6fdab17e91",
+    "fixed_us": 84.12,
+    "limits": "fetch path alone on idle kernels; mean over many fetches, one fetch can be 9 percent off (p90)",
+    "max_error": 0.02,
+    "per_expert_us": 4.18,
+    "validation": {
+      "by_experts": [
+        {
+          "error": 0.0029,
+          "experts": 1,
+          "forecast_us": 324.8,
+          "measured_us": 323.8,
+          "n": 1425
+        },
+        {
+          "error": 0.0151,
+          "experts": 2,
+          "forecast_us": 560.4,
+          "measured_us": 552.1,
+          "n": 1444
+        },
+        {
+          "error": 0.0115,
+          "experts": 3,
+          "forecast_us": 797.1,
+          "measured_us": 788.0,
+          "n": 1532
+        },
+        {
+          "error": 0.0074,
+          "experts": 4,
+          "forecast_us": 1031.3,
+          "measured_us": 1023.8,
+          "n": 1398
+        },
+        {
+          "error": 0.0034,
+          "experts": 5,
+          "forecast_us": 1265.4,
+          "measured_us": 1261.1,
+          "n": 1398
+        },
+        {
+          "error": 0.0023,
+          "experts": 6,
+          "forecast_us": 1496.0,
+          "measured_us": 1492.6,
+          "n": 1418
+        },
+        {
+          "error": -0.0011,
+          "experts": 8,
+          "forecast_us": 1972.9,
+          "measured_us": 1975.1,
+          "n": 1414
+        },
+        {
+          "error": -0.0053,
+          "experts": 12,
+          "forecast_us": 2907.3,
+          "measured_us": 2922.9,
+          "n": 1341
+        }
+      ],
+      "fit": "even layers, 1 and 6 experts, 2936 fetches",
+      "held_out": "odd layers, 8615 fetches up to 6 experts",
+      "single_fetch_median_error": 0.0299,
+      "single_fetch_p90_error": 0.0903,
+      "worst_layer_error": 0.0151
+    }
+  },
+  "h2d_gbs": [
+    14.06,
+    7.16,
+    14.07
+  ],
+  "hbm_alone_gbs": [
+    862,
+    863,
+    862
+  ],
+  "hbm_during_copies_gbs": [
+    787,
+    811,
+    788
+  ],
+  "hw_id": "3x_mi50_gfx906",
+  "layers": 40,
+  "measured_parts": {
+    "ffn_layer_fp32_us": 398.3,
+    "ffn_layer_q8_us": 293.7,
+    "memory_reads_in_it_us": 26.3,
+    "overhead_q8_us": 267.4,
+    "scope": "FFN only, smallest expert type",
+    "whole_step_scope": "FP32, one token at a time, positions from 1000 on, 1M context reserved; few_copies is without the wait for RAM",
+    "whole_step_us": {
+      "few_copies": 25665.4,
+      "test-code": 26217.6,
+      "test-prose": 25950.8
+    }
+  },
+  "memory": {
+    "card_limit_bytes": 32427003084,
+    "context_bytes": [
+      933233140,
+      933236724,
+      933236724
+    ],
+    "dense_bytes": [
+      2589826572,
+      2186121228,
+      2589822988
+    ],
+    "ram_limit_bytes": 33285996544,
+    "slot_bytes": [
+      157777920,
+      78888960,
+      157777920
+    ],
+    "work_bytes": [
+      900000000,
+      900000000,
+      900000000
+    ]
+  },
+  "not_modelled": [
+    "index selection beyond 512 rows: 22 to 26 ms per site measured at 1M rows (8 sites)",
+    "index selection growth beyond 2000 tokens",
+    "reuse of experts copied for earlier tokens: ram-replay calculates it from recorded routes, then give its miss_rate here"
+  ],
+  "resident_cut": [
+    3,
+    3,
+    3
+  ],
+  "schema_version": 1,
+  "sources": {
+    "fetch": "main/work/iron/calib.csv, fit.py MEASURED",
+    "h2d": "main/work/bw/bw.log MEASURED",
+    "hbm": "COMMON.md UPDATE 10 MEASURED",
+    "memory": "main/work/start/start.log MEASURED real load",
+    "miss_rate": "main/work/t26/split26 DERIVED by ram-replay at full context, mean of two held-out texts",
+    "overhead": "main/work/t41/full.log MEASURED whole tokens minus DERIVED reads",
+    "ram_limit": "main/work/b6/big.log: largest immovable store tested, 31 GiB"
+  },
+  "spec_id": "ds41_iq1m_tp3",
+  "spec_type": "ram_tier",
+  "used_per_token": 6,
+  "world": 3
+}

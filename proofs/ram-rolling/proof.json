@@ -1,0 +1,7 @@
+{
+ "claim":"Transfer us/raw token with Q2 head loaded, 36 slots/rank plus 192 disposable demand slots in KV tails vs 36 slots plus seven fixed KV loans per layer; early-layer extrapolation only",
+ "baseline_us":2896.06,"forecast_us":2273.91,
+ "inputs":[{"name":"early layers","value":3,"label":"MEASURED","source":"UPDATE 12 b0..2.pt; counts verified in scenario.log"},{"name":"rolling slots/rank","value":192,"label":"DERIVED","source":"spec/ram maximum 4382720 B wide, eight KV planes"},{"name":"fixed and rolling misses over 640 token simulation","value":[7874,6179],"label":"DERIVED","source":"astra/work/rolling.log cycling three real layers under unique keys, NOT all layers measured"},{"name":"hot GiB","value":73.3640625,"label":"ESTIMATE","source":"ram-draft Q2 scenario"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.3143"]],
+ "refuted_if":"Any KV byte changes, fence on revoke, stale slot, slot budget exceeded, or 40-layer held-out waits do not improve vs fixed. Refit beyond 20%."
+}

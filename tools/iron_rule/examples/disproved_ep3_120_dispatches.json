@@ -1,0 +1,21 @@
+{
+  "schema_version": "2.0",
+  "id": "disproved_ep3_120_dispatches",
+  "title": "Unbound EP3 substitution on Repeat128 adds 120 launches against a zero allowance",
+  "workload": "repeat128",
+  "scope": "step",
+  "target_tok_s": 120,
+  "expected_step_ms_delta": 3.6,
+  "expected_accepted": 4,
+  "expected_dispatch_delta": 120,
+  "claims": {"min_speedup": 1.05, "max_dispatch_delta": 0},
+  "kernels": [{
+    "name": "vj_ds41_fitq_ep3_project",
+    "abi": {"kernarg_bytes": 80, "hidden_block_count_x_offset": null},
+    "dispatches": 120, "grid": 128, "active_wgs": 128, "block_size": 256,
+    "vgpr": 32, "sgpr": 33, "lds_bytes": 6656, "dynamic_lds_bytes": 0, "text_bytes": 17392,
+    "vgpr_spill_count": 0, "sgpr_spill_count": 0, "private_segment_fixed_size": 0, "uses_dynamic_stack": false,
+    "hbm_bytes": 134217728, "ops_dp4a": 268435456, "flops_fp16": 0, "flops_fp32": 0,
+    "bar0_bytes": 0, "bar0_syncs": 0, "delta_ms": 3.6
+  }]
+}

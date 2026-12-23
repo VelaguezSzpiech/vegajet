@@ -1,0 +1,16 @@
+{
+  "id": "attn-compact-radix",
+  "before": {
+    "layer_overhead_us": 566.5352
+  },
+  "after": {
+    "layer_overhead_us": 556.5352
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28f plus isolated compact select stamps t43/idx46.log; PROOF.md"
+    }
+  },
+  "refuted_if": "Four compact 1M selectors save less than 400 us total on matched runs, distributed index slower or any changed pick or mask"
+}

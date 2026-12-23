@@ -280,7 +280,12 @@ bool parse_request(const Value& root, const Limits& lim, serve::GenerateRequest&
     g.max_tokens = static_cast<int32_t>(max_tokens);
     if (lim.max_tokens_cap > 0) g.max_tokens = std::min(g.max_tokens, lim.max_tokens_cap);
 
-    double temperature = 1.0, top_p = 1.0, top_k = 0;
+    double presence = 0;
+    if (!lim.allow_presence && (!number(root, "presence_penalty", presence, err) || presence != 0)) {
+        err = "presence_penalty is unsupported by this engine";
+        return false;
+    }
+    double temperature = lim.greedy_default ? 0.0 : 1.0, top_p = 1.0, top_k = 0;
     if (!number(root, "temperature", temperature, err) || !number(root, "top_p", top_p, err) ||
         !number(root, "top_k", top_k, err))
         return false;

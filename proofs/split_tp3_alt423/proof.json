@@ -1,0 +1,107 @@
+{
+  "claim": "TP3 with balanced 3/3/3 (768/768/768) VRAM-resident experts and alternating 4/2/3 & 3/2/4 (1024/512/768 & 768/512/1024) RAM-tier experts reduces raw M=1 decode latency from 29370 us (symmetric TP3 3/3/3 baseline with RAM misses) to 21980 us (and from 60260 us for Layer Split PP3) at 78.4 GiB VRAM / 28.6 GiB RAM random placement, and from 18850 us to 15190 us at 2x hot placement.",
+  "baseline_us": 29370.0,
+  "forecast_us": 21980.0,
+  "inputs": [
+    {
+      "name": "routed_experts_total_bytes",
+      "value": 114874122240,
+      "label": "DERIVED",
+      "source": "meta/iq1m_allocation.txt with exact GGML block bytes (IQ1_S=50B/256, IQ1_M=56B/256, IQ2_XXS=66B/256, IQ2_XS=74B/256, IQ2_S=82B/256)"
+    },
+    {
+      "name": "active_routed_bytes_per_token",
+      "value": 1794908160,
+      "label": "DERIVED",
+      "source": "40 layers x 6 active experts from meta/iq1m_allocation.txt exact GGML block bytes (mean 7478784 B/expert)"
+    },
+    {
+      "name": "dense_backbone_bytes",
+      "value": 6164615168,
+      "label": "DERIVED",
+      "source": "Exact sum of all non-expert tensors in meta/iq1m_allocation.txt (5.741 GiB)"
+    },
+    {
+      "name": "h2d_card0_gbs",
+      "value": 14.06,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 3 (main/work/bw, ROCr host pool, SDMA, 7.27 MB blocks)"
+    },
+    {
+      "name": "h2d_card1_x8_gbs",
+      "value": 7.16,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 3 (main/work/bw, ROCr host pool, SDMA, PCIe Gen3 x8 card 45)"
+    },
+    {
+      "name": "h2d_card2_gbs",
+      "value": 14.07,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 3 (main/work/bw, ROCr host pool, SDMA, 7.27 MB blocks)"
+    },
+    {
+      "name": "h2d_joint_3links_gbs",
+      "value": 35.29,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 3 (main/work/bw, all three links simultaneously)"
+    },
+    {
+      "name": "empty_launch_us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race/COMMON.md UPDATE 32 on MI50 gfx906"
+    },
+    {
+      "name": "gpu_base_tp3_us",
+      "value": 9070.0,
+      "label": "DERIVED",
+      "source": "3x MI50 HBM2 (840 GB/s/card @ ~0.62 eff) on 2.24 GiB/card dense + 0.60 GB/card experts + 80 BAR0 AR (~1.20 ms) + 540 launches (~0.85 ms)"
+    },
+    {
+      "name": "sdma_overlap_per_layer_us",
+      "value": 60.0,
+      "label": "ESTIMATE",
+      "source": "Overlap of SDMA miss copies submitted after router behind shared expert (Q5_K) and resident routed experts within the same layer"
+    }
+  ],
+  "iron_rule": [
+    [
+      "offload",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--mode",
+      "pcie_stream",
+      "--offload-frac",
+      "0.267",
+      "--overlap"
+    ],
+    [
+      "offload",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--mode",
+      "layer_split",
+      "--offload-frac",
+      "0.267",
+      "--overlap"
+    ],
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "raw_m1",
+      "--delta-ms",
+      "7.23",
+      "--target-tok-s",
+      "45"
+    ]
+  ],
+  "refuted_if": "Measured per-transfer SDMA submission+fence overhead exceeds 100 us (making 3-way split slower than whole-expert EP3 for m>=2), OR concurrent shader+BAR0 traffic reduces joint 3-link H2D below 15 GB/s, OR card-measured TP3-alt423 raw step time is slower than TP3-333 or >20% above 21.98 ms at matched 26.7% miss rate."
+}

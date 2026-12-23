@@ -1,0 +1,1360 @@
+{
+  "schema": "vegajet-negative-evidence/v1",
+  "generated_by": "harvest_negative_evidence.py",
+  "offline": true,
+  "domains": [
+    "s3_lanes_w28* .. s3_lanes_w38*"
+  ],
+  "ledger": {
+    "path": "$VJ_BULK/builds/vj-raw-1212-230606/continuation24/neon/genesis-exp/OPTIMIZATION-LEDGER-2026-12-14.md",
+    "present": false
+  },
+  "categories": [
+    "HANG",
+    "ISA_HAZARD",
+    "REGRESSION",
+    "PARITY",
+    "WIRING"
+  ],
+  "stats": {
+    "files_scanned": 259,
+    "unique_documents": 109,
+    "catalog_matched": 57,
+    "generic_extracted": 5,
+    "rules_total": 62,
+    "by_category": {
+      "HANG": 7,
+      "ISA_HAZARD": 12,
+      "REGRESSION": 15,
+      "PARITY": 14,
+      "WIRING": 14
+    },
+    "ledger_present": false
+  },
+  "rules": [
+    {
+      "id": "NE-HANG-001",
+      "category": "HANG",
+      "pattern": "cross-WG spin barrier",
+      "root_cause": "A cross-workgroup spin barrier can deadlock on gfx906 when waves are not guaranteed co-resident; synchronization must stay within a WG.",
+      "source_file": "s3_lanes_w38/astra_diag_ep3_and_m12_step/REPORT.md",
+      "rule_check": "REJECT proposal that adds a cross-WG spin barrier or spin-wait.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "cross[- ]wg\\s+spin",
+          "cross[- ]workgroup\\s+(?:spin|barrier)\\s+(?:wait|loop)"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "t/W4+shared pack/GU-act = 9.184 ms. Pack+quant alone only 0.682; upper end needs another 2.318 from actual computation. No cross-WG spin barrier. Feasibility gate: combined 5-10 ms, upper end aggressive. Warm TP3 actual full span 39.941 ms, not 37 (earliest waits ~37.7). At fixed 34.732124 ms tail+other, tok/s = 128000 / (10 \u00d7 new_span_ms + 34.732124). 390 n"
+    },
+    {
+      "id": "NE-HANG-002",
+      "category": "HANG",
+      "pattern": "error print placed before all-rank timeout capture",
+      "root_cause": "Printing the failed GPU before sampling all peers lets a blocked stderr delay the snapshot indefinitely while other ranks advance.",
+      "source_file": "s3_lanes_w38/r1_w38_forensic_timeout_guard/AUDIT.md",
+      "rule_check": "REJECT a timeout/error path that prints or quarantines before sampling every active rank.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "fprintf\\(stderr.*before.*wait_idle",
+          "prints? before all[- ]rank capture"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "ivacy_audit.sh - exit 0, PASS. ## Blockers 1. Production prints before all-rank capture. core/kfd_runtime.cpp:3795-3800 calls fprintf(stderr, ...) for the failed GPU before wait_idle returns. The group path also prints from quarantine (3785-3788, 1803-1809). Only afterward can core/vm_engine.cpp:33628-33631,33125-33139 return failure to the reporter. Blocked"
+    },
+    {
+      "id": "NE-HANG-003",
+      "category": "HANG",
+      "pattern": "KFD upload slot exhaustion on wide row deltas",
+      "root_cause": "A 513-row dynamic-shortlist delta needs ~2,052 copy packets but the legacy kernarg ring has 2,048 slots; a ring flush does not retire them.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+      "rule_check": "REJECT upload batching that can exceed the 2,048 legacy kernarg slots or that assumes a ring flush retires kernargs.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "\\b(?:2,?052|513[- ]row)\\b.*(?:slot|kernarg|copy)",
+          "exceed\\w*.*2,?048.*(?:slot|kernarg)"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "ging failure or runtime disable; do not silently keep prior injections. Add a mixed-lattice two-request regression. 15. KFD upload slot exhaustion - core/dspark_dyn_shortlist.cpp:375-386; core/vm_engine.cpp:28844-28852; core/kfd_runtime.cpp:2810-2816,2872-2887,3822-3874. A 513-row single-stripe delta with one F32 bias needs 2,052 copies but just 2,010,960 pa"
+    },
+    {
+      "id": "NE-HANG-004",
+      "category": "HANG",
+      "pattern": "multi-slot server exits during startup",
+      "root_cause": "The 4-slot live arm did not reach serving; startup aborted before any parity or throughput measurement.",
+      "source_file": "s3_lanes_w38/live_multislot_4/summary.json",
+      "rule_check": "REJECT promoting multi-slot config unless the live server completes startup and serving on all three ranks.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "server exited (?:during|early during) startup"
+        ]
+      },
+      "occurrences": 2,
+      "evidence": "verdict FAIL error RuntimeError('server exited during startup') arm baseline rc 2",
+      "also_seen_in": [
+        "s3_lanes_w38/live_multislot_4_v2/summary.json"
+      ]
+    },
+    {
+      "id": "NE-HANG-005",
+      "category": "HANG",
+      "pattern": "published ring-drain timeout bypasses quarantine",
+      "root_cause": "A published ring-drain timeout returns failure with an empty callback and leaves process poison clear; further submissions remain admissible while CP consumption is unproven.",
+      "source_file": "s3_lanes_w38/astra_final_audit_aa829f5/AUDIT.md",
+      "rule_check": "REJECT any ring-drain/forced-flush timeout path that does not capture all ranks and quarantine before returning or logging.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "ring[- ]drain timeout.*(?:bypass|no quarantine|empty callback)",
+          "forced[- ]flush.*(?:no quarantine|poison clear)"
+        ]
+      },
+      "occurrences": 2,
+      "evidence": "_endpgm at 0x1a70. Use one shared trunk-specific predicate and test every selected packet against it. 2. P1 - Published ring drain timeout still bypasses quarantine. core/kfd_runtime.cpp:484-504 publishes packets, then invokes report_queue_failure with an empty callback on timeout. wait_chunk_complete returns that result directly at core/kfd_runtime.cpp:3829",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_r2_w38_forensic_timeout_guard/REPORT.md"
+      ]
+    },
+    {
+      "id": "NE-HANG-006",
+      "category": "HANG",
+      "pattern": "sticky abort flag not observed across the workgroup",
+      "root_cause": "The producer signals rejection with a global atomicOr plus system fence; consumers that skip observing the sticky flag can hang or continue on poisoned output.",
+      "source_file": "s3_lanes_w38/astra_fix_p1_bar0_i8_ep3/REPORT.md",
+      "rule_check": "REJECT a kernel change that emits a sticky abort flag without every consumer observing it before use.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "sticky (?:abort|failure).*not observ",
+          "skip\\w* sticky (?:flag|abort)"
+        ]
+      },
+      "occurrences": 10,
+      "evidence": "feed independent LDS votes; after draining and synchronizing, all three publishers veto a bad tile and the leader sets sticky abort. Other valid rows may already have written unpublished data. - V5, including its WoB/MoE consumer, and EP3 use global atomicOr and system fence. EP3 checks both values against \u00b165504 before conversion, even if the reser",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_diag_raw_m1_tag_mri/REPORT.md",
+        "s3_lanes_w37_audit/r1_u4/AUDIT.md",
+        "s3_lanes_w37_audit/r2_u5/AUDIT.md",
+        "s3_lanes_w37_audit/r4_u5/AUDIT.md",
+        "s3_lanes_w37_audit/r3_u1_u3/AUDIT.md"
+      ]
+    },
+    {
+      "id": "NE-HANG-007",
+      "category": "HANG",
+      "pattern": "unconditional dereference of missing AQL mapping on timeout",
+      "root_cause": "On a completion failure the diagnostic path dereferences null signal and counter pointers instead of printing NA, crashing the reporter.",
+      "source_file": "s3_lanes_w38/r1_w38_forensic_timeout_guard/AUDIT.md",
+      "rule_check": "REJECT any forensic timeout path that dereferences an unvalidated AQL completion signal or counter pointer.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "dereferenc\\w*.*(?:null|missing|absent).*(?:signal|counter|mapping)",
+          "missing mapping.*(?:fault|crash|deref)"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "definitely while peers advance. Capture all ranks before either print, preserving the poison latch and drain policy. 2. Missing mappings can fault before NA. core/kfd_aql.hpp:901-903 returns false for a null completion signal. On that same failure path core/kfd_runtime.cpp:3796-3799 unconditionally loads through the signal and both counter pointers. An activ"
+    },
+    {
+      "id": "NE-ISA_HAZARD-001",
+      "category": "ISA_HAZARD",
+      "pattern": "12-row W4 workspace exceeds the 163,840 B gate floor",
+      "root_cause": "The 12-row W4 maximum is 157,440 B, just below the 163,840 B gate floor; exceeding that row limit would breach the LDS budget.",
+      "source_file": "s3_lanes_w37_audit/r1_u1_u3/AUDIT.md",
+      "rule_check": "REJECT shared-W4 candidate with lds_bytes > 163840 or more than 12 rows per W4 slice.",
+      "check": {
+        "kind": "threshold",
+        "field": "lds_bytes",
+        "op": ">",
+        "value": 163840,
+        "keywords": [
+          "\\b(?:1[7-9]\\d,\\d{3}|[2-9]\\d{2},\\d{3})\\s*B\\b.*(?:lds|w4|workspace)"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "and output by first+off. The last slice uses its actual cm. The 12-row W4 maximum is 76,800 + 64,512 + 8,064 + 8,064 = 157,440 B, below the 163,840 B gate floor. The +8 header alignment and -8 before compact consume final frame padding, not the last payload (ops/kernels/vj_prefill_moe_fitq_t3_v2.hpp:39-55). Four wave counts cover 256 tokens; owners use t<<8 "
+    },
+    {
+      "id": "NE-ISA_HAZARD-002",
+      "category": "ISA_HAZARD",
+      "pattern": "any VGPR spill or private scratch",
+      "root_cause": "gfx906 kernel variants that spill VGPRs or allocate private scratch were repeatedly rejected; the accepted objects hold zero spills and zero scratch.",
+      "source_file": "s3_lanes_w38/astra_fix_u1_pre_speed/REPORT.md",
+      "rule_check": "REJECT kernel candidate with spills > 0 or scratch_bytes > 0.",
+      "check": {
+        "kind": "any",
+        "clauses": [
+          {
+            "kind": "threshold",
+            "field": "spills",
+            "op": ">",
+            "value": 0,
+            "keywords": [
+              "\\bspilled\\b",
+              "\\bspills?\\s*(?:=|:)\\s*[1-9]\\d*",
+              "\\b[1-9]\\d*\\s*V?GPR spills?\\b"
+            ]
+          },
+          {
+            "kind": "threshold",
+            "field": "scratch_bytes",
+            "op": ">",
+            "value": 0,
+            "keywords": [
+              "\\b[1-9]\\d*\\s*B(?:ytes)?\\s*(?:private\\s*)?(?:scratch|spill)",
+              "scratch_bytes\\s*[:=]\\s*[1-9]"
+            ]
+          }
+        ]
+      },
+      "occurrences": 19,
+      "evidence": "l strict gates (W4A8 34/35/36 VGPR), and post passed normal + audit. A supplemental plain -O3 build of standalone m6 Q8 spilled 12 B on both original and patched sources; retain its registered -disable-machine-licm. This does not affect the pre results. git diff --check and bash tools/privacy_audit.sh passed. Evidence: gate.log, nolicm.log, shared.lo",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_fix_aa829f5_p1s/work/REPORT.md",
+        "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+        "s3_lanes_w38/astra_fix_u1_trunk_mega_speed/DIAGNOSIS.md",
+        "s3_lanes_w37_audit/r1_u4/AUDIT.md",
+        "s3_lanes_w37_audit/r4_u6/AUDIT.md"
+      ]
+    },
+    {
+      "id": "NE-ISA_HAZARD-003",
+      "category": "ISA_HAZARD",
+      "pattern": "auto: w42b / offline / discarded / paired-row",
+      "root_cause": "W42B offline: discarded the paired-row raw Q2 down experiment (7 VGPR spills; even split W4 halves spilled 3 at 40V).",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT proposal matching dead-end signature: w42b AND offline AND discarded AND paired-row",
+      "check": {
+        "kind": "keywords_all",
+        "patterns": [
+          "w42b",
+          "offline",
+          "discarded",
+          "paired\\-row"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "W42B offline: discarded the paired-row raw Q2 down experiment (7 VGPR spills; even split W4 halves spilled 3 at 40V).",
+      "auto_extracted": true
+    },
+    {
+      "id": "NE-ISA_HAZARD-004",
+      "category": "ISA_HAZARD",
+      "pattern": "forbidden LDS-direct dword loads or s_bfe_i64",
+      "root_cause": "The gfx906 strict gate forbids LDS-direct dword loads, s_bfe_i64, FLAT ops and spills; accepted screen objects report all as zero.",
+      "source_file": "s3_lanes_w38/astra_final_audit_aa829f5/AUDIT.md",
+      "rule_check": "REJECT kernel candidate using s_bfe_i64, FLAT ops, LDS-direct dword loads, or showing any spill/scratch.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "s_bfe_i64",
+          "lds[- ]direct dword",
+          "\\bflat\\s+(?:ops?|instructions?)\\b"
+        ]
+      },
+      "occurrences": 15,
+      "evidence": "audit mode is diagnostic. --only-global-atomic-or passed on the seven applicable objects (or_gate). Objdump found zero s_bfe_i64 across the nine objects. - Fresh g++ CPU runs: test_ds41_mega_dispatch_cpu and test_ds41_kapatch_contract passed. The former verifies host selection, not device execution. tests/test_vj_strict_gate_hardening.py: 40 pass",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_w38_card0_raw_down/REPORT.md",
+        "s3_lanes_w38/astra_fix_aa829f5_p1s/work/REPORT.md",
+        "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+        "s3_lanes_w38/astra_fix_u1_trunk_mega_speed/REPORT.md",
+        "s3_lanes_w37_audit/r4_u6/AUDIT.md"
+      ]
+    },
+    {
+      "id": "NE-ISA_HAZARD-005",
+      "category": "ISA_HAZARD",
+      "pattern": "forcing tighter VGPR cap introduces spill/scratch",
+      "root_cause": "Forcing a lower VGPR target (40) or a 48-register hint caused spills; the 45/48-VGPR natural allocation was kept instead.",
+      "source_file": "s3_lanes_w38/astra_fix_u1_pre_speed/REPORT.md",
+      "rule_check": "REJECT any proposal that lowers the VGPR cap or adds a register hint when it introduces spills or private scratch.",
+      "check": {
+        "kind": "all",
+        "clauses": [
+          {
+            "kind": "threshold",
+            "field": "spills",
+            "op": ">",
+            "value": 0,
+            "keywords": [
+              "\\bspilled\\b",
+              "\\bspills?\\s*(?:=|:)\\s*[1-9]\\d*"
+            ]
+          },
+          {
+            "kind": "keywords",
+            "patterns": [
+              "forc\\w* (?:40|32|tighter).*vgpr",
+              "(?:40|48)[- ]register hint",
+              "lower\\w* vgpr cap"
+            ]
+          }
+        ]
+      },
+      "occurrences": 2,
+      "evidence": "pills, flat and BFE64. Hidden block count X offset 272 = sizeof(Pre). 45 VGPR meets the 48 hard cap, not the 40 target; forcing 40 introduced scratch and was rejected. Static x4/wait includes the M1 strip; it is not an M12 runtime measurement. CPU-only CMake/Ninja + CTest: test_ds41_mega_dispatch_cpu and test_ds41_mega_math_cpu 2/2 passed. Math now exercises",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md"
+      ]
+    },
+    {
+      "id": "NE-ISA_HAZARD-006",
+      "category": "ISA_HAZARD",
+      "pattern": "full-row LDS router exceeds LDS budget",
+      "root_cause": "Full-row LDS router variants used 20,848 B LDS and 42 VGPR; two 10 KiB strips fit the budget at 35 VGPR.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT router/kernel candidate exceeding the 10,922 B LDS gate cap (or the tighter per-object LDS budget).",
+      "check": {
+        "kind": "threshold",
+        "field": "lds_bytes",
+        "op": ">",
+        "value": 10922,
+        "keywords": [
+          "\\b(?:1[1-9]\\d{3}|[2-9]\\d{4})\\s*B?\\s*LDS\\b",
+          "lds_bytes\\s*[:=]\\s*(?:1[1-9]\\d{3}|[2-9]\\d{4})"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "nator screen; do not promote on static wave counts. W44A: Reverted two full-row LDS router variants: both used 42 VGPR (20,848 B LDS), above the 40-VGPR cap even with a shorter load cluster. Two 10 KiB strips instead give 35 VGPR. Unbounded 20-stripe dual HC unrolling needed 584 B private storage; limiting each cluster to two stripes removed it. See"
+    },
+    {
+      "id": "NE-ISA_HAZARD-007",
+      "category": "ISA_HAZARD",
+      "pattern": "INT8 checked-publish introduced scratch/spills",
+      "root_cause": "Merging abort paths in the INT8 checked publish introduced 8-20 B scratch and M12 spills across the dense projection.",
+      "source_file": "s3_lanes_w38/astra_fix_p1_bar0_i8_ep3/DIAGNOSIS.md",
+      "rule_check": "REJECT INT8 publish/abort-path change that reports any scratch or spill in V5 INT8, V6 M6 or M12 objects.",
+      "check": {
+        "kind": "all",
+        "clauses": [
+          {
+            "kind": "threshold",
+            "field": "spills",
+            "op": ">",
+            "value": 0,
+            "keywords": [
+              "\\bspilled\\b",
+              "\\bspills?\\s*(?:=|:)\\s*[1-9]\\d*"
+            ]
+          },
+          {
+            "kind": "keywords",
+            "patterns": [
+              "int8.*(?:publish|abort)",
+              "checked publish"
+            ]
+          }
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "Offline initial checked publish introduced scratch: V5 INT8 16 B; V6 M6 20 B and M12 8 B. Merging abort paths and pairing weights removed M6 spills but left M12 v2 spilled across the entire dense projection (ISA store/reload around __syncthreads_or), and V5 HC register pressure at a 40-register"
+    },
+    {
+      "id": "NE-ISA_HAZARD-008",
+      "category": "ISA_HAZARD",
+      "pattern": "kernel text exceeds the 16 KiB entry check",
+      "root_cause": "Trunk-MEGA pre two-width build passed strict/audit but exceeded the 16,384 B text entry check (16,732 B); single-width compaction was needed.",
+      "source_file": "s3_lanes_w38/astra_fix_u1_trunk_mega_speed/REPORT.md",
+      "rule_check": "REJECT kernel object with text_bytes > 16384.",
+      "check": {
+        "kind": "threshold",
+        "field": "text_bytes",
+        "op": ">",
+        "value": 16384,
+        "keywords": [
+          "\\b(?:16,?7\\d{2}|1[7-9],?\\d{3}|[2-9]\\d,?\\d{3})\\s*B\\b",
+          "text_bytes\\s*[:=]\\s*(?:1[7-9]\\d{3}|[2-9]\\d{4})"
+        ]
+      },
+      "occurrences": 2,
+      "evidence": "9 | OK | 0 | Both pass the 5-wave register tier, zero spill/scratch, zero flat and zero s_bfe_i64, and the repository's tighter 16 KiB text and 2.5 static audit floors. Explicit kernargs remain 272/232 B. The M12 consumer bodies show 12 FP32 accumulations per block (96 DOT4 pre, 48 DOT8 post), with paired weight loads outside that consumer. Audit ratios are",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_fix_u1_trunk_mega_speed/DIAGNOSIS.md"
+      ]
+    },
+    {
+      "id": "NE-ISA_HAZARD-009",
+      "category": "ISA_HAZARD",
+      "pattern": "static audit x4/wait floor not met",
+      "root_cause": "Kernel objects below the 2.5 x4/wait static audit floor (e.g. 1.87 or 0.29) were rejected despite passing resource gates; static wave counts do not justify promotion.",
+      "source_file": "s3_lanes_w38/astra_fix_p1_bar0_i8_ep3/REPORT.md",
+      "rule_check": "REJECT candidate with x4_per_wait < 2.5 unless an explicit audit waiver is recorded.",
+      "check": {
+        "kind": "threshold",
+        "field": "x4_per_wait",
+        "op": "<",
+        "value": 2.5,
+        "keywords": [
+          "x4\\s*/\\s*wait\\s*(?:=|:)?\\s*0\\.\\d+",
+          "x4/wait ratio falls to 0\\.\\d+"
+        ]
+      },
+      "occurrences": 5,
+      "evidence": "ratch, FLAT and BFE64, all DRAIN=OK HAZ=0. Peak per-symbol text 14,668 bytes, LDS 10,368 bytes. 22 symbols had advisory low x4/wait flags, not drain/hazard failures. V5 INT8 uses the configured 48-register budget (43/46 VGPR, five-wave launch bounds); V6 INT8 M1/4/6/12 uses 31/37/39/38. No throughput or live BAR0 ordering claim. - Strict gate harden",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+        "s3_lanes_w38/astra_fix_u1_trunk_mega_speed/REPORT.md",
+        "s3_lanes_w38/astra_fix_u1_trunk_mega_speed/DIAGNOSIS.md",
+        "s3_lanes_w30/w30_01_astra_csa_splitkv_and_reduce/DIAGNOSIS.md"
+      ]
+    },
+    {
+      "id": "NE-ISA_HAZARD-010",
+      "category": "ISA_HAZARD",
+      "pattern": "unbounded stripe unrolling overflows private storage",
+      "root_cause": "Unbounded 20-stripe dual-HC unrolling needed 584 B private storage; capping each cluster at two stripes removed it.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT unbounded multi-stripe unrolling that enlarges live ranges or private storage; bound each cluster's stripe count.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "unbounded.*(?:stripe|unroll)",
+          "20[- ]stripe.*unroll"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "42 VGPR (20,848 B LDS), above the 40-VGPR cap even with a shorter load cluster. Two 10 KiB strips instead give 35 VGPR. Unbounded 20-stripe dual HC unrolling needed 584 B private storage; limiting each cluster to two stripes removed it. See W44A_SUMMARY.md for the remaining Card-0 measurements needed. ## W45B Card-0 screen follow-up (offline) - AR HC: V4 rel"
+    },
+    {
+      "id": "NE-ISA_HAZARD-011",
+      "category": "ISA_HAZARD",
+      "pattern": "VGPR count above the 40-VGPR cap",
+      "root_cause": "Full-row LDS router variants compiled to 42 VGPR, above the 40-VGPR cap even with a shorter load cluster; narrower strips were required.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT kernel candidate with vgpr_max > 40 on gfx906.",
+      "check": {
+        "kind": "threshold",
+        "field": "vgpr",
+        "op": ">",
+        "value": 40,
+        "keywords": [
+          "\\b(?:4[1-9]|[5-9]\\d|\\d{3,})\\s*VGPR\\b",
+          "vgpr(?:_max|_count)?\\s*[:=]\\s*(?:4[1-9]|[5-9]\\d|\\d{3,})\\b"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "he coordinator screen; do not promote on static wave counts. W44A: Reverted two full-row LDS router variants: both used 42 VGPR (20,848 B LDS), above the 40-VGPR cap even with a shorter load cluster. Two 10 KiB strips instead give 35 VGPR. Unbounded 20-stripe dual HC unrolling needed 584 B private storage; limiting each cluster to two stripes removed it. See"
+    },
+    {
+      "id": "NE-ISA_HAZARD-012",
+      "category": "ISA_HAZARD",
+      "pattern": "wide by-value boundary record blows VGPR/scratch budget",
+      "root_cause": "Passing large boundary records by value (e.g. 85 VGPR/272 B scratch Mega, 264 B dual-norm spill) blows the register/scratch budget; pass by reference or use flat self-contained workgroup records.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT kernel/fusion candidate that passes large structs by value and reports >40 VGPR or >0 scratch/spills.",
+      "check": {
+        "kind": "any",
+        "clauses": [
+          {
+            "kind": "keywords",
+            "patterns": [
+              "by[- ]value.*(?:args|record|struct|mega).*(?:85\\s*vgpr|272\\s*b)",
+              "nested normargs.*spill",
+              "264\\s*bytes.*norm"
+            ]
+          },
+          {
+            "kind": "threshold",
+            "field": "vgpr",
+            "op": ">",
+            "value": 48,
+            "keywords": [
+              "\\b(?:4[9]|[5-9]\\d|\\d{3,})\\s*VGPR\\b"
+            ]
+          }
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "ation also spilled (16 B scratch, three VGPR spills); the split activation/weight issue groups gate without spills. The first by-value Mega had 85 VGPR and 272 B scratch. Passing the boundary by reference and bounding router live ranges reduced this to 37 VGPR and zero scratch. No GPU measurements."
+    },
+    {
+      "id": "NE-REGRESSION-001",
+      "category": "REGRESSION",
+      "pattern": "attributing stamp-path regression to H128 or stamps alone",
+      "root_cause": "The 2.285 ms/token raw-M1 regression came with a diagnostic switch that changes the execution path even outside sampled steps; it cannot be charged to H128 or stamp packets alone.",
+      "source_file": "s3_lanes_w38/astra_diag_raw_m1_tag_mri/REPORT.md",
+      "rule_check": "REJECT attribution of a measured regression to one kernel when a diagnostic switch changed the execution path outside the sampled steps.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "charge.*2\\.285.*regression",
+          "stamp packets alone"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "# Raw M=1 on three MI50s: what the rank-0 trace measures Keep 14.753 ms/token as the warm Prose baseline. Do not charge the 2.285 ms/token regression to H128 or to stamp packets alone. The diagnostic switch changes the execution path even outside the five sampled steps. The candidate down kernel occupies 1.810 ms of a 16.797 ms instrumented step; the baselin"
+    },
+    {
+      "id": "NE-REGRESSION-002",
+      "category": "REGRESSION",
+      "pattern": "auto: attempted / kernel / adjustments / reverted",
+      "root_cause": "Two attempted kernel adjustments were reverted, and no gate was relaxed.",
+      "source_file": "s3_lanes_w37_fix/astra_r1_u4/DIAGNOSIS.md",
+      "rule_check": "REJECT proposal matching dead-end signature: attempted AND kernel AND adjustments AND reverted",
+      "check": {
+        "kind": "keywords_all",
+        "patterns": [
+          "attempted",
+          "kernel",
+          "adjustments",
+          "reverted"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "Two attempted kernel adjustments were reverted, and no gate was relaxed.",
+      "auto_extracted": true
+    },
+    {
+      "id": "NE-REGRESSION-003",
+      "category": "REGRESSION",
+      "pattern": "auto: discarded / separate / verify-down / scale",
+      "root_cause": "Discarded separate verify-down scale staging (14 x4 / 6 drains versus the inherited 12 / 5).",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT proposal matching dead-end signature: discarded AND separate AND verify-down AND scale",
+      "check": {
+        "kind": "keywords_all",
+        "patterns": [
+          "discarded",
+          "separate",
+          "verify\\-down",
+          "scale"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "Discarded separate verify-down scale staging (14 x4 / 6 drains versus the inherited 12 / 5).",
+      "auto_extracted": true
+    },
+    {
+      "id": "NE-REGRESSION-004",
+      "category": "REGRESSION",
+      "pattern": "auto: discarded / wider / wo-b / load",
+      "root_cause": "Discarded the wider WO-B load specialization after the gfx906 spill gate rejected it.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT proposal matching dead-end signature: discarded AND wider AND wo-b AND load",
+      "check": {
+        "kind": "keywords_all",
+        "patterns": [
+          "discarded",
+          "wider",
+          "wo\\-b",
+          "load"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "Discarded the wider WO-B load specialization after the gfx906 spill gate rejected it.",
+      "auto_extracted": true
+    },
+    {
+      "id": "NE-REGRESSION-005",
+      "category": "REGRESSION",
+      "pattern": "barrier removal without deleting launches buys nothing",
+      "root_cause": "W31-01 removed barriers without deleting launch packets and moved Repeat 289.8 -> 291.1 tok/s, confirming no gain.",
+      "source_file": "s3_lanes_w34/w34_diag_01_fable_full_stack_10x_audit/DIAGNOSIS.md",
+      "rule_check": "REJECT barrier-only optimization that does not delete launches or packets and lacks measured throughput gain.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "barrier removal.*0 launches",
+          "clear\\w* barriers without deleting"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "ck in raw: sol_mega+dual+csa+chain+woa+wob \u2248 206 \u00b5s/layer = 8.2 ms of 15.1 ms, vs 50 \u00b5s/layer of trunk bytes. - W31-01 (barrier removal, 0 launches deleted) and W33-02 (FUSE_W4_ACT) moved Repeat 289.8 \u2192 291.1: confirms that clearing barriers without deleting packets buys nothing. ### B2 - Prefill through the 12-row verify body: ~45 ms/chunk (gap ~24 ms/chunk"
+    },
+    {
+      "id": "NE-REGRESSION-006",
+      "category": "REGRESSION",
+      "pattern": "bench/daily-driver config drift invalidates scoreboard",
+      "root_cause": "The bench sets flags/assets the daily driver lacks (Engram NVMe, FITQ_FUSE_W4_ACT, hot swap); the scoreboard therefore does not describe the shipped product.",
+      "source_file": "s3_lanes_w34/w34_diag_01_fable_full_stack_10x_audit/DIAGNOSIS.md",
+      "rule_check": "REJECT performance claims measured under flags or assets that the daily-driver launcher does not set.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "scoreboard is not the product",
+          "config drift between bench",
+          "daily driver reads engram from sata"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "c_cascade.hpp:88, spec_cascade.cpp:497,542; [LOG] smart_v2 lines | Biases k* toward k=0 early in each request | | F10 | Config drift between bench and daily driver. Bench-only: ENGRAM_DIR, FITQ_FUSE_W4_ACT, HOTSWAP_ALLOW_DYNAMIC_M, bench --serve-socket entry. Driver-only: VERIFY_ZERO_HOST (promoted anyway), LOOP_GUARD, serve entry, thinking/chat template. | "
+    },
+    {
+      "id": "NE-REGRESSION-007",
+      "category": "REGRESSION",
+      "pattern": "counting a wide linear suffix as M=12 tree coverage",
+      "root_cause": "A wide linear suffix or splice is not an adaptive tree; 12-row tree coverage requires branched parent masks, winner commit/rollback and scalar parity.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+      "rule_check": "REJECT any claim of M=12 dynamic tree coverage based on wide linear verification or a suffix splice.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "wide linear.*(?:suffix|splice|verification)",
+          "linear suffix.*tree coverage"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "igibility checks. Ordinary top-2 is M=5/6; primary neural width is normally capped at M=6; Round V2 excludes this tree. A wide linear suffix or splice is not a tree. The shortlist flag alone neither selects nor proves the combined policy. ### Fresh evidence Standalone C++17 CPU builds linked core/{dspark_dyn_shortlist,dspark_shortlist,fr_spec}.cpp. test_dspa"
+    },
+    {
+      "id": "NE-REGRESSION-008",
+      "category": "REGRESSION",
+      "pattern": "dead or mutually exclusive feature flags",
+      "root_cause": "Several promoted flags are dead or mutually exclusive: ZERO_HOST has no reader, VERIFY_ENGRAM_WARM is gated off by !zero_host, FUSE_ROUTER_GROUPS loses to AQL_CONCURRENT_MOE, and RAGGED_SOL needs !dspark_on.",
+      "source_file": "s3_lanes_w34/w34_diag_01_fable_full_stack_10x_audit/DIAGNOSIS.md",
+      "rule_check": "REJECT feature combination that sets mutually exclusive flags (FUSE_ROUTER_GROUPS + AQL_CONCURRENT_MOE) or relies on a dead flag.",
+      "check": {
+        "kind": "any",
+        "clauses": [
+          {
+            "kind": "flag_conflict",
+            "flags": [
+              "VJ_DS41_FUSE_ROUTER_GROUPS",
+              "VJ_DS41_AQL_CONCURRENT_MOE"
+            ]
+          },
+          {
+            "kind": "flag_conflict",
+            "flags": [
+              "FUSE_ROUTER_GROUPS",
+              "AQL_CONCURRENT_MOE"
+            ]
+          },
+          {
+            "kind": "keywords",
+            "patterns": [
+              "dead (?:promoted )?flag",
+              "mutually exclusive.*flag",
+              "VJ_DS41_ZERO_HOST"
+            ]
+          }
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "lt but gated off by !zero_host, which is also promoted. | [CODE] core/ds41_defaults.hpp:121; core/vm_engine.cpp:23437 | Dead promoted flag | | F9 | Governor M=1 prior is 22% optimistic. kFixedM1VerifyMs = 14.31; measured M1 verify is 17.9-18.3 ms. The Code runs print M1=14.310 because no k=0 sample ever replaced the prior. | [CODE] core/spec_cascade.hpp:88"
+    },
+    {
+      "id": "NE-REGRESSION-009",
+      "category": "REGRESSION",
+      "pattern": "default temperature 1.0 silently disables smart-exit policy",
+      "root_cause": "With server default temperature 1.0 and no sampled opt-in, smart exit V2, root rescue and round-policy V2 switch off silently.",
+      "source_file": "s3_lanes_w34/w34_diag_01_fable_full_stack_10x_audit/DIAGNOSIS.md",
+      "rule_check": "REJECT policy evaluation that assumes smart-exit/rescue/V2 are active at nonzero temperature without VJ_DS41_SPEC_SAMPLED.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "temperature\\s*(?:=|:)\\s*1\\.0",
+          "default temperature.*1\\.0",
+          "temperature <= 0.*switch off"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "fill 52.7-56.5 ms with restore only 11.3-15.5 ms | ~36 ms over floor on every request's TTFT, cache hit or not | | F5 | Server default temperature is 1.0. With no VJ_DS41_SPEC_SAMPLED, such a request is still decoded greedily by the argmax head, but Smart Exit V2, root rescue and round-policy V2 are all gated on temperature <= 0 and switch off. Pi sends temp"
+    },
+    {
+      "id": "NE-REGRESSION-010",
+      "category": "REGRESSION",
+      "pattern": "EP3 live arm regressed throughput and decode latency",
+      "root_cause": "EP3 vs W33 warm lost 35.11% tok/s and added 237.3 ms decode time with no acceptance change.",
+      "source_file": "s3_lanes_w38/astra_diag_ep3_and_m12_step/REPORT.md",
+      "rule_check": "REJECT EP3 promotion when warm tok/s delta is negative or decode latency regresses.",
+      "check": {
+        "kind": "any",
+        "clauses": [
+          {
+            "kind": "keywords",
+            "patterns": [
+              "ep3.*(?:regress|\u221235\\.11|-35\\.11|237\\.331)",
+              "-35\\.11%\\s*tok/s"
+            ]
+          },
+          {
+            "kind": "threshold",
+            "field": "tok_s_delta_pct",
+            "op": "<",
+            "value": 0.0,
+            "keywords": []
+          }
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "an/warm mismatch| Repeat hashes match. All have 11 suffix-only rounds, 0 neural, 117 accepted + 11 emitted base tokens. EP3 vs W33 warm: -35.11% tok/s, +237.331 ms (+54.1%) decode, not an acceptance change. W37 warm route lines at 91:12:199 plus 211 give the following exact decomposition: |ms, warm|10 \u00d7 M12 span (GPU wait inside)|M8 tail span|decode outside "
+    },
+    {
+      "id": "NE-REGRESSION-011",
+      "category": "REGRESSION",
+      "pattern": "existing CPU regression test fails under candidate",
+      "root_cause": "The packed prefill router candidate changed mode-3 dispatch from 11,240 to 1,040 but left an existing test asserting scalar fallback; the test must be updated rather than waived.",
+      "source_file": "s3_lanes_w38/astra_audit_prefill_router_stride/AUDIT.md",
+      "rule_check": "REJECT candidate that leaves an existing registered CPU regression test failing.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "existing cpu regression test fails",
+          "candidate exited 1 at line",
+          "unmodified tests/.*exited 1"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "comes 0x01800088 (25,165,960 experts) to the old kernel, enabling out-of-range bias and subsequent-row logits reads. 2. Existing CPU regression test fails. I compiled unmodified tests/test_ds41_prefill_trunk.cpp against the repo headers and linked it twice against build-gpu archives, first alone and then with candidate tmp/vm.o before the archives. MockBacke"
+    },
+    {
+      "id": "NE-REGRESSION-012",
+      "category": "REGRESSION",
+      "pattern": "explicit do-not-promote verdict",
+      "root_cause": "Documents explicitly mark bundles/arms as do-not-promote because static gates, dispatch or parity evidence is missing.",
+      "source_file": "s3_lanes_w38/astra_diag_ep3_and_m12_step/REPORT.md",
+      "rule_check": "REJECT promotion of a bundle/arm whose review verdict is do-not-promote.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "do[- ]not[- ]promote",
+          "not promotable",
+          "verdict\\s*[:=]\\s*fail"
+        ]
+      },
+      "occurrences": 6,
+      "evidence": "at every FFN reduction; +18.647 ms routed path and +4.680 ms post-AR interval at M=12). Keep the passing TP3 baseline. Do not promote INT8 as a lossless speedup. The evidence supports a 10 ms stretch target, not a demonstrated 10-15 ms saving. Warm first token needs a separate exact-hit cache path; it is not an M=12 iteration. ## Evidence and attribution Off",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+        "s3_lanes_w37_audit/r1_u1_u3/AUDIT.md",
+        "s3_lanes_w37_audit/r2_u1_u3/AUDIT.md",
+        "s3_lanes_w36/w36_02_astra_lane_a_verify_wob_ar_moe_prep_fuse/DIAGNOSIS.md",
+        "s3_lanes_w30/w30_01_astra_csa_splitkv_and_reduce/DIAGNOSIS.md"
+      ]
+    },
+    {
+      "id": "NE-REGRESSION-013",
+      "category": "REGRESSION",
+      "pattern": "explicit VEGAJET_PREFIX_CACHE_DECODE=0 disables EOS capture",
+      "root_cause": "Chat-EOS capture checks that VEGAJET_PREFIX_CACHE_DECODE is unset; an explicit 0 disables it and re-prefills every assistant turn.",
+      "source_file": "s3_lanes_w34/w34_diag_01_fable_full_stack_10x_audit/DIAGNOSIS.md",
+      "rule_check": "REJECT launcher config that sets VEGAJET_PREFIX_CACHE_DECODE=0 when multi-turn prefix reuse is expected.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "VEGAJET_PREFIX_CACHE_DECODE\\s*=\\s*0",
+          "prefix.cache.*explicit(?:ly)?\\s+0"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "m LRU miss; W33 numbers do not describe the daily driver | | F3 | Every assistant turn is computed twice. Launcher sets VEGAJET_PREFIX_CACHE_DECODE=0 explicitly. Chat-EOS capture requires the variable to be *unset* (!d || !*d), so an explicit 0 disables it too. The next turn re-prefills the whole previous reply at \u2264267 tok/s. | [CODE] core/vm_engine.cpp:2900"
+    },
+    {
+      "id": "NE-REGRESSION-014",
+      "category": "REGRESSION",
+      "pattern": "full-row LDS router variants reverted",
+      "root_cause": "Two full-row LDS router variants were reverted at 42 VGPR/20,848 B LDS; two 10 KiB strips fit at 35 VGPR.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT full-row LDS router variant that exceeds 40 VGPR or the LDS cap.",
+      "check": {
+        "kind": "all",
+        "clauses": [
+          {
+            "kind": "keywords",
+            "patterns": [
+              "full[- ]row lds router",
+              "20,?848\\s*B\\s*lds"
+            ]
+          },
+          {
+            "kind": "threshold",
+            "field": "vgpr",
+            "op": ">",
+            "value": 40,
+            "keywords": [
+              "\\b4[1-9]\\s*VGPR\\b"
+            ]
+          }
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "lso needs a converted pack. See W52B_SUMMARY.md for the coordinator screen; do not promote on static wave counts. W44A: Reverted two full-row LDS router variants: both used 42 VGPR (20,848 B LDS), above the 40-VGPR cap even with a shorter load cluster. Two 10 KiB strips instead give 35 VGPR. Unbounded 20-stripe dual HC unrolling needed 584 B private storage;"
+    },
+    {
+      "id": "NE-REGRESSION-015",
+      "category": "REGRESSION",
+      "pattern": "reverted spill-producing kernel experiment",
+      "root_cause": "Kernel/schedule experiments that failed the spill, scratch or static gate were reverted or discarded rather than promoted.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT any candidate marked reverted, discarded or experiment-only unless the failing gate is re-run clean.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "\\breverted\\b",
+          "\\bdiscarded\\b",
+          "dead[- ]end",
+          "micro[_-]?bench(?:mark)?\\s+only"
+        ]
+      },
+      "occurrences": 2,
+      "evidence": "lso needs a converted pack. See W52B_SUMMARY.md for the coordinator screen; do not promote on static wave counts. W44A: Reverted two full-row LDS router variants: both used 42 VGPR (20,848 B LDS), above the 40-VGPR cap even with a shorter load cluster. Two 10 KiB strips instead give 35 VGPR. Unbounded 20-stripe dual HC unrolling needed 584 B private storage;",
+      "also_seen_in": [
+        "s3_lanes_w29/w29_01_woa_v3_m12_crush/DIAGNOSIS.md"
+      ]
+    },
+    {
+      "id": "NE-PARITY-001",
+      "category": "PARITY",
+      "pattern": "async CPU spec keys a continuation with wrong suffix origin",
+      "root_cause": "The async worker matches followers after the predicted verified block but the host stamps the actual bonus on that result, so a cache hit can propose the wrong next token and bypass the governor.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+      "rule_check": "REJECT async-spec cache reuse unless the first predicted continuation equals the verified bonus and the tail is recomputed from history.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "wrong suffix origin",
+          "keys? the wrong continuation",
+          "predicted continuation.*verified bonus"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "o the vector or cross-request suffix cache found. This does not release a separate speculative Engram ticket. | ### The key validates the wrong continuation match_suffix_ngram returns followers after the predicted verified block, not after its as-yet-unknown bonus (core/ds41_async_cpu_spec.hpp:73-97,285-297,413-432). The host stamps the real bonus onto that "
+    },
+    {
+      "id": "NE-PARITY-002",
+      "category": "PARITY",
+      "pattern": "fast-prefill V2 token SHA mismatch, first divergence unproven",
+      "root_cause": "Prefill V2 logs show an output SHA mismatch but contain no first divergence; reduction order is provisional and the mismatch must not be waived or blamed on FITQ math without isolation replay.",
+      "source_file": "s3_lanes_w38/astra_diag_prefill_v2_sha/REPORT.md",
+      "rule_check": "REJECT waiving a token SHA mismatch without identical-input replay isolating the first divergent stage and crossing 511/512/513.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "no exact first numerical divergence",
+          "waive the mismatch",
+          "reduction order, provisional",
+          "sha\\s+mismatch.*(?:waive|unproven)"
+        ]
+      },
+      "occurrences": 3,
+      "evidence": "# DS4.1 wide prefill v2 - offline diagnosis at d446325 Best-supported classification: reduction order, provisional. I found a concrete arithmetic difference and no demonstrated wrong-row, stale-score or FITQ scale defect. The logs cannot establish the first divergence or a 1-ULP bound. Keep the lossless gate failed. The biggest avoi",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_diag_prefill_pos512_cliff/DIAGNOSIS.md",
+        "s3_lanes_w36/live_fast_prefill_v2_w37/summary.json"
+      ]
+    },
+    {
+      "id": "NE-PARITY-003",
+      "category": "PARITY",
+      "pattern": "FITQ V2 capacity not granted in live arm",
+      "root_cause": "The fast-prefill V2 arm requested 256 rows but the arena granted 32/64/32; admission is capacity-limited and a larger grant is not a runtime disarm.",
+      "source_file": "s3_lanes_w38/astra_diag_prefill_pos512_cliff/DIAGNOSIS.md",
+      "rule_check": "REJECT any benchmark or promotion that assumes the requested M grant was admitted without checking per-rank actual grants.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "fitq v2 capacity not granted",
+          "requested 256,? actual 32/64/32"
+        ]
+      },
+      "occurrences": 2,
+      "evidence": "ct; core/vm_engine.cpp:23493-23543 selects V2 by flag, not by a minimum M=128. Neither server log contains the literal \u201cFITQ V2 capacity not granted\u201d. A benchmark requirement for a larger grant is not a runtime disarm. core/vm_engine.cpp:11943-12027 tries descending candidates per rank. It requires RX fit, M*row <= 2560 MiB, and used + extra(M) + 128 MiB <= ",
+      "also_seen_in": [
+        "s3_lanes_w36/live_fast_prefill_v2_w37/summary.json"
+      ]
+    },
+    {
+      "id": "NE-PARITY-004",
+      "category": "PARITY",
+      "pattern": "full-buffer comparison of verdict tiles as FP32 rows",
+      "root_cause": "With write_out=0 the kernel writes tile verdicts, not FP32 rows; a full-buffer equality test falsely expected 40 and 60 writes to match.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT parity checks that compare inactive/tail buffers across arms when write_out=0 emits verdicts rather than rows.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "write_out\\s*=\\s*0.*verdict",
+          "full[- ]buffer comparison.*verdict"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "adds the remaining terms with FMAs; V4 spells out this order. Mega keeps the existing post_update order. - AR out diff: write_out=0 writes tile verdicts, not an FP32 row. The former full-buffer comparison wrongly expected 40 and 60 verdict writes to match. The benchmark now checks each arm's active verdicts and poisoned tail separately. The 40*88 + 20*80 spl"
+    },
+    {
+      "id": "NE-PARITY-005",
+      "category": "PARITY",
+      "pattern": "HC reload inside output-stream loop corrupts later streams",
+      "root_cause": "AR HC V4 reloaded HC inside the output-stream loop; after the first in-place store, later streams consumed new HC. One lane must snapshot all four old scalar streams.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT an output-stream loop that reloads HC or activation after an in-place store; snapshot the old values first.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "reload\\w* hc inside.*output",
+          "later streams consumed new hc"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "t. See W44A_SUMMARY.md for the remaining Card-0 measurements needed. ## W45B Card-0 screen follow-up (offline) - AR HC: V4 reloaded HC inside the output-stream loop; after the first in-place store, later streams consumed new HC. V4 still pushes aligned U4 quads, but one lane now snapshots all four old scalar streams for its output column. Keeping all four ol"
+    },
+    {
+      "id": "NE-PARITY-006",
+      "category": "PARITY",
+      "pattern": "live arm missing expected dispatch symbol",
+      "root_cause": "The live INT8 arm never emitted verify_combine_v5_i8, so the intended path did not run.",
+      "source_file": "s3_lanes_w36/live_bar0_int8_w37/summary.json",
+      "rule_check": "REJECT live arm whose summary reports a missing dispatch symbol or unreferenced expected kernels.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "missing dispatch",
+          "missing.*verify_combine_v5_i8"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "verdict FAIL failures missing dispatch: verify_combine_v5_i8 result Prose64_clean sha_status MISMATCH mismatch result Prose64_warm sha_status MISMATCH mismatch"
+    },
+    {
+      "id": "NE-PARITY-007",
+      "category": "PARITY",
+      "pattern": "live output differs from the lossless reference",
+      "root_cause": "INT8 and EP3 live arms failed lossless output comparison (Prose64 clean/warm mismatch), so they cannot be promoted as lossless speedups.",
+      "source_file": "s3_lanes_w38/astra_diag_ep3_and_m12_step/REPORT.md",
+      "rule_check": "REJECT any arm whose live output SHA differs from the lossless reference or whose clean/warm outputs disagree.",
+      "check": {
+        "kind": "any",
+        "clauses": [
+          {
+            "kind": "keywords",
+            "patterns": [
+              "output differs from the lossless",
+              "clean/warm mismatch",
+              "not a lossless"
+            ]
+          },
+          {
+            "kind": "field_in",
+            "field": "lossless",
+            "bad": [
+              false,
+              "false",
+              "fail",
+              "mismatch"
+            ]
+          }
+        ]
+      },
+      "occurrences": 4,
+      "evidence": "8.568803|36.950843|PASS| |W37 TP3 INT8|292.5434173|294.8360824|434.139536|56.401318|FAIL: missing verify_combine_v5_i8, Prose64 clean/warm mismatch| |W37 EP3|188.5094334|189.3771218|675.900018|57.854500|FAIL: lossless Prose64 clean/warm mismatch| Repeat hashes match. All have 11 suffix-only rounds, 0 neural, 117 accepted + 11 emitted base tokens. EP3 vs W33 ",
+      "also_seen_in": [
+        "s3_lanes_w36/live_ep3_w37/summary.json",
+        "s3_lanes_w36/live_lossless_w36/summary.json",
+        "s3_lanes_w36/live_fast_prefill_v2_w37/summary.json"
+      ]
+    },
+    {
+      "id": "NE-PARITY-008",
+      "category": "PARITY",
+      "pattern": "local-row bias format auto-detect skips mixed-format injection",
+      "root_cause": "Local-only bias format detection misclassifies mixed-lattice tensors, rejects injection, and silently keeps the previous request's layout.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+      "rule_check": "REJECT per-local-row bias format probing; detect once per full bias tensor and fail or restore base on staging failure.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "local.*bias format",
+          "full[- ]image.*probe",
+          "pack_bias_row.*reject"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "zero. The defect is which rows determine the format. git diff 3286b47^ 3286b47 -- core/vm_engine.cpp shows that 3286b47 removed the full-image probe/explicit pack introduced in 3da3122. VM:4280 now auto-detects on each local gather. CPU counterexample: 32 zero floats locally (BF16), another row starting 1.1f globally (whole image Q8Exact). pack_bias_row reje"
+    },
+    {
+      "id": "NE-PARITY-009",
+      "category": "PARITY",
+      "pattern": "multi-slot live run reports slot parity mismatch",
+      "root_cause": "The 4-slot live arm produced mismatched output on prose, code, technical and repeat prompts and raised RuntimeError('slot parity mismatch').",
+      "source_file": "s3_lanes_w38/live_multislot_4_v4/summary.json",
+      "rule_check": "REJECT multi-slot candidate on any reported slot parity mismatch or prompt output mismatch.",
+      "check": {
+        "kind": "any",
+        "clauses": [
+          {
+            "kind": "keywords",
+            "patterns": [
+              "slot parity mismatch"
+            ]
+          },
+          {
+            "kind": "field_in",
+            "field": "parity",
+            "bad": [
+              "mismatch",
+              "fail",
+              "failed",
+              "false"
+            ]
+          }
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "verdict FAIL error RuntimeError('slot parity mismatch') mismatches prose mismatches code mismatches technical mismatches repeat"
+    },
+    {
+      "id": "NE-PARITY-010",
+      "category": "PARITY",
+      "pattern": "non-atomic replica update leaves device rows ahead of host state",
+      "root_cause": "Failure after a subset of shortlist uploads leaves device rows ahead of resident/present; the next delta may be empty and reuse wrong rows.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+      "rule_check": "REJECT dynamic-shortlist updates that do not mark dirty before the first upload or block reuse after a partial failure.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "non[- ]atomic replica update",
+          "device rows ahead of"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "acity, reserve the closing barrier, submit and wait between chunks. Test 513 rows, maximum budget and restorations. 16. Non-atomic replica update - core/vm_engine.cpp:28844-28858; core/kfd_runtime.cpp:3846-3874. Failure after any subset of writes leaves device rows ahead of resident/present; the next delta may be empty. Mark dirty before first upload; on fai"
+    },
+    {
+      "id": "NE-PARITY-011",
+      "category": "PARITY",
+      "pattern": "parity screen overwrites or skips the implementation being measured",
+      "root_cause": "The W37 screen overwrote u3 v1 results before comparison and only checked generic markers, so a broken measured path could still report parity.",
+      "source_file": "s3_lanes_w38/r1_w38_card0_screens/AUDIT.md",
+      "rule_check": "REJECT parity screen that overwrites earlier-arm outputs, does not compare all measured arms, or does not verify the new implementation ran.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "parity can miss a broken measured path",
+          "overwrites its compact result",
+          "does not gate on.*implementation actually running"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "Supply actual disjoint rotating data, or explicitly separate sweep-only microtests from the required banked results. 2. W37 parity can miss a broken measured path. u3.groups runs v1 then immediately overwrites its compact result with fill and v2 (861-869). Only v2 compact/owners are compared; v1 projection reads oldgroups, not the discarded compact output. A"
+    },
+    {
+      "id": "NE-PARITY-012",
+      "category": "PARITY",
+      "pattern": "score grid launched for full context capacity",
+      "root_cause": "Score kernels launch grid_x = 256*n_max for the configured context instead of the visible prefix; excess workgroups launch then return, and a stale small grid silently leaves scores unwritten.",
+      "source_file": "s3_lanes_w38/astra_diag_prefill_pos512_cliff/DIAGNOSIS.md",
+      "rule_check": "REJECT score dispatch that uses context-capacity grid without trimming to visible rows, or that patches position without patching grid.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "grid_x\\s*=\\s*256\\*n_max",
+          "entire configured context",
+          "stale small grid",
+          "6,?815,?744 wgs"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "eometry before increasing M. The short verify path skips the indexer. When it stops skipping, the ordinary score kernel launches for the entire configured context, not the visible prefix. Wide prefill pays that cost even below 512. The 32-row grant is a separate memory admission result. Neither a small grant nor useless workgroups explain a changed token by "
+    },
+    {
+      "id": "NE-PARITY-013",
+      "category": "PARITY",
+      "pattern": "shared row-mask race between waves",
+      "root_cause": "The fastest wave could overwrite the previous batch's shared row mask before other waves finished consuming it; each lane must retain its own copy.",
+      "source_file": "s3_lanes_w38/astra_fix_aa829f5_p1s/work/DIAGNOSIS.md",
+      "rule_check": "REJECT any wave-shared mask scratch reused across batches without per-wave copies or a proven barrier.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "shared row[- ]mask race",
+          "overwrite the previous batch'?s mask"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "plicit argument bytes. M-shared uses (local_heads,1,1) with 512 lanes, M in its 176-byte ABI and no Split-KV workspace. Removed a shared row-mask race: the fastest wave could overwrite the previous batch's mask before other waves finished consuming it. Each lane already computes the same mask and now retains its own copy. Parity also checks the known BF16 fi"
+    },
+    {
+      "id": "NE-PARITY-014",
+      "category": "PARITY",
+      "pattern": "stale snapshot/cache reuse across restore or cancel",
+      "root_cause": "Caches and snapshots can be reused after restore, cancel or prediction change unless bound to request, generation, position, revision, input and the actual compressed image.",
+      "source_file": "s3_lanes_w38/astra_audit_warm_ttft_exact_hit/AUDIT.md",
+      "rule_check": "REJECT proposal that reuses cached predictions or restore snapshots without binding request/generation/position/revision and validating the compressed image.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "stale snapshot",
+          "stale (?:proposal|cache|row|entry)",
+          "restore.*old compressed rows",
+          "cancel.*stale"
+        ]
+      },
+      "occurrences": 3,
+      "evidence": "valid-ID negative control, not just out-of-range checks. ### 2. A refreshed prediction and fixed state can restore with old compressed rows core/prefix_cache_12g.cpp:1204-1222 upgrades an existing short turn using read_anchor(P,P,...). That reads zero compressed rows (1150-1202), then replaces fixed state, flags and prediction. It neither replaces nor compa",
+      "also_seen_in": [
+        "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+        "s3_lanes_w37_fix/astra_r2_u7_p1/REPORT.md"
+      ]
+    },
+    {
+      "id": "NE-WIRING-001",
+      "category": "WIRING",
+      "pattern": "auto: production / prefill / never / enters",
+      "root_cause": "Production prefill never enters positive-position history merging.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_dyn_multiturn/AUDIT.md",
+      "rule_check": "REJECT proposal matching dead-end signature: production AND prefill AND never AND enters",
+      "check": {
+        "kind": "keywords_all",
+        "patterns": [
+          "production",
+          "prefill",
+          "never",
+          "enters"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "Production prefill never enters positive-position history merging.",
+      "auto_extracted": true
+    },
+    {
+      "id": "NE-WIRING-002",
+      "category": "WIRING",
+      "pattern": "cached position replay ignores validation failure",
+      "root_cause": "A validation-returning patch path leaves old packet bytes intact when replayed from cache, unlike the non-cached path.",
+      "source_file": "s3_lanes_w38/astra_final_audit_aa829f5/AUDIT.md",
+      "rule_check": "REJECT patch/replay path that ignores a failed validation result and leaves stale packet bytes bound.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "patch::position.*ignores",
+          "rejection leaves old packet bytes"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "override. ## Additional review note core/ds41_dispatch_hot.cpp:1013-1025,1057-1065 now returns a validation result but cached Patch::Position replay ignores it, unlike :1525-1527. Rejection leaves old packet bytes intact. Propagate failure or establish the invariant before replay. I did not establish a valid production plan that triggers this, so it is not c"
+    },
+    {
+      "id": "NE-WIRING-003",
+      "category": "WIRING",
+      "pattern": "dynamic shortlist regressed full-vocabulary Markov packing",
+      "root_cause": "Commit 3286b47 removed full-image probing and explicit pack, so mixed lattices skip injection and leave the previous request's layout.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+      "rule_check": "REJECT shortlist change that removes full-vocabulary format detection or leaves a stale layout after a skipped update.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "markov format fix was removed",
+          "regressed markov packing",
+          "full-vocabulary format detection",
+          "stale layout on skip"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "status VA or report a noop store that did not occur. Match CPU/HIP negative controls before enabling packet writes. 14. Regressed Markov packing / stale layout on skip - core/vm_engine.cpp:4009-4010,4277-4280,28829-28840; core/ds41_dspark_markov.hpp:12-44,49-102; core/dspark_dyn_shortlist.cpp:305-356. Restore full-vocabulary format detection once per bias te"
+    },
+    {
+      "id": "NE-WIRING-004",
+      "category": "WIRING",
+      "pattern": "Engram override validates byte extents only, not tensor identity",
+      "root_cause": "The Engram overlay host checks file size and two matching byte extents but not tensor identity, dtype or geometry, so a renamed/retyped shard is consumed as packed weights.",
+      "source_file": "s3_lanes_w38/astra_final_audit_aa829f5/AUDIT.md",
+      "rule_check": "REJECT overlay acceptance that does not compare tensor name, dtype, shape and byte counts against the trusted manifest.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "engram override accepts semantically invalid",
+          "wrong: xyz",
+          "not tensor identity, dtype or geometry"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "er, not just a nonzero completion signal. This is a remaining failure-path gap, not a newly introduced timeout. 3. P1 - Engram override accepts semantically invalid tensors. core/vm_ds41_engram_host.cpp:125-138 checks file size and any two matching byte extents, not tensor identity, dtype or geometry. core/safetensors_reader.cpp:293-321,328-344 accepts unkno"
+    },
+    {
+      "id": "NE-WIRING-005",
+      "category": "WIRING",
+      "pattern": "feature flag OFF path changes caller-visible behavior",
+      "root_cause": "The multi-slot scheduler change alters rejection reasons for prefix_hit even when the flag is literally OFF.",
+      "source_file": "s3_lanes_w38/r1_w38_multislot_spec/AUDIT.md",
+      "rule_check": "REJECT a feature patch that changes caller-visible behavior when its flag is OFF.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "literal off.*behavior changed",
+          "changes the caller-visible submit"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "; the existing mock hardcodes a different writer and its undo entry (tests/test_ds41_slot_worker_cpu.cpp:68-71,100). 2. Literal OFF scheduler behavior changed. core/ds41_slot_scheduler.hpp:474 unconditionally changes the caller-visible submit(..., &why) rejection for nonzero prefix_hit_tokens from multi-slot KV restore is not implemented (parent line 454) to"
+    },
+    {
+      "id": "NE-WIRING-006",
+      "category": "WIRING",
+      "pattern": "fused Markov bias export overruns logical scratch allocation",
+      "root_cause": "Fused Markov bias export binds an allocation 1,024 B where the 32K fixture requires 43,520-43,776 B, overrunning by ~42.5 KB and possibly causing the silicon timeout.",
+      "source_file": "s3_lanes_w38/astra_fix_kapatch_pos73/REPORT.md",
+      "rule_check": "REJECT any fused Markov bias export whose bound scratch VA extent is smaller than the layout's required bytes.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "bias export overruns",
+          "overruns? of 42,?752",
+          "requires 43,?776"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "# Position 73: DSpark proposal timeout Confirmed bug: fused Markov bias export overruns its logical scratch allocation. fix.patch removes the unsafe binding. Not confirmed: that this caused the silicon timeout, or that the patch clears it. No device run. Clone HEAD ce7d2e11f5dab570fb53dfaa2ace98688b4d9cf8; the log does not establish an"
+    },
+    {
+      "id": "NE-WIRING-007",
+      "category": "WIRING",
+      "pattern": "GPU KAPATCH does not patch verify; synchronous host fallback remains",
+      "root_cause": "KAPATCH submits rank 0 only, leaves verify_pkt_va/kernarg/offsets zero, reports patched without verify stores, and retains the full host round trip; it is not a zero-host Draft->Gate->Verify path.",
+      "source_file": "s3_lanes_w37_audit/r1_u2_u6/AUDIT.md",
+      "rule_check": "REJECT any claim of device Draft->Gate->Verify handoff unless verify slots, typed kernargs and patch bits are actually bound, written and consumed on all ranks.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "no verify patch",
+          "zero-host draft.{0,20}gate.{0,20}verify: no",
+          "k_min\\s*=\\s*0",
+          "host never requires patch bits"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "r/tickets. The pack CLI's DP=1 guard (cli/serve_cmd.cpp:289-290) is not an engine invariant. Not a worker-hook race. 9. No verify patch - core/vm_engine.cpp:30534-30555,33271-33276; ops/kernels/vj_ds41_kapatch.hip:177-218. Reserve unpublished verify slots and actual typed kernargs for all participating ranks, bind their VAs, verified offsets, token buff"
+    },
+    {
+      "id": "NE-WIRING-008",
+      "category": "WIRING",
+      "pattern": "hot toggle flag absent from template cache key",
+      "root_cause": "The retile flag is read at backend load/replica setup and is absent from Ds41VerifyTemplateCache::Key; it is not a warm-toggle alias.",
+      "source_file": "s3_lanes_w38/astra_audit_m12_shared_gu_retile/AUDIT.md",
+      "rule_check": "REJECT treating a load-time flag as a runtime hot toggle unless it is part of the template cache key.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "absent from.*templatecache::key",
+          "warm-toggle alias"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "dict covers offline correctness and setup-time selection, not device parity or throughput. ## Cache and integration The flag is absent from Ds41VerifyTemplateCache::Key and its equality comparison. This is not a reachable warm-toggle alias in the audited implementation. The flag is read at backend load and replica setup, not by the hot emitter. ds41_k7_batch"
+    },
+    {
+      "id": "NE-WIRING-009",
+      "category": "WIRING",
+      "pattern": "manifest references missing/stale HSACO or unlisted object",
+      "root_cause": "Manifest/listing mismatches (missing verify_wob_moe.hsaco, unlisted V6 object, stale FITQ entry) break the strict gate even when resources pass.",
+      "source_file": "s3_lanes_w38/astra_final_audit_aa829f5/AUDIT.md",
+      "rule_check": "REJECT build/promotion when an HSACO manifest object is missing, unlisted, stale or fails manifest --verify.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "literal seven-name run failed",
+          "unlisted v6",
+          "manifest.*exited 1",
+          "does not exist.*cmakelists"
+        ]
+      },
+      "occurrences": 3,
+      "evidence": "e count and SHA-256; 350 .hsaco files present. - The literal seven-name run failed because vj_ds41_verify_wob_moe.hsaco does not exist. CMakeLists.txt:1133-1145 builds _m4, _m6, _m12. Reran python3 -B tools/vj_strict_gate.py --gate-bin-dir build-gpu normally and with --audit on the other six objects plus all three variants. Both exited 0 (nine objects, 24 ke",
+      "also_seen_in": [
+        "s3_lanes_w37_audit/r1_u4/AUDIT.md",
+        "s3_lanes_w37_fix/astra_r1_u4/REPORT.md"
+      ]
+    },
+    {
+      "id": "NE-WIRING-010",
+      "category": "WIRING",
+      "pattern": "MEGA post object has no host emitter or production caller",
+      "root_cause": "vj_ds41_verify_trunk_mega_post is conditionally loaded but has no emitter; build_post_program/valid_launch/step_packets_saved have no production caller, so advertised fold savings include a nonexistent packet.",
+      "source_file": "s3_lanes_w37_audit/r1_u1_u3/AUDIT.md",
+      "rule_check": "REJECT any claimed saving or enablement from an object/function with no emitter or production caller.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "trunk_mega_post.*no emitter",
+          "no production caller",
+          "nonexistent post fold"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "_mega_pre | 630 / 1005-1013 / 1097 | Conditional load and bind; conditional 3\u21921 rewrite, not enabled by MEGA alone. | | vj_ds41_verify_trunk_mega_post | 632 / 1005-1013 / 1098 | Conditional load and bind; no emitter. | | vj_prefill_moe_fitq_t3_v2 | 447 / 640-650 / 1100-1103 | All four entries emitted: groups_v2, project_v2 \u00d73, bridge_v2, inverse_inplace_v2 ("
+    },
+    {
+      "id": "NE-WIRING-011",
+      "category": "WIRING",
+      "pattern": "TRUNK_MEGA guard silently drops valid M=2..6 work",
+      "root_cause": "Host admits M=2..6 via supported(f,m) but the device guard tests supported(f,12), so the post kernel returns without computing and silently drops HC updates.",
+      "source_file": "s3_lanes_w38/astra_final_audit_aa829f5/AUDIT.md",
+      "rule_check": "REJECT fused packet whose host selector predicate differs from the device guard predicate, or that can return without computing for an admitted M.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "trunk_mega guard silently drops",
+          "supported\\(f,\\s*12\\)",
+          "host-selected/device-rejected"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "all 36 changed files at aa829f5859b08f37dae51dcd72f99aaa0c2f8dfb. Repository read-only; no GPU or queue access. The new TRUNK_MEGA guard silently drops valid work in the shipped binary. ## Numbered blockers 1. P0 - TRUNK_MEGA post returns without computing for M=2-6. core/vm_engine.cpp:24227,27218-27221 admits these widths. core/ds41_verify_trunk_mega.hpp:21"
+    },
+    {
+      "id": "NE-WIRING-012",
+      "category": "WIRING",
+      "pattern": "Unlock 1 MEGA trunk path not dispatched",
+      "root_cause": "Unlock 1 loads MEGA objects only under wide_verify||SOL_V2, calls only fold_pre for cold non-tree non-prompt M=2..12, and never dispatches post.",
+      "source_file": "s3_lanes_w37_audit/r1_u1_u3/AUDIT.md",
+      "rule_check": "REJECT Unlock-1/MEGA promotion unless the post fold has a production emitter and dispatch on the claimed M range.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "unlock 1 does not dispatch",
+          "only fold_pre",
+          "misses the wide hc packets"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "# VegaJet DS4.1 - Unlock 1, Unlock 3 and HSACO audit Do not promote this bundle. Unlock 1 does not dispatch post at all. Pre silently needs a separate SOL opt-in and misses the wide HC packets. Unlock 3 has a real emitter, but the inspected V2 object does not match the SHA manifest. Passing the six new symbols through the ordinary resour"
+    },
+    {
+      "id": "NE-WIRING-013",
+      "category": "WIRING",
+      "pattern": "Unlock 3 V2 object does not match SHA manifest",
+      "root_cause": "The inspected V2 prefill object did not match its SHA manifest, and V2 is a selector requiring signed T3, fast-prefill plan and multiple flags.",
+      "source_file": "s3_lanes_w37_audit/r1_u1_u3/AUDIT.md",
+      "rule_check": "REJECT Unlock-3/V2 promotion on manifest SHA mismatch or when the selector prerequisites (signed T3, fast prefill, T3 flag) are absent.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "does not match the sha manifest",
+          "v2 is a selector, not a master switch"
+        ]
+      },
+      "occurrences": 1,
+      "evidence": "t at all. Pre silently needs a separate SOL opt-in and misses the wide HC packets. Unlock 3 has a real emitter, but the inspected V2 object does not match the SHA manifest. Passing the six new symbols through the ordinary resource/ABI gate does not clear these failures. Scope. Read-only inspection of $VJ_SWARM_ROOT/repo. Other writers changed HE"
+    },
+    {
+      "id": "NE-WIRING-014",
+      "category": "WIRING",
+      "pattern": "W33 overlay restore overwrites new selector objects",
+      "root_cause": "restore_w33_hsaco_overlay.py maps by basename and overwrites all 12 new router selector objects; mixing old objects with the packed host decodes E=136/pitch=384 as 25,165,960 experts.",
+      "source_file": "s3_lanes_w38/astra_audit_prefill_router_stride/AUDIT.md",
+      "rule_check": "REJECT deployment where the restore script or a mixed host/object set can install old selectors after candidate objects.",
+      "check": {
+        "kind": "keywords",
+        "patterns": [
+          "restore_w33_hsaco_overlay",
+          "overwrite all 12 new selectors",
+          "mixed bundle",
+          "old objects.*25,?165,?960"
+        ]
+      },
+      "occurrences": 2,
+      "evidence": "U mock, source, ELF and offline disassembly checks only; no GPU, gpuq, KFD or overlay execution. ## Release blockers 1. W33 restore would overwrite all 12 new selectors. restore_w33_hsaco_overlay.py is not limited to its two explicit extras. I reproduced its basename \u2192 last digest map from s3_lanes_w33/live_lossless_nvme/server.log (207 names). For every vj_",
+      "also_seen_in": [
+        "s3_lanes_w38/astra_audit_prefill_router_stride_r2/AUDIT.md"
+      ]
+    }
+  ]
+}

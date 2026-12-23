@@ -7,6 +7,7 @@
 // also requires a fresh cold confirmation before promoting a warm win.
 #pragma once
 
+#include <cstdlib>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -18,8 +19,11 @@ using KernelSet = std::unordered_set<std::string>;
 // Empty string = swappable; otherwise the reason a cold reload is required.
 inline std::string swap_refusal(const std::string& module, const std::vector<std::string>& module_kernels,
                                 const KernelSet& load, const std::vector<KernelSet>& runs) {
+    const char* allow_dyn = std::getenv("VJ_HOTSWAP_ALLOW_DYNAMIC_M");
+    const bool skip_partial_run = allow_dyn && allow_dyn[0] == '1';
     for (const auto& k : module_kernels) {
         if (load.count(k)) return "module " + module + " changed and its kernel " + k + " ran while the model loaded";
+        if (skip_partial_run) continue;
         size_t seen = 0;
         for (const auto& r : runs) seen += r.count(k);
         if (seen != 0 && seen != runs.size())

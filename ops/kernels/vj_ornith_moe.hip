@@ -776,6 +776,22 @@ void ornith_moe_gu_q4a8_kernel(
     const uint32_t grp    = threadIdx.x >> 5; // 0..7 (8 rows per pass, 4 passes = 32 rows!)
     const uint32_t lane   = threadIdx.x & 31u;
 
+#if defined(__gfx908__)
+    // Keep the last two low-nibble masks next to their tied dot4 uses.
+    // One scratch VGPR serves both masks without a live masked pair.
+    const auto dot4_low_zw = [](int32_t acc, uint32_t wz, uint32_t ww,
+                                uint32_t xz, uint32_t xw) {
+        uint32_t mask;
+        asm("v_and_b32_e32 %[mask], 0x0f0f0f0f, %[wz]\n\t"
+            "v_dot4c_i32_i8_e32 %[acc], %[mask], %[xz]\n\t"
+            "v_and_b32_e32 %[mask], 0x0f0f0f0f, %[ww]\n\t"
+            "v_dot4c_i32_i8_e32 %[acc], %[mask], %[xw]"
+            : [acc] "+&v"(acc), [mask] "=&v"(mask)
+            : [wz] "v"(wz), [ww] "v"(ww), [xz] "v"(xz), [xw] "v"(xw));
+        return acc;
+    };
+#endif
+
     #pragma nounroll
     for (uint32_t pass = 0u; pass < 4u; ++pass) {
         const uint32_t row  = rblk * 32u + pass * 8u + grp;
@@ -797,8 +813,12 @@ void ornith_moe_gu_q4a8_kernel(
             const uint32_t gdv = vegajet::ornith_dev::ldg_u32_stream(gdm + b);
             int32_t dpg = vegajet::ornith_dev::sdot4(gv.x & 0x0F0F0F0Fu, xa.x, 0);
             dpg         = vegajet::ornith_dev::sdot4(gv.y & 0x0F0F0F0Fu, xa.y, dpg);
+#if defined(__gfx908__)
+            dpg = dot4_low_zw(dpg, gv.z, gv.w, xa.z, xa.w);
+#else
             dpg         = vegajet::ornith_dev::sdot4(gv.z & 0x0F0F0F0Fu, xa.z, dpg);
             dpg         = vegajet::ornith_dev::sdot4(gv.w & 0x0F0F0F0Fu, xa.w, dpg);
+#endif
             dpg         = vegajet::ornith_dev::sdot4((gv.x >> 4) & 0x0F0F0F0Fu, xb.x, dpg);
             dpg         = vegajet::ornith_dev::sdot4((gv.y >> 4) & 0x0F0F0F0Fu, xb.y, dpg);
             dpg         = vegajet::ornith_dev::sdot4((gv.z >> 4) & 0x0F0F0F0Fu, xb.z, dpg);
@@ -810,8 +830,12 @@ void ornith_moe_gu_q4a8_kernel(
             const uint32_t udv = vegajet::ornith_dev::ldg_u32_stream(udm + b);
             int32_t dpu = vegajet::ornith_dev::sdot4(uv.x & 0x0F0F0F0Fu, xa.x, 0);
             dpu         = vegajet::ornith_dev::sdot4(uv.y & 0x0F0F0F0Fu, xa.y, dpu);
+#if defined(__gfx908__)
+            dpu = dot4_low_zw(dpu, uv.z, uv.w, xa.z, xa.w);
+#else
             dpu         = vegajet::ornith_dev::sdot4(uv.z & 0x0F0F0F0Fu, xa.z, dpu);
             dpu         = vegajet::ornith_dev::sdot4(uv.w & 0x0F0F0F0Fu, xa.w, dpu);
+#endif
             dpu         = vegajet::ornith_dev::sdot4((uv.x >> 4) & 0x0F0F0F0Fu, xb.x, dpu);
             dpu         = vegajet::ornith_dev::sdot4((uv.y >> 4) & 0x0F0F0F0Fu, xb.y, dpu);
             dpu         = vegajet::ornith_dev::sdot4((uv.z >> 4) & 0x0F0F0F0Fu, xb.z, dpu);

@@ -1,0 +1,16 @@
+{
+  "id": "iq2-wave-down",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 548.087
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t41/a42/mri.tsv rank 0 stamped hot_down across all IQ2 layers per step; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 44.52 us/step versus b28b95b, incorrect mixed operands, wrong answers or spills"
+}

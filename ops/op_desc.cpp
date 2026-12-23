@@ -28,6 +28,10 @@ constexpr OpNames kOps[static_cast<size_t>(OpKind::Count)] = {
     {"draft_verify", "vj_draft_verify"},
     {"gemv_q2_dot8", "vj_sub4_q2_gemv"},
     {"gemv_q3_dot8", "vj_sub4_q3_gemv"},
+    {"hca_compress", "vj_hca_compress"},
+    {"flash_latent", "vj_flash_latent"},
+    {"hc_mix", "vj_hc_mix"},
+    {"multimax_head", "vj_multimax_head"},
 };
 // A row missing from kOps would value-initialise to {nullptr, nullptr} and hand a null name to callers.
 constexpr bool all_rows_named() {

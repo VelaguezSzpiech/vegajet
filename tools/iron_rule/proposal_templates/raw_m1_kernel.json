@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0",
+  "id": "raw_m1_kernel",
+  "title": "vj_ds41_fitq_raw_down_h128: s_waitcnt_lgkmcnt0 22 -> <= 21",
+  "description": "raw_m1 single-token decode kernel template. Anchored to the locked w33 raw_m1 per-kernel breakdown (1.812 ms of 14.753 ms) and the lifted catalog static reconfiguration proposal.",
+  "workload": "raw_m1",
+  "target_tok_s": 68.2,
+  "expected_step_ms_delta": -0.2,
+  "delta_ms": -0.2,
+  "expected_accepted": 1.0,
+  "expected_dispatch_delta": 0,
+  "target_baseline_ms": 1.812,
+  "target_kernels": [
+    "vj_ds41_fitq_raw_down_h128"
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_fitq_raw_down_h128",
+      "category": "compute",
+      "block_size": 256,
+      "vgpr": 37,
+      "sgpr": 40,
+      "spills": 0,
+      "lds_bytes": 4608,
+      "text_bytes": 8736,
+      "delta_ms": -0.2,
+      "notes": "raw_m1 fitq down-projection h128 kernel; preserve data layout and collapse one LDS wait per call."
+    }
+  ],
+  "kernel_spec": {
+    "threads_per_wg": 256,
+    "vgpr": 37,
+    "sgpr": 40,
+    "lds_bytes": 4608,
+    "text_bytes": 8736,
+    "private_segment_fixed_size": 0,
+    "vgpr_spill_count": 0
+  },
+  "code_constraints": {
+    "max_vgpr": 37,
+    "max_sgpr": 40,
+    "max_lds_bytes": 4608,
+    "max_spills": 0,
+    "max_text_bytes": 8736,
+    "max_s_waitcnt_lgkmcnt0": 21,
+    "min_waves_per_simd": 6
+  },
+  "abi": {
+    "kernarg_bytes": 328,
+    "hidden_block_count_x_offset": 72
+  },
+  "claims": {
+    "target_tok_s": 68.2,
+    "min_speedup": 1.006,
+    "max_dispatch_delta": 0,
+    "max_vgpr": 37,
+    "max_spills": 0,
+    "max_text_bytes": 8736
+  },
+  "lever": {
+    "metric": "s_waitcnt_lgkmcnt0",
+    "before": 22,
+    "op": "<=",
+    "target": 21
+  },
+  "wg_source": "assumed",
+  "catalog_provenance": {
+    "hsaco": "vj_ds41_fitq_raw_down_h128.hsaco",
+    "hsaco_sha256": "db6b00224839e923a23ebf05811fedeb9482d3a416eefdc9699dfc6c64117793",
+    "proposal_id": "db6b00224839:vj_ds41_fitq_raw_down_h128:s_waitcnt_lgkmcnt0"
+  }
+}

@@ -19,6 +19,51 @@ constexpr size_t kMaxBody = 1u << 20;  // a <tool_call> body larger than this is
 
 bool is_ws(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
 
+void skip_ws(std::string_view& s) {
+    while (!s.empty() && is_ws(s.front())) s.remove_prefix(1);
+}
+
+bool take(std::string_view& s, std::string_view token) {
+    if (s.substr(0, token.size()) != token) return false;
+    s.remove_prefix(token.size());
+    skip_ws(s);
+    return true;
+}
+
+struct DsmlTag {
+    bool closing;
+    std::string_view name, attrs;
+};
+
+// A complete <...> only. Accept native V4.1 spacing and the compact/legacy spellings.
+// Avoid recursive regex matching on arbitrary model-generated code or very long attributes.
+bool dsml_tag(std::string_view s, DsmlTag& tag) {
+    if (s.empty() || s.back() != '>') return false;
+    s.remove_suffix(1);
+    if (!take(s, "<")) return false;
+    tag.closing = take(s, "/");
+    if (!take(s, "｜") || !take(s, "DSML") || !take(s, "｜")) return false;
+    tag.name = s.substr(0, s.find_first_of(" \t\r\n"));
+    s.remove_prefix(tag.name.size());
+    skip_ws(s);
+    tag.attrs = s;
+    return !tag.name.empty();
+}
+
+bool outer_tag(const DsmlTag& t) { return t.name == "calls" || t.name == "function_calls"; }
+
+bool attribute(std::string_view& s, std::string_view key, std::string_view& value) {
+    if (!take(s, key) || !take(s, "=") || s.empty() || s.front() != '"') return false;
+    s.remove_prefix(1);
+    const size_t end = s.find('"');
+    if (end == s.npos) return false;
+    value = s.substr(0, end);
+    s.remove_prefix(end + 1);
+    if (!s.empty() && !is_ws(s.front())) return false;
+    skip_ws(s);
+    return true;
+}
+
 std::string trim(std::string_view s) {
     size_t b = 0, e = s.size();
     while (b < e && is_ws(s[b])) ++b;
@@ -321,12 +366,24 @@ void StreamParser::emit(Event::Kind k, std::string_view s, std::vector<Event>& o
 
 void StreamParser::push(std::string_view piece, std::vector<Event>& out) {
     if (done_) return;
+    // Ordinary prose/code tokens cannot open a tag without '<'. Leave all whitespace
+    // holdback, split markers and in-progress tool blocks to the state machine.
+    if ((st_ == State::Content || st_ == State::Reasoning) && buf_.empty() && !trim_ws_ &&
+        !piece.empty() && !is_ws(piece.back()) && piece.find('<') == piece.npos) {
+        emit(st_ == State::Content ? Event::Kind::Content : Event::Kind::Reasoning, piece, out);
+        return;
+    }
     buf_.append(piece.data(), piece.size());
     run(out, false);
 }
 
-void StreamParser::finish(std::vector<Event>& out) {
+void StreamParser::finish(std::vector<Event>& out, bool interrupted) {
     if (done_) { buf_.clear(); return; }
+    if (interrupted && st_ == State::ToolCall) {
+        ++n_malformed_;
+        buf_.clear(); body_.clear();
+        return;
+    }
     run(out, true);
     if (st_ == State::ToolCall) {  // no closing tag: accept a complete call, else fall back to the raw text
         body_ += buf_;
@@ -334,7 +391,79 @@ void StreamParser::finish(std::vector<Event>& out) {
         close_call(false, out);
         st_ = State::Content;
     }
+    if (st_ == State::Dsml) ++n_malformed_;
     buf_.clear();
+}
+
+void StreamParser::close_dsml(std::string_view body, std::vector<Event>& out) {
+    // Validate the entire block before emitting any calls, including when parallel=false.
+    std::vector<ToolCall> calls;
+    auto next = [&](DsmlTag& t) {
+        skip_ws(body);
+        const size_t end = body.find('>');
+        if (end == body.npos || !dsml_tag(body.substr(0, end + 1), t)) return false;
+        body.remove_prefix(end + 1);
+        return true;
+    };
+    auto parameter = [&](std::string_view& value) {
+        // Only a DSML parameter terminator has meaning inside a literal value.
+        for (size_t i = 0; (i = body.find('<', i)) != body.npos; ++i) {
+            const size_t end = body.find_first_of("<>", i + 1);
+            if (end == body.npos) break;
+            DsmlTag t;
+            if (dsml_tag(body.substr(i, end + 1 - i), t) && t.closing && t.name == "parameter" && t.attrs.empty()) {
+                value = body.substr(0, i);
+                body.remove_prefix(end + 1);
+                return true;
+            }
+        }
+        return false;
+    };
+    auto invocation = [&](ToolCall& call) {
+        DsmlTag t;
+        std::string_view name;
+        if (!next(t) || t.closing || t.name != "invoke" || !attribute(t.attrs, "name", name) ||
+            !t.attrs.empty() || name.empty()) return false;
+        if (!opt_.known_tools.empty() &&
+            std::find(opt_.known_tools.begin(), opt_.known_tools.end(), name) == opt_.known_tools.end()) return false;
+        call.name = name;
+        call.arguments = "{";
+        std::set<std::string_view> keys;
+        while (next(t)) {
+            if (t.closing) {
+                call.arguments += '}';
+                return t.name == "invoke" && t.attrs.empty();
+            }
+            if (t.name != "parameter") return false;
+            std::string_view key, type, value;
+            if (t.attrs.substr(0, 4) == "name") {
+                if (!attribute(t.attrs, "name", key) || !attribute(t.attrs, "string", type)) return false;
+            } else if (!attribute(t.attrs, "string", type) || !attribute(t.attrs, "name", key)) return false;
+            if (!t.attrs.empty() || key.empty() || !keys.insert(key).second || !parameter(value)) return false;
+            if (keys.size() > 1) call.arguments += ',';
+            call.arguments += json::quote(key) + ":";
+            if (type == "true") call.arguments += json::quote(value);
+            else if (type == "false") {
+                json::Value v;
+                if (!json::parse(value, v)) return false;
+                call.arguments += value;  // don't round large integer IDs through double
+            } else return false;
+        }
+        return false;
+    };
+    skip_ws(body);
+    while (!body.empty()) {
+        calls.emplace_back();
+        if (!invocation(calls.back())) { ++n_malformed_; return; }
+        skip_ws(body);
+    }
+    if (calls.empty()) { ++n_malformed_; return; }
+    for (auto& call : calls) {
+        Event e; e.kind = Event::Kind::ToolCall; e.index = n_calls_;
+        call.id = opt_.id_prefix + std::to_string(n_calls_++);
+        e.call = std::move(call); out.push_back(std::move(e));
+        if (!opt_.parallel) { done_ = true; break; }
+    }
 }
 
 bool StreamParser::close_call(bool closed, std::vector<Event>& out) {
@@ -377,24 +506,29 @@ bool StreamParser::close_call(bool closed, std::vector<Event>& out) {
 }
 
 void StreamParser::run(std::vector<Event>& out, bool final) {
+    const bool tags = opt_.parse_reasoning && opt_.reasoning_tags;
     for (;;) {
         switch (st_) {
             case State::Start: {
+                // Preserve leading whitespace unless it precedes a chat control marker.
+                std::string_view first(buf_);
+                if (tags) skip_ws(first);
+                if (first.empty() && !final) return;
                 if (opt_.parse_reasoning) {
-                    const size_t n = std::min(buf_.size(), kThinkOpen.size());
-                    if (buf_.compare(0, n, kThinkOpen.substr(0, n)) == 0) {  // buf_ is a prefix of "<think>" or starts with it
-                        if (buf_.size() < kThinkOpen.size()) {
+                    for (const auto tag : {kThinkOpen, kThinkClose}) {
+                        if (!tags && tag == kThinkClose) break;
+                        if (first.substr(0, tag.size()) != tag.substr(0, first.size())) continue;
+                        if (first.size() < tag.size()) {
                             if (!final) return;
-                        } else {
-                            buf_.erase(0, kThinkOpen.size());
-                            st_ = State::Reasoning;
-                            trim_ws_ = true;
-                            continue;
+                            break;
                         }
+                        buf_.erase(0, buf_.size() - first.size() + tag.size());
+                        if (tag == kThinkOpen) st_ = State::Reasoning;
+                        trim_ws_ = true;
+                        break;
                     }
                 }
-                if (buf_.empty() && !final) return;
-                st_ = State::Content;
+                if (st_ == State::Start) st_ = State::Content;
                 continue;
             }
             case State::Content: {
@@ -405,12 +539,40 @@ void StreamParser::run(std::vector<Event>& out, bool final) {
                     if (buf_.empty()) return;
                     trim_ws_ = false;
                 }
-                if (!opt_.parse_tool_calls) {
-                    emit(Event::Kind::Content, buf_, out);
-                    buf_.clear();
-                    return;
+                const size_t p = opt_.parse_tool_calls ? buf_.find(kCallOpen) : buf_.npos;
+                const size_t open = tags ? buf_.find(kThinkOpen) : buf_.npos;
+                const size_t close = tags ? buf_.find(kThinkClose) : buf_.npos;
+                const size_t marker = std::min(open, close);
+                size_t ds = buf_.npos, ds_end = 0, pending = buf_.npos;
+                // Hold only plausible DSML prefixes. An ordinary '<' comparison must not stall code streaming.
+                const std::string_view text(buf_);
+                constexpr std::string_view bar = "｜";
+                for (size_t i = 0; opt_.parse_tool_calls && (i = buf_.find('<', i)) < std::min(p, marker); ++i) {
+                    auto tail = text.substr(i + 1);
+                    skip_ws(tail);
+                    if (tail.substr(0, bar.size()) != bar.substr(0, tail.size())) continue;
+                    const size_t end = text.find_first_of("<>", i + 1);
+                    if (end == text.npos) { pending = i; break; }
+                    DsmlTag t;
+                    if (dsml_tag(text.substr(i, end + 1 - i), t) && !t.closing && outer_tag(t) && t.attrs.empty()) {
+                        ds = i; ds_end = end + 1; ds_legacy_ = t.name == "function_calls";
+                        break;
+                    }
                 }
-                const size_t p = buf_.find(kCallOpen);
+                if (ds != buf_.npos) {
+                    emit(Event::Kind::Content, text.substr(0, ds - trailing_ws(buf_, ds)), out);
+                    buf_.erase(0, ds_end);
+                    ds_scan_ = 0; ds_tag_ = buf_.npos; ds_parameter_ = false;
+                    st_ = State::Dsml;
+                    continue;
+                }
+                if (marker < p) {
+                    emit(Event::Kind::Content, text.substr(0, marker), out);
+                    buf_.erase(0, marker + (marker == open ? kThinkOpen : kThinkClose).size());
+                    if (marker == open) st_ = State::Reasoning;
+                    trim_ws_ = true;
+                    continue;
+                }
                 if (p != std::string::npos) {
                     const size_t tw = trailing_ws(buf_, p);
                     emit(Event::Kind::Content, std::string_view(buf_).substr(0, p - tw), out);
@@ -422,8 +584,14 @@ void StreamParser::run(std::vector<Event>& out, bool final) {
                 }
                 size_t hold = 0;
                 if (!final) {
-                    hold = partial_suffix(buf_, kCallOpen);
-                    hold += trailing_ws(buf_, buf_.size() - hold);  // dropped if a tool call follows
+                    if (tags) hold = std::max(partial_suffix(buf_, kThinkOpen), partial_suffix(buf_, kThinkClose));
+                    if (opt_.parse_tool_calls) {
+                        hold = std::max(hold, partial_suffix(buf_, kCallOpen));
+                        if (pending != buf_.npos) hold = std::max(hold, buf_.size() - pending);
+                        hold += trailing_ws(buf_, buf_.size() - hold);  // dropped if a tool call follows
+                    }
+                } else if (pending != buf_.npos && text.find_first_not_of(" \t\r\n", pending + 1) != text.npos) {
+                    hold = buf_.size() - pending;  // interrupted DSML opener
                 }
                 emit(Event::Kind::Content, std::string_view(buf_).substr(0, buf_.size() - hold), out);
                 buf_.erase(0, buf_.size() - hold);
@@ -437,17 +605,20 @@ void StreamParser::run(std::vector<Event>& out, bool final) {
                     if (buf_.empty()) return;
                     trim_ws_ = false;
                 }
-                const size_t p = buf_.find(kThinkClose);
-                if (p != std::string::npos) {
+                // A prompt-prefilled <think> may be echoed by the model. It is not a nested block.
+                const size_t open = tags ? buf_.find(kThinkOpen) : buf_.npos;
+                const size_t p = std::min(open, buf_.find(kThinkClose));
+                if (p != buf_.npos) {
                     emit(Event::Kind::Reasoning, std::string_view(buf_).substr(0, p - trailing_ws(buf_, p)), out);
-                    buf_.erase(0, p + kThinkClose.size());
-                    st_ = State::Content;
+                    buf_.erase(0, p + (p == open ? kThinkOpen : kThinkClose).size());
+                    if (p != open) st_ = State::Content;
                     trim_ws_ = true;
                     continue;
                 }
                 size_t hold = 0;
                 if (!final) {
                     hold = partial_suffix(buf_, kThinkClose);
+                    if (tags) hold = std::max(hold, partial_suffix(buf_, kThinkOpen));
                     hold += trailing_ws(buf_, buf_.size() - hold);
                 } else {
                     hold = trailing_ws(buf_, buf_.size());
@@ -455,6 +626,34 @@ void StreamParser::run(std::vector<Event>& out, bool final) {
                 emit(Event::Kind::Reasoning, std::string_view(buf_).substr(0, buf_.size() - hold), out);
                 buf_.erase(0, buf_.size() - hold);
                 if (final) buf_.clear();
+                return;
+            }
+            case State::Dsml: {
+                // Scan new bytes only. XML/code and even a literal </｜DSML｜ calls> inside a
+                // parameter are data; the outer block is atomic until its matching terminator.
+                for (; ds_scan_ < buf_.size() && ds_scan_ < kMaxBody; ++ds_scan_) {
+                    if (buf_[ds_scan_] == '<') ds_tag_ = ds_scan_;
+                    if (buf_[ds_scan_] != '>' || ds_tag_ == buf_.npos) continue;
+                    const size_t start = ds_tag_;
+                    ds_tag_ = buf_.npos;
+                    DsmlTag t;
+                    const std::string_view text(buf_);
+                    if (!dsml_tag(text.substr(start, ds_scan_ + 1 - start), t)) continue;
+                    if (t.name == "parameter") {
+                        if (!t.closing || t.attrs.empty()) ds_parameter_ = !t.closing;
+                    } else if (!ds_parameter_ && t.closing && outer_tag(t)) {
+                        if (t.attrs.empty() && ds_legacy_ == (t.name == "function_calls"))
+                            close_dsml(text.substr(0, start), out);
+                        else ++n_malformed_;
+                        buf_.erase(0, ds_scan_ + 1);
+                        st_ = State::Content;
+                        trim_ws_ = true;
+                        if (done_) { buf_.clear(); return; }
+                        break;
+                    }
+                }
+                if (st_ == State::Content) continue;
+                if (buf_.size() >= kMaxBody) { ++n_malformed_; buf_.clear(); done_ = true; }
                 return;
             }
             case State::ToolCall: {

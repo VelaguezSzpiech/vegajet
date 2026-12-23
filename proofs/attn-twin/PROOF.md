@@ -1,0 +1,5 @@
+# Q5 row twins sharing FP32 inputs
+
+MEASURED hs34 rank 0 123 us/layer (UPDATE 28). DERIVED conditional sensitivity, not a measured gain. One half-wave accumulates two rows over the same x and sx. Whole groups above ceil(rows/16) exit, no added sync. 12288*5 + 3072*16 + 5120*12 = 172032 blocks; remove 172032/2*1024=88.08 MB logical activation reads (not HBM) and 172032/2*32*8=22.02M lane adds or 3.29 us at 6.7T. Remaining 4.71 us requires exposed activation service slower than 18.7 TB/s (even 64 lanes * 4 B per CU per clock gives 26.8 TB/s peak). Do not count as a bandwidth floor. Benefit conditional on service not hiding behind ALU and on keeping enough occupancy: qb 3072, oa 768 and ob 1280 waves, all above 240. Same row order; shared GU not credited.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 642.7 - 8 = 634.7 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

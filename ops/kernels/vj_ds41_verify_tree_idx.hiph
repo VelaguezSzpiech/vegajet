@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// W87 Lane 4 tree twins of the batched compressor / indexer (VJ_DS41_CSA_PART=7 with VJ_VERIFY_TREE) and the
+// winning-path commit. Included from vj_ds41_csa.hip after the unchanged scalar bodies (vj_ds41_pool,
+// vj_ds41_fp4_row_fast, vj_ds41_idx_select_fast), which are called as-is so every row is bit-identical to the
+// scalar M=1 math. Only addressing differs; it is the VJ_TREE_HD helpers in vj_ds41_verify_tree.hpp that the
+// CPU parity test also uses.
+#include "vj_ds41_verify_tree.hpp"
+
+namespace vjtreeidx {
+__device__ __forceinline__ void copy_words(uint64_t dst, uint64_t src, uint32_t words) {
+    auto* d = idx_ptr<uint32_t>(dst);
+    const auto* s = idx_ptr<const uint32_t>(src);
+    for (uint32_t i = threadIdx.x; i < words; i += 256u) d[i] = s[i];
+}
+}  // namespace vjtreeidx
+
+#ifndef VJ_TREE_SELECT
+// Ratio-r stateful pool, one WG, rows in physical order (parents first). Root (depth 0) uses the live pool
+// ring exactly like linear verify. A branch row stores its state in tree[m]; when it completes a group
+// (ratio <= kTreeGatherRatio only, host-gated) the group is staged in gather[m] in slot order, taking each
+// slot from the live ring (positions <= pos0) or from the reader's ancestor (positions > pos0).
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_pool_tree_m(vjidx::TreeIdxArgs p) {
+    const auto& a = p.rows;
+    const uint32_t r = a.param[1], dim = a.param[2], pos0 = a.pos0;
+    const uint64_t state = 8ull * dim;  // value[dim] ++ gate[dim], f32
+    for (unsigned m = 0; m < a.param[0]; ++m) {
+        const uint32_t d = vjds41tree::depth(p.anc, m), pos = pos0 + d;
+        uint64_t pool = a.base[3];
+        if (r > 1u && d) {
+            const uint32_t slot = pos % r;
+            if ((pos + 1u) % r == 0u && r <= vjidx::kTreeGatherRatio) {
+                pool = p.gather + uint64_t(m) * r * state;
+                for (uint32_t s = 0; s < r; ++s)
+                    if (s != slot) vjtreeidx::copy_words(pool + s * state, vjds41tree::pool_src(p, m, s), 2u * dim);
+                __syncthreads();
+            } else {
+                pool = p.tree + uint64_t(m) * p.tree_stride - uint64_t(slot) * state;  // body writes pool[slot]
+            }
+        }
+        vj_ds41_pool(idx_ptr<float>(a.row(0, m)), idx_ptr<float>(a.row(1, m)), idx_ptr<float>(a.base[2]),
+                     idx_ptr<float>(pool), idx_ptr<float>(a.row(4, m)), pos, r, dim, __uint_as_float(a.param[3]));
+        __syncthreads();
+        if (r > 1u && d && (pos + 1u) % r == 0u && r <= vjidx::kTreeGatherRatio) {
+            // Keep the completing row's own state with the branch for the commit copy.
+            vjtreeidx::copy_words(p.tree + uint64_t(m) * p.tree_stride, pool + (pos % r) * state, 2u * dim);
+            __syncthreads();
+        }
+    }
+}
+
+// Publish only on group completion (or every row for ratio 0). Root -> live row pos0 / r, branch -> tree[m].
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_fp4_row_fast_tree_m(vjidx::TreeIdxArgs p) {
+    const auto& a = p.rows;
+    const unsigned m = blockIdx.y;
+    const uint32_t d = vjds41tree::depth(p.anc, m), pos = a.pos0 + d;
+    uint64_t dst = a.row(1, m);
+    if (a.ratio) {
+        if ((pos + 1u) % a.ratio != 0u) return;
+        dst = d ? p.tree + uint64_t(m) * p.tree_stride : a.row(1, pos / a.ratio);
+    }
+    vj_ds41_fp4_row_fast(idx_ptr<float>(a.row(0, m)), idx_ptr<uint8_t>(dst), a.param[0], a.param[1], a.param[2],
+                         a.param[3]);
+    __builtin_amdgcn_s_waitcnt(0);
+}
+
+// vj_ds41_idx_score with the key row resolved through the ancestor chain (branch-completed keys live in tree[]).
+// Arithmetic and reduction order are a verbatim copy of the scalar body.
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_idx_score_tree_m(vjidx::TreeIdxArgs p) {
+    const auto& a = p.rows;
+    const unsigned m = blockIdx.y;
+    const uint32_t d = vjds41tree::depth(p.anc, m), n = (a.pos0 + d + 1u) / a.ratio;
+    const uint32_t heads = a.param[1], dim = a.param[2];
+    const float* __restrict__ iq = idx_ptr<float>(a.row(0, m));
+    const float* __restrict__ iw = idx_ptr<float>(a.row(2, m));
+    float* __restrict__ score = idx_ptr<float>(a.row(3, m));
+    __shared__ float hs[32];
+    const uint32_t t = blockIdx.x;
+    if (t >= n || dim == 0u || heads == 0u) return;
+    const float* __restrict__ k = idx_ptr<float>(
+        vjds41tree::entry_va(a.base[1], uint64_t(dim) * 4u, p.tree, p.tree_stride, a.pos0, a.ratio, p.anc, m, t));
+    const uint32_t tid = threadIdx.x;
+    const uint32_t head_lane = tid >> 3;
+    const uint32_t lane8 = tid & 7u;
+    float my = 0.0f;
+    for (uint32_t hb = 0u; hb < heads; hb += 32u) {
+        const uint32_t h = hb + head_lane;
+        float dot = 0.0f;
+        if (h < heads) {
+            const float* q = iq + (size_t)h * dim;
+            for (uint32_t dd = lane8; dd < dim; dd += 8u) dot += q[dd] * k[dd];
+        }
+        dot += __shfl_xor(dot, 1, 64);
+        dot += __shfl_xor(dot, 2, 64);
+        dot += __shfl_xor(dot, 4, 64);
+        if (h < heads && lane8 == 0u) my += (dot > 0.0f ? dot : 0.0f) * iw[h];
+    }
+    if (lane8 == 0u) hs[head_lane] = my;
+    __syncthreads();
+    if (tid == 0u) {
+        float s = 0.0f;
+#pragma unroll
+        for (int h = 0; h < 32; ++h) s += hs[h];
+        const float factor = 1.0f / sqrtf((float)dim * (float)heads);
+        score[t] = s * factor;
+    }
+    __builtin_amdgcn_s_waitcnt(0);
+}
+
+#else
+// Separate object: this is the unchanged scalar radix select body (19 KiB LDS, LDS atomics), so it carries
+// the linear vj_ds41_idx_select_fast_m gate class rather than the strict tree budget. Needed only when the
+// W72 identity selection does not apply (pos0 + M - 1 >= 512).
+extern "C" __global__ __launch_bounds__(256) void vj_ds41_idx_select_fast_tree_m12(vjidx::TreeIdxArgs p) {
+    const auto& a = p.rows;
+    const unsigned m = blockIdx.y;
+    const uint32_t n = (a.pos0 + vjds41tree::depth(p.anc, m) + 1u) / a.ratio;
+    vj_ds41_idx_select_fast(idx_ptr<float>(a.row(0, m)), idx_ptr<int32_t>(a.row(1, m)),
+                            idx_ptr<uint8_t>(a.row(2, m)), n, a.param[1], a.param[2], a.param[3]);
+    __builtin_amdgcn_s_waitcnt(0);
+}
+
+#endif
+#ifndef VJ_TREE_SELECT
+// Winning-path commit: one WG per CommitEntry; depths in increasing order so the deepest writer of a
+// colliding ring slot wins (each lane rewrites the same words, so program order suffices; no barrier).
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_verify_tree_commit_m12(vjds41tree::CommitArgs a) {
+    if (blockIdx.x >= a.n_entries) return;
+    const auto* entries = reinterpret_cast<const __attribute__((address_space(1))) vjds41tree::CommitEntry*>(
+        uintptr_t(a.entries));
+    const vjds41tree::CommitEntry c = entries[blockIdx.x];
+    if ((c.row_bytes & 3u) || !c.n || a.accepted >= vjds41tree::kMaxRows) {
+        if (a.status && !threadIdx.x) *idx_ptr<uint32_t>(a.status) = 1u;
+        __builtin_amdgcn_s_waitcnt(0);
+        return;
+    }
+    for (uint32_t e = 1; e <= a.accepted; ++e) {
+        uint64_t off = 0;
+        if (!vjds41tree::commit_slot(c, a.pos0 + e, &off)) continue;
+        vjtreeidx::copy_words(c.live + off, c.tree + uint64_t(vjds41tree::path_row(a.path, e)) * c.tree_stride,
+                              c.row_bytes / 4u);
+    }
+    __builtin_amdgcn_s_waitcnt(0);
+}
+#endif

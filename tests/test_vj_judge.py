@@ -20,6 +20,28 @@ sys.path.insert(0, str(ROOT / 'tools'))
 
 
 class JudgeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.kfd_proc = Path(tmp.name)
+        root = patch('vj_judge_rig.KFD_PROC', self.kfd_proc)
+        root.start()
+        self.addCleanup(root.stop)
+
+    def test_foreign_client_or_missing_root_blocks_launch(self):
+        import vj_judge_rig as rig
+        from vj_judge import Reject
+        client = self.kfd_proc / '789'
+        client.mkdir()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rig.subprocess, 'Popen') as launch:
+            for reason in ('other KFD', 'process check unavailable'):
+                with self.assertRaisesRegex(Reject, reason):
+                    rig.monitored(['mock'], {}, Path(tmp) / 'arm', SimpleNamespace(check=lambda: None), float('inf'))
+                if client.exists():
+                    client.rmdir()
+                    self.kfd_proc.rmdir()
+            launch.assert_not_called()
+
     def test_wall_budget_limits_or_refuses_gpu_lease(self):
         from vj_judge import DEADLINE, Reject, lease_seconds  # pyright: ignore[reportMissingImports]
 
@@ -95,7 +117,196 @@ class JudgeTest(unittest.TestCase):
             cmd = vj_judge.ctest_command(Path(tmp), xfail, 2, '^(a|b)$')
             self.assertEqual(cmd[cmd.index('--tests-regex') + 1], '^(a|b)$')
 
-    def test_operator_worker_stops_on_in_window_health_violation(self):
+    def test_expired_second_arm_never_launches(self):
+        import vj_judge_rig as rig
+        from vj_judge import Reject
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rig.time, 'monotonic', return_value=2000), \
+                patch.object(rig.subprocess, 'Popen') as launch:
+            for deadline in (1900, 2000):
+                with self.assertRaisesRegex(Reject, 'deadline passed before launch'):
+                    rig.monitored(['engine'], {}, Path(tmp) / 'second', SimpleNamespace(check=lambda: None), deadline)
+            launch.assert_not_called()
+
+    def test_journal_anchor_publishes_only_complete_records(self):
+        import vj_judge_rig as rig
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rig, '_journal_start', None):
+            state = Path(tmp)
+            anchor = state / 'rig-journal-start'
+            def competing_writer(fd):
+                self.assertFalse(anchor.exists())
+                anchor.write_text('@1000\n')
+            with patch.object(rig.os, 'fsync', side_effect=competing_writer):
+                self.assertEqual(rig.bind_journal(SimpleNamespace(journal_since='@1001'), {}, state), '@1000')
+            self.assertEqual(list(state.iterdir()), [anchor])
+            self.assertEqual(anchor.read_text(), '@1000\n')
+
+    def test_journal_anchor_distinguishes_delayed_parent_from_future_time(self):
+        import vj_judge_rig as rig
+        from vj_judge import Reject
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rig, '_journal_start', None), \
+                patch.object(rig, 'journal_now', return_value='@1002'):
+            state = Path(tmp)
+            anchor = state / 'rig-journal-start'
+            anchor.write_text('@1001\n')
+            self.assertEqual(rig.bind_journal(SimpleNamespace(journal_since='@1000'), {}, state), '@1000')
+            self.assertEqual(anchor.read_text(), '@1001\n')
+            anchor.write_text('@1003\n')
+            with self.assertRaisesRegex(Reject, 'journal anchor in future'):
+                rig.bind_journal(SimpleNamespace(journal_since='@1000'), {}, state)
+
+    def test_journal_anchor_survives_new_process_and_clock_fold(self):
+        import vj_judge_rig as rig
+        from vj_judge import Reject
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with patch.object(rig, '_journal_start', None):
+                first = rig.bind_journal(SimpleNamespace(journal_since='@1792889400'), {}, state)
+            with patch.object(rig, '_journal_start', None):
+                later = rig.bind_journal(SimpleNamespace(journal_since='@1792890600'), {}, state)
+                self.assertEqual(later, first)
+                self.assertEqual(first, '@1792889400')
+            (state / 'rig-journal-start').write_text('invalid')
+            with self.assertRaises(Reject):
+                rig.bind_journal(SimpleNamespace(journal_since='@1792890600'), {}, state)
+
+    def test_journal_window_cannot_advance_parent_bound(self):
+        import vj_judge_rig as rig
+        health = SimpleNamespace(journal_since='@1767258060')
+        with patch.object(rig, '_journal_start', None):
+            rig.bind_journal(health, {'journal_since': '@1767258000'})
+            self.assertEqual(health.journal_since, '@1767258000')
+            later = SimpleNamespace(journal_since='@1767258300')
+            rig.bind_journal(later, {})
+            self.assertEqual(later.journal_since, health.journal_since)
+
+    def test_final_journal_rejects_late_fault_and_missing_log(self):
+        import vj_judge_rig as rig
+        from vj_judge import ENV_BLOCKER, Reject
+        for outcome in (True, PermissionError('unreadable')):
+            with self.subTest(outcome=outcome), patch.object(rig, 'kernel_log', side_effect=[outcome]) as scan:
+                with self.assertRaises(Reject) as caught:
+                    rig.check_journal('start', Path('final.log'))
+                self.assertEqual(caught.exception.status, ENV_BLOCKER)
+                scan.assert_called_once_with('start', Path('final.log'))
+
+    def test_worker_deadline_includes_queue_delay(self):
+        from vj_judge import Reject
+        from vj_judge_rig import worker_deadline
+        with patch('vj_judge_rig.time.monotonic', return_value=1040):
+            self.assertEqual(worker_deadline(600, 1600), 1480)
+            self.assertEqual(worker_deadline(600, 1800), 1520)
+            with self.assertRaises(Reject):
+                worker_deadline(600, 1160)
+
+    @patch.dict(os.environ, {'GPUQ_TOKEN': 'mock-only'})
+    @patch('vj_judge_rig.supervisor_chain', return_value=())
+    def test_short_lease_refused_before_launch(self, _chain):
+        from vj_judge import ENV_BLOCKER
+        from vj_judge_rig import operator_worker
+        with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.Health') as health, \
+                patch('vj_judge_rig.subprocess.Popen') as launch:
+            config = Path(tmp) / 'operator.json'
+            for fields in ({'timeout': 120, 'lease_deadline': time.monotonic() + 120}, {'timeout': 600}):
+                config.write_text(json.dumps({'cmd': ['mock'], 'journal_since': '@1000', **fields}))
+                self.assertEqual(operator_worker(config), ENV_BLOCKER)
+            health.assert_not_called()
+            launch.assert_not_called()
+
+    @patch.dict(os.environ, {'GPUQ_TOKEN': 'mock-only'})
+    def test_worker_rejects_missing_supervisor_before_window(self):
+        import vj_judge_rig as rig
+        from vj_judge import ENV_BLOCKER
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rig, 'run_window', return_value=[]) as window:
+            config = Path(tmp) / 'worker.json'
+            config.write_text(json.dumps(dict(timeout=600, journal_since='@1000', lease_deadline=time.monotonic() + 600)))
+            self.assertEqual(rig.worker_main(config), ENV_BLOCKER)
+            window.assert_not_called()
+
+    def test_supervisor_chain_refuses_reparent_and_reuse(self):
+        import vj_judge_rig as rig
+        from vj_judge import Reject
+        links = {7: (6, 70), 6: (5, 60), 5: (4, 50), 4: (3, 40), 3: (2, 30)}
+        with patch.object(rig.os, 'getpid', return_value=7), patch.object(rig.os, 'getsid', return_value=5), \
+                patch.object(rig, 'process_link', side_effect=links.__getitem__):
+            chain = rig.supervisor_chain([3, 30])
+            with patch.object(rig, '_supervision', chain):
+                rig.stop_checkpoint('healthy')
+                for changed in ((2, 40), (3, 41)):
+                    links[4] = changed
+                    with self.assertRaises(Reject):
+                        rig.stop_checkpoint('in window')
+
+    def test_queue_requires_preflight_and_worker_lease(self):
+        import vj_judge_rig as rig
+        from vj_judge import Reject
+        spec = dict(lease_deadline=600, journal_since='@1000')
+        with patch.dict(os.environ, {'GPUQ_PREFLIGHT': 'off', 'GPUQ_TOKEN': 'mock-only'}), \
+                patch.object(rig.shutil, 'which', return_value='gpuq'):
+            with self.assertRaisesRegex(Reject, 'preflight'):
+                rig.queue_command(Path(rig.ROOT), 600, ['mock'])
+            with self.assertRaisesRegex(Reject, 'preflight'):
+                rig.require_parent_window(spec)
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(Reject, 'lease token'):
+                rig.require_parent_window(spec)
+
+    @patch.dict(os.environ, {'GPUQ_TOKEN': 'mock-only'})
+    @patch('vj_judge_rig.supervisor_chain', return_value=())
+    def test_worker_defers_interrupt_until_child_is_owned(self, _chain):
+        import signal
+        import vj_judge_rig as rig
+        from vj_judge import ENV_BLOCKER
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            for early in (True, False):
+                handlers = {}
+                def install(number, fn):
+                    handlers[number] = fn
+                def interrupt():
+                    self.assertTrue(callable(handlers.get(sig)))
+                    handlers[sig](sig, None)
+                def spawn(*args, **kwargs):
+                    interrupt()
+                    return proc
+                def stop(child, prefix, reason):
+                    self.assertIs(child, proc)
+                    child.returncode = 130
+                    interrupt()
+                proc = SimpleNamespace(pid=12345, returncode=None, poll=lambda: proc.returncode)
+                health = SimpleNamespace(check=interrupt if early else lambda: None, journal_since='@1001')
+                with self.subTest(sig=sig, early=early), tempfile.TemporaryDirectory() as tmp, \
+                        patch.object(rig.signal, 'signal', side_effect=install), \
+                        patch.object(rig.signal, 'getsignal', return_value=signal.SIG_DFL), \
+                        patch.object(rig, 'Health', return_value=health), patch.object(rig, 'kernel_log', return_value=False), \
+                        patch.object(rig, 'group_alive', return_value=False), patch.object(rig, 'stop', side_effect=stop) as drain, \
+                        patch.object(rig.subprocess, 'Popen', side_effect=spawn) as launch, patch.object(rig.time, 'sleep'), \
+                        patch.object(rig.os, 'killpg'):
+                    config = Path(tmp) / 'worker.json'
+                    config.write_text(json.dumps(dict(cmd=['mock'], timeout=600, journal_since='@1000',
+                                                      lease_deadline=time.monotonic() + 600)))
+                    self.assertEqual(rig.operator_worker(config), ENV_BLOCKER)
+                    self.assertEqual(launch.call_count, int(not early))
+                    self.assertEqual(drain.call_count, int(not early))
+                    self.assertEqual(handlers[sig], signal.SIG_DFL)
+
+    @patch.dict(os.environ, {'GPUQ_TOKEN': 'mock-only'})
+    def test_worker_requires_parent_journal_before_health(self):
+        import vj_judge_rig as rig
+        from vj_judge import ENV_BLOCKER
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rig, 'Health') as health, \
+                patch.object(rig, 'monitored', return_value=(0, '')) as launch, \
+                patch.object(rig, 'run_window', return_value=[]) as window:
+            config = Path(tmp) / 'worker.json'
+            config.write_text(json.dumps(dict(cmd=['mock'], timeout=600, lease_deadline=time.monotonic() + 600)))
+            for worker in (rig.worker_main, rig.operator_worker):
+                with self.subTest(worker=worker.__name__):
+                    self.assertEqual(worker(config), ENV_BLOCKER)
+            health.assert_not_called()
+            launch.assert_not_called()
+            window.assert_not_called()
+
+    @patch.dict(os.environ, {'GPUQ_TOKEN': 'mock-only'})
+    @patch('vj_judge_rig.supervisor_chain', return_value=())
+    def test_operator_worker_stops_on_in_window_health_violation(self, _chain):
         from vj_judge import ENV_BLOCKER, Reject
         from vj_judge_rig import operator_worker
 
@@ -109,14 +320,17 @@ class JudgeTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'operator.json'
-            config.write_text(json.dumps({'cmd': [sys.executable, '-c', 'import time; time.sleep(30)'], 'timeout': 5}))
+            config.write_text(json.dumps({'cmd': [sys.executable, '-c', 'import time; time.sleep(30)'], 'timeout': 125,
+                                          'journal_since': '@1000', 'lease_deadline': time.monotonic() + 125}))
             probe = HealthProbe()
-            with patch('vj_judge_rig.Health', return_value=probe):
+            with patch('vj_judge_rig.Health', return_value=probe), patch('vj_judge_rig.kernel_log', return_value=False):
                 self.assertEqual(operator_worker(config), ENV_BLOCKER)
             self.assertEqual(probe.calls, 2)
             self.assertTrue(config.with_suffix('.stdout').is_file())
 
-    def test_rig_stop_drains_with_sigint_and_records_why(self):
+    @patch.dict(os.environ, {'GPUQ_TOKEN': 'mock-only'})
+    @patch('vj_judge_rig.supervisor_chain', return_value=())
+    def test_rig_stop_drains_with_sigint_and_records_why(self, _chain):
         from vj_judge import ENV_BLOCKER, Reject
         from vj_judge_rig import operator_worker
 
@@ -134,8 +348,9 @@ class JudgeTest(unittest.TestCase):
                  'time.sleep(30)\n')
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'operator.json'
-            config.write_text(json.dumps({'cmd': [sys.executable, '-c', child], 'timeout': 20}))
-            with patch('vj_judge_rig.Health', return_value=HealthProbe()), patch('vj_judge_rig.kernel_log'):
+            config.write_text(json.dumps({'cmd': [sys.executable, '-c', child], 'timeout': 140,
+                                          'journal_since': '@1000', 'lease_deadline': time.monotonic() + 140}))
+            with patch('vj_judge_rig.Health', return_value=HealthProbe()), patch('vj_judge_rig.kernel_log', return_value=False):
                 started = time.monotonic()
                 self.assertEqual(operator_worker(config), ENV_BLOCKER)
             self.assertLess(time.monotonic() - started, 10)  # drained by SIGINT, no SIGKILL timeout
@@ -168,7 +383,263 @@ class JudgeTest(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
 
+    def test_rig_monitor_rejects_kernel_fault_after_zero_exit(self):
+        from vj_judge import ENV_BLOCKER, Reject
+        from vj_judge_rig import monitored
+        healthy = SimpleNamespace(check=lambda: None)
+        cmd = [sys.executable, '-c', 'import os,pathlib; pathlib.Path(os.environ["VEGAJET_DISPATCH_LOG"]).write_text("E rank=0 seq=1\\n")']
+        fault = 'kernel: amdgpu: [gfxhub0] no-retry page fault (src_id:0 ring:24)'
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / 'capture.json'
+            journal = subprocess.CompletedProcess([], 0, fault + '\n' + 'amdgpu: idle\n' * 401, '')
+            with patch('vj_judge_rig.subprocess.run', return_value=journal):
+                with self.assertRaises(Reject) as caught:
+                    monitored(cmd, dict(os.environ), prefix, healthy, time.monotonic() + 10)
+            self.assertEqual(caught.exception.status, ENV_BLOCKER)
+            self.assertIn(fault, prefix.with_suffix('.kernel.log').read_text())
+            self.assertTrue(prefix.with_suffix('.dispatch.log').exists())
+
+    def test_journal_keeps_partial_output_on_failure(self):
+        from vj_judge import Reject
+        from vj_judge_rig import kernel_log
+        result = subprocess.CompletedProcess([], 1, 'partial context\n', 'access denied')
+        with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.subprocess.run', return_value=result):
+            path = Path(tmp) / 'arm.kernel.log'
+            with self.assertRaises(Reject):
+                kernel_log('offline', path)
+            self.assertEqual(path.read_text(), result.stdout)
+            self.assertIn(result.stderr, path.with_suffix('.status').read_text())
+
+    def test_unknown_group_still_gets_grace_and_escalation(self):
+        import signal
+        import vj_judge_rig as rig
+        from vj_judge import Reject
+        proc = SimpleNamespace(pid=12345, returncode=0, poll=lambda: 0, wait=lambda timeout: 0)
+        now = [0.0]
+        sent = []
+        def sleep(seconds):
+            now[0] += seconds
+            if len(sent) == 1 and now[0] == 0.1:
+                raise KeyboardInterrupt()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rig.subprocess, 'Popen', return_value=proc), \
+                patch.object(rig, 'group_alive', side_effect=OSError('unknown group')), \
+                patch.object(rig.os, 'killpg', side_effect=lambda pid, sig: sent.append((sig, now[0]))), \
+                patch.object(rig.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(rig.time, 'sleep', side_effect=sleep), patch.object(rig, 'kernel_log', return_value=False):
+            with self.assertRaisesRegex(Reject, 'unknown group'):
+                rig.monitored(['mock'], {}, Path(tmp) / 'arm', SimpleNamespace(check=lambda: None), float('inf'))
+        self.assertEqual([sig for sig, _ in sent], [signal.SIGINT, signal.SIGKILL])
+        self.assertGreaterEqual(sent[1][1] - sent[0][1], rig.DRAIN_SECONDS)
+
+    def test_monitor_cleanup_errors_retain_evidence(self):
+        import signal
+        from vj_judge import Reject, ENV_BLOCKER
+        from vj_judge_rig import monitored
+        proc = SimpleNamespace(pid=12345, returncode=0, poll=lambda: 0, wait=lambda timeout: 0)
+        for failure in ('stop', 'group_alive', 'unlink'):
+            for primary in (False, True):
+                with self.subTest(failure=failure, primary=primary), tempfile.TemporaryDirectory() as tmp:
+                    prefix = Path(tmp) / 'arm'
+                    dispatch = prefix.with_suffix('.dispatch.log')
+                    dispatch.write_text('E rank=0 seq=1\n')
+                    health = SimpleNamespace(check=unittest.mock.Mock(side_effect=[
+                        None, Reject(ENV_BLOCKER, 'original health error') if primary else None]))
+                    denied = PermissionError('denied')
+                    with patch('vj_judge_rig.subprocess.Popen', return_value=proc), \
+                            patch('vj_judge_rig.group_alive', return_value=failure == 'stop',
+                                  side_effect=denied if failure == 'group_alive' else None), \
+                            patch('vj_judge_rig.stop', side_effect=denied), \
+                            patch('vj_judge_rig.os.killpg') as fallback, \
+                            patch('vj_judge_rig.DRAIN_SECONDS', 0), \
+                            patch.object(Path, 'unlink', side_effect=denied), \
+                            patch('vj_judge_rig.kernel_log', return_value=False) as journal:
+                        with self.assertRaisesRegex(Reject, 'original health error' if primary else 'denied') as caught:
+                            monitored(['mock'], {}, prefix, health, float('inf'))
+                    self.assertEqual(caught.exception.status, ENV_BLOCKER)
+                    if failure == 'stop':
+                        fallback.assert_called_once_with(proc.pid, signal.SIGKILL)
+                    self.assertEqual(journal.call_count, 2)
+                    self.assertEqual(journal.call_args.args[1], prefix.with_suffix('.settled.kernel.log'))
+                    self.assertTrue(dispatch.exists())
+                    self.assertTrue(prefix.with_suffix('.inflight.txt').exists())
+                    if not primary or failure != 'unlink':
+                        self.assertIn('denied', prefix.with_suffix('.cleanup.log').read_text())
+
+    def test_teardown_barrier_requires_disappearance(self):
+        from vj_judge import Reject
+        from vj_judge_rig import wait_kfd_release
+        with patch('vj_judge_rig.os.stat', side_effect=[object(), FileNotFoundError()]), \
+                patch('vj_judge_rig.os.listdir', return_value=[]), \
+                patch('vj_judge_rig.time.monotonic', side_effect=[0, 0, 0.1]), \
+                patch('vj_judge_rig.time.sleep') as sleep:
+            self.assertEqual(wait_kfd_release(12345), 0.1)
+            sleep.assert_called_once_with(0.1)
+        with patch('vj_judge_rig.os.stat', side_effect=PermissionError('denied')):
+            with self.assertRaises(PermissionError):
+                wait_kfd_release(12345)
+        with patch('vj_judge_rig.os.stat', return_value=object()), \
+                patch('vj_judge_rig.time.monotonic', side_effect=[0, 10]):
+            with self.assertRaisesRegex(Reject, 'still registered'):
+                wait_kfd_release(12345)
+
+    def test_teardown_rejects_missing_root_and_remaining_peer(self):
+        from vj_judge import Reject
+        from vj_judge_rig import wait_kfd_release
+        with patch('vj_judge_rig.os.stat', side_effect=FileNotFoundError()):
+            with patch('vj_judge_rig.os.listdir', side_effect=FileNotFoundError('missing KFD root')):
+                with self.assertRaises((OSError, Reject)):
+                    wait_kfd_release(12345)
+            with patch('vj_judge_rig.os.listdir', side_effect=[['9876'], []]), \
+                    patch('vj_judge_rig.time.sleep') as sleep:
+                wait_kfd_release(12345)
+                sleep.assert_called_once_with(0.1)
+            with patch('vj_judge_rig.os.listdir', return_value=['9876']), \
+                    patch('vj_judge_rig.RELEASE_TIMEOUT', 0):
+                with self.assertRaisesRegex(Reject, 'other KFD'):
+                    wait_kfd_release(12345)
+
+    def test_stop_log_failure_does_not_prevent_drain(self):
+        import signal
+        from vj_judge_rig import stop
+        proc = SimpleNamespace(pid=12345, poll=lambda: None, wait=unittest.mock.Mock())
+        with patch('vj_judge_rig.os.killpg') as send, patch('vj_judge_rig.DRAIN_SECONDS', 0), \
+                patch.object(Path, 'open', side_effect=PermissionError('stop log denied')):
+            with self.assertRaisesRegex(PermissionError, 'stop log denied'):
+                stop(proc, Path('mock-arm'), 'timeout')
+        self.assertEqual([call.args for call in send.call_args_list],
+                         [(proc.pid, signal.SIGINT), (proc.pid, signal.SIGKILL)])
+        proc.wait.assert_called_once()
+
+    def test_monitor_late_fault_rejects_clean_exit(self):
+        from vj_judge import Reject
+        from vj_judge_rig import monitored
+        proc = SimpleNamespace(pid=12345, returncode=0, poll=lambda: 0)
+        health = SimpleNamespace(check=lambda: None, journal_since='window-start')
+        with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.subprocess.Popen', return_value=proc), \
+                patch('vj_judge_rig.group_alive', return_value=False), patch('vj_judge_rig.time.sleep'), \
+                patch('vj_judge_rig.kernel_log', side_effect=[False, True]) as journal:
+            prefix = Path(tmp) / 'arm'
+            prefix.with_suffix('.dispatch.log').write_text('E rank=0 seq=1\n')
+            with self.assertRaisesRegex(Reject, 'GPU fault'):
+                monitored(['mock'], {}, prefix, health, float('inf'))
+            self.assertEqual([call.args[0] for call in journal.call_args_list], ['window-start'] * 2)
+            self.assertTrue(prefix.with_suffix('.inflight.txt').exists())
+
+    def test_kernel_log_queue_failures(self):
+        from vj_judge_rig import kernel_log
+        messages = ('cp queue pipe 2 queue 1 preemption failed', 'cp queue preemption time out',
+                    'Pasid 0x7d destroy queue 0 failed, ret -5', 'CP HQD dequeue request time out',
+                    'Freeing queue vital buffer 0x1, queue evicted', 'Failed to evict queues of process pid 7',
+                    'Resetting wave fronts (cpsch)', 'amdgpu: Failed to evict process queues',
+                    'amdgpu: ring comp_1.0.0 timeout, but soft recovered', 'amdgpu: GPU reset(2) failed',
+                    'amdgpu: VRAM is lost due to GPU reset!', 'amdgpu: Failed to quiesce KFD')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'kernel.log'
+            for msg in messages + ('amdgpu: queue 0 destroyed', 'unrelated service: page fault'):
+                with self.subTest(msg=msg):
+                    journal = subprocess.CompletedProcess([], 0, 'kernel: ' + msg, '')
+                    with patch('vj_judge_rig.subprocess.run', return_value=journal):
+                        self.assertEqual(kernel_log('offline', path), msg in messages)
+                    if msg in messages:
+                        self.assertIn(msg, path.read_text())
+
+    def test_rig_monitor_rejects_quarantine_even_on_success(self):
+        from vj_judge import ENV_BLOCKER, Reject
+        from vj_judge_rig import monitored
+        with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.kernel_log', return_value=False), \
+                patch('vj_judge_rig.kfd_evicted_ms', return_value=None):
+            for rc in (0, 3):
+                prefix = Path(tmp) / str(rc)
+                prefix.with_suffix('.dispatch.log').write_text('E rank=0 seq=1\n')
+                cmd = [sys.executable, '-c', 'import sys; print("[vegajet::kfd] QUARANTINE rank=0", file=sys.stderr); '
+                       f'sys.exit({rc})']
+                with self.assertRaisesRegex(Reject, 'QUARANTINE') as caught:
+                    monitored(cmd, dict(os.environ), prefix, SimpleNamespace(check=lambda: None), time.monotonic() + 10)
+                self.assertEqual(caught.exception.status, ENV_BLOCKER)
+                self.assertTrue(prefix.with_suffix('.inflight.txt').exists())
+                self.assertTrue(prefix.with_suffix('.dispatch.log').exists())
+
+    def _mock_monitor(self, health, residue=False):
+        # mock-only: no real subprocess, process group, journal or device access
+        from vj_judge_rig import monitored
+        proc = SimpleNamespace(pid=12345, returncode=0, poll=lambda: 0, wait=lambda: 0)
+        stops = []
+
+        def fake_log(_since, path):
+            path.write_text('')
+            return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / 'arm'
+            try:
+                with patch('vj_judge_rig.subprocess.Popen', return_value=proc), \
+                        patch('vj_judge_rig.group_alive', return_value=residue), \
+                        patch('vj_judge_rig.stop', side_effect=lambda p, pre, why: stops.append(why)), \
+                        patch('vj_judge_rig.kernel_log', side_effect=fake_log), \
+                        patch('vj_judge_rig.kfd_evicted_ms', return_value=None):
+                    prefix.with_suffix('.dispatch.log').write_text('E rank=0 seq=1\n')
+                    exc = None
+                    try:
+                        monitored(['synthetic'], {}, prefix, health, float('inf'))
+                    except BaseException as caught:  # noqa: BLE001 - the test inspects exactly what escaped
+                        exc = caught
+                    return exc, stops, prefix.with_suffix('.inflight.txt').exists(), prefix.with_suffix('.dispatch.log').exists()
+            finally:
+                pass
+
+    def test_rig_monitor_post_exit_health_failure_keeps_evidence_and_original_error(self):
+        from vj_judge import ENV_BLOCKER, Reject
+
+        class Health:
+            n = 0
+
+            def check(self):
+                self.n += 1
+                if self.n == 2:  # first check is pre-launch; second is the post-exit check
+                    raise Reject(ENV_BLOCKER, 'telemetry unavailable')
+
+        exc, stops, inflight, dispatch = self._mock_monitor(Health())
+        self.assertIsInstance(exc, Reject)
+        self.assertEqual((exc.status, str(exc)), (ENV_BLOCKER, 'telemetry unavailable'))
+        self.assertTrue(inflight, 'health failure must preserve inflight evidence')
+        self.assertTrue(dispatch, 'health failure must retain the dispatch log')
+        self.assertEqual(stops, [])
+
+    def test_rig_monitor_rejects_residual_group_even_when_cleanup_succeeds(self):
+        from vj_judge import ENV_BLOCKER, Reject
+        exc, stops, inflight, dispatch = self._mock_monitor(SimpleNamespace(check=lambda: None), residue=True)
+        self.assertIsInstance(exc, Reject)
+        self.assertEqual(exc.status, ENV_BLOCKER)
+        self.assertIn('process group', str(exc))
+        self.assertEqual(len(stops), 1)  # stop() still runs; kill policy unchanged
+        self.assertIn('leader exited, group still alive', stops[0])
+        self.assertTrue(inflight and dispatch)
+
+    def test_rig_monitor_residual_group_does_not_mask_original_exception(self):
+        from vj_judge import ENV_BLOCKER, Reject
+
+        class Health:
+            n = 0
+
+            def check(self):
+                self.n += 1
+                if self.n == 2:
+                    raise Reject(ENV_BLOCKER, 'telemetry unavailable')
+
+        exc, stops, inflight, _ = self._mock_monitor(Health(), residue=True)
+        self.assertEqual(str(exc), 'telemetry unavailable')
+        self.assertEqual(len(stops), 1)
+        self.assertTrue(inflight)
+
+    def test_rig_monitor_clean_exit_still_succeeds_and_drops_dispatch_log(self):
+        exc, stops, inflight, dispatch = self._mock_monitor(SimpleNamespace(check=lambda: None))
+        self.assertIsNone(exc)
+        self.assertEqual(stops, [])
+        self.assertFalse(inflight)
+        self.assertFalse(dispatch)
+
     def test_rig_monitor_stops_members_left_behind_by_an_exited_leader(self):
+        from vj_judge import Reject
         from vj_judge_rig import group_alive, monitored
 
         class Healthy:
@@ -183,9 +654,10 @@ class JudgeTest(unittest.TestCase):
                   'c.stdout.readline()\n')
         with tempfile.TemporaryDirectory() as tmp, patch('vj_judge_rig.DRAIN_SECONDS', 1.0):
             prefix = Path(tmp) / 'arm.json'
-            rc, _ = monitored([sys.executable, '-c', leader], dict(os.environ), prefix, Healthy(), time.monotonic() + 30)
-            self.assertEqual(rc, 0)
+            with self.assertRaisesRegex(Reject, 'process group'):
+                monitored([sys.executable, '-c', leader], dict(os.environ), prefix, Healthy(), time.monotonic() + 30)
             self.assertIn('leader exited, group still alive', prefix.with_suffix('.stop').read_text())
+            self.assertTrue(prefix.with_suffix('.inflight.txt').exists())
 
     def test_timed_rig_runs_bounded_bursts_with_idle_gaps(self):
         import vj_judge_rig
@@ -443,6 +915,30 @@ class JudgeTest(unittest.TestCase):
                 if vendor:
                     (device / 'vendor').write_text(vendor)
             self.assertEqual(list(amd_drm_devices(drm)), [drm / 'card1/device', drm / 'card10/device'])
+
+    def test_rig_card_discovery_only_skips_confirmed_platform_evdi(self):
+        from vj_judge_rig import amd_drm_devices
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp)
+            amd = drm / 'card0/device'
+            amd.mkdir(parents=True)
+            (amd / 'vendor').write_text('0x1002')
+            virtual = drm / 'card1/device'
+            virtual.mkdir(parents=True)
+            for bus, driver in [('platform', 'evdi'), ('pci', 'evdi'), ('platform', 'amdgpu')]:
+                target = drm / bus / 'drivers' / driver
+                target.mkdir(parents=True)
+                (virtual / 'subsystem').symlink_to(drm / bus)
+                (virtual / 'driver').symlink_to(target)
+                if (bus, driver) == ('platform', 'evdi'):
+                    self.assertEqual(list(amd_drm_devices(drm)), [amd])
+                else:
+                    with self.assertRaises(FileNotFoundError):
+                        list(amd_drm_devices(drm))
+                (virtual / 'driver').unlink()
+                (virtual / 'subsystem').unlink()
+            with self.assertRaises(FileNotFoundError):
+                list(amd_drm_devices(drm))
 
     def test_operator_optional_run_is_recorded_and_exported(self):
         with tempfile.TemporaryDirectory() as tmp:

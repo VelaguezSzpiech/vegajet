@@ -68,6 +68,16 @@ public:
     bool upload(uint32_t rank, uint64_t va, const void* src, size_t bytes, std::string* why) override;
     bool submit_token(uint32_t rank, const std::vector<kfd::TokenLaunch>& launches,
                       const std::vector<uint8_t>& kernargs, std::string* why) override;
+    // The interpreter executes the M=1 straight programs only; it has no implementation of the batched vj_vm_gemm
+    // dispatches. supports_batch_dispatch() stays false (the engine then uses per-token prefill/verify) and a direct
+    // submit is refused with an explicit reason instead of the base class's empty one.
+    bool submit_batch_dispatches(uint32_t rank, const std::vector<BatchDispatch>& dispatches, std::string* why) override {
+        (void)rank;
+        (void)dispatches;
+        if (why)
+            *why = "InterpBackend has no batched (M>1) dispatch support";
+        return false;
+    }
     bool wait(uint32_t rank, std::string* why) override;
 
     const Stats& stats() const { return stats_; }

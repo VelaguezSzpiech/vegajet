@@ -1,0 +1,16 @@
+{
+  "id": "attn-waves",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 622.7
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 27b, 28 and PROOF.md, sensitivity only"
+    }
+  },
+  "refuted_if": "long MRI gain below 20 us/layer averaged over all layers, no matched token gain, or failed parity (same inputs and next-token loss)"
+}

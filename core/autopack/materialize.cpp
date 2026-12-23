@@ -242,11 +242,11 @@ template <class T> void plane(HostBuffer& out, const char* name, const std::vect
     if (n) std::memcpy(out.bytes.data() + off, data.data(), n);
     out.planes.push_back({name, off, n, stride});
 }
-void repack(HostBuffer& b, const uint8_t* src, const Slice& s, uint32_t rows) {
+void repack(HostBuffer& b, const uint8_t* src, uint64_t src_bytes, const Slice& s, uint32_t rows) {
     const auto type = static_cast<quant::DiskQuantType>(s.tensor->type);
     const auto cols = uint32_t(s.tensor->ne[0]);
     if (s.format == "source") {
-        b.bytes.assign(src, src + mul(rows, s.rowbytes));
+        b.bytes.assign(src, src + src_bytes);
         b.planes.push_back({"source", 0, b.bytes.size(), s.rowbytes});
     } else if (s.format == "VJ_Q8_DP4A") {
         auto p = quant::repack_to_vj_q8(type, src, rows, cols);
@@ -272,7 +272,9 @@ void repack(HostBuffer& b, const uint8_t* src, const Slice& s, uint32_t rows) {
         plane(b, "qs", p.qs, uint64_t(cols) / 32 * s.bits * 4);
         plane(b, "dm", p.dm, uint64_t(cols) / s.group * 4);
     } else if (s.format == "VJ_IQ_PACKED") {
-        auto p = quant::repack_to_vj_iq(type, src, rows, cols);
+        quant::PackedVjIq p;
+        if (src_bytes > SIZE_MAX || !quant::repack_to_vj_iq_checked(type, src, size_t(src_bytes), rows, cols, p))
+            refuse("IQ repack failed for " + b.tensor);
         b.bytes.reserve(p.total_bytes());
         plane(b, "scale", p.scale_plane, p.scale_plane.size() / rows);
         plane(b, "sign", p.sign_plane, p.sign_plane.size() / rows);
@@ -317,7 +319,7 @@ MaterializeReport materialize(const std::string& model, const cache::Pack& pack,
                 uint64_t bytes;
                 ~Release() { f.release(p, bytes); }
             } release{f, src, mul(rows, s.rowbytes)};
-            repack(b, src, s, uint32_t(rows));
+            repack(b, src, release.bytes, s, uint32_t(rows));
             b.sha256 = bundle::to_hex(bundle::sha256(b.bytes.data(), b.bytes.size()));
             auto& total = s.rank < 0 ? result.host : result.ranks[size_t(s.rank)];
             total.bytes = add(total.bytes, b.bytes.size());

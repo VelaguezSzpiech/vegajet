@@ -1,0 +1,7 @@
+{
+ "claim":"M1 FP32 HC attention input projections Q_A, KV and compressor from one resident normalized row, per token in sealed copy scenario, independent of FFN switch",
+ "baseline_us":45040.38,"forecast_us":44693.25,
+ "inputs":[{"name":"overhead_us","label":"MEASURED","value":935.3,"source":"sealed ds41_iq1m_tp3 UPDATE 22"},{"name":"empty_dispatch_us","label":"MEASURED","value":1.27,"source":"qwen4-race COMMON UPDATE 32"},{"name":"rank0_GBs","label":"MEASURED","value":14.12,"source":"COMMON UPDATE 11"},{"name":"uploads","value":87,"label":"DERIVED","source":"40 Q_A and KV pairs plus 4 compressor values and 3 gates (real GGUF)"}],
+ "iron_rule":[["ram-prove","--model","ds41_iq1m_tp3","--proposal","input.json"]],
+ "refuted_if":"any bitwise disagreement in 87 equal-input GEMVs or saving under 347 us per step on repeated paired M1"
+}

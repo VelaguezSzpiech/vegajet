@@ -738,4 +738,249 @@ bool select_draft_vocab(const std::vector<double>& scores, uint32_t vocab, uint3
     return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// MTP draft-head shortlist helpers.
+// ---------------------------------------------------------------------------------------------------------
+uint32_t mtp_shortlist_request_from_env(uint32_t default_rows, std::string* note) {
+    if (note) note->clear();
+    const char* v = std::getenv("VEGAJET_MTP_SHORTLIST");  // == kMtpShortlistEnv (literal for docs drift)
+    if (!v) return 0;
+    std::string t;
+    for (const char* p = v; *p; ++p)
+        if (!std::isspace(static_cast<unsigned char>(*p)))
+            t.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+    if (t.empty() || t == "0" || t == "off" || t == "none") return 0;
+    if (t == "1" || t == "on" || t == "true" || t == "yes") return default_rows;
+    uint64_t rows = 0;
+    std::string err;
+    if (!parse_rows_spec(t, &rows, &err)) {
+        if (note) *note = std::string(kMtpShortlistEnv) + "='" + v + "': " + err + "; shortlist off";
+        return 0;
+    }
+    if (rows == 0) return 0;
+    if (rows > UINT32_MAX) {
+        if (note) *note = std::string(kMtpShortlistEnv) + "='" + v + "': row count overflows";
+        return 0;
+    }
+    return static_cast<uint32_t>(rows);
+}
+
+bool select_draft_vocab_range(const std::vector<double>& scores, uint32_t vocab, uint32_t begin, uint32_t end,
+                              uint32_t rows, const std::vector<int32_t>& must, std::vector<int32_t>* out,
+                              std::string* err) {
+    if (!out) return fail(err, "null output");
+    out->clear();
+    if (begin > end || end > vocab) return fail(err, "token range is outside the vocabulary");
+    if (scores.size() < vocab) return fail(err, "scores must have one entry per token");
+    if (rows == 0) return true;
+    if (rows > end - begin) return fail(err, "shortlist rows exceed the rank's token range");
+    const size_t span = static_cast<size_t>(end - begin);
+    std::vector<uint8_t> picked(span, 0);
+    std::vector<int32_t> chosen;
+    chosen.reserve(rows);
+    for (int32_t t : must) {
+        if (t < static_cast<int32_t>(begin) || t >= static_cast<int32_t>(end)) continue;
+        const uint32_t k = static_cast<uint32_t>(t) - begin;
+        if (picked[k]) continue;
+        picked[k] = 1;
+        chosen.push_back(t);
+    }
+    if (chosen.size() > rows) return fail(err, "must-include tokens exceed the rank's quota");
+    const uint32_t need = rows - static_cast<uint32_t>(chosen.size());
+    if (need) {
+        std::vector<int32_t> cand;
+        cand.reserve(span - chosen.size());
+        for (uint32_t k = 0; k < span; ++k)
+            if (!picked[k]) cand.push_back(static_cast<int32_t>(begin + k));
+        const auto score_of = [&](int32_t id) {
+            const double s = scores[static_cast<size_t>(id)];
+            return std::isfinite(s) ? s : -1e300;
+        };
+        const auto better = [&](int32_t a, int32_t b) {
+            const double sa = score_of(a), sb = score_of(b);
+            return sa != sb ? sa > sb : a < b;
+        };
+        if (need < cand.size()) {
+            std::partial_sort(cand.begin(), cand.begin() + static_cast<std::ptrdiff_t>(need), cand.end(), better);
+            cand.resize(need);
+        }
+        chosen.insert(chosen.end(), cand.begin(), cand.end());
+    }
+    std::sort(chosen.begin(), chosen.end());
+    *out = std::move(chosen);
+    return true;
+}
+
+bool build_mtp_shortlist(const std::vector<double>& scores, uint32_t vocab,
+                         const std::vector<std::pair<uint32_t, uint32_t>>& rank_ranges,
+                         uint32_t requested_rows, const std::vector<int32_t>& must,
+                         MtpShortlistPlan* out, std::string* err) {
+    if (!out) return fail(err, "null output");
+    *out = MtpShortlistPlan{};
+    if (requested_rows == 0) return true;
+    if (vocab == 0 || scores.size() < vocab) return fail(err, "scores must have one entry per token");
+    const size_t R = rank_ranges.size();
+    if (R == 0) return fail(err, "no rank ranges");
+    std::vector<uint32_t> span(R, 0);
+    uint64_t total_span = 0;
+    for (size_t r = 0; r < R; ++r) {
+        const auto& rg = rank_ranges[r];
+        if (rg.first > rg.second || rg.second > vocab) return fail(err, "rank range is outside the vocabulary");
+        span[r] = rg.second - rg.first;
+        total_span += span[r];
+    }
+    if (total_span == 0) return fail(err, "rank ranges are empty");
+    uint32_t req = round_up_rows(requested_rows, kRowGranule);
+    const uint32_t cap = static_cast<uint32_t>(std::min<uint64_t>(total_span, vocab) / kRowGranule * kRowGranule);
+    if (req > cap) req = cap;
+    if (req == 0) return fail(err, "no draft rows");
+
+    // Resolve must-include tokens to their owning rank first: the per-rank quotas below have to leave room for
+    // them. Duplicate ids count once, and a must token outside every rank range is an error (exact ownership).
+    std::vector<uint8_t> must_seen(vocab, 0);
+    std::vector<uint32_t> must_cnt(R, 0);
+    uint32_t n_must = 0;
+    for (int32_t t : must) {
+        if (t < 0 || static_cast<uint32_t>(t) >= vocab || must_seen[static_cast<size_t>(t)]) continue;
+        must_seen[static_cast<size_t>(t)] = 1;
+        size_t hit = R;
+        for (size_t r = 0; r < R; ++r)
+            if (static_cast<uint32_t>(t) >= rank_ranges[r].first &&
+                static_cast<uint32_t>(t) < rank_ranges[r].second) { hit = r; break; }
+        if (hit == R) return fail(err, "must-include token " + std::to_string(t) + " lies outside every rank range");
+        if (must_cnt[hit] >= span[hit]) return fail(err, "must-include tokens exceed a rank's token range");
+        ++must_cnt[hit];
+        ++n_must;
+    }
+    if (n_must > req) return fail(err, "must-include tokens exceed the shortlist");
+
+    // Balanced per-rank allocation: every TP rank shares the compact LM head in parallel (an imbalanced global
+    // top-N with the low-ID fallback previously put every row on rank 0 and left later ranks with 0 rows). Split
+    // `req` proportionally to each rank's row span, at a 64-row granularity (largest-remainder rounding; e.g.
+    // 32768 rows over 52416/52416/52352 -> 10944/10944/10880), then select each rank's top `quota[r]` tokens
+    // by score inside its own range. Fall back to row granularity only when the 64-row units do not fit.
+    constexpr uint32_t kRankUnit = 64u;
+    std::vector<uint32_t> quota(R, 0);
+    bool unit_ok = (req % kRankUnit) == 0u;
+    std::vector<uint32_t> max_units(R, 0);
+    uint64_t sum_max_units = 0;
+    if (unit_ok) {
+        for (size_t r = 0; r < R; ++r) {
+            max_units[r] = span[r] / kRankUnit;
+            sum_max_units += max_units[r];
+        }
+        if (sum_max_units * kRankUnit < req) unit_ok = false;
+    }
+    if (unit_ok) {
+        const uint32_t total_units = req / kRankUnit;
+        std::vector<long double> ideal_units(R, 0.0L);
+        uint32_t used = 0;
+        for (size_t r = 0; r < R; ++r) {
+            ideal_units[r] = static_cast<long double>(total_units) * static_cast<long double>(span[r]) /
+                             static_cast<long double>(total_span);
+            uint32_t u = static_cast<uint32_t>(std::floor(ideal_units[r]));
+            if (u > max_units[r]) u = max_units[r];
+            quota[r] = u * kRankUnit;
+            used += u;
+        }
+        while (used < total_units) {
+            size_t best = R;
+            long double best_rem = -1.0L;
+            uint64_t best_span = 0;
+            for (size_t r = 0; r < R; ++r) {
+                const uint32_t u = quota[r] / kRankUnit;
+                if (u >= max_units[r]) continue;
+                const long double rem = ideal_units[r] - static_cast<long double>(u);
+                if (best == R || rem > best_rem || (rem == best_rem && span[r] > best_span)) {
+                    best = r;
+                    best_rem = rem;
+                    best_span = span[r];
+                }
+            }
+            if (best == R) return fail(err, "cannot distribute shortlist rows across ranks");
+            quota[best] += kRankUnit;
+            ++used;
+        }
+    } else {
+        std::vector<long double> ideal(R, 0.0L);
+        uint32_t used = 0;
+        for (size_t r = 0; r < R; ++r) {
+            ideal[r] = static_cast<long double>(req) * static_cast<long double>(span[r]) /
+                       static_cast<long double>(total_span);
+            uint32_t q = static_cast<uint32_t>(std::floor(ideal[r]));
+            if (q > span[r]) q = span[r];
+            quota[r] = q;
+            used += q;
+        }
+        while (used < req) {
+            size_t best = R;
+            long double best_rem = -1.0L;
+            uint64_t best_span = 0;
+            for (size_t r = 0; r < R; ++r) {
+                if (quota[r] >= span[r]) continue;
+                const long double rem = ideal[r] - static_cast<long double>(quota[r]);
+                if (best == R || rem > best_rem || (rem == best_rem && span[r] > best_span)) {
+                    best = r;
+                    best_rem = rem;
+                    best_span = span[r];
+                }
+            }
+            if (best == R) return fail(err, "cannot distribute shortlist rows across ranks");
+            ++quota[best];
+            ++used;
+        }
+    }
+
+    // Guarantee each rank its must-include tokens by moving rows from the rank with the largest spare.
+    uint64_t need_remove = 0;
+    for (size_t r = 0; r < R; ++r) {
+        if (quota[r] < must_cnt[r]) {
+            need_remove += must_cnt[r] - quota[r];
+            quota[r] = must_cnt[r];
+        }
+    }
+    while (need_remove) {
+        size_t donor = R;
+        uint32_t best_spare = 0;
+        for (size_t r = 0; r < R; ++r) {
+            if (quota[r] <= must_cnt[r]) continue;
+            const uint32_t spare = quota[r] - must_cnt[r];
+            if (spare > best_spare) { best_spare = spare; donor = r; }
+        }
+        if (donor == R) return fail(err, "must-include tokens exceed the shortlist");
+        const uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(need_remove, best_spare));
+        quota[donor] -= take;
+        need_remove -= take;
+    }
+
+    MtpShortlistPlan p;
+    p.rank_rows.assign(R, 0);
+    p.rank_base.assign(R, 0);
+    p.rank_tokens.resize(R);
+    p.token_to_row.assign(vocab, -1);
+    for (size_t r = 0; r < R; ++r) {
+        std::string qerr;
+        if (!select_draft_vocab_range(scores, vocab, rank_ranges[r].first, rank_ranges[r].second, quota[r], must,
+                                      &p.rank_tokens[r], &qerr))
+            return fail(err, "rank " + std::to_string(r) + ": " + qerr);
+        if (p.rank_tokens[r].size() != quota[r]) return fail(err, "internal: rank fill mismatch");
+    }
+    uint32_t base = 0;
+    for (size_t r = 0; r < R; ++r) {
+        p.rank_rows[r] = static_cast<uint32_t>(p.rank_tokens[r].size());
+        p.rank_base[r] = base;
+        for (uint32_t j = 0; j < p.rank_rows[r]; ++j) {
+            const int32_t tok = p.rank_tokens[r][j];
+            if (p.token_to_row[static_cast<size_t>(tok)] >= 0) return fail(err, "rank ranges overlap on a selected token");
+            p.token_to_row[static_cast<size_t>(tok)] = static_cast<int32_t>(base + j);
+            p.row_to_token.push_back(tok);
+        }
+        base += p.rank_rows[r];
+    }
+    p.rows = base;
+    p.active = p.rows > 0;
+    *out = std::move(p);
+    return true;
+}
+
 } // namespace vegajet::fr_spec

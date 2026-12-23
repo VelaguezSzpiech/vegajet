@@ -8,6 +8,26 @@
 #include "core/ggml_iq_tables.hpp"
 #include "ops/kernels/vj_moe_dot8.hiph"
 
+// SwiGLU of the four tile bodies below. Default build: the plain silu(gate) * up it always was (same code object byte for
+// byte). -DVJ_SWIGLU_CLAMP=1 -DVJ_SWIGLU_LIMIT=10.0f builds the DeepSeek-V4.1 variant (model.py: gate <= limit,
+// -limit <= up <= limit, then silu(gate) * up; vj_router_math.h vj_swiglu_apply) as its own object, so no model that
+// has no limit sees a different kernel and no kernel ABI changes.
+#ifndef VJ_SWIGLU_CLAMP
+#define VJ_SWIGLU_CLAMP 0
+#endif
+#if VJ_SWIGLU_CLAMP
+#ifndef VJ_SWIGLU_LIMIT
+#define VJ_SWIGLU_LIMIT 10.0f
+#endif
+// = vj_router_math.h vj_swiglu_apply(gate, up, limit): gate <= limit (upper bound only), -limit <= up <= limit (one
+// v_med3_f32), then silu(gate) * up. Written as bare min / med3 so the tile bodies' 48-VGPR budget stays spill-free.
+#define vj_dot8_swiglu(g, u)                                                                         \
+    (((__builtin_fminf((g), VJ_SWIGLU_LIMIT)) / (1.0f + __expf(-__builtin_fminf((g), VJ_SWIGLU_LIMIT)))) * \
+     __builtin_amdgcn_fmed3f((u), -VJ_SWIGLU_LIMIT, VJ_SWIGLU_LIMIT))
+#else
+#define vj_dot8_swiglu(g, u) (((g) / (1.0f + __expf(-(g)))) * (u))
+#endif
+
 // ============================================================================
 // Down (A/B against ornith_moe_down_iq3xxs_split_kernel, 9c): grid = (D / 16, M), block = 256.
 //   w_qs / w_stride: weight plane [256 * D rows], w_sc / s_stride: scale region [256 * D rows].
@@ -239,7 +259,7 @@ void vj_moe_gu_dot8_kernel(
         const uint32_t row = rblk * 32u + half * 16u + sub_id;
         const float2 gu = vegajet::dot8_dev::vj_dot8_gu_row_iq2s<6, 2>(w_gu, w_stride, w_sc, s_stride, sm_xq, sm_xd,
                                                                       exp_id * local_ff, row, lane16);
-        if (lane16 == 0u) sm_y[half * 16u + sub_id] = (gu.x / (1.0f + __expf(-gu.x))) * gu.y;
+        if (lane16 == 0u) sm_y[half * 16u + sub_id] = vj_dot8_swiglu(gu.x, gu.y);
     }
     __syncthreads();
 
@@ -298,7 +318,7 @@ void vj_moe_gu_q3_kernel(
         const uint32_t row = rblk * 32u + half * 16u + sub_id;
         const float2 gu = vegajet::dot8_dev::vj_q3_gu_row_iq2s<6, 1, true>(w_gu, w_stride, w_sc, s_stride, sm_xq, sm_xd,
                                                                            exp_id * local_ff, row, lane16);
-        if (lane16 == 0u) sm_y[half * 16u + sub_id] = (gu.x / (1.0f + __expf(-gu.x))) * gu.y;
+        if (lane16 == 0u) sm_y[half * 16u + sub_id] = vj_dot8_swiglu(gu.x, gu.y);
     }
     __syncthreads();
 
@@ -358,7 +378,7 @@ void vj_moe_gu_dot8_cached_kernel(
         const uint32_t row = rblk * 32u + half * 16u + sub_id;
         const float2 gu = vegajet::dot8_dev::vj_dot8_gu_row_iq2s<6, 2, true>(w_gu, w_stride, w_sc, s_stride, sm_xq, sm_xd,
                                                                             exp_id * local_ff, row, lane16);
-        if (lane16 == 0u) sm_y[half * 16u + sub_id] = (gu.x / (1.0f + __expf(-gu.x))) * gu.y;
+        if (lane16 == 0u) sm_y[half * 16u + sub_id] = vj_dot8_swiglu(gu.x, gu.y);
     }
     __syncthreads();
 
@@ -496,7 +516,7 @@ void vj_moe_gu_dot8_lru_kernel(
             const float2 gu = vegajet::dot8_dev::vj_dot8_gu_row_iq2s<6, 1, true>(
                 cache_w, w_stride, cache_sc, s_stride, sm_xq, sm_xd,
                 static_cast<uint32_t>(cslot) * local_ff, row, lane16);
-            if (lane16 == 0u) sm_y[half * 16u + sub_id] = (gu.x / (1.0f + __expf(-gu.x))) * gu.y;
+            if (lane16 == 0u) sm_y[half * 16u + sub_id] = vj_dot8_swiglu(gu.x, gu.y);
         }
     } else {
         #pragma nounroll

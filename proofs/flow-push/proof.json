@@ -1,0 +1,11 @@
+{
+ "claim":"Replicate TP producer returns by push to two local HC mailboxes, replacing remote gather; isolated raw vs plain, not incremental to mirror/gather",
+ "baseline_us":27463.77,"forecast_us":27223.77,
+ "inputs":[
+ {"name":"overhead_us","label":"MEASURED","value":549.2,"source":"COMMON UPDATE 28f"},
+ {"name":"remote_input_us","label":"MEASURED","value":284.956,"source":"t47/a48gather/mri.tsv mirror_input including restart sites"},
+ {"name":"saving_us","label":"DERIVED","value":6,"source":"t47/a48 and a48gather MRI sensitivity PROOF.md"}
+ ],
+ "iron_rule":[["ram-prove","--model","ds41_iq1m_tp3","--proposal","p.json"]],
+ "refuted_if":"gain below 240 us/token vs plain, shadow mismatch, or rank2 mirror_input above 14 us on consumes"
+}

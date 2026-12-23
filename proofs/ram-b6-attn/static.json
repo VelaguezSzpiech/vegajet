@@ -1,0 +1,1 @@
+{"kernel_symbol":"vj_dfly2_attn","verdict":"PROVED","code_constraints":{"max_vgpr":48,"max_lds_bytes":12288,"max_spills":0,"max_text_bytes":16384,"max_flat_load":0,"max_s_bfe_i64":0,"max_v_mul_lo_u32":0,"min_waves_per_simd":5},"abi":{"kernarg_bytes":112,"hidden_block_count_x_offset":null},"block_size":256}

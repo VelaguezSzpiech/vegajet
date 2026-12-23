@@ -1,0 +1,16 @@
+{
+  "id": "iq1-cache-pairs",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 546.7
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28d and 28g; experts/work/diag4.log and GU-LIMIT.md; hs46 and b6e2a3a GU; see PROOF.md"
+    }
+  },
+  "refuted_if": "Refuted below 100 us/step vs hs42, worse than hs46, spill, 28f quality failure, or narrower x."
+}

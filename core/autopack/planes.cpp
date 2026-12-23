@@ -426,11 +426,22 @@ StoredGroup produce_one(GgufFile& f, const Group& g) {
         // decode, no requantization. Only a single contiguous run is meaningful.
         if (g.segs.size() != 1u || g.segs.front().list()) refuse("IQ group must be one contiguous run: " + g.tensor);
         const auto* t = need(f, g.tensor);
+        const auto& sg = g.segs.front();
+        if (g.cb || cols != t->ne[0] || g.source_type != t->type || !g.col_list.empty() ||
+            sg.tensor != g.tensor || sg.source_type != t->type || sg.first != g.first || sg.rows != rows ||
+            sg.cb || sg.cn != cols || sg.pos || !sg.col_list.empty())
+            refuse("IQ group does not describe complete source rows: " + g.tensor);
+        const uint64_t rb = row_bytes_source(*t), extent = t->n_bytes();
+        if (!rb || !extent || g.first > extent / rb || rows > extent / rb - g.first)
+            refuse("IQ row range outside tensor: " + g.tensor);
+        const uint64_t off = mul(g.first, rb), n = mul(rows, rb);
+        if (n != g.bytes || n > SIZE_MAX) refuse("IQ source extent mismatch: " + g.tensor);
         const auto* base = f.tensor_data(*t);
         if (!base) refuse(f.error());
-        const uint64_t rb = row_bytes_source(*t), off = mul(g.first, rb), n = mul(rows, rb);
         struct Release { GgufFile& f; const uint8_t* p; uint64_t n; ~Release() { f.release(p, n); } } release{f, base + off, n};
-        const auto iq = quant::repack_to_vj_iq(static_cast<QT>(t->type), base + off, rows, cols);
+        quant::PackedVjIq iq;
+        if (!quant::repack_to_vj_iq_checked(static_cast<QT>(t->type), base + off, n, rows, cols, iq))
+            refuse("IQ repack failed: " + g.tensor);
         StoredGroup out = store_iq(iq.scale_plane, iq.sign_plane, iq.index_plane, rows);
         if (out.bytes.size() != g.bytes) refuse("packed size mismatch for " + g.tensor);
         return out;

@@ -1,0 +1,71 @@
+{
+  "claim": "Keeping token_embd.weight in CPU RAM (455.07 MB -> 0 B/card), splitting 4.874 GB of Q5_K dense weights across TP3 (3/2/3 attn_q_b/o_a/o_b, 3/3/3 shexp, 1/3 output, 1/3 engram_kv; leaving an audited minimal 830.51 MB/card replicated with zero added exchanges), and executing Q5_K/Q8_0/BF16 dense projections with custom <=40-VGPR 6-wave DP4A kernels recovers +10.27 GiB aggregate VRAM (+1,475 resident experts) vs replicated dense baseline, cutting raw M=1 token latency from 27500 us to 21874 us (-5626 us).",
+  "baseline_us": 27500.0,
+  "forecast_us": 21874.0,
+  "inputs": [
+    {
+      "name": "dense_total_full_bytes",
+      "value": 6159729088,
+      "label": "DERIVED",
+      "source": "Exact sum of all non-expert tensors in meta/iq1m_allocation.txt and ds41_iq1m_tp3.json (5.7367 GiB)"
+    },
+    {
+      "name": "token_embd_cpu_ram_bytes",
+      "value": 455065600,
+      "label": "DERIVED",
+      "source": "token_embd.weight [5120, 129280] Q5_K kept in CPU RAM (0 B on GPUs; 3,520 B lookup -> 20 KiB H2D/tok)"
+    },
+    {
+      "name": "dense_split_non_replicated_bytes",
+      "value": 4874158080,
+      "label": "DERIVED",
+      "source": "attn_q_b/o_a/o_b (GroupSplit323) + shexp gate/up/down (3/3/3) + output (RowSplit) + engram_kv (ColSplit)"
+    },
+    {
+      "name": "dense_replicated_bytes_per_card",
+      "value": 830505408,
+      "label": "DERIVED",
+      "source": "Audited minimal replicated set (attn_q_a 278.5 MB, ffn_gate_inp 157.3 MB, attn_kv 111.4 MB, hc_fn 157.3 MB, indexer 87.0 MB, compressor 36.7 MB, norms/biases 2.3 MB)"
+    },
+    {
+      "name": "vram_recovered_aggregate_gib",
+      "value": 10.27,
+      "label": "DERIVED",
+      "source": "3 * 5.7367 GiB (replicated dense) - (2.4119 + 2.0360 + 2.4119 GiB) = 10.35 GiB aggregate VRAM saved (~1,485 extra resident experts -> -9.6% miss rate)"
+    },
+    {
+      "name": "h2d_joint_3links_gbs",
+      "value": 35.29,
+      "label": "MEASURED",
+      "source": "COMMON.md measured 3-link SDMA aggregate bandwidth (14.06 + 7.16 + 14.07 GB/s)"
+    }
+  ],
+  "iron_rule": [
+    [
+      "offload",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--mode",
+      "pcie_stream",
+      "--offload-frac",
+      "0.267",
+      "--overlap"
+    ],
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "raw_m1",
+      "--delta-ms",
+      "-5.62",
+      "--target-tok-s",
+      "50"
+    ]
+  ],
+  "refuted_if": "Any Q5_K/Q8_0/BF16 dense .hsaco fails vj_strict_gate.py (>40 VGPRs, any spill, >24576 B code, flat loads, or s_bfe_i64) or iron_rule_compiler_gate.py, OR weight decode differs from ggml by >0 bits, OR any dense split adds an unmodeled BAR0 exchange exceeding its VRAM savings."
+}

@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "vj_dspark_lookup.hpp"
+#include "vj_bar0_direct_push.hiph"
+
+extern "C" __global__ __launch_bounds__(256, 6) void vj_dspark_lookup_batch(DraftBatch batch) {
+    vegajet::vm::dspark_lookup(batch.get<vegajet::vm::VjVmOpDesc>(blockIdx.y), blockIdx.x * 256 + threadIdx.x,
+                               gridDim.x * 256);
+}
+extern "C" __global__ __launch_bounds__(256, 6) void vj_dspark_confidence_batch(DraftBatch batch) {
+    const auto a = batch.get<vegajet::vm::VjVmOpDesc>(blockIdx.y);
+    __shared__ float sums[256];
+    unsigned i = threadIdx.x;
+    float v = 0;
+    for (unsigned j = i; j < a.cols; j += 256) {
+        float x = j < a.aux0 ? ptr<const float>(a.ptr1)[j] : ptr<const float>(a.ptr2)[j - a.aux0];
+        v = fmaf(x, ptr<const float>(a.ptr0)[j], v);
+    }
+    sums[i] = v;
+    __syncthreads();
+    for (unsigned s = 128; s; s >>= 1) {
+        if (i < s) sums[i] += sums[i + s];
+        __syncthreads();
+    }
+    if (!i) ptr<float>(a.ptr3)[0] = sums[0];
+}
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_hc_pre_batch(DraftBatch batch) {
+    struct Row {
+        const float *x, *pre;
+        float* y;
+        unsigned n, dim;
+    };
+    const auto a = batch.get<Row>(blockIdx.y);
+    unsigned d = blockIdx.x * 256 + threadIdx.x;
+    if (d >= a.dim) return;
+    auto p = a.pre, x = a.x + d;
+    a.y[d] = p[0] * x[0] + p[1] * x[a.dim] + p[2] * x[2 * a.dim] + p[3] * x[3 * a.dim];
+}
+
+// The scalar HC AR record remains the prefix so host epoch patches, queue
+// preflight, and peer flag metadata all refer to the same word. Only read
+// operand pointers from the immutable table, never an epoch from that table.
+struct DraftArRow {
+    uint64_t partial, rx, peer_rx[3], flag, peer_flag[3], counters, post, comb, res, dst, out, status;
+    unsigned n, dim, tile_rows, splits, me, nranks, wire, flags, epoch;
+};
+struct DraftAr {
+    DraftArRow ar;
+    DraftBatch batch;
+};
+static_assert(sizeof(DraftAr) == 184 && __builtin_offsetof(DraftArRow, epoch) == 160);
+
+extern "C" __global__ __launch_bounds__(256, 5) void vj_ds41_hc_post_ar_fused_batch(DraftAr args) {
+    namespace bar = vegajet::bar0;
+    namespace ar = vegajet::vmar;
+    const auto& a = args.ar;
+    unsigned tid = threadIdx.x, tile = blockIdx.x, dim = a.dim;
+    unsigned begin = tile * a.tile_rows, end = min(dim, begin + a.tile_rows);
+    __shared__ ar::ArTileDesc desc;
+    __shared__ unsigned ready;
+    if (!tid) {
+        desc.n = 3;
+        desc.me = a.me;
+        desc.epoch = a.epoch;
+        desc.rows = dim;
+        desc.tile_rows = a.tile_rows;
+        desc.reserved[0] = ar::kArFlagFp16Wire;
+        desc.reserved[1] = 5 * dim; // constant pitch even on the last, shorter layer
+#pragma unroll
+        for (unsigned c = 0; c < 3; ++c) {
+            desc.peer_rx[c] = a.peer_rx[c];
+            desc.peer_flag[c] = a.peer_flag[c];
+        }
+        ready = a.epoch && a.nranks == 3 && a.me < 3 && gridDim.x <= 40 && args.batch.n <= 5;
+        if (!ready) atomicOr(ptr<unsigned>(a.status), 1u);
+    }
+    __syncthreads();
+    if (!ready) return;
+    for (unsigned q = 0; q < args.batch.n; ++q) {
+        auto x = ptr<const float>(args.batch.get<DraftArRow>(q).partial);
+        for (unsigned d = begin + 2 * tid; d < end; d += 512)
+            bar::push_pair_3(desc, q * dim + d, x[d], x[d + 1]);
+    }
+    bar::drain_own_stores();
+    __syncthreads();
+    if (!tid) {
+        bar::leader_publish(desc, tile);
+        const auto start = ar::ar_clock();
+        for (unsigned c = 0; c < 3 && ready; ++c) {
+            auto f = ptr<unsigned>(a.flag) + c * ar::kPeerFlagU32Stride + tile * 16;
+            while (!bar::epoch_reached(__hip_atomic_load(f, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT), a.epoch)) {
+                if (ar::ar_clock() - start >= bar::kTimeoutTicks || (bar::load_nt4(a.status) & 2u)) {
+                    ready = 0;
+                    atomicOr(ptr<unsigned>(a.status), 2u);
+                    break;
+                }
+                ar::ar_pause();
+            }
+        }
+        __threadfence_system();
+    }
+    __syncthreads();
+    if (!ready) return;
+    const unsigned stride = 5 * dim / 2;
+    for (unsigned q = 0; q < args.batch.n; ++q) {
+        const auto row = args.batch.get<DraftArRow>(q);
+        for (unsigned d = begin + tid; d < end; d += 256) {
+            float f = 0;
+#pragma unroll
+            for (unsigned c = 0; c < 3; ++c) {
+                const unsigned word = ((a.epoch & 1) * 3 + c) * stride + (q * dim + d) / 2;
+                const unsigned pair = __builtin_nontemporal_load(ptr<const unsigned>(a.rx) + word);
+                f += vjf::h2f(uint16_t(pair >> (16 * (d & 1))));
+            }
+            auto r = ptr<float>(row.res) + d;
+            float x[4];
+#pragma unroll
+            for (unsigned j = 0; j < 4; ++j)
+                x[j] = r[j * dim];
+#pragma unroll 1
+            for (unsigned k = 0; k < 4; ++k) {
+                float z = 0;
+#pragma unroll
+                for (unsigned j = 0; j < 4; ++j)
+                    z += ptr<const float>(row.comb)[4 * j + k] * x[j];
+                r[k * dim] = ptr<const float>(row.post)[k] * f + z;
+            }
+        }
+    }
+}

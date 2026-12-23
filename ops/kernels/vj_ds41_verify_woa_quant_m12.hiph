@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// M=12 WoA + wo_b activation quant fusion (VJ_DS41_DENSE_TRUNK_FUSED=1).
+//
+// One 512-thread WG owns 32 output rows (one complete quant block of 32 columns per
+// token) of one group. Each of the 8 Wave64s runs kSlots=2 v3 virtual slots (rows
+// {vbx*8+vw, +4}), so the 16 slots cover rows bx*32 .. bx*32+31 exactly once.
+//
+// Bit-exact arithmetic: every row/lane keeps v3's K-block ownership (blocks lane and
+// lane+64, first then second), the same dot_q4_bias_lo/hi integer dots, the identical
+// `fmaf(float(d - sum), sc * xs, acc)` chain per token, the same xor32 -> sum32 tree,
+// and the same FP32 output store. The two blocks of a token are processed back-to-back
+// per token (tokens are independent), while both rows' weights and both block weights
+// are loaded once per (row, lane) before the 3 token panels; every weight byte is read
+// once per call instead of once per 4-token panel. Four-token panels are staged whole
+// (4 x 128 Q8Blocks = 24,576 B) so a panel costs one cooperative copy and one barrier.
+//
+// Quant epilogue (identical to vj_verify_dense_v5_quant / vjmega::quant_tail): each
+// WG owns 32 columns of every token, reads its own 32-row FP32 tile from LDS with the
+// exact max_abs4 / 8-lane swizzle-max / pack_codes / Sub4 pairing and stores q/scale
+// at the host-relocated addresses. No cross-WG dependency, atomic or spin.
+
+#pragma once
+
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ops/kernels/vj_ds41_verify_dense_trunk_fused.hpp"
+
+#if defined(VJ_DT_CPU_EMU)
+#define VJDT_DT_DEV inline
+#else
+#define VJDT_DT_DEV __device__ __forceinline__
+#endif
+
+#if defined(VJ_DT_CPU_EMU)
+#define VJDT_BAR() ((void)0)
+#define VJDT_MEM() ((void)0)
+#else
+#define VJDT_BAR() do { __builtin_amdgcn_sched_barrier(0); } while (0)
+#define VJDT_MEM() ((void)0)
+#endif
+
+namespace vjdt {
+
+VJDT_DT_DEV int32_t dt_rne(float v) {
+#if defined(VJ_DT_CPU_EMU)
+    return static_cast<int32_t>(nearbyintf(v));
+#else
+    return __float2int_rn(v);
+#endif
+}
+
+VJDT_DT_DEV float dt_max_abs4(uint4 v) {
+    return fmaxf(fmaxf(fabsf(__uint_as_float(v.x)), fabsf(__uint_as_float(v.y))),
+                 fmaxf(fabsf(__uint_as_float(v.z)), fabsf(__uint_as_float(v.w))));
+}
+
+template <int Mask>
+VJDT_DT_DEV float dt_swz_f(float x) {
+    return __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(x), Mask));
+}
+template <int Mask>
+VJDT_DT_DEV uint32_t dt_swz_i(uint32_t x) {
+    return static_cast<uint32_t>(__builtin_amdgcn_ds_swizzle(static_cast<int32_t>(x), Mask));
+}
+
+// Same 32-lane butterfly order as sum32: xor 16, 8, 4, 2, 1.
+VJDT_DT_DEV float dt_sum32(float v) {
+    v += dt_swz_f<0x401F>(v);
+    v += dt_swz_f<0x201F>(v);
+    v += dt_swz_f<0x101F>(v);
+    v += dt_swz_f<0x081F>(v);
+    return v + dt_swz_f<0x041F>(v);
+}
+
+template <bool Four>
+VJDT_DT_DEV uint32_t dt_pack_codes(uint4 v, float mx) {
+    constexpr int qmax = Four ? 7 : 127, qmin = Four ? -8 : -127;
+    constexpr uint32_t bits = Four ? 4u : 8u;
+    const float inv = mx > 0.0f ? float(qmax) / mx : 0.0f;
+    constexpr uint32_t mask = (1u << bits) - 1u;
+    const auto code = [&](uint32_t b) -> uint32_t {
+        int c = dt_rne(__uint_as_float(b) * inv);
+        c = c > qmax ? qmax : (c < qmin ? qmin : c);
+        return static_cast<uint32_t>(c) & mask;
+    };
+    return code(v.x) | (code(v.y) << bits) | (code(v.z) << (2u * bits)) | (code(v.w) << (3u * bits));
+}
+
+template <bool Four>
+VJDT_DT_DEV void dt_quant_tail(const QuantArgs& q, const float* out, uint32_t b, uint32_t lane) {
+    using namespace vjverify::dev;
+    const uint32_t m = lane >> 3u, sub = lane & 7u;
+    const bool live = m < kWoATokens;
+    const uint4 v = reinterpret_cast<const uint4*>(out)[(live ? m : 0u) * 8u + sub];
+    float mx = dt_max_abs4(v);
+    mx = fmaxf(mx, dt_swz_f<0x101F>(mx));
+    mx = fmaxf(mx, dt_swz_f<0x081F>(mx));
+    mx = fmaxf(mx, dt_swz_f<0x041F>(mx));
+    const uint32_t code = Four ? dt_pack_codes<true>(v, mx) : dt_pack_codes<false>(v, mx);
+    const uint32_t block = m * (q.cols / 32u) + b;
+    if constexpr (Four) {
+        const uint32_t next = dt_swz_i<0x041F>(code);
+        if (live && !(sub & 1u)) gptr<uint32_t>(q.q)[block * 4u + sub / 2u] = code | (next << 16);
+    } else if (live) {
+        gptr<uint32_t>(q.q)[block * 8u + sub] = code;
+    }
+    if (live && !sub)
+        gptr<float>(q.scale)[block * (Four ? 2u : 1u)] = Four ? mx * (1.0f / 7.0f) : mx / 127.0f;
+}
+
+struct alignas(16) WoAShared {
+    alignas(16) uint8_t x[kWoAPanel * kWoABlocks * sizeof(vjverify::v3::Q8Block)];
+    alignas(16) float out[kWoATokens * kWoARows];
+};
+
+VJDT_DT_DEV void woa_quant_m12_body(const WoAQuantArgs& a) {
+    using namespace vjverify::dev;
+    using namespace vjverify::v3;
+    __shared__ WoAShared sh;
+    static_assert(sizeof(WoAShared) == 26112 && sizeof(WoAShared::x) == 24576);
+    const auto& g = a.woa.base;
+    const auto& q = a.q;
+    const uint32_t groups = gridDim.y;
+    if (!woa_supported(a, groups) || gridDim.x != woa_grid_x(a.woa) || blockDim.x != kWoAThreads) return;
+
+    const uint32_t bx = blockIdx.x, group = blockIdx.y, tid = threadIdx.x;
+    const uint32_t wave = tid >> 6u, lane = tid & 63u;
+    const uint32_t rows = g.rows;
+    const uint32_t nb = g.dg / 32u;  // 128, checked by woa_supported
+    const auto w = make_srd(g.weights);
+    const auto scales = make_srd(g.weights + uint64_t(groups) * rows * (g.dg / 2u));
+    const auto x = make_srd(a.woa.scratch + uint64_t(group) * uint64_t(kWoATokens) * nb * sizeof(Q8Block));
+    using U4 = uint4;
+
+    {
+        const uint32_t rel = wave >> 2u;      // 0..3 v3 block within the 32-row WG
+        const uint32_t vwave = wave & 3u;
+        const uint32_t row = (bx * 4u + rel) * 8u + vwave;
+        const uint32_t r0 = row, r1 = row + 4u;          // both < rows (rows % 32 == 0)
+        const uint32_t grow0 = group * rows + r0, grow1 = group * rows + r1;
+        const uint32_t wb00 = grow0 * nb + lane, wb01 = wb00 + 64u;
+        const uint32_t wb10 = grow1 * nb + lane, wb11 = wb10 + 64u;
+        // Both rows' weights and both lane blocks, loaded once for all 12 tokens.
+        const U4 W00 = ld_b128<3u>(w, wb00 * 16u), W01 = ld_b128<3u>(w, wb01 * 16u);
+        const U4 W10 = ld_b128<3u>(w, wb10 * 16u), W11 = ld_b128<3u>(w, wb11 * 16u);
+        const uint32_t S00 = ld_b16<3u>(scales, wb00 * 2u), S01 = ld_b16<3u>(scales, wb01 * 2u);
+        const uint32_t S10 = ld_b16<3u>(scales, wb10 * 2u), S11 = ld_b16<3u>(scales, wb11 * 2u);
+        const float sc00 = h2f(S00), sc01 = h2f(S01), sc10 = h2f(S10), sc11 = h2f(S11);
+
+#pragma unroll 1
+        for (uint32_t t0 = 0; t0 < kWoATokens; t0 += kWoAPanel) {
+            // Cooperative copy of 4 tokens x 128 blocks (1536 x 16 B) into LDS.
+#pragma unroll 1
+            for (uint32_t u = tid; u < kWoAPanel * kWoABlocks * 3u; u += kWoAThreads) {
+                const uint32_t tok = u / (kWoABlocks * 3u);
+                const uint32_t rem = u - tok * (kWoABlocks * 3u);
+                const uint32_t blk = rem / 3u;
+                const uint32_t subu = rem - blk * 3u;
+                const uint32_t src = ((t0 + tok) * nb + blk) * uint32_t(sizeof(Q8Block)) + subu * 16u;
+                const U4 v = ld_b128<0u>(x, src);
+                *reinterpret_cast<U4*>(&sh.x[u * 16u]) = v;
+            }
+            __syncthreads();
+
+#pragma unroll 1
+            for (uint32_t tt = 0; tt < kWoAPanel; ++tt) {
+                const uint8_t* basep = &sh.x[(tt * nb) * uint32_t(sizeof(Q8Block))];
+                float z0 = 0.0f, z1 = 0.0f;
+#pragma unroll
+                for (uint32_t rr = 0; rr < 2u; ++rr) {
+                    const U4 Wa = rr ? W10 : W00;
+                    const U4 Wb = rr ? W11 : W01;
+                    const float sa = rr ? sc10 : sc00;
+                    const float sb = rr ? sc11 : sc01;
+                    // First block b = lane.
+                    const uint8_t* p0 = basep + lane * uint32_t(sizeof(Q8Block));
+                    const U4 lo0 = *reinterpret_cast<const U4*>(p0);
+                    const U4 wa = vjdt_keep_u4(Wa);
+                    int d0 = dot_q4_bias_lo(wa, lo0);
+                    VJDT_MEM();
+                    const U4 hi0 = *reinterpret_cast<const U4*>(p0 + 16u);
+                    const uint2 md0 = *reinterpret_cast<const uint2*>(p0 + 32u);
+                    d0 = dot_q4_bias_hi(wa, hi0, d0);
+                    const float xs0 = __uint_as_float(md0.x);
+                    float a = fmaf(float(d0 - static_cast<int32_t>(md0.y)), sa * xs0, 0.0f);
+                    VJDT_BAR();
+                    VJDT_MEM();
+                    // Second block b = lane + 64.
+                    const uint8_t* p1 = basep + (lane + 64u) * uint32_t(sizeof(Q8Block));
+                    const U4 lo1 = *reinterpret_cast<const U4*>(p1);
+                    const U4 wb = vjdt_keep_u4(Wb);
+                    int d1 = dot_q4_bias_lo(wb, lo1);
+                    VJDT_MEM();
+                    const U4 hi1 = *reinterpret_cast<const U4*>(p1 + 16u);
+                    const uint2 md1 = *reinterpret_cast<const uint2*>(p1 + 32u);
+                    d1 = dot_q4_bias_hi(wb, hi1, d1);
+                    const float xs1 = __uint_as_float(md1.x);
+                    a = fmaf(float(d1 - static_cast<int32_t>(md1.y)), sb * xs1, a);
+                    VJDT_BAR();
+                    VJDT_MEM();
+                    a += __shfl_xor(a, 32, 64);
+                    a = dt_sum32(a);
+                    if (rr) z1 = a; else z0 = a;
+                }
+                if (lane == 0u) {
+                    const uint32_t t = t0 + tt;
+                    const uint64_t o0 = uint64_t(t) * g.out_stride + grow0;
+                    const uint64_t o1 = uint64_t(t) * g.out_stride + grow1;
+                    gptr<float>(g.out)[o0] = z0;
+                    gptr<float>(g.out)[o1] = z1;
+                    sh.out[t * kWoARows + (r0 % kWoARows)] = z0;
+                    sh.out[t * kWoARows + (r1 % kWoARows)] = z1;
+                }
+            }
+            __syncthreads();
+        }
+    }
+    // One quant block (32 rows) x 12 tokens per WG; 128 lanes cover 16 token octets.
+    const uint32_t tid2 = threadIdx.x;
+    if (tid2 < 128u) {
+        const uint32_t b = (group * rows + bx * kWoARows) / 32u;
+        if (four(q)) dt_quant_tail<true>(q, sh.out, b, tid2);
+        else dt_quant_tail<false>(q, sh.out, b, tid2);
+    }
+}
+
+#undef VJDT_DT_DEV
+}  // namespace vjdt

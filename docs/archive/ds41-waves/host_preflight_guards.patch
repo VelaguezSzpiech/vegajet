@@ -1,0 +1,622 @@
+diff --git a/cmake/lanes/s0h_preflight_guards.cmake b/cmake/lanes/s0h_preflight_guards.cmake
+new file mode 100644
+index 0000000..e4f6220
+--- /dev/null
++++ b/cmake/lanes/s0h_preflight_guards.cmake
+@@ -0,0 +1,27 @@
++# SPDX-License-Identifier: AGPL-3.0-only
++# Lane s0h: mechanical host preflight guards (core/vj_preflight_guards.hpp) and the strict
++# gate upgrade (tools/vj_strict_gate.py). Registered from a lane file so the same hunk applies
++# to both verified-src-v25-final and w33/src without touching their diverged CMakeLists.txt.
++
++if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_preflight_guards.cpp")
++    vj_test(test_preflight_guards)
++endif()
++
++if(Python3_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_preflight_guards.py")
++    add_test(NAME test_preflight_guards_py
++             COMMAND ${Python3_EXECUTABLE} -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_preflight_guards.py"
++             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
++    set_tests_properties(test_preflight_guards_py PROPERTIES TIMEOUT 120)
++endif()
++
++# Every GPU build writes the SHA-256 manifest next to the code objects; the runtime loader
++# verifies every launch against it (core/vj_preflight_guards.hpp), not only --warm-arms.
++if(NOT VEGAJET_CPU_ONLY AND Python3_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/hsaco_manifest.py"
++   AND TARGET vegajet_hsacos)
++    add_custom_target(vegajet_hsaco_manifest ALL
++        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/hsaco_manifest.py"
++                --root "${VEGAJET_HSACO_DIR}"
++        DEPENDS vegajet_hsacos
++        BYPRODUCTS "${VEGAJET_HSACO_DIR}/SHA256SUMS"
++        COMMENT "Writing SHA-256 manifest for gfx906 code objects")
++endif()
+diff --git a/core/kfd_aql.hpp b/core/kfd_aql.hpp
+index e50964e..b9ac439 100644
+--- a/core/kfd_aql.hpp
++++ b/core/kfd_aql.hpp
+@@ -17,2 +17,3 @@ inline void aql_publish_header(uint16_t* header, uint16_t value) {
+ inline bool aql_publish_packets(KfdAqlQueue& q) {
++    q.staged_packets = 0;  // this publish drains every staged packet: the window restarts empty
+     if (!q.write_ptr || !q.doorbell) return false;
+diff --git a/core/kfd_device.hpp b/core/kfd_device.hpp
+index 2701e4d..6404c62 100644
+--- a/core/kfd_device.hpp
++++ b/core/kfd_device.hpp
+@@ -21,2 +21,4 @@
+ 
++#include "core/vj_preflight_guards.hpp"
++
+ namespace vegajet::kfd {
+@@ -276,2 +278,5 @@ struct KfdAqlQueue {
+     uint64_t forced_flushes = 0;    // ring-full publishes done by aql_wait_space (see below)
++    // Packets staged since the last publish (core/vj_preflight_guards.hpp staged guard): a single
++    // un-flushed window may never reach ring_packets, or the next packet would overwrite an unfetched slot.
++    uint64_t staged_packets = 0;
+ };
+diff --git a/core/kfd_runtime.cpp b/core/kfd_runtime.cpp
+index 6fd6939..1bbefb2 100644
+--- a/core/kfd_runtime.cpp
++++ b/core/kfd_runtime.cpp
+@@ -4,2 +4,3 @@
+ #include "core/kfd_aql.hpp"
++#include "core/vj_preflight_guards.hpp"
+ #include "core/kfd_queue_memory.hpp"
+@@ -2030,2 +2031,13 @@ bool Device::load_hsaco_staged(size_t gpu_idx, const std::string& hsaco_path,
+ 
++    // SHA-256 HSACO manifest preflight on EVERY launch (not only --warm-arms): refuses corrupt or
++    // stale code objects and prints the accepted (resolved_path, sha256) pair on startup.
++    {
++        const auto man = preflight_guards::verify_hsaco_manifest_bytes(hsaco_path, elf.data(), elf.size());
++        if (!man.ok) {
++            if (err) *err = "FATAL: hsaco manifest preflight: " + man.why;
++            return false;
++        }
++        std::fprintf(stderr, "[vegajet::kfd] hsaco manifest ok: %s\n", man.pair().c_str());
++    }
++
+     if (fsize < sizeof(Elf64_Ehdr) || std::memcmp(elf.data(), ELFMAG, SELFMAG) != 0) {
+@@ -2335,3 +2347,12 @@ bool Device::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
+                 kernarg_bytes, barrier ? 1 : 0);
++    // Host preflight guards (core/vj_preflight_guards.hpp): fail closed before touching the ring.
++    if (const auto g = preflight_guards::check_workitem_grid(grid_x, grid_y, grid_z, block_x, block_y, block_z); !g.ok) {
++        std::fprintf(stderr, "[vegajet::kfd] rank %zu kernel %s: %s\n", gpu_idx, kernel.name.c_str(), g.why.c_str());
++        return false;
++    }
+     auto& q = queues_[gpu_idx];
++    if (const auto g = preflight_guards::check_staged_packet_room(q.staged_packets, q.ring_packets); !g.ok) {
++        std::fprintf(stderr, "[vegajet::kfd] rank %zu kernel %s: %s\n", gpu_idx, kernel.name.c_str(), g.why.c_str());
++        return false;
++    }
+     const size_t hidden_off = align_up(kernarg_bytes, 8ULL);
+@@ -2376,2 +2397,3 @@ bool Device::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
+     const uint64_t idx  = q.next_write_idx++;
++    ++q.staged_packets;
+     const uint32_t slot = static_cast<uint32_t>(idx % q.ring_packets);
+@@ -2491,2 +2513,6 @@ bool Device::upload_to_vram(size_t gpu_idx, uint64_t dst_vram_va, const void* sr
+     if (teardown_pending_) return teardown_refusal(nullptr);
++    if (const auto g = preflight_guards::check_kfd_va(dst_vram_va, bytes, "upload_to_vram"); !g.ok) {
++        std::fprintf(stderr, "[vegajet::kfd] %s\n", g.why.c_str());
++        return false;
++    }
+     const auto* k = get_kernel(gpu_idx, "kfd_memcpy_u32");
+@@ -2516,2 +2542,6 @@ bool Device::download_from_vram(size_t gpu_idx, void* dst, uint64_t src_vram_va,
+     if (teardown_pending_) return teardown_refusal(nullptr);
++    if (const auto g = preflight_guards::check_kfd_va(src_vram_va, bytes, "download_from_vram"); !g.ok) {
++        std::fprintf(stderr, "[vegajet::kfd] %s\n", g.why.c_str());
++        return false;
++    }
+     const auto* k = get_kernel(gpu_idx, "kfd_memcpy_u32");
+@@ -2676,2 +2706,6 @@ bool Device::sdma_upload(size_t gpu_idx, uint64_t dst_va, const void* src, uint6
+     if (teardown_pending_) return teardown_refusal(err);
++    if (const auto g = preflight_guards::check_kfd_va(dst_va, bytes, "sdma_upload"); !g.ok) {
++        if (err) *err = g.why;
++        return false;
++    }
+     if (gpu_idx >= sdma_.size() || !sdma_[gpu_idx].queue_active) {
+@@ -2693,2 +2727,6 @@ bool Device::sdma_download(size_t gpu_idx, void* dst, uint64_t src_va, uint64_t
+     if (teardown_pending_) return teardown_refusal(err);
++    if (const auto g = preflight_guards::check_kfd_va(src_va, bytes, "sdma_download"); !g.ok) {
++        if (err) *err = g.why;
++        return false;
++    }
+     if (gpu_idx >= sdma_.size() || !sdma_[gpu_idx].queue_active) {
+diff --git a/core/vj_preflight_guards.hpp b/core/vj_preflight_guards.hpp
+new file mode 100644
+index 0000000..139055d
+--- /dev/null
++++ b/core/vj_preflight_guards.hpp
+@@ -0,0 +1,230 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Mechanical host preflight guards for the KFD runtime and VM engine.
++//
++// Every guard in this file is pure host logic: no KFD ioctl, no device node, no GPU toolchain.
++// The same functions are called by the runtime before it submits work and by the offline unit
++// tests with deliberate negative-control inputs (red-then-green):
++//
++//   1. AQL packet count    : dispatches * M < ring_packets (2,048). Overflow-safe, fail closed.
++//   2. Work-item grid      : BatchDispatch.grid_x is work-items, so grid_x % wg_x == 0; checked for
++//                            all three dimensions (a workgroup count passed as grid_x is caught).
++//   3. KFD transfer VA     : VA != 0 (and VA + bytes does not wrap) before every upload / download.
++//   4. HSACO SHA-256       : every code object is verified against the directory's SHA256SUMS
++//                            manifest on every launch (not only --warm-arms). Missing, unlisted,
++//                            resized or digest-mismatched objects are refused. The accepted
++//                            (resolved_path, sha256) pair is printed on startup.
++//
++// The header reuses core/hsaco_bundle.hpp for the FIPS 180-4 SHA-256 and the fail-closed manifest
++// parser, so there is exactly one manifest grammar in the tree.
++#pragma once
++
++#include "core/hsaco_bundle.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace vegajet::preflight_guards {
++
++// Must match KfdAqlQueue::ring_packets (core/kfd_device.cpp prepare_aql_queue).
++constexpr uint64_t kAqlRingPackets = 2048u;
++// One ring slot is reserved for the closing BARRIER_AND packet of a submission.
++constexpr uint64_t kAqlMaxDispatchPackets = kAqlRingPackets - 1u;
++
++struct GuardResult {
++    bool ok = true;
++    std::string why;
++
++    static GuardResult pass() { return {}; }
++    static GuardResult fail(std::string reason) { return {false, std::move(reason)}; }
++};
++
++// 1. AQL packet-count preflight: `dispatches * tokens_m` must be strictly below the ring capacity.
++//    Zero tokens is a caller bug and fails closed. The multiplication never wraps: the bound is
++//    computed by division, and a hypothetical overflow is reported with the literal operands.
++inline GuardResult check_aql_packet_count(uint64_t dispatches, uint64_t tokens_m,
++                                          uint64_t ring_packets = kAqlRingPackets) {
++    if (ring_packets == 0) return GuardResult::fail("AQL packet preflight: ring_packets is 0");
++    if (tokens_m == 0) return GuardResult::fail("AQL packet preflight: tokens M must be > 0");
++    if (dispatches == 0) return GuardResult::pass();
++    const uint64_t max_dispatches = (ring_packets - 1u) / tokens_m;
++    if (dispatches > max_dispatches) {
++        std::string product;
++        if (dispatches > UINT64_MAX / tokens_m)
++            product = "overflow";
++        else
++            product = std::to_string(dispatches * tokens_m);
++        return GuardResult::fail("AQL packet preflight: dispatches=" + std::to_string(dispatches) + " x M=" +
++                                 std::to_string(tokens_m) + " = " + product + " >= ring_packets " +
++                                 std::to_string(ring_packets) + " (must be < " + std::to_string(ring_packets) +
++                                 "; fail closed before submitting to the KFD ring)");
++    }
++    return GuardResult::pass();
++}
++
++// The running "staged since last publish" window bound used by Device::enqueue_kernel. A submission
++// may stage at most ring_packets - 1 dispatch packets so its closing barrier always fits.
++inline GuardResult check_staged_packet_room(uint64_t staged, uint64_t ring_packets = kAqlRingPackets) {
++    if (ring_packets == 0) return GuardResult::fail("AQL ring staged guard: ring_packets is 0");
++    if (staged >= ring_packets - 1u)
++        return GuardResult::fail("AQL ring staged guard: " + std::to_string(staged) +
++                                 " packets already staged, ring_packets=" + std::to_string(ring_packets) +
++                                 " (must stay < ring_packets with one slot reserved for the closing barrier)");
++    return GuardResult::pass();
++}
++
++// 2. Grid is HSA work-items; workgroup size divides it exactly in every dimension.
++inline GuardResult check_workitem_grid(uint32_t grid_x, uint32_t grid_y, uint32_t grid_z, uint32_t wg_x,
++                                       uint32_t wg_y, uint32_t wg_z) {
++    if (wg_x == 0 || wg_y == 0 || wg_z == 0)
++        return GuardResult::fail("grid preflight: workgroup size is zero (" + std::to_string(wg_x) + "x" +
++                                 std::to_string(wg_y) + "x" + std::to_string(wg_z) + ")");
++    if (grid_x == 0 || grid_y == 0 || grid_z == 0)
++        return GuardResult::fail("grid preflight: grid is zero (" + std::to_string(grid_x) + "x" +
++                                 std::to_string(grid_y) + "x" + std::to_string(grid_z) + ")");
++    if (grid_x % wg_x != 0)
++        return GuardResult::fail("grid preflight: grid_x=" + std::to_string(grid_x) + " is not a multiple of wg_x=" +
++                                 std::to_string(wg_x) + " (grid must be work-items, not workgroups)");
++    if (grid_y % wg_y != 0)
++        return GuardResult::fail("grid preflight: grid_y=" + std::to_string(grid_y) + " is not a multiple of wg_y=" +
++                                 std::to_string(wg_y));
++    if (grid_z % wg_z != 0)
++        return GuardResult::fail("grid preflight: grid_z=" + std::to_string(grid_z) + " is not a multiple of wg_z=" +
++                                 std::to_string(wg_z));
++    return GuardResult::pass();
++}
++
++inline GuardResult check_batch_grid_x(uint32_t grid_x, uint32_t wg_x) {
++    return check_workitem_grid(grid_x, 1u, 1u, wg_x, 1u, 1u);
++}
++
++// 3. VA guard before every KFD upload / download. Rejects zero VAs and wrapping ranges.
++inline GuardResult check_kfd_va(uint64_t va, uint64_t bytes, const char* operation) {
++    const std::string op = operation ? operation : "kfd transfer";
++    if (va == 0) return GuardResult::fail(op + ": refusing transfer with VA == 0");
++    if (bytes != 0 && va > UINT64_MAX - bytes)
++        return GuardResult::fail(op + ": VA 0x" + std::to_string(va) + " + " + std::to_string(bytes) +
++                                 " wraps the 64-bit address space");
++    return GuardResult::pass();
++}
++
++// 4. SHA-256 HSACO manifest verification (fail closed).
++struct ManifestCheck {
++    bool ok = false;
++    std::string why;
++    std::string resolved_path;
++    std::string sha256_hex;
++    std::string manifest_path;
++    uint64_t bytes = 0;
++
++    // The startup print format required by the audit: "(resolved_path, sha256)".
++    std::string pair() const { return "(" + resolved_path + ", " + sha256_hex + ")"; }
++};
++
++inline std::filesystem::path resolve_hsaco_path(const std::string& hsaco_path) {
++    std::error_code ec;
++    std::filesystem::path p = std::filesystem::weakly_canonical(std::filesystem::path(hsaco_path), ec);
++    if (ec) p = std::filesystem::absolute(std::filesystem::path(hsaco_path), ec);
++    return p;
++}
++
++inline std::string hsaco_manifest_path(const std::string& hsaco_path, const std::string& override_path = {}) {
++    if (!override_path.empty()) return override_path;
++    if (const char* env = std::getenv("VEGAJET_HSACO_MANIFEST"); env && *env) return env;
++    const auto p = resolve_hsaco_path(hsaco_path);
++    return (p.parent_path() / "SHA256SUMS").string();
++}
++
++// Verify an already-read code-object byte range against the manifest. Used by load_hsaco_staged
++// (every launch, initial load and hot reload) so the bytes hashed are exactly the bytes validated.
++inline ManifestCheck verify_hsaco_manifest_bytes(const std::string& hsaco_path, const uint8_t* data, size_t size,
++                                                const std::string& manifest_override = {}) {
++    ManifestCheck out;
++    const auto resolved = resolve_hsaco_path(hsaco_path);
++    out.resolved_path = resolved.string();
++    out.manifest_path = hsaco_manifest_path(hsaco_path, manifest_override);
++    out.bytes = size;
++    if (!data) {
++        out.why = "no code-object bytes supplied for " + out.resolved_path;
++        return out;
++    }
++    if (size > bundle::kMaxBundleFileBytes) {
++        out.why = out.resolved_path + " is " + std::to_string(size) + " B, over the " +
++                  std::to_string(bundle::kMaxBundleFileBytes) + " B code-object cap";
++        return out;
++    }
++    bundle::Manifest manifest;
++    std::string perr;
++    if (!bundle::load_manifest(out.manifest_path, manifest, &perr)) {
++        out.why = "SHA-256 manifest `" + out.manifest_path + "`: " + perr;
++        return out;
++    }
++    const std::string name = resolved.filename().string();
++    const bundle::ManifestEntry* entry = nullptr;
++    for (const auto& e : manifest.entries)
++        if (e.path == name) { entry = &e; break; }
++    if (!entry) {
++        out.why = "`" + name + "` is not listed in manifest " + out.manifest_path;
++        return out;
++    }
++    const bundle::Digest digest = bundle::sha256(data, size);
++    out.sha256_hex = bundle::to_hex(digest);
++    if (size != entry->size) {
++        out.why = "`" + name + "` size " + std::to_string(size) + " B != manifest " + std::to_string(entry->size) +
++                  " B (stale or truncated code object)";
++        return out;
++    }
++    if (out.sha256_hex != entry->digest_hex) {
++        out.why = "`" + name + "` sha256 " + out.sha256_hex + " != manifest " + entry->digest_hex +
++                  " (corrupt or stale code object)";
++        return out;
++    }
++    out.ok = true;
++    return out;
++}
++
++// Convenience file wrapper for callers/tests that have a path instead of bytes.
++inline ManifestCheck verify_hsaco_manifest(const std::string& hsaco_path, const std::string& manifest_override = {}) {
++    std::error_code ec;
++    const auto p = resolve_hsaco_path(hsaco_path);
++    const uint64_t fsize = std::filesystem::file_size(p, ec);
++    if (ec) {
++        ManifestCheck out;
++        out.resolved_path = p.string();
++        out.manifest_path = hsaco_manifest_path(hsaco_path, manifest_override);
++        out.why = "cannot stat " + out.resolved_path + ": " + ec.message();
++        return out;
++    }
++    if (fsize > bundle::kMaxBundleFileBytes) {
++        ManifestCheck out;
++        out.resolved_path = p.string();
++        out.manifest_path = hsaco_manifest_path(hsaco_path, manifest_override);
++        out.why = out.resolved_path + " is " + std::to_string(fsize) + " B, over the code-object cap";
++        return out;
++    }
++    std::ifstream f(p, std::ios::binary);
++    if (!f.is_open()) {
++        ManifestCheck out;
++        out.resolved_path = p.string();
++        out.manifest_path = hsaco_manifest_path(hsaco_path, manifest_override);
++        out.why = "cannot open " + out.resolved_path;
++        return out;
++    }
++    std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
++    if (fsize != 0) f.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(fsize));
++    if (!f && fsize != 0) {
++        ManifestCheck out;
++        out.resolved_path = p.string();
++        out.manifest_path = hsaco_manifest_path(hsaco_path, manifest_override);
++        out.why = "cannot read " + out.resolved_path;
++        return out;
++    }
++    return verify_hsaco_manifest_bytes(hsaco_path, bytes.data(), bytes.size(), manifest_override);
++}
++
++}  // namespace vegajet::preflight_guards
+diff --git a/core/vm_engine.cpp b/core/vm_engine.cpp
+index 58fe51f..78268ea 100644
+--- a/core/vm_engine.cpp
++++ b/core/vm_engine.cpp
+@@ -5730,2 +5730,6 @@ bool VmEngine::restore_recurrent_slot(Replica& r, uint32_t slot, std::string* wh
+ bool VmEngine::commit_eq3_gdn(Replica& r, uint32_t M, uint32_t commit_a, std::string* why) {
++    if (M > 0u) {
++        if (const auto g = vegajet::preflight_guards::check_aql_packet_count(plan_.launches.size(), M); !g.ok)
++            return (why ? (*why = g.why, false) : false);
++    }
+     if (commit_a == 0u || M == 0u || M > kEq3TreeNodes) return true;
+@@ -5767,2 +5771,9 @@ bool VmEngine::step_batch(Replica& r, int32_t root_tok, const std::vector<int32_
+                           std::vector<int32_t>* accepted_out, int32_t* bonus_out, std::string* why) {
++    {
++        const uint32_t tokens_m = static_cast<uint32_t>(1u + draft.size());
++        if (tokens_m > 0u) {
++            if (const auto g = vegajet::preflight_guards::check_aql_packet_count(plan_.launches.size(), tokens_m); !g.ok)
++                return (why ? (*why = g.why, false) : false);
++        }
++    }
+     accepted_out->clear();
+@@ -5865,2 +5876,9 @@ bool VmEngine::step_tree(Replica& r, const spec::VerifyTree& tree, uint32_t tree
+                          std::vector<uint32_t>* path_rows_out, std::string* why) {
++    {
++        const uint32_t tokens_m = static_cast<uint32_t>(tree.nodes.size());
++        if (tokens_m > 0u) {
++            if (const auto g = vegajet::preflight_guards::check_aql_packet_count(plan_.launches.size(), tokens_m); !g.ok)
++                return (why ? (*why = g.why, false) : false);
++        }
++    }
+     accepted_out->clear();
+@@ -5936,2 +5954,6 @@ bool VmEngine::verify_batch(Replica& r, const int32_t* toks, uint32_t pos0, uint
+                             bool save_verify_snaps, std::string* why, uint32_t tree_kind) {
++    if (M > 0u) {
++        if (const auto g = vegajet::preflight_guards::check_aql_packet_count(plan_.launches.size(), M); !g.ok)
++            return (why ? (*why = g.why, false) : false);
++    }
+     const bool vprof = std::getenv("VJ_VERIFY_PROF") != nullptr;
+@@ -6213,2 +6235,6 @@ bool VmEngine::step_decode_batch(Replica& r, const uint32_t* slot_ids, const uin
+                                  uint32_t B, int32_t* preds_out, std::string* why) {
++    if (B > 0u) {
++        if (const auto g = vegajet::preflight_guards::check_aql_packet_count(plan_.launches.size(), B); !g.ok)
++            return (why ? (*why = g.why, false) : false);
++    }
+     if (B == 0u || B > 12u || r.st.empty() || !r.st[0].verify_eligible || r.st[0].verify_dispatches.empty())
+@@ -7139,2 +7165,6 @@ bool VmEngine::mtp_run(Replica& r, const int32_t* toks, uint64_t hid_va, uint32_
+                        std::string* why, int32_t* draft_out2) {
++    if (M > 0u) {
++        if (const auto g = vegajet::preflight_guards::check_aql_packet_count(plan_.launches.size(), M); !g.ok)
++            return (why ? (*why = g.why, false) : false);
++    }
+     if (M == 0) return true;
+@@ -8677,3 +8707,11 @@ public:
+         if (dispatches.empty()) return true;
++        if (const auto g = vegajet::preflight_guards::check_aql_packet_count(dispatches.size(), 1u); !g.ok) {
++            if (why) *why = g.why;
++            return false;
++        }
+         for (const auto& d : dispatches) {
++            if (const auto g = vegajet::preflight_guards::check_workitem_grid(d.grid_x, d.grid_y, d.grid_z, d.wg_x, d.wg_y, d.wg_z); !g.ok) {
++                if (why) *why = g.why;
++                return false;
++            }
+             const auto it = kern_.find({r, d.kernel_object});
+diff --git a/core/vm_engine.hpp b/core/vm_engine.hpp
+index 5be9fda..a746ee9 100644
+--- a/core/vm_engine.hpp
++++ b/core/vm_engine.hpp
+@@ -88,2 +88,20 @@ public:
+     }
++    // Mechanical AQL / work-item preflight for a batch of `tokens_m` tokens: dispatches * M must be
++    // < 2048 and every BatchDispatch.grid_x must be work-items divisible by wg_x. Fails closed before
++    // any backend enqueues a packet.
++    bool submit_batch_dispatches(uint32_t rank, const std::vector<BatchDispatch>& dispatches, uint32_t tokens_m,
++                                 std::string* why) {
++        if (const auto g = vegajet::preflight_guards::check_aql_packet_count(dispatches.size(), tokens_m); !g.ok) {
++            if (why) *why = g.why;
++            return false;
++        }
++        for (const auto& d : dispatches) {
++            const auto g = vegajet::preflight_guards::check_workitem_grid(d.grid_x, d.grid_y, d.grid_z, d.wg_x, d.wg_y, d.wg_z);
++            if (!g.ok) {
++                if (why) *why = g.why;
++                return false;
++            }
++        }
++        return submit_batch_dispatches(rank, dispatches, why);
++    }
+     // True only when submit_batch_dispatches() really executes the vj_vm_gemm batch kernels. Conservative default:
+diff --git a/tests/test_preflight_guards.cpp b/tests/test_preflight_guards.cpp
+new file mode 100644
+index 0000000..f510890
+--- /dev/null
++++ b/tests/test_preflight_guards.cpp
+@@ -0,0 +1,168 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Unit tests for core/vj_preflight_guards.hpp: every mechanical host gate is proven red-then-green.
++// Covers (1) AQL dispatches*M < 2048, (2) work-item grid_x % wg_x == 0, (3) VA != 0 for KFD
++// upload/download, (4) staged AQL packet room fail-closed, (5) SHA-256 HSACO manifest verification
++// (clean accepted + corrupt/stale/missing/unlisted refused). CPU only: no device or /dev/kfd.
++#include "core/vj_preflight_guards.hpp"
++#include "tests/test_common.hpp"
++
++#include <cstdio>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <vector>
++
++using namespace vegajet::preflight_guards;
++namespace fs = std::filesystem;
++
++namespace {
++
++struct TempDir {
++    fs::path path;
++    TempDir() {
++        std::string t = (fs::temp_directory_path() / "vj_preflight_guards_XXXXXX").string();
++        VJ_CHECK(mkdtemp(t.data()) != nullptr);
++        path = t;
++    }
++    ~TempDir() {
++        std::error_code ec;
++        fs::remove_all(path, ec);
++    }
++};
++
++void put(const fs::path& p, const std::string& text) {
++    fs::create_directories(p.parent_path());
++    std::ofstream(p, std::ios::binary) << text;
++}
++
++void test_aql_packet_count() {
++    // Green controls.
++    VJ_CHECK(check_aql_packet_count(0, 1).ok);
++    VJ_CHECK(check_aql_packet_count(1, 1).ok);
++    VJ_CHECK(check_aql_packet_count(81, 12).ok);       // 972 < 2048 (persistent verify program)
++    VJ_CHECK(check_aql_packet_count(kAqlMaxDispatchPackets, 1).ok);  // 2047 < 2048 boundary
++    // Red controls: exactly 2048 and over must fail closed, without wrapping.
++    const auto at_cap = check_aql_packet_count(2048, 1);
++    VJ_CHECK(!at_cap.ok && at_cap.why.find("2048") != std::string::npos);
++    const auto m64 = check_aql_packet_count(64, 64);   // the HY4 M=64 overflow shape
++    VJ_CHECK(!m64.ok && m64.why.find("4096") != std::string::npos);
++    VJ_CHECK(!check_aql_packet_count(32, 64).ok);      // 2048
++    VJ_CHECK(!check_aql_packet_count(1, 0).ok);        // zero M is a caller bug
++    const auto overflow = check_aql_packet_count(UINT64_MAX, 2);
++    VJ_CHECK(!overflow.ok && overflow.why.find("overflow") != std::string::npos);
++    // Custom ring capacity follows the same strict < rule.
++    VJ_CHECK(check_aql_packet_count(7, 1, 8).ok);
++    VJ_CHECK(!check_aql_packet_count(8, 1, 8).ok);
++    VJ_CHECK(!check_aql_packet_count(4, 2, 8).ok);     // 8 >= 8
++    VJ_CHECK(!check_aql_packet_count(1, 1, 0).ok);
++
++    // Staged window guard (enqueue path): one slot reserved for the closing barrier.
++    VJ_CHECK(check_staged_packet_room(0).ok);
++    VJ_CHECK(check_staged_packet_room(kAqlMaxDispatchPackets - 1u).ok);
++    const auto full = check_staged_packet_room(kAqlMaxDispatchPackets);
++    VJ_CHECK(!full.ok && full.why.find("ring_packets") != std::string::npos);
++    VJ_CHECK(!check_staged_packet_room(1, 0).ok);
++}
++
++void test_workitem_grid() {
++    // Green controls: grid_x is work-items and divisible by wg_x.
++    VJ_CHECK(check_batch_grid_x(2048, 256).ok);
++    VJ_CHECK(check_batch_grid_x(256, 256).ok);
++    VJ_CHECK(check_batch_grid_x(64, 64).ok);
++    VJ_CHECK(check_workitem_grid(128, 4, 1, 64, 2, 1).ok);
++    // Red controls: a workgroup count passed as grid_x, or a non-multiple / zero workgroup.
++    const auto wg_count = check_batch_grid_x(8, 256);
++    VJ_CHECK(!wg_count.ok && wg_count.why.find("work-items") != std::string::npos);
++    VJ_CHECK(!check_batch_grid_x(2047, 256).ok);
++    VJ_CHECK(!check_batch_grid_x(256, 0).ok);
++    VJ_CHECK(!check_batch_grid_x(0, 256).ok);
++    VJ_CHECK(!check_workitem_grid(128, 3, 1, 64, 2, 1).ok);
++    VJ_CHECK(!check_workitem_grid(128, 4, 1, 64, 2, 3).ok);
++}
++
++void test_kfd_va() {
++    // Green control.
++    VJ_CHECK(check_kfd_va(0x100000ULL, 4096, "upload").ok);
++    VJ_CHECK(check_kfd_va(UINT64_MAX - 1u, 1, "download").ok);
++    // Red controls: the W05 zero-VA page fault and a wrapping range.
++    const auto zero_up = check_kfd_va(0, 4096, "upload");
++    VJ_CHECK(!zero_up.ok && zero_up.why.find("VA == 0") != std::string::npos);
++    const auto zero_down = check_kfd_va(0, sizeof(uint64_t), "download");
++    VJ_CHECK(!zero_down.ok && zero_down.why.find("download") != std::string::npos);
++    VJ_CHECK(!check_kfd_va(UINT64_MAX, 2, "upload").ok);
++}
++
++void test_hsaco_manifest() {
++    TempDir tmp;
++    const fs::path obj = tmp.path / "vj_fixture.hsaco";
++    const std::string body = std::string("\x7f""ELF\x02\x01\x01", 7) + "fixture-code-object-bytes";
++    put(obj, body);
++    const vegajet::bundle::Digest digest = vegajet::bundle::sha256(reinterpret_cast<const uint8_t*>(body.data()), body.size());
++    const std::string hex = vegajet::bundle::to_hex(digest);
++    const fs::path manifest = tmp.path / "SHA256SUMS";
++    put(manifest, hex + " " + std::to_string(body.size()) + " vj_fixture.hsaco\n");
++
++    // Green: exact digest and size accepted; the startup pair prints (resolved_path, sha256).
++    const auto ok = verify_hsaco_manifest(obj.string());
++    VJ_CHECK(ok.ok);
++    VJ_CHECK(ok.sha256_hex == hex);
++    VJ_CHECK(ok.resolved_path.find("vj_fixture.hsaco") != std::string::npos);
++    VJ_CHECK(ok.pair() == "(" + ok.resolved_path + ", " + hex + ")");
++    const auto ok_bytes = verify_hsaco_manifest_bytes(obj.string(), reinterpret_cast<const uint8_t*>(body.data()), body.size());
++    VJ_CHECK(ok_bytes.ok && ok_bytes.sha256_hex == hex && ok_bytes.resolved_path == ok.resolved_path);
++
++    // Red: corrupted object (same name, different content) refused with digest mismatch.
++    const std::string corrupt = std::string("\x7f""ELF\x02\x01\x01", 7) + "fixture-code-object-BYTEZ";
++    const auto r_corrupt = verify_hsaco_manifest_bytes(obj.string(), reinterpret_cast<const uint8_t*>(corrupt.data()),
++                                                      corrupt.size());
++    VJ_CHECK(!r_corrupt.ok && r_corrupt.why.find("sha256") != std::string::npos);
++
++    // Red: stale manifest size (object replaced with a different length) refused.
++    std::string wrong_size = hex + " " + std::to_string(body.size() + 1) + " vj_fixture.hsaco\n";
++    put(manifest, wrong_size);
++    const auto r_size = verify_hsaco_manifest(obj.string());
++    VJ_CHECK(!r_size.ok && r_size.why.find("size") != std::string::npos);
++
++    // Red: digest mismatch in manifest refused.
++    std::string wrong_hex = hex;
++    wrong_hex[0] = (wrong_hex[0] == '0') ? '1' : '0';
++    put(manifest, wrong_hex + " " + std::to_string(body.size()) + " vj_fixture.hsaco\n");
++    const auto r_digest = verify_hsaco_manifest(obj.string());
++    VJ_CHECK(!r_digest.ok && r_digest.why.find("sha256") != std::string::npos);
++
++    // Red: object not listed in manifest refused.
++    put(manifest, hex + " " + std::to_string(body.size()) + " some_other.hsaco\n");
++    const auto r_unlisted = verify_hsaco_manifest(obj.string());
++    VJ_CHECK(!r_unlisted.ok && r_unlisted.why.find("not listed") != std::string::npos);
++
++    // Red: missing manifest refused (fail closed: not just --warm-arms).
++    fs::remove(manifest);
++    const auto r_missing = verify_hsaco_manifest(obj.string());
++    VJ_CHECK(!r_missing.ok && r_missing.why.find("manifest") != std::string::npos);
++
++    // Red: malformed manifest refused.
++    put(manifest, "not-a-sha badsize vj_fixture.hsaco\n");
++    const auto r_bad = verify_hsaco_manifest(obj.string());
++    VJ_CHECK(!r_bad.ok);
++
++    // Explicit manifest override is honoured.
++    const fs::path alt = tmp.path / "alt.sums";
++    put(alt, hex + " " + std::to_string(body.size()) + " vj_fixture.hsaco\n");
++    const auto r_alt = verify_hsaco_manifest(obj.string(), alt.string());
++    VJ_CHECK(r_alt.ok && r_alt.manifest_path == alt.string());
++
++    // Red: missing file.
++    const auto r_nofile = verify_hsaco_manifest((tmp.path / "absent.hsaco").string());
++    VJ_CHECK(!r_nofile.ok);
++}
++
++}  // namespace
++
++int main() {
++    test_aql_packet_count();
++    test_workitem_grid();
++    test_kfd_va();
++    test_hsaco_manifest();
++    std::printf("test_preflight_guards: OK\n");
++    return 0;
++}

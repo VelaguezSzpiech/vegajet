@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -86,7 +87,8 @@ private:
 };
 
 inline std::string write_temp(const std::vector<uint8_t>& bytes, const std::string& tag) {
-    std::string path = "/tmp/vegajet_test_" + tag + "_" + std::to_string(getpid()) + ".bin";
+    const auto name = "vegajet_test_" + tag + "_" + std::to_string(getpid()) + ".bin";
+    const std::string path = (std::filesystem::temp_directory_path() / name).string();
     FILE* f = std::fopen(path.c_str(), "wb");
     VJ_CHECK(f != nullptr);
     VJ_CHECK(std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size());

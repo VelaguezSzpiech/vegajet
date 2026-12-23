@@ -1,0 +1,5 @@
+# Register E2M1 decode for split attention
+
+MEASURED hs42 rank 0 55 us/layer (UPDATE 28d). DERIVED conditional sensitivity, not a measured gain. Rebase on MEASURED UPDATE 28h tworeads 43 us, not the hs42 55. At 512 selected rows, each head currently needs 4096 FP4 LDS lookups and 512 scale lookups (plus 128*9 window). At 24 heads eliminate 98304 lane reads by two 8-entry byte permutes per packed word and exact half-to-float expansion; retain all scales, softmax order and FP32 products. Three us requires 3/43/(4096/5760)=9.8% of time exposed to LDS payload latency net of extra VALU; at 256 selected it needs 11.8%. Sensitivity only, register occupancy or added arithmetic can refute. Same publication barrier for scale LUT and picks, transpose still follows the wave completion barrier. No synchronization removed. Compare against window on identical switches; no credit for its window fetches.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 549.2 - 3 = 546.2 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

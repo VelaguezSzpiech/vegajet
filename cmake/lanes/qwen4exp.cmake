@@ -15,8 +15,7 @@ set_tests_properties(test_qwen4exp_ref_ops PROPERTIES TIMEOUT 60)
 
 # Milestone 3 v1: gfx906 decode kernels + the KFD runner tool (live GPU tool, not a ctest: needs a gpuq window).
 if(NOT VEGAJET_CPU_ONLY)
-    vj_add_hsaco(vj_qwen4exp ops/kernels/vj_qwen4exp.hip)
-    vj_add_hsaco(vj_gemv_q8_fused ops/kernels/vj_gemv_q8_fused.hip)
+    # hsaco_vj_qwen4exp / hsaco_vj_gemv_q8_fused are registered in cmake/hsaco_manifest.cmake (lane qwen4exp).
     add_executable(vj_qwen4exp_gpu models/qwen4exp/qwen4exp_gpu_main.cpp)
     target_link_libraries(vj_qwen4exp_gpu PRIVATE vegajet_models vegajet_core Threads::Threads)
     target_compile_options(vj_qwen4exp_gpu PRIVATE ${VJ_WARN})

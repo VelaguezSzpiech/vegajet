@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "ops/kernels/m5n/vj_m5n_lanes_rows.hiph"
+#include "ops/kernels/m5n/vj_m5n_overlap_m_body.hiph"
+
+namespace {
+template <uint32_t MM>
+__device__ __forceinline__ void stage2_lanes() {
+    __shared__ fastm::Tile512<MM> lds;
+    const auto* k = VJ_KERNARG(Stage2LanesKA);
+    uint32_t g = blockIdx.x;
+    if (g < k->s.o_wgs) return fastm::seg512_wg<MM>(*(const FastSeg*)&k->s.o, g, k->s.rg, k->s.m, lds);
+    g -= k->s.o_wgs;
+    if (g < k->s.prep_wgs) {
+        m5n::IdxPrepArgs a = *(const m5n::IdxPrepArgs*)&k->s.prep;
+        const RowAt r = row_at(*(const LaneRows*)&k->rows, g);
+        a.pos = r.lane * k->rows.lane_rows + r.pos - g;
+        return idx_prep_wg(a, make_uint3(g, 0u, 0u));
+    }
+    g -= k->s.prep_wgs;
+    fastm::moe_up_m(*(const m5n::UpArgs*)&k->s.up, make_uint3(g % k->s.items, g / k->s.items, 0u));
+}
+}  // namespace

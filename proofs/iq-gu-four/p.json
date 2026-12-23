@@ -1,0 +1,16 @@
+{
+  "id": "iq-gu-four",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 636.90525
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t40/s40/mri.tsv hot_gu IQ1_S rank 0 sum /8; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 231.79 us/step saved, wave or register cliff, changed FP32 bits"
+}

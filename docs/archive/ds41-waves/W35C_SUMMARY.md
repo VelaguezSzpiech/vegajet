@@ -1,0 +1,30 @@
+# W35C — verify router V3 (offline)
+
+Enable with `VJ_DS41_VERIFY_ROUTER_V3=1`. Unset or `0` does not load the new objects. This is a TP=3 verify-only promotion for an adjacent 136×5120 logits/route pair with a 384-float logits pitch and six output slots. Both packets must bind to the same batched logits value on every rank. V3 takes precedence for eligible pairs; unsupported plans and serial FP32 keep the existing dispatch path. Capped Top‑K and nucleus policy are inherited from the scalar R3/K6 route, including minimum K, optional renormalization, tail zeroing, and per-token `k_eff`.
+
+## Baseline diagnosis
+
+- **W34_4 logits V2: 1.853 ms / 40 (46.3 µs each, supplied).** BF16 is already 136 coalesced Wave64 WGs with 128-bit weight and activation loads. The low per-CU wave count (~2.27 waves/CU averaged over 60 CUs) leaves little capacity to hide stalls. Each lane advances through ten K stripes, each with a serial eight-FMA chain per token, loading FP32 activations and testing M in both halves of each stripe. Weights are loaded once, but at M=6 the waves collectively request 16.7 MB of activations per layer from the cache hierarchy (only 120 KiB unique) in addition to the 1.39 MB of BF16 weights. The ratio of weight bytes to wall time is not measured HBM bandwidth. Offline V2 disassembly shows short load-to-use distances (2.2 instructions on average in the static audit) and only 0.83 vector x4 loads per VMEM wait. Fast FP32 uses four waves per expert row; *only* serial FP32 uses one active lane per row, though its loads are still vector-width. These are source/ISA bottlenecks, not measured cache miss rates or a decomposition of the 46 µs.
+- **W34_4 Top‑6 V2: 1.617 ms / 40 (40.4 µs each, supplied).** It launches M WGs, not one WG total. There is no quadratic selection loop or LDS buffer: three striped scoring bands per wave feed a six-key sorting network and six cross-lane merge/re-sort stages. The exact divide and sqrtsoftplus run for candidates and run again on reloaded winners; exchanges operate on both halves of each 64-bit key. Very few active waves (six on M=6) and a long dependent math/selection path are structural limits. Static ISA cannot establish whether the recorded wall time was dominated by dispatch, cache stalls, or the instructions themselves.
+- **W31_S3 OnePass: 115.39 vs 115.44 (supplied).** The original implementation (`da32dc8`) grouped four rows/WG: 34 WGs for 136 experts, at most 34 CUs active in the logits phase. The current implementation (`c9795b1`) is 136 WGs × 256 threads and splits BF16 K over four waves. Neither uses a polling spin loop: every WG fences and does one acquire/release RMW on a shared arrival word; only the last WG runs Top‑6 (one wave/token, a second round for M>4) and resets the word. The serialized counter, fences, cache handoff, and single-WG tail can offset a saved dispatch; the supplied aggregate does not establish which cost dominated or which revision ran. Current split-K is not a bit-exact substitute for V2: for one lane, products `2^24, 1, -2^24` at columns `0, 512, 2048` give V2 zero and the split version one. The legacy CPU replay still uses the original Wave64 order.
+
+## V3 geometry and arithmetic
+
+- **Logits:** 136 WGs. For BF16 M=3–6, cooperative x4 loads stage the 10 KiB packed weight row once, then 2–3 waves process separate pairs of tokens using register-resident activation slices. This increases the M=6 grid from 136 to 408 waves without changing the order of any K chain or the Wave64 reduction. M=2 streams the row directly. Fast FP32 keeps V2's four waves and left-associated fold; each x4 weight vector is reused across all M tokens. No cross-WG rendezvous.
+- **Top‑6:** M Wave64 WGs. Three candidate scores per lane are computed once. DPP/XOR reductions over the 32-bit ordered score and band ballots find the exact lowest-ID winner on ties, including across bands. Winners retain their unbiased scores in registers; selection has no global rereads, LDS arrays, or barriers. Input and output loads/stores are still required. Normalization sums in selection order before optional nucleus weight ordering.
+- Dispatches are ordered by the existing AQL barrier/fence path. Neither V3 object contains atomics or spin-waits.
+
+## Offline evidence
+
+TheRock 7.12 gfx906 CMake targets `hsaco_vj_ds41_verify_router_logits_v3` and `hsaco_vj_ds41_verify_router_top6_v3` passed the manifest, ISA scanner and `vj_strict_gate.py --max-vgpr 40 --no-atomics` with the V3 ABI header. Both ELF segments are one by-value argument at offset zero, with no hidden tail.
+
+| Stage | VGPR | LDS bytes | .text bytes | Host/ELF kernarg bytes |
+|---|---:|---:|---:|---:|
+| Logits | 31 | 10,336 | 3,560 | 40 / 40 |
+| Top‑6 | 22 | 0 | 5,800 | 72 / 72 |
+
+Both have zero private bytes, SGPR/VGPR spills, `lds_dword`, `MUL32`, flat ops and `s_bfe_i64`. `--audit` reports clean terminal drains and zero load-use hazards for both code objects. Top‑6 passes the diagnostic outright; logits retains the `low_x4_per_wait=1.92` scheduling advisory (V2: 0.83; static average load distance improved from 2.2 to 12.0). Two-stripe BF16 loop unrolling tripped the spill gate and was discarded.
+
+CPU CTest: `test_ds41_verify_router_v3`, `test_ds41_fast_verify`, `test_ds41_verify_ar_post_split` all passed. Replay was bit-exact for logits and route outputs at each M=2–6, including BF16, fast FP32, padding, cross-band ties, caps 1/4/6, and the scalar nucleus policy. A deliberately corrupted ID was rejected. The TP=3 schedule test covered the opt-in, cached/uncached schedules, both output-count bindings, capped nucleus arguments, and all-rank fallback when an object was missing. Strict-gate Python tests: 37 run, one skipped. Privacy audit passed.
+
+**Not measured:** GPU parity, dispatch gap, and the ≤10 µs/layer (≤0.40 ms/40 layers) target. No GPU execution was performed. For the live handoff, A/B V2 and V3 at the W34_4 positions/flags, check actual per-rank symbol counts and token parity first, and then compare both stages' wall times and end-to-end verify time. Do not promote the default on offline evidence alone.

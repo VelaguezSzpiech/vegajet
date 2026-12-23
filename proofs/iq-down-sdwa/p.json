@@ -1,0 +1,16 @@
+{
+  "id": "iq-down-sdwa",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 639.8905000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t40/s40/mri.tsv rank 0 IQ2 Down grouped by meta/iq1m_allocation.txt; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 112.38 us saved/step, spills, ggml mismatch or FP32 drift"
+}

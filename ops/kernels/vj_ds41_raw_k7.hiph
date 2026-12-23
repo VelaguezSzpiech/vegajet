@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Included in vjds41k7v3 after the activation views. The Q3 fourth dword
+// can overlap the next code or the row's own metadata (>= 20 blocks).
+using Reg4 = uint32_t __attribute__((ext_vector_type(4)));
+
+template<bool W4>
+DEV void consume(Pair& acc, LdsQ8 x, unsigned b, uint4 wa, uint4 wb, unsigned ma, unsigned mb) {
+    const uint4 lo = x.lo(b);
+    int da, db;
+    if constexpr (W4) {
+        da = dot_q4_bias_lo(wa, lo); db = dot_q4_bias_lo(wb, lo);
+    } else {
+        da = dot_q3_lo(wa.x, wa.z, lo); db = dot_q3_lo(wb.x, wb.z, lo);
+    }
+    asm volatile("" ::: "memory");
+    const uint4 hi = x.hi(b);
+    if constexpr (W4) {
+        da = dot_q4_bias_hi(wa, hi, da); db = dot_q4_bias_hi(wb, hi, db);
+    } else {
+        da = dot_q3_hi(wa.y, wa.z, hi, da); db = dot_q3_hi(wb.y, wb.z, hi, db);
+    }
+    const auto m = x.meta(b);
+    acc.a = accum_dot<W4>(acc.a, da, ma, __uint_as_float(m.x), int(m.y));
+    acc.b = accum_dot<W4>(acc.b, db, mb, __uint_as_float(m.x), int(m.y));
+}
+
+// Two K stripes of both streams per issue group. The compiler dependency
+// makes all four code loads and their scales available together, not a
+// hand-coded wait. The final (possibly short) stripe is never over-read.
+template<bool W4, unsigned Step>
+DEV Pair burst(__amdgpu_buffer_rsrc_t ra, __amdgpu_buffer_rsrc_t rb, unsigned oa, unsigned ob,
+               unsigned nblk, unsigned lane, LdsQ8 x) {
+    Pair acc{};
+    static_assert(Step == 32);
+    const auto meta = [](__amdgpu_buffer_rsrc_t r, unsigned o) {
+        return W4 ? ld_b16<3>(r, o) : ld_b32<3>(r, o);
+    };
+    constexpr unsigned delta = code_offset<W4>(Step);
+    #pragma nounroll
+    for (unsigned i = 0; i < 4; i += 2) {
+        const unsigned b = lane + i * Step, c = code_offset<W4>(b), m = meta_offset<W4>(nblk, b);
+        const uint4 a0 = ld_b128<3>(ra, oa+c), b0 = ld_b128<3>(rb, ob+c);
+        const uint4 a1 = ld_b128<3>(ra, oa+c+delta), b1 = ld_b128<3>(rb, ob+c+delta);
+        const unsigned ma = meta(ra, oa+m), mb = meta(rb, ob+m);
+        const unsigned na = meta(ra, oa+m+2*Step), nb = meta(rb, ob+m+2*Step);
+        asm volatile("" :: "v"(__builtin_bit_cast(Reg4, a0)), "v"(__builtin_bit_cast(Reg4, b0)),
+                           "v"(__builtin_bit_cast(Reg4, a1)), "v"(__builtin_bit_cast(Reg4, b1)),
+                           "v"(ma), "v"(mb), "v"(na), "v"(nb));
+        consume<W4>(acc, x, b, a0, b0, ma, mb);
+        consume<W4>(acc, x, b+Step, a1, b1, na, nb);
+    }
+    const unsigned b = lane + 128;
+    if (b < nblk) {
+        const unsigned c = code_offset<W4>(b), m = meta_offset<W4>(nblk, b);
+        const uint4 a0 = ld_b128<3>(ra, oa+c), b0 = ld_b128<3>(rb, ob+c);
+        const unsigned ma = meta(ra, oa+m), mb = meta(rb, ob+m);
+        asm volatile("" :: "v"(__builtin_bit_cast(Reg4, a0)), "v"(__builtin_bit_cast(Reg4, b0)), "v"(ma), "v"(mb));
+        consume<W4>(acc, x, b, a0, b0, ma, mb);
+    }
+    return acc;
+}
+
+DEV void stage_gu(uint64_t x, unsigned tid, bool shared, unsigned* pack) {
+    const auto src = make_srd(x);
+    #pragma nounroll
+    for (unsigned j = tid; j < 1280; j += kThreads) {
+        const auto v = __builtin_bit_cast(float4, ld_b128<0>(src, j * 16));
+        float m = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+        m = fmaxf(m, __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(m), 0x101F)));
+        m = fmaxf(m, __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(m), 0x081F)));
+        m = fmaxf(m, __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(m), 0x041F)));
+        const float inv = k7_q8_inv(m);
+        const float vals[] = {v.x, v.y, v.z, v.w};
+        int s = 0;
+        const unsigned b = j >> 3;
+        #pragma unroll
+        for (unsigned i = 0; i < 4; ++i) {
+            const int c = k7_q8_round(vals[i], inv);
+            const unsigned e = (j & 7) * 4 + i;
+            const unsigned p = shared ? k7_perm_nibble(e) : k7_perm_stripe(e);
+            reinterpret_cast<int8_t*>(pack)[b * 48 + p] = int8_t(c);
+            s += c;
+        }
+        s += __builtin_amdgcn_ds_swizzle(s, 0x101F);
+        s += __builtin_amdgcn_ds_swizzle(s, 0x081F);
+        s += __builtin_amdgcn_ds_swizzle(s, 0x041F);
+        if (!(j & 7)) {
+            pack[b * 12 + 8] = __float_as_uint(k7_q8_scale(m));
+            pack[b * 12 + 9] = unsigned(s);
+        }
+    }
+}

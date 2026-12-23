@@ -1,0 +1,83 @@
+{
+  "schema_version": "2.0",
+  "kind": "async_bar0_overlap",
+  "id": "async_bar0_wob_ar_repeat128",
+  "title": "Async BAR0 overlap of verify_wob_ar_v6_m12: max(local, wire) replaces local + wire",
+  "description": "Double-buffered BAR0 wire hides behind local compute with strictly monotonic epochs (<2^29), >= poll, sticky abort, threadfence_system, drain stores, vmcnt0 and acquire wbinvl1_vol.",
+  "workload": "repeat128",
+  "scope": "step",
+  "target_tok_s": 295.0,
+  "expected_step_ms_delta": -1.012,
+  "expected_accepted": 11.6,
+  "expected_dispatch_delta": 0,
+  "claims": {
+    "min_speedup": 1.01,
+    "max_dispatch_delta": 0
+  },
+  "flags": [
+    {
+      "name": "VEGAJET_DS41_ASYNC_BAR0_OVERLAP",
+      "value": "1"
+    }
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_verify_wob_ar_v6_m12",
+      "abi": {
+        "kernarg_bytes": 488,
+        "hidden_block_count_x_offset": 232
+      },
+      "dispatches": 40,
+      "grid": 480,
+      "active_wgs": 480,
+      "block_size": 256,
+      "vgpr": 36,
+      "sgpr": 45,
+      "lds_bytes": 6000,
+      "dynamic_lds_bytes": 0,
+      "text_bytes": 12000,
+      "vgpr_spill_count": 0,
+      "sgpr_spill_count": 0,
+      "private_segment_fixed_size": 0,
+      "uses_dynamic_stack": false,
+      "hbm_bytes": 300000000,
+      "ops_dp4a": 1000000000,
+      "flops_fp16": 0,
+      "flops_fp32": 0,
+      "bar0_bytes": 24000000,
+      "bar0_syncs": 1,
+      "delta_ms": -1.012,
+      "notes": "Overlaps local verify compute with 24 MB BAR0 wire per step."
+    }
+  ],
+  "async_bar0_overlap": {
+    "local_compute_us": 1200.0,
+    "bar0_payload_bytes": 24000000,
+    "bar0_syncs": 1,
+    "bar0_us": 1012.0,
+    "serial_us": 2212.0,
+    "overlapped_us": 1200.0,
+    "overlap_savings_us": 1012.0,
+    "target_buckets": [
+      "vj_ds41_verify_wob_ar_v6_m12",
+      "vj_ds41_verify_csa_splitkv_m",
+      "vj_ds41_verify_ar_post_v5"
+    ],
+    "added_packets": 0,
+    "epoch_ordering": {
+      "base_epoch": 0,
+      "in_flight_epochs": 2,
+      "epoch_stride": 1,
+      "monotonic_epochs": true,
+      "poll_ge_not_eq": true,
+      "sticky_abort": true,
+      "threadfence_system_before_flag": true,
+      "drain_stores_before_flag": true,
+      "vmcnt0_before_flag": true,
+      "acquire_wbinvl1_vol": true,
+      "lockstep_submission": true,
+      "ring_tiles": 40,
+      "host_timeout_ms": 10000
+    }
+  }
+}

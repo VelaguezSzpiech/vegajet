@@ -1,0 +1,16 @@
+{
+  "id": "iq-router-ilp",
+  "before": {
+    "layer_overhead_us": 626.1
+  },
+  "after": {
+    "layer_overhead_us": 618.12
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "626.1 minus 33.90 * 16/68 us from q525 MRI and hs25 BF16 loop, four iterations per branch"
+    }
+  },
+  "refuted_if": "less than 319.2 us saved per matched raw step, any equal-input failure, spill or occupancy below 6 waves per SIMD"
+}

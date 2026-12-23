@@ -1,0 +1,6 @@
+{
+ "id":"iq-ffn-chain",
+ "before":{},"after":{"layer_overhead_us":931.31},
+ "evidence":{"layer_overhead_us":{"label":"DERIVED","source":"sealed 935.30 minus two eliminated memcpy launches at 1.27 us and one eliminated 20480 B rank0 upload at 14.12 GB/s (COMMON update 11, qwen4-race update 32). No credit for host fences."}},
+ "refuted_if":"saved time under 159 us/token in paired repeated M1, or any of 384 logits differs on identical x"
+}

@@ -14,7 +14,7 @@ add_library(vj400_cpu STATIC
 # standalone. hsaco_gate/host_preflight come along because the runtime's load path references them in device builds;
 # vegajet_core compiles the same two files into every other target, so the slice is not a second definition.
 target_sources(vj400_cpu PRIVATE core/kfd_runtime.cpp core/gpu_select.cpp core/hsaco_gate.cpp core/host_preflight.cpp
-    core/grid_planner.cpp)
+    core/vram_planner.cpp core/grid_planner.cpp core/hsaco_bundle.cpp)
 # core/hsaco_gate.cpp includes the generated gate table top-level CMakeLists writes (hsaco_gates.inc). Include that
 # directory and depend on the file; never generate a second, differently-populated copy here: it is one path for
 # vegajet_core and this slice, and tests/test_hsaco_gate.cpp reads it through the gate.

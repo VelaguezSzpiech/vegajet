@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-21",
+  "experiment": "moonshot_b1_layer_engine_live_ab",
+  "model": "ds41_giga_fitq_tp3",
+  "prompt_tokens": 21,
+  "gen_tokens": 32,
+  "off_control": {
+    "decode_ms": 540.0,
+    "prefill_ms": 392.0,
+    "wall_ms": 932.2,
+    "tok_s": 59.26,
+    "ms_per_tok": 16.875
+  },
+  "layer_engine_on": {
+    "decode_ms": 822.3,
+    "prefill_ms": 400.6,
+    "wall_ms": 1223.2,
+    "tok_s": 38.91,
+    "ms_per_tok": 25.697,
+    "commits": 1280,
+    "e0_replays": 0,
+    "exact_output_match": true
+  },
+  "delta_ms_per_tok": 8.822,
+  "delta_pct": -34.34,
+  "hsaco_sha256": "deeb494973350ae20ba528be1660200c1bc57be5194fc613a32925faf59c37b1",
+  "diagnosis": "First-ever 3x MI50 persistent 360-WG layer engine succeeded with 1,280/1,280 commits, 0 E0 replays, and bit-exact output, but regressed -34.3% (+8.82 ms/tok) because: (1) per-token host packet rebuild without template reuse, (2) persistent T3 inner loop hit the same G1 VALU co-bound wall (eta=0.49 without dwordx4 + pipelined unpack), and (3) AQL_CONCURRENT_MOE=0 serialized independent stages."
+}

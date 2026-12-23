@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include <hip/hip_runtime.h>
+// Lane moves by DPP instead of an LDS round trip. Only the way a value travels changes: every sum keeps the order
+// 32, 16, 8, 4, 2, 1 (rows and columns: 0, 1, 2, 3) of the kernels it replaces.
+// Every lane that takes part must be active.
+namespace vjlane {
+template <int Ctrl, class T> __device__ __forceinline__ T dpp(T v) {
+    return __builtin_bit_cast(T, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), Ctrl, 0xF, 0xF, false));
+}
+template <unsigned O, class T> __device__ __forceinline__ T xr(T v) { // value of lane (own ^ O)
+    if constexpr (O == 1u) return dpp<0xB1>(v);
+    else if constexpr (O == 2u) return dpp<0x4E>(v);
+    else if constexpr (O == 4u) return dpp<0x1B>(dpp<0x141>(v)); // half-row mirror (^7), quad reverse (^3)
+    else if constexpr (O == 8u) return dpp<0x128>(v);            // row rotate by 8 of 16
+    else if constexpr (O == 16u) return __builtin_bit_cast(T, __builtin_amdgcn_ds_swizzle(__builtin_bit_cast(int, v), 0x401F));
+    else return __shfl_xor(v, int(O), 64);
+}
+__device__ __forceinline__ float half_sum(float x) { x += xr<16>(x); x += xr<8>(x); x += xr<4>(x); x += xr<2>(x); return x + xr<1>(x); }
+template <int K> __device__ __forceinline__ float quad(float v) { return dpp<K * 0x55>(v); } // element K of the own row
+__device__ __forceinline__ float column_sum(float c, uint32_t rr) { // rows 0, 1, 2, 3 of the own column, in this order
+    const float o = xr<4>(c); const bool odd = rr & 1u, low = rr >= 2u;
+    const float a = odd ? o : c, b = odd ? c : o, a8 = xr<8>(a), b8 = xr<8>(b);
+    return (((low ? a8 : a) + (low ? b8 : b)) + (low ? a : a8)) + (low ? b : b8);
+}
+} // namespace vjlane

@@ -1,0 +1,7 @@
+{
+ "claim":"Conditional us/committed token selecting depth from observed TP cold unions and confidence vs fixed depth five, Q2 B6 loaded in both cases; no gain additive to ram-draft",
+ "baseline_us":28119.86,"forecast_us":25608.25,
+ "inputs":[{"name":"draft us depth 1..5","value":[3030,3610,4190,4780,5370],"label":"MEASURED","source":"OVERNIGHT_HANDOFF prior engine depth curve"},{"name":"verify us M2..6","value":[14150,16750,19490,22110,23860],"label":"MEASURED","source":"OVERNIGHT_HANDOFF same run"},{"name":"raw us excluding copies","value":9500,"label":"ESTIMATE","source":"OVERNIGHT_HANDOFF raw prior engine"},{"name":"conditional acceptance","value":0.85,"label":"ESTIMATE","source":"high-confidence code scenario"},{"name":"incremental cold fraction","value":0.8,"label":"ESTIMATE","source":"partial overlap of verifier routes"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.3143"]],
+ "refuted_if":"Held-out committed tokens/wall lower, verifier or rollback differences, or uncalibrated prefix cost. Require calibration and RAM admission before enabling. Refit beyond 20%."
+}

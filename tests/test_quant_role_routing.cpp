@@ -2,6 +2,7 @@
 // Locks the layer below ops/universal_support: role + disk-format routing inside the repacker (with a
 // refusal where a pair cannot be represented), the permanent load-time NaN-scale guard, and the
 // host-side Engram/PLE streamer that shares one read-only mapping per process.
+#include <filesystem>
 #include "core/offload/engram_streamer.hpp"
 #include "core/quant_registry.hpp"
 #include "core/quant_repacker.hpp"
@@ -327,7 +328,8 @@ void test_nan_guard_through_registry() {
 }
 
 std::string temp_table(uint64_t bytes) {
-    char tmpl[] = "/tmp/vj_streamer_XXXXXX";
+    std::string pattern = (std::filesystem::temp_directory_path() / "vj_streamer_XXXXXX").string();
+    char* tmpl = pattern.data();
     const int fd = ::mkstemp(tmpl);
     VJ_CHECK(fd >= 0);
     std::vector<uint8_t> data(bytes);
@@ -432,7 +434,7 @@ void test_streamer() {
         VJ_CHECK(!too_big.ok());
         VJ_CHECK(too_big.error().find("regular file") != std::string::npos);
 
-        EngramStreamer missing("/tmp/vj_streamer_does_not_exist_4242", 4096, 1024, opt);
+        EngramStreamer missing((std::filesystem::temp_directory_path() / "vj_streamer_does_not_exist_4242").string(), 4096, 1024, opt);
         VJ_CHECK(!missing.ok());
         VJ_CHECK(!missing.error().empty());
     }

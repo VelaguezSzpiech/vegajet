@@ -33,6 +33,23 @@ struct TensorSpec {
     std::vector<uint64_t> shape;  // GGUF ne dims, fastest-varying first
     uint32_t disk_type = kDiskUnspecified;
     bool present = true;
+    // Converted-pack metadata (zero/empty for GGUF artifacts):
+    uint32_t experts = 0;            // explicit per-tensor routed-expert count (heterogeneous pack banks)
+    std::string scale_name;          // companion UE8M0 scale grid of a verbatim block-FP8 tensor
+    uint32_t scale_block_rows = 0, scale_block_cols = 0;
+    bool bf16_weight_image = false;  // this FP8-block projection is uploaded as a bf16 [rows][cols] image
+    // this FP8-block projection (grouped wo_a) stays native in VRAM: E4M3 codes [rows][cols] ++ the UE8M0 scale grid
+    // [ceil(rows/br)][ceil(cols/bc)] (half the bf16 image). Mutually exclusive with bf16_weight_image.
+    bool fp8_native_weight = false;
+    // VJ_DS41_WOA_W4=1: the native-FP8 grouped wo_a is transcoded at upload time to the two-plane VJ_Q4_DOT8
+    // image (signed nibbles + FP16 group-32 scales) and dispatched through olora_wo_a_w4_kernel. Requires
+    // fp8_native_weight; default 0 leaves the verbatim native-FP8 image and kernel untouched.
+    bool woa_w4_weight = false;
+    // VJ_DS41_QKV_W4=1: the verbatim FP8-block attn_q_a / attn_kv projection (backbone or mtp block) is transcoded at
+    // upload time to the same two-plane VJ_Q4_DOT8 image and read as W4A8 (GemvQ4A8 / trunk kW4A8). The source FP8
+    // image is not retained in VRAM. The VJ_DS41_TRUNK_ALL_W4=1 umbrella also sets this for layers.1.engram.wkv and
+    // mtp.0.main_proj (keeping layers.14.engram.wkv FP8). Default 0 leaves the FP8->Q8 image and kernel untouched.
+    bool qkv_w4_weight = false;
 };
 
 struct Refusal {
@@ -80,6 +97,11 @@ struct FormatPolicy {
     // does not fit. Up-packs and same-class requants (target within 1/16 of the source footprint, e.g.
     // IQ2_S / Q2_K -> VJ_Q2_DOT8) are not gated by it.
     bool allow_lossy_requant = false;
+    // The architecture's lowering runs routed experts stored as Q4_K / Q5_K / Q6_K / Q8_0 / Q4_0 IN PLACE from their
+    // GGUF blocks (VJ_IQ_PACKED stream, bailingmoe3: the vj_ling_kq_* standalone kernels). Then VJ_IQ_PACKED is
+    // lossless AND runnable for such experts, so it beats every lossy repack: neither the VEGAJET_FAST_DOT8 K-quant
+    // -> VJ_Q4_DOT8 promotion nor a lossy fallback may take a set it fits. Set by the executor from the description.
+    bool native_kquant_experts = false;
     // Crossover law inputs. I* is the roofline ridge in VALU instructions per byte (0 = 4.25, the repo default
     // with no profile); hbm_gbs the card's sustained streaming bandwidth (0 = 800). format_bw_gbs holds measured
     // per-format M=1 bandwidths from hw_profile.json ("VJ_Q4_DOT8", "VJ_IQ_PACKED/<ggml type id>", ...), which

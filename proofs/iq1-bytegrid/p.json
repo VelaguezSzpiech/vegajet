@@ -1,0 +1,16 @@
+{
+  "id": "iq1-bytegrid",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 639.4045000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t41/a41/mri.tsv rank 0 hot_gu IQ1_S us /8; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 131.82 us/step saved, wave or register cliff, changed FP32 bits"
+}

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Workgroup (bx, by) of the small fp32 / bf16 matrix products (FmvKA); 256 threads.
+#pragma once
+#include <hip/hip_runtime.h>
+
+#include "ops/kernels/m5n/vj_m5n_glue_abi.hpp"
+
+#include "ops/kernels/vj_global_ptr.hiph"
+#include "ops/kernels/vj_wave_reduce.hiph"
+
+namespace vegajet::m5n {
+
+__device__ __forceinline__ float wave_add(float v) {
+    for (int o = 32; o > 0; o >>= 1) v += __shfl_xor(v, o, 64);
+    return v;
+}
+
+__device__ __forceinline__ void fmv_f32_wg(const FmvKA& a, const uint32_t bx, const uint32_t by, const uint32_t tid = threadIdx.x) {
+    constexpr uint32_t E = kMixDim / 1024u;  // float4 per thread and row
+    __shared__ float part[4][4];
+    const uint32_t r0 = bx * 4u;
+    const float4* W = reinterpret_cast<const float4*>(a.w + size_t(r0) * kMixDim);
+    const float4* X = reinterpret_cast<const float4*>(a.x + size_t(by) * kMixDim);
+    float4 x[E];
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) x[e] = X[tid + e * 256u];
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+    for (uint32_t h = 0; h < 4u; ++h) {  // one row in flight: two need over 48 registers
+        uint32_t at = tid;
+        VJ_OPAQUE(at);
+        float4 w[E];
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e)
+            w[e] = r0 + h < a.rows ? W[h * (kMixDim / 4u) + at + e * 256u] : float4{0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e)
+            acc[h] += w[e].x * x[e].x + w[e].y * x[e].y + w[e].z * x[e].z + w[e].w * x[e].w;
+        VJ_OPAQUE(acc[h]);
+    }
+#pragma unroll
+    for (uint32_t k = 0; k < 4u; ++k) acc[k] = wave_add(acc[k]);
+    if ((tid & 63u) == 0u)
+#pragma unroll
+        for (uint32_t k = 0; k < 4u; ++k) part[k][tid >> 6] = acc[k];
+    __syncthreads();
+    if (tid < 4u && r0 + tid < a.rows)
+        a.y[size_t(by) * a.rows + r0 + tid] = part[tid][0] + part[tid][1] + part[tid][2] + part[tid][3];
+}
+
+__device__ __forceinline__ void fmv_bf16_wg(const FmvKA& a, const uint32_t bx, const uint32_t by, const uint32_t tid = threadIdx.x) {
+    constexpr uint32_t E = kMixDim / 1024u;
+    __shared__ float part[4][4];
+    const uint32_t r0 = bx * 4u;
+    const uint2* W = reinterpret_cast<const uint2*>(reinterpret_cast<const uint16_t*>(a.w) + size_t(r0) * kMixDim);
+    const float4* X = reinterpret_cast<const float4*>(a.x + size_t(by) * kMixDim);
+    float4 x[E];
+    float sum4[4];
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) x[e] = X[tid + e * 256u];
+#pragma unroll
+    for (uint32_t h = 0; h < 4u; h += 2u) {  // two rows in flight: four cost a wave slot (over 48 registers)
+        uint2 w[2][E];
+#pragma unroll
+        for (uint32_t k = 0; k < 2u; ++k)
+#pragma unroll
+            for (uint32_t e = 0; e < E; ++e)
+                w[k][e] = r0 + h + k < a.rows ? W[(h + k) * (kMixDim / 4u) + tid + e * 256u] : uint2{0u, 0u};
+#pragma unroll
+        for (uint32_t k = 0; k < 2u; ++k) {
+            float acc = 0.0f;
+#pragma unroll
+            for (uint32_t e = 0; e < E; ++e)
+                acc += __uint_as_float(w[k][e].x << 16) * x[e].x + __uint_as_float(w[k][e].x & 0xFFFF0000u) * x[e].y +
+                       __uint_as_float(w[k][e].y << 16) * x[e].z + __uint_as_float(w[k][e].y & 0xFFFF0000u) * x[e].w;
+            sum4[h + k] = acc;
+        }
+    }
+    vjred::sum<4>(sum4, 64u, tid & 63u);
+    if ((tid & 63u) < 4u) part[tid & 63u][tid >> 6] = sum4[0];
+    __syncthreads();
+    if (tid < 4u && r0 + tid < a.rows)
+        a.y[size_t(by) * a.rows + r0 + tid] = part[tid][0] + part[tid][1] + part[tid][2] + part[tid][3];
+}
+
+// fmv_bf16_wg for m = 2..4 input rows in one pass: the matrix is read once. Same sums in the same order per row.
+__device__ __forceinline__ void fmv_bf16_rows_wg(const FmvKA& a, const uint32_t bx, const uint32_t m) {
+    constexpr uint32_t E = kMixDim / 1024u;
+    __shared__ float part[4][4][4];  // [input row][matrix row][wave]
+    const uint32_t tid = threadIdx.x, r0 = bx * 4u;
+    // Addresses are scalar row bases plus one 32-bit index, and the order of the sums is pinned (matrix row by row), so
+    // that the kernel stays within 48 registers. VJ_OPAQUE: no instruction, only hides a value from the optimizer.
+    uint64_t wrow[4], xrow[4];
+#pragma unroll
+    for (uint32_t k = 0; k < 4u; ++k) {
+        wrow[k] = reinterpret_cast<uint64_t>(a.w) + (uint64_t(r0) + k) * (kMixDim * 2u);
+        xrow[k] = reinterpret_cast<uint64_t>(a.x) + uint64_t(k < m ? k : 0u) * (kMixDim * 4u);
+        VJ_OPAQUE_S(wrow[k]);
+        VJ_OPAQUE_S(xrow[k]);
+    }
+    float acc[4][4];
+#pragma unroll
+    for (uint32_t t = 0; t < 4u; ++t)
+#pragma unroll
+        for (uint32_t k = 0; k < 4u; ++k) acc[t][k] = 0.0f;
+#pragma clang loop unroll(disable)
+    for (uint32_t e = 0; e < E; ++e) {
+        uint2 w[4];
+        float4 x[4];
+        uint32_t i = (tid + e * 256u) * 8u;  // bytes, 32 bits: fits the scalar-base address form
+        VJ_OPAQUE(i);
+        // x first: its loads are then issued before the row checks of w, so all eight are in flight before the first use.
+#pragma unroll
+        for (uint32_t t = 0; t < 4u; ++t) x[t] = *VJ_GLOBAL_PTR(const float4, xrow[t] + i * 2u);
+#pragma unroll
+        for (uint32_t k = 0; k < 4u; ++k) w[k] = r0 + k < a.rows ? *VJ_GLOBAL_PTR(const uint2, wrow[k] + i) : uint2{0u, 0u};
+#pragma unroll
+        for (uint32_t k = 0; k < 4u; ++k) {
+            if (k) asm("" : "+v"(w[k].x), "+v"(w[k].y), "+v"(acc[3][k - 1u]));  // row k after row k - 1
+            const float a0 = __uint_as_float(w[k].x << 16), a1 = __uint_as_float(w[k].x & 0xFFFF0000u),
+                        a2 = __uint_as_float(w[k].y << 16), a3 = __uint_as_float(w[k].y & 0xFFFF0000u);
+#pragma unroll
+            for (uint32_t t = 0; t < 4u; ++t) acc[t][k] += a0 * x[t].x + a1 * x[t].y + a2 * x[t].z + a3 * x[t].w;
+        }
+    }
+    const uint32_t lane = tid & 63u;
+    vjred::sum<16>(&acc[0][0], 64u, lane);
+    if (lane < 16u) part[lane >> 2][lane & 3u][tid >> 6] = acc[0][0];
+    __syncthreads();
+    const uint32_t t = tid >> 2, k = tid & 3u;
+    if (t < m && r0 + k < a.rows)
+        a.y[size_t(t) * a.rows + r0 + k] = part[t][k][0] + part[t][k][1] + part[t][k][2] + part[t][k][3];
+}
+
+}  // namespace vegajet::m5n

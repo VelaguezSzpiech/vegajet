@@ -1,0 +1,12 @@
+{
+ "claim":"Transfer component per raw token: concurrent registered TP cold fetches vs serialized blocking equal shards at uniform routing, no overlap credit. Includes interface and blocking control, not a speed claim for the CPU stand-in alone.",
+ "baseline_us":53964.37,"forecast_us":26739.79,
+ "inputs":[
+  {"name":"active bytes","value":1794908160,"label":"DERIVED","source":"meta/iq1m_allocation.txt; 6 of 384 per layer"},
+  {"name":"cold fraction","value":0.32,"label":"ESTIMATE","source":"34.24 GiB cold payload under UPDATE 6 measured pool size; requires room for hot weights"},
+  {"name":"simultaneous H2D GB/s","value":[14.06,7.16,14.07],"label":"MEASURED","source":"COMMON UPDATE 3 ROCr host pool SDMA"},
+  {"name":"KFD queue efficiency relative to ROCr","value":1,"label":"ESTIMATE","source":"optimistic transfer-only projection pending registration probe"}
+ ],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.32"],["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","cpu_moe","--offload-frac","0.32"]],
+ "refuted_if":"Any wrong byte, swap, unsafe registration or inability to fit; matched-trace waits not lower than serialized. Refit for >20% error including worker wake, short shards or exchange contention."
+}

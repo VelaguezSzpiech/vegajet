@@ -2,9 +2,11 @@
 #include "vegajet/vjpack_upload.hpp"
 #include "core/autopack/cache.hpp"
 #include "core/hsaco_bundle.hpp"
+#include "core/fast_load.hpp"
 #include "core/hw_profile.hpp"
 #include "core/json_lite.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -12,6 +14,9 @@
 #include <exception>
 #include <fcntl.h>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -240,7 +245,14 @@ bool parse_native_groups(const json::Value& tv, uint64_t rank_bytes, std::vector
 struct RollbackGuard {
     DeviceUploadSink& sink;
     std::vector<uint32_t> allocated;
+    std::mutex mu;
     bool committed = false;
+
+    RollbackGuard(DeviceUploadSink& s, std::vector<uint32_t> a, bool c) : sink(s), allocated(std::move(a)), committed(c) {}
+    void add(uint32_t rank) {
+        const std::lock_guard<std::mutex> g(mu);
+        allocated.push_back(rank);
+    }
 
     ~RollbackGuard() {
         if (committed) return;
@@ -268,6 +280,8 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
         report.ranks_populated = 0;
         report.sha256_verified = false;
         report.gb_per_sec = 0.0;
+        report.threads_used = 1;
+        report.peak_staging_bytes = 0;
         report.elapsed_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
         report.error = msg;
         return report;
@@ -461,16 +475,15 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
         return fail("rank_filter out of range");
     }
 
-    // Bound host staging allocation strictly to staging_chunk_bytes (and <= file payload size).
-    const size_t staging_cap = size_t(std::min<uint64_t>(
-        cfg.staging_chunk_bytes,
-        std::min<uint64_t>(std::numeric_limits<size_t>::max(), std::max<uint64_t>(1, end))));
-    std::vector<uint8_t> staging(staging_cap);
-
     RollbackGuard guard{sink, {}, false};
 
+    // Per-rank upload worker; writes into the caller's staging buffer so a parallel worker has its own bounded slice.
     auto upload_rank = [&](uint32_t r, const RankExtent& rank, bundle::Sha256* file_sha,
-                           std::string& out_err) -> bool {
+                           std::vector<uint8_t>& stage, uint64_t* bytes_out, uint64_t* tensors_out,
+                           bool* populated_out, std::string& out_err) -> bool {
+        *bytes_out = 0;
+        *tensors_out = 0;
+        *populated_out = false;
         if (rank.bytes == 0) {
             if (cfg.verify_sha256 && rank.sha256 != kEmptySha256Hex) {
                 out_err = "Empty rank checksum mismatch on rank " + std::to_string(r);
@@ -490,7 +503,7 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
             out_err = "Sink allocation threw unknown exception for rank " + std::to_string(r);
             return false;
         }
-        guard.allocated.push_back(r);
+        guard.add(r);
 
         bundle::Sha256 rank_sha;
         uint64_t dst_off = 0;
@@ -505,7 +518,7 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
         };
         const auto write_chunk = [&](uint64_t offset, uint64_t bytes) -> bool {
             try {
-                if (!sink.copy_chunk(r, offset, staging.data(), bytes)) {
+                if (!sink.copy_chunk(r, offset, stage.data(), bytes)) {
                     out_err = "Sink failed to copy chunk for rank " + std::to_string(r);
                     return false;
                 }
@@ -522,13 +535,11 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
         // staged whole), so a pre-packed plane is inserted in place at (payload, offset).
         size_t next_group = 0;
         while (dst_off < rank.bytes) {
-            const size_t chunk = size_t(std::min<uint64_t>(staging.size(), rank.bytes - dst_off));
-            if (!read_exact(fd.n, staging.data(), chunk, rank.offset + dst_off, out_err)) {
-                return false;
-            }
+            const size_t chunk = size_t(std::min<uint64_t>(stage.size(), rank.bytes - dst_off));
+            if (!read_exact(fd.n, stage.data(), chunk, rank.offset + dst_off, out_err)) return false;
             if (cfg.verify_sha256) {
-                rank_sha.update(staging.data(), chunk);
-                if (file_sha) file_sha->update(staging.data(), chunk);
+                rank_sha.update(stage.data(), chunk);
+                if (file_sha) file_sha->update(stage.data(), chunk);
                 uint64_t pos = 0;
                 while (pos < chunk) {
                     const uint64_t abs = dst_off + pos;
@@ -542,7 +553,7 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
                     }
                     const auto& g = rank.native[*gi];
                     const uint64_t take = std::min<uint64_t>(chunk - pos, g.offset + g.bytes - abs);
-                    group_sha[*gi].update(staging.data() + pos, take);
+                    group_sha[*gi].update(stage.data() + pos, take);
                     group_seen[*gi] += take;
                     pos += take;
                 }
@@ -564,7 +575,6 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
                 }
             }
         }
-
         if (cfg.verify_sha256) {
             const std::string actual_hex = bundle::to_hex(rank_sha.finish());
             if (actual_hex != rank.sha256) {
@@ -572,14 +582,152 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
                 return false;
             }
         }
-
-        report.bytes_uploaded += rank.bytes;
-        ++report.ranks_populated;
-        report.tensors_uploaded += rank.tensor_count;
+        *bytes_out = rank.bytes;
+        *tensors_out = rank.tensor_count;
+        *populated_out = true;
         return true;
     };
 
-    if (!cfg.rank_filter.has_value()) {
+    const unsigned fast_threads = fastload::env_threads();
+    const bool parallel_ranks =
+        fast_threads >= 2 && !cfg.rank_filter.has_value() && ranks.size() > 1;
+
+    if (parallel_ranks) {
+        const unsigned n_workers = static_cast<unsigned>(std::min<size_t>(fast_threads, ranks.size()));
+        uint64_t max_rank_bytes = 1;
+        for (const auto& rk : ranks) max_rank_bytes = std::max(max_rank_bytes, rk.bytes);
+        const uint64_t chunk_cap = fastload::bounded_staging_bytes(cfg.staging_chunk_bytes, n_workers);
+        const size_t worker_stage_bytes =
+            static_cast<size_t>(std::max<uint64_t>(1, std::min<uint64_t>(chunk_cap, max_rank_bytes)));
+        const uint64_t worker_staging_total = uint64_t(worker_stage_bytes) * n_workers;
+        bool parallel_ok = true;
+        std::vector<std::unique_ptr<fastload::StagingReservation>> reservations;
+        std::vector<std::vector<uint8_t>> worker_bufs;
+        {
+            reservations.reserve(n_workers);
+            for (unsigned i = 0; i < n_workers; ++i) {
+                auto res = std::make_unique<fastload::StagingReservation>(worker_stage_bytes);
+                if (!res->ok()) {
+                    parallel_ok = false;
+                    break;
+                }
+                reservations.push_back(std::move(res));
+            }
+        }
+        if (parallel_ok) {
+            worker_bufs.resize(n_workers);
+            for (unsigned i = 0; i < n_workers; ++i) worker_bufs[i].resize(worker_stage_bytes);
+            struct RankOutcome {
+                bool ok = false;
+                uint64_t bytes = 0, tensors = 0;
+                bool populated = false;
+                std::string err;
+            };
+            std::vector<RankOutcome> outcomes(ranks.size());
+            std::atomic<size_t> next_rank{0};
+            std::atomic<bool> failed{false};
+            auto worker = [&](unsigned wi) {
+                std::vector<uint8_t>& stage = worker_bufs[wi];
+                for (;;) {
+                    if (failed.load(std::memory_order_relaxed)) return;
+                    const size_t r = next_rank.fetch_add(1, std::memory_order_relaxed);
+                    if (r >= ranks.size()) return;
+                    RankOutcome out;
+                    std::string ew;
+                    out.ok = upload_rank(static_cast<uint32_t>(r), ranks[r], nullptr, stage, &out.bytes,
+                                         &out.tensors, &out.populated, ew);
+                    out.err = std::move(ew);
+                    if (!out.ok) failed.store(true, std::memory_order_relaxed);
+                    outcomes[r] = std::move(out);
+                }
+            };
+            std::vector<std::thread> pool;
+            pool.reserve(n_workers - 1);
+            for (unsigned t = 1; t < n_workers; ++t) pool.emplace_back(worker, t);
+            worker(0);
+            for (auto& th : pool) th.join();
+            for (const auto& out : outcomes) {
+                if (!out.ok) return fail(out.err);
+                if (out.populated) {
+                    report.bytes_uploaded += out.bytes;
+                    report.tensors_uploaded += out.tensors;
+                    ++report.ranks_populated;
+                }
+            }
+            report.threads_used = n_workers;
+            report.peak_staging_bytes = worker_staging_total;
+        }
+        reservations.clear();
+        worker_bufs.clear();
+        if (parallel_ok) {
+            if (cfg.verify_sha256) {
+                const uint64_t hstage_bytes = fastload::bounded_staging_bytes(
+                    std::min<uint64_t>(cfg.staging_chunk_bytes, std::max<uint64_t>(1, end)), 1);
+                fastload::StagingReservation hres(hstage_bytes);
+                if (!hres.ok()) return fail("Parallel cold-loader host staging exceeds 2 GiB cap");
+                std::vector<uint8_t> hs(static_cast<size_t>(hstage_bytes));
+                bundle::Sha256 file_sha;
+                uint64_t pos = 0;
+                while (pos < end) {
+                    const size_t n = static_cast<size_t>(std::min<uint64_t>(hstage_bytes, end - pos));
+                    if (!read_exact(fd.n, hs.data(), n, pos, err)) return fail(err);
+                    file_sha.update(hs.data(), n);
+                    pos += n;
+                }
+                uint8_t expected_checksum[kChecksumBytes]{};
+                if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) return fail(err);
+                const auto actual_checksum = file_sha.finish();
+                if (std::memcmp(actual_checksum.data(), expected_checksum, kChecksumBytes) != 0) {
+                    return fail("Pack file trailing SHA-256 checksum mismatch");
+                }
+                report.sha256_verified = true;
+                report.peak_staging_bytes = std::max(report.peak_staging_bytes, hstage_bytes);
+            }
+        } else {
+            // Fall back to the deterministic single-threaded path if the 2 GiB staging reservation could not be met.
+            const size_t staging_cap = size_t(std::min<uint64_t>(
+                cfg.staging_chunk_bytes,
+                std::min<uint64_t>(std::numeric_limits<size_t>::max(), std::max<uint64_t>(1, end))));
+            std::vector<uint8_t> staging(staging_cap);
+            report.threads_used = 1;
+            report.peak_staging_bytes = staging_cap;
+            bundle::Sha256 file_sha;
+            if (cfg.verify_sha256) {
+                file_sha.update(header, kHeaderBytes);
+                file_sha.update(reinterpret_cast<const uint8_t*>(manifest_raw.data()), manifest_raw.size());
+            }
+            uint64_t pos = kHeaderBytes + manifest_len;
+            for (size_t r = 0; r < ranks.size(); ++r) {
+                if (!stream_gap(fd.n, pos, ranks[r].offset, staging,
+                                cfg.verify_sha256 ? &file_sha : nullptr, err)) return fail(err);
+                uint64_t b = 0, t = 0;
+                bool pop = false;
+                if (!upload_rank(uint32_t(r), ranks[r], cfg.verify_sha256 ? &file_sha : nullptr, staging,
+                                 &b, &t, &pop, err)) return fail(err);
+                if (pop) {
+                    report.bytes_uploaded += b;
+                    report.tensors_uploaded += t;
+                    ++report.ranks_populated;
+                }
+                pos = ranks[r].offset + ranks[r].bytes;
+            }
+            if (cfg.verify_sha256) {
+                uint8_t expected_checksum[kChecksumBytes]{};
+                if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) return fail(err);
+                const auto actual_checksum = file_sha.finish();
+                if (std::memcmp(actual_checksum.data(), expected_checksum, kChecksumBytes) != 0)
+                    return fail("Pack file trailing SHA-256 checksum mismatch");
+                report.sha256_verified = true;
+            }
+        }
+    } else if (!cfg.rank_filter.has_value()) {
+        // Bound host staging allocation strictly to staging_chunk_bytes (and <= file payload size).
+        const size_t staging_cap = size_t(std::min<uint64_t>(
+            cfg.staging_chunk_bytes,
+            std::min<uint64_t>(std::numeric_limits<size_t>::max(), std::max<uint64_t>(1, end))));
+        std::vector<uint8_t> staging(staging_cap);
+        report.threads_used = 1;
+        report.peak_staging_bytes = staging_cap;
         bundle::Sha256 file_sha;
         if (cfg.verify_sha256) {
             file_sha.update(header, kHeaderBytes);
@@ -588,19 +736,21 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
         uint64_t pos = kHeaderBytes + manifest_len;
         for (size_t r = 0; r < ranks.size(); ++r) {
             if (!stream_gap(fd.n, pos, ranks[r].offset, staging,
-                            cfg.verify_sha256 ? &file_sha : nullptr, err)) {
-                return fail(err);
-            }
-            if (!upload_rank(uint32_t(r), ranks[r], cfg.verify_sha256 ? &file_sha : nullptr, err)) {
-                return fail(err);
+                            cfg.verify_sha256 ? &file_sha : nullptr, err)) return fail(err);
+            uint64_t b = 0, t = 0;
+            bool pop = false;
+            if (!upload_rank(uint32_t(r), ranks[r], cfg.verify_sha256 ? &file_sha : nullptr, staging,
+                             &b, &t, &pop, err)) return fail(err);
+            if (pop) {
+                report.bytes_uploaded += b;
+                report.tensors_uploaded += t;
+                ++report.ranks_populated;
             }
             pos = ranks[r].offset + ranks[r].bytes;
         }
         if (cfg.verify_sha256) {
             uint8_t expected_checksum[kChecksumBytes]{};
-            if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) {
-                return fail(err);
-            }
+            if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) return fail(err);
             const auto actual_checksum = file_sha.finish();
             if (std::memcmp(actual_checksum.data(), expected_checksum, kChecksumBytes) != 0) {
                 return fail("Pack file trailing SHA-256 checksum mismatch");
@@ -609,14 +759,23 @@ UploadReport upload_vjpack(const std::string& pack_path, DeviceUploadSink& sink,
         }
     } else {
         const uint32_t r = *cfg.rank_filter;
-        if (!upload_rank(r, ranks[r], nullptr, err)) {
-            return fail(err);
+        const size_t staging_cap = size_t(std::min<uint64_t>(
+            cfg.staging_chunk_bytes,
+            std::min<uint64_t>(std::numeric_limits<size_t>::max(), std::max<uint64_t>(1, end))));
+        std::vector<uint8_t> staging(staging_cap);
+        report.threads_used = 1;
+        report.peak_staging_bytes = staging_cap;
+        uint64_t b = 0, t = 0;
+        bool pop = false;
+        if (!upload_rank(r, ranks[r], nullptr, staging, &b, &t, &pop, err)) return fail(err);
+        if (pop) {
+            report.bytes_uploaded += b;
+            report.tensors_uploaded += t;
+            ++report.ranks_populated;
         }
         if (cfg.verify_sha256) {
             uint8_t expected_checksum[kChecksumBytes]{};
-            if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) {
-                return fail(err);
-            }
+            if (!read_exact(fd.n, expected_checksum, kChecksumBytes, end, err)) return fail(err);
             report.sha256_verified = true;
         }
     }

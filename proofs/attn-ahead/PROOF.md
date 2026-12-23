@@ -1,0 +1,5 @@
+# Carry compressed CSA words across score consumption
+
+MEASURED hs34 rank 0 83 us/layer (UPDATE 28). DERIVED conditional sensitivity, not a measured gain. On top of the fold schedule. hs34 ISA 1B8C..1BDC serializes selection, payload and lookup after the reuse barrier. Preload first compressed tile during last window round, remaining tiles one round early, never decoding or touching an invalid row. 32 compressed rounds per full site of 40 x 16 positions; still two barriers per round (one to publish LDS, one to release it). At 38 full sites and 1745 MHz peak, hiding 12*40*1745/(38*32)=689 cycles per round after address costs is the test, about 19% of 83*1745/40 cycles of measured mean budget per round. Dependent loads must overlap dot, fold and tile waits, not just move the stall to a barrier. Same number of global loads per valid row. This is a separate alternative to counting a fold saving; compare both against hs34.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 642.7 - 12 = 630.7 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

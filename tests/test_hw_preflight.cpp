@@ -14,7 +14,8 @@ static bool has(const std::vector<vegajet::hw_preflight::Warning>& w, const std:
 static void put16(std::vector<uint8_t>& c, size_t o, uint16_t v) { c[o] = v & 0xFF; c[o + 1] = v >> 8; }
 static void put32(std::vector<uint8_t>& c, size_t o, uint32_t v) { put16(c, o, v & 0xFFFF); put16(c, o + 2, v >> 16); }
 int main() {
-    char t[] = "/tmp/vj-hw-preflight-XXXXXX";
+    std::string pattern = (std::filesystem::temp_directory_path() / "vj-hw-preflight-XXXXXX").string();
+    char* t = pattern.data();
     char* d = mkdtemp(t);
     VJ_CHECK(d);
     const fs::path r = d;

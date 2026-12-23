@@ -97,6 +97,9 @@ const char* opcode_name(uint32_t opcode);
 // its geometry cannot be honoured. An operand outside the mapped regions throws std::out_of_range from Memory.
 bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why);
 
+// The token backend supplies the exact IoBlock::next VA; standalone run_op writes only the token.
+bool run_token_argmax(Memory& mem, const vm::VjVmOpDesc& op, uint64_t expected_next, std::string* why);
+
 // Sequential single-threaded execution of 'program'. On failure *why names the failing step index and opcode.
 // GridBarrier steps are no-ops here, so a program written for the device's launch splitting runs unmodified.
 bool run_program(Memory& mem, const std::vector<vm::VjVmOpDesc>& program, std::string* why);

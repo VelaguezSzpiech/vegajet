@@ -1,0 +1,4 @@
+# Exact FP32-activation reference dense projection kernels (3 symbols in vj_ds41_iq1m_dense_f32.hsaco)
+vj_ds41_iq1m_dense_q5k_f32    56
+vj_ds41_iq1m_dense_q5k_gu_f32 64
+vj_ds41_iq1m_dense_q8_0_f32   56

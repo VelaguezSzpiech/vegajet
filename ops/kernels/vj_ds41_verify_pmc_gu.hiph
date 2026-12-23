@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// PMC GU. Preserve half-wave ownership, K order and the packed activation ABI.
+#pragma once
+#include "ops/kernels/vj_ds41_verify_gu_compact.hpp"
+
+namespace vjverify::pmcgu {
+using namespace vjverify::dev;
+using vjverify::v3::GuArgs;
+using vjverify::v3::GuScratch;
+using vjverify::v3::Q8Block;
+using vjverify::v3::kGuBlocks;
+
+constexpr uint32_t kMaxM = VJ_VERIFY_MAXM;
+// Five stripes for singletons. Give M3 two full banks like M4 so
+// publication also retires the previous shared / multi-owner stripe.
+constexpr uint32_t kTileN = kMaxM == 2 ? 5 : (kMaxM <= 4 ? 2 * kMaxM : kMaxM);
+constexpr uint32_t kStride3 = kGuBlocks * 14u;
+constexpr uint32_t kStride4 = kGuBlocks * 18u;
+constexpr uint32_t kBlockBytes = sizeof(Q8Block);
+
+struct Tile {
+    uint4 lo[kTileN][32], hi[kTileN][32];
+    uint2 ss[kTileN][32];
+    float y[2][kMaxM][32];
+};
+static_assert(sizeof(Tile) <= 12288);
+
+VJ_V_DEV uint32_t mul24(unsigned a, unsigned b) {
+    unsigned c;
+    asm("v_mul_u32_u24 %0, %1, %2" : "=v"(c) : "v"(a), "s"(b));
+    return c;
+}
+// Keep path-local addressing out of the persistent task loop's live-in set.
+VJ_V_DEV unsigned tid_now() {
+    unsigned t = threadIdx.x;
+    asm volatile("" : "+v"(t));
+    // Restore the validated WG bound after the tie for u24 row/slot offsets.
+    return t & (vjverify::v3::kThreads - 1u);
+}
+struct Weight { uint4 q; uint32_t m; };
+struct ActB { uint4 lo, hi; uint2 ss; };
+
+// v offsets include the lane's row. s offsets select the row group and
+// stripe. The last Q3 x4 extends four bytes into this row's 320 B metadata.
+template <bool Shared>
+VJ_V_DEV Weight load_w(__amdgpu_buffer_rsrc_t r, unsigned vc, unsigned vm, unsigned row, unsigned k) {
+    constexpr unsigned bytes = Shared ? 16 : 12;
+    const uint4 q = __builtin_bit_cast(uint4, __builtin_amdgcn_raw_buffer_load_b128(r, vc, row + k * bytes, 3u));
+    const unsigned sm = row + kGuBlocks * bytes + 2 * k;
+    if constexpr (Shared) return {q, __builtin_amdgcn_raw_buffer_load_b16(r, vm, sm, 3u)};
+    else return {q, __builtin_amdgcn_raw_buffer_load_b32(r, vm, sm, 3u)};
+}
+VJ_V_DEV ActB load_act(__amdgpu_buffer_rsrc_t xs, unsigned off) {
+    return {ld_b128<0>(xs, off), ld_b128<0>(xs, off + 16),
+            __builtin_bit_cast(uint2, __builtin_amdgcn_raw_buffer_load_b64(xs, off + 32, 0u, 0u))};
+}
+VJ_V_DEV void stage(Tile& x, unsigned slot, unsigned lane, ActB a) {
+    x.lo[slot][lane] = a.lo;
+    x.hi[slot][lane] = a.hi;
+    x.ss[slot][lane] = a.ss;
+}
+
+template <bool Shared>
+VJ_V_DEV float finish(uint32_t meta, uint2 ss, int d, float acc) {
+    const float sc = h2f(meta) * __uint_as_float(ss.x);
+    if constexpr (Shared) return fmaf(sc, float(d - 8 * int(ss.y)), acc);
+    else return fmaf(sc, fmaf(-h2f(meta >> 16), float(int(ss.y)), float(d)), acc);
+}
+
+// Only register ties: bound the unpack live range to this owner and keep the
+// complete Q3 tuple through demanded-elements narrowing. Let SIInsertWaitcnts
+// see every VMEM and LDS access, including those for the next stripe.
+VJ_V_DEV void pin(Weight& w) {
+    asm volatile("" : "+v"(w.q.x), "+v"(w.q.y), "+v"(w.q.z), "+v"(w.q.w), "+v"(w.m));
+}
+VJ_V_DEV void pair_dot(const Tile& x, unsigned slot, unsigned lane, Weight wg, Weight wu, float& g, float& u) {
+    const uint4 l = x.lo[slot][lane];
+    pin(wg);
+    pin(wu);
+    int dg = dot_q3_lo(wg.q.x, wg.q.z, l);
+    int du = dot_q3_lo(wu.q.x, wu.q.z, l);
+    __builtin_amdgcn_sched_barrier(0);
+    const uint4 h = x.hi[slot][lane];
+    dg = dot_q3_hi(wg.q.y, wg.q.z, h, dg);
+    du = dot_q3_hi(wu.q.y, wu.q.z, h, du);
+    const uint2 ss = x.ss[slot][lane];
+    g = finish<false>(wg.m, ss, dg, g);
+    u = finish<false>(wu.m, ss, du, u);
+    __builtin_amdgcn_sched_barrier(0);
+}
+
+// All 160 Q8 blocks resident. Three-tuple sliding window: issue G[j+1]
+// before using G[j], then U[j+1] before using U[j]. One drain per row.
+// Keep the same activation in registers for both halves of the projection.
+VJ_V_DEV float single_dot(Weight w, ActB a, float acc) {
+    asm volatile("" :: "v"(w.q.w));
+    const int d = dot_q3_lo(w.q.x, w.q.z, a.lo);
+    return finish<false>(w.m, a.ss, dot_q3_hi(w.q.y, w.q.z, a.hi, d), acc);
+}
+VJ_V_DEV void single_task(__amdgpu_buffer_rsrc_t rg, __amdgpu_buffer_rsrc_t ru, unsigned m, unsigned ob,
+                          Tile& x, __amdgpu_buffer_rsrc_t xs) {
+    const unsigned tid = tid_now(), half = tid >> 5, lane = tid & 31;
+    // Two independent Q8 reads per loader. Offset by 80 blocks so both
+    // halves start on an eight-lane LDS group and stay in this token.
+    if (tid < kGuBlocks / 2) {
+        constexpr unsigned delta = kGuBlocks / 2;
+        const unsigned off = mul24(m * kGuBlocks + tid, kBlockBytes);
+        const ActB a = load_act(xs, off), b = load_act(xs, off + delta * kBlockBytes);
+        __builtin_amdgcn_sched_barrier(0);
+        stage(x, half, lane, a);
+        stage(x, (tid + delta) >> 5, (tid + delta) & 31, b);
+    }
+    __syncthreads();
+    const unsigned vc = half * kStride3 + lane * 12;
+    const unsigned vm = half * kStride3 + (lane >> 1) * 4;
+#pragma nounroll
+    for (unsigned r = 0; r < 32; r += 8) {
+        float g = 0, u = 0;
+        const unsigned row = (32 * ob + r) * kStride3;
+        Weight wg = load_w<false>(rg, vc, vm, row, 0), wu = load_w<false>(ru, vc, vm, row, 0);
+        __builtin_amdgcn_sched_barrier(0);
+#pragma unroll
+        for (unsigned j = 0; j < 5; ++j) {
+            const Weight cur = wg;
+            if (j < 4) wg = load_w<false>(rg, vc, vm, row, 32 * (j + 1));
+            __builtin_amdgcn_sched_barrier(0);
+            const ActB a{x.lo[j][lane], x.hi[j][lane], x.ss[j][lane]};
+            g = single_dot(cur, a, g);
+            __builtin_amdgcn_sched_barrier(0);
+            const Weight up = wu;
+            if (j < 4) wu = load_w<false>(ru, vc, vm, row, 32 * (j + 1));
+            __builtin_amdgcn_sched_barrier(0);
+            u = single_dot(up, a, u);
+            __builtin_amdgcn_sched_barrier(0);
+        }
+        const float gv = sum32(g), uv = sum32(u);
+        const unsigned out = tid_now();
+        if (!(out & 31)) {
+            x.y[0][m][r + (out >> 5)] = gv;
+            x.y[1][m][r + (out >> 5)] = uv;
+        }
+    }
+}
+
+// Fuse gate/up for pairs. Larger sets loop over projections to bound the
+// accumulator count. The stage writes a disjoint stripe from the
+// previous iteration when two banks fit. Publication then also retires the
+// other bank. Five (odd) stripes: include the row group in the bank parity.
+template <bool Shared, bool Pair>
+VJ_V_DEV void multi_task(__amdgpu_buffer_rsrc_t rg, __amdgpu_buffer_rsrc_t ru, unsigned own,
+                         unsigned ob, Tile& x, __amdgpu_buffer_rsrc_t xs) {
+    static_assert(!Pair || !Shared);
+    constexpr unsigned N = Pair ? 2 : kMaxM, stride = Shared ? kStride4 : kStride3;
+    constexpr bool ping = kTileN >= 2 * N;
+    const unsigned tid = tid_now(), half = tid >> 5, lane = tid & 31;
+    const unsigned t0 = __builtin_ctz(own), t1 = __builtin_ctz(own & (own - 1));
+    const unsigned slot = Pair ? unsigned(half == t1) : half;
+    const bool active = (own >> half) & 1;
+    const unsigned vc = half * stride + lane * (Shared ? 16 : 12);
+    const unsigned vm = half * stride + (Shared ? lane * 2 : (lane >> 1) * 4);
+#pragma nounroll
+    for (unsigned group = 0; group < (Pair ? 4 : 8); ++group) {
+        const unsigned r = (group & 3) * 8, p = group >> 2;
+        const auto rw = p ? ru : rg;
+        float g[N]{}, u[N]{};
+        const unsigned row = (32 * ob + r) * stride;
+#pragma nounroll
+        for (unsigned j = 0; j < 5; ++j) {
+            const unsigned base = ping ? (((r / 8 + j) & 1) * N) : 0;
+            ActB a{};
+            if (active) a = load_act(xs, (half * kGuBlocks + lane + 32 * j) * kBlockBytes);
+            Weight wg = load_w<Shared>(rw, vc, vm, row, j * 32), wu{};
+            if constexpr (Pair) wu = load_w<Shared>(ru, vc, vm, row, j * 32);
+            if (active) stage(x, base + slot, lane, a);
+            __syncthreads();
+#pragma unroll
+            for (unsigned m = 0; m < N; ++m) {
+                if constexpr (Pair) {
+                    pair_dot(x, base + m, lane, wg, wu, g[m], u[m]);
+                } else if (own & (1u << m)) {
+                    pin(wg);
+                    const uint4 l = x.lo[base + m][lane];
+                    int d = Shared ? dot_q4_bias_lo(wg.q, l) : dot_q3_lo(wg.q.x, wg.q.z, l);
+                    __builtin_amdgcn_sched_barrier(0);
+                    const uint4 h = x.hi[base + m][lane];
+                    d = Shared ? dot_q4_bias_hi(wg.q, h, d) : dot_q3_hi(wg.q.y, wg.q.z, h, d);
+                    g[m] = finish<Shared>(wg.m, x.ss[base + m][lane], d, g[m]);
+                    __builtin_amdgcn_sched_barrier(0);
+                }
+            }
+            if constexpr (!ping) __syncthreads();
+        }
+#pragma unroll
+        for (unsigned m = 0; m < N; ++m) if (Pair || (own & (1u << m))) {
+            const unsigned token = Pair ? (m ? t1 : t0) : m;
+            const float gv = sum32(g[m]), uv = Pair ? sum32(u[m]) : 0;
+            if (!lane) {
+                x.y[p][token][r + half] = gv;
+                if constexpr (Pair) x.y[1][token][r + half] = uv;
+            }
+        }
+    }
+}
+
+template <uint32_t MaxM>
+VJ_V_DEV void compute(const GuArgs& a) {
+    const auto& g = a.gu;
+    const uint32_t tid = threadIdx.x;
+    const uint32_t gx = gridDim.x;
+    const uint32_t full_grid = (MaxM * kVerifyRouted + 1u) * kVerifyOutBlocks;
+    const uint32_t cur_grid =
+        (g.M >= 1u && g.M <= MaxM) ? (g.M * kVerifyRouted + 1u) * kVerifyOutBlocks : 0u;
+    const bool grid_ok = (gx == vjverify::compact::kGrid) || (gx == full_grid) || (gx == cur_grid);
+    if (!vjverify::v3::gu_valid<false, true>(a) || g.q3_stride != kStride3 ||
+        g.expert_stride < uint64_t(g.q3_stride) * kVerifyInter || blockDim.x != vjverify::v3::kThreads ||
+        !grid_ok || blockDim.y != 1u || blockDim.z != 1u || gridDim.y != 1u || gridDim.z != 1u) {
+        if (!tid && !blockIdx.x) vjverify::v3::mark_status_sticky(g.status);
+        return;
+    }
+    const auto s = reinterpret_cast<const GuScratch __attribute__((address_space(4)))*>(a.scratch);
+    const uint32_t count = __builtin_amdgcn_readfirstlane(s->slots[0].pad);
+    if (!count || count > 1u + g.M * kVerifyRouted) {
+        if (!tid && !blockIdx.x) vjverify::v3::mark_status_sticky(g.status);
+        return;
+    }
+    __shared__ Tile x;
+    const uint32_t total = count * kVerifyOutBlocks;
+    for (uint32_t task = blockIdx.x; task < total; task += gx) {
+        const uint32_t i = task / kVerifyOutBlocks, ob = task % kVerifyOutBlocks;
+        const auto& slot = s->slots[i];
+        const uint32_t e = __builtin_amdgcn_readfirstlane(slot.expert);
+        const uint32_t p0 = __builtin_amdgcn_readfirstlane(slot.pairs[0]);
+        const uint32_t p1 = __builtin_amdgcn_readfirstlane(slot.pairs[1]);
+        const uint32_t own = i ? __builtin_amdgcn_readfirstlane(slot.pad) : ((1u << g.M) - 1u);
+        if (e >= g.experts || !own || (own >> g.M)) {
+            if (!tid) vjverify::v3::mark_status_sticky(g.status);
+            return;
+        }
+        const uint32_t xoff = offsetof(GuScratch, x) + (i ? 0u : sizeof(GuScratch::x[0]));
+        const auto xs = make_srd(a.scratch + xoff);
+        if (!i) {
+            multi_task<true, false>(make_srd(g.sh_gate_img), make_srd(g.sh_up_img), own, ob, x, xs);
+        } else {
+            const uint64_t off = uint64_t(e) * g.expert_stride;
+            const auto rg = make_srd(g.gate_img + off), ru = make_srd(g.up_img + off);
+            const uint32_t n = __builtin_amdgcn_readfirstlane(__builtin_popcount(own));
+            if (n == 1u) {
+                single_task(rg, ru, __builtin_amdgcn_readfirstlane(__builtin_ctz(own)), ob, x, xs);
+            } else if (n == 2u) {
+                multi_task<false, true>(rg, ru, own, ob, x, xs);
+            } else {
+                multi_task<false, false>(rg, ru, own, ob, x, xs);
+            }
+        }
+        __syncthreads();  // y visible to epilogue warps
+        const unsigned output = tid_now(), lane = output & 31u, m = output >> 5u;
+        if (own & (1u << m)) {
+            const uint32_t mask = (m < 3u ? p0 : p1) >> (6u * (m % 3u));
+            const float v = vswiglu(x.y[0][m][lane], x.y[1][m][lane], g.swiglu_limit);
+            const float mx = max32(fabsf(v));
+            const int code = q8_round(v, q8_inv(mx)), sum = sum32_i32(code);
+            const auto store = [&](uint32_t j, uint32_t p, bool zero) {
+                const uint32_t q = mul24(m, kVerifySlots * kVerifyOutBlocks) + j * kVerifyOutBlocks + ob;
+                gptr<int8_t>(g.eaq)[q * 32u + p] = zero ? int8_t(0) : int8_t(code);
+                if (!lane) {
+                    gptr<float>(g.eas)[q] = zero ? 0.0f : q8_scale(mx);
+                    gptr<int32_t>(g.easum)[q] = zero ? int32_t(0) : sum;
+                }
+            };
+            if (!i) store(kVerifyRouted, perm_nibble(lane), false);
+            for (uint32_t j = 0; j < kVerifyRouted; ++j)
+                if (mask & (1u << j)) store(j, perm_stripe(lane), !i);
+        }
+    }
+}
+}  // namespace vjverify::pmcgu

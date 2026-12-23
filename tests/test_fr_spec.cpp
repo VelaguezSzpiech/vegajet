@@ -5,6 +5,7 @@
 // Single-matrix draft head: 256-row round-up alignment + VEGAJET_FR_SPEC_ROWS, short_id <-> full_id round trips
 // at the 248,320-token vocab, byte-exact VJ_Q8_DP4A / VJ_Q4_A8 row slicing (odd-256 padding and XOR swizzle),
 // the frequency-table loader / fallback, and a lossless greedy speculative loop driven by the sliced head.
+#include <filesystem>
 #include "core/fr_spec.hpp"
 #include "core/quant_repacker.hpp"
 #include "tests/test_common.hpp"
@@ -403,7 +404,8 @@ int vocab_head_checks(std::mt19937& rng) {
         VJ_CHECK(select_draft_vocab(st, 1000, 256, {}, &top, &err));
         for (int32_t id : {17, 3, 999, 42}) VJ_CHECK(std::binary_search(top.begin(), top.end(), id));
         VJ_CHECK(st[17] > st[3] && st[3] > st[999] && st[999] > st[42]);
-        char path[] = "/tmp/vj_fr_spec_tableXXXXXX";
+        std::string pattern = (std::filesystem::temp_directory_path() / "vj_fr_spec_tableXXXXXX").string();
+        char* path = pattern.data();
         const int fd = mkstemp(path);
         VJ_CHECK(fd >= 0);
         VJ_CHECK(write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()));
@@ -767,6 +769,45 @@ int main() {
             }
             ++n_checks;
         }
+    }
+
+    // --- MTP draft-head shortlist: balanced per-rank allocation (never leaves a TP rank empty) ---
+    {
+        const uint32_t V = 157184u;
+        const std::vector<std::pair<uint32_t, uint32_t>> rr = {{0, 52416}, {52416, 104832}, {104832, 157184}};
+        const FrequencyTable ft = fallback_frequency_table(V);
+        const std::vector<double> sc = table_scores(ft, V);
+        const std::vector<int32_t> must = {151645, 1};  // one special token in rank 2, one low token in rank 0
+        MtpShortlistPlan plan;
+        std::string err;
+        VJ_CHECK(build_mtp_shortlist(sc, V, rr, 32768u, must, &plan, &err));
+        VJ_CHECK(plan.active && plan.rows == 32768u);
+        VJ_CHECK(plan.rank_rows[0] == 10944u && plan.rank_rows[1] == 10944u && plan.rank_rows[2] == 10880u);
+        VJ_CHECK(plan.rank_base[0] == 0u && plan.rank_base[1] == 10944u && plan.rank_base[2] == 21888u);
+        VJ_CHECK(plan.token_to_row[151645] >= 0 && plan.token_to_row[1] >= 0);
+        for (size_t r = 0; r < rr.size(); ++r) {
+            VJ_CHECK(plan.rank_rows[r] > 0u);
+            VJ_CHECK(plan.rank_tokens[r].size() == plan.rank_rows[r]);
+            for (size_t j = 0; j < plan.rank_tokens[r].size(); ++j) {
+                const int32_t tok = plan.rank_tokens[r][j];
+                VJ_CHECK(tok >= static_cast<int32_t>(rr[r].first) && tok < static_cast<int32_t>(rr[r].second));
+                if (j) VJ_CHECK(plan.rank_tokens[r][j - 1] < tok);
+                const uint32_t row = plan.rank_base[r] + static_cast<uint32_t>(j);
+                VJ_CHECK(plan.row_to_token[row] == tok && plan.token_to_row[tok] == static_cast<int32_t>(row));
+            }
+        }
+        // Even with all score mass concentrated on rank 0, the per-rank quotas stay balanced.
+        std::vector<double> skew(V, 0.0);
+        for (uint32_t t = 0; t < 52416u; ++t) skew[t] = 100.0;
+        MtpShortlistPlan skewed;
+        VJ_CHECK(build_mtp_shortlist(skew, V, rr, 32768u, {}, &skewed, &err));
+        VJ_CHECK(skewed.rank_rows[0] == 10944u && skewed.rank_rows[1] == 10944u && skewed.rank_rows[2] == 10880u);
+        // Requesting the whole vocabulary still fills every rank exactly to its range.
+        MtpShortlistPlan full;
+        VJ_CHECK(build_mtp_shortlist(sc, V, rr, 999999u, {}, &full, &err));
+        VJ_CHECK(full.rows == V && full.rank_rows[0] == 52416u && full.rank_rows[1] == 52416u &&
+                 full.rank_rows[2] == 52352u);
+        n_checks += 3;
     }
 
     n_checks += vocab_head_checks(rng);

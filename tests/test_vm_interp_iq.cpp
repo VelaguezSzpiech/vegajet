@@ -31,7 +31,8 @@ struct Arena {
     uint64_t put(const void* p, size_t n) {
         const uint64_t va = next;
         next += (n + 4095) / 4096 * 4096 + 4096;
-        std::memcpy(mem.add_region(va, std::max<size_t>(n, 1)), p, n);
+        auto* dst = mem.add_region(va, std::max<size_t>(n, 1));
+        if (n) std::memcpy(dst, p, n);
         return va;
     }
     uint64_t zeros(size_t n) {
@@ -164,6 +165,9 @@ void run_type(uint32_t type) {
 }  // namespace
 
 int main() {
+    Arena empty;
+    const uint64_t slot = empty.put(nullptr, 0);
+    check(empty.mem.contains(slot, 1) && !empty.mem.contains(slot, 2), "empty plane reserves only a placeholder");
     for (uint32_t t : {16u, 18u, 20u, 22u, 23u, 42u}) run_type(t);
     if (g_fail) {
         std::printf("test_vm_interp_iq: %d check(s) FAILED\n", g_fail);

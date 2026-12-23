@@ -1,0 +1,16 @@
+{
+  "id": "attn-index",
+  "before": {
+    "layer_overhead_us": 667.5500000000001
+  },
+  "after": {
+    "layer_overhead_us": 664.5500000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 27b plus isolated UPDATE 28a L20 score; PROOF.md"
+    }
+  },
+  "refuted_if": "L20 1M score fails to save 120 us or whole distributed index slower, or any changed score bit, mask or pick"
+}

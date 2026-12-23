@@ -17,11 +17,18 @@ class RigFeedback(unittest.TestCase):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             config = Path(d) / 'capture.json'
-            config.write_text(json.dumps(dict(cmd=['engine'], timeout=10, xray=True)))
+            since = '@1767258000'
+            config.write_text(json.dumps(dict(cmd=['engine'], timeout=890, xray=True, journal_since=since,
+                                              lease_deadline=rig.time.monotonic() + 900)))
             config.with_suffix('.stdout').write_text('')
-            with patch.dict(os.environ, {'VJ_XRAY_JSON': 'trace', 'VJ_VM_OP_PROFILE': '1'}), \
-                    patch.object(rig, 'Health'), patch.object(rig, 'monitored', return_value=(0, '')) as monitor:
+            with patch.dict(os.environ, {'VJ_XRAY_JSON': 'trace', 'VJ_VM_OP_PROFILE': '1', 'GPUQ_TOKEN': 'mock-only'}), \
+                    patch.object(rig, 'supervisor_chain', return_value=()), patch.object(rig, '_journal_start', None), patch.object(rig, 'Health') as health, \
+                    patch.object(rig, 'kernel_log', return_value=False) as journal, \
+                    patch.object(rig, 'monitored', return_value=(0, '')) as monitor:
+                health.return_value.journal_since = '@1767258060'
                 self.assertEqual(rig.operator_worker(config), 0)
+                journal.assert_called_once_with(since, config.with_suffix('.preflight.kernel.log'))
+                self.assertEqual(monitor.call_args.args[3].journal_since, since)
                 self.assertEqual(monitor.call_args.args[1].get('VJ_XRAY_JSON'), 'trace')
                 self.assertEqual(monitor.call_args.args[1].get('VJ_VM_OP_PROFILE'), '1')
 

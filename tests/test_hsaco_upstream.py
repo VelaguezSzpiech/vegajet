@@ -81,8 +81,16 @@ def blocked_targets():
 
 
 def added_targets():
-    calls = re.findall(r"vj_add_hsaco\(([^)]*)\)", (ROOT / "CMakeLists.txt").read_text())
-    return {c.split()[0] for c in calls}
+    """Registered kernel names, read by CMake itself from the single registration manifest."""
+    cmake = os.environ.get("VJ_CMAKE") or shutil.which("cmake")
+    if not cmake:
+        raise SystemExit("FAIL: cmake is required to read cmake/hsaco_manifest.cmake (set VJ_CMAKE)")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "manifest.tsv"
+        proc = run([cmake, f"-DVJ_HSACO_LIST_OUT={out}", "-P", str(ROOT / "cmake" / "hsaco_manifest_list.cmake")])
+        if proc.returncode:
+            raise SystemExit("FAIL: cmake/hsaco_manifest.cmake does not evaluate:\n" + proc.stderr.strip())
+        return {line.split("\t", 1)[0] for line in out.read_text().splitlines() if line}
 
 
 def check_audit_cli():
@@ -105,7 +113,7 @@ def check_blocklist():
     known = added_targets()
     stale = sorted(set(blocked) - known)
     if stale:
-        return fail("blocked targets no longer built by CMakeLists.txt: " + ", ".join(stale))
+        return fail("blocked targets no longer registered in cmake/hsaco_manifest.cmake: " + ", ".join(stale))
     print(f"PASS: {len(blocked)} documented upstream-clang blockers, all current targets")
     return 0
 

@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-window",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 641.575
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "qwen4-race COMMON UPDATE 32 agent flush; see PROOF.md"
+    }
+  },
+  "refuted_if": "saving below 45 us per prefetched row, any stale slot after wrap or any output change"
+}

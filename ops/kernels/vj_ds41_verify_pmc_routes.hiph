@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "vj_ds41_verify_pmc.hpp"
+#include "vj_ds41_verify_m12.hpp"
+
+namespace vjpmc {
+// Four waves classify independent experts. A pair of ballots covers all
+// 72 routes, including duplicates in the high bank. The shared candidate
+// records negative IDs rather than expert zero. All waves join before sort.
+VJ_V_DEV void classify(const int* ids, unsigned np, vjburst::Group* tmp, unsigned* order) {
+    const unsigned tid = threadIdx.x, lane = tid % 64;
+    const int lo = lane < 36 ? ids[lane] : -1;
+    const int hi = lane < np - 36 ? ids[36 + lane] : -1;
+    __shared__ Routes matches[73];
+    for (unsigned i = __builtin_amdgcn_readfirstlane(tid / 64); i <= np; i += 4) {
+        const int e = i < 36 ? __builtin_amdgcn_readlane(lo, i) : __builtin_amdgcn_readlane(hi, i - 36);
+        const uint64_t a = __ballot(lane < 36 && (i == np ? lo < 0 : lo == e));
+        const uint64_t b = __ballot(lane < np - 36 && (i == np ? hi < 0 : hi == e));
+        if (!lane) matches[i] = Routes{{a, b}};
+    }
+    __syncthreads();
+    if (tid <= np) {
+        const Routes r = matches[tid];
+        const int e = tid == np ? 0 : ids[tid];
+        const unsigned mask = tid == np ? (1u << (np / 6)) - 1 : e >= 0 && r.first(tid) ? r.owners() : 0;
+        auto& g = tmp[tid];
+        g.expert = e;
+        g.owners = mask;
+#pragma unroll
+        for (unsigned j = 0; j < 12; ++j)
+            g.masks[j] = r.slots(j);
+    }
+    __syncthreads();
+    // Stable heavy-first counting sort. Each lane ranks one item from
+    // each bank, with all earlier-bank ties preceding later-bank ties.
+    if (tid < 64) {
+        unsigned a = tid < 36 ? __popc(tmp[tid].owners) : 0;
+        unsigned b = tid < np - 36 ? __popc(tmp[tid + 36].owners) : 0;
+        const uint64_t before = (1ull << tid) - 1;
+        unsigned total = 0, da = 0, db = 0;
+#pragma unroll 3
+        for (unsigned k = 12; k; --k) {
+            uint64_t left = __ballot(a == k), right = __ballot(b == k);
+            if (a == k) da = total + __popcll(left & before);
+            total += __popcll(left);
+            if (b == k) db = total + __popcll(right & before);
+            total += __popcll(right);
+        }
+        if (a) order[tid] = da;
+        if (b) order[tid + 36] = db;
+        if (!tid) order[np] = total;
+    }
+    __syncthreads();
+}
+} // namespace vjpmc

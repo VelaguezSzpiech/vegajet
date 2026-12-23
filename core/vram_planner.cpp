@@ -9,6 +9,43 @@
 
 namespace vegajet::vram {
 
+PhysicalBudgetResult physical_budget(const std::vector<PhysicalRequest>& requests) {
+    PhysicalBudgetResult result;
+    if (requests.empty()) { result.error = "no devices"; return result; }
+    auto add = [](uint64_t& total, uint64_t value) {
+        if (value > UINT64_MAX - total) return false;
+        total += value;
+        return true;
+    };
+    for (const auto& r : requests) {
+        if (r.device_id.empty() || !r.capacity) {
+            result.error = "unknown physical identity or capacity"; return result;
+        }
+        uint64_t inside = 0, required = r.arena;
+        for (const auto& c : {r.model, r.kv, r.scratch, r.staging, r.other}) {
+            if (!add(inside, c.in_arena) || !add(required, c.outside_arena)) {
+                result.error = "allocation class overflow"; return result;
+            }
+        }
+        if (inside > r.arena) { result.error = "arena capacity exceeded"; return result; }
+        if (!add(required, r.mailbox) || !add(required, r.reservation)) {
+            result.error = "allocation total overflow"; return result;
+        }
+        auto it = std::find_if(result.devices.begin(), result.devices.end(),
+                               [&](const PhysicalTotal& d) { return d.device_id == r.device_id; });
+        if (it == result.devices.end()) {
+            result.devices.push_back({r.device_id, r.capacity, 0});
+            it = result.devices.end() - 1;
+        } else if (it->capacity != r.capacity) {
+            result.error = "inconsistent capacity for physical device " + r.device_id; return result;
+        }
+        if (!add(it->required, required)) { result.error = "physical total overflow"; return result; }
+        if (it->required > it->capacity) { result.error = "insufficient capacity for physical device " + r.device_id; return result; }
+    }
+    result.ok = true;
+    return result;
+}
+
 const char* fmt_name(Fmt f) {
     static const char* const k[] = {"IQ2_S", "IQ3_XXS", "Q4_K", "Q6_K", "VJ_Q4_A8", "VJ_Q4_DOT8", "VJ_DOT8_EXACT",
                                     "VJ_Q8_DP4A", "F16"};

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "ops/kernels/vj_ds41_verify_gu_woa_v3.hpp"
+
+namespace vjverify::v3 {
+using namespace vjverify::dev;
+
+template <bool Prep, bool AllowQ2 = false>
+VJ_V_DEV bool gu_valid(const GuArgs& a) {
+    const auto& g = a.gu;
+    const bool fused = (g.flags & kVerifyGuInputFp32) != 0u;
+    const bool cp = Prep && (g.coprune_flags & vjcoprune::kFlagEnabled) != 0u;
+    const bool am = Prep && (g.coprune_flags & vjcoprune::kFlagAcceptMoe) != 0u;
+    return a.scratch && g.M >= 1u && g.M <= VJ_VERIFY_MAXM && g.dim == kVerifyDim && g.inter == kVerifyInter &&
+           g.experts && g.swiglu_limit > 0.0f && (g.q3_stride == kGuBlocks * 14u ||
+           (AllowQ2 && g.q3_stride == kGuBlocks * 10u)) && g.w4_stride == kGuBlocks * 18u &&
+           g.gate_img && g.up_img && g.sh_gate_img && g.sh_up_img && g.xq && (fused || (g.xs && g.xsum)) &&
+           g.idx && g.eaq && g.eas && g.easum &&
+           (!(cp || am) || (g.w && g.coprune_kmin && g.coprune_kmin <= kVerifyRouted && g.coprune_wmin >= 0.0f)) &&
+           (!am || g.commit);
+}
+
+VJ_V_DEV void mark_status_sticky(uint64_t status) {
+    if (status) __builtin_nontemporal_store(1u, gptr<uint32_t>(status));
+}
+
+template <bool FailClosed = false, class Compact = void>
+VJ_V_DEV void prep_gu(const GuArgs& a) {
+    const auto& g = a.gu;
+    const uint32_t tid = threadIdx.x;
+    const bool bad_yz = FailClosed && (blockDim.y != 1u || blockDim.z != 1u || gridDim.y != 1u || gridDim.z != 1u);
+    constexpr bool compact = !__is_same(Compact, void);
+    if (!gu_valid<true, compact>(a) || blockDim.x != kThreads || gridDim.x != gu_prep_grid(g.M) || bad_yz) {
+        if (a.scratch && blockIdx.x == 0u) {
+            auto s = gptr<GuScratch>(a.scratch);
+            if constexpr (compact) {
+                if (!tid && !threadIdx.y && !threadIdx.z && !blockIdx.y && !blockIdx.z) s->slots[0].pad = 0;
+            }
+            // V4 must invalidate even if a malformed launch has fewer than
+            // 37 workitems (including a non-1D launch).
+            if constexpr (FailClosed) {
+                if (threadIdx.y == 0u && threadIdx.z == 0u && blockIdx.y == 0u && blockIdx.z == 0u)
+                    for (uint32_t j = tid; j <= kGuPairs; j += blockDim.x) s->slots[j].expert = -1;
+            } else if (tid <= kGuPairs) {
+                s->slots[tid].expert = -1;
+                s->slots[tid].pairs[0] = 0u;
+                s->slots[tid].pairs[1] = 0u;
+            }
+        }
+        if (tid == 0u && blockIdx.x == 0u) mark_status_sticky(g.status);
+        return;
+    }
+    auto s = gptr<GuScratch>(a.scratch);
+    if (blockIdx.x == 0u) {
+        // Exactly one schedule WG per rank/layer. Reuse the down kernel's
+        // selector; no selector, ballot loop or union LDS in the weight grid.
+        __shared__ vjcoprune::Workspace ws;
+        __shared__ float renorm[kMaxM];
+        __shared__ int32_t ids[kGuPairs];
+        const uint32_t np = g.M * kVerifyRouted;
+        const bool cp = (g.coprune_flags & vjcoprune::kFlagEnabled) != 0u;
+        const bool am = (g.coprune_flags & vjcoprune::kFlagAcceptMoe) != 0u;
+        const bool sel = cp || am;
+        const auto ip = gptr<const int32_t>(g.idx);
+        const auto wp = gptr<const float>(g.w);
+        const int32_t id = tid < np ? ip[tid] : -1;
+        const bool bad_id = id >= 0 && static_cast<uint32_t>(id) >= g.experts;
+        if (tid < np) {
+            ids[tid] = bad_id ? -1 : id;
+            if (sel) {
+                ws.id[tid] = ids[tid];
+                const float w = ids[tid] >= 0 ? wp[tid] : 0.0f;
+                ws.w[tid] = w > 0.0f ? w : 0.0f;
+                ws.flags[tid] = ids[tid] >= 0 ? vjcoprune::kPairActive : 0u;
+            }
+        }
+        if (bad_id) mark_status_sticky(g.status);
+        if (sel) {
+            __syncthreads();
+            if (tid < g.M) {
+                float sum = 0.0f;
+                for (uint32_t j = 0; j < kVerifyRouted; ++j) sum += ws.w[tid * kVerifyRouted + j];
+                ws.tok_sum[tid] = sum;
+            }
+            __syncthreads();
+            if (am)
+                vjcoprune::device_select_acceptmoe_ws(&ws, g.M, kVerifyRouted, g.coprune_kmin,
+                                                      g.coprune_wmin, g.commit, renorm);
+            else
+                vjcoprune::device_select_ws(&ws, g.M, kVerifyRouted, g.coprune_kmin,
+                                            g.coprune_max_unique, g.coprune_wmin, renorm);
+            if (tid < np && !(ws.flags[tid] & vjcoprune::kPairAdmitted)) ids[tid] = -1;
+        }
+        __syncthreads();
+        if constexpr (compact) {
+            Compact::build(ids, np, s);
+        } else if (tid <= np) {
+            const Slot slot = make_slot(ids, np, tid);
+            s->slots[tid].expert = slot.expert;
+            s->slots[tid].pairs[0] = slot.pairs[0];
+            s->slots[tid].pairs[1] = slot.pairs[1];
+        }
+    } else {
+        const uint32_t i = blockIdx.x - 1u, m = i / (kGuBlocks / 8u);
+        const uint32_t b = (i % (kGuBlocks / 8u)) * 8u + (tid >> 5), lane = tid & 31u;
+        const uint32_t xb = m * kGuBlocks + b;
+        const uint32_t xi = xb * 32u + lane;
+        int8_t code;
+        float scale;
+        int32_t sum;
+        if (g.flags & kVerifyGuInputFp32) {
+            const float v = gptr<const float>(g.xq)[xi];
+            const float mx = max32(fabsf(v));
+            code = static_cast<int8_t>(q8_round(v, q8_inv(mx)));
+            scale = q8_scale(mx);
+            sum = sum32_i32(code);
+        } else {
+            code = gptr<const int8_t>(g.xq)[xi];
+            scale = lane == 0u ? gptr<const float>(g.xs)[xb] : 0.0f;
+            sum = lane == 0u ? gptr<const int32_t>(g.xsum)[xb] : 0;
+        }
+        s->x[0][m][b].q[perm_stripe(lane)] = static_cast<uint8_t>(code);
+        s->x[1][m][b].q[perm_nibble(lane)] = static_cast<uint8_t>(code);
+        if (lane == 0u) {
+            s->x[0][m][b].scale = s->x[1][m][b].scale = scale;
+            s->x[0][m][b].sum = s->x[1][m][b].sum = sum;
+        }
+    }
+}
+
+} // namespace vjverify::v3

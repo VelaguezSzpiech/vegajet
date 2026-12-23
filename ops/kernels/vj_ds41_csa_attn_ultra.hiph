@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Short-context BF16 attention, included after the shared CSA device helpers.
+#include "vj_ds41_csa_attn_ultra_wave.hiph"
+
+#ifdef VJ_DS41_CSA_FAST_BUILD
+namespace {
+struct CsaWindowPacket { uint64_t codes; uint8_t scale; };
+#ifdef VJ_DS41_CSA_CPU_EMU
+inline
+#else
+__device__ __forceinline__
+#endif
+CsaWindowPacket csa_window_packet(csa_gcu8* row, uint32_t lane) {
+#ifdef VJ_DS41_CSA_CPU_EMU
+    uint64_t words;
+    std::memcpy(&words, row + lane * 8u, sizeof words);
+#else
+    const uint64_t words = *reinterpret_cast<csa_gcu64*>(row + lane * 8u);
+#endif
+    return {words, row[512u + lane / 4u]};
+}
+}
+#define VJ_CSA_ULTRA_ENTRY vj_ds41_csa_fast
+#else
+#define VJ_CSA_ULTRA_ENTRY vj_ds41_csa_attn_ultra
+#endif
+extern "C" __global__ __launch_bounds__(256, 6) void VJ_CSA_ULTRA_ENTRY(vjds41spec::MlaLatentArgs a) {
+    using namespace vjds41spec;
+#ifdef VJ_DS41_CSA_CPU_EMU
+    using GQ = const float4;
+#else
+    typedef __attribute__((address_space(1))) const float4 GQ;
+#endif
+    uint32_t cv = 0u;
+    const uint32_t h0 = csa_head0(a), lh = csa_local_heads(a);
+    const uint32_t nl = (a.flags >> kMlaClearLeftShift) & kMlaClearCountMask;
+    const uint32_t nr = (a.flags >> kMlaClearRightShift) & kMlaClearCountMask;
+#ifdef VJ_DS41_CSA_FAST_BUILD
+    // Widen the existing single-WG algorithm, never replace a split softmax.
+    constexpr uint32_t max_pos = 512u, max_cv = 512u;
+#else
+    constexpr uint32_t max_pos = 127u, max_cv = 128u;
+#endif
+    if (!csa_validate_args(a, &cv) || !(a.flags & kMlaFlagBf16Out) || gridDim.x != lh ||
+            a.pos > max_pos || cv > max_cv || nl > h0 || nr > a.heads - h0 - lh || nl + nr > lh) {
+        if (a.status && blockIdx.x == 0u && threadIdx.x == 0u)
+            *reinterpret_cast<csa_gu32*>(uintptr_t(a.status)) = 1u;
+#ifndef VJ_DS41_CSA_CPU_EMU
+        __builtin_amdgcn_s_waitcnt(0);
+#endif
+        return;
+    }
+    __shared__ float lut4[256], lut2[16], wm[4], wl[4], alpha[4], den;
+#ifdef VJ_DS41_CSA_FAST_BUILD
+    __shared__ float scale_lut[256];
+#endif
+    __shared__ int32_t sel[max_cv];
+    __shared__ float2 partial[4][256];
+    const uint32_t local = blockIdx.x, head = h0 + local, tid = threadIdx.x;
+    const uint32_t wave = csa_ultra_uniform(tid >> 6u), lane = tid & 63u;
+    const uint32_t lo = a.pos < 127u ? 127u - a.pos : 0u;
+    const uint32_t n = a.n_sel < cv ? a.n_sel : cv;
+    // Duplicate the read across the four waves, but use aligned x4 loads: no Q transpose or LDS Q reads.
+    GQ* q = reinterpret_cast<GQ*>(uintptr_t(a.qh)) + local * 128u + 2u * lane;
+    const float4 q0 = q[0], q1 = q[1];
+    lut4[tid] = csa_e4m3_scaled8(tid);
+    if (tid < 16u) lut2[tid] = vj_csa::e2m1_dec(tid);
+    for (uint32_t j = tid; j < n; j += 256u) sel[j] = reinterpret_cast<csa_gci32*>(uintptr_t(a.sel))[j];
+#ifdef VJ_DS41_CSA_FAST_BUILD
+    scale_lut[tid] = vj_csa::e8m0_dec(static_cast<uint8_t>(tid)) * 256.0f;
+#endif
+    __syncthreads();
+    const float qr[8] = {q0.x, q0.y, q0.z, q0.w, q1.x, q1.y, q1.z, q1.w};
+    float acc[8] = {}, m = -1e30f, l = 0.0f;
+    const auto attend = [&](const float (&kv)[8]) {
+        float dot = 0.0f;
+#pragma unroll
+        for (uint32_t k = 0; k < 8u; ++k) dot += qr[k] * kv[k];
+        const float s = csa_ultra_sum64(dot) * a.softmax_scale;
+        if (s > m) {
+            const float al = csa_exp_le0(m - s);
+            l = l * al + 1.0f;
+#pragma unroll
+            for (uint32_t k = 0; k < 8u; ++k) acc[k] = acc[k] * al + kv[k];
+            m = s;
+        } else {
+            const float w = csa_exp_le0(s - m);
+            l += w;
+#pragma unroll
+            for (uint32_t k = 0; k < 8u; ++k) acc[k] += w * kv[k];
+        }
+    };
+    uint32_t t = lo + ((wave - lo) & 3u);
+#ifdef VJ_DS41_CSA_FAST_BUILD
+    // Window rows are affine and present. Keep the next packed row in flight
+    // through this row's LUT, shuffle and softmax instead of serializing VMEM
+    // behind the current score. Selected compressed rows retain their own loop.
+    const auto window = [&](uint32_t j) {
+        const uint32_t slot = (a.pos + 1u + j) & 127u;
+        return csa_window_packet(reinterpret_cast<csa_gcu8*>(uintptr_t(a.win)) + slot * size_t(a.win_stride), lane);
+    };
+    CsaWindowPacket next{};
+    if (t < 128u) next = window(t);
+    for (; t < 128u; t += 4u) {
+        const CsaWindowPacket cur = next;
+        if (t + 4u < 128u) next = window(t + 4u);
+        float kv[8];
+        const float bs = scale_lut[cur.scale];
+#pragma unroll
+        for (uint32_t i = 0; i < 4u; ++i) {
+            kv[i] = lut4[(uint32_t(cur.codes) >> (8u * i)) & 255u] * bs;
+            kv[4u + i] = lut4[(uint32_t(cur.codes >> 32u) >> (8u * i)) & 255u] * bs;
+        }
+        attend(kv);
+    }
+#endif
+    // Preserve the baseline's wave ownership and per-wave softmax order.
+    for (; t < 128u + n; t += 4u) {
+        csa_gcu8* row;
+#ifdef VJ_DS41_CSA_FAST_BUILD
+        constexpr bool win = false;
+#else
+        const bool win = t < 128u;
+        if (win) {
+            row = reinterpret_cast<csa_gcu8*>(uintptr_t(a.win)) + (t - lo) * size_t(a.win_stride);
+        } else
+#endif
+        {
+            const int32_t idx = csa_ultra_uniform(sel[t - 128u]);
+            if (idx < 0 || uint32_t(idx) >= cv) continue;
+            row = reinterpret_cast<csa_gcu8*>(uintptr_t(a.cmp)) + uint32_t(idx) * size_t(a.cmp_stride);
+        }
+        float kv[8];
+        csa_load_row8(row, win, lane, lut4, lut2, kv);
+        attend(kv);
+    }
+    // Each wave owns its merge plane, so no serialized LDS read/modify/write between waves.
+#pragma unroll
+    for (uint32_t j = 0; j < 4u; ++j)
+        partial[wave][4u * lane + j] = {acc[2u * j], acc[2u * j + 1u]};
+    if (!lane) { wm[wave] = m; wl[wave] = l; }
+    __syncthreads();
+    if (!tid) {
+        float mx = wm[0];
+#pragma unroll
+        for (uint32_t j = 1; j < 4u; ++j) if (wm[j] > mx) mx = wm[j];
+        float sum = 0.0f;
+#pragma unroll
+        for (uint32_t j = 0; j < 4u; ++j) {
+            const float al = csa_exp_le0(wm[j] - mx);
+            alpha[j] = al;
+            sum += wl[j] * al;
+        }
+        den = sum + csa_exp_le0(reinterpret_cast<csa_gcf32*>(uintptr_t(a.sink))[head] - mx);
+    }
+    __syncthreads();
+    const float2 a0 = partial[0][tid], a1 = partial[1][tid], a2 = partial[2][tid], a3 = partial[3][tid];
+    // Same pairwise FMA tree and BF16 round before inverse RoPE; both elements of a RoPE pair are local.
+    const auto value = [&](float p0, float p1, float p2, float p3) {
+        const float p01 = fmaf(p1, alpha[1], p0 * alpha[0]);
+        const float p23 = fmaf(p3, alpha[3], p2 * alpha[2]);
+        return vj_csa::bf16_round((p01 + p23) / den);
+    };
+    float x = value(a0.x, a1.x, a2.x, a3.x), y = value(a0.y, a1.y, a2.y, a3.y);
+    if (tid >= 224u) {
+        const float angle = float(a.pos) * reinterpret_cast<csa_gcf32*>(uintptr_t(a.rope))[tid - 224u];
+        float sn, cs, rx, ry;
+        vj_csa::sincosf_local(angle, &sn, &cs);
+        vj_csa::rope_pair(x, y, cs, sn, -1, &rx, &ry);
+        x = rx; y = ry;
+    }
+    auto* out = reinterpret_cast<csa_gu32*>(uintptr_t(a.oq));
+    out[head * 256u + tid] = uint32_t(vj_csa::f32_to_bf16(x)) | (uint32_t(vj_csa::f32_to_bf16(y)) << 16u);
+    // At most one foreign row per useful WG, no extra WGs and no stores outside touched groups.
+    if (local < nl + nr) {
+        const uint32_t h = (local < nl ? h0 - nl : h0 + lh - nl) + local;
+        out[h * 256u + tid] = 0u;
+    }
+#ifndef VJ_DS41_CSA_CPU_EMU
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+#endif
+}
+#undef VJ_CSA_ULTRA_ENTRY

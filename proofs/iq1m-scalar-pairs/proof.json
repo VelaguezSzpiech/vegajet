@@ -1,0 +1,29 @@
+{
+  "claim": "iq1m-scalar-pairs standalone raw M1 step sensitivity (sealed UPDATE 28f common overhead)",
+  "baseline_us": 27463.773995882675,
+  "forecast_us": 27425.773995882628,
+  "inputs": [
+    {
+      "name": "IQ1_M hot_gu + hot_down us/step",
+      "value": 306.02,
+      "label": "MEASURED",
+      "source": "UPDATE 28h; main/work/t43/a46/mri.tsv grouped by IQ1_M; hs48 Down 0x2828, babb110 GU 0x27b8"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Reject below 38 us/step over the five IQ1_M projections, altered basis weights, loss beyond 28f, or register spills."
+}

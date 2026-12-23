@@ -1,0 +1,7 @@
+{
+ "claim":"First of its kind, no baseline. One TP3 context gather across all three DFly2 layers versus three W11-style calls, us/B6 at full window and 512 picks",
+ "baseline_us":12.99,"forecast_us":10.45,
+ "inputs":[{"name":"rows per layer","value":640,"label":"DERIVED","source":"W11 dfly2_ref.py context: 512 picks + 128 latents"},{"name":"local GB/s including decode","value":500,"label":"ESTIMATE","source":"58 percent of MEASURED 862 HBM GB/s (UPDATE 10)"},{"name":"dispatch us","value":1.27,"label":"MEASURED","source":"qwen4 UPDATE 32 via Neon PLAN"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.3143"]],
+ "refuted_if":"Any mismatch to target codec or W11 row order/mask, >12.54 us/B6 steady state (refit), or slower than separate gathers. No evidence of acceptance yet."
+}

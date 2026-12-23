@@ -1,0 +1,22 @@
+{
+  "schema_version": "2.0",
+  "id": "tag_w38_gu_act_fusion",
+  "title": "W38 TAG: fuse GU and activation bridge, 80 to 40 launches",
+  "description": "Replacement for the unsupported KD/trunk claim. Stamped M1 model only. Same workload, acceptance and non-launch service. No extrapolation to W33.",
+  "workload": "tag_h128_w38",
+  "scope": "step",
+  "target_tok_s": 60,
+  "expected_step_ms_delta": -0.18,
+  "expected_accepted": 1,
+  "expected_dispatch_delta": -40,
+  "claims": {"min_speedup": 1.01, "max_dispatch_delta": 0},
+  "kernels": [{
+    "name": "vj_ds41_fitq_t3_gu_act_fused",
+    "abi": {"kernarg_bytes": 384, "hidden_block_count_x_offset": 128},
+    "dispatches": 40, "grid": 4608, "active_wgs": 4608, "block_size": 256,
+    "vgpr": 40, "sgpr": 48, "lds_bytes": 4608, "dynamic_lds_bytes": 0, "text_bytes": 16000,
+    "vgpr_spill_count": 0, "sgpr_spill_count": 0, "private_segment_fixed_size": 0, "uses_dynamic_stack": false,
+    "hbm_bytes": 750000000, "ops_dp4a": 3774873600, "flops_fp16": 0, "flops_fp32": 4000000,
+    "bar0_bytes": 0, "bar0_syncs": 0, "delta_ms": -0.18
+  }]
+}

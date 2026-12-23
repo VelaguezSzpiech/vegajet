@@ -1,0 +1,1 @@
+{"id":"flow-handoff","before":{"layer_overhead_us":549.2},"after":{"layer_overhead_us":544.2},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"MEASURED 9.624 us ordinary host gap t43/a46host minus 4.624 sensitivity; see PROOF.md"}},"refuted_if":"Under 200 us per step net or different bytes"}

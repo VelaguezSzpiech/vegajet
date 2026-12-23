@@ -1,0 +1,16 @@
+{
+  "id": "iq-down-stream",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 640.288
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t41/a42/mri.tsv rank 0 hot_down total us/8; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 96.48 us/step saved, spills, lost occupancy or changed FP32 results"
+}

@@ -1,0 +1,35 @@
+{
+  "claim": "Mirror plus rank-zero peer gather fused into HC collapse, standalone sensitivity",
+  "baseline_us": 27463.77,
+  "forecast_us": 26903.77,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    },
+    {
+      "name": "saving_per_layer_us",
+      "value": 14,
+      "label": "DERIVED",
+      "source": "flow-mirror standalone 7 plus half 15 us posts UPDATE 28d rounded down"
+    },
+    {
+      "name": "rank2_bytes",
+      "value": 158138368,
+      "label": "DERIVED",
+      "source": "80*(24*81920+8192)+192 KiB"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 560 us saved per step vs hs42 without MIRROR, incorrect output, stale read, missed status or cap exceeded"
+}

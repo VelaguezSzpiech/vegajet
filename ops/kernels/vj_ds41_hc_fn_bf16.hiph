@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include <hip/hip_runtime.h>
+#include "vj_ds41_fused_math.hpp"
+
+// SOL/WOB row indices and block strides are both below 2^24.
+__device__ __forceinline__ unsigned hc_offset24(unsigned row, unsigned stride) {
+    unsigned offset;
+    asm("v_mul_u32_u24 %0, %1, %2" : "=v"(offset) : "v"(row), "v"(stride));
+    return offset;
+}
+
+// Four adjacent RNE BF16s, little-endian. Keep the original FP32 FMA tree.
+__device__ __forceinline__ float4 hc_fn4(VJGC<uint16_t> p) {
+    using Pair = uint32_t __attribute__((ext_vector_type(2)));
+    const Pair v = *reinterpret_cast<VJGC<Pair>>(p);
+    return {__uint_as_float(v.x << 16), __uint_as_float(v.x & 0xffff0000u),
+            __uint_as_float(v.y << 16), __uint_as_float(v.y & 0xffff0000u)};
+}

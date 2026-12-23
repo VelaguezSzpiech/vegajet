@@ -1,0 +1,1376 @@
+{
+  "active_bytes_per_step": {
+    "M1": {
+      "bytes_per_token_per_gpu": 3188129292,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 6.0,
+      "expected_unique_experts_total_40l": 240.0,
+      "m_tokens": 1,
+      "routed_active_full_bytes": 1794908160,
+      "routed_active_per_gpu_bytes": 598302720,
+      "total_active_per_gpu_bytes": 3188129292,
+      "total_active_per_gpu_gb": 3.1881,
+      "total_active_per_gpu_gib": 2.9692
+    },
+    "M16": {
+      "bytes_per_token_per_gpu": 694915577,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 85.53,
+      "expected_unique_experts_total_40l": 3421.207,
+      "m_tokens": 16,
+      "routed_active_full_bytes": 25586467980,
+      "routed_active_per_gpu_bytes": 8528822660,
+      "total_active_per_gpu_bytes": 11118649232,
+      "total_active_per_gpu_gb": 11.1186,
+      "total_active_per_gpu_gib": 10.355
+    },
+    "M2": {
+      "bytes_per_token_per_gpu": 1888541766,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 11.906,
+      "expected_unique_experts_total_40l": 476.25,
+      "m_tokens": 2,
+      "routed_active_full_bytes": 3561770880,
+      "routed_active_per_gpu_bytes": 1187256960,
+      "total_active_per_gpu_bytes": 3777083532,
+      "total_active_per_gpu_gb": 3.7771,
+      "total_active_per_gpu_gib": 3.5177
+    },
+    "M3": {
+      "bytes_per_token_per_gpu": 1452278454,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 17.72,
+      "expected_unique_experts_total_40l": 708.809,
+      "m_tokens": 3,
+      "routed_active_full_bytes": 5301026370,
+      "routed_active_per_gpu_bytes": 1767008790,
+      "total_active_per_gpu_bytes": 4356835362,
+      "total_active_per_gpu_gb": 4.3568,
+      "total_active_per_gpu_gib": 4.0576
+    },
+    "M32": {
+      "bytes_per_token_per_gpu": 554618938,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 152.01,
+      "expected_unique_experts_total_40l": 6080.392,
+      "m_tokens": 32,
+      "routed_active_full_bytes": 45473938389,
+      "routed_active_per_gpu_bytes": 15157979463,
+      "total_active_per_gpu_bytes": 17747806035,
+      "total_active_per_gpu_gb": 17.7478,
+      "total_active_per_gpu_gib": 16.5289
+    },
+    "M4": {
+      "bytes_per_token_per_gpu": 1231882142,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 23.443,
+      "expected_unique_experts_total_40l": 937.733,
+      "m_tokens": 4,
+      "routed_active_full_bytes": 7013105993,
+      "routed_active_per_gpu_bytes": 2337701998,
+      "total_active_per_gpu_bytes": 4927528570,
+      "total_active_per_gpu_gb": 4.9275,
+      "total_active_per_gpu_gib": 4.5891
+    },
+    "M5": {
+      "bytes_per_token_per_gpu": 1097860939,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 29.077,
+      "expected_unique_experts_total_40l": 1163.081,
+      "m_tokens": 5,
+      "routed_active_full_bytes": 8698434372,
+      "routed_active_per_gpu_bytes": 2899478124,
+      "total_active_per_gpu_bytes": 5489304696,
+      "total_active_per_gpu_gb": 5.4893,
+      "total_active_per_gpu_gib": 5.1123
+    },
+    "M6": {
+      "bytes_per_token_per_gpu": 1007050511,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 34.623,
+      "expected_unique_experts_total_40l": 1384.908,
+      "m_tokens": 6,
+      "routed_active_full_bytes": 10357429495,
+      "routed_active_per_gpu_bytes": 3452476498,
+      "total_active_per_gpu_bytes": 6042303070,
+      "total_active_per_gpu_gb": 6.0423,
+      "total_active_per_gpu_gib": 5.6273
+    },
+    "M8": {
+      "bytes_per_token_per_gpu": 890314128,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 45.455,
+      "expected_unique_experts_total_40l": 1818.218,
+      "m_tokens": 8,
+      "routed_active_full_bytes": 13598059372,
+      "routed_active_per_gpu_bytes": 4532686457,
+      "total_active_per_gpu_bytes": 7122513029,
+      "total_active_per_gpu_gb": 7.1225,
+      "total_active_per_gpu_gib": 6.6334
+    },
+    "Prefill_M128": {
+      "bytes_per_token_per_gpu": 279532882,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 332.845,
+      "expected_unique_experts_total_40l": 13313.815,
+      "m_tokens": 128,
+      "routed_active_full_bytes": 99571147335,
+      "routed_active_per_gpu_bytes": 33190382445,
+      "total_active_per_gpu_bytes": 35780209017,
+      "total_active_per_gpu_gb": 35.7802,
+      "total_active_per_gpu_gib": 33.3229
+    },
+    "Prefill_M256": {
+      "bytes_per_token_per_gpu": 157037778,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 377.185,
+      "expected_unique_experts_total_40l": 15087.417,
+      "m_tokens": 256,
+      "routed_active_full_bytes": 112835533946,
+      "routed_active_per_gpu_bytes": 37611844649,
+      "total_active_per_gpu_bytes": 40201671221,
+      "total_active_per_gpu_gb": 40.2017,
+      "total_active_per_gpu_gib": 37.4407
+    },
+    "Prefill_M512": {
+      "bytes_per_token_per_gpu": 79822542,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 383.879,
+      "expected_unique_experts_total_40l": 15355.163,
+      "m_tokens": 512,
+      "routed_active_full_bytes": 114837944882,
+      "routed_active_per_gpu_bytes": 38279314961,
+      "total_active_per_gpu_bytes": 40869141533,
+      "total_active_per_gpu_gb": 40.8691,
+      "total_active_per_gpu_gib": 38.0624
+    },
+    "Prefill_M64": {
+      "bytes_per_token_per_gpu": 420396329,
+      "dense_active_full_bytes": 7365770788,
+      "dense_per_gpu_bytes": 2589826572,
+      "expected_unique_experts_per_layer_avg": 243.845,
+      "expected_unique_experts_total_40l": 9753.807,
+      "m_tokens": 64,
+      "routed_active_full_bytes": 72946615638,
+      "routed_active_per_gpu_bytes": 24315538546,
+      "total_active_per_gpu_bytes": 26905365118,
+      "total_active_per_gpu_gb": 26.9054,
+      "total_active_per_gpu_gib": 25.0576
+    }
+  },
+  "architecture": {
+    "d_model": 5120,
+    "expert_hidden_dim": 2304,
+    "hc_iters": 20,
+    "hc_streams": 4,
+    "head_dim": 512,
+    "hidden_size": 5120,
+    "index_head_dim": 128,
+    "index_topk": 512,
+    "kv_elems_per_token": 74808,
+    "max_position_embeddings": 1048576,
+    "moe_intermediate_size": 2304,
+    "n_compressed_kv_layers": 37,
+    "n_expert_src": 384,
+    "n_expert_used": 6,
+    "n_full_attention": 0,
+    "n_head": 64,
+    "n_head_kv": 1,
+    "n_index_heads": 32,
+    "n_kv_layers": 75,
+    "n_layer": 40,
+    "n_moe_layers": 40,
+    "num_attention_heads": 64,
+    "num_experts": 384,
+    "num_experts_per_tok": 6,
+    "num_hidden_layers": 40,
+    "num_key_value_heads": 1,
+    "o_groups": 8,
+    "q_lora": 1280,
+    "qk_nope": 448,
+    "qk_rope": 64,
+    "shared_expert_intermediate_size": 2304,
+    "v_head_dim": 512,
+    "vocab": 129280,
+    "vocab_size": 129280
+  },
+  "external_tables": [
+    {
+      "bytes": 98305579008,
+      "name": "layers.1.engram.embed.weight",
+      "shard": "model-00047-of-00048.safetensors",
+      "shard_offset": 664
+    },
+    {
+      "bytes": 3072049344,
+      "name": "layers.1.engram.embed.scale",
+      "shard": "model-00047-of-00048.safetensors",
+      "shard_offset": 98305579672
+    },
+    {
+      "bytes": 98308270592,
+      "name": "layers.14.engram.embed.weight",
+      "shard": "model-00048-of-00048.safetensors",
+      "shard_offset": 672
+    },
+    {
+      "bytes": 3072133456,
+      "name": "layers.14.engram.embed.scale",
+      "shard": "model-00048-of-00048.safetensors",
+      "shard_offset": 98308271264
+    }
+  ],
+  "patterns": [
+    {
+      "bytes_each": 455065600,
+      "bytes_total": 455065600,
+      "cols": 5120,
+      "component": "head",
+      "count": 1,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "output.weight",
+      "role": "dense",
+      "rows": 129280,
+      "shape": [
+        5120,
+        129280
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 20480,
+      "bytes_total": 20480,
+      "cols": 1,
+      "component": "norm",
+      "count": 1,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "output_norm.weight",
+      "role": "norm",
+      "rows": 5120,
+      "shape": [
+        5120
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 455065600,
+      "bytes_total": 455065600,
+      "cols": 5120,
+      "component": "embed",
+      "count": 1,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "token_embd.weight",
+      "role": "dense",
+      "rows": 129280,
+      "shape": [
+        5120,
+        129280
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 2785280,
+      "bytes_total": 111411200,
+      "cols": 5120,
+      "component": "attn",
+      "count": 40,
+      "drafter": false,
+      "format": "Q8_0",
+      "pattern": "blk.N.attn_kv.weight",
+      "role": "dense",
+      "rows": 512,
+      "shape": [
+        5120,
+        512
+      ],
+      "src_dtype": "Q8_0",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 2048,
+      "bytes_total": 81920,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.attn_kv_a_norm.weight",
+      "role": "norm",
+      "rows": 512,
+      "shape": [
+        512
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 20480,
+      "bytes_total": 819200,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.attn_norm.weight",
+      "role": "norm",
+      "rows": 5120,
+      "shape": [
+        5120
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 23068672,
+      "bytes_total": 922746880,
+      "cols": 4096,
+      "component": "attn",
+      "count": 40,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "blk.N.attn_output_a.weight",
+      "role": "dense",
+      "rows": 8192,
+      "shape": [
+        4096,
+        1024,
+        8
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 28835840,
+      "bytes_total": 1153433600,
+      "cols": 8192,
+      "component": "attn",
+      "count": 40,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "blk.N.attn_output_b.weight",
+      "role": "dense",
+      "rows": 5120,
+      "shape": [
+        8192,
+        5120
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 6963200,
+      "bytes_total": 278528000,
+      "cols": 5120,
+      "component": "attn",
+      "count": 40,
+      "drafter": false,
+      "format": "Q8_0",
+      "pattern": "blk.N.attn_q_a.weight",
+      "role": "dense",
+      "rows": 1280,
+      "shape": [
+        5120,
+        1280
+      ],
+      "src_dtype": "Q8_0",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 5120,
+      "bytes_total": 204800,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.attn_q_a_norm.weight",
+      "role": "norm",
+      "rows": 1280,
+      "shape": [
+        1280
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 28835840,
+      "bytes_total": 1153433600,
+      "cols": 1280,
+      "component": "attn",
+      "count": 40,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "blk.N.attn_q_b.weight",
+      "role": "dense",
+      "rows": 32768,
+      "shape": [
+        1280,
+        32768
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 256,
+      "bytes_total": 10240,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.attn_sinks.weight",
+      "role": "norm",
+      "rows": 64,
+      "shape": [
+        64
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 1536,
+      "bytes_total": 61440,
+      "cols": 1,
+      "component": "router",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.exp_probs_b.bias",
+      "role": "router",
+      "rows": 384,
+      "shape": [
+        384
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 1536,
+      "bytes_total": 61440,
+      "cols": 1,
+      "component": "router",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.exp_probs_b_vl.bias",
+      "role": "router",
+      "rows": 384,
+      "shape": [
+        384
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 884736000,
+      "bytes_total": 14155776000,
+      "cols": 2304,
+      "component": "routed",
+      "count": 16,
+      "drafter": false,
+      "format": "IQ1_S",
+      "pattern": "blk.N.ffn_down_exps.weight",
+      "role": "routed-expert",
+      "rows": 1966080,
+      "shape": [
+        2304,
+        5120,
+        384
+      ],
+      "src_dtype": "IQ1_S",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 8110080,
+      "bytes_total": 324403200,
+      "cols": 2304,
+      "component": "shared-expert",
+      "count": 40,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "blk.N.ffn_down_shexp.weight",
+      "role": "shared-expert",
+      "rows": 5120,
+      "shape": [
+        2304,
+        5120
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 884736000,
+      "bytes_total": 32735232000,
+      "cols": 5120,
+      "component": "routed",
+      "count": 37,
+      "drafter": false,
+      "format": "IQ1_S",
+      "pattern": "blk.N.ffn_gate_exps.weight",
+      "role": "routed-expert",
+      "rows": 884736,
+      "shape": [
+        5120,
+        2304,
+        384
+      ],
+      "src_dtype": "IQ1_S",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 3932160,
+      "bytes_total": 157286400,
+      "cols": 5120,
+      "component": "router",
+      "count": 40,
+      "drafter": false,
+      "format": "BF16",
+      "pattern": "blk.N.ffn_gate_inp.weight",
+      "role": "router",
+      "rows": 384,
+      "shape": [
+        5120,
+        384
+      ],
+      "src_dtype": "BF16",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 8110080,
+      "bytes_total": 324403200,
+      "cols": 5120,
+      "component": "shared-expert",
+      "count": 40,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "blk.N.ffn_gate_shexp.weight",
+      "role": "shared-expert",
+      "rows": 2304,
+      "shape": [
+        5120,
+        2304
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 20480,
+      "bytes_total": 819200,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.ffn_norm.weight",
+      "role": "norm",
+      "rows": 5120,
+      "shape": [
+        5120
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 884736000,
+      "bytes_total": 32735232000,
+      "cols": 5120,
+      "component": "routed",
+      "count": 37,
+      "drafter": false,
+      "format": "IQ1_S",
+      "pattern": "blk.N.ffn_up_exps.weight",
+      "role": "routed-expert",
+      "rows": 884736,
+      "shape": [
+        5120,
+        2304,
+        384
+      ],
+      "src_dtype": "IQ1_S",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 8110080,
+      "bytes_total": 324403200,
+      "cols": 5120,
+      "component": "shared-expert",
+      "count": 40,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "blk.N.ffn_up_shexp.weight",
+      "role": "shared-expert",
+      "rows": 2304,
+      "shape": [
+        5120,
+        2304
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 96,
+      "bytes_total": 3840,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.hc_attn_base.weight",
+      "role": "norm",
+      "rows": 24,
+      "shape": [
+        24
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 1966080,
+      "bytes_total": 78643200,
+      "cols": 20480,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.hc_attn_fn.weight",
+      "role": "norm",
+      "rows": 24,
+      "shape": [
+        20480,
+        24
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 12,
+      "bytes_total": 480,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.hc_attn_scale.weight",
+      "role": "norm",
+      "rows": 3,
+      "shape": [
+        3
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 96,
+      "bytes_total": 3840,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.hc_ffn_base.weight",
+      "role": "norm",
+      "rows": 24,
+      "shape": [
+        24
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 1966080,
+      "bytes_total": 78643200,
+      "cols": 20480,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.hc_ffn_fn.weight",
+      "role": "norm",
+      "rows": 24,
+      "shape": [
+        20480,
+        24
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 12,
+      "bytes_total": 480,
+      "cols": 1,
+      "component": "norm",
+      "count": 40,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.hc_ffn_scale.weight",
+      "role": "norm",
+      "rows": 3,
+      "shape": [
+        3
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 81920,
+      "bytes_total": 163840,
+      "cols": 5120,
+      "component": "norm",
+      "count": 2,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.engram_gate.weight",
+      "role": "norm",
+      "rows": 4,
+      "shape": [
+        5120,
+        4
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 108134400,
+      "bytes_total": 216268800,
+      "cols": 6144,
+      "component": "engram",
+      "count": 2,
+      "drafter": false,
+      "format": "Q5_K",
+      "pattern": "blk.N.engram_kv.weight",
+      "role": "dense",
+      "rows": 25600,
+      "shape": [
+        6144,
+        25600
+      ],
+      "src_dtype": "Q5_K",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 5242880,
+      "bytes_total": 15728640,
+      "cols": 5120,
+      "component": "attn",
+      "count": 3,
+      "drafter": false,
+      "format": "BF16",
+      "pattern": "blk.N.attn_compressor_gate.weight",
+      "role": "dense",
+      "rows": 512,
+      "shape": [
+        5120,
+        512
+      ],
+      "src_dtype": "BF16",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 5242880,
+      "bytes_total": 20971520,
+      "cols": 5120,
+      "component": "attn",
+      "count": 4,
+      "drafter": false,
+      "format": "BF16",
+      "pattern": "blk.N.attn_compressor_kv.weight",
+      "role": "dense",
+      "rows": 512,
+      "shape": [
+        5120,
+        512
+      ],
+      "src_dtype": "BF16",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 2048,
+      "bytes_total": 8192,
+      "cols": 1,
+      "component": "norm",
+      "count": 4,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.attn_compressor_norm.weight",
+      "role": "norm",
+      "rows": 512,
+      "shape": [
+        512
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 131072,
+      "bytes_total": 524288,
+      "cols": 512,
+      "component": "attn",
+      "count": 4,
+      "drafter": false,
+      "format": "BF16",
+      "pattern": "blk.N.indexer.attn_k.weight",
+      "role": "dense",
+      "rows": 128,
+      "shape": [
+        512,
+        128
+      ],
+      "src_dtype": "BF16",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 10485760,
+      "bytes_total": 83886080,
+      "cols": 1280,
+      "component": "attn",
+      "count": 8,
+      "drafter": false,
+      "format": "BF16",
+      "pattern": "blk.N.indexer.attn_q_b.weight",
+      "role": "dense",
+      "rows": 4096,
+      "shape": [
+        1280,
+        4096
+      ],
+      "src_dtype": "BF16",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 512,
+      "bytes_total": 2048,
+      "cols": 1,
+      "component": "norm",
+      "count": 4,
+      "drafter": false,
+      "format": "F32",
+      "pattern": "blk.N.indexer.k_norm.weight",
+      "role": "norm",
+      "rows": 128,
+      "shape": [
+        128
+      ],
+      "src_dtype": "F32",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 327680,
+      "bytes_total": 2621440,
+      "cols": 5120,
+      "component": "attn",
+      "count": 8,
+      "drafter": false,
+      "format": "BF16",
+      "pattern": "blk.N.indexer.proj.weight",
+      "role": "dense",
+      "rows": 32,
+      "shape": [
+        5120,
+        32
+      ],
+      "src_dtype": "BF16",
+      "tp_shard": 1,
+      "vision": false
+    },
+    {
+      "bytes_each": 990904320,
+      "bytes_total": 3963617280,
+      "cols": 2304,
+      "component": "routed",
+      "count": 4,
+      "drafter": false,
+      "format": "IQ1_M",
+      "pattern": "blk.N.ffn_down_exps.weight",
+      "role": "routed-expert",
+      "rows": 1966080,
+      "shape": [
+        2304,
+        5120,
+        384
+      ],
+      "src_dtype": "IQ1_M",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 1167851520,
+      "bytes_total": 17517772800,
+      "cols": 2304,
+      "component": "routed",
+      "count": 15,
+      "drafter": false,
+      "format": "IQ2_XXS",
+      "pattern": "blk.N.ffn_down_exps.weight",
+      "role": "routed-expert",
+      "rows": 1966080,
+      "shape": [
+        2304,
+        5120,
+        384
+      ],
+      "src_dtype": "IQ2_XXS",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 1450967040,
+      "bytes_total": 5803868160,
+      "cols": 2304,
+      "component": "routed",
+      "count": 4,
+      "drafter": false,
+      "format": "IQ2_S",
+      "pattern": "blk.N.ffn_down_exps.weight",
+      "role": "routed-expert",
+      "rows": 1966080,
+      "shape": [
+        2304,
+        5120,
+        384
+      ],
+      "src_dtype": "IQ2_S",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 1309409280,
+      "bytes_total": 1309409280,
+      "cols": 2304,
+      "component": "routed",
+      "count": 1,
+      "drafter": false,
+      "format": "IQ2_XS",
+      "pattern": "blk.N.ffn_down_exps.weight",
+      "role": "routed-expert",
+      "rows": 1966080,
+      "shape": [
+        2304,
+        5120,
+        384
+      ],
+      "src_dtype": "IQ2_XS",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 1167851520,
+      "bytes_total": 2335703040,
+      "cols": 5120,
+      "component": "routed",
+      "count": 2,
+      "drafter": false,
+      "format": "IQ2_XXS",
+      "pattern": "blk.N.ffn_gate_exps.weight",
+      "role": "routed-expert",
+      "rows": 884736,
+      "shape": [
+        5120,
+        2304,
+        384
+      ],
+      "src_dtype": "IQ2_XXS",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 1167851520,
+      "bytes_total": 2335703040,
+      "cols": 5120,
+      "component": "routed",
+      "count": 2,
+      "drafter": false,
+      "format": "IQ2_XXS",
+      "pattern": "blk.N.ffn_up_exps.weight",
+      "role": "routed-expert",
+      "rows": 884736,
+      "shape": [
+        5120,
+        2304,
+        384
+      ],
+      "src_dtype": "IQ2_XXS",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 990904320,
+      "bytes_total": 990904320,
+      "cols": 5120,
+      "component": "routed",
+      "count": 1,
+      "drafter": false,
+      "format": "IQ1_M",
+      "pattern": "blk.N.ffn_gate_exps.weight",
+      "role": "routed-expert",
+      "rows": 884736,
+      "shape": [
+        5120,
+        2304,
+        384
+      ],
+      "src_dtype": "IQ1_M",
+      "tp_shard": 3,
+      "vision": false
+    },
+    {
+      "bytes_each": 990904320,
+      "bytes_total": 990904320,
+      "cols": 5120,
+      "component": "routed",
+      "count": 1,
+      "drafter": false,
+      "format": "IQ1_M",
+      "pattern": "blk.N.ffn_up_exps.weight",
+      "role": "routed-expert",
+      "rows": 884736,
+      "shape": [
+        5120,
+        2304,
+        384
+      ],
+      "src_dtype": "IQ1_M",
+      "tp_shard": 3,
+      "vision": false
+    }
+  ],
+  "prune_summary": {
+    "avg_bytes_per_routed_expert_full": 7478784,
+    "bytes_per_routed_expert_full_per_layer": [
+      6912000,
+      6912000,
+      6912000,
+      6912000,
+      6912000,
+      7188480,
+      7649280,
+      7649280,
+      8386560,
+      7649280,
+      7649280,
+      8386560,
+      7649280,
+      7649280,
+      6912000,
+      6912000,
+      7649280,
+      6912000,
+      7649280,
+      6912000,
+      8386560,
+      6912000,
+      6912000,
+      7188480,
+      8017920,
+      9123840,
+      7649280,
+      7649280,
+      7649280,
+      7649280,
+      7649280,
+      6912000,
+      7188480,
+      6912000,
+      6912000,
+      6912000,
+      6912000,
+      7188480,
+      8202240,
+      9861120
+    ],
+    "kept_experts_per_layer": [
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384,
+      384
+    ],
+    "kept_mean_per_layer": 384.0,
+    "layers_present": 40,
+    "routed_bits_per_weight": 1.690625
+  },
+  "quantization": {
+    "dense": [
+      "BF16",
+      "Q5_K",
+      "Q8_0"
+    ],
+    "norm": [
+      "F32"
+    ],
+    "routed-expert": [
+      "IQ1_M",
+      "IQ1_S",
+      "IQ2_S",
+      "IQ2_XS",
+      "IQ2_XXS"
+    ],
+    "router": [
+      "BF16",
+      "F32"
+    ],
+    "shared-expert": [
+      "Q5_K"
+    ]
+  },
+  "schema_version": 1,
+  "serving_config": {
+    "ctx": 1048576,
+    "model_copies": 1,
+    "n_ctx_train": 1048576,
+    "ngram_tables": "external official FP8 1214",
+    "placement": "tp3",
+    "rank_fractions": {
+      "heads": [
+        0.34375,
+        0.328125,
+        0.328125
+      ],
+      "hidden": [
+        0.3333333333333333,
+        0.3333333333333333,
+        0.3333333333333333
+      ],
+      "host": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "none": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "shared": [
+        0.3333333333333333,
+        0.3333333333333333,
+        0.3333333333333333
+      ],
+      "vision": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "vocab": [
+        0.33341584158415843,
+        0.33341584158415843,
+        0.3331683168316832
+      ]
+    },
+    "rows_per_step_are": "per model",
+    "sharding_layout": "TP3 hot 3/3/3; cold even/odd expert 4/2/3 or 3/2/4 blocks of 256",
+    "status": "DRAFT: derived from the tensor table, no measured engine arena",
+    "tp": 3,
+    "weight_layout": "file"
+  },
+  "source_pack": {
+    "arch": "deepseek_v41",
+    "dimensions": "expert sizes checked against the headers of the sha256 verified GGUF shards; bytes on the cards from the real load",
+    "kind": "allocation",
+    "path": "iq1m_allocation.txt",
+    "sha256sums_sha256": "0174b3aae4b99fed4f84057c6b6548f3c972fef10f344c3834ba1e7f7c9e380d",
+    "table_sha256": "2a1be3eeebf8dbe06106733ec1cc6f1244107b4c8f92bced449a96dc34b428f5"
+  },
+  "spec_id": "ds41_iq1m_tp3",
+  "spec_type": "model",
+  "totals": {
+    "backbone_by_role": {
+      "dense": {
+        "bytes": 4869685248,
+        "tensors": 231
+      },
+      "norm": {
+        "bytes": 159424960,
+        "tensors": 451
+      },
+      "routed-expert": {
+        "bytes": 114874122240,
+        "tensors": 120
+      },
+      "router": {
+        "bytes": 157409280,
+        "tensors": 120
+      },
+      "shared-expert": {
+        "bytes": 973209600,
+        "tensors": 120
+      }
+    },
+    "backbone_bytes": 121033851328,
+    "backbone_gib": 112.7216,
+    "by_component": {
+      "attn": {
+        "bytes": 3743285248,
+        "tensors": 227
+      },
+      "embed": {
+        "bytes": 455065600,
+        "tensors": 1
+      },
+      "engram": {
+        "bytes": 216268800,
+        "tensors": 2
+      },
+      "head": {
+        "bytes": 455065600,
+        "tensors": 1
+      },
+      "norm": {
+        "bytes": 159424960,
+        "tensors": 451
+      },
+      "routed": {
+        "bytes": 114874122240,
+        "tensors": 120
+      },
+      "router": {
+        "bytes": 157409280,
+        "tensors": 120
+      },
+      "shared-expert": {
+        "bytes": 973209600,
+        "tensors": 120
+      }
+    },
+    "by_role": {
+      "dense": {
+        "bytes": 4869685248,
+        "tensors": 231
+      },
+      "norm": {
+        "bytes": 159424960,
+        "tensors": 451
+      },
+      "routed-expert": {
+        "bytes": 114874122240,
+        "tensors": 120
+      },
+      "router": {
+        "bytes": 157409280,
+        "tensors": 120
+      },
+      "shared-expert": {
+        "bytes": 973209600,
+        "tensors": 120
+      }
+    },
+    "drafter_by_role": {},
+    "drafter_bytes": 0,
+    "drafter_gib": 0.0,
+    "host_table_bytes": 0,
+    "total_bytes": 121033851328,
+    "total_gb": 121.0339,
+    "total_gib": 112.7216,
+    "total_tensors": 1042,
+    "vision_bytes_not_resident": 0
+  },
+  "tp_sharding_summary": {
+    "backbone_per_gpu_bytes": 40932004288,
+    "backbone_per_gpu_gib": 38.1209,
+    "backbone_replicated_bytes": 830505408,
+    "backbone_sharded_bytes": 120203345920,
+    "pack_per_gpu_bytes": 40932004288,
+    "pack_per_gpu_gib": 38.1209,
+    "pack_replicated_bytes": 830505408,
+    "pack_sharded_bytes": 120203345920,
+    "per_rank_backbone_bytes_even": [
+      40932004288,
+      40881541568,
+      40881316288
+    ],
+    "per_rank_weight_bytes_even": [
+      40932004288,
+      40881541568,
+      40881316288
+    ],
+    "tp": 3
+  }
+}

@@ -11,6 +11,7 @@
 //   top          frames rendered from live samples (rates from two scrapes) and from sysfs; run_top exit codes.
 //   chat REPL    streaming and non-streaming turns, /stats /clear /save /load /system /help /quit, --system,
 //                errors leave the history untouched, the next request carries the whole conversation.
+#include <filesystem>
 #include "cli/chat_repl.hpp"
 #include "cli/http_mini.hpp"
 #include "cli/tui_top.hpp"
@@ -61,7 +62,8 @@ void write_file(const std::string& p, const std::string& s) {
 }
 
 std::string tmpdir() {
-    char t[] = "/tmp/vj_obs_XXXXXX";
+    std::string pattern = (std::filesystem::temp_directory_path() / "vj_obs_XXXXXX").string();
+    char* t = pattern.data();
     VJ_CHECK(::mkdtemp(t));
     return t;
 }

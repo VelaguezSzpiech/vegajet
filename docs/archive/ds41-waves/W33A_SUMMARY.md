@@ -1,0 +1,6 @@
+# W33A — AQL fences and ready Engram batches
+
+- `VJ_AQL_RELEASE_NONE=1`, `VJ_AQL_ACQ_NONE=1` (diagnostic only), and `VJ_AQL_ACQ_NONE_BAR0=1` (barrier-free packets) opt into reduced scopes. Unset/0 retains the original policy. Model creation prints rank-0 token-plan counts, not dynamic verify counts. Keep toggles fixed for the process; cached headers depend on them.
+- Async verify checks T0 readiness before scheduling cuts. Warm LRU hits and already landed reads use upfront gather/upload and the ordinary unified submission path. Pending reads retain staging; normal queue limits still apply.
+- Card-0 coordinator diagnostic: build `vj_aql_fence_bench` in a GPU build and run `vj_aql_fence_bench --run-gpu BUILD/hsaco` under the rig queue. Five modes use 600 one-wave zero-length memsets each, median of 21 warmed submit-and-wait samples. Packet 0 retains SYSTEM acquire and barrier; completion retains SYSTEM/SYSTEM. Timing includes CPU replay and completion overhead.
+- Offline Release build: benchmark target and all requested tests built. Seven CTests passed (new fence matrix, fast verify, prebaked 272B, host zero, Engram, DS41 fences, BAR0 safety). The real host LRU fixture verified zero reads and no planned cuts. No GPU execution, timing, or silicon parity claims. Check token parity and repeatability before using relaxed scopes for inference.

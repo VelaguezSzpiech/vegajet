@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+
+template <class T>
+VJ_CSA_HD T csa_ultra_uniform(T x) {
+#ifdef __HIP_DEVICE_COMPILE__
+    return __builtin_amdgcn_readfirstlane(x);
+#else
+    return x;
+#endif
+}
+#ifdef VJ_DS41_CSA_CPU_EMU
+static inline float csa_ultra_sum64(float v) { return vjmla::wave_sum64(v); }
+#else
+__device__ __forceinline__ float csa_ultra_sum64(float v) {
+    v += vjmla::swz<0x401F>(v);  // xor 16
+    v += vjmla::swz<0x201F>(v);  // xor 8
+    v += vjmla::swz<0x101F>(v);  // xor 4
+    // Keep the baseline reduction order. Intra-quad XORs use DPP, not LDS wait-producing swizzles.
+    v += vj_csa::u2f(__builtin_amdgcn_mov_dpp(vj_csa::f2u(v), 0x4e, 15, 15, false));  // xor 2
+    v += vj_csa::u2f(__builtin_amdgcn_mov_dpp(vj_csa::f2u(v), 0xb1, 15, 15, false));  // xor 1
+    return v + __shfl_xor(v, 32, 64);
+}
+#endif

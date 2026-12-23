@@ -1,0 +1,15 @@
+vj_verify_pmc_gu2=192
+vj_verify_pmc_gu4=192
+vj_verify_pmc_gu6=192
+vj_verify_pmc_gu12=192
+vj_verify_pmc_prep12=192
+vj_verify_pmc_down2=112
+vj_verify_pmc_down4=112
+vj_verify_pmc_down6=112
+vj_verify_pmc_down12=112
+vj_verify_pmc_hc6=152
+vj_verify_pmc_pre6=152
+vj_verify_pmc_hc12=152
+vj_verify_pmc_pre12=152
+vj_verify_pmc_pre6_v2=152
+vj_verify_pmc_hc6_v2=152

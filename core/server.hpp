@@ -4,6 +4,7 @@
 //   GET  /                       embedded web UI (ui/index.html; see cmake/lanes/ui_embed.cmake)
 //   GET  /ui/*                   embedded ui/app.js and ui/style.css (public: no API key needed)
 //   GET  /health                 {"status":"ok", ...}
+//   GET  /v1/status              last completed generation, lifetime counters and optional MI50 sensors
 //   GET  /v1/models              one model entry (ServerOptions::model_id)
 //   POST /v1/chat/completions    JSON, or Server-Sent Events when "stream": true
 //   GET  /metrics                ServerOptions::metrics_text() (Prometheus text, core/metrics) when it is set
@@ -50,7 +51,7 @@ namespace vegajet::serve {
 // role, content, plus reasoning_content / tool_calls (assistant) and tool_call_id / name (tool).
 using ChatTurn = toolcall::Turn;
 
-enum class FinishReason : uint8_t { Stop = 0, Length = 1, Cancelled = 2, Error = 3, ToolCalls = 4 };
+enum class FinishReason : uint8_t { Stop = 0, Length = 1, Cancelled = 2, Error = 3, ToolCalls = 4, LoopDetected = 5 };
 const char* finish_reason_name(FinishReason f);
 
 struct TopLogprob {
@@ -84,6 +85,9 @@ struct GenerateRequest {
     // Optional per-token logprob callback set by the server when logprobs == true; called right before TokenSink.
     std::function<void(const TokenLogprobInfo&)> on_logprob;
     uint32_t context_limit = 0;  // server limit supplied to tokenized generation adapters
+    // Like TokenSink, valid only during generate(). Poll between prefill chunks, before there are tokens to send.
+    std::function<bool()> should_cancel;
+    bool cancelled() const { return should_cancel && should_cancel(); }
 };
 
 struct GenerateResult {
@@ -97,6 +101,8 @@ struct GenerateResult {
     double mean_accept() const { return spec_verified ? static_cast<double>(spec_accepted) / static_cast<double>(spec_verified) : 0.0; }
     std::string error;               // non-empty: request failed
     int http_status = 0;             // error status; 0 defaults to HTTP 500
+    uint32_t prefix_reused_tokens = 0;
+    uint64_t engram_lru_hits = 0, engram_unique_rows = 0;  // last sampled batch
 };
 
 // Receives one decoded token piece (any bytes; may split UTF-8 sequences). Returns false when generation must stop
@@ -210,23 +216,34 @@ struct ServerOptions {
     std::string api_key;               // empty: authentication disabled; never log this value
     uint16_t port = 8080;               // 0: ephemeral (read it back with port())
     std::string model_id = "vegajet";
+    bool host_logits = false;
+    uint32_t total_context = 0;
     uint32_t context_length = 0;        // reported in /v1/models when non-zero
+    uint32_t ctx_per_slot = 0;          // non-zero: per-slot prompt limit (e.g. DS4.1 VJ_DS41_MULTI_SLOT=1)
     int32_t default_max_tokens = 256;
     int32_t max_tokens_cap = 0;         // 0: no cap
+    bool allow_presence = true;         // false for argmax-only engines
+    float presence_penalty = 0;
+    uint32_t presence_window = sampling::kPresenceWindow;
     size_t max_header_bytes = 16 * 1024;
-    size_t max_body_bytes = 8u << 20;
+    size_t max_body_bytes = 64u << 20;   // serialized request bytes, independent of the model token limit
     size_t max_json_nodes = 65536;
     size_t max_model_name_len = 128;
     size_t max_queue = 16;              // queued + running generations
     size_t max_connections = 256;
-    size_t reserve_connections = 2;  // overflow slots restricted to /health and /metrics
+    size_t reserve_connections = 2;  // overflow slots restricted to /health, /metrics and /v1/status
     int idle_timeout_ms = 30000;        // idle keep-alive / slow-header connections are closed after this
     int send_timeout_ms = 10000;        // a client that stops reading for this long is dropped
     bool parse_reasoning = true;        // split a leading <think>...</think> into reasoning_content
+    bool ds41_chat = false;             // the generator uses the native DeepSeek-V4.1 prompt/prefill
+    bool ds41_thinking = false;
     size_t workers = 1;                 // concurrent generations (> 1 needs a GenerateFn that is safe to call concurrently)
     std::function<std::string()> metrics_text;  // set: GET /metrics serves it (Prometheus text, core/metrics)
     // CORS allow-list: exact origins (`https://host:port`), empty by default = same-origin only, no CORS header.
     std::vector<std::string> cors_origins;
+    std::string pack_name;             // basename only, defaults to model_id
+    uint32_t tp_ranks = 1;
+    std::string status_sysfs_root;     // empty disables sensor reads (mock/offline)
     UiHandler rig_json;                         // set: GET /vj/v1/rig serves it; unset: 501
     UiHandler plan_json;                        // set: GET /vj/v1/plan serves it; unset: 501
     PlanPostHandler plan_post;                  // set: POST /vj/v1/plan serves it; unset: 501

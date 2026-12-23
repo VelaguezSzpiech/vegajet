@@ -1,0 +1,29 @@
+{
+  "claim": "Host residual standalone sensitivity per full-tile input token, sealed common overhead",
+  "baseline_us": 27463.77399588272,
+  "forecast_us": 25963.77399588272,
+  "inputs": [
+    {
+      "name": "second HC post us/input",
+      "value": 1200.8,
+      "label": "MEASURED",
+      "source": "main/work/t43/pre129.log"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Mismatch, slower tile, or isolated second HC post saving below 600 us/input on matched full tiles"
+}

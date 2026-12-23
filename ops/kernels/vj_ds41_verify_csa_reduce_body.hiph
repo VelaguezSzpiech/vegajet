@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Split-KV reduce body, textually shared by the linear reduce (VJ_REDUCE_ROW = verify_csa_row) and the tree
+// twin (VJ_REDUCE_ROW = verify_csa_row_at(..., depth)). Kept as text, not a template, so the linear objects'
+// token stream and code are byte-identical to the pre-tree source. No include guard: included once per kernel.
+    using namespace vjds41spec;
+    using namespace vjds41verifyattn;
+    constexpr uint32_t kSlots = vjds41verifyattn::kSlots;
+    const uint32_t m = blockIdx.z, tid = threadIdx.x, local = blockIdx.x;
+    const auto a = VJ_REDUCE_ROW(args.attn, m);
+    const uint32_t h0 = csa_head0(a), lh = csa_local_heads(a), head = h0 + local;
+    const uint32_t nl = (a.flags >> kMlaClearLeftShift) & kMlaClearCountMask;
+    const uint32_t nr = (a.flags >> kMlaClearRightShift) & kMlaClearCountMask;
+    if (!csa_validate_args(a, nullptr) || !(a.flags & kMlaFlagBf16Out) || gridDim.x != lh ||
+            nl > h0 || nr > a.heads - h0 - lh || nl + nr > lh ||
+            !a.os || args.wph < 2u || args.wph > kMaxWph || gridDim.z > kMaxRows) return;
+    const uint32_t nsp = a.pos < kSlots ? 1u : args.wph;
+    const auto* p = reinterpret_cast<const VerifyCsaPartial*>(uintptr_t(a.os)) + partial_slot(m, lh, local, args.wph, 0);
+    // Uniform split headers, at most four. Keep weights local and unroll
+    // bounded reads so independent accumulator pairs can be in flight.
+    float weight[kMaxWph], den;
+    {
+        float mx = p[0].max, sum = p[0].sum;
+        if (nsp > 1u) {
+            mx = -1e30f;
+#pragma unroll
+            for (uint32_t sp = 0; sp < kMaxWph; ++sp)
+                if (sp < nsp && p[sp].max > mx) mx = p[sp].max;
+            sum = 0.0f;
+#pragma unroll
+            for (uint32_t sp = 0; sp < kMaxWph; ++sp) {
+                if (sp >= nsp) break;
+                const float al = csa_exp_le0(p[sp].max - mx);
+                weight[sp] = al;
+                sum = fmaf(p[sp].sum, al, sum);
+            }
+        }
+        den = sum + csa_exp_le0(reinterpret_cast<csa_gcf32*>(uintptr_t(a.sink))[head] - mx);
+    }
+    // In the unsplit row there is no second softmax merge in the scalar path.
+    float x = p[0].acc[2u * tid], y = p[0].acc[2u * tid + 1u];
+    if (nsp > 1u) {
+        x = fmaf(x, weight[0], 0.0f);
+        y = fmaf(y, weight[0], 0.0f);
+#pragma unroll
+        for (uint32_t sp = 1; sp < kMaxWph; ++sp) {
+            if (sp >= nsp) break;
+            x = fmaf(p[sp].acc[2u * tid], weight[sp], x);
+            y = fmaf(p[sp].acc[2u * tid + 1u], weight[sp], y);
+        }
+    }
+    x = vj_csa::bf16_round(x / den);
+    y = vj_csa::bf16_round(y / den);
+    if (tid >= 224u) {
+        const float angle = float(a.pos) * reinterpret_cast<csa_gcf32*>(uintptr_t(a.rope))[tid - 224u];
+        float sn, cs, rx, ry;
+        vj_csa::sincosf_local(angle, &sn, &cs);
+        vj_csa::rope_pair(x, y, cs, sn, -1, &rx, &ry);
+        x = rx; y = ry;
+    }
+    auto* out = reinterpret_cast<csa_gu32*>(uintptr_t(a.oq));
+    const unsigned pair = uint32_t(vj_csa::f32_to_bf16(x)) | (uint32_t(vj_csa::f32_to_bf16(y)) << 16u);
+    out[head * 256u + tid] = pair;
+#ifdef VJ_MACRO_REDUCE
+    vjmacro::emit(packet.woa, head, m, pair);
+    if (local < nl + nr) vjmacro::emit(packet.woa, (local < nl ? h0 - nl : h0 + lh - nl) + local, m, 0);
+#endif
+    if (!(args.attn.ultra_short && a.pos < kSlots)) {
+        for (uint32_t h = local; h < a.heads; h += lh)
+            if (h < h0 || h >= h0 + lh) out[h * 256u + tid] = 0u;
+    } else if (local < nl + nr) {
+        const uint32_t h = (local < nl ? h0 - nl : h0 + lh - nl) + local;
+        out[h * 256u + tid] = 0u;
+    }
+#ifndef VJ_DS41_CSA_CPU_EMU
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+#endif

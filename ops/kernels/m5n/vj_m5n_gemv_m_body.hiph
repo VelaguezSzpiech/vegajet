@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Matrix products of the fast verify step, M = 2..4 rows. The weights are streamed once; the Q8 inputs come ready made and
+// pass through LDS in tiles of 1024 columns. Every output has the bits of gemv_q8_body with M = 1: the same quantization,
+// a lane adds the products of columns lane * 16 + 1024 j in ascending j with one fma each, then vjred::sum over G lanes.
+#pragma once
+#include <hip/hip_runtime.h>
+#include <stdint.h>
+
+#include "ops/kernels/m5n/vj_m5n_fmv.hiph"
+#include "ops/kernels/m5n/vj_m5n_gemv_m_abi.hpp"
+#include "ops/kernels/vj_global_ptr.hiph"
+#include "ops/kernels/vj_wave_reduce.hiph"
+
+namespace vegajet::m5n::fastm {
+
+#ifdef M5N_EMU
+struct Srd { const uint8_t* p; };
+inline Srd make_srd(const void* p, uint32_t) { return {static_cast<const uint8_t*>(p)}; }
+template <class T, int Aux = 0>
+inline T buf(Srd s, uint32_t voff, uint32_t soff = 0u) { T v; memcpy(&v, s.p + size_t(voff) + soff, sizeof v); return v; }
+#define VJ_SCHED_BARRIER() ((void)0)
+#define VJ_UNIFORM(v) (v)
+#else
+using Srd = __amdgpu_buffer_rsrc_t;
+__device__ __forceinline__ Srd make_srd(const void* p, uint32_t bytes) {
+    return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(p), static_cast<short>(0), bytes, 0x00020000u);
+}
+template <class T, int Aux = 0>  // Aux 3: glc slc, streamed past the L2
+__device__ __forceinline__ T buf(Srd s, uint32_t voff, uint32_t soff = 0u) {
+    if constexpr (sizeof(T) == 16u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b128(s, voff, soff, Aux));
+    else if constexpr (sizeof(T) == 8u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b64(s, voff, soff, Aux));
+    else if constexpr (sizeof(T) == 4u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b32(s, voff, soff, Aux));
+    else if constexpr (sizeof(T) == 2u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b16(s, voff, soff, Aux));
+    else return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b8(s, voff, soff, Aux));
+}
+#define VJ_SCHED_BARRIER() __builtin_amdgcn_sched_barrier(0)
+#define VJ_UNIFORM(v) __builtin_amdgcn_readfirstlane(v)
+#endif
+
+__device__ __forceinline__ float half(uint16_t bits) {
+    _Float16 h;
+    __builtin_memcpy(&h, &bits, 2);
+    return static_cast<float>(h);
+}
+__device__ __forceinline__ float crelu2_of(float v) {  // gemv_crelu2
+    const float c = 16.0f * tanhf(fmaxf(v, 0.0f) * 0.0625f);
+    return c * c;
+}
+__device__ __forceinline__ int32_t dot4(uint32_t a, uint32_t b, int32_t c) {
+    return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+}
+__device__ __forceinline__ float dot16(const uint4& w, const uint4& x) {
+    return static_cast<float>(dot4(w.w, x.w, dot4(w.z, x.z, dot4(w.y, x.y, dot4(w.x, x.x, 0)))));
+}
+__device__ __forceinline__ uint32_t q8(float v, float id) { return static_cast<uint8_t>(static_cast<int8_t>(roundf(v * id))); }
+
+// v (one value per lane, 32 consecutive lanes a block) in the Q8 form of the GEMV prologue.
+__device__ __forceinline__ void store_q8_lane(float v, int8_t* q, float* scale) {
+    float amax = fabsf(v);
+    amax = fmaxf(amax, vjred::lane_xor<16u>(amax));
+    amax = fmaxf(amax, vjred::lane_xor<8u>(amax));
+    amax = fmaxf(amax, vjred::lane_xor<4u>(amax));
+    amax = fmaxf(amax, vjred::lane_xor<2u>(amax));
+    amax = fmaxf(amax, vjred::lane_xor<1u>(amax));
+    const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+    if (q) *q = static_cast<int8_t>(roundf(v * id));
+    if (scale) *scale = static_cast<float>(static_cast<_Float16>(dd));
+}
+
+template <uint32_t MM>
+struct Tile1024 { uint4 xq[MM * 64u]; float xd[MM * 32u]; float out[MM * 32u]; };
+template <uint32_t MM>
+struct Tile512 { uint4 xq[MM * 32u]; float xd[MM * 16u]; };
+template <uint32_t MM>
+union SetLds {
+    Tile1024<MM> t1024;
+    Tile512<MM> t512;
+    float4 x[MM * 64u];
+    struct { float ab[4], gs[16]; } gate;
+};
+
+// Row sums over G lanes -> y[t][row] (and out[t][local] for the Q8 epilogue).
+template <uint32_t MM, uint32_t G>
+__device__ __forceinline__ void emit_rows(const float* acc, uint32_t lr, uint32_t m, uint32_t row, uint32_t local,
+                                          uint32_t flags, float* __restrict__ y, uint32_t y_stride, float* out) {
+    constexpr uint32_t N = vjred::pow2(MM);
+    float a[N];
+#pragma unroll
+    for (uint32_t n = 0; n < N; ++n) a[n] = n < MM ? acc[n] : 0.0f;
+    vjred::sum<N>(a, G, lr);
+    if (lr < m) {
+        const float v = (flags & kSegCrelu2) ? crelu2_of(a[0]) : a[0];
+        y[uint64_t(lr) * y_stride + row] = v;
+        if (flags & kSegQ8Out) out[lr * 32u + local] = v;
+    }
+}
+
+// 512 columns: 32 lanes per row, one tile.
+template <uint32_t MM>
+__device__ __forceinline__ void seg512_wg(const FastSeg& seg, uint32_t wg, uint32_t rg, uint32_t m, Tile512<MM>& L) {
+    const uint32_t tid = threadIdx.x, lane = tid & 63u, lr = lane & 31u, rows = seg.rows;
+    if (seg.flags & kSegHNorm) {  // the prologue of gemv_q8_body<true>: a head of 64 values is 16 consecutive lanes
+        const float* x = reinterpret_cast<const float*>(seg.xq);
+        float4 nw = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (tid < 128u) nw = *reinterpret_cast<const float4*>(seg.o_norm + tid * 4u);
+#pragma unroll 1
+        for (uint32_t t = 0; t < m; ++t) {
+            float4 f = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            if (tid < 128u) f = *reinterpret_cast<const float4*>(x + t * 512u + tid * 4u);
+            // Explicit: the compiler fused the plain sum differently here than in gemv_q8_body (see fma_shapes.py).
+            float ss = f.x * f.x;
+            ss = fmaf(f.y, f.y, ss);
+            ss = fmaf(f.z, f.z, ss);
+            ss = fmaf(f.w, f.w, ss);
+            ss += vjred::lane_xor<8u>(ss);
+            ss += vjred::lane_xor<4u>(ss);
+            ss += vjred::lane_xor<2u>(ss);
+            ss += vjred::lane_xor<1u>(ss);
+            const float inv = rsqrtf(ss * (1.0f / 64.0f) + 1e-5f);
+            f.x = f.x * inv * nw.x;
+            f.y = f.y * inv * nw.y;
+            f.z = f.z * inv * nw.z;
+            f.w = f.w * inv * nw.w;
+            float amax = fmaxf(fmaxf(fabsf(f.x), fabsf(f.y)), fmaxf(fabsf(f.z), fabsf(f.w)));
+            amax = fmaxf(amax, vjred::lane_xor<4u>(amax));
+            amax = fmaxf(amax, vjred::lane_xor<2u>(amax));
+            amax = fmaxf(amax, vjred::lane_xor<1u>(amax));
+            const float dd = amax / 127.0f, id = dd != 0.0f ? 1.0f / dd : 0.0f;
+            if (tid < 128u) {
+                reinterpret_cast<uint32_t*>(L.xq + t * 32u)[tid] = q8(f.x, id) | (q8(f.y, id) << 8) | (q8(f.z, id) << 16) | (q8(f.w, id) << 24);
+                if ((tid & 7u) == 0u) L.xd[t * 16u + (tid >> 3)] = static_cast<float>(static_cast<_Float16>(dd));
+            }
+        }
+    } else {
+        const uint32_t qs = seg.xd ? 512u : 576u, ds = seg.xd ? 64u : 576u;
+        const Srd sq = make_srd(seg.xq, m * qs), sd = make_srd(seg.xd ? static_cast<const void*>(seg.xd) : seg.xq + 512u, m * ds);
+        for (uint32_t i = tid; i < m * 32u; i += 256u) L.xq[i] = buf<uint4>(sq, (i >> 5) * qs + ((i & 31u) << 4));
+        for (uint32_t i = tid; i < m * 16u; i += 256u) L.xd[i] = buf<float>(sd, (i >> 4) * ds + ((i & 15u) << 2));
+    }
+    __syncthreads();
+
+    const Srd wq = make_srd(seg.wq, rows * 512u), wd = make_srd(seg.wd, rows * 32u);
+    const uint32_t base = wg * (rg << 3) + (tid >> 5);
+#pragma unroll 1
+    for (uint32_t it = 0u; it < rg; ++it) {
+        const uint32_t r = base + (it << 3);
+        const bool in = r < rows;  // no early exit: the other half of the wave may still have a row
+        uint4 w = make_uint4(0u, 0u, 0u, 0u);
+        float ws = 0.0f;
+        if (in) {
+            w = buf<uint4, 3>(wq, r * 512u + (lr << 4));
+            ws = half(buf<uint16_t, 3>(wd, r * 32u + (lr & ~1u)));
+        }
+        float acc[MM];
+#pragma unroll
+        for (uint32_t t = 0; t < MM; ++t) {
+            const uint32_t tc = t < m ? t : 0u;
+            acc[t] = fmaf(ws * L.xd[tc * 16u + (lr >> 1)], dot16(w, L.xq[tc * 32u + lr]), 0.0f);
+            VJ_SCHED_BARRIER();
+        }
+        constexpr uint32_t N = vjred::pow2(MM);
+        float a[N];
+#pragma unroll
+        for (uint32_t n = 0; n < N; ++n) a[n] = n < MM ? acc[n] : 0.0f;
+        vjred::sum<N>(a, 32u, lr);
+        if (in && lr < m) seg.y[uint64_t(lr) * seg.y_stride + r] = a[0];
+    }
+}
+
+// 1024 columns and more (a multiple of 32): 64 lanes per row, two rows of each wave in flight. W: waves of the workgroup.
+template <uint32_t MM, uint32_t W = 4u>
+__device__ __forceinline__ void seg_wg(const FastSeg& seg, uint32_t wg, uint32_t rg, uint32_t m, SetLds<MM>& lds) {
+    const uint32_t K = seg.cols;
+    constexpr uint32_t kLoaders = MM > 4u ? W << 6 : 256u;  // threads that fill the tiles (up to 4 rows: one pass of 256)
+    if (K == 512u) return seg512_wg<MM>(seg, wg, rg, m, lds.t512);
+    Tile1024<MM>& L = lds.t1024;
+    const uint32_t tid = threadIdx.x, wave = VJ_UNIFORM(tid >> 6), lane = tid & 63u;
+    const uint32_t nb = K >> 5, rows = seg.rows;
+    const uint32_t qs = seg.xd ? K : K + (nb << 2), ds = seg.xd ? nb << 2 : qs;
+    const Srd wq = make_srd(seg.wq, rows * K), wd = make_srd(seg.wd, rows * (nb << 1));
+    const Srd sq = make_srd(seg.xq, m * qs), sd = make_srd(seg.xd ? static_cast<const void*>(seg.xd) : seg.xq + K, m * ds);
+    const uint32_t d_off = lane & ~1u, row0 = wg * (rg * W) + wave;
+#pragma unroll 1
+    for (uint32_t p = 0u; p < rg; p += 2u) {
+        const uint32_t r0 = row0 + p * W;
+        uint32_t r1 = r0 + W;
+        const bool has0 = r0 < rows, has1 = p + 1u < rg && r1 < rows;
+        // Wide forms always compute the second row (the first one again if there is none): a branch would cost registers.
+        if constexpr (MM > 4u) r1 = has1 ? r1 : r0;
+        float acc0[MM], acc1[MM];
+#pragma unroll
+        for (uint32_t t = 0; t < MM; ++t) acc0[t] = acc1[t] = 0.0f;
+#pragma unroll 1
+        for (uint32_t k0 = 0u; k0 < K; k0 += 1024u) {
+            const uint32_t len = K - k0 < 1024u ? K - k0 : 1024u, n16 = len >> 4, n32 = len >> 5, kd = (k0 >> 5) << 1;
+            for (uint32_t i = tid; i < (m << 6); i += kLoaders)
+                if ((i & 63u) < n16) L.xq[i] = buf<uint4>(sq, (i >> 6) * qs + ((i & 63u) << 4), k0);
+            for (uint32_t i = tid; i < (m << 5); i += kLoaders)
+                if ((i & 31u) < n32) L.xd[i] = buf<float>(sd, (i >> 5) * ds + ((i & 31u) << 2), kd << 1);
+            __syncthreads();
+            if (has0 && lane < n16) {
+                const uint4 w0 = buf<uint4, 3>(wq, lane << 4, r0 * K + k0);
+                const uint16_t d0 = buf<uint16_t, 3>(wd, d_off, r0 * (nb << 1) + kd);
+                uint4 w1 = make_uint4(0u, 0u, 0u, 0u);
+                uint16_t d1 = 0u;
+                if (MM > 4u || has1) {
+                    w1 = buf<uint4, 3>(wq, lane << 4, r1 * K + k0);
+                    d1 = buf<uint16_t, 3>(wd, d_off, r1 * (nb << 1) + kd);
+                }
+                VJ_SCHED_BARRIER();
+                const float ws0 = half(d0), ws1 = half(d1);
+#pragma unroll
+                for (uint32_t t = 0; t < MM; ++t) {
+                    const uint32_t tc = t < m ? t : 0u;
+                    const uint4 x = L.xq[tc * 64u + lane];
+                    const float xd = L.xd[tc * 32u + (lane >> 1)];
+                    acc0[t] = fmaf(ws0 * xd, dot16(w0, x), acc0[t]);
+                    if (MM > 4u || has1) acc1[t] = fmaf(ws1 * xd, dot16(w1, x), acc1[t]);
+                    VJ_SCHED_BARRIER();
+                }
+            }
+            __syncthreads();
+        }
+        if (has0) emit_rows<MM, 64u>(acc0, lane, m, r0, p * W + wave, seg.flags, seg.y, seg.y_stride, L.out);
+        if (has1) emit_rows<MM, 64u>(acc1, lane, m, r1, p * W + W + wave, seg.flags, seg.y, seg.y_stride, L.out);
+    }
+    if (seg.flags & kSegQ8Out) {  // rows / 32 is whole: every workgroup holds one full block per input row
+        __syncthreads();
+        const uint32_t t = tid >> 5, c = tid & 31u;
+        const float v = t < m ? L.out[tid] : 0.0f;
+        const uint64_t at = uint64_t(t) * seg.y_q_cols + wg * 32u;
+        store_q8_lane(v, t < m ? seg.y_xq + at + c : nullptr, t < m && c == 0u ? seg.y_xd + (at >> 5) : nullptr);
+    }
+}
+
+// fmv_bf16_wg for all rows of the step, x staged in LDS: one wave per matrix row, 12 tiles of 256 columns. There, thread
+// 64 v + lane adds the groups of columns 4 (64 v + lane) + 1024 e in ascending e, each group as one sum (the product of the
+// second column first, as the compiler contracts it there), the lanes are summed per wave v and the four waves in order.
+// Here a lane keeps the four sums v itself.
+template <uint32_t MM>
+__device__ __forceinline__ void router_wg(const FmvKA& a, uint32_t wg, uint32_t m, float4* X) {
+    const uint32_t tid = threadIdx.x, lane = tid & 63u, row = VJ_UNIFORM(wg * 4u + (tid >> 6));
+    const Srd sx = make_srd(a.x, m * kMixDim * 4u), sw = make_srd(a.w, a.rows * kMixDim * 2u);
+    const bool in = row < a.rows;
+    float acc[MM][4];
+#pragma unroll
+    for (uint32_t t = 0; t < MM; ++t)
+#pragma unroll
+        for (uint32_t v = 0; v < 4u; ++v) acc[t][v] = 0.0f;
+#pragma unroll 1
+    for (uint32_t e = 0; e < kMixDim / 1024u; ++e)
+#pragma unroll
+        for (uint32_t v = 0; v < 4u; ++v) {
+            const uint32_t k0 = e * 1024u + v * 256u;
+            for (uint32_t i = tid; i < (m << 6); i += 256u)
+                X[i] = buf<float4>(sx, (i >> 6) * (kMixDim * 4u) + ((i & 63u) << 4), k0 * 4u);
+            __syncthreads();
+            if (in) {
+                const uint2 w = buf<uint2>(sw, lane << 3, (row * kMixDim + k0) * 2u);
+                const float a0 = __uint_as_float(w.x << 16), a1 = __uint_as_float(w.x & 0xFFFF0000u),
+                            a2 = __uint_as_float(w.y << 16), a3 = __uint_as_float(w.y & 0xFFFF0000u);
+#pragma unroll
+                for (uint32_t t = 0; t < MM; ++t) {
+                    const float4 x = X[(t < m ? t : 0u) * 64u + lane];
+                    float p = a1 * x.y;
+                    p = fmaf(a0, x.x, p);
+                    p = fmaf(a2, x.z, p);
+                    p = fmaf(a3, x.w, p);
+                    acc[t][v] += p;
+                    VJ_SCHED_BARRIER();
+                }
+            }
+            __syncthreads();
+        }
+    if (!in) return;
+#pragma unroll
+    for (uint32_t t = 0; t < MM; ++t) {
+        vjred::sum<4>(acc[t], 64u, lane);  // lane l: the total of wave l & 3
+        const float s = acc[t][0];
+        const float p1 = vjred::lane_xor<1u>(s), p2 = vjred::lane_xor<2u>(s), p3 = vjred::lane_xor<1u>(p2);
+        if (lane == 0u && t < m) a.y[size_t(t) * a.rows + row] = s + p1 + p2 + p3;
+    }
+}
+
+// router_wg for more than four rows: the sums v one after another, so that a lane holds one accumulator per row, not four.
+template <uint32_t MM>
+__device__ __forceinline__ void router_wide_wg(const FmvKA& a, uint32_t wg, uint32_t m, float4* X) {
+    const uint32_t tid = threadIdx.x, lane = tid & 63u, row = VJ_UNIFORM(wg * 4u + (tid >> 6));
+    const Srd sx = make_srd(a.x, m * kMixDim * 4u), sw = make_srd(a.w, a.rows * kMixDim * 2u);
+    const bool in = row < a.rows;
+    constexpr uint32_t N = vjred::pow2(MM);
+    float total = 0.0f;
+#pragma unroll 1
+    for (uint32_t v = 0; v < 4u; ++v) {
+        float acc[N];
+#pragma unroll
+        for (uint32_t t = 0; t < N; ++t) acc[t] = 0.0f;
+#pragma unroll 1
+        for (uint32_t e = 0; e < kMixDim / 1024u; ++e) {
+            const uint32_t k0 = e * 1024u + v * 256u;
+            for (uint32_t i = tid; i < (m << 6); i += 256u)
+                X[i] = buf<float4>(sx, (i >> 6) * (kMixDim * 4u) + ((i & 63u) << 4), k0 * 4u);
+            __syncthreads();
+            if (in) {
+                const uint2 w = buf<uint2>(sw, lane << 3, (row * kMixDim + k0) * 2u);
+                const float a0 = __uint_as_float(w.x << 16), a1 = __uint_as_float(w.x & 0xFFFF0000u),
+                            a2 = __uint_as_float(w.y << 16), a3 = __uint_as_float(w.y & 0xFFFF0000u);
+#pragma unroll
+                for (uint32_t t = 0; t < MM; ++t) {
+                    const float4 x = X[(t < m ? t : 0u) * 64u + lane];
+                    float p = a1 * x.y;
+                    p = fmaf(a0, x.x, p);
+                    p = fmaf(a2, x.z, p);
+                    p = fmaf(a3, x.w, p);
+                    acc[t] += p;
+                    VJ_SCHED_BARRIER();
+                }
+            }
+            __syncthreads();
+        }
+        vjred::sum<N>(acc, 64u, lane);  // lane l: row l % N
+        total = v ? total + acc[0] : acc[0];
+    }
+    if (in && lane < m) a.y[size_t(lane) * a.rows + row] = total;
+}
+
+}  // namespace vegajet::m5n::fastm

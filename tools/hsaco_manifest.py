@@ -27,6 +27,7 @@ import argparse
 import hashlib
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 SPDX = "AGPL-3.0-only"
@@ -169,6 +170,39 @@ def write_manifest(root, output=None, fmt="cpp"):
     return out, entries
 
 
+def publish(root, registry, receipts):
+    """Publish only a complete, verified set of per-object gate receipts."""
+    root = Path(root)
+    try:
+        names = Path(registry).read_text(encoding="utf-8").splitlines()
+        if not names or len(set(names)) != len(names):
+            raise ManifestError("E_REGISTRY", "empty or duplicate registry", EXIT_VERIFY)
+        entries = []
+        for name in sorted(names):
+            if Path(name).name != name or not name.endswith(".hsaco"):
+                raise ManifestError("E_REGISTRY", name, EXIT_VERIFY)
+            receipt = Path(receipts) / (Path(name).stem + ".txt")
+            rows = parse(receipt.read_text(encoding="utf-8"))
+            if len(rows) != 1 or rows[0]["name"] != name or rows[0]["bytes"] is None:
+                raise ManifestError("E_RECEIPT", name, EXIT_VERIFY)
+            entries.extend(rows)
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".SHA256SUMS.", delete=False) as fp:
+            tmp = Path(fp.name)
+        try:
+            tmp.write_text(render(entries, "cpp"), encoding="utf-8")
+            problems, _, _ = verify(root, tmp, strict_extra=True)
+            if problems:
+                raise ManifestError("E_VERIFY", str(problems), EXIT_VERIFY)
+            tmp.chmod(0o644)
+            out = root / MANIFEST_NAME
+            tmp.replace(out)
+            return out, entries
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        raise ManifestError("E_PUBLISH", str(exc), EXIT_VERIFY) from exc
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description="Write or verify a SHA-256 manifest for a directory of .hsaco files.",
@@ -179,17 +213,49 @@ def parse_args(argv=None):
     ap.add_argument("--output", help="manifest path (default: <root>/SHA256SUMS)")
     ap.add_argument("--format", choices=("cpp", "sha256sum"), default="cpp")
     ap.add_argument("--verify", action="store_true", help="verify instead of writing")
+    ap.add_argument("--expected", nargs="+", help="exact filenames from the configured HSACO aggregate")
+    ap.add_argument("--int8-host", help="verify DS41 INT8 bundle membership and host dispatch symbols")
     ap.add_argument("--strict-extra", action="store_true",
                     help="with --verify: an .hsaco file missing from the manifest is a failure")
     ap.add_argument("--json", action="store_true", help="machine-readable result")
-    return ap.parse_args(argv)
+    ap.add_argument("--publish-receipts", help="publish verified gate receipts, not directory contents")
+    ap.add_argument("--registry", help="expected .hsaco basenames, one per line")
+    a = ap.parse_args(argv)
+    if bool(a.registry) != bool(a.publish_receipts) or (a.registry and (a.verify or a.output or a.format != 'cpp')):
+        ap.error("--publish-receipts and --registry require default cpp output and write mode")
+    return a
 
 
 def main(argv=None):
     a = parse_args(argv)
     try:
+        if a.expected:
+            found = {p.name for p in hsaco_files(a.root)}
+            mismatch = found.symmetric_difference(a.expected)
+            if mismatch:
+                raise ManifestError("E_AGGREGATE", "missing or stale code objects: " + ", ".join(sorted(mismatch)), EXIT_VERIFY)
+        if a.int8_host:
+            if not a.verify:
+                raise ManifestError("E_USAGE", "--int8-host requires --verify")
+            path = Path(a.output) if a.output else Path(a.root) / MANIFEST_NAME
+            try:
+                host = Path(a.int8_host).read_bytes()
+                entries = parse(path.read_text(encoding="utf-8"))
+            except OSError as e:
+                raise ManifestError("E_BUNDLE", str(e), EXIT_VERIFY) from e
+            if b"DS41 INT8 wire v1:" not in host:
+                raise ManifestError("E_BUNDLE", "host predates DS41 INT8 wire validation", EXIT_VERIFY)
+            pair = {"vj_ds41_verify_ar_post_v5_i8.hsaco": ["vj_ds41_verify_ar_post_v5_i8", "vj_ds41_verify_combine_v5_i8"],
+                    "vj_ds41_verify_wob_ar_v6_i8.hsaco": ["vj_ds41_verify_wob_ar_v6_i8_m%d" % m for m in (1, 4, 6, 12)]}
+            for name, symbols in pair.items():
+                sizes = [e["bytes"] for e in entries if e["name"] == name]
+                if len(sizes) != 1 or not sizes[0]:
+                    raise ManifestError("E_BUNDLE", "expected one sized entry for " + name, EXIT_VERIFY)
+                for symbol in symbols:
+                    if symbol.encode() + b"\0" not in host:
+                        raise ManifestError("E_BUNDLE", "host missing " + symbol, EXIT_VERIFY)
         if a.verify:
-            problems, checked, extra = verify(a.root, a.output, a.strict_extra)
+            problems, checked, extra = verify(a.root, a.output, a.strict_extra or bool(a.expected))
             ok = not problems
             if a.json:
                 print(json.dumps({"schema": SCHEMA, "spdx": SPDX, "ok": ok, "root": str(a.root),
@@ -204,7 +270,10 @@ def main(argv=None):
                 print("hsaco manifest: %d problem(s) in %d entr(ies)"
                       % (len(problems), checked), file=sys.stderr)
             return EXIT_OK if ok else EXIT_VERIFY
-        out, entries = write_manifest(a.root, a.output, a.format)
+        if a.publish_receipts:
+            out, entries = publish(a.root, a.registry, a.publish_receipts)
+        else:
+            out, entries = write_manifest(a.root, a.output, a.format)
         total = sum(e["bytes"] for e in entries)
         if a.json:
             print(json.dumps({"schema": SCHEMA, "spdx": SPDX, "ok": True,

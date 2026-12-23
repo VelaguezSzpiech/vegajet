@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Sums over the lanes of a wave without one LDS round trip per value and step (gfx9: DPP lane moves).
+#pragma once
+#include <hip/hip_runtime.h>
+
+namespace vjred {
+
+template <int Ctrl>
+__device__ __forceinline__ float dpp(float v) {
+    return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), Ctrl, 0xF, 0xF, false));
+}
+constexpr int kMirror = 0x140, kHalfMirror = 0x141;
+
+// The value of lane (own ^ O). Every lane of the pair must be active.
+template <uint32_t O>
+__device__ __forceinline__ float lane_xor(float v) {
+    if constexpr (O == 1u) return dpp<0xB1>(v);
+    else if constexpr (O == 2u) return dpp<0x4E>(v);
+    else if constexpr (O == 4u) return dpp<0x1B>(dpp<kHalfMirror>(v));   // ^7 ^3
+    else if constexpr (O == 8u) return dpp<kHalfMirror>(dpp<kMirror>(v));  // ^15 ^7
+    else return __shfl_xor(v, int(O), 64);
+}
+
+// Fast 8-lane row sum via DPP only (0 ds_bpermute / 0 LDS!).
+__device__ __forceinline__ float sum8_dpp(float v) {
+    v += lane_xor<1u>(v);
+    v += lane_xor<2u>(v);
+    v += lane_xor<4u>(v);
+    return v;
+}
+
+// Fast 32-lane half-wave sum via 4 DPP moves + 1 ds_bpermute (vs 5 ds_bpermute).
+__device__ __forceinline__ float sum32_dpp(float v) {
+    v += lane_xor<1u>(v);
+    v += lane_xor<2u>(v);
+    v += lane_xor<4u>(v);
+    v += lane_xor<8u>(v);
+    v += __shfl_xor(v, 16, 64);
+    return v;
+}
+
+// Fast 32-lane half-wave max via 4 DPP moves + 1 ds_bpermute.
+__device__ __forceinline__ float max32_dpp(float v) {
+    v = fmaxf(v, lane_xor<1u>(v));
+    v = fmaxf(v, lane_xor<2u>(v));
+    v = fmaxf(v, lane_xor<4u>(v));
+    v = fmaxf(v, lane_xor<8u>(v));
+    v = fmaxf(v, __shfl_xor(v, 16, 64));
+    return v;
+}
+
+// Fast 64-lane wave sum via 4 DPP moves + 2 ds_bpermute.
+__device__ __forceinline__ float sum64_dpp(float v) {
+    v = sum32_dpp(v);
+    v += __shfl_xor(v, 32, 64);
+    return v;
+}
+
+template <uint32_t O, uint32_t N, uint32_t Done>
+__device__ __forceinline__ void step(float* a, const uint32_t lane) {
+    constexpr uint32_t n = N / Done > 0u ? N / Done : 1u;  // values still held per lane
+    if constexpr (n > 1u) {
+        const bool odd = (lane & O) != 0u;
+        float in[n / 2u], keep[n / 2u];
+#pragma unroll
+        for (uint32_t j = 0; j < n / 2u; ++j) {
+            keep[j] = odd ? a[2u * j + 1u] : a[2u * j];
+            in[j] = lane_xor<O>(odd ? a[2u * j] : a[2u * j + 1u]);
+        }
+#pragma unroll
+        for (uint32_t j = 0; j < n / 2u; ++j) a[j] = keep[j] + in[j];
+    } else {
+        a[0] += lane_xor<O>(a[0]);
+    }
+}
+
+// a[0..N) (N a power of two <= 16) summed over groups of G = 16, 32 or 64 consecutive lanes. Afterwards a[0] of lane l
+// holds the total of value l % N. Each total is the same tree of additions for every N (pairs 1, 2, 4, .. lanes apart),
+// so its bits do not depend on how many values travel together.
+template <uint32_t N>
+__device__ __forceinline__ void sum(float* a, const uint32_t G, const uint32_t lane) {
+    static_assert(N && N <= 16u && !(N & (N - 1u)));
+    step<1u, N, 1u>(a, lane);
+    step<2u, N, 2u>(a, lane);
+    step<4u, N, 4u>(a, lane);
+    step<8u, N, 8u>(a, lane);
+    if (G > 16u) a[0] += lane_xor<16u>(a[0]);
+    if (G > 32u) a[0] += lane_xor<32u>(a[0]);
+}
+
+__device__ constexpr uint32_t pow2(uint32_t n) { return n <= 1u ? 1u : n <= 2u ? 2u : n <= 4u ? 4u : n <= 8u ? 8u : 16u; }
+
+}  // namespace vjred

@@ -1,0 +1,1 @@
+{"id":"flow-balance","before":{"layer_overhead_us":549.2},"after":{"layer_overhead_us":543.2},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"Half the 12.76 us HC mix excess t41/a42 vs a42mix net of upload shrink and host work, see PROOF.md"}},"refuted_if":"Less than 240 us/step net or any mismatch vs hs42"}

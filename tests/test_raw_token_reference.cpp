@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <filesystem>
 #include "core/raw_token_reference.hpp"
 #include "tests/test_common.hpp"
 #include <algorithm>
 
 int main() {
-    char name[] = "/tmp/vj_raw_reference_XXXXXX";
+    std::string pattern = (std::filesystem::temp_directory_path() / "vj_raw_reference_XXXXXX").string();
+    char* name = pattern.data();
     const int fd = mkstemp(name);
     VJ_CHECK(fd >= 0);
     close(fd);

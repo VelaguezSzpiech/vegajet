@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0",
+  "id": "decode_m12_kernel",
+  "title": "vj_ds41_verify_wob_ar_v6_m12: s_waitcnt_vmcnt0 17 -> <= 13",
+  "description": "Decode M=12 verify kernel template. Pairs the lifted gfx906 catalog reconfiguration proposal with a scoped repeat128 latency budget. Replace target_baseline_ms with a measured share before claiming more than the seed delta.",
+  "workload": "repeat128",
+  "target_tok_s": 293.0,
+  "expected_step_ms_delta": -0.25,
+  "delta_ms": -0.25,
+  "expected_accepted": 11.6,
+  "expected_dispatch_delta": 0,
+  "target_baseline_ms": 3.0,
+  "target_kernels": [
+    "vj_ds41_verify_wob_ar_v6_m12"
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_verify_wob_ar_v6_m12",
+      "category": "verify",
+      "block_size": 256,
+      "vgpr": 38,
+      "sgpr": 45,
+      "spills": 0,
+      "lds_bytes": 8660,
+      "text_bytes": 6580,
+      "delta_ms": -0.25,
+      "notes": "M=12 verify kernel; preserve 7 buffer_load_dwordx4 loads while collapsing vmcnt(0) waits 17 -> <= 13."
+    }
+  ],
+  "kernel_spec": {
+    "threads_per_wg": 256,
+    "vgpr": 38,
+    "sgpr": 45,
+    "lds_bytes": 8660,
+    "text_bytes": 6580,
+    "private_segment_fixed_size": 0,
+    "vgpr_spill_count": 0
+  },
+  "code_constraints": {
+    "max_vgpr": 38,
+    "max_sgpr": 45,
+    "max_lds_bytes": 8660,
+    "max_spills": 0,
+    "max_text_bytes": 6580,
+    "max_s_waitcnt_vmcnt0": 13,
+    "min_x4_per_wait": 0.5384615384615384,
+    "min_waves_per_simd": 6
+  },
+  "abi": {
+    "kernarg_bytes": 488,
+    "hidden_block_count_x_offset": 232
+  },
+  "claims": {
+    "target_tok_s": 293.0,
+    "min_speedup": 1.004,
+    "max_dispatch_delta": 0,
+    "max_vgpr": 38,
+    "max_spills": 0,
+    "max_text_bytes": 6580
+  },
+  "lever": {
+    "metric": "s_waitcnt_vmcnt0",
+    "before": 17,
+    "op": "<=",
+    "target": 13,
+    "min_x4_loads": 7,
+    "target_x4_per_wait": 0.5384615384615384
+  },
+  "wg_source": "assumed",
+  "catalog_provenance": {
+    "hsaco": "vj_ds41_verify_wob_ar_v6.hsaco",
+    "hsaco_sha256": "126dd36e1f4c3744f5f1335d28619c0ccf5850f4245e96d4156b8c6adf7b0343",
+    "proposal_id": "126dd36e1f4c:vj_ds41_verify_wob_ar_v6_m12:s_waitcnt_vmcnt0"
+  }
+}

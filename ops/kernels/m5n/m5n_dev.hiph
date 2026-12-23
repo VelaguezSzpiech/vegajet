@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Device helpers. With -DM5N_EMU the same kernel source runs on the CPU (tools/m5n/emu.hpp).
+#pragma once
+#ifdef M5N_EMU
+#include "emu.hpp"
+#define M5N_SCHED_BARRIER() ((void)0)
+#define M5N_SHFL(v, src) __shfl_xor(v, M5N_LANE ^ (src))  // value of lane src
+#else
+#include <hip/hip_runtime.h>
+#define M5N_LANE (threadIdx.x & 63u)
+#define M5N_SHFL(v, src) __shfl(v, src, 64)
+#define M5N_SCHED_BARRIER() __asm__ __volatile__("" ::: "memory")
+#endif
+#include "m5n_abi.hpp"
+
+namespace m5n {
+
+#ifdef M5N_EMU
+static inline uint32_t perm8(uint32_t s0, uint32_t s1, uint32_t sel) {
+    const uint64_t src = (uint64_t(s0) << 32) | s1;
+    uint32_t r = 0;
+    for (int i = 0; i < 4; ++i) r |= uint32_t((src >> (8 * ((sel >> (8 * i)) & 7u))) & 255u) << (8 * i);
+    return r;
+}
+static inline int sdot4(uint32_t a, uint32_t b, int acc) {
+    for (int i = 0; i < 4; ++i) acc += int(int8_t(a >> (8 * i))) * int(int8_t(b >> (8 * i)));
+    return acc;
+}
+#else
+__device__ __forceinline__ uint32_t perm8(uint32_t s0, uint32_t s1, uint32_t sel) { return __builtin_amdgcn_perm(s0, s1, sel); }
+__device__ __forceinline__ int sdot4(uint32_t a, uint32_t b, int acc) {
+    return __builtin_amdgcn_sdot4(int(a), int(b), acc, false);
+}
+#endif
+
+// Four E2M1 codes (one nibble per byte) -> int8 {0,1,2,3,4,6,8,12} with sign. -0 decodes to 0.
+__device__ __forceinline__ uint32_t e2m1_i8(uint32_t n) {
+    const uint32_t sel = n & 0x07070707u;
+    const uint32_t s = (n >> 3) & 0x01010101u;
+    const uint32_t m = (s << 8) - s;
+    const uint32_t pos = perm8(0x0C080604u, 0x03020100u, sel);
+    const uint32_t neg = perm8(0xF4F8FAFCu, 0xFDFEFF00u, sel);
+    return (neg & m) | (pos & ~m);
+}
+
+// relu(16 tanh(x/16))^2 (squared_relu_tanh_clamp_scale = 16; the tanh clamp is applied before ReLU^2).
+__device__ __forceinline__ float crelu2(float x) {
+    if (!(x > 0.0f)) return 0.0f;
+    const float c = 16.0f * tanhf(x * 0.0625f);
+    return c * c;
+}
+
+__device__ __forceinline__ float wave32_max(float v) {
+    for (uint32_t o = 16; o; o >>= 1) v = fmaxf(v, __shfl_xor(v, o, 64));
+    return v;
+}
+
+// Lane l holds the value of byte position l of a 64-element group: one scale per 32 elements.
+// `count` (32 or 64) limits the stores to the elements that exist.
+__device__ __forceinline__ void quant_store64(float v, int8_t* q64, float* s2, uint32_t count) {
+    const uint32_t l = M5N_LANE;
+    const float amax = wave32_max(fabsf(v));
+    const float sc = amax * (1.0f / 127.0f);
+    const float inv = amax > 0.0f ? 127.0f / amax : 0.0f;
+    uint32_t w = uint32_t(int(rintf(v * inv))) & 255u;
+    w |= __shfl_xor(w << 8, 1, 64);
+    w |= __shfl_xor(w << 16, 2, 64);
+    if (l < count) {
+        if ((l & 3u) == 0u) reinterpret_cast<uint32_t*>(q64)[l >> 2] = w;
+        if ((l & 31u) == 0u) s2[l >> 5] = sc;
+    }
+}
+
+}  // namespace m5n

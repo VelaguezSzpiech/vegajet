@@ -1,0 +1,53 @@
+{
+  "claim": "At full context, replace four dense index calls, conditional on unchanged compact masked sites",
+  "baseline_us": 94726.249,
+  "forecast_us": 56084.274,
+  "inputs": [
+    {
+      "name": "layer_us",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    },
+    {
+      "name": "short_us",
+      "value": 900,
+      "label": "MEASURED",
+      "source": "UPDATE 25"
+    },
+    {
+      "name": "build_us",
+      "value": 25858.97,
+      "label": "MEASURED",
+      "source": "t22/index.log"
+    },
+    {
+      "name": "masked_us",
+      "value": 22388.67,
+      "label": "MEASURED",
+      "source": "t22/index.log"
+    },
+    {
+      "name": "small_us",
+      "value": 586.5,
+      "label": "MEASURED",
+      "source": "t22/index.log"
+    },
+    {
+      "name": "peak_fp32_TF",
+      "value": 13.4,
+      "label": "DERIVED",
+      "source": "sealed 3x_mi50_gfx906.json"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Any score, mask or pick disagreement, or full score and selection above 7600 us at 1048576 rows or 1760 us at 32768 rows"
+}

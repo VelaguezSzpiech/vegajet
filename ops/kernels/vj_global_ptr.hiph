@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pointer from a 64-bit kernel argument. Stating the global address space gives global_load / global_store; a plain
+// integer-to-pointer cast compiles to flat instructions, which also occupy the LDS path.
+#pragma once
+#if defined(VJ_M5N_GDP_CPU_EMU) || defined(M5N_EMU)
+#define VJ_GLOBAL_PTR(T, v) reinterpret_cast<T*>(v)
+#else
+#define VJ_GLOBAL_PTR(T, v) ((T*)(__attribute__((address_space(1))) T*)(v))
+#endif
+
+// No instruction: hides how v (the same in all lanes for _S) is derived, so that loads keep "scalar base + 32-bit index"
+// addresses instead of one 64-bit pointer in vector registers per array.
+#if defined(VJ_M5N_GDP_CPU_EMU) || defined(M5N_EMU)
+#define VJ_OPAQUE(v) ((void)0)
+#define VJ_OPAQUE_S(v) ((void)0)
+#define VJ_AFTER(v, u) ((void)0)
+#define VJ_FIRST_LANE(v) ((void)0)
+#else
+#define VJ_OPAQUE(v) __asm__("" : "+v"(v))
+#define VJ_OPAQUE_S(v) __asm__("" : "+s"(v))
+#define VJ_AFTER(v, u) __asm__("" : "+v"(v) : "v"(u))  // v is used only after u has been computed
+#define VJ_FIRST_LANE(v) ((v) = __builtin_amdgcn_readfirstlane(v))
+#endif

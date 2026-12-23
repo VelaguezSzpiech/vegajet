@@ -1,0 +1,16 @@
+{
+  "id": "iq1m-scalar-pairs",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 548.25
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28h; main/work/t43/a46/mri.tsv grouped by IQ1_M; hs48 Down 0x2828, babb110 GU 0x27b8; see PROOF.md"
+    }
+  },
+  "refuted_if": "Reject below 38 us/step over the five IQ1_M projections, altered basis weights, loss beyond 28f, or register spills."
+}

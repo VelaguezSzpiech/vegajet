@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Included in the K7 V2 implementation. The fixed 160/24-block loops both
+// have a three-stripe prefix. Each Q2 block is exactly one aligned b64;
+// keep the W4 path on the same pair of 64-bit half-block streams.
+DEV uint2 q2_codes(__amdgpu_buffer_rsrc_t rs, unsigned off) {
+    return __builtin_bit_cast(uint2, __builtin_amdgcn_raw_buffer_load_b64(rs, off, 0, 3));
+}
+
+// Single-row down stripes keep only one accumulator live, with all three
+// routed code/metadata pairs issued together. W4 streams one half at a time.
+template<bool W4>
+DEV float q2_down_row(__amdgpu_buffer_rsrc_t rs, unsigned off, unsigned lane, LdsQ8 x) {
+    float acc = 0;
+    if constexpr (W4) {
+#pragma unroll 1
+        for (unsigned b = lane; b < 24; b += 8) {
+            const auto lo = q2_codes(rs, off + b*16);
+            const auto meta = ld_b16<3>(rs, off + 384 + 2*b);
+            int d = dot_q4_bias_lo({lo.x,lo.y,0,0}, x.lo(b));
+            asm volatile("" : "+v"(d) :: "memory");
+            const auto hi = q2_codes(rs, off + b*16 + 8);
+            d = dot_q4_bias_hi({0,0,hi.x,hi.y}, x.hi(b), d);
+            const auto ss = x.meta(b);
+            acc = accum_dot<true>(acc, d, meta, __uint_as_float(ss.x), int(ss.y));
+        }
+    } else {
+        uint2 q[3];
+        unsigned meta[3];
+#pragma unroll
+        for (unsigned j = 0; j < 3; ++j) {
+            q[j] = q2_codes(rs, off + 8*lane + j*64);
+            meta[j] = ld_b32<3>(rs, off + 192 + (lane >> 1)*4 + j*16);
+        }
+        __builtin_amdgcn_sched_barrier(0);
+#pragma unroll
+        for (unsigned j = 0; j < 3; ++j) {
+            const unsigned b = lane + j*8;
+            int d = vjq2moe::half_dot(q[j].x, x.lo(b));
+            asm volatile("" : "+v"(d) :: "memory");
+            d = vjq2moe::half_dot(q[j].y, x.hi(b), d);
+            const auto ss = x.meta(b);
+            acc = accum_dot<false>(acc, d, meta[j], __uint_as_float(ss.x), int(ss.y));
+            __builtin_amdgcn_sched_barrier(0);
+        }
+    }
+    return sum8(acc);
+}
+
+template<bool W4, uint32_t Step>
+DEV Pair q2_pair(__amdgpu_buffer_rsrc_t ra, __amdgpu_buffer_rsrc_t rb, unsigned oa, unsigned ob,
+                 unsigned lane, LdsQ8 x) {
+    static_assert(Step == kKStepGu);
+    constexpr unsigned B = 160, bytes = W4 ? 16 : 8;
+    Pair acc{};
+    const auto meta = [&](auto rs, unsigned off, unsigned b) {
+        return W4 ? ld_b16<3>(rs, off + B*bytes + b*2) : ld_b32<3>(rs, off + B*bytes + (b >> 1)*4);
+    };
+    auto qa = q2_codes(ra, oa + lane*bytes), qb = q2_codes(rb, ob + lane*bytes);
+#pragma unroll 1
+    for (unsigned b = lane; b < B; b += Step) {
+        const auto a = qa, v = qb;
+        const unsigned ma = meta(ra, oa, b), mb = meta(rb, ob, b);
+        __builtin_amdgcn_sched_barrier(0);
+        uint2 ah{}, vh{};
+        if constexpr (W4) {
+            unsigned high = b*bytes + 8;
+            asm volatile("" : "+v"(high)); // avoid fusing the two half-block live ranges
+            ah = q2_codes(ra, oa + high);
+            vh = q2_codes(rb, ob + high);
+        }
+        const auto l = x.lo(b);
+        int da = W4 ? dot_q4_bias_lo({a.x,a.y,0,0}, l) : vjq2moe::half_dot(a.x, l);
+        int db = W4 ? dot_q4_bias_lo({v.x,v.y,0,0}, l) : vjq2moe::half_dot(v.x, l);
+        asm volatile("" : "+v"(da), "+v"(db) :: "memory");
+        if (b + Step < B) {
+            qa = q2_codes(ra, oa + (b+Step)*bytes);
+            qb = q2_codes(rb, ob + (b+Step)*bytes);
+        }
+        const auto h = x.hi(b);
+        da = W4 ? dot_q4_bias_hi({0,0,ah.x,ah.y}, h, da) : vjq2moe::half_dot(a.y, h, da);
+        db = W4 ? dot_q4_bias_hi({0,0,vh.x,vh.y}, h, db) : vjq2moe::half_dot(v.y, h, db);
+        const auto ss = x.meta(b);
+        acc.a = accum_dot<W4>(acc.a, da, ma, __uint_as_float(ss.x), int(ss.y));
+        acc.b = accum_dot<W4>(acc.b, db, mb, __uint_as_float(ss.x), int(ss.y));
+    }
+    return acc;
+}

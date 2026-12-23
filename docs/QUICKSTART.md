@@ -74,12 +74,15 @@ vegajet --version
 is otherwise idle. Omit `--target vegajet` to also build the C++ test binaries (several minutes more).
 
 For the GPU build, `docs/plan/TECHNICAL_IMPLEMENTATION.md` and `release/docs/OPERATIONS.md` cover the TheRock
-toolchain. The configure step is the same with a different preset:
+toolchain. Use a gfx906-capable toolchain (qualified: TheRock 7.12.0). Build the code objects and their
+checksum manifest explicitly: the host CLI target alone does not build them.
 
 <!-- run: gpu -->
 ```sh
-cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH=/opt/rocm
-cmake --build --preset gpu-gfx906 --target vegajet
+cmake --preset gpu-gfx906 -DVEGAJET_ROCM_PATH="${ROCM_PATH:-/opt/rocm}"
+cmake --build --preset gpu-gfx906 --target vegajet_hsaco_manifest vegajet
+python3 tools/hsaco_manifest.py --root build/gpu-gfx906/hsaco --verify --strict-extra
+export PATH="$PWD/build/gpu-gfx906:$PATH"
 ```
 
 A CPU-only binary reports `VJ-E0018` if you ask it to execute on a GPU; that is the build telling you it was
@@ -147,7 +150,7 @@ prints per-GPU VRAM, the largest context that fits and whether routed experts mu
 
 <!-- run: gpu -->
 ```sh
-export MODEL=/srv/models/ornith-122B-UD-Q4_K_XL
+export MODEL=$HOME/weights/ornith-122B-UD-Q4_K_XL
 ```
 
 <!-- run: cpu -->

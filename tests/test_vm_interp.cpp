@@ -1452,9 +1452,55 @@ void gemv_experts_q4_and_sub4() {
     }
 }
 
+// Exercise the real interpreter opcode with IoBlock-like storage and a standalone token slot.
+void reduce_argmax() {
+    for (const auto& logits : {std::vector<float>{-4.0f, -1.5f, -3.0f},
+                               std::vector<float>{-2.0f, -1.0f, -1.0f}}) {
+        Arena a;
+        vm::ArgmaxDesc d{};
+        d.logits = a.put(logits);
+        d.rows = static_cast<uint32_t>(logits.size());
+        d.row_offset = 100;
+        d.n = 1;
+        d.out_next = a.put(std::vector<uint32_t>(14, 0x7f7f7f7f));
+        vm::VjVmOpDesc op{};
+        op.opcode = vm::ReduceArgmax;
+        op.ptr0 = a.put_one(d);
+        std::string why;
+        check(vmi::run_op(a.mem, op, &why), "ReduceArgmax runs");
+        check(*a.mem.ptr<int32_t>(d.out_next) == 101, "ReduceArgmax shard offset and first tie");
+        check(*a.mem.ptr<uint32_t>(d.out_next + 52) == 0x7f7f7f7f, "standalone buffer has no implicit score slot");
+        check(!vmi::run_token_argmax(a.mem, op, d.out_next + 4, &why), "reject a foreign token output");
+        check(vmi::run_token_argmax(a.mem, op, d.out_next, &why), "bound token argmax runs");
+        const float expected = logits[1];
+        float score;
+        std::memcpy(&score, a.mem.raw(d.out_next + 52, sizeof score), sizeof score);
+        check(score == expected, "ReduceArgmax publishes winning score");
+    }
+    Arena a;
+    vm::ArgmaxDesc d{};
+    d.logits = a.put(std::vector<float>{-3.0f, -2.0f});
+    d.rows = 2;
+    d.n = 1;
+    d.out_next = a.put_one(int32_t{-1});
+    vm::VjVmOpDesc op{};
+    op.opcode = vm::ReduceArgmax;
+    op.ptr0 = a.put_one(d);
+    std::string why;
+    try {
+        check(!vmi::run_token_argmax(a.mem, op, d.out_next, &why), "reject truncated token block");
+        check(*a.mem.ptr<int32_t>(d.out_next) == -1, "reject before writing token");
+        check(vmi::run_op(a.mem, op, &why), "ReduceArgmax truncated destination runs");
+        check(*a.mem.ptr<int32_t>(d.out_next) == 1, "ReduceArgmax truncated destination token");
+    } catch (const std::out_of_range&) {
+        check(false, "ReduceArgmax truncated destination stays in bounds");
+    }
+}
+
 }  // namespace
 
 int main() {
+    reduce_argmax();
     memory();
     gemv_experts_q8();
     gemv_experts_q4_and_sub4();

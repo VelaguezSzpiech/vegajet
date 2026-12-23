@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "vj_ds41_raw_wob.hiph"
+namespace vjraw {
+#ifdef VJ_DS41_TRUNK_GEMV_B_CPU_EMU
+#define PAIR_DEV inline
+PAIR_DEV unsigned offset24(unsigned row, unsigned pitch) { return row * pitch; }
+#else
+#define PAIR_DEV __device__ __forceinline__
+// At most 5120 rows of 128 blocks, or 136 rows of 640 router vectors.
+PAIR_DEV unsigned offset24(unsigned row, unsigned pitch) {
+    unsigned offset;
+    asm("v_mul_u32_u24 %0, %1, %2" : "=v"(offset) : "v"(row), "s"(pitch));
+    return offset;
+}
+#endif
+PAIR_DEV void tile_lane_pair(TrunkSrd w, TrunkSrd s, unsigned row, unsigned lane,
+                             const uint4* q, const float* scale, unsigned nb, float& a, float& b) {
+    const unsigned start = offset24(row, nb) + lane;
+    const auto get = [&](unsigned i) { return tb_fetch<kW4A4>(w, s, start*16, start*2, i); };
+    const auto add = [&](TrunkBlock v, unsigned j, float sum) {
+        return tb_accumulate<kW4A4>(v, q, nullptr, scale, nullptr, lane+j, sum);
+    };
+    const auto a0 = get(0), b0 = get(nb), a1 = get(32), b1 = get(nb+32);
+    TrunkBlock a2{}, b2{};
+    if (nb >= 96) {
+        // Delay the last two scales: six complete blocks would spill.
+        a2.lo = tb_ld128_stream(w, (start+64)*16);
+        b2.lo = tb_ld128_stream(w, (start+nb+64)*16);
+    }
+#ifndef VJ_DS41_TRUNK_GEMV_B_CPU_EMU
+    __builtin_amdgcn_sched_barrier(0);
+#endif
+    a = add(a0, 0, 0.f);
+    b = add(b0, 0, 0.f);
+    a = add(a1, 32, a);
+    b = add(b1, 32, b);
+    if (nb >= 96) {
+        a2.scale = tb_ld16_stream(s, (start+64)*2);
+        b2.scale = tb_ld16_stream(s, (start+nb+64)*2);
+        a = add(a2, 64, a);
+        b = add(b2, 64, b);
+    }
+    const unsigned j = nb >= 96 ? 96 : 64;
+    if (lane+j < nb) {
+        const auto aj = get(j), bj = get(nb+j);
+        a = add(aj, j, a);
+        b = add(bj, j, b);
+    }
+}
+#undef PAIR_DEV
+}

@@ -1,0 +1,7 @@
+{
+ "claim":"First of its kind, no baseline. TP3 B6 backbone attention projections local us/draft, fused M6 vs six single-row Q8 streams, not a claim over W11",
+ "baseline_us":2635.79328,"forecast_us":693.734208,
+ "inputs":[{"name":"widest rank payload bytes","value":169623552,"label":"DERIVED","source":"W11 engine_f3 cuts, DenseImage tile shapes"},{"name":"M1/M6 effective payload GB/s","value":[400,250],"label":"ESTIMATE","source":"46/29 percent of MEASURED 862 HBM GB/s (UPDATE 10) incl compute and launch tails"},{"name":"dispatch us","value":1.27,"label":"MEASURED","source":"qwen4 UPDATE 32 via Neon PLAN"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.3143"]],
+ "refuted_if":"Any Q8 weight mismatch vs ggml, wrong grouped output, >832 us local M6 (refit), or slower than six M1 streams. First measurement establishes baseline."
+}

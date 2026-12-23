@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "ops/kernels/m5n/vj_m5n_gemv_m_body.hiph"
+#include "ops/kernels/vj_m5n_gdp_stage.hiph"
+
+namespace {
+using namespace vegajet::m5n;
+#ifndef VJ_KERNARG
+#define VJ_KERNARG(T) (const __attribute__((address_space(4))) T*)__builtin_amdgcn_kernarg_segment_ptr()
+#endif
+// Split: router_wgs counts the router's groups twice, first for rows 0..3, then for the others.
+template <uint32_t MM, bool Split = false>
+__device__ __forceinline__ void set_wide() {
+    __shared__ fastm::SetLds<MM> lds;
+    const auto* a = VJ_KERNARG(GemvSetFastKA);
+    uint32_t g = blockIdx.x;
+    if (g < a->gate_wgs) {  // two groups per head, four rows each: the gate logits of a row follow each other in a group
+        GdpKA gdp = *(const GdpKA*)&a->gdp;
+        const uint32_t h = g % gdp.nh, first = g / gdp.nh * 4u;
+        if (first >= gdp.m) return;
+        gdp.m = gdp.m - first < 4u ? gdp.m - first : 4u;
+        gdp.x += uint64_t(first) * gdp.x_stride * 4u;
+        gdp.rec += uint64_t(first) * gdp.nh * 16u;
+        return vjm5ngdp::gate_rows_wg(gdp, h, lds.gate.ab, lds.gate.gs);
+    }
+    g -= a->gate_wgs;
+    if (Split && g < a->router_wgs) {
+        FmvKA r = *(const FmvKA*)&a->router;
+        const uint32_t half = a->router_wgs >> 1, first = g < half ? 0u : 4u;
+        r.x += first * kMixDim;
+        r.y += first * r.rows;
+        const uint32_t left = a->m - first;
+        return fastm::router_wg<4u>(r, first ? g - half : g, left < 4u ? left : 4u, lds.x);
+    }
+    if (g < a->router_wgs) return fastm::router_wide_wg<MM>(*(const FmvKA*)&a->router, g, a->m, lds.x);
+    g -= a->router_wgs;
+    uint32_t s = 0, first = 0;
+    while (s + 1u < a->nseg && g >= a->seg[s].wg_end) first = a->seg[s++].wg_end;
+    fastm::seg_wg<MM>(*(const FastSeg*)&a->seg[s], g - first, a->rg, a->m, lds);
+}
+}  // namespace

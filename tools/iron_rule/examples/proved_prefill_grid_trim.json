@@ -1,0 +1,21 @@
+{
+  "schema_version": "2.0",
+  "id": "legacy_indexed_score_trim",
+  "title": "Pre-Finding-C indexed phase: trim five scalar ratio-1 score grids at visible length 1295",
+  "description": "Per indexed token on a representative legacy phase, NOT per request or a further saving on W33. 5*(1048576-1295) removed groups at 2.96 ns exposed each. No savings credited for ratio-2 sources.",
+  "workload": "legacy_indexed_token",
+  "scope": "token",
+  "expected_step_ms_delta": -15.4997588,
+  "expected_accepted": 1,
+  "expected_dispatch_delta": 0,
+  "claims": {"min_speedup": 1.02, "max_dispatch_delta": 0},
+  "kernels": [{
+    "name": "vj_ds41_idx_score_mx4",
+    "abi": {"kernarg_bytes": 44, "hidden_block_count_x_offset": null},
+    "dispatches": 5, "grid": 1295, "active_wgs": 1295, "block_size": 256,
+    "vgpr": 20, "sgpr": 40, "lds_bytes": 128, "dynamic_lds_bytes": 0, "text_bytes": 9280,
+    "vgpr_spill_count": 0, "sgpr_spill_count": 0, "private_segment_fixed_size": 0, "uses_dynamic_stack": false,
+    "hbm_bytes": 1048576, "ops_dp4a": 0, "flops_fp16": 0, "flops_fp32": 134217728,
+    "bar0_bytes": 0, "bar0_syncs": 0, "delta_ms": -15.4997588
+  }]
+}

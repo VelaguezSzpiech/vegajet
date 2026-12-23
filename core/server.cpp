@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/server.hpp"
+#include "core/quiesce.hpp"
 #include "core/api_auth.hpp"
 #include "core/cors.hpp"
+#include "core/ds41_chat.hpp"
 #include "core/vj_error.hpp"
 #include "ui_assets.hpp"  // generated at build time from ui/ by cmake/lanes/ui_embed.cmake
 
@@ -30,6 +32,8 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <dirent.h>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -43,6 +47,7 @@ const char* finish_reason_name(FinishReason f) {
         case FinishReason::Cancelled: return "cancelled";
         case FinishReason::Error: return "error";
         case FinishReason::ToolCalls: return "tool_calls";
+        case FinishReason::LoopDetected: return "loop_detected";
     }
     return "stop";
 }
@@ -134,7 +139,7 @@ std::string trim(const std::string& s) {
 struct HttpRequest {
     std::string method, target, version;
     std::vector<std::pair<std::string, std::string>> headers;  // names lower-cased
-    std::string body;
+    std::string_view body;  // borrows Conn::in only for synchronous routing
     bool keep_alive = true;
 };
 
@@ -142,7 +147,7 @@ enum class Parse { Incomplete, Done, Error };
 
 struct ParseOut {
     Parse status = Parse::Incomplete;
-    size_t consumed = 0;
+    size_t consumed = 0;  // total bytes required once headers are complete
     int err_status = 400;
     const char* err_msg = "bad request";
     bool expect_continue = false;  // headers complete, body pending, client sent Expect: 100-continue
@@ -195,12 +200,12 @@ ParseOut parse_http(const std::string& buf, size_t max_hdr, size_t max_body, Htt
     req.keep_alive = req.version == "HTTP/1.1" ? connection.find("close") == std::string::npos
                                                : connection.find("keep-alive") != std::string::npos;
     const size_t body_at = hdr_end + 4;
+    r.consumed = body_at + content_length;
     if (buf.size() - body_at < content_length) {
         r.expect_continue = expect == "100-continue";
         return r;
     }
-    req.body = buf.substr(body_at, content_length);
-    r.consumed = body_at + content_length;
+    req.body = std::string_view(buf).substr(body_at, content_length);
     r.status = Parse::Done;
     return r;
 }
@@ -380,6 +385,72 @@ std::string fmt_num(double v) {
     return b;
 }
 
+// Discover the rig's MI50 BDFs once, without embedding machine-specific PCI addresses.
+// Keep three nullable slots in mock mode and when the sysfs mount is missing.
+std::vector<std::string> mi50_devices(const std::string& root) {
+    std::vector<std::string> ids;
+    const std::string pci = root + "/bus/pci/devices/";
+    if (!root.empty()) {
+        if (DIR* dir = opendir(pci.c_str())) {
+            while (auto* entry = readdir(dir)) {
+                const std::string id = entry->d_name;
+                if (id.size() != 12 || id[4] != ':' || id[7] != ':' || id[10] != '.') continue;
+                const std::string path = pci + id;
+                unsigned vendor, device;
+                if (std::ifstream(path + "/vendor") >> std::hex >> vendor && vendor == 0x1002 &&
+                    std::ifstream(path + "/device") >> std::hex >> device && device == 0x66a1)
+                    ids.push_back(id);
+            }
+            closedir(dir);
+        }
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.resize(3);
+    return ids;
+}
+
+// amdgpu reports temp3 in millidegrees, power in microwatts and freq1/2 in Hz (older drivers: DPM).
+std::string status_cards(const std::string& root, const std::vector<std::string>& ids) {
+    std::string out = "[";
+    for (const auto& bdf : ids) {
+        const std::string dev = root + "/bus/pci/devices/" + bdf + "/";
+        std::string hw;
+        if (!bdf.empty()) {
+            if (DIR* dir = opendir((dev + "hwmon").c_str())) {
+                while (auto* entry = readdir(dir)) {
+                    if (std::strncmp(entry->d_name, "hwmon", 5) != 0) continue;
+                    hw = dev + "hwmon/" + entry->d_name + "/";
+                    break;
+                }
+                closedir(dir);
+            }
+        }
+        const auto sensor = [&](const char* name, double scale) -> std::string {
+            long long raw;
+            if (hw.empty() || !(std::ifstream(hw + name) >> raw)) return "null";
+            return fmt_num(static_cast<double>(raw) / scale);
+        };
+        const auto clock_mhz = [&](const char* name, const char* dpm) {
+            auto value = sensor(name, 1e6);
+            if (bdf.empty() || value != "null") return value;
+            std::ifstream file(dev + dpm);
+            std::string line;
+            while (std::getline(file, line)) {
+                unsigned mhz;
+                if (line.find('*') != std::string::npos && std::sscanf(line.c_str(), "%*u: %u", &mhz) == 1)
+                    return std::to_string(mhz);
+            }
+            return value;
+        };
+        if (out.size() > 1) out += ',';
+        out += "{\"bdf\":" + (bdf.empty() ? std::string("null") : json::quote(bdf)) + ",\"temp_mem_c\":" + sensor("temp3_input", 1e3) +
+               ",\"power_w\":" + sensor("power1_average", 1e6) +
+               ",\"sclk_mhz\":" + clock_mhz("freq1_input", "pp_dpm_sclk") +
+               ",\"mclk_mhz\":" + clock_mhz("freq2_input", "pp_dpm_mclk") + "}";
+    }
+    return out + "]";
+}
+
 std::string fmt_logprob(float v) {
     const double d = std::isfinite(v) ? static_cast<double>(v) : 0.0;
     char b[64];
@@ -417,13 +488,27 @@ TokenLogprobInfo synth_logprob(std::string_view piece, int32_t top_k, uint32_t s
     return info;
 }
 
+// Logprob labels are individual token pieces, not the reassembled StopMatcher output. Replace
+// partial code points at their boundaries for display; the bytes field remains lossless.
+std::string quote_token(std::string_view token) {
+    size_t start = 0;
+    while (start < token.size() && (static_cast<unsigned char>(token[start]) & 0xC0u) == 0x80u) ++start;
+    token.remove_prefix(start);
+    const size_t end = utf8_complete_len(token);
+    if (!start && end == token.size()) return json::quote(token);
+    std::string label = start ? "\xEF\xBF\xBD" : "";
+    label += token.substr(0, end);
+    if (end != token.size()) label += "\xEF\xBF\xBD";
+    return json::quote(label);
+}
+
 std::string chat_logprob_entry_json(const TokenLogprobInfo& info) {
-    std::string out = "{\"token\":" + json::quote(info.token) + ",\"logprob\":" + fmt_logprob(info.logprob) +
+    std::string out = "{\"token\":" + quote_token(info.token) + ",\"logprob\":" + fmt_logprob(info.logprob) +
                       ",\"bytes\":" + bytes_json(info.token) + ",\"top_logprobs\":[";
     for (size_t i = 0; i < info.top_logprobs.size(); ++i) {
         if (i) out += ',';
         const auto& t = info.top_logprobs[i];
-        out += "{\"token\":" + json::quote(t.token) + ",\"logprob\":" + fmt_logprob(t.logprob) +
+        out += "{\"token\":" + quote_token(t.token) + ",\"logprob\":" + fmt_logprob(t.logprob) +
                ",\"bytes\":" + bytes_json(t.token) + "}";
     }
     out += "]}";
@@ -446,14 +531,14 @@ std::string completion_logprobs_json(const std::vector<TokenLogprobInfo>& items,
     for (size_t i = 0; i < items.size(); ++i) {
         if (i) { tokens += ','; lps += ','; tops += ','; offsets += ','; }
         const auto& item = items[i];
-        tokens += json::quote(item.token);
+        tokens += quote_token(item.token);
         lps += fmt_logprob(item.logprob);
         offsets += std::to_string(off);
         off += item.token.size();
         tops += '{';
         for (size_t j = 0; j < item.top_logprobs.size(); ++j) {
             if (j) tops += ',';
-            tops += json::quote(item.top_logprobs[j].token) + ":" + fmt_logprob(item.top_logprobs[j].logprob);
+            tops += quote_token(item.top_logprobs[j].token) + ":" + fmt_logprob(item.top_logprobs[j].logprob);
         }
         tops += '}';
     }
@@ -483,7 +568,24 @@ bool parse_sampling_and_stream(const json::Value& root, const ServerOptions& opt
     g.max_tokens = static_cast<int32_t>(max_tokens);
     if (opt.max_tokens_cap > 0) g.max_tokens = std::min(g.max_tokens, opt.max_tokens_cap);
 
-    double temperature = 1.0, top_p = 1.0, top_k = 0, min_p = 0.0, rep = 1.0, seed = 0;
+    double presence = opt.presence_penalty, window = opt.presence_window;
+    if (!get_number(root, "presence_penalty", presence, err) || !get_number(root, "presence_window", window, err))
+        return false;
+    if (!std::isfinite(presence) || presence < -2 || presence > 2) {
+        err = "'presence_penalty' must be in [-2, 2]"; return false;
+    }
+    if (presence != 0 && !opt.allow_presence) {
+        err = "'presence_penalty' requires a DS4.1 pack served with --host-logits"; return false;
+    }
+    if (!std::isfinite(window) || window != std::floor(window) || window < 1 || window > sampling::kMaxPresenceWindow) {
+        err = "'presence_window' must be an integer in [1, 1048576]"; return false;
+    }
+    g.sampling.presence_penalty = static_cast<float>(presence);
+    g.sampling.presence_window = static_cast<uint32_t>(window);
+    // Fast-head DS4.1 serves greedy argmax unless --host-logits enables sampling; default omitted temperature to 0
+    // so Smart Exit V2, Root Rescue, and Round Policy V2 are not silently disabled for non-Pi clients.
+    double temperature = (opt.ds41_chat && !opt.host_logits) ? 0.0 : 1.0;
+    double top_p = 1.0, top_k = 0, min_p = 0.0, rep = 1.0, seed = 0;
     if (!get_number(root, "temperature", temperature, err) || !get_number(root, "top_p", top_p, err) ||
         !get_number(root, "top_k", top_k, err) || !get_number(root, "min_p", min_p, err) ||
         !get_number(root, "repeat_penalty", rep, err) || !get_number(root, "seed", seed, err))
@@ -627,8 +729,8 @@ bool parse_completion(const json::Value& root, const ServerOptions& opt, Generat
 }
 
 // Splits s into pieces of at most `max` bytes without cutting a UTF-8 sequence.
-std::vector<std::string> utf8_pieces(const std::string& s, size_t max) {
-    std::vector<std::string> out;
+std::vector<std::string_view> utf8_pieces(std::string_view s, size_t max) {
+    std::vector<std::string_view> out;
     for (size_t i = 0; i < s.size();) {
         size_t cut = std::min(s.size(), i + max);
         while (cut < s.size() && cut > i + 1 && (static_cast<unsigned char>(s[cut]) & 0xC0u) == 0x80u) --cut;
@@ -661,6 +763,7 @@ struct OpenAiServer::Impl {
         Lane lane = Lane::Normal;
         int fd = -1;
         std::string in, out;
+        size_t expected = 0;  // avoid reparsing headers on every receive of a long body
         bool close_after = false;
         bool busy = false;           // owned by the worker
         bool sent_continue = false;
@@ -696,6 +799,42 @@ struct OpenAiServer::Impl {
     std::deque<Job> jobs;
     std::deque<Done> done;
     size_t in_flight = 0;
+    Clock::time_point started_at;
+    std::vector<std::string> card_ids;
+    std::string cards_json;  // I/O thread only; don't repeat synchronous sensor reads for every tab
+    Clock::time_point cards_expiry{};
+    struct Snapshot {
+        uint64_t requests = 0, loop_stops = 0, context = 0;
+        double decode = 0, prefill = 0, acceptance = 0, prefix = 0, engram = 0;
+    } last;  // published under the existing queue lock, once per generation, never per token
+
+    std::string status_json() {
+        Snapshot s;
+        size_t active;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            s = last;
+            active = in_flight;
+        }
+        if (Clock::now() >= cards_expiry) {
+            cards_json = status_cards(opt.status_sysfs_root, card_ids);
+            cards_expiry = Clock::now() + std::chrono::seconds(1);
+        }
+        const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - started_at).count();
+        const auto flag = [](bool on) { return on ? "true" : "false"; };
+        return "{\"engine\":\"VegaJet\",\"model\":" + json::quote(opt.model_id) +
+               ",\"pack_name\":" + json::quote(opt.pack_name.empty() ? opt.model_id : opt.pack_name) +
+               ",\"ctx_max\":" + std::to_string(opt.context_length) +
+               ",\"ctx_total\":" + std::to_string(opt.total_context ? opt.total_context : opt.context_length) + ",\"tp_ranks\":" + std::to_string(opt.tp_ranks) +
+               ",\"flags\":{\"ds41_chat\":" + flag(opt.ds41_chat) + ",\"thinking\":" + flag(opt.ds41_thinking) +
+               ",\"parse_reasoning\":" + flag(opt.parse_reasoning) + ",\"allow_presence\":" + flag(opt.allow_presence) +
+               "},\"in_flight\":" + std::to_string(active) + ",\"decode_tok_s\":" + fmt_num(s.decode) +
+               ",\"prefill_tok_s\":" + fmt_num(s.prefill) + ",\"mtp_accept_avg\":" + fmt_num(s.acceptance) +
+               ",\"prefix_cache_hit_pct\":" + fmt_num(s.prefix) + ",\"engram_lru_hit_pct\":" + fmt_num(s.engram) +
+               ",\"active_ctx_tokens\":" + std::to_string(s.context) + ",\"loop_guard_stops\":" + std::to_string(s.loop_stops) +
+               ",\"total_requests\":" + std::to_string(s.requests) + ",\"uptime_s\":" + std::to_string(uptime) +
+               ",\"cards\":" + cards_json + "}";
+    }
 
     std::mutex wait_mu;
     std::condition_variable wait_cv;
@@ -755,7 +894,8 @@ struct OpenAiServer::Impl {
     void respond(int fd, std::string bytes, bool keep_alive) {
         auto it = conns.find(fd);
         if (it == conns.end()) return;
-        it->second.out += bytes;
+        if (it->second.out.empty()) it->second.out = std::move(bytes);
+        else it->second.out += bytes;
         if (!keep_alive) it->second.close_after = true;
         flush_out(fd);
     }
@@ -765,10 +905,27 @@ struct OpenAiServer::Impl {
             auto it = conns.find(fd);
             if (it == conns.end()) return;
             Conn& c = it->second;
-            if (c.busy || !c.out.empty() || c.close_after || c.in.empty()) return;
+            if (c.busy || !c.out.empty() || c.close_after || c.in.empty() || c.in.size() < c.expected) return;
             HttpRequest req;
             const ParseOut p = parse_http(c.in, opt.max_header_bytes, opt.max_body_bytes, req);
             if (p.status == Parse::Incomplete) {
+                // Uploads precede authentication and queue admission. Don't let every connection
+                // buffer a full-size prompt. Charge declared sizes, without reserving that memory.
+                constexpr size_t large = 1u << 20;
+                if (p.consumed > large) {
+                    size_t available = std::max<size_t>(256u << 20, p.consumed);
+                    for (const auto& entry : conns) {
+                        const size_t n = entry.second.expected;
+                        if (n > large) available -= std::min(n, available);
+                    }
+                    if (p.consumed > available) {
+                        ++n_rejected;
+                        respond(fd, error_response(503, "server busy: upload budget exhausted", false,
+                                                   "Retry-After: 1\r\n"), false);
+                        return;
+                    }
+                }
+                c.expected = p.consumed;
                 if (p.expect_continue && !c.sent_continue) {
                     c.sent_continue = true;
                     c.out += "HTTP/1.1 100 Continue\r\n\r\n";
@@ -781,11 +938,15 @@ struct OpenAiServer::Impl {
                 respond(fd, error_response(p.err_status, p.err_msg, false), false);
                 return;
             }
-            c.in.erase(0, p.consumed);
+            c.expected = 0;
             c.sent_continue = false;
             ++n_requests;
             try {
                 route(fd, req);
+                // route may close the socket. Jobs own their parsed strings, not the HTTP buffer.
+                if (conns.find(fd) == conns.end()) return;
+                c.in.erase(0, p.consumed);
+                if (c.in.capacity() > (1u << 20) && c.in.size() < 65536) std::string(c.in).swap(c.in);
             } catch (...) {
                 auto current = conns.find(fd);
                 if (current != conns.end() && !current->second.busy) {
@@ -814,7 +975,7 @@ struct OpenAiServer::Impl {
         // listed origin, the CORS headers.
         const std::string origin = cors_origin(req);
         const Lane lane = conns.at(fd).lane;
-        if (lane == Lane::Reject || (lane == Lane::Monitor && path != "/health" && path != "/metrics")) {
+        if (lane == Lane::Reject || (lane == Lane::Monitor && path != "/health" && path != "/metrics" && path != "/v1/status")) {
             ++n_rejected;
             respond(fd, error_response(503, "server busy: connection limit reached", false,
                                        "Retry-After: 1\r\n", origin), false);
@@ -977,13 +1138,15 @@ struct OpenAiServer::Impl {
             respond(fd, std::move(resp), ka);
             return;
         }
-        if (path == "/health" || path == "/v1/models") {
+        if (path == "/health" || path == "/v1/models" || path == "/v1/status") {
             if (req.method != "GET" && req.method != "HEAD") {
                 respond(fd, error_response(405, "method not allowed", ka, "Allow: GET\r\n", origin), ka);
                 return;
             }
             std::string body;
-            if (path == "/health") {
+            if (path == "/v1/status") {
+                body = status_json();
+            } else if (path == "/health") {
                 size_t q;
                 { std::lock_guard<std::mutex> lk(mu); q = in_flight; }
                 body = "{\"status\":\"ok\",\"model\":" + json::quote(opt.model_id) + ",\"in_flight\":" + std::to_string(q) +
@@ -991,10 +1154,12 @@ struct OpenAiServer::Impl {
             } else {
                 body = "{\"object\":\"list\",\"data\":[{\"id\":" + json::quote(opt.model_id) +
                        ",\"object\":\"model\",\"created\":" + std::to_string(created) + ",\"owned_by\":\"vegajet\"";
+                if (opt.total_context) body += ",\"total_context\":" + std::to_string(opt.total_context);
                 if (opt.context_length) body += ",\"context_length\":" + std::to_string(opt.context_length);
                 body += "}]}";
             }
-            std::string resp = http_response(200, "application/json", body, ka, {}, origin);
+            std::string resp = http_response(200, "application/json", body, ka,
+                                             path == "/v1/status" ? "Cache-Control: no-store\r\n" : "", origin);
             if (req.method == "HEAD") resp.resize(resp.size() - body.size());
             respond(fd, std::move(resp), ka);
             return;
@@ -1036,7 +1201,8 @@ struct OpenAiServer::Impl {
             Job job;
             std::string err;
             const bool ok = anth ? anthropic::parse_request(
-                                       root, anthropic::Limits{opt.model_id, opt.default_max_tokens, opt.max_tokens_cap},
+                                       root, anthropic::Limits{opt.model_id, opt.default_max_tokens, opt.max_tokens_cap,
+                                                               opt.ds41_chat && !opt.host_logits, opt.allow_presence},
                                        job.req, err)
                             : cmpl ? parse_completion(root, opt, job.req, job.include_usage, err)
                                    : parse_chat(root, opt, job.req, job.include_usage, err);
@@ -1044,7 +1210,7 @@ struct OpenAiServer::Impl {
                 fail(400, err);
                 return;
             }
-            job.req.context_limit = opt.context_length;
+            job.req.context_limit = opt.ctx_per_slot ? opt.ctx_per_slot : opt.context_length;
             {
                 std::lock_guard<std::mutex> lk(mu);
                 if (in_flight >= opt.max_queue || stopping) {
@@ -1059,6 +1225,7 @@ struct OpenAiServer::Impl {
                 job.cors_origin = origin;
                 jobs.push_back(std::move(job));
                 ++in_flight;
+                ++last.requests;
             }
             auto it = conns.find(fd);
             it->second.busy = true;
@@ -1074,12 +1241,16 @@ struct OpenAiServer::Impl {
         if (it == conns.end()) return;
         Conn& c = it->second;
         char buf[16384];
-        while (true) {
-            const ssize_t n = ::recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+        // Level-triggered epoll: validate headers early, then yield between large upload slices.
+        size_t budget = 256u << 10;
+        while (budget) {
+            const ssize_t n = ::recv(fd, buf, std::min(budget, sizeof(buf)), MSG_DONTWAIT);
             if (n > 0) {
                 c.in.append(buf, static_cast<size_t>(n));
                 c.last_ms = now_ms();
-                if (c.in.size() > opt.max_header_bytes + opt.max_body_bytes + 4096) { close_conn(fd); return; }
+                budget -= static_cast<size_t>(n);
+                if (c.in.size() > opt.max_header_bytes + opt.max_body_bytes + sizeof(buf)) { close_conn(fd); return; }
+                if (c.in.size() >= c.expected) break;
                 continue;
             }
             if (n == 0) { c.peer_closed = true; break; }
@@ -1154,7 +1325,7 @@ struct OpenAiServer::Impl {
     void io_loop() {
         epoll_event evs[64];
         int64_t last_sweep = now_ms();
-        while (!stopping) {
+        while (!stopping && !vj_quiesce_requested()) {
             const int n = epoll_wait(ep, evs, 64, 250);
             if (n < 0 && errno != EINTR) break;
             for (int i = 0; i < n && !stopping; ++i) {
@@ -1229,25 +1400,41 @@ struct OpenAiServer::Impl {
         const std::string id = (cmpl ? "cmpl-" : "chatcmpl-") + seq_suffix;
         const std::string ts = std::to_string(static_cast<long long>(std::time(nullptr)));
         const std::string model = json::quote(rq.model);
-        auto chunk = [&](const std::string& delta, const char* finish, const std::string& lp_field = {},
-                         bool include_model = true) {  // OpenAI clients expect "model" in every chunk
-            std::string out = "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
-                              (include_model ? ",\"model\":" + model : std::string()) +
-                              ",\"choices\":[{\"index\":0,\"delta\":" + delta;
-            if (!lp_field.empty()) out += ",\"logprobs\":" + lp_field;
-            out += ",\"finish_reason\":" + (finish ? json::quote(finish) : std::string("null")) + "}]}\n\n";
+        // Keep internal diagnostics distinct from the OpenAI finish enum.
+        const auto finish_fields = [](const FinishReason* finish) -> std::string {
+            if (!finish) return "\"finish_reason\":null";
+            if (*finish == FinishReason::LoopDetected)
+                return "\"finish_reason\":\"stop\",\"stop_reason\":\"loop_detected\"";
+            return "\"finish_reason\":" + json::quote(finish_reason_name(*finish));
+        };
+        // OpenAI clients expect model in every chunk. Build the invariant bytes once per stream.
+        std::string chunk_prefix;
+        if (stream && !anth && !cmpl)
+            chunk_prefix = "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
+                           ",\"model\":" + model + ",\"choices\":[{\"index\":0,\"delta\":";
+        auto end_chunk = [&](std::string& out, const FinishReason* finish, std::string_view lp_field) {
+            if (!lp_field.empty()) { out += ",\"logprobs\":"; out += lp_field; }
+            if (finish) { out += ','; out += finish_fields(finish); }
+            else out += ",\"finish_reason\":null";
+            out += job.include_usage ? "}],\"usage\":null}\n\n" : "}]}\n\n";
+        };
+        auto chunk = [&](std::string_view delta, const FinishReason* finish, std::string_view lp_field) {
+            std::string out = chunk_prefix;
+            out += delta;
+            end_chunk(out, finish, lp_field);
             return out;
         };
-        auto cmpl_chunk = [&](const std::string& text, const char* finish, const std::string& lp_json) {
+        auto cmpl_chunk = [&](const std::string& text, const FinishReason* finish, const std::string& lp_json) {
             return "data: {\"id\":\"" + id + "\",\"object\":\"text_completion\",\"created\":" + ts +
                    ",\"model\":" + model + ",\"choices\":[{\"text\":" + json::quote(text) +
-                   ",\"index\":0,\"logprobs\":" + lp_json + ",\"finish_reason\":" +
-                   (finish ? json::quote(finish) : std::string("null")) + "}]}\n\n";
+                   ",\"index\":0,\"logprobs\":" + lp_json + "," + finish_fields(finish) + "}]}\n\n";
         };
 
         anthropic::SseEncoder enc("msg_" + seq_suffix, rq.model);
-        bool gone = false;
-        if (stream) {
+        job.req.should_cancel = [this, fd] { return stopping || vj_quiesce_requested() || !peer_alive(fd); };
+        // A queued request may have been abandoned long before the worker got the socket.
+        bool gone = rq.cancelled();
+        if (stream && !gone) {
             std::string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
                                "Connection: close\r\n";
             if (!job.cors_origin.empty())
@@ -1258,19 +1445,25 @@ struct OpenAiServer::Impl {
             } else {
                 const std::string lp_init = rq.logprobs ? "null" : "";
                 gone = !send_blocking(fd, head + (anth ? enc.start()
-                                                       : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr, lp_init, true)));
+                                                       : chunk("{\"role\":\"assistant\",\"content\":\"\"}", nullptr, lp_init)));
             }
         }
 
         StopMatcher sm(rq.stop);
-        // Output parser (core/tool_call_parser): leading <think> -> reasoning_content, <tool_call> -> tool_calls.
+        // Parse reasoning and validated DSML/Hermes calls before formatting either response shape.
         toolcall::ParserOptions po;
         po.parse_reasoning = !cmpl && opt.parse_reasoning && rq.parse_reasoning;
+        po.reasoning_tags = po.parse_reasoning;
         po.parse_tool_calls = !cmpl && rq.tools.active();
         po.parallel = rq.tools.parallel;
         if (po.parse_tool_calls) po.known_tools = rq.tools.names();
         po.id_prefix = (anth ? "toolu_" : "call_") + seq_suffix + "_";  // deterministic per completion id
-        po.prefill = cmpl ? std::string() : toolcall::generation_prefill(rq.tools);
+        if (!cmpl && opt.ds41_chat) {
+            po.prefill = ds41chat::generation_prefill(rq.tools);
+            po.start_in_reasoning = po.parse_reasoning && ds41chat::starts_in_reasoning(rq.tools, opt.ds41_thinking);
+        } else if (!cmpl) {
+            po.prefill = toolcall::generation_prefill(rq.tools);
+        }
         toolcall::StreamParser parser(po);
         toolcall::Message msg;  // non-streaming accumulation
         std::string cmpl_text;
@@ -1289,27 +1482,29 @@ struct OpenAiServer::Impl {
         bool hit_length = false;
         const auto t0 = Clock::now();
         Clock::time_point t_first{};
-        auto deliver = [&](std::vector<toolcall::Event>& ev) {
+        std::vector<toolcall::Event> ev;
+        std::string out;
+        auto deliver = [&] {
             if (gone || ev.empty()) { ev.clear(); return; }
             if (!stream) { toolcall::accumulate(ev, msg); ev.clear(); return; }
             if (anth) {
-                const std::string out = enc.events(ev);
+                out = enc.events(ev);
                 ev.clear();
                 if (!out.empty()) gone = !send_blocking(fd, out);
                 return;
             }
-            std::string out;
+            out.clear();
             for (const auto& e : ev) {
-                if (e.kind == toolcall::Event::Kind::Content) {
-                    std::string lp_field;
-                    if (rq.logprobs) {
-                        lp_field = chat_logprobs_json(step_lps);
+                if (e.kind != toolcall::Event::Kind::ToolCall) {
+                    const bool content = e.kind == toolcall::Event::Kind::Content;
+                    out += chunk_prefix;
+                    out += content ? "{\"content\":\"" : "{\"reasoning_content\":\"";
+                    json::append_escaped(out, e.text);
+                    out += "\"}";
+                    if (rq.logprobs && content) {
+                        end_chunk(out, nullptr, chat_logprobs_json(step_lps));
                         step_lps.clear();
-                    }
-                    out += chunk("{\"content\":" + json::quote(e.text) + "}", nullptr, lp_field);
-                } else if (e.kind == toolcall::Event::Kind::Reasoning) {
-                    out += chunk("{\"reasoning_content\":" + json::quote(e.text) + "}", nullptr,
-                                 rq.logprobs ? "null" : "");
+                    } else end_chunk(out, nullptr, rq.logprobs ? "null" : "");
                 } else {  // OpenAI streaming shape: header delta (id, type, name), then argument fragments
                     const std::string idx = std::to_string(e.index);
                     const std::string lp_null = rq.logprobs ? "null" : "";
@@ -1346,13 +1541,12 @@ struct OpenAiServer::Impl {
                 for (auto& lp : step_lps) all_lps.push_back(std::move(lp));
                 step_lps.clear();
             }
-            std::vector<toolcall::Event> ev;
             parser.push(text, ev);
-            deliver(ev);
+            deliver();
         };
         const TokenSink sink = [&](std::string_view piece) -> SinkResult {
-            if (gone) return SinkResult(SinkResult::State::ClientGone);
-            if (stopping) return false;
+            if (stopping || vj_quiesce_requested()) return false;
+            if (gone || !peer_alive(fd)) { gone = true; return SinkResult(SinkResult::State::ClientGone); }
             const uint32_t step_idx = pieces;
             if (pieces++ == 0) t_first = Clock::now();
             TokenLogprobInfo cur_lp;
@@ -1371,9 +1565,8 @@ struct OpenAiServer::Impl {
             emit(emitted);
             if (gone) return SinkResult(SinkResult::State::ClientGone);
             if (sm.stopped()) return false;
-            if (!cmpl && parser.done()) return false;  // parallel_tool_calls = false: the first call ends the turn
+            if (!cmpl && parser.done()) return false;  // single-call policy or DSML buffer limit
             if (static_cast<int32_t>(pieces) >= rq.max_tokens) { hit_length = true; return false; }
-            if (!peer_alive(fd)) { gone = true; return SinkResult(SinkResult::State::ClientGone); }
             return true;
         };
 
@@ -1387,14 +1580,25 @@ struct OpenAiServer::Impl {
                 res.error = "generator threw a non-standard exception";
             }
         }
+        if (res.finish == FinishReason::Cancelled && rq.cancelled()) gone = true;
         if (!gone && !stopping) {
             emit(sm.flush());
             if (!cmpl) {
-                std::vector<toolcall::Event> ev;
-                parser.finish(ev);
-                deliver(ev);
+                parser.finish(ev, res.finish == FinishReason::LoopDetected);
+                deliver();
             }
         }
+        const uint32_t completion = res.completion_tokens ? res.completion_tokens : pieces;
+        const auto finished = Clock::now();
+        const double wall_ms = std::chrono::duration<double, std::milli>(finished - t0).count();
+        const double decode_ms = res.decode_ms > 0 ? res.decode_ms
+                                 : pieces ? std::chrono::duration<double, std::milli>(finished - t_first).count() : 0.0;
+        const double prefill_ms = res.prefill_ms > 0 ? res.prefill_ms : std::max(0.0, wall_ms - decode_ms);
+        const auto rate = [](uint32_t tokens, double ms) {
+            const double value = ms > 0 ? tokens * 1000.0 / ms : 0.0;
+            return std::isfinite(value) ? value : 0.0;
+        };
+        const double decode = rate(completion, decode_ms), prefill = rate(res.prompt_tokens, prefill_ms);
         // Generation is over: free the queue slot before the final write. Releasing it after the write (as before)
         // let a client that sends its next request the moment it holds this response be refused with 503 by its
         // own previous request (seen at max_queue=1 under load: test_server_sse, 1-5 in 480 runs).
@@ -1402,6 +1606,16 @@ struct OpenAiServer::Impl {
             std::lock_guard<std::mutex> lk(mu);
             --in_flight;
             released = true;
+            if (!gone && !stopping && res.error.empty()) {
+                last.decode = decode;
+                last.prefill = prefill;
+                last.context = uint64_t(res.prompt_tokens) + completion;
+                last.acceptance = res.mean_accept();
+                last.prefix = res.prompt_tokens ? 100.0 * res.prefix_reused_tokens / res.prompt_tokens : 0;
+                last.engram = res.engram_unique_rows ? 100.0 * static_cast<double>(res.engram_lru_hits) /
+                                                       static_cast<double>(res.engram_unique_rows) : 0;
+                if (res.finish == FinishReason::LoopDetected) ++last.loop_stops;
+            }
         }
 
         bool keep_alive = false;
@@ -1421,21 +1635,23 @@ struct OpenAiServer::Impl {
                                        : error_response(status, res.error, keep_alive, {}, job.cors_origin));
             }
         } else {
-            FinishReason fr = sm.stopped() ? FinishReason::Stop : hit_length ? FinishReason::Length : res.finish;
-            if (!cmpl && parser.tool_calls() > 0 && fr != FinishReason::Length) fr = FinishReason::ToolCalls;
-            const uint32_t completion = res.completion_tokens ? res.completion_tokens : pieces;
-            const double wall_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-            const double decode_ms = res.decode_ms > 0 ? res.decode_ms
-                                     : pieces ? std::chrono::duration<double, std::milli>(Clock::now() - t_first).count()
-                                              : 0.0;
-            const double prefill_ms = res.prefill_ms > 0 ? res.prefill_ms : std::max(0.0, wall_ms - decode_ms);
+            FinishReason fr = res.finish;
+            if (fr != FinishReason::LoopDetected) {
+                if (sm.stopped()) fr = FinishReason::Stop;
+                else if (hit_length) fr = FinishReason::Length;
+                // A sink stop (parallel=false) can leave the engine's default Length in place.
+                if (!cmpl && parser.tool_calls() && (parser.done() || fr != FinishReason::Length))
+                    fr = FinishReason::ToolCalls;
+            }
             const std::string usage = "{\"prompt_tokens\":" + std::to_string(res.prompt_tokens) +
                                       ",\"completion_tokens\":" + std::to_string(completion) +
-                                      ",\"total_tokens\":" + std::to_string(res.prompt_tokens + completion) + "}";
+                                      ",\"total_tokens\":" + std::to_string(uint64_t(res.prompt_tokens) + completion) +
+                                      ",\"prompt_tokens_details\":{\"cached_tokens\":" +
+                                      std::to_string(std::min(res.prefix_reused_tokens, res.prompt_tokens)) + "}}";
             const std::string timings =
                 "{\"prefill_ms\":" + fmt_num(prefill_ms) + ",\"decode_ms\":" + fmt_num(decode_ms) +
-                ",\"prompt_tok_per_s\":" + fmt_num(prefill_ms > 0 ? res.prompt_tokens * 1000.0 / prefill_ms : 0.0) +
-                ",\"decode_tok_per_s\":" + fmt_num(decode_ms > 0 ? completion * 1000.0 / decode_ms : 0.0) + "}";
+                ",\"prompt_tok_per_s\":" + fmt_num(prefill) +
+                ",\"decode_tok_per_s\":" + fmt_num(decode) + "}";
             ++n_completions;
             const anthropic::Usage au{res.prompt_tokens, completion};
             const char* areason = anthropic::stop_reason(fr, sm.stopped());
@@ -1450,7 +1666,7 @@ struct OpenAiServer::Impl {
                     keep_alive = false;
             } else if (cmpl && stream) {
                 ++n_streamed;
-                std::string tail = cmpl_chunk("", finish_reason_name(fr), "null");
+                std::string tail = cmpl_chunk("", &fr, "null");
                 if (job.include_usage)
                     tail += "data: {\"id\":\"" + id + "\",\"object\":\"text_completion\",\"created\":" + ts +
                             ",\"model\":" + model + ",\"choices\":[],\"usage\":" + usage + ",\"timings\":" + timings +
@@ -1464,13 +1680,13 @@ struct OpenAiServer::Impl {
                 const std::string body =
                     "{\"id\":\"" + id + "\",\"object\":\"text_completion\",\"created\":" + ts + ",\"model\":" + model +
                     ",\"choices\":[{\"text\":" + json::quote(cmpl_text) + ",\"index\":0,\"logprobs\":" + lp_json +
-                    ",\"finish_reason\":" + json::quote(finish_reason_name(fr)) + "}],\"usage\":" + usage +
+                    "," + finish_fields(&fr) + "}],\"usage\":" + usage +
                     ",\"timings\":" + timings + "}";
                 if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive, {}, job.cors_origin)))
                     keep_alive = false;
             } else if (stream) {
                 ++n_streamed;
-                std::string tail = chunk("{}", finish_reason_name(fr), rq.logprobs ? "null" : "", true);
+                std::string tail = chunk("{}", &fr, rq.logprobs ? "null" : "");
                 if (job.include_usage)
                     tail += "data: {\"id\":\"" + id + "\",\"object\":\"chat.completion.chunk\",\"created\":" + ts +
                             ",\"model\":" + model + ",\"choices\":[],\"usage\":" + usage + ",\"timings\":" + timings +
@@ -1497,7 +1713,7 @@ struct OpenAiServer::Impl {
                 const std::string body =
                     "{\"id\":\"" + id + "\",\"object\":\"chat.completion\",\"created\":" + ts + ",\"model\":" + model +
                     ",\"choices\":[{\"index\":0,\"message\":" + message + lp_part +
-                    ",\"finish_reason\":" + json::quote(finish_reason_name(fr)) + "}],\"usage\":" + usage +
+                    "," + finish_fields(&fr) + "}],\"usage\":" + usage +
                     ",\"timings\":" + timings + "}";
                 if (!send_blocking(fd, http_response(200, "application/json", body, keep_alive, {}, job.cors_origin)))
                     keep_alive = false;
@@ -1597,6 +1813,10 @@ bool OpenAiServer::start(std::string* err) {
     ev.events = EPOLLIN;
     ev.data.fd = s.wake_fd;
     epoll_ctl(s.ep, EPOLL_CTL_ADD, s.wake_fd, &ev);
+    s.card_ids = mi50_devices(s.opt.status_sysfs_root);
+    s.cards_expiry = {};
+    s.started_at = Clock::now();
+    s.last = {};
     s.created = static_cast<int64_t>(std::time(nullptr));
     s.started = true;
     // Into the retained log tail as well: the Logs page must show at least the serving endpoint.

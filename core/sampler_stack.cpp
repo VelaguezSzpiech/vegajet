@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/sampler_stack.hpp"
+#include <stdexcept>
 
 #include "core/sampler.hpp"
 
@@ -168,6 +169,7 @@ double sum_exp_shifted(const float* x, size_t n, float m, float inv_t, int threa
 
 
 SamplerStack::SamplerStack(StackParams p) : p_(std::move(p)) {
+    if (p_.presence_penalty != 0 && p_.presence_window) presence_.emplace(p_.presence_window);
     reset();
     // Debug logprob dump: env-gated, off unless VEGAJET_LOGITS_DUMP names a file. The record format is one JSON
     // object per sampled position, the shape eval/kld.py reads (top_logprobs, natural logs, temperature 1).
@@ -209,12 +211,14 @@ void SamplerStack::debug_dump(const SampleResult& res) {
 }
 
 void SamplerStack::reset() {
+    if (presence_) presence_->reset();
     hist_.clear();
     step_ = 0;
     mu_ = 2.0f * p_.mirostat_tau;
 }
 
 void SamplerStack::accept(int32_t id) {
+    if (presence_) presence_->accept(id);
     hist_.push_back(id);
     if (hist_.size() > kMaxHistory) hist_.erase(hist_.begin(), hist_.begin() + static_cast<long>(hist_.size() - kMaxHistory / 2));
     ++step_;
@@ -290,7 +294,7 @@ void SamplerStack::collect(const float* logits, size_t n_vocab, size_t k, std::v
     std::sort(out.begin(), out.end(), cand_before);
 }
 
-bool SamplerStack::run_chain(std::vector<Cand>& c, double tail, double m, int32_t& chosen, bool& need_full) {
+bool SamplerStack::run_chain(std::vector<Cand>& c, double tail, double m, int32_t& chosen, bool& need_full, bool before_draw) {
     const auto& P = p_;
     need_full = false;
     const double u = counter_uniform(P.seed ^ kStreamDraw, step_);
@@ -378,6 +382,7 @@ bool SamplerStack::run_chain(std::vector<Cand>& c, double tail, double m, int32_
     }
     if (P.temperature <= 0.0f) { chosen = c[0].id; c.resize(1); return true; }
     softmax(c, tail, m, 1.0f / P.temperature);
+    if (before_draw) return true;
     const int idx = draw(c, tail);
     if (idx < 0) { need_full = true; return false; }
     chosen = c[static_cast<size_t>(idx)].id;
@@ -385,6 +390,27 @@ bool SamplerStack::run_chain(std::vector<Cand>& c, double tail, double m, int32_
 }
 
 SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
+    return evaluate(logits, n_vocab, nullptr);
+}
+
+SamplerStack SamplerStack::fork_history() const {
+    SamplerStack fork(p_);
+    fork.hist_ = hist_;
+    fork.presence_ = presence_;
+    fork.step_ = step_;
+    fork.mu_ = mu_;
+    return fork;
+}
+
+std::vector<double> SamplerStack::probabilities(const float* logits, size_t n_vocab) {
+    if (!logits || !n_vocab || !(p_.temperature > 0) || !std::isfinite(p_.temperature) || p_.mirostat)
+        throw std::invalid_argument("invalid sampled policy or logits");
+    std::vector<double> weights(n_vocab);
+    evaluate(logits, n_vocab, &weights);
+    return weights;
+}
+
+SampleResult SamplerStack::evaluate(const float* logits, size_t n_vocab, std::vector<double>* weights) {
     SampleResult res;
     if (!logits || n_vocab == 0) return res;
     const auto& P = p_;
@@ -405,7 +431,7 @@ SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
     for (const auto& b : P.logit_bias)
         if (b.first >= 0 && static_cast<size_t>(b.first) < n_vocab) edit(b.first) += b.second;
     const bool penalties = P.penalty_last_n != 0 &&
-                           (P.repeat_penalty != 1.0f || P.presence_penalty != 0.0f || P.frequency_penalty != 0.0f);
+                           (P.repeat_penalty != 1.0f || P.frequency_penalty != 0.0f);
     if (penalties && !hist_.empty()) {
         const size_t n = P.penalty_last_n < 0 ? hist_.size() : std::min(hist_.size(), static_cast<size_t>(P.penalty_last_n));
         std::vector<int32_t> win(hist_.end() - static_cast<long>(n), hist_.end());
@@ -418,8 +444,17 @@ SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
             if (id < 0 || static_cast<size_t>(id) >= n_vocab) continue;
             float& l = edit(id);
             if (P.repeat_penalty != 1.0f) l = l > 0 ? l / P.repeat_penalty : l * P.repeat_penalty;
-            l -= static_cast<float>(count) * P.frequency_penalty + P.presence_penalty;
+            l -= static_cast<float>(count) * P.frequency_penalty;
         }
+    }
+    // With a positive penalty and no full-vocab normalizer, only the candidate
+    // head normally needs probing. Boosts, DRY and exact logprobs take the
+    // sparse override path instead (one edit per unique id, never per repeat).
+    const bool lazy_presence = presence_ && P.presence_penalty > 0 && P.top_k > 0 &&
+        P.mirostat != 2 && P.n_logprobs <= 0 && !dump_topk_ && P.dry_multiplier <= 0;
+    if (presence_ && !lazy_presence) {
+        for (const auto& entry : presence_->counts())
+            if (static_cast<size_t>(entry.first) < n_vocab) edit(entry.first) -= P.presence_penalty;
     }
     if (P.dry_multiplier > 0.0f && P.dry_allowed_length >= 1 && hist_.size() >= 2) {
         const size_t window = P.dry_last_n < 0 ? std::min<size_t>(hist_.size(), 8192)
@@ -458,6 +493,7 @@ SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
     const size_t n_lp = static_cast<size_t>(std::max(0, std::min(20, lp_want)));
     size_t k = P.top_k > 0 && P.mirostat != 2 ? static_cast<size_t>(P.top_k) : std::max<size_t>(P.candidate_cap, 1);
     k = std::max(k, n_lp);
+    if (weights) k = P.top_k > 0 ? static_cast<size_t>(P.top_k) : n_vocab;
     std::vector<Cand> c;
     float raw_max = 0;
     const bool need_z1 = n_lp > 0 || (P.top_k <= 0 && P.mirostat != 2);
@@ -519,6 +555,24 @@ SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
         collect(logits, n_vocab, k, c, raw_max);
         for (size_t ch = 0; ch < cmax.size(); ++ch) chunk_job(ch);
     }
+    if (lazy_presence && !c.empty()) {
+        size_t width = k;
+        for (;;) {
+            // Every omitted candidate sorts strictly after this unpenalized
+            // bound (including id ties). Widen if a demotion could let one in.
+            const Cand bound = c.back();
+            bool changed = false;
+            for (auto& x : c) if (presence_->contains(x.id)) {
+                x.logit -= P.presence_penalty;
+                changed = true;
+            }
+            if (changed) std::sort(c.begin(), c.end(), cand_before);
+            if (width >= n_vocab || c.size() < width || !cand_before(bound, c[k - 1])) break;
+            width = std::min(n_vocab, width * 2);
+            collect(logits, n_vocab, width, c, raw_max);
+        }
+        if (c.size() > k) c.resize(k);
+    }
     float m = raw_max;
     for (const auto& o : overrides_) if (o.second > m && std::isfinite(o.second)) m = o.second;
     if (!std::isfinite(m)) m = 0.0f;
@@ -558,7 +612,14 @@ SampleResult SamplerStack::sample(const float* logits, size_t n_vocab) {
     std::vector<Cand> work = c;
     const float mu_before = mu_;
     // A stage needed tokens beyond the candidate set: grow it 8x (exactly, same total order) until it suffices.
-    while (!run_chain(work, tail, m, chosen, need_full) && need_full) {
+    if (weights) {
+        if (work.empty() || !std::isfinite(work.front().logit)) throw std::invalid_argument("no finite candidates");
+        // No omitted mass: shift by the actual edited maximum, even after a large penalty.
+        run_chain(work, 0.0, work.front().logit, chosen, need_full, true);
+        for (const auto& x : work) (*weights)[x.id] = x.p;
+        return res;
+    }
+    while (!run_chain(work, tail, m, chosen, need_full, false) && need_full) {
         res.full_vocab_fallback = true;
         mu_ = mu_before;
         k = std::min(n_vocab, k * 8);

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "vj_dspark_v4.hpp"
+#ifndef VJ_CPU_EMU
+#define VJ_DSPARK_V4_HELPERS
+#include "vj_dspark_ultra_v3.hip"
+#define V4_ENTRY extern "C" __global__ __launch_bounds__(256, 6)
+#else
+// Include after the V3 CPU shim (the same wave and reduction primitives).
+#define V4_ENTRY extern "C" __global__
+#endif

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <filesystem>
 #include "core/tokenizer.hpp"
 
 #include <cstdio>
@@ -118,7 +119,7 @@ void test_synthetic_gguf_bpe() {
     write_kv_u32(gguf, "tokenizer.ggml.bos_token_id", 0u);
     write_kv_u32(gguf, "tokenizer.ggml.eos_token_id", 1u);
 
-    const std::string path = "/tmp/vegajet_test_tok_" + std::to_string(getpid()) + ".bin";
+    const std::string path = (std::filesystem::temp_directory_path() / "vegajet_test_tok_").string() + std::to_string(getpid()) + ".bin";
     {
         std::ofstream ofs(path, std::ios::binary);
         VJ_CHECK(ofs.is_open());
@@ -178,6 +179,24 @@ void test_real_qwen_gguf_header_if_present() {
     // Golden Qwen3.8 token IDs for "The capital of France is": {760, 6511, 314, 9338, 369}
     VJ_CHECK(ids.size() == 5);
     VJ_CHECK(ids[0] == 760 && ids[1] == 6511 && ids[2] == 314 && ids[3] == 9338 && ids[4] == 369);
+    // llama-tokenize a4e5552dbbb8128d5a3335b7dafba40a45a24eac,
+    // --stdin --ids --no-bos --no-escape on the Flash-Next vocabulary.
+    const auto exact = [&](const std::string& text, const std::vector<int32_t>& expected) {
+        const auto actual = tok.encode(text, false);
+        VJ_CHECK(actual == expected);
+        VJ_CHECK(tok.decode(actual, false) == text);
+    };
+    VJ_CHECK(tok.bos_id() == 248044 && tok.eos_id() == 248046 && !tok.add_bos_default());
+    VJ_CHECK(tok.encode("Hello", true) == std::vector<int32_t>({248044, 9419}));
+    exact("Café e\u0301 世界 👩\u200d💻", {34, 2492, 933, 378, 52033, 220, 96748, 59720, 102, 373, 235, 88995, 119});
+    exact(std::string("\0\1\177A", 4), {188, 189, 221, 32});
+    exact("a\r\n\t 42", {64, 317, 197, 220, 19, 17});
+    exact("<|endoftext|><|im_end|>", {248044, 248046});
+    exact("<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n",
+          {248045, 846, 198, 9419, 248046, 198, 248045, 74455, 198});
+    // Malformed UTF-8 is a lossless byte roundtrip, not a Unicode normalization request.
+    const std::string raw("\0\x80\xff" "A", 4);
+    VJ_CHECK(tok.decode(tok.encode(raw, false), false) == raw);
     std::printf("[PASS] Real Qwen3.8 GGUF header (vocab=%zu) exact token-ID parity {760,6511,314,9338,369} PASSED!\n",
                 tok.vocab_size());
 }

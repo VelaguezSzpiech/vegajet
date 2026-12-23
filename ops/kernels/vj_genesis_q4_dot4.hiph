@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Genesis dense W4 x A8 GEMV for gfx906 (v_dot4_i32_i8 only, no LDS, no per-element nibble rebuild).
+// Included by ops/kernels/vj_universal_vm_gemv.hiph after gemv_q4 (uses load_u32x4 / load_u32 / dot4 / f16 /
+// warp32_sum from vj_universal_vm.hip) and by the standalone vj_genesis_q4_dot4.hip.
+//
+// Descriptor ABI = GemvQ4A8 (ops/kernels/vj_vm_desc.hpp): ptr0 weights, ptr1 weight scales, ptr2 int8 activations
+// [cols], ptr3 FP32 activation scales [cols/32], ptr4 FP32 y[rows]. Dense only (no ExpertIndexed).
+//
+// Sym  (VJ_Q4_DOT8 image): nibble k of word w = signed element 8w+k; fp16 d per 32 at ptr1 (u16[rows][cols/32]).
+//   Per 8 weights: u = w ^ 0x88888888 turns the signed nibbles into offset-8 codes (0..15), so
+//   lo = u & 0x0F0F0F0F (elements 0,2,4,6) and hi = (u >> 4) & 0x0F0F0F0F (1,3,5,7) are valid int8 lanes;
+//   v_perm_b32 regroups the 8 activation bytes into the same even / odd order, and two dot4s against -8 (0xF8)
+//   remove the offset: sum((u-8) x) = sum(u x) - 8 sum(x). 10 VALU per 8 weights instead of ~40.
+//   The int32 block dot is identical to gemv_q4's rebuild (exhaustively checked in test_repack.cpp) and the fma
+//   order / lane mapping / reduction are gemv_q4's, so y is bit-identical to the GemvQ4A8 path it replaces.
+// Asym (VJ_Q4_A8 image, Flag AsymQ4Weights): byte i of a 32-block = q[i] | q[i+16] << 4 (unsigned), dm u32 =
+//   fp16 d | fp16 m << 16, w = d q + m; qs / dm rows use odd-256 TCC strides (quant::select_tcc_odd256_layout),
+//   recomputed here from cols. lo nibbles of word k pair with activation word k and hi with word k+4 (no perm);
+//   y = sum_b xs_b (d_b sum(q x) + m_b sum(x)), with sum(x) from dot4(0x01010101, x).
+// Streaming (NonTemporalWeights / DynamicCacheBypass) loads the weight plane with nontemporal loads, which gfx906
+// lowers to global_load_dwordx4 ... glc slc (L2 STREAM policy), keeping the activations and the scales cached.
+#pragma once
+
+__device__ __forceinline__ uint32_t gq4_tcc_stride(uint32_t raw) { return ((((raw + 255u) >> 8) | 1u) << 8); }
+
+// 8 signed weights (one word) against 8 int8 activations (xa = elements 0..3, xb = 4..7).
+__device__ __forceinline__ int32_t gq4_word_dot(uint32_t w, uint32_t xa, uint32_t xb, int32_t d) {
+    const uint32_t u = w ^ 0x88888888u;
+    d = dot4(u & 0x0F0F0F0Fu, __builtin_amdgcn_perm(xb, xa, 0x06040200u), d);
+    d = dot4((u >> 4) & 0x0F0F0F0Fu, __builtin_amdgcn_perm(xb, xa, 0x07050301u), d);
+    d = dot4(0xF8F8F8F8u, xa, d);
+    return dot4(0xF8F8F8F8u, xb, d);
+}
+
+__device__ __forceinline__ uint32_t gq4_u(uint32_t v) { return __builtin_amdgcn_readfirstlane(v); }
+__device__ __forceinline__ uint64_t gq4_u64(uint64_t v) {
+    return (static_cast<uint64_t>(gq4_u(static_cast<uint32_t>(v >> 32))) << 32) | gq4_u(static_cast<uint32_t>(v));
+}
+
+// The descriptor fields and wg / nwg are wave-uniform: readfirstlane keeps them in SGPRs even when this runs as an
+// outlined callee (the call ABI passes `op` and the ids in VGPRs, which would otherwise cost ~12 VGPRs of pointers).
+template <bool Asym>
+__device__ __forceinline__ void gemv_q4a8_dot4(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid) {
+    const uint32_t rows = gq4_u(op.rows), cols = gq4_u(op.cols), flags = gq4_u(op.flags);
+    wg = gq4_u(wg);
+    nwg = gq4_u(nwg);
+    const uint32_t sub = tid & 31u, hw = tid >> 5, nb = cols >> 5;
+    if (nb == 0u || rows == 0u) return;
+    const bool stream = (flags & (NonTemporalWeights | DynamicCacheBypass)) != 0u;
+    const uint64_t wrow = Asym ? gq4_tcc_stride(cols >> 1) : (cols >> 1);
+    const uint64_t srow = Asym ? gq4_tcc_stride(nb * 4u) : nb * 2u;
+    const auto* wb = reinterpret_cast<const uint8_t*>(gq4_u64(op.ptr0));
+    const auto* sb = reinterpret_cast<const uint8_t*>(gq4_u64(op.ptr1));
+    const auto* x = reinterpret_cast<const uint8_t*>(gq4_u64(op.ptr2));
+    const auto* xd = reinterpret_cast<const float*>(gq4_u64(op.ptr3));
+    auto* y = reinterpret_cast<float*>(gq4_u64(op.ptr4));
+    for (uint32_t r = wg * 8u + hw; r < rows; r += nwg * 8u) {
+        const uint8_t* wr = wb + static_cast<uint64_t>(r) * wrow;
+        const uint8_t* sr = sb + static_cast<uint64_t>(r) * srow;
+        float a = 0.0f;
+        // unroll 1: as an outlined callee the function must stay inside the caller-saved v0..v39 (a CSR VGPR costs
+        // a scratch save, which the gate refuses); 8 resident rows per WG x 4 WGs per CU hide the load latency.
+        #pragma unroll 1
+        for (uint32_t b = sub; b < nb; b += 32u) {
+            const uint4 wv = load_u32x4(wr + static_cast<uint64_t>(b) * 16u, stream);
+            const uint4 x0 = load_u32x4(x + static_cast<uint64_t>(b) * 32u, false);
+            const uint4 x1 = load_u32x4(x + static_cast<uint64_t>(b) * 32u + 16u, false);
+            if constexpr (Asym) {
+                const uint32_t m4 = 0x0F0F0F0Fu, one = 0x01010101u;
+                int32_t d = dot4(wv.x & m4, x0.x);
+                d = dot4(wv.y & m4, x0.y, d);
+                d = dot4(wv.z & m4, x0.z, d);
+                d = dot4(wv.w & m4, x0.w, d);
+                d = dot4((wv.x >> 4) & m4, x1.x, d);
+                d = dot4((wv.y >> 4) & m4, x1.y, d);
+                d = dot4((wv.z >> 4) & m4, x1.z, d);
+                d = dot4((wv.w >> 4) & m4, x1.w, d);
+                int32_t s = dot4(one, x0.x);
+                s = dot4(one, x0.y, s);
+                s = dot4(one, x0.z, s);
+                s = dot4(one, x0.w, s);
+                s = dot4(one, x1.x, s);
+                s = dot4(one, x1.y, s);
+                s = dot4(one, x1.z, s);
+                s = dot4(one, x1.w, s);
+                const uint32_t dm = reinterpret_cast<const uint32_t*>(sr)[b];
+                a = fmaf(xd[b], fmaf(f16(static_cast<uint16_t>(dm)), static_cast<float>(d),
+                                     f16(static_cast<uint16_t>(dm >> 16)) * static_cast<float>(s)), a);
+            } else {
+                int32_t d = gq4_word_dot(wv.x, x0.x, x0.y, 0);
+                d = gq4_word_dot(wv.y, x0.z, x0.w, d);
+                d = gq4_word_dot(wv.z, x1.x, x1.y, d);
+                d = gq4_word_dot(wv.w, x1.z, x1.w, d);
+                a = fmaf(static_cast<float>(d), f16(reinterpret_cast<const uint16_t*>(sr)[b]) * xd[b], a);
+            }
+        }
+        a = warp32_sum(a);
+        if (sub == 0u) y[r] = a;
+    }
+}
+// Dense GemvQ4A8 entry for the VM loops; AsymQ4Weights selects the VJ_Q4_A8 image. Force-inlined into the
+// already-outlined gemv_f32 (vj_universal_vm.hip), so the block kernels reach it through their existing GemvF32
+// call site: vj_vm_mla_block is 24564 B of the 24576 B code ceiling, and a new call site costs ~100 B there.
+__device__ __forceinline__ void gemv_q4a8_dense(const VjVmOpDesc& op, uint32_t wg, uint32_t nwg, uint32_t tid) {
+    if (gq4_u(op.flags) & AsymQ4Weights) gemv_q4a8_dot4<true>(op, wg, nwg, tid);
+    else gemv_q4a8_dot4<false>(op, wg, nwg, tid);
+}

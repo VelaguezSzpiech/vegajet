@@ -1,0 +1,16 @@
+{
+  "id": "iq-radix",
+  "before": {
+    "layer_overhead_us": 2230.761875
+  },
+  "after": {
+    "layer_overhead_us": 1264.7125
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 26 and t22/index.log; compact scenario unchanged; score LDS and selector launch budgets in PROOF.md"
+    }
+  },
+  "refuted_if": "Any score, mask or pick disagreement, or full score and selection above 7600 us at 1048576 rows or 1760 us at 32768 rows"
+}

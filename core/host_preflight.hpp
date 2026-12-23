@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+namespace vegajet::kfd { struct DeviceInfo; }
 namespace vegajet::preflight {
 
 constexpr uint64_t kGiB = 1ULL << 30;
@@ -32,6 +33,14 @@ struct ArenaCheck {
 // vram_bytes: one entry per GPU the runner would use (0 = size unknown: not counted against the budget).
 // who: the runner, for the message ("Ornith-122B GPU runner", "vegajet soak", "KFD runtime").
 ArenaCheck check_arena(const std::vector<uint64_t>& vram_bytes, double arena_gib, size_t min_gpus, const std::string& who);
+// Device admission requires known capacity on every selected card, including alignment and reserve.
+ArenaCheck check_runtime_arena(const std::vector<uint64_t>& vram_bytes, double arena_gib);
+ArenaCheck check_runtime_devices(const std::vector<kfd::DeviceInfo>& devices, double arena_gib);
+// Free snapshots are per selected physical device, sampled before any device allocation.
+ArenaCheck check_runtime_devices(const std::vector<kfd::DeviceInfo>& devices, double arena_gib,
+                                 const std::vector<uint64_t>& free_bytes);
+ArenaCheck check_runtime_free_memory(const std::vector<kfd::DeviceInfo>& devices, double arena_gib,
+                                    const std::string& root = "/");
 // Largest arena (in 0.5 GiB steps) that fits beside the reserve on a GPU with `vram_bytes`; 0 if none / unknown.
 double max_arena_gib(uint64_t vram_bytes);
 // Arena `vegajet soak` reserves for a run over `gib` GiB of chunks: gib + 2 GiB of side allocations, at most the

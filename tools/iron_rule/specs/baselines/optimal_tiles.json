@@ -1,0 +1,3112 @@
+{
+  "arch": "gfx906",
+  "assumptions": [
+    "Balanced routing: ceil(expected unique experts), ceil(routes/experts) row envelope.",
+    "Contiguous resident WG window at common K; aligned array bases, compact rows; one slab live.",
+    "One packed A stage, register-streamed B, FP32 C; compact panel scales.",
+    "Read banks per 128 B phase; x4 checks assume aligned allocation plus payload pitch.",
+    "Reserve LDS explicitly where register-only ceiling exceeds 24 waves."
+  ],
+  "hw_id": "3x_mi50_gfx906",
+  "kernel_count": 21,
+  "model_id": "ds41_giga_fitq_tp3",
+  "proposals": [
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 72,
+        "kernarg_bytes": 328
+      },
+      "buffer_x4_count": 18,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 15472,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": false,
+        "contiguous": true,
+        "final_slab_bytes": 288,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 96,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 288,
+        "required_lane_stride": 16,
+        "row_stride": 288,
+        "slab_pad_128": 96,
+        "tail_bytes": 288,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "6fcc04deb899:vj_ds41_fitq_down_h128_m:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 12800,
+        "private_segment_fixed_size": 0,
+        "sgpr": 60,
+        "text_bytes": 15472,
+        "threads_per_wg": 256,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 12800,
+          "name": "vj_ds41_fitq_down_h128_m",
+          "sgpr": 60,
+          "spills": 0,
+          "text_bytes": 15472,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 12800,
+          "physical_waves_per_cu": 20,
+          "raw_bytes": 12800,
+          "waves_per_cu": 20,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 5
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 13824,
+          "physical_waves_per_cu": 16,
+          "raw_bytes": 13824,
+          "waves_per_cu": 16,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 4
+        },
+        "catalog_target_bytes": 12800,
+        "gain_waves_per_cu": 4,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "TP3 split K; T3 row scales",
+        "shape": {
+          "K": 768,
+          "M": 2,
+          "N": 5120,
+          "a_bits": 8,
+          "bits": 3,
+          "experts": 58,
+          "panels": 1,
+          "scale_group": 2304
+        },
+        "source": "layers.N.ffn.experts.N.wN.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_down_h128_m",
+      "tile": {
+        "BK": 768,
+        "BM": 2,
+        "BN": 32,
+        "a_panel_bytes": 1536,
+        "a_panels_bound": 3,
+        "b_panel_bytes": 12416,
+        "b_panels_bound": 300,
+        "c_wg_bytes": 256,
+        "candidates_tested": 960,
+        "fast": "M",
+        "grid": 9280,
+        "headroom_bytes": 388096,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 192,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 1536,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 772,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 2,
+          "ways": 2,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 63)",
+            "mask": 63,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 131850240,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 11264,
+        "peak_bytes": 3806208,
+        "resident_window": 300,
+        "stripe": 1,
+        "traffic_bound_bytes": 117739008
+      },
+      "title": "vj_ds41_fitq_down_h128_m: 2x32x768 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 80
+      },
+      "buffer_x4_count": 30,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 14864,
+        "max_vgpr": 32
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 384,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 384,
+        "required_lane_stride": 16,
+        "row_stride": 1920,
+        "slab_pad_128": 0,
+        "tail_bytes": 384,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "53de270206a6:vj_ds41_fitq_ep3_project:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 9728,
+        "private_segment_fixed_size": 0,
+        "sgpr": 33,
+        "text_bytes": 14864,
+        "threads_per_wg": 256,
+        "vgpr": 32,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 9728,
+          "name": "vj_ds41_fitq_ep3_project",
+          "sgpr": 33,
+          "spills": 0,
+          "text_bytes": 14864,
+          "vgpr": 32
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 9728,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 9728,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 6656,
+          "physical_waves_per_cu": 32,
+          "raw_bytes": 6656,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 3072
+      },
+      "scenario": {
+        "assumption": "EP3 whole experts; paired gate/up; T3 row scales",
+        "shape": {
+          "K": 5120,
+          "M": 2,
+          "N": 2304,
+          "a_bits": 8,
+          "bits": 3,
+          "experts": 20,
+          "panels": 2,
+          "scale_group": 5120
+        },
+        "source": "layers.N.ffn.experts.N.wN.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_ep3_project",
+      "tile": {
+        "BK": 1024,
+        "BM": 1,
+        "BN": 16,
+        "a_panel_bytes": 1024,
+        "a_panels_bound": 6,
+        "b_panel_bytes": 12544,
+        "b_panels_bound": 181,
+        "c_wg_bytes": 128,
+        "candidates_tested": 768,
+        "fast": "M",
+        "grid": 5760,
+        "headroom_bytes": 1871616,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 256,
+          "conflict_free": true,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 1024,
+          "min_pad_cols": 0,
+          "padded_pitch_bytes": 1024,
+          "padded_ways": 1,
+          "recommended": "plain",
+          "rows": 1,
+          "ways": 1,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 255)",
+            "mask": 255,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 391495680,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 8704,
+        "peak_bytes": 2322688,
+        "resident_window": 360,
+        "stripe": 2,
+        "traffic_bound_bytes": 182865920
+      },
+      "title": "vj_ds41_fitq_ep3_project: 1x16x1024 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 32,
+        "kernarg_bytes": 288
+      },
+      "buffer_x4_count": 0,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 2288,
+        "max_vgpr": 18
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 4096,
+        "full_waves_per_slab": 4,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 4096,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "53de270206a6:vj_ds41_fitq_ep3_bridge:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 9728,
+        "private_segment_fixed_size": 0,
+        "sgpr": 15,
+        "text_bytes": 2288,
+        "threads_per_wg": 256,
+        "vgpr": 18,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 9728,
+          "name": "vj_ds41_fitq_ep3_bridge",
+          "sgpr": 15,
+          "spills": 0,
+          "text_bytes": 2288,
+          "vgpr": 18
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 9728,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 9728,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": true,
+          "lds_bytes": 512,
+          "physical_waves_per_cu": 40,
+          "raw_bytes": 64,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 9216
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 72,
+          "N": 5120,
+          "streams": 2
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_ep3_bridge",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 1024,
+        "grid": 360,
+        "headroom_bytes": 1245184,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 2949120,
+        "resident_window": 360,
+        "stripe": 1
+      },
+      "title": "vj_ds41_fitq_ep3_bridge: 1x1024x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 72,
+        "kernarg_bytes": 328
+      },
+      "buffer_x4_count": 18,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 8736,
+        "max_vgpr": 37
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": false,
+        "contiguous": true,
+        "final_slab_bytes": 288,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 96,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 288,
+        "required_lane_stride": 16,
+        "row_stride": 288,
+        "slab_pad_128": 96,
+        "tail_bytes": 288,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "db6b00224839:vj_ds41_fitq_raw_down_h128:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 4608,
+        "private_segment_fixed_size": 0,
+        "sgpr": 40,
+        "text_bytes": 8736,
+        "threads_per_wg": 256,
+        "vgpr": 37,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 4608,
+          "name": "vj_ds41_fitq_raw_down_h128",
+          "sgpr": 40,
+          "spills": 0,
+          "text_bytes": 8736,
+          "vgpr": 37
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 4608,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 4608,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 4608,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 4608,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "TP3 split K; T3 row scales",
+        "shape": {
+          "K": 768,
+          "M": 1,
+          "N": 5120,
+          "a_bits": 8,
+          "bits": 3,
+          "experts": 6,
+          "panels": 1,
+          "scale_group": 2304
+        },
+        "source": "layers.N.ffn.experts.N.wN.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_raw_down_h128",
+      "tile": {
+        "BK": 768,
+        "BM": 1,
+        "BN": 16,
+        "a_panel_bytes": 768,
+        "a_panels_bound": 3,
+        "b_panel_bytes": 6272,
+        "b_panels_bound": 360,
+        "c_wg_bytes": 128,
+        "candidates_tested": 420,
+        "fast": "M",
+        "grid": 1920,
+        "headroom_bytes": 1888000,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 192,
+          "conflict_free": true,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 768,
+          "min_pad_cols": 0,
+          "padded_pitch_bytes": 768,
+          "padded_ways": 1,
+          "recommended": "plain",
+          "rows": 1,
+          "ways": 1,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 63)",
+            "mask": 63,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 13762560,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 3840,
+        "peak_bytes": 2306304,
+        "resident_window": 360,
+        "stripe": 1,
+        "traffic_bound_bytes": 12301056
+      },
+      "title": "vj_ds41_fitq_raw_down_h128: 1x16x768 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "raw_m1"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 88,
+        "kernarg_bytes": 344
+      },
+      "buffer_x4_count": 19,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 11608,
+        "max_vgpr": 40
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 384,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 384,
+        "required_lane_stride": 16,
+        "row_stride": 1920,
+        "slab_pad_128": 0,
+        "tail_bytes": 384,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "9efe50a81142:vj_ds41_fitq_t3_gu_m:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 10752,
+        "private_segment_fixed_size": 0,
+        "sgpr": 64,
+        "text_bytes": 11608,
+        "threads_per_wg": 256,
+        "vgpr": 40,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 10752,
+          "name": "vj_ds41_fitq_t3_gu_m",
+          "sgpr": 64,
+          "spills": 0,
+          "text_bytes": 11608,
+          "vgpr": 40
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 10752,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 10752,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 12800,
+          "physical_waves_per_cu": 20,
+          "raw_bytes": 12416,
+          "waves_per_cu": 20,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 5
+        },
+        "catalog_target_bytes": 10752,
+        "gain_waves_per_cu": 4,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "TP3 split N; paired gate/up; T3 row scales",
+        "shape": {
+          "K": 5120,
+          "M": 2,
+          "N": 768,
+          "a_bits": 8,
+          "bits": 3,
+          "experts": 58,
+          "panels": 2,
+          "scale_group": 5120
+        },
+        "source": "layers.N.ffn.experts.N.wN.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_t3_gu_m",
+      "tile": {
+        "BK": 1024,
+        "BM": 1,
+        "BN": 16,
+        "a_panel_bytes": 1024,
+        "a_panels_bound": 10,
+        "b_panel_bytes": 12544,
+        "b_panels_bound": 181,
+        "c_wg_bytes": 128,
+        "candidates_tested": 744,
+        "fast": "M",
+        "grid": 5568,
+        "headroom_bytes": 1867520,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 256,
+          "conflict_free": true,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 1024,
+          "min_pad_cols": 0,
+          "padded_pitch_bytes": 1024,
+          "padded_ways": 1,
+          "recommended": "plain",
+          "rows": 1,
+          "ways": 1,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 255)",
+            "mask": 255,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 378445824,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 9728,
+        "peak_bytes": 2326784,
+        "resident_window": 360,
+        "stripe": 2,
+        "traffic_bound_bytes": 177127424
+      },
+      "title": "vj_ds41_fitq_t3_gu_m: 1x16x1024 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 40,
+        "kernarg_bytes": 296
+      },
+      "buffer_x4_count": 0,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 2408,
+        "max_vgpr": 21
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 4096,
+        "full_waves_per_slab": 4,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 4096,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "9efe50a81142:vj_ds41_fitq_gu_bridge_m:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 9728,
+        "private_segment_fixed_size": 0,
+        "sgpr": 30,
+        "text_bytes": 2408,
+        "threads_per_wg": 256,
+        "vgpr": 21,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 9728,
+          "name": "vj_ds41_fitq_gu_bridge_m",
+          "sgpr": 30,
+          "spills": 0,
+          "text_bytes": 2408,
+          "vgpr": 21
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 9728,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 9728,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": true,
+          "lds_bytes": 512,
+          "physical_waves_per_cu": 40,
+          "raw_bytes": 64,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 9216
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 72,
+          "N": 5120,
+          "streams": 2
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_gu_bridge_m",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 1024,
+        "grid": 360,
+        "headroom_bytes": 1245184,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 2949120,
+        "resident_window": 360,
+        "stripe": 1
+      },
+      "title": "vj_ds41_fitq_gu_bridge_m: 1x1024x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 64
+      },
+      "buffer_x4_count": 0,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 508,
+        "max_vgpr": 12
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 4096,
+        "full_waves_per_slab": 4,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 4096,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "4828844d40b7:vj_ds41_fitq_w4_pack:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 9728,
+        "private_segment_fixed_size": 0,
+        "sgpr": 12,
+        "text_bytes": 508,
+        "threads_per_wg": 256,
+        "vgpr": 12,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 9728,
+          "name": "vj_ds41_fitq_w4_pack",
+          "sgpr": 12,
+          "spills": 0,
+          "text_bytes": 508,
+          "vgpr": 12
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 9728,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 9728,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": true,
+          "lds_bytes": 0,
+          "physical_waves_per_cu": 40,
+          "raw_bytes": 0,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 9728
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 72,
+          "N": 5120,
+          "streams": 2
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_w4_pack",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 1024,
+        "grid": 360,
+        "headroom_bytes": 1245184,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 2949120,
+        "resident_window": 360,
+        "stripe": 1
+      },
+      "title": "vj_ds41_fitq_w4_pack: 1x1024x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 64
+      },
+      "buffer_x4_count": 15,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 4976,
+        "max_vgpr": 40
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 128,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 128,
+        "required_lane_stride": 16,
+        "row_stride": 2560,
+        "slab_pad_128": 0,
+        "tail_bytes": 128,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "4828844d40b7:vj_ds41_fitq_w4_gu:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 8192,
+        "private_segment_fixed_size": 0,
+        "sgpr": 24,
+        "text_bytes": 4976,
+        "threads_per_wg": 128,
+        "vgpr": 40,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 128,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 8192,
+          "name": "vj_ds41_fitq_w4_gu",
+          "sgpr": 24,
+          "spills": 0,
+          "text_bytes": 4976,
+          "vgpr": 40
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 8192,
+          "physical_waves_per_cu": 16,
+          "raw_bytes": 8192,
+          "waves_per_cu": 16,
+          "waves_per_wg": 2,
+          "wgs_per_cu": 8
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 11264,
+          "physical_waves_per_cu": 10,
+          "raw_bytes": 11264,
+          "waves_per_cu": 10,
+          "waves_per_wg": 2,
+          "wgs_per_cu": 5
+        },
+        "catalog_target_bytes": 8192,
+        "gain_waves_per_cu": 6,
+        "max_tier_lds_ceiling": 5120,
+        "max_tier_wgs": 12,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "TP3 split N; paired gate/up; W4 what-if on T3 shape",
+        "shape": {
+          "K": 5120,
+          "M": 2,
+          "N": 768,
+          "a_bits": 8,
+          "bits": 4,
+          "experts": 58,
+          "panels": 2,
+          "scale_group": 32
+        },
+        "source": "layers.N.ffn.experts.N.wN.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_w4_gu",
+      "tile": {
+        "BK": 256,
+        "BM": 2,
+        "BN": 16,
+        "a_panel_bytes": 512,
+        "a_panels_bound": 11,
+        "b_panel_bytes": 4608,
+        "b_panels_bound": 480,
+        "c_wg_bytes": 256,
+        "candidates_tested": 744,
+        "fast": "M",
+        "grid": 2784,
+        "headroom_bytes": 1853952,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 64,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 512,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 260,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 2,
+          "ways": 2,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 63)",
+            "mask": 63,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 285794304,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 7680,
+        "peak_bytes": 2340352,
+        "resident_window": 480,
+        "stripe": 1,
+        "traffic_bound_bytes": 257941504
+      },
+      "title": "vj_ds41_fitq_w4_gu: 2x16x256 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 64
+      },
+      "buffer_x4_count": 0,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 736,
+        "max_vgpr": 13
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 4096,
+        "full_waves_per_slab": 4,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 4096,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "4828844d40b7:vj_ds41_fitq_w4_act:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 9728,
+        "private_segment_fixed_size": 0,
+        "sgpr": 20,
+        "text_bytes": 736,
+        "threads_per_wg": 256,
+        "vgpr": 13,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 9728,
+          "name": "vj_ds41_fitq_w4_act",
+          "sgpr": 20,
+          "spills": 0,
+          "text_bytes": 736,
+          "vgpr": 13
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 9728,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 9728,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": true,
+          "lds_bytes": 0,
+          "physical_waves_per_cu": 40,
+          "raw_bytes": 0,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 9728
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 72,
+          "N": 5120,
+          "streams": 2
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_w4_act",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 1024,
+        "grid": 360,
+        "headroom_bytes": 1245184,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 2949120,
+        "resident_window": 360,
+        "stripe": 1
+      },
+      "title": "vj_ds41_fitq_w4_act: 1x1024x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 64
+      },
+      "buffer_x4_count": 4,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 3620,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 128,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 128,
+        "required_lane_stride": 16,
+        "row_stride": 2560,
+        "slab_pad_128": 0,
+        "tail_bytes": 128,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "4828844d40b7:vj_ds41_fitq_w4_gu_act:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 7168,
+        "private_segment_fixed_size": 0,
+        "sgpr": 48,
+        "text_bytes": 3620,
+        "threads_per_wg": 256,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 7168,
+          "name": "vj_ds41_fitq_w4_gu_act",
+          "sgpr": 48,
+          "spills": 0,
+          "text_bytes": 3620,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 7168,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 7168,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 7168,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 7168,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "TP3 split N; paired gate/up; W4 what-if on T3 shape",
+        "shape": {
+          "K": 5120,
+          "M": 2,
+          "N": 768,
+          "a_bits": 8,
+          "bits": 4,
+          "experts": 58,
+          "panels": 2,
+          "scale_group": 32
+        },
+        "source": "layers.N.ffn.experts.N.wN.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_w4_gu_act",
+      "tile": {
+        "BK": 256,
+        "BM": 2,
+        "BN": 32,
+        "a_panel_bytes": 512,
+        "a_panels_bound": 16,
+        "b_panel_bytes": 9216,
+        "b_panels_bound": 360,
+        "c_wg_bytes": 256,
+        "candidates_tested": 744,
+        "fast": "M",
+        "grid": 1392,
+        "headroom_bytes": 776192,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 64,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 512,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 260,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 2,
+          "ways": 2,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 63)",
+            "mask": 63,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 271183872,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 6656,
+        "peak_bytes": 3418112,
+        "resident_window": 360,
+        "stripe": 1,
+        "traffic_bound_bytes": 257564672
+      },
+      "title": "vj_ds41_fitq_w4_gu_act: 2x32x256 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 256
+      },
+      "buffer_x4_count": 5,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 2128,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 1024,
+        "full_waves_per_slab": 1,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 1024,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "4828844d40b7:vj_ds41_fitq_w4_combine:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 4096,
+        "private_segment_fixed_size": 0,
+        "sgpr": 30,
+        "text_bytes": 2128,
+        "threads_per_wg": 128,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 128,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 4096,
+          "name": "vj_ds41_fitq_w4_combine",
+          "sgpr": 30,
+          "spills": 0,
+          "text_bytes": 2128,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 4096,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 4096,
+          "waves_per_cu": 24,
+          "waves_per_wg": 2,
+          "wgs_per_cu": 12
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 4096,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 3936,
+          "waves_per_cu": 24,
+          "waves_per_wg": 2,
+          "wgs_per_cu": 12
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 5120,
+        "max_tier_wgs": 12,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 12,
+          "N": 5120,
+          "streams": 7
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_fitq_w4_combine",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 256,
+        "grid": 240,
+        "headroom_bytes": 2473984,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 1720320,
+        "resident_window": 240,
+        "stripe": 1
+      },
+      "title": "vj_ds41_fitq_w4_combine: 1x256x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 128
+      },
+      "buffer_x4_count": 0,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 5160,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 1024,
+        "full_waves_per_slab": 1,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 1024,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "05f4da43d1da:vj_ds41_verify_ar_post_v5:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 2048,
+        "private_segment_fixed_size": 0,
+        "sgpr": 35,
+        "text_bytes": 5160,
+        "threads_per_wg": 256,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 2048,
+          "name": "vj_ds41_verify_ar_post_v5",
+          "sgpr": 35,
+          "spills": 0,
+          "text_bytes": 5160,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 2048,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 2048,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 2048,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 1932,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 12,
+          "N": 5120,
+          "streams": 4
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_verify_ar_post_v5",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 256,
+        "grid": 240,
+        "headroom_bytes": 3211264,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 983040,
+        "resident_window": 240,
+        "stripe": 1
+      },
+      "title": "vj_ds41_verify_ar_post_v5: 1x256x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": null,
+        "kernarg_bytes": 128
+      },
+      "buffer_x4_count": 0,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 5148,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 1024,
+        "full_waves_per_slab": 1,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 1024,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "05f4da43d1da:vj_ds41_verify_ar_post_v5_opt:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 2048,
+        "private_segment_fixed_size": 0,
+        "sgpr": 38,
+        "text_bytes": 5148,
+        "threads_per_wg": 256,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 2048,
+          "name": "vj_ds41_verify_ar_post_v5_opt",
+          "sgpr": 38,
+          "spills": 0,
+          "text_bytes": 5148,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 2048,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 2048,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 2048,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 1932,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 12,
+          "N": 5120,
+          "streams": 4
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_verify_ar_post_v5_opt",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 256,
+        "grid": 240,
+        "headroom_bytes": 3211264,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 983040,
+        "resident_window": 240,
+        "stripe": 1
+      },
+      "title": "vj_ds41_verify_ar_post_v5_opt: 1x256x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 104,
+        "kernarg_bytes": 360
+      },
+      "buffer_x4_count": 2,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 3216,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 128,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 128,
+        "required_lane_stride": 16,
+        "row_stride": 640,
+        "slab_pad_128": 0,
+        "tail_bytes": 128,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "0399ddad11a6:vj_verify_dense_v5_m12_w4a4:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 8192,
+        "private_segment_fixed_size": 0,
+        "sgpr": 42,
+        "text_bytes": 3216,
+        "threads_per_wg": 192,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 192,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 8192,
+          "name": "vj_verify_dense_v5_m12_w4a4",
+          "sgpr": 42,
+          "spills": 0,
+          "text_bytes": 3216,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 8192,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 8192,
+          "waves_per_cu": 24,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 8
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 8192,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 7712,
+          "waves_per_cu": 24,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 8
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 8192,
+        "max_tier_wgs": 8,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "representative dense projection; Q8 proxy for FP8 or Q4 split N",
+        "shape": {
+          "K": 1280,
+          "M": 12,
+          "N": 10923,
+          "a_bits": 4,
+          "bits": 4,
+          "experts": 1,
+          "panels": 1,
+          "scale_group": 32
+        },
+        "source": "layers.N.attn.wq_b.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_verify_dense_v5_m12_w4a4",
+      "tile": {
+        "BK": 256,
+        "BM": 4,
+        "BN": 64,
+        "a_panel_bytes": 512,
+        "a_panels_bound": 3,
+        "b_panel_bytes": 9216,
+        "b_panels_bound": 161,
+        "c_wg_bytes": 1536,
+        "candidates_tested": 1026,
+        "fast": "M",
+        "grid": 513,
+        "headroom_bytes": 1971712,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 32,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 512,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 132,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 4,
+          "ways": 4,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 31)",
+            "mask": 31,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 25740288,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 7680,
+        "peak_bytes": 2222592,
+        "resident_window": 480,
+        "stripe": 3,
+        "traffic_bound_bytes": 8775168
+      },
+      "title": "vj_verify_dense_v5_m12_w4a4: 4x64x256 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 104,
+        "kernarg_bytes": 360
+      },
+      "buffer_x4_count": 6,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 4100,
+        "max_vgpr": 37
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 1024,
+        "full_waves_per_slab": 1,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 1024,
+        "required_lane_stride": 16,
+        "row_stride": 5120,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "0399ddad11a6:vj_verify_dense_v5_m12_q8:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 10752,
+        "private_segment_fixed_size": 0,
+        "sgpr": 45,
+        "text_bytes": 4100,
+        "threads_per_wg": 192,
+        "vgpr": 37,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 192,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 10752,
+          "name": "vj_verify_dense_v5_m12_q8",
+          "sgpr": 45,
+          "spills": 0,
+          "text_bytes": 4100,
+          "vgpr": 37
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 10752,
+          "physical_waves_per_cu": 18,
+          "raw_bytes": 10752,
+          "waves_per_cu": 18,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 13824,
+          "physical_waves_per_cu": 12,
+          "raw_bytes": 13824,
+          "waves_per_cu": 12,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 4
+        },
+        "catalog_target_bytes": 10752,
+        "gain_waves_per_cu": 6,
+        "max_tier_lds_ceiling": 8192,
+        "max_tier_wgs": 8,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "representative dense projection; Q8 proxy for FP8 or Q4 split N",
+        "shape": {
+          "K": 5120,
+          "M": 12,
+          "N": 1280,
+          "a_bits": 8,
+          "bits": 8,
+          "experts": 1,
+          "panels": 1,
+          "scale_group": 32
+        },
+        "source": "layers.N.attn.wq_a.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_verify_dense_v5_m12_q8",
+      "tile": {
+        "BK": 1024,
+        "BM": 2,
+        "BN": 16,
+        "a_panel_bytes": 2048,
+        "a_panels_bound": 6,
+        "b_panel_bytes": 17408,
+        "b_panels_bound": 61,
+        "c_wg_bytes": 256,
+        "candidates_tested": 1299,
+        "fast": "M",
+        "grid": 480,
+        "headroom_bytes": 3027968,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 256,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 2048,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 1028,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 2,
+          "ways": 2,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 255)",
+            "mask": 255,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 46817280,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 8704,
+        "peak_bytes": 1166336,
+        "resident_window": 360,
+        "stripe": 6,
+        "traffic_bound_bytes": 7383040
+      },
+      "title": "vj_verify_dense_v5_m12_q8: 2x16x1024 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 104,
+        "kernarg_bytes": 360
+      },
+      "buffer_x4_count": 6,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 4492,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 128,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 128,
+        "required_lane_stride": 16,
+        "row_stride": 640,
+        "slab_pad_128": 0,
+        "tail_bytes": 128,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "0399ddad11a6:vj_verify_dense_v5_m12_w4a8:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 10752,
+        "private_segment_fixed_size": 0,
+        "sgpr": 46,
+        "text_bytes": 4492,
+        "threads_per_wg": 192,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 192,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 10752,
+          "name": "vj_verify_dense_v5_m12_w4a8",
+          "sgpr": 46,
+          "spills": 0,
+          "text_bytes": 4492,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 10752,
+          "physical_waves_per_cu": 18,
+          "raw_bytes": 10752,
+          "waves_per_cu": 18,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 13824,
+          "physical_waves_per_cu": 12,
+          "raw_bytes": 13824,
+          "waves_per_cu": 12,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 4
+        },
+        "catalog_target_bytes": 10752,
+        "gain_waves_per_cu": 6,
+        "max_tier_lds_ceiling": 8192,
+        "max_tier_wgs": 8,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "representative dense projection; Q8 proxy for FP8 or Q4 split N",
+        "shape": {
+          "K": 1280,
+          "M": 12,
+          "N": 10923,
+          "a_bits": 8,
+          "bits": 4,
+          "experts": 1,
+          "panels": 1,
+          "scale_group": 32
+        },
+        "source": "layers.N.attn.wq_b.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_verify_dense_v5_m12_w4a8",
+      "tile": {
+        "BK": 256,
+        "BM": 4,
+        "BN": 64,
+        "a_panel_bytes": 1024,
+        "a_panels_bound": 3,
+        "b_panel_bytes": 9216,
+        "b_panels_bound": 121,
+        "c_wg_bytes": 1536,
+        "candidates_tested": 1009,
+        "fast": "M",
+        "grid": 513,
+        "headroom_bytes": 2523136,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 64,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 1024,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 260,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 4,
+          "ways": 4,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 63)",
+            "mask": 63,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 27053568,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 9728,
+        "peak_bytes": 1671168,
+        "resident_window": 360,
+        "stripe": 3,
+        "traffic_bound_bytes": 8790528
+      },
+      "title": "vj_verify_dense_v5_m12_w4a8: 4x64x256 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 232,
+        "kernarg_bytes": 488
+      },
+      "buffer_x4_count": 102,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 15564,
+        "max_vgpr": 48
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 1024,
+        "full_waves_per_slab": 1,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 1024,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "f35fabcaf346:vj_ds41_verify_trunk_mega_post:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 8704,
+        "private_segment_fixed_size": 0,
+        "sgpr": 56,
+        "text_bytes": 15564,
+        "threads_per_wg": 256,
+        "vgpr": 48,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 8704,
+          "name": "vj_ds41_verify_trunk_mega_post",
+          "sgpr": 56,
+          "spills": 0,
+          "text_bytes": 15564,
+          "vgpr": 48
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 8704,
+          "physical_waves_per_cu": 20,
+          "raw_bytes": 8704,
+          "waves_per_cu": 20,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 5
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 8704,
+          "physical_waves_per_cu": 20,
+          "raw_bytes": 8660,
+          "waves_per_cu": 20,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 5
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 12800,
+        "max_tier_wgs": 5,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 12,
+          "N": 5120,
+          "streams": 2
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_verify_trunk_mega_post",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 256,
+        "grid": 240,
+        "headroom_bytes": 3702784,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 491520,
+        "resident_window": 240,
+        "stripe": 1
+      },
+      "title": "vj_ds41_verify_trunk_mega_post: 1x256x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 272,
+        "kernarg_bytes": 528
+      },
+      "buffer_x4_count": 55,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 15776,
+        "max_vgpr": 45
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": true,
+        "base": 0,
+        "coalesced": true,
+        "contiguous": true,
+        "final_slab_bytes": 1024,
+        "full_waves_per_slab": 1,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": true,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 0,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 1024,
+        "required_lane_stride": 16,
+        "row_stride": 20480,
+        "slab_pad_128": 0,
+        "tail_bytes": 0,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "1190c1ea7e24:vj_ds41_verify_trunk_mega_pre:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 7168,
+        "private_segment_fixed_size": 0,
+        "sgpr": 88,
+        "text_bytes": 15776,
+        "threads_per_wg": 192,
+        "vgpr": 45,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 192,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 7168,
+          "name": "vj_ds41_verify_trunk_mega_pre",
+          "sgpr": 88,
+          "spills": 0,
+          "text_bytes": 15776,
+          "vgpr": 45
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 7168,
+          "physical_waves_per_cu": 18,
+          "raw_bytes": 7168,
+          "waves_per_cu": 18,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 7168,
+          "physical_waves_per_cu": 18,
+          "raw_bytes": 6916,
+          "waves_per_cu": 18,
+          "waves_per_wg": 3,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "local FP32 stream proxy only",
+        "shape": {
+          "M": 12,
+          "N": 5120,
+          "streams": 2
+        },
+        "source": "architecture.d_model"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_verify_trunk_mega_pre",
+      "tile": {
+        "BK": 1,
+        "BM": 1,
+        "BN": 256,
+        "grid": 240,
+        "headroom_bytes": 3702784,
+        "kind": "stream",
+        "l2_bytes": 4194304,
+        "lds_layout": null,
+        "order": "row,n",
+        "peak_bytes": 491520,
+        "resident_window": 240,
+        "stripe": 1
+      },
+      "title": "vj_ds41_verify_trunk_mega_pre: 1x256x1 stream scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 232,
+        "kernarg_bytes": 488
+      },
+      "buffer_x4_count": 5,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 5036,
+        "max_vgpr": 37
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": false,
+        "contiguous": true,
+        "final_slab_bytes": 352,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 512,
+        "required_lane_stride": 16,
+        "row_stride": 1376,
+        "slab_pad_128": 0,
+        "tail_bytes": 512,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "126dd36e1f4c:vj_ds41_verify_wob_ar_v6_m4:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 5120,
+        "private_segment_fixed_size": 0,
+        "sgpr": 51,
+        "text_bytes": 5036,
+        "threads_per_wg": 256,
+        "vgpr": 37,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 5120,
+          "name": "vj_ds41_verify_wob_ar_v6_m4",
+          "sgpr": 51,
+          "spills": 0,
+          "text_bytes": 5036,
+          "vgpr": 37
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 5120,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 5120,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 5120,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 4948,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "largest group-aligned TP3 K shard; projection only, excludes AR",
+        "shape": {
+          "K": 2752,
+          "M": 4,
+          "N": 5120,
+          "a_bits": 8,
+          "bits": 4,
+          "experts": 1,
+          "panels": 1,
+          "scale_group": 32
+        },
+        "source": "layers.N.attn.wo_b.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_verify_wob_ar_v6_m4",
+      "tile": {
+        "BK": 1024,
+        "BM": 1,
+        "BN": 32,
+        "a_panel_bytes": 1152,
+        "a_panels_bound": 4,
+        "b_panel_bytes": 22528,
+        "b_panels_bound": 91,
+        "c_wg_bytes": 128,
+        "candidates_tested": 1086,
+        "fast": "M",
+        "grid": 640,
+        "headroom_bytes": 2093568,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 256,
+          "conflict_free": true,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 1024,
+          "min_pad_cols": 0,
+          "padded_pitch_bytes": 1024,
+          "padded_ways": 1,
+          "recommended": "plain",
+          "rows": 1,
+          "ways": 1,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 255)",
+            "mask": 255,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 45547520,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 4096,
+        "peak_bytes": 2100736,
+        "resident_window": 360,
+        "stripe": 4,
+        "traffic_bound_bytes": 11058176
+      },
+      "title": "vj_ds41_verify_wob_ar_v6_m4: 1x32x1024 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 232,
+        "kernarg_bytes": 488
+      },
+      "buffer_x4_count": 5,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 5452,
+        "max_vgpr": 39
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": false,
+        "contiguous": true,
+        "final_slab_bytes": 352,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 512,
+        "required_lane_stride": 16,
+        "row_stride": 1376,
+        "slab_pad_128": 0,
+        "tail_bytes": 512,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "126dd36e1f4c:vj_ds41_verify_wob_ar_v6_m6:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 7680,
+        "private_segment_fixed_size": 0,
+        "sgpr": 46,
+        "text_bytes": 5452,
+        "threads_per_wg": 256,
+        "vgpr": 39,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 7680,
+          "name": "vj_ds41_verify_wob_ar_v6_m6",
+          "sgpr": 46,
+          "spills": 0,
+          "text_bytes": 5452,
+          "vgpr": 39
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 7680,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 7680,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 7680,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 7412,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "largest group-aligned TP3 K shard; projection only, excludes AR",
+        "shape": {
+          "K": 2752,
+          "M": 6,
+          "N": 5120,
+          "a_bits": 8,
+          "bits": 4,
+          "experts": 1,
+          "panels": 1,
+          "scale_group": 32
+        },
+        "source": "layers.N.attn.wo_b.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_verify_wob_ar_v6_m6",
+      "tile": {
+        "BK": 1024,
+        "BM": 2,
+        "BN": 32,
+        "a_panel_bytes": 2304,
+        "a_panels_bound": 3,
+        "b_panel_bytes": 22528,
+        "b_panels_bound": 121,
+        "c_wg_bytes": 256,
+        "candidates_tested": 1554,
+        "fast": "M",
+        "grid": 480,
+        "headroom_bytes": 1369344,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 256,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 2048,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 1028,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 2,
+          "ways": 2,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 255)",
+            "mask": 255,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 35880960,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 5632,
+        "peak_bytes": 2824960,
+        "resident_window": 360,
+        "stripe": 3,
+        "traffic_bound_bytes": 11112960
+      },
+      "title": "vj_ds41_verify_wob_ar_v6_m6: 2x32x1024 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    },
+    {
+      "abi": {
+        "hidden_block_count_x_offset": 232,
+        "kernarg_bytes": 488
+      },
+      "buffer_x4_count": 3,
+      "code_constraints": {
+        "max_spills": 0,
+        "max_text_bytes": 6580,
+        "max_vgpr": 38
+      },
+      "description": "Static memory hypothesis only. Preserve ABI, dependencies and synchronization.",
+      "expected_dispatch_delta": 0,
+      "expected_step_ms_delta": 0,
+      "global_payload": {
+        "all_slabs_full_aligned_waves": false,
+        "base": 0,
+        "coalesced": false,
+        "contiguous": true,
+        "final_slab_bytes": 352,
+        "full_waves_per_slab": 0,
+        "instruction": "buffer_load_dwordx4",
+        "lane_stride": 16,
+        "line_128": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 8,
+          "ideal_lines": 8,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "line_64": {
+          "base_offset_fix": 0,
+          "coalesced": false,
+          "first_wave_lines": 16,
+          "ideal_lines": 16,
+          "row_pad": 32,
+          "wave_pad": 0
+        },
+        "payload_slab_bytes": 512,
+        "required_lane_stride": 16,
+        "row_stride": 1376,
+        "slab_pad_128": 0,
+        "tail_bytes": 512,
+        "tail_policy": "predicate partial vectors; scalar remainder; never overread",
+        "vector_aligned": true,
+        "wave_bytes": 1024,
+        "wave_stride": 1024
+      },
+      "id": "126dd36e1f4c:vj_ds41_verify_wob_ar_v6_m12:memory_tile",
+      "kernel_spec": {
+        "lds_bytes": 8704,
+        "private_segment_fixed_size": 0,
+        "sgpr": 45,
+        "text_bytes": 6580,
+        "threads_per_wg": 256,
+        "vgpr": 38,
+        "vgpr_spill_count": 0
+      },
+      "kernels": [
+        {
+          "block_size": 256,
+          "category": "memory",
+          "delta_ms": 0,
+          "lds_bytes": 8704,
+          "name": "vj_ds41_verify_wob_ar_v6_m12",
+          "sgpr": 45,
+          "spills": 0,
+          "text_bytes": 6580,
+          "vgpr": 38
+        }
+      ],
+      "lds": {
+        "after": {
+          "cliff_40": false,
+          "lds_bytes": 8704,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 8704,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "before": {
+          "cliff_40": false,
+          "lds_bytes": 8704,
+          "physical_waves_per_cu": 24,
+          "raw_bytes": 8660,
+          "waves_per_cu": 24,
+          "waves_per_wg": 4,
+          "wgs_per_cu": 6
+        },
+        "catalog_target_bytes": null,
+        "gain_waves_per_cu": 0,
+        "max_tier_lds_ceiling": 10752,
+        "max_tier_wgs": 6,
+        "reserve_extra_bytes": 0
+      },
+      "scenario": {
+        "assumption": "largest group-aligned TP3 K shard; projection only, excludes AR",
+        "shape": {
+          "K": 2752,
+          "M": 12,
+          "N": 5120,
+          "a_bits": 8,
+          "bits": 4,
+          "experts": 1,
+          "panels": 1,
+          "scale_group": 32
+        },
+        "source": "layers.N.attn.wo_b.weight"
+      },
+      "schema_version": "1.0",
+      "target_kernel": "vj_ds41_verify_wob_ar_v6_m12",
+      "tile": {
+        "BK": 1024,
+        "BM": 4,
+        "BN": 32,
+        "a_panel_bytes": 4608,
+        "a_panels_bound": 3,
+        "b_panel_bytes": 22528,
+        "b_panels_bound": 121,
+        "c_wg_bytes": 512,
+        "candidates_tested": 2108,
+        "fast": "M",
+        "grid": 480,
+        "headroom_bytes": 1270272,
+        "kind": "gemm",
+        "l2_bytes": 4194304,
+        "lds_layout": {
+          "access": "transposed",
+          "cols": 256,
+          "conflict_free": false,
+          "elem_bytes": 4,
+          "fixed_ways": 1,
+          "input_shift": 0,
+          "input_unit_elements": 1,
+          "layout_bytes": 4096,
+          "min_pad_cols": 1,
+          "padded_pitch_bytes": 1028,
+          "padded_ways": 1,
+          "recommended": "xor",
+          "rows": 4,
+          "ways": 4,
+          "xor": {
+            "formula": "col ^ ((row >> 0) & 255)",
+            "mask": 255,
+            "shift": 0,
+            "unit_elements": 1,
+            "ways": 1
+          }
+        },
+        "no_panel_reuse_bytes": 39321600,
+        "order": "expert,m//S,n,m%S",
+        "other_lds_budget": 4608,
+        "peak_bytes": 2924032,
+        "resident_window": 360,
+        "stripe": 3,
+        "traffic_bound_bytes": 11277312
+      },
+      "title": "vj_ds41_verify_wob_ar_v6_m12: 4x32x1024 gemm scenario",
+      "wg_source": "assumed",
+      "workload": "repeat128"
+    }
+  ],
+  "schema_version": "1.0",
+  "scope": "One GPU. Static bounds, not measured hits, runtime mappings or speedups.",
+  "sha256": {
+    "catalog": "019783558db021c1f3c7c3ce43ff5159699ee75dfa51fc472e28afae68828bf4",
+    "hw": "455c7149a06e41d752d1b1fdd102624cb3a45e8acc156db5dfff2f69bf946b56",
+    "model": "082c5808d3bb0e8019ee71c5d41940f73bbf8e216bdcdb76da86ecf5eb7d042f"
+  }
+}

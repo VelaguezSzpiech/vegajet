@@ -139,6 +139,7 @@ int main() {
     // ---- GET / : the app shell, as HTML, with the strict CSP and no external source.
     const Resp index = request(port, "GET", "/");
     VJ_CHECK(index.status == 200);
+    VJ_CHECK(index.body.find("<details id=\"telemetry\">") != std::string::npos);
     VJ_CHECK(header(index, "content-type") == "text/html; charset=utf-8");
     VJ_CHECK(header(index, "cache-control") == "no-cache");
     VJ_CHECK(header(index, "x-content-type-options") == "nosniff");
@@ -160,6 +161,7 @@ int main() {
     // ---- GET /ui/app.js and /app.js: same JavaScript, correct type (index.html loads the relative URL).
     const Resp js = request(port, "GET", "/ui/app.js");
     VJ_CHECK(js.status == 200);
+    VJ_CHECK(js.body.find("/v1/status") != std::string::npos);
     VJ_CHECK(header(js, "content-type") == "text/javascript; charset=utf-8");
     VJ_CHECK(js.body.find("\"use strict\"") != std::string::npos);
     VJ_CHECK(js.body.find("SPDX-License-Identifier: AGPL-3.0-only") != std::string::npos);
@@ -200,6 +202,8 @@ int main() {
     const uint16_t kport = start_server(keyed);
     VJ_CHECK(request(kport, "GET", "/").status == 200);
     VJ_CHECK(request(kport, "GET", "/ui/app.js").status == 200);
+    VJ_CHECK(request(kport, "GET", "/v1/status").status == 401);
+    VJ_CHECK(request(kport, "GET", "/v1/status", "Authorization: Bearer test-key\r\n").status == 200);
     const Resp gated = request(kport, "GET", "/health");
     VJ_CHECK(gated.status == 401);
     VJ_CHECK(request(kport, "GET", "/health", "Authorization: Bearer test-key\r\n").status == 200);

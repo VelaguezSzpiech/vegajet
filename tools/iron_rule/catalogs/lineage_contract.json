@@ -1,0 +1,27 @@
+{
+  "schema": "vj-lineage-contract/1",
+  "description": "Explicit agent-native wiring contract: every listed ENV flag must be read by C++, and every listed kernel must have a host dispatch site, be present in an installed .hsaco, and have its launch tag in token_fields() (or a recorded exemption). The auditor verifies each link statically; an exemption is reported as EXEMPT, never as ALLOWLISTED.",
+  "flags": {
+    "VJ_DS41_FITQ_RAW_DOWN_H128": {
+      "history": "w38 raw_m1_h128: 110 tok/s claim on raw M=1 (Amdahl ceiling ~76 tok/s); bench arm ran with TAG_MRI=1",
+      "kernels": ["vj_ds41_fitq_raw_down_h128"],
+      "token_fields": {"tag": "fitq_t3", "stage_const": "kFitqRawDownH128Stage"}
+    },
+    "VJ_DS41_MOE_EP3": {
+      "history": "w37 ep3: 120 ep3_project launches per M=12 step (3/layer), +23.949 ms vs TP3 at pos 139",
+      "kernels": ["vj_ds41_fitq_ep3_project", "vj_ds41_fitq_ep3_bridge"],
+      "token_fields": {"tag": "fitq_t3"}
+    },
+    "VJ_DS41_VERIFY_BAR0_INT8": {
+      "history": "w37 bar0_int8: census missing verify_combine_v5_i8 dispatch; speed arm ran with VERIFY_MRI=1",
+      "kernels": ["vj_ds41_verify_wob_ar_v6_i8_m4", "vj_ds41_verify_wob_ar_v6_i8_m6", "vj_ds41_verify_wob_ar_v6_i8_m12",
+                  "vj_ds41_verify_ar_post_v5_i8", "vj_ds41_verify_combine_v5_i8"],
+      "token_fields": {"exempt": "batched M=2..12 verify-wire kernels are bound by core/ds41_verify_wire.hpp / ds41_verify_wob_ar_v6.hpp, not emitted as DS41 plan launch tags, so ds41_single_token_step never relocates them"}
+    },
+    "VJ_DS41_VERIFY_TRUNK_MEGA": {
+      "history": "w37/w38 trunk_mega: fused verify trunk pre/post (valid win candidate)",
+      "kernels": ["vj_ds41_verify_trunk_mega_pre", "vj_ds41_verify_trunk_mega_post"],
+      "token_fields": {"tag": "hc_pre_fused"}
+    }
+  }
+}

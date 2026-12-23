@@ -1,0 +1,41 @@
+{
+  "claim": "Full 64-row prefill grouped sites: scratch reuse and omit unused normalized rows, per input",
+  "baseline_us": 27463.77399588272,
+  "forecast_us": 27343.77399588272,
+  "inputs": [
+    {
+      "name": "H2D GB/s",
+      "value": 14.06,
+      "label": "MEASURED",
+      "source": "COMMON budget"
+    },
+    {
+      "name": "scratch bytes",
+      "value": 24576,
+      "label": "DERIVED",
+      "source": "HcCarry::scratch"
+    },
+    {
+      "name": "unused sites",
+      "value": 32,
+      "label": "DERIVED",
+      "source": "40 minus 8 index consumers"
+    },
+    {
+      "name": "overhead us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Changed output, stale workspace, or combined prepare+router saving below 96 us/input"
+}

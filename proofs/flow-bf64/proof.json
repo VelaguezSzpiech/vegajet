@@ -1,0 +1,29 @@
+{
+  "claim": "One wave per 5120-column joined BF16 row, changed FP32 reduction order; isolated sensitivity",
+  "baseline_us": 27463.77,
+  "forecast_us": 27223.77,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    },
+    {
+      "name": "saving_per_layer_us",
+      "value": 6,
+      "label": "DERIVED",
+      "source": "UPDATE 28d router 18 us less 3932160/862000 reads, halve excess and round down"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 240 us saving per matched raw step vs hs42, weight mismatch, router relL2>1e-4 or fails UPDATE 28f quality"
+}

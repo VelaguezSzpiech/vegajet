@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# Foreground supervisor. The lease payload alone signals and reaps its own server.
+set -euo pipefail
+umask 077
+exec python3 -IB - "$0" "$@" <<'PY'
+import argparse, fcntl, hashlib, json, os, shlex, signal, socket, subprocess as sp
+import sys, tempfile, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv.pop(1)).resolve().parents[1]/'mri'))
+from vj_paths import ARMOR, CONFIG, MASK, MODELS, REPO, RUN
+DATA = REPO/'tests/data'
+QUEUE = 'gpuq'
+MONITOR = str(RUN)
+NAMES = {'giga':'v4.1-flash-1214-giga-fitq', 'recipe-e':'v4.1-flash-1214-recipe-e'}
+
+# Passed as argv, not via a shell. Isolates terminal signals from the queue client.
+WORKER = r'''
+import http.client, json, os, re, signal, subprocess as sp, sys, threading, time
+from pathlib import Path
+state, queue, guard, armor, pack, port, ctx, timeout, monitor = sys.argv[1:10]
+state, monitor = Path(state), Path(monitor)
+stopping = False
+def stop(*_):
+    global stopping
+    stopping = True
+for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGUSR1):
+    signal.signal(sig, stop)
+
+def requested():
+    return stopping or not state.is_dir() or (state/'stop').exists()
+
+def check_monitor():
+    for latch in ('TRIPPED','HOLD'):
+        if os.path.lexists(monitor/latch): raise ValueError(f'owner guard: {latch}')
+    age = time.time() - int((monitor/'heartbeat').read_text())
+    if not -1 <= age <= 5: raise ValueError('stale guard heartbeat')
+
+def matches(status):
+    expected = dict(engine='VegaJet', model='ds41', pack_name=pack, ctx_max=int(ctx), tp_ranks=3)
+    return (all(status.get(k)==v for k,v in expected.items()) and
+            all(status.get('flags',{}).get(k) is True for k in ('ds41_chat','thinking','parse_reasoning')))
+
+def ready():
+    c = http.client.HTTPConnection('127.0.0.1', int(port), timeout=1.5)
+    try:
+        c.request('GET', '/v1/status')
+        r = c.getresponse()
+        if r.status == 503: return False
+        if r.status != 200: raise ValueError(f'status HTTP {r.status}')
+        status = json.loads(r.read(1048576))
+        if not matches(status): raise ValueError('wrong resident model, context, TP or chat flags')
+        return status.get('ready',True) is True
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        c.close()
+
+# Status has no verify-width field. Require the per-rank grants, not just an env request.
+policy = threading.Event()
+fallback = threading.Event()
+grants = set()
+def logs(stream):
+    for line in stream:
+        try: print(line, end='', file=sys.stderr, flush=True)
+        except OSError: pass
+        if 'DS4.1 policy requested:' in line and ' effective: ' in line:
+            tokens = line.split(' effective: ',1)[1].split()
+            if set(f'tp=3 ctx={ctx} slots=1 verify=12 cascade=1 head=fast prefill=native draft=dspark'.split()) <= set(tokens):
+                policy.set()
+        m = re.search(r'VEGAJET_DS41_VERIFY: rank ([012]) (hybrid batch arena M=|batched verify M=2\.\.)12\b',line)
+        if m: grants.add(m.groups())
+        line = line.replace('serial verify (VEGAJET_LING_VERIFY=2..6 batches it)', '')
+        if re.search(r'serial[ _-]+verify|verify[ _-]+serial|route=serial|DS41_VERIFY:.*keeping serial',line,re.I):
+            fallback.set()
+
+def run():
+    start = time.monotonic()
+    if requested(): return 1
+    if queue: sp.run([queue,'verify'], check=True, timeout=20)
+    if requested(): return 1
+    sp.run([guard,'preload'], check=True, timeout=20)
+    if requested(): return 1
+    check_monitor()
+    sp.run(['bash',armor,'--arena-gib','30.2'], check=True)
+    if requested(): return 1
+    check_monitor()
+    p = sp.Popen(sys.argv[10:], stdin=sp.DEVNULL, stderr=sp.PIPE, text=True, errors='replace')
+    ok = False
+    try:
+        log = threading.Thread(target=logs, args=(p.stderr,), daemon=True)
+        log.start()
+        deadline = time.monotonic() + int(timeout)
+        while not requested() and p.poll() is None:
+            now = time.monotonic()
+            check_monitor()
+            if fallback.is_set(): raise ValueError('serial verify fallback')
+            if queue and now-start >= 28500:
+                print('Draining before 8h lease expiry',flush=True)
+                break
+            if not ok:
+                if now >= deadline: raise ValueError('startup timed out waiting for /v1/status + M=12 grants')
+                if ready():
+                    log_deadline = time.monotonic()+3
+                    while not (policy.is_set() and len(grants)==6) and not requested():
+                        if time.monotonic() > log_deadline: raise ValueError('missing effective policy or rank M=12 grants')
+                        time.sleep(.05)
+                    if requested() or p.poll() is not None: break
+                    check_monitor()
+                    if fallback.is_set(): raise ValueError('serial verify fallback')
+                    print(f'READY http://127.0.0.1:{port}/v1/status ds41 {pack} TP=3 ctx={ctx} M=12', flush=True)
+                    if port=='8080' and ctx=='1048576': print('pi --offline --provider vegajet-local --model ds41',flush=True)
+                    ok = True
+            time.sleep(.25 if ok else .5)
+    finally:
+        if p.poll() is None:
+            p.send_signal(signal.SIGINT)
+            try: print('Draining VegaJet (SIGINT); waiting for exit...',flush=True)
+            except OSError: pass
+        rc = p.wait()  # No process-name kills or force-kill timeout on resident waves.
+        if rc == 0: (state/'clean').touch(exist_ok=False)
+    return 0 if rc == 0 and (ok or requested()) else 1
+try: sys.exit(run())
+except (OSError, ValueError, sp.SubprocessError) as e:
+    print('STOP:',e,file=sys.stderr); sys.exit(1)
+'''
+
+def need(ok, what):
+    if not ok: raise ValueError(what)
+
+def sha(path):
+    with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+
+def verified(pack):
+    marker = pack/'PACK_VERIFIED'
+    return not marker.is_symlink() and marker.is_file()
+
+def preflight(pack, giga, binary, base, shortlist):
+    # Reuse the pinned parser, but validate materialized sidecars after migration.
+    gate = REPO/'tools/mri/release_gate.py'
+    code = gate.read_bytes()
+    need(hashlib.sha256(code).hexdigest()=='ba2b4eaa2665d97be3ca4fde6eeaa4284797a2eccd89add79081e68ea15103c2', 'review changed release gate')
+    g = {'__name__':'release_gate', '__file__':str(gate)}
+    exec(compile(code,str(gate),'exec'),g)
+    need(not giga or verified(pack), 'GIGA requires regular PACK_VERIFIED')
+    need(binary.is_file() and os.access(binary,os.X_OK), f'not executable: {binary}')
+    meta = json.loads((pack/'pack.json').read_bytes())
+    src = Path(meta['source']['dir'])
+    need(src.is_absolute() and meta['arch']=='deepseek_v41', 'bad source or architecture')
+    for name in ('config.json','tokenizer.json','tokenizer_config.json','encoding/encoding.py'):
+        need((pack/name).is_file() and sha(pack/name)==sha(src/name), f'bad sidecar {name}')
+    need(sha(shortlist)==g['SHORT'] and sha(pack/'engram_hash_tables.bin')==g['TABLES'], 'bad DSpark/Engram asset')
+    for i in range(1,49):
+        f = src/f'model-{i:05d}-of-00048.safetensors'
+        need(f.is_file() and os.access(f,os.R_OK), f'missing checkpoint shard: {f}')
+    ext = meta['external']
+    names = {f'layers.{i}.engram.embed.{k}' for i in (1,14) for k in ('weight','scale')}
+    need(len(ext)==4 and {r['name'] for r in ext}==names and sum(r['bytes'] for r in ext)==202758032400, 'bad Engram spans')
+    for r in ext:
+        n = 47 if r['name'].startswith('layers.1.') else 48
+        shard = f'model-{n:05d}-of-00048.safetensors'
+        f = Path(r['mirror'])/shard
+        need(r['shard']==shard and f.is_absolute() and f.samefile(src/shard) and
+             0<=r['shard_offset']<r['shard_offset']+r['bytes']<=f.stat().st_size, f'bad external: {shard}')
+    size = (pack/'pack-0000.vjdata').stat().st_size
+    need(meta['data']['bytes']==size and meta['data']['shards']==['pack-0000.vjdata'], 'bad payload extent')
+    entries = g['index']((pack/'pack.idx').read_bytes(), size, giga)
+    layers = meta['prune']['layers']
+    need([i for i,_ in layers]==list(range(40)) and entries=={(i,e,j) for i,ids in layers for e in range(len(ids)) for j in (1,2,3)}, 'prune/index mismatch')
+    if giga:
+        mask = MASK
+        need(sha(mask)=='d7fb5ed9d07eef9c815ee55d9360a65988dc09db20bcbe61e4daf844c179f492' and
+             layers==[[r['layer'],r['keep']] for r in json.loads(mask.read_bytes())['layers']], 'wrong GIGA mask')
+    count = g['manifest'](base)
+    print(f'Preflight: {len(entries)//3} experts; {count} HSACOs; index={sha(pack/"pack.idx")} binary={sha(binary)}',flush=True)
+
+def main():
+    p = argparse.ArgumentParser(prog='vegajet-ds41',allow_abbrev=False, description='One foreground DS41 resident. Live: export approved GUARD (absolute path).')
+    p.add_argument('--model',choices=['auto',*NAMES],default='auto')
+    p.add_argument('--model-root',type=Path,default=MODELS)
+    p.add_argument('--port',type=int,default=8080)
+    p.add_argument('--ctx',type=int,default=1048576)
+    p.add_argument('--timeout',type=int,default=600,help='startup seconds (default: 600)')
+    p.add_argument('--no-gpuq',action='store_true',help='only inside an existing owner-monitored 0,1,2 lease')
+    p.add_argument('--dry-run',action='store_true',help='print plan only; no admission, queue, server or HTTP')
+    a = p.parse_args()
+    need(1<=a.port<=65535 and 256<=a.ctx<=1048576 and 1<=a.timeout<=3600, 'port 1..65535; ctx 256..1048576; timeout 1..3600')
+    root = a.model_root.expanduser().absolute()
+    model = a.model
+    if model=='auto': model = 'giga' if verified(root/NAMES['giga']) else 'recipe-e'
+    pack = root/NAMES[model]
+    giga = model=='giga'
+    binary = Path(os.getenv('VEGAJET_BIN', REPO/'build-gpu/vegajet')).absolute()
+    base = Path(os.getenv('VEGAJET_HSACO_DIR',binary.parent/'hsaco')).absolute()
+    shortlist = pack/'dspark_shortlist_32k.bin'
+    if not shortlist.is_file(): shortlist = DATA/shortlist.name
+    guard = os.getenv('GUARD','')
+    env = dict(VJ_ALLOW_GPU='1', VEGAJET_VRAM_ARENA_GIB='30.2', VEGAJET_HSACO_DIR=str(base),
+               VJ_DS41_IKEY_MXFP4='1', VJ_DS41_COMPACT_VERIFY_ARENA='1', VJ_DS41_TIGHT_ROUTER='1',
+               VJ_DS41_ZERO_HOST='1', VJ_DS41_VERIFY_ZERO_HOST='1', VJ_DS41_FAST_PREFILL='0',
+               VEGAJET_PREFIX_CACHE_DECODE='0', VJ_LOOP_GUARD='1', VEGAJET_DS41_VERIFY='12',
+               VJ_DS41_DSPARK='1', VJ_DS41_FAST_HEAD='1', VEGAJET_DSPARK_P_MIN='0.20',
+               VEGAJET_SPEC_CASCADE='1', VEGAJET_DSPARK_SHORTLIST=str(shortlist), VJ_DS41_FITQ_T3=str(int(giga)))
+    if giga: env.update(VJ_DS41_FITQ_VERIFY_BATCH='1',VJ_DS41_FITQ_GU_FUSE='1',VJ_DS41_FITQ_DOWN_H128='1')
+    serve = ['env',*(f'{k}={v}' for k,v in env.items()),str(binary),'serve',str(pack),'--gpu','0,1,2','--tp','3','--slots','1',
+             '--ctx',str(a.ctx),'--host','127.0.0.1','--port',str(a.port),'--model-id','ds41','--max-body-mib','64',
+             '--enable-thinking','--reasoning-format','auto']
+    lease = [] if a.no_gpuq else [QUEUE,'run','--cards','0,1,2','--wait','0','--max-sec','28800','--stop-on-disconnect','--purpose','ds41-daily','--']
+    print(f'{"DRY RUN: " if a.dry_run else ""}{model} -> {pack}',flush=True)
+    if a.ctx!=1048576 or a.port!=8080: print('Note: default Pi profile expects port 8080 and ctx 1048576.')
+    if a.dry_run:
+        if giga and not verified(pack): print('BLOCKED live: missing regular PACK_VERIFIED')
+        if not (pack/'pack.json').is_file(): print('BLOCKED live: missing pack.json')
+        print(shlex.join(lease)+' [supervisor; gpuq verify]' if lease else '[existing monitored lease; no queue calls]')
+        print(shlex.quote(guard) if guard else '"$GUARD"', 'preload &&', shlex.join(['bash',str(ARMOR),'--arena-gib','30.2']))
+        print(shlex.join(serve))
+        print(f'Wait <= {a.timeout}s for http://127.0.0.1:{a.port}/v1/status + M=12 ranks 0/1/2; INT/TERM -> drain -> mark-end + 40s')
+        return
+    need(os.path.isabs(guard) and Path(guard).is_file() and os.access(guard,os.X_OK), 'export GUARD=/absolute/path/to/approved-admission-executable')
+    cards = os.getenv('GPUQ_CARDS','')
+    need(cards=='0,1,2' if a.no_gpuq else not cards, 'require existing 0,1,2 lease for --no-gpuq; no nested leases')
+    for k in os.environ:
+        if k.startswith(('VJ_','VEGAJET_')) and k not in CONFIG and k not in ('VJ_ALLOW_GPU','VEGAJET_BIN','VEGAJET_HSACO_DIR'):
+            raise ValueError(f'unset inherited tuning: {k}')
+    need(ARMOR.is_file(),f'missing {ARMOR}')
+    runtime = Path.home()/'.local/state/vegajet-ds41'
+    runtime.mkdir(mode=0o700,parents=True,exist_ok=True)
+    lock = os.open(runtime,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError: raise ValueError('another resident or migration is active')
+    with socket.socket() as s: s.bind(('127.0.0.1',a.port))
+    preflight(pack,giga,binary,base,shortlist)
+    with tempfile.TemporaryDirectory(prefix='resident-',dir=runtime) as tmp:
+        state = Path(tmp)
+        def stop(*_):
+            try: (state/'stop').touch()
+            except FileNotFoundError: pass
+        for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP,signal.SIGUSR1): signal.signal(sig,stop)
+        worker = [sys.executable,'-IB','-c',WORKER,tmp,QUEUE if lease else '',guard,str(ARMOR),pack.name,str(a.port),str(a.ctx),str(a.timeout),MONITOR]
+        client = sp.Popen(lease+worker+serve,start_new_session=True,stdin=sp.DEVNULL)
+        rc = client.wait()
+        if rc or not (state/'clean').is_file():
+            raise ValueError(f'no confirmed clean lease and server exit (rc={rc}); inspect admission/armor, never clear PENDING blindly')
+        sp.run(['bash',ARMOR,'--mark-end'],check=True)
+        print('Clean exit. Cooling down for 40s.',flush=True)
+        time.sleep(40)
+
+try: main()
+except Exception as e:
+    print('REFUSE:',e,file=sys.stderr); sys.exit(2)
+PY

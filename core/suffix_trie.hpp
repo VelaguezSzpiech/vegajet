@@ -34,11 +34,19 @@ public:
     Match longest_match() const;
     // Up to max_tokens tokens that followed the earlier occurrence (stops at the end of the history).
     std::vector<int32_t> draft(uint32_t max_tokens) const;
+    // Query as if `tail` had been appended to history (without mutating the automaton): the longest suffix of
+    // history + tail that already occurred in history, with the end of its first earlier occurrence.
+    Match longest_match_after(const std::vector<int32_t>& tail) const;
+    // Continuation chain after longest_match_after(tail): up to max_tokens tokens following the earlier occurrence.
+    std::vector<int32_t> draft_after(const std::vector<int32_t>& tail, uint32_t max_tokens) const;
     // For a chain returned by draft(): degree[j] = number of distinct tokens that followed (the longest match +
     // chain[0..j-1]) anywhere earlier in the history (1 = that context was always continued the same way).
     // Walks the automaton along the chain: O(chain length), no history scan. Stops early on a token the
     // automaton has no transition for (i.e. a chain not produced by draft()).
     std::vector<uint32_t> continuation_degrees(const std::vector<int32_t>& chain) const;
+    // Degree walk for continuation chain after an appended query tail (draft_after()).
+    std::vector<uint32_t> continuation_degrees_after(const std::vector<int32_t>& tail,
+                                                     const std::vector<int32_t>& chain) const;
     const std::vector<int32_t>& history() const { return hist_; }
     size_t states() const { return st_.size(); }
     void clear();

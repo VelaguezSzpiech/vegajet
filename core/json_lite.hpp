@@ -71,7 +71,8 @@ private:
         const size_t start = i_;
         if (i_ < s_.size() && s_[i_] == '-') ++i_;
         auto digits = [&] { size_t n = 0; while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') { ++i_; ++n; } return n; };
-        if (!digits()) return false;
+        const size_t integer = i_;
+        if (!digits() || (i_ - integer > 1 && s_[integer] == '0')) return false;
         if (i_ < s_.size() && s_[i_] == '.') { ++i_; if (!digits()) return false; }
         if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
             ++i_;
@@ -111,10 +112,15 @@ private:
         ++i_;  // opening quote
         o.clear();
         while (i_ < s_.size()) {
+            // Copy ordinary runs in bulk; prompts and tool results can be many MiB.
+            const size_t start = i_;
+            while (i_ < s_.size() && static_cast<unsigned char>(s_[i_]) >= 0x20 &&
+                   s_[i_] != '"' && s_[i_] != '\\') ++i_;
+            if (i_ == s_.size()) return false;
+            o.append(s_.data() + start, i_ - start);
             const char c = s_[i_++];
             if (c == '"') return true;
-            if (static_cast<unsigned char>(c) < 0x20) return false;
-            if (c != '\\') { o += c; continue; }
+            if (c != '\\') return false;
             if (i_ >= s_.size()) return false;
             const char e = s_[i_++];
             switch (e) {
@@ -198,9 +204,7 @@ private:
 inline bool parse(std::string_view s, Value& out) { return Parser(s).parse(out); }
 
 // Escapes for a JSON string body (no surrounding quotes). Bytes >= 0x80 pass through (input must be valid UTF-8).
-inline std::string escape(std::string_view s) {
-    std::string o;
-    o.reserve(s.size() + 8);
+inline void append_escaped(std::string& o, std::string_view s) {
     for (unsigned char c : s) {
         switch (c) {
             case '"': o += "\\\""; break;
@@ -220,9 +224,22 @@ inline std::string escape(std::string_view s) {
                 }
         }
     }
+}
+
+inline std::string escape(std::string_view s) {
+    std::string o;
+    o.reserve(s.size() + 8);
+    append_escaped(o, s);
     return o;
 }
 
-inline std::string quote(std::string_view s) { return "\"" + escape(s) + "\""; }
+inline std::string quote(std::string_view s) {
+    std::string o;
+    o.reserve(s.size() + 2);
+    o += '"';
+    append_escaped(o, s);
+    o += '"';
+    return o;
+}
 
 } // namespace vegajet::json

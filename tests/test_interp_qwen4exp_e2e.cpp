@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,7 +42,7 @@ void check(bool ok, const char* what, const std::string& detail = std::string())
     if (!ok) ++g_fail;
 }
 
-void meta(vjtest::GgufWriter& w) {
+void meta(vjtest::GgufWriter& w, uint32_t top_k = 64) {
     const std::string a = "qwen4exp.";
     w.kv_str("general.architecture", "qwen4exp");
     w.kv_str("tokenizer.ggml.model", "gpt2");
@@ -68,7 +69,7 @@ void meta(vjtest::GgufWriter& w) {
     w.kv_u32(a + "hyper_connection.low_rank", 32);
     w.kv_u32(a + "attention.indexer.head_count", 2);
     w.kv_u32(a + "attention.indexer.key_length", 32);
-    w.kv_u32(a + "attention.indexer.top_k", 64);
+    w.kv_u32(a + "attention.indexer.top_k", top_k);
     w.kv_u32(a + "full_attention_interval", 2);
     w.kv_arr_u64(a + "attention.compress_ratios", {0, 4, 0, 4});  // as the real file: 4 on attention layers
     w.kv_arr_u64(a + "attention.recurrent_layers", {1, 0, 1, 0});
@@ -94,9 +95,9 @@ uint64_t name_hash(const std::string& n) {
 bool g_q6 = false;  // the down projections in Q6_K (fixture 2)
 bool g_iq = false;  // routed experts in IQ4_NL, kept VJ_IQ_PACKED (fixture 3)
 
-std::string build_model(std::string* err) {
+std::string build_model(std::string* err, uint32_t top_k = 64) {
     vjtest::GgufWriter probe;
-    meta(probe);
+    meta(probe, top_k);
     probe.tensor("token_embd.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
     probe.tensor("output.weight", {64, 128}, kF32, std::vector<uint8_t>(size_t(64) * 128 * 4, 0));
     // the fused Qwen4-35B-A3B layout (down_inject, qkv_gate, beta_alpha): the blueprint picks it from these names
@@ -109,7 +110,7 @@ std::string build_model(std::string* err) {
     std::remove(pp.c_str());
     if (!ok) return {};
     vjtest::GgufWriter w;
-    meta(w);
+    meta(w, top_k);
     for (const auto& t : d.tensors) {
         // the last listed shape is the packed form the real file carries (attn_q: query + output gate)
         std::vector<uint64_t> ne = t.name.find("attn_q.weight") != std::string::npos ? t.shapes.back() : t.shapes.front();
@@ -224,8 +225,19 @@ struct Run {
     std::string error;
 };
 
+// The reference applies each RMSNorm gamma before its Q8 quantisation; the engine's default load-time gamma absorption
+// folds it into the weights instead, which rounds differently and flips greedy tokens of this random model after a few
+// steps. The oracle is therefore compared with absorption off (the engine's documented opt-out). This is a strict
+// gamma-off control only; it does NOT show that default (absorbed) execution is correct (see test_rmsnorm_absorb).
+// Batched prefill/verify is NOT overridden: the engine must pick the per-token path from the backend's capability.
+struct GammaOffControl {
+    GammaOffControl() { ::setenv("VEGAJET_NO_RMSNORM_ABSORB", "1", 1); }
+    ~GammaOffControl() { ::unsetenv("VEGAJET_NO_RMSNORM_ABSORB"); }
+};
+
 Run engine_run(const std::string& path, uint32_t tp, const std::vector<int32_t>& prompt, uint32_t n_gen) {
     Run run;
+    const GammaOffControl per_token;
     auto be = std::make_shared<ve::InterpBackend>(tp, 4 * kGiB);
     if (std::getenv("VJ_Q4E2E_TRACE")) {  // per-op output summaries (sum, first 3) for diagnosis against VJ_Q4REF_TRACE
         namespace vm = vegajet::vm;
@@ -311,11 +323,53 @@ Run engine_run(const std::string& path, uint32_t tp, const std::vector<int32_t>&
         return run;
     }
     run.tokens = *rec;
-    const auto& st = eng->replicas()[0]->st[0];
-    if (st.logits_va && st.logits_n) {
-        run.logits.resize(st.logits_n);
-        if (!be->download(0, run.logits.data(), st.logits_va, run.logits.size() * 4, nullptr)) run.logits.clear();
+    // A run that reports no error must still have executed: not an error finish with an empty reason, at least one
+    // interpreted token, the requested number of tokens (the fixture prompt is chosen so that no EOS cuts it short)
+    // and a readable, non-empty logits vector. An empty result is a failure, never a vacuous pass.
+    const std::string fin = vegajet::serve::finish_reason_name(res.finish);
+    if (res.finish == vegajet::serve::FinishReason::Error) {
+        run.error = "generate finished with an error and an empty reason";
+        return run;
     }
+    if (be->stats().tokens == 0 || run.tokens.size() != n_gen) {
+        run.error = "generate returned " + std::to_string(run.tokens.size()) + " of " + std::to_string(n_gen) +
+                    " tokens (finish " + fin + ", " + std::to_string(be->stats().tokens) + " interpreted tokens)";
+        return run;
+    }
+    const auto& st = eng->replicas()[0]->st[0];
+    if (!st.logits_va || !st.logits_n) {
+        run.error = "the engine describes no logits region";
+        return run;
+    }
+    // vocabulary-sharded head: gather every rank's slice by its row offset
+    const auto& reps0 = eng->replicas()[0]->st;
+    const bool sharded = reps0.size() > 1 && st.head_sharded;
+    uint64_t vocab = st.logits_n;
+    if (sharded) {
+        vocab = 0;
+        for (const auto& rs : reps0) vocab = std::max<uint64_t>(vocab, uint64_t(rs.head_row0) + rs.logits_n);
+    }
+    run.logits.assign(vocab, std::numeric_limits<float>::quiet_NaN());
+    for (size_t t = 0; t < (sharded ? reps0.size() : 1u); ++t) {
+        const auto& rs = reps0[t];
+        std::string dwhy;
+        std::vector<float> part(rs.logits_n);
+        if (!be->download(uint32_t(t), part.data(), rs.logits_va, part.size() * 4, &dwhy) ||
+            (sharded ? rs.head_row0 : 0) + part.size() > run.logits.size()) {
+            run.error = "logits read-back failed on rank " + std::to_string(t) + ": " + dwhy + " (" +
+                        std::to_string(part.size() * 4) + " B, " + std::to_string(be->stats().tokens) +
+                        " interpreted tokens, finish " + fin + ")";
+            run.logits.clear();
+            return run;
+        }
+        std::copy(part.begin(), part.end(), run.logits.begin() + static_cast<std::ptrdiff_t>(sharded ? rs.head_row0 : 0));
+    }
+    for (float v : run.logits)
+        if (std::isnan(v)) {
+            run.error = "gathered logits have unwritten rows";
+            run.logits.clear();
+            return run;
+        }
     return run;
 }
 
@@ -352,8 +406,10 @@ int run_fixture(bool q6, bool trace) {
         for (uint32_t i = 0; i < n_gen; ++i) {
             const int32_t nx = int32_t(std::max_element(lg.begin(), lg.end()) - lg.begin());
             want.push_back(nx);
-            lg = ref.step(nx);  // the engine also runs the last token's step (its logits predict the next one)
+            // the engine stops once it has emitted the last token (no step for it), so its final logits are those that
+            // produced that token
             want_logits = lg;
+            if (i + 1 < n_gen) lg = ref.step(nx);
         }
     }
     std::string ws;
@@ -400,7 +456,8 @@ int run_fixture(bool q6, bool trace) {
                     tm = std::max(tm, double(std::fabs(base.logits[i])));
                 }
             std::snprintf(buf, sizeof buf, "%s: max |d| %.3g vs TP=1", tag.c_str(), td);
-            check(r.tokens == base.tokens && r.logits.size() == base.logits.size() && td <= 1e-3 * std::max(tm, 1.0),
+            check(!base.tokens.empty() && !base.logits.empty() && r.tokens == base.tokens &&
+                      r.logits.size() == base.logits.size() && td <= 1e-3 * std::max(tm, 1.0),
                   "TP=2 / TP=3 reproduce TP=1 (identical tokens, logits within FP32 re-association)", buf);
         }
     }
@@ -431,6 +488,40 @@ int run_fixture(bool q6, bool trace) {
 int main() {
     const bool trace = std::getenv("VJ_Q4E2E_TRACE") != nullptr;
     g_iq = trace && std::getenv("VJ_Q4E2E_IQ") != nullptr;  // trace the IQ-expert fixture instead
+    if (!trace) {
+    {   // explicit capability and direct refusal: the interpreter has no batched (M>1) dispatch
+        ve::InterpBackend ib(1, 1 * kGiB);
+        ve::MockBackend mb(1, 1 * kGiB, [](const std::vector<int32_t>&) { return int32_t(0); });
+        check(!ib.supports_batch_dispatch(), "InterpBackend advertises no batch dispatch capability");
+        check(!mb.supports_batch_dispatch(), "Backend default batch dispatch capability is false (MockBackend)");
+        std::string why;
+        const bool sub_ok = ib.submit_batch_dispatches(0, std::vector<ve::BatchDispatch>(1), &why);
+        check(!sub_ok && why.find("no batched") != std::string::npos,
+              "direct submit_batch_dispatches on InterpBackend is refused with an explicit reason", why);
+    }
+    }
+    if (!trace) {  // default environment, prompt >= 4 tokens: per-token fallback must produce tokens
+        std::string err;
+        const std::string np = build_model(&err);
+        check(!np.empty(), "the synthetic qwen4exp GGUF for the default-fallback check is written", err);
+        if (!np.empty()) {
+            const Run nr = engine_run(np, 1, {11, 22, 33, 44, 5, 66}, 8);
+            check(nr.error.empty() && nr.tokens.size() == 8,
+                  "default prefill (no VEGAJET_BATCH_* override) falls back to per-token on InterpBackend", nr.error);
+            const auto full = engine_run(np, 2, std::vector<int32_t>(64, 11), 1);
+            check(full.tokens.empty() && full.error.find("no generation room") != std::string::npos,
+                  "no request override: a full context is refused before prefill", full.error);
+            std::remove(np.c_str());
+        }
+        const auto narrow = build_model(&err, 8);
+        check(!narrow.empty(), "tiny indexer bound fixture is written", err);
+        if (!narrow.empty()) {
+            const auto refused = engine_run(narrow, 2, {11, 22}, 1);
+            check(refused.tokens.empty() && refused.error.find("outside exact dense bound") != std::string::npos,
+                  "effective context floor exceeds writerless indexer bound", refused.error);
+            std::remove(narrow.c_str());
+        }
+    }
     run_fixture(false, trace);
     if (!trace) run_fixture(true, trace);
     if (!trace) {

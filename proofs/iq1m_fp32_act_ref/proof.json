@@ -1,0 +1,77 @@
+{
+  "claim": "First of its kind, no baseline (UPDATE 13 Ruling A & Item B): Fused register-dequant FP32-activation reference kernels for all 5 GGML IQ routed-expert types (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S; mixed 3/3/3 resident and 4/2/3 & 3/2/4 cold layouts) and Q5_K/Q8_0 dense projections eliminate the 1.5-1.8% Q8_32 activation quantization relL2 loss (target relL2 < 1e-5 vs FP32 ggml oracle) and remove 80 act_quant launches/tok (-102 us), while reading packed weights once from HBM with 1024 B LDS superblock activation staging (<=40 VGPRs, <=9216 B LDS, 6 WGs/CU = 24 waves/CU, 0 spills, 0 flat loads): 23040 us (unfused naive FP32 reference) -> 21940 us FORECAST (-1100 us) at 26.7% random miss.",
+  "baseline_us": 23040.0,
+  "forecast_us": 21940.0,
+  "inputs": [
+    {
+      "name": "active_routed_bytes_per_card",
+      "value": 598302720,
+      "label": "DERIVED",
+      "source": "meta/iq1m_allocation.txt exact GGML block sizes: 1794908160 B/tok / 3 cards = 598.30 MB/card (40 layers x 6 experts)"
+    },
+    {
+      "name": "routed_macs_per_card_m1",
+      "value": 2831155200,
+      "label": "DERIVED",
+      "source": "40 layers x 6 experts x (2 x 5120 x 768 + 768 x 5120) = 2.831e9 MACs/card at M=1"
+    },
+    {
+      "name": "mi50_hbm2_bw_gbs",
+      "value": 862.0,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 10 measured MI50 HBM read bandwidth alone (862/863/862 GB/s; 787/811/788 GB/s under concurrent SDMA)"
+    },
+    {
+      "name": "mi50_valu_ops_per_s",
+      "value": 6624000000000,
+      "label": "DERIVED",
+      "source": "MI50 gfx906: 60 CUs x 64 VALU/clk x 1.725 GHz = 6.624 TVALU/s peak"
+    },
+    {
+      "name": "candidate_fp32_iq_eff_gbs",
+      "value": 520.0,
+      "label": "ESTIMATE",
+      "source": "Fused register-dequant FP32 FMA with 1024 B LDS x-staging + LDS LUT (<=9216 B LDS, <=40 VGPRs, 24 waves/CU); conservatively 60% of 862 GB/s HBM2"
+    },
+    {
+      "name": "empty_launch_us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race/COMMON.md UPDATE 32 on MI50 gfx906"
+    },
+    {
+      "name": "act_quant_launches_eliminated",
+      "value": 80,
+      "label": "DERIVED",
+      "source": "40 layers x 2 (pre-GU and pre-Down act_quant) = 80 launches/tok removed in FP32-activation mode"
+    }
+  ],
+  "iron_rule": [
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "raw_m1",
+      "--delta-ms",
+      "-1.10",
+      "--target-tok-s",
+      "65"
+    ],
+    [
+      "offload",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--mode",
+      "pcie_stream",
+      "--offload-frac",
+      "0.267",
+      "--overlap"
+    ]
+  ],
+  "refuted_if": "Any of the 13 compiled FP32-activation .hsaco kernels fails vj_strict_gate.py (>40 VGPRs, >10922 B LDS, any spill, >24576 B text, flat loads, or s_bfe_i64) or iron_rule_compiler_gate.py, OR weight decode differs from ggml by >0 bits, OR end-to-end FFN/dense relL2 vs FP32 ggml exceeds 1e-4 (target <1e-5), OR card-measured routed-expert bandwidth on MI50 is below 400 GB/s (or >20% slower than forecast)."
+}

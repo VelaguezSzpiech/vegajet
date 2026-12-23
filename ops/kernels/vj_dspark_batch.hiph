@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Immutable scalar kernarg rows, padded to 8 bytes. No arena stride assumption.
+struct DraftBatch {
+    uint64_t table;
+    unsigned n, pad;
+    template <class T> DEV T get(unsigned q) const {
+        T a;
+        __builtin_memcpy(&a, reinterpret_cast<const T __attribute__((address_space(4)))*>(table) + q, sizeof(T));
+        return a;
+    }
+};
+static_assert(sizeof(DraftBatch) == 16);
+#define VJ_DSPARK_BATCH
+#define VJ_HC_VERIFY_ROWS
+#include "vj_ds41_hc_pre_fused.hip"
+#undef VJ_HC_VERIFY_ROWS
+#undef VJ_DSPARK_BATCH
+// Import the wave body without exporting any scalar router entry points.
+#define VJ_ROUTER_ONLY_R (VJ_ROUTER_MAX_R + 1)
+#include "vj_router_sqrtsoftplus_topp.hip"
+#undef VJ_ROUTER_ONLY_R
+
+extern "C" __global__ __launch_bounds__(256, 6) void vj_dspark_f32_batch(DraftBatch b) {
+    draft_f32(b.get<F32Args>(blockIdx.y));
+}
+
+extern "C" __global__ __launch_bounds__(256, 5) void vj_router_sqrtsf_topp_r2k3_batch(DraftBatch b) {
+    struct Row {
+        const float *logits, *bias;
+        int* ids;
+        float* weights;
+        int* eff;
+        int tokens, experts, k, stride;
+        float temp, scale, threshold;
+        int minimum, renorm;
+    };
+    static_assert(sizeof(Row) == 80);
+    const auto a = b.get<Row>(blockIdx.y);
+    vj_router_body<2, 3>(a.logits, a.bias, a.ids, a.weights, a.eff, a.tokens, a.experts, a.k, a.stride, a.temp, a.scale,
+                         a.threshold, a.minimum, a.renorm);
+}
+
+extern "C" __global__ __launch_bounds__(256, 5) void vj_router_sqrtsf_topp_r1k3_batch(DraftBatch b) {
+    struct Row {
+        const float *logits, *bias;
+        int* ids;
+        float* weights;
+        int* eff;
+        int tokens, experts, k, stride;
+        float temp, scale, threshold;
+        int minimum, renorm;
+    };
+    static_assert(sizeof(Row) == 80);
+    const auto a = b.get<Row>(blockIdx.y);
+    vj_router_body<1, 3>(a.logits, a.bias, a.ids, a.weights, a.eff, a.tokens, a.experts, a.k, a.stride, a.temp, a.scale,
+                         a.threshold, a.minimum, a.renorm);
+}
+
+extern "C" __global__ __launch_bounds__(256, 5) void vj_ds41_hc_post_batch(DraftBatch b) {
+    struct Row {
+        const float *f, *res, *post, *comb;
+        float* y;
+        unsigned n, dim;
+    };
+    static_assert(sizeof(Row) == 48);
+    const auto a = b.get<Row>(blockIdx.y);
+    const unsigned d = blockIdx.x * 256 + threadIdx.x;
+    if (d >= a.dim) return;
+    auto r = a.res + d, c = a.comb;
+    const float x = r[0], y = r[a.dim], z = r[2 * a.dim], w = r[3 * a.dim], f = a.f[d];
+#pragma unroll
+    for (unsigned k = 0; k < 4; ++k)
+        a.y[k * a.dim + d] = hc_post_lane(c, k, a.post[k], f, x, y, z, w);
+}
+
+namespace {
+// The first row-major occurrence owns an expert. One nibble per query
+// encodes its destination slot + 1 (zero = absent). Top-k has unique IDs.
+template <class T> DEV unsigned routes(DraftBatch b, unsigned owner, unsigned k, unsigned experts, unsigned& id) {
+    return route_mask(b.n, owner, k, experts, id, [&](unsigned q) { return ptr<const unsigned>(b.get<T>(q).ids); });
+}
+
+// Preserve scalar expert_dot's half-wave K stagger, lane FMA and reduction.
+// Each lane owns its five LDS accumulators; weight reads are outside the q loop.
+template <bool Q3, class T>
+DEV void batch_dot(DraftBatch batch, unsigned mask, uint64_t w, uint64_t ws, unsigned cols, unsigned r, float* acc) {
+    constexpr bool down = __is_same(T, DownArgs);
+    unsigned tid = threadIdx.x, nb = cols / 32, steps = (nb + 31) / 32;
+    for (unsigned q = 0; q < batch.n; ++q)
+        acc[256 * q + tid] = 0;
+    const auto rs = __builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(w), 0, 0x7fffffffu, 0x00027000);
+    unsigned chunk = Q3 ? (r & 15u) % steps : 0;
+#pragma unroll 1
+    for (unsigned i = 0; i < steps; ++i) {
+        unsigned b = chunk * 32 + (tid & 31u);
+        if (++chunk == steps) chunk = 0;
+        if (b >= nb) continue;
+        U3 qw{};
+        U4 sw{};
+        unsigned dm;
+        if constexpr (Q3) {
+            qw = __builtin_bit_cast(U3, __builtin_amdgcn_raw_buffer_load_b96(rs, 12u * (r * nb + b), 0u, 3u));
+            dm = ptr<const unsigned>(ws)[(r * nb + b) / 2];
+        } else {
+            sw = __builtin_nontemporal_load(ptr<const U4>(w) + r * nb + b);
+            dm = ptr<const uint16_t>(ws)[r * nb + b];
+        }
+#pragma unroll 1
+        for (unsigned q = 0; q < batch.n; ++q) {
+            unsigned slot = (mask >> (4 * q)) & 15;
+            if (!slot) continue;
+            const auto a = batch.get<T>(q);
+            uint64_t x, xs;
+            if constexpr (down) {
+                x = Q3 ? a.eq + (slot - 1) * (cols / 2) : a.sq;
+                xs = Q3 ? a.es + (slot - 1) * (cols / 4) : a.ss;
+            } else {
+                x = a.x;
+                xs = a.xs;
+            }
+            U4 v = ptr<const U4>(x)[b];
+            auto& z = acc[256 * q + tid];
+            if constexpr (Q3) {
+                const F2 sx = ptr<const F2>(xs)[b];
+                int p = q3_block_dot(qw[0], qw[1], qw[2], v[0], v[1], v[2], v[3],
+                                     [](unsigned w, unsigned x, int s) { return dot8(w, x, s); });
+                z = fmaf(half(dm), sx[0] * float(p) - half(dm >> 16) * sx[1], z);
+            } else
+                z = fmaf(float(dot8x4(sw, v)), half(dm) * ptr<const float>(xs)[2 * b], z);
+        }
+    }
+    for (unsigned q = 0; q < batch.n; ++q)
+        acc[256 * q + tid] = sum<32>(acc[256 * q + tid]);
+}
+
+} // namespace
+
+extern "C" __global__ __launch_bounds__(256, 5) void vj_dspark_moe_gu_batch(DraftBatch batch) {
+    auto a = batch.get<GateUpArgs>(0);
+    unsigned nb = a.inter / 32, owner = blockIdx.x / nb, b = blockIdx.x % nb, tid = threadIdx.x;
+    bool shared = owner == batch.n * a.top_k;
+    if (!blockIdx.x && !tid)
+        for (unsigned q = 0; q < batch.n; ++q)
+            invalid_ids(batch.get<GateUpArgs>(q).ids, a.top_k, a.experts, a.status);
+    unsigned id = 0;
+    unsigned mask = shared ? 0x11111 : routes<GateUpArgs>(batch, owner, a.top_k, a.experts, id);
+    if (!mask) return;
+    __shared__ float acc[5 * 256], v[2][5][32];
+#pragma unroll 1
+    for (unsigned u = 0; u < 2; ++u) {
+        auto e = u ? a.up : a.gate;
+#pragma unroll 1
+        for (unsigned c = tid / 32; c < 32; c += 8) {
+            if (shared)
+                batch_dot<false, GateUpArgs>(batch, mask, u ? a.shared_up : a.shared_gate,
+                                             u ? a.shared_up_s : a.shared_gate_s, a.dim, b * 32 + c, acc);
+            else
+                batch_dot<true, GateUpArgs>(batch, mask, e.w + id * e.expert_w_stride, e.ws + id * e.expert_s_stride,
+                                            a.dim, b * 32 + c, acc);
+            if (!(tid & 31))
+                for (unsigned q = 0; q < batch.n; ++q)
+                    v[u][q][c] = acc[256 * q + tid];
+        }
+    }
+    __syncthreads();
+    unsigned q = tid / 32, lane = tid & 31, slot = (mask >> (4 * q)) & 15;
+    if (q >= batch.n || !slot) return;
+    auto out = batch.get<GateUpArgs>(q);
+    float g = v[0][q][lane], u = v[1][q][lane];
+    if (a.limit > 0) {
+        g = fminf(g, a.limit);
+        u = fmaxf(-a.limit, fminf(u, a.limit));
+    }
+    quant<true>((g / (1.f + __expf(-g))) * u, (slot - 1) * nb + b, lane, shared ? out.sq : out.eq,
+                shared ? out.ss : out.es);
+}
+
+extern "C" __global__ __launch_bounds__(256, 5) void vj_dspark_moe_down_batch(DraftBatch batch) {
+    const auto a = batch.get<DownArgs>(0);
+    unsigned tid = threadIdx.x, r = blockIdx.x * 8 + tid / 32;
+    __shared__ float acc[5 * 256], part[5][3][8];
+    if (!(tid & 31))
+        for (unsigned q = 0; q < batch.n; ++q)
+            for (unsigned j = 0; j < a.top_k; ++j)
+                part[q][j][tid / 32] = 0;
+#pragma unroll 1
+    for (unsigned owner = 0; owner < batch.n * a.top_k; ++owner) {
+        unsigned id;
+        unsigned mask = routes<DownArgs>(batch, owner, a.top_k, a.experts, id);
+        if (!mask) continue;
+        batch_dot<true, DownArgs>(batch, mask, a.down.w + id * a.down.expert_w_stride,
+                                  a.down.ws + id * a.down.expert_s_stride, a.inter, r, acc);
+        if (!(tid & 31))
+            for (unsigned q = 0; q < batch.n; ++q) {
+                unsigned slot = (mask >> (4 * q)) & 15;
+                if (slot) part[q][slot - 1][tid / 32] = acc[256 * q + tid];
+            }
+    }
+    batch_dot<false, DownArgs>(batch, 0x11111, a.shared_down, a.shared_down_s, a.inter, r, acc);
+    if (!(tid & 31))
+        for (unsigned q = 0; q < batch.n; ++q) {
+            auto out = batch.get<DownArgs>(q);
+            float z = 0;
+            for (unsigned j = 0; j < a.top_k; ++j)
+                z = fmaf(ptr<const float>(out.weights)[j], part[q][j][tid / 32], z);
+            ptr<float>(out.y)[r] = z + acc[256 * q + tid];
+        }
+}

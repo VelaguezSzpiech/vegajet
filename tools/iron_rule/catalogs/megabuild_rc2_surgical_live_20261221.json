@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-21",
+  "experiment": "megabuild_rc2_surgical_live_3x_mi50",
+  "binary_sha256": "fba1ef8771231319b84270036386e8acdb023c7c7542fe421cc2210c4c5d108a",
+  "hsaco_count": 368,
+  "flags": [
+    "VJ_DS41_VERIFY_TRUNK_MEGA_POST_ONLY=1",
+    "VJ_DS41_RESTORE_COALESCE=1",
+    "VJ_DS41_TTFT_ZERO_COPY=1",
+    "VJ_DS41_LMHEAD_SHORTLIST_FAST=1",
+    "VJ_DS41_ENGRAM_DEEP_PREFETCH=1",
+    "VJ_DS41_MTP_PHRASE_SLOTS=1"
+  ],
+  "exact_w33_sha_matches": "6/6",
+  "results": {
+    "Prose64_clean": {
+      "tok_s": 74.05,
+      "decode_ms": 864.23,
+      "prefill_ms": 186.83,
+      "sha": "57ac156f89cf",
+      "match": true
+    },
+    "Code64_clean": {
+      "tok_s": 128.61,
+      "decode_ms": 497.62,
+      "prefill_ms": 220.15,
+      "sha": "a10dc92b6b52",
+      "match": true
+    },
+    "Repeat128_clean": {
+      "tok_s": 293.16,
+      "decode_ms": 436.62,
+      "prefill_ms": 391.23,
+      "sha": "5aea9ba528f7",
+      "match": true
+    },
+    "Prose64_warm": {
+      "tok_s": 75.63,
+      "decode_ms": 846.27,
+      "warm_ttft_ms": 8.49,
+      "sha": "57ac156f89cf",
+      "match": true
+    },
+    "Code64_warm": {
+      "tok_s": 131.63,
+      "decode_ms": 486.21,
+      "warm_ttft_ms": 8.35,
+      "sha": "a10dc92b6b52",
+      "match": true
+    },
+    "Repeat128_warm": {
+      "tok_s": 294.22,
+      "decode_ms": 435.05,
+      "warm_ttft_ms": 10.3,
+      "sha": "5aea9ba528f7",
+      "match": true
+    },
+    "Prefill256w_cold": {
+      "prefill_tok_s": 218.0,
+      "prefill_ms": 1362.22
+    },
+    "Prefill1200w_cold": {
+      "prefill_tok_s": 193.2,
+      "prefill_ms": 6702.4
+    }
+  },
+  "lessons_for_iron_rule": [
+    "TTFT_ZERO_COPY=1 cut live Warm TTFT from 55.6 ms (W33) / 34.30 ms (RC1) to 8.35-10.30 ms (5.4x-6.7x faster vs W33) with 6/6 exact W33 SHA matches.",
+    "LMHEAD_SHORTLIST_FAST (60->300 WGs) + ENGRAM_DEEP_PREFETCH + POST_ONLY + RESTORE_COALESCE set a new all-time lossless Repeat128 record at 294.22 tok/s (clean 293.16 tok/s).",
+    "SHARED_COMBINE_FUSED + MLA_DECODE_FUSED regressed Repeat128 by -13.8 tok/s (294.22 -> 280.43) when enabled together; drop from production stack and log as negative silicon evidence."
+  ]
+}

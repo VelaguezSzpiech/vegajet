@@ -12,12 +12,11 @@ staging area for the comparison commands, source hashes and the remaining open q
 
 Copyright (c) 2023-2026 The ggml authors
 
-- `core/ggml_iq_tables.hpp` — the IQ/quant lookup tables `kmask_iq2xs`, `ksigns_iq2xs`, `iq2xxs_grid`, `iq2xs_grid`,
-  `iq2s_grid`, `iq3xxs_grid`, `iq3s_grid` and `kvalues_iq4nl` are copied value-for-value from
-  `ggml/src/ggml-common.h`; every entry was compared against ggml and matches. The same file's `iq2s_grid32[1024]` is
-  VegaJet's own 32-bit packing of `iq2s_grid` (each grid byte is one of {8, 25, 43}; eight 2-bit selectors per entry,
-  decoded with `v_perm_b32`), verified lossless for all 1024 entries, so it is a derivative of the ggml table and
-  carries the same MIT terms.
+- `core/ggml_iq_tables.hpp` — the IQ/quant lookup tables `kmask_iq2xs`, `ksigns_iq2xs`, `iq1s_grid`, `iq2xxs_grid`,
+  `iq2xs_grid`, `iq2s_grid`, `iq3xxs_grid`, `iq3s_grid` and `kvalues_iq4nl` are copied value-for-value from
+  `ggml/src/ggml-common.h`; every entry was compared against ggml and matches. `iq1s_grid_u16[2048]` (2 bits per
+  weight, `(grid[j]+1)`) and `iq2s_grid32[1024]` (VegaJet's 32-bit packing of `iq2s_grid`) are verified lossless
+  derivatives of the ggml tables and carry the same MIT terms.
 - `core/ggml_types.hpp` — the GGUF/ggml tensor type ids and block geometry (element count and byte size per block) as
   published by ggml. Ids and sizes were verified against `ggml/include/ggml.h` and the `static_assert(sizeof(block_*))`
   lines in `ggml/src/ggml-common.h`.

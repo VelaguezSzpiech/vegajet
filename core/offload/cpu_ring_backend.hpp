@@ -4,16 +4,24 @@
 #include "vegajet/offload.hpp"
 #include <functional>
 #include <memory>
+#include <stdexcept>
 
 namespace vegajet::offload {
+// Thrown by a register_arena hook when the registration failed but a device mapping over the arena MAY still be
+// live (ownership unknown). The backend then keeps the entire mapping and its mlock for the rest of the process
+// (deliberate leak) and rethrows; a plain false/throw still means "clean failure, nothing registered".
+struct ArenaOwnershipUncertain : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 // Fixed mlock-backed activation slots; one FIFO worker runs the existing FFN.
 // Calls are internally synchronized (stronger than the public contract).
 class CpuRingBackend final : public cut::OffloadBackend {
 public:
     struct Hooks {
         // Optional registration of the complete pinned arena, once before work.
-        // False/throw must roll back any partial registration itself. Unregister
-        // must not throw, and runs after the worker drains, before munlock.
+        // False/throw must roll back any partial registration itself, except that an
+        // ArenaOwnershipUncertain throw declares the rollback unprovable (arena retained).
+        // Unregister must not throw, and runs after the worker drains, before munlock.
         std::function<bool(void*, size_t)> register_arena;
         std::function<void(void*, size_t)> unregister_arena;
         // Synchronous completion seam, NOT just enqueue: true means destination

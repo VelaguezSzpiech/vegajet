@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-sites",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 635.2
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "qwen4-race UPDATE 32; see PROOF.md"
+    }
+  },
+  "refuted_if": "Mismatch in logits, planes or picks; slower tile or <240 us/input saved at 1024+ on matched full tiles"
+}

@@ -324,7 +324,7 @@ int extract_backend_option(std::vector<std::string>& args, std::string& spec, bo
 // Without the header both commands keep their current path, so this file never guesses at an API that
 // has not landed.
 int run_unified_command(const std::string& cmd, std::vector<std::string>& args,
-                        const vegajet::gpusel::Selection& gpus) {
+                        const vegajet::gpusel::Selection& gpus, const std::string& explicit_spec) {
 #if defined(VJ_HAVE_UNIFIED_EXECUTOR)
     vegajet::universal::ExecutorOptions opt;
     for (const auto& a : args) {  // the first non-option argument is the artifact, as both commands document
@@ -351,7 +351,7 @@ int run_unified_command(const std::string& cmd, std::vector<std::string>& args,
         vegajet::ornith::register_ornith_serve_engine();
         return vegajet::cli::run_serve(args, gpus);
     }
-    return vegajet::cli::run_bench(cmd, args);
+    return vegajet::cli::run_bench(cmd, args, gpus, explicit_spec);
 #endif
 }
 
@@ -465,14 +465,14 @@ int run_cli(int argc, char** argv) {
         for (const auto& a : args)
             if (a == "--help" || a == "-h") { print_plan_usage(); return 0; }
         args.insert(args.begin(), "--dry-run");  // first, so a trailing value-less option cannot swallow it
-        return vegajet::cli::run_bench("bench", args);
+        return vegajet::cli::run_bench("bench", args, gpus, config.explicit_spec);
     }
 
     if (cmd == "bench") {  // the bench harness drives the engine itself; it is not a front end
-        return vegajet::cli::run_bench(cmd, args);
+        return vegajet::cli::run_bench(cmd, args, gpus, config.explicit_spec);
     }
     if (cmd == "run") {
-        return run_unified_command(cmd, args, gpus);
+        return run_unified_command(cmd, args, gpus, config.explicit_spec);
     }
 
     if (cmd == "soak") {
@@ -495,7 +495,7 @@ int run_cli(int argc, char** argv) {
         return 1;
     }
 
-    return run_unified_command(cmd, args, gpus);
+    return run_unified_command(cmd, args, gpus, config.explicit_spec);
 }
 int main(int argc, char** argv) {
     try { return run_cli(argc, argv); }

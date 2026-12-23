@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// BAR0 all-reduce tile shared by the plain exchange and the kernels that compute their payload in place.
+#pragma once
+#include <hip/hip_runtime.h>
+
+#include "ops/kernels/m5n/vj_m5n_glue_abi.hpp"
+#include "ops/kernels/vj_global_ptr.hiph"
+
+namespace vegajet::m5n {
+
+// Cell exchange of up to three values per thread (AllreduceKA::tag). Same fp16 values and summation order as ar_sum with
+// a.half, hence the same sums. A lane that gives up marks the run as failed and returns false.
+template <uint32_t E>
+__device__ __forceinline__ bool ar_cells(const AllreduceKA& a, const uint32_t tile, float* v) {
+    static_assert(E <= 3u);
+    const uint32_t at = tile * 1024u + threadIdx.x, tag = a.tag & 0xFFFFu;
+    uint32_t w[2] = {0u, tag << 16};
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) {
+        const _Float16 h = static_cast<_Float16>(v[e]);
+        uint16_t b;
+        __builtin_memcpy(&b, &h, 2);
+        v[e] = static_cast<float>(h);
+        w[e >> 1] |= uint32_t(b) << ((e & 1u) * 16u);
+    }
+    const uint64_t cell = uint64_t(w[1]) << 32 | w[0];
+    const uint32_t p0 = a.me == 0u ? 1u : 0u, p1 = a.me == 2u ? 1u : 2u;
+    __builtin_nontemporal_store(cell, a.tx[p0] + at);
+    __builtin_nontemporal_store(cell, a.tx[p1] + at);
+    const uint64_t *r0 = a.rx[p0] + at, *r1 = a.rx[p1] + at;
+    uint2 c0, c1;
+    const uint64_t start = __builtin_amdgcn_s_memrealtime();
+    for (;;) {
+#ifdef M5N_EMU
+        memcpy(&c0, r0, 8), memcpy(&c1, r1, 8);
+#else
+        VJ_OPAQUE(r0);  // a new load every time round; nontemporal: past L1 and L2 (glc slc)
+        VJ_OPAQUE(r1);
+        const uint64_t v0 = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint64_t*)r0);
+        const uint64_t v1 = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint64_t*)r1);
+        c0 = uint2{uint32_t(v0), uint32_t(v0 >> 32)}, c1 = uint2{uint32_t(v1), uint32_t(v1 >> 32)};
+#endif
+        if ((c0.y >> 16) == tag && (c1.y >> 16) == tag) break;
+        const uint64_t waited = __builtin_amdgcn_s_memrealtime() - start;  // limits as in ar_sum
+        if (waited > 50000000ull || (waited > 1250ull && __atomic_load_n(a.status, __ATOMIC_RELAXED))) {
+            __atomic_store_n(a.status, 1u, __ATOMIC_RELAXED);
+            return false;
+        }
+    }
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) {
+        auto val = [e](uint2 c) {
+            const uint16_t b = uint16_t((e < 2u ? c.x : c.y) >> ((e & 1u) * 16u));
+            _Float16 h;
+            __builtin_memcpy(&h, &b, 2);
+            return static_cast<float>(h);
+        };
+        const float x0 = val(c0), x1 = val(c1);  // rank order: me is before, between or after the two peers
+        v[e] = a.me == 0u ? 0.0f + v[e] + x0 + x1 : a.me == 1u ? 0.0f + x0 + v[e] + x1 : 0.0f + x0 + x1 + v[e];
+    }
+    return true;
+}
+
+// One workgroup exchanges E values per thread, elements at + tid + e * stride: push to both peers, fence, flag number
+// `tile`, wait for both peers' flags, sum in rank order. Fence discipline of vj_vm_bar0_ar_batch (non-temporal peer
+// stores and loads). a.half: fp16 on the wire; every rank, the sender too, adds the rounded values, so the sums stay
+// identical on all ranks. False: the exchange timed out and v is unchanged.
+template <uint32_t E>
+__device__ __forceinline__ bool ar_sum(const AllreduceKA& a, const uint32_t tile, const uint32_t at, const uint32_t stride,
+                                       float* v) {
+    if (a.tag != kNoTag) return ar_cells<E>(a, tile, v);
+    const uint32_t tid = threadIdx.x, bank = a.seq & 1u;
+    const bool half = a.half != 0u;
+    _Float16 h[E];
+    if (half)
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e) h[e] = static_cast<_Float16>(v[e]), v[e] = static_cast<float>(h[e]);
+    for (uint32_t p = 0; p < kArRanks; ++p) {
+        if (p == a.me) continue;
+        float* to = a.inbox[p] + (bank * kArRanks + a.me) * kArCap + at + tid;
+        if (half) {  // the slot of element i is its 16-bit cell in the same record
+            _Float16* th = reinterpret_cast<_Float16*>(a.inbox[p] + (bank * kArRanks + a.me) * kArCap) + at + tid;
+#pragma unroll
+            for (uint32_t e = 0; e < E; ++e)
+                if (at + tid + e * stride < a.count) __builtin_nontemporal_store(h[e], th + e * stride);
+            continue;
+        }
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e)
+            if (at + tid + e * stride < a.count) __builtin_nontemporal_store(v[e], to + e * stride);
+    }
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+    __syncthreads();
+    __shared__ uint32_t late;
+    if (tid == 0u) {
+        late = 0u;
+        __threadfence_system();
+        for (uint32_t p = 0; p < kArRanks; ++p)
+            if (p != a.me) __atomic_store_n(a.flags[p] + (a.me * kArChunks + tile) * 16u, a.seq, __ATOMIC_RELEASE);
+        const uint64_t start = __builtin_amdgcn_s_memrealtime();  // 25 MHz on gfx906 (hw spec, memrealtime_hz)
+        for (uint32_t p = 0; p < kArRanks; ++p) {
+            if (p == a.me) continue;
+            const uint32_t* f = a.flags[a.me] + (p * kArChunks + tile) * 16u;
+            for (;;) {
+                uint32_t seen;
+#ifdef M5N_EMU
+                seen = *f;
+#else
+                VJ_OPAQUE(f);
+                seen = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint32_t*)f);
+#endif
+                if (int32_t(seen - a.seq) >= 0) break;
+                const uint64_t waited = __builtin_amdgcn_s_memrealtime() - start;
+                // After one lost exchange every later one leaves at once (checked only when a wait passes 50 us), so
+                // the queue drains before the host gives up instead of spinning 2 s per exchange.
+                if (waited > 50000000ull || (waited > 1250ull && __atomic_load_n(a.status, __ATOMIC_RELAXED))) {
+                    late = 1u;
+                    break;
+                }
+                __builtin_amdgcn_s_sleep(1);
+            }
+        }
+        if (late) __atomic_store_n(a.status, 1u, __ATOMIC_RELAXED);
+    }
+    __syncthreads();
+    if (late) return false;
+    float in[kArRanks][E];
+#pragma unroll
+    for (uint32_t p = 0; p < kArRanks; ++p)
+#pragma unroll
+        for (uint32_t e = 0; e < E; ++e)
+            if (half)
+                in[p][e] = p == a.me || at + tid + e * stride >= a.count
+                               ? 0.0f
+                               : static_cast<float>(__builtin_nontemporal_load(reinterpret_cast<const _Float16*>(a.inbox[a.me] + (bank * kArRanks + p) * kArCap) + at + tid + e * stride));
+            else
+            in[p][e] = p == a.me || at + tid + e * stride >= a.count
+                           ? 0.0f
+                           : __builtin_nontemporal_load(a.inbox[a.me] + (bank * kArRanks + p) * kArCap + at + tid + e * stride);
+#pragma unroll
+    for (uint32_t e = 0; e < E; ++e) {
+        float sum = 0.0f;
+#pragma unroll
+        for (uint32_t p = 0; p < kArRanks; ++p) sum += p == a.me ? v[e] : in[p][e];
+        v[e] = sum;
+    }
+    return true;
+}
+// v = this rank's value of element 256 * blockIdx.x + tid; a.x receives the sum.
+__device__ __forceinline__ void ar_exchange(const AllreduceKA& a, float v) {
+    const uint32_t at = blockIdx.x * 256u;
+    if (ar_sum<1>(a, blockIdx.x, at, 0u, &v) && at + threadIdx.x < a.count) a.x[at + threadIdx.x] = v;
+}
+
+}  // namespace vegajet::m5n

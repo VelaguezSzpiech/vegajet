@@ -1,0 +1,61 @@
+{
+  "claim": "Batched M=2..6 DP4A IQ routed-expert kernels (all 5 GGML IQ types, mixed 3/3/3 & 4/2/3-3/2/4 layouts) with per-superblock LDS activation staging (<=10304 B LDS), weight+LUT decode reuse across all m_rows in 1..6 sharing an expert, and single-launch dispatch across all unique experts reduce M=6 draft-verify routed-expert GPU time per step from 5900 us (6x M=1 serial launches) to 4150 us (-1750 us/verify, or -292 us per draft token at M=6, lifting verify-step throughput).",
+  "baseline_us": 5900.0,
+  "forecast_us": 4150.0,
+  "inputs": [
+    {
+      "name": "m6_serial_routed_bytes_per_card",
+      "value": 3589816320,
+      "label": "DERIVED",
+      "source": "6 * 598,302,720 B/card (6 sequential M=1 routed-expert steps without unique-expert weight reuse)"
+    },
+    {
+      "name": "m6_dedup_unique_experts_per_layer_random",
+      "value": 34.623,
+      "label": "DERIVED",
+      "source": "384 * (1 - (1 - 6/384)^6) = 34.623 random floor; real code/prose hot-expert overlap reduces unique experts to ~24-28/layer (ESTIMATE)"
+    },
+    {
+      "name": "m6_dedup_routed_bytes_per_card_hot",
+      "value": 2692362240,
+      "label": "ESTIMATE",
+      "source": "0.75x unique-expert factor at M=6 with Zipfian hot-expert reuse across 6 consecutive draft tokens (~27 unique experts/layer)"
+    },
+    {
+      "name": "dp4a_iq_eff_gbs",
+      "value": 720.0,
+      "label": "ESTIMATE",
+      "source": "MI50 HBM2 streaming with v_dot4_i32_i8 reuse across m_rows in 1..6 (<=48 VGPRs, <=10304 B LDS, 5-6 waves/SIMD)"
+    },
+    {
+      "name": "empty_launch_us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race/COMMON.md UPDATE 32 on MI50 gfx906"
+    },
+    {
+      "name": "launch_reduction_per_m6_verify",
+      "value": 600,
+      "label": "DERIVED",
+      "source": "40 layers x (6 * 3 = 18 serial launches -> 3 batched launches) = -600 launches/verify = -762 us"
+    }
+  ],
+  "iron_rule": [
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "repeat128",
+      "--delta-ms",
+      "-1.75",
+      "--accepted",
+      "4.0",
+      "--target-tok-s",
+      "100"
+    ]
+  ],
+  "refuted_if": "Any M=2..6 .hsaco fails vj_strict_gate.py (>48 VGPRs, >10922 B LDS, any spill, >24576 B code, flat loads, or s_bfe_i64) or iron_rule_compiler_gate.py, OR batched output differs from M independent M=1 outputs beyond FP32 rounding (1e-5), OR card-measured M=6 verify routed-expert time is not faster than 6x M=1."
+}

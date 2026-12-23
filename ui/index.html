@@ -45,6 +45,17 @@
   </header>
 
   <main id="main" tabindex="-1">
+    <details id="telemetry">
+      <summary>Live telemetry</summary>
+      <p class="hint" id="telemetry-state"></p>
+      <div class="cards" id="telemetry-rates"></div>
+      <div class="table-wrap">
+        <table aria-label="MI50 sensors">
+          <thead><tr><th>PCI address</th><th>Memory °C</th><th>Power W</th><th>Core MHz</th><th>HBM MHz</th></tr></thead>
+          <tbody id="telemetry-cards"></tbody>
+        </table>
+      </div>
+    </details>
     <noscript>
       <p class="notice">This page needs JavaScript. The same data is available over the HTTP API:
         <code>/health</code>, <code>/v1/models</code>, <code>/metrics</code>.</p>

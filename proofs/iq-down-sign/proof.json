@@ -1,0 +1,29 @@
+{
+  "claim": "iq-down-sign standalone raw M1 step sensitivity (sealed UPDATE 27b common overhead)",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 30979.213995882674,
+  "inputs": [
+    {
+      "name": "IQ2_down",
+      "value": 1122.8,
+      "label": "MEASURED",
+      "source": "main/work/t34/mri34/mri.tsv rank 0 hot_down IQ2* summed /8"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 224.56 us saved/step, spills, ggml mismatch or changed FP32 results"
+}

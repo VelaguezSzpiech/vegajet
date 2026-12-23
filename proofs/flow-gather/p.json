@@ -1,0 +1,25 @@
+{
+  "id": "flow-gather",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 535.2,
+    "extra_bytes": [
+      0,
+      0,
+      158138368
+    ]
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "flow-mirror standalone 7 plus half 15 us posts UPDATE 28d rounded down"
+    },
+    "extra_bytes": {
+      "label": "DERIVED",
+      "source": "rank2 80*(24*81920 + two pages) +192 KiB streams"
+    }
+  },
+  "refuted_if": "under 560 us saved per step vs hs42 without MIRROR, incorrect output, stale read, missed status or cap exceeded"
+}

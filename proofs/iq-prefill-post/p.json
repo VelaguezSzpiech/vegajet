@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-post",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 511.7
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t43/pre129.log, SSE FP32 throughput and bytes in PROOF.md"
+    }
+  },
+  "refuted_if": "Mismatch, slower tile, or isolated second HC post saving below 600 us/input on matched full tiles"
+}

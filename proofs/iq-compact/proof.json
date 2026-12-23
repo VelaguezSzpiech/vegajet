@@ -1,0 +1,47 @@
+{
+  "claim": "Full context raw decode; compact the unchanged L20 mask before the four masked scores",
+  "baseline_us": 181348.429,
+  "forecast_us": 94726.249,
+  "inputs": [
+    {
+      "name": "layer_us",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    },
+    {
+      "name": "short_us",
+      "value": 900,
+      "label": "MEASURED",
+      "source": "UPDATE 25"
+    },
+    {
+      "name": "build_us",
+      "value": 25858.97,
+      "label": "MEASURED",
+      "source": "t22/index.log"
+    },
+    {
+      "name": "masked_us",
+      "value": 22388.67,
+      "label": "MEASURED",
+      "source": "t22/index.log"
+    },
+    {
+      "name": "small_us",
+      "value": 586.5,
+      "label": "MEASURED",
+      "source": "t22/index.log"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "any pick or mask disagreement, or four masked sites plus compaction exceed 2932.5 us at 1048576 rows"
+}

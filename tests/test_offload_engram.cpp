@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+#include <filesystem>
 #include "core/offload/engram.hpp"
 #include <cassert>
 #include <cstring>
@@ -7,7 +8,8 @@
 #include <unistd.h>
 using namespace vegajet::offload;
 int main() {
-    char path[]="/tmp/vj-engram-test-XXXXXX"; int fd=mkstemp(path); assert(fd>=0);
+    std::string pattern = (std::filesystem::temp_directory_path() / "vj-engram-test-XXXXXX").string();
+    char* path = pattern.data(); int fd=mkstemp(path); assert(fd>=0);
     std::vector<uint8_t> rows(4096*16); for(size_t i=0;i<rows.size();++i) rows[i]=uint8_t(i*17+i/4096);
     assert(write(fd,rows.data(),rows.size())==ssize_t(rows.size())); assert(fsync(fd)==0);
     for(bool use_uring:{false,true}) {

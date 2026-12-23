@@ -1,0 +1,7 @@
+{
+ "claim":"Conditional lower bound us/raw token on exposed transfer plus CPU for whole experts at 14 GB/s effective CPU payload, instantaneous dispatch and no result cost; not a measured gain or an implementation request",
+ "baseline_us":14884.37,"forecast_us":13469.20,
+ "inputs":[{"name":"DDR GB/s triad","value":46.275,"label":"MEASURED","source":"host_cpu_ram_pcie.json, 12t; proxy for mixed reads"},{"name":"balanced cut GB/s","value":32.22,"label":"DERIVED","source":"COMMON measured H2D and 423/324 alternating"},{"name":"CPU effective GB/s","value":14,"label":"ESTIMATE","source":"near residual bandwidth; must include exact IQ arithmetic"},{"name":"cold fraction","value":0.26718605235,"label":"DERIVED","source":"uniform use, 78.4GiB hot"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.2672"],["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","cpu_moe","--offload-frac","0.2672"]],
+ "refuted_if":"CPU cannot reproduce exact target reductions; measured CPU rate below 14 GB/s; DDR mixed throughput below 46.275; extra sync/launch/return outweigh modeled savings. Refit beyond 20%."
+}

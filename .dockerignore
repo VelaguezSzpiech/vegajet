@@ -1,2 +1,13 @@
 build*/
 .git/
+**/.env
+**/.env.*
+vegajet.toml
+CMakeUserPresets.json
+weights/
+**/*.safetensors
+hsaco/
+logs/
+rig-results/
+.grant_prep/
+.venv/

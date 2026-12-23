@@ -1,0 +1,110 @@
+{
+  "0399ddad11a67ed176cd3b80f299e3a95e5c8fc25311b11657290474e6fc9bbd": {
+    "vj_verify_dense_v5_m12_q8": [
+      68,
+      104
+    ],
+    "vj_verify_dense_v5_m12_w4a4": [
+      40,
+      104
+    ],
+    "vj_verify_dense_v5_m12_w4a8": [
+      68,
+      104
+    ]
+  },
+  "126dd36e1f4c3744f5f1335d28619c0ccf5850f4245e96d4156b8c6adf7b0343": {
+    "vj_ds41_verify_wob_ar_v6_m12": [
+      40,
+      72
+    ],
+    "vj_ds41_verify_wob_ar_v6_m4": [
+      40,
+      72
+    ],
+    "vj_ds41_verify_wob_ar_v6_m6": [
+      40,
+      72
+    ]
+  },
+  "4828844d40b730b4a786236c40a15a67e7539ca95b542fa8ce4f028b5e99bf24": {
+    "vj_ds41_fitq_w4_combine": [
+      40,
+      72
+    ],
+    "vj_ds41_fitq_w4_gu": [
+      68,
+      104
+    ],
+    "vj_ds41_fitq_w4_gu_act": [
+      40,
+      72
+    ]
+  },
+  "53de270206a67100c9977a719a5aa11fd7f0e03e5ea2b613a70d1b0343e85ca7": {
+    "vj_ds41_fitq_ep3_project": [
+      32,
+      72
+    ]
+  },
+  "6fcc04deb8993d296a1f7daaf8242c00f8b66da01d3a8ecfa4839dcd49e866cc": {
+    "vj_ds41_fitq_down_h128_m": [
+      40,
+      72
+    ]
+  },
+  "804b1757a9e91653adceaad53f0097c5025c065c87e8127d0100f0832a848e88": {
+    "vj_ds41_fitq_shared_combine_m12": [
+      52,
+      104
+    ],
+    "vj_ds41_fitq_shared_combine_m6": [
+      32,
+      72
+    ]
+  },
+  "99ee8b820a62a97b60f7bc4afad511de40762b9c09b84c2a6c07210ccaf79154": {
+    "vj_ds41_fitq_shared_gu_fused_t1": [
+      32,
+      72
+    ],
+    "vj_ds41_fitq_shared_gu_fused_t2": [
+      32,
+      72
+    ],
+    "vj_ds41_fitq_shared_gu_fused_t3": [
+      32,
+      72
+    ],
+    "vj_ds41_fitq_shared_gu_fused_t4": [
+      36,
+      72
+    ]
+  },
+  "a7c5901b40a4ff0e7e5d65b8dfc4556857ced1d7ece1d62ae5aae52a01cb0284": {
+    "vj_dfly2_head_gemm_kernel": [
+      52,
+      104
+    ],
+    "vj_dfly2_mla_attn_kernel": [
+      52,
+      88
+    ]
+  },
+  "cea4cc2abe216b618ae4f6e1db8d3ccf836b38ee5c35943309791e11e1cf4103": {
+    "vj_ds41_fitq_shared_gu_fused_t5": [
+      52,
+      104
+    ],
+    "vj_ds41_fitq_shared_gu_fused_t6": [
+      52,
+      104
+    ]
+  },
+  "f35fabcaf346dc5a4058efe958bb19619346900ba4b73f35512a3a48ddf73ddf": {
+    "vj_ds41_verify_trunk_mega_post": [
+      48,
+      72
+    ]
+  }
+}

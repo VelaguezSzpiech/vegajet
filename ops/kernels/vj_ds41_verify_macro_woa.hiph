@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#define VJ_VERIFY_HELPERS_ONLY
+#include "vj_ds41_verify_gu_woa_v3.hpp"
+#include "vj_ds41_verify_macro.hpp"
+
+namespace vjmacro {
+// XOR partners stay in the same 16-lane Q8 block. Use constant
+// swizzles and quad DPP instead of constructing bpermute addresses.
+template <unsigned mask> __device__ __forceinline__ int partner(int bits) {
+    switch (mask) {
+    case 8: return __builtin_amdgcn_ds_swizzle(bits, 0x201f);
+    case 4: return __builtin_amdgcn_ds_swizzle(bits, 0x101f);
+    case 2: return __builtin_amdgcn_mov_dpp(bits, 0x4e, 15, 15, false);
+    default: return __builtin_amdgcn_mov_dpp(bits, 0xb1, 15, 15, false);
+    }
+}
+// CSA owns complete 512-column heads, including the zero-fill rows at a
+// rank cut. Sixteen lanes own one Q8 block; round to BF16 *before* amax.
+__device__ __forceinline__ void emit(WoA w, unsigned head, unsigned m, unsigned pair) {
+    using namespace vjverify;
+    if (head - w.first_head >= w.groups * w.heads_per_group) return;
+    const float lo = __uint_as_float(pair << 16), hi = __uint_as_float(pair & 0xffff0000u);
+    float mx = fmaxf(fabsf(lo), fabsf(hi));
+    mx = fmaxf(mx, __int_as_float(partner<8>(__float_as_int(mx))));
+    mx = fmaxf(mx, __int_as_float(partner<4>(__float_as_int(mx))));
+    mx = fmaxf(mx, __int_as_float(partner<2>(__float_as_int(mx))));
+    mx = fmaxf(mx, __int_as_float(partner<1>(__float_as_int(mx))));
+    const int x = q8_round(lo, q8_inv(mx)), y = q8_round(hi, q8_inv(mx));
+    int sum = x + y;
+    sum += partner<8>(sum);
+    sum += partner<4>(sum);
+    sum += partner<2>(sum);
+    sum += partner<1>(sum);
+    const unsigned tid = threadIdx.x, l = tid % 16;
+    auto& dst = dev::gptr<v3::Q8Block>(w.scratch)[woa_offset(w, head, gridDim.z, m, tid / 16)];
+    dst.q[perm_nibble(2 * l)] = x;
+    dst.q[perm_nibble(2 * l + 1)] = y;
+    if (!l) {
+        dst.scale = q8_scale(mx);
+        dst.sum = 8 * sum;
+    }
+}
+} // namespace vjmacro
+#define VJ_DS41_CSA_PART 5
+#define VJ_MACRO_WOA
+#include "vj_ds41_csa.hip"

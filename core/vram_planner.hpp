@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,24 @@ struct GpuBudget {
     uint64_t kv_bytes = 0, state_bytes = 0, cache_bytes = 0, other_bytes = 0;
 };
 
+// Byte counts must be disjoint; include alignment/padding in each class.
+struct PhysicalClass { uint64_t in_arena = 0, outside_arena = 0; };
+struct PhysicalRequest {
+    // Canonical, authoritative physical identity; aliases must use the same key.
+    std::string device_id;
+    uint64_t capacity = 0, arena = 0;
+    PhysicalClass model, kv, scratch, staging, other;
+    uint64_t mailbox = 0, reservation = 0;
+};
+struct PhysicalTotal { std::string device_id; uint64_t capacity = 0, required = 0; };
+struct PhysicalBudgetResult {
+    bool ok = false;
+    std::string error;
+    std::vector<PhysicalTotal> devices;
+};
+// Pure admission calculation. Unknown identity/capacity fails.
+PhysicalBudgetResult physical_budget(const std::vector<PhysicalRequest>& requests);
+
 struct Ban { Fmt from, to; uint32_t m_max; const char* why; };
 
 struct PlannerConfig {
@@ -100,8 +119,18 @@ struct Decision {
 struct GpuPlan {
     uint64_t vram = 0, reserve = 0, kv = 0, state = 0, cache = 0, other = 0;
     uint64_t weights_base = 0, weights_final = 0;
-    int64_t headroom() const {  // bytes left above the reserve
-        return static_cast<int64_t>(vram) - static_cast<int64_t>(reserve + kv + state + cache + other + weights_final);
+    int64_t headroom() const {  // bytes left above the reserve, saturated to the signed range
+        uint64_t remaining = vram;
+        uint64_t deficit = 0;
+        constexpr uint64_t cap = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+        for (uint64_t amount : {reserve, kv, state, cache, other, weights_final}) {
+            if (amount <= remaining) { remaining -= amount; continue; }
+            const uint64_t shortfall = amount - remaining;
+            remaining = 0;
+            deficit = shortfall > cap - deficit ? cap : deficit + shortfall;
+        }
+        if (deficit) return -static_cast<int64_t>(deficit);
+        return static_cast<int64_t>(remaining > cap ? cap : remaining);
     }
 };
 

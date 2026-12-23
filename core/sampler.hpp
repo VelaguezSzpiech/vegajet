@@ -10,6 +10,8 @@
 // no shared RNG state. sample_candidates() takes such a device-side candidate list directly.
 #pragma once
 
+#include "core/presence_window.hpp"
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -25,6 +27,8 @@ struct SamplerParams {
     float repeat_penalty = 1.0f;   // 1: disabled; logit > 0 is divided, logit < 0 multiplied
     int32_t repeat_last_n = 64;    // window of recent tokens the penalty sees (0: disabled, -1: whole history)
     uint64_t seed = 0;
+    float presence_penalty = 0.0f;
+    uint32_t presence_window = kPresenceWindow;
 };
 
 struct Candidate {
@@ -56,6 +60,7 @@ private:
     int32_t pick(std::vector<Candidate>& c);
 
     SamplerParams p_;
+    std::optional<PresenceWindow> presence_;
     std::deque<int32_t> recent_;
     uint64_t step_ = 0;
 };

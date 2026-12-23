@@ -77,6 +77,47 @@ Match SuffixIndex::longest_match() const {
     return m;
 }
 
+Match SuffixIndex::longest_match_after(const std::vector<int32_t>& tail) const {
+    if (tail.empty()) return longest_match();
+    Match m;
+    if (last_ == 0 || st_.empty()) return m;
+    // Standard suffix-automaton matching seeded with the state of the full history: every suffix of history is
+    // reachable through suffix links, so scanning `tail` yields the longest suffix of history + tail that occurs
+    // in history. The history itself is never modified.
+    int32_t v = last_;
+    uint32_t l = st_[last_].len;
+    for (int32_t c : tail) {
+        while (v != 0 && next(v, c) == -1) {
+            v = st_[v].link;
+            if (v < 0) { v = 0; break; }
+            l = st_[v].len;
+        }
+        if (v == 0u) l = 0u;
+        const int32_t to = next(v, c);
+        if (to != -1) {
+            v = to;
+            ++l;
+        } else {
+            v = 0;
+            l = 0u;
+        }
+    }
+    if (l == 0u || v <= 0) return m;
+    m.length = l;
+    m.end_pos = st_[v].first_end;
+    return m;
+}
+
+std::vector<int32_t> SuffixIndex::draft_after(const std::vector<int32_t>& tail, uint32_t max_tokens) const {
+    std::vector<int32_t> out;
+    if (max_tokens == 0u) return out;
+    const Match m = longest_match_after(tail);
+    if (m.length == 0u || m.end_pos < 0) return out;
+    for (int64_t i = m.end_pos + 1; i < static_cast<int64_t>(hist_.size()) && out.size() < max_tokens; ++i)
+        out.push_back(hist_[static_cast<size_t>(i)]);
+    return out;
+}
+
 std::vector<int32_t> SuffixIndex::draft(uint32_t max_tokens) const {
     std::vector<int32_t> out;
     const Match m = longest_match();
@@ -96,6 +137,33 @@ std::vector<uint32_t> SuffixIndex::continuation_degrees(const std::vector<int32_
         deg.push_back(static_cast<uint32_t>(out_[static_cast<size_t>(s)].size()));
         s = next(s, tok);
         if (s < 0) break;
+    }
+    return deg;
+}
+
+std::vector<uint32_t> SuffixIndex::continuation_degrees_after(const std::vector<int32_t>& tail,
+                                                             const std::vector<int32_t>& chain) const {
+    std::vector<uint32_t> deg;
+    if (last_ == 0 || st_.empty()) return deg;
+    int32_t v = last_;
+    uint32_t l = st_[last_].len;
+    for (int32_t c : tail) {
+        while (v != 0 && next(v, c) == -1) {
+            v = st_[v].link;
+            if (v < 0) { v = 0; break; }
+            l = st_[v].len;
+        }
+        if (v == 0u) l = 0u;
+        const int32_t to = next(v, c);
+        if (to != -1) { v = to; ++l; }
+        else { v = 0; l = 0u; }
+    }
+    if (l == 0u || v <= 0) return deg;
+    deg.reserve(chain.size());
+    for (int32_t tok : chain) {
+        deg.push_back(static_cast<uint32_t>(out_[static_cast<size_t>(v)].size()));
+        v = next(v, tok);
+        if (v < 0) break;
     }
     return deg;
 }

@@ -1,0 +1,29 @@
+{
+  "claim": "iq-prefill-index standalone raw M1 step sensitivity (sealed UPDATE 27b common overhead)",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 30723.77399588268,
+  "inputs": [
+    {
+      "name": "compact score us",
+      "value": 234.0,
+      "label": "MEASURED",
+      "source": "t34/idx-dist.log compact 16384"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "saving below 480 us per input across the four masked sites or any different pick"
+}

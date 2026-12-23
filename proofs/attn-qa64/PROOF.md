@@ -1,0 +1,5 @@
+# Whole wave per FP32 QA/KV row, ordered scale and dot transfer
+
+MEASURED hs42 rank 0 25 us/layer (UPDATE 28d). DERIVED conditional sensitivity, not a measured gain. MEASURED UPDATE 28d QA/KV 25 us and hs48 t47/a48/mri.tsv rank 0 27.671 us. DERIVED 1792*5120*34/32=9748480 bytes require 12.39 us at 787 GB/s. Existing half waves put 896 waves on 240 SIMD=3.73 waves/SIMD, below even six-wave residency. Double the grid for paired 5120-wide Q8 weights only, reaching 7.47 offered waves/SIMD with 10 instead of 20 serial blocks per lane. Each pair transfers its second scale and dot by xor32, keeping the exact FP32 FMA order. Five us requires 5/((25-12.39)*0.5)=79.3% of non-stream time halved net of the 20 extra shuffles. Optimistic, test against quartet with identical switches. Opt in with high bit in Q8 n_groups and four rows/group together; current host and prefill use old path. No new shared state or barriers.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 549.2 - 5 = 544.2 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

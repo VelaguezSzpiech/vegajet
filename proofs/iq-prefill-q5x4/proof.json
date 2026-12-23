@@ -1,0 +1,41 @@
+{
+  "claim": "New four-token Q5_K projection for full prefill attention tiles, per input",
+  "baseline_us": 27463.77399588272,
+  "forecast_us": 26983.77399588272,
+  "inputs": [
+    {
+      "name": "rank zero QB+OA+OB us",
+      "value": 103,
+      "label": "MEASURED",
+      "source": "UPDATE 28d"
+    },
+    {
+      "name": "weight blocks/rank zero",
+      "value": 172032,
+      "label": "DERIVED",
+      "source": "PROOF.md"
+    },
+    {
+      "name": "attention us",
+      "value": 5846.4,
+      "label": "MEASURED",
+      "source": "main/work/t43/pre2000.log"
+    },
+    {
+      "name": "overhead us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Any changed partial, KV or logit, slower whole tile or less than 384 us/input on matched attention tiles"
+}

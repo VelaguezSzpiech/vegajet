@@ -1,0 +1,29 @@
+{
+  "claim": "iq-down-triple standalone raw M1 step sensitivity (sealed UPDATE 28f common overhead)",
+  "baseline_us": 27463.773995882675,
+  "forecast_us": 27401.773995882693,
+  "inputs": [
+    {
+      "name": "hs48 S and XXS hot_down us/step",
+      "value": 1275.94,
+      "label": "MEASURED",
+      "source": "t47/a48/mri.tsv IQ1_S + IQ2_XXS rank 0; hs50 ISA; UPDATE 28h GU-LIMIT"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Below 62 us/step vs hs50 on common Down sites, extra x loads, changed outputs, lost waves or spills."
+}

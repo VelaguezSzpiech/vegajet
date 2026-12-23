@@ -1,0 +1,16 @@
+{
+  "id": "iq-offset-down",
+  "before": {
+    "layer_overhead_us": 693.9
+  },
+  "after": {
+    "layer_overhead_us": 690.679746835443
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 26 and hs28 IQ1_S loop address instructions in PROOF.md"
+    }
+  },
+  "refuted_if": "gain below 128 us per matched raw step at position 1000+, wrong Q1 grid bit or changed logits or any spill"
+}

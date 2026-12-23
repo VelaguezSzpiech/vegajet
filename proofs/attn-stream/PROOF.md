@@ -1,0 +1,5 @@
+# Q5 projection weight pipeline
+
+MEASURED hs34 rank 0 123 us/layer (UPDATE 28). DERIVED conditional sensitivity, not a measured gain. Five loads per b (hs34 ISA 1D04..1D2C) all drain before FMAs. Schedule next header, low and high payload ahead of current dot, activation reads unchanged. Same issue count per block plus pipeline fill and tail; no new synchronization, sched_barrier only constrains compilation. qb 5, oa 16, ob 12 blocks at 1280,4096,3072 columns (rank 0), hence 30 of 33 successor opportunities across one row each. At 24 heads, 12288*5 + 3072*16 + 5120*12 = 172032 blocks = 86016 wave iterations. With 60 CUs at the 1745 MHz issue roof, 10 us requires hiding 12.2 CU cycles per iteration, or roughly 14 per successor. Conditional on VM overlap and no occupancy cliff. GU not credited.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 642.7 - 10 = 632.7 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

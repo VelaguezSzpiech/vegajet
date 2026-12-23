@@ -1,0 +1,7 @@
+# Keep in sync with vj_vm_desc.hpp, vj_ds41_spec_abi.hpp and vj_dspark_attention_abi.hpp.
+vj_dspark_lookup=64
+vj_dspark_argmax=160
+vj_dspark_confidence=64
+vj_dspark_attention=64
+vj_dspark_attention_batch=144
+vj_dspark_block_store=72

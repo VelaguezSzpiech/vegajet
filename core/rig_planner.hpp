@@ -16,6 +16,7 @@
 
 #include "core/gguf_reader.hpp"
 #include "core/quant_registry.hpp"
+#include "core/safetensors_reader.hpp"
 
 #include <cstdint>
 #include <string>
@@ -32,6 +33,9 @@ struct TensorEntry {
     uint32_t type = 0;  // ggml id
     uint32_t n_dims = 2;
     uint64_t elems = 0;
+    // Declared storage size, when the container states it (a safetensors payload does). 0 = derive it from
+    // `type` and `elems`, which is what an id-addressed container needs.
+    uint64_t bytes = 0;
 };
 
 struct ModelSummary {
@@ -40,6 +44,13 @@ struct ModelSummary {
     uint64_t n_ctx_train = 0, n_expert = 0, n_expert_used = 0;
     uint64_t n_kv_layers = 0;       // layers with a KV cache (hybrid models: full-attention layers only)
     uint64_t ssm_state_bytes = 0;   // recurrent state per sequence, all layers (0 if none)
+    // Elements of KV state per token, summed over every KV-bearing layer, derived from the checkpoint's own
+    // compressed-KV geometry. 0 = unknown, so the head/head_dim formula is used instead.
+    uint64_t kv_elems_per_token = 0;
+    uint64_t n_compressed_kv_layers = 0;  // layers whose KV is amortised over several tokens
+    // Set when the bytes are already in native device formats (a converted pack): there is nothing left to
+    // repack, so the plan reports the stored layout instead of proposing one.
+    bool prequantized = false;
     std::vector<TensorEntry> tensors;
     uint64_t total_params() const;
     uint64_t disk_bytes() const;
@@ -47,6 +58,9 @@ struct ModelSummary {
 
 // Header-only summary of an open GGUF file.
 bool summarize_gguf(const GgufFile& f, ModelSummary& out, std::string* err = nullptr);
+
+// Header-only summary of an open safetensors set: config sidecar + declared tensor geometry only.
+bool summarize_safetensors(const SafetensorsSet& s, ModelSummary& out, std::string* err = nullptr);
 
 struct RigSpec {
     uint32_t gpus = 1;            // 1..8, tensor parallel

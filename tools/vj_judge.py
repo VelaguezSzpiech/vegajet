@@ -579,7 +579,7 @@ def measure_operator(ctx, op, flags, requested=None, *, baseline=None, evidence=
     ninja(root, build, args.jobs, source.stem)
     cmd = [str(build / source.stem), *flags]
     if gpu:
-        from vj_judge_rig import Health, queue_command
+        from vj_judge_rig import Health, bind_journal, check_journal, queue_command, supervisor_identity, worker_deadline
         health = Health()
         runs_dir = under(ctx.root, args.state_dir).parent / 'runs'
         runs_dir.mkdir(parents=True, exist_ok=True)
@@ -588,22 +588,26 @@ def measure_operator(ctx, op, flags, requested=None, *, baseline=None, evidence=
         evidence[arm + '_artifacts'] = str(output)
         config = output / 'operator.json'
         timeout = lease_seconds(args.rig_timeout)
-        config.write_text(json.dumps(dict(cmd=[*cmd[:1], str(hsaco), *cmd[1:]], timeout=timeout)))
+        worker_deadline(timeout)
+        since = bind_journal(health, {}, runs_dir)
+        config.write_text(json.dumps(dict(cmd=[*cmd[:1], str(hsaco), *cmd[1:]], timeout=timeout, journal_since=since,
+                                          supervisor=supervisor_identity(), lease_deadline=time.monotonic() + timeout)))
         print(f'Operator artifacts: {output}', flush=True)
         cmd = queue_command(root, timeout, [sys.executable, str(ROOT / 'tools/vj_judge.py'),
                                                     '--_op-window', str(config)])
         env = dict(clean_env(), RIG_N_CARDS=str(len(health.cards)), RIG_RESULTS=str(runs_dir))
         env.pop('VJ_GPU_DEVICES', None)
         proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
-        health.check()
         print(proc.stdout, end='')
         print(proc.stderr, end='', file=sys.stderr)
+        check_journal(since, output / 'final.kernel.log')
+        health.check()
         require(proc.returncode == 0 or any(line.lstrip().startswith('{') for line in proc.stdout.splitlines()),
                 f'GPU operator or rig queue exited {proc.returncode} without a summary')
         try:
             summary = parse_op_summary(proc.stdout, op_name, evidence=evidence, arm=arm)
             require((requested is None or measured_shape(summary['shapes'], requested)) and
-                    all(measured_filter(summary['shapes'], flag) for flag in flags if flag.startswith('--shape=')),
+                    all(measured_filter(summary['shapes'], flag, op_name) for flag in flags if flag.startswith('--shape=')),
                     f'{op_name} did not measure the requested shape', PARITY_FAIL)
         except Reject as exc:
             if baseline:
@@ -838,12 +842,12 @@ def parser():
 
 
 def main(argv=None):
-    from vj_judge_rig import evaluate, operator_worker, worker_main
+    from vj_judge_rig import evaluate, operator_worker, worker_main, guarded_window
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) == 2 and argv[0] == '--_rig-window':
-        return worker_main(Path(argv[1]))
+        return guarded_window(worker_main, Path(argv[1]))
     if len(argv) == 2 and argv[0] == '--_op-window':
-        return operator_worker(Path(argv[1]))
+        return guarded_window(operator_worker, Path(argv[1]))
     args = parser().parse_args(argv)
     ctx = Context(args)
     status, reason = PASS, ''

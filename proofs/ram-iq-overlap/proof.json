@@ -1,0 +1,7 @@
+{
+ "claim":"Raw us/token, overlap permanent M1 experts with demand arrivals vs one joint launch group after wait, 71% permanent scenario, no guesses",
+ "baseline_us":12174,"forecast_us":11840,
+ "inputs":[{"name":"early layers miss fraction","value":0.056,"label":"MEASURED","source":"COMMON UPDATE 12, 3 layers only"},{"name":"split layers","value":11,"label":"ESTIMATE","source":"40*(1-.944^6), rounded down; independence proxy"},{"name":"HBM GB/s without/with transfers","value":[862,787],"label":"MEASURED","source":"COMMON UPDATE 10"},{"name":"base us","value":9070,"label":"ESTIMATE","source":"Neon PLAN"},{"name":"launch us","value":1.27,"label":"MEASURED","source":"qwen4 race UPDATE 32 via Neon PLAN"},{"name":"overlap us/layer","value":40,"label":"ESTIMATE","source":"ram-early scenario"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.29"]],
+ "refuted_if":"No speedup vs unsplit on identical routes, less than 10 us hidden per split, changed tokens or incorrect descriptors. Refit beyond 20%."
+}

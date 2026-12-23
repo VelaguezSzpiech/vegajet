@@ -19,6 +19,38 @@
 
 namespace vegajet::prefill {
 
+// Absolute exclusive endpoints. Scan once per interval, including after a cache hit.
+uint32_t ds41_cone_stride(const char* value);
+size_t ds41_cone_end(const int32_t* ids, size_t n, size_t pos, uint32_t stride);
+
+// A DS4.1 chunk executes [0, layers). remaining includes the anchor's last token.
+struct CedChunk {
+    uint32_t tokens;
+    uint32_t layers;
+};
+CedChunk ds41_ced_chunk(size_t remaining, uint32_t capacity, bool enabled);
+
+// Known, committed DSpark rows. Verify width and fast-prefill capacity are
+// independent; neither changes the physical stride of a rank's value arena.
+struct PromptSeedBatch {
+    uint32_t width = 0, prefill = 0;
+    void limit(uint32_t allocation, uint32_t verify_rows, uint32_t prefill_rows, bool armed);
+    // remaining includes the endpoint. Reserve the scalar prediction only at EOF.
+    uint32_t next(size_t remaining, bool prompt_end) const;
+};
+
+// After a gap, count successful prompt seeds (including the final logits step)
+// until all slots are new. Publish once, even when a batch crosses 128.
+struct CedSeedRun {
+    uint32_t rows = 0;
+    bool complete(uint32_t depth, uint32_t count = 1) {
+        if (depth != 40) { rows = 0; return false; }
+        if (rows == 128) return false;
+        rows = count >= 128 - rows ? 128 : rows + count;
+        return rows == 128;
+    }
+};
+
 // Per-GPU (tensor-parallel shard) model dimensions. All "local" values are per GPU.
 struct ModelDims {
     uint32_t D = 0;                 // hidden size (replicated)

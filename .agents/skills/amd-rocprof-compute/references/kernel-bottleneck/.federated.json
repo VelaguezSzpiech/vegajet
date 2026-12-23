@@ -1,0 +1,10 @@
+{
+  "source": "rocm-rocm-systems",
+  "repo": "ROCm/rocm-systems",
+  "ref": "develop",
+  "commit": "295a25d5b8660e2016273d8fc0e6af6fb59b7338",
+  "path": "projects/rocprofiler-compute/skills/rocprof-compute-kernel-bottleneck",
+  "license": "MIT",
+  "content_hash": "93088914c8801bf164df71b116e50b5606cd9db58c02bb3fbeb403eec7c83ff5",
+  "imported_at": "2026-12-09T06:40:25Z"
+}

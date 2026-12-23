@@ -3,7 +3,7 @@
 // VM engine behind universal::open_executor.
 //
 // open_executor is called with ExecutorOptions::engine_factory = vmengine::make_factory(opts, {}, hsaco_dir):
-//   * opts.tp from --tp (default 1), opts.dp is 1 (one replica per process; --dp does not exist), opts.eos from
+//   * opts.tp from --tp (default 1), opts.dp from --dp (default 1; one engine per replica, --tp GPUs each), opts.eos from
 //     the GGUF vocabulary, so the token loop stops on the file's own end-of-sequence token;
 //   * tokenize renders the request with the existing template path (serve::format_request, the same chat
 //     rendering `vegajet serve` uses) and encodes it with the file's byte-level BPE vocabulary;
@@ -29,7 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
-#include <csignal>
+#include "core/quiesce.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -45,12 +45,6 @@ namespace {
 
 constexpr const char* kHsacoEnv = "VEGAJET_HSACO_DIR";  // read below by literal name (CLI_REFERENCE drift check)
 [[maybe_unused]] constexpr const char* kHsacoEnvName = kHsacoEnv;
-
-serve::OpenAiServer* g_universal_server = nullptr;
-
-void on_signal(int) {
-    if (g_universal_server) g_universal_server->request_stop();
-}
 
 std::string base_name(const std::string& p) {
     const size_t s = p.find_last_of('/');
@@ -356,19 +350,23 @@ int run_universal_run(const std::vector<std::string>& args) {
         std::string first;
         std::vector<std::string> first_pieces;
         uint32_t same = 0;
+        // Resolve the generate callable once, outside every timer: it only wraps the attached engine.
+        const serve::GenerateFn gen = s.exec->generate_fn();
         for (uint32_t run = 0; run < sweep; ++run) {
             if (run && sweep_cooldown_ms)  // idle between bursts; before t0, so no timer includes it
                 std::this_thread::sleep_for(std::chrono::milliseconds(sweep_cooldown_ms));
             if (s.backend) s.backend->mark_dispatch_epoch();  // warm A/B: one dispatch epoch per run
             std::string text;
+            text.reserve(static_cast<size_t>(n_predict) * 6u);  // no reallocation inside the timed sink
             std::vector<std::string> pieces;   // one entry per sink call, so a divergence can name its position
+            pieces.reserve(n_predict);
             std::vector<int32_t> ids;
             if (sweep_token_ids) {
                 ids.reserve(n_predict);
                 s.sweep_ids = &ids;
             }
             const auto t0 = std::chrono::steady_clock::now();
-            const serve::GenerateResult r = s.exec->generate_fn()(rq, [&text, &pieces](std::string_view piece) {
+            const serve::GenerateResult r = gen(rq, [&text, &pieces](std::string_view piece) {
                 pieces.emplace_back(piece.data(), piece.size());
                 text.append(piece.data(), piece.size());
                 return true;
@@ -572,6 +570,9 @@ int run_universal_serve(const std::vector<std::string>& args) {
     so.port = c.port;
     so.model_id = c.model_id.empty() ? base_name(c.model_path) : c.model_id;
     so.context_length = s.exec->context_reserve().ctx;
+    so.tp_ranks = tp;
+    so.pack_name = base_name(c.model_path);
+    so.status_sysfs_root = "/sys";
     so.max_tokens_cap = c.max_tokens_cap ? std::min(c.max_tokens_cap, so.context_length) : so.context_length;
     so.max_queue = c.max_queue;
     so.parse_reasoning = c.parse_reasoning;
@@ -586,11 +587,7 @@ int run_universal_serve(const std::vector<std::string>& args) {
                 so.host.c_str(), static_cast<unsigned>(srv.port()), so.model_id.c_str(), tp, dp, total_slots,
                 slots_per_rep);
     std::fflush(stdout);
-    g_universal_server = &srv;
-    std::signal(SIGINT, on_signal);
-    std::signal(SIGTERM, on_signal);
     srv.wait();
-    g_universal_server = nullptr;
     srv.stop();
     return 0;
 }
@@ -598,6 +595,7 @@ int run_universal_serve(const std::vector<std::string>& args) {
 }  // namespace
 
 int run_universal(const std::string& cmd, const std::vector<std::string>& args) {
+    vj_install_quiesce_signals();
     if (cmd == "serve") return run_universal_serve(args);
     return run_universal_run(args);
 }

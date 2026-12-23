@@ -4,6 +4,8 @@
 #define main bench_gpu_main
 #ifdef VJ_TEST_VM_OPS_FILTER
 #include "tests/bench_op_vm_ops.cpp"
+#elif defined(VJ_TEST_MOE_IQ_FILTER)
+#include "tests/bench_op_moe_iq.cpp"
 #else
 #include "tests/bench_op_latent_attn.cpp"
 #endif
@@ -21,6 +23,9 @@ int main(int argc, char** argv) try {
 #ifdef VJ_TEST_VM_OPS_FILTER
     for (const auto& selected : selected_cases(argc, argv))
         std::cout << vm_case_json(selected.name, selected.kernel) << '\n';
+#elif defined(VJ_TEST_MOE_IQ_FILTER)
+    for (const auto& selected : selected_iq_shapes(argc, argv))
+        std::cout << iq_shape_json(selected) << '\n';
 #else
     for (const auto& selected : selected_shapes(argc, argv))
         std::cout << latent_shape_json(selected) << '\n';

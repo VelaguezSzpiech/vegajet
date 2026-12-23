@@ -1,0 +1,29 @@
+{
+  "claim": "Two adjacent K blocks per half wave on long Q5 outputs only; conditional raw token sensitivity, sealed RAM scenario",
+  "baseline_us": 27463.773995882675,
+  "forecast_us": 27183.773995882733,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "COMMON UPDATE 28f/28d hs42"
+    },
+    {
+      "name": "target_block_us",
+      "value": 68.0,
+      "label": "MEASURED",
+      "source": "COMMON UPDATE 28f/28d hs42"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "long MRI gain below 7 us/layer averaged over all layers, no matched token gain, or failed parity (same inputs and next-token loss)"
+}

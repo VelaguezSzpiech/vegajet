@@ -72,7 +72,7 @@ driver step is required; the kernel range check is 6.12–7.0.
 
 ## Verified Universal Engine Baseline (`feat/universal-engine` @ `ad1fda6`)
 
-Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap, `-DVEGAJET_ROCM_PATH=/srv/dev/opt/therock-7.12`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`** (`< 65 °C`):
+Measured on `3× AMD Instinct MI50 32 GB` (`gfx906`, PCIe BAR0 P2P, `150 W` cap, `-DVEGAJET_ROCM_PATH=<TheRock-7.12-prefix>`), **`0 UE / 0 CE / 0 DE`** (`rasStop=null`, `ceDelta={}`), **`TMem = 44–48 °C`** (`< 65 °C`):
 
 - **Offline Gates:** `EQ1/EQ3 GATE: PASS (13/13 kernels)`, `vj_vm_straight.hsaco` (`VGPR<=63`, `0` SGPR spills, `0 B` spill, `.text=23,148 B`, `lds_dword=0`), `vj_vm_verify.hsaco` (`M=2..12`, `VGPR<=64`, `0` SGPR spills, `0 B` spill, `.text=22,656 B`, `lds_dword=0`), `vj_moe_eq2.hsaco` (`VGPR<=63`, `0` SGPR spills, `0 B` spill, `.text=7,404 B`, `lds_dword=0`), `vj_prefill_w4a8.hsaco`/`vj_prefill_seq.hsaco` (`VGPR<=63/54`, `0` SGPR spills, `0 B` spill, `.text=3,064/6,700 B`, `lds_dword=0`); CPU `-Werror` `ctest`: `332/336` passed (4 pre-existing unrelated failures: `test_cli_reference`, `test_interp_dense_qwen3`, `test_interp_qwen4exp_e2e`, `test_universal_e2e`); `tools/privacy_audit.sh`: `PASS (rc=0)`.
 - **`Qwen4-35B-A3B-UD-Q4_K_XL` (`TP=3`):**

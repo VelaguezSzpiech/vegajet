@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared gfx906 device helpers for Qwen4-35B-A3B kernels:
+// raw buffer loads (SRD), Q8_G32 & offset-binary Q4_G32 dp4a dot products,
+// DPP group-32 activation quantization (producing xq, xd, and int32 group sums xs),
+// and exact fp16/bf16 utilities.
+#pragma once
+// At most six waves per SIMD, for kernels that need so few registers that ten would run.
+#ifdef Q4_EMU
+#define Q4_SIX_WAVES
+#else
+#define Q4_SIX_WAVES __attribute__((amdgpu_waves_per_eu(1, 6)))
+#endif
+#ifdef Q4_EMU
+#define M5N_EMU
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#include "tools/m5n/emu.hpp"
+struct alignas(16) float4 { float x, y, z, w; };
+static inline float rsqrtf(float x) { return 1.0f / sqrtf(x); }
+static inline void __threadfence() {}
+namespace vjred {
+template <uint32_t O> static inline float lane_xor(float v) { return __shfl_xor(v, O, 64); }
+static inline float sum8_dpp(float v) { v += lane_xor<1u>(v); v += lane_xor<2u>(v); v += lane_xor<4u>(v); return v; }
+static inline float sum32_dpp(float v) { v += lane_xor<1u>(v); v += lane_xor<2u>(v); v += lane_xor<4u>(v); v += lane_xor<8u>(v); v += lane_xor<16u>(v); return v; }
+static inline float max32_dpp(float v) { v = fmaxf(v, lane_xor<1u>(v)); v = fmaxf(v, lane_xor<2u>(v)); v = fmaxf(v, lane_xor<4u>(v)); v = fmaxf(v, lane_xor<8u>(v)); v = fmaxf(v, lane_xor<16u>(v)); return v; }
+static inline float sum64_dpp(float v) { v = sum32_dpp(v); v += lane_xor<32u>(v); return v; }
+template <uint32_t O, uint32_t N, uint32_t Done>
+static inline void step(float* a, const uint32_t lane) {
+    constexpr uint32_t n = N / Done > 0u ? N / Done : 1u;
+    if constexpr (n > 1u) {
+        const bool odd = (lane & O) != 0u;
+        float in[n / 2u], keep[n / 2u];
+        for (uint32_t j = 0; j < n / 2u; ++j) {
+            keep[j] = odd ? a[2u * j + 1u] : a[2u * j];
+            in[j] = lane_xor<O>(odd ? a[2u * j] : a[2u * j + 1u]);
+        }
+        for (uint32_t j = 0; j < n / 2u; ++j) a[j] = keep[j] + in[j];
+    } else {
+        a[0] += lane_xor<O>(a[0]);
+    }
+}
+template <uint32_t N>
+static inline void sum(float* a, const uint32_t G, const uint32_t lane) {
+    step<1u, N, 1u>(a, lane); step<2u, N, 2u>(a, lane); step<4u, N, 4u>(a, lane); step<8u, N, 8u>(a, lane);
+    if (G > 16u) a[0] += lane_xor<16u>(a[0]);
+    if (G > 32u) a[0] += lane_xor<32u>(a[0]);
+}
+}  // namespace vjred
+#else
+#include <hip/hip_runtime.h>
+#include <stdint.h>
+#include "ops/kernels/vj_wave_reduce.hiph"
+#endif
+
+#include "ops/kernels/q4/q4_abi.hpp"
+#include "ops/kernels/vj_global_ptr.hiph"
+
+namespace vegajet::q4 {
+
+#ifdef Q4_EMU
+struct Srd { const uint8_t* p; };
+inline Srd make_srd(const void* p, uint32_t) { return {static_cast<const uint8_t*>(p)}; }
+template <class T, int Aux = 0>
+inline T buf_ld(Srd s, uint32_t voff, uint32_t soff = 0u) {
+    T v;
+    memcpy(&v, s.p + size_t(voff) + soff, sizeof v);
+    return v;
+}
+#define Q4_SCHED_BARRIER() ((void)0)
+#define Q4_UNIFORM(v) (v)
+#else
+using Srd = __amdgpu_buffer_rsrc_t;
+__device__ __forceinline__ Srd make_srd(const void* p, uint32_t bytes) {
+    return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(p), static_cast<short>(0), bytes, 0x00020000u);
+}
+template <class T, int Aux = 0>  // Aux = 3: glc|slc streaming past L2
+__device__ __forceinline__ T buf_ld(Srd s, uint32_t voff, uint32_t soff = 0u) {
+    if constexpr (sizeof(T) == 16u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b128(s, voff, soff, Aux));
+    else if constexpr (sizeof(T) == 8u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b64(s, voff, soff, Aux));
+    else if constexpr (sizeof(T) == 4u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b32(s, voff, soff, Aux));
+    else if constexpr (sizeof(T) == 2u) return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b16(s, voff, soff, Aux));
+    else return __builtin_bit_cast(T, __builtin_amdgcn_raw_buffer_load_b8(s, voff, soff, Aux));
+}
+#define Q4_SCHED_BARRIER() __builtin_amdgcn_sched_barrier(0)
+#define Q4_UNIFORM(v) __builtin_amdgcn_readfirstlane(v)
+#endif
+
+__device__ __forceinline__ float f16_bits_to_f32(uint16_t bits) {
+    _Float16 h;
+    __builtin_memcpy(&h, &bits, 2);
+    return static_cast<float>(h);
+}
+
+__device__ __forceinline__ uint16_t f32_to_f16_bits(float v) {
+    const _Float16 h = static_cast<_Float16>(v);
+    uint16_t bits;
+    __builtin_memcpy(&bits, &h, 2);
+    return bits;
+}
+
+__device__ __forceinline__ float bf16_bits_to_f32(uint16_t bits) {
+    const uint32_t u = uint32_t(bits) << 16;
+    float f;
+    __builtin_memcpy(&f, &u, 4);
+    return f;
+}
+
+__device__ __forceinline__ float sigmoid_dev(float x) {
+    return 1.0f / (1.0f + expf(-x));
+}
+
+__device__ __forceinline__ float silu_dev(float x) {
+    return x / (1.0f + expf(-x));
+}
+
+__device__ __forceinline__ float softplus_dev(float x) {
+    return x > 20.0f ? x : log1pf(expf(x));
+}
+
+__device__ __forceinline__ int32_t sdot4(uint32_t a, uint32_t b, int32_t c) {
+#ifdef Q4_EMU
+    int8_t aa[4], bb[4];
+    memcpy(aa, &a, 4);
+    memcpy(bb, &b, 4);
+    return c + int32_t(aa[0]) * bb[0] + int32_t(aa[1]) * bb[1] + int32_t(aa[2]) * bb[2] + int32_t(aa[3]) * bb[3];
+#else
+    return __builtin_amdgcn_sdot4(static_cast<int32_t>(a), static_cast<int32_t>(b), c, false);
+#endif
+}
+
+// 16 int8 weights x 16 int8 activations (4 dwords each)
+__device__ __forceinline__ int32_t dot16_q8_i32(const uint4& w, const uint4& x) {
+    int32_t acc = sdot4(w.x, x.x, 0);
+    acc = sdot4(w.y, x.y, acc);
+    acc = sdot4(w.z, x.z, acc);
+    acc = sdot4(w.w, x.w, acc);
+    return acc;
+}
+
+// Unpack packed int32 xs = (int16_t)sum_lo16 | ((int32_t)(int16_t)sum_hi16 << 16).
+__device__ __forceinline__ int32_t xs_lo16(int32_t packed) { return static_cast<int32_t>(static_cast<int16_t>(packed & 0xFFFF)); }
+__device__ __forceinline__ int32_t xs_hi16(int32_t packed) { return packed >> 16; }
+__device__ __forceinline__ int32_t xs_sum32(int32_t packed) { return xs_lo16(packed) + xs_hi16(packed); }
+
+// 32 offset-binary Q4_G32 weights (1 uint4 = 16 bytes) x 32 int8 activations (2 uint4s = 32 bytes).
+// Subtracts 8 * sum_x32 once per group to recover exact symmetric signed int4 dot product.
+__device__ __forceinline__ int32_t dot32_q4_i32(const uint4& wp, const uint4& x0, const uint4& x1, int32_t packed_xs) {
+    constexpr uint32_t kMask = 0x0F0F0F0Fu;
+    int32_t acc = -(xs_sum32(packed_xs) << 3);
+    acc = sdot4(wp.x & kMask, x0.x, acc);
+    acc = sdot4((wp.x >> 4) & kMask, x0.y, acc);
+    acc = sdot4(wp.y & kMask, x0.z, acc);
+    acc = sdot4((wp.y >> 4) & kMask, x0.w, acc);
+    acc = sdot4(wp.z & kMask, x1.x, acc);
+    acc = sdot4((wp.z >> 4) & kMask, x1.y, acc);
+    acc = sdot4(wp.w & kMask, x1.z, acc);
+    acc = sdot4((wp.w >> 4) & kMask, x1.w, acc);
+    return acc;
+}
+
+// Unsigned 4-bit Q4_K dot product (q in [0..15], no bias sub; caller applies d*dot + neg_m*xs_sum32).
+__device__ __forceinline__ int32_t dot32_u4_i32(const uint4& wp, const uint4& x0, const uint4& x1) {
+    constexpr uint32_t kMask = 0x0F0F0F0Fu;
+    int32_t acc = sdot4(wp.x & kMask, x0.x, 0);
+    acc = sdot4((wp.x >> 4) & kMask, x0.y, acc);
+    acc = sdot4(wp.y & kMask, x0.z, acc);
+    acc = sdot4((wp.y >> 4) & kMask, x0.w, acc);
+    acc = sdot4(wp.z & kMask, x1.x, acc);
+    acc = sdot4((wp.z >> 4) & kMask, x1.y, acc);
+    acc = sdot4(wp.w & kMask, x1.z, acc);
+    acc = sdot4((wp.w >> 4) & kMask, x1.w, acc);
+    return acc;
+}
+
+// Unsigned 5-bit Q5_K dot product (q in [0..31]):
+// wh packs the 8 high-bits for lane b (0..3) in bits 0..7 of byte b of wh -> 2 bitwise ops per sdot4, ZERO mul!
+__device__ __forceinline__ int32_t dot32_u5_i32(const uint4& wp, uint32_t wh, const uint4& x0, const uint4& x1) {
+    constexpr uint32_t kLo = 0x0F0F0F0Fu;
+    constexpr uint32_t kHi = 0x10101010u;
+    int32_t acc = sdot4((wp.x & kLo) | ((wh << 4) & kHi), x0.x, 0);
+    acc = sdot4(((wp.x >> 4) & kLo) | ((wh << 3) & kHi), x0.y, acc);
+    acc = sdot4((wp.y & kLo)        | ((wh << 2) & kHi), x0.z, acc);
+    acc = sdot4(((wp.y >> 4) & kLo) | ((wh << 1) & kHi), x0.w, acc);
+    acc = sdot4((wp.z & kLo)        | (wh & kHi),        x1.x, acc);
+    acc = sdot4(((wp.z >> 4) & kLo) | ((wh >> 1) & kHi), x1.y, acc);
+    acc = sdot4((wp.w & kLo)        | ((wh >> 2) & kHi), x1.z, acc);
+    acc = sdot4(((wp.w >> 4) & kLo) | ((wh >> 3) & kHi), x1.w, acc);
+    return acc;
+}
+
+// Signed 6-bit Q6_K dot product for 16 elements (q - 32 in [-32..31]):
+// wh16 packs the 4 pairs of 2 high bits for lane b in bits (0..7) of byte b of wh16 -> 2 bitwise ops per sdot4!
+__device__ __forceinline__ int32_t dot16_q6_i32(uint32_t wp0, uint32_t wp1, uint32_t wh16, const uint4& x, int32_t sum_x16) {
+    constexpr uint32_t kLo = 0x0F0F0F0Fu;
+    constexpr uint32_t kHi = 0x30303030u;
+    int32_t acc = -(sum_x16 << 5);
+    acc = sdot4((wp0 & kLo)        | ((wh16 << 4) & kHi), x.x, acc);
+    acc = sdot4(((wp0 >> 4) & kLo) | ((wh16 << 2) & kHi), x.y, acc);
+    acc = sdot4((wp1 & kLo)        | (wh16 & kHi),        x.z, acc);
+    acc = sdot4(((wp1 >> 4) & kLo) | ((wh16 >> 2) & kHi), x.w, acc);
+    return acc;
+}
+
+template <uint32_t O>
+__device__ __forceinline__ int32_t lane_xor_i32(int32_t x) {
+    return __builtin_bit_cast(int32_t, vjred::lane_xor<O>(__builtin_bit_cast(float, x)));
+}
+
+__device__ __forceinline__ int32_t sum16_i32_dpp(int32_t v) {
+#ifdef Q4_EMU
+    v += __shfl_xor(v, 1, 64);
+    v += __shfl_xor(v, 2, 64);
+    v += __shfl_xor(v, 4, 64);
+    v += __shfl_xor(v, 8, 64);
+    return v;
+#else
+    v += lane_xor_i32<1u>(v);
+    v += lane_xor_i32<2u>(v);
+    v += lane_xor_i32<4u>(v);
+    v += lane_xor_i32<8u>(v);
+    return v;
+#endif
+}
+
+// Quantize 32 values held by 32 consecutive lanes (one half-wave) into int8 xq, fp16-rounded scale xd,
+// and packed int32 xs = (int16)sum_lo16 | ((int32)(int16)sum_hi16 << 16) for Q4/Q4K/Q5K/Q6K!
+__device__ __forceinline__ void quant32_halfwave(float v, int8_t* xq_elem, float* xd_grp, int32_t* xs_grp) {
+    float amax = fabsf(v);
+    amax = vjred::max32_dpp(amax);
+    const float dd = amax * (1.0f / 127.0f);
+    const float id = dd != 0.0f ? (1.0f / dd) : 0.0f;
+    int32_t q = static_cast<int32_t>(roundf(v * id));
+    q = q > 127 ? 127 : (q < -127 ? -127 : q);
+    // Compute 16-elem sub-group sums: lanes 0..15 have s_lo16, lanes 16..31 have s_hi16!
+    const int32_t s16 = sum16_i32_dpp(q);
+    const int32_t s_other = __shfl_xor(s16, 16, 64);
+    if (xq_elem) *xq_elem = static_cast<int8_t>(q);
+    if (xd_grp) *xd_grp = static_cast<float>(static_cast<_Float16>(dd));
+    if (xs_grp) {
+        // Called on lane 0 of the 32-lane group: s16 = sum(0..15), s_other = sum(16..31)!
+        *xs_grp = (s16 & 0xFFFF) | (s_other << 16);
+    }
+}
+
+__device__ __forceinline__ float sum16_dpp(float v) {
+    v += vjred::lane_xor<1u>(v);
+    v += vjred::lane_xor<2u>(v);
+    v += vjred::lane_xor<4u>(v);
+    v += vjred::lane_xor<8u>(v);
+    return v;
+}
+
+// A 16-output raw producer owns four triples and two pairs, all at the
+// existing exchange addresses. Permute the row *requests*, not the stored
+// matrices, so all batch sizes continue sharing one weight allocation.
+__device__ __forceinline__ uint32_t producer_row(uint32_t group, uint32_t i) {
+    if (i < 12) return ((group>>6)*3 + (i>>2))*256u + (group&63u)*4u + (i&3u);
+    return (6u + ((i-12u)>>1))*256u + group*2u + (i&1u);
+}
+
+__device__ __forceinline__ void send_cells(const ProducerCells& dst, const float* values) {
+    const uint32_t i = threadIdx.x, group = blockIdx.x;
+    if (i >= 6) return;
+    auto bits = [](float x) {
+        const _Float16 h = static_cast<_Float16>(x);
+        return uint64_t(__builtin_bit_cast(uint16_t,h));
+    };
+    const uint32_t cell = i < 4 ? group*4u+i : 512u+group*2u+i-4u;
+    const uint32_t start = i < 4 ? i : 12u+i-4u;
+    const uint64_t value = bits(values[start]) | (bits(values[start+(i < 4 ? 4u : 2u)])<<16) |
+                           ((i < 4 ? bits(values[start+8]) : 0ull)<<32) | (uint64_t(dst.tag&65535u)<<48);
+#ifdef Q4_EMU
+    dst.peer0[cell] = dst.peer1[cell] = value;
+#else
+    __builtin_nontemporal_store(value, dst.peer0+cell);
+    __builtin_nontemporal_store(value, dst.peer1+cell);
+#endif
+}
+
+__device__ __forceinline__ float apply_epilogue(float v, uint32_t flags) {
+    if (flags & kGemvScaleQuarter) v *= 0.25f;
+    if (flags & kGemvSilu) v = silu_dev(v);
+    return v;
+}
+
+}  // namespace vegajet::q4

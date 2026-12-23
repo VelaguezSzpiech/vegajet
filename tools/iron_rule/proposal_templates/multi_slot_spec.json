@@ -1,0 +1,82 @@
+{
+  "schema_version": "1.0",
+  "id": "multi_slot_spec",
+  "title": "Multi-slot m6 verify on code64: vj_ds41_verify_wob_ar_v6_m6 vmcnt0 17 -> <= 13",
+  "description": "Multi-slot speculative verify template for code64 (E[accepted]=4.8). Declares the m6 slot layout while enforcing the cataloged resource caps and x4-loads-per-wait floor.",
+  "workload": "code64",
+  "target_tok_s": 135.3,
+  "expected_step_ms_delta": -0.12,
+  "delta_ms": -0.12,
+  "expected_accepted": 4.8,
+  "expected_dispatch_delta": 0,
+  "target_baseline_ms": 1.5,
+  "target_kernels": [
+    "vj_ds41_verify_wob_ar_v6_m6"
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_verify_wob_ar_v6_m6",
+      "category": "verify",
+      "block_size": 256,
+      "vgpr": 39,
+      "sgpr": 46,
+      "spills": 0,
+      "lds_bytes": 7412,
+      "text_bytes": 5452,
+      "delta_ms": -0.12,
+      "notes": "m6 multi-slot verify kernel; keep 9 buffer_load_dwordx4 loads while collapsing vmcnt(0) waits 17 -> <= 13."
+    }
+  ],
+  "kernel_spec": {
+    "threads_per_wg": 256,
+    "vgpr": 39,
+    "sgpr": 46,
+    "lds_bytes": 7412,
+    "text_bytes": 5452,
+    "private_segment_fixed_size": 0,
+    "vgpr_spill_count": 0
+  },
+  "code_constraints": {
+    "max_vgpr": 39,
+    "max_sgpr": 46,
+    "max_lds_bytes": 7412,
+    "max_spills": 0,
+    "max_text_bytes": 5452,
+    "max_s_waitcnt_vmcnt0": 13,
+    "min_x4_per_wait": 0.6923076923076923,
+    "min_waves_per_simd": 6
+  },
+  "abi": {
+    "kernarg_bytes": 488,
+    "hidden_block_count_x_offset": 232
+  },
+  "claims": {
+    "target_tok_s": 135.3,
+    "min_speedup": 1.002,
+    "max_dispatch_delta": 0,
+    "max_vgpr": 39,
+    "max_spills": 0,
+    "max_text_bytes": 5452
+  },
+  "lever": {
+    "metric": "s_waitcnt_vmcnt0",
+    "before": 17,
+    "op": "<=",
+    "target": 13,
+    "min_x4_loads": 9,
+    "target_x4_per_wait": 0.6923076923076923
+  },
+  "multi_slot": {
+    "enabled": true,
+    "slots": 6,
+    "slot_tag": "m6",
+    "slot_mode": "verify",
+    "preserve_slot_order": true
+  },
+  "wg_source": "assumed",
+  "catalog_provenance": {
+    "hsaco": "vj_ds41_verify_wob_ar_v6.hsaco",
+    "hsaco_sha256": "126dd36e1f4c3744f5f1335d28619c0ccf5850f4245e96d4156b8c6adf7b0343",
+    "proposal_id": "126dd36e1f4c:vj_ds41_verify_wob_ar_v6_m6:s_waitcnt_vmcnt0"
+  }
+}

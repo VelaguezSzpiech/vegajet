@@ -1,0 +1,41 @@
+{
+  "claim": "Full 64-row prefill paired FFN: 16 rows per three-rank submission and contiguous copies, per input",
+  "baseline_us": 27463.77399588272,
+  "forecast_us": 27416.573995882718,
+  "inputs": [
+    {
+      "name": "launch us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race UPDATE 32"
+    },
+    {
+      "name": "extra paired fraction",
+      "value": 0.0511,
+      "label": "DERIVED",
+      "source": "t26/split26 test-prose see PROOF.md"
+    },
+    {
+      "name": "hot GU us",
+      "value": 63,
+      "label": "MEASURED",
+      "source": "UPDATE 28d"
+    },
+    {
+      "name": "overhead us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Mismatch, lease error, or FFN improvement below 37.76 us/input on matched full tiles"
+}

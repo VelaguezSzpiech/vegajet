@@ -1,0 +1,29 @@
+{
+  "claim": "Lane-private Q5_K and Q8_0 activations; conditional raw step bound",
+  "baseline_us": 32672.38,
+  "forecast_us": 32198.38,
+  "inputs": [
+    {
+      "name": "layer_overhead_us",
+      "value": 626.1,
+      "label": "MEASURED",
+      "source": "UPDATE 24"
+    },
+    {
+      "name": "exposed_us_per_layer",
+      "value": 11.85,
+      "label": "DERIVED",
+      "source": "626.1 minus (164.58*4/100 + 41.66*6/179 + 46.47*4/48) us, q525 MRI times scaled by hs25 loop instruction fraction"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "less than 474.0 us saved per matched raw step, any equal-input failure, spill or occupancy below 6 waves per SIMD"
+}

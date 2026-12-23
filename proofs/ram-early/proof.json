@@ -1,0 +1,7 @@
+{
+ "claim":"Exposed transfer us/raw token, immediate TP fetch overlapping independent work plus precision-gated one-layer lookahead vs waiting until consumption, no draft",
+ "baseline_us":14884.37,"forecast_us":13041.37,
+ "inputs":[{"name":"cold bytes/token","value":479574425.6,"label":"DERIVED","source":"COMMON 78.4 GiB hot, uniform byte traffic"},{"name":"balanced H2D GB/s","value":32.22,"label":"DERIVED","source":"COMMON 14.06/7.16/14.07 GB/s and alternating cuts"},{"name":"layers exposing 40us independent work","value":32,"label":"ESTIMATE","source":"router to consumer, shared branch"},{"name":"guessed cold hits/attempts","value":[7,8],"label":"ESTIMATE","source":"persistent routes scenario; no traces yet"},{"name":"guess head start us","value":100,"label":"ESTIMATE","source":"prior routed compute and next attention"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.2672"]],
+ "refuted_if":"Any lease mismatch, net waits not reduced on held-out traces, wrong-guess or cache pollution cost exceeds overlap, or lack of independent work. Refit beyond 20%. Disable guesses until calibrated."
+}

@@ -1,0 +1,1 @@
+{"id":"flow-streams","before":{"layer_overhead_us":642.7},"after":{"layer_overhead_us":636.96},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"UPDATE 27b minus two Engram sites x 153.33 us scalar x 3/4 saved /40"}},"refuted_if":"less than 229.6 us saved per matched raw step or any unequal stream"}

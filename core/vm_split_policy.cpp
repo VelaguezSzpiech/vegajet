@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/vm_split_policy.hpp"
 
+#include "core/ds41_woa_tp3.hpp"
 #include "core/tp_shares.hpp"
 #include "core/vm_plan_audit.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 
 namespace vegajet::vmsplit {
@@ -14,6 +17,25 @@ namespace {
 std::vector<double> weights_of(const Context& c) {
     if (c.weights.size() == c.tp) return c.weights;
     return std::vector<double>(c.tp, 1.0 / double(std::max(c.tp, 1u)));
+}
+
+// Match weights_of's implicit equal split. Reject malformed explicit rank shares
+// before either head allocator can round them into a usable-looking partition.
+bool explicit_weights_ok(const Context& c, std::string* why) {
+    if (c.weights.size() != c.tp) return true;
+    for (size_t t = 0; t < c.weights.size(); ++t)
+        if (!std::isfinite(c.weights[t]) || !(c.weights[t] > 0.0)) {
+            if (why) *why = "rank " + std::to_string(t) + " has a non-positive or non-finite weight";
+            return false;
+        }
+    return true;
+}
+
+bool kv_heads_optional(const Context& c) {
+    if (!c.desc || c.desc->mixer.empty()) return false;
+    for (const auto m : c.desc->mixer)
+        if (m == blueprint::Mixer::Gqa || m == blueprint::Mixer::Swa) return false;
+    return true;
 }
 
 std::vector<shard::Range> scale(const std::vector<shard::Range>& r, uint64_t k) {
@@ -31,8 +53,23 @@ std::string role_of(const std::string& name) {
 
 bool starts(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 
+constexpr int32_t kNoLayer = -1;       // the name carries no layer ("output.weight")
+constexpr int32_t kBadLayer = -2;      // "blk." prefix with a malformed, signed, padded or overflowing layer id
+
+// Strict "blk.<canonical decimal>.": digits only, no sign/space/leading zero, terminated by '.', within int32.
 int32_t layer_of(const std::string& name) {
-    return name.rfind("blk.", 0) == 0 ? std::atoi(name.c_str() + 4) : -1;
+    if (name.rfind("blk.", 0) != 0) return kNoLayer;
+    size_t i = 4;
+    uint64_t v = 0;
+    const size_t b = i;
+    while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+        v = v * 10 + uint64_t(name[i] - '0');
+        if (v > uint64_t(INT32_MAX)) return kBadLayer;
+        ++i;
+    }
+    if (i == b || i >= name.size() || name[i] != '.') return kBadLayer;
+    if (name[b] == '0' && i - b > 1) return kBadLayer;
+    return int32_t(v);
 }
 
 // The mixer of a tensor's layer. known = false when the name carries no layer or the description has no per-layer
@@ -142,9 +179,14 @@ std::vector<shard::Range> Split::of_rank(uint32_t rank) const {
 
 bool head_ranges(const Context& c, std::vector<shard::Range>* q, std::vector<shard::Range>* kv, std::string* why) {
     const auto& D = *c.dims;
-    const uint32_t kvh = D.n_kv_heads ? D.n_kv_heads : D.n_q_heads;
     q->clear();
     kv->clear();
+    if (!D.n_kv_heads && !kv_heads_optional(c)) {
+        if (why) *why = "attention.head_count_kv is absent but GQA / SWA layers require it";
+        return false;
+    }
+    if (!explicit_weights_ok(c, why)) return false;
+    const uint32_t kvh = D.n_kv_heads ? D.n_kv_heads : D.n_q_heads;
     tpshare::QkvSplit s;
     std::string sw;
     if (tpshare::split_q_kv(D.n_q_heads, kvh, weights_of(c), &s, &sw)) {
@@ -198,26 +240,23 @@ bool gdn_heads(const Context& c, GdnHeads* out, std::string* why) {
     return true;
 }
 
-bool mla_heads(const Context& c, std::vector<shard::Range>* q, std::string* why) {
-    if (!q) {
-        if (why) *why = "no output";
-        return false;
-    }
+// Whole contiguous query-head ranges of an MLA layer that has n_heads query heads.
+bool mla_heads_n(const Context& c, uint32_t n_heads, std::vector<shard::Range>* q, std::string* why) {
     q->clear();
-    const auto& D = *c.dims;
-    if (!D.n_q_heads) {
+    if (!n_heads) {
         if (why) *why = "no query heads (attention.head_count)";
         return false;
     }
     if (c.tp <= 1) {
-        q->push_back({0, D.n_q_heads});
+        q->push_back({0, n_heads});
         return true;
     }
-    if (D.n_q_heads < c.tp) {
-        if (why) *why = std::to_string(D.n_q_heads) + " query heads cannot cover " + std::to_string(c.tp) + " ranks";
+    if (n_heads < c.tp) {
+        if (why) *why = std::to_string(n_heads) + " query heads cannot cover " + std::to_string(c.tp) + " ranks";
         return false;
     }
-    *q = shard::split_heads(D.n_q_heads, weights_of(c));
+    if (!explicit_weights_ok(c, why)) return false;
+    *q = shard::split_heads(n_heads, weights_of(c));
     for (const auto& h : *q)
         if (h.size() == 0) {
             if (why) *why = "a rank would own no query head";
@@ -225,6 +264,46 @@ bool mla_heads(const Context& c, std::vector<shard::Range>* q, std::string* why)
             return false;
         }
     return true;
+}
+
+namespace {
+
+// Query heads of one layer from the per-layer description (Description::q_heads). An empty list (or no description)
+// is a uniform model: the global dims.n_q_heads applies. With a non-empty list the layer must index it; a malformed
+// layer id, a missing layer or a layer beyond the list is incomplete metadata: false. A zero entry or one above the
+// global width is invalid too.
+bool layer_q_heads(const Context& c, int32_t layer, uint32_t* n, std::string* why) {
+    *n = c.dims->n_q_heads;
+    // no description or an empty list = uniform model: the global width applies to every layer
+    if (!c.desc || c.desc->q_heads.empty()) return layer != kBadLayer;
+    // a per-layer list exists: the layer must be a valid index into it, else the metadata is incomplete
+    if (layer < 0 || size_t(layer) >= c.desc->q_heads.size()) {
+        if (why)
+            *why = layer == kBadLayer ? "malformed layer id in tensor name"
+                   : layer < 0        ? "per-layer query heads declared but the tensor name has no layer"
+                                      : "layer " + std::to_string(layer) + " is outside the per-layer query-head list (" +
+                                            std::to_string(c.desc->q_heads.size()) + " entries)";
+        return false;
+    }
+    const uint32_t h = c.desc->q_heads[size_t(layer)];
+    if (!h || (c.dims->n_q_heads && h > c.dims->n_q_heads)) {
+        if (why)
+            *why = "layer " + std::to_string(layer) + " declares " + std::to_string(h) +
+                   " query heads, outside 1.." + std::to_string(c.dims->n_q_heads);
+        return false;
+    }
+    *n = h;
+    return true;
+}
+
+}  // namespace
+
+bool mla_heads(const Context& c, std::vector<shard::Range>* q, std::string* why) {
+    if (!q) {
+        if (why) *why = "no output";
+        return false;
+    }
+    return mla_heads_n(c, c.dims->n_q_heads, q, why);
 }
 
 Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64_t cols, bool vector) {
@@ -235,7 +314,7 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
         s.why = "TP=1";
         if (!vec) {
             s.mode = Mode::Rows;
-            s.ranges = {{0, rows}};
+            s.ranges.push_back({0, rows});
         }
         return s;
     }
@@ -253,11 +332,32 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
         return s;
     };
     const int32_t layer = layer_of(name);
+    if (layer == kBadLayer) return gap("malformed layer id in tensor name " + name);
     bool known = false;
     const blueprint::Mixer mx = mixer_of(c, layer, &known);
     const bool gdn_layer = known && mx == blueprint::Mixer::Gdn;
     const bool mla_layer = known && mx == blueprint::Mixer::Mla;
 
+    // ---- VJ_DS41_WOA_TP3: wo_a rows / wo_b K columns as the same per-group 32-aligned R strips on every rank
+    if (c.woa_R && c.woa_groups && (r == "attn_o_a.weight" || r == "attn_o_b.weight")) {
+        const bool a_side = r == "attn_o_a.weight";
+        const uint64_t axis = uint64_t(c.woa_groups) * c.woa_R;
+        if ((a_side ? rows : cols) != axis) return gap(r + ": " + std::to_string(a_side ? rows : cols) + " is not groups x R = " +
+                                                         std::to_string(axis) + " (VJ_DS41_WOA_TP3)");
+        s.pieces.assign(tp, {});
+        const std::vector<double> woa_w = weights_of(c);
+        for (uint32_t rk = 0; rk < tp; ++rk) {
+            for (const auto& sp : woa_tp3::strips_weighted(c.woa_groups, c.woa_R, tp, rk, woa_w))
+                s.pieces[rk].push_back({sp.begin, sp.end});
+            if (s.pieces[rk].empty()) { s.pieces.clear(); return gap(r + ": a rank gets no 32-unit R strip (VJ_DS41_WOA_TP3)"); }
+        }
+        s.mode = a_side ? Mode::Rows : Mode::Cols;
+        if (!a_side) s.k_family = KFamily::Head;
+        for (uint32_t rk = 0; rk < tp; ++rk) s.ranges.push_back({s.pieces[rk].front().begin, s.pieces[rk].back().end});  // hull
+        s.why = a_side ? "wo_a rows: this rank's 32-aligned R strip of every group (whole-image-per-rank native FP8)"
+                       : "wo_b input columns: the same R strips (partial sums, one AllReduce)";
+        return s;
+    }
     // ---- replicated: the router (every rank needs every expert's logit) and the output head / embedding
     if (starts(r, "ffn_gate_inp") || starts(r, "exp_probs_b") || r == "output.weight" || r == "token_embd.weight") {
         s.why = "replicated (router / head / embedding)";
@@ -303,6 +403,61 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
         return s;
     }
 
+    // ---- KDA (bailingmoe3): by head. One K group per V head (32 x 128 at Ling-3.2-Air), separate q / k / v / f_a /
+    // g_a projections and depthwise convs of 128 channels per head, a per-channel dt_bias, a per-head ssm_a / beta.
+    // vj_kda_recur_chunk_kernel runs this rank's heads only (d_inner = gridDim.x * 128); attn_output is cut on the
+    // same head columns and summed by the block's ArTile.
+    if (known && mx == blueprint::Mixer::Kda &&
+        (starts(r, "ssm_") || r == "attn_q.weight" || r == "attn_k.weight" || r == "attn_v.weight" ||
+         r == "attn_output.weight")) {
+        GdnPlan g;
+        std::string why;
+        if (!fill_gdn(c, &g, &why)) return gap("KDA " + r + ": " + why);
+        if (g.per != 1 || g.dk != g.dv) return gap("KDA " + r + ": not one square 128-channel state per head");
+        const uint64_t ch = uint64_t(g.nv) * g.dv;
+        const auto bands = [&](uint64_t unit) {
+            for (uint32_t t = 0; t < tp; ++t) s.pieces.push_back(v_bands(g, t, unit));
+        };
+        if (r == "ssm_a" || r == "ssm_dt.bias") {
+            const uint64_t unit = r == "ssm_a" ? 1 : g.dv;
+            if (rows != uint64_t(g.nv) * unit)
+                return gap(r + " has " + std::to_string(rows) + " elements, expected " +
+                           std::to_string(uint64_t(g.nv) * unit));
+            s.mode = Mode::Vector;
+            bands(unit);
+            s.why = r == "ssm_a" ? "one scalar per KDA head" : "dt_bias channels of this rank's KDA heads";
+            return s;
+        }
+        if (r == "attn_q.weight" || r == "attn_k.weight" || r == "attn_v.weight" || r == "ssm_f_a.weight" ||
+            r == "ssm_g_a.weight" || r == "ssm_conv1d_q.weight" || r == "ssm_conv1d_k.weight" ||
+            r == "ssm_conv1d_v.weight" || r == "ssm_beta.weight") {
+            const uint64_t unit = r == "ssm_beta.weight" ? 1 : g.dv;
+            if (rows != uint64_t(g.nv) * unit)
+                return gap(r + " has " + std::to_string(rows) + " rows, expected " + std::to_string(uint64_t(g.nv) * unit) +
+                           " (KDA heads x " + std::to_string(unit) + ")");
+            s.mode = Mode::Rows;
+            bands(unit);
+            s.why = "rows of this rank's KDA heads";
+            return s;
+        }
+        if (r == "attn_output.weight") {
+            if (cols != ch)
+                return gap(r + " has " + std::to_string(cols) + " input columns, expected " + std::to_string(ch));
+            bands(g.dv);
+            for (const auto& pc : s.pieces)
+                if (!block_aligned(pc, block_unit(c))) {
+                    s.pieces.clear();
+                    return gap("KDA attn_output head columns are not aligned to its " + std::to_string(block_unit(c)) +
+                               "-element disk block");
+                }
+            s.mode = Mode::Cols;
+            s.k_family = KFamily::Head;
+            s.why = "input columns of this rank's KDA heads: partial sums, summed by the block's ArTile";
+            return s;
+        }
+        return gap("no KDA TP split defined for " + r);
+    }
+
     // ---- 1-D vectors: the GDN per-head scalars and the MLA sinks follow their heads
     if (vec) {
         if (r == "ssm_dt.bias" || r == "ssm_a") {
@@ -320,10 +475,12 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
         if (r == "attn_sinks.weight") {
             std::vector<shard::Range> q;
             std::string why;
-            if (!mla_heads(c, &q, &why)) return gap("MLA sinks: " + why);
-            if (rows != D.n_q_heads)
+            uint32_t nh = 0;
+            if (!layer_q_heads(c, layer, &nh, &why) || !mla_heads_n(c, nh, &q, &why))
+                return gap("MLA sinks: " + why);
+            if (rows != nh)
                 return gap(r + " has " + std::to_string(rows) + " sinks, expected one per query head (" +
-                           std::to_string(D.n_q_heads) + ")");
+                           std::to_string(nh) + ")");
             s.mode = Mode::Vector;
             s.ranges = q;
             s.why = "one sink per query head";
@@ -412,17 +569,18 @@ Split split_for(const Context& c, const std::string& name, uint64_t rows, uint64
         (mla_layer && (r == "attn_output.weight" || r == "attn_gate.weight"))) {
         std::vector<shard::Range> h;
         std::string why;
-        if (!mla_heads(c, &h, &why)) return gap("MLA " + r + ": " + why);
+        uint32_t nh = 0;
+        if (!layer_q_heads(c, layer, &nh, &why) || !mla_heads_n(c, nh, &h, &why)) return gap("MLA " + r + ": " + why);
         const uint64_t k_mla = uint64_t(D.qk_nope) + D.qk_rope;  // qk_nope | qk_rope, one block per head
         uint64_t unit = D.v_head_dim;                            // attn_v_b / attn_gate rows, attn_output columns
         if (r == "attn_q_b.weight") unit = k_mla;
-        else if (r == "attn_k_b.weight") unit = D.qk_nope;
+        else if (r == "attn_k_b.weight") unit = (D.kv_lora && rows == uint64_t(nh) * D.kv_lora) ? D.kv_lora : D.qk_nope;
         if (!unit) return gap("MLA " + r + ": no qk_nope / v_head_dim geometry");
         const bool cols_split = r == "attn_output.weight";
         const uint64_t width = cols_split ? cols : rows;
-        if (width != uint64_t(D.n_q_heads) * unit)
+        if (width != uint64_t(nh) * unit)
             return gap(r + " has " + std::to_string(width) + (cols_split ? " input columns" : " rows") + ", expected " +
-                       std::to_string(D.n_q_heads) + " heads x " + std::to_string(unit));
+                       std::to_string(nh) + " heads x " + std::to_string(unit));
         s.mode = cols_split ? Mode::Cols : Mode::Rows;
         if (cols_split) s.k_family = KFamily::Head;
         s.ranges = scale(h, unit);

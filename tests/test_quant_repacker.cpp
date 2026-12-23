@@ -8,9 +8,12 @@
 //   * Roofline knapsack: positive-ROI sub-4-bit upgrades accepted, IQ4_NL -> Q8 rejected.
 // Set VEGAJET_DUMP_BLOCKS_DIR to write <type>.blocks / <type>.f32 for external reference checks.
 #include "core/quant_repacker.hpp"
+#include "core/quant_registry.hpp"
 #include "tests/test_common.hpp"
 
 #include <cmath>
+#include <filesystem>
+#include <exception>
 #include <string>
 
 using namespace vegajet;
@@ -105,6 +108,50 @@ const Golden kGolden[] = {
 } // namespace
 
 int main() {
+    {
+        const auto disk = synth(DiskQuantType::IQ3_XXS, 256, 91);
+        auto packed = repack_to_vj_iq(DiskQuantType::IQ3_XXS, disk.data(), 1, 256);
+        VJ_CHECK(unpack_vj_iq_to_disk(packed) == disk); // positive control
+        {
+            auto corrupt = packed;
+            corrupt.index_plane.push_back(0x5a);
+            bool rejected = false;
+            try { rejected = unpack_vj_iq_to_disk(corrupt).empty(); }
+            catch (const std::exception&) { rejected = true; }
+            VJ_CHECK(rejected && "inverse must reject trailing plane bytes");
+        }
+        {
+            auto corrupt = packed;
+            corrupt.cols = 257; // not a complete 256-element block
+            bool rejected = false;
+            try { rejected = unpack_vj_iq_to_disk(corrupt).empty(); }
+            catch (const std::exception&) { rejected = true; }
+            VJ_CHECK(rejected && "inverse must reject partial rows");
+        }
+        auto reject = [](const PackedVjIq& bad) {
+            VJ_CHECK(unpack_vj_iq_to_disk(bad).empty());
+            float sentinel = 123.f;
+            dequantize_vj_iq(bad, &sentinel);
+            VJ_CHECK(sentinel == 123.f);
+        };
+        for (int plane = 0; plane < 3; ++plane) {
+            auto bad = packed;
+            auto* p = plane == 0 ? &bad.scale_plane : plane == 1 ? &bad.sign_plane : &bad.index_plane;
+            VJ_CHECK(!p->empty());
+            p->pop_back(); reject(bad);
+            bad = packed;
+            p = plane == 0 ? &bad.scale_plane : plane == 1 ? &bad.sign_plane : &bad.index_plane;
+            p->push_back(0); reject(bad);
+        }
+        auto bad = packed; bad.orig_type = static_cast<DiskQuantType>(0xffffffffu); reject(bad);
+        bad = packed; bad.cols = 257; reject(bad);
+        bad = packed; bad.rows = 2; bad.cols = 128; reject(bad); // total is a block, each row is not
+        bad = packed; bad.rows = 0; reject(bad);
+        bad = packed; bad.cols = 0; reject(bad);
+        bad = packed; bad.orig_type = DiskQuantType::F32; bad.rows = 0xffffffffu; bad.cols = 0xffffffffu; reject(bad);
+        bad = packed; bad.scale_plane.clear(); bad.sign_plane.clear(); bad.index_plane.clear(); reject(bad);
+        std::puts("[PASS] malformed IQ inverse and dequantize rejected");
+    }
     constexpr uint32_t kRows = 8, kCols = 1024;
     const char* dump_dir = std::getenv("VEGAJET_DUMP_BLOCKS_DIR");
     const auto& reg = DecoderRegistry::instance();
@@ -208,7 +255,7 @@ int main() {
                GpuRooflineInfo{"gpu1", "", 60, 1.50, 1140.0, 761.0, 200.0, 0.55}};
     VJ_CHECK(std::fabs(hw.gpus[0].i_star() - 4.33) < 0.05 && std::fabs(hw.gpus[1].i_star() - 4.16) < 0.05);
     VJ_CHECK(std::fabs(hw.min_i_star(2.0) - 2.08) < 0.05);
-    const std::string js = "/tmp/vegajet_test_hw_profile_" + std::to_string(getpid()) + ".json";
+    const std::string js = (std::filesystem::temp_directory_path() / "vegajet_test_hw_profile_").string() + std::to_string(getpid()) + ".json";
     VJ_CHECK(HardwareRooflineProfile::save_json(js, hw));
     HardwareRooflineProfile hw2;
     VJ_CHECK(HardwareRooflineProfile::load_json(js, hw2) && hw2.gpus.size() == 2 && std::fabs(hw2.gpus[1].bw_hbm_gbs - 761) < 0.1);
@@ -265,5 +312,45 @@ int main() {
         VJ_CHECK(cos_sim > 0.996);
         std::printf("[PASS] VJ_Q4_A8 native format + 16/16 TCC spread on qs & dm across 7 K sizes (K=4096 cos=%.5f)\n", cos_sim);
     }
+    {
+        std::vector<uint8_t> disk(18, 0x5a);
+        PackedVjIq out;
+        out.rows = 7;
+        const auto reject = [&](size_t bytes, uint64_t rows, uint64_t cols) {
+            VJ_CHECK(!repack_to_vj_iq_checked(DiskQuantType::IQ4_NL, disk.data(), bytes, rows, cols, out));
+            VJ_CHECK(out.rows == 7 && out.total_bytes() == 0);
+        };
+        reject(17, 1, 32);
+        reject(19, 1, 32);
+        reject(18, 1, 33);
+        reject(18, uint64_t{1} << 32, 32);
+        reject(18, 1, uint64_t{1} << 32);
+        reject(18, 0, 32);
+        reject(18, 1, 0);
+        reject(SIZE_MAX, UINT32_MAX, UINT32_MAX - 31u);
+        VJ_CHECK(!repack_to_vj_iq_checked(DiskQuantType::F32, disk.data(), SIZE_MAX,
+                                          UINT32_MAX, UINT32_MAX, out));
+        VJ_CHECK(!repack_to_vj_iq_checked(DiskQuantType::IQ4_NL, nullptr, 18, 1, 32, out));
+        VJ_CHECK(repack_to_vj_iq_checked(DiskQuantType::IQ4_NL, disk.data(), disk.size(), 1, 32, out));
+        VJ_CHECK(unpack_vj_iq_to_disk(out) == disk);
+    }
+    // Registry overrides must not let forward packing discard block bytes.
+    auto& mutable_reg = DecoderRegistry::instance();
+    const FormatInfo original = *mutable_reg.find(DiskQuantType::IQ4_NL);
+    FormatInfo mismatch = original;
+    mismatch.block_bytes = 20;
+    mutable_reg.register_format(DiskQuantType::IQ4_NL, mismatch);
+    const std::vector<uint8_t> source(40, 0x5a);
+    const auto rejected = repack_to_vj_iq(DiskQuantType::IQ4_NL, source.data(), 1, 64);
+    VJ_CHECK(rejected.total_bytes() == 0);
+    PackedVjIq checked;
+    checked.rows = 7;
+    VJ_CHECK(!repack_to_vj_iq_checked(DiskQuantType::IQ4_NL, source.data(), source.size(), 1, 64, checked));
+    VJ_CHECK(checked.rows == 7);
+    NativeTensor native;
+    native.rows = 9;
+    VJ_CHECK(!UnpackerRegistry::instance().convert(DiskQuantType::IQ4_NL, source.data(), source.size(), 1, 64, native));
+    VJ_CHECK(native.rows == 9);
+    mutable_reg.register_format(DiskQuantType::IQ4_NL, original);
     return 0;
 }

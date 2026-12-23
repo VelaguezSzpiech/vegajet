@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Included within vegajet::ds41k7::dev by vj_ds41_k7_moe.hip.
+
+template <bool Shared>
+struct UltraWeight {
+    using Code = std::conditional_t<Shared, uint4, u32x3>;
+    Code code;
+    uint32_t meta;
+};
+
+template <bool Shared, uint32_t Step>
+VJ_K7_DEV UltraWeight<Shared> ultra_load(__amdgpu_buffer_rsrc_t rs, const UltraCursor<Shared, Step>& p) {
+    if constexpr (Shared) return {ld_b128<3u>(rs, p.code), ld_b16<3u>(rs, p.meta)};
+    else                  return {ld_b96<3u>(rs, p.code), ld_b32<3u>(rs, p.meta)};
+}
+
+template <bool Shared>
+VJ_K7_DEV float ultra_accumulate(const UltraWeight<Shared>& w, const uint4* x, float acc) {
+    int32_t dot;
+    if constexpr (Shared) dot = dot_q4_bias_lo(w.code, x[0]);
+    else                  dot = dot_q3_lo(w.code.x, w.code.z, x[0]);
+    asm volatile("" : "+v"(dot) :: "memory");  // Do not keep both halves of the activation live together.
+    if constexpr (Shared) dot = dot_q4_bias_hi(w.code, x[1], dot);
+    else                  dot = dot_q3_hi(w.code.y, w.code.z, x[1], dot);
+    asm volatile("" : "+v"(dot) :: "memory");
+    const uint2 xm = *reinterpret_cast<const uint2*>(x + 2);
+    const float xs = __uint_as_float(xm.x);
+    const int32_t isum = static_cast<int32_t>(xm.y);
+    if constexpr (Shared) return fmaf(h2f(w.meta) * xs, static_cast<float>(dot - 8 * isum), acc);
+    else                  return fmaf(h2f(w.meta) * xs, static_cast<float>(dot) - h2f(w.meta >> 16) * static_cast<float>(isum), acc);
+}
+
+// Issue the pair of weight+meta loads together; consume the blocks in baseline FMA order.
+// A full pair of stripes uses one uniform loop branch (no per-lane execution mask).
+template <bool Shared, uint32_t Step>
+VJ_K7_DEV float ultra_stream(__amdgpu_buffer_rsrc_t rs, uint32_t row, uint32_t blocks, uint32_t lane,
+                            uint32_t lds_base, const uint32_t* pack) {
+    float acc = 0.0f;
+    const auto* lds = reinterpret_cast<const uint4*>(pack);
+    using Cursor = UltraCursor<Shared, Step>;
+    ultra_visit<Shared, Step>(row, blocks, lane, lds_base,
+        [&](const Cursor& first, const Cursor& second) {
+            const auto w0 = ultra_load(rs, first);
+            const auto w1 = ultra_load(rs, second);
+            asm volatile("" ::: "memory");
+            acc = ultra_accumulate(w0, lds + (first.lds >> 4), acc);
+            asm volatile("" : "+v"(acc) :: "memory");  // Keep the dots' temporaries in disjoint live ranges.
+            acc = ultra_accumulate(w1, lds + (second.lds >> 4), acc);
+        },
+        [&](const Cursor& tail) {
+            acc = ultra_accumulate(ultra_load(rs, tail), lds + (tail.lds >> 4), acc);
+        });
+    return acc;
+}
+
+template <bool Shared>
+VJ_K7_DEV void ultra_gu_rows(const vjds41spec::K7GuFusedArgs& a, uint32_t row, uint32_t blocks,
+                            uint32_t lane, uint32_t ridx, uint32_t eid, const uint32_t* pack, float* act) {
+    const uint64_t base = Shared ? 0u : static_cast<uint64_t>(eid) * a.expert_stride;
+    const auto gu = make_srd(Shared ? a.sh_gate_img : a.gate_img + base);
+    const auto up = make_srd(Shared ? a.sh_up_img : a.up_img + base);
+    const uint32_t stride = Shared ? a.w4_stride : a.q3_stride;
+    uint32_t row_bytes = row * stride;
+#pragma unroll 1
+    for (uint32_t e = 0; e < 2; ++e, row_bytes += stride) {
+        float gate = 0.0f;
+#pragma unroll 1
+        for (uint32_t phase = 0; phase < 2; ++phase) {
+            const float dot = sum32(ultra_stream<Shared, 32u>(phase == 0 ? gu : up, row_bytes, blocks, lane, 0u, pack));
+            if (phase == 0) gate = dot;
+            // Gate/up and SwiGLU stay in registers; only the 32 results cross waves via LDS for Q8_1.
+            else if (lane == 0u) act[ridx + e] = k7_swiglu(gate, dot, a.swiglu_limit);
+        }
+    }
+}

@@ -1,6 +1,6 @@
 {
   "sprint": "FINAL_AUTONOMOUS_EXECUTION_STRAIGHT_LINE",
-  "repo": "/srv/dev/projects/vegajet-universal",
+  "repo": ".",
   "branch": "feat/universal-engine",
   "base_commit": "99cf071",
   "hard_gates": {

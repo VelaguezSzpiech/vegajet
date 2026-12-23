@@ -100,6 +100,8 @@ public:
 
 private:
     friend std::unique_ptr<Executor> open_executor(const ExecutorOptions&, std::string*);
+    friend std::unique_ptr<Executor> make_pack_executor(const std::string&, blueprint::Description, const ops::ModelDesc&,
+                                                        std::vector<TensorSpec>, const FormatDecision&, uint64_t);
 
     bool ok_ = false;
     Refusal refusal_;
@@ -117,5 +119,11 @@ private:
 // ok() is false when it lowers cleanly but the support gate refuses it, so the caller can print the
 // refusal verbatim instead of a parse error.
 std::unique_ptr<Executor> open_executor(const ExecutorOptions& opt, std::string* err);
+
+// Builds an Executor from a converted pack's already-derived description/format metadata (no GGUF header exists
+// for a pack directory). The artifact path is the pack directory; WeightStreamer::open enters pack mode on it.
+std::unique_ptr<Executor> make_pack_executor(const std::string& artifact, blueprint::Description desc,
+                                             const ops::ModelDesc& model, std::vector<TensorSpec> tensors,
+                                             const FormatDecision& formats, uint64_t budget);
 
 } // namespace vegajet::universal

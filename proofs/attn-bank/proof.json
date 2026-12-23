@@ -1,0 +1,29 @@
+{
+  "claim": "Wave-resident bank of 32 head coefficients, isolate distributed L20 1M score on sealed token",
+  "baseline_us": 28209.021995882726,
+  "forecast_us": 28149.021995882646,
+  "inputs": [
+    {
+      "name": "base_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    },
+    {
+      "name": "score_us",
+      "value": 745.248,
+      "label": "MEASURED",
+      "source": "main/work/t47/idx48.log last five L20 score stamps"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Last five distributed L20 score stamps average above 685.248 us, no index gain or different score bits/masks/picks"
+}

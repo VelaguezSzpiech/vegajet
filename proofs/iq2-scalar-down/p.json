@@ -1,0 +1,16 @@
+{
+  "id": "iq2-scalar-down",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 547.9000000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28h and main/work/t43/a46/mri.tsv grouped by down_exps rank 0; b6e2a3a ISA; see PROOF.md"
+    }
+  },
+  "refuted_if": "Refuted below 52 us/step vs hs48 on IQ2 sites alone, altered results vs hs48, spills or lost occupancy."
+}

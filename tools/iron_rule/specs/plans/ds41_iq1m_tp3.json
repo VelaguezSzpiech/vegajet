@@ -1,0 +1,34 @@
+{
+  "hw_id": "3x_mi50_gfx906",
+  "ranks": [
+    {
+      "cap": 32427003084,
+      "outside_bytes": 0,
+      "rank": 0,
+      "reserve": 900000000,
+      "rx_capacity": 0,
+      "used": 32003045632
+    },
+    {
+      "cap": 32427003084,
+      "outside_bytes": 0,
+      "rank": 1,
+      "reserve": 900000000,
+      "rx_capacity": 0,
+      "used": 31520454912
+    },
+    {
+      "cap": 32427003084,
+      "outside_bytes": 0,
+      "rank": 2,
+      "reserve": 900000000,
+      "rx_capacity": 0,
+      "used": 32003045632
+    }
+  ],
+  "schema_version": 1,
+  "scope": "MEASURED load; draft head not included",
+  "source": "main/work/start/start.log, real load 2026-12-23, 275 of 384 experts per layer on the cards, 1M context",
+  "spec_id": "ds41_iq1m_tp3",
+  "spec_type": "resident_plan"
+}

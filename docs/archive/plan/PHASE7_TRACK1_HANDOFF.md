@@ -1,14 +1,14 @@
 # Phase 7 Track 1 Handoff — `DP=3` Continuous Batching (`734.4 agg tok/s` on `3× MI50`)
 
 **Date:** 2026-12-08  
-**Branch:** `feat/universal-engine` (`/srv/dev/projects/vegajet-universal`)  
+**Branch:** `feat/universal-engine`<br>
 **Status:** **Track 1 implementation, ISA/CPU/EQ gates, `TP=1` & `DP=3` parity + throughput benchmarks, and live HTTP `slots=12` mixed-length + 12-client verification are COMPLETE.** Paused during the optional warm `n=256` `slots=18` HTTP benchmark per user request.
 
 ---
 
 ## 1. Live `3× MI50` Measured Results (`Qwen4-35B-A3B-UD-Q4_K_XL`)
 
-Environment: `VJ_ALLOW_GPU=1 VEGAJET_DENSE_W4=1 VEGAJET_FR_SPEC_ROWS=32768`, binary `/srv/dev-bulk/vj-universal/gpu-gate/vegajet`, hsacos `/srv/dev-bulk/vj-universal/gpu-gate/hsaco`.
+Environment: `VJ_ALLOW_GPU=1 VEGAJET_DENSE_W4=1 VEGAJET_FR_SPEC_ROWS=32768`, binary `$GPU_BUILD/vegajet`, hsacos `$GPU_BUILD/hsaco`.
 
 | Workload | Streams | Prefill | Max Decode | Aggregate Write | Parity vs `B=1` | Target Status |
 | :--- | ---: | ---: | ---: | ---: | :---: | :--- |
@@ -48,12 +48,12 @@ Environment: `VJ_ALLOW_GPU=1 VEGAJET_DENSE_W4=1 VEGAJET_FR_SPEC_ROWS=32768`, bin
 
 ## 3. Verification Gates Passed
 
-- **All 60 GPU `.hsaco` code objects (`ninja -C /srv/dev-bulk/vj-universal/gpu-gate vegajet`):** PASS
+- **All 60 GPU `.hsaco` code objects (`ninja -C "$GPU_BUILD" vegajet`):** PASS
   - `vj_vm_verify_straight_w4.hsaco`: `max vgpr=63`, `0` SGPR spills, `0 B` private spill, `24,552 B < 24,576 B`, `lds_dword=0`
   - `vj_vm_verify_straight.hsaco`: `max vgpr=63`, `0` SGPR spills, `0 B` private spill, `23,912 B < 24,576 B`, `lds_dword=0`
   - `vj_vm_verify_w4.hsaco`: `max vgpr=64`, `0` SGPR spills, `0 B` private spill, `23,976 B < 24,576 B`, `lds_dword=0`
   - `vj_vm_verify.hsaco`: `max vgpr=64`, `0` SGPR spills, `0 B` private spill, `23,588 B < 24,576 B`, `lds_dword=0`
-- **EQ1/EQ3 & Privacy Gate (`VEGAJET_HSACO_DIR=/srv/dev-bulk/vj-universal/gpu-gate/hsaco tools/check_eq1_eq3_gates.sh`):** PASS (`25/25` kernels, `PRIVACY AUDIT: PASS`).
+- **EQ1/EQ3 & Privacy Gate (`VEGAJET_HSACO_DIR="$GPU_BUILD/hsaco" tools/check_eq1_eq3_gates.sh`):** PASS (`25/25` kernels, `PRIVACY AUDIT: PASS`).
 - **CPU Test Suite (`ctest --test-dir build-cpu`):** `332/336` PASS (`0` regressions; only the 4 pre-existing failures from `ad1fda6`).
 
 ---

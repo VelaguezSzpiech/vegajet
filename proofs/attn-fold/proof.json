@@ -1,0 +1,29 @@
+{
+  "claim": "Branch-free plane recurrence; conditional raw token sensitivity, sealed RAM scenario",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 30963.77399588272,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "COMMON UPDATE 27b/28 hs34"
+    },
+    {
+      "name": "target_block_us",
+      "value": 83.0,
+      "label": "MEASURED",
+      "source": "COMMON UPDATE 27b/28 hs34"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "long MRI gain below 6 us/layer averaged over all layers, no matched token gain, or failed parity (same inputs and next-token loss)"
+}

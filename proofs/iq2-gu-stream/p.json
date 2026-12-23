@@ -1,0 +1,16 @@
+{
+  "id": "iq2-gu-stream",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 548.225
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28h t43/a46 rank 0 hot_gu IQ2_XXS; hs49 GU 0x1fb8; 1895266 Down 0x20a4; see PROOF.md"
+    }
+  },
+  "refuted_if": "Reject below 39 us/step vs hs49 for the two XXS GU sites, changed bit order, spills or reduced occupancy."
+}

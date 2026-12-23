@@ -1,0 +1,16 @@
+{
+  "id": "attn-mirror",
+  "before": {
+    "layer_overhead_us": 574.0500000000001
+  },
+  "after": {
+    "layer_overhead_us": 571.8000000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28f plus isolated UPDATE 28a L20 score; PROOF.md"
+    }
+  },
+  "refuted_if": "L20 at 1M loses any score bit or pick, saves less than 90 us vs hs42 or distributed index regresses"
+}

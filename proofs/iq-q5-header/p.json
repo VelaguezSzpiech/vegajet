@@ -1,0 +1,1 @@
+{"id":"iq-q5-header","before":{"layer_overhead_us":766.5},"after":{"layer_overhead_us":762.34},"evidence":{"layer_overhead_us":{"label":"DERIVED","source":"UPDATE 23 766.5 minus 4 * 55836672 / 8 / 6.7e6 from hs23 divergent header loads vs one vector header; see PROOF.md"}},"refuted_if":"less than 166 us per raw step saved, spills, lost occupancy, or equal-input mismatch"}

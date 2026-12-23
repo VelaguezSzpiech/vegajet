@@ -1,0 +1,14 @@
+vj_ds41_sol_chain=256
+vj_ds41_sol_mega=272
+vj_ds41_raw_wob_bar0=96
+vj_ds41_raw_wob_bar0_w4=96
+vj_ds41_raw_mega_recv=272
+vj_ds41_raw_ar_hc_recv=272
+vj_ds41_raw_router_272=272
+vj_ds41_sol_dual=160
+vj_ds41_sol_dual_v2=160
+vj_ds41_sol_dual_v3=160
+vj_ds41_sol_dual_bf16=160
+vj_ds41_sol_csa=128
+vj_ds41_sol_csa_v2=128
+vj_ds41_sol_csa_woa=176

@@ -1,0 +1,96 @@
+{
+  "schema_version": "2.0",
+  "kind": "fusion_chain",
+  "id": "fusion_gu_m12_act_repeat128",
+  "title": "Whole-layer fusion GU_M12 + W4_GU_ACT: 80 -> 40 launches, eliminate 9.83 MB HBM2 roundtrip",
+  "description": "Fuses vj_ds41_fitq_t3_gu_m and vj_ds41_fitq_w4_gu_act into one M12 kernel per layer; union VGPR/LDS/.text bounded by member sums and gfx906 caps.",
+  "workload": "repeat128",
+  "scope": "step",
+  "target_tok_s": 292.5,
+  "expected_step_ms_delta": -0.37232306605465015,
+  "expected_accepted": 11.6,
+  "expected_dispatch_delta": -40,
+  "claims": {
+    "min_speedup": 1.005,
+    "max_dispatch_delta": 0
+  },
+  "flags": [
+    {
+      "name": "VEGAJET_DS41_FUSED_GU_ACT",
+      "value": "1"
+    }
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_fitq_t3_gu_m12_act_fused",
+      "abi": {
+        "kernarg_bytes": 384,
+        "hidden_block_count_x_offset": 128
+      },
+      "dispatches": 40,
+      "grid": 1536,
+      "active_wgs": 1536,
+      "block_size": 512,
+      "vgpr": 40,
+      "sgpr": 48,
+      "lds_bytes": 4608,
+      "dynamic_lds_bytes": 0,
+      "text_bytes": 16000,
+      "vgpr_spill_count": 0,
+      "sgpr_spill_count": 0,
+      "private_segment_fixed_size": 0,
+      "uses_dynamic_stack": false,
+      "hbm_bytes": 6000000000,
+      "ops_dp4a": 45298483200,
+      "flops_fp16": 0,
+      "flops_fp32": 0,
+      "bar0_bytes": 0,
+      "bar0_syncs": 0,
+      "delta_ms": -0.37232306605465015,
+      "notes": "Fused Gate+Up+activation kernel; member envelopes preserved."
+    }
+  ],
+  "fusion_chain": {
+    "member_resources": [
+      {
+        "name": "vj_ds41_fitq_t3_gu_m",
+        "vgpr": 40,
+        "sgpr": 48,
+        "lds_bytes": 4608,
+        "dynamic_lds_bytes": 0,
+        "text_bytes": 10000,
+        "calls_per_step": 40
+      },
+      {
+        "name": "vj_ds41_fitq_w4_gu_act",
+        "vgpr": 36,
+        "sgpr": 40,
+        "lds_bytes": 2048,
+        "dynamic_lds_bytes": 0,
+        "text_bytes": 8000,
+        "calls_per_step": 40
+      }
+    ],
+    "intermediates": [
+      {
+        "name": "gu_act_bridge_m12",
+        "shape": [
+          12,
+          5120
+        ],
+        "dtype_bytes": 2,
+        "copies": 2,
+        "calls_per_step": 40
+      }
+    ],
+    "eliminated_launches": 40,
+    "eliminated_barriers": 40,
+    "eliminated_hbm_bytes": 9830400,
+    "roundtrip_us": 12.323066054650136,
+    "eliminated_aql_us": 360.0,
+    "source_buckets": [
+      "vj_ds41_fitq_t3_gu_m",
+      "vj_ds41_fitq_w4_gu_act"
+    ]
+  }
+}

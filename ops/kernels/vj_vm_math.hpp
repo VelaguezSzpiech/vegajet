@@ -131,6 +131,46 @@ VJ_HD float gdn_column(const float* conv, const float* alpha, const float* beta_
     (void)nv;
     return o * (1.0f / sqrtf(static_cast<float>(dv)));
 }
+// ---- Kimi delta attention (bailingmoe3 KDA layers; vj_vm_desc.hpp KdaDelta / KdaDesc) -------------------------------
+// Safe gate (llama.cpp bailingmoe3.cpp): g = lower_bound * sigmoid(a_h * (f + dt_bias)), a = ssm_a = exp(A_log). The
+// log-decay of key channel i of head h; the recurrence multiplies by exp(g).
+VJ_HD float kda_gate(float f, float dt_bias, float a, float lower_bound) {
+    return lower_bound * sigmoid(a * (f + dt_bias));
+}
+// One value column j of head h (ggml gated_delta_net with g [S_k, H]: every key row i of S decays by exp(g_i)).
+// q / k / v are the convolved streams, head h at offset h * dk (q, k) and h * dv (v); g [nh * dk] the gates above;
+// beta_raw the ssm_beta projection [nh]; state [nh][dv][dk] as gdn_column. q_inv / k_inv are the head's
+// l2_inv(sum x^2, eps); the 1/sqrt(dk) query scale of build_delta_net is applied to q (ggml scales q, not o).
+VJ_HD float kda_column(const float* q, const float* k, const float* v, const float* g, const float* beta_raw,
+                       float* state, uint32_t dk, uint32_t dv, uint32_t h, uint32_t j, float q_inv, float k_inv) {
+    const float* qh = q + static_cast<uint64_t>(h) * dk;
+    const float* kh = k + static_cast<uint64_t>(h) * dk;
+    const float* gh = g + static_cast<uint64_t>(h) * dk;
+    const float vj = v[static_cast<uint64_t>(h) * dv + j];
+    const float beta = sigmoid(beta_raw[h]);
+    const float qs = q_inv * (1.0f / sqrtf(static_cast<float>(dk)));
+    float* s = state + (static_cast<uint64_t>(h) * dv + j) * dk;
+    float pred = 0.0f;
+    for (uint32_t i = 0; i < dk; ++i) {
+        s[i] *= expf(gh[i]);
+        pred += s[i] * (kh[i] * k_inv);
+    }
+    const float delta = (vj - pred) * beta;
+    float o = 0.0f;
+    for (uint32_t i = 0; i < dk; ++i) {
+        s[i] += (kh[i] * k_inv) * delta;
+        o += s[i] * (qh[i] * qs);
+    }
+    return o;
+}
+// SiluClampPost (llama.cpp build_ffn / build_moe_ffn outside the swiglu_clamp archs): min(silu(a), L) * clamp(b, -L, L)
+// for L > 1e-6, plain silu(a) * b otherwise.
+VJ_HD float silu_clamp_post(float a, float b, float limit) {
+    if (!(limit > 1e-6f)) return silu(a) * b;
+    const float act = silu(a);
+    const float up = b < -limit ? -limit : (b > limit ? limit : b);
+    return (act > limit ? limit : act) * up;
+}
 // build_norm_gated: rms(x) * w * act(z), act = silu (ssm.gate_silu) or sigmoid (released checkpoint default).
 VJ_HD float gated_norm_elem(float x, float inv, float w, float z, bool silu_gate) {
     return x * inv * w * (silu_gate ? silu(z) : sigmoid(z));

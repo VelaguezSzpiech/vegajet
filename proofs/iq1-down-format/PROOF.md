@@ -1,0 +1,5 @@
+# Remove the trit decoder from IQ1_S Down
+
+MEASURED rank 0 main/work/t41/a42/mri.tsv grouped by allocation: IQ1_S Down 724.14 us per raw step. DERIVED hs42 loop 2824..2a9c contains 16 v_bfe_i32 and 16 v_cvt_f32_i32 on every pair. Use LLVM tracked SSCALED 8_8_8_8 reads of the 16 KiB ggml grid, two per row. Only -1,0,1. No shared state, no group write or reader left; immutable rodata requires no publication barrier. Verify ISA buffer bounds and offsets and unchanged order. No stacking: compare with iq-down-stream, no credit for slot changes or lookup reuse after GU.
+
+DERIVED opportunity 32*1280 waves*18 paired iterations/(60*1725)=7.12 us/layer of peak-clock issue at full width. Half exposure across 16 layers =56.99 us/step, overhead 642.7-56.99/40. No extra launches, copies or exchange. Same 4.608 MB resident rank expert traffic plus 12 KiB compulsory table increase. 2*2949120 formatted reads, 23.59 MB payload, 188.74 MB at one cache line per lookup. High latency risk for sparse slots, not represented by ram-prove. Reject on insufficient measured speed, format or FP32 mismatch, spills, or untracked loads.

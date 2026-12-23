@@ -1,0 +1,21 @@
+{
+  "schema_version": "2.0",
+  "id": "disproved_raw_down_h128",
+  "title": "Claim 110 tok/s by optimizing only the 1.812 ms raw_m1 down bucket",
+  "workload": "raw_m1",
+  "scope": "step",
+  "target_tok_s": 110,
+  "expected_step_ms_delta": -1.2,
+  "expected_accepted": 1,
+  "expected_dispatch_delta": 0,
+  "claims": {"min_speedup": 2, "max_dispatch_delta": 0},
+  "kernels": [{
+    "name": "vj_ds41_fitq_raw_down_h128",
+    "abi": {"kernarg_bytes": 328, "hidden_block_count_x_offset": 72},
+    "dispatches": 40, "grid": 256, "active_wgs": 256, "block_size": 256,
+    "vgpr": 37, "sgpr": 40, "lds_bytes": 4608, "dynamic_lds_bytes": 0, "text_bytes": 8736,
+    "vgpr_spill_count": 0, "sgpr_spill_count": 0, "private_segment_fixed_size": 0, "uses_dynamic_stack": false,
+    "hbm_bytes": 354713600, "ops_dp4a": 1887436800, "flops_fp16": 0, "flops_fp32": 0,
+    "bar0_bytes": 0, "bar0_syncs": 0, "delta_ms": -1.2
+  }]
+}

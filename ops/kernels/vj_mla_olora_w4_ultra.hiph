@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Included in namespace vjdelta after the common VJ_Q4_DOT8 helpers.
+struct W4UltraPair {
+    uint4 w0, w1;
+    uint32_t s0, s1;
+};
+
+VJ_W4_BODY W4UltraPair w4_ultra_load(vj_w4_src_t weights, vj_w4_src_t scales, uint32_t b0, uint32_t b1) {
+    return {vj_w4_load_b128(weights, b0 << 4), vj_w4_load_b128(weights, b1 << 4),
+            vj_w4_load_b16(scales, b0 << 1), vj_w4_load_b16(scales, b1 << 1)};
+}
+
+VJ_W4_BODY void w4_ultra_dot(const W4UltraPair& p, const uint32_t* q, float scale, int32_t sum8, bool valid,
+                            float& a0, float& a1) {
+    constexpr uint32_t pitch = 128u;
+    int32_t d0 = 0, d1 = 0;
+    const uint32_t w0[4] = {p.w0.x, p.w0.y, p.w0.z, p.w0.w};
+    const uint32_t w1[4] = {p.w1.x, p.w1.y, p.w1.z, p.w1.w};
+#pragma unroll
+    for (uint32_t j = 0; j < 4u; ++j) {
+        const uint32_t x0 = q[(2u * j) * pitch], x1 = q[(2u * j + 1u) * pitch];
+        d0 = w4_dot_word(w0[j], x0, x1, d0);
+        d1 = w4_dot_word(w1[j], x0, x1, d1);
+    }
+    a0 = fmaf(float(d0 - sum8), w4_f16_to_f32(valid ? uint16_t(p.s0) : 0u) * scale, a0);
+    a1 = fmaf(float(d1 - sum8), w4_f16_to_f32(valid ? uint16_t(p.s1) : 0u) * scale, a1);
+}
+
+extern "C" __global__ __launch_bounds__(256) void vj_mla_olora_w4_ultra(const uint16_t* __restrict__ o,
+        const uint8_t* __restrict__ wo_a, void* __restrict__ out, uint32_t m, uint32_t R, uint32_t dg,
+        uint32_t o_stride, uint32_t out_stride, uint32_t flags) {
+    constexpr uint32_t chunk = 4096u, pitch = chunk / 32u;
+    __shared__ __attribute__((aligned(16))) uint32_t q[8u * pitch];
+    __shared__ float xs[pitch];
+    __shared__ int32_t sum8[pitch];
+    const uint32_t tid = threadIdx.x, lane = tid & 63u;
+#ifdef VJ_CPU_EMU
+    const uint32_t wave = tid >> 6u;
+#else
+    const uint32_t wave = __builtin_amdgcn_readfirstlane(tid >> 6u);
+#endif
+    const uint32_t g = blockIdx.y, tok = blockIdx.z;
+    if (tok >= m) return;
+    const uint32_t first = blockIdx.x * 16u + wave;
+    const auto weights = vj_w4_make_src(wo_a);
+    const auto scales = vj_w4_make_src(wo_a + (size_t)gridDim.y * R * (dg >> 1));
+    float acc[4] = {};
+    for (uint32_t k = 0; k < dg; k += chunk) {
+        const uint32_t nb = ((dg - k < chunk) ? dg - k : chunk) >> 5;
+        w4_stage<pitch>(o, (size_t)tok * o_stride + (size_t)g * dg + k, nb, q, xs, sum8);
+        __syncthreads();
+        const bool ok0 = lane < nb, ok1 = lane + 64u < nb;
+        const uint32_t b0 = ok0 ? lane : 0u, b1 = ok1 ? lane + 64u : 0u;
+        // Pair adjacent rows of this wave (4 physical rows apart). Keep the original lane-to-K mapping
+        // and lower-half then upper-half FMA order even for masked K tails and clamped R tails.
+        const auto row_base = [&](uint32_t row) {
+            return (g * R + (row < R ? row : R - 1u)) * (dg >> 5) + (k >> 5);
+        };
+        const uint32_t b00 = row_base(first), b01 = row_base(first + 4u);
+        const uint32_t b10 = row_base(first + 8u), b11 = row_base(first + 12u);
+        const auto lo0 = w4_ultra_load(weights, scales, b00 + b0, b01 + b0);
+        const auto hi0 = w4_ultra_load(weights, scales, b00 + b1, b01 + b1);
+        w4_sched_fence();
+        w4_ultra_dot(lo0, q + b0, xs[b0], sum8[b0], ok0, acc[0], acc[1]);
+        w4_sched_fence();
+        // Keep the pipeline full between row pairs without holding more than two load sets live.
+        const auto lo1 = w4_ultra_load(weights, scales, b10 + b0, b11 + b0);
+        w4_sched_fence();
+        w4_ultra_dot(hi0, q + b1, xs[b1], sum8[b1], ok1, acc[0], acc[1]);
+        w4_sched_fence();
+        const auto hi1 = w4_ultra_load(weights, scales, b10 + b1, b11 + b1);
+        w4_sched_fence();
+        w4_ultra_dot(lo1, q + b0, xs[b0], sum8[b0], ok0, acc[2], acc[3]);
+        w4_ultra_dot(hi1, q + b1, xs[b1], sum8[b1], ok1, acc[2], acc[3]);
+        __syncthreads();
+    }
+#pragma unroll
+    for (uint32_t rr = 0u; rr < 4u; ++rr) {
+        float a = acc[rr];
+        a += __shfl_xor(a, 32, 64);
+        a += w4_xor_f<16>(a);
+        a += w4_xor_f<8>(a);
+        a += w4_xor_f<4>(a);
+        a += w4_xor_f<2>(a);
+        a += w4_xor_f<1>(a);
+        const uint32_t row = first + rr * 4u;
+        if (lane == 0u && row < R) {
+            const size_t oi = (size_t)tok * out_stride + (size_t)g * R + row;
+            if (flags & kFlagOutF32) reinterpret_cast<float*>(out)[oi] = a;
+            else reinterpret_cast<uint16_t*>(out)[oi] = f2bf(a);
+        }
+    }
+    w4_drain_all();
+}

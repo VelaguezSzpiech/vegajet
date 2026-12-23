@@ -262,16 +262,18 @@ bool gemv_q4(Memory& mem, const vm::VjVmOpDesc& op, bool act4, std::string* why)
     const uint32_t ns = (op.cols + 31u) >> 5, wrow = (op.cols + 7u) >> 3;  // wrow: 32-bit words per row
     // One activation slice is cols int8 bytes (A8) or 16 B per 32 columns (DOT8: 4 packed words), with ns FP32 scales.
     const uint64_t act_bytes = act4 ? uint64_t(ns) * 16u : op.cols;
+    // Flag::Sub4Activation: the producer wrote float2{scale, scale * sum} per block (stride 2); the dot kernel reads the scale.
+    const uint32_t xm = (act4 && (op.flags & vm::Sub4Activation)) ? 2u : 1u;
     ExpertSel e;
     if (!expert_sel(mem, op, &e, why)) return false;
     for (uint32_t j = 0; j < e.k; ++j) {
         Slab sl;
-        if (!slab_bases(mem, op, e, j, act_bytes, uint64_t(ns) * sizeof(float), &sl, why)) return false;
+        if (!slab_bases(mem, op, e, j, act_bytes, uint64_t(ns) * xm * sizeof(float), &sl, why)) return false;
         const uint32_t* w = mem.ptr<uint32_t>(sl.w, uint64_t(op.rows) * wrow);
         const uint16_t* wd = mem.ptr<uint16_t>(sl.s, uint64_t(op.rows) * ns);
         const uint32_t* xq = act4 ? mem.ptr<uint32_t>(sl.x, uint64_t(ns) * 4u) : nullptr;
         const int8_t* xa = act4 ? nullptr : mem.ptr<int8_t>(sl.x, op.cols);
-        const float* xd = mem.ptr<float>(sl.xs, ns);
+        const float* xd = mem.ptr<float>(sl.xs, uint64_t(ns) * xm);
         float* y = mem.ptr<float>(sl.y, op.rows);
         for (uint32_t r = 0; r < op.rows; ++r) {
             float acc = 0.0f;
@@ -285,7 +287,7 @@ bool gemv_q4(Memory& mem, const vm::VjVmOpDesc& op, bool act4, std::string* why)
                                            : int32_t(xa[base + c]);
                     dot += s4(int32_t(code)) * a;
                 }
-                acc = std::fma(static_cast<float>(dot), h16(wd[uint64_t(r) * ns + b]) * xd[b], acc);
+                acc = std::fma(static_cast<float>(dot), h16(wd[uint64_t(r) * ns + b]) * xd[uint64_t(b) * xm], acc);
             }
             y[r] = acc;
         }
@@ -490,11 +492,16 @@ bool quantize_f32(Memory& mem, const vm::VjVmOpDesc& op) {
 }
 
 // act(a) * b, with SwigluClamp: silu(min(a, eps)) * clamp(b, -eps, eps) (ggml_swiglu_clamp).
+// SiluClampPost (bailingmoe3, llama.cpp): min(act(a), eps) * clamp(b, -eps, eps) (vmmath::silu_clamp_post).
 float swiglu_term(float a, float b, const vm::VjVmOpDesc& op) {
     if (op.flags & vm::SwigluClamp) {
         const float l = op.eps;
         a = std::min(a, l);
         b = std::max(-l, std::min(b, l));
+    }
+    if (op.flags & vm::SiluClampPost) {
+        const float l = op.eps;
+        return std::min(activation(a, op.flags), l) * std::max(-l, std::min(b, l));
     }
     return activation(a, op.flags) * b;
 }
@@ -753,12 +760,15 @@ bool gated_norm(Memory& mem, const vm::VjVmOpDesc& op) {
     if (!op.rows || !C) return true;
     const uint64_t n = uint64_t(op.rows) * C;
     const float* x = mem.ptr<float>(op.ptr0, n);
-    const float* z = mem.ptr<float>(op.ptr2, n);
+    // GateRowBroadcast (bailingmoe3 MLA, GateOnly): one gate per row (= head), so z holds rows values.
+    const bool row_gate = (op.flags & vm::GateOnly) && (op.flags & vm::GateRowBroadcast);
+    const float* z = mem.ptr<float>(op.ptr2, row_gate ? uint64_t(op.rows) : n);
+    const auto zat = [&](uint64_t i) { return row_gate ? z[i / C] : z[i]; };
     const bool fq = (op.flags & vm::CanonicalQ8_1) != 0u && op.ptr4 != 0u;
     float* out = fq ? nullptr : mem.ptr<float>(op.ptr3, n);
     if (op.flags & vm::GateOnly) {
         if (!fq) {
-            for (uint64_t i = 0; i < n; ++i) out[i] = x[i] * vmm::sigmoid(z[i]);
+            for (uint64_t i = 0; i < n; ++i) out[i] = x[i] * vmm::sigmoid(zat(i));
             return true;
         }
         const uint32_t tot = static_cast<uint32_t>(n), nb = (tot + 31u) >> 5;
@@ -767,7 +777,7 @@ bool gated_norm(Memory& mem, const vm::VjVmOpDesc& op) {
         float vb[32];
         for (uint32_t b = 0; b < nb; ++b) {
             const uint32_t base = b * 32u, cnt = std::min(32u, tot - base);
-            for (uint32_t j = 0; j < cnt; ++j) vb[j] = x[base + j] * vmm::sigmoid(z[base + j]);
+            for (uint32_t j = 0; j < cnt; ++j) vb[j] = x[base + j] * vmm::sigmoid(zat(base + j));
             for (uint32_t j = cnt; j < 32u; ++j) vb[j] = 0.0f;
             store_block(false, base, cnt, vb, q, sc);
         }
@@ -804,7 +814,7 @@ bool gated_norm(Memory& mem, const vm::VjVmOpDesc& op) {
     return true;
 }
 
-bool reduce_argmax_cpu(Memory& mem, const vm::VjVmOpDesc& op) {
+bool reduce_argmax_cpu(Memory& mem, const vm::VjVmOpDesc& op, float* score = nullptr) {
     const auto& d = *mem.ptr<vm::ArgmaxDesc>(op.ptr0);
     const float* lg = mem.ptr<float>(d.logits, d.rows);
     float bv = -std::numeric_limits<float>::infinity();
@@ -816,6 +826,7 @@ bool reduce_argmax_cpu(Memory& mem, const vm::VjVmOpDesc& op) {
         }
     }
     *mem.ptr<int32_t>(d.out_next) = static_cast<int32_t>(bi);
+    if (score) std::memcpy(score, &bv, sizeof bv);
     return true;
 }
 
@@ -910,6 +921,15 @@ bool has_implementation(uint32_t opcode) {
 }
 
 }  // namespace
+
+bool run_token_argmax(Memory& mem, const vm::VjVmOpDesc& op, uint64_t expected_next, std::string* why) {
+    if (op.opcode != vm::ReduceArgmax) return fail(why, "expected ReduceArgmax");
+    const auto& d = *mem.ptr<vm::ArgmaxDesc>(op.ptr0);
+    // Only the single-token head owns the score word at +52. Verify/batch outputs have another layout.
+    if (!expected_next || d.out_next != expected_next || d.n != 1 || !d.rows || !mem.contains(expected_next, 56))
+        return fail(why, "ReduceArgmax requires a complete bound token output");
+    return reduce_argmax_cpu(mem, op, mem.ptr<float>(expected_next + 52));
+}
 
 bool run_op(Memory& mem, const vm::VjVmOpDesc& op, std::string* why) {
     switch (op.opcode) {

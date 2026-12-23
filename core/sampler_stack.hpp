@@ -19,6 +19,8 @@
 //
 #pragma once
 
+#include "core/presence_window.hpp"
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -39,7 +41,7 @@ struct StackParams {
     float repeat_penalty = 1.0f;   // 1: off
     float presence_penalty = 0.0f;
     float frequency_penalty = 0.0f;
-    int32_t penalty_last_n = 64;   // 0: penalties off, -1: whole history
+    int32_t penalty_last_n = 64;   // repeat/frequency only; 0: off, -1: whole history
     float dry_multiplier = 0.0f;   // 0: off
     float dry_base = 1.75f;
     int32_t dry_allowed_length = 2;
@@ -54,6 +56,7 @@ struct StackParams {
     uint32_t candidate_cap = 256;  // candidates kept when top_k is off (exact fallback beyond it)
     int32_t threads = 4;           // full-vocabulary normalizer threads (OpenMP builds, vocab >= 64K); 1 = serial.
                                    // Fixed chunking: results are bit-identical for any value.
+    uint32_t presence_window = kPresenceWindow;  // independent of penalty_last_n
 };
 
 struct TokenLogprob {
@@ -73,6 +76,10 @@ class SamplerStack {
 public:
     explicit SamplerStack(StackParams p = {});
     SampleResult sample(const float* logits, size_t n_vocab);
+    // Dense post-truncation, post-temperature weights without drawing or committing.
+    // Positive temperature only; stateful Mirostat is unsupported.
+    std::vector<double> probabilities(const float* logits, size_t n_vocab);
+    SamplerStack fork_history() const;
     // Records a committed token (penalty and DRY history, draw counter). Prompt tokens may be fed too.
     void accept(int32_t id);
     void reset();
@@ -87,11 +94,13 @@ public:
     };
 
 private:
-    bool run_chain(std::vector<Cand>& c, double tail, double m, int32_t& chosen, bool& need_full);
+    SampleResult evaluate(const float* logits, size_t n_vocab, std::vector<double>* weights);
+    bool run_chain(std::vector<Cand>& c, double tail, double m, int32_t& chosen, bool& need_full, bool before_draw);
     void collect(const float* logits, size_t n_vocab, size_t k, std::vector<Cand>& out, float& raw_max);
     // Debug only: one JSON line per sampled position (top-k logprobs) when VEGAJET_LOGITS_DUMP is set.
     void debug_dump(const SampleResult& res);
     StackParams p_;
+    std::optional<PresenceWindow> presence_;
     std::vector<int32_t> hist_;
     std::vector<std::pair<int32_t, float>> overrides_;  // (id, adjusted logit)
     std::vector<uint32_t> stamp_;  // stamp_[id] == epoch_: id has an override, at overrides_[slot_[id]]

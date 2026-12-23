@@ -228,10 +228,10 @@ std::vector<std::string> materialise(const std::string& tag, const std::vector<S
     std::vector<std::string> paths;
     for (size_t s = 0; s < shards.size(); ++s) {
         char name[256];
-        std::snprintf(name, sizeof name, "/tmp/vegajet_e2e_%d_%s-%05zu-of-%05zu.bin", int(getpid()), tag.c_str(), s + 1,
+        std::snprintf(name, sizeof name, "vegajet_e2e_%d_%s-%05zu-of-%05zu.bin", int(getpid()), tag.c_str(), s + 1,
                       shards.size());
-        write_sparse(name, shards[s]);
-        paths.push_back(name);
+        paths.push_back((std::filesystem::temp_directory_path() / name).string());
+        write_sparse(paths.back(), shards[s]);
     }
     return paths;
 }
@@ -257,7 +257,7 @@ const char* kProfileJson = R"json({
 })json";
 
 bool load_profile(vegajet::hw::Profile* prof) {
-    const std::string path = "/tmp/vegajet_e2e_" + std::to_string(getpid()) + ".profile.json";
+    const std::string path = (std::filesystem::temp_directory_path() / "vegajet_e2e_").string() + std::to_string(getpid()) + ".profile.json";
     {
         std::ofstream f(path, std::ios::binary | std::ios::trunc);
         f << kProfileJson;
@@ -584,7 +584,7 @@ void draft_and_table(const vegajet::hw::Profile& prof) {
         uint32_t split_no = 0;
         const auto shards = load_manifest("dsv41_engram_shard", &split_no);
         check(split_no == 5, "the Engram file is split.no 5 (shard 6 of 6)");
-        const std::string path = "/tmp/vegajet_e2e_" + std::to_string(getpid()) + "_engram_shard.bin";
+        const std::string path = (std::filesystem::temp_directory_path() / "vegajet_e2e_").string() + std::to_string(getpid()) + "_engram_shard.bin";
         write_sparse(path, shards[0]);
         vegajet::GgufFile f;
         check(f.open(path), "the 103 GiB shard opens sparsely", f.error());
@@ -775,7 +775,7 @@ void refusals() {
         a.v.push_back("qwen3");
         sh.kv.emplace_back("general.architecture", a);
         sh.tensors.push_back({"token_embd.weight", 44, {D, V}});
-        const std::string p = "/tmp/vegajet_e2e_" + std::to_string(getpid()) + "_type44.bin";
+        const std::string p = (std::filesystem::temp_directory_path() / "vegajet_e2e_").string() + std::to_string(getpid()) + "_type44.bin";
         write_sparse(p, sh);
         auto ex = open(p, 30 * kGiB, 1, &err);
         check(!ex && contains(err, "token_embd.weight") && contains(err, "unknown ggml type 44"),
@@ -837,6 +837,50 @@ void engine_attachment() {
     auto failed = vegajet::universal::open_executor(o, &err);
     check(!failed && contains(err, "engine attachment failed: no /dev/kfd in this test"), "a failed attachment fails the open", err);
     std::remove(p.c_str());
+}
+
+// Independently decode the fixture's Q8_0 blocks and multiply by the file's gamma;
+// only the ordinary F32-to-device packing is shared with the existing byte oracle.
+bool hy4_folded_image(vegajet::vmengine::WeightStreamer& ref, const std::string& name,
+                      uint64_t row0, uint64_t rows, uint64_t cols, uint64_t col0,
+                      std::vector<uint8_t>& out) {
+    const auto* info = ref.find(name);
+    const auto* norm = ref.find("blk.0.attn_norm.weight");
+    std::string wp, np;
+    uint64_t wo = 0, no = 0;
+    if (!info || !norm || info->type != 8 || norm->type != 0 || cols % 32 || col0 % 32 ||
+        col0 + cols > info->ne[0] || col0 + cols > norm->ne[0] ||
+        !ref.locate(name, &wp, &wo) || !ref.locate("blk.0.attn_norm.weight", &np, &no)) return false;
+    std::vector<float> gamma(norm->ne[0]), values(rows * cols);
+    std::ifstream nf(np, std::ios::binary), wf(wp, std::ios::binary);
+    nf.seekg(no);
+    nf.read(reinterpret_cast<char*>(gamma.data()), gamma.size() * sizeof(float));
+    const uint64_t row_bytes = info->ne[0] / 32 * 34;
+    std::vector<uint8_t> disk(cols / 32 * 34);
+    for (uint64_t r = 0; r < rows; ++r) {
+        wf.seekg(wo + (row0 + r) * row_bytes + col0 / 32 * 34);
+        wf.read(reinterpret_cast<char*>(disk.data()), disk.size());
+        if (!wf) return false;
+        for (uint64_t b = 0; b < cols / 32; ++b) {
+            uint16_t half;
+            std::memcpy(&half, &disk[b * 34], 2);
+            // The generated fixture explicitly uses 1/16 for every block.
+            if (half != 0x2c00) return false;
+            for (uint64_t j = 0; j < 32; ++j) {
+                int8_t q;
+                std::memcpy(&q, &disk[b * 34 + 2 + j], 1);
+                values[r * cols + b * 32 + j] = (float(q) * 0.0625f) * gamma[col0 + b * 32 + j];
+            }
+        }
+    }
+    if (!nf) return false;
+    const auto packed = vegajet::quant::repack_to_vj_q8(vegajet::quant::DiskQuantType::F32,
+        reinterpret_cast<const uint8_t*>(values.data()), uint32_t(rows), uint32_t(cols));
+    out.assign(reinterpret_cast<const uint8_t*>(packed.qs.data()),
+               reinterpret_cast<const uint8_t*>(packed.qs.data()) + packed.qs.size() * sizeof(packed.qs[0]));
+    const auto* ds = reinterpret_cast<const uint8_t*>(packed.ds.data());
+    out.insert(out.end(), ds, ds + packed.ds.size() * sizeof(packed.ds[0]));
+    return true;
 }
 
 // The universal VM engine end to end on the mock backend: real hot-tier arenas, descriptor programs, AllReduce
@@ -909,7 +953,7 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
         for (uint32_t t = 0; t < tp; ++t) {
             const auto& st = rep.st[t];
             bool inside = true, bound = true, exact = true;
-            uint32_t gemvs = 0, checked = 0, f32_checked = 0;
+            uint32_t gemvs = 0, checked = 0, f32_checked = 0, folded_checked = 0, corruption_checked = 0;
             for (const auto& wr : st.weights)  // host tables (va 0) and empty TP row slices upload nothing
                 inside = inside && (wr.va == 0 || wr.image_bytes <= wr.bytes);
             uint64_t uploaded_tensors = 0;
@@ -974,12 +1018,37 @@ void vm_engine_case(const char* tag, const std::string& path, uint32_t tp, uint3
                     vegajet::vmengine::TensorImage img;
                     std::string ie;
                     ref.image(hit->name, expert ? ex->formats().expert : ex->formats().dense, true, r0, r1, &img, &ie, c0, c1);
+                    const bool folded = std::string(tag) == "hy4" && !std::getenv("VEGAJET_NO_RMSNORM_ABSORB") &&
+                        (hit->name == "blk.0.attn_q_a.weight" || hit->name == "blk.0.attn_gate.weight");
+                    if (folded) {
+                        ++folded_checked;
+                        std::vector<uint8_t> expected_folded;
+                        const bool built = hy4_folded_image(ref, hit->name, r0, hit->rows, hit->cols, c0, expected_folded);
+                        check(built && expected_folded.size() == img.bytes.size() && expected_folded != img.bytes,
+                              "gamma-folded fixture differs from unabsorbed image", hit->name);
+                        if (built) img.bytes = std::move(expected_folded);
+                        else exact = false;
+                    }
                     const size_t n = std::min<size_t>(img.bytes.size(), vegajet::vmengine::kStagingChunk);
                     std::vector<uint8_t> dev(n);
-                    exact = exact && img.bytes.size() == hit->image_bytes && be->read(rep.ranks[t], hit->va, dev.data(), n) &&
+                    const bool read_ok = be->read(rep.ranks[t], hit->va, dev.data(), n);
+                    if (folded && read_ok && n && img.bytes.size() == hit->image_bytes &&
+                        std::memcmp(dev.data(), img.bytes.data(), n) == 0) {
+                        ++corruption_checked;
+                        dev[n / 2] ^= 1;
+                        check(std::memcmp(dev.data(), img.bytes.data(), n) != 0,
+                              "byte oracle rejects corrupted folded image", hit->name);
+                        dev[n / 2] ^= 1;
+                    }
+                    exact = exact && img.bytes.size() == hit->image_bytes && read_ok &&
                             std::memcmp(dev.data(), img.bytes.data(), n) == 0;
                     ++checked;
                 }
+            }
+            if (std::string(tag) == "hy4" && !std::getenv("VEGAJET_NO_RMSNORM_ABSORB")) {
+                check(folded_checked == 2 && corruption_checked == 2,
+                      "both folded Hy4 images and corruption controls were exercised", tag);
+                std::printf("  hy4 folded rank %u: %u images, %u corruption controls\n", t, folded_checked, corruption_checked);
             }
             check(st.uploaded_bytes > 0 && st.upload_chunks >= uploaded_tensors && uploaded_tensors > 0 && inside,
                   "every tensor's device image is uploaded inside its allocation", tag);
@@ -1209,14 +1278,9 @@ uint64_t name_hash(const std::string& n) {
 }
 
 std::string small_model(const std::string& tag, const char* arch, const MetaFn& meta, uint32_t order,
-                        bool audit_types = false) {
-    const auto write = [audit_types](const std::vector<uint8_t>& bytes, const std::string& name) {
-        if (!audit_types) return vjtest::write_temp(bytes, name);
-        const auto path = name + "_" + std::to_string(getpid()) + ".bin";
-        std::ofstream out(path, std::ios::binary);
-        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        VJ_CHECK(out.good());
-        return path;
+                        bool audit_types = false, const std::string& skip_tensor = std::string()) {
+    const auto write = [](const std::vector<uint8_t>& bytes, const std::string& name) {
+        return vjtest::write_temp(bytes, name);
     };
     vjtest::GgufWriter probe;
     meta(probe);
@@ -1239,6 +1303,7 @@ std::string small_model(const std::string& tag, const char* arch, const MetaFn& 
     meta(w);
     const uint32_t hc = d.dims.hc_streams, dm = d.dims.d_model;
     for (const auto& t : specs) {
+        if (!skip_tensor.empty() && t.name == skip_tensor) continue;  // fixture mutation: the file lacks this tensor
         std::vector<uint64_t> ne = t.shapes.front();
         if (t.name.find("engram_kv.weight") != std::string::npos) ne[1] = uint64_t(hc + 1) * dm;
         if (t.name.find("engram_kv_b.weight") != std::string::npos) ne[1] = hc + 1;
@@ -1334,13 +1399,14 @@ void hy4_meta(vjtest::GgufWriter& w) {
     w.kv_arr_i32(a + "engram.token_map", map);
 }
 
-void qwen4exp_meta(vjtest::GgufWriter& w) {
+void qwen4exp_meta_width(vjtest::GgufWriter& w, uint32_t width, uint32_t blocks = 4, uint32_t nextn = 0) {  // routed and shared down projections
     const std::string a = "qwen4exp.";
     w.kv_str("general.architecture", "qwen4exp");
     w.kv_str("tokenizer.ggml.model", "gpt2");
     w.kv_str("tokenizer.ggml.pre", "qwen2");
     w.kv_u32(a + "embedding_length", 64);
-    w.kv_u32(a + "block_count", 4);
+    w.kv_u32(a + "block_count", blocks);
+    if (nextn) w.kv_u32(a + "nextn_predict_layers", nextn);
     w.kv_u32(a + "attention.head_count", 4);
     w.kv_u32(a + "attention.head_count_kv", 1);
     w.kv_u32(a + "attention.key_length", 32);
@@ -1351,8 +1417,8 @@ void qwen4exp_meta(vjtest::GgufWriter& w) {
     w.kv_u32(a + "ssm.conv_kernel", 4);
     w.kv_u32(a + "expert_count", 8);
     w.kv_u32(a + "expert_used_count", 2);
-    w.kv_u32(a + "expert_feed_forward_length", 32);
-    w.kv_u32(a + "expert_shared_feed_forward_length", 32);
+    w.kv_u32(a + "expert_feed_forward_length", width);
+    w.kv_u32(a + "expert_shared_feed_forward_length", width);
     w.kv_u32(a + "hyper_connection.count", 4);
     w.kv_u32(a + "hyper_connection.low_rank", 32);
     w.kv_u32(a + "attention.indexer.head_count", 2);
@@ -1370,7 +1436,194 @@ void qwen4exp_meta(vjtest::GgufWriter& w) {
     w.kv_u32(a + "ple.eos_token_id", 5);
 }
 
+void qwen4exp_meta(vjtest::GgufWriter& w) {
+    // TP=3 needs at least three whole 32-column K units.
+    qwen4exp_meta_width(w, 96);
+}
+
 std::string small_hy4(const std::string& tag, uint32_t order = 0) { return small_model(tag, "hy_v4_flash", hy4_meta, order); }
+
+// Inspect descriptors uploaded by the real setup_replica path, not a reconstruction
+// of its split_activation decision. Canonical gate/up share; down is per slot.
+void binding_case(bool iq, uint32_t tp, uint32_t width) {
+    namespace ve = vegajet::vmengine;
+    namespace vm = vegajet::vm;
+    auto meta = [width](vjtest::GgufWriter& w) { qwen4exp_meta_width(w, width); };
+    const auto path = small_model("binding_fixture", "qwen4exp", meta, 0, iq);
+    auto be = std::make_shared<ve::MockBackend>(tp, 32 * kGiB, toy_next);
+    ve::Options vo; vo.tp = tp;
+    vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{1}; };
+    vo.detokenize = [](int32_t) { return std::string(); };
+    vegajet::universal::ExecutorOptions opt;
+    opt.artifact = path; opt.tp = tp; opt.vram_budget_bytes = 30 * kGiB;
+    opt.engine_factory = ve::make_factory(vo, be);
+    std::string why;
+    auto ex = vegajet::universal::open_executor(opt, &why);
+    if (width == 32 && tp == 3 && !iq) {
+        check(!ex && contains(why, "zero-width K slice"), "empty-rank fixture is boundedly refused", why);
+        std::printf("binding empty-rank refusal: %s\n", why.c_str());
+        std::remove(path.c_str()); return;
+    }
+    check(ex && ex->engine(), "binding fixture attaches", why);
+    if (!ex || !ex->engine()) { std::remove(path.c_str()); return; }
+    auto* eng = dynamic_cast<const ve::VmEngine*>(ex->engine());
+    check(eng != nullptr, "binding fixture uses VmEngine");
+    if (!eng) { std::remove(path.c_str()); return; }
+    const auto& rep = *eng->replicas()[0];
+    unsigned seen[3] = {}, empty = 0, shexp_seen = 0;
+    std::vector<uint64_t> down_cols;
+    for (uint32_t rank = 0; rank < tp; ++rank) {
+        for (const auto& w : rep.st[rank].weights)
+            if (w.name == "blk.0.ffn_down_exps.weight") down_cols.push_back(w.cols);
+        std::vector<vm::VjVmOpDesc> prog(eng->ops_per_token());
+        if (!be->read(rep.ranks[rank], rep.st[rank].programs, prog.data(), prog.size() * sizeof(prog[0]))) {
+            check(false, "read uploaded VM program"); continue;
+        }
+        size_t index = 0;
+        for (const auto& launch : eng->plan().launches) {
+            for (size_t j = 0; j < launch.ops.size(); ++j, ++index) {
+                const auto& role = launch.roles[j];
+                int kind = role == "ffn_gate_exps.weight" ? 0 : role == "ffn_up_exps.weight" ? 1 :
+                           role == "ffn_down_exps.weight" ? 2 : -1;
+                if (kind < 0 && role.find("_shexp") != std::string::npos && index < prog.size()) {
+                    ++shexp_seen;  // shared experts are dense: never expert-indexed, never activation-split
+                    check((prog[index].flags & (vm::ExpertIndexed | vm::ExpertSplitAct)) == 0,
+                          "shared expert op is neither expert-indexed nor activation-split", role);
+                }
+                if (kind < 0) continue;
+                check(index < prog.size(), "plan index in uploaded program");
+                if (index >= prog.size()) continue;
+                const auto& op = prog[index];
+                if (!op.rows && !op.cols && !iq) { ++empty; continue; }
+                ++seen[kind];
+                if (iq) {
+                    vm::IqGemvDesc gd{}; vm::VjExpertIqGemvDesc ed{};
+                    bool ok = op.opcode == vm::GemvIqPacked && op.ptr0 && op.ptr1 &&
+                        be->read(rep.ranks[rank], op.ptr0, &gd, sizeof gd) &&
+                        be->read(rep.ranks[rank], op.ptr1, &ed, sizeof ed);
+                    check(ok, "read uploaded IQ expert descriptors", role);
+                    check((op.flags & vm::ExpertSplitAct) == 0, "IQ expert has no Q split flag", role);
+                    if (ok) {
+                        // This fixture has a 64-wide input and 96-wide expert FF;
+                        // its TP1/TP3 down K slices are 96/32, respectively.
+                        const uint32_t expected_cols = kind == 2 ? width / tp : 64;
+                        check(gd.cols == expected_cols, "IQ descriptor columns match fixture geometry", role);
+                        check(ed.x_stride == (kind == 2 ? 4ull * expected_cols : 0),
+                              "IQ activation stride matches independent fixture geometry", role);
+                    }
+                } else {
+                    check((op.flags & vm::ExpertIndexed) != 0, "Q expert is indexed", role);
+                    check(bool(op.flags & vm::ExpertSplitAct) == (kind == 2), "Q activation split matches independent role layout", role);
+                }
+            }
+        }
+        check(index == prog.size(), "uploaded program aligns with plan");
+    }
+    std::printf("binding iq=%d tp=%u width=%u gate=%u up=%u down=%u empty=%u\n", iq, tp, width, seen[0], seen[1], seen[2], empty);
+    if (tp == 3 && width == 128 && !iq) {
+        std::printf("asymmetric down cols:");
+        for (auto col : down_cols) std::printf(" %llu", (unsigned long long)col);
+        std::printf("\n");
+        check(down_cols.size() == 3 && *std::min_element(down_cols.begin(), down_cols.end()) !=
+              *std::max_element(down_cols.begin(), down_cols.end()), "fixture actually has asymmetric K slices");
+    }
+    const unsigned expected_per_role = 4 * tp;
+    check(seen[0] == expected_per_role && seen[1] == expected_per_role && seen[2] == expected_per_role,
+          "exact expert role counts", "expected " + std::to_string(expected_per_role) + " per role");
+    check(empty == 0, "attached fixture has no empty expert operations");
+    std::printf("binding shexp ops seen=%u\n", shexp_seen);
+    check(shexp_seen > 0, "shared-expert ops were inspected on the engine program");
+    std::remove(path.c_str());
+}
+
+// Test-only TP1 MTP probe: a Mock-derived backend that claims it computes and batches, so the real
+// VmEngine::setup_replica reaches the embedded drafter construction. Nothing here ever runs a token:
+// submit_batch_dispatches refuses, and the case only creates the engine (never generate()).
+class MtpProbeBackend final : public vegajet::vmengine::MockBackend {
+public:
+    using MockBackend::MockBackend;
+    bool computes() const override { return true; }
+    bool supports_batch_dispatch() const override { return true; }
+    bool submit_batch_dispatches(uint32_t, const std::vector<vegajet::vmengine::BatchDispatch>&, std::string* why) override {
+        if (why) *why = "MtpProbeBackend: batch execution is not available (create-only fixture)";
+        return false;
+    }
+};
+
+enum class MtpFixture { Canonical, NoEnorm, IqExperts };
+
+void mtp_probe_case(MtpFixture kind) {
+    const bool expect_ready = kind == MtpFixture::Canonical;
+    namespace ve = vegajet::vmengine;
+    namespace vm = vegajet::vm;
+    const char* label = kind == MtpFixture::Canonical ? "mtp probe" : kind == MtpFixture::NoEnorm ? "mtp probe (no enorm)" : "mtp probe (IQ experts)";
+    auto meta = [](vjtest::GgufWriter& w) { qwen4exp_meta_width(w, 96, 5, 1); };
+    const auto path = small_model("mtp_probe_fixture", "qwen4exp", meta, 0, kind == MtpFixture::IqExperts,
+                                   kind == MtpFixture::NoEnorm ? "blk.4.nextn.enorm.weight" : "");
+    // Real producer, from the same synthetic file the engine opens.
+    vegajet::GgufFile f; bp::Description d; std::string err;
+    check(f.open(path) && bp::describe(f, d, &err), "mtp probe fixture describes", err);
+    const auto sp = vegajet::spec::discover_speculation(f, d, "");
+    check(sp.mtp_layers == 1 && sp.mtp_layer_ids.size() == 1 && sp.mtp_layer_ids[0] == 4,
+          "real discover_speculation reports one MTP layer at blk.4");
+    auto be = std::make_shared<MtpProbeBackend>(1, 32 * kGiB, toy_next);
+    ve::Options vo; vo.tp = 1; vo.max_batch_slots = 1;
+    vo.spec_plan = sp;
+    vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{1}; };
+    vo.detokenize = [](int32_t) { return std::string(); };
+    vegajet::universal::ExecutorOptions opt;
+    opt.artifact = path; opt.tp = 1; opt.vram_budget_bytes = 30 * kGiB;
+    opt.engine_factory = ve::make_factory(vo, be);
+    std::string why;
+    auto ex = vegajet::universal::open_executor(opt, &why);
+    check(ex && ex->engine(), "mtp probe fixture attaches", why);
+    if (!ex || !ex->engine()) { std::remove(path.c_str()); return; }
+    auto* eng = dynamic_cast<const ve::VmEngine*>(ex->engine());
+    check(eng != nullptr && !eng->replicas().empty(), "mtp probe uses VmEngine");
+    if (!eng || eng->replicas().empty()) { std::remove(path.c_str()); return; }
+    const auto& st = eng->replicas()[0]->st[0];
+    std::printf("%s: batch_eligible=%d mtp.ready=%d spec.mtp_layer_ids=%zu\n", label, int(st.batch_eligible),
+                int(st.mtp.ready), eng->spec_plan().mtp_layer_ids.size());
+    if (kind == MtpFixture::IqExperts)  // trunk IQ ops are off the batch whitelist: drafter is gated off before any MTP op is seen
+        check(!st.batch_eligible, "IQ trunk is not batch_eligible, so the MTP drafter gate is closed (MTP IQ opcode never reached)");
+    else
+        check(st.batch_eligible, "G1: probe replica is batch_eligible (drafter gate reachable)");
+    check(eng->spec_plan().mtp_layer_ids.size() == 1, "engine carries the producer's MTP plan");
+    check(st.mtp.ready == expect_ready, expect_ready ? "engine built the embedded MTP drafter (not silently skipped)"
+                                                     : "engine refuses to build a drafter for this fixture (ready stays false)");
+    if (!expect_ready) {  // the refusal is silent today: no reason string exists to assert (review §3 G3)
+        std::printf("%s: NOTE drafter not built; engine records no reason (silent exit)\n", label);
+        std::remove(path.c_str()); return;
+    }
+    if (st.mtp.ready && st.mtp.st) {
+        check(st.mtp.layer_id == 4, "drafter layer id is the producer's blk.4");
+        unsigned indexed = 0, split = 0;
+        for (const auto& op : st.mtp.st->prog_host) {
+            if (op.flags & vm::ExpertIndexed) ++indexed;
+            if (op.flags & vm::ExpertSplitAct) ++split;
+        }
+        std::printf("%s: ops=%zu expert_indexed=%u split_act=%u descs=%zu\n", label, st.mtp.st->prog_host.size(),
+                    indexed, split, st.mtp.st->expert_descs_host.size());
+        check(indexed >= 3, "MTP expert ops carry ExpertIndexed");
+        check(split == 1, "exactly the MTP down projection splits its activation");
+    }
+    std::remove(path.c_str());
+}
+
+void mtp_probe_tests() {
+    mtp_probe_case(MtpFixture::Canonical);
+    mtp_probe_case(MtpFixture::NoEnorm);
+    mtp_probe_case(MtpFixture::IqExperts);
+}
+
+void binding_tests() {
+    binding_case(false, 1, 96);
+    binding_case(false, 3, 96);
+    binding_case(false, 3, 128);
+    binding_case(false, 3, 32);
+    binding_case(true, 1, 96);
+    binding_case(true, 3, 96);
+}
 
 void hy4_engine() {
     const std::string p = small_hy4("e2e_hy4_small");
@@ -1589,6 +1842,25 @@ std::string qwen3moe_order(const std::string& tag, uint32_t order) {
 // ---- TP=2 (cards 1,2 with card 0 sidelined) and TP=3 row splits, per-expert slices, 2-rank AllReduce ----
 void tp_split() {
     namespace ve = vegajet::vmengine;
+    // A single native K unit cannot be split. Never upload an empty slice as a full row.
+    const auto narrow = small_model("e2e_narrow", "qwen4exp",
+                                    [](vjtest::GgufWriter& w) { qwen4exp_meta_width(w, 32); }, 0);
+    for (uint32_t tp : {2u, 3u}) {
+        ve::Options vo;
+        vo.tp = tp;
+        vo.tokenize = [](const vegajet::serve::GenerateRequest&) { return std::vector<int32_t>{1}; };
+        vo.detokenize = [](int32_t) { return std::string(); };
+        vegajet::universal::ExecutorOptions o;
+        o.artifact = narrow;
+        o.vram_budget_bytes = 30 * kGiB;
+        o.tp = tp;
+        o.engine_factory = ve::make_factory(vo, std::make_shared<ve::MockBackend>(tp, 32 * kGiB, toy_next));
+        std::string err;
+        auto rejected = vegajet::universal::open_executor(o, &err);
+        check(!rejected && contains(err, "zero-width K slice"), "refuse empty expert K slice",
+              "TP=" + std::to_string(tp) + ": " + err);
+    }
+    std::remove(narrow.c_str());
     const std::string m = qwen3moe().write("e2e_tp_split_moe");
     for (uint32_t tp : {2u, 3u}) {
         auto be = std::make_shared<ve::MockBackend>(tp, 32 * kGiB, toy_next);
@@ -1723,10 +1995,20 @@ void speculation_policy() {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 2 && std::string_view(argv[1]) == "--binding-only") {
+        binding_tests();
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--mtp-only") {
+        mtp_probe_tests();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--plan-audit-only") {
         plan_audit();
         return failures ? 1 : 0;
     }
+    binding_tests();
+    mtp_probe_tests();
     plan_audit();
     vegajet::hw::Profile prof;
     if (!load_profile(&prof)) return 1;

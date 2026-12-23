@@ -1,0 +1,16 @@
+{
+  "id": "iq1-biased-pairs",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 543.0
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28d hs42 rank 0; experts/work/GU-LIMIT.md; ce50cde and 6af3f8a inner ISA; see PROOF.md"
+    }
+  },
+  "refuted_if": "Refuted below 248 us/step vs hs42, worse relL2 or UPDATE 28f loss or tails, or mixed FP32 inputs narrowed."
+}

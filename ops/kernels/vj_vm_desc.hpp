@@ -17,7 +17,19 @@ enum Opcode : uint32_t { ArResRmsQ8=1,GemvQ4A8=2,GemvQ8Dp4a=3,QkNormRopeKv=4,Fla
                      // hy_v4_flash (ops/kernels/vj_vm_engram.hpp)
                      KPoolGate=39,EngramRows=40,EngramGate=41,EngramDelta=42,
                      // Phase C distributed 8-byte (max_val, global_vocab_idx) argmax
-                     ReduceArgmax=43 };
+                     ReduceArgmax=43,PostNormHcPost=44,ResidualPostNormHcPost=45,
+                     // bailingmoe3 (Ling-3.2): Kimi delta attention, per-key-channel decay (KdaDesc below)
+                     KdaDelta=46,
+                     // FP32 [vocab,cols] table, scalar uint32 id, FP32 [rows,cols] result.
+                     // aux0 = vocab, ptr3 = copies per slot, ptr4 = noise id for slots after zero.
+                     DsparkLookup=47 };
+// Independent HcPost with ptr1 pointing here. Keep RMS and HC epsilons separate.
+struct alignas(16) PostNormInputs {
+    uint64_t x, add, gamma;
+    float eps;
+    uint32_t reserved;
+};
+static_assert(sizeof(PostNormInputs) == 32, "post norm ABI");
 // VJ_VM_OP_PROFILE bucket of an opcode (IoBlock::reserved[0..9]): 0 GridBar, 1 GemvQ8, 2 GemvQ4, 3 GemvSub4/IQ,
 // 4 RouterTopK, 5 ActMul, 6 MoeComb, 7 ArTile, 8 Norm/HC/Q, 9 Other. Shared by the kernels and the host profiler.
 // A nonzero focus opcode (cache_policy bits 8..13, profile mode only) is timed alone in bucket 9; the rest of
@@ -32,7 +44,8 @@ constexpr uint32_t prof_bucket_of(uint32_t opc) {
          : (opc == ActMulQ8 || opc == ActMulF32) ? 5u
          : opc == MoeExpertCombine ? 6u
          : opc == ArTile ? 7u
-         : (opc == HcNorm || opc == HcActScale || opc == HcReduce || opc == HcPost || opc == RmsF32 ||
+         : (opc == HcNorm || opc == HcActScale || opc == HcReduce || opc == HcPost ||
+            opc == PostNormHcPost || opc == ResidualPostNormHcPost || opc == RmsF32 ||
             opc == QuantizeF32 || opc == ArResRmsQ8) ? 8u
          : 9u;
 }
@@ -41,7 +54,7 @@ constexpr uint32_t prof_bucket_focus(uint32_t opc, uint32_t focus) {
          : (focus != 0u && prof_bucket_of(opc) == 9u) ? 5u
          : prof_bucket_of(opc);
 }
-static_assert(ReduceArgmax <= kProfFocusMask, "profile focus field holds every opcode");
+static_assert(KdaDelta <= kProfFocusMask, "profile focus field holds every opcode");
 // prof_bucket_of for every 6-bit opcode, as a table: kernels read one byte instead of a compare chain.
 struct ProfBucketLut { uint8_t b[kProfFocusMask + 1u]; };
 constexpr ProfBucketLut make_prof_bucket_lut() {
@@ -77,7 +90,30 @@ enum Flag : uint32_t { NonTemporalWeights=1u<<0,BarrierAfter=1u<<2,DynamicCacheB
                  // GdnDelta only: ptr1 (unused by the straight-line GDN path) points to a VjVmTreeDesc, which carries
                  // the batch width, the Split-K parts and the differential-tree commit state. Clear keeps the
                  // single-token M == 1 path byte-for-byte as it is today.
-                 TreeBatch=1u<<23 };
+                 TreeBatch=1u<<23,
+                 // Genesis PW-06 + PW-RL5: 100% lossless BF16 router weights (lower 16 bits verified == 0 on load).
+                 Bf16Weights=1u<<24,
+                 // Genesis: dense GemvQ4A8 whose weight image is VJ_Q4_A8 (asymmetric u4 codes, fp16 d | fp16 m per 32,
+                 // odd-256 TCC row strides) instead of VJ_Q4_DOT8. Dense only; the batched M>1 paths refuse it.
+                 AsymQ4Weights=1u<<25,
+                 // Genesis PW-OM1 (VEGAJET_GENESIS_GATE_3BIT=1): dense GemvQ4A8 whose weight image is VJ_G3_S32
+                 // (per 32: 12 B of 3-bit codes c = q + 4, q in [-4, 3], then a separate FP16 signed-scale plane).
+                 // Decoded ONLY by vj_hy4_mla_straight; every other kernel and the batched paths refuse it.
+                 Q3Weights=1u<<26,
+                 // bailingmoe3 (Ling-3.2). No kernel implements these three yet: core/vm_lower_bailingmoe3 names them as
+                 // plan gaps, so an engine never dispatches an op that would silently ignore them.
+                 // MoeRouterTopK + SigmoidRouter: group-limited selection (llama.cpp build_moe_ffn, n_expert_groups > 1).
+                 // ptr4 (unused by the router) carries the integer n_groups | n_groups_used << 16; the selection values
+                 // (sigmoid + exp_probs_b) of every group are scored by their top-2 sum, only the n_groups_used best
+                 // groups stay eligible for the top-k (vmmath::router_sigmoid_group_topk, ops/kernels/vj_vm_router.hpp).
+                 GroupLimitedRouter=1u<<27,
+                 // GatedNorm GateOnly: z holds ONE value per row (a per-head gate [rows]) broadcast over the row's cols
+                 // (the bailingmoe3 MLA attn_gate [d, n_head]); clear: z is [rows, cols] like x (the hy_v4 gate).
+                 GateRowBroadcast=1u<<28,
+                 // ActMulF32 / ActMulQ8 (SiLU): the post-activation clamp of llama.cpp build_ffn / build_moe_ffn for
+                 // every arch outside the swiglu_clamp list, limit = op.eps:
+                 // min(silu(a), limit) * clamp(b, -limit, limit). Not SwigluClamp (silu(min(a, limit)) * clamp(b)).
+                 SiluClampPost=1u<<29 };
 enum CachePolicy : uint32_t { CacheDefault=0,CacheStreaming=1,CacheCoherent=2 };
 // Phase C batch-ready launch ABI: M >= 1 (0 treated as 1), SSA scratch sized for kMaxBatchTokens = 8.
 constexpr uint32_t kMaxBatchTokens = 8u;
@@ -241,12 +277,39 @@ static_assert(std::is_trivially_copyable<MoeF32Desc>::value,"routed FP32 descrip
 // FlashDecodeGqa / LatentAttention: optional ptr1 -> AttnMaskDesc (sliding window, attention sinks, indexer block
 //   selection). ptr1 == 0 keeps full causal attention.
 struct AttnMaskDesc { uint64_t sinks, sel; uint32_t window, ratio; };
+// LatentAttention op.aux0: the value_proj encoding. kLatentValueF32 (0): FP32 rows [heads * output_dim][rank].
+// kLatentValueQ8_0 (8, the ggml type id): the disk rows as stored, rank / 32 blocks {fp16 d, int8 q[32]} of 34 B,
+// decoded at use as float(q) * d, which is exact and equal to the FP32 image. Kernels refuse any other value (and
+// Q8_0 with rank % 32 != 0) through status bit 0. Selection is by descriptor only: a Q8_0 value operand of whole
+// 32-column blocks inside the kernel's 512-wide latent.
+// kLatentMaxRank: LatentDesc.rank bound of both encodings, the kernel's float s_lat[512] LDS staging array. A wider
+// latent is refused by the host before any upload or bind (core/vm_latent_value.hpp rank_fits), and by the kernel
+// through status bit 0; it is never routed to the FP32 encoding as a fallback.
+// kLatentValueF16 (16): compact FP16 rows [heads * output_dim][rank] * 2 B, decoded only by the straight-line
+// W4 MLA kernels (VJ_LING_W4_MLA_STRAIGHT). vj_vm_mla_block refuses it (status bit 0 / host fail-closed).
+constexpr uint32_t kLatentValueF32 = 0u, kLatentValueQ8_0 = 8u, kLatentValueF16 = 16u, kLatentMaxRank = 512u;
+constexpr uint32_t latent_value_encoding(uint32_t disk_type, uint64_t rank) {
+    return disk_type == 8u && rank != 0u && rank % 32u == 0u && rank <= kLatentMaxRank ? kLatentValueQ8_0
+                                                                                      : kLatentValueF32;
+}
 static_assert(sizeof(AttnMaskDesc)==24 && offsetof(AttnMaskDesc,window)==16,"attention mask descriptor ABI");
 // GdnDelta: one token (or M tokens in LumoTree verify), all v-heads. conv = convolved [q | k | v] row;
 // state [nv, dv, dk]; out [nv, dv]; gdn_rollback_slot selects the LumoTree single-write rollback slot.
 struct GdnDesc { uint64_t conv,alpha,beta,dt_bias,a,state,out; uint32_t nk,nv,dk,dv; float eps; uint32_t gdn_rollback_slot; };
 static_assert(sizeof(GdnDesc)==80 && offsetof(GdnDesc,nk)==56 && offsetof(GdnDesc,eps)==72 &&
               offsetof(GdnDesc,gdn_rollback_slot)==76,"GDN descriptor ABI");
+// KdaDelta (ptr0 -> KdaDesc): one token, all heads, Kimi delta attention with a per-key-channel decay
+// (llama.cpp src/models/bailingmoe3.cpp + delta-net-base.cpp build_delta_net_autoregressive with g [S_k, H]).
+// q, k, v are the three convolved streams [nh * dk] / [nh * dv] (GdnConv outputs, SiLU applied); f is the raw
+// ssm_f_a projection [nh * dk]; dt_bias [nh * dk]; a = ssm_a [nh] (exp(A_log), stored by the converter); beta is the
+// raw ssm_beta projection [nh]; state [nh, dv, dk] (row j of head h = column j of S); out [nh, dv].
+//   g_i  = lower_bound * sigmoid(a_h * (f_i + dt_bias_i))         (log-decay, kda.gate_lower_bound < 0)
+//   q, k = l2-normalised per head (vmmath::l2_inv, eps), q additionally * 1/sqrt(dk)
+//   S    = S * exp(g) row-wise; d = (v - S^T k) * sigmoid(beta); S += k d^T; o = S^T q   (vmmath::kda_column)
+// gdn_rollback_slot keeps GdnDesc's meaning so a KDA state can share the GDN snapshot ring.
+struct KdaDesc { uint64_t q,k,v,f,dt_bias,a,beta,state,out; uint32_t nh,dk,dv; float lower_bound,eps; uint32_t gdn_rollback_slot; };
+static_assert(sizeof(KdaDesc)==96 && offsetof(KdaDesc,nh)==72 && offsetof(KdaDesc,lower_bound)==84 &&
+              offsetof(KdaDesc,gdn_rollback_slot)==92,"KDA descriptor ABI");
 // IndexerScore: scores[b] = scale * sum_h w_h relu(q_h . keys[b]) (w == 0 -> 1) for b < blocks.
 // IndexerTopK (one workgroup): sel bit b = 1 for the `keep` best complete blocks (score desc, index asc) and for the
 //   tail block when `tail` is set; sel has ceil(blocks / 32) words.

@@ -1,0 +1,11 @@
+vj_ds41_verify_hc_mix_collapse_m=152
+vj_ds41_verify_hc_pre_stream=152
+vj_ds41_verify_hc_mix_super=152
+vj_ds41_verify_hc_pre_super=152
+vj_ds41_verify_seed=40
+vj_ds41_verify_seed_q8=48
+vj_ds41_verify_enraw=32
+vj_ds41_idx_score_m=104
+vj_ds41_idx_select_fast_m=104
+vj_ds41_pool_m=104
+vj_ds41_fp4_row_fast_m=104

@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-21",
+  "experiment": "moonshot_layer_engine_v3_attn_live_3x_mi50",
+  "binary_sha256": "37623af312ab1190b71bb83e90d513486beb8d5a7f72ce5db247ad8c40f5584f",
+  "hsaco_count": 374,
+  "flags": [
+    "VJ_DS41_LAYER_ENGINE_V2=1",
+    "VJ_DS41_LAYER_ENGINE_V3=1"
+  ],
+  "markers": [
+    "[vj-layer-v2] template_build ranks=3 sites=40 LL=FP16x2+epoch G2=360",
+    "[vj-layer-v3] attn_bind sites=1+13+26=40/rank"
+  ],
+  "prompt_tokens": 21,
+  "gen_tokens": 64,
+  "prefill_ms": 382.3,
+  "decode_ms": 1050.6,
+  "wall_ms": 1433.2,
+  "tok_s": 60.92,
+  "ms_per_tok": 16.416,
+  "delta_vs_v2_ms": 1.369,
+  "output_exact": true,
+  "lesson_for_iron_rule": "Replacing sol_csa alone with a 360-WG persistent ticket-dispenser kernel (vj_ds41_layer_attn_v3) was bit-exact across 40/40 sites but regressed short-context M=1 by +1.37 ms/tok (66.46 -> 60.92 tok/s) due to 360-WG atomic dispenser overhead on tiny KV lengths (21-85). Keep v3 CSA off at short ctx; real Raw M=1 leaps require fusing the heavy weight-streaming dense+WoA+WoB+FFN chain into ONE persistent dispatch (not replacing individual small kernels with separate 360-WG launches)."
+}

@@ -44,6 +44,9 @@ struct UploadReport {
     bool sha256_verified = false;
     double elapsed_ms = 0.0;
     double gb_per_sec = 0.0;
+    // Cold-loader accounting: worker count and peak host staging committed by upload_vjpack.
+    unsigned threads_used = 1;
+    uint64_t peak_staging_bytes = 0;
     std::string error;
 
     bool ok() const noexcept { return error.empty(); }

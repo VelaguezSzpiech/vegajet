@@ -133,6 +133,9 @@ main {
   padding: clamp(20px, 4vw, 40px) clamp(16px, 4vw, 40px) 56px;
 }
 main:focus { outline: none; }
+#telemetry { margin-bottom: 16px; font-variant-numeric: tabular-nums; }
+#telemetry summary { cursor: pointer; font-weight: 600; }
+#telemetry .cards { margin: 12px 0; }
 
 .page-head {
   display: flex;

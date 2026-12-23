@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "vj_ds41_rope_ring_device.hpp"
+#include "vj_ds41_verify_attn_abi.hpp"
+#include "vj_ds41_verify_tree.hpp"
+
+// Each lane saves exactly the bytes it will overwrite. In particular, scale
+// bytes belong to their original writer (one lane per group), not lane 0..15.
+// This avoids any read/write race between waves and needs no barrier.
+VJ_CSA_HD void verify_rope_snapshot(uint64_t ring, uint64_t undo, uint32_t pos, uint32_t m, uint32_t tid) {
+    using namespace vjds41verifyattn;
+    if (pos < kSlots) return;
+    auto* src = reinterpret_cast<csa_gcu8*>(uintptr_t(ring)) + (pos & (kSlots - 1u)) * kWinBytes;
+    auto* dst = reinterpret_cast<csa_gu8*>(uintptr_t(undo)) + m * kWinBytes;
+#ifdef VJ_DS41_CSA_CPU_EMU
+    __builtin_memcpy(dst + 4u * tid, src + 4u * tid, 4);
+#else
+    *reinterpret_cast<csa_gu32*>(dst + 4u * tid) = *reinterpret_cast<const csa_gu32*>(src + 4u * tid);
+#endif
+    if (!(tid & 7u)) dst[512u + (tid >> 3u)] = src[512u + (tid >> 3u)];
+}
+
+#if defined(VJ_DS41_CSA_CPU_EMU)
+static inline vjds41spec::RopeRingFusedArgs verify_rope_row(vjds41verifyattn::RopeRingMArgs a, uint32_t m) {
+    a.ring.start_pos += m;
+#pragma unroll
+    for (uint32_t t = 0; t < vjds41spec::kRopeMultiMax; ++t) {
+        a.ring.rope.x[t] += uint64_t(m) * a.x_stride[t];
+        a.ring.rope.pos[t] += a.ring.start_pos;
+    }
+    return a.ring;
+}
+
+static inline void verify_rope_ring_m_cpu(const vjds41verifyattn::RopeRingMArgs& a, uint32_t M) {
+    for (uint32_t m = 0; m < M; ++m) vj_csa::attn_chain_rope_ring(verify_rope_row(a, m));
+}
+static inline void verify_rope_ring_long_m_cpu(const vjds41verifyattn::RopeRingLongMArgs& a, uint32_t M) {
+    for (uint32_t m = 0; m < M; ++m) {
+        const auto row = verify_rope_row(a.rope, m);
+        for (uint32_t tid = 0; tid < 128u; ++tid) verify_rope_snapshot(row.ring_dst, a.undo, row.start_pos, m, tid);
+        vj_csa::attn_chain_rope_ring(row);
+    }
+}
+#elif !defined(VJ_ROPE_SNAPSHOT_ONLY) && !defined(VJ_VERIFY_TREE)
+#if VJ_DS41_CSA_PART == 4
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_verify_rope_ring_m(vjds41verifyattn::RopeRingMArgs a) {
+#else
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_verify_rope_ring_long_m(vjds41verifyattn::RopeRingLongMArgs args) {
+    const auto& a = args.rope;
+#endif
+    // Bind only the task this lane owns. Dynamically indexing a rebased
+    // RopeRingFusedArgs would materialize the whole descriptor in scratch.
+    const uint32_t m = blockIdx.z, pos = a.ring.start_pos + m, tid = threadIdx.x;
+    const bool kv = blockIdx.x + 1u == gridDim.x;
+    if (kv && tid >= 128u) return;
+    uint32_t pair = blockIdx.x * 256u + tid;
+    uint64_t x = 0, table = 0;
+    uint32_t dim = 0, rpos = 0;
+    int32_t sign = 0;
+#pragma unroll
+    for (uint32_t t = 0; t < vjds41spec::kRopeMultiMax; ++t) {
+        if (t >= a.ring.rope.n) break;
+        if (kv == (t == a.ring.ring_task)) {
+            const uint32_t pairs = a.ring.rope.rows[t] * 32u;
+            if (kv || pair < pairs) {
+                x = a.ring.rope.x[t] + uint64_t(m) * a.x_stride[t];
+                table = a.ring.rope.table[t];
+                dim = a.ring.rope.dim[t];
+                rpos = pos + a.ring.rope.pos[t];
+                sign = a.ring.rope.sign[t];
+                break;
+            }
+            pair -= pairs;
+        }
+    }
+    if (!x) return;
+    // Only task zero is populated; the existing per-pair / per-lane leaves
+    // inline with constant task indices, without copying a descriptor to scratch.
+    vjds41spec::RopeRingFusedArgs row{};
+    row.rope.x[0] = x;
+    row.rope.table[0] = table;
+    if (!kv) {
+        row.rope.n = 1u;
+        row.ring_task = 1u; // skip none of the side tasks
+        row.rope.rows[0] = (pair >> 5u) + 1u;
+        row.rope.dim[0] = dim;
+        row.rope.pos[0] = rpos;
+        row.rope.sign[0] = sign;
+        vj_csa::attn_chain_side_pair(row, pair);
+        return;
+    }
+    // Host validates single-row D512/FP8/128, and M <= 6, so each z owns a distinct slot.
+    row.ring_dst = a.ring.ring_dst;
+    row.start_pos = pos;
+#if VJ_DS41_CSA_PART == 6
+    verify_rope_snapshot(row.ring_dst, args.undo, pos, m, tid);
+#endif
+    float vals[4];
+    float amax = vj_csa::attn_chain_ring_load(row, tid, vals);
+#pragma unroll
+    for (uint32_t mask = 1; mask < 8u; mask <<= 1) {
+        const float v = __shfl_xor(amax, mask, 64);
+        amax = v > amax ? v : amax;
+    }
+    vj_csa::attn_chain_ring_store(row, tid, vals, amax);
+}
+#endif
+
+// Tree twin (VJ_DS41_VERIFY_TREE=1): physical row m = blockIdx.z rotates Q/side tasks and its KV row at the
+// logical position pos0 + depth(m). Row 0 (the anchor) stores its window row in the live ring exactly like
+// linear verify; branch rows store theirs in tree_win[m] and never touch the live ring, so no undo snapshot.
+#if (defined(VJ_DS41_CSA_CPU_EMU) && defined(VJ_TREE_EMU)) || \
+    (!defined(VJ_DS41_CSA_CPU_EMU) && defined(VJ_VERIFY_TREE) && VJ_DS41_CSA_PART == 6)
+extern "C" __global__ __launch_bounds__(256, 6) void vj_ds41_verify_rope_ring_tree_m12(vjds41tree::RopeRingTreeArgs args) {
+    const auto& a = args.rope;
+    const uint32_t m = blockIdx.z, d = vjds41tree::depth(args.anc, m), pos = a.ring.start_pos + d, tid = threadIdx.x;
+    const bool kv = blockIdx.x + 1u == gridDim.x;
+    if (kv && tid >= 128u) return;
+    uint32_t pair = blockIdx.x * 256u + tid;
+    uint64_t x = 0, table = 0;
+    uint32_t dim = 0, rpos = 0;
+    int32_t sign = 0;
+#pragma unroll
+    for (uint32_t t = 0; t < vjds41spec::kRopeMultiMax; ++t) {
+        if (t >= a.ring.rope.n) break;
+        if (kv == (t == a.ring.ring_task)) {
+            const uint32_t pairs = a.ring.rope.rows[t] * 32u;
+            if (kv || pair < pairs) {
+                x = a.ring.rope.x[t] + uint64_t(m) * a.x_stride[t];
+                table = a.ring.rope.table[t];
+                dim = a.ring.rope.dim[t];
+                rpos = pos + a.ring.rope.pos[t];
+                sign = a.ring.rope.sign[t];
+                break;
+            }
+            pair -= pairs;
+        }
+    }
+    if (!x) return;
+    if (!kv) {
+        vjds41spec::RopeRingFusedArgs row{};
+        row.rope.x[0] = x;
+        row.rope.table[0] = table;
+        row.rope.n = 1u;
+        row.ring_task = 1u;
+        row.rope.rows[0] = (pair >> 5u) + 1u;
+        row.rope.dim[0] = dim;
+        row.rope.pos[0] = rpos;
+        row.rope.sign[0] = sign;
+        vj_csa::attn_chain_side_pair(row, pair);
+#ifndef VJ_DS41_CSA_CPU_EMU
+        __builtin_amdgcn_s_waitcnt(0);
+#endif
+        return;
+    }
+    const uint64_t dst = d ? args.tree_win + uint64_t(m) * vjds41tree::kWinBytes
+                           : a.ring.ring_dst + uint64_t(pos & (vjds41tree::kSlots - 1u)) * vjds41tree::kWinBytes;
+    float vals[4];
+    float amax = vj_csa::rope_ring_load(x, table, pos, tid, vals);
+#pragma unroll
+    for (uint32_t mask = 1; mask < 8u; mask <<= 1) {
+        const float v = __shfl_xor(amax, mask, 64);
+        amax = v > amax ? v : amax;
+    }
+    vj_csa::rope_ring_store(dst, tid, vals, amax);
+#ifndef VJ_DS41_CSA_CPU_EMU
+    __builtin_amdgcn_s_waitcnt(0);
+#endif
+}
+#endif

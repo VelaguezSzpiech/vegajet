@@ -1,0 +1,16 @@
+{
+  "id": "iq-gu-gather",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 636.4100000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "COMMON UPDATE 28 hot_gu rank 0; meta/iq1m_allocation.txt; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 251.6 us/step saved vs hs34, bit change, spills or new barrier"
+}

@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Inline push-only BAR0 AllReduce for the straight-line Ling kernels.
+//
+// Wire-identical to vegajet::vmar (same rx slot layout, same flag words, same epoch / card-order reduction,
+// same kArFlagFp16Wire and kArFlagRowStride descriptor fields), but it never calls vmar::ar_fence_system():
+// that lowers to __threadfence_system(), i.e. buffer_wbinvl1_vol, which the code-object gate requires to stay 0.
+//
+// The discipline that makes the invalidate unnecessary is the one ops/kernels/vj_vm_bar0_ar_batch.hip uses and
+// documents: no mutable byte is ever read through a caching path --
+//   * peer payload and flag stores are non-temporal (glc+slc semantics, fire and forget, no waitcnt),
+//   * every peer payload and flag load is issued with glc (+ slc), so no L1 line can serve a stale copy,
+//   * ordering on the push side is one s_waitcnt vmcnt(0) plus one __ATOMIC_RELEASE fence and a release flag
+//     store, and the reduce side needs no acquire fence for the payload for exactly that reason.
+// Result: buffer_wbinvl1 = 0 and lds_dword = 0 in vj_isa_scan for vj_ling_kda_post_q8.
+#pragma once
+
+#include <cstdint>
+
+#if defined(VJ_CPU_EMU)
+#include "vj_cpu_emu.hpp"
+#define VJ_AR_DEV static inline
+#else
+#include <hip/hip_runtime.h>
+#define VJ_AR_DEV __device__ __forceinline__
+#endif
+
+#include "ops/kernels/vj_vm_ar.hpp"
+
+namespace vjling {
+namespace straight {
+namespace ar {
+
+using vegajet::vmar::ArTileDesc;
+using vegajet::vmar::ar_pause;
+using vegajet::vmar::ar_spin_abort;
+using vegajet::vmar::ar_note_site;
+using vegajet::vmar::ar_clock;
+using vegajet::vmar::ar_f16_to_f32;
+using vegajet::vmar::kArFlagFp16Wire;
+using vegajet::vmar::kPeerFlagU32Stride;
+using vegajet::vmar::kSiteArTile;
+
+constexpr uint64_t kTimeoutTicks = 200000000ull;  // s_memrealtime 100 MHz => 2.0 s
+
+// FP32 -> FP16 round-to-nearest-even.  The device uses the hardware conversion (the same one
+// vmar::ar_f32_to_f16 takes on the device); vmar's *host* fallback truncates instead of rounding, so the
+// parity harness would not match the device there.  Defining the conversion here keeps one semantics on both
+// sides of the compile, which is what makes the FP16-wire reduce checkable offline at all.
+VJ_AR_DEV uint16_t f32_to_f16(float f) {
+#if defined(VJ_CPU_EMU)
+    const _Float16 h = static_cast<_Float16>(f);
+    uint16_t u;
+    __builtin_memcpy(&u, &h, 2);
+    return u;
+#else
+    return __half_as_ushort(__float2half_rn(f));
+#endif
+}
+
+VJ_AR_DEV uint32_t row_stride(const ArTileDesc& d) {
+    return d.reserved[1] > d.rows ? d.reserved[1] : d.rows;
+}
+
+// 16 B peer payload store / load: the store must reach the point a peer's glc load reads, not linger in L1.
+VJ_AR_DEV void store16(uint64_t dst, uint32_t a, uint32_t b, uint32_t c, uint32_t e) {
+#if defined(VJ_CPU_EMU)
+    uint32_t* p = reinterpret_cast<uint32_t*>(dst);
+    p[0] = a; p[1] = b; p[2] = c; p[3] = e;
+#else
+    // Explicit global_store_dwordx4: a generic pointer here loweres to
+    // flat_store_dwordx4, which the code-object gate rejects.
+    using u4 = uint32_t __attribute__((ext_vector_type(4)));
+    const u4 w{a, b, c, e};
+    asm volatile("global_store_dwordx4 %0, %1, off glc slc" :: "v"(dst), "v"(w)
+                 : "memory");
+#endif
+}
+VJ_AR_DEV void store4(uint64_t dst, uint32_t v) {
+#if defined(VJ_CPU_EMU)
+    *reinterpret_cast<uint32_t*>(dst) = v;
+#else
+    asm volatile("global_store_dword %0, %1, off glc slc" ::"v"(dst), "v"(v) : "memory");
+#endif
+}
+// 8 B peer payload store / load: two adjacent FP32 rows (one FP16 pair word on the wire, or two FP32 rows).
+// The pair load is ONE dwordx2 (contiguous across lanes): two separate dword loads would stride by 8 B per lane and
+// double the sectors fetched from a peer BAR. Alignment is checked by the caller (partial / out are 4 B min).
+VJ_AR_DEV void store8(uint64_t dst, uint32_t a, uint32_t b) {
+#if defined(VJ_CPU_EMU)
+    uint32_t* p = reinterpret_cast<uint32_t*>(dst);
+    p[0] = a; p[1] = b;
+#else
+    using u2 = uint32_t __attribute__((ext_vector_type(2)));
+    const u2 w{a, b};
+    asm volatile("global_store_dwordx2 %0, %1, off glc slc" :: "v"(dst), "v"(w) : "memory");
+#endif
+}
+VJ_AR_DEV void load8_f32(uint64_t src, uint32_t& a, uint32_t& b) {
+#if defined(VJ_CPU_EMU)
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(src);
+    a = p[0]; b = p[1];
+#else
+    using u2 = uint32_t __attribute__((ext_vector_type(2)));
+    u2 w;
+    asm volatile("global_load_dwordx2 %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)"
+                 : "=&v"(w)
+                 : "v"(src)
+                 : "memory");
+    a = w[0]; b = w[1];
+#endif
+}
+// Three overlapped peer dword loads (cards 0/1/2 of one row pair or one FP32 row) with a single waitcnt inside the
+// same asm, so no consumer can be scheduled before the data is in the registers.
+VJ_AR_DEV void load3_payload(uint64_t s0, uint64_t s1, uint64_t s2, uint32_t& a, uint32_t& b, uint32_t& c) {
+#if defined(VJ_CPU_EMU)
+    a = *reinterpret_cast<const uint32_t*>(s0);
+    b = *reinterpret_cast<const uint32_t*>(s1);
+    c = *reinterpret_cast<const uint32_t*>(s2);
+#else
+    uint32_t x, y, z;
+    asm volatile("global_load_dword %0, %3, off glc slc\n\t"
+                 "global_load_dword %1, %4, off glc slc\n\t"
+                 "global_load_dword %2, %5, off glc slc\n\t"
+                 "s_waitcnt vmcnt(0)"
+                 : "=&v"(x), "=&v"(y), "=&v"(z)
+                 : "v"(s0), "v"(s1), "v"(s2)
+                 : "memory");
+    a = x; b = y; c = z;
+#endif
+}
+// The three flag words (n == 3) polled in one round trip; CPU stays an acquire load so the parity harness's
+// one-thread-per-card model sees the release store order.
+VJ_AR_DEV void load3_flags(uint64_t s0, uint64_t s1, uint64_t s2, uint32_t& a, uint32_t& b, uint32_t& c) {
+#if defined(VJ_CPU_EMU)
+    a = __atomic_load_n(reinterpret_cast<const uint32_t*>(s0), __ATOMIC_ACQUIRE);
+    b = __atomic_load_n(reinterpret_cast<const uint32_t*>(s1), __ATOMIC_ACQUIRE);
+    c = __atomic_load_n(reinterpret_cast<const uint32_t*>(s2), __ATOMIC_ACQUIRE);
+#else
+    uint32_t x, y, z;
+    asm volatile("global_load_dword %0, %3, off glc slc\n\t"
+                 "global_load_dword %1, %4, off glc slc\n\t"
+                 "global_load_dword %2, %5, off glc slc\n\t"
+                 "s_waitcnt vmcnt(0)"
+                 : "=&v"(x), "=&v"(y), "=&v"(z)
+                 : "v"(s0), "v"(s1), "v"(s2)
+                 : "memory");
+    a = x; b = y; c = z;
+#endif
+}
+// Tight spin cadence: s_sleep 0 yields without the 64-cycle s_sleep 1 penalty per poll iteration.
+VJ_AR_DEV void spin_pause() {
+#if defined(VJ_CPU_EMU)
+#if defined(__x86_64__)
+    __builtin_ia32_pause();
+#endif
+#else
+    asm volatile("s_sleep 0" ::: "memory");
+#endif
+}
+// Release the push-side payload stores before the flag store: all payload stores are non-temporal (glc slc),
+// so waiting them out is the whole release; no L1 invalidate (peers read with glc slc, never through L1).
+VJ_AR_DEV void release_payload() {
+#if defined(VJ_CPU_EMU)
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#else
+    asm volatile("s_waitcnt vmcnt(0)\n\ts_waitcnt lgkmcnt(0)" ::: "memory");
+#endif
+}
+// The `s_waitcnt vmcnt(0)` belongs to THIS asm block: the backend does not model an inline asm's register output as
+// a memory read, so a consumer of these VGPRs is scheduled before a separate wait_vm0() statement.  Measured on
+// gfx906 (llvm-objdump of vj_ling_kda_post_q8 / vj_ling_ffn_post_q8): `v_cvt_f32_f16 v21, v5` of the tile's first
+// row was emitted six instructions before the block's own `s_waitcnt vmcnt(0)`, i.e. every 8-row group reduced two
+// rows of card 0 from VGPR contents left over by the previous iteration of the loop.
+// `=&v` (early clobber) additionally keeps the result off the address registers: `=v` let the allocator emit
+// `global_load_dwordx4 v[1:4], v[1:2], ...`, which leaves `src` (still live for the asm) overwritten.
+VJ_AR_DEV void load16(uint64_t src, uint32_t& a, uint32_t& b, uint32_t& c, uint32_t& e) {
+#if defined(VJ_CPU_EMU)
+    const uint32_t* p = reinterpret_cast<const uint32_t*>(src);
+    a = p[0]; b = p[1]; c = p[2]; e = p[3];
+#else
+    using u4 = uint32_t __attribute__((ext_vector_type(4)));
+    u4 w;
+    asm volatile("global_load_dwordx4 %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)"
+                 : "=&v"(w)
+                 : "v"(src)
+                 : "memory");
+    a = w[0]; b = w[1]; c = w[2]; e = w[3];
+#endif
+}
+// The three peer copies of one 16 B row group (n == 3, the shipping TP width) in ONE asm block: the three PCIe
+// reads still overlap (one waitcnt for all three, as vmar::ar_reduce_tile's n == 3 branch does) and no consumer can
+// be scheduled between a load and the waitcnt, because both are inside the same asm.
+VJ_AR_DEV void load16x3(uint64_t s0, uint64_t s1, uint64_t s2, uint32_t& a0, uint32_t& a1, uint32_t& a2,
+                        uint32_t& a3, uint32_t& b0, uint32_t& b1, uint32_t& b2, uint32_t& b3, uint32_t& c0,
+                        uint32_t& c1, uint32_t& c2, uint32_t& c3) {
+#if defined(VJ_CPU_EMU)
+    load16(s0, a0, a1, a2, a3);
+    load16(s1, b0, b1, b2, b3);
+    load16(s2, c0, c1, c2, c3);
+#else
+    using u4 = uint32_t __attribute__((ext_vector_type(4)));
+    u4 w0, w1, w2;
+    asm volatile("global_load_dwordx4 %0, %3, off glc slc\n\t"
+                 "global_load_dwordx4 %1, %4, off glc slc\n\t"
+                 "global_load_dwordx4 %2, %5, off glc slc\n\t"
+                 "s_waitcnt vmcnt(0)"
+                 : "=&v"(w0), "=&v"(w1), "=&v"(w2)
+                 : "v"(s0), "v"(s1), "v"(s2)
+                 : "memory");
+    a0 = w0[0]; a1 = w0[1]; a2 = w0[2]; a3 = w0[3];
+    b0 = w1[0]; b1 = w1[1]; b2 = w1[2]; b3 = w1[3];
+    c0 = w2[0]; c1 = w2[1]; c2 = w2[2]; c3 = w2[3];
+#endif
+}
+VJ_AR_DEV uint32_t load4(uint64_t src) {
+#if defined(VJ_CPU_EMU)
+    // An atomic acquire load: the parity harness runs one OS thread per card, and wait_tile spins on this load
+    // (a plain load could be hoisted out of the spin loop, and the flag -> payload order needs the acquire).
+    return __atomic_load_n(reinterpret_cast<const uint32_t*>(src), __ATOMIC_ACQUIRE);
+#else
+    uint32_t v;
+    asm volatile("global_load_dword %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)" : "=&v"(v) : "v"(src) : "memory");
+    return v;
+#endif
+}
+VJ_AR_DEV void wait_vm0() {
+#if !defined(VJ_CPU_EMU)
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+#endif
+}
+VJ_AR_DEV void fence_system() {
+#if defined(VJ_CPU_EMU)
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#else
+    release_payload();
+#endif
+}
+
+// Byte address of card `me`'s copy of row `row` in peer card `c`'s receive buffer (push side).
+VJ_AR_DEV uint64_t push_slot(const ArTileDesc& d, bool fp16, uint32_t c, uint32_t row) {
+    const uint32_t rs = row_stride(d);
+    if (fp16) {
+        const uint64_t half = rs >> 1, bank = static_cast<uint64_t>(d.epoch & 1u) * d.n * half;
+        return d.peer_rx[c] + 4ull * (bank + static_cast<uint64_t>(d.me) * half + (row >> 1));
+    }
+    const uint64_t bank = static_cast<uint64_t>(d.epoch & 1u) * d.n * rs;
+    return d.peer_rx[c] + 4ull * (bank + static_cast<uint64_t>(d.me) * rs + row);
+}
+
+// Byte address of card c's copy of row `row` in this card's receive buffer (reduce side).
+VJ_AR_DEV uint64_t slot(const ArTileDesc& d, bool fp16, uint32_t c, uint32_t row) {
+    const uint32_t rs = row_stride(d);
+    if (fp16) {
+        const uint64_t half = rs >> 1, bank = static_cast<uint64_t>(d.epoch & 1u) * d.n * half;
+        return d.rx + 4ull * (bank + static_cast<uint64_t>(c) * half + (row >> 1));
+    }
+    const uint64_t bank = static_cast<uint64_t>(d.epoch & 1u) * d.n * rs;
+    return d.rx + 4ull * (bank + static_cast<uint64_t>(c) * rs + row);
+}
+
+// 1. push this work-group's tile of rows into slot [me] of every card (its own included).
+VJ_AR_DEV float ldg_f32(const float* base, uint32_t i) {
+    return __uint_as_float(load4(reinterpret_cast<uint64_t>(base) +
+                                4ull * static_cast<uint64_t>(i)));
+}
+
+VJ_AR_DEV void stg_f32(float* base, uint32_t i, float v) {
+    store4(reinterpret_cast<uint64_t>(base) +
+               4ull * static_cast<uint64_t>(i), __float_as_uint(v));
+}
+// Two adjacent FP32 rows of the output: one dwordx2 non-temporal store when the pair is 8 B aligned (contiguous
+// across lanes), else two dword stores.  The output base is only guaranteed 4 B aligned by the dispatcher.
+VJ_AR_DEV void stg_f32_pair(float* base, uint32_t i, float v0, float v1) {
+    const uint64_t addr = reinterpret_cast<uint64_t>(base) + 4ull * static_cast<uint64_t>(i);
+#if defined(VJ_CPU_EMU)
+    store8(addr, __float_as_uint(v0), __float_as_uint(v1));
+#else
+    if ((addr & 7u) == 0u) {
+        store8(addr, __float_as_uint(v0), __float_as_uint(v1));
+    } else {
+        store4(addr, __float_as_uint(v0));
+        store4(addr + 4ull, __float_as_uint(v1));
+    }
+#endif
+}
+
+// `row_off` (M-token verify): token m's rows are rows [m * d.rows, +d.rows) of `partial`, `out` and of every rx slot, the
+// flat layout vj_vm_batch_ar_kernel uses; d.reserved[1] then holds a pitch >= M * d.rows. 0 = the single-token tile.
+VJ_AR_DEV void push_tile(const ArTileDesc& d, uint32_t t, uint32_t tid, uint32_t threads, uint32_t row_off = 0u) {
+    const float* part = reinterpret_cast<const float*>(d.partial);
+    const uint32_t t0 = t * d.tile_rows;
+    const uint32_t r0 = row_off + t0;
+    const uint32_t r1 = row_off + ((t0 + d.tile_rows < d.rows) ? (t0 + d.tile_rows) : d.rows);
+    const uint32_t rs = row_stride(d);
+    const uint32_t n = d.n, me = d.me;
+    const uint64_t eb = static_cast<uint64_t>(d.epoch & 1u) * n;
+    const bool wire16 = (d.reserved[0] & kArFlagFp16Wire) != 0;
+    if (wire16) {
+        if (((r0 & 1u) == 0u) && ((r1 & 1u) == 0u) && ((rs & 1u) == 0u)) {
+            // One lane per 2-row pair: 24 active lanes for a 48-row tile (instead of 6), ONE batched dwordx2
+            // partial load per lane (the old path issued eight serialised glc+waitcnt loads), and one u32 pair
+            // store per peer card.  The wire layout is exactly push_slot's: pair p at u32 word
+            // (epoch&1)*n*(rs/2) + me*(rs/2) + p.
+            const uint32_t half = rs >> 1;
+            const uint64_t wbase = eb * half + static_cast<uint64_t>(me) * half;
+            const uint32_t p0 = r0 >> 1, np = (r1 - r0) >> 1;
+            const uint64_t pbase = reinterpret_cast<uint64_t>(part);
+            const bool align8 = (pbase & 7u) == 0u;
+            if (n == 3u) {
+                const uint64_t b0 = d.peer_rx[0] + 4ull * (wbase + p0);
+                const uint64_t b1 = d.peer_rx[1] + 4ull * (wbase + p0);
+                const uint64_t b2 = d.peer_rx[2] + 4ull * (wbase + p0);
+                for (uint32_t i = tid; i < np; i += threads) {
+                    uint32_t a, b;
+                    const uint64_t src = pbase + 8ull * (p0 + i);
+                    if (align8) load8_f32(src, a, b);
+                    else { a = load4(src); b = load4(src + 4ull); }
+                    const uint32_t w = static_cast<uint32_t>(f32_to_f16(__uint_as_float(a))) |
+                                       (static_cast<uint32_t>(f32_to_f16(__uint_as_float(b))) << 16);
+                    const uint64_t o = 4ull * i;
+                    store4(b0 + o, w); store4(b1 + o, w); store4(b2 + o, w);
+                }
+            } else {
+                for (uint32_t i = tid; i < np; i += threads) {
+                    uint32_t a, b;
+                    const uint64_t src = pbase + 8ull * (p0 + i);
+                    if (align8) load8_f32(src, a, b);
+                    else { a = load4(src); b = load4(src + 4ull); }
+                    const uint32_t w = static_cast<uint32_t>(f32_to_f16(__uint_as_float(a))) |
+                                       (static_cast<uint32_t>(f32_to_f16(__uint_as_float(b))) << 16);
+                    for (uint32_t c = 0; c < n; ++c)
+                        store4(d.peer_rx[c] + 4ull * (wbase + p0 + i), w);
+                }
+            }
+        } else {
+            // Scalar tail in the FP16 wire: the even row of a pair writes both halves (one writer per u32 word).
+            for (uint32_t r = r0 + tid; r < r1; r += threads) {
+                if ((r & 1u) != 0u) continue;
+                for (uint32_t c = 0; c < n; ++c) {
+                    const uint32_t lo = f32_to_f16(ldg_f32(part, r));
+                    const uint32_t hi = (r + 1u < r1) ? f32_to_f16(ldg_f32(part, r + 1u)) : 0u;
+                    store4(push_slot(d, true, c, r), lo | (hi << 16));
+                }
+            }
+        }
+    } else {
+        // FP32 wire: one lane per row (48 active lanes for a 48-row tile), one contiguous dword partial load per
+        // lane and one u32 store per peer card.  Layout is push_slot's FP32 slot exactly.
+        const uint64_t wbase = eb * rs + static_cast<uint64_t>(me) * rs;
+        const uint32_t nr = r1 - r0;
+        const uint64_t pbase = reinterpret_cast<uint64_t>(part);
+        if (n == 3u) {
+            const uint64_t b0 = d.peer_rx[0] + 4ull * (wbase + r0);
+            const uint64_t b1 = d.peer_rx[1] + 4ull * (wbase + r0);
+            const uint64_t b2 = d.peer_rx[2] + 4ull * (wbase + r0);
+            for (uint32_t i = tid; i < nr; i += threads) {
+                const uint32_t v = load4(pbase + 4ull * (r0 + i));
+                const uint64_t o = 4ull * i;
+                store4(b0 + o, v); store4(b1 + o, v); store4(b2 + o, v);
+            }
+        } else {
+            for (uint32_t i = tid; i < nr; i += threads) {
+                const uint32_t v = load4(pbase + 4ull * (r0 + i));
+                for (uint32_t c = 0; c < n; ++c)
+                    store4(d.peer_rx[c] + 4ull * (wbase + r0 + i), v);
+            }
+        }
+    }
+    wait_vm0();
+}
+
+// 2. post flag [me][t] = epoch on every card (one thread).
+VJ_AR_DEV void post_flags(const ArTileDesc& d, uint32_t t) {
+    const uint32_t epoch = d.epoch;
+    const uint32_t n = d.n;
+    const uint64_t off = static_cast<uint64_t>(d.me) * kPeerFlagU32Stride +
+                         static_cast<uint64_t>(t & 63u) * 16u;
+    release_payload();   // payload stores (glc slc) landed before the release flag store; no invalidate needed
+    if (n == 3u) {
+        const uint64_t o4 = 4ull * off;
+        const uint64_t f0 = d.peer_flag[0] + o4;
+        const uint64_t f1 = d.peer_flag[1] + o4;
+        const uint64_t f2 = d.peer_flag[2] + o4;
+#if defined(VJ_CPU_EMU)
+        __atomic_store_n(reinterpret_cast<uint32_t*>(f0), epoch, __ATOMIC_RELEASE);
+        __atomic_store_n(reinterpret_cast<uint32_t*>(f1), epoch, __ATOMIC_RELEASE);
+        __atomic_store_n(reinterpret_cast<uint32_t*>(f2), epoch, __ATOMIC_RELEASE);
+#else
+        store4(f0, epoch); store4(f1, epoch); store4(f2, epoch);
+#endif
+    } else {
+        for (uint32_t c = 0; c < n; ++c) {
+            const uint32_t* dst = reinterpret_cast<uint32_t*>(d.peer_flag[c]) + off;
+#if defined(VJ_CPU_EMU)
+            __atomic_store_n(const_cast<uint32_t*>(dst), epoch, __ATOMIC_RELEASE);
+#else
+            store4(reinterpret_cast<uint64_t>(dst), epoch);
+#endif
+        }
+    }
+    wait_vm0();
+}
+
+// 3. bounded wait for every card's flag of tile t (one thread). false = timed out.
+VJ_AR_DEV bool wait_tile(const ArTileDesc& d, uint32_t t) {
+    const uint32_t epoch = d.epoch;
+    if (epoch == 0u) return false;
+    const uint32_t n = d.n;
+    const uint64_t off = 4ull * (static_cast<uint64_t>(t & 63u) * 16u);
+    if (n == 3u) {
+        // Poll all three cards' flags in one round trip (one waitcnt), retry tightly with s_sleep 0, and check
+        // the 2 s timeout only once per 64 polls instead of an s_memrealtime on every miss.
+        const uint64_t fb = d.flag + off;
+        const uint64_t f0 = fb;
+        const uint64_t f1 = fb + 4ull * kPeerFlagU32Stride;
+        const uint64_t f2 = fb + 8ull * kPeerFlagU32Stride;
+        const uint64_t start = ar_clock();
+        for (uint32_t spin = 0;; ++spin) {
+            uint32_t a, b, c;
+            load3_flags(f0, f1, f2, a, b, c);
+            if (static_cast<int32_t>(a - epoch) >= 0 && static_cast<int32_t>(b - epoch) >= 0 &&
+                static_cast<int32_t>(c - epoch) >= 0)
+                break;
+            if ((spin & 63u) == 63u) {
+                if ((ar_clock() - start) >= kTimeoutTicks || ar_spin_abort(nullptr, spin)) return false;
+            }
+            spin_pause();
+        }
+    } else {
+        for (uint32_t c = 0; c < n; ++c) {
+            const uint64_t src = d.flag + off + 4ull * static_cast<uint64_t>(c) * kPeerFlagU32Stride;
+            const uint64_t start = ar_clock();
+            for (uint32_t spin = 0;; ++spin) {
+                const uint32_t seen = load4(src);
+                if (static_cast<int32_t>(seen - epoch) >= 0) break;
+                if ((spin & 63u) == 63u) {
+                    if ((ar_clock() - start) >= kTimeoutTicks || ar_spin_abort(nullptr, spin)) return false;
+                }
+                spin_pause();
+            }
+        }
+    }
+    // No acquire fence: every peer payload load below is issued glc slc, so no L1 line can serve a stale copy.
+    return true;
+}
+
+// 4. reduce tile t into d.out, cards summed in card order (the vmar order).
+//    Eight rows per iteration and one 16 B glc load per card (FP16 wire) or two (FP32 wire), so a 48-row tile
+//    is six iterations with one waitcnt per iteration instead of one dependent peer round trip per element.
+//    `resid` (nullable): the residual row updated in place by the SAME thread that reduced the row,
+//    resid[r] = sum + resid[r] (residual_rms_q8's x + residual). It must be done here and not by a later loop over
+//    d.out: the out stores are inline asm (glc slc), which the compiler's waitcnt insertion does not track, so a
+//    __syncthreads() after this function gets no s_waitcnt vmcnt(0) and another wave could read d.out before the
+//    reduced value lands (measured: the barrier after reduce_tile in vj_ling_kda_post_q8 had lgkmcnt(0) only).
+// kGlc selects glc slc loads/stores for the residual row (W4 same-launch pre -> post handoff: hidden was written
+// by the pre phase with glc slc, so bypass L1 instead of invalidating the CU L1 on every consumer).
+template <bool kGlc = false>
+VJ_AR_DEV void add_resid(float* resid, uint32_t r, float s) {
+    if (resid) {
+        if constexpr (kGlc) {
+            const float old = ldg_f32(resid, r);
+            stg_f32(resid, r, s + old);
+        } else {
+            resid[r] = s + resid[r];
+        }
+    }
+}
+template <bool kGlcResid = false>
+VJ_AR_DEV void reduce_tile(const ArTileDesc& d, uint32_t t, uint32_t tid, uint32_t threads, float* resid = nullptr,
+                           uint32_t row_off = 0u) {   // row_off: see push_tile; it also offsets `resid`
+    const uint32_t t0 = t * d.tile_rows;
+    const uint32_t r0 = row_off + t0;
+    const uint32_t r1 = row_off + ((t0 + d.tile_rows < d.rows) ? (t0 + d.tile_rows) : d.rows);
+    const uint32_t rs = row_stride(d);
+    float* out = reinterpret_cast<float*>(d.out);
+    const bool wire16 = (d.reserved[0] & kArFlagFp16Wire) != 0;
+    const uint32_t n = d.n;
+    if (wire16) {
+        if (((r0 & 1u) != 0u) || ((r1 & 1u) != 0u) || ((rs & 1u) != 0u)) {
+            // Scalar tail in the FP16 wire: one row per thread, the word selected by row parity.
+            for (uint32_t r = r0 + tid; r < r1; r += threads) {
+                float s = 0.0f;
+                for (uint32_t c = 0; c < n; ++c) {
+                    const uint32_t w = load4(slot(d, true, c, r));
+                    s += ar_f16_to_f32(static_cast<uint16_t>((w >> ((r & 1u) * 16u)) & 0xffffu));
+                }
+                stg_f32(out, r, s);
+                add_resid<kGlcResid>(resid, r, s);
+            }
+            return;
+        }
+        // FP16 wire: one lane per 2-row pair (24 active lanes for a 48-row tile instead of 6).  Each lane does
+        // three overlapped glc slc dword loads (one per card, one waitcnt) and preserves the card-order sum:
+        // card0 -> +card1 -> +card2, exactly as the 8-row path did.
+        const uint32_t half = rs >> 1;
+        const uint64_t bank = static_cast<uint64_t>(d.epoch & 1u) * n * half;
+        const uint32_t p0 = r0 >> 1, np = (r1 - r0) >> 1;
+        if (n == 3u) {
+            const uint64_t s0 = d.rx + 4ull * (bank + p0);
+            const uint64_t s1 = s0 + 4ull * half;
+            const uint64_t s2 = s1 + 4ull * half;
+            for (uint32_t i = tid; i < np; i += threads) {
+                uint32_t wa, wb, wc;
+                load3_payload(s0 + 4ull * i, s1 + 4ull * i, s2 + 4ull * i, wa, wb, wc);
+                const uint32_t r = r0 + (i << 1);
+                float v0 = ar_f16_to_f32(static_cast<uint16_t>(wa & 0xffffu));
+                v0 += ar_f16_to_f32(static_cast<uint16_t>(wb & 0xffffu));
+                v0 += ar_f16_to_f32(static_cast<uint16_t>(wc & 0xffffu));
+                float v1 = ar_f16_to_f32(static_cast<uint16_t>(wa >> 16));
+                v1 += ar_f16_to_f32(static_cast<uint16_t>(wb >> 16));
+                v1 += ar_f16_to_f32(static_cast<uint16_t>(wc >> 16));
+                stg_f32_pair(out, r, v0, v1);
+                add_resid<kGlcResid>(resid, r, v0);
+                add_resid<kGlcResid>(resid, r + 1u, v1);
+            }
+        } else {
+            for (uint32_t i = tid; i < np; i += threads) {
+                const uint32_t r = r0 + (i << 1);
+                float v0 = 0.0f, v1 = 0.0f;
+                for (uint32_t c = 0; c < n; ++c) {
+                    const uint32_t w = load4(d.rx + 4ull * (bank + static_cast<uint64_t>(c) * half + p0 + i));
+                    v0 += ar_f16_to_f32(static_cast<uint16_t>(w & 0xffffu));
+                    v1 += ar_f16_to_f32(static_cast<uint16_t>(w >> 16));
+                }
+                stg_f32_pair(out, r, v0, v1);
+                add_resid<kGlcResid>(resid, r, v0);
+                add_resid<kGlcResid>(resid, r + 1u, v1);
+            }
+        }
+        return;
+    }
+    // FP32 wire: one lane per row (48 active lanes), three overlapped card loads with one waitcnt, sum starting
+    // from 0.0f then cards in order (the vmar order, bit-identical to the old 8-row path).
+    const uint64_t bank = static_cast<uint64_t>(d.epoch & 1u) * n * rs;
+    const uint32_t nr = r1 - r0;
+    if (n == 3u) {
+        const uint64_t s0 = d.rx + 4ull * (bank + r0);
+        const uint64_t s1 = s0 + 4ull * rs;
+        const uint64_t s2 = s1 + 4ull * rs;
+        for (uint32_t i = tid; i < nr; i += threads) {
+            uint32_t wa, wb, wc;
+            load3_payload(s0 + 4ull * i, s1 + 4ull * i, s2 + 4ull * i, wa, wb, wc);
+            const uint32_t r = r0 + i;
+            float v = 0.0f;
+            v += __uint_as_float(wa);
+            v += __uint_as_float(wb);
+            v += __uint_as_float(wc);
+            stg_f32(out, r, v);
+            add_resid<kGlcResid>(resid, r, v);
+        }
+    } else {
+        for (uint32_t i = tid; i < nr; i += threads) {
+            const uint32_t r = r0 + i;
+            float v = 0.0f;
+            for (uint32_t c = 0; c < n; ++c)
+                v += __uint_as_float(load4(d.rx + 4ull * (bank + static_cast<uint64_t>(c) * rs + r)));
+            stg_f32(out, r, v);
+            add_resid<kGlcResid>(resid, r, v);
+        }
+    }
+}
+
+// ---- same-card cross-work-group hand-off (vj_ling_kda_recur_post_q8) ---------------------------------------
+// Producer: payload stores are store4 / stg_f32 (glc slc). Then EVERY wave of the work-group runs handoff_drain()
+// -- s_waitcnt counters are per wave, so a leader-only wait would leave the other waves' stores in flight -- then
+// the work-group barrier, then one thread publishes the flag.
+VJ_AR_DEV void handoff_drain() {
+#if defined(VJ_CPU_EMU)
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#else
+    asm volatile("s_waitcnt vmcnt(0)\n\ts_waitcnt lgkmcnt(0)" ::: "memory");
+#endif
+}
+VJ_AR_DEV void handoff_publish(uint32_t* flag, uint32_t epoch) {
+#if defined(VJ_CPU_EMU)
+    __atomic_store_n(flag, epoch, __ATOMIC_RELEASE);
+#else
+    handoff_drain();
+    store4(reinterpret_cast<uint64_t>(flag), epoch);
+#endif
+}
+// Consumer, one thread per flag: bounded wait until *flag == epoch (equality, see KdaRecurPostArgs::sync).
+VJ_AR_DEV bool handoff_wait(const uint32_t* flag, uint32_t epoch, const uint32_t* status) {
+    if (epoch == 0u) return false;
+    const uint64_t start = ar_clock();
+    for (uint32_t spin = 0;; ++spin) {
+        if (load4(reinterpret_cast<uint64_t>(flag)) == epoch) return true;
+        if ((spin & 63u) == 63u) {
+            if ((ar_clock() - start) >= kTimeoutTicks || ar_spin_abort(status, spin)) return false;
+        }
+        spin_pause();
+    }
+}
+// Consumer, after every flag was seen and before the work-group barrier that releases the payload readers: drop this
+// CU's L1 lines. One wave is enough (the L1 is per CU).
+VJ_AR_DEV void handoff_acquire() {
+#if defined(VJ_CPU_EMU)
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#else
+    asm volatile("s_waitcnt vmcnt(0)\n\tbuffer_wbinvl1\n\ts_waitcnt vmcnt(0)" ::: "memory");
+#endif
+}
+
+}  // namespace ar
+}  // namespace straight
+}  // namespace vjling

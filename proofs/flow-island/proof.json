@@ -1,0 +1,29 @@
+{
+  "claim": "Single-grid HC: distribute each mix row over two CUs, keep entire collapse reduction local. Isolated raw step sensitivity",
+  "baseline_us": 31203.77,
+  "forecast_us": 30963.77,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    },
+    {
+      "name": "saving_per_layer_us",
+      "value": 6,
+      "label": "DERIVED",
+      "source": "t41/a42 vs a42mix MRI: (24.57+24.39-18.0-18.2)/2 rounded down = 6 us/layer"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 240 us saving per matched step, any incorrect output or gate failure"
+}

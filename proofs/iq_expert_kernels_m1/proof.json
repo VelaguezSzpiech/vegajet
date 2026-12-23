@@ -1,0 +1,71 @@
+{
+  "claim": "Fused DP4A (v_dot4_i32_i8) IQ routed-expert kernels for all five GGML IQ types (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S) with <=40 VGPRs, <=10922 B LDS (6 WGs/CU = 24 waves/CU), bit-exact weight decode, fused Gate+Up+SwiGLU and Down+Combine supporting mixed 3/3/3 resident and 4/2/3 & 3/2/4 cold shard layouts reduce routed-expert GPU time per raw M=1 token from 2149 us (unfused FP32 VALU-bound IQ decode) to 983 us (-1166 us, taking full raw token time at 26.7% random miss from 23040 us to 21874 us).",
+  "baseline_us": 23040.0,
+  "forecast_us": 21874.0,
+  "inputs": [
+    {
+      "name": "active_routed_bytes_per_card",
+      "value": 598302720,
+      "label": "DERIVED",
+      "source": "meta/iq1m_allocation.txt exact GGML block sizes: 1794908160 B/tok / 3 cards = 598.30 MB/card (40 layers x 6 experts)"
+    },
+    {
+      "name": "mi50_hbm2_bw_gbs",
+      "value": 840.0,
+      "label": "MEASURED",
+      "source": "docs/kb/MEASURED_LESSONS.md / 3x_mi50_gfx906 spec (MI50 HBM2 streaming ceiling ~840 GB/s; 2-bit streamer measured 0.965 eff)"
+    },
+    {
+      "name": "baseline_fp32_iq_eff_gbs",
+      "value": 320.0,
+      "label": "ESTIMATE",
+      "source": "Unfused FP32 IQ1_S/IQ1_M VALU-bound (~22 VALU cycles / 8 weights -> ~470 GB/s peak, ~320 GB/s with per-row scalar decode)"
+    },
+    {
+      "name": "candidate_dp4a_iq_eff_gbs",
+      "value": 720.0,
+      "label": "ESTIMATE",
+      "source": "v_dot4_i32_i8 (2 inst / 8 weights) + LDS LUT (<=10240 B) + <=40 VGPRs (6 waves/SIMD = 24 waves/CU); 0.85 of 840 GB/s HBM2"
+    },
+    {
+      "name": "empty_launch_us",
+      "value": 1.27,
+      "label": "MEASURED",
+      "source": "qwen4-race/COMMON.md UPDATE 32 on MI50 gfx906"
+    },
+    {
+      "name": "fused_launch_reduction_per_tok",
+      "value": 80,
+      "label": "DERIVED",
+      "source": "40 layers x (5 unfused: gate, up, swiglu, down, combine -> 3 fused: act_quant, gu_swiglu, down_combine) = -80 launches/tok"
+    }
+  ],
+  "iron_rule": [
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "raw_m1",
+      "--delta-ms",
+      "-1.17",
+      "--target-tok-s",
+      "65"
+    ],
+    [
+      "offload",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--mode",
+      "pcie_stream",
+      "--offload-frac",
+      "0.267",
+      "--overlap"
+    ]
+  ],
+  "refuted_if": "Any compiled .hsaco fails vj_strict_gate.py (>40 VGPRs, >10922 B LDS, any spill, >24576 B code, flat loads, or s_bfe_i64) or iron_rule_compiler_gate.py, OR weight decode differs from ggml by >0 bits, OR Q8_32 DP4A end-to-end FFN cosine vs FP32 ggml oracle drops below 0.999, OR card-measured routed-expert bandwidth on MI50 is below 550 GB/s (or >20% slower than forecast)."
+}

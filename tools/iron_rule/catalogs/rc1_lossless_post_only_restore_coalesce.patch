@@ -1,0 +1,742 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e1bb00a..ee7bb80 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -594,8 +594,8 @@ if(NOT VEGAJET_CPU_ONLY)
+                  --gate-bin-dir "$<TARGET_FILE_DIR:vj_isa_scan>" --kernarg-map "${fold_abi}" --require-abi-set
+                  ${fold_src} "${hsaco_out}")
+         endif()
+-        if(name MATCHES "^vj_ds41_fitq_(dot4_hdr|gu|raw_gu|raw_down|raw_down_h128|down_h128|down_h128_m|t3_verify_m|t3_gu_m|verify_shared|shared_gu_retile|ep3)$")
+-            if(name STREQUAL "vj_ds41_fitq_t3_gu_m" OR name STREQUAL "vj_ds41_fitq_ep3")
++        if(name MATCHES "^vj_ds41_fitq_(dot4_hdr|gu|gu_r|raw_gu|raw_down|raw_down_h128|down_h128|down_h128_m|t3_verify_m|t3_gu_m|t3_gu_m_g37|verify_shared|shared_gu_retile|ep3)$")
++            if(name MATCHES "^vj_ds41_fitq_(t3_gu_m|t3_gu_m_g37|ep3)$")
+                 list(APPEND extra_deps "${module_dir}/vj_ds41_fitq_act_bridge.hip")
+             endif()
+             if(name STREQUAL "vj_ds41_fitq_gu")
+@@ -604,8 +604,14 @@ if(NOT VEGAJET_CPU_ONLY)
+             find_program(VEGAJET_PYTHON3 python3 REQUIRED)
+             set(strict_gate "${CMAKE_CURRENT_SOURCE_DIR}/tools/vj_strict_gate.py")
+             set(fitq_abi "${module_dir}/${name}.kernargs")
++            if(name STREQUAL "vj_ds41_fitq_gu_r")
++                set(fitq_abi "${module_dir}/vj_ds41_fitq_gu.kernargs")
++            endif()
+             list(APPEND extra_deps "${strict_gate}" "${fitq_abi}")
+             set(fitq_lds 10922)
++            if(name STREQUAL "vj_ds41_fitq_t3_gu_m_g37")
++                set(fitq_lds 10368)
++            endif()
+             if(name MATCHES "^vj_ds41_fitq_raw_")
+                 list(APPEND extra_deps "${module_dir}/vj_ds41_fitq_act_bridge.hip")
+                 if(name STREQUAL "vj_ds41_fitq_raw_gu")
+@@ -613,7 +619,10 @@ if(NOT VEGAJET_CPU_ONLY)
+                 endif()
+             endif()
+             set(fitq_vgpr 40)
+-            if(name STREQUAL "vj_ds41_fitq_shared_gu_retile")
++            if(name STREQUAL "vj_ds41_fitq_gu_r")
++                set(fitq_vgpr 36)
++                set(fitq_lds 4608)
++            elseif(name STREQUAL "vj_ds41_fitq_shared_gu_retile")
+                 set(fitq_vgpr 48)
+             endif()
+             set(fitq_checks --max-vgpr ${fitq_vgpr} --max-lds ${fitq_lds} --kernarg-map "${fitq_abi}"
+@@ -631,7 +640,7 @@ if(NOT VEGAJET_CPU_ONLY)
+                 list(APPEND extra_deps "${module_dir}/vj_ds41_fitq_dot4_hdr.hip" "${module_dir}/vj_ds41_fitq_verify.hpp")
+             endif()
+             set(fitq_exact)
+-            if(name MATCHES "^vj_ds41_fitq_(verify_shared|shared_gu_retile|raw_down_h128)$")
++            if(name MATCHES "^vj_ds41_fitq_(gu_r|verify_shared|shared_gu_retile|raw_down_h128|t3_gu_m_g37)$")
+                 set(fitq_exact --require-abi-set)
+             endif()
+             list(APPEND extra_gates COMMAND "${VEGAJET_PYTHON3}" "${strict_gate}" ${fitq_checks} ${fitq_exact} "${hsaco_out}"
+@@ -2092,6 +2101,7 @@ vj_test(test_verify_path)
+ target_sources(vegajet_core PRIVATE core/prefix_cache.cpp core/cont_batch.cpp core/prefix_cache_12g.cpp)
+ vj_test(test_prefix_batching)
+ vj_test(test_prefix_cache_12g)
++vj_test(test_ds41_restore_coalesce_cpu)
+ vj_test(test_ds41_anchor_admission_cpu)
+ set_tests_properties(test_ds41_anchor_admission_cpu PROPERTIES TIMEOUT 30)
+ vj_test(test_decode_vocab_mubuf_argmax)
+diff --git a/core/ds41_trunk_mega_env.hpp b/core/ds41_trunk_mega_env.hpp
+new file mode 100644
+index 0000000..b595e4d
+--- /dev/null
++++ b/core/ds41_trunk_mega_env.hpp
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++#include <cstdlib>
++#include <cstring>
++
++namespace vjtm {
++// POST_ONLY is the existing MEGA + NO_PRE packet policy. Use the same
++// producers, eligibility checks and template keys; never mutate the environment.
++inline bool post_only(const char* (*get)(const char*) = nullptr) {
++    constexpr auto name = "VJ_DS41_VERIFY_TRUNK_MEGA_POST_ONLY";
++    const char* v = get ? get(name) : std::getenv(name);
++    return v && !std::strcmp(v, "1");
++}
++inline bool enabled() {
++    const char* v = std::getenv("VJ_DS41_VERIFY_TRUNK_MEGA");
++    return (v && !std::strcmp(v, "1")) || post_only();
++}
++inline bool no_pre() {
++    const char* v = std::getenv("VJ_DS41_VERIFY_TRUNK_MEGA_NO_PRE");
++    return (v && !std::strcmp(v, "1")) || post_only();
++}
++}  // namespace vjtm
+diff --git a/core/ds41_verify_trunk_mega.hpp b/core/ds41_verify_trunk_mega.hpp
+index 92886df..2b530f7 100644
+--- a/core/ds41_verify_trunk_mega.hpp
++++ b/core/ds41_verify_trunk_mega.hpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+ #pragma once
+ #include "core/ds41_verify_short.hpp"
++#include "core/ds41_trunk_mega_env.hpp"
+ #include "ops/kernels/vj_ds41_verify_trunk_mega.hpp"
+ #include <cmath>
+ #include <string>
+@@ -11,14 +12,6 @@ inline constexpr const char* wire_conflict =
+ inline constexpr bool post_cols(unsigned cols) {
+     return cols == 2048 || cols == 3072 || cols == 4096;
+ }
+-inline bool enabled() {
+-    const char* v = std::getenv("VJ_DS41_VERIFY_TRUNK_MEGA");
+-    return v && !std::strcmp(v, "1");
+-}
+-inline bool no_pre() {
+-    const char* v = std::getenv("VJ_DS41_VERIFY_TRUNK_MEGA_NO_PRE");
+-    return v && !std::strcmp(v, "1");
+-}
+ inline constexpr const char* kObjects[] = {"vj_ds41_verify_trunk_mega_pre.hsaco",
+                                            "vj_ds41_verify_trunk_mega_post.hsaco"};
+ 
+diff --git a/core/prefix_cache_12g.cpp b/core/prefix_cache_12g.cpp
+index 0da9a30..ba5e80d 100644
+--- a/core/prefix_cache_12g.cpp
++++ b/core/prefix_cache_12g.cpp
+@@ -1648,12 +1648,12 @@ bool PrefixCache::restore(const int32_t* tokens, uint32_t n_tokens, StateIO& io,
+     // require the exact host image (catches a lost / partial / mis-addressed upload on any rank before decode starts).
+     std::vector<uint8_t> vtmp;
+     vtmp.reserve(verify);
+-    const auto put = [&](size_t ri, uint64_t off, const uint8_t* src, size_t n) -> bool {
++    const auto prepare = [&] {
+         if (!current()) return fail("restore slot changed");
+         if (!plan.write_calls && before_write && !before_write(why)) return false;
+-        if (!current()) return fail("restore slot changed during reset");
+-        if (!io.write(ri, off, src, n, why)) return false;
+-        ++plan.write_calls;
++        return current() || fail("restore slot changed during reset");
++    };
++    const auto read_back = [&](size_t ri, uint64_t off, const uint8_t* src, size_t n) -> bool {
+         if (io.verify_restore && io.read_rank &&
+             !ranks_hold(layout_, io, 0, ri, off, src, n, "the host image", false, &vtmp, why)) {
+             lk.lock();
+@@ -1663,6 +1663,11 @@ bool PrefixCache::restore(const int32_t* tokens, uint32_t n_tokens, StateIO& io,
+         }
+         return true;
+     };
++    const auto put = [&](size_t ri, uint64_t off, const uint8_t* src, size_t n) {
++        if (!prepare() || !io.write(ri, off, src, n, why)) return false;
++        ++plan.write_calls;
++        return read_back(ri, off, src, n);
++    };
+     // 1. chunk rows [0, E): one coalesced write per compressed region per batch of chunks (absolute rows are
+     //    contiguous across consecutive chunks). Batches bound the temporary host buffer (~8 MiB per region).
+     std::vector<uint8_t> buf;
+@@ -1715,10 +1720,40 @@ bool PrefixCache::restore(const int32_t* tokens, uint32_t n_tokens, StateIO& io,
+         }
+     }
+     // 3. anchor state (Window rings + Pools + boundary Hidden at P).
+-    for (size_t ri = 0; ri < layout_.regions.size(); ++ri) {
+-        const RegionSpec& r = layout_.regions[ri];
+-        if (!is_fixed(r.kind)) continue;
+-        if (!put(ri, 0, a_state->data() + I.state_off[ri], static_cast<size_t>(r.bytes))) return false;
++    if (!a_state || a_state->size() != fixed) return fail("invalid fixed restore image");
++    for (size_t ri = 0; ri < layout_.regions.size();) {
++        const auto& r = layout_.regions[ri];
++        if (!is_fixed(r.kind)) { ++ri; continue; }
++        // Never join across an image, a compressed region or a source gap.
++        // Keep each broadcast within the backend's 4 MiB staging window.
++        size_t limit = ri + 1;
++        uint64_t bytes = r.bytes;
++        while (io.write_fixed_run && limit < layout_.regions.size()) {
++            const auto& next = layout_.regions[limit];
++            if (!is_fixed(next.kind) || I.state_off[limit] != I.state_off[ri] + bytes ||
++                bytes + next.bytes > (4u << 20)) break;
++            if (!current()) return fail("restore slot changed");
++            bytes += next.bytes;
++            ++limit;
++        }
++        if (limit == ri + 1) {
++            if (!put(ri, 0, a_state->data() + I.state_off[ri], r.bytes)) return false;
++            ++ri;
++            continue;
++        }
++        // A gap on even one destination rank shortens the run. Read back
++        // each original range separately so the verification budget is unchanged.
++        while (ri < limit) {
++            if (!prepare()) return false;
++            const size_t end = io.write_fixed_run(layout_, ri, limit, a_state->data() + I.state_off[ri], why);
++            if (!end) return false;
++            if (end <= ri || end > limit) return fail("invalid fixed restore run");
++            ++plan.write_calls;
++            for (; ri < end; ++ri) {
++                if (!current()) return fail("restore slot changed");
++                if (!read_back(ri, 0, a_state->data() + I.state_off[ri], layout_.regions[ri].bytes)) return false;
++            }
++        }
+     }
+     if (!current()) return fail("restore slot changed before drain");
+     if (finish && !finish(plan, why)) return false;
+diff --git a/core/prefix_cache_12g.hpp b/core/prefix_cache_12g.hpp
+index 4ef1367..9648389 100644
+--- a/core/prefix_cache_12g.hpp
++++ b/core/prefix_cache_12g.hpp
+@@ -121,6 +121,10 @@ struct StateIO {
+                        std::string* why)> read_rank;
+     bool verify_restore = false;
+     bool verify_capture = true;
++    // Optional broadcast of a contiguous prefix of fixed regions [first, limit)
++    // from one pinned image. Return the first unwritten index, or 0 on failure.
++    std::function<size_t(const Layout&, size_t first, size_t limit, const uint8_t* src,
++                         std::string* why)> write_fixed_run;
+ };
+ 
+ struct Match {
+@@ -148,7 +152,7 @@ struct RestorePlan {
+     uint32_t anchor_tokens = 0;  // resume position P (>= anchor_chunks * chunk_tokens): engine prefills from here
+     uint32_t anchor_flags = 0;   // kAnchor* flags recorded at capture
+     bool has_window_anchor = false;
+-    uint32_t write_calls = 0;    // StateIO::write calls issued (coalescing diagnostics)
++    uint32_t write_calls = 0;    // broadcasts issued (including coalesced runs)
+     uint32_t net_skipped_tokens = 0, replay_tokens = 0;
+ };
+ 
+diff --git a/core/prefix_restore.hpp b/core/prefix_restore.hpp
+new file mode 100644
+index 0000000..394ec36
+--- /dev/null
++++ b/core/prefix_restore.hpp
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#pragma once
++#include "core/prefix_cache_12g.hpp"
++#include <cstdlib>
++#include <cstring>
++
++namespace vegajet::prefix12g {
++
++// The cache certifies source adjacency. Only the engine knows destination VAs;
++// require the same run on every rank before issuing one shared upload.
++template<class Replica, class Backend>
++void enable_fixed_runs(StateIO& io, Replica& replica, Backend& backend) {
++    const char* flag = std::getenv("VJ_DS41_RESTORE_COALESCE");
++    if (!flag || std::strcmp(flag, "1")) return;
++    io.write_fixed_run = [&replica, &backend, ranks = io.ranks](const Layout& layout, size_t first, size_t limit,
++                                                               const uint8_t* src, std::string* why) -> size_t {
++        auto fail = [&](const char* reason) -> size_t {
++            if (why) *why = reason;
++            return 0;
++        };
++        typename Backend::SharedUpload dst[8];
++        if (!ranks || ranks > 8 || replica.ranks.size() != ranks || replica.st.size() != ranks)
++            return fail("prefix cache fixed run: invalid rank count");
++        if (!src || first >= limit || limit > layout.regions.size())
++            return fail("prefix cache fixed run: invalid range");
++        size_t bytes = 0, end = first;
++        for (; end < limit; ++end) {
++            const auto& spec = layout.regions[end];
++            if (!spec.bytes || spec.bytes > (4u << 20) - bytes)
++                return fail("prefix cache fixed run: invalid upload size");
++            bool adjacent = true;
++            for (size_t t = 0; t < ranks; ++t) {
++                const auto& regs = replica.st[t].prefix_kv_regions;
++                if (end >= regs.size()) return fail("prefix cache fixed run: missing region");
++                const auto& reg = regs[end];
++                if (!reg.va || reg.va > UINT64_MAX - spec.bytes || reg.bytes != spec.bytes ||
++                    reg.kind != uint8_t(spec.kind) || reg.layer != spec.layer || reg.ratio != spec.ratio ||
++                    reg.row_stride != spec.row_stride || reg.win_slots != spec.win_slots)
++                    return fail("prefix cache fixed run: invalid destination");
++                if (end == first) dst[t] = {replica.ranks[t], reg.va};
++                else if (reg.va != dst[t].va + bytes) adjacent = false;
++            }
++            if (!adjacent) break;
++            bytes += spec.bytes;
++        }
++        return backend.upload_many_same(dst, ranks, src, bytes, why) ? end : 0;
++    };
++}
++}  // namespace vegajet::prefix12g
+diff --git a/core/vm_ds41_dispatch.cpp b/core/vm_ds41_dispatch.cpp
+index 5285473..fb62e07 100644
+--- a/core/vm_ds41_dispatch.cpp
++++ b/core/vm_ds41_dispatch.cpp
+@@ -12,6 +12,7 @@
+ #include "ops/kernels/vj_ds41_verify_router_v3.hpp"
+ #include "core/vm_engine.hpp"
+ #include "core/ds41_scratch_alias.hpp"
++#include "core/ds41_trunk_mega_env.hpp"
+ #include "core/ds41_shard_attn_tp3.hpp"
+ #include "core/ds41_ep3_moe.hpp"
+ #include "core/kfd_device.hpp"
+@@ -185,10 +186,7 @@ bool verify_lean_m2_on() {
+ }
+ 
+ // MEGA needs the canonical v5 producers, not a trunk_sol replacement.
+-static bool mega_sources() {
+-    const char* v = std::getenv("VJ_DS41_VERIFY_TRUNK_MEGA");
+-    return v && !std::strcmp(v, "1");
+-}
++static bool mega_sources() { return vjtm::enabled(); }
+ 
+ bool verify_sol_v2_on() {
+     if (verify_pmc_kill_on()) return true;
+@@ -426,6 +424,17 @@ bool pack_fitq_ep3(unsigned stage, const FitqRoute& r, uint32_t first, uint32_t
+     return true;
+ }
+ 
++// Select exactly one ELF at setup: R and stock export the same scalar ABI.
++const char* fitq_scalar_gu_object() {
++    const char* v = std::getenv("VJ_DS41_FITQ_GU_R");
++    return v && !std::strcmp(v, "1") ? "vj_ds41_fitq_gu_r.hsaco" : "vj_ds41_fitq_gu.hsaco";
++}
++
++bool fitq_gu_m12_g37_on() {
++    const char* v = std::getenv("VJ_DS41_FITQ_GU_M12_G37");
++    return v && !std::strcmp(v, "1");
++}
++
+ bool pack_fitq_route(unsigned stage, const FitqRoute& r, vmling::Dispatch* out, std::string* why) {
+     namespace mf = vjpack::manifest;
+     if (!out || !r.m || r.m>12 || stage > kFitqRawDownH128Stage || !r.gate || !r.up || !r.down || !r.x || !r.ids || !r.scratch ||
+@@ -442,7 +451,7 @@ bool pack_fitq_route(unsigned stage, const FitqRoute& r, vmling::Dispatch* out,
+         const auto* p = reinterpret_cast<const uint8_t*>(&a);
+         out->args.assign(p, p+sizeof(a));
+         fin(out, symbol, bridge ? "vj_ds41_fitq_act_bridge.hsaco" :
+-            stage == kFitqGuStage ? "vj_ds41_fitq_gu.hsaco" : "vj_ds41_fitq_dot4_hdr.hsaco",
++            stage == kFitqGuStage ? fitq_scalar_gu_object() : "vj_ds41_fitq_dot4_hdr.hsaco",
+             wg, blocks, stage ? pairs : r.m);
+     };
+     if (stage == kFitqRawGuStage || stage == kFitqRawDownStage) {
+@@ -487,7 +496,17 @@ bool pack_fitq_route(unsigned stage, const FitqRoute& r, vmling::Dispatch* out,
+                              mf::kFitqT3Unit, fitq_hdr::abi_v1};
+         put(fitq_hdr::GuArgs{{g,r.ids,gu_stride,r.experts},r.up,up},
+             grouped ? kFitqBatchGu : "vj_ds41_fitq_t3_gu_hdr", grouped ? 512 : 256, inter/16);
+-        if (grouped) out->object = "vj_ds41_fitq_t3_gu_m.hsaco";
++        if (grouped) {
++            // Preserve all 72 slots in the ABI and scratch layout. Only the
++            // dedicated entry understands the shortened workgroup grid.
++            if (r.m == fitq_verify::max_m && fitq_gu_m12_g37_on()) {
++                out->symbol = kFitqBatchGuG37;
++                out->grid_y = fitq_verify::gu_g37;
++                out->object = "vj_ds41_fitq_t3_gu_m_g37.hsaco";
++            } else {
++                out->object = "vj_ds41_fitq_t3_gu_m.hsaco";
++            }
++        }
+         return true;
+     }
+     const bool dn = stage >= 4;
+diff --git a/core/vm_ds41_dispatch.hpp b/core/vm_ds41_dispatch.hpp
+index 266369f..6313b1a 100644
+--- a/core/vm_ds41_dispatch.hpp
++++ b/core/vm_ds41_dispatch.hpp
+@@ -53,6 +53,9 @@ inline constexpr unsigned kFitqRawDownStage = 14; // gate and up -> combine inpu
+ inline constexpr unsigned kFitqRawDownH128Stage = 15; // scalar bridge frames -> combine input
+ inline constexpr const char* kFitqRawDownH128 = "vj_ds41_fitq_raw_down_h128";
+ inline constexpr const char* kFitqBatchGu = "vj_ds41_fitq_t3_gu_m";
++inline constexpr const char* kFitqBatchGuG37 = "vj_ds41_fitq_t3_gu_m_g37";
++bool fitq_gu_m12_g37_on();
++const char* fitq_scalar_gu_object();
+ inline constexpr const char* kFitqBatchBridge = "vj_ds41_fitq_gu_bridge_m";
+ inline constexpr const char* kFitqW4GuAct = "vj_ds41_fitq_w4_gu_act";
+ inline constexpr const char* kFitqW4GuRetile = "vj_ds41_fitq_w4_gu_act_retile";
+diff --git a/core/vm_engine.cpp b/core/vm_engine.cpp
+index f02ff46..a6a13b1 100644
+--- a/core/vm_engine.cpp
++++ b/core/vm_engine.cpp
+@@ -5,6 +5,7 @@
+ #include "core/ds41_head_rescan.hpp"
+ #include "core/committed_loop_guard.hpp"
+ #include "core/quiesce.hpp"
++#include "core/prefix_restore.hpp"
+ #include "core/rig_safety_armor.hpp"
+ #include "core/ds41_dispatch_hot.hpp"
+ #include "core/ds41_ep3_moe.hpp"
+@@ -12377,6 +12378,7 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
+                             const bool args_ok = s.standalone_args && s.standalone.size() == s.standalone_args->size();
+                             if (l_ok && !args_ok) { lw = "standalone args unavailable"; l_ok = false; }
+                             s.ds41_verify_k.clear();
++                            s.ds41_g37_generation = UINT64_MAX;
+                             if (l_ok && vjcoprune::config_from_env().acceptmoe) {
+                                 s.ds41_verify_commit_va = a.alloc(kAlign, kAlign, kfd::Tier::HOT);
+                                 if (!s.ds41_verify_commit_va) {
+@@ -12411,6 +12413,12 @@ bool VmEngine::setup_replica(const universal::Executor& ex, Replica& rep, std::s
+                                         bind_verify(name);
+                                         if (!s.ds41_verify_k.count(name)) return fail(std::string("missing FITQ verify symbol: ")+name);
+                                     }
++                                    if (vmds41::fitq_gu_m12_g37_on()) {
++                                        bind_verify(vmds41::kFitqBatchGuG37);
++                                        if (!s.ds41_verify_k.count(vmds41::kFitqBatchGuG37))
++                                            return fail("missing paired FITQ M12 GU symbol");
++                                        s.ds41_g37_generation = be_->code_generation();
++                                    }
+                                 }
+                                 const bool retile = ds41_verify_env_on("VJ_DS41_FITQ_SHARED_GU_RETILE");
+                                 if (retile) {
+@@ -17577,7 +17585,7 @@ prefix12g::StateIO VmEngine::prefix_cache_io(Replica& r) {
+         Replica& rr = *rp;
+         const size_t R = rr.ranks.size();
+         Backend::SharedUpload dsts[8];
+-        if (R == 0 || R > 8u) {
++        if (R == 0 || R > 8u || rr.st.size() != R) {
+             if (ew) *ew = "prefix cache write: unsupported rank count";
+             return false;
+         }
+@@ -17588,7 +17596,7 @@ prefix12g::StateIO VmEngine::prefix_cache_io(Replica& r) {
+                 return false;
+             }
+             const auto& reg = rr.st[t].prefix_kv_regions[ri];
+-            if (off + n > reg.bytes) {
++            if (!reg.va || reg.va > UINT64_MAX - reg.bytes || off > reg.bytes || n > reg.bytes - off) {
+                 if (ew) *ew = "prefix cache write: offset out of range";
+                 return false;
+             }
+@@ -17888,6 +17896,7 @@ bool VmEngine::prefix_cache_restore_prompt(Replica& r, const std::vector<int32_t
+     const size_t R = r.ranks.size();
+     if (R == 0 || R > 8u) return true;  // DS4.1 TP ranks per replica are 1..4; SharedUpload array is 8
+     prefix12g::StateIO io = prefix_cache_io(r);
++    prefix12g::enable_fixed_runs(io, r, *be_);
+     std::string iowhy;
+     auto req = prefix_requirements_;
+     // Only dual raw has a dedicated draft-window rebuild. Even a scalar suffix
+@@ -24326,6 +24335,18 @@ bool VmEngine::prefill_chunk(Replica& r, const int32_t* toks, uint32_t pos0, uin
+     }
+     const bool hy4 = !r.st.empty() && r.st[0].hy4_hybrid;  // iHC MLA hybrid batch (VJ_HY4_BATCH_*)
+     const bool ds41_v = hy4 && !r.st.empty() && r.st[0].ds41_verify;  // DS41 batched verify (VEGAJET_DS41_VERIFY)
++    if (ds41_v && M == fitq_verify::max_m && r.st[0].ds41_g37_generation != UINT64_MAX) {
++        // swap_code rebinds each logical object in place and drops the device
++        // rings/specs. Discard the matching host templates and replay too.
++        const uint64_t generation = be_->code_generation();
++        if (r.st[0].ds41_g37_generation != generation) {
++            if (r.ds41_verify_templates) {
++                r.ds41_verify_templates->ranks.clear();
++                r.ds41_verify_templates->full.clear();
++            }
++            for (auto& st : r.st) st.ds41_g37_generation = generation;
++        }
++    }
+     if (ds41_v && (M > vjburst::width || (r.st[0].hybrid_verify_rows && M > r.st[0].hybrid_verify_rows))) {
+         if (why) *why = "verify width exceeds configured DS41 undo/scratch capacity";
+         return false;
+@@ -33843,6 +33864,7 @@ public:
+     double xray_ticks_per_us(uint32_t r) const override {
+         return r < dev_.devices().size() && dev_.devices()[r].gfx_target_version == 90006 ? 25.0 : 0.0;
+     }
++    uint64_t code_generation() const override { return dev_.reload_generation(); }
+     void track_load_dispatches() override { dev_.record_dispatches(true); }
+     void mark_dispatch_epoch() override { dev_.mark_dispatch_epoch(); }
+     bool swap_code(const std::string& dir, std::vector<std::string>* swapped, std::string* why) override {
+@@ -34267,6 +34289,10 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
+             if (!vmds41::moe_ep3_on() && ds41_verify_env_on("VJ_DS41_FITQ_VERIFY_GU_FUSE")) {
+                 const std::string path=resolved_dir+"/vj_ds41_fitq_t3_gu_m.hsaco";
+                 if (!b->dev_.load_code_object(path,&e)) return fail("loading "+path+": "+e);
++                if (vmds41::fitq_gu_m12_g37_on()) {
++                    const std::string paired = resolved_dir + "/" + vmds41::kFitqBatchGuG37 + ".hsaco";
++                    if (!b->dev_.load_code_object(paired,&e)) return fail("loading "+paired+": "+e);
++                }
+             }
+             if (ds41_verify_env_on("VJ_DS41_FITQ_SHARED_GU_RETILE")) {
+                 const std::string path = resolved_dir + "/vj_ds41_fitq_shared_gu_retile.hsaco";
+@@ -34280,7 +34306,7 @@ std::shared_ptr<Backend> open_kfd_backend(uint32_t ranks, const std::string& hsa
+         const bool fused = plan ? std::any_of(plan->launches.begin(), plan->launches.end(),
+             [](const auto& l) { return l.attrs.count("fitq_gu_fuse"); }) : ds41_toggles.fitq_gu_fuse;
+         if (fused) {
+-            const std::string path = resolved_dir + "/vj_ds41_fitq_gu.hsaco";
++            const std::string path = resolved_dir + "/" + vmds41::fitq_scalar_gu_object();
+             if (!b->dev_.load_code_object(path, &e)) return fail("loading " + path + ": " + e);
+         }
+         const bool down_h128 = plan ? std::any_of(plan->launches.begin(), plan->launches.end(),
+diff --git a/core/vm_engine.hpp b/core/vm_engine.hpp
+index 89af326..93f7537 100644
+--- a/core/vm_engine.hpp
++++ b/core/vm_engine.hpp
+@@ -341,6 +341,7 @@ public:
+     // Judge warm A/B: point every kernel this backend resolved at the same-named kernel of the code objects in `dir`
+     // (host state, weights and kernargs untouched). Only valid when host code is identical between the arms.
+     virtual bool reset_peer_state() { return false; }
++    virtual uint64_t code_generation() const { return 0; }
+     virtual void track_load_dispatches() {}  // call before the model loads when swap_code will be used
+     virtual void mark_dispatch_epoch() {}    // warm A/B: call before every sweep run (core/kfd_swap_guard.hpp)
+     virtual bool swap_code(const std::string& dir, std::vector<std::string>* swapped, std::string* why) {
+@@ -609,6 +610,7 @@ struct RankState {
+     static constexpr uint32_t kMaxVerifySnap = 11;
+     std::map<std::string, uint64_t> ling_verify_k;  // VEGAJET_LING_VERIFY: vmling::verify_kernel_names() that are loaded
+     std::map<std::string, uint64_t> ds41_verify_k;  // VEGAJET_DS41_VERIFY: vj_verify_{gu,down,dense_tile}_{m4,m6} kernel objects
++    uint64_t ds41_g37_generation = UINT64_MAX;       // unbound unless M12 paired GU was resolved
+     bool ds41_verify = false;                        // this rank armed the DS41 M=2..6 batched verify pass
+     bool ds41_verify_reg_tile = false;               // VJ_DS41_VERIFY_REG_TILE=1: dense trunk projections use vj_verify_dense_tile
+     uint64_t ds41_verify_onepass_count = 0;          // VJ_DS41_VERIFY_ROUTER_ONEPASS=1 self-resetting arrival word
+diff --git a/core/vm_lower_ds41.cpp b/core/vm_lower_ds41.cpp
+index d86677b..856a5a2 100644
+--- a/core/vm_lower_ds41.cpp
++++ b/core/vm_lower_ds41.cpp
+@@ -4,6 +4,7 @@
+ #include "core/vm_lower_ds41.hpp"
+ #include "core/vjpack_manifest.hpp"
+ #include "core/ds41_defaults.hpp"
++#include "core/ds41_trunk_mega_env.hpp"
+ #include "core/ds41_dspark_dloop.hpp"
+ #include "core/ds41_verify_tree.hpp"
+ 
+@@ -421,7 +422,7 @@ Ds41Toggles ds41_toggles_from_env(const char* (*gv)(const char*)) {
+     const char* verify = gv ? gv("VEGAJET_DS41_VERIFY") : ds41_verify_setting();
+     if (gv && !verify && (m12 || toggle_opt_in(gv, "VJ_DS41_VERIFY_M12"))) verify = "12";
+     const char* sol = gv ? gv("VJ_DS41_VERIFY_SOL_V2") : std::getenv("VJ_DS41_VERIFY_SOL_V2");
+-    const bool mega = toggle_opt_in(gv, "VJ_DS41_VERIFY_TRUNK_MEGA");
++    const bool mega = toggle_opt_in(gv, "VJ_DS41_VERIFY_TRUNK_MEGA") || vjtm::post_only(gv);
+     if ((mega || (sol && !std::strcmp(sol, "1"))) && verify && *verify && std::strcmp(verify, "0")) {
+         // Request canonical producers without changing the model's weight
+         // precision. Non-W4A8 pairs remain unfused at packet selection.
+diff --git a/tests/test_ds41_mega_dispatch_cpu.cpp b/tests/test_ds41_mega_dispatch_cpu.cpp
+index 619ba7c..67d0014 100644
+--- a/tests/test_ds41_mega_dispatch_cpu.cpp
++++ b/tests/test_ds41_mega_dispatch_cpu.cpp
+@@ -406,12 +406,21 @@ static void run(unsigned m, bool pmc) {
+         assert(vjtm::cache_epochs(ds[r], 0, ranks[r], patches[r]));
+         auto corrupt = ds[r];
+         auto fused = unpack<vjwar6::Args>(p);
++        // Replay the device's width guard, not merely the host selector.
++        const unsigned cap = m <= vjwar6::narrow::kMaxM ? vjwar6::narrow::kMaxM : vjwar6::kMaxM;
++        assert(fused.ar.M == m && vjwar6::supported(fused, cap));
++        if (m <= 6) assert(!vjwar6::supported(fused, 12)); // old wide-only guard
+         for (unsigned cols : {0u, 1024u, 2560u, 5120u}) {
+             fused.d.cols = cols;
+             std::memcpy(corrupt[4].kernarg, &fused, sizeof fused);
+             assert(!vjtm::cache_epochs(corrupt, 0, ranks[r], patches[r]));
+         }
+     }
++    if (vjtm::no_pre()) {
++        // POST_ONLY retains the original HC/dense/RMS packets and their patches.
++        for (unsigned r = 0; r < 3; ++r) assert(ds[r][1].kernel_object != 100 + r);
++        return;
++    }
+     auto fold = [&] { return vjtm::fold_pre(ds, ranks, patches, cuts, m); };
+     for (unsigned r = 0; r < 3; ++r) {
+         auto save = ds[r][1];
+@@ -512,12 +521,34 @@ int main() {
+     unsetenv("VJ_DS41_VERIFY_SOL_V2");
+     unsetenv("VJ_DS41_FAST_VERIFY");
+     unsetenv("VJ_DS41_VERIFY_AR_V5");
+-    setenv("VJ_DS41_VERIFY_TRUNK_MEGA", "1", 1);
++    unsetenv("VJ_DS41_VERIFY_TRUNK_MEGA");
++    unsetenv("VJ_DS41_VERIFY_TRUNK_MEGA_NO_PRE");
++    constexpr auto post_only = "VJ_DS41_VERIFY_TRUNK_MEGA_POST_ONLY";
++    setenv(post_only, "true", 1);
++    assert(!vjtm::enabled() && !vjtm::no_pre());
++    unsetenv("VJ_DS41_VERIFY_PMC_KILL");
+     unsetenv("VJ_DS41_VERIFY_M2_ULTRA");
+     unsetenv("VJ_DS41_VERIFY_LEAN_M2");
+     unsetenv("VJ_DS41_VERIFY_MOE_PREP_FUSE");
+     unsetenv("VJ_DS41_VERIFY_MACRO_FUSED");
+     unsetenv("VJ_DS41_VERIFY_FLAT_FUSE");
++    vmplan::TokenPlan plan{};
++    RankState rank{};
++    const auto key = [&] {
++        return hot::ds41_template_key(plan, rank, 12, 0, 1, false, false, false, false, false, false,
++                                      false, false, false, false, false, false, false);
++    };
++    setenv(post_only, "1", 1);
++    assert(vjtm::enabled() && vjtm::no_pre() && vmds41::verify_v5_sources_on());
++    const auto post = key();
++    assert(post.trunk_mega && post.trunk_mega_no_pre);
++    for (unsigned m = 2; m <= 12; ++m) run(m, false);
++    unsetenv(post_only);
++    setenv("VJ_DS41_VERIFY_TRUNK_MEGA", "1", 1);
++    assert(vjtm::enabled() && !vjtm::no_pre() && !(post == key()));
++    setenv("VJ_DS41_VERIFY_TRUNK_MEGA_NO_PRE", "1", 1);
++    assert(post == key());
++    unsetenv("VJ_DS41_VERIFY_TRUNK_MEGA_NO_PRE");
+     for (bool pmc : {false, true}) {
+         setenv("VJ_DS41_VERIFY_PMC_KILL", pmc ? "1" : "0", 1);
+         for (unsigned m = 2; m <= 12; ++m)
+diff --git a/tests/test_ds41_restore_coalesce_cpu.cpp b/tests/test_ds41_restore_coalesce_cpu.cpp
+new file mode 100644
+index 0000000..0510834
+--- /dev/null
++++ b/tests/test_ds41_restore_coalesce_cpu.cpp
+@@ -0,0 +1,172 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++#undef NDEBUG
++#include "core/prefix_restore.hpp"
++#include <array>
++#include <cassert>
++#include <cstdio>
++
++using namespace vegajet::prefix12g;
++using K = RegionKind;
++struct Region {
++    uint64_t va, bytes;
++    uint32_t layer, ratio, row_stride, win_slots;
++    uint8_t kind;
++};
++struct Rank { std::vector<Region> prefix_kv_regions; };
++struct Replica {
++    std::array<unsigned, 3> ranks{2, 0, 1};
++    std::array<Rank, 3> st;
++};
++struct Backend {
++    struct SharedUpload { uint32_t rank; uint64_t va; };
++    std::vector<size_t> runs;
++    bool corrupt = false, reject = false;
++    bool upload_many_same(const SharedUpload* dst, size_t count, const void* src, size_t bytes, std::string*) {
++        assert(count == 3);
++        runs.push_back(bytes);
++        if (reject) return false;
++        for (size_t t = 0; t < count; ++t) {
++            assert(dst[t].rank == (t + 2) % 3);
++            auto* p = reinterpret_cast<uint8_t*>(dst[t].va);
++            std::memcpy(p, src, bytes);
++            if (corrupt && t == 2) p[bytes - 1] ^= 1;
++        }
++        return true;
++    }
++};
++
++enum class Fault { None, Corrupt, Upload, CancelReset, CancelRead, CancelCommit, BadVA, WrongSize };
++static void check(const char* flag, bool gap, Fault fault = Fault::None) {
++    Layout layout{{{K::Window, 0, 1, 1, 128, 128}, {K::Pool, 0, 1, 0, 0, 16},
++                   {K::Window, 1, 1, 1, 128, 128}, {K::Cmp, 1, 4, 2, 0, 64},
++                   {K::Hidden, 1, 1, 0, 0, 32}}};
++    PrefixCache cache(layout, 64u << 20);
++    Replica replica;
++    Backend backend;
++    std::array<std::array<uint8_t, 400>, 3> mem{};
++    for (size_t t = 0; t < 3; ++t) {
++        size_t pos = 0;
++        mem[t].fill(0xcc);
++        for (size_t i = 0; i < layout.regions.size(); ++i) {
++            const auto& s = layout.regions[i];
++            if (gap && t == 2 && i == 2) pos += 4;
++            auto* p = mem[t].data() + pos;
++            for (size_t j = 0; j < s.bytes; ++j) p[j] = uint8_t(i * 43 + j);
++            replica.st[t].prefix_kv_regions.push_back({uintptr_t(p), s.bytes, s.layer, s.ratio,
++                                                       s.row_stride, s.win_slots, uint8_t(s.kind)});
++            pos += s.bytes;
++        }
++    }
++    const auto expected = mem;
++    std::atomic<uint64_t> gen{42};
++    unsigned reads = 0, resets = 0, finishes = 0, writes = 0;
++    StateIO io;
++    io.ranks = 3;
++    io.verify_restore = true;
++    auto ptr = [&](size_t t, size_t ri, size_t off, size_t n) {
++        const auto& reg = replica.st.at(t).prefix_kv_regions.at(ri);
++        assert(off + n <= reg.bytes);
++        return reinterpret_cast<uint8_t*>(reg.va) + off;
++    };
++    io.read_rank = [&](uint32_t t, size_t ri, uint64_t off, uint8_t* dst, size_t n, std::string*) {
++        std::memcpy(dst, ptr(t, ri, off, n), n);
++        ++reads;
++        if (resets && fault == Fault::CancelRead && ri == 0 && t == 2) ++gen;
++        return true;
++    };
++    io.read = [&](size_t ri, uint64_t off, uint8_t* dst, size_t n, std::string* w) {
++        return io.read_rank(0, ri, off, dst, n, w);
++    };
++    io.write = [&](size_t ri, uint64_t off, const uint8_t* src, size_t n, std::string*) {
++        ++writes;
++        for (size_t t = 0; t < 3; ++t) std::memcpy(ptr(t, ri, off, n), src, n);
++        return true;
++    };
++    std::vector<int32_t> tokens(128, 99);
++    std::string why;
++    assert(cache.save_chunk(tokens.data(), 128, 0, io, true, &why, kAnchorDsparkSeeded));
++    reads = 0;
++    for (auto& row : mem) row.fill(0xcc);
++    if (flag) setenv("VJ_DS41_RESTORE_COALESCE", flag, 1);
++    else unsetenv("VJ_DS41_RESTORE_COALESCE");
++    enable_fixed_runs(io, replica, backend);
++    backend.corrupt = fault == Fault::Corrupt;
++    backend.reject = fault == Fault::Upload;
++    if (fault == Fault::BadVA) replica.st[2].prefix_kv_regions[1].va = 0;
++    if (fault == Fault::WrongSize) replica.st[2].prefix_kv_regions[1].bytes--;
++    RestorePlan plan;
++    RestoreRequirements req;
++    req.slot_generation = &gen;
++    req.expected_generation = 42;
++    req.require_dspark_seed = true;
++    const bool ok = cache.restore(tokens.data(), 128, io, [&](std::string*) {
++        ++resets;
++        if (fault == Fault::CancelReset) ++gen;
++        return true;
++    }, &plan, &why, req, [&](const RestorePlan&, std::string*) {
++        ++finishes;
++        if (fault == Fault::CancelCommit) ++gen;
++        return true;
++    });
++    assert(resets == 1 && cache.stats().restore_reserved_bytes == 0);
++    if (fault != Fault::None) {
++        assert(!ok && !plan.anchor_tokens && !cache.stats().hits);
++        assert(finishes == unsigned(fault == Fault::CancelCommit));
++        if (fault == Fault::Corrupt) assert(cache.stats().restore_verify_failures == 1);
++        if (fault == Fault::CancelReset) assert(!writes && backend.runs.empty());
++        if (fault == Fault::CancelRead) assert(reads == 6);
++        if (fault == Fault::BadVA || fault == Fault::WrongSize) assert(backend.runs.empty());
++        return;
++    }
++    assert(ok && mem == expected && reads == 15 && finishes == 1 && cache.stats().hits == 1);
++    assert(plan.anchor_tokens == 128 && plan.anchor_flags == kAnchorDsparkSeeded);
++    assert(plan.net_skipped_tokens == 127 && plan.replay_tokens == 1);
++    const bool on = flag && !std::strcmp(flag, "1");
++    assert(plan.write_calls == writes + backend.runs.size());
++    if (!on) assert(writes == 5 && backend.runs.empty());
++    else if (gap) assert(writes == 2 && backend.runs == std::vector<size_t>({144, 128}));
++    else assert(writes == 2 && backend.runs == std::vector<size_t>({272}));
++}
++
++// Exact staging limit, followed by a fixed range that must be split off.
++// This also exercises reset at the first fixed range (no compressed rows).
++static void staging_limit() {
++    constexpr size_t half = 2u << 20;
++    Layout layout{{{K::Pool, 0, 1, 0, 0, half}, {K::Pool, 1, 1, 0, 0, half},
++                   {K::Hidden, 2, 1, 0, 0, 32}}};
++    PrefixCache cache(layout, 64u << 20);
++    StateIO io;
++    io.read = [](size_t i, uint64_t, uint8_t* dst, size_t n, std::string*) {
++        std::memset(dst, int(i + 1), n);
++        return true;
++    };
++    std::vector<int32_t> tokens(128, 42);
++    std::string why;
++    assert(cache.save_chunk(tokens.data(), 128, 0, io, true, &why));
++    unsigned resets = 0, runs = 0, singles = 0;
++    io.write_fixed_run = [&](const Layout&, size_t i, size_t end, const uint8_t* data, std::string*) {
++        assert(resets == 1 && i == 0 && end == 2 && data[half - 1] == 1 && data[half] == 2);
++        ++runs;
++        return end;
++    };
++    io.write = [&](size_t i, uint64_t off, const uint8_t* src, size_t n, std::string*) {
++        assert(i == 2 && off == 0 && n == 32 && src[0] == 3);
++        ++singles;
++        return true;
++    };
++    RestorePlan plan;
++    assert(cache.restore(tokens.data(), 128, io, [&](std::string*) { ++resets; return true; }, &plan, &why));
++    assert(resets == 1 && runs == 1 && singles == 1 && plan.write_calls == 2);
++}
++
++int main() {
++    staging_limit();
++    check(nullptr, false);
++    check("true", false);
++    check("0", false);
++    check("1", false);
++    check("1", true);
++    for (auto fault : {Fault::Corrupt, Fault::Upload, Fault::CancelReset, Fault::CancelRead,
++                       Fault::CancelCommit, Fault::BadVA, Fault::WrongSize}) check("1", false, fault);
++    std::puts("PASS: TP3 fixed restore 5 -> 3 broadcasts (4 with rank-2 gap), 15 reads, 7 fault controls");
++}

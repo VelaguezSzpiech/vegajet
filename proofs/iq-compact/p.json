@@ -1,0 +1,16 @@
+{
+  "id": "iq-compact",
+  "before": {
+    "layer_overhead_us": 4396.316375
+  },
+  "after": {
+    "layer_overhead_us": 2230.761875
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 26 and t22/index.log, full context scaling and bounded compact overhead in PROOF.md"
+    }
+  },
+  "refuted_if": "any pick or mask disagreement, or four masked sites plus compaction exceed 2932.5 us at 1048576 rows"
+}

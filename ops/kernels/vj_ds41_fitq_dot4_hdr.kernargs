@@ -1,0 +1,5 @@
+vj_ds41_fitq_t2_gemv_hdr=56
+vj_ds41_fitq_t2p5_gemv_hdr=56
+vj_ds41_fitq_t3_gemv_hdr=56
+vj_ds41_fitq_inverse_hdr=48
+vj_ds41_fitq_t3_routed_hdr=72

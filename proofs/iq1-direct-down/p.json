@@ -1,0 +1,16 @@
+{
+  "id": "iq1-direct-down",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 548.2205
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t41/a42/mri.tsv rank 0 stamped hot_down across IQ1_S layers per step; see PROOF.md"
+    }
+  },
+  "refuted_if": "under 39.18 us/step versus matching slot decoder, wrong operands or spills"
+}

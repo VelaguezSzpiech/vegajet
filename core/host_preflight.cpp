@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/host_preflight.hpp"
+#include "core/kfd_device.hpp"
+#include "core/vram_planner.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -8,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace vegajet::preflight {
@@ -99,6 +102,94 @@ ArenaCheck check_arena(const std::vector<uint64_t>& vram_bytes, double arena_gib
         r.message = "VRAM budget: " + need_s + "; " + small + ". " + what_runs_here(vram_bytes);
     }
     return r;
+}
+
+ArenaCheck check_runtime_arena(const std::vector<uint64_t>& vram_bytes, double arena_gib) {
+    if (!std::isfinite(arena_gib) || arena_gib < 0.0)
+        return {false, "VRAM budget: expected a finite, nonnegative arena size"};
+    for (size_t i = 0; i < vram_bytes.size(); ++i)
+        if (!vram_bytes[i])
+            return {false, "VRAM budget: GPU " + std::to_string(i) + " VRAM size unknown"};
+    const auto budget = check_arena(vram_bytes, arena_gib, 1, "the KFD runtime");
+    if (!budget.ok) return budget;
+    // Match prepare_compute's 2 MiB granularity without converting untrusted GiB to an integer.
+    constexpr uint64_t alignment = 2ULL << 20;
+    for (size_t i = 0; i < vram_bytes.size(); ++i) {
+        const double usable = to_gib(vram_bytes[i] / alignment * alignment) - kArenaReserveGiB;
+        if (arena_gib > usable)
+            return {false, "VRAM budget: GPU " + std::to_string(i) + " cannot fit the aligned arena and reserve"};
+    }
+    return budget;
+}
+
+ArenaCheck check_runtime_devices(const std::vector<kfd::DeviceInfo>& devices, double arena_gib) {
+    std::vector<uint64_t> capacities;
+    for (const auto& device : devices) capacities.push_back(device.vram_bytes);
+    const auto admission = check_runtime_arena(capacities, arena_gib);
+    if (!admission.ok) return admission;
+    // prepare_compute allocates a single aligned arena per selected card. Model, KV and scratch
+    // suballocations must not be added again. BAR mailbox slices are separate VRAM allocations.
+    constexpr uint64_t alignment = 2ULL << 20;
+    const auto bytes = static_cast<uint64_t>(std::min(arena_gib, 31.0) * kGiB);
+    const bool peer = devices.size() > 1 && devices.size() <= kfd::kMaxGpus &&
+        std::all_of(devices.begin(), devices.end(), [](const auto& g) { return g.p2p_links_count != 0; });
+    std::vector<vram::PhysicalRequest> requests;
+    for (const auto& device : devices) {
+        if (!device.location_id && devices.size() > 1)
+            return {false, "VRAM budget: cannot establish distinct physical devices"};
+        vram::PhysicalRequest r;
+        r.device_id = std::to_string(device.domain) + ":" + std::to_string(device.location_id);
+        r.capacity = device.vram_bytes;
+        r.arena = (bytes + alignment - 1) / alignment * alignment;
+        r.reservation = static_cast<uint64_t>(kArenaReserveGiB * kGiB);
+        if (peer) r.mailbox = kfd::kArGpuBytes + kfd::kArFlagGpuBytes;
+        requests.push_back(r);
+    }
+    const auto budget = vram::physical_budget(requests);
+    if (!budget.ok) return {false, "VRAM budget: " + budget.error};
+    if (budget.devices.size() != devices.size()) return {false, "VRAM budget: duplicate physical device"};
+    return admission;
+}
+
+ArenaCheck check_runtime_devices(const std::vector<kfd::DeviceInfo>& devices, double arena_gib,
+                                 const std::vector<uint64_t>& free_bytes) {
+    const auto physical = check_runtime_devices(devices, arena_gib);
+    if (!physical.ok) return physical;
+    if (free_bytes.size() != devices.size()) return {false, "VRAM budget: free memory unknown"};
+    auto available = devices;
+    for (size_t i = 0; i < devices.size(); ++i) {
+        if (free_bytes[i] > devices[i].vram_bytes) return {false, "VRAM budget: invalid free memory"};
+        available[i].vram_bytes = free_bytes[i];
+    }
+    return check_runtime_devices(available, arena_gib);
+}
+
+ArenaCheck check_runtime_free_memory(const std::vector<kfd::DeviceInfo>& devices, double arena_gib,
+                                    const std::string& root) {
+    std::vector<uint64_t> free_bytes;
+    std::set<uint32_t> render_nodes;
+    for (const auto& device : devices) {
+        if (!device.drm_render_minor) return {false, "VRAM budget: unknown render node"};
+        if (!render_nodes.insert(device.drm_render_minor).second)
+            return {false, "VRAM budget: duplicate render node"};
+        const std::string base = join_path(root, "/sys/class/drm/renderD" +
+                                           std::to_string(device.drm_render_minor) + "/device/");
+        auto read_count = [](const std::string& path, uint64_t& value) {
+            std::ifstream in(path);
+            std::string s, extra;
+            if (!(in >> s) || (in >> extra) || s.empty() || s.find_first_not_of("0123456789") != std::string::npos)
+                return false;
+            try { size_t n = 0; value = std::stoull(s, &n); return n == s.size(); }
+            catch (...) { return false; }
+        };
+        uint64_t total = 0, used = 0;
+        if (!read_count(base + "mem_info_vram_total", total) ||
+            !read_count(base + "mem_info_vram_used", used) || !total || used > total)
+            return {false, "VRAM budget: free VRAM telemetry unavailable or invalid"};
+        const uint64_t conservative_total = std::min(total, device.vram_bytes);
+        free_bytes.push_back(used >= conservative_total ? 0 : conservative_total - used);
+    }
+    return check_runtime_devices(devices, arena_gib, free_bytes);
 }
 
 std::vector<uint64_t> gfx906_vram_bytes(const std::string& root) {

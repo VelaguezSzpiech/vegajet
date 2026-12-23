@@ -8,6 +8,7 @@
 // 413 oversized, 501 no handler); GET /vj/v1/advisor ranks the built-in reference catalog with an explanation per
 // entry; GET /vj/v1/logs reads the core/log ring and never returns a Bearer token or a key/token value. CORS: no
 // wildcard, no header by default, an exact allow-list only. Every route stays behind the API key, HEAD has no body.
+#include <filesystem>
 #include "cli/ui_api.hpp"
 #include "core/cors.hpp"
 #include "core/hsaco_bundle.hpp"
@@ -450,7 +451,7 @@ int main(int argc, char** argv) {
 
     // ---- GET /vj/v1/advisor with external VJ-214 catalog (parameter + VEGAJET_CATALOG_PATH + fallback).
     {
-        const std::string ext_path = "/tmp/vegajet_test_catalog_" + std::to_string(getpid()) + ".json";
+        const std::string ext_path = (std::filesystem::temp_directory_path() / "vegajet_test_catalog_").string() + std::to_string(getpid()) + ".json";
         const std::string ext_sha = ext_path + ".sha256";
         const std::string ext_body =
             "{\n"

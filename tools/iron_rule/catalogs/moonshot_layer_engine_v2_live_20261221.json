@@ -1,0 +1,18 @@
+{
+  "date": "2026-12-21",
+  "experiment": "moonshot_layer_engine_v2_live_3x_mi50",
+  "binary_sha256": "023f14e8c491abdbfb2c6817f95a302d3e3a7a5624a1b462449660330fa240cd",
+  "hsaco_count": 373,
+  "flag": "VJ_DS41_LAYER_ENGINE_V2=1",
+  "marker": "[vj-layer-v2] template_build ranks=3 sites=40 LL=FP16x2+epoch G2=360",
+  "prompt_tokens": 21,
+  "gen_tokens": 64,
+  "prefill_ms": 382.0,
+  "decode_ms": 963.0,
+  "wall_ms": 1345.3,
+  "tok_s": 66.46,
+  "ms_per_tok": 15.047,
+  "delta_vs_v1_pct": 70.8,
+  "output_exact": true,
+  "lesson_for_iron_rule": "Applying the two Iron Rule silicon lessons from v1 (template caching + dwordx4 pipelined T3 + live-proven G2 1.44us barrier + LL-BAR0 FP16x2+epoch) jumped persistent Layer Engine live on 3x MI50 from 38.91 -> 66.46 tok/s (+70.8%) with 0 warm rebuilds and exact output, proving persistent execution at parity with stock on just the 5-packet FFN slice (leaving 9.78 ms in E1..E7 attention/trunk still untouched for v3)."
+}

@@ -8,9 +8,10 @@
 #   cmake --build build/hsaco-gfx906 --target hsaco_upstream          # compile + unbundle
 #   cmake --build build/hsaco-gfx906 --target hsaco_upstream_audit    # blocking gate vs the pin
 #
-# The kernel source list is read from the vj_add_hsaco() calls in the top-level CMakeLists.txt,
-# so a new kernel can never be silently missing from this job; kernels that upstream clang
-# cannot compile are listed in VJ212_UPSTREAM_BLOCKED with their reason.
+# The kernel list is the single registration manifest cmake/hsaco_manifest.cmake, the same one the
+# native hipcc build creates its gated targets from, so a new kernel can never be silently missing
+# from this job; kernels that upstream clang cannot compile are listed in VJ212_UPSTREAM_BLOCKED
+# with their reason.
 #
 # The audit gate compares against ops/hsaco_upstream_baseline.json, the measured findings of
 # the qualified clang (private-segment bytes + failed rules per kernel, per arch). A new
@@ -23,6 +24,19 @@ option(VEGAJET_HSACO_ONLY "Build .hsaco code objects with upstream clang; no ROC
 # smoke compile skips (not passes) when no upstream toolchain is installed.
 add_test(NAME test_hsaco_upstream COMMAND Python3::Interpreter
          "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hsaco_upstream.py")
+set_tests_properties(test_hsaco_upstream PROPERTIES ENVIRONMENT "VJ_CMAKE=${CMAKE_COMMAND}")
+# The registration manifest both code-object paths consume (63 pinned entries, explicit duplicate/malformed
+# errors, CMake syntax). Pure `cmake -P`: no configure, no toolchain. The configure-graph checks (native and
+# upstream, offline, inert stub tools) run only with -DVEGAJET_TEST_HSACO_MANIFEST_GRAPH=ON.
+add_test(NAME test_hsaco_manifest COMMAND Python3::Interpreter
+         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hsaco_manifest.py")
+set_tests_properties(test_hsaco_manifest PROPERTIES TIMEOUT 120 ENVIRONMENT "VJ_CMAKE=${CMAKE_COMMAND}")
+option(VEGAJET_TEST_HSACO_MANIFEST_GRAPH "Also run the offline configure-graph checks of test_hsaco_manifest" OFF)
+if(VEGAJET_TEST_HSACO_MANIFEST_GRAPH)
+    add_test(NAME test_hsaco_manifest_graph COMMAND Python3::Interpreter
+             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hsaco_manifest.py" --graph)
+    set_tests_properties(test_hsaco_manifest_graph PROPERTIES TIMEOUT 600 ENVIRONMENT "VJ_CMAKE=${CMAKE_COMMAND}")
+endif()
 # The TheRock 7.12 pin (ops/hsaco_therock_baseline.json) that MANUAL_RUN's VJ-212 step gates on:
 # synthetic regressions must fail and the pinned set must pass, with no GPU and no code objects.
 # When build/gpu-gfx906/hsaco exists the audit also runs on that build and the pin must match it.
@@ -84,20 +98,10 @@ set(VJ212_UPSTREAM_BLOCKED
     #   assembler rejects the operand.
     vj_ornith_super vj_ornith_super_x vj_ornith_super_l vj_flash_decode_splitkv)
 
-# Read the kernel list from the top-level vj_add_hsaco(<name> <src> [flags...]) calls.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" VJ212_CMAKE_TEXT)
-# Lanes may register kernels too (vj_add_hsaco in cmake/lanes/*.cmake, e.g. VJ-304/305); scan them as well so a lane
-# kernel can never be silently missing from the upstream job.
-file(GLOB VJ212_LANE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/lanes/*.cmake")
-foreach(_vj212_lane IN LISTS VJ212_LANE_FILES)
-    file(READ "${_vj212_lane}" _vj212_lane_text)
-    string(REGEX REPLACE "#[^\n]*" "" _vj212_lane_text "${_vj212_lane_text}")
-    string(APPEND VJ212_CMAKE_TEXT "\n${_vj212_lane_text}")
-endforeach()
-string(REGEX MATCHALL "vj_add_hsaco\\([^)]*\\)" VJ212_CALLS "${VJ212_CMAKE_TEXT}")
-if(NOT VJ212_CALLS)
-    message(FATAL_ERROR "no vj_add_hsaco() call found in CMakeLists.txt")
-endif()
+# The kernel list comes from the shared manifest (real CMake evaluation: quoting, comments and flags are
+# whatever CMake says they are; duplicate and malformed entries are configure errors raised by the manifest).
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/hsaco_manifest.cmake")
+vj_hsaco_names(VJ212_REGISTERED)
 
 # Shared kernel headers are not tracked individually: any header change under ops/ or core/
 # triggers a rebuild of the whole set.
@@ -108,13 +112,10 @@ file(GLOB VJ212_KERNEL_HEADERS CONFIGURE_DEPENDS
 set(VJ212_OBJECTS "")
 set(VJ212_NAMES "")
 set(VJ212_SKIPPED "")
-foreach(vj212_call IN LISTS VJ212_CALLS)
-    string(REGEX REPLACE "^vj_add_hsaco\\(" "" vj212_body "${vj212_call}")
-    string(REGEX REPLACE "\\)$" "" vj212_body "${vj212_body}")
-    separate_arguments(vj212_args UNIX_COMMAND "${vj212_body}")
-    list(GET vj212_args 0 vj212_name)
-    list(GET vj212_args 1 vj212_src)
-    list(REMOVE_AT vj212_args 0 1)
+foreach(vj212_name IN LISTS VJ212_REGISTERED)
+    vj_hsaco_load(${vj212_name} vj212_entry)
+    set(vj212_src "${vj212_entry_SRC}")
+    set(vj212_args ${vj212_entry_FLAGS})
     if(vj212_name IN_LIST VJ212_UPSTREAM_BLOCKED)
         list(APPEND VJ212_SKIPPED "${vj212_name}")
         continue()

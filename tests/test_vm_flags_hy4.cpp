@@ -27,7 +27,8 @@ struct Arena {
     uint64_t put(const void* p, size_t n) {
         const uint64_t va = next;
         next += (n + 4095) / 4096 * 4096 + 4096;
-        std::memcpy(mem.add_region(va, std::max<size_t>(n, 1)), p, n);
+        auto* dst = mem.add_region(va, std::max<size_t>(n, 1));
+        if (n) std::memcpy(dst, p, n);
         return va;
     }
     uint64_t zeros(size_t n) {

@@ -1007,8 +1007,56 @@
 
   // ---------------------------------------------------------------- init
 
+  function initTelemetry() {
+    const drawer = $("telemetry");
+    let timer, pending;
+    async function poll() {
+      if (pending || !drawer.open || document.hidden) return;
+      const controller = new AbortController();
+      pending = controller;
+      try {
+        const s = await requestJson("/v1/status", { signal: controller.signal, cache: "no-store" });
+        if (controller.signal.aborted) return;
+        setText("telemetry-state", `${s.pack_name} · TP ${s.tp_ranks} · ${s.in_flight} in flight · ` +
+          `${fmt(s.total_requests)} requests · ${fmt(s.loop_guard_stops)} loop stops · up ${fmt(s.uptime_s)} s`);
+        $("telemetry-rates").replaceChildren(
+          card("Decode · tok/s", fmt(s.decode_tok_s), "Last generation"),
+          card("Prefill · tok/s", fmt(s.prefill_tok_s)),
+          card("MTP acceptance", fmt(s.mtp_accept_avg), "Tokens per verify"),
+          card("Prefix hits", fmt(s.prefix_cache_hit_pct) + "%"),
+          card("Engram LRU", fmt(s.engram_lru_hit_pct) + "%"),
+          card("Context", fmt(s.active_ctx_tokens), "of " + (s.ctx_max ? fmt(s.ctx_max) : "—"))
+        );
+        tableRows($("telemetry-cards"), s.cards.map((g) => [g.bdf, fmt(g.temp_mem_c, 1),
+          fmt(g.power_w, 1), fmt(g.sclk_mhz), fmt(g.mclk_mhz)]));
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setText("telemetry-state", "Telemetry unavailable · " + err.message);
+          $("telemetry-rates").replaceChildren();
+          $("telemetry-cards").replaceChildren();
+        }
+      } finally {
+        if (pending === controller) pending = null;
+      }
+    }
+    function sync() {
+      clearInterval(timer);
+      if (pending) pending.abort();
+      pending = null;
+      if (drawer.open && !document.hidden) {
+        poll();
+        timer = setInterval(poll, 2000);
+      }
+    }
+    drawer.addEventListener("toggle", sync);
+    document.addEventListener("visibilitychange", sync);
+    $("connect-form").addEventListener("submit", sync);
+    sync();
+  }
+
   function init() {
     loadSettings();
+    initTelemetry();
 
     $("connect-form").addEventListener("submit", (ev) => {
       ev.preventDefault();

@@ -1,0 +1,29 @@
+{
+  "claim": "Reuse published HC rows and trim attention readback; conditional raw step bound",
+  "baseline_us": 32672.38,
+  "forecast_us": 32569.98,
+  "inputs": [
+    {
+      "name": "layer_overhead_us",
+      "value": 626.1,
+      "label": "MEASURED",
+      "source": "UPDATE 24"
+    },
+    {
+      "name": "exposed_us_per_layer",
+      "value": 2.56,
+      "label": "DERIVED",
+      "source": "626.1 minus (32*(20480/14060 + 0.5213) + 37*(1.5874-0.5213))/40, q525 sites and stage26.cpp"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "less than 102.4 us saved per matched raw step, any equal-input failure, spill or occupancy below 6 waves per SIMD"
+}

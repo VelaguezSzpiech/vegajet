@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "core/prefill_planner.hpp"
 
+#include "core/prefix_cache_12g.hpp"
+
 #include <algorithm>
+#include <charconv>
 #include <cfenv>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +14,50 @@
 // separate goes through a volatile so no compiler can fuse it into an FMA.
 
 namespace vegajet::prefill {
+
+uint32_t ds41_cone_stride(const char* value) {
+    constexpr uint32_t fallback = 4096;
+    if (!value) return fallback;
+    const char* end = value + std::strlen(value);
+    uint32_t stride = 0;
+    const auto parsed = std::from_chars(value, end, stride);
+    return parsed.ec == std::errc{} && parsed.ptr == end && stride ? stride : fallback;
+}
+
+size_t ds41_cone_end(const int32_t* ids, size_t n, size_t pos, uint32_t stride) {
+    if (!stride || pos >= n) return n;
+    const size_t end = pos + std::min<size_t>(n - pos, stride - pos % stride);
+    for (size_t p = pos + 1; p < end; ++p)
+        if (prefix12g::turn_boundary(ids, n, p)) return p;
+    return end;
+}
+
+CedChunk ds41_ced_chunk(size_t remaining, uint32_t capacity, bool enabled) {
+    capacity = static_cast<uint32_t>(std::min<size_t>(capacity, remaining));
+    if (!enabled) return {capacity, 40};
+    // Stop exactly at the next cone start. For every omitted L, the exclusive
+    // chunk end is then <= N - (40-L)*128, even with an unaligned batch size.
+    for (uint32_t layer = 21; layer < 40; ++layer) {
+        const size_t span = (40 - layer) * 128u;
+        if (remaining > span)
+            return {static_cast<uint32_t>(std::min<size_t>(capacity, remaining - span)), layer};
+    }
+    return {capacity, 40};
+}
+
+void PromptSeedBatch::limit(uint32_t allocation, uint32_t verify_rows, uint32_t prefill_rows, bool armed) {
+    width = armed ? std::min({width, allocation, verify_rows}) : 0;
+    if (width < 2) width = 0;
+    prefill = std::min({prefill, allocation, prefill_rows});
+}
+
+uint32_t PromptSeedBatch::next(size_t remaining, bool prompt_end) const {
+    if (!width || !remaining) return 0;
+    const size_t body = remaining - size_t(prompt_end);
+    // Leave two rows rather than a singleton when both batches can have M >= 2.
+    if (width > 2 && body == size_t(width) + 1) return width - 1;
+    return static_cast<uint32_t>(std::min<size_t>(width, body));
+}
 
 ModelDims ornith_122b_tp2() {
     ModelDims d;

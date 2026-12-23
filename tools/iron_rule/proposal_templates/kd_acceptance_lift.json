@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "id": "kd_acceptance_lift",
+  "title": "KD draft acceptance lift on prose64: E[accepted] 2.4 -> 3.0",
+  "description": "Acceptance-lift proposal template. Zero latency delta; the gain comes from better speculative acceptance on prose64. The verify kernel stays at its cataloged resource caps so the compiler gate still enforces a 1:1 spec match.",
+  "workload": "prose64",
+  "target_tok_s": 92.0,
+  "expected_step_ms_delta": 0.0,
+  "delta_ms": 0.0,
+  "expected_accepted": 3.0,
+  "accepted": 3.0,
+  "expected_dispatch_delta": 0,
+  "target_kernels": [
+    "vj_ds41_verify_wob_ar_v6_m4"
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_verify_wob_ar_v6_m4",
+      "category": "verify",
+      "block_size": 256,
+      "vgpr": 37,
+      "sgpr": 51,
+      "spills": 0,
+      "lds_bytes": 4948,
+      "text_bytes": 5036,
+      "delta_ms": 0.0,
+      "notes": "Multi-slot verify kernel held at baseline resources; throughput gain is from KD draft acceptance."
+    }
+  ],
+  "kernel_spec": {
+    "threads_per_wg": 256,
+    "vgpr": 37,
+    "sgpr": 51,
+    "lds_bytes": 4948,
+    "text_bytes": 5036,
+    "private_segment_fixed_size": 0,
+    "vgpr_spill_count": 0
+  },
+  "code_constraints": {
+    "max_vgpr": 37,
+    "max_sgpr": 51,
+    "max_lds_bytes": 4948,
+    "max_spills": 0,
+    "max_text_bytes": 5036,
+    "min_waves_per_simd": 6
+  },
+  "abi": {
+    "kernarg_bytes": 488,
+    "hidden_block_count_x_offset": 232
+  },
+  "claims": {
+    "target_tok_s": 92.0,
+    "min_speedup": 1.23,
+    "max_dispatch_delta": 0,
+    "max_vgpr": 37,
+    "max_spills": 0,
+    "max_text_bytes": 5036
+  },
+  "acceptance_lift": {
+    "metric": "accepted_tokens",
+    "before": 2.4,
+    "op": ">=",
+    "target": 3.0,
+    "draft_ms_delta": 0.0,
+    "host_ms_delta": 0.0
+  },
+  "wg_source": "assumed",
+  "catalog_provenance": {
+    "hsaco": "vj_ds41_verify_wob_ar_v6.hsaco",
+    "hsaco_sha256": "126dd36e1f4c3744f5f1335d28619c0ccf5850f4245e96d4156b8c6adf7b0343",
+    "proposal_id": "baseline_resources_no_kernel_reconfig"
+  }
+}

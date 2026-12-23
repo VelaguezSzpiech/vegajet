@@ -64,6 +64,14 @@ struct Split {
     std::vector<shard::Range> of_rank(uint32_t rank) const;
 };
 
+// Expert-axis sharding keeps the entire N x K matrix for each owned expert.
+inline Split expert_axis(uint32_t ranks, uint64_t rows) {
+    Split s;
+    s.mode = Mode::Rows;
+    s.ranges.assign(ranks, shard::Range{0,rows});
+    return s;
+}
+
 struct Context {
     const blueprint::Dims* dims = nullptr;
     const blueprint::Description* desc = nullptr;  // per-layer mixer: heads split only on GQA / SWA / MLA / GDN
@@ -72,6 +80,9 @@ struct Context {
     uint32_t ff_unit = 32;        // FF range unit (lcm of 32 and the down projections' disk block)
     uint32_t attn_out_block = 32; // disk block of the K-split output projections (attn_output / ssm_out): their K
                                   // slices must be whole blocks, or the uploader refuses the column slice
+    // VJ_DS41_WOA_TP3 (core/ds41_woa_tp3.hpp): the grouped wo_a / wo_b geometry. woa_R != 0 arms the strip split of attn_o_a
+    // (Rows) and attn_o_b (Cols); the engine sets it from TokenPlan::woa_tp3 and leaves it 0 otherwise.
+    uint32_t woa_groups = 0, woa_R = 0;
 };
 
 // name: canonical GGUF tensor name; rows / cols: per-expert output rows (shape[1] / experts) and shape[0]; vector:
@@ -101,5 +112,6 @@ bool gdn_heads(const Context& c, GdnHeads* out, std::string* why = nullptr);
 // MLA query-head ranges at this TP, bandwidth-proportional (whole heads). The latent KV head is shared by every
 // query head, so it is replicated and never split. false + why when the geometry has no head per rank.
 bool mla_heads(const Context& c, std::vector<shard::Range>* q, std::string* why = nullptr);
+bool mla_heads_n(const Context& c, uint32_t n_heads, std::vector<shard::Range>* q, std::string* why = nullptr);
 
 }  // namespace vegajet::vmsplit

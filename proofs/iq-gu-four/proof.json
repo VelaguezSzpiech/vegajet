@@ -1,0 +1,29 @@
+{
+  "claim": "iq-gu-four standalone raw M1 step sensitivity (sealed UPDATE 27b common overhead)",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 30971.983995882674,
+  "inputs": [
+    {
+      "name": "IQ1S_GU",
+      "value": 2317.9,
+      "label": "MEASURED",
+      "source": "main/work/t40/s40/mri.tsv hot_gu IQ1_S rank 0 sum /8"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 231.79 us/step saved, wave or register cliff, changed FP32 bits"
+}

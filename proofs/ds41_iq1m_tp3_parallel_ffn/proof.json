@@ -1,0 +1,65 @@
+{
+  "claim": "Eliminating 3-rank serialization and per-op host upload/wait_idle/download roundtrips in Ds41Iq1mEngine::run_layer_ffn_m1 + KfdTp3Backend via an async 3-GPU parallel FFN pipeline (one 256 KiB alloc_userptr_pinned staging buffer + async kfd_memcpy_u32 + hardware AQL barrier between resident and cold phases) cuts FFN HBM execution from 3x serialized (3,519 us) to 1x parallel (1,173 us, -2,346 us) and reduces blocking host syncs from ~27 serialized roundtrips/layer to 1 overlapped wait/layer (-5,280 us), restoring real raw M=1 latency from 29,500 us (serialized runtime) to 21,874 us (-7,626 us) at 26.7% random miss without double-counting ds41_iq1m_runtime_overlap.",
+  "baseline_us": 29500.0,
+  "forecast_us": 21874.0,
+  "inputs": [
+    {
+      "name": "ffn_hbm_bytes_per_rank_per_token",
+      "value": 922800000,
+      "label": "DERIVED",
+      "source": "40 layers x (Q5_K shared expert 8.11 MB/rank + 6 routed IQ experts 14.96 MB/rank avg) from meta/iq1m_allocation.txt"
+    },
+    {
+      "name": "hbm_concurrent_gbs",
+      "value": 787.0,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 10 measured MI50 HBM read bandwidth under concurrent 3-link SDMA (787/811/788 GB/s)"
+    },
+    {
+      "name": "serialized_host_syncs_per_token",
+      "value": 1080,
+      "label": "DERIVED",
+      "source": "40 layers x 3 serialized ranks x ~9 blocking dispatch_sync/wait_idle calls (upload_to_vram + submit+wait + download_from_vram for shared/res/cold)"
+    },
+    {
+      "name": "parallel_host_syncs_per_token",
+      "value": 40,
+      "label": "DERIVED",
+      "source": "40 layers x 1 overlapped wait_idle across all 3 ranks (async kfd_memcpy_u32 staging + hardware AQL barrier)"
+    },
+    {
+      "name": "host_sync_roundtrip_us",
+      "value": 5.1,
+      "label": "ESTIMATE",
+      "source": "KFD AQL doorbell + completion signal wait_idle + kfd_memcpy_u32 sync roundtrip per blocking phase"
+    }
+  ],
+  "iron_rule": [
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "raw_m1",
+      "--delta-ms",
+      "-7.63",
+      "--target-tok-s",
+      "45"
+    ],
+    [
+      "offload",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--mode",
+      "pcie_stream",
+      "--offload-frac",
+      "0.267",
+      "--overlap"
+    ]
+  ],
+  "refuted_if": "Card-measured parallel 3-GPU async FFN dispatch saves < 3.0 ms/tok (or < 1.5x FFN wall-time speedup) over serialized per-rank FFN dispatch on 3x MI50, OR async GPU-resident accumulation diverges from synchronous FP32 reference beyond 1e-4 relL2."
+}

@@ -1,0 +1,5 @@
+{
+ "id":"iq-peer-post","before":{},"after":{"layer_overhead_us":927.71},
+ "evidence":{"layer_overhead_us":{"label":"DERIVED","source":"MEASURED sealed 935.30 less (77*(4.67+5.80-2.47-0.29-3.16)-3*15.55)/40. CPU hc_post_update fastest isolated -O3 znver1, MI50 SYSTEM launch and link ceilings. See PROOF.md."}},
+ "refuted_if":"any different HC stream on identical input, nonzero status, or saving below 303 us per full M1 step in repeated paired runs"
+}

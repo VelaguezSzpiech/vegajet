@@ -1,0 +1,53 @@
+{
+  "claim": "Executing all TP3-sharded dense Q5_K projections (attn_q_b, grouped attn_output_a with n_groups=3/2/3 in one launch/rank, attn_output_b, output.weight LM head, and engram_kv) concurrently across all 3 MI50 GPUs via async pinned staging (ComputeBackend::run_dense_tp3_parallel) cuts TP3 dense HBM time from 3x serialized (4,521 us) to 1x parallel (1,663 us, -2,858 us) and reduces blocking host syncs from 560 serialized calls/tok (including 320 per-group attn_output_a calls) to 120 overlapped waits/tok (-2,244 us), cutting total raw M=1 latency by 5,102 us (26,976 -> 21,874 us at 26.7% random miss, realizing the full parallel TP3 dense floor assumed by neon/PLAN.md without double-counting).",
+  "baseline_us": 26976.0,
+  "forecast_us": 21874.0,
+  "inputs": [
+    {
+      "name": "attn_qb_oa_ob_hbm_bytes_max_rank",
+      "value": 1209600000,
+      "label": "DERIVED",
+      "source": "40 layers x (attn_q_b 10.8 MB + attn_o_a 8.64 MB + attn_o_b 10.8 MB) on 3-group rank 0/2 from meta/iq1m_allocation.txt Q5_K exact sizes"
+    },
+    {
+      "name": "output_and_engram_hbm_bytes_per_rank",
+      "value": 223700000,
+      "label": "DERIVED",
+      "source": "output.weight 151.7 MB/rank + 2 layers engram_kv 72.0 MB/rank from meta/iq1m_allocation.txt Q5_K exact sizes"
+    },
+    {
+      "name": "hbm_alone_gbs",
+      "value": 862.0,
+      "label": "MEASURED",
+      "source": "COMMON.md UPDATE 10 measured MI50 HBM read bandwidth without concurrent SDMA (862/863/862 GB/s)"
+    },
+    {
+      "name": "serialized_dense_syncs_per_token",
+      "value": 560,
+      "label": "DERIVED",
+      "source": "40L x (3 attn_q_b + 8 per-group attn_o_a + 3 attn_o_b) + 3 output + 6 engram_kv = 569 serialized calls (~560+ waits)"
+    },
+    {
+      "name": "parallel_dense_syncs_per_token",
+      "value": 123,
+      "label": "DERIVED",
+      "source": "40L x 3 overlapped barriers (q_b, grouped o_a, o_b) + 1 output + 2 engram_kv = 123 overlapped barriers"
+    }
+  ],
+  "iron_rule": [
+    [
+      "what-if",
+      "--hw",
+      "3x_mi50_gfx906",
+      "--model",
+      "ds41_giga_fitq_tp3",
+      "--workload",
+      "raw_m1",
+      "--delta-ms",
+      "-5.10",
+      "--target-tok-s",
+      "45"
+    ]
+  ],
+  "refuted_if": "Card-measured parallel 3-GPU grouped Q5_K dense dispatch (attn_o_a 3/2/3 + output.weight) saves < 2.0 ms/tok (or < 2.0x grouped attn_o_a speedup) over serialized per-group dispatch on 3x MI50, OR grouped n_groups=3/2/3 output diverges from exact CPU FP32 reference beyond 1e-4 relL2."
+}

@@ -1,0 +1,1 @@
+{"measurement_ok":true,"bit_exact_cases":6,"experts":224,"gu_us":20.565102,"gu_bytes":13271040,"gu_eta":0.768511,"down_us":13.416289,"down_bytes":6881280,"down_eta":0.610819,"routed_layer_us":33.981391,"hbm_peak_gbs":839.7,"timing":"wall clock / back-to-back barrier dispatches (includes AQL launch cost)"}

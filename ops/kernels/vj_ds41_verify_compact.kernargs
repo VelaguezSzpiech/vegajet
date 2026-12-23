@@ -1,0 +1,7 @@
+vj_ds41_verify_combine_v5_opt=128
+vj_ds41_verify_combine_v5=128
+vj_ds41_verify_main_tap=40
+vj_ds41_verify_seed_norm12=56
+vj_ds41_verify_seed_quant12=56
+vj_ds41_verify_seed_q8wave12=72
+vj_ds41_verify_seed_w4a8_12=72

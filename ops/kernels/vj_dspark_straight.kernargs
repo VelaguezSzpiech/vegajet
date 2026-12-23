@@ -1,0 +1,27 @@
+# Keep in sync with vj_dspark_straight_abi.hpp (host static_asserts).
+vj_dspark_tile_w4a4=176
+vj_dspark_tile_w4a8=176
+vj_dspark_tile_q8_wave=176
+vj_dspark_tile_q8_halfwave=176
+vj_dspark_tile_q8_wg=176
+vj_dspark_tile_w4a8_m3=176
+vj_dspark_tile_q8_halfwave_m3=176
+vj_dspark_tile_q8_ffn=176
+vj_dspark_tile_norm=256
+vj_dspark_qkv_norm=560
+vj_dspark_qkv_dense=352
+vj_dspark_tile_quant=160
+vj_dspark_f32=72
+vj_dspark_moe_gu=184
+vj_dspark_moe_down=128
+vj_ds41_hc_pre_fused_batch=16
+vj_ds41_hc_post_batch=16
+vj_router_sqrtsf_topp_r2k3_batch=16
+vj_router_sqrtsf_topp_r1k3_batch=16
+vj_dspark_f32_batch=16
+vj_dspark_moe_gu_batch=16
+vj_dspark_moe_down_batch=16
+vj_dspark_lookup_batch=16
+vj_dspark_confidence_batch=16
+vj_ds41_hc_pre_batch=16
+vj_ds41_hc_post_ar_fused_batch=184

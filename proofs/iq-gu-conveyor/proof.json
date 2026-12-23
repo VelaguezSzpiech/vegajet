@@ -1,0 +1,29 @@
+{
+  "claim": "iq-gu-conveyor standalone raw M1 step sensitivity (sealed UPDATE 28f common overhead)",
+  "baseline_us": 27463.773995882675,
+  "forecast_us": 27352.773995882708,
+  "inputs": [
+    {
+      "name": "hs48 hot_gu IQ1_S us/step",
+      "value": 2319.3,
+      "label": "MEASURED",
+      "source": "hs50 GU 0x2864..0x2a44 ISA; t47/a48 rank 0 IQ1_S; GU-LIMIT.md 28h"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Reject below 111 us/step versus hs50 on IQ1_S GU sites, lost slots, x reloads, changed order vs hs50 or compiler spills."
+}

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+#include "vj_dspark_v4.hpp"
+#define VJ_DSPARK_V4_HELPERS
+#include "vj_dspark_straight.hip"
+namespace vjdsparkv4 {
+template<class T> DEV T record(uint64_t table, unsigned i) {
+    T a;
+    __builtin_memcpy(&a, reinterpret_cast<const T __attribute__((address_space(4)))*>(table)+i, sizeof a);
+    return a;
+}
+// All producers (including quant WGs) must finish before the epilogue may
+// reuse an arena span. One acq_rel arrival per WG; losers exit immediately.
+DEV bool finish(uint64_t counter) {
+    __shared__ unsigned last;
+    __threadfence();
+    __syncthreads();
+    if (!threadIdx.x) {
+        auto p = ptr<unsigned>(counter);
+        last = __hip_atomic_fetch_add(p,1u,__ATOMIC_ACQ_REL,__HIP_MEMORY_SCOPE_AGENT)+1 == gridDim.x*gridDim.y;
+        if (last) __hip_atomic_store(p,0u,__ATOMIC_RELEASE,__HIP_MEMORY_SCOPE_AGENT);
+    }
+    __syncthreads();
+    if (!last) return false;
+    __threadfence();
+    return true;
+}
+} // namespace vjdsparkv4

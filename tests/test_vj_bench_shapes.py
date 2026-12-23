@@ -20,7 +20,8 @@ class BenchShapeFilters(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.binaries = {}
-        for op, flags in [('vm_ops', ['-DVJ_TEST_VM_OPS_FILTER']), ('latent_attn', [])]:
+        for op, flags in [('vm_ops', ['-DVJ_TEST_VM_OPS_FILTER']), ('latent_attn', []),
+                          ('moe_iq', ['-DVJ_TEST_MOE_IQ_FILTER'])]:
             binary = Path(temp.name) / op
             command = [*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++17', '-Wall', '-Wextra', '-Werror',
                        '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-I', str(ROOT), *flags,
@@ -50,14 +51,22 @@ class BenchShapeFilters(unittest.TestCase):
                                                        (22, 73, 0, 1, True, False),
                                                        (22, 600, 512, 1, True, False),
                                                        (11, 300, 0, 4, False, True)]]
-        for shape in vm_shapes + latent_shapes:
+        iq_shapes = [dict(opcode='GemvIqPacked', kernel=f'vj_vm_moe_iq_{ty}', flags=32768, type=ty,
+                          k=k, rows=r, cols=c, experts=32, split_x=s, x_stride=c * 4 if s else 0)
+                     for ty in (16, 22) for k, r, c, s in
+                     [(16, 512, 1536, False), (16, 512, 1536, True), (8, 37, 768, True)]]
+        # Observed rank geometry; expert IDs and input bytes remain synthetic.
+        iq_shapes += [dict(M=1, opcode='GemvIqPacked', kernel=f'vj_vm_moe_iq_{ty}', flags=32769, type=ty,
+                           k=16, rows=r, cols=c, experts=512, split_x=s, x_stride=c * 4 if s else 0)
+                      for ty, r, c, s in [(16, 512, 1536, False), (22, 1536, 512, True)]]
+        for shape in vm_shapes + latent_shapes + iq_shapes:
             op, _, _, selector = vj_xray_shapes._coverage(dict(shape=shape, granularity='descriptor'))
             with self.subTest(op=op, shape=shape):
                 self.assertIsNotNone(selector)
                 with tempfile.TemporaryDirectory() as tmp:
                     report = Path(tmp) / 'xray_shapes.json'
-                    ignored = dict(op='moe_iq', shape={'rows': 512}, tier1_filter={'rows': 512}, wasted_ms=3)
-                    report.write_text(json.dumps({'shapes': [ignored, dict(op=op, shape=shape, tier1_filter=selector,
+                    ignored = dict(op='moe_iq', shape={'rows': 512}, tier1_filter=None, wasted_ms=3)
+                    report.write_text(json.dumps({'shapes': [ignored, dict(op=op, shape=shape, granularity='descriptor', tier1_filter=selector,
                                                                           wasted_ms=1)]}))
                     [(name, flag, expected)] = vj_judge_shapes.xray_shapes(report, {'vm_ops', 'latent_attn', 'moe_iq'})
                     self.assertEqual(name, op)
@@ -67,13 +76,18 @@ class BenchShapeFilters(unittest.TestCase):
                 self.assertEqual({key: row[key] for key in selector}, selector)
                 self.assertTrue(vj_judge_shapes.measured_shape([row], expected))
                 self.assertTrue(vj_judge_shapes.measured_filter([row], flag))
+                if op == 'moe_iq':
+                    for bad in ([row, row], [dict(row, type=str(row['type']))], [dict(row, experts=511)]):
+                        self.assertFalse(vj_judge_shapes.measured_filter(bad, flag, op))
+                    self.assertFalse(vj_judge_shapes.measured_filter([row], '--shape=type=16,k=8', op))
                 if op == 'latent_attn':
                     for key in ('ratio', 'rank', 'rot', 'out_dim'):
                         self.assertEqual(row[key], shape[key])
                     self.assertFalse(vj_judge_shapes.measured_shape([dict(row, ratio=99)], expected))
 
     def test_invalid_or_empty_selection_fails_without_emitting_shapes(self):
-        for op, flags in [('vm_ops', ['--shape=']), ('vm_ops', ['--unknown=x']),
+        for op, flags in [('moe_iq', ['--shape=type=16,k=8']), ('moe_iq', ['--shape=type=16']), ('moe_iq', ['--shape=experts=512']),
+                          ('moe_iq', ['--shape=k=8,unknown=1']), ('vm_ops', ['--shape=']), ('vm_ops', ['--unknown=x']),
                           ('vm_ops', ['--shape=bogus=x']), ('vm_ops', ['--shape=case=does_not_exist']),
                           ('vm_ops', ['--shape=case=gemv_q8_4096x3072,kernel=vj_vm_ffn_block']),
                           ('vm_ops', ['--shape=case=gemv_q8_4096x3072,case=gemv_q8_4096x3072']),
@@ -87,7 +101,7 @@ class BenchShapeFilters(unittest.TestCase):
                 self.assertIn('shape', run.stderr)
 
     def test_unfiltered_and_partial_filters_return_all_matching_fixtures(self):
-        for op, count in [('vm_ops', 11), ('latent_attn', 4)]:
+        for op, count in [('vm_ops', 11), ('latent_attn', 4), ('moe_iq', 6)]:
             with self.subTest(op=op):
                 run = self.bench(op)
                 self.assertEqual(run.returncode, 0, run.stderr)

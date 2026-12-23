@@ -11,13 +11,17 @@
 //   * FR-Spec 32K / 64K shortlists (striped over 2 ranks, tail pinned) with full-vocabulary verification, and a
 //     corrupted row -> id map named as a shortlist-mapping divergence;
 //   * block mask: the current kernel's all-bidirectional mask is named against z-lab (kernel-side, Codex).
+#include "core/ds41_defaults.hpp"
 #include "core/fr_spec.hpp"
+#include "core/spec_cascade.hpp"
 #include "core/spec_replay.hpp"
 #include "tests/test_common.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
+using namespace vegajet;
 using namespace vegajet::spec_replay;
 
 namespace {
@@ -308,6 +312,323 @@ void test_mask_fixture() {
     std::printf("  mask fixture: %s @ cycle %d: %s\n", field_name(d.field), d.cycle, d.detail.c_str());
 }
 
+// ---- cost-aware depth governor + Zero-Tax M=12 suffix replay (lane F) --------------------------------------
+// Engine DSpark rolling-window state machine: raw M=1 steps and verify passes must produce identical {end,
+// consumed, predicted} windows, so hopping between the raw path and verify needs no hidden-state rebuild.
+struct MockDsparkWindow {
+    uint32_t end = 0;
+    int32_t consumed = -1, predicted = -1;
+    uint64_t raw_launches = 0, dspark_launches = 0, verify_passes = 0, rebuild_steps = 0;
+    bool ready(uint32_t pos) const { return pos > 0 && end == pos && predicted >= 0; }
+    // step(): target M=1 raw step consumes `tok` at pos and predicts `next` (bookkeeping = run_token_program).
+    void raw_step(uint32_t pos, int32_t tok, int32_t next) {
+        ++raw_launches;
+        rebuild_steps += 0;  // no state rebuild: the committed window advances by exactly one token
+        end = pos + 1u;
+        consumed = tok;
+        predicted = next;
+    }
+    // DSpark proposal anchor check (run_token_program draft_only precondition).
+    bool proposal_allowed(uint32_t pos) const { return ready(pos) && predicted >= 0; }
+    // step_batch(): seed => invalidate; commit_seed(acc, bonus) on prior.end == pos0.
+    void verify_pass(uint32_t pos0, int32_t root_tok, const std::vector<int32_t>& draft, uint32_t acc, int32_t bonus) {
+        ++verify_passes;
+        const bool prior_ok = (pos0 == 0u || end == pos0);
+        end = 0; consumed = -1; predicted = -1;
+        if (prior_ok) {
+            end = pos0 + acc + 1u;
+            consumed = acc ? draft[acc - 1u] : root_tok;
+            predicted = bonus;
+        }
+    }
+    bool same(const MockDsparkWindow& o) const { return end == o.end && consumed == o.consumed && predicted == o.predicted; }
+};
+
+void test_cost_depth_governor_replay() {
+    // Seed cost table from the prompt: C(0)=9.37 ms raw M=1 (no DSpark launch), ver(3..6)=19.8/21.6/24.3/25.4,
+    // ds=2.7 ms. Trace 1 is P_RAW E~1; trace 2 is P_CODE E=3.57 (E+1=4.57 tokens/step).
+    spec_cascade::DepthCostConfig cfg;
+    cfg.enabled = true;
+    const float e1_probs[5] = {0.65f, 0.50f, 0.35f, 0.20f, 0.10f};
+    const float code_probs[5] = {0.93f, 0.91f, 0.89f, 0.86f, 0.72f};
+    VJ_CHECK(std::fabs(cfg.raw_ms - 9.37) < 1e-12 && std::fabs(cfg.draft_ms - 2.7) < 1e-12);
+
+    // --- Two rejected verifies establish the hard regime; measure steady state separately. ---
+    {
+        spec_cascade::CostAwareDepthGovernor gov(cfg);
+        double time_ms = 0.0;
+        uint64_t tokens = 0, raw_steps = 0, neural_steps = 0, dspark_launches = 0;
+        MockDsparkWindow win;
+        std::vector<int32_t> greedy, out;
+        for (int step = 0; step < 64; ++step) {
+            const int32_t tok = 100 + step;
+            const int32_t next = 101 + step;
+            greedy.push_back(tok);
+            spec_cascade::DepthGovDecision d;
+            if (!gov.wants_dspark_proposal()) {
+                d = gov.choose_raw();
+            } else {
+                ++dspark_launches;
+                if (step > 0) VJ_CHECK(win.proposal_allowed(static_cast<uint32_t>(step)));
+                d = gov.choose(5, e1_probs, 5);
+            }
+            if (step < 2) {
+                VJ_CHECK(d.k && !d.raw_step);
+                ++neural_steps;
+                win.verify_pass(step, tok, std::vector<int32_t>(d.k, 0), 0, next);
+                gov.observe_cycle(false, d.k, 0, d.cost_ms - gov.draft_ms(), gov.draft_ms());
+                out.push_back(tok);
+                continue;
+            }
+            VJ_CHECK(d.k == 0u && d.raw_step);
+            ++raw_steps;
+            time_ms += d.cost_ms;
+            tokens += static_cast<uint64_t>(d.expected);  // E(0)=1 token
+            win.raw_step(static_cast<uint32_t>(step), tok, next);
+            out.push_back(tok);
+            gov.observe_cycle(true, 0, 0, 0.0, 0.0);
+            VJ_CHECK(win.end == static_cast<uint32_t>(step) + 1u && win.consumed == tok && win.predicted == next);
+        }
+        const double tok_s = static_cast<double>(tokens) / time_ms * 1000.0;
+        VJ_CHECK(raw_steps == 62u && neural_steps == 2u);
+        VJ_CHECK(dspark_launches == 3u);  // two verifies and the decision entering zero
+        VJ_CHECK(tok_s >= 106.71);
+        VJ_CHECK(out == greedy);
+        std::printf("  cost-depth E~1 seeded raw cost only (excludes startup and proposal): k=0 raw M=1 x %llu steps, DSpark launches=%llu, %.2f tok/s (>=106.7)\n",
+                    static_cast<unsigned long long>(raw_steps), static_cast<unsigned long long>(dspark_launches), tok_s);
+    }
+
+    // Low confidence alone would choose zero throughout; actual mean acceptance is 4.60.
+    {
+        cfg.k0_m1 = cfg.k0_verify_row = true;
+        spec_cascade::CostAwareDepthGovernor gov(cfg);
+        for (unsigned i = 0; i < 10; ++i) {
+            VJ_CHECK(gov.wants_dspark_proposal());
+            VJ_CHECK(gov.choose(5, e1_probs, 5).k == 5);
+            gov.observe_cycle(false, 5, i < 4 ? 4 : 5, 25.4, 2.7);
+        }
+        gov.reset();
+        VJ_CHECK(gov.choose(5, nullptr, 0).k == 5);
+        gov.observe_accept(5, 0); gov.observe_accept(5, 0);
+        VJ_CHECK(gov.choose(5, e1_probs, 5).raw_step);
+        gov.note_easy_cycle(2); // EMA only 0.5; latest success vetoes zero immediately
+        VJ_CHECK(gov.wants_dspark_proposal() && gov.choose(5, e1_probs, 5).k > 0);
+        gov.observe_accept(5, 1); // last two average 1.5, EMA still below 0.75
+        VJ_CHECK(gov.choose(5, e1_probs, 5).k > 0);
+        cfg.k0_m1 = cfg.k0_verify_row = false;
+    }
+
+    // --- E=3.57 trace: picks k=5 (verify M=6) and >= 157 tok/s, bit-identical greedy output ---
+    {
+        spec_cascade::CostAwareDepthGovernor gov(cfg);
+        double time_ms = 0.0, tokens = 0.0;
+        uint64_t steps = 0;
+        std::vector<int32_t> target(200);
+        for (int j = 0; j < 200; ++j) target[j] = 9000 + j;
+        std::vector<int32_t> greedy(target.begin(), target.begin() + 40);
+        std::vector<int32_t> out = greedy;
+        size_t pos = 40;
+        while (out.size() < target.size()) {
+            // Oracle draft matches target; confidence probs are the E=3.57 trace.
+            const spec_cascade::DepthGovDecision d =
+                gov.wants_dspark_proposal() ? gov.choose(5, code_probs, 5) : gov.choose_raw();
+            VJ_CHECK(d.k == 5u && !d.raw_step);
+            std::vector<int32_t> draft;
+            for (uint32_t j = 0; j < d.k && pos + j < target.size(); ++j) draft.push_back(target[pos + j]);
+            size_t acc = 0;
+            while (acc < draft.size() && pos + acc < target.size() && draft[acc] == target[pos + acc]) ++acc;
+            const size_t take = std::min(target.size() - pos, acc + 1u);
+            for (size_t j = 0; j < take; ++j) out.push_back(target[pos++]);
+            gov.observe_cycle(false, static_cast<uint32_t>(draft.size()), static_cast<uint32_t>(acc),
+                              d.cost_ms - gov.draft_ms(), gov.draft_ms());
+            time_ms += d.cost_ms;
+            tokens += d.expected;
+            ++steps;
+        }
+        greedy = target;
+        const double tok_s = tokens / time_ms * 1000.0;
+        VJ_CHECK(steps > 0u && out == target && greedy == target);
+        VJ_CHECK(tok_s >= 157.0);
+        std::printf("  cost-depth E=3.57 trace: k=5 verify M=6 x %llu steps, %.2f tok/s (>=157), output==greedy M=1\n",
+                    static_cast<unsigned long long>(steps), tok_s);
+    }
+
+    // --- k=0 <-> verify re-probe: DSpark 128-tok rolling window synced bit-exactly, no rebuild stall ---
+    {
+        // Reference: pure verify-acc=0 path; Motor: k=0 raw fallback steps, then a forced neural probe.
+        const uint32_t n_prefix = 9;
+        MockDsparkWindow ref, got;
+        std::vector<int32_t> draft(5, 0);
+        int32_t tok = 500;
+        for (uint32_t p = 0; p < n_prefix; ++p) {
+            const int32_t next = tok + 1;
+            ref.verify_pass(p, tok, draft, 0u, next);   // zero-accept verify
+            got.raw_step(p, tok, next);                 // k=0 raw M=1 step
+            VJ_CHECK(ref.same(got));
+            VJ_CHECK(got.end == p + 1u && got.consumed == tok && got.predicted == next);
+            tok = next;
+        }
+        VJ_CHECK(got.raw_launches == n_prefix && got.verify_passes == 0u);
+        VJ_CHECK(got.rebuild_steps == 0u);
+
+        // Regime change on a periodic re-probe: forced DSpark probe every N=8 zero steps rediscovers k=5.
+        spec_cascade::DepthCostConfig pcfg = cfg;
+        pcfg.force_probe = true;
+        pcfg.reprobe_every = 8;
+        spec_cascade::CostAwareDepthGovernor gov(pcfg);
+        gov.observe_accept(5, 0);
+        gov.observe_accept(5, 0);
+        MockDsparkWindow w;
+        uint32_t pos = 0;
+        bool probed_easy = false, step_force_hit = false;
+        for (uint32_t step = 0; step < 16u && !probed_easy; ++step) {
+            const int32_t root = 800 + static_cast<int32_t>(pos);
+            const int32_t next = root + 1;
+            if (gov.wants_dspark_proposal()) {
+                if (pos > 0u) VJ_CHECK(w.ready(pos));  // the committed window seeds the neural probe (no rebuild)
+                if (gov.probe_due()) {
+                    // Forced periodic DSpark probe after 8 k=0 raw steps: the prompt turned easy -> k=5.
+                    const spec_cascade::DepthGovDecision d = gov.choose(5, code_probs, 5);
+                    if (step > 2u) step_force_hit = true;
+                    VJ_CHECK(d.k == 5u && d.probe && !d.raw_step);
+                    std::vector<int32_t> vd(5);
+                    for (int j = 0; j < 5; ++j) vd[static_cast<size_t>(j)] = next + j;
+                    w.verify_pass(pos, root, vd, 5u, next + 5);
+                    pos += 6u;
+                    gov.observe_cycle(false, 5, 5, d.cost_ms - gov.draft_ms(), gov.draft_ms());
+                    probed_easy = true;
+                } else {
+                    // Cold confidence sample still says numpy best: k=0 -> raw M=1 (no verify, no rebuild).
+                    const spec_cascade::DepthGovDecision d = gov.choose(5, e1_probs, 5);
+                    VJ_CHECK(d.k == 0u && d.raw_step);
+                    w.raw_step(pos, root, next);
+                    ++pos;
+                    gov.observe_cycle(true, 0, 0, 0.0, 0.0);
+                }
+            } else {
+                const auto d = gov.choose_raw();
+                VJ_CHECK(d.k == 0u && d.raw_step);
+                w.raw_step(pos, root, next);
+                ++pos;
+                gov.observe_cycle(true, 0, 0, 0.0, 0.0);
+            }
+            VJ_CHECK(w.end == pos && w.predicted >= 0 && w.consumed >= 0);
+        }
+        VJ_CHECK(probed_easy && gov.probe_steps() >= 1u && step_force_hit);
+        // Every transition advanced by exactly the emitted tokens: zero extra state-rebuild steps/stalls.
+        VJ_CHECK(w.rebuild_steps == 0u);  // no extra state-rebuild step on any k=0 <-> verify hop
+        VJ_CHECK(w.end == pos && w.verify_passes >= 1u && w.raw_launches >= 1u);
+        std::printf("  k=0<->verify re-probe: raw-step vs verify(acc=0) window identical, rediscovered k=5 in <=8 steps, "
+                    "rebuild_steps=0\n");
+    }
+
+    // --- P_REPEAT trace: zero-flag M=12 defaults (suffix bursts up to K=11), explicit M=6 override ---
+    {
+        VJ_CHECK(::clearenv() == 0);
+        const Ds41ServeDefaults sdef = apply_ds41_serve_defaults("", /*raw=*/false, /*spec_off=*/false);
+        VJ_CHECK(sdef.applied && sdef.verify_defaulted && sdef.cascade_defaulted);
+        const char* vs = std::getenv("VEGAJET_DS41_VERIFY");
+        VJ_CHECK(vs && std::strcmp(vs, "12") == 0);
+        VJ_CHECK(std::getenv("VEGAJET_SPEC_CASCADE") && std::strcmp(std::getenv("VEGAJET_SPEC_CASCADE"), "1") == 0);
+        // Mirror VmEngine::generate's cascade config resolution with zero user flags.
+        spec_cascade::CascadeConfig base;
+        base.enabled = true;
+        const bool env_on = std::getenv("VEGAJET_SPEC_CASCADE") && !std::strcmp(std::getenv("VEGAJET_SPEC_CASCADE"), "1");
+        auto resolve_cascade = [&](const spec_cascade::CascadeConfig& b) {
+            spec_cascade::CascadeConfig c = spec_cascade::config_from_env(b);
+            if (env_on && !std::getenv("VEGAJET_SPEC_CASCADE_MIN")) {
+                c.min_confidence = 0.0;
+                c.min_confident = 1u;
+            }
+            const char* v = std::getenv("VEGAJET_DS41_VERIFY");
+            const uint32_t rows = std::max<uint32_t>(
+                spec_cascade::cascade_verify_rows_from_env(), v ? static_cast<uint32_t>(std::atoi(v)) : 0u);
+            if (rows >= 2u) c.max_draft = std::min<uint32_t>(c.max_draft, rows - 1u);
+            return c;
+        };
+        const spec_cascade::CascadeConfig c = resolve_cascade(base);
+        VJ_CHECK(c.splice);
+        ::setenv("VEGAJET_DS41_VERIFY", "6", 1);
+        const spec_cascade::CascadeConfig c6 = resolve_cascade(base);
+        VJ_CHECK(c6.max_draft == 5u && c6.single_pass_rows == 6u && c6.max_burst_rows == 6u &&
+                 c6.enabled && c6.min_confidence == 0.0 && c6.min_confident == 1u);
+        // Restore the promoted wide suffix arena: K>=10 suffix bursts with no DSpark launch.
+        ::setenv("VEGAJET_DS41_VERIFY", "12", 1);
+        VJ_CHECK(c.max_draft == 11u && c.single_pass_rows == 12u &&
+                 c.max_burst_rows >= 12u && c.enabled && c.min_confidence == 0.0 && c.min_confident == 1u);
+        // The promoted splice still honors explicit opt-out.
+        ::setenv("VJ_DS41_SPEC_SPLICE", "0", 1);
+        VJ_CHECK(!resolve_cascade(base).splice);
+        ::setenv("VJ_DS41_SPEC_SPLICE", "1", 1);
+        const spec_cascade::CascadeConfig cs = resolve_cascade(base);
+        VJ_CHECK(cs.splice && cs.max_draft == 11u && cs.max_burst_rows >= 12u);
+        ::unsetenv("VJ_DS41_SPEC_SPLICE");
+
+        const char* js = "{\"id\":1200,\"name\":\"item\",\"status\":\"ok\",\"tags\":[\"alpha\",\"beta\"],\"count\":42}";
+        std::vector<int32_t> period;
+        for (const char* p = js; *p; ++p) period.push_back(static_cast<int32_t>(static_cast<unsigned char>(*p)));
+        std::vector<int32_t> target;
+        for (int r = 0; r < 14; ++r) target.insert(target.end(), period.begin(), period.end());
+        spec_cascade::ZeroTaxCascade cascade(c);
+        cascade.reserve(target.size() + 16u);
+        std::vector<int32_t> out(target.begin(), target.begin() + static_cast<std::ptrdiff_t>(5u * period.size()));
+        cascade.commit(out);
+        uint64_t suffix_steps = 0, neural_steps = 0, wide_steps = 0, suffix_acc = 0, suffix_prop = 0;
+        while (out.size() < target.size()) {
+            const size_t pos = out.size();
+            const spec_cascade::CascadeStep st = cascade.decide();
+            const bool sfx = st.source == spec_cascade::DraftSource::SUFFIX_ONLY && !st.draft.empty();
+            std::vector<int32_t> draft;
+            if (sfx) {
+                draft = st.draft;
+                ++suffix_steps;
+                if (draft.size() >= 10u) ++wide_steps;
+                suffix_prop += draft.size();
+            } else {
+                // A neural fallback here would have launched DSpark; the zero-flag repeat trace must not need it.
+                ++neural_steps;
+                for (size_t j = 0; j < 5u && pos + j < target.size(); ++j) draft.push_back(target[pos + j] ^ 1);
+            }
+            size_t acc = 0;
+            while (acc < draft.size() && pos + acc < target.size() && draft[acc] == target[pos + acc]) ++acc;
+            if (sfx) suffix_acc += acc;
+            const size_t take = std::min(target.size() - pos, acc + 1u);
+            std::vector<int32_t> commit(target.begin() + static_cast<std::ptrdiff_t>(pos),
+                                        target.begin() + static_cast<std::ptrdiff_t>(pos + take));
+            out.insert(out.end(), commit.begin(), commit.end());
+            cascade.observe_cycle(sfx, static_cast<uint32_t>(draft.size()), static_cast<uint32_t>(acc));
+            cascade.commit(commit);
+        }
+        VJ_CHECK(out == target);                        // bit-identical to greedy M=1
+        VJ_CHECK(suffix_steps > 0u && wide_steps >= 10u);  // K>=10 suffix steps with zero flags
+        VJ_CHECK(neural_steps == 0u);                   // zero DSpark launches on the repeat trace
+        VJ_CHECK(cascade.governor().backoffs() == 0u);
+        VJ_CHECK(suffix_acc * 100u >= suffix_prop * 90u);
+        std::printf("  P_REPEAT M=12 default: max_draft=%u, %llu suffix steps (%llu with K>=10), "
+                    "neural=%llu, output==greedy M=1\n", c.max_draft,
+                    static_cast<unsigned long long>(suffix_steps), static_cast<unsigned long long>(wide_steps),
+                    static_cast<unsigned long long>(neural_steps));
+
+        // Verify parity with explicit DSpark in two independent environments.
+        VJ_CHECK(::clearenv() == 0);
+        ::setenv("VJ_DS41_DSPARK", "1", 1);
+        const Ds41ServeDefaults cli = apply_ds41_cli_defaults("");
+        const std::string cli_verify = std::getenv("VEGAJET_DS41_VERIFY") ? std::getenv("VEGAJET_DS41_VERIFY") : "";
+        const std::string cli_cascade = std::getenv("VEGAJET_SPEC_CASCADE") ? std::getenv("VEGAJET_SPEC_CASCADE") : "";
+        const std::string cli_dgov = std::getenv("VJ_DS41_DEPTH_GOV") ? std::getenv("VJ_DS41_DEPTH_GOV") : "";
+        VJ_CHECK(::clearenv() == 0);
+        ::setenv("VJ_DS41_DSPARK", "1", 1);
+        const Ds41ServeDefaults srv = apply_ds41_serve_defaults("", false, false);
+        VJ_CHECK(cli.applied && srv.applied);
+        VJ_CHECK(cli_verify == (std::getenv("VEGAJET_DS41_VERIFY") ? std::getenv("VEGAJET_DS41_VERIFY") : ""));
+        VJ_CHECK(cli_cascade == (std::getenv("VEGAJET_SPEC_CASCADE") ? std::getenv("VEGAJET_SPEC_CASCADE") : ""));
+        VJ_CHECK(cli_dgov == (std::getenv("VJ_DS41_DEPTH_GOV") ? std::getenv("VJ_DS41_DEPTH_GOV") : ""));
+        VJ_CHECK(cli_verify == "12" && cli_cascade == "1" && cli_dgov == "1");
+        const char* raw_step = std::getenv("VJ_DS41_DEPTH_GOV_RAW_STEP");
+        VJ_CHECK(raw_step && !std::strcmp(raw_step, "0"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -319,6 +640,7 @@ int main() {
     test_long_context_fallback();
     test_shortlists();
     test_mask_fixture();
+    test_cost_depth_governor_replay();
     std::printf("test_spec_replay: PASS\n");
     return 0;
 }

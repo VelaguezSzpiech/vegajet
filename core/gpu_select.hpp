@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace vegajet::gpusel {
@@ -48,16 +50,34 @@ bool filter(std::vector<T>& devs, const Selection& s, std::string* err) {
     return true;
 }
 
-// Applies VJ_GPU_DEVICES, if set, to a device list (kfd::Runtime::init calls this on its topology scan).
+// Metadata-bearing runtime entries can identify repeated physical locations.
+// Capacity-only callers have no identity and cannot perform this check.
+template <class T, class = void> struct HasLocation : std::false_type {};
+template <class T> struct HasLocation<T, std::void_t<decltype(std::declval<T>().domain),
+                                                     decltype(std::declval<T>().location_id),
+                                                     decltype(std::declval<T>().node_id)>> : std::true_type {};
+
+// Applies selection, then checks known physical identities before runtime opens devices.
 template <class T>
 bool filter_from_env(std::vector<T>& devs, std::string* err) {
     const char* e = std::getenv(kEnvVar);
-    if (!e) return true;
-    Selection s;
-    std::string why;
-    if (!parse(e, s, &why) || !filter(devs, s, &why)) {
-        if (err) *err = std::string(kEnvVar) + "=" + e + ": " + why;
-        return false;
+    if (e) {
+        Selection s;
+        std::string why;
+        if (!parse(e, s, &why) || !filter(devs, s, &why)) {
+            if (err) *err = std::string(kEnvVar) + "=" + e + ": " + why;
+            return false;
+        }
+    }
+    if constexpr (HasLocation<T>::value) {
+        for (size_t i = 0; i < devs.size(); ++i)
+            for (size_t j = 0; j < i; ++j)
+                if (devs[i].location_id != 0 && devs[i].location_id == devs[j].location_id &&
+                    devs[i].domain == devs[j].domain) {
+                    if (err) *err = "physical GPU alias: topology nodes " + std::to_string(devs[j].node_id) +
+                                    " and " + std::to_string(devs[i].node_id) + " share a PCI location";
+                    return false;
+                }
     }
     return true;
 }

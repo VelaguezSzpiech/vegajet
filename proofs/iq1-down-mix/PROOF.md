@@ -1,0 +1,5 @@
+# Mixed FMA dictionary for IQ1_S Down
+
+MEASURED hs42 IQ1_S Down rank 0 stamped sum 724.14 us/step. Independent alternative to typed Down; no credit for slot stream. Same exact -1,0,+1 dictionary in LDS as iq1-lds-mix, same one publication barrier, preserve x and FP32 accumulation order, no new launches, exchange or copies. Unique weights unchanged at 4.608 MB, 648 new compulsory dictionary bytes staged once per active group (320 groups). Additional 2 x 8 x 2949120 = 47.19 MB LDS reads, DERIVED 3.56 us ideal 128 B/CU/cycle at peak. Can overlap issue but conflicts or dependency latency can negate savings.
+
+DERIVED hs42 2 entries per paired row iteration x (16 extracts and conversions minus 4 address operations) x 1280 waves x 18 iterations / (60 CU x 1725 MHz) = 5.34 us peak issue opportunity. Half exposure sensitivity over 16 layers = 42.74 us/step; overhead 642.7-42.74/40. ram-prove does not model LDS latency or mixed throughput. Reject below sensitivity, missing mixed FP32 instructions or any correctness change.

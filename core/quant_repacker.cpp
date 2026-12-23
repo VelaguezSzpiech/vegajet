@@ -4,8 +4,10 @@
 #include "core/quant_repacker.hpp"
 #include "core/ggml_iq_tables.hpp"
 #include "core/vj_check.hpp"
+#include "core/fast_load.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -13,7 +15,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
+#include <thread>
 
 namespace vegajet::quant {
 
@@ -130,6 +134,8 @@ struct block_q3_K { uint8_t hmask[32]; uint8_t qs[64]; uint8_t scales[12]; uint1
 struct block_q4_K { uint16_t d, dmin; uint8_t scales[12]; uint8_t qs[128]; };
 struct block_q5_K { uint16_t d, dmin; uint8_t scales[12]; uint8_t qh[32]; uint8_t qs[128]; };
 struct block_q6_K { uint8_t ql[128]; uint8_t qh[64]; int8_t scales[16]; uint16_t d; };
+struct block_iq1_s { uint16_t d; uint8_t qs[32]; uint16_t qh[8]; };
+struct block_iq1_m { uint8_t qs[32]; uint8_t qh[16]; uint8_t scales[8]; };
 struct block_iq2_xxs { uint16_t d; uint16_t qs[32]; };
 struct block_iq2_xs { uint16_t d; uint16_t qs[32]; uint8_t scales[8]; };
 struct block_iq2_s { uint16_t d; uint8_t qs[64]; uint8_t qh[8]; uint8_t scales[8]; };
@@ -143,6 +149,7 @@ static_assert(sizeof(block_q4_0) == 18 && sizeof(block_q4_1) == 20 && sizeof(blo
 static_assert(sizeof(block_q5_1) == 24 && sizeof(block_q8_0) == 34 && sizeof(block_q8_1) == 36, "");
 static_assert(sizeof(block_q2_0) == 18 && sizeof(block_q2_K) == 84 && sizeof(block_q3_K) == 110, "");
 static_assert(sizeof(block_q4_K) == 144 && sizeof(block_q5_K) == 176 && sizeof(block_q6_K) == 210, "");
+static_assert(sizeof(block_iq1_s) == 50 && sizeof(block_iq1_m) == 56, "");
 static_assert(sizeof(block_iq2_xxs) == 66 && sizeof(block_iq2_xs) == 74 && sizeof(block_iq2_s) == 82, "");
 static_assert(sizeof(block_iq3_xxs) == 98 && sizeof(block_iq3_s) == 110, "");
 static_assert(sizeof(block_iq4_nl) == 18 && sizeof(block_iq4_xs) == 136, "");
@@ -370,6 +377,69 @@ void dec_q6_K(const uint8_t* s, float* y, uint64_t n) {
     }
 }
 
+void dec_iq1_s(const uint8_t* s, float* y, uint64_t n) {
+    const auto* x = blocks<block_iq1_s>(s);
+    constexpr float kDelta = 0.125f;
+    for (uint64_t i = 0; i < n / QK_K; ++i) {
+        const float d = H(x[i].d);
+        const uint8_t* qs = x[i].qs;
+        const uint16_t* qh = x[i].qh;
+        for (int ib = 0; ib < QK_K / 32; ++ib) {
+            uint16_t qhb;
+            std::memcpy(&qhb, qh + ib, sizeof(qhb));
+            const float dl = d * (2 * ((qhb >> 12) & 7) + 1);
+            const float delta = (qhb & 0x8000u) ? -kDelta : kDelta;
+            for (int l = 0; l < 4; ++l) {
+                const int8_t* grid = reinterpret_cast<const int8_t*>(
+                    T::iq1s_grid + (qs[l] | (((qhb >> (3 * l)) & 7) << 8)));
+                for (int j = 0; j < 8; ++j) y[j] = dl * (grid[j] + delta);
+                y += 8;
+            }
+            qs += 4;
+        }
+    }
+}
+
+void dec_iq1_m(const uint8_t* s, float* y, uint64_t n) {
+    const auto* x = blocks<block_iq1_m>(s);
+    constexpr float kDelta = 0.125f;
+    for (uint64_t i = 0; i < n / QK_K; ++i) {
+        uint16_t sc[4];
+        std::memcpy(sc, x[i].scales, sizeof(sc));
+        const uint16_t d16 = static_cast<uint16_t>(
+            (sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0u) | ((sc[2] >> 4) & 0x0f00u) | (sc[3] & 0xf000u));
+        const float d = H(d16);
+        const uint8_t* qs = x[i].qs;
+        const uint8_t* qh = x[i].qh;
+        for (int ib = 0; ib < QK_K / 32; ++ib) {
+            const float dl1 = d * (2 * ((sc[ib / 2] >> (6 * (ib % 2) + 0)) & 0x7) + 1);
+            const float dl2 = d * (2 * ((sc[ib / 2] >> (6 * (ib % 2) + 3)) & 0x7) + 1);
+            uint16_t idx[4];
+            float delta[4];
+            idx[0] = static_cast<uint16_t>(qs[0] | ((qh[0] << 8) & 0x700));
+            idx[1] = static_cast<uint16_t>(qs[1] | ((qh[0] << 4) & 0x700));
+            idx[2] = static_cast<uint16_t>(qs[2] | ((qh[1] << 8) & 0x700));
+            idx[3] = static_cast<uint16_t>(qs[3] | ((qh[1] << 4) & 0x700));
+            delta[0] = (qh[0] & 0x08) ? -kDelta : kDelta;
+            delta[1] = (qh[0] & 0x80) ? -kDelta : kDelta;
+            delta[2] = (qh[1] & 0x08) ? -kDelta : kDelta;
+            delta[3] = (qh[1] & 0x80) ? -kDelta : kDelta;
+            for (int l = 0; l < 2; ++l) {
+                const int8_t* grid = reinterpret_cast<const int8_t*>(T::iq1s_grid + idx[l]);
+                for (int j = 0; j < 8; ++j) y[j] = dl1 * (grid[j] + delta[l]);
+                y += 8;
+            }
+            for (int l = 2; l < 4; ++l) {
+                const int8_t* grid = reinterpret_cast<const int8_t*>(T::iq1s_grid + idx[l]);
+                for (int j = 0; j < 8; ++j) y[j] = dl2 * (grid[j] + delta[l]);
+                y += 8;
+            }
+            qs += 4;
+            qh += 2;
+        }
+    }
+}
+
 void dec_iq2_xxs(const uint8_t* s, float* y, uint64_t n) {
     const auto* x = blocks<block_iq2_xxs>(s);
     uint32_t aux32[2];
@@ -542,6 +612,7 @@ DecoderRegistry::DecoderRegistry() {
         {D::Q4_K, dec_q4_K}, {D::IQ4_NL, dec_iq4_nl}, {D::IQ4_XS, dec_iq4_xs}, {D::Q3_K, dec_q3_K},
         {D::Q2_K, dec_q2_K}, {D::Q2_0, dec_q2_0}, {D::IQ3_XXS, dec_iq3_xxs}, {D::IQ3_S, dec_iq3_s},
         {D::IQ2_XXS, dec_iq2_xxs}, {D::IQ2_XS, dec_iq2_xs}, {D::IQ2_S, dec_iq2_s},
+        {D::IQ1_S, dec_iq1_s}, {D::IQ1_M, dec_iq1_m},
     };
     for (const auto& e : table) {
         const GgmlTypeTraits tr = ggml_type_traits(static_cast<uint32_t>(e.t));
@@ -567,7 +638,8 @@ std::vector<DiskQuantType> DecoderRegistry::types() const {
 
 uint64_t DecoderRegistry::row_bytes(DiskQuantType type, uint64_t cols) const {
     const FormatInfo* fi = find(type);
-    if (!fi || cols % fi->block_elems != 0) return 0;
+    if (!fi || !fi->block_elems || !fi->block_bytes || cols % fi->block_elems != 0 ||
+        cols / fi->block_elems > UINT64_MAX / fi->block_bytes) return 0;
     return cols / fi->block_elems * fi->block_bytes;
 }
 
@@ -893,31 +965,97 @@ void quantize_q8_row(const float* row, int8_t* qs_row, uint16_t* ds, uint32_t co
     }
 }
 
-PackedVjIq repack_to_vj_iq(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols) {
-    const FormatInfo* fi = DecoderRegistry::instance().find(t);
-    VJ_CHECK(fi && cols % fi->block_elems == 0);
-    PackedVjIq out;
-    out.orig_type = t; out.rows = rows; out.cols = cols;
-    const auto segs = iq_block_segments(t);
-    const uint64_t n_blocks = static_cast<uint64_t>(rows) * cols / fi->block_elems;
-    for (uint64_t b = 0; b < n_blocks; ++b) {
-        const uint8_t* blk = src + b * fi->block_bytes;
-        for (const auto& sg : segs) {
-            auto& plane = sg.plane == IqPlane::Scale ? out.scale_plane
-                        : sg.plane == IqPlane::Sign  ? out.sign_plane : out.index_plane;
-            plane.insert(plane.end(), blk + sg.offset, blk + sg.offset + sg.bytes);
+namespace {
+bool iq_schema(DiskQuantType type, std::vector<IqSegment>& segs, size_t (&per_plane)[3]) {
+    const FormatInfo* fi = DecoderRegistry::instance().find(type);
+    const auto tr = ggml_type_traits(static_cast<uint32_t>(type));
+    if (!fi || !fi->decode || !tr.block_elems || !tr.block_bytes ||
+        fi->block_elems != tr.block_elems || fi->block_bytes != tr.block_bytes) return false;
+    segs = iq_block_segments(type);
+    size_t covered = 0;
+    for (size_t i = 0; i < segs.size(); ++i) {
+        const auto& sg = segs[i];
+        const auto k = static_cast<unsigned>(sg.plane);
+        const size_t end = size_t(sg.offset) + sg.bytes;
+        if (k >= 3 || !sg.bytes || end > tr.block_bytes) return false;
+        for (size_t j = 0; j < i; ++j) {
+            const auto& prev = segs[j];
+            if (sg.offset < size_t(prev.offset) + prev.bytes && prev.offset < end) return false;
         }
+        covered += sg.bytes;
+        per_plane[k] += sg.bytes;
     }
+    return covered == tr.block_bytes;
+}
+}
+
+bool repack_to_vj_iq_checked(DiskQuantType t, const uint8_t* src, size_t src_bytes,
+                             uint64_t rows, uint64_t cols, PackedVjIq& out) {
+    try {
+        std::vector<IqSegment> segs;
+        size_t per_plane[3] = {0, 0, 0};
+        if (!src || !rows || !cols || rows > UINT32_MAX || cols > UINT32_MAX ||
+            !iq_schema(t, segs, per_plane)) return false;
+        const auto tr = ggml_type_traits(static_cast<uint32_t>(t));
+        if (cols % tr.block_elems) return false;
+        const size_t max = std::numeric_limits<size_t>::max();
+        const size_t bpr = static_cast<size_t>(cols / tr.block_elems);
+        if (bpr > max / rows) return false;
+        const size_t blocks = bpr * static_cast<size_t>(rows);
+        if (blocks > max / tr.block_bytes || blocks * tr.block_bytes != src_bytes ||
+            src_bytes > std::vector<uint8_t>().max_size()) return false;
+        PackedVjIq result;
+        result.orig_type = t; result.rows = static_cast<uint32_t>(rows); result.cols = static_cast<uint32_t>(cols);
+        std::vector<uint8_t>* planes[3] = {&result.scale_plane, &result.sign_plane, &result.index_plane};
+        for (size_t k = 0; k < 3; ++k) {
+            if (per_plane[k] && blocks > max / per_plane[k]) return false;
+            planes[k]->reserve(blocks * per_plane[k]);
+        }
+        for (size_t b = 0; b < blocks; ++b) {
+            const uint8_t* blk = src + b * tr.block_bytes;
+            for (const auto& sg : segs) {
+                auto& plane = *planes[static_cast<unsigned>(sg.plane)];
+                plane.insert(plane.end(), blk + sg.offset, blk + sg.offset + sg.bytes);
+            }
+        }
+        out = std::move(result);
+        return true;
+    } catch (const std::bad_alloc&) { return false; }
+      catch (const std::length_error&) { return false; }
+}
+
+PackedVjIq repack_to_vj_iq(DiskQuantType t, const uint8_t* src, uint32_t rows, uint32_t cols) {
+    PackedVjIq out;
+    const auto tr = ggml_type_traits(static_cast<uint32_t>(t));
+    if (!rows || !cols || !tr.block_elems || cols % tr.block_elems || !tr.block_bytes) return out;
+    const size_t max = std::numeric_limits<size_t>::max();
+    const size_t bpr = cols / tr.block_elems;
+    if (bpr > max / rows || bpr * rows > max / tr.block_bytes) return out;
+    (void)repack_to_vj_iq_checked(t, src, bpr * rows * tr.block_bytes, rows, cols, out);
     return out;
 }
 
 std::vector<uint8_t> unpack_vj_iq_to_disk(const PackedVjIq& p) {
     const FormatInfo* fi = DecoderRegistry::instance().find(p.orig_type);
-    const auto segs = iq_block_segments(p.orig_type);
-    const uint64_t n_blocks = static_cast<uint64_t>(p.rows) * p.cols / fi->block_elems;
-    std::vector<uint8_t> out(n_blocks * fi->block_bytes);
-    size_t pos[3] = {0, 0, 0};
+    const auto tr = ggml_type_traits(static_cast<uint32_t>(p.orig_type));
+    std::vector<IqSegment> segs;
+    size_t per_plane[3] = {0, 0, 0};
+    if (!p.rows || !p.cols || !iq_schema(p.orig_type, segs, per_plane) ||
+        p.cols % tr.block_elems) return {};
+    const size_t max = std::numeric_limits<size_t>::max();
+    const size_t blocks_per_row = p.cols / tr.block_elems;
+    if (blocks_per_row > max / p.rows) return {};
+    const size_t n_blocks = blocks_per_row * p.rows;
+    if (n_blocks > max / tr.block_bytes) return {};
+    const size_t disk_bytes = n_blocks * tr.block_bytes;
     const std::vector<uint8_t>* planes[3] = {&p.scale_plane, &p.sign_plane, &p.index_plane};
+    for (size_t k = 0; k < 3; ++k) {
+        if (per_plane[k] && n_blocks > max / per_plane[k]) return {};
+        if (planes[k]->size() != n_blocks * per_plane[k]) return {};
+    }
+    if (disk_bytes > std::vector<uint8_t>().max_size()) return {};
+    std::vector<uint8_t> out(disk_bytes);
+    size_t pos[3] = {0, 0, 0};
     for (uint64_t b = 0; b < n_blocks; ++b)
         for (const auto& sg : segs) {
             const int k = static_cast<int>(sg.plane);
@@ -927,12 +1065,53 @@ std::vector<uint8_t> unpack_vj_iq_to_disk(const PackedVjIq& p) {
     return out;
 }
 
+bool dequantize_vj_iq_checked(const PackedVjIq& p, float* out, size_t out_elements) {
+    if (!out || !p.rows || !p.cols ||
+        size_t(p.rows) > std::numeric_limits<size_t>::max() / sizeof(float) / p.cols ||
+        out_elements < size_t(p.rows) * p.cols) return false;
+    try {
+        const auto disk = unpack_vj_iq_to_disk(p);
+        if (disk.empty()) return false;
+        const auto& reg = DecoderRegistry::instance();
+        const uint64_t rb = reg.row_bytes(p.orig_type, p.cols);
+        for (uint32_t r = 0; r < p.rows; ++r)
+            if (!reg.decode_row_f32(p.orig_type, disk.data() + r * rb,
+                                    out + static_cast<size_t>(r) * p.cols, p.cols)) return false;
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    } catch (const std::length_error&) {
+        return false;
+    }
+}
+
+bool dequantize_vj_iq_checked(const PackedVjIq& p, std::vector<float>& out) {
+    if (!p.rows || !p.cols ||
+        size_t(p.rows) > std::numeric_limits<size_t>::max() / sizeof(float) / p.cols)
+        return false;
+    try {
+        const auto disk = unpack_vj_iq_to_disk(p);
+        if (disk.empty()) return false;
+        const size_t count = size_t(p.rows) * p.cols;
+        if (count > out.max_size()) return false;
+        std::vector<float> decoded(count);
+        const auto& reg = DecoderRegistry::instance();
+        const uint64_t rb = reg.row_bytes(p.orig_type, p.cols);
+        for (uint32_t r = 0; r < p.rows; ++r)
+            if (!reg.decode_row_f32(p.orig_type, disk.data() + r * rb,
+                                    decoded.data() + size_t(r) * p.cols, p.cols)) return false;
+        out.swap(decoded);
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    } catch (const std::length_error&) {
+        return false;
+    }
+}
+
 void dequantize_vj_iq(const PackedVjIq& p, float* out) {
-    const auto disk = unpack_vj_iq_to_disk(p);
-    const auto& reg = DecoderRegistry::instance();
-    const uint64_t rb = reg.row_bytes(p.orig_type, p.cols);
-    for (uint32_t r = 0; r < p.rows; ++r)
-        reg.decode_row_f32(p.orig_type, disk.data() + r * rb, out + static_cast<size_t>(r) * p.cols, p.cols);
+    if (!p.rows || !p.cols || size_t(p.rows) > std::numeric_limits<size_t>::max() / p.cols) return;
+    (void)dequantize_vj_iq_checked(p, out, size_t(p.rows) * p.cols);
 }
 
 // =================================================================================================
@@ -1514,7 +1693,7 @@ PackedVjSub4 pack_f32_to_vj_sub4(const float* src, uint32_t rows, uint32_t cols,
         uint16_t zh=f32_to_fp16(-lo/d);
         float z=fp16_to_f32(zh);
         if (!std::isfinite(d) || !std::isfinite(z))
-            throw std::invalid_argument("sub4 affine metadata exceeds fp16 range");
+            throw Sub4MetadataRangeError("sub4 affine metadata exceeds fp16 range");
         p.dm[g]=uint32_t(dh)|(uint32_t(zh)<<16);
         for(uint32_t j=0;j<group;++j) {
             size_t i=g*group+j, b=i/32*bits; uint32_t k=i%32;
@@ -1545,6 +1724,254 @@ void dequantize_vj_sub4(const PackedVjSub4& p,float* out) {
         uint32_t dm=p.tcc_xor ? p.dm[(i/p.cols)*(p.cols/32)+((i%p.cols/32)^((i/p.cols)&15))] : p.dm[i/p.group];
         out[i]=fp16_to_f32(dm&65535)*(float(sub4_code(p,i))-fp16_to_f32(dm>>16));
     }
+}
+PackedVjSub4 transcode_vj_sub4(const PackedVjSub4& src, NativeFormat dst) {
+    if (src.tcc_xor) throw std::invalid_argument("sub4 transcode: TCC XOR source is not supported");
+    const uint32_t bits = sub4_bits(src.format), dbits = sub4_bits(dst);
+    const size_t n = size_t(src.rows) * src.cols;
+    if (!src.rows || !src.cols || (src.group != 64 && src.group != 128) || src.cols % src.group ||
+        src.qs.size() != n / 32 * bits + 4 || src.dm.size() != n / src.group)
+        throw std::invalid_argument("sub4 transcode: malformed source image");
+    std::vector<float> f(n);
+    dequantize_vj_sub4(src, f.data());
+    if (dbits == bits && dst == src.format) {
+        PackedVjSub4 same;
+        same.format = src.format; same.rows = src.rows; same.cols = src.cols; same.group = src.group;
+        same.qs = src.qs; same.dm = src.dm; same.tcc_xor = src.tcc_xor;
+        return same;
+    }
+    return pack_f32_to_vj_sub4(f.data(), src.rows, src.cols, dst, src.group);
+}
+PackedVjSub4 transcode_vj_sub4_q3_to_q2(const PackedVjSub4& src) {
+    if (src.format != NativeFormat::VJ_Q3_DOT8) throw std::invalid_argument("sub4 transcode: source is not VJ_Q3_DOT8");
+    return transcode_vj_sub4(src, NativeFormat::VJ_Q2_DOT8);
+}
+namespace {
+
+constexpr uint32_t kQ3Lanes = 0x55555555u;  // low bit of each 2-bit lane
+
+uint32_t q3_load_word(const uint8_t* src) {
+    uint32_t word;
+    std::memcpy(&word, src, sizeof word);
+    return word;
+}
+
+uint32_t q3_high_lanes(uint32_t hi) {
+    // High bits for one low word are bits 0/1 of each nibble of `hi`. Spread to bits 0/2.
+    return (hi & 0x11111111u) | ((hi & 0x22222222u) << 1u);
+}
+
+struct Q3Lanes {
+    uint32_t lo, hi;
+};
+
+// Find a code extremum in parallel across all lanes. Prefer the desired bit at each step
+// if any surviving lane has it. Complementing the planes turns max into min.
+unsigned q3_min_code(Q3Lanes x, bool invert) {
+    if (invert) { x.lo = ~x.lo; x.hi = ~x.hi; }
+    uint32_t keep = kQ3Lanes & ~x.hi;
+    unsigned code = keep ? 0u : 4u;
+    if (!keep) keep = kQ3Lanes;
+    const uint32_t low = keep & ~(x.lo >> 1u);
+    if (low) keep = low;
+    else code |= 2u;
+    if (!(keep & ~x.lo)) code |= 1u;
+    return invert ? 7u - code : code;
+}
+
+uint32_t q3_remap_word(Q3Lanes x, const uint32_t* map) {
+    const auto select = [](uint32_t mask, uint32_t a, uint32_t b) { return a ^ (mask & (a ^ b)); };
+    const uint32_t l = (x.lo & kQ3Lanes) * 3u;
+    const uint32_t m = ((x.lo >> 1u) & kQ3Lanes) * 3u;
+    const uint32_t h = x.hi * 3u;
+    return select(h, select(m, select(l, map[0], map[1]), select(l, map[2], map[3])),
+                     select(m, select(l, map[4], map[5]), select(l, map[6], map[7])));
+}
+
+template <unsigned Blocks>
+const char* q3_to_q2_groups(const uint8_t* src, const uint8_t* sm, uint8_t* dst, uint8_t* dm_out, size_t groups) {
+    for (size_t g = 0; g < groups; ++g, src += 12u * Blocks, dst += 8u * Blocks, sm += 4, dm_out += 4) {
+        const uint32_t dm = q3_load_word(sm);
+        const float d = fp16_to_f32(uint16_t(dm)), z = fp16_to_f32(uint16_t(dm >> 16));
+        if (!std::isfinite(d) || !std::isfinite(z)) return "nonfinite sub4 weight";
+        Q3Lanes words[2 * Blocks];
+        uint32_t has_zero = 0, has_seven = 0;
+        for (unsigned b = 0; b < Blocks; ++b) {
+            const uint32_t h = q3_load_word(src + b * 12u + 8u);
+            words[2 * b] = {q3_load_word(src + b * 12u), q3_high_lanes(h)};
+            words[2 * b + 1] = {q3_load_word(src + b * 12u + 4u), q3_high_lanes(h >> 2u)};
+        }
+        for (const auto w : words) {
+            has_zero |= ~(w.lo | (w.lo >> 1u) | w.hi);
+            has_seven |= w.lo & (w.lo >> 1u) & w.hi;
+        }
+        unsigned first = 0, last = 7;
+        if (!(has_zero & kQ3Lanes)) {
+            first = 7;
+            for (const auto w : words) first = std::min(first, q3_min_code(w, false));
+        }
+        if (!has_seven) {
+            last = 0;
+            for (const auto w : words) last = std::max(last, q3_min_code(w, true));
+        }
+        if (d == 0.f) {
+            // Every value compares equal. The scalar min/max retains the first sample's signed zero.
+            first = last = (words[0].lo & 3u) | ((words[0].hi & 1u) << 2u);
+        } else if (d < 0.f) {
+            std::swap(first, last);
+        }
+        const auto dequant = [&](unsigned q) { return d * (float(q) - z); };
+        const float lo = dequant(first), hi = dequant(last);
+        // Same FP32 operation order and half rounding as pack_f32_to_vj_sub4. Don't cancel the source
+        // scale or substitute a reciprocal: FP16 metadata and nearest-even boundary cases would change.
+        uint16_t dh = f32_to_fp16(hi == lo ? 1.f : (hi - lo) / 3.f);
+        if (dh == 0) dh = 1;
+        const float d2 = fp16_to_f32(dh);
+        const uint16_t zh = f32_to_fp16(-lo / d2);
+        if (fp16_nonfinite(dh) || fp16_nonfinite(zh)) return "sub4 affine metadata exceeds fp16 range";
+        const uint32_t meta = uint32_t(dh) | (uint32_t(zh) << 16);
+        std::memcpy(dm_out, &meta, sizeof meta);
+
+        // Full code span, bounded zero point and normal Q2 scale: the ideal lattice is 3*(q-first)/7
+        // (sign reversed for negative d). Its nearest rounding threshold is 1/14 away. With |z| <= 8,
+        // even rounding the two FP16 parameters perturbs a lattice value by < 0.01: scale error is
+        // < 2^-10 relative on a span of 3, and |lo/d2| < 7 so zero-point error is < 2^-8 absolute.
+        // FP32 rounding is smaller still. This shortcut changes codes only, not the computed metadata.
+        if (first + last == 7 && (first == 0 || last == 0) && dh >= 0x0400u && std::fabs(z) <= 8.f) {
+            const uint32_t flip = first ? ~0u : 0u;
+            for (unsigned j = 0; j < 2 * Blocks; ++j) {
+                const auto w = words[j];
+                const uint32_t out = (((w.lo >> 1u) & kQ3Lanes) | (w.hi << 1u)) ^ flip;
+                std::memcpy(dst + j * 4u, &out, sizeof out);
+            }
+        } else {
+            const float z2 = fp16_to_f32(zh);
+            uint32_t map[8];
+            for (unsigned q = 0; q < 8; ++q) {
+                const float v = dequant(q) / d2 + z2;
+                // Clamped nearest-even for [0,3] expressed as three thresholds. The subtraction from
+                // floor in the scalar pack is exact within each of [0,1], [1,2], [2,3].
+                const unsigned q2 = unsigned(v > 0.5f) + unsigned(v >= 1.5f) + unsigned(v > 2.5f);
+                map[q] = q2 * kQ3Lanes;
+            }
+            for (unsigned j = 0; j < 2 * Blocks; ++j) {
+                const uint32_t out = q3_remap_word(words[j], map);
+                std::memcpy(dst + j * 4u, &out, sizeof out);
+            }
+        }
+    }
+    return nullptr;
+}
+
+const char* q3_to_q2_groups(const uint8_t* src, const uint8_t* sm, uint8_t* dst, uint8_t* dm_out,
+                            size_t groups, uint32_t group) {
+    return group == 64 ? q3_to_q2_groups<2>(src, sm, dst, dm_out, groups)
+                       : q3_to_q2_groups<4>(src, sm, dst, dm_out, groups);
+}
+
+bool q3_to_q2_error(std::string* why, const char* message) {
+    if (why) *why = std::string("sub4 Q3->Q2 transcode: ") + message;
+    return false;
+}
+
+} // namespace
+
+bool transcode_planar_expert_q3_to_q2(std::vector<uint8_t>& image, uint64_t& meta_off, uint32_t rows,
+                                      uint32_t cols, uint32_t group, std::string* why) {
+    if (!rows || !cols || (group != 64 && group != 128) || cols % group)
+        return q3_to_q2_error(why, "unsupported expert geometry");
+    const uint64_t weights = uint64_t(rows) * cols;
+    const uint64_t code_bytes = weights / 32u * 12u;
+    const uint64_t meta_bytes = weights / group * 4u;
+    if ((meta_off != code_bytes && meta_off != code_bytes + 16u) || meta_off > image.size() ||
+        image.size() - meta_off != meta_bytes)
+        return q3_to_q2_error(why, "expert image size mismatch");
+    const uint64_t q2_off = weights / 32u * 8u + 16u;
+    const uint64_t total = q2_off + meta_bytes;
+    try {
+        // Only a one-row, unguarded 64-wide slab can grow (by 8 bytes).
+        if (total > image.size()) image.resize(total);
+    } catch (const std::exception& e) {
+        return q3_to_q2_error(why, e.what());
+    }
+    uint8_t* const p = image.data();
+    if (const char* err = q3_to_q2_groups(p, p + meta_off, p, p + meta_off, weights / group, group))
+        return q3_to_q2_error(why, err);
+    std::memmove(p + q2_off, p + meta_off, meta_bytes);
+    std::memset(p + q2_off - 16u, 0, 16u);
+    image.resize(total);
+    meta_off = q2_off;
+    return true;
+}
+
+bool transcode_planar_bank_q3_to_q2(const uint8_t* src_codes, size_t src_codes_bytes, const uint8_t* src_meta,
+                                    size_t src_meta_bytes, uint32_t experts, uint32_t rows_per_expert, uint32_t cols,
+                                    uint32_t group, std::vector<uint8_t>* out_codes, std::vector<uint8_t>* out_meta,
+                                    std::string* why) {
+    const auto no = [&](const std::string& m) { if (why) *why = "sub4 Q3->Q2 transcode: " + m; return false; };
+    if (!out_codes || !out_meta) return no("null output");
+    if (!src_codes || !src_meta || !experts || !rows_per_expert || !cols) return no("empty geometry");
+    if ((group != 64 && group != 128) || cols % group || cols % 32) return no("cols/group geometry unsupported");
+    const uint64_t nblk = cols / 32u;
+    const uint64_t q3_code_row = nblk * 12u;
+    const uint64_t q3_meta_row = (cols / group) * 4u;
+    const uint64_t q3_code_slab = uint64_t(rows_per_expert) * q3_code_row;
+    const uint64_t q3_meta_slab = uint64_t(rows_per_expert) * q3_meta_row;
+    if (src_meta_bytes % experts || src_meta_bytes / experts != q3_meta_slab) return no("metadata plane size mismatch");
+    if (src_codes_bytes % experts) return no("code plane size is not a whole number of expert slabs");
+    const uint64_t slab0 = src_codes_bytes / experts;
+    const bool guarded = slab0 == q3_code_slab + 16u;
+    if (slab0 != q3_code_slab && !guarded) return no("code slab size does not describe rows x cols");
+    const uint64_t q2_code_row = nblk * 8u;
+    const uint64_t q2_code_slab = uint64_t(rows_per_expert) * q2_code_row + 16u;
+    std::vector<uint8_t> oc, om;
+    if (q2_code_slab > oc.max_size() / experts) return no("output code size overflow");
+    try {
+        oc.resize(static_cast<size_t>(experts * q2_code_slab));
+        om.resize(src_meta_bytes);
+    } catch (const std::exception& e) {
+        return no(e.what());
+    }
+    constexpr uint64_t kRowsPerChunk = 64;
+    const uint64_t total_rows = uint64_t(experts) * rows_per_expert;
+    const uint64_t chunks = (total_rows - 1) / kRowsPerChunk + 1;
+    const unsigned threads = std::min<uint64_t>(fastload::q2_threads(), chunks);
+    std::atomic<uint64_t> next{0};
+    std::atomic<const char*> error{nullptr};
+    const auto worker = [&] {
+        while (!error.load(std::memory_order_relaxed)) {
+            const uint64_t chunk = next.fetch_add(1, std::memory_order_relaxed);
+            if (chunk >= chunks) break;
+            uint64_t begin = chunk * kRowsPerChunk;
+            const uint64_t end = std::min(begin + kRowsPerChunk, total_rows);
+            for (; begin < end;) {
+                const uint64_t e = begin / rows_per_expert, r = begin % rows_per_expert;
+                const uint64_t rows = std::min(end - begin, rows_per_expert - r);
+                const uint64_t meta = e * q3_meta_slab + r * q3_meta_row;
+                const char* err = q3_to_q2_groups(src_codes + e * slab0 + r * q3_code_row, src_meta + meta,
+                                                   oc.data() + e * q2_code_slab + r * q2_code_row, om.data() + meta,
+                                                   rows * (cols / group), group);
+                if (err) {
+                    error.store(err, std::memory_order_relaxed);
+                    return;
+                }
+                begin += rows;
+            }
+        }
+    };
+    std::array<std::thread, fastload::kMaxThreads - 1> pool;
+    unsigned spawned = 0;
+    try {
+        for (; spawned + 1 < threads; ++spawned) pool[spawned] = std::thread(worker);
+    } catch (const std::system_error&) {
+        // If the host refuses another thread, the caller and already-launched workers drain the same queue.
+    }
+    worker();
+    for (unsigned t = 0; t < spawned; ++t) pool[t].join();
+    if (const char* err = error.load(std::memory_order_relaxed)) return no(err);
+    *out_codes = std::move(oc);
+    *out_meta = std::move(om);
+    return true;
 }
 void gemv_vj_sub4(const PackedVjSub4& p,const int8_t* x,const float* scales,float* y,uint32_t M) {
     for(uint32_t m=0;m<M;++m) for(uint32_t r=0;r<p.rows;++r) {
@@ -1604,7 +2031,7 @@ PackedVjSub4 repack_to_vj_sub4(DiskQuantType t, const uint8_t* src, uint32_t row
             uint16_t zh = f32_to_fp16(-lo * inv_d);
             const float z = fp16_to_f32(zh);
             if (!std::isfinite(d) || !std::isfinite(z))
-                throw std::invalid_argument("sub4 affine metadata exceeds fp16 range");
+                throw Sub4MetadataRangeError("sub4 affine metadata exceeds fp16 range");
             p.dm[row_g0 + g] = uint32_t(dh) | (uint32_t(zh) << 16);
             for (uint32_t j = 0; j < group; ++j) {
                 const uint32_t c = uint32_t(g * group + j);

@@ -2,6 +2,7 @@
 #include "core/vm_interp_hy4.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <limits>
 
@@ -60,7 +61,25 @@ void latent_attention(Memory& mem, const vm::VjVmOpDesc& op) {
     const auto* qr = a.rot_dim ? operand(mem, a.rot_query, product(a.heads, a.rot_dim)) : nullptr;
     const auto* lat = operand<Cache>(mem, a.latent, product(a.tokens, a.rank));
     const auto* rot = a.rot_dim ? operand<Cache>(mem, a.rot_key, product(a.tokens, a.rot_dim)) : nullptr;
-    const auto* proj = operand(mem, a.value_proj, proj_count);
+    if (op.aux0 != vm::kLatentValueF32 && (op.aux0 != vm::kLatentValueQ8_0 || a.rank % 32u))
+        throw std::invalid_argument("unsupported value_proj encoding");
+    std::vector<float> decoded;  // Q8_0 rows decoded exactly as the kernel does at use: float(q) * d
+    const float* proj = nullptr;
+    if (op.aux0 == vm::kLatentValueQ8_0) {
+        const uint64_t blocks = proj_count / 32u;
+        const auto* raw = operand<uint8_t>(mem, a.value_proj, product(blocks, 34u));
+        decoded.resize(proj_count);
+        for (uint64_t b = 0; b < blocks; ++b) {
+            uint16_t d;
+            std::memcpy(&d, raw + b * 34u, 2);
+            const float scale = m::half_to_float(d);
+            for (uint32_t i = 0; i < 32u; ++i)
+                decoded[b * 32u + i] = static_cast<float>(static_cast<int8_t>(raw[b * 34u + 2u + i])) * scale;
+        }
+        proj = decoded.data();
+    } else {
+        proj = operand(mem, a.value_proj, proj_count);
+    }
     auto* out = operand(mem, a.out, n);
     const auto mask = op.ptr1 ? *operand<vm::AttnMaskDesc>(mem, op.ptr1) : vm::AttnMaskDesc{};
     const auto* sinks = mask.sinks ? operand(mem, mask.sinks, a.heads) : nullptr;

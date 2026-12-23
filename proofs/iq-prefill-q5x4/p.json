@@ -1,0 +1,16 @@
+{
+  "id": "iq-prefill-q5x4",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 537.2
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "PROOF.md, UPDATE 28d and 28f"
+    }
+  },
+  "refuted_if": "Any changed partial, KV or logit, slower whole tile or less than 384 us/input on matched attention tiles"
+}

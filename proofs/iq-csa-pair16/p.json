@@ -1,0 +1,16 @@
+{
+  "id": "iq-csa-pair16",
+  "before": {
+    "layer_overhead_us": 693.9
+  },
+  "after": {
+    "layer_overhead_us": 691.6675
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 26 and 38 sites at half the former LDS traffic (PROOF.md)"
+    }
+  },
+  "refuted_if": "gain below 89 us per step at pos 1000+, one different finite decoded value, logit, plane or pick, or >2 percent regression at short lengths"
+}

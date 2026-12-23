@@ -77,6 +77,7 @@ inline Shape bound_shape(const vm::VjVmOpDesc& op, uint64_t side_va, const std::
             if (op.flags & vm::ExpertIndexed) {
                 if (auto e = descriptor<vm::VjExpertIqGemvDesc>(op.ptr1, side_va, side)) {
                     s.number("k", e->k); s.number("experts", e->experts); s.flag("split_x", e->x_stride != 0);
+                    s.number("x_stride", e->x_stride);
                     s.inputs[1] = e->ids;
                 }
             }
@@ -94,8 +95,10 @@ inline Shape bound_shape(const vm::VjVmOpDesc& op, uint64_t side_va, const std::
             s.format(fp16 ? "f16" : "f32");
             // Value up-projection plus unique query/output/cache bytes. For sparse attention, actual
             // selected cache traffic is unknown; the known projection and query/output remain a lower bound.
-            s.bytes = 4ull * a->heads * (uint64_t(a->rank) + a->rot_dim +
-                        uint64_t(a->output_dim) * a->rank + a->output_dim);
+            const uint64_t proj_row = op.aux0 == vm::kLatentValueQ8_0 ? uint64_t(a->rank) / 32u * 34u : 4ull * a->rank;
+            s.number("value_q8", op.aux0 == vm::kLatentValueQ8_0 ? 1 : 0);
+            s.bytes = uint64_t(a->heads) * (4ull * (uint64_t(a->rank) + a->rot_dim + a->output_dim) +
+                                             uint64_t(a->output_dim) * proj_row);
             if (!m || !m->sel) {
                 const uint32_t live = m && m->window && m->window < a->tokens ? m->window : a->tokens;
                 *s.bytes += (fp16 ? 2ull : 4ull) * live * (uint64_t(a->rank) + a->rot_dim);
@@ -113,6 +116,13 @@ inline Shape bound_shape(const vm::VjVmOpDesc& op, uint64_t side_va, const std::
             s.flag("dequant", op.ptr3 != 0);
             s.inputs = {op.ptr0}; s.outputs = {op.ptr1, op.ptr2, op.ptr3};
             break;
+        case vm::PostNormHcPost: case vm::ResidualPostNormHcPost:
+            if (const auto in = descriptor<vm::PostNormInputs>(op.ptr1, side_va, side)) {
+                s.inputs = {in->x, in->add, op.ptr0, op.ptr2};
+                s.outputs = {op.ptr0};
+                s.bytes = 4ull * op.cols;
+            }
+            [[fallthrough]];
         case vm::HcPost:
             s.flag("independent", op.flags & vm::HcIndependent);
             break;

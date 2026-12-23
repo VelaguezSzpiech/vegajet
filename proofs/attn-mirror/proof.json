@@ -1,0 +1,29 @@
+{
+  "claim": "Distributed L20 full-length score isolated on sealed token: fuse reduction into DPP adds",
+  "baseline_us": 28457.773995882693,
+  "forecast_us": 28367.77399588269,
+  "inputs": [
+    {
+      "name": "base_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    },
+    {
+      "name": "score_us",
+      "value": 994,
+      "label": "MEASURED",
+      "source": "UPDATE 28a"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "L20 at 1M loses any score bit or pick, saves less than 90 us vs hs42 or distributed index regresses"
+}

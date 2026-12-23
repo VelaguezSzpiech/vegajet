@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (2026-12-23): engines per model
+
+- `vegajet-run` downloads, builds and serves the engines for Qwen4-35B-A3B, Mistral 5 Nano and DeepSeek V4.1 Flash 1214 on three MI50 cards.
+- New engines: Qwen4 (`tools/q4`), Mistral 5 Nano (`tools/m5n`), DeepSeek GIGA FITQ live settings (`engines/deepseek`) and the experimental DeepSeek IQ1_M engine with experts in host RAM.
+- The Iron Rule is now part of the repository (`tools/iron_rule`), with specs for all of these models. X-Ray and MRI updated.
+- Checked on three MI50 cards on 2026-12-23 with this tree and `vegajet-run`: Qwen4 passes `tools/q4/live/live_test.py`, Mistral 5 Nano answers one and four chats, DeepSeek answers short prompts and one of about 3,000 tokens with 107 to 134 tokens/s. The IQ1_M engine was built, not run.
+
+Known problems:
+
+- About 40 of 685 CPU tests fail. All but a few test the DeepSeek development code (names `test_ds41_*`) and failed the same way on its development branch; most expect older schedules.
+- `test_vm_layer_program`: the universal engine's planner may give `ResidualAddF32` and `ActMulF32` steps to the IQ feed-forward kernel, which refuses them. Models with IQ-packed feed-forward layers can stop with an error in the universal engine. The four engines above do not use this path.
+
 ## Unreleased (`feat/universal-engine` @ `2026-12-11`)
 
 ### Model-driven optimization factory (`d91f0ff`)

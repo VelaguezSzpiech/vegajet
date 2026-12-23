@@ -14,6 +14,7 @@ const char* mixer_name(Mixer m) {
         case Mixer::Gqa: return "gqa";
         case Mixer::Swa: return "swa";
         case Mixer::Mla: return "mla";
+        case Mixer::Kda: return "kda";
     }
     return "?";
 }
@@ -173,14 +174,43 @@ bool describe_flash_next(const GgufFile& f, Description& d, std::string* err) {
     D.gdn_v_dim = inner / D.gdn_v_heads;
     D.shared_ff = opt(f, "expert_shared_feed_forward_length", 0);
     D.ple_dim = opt(f, "embedding_length_per_layer_input", 0);
-    const GgufValue* rec = arch_array(f, "attention.recurrent_layers", D.n_layers);
+    // Present-but-unusable recurrent metadata is refused by key; full_attention_interval only stands in when the key
+    // is absent. Accepted lengths: the trunk (n_layers) or every block (n_layers + nextn_layers).
+    const std::string rec_key = d.arch + ".attention.recurrent_layers";
+    std::vector<int64_t> rec;
+    bool has_rec = false;
+    if (const GgufValue* rv = f.find(rec_key)) {
+        has_rec = true;
+        if (!rv->is_array()) {
+            if (err) *err = rec_key + " is not an integer array";
+            return false;
+        }
+        const uint64_t len = rv->arr_len;
+        if (len != D.n_layers && len != uint64_t(D.n_layers) + D.nextn_layers) {
+            if (err) *err = rec_key + " has " + std::to_string(len) + " entries for " + std::to_string(D.n_layers) + " layers";
+            return false;
+        }
+        // The retained-array reader converts doubles to int64_t. A rounded 2^63 is already outside its range.
+        if (std::any_of(rv->arr_num.begin(), rv->arr_num.end(), [](double v) { return !(v >= -0x1p63 && v < 0x1p63); })) {
+            if (err) *err = rec_key + " contains an out-of-range value";
+            return false;
+        }
+        if (!f.read_int_array(rec_key, rec)) {
+            if (err) *err = rec_key + " is not an integer array";
+            return false;
+        }
+        if (rec.size() != len) {
+            if (err) *err = rec_key + " could not be read in full";
+            return false;
+        }
+    }
     const uint32_t interval = opt(f, "full_attention_interval", 0);
-    if (!rec && !interval) {
+    if (!has_rec && !interval) {
         if (err) *err = d.arch + ": needs attention.recurrent_layers or full_attention_interval for the GDN/GQA pattern";
         return false;
     }
     for (uint32_t L = 0; L < D.n_layers; ++L) {
-        const bool recurrent = rec ? rec->arr_num[L] != 0.0 : (L + 1) % interval != 0;
+        const bool recurrent = has_rec ? rec[L] != 0 : (L + 1) % interval != 0;
         d.mixer.push_back(recurrent ? Mixer::Gdn : Mixer::Gqa);
         d.ffn.push_back(Ffn::Moe);
     }
@@ -644,6 +674,203 @@ bool describe_dense27(const GgufFile& f, Description& d, std::string* err) {
     return true;
 }
 
+// bailingmoe3 (Ling-3.2 Air / Flash), as the real GGUF stores it; reference llama.cpp src/models/bailingmoe3.cpp
+// (load_arch_hparams / load_arch_tensors / graph / graph_mtp). Per layer, attention.head_count_kv picks the token
+// mixer: 0 = Kimi delta attention (separate q/k/v short convolutions, per-channel safe gate ssm_f_a, sigmoid output
+// gate ssm_g_a, per-head RMS ssm_norm), non-zero = absorbed MLA (no q-LoRA unless attention.q_lora_rank is set,
+// per-head attn_k_b / attn_v_b, a per-head sigmoid gate attn_gate [d, n_head]). FFN: leading_dense_block_count dense
+// SwiGLU blocks, then a sigmoid router with exp_probs_b, group-limited top-k, expert_weights_norm / _scale, plus one
+// always-present shared expert. block_count counts the nextn block (blk.<n_layers>: MLA + MoE + nextn.eh_proj /
+// enorm / hnorm and layer_output_norm, llama.cpp's shared_head_norm), which is mapped but not part of the main stack.
+bool describe_bailingmoe3(const GgufFile& f, Description& d, std::string* err) {
+    if (!common(f, d, err)) return false;
+    Dims& D = d.dims;
+    const auto fail = [&](const std::string& why) {
+        if (err) *err = d.arch + ": " + why;
+        return false;
+    };
+    // a key llama.cpp reads with get_key(..., required) whose value may legitimately be 0
+    const auto need0 = [&](const char* key, uint32_t& out) {
+        uint64_t v = 0;
+        if (!f.get_arch_u64(key, v) || v > UINT32_MAX) return fail(std::string(key) + " missing or invalid");
+        out = static_cast<uint32_t>(v);
+        return true;
+    };
+    uint32_t kda_dim = 0, k_mla = 0, shared_count = 0, gating = 0;
+    if (!need(f, "attention.head_count", D.n_q_heads, err) || !need(f, "kda.head_dim", kda_dim, err) ||
+        !need(f, "ssm.conv_kernel", D.conv_kernel, err) || !need(f, "attention.kv_lora_rank", D.kv_lora, err) ||
+        !need(f, "rope.dimension_count", D.qk_rope, err) || !need(f, "attention.key_length_mla", k_mla, err) ||
+        !need(f, "attention.value_length_mla", D.v_head_dim, err) || !need(f, "expert_count", D.n_experts, err) ||
+        !need(f, "expert_used_count", D.top_k, err) || !need(f, "expert_feed_forward_length", D.expert_ff, err) ||
+        !need(f, "expert_gating_func", gating, err) || !need0("expert_shared_count", shared_count) ||
+        !need0("leading_dense_block_count", D.leading_dense))
+        return false;
+    if (gating != 2) return fail("expert_gating_func " + std::to_string(gating) + " (only 2 = sigmoid with exp_probs_b is modelled)");
+    if (k_mla <= D.qk_rope) return fail("attention.key_length_mla must exceed rope.dimension_count");
+    D.qk_nope = k_mla - D.qk_rope;
+    D.q_lora = opt(f, "attention.q_lora_rank", 0);
+    if (uint64_t kl = 0; f.get_arch_u64("attention.key_length", kl) && kl != uint64_t(D.kv_lora) + D.qk_rope)
+        return fail("attention.key_length " + std::to_string(kl) + " is not kv_lora_rank + rope.dimension_count (" +
+                    std::to_string(uint64_t(D.kv_lora) + D.qk_rope) + ")");
+    if (uint64_t vs = 0; f.get_arch_u64("vocab_size", vs) && vs != D.vocab)
+        return fail("vocab_size " + std::to_string(vs) + " differs from the vocabulary tensors (" + std::to_string(D.vocab) + ")");
+    if (D.top_k > D.n_experts) return fail("expert_used_count exceeds expert_count");
+    if (D.leading_dense > D.n_layers) return fail("leading_dense_block_count exceeds the main stack");
+    if (D.leading_dense && !need(f, "feed_forward_length", D.dense_ff, err)) return false;
+    // llama.cpp: n_ff_shexp defaults to n_ff_exp * max(1, n_expert_shared); the shared expert is always loaded
+    D.shared_ff = opt(f, "expert_shared_feed_forward_length", 0);
+    if (!D.shared_ff) D.shared_ff = D.expert_ff * std::max(1u, shared_count);
+    // group-limited routing, validated as llama.cpp's load_hparams asserts it
+    D.expert_groups = opt(f, "expert_group_count", 0);
+    D.expert_groups_used = opt(f, "expert_group_used_count", 0);
+    if (D.expert_groups > 1 && (D.expert_groups >= D.n_experts || D.n_experts % D.expert_groups ||
+                                D.expert_groups_used == 0 || D.expert_groups_used >= D.expert_groups ||
+                                D.top_k > D.n_experts / D.expert_groups * D.expert_groups_used))
+        return fail("expert_group_count " + std::to_string(D.expert_groups) + " / expert_group_used_count " +
+                    std::to_string(D.expert_groups_used) + " is not a valid grouping of " + std::to_string(D.n_experts) +
+                    " experts for top-" + std::to_string(D.top_k));
+    // KDA: llama.cpp asserts the safe gate (default true) and a negative lower bound
+    uint64_t safe = 1;
+    if (f.find(d.arch + ".kda.safe_gate") && !f.get_arch_u64("kda.safe_gate", safe)) return fail("kda.safe_gate unreadable");
+    if (!safe) return fail("kda.safe_gate = false (only the safe gate is defined by the reference)");
+    double lb = 0.0;
+    if (!f.get_arch_f64("kda.gate_lower_bound", lb) || !(lb < 0.0)) return fail("kda.gate_lower_bound missing or not negative");
+    D.kda_gate_lower_bound = static_cast<float>(lb);
+    D.gdn_k_groups = D.gdn_v_heads = D.n_q_heads;  // GDN-shaped state: one key head per value head
+    D.gdn_k_dim = D.gdn_v_dim = kda_dim;
+    // the layer kind: attention.head_count_kv per block (n_layers or n_layers + nextn entries), or one scalar
+    const uint32_t all = D.n_layers + D.nextn_layers;
+    std::vector<int64_t> kv;
+    if (const GgufValue* v = f.find(d.arch + ".attention.head_count_kv"); v && v->is_array()) {
+        if (!f.read_int_array(d.arch + ".attention.head_count_kv", kv) || (kv.size() != D.n_layers && kv.size() != all))
+            return fail("attention.head_count_kv has " + std::to_string(kv.size()) + " entries for " + std::to_string(all) + " blocks");
+    } else if (uint64_t s = 0; f.get_arch_u64("attention.head_count_kv", s)) {
+        kv.assign(all, static_cast<int64_t>(s));
+    } else {
+        return fail("attention.head_count_kv missing");
+    }
+    for (uint32_t L = 0; L < kv.size(); ++L)
+        if (kv[L] < 0 || kv[L] > 1)
+            return fail("attention.head_count_kv[" + std::to_string(L) + "] = " + std::to_string(kv[L]) +
+                        " (0 = KDA, 1 = the single latent KV head of absorbed MLA)");
+    if (D.nextn_layers && kv.size() == all)
+        for (uint32_t L = D.n_layers; L < all; ++L)
+            if (!kv[L]) return fail("nextn block " + std::to_string(L) + " is not an MLA block");
+    for (uint32_t L = 0; L < D.n_layers; ++L) {
+        d.mixer.push_back(kv[L] ? Mixer::Mla : Mixer::Kda);
+        d.ffn.push_back(L < D.leading_dense ? Ffn::Dense : Ffn::Moe);
+    }
+    if (d.count(Mixer::Mla)) D.n_kv_heads = 1;
+    // per-layer clamps (get_key_or_arr over every block; a scalar is the same limit everywhere)
+    const auto clamps = [&](const char* key, std::vector<float>& out) {
+        out.clear();
+        if (const GgufValue* c = arch_array(f, key, D.n_layers)) {
+            for (uint32_t L = 0; L < D.n_layers; ++L) out.push_back(static_cast<float>(c->arr_num[L]));
+        } else if (double x = 0.0; f.get_arch_f64(key, x)) {
+            out.assign(D.n_layers, static_cast<float>(x));
+        }
+        if (std::all_of(out.begin(), out.end(), [](float x) { return !(x > 1e-6f); })) out.clear();
+    };
+    clamps("swiglu_clamp_exp", d.swiglu_clamp_exp);
+    clamps("swiglu_clamp_shexp", d.swiglu_clamp_shexp);
+    // llama.cpp's rope type for bailingmoe3 (src/llama-model.cpp llama_model_rope_type): LLAMA_ROPE_TYPE_MROPE when
+    // the file carries an M-RoPE section table (hparams.use_mrope(): sections[0] > 0 && sections[1] > 0), else
+    // LLAMA_ROPE_TYPE_NORM. MROPE rotates NEOX-style pairs (i, i + rot/2: ggml rope_multi rotate_pairs(n_dims,
+    // n_dims/2)) and a text token's positions are [p, p, p, 0] (llama-batch.cpp), so while the fourth section is empty
+    // every rotary pair turns by p * base^(-2i/rot): exactly split-half NEOX RoPE, i.e. NOT interleaved. The released
+    // Ling-3.2-Air GGUF stores sections [8, 12, 12, 0]; treating it as NORM (adjacent pairs) scrambled q_pe / k_pe of
+    // every MLA layer at every position > 0.
+    {
+        std::vector<int64_t> sec;
+        const bool have = f.read_int_array(d.arch + ".rope.dimension_sections", sec) && !sec.empty();
+        const bool mrope = have && sec.size() >= 2 && sec[0] > 0 && sec[1] > 0;
+        if (mrope) {
+            int64_t used = 0;
+            for (size_t i = 0; i < sec.size() && i < 3; ++i) used += std::max<int64_t>(sec[i], 0);
+            if (sec.size() > 3 && sec[3] > 0)
+                return fail("rope.dimension_sections[3] = " + std::to_string(sec[3]) +
+                            ": a text token's fourth M-RoPE position is 0, which split-half RoPE at p does not reproduce");
+            if (D.qk_rope && used * 2 < int64_t(D.qk_rope))
+                return fail("rope.dimension_sections cover " + std::to_string(used * 2) + " of " +
+                            std::to_string(D.qk_rope) + " rotary dims (the rest would take the zero fourth position)");
+        }
+        D.rope_interleaved = !mrope;
+    }
+    if (D.rope_dims && D.rope_dims != D.qk_rope)
+        return fail("rope.dimension_count " + std::to_string(D.rope_dims) + " != the MLA rotary width " + std::to_string(D.qk_rope));
+
+    const uint64_t H = D.n_q_heads, inner = H * kda_dim;
+    Map m{d.tensors};
+    globals(m, D, true);  // output.weight is optional in llama.cpp (tied to token_embd when absent)
+    for (uint32_t L = 0; L < all; ++L) {
+        const std::string p = "blk." + std::to_string(L) + ".";
+        const bool mtp = L >= D.n_layers, req = !mtp;
+        m.add(p + "attn_norm.weight", {{D.d_model}}, req);
+        m.add(p + "ffn_norm.weight", {{D.d_model}}, req);
+        if (!mtp && d.mixer[L] == Mixer::Kda) {
+            for (const char* t : {"attn_q.weight", "attn_k.weight", "attn_v.weight", "ssm_f_a.weight", "ssm_g_a.weight"})
+                m.add(p + t, {{D.d_model, inner}});
+            for (const char* t : {"ssm_conv1d_q.weight", "ssm_conv1d_k.weight", "ssm_conv1d_v.weight"})
+                m.add(p + t, {{D.conv_kernel, 1, inner}, {D.conv_kernel, inner}});
+            m.add(p + "ssm_beta.weight", {{D.d_model, H}});
+            m.add(p + "ssm_a", {{1, H}, {H}});
+            m.add(p + "ssm_dt.bias", {{inner}});
+            m.add(p + "ssm_norm.weight", {{kda_dim}});
+            m.add(p + "attn_output.weight", {{inner, D.d_model}});
+        } else {
+            if (D.q_lora) {
+                m.add(p + "attn_q_a.weight", {{D.d_model, D.q_lora}}, req);
+                m.add(p + "attn_q_a_norm.weight", {{D.q_lora}}, req);
+                m.add(p + "attn_q_b.weight", {{D.q_lora, H * k_mla}}, req);
+            } else {
+                m.add(p + "attn_q.weight", {{D.d_model, H * k_mla}}, req);
+            }
+            m.add(p + "attn_kv_a_mqa.weight", {{D.d_model, uint64_t(D.kv_lora) + D.qk_rope}}, req);
+            m.add(p + "attn_kv_a_norm.weight", {{D.kv_lora}}, req);
+            m.add(p + "attn_k_b.weight", {{D.qk_nope, D.kv_lora, H}}, req);     // one [nope x kv_lora] matrix per head
+            m.add(p + "attn_v_b.weight", {{D.kv_lora, D.v_head_dim, H}}, req);  // one [kv_lora x v] matrix per head
+            m.add(p + "attn_gate.weight", {{D.d_model, H}}, req);               // one sigmoid gate per head
+            m.add(p + "attn_output.weight", {{H * D.v_head_dim, D.d_model}}, req);
+        }
+        if (!mtp && L < D.leading_dense) {
+            dense_ffn(m, p, D.d_model, D.dense_ff);
+        } else {
+            m.add(p + "ffn_gate_inp.weight", {{D.d_model, D.n_experts}}, req);
+            m.add(p + "exp_probs_b.bias", {{D.n_experts}}, req);
+            for (const char* t : {"ffn_gate_exps.weight", "ffn_up_exps.weight"})
+                m.add(p + t, {{D.d_model, D.expert_ff, D.n_experts}}, req);
+            m.add(p + "ffn_down_exps.weight", {{D.expert_ff, D.d_model, D.n_experts}}, req);
+            m.add(p + "ffn_gate_shexp.weight", {{D.d_model, D.shared_ff}}, req);
+            m.add(p + "ffn_up_shexp.weight", {{D.d_model, D.shared_ff}}, req);
+            m.add(p + "ffn_down_shexp.weight", {{D.shared_ff, D.d_model}}, req);
+        }
+        if (mtp) {  // graph_mtp: eh_proj(concat(enorm(embd), hnorm(h))), MLA + MoE, then the shared head norm
+            m.add(p + "nextn.eh_proj.weight", {{2ull * D.d_model, D.d_model}}, false);
+            m.add(p + "nextn.enorm.weight", {{D.d_model}}, false);
+            m.add(p + "nextn.hnorm.weight", {{D.d_model}}, false);
+            m.add(p + "layer_output_norm.weight", {{D.d_model}}, false);
+        }
+    }
+    d.notes.push_back(std::to_string(d.count(Mixer::Kda)) + " KDA + " + std::to_string(d.count(Mixer::Mla)) +
+                      " MLA layers (attention.head_count_kv), " + std::to_string(D.leading_dense) + " leading dense");
+    if (D.expert_groups > 1)
+        d.notes.push_back("group-limited routing: " + std::to_string(D.expert_groups) + " groups of " +
+                          std::to_string(D.n_experts / D.expert_groups) + ", " + std::to_string(D.expert_groups_used) +
+                          " kept (top-2 sum), then top-" + std::to_string(D.top_k));
+    if (!d.swiglu_clamp_exp.empty() || !d.swiglu_clamp_shexp.empty())
+        d.notes.push_back("post-SiLU clamps (min(silu(g), L) * clamp(u, -L, L)) on some routed / shared experts");
+    std::vector<int64_t> sections;
+    if (f.read_int_array(d.arch + ".rope.dimension_sections", sections) && !sections.empty())
+        d.notes.push_back("rope.dimension_sections stored (" + std::to_string(sections.size()) + " sections): " +
+                          (D.rope_interleaved ? std::string("not M-RoPE, llama.cpp rotates with LLAMA_ROPE_TYPE_NORM (adjacent pairs)")
+                                              : std::string("llama.cpp LLAMA_ROPE_TYPE_MROPE, text positions [p,p,p,0] = "
+                                                            "split-half (NEOX) pairs")));
+    if (D.rope_dims && D.rope_dims < k_mla)
+        d.notes.push_back("partial rotary: " + std::to_string(D.rope_dims) + " of the " + std::to_string(k_mla) +
+                          "-wide MLA key rotate");
+    return true;
+}
+
 // The registry holds the Description-only overload of describe_flint (the other one also returns the RoPE mask).
 bool describe_flint_registry(const GgufFile& f, Description& d, std::string* err) {
     return describe_flint(f, d, err);
@@ -775,6 +1002,7 @@ const std::vector<Blueprint>& blueprints() {
         {"qwen4exp", {"qwen4exp"}, describe_qwen4exp},
         {"hy4-flash", {"hy_v4_flash"}, describe_hy_v4_flash},
         {"flint", {"flint"}, describe_flint_registry},
+        {"ling3", {"bailingmoe3"}, describe_bailingmoe3},
         {"qwen3.8-27b", {"qwen3", "qwen35", "qwen38"}, describe_dense27},
         {"qwen3-moe", {"qwen3moe"}, describe_qwen3moe},
         {"glm5-flash", {"glm5", "glm53", "glm5-next", "glm5_moe", "glm4_moe"}, describe_frontier_moe},
@@ -813,13 +1041,35 @@ bool describe(const GgufFile& f, Description& out, std::string* err, const Bluep
 TensorCheck check_tensors(const GgufFile& f, const Description& d) {
     TensorCheck c;
     std::set<std::string> known;
-    auto problem = [&](const std::string& s) { if (c.problems.size() < 32) c.problems.push_back(s); };
+    std::vector<std::string> missing, shape_errors, unexpected;
+    // Reserve room for every category even when an earlier one has many failures.
+    auto dims = [](const auto& shape) {
+        std::string result = "[";
+        for (size_t i = 0; i < shape.size(); ++i)
+            result += (i ? "," : "") + std::to_string(shape[i]);
+        return result + "]";
+    };
+    auto expected = [&](const TensorSpec& s) {
+        std::string result;
+        const size_t limit = std::min<size_t>(s.shapes.size(), 8);
+        for (size_t i = 0; i < limit; ++i) result += (i ? " or " : "") + dims(s.shapes[i]);
+        if (s.shapes.size() > limit) result += " or ...";
+        return result.empty() ? std::string("<no alternatives>") : result;
+    };
+    auto actual = [&](const GgufTensorInfo& t) {
+        std::vector<uint64_t> shape(t.ne, t.ne + t.n_dims);
+        return dims(shape);
+    };
     for (const auto& s : d.tensors) {
         ++c.checked;
         known.insert(s.name);
         const GgufTensorInfo* t = f.tensor(s.name);
         if (!t) {
-            if (s.required) { ++c.missing_required; problem("missing " + s.name); }
+            if (s.required) {
+                ++c.missing_required;
+                if (missing.size() < 11)
+                    missing.push_back("missing " + s.name + " expected " + expected(s) + " actual <absent>");
+            }
             else ++c.missing_optional;
             continue;
         }
@@ -833,13 +1083,19 @@ TensorCheck check_tensors(const GgufFile& f, const Description& d) {
         }
         if (!match) {
             ++c.bad_shape;
-            std::string got = "[";
-            for (uint32_t i = 0; i < t->n_dims; ++i) got += (i ? "," : "") + std::to_string(t->ne[i]);
-            problem("shape " + s.name + " " + got + "]");
+            if (shape_errors.size() < 11)
+                shape_errors.push_back("shape " + s.name + " expected " + expected(s) + " actual " + actual(*t));
         }
     }
     for (const auto& t : f.tensors())
-        if (!known.count(t.name)) { ++c.unexpected; problem("unexpected " + t.name); }
+        if (!known.count(t.name)) {
+            ++c.unexpected;
+            if (unexpected.size() < 10)
+                unexpected.push_back("unexpected " + t.name + " expected <absent> actual " + actual(t));
+        }
+    c.problems.insert(c.problems.end(), missing.begin(), missing.end());
+    c.problems.insert(c.problems.end(), shape_errors.begin(), shape_errors.end());
+    c.problems.insert(c.problems.end(), unexpected.begin(), unexpected.end());
     return c;
 }
 
@@ -864,13 +1120,21 @@ bool lower(const Description& d, ops::ModelDesc& m, std::vector<std::string>& no
     m.gdn = {D.gdn_k_groups, D.gdn_v_heads, D.gdn_k_dim, D.gdn_v_dim, D.conv_kernel};
     m.moe = {D.n_experts, D.top_k, D.expert_ff, D.shared_ff, ops::ExpertShard::SplitFf};
     for (size_t L = 0; L < d.mixer.size(); ++L) {
-        m.mixer.push_back(d.mixer[L] == Mixer::Gdn ? ops::MixerKind::Gdn : ops::MixerKind::Gqa);
+        // KDA is a delta-rule recurrence with the GDN state geometry (Dims::gdn_*): planned as GDN
+        const bool recurrent = d.mixer[L] == Mixer::Gdn || d.mixer[L] == Mixer::Kda;
+        m.mixer.push_back(recurrent ? ops::MixerKind::Gdn : ops::MixerKind::Gqa);
         m.ffn.push_back(d.ffn[L] == Ffn::Dense ? ops::FfnKind::Dense : ops::FfnKind::Moe);
     }
     m.attn_q_heads = d.q_heads;
     if (!d.q_heads.empty())
         notes.push_back("per-layer query heads carried in ModelDesc::attn_q_heads; the step planner sizes every layer "
                         "at the largest (" + std::to_string(D.n_q_heads) + ")");
+    if (d.count(Mixer::Kda))
+        notes.push_back("KDA layers planned as GDN (same [heads, dv, dk] state); their per-key-channel decay is not "
+                        "modelled by the step planner");
+    if (D.expert_groups > 1)
+        notes.push_back("group-limited routing (" + std::to_string(D.expert_groups_used) + " of " +
+                        std::to_string(D.expert_groups) + " groups) is not modelled by the step planner");
     if (d.count(Ffn::LatentMoe))
         notes.push_back("LatentMoE lowered to MoE: the step planner treats experts as " + std::to_string(D.d_model) +
                         "-wide, they are " + std::to_string(D.latent) + "-wide behind ffn_routed_down/up; the format "

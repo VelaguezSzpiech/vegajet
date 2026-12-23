@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// Included after the trunk templates in both the CPU replay and device builds.
+namespace vjds41trunk_b {
+// 1280 = 40 blocks. Pair output rows, not K stripes, so that the eight
+// active lanes in stripe 1 retain the exact lane-local FMA order.
+VJ_TB_DEV void sol_chain_quad(TrunkSrd w, TrunkSrd ws, const uint4* q, const float* scale, unsigned row, unsigned lane,
+                              float (&dot)[4]) {
+    const auto stripe = [&](unsigned j, bool first) {
+        const unsigned i = row * 40 + j;
+        const auto get = [&](unsigned k) { return tb_fetch<kW4A4>(w, ws, 16 * i, 2 * i, k); };
+        const auto a = get(0), b = get(40), c = get(80), d = get(120);
+#if !VJ_TB_CPU
+        using Reg = uint32_t __attribute__((ext_vector_type(4)));
+        asm volatile("" ::"v"(__builtin_bit_cast(Reg, a.lo)), "v"(__builtin_bit_cast(Reg, b.lo)),
+                     "v"(__builtin_bit_cast(Reg, c.lo)), "v"(__builtin_bit_cast(Reg, d.lo)));
+#endif
+        const auto acc = [&](TrunkBlock v, unsigned n) {
+            dot[n] = tb_accumulate<kW4A4>(v, q, nullptr, scale, nullptr, j, first ? 0.f : dot[n]);
+        };
+        acc(a, 0);
+        acc(b, 1);
+        acc(c, 2);
+        acc(d, 3);
+    };
+    stripe(lane, true);
+    if (lane < 8) stripe(lane + 32, false);
+}
+
+VJ_TB_DEV float sol_dual_lane(TrunkSrd w, TrunkSrd ws, const uint4* lo, const uint4* hi, const float* scale,
+                              const int* sum, unsigned row, unsigned lane) {
+    const unsigned i = row * 160 + lane;
+    const auto get = [&](unsigned k) { return tb_fetch<kW4A8>(w, ws, 16 * i, 2 * i, k); };
+    const auto a = get(0), b = get(32), c = get(64), d = get(96);
+#if !VJ_TB_CPU
+    using Reg = uint32_t __attribute__((ext_vector_type(4)));
+    asm volatile("" ::"v"(__builtin_bit_cast(Reg, a.lo)), "v"(__builtin_bit_cast(Reg, b.lo)),
+                 "v"(__builtin_bit_cast(Reg, c.lo)), "v"(__builtin_bit_cast(Reg, d.lo)));
+#endif
+    const auto acc = [&](TrunkBlock v, unsigned k, float r) {
+        return tb_accumulate<kW4A8>(v, lo, hi, scale, sum, lane + k, r);
+    };
+    float r = acc(a, 0, 0);
+    r = acc(b, 32, r);
+    r = acc(c, 64, r);
+    r = acc(d, 96, r);
+    return acc(get(128), 128, r);
+}
+} // namespace vjds41trunk_b

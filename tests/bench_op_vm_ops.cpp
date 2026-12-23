@@ -9,6 +9,7 @@
 #include "tests/bench_op_common.hpp"
 #include "tests/bench_op_shape_filter.hpp"
 #include "core/vm_interp.hpp"
+#include "core/vm_capture_io.hpp"
 #include "ops/kernels/vj_vm_desc.hpp"
 #include <cstdio>
 #include <functional>
@@ -241,7 +242,7 @@ void bench(kfd::Device& dev, const std::string& vm, Case& c, Summary& summary, d
         v.insert(v.end(), reinterpret_cast<const uint8_t*>(&st), reinterpret_cast<const uint8_t*>(&st) + 4);
         return v;
     };
-    const auto oracle = [&] {
+    const auto reference = [&](vmcapture::Capture* capture) {
         vminterp::Memory mem;
         for (const auto& b : c.bufs) {
             uint8_t* p = mem.add_region(b.va, std::max<size_t>(b.init.size(), 4));
@@ -249,6 +250,7 @@ void bench(kfd::Device& dev, const std::string& vm, Case& c, Summary& summary, d
         }
         std::string why;
         check(vminterp::run_op(mem, c.op, &why), "interpreter: " + why);
+        if (capture) capture->on_op(0, 0, c.op, mem, 0);
         auto v = collect(c, [&](const Buf& b) {
             const uint8_t* p = mem.raw(b.va, b.init.size());
             return std::vector<uint8_t>(p, p + b.init.size());
@@ -256,6 +258,7 @@ void bench(kfd::Device& dev, const std::string& vm, Case& c, Summary& summary, d
         v.insert(v.end(), 4, 0);  // status 0
         return v;
     };
+    const auto oracle = [&] { return reference(nullptr); };
     const auto matches = [&](const std::vector<uint8_t>& gpu, const std::vector<uint8_t>& ref) {
         std::string why;
         if (gpu.size() < 4 || std::memcmp(&gpu[gpu.size() - 4], &ref[ref.size() - 4], 4)) {
@@ -294,6 +297,30 @@ void bench(kfd::Device& dev, const std::string& vm, Case& c, Summary& summary, d
     const double us = measure(poison, enqueue, wait, [&] { return matches(read(), expected); }, flags);
     summary.flags.combine(flags);
     const auto bits = read();
+    // Synthetic one-op diagnostics only. Read the completed launch before arena reuse,
+    // outside timing, without changing the existing operator comparison or digest.
+    if (const char* dir = std::getenv("VJ_BENCH_QUANT_CAPTURE_DIR"); dir && c.op.opcode == vm::QuantizeF32) {
+        check(matches(bits, expected), "refusing invalid capture");
+        struct Reader {
+            kfd::Device& dev;
+            size_t ranks() const { return 1; }
+            bool download(uint32_t rank, void* dst, uint64_t va, size_t n, std::string*) {
+                return dev.download_from_vram(rank, dst, va, n);
+            }
+        } reader{dev};
+        vmcapture::Config config;
+        config.enabled = true;
+        config.n_steps = 1;
+        config.boundaries.push_back({0, 0, 0, vm::QuantizeF32});
+        vmcapture::Capture ref(config), actual(config);
+        std::vector<vmcapture::ActivationRange> outputs;
+        for (const auto& b : c.bufs) if (b.out) outputs.push_back({0, b.va, b.init.size()});
+        check(reference(&ref) == expected, "unstable capture reference");
+        actual.on_completed_op(0, 0, c.op, reader, 0, outputs, 0);
+        check(ref.finish(nullptr) && actual.finish(nullptr), "incomplete activation capture");
+        check(vmcapture::write_capture(ref, dir, c.name + ".ref.vjcap") &&
+              vmcapture::write_capture(actual, dir, c.name + ".device.vjcap"), "private capture write failed");
+    }
     uint64_t fnv = 1469598103934665603ull;
     for (uint8_t x : bits) fnv = (fnv ^ x) * 1099511628211ull;
     char digest[24];

@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Body of vj_ling_kda_recur_post_q8 (vj_ling_straight.hip) and vj_ling_kda_recur_post_w4 (vj_ling_dense_w4.hip): KDA
+// recurrence (one token) + attn_output + AllReduce + residual in one launch. Roles, flags and forward progress:
+// KdaRecurPostArgs in vj_ling_straight_abi.hpp.
+//
+// Included INSIDE the kernel function (argument `const KdaRecurPostArgs a`), so no include guard: a shared inline
+// function makes LLVM fold the kernarg pointers differently, and the Q8 kernel must stay instruction-identical to the
+// build that was verified on the GPUs. The attn_output format is the only difference between the two kernels:
+//   VJ_RP_STAGING            LDS declarations of the quantized y
+//   VJ_RP_QUANTIZE(v, c, b)  one lane of one 32-element Q8_1 block (division-form scale, as kda_post)
+//   VJ_RP_ROWS(r0, r1)       this half-wave's attn_output rows of [r0, r1) -> a.post.partial, as kda_post
+// The includer defines the three hooks; they are undefined at the end of this file.
+//
+// VJ_RP_KDA_FULL (vj_ling_kda_full_{q8,w4}, argument `const KdaFullArgs f`, `a` = f.rp) puts the projection work-groups
+// of KdaFullArgs in front and makes each recurrence work-group wait for its head's rows. Three more hooks then:
+//   VJ_RP_PRE_CODE               element type of pre_q
+//   VJ_RP_PRE_QUANTIZE(v, c, b)  one lane of one block of the normalized residual -> Q8_1 in pre_q / pre_sc (/ pre_xsum)
+//   VJ_RP_PRE_ROW(m, r, acc)     acc = row r of projection m (this half-wave)
+// Without it the preprocessed body, and so the object code of the recur_post kernels, is unchanged.
+// W4 KDA handoff (VJ_RP_W4): every same-launch cross-work-group buffer (pre.y, r.out, post.hidden, AR slots,
+// flags) is written/read with glc slc, so the CU L1 is never authoritative and no buffer_wbinvl1 acquire is needed.
+// The Q8 path keeps its exact original expressions (preprocessed/token-identical object code).
+#if defined(VJ_RP_W4) && !defined(VJ_CPU_EMU)
+#define VJ_RP_LD_PROJ(i) (ar::ldg_f32(a.r.proj, (i)))
+#define VJ_RP_ACQUIRE() ((void)0)
+#define VJ_RP_PUBLISH(flag) ar::store4(reinterpret_cast<uint64_t>(flag), epoch)
+#else
+#define VJ_RP_LD_PROJ(i) (a.r.proj[(i)])
+#define VJ_RP_ACQUIRE() ar::handoff_acquire()
+#define VJ_RP_PUBLISH(flag) ar::handoff_publish((flag), epoch)
+#endif
+    // producer stage
+    __shared__ float4 s_fq[32], s_fk[32], s_dg[32];   // conv+SiLU q / k (pre-l2), exp(g); [128] floats each
+    __shared__ float  s_v[32];                        // conv+SiLU v of this work-group's rows
+    __shared__ float  s_red[4];                       // sum of squares: q wave 0 / 1, k wave 2 / 3
+    __shared__ float  s_beta;
+    // consumer stage
+    __shared__ uint4  s_o4[kMaxInner / 4u];           // raw o
+    __shared__ float  s_osq[kMaxRecurHeads * 16u];
+    __shared__ float  s_inv[kMaxRecurHeads];
+    VJ_RP_STAGING                                     // Q8_1 codes, block scales (and W4 block sums) of y
+    __shared__ uint32_t s_ok;
+
+#if defined(VJ_RP_KDA_FULL)
+    const uint32_t tid = threadIdx.x, wg = blockIdx.x - f.n_pre;   // role index; projection work-groups return below
+#else
+    const uint32_t tid = threadIdx.x, wg = blockIdx.x;
+#endif
+    const uint32_t wave = tid >> 6, lane = tid & 63u, sub = tid & 31u, hw = tid >> 5;
+    const uint32_t k = a.post.k, nb = k >> 5;         // k = heads * 128 = d_inner
+    const uint32_t epoch = a.post.ar.epoch;
+
+#if defined(VJ_RP_KDA_FULL)
+    // ================ projections: vj_ling_kda_pre_{q8,w4}, one pass =======================================
+    if (blockIdx.x < f.n_pre) {
+        // The staging lives in s_o4 (6144 B, a later role's buffer): a separate array would add ~3 KiB to the LDS of
+        // every work-group of the launch and cost a fifth resident work-group per CU.
+        static_assert(sizeof(s_o4) >= kMaxD + 2u * 4u * (kMaxD / 32u) + 16u, "KDA pre staging overlay");
+        auto* pre_q    = reinterpret_cast<VJ_RP_PRE_CODE*>(s_o4);
+        float* pre_sc  = reinterpret_cast<float*>(s_o4 + kMaxD / 16u);
+        int32_t* pre_xsum = reinterpret_cast<int32_t*>(s_o4 + kMaxD / 16u + kMaxD / 128u);
+        (void)pre_xsum;
+        const uint32_t pwg = blockIdx.x, d = f.pre.d, dnb = d >> 5;
+        const float *hidden = f.pre.hidden, *delta = f.pre.delta, *norm_w = f.pre.norm_w;
+
+        float ss = 0.0f;
+        for (uint32_t i = tid; i < d; i += kThreads) {
+            const float v = delta[i] + hidden[i];
+            ss = fmaf(v, v, ss);
+            if (pwg == 0u) ar::stg_f32(f.pre.hout, i, v);            // the fold: read again by the residual add
+        }
+        ss = wave_sum64(ss);
+        if (lane == 0u) s_red[wave] = ss;
+        __syncthreads();
+        const float inv = rsqrtf((s_red[0] + s_red[1] + s_red[2] + s_red[3]) / static_cast<float>(d) + f.pre.eps);
+        const float scale_mul = norm_w ? 1.0f : inv;                 // an absorbed gamma folds rsqrt into the block scale
+        for (uint32_t b = hw; b < dnb; b += 8u) {
+            const uint32_t c = (b << 5) + sub;
+            float v = delta[c] + hidden[c];                          // d is a multiple of 32: every lane is in range
+            if (norm_w) v = v * inv * norm_w[c];
+            VJ_RP_PRE_QUANTIZE(v, c, b);
+        }
+        __syncthreads();
+        const uint32_t r = pwg * kRowsPerWg + hw;
+#pragma unroll 1
+        for (uint32_t m = 0; m < kProjCount; ++m) {
+            if (r >= f.pre.rows[m]) continue;                        // beta: `heads` rows only
+            float acc;
+            VJ_RP_PRE_ROW(m, r, acc);
+            if (sub == 0u) ar::stg_f32(f.pre.y[m], r, acc);          // glc slc
+        }
+        ar::handoff_drain();                                         // every wave: its own stores have reached L2
+        __syncthreads();
+        if (tid == 0u) VJ_RP_PUBLISH(f.pre_sync + pwg);
+        return;
+    }
+#endif
+
+    // ================ producers: 32 state rows of one head ================================================
+    if (wg < a.n_prod) {
+        const uint32_t h = wg / kRecurWgsPerHead, j0 = (wg % kRecurWgsPerHead) * 32u;
+        const float* st_in = a.r.state_in + static_cast<uint64_t>(h) * (128u * 128u) +
+                             static_cast<uint64_t>(j0 + hw) * 128u + 4u * sub;
+        float4 s[4];                                  // rows j0 + hw + 8m, k-columns 4 sub .. +3
+#pragma unroll
+        for (uint32_t m = 0; m < 4u; ++m) s[m] = *reinterpret_cast<const float4*>(st_in + m * 8u * 128u);
+
+#if defined(VJ_RP_KDA_FULL)
+        // ---- this head's projection rows: 16 work-groups of q / k / v / f / g rows, one of beta ----
+        if (wave == 0u) {
+            const uint32_t pw = lane < kPreWgsPerHead ? h * kPreWgsPerHead + lane : h / kRowsPerWg;
+            const bool ok = lane <= kPreWgsPerHead ? ar::handoff_wait(f.pre_sync + pw, epoch, a.post.status) : true;
+            const float miss = vjling::wave_sum64(ok ? 0.0f : 1.0f);
+            VJ_RP_ACQUIRE();
+            if (lane == 0u) s_ok = miss == 0.0f ? 1u : 0u;
+        }
+        __syncthreads();
+        if (!s_ok) {                                  // state untouched, no flag: every consumer gives up as well
+            if (tid == 0u) ar::ar_note_site(a.post.status, vegajet::vmar::kSiteGridBarrier, blockIdx.x, epoch);
+            return;
+        }
+#endif
+
+        // ---- causal conv + SiLU: q (tid 0..127), k (128..255) ----
+        {
+            const uint32_t l = tid & 127u, ch = h * 128u + l, qk = tid >> 7;
+            const float* ci = a.r.conv_in + static_cast<uint64_t>(qk * k + ch) * 3u;
+            const float4 w = reinterpret_cast<const float4*>(qk ? a.r.conv_wk : a.r.conv_wq)[ch];
+            const float x = VJ_RP_LD_PROJ((qk ? a.r.off_k : a.r.off_q) + ch);
+            float acc = ci[0] * w.x;
+            acc = fmaf(ci[1], w.y, acc);
+            acc = fmaf(ci[2], w.z, acc);
+            acc = fmaf(x, w.w, acc);
+            const float y = vjling::silu_ref(acc);
+            const float ss = vjling::wave_sum64(y * y);
+            reinterpret_cast<float*>(qk ? s_fk : s_fq)[l] = y;
+            if (lane == 0u) s_red[wave] = ss;
+        }
+        // ---- decay (tid 0..127), v of these 32 rows (128..159), beta (160) ----
+        if (tid < 128u) {
+            const uint32_t ch = h * 128u + tid;
+            const float f = VJ_RP_LD_PROJ(a.r.off_f + ch) + a.r.dt_bias[ch];
+            const float z = f * a.r.ssm_a[h];
+            const float g = vjling::sigmoid_ref(z) * a.r.gate_lower_bound;
+            reinterpret_cast<float*>(s_dg)[tid] = expf(g);
+        } else if (tid < 160u) {
+            const uint32_t ch = h * 128u + j0 + sub;
+            const float* ci = a.r.conv_in + static_cast<uint64_t>(2u * k + ch) * 3u;
+            const float4 w = reinterpret_cast<const float4*>(a.r.conv_wv)[ch];
+            const float x = VJ_RP_LD_PROJ(a.r.off_v + ch);
+            float acc = ci[0] * w.x;
+            acc = fmaf(ci[1], w.y, acc);
+            acc = fmaf(ci[2], w.z, acc);
+            acc = fmaf(x, w.w, acc);
+            s_v[sub] = vjling::silu_ref(acc);
+        } else if (tid == 160u) {
+            s_beta = vjling::sigmoid_ref(VJ_RP_LD_PROJ(a.r.off_beta + h));
+        }
+        __syncthreads();
+
+        // ---- decay + delta rule, then o = S q on the updated state ----
+        const float eps_l2 = a.r.eps / 128.0f;
+        const float inv_sqrt_n = 0.08838834764831845f;   // 1/sqrt(128)
+        const float inv_q = 1.0f / sqrtf((s_red[0] + s_red[1]) / 128.0f + eps_l2);
+        const float inv_k = 1.0f / sqrtf((s_red[2] + s_red[3]) / 128.0f + eps_l2);
+        const float beta = s_beta;
+        {
+            const float4 kr = s_fk[sub], dg = s_dg[sub];
+            const float4 kn = make_float4(kr.x * inv_k * inv_sqrt_n, kr.y * inv_k * inv_sqrt_n,
+                                          kr.z * inv_k * inv_sqrt_n, kr.w * inv_k * inv_sqrt_n);
+#pragma unroll
+            for (uint32_t m = 0; m < 4u; ++m) {
+                float4 x = s[m];
+                x.x *= dg.x; x.y *= dg.y; x.z *= dg.z; x.w *= dg.w;
+                float p = x.x * kn.x;
+                p = fmaf(x.y, kn.y, p); p = fmaf(x.z, kn.z, p); p = fmaf(x.w, kn.w, p);
+                const float sk    = vjling::half_sum32(p);
+                const float delta = (s_v[hw + 8u * m] - sk) * beta;
+                x.x = fmaf(kn.x, delta, x.x); x.y = fmaf(kn.y, delta, x.y);
+                x.z = fmaf(kn.z, delta, x.z); x.w = fmaf(kn.w, delta, x.w);
+                s[m] = x;
+            }
+        }
+        float ov = 0.0f;                              // o of row j0 + hw + 8 sub (lanes sub < 4)
+        {
+            const float4 qr = s_fq[sub];
+            const float4 qn = make_float4(qr.x * inv_q * inv_sqrt_n, qr.y * inv_q * inv_sqrt_n,
+                                          qr.z * inv_q * inv_sqrt_n, qr.w * inv_q * inv_sqrt_n);
+#pragma unroll
+            for (uint32_t m = 0; m < 4u; ++m) {
+                const float4 x = s[m];
+                float po = x.x * qn.x;
+                po = fmaf(x.y, qn.y, po); po = fmaf(x.z, qn.z, po); po = fmaf(x.w, qn.w, po);
+                const float om = vjling::half_sum32(po) * inv_sqrt_n;
+                ov = (sub == m) ? om : ov;
+            }
+        }
+        if (sub < 4u) ar::stg_f32(a.r.out, h * 128u + j0 + hw + 8u * sub, ov);   // glc slc
+        ar::handoff_drain();                          // every wave: its own stores have reached L2
+        __syncthreads();
+        if (tid == 0u) VJ_RP_PUBLISH(a.sync + wg);
+
+        // The new state goes out after the flag: no other work-group reads these rows in this launch, so the
+        // consumers need not wait for the 16 KiB of stores.
+        float* st_out = a.r.state_out + static_cast<uint64_t>(h) * (128u * 128u) +
+                        static_cast<uint64_t>(j0 + hw) * 128u + 4u * sub;
+#pragma unroll
+        for (uint32_t m = 0; m < 4u; ++m) *reinterpret_cast<float4*>(st_out + m * 8u * 128u) = s[m];
+    }
+
+    // ================ consumers ===========================================================================
+    const uint32_t tiles = vegajet::vmar::ar_tiles(a.post.ar);
+    const bool shift = wg >= a.shift_wg0;
+    if (!shift && wg >= tiles) return;
+    if (wave == 0u) {                                 // lane l polls producer l's flag
+        const bool ok = lane < a.n_prod ? ar::handoff_wait(a.sync + lane, epoch, a.post.status) : true;
+        const float miss = vjling::wave_sum64(ok ? 0.0f : 1.0f);
+        VJ_RP_ACQUIRE();
+        if (lane == 0u) s_ok = miss == 0.0f ? 1u : 0u;
+    }
+    __syncthreads();
+    if (!s_ok) {                                      // the kda_post convention: status bit 1, residual untouched
+        if (tid == 0u) ar::ar_note_site(a.post.status, vegajet::vmar::kSiteGridBarrier, wg, epoch);
+        return;
+    }
+
+    // ---- conv ring shift (one thread per [qkv][ch] row): window = (c1, c2, x) ----
+    if (shift) {
+        const uint32_t row = (wg - a.shift_wg0) * kThreads + tid;
+        if (row < 3u * k) {
+#if defined(VJ_RP_W4)
+            uint32_t qkv = 0u, ch = row;
+            if (ch >= k) { ch -= k; qkv = 1u; }
+            if (ch >= k) { ch -= k; qkv = 2u; }
+            const float x = VJ_RP_LD_PROJ((qkv == 0u ? a.r.off_q : qkv == 1u ? a.r.off_k : a.r.off_v) + ch);
+#else
+            const uint32_t qkv = row / k, ch = row - qkv * k;
+            const float x = a.r.proj[(qkv == 0u ? a.r.off_q : qkv == 1u ? a.r.off_k : a.r.off_v) + ch];
+#endif
+            const float* ci = a.r.conv_in + static_cast<uint64_t>(row) * 3u;
+            const float c1 = ci[1], c2 = ci[2];
+            float* co = a.r.conv_out + static_cast<uint64_t>(row) * 3u;
+            co[0] = c1; co[1] = c2; co[2] = x;
+        }
+        return;
+    }
+
+    // ---- y = ((o * inv_rms) * ssm_norm) * sigmoid(g), straight into the Q8_1 staging ----
+    for (uint32_t i = tid; i < (k >> 2); i += kThreads) {
+        uint32_t o0, o1, o2, o3;
+        ar::load16(reinterpret_cast<uint64_t>(a.r.out) + 16ull * i, o0, o1, o2, o3);   // glc slc
+        s_o4[i] = make_uint4(o0, o1, o2, o3);
+    }
+    __syncthreads();
+    const float* s_o = reinterpret_cast<const float*>(s_o4);
+    const uint32_t heads = k >> 7;
+    if (tid < heads * 16u) {                          // the 16 per-wave partials of each head
+        const float* oh = s_o + (tid >> 4) * 128u;
+        const uint32_t r = 2u * (tid & 15u);
+        const float s0 = kda_row_sq(oh, r), s1 = kda_row_sq(oh, r + 1u);
+        s_osq[tid] = s0 + s1;
+    }
+    __syncthreads();
+    if (tid < heads) {
+        float tot = 0.0f;
+#pragma unroll 1
+        for (uint32_t w = 0; w < 16u; ++w) tot += s_osq[tid * 16u + w];
+        s_inv[tid] = 1.0f / sqrtf(tot / 128.0f + a.r.eps);
+    }
+    __syncthreads();
+    for (uint32_t b = hw; b < nb; b += 8u) {
+        const uint32_t c = (b << 5) + sub;            // k is a multiple of 128: every lane is in range
+        const float og = vjling::sigmoid_ref(VJ_RP_LD_PROJ(a.r.off_g + c));
+        const float v = ((s_o[c] * s_inv[c >> 7]) * a.r.norm_w[c & 127u]) * og;
+        VJ_RP_QUANTIZE(v, c, b);
+    }
+    __syncthreads();
+
+    // ---- from here on: vj_ling_kda_post_{q8,w4} ----------------------------------------------------------------
+    const uint32_t r0 = wg * a.post.ar.tile_rows;
+    const uint32_t r1 = (r0 + a.post.ar.tile_rows < a.post.rows) ? (r0 + a.post.ar.tile_rows) : a.post.rows;
+    VJ_RP_ROWS(r0, r1)
+    __syncthreads();
+    ar::push_tile(a.post.ar, wg, tid, kThreads);
+    __syncthreads();
+    if (tid == 0u) ar::post_flags(a.post.ar, wg);
+    if (tid == 0u) s_ok = ar::wait_tile(a.post.ar, wg) ? 1u : 0u;
+    __syncthreads();
+    if (!s_ok) {
+        if (tid == 0u && a.post.status) atomicOr(a.post.status, 2u);
+        return;
+    }
+#if defined(VJ_RP_W4)
+    ar::reduce_tile<true>(a.post.ar, wg, tid, kThreads, a.post.hidden);
+#else
+    ar::reduce_tile(a.post.ar, wg, tid, kThreads, a.post.hidden);
+#endif
+
+#undef VJ_RP_LD_PROJ
+#undef VJ_RP_ACQUIRE
+#undef VJ_RP_PUBLISH
+#undef VJ_RP_STAGING
+#undef VJ_RP_QUANTIZE
+#undef VJ_RP_ROWS
+#undef VJ_RP_PRE_CODE
+#undef VJ_RP_PRE_QUANTIZE
+#undef VJ_RP_PRE_ROW
+#undef VJ_RP_KDA_FULL

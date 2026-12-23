@@ -1,0 +1,29 @@
+{
+  "claim": "iq-list-emit standalone raw M1 step sensitivity (sealed UPDATE 26 common overhead)",
+  "baseline_us": 33736.77399588266,
+  "forecast_us": 33299.77399588275,
+  "inputs": [
+    {
+      "name": "full pack us",
+      "value": 485.0,
+      "label": "MEASURED",
+      "source": "main/work/t34/idx-dist.log"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 693.9,
+      "label": "MEASURED",
+      "source": "UPDATE 26"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "median idx_pack plus incremental idx_select above 48 us at 1M or any different id"
+}

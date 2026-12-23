@@ -1,0 +1,16 @@
+{
+  "id": "iq1m-unroll",
+  "before": {
+    "layer_overhead_us": 642.7
+  },
+  "after": {
+    "layer_overhead_us": 641.6550000000001
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "main/work/t40/s40/mri.tsv IQ1_M GU 106.56us and Down 227.84us per raw step rank 0; see PROOF.md"
+    }
+  },
+  "refuted_if": "below 41.8 us/step saved, changed FP32, occupancy cliff or spills"
+}

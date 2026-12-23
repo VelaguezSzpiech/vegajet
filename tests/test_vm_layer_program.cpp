@@ -13,7 +13,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
-#include <regex>
+
 #include <set>
 #include <sstream>
 #include <string>
@@ -57,10 +57,16 @@ const std::map<std::string, vm::Opcode>& opcode_names() {
 
 std::set<vm::Opcode> opcodes_in(const std::string& text) {
     std::set<vm::Opcode> out;
-    const std::regex re("op\\.opcode==([A-Za-z0-9]+)");
-    for (std::sregex_iterator it(text.begin(), text.end(), re), e; it != e; ++it) {
-        const auto f = opcode_names().find((*it)[1].str());
+    constexpr char prefix[] = "op.opcode==";
+    constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    size_t pos = 0;
+    while ((pos = text.find(prefix, pos)) != std::string::npos) {
+        pos += sizeof(prefix) - 1;
+        const size_t end = text.find_first_not_of(alphabet, pos);
+        const auto f = opcode_names().find(text.substr(pos, end - pos));
         if (f != opcode_names().end()) out.insert(f->second);
+        if (end == std::string::npos) break;
+        pos = end;
     }
     return out;
 }

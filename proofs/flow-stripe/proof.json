@@ -1,0 +1,35 @@
+{
+  "claim": "Split QA/KV and router projection rows between rank 0 and rank 2 during full rank 0 HC",
+  "baseline_us": 27463.77,
+  "forecast_us": 27183.77,
+  "inputs": [
+    {
+      "name": "overhead_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    },
+    {
+      "name": "saving_per_layer_us",
+      "value": 7,
+      "label": "DERIVED",
+      "source": "UPDATE 28d half of 25 us QA/KV less two sites * two 1.27us launch equivalents; router 0 credit"
+    },
+    {
+      "name": "rank2_bytes",
+      "value": 275447808,
+      "label": "DERIVED",
+      "source": "40*(896*5440+192*10240+2*20480)+192 KiB"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 280 us raw saving, cap exceeded, failed drains or mismatch"
+}

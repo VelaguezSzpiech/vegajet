@@ -1,0 +1,13 @@
+# Exact FP32-activation reference M=1 IQ expert kernels (10 code objects, 48 B kernargs each).
+# IqGuM1F32Args:   48 B (slots_ptr, x_f32, ea_out, hidden, n_slots, ea_stride_elems, clamp, abi, pad0)
+# IqDownM1F32Args: 48 B (slots_ptr, ea_f32, y_out, hidden, n_slots, add_to_out, ea_stride_elems, abi, pad0)
+vj_ds41_iq1m_gu_m1_f32_iq1s   48
+vj_ds41_iq1m_gu_m1_f32_iq1m   48
+vj_ds41_iq1m_gu_m1_f32_iq2xxs 48
+vj_ds41_iq1m_gu_m1_f32_iq2xs  48
+vj_ds41_iq1m_gu_m1_f32_iq2s   48
+vj_ds41_iq1m_down_m1_f32_iq1s   48
+vj_ds41_iq1m_down_m1_f32_iq1m   48
+vj_ds41_iq1m_down_m1_f32_iq2xxs 48
+vj_ds41_iq1m_down_m1_f32_iq2xs  48
+vj_ds41_iq1m_down_m1_f32_iq2s   48

@@ -1,0 +1,29 @@
+{
+  "claim": "iq-all-one standalone raw M1 step sensitivity (sealed UPDATE 27b common overhead)",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 31130.153995882676,
+  "inputs": [
+    {
+      "name": "empty",
+      "value": 1.8405,
+      "label": "MEASURED",
+      "source": "main/work/t34/mri34/mri.tsv empty stamp rank 0 mean (sensitivity proxy only)"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "less than 73.62 us saved/step, nondeterminism, or dependence on intergroup forward progress"
+}

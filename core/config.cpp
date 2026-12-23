@@ -65,7 +65,8 @@ Config load_config(std::vector<std::string>& args, ConfigEnv env) {
     std::vector<std::string> rest;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& a = args[i];
-        if (a == "--config" || a == "--host" || a == "--port" || a == "--api-key" || a == "--log-level" ||
+        if (a.rfind("--spec=", 0) == 0) cli["spec"] = a.substr(7);
+        else if (a == "--config" || a == "--host" || a == "--port" || a == "--api-key" || a == "--log-level" ||
             a == "--spec" || a == "--role") {
             if (i + 1 == args.size()) throw Error(ErrorCode::Usage, a + " needs a value");
             const std::string value = args[++i];
@@ -119,13 +120,17 @@ Config load_config(std::vector<std::string>& args, ConfigEnv env) {
     if (file.bad()) throw Error(ErrorCode::Io, "config read failed");
     for (const auto& kv : cli)
         assign(c, kv.first, kv.second);
+    if (cli.count("spec")) c.explicit_spec = c.spec;
     for (const auto& kv : std::map<std::string, const char*>{{"host", "VEGAJET_HOST"},
                                                              {"port", "VEGAJET_PORT"},
                                                              {"api_key", "VEGAJET_API_KEY"},
                                                              {"log_level", "VEGAJET_LOG_LEVEL"},
                                                              {"spec", "VJ_SPEC"},
                                                              {"role", "VJ_ROLE"}})
-        if (const char* value = env(kv.second)) assign(c, kv.first, value);
+        if (const char* value = env(kv.second)) {
+            assign(c, kv.first, value);
+            if (kv.first == "spec" && c.explicit_spec.empty()) c.explicit_spec = value;
+        }
     if (c.host != "127.0.0.1" && c.host != "localhost" && c.host != "::1" && !(c.host == "0.0.0.0" && lan_explicit))
         throw Error(ErrorCode::Config, "LAN serving requires explicit --host 0.0.0.0");
     args.swap(rest);

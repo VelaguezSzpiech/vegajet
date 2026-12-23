@@ -1,0 +1,35 @@
+{
+ "hw_id": "3x_mi50_gfx906",
+ "ranks": [
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 0,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 19355533216
+  },
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 1,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 19340492704
+  },
+  {
+   "cap": 32427003904,
+   "outside_bytes": 0,
+   "rank": 2,
+   "reserve": 134217728,
+   "rx_capacity": 0,
+   "used": 18946619296
+  }
+ ],
+ "schema_version": 1,
+ "scope": "DERIVED weights-only placement from sh0wie Q8_0-MXFP4-MTP GGUF tensor table (even 32-aligned TP=3); no measured NemoChonk engine arena yet.",
+ "source": "build_nemochonk_spec.py (from inputs/gguf_tensors.tsv)",
+ "source_sha256": "294bea026816d047b27d584655eb2cd61a59cb3cb77d5015d68371f772e62ed5",
+ "spec_id": "nemochonk_nano_tp3",
+ "spec_type": "resident_plan"
+}

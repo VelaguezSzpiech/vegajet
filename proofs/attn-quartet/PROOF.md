@@ -1,0 +1,5 @@
+# Fetch four Q8 blocks per cold round on the 5120-column projections
+
+MEASURED hs42 rank 0 25 us/layer (UPDATE 28d). DERIVED conditional sensitivity, not a measured gain. MEASURED hs42 QA/KV 25 us. DERIVED 1792*5120*34/32 = 9.75 MB per layer or 12.39 us at 787 GB/s (UPDATE 10). At K=5120 issue five groups of four cold tuples instead of ten pairs on hs42 or six triples and two singleton tails on byte. Retain native signed-byte conversion from byte (16.06M fewer VALU, 2.4 us peak-lane equivalent at 6.7T/s), X vectors streamed through two slots. A 5 us total sensitivity requires e.g. 2 us from fewer conversions plus 3 us = half of 6 us of cold issue latency net of any cache waits and occupancy changes. Compare with byte separately, not additive. No reassociation or new barriers. Existing ABI; only this Q8 site credited, effects on split ranks not counted.
+
+No added dispatch, exchange, RAM or HBM payload. Same sealed link and miss terms both sides. Overhead 549.2 - 5 = 544.2 us/layer, times 40 in ram-prove. The tool does not model instruction scheduling. Do not stack with trials on the same block.

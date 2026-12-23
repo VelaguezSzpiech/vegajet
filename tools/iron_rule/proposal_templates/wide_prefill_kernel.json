@@ -1,0 +1,72 @@
+{
+  "schema_version": "1.0",
+  "id": "wide_prefill_kernel",
+  "title": "vj_ds41_verify_trunk_mega_pre: vgpr_count 45 -> <= 40",
+  "description": "Wide prefill template on prefill3200. Raises the prefill verify kernel from 5 to 6 waves/SIMD by dropping VGPR 45 -> <= 40 while staying below the L1I safe text limit. target_baseline_ms is a conservative prefill kernel-share placeholder; refine from a profile before exceeding the seed delta.",
+  "workload": "prefill3200",
+  "target_tok_s": 185.0,
+  "expected_step_ms_delta": -0.15,
+  "delta_ms": -0.15,
+  "expected_accepted": 1.0,
+  "expected_dispatch_delta": 0,
+  "target_baseline_ms": 1.25,
+  "target_kernels": [
+    "vj_ds41_verify_trunk_mega_pre"
+  ],
+  "kernels": [
+    {
+      "name": "vj_ds41_verify_trunk_mega_pre",
+      "category": "prefill",
+      "block_size": 192,
+      "vgpr": 40,
+      "sgpr": 88,
+      "spills": 0,
+      "lds_bytes": 6916,
+      "text_bytes": 15776,
+      "delta_ms": -0.15,
+      "notes": "Wide prefill verify kernel; VGPR 45 -> <= 40 unlocks the 6 waves/SIMD occupancy tier without spilling."
+    }
+  ],
+  "kernel_spec": {
+    "threads_per_wg": 192,
+    "vgpr": 40,
+    "sgpr": 88,
+    "lds_bytes": 6916,
+    "text_bytes": 15776,
+    "private_segment_fixed_size": 0,
+    "vgpr_spill_count": 0
+  },
+  "code_constraints": {
+    "max_vgpr": 40,
+    "max_sgpr": 88,
+    "max_lds_bytes": 6916,
+    "max_spills": 0,
+    "max_text_bytes": 15776,
+    "min_waves_per_simd": 6
+  },
+  "abi": {
+    "kernarg_bytes": 528,
+    "hidden_block_count_x_offset": 272
+  },
+  "claims": {
+    "target_tok_s": 185.0,
+    "min_speedup": 1.021,
+    "max_dispatch_delta": 0,
+    "max_vgpr": 40,
+    "max_spills": 0,
+    "max_text_bytes": 15776
+  },
+  "lever": {
+    "metric": "vgpr_count",
+    "before": 45,
+    "op": "<=",
+    "target": 40,
+    "target_waves_per_simd": 6
+  },
+  "wg_source": "assumed",
+  "catalog_provenance": {
+    "hsaco": "vj_ds41_verify_trunk_mega_pre.hsaco",
+    "hsaco_sha256": "1190c1ea7e240605385d951b1f0270cad481edebb01611b397cb04a106dcaca8",
+    "proposal_id": "1190c1ea7e24:vj_ds41_verify_trunk_mega_pre:vgpr_count"
+  }
+}

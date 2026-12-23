@@ -242,6 +242,15 @@ void hooks_and_failure(Fixture& f) {
     try { CpuRingBackend b({1, width * 8, 8192}, Isa::Scalar, h); }
     catch (const std::runtime_error&) { failed = true; }
     assert(failed && unregistrations == 1);
+    // Ownership uncertain (a device mapping may survive the failed registration): the backend rethrows and keeps the
+    // whole mapping and its lock instead of unmapping pages a device could still reach.
+    void* kept = nullptr;
+    h.register_arena = [&](void* p, size_t) -> bool { kept = p; throw offload::ArenaOwnershipUncertain("uncertain"); };
+    bool uncertain = false;
+    try { CpuRingBackend b({1, width * 8, 8192}, Isa::Scalar, h); }
+    catch (const offload::ArenaOwnershipUncertain&) { uncertain = true; }
+    unsigned char resident = 0;
+    assert(uncertain && kept && unregistrations == 1 && mincore(kept, 4096, &resident) == 0);   // still mapped, never unregistered
     h.unregister_arena = {}; invalid([&] { CpuRingBackend b({1, 2048, 1}, Isa::Scalar, h); });
 }
 void pin_refusal() {

@@ -39,6 +39,39 @@ uint64_t baseline_bytes_per_gpu(const std::vector<TensorSpec>& t) {
 } // namespace
 
 int main() {
+    // Synthetic admission precedes the fake allocator: a rejection never calls it.
+    {
+        PhysicalRequest a; a.device_id = "card-a"; a.capacity = 100; a.arena = 60;
+        a.model.in_arena = 30; a.kv.in_arena = 10; a.scratch.in_arena = 10;
+        a.staging.outside_arena = 5; a.mailbox = 10; a.reservation = 5;
+        auto valid = physical_budget({a});
+        VJ_CHECK(valid.ok && valid.devices.size() == 1 && valid.devices[0].required == 80);
+        int allocations = 0;
+        auto admit = [&](const std::vector<PhysicalRequest>& v) {
+            if (!physical_budget(v).ok) return false;
+            ++allocations; return true;
+        };
+        auto b = a; b.arena = 25; b.model = {}; b.kv = {}; b.scratch = {};
+        b.staging = {}; b.mailbox = b.reservation = 0;
+        VJ_CHECK(!admit({a, b}) && allocations == 0); // same physical device: 105 > 100
+        auto equal = b; equal.arena = 20;
+        auto combined = physical_budget({a, equal});
+        VJ_CHECK(combined.ok && combined.devices.size() == 1 && combined.devices[0].required == 100);
+        b.device_id = "card-b";
+        VJ_CHECK(admit({a, b}) && allocations == 1);
+        b.device_id = "card-a"; b.capacity = 101;
+        VJ_CHECK(!admit({a, b}) && allocations == 1); // contradictory capacity
+        b = a; b.model.in_arena = 61;
+        VJ_CHECK(!admit({b}) && allocations == 1); // arena oversubscribed
+        b = a; b.staging.outside_arena = UINT64_MAX;
+        VJ_CHECK(!admit({b}) && allocations == 1); // overflow in rank
+        b = {}; b.device_id = "card-a"; b.capacity = UINT64_MAX; b.arena = UINT64_MAX;
+        auto c = b; c.arena = 1;
+        VJ_CHECK(!admit({b, c}) && allocations == 1); // overflow across aliases
+        b = a; b.device_id.clear(); VJ_CHECK(!admit({b}));
+        b = a; b.capacity = 0; VJ_CHECK(!admit({b}));
+        VJ_CHECK(!admit({}));
+    }
     // bpw table sanity.
     VJ_CHECK(fmt_bpw(Fmt::IQ2_S) == 2.5625 && fmt_bpw(Fmt::IQ3_XXS) == 3.0625 && fmt_bpw(Fmt::VJ_Q4_A8) == 5.0);
     const BandwidthTable bw = BandwidthTable::gfx906_defaults();
@@ -117,6 +150,11 @@ int main() {
         VJ_CHECK(plan(one, {gb}, eq, cfg).decisions[0].verdict == Verdict::RejectedRatio);
         eq.set(Fmt::VJ_DOT8_EXACT, 1, 4.25 * 128 + 1);
         VJ_CHECK(plan(one, {gb}, eq, cfg).decisions[0].verdict == Verdict::Promoted);
+    }
+    // An overflowing sum must not turn an impossible baseline into available space.
+    {
+        GpuBudget gb{8 * kGiB, 1.0, UINT64_MAX - kGiB, 0, 0, 0};
+        VJ_CHECK(!plan({}, {gb}, bw, cfg).ok);
     }
     // Reserve floor and baseline overflow.
     {

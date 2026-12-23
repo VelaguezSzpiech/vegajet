@@ -1,0 +1,13 @@
+vj_verify_macro_select=104
+vj_verify_macro_chain=272
+vj_verify_macro_router=112
+vj_verify_macro_router_m1=112
+vj_verify_macro_router_pipe=112
+vj_verify_macro_router_v2=112
+vj_verify_macro_hc_router6=272
+vj_verify_macro_ar=128
+vj_verify_macro_w4a4=104
+vj_verify_macro_q8=104
+vj_verify_macro_w4a8=104
+vj_verify_macro_attn=192
+vj_verify_macro_reduce=208

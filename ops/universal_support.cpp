@@ -206,12 +206,19 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
     uint32_t n_tensors = 0;
     bool have_experts = false;
     bool iq_expert = false;  // some routed expert is stored in an IQ type (2..21, 22, 23, 29: IQ*), not a K / legacy quant
+    bool kq_native_types = true;  // every routed expert is Q4_K / Q5_K / Q6_K / Q8_0 / Q4_0 (policy.native_kquant_experts)
     std::string first_untyped_expert;
     std::unordered_set<std::string> seen;
     const bool dense_w4_env = (std::getenv("VEGAJET_DENSE_W4") != nullptr &&
                                std::string(std::getenv("VEGAJET_DENSE_W4")) == "1");
+    const bool head_w4_env = (std::getenv("VEGAJET_HEAD_W4") != nullptr &&
+                              std::string(std::getenv("VEGAJET_HEAD_W4")) == "1");
     const quant::NativeFormat dense_fmt = dense_w4_env ? quant::NativeFormat::VJ_Q4_DOT8
                                                        : quant::NativeFormat::VJ_Q8_DP4A;
+    // VEGAJET_HEAD_W4=1 (also the default under VEGAJET_DENSE_W4=1): the LM head output.weight image is VJ_Q4_DOT8.
+    const auto dense_tensor_fmt = [&](const TensorSpec& t) {
+        return (head_w4_env && t.role == quant::TensorRole::VocabHead) ? quant::NativeFormat::VJ_Q4_DOT8 : dense_fmt;
+    };
     for (const auto& t : tensors) {
         if (!t.present) return refuse(t.name, role_op(t.role, quant::NativeFormat::VJ_Q8_DP4A),
                                       "tensor missing from the artifact", t.shape);
@@ -250,6 +257,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (is_expert_role(t.role)) {
             const std::string tn = t.disk_type != kDiskUnspecified ? ggml_type_traits(t.disk_type).name : "";
             iq_expert = iq_expert || tn.rfind("IQ", 0) == 0;
+            kq_native_types = kq_native_types && (t.disk_type == 12u || t.disk_type == 13u || t.disk_type == 14u ||
+                                                  t.disk_type == 8u || t.disk_type == 2u);
             have_experts = true;
             if (t.disk_type == kDiskUnspecified) {
                 if (first_untyped_expert.empty()) first_untyped_expert = t.name;
@@ -291,15 +300,15 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                 }
             }
         } else {
-            if (!add_checked(&dense_bytes, tensor_bytes(dense_fmt, t.disk_type, r, cols)))
+            if (!add_checked(&dense_bytes, tensor_bytes(dense_tensor_fmt(t), t.disk_type, r, cols)))
                 return refuse(t.name, "GemvQ8Dp4a", "dense footprint overflows 64 bits", t.shape);
         }
         // Rounding slack, reported so a caller can see why a nominal fair share was refused.
         if (r != 0 && frac < 1.0) {
-            const uint64_t ideal = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8 : dense_fmt,
+            const uint64_t ideal = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8 : dense_tensor_fmt(t),
                                                 t.disk_type, exact_r, cols);
             const double share = static_cast<double>(ideal) * frac;
-            const uint64_t rounded = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8 : dense_fmt,
+            const uint64_t rounded = tensor_bytes(is_expert_role(t.role) ? quant::NativeFormat::VJ_Q4_DOT8 : dense_tensor_fmt(t),
                                                   t.disk_type, r, cols);
             if (static_cast<double>(rounded) > share) {
                 const uint64_t over = rounded - static_cast<uint64_t>(share);
@@ -413,6 +422,15 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                    cand_bytes[kIq] > 0 && cand_bytes[kIq] < (cand_bytes[kQ8] * 8ull) / 10ull) {
             best = kQ4;
         }
+        // In-place K-quant experts (policy.native_kquant_experts, bailingmoe3's vj_ling_kq_* kernels): VJ_IQ_PACKED is
+        // lossless and runnable, so a lossy pick (the FAST_DOT8 Q6_K -> VJ_Q4_DOT8 promotion above) or no pick at all
+        // gives way to it whenever it fits. A lossless repack the law chose (e.g. VJ_Q8_DP4A that fits) stays.
+        bool native_kq_pick = false;
+        if (policy.native_kquant_experts && kq_native_types && !iq_expert && avail[kIq] && fits(cand_bytes[kIq]) &&
+            (best < 0 || (best != kIq && cand_lossy[best]))) {
+            best = kIq;
+            native_kq_pick = true;
+        }
         bool lossy_pick = false;
         if (best < 0 && policy.allow_lossy_requant)
             for (int c : {kQ4, kQ3, kQ2})  // widest lossy tier that fits
@@ -432,7 +450,8 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
                             (policy.allow_lossy_requant ? "" : ", allow_lossy_requant is off");
             }
             if (best >= 0) note += std::string("; chose ") + quant::native_format_name(cand_fmt[best]) +
-                                   (lossy_pick ? " (lossy, opted in)" : "");
+                                   (lossy_pick ? " (lossy, opted in)" : "") +
+                                   (native_kq_pick ? " (in-place K-quant experts: lossless, native kernels)" : "");
         }
         if (best >= 0) {
             expert_fmt = cand_fmt[best];
@@ -463,7 +482,7 @@ bool choose_formats(const ops::ModelDesc& m, const std::vector<TensorSpec>& tens
         if (t.role == quant::TensorRole::Other) continue;
         const uint64_t cols = t.shape[0], rows = t.shape[1];
         const uint64_t r = rows_here(rows, frac);
-        const quant::NativeFormat fmt = is_expert_role(t.role) ? expert_fmt : dense_fmt;
+        const quant::NativeFormat fmt = is_expert_role(t.role) ? expert_fmt : dense_tensor_fmt(t);
         const uint64_t step = tensor_bytes(fmt, t.disk_type, r, cols);
         if (!add_checked(&running, step))
             return refuse(t.name, role_op(t.role, fmt), "cumulative footprint overflows 64 bits", t.shape);

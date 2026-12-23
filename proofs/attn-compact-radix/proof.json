@@ -1,0 +1,35 @@
+{
+  "claim": "Compact source selection only, isolated at 1M on the sealed token. Dispatch existing multi-group radix on packed ids",
+  "baseline_us": 28157.181995882704,
+  "forecast_us": 27757.18199588265,
+  "inputs": [
+    {
+      "name": "base_us",
+      "value": 549.2,
+      "label": "MEASURED",
+      "source": "UPDATE 28f"
+    },
+    {
+      "name": "four_compact_select_us",
+      "value": 693.408,
+      "label": "MEASURED",
+      "source": "main/work/t43/idx46.log last five idx_select stamps per compact layer"
+    },
+    {
+      "name": "L2_radix_32768_us",
+      "value": 69.6,
+      "label": "MEASURED",
+      "source": "main/work/t43/idx46.log L2 idx_select at n=32768"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "Four compact 1M selectors save less than 400 us total on matched runs, distributed index slower or any changed pick or mask"
+}

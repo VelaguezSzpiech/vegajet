@@ -22,17 +22,20 @@ struct B {  // phases of one launch: ops of a phase are independent, a GridBarri
     struct Op {
         Opcode op;
         std::string role, io;
+        ActivationLayout layout = ActivationLayout::Unknown;
     };
     void phase(std::initializer_list<Op> ops) {
         if (!l.ops.empty()) {
             l.ops.push_back(vm::GridBarrier);
             l.roles.emplace_back();
             l.io.emplace_back();
+            l.activation_layout.push_back(ActivationLayout::Unknown);
         }
         for (const Op& o : ops) {
             l.ops.push_back(o.op);
             l.roles.push_back(o.role);
             l.io.push_back(o.io);
+            l.activation_layout.push_back(o.layout);
         }
     }
 };
@@ -80,7 +83,9 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
     TokenPlan p;
     const blueprint::Dims& D = d.dims;
     p.n_layers = D.n_layers;
-    p.replicate_mixer = true;
+    const char* rep_env = std::getenv("VEGAJET_REPLICATE_MIXER");
+    const bool force_rep = rep_env && rep_env[0] != '\0' && std::string(rep_env) != "0";
+    p.replicate_mixer = (tp <= 1 || force_rep);
     std::map<std::string, std::vector<uint32_t>> gaps;
     std::vector<std::string> order;
     const auto need = [&](const std::string& cap, int32_t L) {
@@ -148,12 +153,15 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         a.phase({{vm::LatentAttention, "attn_v_b.weight", "o<qa,qp"}});  // sinks; window on sliding layers
         a.phase({{vm::GatedNorm, "", "oq,os<o,gt"}});                    // GateOnly + fused Q8
         a.phase({{vm::GemvQ8Dp4a, "attn_output.weight", "mo<oq,os"}});
+        if (tp > 1 && !p.replicate_mixer) a.phase({{vm::ArTile, "", "mo<mo"}});
         a.phase({{vm::RmsF32, "post_attention_norm.weight", "mon<mo"}});
         a.phase({{vm::HcPost, "hc_attn_", "$hc<mon,amx,$hc"}});
         push(a);
 
         // ---- Super-Kernel B: FFN (dense or latent MoE) + HC pre/post + router + shexp
-        B f(Kernel::Ffn, li);
+        const char* imq = std::getenv("VEGAJET_INLINE_MOE_IQ");
+        const bool inline_iq = iq && d.ffn[L] != blueprint::Ffn::Dense && imq && imq[0] != '\0' && std::string(imq) != "0";
+        B f(inline_iq ? Kernel::FfnIq : Kernel::Ffn, li);
         hc_pre(f, "f", "hc_ffn_");
         if (d.ffn[L] == blueprint::Ffn::Dense) {
             f.phase({{vm::RmsF32, "ffn_norm.weight", "frq,frs<fc"}});
@@ -171,35 +179,74 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
             need("a plain MoE FFN in the iHC MLA family", li);
             continue;
         }
-        f.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fr"}});
-        f.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::GemvQ8Dp4a, "ffn_routed_down.weight", "u<frq,frs"}});
         if (shexp) {
-            f.phase({{vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<frq,frs"}, {vm::GemvQ8Dp4a, "ffn_up_shexp.weight", "xu<frq,frs"}});
-            f.phase({{vm::ActMulQ8, "", "xq,xs<xg,xu"}});
+            f.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fr"},
+                     {vm::GemvQ8Dp4a, "ffn_routed_down.weight", "u<frq,frs"},
+                     {vm::GemvQ8Dp4a, "ffn_gate_shexp.weight", "xg<frq,frs"},
+                     {vm::GemvQ8Dp4a, "ffn_up_shexp.weight", "xu<frq,frs"}});
+            f.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}, {vm::ActMulQ8, "", "xq,xs<xg,xu"}});
             f.phase({{vm::GemvQ8Dp4a, "ffn_down_shexp.weight", "sd<xq,xs"}});
+        } else {
+            f.phase({{vm::GemvF32, "ffn_gate_inp.weight", "lg<fr"}, {vm::GemvQ8Dp4a, "ffn_routed_down.weight", "u<frq,frs"}});
+            f.phase({{vm::MoeRouterTopK, "", "ids,wt<lg"}});
         }
-        if (iq) {
+        if (inline_iq) {
+            f.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids", ActivationLayout::Shared},
+                     {vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids", ActivationLayout::Shared}});
+            f.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});
+            f.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids", ActivationLayout::SelectedSlot}});
+        } else if (iq) {
             push(f);
-            B gi(Kernel::MoeIq, li), ui(Kernel::MoeIq, li), am(Kernel::Aux, li), di(Kernel::MoeIq, li);
-            gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids"}});
-            ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids"}});
-            am.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});  // ggml_swiglu_clamp
-            di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids"}});
-            push(gi);
-            push(ui);
-            push(am);
-            push(di);
+            const char* fgu = std::getenv("VEGAJET_FUSE_MOE_IQ_GU");
+            const bool fuse_gu = fgu && fgu[0] != '\0' && std::string(fgu) != "0";
+            // VEGAJET_FUSE_MOE_IQ_GUDI (default ON on top of the gate/up fusion; "0" turns it off): gate + up + SwiGLU and
+            // down in ONE launch. Down of selected slot j reads only ea[j], so vj_vm_moe_iq_16_22 hands each slot over
+            // through a per-slot counter (the two GridBarrier scratch slots) instead of a kernel exit / relaunch.
+            const char* fgd = std::getenv("VEGAJET_FUSE_MOE_IQ_GUDI");
+            const bool fuse_gudi = fuse_gu && !(fgd && std::string(fgd) == "0");
+            if (fuse_gudi) {
+                B gd(Kernel::MoeIq, li);
+                gd.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids", ActivationLayout::Shared},
+                          {vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids", ActivationLayout::Shared}});
+                gd.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});
+                gd.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids", ActivationLayout::SelectedSlot}});
+                push(gd);
+            } else if (fuse_gu) {
+                B gu(Kernel::MoeIq, li), di(Kernel::MoeIq, li);
+                gu.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids", ActivationLayout::Shared},
+                          {vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids", ActivationLayout::Shared}});
+                gu.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});
+                di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids", ActivationLayout::SelectedSlot}});
+                push(gu);
+                push(di);
+            } else {
+                B gi(Kernel::MoeIq, li), ui(Kernel::MoeIq, li), am(Kernel::Aux, li), di(Kernel::MoeIq, li);
+                gi.phase({{vm::GemvIqPacked, "ffn_gate_exps.weight", "eg<u,ids", ActivationLayout::Shared}});
+                ui.phase({{vm::GemvIqPacked, "ffn_up_exps.weight", "eu<u,ids", ActivationLayout::Shared}});
+                am.phase({{vm::ActMulF32, "expert_swiglu_limit", "ea<eg,eu"}});  // ggml_swiglu_clamp
+                di.phase({{vm::GemvIqPacked, "ffn_down_exps.weight", "ed<ea,ids", ActivationLayout::SelectedSlot}});
+                push(gi);
+                push(ui);
+                push(am);
+                push(di);
+            }
             f = B(Kernel::Ffn, li);
         } else {
             f.phase({{vm::QuantizeF32, "", "uq,us<u"}});
-            f.phase({{eg, "ffn_gate_exps.weight", "eg<uq,us,ids"}, {eg, "ffn_up_exps.weight", "eu<uq,us,ids"}});
+            f.phase({{eg, "ffn_gate_exps.weight", "eg<uq,us,ids", ActivationLayout::Shared}, {eg, "ffn_up_exps.weight", "eu<uq,us,ids", ActivationLayout::Shared}});
             f.phase({{vm::ActMulQ8, "expert_swiglu_limit", "eaq,eas<eg,eu"}});  // fused ggml_swiglu_clamp + quantize
-            f.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids"}});
+            f.phase({{eg, "ffn_down_exps.weight", "ed<eaq,eas,ids", ActivationLayout::SelectedSlot}});
         }
         f.phase({{vm::MoeExpertCombine, "", "lm<ed,wt"}});  // sum_j w_j d_j, latent wide
         if (tp > 1) {
-            f.phase({{vm::ArTile, "", "lm<lm"}});
-            if (shexp) f.phase({{vm::ArTile, "", "sd<sd"}});
+            // One in-place collective. Keep both logical values visible to dataflow.
+            if (shexp && D.latent && D.d_model && !(D.latent % 256) && !(D.d_model % 256) &&
+                uint64_t(D.latent) + D.d_model <= 64u * 256u) {
+                f.phase({{vm::ArTile, "", "lm,sd<lm,sd"}});
+            } else {
+                f.phase({{vm::ArTile, "", "lm<lm"}});
+                if (shexp) f.phase({{vm::ArTile, "", "sd<sd"}});
+            }
         }
         f.phase({{vm::QuantizeF32, "", "lmq,lms<lm"}});
         f.phase({{vm::GemvQ8Dp4a, "ffn_routed_up.weight", shexp ? "mu<lmq,lms" : "fo<lmq,lms"}});
@@ -211,7 +258,13 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
     {  // head: the hc collapse (pre only), output_norm + Q8, LM head + ReduceArgmax in ONE launch
         B h(Kernel::Attn, -1);
         hc_pre(h, "o", "/output_hc_");
-        h.phase({{vm::RmsF32, "/output_norm.weight", "hq,hs<oc"}});
+        // DFly2 drafter tap (VJ_DFLY2=<dir> / VJ_DFLY2_PATH=<dir>, the same pair core/dfly2_drafter.env_dir() reads):
+        // also keep the FP32 h_nextn = output_norm(hc_head(.)) as the sink "!hnx". The latent caches of the paired
+        // layers (target_layer_ids 32/36/40 -> inputs of blk.33/37/41) are read in place, so this is the only plan
+        // change; unset = byte-identical plan.
+        const char* dfly2 = std::getenv("VJ_DFLY2");
+        if (!dfly2 || !*dfly2) dfly2 = std::getenv("VJ_DFLY2_PATH");
+        h.phase({{vm::RmsF32, "/output_norm.weight", dfly2 && *dfly2 ? "!hnx,hq,hs<oc" : "hq,hs<oc"}});
         h.phase({{vm::GemvQ8Dp4a, "/output.weight|/token_embd.weight", "!logits<hq,hs"}});
         h.phase({{vm::ReduceArgmax, "", "<!logits"}});
         push(h);
@@ -229,14 +282,18 @@ TokenPlan lower_hy4(const blueprint::Description& d, quant::NativeFormat expert_
         for (const char* t : {"fn.weight", "base.weight", "scale.weight"})
             p.replicated_roles.push_back(std::string("hc_") + site + "_" + t);
     for (const char* t :
-         {"attn_norm.weight", "attn_q_a.weight", "attn_q_a_norm.weight", "attn_q_b.weight", "attn_kv_a_mqa.weight",
-          "attn_kv_a_norm.weight", "attn_k_b.weight", "attn_v_b.weight", "attn_gate.weight", "attn_output.weight",
-          "attn_sinks.weight", "post_attention_norm.weight", "ffn_norm.weight", "post_ffw_norm.weight",
+         {"attn_norm.weight", "attn_q_a.weight", "attn_q_a_norm.weight", "attn_kv_a_mqa.weight",
+          "attn_kv_a_norm.weight", "attn_sinks.weight", "post_attention_norm.weight", "ffn_norm.weight", "post_ffw_norm.weight",
           "ffn_gate_inp.weight", "exp_probs_b.bias", "ffn_routed_down.weight", "ffn_routed_up.weight",
           "engram_kv.weight", "engram_kv_b.weight", "engram_gate.weight", "engram_hc_scale.weight",
           "engram_lookup_norm.weight", "engram_pre_gamma.weight", "output_hc_fn.weight", "output_hc_base.weight",
           "output_hc_scale.weight"})
         p.replicated_roles.push_back(t);
+    if (p.replicate_mixer) {
+        for (const char* t : {"attn_q_b.weight", "attn_k_b.weight", "attn_v_b.weight", "attn_gate.weight",
+                              "attn_output.weight"})
+            p.replicated_roles.push_back(t);
+    }
     for (const auto& c : order) p.missing.push_back({c, gaps[c]});
     return p;
 }

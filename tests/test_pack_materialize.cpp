@@ -2,6 +2,7 @@
 #include "core/autopack/materialize.hpp"
 #include "core/autopack/placement.hpp"
 #include "core/hsaco_bundle.hpp"
+#include "core/quant_registry.hpp"
 #include "core/quant_repacker.hpp"
 #include "tests/test_common.hpp"
 #include <algorithm>
@@ -287,6 +288,24 @@ int main(int argc,char** argv) {
             },discard,o);
             track=false;
             VJ_CHECK(tested>0 && mappings==1 && largest_allocation<=o.working_bytes && peak_live<(1ull<<20));
+            if (format=="VJ_IQ_PACKED") {
+                auto& registry=q::DecoderRegistry::instance();
+                const auto type=q::DiskQuantType::IQ4_NL;
+                const auto original=*registry.find(type);
+                auto mismatch=original;
+                mismatch.block_bytes=20;
+                registry.register_format(type,mismatch);
+                bool refused=false, delivered=false;
+                try {
+                    v::pack::materialize(model,native,[&](const Buffer& b){
+                        if (b.source_type==uint32_t(type)) delivered=true;
+                    },discard,o);
+                } catch (const std::runtime_error& e) {
+                    refused=std::string(e.what()).find("IQ repack")!=std::string::npos;
+                }
+                registry.register_format(type,original);
+                VJ_CHECK(refused && !delivered);
+            }
         }
     }
     std::cout<<"materialize: Q8, Q4 DOT8 (+FWHT), Q4 A8 and IQ repacker byte parity passed\n";

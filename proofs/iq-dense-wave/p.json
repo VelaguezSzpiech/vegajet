@@ -1,0 +1,16 @@
+{
+  "id": "iq-dense-wave",
+  "before": {
+    "layer_overhead_us": 626.1
+  },
+  "after": {
+    "layer_overhead_us": 614.25
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "626.1 minus (164.58*4/100 + 41.66*6/179 + 46.47*4/48) us, q525 MRI times scaled by hs25 loop instruction fraction"
+    }
+  },
+  "refuted_if": "less than 474.0 us saved per matched raw step, any equal-input failure, spill or occupancy below 6 waves per SIMD"
+}

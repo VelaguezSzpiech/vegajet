@@ -1,0 +1,16 @@
+{
+  "id": "attn-longpair",
+  "before": {
+    "layer_overhead_us": 549.2
+  },
+  "after": {
+    "layer_overhead_us": 542.2
+  },
+  "evidence": {
+    "layer_overhead_us": {
+      "label": "DERIVED",
+      "source": "UPDATE 28f, 28d and PROOF.md, sensitivity only"
+    }
+  },
+  "refuted_if": "long MRI gain below 7 us/layer averaged over all layers, no matched token gain, or failed parity (same inputs and next-token loss)"
+}

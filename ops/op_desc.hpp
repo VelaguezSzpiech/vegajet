@@ -33,6 +33,10 @@ enum class OpKind : uint32_t {
     // Appended (append-only: never reorder or renumber the kinds above).
     GemvQ2Dot8,           // y = W x, W in VJ_Q2_DOT8 (2.5 bpw, v_dot8_i32_i4, ops/kernels/vj_sub4_dot8.hip)
     GemvQ3Dot8,           // y = W x, W in VJ_Q3_DOT8 (3.5 bpw, v_dot8_i32_i4, ops/kernels/vj_sub4_dot8.hip)
+    HcaCompress,          // fold `compress_ratio` tokens into one latent (gated compressor + norm + rope + sink)
+    FlashLatent,          // attention over a latent cache (per-token latent, or one entry per compressed group)
+    HcMix,                // mix `hc.streams` residual streams through the block's learned mapping
+    MultiMaxHead,         // part-wise normalised vocab head (one normalisation group per part)
     Count,
 };
 

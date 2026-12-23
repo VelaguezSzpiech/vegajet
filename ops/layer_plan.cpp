@@ -127,6 +127,56 @@ public:
         all_reduce(L, D, kArSumHidden);
     }
 
+    // Per-layer latent geometry. A hybrid stack carries these per layer; a uniform one leaves the vectors
+    // empty and every layer reads the model-wide dims.
+    uint32_t kv_lora_of(uint32_t L) const {
+        return m_.attn_kv_lora.empty() || L >= m_.attn_kv_lora.size() ? m_.attn.kv_lora : m_.attn_kv_lora[L];
+    }
+    uint32_t compress_of(uint32_t L) const {
+        return m_.attn_compress_ratio.empty() || L >= m_.attn_compress_ratio.size() ? m_.attn.compress_ratio
+                                                                                  : m_.attn_compress_ratio[L];
+    }
+
+    // Hyper-connection mix in front of the mixer (`stage` 0) or in front of the FFN (`stage` 1). The op moves
+    // data between residual streams, so it is emitted once per rank and costs no projection.
+    void hc(int32_t L, uint32_t stage) {
+        if (!m_.hc.streams) return;
+        if (!m_.hc_mask.empty() && L >= 0 && static_cast<size_t>(L) < m_.hc_mask.size() && !m_.hc_mask[L]) return;
+        const char* what = stage ? "mlp_hyper_connection" : "self_attention_hyper_connection";
+        for (uint32_t g = 0; g < tp_.n_gpus(); ++g) op(OpKind::HcMix, L, g, m_.d_model, m_.hc.streams, 1, stage, tname(L, what));
+    }
+
+    // A latent attention block: the query side runs through its bottleneck, K/V through a latent of
+    // `kv_lora` + `qk_rope`, and attention reads that latent. `compressed` selects a block whose cache holds
+    // one entry per `compress_of(L)` tokens instead of one per token.
+    void latent_attn(int32_t L, bool compressed) {
+        const auto& a = m_.attn;
+        const uint32_t D = m_.d_model;
+        const uint32_t lora = kv_lora_of(L);
+        const uint32_t ratio = compressed ? compress_of(L) : 0;
+        const uint32_t qdim = a.n_q_heads * (a.qk_nope + a.qk_rope);
+        const uint32_t kvdim = a.n_q_heads * (a.qk_nope + a.v_head_dim);
+        const uint32_t qsrc = a.q_lora ? a.q_lora : D;
+        for (uint32_t g = 0; g < tp_.n_gpus(); ++g) {
+            norm(L, g, "attn_norm");
+            if (a.q_lora) proj(L, g, a.q_lora, D, m_.fmt_dense, "attn_q_a");
+            proj(L, g, qdim, qsrc, m_.fmt_dense, "attn_q_b");
+            proj(L, g, lora + a.qk_rope, qsrc, m_.fmt_dense, "attn_kv_a");
+            proj(L, g, kvdim, lora, m_.fmt_dense, "attn_kv_b");
+            if (ratio)
+                op(OpKind::HcaCompress, L, g, kvdim, ratio, 1, ratio, tname(L, "attn_compress"));
+            // The cache holds one entry per `ratio` tokens, so the attention reduction is `ratio` times shorter.
+            const uint32_t ctx = ratio ? std::max<uint32_t>(1, s_.ctx_tokens / ratio) : s_.ctx_tokens;
+            const uint32_t aux = a.index_topk ? a.index_topk : ratio;
+            op(OpKind::FlashLatent, L, g, a.n_q_heads * a.v_head_dim, ctx, 1, aux, "");
+            // Grouped output projections write the residual stream directly; the group count rides in aux.
+            op(projection_kind(m_.fmt_dense, s_.prefill), L, g, D, a.n_q_heads * a.v_head_dim,
+               s_.prefill ? 1u : planner::plan_gemv_launch(D, a.n_q_heads * a.v_head_dim, tp_.n_cu[g]).split_k,
+               a.o_groups, tname(L, a.o_groups ? "attn_o_group" : "attn_output"));
+        }
+        all_reduce(L, D, kArSumHidden);
+    }
+
     void dense_ffn(int32_t L) {
         const uint32_t D = m_.d_model;
         const auto r = shard::split_rows(m_.dense_ff, tp_.bw_gbs);
@@ -146,9 +196,13 @@ public:
         const auto shared = shard::split_rows(e.shared_ff, tp_.bw_gbs);
         const auto ff_split = shard::split_rows(e.expert_ff, tp_.bw_gbs);
         const auto ex_split = shard::split_experts(e.n_experts, tp_.bw_gbs);
+        // A latent bottleneck puts one down projection in front of the bank and one up projection after it,
+        // so the experts read and write `e.latent` instead of the residual width.
+        const uint32_t bank_in = e.latent ? e.latent : D;
         for (uint32_t g = 0; g < tp_.n_gpus(); ++g) {
             norm(L, g, "ffn_norm");
-            op(OpKind::MoeRouterTopK, L, g, e.n_experts, D, 1, e.top_k, tname(L, "ffn_gate_inp"));
+            if (e.latent) proj(L, g, e.latent, D, m_.fmt_dense, "ffn_latent_down");
+            op(OpKind::MoeRouterTopK, L, g, e.n_experts, bank_in, 1, e.top_k, tname(L, "ffn_gate_inp"));
             const uint32_t sff = e.shared_ff ? static_cast<uint32_t>(shared[g].size()) : 0u;
             if (sff) {
                 // Independent of the router: may overlap it (the only barrier-free edge in a layer).
@@ -158,13 +212,14 @@ public:
             }
             if (e.shard == ExpertShard::SplitFf) {
                 if (ff_split[g].size() == 0) continue;
-                op(OpKind::MoeFusedExperts, L, g, D, static_cast<uint32_t>(ff_split[g].size()), 1, e.top_k,
+                op(OpKind::MoeFusedExperts, L, g, bank_in, static_cast<uint32_t>(ff_split[g].size()), 1, e.top_k,
                    tname(L, "ffn_experts"));
             } else if (ex_split[g].size()) {
-                op(OpKind::MoeFusedExperts, L, g, D, e.expert_ff, 1, e.top_k,
+                op(OpKind::MoeFusedExperts, L, g, bank_in, e.expert_ff, 1, e.top_k,
                    tname(L, "ffn_experts") + "[" + std::to_string(ex_split[g].begin) + ":" +
                        std::to_string(ex_split[g].end) + ")");
             }
+            if (e.latent) proj(L, g, D, e.latent, m_.fmt_dense, "ffn_latent_up");
         }
         all_reduce(L, D, kArSumHidden);
     }
@@ -174,8 +229,13 @@ public:
         for (uint32_t g = 0; g < tp_.n_gpus(); ++g) {
             norm(-1, g, "output_norm");
             // Each rank scores its vocab slice; the host merges the per-rank argmax / top-k candidates.
-            op(OpKind::LmHead, -1, g, static_cast<uint32_t>(r[g].size()), m_.d_model, 1,
-               static_cast<uint32_t>(m_.fmt_head), "output");
+            // A part-wise head normalises each of its parts separately before scoring.
+            if (m_.multimax_parts)
+                op(OpKind::MultiMaxHead, -1, g, static_cast<uint32_t>(r[g].size()), m_.d_model, 1,
+                   m_.multimax_parts, "output");
+            else
+                op(OpKind::LmHead, -1, g, static_cast<uint32_t>(r[g].size()), m_.d_model, 1,
+                   static_cast<uint32_t>(m_.fmt_head), "output");
         }
     }
 
@@ -256,6 +316,29 @@ bool validate_model_desc(const ModelDesc& m, std::string* err) {
             return fail(err, "GDN dims must be non-zero");
         if (d.n_v_heads % d.n_k_groups) return fail(err, "n_v_heads must be a multiple of n_k_groups");
     }
+    const bool any_latent = std::count(m.mixer.begin(), m.mixer.end(), MixerKind::Hca) > 0 ||
+                            std::count(m.mixer.begin(), m.mixer.end(), MixerKind::Mla) > 0;
+    if (any_latent) {
+        const auto& a = m.attn;
+        if (!a.n_q_heads || !a.qk_nope || !a.v_head_dim) return fail(err, "latent attention needs n_q_heads, qk_nope and v_head_dim");
+        for (uint32_t L = 0; L < m.n_layers(); ++L) {
+            const bool lat = m.mixer[L] == MixerKind::Hca || m.mixer[L] == MixerKind::Mla;
+            if (!lat) continue;
+            const uint32_t lora = m.attn_kv_lora.empty() || L >= m.attn_kv_lora.size() ? a.kv_lora : m.attn_kv_lora[L];
+            if (!lora) return fail(err, "a latent block needs kv_lora");
+            if (m.mixer[L] == MixerKind::Hca) {
+                const uint32_t r = m.attn_compress_ratio.empty() || L >= m.attn_compress_ratio.size()
+                                       ? a.compress_ratio : m.attn_compress_ratio[L];
+                if (!r) return fail(err, "a compressed block needs compress_ratio");
+            }
+        }
+        if (!m.attn_kv_lora.empty() && m.attn_kv_lora.size() != m.mixer.size())
+            return fail(err, "attn_kv_lora needs one entry per layer");
+        if (!m.attn_compress_ratio.empty() && m.attn_compress_ratio.size() != m.mixer.size())
+            return fail(err, "attn_compress_ratio needs one entry per layer");
+    }
+    if (m.hc.streams && !m.hc_mask.empty() && m.hc_mask.size() != m.mixer.size())
+        return fail(err, "hc_mask needs one entry per layer");
     if (any_dense && !m.dense_ff) return fail(err, "dense layers need dense_ff");
     if (any_moe) {
         const auto& e = m.moe;
@@ -283,7 +366,15 @@ bool build_step_plan(const ModelDesc& m, const TpDesc& tp, const StepDesc& s, St
     e.embed();
     for (uint32_t L = 0; L < m.n_layers(); ++L) {
         const auto li = static_cast<int32_t>(L);
-        if (m.mixer[L] == MixerKind::Gqa) e.gqa(li); else e.gdn(li);
+        switch (m.mixer[L]) {
+            case MixerKind::Gqa: e.gqa(li); break;
+            case MixerKind::Gdn: e.gdn(li); break;
+            // Latent attention blocks first mix their residual streams, then run the bottlenecked projections
+            // and read the latent cache. A compressed block additionally folds `compress_ratio` tokens.
+            case MixerKind::Hca: e.hc(li, 0); e.latent_attn(li, true); break;
+            case MixerKind::Mla: e.hc(li, 0); e.latent_attn(li, false); break;
+        }
+        e.hc(li, 1);
         if (m.ffn[L] == FfnKind::Dense) e.dense_ffn(li); else e.moe_ffn(li);
     }
     e.model_head();

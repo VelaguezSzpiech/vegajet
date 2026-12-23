@@ -4,6 +4,7 @@
 #include "core/prefill_planner.hpp"
 #include "tests/test_common.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <random>
@@ -11,6 +12,70 @@
 using namespace vegajet::prefill;
 
 namespace {
+
+void test_ds41_ced_cone() {
+    for (uint32_t n : {128u, 129u, 1024u, 2432u, 2433u, 4096u, 32768u, 131072u, 1048576u}) {
+        uint32_t expected = 21u * n;
+        for (uint32_t windows = 1; windows <= 19; ++windows)
+            expected += std::min(n, windows * 128u);
+        if (n >= 2432u) VJ_CHECK(expected == 21u * n + 24320u);
+        if (n == 1024u) VJ_CHECK(expected == 37376u);
+        for (uint32_t max_m : {17u, 128u, 256u, 511u, 4096u}) {
+            uint32_t work = 40; // final step at N-1
+            for (uint32_t pos = 0; pos < n - 1;) {
+                const uint32_t cap = std::min(max_m, n - 1 - pos);
+                const auto c = ds41_ced_chunk(n - pos, cap, true);
+                VJ_CHECK(c.tokens && c.tokens <= cap && c.layers >= 21 && c.layers <= 40);
+                for (uint32_t l = 21; l < 40; ++l) {
+                    const uint32_t start = n - std::min(n, (40u - l) * 128u);
+                    // No extra rows, and no skipped chunk contains even one needed row.
+                    VJ_CHECK(l < c.layers ? pos >= start : pos + c.tokens <= start);
+                }
+                work += c.layers * c.tokens;
+                pos += c.tokens;
+            }
+            VJ_CHECK(work == expected);
+        }
+        std::printf("[CED] N=%u token-layers=%u ratio=%.4f\n", n, expected, 40.0 * n / expected);
+    }
+    const auto off = ds41_ced_chunk(4096, 256, false);
+    const auto anchor = ds41_ced_chunk(128, 256, true);
+    VJ_CHECK(off.layers == 40 && off.tokens == 256);
+    VJ_CHECK(anchor.layers == 40 && anchor.tokens == 128);
+}
+
+void test_ds41_sparse_cone() {
+    VJ_CHECK(ds41_cone_stride(nullptr) == 4096);
+    for (auto v : {"", "0", "-1", "4294967296", "17x"}) VJ_CHECK(ds41_cone_stride(v) == 4096);
+    VJ_CHECK(ds41_cone_stride("16384") == 16384);
+    const uint32_t n = 65536;
+    std::vector<int32_t> ids(n, 77);
+    for (uint32_t a : {4096u, 16384u}) {
+        for (uint32_t cap : {17u, 257u, 32768u}) {
+            uint32_t work = 0, pos = 0;
+            CedSeedRun seed;
+            while (pos < n) {
+                const size_t end = ds41_cone_end(ids.data(), n, pos, a);
+                VJ_CHECK(end == pos + a);
+                uint32_t full = 0;
+                while (pos < end) {
+                    const auto c = ds41_ced_chunk(end - pos, pos == n - 1 ? 1u : std::min(cap, n - 1 - pos), true);
+                    VJ_CHECK(c.tokens && pos + c.tokens <= end);
+                    work += c.layers * c.tokens;
+                    for (uint32_t i = 0; i < c.tokens; ++i, ++pos) {
+                        VJ_CHECK((c.layers == 40) == (end - pos <= 128));
+                        full += c.layers == 40;
+                        VJ_CHECK(seed.complete(c.layers) == (pos + 1 == end));
+                    }
+                }
+                VJ_CHECK(full == 128);
+            }
+            VJ_CHECK(work == (n / a) * (21 * a + 24320));
+            VJ_CHECK(work == (a == 4096 ? 1765376u : 1473536u));
+            std::printf("[CED+cache+DSpark] A=%u M=%u work=%u ratio=%.9f tail=128/128\n", a, cap, work, 40.0*n/work);
+        }
+    }
+}
 
 void test_ornith_plan() {
     const ModelDims dm = ornith_122b_tp2();
@@ -186,6 +251,8 @@ void test_f16() {
 } // namespace
 
 int main() {
+    test_ds41_ced_cone();
+    test_ds41_sparse_cone();
     test_ornith_plan();
     test_ar_int8();
     test_f16();

@@ -1,0 +1,5 @@
+vj_ds41_slot_pool_m=240
+vj_ds41_slot_fp4_row_fast_m=240
+vj_ds41_slot_ikey_mx4_write_m=240
+vj_ds41_slot_idx_score_m=240
+vj_ds41_slot_idx_score_mx4_m=240

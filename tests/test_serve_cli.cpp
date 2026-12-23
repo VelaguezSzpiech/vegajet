@@ -7,9 +7,11 @@
 #include "cli/serve_cmd.hpp"
 #include "core/engine_factory.hpp"
 #include "core/request_scheduler.hpp"
+#include "core/vm_engine.hpp"
 #include "tests/test_common.hpp"
 
 #include <cstdio>
+#include <fstream>
 
 using namespace vegajet;
 
@@ -40,6 +42,13 @@ int main() {
     // ---- argument parsing
     cli::ServeConfig c;
     // A configured generation token cap is enforced by CLI parsing.
+    VJ_CHECK(parse({"m-model", "--presence-penalty", "1.5", "--presence-window", "4096"}, c) == 0);
+    VJ_CHECK(c.pack_sampling.penalty == 1.5f && c.pack_sampling.window == 4096);
+    VJ_CHECK(parse({"m-model", "--host-logits"}, c) == 0 && c.pack_sampling.host_logits);
+    VJ_CHECK(parse({"m-model", "--presence-penalty", "nan"}, c) != 0);
+    VJ_CHECK(parse({"m-model", "--presence-window", "3.5"}, c) != 0);
+    VJ_CHECK(parse({"--mock", "--max-body-mib", "8"}, c) == 0 && c.max_body_mib == 8);
+    for (const char* bad : {"0", "257", "1.5", "-1"}) VJ_CHECK(parse({"--mock", "--max-body-mib", bad}, c) == 2);
     VJ_CHECK(parse({"--mock", "--max-tokens-cap", "7"}, c) == 0);
     VJ_CHECK(parse({"--mock", "--max-tokens-cap", "0"}, c) != 0);
     VJ_CHECK(parse({"--mock"}, c) == 0 && c.mock && c.slots == 1 && c.port == 8080 && c.host == "127.0.0.1");
@@ -50,6 +59,17 @@ int main() {
              c.ctx == 4096 && c.chat_format == "qwen3" && c.enable_thinking && !c.parse_reasoning && c.hsaco_dir == "h" && c.model_id == "x");
     VJ_CHECK(parse({"--model", "m-model"}, c) == 0 && c.model_path == "m-model");
     VJ_CHECK(parse({"--mock", "--gguf", "t-tokenizer"}, c) == 0 && c.tokenizer_gguf == "t-tokenizer");
+    VJ_CHECK(parse({"m-model"}, c) == 0 && !c.raw && !c.spec_explicit);
+    VJ_CHECK(parse({"m-model", "--raw"}, c) == 0 && c.raw && !c.spec_explicit);
+    VJ_CHECK(parse({"m-model", "--spec", "off"}, c) == 0 && c.spec == "off" && c.spec_explicit);
+    {
+        const char* old = std::getenv("VJ_SPEC");
+        const std::string prev = old ? old : "";
+        setenv("VJ_SPEC", "off", 1);
+        VJ_CHECK(parse({"m-model"}, c) == 0 && c.spec == "off" && c.spec_explicit);
+        if (old) setenv("VJ_SPEC", prev.c_str(), 1);
+        else unsetenv("VJ_SPEC");
+    }
     VJ_CHECK(parse({"--help"}, c) == 0 && c.help);
     const std::vector<std::vector<std::string>> bad = {
         {},                              // neither a model nor --mock
@@ -135,11 +155,35 @@ int main() {
                                           (unsigned long long)s.stats().preemptions);
         }
     }
+    // An injected backend bypasses the pack adapter. Refuse before binding any replica state.
+    {
+        auto ex = universal::make_pack_executor("synthetic", {}, {}, {}, {}, 0);
+        auto backend = std::make_shared<vmengine::MockBackend>(1, 1u << 20, [](const auto&) { return 0; });
+        auto plan = std::make_shared<vmplan::TokenPlan>();
+        plan->launches.emplace_back().kernel = vmplan::Kernel::Ds41KvRing;
+        vmengine::Options opt;
+        opt.plan_override = plan;
+        opt.upload_weights = false;
+        opt.max_batch_slots = 2;
+        opt.tokenize = [](const auto&) { return std::vector<int32_t>{1}; };
+        opt.detokenize = [](int32_t) { return std::string{}; };
+        std::string why;
+        VJ_CHECK(!vmengine::VmEngine::create(*ex, backend, opt, &why));
+        VJ_CHECK(why.find("--slots 1") != std::string::npos && !backend->arena(0).used());
+    }
     // ---- run_serve early exits (no server is started on these paths)
     {
         gpusel::Selection all;
         VJ_CHECK(cli::run_serve({"--port", "x", "--mock"}, all) == 2);
         VJ_CHECK(cli::run_serve({"--mock", "--dry-run"}, all) == 0);
+        VJ_CHECK(cli::run_serve({"--mock", "--slots", "2", "--dry-run"}, all) == 0);
+        // A pack must refuse unsupported width even before loading the manifest or opening a backend.
+        char pack[] = "serve_slot_guard_XXXXXX";
+        VJ_CHECK(::mkdtemp(pack));
+        std::ofstream(std::string(pack) + "/pack.json") << "{}";
+        std::ofstream(std::string(pack) + "/pack.idx");
+        VJ_CHECK(cli::run_serve({pack, "--slots", "2", "--dry-run"}, all) == 2);
+        std::filesystem::remove_all(pack);
         VJ_CHECK(cli::run_serve({"/nonexistent/model-file"}, all) == 1);
         const std::string m = mini_gguf();
         VJ_CHECK(cli::run_serve({m, "--dry-run"}, all) == 0);

@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// VJ_DS41_OLORA_W4_V2=1 (default OFF): 6-wave, <=38 VGPR persistent grouped wo_a W4 kernel.
+//
+// Same 48 B ABI and exact per-lane arithmetic as olora_wo_a_w4_kernel / vj_mla_olora_w4_ultra. The host
+// launches grid = (min(ceil(R/4), max(1, 240/groups)), groups, m) workgroups of 256 threads (four waves):
+//   * each wave owns one output row per persistent iteration, so the 1024-row, 3/4-group TP shard reaches
+//     groups * grid.x = 240 workgroups (6-wave occupancy from <=38 VGPR and 4096-byte activation LDS);
+//   * each row issues its two 16-byte uint4 weight blocks (K halves) back-to-back before consuming the first
+//     (2-deep uint4 burst), with two fp16 group scales loaded alongside;
+//   * the activation tile (4096 bf16 elements -> int8 Q8 layout + scales + sums) is staged once per
+//     workgroup for dg <= 4096 and reused across every row the wave owns.
+// The per-row block order (b0 lane, then b1 lane+64), XOR-8 nibble dot, fp32 fmaf scale chain and
+// 64-lane reduction tree are byte-identical to vj_mla_olora_w4_ultra / olora_wo_a_w4_kernel.
+VJ_W4_BODY void w4_v2_dot(uint4 w0, uint32_t s0, uint4 w1, uint32_t s1,
+                          const uint32_t* q0, const uint32_t* q1,
+                          float xs0, float xs1, int32_t sum0, int32_t sum1,
+                          bool ok0, bool ok1, float& acc) {
+    constexpr uint32_t pitch = 128u;
+    const uint32_t ww0[4] = {w0.x, w0.y, w0.z, w0.w};
+    const uint32_t ww1[4] = {w1.x, w1.y, w1.z, w1.w};
+    int32_t d = 0;
+#pragma unroll
+    for (uint32_t j = 0u; j < 4u; ++j) {
+        const uint32_t x0 = q0[(2u * j) * pitch];
+        const uint32_t x1 = q0[(2u * j + 1u) * pitch];
+        d = w4_dot_word(ww0[j], x0, x1, d);
+    }
+    acc = fmaf(static_cast<float>(d - sum0),
+               w4_f16_to_f32(ok0 ? static_cast<uint16_t>(s0) : 0u) * xs0, acc);
+    d = 0;
+#pragma unroll
+    for (uint32_t j = 0u; j < 4u; ++j) {
+        const uint32_t x0 = q1[(2u * j) * pitch];
+        const uint32_t x1 = q1[(2u * j + 1u) * pitch];
+        d = w4_dot_word(ww1[j], x0, x1, d);
+    }
+    acc = fmaf(static_cast<float>(d - sum1),
+               w4_f16_to_f32(ok1 ? static_cast<uint16_t>(s1) : 0u) * xs1, acc);
+}
+
+#if !defined(VJ_CPU_EMU)
+extern "C" __global__ __launch_bounds__(256, 6) void
+#else
+extern "C" void
+#endif
+vj_mla_olora_w4_v2(const uint16_t* __restrict__ o, const uint8_t* __restrict__ wo_a,
+                        void* __restrict__ out, uint32_t m, uint32_t R, uint32_t dg,
+                        uint32_t o_stride, uint32_t out_stride, uint32_t flags) {
+    using namespace vjdelta;
+    constexpr uint32_t kChunk = 4096u;
+    constexpr uint32_t kPitch = kChunk / 32u;  // 128
+    __shared__ __attribute__((aligned(16))) uint32_t q[8u * kPitch];
+    __shared__ float xs[kPitch];
+    __shared__ int32_t sum8[kPitch];
+    const uint32_t tid = threadIdx.x, lane = tid & 63u;
+#ifdef VJ_CPU_EMU
+    const uint32_t wave = tid >> 6u;
+#else
+    const uint32_t wave = __builtin_amdgcn_readfirstlane(tid >> 6u);
+#endif
+    const uint32_t g = blockIdx.y, tok = blockIdx.z;
+    if (tok >= m || R == 0u || dg == 0u || (dg & 31u) != 0u || gridDim.x == 0u) return;
+    const auto weights = vj_w4_make_src(wo_a);
+    const auto scales = vj_w4_make_src(wo_a + static_cast<size_t>(gridDim.y) * R * (dg >> 1));
+    const uint32_t nw = gridDim.x;
+    const uint32_t stride = nw * 4u;
+    const uint32_t base = blockIdx.x * 4u + wave;
+    const uint32_t block0 = blockIdx.x * 4u;
+    const uint32_t iters = R > block0 ? (R - block0 + stride - 1u) / stride : 0u;
+    if (iters == 0u) return;
+    const uint32_t row_blocks = dg >> 5;
+    const bool single = dg <= kChunk;
+    if (single) {
+        const uint32_t nb = row_blocks;
+        w4_stage<kPitch>(o, static_cast<size_t>(tok) * o_stride + static_cast<size_t>(g) * dg, nb, q, xs, sum8);
+        __syncthreads();
+    }
+    // Raw V3: two complete rows per wave, four independent x4 loads before either dot.
+    // The full-tile predicate keeps the generic tail and multi-token paths unchanged.
+    if ((flags & 4u) && m == 1u && dg == kChunk && R % 8u == 0u && nw == R / 8u) {
+        const uint32_t first = g * R + base;
+        const uint32_t b = first * kPitch + lane;
+        const uint32_t c = b + stride * kPitch;
+        const uint4 a0 = vj_w4_load_b128(weights, b << 4);
+        const uint4 a1 = vj_w4_load_b128(weights, (b + 64u) << 4);
+        const uint4 b0 = vj_w4_load_b128(weights, c << 4);
+        const uint4 b1 = vj_w4_load_b128(weights, (c + 64u) << 4);
+        const uint32_t sa0 = vj_w4_load_b16(scales, b << 1);
+        const uint32_t sa1 = vj_w4_load_b16(scales, (b + 64u) << 1);
+        const uint32_t sb0 = vj_w4_load_b16(scales, c << 1);
+        const uint32_t sb1 = vj_w4_load_b16(scales, (c + 64u) << 1);
+        w4_sched_fence();
+#pragma unroll
+        for (unsigned r = 0; r < 2; ++r) {
+            float a = 0;
+            w4_v2_dot(r ? b0 : a0, r ? sb0 : sa0, r ? b1 : a1, r ? sb1 : sa1,
+                      q + lane, q + lane + 64, xs[lane], xs[lane + 64], sum8[lane], sum8[lane + 64], true, true, a);
+            a += __shfl_xor(a, 32, 64);
+            a += w4_xor_f<16>(a);
+            a += w4_xor_f<8>(a);
+            a += w4_xor_f<4>(a);
+            a += w4_xor_f<2>(a);
+            a += w4_xor_f<1>(a);
+            if (!lane) {
+                const uint32_t oi = first + r * stride;
+                if (flags & kFlagOutF32) reinterpret_cast<float*>(out)[oi] = a;
+                else reinterpret_cast<uint16_t*>(out)[oi] = f2bf(a);
+            }
+        }
+        w4_drain_all();
+        return;
+    }
+    for (uint32_t it = 0u; it < iters; ++it) {
+        const uint32_t row = base + it * stride;
+        const bool row_ok = row < R;
+        float acc = 0.0f;
+        if (single) {
+            if (row_ok) {
+                const uint32_t nb = row_blocks;
+                const bool ok0 = lane < nb, ok1 = lane + 64u < nb;
+                const uint32_t b0 = ok0 ? lane : 0u;
+                const uint32_t b1 = ok1 ? lane + 64u : 0u;
+                const uint32_t rb = (g * R + row) * row_blocks;
+                const uint4 w0 = vj_w4_load_b128(weights, (rb + b0) << 4);
+                const uint32_t s0 = vj_w4_load_b16(scales, (rb + b0) << 1);
+                const uint4 w1 = vj_w4_load_b128(weights, (rb + b1) << 4);
+                const uint32_t s1 = vj_w4_load_b16(scales, (rb + b1) << 1);
+                w4_sched_fence();
+                w4_v2_dot(w0, s0, w1, s1, q + b0, q + b1, xs[b0], xs[b1], sum8[b0], sum8[b1],
+                          ok0, ok1, acc);
+            }
+        } else {
+            for (uint32_t k0 = 0u; k0 < dg; k0 += kChunk) {
+                const uint32_t kc = dg - k0 < kChunk ? dg - k0 : kChunk;
+                const uint32_t nb = kc >> 5;
+                w4_stage<kPitch>(o, static_cast<size_t>(tok) * o_stride + static_cast<size_t>(g) * dg + k0,
+                                 nb, q, xs, sum8);
+                __syncthreads();
+                if (row_ok) {
+                    const bool ok0 = lane < nb, ok1 = lane + 64u < nb;
+                    const uint32_t b0 = ok0 ? lane : 0u;
+                    const uint32_t b1 = ok1 ? lane + 64u : 0u;
+                    const uint32_t rb = (g * R + row) * row_blocks + (k0 >> 5);
+                    const uint4 w0 = vj_w4_load_b128(weights, (rb + b0) << 4);
+                    const uint32_t s0 = vj_w4_load_b16(scales, (rb + b0) << 1);
+                    const uint4 w1 = vj_w4_load_b128(weights, (rb + b1) << 4);
+                    const uint32_t s1 = vj_w4_load_b16(scales, (rb + b1) << 1);
+                    w4_sched_fence();
+                    w4_v2_dot(w0, s0, w1, s1, q + b0, q + b1, xs[b0], xs[b1], sum8[b0], sum8[b1],
+                              ok0, ok1, acc);
+                }
+                __syncthreads();
+            }
+        }
+        if (row_ok) {
+            float a = acc;
+            a += __shfl_xor(a, 32, 64);
+            a += w4_xor_f<16>(a);
+            a += w4_xor_f<8>(a);
+            a += w4_xor_f<4>(a);
+            a += w4_xor_f<2>(a);
+            a += w4_xor_f<1>(a);
+            if (lane == 0u) {
+                const size_t oi = static_cast<size_t>(tok) * out_stride + static_cast<size_t>(g) * R + row;
+                if (flags & kFlagOutF32) reinterpret_cast<float*>(out)[oi] = a;
+                else reinterpret_cast<uint16_t*>(out)[oi] = f2bf(a);
+            }
+        }
+    }
+    w4_drain_all();
+}

@@ -1,0 +1,7 @@
+{
+ "claim":"First of its kind, no baseline. Three local B6 routing stages us/draft, one BF16 stream per layer vs six independent reads",
+ "baseline_us":149.21856,"forecast_us":109.89696,
+ "inputs":[{"name":"gate rows","value":128,"label":"DERIVED","source":"B6 W11 checkpoint"},{"name":"effective read GB/s","value":500,"label":"ESTIMATE","source":"58 percent of UPDATE 10 measured 862 HBM GB/s, includes cache, reductions and top-three"},{"name":"dispatch us","value":1.27,"label":"MEASURED","source":"qwen4 UPDATE 32 via Neon PLAN"}],
+ "iron_rule":[["offload","--hw","3x_mi50_gfx906","--model","ds41_giga_fitq_tp3","--mode","pcie_stream","--offload-frac","0.3143"]],
+ "refuted_if":"Wrong W11 winners, unstable ties, over 132 us total routing (refit), or slower than separate streams on warm L2."
+}

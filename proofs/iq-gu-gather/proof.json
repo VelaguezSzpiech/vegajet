@@ -1,0 +1,29 @@
+{
+  "claim": "iq-gu-gather standalone raw M1 step sensitivity (sealed UPDATE 27b common overhead)",
+  "baseline_us": 31203.77399588272,
+  "forecast_us": 30952.17399588275,
+  "inputs": [
+    {
+      "name": "hot_gu",
+      "value": 68.0,
+      "label": "MEASURED",
+      "source": "COMMON UPDATE 28 hot_gu rank 0; meta/iq1m_allocation.txt"
+    },
+    {
+      "name": "sealed overhead",
+      "value": 642.7,
+      "label": "MEASURED",
+      "source": "UPDATE 27b"
+    }
+  ],
+  "iron_rule": [
+    [
+      "ram-prove",
+      "--model",
+      "ds41_iq1m_tp3",
+      "--proposal",
+      "p.json"
+    ]
+  ],
+  "refuted_if": "under 251.6 us/step saved vs hs34, bit change, spills or new barrier"
+}

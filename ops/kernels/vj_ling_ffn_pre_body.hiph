@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Body of vj_ling_ffn_pre_q8 (vj_ling_straight.hip), also the [router | shared expert] half of vj_ling_ffn_pre_gu_*
+// (vj_ling_ffn_pre_gu.hip, VJ_LING_FUSE_FFN_PRE_GU=1). Roles and grid: FfnPreArgs in vj_ling_straight_abi.hpp.
+//
+// Included INSIDE the kernel function (argument named `a`, a FfnPreArgs), so no include guard: a shared inline function
+// makes LLVM fold the kernarg pointers differently, and vj_ling_ffn_pre_q8 must stay byte-identical to the build that
+// was verified on the GPUs. The includer defines the hooks; they are undefined at the end of this file.
+//   VJ_FP_WG / VJ_FP_NWG        this work-group's index / the work-group count of the [router | shared expert] prefix
+//   VJ_FP_W4                    optional: the shared-expert gate / up planes are VJ_Q4_DOT8 (VEGAJET_DENSE_W4=1)
+//   VJ_FP_EXPORT_CODES(dst, s)  wg 0: the d Q8_1 codes of the routed experts' input (Q8 staging)
+//   VJ_FP_EXPORT_SOA_CODES(dst, s)  wg 0: the same d codes from the permuted SoA staging (VJ_FP_W4)
+//   VJ_FP_STORE_F32(p, i, v)    p[i] = v for values another work-group may read in this launch (logits, fn scales)
+//   VJ_FP_RELEASE()             every wave: its stores have reached L2
+//   VJ_FP_TOP8(...)             the elected work-group: fused_router_top8 and whatever must follow it
+#if !defined(VJ_FP_EXT_LDS)
+#if defined(VJ_FP_W4)
+    __shared__ float    s_f[kMaxD];        // normalized vector (chunk-split for the router), FP32
+    __shared__ uint32_t s_q[8u * kMaxNbD]; // the same vector as permuted SoA Q8_1 codes
+    __shared__ float    s_sc[kMaxNbD];
+    __shared__ int32_t  s_xsum[kMaxNbD];
+    __shared__ float    s_red[8];
+#else
+    __shared__ float  s_f[kMaxD];        // normalized vector, FP32: the router's lossless input
+    __shared__ int8_t s_q[kMaxD];        // the same vector as Q8_1 codes, for gate/up and for fn_q
+    __shared__ float  s_sc[kMaxD / 32u];
+    __shared__ float  s_red[8];
+#endif
+    // fused router (VJ_LING_FUSE_ROUTER): the arrival verdict and the standalone router's LDS, 772 B
+    __shared__ uint32_t s_last;
+    __shared__ float    s_gscore[kRouterGroups];
+    __shared__ float    s_cv[kRouterGroups * kRouterTopK];
+    __shared__ uint32_t s_ci[kRouterGroups * kRouterTopK];
+    __shared__ float    s_cp[kRouterGroups * kRouterTopK];
+#endif
+
+    const uint32_t tid = threadIdx.x, wg = VJ_FP_WG, nwg = VJ_FP_NWG;
+    const uint32_t wave = tid >> 6, lane = tid & 63u, sub = tid & 31u, hw = tid >> 5;
+    const uint32_t d = a.d, nb = d >> 5;
+    const bool router_q8 = (a.rbf16 == 2u);
+    const uint32_t rpw = router_q8 ? kRouterRowsPerWgQ8 : kRouterRowsPerWg;
+    const uint32_t router_wgs = a.rrows ? ((a.rrows + rpw - 1u) / rpw) : 0u;
+
+    // ---- stage 1: fold the mixer output, stash the raw vector, sum of squares ----------------------------
+    float ss = 0.0f;
+    for (uint32_t i = tid; i < d; i += kThreads) {
+        const float v = a.delta ? (a.delta[i] + a.hidden[i]) : a.hidden[i];
+#if defined(VJ_FP_W4)
+        s_f[sf_idx(i)] = v;
+#else
+        s_f[i] = v;
+#endif
+        ss = fmaf(v, v, ss);
+    }
+    ss = wave_sum64(ss);
+    if (lane == 0u) s_red[wave] = ss;
+    __syncthreads();
+    // ArResRmsQ8 order (stride kThreads, four wave partials summed in order): the Q8_1 block scales use this
+    const float inv_q = rsqrtf((s_red[0] + s_red[1] + s_red[2] + s_red[3]) / static_cast<float>(d) + a.eps);
+    // RmsF32 order (stride 64, every wave reduces the whole vector): the FP32 router input uses this one.
+    // VEGAJET_ROUTER_Q8=1 reads the already-staged Q8_1 codes/scales, so the FP32 normalized copy is not built.
+    float inv_r = 0.0f;
+    if (!router_q8) {
+        float ssr = 0.0f;
+#if defined(VJ_FP_W4)
+        for (uint32_t i = lane; i < d; i += 64u) {
+            const float v = s_f[sf_idx(i)];
+            ssr = fmaf(v, v, ssr);
+        }
+#else
+        for (uint32_t i = lane; i < d; i += 64u) ssr = fmaf(s_f[i], s_f[i], ssr);
+#endif
+        inv_r = rsqrtf(wave_sum64(ssr) / static_cast<float>(d) + a.eps);
+    }
+
+    if (a.delta && a.hout && wg == 0u)
+        for (uint32_t i = tid; i < d; i += kThreads) a.hout[i] = a.delta[i] + a.hidden[i];
+
+    // ---- stage 2: Q8_1 codes from the raw vector, then the FP32 router copy in place ---------------------
+    const float scale_mul = a.norm_w ? 1.0f : inv_q;
+#if defined(VJ_FP_W4)
+    for (uint32_t b = hw; b < nb; b += 8u) {
+        const uint32_t c = (b << 5) + sub;
+        float v = 0.0f;
+        if (c < d) {
+            v = s_f[sf_idx(c)];
+            if (a.norm_w) v = v * inv_q * a.norm_w[c];
+        }
+        q8_block_soa<kMaxNbD>(v, c, d, scale_mul, sub, b, s_q, s_sc, s_xsum);
+    }
+#else
+    for (uint32_t b = hw; b < nb; b += 8u) {
+        const uint32_t c = (b << 5) + sub;
+        float v = 0.0f;
+        if (c < d) {
+            v = s_f[c];
+            if (a.norm_w) v = v * inv_q * a.norm_w[c];
+        }
+        quant_block(v, c, d, scale_mul, sub, s_q, s_sc, b);
+    }
+#endif
+    __syncthreads();   // the codes are read below; s_f is rewritten in place next
+
+    // The Q8_1 pair the routed-expert GEMVs consume: single-writer (wg == 0) avoids 512-WG global write contention.
+#if defined(VJ_FP_W4)
+    if (wg == 0u) {
+        if (a.fn_q)
+            VJ_FP_EXPORT_SOA_CODES(a.fn_q, s_q)
+        if (a.fn_sc)
+            for (uint32_t b = tid; b < nb; b += kThreads) VJ_FP_STORE_F32(a.fn_sc, b, s_sc[b]);
+    }
+#else
+    if (wg == 0u) {
+        if (a.fn_q)
+            VJ_FP_EXPORT_CODES(a.fn_q, s_q)
+        if (a.fn_sc)
+            for (uint32_t b = tid; b < nb; b += kThreads) VJ_FP_STORE_F32(a.fn_sc, b, s_sc[b]);
+    }
+#endif
+
+    if (!router_q8) {
+#if defined(VJ_FP_W4)
+        for (uint32_t c = tid; c < d; c += kThreads) {
+            const uint32_t idx = sf_idx(c);
+            const float v = s_f[idx];
+            s_f[idx] = a.norm_w ? (v * inv_r * a.norm_w[c]) : (v * inv_r);
+        }
+#else
+        for (uint32_t c = tid; c < d; c += kThreads) {
+            const float v = s_f[c];
+            s_f[c] = a.norm_w ? (v * inv_r * a.norm_w[c]) : (v * inv_r);
+        }
+#endif
+    }
+    __syncthreads();
+
+    if (wg < router_wgs) {
+        if (router_q8) {
+            // ---- Q8 router rows: 8 per work-group, one row per half-wave (32 lanes, v_dot4_i32_i8) ----------
+            const RouterQ8Planes qp = router_q8_planes(a.rw, a.rrows, d);
+            for (uint32_t r = wg * kRouterRowsPerWgQ8 + hw; r < a.rrows; r += router_wgs * kRouterRowsPerWgQ8) {
+                const uint32_t roff = router_q8_row_off(r, d);
+                const uint32_t soff = router_q8_row_off(r, nb) << 1;
+#if defined(VJ_FP_W4)
+                const float acc = gemv_router_row_q8_soa<kMaxNbD>(qp, roff, soff, nb, s_q, s_sc, sub);
+#else
+                const float acc = gemv_router_row_q8_lin(qp, roff, soff, nb, s_q, s_sc, sub);
+#endif
+                if (sub == 0u) VJ_FP_STORE_F32(a.logits, r, acc);
+            }
+        } else if (a.rbf16) {
+            // ---- router rows: 4 per work-group, 64 lanes per row ------------------------------------------
+#if defined(VJ_FP_W4)
+            for (uint32_t r = wg * kRouterRowsPerWg + wave; r < a.rrows; r += router_wgs * kRouterRowsPerWg) {
+                const void* wr = reinterpret_cast<const uint8_t*>(a.rw) + static_cast<uint64_t>(r) * (d * 2u);
+                const float acc = gemv_router_row_bf16_split(wr, s_f, d, lane);
+                if (lane == 0u) VJ_FP_STORE_F32(a.logits, r, acc);
+            }
+#else
+            const float4* x4 = reinterpret_cast<const float4*>(s_f);
+            for (uint32_t r = wg * kRouterRowsPerWg + wave; r < a.rrows; r += router_wgs * kRouterRowsPerWg) {
+                const void* wr = reinterpret_cast<const uint8_t*>(a.rw) + static_cast<uint64_t>(r) * (d * 2u);
+                const float acc = gemv_router_row_bf16(wr, x4, d, lane);
+                if (lane == 0u) VJ_FP_STORE_F32(a.logits, r, acc);
+            }
+#endif
+        } else {
+            // ---- F32 router rows: 4 per work-group, 64 lanes per row --------------------------------------
+            for (uint32_t r = wg * kRouterRowsPerWg + wave; r < a.rrows; r += router_wgs * kRouterRowsPerWg) {
+                const void* wr = reinterpret_cast<const float*>(a.rw) + static_cast<uint64_t>(r) * d;
+#if defined(VJ_FP_W4)
+                const float acc = gemv_router_row_f32_split(wr, s_f, d, lane);
+#else
+                const float acc = gemv_router_row_f32(wr, s_f, d, lane);
+#endif
+                if (lane == 0u) VJ_FP_STORE_F32(a.logits, r, acc);
+            }
+        }
+        // ---- fused top-8: the last router work-group to arrive routes the token (see fused_router_top8) ------
+        if (a.ids) {
+            VJ_FP_RELEASE();                 // this wave's logit stores have reached L2
+            __syncthreads();                 // ... for all four waves of the work-group
+            if (tid == 0u) s_last = (arrive_agent(a.rcount) == router_wgs - 1u) ? 1u : 0u;
+            __syncthreads();
+            if (s_last) {                    // work-group uniform
+                if (tid == 0u) reset_agent(a.rcount);   // every router work-group has arrived: 0 for the next token
+                // s_f is dead once this work-group's router rows are done; fused_router_top8 reuses it as the
+                // 1024-float sel[512] + p[512] scratch for the wave-parallel selected-group sort.
+                VJ_FP_TOP8(a, wave, lane, s_gscore, s_cv, s_ci, s_cp, s_f);
+            }
+        }
+    } else {
+        // ---- shared-expert gate + up: 8 rows per work-group over the two planes --------------------------
+        const uint32_t sw = wg - router_wgs, nsw = nwg - router_wgs;
+        const uint32_t total = a.grows + a.urows;
+        for (uint32_t g = sw * kRowsPerWg + hw; g < total; g += nsw * kRowsPerWg) {
+            const uint32_t r = (g < a.grows) ? g : (g - a.grows);
+            const int8_t* w = (g < a.grows) ? a.gw : a.uw;
+            const uint16_t* ws = (g < a.grows) ? a.gs : a.us;
+            float* y = (g < a.grows) ? a.gy : a.uy;
+#if defined(VJ_FP_W4)
+            const uint64_t wrow = d >> 1;  // VJ_Q4_DOT8: cols/2 bytes per row
+            const float acc = gemv_q4_row_soa<kMaxNbD>(
+                reinterpret_cast<const uint8_t*>(w) + static_cast<uint64_t>(r) * wrow,
+                ws + static_cast<uint64_t>(r) * nb, s_q, s_sc, s_xsum, nb, sub);
+#else
+            const float acc = gemv_q8_row(w + static_cast<uint64_t>(r) * d, ws + static_cast<uint64_t>(r) * nb,
+                                          s_q, s_sc, nb, sub);
+#endif
+            if (sub == 0u) y[r] = acc;
+        }
+    }
+
+#undef VJ_FP_WG
+#undef VJ_FP_NWG
+#undef VJ_FP_EXPORT_CODES
+#undef VJ_FP_EXPORT_SOA_CODES
+#undef VJ_FP_STORE_F32
+#undef VJ_FP_RELEASE
+#undef VJ_FP_TOP8

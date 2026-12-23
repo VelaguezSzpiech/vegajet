@@ -128,6 +128,11 @@ struct CpuRingBackend::Impl {
                 registered = true;
             }
             worker = std::thread([this] { run(); });
+        } catch (const ArenaOwnershipUncertain&) {
+            // A device mapping over the arena may still be live: unmapping or unlocking would release pages the
+            // device can reach. Keep the whole mapping and its lock; process teardown reclaims them.
+            mapping = nullptr; registered = false;
+            throw;
         } catch (...) { cleanup(); throw; }
     }
     void cleanup() noexcept {
