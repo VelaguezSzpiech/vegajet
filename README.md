@@ -13,8 +13,12 @@ VegaJet combines a shared **Layer 1+2 C++20 Spine** (`core/spine/`, `ops/kernels
 ```bash
 ./vegajet-run doctor
 ./vegajet-run build spine                  # shared C++20 spine + unit tests + gfx906 Quest kernel
+./vegajet-run plan <model.gguf>            # auto-size TP=3 VRAM, context window & swarm slots
+./vegajet-run onboard <model.gguf> --name <id>  # Day-0 architecture map + profile scaffolding
+./vegajet-run verify --input <report.json> # parity (>=630/640), KL (<0.002), recall & tool-JSON gate
+./vegajet-run router --port 8080           # single-endpoint localhost proxy with auto model switching
 ./vegajet-run download qwen4 && ./vegajet-run build qwen4
-./vegajet-run serve qwen4                  # OpenAI/Anthropic server on http://127.0.0.1:8090/v1
+./vegajet-run serve qwen4 --profile coding-single
 ```
 
 | Name | Model | One chat, tok/s | Several chats, together | Context | State |
