@@ -24,8 +24,9 @@ jobs:
       - name: Unified C++20 Spine build & unit tests
         run: |
           cmake -S . -B build-spine -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
-          cmake --build build-spine -j 4 --target vegajet_spine test_spine
+          cmake --build build-spine -j 4 --target vegajet_spine test_spine test_spine_v2
           ./build-spine/test_spine
+          ./build-spine/test_spine_v2
       - name: CPU regression (-O3 -Werror + ASan/UBSan ctest, self-tests, privacy)
         run: python3 tools/ci_regression.py --cpu-only --jobs 4 --report ci-report.json
         env:
