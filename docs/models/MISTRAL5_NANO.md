@@ -1,30 +1,27 @@
 # Mistral 5 Nano (NemoChonk-Nano-95B-A7B) on three MI50 cards
 
-Own VegaJet engine (`tools/m5n`, kernels `ops/kernels/m5n`), no llama.cpp.
+Own VegaJet engine (`tools/m5n`, kernels `ops/kernels/m5n`), no llama.cpp. Updated 2026-12-29 with 10×250K long-swarm support, row-scaled INT8 BAR0 exchange (`--turbo`), gated K2 MTP, and 16K reply limit.
 
-    ./vegajet-run download mistral-nano   # 55 GB, checked
-    ./vegajet-run build mistral-nano
-    ./vegajet-run serve mistral-nano      # loading takes about 2.5 minutes
-    python3 tools/m5n/nano.py chat        # in a second terminal; or: nano.py ask "question"
+    ./vegajet-run build spine
+    ./vegajet-run download mistral-nano             # 55 GB, checked
+    ./vegajet-run build mistral-nano --long-swarm   # 10x250K 20-bit kernel ABI
+    ./vegajet-run serve mistral-nano --chats 10 --ctx 250880 [--turbo]
+    python3 tools/m5n/nano.py chat                  # in a second terminal; or: nano.py ask "question"
 
 Programs use `http://127.0.0.1:8137/v1` (OpenAI style, no key, this computer only, model name `mistral-5-nano`).
 The weights have their own licence (Mistral 5 Ecosystem Open-Weight License); read `LICENSE.md` beside them.
 
-## Speed, measured 2026-12-22 on the real weights, greedy, answers equal plain decoding
+## Speed, measured 2026-12-28–29 on 3× MI50 (175 W, 1140 MHz)
 
-| Case | tokens/s |
-|---|---|
-| One chat, plain, 14 prose prompts | 214 |
-| One chat, plain, 600 / 2,581 / 8,000 tokens of context | 213 / 192 / 186 |
-| One chat with MTP drafts, the same prompts | 272 (250 to 293), 1.27 times plain |
-| Four chats, plain / MTP, all together | 513 / 548 |
-| Eight chats, plain, all together (engine only) | 721 |
-| Reading new text, 512 / 2,048 / 8,000 tokens | 1,147 / 1,133 / 1,092 |
-| Reading 8,000 known tokens from the cache | 31 ms |
+| Case | tokens/s | Quality / Notes |
+|---|---|---|
+| 10 active 250K sessions, Q8 (default) | **89.05** median / 87.61 slowest per chat | 638/640 top-1, mean KL 0.00080, 30/30 facts |
+| 10 active 250K sessions, Turbo (`--turbo` INT8 BAR0) | **93.30** median / 92.25 slowest per chat | 634/640 top-1, mean KL 0.00175, 30/30 facts |
+| One chat, plain / MTP drafts (earlier short-context) | 214 / **272** (1.27× plain) | Greedy, gated K2 MTP |
+| Reading 249,984-token cached prefix (10 slots) | 91.55 ms median | 0 pauses, 0 UE/DE |
 
 ## Limits
 
-- Greedy decoding only. Answers come in one piece, not word by word.
-- 8,192 tokens per chat, up to four chats with MTP.
-- The engine pauses at 82 C junction or 69 C memory and goes on below 70 and 62. Do not prefill in chunks of 64 or more.
-- Trees of drafts and other draft shapes were tried and were slower than one chain of three.
+- Greedy decoding only; 16,384 max output tokens per turn.
+- Up to 250,880 tokens per chat across 10 private K8V4 slots (`--long-swarm`).
+- Unified HBM/junction/VrMem1 thermal guard enforced by `vegajet-run` (`95/80/126 °C` hard stop). Do not raise prefill chunks past 32 rows.

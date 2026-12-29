@@ -6,6 +6,8 @@ For agent rules and workflow, start with [AGENTS.md](AGENTS.md). For current pro
 
 | Area | First files to open |
 | --- | --- |
+| Unified 3-layer CLI & engine packs | [vegajet-run](vegajet-run), [engines/engines.json](engines/engines.json), [tools/q4/](tools/q4/), [tools/hy41/](tools/hy41/), [tools/m5n/](tools/m5n/), [engines/deepseek/](engines/deepseek/) |
+| Layer 1+2 Shared C++20 Spine | [include/vegajet/spine/](include/vegajet/spine/), [core/spine/](core/spine/), [ops/kernels/spine/](ops/kernels/spine/), [cmake/lanes/spine.cmake](cmake/lanes/spine.cmake), [tests/test_spine.cpp](tests/test_spine.cpp) |
 | Build and test registration | [CMakeLists.txt](CMakeLists.txt), [CMakePresets.json](CMakePresets.json), [cmake/lanes/](cmake/lanes/), [tests/](tests/) |
 | CLI, universal execution and serving | [cli/main.cpp](cli/main.cpp), [cli/universal_cmd.cpp](cli/universal_cmd.cpp), [core/universal_executor.hpp](core/universal_executor.hpp), [core/server.cpp](core/server.cpp) |
 | VM descriptors, dispatch and GPU execution | [core/vm_layer_program.hpp](core/vm_layer_program.hpp), [core/vm_layer_program.cpp](core/vm_layer_program.cpp), [core/vm_engine.cpp](core/vm_engine.cpp), [ops/kernels/vj_universal_vm.hip](ops/kernels/vj_universal_vm.hip) |

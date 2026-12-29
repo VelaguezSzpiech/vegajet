@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-29: Unified 3-Layer VegaJet Engine (Spine + 4 Production Packs)
+
+- **Layer 1 — Shared C++20 Runtime Spine (`core/spine/`, `include/vegajet/spine/`, `cmake/lanes/spine.cmake`):** Added `libvegajet_spine.a` + `test_spine` unifying MI50 HBM/junction/VrMem1 thermal protection (`88/78 °C` junction, `71/64 °C` HBM, `122/116 °C` VrMem1 soft pause; `95/80/126 °C` fail-closed hard stop), TP=3 FP16 + row-scaled INT8 BAR0 AllReduce + `AcceptMoEBudget`, 0 ms `SuffixTrie` + `SpecFitPruner`, Two-Stage Coarse-to-Fine 1M Quest sparse indexer + `StrideKV (s=2)`, and the unified `EngineRegistry`.
+- **Layer 2 — Shared `gfx906` Primitives (`ops/kernels/spine/`):** Added `coarse_fine_indexer.hip` (compiled via `./vegajet-run build spine`, 14/11 VGPR, 0 spills, 0 LDS).
+- **Layer 3 — Synced All 4 Production Tuned Engine Packs:**
+  - **Qwen4-35B-A3B (`tools/q4`, `ops/kernels/q4`):** Updated to 30×118K swarm build (`--ctx 122880`, `--chats 30`, `--park-gb <= 12`, 293–419 tok/s single, 492 tok/s 4-at-once).
+  - **Hy4.1 Flash (`tools/hy41`, `core/hy41_*.hpp`, `ops/kernels/hy41`):** Added 1M-context DFly2.1 engine (152–205 tok/s, `--stock` toggle, [docs/models/HY41.md](docs/models/HY41.md)).
+  - **Mistral 5 Nano (`tools/m5n`, `ops/kernels/m5n`):** Updated to 10×250K long-swarm release (89.05 Q8 / 93.30 Turbo INT8 BAR0 tok/s per chat × 10 sessions @ 250K, gated K2 MTP, 16K reply limit, `--turbo` & `--long-swarm`).
+  - **DeepSeek V4.1 Flash (`engines/deepseek`):** Preserved verified Recipe E / GIGA + IQ1_M packs behind the unified `vegajet-run` VrMem1 thermal guard.
+- **Unified CLI:** `vegajet-run` now builds `spine` and manages all 5 targets (`qwen4`, `hy41`, `mistral-nano`, `deepseek`, `deepseek-iq1m`).
+
 ## Unreleased (2026-12-23): engines per model
 
 - `vegajet-run` downloads, builds and serves the engines for Qwen4-35B-A3B, Mistral 5 Nano and DeepSeek V4.1 Flash 1214 on three MI50 cards.

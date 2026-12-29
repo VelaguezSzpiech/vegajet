@@ -20,7 +20,12 @@ jobs:
         with:
           fetch-depth: 0   # the privacy audit also reads the history
       - name: Toolchain
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake g++ python3 python3-numpy
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 python3-numpy
+      - name: Unified C++20 Spine build & unit tests
+        run: |
+          cmake -S . -B build-spine -G Ninja -DCMAKE_BUILD_TYPE=Release -DVEGAJET_CPU_ONLY=ON
+          cmake --build build-spine -j 4 --target vegajet_spine test_spine
+          ./build-spine/test_spine
       - name: CPU regression (-O3 -Werror + ASan/UBSan ctest, self-tests, privacy)
         run: python3 tools/ci_regression.py --cpu-only --jobs 4 --report ci-report.json
         env:

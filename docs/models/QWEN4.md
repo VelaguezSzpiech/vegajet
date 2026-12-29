@@ -1,18 +1,24 @@
 # Live Qwen4-35B-A3B on three MI50 cards
 
-Own VegaJet engine (`tools/q4`, kernels in `ops/kernels/q4`), no llama.cpp. Finished 2026-12-23; the owner closed the speed work here.
+Own VegaJet engine (`tools/q4`, kernels in `ops/kernels/q4`), no llama.cpp. Updated 2026-12-29 with 30×118K swarm support and unified VrMem1 thermal protection.
 
 ## Use
 
+    ./vegajet-run build spine        # shared C++20 spine + unit tests
     ./vegajet-run download qwen4     # 47 GB, checked
     ./vegajet-run build qwen4
     ./vegajet-run serve qwen4        # Ctrl-C stops it and frees the cards; --dry-run only checks the files
 
 - Chat page: http://127.0.0.1:8090 in a browser. Programs: `http://127.0.0.1:8090/v1` (OpenAI style, no key, this computer only; `/v1/messages` for Anthropic style).
 - It needs all three cards.
-- Options: `--chats` 1 to 8 at the same time (default 4, more wait in line), `--ctx` tokens per chat (default and most 32,768), `--effort high|xhigh|low|off` thinking (default high), `--port` (default 8090).
+- Options: `--chats` 1 to 30 at the same time (default 4, up to 30×118K swarm), `--ctx` tokens per chat (default and max 122,880), `--park-gb` parked KV cache cap in `(0, 12]` GiB, `--effort high|xhigh|low|off` thinking (default high), `--port` (default 8090).
 
-## Speed, measured 2026-12-23 on the real weights
+## Speed, measured 2026-12-29 on the real weights
+
+- Live server sanity check (2026-12-29): **293–419 tok/s** single chat, **492 tok/s** 4-at-once, **30,920-token cache hit in 0.37 s (312 tok/s)**, Anthropic + OpenAI + tool calling all verified.
+- Swarm profile: up to **30 concurrent chats × 122,880 context** with unified HBM/junction/VrMem1 thermal protection.
+
+### Earlier 2026-12-23 breakdown
 
 | Three cards | tokens/s |
 |---|---|
