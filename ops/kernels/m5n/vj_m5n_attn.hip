@@ -8,5 +8,17 @@ extern "C" __global__ __launch_bounds__(64) void vj_m5n_attn_q(const AttnQArgs a
 extern "C" __global__ __launch_bounds__(256) void vj_m5n_idx_prep(const IdxPrepArgs a) { idx_prep_wg(a, make_uint3(blockIdx.x, blockIdx.y, blockIdx.z)); }
 extern "C" __global__ __launch_bounds__(64) void vj_m5n_idx_score(const IdxScoreArgs a) { idx_score_wg(a, make_uint3(blockIdx.x, blockIdx.y, blockIdx.z)); }
 extern "C" __global__ __launch_bounds__(256) void vj_m5n_idx_select(const IdxSelectArgs a) { idx_select_wg(a, make_uint3(blockIdx.x, blockIdx.y, blockIdx.z)); }
-extern "C" __global__ __launch_bounds__(256) void vj_m5n_attn_chunk(const AttnChunkArgs a) { attn_chunk_wg(a, make_uint3(blockIdx.x, blockIdx.y, blockIdx.z)); }
+#ifdef M5N_PACKED
+extern "C" __global__ __launch_bounds__(256,6)
+#else
+extern "C" __global__ __launch_bounds__(256)
+#endif
+void vj_m5n_attn_chunk(const AttnChunkArgs a) {
+#ifdef M5N_PACKED
+    extern __shared__ __attribute__((aligned(16))) uint8_t scratch[];
+    attn_chunk_wg<false,1u>(a, make_uint3(blockIdx.x, blockIdx.y, blockIdx.z), reinterpret_cast<float*>(scratch));
+#else
+    attn_chunk_wg(a, make_uint3(blockIdx.x, blockIdx.y, blockIdx.z));
+#endif
+}
 extern "C" __global__ __launch_bounds__(256) void vj_m5n_attn_merge(const AttnMergeArgs a) { attn_merge_wg(a, make_uint3(blockIdx.x, blockIdx.y, blockIdx.z)); }

@@ -1127,10 +1127,19 @@ __device__ __forceinline__ void lm_head_q6k_impl(const LmHeadQ6KKA& a) {
             w0 = signed_q6(wp.x,wp.y,wh.x);
             w1 = signed_q6(wp.z,wp.w,wh.y);
         }
-#pragma unroll (TM <= 4u ? TM : 1)
+#pragma unroll (TM <= 4u || TM == 16u ? TM : 1)
         for (uint32_t t = 0u; t < TM; ++t) {
-            const uint32_t tc = t < m_cur ? t : 0u;
+            // Sixteen: fixed offsets instead of sixteen addresses. Tokens past the last one get any value; lane t alone sees the sum of token t.
+            const uint32_t tc = TM == 16u || t < m_cur ? t : 0u;
             const uint32_t base = tc * 128u + (TM > 1u ? lane : lane << 1);
+            if constexpr (Signed && TM == 16u) {  // one half of the activations at a time: 48 registers
+                const float d = s_xd[tc*64u+lane];
+                const float high = (hi_f16(dm)*d)*float(dot16_q8_i32(w1,s_xq[base+64u]));
+                Q4_SCHED_BARRIER();
+                acc[t] = fmaf(lo_f16(dm)*d, float(dot16_q8_i32(w0,s_xq[base])), high);
+                Q4_SCHED_BARRIER();
+                continue;
+            }
             const uint4 x0 = Retain ? ax : s_xq[base];
             const uint4 x1 = Retain ? bx : s_xq[base + (TM > 1u ? 64u : 1u)];
             if constexpr (Signed) {
@@ -1182,5 +1191,7 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_six(const LmHeadQ6
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_retain(const LmHeadQ6KKA a) { lm_head_q6k_impl<1u, true>(a); }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<1u>(a); }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_m4_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<4u>(a); }
+// Sixteen tokens per weight read: half the passes over the head for many chats.
+extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_sixteen(const LmHeadQ6KKA a) { lm_head_q6k_impl<16u,false,true>(a); }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_head_signed8(const LmHeadQ6KKA a) { lm_head_q6k_impl<8u,false,true>(a); }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_lm_head_m8_q6k(const LmHeadQ6KKA a) { lm_head_q6k_impl<8u>(a); }

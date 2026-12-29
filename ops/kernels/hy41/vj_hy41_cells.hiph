@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Cells of core/hy41_layout.hpp in kernels: three floats and a check word that says tag and content, 16 bytes in one store.
+#pragma once
+#include "core/hy41_layout.hpp"
+namespace vegajet::hy41 {
+template <class T> __device__ __forceinline__ __attribute__((address_space(1))) T* tp(uint64_t p) { return reinterpret_cast<__attribute__((address_space(1))) T*>(p); }
+#ifdef HY41_EMU
+typedef uint4 U4;
+#else
+typedef uint32_t U4 __attribute__((ext_vector_type(4)));
+#endif
+__device__ __forceinline__ float cell_float(uint32_t u) { return __builtin_bit_cast(float, u); }
+__device__ __forceinline__ U4 make_cell(float a, float b, float c, uint32_t tag) {
+    U4 u;
+    u.x = __builtin_bit_cast(uint32_t, a); u.y = __builtin_bit_cast(uint32_t, b); u.z = __builtin_bit_cast(uint32_t, c);
+    u.w = cell_check(u.x, u.y, u.z, tag);
+    return u;
+}
+__device__ __forceinline__ bool cell_valid(const U4& u, uint32_t tag) { return u.w == cell_check(u.x, u.y, u.z, tag); }
+__device__ __forceinline__ void put_cell(uint64_t at, const U4& c) {
+#ifdef HY41_EMU
+    *reinterpret_cast<U4*>(at) = c;
+#else
+    // s_nop: a store of more than 8 bytes still fetches its data while the next instruction runs. The compiler keeps that one step free behind its own stores, not behind
+    // assembler: in vj_hy41_rkt_close the next instruction wrote into c and the check word was wrong (krow1, tools/hy41_hazard_check.py).
+    asm volatile("global_store_dwordx4 %1, %0, off glc slc\n\ts_nop 0" : : "v"(c), "v"(at) : "memory");
+#endif
+}
+// Reads two cells until both are there. False after 0.2 s (5,000,000 ticks at 25 MHz) or, on the emulator, at once.
+__device__ __forceinline__ bool take_cells(uint64_t ra, uint64_t rb, uint32_t tag, U4& u, U4& v) {
+#ifdef HY41_EMU
+    u = *reinterpret_cast<const U4*>(ra); v = *reinterpret_cast<const U4*>(rb);
+    return cell_valid(u, tag) && cell_valid(v, tag);
+#else
+    const uint64_t start = __builtin_amdgcn_s_memrealtime();
+    for (;;) {
+        asm volatile("global_load_dwordx4 %0, %2, off glc slc\n\tglobal_load_dwordx4 %1, %3, off glc slc\n\ts_waitcnt vmcnt(0)"
+                     : "=&v"(u), "=&v"(v) : "v"(ra), "v"(rb) : "memory");
+        if (cell_valid(u, tag) && cell_valid(v, tag)) return true;
+        if (__builtin_amdgcn_s_memrealtime() - start > 5000000ull) return false;
+    }
+#endif
+}
+}  // namespace vegajet::hy41

@@ -80,7 +80,18 @@
             };
             for (Block& b : s.blocks)
                 if (b.mixer == 'G') go(b.gdp.s_ring, gdp_state(b.gdp.nh)), go(b.gdp.conv_ring + gdp_conv(b.gdp.nh), gdp_conv(b.gdp.nh));
+#ifdef M5N_PACKED
+            if (use_mtp) {
+                go(uint64_t(save ? s.prev : s.cache_prev), D * sizeof(float));
+                auto* stored = s.mtp_cache + size_t(slot) * live_bytes;
+                // Never persist stale draft rows from an unrelated shorter prompt.
+                const uint32_t n = save ? std::min(pos, ring) * mk::kKvRow : live_bytes;
+                draft_copy(s, save ? stored : s.mtp.kv, save ? s.mtp.kv : stored, n, false);
+                if (n < live_bytes) draft_copy(s, stored + n, s.zeros, live_bytes - n, false);
+            }
+#else
             if (use_mtp) go(uint64_t(save ? s.prev : s.cache_prev), D * sizeof(float));
+#endif
         }
     }
 
@@ -102,7 +113,11 @@
                 add(reinterpret_cast<const uint8_t*>(b.gdp.s_ring) + (n & 7u) * gdp_state(b.gdp.nh), gdp_state(b.gdp.nh));
                 for (uint32_t d = 1; d <= 3 && d <= n; ++d) add(reinterpret_cast<const uint8_t*>(b.gdp.conv_ring) + ((n - d) & 7u) * row, row);
             }
+#ifdef M5N_PACKED
+            if (use_mtp) add(s.mtp.kv, std::min(n, ring) * mk::kKvRow), add(s.prev, D * sizeof(float));
+#else
             if (use_mtp) add(s.mtp.kv, size_t(n) * mk::kKvRow), add(s.mtp.ikey, size_t(n) * mk::kIkeyRow), add(s.prev, D * sizeof(float));
+#endif
         }
         return out;
     }

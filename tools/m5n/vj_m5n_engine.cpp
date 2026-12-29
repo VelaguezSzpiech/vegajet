@@ -4,6 +4,12 @@
 //
 // Each token is written as one AQL stream per rank (one doorbell); the two partial-sum exchanges per block are
 // BAR0 all-reduce kernels, so the host only waits for the token and picks the argmax of the three ranks.
+#if defined(M5N_LOAD_SSE2) && defined(__SSE2__)
+#include <emmintrin.h>
+#if defined(M5N_PACKED) && defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -36,14 +42,19 @@
 #include "ops/kernels/m5n/vj_m5n_gemv_m_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_cache_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_lanes_abi.hpp"
+#include "tools/m5n/m5n_resident.hpp"
+#include "tools/m5n/m5n_pages.hpp"
+#include "tools/m5n/m5n_draft_map.hpp"
 #include "ops/kernels/m5n/vj_m5n_glue_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_moe_prefill_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_set_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_mtp_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_stage_abi.hpp"
 #include "ops/kernels/vj_m5n_gdp_abi.hpp"
+#include "ops/kernels/m5n/vj_m5n_gdp_replay_abi.hpp"
 #include "tools/m5n/m5n_heat.hpp"
 #include "tools/m5n/m5n_hsa.hpp"
+#include "tools/m5n/m5n_lane_tiles.hpp"
 #include "tools/m5n/m5n_prompt_cache.hpp"
 
 using namespace vegajet;
@@ -148,23 +159,62 @@ struct Loader {
             for (uint64_t b = 0; b < c.len / 32; ++b) {
                 const uint8_t* blk = base + ((e * R0 + r.begin + i) * (C0 / 32) + c.begin / 32 + b) * 17;
                 uint32_t* w = codes + (i * (c.len / 32) + b) * 4;
+#ifdef M5N_PACKED
+                // Recode both signs of zero and the 14 other E2M1 values for e2m1_twice().
+                alignas(16) static constexpr uint8_t map[]{5, 11, 6, 12, 13, 14, 7, 15, 5, 4, 9, 3, 2, 1, 8, 0};
+#endif
+#if defined(M5N_LOAD_SSE2) && defined(__SSE2__) && (!defined(M5N_PACKED) || defined(__SSSE3__))
+                // GGUF byte j holds codes j and j+16. Each little-endian
+                // 16-bit pair supplies one consecutive byte in each half.
+#ifdef M5N_PACKED
+                const auto raw = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blk + 1));
+                const auto lut = _mm_load_si128(reinterpret_cast<const __m128i*>(map));
+                const auto mask = _mm_set1_epi8(15);
+                const auto x = _mm_or_si128(_mm_shuffle_epi8(lut, _mm_and_si128(raw, mask)),
+                    _mm_slli_epi16(_mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(raw, 4), mask)), 4));
+#else
+                const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(blk + 1));
+#endif
+                const auto mid = _mm_srli_epi16(x, 4);
+                const auto lo = _mm_or_si128(_mm_and_si128(x, _mm_set1_epi16(15)),
+                                             _mm_and_si128(mid, _mm_set1_epi16(240)));
+                const auto hi = _mm_or_si128(_mm_and_si128(mid, _mm_set1_epi16(15)),
+                                             _mm_and_si128(_mm_srli_epi16(x, 8), _mm_set1_epi16(240)));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(w), _mm_packus_epi16(lo, hi));
+#else
                 w[0] = w[1] = w[2] = w[3] = 0;
                 for (uint32_t k = 0; k < 32; ++k) {
                     const uint32_t nib = k < 16 ? blk[1 + k] & 15u : blk[1 + k - 16] >> 4;
+#ifdef M5N_PACKED
+                    w[k / 8] |= uint32_t(map[nib]) << (4 * (k % 8));
+#else
                     w[k / 8] |= nib << (4 * (k % 8));
+#endif
                 }
+#endif
                 scale[i * (c.len / 32) + b] = blk[0];
             }
     }
 };
 
 // ---------------------------------------------------------------- device side
-struct Mat {  // planar Q8 matrix on a card
+struct Mat { // Q8 with separate code and scale planes
     int8_t* q = nullptr;
     uint16_t* d = nullptr;
     uint32_t rows = 0, cols = 0;
+    bool packed = false;
 };
 struct Kernels {
+#ifdef M5N_FULL_CHUNK
+    vjhsa::Kernel full_chunk;
+#endif
+#ifdef M5N_PACKED_SCORE
+    vjhsa::Kernel packed_score[2];
+#endif
+#ifdef M5N_STACKED_SELECT
+    vjhsa::Kernel stacked_select;
+#endif
+    vjhsa::Kernel gdp_replay, radix_slab, radix_merge, block_score, block_remap;
     // prefill path (kPrefillMinM rows and more)
     vjhsa::Kernel gemm32, gemm32_crelu2_q8, gemm32_splitq8;
     vjhsa::Kernel gemm32_l2, gemm32_crelu2_q8_l2, gemm32_splitq8_l2;
@@ -179,7 +229,7 @@ struct Kernels {
     // --fast-m: verify steps of 2..4 rows; gemv_fast by rows, up_lat_fast and stage2_fast for 2 and for up to 4 rows
     vjhsa::Kernel gemv_fast[vm::kLaneMaxRows + 1], stage1_fast, stage2_fast[2], down_mix_fast, up_lat_fast[2], ar_mix_fast, write_mix_fast, attn_merge_fast;
     // --lanes: steps over several chats; stage2_lanes for up to 4 and up to 8 rows
-    vjhsa::Kernel stage1_lanes, stage2_lanes[2], up_lat_lanes, idx_score_lanes, idx_select_lanes, attn_chunk_lanes, attn_merge_lanes;
+    vjhsa::Kernel stage1_lanes, recur_lanes, stage2_lanes[2], up_lat_lanes, idx_score_lanes, idx_select_lanes, attn_chunk_lanes, attn_merge_lanes;
     vjhsa::Kernel up_lat_wide, stage1_lanes_quick;  // --step-opts
     vjhsa::Kernel up_lat_wide8[2];  // --step-opts up-wide8 (6, 8 rows)
     vjhsa::Kernel gemv_split[4], stage1_split;  // --step-opts router-split (5..8 rows)
@@ -196,6 +246,11 @@ struct Write {
     float keep[3], write[3];
 };
 struct Block {
+#ifdef M5N_RADIX
+    bool reuse_previous=false;
+    uint32_t* prior_indices=nullptr;
+    mutable vm::LaneRows prior_rows{};
+#endif
     char mixer, ffn;
     float* attn_norm;
     Gates attn_read, ffn_read, moe_read;
@@ -206,6 +261,9 @@ struct Block {
     vm::GdpKA gdp{};
     Mat idx_k, idx_q;                        // sparse attention: indexer projections
     float *idx_proj = nullptr, *qn_w = nullptr, *qn_b = nullptr, *kn_w = nullptr, *kn_b = nullptr;
+#ifdef M5N_V4
+    uint8_t* v4=nullptr;
+#endif
     uint8_t *kv = nullptr, *ikey = nullptr;  // int8 KV and indexer-key caches
     Mat up, down, lat_down, lat_up;          // dense / shared / latent
     Mat down_lat;                            // down with this rank's 256 columns of lat_up appended
@@ -215,7 +273,59 @@ struct Block {
     uint32_t hs = 0;
 };
 
+#ifdef M5N_PACKED
+#if !defined(M5N_TEN) || !defined(M5N_WIDE30) || !defined(M5N_WAVE_SPLIT)
+#error Packed swarm requires the 30-row ten-lane kernels
+#endif
+static constexpr bool kCompact = true;
+#else
+static constexpr bool kCompact = false;
+#endif
+#ifdef M5N_PACKED
+// Only the draft block uses a sliding window. Target attention keeps all positions.
+static constexpr unsigned dwindow = 128;
+struct MultiIn {
+    const int8_t* q;
+    const uint16_t* d;
+    const float* enorm;
+    const float* hnorm;
+    float* x;
+    const float* hist[20];
+    uint32_t tok[20];
+};
+struct MultiPick {
+    const float* logits;
+    uint32_t* ids;
+    float* values;
+    uint32_t rows;
+};
+static_assert(sizeof(MultiIn) == 280 && sizeof(MultiPick) == 32);
+struct DraftRows {
+    vm::LaneRows loc;
+    unsigned window;
+    unsigned* selected;
+};
+static_assert(sizeof(DraftRows) == 184 && mk::kAttnTopk == 2048);
+static constexpr unsigned ring = 2048, pitch = 2 * ring, live_bytes = ring * mk::kKvRow;
+#endif
 struct Rank {
+    vjhsa::Kernel row_mix, recent, row_down[2];
+#ifdef M5N_INT8_ROWS
+    vjhsa::Kernel latent_i8;
+#endif
+    uint8_t *mtp_cache = nullptr, *zeros = nullptr;
+    vjhsa::Kernel front, pair;
+    vjhsa::Kernel norm3072;
+    vjhsa::Kernel sp[80], red[80], packed32[4], packedwide[2], short_set;
+    float* tmp;
+#ifdef M5N_PACKED
+    vjhsa::Kernel group[2], xup[2], fuse8[2], pick, grid[4];
+#endif
+#ifdef M5N_WAVE_SPLIT
+    vjhsa::Kernel split[4][3], pure5, direct[vm::kLaneMaxRows + 1], ep;
+    int8_t* norm_q;
+    float *norm_d, *partial;
+#endif
     vjhsa::Queue q;
     Kernels k;
     std::vector<Block> blocks;
@@ -242,7 +352,7 @@ struct Rank {
     uint8_t *cache_page = nullptr, *cache_slot = nullptr;  // prompt cache: pages of attention rows, checkpoints
     uint32_t* cache_table = nullptr;                       // host memory: (chunk, page) pairs of a copy
     float* cache_prev = nullptr;                           // the hidden row a checkpoint brought back
-    float *enorm = nullptr, *hnorm = nullptr, *hb[2] = {}, *hzero = nullptr, *lane_h = nullptr;  // hb: final hidden rows of the last two forwards
+    float *enorm = nullptr, *hnorm = nullptr, *hb[3] = {}, *hzero = nullptr, *lane_h = nullptr;  // hb: final hidden rows of the last three forwards including one deferred step
     const float* prev = nullptr;  // hidden state before the next token
     float *shared_norm = nullptr, *mtp_in = nullptr, *mtp_x = nullptr, *rec = nullptr;
     float* head_norm = nullptr;
@@ -278,10 +388,17 @@ constexpr uint32_t kGemmMinM = 12;  // outside the prefill path: from here the t
 constexpr uint32_t kPrefillMinM = 5;  // from here a trunk forward takes the prefill path; up to 4 rows use the merged launches
 constexpr uint32_t kMaxChunk = 32;  // hard limit: a 64-row test preceded memory errors on a card (owner has not cleared more)
 static_assert(kPrefillMinM > ops::kGemvQ8FusedMaxM);
-constexpr uint32_t kCtxCap = 32768, kAttnMaxChunk = 16, kMaxAttnHeads = 6;  // cache rows allocated per sparse layer
+#ifdef M5N_LONG_SWARM
+constexpr uint32_t kCtxCap = 250880u * vm::kLaneMaxLanes;
+constexpr bool kResident = true;
+#else
+constexpr uint32_t kCtxCap = 65536;
+constexpr bool kResident = false;
+#endif
+constexpr uint32_t kAttnMaxChunk = 16, kMaxAttnHeads = 6;  // cache rows allocated per sparse layer
 constexpr uint32_t kLaneCellClasses = vm::kCellClasses + 2 * (vm::kLaneMaxRows - vm::kFastMaxM);  // two more per row count above 4
-static_assert(vm::kLaneMaxRows <= vm::kCellTiles);
-constexpr uint32_t kDraftLanes = 4;  // chats in one draft launch; the host's result page holds as many
+constexpr uint32_t kExchangeTiles = std::max(vm::kLaneMaxRows, vm::kCellTiles);
+constexpr uint32_t kDraftLanes = vm::kDraftBatch;
 
 volatile std::sig_atomic_t stop_signal = 0;
 int stdout_pipe = -1;  // the flags of stdout if it is a pipe
@@ -298,6 +415,31 @@ void stop_if_asked() {
 }
 
 struct Engine {
+#ifdef M5N_PACKED
+    bool full_fixture = false;
+    static void draft_copy(Rank& s, void* out, const void* from, uint32_t bytes, bool barrier = true) {
+        if (bytes)
+            s.q.dispatch(s.k.state_copy, vm::StateCopyKA{(uint64_t)out, (uint64_t)from, bytes, 0}, barrier,
+                         (bytes + 4095) / 4096);
+    }
+    void import_plane(void* dst, void* src, size_t len) {
+        for (auto& s : r) {
+            if (dst == s.mtp.ikey) return;
+            if (dst != s.mtp.kv) continue;
+            const size_t n = len / mk::kKvRow;
+            uint8_t* first = static_cast<uint8_t*>(src);
+            auto* slot = s.mtp_cache + size_t(lane) * live_bytes;
+            if (n < ring) vjhsa::check(hsa_amd_memory_fill(slot, 0, live_bytes / 4), "draft import padding");
+            for (size_t t = n > ring ? n - ring : 0; t < n;) {
+                size_t off = t % ring, count = std::min(n - t, ring - off);
+                sys.to_device(slot + off * mk::kKvRow, first + t * mk::kKvRow, count * mk::kKvRow);
+                t += count;
+            }
+            return;
+        }
+        sys.to_device(dst, src, len);
+    }
+#endif
     vjhsa::System sys;
     Loader L;
     Rank r[R];
@@ -307,20 +449,46 @@ struct Engine {
     std::map<std::string, std::pair<size_t, std::vector<float>>> taps;  // name -> (width, rows)
     uint32_t M = 1;                                  // rows of the forward being recorded
     uint32_t cap = vm::kMtpDepth + 1, shortlist = 32768;
+#ifdef M5N_ONCE
+    bool once=false;
+#endif
+    bool fast_read=false;
+    unsigned abl=0; uint64_t dense_bytes=0;
     bool use_mtp = false, vram_kernarg = true, ahead = true, merge = true, overlap = true, prequant = false, half = true, attn_down = true, burst4 = false, merge_m = true, cells = true, probe = false, fast_prefill = true;
     bool legacy = false;  // --legacy-kernels
     bool fast_opt = false, trunk = false, all_bf16 = true;  // --fast-m; recording forward(); every router is stored as bf16
+    std::vector<uint32_t> draft_map;
+    const Mat& screen_head(const Rank& s) const { return draft_map.empty() ? s.out : s.out_short; }
     bool screen = false, has_screen = false;                // --draft-screen: in use now, by any request
     // Peers read our payload and flags while the kernel still runs, so packet fences cannot order them: the kernel
     // does. System scope here only flushed the local L2 around every exchange (--ar-system restores it).
     bool ar_system = false, fence_all = false;
     bool recorded = false;                           // the next raw step is recorded, its token is not
-    std::array<uint32_t, kLaneCellClasses> used{}, used_done{};  // launches per exchange layout
+    // Row flags need independent banks. A tagged activation word could otherwise look like a ready flag.
+#ifdef M5N_INT8_ROWS
+#if !defined(M5N_FUSED_ROWS) || !defined(M5N_PACKED)
+#error INT8 row transport requires the packed and fused row kernels
+#endif
+    static constexpr bool int8_rows = true;
+#else
+    static constexpr bool int8_rows = false;
+#endif
+    // Keep latent row epochs disjoint from both the ordinary row exchange
+    // and the 16-bit cells still used for smaller batches.
+    static constexpr uint32_t row_layouts = kCompact ? vm::kLaneMaxRows - 8 : 0;
+    static constexpr uint32_t cell_layouts = kLaneCellClasses + (int8_rows ? 2 : 1) * row_layouts;
+    std::array<uint32_t, cell_layouts> used{}, used_done{};  // launches per exchange layout
     // --lanes N: the caches of a sparse layer hold N chats of ctx_rows rows each, the GDP rings exist once per chat. The
     // block's cache and ring pointers are those of `lane`; everything that serves one chat works on them unchanged.
     uint32_t lanes = 1, lane = 0, ctx_rows = kCtxCap;
+#ifdef M5N_RADIX
+    enum { exact, stride2, cross, coarse, stacked, original } index_mode=exact;
+#endif
     bool lane_step = false;  // recording a step over several chats, rows as in lane_rows
     vm::LaneRows lane_rows{};
+    bool replay = [] { const char* p = std::getenv("M5N_REPLAY"); return p && !std::strcmp(p,"1"); }();
+    std::array<bool, vm::kLaneMaxLanes> replay_live{};
+    std::array<uint32_t, vm::kLaneMaxLanes> replay_origin{};
     std::vector<vm::LaneRow> rec_rows;               // what the recorded step serves
     std::array<std::array<uint32_t*, vm::kLaneMaxRows>, R> lane_token{};
     std::array<uint64_t, vm::kLaneMaxRows + 1> lane_steps{};  // submitted steps by rows
@@ -360,8 +528,71 @@ struct Engine {
 
     void load_kernels(Rank& s, const std::string& dir) {
         std::map<std::string, hsa_executable_t> cache;
-        auto K = [&](const char* mod, const char* name) { return s.q.load(dir + "/" + mod + ".co", name, cache); };
+        auto K = [&](const char* mod, const char* name) { return s.q.load(dir + (kResident ? "/long20_" : "/") + mod + ".co", name, cache); };
         Kernels& k = s.k;
+#ifdef M5N_WAVE_SPLIT
+        constexpr const char* names[] = {"vj_m5n_wave_up10", "vj_m5n_wave_up_wide", "vj_m5n_wave_out20", "vj_m5n_wave_out30"};
+        for (unsigned j = 0; j < 4; ++j) {
+            s.split[j][0] = K(names[j], "wave64");
+            s.split[j][1] = K(names[j], "merge64");
+            if (j >= 2) s.split[j][2] = K(names[j], "norm64");
+        }
+        for (unsigned m = 8; m <= vm::kLaneMaxRows; ++m)
+            s.direct[m] = K(("vj_m5n_reg" + std::to_string(m)).c_str(), "direct");
+        s.ep = K("vj_m5n_reg8", "ep");
+#ifdef M5N_PACKED
+#ifdef M5N_INT8_ROWS
+        s.row_mix = K("vj_m5n_row_mix_i8", "vj_m5n_row_mix_i8");
+        s.latent_i8 = K("vj_m5n_latent_i8", "vj_m5n_latent_i8");
+#else
+        s.row_mix = K("vj_m5n_row_mix", "vj_m5n_row_mix");
+#endif
+        s.pick = K("rf8", "vj_m5n_pick");
+        for (int v : {2, 3, 6, 7, 9, 10, 11, 30, 34, 38, 42}) {
+            std::string mod = "b" + std::to_string(v);
+            s.sp[v] = K(mod.c_str(), "tile2d");
+            s.red[v] = K(mod.c_str(), "collapse");
+        }
+        for (int v : {5, 11, 17, 21, 23, 29, 34}) {
+            std::string mod = "a" + std::to_string(v);
+            s.sp[44 + v] = K(mod.c_str(), "tile2d");
+            s.red[44 + v] = K(mod.c_str(), "collapse");
+        }
+        s.norm3072 = K("inln", "norm3072");
+        s.recent = K("ring", "recent_ids");
+        s.front = K("head8", "batch_front");
+        s.pair = K("head8", "batch_pick");
+        s.short_set = K("short", "short_set");
+        s.packed32[0] = K("pr32", "vj_m5n_gemm_q8_32x32");
+        s.packed32[1] = K("pr32", "vj_m5n_gemm_q8_32x32_crelu2_q8");
+        s.packed32[2] = K("pr32", "vj_m5n_gemm_q8_32x32_splitq8");
+        s.packed32[3] = K("pr32", "vj_m5n_gemm_q8_32x32_sk");
+        s.packedwide[0] = K("prwide", "vj_m5n_gemm_q8_wide");
+        s.packedwide[1] = K("prwide", "vj_m5n_gemm_q8_wide_sk");
+        for (int i = 0; i < 2; ++i) {
+            s.group[i] = K(i ? "rf8" : "rf4", "vj_m5n_group");
+            s.xup[i] = K(i ? "vj_m5n_up8" : "vj_m5n_up4", "vj_m5n_compact_up");
+            s.fuse8[i] = K(i ? "vj_m5n_down8" : "vj_m5n_down4", "vj_m5n_compact_down");
+#ifdef M5N_INT8_ROWS
+            s.row_down[i] = K(i ? "vj_m5n_i8down8" : "vj_m5n_i8down4", "vj_m5n_compact_down");
+#elif defined(M5N_FUSED_ROWS)
+            s.row_down[i] = K(i ? "vj_m5n_rowdown8" : "vj_m5n_rowdown4", "vj_m5n_compact_down");
+#endif
+        }
+        s.grid[0] = K("vj_m5n_gridf8", "vj_m5n_grid");
+        s.grid[1] = K("vj_m5n_gridf6", "vj_m5n_grid");
+        s.grid[2] = K("vj_m5n_grid8", "vj_m5n_grid");
+        s.grid[3] = K("vj_m5n_grid6", "vj_m5n_grid");
+#endif
+        s.pure5 = K("vj_m5n_wave_five", "pure5");
+        s.norm_q = static_cast<int8_t*>(s.q.alloc(30 * 512));
+        s.norm_d = f(s, 30 * 16);
+        s.partial = f(s, 3072 * 30 * 2);
+#endif
+#ifdef M5N_TAGS
+        s.q.stamp=K("vj_m5n_stamp","vj_kfd_stamp_realtime");
+        s.q.ticks=(uint64_t*)s.q.alloc(16384);
+#endif
         k.gemv = K("vj_gemv_q8_fused", "vj_gemv_q8_fused");
         k.gemm32 = K("vj_m5n_gemm_q8", "vj_m5n_gemm_q8_32x32");
         k.gemm32_crelu2_q8 = K("vj_m5n_gemm_q8", "vj_m5n_gemm_q8_32x32_crelu2_q8");
@@ -376,6 +607,7 @@ struct Engine {
         k.sk_reduce_splitq8 = K("vj_m5n_gemm_q8", "vj_m5n_sk_reduce_splitq8");
         k.router_gemm_bf16 = K("vj_m5n_gemm_q8", "vj_m5n_router_gemm_bf16_sk4");
         k.router_gemm_f32 = K("vj_m5n_gemm_q8", "vj_m5n_router_gemm_f32_sk4");
+        if (replay && lanes > 1) k.gdp_replay = K("vj_m5n_gdp_replay","vj_m5n_gdp_replay");
         k.gdp_gates_v2 = K("vj_m5n_gdp_prefill", "vj_m5n_gdp_gates_v2");
         k.gdp_prep_fast = K("vj_m5n_gdp_prefill", "vj_m5n_gdp_prep_fast");
         k.gdp_recur16 = K("vj_m5n_gdp_prefill", "vj_m5n_gdp_recur16");
@@ -384,10 +616,10 @@ struct Engine {
         k.ar_recv_latnorm_q8 = K("vj_m5n_ar_prefill", "vj_m5n_ar_recv_latnorm_q8");
         k.ar_rsag_writemix_q8 = K("vj_m5n_ar_prefill", "vj_m5n_ar_rsag_writemix_q8");
         k.router_plan_fast = K("vj_m5n_moe_prefill", "vj_m5n_router_plan_fast");
-        k.moe_up_p01_push = K("vj_m5n_moe_prefill", "vj_m5n_moe_up_p01_push");
-        k.moe_up_b2 = K("vj_m5n_moe_prefill", "vj_m5n_moe_up_b2");
-        k.moe_down_p01 = K("vj_m5n_moe_prefill", "vj_m5n_moe_down_p01");
-        k.moe_down_b2 = K("vj_m5n_moe_prefill", "vj_m5n_moe_down_b2");
+        k.moe_up_p01_push = K(kCompact ? "vj_m5n_xpup" : "vj_m5n_moe_prefill", "vj_m5n_moe_up_p01_push");
+        k.moe_up_b2 = K(kCompact ? "vj_m5n_xpup" : "vj_m5n_moe_prefill", "vj_m5n_moe_up_b2");
+        k.moe_down_p01 = K(kCompact ? "vj_m5n_xpdn" : "vj_m5n_moe_prefill", "vj_m5n_moe_down_p01");
+        k.moe_down_b2 = K(kCompact ? "vj_m5n_xpdn" : "vj_m5n_moe_prefill", "vj_m5n_moe_down_b2");
         k.moe_reduce_push_f16 = K("vj_m5n_moe_prefill", "vj_m5n_moe_reduce_push_f16");
         k.idx_score_batch = K("vj_m5n_attn_prefill", "vj_m5n_idx_score_batch");
         k.attn_chunk_fast = K("vj_m5n_attn_prefill", "vj_m5n_attn_chunk_fast");
@@ -439,15 +671,21 @@ struct Engine {
         k.idx_score = K("vj_m5n_attn", "vj_m5n_idx_score");
         k.idx_select = K("vj_m5n_attn", "vj_m5n_idx_select");
         k.attn_chunk = K("vj_m5n_attn", "vj_m5n_attn_chunk");
+#ifdef M5N_PACKED
+        k.attn_chunk.group += vm::kLaneChunkLds;
+#endif
         k.attn_merge = K("vj_m5n_attn", "vj_m5n_attn_merge");
         k.quant = K("vj_m5n_moe", "vj_m5n_quant");
         k.router = K("vj_m5n_moe", "vj_m5n_router_topk");
         k.plan = K("vj_m5n_moe", "vj_m5n_router_plan");
-        k.up = K("vj_m5n_moe", "vj_m5n_moe_up");
-        k.down = K("vj_m5n_moe", "vj_m5n_moe_down");
+        k.up = K(kCompact ? "vj_m5n_xone" : "vj_m5n_moe", "vj_m5n_moe_up");
+        k.down = K(kCompact ? "vj_m5n_xone" : "vj_m5n_moe", "vj_m5n_moe_down");
         k.reduce_allreduce = K("vj_m5n_moe", "vj_m5n_reduce_allreduce");
         k.reduce = K("vj_m5n_moe", "vj_m5n_moe_reduce");
         k.norm = K("vj_m5n_moe", "vj_m5n_moe_norm");
+#ifdef M5N_ONCE
+        k.gemv_fast[10]=K("vj_m5n_once10","vj_m5n_once10");
+#endif
         k.gemv_fast[2] = K("vj_m5n_gemv_m", "vj_m5n_gemv_set_fast_m2");
         k.gemv_fast[3] = K("vj_m5n_gemv_m", "vj_m5n_gemv_set_fast_m3");
         k.gemv_fast[4] = K("vj_m5n_gemv_m", "vj_m5n_gemv_set_fast_m4");
@@ -469,6 +707,35 @@ struct Engine {
         if (lanes > 1) {
             k.gemv_fast[5] = k.gemv_fast[6] = K("vj_m5n_gemv_m8", "vj_m5n_gemv_set_fast_m6");
             k.gemv_fast[7] = k.gemv_fast[8] = K("vj_m5n_gemv_m8", "vj_m5n_gemv_set_fast_m8");
+#ifdef M5N_TEN
+            const auto large = [&](int part, const char* name) {
+                const auto mod = "vj_m5n_r" + std::to_string(vm::kLaneMaxRows) + "_" + std::to_string(part);
+                return K(mod.c_str(), name);
+            };
+            k.stage1_lanes = large(1, "vj_m5n_stage1_lanes_large");
+            k.recur_lanes = large(1, "vj_m5n_recur_lanes_large");
+            k.stage2_lanes[0] = large(2, "vj_m5n_stage2_lanes_large");
+            k.idx_score_lanes = large(3, "vj_m5n_idx_score_lanes");
+            k.idx_select_lanes = large(3, "vj_m5n_idx_select_lanes");
+#ifdef M5N_RADIX
+            k.block_score=large(7,"vj_m5n_block_score");
+#ifdef M5N_PACKED_SCORE
+            k.packed_score[0]=K("vj_m5n_packed_score_coarse","vj_m5n_packed_score");
+            k.packed_score[1]=K("vj_m5n_packed_score_fine","vj_m5n_packed_score");
+#endif
+#ifdef M5N_STACKED_SELECT
+            k.stacked_select=K("vj_m5n_stacked_select","vj_m5n_stacked_select");
+#endif
+            k.block_remap=large(7,"vj_m5n_block_remap");
+            k.radix_slab=large(6,"vj_m5n_radix_slab");
+            k.radix_merge=large(6,"vj_m5n_radix_merge");
+#endif
+            k.attn_chunk_lanes = large(4, "vj_m5n_attn_chunk_lanes");
+#ifdef M5N_FULL_CHUNK
+            k.full_chunk = K("vj_m5n_full_chunk", "vj_m5n_full_chunk");
+#endif
+            k.attn_merge_lanes = large(5, "vj_m5n_attn_merge_lanes");
+#else
             k.stage1_lanes = K("vj_m5n_lanes", "vj_m5n_stage1_lanes");
             if (opt.up_wide8) k.up_lat_wide8[0] = K("vj_m5n_rows8", "vj_m5n_up_lat_wide_m6"), k.up_lat_wide8[1] = K("vj_m5n_rows8", "vj_m5n_up_lat_wide_m8");
             if (opt.router_split) {
@@ -483,6 +750,7 @@ struct Engine {
             k.idx_select_lanes = K("vj_m5n_lanes", "vj_m5n_idx_select_lanes");
             k.attn_chunk_lanes = K("vj_m5n_lanes", "vj_m5n_attn_chunk_lanes");
             k.attn_merge_lanes = K("vj_m5n_lanes", "vj_m5n_attn_merge_lanes");
+#endif
         }
         k.state_copy = K("vj_m5n_cache", "vj_m5n_state_copy");
         k.page_copy = K("vj_m5n_cache", "vj_m5n_page_copy");
@@ -500,12 +768,32 @@ struct Engine {
             s.q.vram_kernarg = vram_kernarg;
             s.q.fence_all = fence_all;
             s.q.create(sys, uint32_t(devs[k]));
+#ifdef M5N_PACKED
+            s.tmp = f(s, 30u * 4 * 87392);
+
+#endif
             s.q.profile = profile;
             load_kernels(s, kdir);
-            L.rank = k;
             s.blocks.resize(nblocks);
-            for (uint32_t i = 0; i < nblocks; ++i) load_block(s, s.blocks[i], i);
-            s.out = mat(s, L.q8("output.weight"));
+        }
+        // Consume each block on every rank before the file cache evicts it.
+        for (uint32_t i=0;i<nblocks;++i) for(uint32_t k=0;k<R;++k) {
+            L.rank=k;
+            load_block(r[k],r[k].blocks[i],i);
+        }
+        for (uint32_t k=0;k<R;++k) {
+            Rank& s=r[k];
+            L.rank=k;
+#ifdef M5N_RADIX
+            unsigned ordinal=0;
+            for(auto& block:s.blocks) if(block.mixer!='G'){
+                block.reuse_previous=ordinal++%2;
+                block.prior_indices=static_cast<uint32_t*>(s.q.alloc(vm::kLaneMaxRows*mk::kAttnTopk*4));
+            }
+#endif
+            auto vocab = L.q8("output.weight");
+            if (vocab.rows > 87392 || vocab.cols != D) die("head shards");
+            s.out = upload_q8(s, vocab, kCompact && !draft_map.empty());
             s.embd = mat(s, L.q8("token_embd.weight"));
             s.head_norm = up(s, L.f32("output_norm.weight"));
             const size_t C = cap, items = mk::item_capacity(cap);
@@ -564,12 +852,16 @@ struct Engine {
             s.iqf = f(s, C * mk::kIdxHeads * mk::kIdxDim);
             s.wp = f(s, C * mk::kIdxHeads);
             s.iw = f(s, C * mk::kIdxHeads);
-            s.score = f(s, C * kCtxCap);
+#ifdef M5N_RADIX
+            s.score = f(s, C * (ctx_rows + 16896));
+#else
+            s.score = f(s, C * ctx_rows);
+#endif
             s.sel = static_cast<uint32_t*>(s.q.alloc(C * mk::kAttnTopk * 4));
             s.apart = f(s, C * kAttnMaxChunk * kMaxAttnHeads * mk::kHeadDim);
             s.astat = f(s, C * kAttnMaxChunk * kMaxAttnHeads * 2);
             s.qrow = static_cast<uint8_t*>(s.q.alloc(C * kMaxAttnHeads * mk::kQRow));
-            s.iqrow = static_cast<uint8_t*>(s.q.alloc(C * mk::kIdxHeads * mk::kIkeyRow));
+            s.iqrow = static_cast<uint8_t*>(s.q.alloc(C * mk::kIdxHeads * mk::kIqueryRow));
             s.o_att = f(s, C * 16 * 256);
             s.lg = f(s, C * vm::kExpertCount);
             s.z = f(s, C * vm::kLatentDim);
@@ -583,13 +875,13 @@ struct Engine {
             s.mh = static_cast<int8_t*>(s.q.alloc(items * 4 * kMaxHs));
             s.hsc = f(s, items * 4 * kMaxHs / 32);
             s.mpart = f(s, items * 4 * kChunk * vm::kLatentDim);
-            s.top = static_cast<uint32_t*>(s.q.alloc(size_t(8) * vm::kArgmaxParts * 8));
+            s.top = static_cast<uint32_t*>(s.q.alloc(size_t(vm::kLaneMaxRows) * vm::kArgmaxParts * 8));
             // written by the other cards: uncached, or polls and reads hit stale lines in the local L2
-            cell_bytes = size_t(lanes > 1 ? kLaneCellClasses : vm::kCellClasses) * 2 * R * vm::kCellTiles * 1024 * 8;
+            cell_bytes = size_t(lanes > 1 ? cell_layouts : vm::kCellClasses) * 2 * R * kExchangeTiles * 1024 * 8;
             s.cells = static_cast<uint64_t*>(s.q.alloc_uncached(cell_bytes));
             s.inbox = static_cast<float*>(s.q.alloc_uncached(size_t(2) * vm::kArRanks * vm::kArCap * 4));
             s.flags = static_cast<uint32_t*>(s.q.alloc_uncached(size_t(vm::kArRanks) * vm::kArChunks * 64));
-            s.result = static_cast<uint32_t*>(sys.host_alloc(64));
+            s.result = static_cast<uint32_t*>(sys.host_alloc(8 * vm::kLaneMaxRows));
             s.status = static_cast<uint32_t*>(sys.host_alloc(64));
             s.routed = static_cast<uint32_t*>(s.q.alloc(64));
             if (use_mtp) {
@@ -600,8 +892,8 @@ struct Engine {
                 if (lanes > 1) s.lane_h = f(s, size_t(lanes) * D);
             }
             if (has_screen) {
-                s.wbits = static_cast<uint32_t*>(s.q.alloc(size_t(s.out.rows) * (D / 8)));
-                s.wscale = static_cast<uint16_t*>(s.q.alloc(size_t(s.out.rows) * (D / 128) * 2));
+                s.wbits = static_cast<uint32_t*>(s.q.alloc(size_t(screen_head(s).rows) * (D / 8)));
+                s.wscale = static_cast<uint16_t*>(s.q.alloc(size_t(screen_head(s).rows) * (D / 128) * 2));
                 const size_t n = lanes > 1 ? kDraftLanes : 1;
                 s.cand = static_cast<uint32_t*>(s.q.alloc(n * vm::kDraftCands * 4));
                 s.cand_lg = f(s, n * vm::kDraftCands);
@@ -623,15 +915,42 @@ struct Engine {
         }
         if (has_screen) {
             stay_cool();
-            for (auto& s : r) s.q.dispatch(s.k.draft_pack, vm::DraftPackKA{s.out.q, s.out.d, s.wbits, s.wscale, s.out.rows}, true, s.out.rows);
+            for (auto& s : r) s.q.dispatch(s.k.draft_pack, vm::DraftPackKA{screen_head(s).q, screen_head(s).d, s.wbits, s.wscale, screen_head(s).rows}, true, screen_head(s).rows);
             flush();
         }
     }
 
-    static Mat row_slice(const Mat& m, uint32_t r0, uint32_t rows) {
-        return {m.q + size_t(r0) * m.cols, m.d + size_t(r0) * (m.cols / 32u), rows, m.cols};
+    // Transpose one 32-output strip at a time in the loader's staging buffer.
+    // Output slices keep their usual byte offset. There is only one device copy.
+    Mat upload_q8(Rank& s, Loader::Q8& w, bool packed) {
+        if (!packed) return mat(s, w);
+        const unsigned K = w.cols;
+        if (!K || K > 4096 || K % 32 || w.rows % 32 || w.q.size() != size_t(w.rows) * K ||
+            w.d.size() != w.q.size() / 32)
+            die("unpackable Q8 matrix");
+        std::vector<int8_t> codes(32 * K);
+        std::vector<uint16_t> scales(K);
+        for (unsigned base = 0; base < w.rows; base += 32) {
+            auto* q = w.q.data() + size_t(base) * K;
+            auto* d = w.d.data() + size_t(base) * (K / 32);
+            for (unsigned n = 0; n < 32; n++) {
+                for (unsigned j = 0; j < K / 16; j++)
+                    memcpy(&codes[16 * (j * 32 + n)], q + n * K + 16 * j, 16);
+                for (unsigned j = 0; j < K / 32; j++)
+                    scales[j * 32 + n] = d[n * (K / 32) + j];
+            }
+            memcpy(q, codes.data(), 32 * K);
+            memcpy(d, scales.data(), 2 * K);
+        }
+        auto a = mat(s, w);
+        a.packed = true;
+        return a;
     }
-    Mat concat_rows(Rank& s, const std::vector<Loader::Q8>& parts) {
+    static Mat row_slice(const Mat& m, uint32_t r0, uint32_t rows) {
+        if (m.packed && (r0 % 32 || rows % 32)) die("misaligned Q8 slice");
+        return {m.q + size_t(r0) * m.cols, m.d + size_t(r0) * (m.cols / 32u), rows, m.cols, m.packed};
+    }
+    Mat concat_rows(Rank& s, const std::vector<Loader::Q8>& parts, bool packed) {
         uint32_t rows = 0, cols = parts[0].cols;
         for (const auto& p : parts) rows += p.rows;
         Loader::Q8 out;
@@ -642,12 +961,19 @@ struct Engine {
             out.q.insert(out.q.end(), p.q.begin(), p.q.end());
             out.d.insert(out.d.end(), p.d.begin(), p.d.end());
         }
-        return mat(s, out);
+        return upload_q8(s, out, packed);
     }
 
     void load_block(Rank& s, Block& b, uint32_t i) {
         const std::string p = "blk." + std::to_string(i) + ".";
-        auto Q = [&](const std::string& n) { return mat(s, L.q8(p + n)); };
+        const bool proj = kCompact && i != vm::kMtpBlock;
+        auto Q = [&](const std::string& n) {
+            auto weights = L.q8(p + n);
+            const bool packed =
+                proj && (n == "ffn_up.weight" || n == "ffn_up_shexp.weight" || n == "ffn_down.weight" ||
+                         n == "ffn_latent_down.weight" || n == "attn_output.weight" || n == "indexer.attn_q_b.weight");
+            return upload_q8(s, weights, packed);
+        };
         auto F = [&](const std::string& n) { return up(s, L.f32(p + n)); };
         const bool mtp = i == vm::kMtpBlock;
         const Gates first{{1.0f, 0.0f, 0.0f}};
@@ -661,7 +987,7 @@ struct Engine {
             const uint32_t nh = gdp_heads[L.rank];
             const auto mq = L.q8(p + "attn_q.weight"), mk_ = L.q8(p + "attn_k.weight"),
                        mv_ = L.q8(p + "attn_v.weight"), mog = L.q8(p + "attn_gate.weight");
-            b.qkvo = concat_rows(s, {mq, mk_, mv_, mog});
+            b.qkvo = concat_rows(s, {mq, mk_, mv_, mog}, proj);
             b.q = row_slice(b.qkvo, 0, mq.rows);
             b.k = row_slice(b.qkvo, mq.rows, mk_.rows);
             b.v = row_slice(b.qkvo, mq.rows + mk_.rows, mv_.rows);
@@ -688,7 +1014,7 @@ struct Engine {
         } else {
             const auto mq = L.q8(p + "attn_q.weight"), mk_ = L.q8(p + "attn_k.weight"),
                        mv_ = L.q8(p + "attn_v.weight"), mik = L.q8(p + "indexer.attn_k.weight");
-            b.qkvik = concat_rows(s, {mq, mk_, mv_, mik});
+            b.qkvik = concat_rows(s, {mq, mk_, mv_, mik}, proj);
             b.q = row_slice(b.qkvik, 0, mq.rows);
             b.k = row_slice(b.qkvik, mq.rows, mk_.rows);
             b.v = row_slice(b.qkvik, mq.rows + mk_.rows, mv_.rows);
@@ -701,8 +1027,24 @@ struct Engine {
             b.qn_b = F("indexer.q_norm.bias");
             b.kn_w = F("indexer.k_norm.weight");
             b.kn_b = F("indexer.k_norm.bias");
+#ifdef M5N_COW
+            b.kv=s.q.archive(mk::kKvRow,lanes);
+            b.ikey=s.q.archive(mk::kIkeyRow,lanes);
+#else
+#ifdef M5N_PACKED
+            size_t rows = mtp ? size_t(pitch) * lanes : kCtxCap;
+            if (mtp) {
+                s.mtp_cache = static_cast<uint8_t*>(s.q.alloc(size_t(lanes + 1) * live_bytes));
+                s.zeros = static_cast<uint8_t*>(s.q.alloc(live_bytes));
+                vjhsa::check(hsa_amd_memory_fill(s.zeros, 0, live_bytes / 4), "draft zero buffer");
+            }
+            b.kv = static_cast<uint8_t*>(s.q.alloc(rows * mk::kKvRow));
+            b.ikey = static_cast<uint8_t*>(s.q.alloc(rows * mk::kIkeyRow));
+#else
             b.kv = static_cast<uint8_t*>(s.q.alloc(size_t(kCtxCap) * mk::kKvRow));
             b.ikey = static_cast<uint8_t*>(s.q.alloc(size_t(kCtxCap) * mk::kIkeyRow));
+#endif
+#endif
         }
         if (b.ffn == '.') return;
         b.ffn_norm = F("ffn_norm.weight");
@@ -732,7 +1074,7 @@ struct Engine {
         b.bias = F("exp_probs_b.bias");
         b.up = Q("ffn_up_shexp.weight");
         const Loader::Q8 down = L.q8(p + "ffn_down_shexp.weight"), lat = L.q8(p + "ffn_latent_up.weight");
-        b.down = mat(s, down);
+
         {
             Loader::Q8 m;
             m.rows = D, m.cols = down.cols + kLatShare;
@@ -745,10 +1087,9 @@ struct Engine {
                 add(down, 0, down.cols);
                 add(lat, at, kLatShare);
             }
-            b.down_lat = mat(s, m);
+            b.down_lat = upload_q8(s, m, proj);
         }
         b.lat_down = Q("ffn_latent_down.weight");
-        b.lat_up = mat(s, lat);
         b.hs = vm::kExpertHiddenSplit[L.rank];
         const uint64_t rec = uint64_t(b.hs) * vm::kLatentDim / 2 + ((uint64_t(b.hs) * vm::kLatentDim / 32 + 3) & ~3ull);
         b.stride = (rec + 255) / 256 * 256;
@@ -770,14 +1111,50 @@ struct Engine {
     // Rows the buffers of the multi-row steps hold.
     uint32_t fast_rows() const { return lanes > 1 ? vm::kLaneMaxRows : vm::kFastMaxM; }
     // Points every cache and ring at chat `to`. Launches that are already recorded keep their addresses.
+#ifdef M5N_RADIX
+    void coarse_scan(Rank& s,const Block& b,const vm::LaneRows& span){
+        auto* block_ids=reinterpret_cast<uint32_t*>(s.score+M*32768);
+#ifdef M5N_PACKED_SCORE
+        bool packed=lane_step && span.m==M && M<=vm::kLaneMaxRows &&
+                    span.runs && index_mode==stacked && topk==2048u;
+        for(unsigned i=0;packed && i<span.runs;++i)
+            packed=(span.run[i]>>8)>=1u && (span.run[i]>>8)<=3u;
+#endif
+        for(uint32_t fine=0;fine<2;++fine) {
+            const uint32_t cols=fine?16384:32768;
+            const vm::IdxScoreLanesKA query{{b.ikey,s.iqrow,s.iw,s.score,fine,cols},span};
+#ifdef M5N_PACKED_SCORE
+            if (packed) {
+                unsigned split=fine?M5N_SCORE_FINE:M5N_SCORE_COARSE,keys=split==1?128u:64u;
+                s.q.dispatch(s.k.packed_score[fine],query,true,fine?M:span.runs,cols/keys,1,keys*split);
+            } else
+#endif
+                s.q.dispatch(s.k.block_score,query,true,M,cols/64,1,64);
+            const mk::IdxSelectArgs arg{s.score,fine?s.sel:block_ids,cols-1,cols,topk};
+#ifdef M5N_STACKED_SELECT
+            // Only full rows of the existing stacked selector, never prefill.
+            if (lane_step && M<=vm::kLaneMaxRows && index_mode==stacked && topk==2048u) {
+                s.q.dispatch(s.k.stacked_select,arg,true,M,1,1,1024);
+            } else
+#endif
+                s.q.dispatch(s.k.idx_select,arg,true,M);
+        }
+        s.q.dispatch(s.k.block_remap,mk::IdxSelectArgs{reinterpret_cast<float*>(block_ids),s.sel,0,0,topk},true,M,8);
+    }
+#endif
     void set_lane(uint32_t to) {
         if (to >= lanes) die("lane out of range");
         if (to == lane) return;
         const int64_t d = int64_t(to) - int64_t(lane);
         for (auto& s : r) {
             if (s.mtp.kv) {  // also while no drafts are made: a later variant may use them
+#ifdef M5N_PACKED
+                s.mtp.kv += d * int64_t(size_t(pitch) * mk::kKvRow);
+                s.mtp.ikey += d * int64_t(size_t(pitch) * mk::kIkeyRow);
+#else
                 s.mtp.kv += d * int64_t(size_t(ctx_rows) * mk::kKvRow);
                 s.mtp.ikey += d * int64_t(size_t(ctx_rows) * mk::kIkeyRow);
+#endif
             }
             for (Block& b : s.blocks) {
                 if (b.mixer == 'G') {
@@ -823,18 +1200,25 @@ struct Engine {
         const uint32_t nt = (w.rows + 31u) / 32u;
         const bool l2w = mt > 1u;
         const uint32_t sk = choose_sk(w.rows, w.cols, M);
+        const uint32_t layout = w.packed ? 0x80000000u : 0u;
+        if (w.packed && mt > 1) die("strip GEMM requires at most 32 rows");
         if (sk > 1u) bar = true;  // all split products share sk_part: the previous reduction must be done reading it
         if (sk <= 1u) {
-            const vm::GemmQ8KA a{w.q, w.d, xq, xs, out_q, out_s, w.rows, w.cols, M, x_ld, y_ld, 1u};
+            const vm::GemmQ8KA a{w.q, w.d, xq, xs, out_q, out_s, w.rows, w.cols, M, x_ld, y_ld, layout | 1u};
             const vjhsa::Kernel& kn = l2w
                 ? (epi == 1u ? s.k.gemm32_crelu2_q8_l2 : (epi == 2u ? s.k.gemm32_splitq8_l2 : s.k.gemm32_l2))
                 : (epi == 1u ? s.k.gemm32_crelu2_q8 : (epi == 2u ? s.k.gemm32_splitq8 : opt.pre_gemm ? s.k.gemm32_wide : s.k.gemm32));
-            s.q.dispatch(kn, a, bar, mt, nt, 1u, 128u);
+            s.q.dispatch(w.packed ? (opt.pre_gemm && epi == 0 ? s.packedwide[0] : s.packed32[epi]) : kn, a, bar, mt, nt,
+                         1u, 128u);
             return;
         }
-        const vm::GemmQ8KA a{w.q, w.d, xq, xs, s.sk_part, nullptr, w.rows, w.cols, M, x_ld, w.rows, sk};
+        const vm::GemmQ8KA a{w.q, w.d, xq, xs, s.sk_part, nullptr, w.rows, w.cols, M, x_ld, w.rows, layout | sk};
         // Always barrier when sk > 1 so back-to-back Split-K GEMMs never race on shared s.sk_part.
-        s.q.dispatch(l2w ? s.k.gemm32_sk_l2 : opt.pre_gemm ? s.k.gemm32_wide_sk : s.k.gemm32_sk, a, true, mt, nt, sk, 128u);
+        s.q.dispatch(w.packed       ? (opt.pre_gemm ? s.packedwide[1] : s.packed32[3])
+                     : l2w          ? s.k.gemm32_sk_l2
+                     : opt.pre_gemm ? s.k.gemm32_wide_sk
+                                    : s.k.gemm32_sk,
+                     a, true, mt, nt, sk, 128u);
         const vm::SkReduceKA ra{s.sk_part, out_q, out_s, w.rows, M, y_ld, sk};
         const vjhsa::Kernel& rkn = (epi == 1u) ? s.k.sk_reduce_crelu2_q8
                                  : (epi == 2u ? s.k.sk_reduce_splitq8 : s.k.sk_reduce_fp32);
@@ -875,7 +1259,7 @@ struct Engine {
     // A verify step (or prompt tail) of 2..4 rows on the kernels that overlap the exchanges and share Q8 inputs. They compute
     // what the one-token kernels compute, in the same order (tests/m5n_fast_emu).
     bool fast_ready() const { return merge && merge_m && cells && half && overlap && all_bf16; }
-    bool fast_m() const { return (lane_step || (fast_opt && M <= vm::kFastMaxM)) && trunk && M >= 2 && merged() && fast_ready(); }
+    bool fast_m() const { return (lane_step || (!kCompact && fast_opt && M <= vm::kFastMaxM)) && trunk && M >= 2 && merged() && fast_ready(); }
     uint64_t fast_steps = 0;  // forwards that really ran on the fast verify kernels
     // Q8 form of a normed read, written beside it on the one-token path and in a fast verify step; null for other vectors.
     uint8_t* q8_of(const float* x) const {
@@ -892,12 +1276,17 @@ struct Engine {
     // The compiled kernels hold accesses at fixed offsets up to 2052 bytes, used only for rows over 2048 wide. Never declare
     // less, so that every compiled access is inside the launch's LDS (it still fits all ten groups per CU).
     static constexpr uint32_t kGemvMinLds = 2304;
-    struct GemvPart { GemvQ8FusedKA a; uint32_t wgs, lds; };
+    struct GemvPart {
+        GemvQ8FusedKA a;
+        uint32_t wgs, lds;
+        bool packed;
+    };
     GemvPart gemv_part(uint32_t t, const float* x, const std::vector<Seg>& segs, uint32_t rg) {
         GemvPart p{};
         auto& a = p.a;
         a.m = std::min(M - t, ops::kGemvQ8FusedMaxM);
         a.rg = rg;
+        p.packed = segs[0].w.packed;
         a.scale = 1.0f;
         for (const Seg& g : segs) {
             const uint32_t i = a.nseg++;
@@ -907,7 +1296,8 @@ struct Engine {
             a.y[i] = reinterpret_cast<uint64_t>(g.y + size_t(t) * g.stride);
             a.y_stride[i] = g.stride;
             a.rows[i] = g.w.rows;
-            const uint32_t per = ops::gemv_q8_fused_rows_per_group(g.w.cols) * a.rg;
+            if (p.packed != g.w.packed) die("mixed GEMV layouts");
+            const uint32_t per = p.packed ? 16 : ops::gemv_q8_fused_rows_per_group(g.w.cols) * a.rg;
             p.wgs += (g.w.rows + per - 1) / per;
             a.wg_end[i] = p.wgs;
         }
@@ -916,9 +1306,26 @@ struct Engine {
         return p;
     }
     void gemv(Rank& s, bool bar, const float* x, const std::vector<Seg>& segs, uint32_t rg = 4, uint64_t o_norm = 0, bool act = false) {
-        if (M >= kGemmMinM) return gemm(s, bar, x, segs);
+        if (M >= kGemmMinM && !lane_step) return gemm(s, bar, x, segs);
         for (uint32_t t = 0; t < M; t += ops::kGemvQ8FusedMaxM) {
             const GemvPart p = gemv_part(t, x, segs, rg);
+            if (p.packed) {
+                if (o_norm) {
+                    if (t || segs.size() != 1) die("narrow output geometry");
+                    FastSet o(M, 2);
+                    o.add(segs[0].w, x, nullptr, segs[0].y, segs[0].stride, vm::kSegHNorm).o_norm =
+                        reinterpret_cast<const float*>(o_norm);
+                    return launch(s, o);
+                }
+                vm::GemvSetKA one{};
+                one.g[0] = p.a;
+                if (act) one.g[0].accumulate = ops::kGemvCrelu2;
+                for (auto& end : one.end)
+                    end = p.wgs;
+                one.m = p.a.m;
+                s.q.dispatch(s.short_set, one, bar && !t, p.wgs, 1, 1, 256, p.lds);
+                continue;
+            }
             if (!o_norm) {
                 s.q.dispatch(act ? s.k.gemv_act : s.k.gemv, p.a, bar && !t, p.wgs, 1, 1, 256, p.lds);
                 continue;
@@ -934,10 +1341,12 @@ struct Engine {
     struct Set {
         vm::GemvSetKA a{};
         uint32_t ng = 0, nf = 0, gw = 0, fw = 0, lds = kGemvMinLds;
-        bool f32 = false;
+        bool f32 = false, packed = false;
         void add(GemvPart p, bool act) {
             if (ng == vm::kSetGemvs) die("set: too many products");
             if (act) p.a.accumulate = ops::kGemvCrelu2;
+            if (ng && packed != p.packed) die("mixed GEMV set");
+            packed = p.packed;
             a.g[ng++] = p.a;
             gw += p.wgs;
             lds = std::max(lds, p.lds);
@@ -956,28 +1365,272 @@ struct Engine {
         for (uint32_t i = 0; i < t.ng; ++i) t.a.g[i].ids = reinterpret_cast<uint64_t>(q8_of(reinterpret_cast<const float*>(t.a.g[i].x)));
         t.a.fend0 += t.gw;
         t.a.m = M;
-        s.q.dispatch(M > 1 ? (t.f32 ? s.k.gemv_set_m_f32 : s.k.gemv_set_m) : t.f32 ? s.k.gemv_set_f32 : burst4 ? s.k.gemv_set4 : s.k.gemv_set, t.a, bar, t.gw + t.fw, 1, 1, 256, t.lds);
+        s.q.dispatch(t.packed ? s.short_set
+                     : M > 1  ? (t.f32 ? s.k.gemv_set_m_f32 : s.k.gemv_set_m)
+                     : t.f32  ? s.k.gemv_set_f32
+                     : burst4 ? s.k.gemv_set4
+                              : s.k.gemv_set,
+                     t.a, bar, t.gw + t.fw, 1, 1, 256, t.lds);
     }
     // ---- fast verify step: products over all rows of the forward
     struct FastSet {
         vm::GemvSetFastKA a{};
         uint32_t wgs = 0;
+        bool packed = false;
         FastSet(uint32_t m, uint32_t rg) { a.m = m, a.rg = rg; }
         // xd == null: each row of codes is followed by its scales.
         vm::FastSeg& add(const Mat& w, const void* xq, const float* xd, float* y, uint32_t stride, uint32_t flags = 0) {
             if (a.nseg == vm::kFastSetMaxSegs) die("fast set: too many products");
+            if (a.nseg && packed != w.packed) die("mixed verify layouts");
+            packed = w.packed;
             wgs += vm::fast_wgs(w.rows, w.cols, a.rg);
             return a.seg[a.nseg++] = vm::FastSeg{w.q, w.d, static_cast<const int8_t*>(xq), xd, y, nullptr, nullptr, nullptr, w.rows, w.cols, stride, 0, wgs, flags};
         }
     };
+#ifdef M5N_TAGS
+    vm::FastSeg snap{};
+    uint8_t* saved=nullptr;
+    unsigned cap_rows=0;
+#endif
     void launch(Rank& s, const FastSet& t) {
-        if (opt.router_split && t.a.m > vm::kFastMaxM && t.a.router_wgs) {
+#ifdef M5N_TAGS
+        const auto label_set=[&](const char* kernel){
+            if(!s.q.tag)return;
+            std::string name=kernel;
+            for(unsigned j=0;j<t.a.nseg;j++){
+                const auto& g=t.a.seg[j];
+                name+="_"+std::to_string(g.rows)+"x"+std::to_string(g.cols);
+            }
+            s.q.labels.back()=name;
+        };
+        if(s.q.tag)for(unsigned i=0;i<t.a.nseg;i++){
+            const auto& g=t.a.seg[i];
+            s.q.weights+=uint64_t(g.rows)*g.cols*34/32;
+            if(&s==&r[0] && s.q.totals.empty())
+                fprintf(stderr,"shape %u %u %u %u %u %u %u %u\n",t.a.m,t.a.rg,t.a.nseg,g.rows,g.cols,g.flags,t.a.router_wgs,t.a.gate_wgs);
+        }
+        if(abl==11 && !cap_rows && &s==&r[0] && t.a.nseg && t.a.seg[0].cols==3072){
+            cap_rows=t.a.m;
+            snap=t.a.seg[0];
+            if(!saved)saved=(uint8_t*)s.q.alloc(131072);
+            uint32_t n=cap_rows*3072;
+            auto save=[&](uint8_t* dst,const void* src,uint32_t bytes){
+                s.q.dispatch(s.k.state_copy,vm::StateCopyKA{uint64_t(dst),uint64_t(src),bytes,0},true,(bytes+4095)/4096);
+            };
+            save(saved,snap.xq,snap.xd?n:n+n/8);
+            if(snap.xd)save(saved+n,snap.xd,n/8);
+        }
+#endif
+#ifdef M5N_TEN
+        if(lane_step && &s==&r[0]) for(uint32_t i=0;i<t.a.nseg;++i)
+            dense_bytes+=uint64_t(t.a.seg[i].rows)*t.a.seg[i].cols*34/32;
+#ifdef M5N_ONCE
+        if(once && lane_step && t.a.m>=10 && t.a.m%10==0 && t.a.rg==2 && t.wgs>=30){
+            bool ok=true;
+            for(unsigned i=0;i<t.a.nseg;i++)ok&=t.a.seg[i].cols%1024==0 && !t.a.seg[i].flags;
+            if(ok){
+                bool first=true;
+                if(t.a.gate_wgs || t.a.router_wgs)for(unsigned j=0;j<t.a.m;){
+                    auto a=vm::lane_tile(t.a,j);
+                    s.q.dispatch(s.k.gemv_fast[a.m],a,first,a.gate_wgs+a.router_wgs);
+                    first=false;j+=a.m;
+                }
+                for(unsigned j=0;j<t.a.m;j+=10){
+                    auto a=vm::lane_tile(t.a,j);
+                    a.m=10;a.router_wgs=a.gate_wgs=0;
+                    s.q.dispatch(s.k.gemv_fast[10],a,first,t.wgs,1,1,512);
+                    first=false;
+                }
+#ifdef M5N_TAGS
+                label_set("once10");
+#endif
+                return;
+            }
+        }
+#endif
+#ifdef M5N_WAVE_SPLIT
+#ifdef M5N_PACKED
+        if (t.packed) {
+            auto a = t.a;
+            const auto& g = a.seg[0];
+            const bool up = g.flags == (vm::kSegCrelu2 | vm::kSegQ8Out);
+            if (g.flags == vm::kSegHNorm) {
+                if (a.m > 30 || a.nseg != 1 || g.rows != 3072 || g.cols != 512 || !g.o_norm) die("GDP output geometry");
+                a.gdp.proj = reinterpret_cast<uint64_t>(s.norm_q);
+                a.gdp.rec = reinterpret_cast<uint64_t>(s.norm_d);
+                s.q.dispatch(s.split[2][2], a, true, a.m, 1, 1, 128);
+                a.seg[0].xq = s.norm_q;
+                a.seg[0].xd = s.norm_d;
+            }
+            const unsigned m = a.m;
+            // Keep each projection's partition count fixed across verify widths.
+            // A change in the K reduction changes rounding after a rejected draft.
+            unsigned v, h, splits;
+            bool fixed = m >= 8;
+            for (unsigned j = 0; j < a.nseg; ++j)
+                fixed &= a.seg[j].cols == 3072 && !a.seg[j].xd;
+            if (fixed) {
+                // K=3072, inline activation scales. Shape-specific register tiles.
+                unsigned code;
+                if (a.gate_wgs && a.router_wgs)
+                    code = m == 10 || m == 18 || m == 20 ? 17 : m == 12 || m == 24 ? 29 : 5;
+                else if (a.router_wgs)
+                    code = m == 17 || m == 19 || m == 20 ? 21 : m % 4 == 0 || m == 30 ? 11 : 34;
+                else if (a.gate_wgs)
+                    code = m <= 16 ? 11 : m <= 21 ? 23 : m <= 24 ? 34 : m <= 27 ? 21 : 11;
+                else if (g.rows == 4096)
+                    code = m <= 10 || m == 20 ? 23 : m <= 14 || m >= 28 ? 11 : m <= 16 ? 23 : 34;
+                else
+                    code = m == 16 ? 11 : m <= 21 || m >= 27 ? 23 : 34;
+                v = 44 + code;
+                h = 4 + code / 12;
+                splits = code % 12 >= 6 ? 8 : 4;
+            } else {
+                // Dynamic K or separate row scales. b0..23 specialize K=3072.
+                if (g.cols == 3072) {
+                    if (a.gate_wgs)
+                        v = !a.router_wgs ? 11 : m <= 8 ? 3 : m <= 10 ? 7 : 10;
+                    else if (a.router_wgs)
+                        v = m <= 8 ? 2 : m <= 10 ? 7 : m <= 16 ? 10 : 11;
+                    else if (g.rows == 4096)
+                        v = m >= 25 ? 9 : 11;
+                    else
+                        v = m <= 10 ? 7 : 11;
+                    if (m < 8) v = (v & ~3u) | (a.gate_wgs && a.router_wgs ? 2 : 3);
+                } else if (g.cols == 1536)
+                    v = m <= 16 ? 34 : 38;
+                else if (g.cols == 4096)
+                    v = m >= 12 && m <= 16 ? 42 : 34;
+                else if (g.cols == 512)
+                    v = m <= 8 ? 30 : m <= 13 ? 42 : m <= 16 ? 34 : m <= 20 ? 38 : 42;
+                else
+                    v = m <= 4 ? 30 : m <= 10 ? 34 : m <= 23 ? 38 : 42;
+                h = 2 + v % 24 / 4;
+                splits = 1u << (v & 3);
+            }
+            if (a.gate_wgs) a.gate_wgs = a.gdp.nh * ((m + 3) / 4);
+            a.router_wgs *= (m + 7) / 8;
+            unsigned end = a.gate_wgs + a.router_wgs, endr = 0, space = 0;
+            for (unsigned j = 0; j < a.nseg; j++) {
+                auto& seg = a.seg[j];
+                seg.y_xd = s.tmp + space;
+                space += seg.rows * m * splits;
+                seg.y_q_cols = (endr += (seg.rows + 255) / 256);
+                seg.wg_end = (end += ((seg.rows + 63) / 64 * ((m + h - 1) / h) * splits + 3) / 4);
+            }
+            if (space > 30 * 4 * 87392) die("partial buffer");
+            s.q.dispatch(s.sp[v], a, !(up && g.rows != 4096), end);
+            if (splits > 1) s.q.dispatch(s.red[v], a, true, endr, m);
+            if (up) s.q.dispatch(s.ep, t.a, true, (g.rows + 255) / 256, m);
+            return;
+        }
+        // Pair adjacent M tiles for each block of eight outputs. Each tile uses the original Q8 reduction.
+        if (lane_step && t.a.rg == 2 && t.a.m >= 9 && t.a.m <= 30) {
+            const unsigned m = t.a.m;
+            const auto& g = t.a.seg[0];
+            const bool open = t.a.gate_wgs || t.a.router_wgs;
+            const bool down = g.xd && g.rows == 3072 && !g.flags && t.a.nseg == 1 &&
+                              (g.cols == 1536 || g.cols == 1600 || g.cols == 1632 || g.cols == 4096) &&
+                              (m >= 18 || (m >= 14 && m <= 16 && g.cols != 4096));
+            const bool vocab = !open && t.a.nseg == 1 && g.cols == 3072 && g.rows >= 87000 && m >= 18;
+            if (open || down || vocab) {
+                auto a = t.a;
+                const bool six = m <= 12 || m == 17 || (m == 18 && !down);
+                const unsigned h = six ? 6 : 8;
+                if (a.gate_wgs) a.gate_wgs = a.gdp.nh * ((m + 3) / 4);
+                a.router_wgs *= (m + 7) / 8;
+                unsigned end = a.gate_wgs + a.router_wgs;
+                for (unsigned j = 0; j < a.nseg; ++j) {
+                    auto& b = a.seg[j];
+                    if (b.rows % 8 || b.flags || (!down && (b.cols != 3072 || b.xd))) die("Q8 tile layout");
+                    b.wg_end = (end += b.rows / 8 * ((m + h - 1) / h));
+                }
+                s.q.dispatch(s.grid[2 * down + six], a, true, end);
+                return;
+            }
+        }
+#endif
+        // Direct Q8 reads one weight block per wave across the active batch.
+        // Narrower down and vocabulary projections benefit through 17 rows.
+        if (lane_step && t.a.nseg == 1 && !t.a.gate_wgs && !t.a.router_wgs && t.a.m >= 8 && t.a.m <= vm::kLaneMaxRows) {
+            auto a = t.a;
+            auto& g = a.seg[0];
+            const unsigned m = a.m;
+            const bool up = g.cols == 3072 && (g.rows == 1376 || g.rows == 1344 || g.rows == 4096) &&
+                            g.flags == (vm::kSegCrelu2 | vm::kSegQ8Out);
+            // Both down callers use fxq/fxd, allocated for fast_rows() * kDenseHidden
+            // bytes and 1/8 that many scale bytes. LDS fills the last 1024-column tile
+            // before masking its inactive lanes, so the final row needs that padding.
+            static_assert(vm::kDenseHidden >= 4096);
+            const bool down = !g.flags && g.rows == 3072 &&
+                              (g.cols == 1536 || g.cols == 1600 || g.cols == 1632 || g.cols == 4096);
+            const bool vocab = !g.flags && g.cols == 3072 && g.rows >= 87000;
+            if ((up || ((down || vocab) && m <= 17)) && !(g.rows % 8)) {
+                g.wg_end = g.rows / 8;
+                s.q.dispatch(s.direct[m], a, !(kCompact && up && g.rows != 4096), g.wg_end, 1, 1, 512);
+                if (up) s.q.dispatch(s.ep, a, true, (g.rows + 255) / 256, m);
+                return;
+            }
+        }
+        // Keep the existing paths for other shapes and grouped router work.
+        if (lane_step && t.a.nseg == 1 && !t.a.gate_wgs && !t.a.router_wgs &&
+            (t.a.m == 10 || t.a.m == 20 || t.a.m == 30)) {
+            auto a = t.a;
+            auto& g = a.seg[0];
+            const unsigned m = a.m;
+            const bool up = g.cols == 3072 && (g.rows == 1376 || g.rows == 1344) && g.flags == (vm::kSegCrelu2 | vm::kSegQ8Out);
+            const bool out = g.cols == 512 && g.rows == 3072 && g.flags == vm::kSegHNorm && m >= 20;
+            if (up || out) {
+                const unsigned idx = up ? (m == 10 ? 0 : 1) : (m == 20 ? 2 : 3);
+                const auto& z = s.split[idx];
+                if (out) {
+                    a.gdp.proj = uint64_t(s.norm_q);
+                    a.gdp.rec = uint64_t(s.norm_d);
+                    s.q.dispatch(z[2], a, true, m, 1, 1, 128);
+                    g.xq = s.norm_q;
+                    g.xd = s.norm_d;
+                }
+                const unsigned tiles = (g.rows + 63) / 64, split = idx == 0 ? 4 : 2;
+                const unsigned waves = std::max((m + 3) / 4, (239 + tiles * split) / (tiles * split));
+                g.wg_end = tiles;
+                a.gdp.proj = uint64_t(s.partial);
+                // One float per lane, row and level of the binary reduction stack.
+                const unsigned bytes = waves * 64 * 4 * sizeof(float) * (split == 4 ? 4 : 5);
+                s.q.dispatch(z[0], a, true, tiles, split, 1, waves * 64, bytes);
+                s.q.dispatch(z[1], a, true, tiles, m, 1, 64);
+                return;
+            }
+            if (m == 10 && !g.flags && g.rows == 3072 &&
+                (g.cols == 1536 || g.cols == 1600 || g.cols == 1632 || g.cols == 4096)) {
+                g.wg_end = g.rows;
+                s.q.dispatch(s.pure5, a, true, g.rows, 1, 1, 128);
+                return;
+            }
+        }
+#endif
+        if (t.a.m > 8) {
+            for (uint32_t first = 0; first < t.a.m;) {
+                const auto a = vm::lane_tile(t.a, first);
+                s.q.dispatch(s.k.gemv_fast[a.m], a, first == 0, a.gate_wgs + a.router_wgs + t.wgs);
+                if(first && abl==3) s.q.dispatch(s.k.gemv_fast[a.m],a,true,a.gate_wgs+a.router_wgs+t.wgs);
+                first += a.m;
+            }
+#ifdef M5N_TAGS
+            label_set("gemv_set_fast");
+#endif
+            return;
+        }
+#endif
+        if (vm::kLaneMaxRows <= 8 && opt.router_split && t.a.m > vm::kFastMaxM && t.a.router_wgs) {
             vm::GemvSetFastKA a = t.a;
             a.router_wgs *= 2;
             s.q.dispatch(s.k.gemv_split[a.m - 5], a, true, a.gate_wgs + a.router_wgs + t.wgs);
             return;
         }
         s.q.dispatch(s.k.gemv_fast[t.a.m], t.a, true, t.a.gate_wgs + t.a.router_wgs + t.wgs);
+#ifdef M5N_TAGS
+        label_set("gemv_set_fast");
+#endif
     }
     static vm::Read read_of(const Gates& g, const float* gamma, float* out) {
         return {gamma, out, {g.g[0], g.g[1], g.g[2]}, nullptr};
@@ -1041,11 +1694,12 @@ struct Engine {
     void count_cells(uint32_t layout) { if (cells && half && merged()) ++used[layout]; }
     vm::AllreduceKA cell_args(vm::AllreduceKA a, uint32_t layout) const {
         if (!cells || !a.half) return a;
-        const size_t per = size_t(vm::kCellTiles) * 1024, bank = (size_t(layout) * 2 + (used[layout] & 1)) * R;
+        const size_t per = size_t(kExchangeTiles) * 1024, bank = (size_t(layout) * 2 + (used[layout] & 1)) * R;
         for (uint32_t p = 0; p < R; ++p) {
             a.tx[p] = r[p].cells + (bank + a.me) * per;
             a.rx[p] = r[a.me].cells + (bank + p) * per;
         }
+        if (layout >= kLaneCellClasses) a.seq = used[layout];  // 32-bit epoch for this width, including after a recorded-step discard
         a.tag = used[layout] & 0xFFFFu;
         return a;
     }
@@ -1055,12 +1709,13 @@ struct Engine {
     void exchange_mix(float* Rank::* buf, const std::function<vm::WriteMixKA(Rank&)>& mix, const std::function<mk::NormArgs(Rank&)>& norm = {}) {
         ++seq;
         if (fast_m() && norm) die("fast verify: the latent has its own exchange");
-        const uint32_t layout = M == 1 ? (norm ? kMixLat1 : kMix1) : mix_layout(M) + (norm ? 1 : 0);  // norm: M <= 4
+        const bool row_mix = kCompact && lanes>1 && M>=9 && M<=vm::kLaneMaxRows && fast_m() && cells && half && merged();
+        const uint32_t layout = row_mix ? kLaneCellClasses + M - 9 : M == 1 ? (norm ? kMixLat1 : kMix1) : mix_layout(M) + (norm ? 1 : 0);
         count_cells(layout);
         for (uint32_t k = 0; k < R; ++k) {
             Rank& s = r[k];
             if (fast_m()) {
-                s.q.dispatch(s.k.ar_mix_fast, vm::MixFastKA{cell_args(ar_args(k, s.*buf, M * D), layout), mix(s)}, true, M, 1, 1, 1024, 0, ar_system);
+                s.q.dispatch(row_mix ? s.row_mix : s.k.ar_mix_fast, vm::MixFastKA{cell_args(ar_args(k, s.*buf, M * D), layout), mix(s)}, true, M, 1, 1, 1024, 0, ar_system);
                 continue;
             }
             vm::ArMixKA a{cell_args(ar_args(k, s.*buf, M * (norm ? D + vm::kLatentDim : D)), layout), mix(s), {}, {}, k * kLatShare, M, lat_stride(k)};
@@ -1152,9 +1807,9 @@ struct Engine {
         L_.at(2, kernel(s, s.k.idx_prep, mk::IdxPrepArgs{s.ikn, s.iqf, s.wp, b.ikey, s.iqrow, s.iw, pos}, M));
         size_t lv = 3;
         if (n > topk) {  // below the top-k every causal position is attended
-            L_.at(lv++, kernel(s, s.k.idx_score, mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, kCtxCap}, M,
+            L_.at(lv++, kernel(s, s.k.idx_score, mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, ctx_rows}, M,
                                (n + 63) / 64, 1, 64));
-            L_.at(lv++, kernel(s, s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, kCtxCap, topk}, M));
+            L_.at(lv++, kernel(s, s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, ctx_rows, topk}, M));
         }
         L_.at(lv++, kernel(s, s.k.attn_chunk,
                            mk::AttnChunkArgs{s.qrow, b.kv, s.sel, s.apart, s.astat, pos, nh, nchunk, topk}, M, nchunk));
@@ -1166,7 +1821,7 @@ struct Engine {
     // queries are not needed; the index keys are still kept for later positions.
     // The experts' second matrix does not need the mixer's exchange and the shared FFN does not need the experts, so
     // the two exchanges of such a block run beside them (exchange_overlapped).
-    bool overlaps(const Block& b) const { return overlap && M == 1 && merged() && b.ffn == 'E' && b.mixer == 'G'; }
+    bool overlaps(const Block& b) const { return !kCompact && overlap && M == 1 && merged() && b.ffn == 'E' && b.mixer == 'G'; }
     void exchange_overlapped(const std::function<Block&(Rank&)>& blk) {
         ++seq;
         count_cells(kDownMix);
@@ -1195,10 +1850,19 @@ struct Engine {
             s.q.dispatch(s.k.up_lat, l, true, 1 + g.wgs, 1, 1, 256, g.lds, ar_system);
         }
     }
-    // exchange_overlapped for the rows of a fast verify step. The update's cells are those of vj_m5n_ar_mix_m.
+    // The compact expert and update workgroups share one dispatch.
     void exchange_overlapped_fast(const std::function<Block&(Rank&)>& blk) {
         ++seq;
-        const uint32_t up_rg = 8, items = mk::item_capacity(M), l_mix = mix_layout(M), l_lat = lat_layout(M);
+        // The row transfer uses the same pooled width, alternating banks and
+        // full epoch as standalone row_mix. Keep the latent layout separate.
+#ifdef M5N_FUSED_ROWS
+        const bool rows_down = kCompact && lanes > 1 && M >= 9 && M <= vm::kLaneMaxRows && fast_m() && cells && half && merged();
+#else
+        constexpr bool rows_down = false;
+#endif
+        const uint32_t up_rg = 8, items = mk::item_capacity(M);
+        const uint32_t l_mix = rows_down ? kLaneCellClasses + M - 9 : mix_layout(M);
+        const uint32_t l_lat = rows_down && int8_rows ? l_mix + row_layouts : lat_layout(M);
         count_cells(l_mix);
         count_cells(l_lat);
         for (uint32_t k = 0; k < R; ++k) {
@@ -1206,7 +1870,13 @@ struct Engine {
             Block& b = blk(s);
             const vm::DownMixFastKA a{cell_args(ar_args(k, s.u, M * D), l_mix), mix_args(s, &b.attn_write, s.u, nullptr, {read_of(b.ffn_read, b.ffn_norm, s.h2)}),
                                       mk::DownArgs{b.w2, b.stride, s.items, s.nitems, s.mh, s.hsc, s.mpart, b.hs, down_chunks()}, items, M};
+#ifdef M5N_PACKED
+            if (down_chunks() != 1) die("compact expert down requires one chunk");
+            const auto& down = rows_down ? s.row_down[M > 17] : s.fuse8[M > 17];
+            s.q.dispatch(down, a, true, M + items * (vm::kLatentDim / 256), 1, 1, 1024, 0, ar_system);
+#else
             s.q.dispatch(s.k.down_mix_fast, a, true, M + items * (vm::kLatentDim / 256) * down_chunks(), 1, 1, 1024, 0, ar_system);
+#endif
             const uint32_t w = lat_stride(k), wgs = vm::fast_wgs(b.up.rows, D, up_rg);
             if (b.up.rows + kLatShare != w || b.up.rows % 32) die("shared hidden rows");
             const bool wide = down_chunks() <= 2 && (M <= vm::kFastMaxM ? opt.up_wide : opt.up_wide8);
@@ -1214,6 +1884,25 @@ struct Engine {
                                                 b.up.rows, D, w, w, wgs, vm::kSegCrelu2 | vm::kSegQ8Out},
                                     cell_args(ar_args(k, s.u, M * (D + vm::kLatentDim)), l_lat), mk::ReduceArgs{s.mpart, s.tokref, s.rw, nullptr, down_chunks()},
                                     mk::NormArgs{nullptr, b.routed_norm, s.hid2 + b.up.rows, 1, M, 1e-5f}, k * kLatShare, M, wide ? up_rg / 4 : up_rg};
+#ifdef M5N_TEN
+            if (M > 4 || b.up.packed) {
+                // Only the m latent exchange groups use this kernel. All rows
+                // still share the same allreduce layout and sequence tag.
+#ifdef M5N_INT8_ROWS
+                const auto& latent = rows_down ? s.latent_i8 : s.k.up_lat_fast[1];
+#else
+                const auto& latent = s.k.up_lat_fast[1];
+#endif
+                s.q.dispatch(latent, l, true, M, 1, 1, 256, 0, ar_system);
+                FastSet t(M, up_rg);
+                t.a.seg[0] = l.up;
+                t.packed = b.up.packed;
+                t.a.nseg = 1;
+                t.wgs = wgs;
+                launch(s,t);
+                continue;
+            }
+#endif
             if (wide) {  // the same 32 rows a group, on 16 waves
                 s.q.dispatch(M > vm::kFastMaxM ? s.k.up_lat_wide8[M > 6] : s.k.up_lat_wide, l, true, (M + 3) / 4 + wgs, 1, 1, 1024, 0, ar_system);
                 continue;
@@ -1229,9 +1918,21 @@ struct Engine {
         const uint32_t nh = gdp ? b.gdp.nh : b.q.rows / mk::kHeadDim;
         if (lane_step) {
             n = 0;
-            for (uint32_t t = 0; t < M; ++t) n = std::max(n, (lane_rows.row[t] & 0xFFFFu) + 1);
+            for (uint32_t t = 0; t < M; ++t) n = std::max(n, (lane_rows.row[t] & vm::kPositionMask) + 1);
         }
+#ifdef M5N_PACKED
+        const bool draft = lane_step && &b == &s.mtp;
+        const unsigned topk = draft ? dwindow : this->topk;
+        const bool select = !draft && !gdp && n > topk;
+        auto physical = lane_rows;
+        if (draft) {
+            physical.lane_rows = pitch;
+            for (unsigned t = 0; t < M; ++t)
+                physical.row[t] &= ~(vm::kPositionMask ^ (ring - 1));
+        }
+#else
         const bool select = !gdp && n > topk;
+#endif
         FastSet t0(M, 2);
         vm::Stage1KA s1{};
         const uint8_t* xq = q8_of(s.h);
@@ -1273,19 +1974,66 @@ struct Engine {
         launch(s, t0);
         if (select) {
             s.q.dispatch(s.k.fmv, vm::FmvKA{b.idx_proj, s.h, s.wp, mk::kIdxHeads}, false, (mk::kIdxHeads + 3) / 4, M);
-            s.q.dispatch(s.k.layernorm, mk::LayerNormArgs{s.h, b.qn_w, b.qn_b, s.xn, D, 1e-6f}, true, M);
+            s.q.dispatch(b.idx_q.packed ? s.norm3072 : s.k.layernorm,
+                         mk::LayerNormArgs{s.h, b.qn_w, b.qn_b, s.xn, D, 1e-6f}, true, M);
+        }
+        const bool replay_gdp = replay && gdp && lane_step;
+        if (replay_gdp) {
+            vm::GdpReplayKA ka{};
+            ka.g = s1.gdp;
+            if (lane_rows.runs > std::size(ka.runs)) die("GDP replay run count");
+            for (uint32_t j = 0; j < lane_rows.runs; ++j) {
+                const uint32_t run = lane_rows.run[j], i = run & 255, packed = lane_rows.row[i];
+                const uint32_t l = packed >> vm::kPositionBits, p = packed & vm::kPositionMask;
+                const uint32_t start = replay_live[l] ? replay_origin[l] : p;
+                if (p < start || !(run >> 8) || (run >> 8) > vm::kGdpStepMaxM) die("GDP replay history");
+                ka.runs[j] = {i, l, p, run >> 8, start};
+            }
+            s.q.dispatch(s.k.gdp_replay, ka, true, nh, 4, lane_rows.runs);
+            s1.gdp_wgs = 0;  // the existing stage still routes MoE alongside GDP
         }
         const uint32_t s1_wgs = s1.gdp_wgs + s1.ln_wgs + moe + (s1.moe_waves + s1.attn_waves + 3) / 4;
-        if (lane_step && moe && opt.router_split && M > vm::kFastMaxM) s.q.dispatch(s.k.stage1_split, vm::Stage1SplitKA{{s1, lane_rows}, s.routed}, !select, s1_wgs + 1);
-        else if (lane_step) s.q.dispatch(opt.router_quick ? s.k.stage1_lanes_quick : s.k.stage1_lanes, vm::Stage1LanesKA{s1, lane_rows}, !select, s1_wgs);
-        else if (opt.router_quick) {  // the rows are one chat
+#ifdef M5N_TEN
+        if (lane_step) {
+            s1.gdp_wgs /= 4;  // convolution once per lane/head, recurrence in four groups
+            const uint32_t total = s1.gdp_wgs + s1.ln_wgs + (s1.moe_waves + s1.attn_waves + 3) / 4;
+            if(gdp && abl==2)s1.gdp.pos=~0u;
+#ifdef M5N_PACKED
+            const vm::Stage1LanesKA ka{s1, physical};
+#else
+            const vm::Stage1LanesKA ka{s1, lane_rows};
+#endif
+            if(total) s.q.dispatch(s.k.stage1_lanes, ka, !select && !replay_gdp, total);
+#ifdef M5N_PACKED
+            if (moe) s.q.dispatch(s.pick, s1.router, false, M, 1, 1, 64);
+#else
+            if (moe) s.q.dispatch(s.k.router, s1.router, false, M, 1, 1, 64);
+#endif
+            if (gdp && !replay_gdp) s.q.dispatch(s.k.recur_lanes, ka, true, 4 * s1.gdp_wgs);
+#ifdef M5N_PACKED
+            // The recurrence barrier already waits for pick. Grouping and recurrence write disjoint buffers.
+            if (moe) s.q.dispatch(s.group[M > 17], s1.plan, !(gdp && !replay_gdp), 1);
+#else
+            if (moe) s.q.dispatch(s.k.plan, s1.plan, true, 1);
+#endif
+        } else
+#endif
+        if (!s1_wgs) { /* replay is the entire stage of a dense GDP layer */ }
+        else if (lane_step && moe && opt.router_split && M > vm::kFastMaxM) s.q.dispatch(s.k.stage1_split, vm::Stage1SplitKA{{s1, lane_rows}, s.routed}, !select && !replay_gdp, s1_wgs + 1);
+        else if (lane_step) s.q.dispatch(opt.router_quick ? s.k.stage1_lanes_quick : s.k.stage1_lanes, vm::Stage1LanesKA{s1, lane_rows}, !select && !replay_gdp, s1_wgs);
+        else if (vm::kLaneMaxRows <= 8 && opt.router_quick) {  // the rows are one chat
             vm::LaneRows one{};
             one.m = M, one.runs = 1, one.lane_rows = ctx_rows;
             for (uint32_t t = 0; t < M; ++t) one.row[t] = pos + t;
             one.run[0] = M << 8;
             s.q.dispatch(s.k.stage1_lanes_quick, vm::Stage1LanesKA{s1, one}, !select, s1_wgs);
         } else s.q.dispatch(s.k.stage1_fast, s1, !select, s1_wgs);
-        if (select) gemv(s, true, s.xn, {{b.idx_q, s.iqf, mk::kIdxHeads * mk::kIdxDim}});
+        if (select && b.idx_q.packed) {
+            FastSet ix(M, 2);
+            ix.add(b.idx_q, s.xn, nullptr, s.iqf, mk::kIdxHeads * mk::kIdxDim);
+            launch(s, ix);
+        } else if (select)
+            gemv(s, true, s.xn, {{b.idx_q, s.iqf, mk::kIdxHeads * mk::kIdxDim}});
         vm::Stage2FastKA s2{};
         s2.m = M;
         s2.rg = 2;
@@ -1294,14 +2042,32 @@ struct Engine {
             s2.up = mk::UpArgs{b.w1, b.stride, s.items, s.nitems, s.zq, s.zs, s.mh, s.hsc, b.hs};
         }
         const uint32_t up_wgs = s2.items * ((b.hs + 63) / 64);
-        const auto stage2 = [&](uint32_t wgs) {
-            if (lane_step) s.q.dispatch(s.k.stage2_lanes[M > vm::kFastMaxM], vm::Stage2LanesKA{s2, lane_rows}, true, wgs);
+        const auto stage2 = [&](uint32_t wgs, bool barrier = true) {
+#ifdef M5N_PACKED
+            if (lane_step) {
+#ifdef M5N_PACKED
+                if (s2.prep_wgs)
+                    s.q.dispatch(s.k.stage2_lanes[0], vm::Stage2LanesKA{s2, physical}, barrier, s2.prep_wgs);
+#else
+                if (s2.prep_wgs) s.q.dispatch(s.k.stage2_lanes[0], vm::Stage2LanesKA{s2, lane_rows}, barrier, s2.prep_wgs);
+#endif
+                if (moe) s.q.dispatch(s.xup[M > 17], s2.up, barrier && !s2.prep_wgs, up_wgs);
+            }
+#else
+            if (lane_step) s.q.dispatch(s.k.stage2_lanes[vm::kLaneMaxRows <= 8 && M > vm::kFastMaxM], vm::Stage2LanesKA{s2, lane_rows}, barrier, wgs);
+#endif
             else s.q.dispatch(s.k.stage2_fast[M > 2], s2, true, wgs);
         };
         if (gdp) {
             FastSet o(M, s2.rg);
             o.add(b.o, s.mixv, nullptr, s.u, D, vm::kSegHNorm).o_norm = reinterpret_cast<const float*>(b.gdp.o_norm);
             if (!moe) return launch(s, o);
+#ifdef M5N_TEN
+            if (lane_step) {
+                launch(s, o);
+                return stage2(up_wgs, !kCompact);
+            }
+#endif
             s2.o = o.a.seg[0];
             s2.o_wgs = o.wgs;
             return stage2(s2.o_wgs + up_wgs);
@@ -1314,19 +2080,92 @@ struct Engine {
         if (lane_step) {
             if (!moe) die("lanes: an attention block without experts");
             stage2(M + up_wgs);
-            if (select) {
-                s.q.dispatch(s.k.idx_score_lanes, vm::IdxScoreLanesKA{{b.ikey, s.iqrow, s.iw, s.score, 0, kCtxCap}, lane_rows}, true, M, (n + 63) / 64, 1, 64);
-                s.q.dispatch(s.k.idx_select_lanes, vm::IdxSelectLanesKA{{s.score, s.sel, 0, kCtxCap, topk}, lane_rows}, true, M);
+            auto* chosen=s.sel;
+            bool reuse=false;
+#ifdef M5N_RADIX
+            if (select && (index_mode==cross || index_mode==stacked) && b.reuse_previous) reuse=true;
+            if (select && index_mode==stride2 && b.prior_indices) {
+                chosen=b.prior_indices;
+                reuse=b.prior_rows.m==M;
+                for(uint32_t t=0;t<M && reuse;++t)
+                    reuse=lane_rows.row[t]==b.prior_rows.row[t]+1;
+                if(!reuse) b.prior_rows=lane_rows;
             }
-            s.q.dispatch(s.k.attn_chunk_lanes, vm::AttnChunkLanesKA{{s.qrow, b.kv, s.sel, s.apart, s.astat, 0, nh, nchunk, topk}, lane_rows}, true, M, nchunk, 1, 256, vm::kLaneChunkLds);
+#endif
+#ifdef M5N_RADIX
+            if (select && (index_mode==coarse || index_mode==stacked) && topk==2048 && n>=65536 && !reuse) {
+                bool full=true;
+                for(uint32_t t=0;t<M;++t)full&=(lane_rows.row[t]&vm::kPositionMask)>=65536;
+                if(full) {
+                    coarse_scan(s,b,lane_rows);
+                    reuse=true;
+                }
+            }
+#endif
+            const bool paired=abl==1 && M==20 && lane_rows.runs==10;
+            auto scan=lane_rows;
+            if(paired){
+                scan.m=M/2;
+                for(unsigned t=0;t<scan.m;++t)scan.row[t]=lane_rows.row[t*2];
+            }
+            if (select && !reuse) {
+                s.q.dispatch(s.k.idx_score_lanes, vm::IdxScoreLanesKA{{b.ikey, s.iqrow, s.iw, s.score, uint32_t(paired), ctx_rows}, scan}, true, scan.m, (n + 63) / 64, 1, 64);
+#ifdef M5N_RADIX
+                if(index_mode!=original && n>=32768 && ctx_rows<=262144) {
+                    for(uint32_t pass=0;pass<=5;++pass) {
+                        const vm::IdxSelectLanesKA arg{{s.score,chosen,pass,ctx_rows,topk},scan};
+                        s.q.dispatch(s.k.radix_slab,arg,true,scan.m,64);
+                        if(pass<5) s.q.dispatch(s.k.radix_merge,arg,true,scan.m);
+                    }
+                } else
+#endif
+                s.q.dispatch(s.k.idx_select_lanes, vm::IdxSelectLanesKA{{s.score, chosen, 0, ctx_rows, topk}, lane_rows}, true, M);
+            }
+#ifdef M5N_PACKED
+            auto hist = lane_rows;
+            if (draft) {
+                hist.lane_rows = pitch;
+                if (n > topk) s.q.dispatch(s.recent, DraftRows{lane_rows, topk, s.sel}, false, M);
+            }
+#ifdef M5N_FULL_CHUNK
+            // All rows need a complete, unpaired selection. Keep the general
+            // launch for dense prefixes, partial chunks, MTP and short tails.
+            bool full_chunk = !draft && !paired && topk == 2048 && nchunk == 16 &&
+                              (nh == 5 || nh == 6) && M >= 9 && M <= vm::kLaneMaxRows;
+            for (unsigned t = 0; full_chunk && t < M; ++t)
+                full_chunk = (hist.row[t] & vm::kPositionMask) >= topk;
+            if (full_chunk) {
+                const vm::AttnChunkLanesKA arg{{s.qrow, b.kv, chosen, s.apart, s.astat, 0, nh, nchunk, topk}, hist};
+                s.q.dispatch(s.k.full_chunk, arg, true, M, 16, 1, 256);
+            } else
+#endif
+            s.q.dispatch(
+                s.k.attn_chunk_lanes,
+                vm::AttnChunkLanesKA {
+                    {s.qrow, b.kv, chosen, s.apart, s.astat, uint32_t(paired), nh, nchunk, topk}, hist
+#else
+            s.q.dispatch(s.k.attn_chunk_lanes, vm::AttnChunkLanesKA{{s.qrow, b.kv, chosen, s.apart, s.astat, uint32_t(paired), nh, nchunk, topk}, lane_rows
+#endif
+#ifdef M5N_V4
+                        ,
+                        b.v4
+#endif
+                },
+                true, M, nchunk, 1, 256, vm::kLaneChunkLds);
+#ifdef M5N_PACKED
+            s.q.dispatch(s.k.attn_merge_lanes,
+                         vm::AttnMergeLanesKA{{{s.apart, s.astat, s.o_att, 0, nh, nchunk, topk}, s.fxq, s.fxd}, hist},
+                         true, nh, M);
+#else
             s.q.dispatch(s.k.attn_merge_lanes, vm::AttnMergeLanesKA{{{s.apart, s.astat, s.o_att, 0, nh, nchunk, topk}, s.fxq, s.fxd}, lane_rows}, true, nh, M);
+#endif
             return launch(s, o);
         }
         if (moe) stage2(M + up_wgs);
         else s.q.dispatch(s.k.idx_prep, s2.prep, true, M);
         if (select) {
-            s.q.dispatch(s.k.idx_score, mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, kCtxCap}, true, M, (n + 63) / 64, 1, 64);
-            s.q.dispatch(s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, kCtxCap, topk}, true, M);
+            s.q.dispatch(s.k.idx_score, mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, ctx_rows}, true, M, (n + 63) / 64, 1, 64);
+            s.q.dispatch(s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, ctx_rows, topk}, true, M);
         }
         s.q.dispatch(s.k.attn_chunk, mk::AttnChunkArgs{s.qrow, b.kv, s.sel, s.apart, s.astat, pos, nh, nchunk, topk}, true, M, nchunk);
         s.q.dispatch(s.k.attn_merge_fast, vm::AttnMergeQ8KA{{s.apart, s.astat, s.o_att, pos, nh, nchunk, topk}, s.fxq, s.fxd}, true, nh, M);
@@ -1360,7 +2199,9 @@ struct Engine {
             s1.ln_wgs = M;
             s1.kv = mk::KvAppendArgs{s.kf, s.vf, b.kv, pos};
             s1.q = mk::AttnQArgs{s.q_att, s.qrow};
+#ifndef M5N_PACKED
             s1.attn_waves = M * (4 + 2 * (b.q.rows / mk::kHeadDim));
+#endif
         }
         if (moe) {
             t0.add(gemv_part(0, s.sc, {{b.lat_down, s.z, vm::kLatentDim}}, tune.lat), false);
@@ -1373,6 +2214,13 @@ struct Engine {
         }
         launch(s, true, t0);
         if (select) s.q.dispatch(s.k.layernorm, mk::LayerNormArgs{s.h, b.qn_w, b.qn_b, s.xn, D, 1e-6f}, true, M);
+#ifdef M5N_PACKED
+        // Keep Q8-only subgroups out of the stock fused scalar kernels.
+        if (!gdp) {
+            s.q.dispatch(s.k.kv_append,s1.kv,!select,4,M,1,64);
+            s.q.dispatch(s.k.attn_q,s1.q,false,2,M*(b.q.rows/mk::kHeadDim),1,64);
+        }
+#endif
         s.q.dispatch(M > 1 ? s.k.stage1_m : opt.router_quick1 ? s.k.stage1_quick1 : s.k.stage1, s1, !select,
                      s1.gdp_wgs + s1.ln_wgs + (M > 1 && moe) + (s1.moe_waves + s1.attn_waves + 3) / 4);
         if (select) gemv(s, true, s.xn, {{b.idx_q, s.iqf, mk::kIdxHeads * mk::kIdxDim}});
@@ -1385,6 +2233,13 @@ struct Engine {
         if (gdp) {
             const uint64_t norm = s1.gdp.o_norm;
             const std::vector<Seg> o{{b.o, s.u, D}};
+            if (b.o.packed) {
+                FastSet output(M, 2);
+                output.add(b.o, s.mixv, nullptr, s.u, D, vm::kSegHNorm).o_norm = reinterpret_cast<const float*>(norm);
+                launch(s, output);
+                if (moe) s.q.dispatch(s.k.up, up, false, items, (b.hs + 63) / 64);
+                return moe && !overlaps(b) ? experts_down(true) : void();
+            }
             if (!moe) return gemv(s, true, s.mixv, o, 4, norm);
             const GemvPart g = gemv_part(0, s.mixv, o, tune.out);
             s2.o = g.a;
@@ -1392,26 +2247,36 @@ struct Engine {
             s2.up = up;
             s2.o_wgs = g.wgs;
             s2.items = items;
-            s.q.dispatch(M > 1 ? s.k.stage2_m : s.k.stage2, s2, true, g.wgs + up_wgs, 1, 1, 256, g.lds);
+            s.q.dispatch(M > 1 ? s.k.stage2_m : s.k.stage2, s2, true, g.wgs + (kCompact ? 0 : up_wgs), 1, 1, 256, g.lds);
+            if (kCompact) s.q.dispatch(s.k.up, up, false, items, (b.hs + 63) / 64);
             return overlaps(b) ? void() : experts_down(true);
         }
         const uint32_t nh = b.q.rows / mk::kHeadDim, nchunk = (std::min(n, topk) + mk::kChunk - 1) / mk::kChunk;
         const mk::IdxPrepArgs prep{s.ikn, s.iqf, s.wp, b.ikey, s.iqrow, s.iw, pos};
         if (moe) {
             s2.prep = prep;
+#ifdef M5N_PACKED
+            s.q.dispatch(s.k.idx_prep,prep,true,M);
+            s2.prep_wgs = 0;
+#else
             s2.prep_wgs = M;
+#endif
             s2.up = up;
             s2.items = items;
-            s.q.dispatch(M > 1 ? s.k.stage2_m : s.k.stage2, s2, true, M + up_wgs);
+#ifdef M5N_PACKED
+            s.q.dispatch(s.k.up, up, true, items, (b.hs + 63) / 64);
+#else
+            s.q.dispatch(M > 1 ? s.k.stage2_m : s.k.stage2, s2, true, s2.prep_wgs + up_wgs);
+#endif
         } else {
             s.q.dispatch(s.k.idx_prep, prep, true, M);
         }
         if (select) {
-            s.q.dispatch(s.k.idx_score, mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, kCtxCap}, true, M, (n + 63) / 64, 1, 64);
-            s.q.dispatch(s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, kCtxCap, topk}, true, M);
+            s.q.dispatch(s.k.idx_score, mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, ctx_rows}, true, M, (n + 63) / 64, 1, 64);
+            s.q.dispatch(s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, ctx_rows, topk}, true, M);
         }
         const mk::AttnChunkArgs chunk{s.qrow, b.kv, s.sel, s.apart, s.astat, pos, nh, nchunk, topk};
-        if (moe && attn_down && tune.down == 1 && M == 1) {
+        if (!kCompact && moe && attn_down && tune.down == 1 && M == 1) {
             s.q.dispatch(s.k.attn_down, vm::AttnDownKA{chunk, down, items}, true, nchunk + items * (vm::kLatentDim / 64));
         } else {
             s.q.dispatch(s.k.attn_chunk, chunk, true, M, nchunk);
@@ -1641,7 +2506,15 @@ struct Engine {
                 s.q.dispatch(s.k.sattn_prep_qkvik,
                              PrepQkvikKA{s.qkvik_out, b.kn_w, b.kn_b, s.qrow, b.kv, b.ikey, pos, nh, qkvik_stride},
                              true, 2u * nh + 5u, M, 1u, 64u);
-                if (n > topk) {  // indexer query path only needed beyond topk (ikey cache already written above!)
+                bool coarse_prefill=false;
+#ifdef M5N_PACKED
+                coarse_prefill=fast_read && pos>=65536 && topk==2048;
+#endif
+                if (n > topk
+#ifdef M5N_PACKED
+                    && !(coarse_prefill && b.reuse_previous)
+#endif
+                ) {
                     struct LnQ8KA { mk::LayerNormArgs ln; int8_t* q; float* sc; };
                     s.q.dispatch(s.k.layernorm_q8,
                                  LnQ8KA{mk::LayerNormArgs{s.h, b.qn_w, b.qn_b, s.xn, D, 1e-6f}, s.xnq, s.xns},
@@ -1650,12 +2523,34 @@ struct Engine {
                     s.q.dispatch(s.k.fmv, vm::FmvKA{b.idx_proj, s.h, s.wp, mk::kIdxHeads}, true, 1u, M, 1u, 256u);
                     struct IdxPrepQKA { const float* q; const float* wp; uint8_t* iq; float* iw; };
                     s.q.dispatch(s.k.idx_prep_q, IdxPrepQKA{s.iqf, s.wp, s.iqrow, s.iw}, true, M, 1u, 1u, 256u);
+#ifdef M5N_PACKED
+                    if(coarse_prefill){
+                        vm::LaneRows span{};
+                        span.lane_rows=pos;span.m=M;
+                        coarse_scan(s,b,span);
+                    } else {
+#endif
                     struct IdxScoreBatchKA { mk::IdxScoreArgs s; uint32_t M; };
                     s.q.dispatch(s.k.idx_score_batch,
-                                 IdxScoreBatchKA{mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, kCtxCap}, M},
+                                 IdxScoreBatchKA{mk::IdxScoreArgs{b.ikey, s.iqrow, s.iw, s.score, pos, ctx_rows}, M},
                                  true, (n + 63u) / 64u, 1u, 1u, 256u);
-                    s.q.dispatch(s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, kCtxCap, topk},
+#ifdef M5N_PACKED
+                    if(pos>=32768 && ctx_rows<=262144) {
+                        vm::LaneRows span{};
+                        span.m=M;
+                        span.lane_rows=pos;
+                        for(uint32_t pass=0;pass<=5;++pass) {
+                            const vm::IdxSelectLanesKA arg{{s.score,s.sel,pass,ctx_rows,topk},span};
+                            s.q.dispatch(s.k.radix_slab,arg,true,M,64);
+                            if(pass<5) s.q.dispatch(s.k.radix_merge,arg,true,M);
+                        }
+                    } else
+#endif
+                    s.q.dispatch(s.k.idx_select, mk::IdxSelectArgs{s.score, s.sel, pos, ctx_rows, topk},
                                  true, M, 1u, 1u, 256u);
+#ifdef M5N_PACKED
+                    }
+#endif
                 }
                 struct AttnChunkFastKA { mk::AttnChunkArgs a; uint32_t chunk_keys; };
                 s.q.dispatch(s.k.attn_chunk_fast,
@@ -1964,7 +2859,7 @@ struct Engine {
         return int(id);
     }
     void record_argmax(uint32_t first, uint32_t rows, bool draft) {
-        if (rows > 8) die("argmax: too many rows");
+        if (rows > vm::kLaneMaxRows) die("argmax: too many rows");
         const uint32_t keep = M;
         const bool fast = !draft && rows > 1 && fast_m();  // the head's input is there in Q8 form
         const uint8_t* xq[R] = {};
@@ -1975,7 +2870,30 @@ struct Engine {
             const Mat& w = draft ? s.out_short : s.out;
             const uint32_t at = draft ? s.short_base : base;
             const float* x = (draft ? s.h : head_in(s)) + size_t(first) * D;
+#ifdef M5N_PACKED
+            if (w.packed) {
+                if (!fast) s.q.dispatch(s.k.quant, mk::QuantArgs{x, s.fxq, s.fxd, D, 0, 0}, true, D / 64, rows, 1, 64);
+                unsigned v = rows <= 4 ? 6 : 10;
+                const unsigned split = 4;
+                unsigned h = 2 + v / 4;
+                if (fast && rows >= 8) {
+                    const unsigned code = rows == 8 || rows >= 25 || (rows >= 13 && rows <= 16) ? 5
+                                          : rows <= 10 || (rows >= 17 && rows <= 20)            ? 17
+                                                                                                : 29;
+                    v = 44 + code;
+                    h = 4 + code / 12;
+                }
+                FastSet t(rows, 2);
+                auto& seg = t.add(w, fast ? (const void*)xq[&s - r] : s.fxq, fast ? nullptr : s.fxd, s.logits, w.rows);
+                seg.wg_end = (((w.rows + 63) / 64) * ((rows + h - 1) / h) * split + 3) / 4;
+                seg.y_q_cols = (w.rows + 255) / 256;
+                seg.y_xd = s.tmp;
+                s.q.dispatch(s.sp[v], t.a, true, seg.wg_end);
+                if (split > 1) s.q.dispatch(s.red[v], t.a, true, seg.y_q_cols, rows);
+            } else if (fast) {
+#else
             if (fast) {
+#endif
                 FastSet t(rows, 2);  // M is rows here
                 t.add(w, xq[&s - r], nullptr, s.logits, w.rows);
                 launch(s, t);
@@ -2025,7 +2943,7 @@ struct Engine {
         const bool dumping = !dump.empty(), fast = prefill_path(rows);
         M = rows;
         trunk = true;
-        cur ^= 1;
+        cur = (cur + 1) % (lanes > 4 ? 3 : 2);
         const uint32_t at = pos;
         pos = base;
         if (fast) {
@@ -2124,7 +3042,7 @@ struct Engine {
         a.lane_rows = per_lane;
         for (const vm::LaneRow& w : rows) {
             const uint32_t t = a.m++;
-            a.row[t] = w.pos | w.lane << 16;
+            a.row[t] = w.pos | w.lane << vm::kPositionBits;
             if (t && w.lane == rows[t - 1].lane) {
                 if (w.pos != rows[t - 1].pos + 1) die("lanes: rows of one chat must follow each other");
                 a.run[a.runs - 1] += 1u << 8;
@@ -2140,9 +3058,27 @@ struct Engine {
         if (rows.empty() || rows.size() > vm::kLaneMaxRows) die("lanes: rows out of range");
         for (const vm::LaneRow& w : rows) if (w.lane >= lanes || w.pos >= ctx_rows) die("lanes: context capacity exceeded");
         rec_rows = rows;
-        if (use_mtp) cur ^= 1;  // never recorded ahead then; the drafts read the hidden rows of the last step
+        if (use_mtp) cur = (cur + 1) % (lanes > 4 ? 3 : 2);  // never recorded ahead then; the drafts read the hidden rows of the last step
         if (rows.size() == 1) {
             set_lane(rows[0].lane);
+            // Stock scalar GDP expects the exact state at p%8. First
+            // materialize to a non-overlapping slot, then copy after a
+            // dispatch barrier. Never alter live metadata while recording.
+            if (replay_live[lane]) {
+                const uint32_t p = rows[0].pos, origin = replay_origin[lane];
+                if (p < origin) die("GDP replay before origin");
+                for (auto& s : r) for (auto& b : s.blocks) if (b.mixer == 'G') {
+                    vm::GdpReplayKA ka{};
+                    ka.g = b.gdp;  // set_lane already offset both rings
+                    ka.runs[0] = {0, 0, p, 0, origin};
+                    s.q.dispatch(s.k.gdp_replay, ka, true, ka.g.nh, 4);
+                    const uint32_t bytes = uint32_t(gdp_state(ka.g.nh));
+                    const uint64_t src = ka.g.s_ring + ((origin + 6u) & 7u) * bytes;
+                    const uint64_t dst = ka.g.s_ring + (p & 7u) * bytes;
+                    if (src != dst) s.q.dispatch(s.k.state_copy, vm::StateCopyKA{dst, src, bytes, 0}, true,
+                                                  (bytes + vm::kCacheCopyGroup - 1) / vm::kCacheCopyGroup);
+                }
+            }
             record_step(rows[0].pos);
             for (uint32_t k = 0; k < R; ++k) lane_token[k][0] = token_at[k];
             return;
@@ -2170,6 +3106,9 @@ struct Engine {
         for (int t : toks) if (t < 0 || uint32_t(t) >= vm::kVocab) die("token id out of range");
         if (recorded && rec_rows != rows) drop_recorded();
         steps_ahead += recorded;
+#ifdef M5N_TAGS
+        if(abl==7)for(auto& s:r)s.q.tag=true;
+#endif
         if (!recorded) record_rows(rows);
         for (uint32_t k = 0; k < R; ++k)
             for (size_t t = 0; t < rows.size(); ++t) *lane_token[k][t] = uint32_t(toks[t]);
@@ -2178,8 +3117,29 @@ struct Engine {
         seq_done = seq;
         used_done = used;
         ++lane_steps[rows.size()];
+        // Record-ahead may be discarded, so update the epoch only on submission.
+        if (replay) for (const auto& w : rows) {
+            if (!replay_live[w.lane]) replay_origin[w.lane] = w.pos;
+            replay_live[w.lane] = rows.size() > 1;
+        }
         if (ahead && !use_mtp && !next.empty()) record_rows(next);
         join();
+#ifdef M5N_TAGS
+        if(abl==7)for(auto& s:r)s.q.read_tags();
+        if(abl==11 && cap_rows){
+            std::ofstream out("real"+std::to_string(cap_rows)+".bin",std::ios::binary);
+            uint32_t hdr[]={cap_rows,snap.rows,snap.cols,unsigned(snap.xd!=nullptr)};
+            out.write((char*)hdr,sizeof hdr);
+            auto dump=[&](const void* src,size_t n){
+                std::vector<char> v(n);sys.from_device(v.data(),src,n);out.write(v.data(),n);
+            };
+            dump(saved,cap_rows*3072*9/8);
+            size_t n=size_t(snap.rows)*snap.cols;
+            dump(snap.wq,n);dump(snap.wd,n/16);
+            if(!out)die("snapshot write");
+            cap_rows=0;
+        }
+#endif
         return read_argmax(uint32_t(rows.size()), nullptr);
     }
     // Raw step without host work between tokens: the next token's packets are recorded while this one runs.
@@ -2226,7 +3186,47 @@ struct Engine {
         std::fprintf(stderr, "vj_m5n_engine: exchange sequence numbers restarted\n");
         seq = seq_done = seq_p = 0;
     }
-    int prefill(const std::vector<int>& ids, uint32_t chunk, float* margin) {
+    std::array<vm::ResidentPrefix, vm::kLaneMaxLanes> resident;
+#include "tools/m5n/m5n_retained.inc"
+#ifdef M5N_V4
+    // Keep the stock Q8 view as the parity reference and for scalar prefill.
+    // The multi-row candidate reads four-bit values for the common prefix.
+    void pack_archive() {
+        size_t plane=0;
+        for(auto& s:r){
+            const auto pack=[&](Block& b) {
+                if(b.v4) return;
+                const auto& src=snapshot.root.planes.at(plane);
+                plane+=2;
+                std::vector<uint8_t> v(size_t(boundary)*136);
+                size_t n=0;
+                for(auto& pg:src.pages) for(size_t i=0;i<pg->size();i+=mk::kKvRow){
+                    const auto* row=pg->data()+i;
+                    auto* out=v.data()+136*n++;
+                    for(int j=0;j<128;++j) {
+                        auto nibble=[](int x){return 8+((x*7+(x<0?-63:63))/127);};
+                        out[j]=uint8_t(nibble(int8_t(row[256+j*2])) | (nibble(int8_t(row[257+j*2]))<<4));
+                    }
+                    float sc[2];
+                    std::memcpy(sc,row+520,8);
+                    for(auto& z:sc) z*=127.f/7.f;
+                    std::memcpy(out+128,sc,8);
+                }
+                if(n!=boundary)die("bad V4 root length");
+                b.v4=static_cast<uint8_t*>(s.q.alloc(v.size()));
+                sys.to_device(b.v4,v.data(),v.size());
+            };
+            for(auto& b:s.blocks)if(b.mixer!='G')pack(b);
+            pack(s.mtp);
+            ++plane;
+        }
+    }
+#endif
+    int prefill(const std::vector<int>& ids, uint32_t chunk, float* margin, uint32_t* offset=nullptr) {
+#ifdef M5N_RADIX
+        if(index_mode==stride2) for(auto& rank:r) for(auto& block:rank.blocks) block.prior_rows.m=0;
+#endif
+        replay_live[lane] = false;  // prefill starts fresh or restores a stock prompt snapshot
         drop_recorded();
         renew_sequences();
         pos = 0;  // ring buffers and KV caches need no clearing: position 0 never reads them
@@ -2234,6 +3234,26 @@ struct Engine {
         cached = 0;
         vm::PromptCache::Plan plan;
         const bool keep = cache_use && cache_pages && chunk == vm::kCacheChunk && fast_prefill && dump.empty() && !probe && finals.empty();
+        const bool local = kResident && cache_use && cache_slots && chunk == vm::kCacheChunk;
+        const uint32_t checkpoint = local ? uint32_t((ids.size() - 1) / chunk * chunk) : 0;
+        if(offset && *offset){
+            pos=*offset;
+            if(use_mtp) for(uint32_t k=0;k<R;++k)r[k].prev=lane_prev[lane][k];
+        } else if (kResident) {
+            if (local) exchange_resting(ids);
+            if (local) pos = cached = resident[lane].match(ids);
+#ifdef M5N_COW
+#ifdef M5N_V4
+            if (archive_loaded && !r[0].mtp.v4) pack_archive();
+#endif
+            if (archive_locked && cached<boundary) die("refusing nonmatching shared prefix");
+#endif
+            if (cached) {
+                record_state(lane, false);
+                for (auto& s : r) s.prev = s.cache_prev;
+            }
+            resident[lane].tokens.clear();
+        }
         if (keep) {
             if (ids.size() > ctx_rows) die("context capacity exceeded");
             plan = pcache.begin(ids, use_mtp);
@@ -2251,7 +3271,8 @@ struct Engine {
             flush();
         };
         int next = -1;
-        for (const auto& c : vm::prefill_plan(ids.size(), chunk, cached)) {
+        const size_t end=offset?std::min(ids.size(),size_t(pos)+chunk):ids.size();
+        for (const auto& c : vm::prefill_plan(end, chunk, pos)) {
             const uint32_t rows = uint32_t(c.rows), base = uint32_t(c.begin);
             if (stop_prompt && stop_prompt()) {
                 if (keep) {
@@ -2265,7 +3286,8 @@ struct Engine {
                 return -1;
             }
             stay_cool();
-            const auto out = forward(ids.data() + base, rows, base, c.lm_head ? rows - 1 : rows, margin);
+            const bool final=base+rows==ids.size();
+            const auto out = forward(ids.data() + base, rows, base, final ? rows - 1 : rows, margin);
             if (use_mtp) {
                 if (!prefill_path(rows)) {  // else done by forward
                     mtp_append(ids.data() + base, 0, rows, base);
@@ -2274,11 +3296,15 @@ struct Engine {
                 keep_rows(rows);
             }
             pos = base + rows;
+            if (kResident && pos % 8192 == 0) std::fprintf(stderr, "lane %u prefill %u/%zu at %lld ms\n", lane, pos, ids.size(), (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+            if (local && pos == checkpoint) record_state(lane, true);
             if (saved < plan.saves.size() && pos == plan.saves[saved].chunks * vm::kCacheChunk) record_state(plan.saves[saved++].slot, true);  // before the next chunk
-            if (c.lm_head) next = out.back();
+            if (final) next = out.back();
+            else if(offset){*offset=pos;return -1;}
         }
         if (saved != plan.saves.size()) die("prompt cache: a checkpoint was missed");
         store();
+        if (local) { resident[lane].save(ids, checkpoint); publish(); }
         return next;
     }
 
@@ -2405,7 +3431,7 @@ void print_profile(const Engine& e, std::FILE* to) {
         }
 }
 
-#include "tools/m5n/m5n_lane_sched.hpp"
+#include "tools/m5n/m5n_wide_sched.hpp"
 #include "tools/m5n/m5n_request.hpp"
 #include "tools/m5n/m5n_serve.hpp"
 
@@ -2423,7 +3449,16 @@ bool read_serve(vm::LineSource& in, bool block, size_t room, Req& out) {
     for (int k = 0; (block || k < 8) && in.next(line, block, idle); ++k) {  // bad lines must not hold up running chats
         if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
         vm::ServeRequest q;
-        const std::string bad = vm::parse_serve(line, int(vm::kVocab), room, q);
+        std::string bad = vm::parse_serve(line, int(vm::kVocab), room, q);
+        if(bad.empty() && !q.base.empty()){
+            if(q.base!=in.wire_id || in.wire_prefix.empty() ||
+               in.wire_prefix.size()+q.ids.size()+q.max_new>room)bad="invalid prefix reference";
+            else q.ids.insert(q.ids.begin(),in.wire_prefix.begin(),in.wire_prefix.end());
+        } else if(bad.empty() && q.ids.size()>8192){
+            const auto count=(q.ids.size()-1)/1024*1024;
+            in.wire_prefix.assign(q.ids.begin(),q.ids.begin()+count);
+            in.wire_id=q.id;
+        }
         if (bad.empty()) {
             out = Req{};
             out.id = q.id, out.ids = std::move(q.ids), out.max_new = q.max_new, out.cache = q.cache ? "" : "0";
@@ -2472,24 +3507,41 @@ void serve_lanes(Engine& e, std::deque<Req>& reqs, int lanes, const std::vector<
             }
             const size_t had = reqs.size();
             // A few at a time, so that running chats go on; more than 64 waiting ones stay in the pipe.
-            while (reqs.size() < had + 8 && reqs.size() < cached.size() + 64 && read_serve(*in, idle && reqs.size() == had, e.ctx_rows, q)) {
+            while (reqs.size() < had + vm::kLaneMaxLanes && reqs.size() < cached.size() + 64 && read_serve(*in, idle && reqs.size() == had, e.ctx_rows, q)) {
+#ifdef M5N_COW
+                if(q.ids.size()<=e.ctx_rows-Engine::boundary && e.archive_loaded) {
+                    const auto& base=e.snapshot.root.prefix.tokens;
+                    if(base.size()!=Engine::boundary || q.ids.size()+q.max_new>e.ctx_rows-base.size())die("invalid shared archive tail");
+                    q.ids.insert(q.ids.begin(),base.begin(),base.end());
+                }
+#endif
                 reqs.push_back(std::move(q));
                 todo.push_back({&reqs.back().ids, reqs.back().max_new});
             }
         }
         bool open() const { return in && !in->ended(); }
         double owed = 0;  // host time of the last commit, counted with the next draft or step
-        int prefill(uint32_t lane, size_t i, double& ms) {
+        uint64_t affinity(uint32_t lane, size_t i) const {
+            return kResident && cache && reqs[i].cache != "0" ? e.affinity(lane, reqs[i].ids) : 0;
+        }
+        bool interleave()const{return kResident && in && cache && !e.cache_pages && e.snapshot.path.empty();}
+        int prefill_slice(uint32_t lane,size_t i,uint32_t& offset,double& ms){
+            return prefill(lane,i,ms,&offset);
+        }
+        int prefill(uint32_t lane, size_t i, double& ms,uint32_t* offset=nullptr) {
+            const bool start=!offset||!*offset;
             cool_down();
             e.drop_recorded();
             const double paused = e.heat.paused_ms();
             const auto t = Clock::now();
             serving[lane] = i;
             e.cache_use = cache && reqs[i].cache != "0";
-            const int first = e.prefill_lane(lane, reqs[i].ids, uint32_t(reqs[i].chunk.empty() ? chunk : std::stoi(reqs[i].chunk)));
+            const int first = e.prefill_lane(lane, reqs[i].ids, uint32_t(reqs[i].chunk.empty() ? chunk : std::stoi(reqs[i].chunk)),offset);
             ms = ms_since(t) - (e.heat.paused_ms() - paused);  // the heat guard waits before every chunk
             cached.resize(std::max(cached.size(), i + 1));
-            cached[i] = e.cached;
+            if(start)cached[i] = e.cached;
+            if(offset && first<0 && *offset==32 && reqs[i].ids.size()>8192)
+                fprintf(stderr,"stream prefill start lane %u rows %zu\n",lane,reqs[i].ids.size());
             return first;
         }
         std::vector<int> step(const std::vector<vm::LaneRow>& rows, const std::vector<int>& toks, const std::vector<vm::LaneRow>& next, double& ms) {
@@ -2546,7 +3598,7 @@ void serve_lanes(Engine& e, std::deque<Req>& reqs, int lanes, const std::vector<
     const bool profile = e.r[0].q.profile;
     for (auto& s : e.r) s.q.set_profile(false);
     double ms;
-    if (!reqs.empty()) be.prefill(0, 0, ms);  // first-launch costs stay out of the timings
+    if (!reqs.empty() && !kResident) be.prefill(0, 0, ms);  // first-launch costs stay out of the timings
     for (auto& s : e.r) s.q.set_profile(profile);
     const auto hist = [](const auto& v, auto show) {
         std::string s = "[";
@@ -2569,6 +3621,7 @@ void serve_lanes(Engine& e, std::deque<Req>& reqs, int lanes, const std::vector<
         return s + "]";
     };
     const auto result = [&](size_t i, const vm::LaneResult& q) {
+        if (e.retain) e.touch_resting(q.lane);
         std::string ids;
         for (size_t t = 0; t < q.ids.size(); ++t) ids += (t ? "," : "") + std::to_string(q.ids[t]);
         std::fprintf(out, "VJ_M5N_RESULT {\"id\":%s,\"prompt_tokens\":%zu,\"chunk\":%d,\"spec\":\"%s\",\"prefill_ms\":%.3f,\"ids\":[%s],"
@@ -2577,7 +3630,7 @@ void serve_lanes(Engine& e, std::deque<Req>& reqs, int lanes, const std::vector<
                     reqs[i].id.c_str(), reqs[i].ids.size(), reqs[i].chunk.empty() ? chunk : std::stoi(reqs[i].chunk), max_k ? "mtp" : "off", q.prefill_ms, ids.c_str(),
                     q.decode_ms, q.drafted, q.accepted, list(q.k_hist).c_str(), list(q.tried).c_str(), list(q.hit).c_str(), int(e.fast_opt), int(max_k > 0), lanes, q.lane, q.eos ? "eos" : "length", hist(q.steps, count).c_str(), be.cached[i]);
         std::fflush(out);
-        if (in && reqs[i].cache != "0") {
+        if (!kResident && in && reqs[i].cache != "0") {
             be.ended.push_back(reqs[i].ids);
             be.ended.back().insert(be.ended.back().end(), q.ids.begin(), q.ids.end());
             if (be.ended.size() > size_t(lanes)) be.ended.pop_front();
@@ -2585,8 +3638,12 @@ void serve_lanes(Engine& e, std::deque<Req>& reqs, int lanes, const std::vector<
         if (in) std::vector<int>().swap(reqs[i].ids);  // a server must not grow with every request
     };
     vm::LaneGate gate;
-    const vm::LaneStats st = max_k ? vm::run_lanes_spec(be, todo, uint32_t(lanes), eos, e.topk, max_k, gate, result)
+    vm::WideStats ws;
+    const vm::LaneStats st = max_k && e.wide_verify ? vm::run_lanes_wide(be,todo,uint32_t(lanes),eos,e.topk,max_k,gate,result,&ws)
+                                   : max_k ? vm::run_lanes_spec(be, todo, uint32_t(lanes), eos, e.topk, max_k, gate, result)
                                    : vm::run_lanes(be, todo, uint32_t(lanes), eos, e.topk, result);
+    std::fprintf(stderr,"thermal pause_ms=%.1f peak_j=%.1f\n",e.heat.paused_ms()-paused0,e.heat.peak_junction());
+    if (ws.rounds) std::fprintf(stderr,"wide rounds=%zu split=%zu peak=%zu backoff=%zu\n",ws.rounds,ws.split,ws.max_rows,ws.backoffs);
     std::array<uint64_t, vm::kLaneMaxRows + 1> ran{};  // counted where the packets are submitted, not by the scheduler
     for (size_t i = 0; i < ran.size(); ++i) ran[i] = e.lane_steps[i] - steps0[i];
     const auto mean = [](const std::vector<float>& v) {
@@ -2688,6 +3745,8 @@ std::vector<Variant> parse_variants(const std::string& s) {
 
 int main(int argc, char** argv) {
     bool profile = false;
+    std::string draft_map_file, snapshot_path; bool create_snapshot=false, wide_verify=false;
+    bool retain = false, share_prefix = false;
     std::string gguf, kdir, ids, prompts, dump, devices = "0,0,0";
     int n = 8, layers = vm::kBlocks, topk = mk::kAttnTopk;
     int lanes = 1, cache_mb = -1;  // -1: the default, 6144 with --serve, else none
@@ -2714,6 +3773,12 @@ int main(int argc, char** argv) {
         else if (a == "--dsa-topk") topk = std::stoi(val());  // test override (<= 2048)
         else if (a == "--spec") spec = val();
         else if (a == "--chunk") chunk = std::stoi(val());
+        else if (a == "--draft-map") draft_map_file = val();
+        else if (a == "--snapshot") snapshot_path=val();
+        else if (a == "--save-prefix") create_snapshot=true;
+        else if (a == "--wide-verify") wide_verify=true;
+        else if (a == "--share-prefix") share_prefix = true;
+        else if (a == "--retain-two") retain = true;
         else if (a == "--shortlist") shortlist = std::stoi(val());
         else if (a == "--min-k") min_k = std::stoi(val());
         else if (a == "--max-k") max_k = std::stoi(val());
@@ -2742,21 +3807,21 @@ int main(int argc, char** argv) {
         else die("unknown argument " + a);
     }
     if (kdir.empty()) kdir = std::filesystem::read_symlink("/proc/self/exe").parent_path().string();
-    if (!gguf.empty() && std::filesystem::is_directory(gguf)) {  // --pack DIR: the one GGUF inside
+    if (!gguf.empty() && std::filesystem::is_directory(gguf)) {  // --pack DIR: the one .gguf inside
         std::string found;
         for (const auto& f : std::filesystem::directory_iterator(gguf))
-            if (f.path().extension() == ".g" "guf") {
-                if (!found.empty()) die("more than one .GGUF in " + gguf);
+            if (f.path().extension() == ".gguf") {
+                if (!found.empty()) die("more than one .gguf in " + gguf);
                 found = f.path().string();
             }
-        if (found.empty()) die("no .GGUF in " + gguf);
+        if (found.empty()) die("no .gguf in " + gguf);
         gguf = found;
     }
     if (gguf.empty() || (ids.empty() && prompts.empty() && !serve))
-        die("usage: vj_m5n_engine --gguf M.GGUF --kernels DIR (--ids 1,2,3 [-n 8] [--dump DIR] | --prompts P.jsonl | --serve (request lines on standard input)) "
+        die("usage: vj_m5n_engine --gguf M.gguf --kernels DIR (--ids 1,2,3 [-n 8] [--dump DIR] | --prompts P.jsonl | --serve (request lines on standard input)) "
             "[--prompt-cache MB (per card; 0: off)] [--cache-check] "
             "[--spec off|mtp] [--chunk C] [--shortlist N] [--min-k 1] [--max-k 3 (--lanes: 1)] [--draft-test] [--mtp-probe] [--fast-m] [--draft-screen] "
-            "[--eos ID,..] [--lanes N (1..8 chats in one step, greedy; with --prompts or --serve) [--spec mtp, up to 4 chats [--draft-check]]] "
+            "[--eos ID,..] [--lanes N (1..8 chats in one step, greedy; with --prompts or --serve) [--spec mtp, up to 8 chats [--draft-check]]] "
             "[--step-opts up-wide,router-quick,up-wide8,router-split,router-quick1,up-wide1,pre-gemm,pre-router-gemm | none] "
             "[--variants \"NAME=step-opts;spec;max-k;no-ahead,profile|NAME2=..\" [--variant-dir DIR]] "
             "[--profile] [--host-kernarg] [--no-ahead] [--legacy-prefill] [--legacy-kernels] [--devices 0,1,2] [--layers N (parity on a truncated model)]");
@@ -2775,12 +3840,17 @@ int main(int argc, char** argv) {
     if (cache_mb < -1) die("--prompt-cache: MB per card, 0 for none");
     const bool cache_given = cache_mb >= 0;
     if (!cache_given) cache_mb = serve ? 6144 : 0;
+    if (retain && !cache_mb) die("--retain-two requires a prompt cache");
     if (cache_check && (!cache_mb || lanes > 1)) die("--cache-check needs --prompt-cache and one chat");
     if (serve && lanes == 1 && spec == "mtp") fast_m = draft_screen = true;  // the fastest settings measured for one chat
     const bool max_k_given = max_k != -1;
     if (!max_k_given) max_k = lanes > 1 ? 1 : int(vm::kMtpDepth);  // deeper drafts gained nothing with --lanes
+#ifdef M5N_PACKED
+    if(max_k==0 && lanes==10 && serve && spec=="mtp")min_k=0;
+    else
+#endif
     if (min_k < 0 || max_k < 1 || max_k > int(vm::kMtpDepth) || min_k > max_k) die("--min-k and --max-k: 0 <= min-k <= max-k, max-k 1.." + std::to_string(vm::kMtpDepth));
-    if (lanes > 1 && min_k != 1) die("--min-k: not with --lanes");
+    if (lanes > 1 && max_k && min_k != 1) die("--min-k: not with --lanes");
     if (lanes > 1 && ((prompts.empty() && !serve) || !dump.empty() || mtp_probe || no_merge || no_overlap || legacy_prefill || legacy_kernels))
         die("--lanes needs --prompts and the default kernels; not with --dump, --mtp-probe, --no-merge, --no-overlap or --legacy-*");
 
@@ -2795,7 +3865,6 @@ int main(int argc, char** argv) {
         for (const Variant& v : vars) if (v.max_k) spec = "mtp";  // load the draft block
     }
     if (lanes > 1 && spec == "mtp") {
-        if (lanes > int(kDraftLanes)) die("--lanes with --spec mtp: up to 4 lanes, a step has 8 rows");
         draft_screen = true;  // the only draft head for several chats
     }
     if ((draft_check || (lanes > 1 && draft_test)) && (lanes == 1 || spec != "mtp")) die("--draft-check and --draft-test with --lanes need --spec mtp");
@@ -2810,7 +3879,9 @@ int main(int argc, char** argv) {
     };
     struct AtReturn { ~AtReturn() { if (auto* f = vjhsa::release_cards) vjhsa::release_cards = nullptr, f(); } } at_return;
     e.lanes = uint32_t(lanes);
-    e.ctx_rows = kCtxCap / uint32_t(lanes);
+    if (kResident && (lanes != int(vm::kLaneMaxLanes) || !serve || spec != "mtp" || chunk != 32))
+        die("long swarm requires --serve --lanes 8 --spec mtp --chunk 32");
+    e.ctx_rows = (lanes >= 8 ? kCtxCap : 32768u) / uint32_t(lanes);
     e.legacy = legacy_kernels;
     if (topk < 1 || topk > int(mk::kAttnTopk)) die("--dsa-topk out of range");
     e.topk = uint32_t(topk);
@@ -2819,6 +3890,28 @@ int main(int argc, char** argv) {
     e.probe = mtp_probe;
     if (const char* v = std::getenv("VJ_M5N_SEQ_START")) e.seq = e.seq_done = e.seq_p = uint32_t(std::strtoul(v, nullptr, 0));  // test hook
     e.fast_prefill = !legacy_prefill;
+    if (!kResident && (retain || !draft_map_file.empty())) die("host retention and draft map need the long swarm build");
+    if (share_prefix && !retain) die("--share-prefix needs --retain-two");
+    if (!snapshot_path.empty() && (!share_prefix || !cache_mb)) die("snapshot needs shared prefix and cache");
+    e.snapshot.path=snapshot_path;
+    e.snapshot.create=create_snapshot && !snapshot_path.empty();
+    e.wide_verify=wide_verify || vm::kLaneMaxRows > 8;
+    e.resting_int8=std::getenv("M5N_REST_INT8")!=nullptr;
+    e.resting_ttl_sec=30;
+#ifdef M5N_COW
+    if (!wide_verify || snapshot_path.empty() || create_snapshot || topk!=int(mk::kAttnTopk))
+        die("shared archive requires wide verification and read-only snapshot");
+#endif
+    e.share_prefix = share_prefix;
+    e.retain = retain;
+    if (!draft_map_file.empty()) {
+        std::ifstream file(draft_map_file);
+        if (!file) die("cannot open draft map");
+        try { e.draft_map = vm::read_draft_map(file, vm::kVocab); }
+        catch (const std::exception& ex) { die(ex.what()); }
+        shortlist = int(e.draft_map.size());
+        std::fprintf(stderr, "draft screen: %d frequency-selected rows, full target head unchanged\n", shortlist);
+    }
     e.shortlist = uint32_t(shortlist);
     e.vram_kernarg = !host_kernarg;
     e.ar_system = ar_system;
@@ -2830,6 +3923,10 @@ int main(int argc, char** argv) {
         std::vector<int> t = int_list(v);
         if (t.size() == 6) t.push_back(1);  // down pieces of multi-row steps
         if (t.size() != 7 || (t[6] != 1 && t[6] != 2 && t[6] != 4) || *std::min_element(t.begin(), t.end()) < 1 || (t[5] != 1 && t[5] != 2 && t[5] != 4)) die("--tune: six or seven values");
+#ifdef M5N_PACKED
+        if (t[5] != 1 || t[6] != 1)
+            die("--tune: packed experts require one reduction chunk for both single and batched rows");
+#endif
         e.tune = {uint32_t(t[0]), uint32_t(t[1]), uint32_t(t[2]), uint32_t(t[3]), uint32_t(t[4]), uint32_t(t[5]), uint32_t(t[6])};
     };
     if (!tune.empty()) set_tune(tune);
@@ -2911,6 +4008,10 @@ int main(int argc, char** argv) {
     e.use_mtp = has_mtp || mtp_probe;
     e.has_screen = (e.has_screen || draft_screen) && has_mtp;
     e.fast_opt = fast_m;
+#ifdef M5N_PACKED
+    e.attn_down = false;
+    e.fast_opt = false;
+#endif
     e.screen = draft_screen;
     e.cap = std::max<uint32_t>(vm::kMtpDepth + 1, uint32_t(chunk));
     if (lanes > 1) e.cap = std::max(e.cap, vm::kLaneMaxRows);
@@ -2924,7 +4025,27 @@ int main(int argc, char** argv) {
     on_stop.sa_flags = 0;  // no restart: a write nobody reads must not hold the stop back
     for (int s : {SIGTERM, SIGINT}) sigaction(s, &on_stop, nullptr);
     std::signal(SIGPIPE, SIG_IGN);  // a reader that has gone must not end the run while the cards work
+#ifdef M5N_PACKED
+    if (e.topk < dwindow) die("draft window exceeds --dsa-topk");
+#endif
     e.load(gguf, kdir, devs, profile);
+#ifdef M5N_PACKED
+    if (!e.snapshot.path.empty()) {
+        const auto model = vm::session_model_key(e.L.g.path());
+        const auto build = vm::session_build_key(true);
+        if (model.empty() || build.empty()) die("snapshot identity unavailable");
+        e.snapshot.binding =
+            "Nano-ring-v2/" + model + "/" + build + "/" + std::to_string(ring) + "/" + std::to_string(dwindow);
+    }
+#endif
+    if (kResident && cache_mb) {
+        for (auto& s : e.r) {
+            s.cache_slot = static_cast<uint8_t*>(s.q.alloc(e.slot_bytes(s) * (e.lanes + uint32_t(e.share_prefix))));
+            s.cache_prev = e.f(s, D);
+        }
+        e.cache_slots = e.lanes;
+        cache_mb = 0;
+    }
     if (cache_mb) e.open_cache(uint32_t(cache_mb), devs, e.use_mtp);
     if (cache_given && cache_mb && !e.cache_pages) die("--prompt-cache: not enough free card memory");
     no_cool_down = serve;
@@ -2938,9 +4059,437 @@ int main(int argc, char** argv) {
         e.cache_use = false;
         e.ahead = !no_ahead;
         reqs.clear();
-        std::printf("VJ_M5N_READY {\"lanes\":%d,\"positions\":%u,\"cache_pages\":%u,\"cache_checkpoints\":%u}\n", lanes, e.ctx_rows, e.cache_pages, e.cache_slots);
+#ifdef M5N_PACKED
+        if(const char* root=std::getenv("M5N_PRIVATE")) {
+            std::ifstream input(std::string(root)+"/private.bin",std::ios::binary);
+            std::deque<Req> test;
+            e.cache_use=true;
+            for(int i=0;i<lanes;++i) {
+                unsigned n=0;
+                if(!input.read(reinterpret_cast<char*>(&n),4) || n<=Engine::boundary || n+64>e.ctx_rows)die("bad private input length");
+                Req& q=test.emplace_back();
+                q.id=std::to_string(i);
+                q.max_new=64;
+                q.ids.resize(n);
+                if(!input.read(reinterpret_cast<char*>(q.ids.data()),4*n))die("short private input");
+                e.set_lane(i);
+#ifdef M5N_COLD
+                if(!i && std::getenv("COLD_START")) {
+                    e.fast_read=true;
+                    e.index_mode=Engine::stacked;
+                    const uint32_t first=std::stoul(std::getenv("COLD_START"));
+                    if(first>Engine::boundary || first%32)die("bad start");
+                    vm::PrefixFile file;file.path="read.prefix";
+                    if(first){
+                        Engine::Resting saved;saved.prefix.save(q.ids,first);
+#ifdef M5N_PACKED
+                        e.full_fixture = true;
+                        if (!file.image(saved, false, e.layout(first))) die("bad read snapshot");
+#else
+                        if(!file.image(saved,false,e.layout(first)))die("bad read snapshot");
+#endif
+                        size_t j=0;
+                        e.visit_resting(first, [&](void* ptr, size_t bytes) {
+#ifdef M5N_PACKED
+                            saved.restore(j++, ptr, bytes,
+                                          [&](void* dst, void* src, size_t len) { e.import_plane(dst, src, len); });
+#else
+                            saved.restore(j++,ptr,bytes,[&](void* dst,void* src,size_t len){e.sys.to_device(dst,src,len);});
+#endif
+                        });
+#ifdef M5N_PACKED
+                        e.full_fixture = false;
+                        e.resident[0] = std::move(saved.prefix);
+#else
+                        e.resident[0]=std::move(saved.prefix);
+#endif
+                    }
+                    uint32_t offset=0;
+                    auto t=Clock::now();
+                    double pause=e.heat.paused_ms();
+                    while(true){
+                        int token=e.prefill_lane(0,q.ids,32,&offset);
+                        double elapsed=std::chrono::duration<double>(Clock::now()-t).count();
+                        if(offset%8192==0 || offset==Engine::boundary || elapsed>=116)
+                            fprintf(stderr,"READ %u %u %.6f %.3f\n",first,offset,elapsed,e.heat.paused_ms()-pause);
+                        if(token>=0)die("unexpected final cold row");
+                        if(offset==Engine::boundary || elapsed>=116){
+                            if(offset<Engine::boundary){e.record_state(0,true);e.flush();}
+                            e.resident[0].save(q.ids,offset);
+                            auto saved=e.capture(e.resident[0]);
+                            if(!file.image(saved,true,e.layout(offset),true))die("failed read checkpoint");
+                            fprintf(stderr,"SAVED %u\n",offset);
+                            if(offset<Engine::boundary)return 0;
+                            break;
+                        }
+                    }
+                } else
+#endif
+                if(!i) {
+                    vm::PrefixFile file;
+                    file.path=std::string(root)+"/only.prefix";
+                    Engine::Resting saved;
+                    saved.prefix.save(q.ids,Engine::boundary);
+#ifdef M5N_PACKED
+                    e.full_fixture = true;
+                    if (!file.image(saved, false, e.layout())) die("private digest mismatch");
+#else
+                    if(!file.image(saved,false,e.layout()))die("private digest mismatch");
+#endif
+                    size_t j=0;
+                    e.visit_resting(Engine::boundary, [&](void* ptr, size_t bytes) {
+#ifdef M5N_PACKED
+                        saved.restore(j++, ptr, bytes,
+                                      [&](void* dst, void* src, size_t len) { e.import_plane(dst, src, len); });
+#else
+                        saved.restore(j++,ptr,bytes,[&](void* dst,void* src,size_t len){e.sys.to_device(dst,src,len);});
+#endif
+                    });
+#ifdef M5N_PACKED
+                    e.full_fixture = false;
+                    e.resident[i] = std::move(saved.prefix);
+#else
+                    e.resident[i]=std::move(saved.prefix);
+#endif
+                } else if(!e.clone_prefix(q.ids))die("private fixture prefix mismatch");
+                std::fprintf(stderr,"private copy lane %d rows %zu\n",i,e.resident[i].tokens.size());
+            }
+            e.set_lane(0);
+            const char* probeMode=std::getenv("M5N_MEASURE");
+            std::string mode=probeMode?probeMode:"pi";
+            if (mode == "teacher") {
+                e.index_mode = std::getenv("M5N_STACKED") ? Engine::stacked : Engine::exact;
+                e.fast_read = std::getenv("M5N_FAST_READ") != nullptr;
+                auto teacher = [&](unsigned width, std::string name) {
+                    if (width < 1 || width > 3 || test.size() != 10 || width * 10 > vm::kLaneMaxRows) die("teacher width");
+                    int ref[10][64];
+                    std::ifstream tr("truth.i32", std::ios::binary);
+                    if (!tr.read((char*)ref, sizeof ref) || tr.peek() != EOF) die("reference length");
+                    for (auto& answer : ref)
+                        for (int id : answer)
+                            if (unsigned(id) >= vm::kVocab) die("reference token");
+                    if (std::filesystem::exists(name + ".f32")) die("teacher trace already exists");
+                    std::ofstream out(name + ".f32", std::ios::binary);
+                    if (!out) die("create logit capture");
+                    size_t got = 0, total = 0;
+                    std::vector<std::vector<float>> v(3);
+                    auto read = [&](unsigned rows) {
+                        for (unsigned k = 0; k < 3; k++) {
+                            auto& rank = e.r[k];
+                            if (rank.out.rows != vm::kVocabSplit[k]) die("head shards");
+                            v[k].resize(size_t(rank.out.rows) * rows);
+                            e.sys.from_device(v[k].data(), rank.logits, v[k].size() * 4);
+                        }
+                    };
+                    auto one = [&](int i, int t, unsigned row, int token) {
+                        uint32_t meta[2] = {uint32_t(i), uint32_t(t)};
+                        out.write((char*)meta, sizeof meta);
+                        int best = -1, n = 0;
+                        float max = -INFINITY;
+                        for (unsigned k = 0; k < 3; k++) {
+                            unsigned len = e.r[k].out.rows;
+                            float* x = v[k].data() + row * len;
+                            out.write((char*)x, len * 4);
+                            for (unsigned j = 0; j < len; ++j) {
+                                if (!std::isfinite(x[j])) die("nonfinite full logits");
+                                if (x[j] > max) {
+                                    max = x[j];
+                                    best = n + j;
+                                }
+                            }
+                            n += int(len);
+                        }
+                        if (n != vm::kVocab || best != token || !out) die("logit argmax or file");
+                        got += token == ref[i][t];
+                        ++total;
+                    };
+                    e.flush();
+                    for (int i = 0; i < 10; i++) {
+                        int t = e.prefill_lane(i, test[i].ids, 32);
+                        if (e.cached != Engine::boundary) die("uncached reference prefill");
+                        read(1);
+                        one(i, 0, 0, t);
+                    }
+                    e.set_lane(0);
+                    for (unsigned t = 1; t < 64; t += width) {
+                        unsigned w = std::min(width, 64 - t);
+                        std::vector<vm::LaneRow> rows;
+                        std::vector<int> tok;
+                        for (int i = 0; i < 10; i++)
+                            for (unsigned j = 0; j < w; j++) {
+                                rows.push_back({uint32_t(i), uint32_t(test[i].ids.size() + t + j - 1)});
+                                tok.push_back(ref[i][t + j - 1]);
+                            }
+                        e.stay_cool();
+                        auto result = e.step_rows(rows, tok, {});
+                        read(rows.size());
+                        for (size_t j = 0; j < rows.size(); j++)
+                            one(j / w, t + j % w, j, result.at(j));
+                    }
+                    out.close();
+                    if (!out || total != 640) die("teacher length");
+                    fprintf(stderr, "TEACH %s width %d top1 %zu/%zu pause %.0f\n", name.c_str(), width, got, total,
+                            e.heat.paused_ms());
+                };
+                for (unsigned w = 1; w <= 3; ++w)
+                    teacher(w, "teacher" + std::to_string(w * 10));
+                return 0;
+            }
+            if(mode=="final"){
+                e.index_mode=std::getenv("M5N_STACKED")?Engine::stacked:Engine::exact;
+                e.fast_read=std::getenv("M5N_FAST_READ")!=nullptr;
+                for(int d:{0,1}){
+                    fprintf(stderr,"rollback trace %d\n",d);
+                    serve_lanes(e,test,lanes,eos_list,32,d,false,false,stderr);
+                }
+                mode="pi";
+            }
+            if(mode=="arms"||mode=="tags"||mode=="finish"||mode=="shapes") {
+                std::vector<std::vector<int>> oracle(10);
+                const auto arm=[&](const char* name,int width,int steps,bool profile,int flag) {
+                    const int count=std::min(width,10), run=width/count;
+                    e.abl=0;
+                    e.index_mode=flag==4?Engine::coarse:flag==5?Engine::cross:flag==6?Engine::stacked:Engine::exact;
+                    std::vector<vm::LaneRow> rows;
+                    std::vector<int> tok;
+                    for(int i=0;i<count;++i){
+                        const auto t=e.prefill_lane(i,test[i].ids,32);
+                        if(oracle[i].empty())oracle[i].push_back(t);
+                        for(int j=0;j<run;++j)rows.push_back({uint32_t(i),uint32_t(test[i].ids.size()+j)});
+                    }
+                    e.set_lane(0);
+                    e.abl=flag;
+                    e.dense_bytes=0;
+                    for(auto& rank:e.r)rank.q.set_profile(profile);
+                    const double cool=e.heat.paused_ms();
+                    const auto t=Clock::now();
+                    int diff=0;
+                    for(int j=0;j<steps;++j){
+                        e.stay_cool();
+                        tok.clear();
+                        for(int i=0;i<count;++i)for(int z=0;z<run;++z)tok.push_back(oracle[i].at(run*j+z));
+                        auto out=e.step_rows(rows,tok,{});
+                        for(int i=0;i<width;++i){
+                            auto& ref=oracle[i/run];
+                            size_t pos=run*j+i%run+1;
+                            if(ref.size()==pos)ref.push_back(out[i]);
+                            else diff+=ref.at(pos)!=out[i];
+                            rows[i].pos+=run;
+                        }
+                    }
+                    e.flush();
+                    double ms=std::chrono::duration<double,std::milli>(Clock::now()-t).count();
+                    std::fprintf(stderr,"ARM %s rows=%d steps=%d profile=%d wall=%.5f paused=%.1f diff=%d dense_bytes=%llu\n",name,width,steps,int(profile),ms/steps,e.heat.paused_ms()-cool,diff,(unsigned long long)e.dense_bytes/steps);
+#ifdef M5N_TAGS
+                    if(flag==7)for(auto& rank:e.r){
+                        auto& q=rank.q;
+                        for(auto& [key,v]:q.totals)fprintf(stderr,"TAG_MRI %d %u %s %.7f %llu\n",width,q.dev,key.c_str(),vegajet::ds41tagmri::ticks_to_ms(v)/steps,(unsigned long long)q.weights/steps);
+                        q.totals.clear();q.weights=0;
+                    }
+#endif
+                    if(profile)print_profile(e,stderr);
+                    for(auto& rank:e.r)rank.q.set_profile(false);
+                    e.abl=0;
+                };
+                arm("reference",10,mode=="finish"?96:64,false,0);
+#if defined(M5N_TAGS) && defined(M5N_ONCE)
+                if(mode=="shapes"){
+                    for(int w:{8,10,20}){
+                        for(int pass=0;pass<(w==8?1:3);++pass){
+                            e.once=pass==1;
+                            arm(e.once?"once":"base",w,32,false,0);
+                            arm(e.once?"onceMRI":"baseMRI",w,32,false,7);
+                        }
+                    }
+                    fprintf(stderr,"shape pause %.1f peak %.1f\n",e.heat.paused_ms(),e.heat.peak_junction());
+                    return 0;
+                }
+#endif
+#ifdef M5N_SUFFIX
+                if(mode=="finish"){
+#ifdef M5N_ONCE
+                    for(int w:{10,20,30}){
+                        if(w>int(vm::kLaneMaxRows))continue;
+                        arm("stock",w,32,false,0);
+                        e.once=true;
+                        arm("ten",w,32,false,0);
+                        arm("stack10",w,32,false,6);
+                        arm("stackprofile",w,32,true,6);
+                        e.once=false;
+                        arm("stock2",w,32,false,0);
+                    }
+                    e.once=true;
+#endif
+                    for(int n:{6,8,10})for(int d:{0,1,-1,2,-2,3}){
+                        std::deque<Req> group(test.begin(),test.begin()+n);
+                        for(auto& q:group)q.max_new=80;
+                        nano_force=d<0;nano_suffix=d==3;
+                        e.index_mode=Engine::stacked;
+                        fprintf(stderr,"GROUP %d %d\n",n,d);
+                        serve_lanes(e,group,lanes,eos_list,32,d==3?2:std::abs(d),false,false,stderr);
+                    }
+                    nano_force=nano_suffix=false;
+                    fprintf(stderr,"sweep pause %.1f peak %.1f\n",e.heat.paused_ms(),e.heat.peak_junction());
+                    return 0;
+                }
+#endif
+                for(int w:{8,10,20}){
+                    arm("base",w,32,false,0);
+                    arm("profile",w,32,true,0);
+                }
+                if(mode=="tags"){
+                    for(int w:{8,10,20}){
+                        arm("tags",w,32,false,7);
+                        if(w!=8){
+                            arm("capture",w,1,false,11);
+                            arm("stacked",w,32,false,6);
+                        }
+                    }
+                } else {
+                for(int flag:{1,2,0,2,1,0})arm(flag==1?"anchor":flag==2?"no_snapshot":"oracle",20,32,false,flag);
+                for(int w:{10,20}) {
+                    arm("extra_tiles",w,32,false,3);
+                    arm("base",w,32,false,0);
+                    arm("coarse",w,32,false,4);
+                    arm("cross",w,32,false,5);
+                }
+                e.index_mode=Engine::exact;
+                for(auto& q:test)q.max_new=128;
+                serve_lanes(e,test,lanes,eos_list,32,1,false,false,stderr);
+                std::fprintf(stderr,"sweep pause %.1f peak %.1f\n",e.heat.paused_ms(),e.heat.peak_junction());
+                return 0;
+            }
+            }
+            if(mode=="profile"||mode=="suite") {
+                std::vector<vm::LaneRow> rows;
+                std::vector<int> tok;
+                for(uint32_t i=0;i<e.lanes;++i){
+                    tok.push_back(e.prefill_lane(i,test[i].ids,32));
+                    rows.push_back({i,uint32_t(test[i].ids.size())});
+                }
+                e.set_lane(0);
+                for(int pass=0;pass<2;++pass){
+                    for(auto& rank:e.r)rank.q.set_profile(pass==1);
+                    const auto t=Clock::now();
+                    for(int j=0;j<24;++j){
+                        e.stay_cool();
+                        tok=e.step_rows(rows,tok,{});
+                        for(auto& row:rows)++row.pos;
+                    }
+                    e.flush();
+                    std::fprintf(stderr,"BUCKET 250007 profile=%d wall_ms %.4f\n",pass,std::chrono::duration<double,std::milli>(Clock::now()-t).count()/24);
+                    if(pass)print_profile(e,stderr);
+                }
+                for(auto& rank:e.r)rank.q.set_profile(false);
+            }
+            if(mode=="recall"||mode=="first"||mode=="tags"||mode=="cold") {
+                std::ifstream file(std::string(root)+"/recall.bin",std::ios::binary);
+                for(auto& q:test){
+                    uint32_t n=0;
+                    if(!file.read(reinterpret_cast<char*>(&n),4) || n<1 || n>64)die("bad recall tail");
+                    q.ids.resize(Engine::boundary+n);
+                    if(!file.read(reinterpret_cast<char*>(q.ids.data()+Engine::boundary),4*n))die("short recall tail");
+                    q.max_new=844;
+                }
+            }
+            if(mode=="tags"||mode=="cold"){
+                e.index_mode=Engine::stacked;
+                for(int depth:{1,0}){
+                    fprintf(stderr,"row probe depth %d\n",8+depth);
+                    serve_lanes(e,test,lanes,eos_list,32,depth,false,false,stderr);
+                }
+                fprintf(stderr,"sweep pause %.1f peak %.1f\n",e.heat.paused_ms(),e.heat.peak_junction());
+                return 0;
+            }
+            if(mode=="first") {
+                serve_lanes(e,test,lanes,eos_list,32,1,false,false,stderr);
+                return 0;
+            }
+            for(int d=0;d<8;++d) {
+                if(mode=="pi" || (mode=="recall" && (d==1||d==2||d==3||d==7)))continue;
+                e.index_mode=d==4?Engine::stride2:d==5?Engine::cross:d==6?Engine::coarse:d==7?Engine::original:Engine::exact;
+                std::fprintf(stderr,"row probe depth %d\n",d);
+                serve_lanes(e,test,lanes,eos_list,32,d<4?d:0,false,false,stderr);
+            }
+            if(mode=="recall"||mode=="profile")return 0;
+            e.index_mode=Engine::exact;
+        }
+#endif
+#if defined(M5N_TEN) && defined(M5N_COW)
+        if (const char* path=std::getenv("M5N_PROBE_ROWS")) {
+            e.archive_locked=true;
+            std::ifstream probe(path,std::ios::binary);
+            std::deque<Req> test;
+            for(int i=0;i<lanes;++i) {
+                uint32_t n=0;
+                if(!probe.read(reinterpret_cast<char*>(&n),4) || n<=Engine::boundary || n+64>e.ctx_rows)die("bad row probe");
+                Req& q=test.emplace_back();
+                q.id=std::to_string(i);
+                q.max_new=64;
+                q.ids.resize(n);
+                if(!probe.read(reinterpret_cast<char*>(q.ids.data()),4*n))die("short row probe");
+            }
+            for(int depth=0;depth<=3;++depth){
+#ifdef M5N_RADIX
+                e.index_mode=depth==1?Engine::stride2:depth==2?Engine::cross:Engine::exact;
+#endif
+                std::fprintf(stderr,"row probe depth %d\n",depth);
+#ifdef M5N_RADIX
+                serve_lanes(e,test,lanes,eos_list,32,depth==3?2:0,false,false,stderr);
+#else
+                serve_lanes(e,test,lanes,eos_list,32,depth,false,false,stderr);
+#endif
+            }
+        }
+#endif
+#ifdef M5N_PACKED
+        if(std::getenv("M5N_STACKED")){
+            e.index_mode=Engine::stacked;
+            e.fast_read=std::getenv("M5N_FAST_READ")!=nullptr;
+            fprintf(stderr,"Nano coarse and cross-layer selection. Fast prefill %d\n",int(e.fast_read));
+        }
+#endif
+        std::printf("VJ_M5N_READY {\"wire_prefix\":1,\"tail_ok\":1,\"lanes\":%d,\"positions\":%u,\"cache_pages\":%u,\"cache_checkpoints\":%u}\n", lanes, e.ctx_rows, e.cache_pages, e.cache_slots);
         std::fflush(stdout);
     }
+#ifdef M5N_DIFF8
+    {
+        e.ahead=false;
+        e.cache_use=true;
+        for (uint32_t n : {8192u,250007u}) {
+            e.resident={}; e.common={}; e.resting.clear();
+            std::ifstream file("fixture.ids",std::ios::binary);
+            std::vector<int> input(n),tok;
+            if (!file.read(reinterpret_cast<char*>(input.data()),n*sizeof(int))) die("short fixture");
+            std::vector<vm::LaneRow> rows;
+            for (uint32_t i=0;i<8;i++) {
+                input.back()=1000+i;
+                if(n>8192 && !i){ e.set_lane(0); e.exchange_resting(input); if(!e.resident[0].match(input))die("missing fixture"); }
+                tok.push_back(e.prefill_lane(i,input,32));
+                if (n>8192 && e.cached!=249984) die("missed root");
+                rows.push_back({i,n});
+            }
+            e.set_lane(0);
+            for (int pass=0; pass<2; ++pass) {
+                for(auto& rank:e.r) rank.q.set_profile(pass==1);
+                const auto t=std::chrono::steady_clock::now();
+                for(int j=0;j<24;++j){
+                    e.stay_cool();
+                    tok=e.step_rows(rows,tok,{});
+                    for(auto& row:rows) ++row.pos;
+                }
+                e.flush();
+                std::fprintf(stderr,"BUCKET %u profile=%d wall_ms %.4f\n",n,pass,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t).count()/24);
+                if (pass) print_profile(e,stderr);
+            }
+            for(auto& rank:e.r) rank.q.set_profile(false);
+        }
+        return 0;
+    }
+#endif
+#ifdef M5N_COW
+    e.archive_locked=true;
+#endif
     if (lanes > 1) {
         if (e.tune.down != e.tune.down_m) die("--lanes: tune.down and tune.down_m must be equal, or the sums differ from a chat alone");
         if (!e.fast_ready()) die("--lanes: needs bf16 routers");

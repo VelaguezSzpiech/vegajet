@@ -1332,6 +1332,153 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_set_tail(const GemvSetK
     pair_octets<true>(seg, bx-start, a->xq, a->xd, a->M, a->x_stride, 2048u);
 }
 
+// Many chats: W waves per group, two output rows per wave, weights loaded once for all M tokens.
+// Every activation read from LDS serves two rows; at <= 40 registers and 18 KiB three groups of eight waves fit on a unit.
+// Tokens arrive eight at a time and are summed four at a time: the tree of vjred::sum does not depend on N.
+// Plain y = Wx only (flags 0).
+#ifdef Q4_EMU
+template<uint32_t O> inline float row_swap(float v, uint32_t) { return vjred::lane_xor<O>(v); }
+#else
+template<uint32_t O>
+__device__ __forceinline__ float row_swap(float v, uint32_t lane) {
+    // bound_ctrl set: with full masks no lane is out of range, and the move folds into the addition
+    auto dpp = []<int C>(float x, std::integral_constant<int, C>) {
+        return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, x), C, 0xF, 0xF, true));
+    };
+    if constexpr (O == 1u) return dpp(v, std::integral_constant<int, 0xB1>{});
+    else if constexpr (O == 2u) return dpp(v, std::integral_constant<int, 0x4E>{});
+    else if constexpr (O == 4u) return dpp(dpp(v, std::integral_constant<int, 0x1B>{}), std::integral_constant<int, vjred::kHalfMirror>{});
+    else if constexpr (O == 8u) return dpp(dpp(v, std::integral_constant<int, vjred::kMirror>{}), std::integral_constant<int, vjred::kHalfMirror>{});
+    else if constexpr (O == 16u) return __builtin_bit_cast(float, __builtin_amdgcn_ds_swizzle(__builtin_bit_cast(int, v), 0x401F));
+    else return __builtin_bit_cast(float, __builtin_amdgcn_ds_bpermute(int((lane ^ 32u) << 2), __builtin_bit_cast(int, v)));
+}
+#endif
+// Same tree and same bits as vjred::sum<8>(a, 64, lane).
+__device__ __forceinline__ float row_sum8(float* a, uint32_t lane) {
+    const bool o1 = lane & 1u, o2 = lane & 2u, o4 = lane & 4u;
+#pragma unroll
+    for (uint32_t j = 0; j < 4u; ++j) {
+        const float keep = o1 ? a[2u*j+1u] : a[2u*j];
+        a[j] = keep + row_swap<1u>(o1 ? a[2u*j] : a[2u*j+1u], lane);
+    }
+#pragma unroll
+    for (uint32_t j = 0; j < 2u; ++j) {
+        const float keep = o2 ? a[2u*j+1u] : a[2u*j];
+        a[j] = keep + row_swap<2u>(o2 ? a[2u*j] : a[2u*j+1u], lane);
+    }
+    float v = (o4 ? a[1] : a[0]) + row_swap<4u>(o4 ? a[0] : a[1], lane);
+    v += row_swap<8u>(v, lane);
+    v += row_swap<16u>(v, lane);
+    return v + row_swap<32u>(v, lane);
+}
+
+// f16 half `Hi` of bits, times s. A product rounds the same as fma(a, b, -0), and that instruction reads the half in place.
+template<uint32_t Hi>
+__device__ __forceinline__ float half_times(uint32_t bits, float s) {
+#ifdef Q4_EMU
+    return f16_bits_to_f32(uint16_t(bits >> (16u*Hi))) * s;
+#else
+    float v;
+    if constexpr (Hi) asm("v_fma_mix_f32 %0, %1, %2, neg(0) op_sel:[1,0,0] op_sel_hi:[1,0,0]" : "=v"(v) : "v"(bits), "v"(s));
+    else asm("v_fma_mix_f32 %0, %1, %2, neg(0) op_sel_hi:[1,0,0]" : "=v"(v) : "v"(bits), "v"(s));
+    return v;
+#endif
+}
+// Addresses that depend on the lane are worked out again where they are used instead of holding registers through the loop.
+#ifdef Q4_EMU
+#define Q4_FORGET(v) ((void)0)
+#else
+#define Q4_FORGET(v) asm("" : "+v"(v))
+#endif
+
+template<bool Full, uint32_t W>
+__device__ __forceinline__ void row_pairs(const GemvSeg& seg, uint32_t wg, uint64_t xq, uint64_t xd,
+                                         uint32_t M, uint32_t xs, uint32_t cols) {
+    static_assert(W >= 8u && W <= 16u);
+    __shared__ uint4 q[8][128];
+    __shared__ float d[8][64];
+    const uint32_t tid = threadIdx.x, wave = Q4_UNIFORM(tid>>6);
+    uint32_t lane = tid&63u;
+    const uint32_t r = wg*(2u*W)+wave*2u, stride = cols>>4;
+    const bool high = Full || 1024u+lane*16u < cols;
+    const auto sw = make_srd(VJ_GLOBAL_PTR(const void,seg.wq),seg.rows*cols);
+    const auto sd = make_srd(VJ_GLOBAL_PTR(const void,seg.wd),seg.rows*stride);
+    const auto sx = make_srd(VJ_GLOBAL_PTR(const void,xq),M*xs);
+    const auto sc = make_srd(VJ_GLOBAL_PTR(const void,xd),M*(xs>>3));
+    const uint32_t ra = r < seg.rows ? r : 0u, rb = r+1u < seg.rows ? r+1u : 0u;
+    const uint4 a0 = buf_ld<uint4,3>(sw,lane*16u,ra*cols);
+    const uint4 a1 = high ? buf_ld<uint4,3>(sw,lane*16u,ra*cols+1024u) : uint4{};
+    const uint4 b0 = buf_ld<uint4,3>(sw,lane*16u,rb*cols);
+    const uint4 b1 = high ? buf_ld<uint4,3>(sw,lane*16u,rb*cols+1024u) : uint4{};
+    uint32_t sa = buf_ld<uint16_t,3>(sd,lane&~1u,ra*stride), sb = buf_ld<uint16_t,3>(sd,lane&~1u,rb*stride);
+    const uint32_t ha = high ? buf_ld<uint16_t,3>(sd,lane&~1u,ra*stride+64u) : 0u;
+    const uint32_t hb = high ? buf_ld<uint16_t,3>(sd,lane&~1u,rb*stride+64u) : 0u;
+    Q4_SCHED_BARRIER();
+    sa |= ha << 16; sb |= hb << 16;  // two scales per register
+    Q4_SCHED_BARRIER();
+#pragma unroll 1
+    for (uint32_t t = 0; t < M; t += 8u) {
+        Q4_FORGET(lane);
+        if (t) __syncthreads();
+        if (wave < 8u) {
+            const uint32_t m = t+wave < M ? t+wave : t;
+            const uint4 x0 = buf_ld<uint4>(sx,lane*16u,m*xs);
+            const uint4 x1 = high ? buf_ld<uint4>(sx,lane*16u,m*xs+1024u) : uint4{};
+            const float scale = Full || lane*32u < cols ? buf_ld<float>(sc,lane*4u,m*(xs>>3)) : 0.f;
+            Q4_SCHED_BARRIER();
+            q[wave][lane] = x0; q[wave][lane+64u] = x1; d[wave][lane] = scale;
+        }
+        __syncthreads();
+#pragma unroll 1
+        for (uint32_t h = 0; h < 8u && t+h < M; h += 4u) {
+            Q4_FORGET(lane);
+            float acc[8];
+#pragma unroll
+            for (uint32_t j = 0; j < 4u; ++j) {
+                const uint4 x = q[h+j][lane];
+                const float s = d[h+j][lane>>1];
+                acc[j] = fmaf(half_times<0>(sa,s),float(dot16_q8_i32(a0,x)),0.f);
+                acc[j+4u] = fmaf(half_times<0>(sb,s),float(dot16_q8_i32(b0,x)),0.f);
+                Q4_SCHED_BARRIER();
+            }
+            if (high) {
+#pragma unroll
+                for (uint32_t j = 0; j < 4u; ++j) {
+                    const uint4 x = q[h+j][64u+lane];
+                    const float s = d[h+j][32u+(lane>>1)];
+                    acc[j] = fmaf(half_times<1>(sa,s),float(dot16_q8_i32(a1,x)),acc[j]);
+                    acc[j+4u] = fmaf(half_times<1>(sb,s),float(dot16_q8_i32(b1,x)),acc[j+4u]);
+                    Q4_SCHED_BARRIER();
+                }
+            }
+            Q4_FORGET(lane);
+            const float v = row_sum8(acc,lane);
+            const uint32_t tok = t+h+(lane&3u), row = r+(lane>>2);
+            if (lane < 8u && tok < M && row < seg.rows)
+                VJ_GLOBAL_PTR(float,seg.y)[tok*seg.y_stride+row] = v;
+        }
+    }
+}
+
+extern "C" __global__ __launch_bounds__(576) void vj_q4_out_rows(const GemvKA a) {
+    const GemvSeg seg{a.wq,a.wd,a.y,a.rows,a.y_stride,a.fmt,a.flags,0,a.rg};
+    row_pairs<false,9>(seg, blockIdx.x, a.xq, a.xd, a.M, a.x_stride, a.cols);
+}
+
+#ifdef Q4_EMU
+inline void vj_q4_set_rows(const GemvSetKA& args) {
+    const auto* a = &args;
+#else
+extern "C" __global__ __launch_bounds__(512) void vj_q4_set_rows(const GemvSetKA) {
+    const auto* a = (const __attribute__((address_space(4))) GemvSetKA*)__builtin_amdgcn_kernarg_segment_ptr();
+#endif
+    const uint32_t bx = blockIdx.x;
+    uint32_t s = 0u, start = 0u;
+    while (s + 1u < a->n_segs && bx >= a->seg[s].wg_end) start = a->seg[s++].wg_end;
+    const GemvSeg seg = a->seg[s];
+    row_pairs<true,8>(seg, bx-start, a->xq, a->xd, a->M, a->x_stride, 2048u);
+}
+
 // Use one eight-wave group per eight output rows, including short segments.
 #ifdef Q4_EMU
 inline void vj_q4_set8_pair(const GemvSetKA& args) {

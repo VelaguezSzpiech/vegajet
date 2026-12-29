@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""vegajet-run: download, build and serve the model-specific VegaJet engines on three MI50 32 GB cards.
+"""vegajet-run: unified 3-layer VegaJet engine CLI for three MI50 32 GB cards.
 
-  ./vegajet-run list                       the models and their state on this computer
-  ./vegajet-run doctor                     cards, driver access, compiler
-  ./vegajet-run download qwen4             weights from Hugging Face, pinned revision, SHA-256 checked, resumable
-  ./vegajet-run build qwen4                engine and kernels (CPU only)
-  ./vegajet-run serve qwen4                OpenAI-style server on 127.0.0.1; Ctrl-C stops it and frees the cards
+Layer 1+2 (shared C++20 spine + gfx906 primitives):  ./vegajet-run build spine
+Layer 3 (pluggable tuned model packs):               qwen4, hy41, mistral-nano, deepseek, deepseek-iq1m
+
+  ./vegajet-run list                       all unified models and their state on this computer
+  ./vegajet-run doctor                     cards, VrMem1/HBM/junction sensors, driver access, compiler
+  ./vegajet-run download <model>           weights from Hugging Face, pinned revision, SHA-256 checked
+  ./vegajet-run build <spine|model>        shared C++20 spine or model engine pack (CPU only)
+  ./vegajet-run serve <model>              OpenAI/Anthropic server on 127.0.0.1 with unified thermal guard
 
 Weights go to weights/<name> and builds to build/engines/<name> below $VEGAJET_HOME (default: this checkout)."""
 import argparse, glob, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
@@ -46,7 +49,23 @@ def mi50():
 
 
 def sensors(card, label):
-    return [f[:-5] + "input" for f in glob.glob(f"{card}/hwmon/hwmon*/temp*_label") if open(f).read().strip() == label]
+    want = label.lower()
+    out = []
+    for f in glob.glob(f"{card}/hwmon/hwmon*/temp*_label"):
+        try:
+            if open(f).read().strip().lower() == want:
+                out.append(f[:-5] + "input")
+        except OSError:
+            pass
+    return out
+
+
+def vrmem1_sensors(cards):
+    out = []
+    for c in cards:
+        out.extend(sensors(c, "vrmem1"))
+        out.extend(sensors(c, "vrmem"))
+    return sorted(set(out))
 
 
 # ---- download ---------------------------------------------------------------------------------------------------------
@@ -111,22 +130,43 @@ def tested_kernels(which, out):
     (out / "hsaco/SHA256SUMS").write_text("".join(lines))  # the engine refuses a kernel that is not in this list
 
 
+def build_spine(out, jobs, env):
+    run(["cmake", "-S", REPO, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVEGAJET_CPU_ONLY=ON"], env=env)
+    run(["cmake", "--build", out, "-j", jobs, "--target", "vegajet_spine", "test_spine"], env=env)
+    run([out / "test_spine"], env=env)
+    hipcc = pathlib.Path(ROCM) / "bin/hipcc"
+    if os.access(hipcc, os.X_OK):
+        (out / "hsaco").mkdir(exist_ok=True)
+        run([hipcc, "--genco", "--offload-arch=gfx906", "-O3",
+             REPO / "ops/kernels/spine/coarse_fine_indexer.hip",
+             "-o", out / "hsaco/coarse_fine_indexer.hsaco"], env=env)
+
+
 def build(a):
-    if a.name != "deepseek-iq1m" and not os.access(ROCM + "/bin/hipcc", os.X_OK):
-        die(f"no hipcc in {ROCM}/bin; set VEGAJET_ROCM_PATH to a ROCm that can compile for gfx906")
     out = build_dir(a.name)
     out.mkdir(parents=True, exist_ok=True)
     (out / "BUILT").unlink(missing_ok=True)
     env = dict(os.environ, VEGAJET_ROCM_PATH=ROCM, JOBS=str(a.jobs))
+    if a.name == "spine":
+        build_spine(out, a.jobs, env)
+        (out / "BUILT").write_text("ok\n")
+        print(f"OK: unified spine built and tested in {out}")
+        return
+    if a.name not in ("deepseek-iq1m", "hy41") and not os.access(ROCM + "/bin/hipcc", os.X_OK):
+        die(f"no hipcc in {ROCM}/bin; set VEGAJET_ROCM_PATH to a ROCm that can compile for gfx906")
     if a.name == "qwen4":
         run(["sh", REPO / "tools/q4/build_q4.sh", out], env=env)
         run(["sh", REPO / "tools/q4/build_serve.sh", out], env=env)
+    elif a.name == "hy41":
+        run(["bash", REPO / "tools/hy41/build_hy41.sh", out], env=env)
     elif a.name == "mistral-nano":
-        run(["sh", REPO / "tools/m5n/build_engine.sh", out], env=env)
+        if a.long_swarm:
+            env["M5N_LONG_SWARM"] = "1"
+        run(["bash", REPO / "tools/m5n/build_engine.sh", out], env=env)
     elif a.name == "deepseek":
         names = (REPO / "engines/deepseek/kernels.txt").read_text().split()
         run(["cmake", "-S", REPO, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVEGAJET_CPU_ONLY=OFF", f"-DVEGAJET_ROCM_PATH={ROCM}"], env=env)
-        run(["cmake", "--build", out, "-j", a.jobs, "--target", "vegajet", *(f"hsaco/{n}.hsaco" for n in names)], env=env)
+        run(["cmake", "--build", out, "-j", a.jobs, "--target", "vegajet", "vegajet_spine", *(f"hsaco/{n}.hsaco" for n in names)], env=env)
         tested_kernels("live", out)
     else:
         run(["cmake", "-S", REPO, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVEGAJET_CPU_ONLY=ON"], env=env)
@@ -140,7 +180,7 @@ def build(a):
 def command(a):
     """The server's command line and environment. Switches of experiments never reach it."""
     b, d = build_dir(a.name), model_dir(a)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("VJ_", "VEGAJET_")) or k == "VJ_GPU_DEVICES"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("VJ_", "VEGAJET_", "M5N_", "HY41_")) or k == "VJ_GPU_DEVICES"}
     port = str(a.port or ENGINES[a.name]["port"])
     if not (b / "BUILT").exists():
         die(f"not built yet: ./vegajet-run build {a.name}")
@@ -163,13 +203,26 @@ def command(a):
         env.update(VJ_DS41_ENGRAM_DIR=engram, VJ_DS41_RAW_ENV=str(raw), VJ_PREFIX_CACHE_DIR=str(cache), VEGAJET_CTX=ctx)
         return [str(b / "vegajet"), "serve", str(d), "--gpu", "0,1,2", "--tp", "3", "--slots", "1", "--ctx", ctx, "--hsaco-dir", str(b / "hsaco"),
                 "--host", "127.0.0.1", "--model-id", "ds41", "--max-body-mib", "64", "--enable-thinking", "--reasoning-format", "auto", "--port", port], env
+    if a.name == "hy41":
+        ctx = str(a.ctx or 1048576)
+        cmd = [sys.executable, "-B", str(b / "hy41_serve.py"), "--port", port, "--ctx", ctx]
+        if a.stock:
+            cmd.append("--stock")
+        return cmd, env
     missing = [f["path"] for f in ENGINES[a.name]["files"] if not file_ok(d, f)]
     if missing:
         die(f"weights missing in {d}: {', '.join(missing)}. Run: ./vegajet-run download {a.name}")
     if a.name == "qwen4":
         g, p = (str(d / pathlib.Path(f["path"]).name) for f in ENGINES[a.name]["files"])
-        return [str(b / "vj_q4_serve"), "--kdir", str(b), "--gguf", g, "--ple-gguf", p, "--port", port, "--chats", str(a.chats), "--max-seq", str(a.ctx or 32768), "--effort", a.effort], env
-    return [sys.executable, str(REPO / "tools/m5n/nano.py"), "--port", port, "serve", "--lanes", str(min(a.chats, 4)), "--engine", str(b / "vj_m5n_engine"),
+        if a.park_gb <= 0 or a.park_gb > 12:
+            die("--park-gb must be in (0, 12] GiB")
+        return [str(b / "vj_q4_serve"), "--kdir", str(b), "--gguf", g, "--ple-gguf", p, "--port", port,
+                "--chats", str(min(a.chats, 30)), "--max-seq", str(a.ctx or 122880), "--effort", a.effort], env
+    # mistral-nano (Q8 default, --turbo selects row-scaled INT8 BAR0 exchange)
+    if a.turbo:
+        env["M5N_INT8_ROWS"] = "1"
+    return [sys.executable, str(REPO / "tools/m5n/nano.py"), "--port", port, "serve",
+            "--lanes", str(min(a.chats, 10)), "--engine", str(b / "vj_m5n_engine"),
             "--model", str(d), "--tokenizer", str(d / "tekken.json")], env
 
 
@@ -180,25 +233,30 @@ def serve(a):
     if a.dry_run:
         print(" ".join(cmd))
         return
-    if shutil.which("gpuq") and not os.environ.get("GPUQ_JOB_ID"):  # a shared rig with the VegaJet card queue: ask it first
+    if shutil.which("gpuq") and not os.environ.get("GPUQ_JOB_ID"):
         sec = int(a.hours * 3600)
         os.execvp("gpuq", ["gpuq", "run", "--exclusive", "--wait", str(a.wait), "--max-sec", str(sec), "--stop-on-disconnect",
                            *(["--campaign", "--reason", "vegajet-run"] if sec > 1800 else []), "--purpose", "vegajet-run-" + a.name, "--", sys.executable, *sys.argv])
     cards = mi50()
     if len(cards) != CARDS:
         die(f"these engines need exactly {CARDS} MI50 32 GB cards, found {len(cards)}")
-    limit = {"mem": 72, "junction": 90 if a.name != "deepseek" else 82}  # the engines pause themselves earlier; this is the last stop
+    # Owner-approved active fleet limits: 95 C junction, 80 C HBM, 126 C VrMem1 (hw trip 128 C).
+    limit = {"mem": 80, "junction": 95}
     watch = {k: [s for c in cards for s in sensors(c, k)] for k in limit}
     if any(len(v) != CARDS for v in watch.values()):
         die("cannot read the memory and junction temperature of every card")
+    vrm = vrmem1_sensors(cards)
+    if vrm:
+        watch["vrmem1"] = vrm
+        limit["vrmem1"] = 126
     read = lambda k: max(int(open(f).read()) // 1000 for f in watch[k])
     end = time.monotonic() + 180
-    while read("mem") > 56:
+    while read("mem") > 64 or ("vrmem1" in watch and read("vrmem1") > 120):
         if time.monotonic() > end:
-            die("the cards are too warm to start (memory above 56 C)")
+            die("the cards are too warm to start (HBM > 64 C or VrMem1 > 120 C)")
         time.sleep(2)
     asked = []
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # before the start: the server must not inherit an ignored Ctrl-C
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: asked.append(1))
     p = subprocess.Popen(cmd, env=dict(env, VJ_ALLOW_GPU="1"), start_new_session=True)
     code, sent, fails = None, 0, 0
@@ -224,10 +282,12 @@ def serve(a):
 
 # ---- information -----------------------------------------------------------------------------------------------------
 def show(a):
+    print(f"{'spine':14} Layer 1+2 Unified C++20 Spine (thermal/VrMem1, INT8 BAR0, SuffixTrie, Quest 1M)")
+    print(f"{'':14} built: {'yes' if (build_dir('spine') / 'BUILT').exists() else 'no'}")
     for n, e in ENGINES.items():
         a.name = n
         d = model_dir(a)
-        have = (d / "pack.json").is_file() if n == "deepseek" else all(file_ok(d, f) for f in e["files"])
+        have = (d / "pack.json").is_file() if n == "deepseek" else (bool(e["files"]) and all(file_ok(d, f) for f in e["files"]))
         print(f"{n:14} {e['title']}\n{'':14} {e['status']}; weights: {'yes' if have else 'no'}; built: {'yes' if (build_dir(n) / 'BUILT').exists() else 'no'}\n{'':14} {e['speed']}\n{'':14} guide: {e['guide']}")
 
 
@@ -243,7 +303,9 @@ def doctor(a):
         vram = int((c / "mem_info_vram_total").read_text()) / 2**30
         vis = int((c / "mem_info_vis_vram_total").read_text()) / 2**30
         check(vram > 31 and vis > 31, f"{c.name}: {vram:.0f} GB memory, {vis:.0f} GB visible over PCIe (large BAR / Above 4G decoding)")
-        check(bool(sensors(c, "mem") and sensors(c, "junction")), f"{c.name}: temperature sensors")
+        vrm = vrmem1_sensors([c])
+        vrm_note = f", vrmem1={int(open(vrm[0]).read()) // 1000} C" if vrm else ""
+        check(bool(sensors(c, "mem") and sensors(c, "junction")), f"{c.name}: temperature sensors{vrm_note}")
     if shutil.which("gpuq"):
         print("ok    /dev/kfd is opened through the gpuq card queue")
     else:
@@ -263,7 +325,8 @@ def main():
     s.add_parser("doctor").set_defaults(go=doctor)
     for name, go in (("download", download), ("build", build), ("serve", serve)):
         q = s.add_parser(name)
-        q.add_argument("name", choices=ENGINES)
+        choices = ("spine", *ENGINES) if name == "build" else tuple(ENGINES)
+        q.add_argument("name", choices=choices)
         q.set_defaults(go=go)
         if name != "build":
             q.add_argument("--model", help="folder of the weights or the pack (default weights/<name>)")
@@ -271,11 +334,15 @@ def main():
             q.add_argument("--verify", action="store_true", help="also compare the checksums of files that are already there")
         if name == "build":
             q.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
+            q.add_argument("--long-swarm", action="store_true", help="mistral-nano: build 10x250K long-swarm 20-bit kernel ABI")
         if name == "serve":
             q.add_argument("--port", type=int)
-            q.add_argument("--ctx", type=int, help="context: qwen4 up to 32768, deepseek up to 1048576; mistral-nano is fixed at 8192")
-            q.add_argument("--chats", type=int, default=4, choices=range(1, 9), help="chats at the same time (qwen4 up to 8, mistral-nano up to 4)")
+            q.add_argument("--ctx", type=int, help="context: qwen4 up to 122880, mistral-nano up to 250880, hy41/deepseek up to 1048576")
+            q.add_argument("--chats", type=int, default=4, help="concurrent chats (qwen4 up to 30, mistral-nano up to 10)")
             q.add_argument("--effort", default="high", choices=("high", "xhigh", "low", "off"), help="qwen4: thinking")
+            q.add_argument("--park-gb", type=float, default=12.0, help="qwen4: max parked KV cache GiB (capped <= 12)")
+            q.add_argument("--turbo", action="store_true", help="mistral-nano: enable row-scaled INT8 BAR0 exchange")
+            q.add_argument("--stock", action="store_true", help="hy41: disable Unbound overlay")
             q.add_argument("--engram", help="deepseek: folder with checkpoint shards 47 and 48")
             q.add_argument("--dry-run", action="store_true", help="check the files and print the command, open no card")
             q.add_argument("--hours", type=float, default=0.5, help="only with a gpuq card queue: longest run")

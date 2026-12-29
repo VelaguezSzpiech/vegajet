@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Mistral 5 Nano: one engine that stays loaded, behind a local OpenAI-style address.
+"""Mistral 5 Nano on this workstation: one engine that stays loaded, behind a local OpenAI-style address.
 
-  nano.py serve [--lanes 4] [--port 8137] [--cache-mb 6144]    needs all three cards
+  nano.py serve [--lanes 4] [--port 8137] [--cache-mb 6144]    inside a gpuq job with all three cards
   nano.py chat [--port 8137]                                   a chat in the terminal, needs no card
   nano.py ask "question"                                       one answer
 
-Greedy decoding only: the same prompt always gives the same answer. The server listens on 127.0.0.1 only."""
-import argparse, http.server, itertools, json, os, pathlib, signal, subprocess, sys, threading, urllib.request
+Greedy decoding. Batch shapes can affect close decisions. The server listens on 127.0.0.1 only."""
+import array, functools, argparse, http.server, itertools, json, os, pathlib, signal, subprocess, sys, threading, urllib.request
+import time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from m5n_tok import Tekken
 
-MODEL = os.environ.get("VJ_NANO_MODEL", "models/mistral-nano")
-TOKENIZER = os.environ.get("VJ_NANO_TOKENIZER", os.path.join(MODEL, "tekken.json"))
+MODEL = "/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4"
+TOKENIZER = "/srv/dev-bulk/builds/m5n/engine/work/tekken.json"
 
 
 def text_of(content):
@@ -56,24 +57,72 @@ def encode(tok, messages, effort):
     return ids
 
 
-def message(tok, out):
-    """The tokens of an answer as a chat message. Only the special tokens count as marks, not the same letters in a text.
-    Cut off while thinking: all of it is reasoning, there is no answer yet."""
+def answer_parts(tok, out):
+    """Split generated IDs on special tokens. An unfinished thought has no visible text."""
     begin, end = tok.special["[THINK]"], tok.special["[/THINK]"]
     body, think = out[:-1] if out[-1] == tok.eos else out, []
     if body[:1] == [begin]:
         n = body.index(end) if end in body else len(body)
         think, body = body[1:n], body[n + 1:]
+    return think, body
+
+
+def message(tok, out):
+    think, body = answer_parts(tok, out)
     msg = {"role": "assistant", "content": tok.decode(body), "token_ids": out}
     if think:
         msg["reasoning_content"] = tok.decode(think)
     return msg
 
 
+def prefix_path(binary,model_path,lanes):
+    import hashlib
+    engine = pathlib.Path(binary).resolve()
+    model = pathlib.Path(model_path).stat()
+    key = hashlib.sha256(repr(("prefix-v1",model.st_dev,model.st_ino,model.st_size,model.st_mtime_ns,model.st_ctime_ns,lanes)).encode())
+    for path in [engine,*sorted(engine.parent.glob("long20_*.co"))]:
+        key.update(path.name.encode())
+        key.update(hashlib.sha256(path.read_bytes()).digest())
+    path = f"/dev/shm/m5n-{os.getuid()}-{key.hexdigest()}.prefix"
+    return path
+
+
 class Engine:
     def __init__(self, a):
         cmd = [a.engine, "--gguf", a.model, "--devices", "0,1,2", "--shortlist", "262144", "--serve", "--spec", "mtp",
                "--prompt-cache", str(a.cache_mb), "--eos", str(a.tok.eos)]
+        if a.share_prefix:
+            cmd += ["--share-prefix"]
+        if a.retain_two:
+            cmd += ["--retain-two"]
+        if a.draft_map:
+            cmd += ["--draft-map", a.draft_map]
+        if a.wide_verify:
+            cmd += ["--wide-verify"]
+        self.archive=None
+        self.send_tail=False
+        self.tail_ok=False
+        self.wire_id,self.wire_tokens=0,[]
+        self.wire=False
+        if a.independent:
+            if a.archive or a.prefix_cache or a.save_prefix or not a.swarm:
+                raise SystemExit("independent requires swarm without shared snapshots")
+            cmd += ["--max-k",str(a.depth)]
+        if a.archive:
+            path=pathlib.Path(a.archive)
+            if not (a.share_prefix and a.retain_two and a.wide_verify and a.lanes==10 and path.name==pathlib.Path(prefix_path(HERE/"../../../work/wave/vj_m5n_engine",a.model,8)).name):
+                raise SystemExit("archive needs verified model and ten shared lanes")
+            with path.open('rb') as f:
+                f.seek(24)
+                self.archive=array.array('i')
+                self.archive.fromfile(f,249984)
+            cmd += ["--snapshot",str(path),"--max-k",str(a.depth)]
+        elif a.prefix_cache or a.save_prefix:
+            path = prefix_path(a.engine,a.model,a.lanes)
+            print("RAM prefix",path,flush=True)
+            cmd += ["--snapshot",path]
+            if a.save_prefix:
+                cmd += ["--save-prefix"]
         if a.lanes > 1:
             cmd += ["--lanes", str(a.lanes)]
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
@@ -81,6 +130,8 @@ class Engine:
         try:
             for line in self.p.stdout:
                 if line.startswith("VJ_M5N_READY "):
+                    self.wire = a.independent and json.loads(line.split(" ",1)[1]).get("wire_prefix",False)
+                    self.tail_ok = bool(self.archive) and json.loads(line.split(" ",1)[1]).get("tail_ok",False)
                     self.room = json.loads(line.split(" ", 1)[1])["positions"]
                     break
             else:
@@ -101,6 +152,7 @@ class Engine:
                         w = self.wait.pop(d["id"], None)
                     if w:
                         w[1].update(d)
+                        w[1]["done_ns"] = time.monotonic_ns()
                         w[0].set()
         finally:
             self.close()
@@ -122,8 +174,21 @@ class Engine:
             self.wait[n] = w
         try:  # not under `lock`: the reader needs that one, and the engine may be waiting for the reader
             with self.pipe:
-                self.p.stdin.write(json.dumps({"id": n, "ids": ids, "max_new": max_new}) + "\n")
+                if self.send_tail:
+                    ids=ids[249984:]
+                request={"id": n, "ids": ids, "max_new": max_new}
+                # Compare the complete token prefix under the pipe lock. A
+                # different system message or edited document sends full IDs.
+                if self.wire:
+                    count=len(self.wire_tokens)
+                    if count and len(ids)>count and ids[:count]==self.wire_tokens:
+                        request.update(base=self.wire_id,ids=ids[count:])
+                    elif len(ids)>8192:
+                        self.wire_id=n
+                        self.wire_tokens=ids[:(len(ids)-1)//1024*1024]
+                self.p.stdin.write(json.dumps(request,separators=(",",":")) + "\n")
                 self.p.stdin.flush()
+                w[1]["sent_ns"] = time.monotonic_ns()
         except (OSError, ValueError):
             with self.lock:
                 self.wait.pop(n, None)
@@ -131,16 +196,52 @@ class Engine:
         w[0].wait()
         if "error" in w[1]:
             raise RuntimeError(w[1]["error"])
+        if self.tail_ok and w[1].get("cached_tokens",0)>=249984:
+            self.send_tail=True
         return w[1]
 
 
 def serve(a):
     a.tok = tok = Tekken(a.tokenizer)
     if os.path.isdir(a.model):
-        a.model = str(next(pathlib.Path(a.model).glob("*.g" "guf")))
+        a.model = str(next(pathlib.Path(a.model).glob("*.gguf")))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print("loading the model, about 2.5 minutes ...", flush=True)
     engine = Engine(a)
+    if a.swarm:
+        # Pi resends entire messages on every turn. Only cache bounded text,
+        # and return fresh lists because encode() appends chat delimiters.
+        original = tok.encode
+        common = ""
+        if engine.archive is not None:
+            # Tekken never joins a newline to a following ASCII letter.
+            parts = list(engine.archive)
+            if tok.special["[INST]"] in parts:
+                text = tok.decode(parts[parts.index(tok.special["[INST]"])+1:])
+                cut = text.rfind("\n")+1
+                if cut > 8192:
+                    common = text[:cut]
+                    head = array.array("I",original(common))
+        # Different tasks on a long document can arrive together. Single-flight
+        # only the immutable text encoding. Device caches remain lane-private.
+        doc_lock = threading.Lock()
+        @functools.lru_cache(maxsize=10)
+        def document(text):
+            return array.array("I", original(text))
+        @functools.lru_cache(maxsize=32 if engine.room > 8192 else 128)
+        def cached(text):
+            if common and text.startswith(common):
+                tail = text[len(common):]
+                if tail[:1].isascii() and tail[:1].isalpha():
+                    return head + array.array("I", original(tail))
+            if a.independent and len(text)>8192:
+                cut=text.rfind("\n")+1
+                if cut>8192 and text[cut:cut+1].isascii() and text[cut:cut+1].isalpha():
+                    with doc_lock:
+                        prefix=document(text[:cut])
+                    return prefix + array.array("I",original(text[cut:]))
+            return array.array("I", original(text))
+        tok.encode = lambda text: list(cached(text)) if len(text) <= (1048576 if engine.room > 8192 else 32768) else original(text)
     slots = threading.BoundedSemaphore(48)
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -171,7 +272,11 @@ def serve(a):
             if not self.allowed():
                 return
             if self.path == "/v1/models":
-                return self.send(200, {"object": "list", "data": [{"id": "mistral-5-nano", "object": "model"}]})
+                # The older eight-chat service advertises the same model and context.
+                # Let clients verify the running profile before sending any text.
+                model = {"id": "mistral-5-nano", "object": "model", "context_length": engine.room,
+                         "lanes": a.lanes, "independent": a.independent, "profile": a.profile}
+                return self.send(200, {"object": "list", "data": [model]})
             self.send(404, {"error": {"message": "unknown path"}})
 
         def do_POST(self):
@@ -193,7 +298,11 @@ def serve(a):
                 q = json.loads(self.rfile.read(n))
                 if self.path != "/v1/chat/completions":
                     return self.send(404, {"error": {"message": "unknown path"}})
-                ids = encode(tok, q["messages"], q.get("reasoning_effort") or "high")
+                if "nano_profile" in q and q["nano_profile"] != a.profile:
+                    raise ValueError("the requested Nano profile differs from the running server")
+                ids = encode(tok, q["messages"], q.get("reasoning_effort") or ("low" if a.swarm else "high"))
+                if engine.archive is not None and (len(ids)<=249984 or array.array("i",ids[:249984])!=engine.archive):
+                    raise ValueError("this ten-lane server requires the matching 249984-token archive")
                 room = engine.room - len(ids)
                 if room < 1:
                     raise ValueError(f"the prompt has {len(ids)} tokens, a chat holds {engine.room}")
@@ -210,6 +319,18 @@ def serve(a):
             finish = "stop" if out[-1] == tok.eos else "length"
             usage = {"prompt_tokens": len(ids), "completion_tokens": len(out), "total_tokens": len(ids) + len(out),
                      "prompt_tokens_details": {"cached_tokens": r.get("cached_tokens", 0)}}
+            if a.metrics:
+                # Count the actual IDs. Decoding and then tokenizing a truncated
+                # byte sequence or a different valid BPE split can change the count.
+                metrics = {
+                    "id": r["id"], "prompt": len(ids), "cached": r.get("cached_tokens", 0),
+                    "generated": len(out), "visible": len(answer_parts(tok, out)[1]),
+                    "finish": finish, **{k: r[k] for k in (
+                        "prefill_ms", "decode_ms", "drafted", "accepted", "sent_ns", "done_ns",
+                        "lane", "lanes", "chunk", "k_hist", "steps_by_rows") if k in r}
+                }
+                sys.stdout.write("NANO_METRICS " + json.dumps(metrics) + "\n")
+                sys.stdout.flush()
             if q.get("stream"):  # the whole answer in one piece, for clients that only stream
                 parts = [{**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": msg, "finish_reason": None}]},
                          {**base, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage}]
@@ -221,6 +342,12 @@ def serve(a):
         daemon_threads = True
         request_queue_size = 64
 
+        def handle_error(self, request, client_address):
+            # A coordinator can cancel many streams while the engine exits.
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                return
+            super().handle_error(request, client_address)
+
     try:
         with Server(("127.0.0.1", a.port), Handler) as s:
             print(f"ready: http://127.0.0.1:{a.port}/v1  ({a.lanes} chat(s) at once, {engine.room} tokens each)", flush=True)
@@ -230,7 +357,18 @@ def serve(a):
     except KeyboardInterrupt:
         pass
     finally:  # the engine frees the cards in order; it needs a moment
-        engine.p.terminate()
+        # Idle EOF lets the scheduler publish its thermal and split counters.
+        with engine.lock:
+            busy = bool(engine.wait)
+            engine.alive = False
+        if not busy:
+            try:
+                engine.p.stdin.close()
+                engine.p.wait(timeout=4)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                pass
+        if engine.p.poll() is None:
+            engine.p.terminate()
         code = engine.p.wait()
         if code not in (0, 130, 143, -signal.SIGINT, -signal.SIGTERM):  # 4: the cards were not released in order
             print(f"the engine ended with code {code}", file=sys.stderr)
@@ -264,7 +402,19 @@ def main():
     p.add_argument("--port", type=int, default=8137)
     sub = p.add_subparsers(dest="what", required=True)
     v = sub.add_parser("serve")
-    v.add_argument("--lanes", type=int, default=4, choices=range(1, 5))
+    v.add_argument("--profile", choices=("q8", "turbo"), help="production launcher label for /v1/models")
+    v.add_argument("--lanes", type=int, default=4, choices=range(1, 9))
+    v.add_argument("--independent", action="store_true", help="ten private GPU contexts on the packed build")
+    v.add_argument("--archive", help="NVMe shared prefix for the ten-lane build")
+    v.add_argument("--depth",type=int,choices=(0,1,2,3),default=1)
+    v.add_argument("--prefix-cache",action="store_true",help="restore matching 249984-token RAM checkpoint")
+    v.add_argument("--save-prefix",action="store_true",help="also publish first 249984-token checkpoint in owner-only RAM")
+    v.add_argument("--wide-verify",action="store_true",help="probe two-pass confidence-ranked MTP verification")
+    v.add_argument("--draft-map", help="sorted frequency shortlist for the MTP screen")
+    v.add_argument("--share-prefix", action="store_true", help="copy only exact matching checkpoints across lanes")
+    v.add_argument("--retain-two", action="store_true", help="hold two evicted prefix checkpoints in host RAM")
+    v.add_argument("--metrics", action="store_true", help="log counts and timings without message text")
+    v.add_argument("--swarm", action="store_true", help="eight or ten chats, low reasoning effort and exact message token cache")
     v.add_argument("--cache-mb", type=int, default=6144)
     v.add_argument("--engine", default=str(HERE / "vj_m5n_engine"))
     v.add_argument("--model", default=MODEL)
@@ -273,6 +423,12 @@ def main():
     sub.add_parser("ask").add_argument("text")
     a = p.parse_args()
     if a.what == "serve":
+        if not a.depth and not a.independent:
+            p.error("raw swarm comparison requires the independent build")
+        if a.swarm:
+            a.lanes = 10 if a.archive or a.independent else 8
+        elif a.lanes > 4:
+            p.error("use the swarm launcher for eight lanes")
         return serve(a)
     if a.what == "ask":
         return show(post(a.port, [{"role": "user", "content": a.text}]))

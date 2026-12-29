@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "ops/kernels/m5n/m5n_dev.hiph"
+#include "ops/kernels/m5n/vj_m5n_attn_body.hiph"
 #include "ops/kernels/m5n/vj_m5n_attn_prefill_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_gemm_q8_abi.hpp"
 
@@ -53,25 +54,6 @@ ATTN_DEV float wave_add64(float v) {
     return v;
 }
 
-ATTN_DEV float quant128_local(float v0, float v1, uint8_t* dst) {
-    const uint32_t l = threadIdx.x & 63u;
-    float amax = fmaxf(fabsf(v0), fabsf(v1));
-#pragma unroll
-    for (uint32_t o = 32u; o; o >>= 1) amax = fmaxf(amax, __shfl_xor(amax, o, 64));
-    const float sc = amax * (1.0f / 127.0f), inv = amax > 0.0f ? (127.0f / amax) : 0.0f;
-    uint32_t w0 = static_cast<uint32_t>(static_cast<int>(rintf(v0 * inv))) & 255u;
-    uint32_t w1 = static_cast<uint32_t>(static_cast<int>(rintf(v1 * inv))) & 255u;
-    w0 |= __shfl_xor(w0 << 8, 1, 64);
-    w1 |= __shfl_xor(w1 << 8, 1, 64);
-    w0 |= __shfl_xor(w0 << 16, 2, 64);
-    w1 |= __shfl_xor(w1 << 16, 2, 64);
-    if ((l & 3u) == 0u) {
-        reinterpret_cast<uint32_t*>(dst)[l >> 2] = w0;
-        reinterpret_cast<uint32_t*>(dst)[16u + (l >> 2)] = w1;
-    }
-    return sc;
-}
-
 ATTN_DEV void quant_store_3x1024(const float (&v)[3], uint32_t tid, int8_t* out_q, float* out_s,
                                  uint32_t row_idx, uint32_t row_stride_q, uint32_t col_off) {
     const uint32_t lane32 = tid & 31u;
@@ -105,21 +87,30 @@ void vj_m5n_idx_score_batch(const ::m5n::IdxScoreArgs a, const uint32_t M) {
     __shared__ float lqs[4][::m5n::kIdxHeads];
     __shared__ float lw[4][::m5n::kIdxHeads];
 
-    const uint32_t tid = threadIdx.x, wv = tid >> 6, l = tid & 63u;
+    const uint32_t tid = threadIdx.x, wv = __builtin_amdgcn_readfirstlane(tid >> 6), l = tid & 63u;
     const uint32_t n_vis = (a.pos + M < a.nmax) ? (a.pos + M) : a.nmax;
     const uint32_t key_base = blockIdx.x * 64u;
     if (key_base >= n_vis) return;
     const uint32_t k_cnt = (n_vis - key_base < 64u) ? (n_vis - key_base) : 64u;
 
-    // Step 1: 100% coalesced load of k_cnt * 33 uint32s from ikey cache.
+    // Load contiguous index rows. Unpack once per key and share signed
+    // bytes across all queries in the existing transposed LDS tile.
     const __amdgpu_buffer_rsrc_t rik = mk_rsrc(a.ikey + size_t(key_base) * ::m5n::kIkeyRow);
-    const uint32_t total_u32 = k_cnt * 33u;
+    constexpr uint32_t words = ::m5n::kIkeyRow / 4u;
+    const uint32_t total_u32 = k_cnt * words;
     for (uint32_t i = tid; i < total_u32; i += 256u) {
         const uint32_t val = rld32<0>(rik, i * 4u);
-        const uint32_t k = i / 33u;
-        const uint32_t w = i - k * 33u;
-        if (w < 32u) lk_q[w][k] = val;
-        else lk_s[k] = __uint_as_float(val);
+        const uint32_t k = i / words;
+        const uint32_t w = i - k * words;
+        if (w == words - 1u) lk_s[k] = __uint_as_float(val);
+        else {
+#ifdef M5N_PACKED
+            lk_q[2u * w][k] = unpack_i4x4(val);
+            lk_q[2u * w + 1u][k] = unpack_i4x4(val >> 16);
+#else
+            lk_q[w][k] = val;
+#endif
+        }
     }
     __syncthreads();
 
@@ -135,10 +126,10 @@ void vj_m5n_idx_score_batch(const ::m5n::IdxScoreArgs a, const uint32_t M) {
         if (active) {
             if (l < 32u) {
                 const uint32_t h = l >> 3, j = l & 7u;
-                lq[wv][h][j] = rld128<0>(riq, (t * ::m5n::kIdxHeads + h) * ::m5n::kIkeyRow + j * 16u);
+                lq[wv][h][j] = rld128<0>(riq, (t * ::m5n::kIdxHeads + h) * ::m5n::kIqueryRow + j * 16u);
             }
             if (l < ::m5n::kIdxHeads) {
-                lqs[wv][l] = __uint_as_float(rld32<0>(riq, (t * ::m5n::kIdxHeads + l) * ::m5n::kIkeyRow + 128u));
+                lqs[wv][l] = __uint_as_float(rld32<0>(riq, (t * ::m5n::kIdxHeads + l) * ::m5n::kIqueryRow + 128u));
                 lw[wv][l] = __uint_as_float(rld32<0>(riw, (t * ::m5n::kIdxHeads + l) * 4u));
             }
         }
@@ -172,6 +163,9 @@ void vj_m5n_idx_score_batch(const ::m5n::IdxScoreArgs a, const uint32_t M) {
 // 2. 6-wave 1-wave-per-head sparse/dense attention chunk (8.5 KB LDS, 6 waves/SIMD, 0 cross-wave reduction!).
 // Grid: (M, nchunk), block: 384 (6 waves: wave w owns head w < nh). chunk_keys = 128 or 256 (multiple of 16).
 extern "C" __global__ __launch_bounds__(384, 4)
+#ifdef M5N_PACKED
+__attribute__((amdgpu_num_vgpr(40)))
+#endif
 void vj_m5n_attn_chunk_fast(const ::m5n::AttnChunkArgs a, const uint32_t chunk_keys) {
     __shared__ uint32_t lk[16][64];
     __shared__ uint32_t lv[16][64];
@@ -181,7 +175,7 @@ void vj_m5n_attn_chunk_fast(const ::m5n::AttnChunkArgs a, const uint32_t chunk_k
     __shared__ uint32_t lpos[16];
 
     const uint32_t t = blockIdx.x, c = blockIdx.y;
-    const uint32_t tid = threadIdx.x, wv = tid >> 6, l = tid & 63u;
+    const uint32_t tid = threadIdx.x, wv = __builtin_amdgcn_readfirstlane(tid >> 6), l = tid & 63u;
     const uint32_t vis = a.pos + t + 1u, nsel = (vis < a.topk) ? vis : a.topk;
     const bool dense = (vis <= a.topk);
     const uint32_t first = c * chunk_keys;
@@ -213,16 +207,27 @@ void vj_m5n_attn_chunk_fast(const ::m5n::AttnChunkArgs a, const uint32_t chunk_k
         // Cooperative 128-bit MUBUF load of tcnt KV rows (256 threads load K & V, threads 256..271 load scales).
         if (tid < tcnt * 16u) {
             const uint32_t k = tid >> 4, j = tid & 15u;
-            const uint32_t row_off = lpos[k] * ::m5n::kKvRow;
+            const uint32_t row_off = (lpos[k] & 0x00ffffffu) * ::m5n::kKvRow;
             const uint4 kv_k = rld128<0>(rkv, row_off + j * 16u);
-            const uint4 kv_v = rld128<0>(rkv, row_off + 256u + j * 16u);
             lk[k][j * 4u + 0u] = kv_k.x; lk[k][j * 4u + 1u] = kv_k.y;
             lk[k][j * 4u + 2u] = kv_k.z; lk[k][j * 4u + 3u] = kv_k.w;
+#ifdef M5N_PACKED
+            // Each lane expands two consecutive words to 16 signed V bytes.
+            // Keep just one word live while expanding the shared tile.
+#pragma unroll 1
+            for (uint32_t i = 0; i < 2; ++i) {
+                const uint32_t v = rld32<0>(rkv, row_off + 256u + j * 8u + i * 4u);
+                lv[k][j * 4u + 2u * i] = unpack_i4x4(v);
+                lv[k][j * 4u + 2u * i + 1u] = unpack_i4x4(v >> 16);
+            }
+#else
+            const uint4 kv_v = rld128<0>(rkv, row_off + 256u + j * 16u);
             lv[k][j * 4u + 0u] = kv_v.x; lv[k][j * 4u + 1u] = kv_v.y;
             lv[k][j * 4u + 2u] = kv_v.z; lv[k][j * 4u + 3u] = kv_v.w;
+#endif
         } else if (tid >= 256u && tid < 256u + tcnt) {
             const uint32_t k = tid - 256u;
-            const uint4 sc = rld128<0>(rkv, lpos[k] * ::m5n::kKvRow + 512u);
+            const uint4 sc = rld128<0>(rkv, (lpos[k] & 0x00ffffffu) * ::m5n::kKvRow + ::m5n::kKScaleOffset);
             lks[k][0] = __uint_as_float(sc.x); lks[k][1] = __uint_as_float(sc.y);
             lvs[k][0] = __uint_as_float(sc.z); lvs[k][1] = __uint_as_float(sc.w);
         }
@@ -412,8 +417,7 @@ void vj_m5n_sattn_prep_kvik(const float* kvik, const float* kn_w, const float* k
     if (b < 4u) {
         const float* src = row + b * 128u;
         uint8_t* dst = kv + size_t(pos + t) * ::m5n::kKvRow;
-        const float sc = quant128_local(src[l], src[l + 64u], dst + b * 128u);
-        if (l == 0u) reinterpret_cast<float*>(dst + 512u)[b] = sc;
+        store_kv_block(dst, b, src[l], src[l + 64u]);
     } else {
         const float* src = row + 512u;
         const float v0 = src[l], v1 = src[l + 64u];
@@ -421,8 +425,7 @@ void vj_m5n_sattn_prep_kvik(const float* kvik, const float* kn_w, const float* k
         const float d0 = v0 - mean, d1 = v1 - mean;
         const float inv = rsqrtf(wave_add64(d0 * d0 + d1 * d1) * (1.0f / 128.0f) + 1e-6f);
         uint8_t* dst = ikey + size_t(pos + t) * ::m5n::kIkeyRow;
-        const float sc = quant128_local(d0 * inv * kn_w[l] + kn_b[l], d1 * inv * kn_w[l + 64u] + kn_b[l + 64u], dst);
-        if (l == 0u) reinterpret_cast<float*>(dst + 128u)[0] = sc;
+        store_ikey(dst, d0 * inv * kn_w[l] + kn_b[l], d1 * inv * kn_w[l + 64u] + kn_b[l + 64u]);
     }
 }
 

@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The 16 best of 512 experts by one wave: same keys, order and weights as vj_hy41_topk (larger key first, then the lower id; bias steers the
+// choice only). A bisection finds a bound that 16 to 64 keys reach, only these are ranked. Included after vj_hy41_simd.hiph.
+#pragma once
+#include "core/hy41_step_abi.hpp"
+#include "ops/kernels/vj_hy41_cells.hiph"
+namespace vegajet::hy41 {
+
+// t < 64: one wave, the only one of its group that is still there. lds: 1104 floats; logit(e) may read lds[512 + e] before prob[e] is written.
+// a: bias, ids, w, slots, gate, up, down, gate_stride, up_stride, down_stride, scale.
+template <bool Role = false, class Logit, class KA> __device__ __forceinline__ void choose16(uint32_t t, float* lds, Logit logit, const KA& a) {
+#pragma clang fp contract(off)
+    // In a persistent grid the other waves have not exited, so the two internal
+    // LDS exchanges must not consume the caller's next group barrier.
+    const auto meet = [] {
+        if constexpr (!Role) __syncthreads();
+        else {
+#ifdef HY41_EMU
+            (void)::emu::wave_exchange(0);
+#else
+            __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront");
+            __builtin_amdgcn_wave_barrier();
+            __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront");
+#endif
+        }
+    };
+    // 8 experts per lane. T: a bound that 16 to 64 keys reach.
+    const auto* bias = tp<const float>(a.bias);
+    float *key = lds, *prob = lds + 512, k[8], hi = -INFINITY, lo = INFINITY;
+#pragma unroll
+    for (uint32_t i = 0; i < 8u; ++i) {
+        const uint32_t e = i * 64u + t;
+        const float p = 1.0f / (1.0f + expf(-logit(e)));
+        k[i] = p + bias[e];
+        prob[e] = p;
+#ifndef VJ_HY_RANK8
+        key[e] = k[i];
+#endif
+        hi = fmaxf(hi, k[i]);
+        lo = fminf(lo, k[i]);
+    }
+#pragma unroll
+    for (uint32_t s = 1u; s < 64u; s <<= 1) {
+        hi = fmaxf(hi, __shfl_xor(hi, s, 64));
+        lo = fminf(lo, __shfl_xor(lo, s, 64));
+    }
+    const auto reach = [&](float v, uint32_t i) { return __builtin_amdgcn_ballot_w64(k[i] >= v); };
+    uint32_t n = 0u;
+    float T = lo;
+#pragma nounroll
+    for (uint32_t it = 0; it < 40u; ++it) {
+        T = lo + 0.5f * (hi - lo);
+        n = 0u;
+#pragma unroll
+        for (uint32_t i = 0; i < 8u; ++i) n += __builtin_popcountll(reach(T, i));
+        if (n < kTopK) hi = T;
+        else if (n > 64u) lo = T;
+        else break;
+    }
+    uint32_t *cand = reinterpret_cast<uint32_t*>(lds + 1024), *id = cand + 64;   // [64] ids that reach T, [16] the choice
+    float wt = 0.0f;
+    if (n >= kTopK && n <= 64u) {
+        uint32_t base = 0u;
+        const uint64_t below = (1ull << t) - 1ull;
+#pragma unroll
+        for (uint32_t i = 0; i < 8u; ++i) {
+            const uint64_t m = reach(T, i);
+            if (k[i] >= T) {
+                const uint32_t slot = base + __builtin_popcountll(m & below);
+                cand[slot] = i * 64u + t;   // ids ascend from row to row and lane to lane
+#ifdef VJ_HY_RANK8
+                key[slot] = k[i];
+#endif
+            }
+            base += __builtin_popcountll(m);
+        }
+#ifdef VJ_HY_RANK8
+        if (t >= n) key[t] = -INFINITY;
+#endif
+        meet();
+        if (t < n) {
+            const uint32_t e = cand[t];
+#ifdef VJ_HY_RANK8
+            const float v = key[t];
+            uint32_t rank = 0u;
+#pragma nounroll
+            for (uint32_t j = 0; j < n; j += 8u) {
+#pragma unroll
+                for (uint32_t r = 0; r < 8u; ++r) {
+                    const float o = key[j + r];
+                    rank += o > v || (o == v && j + r < t);
+                }
+            }
+#else
+            const float v = key[e];
+            uint32_t rank = 0u;
+#pragma nounroll
+            for (uint32_t j = 0; j < n; ++j) {
+                const float o = key[cand[j]];
+                rank += o > v || (o == v && j < t);
+            }
+#endif
+            if (rank < kTopK) id[rank] = e;
+        }
+    } else {                                                           // more than 64 equal keys around the 16th, or NaN: the plain way
+#ifdef VJ_HY_RANK8
+#pragma unroll
+        for (uint32_t i = 0; i < 8u; ++i) key[i * 64u + t] = k[i];
+#endif
+        if (t < kTopK) id[t] = t;                                      // NaN keys have no rank: never leave an id that is not one
+        meet();
+#pragma nounroll
+        for (uint32_t i = 0; i < 8u; ++i) {
+            uint32_t rank = 0u;
+#pragma nounroll
+            for (uint32_t j = 0; j < kExperts; ++j) rank += key[j] > k[i] || (key[j] == k[i] && j < i * 64u + t);
+            if (rank < kTopK) id[rank] = i * 64u + t;
+        }
+    }
+    meet();
+    if (t >= kTopK) return;
+    float s = 0.0f;
+#pragma unroll
+    for (uint32_t j = 0; j < kTopK; ++j) {
+        const float p = prob[id[j]];
+        s += p;
+        if (j == t) wt = p;
+    }
+    const uint32_t e = id[t];
+    const float w = wt / fmaxf(s, kRouterMinSum) * a.scale;
+    tp<uint32_t>(a.ids)[t] = e;
+    tp<float>(a.w)[t] = w;
+    if (a.slots) {
+        auto* o = tp<ExpertSlot>(a.slots) + t;
+        o->gate = a.gate + uint64_t(e) * a.gate_stride;
+        o->up = a.up + uint64_t(e) * a.up_stride;
+        o->down = a.down + uint64_t(e) * a.down_stride;
+        o->inter = kInterShare;
+        o->weight = w;
+    }
+}
+// Enter uniformly with 256 threads and 1104 floats of reusable LDS. If logits
+// are staged in LDS use lds[512..1023]. Outputs in global memory still need
+// the grid's normal release/acquire handoff to other groups.
+template <class Logit, class KA> __device__ __forceinline__ void choose16_role(uint32_t t, float* lds, Logit logit, const KA& a) {
+    __syncthreads();
+    if (t < 64u) choose16<true>(t, lds, logit, a);
+    __syncthreads();
+}
+}  // namespace vegajet::hy41

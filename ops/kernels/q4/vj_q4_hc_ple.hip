@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Qwen4-35B-A3B Hyper-Connection, PLE, MTP prep, LM-Head+Argmax, and BAR0 AR+Combine kernels.
 #include "ops/kernels/q4/q4_dev.hiph"
+#include "ops/kernels/q4/q4_hc_batch.hpp"
 #ifndef Q4_EMU
 #include "ops/kernels/m5n/vj_m5n_ar.hiph"
 #endif
@@ -491,6 +492,214 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_full8(HcUpMixKA a) {
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_quartet8(const HcUpMixKA a) { hc_up_streams<8, true, false, true>(a); }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_raw_first_m8(const HcUpMixKA a) { hc_up_streams<8, true>(a); }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_mix_m8_q8(const HcUpMixKA a) { hc_up_streams<8>(a); }
+
+// 9 to 32 rows. The down product by quarters of the columns: a group holds 2048 columns of eight rows in LDS (one 16-byte load per
+// thread), each wave multiplies them with one output row. The quarters of 32 outputs meet in card memory; the group that comes last
+// adds them in the old order and makes silu and Q8 once, instead of all 64 groups of the up product. No group ever waits for another.
+// More: rows of a group beyond eight (0, 2 or 4), multiplied in a second pass with the same weights.
+template <uint32_t More>
+__device__ __forceinline__ void hc_down_quarter(const HcDownQuarterKA& a) {
+    __shared__ uint4 q[8 + More][128];
+    __shared__ float d[8 + More][64];
+    __shared__ uint32_t s_last;
+    const uint32_t t = threadIdx.x, wave = Q4_UNIFORM(t >> 6), lane = t & 63u;
+    const uint32_t quarter = blockIdx.y & 3u, block = blockIdx.y >> 2, first = blockIdx.x * a.tile;
+    const uint32_t row = block * 16u + wave, tile = t >> 7, col = t & 127u;
+    const uint32_t r = row < a.rows ? row : 0u;
+    const Srd sq = make_srd(VJ_GLOBAL_PTR(const void, a.wq), a.rows * 8192u);
+    const Srd sd = make_srd(VJ_GLOBAL_PTR(const void, a.wd), a.rows * 512u);
+    const Srd sx = make_srd(VJ_GLOBAL_PTR(const void, a.xq), a.M * 8192u);
+    const Srd ss = make_srd(VJ_GLOBAL_PTR(const void, a.xd), a.M * 1024u);
+    const uint32_t m = first + tile < a.M ? first + tile : first;
+    const uint4 x = buf_ld<uint4>(sx, m * 8192u + quarter * 2048u + col * 16u);
+    float scale = 0.f;
+    const bool scales = wave < 8u + More, more = (wave >> 1) < More;
+    if (scales) scale = buf_ld<float>(ss, (first + wave < a.M ? first + wave : first) * 1024u + quarter * 256u + lane * 4u);
+    uint4 x8{};
+    if (more) x8 = buf_ld<uint4>(sx, (first + tile + 8u < a.M ? first + tile + 8u : first) * 8192u + quarter * 2048u + col * 16u);
+    const uint32_t soff = r * 8192u + quarter * 2048u, doff = r * 512u + quarter * 128u;
+    const uint4 w0 = buf_ld<uint4, 3>(sq, lane * 16u, soff);
+    const uint4 w1 = buf_ld<uint4, 3>(sq, lane * 16u + 1024u, soff);
+    const uint16_t s0 = buf_ld<uint16_t, 3>(sd, lane & ~1u, doff);
+    const uint16_t s1 = buf_ld<uint16_t, 3>(sd, (lane & ~1u) + 64u, doff);
+    Q4_SCHED_BARRIER();
+    q[tile][col] = x;
+    if (scales) d[wave][lane] = scale;
+    if (more) q[tile + 8u][col] = x8;
+    __syncthreads();
+    float* part = VJ_GLOBAL_PTR(float, a.part);
+    if (row < a.rows) {
+        auto product = [&](uint32_t u) {
+            const float p = fmaf(f16_bits_to_f32(s0) * d[u][lane >> 1], float(dot16_q8_i32(w0, q[u][lane])), 0.f);
+            return fmaf(f16_bits_to_f32(s1) * d[u][(lane >> 1) + 32u], float(dot16_q8_i32(w1, q[u][lane + 64u])), p);
+        };
+        float v[8];
+#pragma unroll
+        for (uint32_t u = 0; u < 8u; ++u) {
+            v[u] = product(u);
+            Q4_SCHED_BARRIER();
+        }
+        vjred::sum<8>(v, 64u, lane);
+        if (lane < 8u && first + lane < a.M) part[((first + lane) * 4u + quarter) * 260u + row] = v[0];
+        if constexpr (More > 0u) {
+            float z[More];
+#pragma unroll
+            for (uint32_t u = 0; u < More; ++u) {
+                z[u] = product(8u + u);
+                Q4_SCHED_BARRIER();
+            }
+            vjred::sum<More>(z, 64u, lane);
+            const uint32_t m8 = first + 8u + lane;
+            if (lane + 8u < a.tile && m8 < a.M) part[(m8 * 4u + quarter) * 260u + row] = z[0];
+        }
+    }
+#ifndef Q4_EMU
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+#endif
+    // Waves without work in the epilogue end here: a barrier waits for the living waves only (Vega ISA, S_BARRIER), and their slots
+    // let the next group begin while this one finishes.
+    if (t >= (8u + More) * 32u) return;
+    __syncthreads();
+    const uint32_t set = block >> 1;
+    if (!t) {
+        uint32_t* cnt = VJ_GLOBAL_PTR(uint32_t, a.done) + blockIdx.x * kHcDownSets + set;
+#ifdef Q4_EMU
+        const uint32_t done = (*cnt)++ + 1u;
+#else
+        const uint32_t done = __atomic_fetch_add(cnt, 1u, __ATOMIC_ACQ_REL) + 1u;
+#endif
+        s_last = done == (set < 8u ? 8u : 4u);
+        if (s_last) *cnt = 0u;
+    }
+    __syncthreads();
+    if (!s_last) return;
+    const uint32_t u = t >> 5, k = t & 31u, out = set * 32u + k, mr = first + u;
+    const bool active = u < a.tile && mr < a.M && out < a.rows;
+    float p[4]{};
+    if (active) {
+#pragma unroll
+        for (uint32_t i = 0; i < 4u; ++i) {
+            const float* at = part + (mr * 4u + i) * 260u + out;
+#ifdef Q4_EMU
+            p[i] = *at;
+#else
+            p[i] = __builtin_bit_cast(float, __atomic_load_n(reinterpret_cast<const uint32_t*>(at), __ATOMIC_RELAXED));  // written by other groups: past the L1 cache
+#endif
+        }
+    }
+    const float raw = p[0] + p[1] + p[2] + p[3];
+    if (set < 8u) {
+        quant32_halfwave(silu_dev(raw * .25f), active ? VJ_GLOBAL_PTR(int8_t, a.lo_xq) + mr * 256u + out : nullptr,
+                         active && !k ? VJ_GLOBAL_PTR(float, a.lo_xd) + mr * 8u + set : nullptr, nullptr);
+    } else if (active && a.inject) {
+        VJ_GLOBAL_PTR(float, a.inject)[mr * kHc + k] = 2.f * sigmoid_dev(raw * .25f);
+    }
+}
+
+// The up product for eight rows: a wave owns all four gates of two columns, so the residuals are read next to the weights and the
+// sum over the streams stays in the wave. LDS holds only the eight quantized inputs and the 32 x 8 outputs.
+// Grid: (64, ceil(M / 8)), block 1024.
+template <uint32_t More>
+__device__ __forceinline__ void hc_up_rows(const HcUpRowsKA& a) {
+    __shared__ uint4 q[8 + More][16];
+    __shared__ float d[8 + More][8], mixed[8 + More][34];
+    const uint32_t t = threadIdx.x, wave = Q4_UNIFORM(t >> 6), lane = t & 63u;
+    const uint32_t g = lane & 7u, s = (lane >> 3) & 3u, j = wave * 2u + (lane >> 5), first = blockIdx.x * a.tile;
+    const uint32_t col = blockIdx.y * 32u + j;
+    const Srd sq = make_srd(VJ_GLOBAL_PTR(const void, a.wq), kHcDim * 256u);
+    const Srd sd = make_srd(VJ_GLOBAL_PTR(const void, a.wd), kHcDim * 16u);
+    const Srd sr = make_srd(VJ_GLOBAL_PTR(const void, a.xn), a.M * kHcDim * 4u);
+    uint4 x{};
+    float scale8 = 0.f;
+    const bool wide = t < (8u + More) * 16u, narrow = t < (8u + More) * 8u;
+    if (wide) {
+        const uint32_t m = first + (t >> 4) < a.M ? first + (t >> 4) : first;
+        x = buf_ld<uint4>(make_srd(VJ_GLOBAL_PTR(const void, a.lo_xq), a.M * 256u), m * 256u + (t & 15u) * 16u);
+        if (narrow) {
+            const uint32_t n = first + (t >> 3) < a.M ? first + (t >> 3) : first;
+            scale8 = buf_ld<float>(make_srd(VJ_GLOBAL_PTR(const void, a.lo_xd), a.M * 32u), (n * 8u + g) * 4u);
+        }
+    }
+    const uint32_t b = (s * kD + col) * 8u + g;
+    const uint4 w0 = buf_ld<uint4, 3>(sq, b * 32u);
+    const uint4 w1 = buf_ld<uint4, 3>(sq, b * 32u + 16u);
+    const uint16_t scale = buf_ld<uint16_t, 3>(sd, b * 2u);
+    const uint32_t mr = first + g < a.M ? first + g : first;
+    const float residual = buf_ld<float>(sr, (mr * kHcDim + s * kD + col) * 4u);
+    Q4_SCHED_BARRIER();
+    if (wide) {
+        q[t >> 4][((t & 1u) << 3) + ((t >> 1) & 7u)] = x;  // first halves of the eight groups side by side: no bank twice
+        if (narrow) d[t >> 3][g] = scale8;
+    }
+    __syncthreads();
+    auto product = [&](uint32_t u) {
+        const int32_t v = dot16_q8_i32(w0, q[u][g]) + dot16_q8_i32(w1, q[u][g + 8u]);
+        return (f16_bits_to_f32(scale) * d[u][g]) * float(v);
+    };
+    // Lane g + 8 s holds the gate of row g and stream s. Same chain of fused additions as before, one stream after the other.
+    auto mix = [&](float res, float sum, uint32_t base, uint32_t n) {
+        const float gate = sigmoid_dev(sum);
+        const float g1 = vjred::lane_xor<8>(gate), r1 = vjred::lane_xor<8>(res);
+        const float g2 = vjred::lane_xor<16>(gate), r2 = vjred::lane_xor<16>(res);
+        const float g3 = vjred::lane_xor<8>(g2), r3 = vjred::lane_xor<8>(r2);
+        if (!s && g < n) {
+            float v = fmaf(res, gate, 0.f);
+            v = fmaf(r1, g1, v);
+            v = fmaf(r2, g2, v);
+            mixed[base + g][j] = fmaf(r3, g3, v) * .25f;
+        }
+    };
+    float dot[8];
+#pragma unroll
+    for (uint32_t u = 0; u < 8u; ++u) {
+        dot[u] = product(u);
+        Q4_SCHED_BARRIER();
+    }
+    float residual8 = 0.f;
+    if constexpr (More > 0u) {  // only now: before the products it would cost a register too many for two groups per unit
+        const uint32_t m8 = first + 8u + (g & (More - 1u)) < a.M ? first + 8u + (g & (More - 1u)) : first;
+        residual8 = buf_ld<float>(sr, (m8 * kHcDim + s * kD + col) * 4u);
+    }
+    vjred::step<1, 8, 1>(dot, g);
+    vjred::step<2, 8, 2>(dot, g);
+    vjred::step<4, 8, 4>(dot, g);
+    mix(residual, dot[0], 0u, 8u);
+    if constexpr (More > 0u) {
+        float z[More];
+#pragma unroll
+        for (uint32_t u = 0; u < More; ++u) {
+            z[u] = product(8u + u);
+            Q4_SCHED_BARRIER();
+        }
+        vjred::step<1, More, 1>(z, g);
+        vjred::step<2, More, 2>(z, g);
+        vjred::step<4, More, 4>(z, g);
+        mix(residual8, z[0], 8u, More);
+    }
+#ifndef Q4_EMU
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
+#endif
+    if (t >= (8u + More) * 32u) return;  // as above: only the writers stay
+    __syncthreads();
+    {
+        const uint32_t u = t >> 5, k = t & 31u, m = first + u, i = blockIdx.y * 32u + k;
+        const bool active = u < a.tile && m < a.M;
+        const float v = active ? mixed[u][k] : 0.f;
+        if (active && a.out_f32) VJ_GLOBAL_PTR(float, a.out_f32)[m * kD + i] = v;
+        quant32_halfwave(v, active ? VJ_GLOBAL_PTR(int8_t, a.out_xq) + m * kD + i : nullptr,
+                         active && !k ? VJ_GLOBAL_PTR(float, a.out_xd) + m * 64u + blockIdx.y : nullptr,
+                         active && !k ? VJ_GLOBAL_PTR(int32_t, a.out_xs) + m * 64u + blockIdx.y : nullptr);
+    }
+}
+
+// The rows a group takes (a.tile, hc_tile_rows) pick the kernel: 8, up to 10, up to 12.
+#define Q4_HC_ROWS(Rows) \
+extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_down_quarter##Rows(const HcDownQuarterKA a) { hc_down_quarter<Rows - 8>(a); } \
+extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_rows##Rows(const HcUpRowsKA a) { hc_up_rows<Rows - 8>(a); }
+Q4_HC_ROWS(8)
+Q4_HC_ROWS(10)
+Q4_HC_ROWS(12)
+#undef Q4_HC_ROWS
 
 // 4. Fused HC combine + optional next-site grouped RMSNorm & Q8/xs quantize!
 // Grid: (4, M), block: 256 threads (1 WG per (stream s, row m)).
@@ -1259,6 +1468,150 @@ __device__ __forceinline__ void ar_hc_combine_impl(const ArHcCombineKA& a) {
         }
     }
 #endif
+}
+// The same exchange with a third fewer bytes for many rows (one card has only eight PCIe lanes): four fp16 values per cell and no tags.
+// Lane t of a row sends values i * 256 + t: cell 0 holds i = 0..3, cell 1 i = 4..7. One 64-bit checksum per wave (128 cells) covers the
+// data and the launch number; the receiver polls until data and checksum agree, so the order of arrival does not matter. Old or half
+// arrived data passes with a chance of about 2^-64 per look. Layout of a row: 512 cells, then four checksums in one line.
+struct ArSum { uint32_t lo, hi; };
+__device__ __forceinline__ ArSum ar_mix(uint64_t c0, uint64_t c1, uint32_t k) {
+    // k is odd and different in every lane; the four multipliers of a lane differ by odd factors
+    const uint64_t h = uint64_t(uint32_t(c0)) * k + uint64_t(uint32_t(c0 >> 32)) * (k ^ 0x5bd1e994u)
+                     + uint64_t(uint32_t(c1)) * (k ^ 0xc2b2ae34u) + uint64_t(uint32_t(c1 >> 32)) * (k ^ 0x27d4eb2eu);
+    return {uint32_t(h), uint32_t(h >> 32)};
+}
+__device__ __forceinline__ uint32_t ar_total(uint32_t v) {
+    int32_t x = int32_t(v);
+    x = int32_t(uint32_t(x) + uint32_t(lane_xor_i32<1u>(x)));
+    x = int32_t(uint32_t(x) + uint32_t(lane_xor_i32<2u>(x)));
+    x = int32_t(uint32_t(x) + uint32_t(lane_xor_i32<4u>(x)));
+    x = int32_t(uint32_t(x) + uint32_t(lane_xor_i32<8u>(x)));
+    x = int32_t(uint32_t(x) + uint32_t(lane_xor_i32<16u>(x)));
+    return uint32_t(x) + uint32_t(lane_xor_i32<32u>(x));
+}
+extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_packed(const ArHcCombineKA a) {
+    __shared__ float s_part[4], s_w[2048], s_r[2048];
+    const uint32_t s = blockIdx.x, m = blockIdx.y, t = threadIdx.x, wave = Q4_UNIFORM(t >> 6), lane = t & 63u;
+    if (m >= a.hc.M) return;
+    const uint32_t me = a.ar.me, p0 = me == 0u ? 1u : 0u, p1 = me == 2u ? 1u : 2u;
+    const uint32_t salt = a.ar.tag * 0x9e3779b1u + 0x7f4a7c15u;  // the launch number, spread over the checksum
+    uint32_t mine[4];
+    float* res = VJ_GLOBAL_PTR(float, a.hc.res_hc) + (uint64_t(m) * kHc + s) * kD;
+    {
+        auto bits = [](float x) { const _Float16 h = static_cast<_Float16>(x); uint16_t b; __builtin_memcpy(&b, &h, 2); return uint32_t(b); };
+        float v[8], nv[8], ahead[8];
+        const Srd so = make_srd(VJ_GLOBAL_PTR(const float, a.hc.block_out) + uint64_t(m) * kD, kD * 4u), sr = make_srd(res, kD * 4u);
+        const Srd sn = make_srd(a.hc.next_norm ? VJ_GLOBAL_PTR(const float, a.hc.next_norm) + s * kD : res, kD * 4u);
+#pragma unroll
+        for (uint32_t i = 0u; i < 8u; ++i) v[i] = buf_ld<float>(so, t * 4u, i * 1024u);
+#pragma unroll
+        for (uint32_t i = 0u; i < 8u; ++i) nv[i] = buf_ld<float>(sr, t * 4u, i * 1024u);
+#pragma unroll
+        for (uint32_t i = 0u; i < 8u; ++i) ahead[i] = buf_ld<float>(sn, t * 4u, i * 1024u);
+        Q4_SCHED_BARRIER();
+#pragma unroll
+        for (uint32_t i = 0u; i < 8u; ++i) { s_w[i * 256u + t] = ahead[i]; s_r[i * 256u + t] = nv[i]; }
+        // Every lane keeps only its own rounded values while it waits.
+#pragma unroll
+        for (uint32_t i = 0; i < 4u; ++i) mine[i] = bits(v[2u * i]) | bits(v[2u * i + 1u]) << 16;
+        Q4_SCHED_BARRIER();
+    }
+    auto value = [](uint32_t b) { const uint16_t u = uint16_t(b); _Float16 h; __builtin_memcpy(&h, &u, 2); return static_cast<float>(h); };
+    const uint32_t row = m * 1024u;
+    if (s == t >> 7) {  // group 0 sends for waves 0 and 1, group 1 for waves 2 and 3
+        const uint64_t c0 = uint64_t(mine[1]) << 32 | mine[0], c1 = uint64_t(mine[3]) << 32 | mine[2];
+        const ArSum h = ar_mix(c0, c1, (lane * 0x9e3779b1u + 0x165667b1u) | 1u);
+        const uint64_t sum = uint64_t(ar_total(h.hi) ^ salt) << 32 | (ar_total(h.lo) + salt);
+#ifdef Q4_EMU
+        for (uint32_t p : {p0, p1}) { a.ar.tx[p][row + t] = c0; a.ar.tx[p][row + 256u + t] = c1; if (!lane) a.ar.tx[p][row + 512u + wave] = sum; }
+#else
+        uint64_t *x0 = a.ar.tx[p0] + row, *x1 = a.ar.tx[p1] + row;
+        __builtin_nontemporal_store(c0, x0 + t);
+        __builtin_nontemporal_store(c1, x0 + 256u + t);
+        __builtin_nontemporal_store(c0, x1 + t);
+        __builtin_nontemporal_store(c1, x1 + 256u + t);
+        if (!lane) {
+            __builtin_nontemporal_store(sum, x0 + 512u + wave);
+            __builtin_nontemporal_store(sum, x1 + 512u + wave);
+        }
+#endif
+    }
+    uint64_t c0, c1, c2, c3;
+    {
+        auto same = [](const uint64_t* p) {  // the same in every lane, which the compiler does not see
+            const uint64_t x = uint64_t(p);
+            return reinterpret_cast<const uint64_t*>(uint64_t(uint32_t(Q4_UNIFORM(uint32_t(x >> 32)))) << 32 | uint32_t(Q4_UNIFORM(uint32_t(x))));
+        };
+        const uint64_t *r0 = same(a.ar.rx[p0] + row), *r1 = same(a.ar.rx[p1] + row);
+#ifdef Q4_EMU
+        r0 += t; r1 += t;
+        c0 = r0[0]; c1 = r0[256]; c2 = r1[0]; c3 = r1[256];
+        __syncthreads();
+#else
+        const Srd q0 = make_srd(r0, 4096u), q1 = make_srd(r1, 4096u);
+        // Even lanes read the checksum of the first peer, odd lanes that of the second.
+        const uint64_t *w0 = r0 + 512u + wave, *w1 = r1 + 512u + wave;
+        const uint32_t gap = uint32_t(uint64_t(w1) - uint64_t(w0));  // the peers' cells lie in one buffer, the first peer first
+        const Srd qs = make_srd(w0, gap + 8u);
+        const uint64_t start = __builtin_amdgcn_s_memrealtime();
+        bool ok = true;
+        for (;;) {
+            asm volatile("" : : : "memory");  // the loads may not leave the loop
+            auto cell = [&](const Srd& r, uint32_t soff) { return __builtin_bit_cast(uint64_t, buf_ld<uint2, 3>(r, t * 8u, soff)); };
+            c0 = cell(q0, 0u); c1 = cell(q0, 2048u); c2 = cell(q1, 0u); c3 = cell(q1, 2048u);
+            const uint64_t want = __builtin_bit_cast(uint64_t, buf_ld<uint2, 3>(qs, (lane & 1u) * gap, 0u));
+            uint32_t k = (lane * 0x9e3779b1u + 0x165667b1u) | 1u;
+            asm("" : "+v"(k));  // otherwise the four multipliers wait in eight registers outside the loop
+            const ArSum h0 = ar_mix(c0, c1, k);
+            const uint32_t lo0 = ar_total(h0.lo), hi0 = ar_total(h0.hi);
+            Q4_SCHED_BARRIER();
+            const ArSum h1 = ar_mix(c2, c3, k);
+            const uint32_t lo1 = ar_total(h1.lo), hi1 = ar_total(h1.hi);
+            const uint32_t lo = lane & 1u ? lo1 : lo0, hi = lane & 1u ? hi1 : hi0;
+            // The wave decides as one: a lane that left alone would be missing in the next checksum.
+            if (!__builtin_amdgcn_ballot_w64(uint32_t(want) != lo + salt || uint32_t(want >> 32) != (hi ^ salt))) break;
+            const uint64_t waited = __builtin_amdgcn_s_memrealtime() - start;  // limits as in m5n::ar_cells
+            if (__builtin_amdgcn_ballot_w64(waited > 50000000ull || (waited > 1250ull && __atomic_load_n(a.ar.status, __ATOMIC_RELAXED)))) {
+                __atomic_store_n(a.ar.status, 1u, __ATOMIC_RELAXED);
+                ok = false;
+                break;
+            }
+        }
+        if (__syncthreads_or(!ok)) return;  // no wave may stay at a later barrier alone
+#endif
+    }
+    const uint32_t x0[4] = {uint32_t(c0), uint32_t(c0 >> 32), uint32_t(c1), uint32_t(c1 >> 32)};
+    const uint32_t x1[4] = {uint32_t(c2), uint32_t(c2 >> 32), uint32_t(c3), uint32_t(c3 >> 32)};
+    const float w_inj = VJ_GLOBAL_PTR(const float, a.hc.inject)[uint64_t(m) * kHc + s];
+    float nv[8], ss = 0.0f;
+    // Sum in rank order, every card with the rounded values, so all cards get the same bits.
+#pragma unroll
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        const uint32_t sh = (i & 1u) * 16u;
+        const float own = value(mine[i / 2u] >> sh), y0 = value(x0[i / 2u] >> sh), y1 = value(x1[i / 2u] >> sh);
+        const float sum = me == 0u ? 0.0f + own + y0 + y1 : me == 1u ? 0.0f + y0 + own + y1 : 0.0f + y0 + y1 + own;
+        nv[i] = fmaf(sum, w_inj, s_r[i * 256u + t]);
+        ss = fmaf(nv[i], nv[i], ss);
+        Q4_SCHED_BARRIER();
+    }
+#pragma unroll
+    for (uint32_t i = 0u; i < 8u; ++i) res[i * 256u + t] = nv[i];
+    if (!a.hc.next_norm) return;
+    ss = vjred::sum64_dpp(ss);
+    if (!lane) s_part[wave] = ss;
+    __syncthreads();
+    const float inv = rsqrtf((s_part[0] + s_part[1] + s_part[2] + s_part[3]) * (1.0f / static_cast<float>(kD)) + a.hc.eps);
+    const uint64_t at = uint64_t(m) * kHc + s;
+    const uint32_t hwave = t >> 5, hlane = t & 31u;
+#pragma unroll
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        const uint32_t idx = i * 256u + t, grp = i * 8u + hwave;
+        const float y = nv[i] * inv * s_w[idx];
+        VJ_GLOBAL_PTR(float, a.hc.next_xn)[at * kD + idx] = y;
+        quant32_halfwave(y, VJ_GLOBAL_PTR(int8_t, a.hc.next_xq) + at * kD + idx, hlane == 0u ? VJ_GLOBAL_PTR(float, a.hc.next_xd) + at * 64u + grp : nullptr,
+                         hlane == 0u ? VJ_GLOBAL_PTR(int32_t, a.hc.next_xs) + at * 64u + grp : nullptr);
+        Q4_SCHED_BARRIER();
+    }
 }
 extern "C" __global__ __launch_bounds__(256) void vj_q4_ar_compact(const ArHcCombineKA a) { ar_hc_combine_impl<true,false,true>(a); }
 #ifndef Q4_EMU

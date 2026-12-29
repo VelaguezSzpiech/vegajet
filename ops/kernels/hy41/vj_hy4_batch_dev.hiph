@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Opus AC: device helpers shared by the Hy4 M <= 8 batch kernels. Every arithmetic helper here is a verbatim copy of
+// the M = 1 straight kernel's (file:function noted), so a batched row reproduces its decode value bit for bit.
+#pragma once
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+#include "vj_vm_desc.hpp"
+#include "vj_vm_math.hpp"
+#include "vj_hy4_batch_abi.hpp"
+
+namespace vjb {
+using namespace vegajet::hy4b;
+namespace math = vegajet::vmmath;
+#define DEV __device__ __forceinline__
+#define LEAF __device__ __attribute__((noinline))
+
+DEV uint32_t u32s(uint32_t v) { return __builtin_amdgcn_readfirstlane(v); }
+DEV uint64_t u64s(uint64_t v) {
+    return (uint64_t(__builtin_amdgcn_readfirstlane(unsigned(v >> 32))) << 32) |
+           unsigned(__builtin_amdgcn_readfirstlane(unsigned(v)));
+}
+// Buffer view with a scalar base. Activations (written by earlier launches or other WGs of this one): GLC (policy 1),
+// so no L1 line can be stale and no buffer_wbinvl1 is ever needed. Weights: GLC+SLC (policy 3), read once.
+struct Input {
+    __amdgpu_buffer_rsrc_t r;
+    DEV explicit Input(uint64_t a)
+        : r(__builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(u64s(a)), 0, 0x7fffffff, 0x27000)) {}
+    DEV float f(unsigned i) const { return __uint_as_float(__builtin_amdgcn_raw_buffer_load_b32(r, i * 4, 0, 1)); }
+    DEV float2 pair(unsigned i) const {
+        return __builtin_bit_cast(float2, __builtin_amdgcn_raw_buffer_load_b64(r, i * 8, 0, 1));
+    }
+    DEV uint4 vec(unsigned i) const {
+        return __builtin_bit_cast(uint4, __builtin_amdgcn_raw_buffer_load_b128(r, i * 16, 0, 1));
+    }
+    DEV unsigned w(unsigned byte) const { return __builtin_amdgcn_raw_buffer_load_b32(r, byte, 0, 1); }
+};
+struct Weights {
+    __amdgpu_buffer_rsrc_t r;
+    DEV explicit Weights(uint64_t a)
+        : r(__builtin_amdgcn_make_buffer_rsrc(reinterpret_cast<void*>(u64s(a)), 0, 0x7fffffff, 0x27000)) {}
+    DEV uint4 v4(unsigned byte) const { return __builtin_bit_cast(uint4, __builtin_amdgcn_raw_buffer_load_b128(r, byte, 0, 3)); }
+    DEV unsigned w(unsigned byte) const { return __builtin_amdgcn_raw_buffer_load_b32(r, byte, 0, 3); }
+    DEV unsigned h(unsigned byte) const { return __builtin_amdgcn_raw_buffer_load_b16(r, byte, 0, 3); }
+    DEV unsigned b(unsigned byte) const { return __builtin_amdgcn_raw_buffer_load_b8(r, byte, 0, 3); }
+};
+DEV float* fp(uint64_t a) { return reinterpret_cast<float*>(a); }
+DEV float f16(uint16_t x) { return __half2float(__ushort_as_half(x)); }
+DEV int32_t dot4(uint32_t a, uint32_t b, int32_t c = 0) { return __builtin_amdgcn_sdot4(int(a), int(b), c, false); }
+DEV int dot(uint4 w, uint4 x, int d = 0) {
+    d = dot4(w.x, x.x, d); d = dot4(w.y, x.y, d);
+    d = dot4(w.z, x.z, d); return dot4(w.w, x.w, d);
+}
+// vj_hy4_mla_straight: swz / sum32 / max32 / lane / block_sum (ds_swizzle butterflies, == __shfl_xor width 32)
+template <int pat> DEV float swz(float x) { return __int_as_float(__builtin_amdgcn_ds_swizzle(__float_as_int(x), pat)); }
+DEV float sum32(float v) {
+    v += swz<0x401F>(v); v += swz<0x201F>(v); v += swz<0x101F>(v);
+    v += swz<0x081F>(v); return v + swz<0x041F>(v);
+}
+DEV float max32(float v) {
+    v = fmaxf(v, swz<0x401F>(v)); v = fmaxf(v, swz<0x201F>(v)); v = fmaxf(v, swz<0x101F>(v));
+    v = fmaxf(v, swz<0x081F>(v)); return fmaxf(v, swz<0x041F>(v));
+}
+DEV float lane(float v, int l) { return __int_as_float(__builtin_amdgcn_readlane(__float_as_int(v), l)); }
+// vj_hy4_straight / vj_hy4_ffn_post_straight: sum<64> (shfl_xor 32..1)
+DEV float sum64(float v) {
+#pragma unroll
+    for (int d = 32; d; d >>= 1) v += __shfl_xor(v, d, 64);
+    return v;
+}
+// Block sums of the first 256 threads of a group (4 waves, part = 4 floats of LDS owned by the group).
+// Y: vj_hy4_mla_straight block_sum (sum32, lane 0 + lane 32, 4 parts). F: vj_hy4_straight / post block_sum (sum64).
+DEV float block_sum_y(float x, unsigned t, float* part) {
+    x = sum32(x);
+    x = lane(x, 0) + lane(x, 32);
+    if (!(t & 63)) part[(t >> 6) & 3] = x;
+    __syncthreads();
+    const float r = part[0] + part[1] + part[2] + part[3];
+    __syncthreads();
+    return r;
+}
+DEV float block_sum_f(float x, unsigned t, float* part) {
+    x = sum64(x);
+    if (!(t & 63)) part[(t >> 6) & 3] = x;
+    __syncthreads();
+    const float r = part[0] + part[1] + part[2] + part[3];
+    __syncthreads();
+    return r;
+}
+// vj_hy4_mla_straight q8x4: Q8 of 4 consecutive elements, 8 threads per 32-block, scale mx*(1/127)*mul
+struct Q4 { unsigned w; float sc; };
+DEV Q4 q8x4(float4 x, float mul) {
+    const float v[4] = {x.x, x.y, x.z, x.w};
+    float mx = fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])), fmaxf(fabsf(v[2]), fabsf(v[3])));
+    mx = fmaxf(mx, swz<0x041F>(mx)); mx = fmaxf(mx, swz<0x081F>(mx)); mx = fmaxf(mx, swz<0x101F>(mx));
+    float id = mx > 0 ? 127.f / mx : 0.f;
+    unsigned w = 0;
+#pragma unroll
+    for (unsigned c = 0; c < 4; c++) w |= (unsigned(max(-127, min(127, __float2int_rn(v[c] * id)))) & 255u) << (8 * c);
+    return {w, mx * (1.f / 127.f) * mul};
+}
+// vj_hy4_straight quant_code: one element per lane, 32-lane block, scale mx*(1/127)
+DEV int quant_code(float v, float& scale) {
+    float mx = fabsf(v);
+#pragma unroll
+    for (int d = 16; d; d >>= 1) mx = fmaxf(mx, __shfl_xor(mx, d, 32));
+    float id = mx > 0 ? 127.f / mx : 0.f;
+    scale = mx * (1.f / 127.f);
+    return max(-127, min(127, __float2int_rn(v * id)));
+}
+// vj_hy4_ffn_post_straight quant (QuantizeF32 non-Sub4): scale mx/127.f, non-finite inverse fallback
+DEV int quantize_f32(float v, float& scale) {
+    float mx = fabsf(v);
+#pragma unroll
+    for (int d = 16; d; d >>= 1) mx = fmaxf(mx, __shfl_xor(mx, d, 32));
+    float inverse = mx > 0 ? 127.f / mx : 0.f;
+    float scaled = isfinite(inverse) ? v * inverse : (v / mx) * 127.f;
+    scale = mx / 127.f;
+    return max(-127, min(127, __float2int_rn(scaled)));
+}
+// vj_hy4_mla_straight nib4 / sym4 (VJ_Q4_DOT8) and sym3 (VJ_G3_S32); z = -4 * sum(x) of the block
+DEV int nib4(uint32_t w, uint32_t xa, uint32_t xb, int d) {
+    const uint32_t u = w ^ 0x88888888u;
+    d = dot4(u & 0x0F0F0F0Fu, __builtin_amdgcn_perm(xb, xa, 0x06040200u), d);
+    return dot4((u >> 4) & 0x0F0F0F0Fu, __builtin_amdgcn_perm(xb, xa, 0x07050301u), d);
+}
+DEV int sym4(uint4 w, uint4 l, uint4 u, int z) {
+    int d = nib4(w.x, l.x, l.y, 2 * z);
+    d = nib4(w.y, l.z, l.w, d);
+    d = nib4(w.z, u.x, u.y, d);
+    return nib4(w.w, u.z, u.w, d);
+}
+DEV int sym3(uint32_t a, uint32_t b, uint32_t c, uint4 l, uint4 u, int z) {
+    constexpr uint32_t m7 = 0x07070707u, m3 = 0x03030303u, m4 = 0x04040404u;
+    int d = dot4(a & m7, l.x, z);
+    d = dot4(b & m7, l.y, d);
+    d = dot4(c & m7, l.z, d);
+    d = dot4(a >> 3 & m7, l.w, d);
+    d = dot4(b >> 3 & m7, u.x, d);
+    d = dot4(c >> 3 & m7, u.y, d);
+    d = dot4((a >> 6 & m3) | (c >> 4 & m4), u.z, d);
+    return dot4((b >> 6 & m3) | (c >> 5 & m4), u.w, d);
+}
+// Release: every wave drains its stores, then one atomic per WG. Acquire side: bounded GLC poll; every value another
+// WG wrote is then read with GLC loads (Input), so no L1 invalidate is needed.
+DEV void release_add(uint32_t* ctr, uint32_t v) {
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+    __syncthreads();
+    if (threadIdx.x == 0) __hip_atomic_fetch_add(ctr, v, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+}
+DEV uint32_t release_add_ret(uint32_t* ctr, uint32_t v) {  // thread 0 only, caller drained + synced
+    return __hip_atomic_fetch_add(ctr, v, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+}
+constexpr uint64_t kTimeoutTicks = 200000000ull;  // s_memrealtime 100 MHz: 2 s
+// Wave 0 polls until *ctr >= target (GLC); every wave then passes the barrier. Timeout: status |= 2, continue.
+DEV void wait_ge(const uint32_t* ctr, uint32_t target, uint32_t* status) {
+    if (threadIdx.x < 64u) {
+        const uint64_t t0 = __builtin_amdgcn_s_memrealtime();
+        for (uint32_t spin = 0;; ++spin) {
+            uint32_t v;
+            asm volatile("global_load_dword %0, %1, off glc\n\ts_waitcnt vmcnt(0)" : "=&v"(v) : "v"(ctr) : "memory");
+            if (__builtin_amdgcn_readfirstlane(v) >= target) break;
+            if (__builtin_amdgcn_s_memrealtime() - t0 > kTimeoutTicks) {
+                if (threadIdx.x == 0 && status) atomicOr(status, 2u);
+                break;
+            }
+            if (spin >= 32u) __builtin_amdgcn_s_sleep(1);
+        }
+    }
+    __syncthreads();
+}
+DEV void refuse(uint32_t* status) {
+    if (threadIdx.x == 0 && status) atomicOr(status, 1u);
+}
+}  // namespace vjb

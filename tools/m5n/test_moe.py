@@ -204,10 +204,10 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--nchunk", default="4")
     ap.add_argument("--no-check", dest="check", action="store_false")
-    ap.add_argument("--gguf", dest="ggufs", nargs=4, metavar=("FILE", "CHECKER", "LAYER", "RANK"))
+    ap.add_argument("--gguf", nargs=4, metavar=("FILE", "CHECKER", "LAYER", "RANK"))
     a = ap.parse_args()
     global GGUF
-    GGUF = a.ggufs
+    GGUF = a.gguf
     be = B.Emu(a.work) if a.backend == "emu" else B.Gpu(a.hsaco)
     for hs in map(int, a.hs.split(",")):
         for M in map(int, a.M.split(",")):

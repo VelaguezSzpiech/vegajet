@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Per-block taps of llama.cpp (PR 35028/35025/35052 applied) in the oracle's layout, to cross-check the oracle:
 // mixer_in (attn_norm), streams (l_out), final (result_norm). CPU only.
-//   m5n_llama_taps MODEL.GGUF OUTDIR 1,2,3,...
+//   m5n_llama_taps MODEL.gguf OUTDIR 1,2,3,...
 #include "llama.h"
 #include "ggml-backend.h"
 
@@ -49,7 +49,7 @@ static bool on_tensor(ggml_tensor * t, bool ask, void *) {
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 4) return std::fprintf(stderr, "usage: m5n_llama_taps MODEL.GGUF OUTDIR ids\n"), 2;
+    if (argc != 4) return std::fprintf(stderr, "usage: m5n_llama_taps MODEL.gguf OUTDIR ids\n"), 2;
     std::vector<llama_token> ids;
     std::stringstream in(argv[3]);
     for (std::string part; std::getline(in, part, ',');) ids.push_back(std::stoi(part));

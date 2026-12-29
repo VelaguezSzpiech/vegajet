@@ -26,6 +26,21 @@ __device__ __forceinline__ void rope64_lds(float* v, uint32_t tid, uint32_t pos)
     }
 }
 
+// QUALITY TEST ONLY: what a compressed cache would hand back, written into the fp16 cache. Keys and index keys: one fp16 scale per
+// vector, 8 bits. Values: 8 bits the same way, or 4 bits with one fp16 scale per 32 (its largest value maps to -8).
+// v is in LDS and complete (barrier before). Slow on purpose: every lane looks for the largest value itself.
+template <uint32_t Bits>
+__device__ __forceinline__ float cache_round(const float* v, uint32_t tid, uint32_t dim) {
+    const uint32_t n = Bits == 4u ? 32u : dim, first = tid / n * n;
+    float top = 0.0f;
+#pragma unroll 1
+    for (uint32_t i = 0; i < n; ++i) if (fabsf(v[first + i]) > fabsf(top)) top = v[first + i];
+    const float scale = f16_bits_to_f32(f32_to_f16_bits(Bits == 4u ? top * -0.125f : fabsf(top) * (1.0f / 127.0f)));
+    if (scale == 0.0f) return 0.0f;
+    const float lo = Bits == 4u ? -8.0f : -127.0f, hi = Bits == 4u ? 7.0f : 127.0f;
+    return fminf(fmaxf(rintf(v[tid] / scale), lo), hi) * scale;
+}
+
 }  // namespace
 
 // 1. Prep Q, K, V, Indexer Q, Indexer K_raw.
@@ -34,7 +49,8 @@ __device__ __forceinline__ void rope64_lds(float* v, uint32_t tid, uint32_t pos)
 //   bx in [q_heads, q_heads+2)   : KV head hkv (dim 256) K RMSNorm + RoPE -> fp16 k_cache, V -> fp16 v_cache
 //   bx in [q_heads+2, q_heads+6) : Indexer Q head h (dim 128) RMSNorm + RoPE in-place inside idx_qk
 //   bx == q_heads + 6            : Indexer K_raw (dim 128) -> fp16 idx_k_raw cache
-template <bool FusePool>
+// ValueBits: 0 = fp16 cache as always, 8 or 4 = cache_round.
+template <bool FusePool, uint32_t ValueBits = 0>
 __device__ __forceinline__ void full_prep_impl(const FullPrepKA& a) {
     __shared__ float s_v[256];
     __shared__ float s_w[4];
@@ -78,6 +94,14 @@ __device__ __forceinline__ void full_prep_impl(const FullPrepKA& a) {
         rope64_lds(s_v, tid, pos);
         __syncthreads();
         const uint64_t c_off = ((uint64_t(sid) * a.max_seq + pos) * kFullKVHeads + hkv) * 256u;
+        if constexpr (ValueBits != 0u) {
+            VJ_GLOBAL_PTR(uint16_t, a.k_cache)[c_off + tid] = f32_to_f16_bits(cache_round<8>(s_v, tid, 256u));
+            __syncthreads();
+            s_v[tid] = vptr[tid];
+            __syncthreads();
+            VJ_GLOBAL_PTR(uint16_t, a.v_cache)[c_off + tid] = f32_to_f16_bits(cache_round<ValueBits>(s_v, tid, 256u));
+            return;
+        }
         VJ_GLOBAL_PTR(uint16_t, a.k_cache)[c_off + tid] = f32_to_f16_bits(s_v[tid]);
         VJ_GLOBAL_PTR(uint16_t, a.v_cache)[c_off + tid] = f32_to_f16_bits(vptr[tid]);
         return;
@@ -128,7 +152,7 @@ __device__ __forceinline__ void full_prep_impl(const FullPrepKA& a) {
                 rope64_lds(s_v, tid, p0);
                 __syncthreads();
                 const uint64_t p_off = (uint64_t(sid) * (a.max_seq >> 2) + b) * 128u;
-                VJ_GLOBAL_PTR(uint16_t, a.idx_k_pool)[p_off + tid] = f32_to_f16_bits(s_v[tid]);
+                VJ_GLOBAL_PTR(uint16_t, a.idx_k_pool)[p_off + tid] = f32_to_f16_bits(ValueBits != 0u ? cache_round<8>(s_v, tid, 128u) : s_v[tid]);
             }
         }
     }
@@ -136,10 +160,15 @@ __device__ __forceinline__ void full_prep_impl(const FullPrepKA& a) {
 
 extern "C" __global__ __launch_bounds__(256) void vj_q4_full_prep(const FullPrepKA a) { full_prep_impl<false>(a); }
 extern "C" __global__ __launch_bounds__(256) void vj_q4_full_prep_fused(const FullPrepKA a) { full_prep_impl<true>(a); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4_full_prep_k8v8(const FullPrepKA a) { full_prep_impl<false, 8>(a); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4_full_prep_fused_k8v8(const FullPrepKA a) { full_prep_impl<true, 8>(a); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4_full_prep_k8v4(const FullPrepKA a) { full_prep_impl<false, 4>(a); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4_full_prep_fused_k8v4(const FullPrepKA a) { full_prep_impl<true, 4>(a); }
 
 // 2. Pool newly completed 4-token blocks (runs after full_prep barrier so raw K writes in same chunk are visible).
 // Grid: (M), block: 128 threads. Only active when (pos + 1) % 4 == 0.
-extern "C" __global__ __launch_bounds__(128) void vj_q4_idx_pool(const FullPrepKA a) {
+template <bool Round>
+__device__ __forceinline__ void idx_pool_impl(const FullPrepKA& a) {
     __shared__ float s_v[128];
     __shared__ float s_w[2];
     const uint32_t tid = threadIdx.x;
@@ -167,16 +196,18 @@ extern "C" __global__ __launch_bounds__(128) void vj_q4_idx_pool(const FullPrepK
     rope64_lds(s_v, tid, p0);
     __syncthreads();
     const uint64_t p_off = (uint64_t(sid) * (a.max_seq >> 2) + b) * 128u;
-    VJ_GLOBAL_PTR(uint16_t, a.idx_k_pool)[p_off + tid] = f32_to_f16_bits(s_v[tid]);
+    VJ_GLOBAL_PTR(uint16_t, a.idx_k_pool)[p_off + tid] = f32_to_f16_bits(Round ? cache_round<8>(s_v, tid, 128u) : s_v[tid]);
 }
+extern "C" __global__ __launch_bounds__(128) void vj_q4_idx_pool(const FullPrepKA a) { idx_pool_impl<false>(a); }
+extern "C" __global__ __launch_bounds__(128) void vj_q4_idx_pool_k8(const FullPrepKA a) { idx_pool_impl<true>(a); }
 
 // 3. QSA block scoring + top-K selection (only needed for rows where n_blocks > max_blocks).
 // Grid: (M), block: 256 threads. Threshold search over at most kQsaMaxBlocks blocks; ties go to the smaller block.
 // The blocks are written in ascending order, so the attention adds in the same order every time.
 extern "C" __global__ __launch_bounds__(256) void vj_q4_qsa_score(const FullAttnKA a) {
     __shared__ float s_iq[512];        // 4 heads x 128 = 2 KB
-    __shared__ float s_scores[kQsaMaxBlocks];
-    __shared__ uint32_t s_sel[kQsaMaxBlocks / 32u];  // one bit per chosen block, one word per thread
+    __shared__ float s_scores[kQsaLdsBlocks];
+    __shared__ uint32_t s_sel[kQsaLdsBlocks / 32u];  // one bit per chosen block, one word per thread
     __shared__ uint32_t s_cnt;
 
     const uint32_t tid = threadIdx.x;
@@ -195,7 +226,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_qsa_score(const FullAttn
     __syncthreads();
 
     const uint16_t* pool_base = VJ_GLOBAL_PTR(const uint16_t, a.idx_k_pool) + uint64_t(sid) * (a.max_seq >> 2) * 128u;
-    const uint32_t nb = n_blocks < kQsaMaxBlocks ? n_blocks : kQsaMaxBlocks;  // the host refuses longer contexts
+    const uint32_t nb = n_blocks < kQsaLdsBlocks ? n_blocks : kQsaLdsBlocks;  // the host refuses longer contexts
     constexpr float kIdxScale = 0.0883883476f; // 1 / sqrt(128)
 
     float hi_val = -3.40282347e+38f;
@@ -255,7 +286,7 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_qsa_score(const FullAttn
     __syncthreads();
     if (tid == 0u) {
         uint32_t n = 0u;
-        for (uint32_t w = 0u; w < kQsaMaxBlocks / 32u; ++w) n += __builtin_popcount(s_sel[w]);
+        for (uint32_t w = 0u; w < kQsaLdsBlocks / 32u; ++w) n += __builtin_popcount(s_sel[w]);
         for (uint32_t b = 0u; b < nb && n < max_blocks; ++b) {
             if (s_scores[b] <= hi && s_scores[b] >= lo - 1e-6f) { s_sel[b >> 5] |= 1u << (b & 31u); ++n; }
         }
@@ -363,17 +394,110 @@ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_qsa_select(
         __syncthreads();
         prefix = cut[pass]; rank = left[pass]; mask |= 255u << shift;
     }
-    uint32_t greater = 0, equal = 0;
-    for (uint32_t i = 0; i < 32 && t*32+i < nb; ++i) {
-        const uint32_t v = __builtin_bit_cast(uint32_t, sc[t*32+i]);
-        if (v > prefix) greater |= 1u << i;
-        if (v == prefix) equal |= 1u << i;
+    // Each thread owns kWords*32 neighbouring blocks, so the output stays ascending.
+    constexpr uint32_t kWords = kQsaMaxBlocks / (256u*32u);
+    uint32_t greater[kWords], equal[kWords], ties = 0, chosen = 0;
+#pragma unroll
+    for (uint32_t w = 0; w < kWords; ++w) {
+        const uint32_t from = (t*kWords + w)*32u;
+        uint32_t g = 0, e = 0;
+        for (uint32_t i = 0; i < 32 && from+i < nb; ++i) {
+            const uint32_t v = __builtin_bit_cast(uint32_t, sc[from+i]);
+            if (v > prefix) g |= 1u << i;
+            if (v == prefix) e |= 1u << i;
+        }
+        greater[w] = g; equal[w] = e; ties += __builtin_popcount(e);
     }
-    uint32_t skip = qsa_scan(__builtin_popcount(equal), waves[4]);
-    for (; equal && skip < rank; ++skip, equal &= equal-1u) greater |= equal & -equal;
-    uint32_t at = qsa_scan(__builtin_popcount(greater), waves[5]);
+    uint32_t skip = qsa_scan(ties, waves[4]);
+#pragma unroll
+    for (uint32_t w = 0; w < kWords; ++w) {
+        for (uint32_t e = equal[w]; e && skip < rank; ++skip, e &= e-1u) greater[w] |= e & -e;
+        chosen += __builtin_popcount(greater[w]);
+    }
+    uint32_t at = qsa_scan(chosen, waves[5]);
     uint32_t* dst = VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k;
-    for (; greater; greater &= greater-1u) dst[at++] = t*32u + __builtin_ctz(greater);
+#pragma unroll
+    for (uint32_t w = 0; w < kWords; ++w)
+        for (uint32_t g = greater[w]; g; g &= g-1u) dst[at++] = (t*kWords + w)*32u + __builtin_ctz(g);
+}
+
+// The same exact selection for long contexts: 16 waves, four scores per load, three digits of 11, 10 and 10 bits (bit 31 is 0).
+// Every thread owns 32 neighbouring blocks at the end, so the output is ascending as before.
+__device__ __forceinline__ uint32_t qsa_scan16(uint32_t count, uint32_t* waves) {
+    const uint32_t t = threadIdx.x, w = Q4_UNIFORM(t >> 6);
+    uint32_t before = 0;
+#pragma unroll
+    for (uint32_t bit = 1; bit < 64; bit <<= 1) {
+        const uint32_t peer = __shfl_xor(count, bit, 64);
+        if (t & bit) before += peer;
+        count += peer;
+    }
+    if (!(t & 63u)) waves[w] = count;
+    __syncthreads();
+#pragma unroll 1
+    for (uint32_t i = 0; i < w; ++i) before += waves[i];
+    return before;
+}
+extern "C" __global__ __launch_bounds__(1024) void vj_q4_qsa_select_wide(const AttnSplitKA ka) {
+    static_assert(kQsaMaxBlocks <= 1024u * 32u);
+    __shared__ uint32_t hist[2048], waves[5][16], cut[3], left[3];
+    const auto& a = ka.attn;
+    const uint32_t m = blockIdx.x, t = threadIdx.x, k = a.idx_budget >> 2;
+    const uint32_t nb = (VJ_GLOBAL_PTR(const uint32_t, a.positions)[m] + 1u) >> 2;
+    if (nb <= k || !k) return;
+    const float* sc = VJ_GLOBAL_PTR(const float, ka.partial) + m*kQsaMaxBlocks;
+    uint32_t prefix = 0, rank = k, mask = 0;
+#pragma unroll 1
+    for (uint32_t pass = 0; pass < 3; ++pass) {
+        const uint32_t bits = pass ? 10u : 11u, shift = 20u - pass*10u, last = (1u << bits) - 1u;
+        hist[t] = 0; hist[1024u + t] = 0;
+        __syncthreads();
+#pragma unroll 1
+        for (uint32_t b = t*4u; b < nb; b += 8192u) {
+            const uint4 x = *reinterpret_cast<const uint4*>(sc + b);  // the row has kQsaMaxBlocks places, a multiple of 4
+            uint4 y{};
+            if (b + 4096u < nb) y = *reinterpret_cast<const uint4*>(sc + b + 4096u);
+            const uint32_t v[8] = {x.x, x.y, x.z, x.w, y.x, y.y, y.z, y.w};
+#pragma unroll
+            for (uint32_t i = 0; i < 8; ++i) {
+                const uint32_t at = b + (i & 3u) + (i >> 2)*4096u;
+                if (at < nb && (v[i] & mask) == prefix) atomicAdd(&hist[last - ((v[i] >> shift) & last)], 1u);
+            }
+        }
+        __syncthreads();
+        const uint32_t c0 = hist[2u*t], c1 = hist[2u*t + 1u], before = qsa_scan16(c0 + c1, waves[pass]);
+        if (before < rank && rank <= before + c0 + c1) {
+            const uint32_t second = rank > before + c0;
+            cut[pass] = prefix | ((last - 2u*t - second) << shift);
+            left[pass] = rank - before - (second ? c0 : 0u);
+        }
+        __syncthreads();
+        prefix = cut[pass]; rank = left[pass]; mask |= last << shift;
+    }
+    uint32_t greater = 0, equal = 0;
+#pragma unroll
+    for (uint32_t i = 0; i < 32; i += 16) {
+        if (t*32u + i >= nb) break;
+        uint4 q[4];
+#pragma unroll
+        for (uint32_t j = 0; j < 4; ++j) q[j] = reinterpret_cast<const uint4*>(sc + t*32u + i)[j];
+#pragma unroll
+        for (uint32_t j = 0; j < 4; ++j) {
+            const uint32_t v[4] = {q[j].x, q[j].y, q[j].z, q[j].w};
+#pragma unroll
+            for (uint32_t u = 0; u < 4; ++u) {
+                const uint32_t bit = i + j*4u + u;
+                if (t*32u + bit >= nb) continue;
+                greater |= uint32_t(v[u] > prefix) << bit;
+                equal |= uint32_t(v[u] == prefix) << bit;
+            }
+        }
+    }
+    uint32_t skip = qsa_scan16(__builtin_popcount(equal), waves[3]);
+    for (uint32_t e = equal; e && skip < rank; ++skip, e &= e-1u) greater |= e & -e;
+    uint32_t at = qsa_scan16(__builtin_popcount(greater), waves[4]);
+    uint32_t* dst = VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k;
+    for (uint32_t g = greater; g; g &= g-1u) dst[at++] = t*32u + __builtin_ctz(g);
 }
 
 // 4. Online Flash-style GQA Attention + Sigmoid(gate) + Q8/xs Quantize!
@@ -809,3 +933,359 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_attn_values(const AttnSp
     if (ka.attn.M >= 4u) attn_values_impl<4>(ka);
     else attn_values_impl<1>(ka);
 }
+
+// ---------------------------------------------------------------------------
+// Attention for many rows: query heads that share a K/V head also share every read of it.
+// Three launches: scores, weights (maximum, exp, sum once per head), values. Every float operation keeps the order of
+// attn_scores_impl / attn_values_impl, so the bits are the same.
+// ---------------------------------------------------------------------------
+struct HeadSet { uint32_t first, count; };
+// Set s of up to H local query heads of one K/V head. Host side: q4_head_sets().
+template<uint32_t H>
+__device__ __forceinline__ HeadSet head_set(const FullAttnKA& a, uint32_t s) {
+    const uint32_t room = 8u - (a.q_head0 & 7u), low = a.q_heads < room ? a.q_heads : room, sets = (low + H - 1u) / H;
+    const uint32_t first = s < sets ? s * H : low + (s - sets) * H, end = s < sets ? low : a.q_heads;
+    return {first, first >= end ? 0u : end - first < H ? end - first : H};
+}
+
+// Grid (sets, M, a.pad0). One wave takes 4 neighbouring keys and all 256 channels.
+template<uint32_t H>
+__device__ __forceinline__ void shared_scores_impl(const AttnSplitKA& ka) {
+    const auto& a = ka.attn;
+    const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u;
+    const HeadSet hs = head_set<H>(a, blockIdx.x);
+    const AttnRow R = attn_row(a, m);
+    const uint32_t n = R.n, first = (blockIdx.z * 4u + Q4_UNIFORM(threadIdx.x >> 6)) * 4u;
+    if (first >= n || !hs.count) return;
+    const uint32_t row = m * a.q_heads + hs.first, sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+    const float* q = VJ_GLOBAL_PTR(const float, a.q_gate) + row * 512u + lane;
+    const uint16_t* keys = VJ_GLOBAL_PTR(const uint16_t, a.k_cache) + uint64_t(sid) * a.max_seq * 512u + ((a.q_head0 + hs.first) >> 3) * 256u + lane;
+    float* scores = VJ_GLOBAL_PTR(float, ka.scores) + row * kDenseScoreStride;
+    float query[H][4];
+#pragma unroll
+    for (uint32_t h = 0; h < H; ++h)
+#pragma unroll
+        for (uint32_t j = 0; j < 4; ++j) query[h][j] = h < hs.count ? q[h * 512u + j * 64u] : 0.f;
+#pragma unroll 1
+    for (uint32_t i = first; i < n; i += a.pad0 * 16u) {
+        const uint32_t block = R.token(i);
+        uint16_t k[4][4];
+#pragma unroll
+        for (uint32_t u = 0; u < 4; ++u)
+#pragma unroll
+            for (uint32_t j = 0; j < 4; ++j) k[u][j] = keys[(block + (i + u < n ? u : 0u)) * 512u + j * 64u];
+        Q4_SCHED_BARRIER();
+#pragma unroll
+        for (uint32_t h = 0; h < H; ++h) {
+            if (h >= hs.count) break;
+#pragma unroll
+            for (uint32_t u = 0; u < 4; u += 2) {
+                float dot[8];
+#pragma unroll
+                for (uint32_t j = 0; j < 8; ++j) dot[j] = query[h][j & 3u] * f16_bits_to_f32(k[u + (j >> 2)][j & 3u]);
+                vjred::sum<8>(dot, 64u, lane);
+                const float v0 = dot[0], v1 = vjred::lane_xor<1>(v0);
+                const float v2 = vjred::lane_xor<2>(v0), v3 = vjred::lane_xor<2>(v1);
+                const uint32_t t = i + u + (lane >> 2);
+                if (!(lane & ~4u) && t < n) scores[h * kDenseScoreStride + t] = (v0 + v1 + v2 + v3) * .0625f;
+            }
+        }
+    }
+}
+extern "C" __global__ __launch_bounds__(256) void vj_q4_shared_scores(const AttnSplitKA ka) { shared_scores_impl<3>(ka); }
+extern "C" __global__ __launch_bounds__(256) void vj_q4_shared_scores2(const AttnSplitKA ka) { shared_scores_impl<2>(ka); }
+
+// Grid (q_heads, M). scores[i] becomes exp(scores[i] - max), 0 behind the end; the sum goes to ka.partial[row].
+extern "C" __global__ __launch_bounds__(256) void vj_q4_attn_weights(const AttnSplitKA ka) {
+    __shared__ float s_w[4];
+    const uint32_t tid = threadIdx.x, m = blockIdx.y, row = m * ka.attn.q_heads + blockIdx.x;
+    const uint32_t n = attn_row(ka.attn, m).n;
+    float* scores = VJ_GLOBAL_PTR(float, ka.scores) + row * kDenseScoreStride;
+    float mx = -3.40282347e+38f;
+#pragma unroll 4
+    for (uint32_t i = tid; i < n; i += 256u) mx = fmaxf(mx, scores[i]);
+    mx = vjred::max32_dpp(mx);
+    mx = fmaxf(mx, __shfl_xor(mx, 32, 64));
+    if ((tid & 63u) == 0u) s_w[tid >> 6] = mx;
+    __syncthreads();
+    mx = fmaxf(fmaxf(s_w[0], s_w[1]), fmaxf(s_w[2], s_w[3]));
+    __syncthreads();
+    float sum = 0.f;
+#pragma unroll 4
+    for (uint32_t i = tid; i < n; i += 256u) {
+        const float e = expf(scores[i] - mx);
+        scores[i] = e;
+        sum += e;
+    }
+    if (tid >= (n & 255u) && tid < ((n + 3u) & ~3u) - (n & ~255u)) scores[(n & ~255u) + tid] = 0.f;  // up to 3 unused places of the last four
+    sum = vjred::sum64_dpp(sum);
+    if ((tid & 63u) == 0u) s_w[tid >> 6] = sum;
+    __syncthreads();
+    if (tid == 0u) VJ_GLOBAL_PTR(float, ka.partial)[row] = s_w[0] + s_w[1] + s_w[2] + s_w[3];
+}
+
+// ---------------------------------------------------------------------------
+// Compressed cache: 8-bit keys and index keys, 4-bit values (layout: kPackKey, kPackValue, kPackIdx). One set of kernels for all row counts.
+// ---------------------------------------------------------------------------
+__device__ __forceinline__ int32_t pack_code(float v, float scale, float lo, float hi) {
+    return scale == 0.0f ? 0 : static_cast<int32_t>(fminf(fmaxf(rintf(v / scale), lo), hi));
+}
+// Stores 64 * waves channels as int8 with one scale. s_w: one word per wave.
+__device__ __forceinline__ void pack_key(uint8_t* dst, float v, float* s_w, uint32_t waves, uint32_t tid) {
+    float top = vjred::max32_dpp(fabsf(v));
+    top = fmaxf(top, __shfl_xor(top, 32, 64));
+    __syncthreads();
+    if (!(tid & 63u)) s_w[tid >> 6] = top;
+    __syncthreads();
+    top = 0.0f;
+#pragma unroll 1
+    for (uint32_t w = 0; w < waves; ++w) top = fmaxf(top, s_w[w]);
+    const uint16_t bits = f32_to_f16_bits(top * (1.0f / 127.0f));
+    reinterpret_cast<int8_t*>(dst)[tid] = int8_t(pack_code(v, f16_bits_to_f32(bits), -127.0f, 127.0f));
+    if (!tid) *reinterpret_cast<uint16_t*>(dst + 64u * waves) = bits;
+}
+__device__ __forceinline__ void pack_value(uint8_t* dst, float v, uint32_t tid) {
+    const float up = vjred::max32_dpp(v), down = vjred::max32_dpp(-v);
+    const uint16_t bits = f32_to_f16_bits((up >= down ? up : -down) * -0.125f);  // the largest value becomes -8
+    const uint32_t code = uint32_t(pack_code(v, f16_bits_to_f32(bits), -8.0f, 7.0f)) & 15u;
+    const uint32_t odd = uint32_t(__shfl_xor(int(code), 1, 64));
+    if (!(tid & 1u)) dst[tid >> 1] = uint8_t(code | odd << 4);
+    if (!(tid & 31u)) reinterpret_cast<uint16_t*>(dst + 128u)[tid >> 5] = bits;
+}
+// Closes a block of 4 positions, after vj_q4_query_packed has stored the raw keys. Grid (M).
+extern "C" __global__ __launch_bounds__(128) void vj_q4_pool_packed(const FullPrepKA a) {
+    __shared__ float s_v[128], s_w[4];
+    const uint32_t m = blockIdx.x, tid = threadIdx.x;
+    if (m >= a.M) return;
+    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m], pos = VJ_GLOBAL_PTR(const uint32_t, a.positions)[m];
+    if (((pos + 1u) & 3u) != 0u) return;
+    const uint32_t b = pos >> 2, p0 = b << 2;
+    const uint16_t* raw = VJ_GLOBAL_PTR(const uint16_t, a.idx_k_raw) + (sid * kRawRing + (p0 & (kRawRing - 1u))) * 128u;
+    const float mean = 0.25f * (f16_bits_to_f32(raw[tid]) + f16_bits_to_f32(raw[128u + tid]) + f16_bits_to_f32(raw[256u + tid]) + f16_bits_to_f32(raw[384u + tid]));
+    const float ss = vjred::sum64_dpp(mean * mean);
+    if ((tid & 63u) == 0u) s_w[tid >> 6] = ss;
+    __syncthreads();
+    s_v[tid] = mean * rsqrtf((s_w[0] + s_w[1]) * (1.0f / 128.0f) + a.eps) * VJ_GLOBAL_PTR(const float, a.idx_k_norm)[tid];
+    __syncthreads();
+    rope64_lds(s_v, tid, p0);
+    __syncthreads();
+    pack_key(VJ_GLOBAL_PTR(uint8_t, a.idx_k_pool) + (uint64_t(sid) * (a.max_seq >> 2) + b) * kPackIdx, s_v[tid], s_w, 2u, tid);
+}
+// Keys and values. Grid (kv_n, M).
+extern "C" __global__ __launch_bounds__(256) void vj_q4_kv_packed(const FullPrepKA a) {
+    __shared__ float s_v[256], s_w[4];
+    const uint32_t tid = threadIdx.x, hkv = blockIdx.x, m = blockIdx.y;
+    if (m >= a.M) return;
+    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m], pos = VJ_GLOBAL_PTR(const uint32_t, a.positions)[m];
+    const uint32_t in = (m * a.kv_n + hkv) * 256u + tid;
+    const float k = VJ_GLOBAL_PTR(const float, a.k_in)[in], v = VJ_GLOBAL_PTR(const float, a.v_in)[in];
+    const uint64_t at = (uint64_t(sid) * a.max_seq + pos) * a.kv_n + hkv;
+    pack_value(VJ_GLOBAL_PTR(uint8_t, a.v_cache) + at * kPackValue, v, tid);
+    const float ss = vjred::sum64_dpp(k * k);
+    if ((tid & 63u) == 0u) s_w[tid >> 6] = ss;
+    __syncthreads();
+    s_v[tid] = k * rsqrtf((s_w[0] + s_w[1] + s_w[2] + s_w[3]) * (1.0f / 256.0f) + a.eps) * VJ_GLOBAL_PTR(const float, a.k_norm)[tid];
+    __syncthreads();
+    rope64_lds(s_v, tid, pos);
+    __syncthreads();
+    pack_key(VJ_GLOBAL_PTR(uint8_t, a.k_cache) + at * kPackKey, s_v[tid], s_w, 4u, tid);
+}
+// Q, index Q and the raw index key. Grid (q_heads + 5, M).
+extern "C" __global__ __launch_bounds__(256) void vj_q4_query_packed(const FullPrepKA a) {
+    __shared__ float s_v[256], s_w[4];
+    const uint32_t tid = threadIdx.x, bx = blockIdx.x, m = blockIdx.y;
+    if (m >= a.M) return;
+    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m], pos = VJ_GLOBAL_PTR(const uint32_t, a.positions)[m];
+    if (bx == a.q_heads + kIdxQHeads) {
+        if (tid >= 128u) return;
+        const float raw = (VJ_GLOBAL_PTR(const float, a.idx_qk) + m * 640u + 512u)[tid];
+        VJ_GLOBAL_PTR(uint16_t, a.idx_k_raw)[(sid * kRawRing + (pos & (kRawRing - 1u))) * 128u + tid] = f32_to_f16_bits(raw);
+        return;
+    }
+    const bool full = bx < a.q_heads;
+    const uint32_t dim = full ? 256u : 128u;
+    float* q = full ? VJ_GLOBAL_PTR(float, a.q_gate) + (m * a.q_heads + bx) * 512u : VJ_GLOBAL_PTR(float, a.idx_qk) + m * 640u + (bx - a.q_heads) * 128u;
+    const float* norm = full ? VJ_GLOBAL_PTR(const float, a.q_norm) : VJ_GLOBAL_PTR(const float, a.idx_q_norm);
+    const float v = tid < dim ? q[tid] : 0.0f;
+    const float ss = vjred::sum64_dpp(v * v);
+    if ((tid & 63u) == 0u) s_w[tid >> 6] = ss;
+    __syncthreads();
+    const float sum = full ? s_w[0] + s_w[1] + s_w[2] + s_w[3] : s_w[0] + s_w[1];
+    if (tid < dim) s_v[tid] = v * rsqrtf(sum * (full ? 1.0f / 256.0f : 1.0f / 128.0f) + a.eps) * norm[tid];
+    __syncthreads();
+    rope64_lds(s_v, tid, pos);
+    __syncthreads();
+    if (tid < dim) q[tid] = s_v[tid];
+}
+
+// Index scan: scores of all closed blocks. A half wave takes one block, 4 neighbouring channels per lane.
+// Grid (blocks / 64, M), four waves with 16 blocks each.
+extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_blocks_packed(const AttnSplitKA ka) {
+    constexpr uint32_t U = 4;  // blocks per half wave and round
+    const auto& a = ka.attn;
+    const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u, w = lane & 31u;
+    const uint32_t nb = (VJ_GLOBAL_PTR(const uint32_t, a.positions)[m] + 1u) >> 2, first = blockIdx.x * 64u + Q4_UNIFORM(threadIdx.x >> 6) * 16u;
+    if (nb <= (a.idx_budget >> 2) || first >= nb) return;
+    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+    const uint32_t* pool = VJ_GLOBAL_PTR(const uint32_t, a.idx_k_pool) + (uint64_t(sid) * (a.max_seq >> 2)) * (kPackIdx / 4u);
+    const float* iq = VJ_GLOBAL_PTR(const float, a.idx_qk) + m * 640u + w * 4u;
+    float* out = VJ_GLOBAL_PTR(float, ka.partial) + m * kQsaMaxBlocks;
+    float q[4][4];
+#pragma unroll
+    for (uint32_t h = 0; h < 4; ++h)
+#pragma unroll
+        for (uint32_t j = 0; j < 4; ++j) q[h][j] = iq[h * 128u + j];
+#pragma unroll 1
+    for (uint32_t i = 0; i < 16u; i += 2u * U) {
+        const uint32_t b = first + i + (lane >> 5) * U;
+        uint32_t k[U];
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u) k[u] = b + u < nb ? pool[(b + u) * (kPackIdx / 4u) + w] : 0u;
+        Q4_SCHED_BARRIER();
+        float dot[16];
+#pragma unroll
+        for (uint32_t u = 0; u < U; ++u)
+#pragma unroll
+            for (uint32_t h = 0; h < 4; ++h) {
+                float d = q[h][0] * float(int8_t(k[u]));
+                d = fmaf(q[h][1], float(int8_t(k[u] >> 8)), d);
+                d = fmaf(q[h][2], float(int8_t(k[u] >> 16)), d);
+                dot[u * 4u + h] = fmaf(q[h][3], float(int32_t(k[u]) >> 24), d);
+            }
+        vjred::sum<16>(dot, 32u, lane);
+        const float v0 = fmaxf(dot[0], 0.0f), v1 = vjred::lane_xor<1>(v0), v2 = vjred::lane_xor<2>(v0), v3 = vjred::lane_xor<2>(v1);
+        const uint32_t at = b + ((lane & 15u) >> 2);
+        if (!(lane & 19u) && at < nb) out[at] = (v0 + v1 + v2 + v3) * (f16_bits_to_f32(uint16_t(pool[at * (kPackIdx / 4u) + 32u])) * 0.0883883476f);
+    }
+}
+
+// As shared_scores_impl: one wave takes 4 neighbouring keys, here 4 neighbouring channels per lane.
+template<uint32_t H>
+__device__ __forceinline__ void packed_scores_impl(const AttnSplitKA& ka) {
+    const auto& a = ka.attn;
+    const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u;
+    const HeadSet hs = head_set<H>(a, blockIdx.x);
+    const AttnRow R = attn_row(a, m);
+    const uint32_t n = R.n, first = (blockIdx.z * 4u + Q4_UNIFORM(threadIdx.x >> 6)) * 4u;
+    if (first >= n || !hs.count) return;
+    const uint32_t stride = a.kv_n * (kPackKey / 4u);
+    const uint32_t row = m * a.q_heads + hs.first, sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+    const float* q = VJ_GLOBAL_PTR(const float, a.q_gate) + row * 512u + lane * 4u;
+    const uint32_t* keys = VJ_GLOBAL_PTR(const uint32_t, a.k_cache) + uint64_t(sid) * a.max_seq * stride + (((a.q_head0 + hs.first) >> 3) - a.kv0) * (kPackKey / 4u);
+    float* scores = VJ_GLOBAL_PTR(float, ka.scores) + row * kDenseScoreStride;
+    float query[H][4];
+#pragma unroll
+    for (uint32_t h = 0; h < H; ++h)
+#pragma unroll
+        for (uint32_t j = 0; j < 4; ++j) query[h][j] = h < hs.count ? q[h * 512u + j] : 0.f;
+#pragma unroll 1
+    for (uint32_t i = first; i < n; i += a.pad0 * 16u) {
+        const uint32_t block = R.token(i), mine = i + (lane & 3u) < n ? lane & 3u : 0u;
+        uint32_t k[4];
+#pragma unroll
+        for (uint32_t u = 0; u < 4; ++u) k[u] = keys[(block + (i + u < n ? u : 0u)) * stride + lane];
+        const uint32_t scale = keys[(block + mine) * stride + 64u];
+        Q4_SCHED_BARRIER();
+#pragma unroll
+        for (uint32_t h = 0; h < H; ++h) {
+            if (h >= hs.count) break;
+            float dot[4];
+#pragma unroll
+            for (uint32_t u = 0; u < 4; ++u) {
+                float d = query[h][0] * float(int8_t(k[u]));
+                d = fmaf(query[h][1], float(int8_t(k[u] >> 8)), d);
+                d = fmaf(query[h][2], float(int8_t(k[u] >> 16)), d);
+                dot[u] = fmaf(query[h][3], float(int32_t(k[u]) >> 24), d);
+            }
+            vjred::sum<4>(dot, 64u, lane);
+            if (lane < 4u && i + lane < n) scores[h * kDenseScoreStride + i + lane] = dot[0] * (f16_bits_to_f32(uint16_t(scale)) * .0625f);
+        }
+    }
+}
+extern "C" __global__ __launch_bounds__(256) void vj_q4_scores_packed(const AttnSplitKA ka) { packed_scores_impl<3>(ka); }
+
+// Grid (4 * sets, M). G waves own the same 64 channels and P = kAttnParts / G partial sums each; the running total passes
+// from wave to wave in local memory, in the order of the parts.
+template<uint32_t H, uint32_t G, bool Packed = false>
+__device__ __forceinline__ void shared_values_impl(const AttnSplitKA& ka) {
+    constexpr uint32_t P = kAttnParts / G, stride = 4u * kAttnParts;
+    __shared__ float s_total[H][64];
+    const auto& a = ka.attn;
+    const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u, w = Q4_UNIFORM(threadIdx.x >> 6), c = (blockIdx.x & 3u) * 64u + lane;
+    const HeadSet hs = head_set<H>(a, blockIdx.x >> 2);
+    if (!hs.count) return;
+    const AttnRow R = attn_row(a, m);
+    const uint32_t n = R.n, row = m * a.q_heads + hs.first, sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+    const uint16_t* values = VJ_GLOBAL_PTR(const uint16_t, a.v_cache) + uint64_t(sid) * a.max_seq * 512u + ((a.q_head0 + hs.first) >> 3) * 256u + c;
+    const uint8_t* packed = VJ_GLOBAL_PTR(const uint8_t, a.v_cache) + (uint64_t(sid) * a.max_seq * a.kv_n + ((a.q_head0 + hs.first) >> 3) - a.kv0) * kPackValue;
+    // Value of channel c at a position, from either cache.
+    const auto load = [&](uint32_t t) -> uint32_t {
+        if constexpr (!Packed) return values[t * 512u];
+        const uint8_t* p = packed + t * a.kv_n * kPackValue;
+        return uint32_t(p[c >> 1]) << 16 | reinterpret_cast<const uint16_t*>(p + 128u)[c >> 5];
+    };
+    const auto value = [&](uint32_t v) -> float {
+        if constexpr (!Packed) return f16_bits_to_f32(uint16_t(v));
+        return float(int32_t(v << (c & 1u ? 8u : 12u)) >> 28) * f16_bits_to_f32(uint16_t(v));
+    };
+    const float* weights = VJ_GLOBAL_PTR(const float, ka.scores) + row * kDenseScoreStride;
+    float part[P][H];
+#pragma unroll
+    for (uint32_t p = 0; p < P; ++p) {
+#pragma unroll
+        for (uint32_t h = 0; h < H; ++h) part[p][h] = 0.f;
+#pragma unroll 1
+        for (uint32_t i = (w * P + p) * 4u; i < n; i += 2u * stride) {
+            const bool two = i + stride < n;
+            const uint32_t t0 = R.token(i), t1 = two ? R.token(i + stride) : t0;
+            const uint32_t left0 = n - i, left1 = two ? n - i - stride : 0u;
+            uint32_t v[8];
+#pragma unroll
+            for (uint32_t u = 0; u < 4; ++u) {
+                v[u] = load(t0 + (u < left0 ? u : 0u));
+                v[4u + u] = load(t1 + (u < left1 ? u : 0u));
+            }
+#pragma unroll
+            for (uint32_t h = 0; h < H; ++h) {
+                if (h >= hs.count) break;
+                const float* e = weights + h * kDenseScoreStride + i;
+                const float e0 = e[0], e1 = e[1], e2 = e[2], e3 = e[3];
+                float x = part[p][h];
+                x = fmaf(e0, value(v[0]), x);
+                x = fmaf(e1, value(v[1]), x);
+                x = fmaf(e2, value(v[2]), x);
+                x = fmaf(e3, value(v[3]), x);
+                if (two) {
+                    const float f0 = e[stride], f1 = e[stride + 1u], f2 = e[stride + 2u], f3 = e[stride + 3u];
+                    x = fmaf(f0, value(v[4]), x);
+                    x = fmaf(f1, value(v[5]), x);
+                    x = fmaf(f2, value(v[6]), x);
+                    x = fmaf(f3, value(v[7]), x);
+                }
+                part[p][h] = x;
+            }
+        }
+    }
+#pragma unroll 1
+    for (uint32_t g = 0; g < G; ++g) {
+        if (w == g) {
+#pragma unroll
+            for (uint32_t h = 0; h < H; ++h) {
+                float x = g ? s_total[h][lane] : 0.f;
+#pragma unroll
+                for (uint32_t p = 0; p < P; ++p) x += part[p][h];
+                s_total[h][lane] = x;
+            }
+        }
+        __syncthreads();
+    }
+    if (w >= H || w >= hs.count) return;  // G >= H: every head gets its own wave for the last part
+    const uint32_t r = row + w, out = r * 256u + c;
+    const float gate = VJ_GLOBAL_PTR(const float, a.q_gate)[r * 512u + 256u + c];
+    quant32_halfwave((s_total[w][lane] / VJ_GLOBAL_PTR(const float, ka.partial)[r]) * sigmoid_dev(gate), VJ_GLOBAL_PTR(int8_t, a.out_xq) + out,
+                     (lane & 31u) ? nullptr : VJ_GLOBAL_PTR(float, a.out_xd) + (out >> 5),
+                     (lane & 31u) ? nullptr : VJ_GLOBAL_PTR(int32_t, a.out_xs) + (out >> 5));
+}
+extern "C" __global__ __launch_bounds__(512) void vj_q4_shared_values3(const AttnSplitKA ka) { shared_values_impl<3, 8>(ka); }
+extern "C" __global__ __launch_bounds__(1024) void vj_q4_shared_values8(const AttnSplitKA ka) { shared_values_impl<8, 16>(ka); }
+extern "C" __global__ __launch_bounds__(1024) void vj_q4_values_packed(const AttnSplitKA ka) { shared_values_impl<8, 16, true>(ka); }

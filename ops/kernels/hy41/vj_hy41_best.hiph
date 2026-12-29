@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Exact choice of the best values of a list by one workgroup of 256: ordered bits, prefix sum, k-th best. Include after vj_hy41_attn_common.hiph, inside no namespace.
+#pragma once
+namespace {
+using namespace vegajet::hy41;
+using namespace vegajet::hy41::attn;
+DI uint32_t ordered(float x) { const uint32_t u = __builtin_bit_cast(uint32_t, x); return u ^ (int32_t(u) < 0 ? 0xFFFFFFFFu : 0x80000000u); }
+template <class T> DI T wsum(T x) { x += vjlane::xr<32>(x); x += vjlane::xr<16>(x); x += vjlane::xr<8>(x); x += vjlane::xr<4>(x); x += vjlane::xr<2>(x); return x + vjlane::xr<1>(x); }
+// exclusive prefix sum over the 256 lanes of the workgroup, also the total
+DI uint32_t prefix256(uint32_t x, uint32_t t, uint32_t& total) {
+    __shared__ uint32_t s[256], c[16];
+    HIDE_V(t);                                // or 16 lane masks stay in scalar registers from one call to the next
+    s[t] = x; __syncthreads();
+    uint32_t in = 0;
+    UN for (uint32_t i = 0; i < 16; i++) in += i < (t & 15) ? s[(t & ~15u) + i] : 0;
+    if ((t & 15) == 15) c[t >> 4] = in + x;
+    __syncthreads();
+    uint32_t all = 0;
+    UN for (uint32_t i = 0; i < 16; i++) { if (i == t >> 4) in += all; all += c[i]; }
+    total = all; __syncthreads();
+    return in;
+}
+// The need-th best of `sum` values (ordered bits from get(i)), one workgroup: returns its bits, need becomes how many of the equal ones belong to the choice.
+template <class F> DI uint32_t kth_best(F get, uint32_t sum, uint32_t& need, uint32_t& equal, uint32_t* hist) {   // equal: how many have these bits
+    const uint32_t t = __builtin_amdgcn_workitem_id_x(), w = t >> 6, lane = t & 63;
+    uint32_t prefix = 0;                            // digits of 11, 11 and 10 bits from the top
+    #pragma unroll 1
+    for (int pass = 0; pass < 3; pass++) {
+        const int low = pass == 0 ? 21 : pass == 1 ? 10 : 0, bits = pass == 2 ? 10 : 11, up = low + bits;
+        UN for (int i = 0; i < 8; i++) hist[t + 256 * i] = 0;
+        __syncthreads();
+        #pragma unroll 1
+        for (uint32_t i = t; i < sum; i += 256) {
+            const uint32_t u = get(i);
+            if (pass == 0 || (u >> up) == prefix) __atomic_fetch_add(&hist[2047 - ((u >> low) & ((1u << bits) - 1))], 1u, __ATOMIC_RELAXED);
+        }
+        __syncthreads();
+        uint32_t own = 0, tot;
+        UN for (int i = 0; i < 8; i++) own += hist[8 * t + i];
+        uint32_t before = prefix256(own, t, tot);
+        uint32_t digit = 0, left = 0, same = 0;
+        if (before < need && before + own >= need) { uint32_t i = 0; while (before + hist[8 * t + i] < need) before += hist[8 * t + i++]; digit = 2047 - (8 * t + i) + 1; left = need - before; same = hist[8 * t + i]; }
+        __syncthreads();
+        digit = wsum(digit); left = wsum(left); same = wsum(same);
+        if (!lane) { hist[w] = digit; hist[4 + w] = left; hist[8 + w] = same; }
+        __syncthreads();
+        digit = hist[0] + hist[1] + hist[2] + hist[3]; need = hist[4] + hist[5] + hist[6] + hist[7]; equal = hist[8] + hist[9] + hist[10] + hist[11];
+        prefix = pass == 0 ? digit - 1 : prefix << bits | (digit - 1);
+        __syncthreads();
+    }
+    return prefix;
+}
+}  // namespace

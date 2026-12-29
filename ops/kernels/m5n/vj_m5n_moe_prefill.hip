@@ -90,14 +90,14 @@ MOE_DEV void load_act_tile_s(ActTile<MAX_NT, MAX_NB>& L, const PrefillItem& s_it
         const uint32_t t = t0 + wv;
         if (t < ntok && l < nb) {
             const uint32_t r = USE_TOK ? s_it.tok[t] : (sbase + t);
-            const uint32_t q_off = r * stride_q + (l << 5);
+            const uint32_t q_off = __umul24(r, stride_q) + (l << 5);
             const uint4 v0 = rld128<0>(rq, q_off);
             const uint4 v1 = rld128<0>(rq, q_off + 16u);
             L.q[l][0u * MAX_NT + t] = make_uint2(v0.x, v0.y);
             L.q[l][1u * MAX_NT + t] = make_uint2(v0.z, v0.w);
             L.q[l][2u * MAX_NT + t] = make_uint2(v1.x, v1.y);
             L.q[l][3u * MAX_NT + t] = make_uint2(v1.z, v1.w);
-            L.s[l][t] = __uint_as_float(rld32<0>(rs, (r * nb + l) * 4u));
+            L.s[l][t] = __uint_as_float(rld32<0>(rs, (__umul24(r, nb) + l) * 4u));
         }
     }
     __syncthreads();
@@ -106,8 +106,8 @@ MOE_DEV void load_act_tile_s(ActTile<MAX_NT, MAX_NB>& L, const PrefillItem& s_it
 template <uint32_t NT, uint32_t MAX_NT, uint32_t MAX_NB>
 MOE_DEV void block_dot8(uint4 wq, float d, uint32_t b, const ActTile<MAX_NT, MAX_NB>& L, float (&acc)[NT]) {
     const uint32_t w[4] = {wq.x, wq.y, wq.z, wq.w};
-    const uint2* qb = L.q[b];
-    const float* sb = L.s[b];
+    const uint2* qb = L.q[b & 63u];
+    const float* sb = L.s[b & 63u];
     if constexpr (NT <= 4u) {
         int s[NT];
 #pragma unroll
@@ -201,8 +201,8 @@ template <uint32_t NT, uint32_t MAX_NT, uint32_t MAX_NB>
 MOE_DEV void expert_row_down(__amdgpu_buffer_rsrc_t rw, uint32_t row, uint32_t nb, uint32_t d_base_bytes,
                              const ActTile<MAX_NT, MAX_NB>& L, float (&acc)[NT]) {
     const uint32_t seg = threadIdx.x & 7u;
-    const uint32_t q_row = row * nb * 16u;
-    const uint32_t d_row = d_base_bytes + row * nb;
+    const uint32_t q_row = __umul24(row, nb) * 16u;
+    const uint32_t d_row = d_base_bytes + __umul24(row, nb);
     const uint32_t nb_full = nb & ~7u;
 
     if constexpr (NT <= 4u) {
@@ -285,8 +285,8 @@ MOE_DEV void moe_up_tile_exec(const MoeUpPrefillKA& a, __amdgpu_buffer_rsrc_t rw
         const uint32_t slot = s_it.slot_base + hw;
         const __amdgpu_buffer_rsrc_t rh = mk_rsrc(a.h);
         const __amdgpu_buffer_rsrc_t rhsc = mk_rsrc(a.hsc);
-        if ((l32 & 3u) == 0u) rst32(rh, slot * a.hs + tile * 32u + l32, pk);
-        if (l32 == 0u) rst32(rhsc, (slot * ntiles + tile) * 4u, __float_as_uint(sc));
+        if ((l32 & 3u) == 0u) rst32(rh, __umul24(slot, a.hs) + tile * 32u + l32, pk);
+        if (l32 == 0u) rst32(rhsc, (__umul24(slot, ntiles) + tile) * 4u, __float_as_uint(sc));
     }
     __syncthreads();
 }
@@ -310,7 +310,7 @@ MOE_DEV void moe_up_persist_bkt(const MoeUpPrefillKA& a, uint32_t wg, uint32_t n
 #pragma unroll 1
     for (uint32_t work = wg; work < total_work; work += nwg) {
         const uint32_t item_off = __builtin_amdgcn_readfirstlane(work / sp_per_item);
-        const uint32_t sp = __builtin_amdgcn_readfirstlane(work - item_off * sp_per_item);
+        const uint32_t sp = __builtin_amdgcn_readfirstlane(work - __umul24(item_off, sp_per_item));
         const uint32_t item_idx = off_bkt + item_off;
 
         if (item_idx != loaded_item) {
@@ -358,7 +358,7 @@ MOE_DEV void moe_down_persist_bkt(const MoeDownPrefillKA& a, uint32_t wg, uint32
 #pragma unroll 1
     for (uint32_t work = wg; work < total_work; work += nwg) {
         const uint32_t item_off = work / kSp;
-        const uint32_t sp = work - item_off * kSp;
+        const uint32_t sp = work - __umul24(item_off, kSp);
         const uint32_t item_idx = off_bkt + item_off;
         const uint32_t t0 = sp * TPS;
 
@@ -382,7 +382,7 @@ MOE_DEV void moe_down_persist_bkt(const MoeDownPrefillKA& a, uint32_t wg, uint32
             if (seg == 0u) {
 #pragma unroll
                 for (uint32_t t = 0u; t < NT; ++t)
-                    if (t < ntok) rst32(rp, ((sbase + t) * ::m5n::kLatent + row) * 4u, __float_as_uint(acc[t]));
+                    if (t < ntok) rst32(rp, (__umul24(sbase+t, ::m5n::kLatent) + row) * 4u, __float_as_uint(acc[t]));
             }
         }
         __syncthreads();
@@ -422,6 +422,7 @@ MOE_DEV void ar_push_tile_256(const ArPrefillKA& a, uint32_t M, uint32_t c, uint
 
 }  // namespace
 
+#ifndef M5N_EX8
 // 1. Parallel prefix-sum router plan (descending layout: [b2 (5..8) | b1 (2..4) | b0 (1)]).
 extern "C" __global__ __launch_bounds__(256, 5)
 void vj_m5n_router_plan_fast(const PlanPrefillKA a) {
@@ -530,6 +531,8 @@ void vj_m5n_router_plan_fast(const PlanPrefillKA a) {
     }
 }
 
+#endif
+#if !defined(M5N_EX8) || defined(M5N_EX8_UP)
 // 2. Persistent MoE Up with optional overlapped BAR0 push of u_mix!
 // Single launch covering ALL 3 buckets (b2 -> b1 -> b0) OR specialized per-bucket persistent launches.
 // Grid = (push_tiles + 240, 1, 1), block = 256 -> 0 empty WGs, 0 waterfall loops, 100% hidden PCIe push!
@@ -551,6 +554,8 @@ void vj_m5n_moe_up_b2(const MoeUpPrefillKA a) {
     moe_up_persist_bkt<8u, 2u, 1u>(a, blockIdx.x, gridDim.x);
 }
 
+#endif
+#ifndef M5N_EX8
 // 4. Persistent MoE Up for b0 & b1 (standalone symbols).
 extern "C" __global__ __launch_bounds__(256, 5)
 void vj_m5n_moe_up_b0(const MoeUpPrefillKA a) {
@@ -562,6 +567,8 @@ void vj_m5n_moe_up_b1(const MoeUpPrefillKA a) {
     moe_up_persist_bkt<4u, 1u, 2u>(a, blockIdx.x, gridDim.x);
 }
 
+#endif
+#if !defined(M5N_EX8) || !defined(M5N_EX8_UP)
 // 5. Tile-level persistent MoE Down for b0 + b1 (2 tiles/work-unit -> ~1320 work units, 5 waves/SIMD!).
 extern "C" __global__ __launch_bounds__(256, 5)
 void vj_m5n_moe_down_p01(const MoeDownPrefillKA a) {
@@ -575,6 +582,8 @@ void vj_m5n_moe_down_b2(const MoeDownPrefillKA a) {
     moe_down_persist_bkt<8u, 2u, 1u>(a, blockIdx.x, gridDim.x);
 }
 
+#endif
+#ifndef M5N_EX8
 // 7-8. Standalone b0/b1 down symbols kept for ABI compatibility.
 extern "C" __global__ __launch_bounds__(256, 6)
 void vj_m5n_moe_down_b0(const MoeDownPrefillKA a) {
@@ -643,4 +652,5 @@ void vj_m5n_moe_reduce_push_f16(const MoeReducePushKA ka) {
     }
 }
 
+#endif
 }  // namespace vegajet::m5n

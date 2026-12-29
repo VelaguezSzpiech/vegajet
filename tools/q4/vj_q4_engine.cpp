@@ -54,7 +54,7 @@ static WFormat parse_fmt(const std::string& s) {
 
 struct CliOpts {
     std::string kdir;
-    std::string main_path;
+    std::string gguf_path;
     std::string ple_gguf_path;
     bool synth = false;
     uint32_t layers = kLayers;
@@ -104,7 +104,7 @@ static CliOpts parse_args(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--kdir") o.kdir = next();
-        else if (a == "--gguf") o.main_path = next();
+        else if (a == "--gguf") o.gguf_path = next();
         else if (a == "--ple-gguf") o.ple_gguf_path = next();
         else if (a == "--synth") o.synth = true;
         else if (a == "--layers") o.layers = uint32_t(std::stoul(next()));
@@ -885,8 +885,8 @@ int main(int argc, char** argv) {
             cfg.has_ple = !o.no_ple; cfg.has_mtp = true;
             eng.init_synth(sys, heat, o.kdir, cfg, devs, o.chats, o.max_seq, 42ull);
         } else {
-            if (o.main_path.empty()) vjhsa::die("specify --synth or --gguf PATH");
-            eng.init_gguf(sys, heat, o.kdir, o.main_path, o.ple_gguf_path, devs, o.chats, o.max_seq);
+            if (o.gguf_path.empty()) vjhsa::die("specify --synth or --gguf PATH");
+            eng.init_gguf(sys, heat, o.kdir, o.gguf_path, o.ple_gguf_path, devs, o.chats, o.max_seq);
         }
         eng.merge_sites = o.merge;
         eng.plan_ahead = !o.no_ahead;
@@ -1030,8 +1030,8 @@ int main(int argc, char** argv) {
                 cfg.has_ple = !o.no_ple; cfg.has_mtp = true;
                 insts[w]->init_synth(sys, heat, o.kdir, cfg, {o.devices[w]}, chats_per_card, o.max_seq, 42ull + w);
             } else {
-                if (o.main_path.empty()) vjhsa::die("specify --synth or --gguf PATH");
-                insts[w]->init_gguf(sys, heat, o.kdir, o.main_path, o.ple_gguf_path, {o.devices[w]}, chats_per_card, o.max_seq);
+                if (o.gguf_path.empty()) vjhsa::die("specify --synth or --gguf PATH");
+                insts[w]->init_gguf(sys, heat, o.kdir, o.gguf_path, o.ple_gguf_path, {o.devices[w]}, chats_per_card, o.max_seq);
             }
         }
         std::printf("DP=3 loaded: %.2f GiB weights/card, %u chats/card (%u total)\n",

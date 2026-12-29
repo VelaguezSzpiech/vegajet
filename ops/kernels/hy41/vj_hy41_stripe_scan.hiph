@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The striped index scan (included by vj_hy41_index.hip) as two launches with the same arguments and grid, vj_hy41_stripe_query and then
+// vj_hy41_stripe_scan: the same choice, bit for bit, as vj_hy41_index_scan of the same object.
+// Differences: a tile is loaded once for all 16 heads; every wave scores tiles of its own; the last choice, made by one workgroup, sees only
+// the tiles whose score lies in or above the histogram bin that holds the 511th best (about 600) instead of every tile the screen left open.
+#pragma once
+namespace {
+// Highest bin with at least kPick entries in it and above, 0 if there are fewer than kPick. `global`: u32[kBins], complete.
+DI int cut_bin(uint64_t global, uint32_t* hist, uint32_t t, uint32_t w, uint32_t lane) {
+    UN for (int i = 0; i < 4; i++) hist[4 * t + i] = gp<const uint32_t>(global)[kBins - 1 - (4 * t + i)];
+    __syncthreads();
+    uint32_t own = 0, total;
+    UN for (int i = 0; i < 4; i++) own += hist[4 * t + i];
+    uint32_t before = prefix256(own, t, total), x = 0;
+    if (before < kPick && before + own >= kPick) { uint32_t i = 0; while (before + hist[4 * t + i] < kPick) before += hist[4 * t + i++]; x = kBins - 1 - (4 * t + i); }
+    x = wsum(x); __syncthreads();
+    if (!lane) hist[w] = x;
+    __syncthreads();
+    const int cut = int(__builtin_amdgcn_readfirstlane(hist[0] + hist[1] + hist[2] + hist[3]));
+    __syncthreads();
+    return cut;
+}
+DI void add_bins(uint64_t global, const uint32_t* hist, uint32_t t) {
+    UN for (int i = 0; i < 4; i++) { const uint32_t x = hist[t + 256 * i]; if (x) __atomic_fetch_add(gp<uint32_t>(global) + t + 256 * i, x, __ATOMIC_RELAXED); }
+}
+// meet() that also ends when another group has given up: true = leave the kernel. A status that is not 0 ends every later launch at once, too.
+DI bool meet_or_leave(uint64_t sync, uint32_t which, uint32_t groups, uint32_t epoch, uint32_t* flag) {
+    __syncthreads();
+    stamp(sync, 2 * which + 1);
+    if (__builtin_amdgcn_workitem_id_x() == 0) {
+        const G<uint32_t> c = gp<uint32_t>(sync) + which * kSyncStep, status = gp<uint32_t>(sync) + kIStatus;
+        const uint32_t want = (epoch + 1) * groups;
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        __atomic_fetch_add(c, 1u, __ATOMIC_RELAXED);
+        const uint64_t t0 = __builtin_readcyclecounter();
+        uint32_t bad;
+        for (;;) {
+            const uint32_t now = __atomic_load_n(c, __ATOMIC_RELAXED); bad = __atomic_load_n(status, __ATOMIC_RELAXED);
+            if (bad || int32_t(now - want) >= 0) break;
+            if (__builtin_readcyclecounter() - t0 > 400000000ull) { *status = bad = 1u + which; break; }
+        }
+        *flag = bad;
+    }
+    __syncthreads();
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    stamp(sync, 2 * which + 2);
+    const bool leave = __builtin_amdgcn_readfirstlane(*flag) != 0;
+    __syncthreads();                            // the word belongs to the caller again
+    return leave;
+}
+}  // namespace
+
+extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_query(IndexScanKA) {   // kIGroups workgroups
+    const Args<IndexScanKA> a;
+    stamp(a->sync, 0);
+    __shared__ union { float rows[4][kQbRows][4]; float norm_stage[2048]; } lds;
+    __shared__ uint32_t leave;
+    const uint32_t id = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x(), w = __builtin_amdgcn_readfirstlane(t >> 6), lane = t & 63;
+#define T(off) (a->tmp + (off) * 4ull)
+#define MEET(i) if (meet_or_leave(a->sync, i, kIGroups, a->epoch, &leave)) return
+    // ---- 0: query of 16 heads
+    {
+        const Span u = split(kIdxHeads * kIdxDim, 4 * kIGroups, 4 * id + w);
+        // The register-resident 16 activations plus four rows in flight exceeded the gate.
+        // Stage the normalized row in the unused upper half of the histogram instead.
+        const uint32_t at = lane * 16;
+        if (!w) {
+            f4 y[4], n[4];
+            UN for (int j = 0; j < 4; j++) { y[j] = ld<f4>(a->qa + 4 * at + 16 * j); n[j] = ld<f4>(a->qa_norm + 4 * at + 16 * j); }
+            float ss = 0;
+            UN for (int i = 0; i < 16; i++) ss = __builtin_fmaf(y[i / 4][i & 3], y[i / 4][i & 3], ss);
+            const float inv = 1.f / __builtin_sqrtf(wave_sum(ss) * (1.f / kQRank) + kRmsEps);
+            UN for (int i = 0; i < 16; i++) lds.norm_stage[1024 + at + i] = y[i / 4][i & 3] * inv * n[i / 4][i & 3];
+        }
+        __syncthreads();
+        float x[16]; UN for (int i = 0; i < 16; i++) x[i] = lds.norm_stage[1024 + at + i];
+        #pragma unroll 1
+        for (uint32_t i = 0; i < u.n; i += 4) {               // four rows on their way together
+            q16 q[4]; float d[4];
+            UN for (uint32_t r = 0; r < 4; r++) {
+                const uint64_t row = a->q_b + (u.first + (i + r < u.n ? i + r : i)) * q8_stride(kQRank);
+                q[r] = ld_q16(row + at); d[r] = float(ld<_Float16>(row + kQRank + (at / 32) * 2));
+            }
+            __builtin_amdgcn_sched_barrier(0);
+            UN for (uint32_t r = 0; r < 4; r++) {
+                float v = 0; UN for (int j = 0; j < 4; j++) v = dot4(q[r][j], x + 4 * j, v);
+                v = sum16(v * d[r]);
+                if ((lane & 15) == 15 && i + r < u.n) lds.rows[w][i + r][lane >> 4] = v;
+            }
+        }
+        __syncthreads();
+        if (lane < u.n) { const auto& r = lds.rows[w][lane]; gp<float>(T(kXQ))[u.first + lane] = (r[0] + r[1]) + (r[2] + r[3]); }
+    }
+    MEET(0);
+    // ---- 1: rotation of the second half, int8 query, one head per wave
+    if (id < 4) {
+        const uint32_t h = 4 * id + w;
+        const G<float> at = gp<float>(T(kXQ + h * kIdxDim)) + lane;
+        f2 q; q[0] = at[0]; { const float x = at[64]; q[1] = rotated(x, vjlane::xr<1>(x), a->rope, lane); at[64] = q[1]; }
+        const float top = wave_max(fmaxf(fabsf(q[0]), fabsf(q[1]))), scale = top > 0 ? top / 127.f : 1.f;
+        const float r0 = rintf(q[0] / scale), r1 = rintf(q[1] / scale), d0 = q[0] - r0 * scale, d1 = q[1] - r1 * scale;
+        const float wt = gp<const float>(a->w)[h] * (1.f / __builtin_sqrtf(float(kIdxHeads * kIdxDim)));
+        const float A = fabsf(wt) * __builtin_sqrtf(wave_sum(q[0] * q[0] + q[1] * q[1])), B = fabsf(wt) * __builtin_sqrtf(wave_sum(d0 * d0 + d1 * d1));
+        // byte lane & 3 of the words lane / 4 (first half) and 16 + lane / 4 (second half)
+        uint32_t x = (uint32_t(int(r0)) & 255u) << (8 * (lane & 3)), y = (uint32_t(int(r1)) & 255u) << (8 * (lane & 3));
+        x |= vjlane::xr<1>(x); x |= vjlane::xr<2>(x); y |= vjlane::xr<1>(y); y |= vjlane::xr<2>(y);
+        if (!(lane & 3)) { gp<uint32_t>(T(kXQ8))[h * 32 + lane / 4] = x; gp<uint32_t>(T(kXQ8))[h * 32 + 16 + lane / 4] = y; }
+        if (!lane) { gp<float>(T(kXP))[kPW + h] = wt; gp<float>(T(kXP))[kPS + h] = wt * scale; gp<float>(T(kXCnt))[h] = A; gp<float>(T(kXCnt))[64 + h] = B; gp<float>(T(kXCnt))[32 + h] = wt < 0 ? -A : A; }
+    }
+    if (id >= 4 && id < 8) gp<uint32_t>(T(kXHist))[(id - 4) * 256 + t] = 0;
+    if (id == 12 && t == 0) gp<uint32_t>(T(kXP))[kPT] = 0;
+    if (id >= 8 && id < 12) gp<uint32_t>(T(kXQr))[(id - 8) * 256 + t] = 0;       // second histogram, in the unused room of qr
+}
+
+extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_stripe_scan(IndexScanKA) {   // kIGroups workgroups
+    const Args<IndexScanKA> a;
+    stamp(a->sync, 0);
+    __shared__ uint32_t hist[2048], mark[kShareTiles], leave;
+    __shared__ float upper[kShareTiles];
+    const uint32_t id = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x(), w = __builtin_amdgcn_readfirstlane(t >> 6), lane = t & 63;
+    const uint64_t cand = a->tmp + kXHead * 4ull, exact = cand + x_room(a->n) * 4ull;
+    // ---- 2: screen, 64 tiles per wave and batch: score of the int8 records with a proven bound of the error
+    const Warm<16> q8(T(kXQ8));
+    const Span mine = scan_share(a->n, id);
+    float A = 0, B = 0;
+    { const f16v x = ld<f16v>(T(kXCnt)), y = ld<f16v>(T(kXCnt + 64)); UN for (int i = 0; i < 16; i++) { A += x[i]; B += y[i]; } }
+    // Scores lie between -(heads with a negative weight) and +(the others) times the key's norm. The bins only sort (they never fall when the score rises), so
+    // their limits need no proof; bins from 0 on put a layer whose scores are all negative into one bin.
+    float S = 0; { const f16v x = ld<f16v>(T(kXCnt + 32)); UN for (int i = 0; i < 16; i++) S += x[i]; }
+    const auto one = [](float x) __attribute__((always_inline)) { return __builtin_bit_cast(float, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, x))); };
+    float low = one((S - A) * .5f * a->norm_max);
+    A *= 1.00001f; B *= 1.00001f;
+    float per = one(float(kBins) / (A * a->norm_max + 1e-30f));
+    UN for (int i = 0; i < 4; i++) hist[t + 256 * i] = 0;
+    __syncthreads();
+    q8.done();
+    { const Warm<16> more(T(kXQ8 + 256)); more.done(); }
+    #pragma unroll 1
+    for (uint32_t b = 0; b < mine.n; b += 256) {
+        const uint32_t i = mine.first + b + t; const uint64_t rec = a->screen + uint64_t(tile_of(a, i < a->n ? i : 0)) * kScreen;
+        u4 k[8];
+        UN for (int c = 0; c < 8; c++) k[c] = ld<u4>(rec + 16 * c);
+        const f4 info = ld<f4>(rec + 128);        // as floats: __builtin_bit_cast(float, vector[i]) reads element 0 for every i (clang 19)
+        __builtin_amdgcn_sched_barrier(0);
+        float s = 0;
+        typedef uint32_t u16v __attribute__((ext_vector_type(16), aligned(4)));
+        const uint64_t tmp = a->tmp;
+        const auto words = [&](uint32_t h, u16v& q, u16v& r, float& ws) __attribute__((always_inline)) {
+            uint64_t from = tmp + (kXQ8 + h * 32) * 4ull; HIDE_S(from); q = sc<u16v>(from); r = sc<u16v>(from + 64); ws = sc<float>(tmp + (kXP + kPS + h) * 4ull); };
+        u16v q, r; float ws; words(0, q, r, ws);
+        #pragma unroll 1
+        for (uint32_t h = 0; h < kIdxHeads; h++) {
+            int x = 0;
+            UN for (int c = 0; c < 16; c++) x = __builtin_amdgcn_sdot4(k[c / 4][c & 3], q[c], x, false);
+            __builtin_amdgcn_sched_barrier(0);
+            const float mul = ws; const u16v r0 = r;
+            words((h + 1) & 15u, q, r, ws);                   // the next head's words are on their way during the second half of this one
+            __builtin_amdgcn_sched_barrier(0);
+            UN for (int c = 0; c < 16; c++) x = __builtin_amdgcn_sdot4(k[4 + c / 4][c & 3], r0[c], x, false);
+            s = __builtin_fmaf(float(x > 0 ? x : 0), mul, s);
+            HIDE_V(s);
+        }
+        const float scale = info[0], err = info[1], nk = info[2];
+        s *= scale;
+        const float E = err * A + nk * B + 1e-5f * A * nk;
+        const bool on = b + t < mine.n;
+        upper[b + t] = on ? s + E : -__builtin_inff();
+        if (on) __atomic_fetch_add(&hist[bin_of(s - E - low, per)], 1u, __ATOMIC_RELAXED);
+    }
+    __syncthreads();
+    add_bins(T(kXHist), hist, t);
+    MEET(2);
+    // ---- 3: every workgroup finds the threshold bin itself, then scores in FP32 the own tiles the bound leaves open
+    uint32_t total;
+    const Warm<16> x0(T(kXQ + w * 512)), x1(T(kXQ + w * 512 + 256));     // the query comes into the scalar cache meanwhile, a quarter by each wave
+    int cut = cut_bin(T(kXHist), hist, t, w, lane);
+    x0.done(); x1.done();
+    uint32_t found = 0;                             // ascending
+    #pragma unroll 1
+    for (uint32_t b = 0; b < mine.n; b += 256) {
+        const bool on = b + t < mine.n && bin_of(upper[b + t] - low, per) >= cut; uint32_t n; const uint32_t p = prefix256(on, t, n);
+        if (on) mark[found + p] = tile_of(a, mine.first + b + t);
+        found += __builtin_amdgcn_readfirstlane(n);
+    }
+    if (t == 0) __atomic_fetch_add(gp<uint32_t>(T(kXP)) + kPT, found, __ATOMIC_RELAXED);       // statistics: tiles the screen leaves open
+    low += float(cut) / per; per *= 8.f;             // the true scores: bins 8 times as fine, from the cut on
+    UN for (int i = 0; i < 4; i++) hist[t + 256 * i] = 0;
+    __syncthreads();
+    const uint64_t keys = a->keys, tmp = a->tmp;    // scalar registers: a-> inside the loop costs two vector registers
+    #pragma unroll 1
+    for (uint32_t b = 64 * w; b < found; b += 256) {          // 64 tiles a wave and turn, all 16 heads; no meeting inside
+        const uint32_t i = b + lane, at = mark[i < found ? i : b] * (kIdxDim * 4u);     // 32 bits: at most 262,144 tiles
+        float x[kIdxHeads]; UN for (uint32_t h = 0; h < kIdxHeads; h++) x[h] = 0;
+        f4 e[4], o[4];
+        const auto get = [&](f4 (&k)[4], uint32_t part) __attribute__((always_inline)) { uint64_t from = keys + 64ull * part; HIDE_S(from); uint32_t key = at; HIDE_V(key); UN for (int c = 0; c < 4; c++) __builtin_memcpy(&k[c], gp<const uint8_t>(from) + key + 16 * c, 16); };
+        const auto dot = [&](const f4 (&k)[4], uint32_t part) __attribute__((always_inline)) {
+            const auto words = [&](uint32_t h, f16v& q0, f16v& q1) __attribute__((always_inline)) {
+                uint64_t from = tmp + (kXQ + h * kIdxDim + 16 * part) * 4ull; HIDE_S(from); q0 = sc<f16v>(from); q1 = sc<f16v>(from + kIdxDim * 4); };
+            __builtin_amdgcn_sched_barrier(0);
+            f16v q0, q1; words(0, q0, q1);
+            UN for (uint32_t h = 0; h < kIdxHeads; h += 2) {
+                UN for (int j = 0; j < 16; j++) x[h] = __builtin_fmaf(k[j / 4][j & 3], q0[j], x[h]);
+                __builtin_amdgcn_sched_barrier(0);
+                const f16v q = q1;
+                if (h + 2 < kIdxHeads) words(h + 2, q0, q1);          // on their way during the second head
+                __builtin_amdgcn_sched_barrier(0);
+                UN for (int j = 0; j < 16; j++) x[h + 1] = __builtin_fmaf(k[j / 4][j & 3], q[j], x[h + 1]);
+                HIDE_V(x[h]); HIDE_V(x[h + 1]);
+                __builtin_amdgcn_sched_barrier(0);
+            }
+            __builtin_amdgcn_sched_barrier(0);
+        };
+        get(e, 0);
+        #pragma unroll 1
+        for (uint32_t c = 0; c < 8; c += 2) { get(o, c + 1); dot(e, c); get(e, (c + 2) & 7u); dot(o, c + 1); }   // the last one is a repeat
+        const f16v wt = sc<f16v>(tmp + (kXP + kPW) * 4ull);
+        float p[4];
+        UN for (int g = 0; g < 4; g++) { p[g] = 0; UN for (int h = 0; h < 4; h++) p[g] = __builtin_fmaf(fmaxf(x[4 * g + h], 0.f), wt[4 * g + h], p[g]); }
+        const float s = (p[0] + p[1]) + (p[2] + p[3]);
+        if (i < found) { upper[i] = s; __atomic_fetch_add(&hist[bin_of(s - low, per)], 1u, __ATOMIC_RELAXED); }
+    }
+    __syncthreads();
+    add_bins(T(kXQr), hist, t);
+    MEET(3);
+    // ---- 3b: only tiles in or above the bin of the kPick-th best score go on; all tiles with the same score are in the same bin
+    cut = cut_bin(T(kXQr), hist, t, w, lane);
+    uint32_t kept = 0;
+    #pragma unroll 1
+    for (uint32_t b = 0; b < found; b += 256) {
+        const bool on = b + t < found && bin_of(upper[b + t] - low, per) >= cut; uint32_t n; const uint32_t p = prefix256(on, t, n);
+        if (on) { gp<float>(exact)[mine.first + kept + p] = upper[b + t]; gp<uint32_t>(cand)[mine.first + kept + p] = mark[b + t]; }
+        kept += __builtin_amdgcn_readfirstlane(n);
+    }
+    if (t == 0) gp<uint32_t>(T(kXCnt))[id] = kept;
+    MEET(4);
+    if (id) return;
+    // ---- 4: best kPick of all candidates, ties to the lower tile. The lists of the workgroups become one in LDS, in ascending order.
+    __shared__ uint32_t start[64], from[64];
+    {
+        const uint32_t c = t < kIGroups ? gp<const uint32_t>(T(kXCnt))[t] : 0; uint32_t n; const uint32_t p = prefix256(c, t, n);
+        if (t < 64) { start[t] = p; from[t] = t < kIGroups ? scan_share(a->n, t).first : 0; }
+        total = __builtin_amdgcn_readfirstlane(n);
+    }
+    __syncthreads();
+    const uint32_t sum = total;
+    const auto where = [&](uint32_t i) { uint32_t g = 0; UN for (uint32_t s = 32; s; s >>= 1) if (g + s < kIGroups && start[g + s] <= i) g += s; return from[g] + (i - start[g]); };   // the last group that starts at or before i holds it
+    const bool fits = sum <= kShareTiles;           // else from memory every time
+    if (fits) {
+        #pragma unroll 1
+        for (uint32_t i = t; i < sum; i += 256) { const uint32_t at = where(i); upper[i] = gp<const float>(exact)[at]; mark[i] = gp<const uint32_t>(cand)[at]; }
+        __syncthreads();
+    }
+    // Usual case: whatever lies above the cut bin stays, and the few tiles in the bin itself are ranked among each other, ties to the lower tile.
+    uint32_t above = 0, edge = 0;
+    if (fits && sum > kPick) {
+        #pragma unroll 1
+        for (uint32_t b = 0; b < sum; b += 256) {
+            const uint32_t i = b + t; const bool on = i < sum && bin_of(upper[i < sum ? i : 0] - low, per) == cut; uint32_t n; const uint32_t p = edge + prefix256(on, t, n);
+            if (on && p < 256) { hist[p] = ordered(upper[i]); hist[256 + p] = i; }
+            edge += __builtin_amdgcn_readfirstlane(n);
+        }
+        above = sum - edge;
+        __syncthreads();
+    }
+    if (fits && (sum <= kPick || edge <= 256)) {
+        if (sum > kPick) {
+            if (t < edge) {
+                const uint32_t own = hist[t]; uint32_t better = 0;
+                #pragma unroll 4
+                for (uint32_t j = 0; j < edge; j++) { const uint32_t u = hist[j]; better += u > own || (u == own && j < t); }
+                if (above + better >= kPick) mark[hist[256 + t]] = kNoPool;
+            }
+            __syncthreads();
+        }
+        uint32_t put = 0;
+        #pragma unroll 1
+        for (uint32_t b = 0; b < sum; b += 256) {
+            const uint32_t i = b + t, tile = i < sum ? mark[i] : kNoPool; uint32_t n; const uint32_t p = put + prefix256(tile != kNoPool, t, n);
+            if (tile != kNoPool) send(a, p, ordered(upper[i]), pool_at(tile, a->card));
+            put += __builtin_amdgcn_readfirstlane(n);
+        }
+        UN for (uint32_t i = t; i < kPick; i += 256) if (i >= put) send(a, i, 0, kNoPool);
+        if (t == 0) { gp<uint32_t>(T(kXP))[kPN] = sum; if (put != (sum < kPick ? sum : kPick)) gp<uint32_t>(a->sync)[kIStatus] = 100; }
+        return;
+    }
+    const auto score = [&](uint32_t i) { return ordered(fits ? upper[i] : gp<const float>(exact)[where(i)]); };
+    const uint32_t want = sum < kPick ? sum : kPick;
+    uint32_t need = want, equal;
+    const uint32_t prefix = kth_best(score, sum, need, equal, hist);
+    // prefix = the kPick-th best score as ordered bits, need = how many equal ones belong to the choice
+    uint32_t put = 0, ties = 0;
+    #pragma unroll 1
+    for (uint32_t b = 0; b < sum; b += 256) {
+        const uint32_t i = b + t, u = i < sum ? score(i) : 0; uint32_t tt, tp;
+        const uint32_t eq = i < sum && u == prefix, before = prefix256(eq, t, tt);
+        const uint32_t on = i < sum && (u > prefix || (eq && ties + before < need)), p = prefix256(on, t, tp);
+        if (on) {
+            const uint32_t tile = fits ? mark[i] : gp<const uint32_t>(cand)[where(i)];
+            send(a, put + p, u, pool_at(tile, a->card));
+        }
+        put += tp; ties += tt;
+    }
+    UN for (uint32_t i = t; i < kPick; i += 256) if (i >= put) send(a, i, 0, kNoPool);
+    if (t == 0) { gp<uint32_t>(T(kXP))[kPN] = sum; if (put != want) gp<uint32_t>(a->sync)[kIStatus] = 100; }
+    __syncthreads(); stamp(a->sync, 31);
+#undef T
+#undef MEET
+}

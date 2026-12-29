@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Greedy reference ids from a running llama.cpp llama-server (the CPU oracle for the GGUF).
 
-  llama-server -m MODEL.GGUF -ngl 0 -c 4096 --port 8089      # build with PR 35028/35052
+  llama-server -m MODEL.gguf -ngl 0 -c 4096 --port 8089      # build with PR 35028/35052
   python3 ref_ids_llamacpp.py prompts.jsonl ref_ids.json [--url http://127.0.0.1:8089] [--max-new N]
 
 prompts.jsonl comes from `vj_m5n_bench.py --encode-only`; pass ref_ids.json to its --ref.

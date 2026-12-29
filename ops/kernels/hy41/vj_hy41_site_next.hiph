@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The product's side of vj_hy41_site_next.hip.
+#pragma once
+// The end of a wave, said openly: a return would lead the paths of site and product together again, by branches that tools/hy41_barrier_check.py cannot tell from uneven ones.
+__device__ __forceinline__ void leave_group() {
+#ifndef HY41_EMU
+    __builtin_amdgcn_endpgm();
+#endif
+}
+// This wave's part of the input is written: only when the stores are confirmed may the others know.
+__device__ __forceinline__ void say_ready(const SiteKA& k, uint32_t word, bool mine, uint32_t tag) {
+    if (!mine) return;
+    const uint64_t at = k.sync + kReadyAt + word * 4ull;
+#ifndef HY41_EMU
+    asm volatile("s_waitcnt vmcnt(0)" : : : "memory");
+#endif
+    if ((threadIdx.x & 63u) == 0u)
+#ifdef HY41_EMU
+        *reinterpret_cast<volatile uint32_t*>(at) = tag;
+#else
+        asm volatile("global_store_dword %1, %0, off glc slc" : : "v"(tag), "v"(at) : "memory");
+#endif
+}
+// All words of the line carry this tag. One read of one line per wave; own limit 1 s (the site gives up after at most 0.4 s and says so).
+__device__ __forceinline__ bool wait_ready(uint64_t line, uint32_t tag) {
+#ifdef HY41_EMU
+    const uint32_t lane = threadIdx.x & 63u;
+    const uint64_t at = line + (lane & 15u) * 4ull;
+    return whole_wave((*reinterpret_cast<volatile uint32_t*>(at) & 0x7fffffffu) == tag);
+#else
+    const uint64_t start = __builtin_amdgcn_s_memrealtime();
+    for (;;) {
+        // Every lane reads the same word, all 16 words in one go: the simulator knows such reads as waiting for the wave that writes the word.
+        uint32_t bad = 0u;
+        uint32_t v[kReadyWords];
+        ALL for (uint32_t i = 0; i < kReadyWords; ++i) asm volatile("global_load_dword %0, %1, off glc slc" : "=&v"(v[i]) : "v"(line + i * 4u) : "memory");
+        asm volatile("s_waitcnt vmcnt(0)" : "+v"(v[0]), "+v"(v[1]), "+v"(v[2]), "+v"(v[3]), "+v"(v[4]), "+v"(v[5]), "+v"(v[6]), "+v"(v[7]), "+v"(v[8]), "+v"(v[9]), "+v"(v[10]), "+v"(v[11]), "+v"(v[12]), "+v"(v[13]), "+v"(v[14]), "+v"(v[15]) : : "memory");
+        ALL for (uint32_t i = 0; i < kReadyWords; ++i) bad |= (v[i] & 0x7fffffffu) ^ tag;
+        if (whole_wave(bad == 0u)) return true;
+        if (__builtin_amdgcn_s_memrealtime() - start > 25000000ull) return false;
+        __builtin_amdgcn_s_sleep(1);
+    }
+#endif
+}
+#ifndef VJ_NEXT_HELD
+#define VJ_NEXT_HELD 2
+#endif
+constexpr uint32_t kRecs = 12u, kHeld = VJ_NEXT_HELD;             // records of a wave: a quarter of the 48 of a row; held before the input is there
+// vj_hy41_lin_in4, one group: 64 rows, four waves with 12 records each, every weight in registers before the wait.
+__device__ __forceinline__ void next_in4() {
+#pragma clang fp contract(off)
+    __shared__ float part[2 * kSiteThreads];
+#ifdef HY41_EMU
+    const SiteIn4KA held = emu_args<SiteIn4KA>(); const auto kp = &held;
+#else
+    const auto kp = (const __attribute__((address_space(4))) SiteIn4KA*) __builtin_amdgcn_kernarg_segment_ptr();
+#endif
+    const uint32_t g = same(blockIdx.x) - kSiteSendGroups, n = kp->nseg, ends = *(const __attribute__((address_space(4))) uint32_t*) kp->end;
+    // site_next_split (address check) and site_next_pair admit exactly end[nseg - 1] groups, so there is no group without a segment.
+    const uint32_t seg = (g >= (ends & 255u) ? 1u : 0u) + (n > 1u && g >= (ends >> 8 & 255u) ? 1u : 0u) + (n > 2u && g >= (ends >> 16 & 255u) ? 1u : 0u);
+    const uint32_t t = g - (seg == 0u ? 0u : ends >> 8u * (seg - 1u) & 255u), lane = threadIdx.x & 63u, wave = same(threadIdx.x >> 6), first = wave * kRecs;
+    const uint64_t w = kp->w[seg] + (uint64_t(t) * 48u + first) * kQ8sRec, y_at = kp->y[seg], qd = kp->qd, d_at = kp->d, status = kp->site.s.ex.status, ready = kp->site.sync + kReadyAt;
+    const uint32_t tag = kp->site.tag;
+    uint64_t x_at = kp->site.s.out + uint64_t(first * 64u) * 4u;
+    q8s::Rec r[kHeld];
+    ALL for (uint32_t i = 0; i < kHeld; ++i) r[i] = q8s::load_rec(w + i * kQ8sRec);
+    __builtin_amdgcn_sched_barrier(0);
+    const bool there = wait_ready(ready, tag);
+#ifndef HY41_EMU
+    asm volatile("" : "+s"(x_at) : : "memory");                   // the input must not be asked for before the wait
+#endif
+    q8s::C<float> xp = q8s::cp(x_at);
+    q8s::X16 x[4];                                                // a ring: 16 columns in use, 48 on their way
+    ALL for (uint32_t j = 0; j < 4u; ++j) x[j] = q8s::load_x(xp + 16u * j);
+    __builtin_amdgcn_sched_barrier(0);
+    float v = 0.f;
+    ALL for (uint32_t i = 0; i < kRecs; ++i) {
+        q8s::Rec& c = r[i % kHeld];
+        float d = 0.f;
+        ALL for (uint32_t q = 0; q < 4u; ++q) {
+            d = q8s::dot16(c.q[q], x[q], (q & 1u) ? d : 0.f);
+            if (q & 1u) v = q8s::scaled(d, c.s, q >> 1, v);
+            __builtin_amdgcn_sched_barrier(0);
+            if (i + 1u < kRecs) x[q] = q8s::load_x(xp + 64u * (i + 1u) + 16u * q);
+            if (i + kHeld < kRecs) q8s::refill(c, w + (i + kHeld) * kQ8sRec, q);
+            __builtin_amdgcn_sched_barrier(0);
+        }
+        if (i + kHeld < kRecs) q8s::refill(c, w + (i + kHeld) * kQ8sRec, 4u);
+        __builtin_amdgcn_sched_barrier(0);
+    }
+    part[wave * 64u + lane] = v;
+    __syncthreads();
+    if (wave != 0u) return;
+    if (!there) { if (lane == 0u) *GP(uint32_t, status) = 1u; return; }
+    float s = part[lane];
+    ALL for (uint32_t j = 1u; j < 4u; ++j) s += part[j * 64u + lane];
+    tp<float>(y_at)[t * 64u + lane] = s;
+    if (seg != 0u) return;
+    tp<float>(qd)[t * 64u + lane] = s * tp<const float>(d_at)[t * 64u + lane];
+    float ss = s * s;
+    ALL for (uint32_t m = 1u; m < 64u; m *= 2u) ss += __shfl_xor(ss, m, 64);
+    if (lane == 0u) tp<float>(qd)[kQRank + t] = ss;
+}

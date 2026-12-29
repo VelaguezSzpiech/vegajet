@@ -69,7 +69,7 @@ class Emu:
 class Gpu:
     name = "gpu"
 
-    def __init__(self, hsaco_paths, rocm=os.environ.get("VEGAJET_ROCM_PATH", "/opt/rocm")):
+    def __init__(self, hsaco_paths, rocm="/srv/dev/opt/therock-7.12"):
         self.hip = C.CDLL(os.path.join(rocm, "lib", "libamdhip64.so"))
         self.mods = []
         self._chk(self.hip.hipInit(0))

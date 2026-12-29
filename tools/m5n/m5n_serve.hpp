@@ -18,6 +18,10 @@ namespace vegajet::m5n {
 
 class LineSource {
 public:
+    // One immutable token prefix per input pipe, keyed by its original
+    // request ID. This is separate from the model's per-lane state.
+    std::vector<int> wire_prefix;
+    std::string wire_id;
     explicit LineSource(int fd, size_t limit = size_t(8) << 20) : fd_(fd), limit_(limit) {}
     // A whole line, or the end of the input, is there: next() would not wait.
     bool pending() {
@@ -73,7 +77,7 @@ private:
     bool ended_ = false;
 };
 
-struct ServeRequest { std::string id; std::vector<int> ids; int max_new = 0; bool cache = true; };
+struct ServeRequest { std::string id; std::vector<int> ids; int max_new = 0; bool cache = true; std::string base; };
 
 // Reads {"id": .., "ids": [..], "max_new": N, "cache": 0|1}. Returns what is wrong with it, or "".
 // `id` is filled as soon as it is known, so that the answer can name the request.
@@ -100,7 +104,7 @@ inline std::string parse_serve(const std::string& line, int vocab, size_t room, 
         q.id = v;
     } else return "id is missing";
     for (const auto& [k, v] : kv)
-        if (k != "id" && k != "ids" && k != "max_new" && k != "cache") return "unknown key " + k;
+        if (k != "id" && k != "ids" && k != "max_new" && k != "cache" && k != "base") return "unknown key " + k;
     if (!kv.count("ids") || !kv.count("max_new")) return "ids or max_new is missing";
     const std::string& s = kv["ids"];
     if (s.size() < 2 || s.front() != '[' || s.back() != ']') return "ids must be a list";
@@ -116,6 +120,12 @@ inline std::string parse_serve(const std::string& line, int vocab, size_t room, 
     if (!number(kv["max_new"], i, n) || i != kv["max_new"].size() || n < 1) return "max_new must be a whole number from 1";
     if (q.ids.size() + size_t(n) > room) return "needs more than the " + std::to_string(room) + " positions of a chat";
     q.max_new = int(n);
+    if (kv.count("base")) {
+        const auto& base=kv["base"];
+        size_t at=0;
+        if(!number(base,at,n)||at!=base.size()||n<1)return "invalid prefix ID";
+        q.base=base;
+    }
     if (kv.count("cache")) {
         if (kv["cache"] != "0" && kv["cache"] != "1") return "cache must be 0 or 1";
         q.cache = kv["cache"] == "1";

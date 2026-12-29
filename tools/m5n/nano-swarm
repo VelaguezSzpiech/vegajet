@@ -1,0 +1,21 @@
+#!/bin/bash
+# Serve ten private Nano contexts. The Turbo link selects the INT8 exchange build.
+set -euo pipefail
+base=/srv/dev-bulk/builds/m5n/release
+cd "$base/work/production"
+umask 077
+case ${0##*/} in
+  nano-swarm-turbo) bank=n32sparse-i8; sessions=sessions-turbo; profile=turbo ;;
+  *)                bank=n32sparse;    sessions=sessions;       profile=q8 ;;
+esac
+(cd "../$bank" && sha256sum --quiet -c SHA256SUMS)
+mkdir -p -m 700 "$sessions"
+gpuq explain --cards 0,1,2 >&2
+exec gpuq run --cards 0,1,2 --power-cap 175 --max-sec 1800 --wait 30 --stop-on-disconnect \
+  --purpose nano-server --desc "Serve $bank at 175 W with ten independent 250880-token slots." \
+  -- bash -ec 'gpuq verify >&2
+    unset M5N_PRIVATE M5N_MEASURE M5N_REPLAY M5N_REST_INT8 COLD_START
+    export M5N_SESSION_DIR="$PWD/$2" M5N_STACKED=1 M5N_FAST_READ=1
+    exec python3 -B ../../src/tools/m5n/nano.py serve --profile "$3" --swarm --independent --retain-two --share-prefix \
+      --metrics --wide-verify --draft-map ../wave/freq64.ids --depth 2 --engine "$PWD/../$1/vj_m5n_engine"' \
+  -- "$bank" "$sessions" "$profile"

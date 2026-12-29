@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One token, native Q8 format, team-local handoff. No physical grid assumption.
+#pragma once
+#include "ops/kernels/vj_hy41_q8_role.hiph"
+namespace vegajet::hy41::q8role {
+struct QKArgs { uint64_t qr,q_b,k_b,rope,q,qh; };
+static_assert(sizeof(QKArgs)==48);
+constexpr unsigned qk_floats=1280;
+__device__ __forceinline__ void load_k8(G<const uint8_t> row,unsigned i,uint32_t* q,uint16_t& scale) {
+    __builtin_memcpy(q,row+i,8);
+    __builtin_memcpy(&scale,row+192+2*(i/32),2);
+}
+// All T threads must enter together. h is a local head, not a global index.
+// Output q is retained for pairing with the original two launches.
+template<unsigned T>
+__device__ __forceinline__ void qk(const QKArgs& a,unsigned h,float* lds) {
+    static_assert(T==256 || T==512 || T==1024);
+    constexpr unsigned waves=T/64;
+    const unsigned t=threadIdx.x, b=(t/16)%4, lane=t%16;
+#ifdef HY41_EMU
+    const unsigned wave=t/64;
+#else
+    const unsigned wave=__builtin_amdgcn_readfirstlane(t/64);
+#endif
+    const auto w=gp<const uint8_t>(a.q_b)+h*256*1088;
+    float x[16];
+#pragma unroll
+    for(unsigned j=0;j<4;++j) load_x4(x+4*j,gp<const float>(a.qr)+256*b+16*lane+4*j);
+    Block cur=load_block(w+wave*1088,b,lane,4);
+#pragma nounroll
+    for(unsigned row=wave;row<256;row+=waves) {
+        const unsigned next=row+waves<256?row+waves:row;
+        Block r=load_block(w+next*1088,b,lane,4);
+        __builtin_amdgcn_sched_barrier(0);
+        float dot=0;
+#pragma unroll
+        for(unsigned j=0;j<4;++j) dot=dot4(cur.q[j],x+4*j,dot);
+        const float v=sum16(q8_scaled_dot(dot,cur.scale));
+        if(lane==15) lds[4*row+b]=v;
+        cur=r;
+    }
+    __syncthreads();
+    float* q=lds+1024;
+    if(t<256) {
+        float v=0;
+#pragma unroll
+        for(unsigned j=0;j<4;++j) v+=lds[4*t+j];
+        q[t]=v;
+        gp<float>(a.q)[h*256+t]=v;
+    }
+    __syncthreads();
+    auto out=gp<float>(a.qh)+h*576;
+    const unsigned l=t%8;
+    float ax[3][8];
+#pragma unroll
+    for(unsigned j=0;j<3;++j)
+#pragma unroll
+        for(unsigned k=0;k<8;++k) ax[j][k]=q[j*64+l*8+k];
+#pragma nounroll
+    for(unsigned row=t/8;row<512;row+=T/8) {
+        auto kr=gp<const uint8_t>(a.k_b)+(h*512+row)*204;
+        uint32_t quant[3][2]; uint16_t scale[3];
+#pragma unroll
+        for(unsigned j=0;j<3;++j) {
+            const unsigned i=j*64+l*8;
+            load_k8(kr,i,quant[j],scale[j]);
+        }
+        float v=0;
+#pragma unroll
+        for(unsigned j=0;j<3;++j) {
+            float d=dot4(quant[j][0],ax[j],0.f);
+            d=dot4(quant[j][1],ax[j]+4,d);
+            v=fmaf(d,simd::half(scale[j]),v);
+        }
+        v=sum8(v);
+        if(l==7) out[row]=v;
+    }
+    if(t<32) {
+        const auto cs=gp<const float>(a.rope)+2*t;
+        const float u=q[192+2*t],v=q[193+2*t];
+        out[512+2*t]=u*cs[0]-v*cs[1];
+        out[513+2*t]=v*cs[0]+u*cs[1];
+    }
+    __syncthreads();
+}
+} // namespace vegajet::hy41::q8role

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Add the local delegation tool only to this Pi coordinator.
+set -eu
+exec pi -e /srv/dev-bulk/builds/m5n/nano-swarm.ts "$@"

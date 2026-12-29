@@ -31,7 +31,6 @@ inline std::vector<Fiber> g_fib;
 inline std::vector<char> g_stacks;
 inline uint32_t g_cur, g_block, g_wg_count, g_live;  // g_live: threads that have not returned
 inline uint64_t g_wg_gen;
-inline int64_t g_only = -1;  // >= 0: run this x only (groups that wait for each other run as one process each)
 struct Wave { uint32_t count; uint64_t gen; uint64_t buf[2][64]; };
 inline Wave g_wave[16];
 constexpr size_t kStack = 128 * 1024;
@@ -71,7 +70,6 @@ void launch(uint32_t gx, uint32_t gy, uint32_t gz, uint32_t block, F f) {
     for (uint32_t z = 0; z < gz; ++z)
     for (uint32_t y = 0; y < gy; ++y)
     for (uint32_t x = 0; x < gx; ++x) {
-        if (g_only >= 0 && x != uint32_t(g_only)) continue;
         g_bid = {x, y, z};
         g_wg_count = 0;
         g_live = block;

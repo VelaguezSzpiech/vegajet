@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""live_test.py [PORT]: real requests against the running live server (needs --chats 4). About two minutes. Ends with PASS or FAIL."""
+"""live_test.py [PORT]: real requests against the running live server (needs at least 4 chats). About two minutes. Ends with PASS or FAIL."""
 import json, sys, threading, time, urllib.error, urllib.request
 B = f'http://127.0.0.1:{sys.argv[1] if len(sys.argv) > 1 else 8090}'; bad = 0
 def check(ok, what):
@@ -22,7 +22,8 @@ def chat(msgs, n=300, **kw):
     return r
 def show(name, r): print(f"      {name}: prompt {r['usage'].get('prompt_tokens')}, first text {r['first']:.2f} s, {r['k']} tokens at {r['speed']:.0f} tok/s, finish {r['fin']}, thinking {len(r['think'])} characters: {(r['text'] or r['think'])[:110]!r}", flush=True)
 
-check(json.load(urllib.request.urlopen(B + '/v1/models'))['data'][0]['id'] == 'qwen4-35b-a3b', 'model list')
+model = json.load(urllib.request.urlopen(B + '/v1/models'))['data'][0]; CTX = model.get('context_length') or 32768
+check(model['id'] == 'qwen4-35b-a3b', 'model list')
 check(b'<html' in urllib.request.urlopen(B + '/').read().lower(), 'chat page')
 Q = ['Explain in about 150 words how a heat pump works.', 'Write a Python function that parses an ISO date without libraries.', 'Erkläre in drei Sätzen, warum der Himmel blau ist.', 'What are three differences between TCP and UDP?']
 one = [chat(q) for q in Q]
@@ -47,8 +48,17 @@ check(r['usage'].get('prompt_tokens', 0) > 20000 and r['first'] < 2, 'long promp
 tool = [dict(type='function', function=dict(name='get_weather', description='Current weather of a city', parameters=dict(type='object', properties=dict(city=dict(type='string')), required=['city'])))]
 r = chat('What is the weather in Berlin right now?', 1500, tools=tool); show('tool', r)
 check(r['fin'] == 'tool_calls' and 'Berlin' in json.dumps(r['tools']), 'tool call')
-try: post('/v1/chat/completions', dict(model='x', messages=[dict(role='user', content=doc * 3)], max_tokens=10)).read(); check(False, 'a prompt that is too long is refused')
+try: post('/v1/chat/completions', dict(model='x', messages=[dict(role='user', content=doc * (3 * -(-CTX // 32768)))], max_tokens=10)).read(); check(False, 'a prompt that is too long is refused')
 except urllib.error.HTTPError as e: check(400 <= e.code < 500, f'a prompt that is too long is refused ({e.code})')
 with post('/v1/chat/completions', dict(model='x', messages=[dict(role='user', content='Count to 500.')], max_tokens=2000, stream=True)) as f: [f.readline() for _ in range(20)]
 r = chat(Q[0]); check((r['text'], r['think']) == (one[0]['text'], one[0]['think']), 'the server goes on after a client has left')
+with post('/v1/messages', dict(model='qwen4-35b-a3b', max_tokens=1500, messages=[dict(role='user', content=Q[3])])) as f: m = json.load(f)
+check(m['type'] == 'message' and any(b['type'] == 'text' and len(b['text']) > 40 for b in m['content']), 'Anthropic style')
+with post('/v1/messages', dict(model='qwen4-35b-a3b', max_tokens=1500, stream=True, messages=[dict(role='user', content=Q[3])])) as f: ev = f.read().decode()
+check('event: message_start' in ev and 'event: content_block_delta' in ev and 'event: message_stop' in ev, 'Anthropic style streamed')
+with post('/v1/messages', dict(model='qwen4-35b-a3b', max_tokens=1500, messages=[dict(role='user', content='What is the weather in Berlin right now?')],
+          tools=[dict(name='get_weather', description='Current weather of a city', input_schema=tool[0]['function']['parameters'])])) as f: m = json.load(f)
+check(m['stop_reason'] == 'tool_use' and any(b['type'] == 'tool_use' and b['input'].get('city') == 'Berlin' for b in m['content']), 'Anthropic style tool call')
+with post('/v1/completions', dict(model='qwen4-35b-a3b', prompt='The capital of France is', max_tokens=20)) as f: m = json.load(f)
+check('Paris' in m['choices'][0]['text'], 'plain completion')
 print('PASS' if not bad else f'FAIL: {bad}'); sys.exit(bad > 0)

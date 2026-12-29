@@ -258,7 +258,7 @@ def selftest(work):
     for pos, t in enumerate(ids):
         h_mtp, lg = m.mtp_step(t, h_all[pos], st)
     assert np.isfinite(lg).all() and h_mtp.shape == (DIM,)
-    gg = os.path.join(work, "twin.g" "guf")
+    gg = os.path.join(work, "twin.gguf")
     to_gguf(ck_dir, gg)
     mg = O.Model(O.open_checkpoint(gg, os.path.join(ck_dir, "params.json")))
     h_gg, _ = mg.forward(ids)

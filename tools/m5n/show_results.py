@@ -1,7 +1,7 @@
-import json,os,sys
-sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
+import json,sys
+sys.path.insert(0,'/srv/dev-bulk/builds/m5n/wins/src/tools/m5n')
 from m5n_tok import Tekken
-t=Tekken(os.environ.get("VJ_NANO_TOKENIZER","tekken.json"))
+t=Tekken("/srv/dev-bulk/builds/m5n/engine/work/tekken.json")
 for l in open(sys.argv[1]):
     if 'VJ_M5N' in l:
         j=json.loads(l[l.index('{'):]);n=len(j['ids'])-1

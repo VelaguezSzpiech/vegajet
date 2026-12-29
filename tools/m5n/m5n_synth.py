@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Real-shape synthetic GGUF for layer parity before (or without) the weights:
-  m5n_synth.py HEADER_ONLY.GGUF OUT.GGUF --layers 6
+  m5n_synth.py HEADER_ONLY.gguf OUT.gguf --layers 6
 HEADER_ONLY is the published file's header truncated (sparse) to its full size. OUT stays sparse: only the
 tensors of blocks < N and the global ones get random data."""
 import argparse

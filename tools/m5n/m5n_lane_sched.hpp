@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Several chats at once: free lanes are filled from the queue (one prompt at a time), then all active lanes advance together,
+// Free lanes take queued prompts. Only lanes with a first token advance together,
 // by one greedy token per step (run_lanes) or by one plus the accepted drafts (run_lanes_spec). No device code here; the
 // backend runs the prompts, drafts and steps (tests/test_m5n_lanes.cpp has a fake one).
 #pragma once
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <vector>
 
 #include "core/m5n_spec.hpp"
@@ -18,7 +19,7 @@ struct LaneResult {
     std::vector<int> ids;
     uint32_t lane = 0;
     bool eos = false;
-    double prefill_ms = 0, decode_ms = 0;               // decode: the steps this request took part in, with their drafts
+    double prefill_ms = 0, decode_ms = 0;               // decode: all decode steps while live, with their drafts
     std::array<uint32_t, kLaneMaxRows + 1> steps{};     // those steps by their number of rows
     uint32_t drafted = 0, accepted = 0;                 // drafts verified; drafts whose token went out
     std::array<uint32_t, kMtpDepth + 1> k_hist{};
@@ -47,7 +48,15 @@ struct LaneStats {
 // done(request index, result) is called when a request ends.
 template <class Backend, class Done>
 struct LanePool {
-    struct Lane { bool busy = false; size_t req = 0; uint32_t pos = 0; LaneResult r; };
+    // A partial prompt holds its lane and rings exclusively. busy means
+    // decode-ready, so no draft, step or commit can see an unfinished prompt.
+    struct Lane {
+        bool busy = false;
+        size_t req = 0;
+        uint32_t pos = 0;
+        LaneResult r;
+        bool prompting = false;
+    };
     Backend& be;
     const std::vector<LaneRequest>& reqs;
     const std::vector<int>& eos;
@@ -55,6 +64,10 @@ struct LanePool {
     LaneStats& st;
     std::vector<Lane> at;
     size_t queued = 0;
+    uint32_t cursor = 0;
+    bool pending() const {
+        return std::any_of(at.begin(), at.end(), [](const Lane& l) { return l.prompting; });
+    }
 
     bool is_eos(int t) const { return std::find(eos.begin(), eos.end(), t) != eos.end(); }
     int left(const Lane& l) const { return reqs[l.req].max_new - int(l.r.ids.size()); }
@@ -67,24 +80,66 @@ struct LanePool {
     // Requests that came in since the last step; waits for one when no lane has work.
     void arrivals() {
         if constexpr (requires { be.more(true); })
-            be.more(queued == reqs.size() && std::none_of(at.begin(), at.end(), [](const Lane& l) { return l.busy; }));
+            be.more(queued == reqs.size() && std::none_of(at.begin(), at.end(), [](const Lane& l) { return l.busy || l.prompting; }));
     }
     // No lane has work left: is this the end, or can requests still come in?
     bool open() const {
-        if constexpr (requires { be.open(); }) return be.open() || queued < reqs.size();
+        if (pending() || queued < reqs.size()) return true;
+        if constexpr (requires { be.open(); }) return be.open();
         return false;
     }
+    void ready(Lane& l, int first) {
+        l.prompting = false;
+        l.busy = true;
+        l.r.ids.push_back(first);
+        l.pos = uint32_t(reqs[l.req].ids->size());
+        finish(l);
+    }
     void fill() {
-        for (uint32_t i = 0; i < at.size(); ++i)
-            while (!at[i].busy && queued < reqs.size()) {
-                Lane& l = at[i];
-                l = Lane{true, queued++, 0, {}};
-                l.r.lane = i;
-                l.r.ids.push_back(be.prefill(i, l.req, l.r.prefill_ms));
-                l.pos = uint32_t(reqs[l.req].ids->size());
-                st.prefill_ms += l.r.prefill_ms;
-                finish(l);
+        if (at.empty()) throw std::invalid_argument("m5n: scheduler needs a lane");
+        constexpr bool supports_slices = requires(uint32_t lane, size_t i, uint32_t& pos, double& ms) {
+            be.interleave();
+            be.prefill_slice(lane, i, pos, ms);
+        };
+        bool sliced = false;
+        if constexpr (supports_slices) sliced = be.interleave();
+        while (queued < reqs.size()) {
+            uint32_t best = uint32_t(at.size());
+            uint64_t score = 0;
+            for (uint32_t i = 0; i < at.size(); ++i) if (!at[i].busy && !at[i].prompting) {
+                uint64_t hit = 0;
+                if constexpr (requires { be.affinity(i, queued); }) hit = be.affinity(i, queued);
+                if (best == at.size() || hit > score) best = i, score = hit;
             }
+            if (best == at.size()) break;
+            Lane& l = at[best];
+            l = Lane{false, queued++, 0, {}, true};
+            l.r.lane = best;
+            if (!sliced) {
+                const int first = be.prefill(best, l.req, l.r.prefill_ms);
+                st.prefill_ms += l.r.prefill_ms;
+                ready(l, first);
+            }
+        }
+        // One chunk total per decode round. Poll the input between slices
+        // even at EOF or when all occupied lanes are still reading prompts.
+        if constexpr (supports_slices) if (sliced) {
+            for (uint32_t n = 0; n < at.size(); ++n) {
+                const uint32_t i = (cursor + n) % at.size();
+                Lane& l = at[i];
+                if (!l.prompting) continue;
+                cursor = (i + 1) % at.size();
+                double ms = 0;
+                const uint32_t before = l.pos;
+                const int first = be.prefill_slice(i, l.req, l.pos, ms);
+                l.r.prefill_ms += ms;
+                st.prefill_ms += ms;
+                if (first >= 0) ready(l, first);
+                else if (first != -1 || l.pos <= before || l.pos >= reqs[l.req].ids->size())
+                    throw std::logic_error("m5n: invalid prefill continuation");
+                break;
+            }
+        }
     }
 };
 
@@ -113,7 +168,7 @@ LaneStats run_lanes(Backend& be, const std::vector<LaneRequest>& reqs, uint32_t 
             if (pool.open()) continue;  // the new requests ended with their first token
             return st;
         }
-        if (refill) next.clear();  // a prompt runs before the next step
+        if (refill || pool.pending()) next.clear();  // a prompt runs before the next step
         double ms = 0;
         const std::vector<int> out = be.step(rows, toks, next, ms);
         st.step(rows, topk, ms);
@@ -135,6 +190,7 @@ LaneStats run_lanes(Backend& be, const std::vector<LaneRequest>& reqs, uint32_t 
 class LaneGate {
 public:
     LaneGate() {
+        for (size_t m=9;m<prior_.size();++m) prior_[m]=prior_[m-1]+0.75, draft_ms_[m]=draft_ms_[m-1]+0.1;
         for (size_t m = 2; m < prior_.size(); ++m) add(prior_sum_, m, prior_[m], 4);
         data_ = {};
     }
@@ -188,6 +244,7 @@ LaneStats run_lanes_spec(Backend& be, const std::vector<LaneRequest>& reqs, uint
     LanePool<Backend, Done> pool{be, reqs, eos, done, st, {}};
     pool.at.resize(lanes);
     struct Try { uint32_t lane; std::vector<int> in; std::vector<float> margin; double reach = 1; int limit = 0, k = 0; uint32_t from = 0; };
+    std::array<bool, kLaneMaxLanes> deferred{};
     for (uint64_t n = 1;; ++n) {
         pool.arrivals();
         pool.fill();
@@ -200,15 +257,23 @@ LaneStats run_lanes_spec(Backend& be, const std::vector<LaneRequest>& reqs, uint
             if (pool.open()) continue;
             return st;
         }
+        // Rotate the four hardware draft slots. A high-confidence verification can
+        // borrow a row only from a non-drafting lane that advanced last step.
+        if (act.size() > 4) {
+            std::rotate(act.begin(), act.begin() + (n - 1) % act.size(), act.end());
+            std::stable_partition(act.begin(), act.end(), [&](const Try& a) { return deferred[a.lane]; });
+        }
+        const size_t borrow = std::min<size_t>(2, act.size() > 4 ? act.size() - 4 : 0);
+        const size_t budget = kLaneMaxRows + borrow;
         size_t total = act.size();  // rows of the step so far
         double draft_ms = 0;
-        for (int d = 0; d < max_k && total < kLaneMaxRows; ++d) {
+        for (int d = 0; d < max_k && total < budget; ++d) {
             std::vector<Try*> go;
             std::vector<double> reach;
-            for (Try& a : act) if (a.k == d && a.limit > d) go.push_back(&a), reach.push_back(a.reach);
-            const size_t room = kLaneMaxRows - total;
+            for (Try& a : act) if (&a - act.data() < 4 && a.k == d && a.limit > d) go.push_back(&a), reach.push_back(a.reach);
+            const size_t room = budget - total;
             // Now and then a first draft is made anyway, so that its odds and its price stay known.
-            if (go.empty() || !(gate.worth_drafting(d, reach, room) || (d == 0 && n % 32 == 0))) break;
+            if (go.empty() || !(gate.worth_drafting(d, reach, room) || (d == 0 && (act.size() == kLaneMaxRows || n % 32 == 0)))) break;
             std::vector<LaneRow> rows;
             std::vector<int> toks;
             std::vector<uint32_t> from;
@@ -224,10 +289,19 @@ LaneStats run_lanes_spec(Backend& be, const std::vector<LaneRequest>& reqs, uint
                 a.from = uint32_t(t);
             }
             std::stable_sort(go.begin(), go.end(), [](const Try* a, const Try* b) { return a->reach > b->reach; });
-            for (size_t t = 0; t < go.size() && t < room && go[t]->reach > gate.row_cost(); ++t) ++go[t]->k, ++total;
+            for (size_t t = 0; t < go.size() && t < room && go[t]->reach > gate.row_cost(); ++t) {
+                if (total >= kLaneMaxRows && go[t]->reach < 0.90) break;
+                ++go[t]->k, ++total;
+            }
         }
         std::vector<LaneRow> rows;
         std::vector<int> toks;
+        deferred.fill(false);
+        while (total > kLaneMaxRows) {
+            deferred[act.back().lane] = true;
+            act.pop_back();
+            --total;
+        }
         std::vector<LaneCommit> keep;
         for (const Try& a : act) {
             const uint32_t pos = pool.at[a.lane].pos;
@@ -236,6 +310,7 @@ LaneStats run_lanes_spec(Backend& be, const std::vector<LaneRequest>& reqs, uint
         }
         double ms = 0;
         const std::vector<int> pred = be.step(rows, toks, {}, ms);
+        for (auto& l : pool.at) if (l.busy) l.r.decode_ms += ms + draft_ms;
         st.step(rows, topk, ms + draft_ms);
         st.draft_ms += draft_ms;
         size_t made = 0;
@@ -255,13 +330,12 @@ LaneStats run_lanes_spec(Backend& be, const std::vector<LaneRequest>& reqs, uint
             st.drafted += uint64_t(a.k), st.accepted += uint64_t(out - 1);
             ++l.r.k_hist[size_t(a.k)];
             ++l.r.steps[rows.size()];
-            l.r.decode_ms += ms + draft_ms;
             l.pos += uint32_t(out);
             keep[j].keep = uint32_t(out);
             pool.finish(l);
             if (l.busy) live.push_back(keep[j]);
         }
-        st.tokens += made, st.lane_steps += act.size();
+        st.tokens += made, st.lane_steps += act.size() + std::count(deferred.begin(), deferred.end(), true);
         gate.stepped(rows.size(), ms, draft_ms, made);
         be.commit(live);
     }

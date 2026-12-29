@@ -120,7 +120,7 @@ class GgufCheckpoint:
     def __init__(self, path, params=None):
         import m5n_oracle as O
         self.g = GGUF(path)
-        with open(params or os.environ.get("VJ_NANO_PARAMS", "params.json")) as f:
+        with open(params or "/srv/ai/work/mistral5-nano-meta/params.json") as f:
             self.params = json.load(f)
         g_ = self.params["gdp"]
         self.H, self.R = g_["n_qk_heads"], g_["num_householder"]

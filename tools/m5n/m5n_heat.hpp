@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Heat guard of the Mistral 5 Nano engine: a thread reads junction and HBM of every amdgpu card 10 times a second; the
 // engine calls wait() between steps, when no launch is running, and stands still there while a card is hot. The site
-// monitor stops all GPU work at 90 C junction / 75 C HBM, so the guard acts well below that.
+// hard stops are independent of this soft pause.
 #pragma once
 #include <atomic>
 #include <chrono>
@@ -15,8 +15,36 @@ namespace vegajet::m5n {
 
 class HeatGuard {
 public:
-    struct Limits { double junction = 82, junction_ok = 70, hbm = 69, hbm_ok = 62; };
-    explicit HeatGuard(std::string root = "/sys/bus/pci/drivers/amdgpu") : HeatGuard(std::move(root), Limits{}) {}
+    struct Limits { double junction = 88, junction_ok = 78, hbm = 71, hbm_ok = 64; };
+    static Limits policy(const std::string& path="/etc/workstation/llm-thermal.conf") {
+        Limits l;
+        if (!std::filesystem::exists(path)) return l;
+        std::ifstream input(path);
+        std::string line;
+        unsigned seen=0;
+        while (std::getline(input,line)) {
+            if (line.empty() || line[0]=='#') continue;
+            const auto eq=line.find('=');
+            auto key=line.substr(0,eq), v=line.substr(eq+1);
+            if (eq==std::string::npos || v.size()!=2 || v.find_first_not_of("0123456789")!=std::string::npos)
+                throw std::runtime_error("invalid thermal policy");
+            auto set=[&](unsigned bit,double& value){
+                if (seen & bit) throw std::runtime_error("duplicate thermal setting");
+                seen |= bit;
+                value=std::stoi(v);
+            };
+            if (key=="JUNCTION_PAUSE") set(1,l.junction);
+            else if (key=="JUNCTION_RESUME") set(2,l.junction_ok);
+            else if (key=="HBM_PAUSE") set(4,l.hbm);
+            else if (key=="HBM_RESUME") set(8,l.hbm_ok);
+            else throw std::runtime_error("unknown thermal setting");
+        }
+        if (!input.eof() || seen!=15 || l.junction>88 || l.hbm>71 ||
+             l.junction_ok>=l.junction || l.hbm_ok>=l.hbm)
+            throw std::runtime_error("unsafe or incomplete thermal policy");
+        return l;
+    }
+    explicit HeatGuard(std::string root = "/sys/bus/pci/drivers/amdgpu") : HeatGuard(std::move(root), policy()) {}
     HeatGuard(std::string root, Limits l) : lim_(l) {
         // Every card the driver holds; one without readable sensors keeps its place and counts as hot.
         std::error_code e;

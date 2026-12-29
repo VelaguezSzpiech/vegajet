@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// walk<1> of vj_hy41_walk.hiph with ALL rows of a group asked for at once: one trip to memory instead of one for every row. The number of rows is known when the kernel is
+// built, so nothing is asked for twice. Products, order of sums and places of the partial sums as in walk (and in vj_hy41_q8_row1).
+#pragma once
+#include "ops/kernels/vj_hy41_walk.hiph"
+namespace {
+__device__ __forceinline__ uint64_t scalar(uint64_t v) {                 // a row's address stays in scalar registers: folded with the place of the lane it takes two vector registers
+#ifndef HY41_EMU
+    asm volatile("" : "+s"(v));
+#endif
+    return v;
+}
+__device__ __forceinline__ uint32_t local(uint32_t v) {                  // the place of the lane is widened next to the load, else the address takes two vector registers
+#ifndef HY41_EMU
+    asm volatile("" : "+v"(v));
+#endif
+    return v;
+}
+template <uint32_t N> struct Rows { static constexpr uint32_t value = N; };
+template <uint32_t N, uint32_t NB> __device__ __forceinline__ void keep_rows(float (&d)[N], float* part, uint32_t row, uint32_t t) { keep<N, NB>(d, part, row * NB, t); }
+__device__ __forceinline__ void flat_x(uint64_t xa, bool q8, uint32_t t, float (&x)[16]) {        // the 16 activations of a lane
+    const uint32_t blk = t >> 4, l = t & 15u, at = blk * 1024u + (q8 ? l * 64u : l * 32u), far = q8 ? 32u : 512u;
+    UN for (uint32_t c = 0; c < 4u; ++c) { const uint4 v = at16(xa + (c >> 1) * far + (c & 1u) * 16u, at); x[c * 4u] = flt(v.x), x[c * 4u + 1u] = flt(v.y), x[c * 4u + 2u] = flt(v.z), x[c * 4u + 3u] = flt(v.w); }
+}
+// D rows on the way at first, the next K are asked for as soon as K of them are used up; D >= R: all at once. D is a multiple of K or not less than R.
+template <uint32_t R, uint32_t NB, uint32_t D = R, uint32_t K = 4u> __device__ __forceinline__ void flat_q8(uint64_t xa, uint64_t w, uint32_t t, float* part) {
+    static_assert(D >= R || D % K == 0u);
+    constexpr uint32_t ub = NB * 272u, S = D < R ? D : R;
+    float x[16]; uint4 q[S]; uint16_t sc[S];
+    flat_x(xa, true, t, x);
+    __builtin_amdgcn_sched_barrier(0);
+    const auto ask = [&](uint32_t r) {
+        const uint64_t b = scalar(w + r * ub), e = scalar(b + NB * 256u);
+        q[r % S] = at16(b, q8_place(t)); sc[r % S] = *reinterpret_cast<G<const uint16_t>>(gp<const uint8_t>(e) + q8_scale_place(t));
+    };
+    UN for (uint32_t r = 0; r < S; ++r) ask(r);
+    __builtin_amdgcn_sched_barrier(0);
+    const auto some = [&](auto tag, uint32_t r0) {
+        constexpr uint32_t N = decltype(tag)::value;
+        float d[N];
+        UN for (uint32_t j = 0; j < N; ++j) {
+            const uint32_t i = (r0 + j) % S;
+            float v[1] = {0.f}; const uint32_t b[4] = {q[i].x, q[i].y, q[i].z, q[i].w};
+            UN for (uint32_t c = 0; c < 4u; ++c) { const float a[1][4] = {{x[c * 4u], x[c * 4u + 1u], x[c * 4u + 2u], x[c * 4u + 3u]}}; dot4k<false, 1u>(b[c], a, v); }
+            d[j] = v[0] * half(sc[i]);
+            __builtin_amdgcn_sched_barrier(0);
+        }
+        UN for (uint32_t r = r0 + S; r < r0 + S + N && r < R; ++r) ask(r);
+        __builtin_amdgcn_sched_barrier(0);
+        keep_rows<N, NB>(d, part, r0, t);
+        __builtin_amdgcn_sched_barrier(0);
+    };
+    UN for (uint32_t r = 0; r + K <= R; r += K) some(Rows<K>{}, r);
+    if constexpr (R % K != 0u) some(Rows<R % K>{}, R - R % K);
+}
+// The same rows as a loop over D rows of code: one copy for every number of rows. Always D rows on the way; behind the last row the last one is asked for again (level 1 has it).
+template <uint32_t NB, uint32_t D> __device__ __forceinline__ void ring_q8(uint64_t xa, uint64_t w, uint32_t units, uint32_t t, float* part) {
+    constexpr uint32_t ub = NB * 272u;
+    float x[16]; uint4 q[D]; uint16_t sc[D];
+    flat_x(xa, true, t, x);
+    uint32_t left = units - 1u, row = 0u;
+    const auto ask = [&](uint32_t p) {
+        q[p] = at16(w, q8_place(t)); sc[p] = *reinterpret_cast<G<const uint16_t>>(gp<const uint8_t>(w + NB * 256u) + q8_scale_place(t));
+        w += left ? ub : 0u; left -= left ? 1u : 0u;
+        __builtin_amdgcn_sched_barrier(0);
+    };
+    UN for (uint32_t p = 0; p < D; ++p) ask(p);
+#pragma nounroll
+    for (uint32_t todo = units;;) {
+        bool done = false;
+        UN for (uint32_t p = 0; p < D; ++p) {
+            float v[1] = {0.f}; const uint32_t b[4] = {q[p].x, q[p].y, q[p].z, q[p].w};
+            UN for (uint32_t c = 0; c < 4u; ++c) { const float a[1][4] = {{x[c * 4u], x[c * 4u + 1u], x[c * 4u + 2u], x[c * 4u + 3u]}}; dot4k<false, 1u>(b[c], a, v); }
+            float d[1] = {v[0] * half(sc[p])};
+            __builtin_amdgcn_sched_barrier(0);
+            ask(p);
+            keep<1u, NB>(d, part, row, t), row += NB;
+            if (--todo == 0u) { done = true; break; }
+        }
+        if (done) break;
+    }
+}
+// BF16 rows: D of them on the way at first, one more for each that is used up; D >= R: all at once. Reduced in twos and a last single one.
+template <uint32_t R, uint32_t NB, uint32_t D = R> __device__ __forceinline__ void flat_bf16(uint64_t xa, uint64_t w, uint32_t t, float* part) {
+    constexpr uint32_t ub = NB * 512u, S = D < R ? D : R;
+    float x[16]; uint4 q[S][2];
+    const uint32_t at = dense_off(t >> 4, t & 15u, 0u, kFmtBf16);
+    const auto ask = [&](uint32_t r) { UN for (uint32_t p = 0; p < 2u; ++p) q[r % S][p] = at16(scalar(w + r * ub + p * 256u), local(at)); };
+    flat_x(xa, false, t, x);
+    UN for (uint32_t r = 0; r < S; ++r) ask(r);
+    __builtin_amdgcn_sched_barrier(0);
+    const auto row = [&](uint32_t r) {
+        float v = 0.f;
+        UN for (uint32_t p = 0; p < 2u; ++p) {
+            const uint4& a = q[r % S][p]; const uint32_t b[4] = {a.x, a.y, a.z, a.w};
+            UN for (uint32_t i = 0; i < 4u; ++i) { const uint32_t h = S < R ? local(b[i]) : b[i]; v = fmaf(flt(h << 16), x[p * 8u + 2u * i], v), v = fmaf(flt(h & 0xffff0000u), x[p * 8u + 2u * i + 1u], v); if constexpr (S < R) v = flt(local(__float_as_uint(v))); }
+        }
+        __builtin_amdgcn_sched_barrier(0);
+        if constexpr (S < R) { if (r + S < R) ask(r + S); __builtin_amdgcn_sched_barrier(0); }
+        return v;
+    };
+    UN for (uint32_t r = 0; r + 2u <= R; r += 2u) { float d[2]; d[0] = row(r), d[1] = row(r + 1u); keep_rows<2u, NB>(d, part, r, t); __builtin_amdgcn_sched_barrier(0); }
+    if constexpr (R % 2u != 0u) { float d[1] = {row(R - 1u)}; keep_rows<1u, NB>(d, part, R - 1u, t); }
+}
+}  // namespace

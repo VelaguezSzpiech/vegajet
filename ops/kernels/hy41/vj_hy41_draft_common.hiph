@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared by the draft kernels. With HY41_EMU the same source runs on the CPU (tests/hy41_emu.hpp) under guard pages.
+#pragma once
+#ifdef HY41_EMU
+#include <math.h>
+#include "tests/hy41_emu.hpp"
+template <class T> using G = T*;
+template <class T> using C = T*;
+template <class T> static inline T* gp(uint64_t p) { return reinterpret_cast<T*>(p); }
+typedef _Float16 half4 __attribute__((vector_size(8), may_alias));
+#define UNROLL
+static inline float rsqrtf(float x) { return 1.0f / sqrtf(x); }
+#define __expf expf   // glibc declares __expf itself but does not export it
+static inline void __threadfence() {}
+static inline float __uint_as_float(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+#else
+#include <hip/hip_runtime.h>
+template <class T> using G = T __attribute__((address_space(1)))*;
+template <class T> using C = T __attribute__((address_space(4)))*;   // uniform reads: scalar loads (the dispatch must acquire)
+template <class T> __device__ __forceinline__ G<T> gp(uint64_t p) { return reinterpret_cast<G<T>>(p); }
+typedef _Float16 half4 __attribute__((ext_vector_type(4), aligned(8)));
+#define UNROLL _Pragma("unroll")
+#endif

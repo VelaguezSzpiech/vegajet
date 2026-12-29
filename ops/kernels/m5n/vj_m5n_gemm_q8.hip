@@ -63,6 +63,7 @@ Q8_DEV uint4 lds16(const uint32_t* p) { return *static_cast<const uint4*>(__buil
 Q8_DEV uint32_t fresh(uint32_t v) {
 #ifndef M5N_EMU
     asm volatile("" : "+v"(v));
+    __builtin_assume(v < 128u);  // restore launch bound after the opaque identity
 #endif
     return v;
 }
@@ -96,10 +97,13 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
     const uint32_t n0 = blockIdx.y * BN;
     if (m0 >= a.M || n0 >= a.N) return;
 
+    // Bit 31 is per matrix, never part of grid.z or SkReduceKA.sk. N32 weights
+    // use [N/32][K/16][32][16] bytes and [N/32][K/32][32] halves.
+    const bool n32 = (a.sk & 0x80000000u) != 0;
     const uint32_t nblocks = a.K >> 5;
     uint32_t blk_begin = 0u, blk_end = nblocks;
     if constexpr (SPLIT_K) {
-        const uint32_t sk = a.sk;
+        const uint32_t sk = a.sk & 0x7fffffffu;
         const uint32_t nt64 = (nblocks + 1u) >> 1;
         const uint32_t t_per = (nt64 + sk - 1u) / sk;
         const uint32_t t0 = blockIdx.z * t_per;
@@ -114,38 +118,43 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
     const __amdgpu_buffer_rsrc_t rx = mk_rsrc(a.xq);
     const __amdgpu_buffer_rsrc_t rxs = mk_rsrc(a.xs);
 
+    // Keep the original LDS mapping. A wave gathers four 256-byte runs in
+    // N32 order. All Nano dimensions/strides fit the u24 address operands.
+    const uint32_t w_step = n32 ? 1024u : 32u;  // bytes per Q8 block across the tile
+    const uint32_t d_step = n32 ? 64u : 2u;
+    const auto lane_id = [&]() {
 #ifdef M5N_GEMM_WIDE
-    // The same three offsets, computed anew for every tile: they hold no registers while the dot products run.
-    const auto w_at = [&]() -> uint32_t {
-        const uint32_t t = fresh(threadIdx.x), r = n0 + (t >> 2);
-        return r < a.N ? r * a.K + (t & 3u) * 16u : OOB;
-    };
-    const auto x_at = [&]() -> uint32_t {
-        const uint32_t t = fresh(threadIdx.x), r = m0 + (t >> 2);
-        return r < a.M ? r * a.x_ld + (t & 3u) * 16u : OOB;
-    };
-    const auto sc_at = [&]() -> uint32_t {
-        const uint32_t t = fresh(threadIdx.x);
-        const bool isw = t < 32u;
-        const uint32_t r = isw ? n0 + t : m0 + t - 32u;
-        return r < (isw ? a.N : a.M) ? r * (isw ? nblocks * 2u : (a.x_ld >> 5) * 4u) : OOB;  // read by threads 0..63 only
-    };
-#define M5N_W_AT w_at()
-#define M5N_X_AT x_at()
-#define M5N_SC_AT sc_at()
+        return fresh(threadIdx.x);
 #else
-    // Every one of the 128 threads loads 16B of W row (tid>>2) AND 16B of X row (tid>>2) at col (tid&3)*16!
-    const uint32_t w_base = ((n0 + (tid >> 2)) < a.N) ? ((n0 + (tid >> 2)) * a.K + (tid & 3u) * 16u) : OOB;
-    const uint32_t x_base = ((m0 + (tid >> 2)) < a.M) ? ((m0 + (tid >> 2)) * a.x_ld + (tid & 3u) * 16u) : OOB;
-
-    // Single shared scale offset VGPR: tid 0..31 -> wd row, tid 32..63 -> xd row.
-    uint32_t sc_base = OOB;
-    if (tid < 32u && (n0 + tid) < a.N) sc_base = (n0 + tid) * (nblocks * 2u);
-    else if (tid >= 32u && tid < 64u && (m0 + tid - 32u) < a.M) sc_base = (m0 + tid - 32u) * ((a.x_ld >> 5) * 4u);
-#define M5N_W_AT w_base
-#define M5N_X_AT x_base
-#define M5N_SC_AT sc_base
+        return tid;
 #endif
+    };
+    const auto w_at = [&]() {
+        const uint32_t t = lane_id(), r = t >> 2;
+        return n0 + r < a.N ? n0 * a.K + __umul24(r, n32 ? 16u : a.K)
+                               + __umul24(t & 3u, w_step >> 1) : OOB;
+    };
+    const auto x_at = [&]() {
+        const uint32_t t = lane_id(), r = m0 + (t >> 2);
+        return r < a.M ? __umul24(r, a.x_ld) + (t & 3u) * 16u : OOB;
+    };
+    // Wave 0 loads both wd planes in one ushort instruction, already in
+    // LDS order. Wave 1 loads pairs of xd. No layout branch in the loop.
+    const auto sc_at = [&]() {
+        const uint32_t t = lane_id();
+        if (t < 64u) {
+            const uint32_t r = t >> 1;
+            return n0 + r < a.N ? n0 * (nblocks * 2u) + __umul24(r, n32 ? 2u : nblocks * 2u)
+                                    + (t & 1u) * d_step : OOB;
+        }
+        const uint32_t r = m0 + t - 64u;
+        return r < a.M ? __umul24(r, (a.x_ld >> 5) * 4u) : OOB;
+    };
+    const auto load_sc = [&](uint2& v, uint32_t off, uint32_t b) {
+        // Leave the unused component intact: resetting it here drains VMEM before MMA.
+        if (tid < 64u) v.x = rld16s<W_AUX>(rws, off, b * d_step);
+        else if (tid < 96u) v = rld64s<0>(rxs, off, b * 4u);
+    };
 
     float a00 = 0.0f, a01 = 0.0f, a02 = 0.0f, a03 = 0.0f;
     float a10 = 0.0f, a11 = 0.0f, a12 = 0.0f, a13 = 0.0f;
@@ -163,11 +172,10 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
         *reinterpret_cast<uint2*>(sb.w + dst_off + 2u) = make_uint2(vw.z, vw.w);
         *reinterpret_cast<uint2*>(sb.x + dst_off + 0u) = make_uint2(vx.x, vx.y);
         *reinterpret_cast<uint2*>(sb.x + dst_off + 2u) = make_uint2(vx.z, vx.w);
-        if (tid < 32u) {
-            sb.wd[tid * 2u + 0u] = f16f(static_cast<uint16_t>(vsc.x & 0xffffu));
-            sb.wd[tid * 2u + 1u] = f16f(static_cast<uint16_t>(vsc.x >> 16));
-        } else if (tid < 64u) {
-            const uint32_t r = tid - 32u;
+        if (tid < 64u) {
+            sb.wd[tid] = f16f(static_cast<uint16_t>(vsc.x));
+        } else if (tid < 96u) {
+            const uint32_t r = tid - 64u;
             sb.xd[r * 2u + 0u] = __uint_as_float(vsc.x);
             sb.xd[r * 2u + 1u] = __uint_as_float(vsc.y);
         }
@@ -247,12 +255,11 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
     if (full_tiles > 0u) {
         // Prologue: issue first tile's W, X, wd/xd loads back-to-back (0 wait between W and X!).
         const uint32_t koff0 = blk_begin << 5;
-        const uint32_t sc0 = M5N_SC_AT;  // before the loads: a register that one of them fills must not be used for it
-        uint4 vw = rld128s<W_AUX>(rw, M5N_W_AT, koff0);
-        uint4 vx = rld128s<0>(rx, M5N_X_AT, koff0);
+        const uint32_t sc0 = sc_at();
+        uint4 vw = rld128s<W_AUX>(rw, w_at(), blk_begin * w_step);
+        uint4 vx = rld128s<0>(rx, x_at(), koff0);
         uint2 vsc = make_uint2(0u, 0u);
-        if (tid < 32u) vsc.x = rld32s<W_AUX>(rws, sc0, blk_begin * 2u);
-        else if (tid < 64u) vsc = rld64s<0>(rxs, sc0, blk_begin * 4u);
+        load_sc(vsc, sc0, blk_begin);
         store_tile(vw, vx, vsc);
         __syncthreads();
 
@@ -262,11 +269,10 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
             if (has_nxt) {
                 const uint32_t b_nxt = blk_begin + (kt + 1u) * 2u;
                 const uint32_t koff = b_nxt << 5;
-                const uint32_t sc1 = M5N_SC_AT;
-                vw = rld128s<W_AUX>(rw, M5N_W_AT, koff);
-                vx = rld128s<0>(rx, M5N_X_AT, koff);
-                if (tid < 32u) vsc.x = rld32s<W_AUX>(rws, sc1, b_nxt * 2u);
-                else if (tid < 64u) vsc = rld64s<0>(rxs, sc1, b_nxt * 4u);
+                const uint32_t sc1 = sc_at();
+                vw = rld128s<W_AUX>(rw, w_at(), b_nxt * w_step);
+                vx = rld128s<0>(rx, x_at(), koff);
+                load_sc(vsc, sc1, b_nxt);
             }
             __builtin_amdgcn_sched_barrier(0);
 
@@ -293,11 +299,13 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
         const uint32_t t_lr = tid >> 2;
         const uint32_t t_lc = tid & 3u;
         const bool c_ok = t_lc < 2u;
-        const uint4 vw = rld128s<W_AUX>(rw, c_ok ? M5N_W_AT : OOB, koff);
-        const uint4 vx = rld128s<0>(rx, c_ok ? M5N_X_AT : OOB, koff);
+        const uint4 vw = rld128s<W_AUX>(rw, c_ok ? w_at() : OOB, b0 * w_step);
+        const uint4 vx = rld128s<0>(rx, c_ok ? x_at() : OOB, koff);
         uint32_t vsc0 = 0u;
-        if (tid < 32u) vsc0 = rld16s<W_AUX>(rws, M5N_SC_AT, b0 * 2u);
-        else if (tid < 64u) vsc0 = rld32s<0>(rxs, M5N_SC_AT, b0 * 4u);
+        const bool wd_tail = tid < 64u && !(tid & 1u);
+        const bool xd_tail = tid >= 64u && tid < 96u;
+        if (wd_tail) vsc0 = rld16s<W_AUX>(rws, sc_at(), b0 * d_step);
+        else if (xd_tail) vsc0 = rld32s<0>(rxs, sc_at(), b0 * 4u);
         if (c_ok) {
             const uint32_t dst_off = t_lr * RS + t_lc * 4u;
             *reinterpret_cast<uint2*>(sb.w + dst_off + 0u) = make_uint2(vw.x, vw.y);
@@ -305,8 +313,8 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
             *reinterpret_cast<uint2*>(sb.x + dst_off + 0u) = make_uint2(vx.x, vx.y);
             *reinterpret_cast<uint2*>(sb.x + dst_off + 2u) = make_uint2(vx.z, vx.w);
         }
-        if (tid < 32u) sb.wd[tid * 2u] = f16f(static_cast<uint16_t>(vsc0));
-        else if (tid < 64u) sb.xd[(tid - 32u) * 2u] = __uint_as_float(vsc0);
+        if (wd_tail) sb.wd[tid] = f16f(static_cast<uint16_t>(vsc0));
+        else if (xd_tail) sb.xd[(tid - 64u) * 2u] = __uint_as_float(vsc0);
         __syncthreads();
         mma_block(0u);
     }
@@ -321,14 +329,14 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
         const uint32_t sk_off = blockIdx.z * a.M * a.N;
         const uint32_t tok0 = m0 + ty, tok1 = m0 + ty + 16u;
         if (tok0 < a.M) {
-            const uint32_t base = (sk_off + tok0 * a.N + n0 + tx) * 4u;
+            const uint32_t base = (sk_off + __umul24(tok0, a.N) + n0 + tx) * 4u;
             if (n0 + tx + 0u < a.N) rst32(ry, base + 0u, __float_as_uint(a00));
             if (n0 + tx + 8u < a.N) rst32(ry, base + 32u, __float_as_uint(a01));
             if (n0 + tx + 16u < a.N) rst32(ry, base + 64u, __float_as_uint(a02));
             if (n0 + tx + 24u < a.N) rst32(ry, base + 96u, __float_as_uint(a03));
         }
         if (tok1 < a.M) {
-            const uint32_t base = (sk_off + tok1 * a.N + n0 + tx) * 4u;
+            const uint32_t base = (sk_off + __umul24(tok1, a.N) + n0 + tx) * 4u;
             if (n0 + tx + 0u < a.N) rst32(ry, base + 0u, __float_as_uint(a10));
             if (n0 + tx + 8u < a.N) rst32(ry, base + 32u, __float_as_uint(a11));
             if (n0 + tx + 16u < a.N) rst32(ry, base + 64u, __float_as_uint(a12));
@@ -338,14 +346,14 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
         const __amdgpu_buffer_rsrc_t ry = mk_rsrc(a.out_q);
         const uint32_t tok0 = m0 + ty, tok1 = m0 + ty + 16u;
         if (tok0 < a.M) {
-            const uint32_t base = (tok0 * a.y_ld + n0 + tx) * 4u;
+            const uint32_t base = (__umul24(tok0, a.y_ld) + n0 + tx) * 4u;
             if (n0 + tx + 0u < a.N) rst32(ry, base + 0u, __float_as_uint(a00));
             if (n0 + tx + 8u < a.N) rst32(ry, base + 32u, __float_as_uint(a01));
             if (n0 + tx + 16u < a.N) rst32(ry, base + 64u, __float_as_uint(a02));
             if (n0 + tx + 24u < a.N) rst32(ry, base + 96u, __float_as_uint(a03));
         }
         if (tok1 < a.M) {
-            const uint32_t base = (tok1 * a.y_ld + n0 + tx) * 4u;
+            const uint32_t base = (__umul24(tok1, a.y_ld) + n0 + tx) * 4u;
             if (n0 + tx + 0u < a.N) rst32(ry, base + 0u, __float_as_uint(a10));
             if (n0 + tx + 8u < a.N) rst32(ry, base + 32u, __float_as_uint(a11));
             if (n0 + tx + 16u < a.N) rst32(ry, base + 64u, __float_as_uint(a12));
@@ -385,8 +393,8 @@ Q8_DEV void gemm_q8_32x32_128t_core(const GemmQ8KA& a) {
             uint32_t w = static_cast<uint32_t>(static_cast<int>(rintf(v * inv))) & 255u;
             w |= __shfl_xor(w << 8, 1, 64);
             w |= __shfl_xor(w << 16, 2, 64);
-            if ((lane & 3u) == 0u) rst32(rq, tok * a.y_ld + n0 + lane, w);
-            if (lane == 0u) rst32(rs, (tok * (a.y_ld >> 5) + blk_n) * 4u, __float_as_uint(sc));
+            if ((lane & 3u) == 0u) rst32(rq, __umul24(tok, a.y_ld) + n0 + lane, w);
+            if (lane == 0u) rst32(rs, (__umul24(tok, a.y_ld >> 5) + blk_n) * 4u, __float_as_uint(sc));
         }
     }
 }
@@ -562,6 +570,25 @@ Q8_DEV void router_gemm_sk4_pp_core(const RouterGemmKA& a) {
 
 }  // namespace
 
+#ifdef M5N_N32_ONLY
+#ifdef M5N_GEMM_WIDE
+
+extern "C" __global__ __launch_bounds__(128, 5)
+void vj_m5n_gemm_q8_wide(const GemmQ8KA a) { gemm_q8_32x32_128t_core<kEpiFp32, false, 3>(a); }
+extern "C" __global__ __launch_bounds__(128, 5)
+void vj_m5n_gemm_q8_wide_sk(const GemmQ8KA a) { gemm_q8_32x32_128t_core<kEpiFp32, true, 3>(a); }
+#else
+
+extern "C" __global__ __launch_bounds__(128, 5)
+void vj_m5n_gemm_q8_32x32(const GemmQ8KA a) { gemm_q8_32x32_128t_core<kEpiFp32, false, 3>(a); }
+extern "C" __global__ __launch_bounds__(128, 5)
+void vj_m5n_gemm_q8_32x32_crelu2_q8(const GemmQ8KA a) { gemm_q8_32x32_128t_core<kEpiCrelu2Q8, false, 3>(a); }
+extern "C" __global__ __launch_bounds__(128, 5)
+void vj_m5n_gemm_q8_32x32_splitq8(const GemmQ8KA a) { gemm_q8_32x32_128t_core<kEpiSplitQ8, false, 3>(a); }
+extern "C" __global__ __launch_bounds__(128, 5)
+void vj_m5n_gemm_q8_32x32_sk(const GemmQ8KA a) { gemm_q8_32x32_128t_core<kEpiFp32, true, 3>(a); }
+#endif
+#else
 #ifdef M5N_GEMM_WIDE
 extern "C" __global__ __launch_bounds__(128, 5)
 void vj_m5n_gemm_q8_wide(const GemmQ8KA a) { gemm_q8_32x32_128t_core<kEpiFp32, false, 3>(a); }
@@ -617,4 +644,5 @@ extern "C" __global__ __launch_bounds__(128, 5)
 void vj_m5n_router_gemm_f32_sk4(const RouterGemmKA a) { router_gemm_sk4_pp_core<false>(a); }
 #endif
 
+#endif
 }  // namespace vegajet::m5n

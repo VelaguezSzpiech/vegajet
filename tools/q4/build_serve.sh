@@ -1,7 +1,7 @@
 #!/bin/sh
 # build_serve.sh OUT: the chat server into OUT, next to the kernels of build_q4.sh. GCC: clang rejects core/json_lite.hpp as C++20.
 set -e
-src=$(cd "$(dirname "$0")/../.." && pwd); mkdir -p "$1/serve"; out=$(cd "$1" && pwd); o=$out/serve; rocm=${VEGAJET_ROCM_PATH:-${ROCM_PATH:-/opt/rocm}}
+src=$(cd "$(dirname "$0")/../.." && pwd); mkdir -p "$1/serve"; out=$(cd "$1" && pwd); o=$out/serve; rocm=${VEGAJET_ROCM_PATH:-/srv/dev/opt/therock-7.12}
 cmake -DVJ_UI_DIR="$src/ui" -DVJ_UI_OUT="$o/ui_assets.hpp" -DVJ_UI_ETAG=q4 -P "$src/cmake/generate_ui_assets.cmake"
 export src o rocm
 printf '%s\n' server bpe_tokenizer tool_call_parser sampler anthropic_shim ds41_chat cors gguf_reader log vj_error pretok_families | while read f; do [ ! -f "$src/core/$f.cpp" ] || echo "$f"; done > "$o/list"

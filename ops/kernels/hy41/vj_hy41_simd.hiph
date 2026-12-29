@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The gfx906 instructions behind the one-row kernels, each with a host version for the CPU emulator (HY41_EMU). The host versions keep the
+// arithmetic (operand formats, order of additions, truncation) but not the instruction's inner rounding, and say nothing about speed.
+#pragma once
+#ifdef HY41_EMU
+#include "tests/hy41_emu.hpp"
+#include <bit>
+#define __constant__
+#define __builtin_amdgcn_sched_barrier(x) ((void)0)
+#else
+#include <hip/hip_runtime.h>
+#endif
+#include <stdint.h>
+
+namespace vegajet::hy41::simd {
+#ifdef HY41_EMU
+template <class T> using G = T*;
+using Lds = uint8_t*;
+template <class T> inline T lds_at(Lds p, uint32_t o) { T v; memcpy(&v, p + o, sizeof v); return v; }
+inline Lds lds_ptr(uint32_t* p) { return reinterpret_cast<Lds>(p); }
+inline uint32_t bits(float f) { return std::bit_cast<uint32_t>(f); }
+inline float flt(uint32_t u) { return std::bit_cast<float>(u); }
+inline float half(uint32_t h) { return float(std::bit_cast<_Float16>(uint16_t(h))); }
+inline uint32_t ubfe(uint32_t v, uint32_t at, uint32_t n) { return (v >> (at & 31u)) & ((1u << n) - 1u); }
+inline float expf1(float x) { return ::expf(x); }
+struct WideQ { uint32_t x, y, z, w; };
+// Exchange inside a row of N lanes (16, or 8 in sum8); its N lanes take part together or not at all.
+struct RowX { uint32_t count; uint64_t gen; float buf[2][16]; };
+template <uint32_t N> inline RowX g_rowx[1024 / N];
+template <uint32_t N> inline float row_get(float v, int from) {
+    RowX& r = g_rowx<N>[::emu::g_cur / N];
+    const uint64_t gen = r.gen;
+    r.buf[gen & 1u][::emu::g_cur % N] = v;
+    if (++r.count == N) { r.count = 0; ++r.gen; }
+    else while (r.gen == gen) ::emu::yield();
+    return from < 0 ? 0.f : r.buf[gen & 1u][from];
+}
+template <int CTRL, uint32_t N = 16u> inline float dpp(float v) {
+    const int l = int(::emu::g_cur % N);
+    return row_get<N>(v, CTRL < 0x100 ? (l & ~3) | ((CTRL >> (2 * (l & 3))) & 3) : l - (CTRL - 0x110));  // quad_perm or row_shr
+}
+inline float dot4(uint32_t w, const float* x, float d) {
+    for (int i = 0; i < 4; ++i) d = fmaf(float(int8_t(w >> (8 * i))), x[i], d);
+    return d;
+}
+inline uint32_t half_rtz(float f) {
+    _Float16 h = _Float16(f);
+    uint16_t b = std::bit_cast<uint16_t>(h);
+    if (fabsf(float(h)) > fabsf(f)) --b;
+    return b;
+}
+inline uint32_t pkrtz(float a, float b) { return half_rtz(a) | half_rtz(b) << 16; }
+inline void dot2(uint32_t w, uint32_t xh, uint32_t xr, float& h, float& r) {
+    h = float(double(half(w)) * half(xh) + double(half(w >> 16)) * half(xh >> 16) + h);
+    r = float(double(half(w)) * half(xr) + double(half(w >> 16)) * half(xr >> 16) + r);
+}
+template <class T> inline T args_burst(const T& a) { return a; }
+template <unsigned J> inline uint32_t byte_shl(uint32_t w, uint32_t sh) { return ((w >> (8 * J)) & 255u) << sh; }
+#else
+template <class T> using G = T __attribute__((address_space(1)))*;
+using Lds = __attribute__((address_space(3))) uint8_t*;
+template <class T> __device__ __forceinline__ T lds_at(Lds p, uint32_t o) { return *reinterpret_cast<__attribute__((address_space(3))) T*>(p + o); }
+__device__ __forceinline__ Lds lds_ptr(uint32_t* p) { return (Lds) reinterpret_cast<uint8_t*>(p); }
+__device__ __forceinline__ uint32_t bits(float f) { return __builtin_bit_cast(uint32_t, f); }
+__device__ __forceinline__ float flt(uint32_t u) { return __builtin_bit_cast(float, u); }
+__device__ __forceinline__ float half(uint32_t h) { return static_cast<float>(__builtin_bit_cast(_Float16, static_cast<uint16_t>(h))); }
+__device__ __forceinline__ uint32_t ubfe(uint32_t v, uint32_t at, uint32_t n) { return __builtin_amdgcn_ubfe(v, at, n); }
+__device__ __forceinline__ float expf1(float x) { return __expf(x); }
+typedef uint32_t WideQ __attribute__((ext_vector_type(4)));  // 16-byte aligned
+template <int CTRL, uint32_t N = 16u> __device__ __forceinline__ float dpp(float v) {
+    return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), CTRL, 0xf, 0xf, true));
+}
+// Four Q8 weights in one block with one temporary: the scheduler can neither hoist the conversions (12 registers) nor split them,
+// but it can put the reduction steps of the previous row between two blocks.
+__device__ __forceinline__ float dot4(uint32_t w, const float* x, float d) {
+    float t;
+    asm("v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_0\n\tv_fmac_f32_e32 %0, %1, %3\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_1\n\tv_fmac_f32_e32 %0, %1, %4\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_2\n\tv_fmac_f32_e32 %0, %1, %5\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_3\n\tv_fmac_f32_e32 %0, %1, %6"
+        : "+&v"(d), "=&v"(t) : "v"(w), "v"(x[0]), "v"(x[1]), "v"(x[2]), "v"(x[3]));
+    return d;
+}
+__device__ __forceinline__ uint32_t pkrtz(float a, float b) {
+    uint32_t o;
+    asm("v_cvt_pkrtz_f16_f32_e64 %0, %1, %2" : "=v"(o) : "v"(a), "v"(b));
+    return o;
+}
+// All arguments (up to 256 bytes) with one round trip to host memory. Reading them where they are used costs one trip per cache line and dependency.
+typedef uint32_t SRegs16 __attribute__((ext_vector_type(16)));
+template <class T> __device__ __forceinline__ T args_burst(const T&) {
+    static_assert(sizeof(T) <= 256u && sizeof(T) % 8u == 0u);
+    constexpr uint32_t n = sizeof(T) / 64u, rest = (sizeof(T) % 64u) / 8u;
+    static_assert(n == 3u && rest == 1u);  // Q8Args: 48 + 2 words
+    const auto k = __builtin_amdgcn_kernarg_segment_ptr();
+    struct { SRegs16 r[3]; uint64_t e; } v;
+    asm volatile("s_load_dwordx16 %0, %4, 0x0\n\ts_load_dwordx16 %1, %4, 0x40\n\ts_load_dwordx16 %2, %4, 0x80\n\ts_load_dwordx2 %3, %4, 0xc0\n\ts_waitcnt lgkmcnt(0)"
+                 : "=&s"(v.r[0]), "=&s"(v.r[1]), "=&s"(v.r[2]), "=&s"(v.e) : "s"(k));
+    T t;
+    __builtin_memcpy(&t, &v, sizeof t);
+    return t;
+}
+// h += w . xh, r += w . xr (two FP16 weights)
+__device__ __forceinline__ void dot2(uint32_t w, uint32_t xh, uint32_t xr, float& h, float& r) {
+    asm("v_dot2_f32_f16 %0, %1, %2, %0" : "+v"(h) : "v"(w), "v"(xh));
+    asm("v_dot2_f32_f16 %0, %1, %2, %0" : "+v"(r) : "v"(w), "v"(xr));
+}
+template <unsigned J> __device__ __forceinline__ uint32_t byte_shl(uint32_t w, uint32_t sh) {  // byte J << sh
+    uint32_t y;
+    if constexpr (J == 0u) asm("v_lshlrev_b32_sdwa %0, %1, %2 dst_sel:DWORD src0_sel:DWORD src1_sel:BYTE_0" : "=v"(y) : "v"(sh), "v"(w));
+    if constexpr (J == 1u) asm("v_lshlrev_b32_sdwa %0, %1, %2 dst_sel:DWORD src0_sel:DWORD src1_sel:BYTE_1" : "=v"(y) : "v"(sh), "v"(w));
+    if constexpr (J == 2u) asm("v_lshlrev_b32_sdwa %0, %1, %2 dst_sel:DWORD src0_sel:DWORD src1_sel:BYTE_2" : "=v"(y) : "v"(sh), "v"(w));
+    if constexpr (J == 3u) asm("v_lshlrev_b32_sdwa %0, %1, %2 dst_sel:DWORD src0_sel:DWORD src1_sel:BYTE_3" : "=v"(y) : "v"(sh), "v"(w));
+    return y;
+}
+#endif
+template <class T> __device__ __forceinline__ G<T> gp(uint64_t p) { return reinterpret_cast<G<T>>(p); }
+// Match the native row loop: scale the dot with one rounded FP32 multiply
+// BEFORE the first DPP add. Contracting just one operand of that add into
+// v_fma_mix_f32 changed output bits on gfx906 despite a passing CPU emulator.
+__device__ __forceinline__ float q8_scaled_dot(float dot, uint16_t scale) {
+    const float d = half(scale);
+#ifdef HY41_EMU
+    return dot * d;
+#else
+    float v;
+    asm("v_mul_f32_e32 %0, %1, %2" : "=v"(v) : "v"(dot), "v"(d));
+    return v;
+#endif
+}
+// Sum of 16 lanes into lane 15 (of 8 into lane 7); the compiler folds the moves into v_add_f32_dpp and keeps the wait states.
+__device__ __forceinline__ float sum16(float v) {
+    v += dpp<0xb1>(v);   // quad_perm 1,0,3,2
+    v += dpp<0x4e>(v);   // quad_perm 2,3,0,1
+    v += dpp<0x114>(v);  // row_shr:4
+    v += dpp<0x118>(v);  // row_shr:8
+    return v;
+}
+__device__ __forceinline__ float sum8(float v) {
+    v += dpp<0xb1, 8u>(v);
+    v += dpp<0x4e, 8u>(v);
+    return v + dpp<0x114, 8u>(v);
+}
+}  // namespace vegajet::hy41::simd

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One load per historical key for all queries. 16 keys x 16 heads per group.
+// Direct FP32 bypasses the screen, not the global 511-way choice.
+#pragma once
+extern "C" __global__ __launch_bounds__(256, 1) void vj_hy41_far_direct(DirectScanKA) {
+    const Args<DirectScanKA> a;
+    const uint32_t id = __builtin_amdgcn_workgroup_id_x(), t = __builtin_amdgcn_workitem_id_x();
+    const uint32_t h = t >> 4, lane = t & 15, first = a->row[0].first;
+    const uint32_t last = a->rows - 1, end = a->row[last].first + a->row[last].n;
+    __shared__ union { f4 keys[16][33]; uint32_t hist[2048]; } stage;
+    __shared__ float dots[16][16];
+    __shared__ uint32_t score[kDirectTiles], leave;
+    #pragma unroll 1
+    for (uint32_t base = first + id * 16; base < end; base += kIGroups * 16) {
+        const uint32_t tile = base + (t >> 5);
+        UN for (uint32_t i = 0; i < 16; i += 8) {
+            if (tile + i < end) stage.keys[(t >> 5) + i][t & 31] = ld<f4>(a->keys + (tile + i) * 512ull + (t & 31) * 16);
+        }
+        __syncthreads();
+        #pragma unroll 1
+        for (uint32_t r = 0; r < a->rows; ++r) {
+            const uint64_t tmp = a->row[r].tmp;
+            const uint32_t i = base + lane - a->row[r].first;
+            float x = 0;
+            if (i < a->row[r].n) {
+                #pragma unroll 1
+                for (uint32_t d = 0; d < 32; d += 4) {
+                    f4 q[4], k[4];
+                    UN for (uint32_t j = 0; j < 4; ++j) {
+                        q[j] = ld<f4>(tmp + kXQ * 4ull + h * 512 + (d + j) * 16);
+                        k[j] = stage.keys[lane][d + j];
+                    }
+                    UN for (int j = 0; j < 16; ++j) x = __builtin_fmaf(k[j / 4][j & 3], q[j / 4][j & 3], x);
+                }
+            }
+            dots[h][lane] = x;
+            __syncthreads();
+            if (t < 16 && i < a->row[r].n) {
+                const f16v wt = sc<f16v>(tmp + (kXP + kPW) * 4ull);
+                float p[4];
+                UN for (int g = 0; g < 4; ++g) {
+                    p[g] = 0;
+                    UN for (int j = 0; j < 4; ++j) p[g] = __builtin_fmaf(fmaxf(dots[4*g+j][lane], 0.f), wt[4*g+j], p[g]);
+                }
+                gp<uint32_t>(tmp)[kXHead + i] = ordered((p[0] + p[1]) + (p[2] + p[3]));
+            }
+            __syncthreads();
+        }
+    }
+    if (meet_or_leave(a->sync, 2, kIGroups, 0, &leave) || id >= a->rows) return;
+    const uint32_t n = a->row[id].n;
+    const auto emit = [&](uint32_t j, uint32_t u, uint32_t pool) {
+        const u4 c = {u, pool, 0u, cell_check(u, pool, 0u, a->tag)};
+        gp<u4>(a->row[id].list)[j] = c;
+        send_cell(c, a->row[id].tx[0] + j * 16ull, a->row[id].tx[1] + j * 16ull);
+    };
+    const auto src = gp<const uint32_t>(a->row[id].tmp) + kXHead;
+    if (n <= kPick) {
+        UN for (uint32_t j = t; j < kPick; j += 256) emit(j, j < n ? src[j] : 0, j < n ? a->row[id].first + j : kNoPool);
+        return;
+    }
+    for (uint32_t i = t; i < n; i += 256) score[i] = src[i];
+    __syncthreads();
+    uint32_t need = kPick, equal;
+    const uint32_t cut = kth_best([&](uint32_t i) { return score[i]; }, n, need, equal, stage.hist);
+    uint32_t put = 0, ties = 0;
+    #pragma unroll 1
+    for (uint32_t b = 0; b < n; b += 256) {
+        const uint32_t i = b + t, u = i < n ? score[i] : 0;
+        uint32_t nt, np;
+        const bool eq = i < n && u == cut;
+        const uint32_t before = prefix256(eq, t, nt);
+        const bool on = i < n && (u > cut || (eq && ties + before < need));
+        const uint32_t j = prefix256(on, t, np);
+        if (on) emit(put + j, u, a->row[id].first + i);
+        ties += nt; put += np;
+    }
+    if (!t && put != kPick) gp<uint32_t>(a->sync)[kIStatus] = 100;
+}

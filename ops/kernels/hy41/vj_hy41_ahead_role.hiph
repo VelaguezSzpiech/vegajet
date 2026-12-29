@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Products of core/hy41_ahead.hpp: five vectors, one read of the weights. Same packed rows and lane order as vj_hy41_q8_row1.
+#pragma once
+#include "ops/kernels/vj_hy41_simd.hiph"
+#include "core/hy41_ahead.hpp"
+#include "ops/kernels/vj_hy41_cells.hiph"
+#ifndef HY41_EMU
+#include "ops/kernels/vj_ds41_lane_dpp.hiph"
+#endif
+namespace ahead {
+using namespace vegajet::hy41;
+using simd::gp; using simd::flt;
+#define AUN _Pragma("unroll")
+#ifdef HY41_EMU
+template <unsigned X> inline float flip(float v) { return __shfl_xor(v, X, 64); }
+inline uint32_t same(uint32_t v) { return v; }
+#else
+template <unsigned X> __device__ __forceinline__ float flip(float v) {
+    if constexpr (X == 15u) return vjlane::dpp<0x140>(v); else if constexpr (X == 7u) return vjlane::dpp<0x141>(v); else return vjlane::xr<X>(v);
+}
+__device__ __forceinline__ uint32_t same(uint32_t v) { return __builtin_amdgcn_readfirstlane(v); }
+#endif
+// N words from card memory, 4-byte aligned. No memcpy: inside a template the compiler takes it for a host function.
+template <uint32_t N> __device__ __forceinline__ void words(uint32_t* o, simd::G<const uint8_t> p) {
+#ifdef HY41_EMU
+    memcpy(o, p, N * 4u);
+#else
+    typedef uint32_t W __attribute__((ext_vector_type(N), aligned(4)));
+    const W v = *reinterpret_cast<simd::G<const W>>(p);
+    AUN for (uint32_t i = 0; i < N; ++i) o[i] = v[i];
+#endif
+}
+// d[k] (+)= weight * x[k][at + i] for four int8 weights: each is converted once. FIRST: d starts here
+template <bool FIRST, uint32_t V> __device__ __forceinline__ void dot4(uint32_t w, const float (&x)[V][12], uint32_t at, float (&d)[V]) {
+#ifdef HY41_EMU
+    AUN for (uint32_t i = 0; i < 4u; ++i) { const float t = float(int8_t(w >> (8u * i))); AUN for (uint32_t k = 0; k < V; ++k) d[k] = FIRST && !i ? t * x[k][at] : fmaf(t, x[k][at + i], d[k]); }
+#else
+    const auto one = [&]<uint32_t B>() {
+        float t;
+        if constexpr (B == 0u) asm("v_cvt_f32_i32_sdwa %0, sext(%1) src0_sel:BYTE_0" : "=v"(t) : "v"(w));
+        else if constexpr (B == 1u) asm("v_cvt_f32_i32_sdwa %0, sext(%1) src0_sel:BYTE_1" : "=v"(t) : "v"(w));
+        else if constexpr (B == 2u) asm("v_cvt_f32_i32_sdwa %0, sext(%1) src0_sel:BYTE_2" : "=v"(t) : "v"(w));
+        else asm("v_cvt_f32_i32_sdwa %0, sext(%1) src0_sel:BYTE_3" : "=v"(t) : "v"(w));
+        AUN for (uint32_t k = 0; k < V; ++k) d[k] = FIRST && B == 0u ? t * x[k][at] : fmaf(t, x[k][at + B], d[k]);
+    };
+    one.template operator()<0u>(); one.template operator()<1u>(); one.template operator()<2u>(); one.template operator()<3u>();
+#endif
+}
+// Every exchange runs in all 64 lanes: never write one inside a condition or a ?: (lanes that are switched off then hand over old registers).
+template <unsigned X, uint32_t N> __device__ __forceinline__ void halve(float (&r)[16], bool upper) {
+    AUN for (uint32_t i = 0; i < N / 2u; ++i) { const float a = r[i], b = r[i + N / 2u], give = upper ? a : b, keep = upper ? b : a; r[i] = keep + flip<X>(give); }
+}
+// four rows of the wave. P: r holds value 4 row + stream -> part[0..15]. Q: r[0..3] holds one value a row -> part[0..3]
+template <uint32_t V> __device__ __forceinline__ void fold_rows(float (&r)[16], float* part, uint32_t lane) {
+    if constexpr (V == 4u) { halve<15u, 16u>(r, lane & 8u); halve<7u, 8u>(r, lane & 4u); }
+    halve<2u, 4u>(r, lane & 2u); halve<1u, 2u>(r, lane & 1u);
+    float a = r[0];
+    if constexpr (V == 1u) { a += flip<4>(a); a += flip<15>(flip<7>(a)); }      // lane ^ 4, lane ^ 8: both keep the number of the value
+    a += flip<16>(a); a += flip<32>(a);
+    if (lane < 4u * V) part[lane] = a;
+}
+
+// V = 4: the old streams. V = 1: the own partial. One matrix segment a group.
+template <uint32_t V> __device__ __forceinline__ void products(const HcSiteKA& h, const AheadKA& a, uint32_t g, float* part) {
+    const uint32_t tid = threadIdx.x, wave = same(tid >> 6), lane = tid & 63u, g_all = g, si = g >= a.s[0].groups ? 1u : 0u;
+    const AheadSeg s = si ? a.s[1] : a.s[0];
+    if (si) g -= a.s[0].groups;
+    if (g >= s.groups) return;
+    constexpr uint32_t R = ahead_rows(V);
+    const uint32_t row0 = g * R, n = s.rows - row0 < R ? s.rows - row0 : R, ub = dense_unit_bytes(kAheadBlocks, s.fmt);
+    const auto w = gp<const uint8_t>(s.w + uint64_t(row0) * ub);
+    const uint32_t col = tid * 12u, off = col & 31u;
+    const bool swap = s.fmt == kFmtQ8 && off == 28u;                    // twelve columns touch at most two scales: words 0, 1 go with the first, word 2 with the second
+    float x[V][12];
+    const auto load = [&](uint64_t from, uint32_t row, float (&o)[12]) {
+        const auto p = gp<const float>(from) + row * 3072u + col;
+        uint32_t v[12];
+        AUN for (uint32_t c = 0; c < 3u; ++c) words<4u>(v + c * 4u, reinterpret_cast<simd::G<const uint8_t>>(p + c * 4u));
+        AUN for (uint32_t c = 0; c < 12u; ++c) o[c] = flt(v[c]);
+    };
+    float f[12];
+    if constexpr (V == 1u) {
+        load(h.partial, 0u, x[0]); load(h.post_norm, 0u, f);
+        __builtin_amdgcn_sched_barrier(0);
+        AUN for (uint32_t i = 0; i < 12u; ++i) x[0][i] *= f[i];
+    } else {
+        AUN for (uint32_t k = 0; k < V; ++k) load(h.streams, k, x[k]);
+    }
+    load(h.next_norm, 0u, f);
+    AUN for (uint32_t k = 0; k < V; ++k) {
+        AUN for (uint32_t i = 0; i < 12u; ++i) x[k][i] *= f[i];
+        AUN for (uint32_t i = 0; i < 4u; ++i) { const float u = x[k][i], v = x[k][8u + i]; x[k][i] = swap ? v : u; x[k][8u + i] = swap ? u : v; }
+        __builtin_amdgcn_sched_barrier(0);
+    }
+    constexpr uint32_t B = V == 1u ? 2u : 1u;              // rows in flight / 4
+    float* const mine = part + wave * (R * V);
+    if (s.fmt == kFmtQ8) {
+        struct Step { uint32_t q[3]; uint16_t a, b; };
+        const uint32_t sa = swap ? (col >> 5) + 1u : col >> 5, sb = off == 24u ? (col >> 5) + 1u : col >> 5;
+        uint32_t left = n - 1u, at = 0u;
+        const auto w0 = w + col, wa = w + kAheadBlocks * 256u + 2u * sa, wb = w + kAheadBlocks * 256u + 2u * sb;
+        const auto get = [&](Step& r) { words<3u>(r.q, w0 + at); r.a = *reinterpret_cast<simd::G<const uint16_t>>(wa + at); r.b = *reinterpret_cast<simd::G<const uint16_t>>(wb + at); at += left ? ub : 0u; left -= left ? 1u : 0u; };
+        Step rs[4u * B];
+        AUN for (uint32_t p = 0; p < 4u * B; ++p) get(rs[p]);
+        __builtin_amdgcn_sched_barrier(0);
+#pragma nounroll
+        for (uint32_t i = 0; i < n;) {
+            AUN for (uint32_t z = 0; z < B && i < n; ++z, i += 4u) {
+            float sum[16];
+            AUN for (uint32_t p = 0; p < 4u; ++p) {
+                Step& v = rs[z * 4u + p];
+                float d[V], e[V];
+                const uint32_t q0 = swap ? v.q[2] : v.q[0], q2 = swap ? v.q[0] : v.q[2];
+                dot4<true, V>(q0, x, 0u, d); dot4<false, V>(v.q[1], x, 4u, d); dot4<true, V>(q2, x, 8u, e);
+                const float ka = simd::half(v.a), kb = simd::half(v.b);
+                AUN for (uint32_t k = 0; k < V; ++k) sum[p * V + k] = fmaf(e[k], kb, d[k] * ka);
+                __builtin_amdgcn_sched_barrier(0);
+                get(v);
+                __builtin_amdgcn_sched_barrier(0);
+            }
+            fold_rows<V>(sum, mine + i * V, lane);
+            }
+        }
+    } else {
+        struct Step { uint32_t q[6]; };
+        uint32_t left = n - 1u, at = 0u;
+        const auto w0 = w + col * 2u;
+        const auto get = [&](Step& r) { words<4u>(r.q, w0 + at); words<2u>(r.q + 4, w0 + at + 16u); at += left ? ub : 0u; left -= left ? 1u : 0u; };
+        Step rs[2u * B];
+        AUN for (uint32_t p = 0; p < 2u * B; ++p) get(rs[p]);
+        __builtin_amdgcn_sched_barrier(0);
+#pragma nounroll
+        for (uint32_t i = 0; i < n;) {
+            AUN for (uint32_t z = 0; z < B && i < n; ++z, i += 4u) {
+            float sum[16];
+            AUN for (uint32_t p = 0; p < 4u; ++p) {
+                Step& v = rs[B == 1u ? p & 1u : p];
+                float d[V];
+                AUN for (uint32_t j = 0; j < 6u; ++j) {
+                    const float lo = flt(v.q[j] << 16), hi = flt(v.q[j] & 0xffff0000u);
+                    AUN for (uint32_t k = 0; k < V; ++k) { d[k] = j ? fmaf(lo, x[k][2u * j], d[k]) : lo * x[k][0]; d[k] = fmaf(hi, x[k][2u * j + 1u], d[k]); }
+                }
+                AUN for (uint32_t k = 0; k < V; ++k) sum[p * V + k] = d[k];
+                __builtin_amdgcn_sched_barrier(0);
+                get(v);
+                __builtin_amdgcn_sched_barrier(0);
+            }
+            fold_rows<V>(sum, mine + i * V, lane);
+            }
+        }
+    }
+    __syncthreads();
+    constexpr uint32_t W = R * V;
+    const auto value = [&](uint32_t o) { return (part[o] + part[W + o]) + (part[2u * W + o] + part[3u * W + o]); };       // o = row * V + vector
+    if (tid < n * V) gp<float>(a.out)[(s.first + row0 + tid / V) * 8u + (V == 1u ? 4u : tid % V)] = value(tid);
+    if constexpr (V != 1u) return;
+    if (!a.tx[0] || tid >= kAheadGroupCells) return;
+    const auto send = [&](uint32_t r) { return r < n ? value(r) : 0.f; };
+    const U4 cell = make_cell(send(tid * 3u), send(tid * 3u + 1u), send(tid * 3u + 2u), h.ex.tag);
+    const uint64_t to = uint64_t(g_all * kAheadGroupCells + tid) * sizeof(Cell);
+    put_cell(a.tx[0] + to, cell); put_cell(a.tx[1] + to, cell);
+}
+}  // namespace ahead

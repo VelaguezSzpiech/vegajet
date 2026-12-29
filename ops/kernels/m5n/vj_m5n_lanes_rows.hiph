@@ -9,6 +9,6 @@ using namespace vegajet::m5n;
 struct RowAt { uint32_t pos, lane; };
 __device__ __forceinline__ RowAt row_at(const LaneRows& r, uint32_t t) {
     const uint32_t v = r.row[t];
-    return {v & 0xFFFFu, v >> 16};
+    return {v & kPositionMask, v >> kPositionBits};
 }
 }  // namespace

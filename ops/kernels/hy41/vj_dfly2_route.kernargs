@@ -1,0 +1,4 @@
+vj_dfly2_gate=24
+vj_dfly2_top=32
+vj_dfly2_seed=48
+vj_dfly2_silu=32

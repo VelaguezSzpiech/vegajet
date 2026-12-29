@@ -168,23 +168,27 @@ __device__ __forceinline__ void seg512_wg(const FastSeg& seg, uint32_t wg, uint3
 }
 
 // 1024 columns and more (a multiple of 32): 64 lanes per row, two rows of each wave in flight. W: waves of the workgroup.
-template <uint32_t MM, uint32_t W = 4u>
+// Tiled groups reuse the same N block for adjacent M tiles in L2. They have two complete rows per wave,
+// separate scales or fixed 3072-column inline scales, and no activation epilogue.
+template <uint32_t MM, uint32_t W = 4u, bool Tiled = false, bool Fixed = false>
 __device__ __forceinline__ void seg_wg(const FastSeg& seg, uint32_t wg, uint32_t rg, uint32_t m, SetLds<MM>& lds) {
-    const uint32_t K = seg.cols;
+    constexpr int cache = Tiled ? (MM == 6 ? 1 : 0) : 3;
+    const uint32_t K = Fixed ? 3072u : seg.cols;
     constexpr uint32_t kLoaders = MM > 4u ? W << 6 : 256u;  // threads that fill the tiles (up to 4 rows: one pass of 256)
-    if (K == 512u) return seg512_wg<MM>(seg, wg, rg, m, lds.t512);
+    if (!Tiled && K == 512u) return seg512_wg<MM>(seg, wg, rg, m, lds.t512);
     Tile1024<MM>& L = lds.t1024;
     const uint32_t tid = threadIdx.x, wave = VJ_UNIFORM(tid >> 6), lane = tid & 63u;
     const uint32_t nb = K >> 5, rows = seg.rows;
-    const uint32_t qs = seg.xd ? K : K + (nb << 2), ds = seg.xd ? nb << 2 : qs;
+    const bool separate = Tiled ? !Fixed : seg.xd != nullptr;
+    const uint32_t qs = separate ? K : K + (nb << 2), ds = separate ? nb << 2 : qs;
     const Srd wq = make_srd(seg.wq, rows * K), wd = make_srd(seg.wd, rows * (nb << 1));
-    const Srd sq = make_srd(seg.xq, m * qs), sd = make_srd(seg.xd ? static_cast<const void*>(seg.xd) : seg.xq + K, m * ds);
+    const Srd sq = make_srd(seg.xq, m * qs), sd = make_srd(separate ? static_cast<const void*>(seg.xd) : seg.xq + K, m * ds);
     const uint32_t d_off = lane & ~1u, row0 = wg * (rg * W) + wave;
 #pragma unroll 1
     for (uint32_t p = 0u; p < rg; p += 2u) {
         const uint32_t r0 = row0 + p * W;
         uint32_t r1 = r0 + W;
-        const bool has0 = r0 < rows, has1 = p + 1u < rg && r1 < rows;
+        const bool has0 = Tiled || r0 < rows, has1 = Tiled || (p + 1u < rg && r1 < rows);
         // Wide forms always compute the second row (the first one again if there is none): a branch would cost registers.
         if constexpr (MM > 4u) r1 = has1 ? r1 : r0;
         float acc0[MM], acc1[MM];
@@ -193,38 +197,59 @@ __device__ __forceinline__ void seg_wg(const FastSeg& seg, uint32_t wg, uint32_t
 #pragma unroll 1
         for (uint32_t k0 = 0u; k0 < K; k0 += 1024u) {
             const uint32_t len = K - k0 < 1024u ? K - k0 : 1024u, n16 = len >> 4, n32 = len >> 5, kd = (k0 >> 5) << 1;
-            for (uint32_t i = tid; i < (m << 6); i += kLoaders)
-                if ((i & 63u) < n16) L.xq[i] = buf<uint4>(sq, (i >> 6) * qs + ((i & 63u) << 4), k0);
-            for (uint32_t i = tid; i < (m << 5); i += kLoaders)
-                if ((i & 31u) < n32) L.xd[i] = buf<float>(sd, (i >> 5) * ds + ((i & 31u) << 2), kd << 1);
+            // Always initialize the whole tile. In the ragged last group duplicate row zero only in
+            // the inactive LDS slots. emit_rows masks these outputs. The two products fit 24 bits.
+            if constexpr (Tiled) {
+                auto offset = [](uint32_t t, uint32_t stride) {
+#ifdef M5N_EMU
+                    return t * stride;
+#else
+                    return __umul24(t, stride);
+#endif
+                };
+                for (uint32_t i = tid; i < (MM << 6); i += kLoaders) {
+                    const uint32_t t = (i >> 6) < m ? i >> 6 : 0u;
+                    if ((i & 63u) < n16) L.xq[i] = buf<uint4>(sq, offset(t, qs) + ((i & 63u) << 4), k0);
+                }
+                if (tid < (MM << 5) && (tid & 31u) < n32) {
+                    const uint32_t t = (tid >> 5) < m ? tid >> 5 : 0u;
+                    L.xd[tid] = buf<float>(sd, offset(t, ds) + ((tid & 31u) << 2), kd << 1);
+                }
+            } else {
+                for (uint32_t i = tid; i < (m << 6); i += kLoaders)
+                    if ((i & 63u) < n16) L.xq[i] = buf<uint4>(sq, (i >> 6) * qs + ((i & 63u) << 4), k0);
+                for (uint32_t i = tid; i < (m << 5); i += kLoaders)
+                    if ((i & 31u) < n32) L.xd[i] = buf<float>(sd, (i >> 5) * ds + ((i & 31u) << 2), kd << 1);
+            }
             __syncthreads();
-            if (has0 && lane < n16) {
-                const uint4 w0 = buf<uint4, 3>(wq, lane << 4, r0 * K + k0);
-                const uint16_t d0 = buf<uint16_t, 3>(wd, d_off, r0 * (nb << 1) + kd);
+            if (Fixed || (has0 && lane < n16)) {
+                const uint4 w0 = buf<uint4, cache>(wq, lane << 4, r0 * K + k0);
+                const uint16_t d0 = buf<uint16_t, cache>(wd, d_off, r0 * (nb << 1) + kd);
                 uint4 w1 = make_uint4(0u, 0u, 0u, 0u);
                 uint16_t d1 = 0u;
                 if (MM > 4u || has1) {
-                    w1 = buf<uint4, 3>(wq, lane << 4, r1 * K + k0);
-                    d1 = buf<uint16_t, 3>(wd, d_off, r1 * (nb << 1) + kd);
+                    w1 = buf<uint4, cache>(wq, lane << 4, r1 * K + k0);
+                    d1 = buf<uint16_t, cache>(wd, d_off, r1 * (nb << 1) + kd);
                 }
                 VJ_SCHED_BARRIER();
                 const float ws0 = half(d0), ws1 = half(d1);
 #pragma unroll
                 for (uint32_t t = 0; t < MM; ++t) {
-                    const uint32_t tc = t < m ? t : 0u;
+                    const uint32_t tc = Tiled || t < m ? t : 0u;
                     const uint4 x = L.xq[tc * 64u + lane];
                     const float xd = L.xd[tc * 32u + (lane >> 1)];
                     acc0[t] = fmaf(ws0 * xd, dot16(w0, x), acc0[t]);
                     if (MM > 4u || has1) acc1[t] = fmaf(ws1 * xd, dot16(w1, x), acc1[t]);
-                    VJ_SCHED_BARRIER();
+                    if (!Tiled || t % 2 == 1) VJ_SCHED_BARRIER();
                 }
             }
             __syncthreads();
         }
-        if (has0) emit_rows<MM, 64u>(acc0, lane, m, r0, p * W + wave, seg.flags, seg.y, seg.y_stride, L.out);
-        if (has1) emit_rows<MM, 64u>(acc1, lane, m, r1, p * W + W + wave, seg.flags, seg.y, seg.y_stride, L.out);
+        if (has0) emit_rows<MM, 64u>(acc0, lane, m, r0, p * W + wave, Tiled ? 0u : seg.flags, seg.y, seg.y_stride, L.out);
+        if constexpr (Tiled) VJ_SCHED_BARRIER();
+        if (has1) emit_rows<MM, 64u>(acc1, lane, m, r1, p * W + W + wave, Tiled ? 0u : seg.flags, seg.y, seg.y_stride, L.out);
     }
-    if (seg.flags & kSegQ8Out) {  // rows / 32 is whole: every workgroup holds one full block per input row
+    if (!Tiled && (seg.flags & kSegQ8Out)) {  // rows / 32 is whole: every workgroup holds one full block per input row
         __syncthreads();
         const uint32_t t = tid >> 5, c = tid & 31u;
         const float v = t < m ? L.out[tid] : 0.0f;

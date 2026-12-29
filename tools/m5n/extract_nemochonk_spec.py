@@ -3,7 +3,7 @@
 Packed sizes and the sharding are the PROPOSED layout (forecast), not a measured pack."""
 import collections, hashlib, json, math, re, struct, sys, glob
 from pathlib import Path
-SRC, META = Path(sys.argv[1]), Path(sys.argv[2])  # checkpoint folder, folder with params.json
+SRC, META = Path('/srv/ai/work/mistral5-nano-src'), Path('/srv/ai/work/mistral5-nano-meta')
 NAME, TP = 'nemochonk_nano_tp3', 3
 out = Path(__file__).resolve().parents[1] / 'specs'
 tensors, hdr_hash = {}, hashlib.sha256()

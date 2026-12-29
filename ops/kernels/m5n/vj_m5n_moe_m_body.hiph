@@ -48,6 +48,10 @@ template <uint32_t NT, uint32_t PF, uint32_t MaxBlk>
 __device__ __forceinline__ void expert_row_m(const uint8_t* rec, uint32_t R, uint32_t C, uint32_t row, uint32_t b0,
                                              uint32_t b1, const ActRows<MaxBlk>& L, float* out) {
     const Srd sw = make_srd(rec, R * (C >> 1)), sd = make_srd(rec + size_t(R) * (C >> 1), R * (C >> 5));
+#if defined(M5N_WIDE_PART) && M5N_WIDE_PART == 2
+    // Up projection has at most 1408 rows and 24 Q8 blocks per row.
+    row &= 0x00ffffffu;
+#endif
     const uint32_t seg = M5N_LANE & 3u, first = row * (C >> 5) + b0 + seg;
     const uint32_t n = b1 > b0 + seg ? (b1 - b0 - seg + 3u) >> 2 : 0u;  // blocks of this lane
     float acc[NT];

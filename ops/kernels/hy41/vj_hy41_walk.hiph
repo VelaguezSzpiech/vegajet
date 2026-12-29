@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One pass over the weights for N token rows, live layout of vj_hy41_q8_row1 (NB blocks of 256 columns), products and order of sums of that kernel: a lane keeps
+// its 16 columns of N activation vectors and goes down the matrix rows. Three waves carry 12 blocks, two carry 8. The vectors are asked for before the weights.
+#pragma once
+#define VJ_HY_PARTS_ONLY
+#include "ops/kernels/vj_hy41_rows.hip"
+namespace {
+__device__ __forceinline__ uint32_t block_of(uint32_t t) {
+#ifdef HY41_EMU
+    return t >> 4;
+#else
+    uint32_t v; asm volatile("v_lshrrev_b32_e32 %0, 4, %1" : "=v"(v) : "v"(t)); return v;      // made where it is used, see q8_place
+#endif
+}
+// The sum over 16 lanes of sum16 for all rows of a lane, stage by stage: no idle cycles between the stages. Then lane 15 keeps it.
+template <uint32_t N, uint32_t PART> __device__ __forceinline__ void keep(float (&d)[N], float* part, uint32_t row, uint32_t t) {
+#ifdef HY41_EMU
+    UN for (uint32_t r = 0; r < N; ++r) d[r] = sum16(d[r]);
+#else
+    __builtin_amdgcn_sched_barrier(0);
+    UN for (uint32_t r = 0; r < N; ++r) d[r] += dpp<0xb1>(d[r]);
+    __builtin_amdgcn_sched_barrier(0);
+    UN for (uint32_t r = 0; r < N; ++r) d[r] += dpp<0x4e>(d[r]);
+    __builtin_amdgcn_sched_barrier(0);
+    UN for (uint32_t r = 0; r < N; ++r) d[r] += dpp<0x114>(d[r]);
+    __builtin_amdgcn_sched_barrier(0);
+    UN for (uint32_t r = 0; r < N; ++r) { d[r] += dpp<0x118>(d[r]); asm volatile("" : "+v"(d[r])); }   // pinned: else the last addition moves behind the branch, with a register more for each row
+    __builtin_amdgcn_sched_barrier(0);
+#endif
+    if ((t & 15u) == 15u) { const uint32_t slot = row + block_of(t); UN for (uint32_t r = 0; r < N; ++r) part[r * PART + slot] = d[r]; }
+}
+__device__ __forceinline__ uint4 at16(uint64_t base, uint32_t o) {                                // base in scalars, o of the lane: one vector register for an address
+    const WideQ q = *reinterpret_cast<G<const WideQ>>(gp<const uint8_t>(base) + o);
+    uint4 r; r.x = q.x, r.y = q.y, r.z = q.z, r.w = q.w; return r;
+}
+// Places of a lane from its number t in the part, made where they are used: kept over the loop they cost two registers of 84.
+__device__ __forceinline__ uint32_t q8_place(uint32_t t) {                                        // q8_off(t / 16, t % 16)
+#ifdef HY41_EMU
+    return t << 4;
+#else
+    uint32_t v; asm volatile("v_lshlrev_b32_e32 %0, 4, %1" : "=v"(v) : "v"(t)); return v;
+#endif
+}
+__device__ __forceinline__ uint32_t q8_scale_place(uint32_t t) {                                  // q8_scale_off(NB, t / 16, t % 16) - NB * 256
+#ifdef HY41_EMU
+    return t & 0xfeu;
+#else
+    uint32_t v; asm volatile("v_and_b32_e32 %0, 0xfe, %1" : "=v"(v) : "v"(t)); return v;
+#endif
+}
+// N token rows (vector r at xa + min(r, more) * x_step bytes) times `units` matrix rows from w on; sum of block blk of matrix row i to part[r * PART + i * NB + blk]. FMTS: formats that can occur.
+template <uint32_t N, uint32_t NB, uint32_t PART, uint32_t FMTS = 3u> __device__ __forceinline__ void walk(uint64_t xa, uint32_t x_step, uint32_t more, uint64_t w, uint32_t units, uint32_t fmt, uint32_t t, float* part) {
+    const uint32_t blk = t >> 4, l = t & 15u;
+    const bool q8 = FMTS == 1u || fmt == kFmtQ8;
+    const uint32_t ub = dense_unit_bytes(NB, fmt), at = blk * 1024u + (q8 ? l * 64u : l * 32u), far = q8 ? 32u : 512u;   // dense_x_chunk without a branch
+    uint4 x[N][4];
+    UN for (uint32_t r = 0; r < N; ++r) { const uint64_t xr = xa + uint64_t(r < more ? r : more) * x_step; UN for (uint32_t c = 0; c < 4u; ++c) x[r][c] = at16(xr + (c >> 1) * far + (c & 1u) * 16u, at); }
+    const auto xs = [&](uint32_t r, uint32_t c, uint32_t i) { const uint4& v = x[r][c]; return flt(i == 0u ? v.x : i == 1u ? v.y : i == 2u ? v.z : v.w); };
+    uint32_t row = 0u, left = units - 1u;
+    if (q8) {
+        uint4 q[2]; uint16_t sc[2];
+        const auto next = [&](uint32_t p) { q[p] = at16(w, q8_place(t)); sc[p] = *reinterpret_cast<G<const uint16_t>>(gp<const uint8_t>(w + NB * 256u) + q8_scale_place(t)); w += left ? ub : 0u; left -= left ? 1u : 0u; };   // behind the last row: that row again
+        next(0u);
+        __builtin_amdgcn_sched_barrier(0);
+#pragma nounroll
+        for (uint32_t todo = units;;) {
+            bool done = false;
+            UN for (uint32_t p = 0; p < 2u; ++p) {
+                next(p ^ 1u);
+                __builtin_amdgcn_sched_barrier(0);
+                float d[N];
+                UN for (uint32_t j = 0; j < N; ++j) d[j] = 0.f;
+                const uint32_t v[4] = {q[p].x, q[p].y, q[p].z, q[p].w};
+                UN for (uint32_t c = 0; c < 4u; ++c) { float a[N][4]; UN for (uint32_t j = 0; j < N; ++j) UN for (uint32_t i = 0; i < 4u; ++i) a[j][i] = xs(j, c, i); dot4k<false, N>(v[c], a, d); }
+                const float f = half(sc[p]);
+                UN for (uint32_t j = 0; j < N; ++j) d[j] *= f;
+                keep<N, PART>(d, part, row, t), row += NB;
+                if (--todo == 0u) { done = true; break; }
+            }
+            if (done) break;
+        }
+    } else if constexpr ((FMTS & 2u) != 0u) {
+        const uint32_t at0 = dense_off(blk, l, 0u, kFmtBf16);
+        const auto place = [&] {
+#ifdef HY41_EMU
+            return at0;
+#else
+            uint32_t v; asm volatile("v_mov_b32_e32 %0, %1" : "=v"(v) : "v"(at0)); return v;   // hides the sum base + place, else it is made in two vector registers
+#endif
+        };
+        uint4 a = at16(w, place()), b;
+        __builtin_amdgcn_sched_barrier(0);
+#pragma nounroll
+        for (uint32_t todo = units; todo != 0u; --todo) {
+            float d[N];
+            UN for (uint32_t j = 0; j < N; ++j) d[j] = 0.f;
+            b = at16(w + 256u, place());
+            __builtin_amdgcn_sched_barrier(0);
+            const auto half_row = [&](const uint4& q, uint32_t c0) {
+                const uint32_t v[4] = {q.x, q.y, q.z, q.w};
+                UN for (uint32_t i = 0; i < 4u; ++i) {
+                    __builtin_amdgcn_sched_barrier(0);
+                    const float lo = flt(v[i] << 16), hi = flt(v[i] & 0xffff0000u);
+                    UN for (uint32_t j = 0; j < N; ++j) d[j] = fmaf(lo, xs(j, c0 + (i >> 1), (2u * i) & 3u), d[j]);
+                    UN for (uint32_t j = 0; j < N; ++j) d[j] = fmaf(hi, xs(j, c0 + (i >> 1), (2u * i + 1u) & 3u), d[j]);
+                }
+            };
+            half_row(a, 0u);
+            __builtin_amdgcn_sched_barrier(0);
+            w += left ? ub : 0u, left -= left ? 1u : 0u;
+            a = at16(w, place());
+            __builtin_amdgcn_sched_barrier(0);
+            half_row(b, 2u);
+            keep<N, PART>(d, part, row, t), row += NB;
+        }
+    }
+}
+}  // namespace

@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Helpers of the Hy4.1 attention kernels: scalar loads, wave reductions, meeting point of a launch, Q8 rows.
+#pragma once
+#include <hip/hip_runtime.h>
+#include <stdint.h>
+#include "core/hy41_attn_layout.hpp"
+#include "ops/kernels/vj_ds41_lane_dpp.hiph"
+namespace vegajet::hy41::attn {
+#ifdef HY41_EMU                                   // tests/hy41_hip_emu: the same source on the CPU
+#define HIDE_S(x) ((void)0)
+#define HIDE_V(x) ((void)0)
+#define USE_S(x) ((void)0)
+#else
+#define HIDE_S(x) asm volatile("" : "+s"(x))
+#define HIDE_V(x) asm volatile("" : "+v"(x))
+#define USE_S(x) asm volatile("" : : "s"(x))
+#endif
+#define DI __device__ __forceinline__
+#define UN _Pragma("unroll")
+template <class T> using G = T __attribute__((address_space(1)))*;
+template <class T> using C = const T __attribute__((address_space(4)))*;   // uniform address: scalar load
+typedef float f2 __attribute__((ext_vector_type(2), aligned(4)));
+typedef float f4 __attribute__((ext_vector_type(4), aligned(4)));
+typedef float f8 __attribute__((ext_vector_type(8), aligned(4)));
+typedef float f16v __attribute__((ext_vector_type(16), aligned(4)));
+typedef _Float16 h8 __attribute__((ext_vector_type(8), aligned(2)));
+typedef uint32_t u4 __attribute__((ext_vector_type(4), aligned(4)));
+template <class T> DI G<T> gp(uint64_t a) { return reinterpret_cast<G<T>>(a); }
+template <class T> DI T ld(uint64_t a) { return *reinterpret_cast<G<const T>>(a); }
+template <class T> DI T sc(uint64_t a) { return *reinterpret_cast<C<T>>(a); }
+// Hides that an address is the same in every turn: otherwise the scalar loads leave the loop and spill.
+DI uint64_t again(uint64_t a) {
+    uint32_t lo = __builtin_amdgcn_readfirstlane(uint32_t(a)), hi = __builtin_amdgcn_readfirstlane(uint32_t(a >> 32));   // no-ops for uniform values
+    HIDE_S(lo); HIDE_S(hi);
+    return uint64_t(hi) << 32 | lo;
+}
+// Finishes the sums of one chunk before the scalar loads of the next one start: loads of constants are not held back by a scheduling barrier.
+template <uint32_t N> DI void settle(float (&s)[N]) { UN for (uint32_t i = 0; i < N; i++) HIDE_V(s[i]); }
+DI float wave_max(float x) {
+    using namespace vjlane;
+    x = fmaxf(x, xr<32>(x)); x = fmaxf(x, xr<16>(x)); x = fmaxf(x, xr<8>(x)); x = fmaxf(x, xr<4>(x)); x = fmaxf(x, xr<2>(x));
+    return fmaxf(x, xr<1>(x));
+}
+DI float wave_sum(float x) { x += vjlane::xr<32>(x); return vjlane::half_sum(x); }
+
+DI void wait_for(G<uint32_t> c, uint32_t want, G<uint32_t> status, uint32_t code) {
+    const uint64_t t0 = __builtin_readcyclecounter();
+    while (int32_t(__atomic_load_n(c, __ATOMIC_RELAXED) - want) < 0)
+        if (__builtin_readcyclecounter() - t0 > 400000000ull) { *status = code; break; }
+}
+#ifdef VJ_STAMPS   // measuring build: cycle counter of every workgroup before and after each meeting, u64 [60][32] at sync + 4096 bytes
+DI void stamp(uint64_t sync, uint32_t k) { if (__builtin_amdgcn_workitem_id_x() == 0) gp<uint64_t>(sync + 4096)[__builtin_amdgcn_workgroup_id_x() * 32 + k] = __builtin_readcyclecounter(); }
+#else
+DI void stamp(uint64_t, uint32_t) {}
+#endif
+// All workgroups of the launch meet here. Counters only grow, so nothing is cleared between launches.
+DI void meet(uint64_t sync, uint32_t which, uint32_t groups, uint32_t epoch, uint32_t status) {
+    __syncthreads();
+    stamp(sync, 2 * which + 1);
+    if (__builtin_amdgcn_workitem_id_x() == 0) {
+        G<uint32_t> c = gp<uint32_t>(sync) + which * kSyncStep;
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        __atomic_fetch_add(c, 1u, __ATOMIC_RELAXED);
+        wait_for(c, (epoch + 1) * groups, gp<uint32_t>(sync) + status, 1u + which);
+    }
+    __syncthreads();
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    stamp(sync, 2 * which + 2);
+}
+
+DI float rotated(float own, float other, uint64_t rope, uint32_t lane) {
+    const float co = gp<const float>(rope)[lane & ~1u], si = gp<const float>(rope)[lane | 1u];
+    return lane & 1 ? own * co + other * si : own * co - other * si;
+}
+// ---- products with stationary inputs: a lane keeps 16 inputs and walks down the rows, 16 lanes make 256 weights of a row (loop of lane kexp) ----
+typedef uint32_t q16 __attribute__((ext_vector_type(4), aligned(4)));
+struct Row { q16 q; _Float16 s; };
+struct __attribute__((packed, aligned(4))) Q16At4 { q16 v; };          // rows of 204 bytes start at multiples of 4; a template argument drops the typedef's alignment
+// eight FP16 from any even address: the card's global loads take it (unaligned access is on for every process), an x86 vector load does not
+DI h8 ld_h8(uint64_t a) {
+#ifdef HY41_EMU
+    h8 v; __builtin_memcpy(&v, reinterpret_cast<const void*>(a), 16); return v;
+#else
+    return ld<h8>(a);
+#endif
+}
+DI q16 ld_q16(uint64_t a) { return gp<const Q16At4>(a)->v; }
+// four weights with one temporary: neither hoisted nor split by the scheduler
+DI float dot4(uint32_t w, const float* x, float d) {
+#ifdef HY41_EMU
+    for (int i = 0; i < 4; i++) d = __builtin_fmaf(float(int8_t(w >> 8 * i)), x[i], d);
+#else
+    float t;
+    asm("v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_0\n\tv_fmac_f32_e32 %0, %1, %3\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_1\n\tv_fmac_f32_e32 %0, %1, %4\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_2\n\tv_fmac_f32_e32 %0, %1, %5\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_3\n\tv_fmac_f32_e32 %0, %1, %6"
+        : "+&v"(d), "=&v"(t) : "v"(w), "v"(x[0]), "v"(x[1]), "v"(x[2]), "v"(x[3]));
+#endif
+    return d;
+}
+DI float row_dot(const Row& r, const float* x) { float d = dot4(r.q[0], x, 0.f); d = dot4(r.q[1], x + 4, d); d = dot4(r.q[2], x + 8, d); return dot4(r.q[3], x + 12, d) * float(r.s); }
+template <int C> DI float dpz(float v) { return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, v), C, 0xf, 0xf, true)); }
+DI float sum16(float v) { v += dpz<0xb1>(v); v += dpz<0x4e>(v); v += dpz<0x114>(v); v += dpz<0x118>(v); return v; }   // into lane 15 of 16
+// n steps (0: nothing) of `bytes` each from base; q, s: offsets of the lane's 16 weights and of their scale; out(step, value) with the sum of 16 lanes
+// in lane 15. D rows are in flight; after the last row the fetch repeats it, so there is no branch around a load.
+template <uint32_t D, class F> DI void walk(uint64_t base, uint32_t bytes, uint32_t n, uint32_t q, uint32_t s, const float* x, F out) {
+    if (n == 0) return;
+    const G<const uint8_t> w = gp<const uint8_t>(base);
+    uint32_t left = n - 1, todo = n, step = 0;
+    Row r[D];
+    const auto fetch = [&](Row& y) { y.q = ld_q16(uint64_t(w + q)); y.s = *reinterpret_cast<G<const _Float16>>(w + s); const uint32_t d = left ? bytes : 0; left -= left ? 1 : 0; q += d; s += d; };
+    UN for (uint32_t p = 0; p + 1 < D; p++) fetch(r[p]);
+    __builtin_amdgcn_sched_barrier(0);
+    #pragma unroll 1
+    for (;;) {
+        bool done = false;
+        UN for (uint32_t p = 0; p < D; p++) {
+            fetch(r[(p + D - 1) % D]);
+            __builtin_amdgcn_sched_barrier(0);
+            out(step, sum16(row_dot(r[p], x)));
+            step++;
+            if (--todo == 0) { done = true; break; }
+        }
+        if (done) break;
+    }
+}
+// q_b: a wave holds all 1024 inputs, so it makes the norm itself. out(i, v): row u.first + i, block lane / 16, sum in lane 15 of 16.
+template <class F> DI void q_rows(uint64_t q_b, uint64_t qa, uint64_t gain, Span u, uint32_t lane, F out) {
+    const uint32_t l = lane & 15, blk = lane >> 4, at = blk * 256 + l * 16;
+    const f16v y = ld<f16v>(qa + at * 4), gm = ld<f16v>(gain + at * 4);
+    float x[16], ss = 0;
+    UN for (int i = 0; i < 16; i++) ss = __builtin_fmaf(y[i], y[i], ss);
+    const float inv = 1.f / __builtin_sqrtf(wave_sum(ss) * (1.f / kQRank) + kRmsEps);
+    UN for (int i = 0; i < 16; i++) x[i] = y[i] * inv * gm[i];
+    walk<4>(q_b + u.first * q8_stride(kQRank), q8_stride(kQRank), u.n, at, kQRank + blk * 16 + (l >> 1) * 2, x, out);
+}
+// k_b of head h, steps u of 4 rows of 192 weights (12 of 16 lanes each); 1/16 of the scores goes in here. The wave of step 0 also rotates the rest of q.
+DI void k_rows(uint64_t k_b, uint64_t rope, uint64_t q, uint64_t qh, uint32_t h, Span u, uint32_t lane) {
+    const uint32_t l = lane & 15, blk = lane >> 4, c = l < 12 ? l : 0;
+    const uint64_t st = q8_stride(kNope);
+    float x[16];
+    { const f16v y = ld<f16v>(q + (h * kHeadDim + c * 16) * 4ull); UN for (int i = 0; i < 16; i++) x[i] = l < 12 ? y[i] : 0.f; }
+    const G<float> o = gp<float>(qh) + (h * kKvRow + 4 * u.first + blk);
+    walk<4>(k_b + (h * kKvRank + 4 * u.first) * st, 4 * st, u.n, blk * st + c * 16, blk * st + kNope + (c >> 1) * 2, x, [&](uint32_t i, float v) { if (l == 15) o[4 * i] = v * .0625f; });
+    if (u.first == 0) {
+        const G<const float> r = gp<const float>(q) + (h * kHeadDim + kNope);
+        gp<float>(qh)[h * kKvRow + kKvRank + lane] = rotated(r[lane], r[lane ^ 1], rope, lane) * .0625f;
+    }
+}
+// v_b of head h, steps u of 2 rows of 512 weights
+DI void v_rows(uint64_t v_b, uint64_t c, uint64_t out, uint32_t h, Span u, uint32_t lane) {
+    const uint32_t l = lane & 15, r = lane >> 5, half = (lane >> 4) & 1, at = half * 256 + l * 16;
+    const uint64_t st = q8_stride(kKvRank);
+    float x[16];
+    { const f16v y = ld<f16v>(c + (h * kKvRank + at) * 4ull); UN for (int i = 0; i < 16; i++) x[i] = y[i]; }
+    const G<float> o = gp<float>(out) + (h * kHeadDim + 2 * u.first + r);
+    walk<4>(v_b + (h * kHeadDim + 2 * u.first) * st, 2 * st, u.n, r * st + at, r * st + kKvRank + half * 16 + (l >> 1) * 2, x, [&](uint32_t i, float v) { v += vjlane::xr<16>(v); if ((lane & 31) == 15) o[2 * i] = v; });
+}
+// Brings N lines of 64 bytes into the scalar cache in one go: a miss costs hundreds of cycles, and otherwise every load is waited for on its own.
+// Ordinary loads into registers of their own, so the compiler knows that they are under way; done() is the place where they must have arrived.
+template <uint32_t N> struct Warm {
+    uint32_t r[N];
+    DI explicit Warm(uint64_t a) { a = again(a & ~63ull); UN for (uint32_t i = 0; i < N; i++) r[i] = sc<uint32_t>(a + 64 * i); }
+    DI void done() const { UN for (uint32_t i = 0; i < N; i++) USE_S(r[i]); }
+};
+// Arguments are read again at every use (a hit in the scalar cache) instead of staying in registers for the whole kernel: no spills.
+template <class KA> struct Args { DI C<KA> operator->() const { return reinterpret_cast<C<KA>>(again(uint64_t(__builtin_amdgcn_kernarg_segment_ptr()))); } };
+// Rows of attn_gate by the groups that have no part in the attention itself. 12 blocks of 16 lanes each; the fourth wave only adds up.
+DI void gate_rows(const GateRows& g, uint32_t id, uint32_t groups, uint32_t item, float* part) {      // part: LDS [kGateMost * 12]
+    const Span u = split(g.rows, groups, id);
+    const uint32_t l = item & 15, blk = item >> 4, at = blk * 256 + l * 16, st = uint32_t(q8_stride(kDim));
+    if (blk < 12) {
+        float x[16];
+        { const f16v y = ld<f16v>(g.x + at * 4ull); UN for (int i = 0; i < 16; i++) x[i] = y[i]; }
+        walk<4>(g.w + uint64_t(u.first) * st, st, u.n, at, kDim + blk * 16 + (l >> 1) * 2, x, [&](uint32_t i, float v) { if (l == 15) part[i * 12 + blk] = v; });
+    }
+    __syncthreads();
+    if (item < u.n) { float y = 0; UN for (uint32_t b = 0; b < 12; b++) y += part[item * 12 + b]; gp<float>(g.y)[u.first + item] = y; }
+}
+// Cells for the other cards: past every cache, one store of 16 bytes each.
+DI void send_cell(u4 c, uint64_t a, uint64_t b) {
+#ifdef HY41_EMU
+    *gp<u4>(a) = c; *gp<u4>(b) = c;
+#else
+    asm volatile("global_store_dwordx4 %1, %0, off glc slc\n\tglobal_store_dwordx4 %2, %0, off glc slc" : : "v"(c), "v"(a), "v"(b) : "memory");
+#endif
+}
+DI void fetch_cells(u4 (&v)[6], const uint64_t (&a)[6]) {
+#ifdef HY41_EMU
+    for (int i = 0; i < 6; i++) v[i] = ld<u4>(a[i]);
+#else
+    asm volatile("global_load_dwordx4 %0, %6, off glc slc\n\tglobal_load_dwordx4 %1, %7, off glc slc\n\tglobal_load_dwordx4 %2, %8, off glc slc\n\t"
+                 "global_load_dwordx4 %3, %9, off glc slc\n\tglobal_load_dwordx4 %4, %10, off glc slc\n\tglobal_load_dwordx4 %5, %11, off glc slc\n\ts_waitcnt vmcnt(0)"
+                 : "=&v"(v[0]), "=&v"(v[1]), "=&v"(v[2]), "=&v"(v[3]), "=&v"(v[4]), "=&v"(v[5]) : "v"(a[0]), "v"(a[1]), "v"(a[2]), "v"(a[3]), "v"(a[4]), "v"(a[5]) : "memory");
+#endif
+}
+}  // namespace vegajet::hy41::attn

@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The inner loop of the q8s products as a header, for fused kernels: 64 lanes = 64 matrix rows, n records of 64 columns.
+//   float v = q8s::rows64(w, x, n);          any n (0 gives 0), two records in flight
+//   float v = q8s::rows64_flat<N>(w, x);     N records known at compile time, all in flight at once (17 registers each)
+// w: first record, x: activation of its first column (uniform over the wave, 4-byte aligned). Every lane gets the sum of its row over
+// these records. x goes through the scalar cache: the packet of this launch needs an acquire fence (agent) after the writer of x, and x
+// must not be written by this launch. Layout: vj_hy41_q8s_abi.hpp.
+#pragma once
+#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/vj_hy41_q8s_abi.hpp"
+
+namespace vegajet::hy41::q8s {
+using simd::G;
+#ifdef HY41_EMU
+struct X16 { float f[16]; float operator[](uint32_t i) const { return f[i]; } };
+template <class T> using C = const T*;
+inline uint32_t uniform(uint32_t v) { return v; }
+inline uint32_t first_lane(uint32_t v) {
+    if (threadIdx.x & 63u) v = 0u;
+    for (uint32_t m = 1u; m < 64u; m *= 2u) v |= __shfl_xor(v, m, 64);
+    return v;
+}
+inline X16 load_x(C<float> p) { X16 r; memcpy(&r, p, 64); return r; }
+inline float dot4s(uint32_t w, float a, float b, float c, float e, float d) {
+    const float x[4] = {a, b, c, e};
+    return simd::dot4(w, x, d);
+}
+#else
+typedef float X16 __attribute__((ext_vector_type(16), aligned(4)));
+template <class T> using C = const __attribute__((address_space(4))) T*;
+__device__ __forceinline__ uint32_t uniform(uint32_t v) { return __builtin_amdgcn_readfirstlane(v); }
+__device__ __forceinline__ uint32_t first_lane(uint32_t v) { return __builtin_amdgcn_readfirstlane(v); }
+__device__ __forceinline__ X16 load_x(C<float> p) { return *reinterpret_cast<C<X16>>(p); }
+// d += four weights times four activations from scalar registers
+__device__ __forceinline__ float dot4s(uint32_t w, float a, float b, float c, float e, float d) {
+    float t;
+    asm("v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_0\n\tv_fmac_f32_e32 %0, %3, %1\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_1\n\tv_fmac_f32_e32 %0, %4, %1\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_2\n\tv_fmac_f32_e32 %0, %5, %1\n\t"
+        "v_cvt_f32_i32_sdwa %1, sext(%2) src0_sel:BYTE_3\n\tv_fmac_f32_e32 %0, %6, %1"
+        : "+&v"(d), "=&v"(t) : "v"(w), "s"(a), "s"(b), "s"(c), "s"(e));
+    return d;
+}
+#endif
+__device__ __forceinline__ C<float> cp(uint64_t p) { return reinterpret_cast<C<float>>(p); }
+
+struct Rec { uint4 q[4]; uint32_t s; };
+// Step p of record r. Base in scalar registers, lane offset in one vector register, the rest in the instruction.
+__device__ __forceinline__ uint4 load_q(uint64_t w, uint32_t p) {
+    uint4 v;
+    __builtin_memcpy(&v, simd::gp<const uint8_t>(w) + ((threadIdx.x & 63u) << 4) + (256u + p * 1024u), 16);
+    return v;
+}
+__device__ __forceinline__ uint32_t load_s(uint64_t w) {
+    uint32_t v;
+    __builtin_memcpy(&v, simd::gp<const uint8_t>(w) + ((threadIdx.x & 63u) << 2), 4);
+    return v;
+}
+__device__ __forceinline__ Rec load_rec(uint64_t w) {
+    Rec r;
+    r.s = load_s(w);
+#pragma unroll
+    for (uint32_t p = 0u; p < 4u; ++p) r.q[p] = load_q(w, p);
+    return r;
+}
+struct X32 { X16 a, b; };
+__device__ __forceinline__ X32 load_x32(C<float> p) { return {load_x(p), load_x(p + 16)}; }
+
+__device__ __forceinline__ float dot16(const uint4& q, const X16& x, float d) {
+#ifdef VJ_Q8S_READONLY
+    return simd::flt(simd::bits(d) ^ q.x ^ q.y ^ q.z ^ q.w);
+#else
+    d = dot4s(q.x, x[0], x[1], x[2], x[3], d);
+    d = dot4s(q.y, x[4], x[5], x[6], x[7], d);
+    d = dot4s(q.z, x[8], x[9], x[10], x[11], d);
+    return dot4s(q.w, x[12], x[13], x[14], x[15], d);
+#endif
+}
+__device__ __forceinline__ float scaled(float d, uint32_t s, uint32_t h, float v) {
+#ifdef VJ_Q8S_READONLY
+    return simd::flt(simd::bits(d) ^ simd::bits(v) ^ s);
+#elif defined(HY41_EMU)
+    return fmaf(d, simd::half(h ? s >> 16 : s & 0xffffu), v);
+#else
+    // Explicit FP16->FP32 conversion + FP32 FMA: avoids v_fma_mix_f32 and preserves FP16 subnormal scales.
+    float sc;
+    if (h == 0u) asm("v_cvt_f32_f16_e32 %0, %1" : "=v"(sc) : "v"(s));
+    else asm("v_cvt_f32_f16_sdwa %0, %1 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:WORD_1" : "=v"(sc) : "v"(s));
+    asm("v_fma_f32 %0, %1, %2, %0" : "+v"(v) : "v"(d), "v"(sc));
+    return v;
+#endif
+}
+// One record. x holds its first 32 activations; the next 32 are requested after the first use of x, because scalar loads can only be
+// waited for all together. next(p) runs as soon as step p is used up (p = 4: the scales): it may load into the free registers.
+template <class F>
+__device__ __forceinline__ float record(const Rec& r, X32& x, C<float> xp, bool more_x, float v, F next) {
+    const uint4 q0 = r.q[0], q1 = r.q[1], q2 = r.q[2], q3 = r.q[3];
+    const uint32_t s = r.s;
+    float d = dot16(q0, x.a, 0.f);
+    __builtin_amdgcn_sched_barrier(0);
+    X32 y = load_x32(xp + 32);
+    next(0u);
+    __builtin_amdgcn_sched_barrier(0);
+    d = dot16(q1, x.b, d);
+    v = scaled(d, s, 0u, v);
+    __builtin_amdgcn_sched_barrier(0);
+    next(1u);
+    __builtin_amdgcn_sched_barrier(0);
+    d = dot16(q2, y.a, 0.f);
+    __builtin_amdgcn_sched_barrier(0);
+    x = load_x32(more_x ? xp + 64 : xp);  // after the last record: a repeat, a hit in the scalar cache
+    next(2u);
+    __builtin_amdgcn_sched_barrier(0);
+    d = dot16(q3, y.b, d);
+    v = scaled(d, s, 1u, v);
+    __builtin_amdgcn_sched_barrier(0);
+    next(3u);
+    next(4u);
+    __builtin_amdgcn_sched_barrier(0);
+    return v;
+}
+__device__ __forceinline__ void refill(Rec& r, uint64_t w, uint32_t p) {
+    if (p < 4u) r.q[p] = load_q(w, p);
+    else r.s = load_s(w);
+}
+
+template <uint32_t N> __device__ __forceinline__ float rows64_flat(uint64_t w, uint64_t x) {
+    C<float> xp = cp(x);
+    X32 xs = load_x32(xp);
+    __builtin_amdgcn_sched_barrier(0);
+    Rec r[N];
+#pragma unroll
+    for (uint32_t i = 0u; i < N; ++i) r[i] = load_rec(w + i * kQ8sRec);
+    __builtin_amdgcn_sched_barrier(0);
+    float v = 0.f;
+#pragma unroll
+    for (uint32_t i = 0u; i < N; ++i) v = record(r[i], xs, xp + 64u * i, i + 1u < N, v, [](uint32_t) {});
+    return v;
+}
+__device__ __forceinline__ float rows64(uint64_t w, uint64_t x, uint32_t n) {
+    if (n == 0u) return 0.f;
+    if (n == 1u) return rows64_flat<1u>(w, x);
+    C<float> xp = cp(x);
+    X32 xs = load_x32(xp);
+    __builtin_amdgcn_sched_barrier(0);
+    Rec a = load_rec(w), b = load_rec(w + kQ8sRec);
+    __builtin_amdgcn_sched_barrier(0);
+    float v = 0.f;
+    // No load behind a branch and none for nothing: the loop runs while two more records exist, the rest has its own code.
+#pragma nounroll
+    for (; n >= 4u; n -= 2u) {
+        v = record(a, xs, xp, true, v, [&](uint32_t p) { refill(a, w + 2u * kQ8sRec, p); });
+        v = record(b, xs, xp + 64, true, v, [&](uint32_t p) { refill(b, w + 3u * kQ8sRec, p); });
+        w += 2u * kQ8sRec;
+        xp += 128;
+    }
+    if (n == 3u) {
+        v = record(a, xs, xp, true, v, [&](uint32_t p) { refill(a, w + 2u * kQ8sRec, p); });
+        v = record(b, xs, xp + 64, true, v, [](uint32_t) {});  // its own code: a swap of a and b costs registers
+        return record(a, xs, xp + 128, false, v, [](uint32_t) {});
+    }
+    v = record(a, xs, xp, true, v, [](uint32_t) {});
+    return record(b, xs, xp + 64, false, v, [](uint32_t) {});
+}
+}  // namespace vegajet::hy41::q8s

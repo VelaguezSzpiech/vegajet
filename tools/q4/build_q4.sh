@@ -4,7 +4,7 @@
 set -eu
 src=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:?usage: build_q4.sh OUTDIR}
-rocm=${VEGAJET_ROCM_PATH:-${ROCM_PATH:-/opt/rocm}}
+rocm=${VEGAJET_ROCM_PATH:-/srv/dev/opt/therock-7.12}
 mkdir -p "$out"
 export src out rocm
 
@@ -13,6 +13,16 @@ xargs -P "${JOBS:-4}" -I{} sh -ec '
   k=$1
   # -ffp-contract=off: only a written fmaf is one; otherwise the compiler merges sums differently in every kernel and one row and several rows round differently.
   nice -n 19 "$rocm/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -ffp-contract=off -std=c++17 \
+      -I"$src" -x hip "$src/ops/kernels/q4/$k.hip" -o "$out/$k.hsaco"
+  "$rocm/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$out/$k.hsaco" \
+      --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$out/$k.co"
+' sh {}
+
+# The modules of the swarm engine need C++20.
+printf '%s\n' vj_q4_attn vj_q4_check_half vj_q4_draft vj_q4_gdn_check vj_q4_gdn_half vj_q4_mix vj_q4_moe_l vj_q4_rows vj_q4_scan vj_q4_xchg | \
+xargs -P "${JOBS:-4}" -I{} sh -ec '
+  k=$1
+  nice -n 19 "$rocm/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -ffp-contract=off -std=c++20 -Wno-unused-value \
       -I"$src" -x hip "$src/ops/kernels/q4/$k.hip" -o "$out/$k.hsaco"
   "$rocm/lib/llvm/bin/clang-offload-bundler" --type=o --unbundle --input="$out/$k.hsaco" \
       --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$out/$k.co"

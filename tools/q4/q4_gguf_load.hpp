@@ -24,6 +24,8 @@
 #include "tools/q4/q4_draft_vocab.hpp"
 #include <cstdlib>
 #include "tools/q4/q4_quant.hpp"
+#include "tools/q4/q4_scan.hpp"
+#include "tools/q4/q4_heads.hpp"
 #include "tools/q4/q4_ref.hpp"
 
 namespace vegajet::q4 {
@@ -74,6 +76,7 @@ struct DevLayer {
     DevMat full_k;           // [512, 2048]
     DevMat full_v;           // [512, 2048]
     DevMat full_o;           // [2048, q_heads_local*256]
+    struct Head { DevMat q_gate, k, v, o; } mid[2];  // VJ_Q4_HEAD_SPLIT, card 1: both K/V heads with their eight query heads
     uint64_t full_q_norm = 0;// [256] f32
     uint64_t full_k_norm = 0;// [256] f32
     DevMat idx_q;            // [512, 2048] (separate or split from idx_qk)
@@ -458,13 +461,13 @@ inline void load_synth_rank(vjhsa::Queue& q, const RefConfig& cfg, uint32_t rank
 // Load real split GGUF (unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL) losslessly into rank VRAM!
 inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const std::string& ple_gguf_path,
                            uint32_t rank, uint32_t ranks, RefConfig& cfg_out, RankWeights& rw, HostTables* host_out) {
-    // Open primary file directly (do NOT fail if shard 2 is the separate engram-Q8_0.GGUF_file!)
+    // Open primary file directly (do NOT fail if shard 2 is the separate engram-Q8_0.gguf_file!)
     std::vector<std::unique_ptr<vegajet::GgufFile>> shards;
     auto primary = std::make_unique<vegajet::GgufFile>();
     if (!primary->open(gguf_path)) vjhsa::die("open gguf " + gguf_path + ": " + primary->error());
     const uint32_t n_shards = primary->split_count();
     shards.push_back(std::move(primary));
-    // Open any numbered sibling shard files (-00002-of-0000N.GGUF) if present on disk
+    // Open any numbered sibling shard files (-00002-of-0000N.gguf) if present on disk
     if (n_shards > 1) {
         const size_t pos = gguf_path.rfind("-00001-of-");
         if (pos != std::string::npos && pos + 15 <= gguf_path.size()) {
@@ -503,7 +506,7 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
     std::string resolved_ple = ple_gguf_path;
     if (resolved_ple.empty()) {
         std::filesystem::path pdir = std::filesystem::path(gguf_path).parent_path();
-        std::filesystem::path cand = pdir / "Qwen4-35B-A3B-engram-Q8_0.g" "guf_file";
+        std::filesystem::path cand = pdir / "Qwen4-35B-A3B-engram-Q8_0.gguf_file";
         if (std::filesystem::exists(cand)) resolved_ple = cand.string();
     }
 
@@ -786,10 +789,31 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
             }
             fo->release(po, to->n_bytes());
             dl.lin_out = {upload_buf(q, oq.data(), oq.size(), rw.vram_bytes), 0, upload_buf(q, od.data(), od.size() * 2u, rw.vram_bytes), kD, vn, kWFmtQ8};
+        } else if (!sh.full_q) {  // no attention here: a small zero matrix keeps this card's part of the exchange at zero
+            const std::vector<uint8_t> zq(size_t(kD) * 256u, 0); const std::vector<uint16_t> zd(size_t(kD) * 8u, 0);
+            dl.full_o = {upload_buf(q, zq.data(), zq.size(), rw.vram_bytes), 0, upload_buf(q, zd.data(), zd.size() * 2u, rw.vram_bytes), kD, 256u, kWFmtQ8};
+            if (scan_split()) {
+                dl.idx_q = load_mat_rows(b + "indexer.q_proj.weight", range_rows(0, 512u), 0, kD);
+                dl.idx_k = load_mat_rows(b + "indexer.k_proj.weight", range_rows(0, 128u), 0, kD);
+                auto iqn = load_f32_vec(b + "indexer.q_norm.weight"), ikn = load_f32_vec(b + "indexer.k_norm.weight");
+                dl.idx_q_norm = upload_buf(q, iqn.data(), 128u * 4u, rw.vram_bytes);
+                dl.idx_k_norm = upload_buf(q, ikn.data(), 128u * 4u, rw.vram_bytes);
+            }
+            if (heads_provisioned() && il < cfg_out.n_layers) {  // not the draft layer
+                for (uint32_t h = 0; h < 2u; ++h) {
+                    dl.mid[h].q_gate = load_mat_rows(b + "attn_q.weight", range_rows(h * 8u * 512u, 8u * 512u), 0, kD);
+                    dl.mid[h].k = load_mat_rows(b + "attn_k.weight", range_rows(h * 256u, 256u), 0, kD);
+                    dl.mid[h].v = load_mat_rows(b + "attn_v.weight", range_rows(h * 256u, 256u), 0, kD);
+                    dl.mid[h].o = load_mat_rows(b + "attn_output.weight", range_rows(0, kD), h * 8u * 256u, 8u * 256u);
+                }
+                auto qn = load_f32_vec(b + "attn_q_norm.weight"), kn = load_f32_vec(b + "attn_k_norm.weight");
+                dl.full_q_norm = upload_buf(q, qn.data(), 256u * 4u, rw.vram_bytes);
+                dl.full_k_norm = upload_buf(q, kn.data(), 256u * 4u, rw.vram_bytes);
+            }
         } else {
             dl.full_q_gate = load_mat_rows(b + "attn_q.weight", range_rows(sh.full_q0 * 512u, sh.full_q * 512u), 0, kD);
-            dl.full_k = load_mat_rows(b + "attn_k.weight", range_rows(0, 512u), 0, kD);
-            dl.full_v = load_mat_rows(b + "attn_v.weight", range_rows(0, 512u), 0, kD);
+            dl.full_k = load_mat_rows(b + "attn_k.weight", range_rows(sh.kv0 * 256u, sh.kv * 256u), 0, kD);
+            dl.full_v = load_mat_rows(b + "attn_v.weight", range_rows(sh.kv0 * 256u, sh.kv * 256u), 0, kD);
             dl.full_o = load_mat_rows(b + "attn_output.weight", range_rows(0, kD), sh.full_q0 * 256u, sh.full_q * 256u);
             auto qn = load_f32_vec(b + "attn_q_norm.weight");
             auto kn = load_f32_vec(b + "attn_k_norm.weight");

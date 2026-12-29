@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One signed byte per element and one FP32 scale per sender and row.
+// Keep the full-width epoch and the system-scope publication protocol.
+#pragma once
+#include "ops/kernels/m5n/vj_m5n_ar.hiph"
+#include "ops/kernels/m5n/vj_m5n_row_codec.hpp"
+namespace vegajet::m5n::row8 {
+template <unsigned N> struct Exchange {
+    using L = Layout<N>;
+    static constexpr unsigned waves_per_row = N / 64;
+    // Full wave64. DS bitmask mode permutes within each half-wave.
+    template <int D> __device__ static __forceinline__ float fold(float x) {
+        int b = __builtin_bit_cast(int, x);
+        int y = __builtin_amdgcn_ds_swizzle(b, 0x001f | (D << 10));
+        return __builtin_fmaxf(x, __builtin_bit_cast(float, y));
+    }
+    __device__ static __forceinline__ float fold16(float x) { return fold<1>(fold<2>(fold<4>(fold<8>(x)))); }
+    __device__ static __forceinline__ float row_max(float m) {
+        const unsigned i = threadIdx.x;
+        __shared__ float waves[waves_per_row];
+        m = fold16(fold<16>(m));
+        int other = __builtin_amdgcn_ds_bpermute(((i & 63) ^ 32) * 4, __builtin_bit_cast(int, m));
+        m = __builtin_fmaxf(m, __builtin_bit_cast(float, other));
+        if (!(i & 63)) waves[i >> 6] = m;
+        __syncthreads();
+        // Each subgroup reconstructs the maximum without a second barrier.
+        m = waves[i & (waves_per_row - 1)];
+        if constexpr (N == 1024)
+            m = fold16(m);
+        else
+            m = fold<1>(fold<2>(m));
+        return __builtin_bit_cast(float, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(unsigned, m)));
+    }
+    __device__ static __forceinline__ void send_x(uint64_t* peer, unsigned short ab, signed char c, float scale) {
+        unsigned i = threadIdx.x;
+        __builtin_nontemporal_store(ab, (unsigned short*)peer + i);
+        __builtin_nontemporal_store(c, (signed char*)peer + 2 * N + i);
+        if (!i) __builtin_nontemporal_store(scale, (float*)peer + L::scale_offset / 4);
+    }
+    __device__ static __forceinline__ bool fetch(const AllreduceKA& a, unsigned t, float* v) {
+        const unsigned i = threadIdx.x, at = t * (L::stride / 8);
+        const unsigned f = L::flag_offset / 4;
+        const uint32_t p0 = a.me == 0 ? 1 : 0, p1 = a.me == 2 ? 1 : 2;
+        uint64_t *a0 = a.tx[p0] + at, *a1 = a.tx[p1] + at;
+        const uint64_t *r0 = a.rx[p0] + at, *r1 = a.rx[p1] + at;
+        float m = row_max(__builtin_fmaxf(row8::peak(v[0]), __builtin_fmaxf(row8::peak(v[1]), row8::peak(v[2]))));
+        if (!__builtin_isfinite(m)) {
+            if (!i) __atomic_store_n(a.status, 1u, __ATOMIC_RELAXED);
+            return false;
+        }
+        // Normal scale even for zero and tiny rows. Keep inverse finite.
+        m = __builtin_fmaxf(m, 0x1p-118f);
+        const float scale = m * (1.f / 127.f), inv = 127.f / m;
+        const unsigned short ab = row8::pair16(row8::quant(v[0], inv), row8::quant(v[1], inv));
+        const signed char c = row8::quant(v[2], inv);
+        send_x(a0, ab, c, scale);
+        send_x(a1, ab, c, scale);
+        row8::unpack(ab, c, scale, v);
+        asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+        __shared__ unsigned fail;
+        __syncthreads();
+        if (!i) {
+            __threadfence_system();
+            __atomic_store_n((uint32_t*)a0 + f, a.seq, __ATOMIC_RELEASE);
+            __atomic_store_n((uint32_t*)a1 + f, a.seq, __ATOMIC_RELEASE);
+            const uint64_t start = __builtin_amdgcn_s_memrealtime();
+            const uint32_t* b0 = (const uint32_t*)r0 + f;
+            const uint32_t* b1 = (const uint32_t*)r1 + f;
+            unsigned timeout = 0;
+            for (;;) {
+                VJ_OPAQUE(b0);
+                VJ_OPAQUE(b1);
+                const auto x = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint32_t*)b0);
+                const auto y = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint32_t*)b1);
+                if (x == a.seq && y == a.seq) break;
+                auto elapsed = __builtin_amdgcn_s_memrealtime() - start;
+                if (elapsed > 50000000ull || (elapsed > 1250ull && __atomic_load_n(a.status, __ATOMIC_RELAXED))) {
+                    __atomic_store_n(a.status, 1u, __ATOMIC_RELAXED);
+                    timeout = 1;
+                    break;
+                }
+            }
+            fail = timeout;
+        }
+        __syncthreads();
+        if (fail) return false; // uniform across the workgroup, host rejects status before consuming results
+        asm volatile("buffer_wbinvl1_vol" ::: "memory");
+        float in[2][3];
+#pragma unroll
+        for (unsigned z = 0; z < 2; z++) {
+            const auto* p = z ? r1 : r0;
+            const auto ab_rx =
+                __builtin_nontemporal_load((const __attribute__((address_space(1))) unsigned short*)p + i);
+            const auto c_rx =
+                __builtin_nontemporal_load((const __attribute__((address_space(1))) signed char*)p + 2 * N + i);
+            const auto scale_rx =
+                __builtin_nontemporal_load((const __attribute__((address_space(1))) float*)p + L::scale_offset / 4);
+            row8::unpack(ab_rx, c_rx, scale_rx, in[z]);
+        }
+#pragma unroll
+        for (unsigned e = 0; e < 3; e++)
+            v[e] = row8::ordered(a.me, v[e], in[0][e], in[1][e]);
+        return true;
+    }
+};
+} // namespace vegajet::m5n::row8

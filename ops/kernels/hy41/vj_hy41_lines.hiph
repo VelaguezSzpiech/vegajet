@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Lines of core/hy41_line.hpp in kernels. Lanes 4 i .. 4 i + 3 of a wave handle the four quarters of one line; all four must take part in every call.
+#pragma once
+#include "core/hy41_line.hpp"
+#include "ops/kernels/vj_hy41_cells.hiph"
+namespace vegajet::hy41 {
+__device__ __forceinline__ uint32_t quad_xor(uint32_t v) {
+#ifdef HY41_EMU
+    v ^= uint32_t(emu_dpp(int(v), 0xB1)); return v ^ uint32_t(emu_dpp(int(v), 0x4E));
+#else
+    v ^= uint32_t(__builtin_amdgcn_update_dpp(0, int(v), 0xB1, 15, 15, false));          // quad_perm 1 0 3 2, then 2 3 0 1
+    return v ^ uint32_t(__builtin_amdgcn_update_dpp(0, int(v), 0x4E, 15, 15, false));
+#endif
+}
+// This lane's quarter as it is stored; quarter 3 has three values, d is ignored there and becomes the check.
+__device__ __forceinline__ U4 make_quarter(uint32_t quarter, float a, float b, float c, float d, uint32_t tag) {
+    U4 u;
+    u.x = __builtin_bit_cast(uint32_t, a); u.y = __builtin_bit_cast(uint32_t, b); u.z = __builtin_bit_cast(uint32_t, c);
+    u.w = quarter == 3u ? 0u : __builtin_bit_cast(uint32_t, d);
+    const uint32_t all = quad_xor(line_part(quarter, u.x, u.y, u.z, u.w));
+    if (quarter == 3u) u.w = all ^ line_tag(tag);
+    return u;
+}
+// The same answer in all four lanes.
+__device__ __forceinline__ bool line_valid(uint32_t quarter, const U4& u, uint32_t tag) {
+    const uint32_t own = line_part(quarter, u.x, u.y, u.z, quarter == 3u ? 0u : u.w);
+    return quad_xor(quarter == 3u ? own ^ u.w ^ line_tag(tag) : own) == 0u;
+}
+__device__ __forceinline__ bool whole_wave(bool ok) {
+#ifdef HY41_EMU
+    return emu_ballot(!ok) == 0ull;
+#else
+    return __builtin_amdgcn_ballot_w64(!ok) == 0ull;
+#endif
+}
+// Two quarters per lane, asked for at once. The wave stays together: it reads again until every lane with `want` has valid lines, or gives up after 0.2 s
+// (5,000,000 ticks at 25 MHz; on the emulator at once). Lanes without `want` pass any address they may read. The result is the same in all lanes.
+__device__ __forceinline__ bool take_lines(uint64_t ra, uint64_t rb, uint32_t quarter, uint32_t tag, bool want, U4& u, U4& v) {
+#ifdef HY41_EMU
+    u = *reinterpret_cast<const U4*>(ra); v = *reinterpret_cast<const U4*>(rb);
+    const bool a = line_valid(quarter, u, tag), b = line_valid(quarter, v, tag);
+    return whole_wave(!want || (a && b));
+#else
+    const uint64_t start = __builtin_amdgcn_s_memrealtime();
+    for (;;) {
+        asm volatile("global_load_dwordx4 %0, %2, off glc slc\n\tglobal_load_dwordx4 %1, %3, off glc slc\n\ts_waitcnt vmcnt(0)"
+                     : "=&v"(u), "=&v"(v) : "v"(ra), "v"(rb) : "memory");
+        const bool a = line_valid(quarter, u, tag), b = line_valid(quarter, v, tag);
+        if (whole_wave(!want || (a && b))) return true;
+        if (__builtin_amdgcn_s_memrealtime() - start > 5000000ull) return false;
+    }
+#endif
+}
+// take_lines that asks for what is missing only. Lanes without `want` read nothing, their u and v mean nothing. A box whose lines are valid for the whole wave in ONE
+// read is finished: u (or v) is not touched again. Until then the whole wave reads the box again, so a value never comes from a read in which its line was not valid.
+// two = false: ra only, v stays. One limit of 0.2 s for both boxes together, looked at in every round as in take_lines.
+__device__ __forceinline__ bool take_missing_lines(uint64_t ra, uint64_t rb, bool two, uint32_t quarter, uint32_t tag, bool want, U4& u, U4& v) {
+#ifdef HY41_EMU
+    if (want) { u = *reinterpret_cast<const U4*>(ra); if (two) v = *reinterpret_cast<const U4*>(rb); }
+    const bool a = line_valid(quarter, u, tag), b = !two || line_valid(quarter, v, tag);
+    return whole_wave(!want || (a && b));
+#else
+    const uint64_t mask = __builtin_amdgcn_ballot_w64(want), start = __builtin_amdgcn_s_memrealtime();
+    uint64_t all;
+    bool miss_a = true, miss_b = two;                        // the same in all lanes
+    while (miss_a && miss_b) {
+        asm volatile("s_mov_b64 %2, exec\n\ts_mov_b64 exec, %5\n\tglobal_load_dwordx4 %0, %3, off glc slc\n\tglobal_load_dwordx4 %1, %4, off glc slc\n\ts_mov_b64 exec, %2\n\ts_waitcnt vmcnt(0)"
+                     : "=&v"(u), "=&v"(v), "=&s"(all) : "v"(ra), "v"(rb), "s"(mask) : "memory");
+        const bool a = line_valid(quarter, u, tag), b = line_valid(quarter, v, tag);
+        if (__builtin_expect(whole_wave(!want || (a && b)), 1)) return true;      // both there: no more work than take_lines
+        miss_a = !whole_wave(!want || a), miss_b = !whole_wave(!want || b);
+        if (__builtin_amdgcn_s_memrealtime() - start > 5000000ull) return false;
+    }
+    // One box is left; one loop for either, so that little code lies between the read and the sums.
+    const uint64_t at = miss_a ? ra : rb;
+    U4 q;
+    for (;;) {
+        asm volatile("s_mov_b64 %1, exec\n\ts_mov_b64 exec, %3\n\tglobal_load_dwordx4 %0, %2, off glc slc\n\ts_mov_b64 exec, %1\n\ts_waitcnt vmcnt(0)"
+                     : "=&v"(q), "=&s"(all) : "v"(at), "s"(mask) : "memory");
+        if (whole_wave(!want || line_valid(quarter, q, tag))) break;
+        if (__builtin_amdgcn_s_memrealtime() - start > 5000000ull) return false;
+    }
+    if (miss_a) u = q; else v = q;
+    return true;
+#endif
+}
+// Own lanes of a wave wrote to group memory and other lanes of the SAME wave read it next: the wave's instructions go in order, only the compiler
+// must not move them. (The emulator runs lanes one after the other: there the wave meets.)
+__device__ __forceinline__ void wave_wrote() {
+#ifdef HY41_EMU
+    emu_ballot(true);
+#else
+    asm volatile("" : : : "memory");
+#endif
+}
+}  // namespace vegajet::hy41

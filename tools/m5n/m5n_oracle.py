@@ -52,7 +52,7 @@ class Checkpoint:
             raise SystemExit(f"no safetensors in {path}")
         pp = params or os.path.join(path, "params.json")
         if not os.path.exists(pp):
-            pp = os.environ.get("VJ_NANO_PARAMS", "params.json")
+            pp = "/srv/ai/work/mistral5-nano-meta/params.json"
         with open(pp) as f:
             self.params = json.load(f)
 
@@ -431,7 +431,7 @@ def save_taps(out, steps):
 
 
 def open_checkpoint(path, params=None):
-    if path.endswith(".g" "guf"):
+    if path.endswith(".gguf"):
         from m5n_gguf import GgufCheckpoint
         ck = GgufCheckpoint(path, params)
         ck.check()
@@ -518,9 +518,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("--ckpt", required=True, help="official safetensors dir or the Q8_0-MXFP4 .GGUF")
+    r.add_argument("--ckpt", required=True, help="official safetensors dir or the Q8_0-MXFP4 .gguf")
     r.add_argument("--params")
-    r.add_argument("--tekken", default=os.environ.get("VJ_NANO_TOKENIZER", "tekken.json"))
+    r.add_argument("--tekken", default="/srv/dev-bulk/builds/m5n/engine/work/tekken.json")
     r.add_argument("--prompt", default="The capital of France is")
     r.add_argument("--raw", action="store_true", help="BOS + text instead of the chat template")
     r.add_argument("--tokens", help="comma-separated ids instead of a prompt")
@@ -537,7 +537,7 @@ def main():
     c.add_argument("--min-overlap", type=float, default=0.9)
     c.add_argument("-v", "--verbose", action="store_true")
     d = sub.add_parser("desc")
-    d.add_argument("--params", default=os.environ.get("VJ_NANO_PARAMS", "params.json"))
+    d.add_argument("--params", default="/srv/ai/work/mistral5-nano-meta/params.json")
     args = ap.parse_args()
     if args.cmd == "run":
         cmd_run(args)

@@ -1,0 +1,24 @@
+// Shared by the hy41 prefill kernels.
+#pragma once
+#include <hip/hip_runtime.h>
+#include <cstdint>
+// Device memory by address: global loads and stores (flat ones would share a wait counter with the scalar loads).
+template <class V> __device__ __forceinline__ V vj_ld(uint64_t p) { typedef V __attribute__((aligned(1))) U; return *(const __attribute__((address_space(1))) U*)p; }
+template <class V> __device__ __forceinline__ void vj_st(uint64_t p, V v) { *(__attribute__((address_space(1))) V*)p = v; }
+typedef float VjF4 __attribute__((ext_vector_type(4)));
+typedef uint32_t VjU4 __attribute__((ext_vector_type(4)));
+typedef uint32_t VjU2 __attribute__((ext_vector_type(2)));
+__device__ __forceinline__ float vj_h2f(uint32_t v) { _Float16 h; uint16_t u = (uint16_t)v; __builtin_memcpy(&h, &u, 2); return (float)h; }
+// signed byte B of v as float in one instruction (clang emits shift, bfe and cvt)
+template <int B> __device__ __forceinline__ float vj_i8(uint32_t v) {
+#ifdef VJ_EMU
+    return (float)(int8_t)(v >> (8 * B));
+#else
+    float r;
+    if constexpr (B == 0) __asm__("v_cvt_f32_i32_sdwa %0, sext(%1) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_0" : "=v"(r) : "v"(v));
+    else if constexpr (B == 1) __asm__("v_cvt_f32_i32_sdwa %0, sext(%1) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_1" : "=v"(r) : "v"(v));
+    else if constexpr (B == 2) __asm__("v_cvt_f32_i32_sdwa %0, sext(%1) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_2" : "=v"(r) : "v"(v));
+    else __asm__("v_cvt_f32_i32_sdwa %0, sext(%1) dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_3" : "=v"(r) : "v"(v));
+    return r;
+#endif
+}

@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One tile of the attention core: 16 positions in LDS (loaded once for the four heads of a group), one wave per head. The same arithmetic as core_role in vj_hy41_beside.hip, which keeps
+// its own copy so that its measured object stays as it is. Used by vj_hy41_stripe_core.hip. Compile with -ffp-contract=off.
+#pragma once
+#include "ops/kernels/vj_hy41_q8s_loop.hiph"
+#include "core/hy41_beside.hpp"
+#ifndef HY41_EMU
+#include "ops/kernels/vj_ds41_lane_dpp.hiph"
+#endif
+namespace {
+using namespace vegajet::hy41;
+using simd::gp;
+#define UN _Pragma("unroll")
+#ifdef HY41_EMU
+template <unsigned X> inline float flip(float v) { return __shfl_xor(v, X, 64); }
+inline float lane_of(float v, uint32_t i) { uint64_t u = 0; memcpy(&u, &v, 4); const uint64_t* b = ::emu::wave_exchange(u); float r; memcpy(&r, &b[i], 4); return r; }
+inline float rsqrt1(float x) { return 1.0f / sqrtf(x); }
+inline float round1(float x) { return rintf(x); }
+#else
+// value of lane (own ^ X); 15 and 7 are the row mirror and the half row mirror
+template <unsigned X> __device__ __forceinline__ float flip(float v) {
+    if constexpr (X == 15u) return vjlane::dpp<0x140>(v);
+    else if constexpr (X == 7u) return vjlane::dpp<0x141>(v);
+    else return vjlane::xr<X>(v);
+}
+__device__ __forceinline__ float lane_of(float v, uint32_t i) { return __builtin_bit_cast(float, __builtin_amdgcn_readlane(__builtin_bit_cast(int, v), i)); }
+__device__ __forceinline__ float rsqrt1(float x) { return rsqrtf(x); }
+__device__ __forceinline__ float round1(float x) { return rintf(x); }
+#endif
+__device__ __forceinline__ float h2f(uint32_t b) { return simd::half(b & 0xffffu); }
+__device__ __forceinline__ uint16_t f2h(float v) { const _Float16 h = _Float16(v); uint16_t b; __builtin_memcpy(&b, &h, 2); return b; }
+__device__ __forceinline__ float wsum(float v) { v += flip<1>(v); v += flip<2>(v); v += flip<4>(v); v += flip<8>(v); v += flip<16>(v); return v + flip<32>(v); }
+__device__ __forceinline__ float wmax(float v) {
+    v = fmaxf(v, flip<1>(v)); v = fmaxf(v, flip<2>(v)); v = fmaxf(v, flip<4>(v)); v = fmaxf(v, flip<8>(v)); v = fmaxf(v, flip<16>(v)); return fmaxf(v, flip<32>(v));
+}
+// 16 values per lane -> lane l holds the sum over the wave of value l & 15.
+template <unsigned X, uint32_t N> __device__ __forceinline__ void halve(float (&r)[16], bool upper) {
+    UN for (uint32_t i = 0; i < N / 2u; ++i) {
+        const float x = r[i], y = r[i + N / 2u];
+        r[i] = (upper ? y : x) + flip<X>(upper ? x : y);
+    }
+}
+__device__ __forceinline__ float gather16(float (&r)[16], uint32_t lane) {
+    halve<15u, 16u>(r, lane & 8u); halve<7u, 8u>(r, lane & 4u); halve<2u, 4u>(r, lane & 2u); halve<1u, 2u>(r, lane & 1u);
+    const float v = r[0] + flip<16>(r[0]);
+    return v + flip<32>(v);
+}
+#ifdef HY41_EMU
+using Four = uint2;                    // one dimension of four positions, FP16
+#else
+typedef uint32_t Four __attribute__((ext_vector_type(2)));
+#endif
+
+// Adds the tile to the wave's running result: s = sum of e^(x - m) * row, z = sum of e^(x - m), m = largest score. valid: position (lane & 15) counts.
+template <class Q> __device__ __forceinline__ void core_tile(const Four* four, Q qh, uint32_t lane, bool valid, float (&s)[8], float& m, float& z) {
+    float r[16];
+    UN for (uint32_t i = 0; i < 16u; ++i) r[i] = 0.f;
+    UN for (uint32_t d = 0; d < 9u; ++d) {
+        const float q = qh[d * 64u];
+        UN for (uint32_t w = 0; w < 4u; ++w) {
+            const Four f = four[w * kKvRow + d * 64u + lane];
+            r[w * 4u] = fmaf(q, h2f(f.x), r[w * 4u]);
+            r[w * 4u + 1u] = fmaf(q, h2f(f.x >> 16), r[w * 4u + 1u]);
+            r[w * 4u + 2u] = fmaf(q, h2f(f.y), r[w * 4u + 2u]);
+            r[w * 4u + 3u] = fmaf(q, h2f(f.y >> 16), r[w * 4u + 3u]);
+        }
+        __builtin_amdgcn_sched_barrier(0);
+    }
+    float x = gather16(r, lane) * 0.0625f;
+    x = valid ? x : -__builtin_inff();
+    const float top = wmax(x), mn = fmaxf(m, top);
+    float e = simd::expf1(x - mn);
+    float zn = e + flip<8>(e); zn += flip<4>(zn); zn += flip<2>(zn); zn += flip<1>(zn);
+    const float keep = simd::expf1(m - mn);
+    z = z * keep + zn;
+    m = mn;
+    float w16[16];
+    UN for (uint32_t i = 0; i < 16u; ++i) w16[i] = lane_of(e, i);
+    UN for (uint32_t d = 0; d < 8u; ++d) {
+        float v = s[d] * keep;
+        UN for (uint32_t w = 0; w < 4u; ++w) {
+            const Four f = four[w * kKvRow + d * 64u + lane];
+            v = fmaf(w16[w * 4u], h2f(f.x), v);
+            v = fmaf(w16[w * 4u + 1u], h2f(f.x >> 16), v);
+            v = fmaf(w16[w * 4u + 2u], h2f(f.y), v);
+            v = fmaf(w16[w * 4u + 3u], h2f(f.y >> 16), v);
+        }
+        s[d] = v;
+        __builtin_amdgcn_sched_barrier(0);
+    }
+}
+}  // namespace

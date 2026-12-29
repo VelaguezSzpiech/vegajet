@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
 """vegajet-qwen4: start the live Qwen4-35B-A3B (http://127.0.0.1:8090/v1, model qwen4-35b-a3b) and keep it in the foreground. Ctrl-C stops it."""
 import argparse, json, os, signal, socket, subprocess, sys, threading, time, urllib.request
-L = os.getenv('VEGAJET_QWEN4_DIR', os.path.expanduser('~/.local/opt/vegajet-qwen4/current'))
+L = os.getenv('VEGAJET_QWEN4_DIR', '/srv/dev/opt/vegajet-qwen4/current')
 p = argparse.ArgumentParser(prog='vegajet-qwen4', allow_abbrev=False)
+E = os.getenv
 p.add_argument('--port', type=int, default=8090)
-p.add_argument('--chats', type=int, default=4, help='chats answered at the same time, 1 to 8; more wait in line')
-p.add_argument('--ctx', type=int, default=32768, help='tokens per chat, 1024 to 32768')
+p.add_argument('--chats', '--max-chats', type=int, default=int(E('VEGAJET_QWEN4_MAX_CHATS', 30)), help='chats answered at the same time, 1 to 30; more wait in line')
+p.add_argument('--ctx', '--max-ctx', type=int, default=int(E('VEGAJET_QWEN4_MAX_CTX', 122880)), help='tokens per chat, 1024 to 122880')
+p.add_argument('--park-dir', default=E('VEGAJET_QWEN4_PARK_DIR', '/srv/ai/work/qwen4-park'), help='resting chats are written here, unencrypted, owner only; "" turns it off')
+p.add_argument('--park-gb', type=float, default=float(E('VEGAJET_QWEN4_PARK_GB', 8)), help='most room for them, GiB')
+p.add_argument('--park-idle-sec', type=float, default=float(E('VEGAJET_QWEN4_PARK_IDLE_SEC', 30)), help='a chat resting this long is written; 0: only when room is needed')
+p.add_argument('--turbo', action='store_true', default=E('VJ_Q4_TURBO') == '1', help='about 5 %% faster with many chats, writes other words than the exact engine')
 p.add_argument('--effort', choices=('high', 'xhigh', 'low', 'off'), default='high', help='thinking, for all chats')
 p.add_argument('--hours', type=float, default=6, help='longest run, at most 6'); p.add_argument('--timeout', type=int, default=600, help='seconds for loading')
 p.add_argument('--wait', type=int, default=0, help='seconds to wait for the cards'); p.add_argument('--dry-run', action='store_true', help='check the files, open no card')
 p.add_argument('--check-model', action='store_true', help='with --dry-run: also read the whole model and compare its checksums')
 a = p.parse_args()
-if not (1 <= a.port <= 65535 and 1024 <= a.ctx <= 32768 and 1 <= a.chats <= 8 and 0 < a.hours <= 6 and a.wait >= 0): p.error('port 1..65535, ctx 1024..32768, chats 1..8, hours up to 6')
+if not (1 <= a.port <= 65535 and 1024 <= a.ctx <= 122880 and 1 <= a.chats <= 30 and 0 < a.hours <= 6 and a.wait >= 0): p.error('port 1..65535, ctx 1024..122880, chats 1..30, hours up to 6')
+if a.park_gb <= 0 or a.park_idle_sec < 0: p.error('park-gb above 0, park-idle-sec 0 or more')
+more = ['--park-dir', a.park_dir, '--park-gb', str(a.park_gb), '--park-idle-sec', str(a.park_idle_sec)] if a.park_dir else []
+if a.turbo: more.append('--turbo')
 if a.dry_run: sys.exit(subprocess.call([L + '/serve.sh', 'check-model' if a.check_model else 'check']))
 with socket.socket() as s:
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -19,7 +27,7 @@ with socket.socket() as s:
     except OSError: sys.exit(f'REFUSE: port {a.port} is in use, is Qwen4 already running?')
 sec = max(1, int(a.hours * 3600))
 cmd = ['gpuq', 'run', '--exclusive', '--wait', str(a.wait), '--max-sec', str(sec), '--stop-on-disconnect', *(['--campaign', '--reason', 'qwen4-live'] if sec > 1800 else []),
-       '--purpose', 'qwen4-live', '--', L + '/serve.sh', str(a.port), str(a.chats), str(a.ctx), a.effort]
+       '--purpose', 'qwen4-live', '--desc', 'Live Qwen4 chat server for the owner, runs until it is stopped', '--', L + '/serve.sh', str(a.port), str(a.chats), str(a.ctx), a.effort, *more]
 stopping = False; notes = []
 def start():
     notes.clear(); c = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace', start_new_session=True)
@@ -28,11 +36,13 @@ def start():
             if 'not drained' in l: notes.append(l)
             sys.stderr.write(l); sys.stderr.flush()
     c.reader = threading.Thread(target=copy, daemon=True); c.reader.start(); return c
-c = start()
+c = None
 def stop(*_):
     global stopping; stopping = True
-    if c.poll() is None: c.send_signal(signal.SIGINT)
+    if c and c.poll() is None: c.send_signal(signal.SIGINT)
+# Before gpuq starts: a shell's background job ignores SIGINT and a child would inherit that; with a handler here it does not.
 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(s, stop)
+c = start()
 t = time.monotonic(); ready = False; tries = 0
 while True:
     if c.poll() is not None:

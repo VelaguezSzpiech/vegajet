@@ -33,14 +33,28 @@ __device__ __forceinline__ int sdot4(uint32_t a, uint32_t b, int acc) {
 }
 #endif
 
+#ifdef M5N_EX8
+// The compact loader permutes the low three code bits into this table. The high bit adds eight.
+// Each byte stays in [104, 152], so the addition cannot carry into its neighbour.
+__device__ __forceinline__ uint32_t e2m1_twice(uint32_t n) {
+    const uint32_t a = perm8(0x9084807eu, 0x7a787468u, n & 0x07070707u);
+    return (a + (n & 0x08080808u)) ^ 0x80808080u;
+}
+#endif
+
 // Four E2M1 codes (one nibble per byte) -> int8 {0,1,2,3,4,6,8,12} with sign. -0 decodes to 0.
 __device__ __forceinline__ uint32_t e2m1_i8(uint32_t n) {
+#ifdef M5N_EX8
+    const uint32_t twice = e2m1_twice(n);
+    return (twice & 0x80808080u) | ((twice >> 1u) & 0x7f7f7f7fu);
+#else
     const uint32_t sel = n & 0x07070707u;
     const uint32_t s = (n >> 3) & 0x01010101u;
     const uint32_t m = (s << 8) - s;
     const uint32_t pos = perm8(0x0C080604u, 0x03020100u, sel);
     const uint32_t neg = perm8(0xF4F8FAFCu, 0xFDFEFF00u, sel);
     return (neg & m) | (pos & ~m);
+#endif
 }
 
 // relu(16 tanh(x/16))^2 (squared_relu_tanh_clamp_scale = 16; the tanh clamp is applied before ReLU^2).

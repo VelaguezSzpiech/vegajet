@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// One independent group at the front of a product grid, or the prologue of Engram apply.
+// All sends precede all receives, including when a lane owns two cells.
+#pragma once
+#include "core/hy41_synth_stack_abi.hpp"
+namespace vegajet::hy41 {
+template<unsigned Kind> __device__ __forceinline__ void unpack_one(const SynthGatherOne& a, unsigned p, unsigned i, uint32_t b) {
+    unsigned seg=0;
+    static_assert(Kind==kSynthStack);
+    {
+        i+=stack_range(a.layer,p).begin;
+        if (i>=kStackIk) { seg=2; i-=kStackIk; }
+        else if (i>=kStackKv) { seg=1; i-=kStackKv; }
+    }
+    GP(uint32_t,a.y[seg])[i]=b;
+}
+template<unsigned Kind,unsigned Threads,bool ReceiveOnly=false> __device__ __forceinline__ bool gather_one(const SynthGatherOne& a) {
+    __shared__ uint32_t failed;
+    const uint32_t t=threadIdx.x, me=a.ex.card, tag=a.ex.tag;
+    if (!t) failed=__atomic_load_n(GP(uint32_t,a.ex.status),__ATOMIC_RELAXED);
+    __syncthreads();
+    if (failed) return false;
+    __syncthreads();
+    const unsigned n=ReceiveOnly ? 0u : stack_range(a.layer,me).count;
+    for (unsigned j=t;3*j<n;j+=Threads) {
+        uint32_t b[3]={};
+#pragma unroll
+        for (unsigned k=0;k<3;k++) if (3*j+k<n) {
+            b[k]=GP(const uint32_t,a.mine)[3*j+k];
+            unpack_one<Kind>(a,me,3*j+k,b[k]);
+        }
+        U4 x; x.x=b[0]; x.y=b[1]; x.z=b[2]; x.w=cell_check(x.x,x.y,x.z,tag);
+#pragma unroll
+        for (unsigned p=0;p<3;p++) if (p!=me) {
+            const uint64_t dst=a.ex.tx[p]+16ull*j;
+#ifdef HY41_EMU
+            *GP(U4,dst)=x;
+#else
+            asm volatile("global_store_dwordx4 %0, %1, off glc slc" : : "v"(dst),"v"(x) : "memory");
+#endif
+        }
+    }
+    __syncthreads();
+#ifndef HY41_EMU
+    const uint64_t start=__builtin_amdgcn_s_memrealtime();
+#endif
+#pragma nounroll
+    for (unsigned p=0;p<3;p++) if (p!=me) {
+        const unsigned count=stack_range(a.layer,p).count;
+        for (unsigned j=t;3*j<count;j+=Threads) {
+            const uint64_t src=a.ex.rx[p]+16ull*j;
+            U4 x;
+            for (;;) {
+#ifdef HY41_EMU
+                x=*GP(const U4,src);
+#else
+                asm volatile("global_load_dwordx4 %0, %1, off glc slc\n\ts_waitcnt vmcnt(0)" : "=&v"(x) : "v"(src) : "memory");
+#endif
+                if (x.w==cell_check(x.x,x.y,x.z,tag)) break;
+#ifndef HY41_EMU
+                if (__builtin_amdgcn_s_memrealtime()-start<=5000000ull) {
+                    asm volatile("s_sleep 4");
+                    continue;
+                }
+#endif
+                __atomic_store_n(&failed,1u,__ATOMIC_RELAXED); break;
+            }
+            if (x.w!=cell_check(x.x,x.y,x.z,tag)) continue;
+            unpack_one<Kind>(a,p,3*j,x.x);
+            if (3*j+1<count) unpack_one<Kind>(a,p,3*j+1,x.y);
+            if (3*j+2<count) unpack_one<Kind>(a,p,3*j+2,x.z);
+        }
+    }
+#ifndef HY41_EMU
+    __threadfence_block();
+#endif
+    __syncthreads();
+    if (failed && !t) __atomic_store_n(GP(uint32_t,a.ex.status),1u,__ATOMIC_RELAXED);
+    return !failed;
+}
+} // namespace vegajet::hy41

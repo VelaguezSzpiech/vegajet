@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// m5n_plan MODEL.GGUF : check the GGUF against the model description and print the TP=3 plan totals.
+// m5n_plan MODEL.gguf : check the GGUF against the model description and print the TP=3 plan totals.
 //   g++ -O2 -std=c++17 -I. tools/m5n/m5n_plan.cpp core/gguf_reader.cpp -o m5n_plan
 #include "core/m5n_model.hpp"
 
@@ -7,7 +7,7 @@
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: m5n_plan MODEL.GGUF\n");
+        std::fprintf(stderr, "usage: m5n_plan MODEL.gguf\n");
         return 2;
     }
     vegajet::GgufFile g;

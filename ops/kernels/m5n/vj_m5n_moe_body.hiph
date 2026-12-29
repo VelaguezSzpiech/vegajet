@@ -293,7 +293,12 @@ __device__ __forceinline__ void expert_row_tight(const uint8_t* rec, uint32_t R,
     for (uint32_t t = 0; t < NT; ++t) acc[t] = 0.0f;
     const uint32_t seg = M5N_LANE & 3u;
     uintptr_t codes = reinterpret_cast<uintptr_t>(rec), expos = codes + size_t(R) * (C / 2u);
+    // Expert rows and dimensions are below 2048. Keep the product in a single gfx906 instruction.
+#ifdef M5N_EX8
+    uint32_t first = __umul24(row, C / 32u) + b0, nb = b1 > b0 ? b1 - b0 : 0u;
+#else
     uint32_t first = row * (C / 32u) + b0, nb = b1 > b0 ? b1 - b0 : 0u;
+#endif
     VJ_OPAQUE_S(codes);
     VJ_OPAQUE_S(expos);
     VJ_FIRST_LANE(nb);  // computed in vector registers, the same in all lanes
@@ -384,7 +389,12 @@ __device__ __forceinline__ void moe_up_wg(const UpArgs& a, const uint3 b) {  // 
         for (uint32_t t = 0; t < ntok; ++t) {
             const size_t slot = size_t(item) * kItemTok + t;
             const float v = l < count ? crelu2(row_acc[t * 64u + split_src(l)]) : 0.0f;
+#ifdef M5N_EX8
+            const uint32_t start = __umul24(slot, a.hs);
+            quant_store64(v, a.h + start + tile * 64u, a.hsc + start / 32u + tile * 2u, count);
+#else
             quant_store64(v, a.h + slot * a.hs + tile * 64u, a.hsc + slot * (a.hs / 32u) + tile * 2u, count);
+#endif
         }
     }
 }
@@ -406,8 +416,14 @@ __device__ __forceinline__ void moe_down_wg(const DownArgs& a, const uint3 b, co
 #pragma unroll
     for (uint32_t t = 0; t < kItemTok; ++t) {
         const size_t slot = size_t(item) * kItemTok + (t < ntok ? t : 0);
+#ifdef M5N_EX8
+        const uint32_t start = __umul24(slot, a.hs);
+        act[t] = a.h + start;
+        acts[t] = a.hsc + start / 32u;
+#else
         act[t] = a.h + slot * a.hs;
         acts[t] = a.hsc + slot * (a.hs / 32u);
+#endif
     }
     __shared__ ActLds<One ? 1u : kItemTok> L;
     load_acts_global(L, ntok, act, acts, 2u * b0, 2u * (b1 - b0));

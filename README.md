@@ -6,22 +6,24 @@ I started with two used cards and a question: how fast could they run Ornith-122
 
 [Ready-made engines](#ready-made-engines-for-three-mi50-cards) · [DeepSeek recipe](docs/DEEPSEEK-V41-MI50-RECIPE.md) · [Quickstart](#quickstart-deepseek-on-three-mi50s) · [Build](#build-from-source) · [Roadmap](#full-project-roadmap--goal) · [Historical benchmarks](#full-benchmarks)
 
-## Ready-made engines for three MI50 cards
+## Unified 3-Layer VegaJet Engine for Three MI50 Cards
 
-Each model has its own engine and kernels. One script downloads the pinned weights, builds and serves:
+VegaJet combines a shared **Layer 1+2 C++20 Spine** (`core/spine/`, `ops/kernels/spine/` — unified HBM/junction/VrMem1 thermal guard, FP16 + row-scaled INT8 BAR0 AllReduce, 0 ms SuffixTrie + SpecFit cascade, and Two-Stage Quest 1M sparse indexer) with **Layer 3 pluggable tuned `gfx906` kernel packs** so every model keeps 100% of its hand-tuned throughput behind one CLI (`vegajet-run`):
 
 ```bash
 ./vegajet-run doctor
+./vegajet-run build spine                  # shared C++20 spine + unit tests + gfx906 Quest kernel
 ./vegajet-run download qwen4 && ./vegajet-run build qwen4
-./vegajet-run serve qwen4        # OpenAI-style server on http://127.0.0.1:8090/v1
+./vegajet-run serve qwen4                  # OpenAI/Anthropic server on http://127.0.0.1:8090/v1
 ```
 
-| Name | Model | One chat, tok/s | Several chats, together | State |
-|---|---|---:|---:|---|
-| `qwen4` | [Qwen4-35B-A3B](docs/models/QWEN4.md) UD-Q4_K_XL | 212, with drafts about 310 | 1,029 (24 chats, engine only) | ready |
-| `mistral-nano` | [Mistral 5 Nano](docs/models/MISTRAL5_NANO.md) 95B-A7B | 214, with drafts about 272 | 548 (4 chats) | ready |
-| `deepseek` | [DeepSeek V4.1 Flash 1214](recipes/deepseek-v4.1-flash-1214/README.md), pruned, 1M context | 105 to 140 with drafts | one chat at a time | ready after a one-time conversion |
-| `deepseek-iq1m` | [DeepSeek with all experts](docs/models/DEEPSEEK_IQ1M.md), part in host RAM | 38 without drafts | | experimental, no server yet |
+| Name | Model | One chat, tok/s | Several chats, together | Context | State |
+|---|---|---:|---|---:|---|
+| `qwen4` | [Qwen4-35B-A3B](docs/models/QWEN4.md) UD-Q4_K_XL | 293–419 with drafts | 492 (4 chats), 30×118K swarm | 122,880 | ready |
+| `hy41` | [Hy4.1 Flash](docs/models/HY41.md) IQ3_S + DFly2.1 Q8 | 152–205 with drafts | up to 4 chats | 1,048,576 | ready |
+| `mistral-nano` | [Mistral 5 Nano](docs/models/MISTRAL5_NANO.md) 95B-A7B Q8 / Turbo INT8 | up to 272 with MTP | 89.05 Q8 / 93.30 Turbo × 10 chats @ 250K | 250,880 | ready |
+| `deepseek` | [DeepSeek V4.1 Flash 1214](recipes/deepseek-v4.1-flash-1214/README.md), Recipe E / GIGA | 105–140 with drafts | one chat at a time | 1,048,576 | ready after pack |
+| `deepseek-iq1m` | [DeepSeek with all experts](docs/models/DEEPSEEK_IQ1M.md), part in host RAM | 38 without drafts | — | 1,048,576 | experimental |
 
 Measured on one rig in December 2026; the linked guides give the conditions. All need exactly three MI50 32 GB cards with large BAR, forced airflow and 64 GB of host RAM. Compiled and tested with TheRock ROCm 7.12; set `VEGAJET_ROCM_PATH` to yours.
 

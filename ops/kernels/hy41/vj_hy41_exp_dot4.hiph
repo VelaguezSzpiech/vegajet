@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Routed expert weights as signed bytes, four per v_dot4_i32_i8, activations as three signed bytes each (base 252, about 24 bits, one scale
+// per 16 activations). Decoders by lane balance (vj_hy41_exp_fused.hip, ed5f8240 and its working tree of 2026-12-25), taken over unchanged;
+// new here: quad_act, in which the four lanes of a quad prepare the 16 activations of one lane. Products and sums in a lane are exact
+// integers; the activations are rounded once, to 1 / (126 * 252 * 252 * 2) of the largest of their 16.
+#pragma once
+#include "core/ggml_iq_tables.hpp"
+#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/vj_hy41_exp_abi.hpp"
+namespace hy41_dot4 {
+using namespace vegajet::hy41;
+using namespace vegajet::hy41::simd;
+#ifdef HY41_EMU
+inline int32_t sdot4(uint32_t a, uint32_t b, int32_t c) { for (int i = 0; i < 4; ++i) c += int32_t(int8_t(a >> (8 * i))) * int32_t(int8_t(b >> (8 * i))); return c; }
+inline uint32_t v_perm(uint32_t hi, uint32_t lo, uint32_t sel) {
+    uint32_t out = 0u;
+    for (int i = 0; i < 4; ++i) { const uint32_t s = (sel >> (8 * i)) & 0xFFu; out |= (s < 4u ? (lo >> (8u * s)) & 0xFFu : s < 8u ? (hi >> (8u * (s - 4u))) & 0xFFu : s == 12u ? 0u : 0xFFu) << (8 * i); }
+    return out;
+}
+inline uint32_t v_bfi(uint32_t m, uint32_t a, uint32_t b) { return (m & a) | (~m & b); }
+inline uint32_t v_xad(uint32_t a, uint32_t b, uint32_t c) { return (a ^ b) + c; }
+inline int f2i_rn(float v) { return int(__builtin_nearbyintf(v)); }
+#else
+__device__ __forceinline__ int32_t sdot4(uint32_t a, uint32_t b, int32_t c) { return __builtin_amdgcn_sdot4(int32_t(a), int32_t(b), c, false); }
+__device__ __forceinline__ uint32_t v_perm(uint32_t hi, uint32_t lo, uint32_t sel) { return __builtin_amdgcn_perm(hi, lo, sel); }
+__device__ __forceinline__ uint32_t v_bfi(uint32_t m, uint32_t a, uint32_t b) { uint32_t o; asm("v_bfi_b32 %0, %1, %2, %3" : "=v"(o) : "v"(m), "v"(a), "v"(b)); return o; }
+__device__ __forceinline__ uint32_t v_xad(uint32_t a, uint32_t b, uint32_t c) { uint32_t o; asm("v_xad_u32 %0, %1, %2, %3" : "=v"(o) : "v"(a), "v"(b), "v"(c)); return o; }
+__device__ __forceinline__ int f2i_rn(float v) { return __float2int_rn(v); }
+#endif
+// x: the four activations of part k of a lane (x_perm<F>(k, 0..3)), one part per lane of a quad. out: their three byte planes, and the scale
+// that undoes it, times mult.
+template <uint32_t F> __device__ __forceinline__ void quad_act(const float x[4], float mult, uint4& out) {
+    float peak = fmaxf(fmaxf(__builtin_fabsf(x[0]), __builtin_fabsf(x[1])), fmaxf(__builtin_fabsf(x[2]), __builtin_fabsf(x[3])));
+    peak = fmaxf(peak, dpp<0xb1>(peak));
+    peak = fmaxf(peak, dpp<0x4e>(peak));
+    constexpr float kFmtScale = F == 18u ? .5f : F == 16u || F == 22u ? .25f : 1.f;
+    const float inv = peak > 0.f ? 126.f / peak : 0.f;
+    uint32_t p[3] = {0u, 0u, 0u};
+#pragma unroll
+    for (uint32_t j = 0; j < 4u; ++j) {
+        float v = x[j] * inv;
+#pragma unroll
+        for (uint32_t q = 0; q < 3u; ++q) {
+            const int d = f2i_rn(v);
+            p[q] |= (uint32_t(d) & 255u) << (8u * j);
+            v = (v - float(d)) * 252.f;
+        }
+    }
+    out.x = p[0], out.y = p[1], out.z = p[2], out.w = bits(peak * (kFmtScale / 126.f) * mult);
+}
+constexpr uint32_t fmt_tab_words(uint32_t fmt) {
+    return fmt == 23u ? 0u : fmt == 22u ? 1024u : 512u;
+}
+template <uint32_t F> struct FmtTab {
+    static constexpr uint32_t kWords = fmt_tab_words(F);
+    uint32_t w[kWords ? kWords : 4u];
+};
+constexpr uint32_t iq2_mag_idx(uint32_t v) { return v == 8u ? 0u : v == 25u ? 1u : 2u; }
+
+template <uint32_t F> constexpr FmtTab<F> make_fmt_tab() {
+    namespace t = vegajet::ggml_tables;
+    FmtTab<F> tab{};
+    if constexpr (F == 21u) {
+        // IQ3_S: 512 x u32 = 2 KiB, stored in [w0, w2, w1, w3] byte order for direct shift+mask sign extraction.
+        for (uint32_t i = 0; i < 512u; ++i) {
+            const uint32_t g = t::iq3s_grid[i];
+            const uint32_t w0 = g & 0xFFu, w1 = (g >> 8) & 0xFFu, w2 = (g >> 16) & 0xFFu, w3 = (g >> 24) & 0xFFu;
+            tab.w[i] = w0 | (w2 << 8) | (w1 << 16) | (w3 << 24);
+        }
+    } else if constexpr (F == 22u) {
+        // IQ2_S: 1024 x u32 = 4 KiB compact 2-bit mag indices in natural [w0, w1, w2, w3] (lo2) and [w4, w5, w6, w7] (bits 2..3).
+        for (uint32_t i = 0; i < 1024u; ++i) {
+            const uint64_t g = t::iq2s_grid[i];
+            uint32_t m[8]{};
+            for (uint32_t j = 0; j < 8u; ++j) m[j] = iq2_mag_idx(static_cast<uint32_t>((g >> (8u * j)) & 0xFFu));
+            const uint32_t lo = m[0] | (m[1] << 8) | (m[2] << 16) | (m[3] << 24);
+            const uint32_t hi = m[4] | (m[5] << 8) | (m[6] << 16) | (m[7] << 24);
+            tab.w[i] = lo | (hi << 2);
+        }
+    } else if constexpr (F == 16u) {
+        for (uint32_t i = 0; i < 256u; ++i) {
+            const uint64_t g = t::iq2xxs_grid[i];
+            uint32_t m[8]{};
+            for (uint32_t j = 0; j < 8u; ++j) m[j] = iq2_mag_idx(static_cast<uint32_t>((g >> (8u * j)) & 0xFFu));
+            const uint32_t lo = m[0] | (m[1] << 8) | (m[2] << 16) | (m[3] << 24);
+            const uint32_t hi = m[4] | (m[5] << 8) | (m[6] << 16) | (m[7] << 24);
+            tab.w[i] = lo | (hi << 2);
+        }
+        for (uint32_t i = 0; i < 128u; ++i) {
+            const uint32_t s = t::ksigns_iq2xs[i];
+            uint32_t lo = 0u, hi = 0u;
+            for (uint32_t j = 0; j < 4u; ++j) {
+                if ((s >> j) & 1u) lo |= 0x04u << (8u * j);
+                if ((s >> (j + 4u)) & 1u) hi |= 0x04u << (8u * j);
+            }
+            tab.w[256u + 2u * i] = lo;
+            tab.w[256u + 2u * i + 1u] = hi;
+        }
+    } else if constexpr (F == 18u) {
+        for (uint32_t i = 0; i < 256u; ++i) tab.w[i] = t::iq3xxs_grid[i];
+        for (uint32_t i = 0; i < 128u; ++i) {
+            const uint32_t s = t::ksigns_iq2xs[i];
+            uint32_t lo = 0u, hi = 0u;
+            for (uint32_t j = 0; j < 4u; ++j) {
+                if ((s >> j) & 1u) lo |= 0x01u << (8u * j);
+                if ((s >> (j + 4u)) & 1u) hi |= 0x01u << (8u * j);
+            }
+            tab.w[256u + 2u * i] = lo;
+            tab.w[256u + 2u * i + 1u] = hi;
+        }
+    }
+    return tab;
+}
+
+template <uint32_t F> constexpr uint32_t iq4_word(uint32_t base) {
+    namespace t = vegajet::ggml_tables;
+    return (static_cast<uint32_t>(static_cast<uint8_t>(t::kvalues_iq4nl[base + 0u]))) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(t::kvalues_iq4nl[base + 1u])) << 8) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(t::kvalues_iq4nl[base + 2u])) << 16) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(t::kvalues_iq4nl[base + 3u])) << 24);
+}
+constexpr uint32_t kIq4T0 = iq4_word<23u>(0u);
+constexpr uint32_t kIq4T1 = iq4_word<23u>(4u);
+constexpr uint32_t kIq4T2 = iq4_word<23u>(8u);
+constexpr uint32_t kIq4T3 = iq4_word<23u>(12u);
+
+struct ActState {
+    uint32_t x0[4], x1[4], x2[4];
+    float s0_eff;
+};
+
+template <uint32_t F> constexpr uint32_t x_perm(uint32_t k, uint32_t j) {
+    if constexpr (F == 23u) {
+        return (k & 2u) * 4u + (k & 1u) + 2u * j;
+    } else if constexpr (F == 21u) {
+        constexpr uint32_t map[4] = {0u, 2u, 1u, 3u};
+        return 4u * k + map[j];
+    } else {
+        return 4u * k + j;
+    }
+}
+
+__device__ __forceinline__ void dot3(uint32_t sw, uint32_t p0, uint32_t p1, uint32_t p2, int32_t& d0, int32_t& d1, int32_t& d2) {
+    d0 = sdot4(sw, p0, d0);
+    d1 = sdot4(sw, p1, d1);
+    d2 = sdot4(sw, p2, d2);
+}
+
+__device__ __forceinline__ float finish3(int32_t d0, int32_t d1, int32_t d2, float dl) {
+    constexpr float kInv252 = 1.0f / 252.0f;
+    const float acc = fmaf(fmaf(static_cast<float>(d2), kInv252, static_cast<float>(d1)), kInv252, static_cast<float>(d0));
+    return dl * acc;
+}
+
+template <uint32_t F> struct LaneF;
+
+template <> struct LaneF<23u> {
+    struct Row { uint2 q, h; };
+    uint32_t a, h, s4, s2;
+    __device__ __forceinline__ LaneF(ExpOff o, uint32_t l, uint32_t base) {
+        a = base + o.a; h = base + o.h;
+        s4 = (l >> 1) << 2; s2 = 16u + ((l >> 1) << 1);
+    }
+    __device__ __forceinline__ void step(uint32_t st) { a += st; h += st; }
+    __device__ __forceinline__ Row fetch(G<const uint8_t> w) const {
+        Row r;
+        __builtin_memcpy(&r.q, w + a, 8);
+        __builtin_memcpy(&r.h, w + h, 8);
+        return r;
+    }
+    __device__ __forceinline__ float eval(const Row& r, const ActState& st, Lds) const {
+        const uint32_t ls = ubfe(r.h.y, s4, 4u) | (ubfe(r.h.x, s2, 2u) << 4);
+        const float dl = (half(r.h.x) * static_cast<float>(static_cast<int>(ls) - 32)) * st.s0_eff;
+        int32_t d0 = 0, d1 = 0, d2 = 0;
+        const auto dec_dot = [&](uint32_t q_raw, uint32_t k_lo, uint32_t k_hi) {
+            const uint32_t n_lo = q_raw & 0x07070707u;
+            const uint32_t m_lo = v_perm(0x000000FFu, 0u, (q_raw >> 1) & 0x04040404u);
+            const uint32_t w_lo = v_bfi(m_lo, v_perm(kIq4T3, kIq4T2, n_lo), v_perm(kIq4T1, kIq4T0, n_lo));
+            dot3(w_lo, st.x0[k_lo], st.x1[k_lo], st.x2[k_lo], d0, d1, d2);
+            const uint32_t n_hi = (q_raw >> 4) & 0x07070707u;
+            const uint32_t m_hi = v_perm(0x000000FFu, 0u, (q_raw >> 5) & 0x04040404u);
+            const uint32_t w_hi = v_bfi(m_hi, v_perm(kIq4T3, kIq4T2, n_hi), v_perm(kIq4T1, kIq4T0, n_hi));
+            dot3(w_hi, st.x0[k_hi], st.x1[k_hi], st.x2[k_hi], d0, d1, d2);
+        };
+        dec_dot(r.q.x, 0u, 1u);
+        dec_dot(r.q.y, 2u, 3u);
+        return finish3(d0, d1, d2, dl);
+    }
+};
+
+template <> struct LaneF<21u> {
+    struct Row { uint32_t A, h; uint16_t B, d; };
+    uint32_t a, b, h, d, sn, ss, two;
+    __device__ __forceinline__ LaneF(ExpOff o, uint32_t l, uint32_t base) {
+        a = base + o.a; b = base + o.b; h = base + o.h; d = base + o.d;
+        sn = 4u * (l & 3u); ss = 16u + 4u * ((l >> 1) & 1u); two = 2u;
+    }
+    __device__ __forceinline__ void step(uint32_t st) { a += st; b += st; h += st; d += st; }
+    __device__ __forceinline__ Row fetch(G<const uint8_t> w) const {
+        Row r;
+        __builtin_memcpy(&r.A, w + a, 4);
+        __builtin_memcpy(&r.B, w + b, 2);
+        __builtin_memcpy(&r.h, w + h, 4);
+        __builtin_memcpy(&r.d, w + d, 2);
+        return r;
+    }
+    __device__ __forceinline__ float eval(const Row& r, const ActState& st, Lds tab) const {
+        const uint32_t n = r.h >> sn, B = r.B;
+        const float dl = (half(r.d) * static_cast<float>(2u * ubfe(r.h, ss, 4u) + 1u)) * st.s0_eff;
+        const uint32_t m0 = lds_at<uint32_t>(tab, byte_shl<0>(r.A, two) | ((n << 10) & 0x400u));
+        const uint32_t m1 = lds_at<uint32_t>(tab, byte_shl<2>(r.A, two) | ((n << 9) & 0x400u));
+        const uint32_t m2 = lds_at<uint32_t>(tab, byte_shl<0>(B, two) | ((n << 8) & 0x400u));
+        const uint32_t m3 = lds_at<uint32_t>(tab, byte_shl<1>(B, two) | ((n << 7) & 0x400u));
+        int32_t d0 = 0, d1 = 0, d2 = 0;
+        const auto sdot_blk = [&](uint32_t mag, uint32_t k) {
+            const uint32_t ones = ((r.A >> (15u - 2u * k)) & 0x00010001u) | ((r.A >> (6u - 2u * k)) & 0x01000100u);
+            const uint32_t xm = v_perm(0u, 0x0000FF00u, ones);
+            dot3(v_xad(mag, xm, ones), st.x0[k], st.x1[k], st.x2[k], d0, d1, d2);
+        };
+        sdot_blk(m0, 0u);
+        sdot_blk(m1, 1u);
+        sdot_blk(m2, 2u);
+        sdot_blk(m3, 3u);
+        return finish3(d0, d1, d2, dl);
+    }
+};
+
+template <> struct LaneF<22u> {
+    struct Row { uint32_t a, b, d; };
+    uint32_t a, b, d;
+    __device__ __forceinline__ LaneF(ExpOff o, uint32_t, uint32_t base) {
+        a = base + o.a; b = base + o.b; d = base + o.d;
+    }
+    __device__ __forceinline__ void step(uint32_t st) { a += st; b += st; d += st; }
+    __device__ __forceinline__ Row fetch(G<const uint8_t> w) const {
+        Row r{};
+        __builtin_memcpy(&r.d, w + d, 2);
+        __builtin_memcpy(&r.a, w + a, 4);
+        __builtin_memcpy(&r.b, w + b, 1);
+        return r;
+    }
+    __device__ __forceinline__ float eval(const Row& r, const ActState& st, Lds tab) const {
+        const float dl = (half(r.d) * (static_cast<float>(r.b >> 4) + 0.5f)) * st.s0_eff;
+        const uint32_t idx0 = (r.a & 255u) | ((r.b & 3u) << 8);
+        const uint32_t idx1 = ((r.a >> 8) & 255u) | (((r.b >> 2) & 3u) << 8);
+        const uint32_t g0 = lds_at<uint32_t>(tab, 4u * idx0);
+        const uint32_t g1 = lds_at<uint32_t>(tab, 4u * idx1);
+        int32_t d0 = 0, d1 = 0, d2 = 0;
+        const auto perm_dot = [&](uint32_t mag_sel, uint32_t s_hi, uint32_t s_lo, uint32_t k) {
+            const uint32_t sel = (mag_sel & 0x03030303u) | (s_lo & 0x00000404u) | (s_hi & 0x04040000u);
+            dot3(v_perm(0x00D5E7F8u, 0x002B1908u, sel), st.x0[k], st.x1[k], st.x2[k], d0, d1, d2);
+        };
+        perm_dot(g0,      r.a >> 4u, r.a >> 21u, 0u);
+        perm_dot(g0 >> 2, r.a >> 2u, r.a >> 19u, 1u);
+        perm_dot(g1,      r.a,       r.a >> 17u, 2u);
+        perm_dot(g1 >> 2, r.a << 2u, r.a >> 15u, 3u);
+        return finish3(d0, d1, d2, dl);
+    }
+};
+
+template <> struct LaneF<16u> {
+    struct Row { uint32_t a, b, d; };
+    uint32_t a, d, shift;
+    __device__ __forceinline__ LaneF(ExpOff o, uint32_t l, uint32_t base) {
+        a = (base + o.a) & ~7u; d = base + o.d; shift = l & 1u;
+    }
+    __device__ __forceinline__ void step(uint32_t st) { a += st; d += st; }
+    __device__ __forceinline__ Row fetch(G<const uint8_t> w) const {
+        Row r{};
+        __builtin_memcpy(&r.d, w + d, 2);
+        __builtin_memcpy(&r.a, w + a, 4);
+        __builtin_memcpy(&r.b, w + a + 4, 4);
+        return r;
+    }
+    __device__ __forceinline__ float eval(const Row& r, const ActState& st, Lds tab) const {
+        const uint32_t q = shift ? r.b : r.a;
+        const uint32_t code = q >> 16;
+        const uint32_t scale = (r.a >> 30) | ((r.b >> 30) << 2);
+        const float dl = (half(r.d) * (static_cast<float>(scale) + 0.5f)) * st.s0_eff;
+        const uint32_t g0 = lds_at<uint32_t>(tab, 4u * (q & 255u));
+        const uint32_t g1 = lds_at<uint32_t>(tab, 4u * ((q >> 8) & 255u));
+        const uint64_t s0 = lds_at<uint64_t>(tab, 1024u + 8u * (code & 127u));
+        const uint64_t s1 = lds_at<uint64_t>(tab, 1024u + 8u * ((code >> 7) & 127u));
+        int32_t d0 = 0, d1 = 0, d2 = 0;
+        dot3(v_perm(0x00D5E7F8u, 0x002B1908u, (g0 & 0x03030303u) | static_cast<uint32_t>(s0)), st.x0[0], st.x1[0], st.x2[0], d0, d1, d2);
+        dot3(v_perm(0x00D5E7F8u, 0x002B1908u, ((g0 >> 2) & 0x03030303u) | static_cast<uint32_t>(s0 >> 32)), st.x0[1], st.x1[1], st.x2[1], d0, d1, d2);
+        dot3(v_perm(0x00D5E7F8u, 0x002B1908u, (g1 & 0x03030303u) | static_cast<uint32_t>(s1)), st.x0[2], st.x1[2], st.x2[2], d0, d1, d2);
+        dot3(v_perm(0x00D5E7F8u, 0x002B1908u, ((g1 >> 2) & 0x03030303u) | static_cast<uint32_t>(s1 >> 32)), st.x0[3], st.x1[3], st.x2[3], d0, d1, d2);
+        return finish3(d0, d1, d2, dl);
+    }
+};
+
+template <> struct LaneF<18u> {
+    struct Row { uint32_t a, b, d; };
+    uint32_t a, b, d, shift, two;
+    __device__ __forceinline__ LaneF(ExpOff o, uint32_t l, uint32_t base) {
+        a = base + o.a; b = (base + o.b) & ~3u; d = base + o.d;
+        shift = 16u * (l & 1u); two = 2u;
+    }
+    __device__ __forceinline__ void step(uint32_t st) { a += st; b += st; d += st; }
+    __device__ __forceinline__ Row fetch(G<const uint8_t> w) const {
+        Row r{};
+        __builtin_memcpy(&r.d, w + d, 2);
+        __builtin_memcpy(&r.a, w + a, 4);
+        __builtin_memcpy(&r.b, w + b, 4);
+        return r;
+    }
+    __device__ __forceinline__ float eval(const Row& r, const ActState& st, Lds tab) const {
+        const uint32_t code = r.b >> shift;
+        const uint32_t scale = ((r.b >> 14) & 3u) | ((r.b >> 30) << 2);
+        const float dl = (half(r.d) * (static_cast<float>(scale) + 0.5f)) * st.s0_eff;
+        const uint32_t m0 = lds_at<uint32_t>(tab, byte_shl<0>(r.a, two));
+        const uint32_t m1 = lds_at<uint32_t>(tab, byte_shl<1>(r.a, two));
+        const uint32_t m2 = lds_at<uint32_t>(tab, byte_shl<2>(r.a, two));
+        const uint32_t m3 = lds_at<uint32_t>(tab, byte_shl<3>(r.a, two));
+        const uint64_t s0 = lds_at<uint64_t>(tab, 1024u + 8u * (code & 127u));
+        const uint64_t s1 = lds_at<uint64_t>(tab, 1024u + 8u * ((code >> 7) & 127u));
+        int32_t d0 = 0, d1 = 0, d2 = 0;
+        const auto sdot_one = [&](uint32_t mag, uint32_t ones, uint32_t k) {
+            dot3(v_xad(mag, v_perm(0u, 0x0000FF00u, ones), ones), st.x0[k], st.x1[k], st.x2[k], d0, d1, d2);
+        };
+        sdot_one(m0, static_cast<uint32_t>(s0), 0u);
+        sdot_one(m1, static_cast<uint32_t>(s0 >> 32), 1u);
+        sdot_one(m2, static_cast<uint32_t>(s1), 2u);
+        sdot_one(m3, static_cast<uint32_t>(s1 >> 32), 3u);
+        return finish3(d0, d1, d2, dl);
+    }
+};
+
+// ---- IQ3_S with the signs in natural order (pack_exp_signs of vj_hy41_down_sets_abi.hpp), format number 121 here.
+// Every weight is +-(2 k + 1), k = 0..7. With a mask m of 0 or 255 per byte, k ^ m is k or -k - 1, so +-(2 k + 1) = 2 (k ^ m) + 1:
+// one xor per four weights, and a term that depends on the activations only (half of their sum, half).
+constexpr uint32_t kSignWords = 512u;
+struct TabS { uint32_t w[512u + kSignWords]; };
+constexpr TabS make_tab_s() {
+    TabS t{};
+    for (uint32_t i = 0; i < 512u; ++i) t.w[i] = ((vegajet::ggml_tables::iq3s_grid[i] - 0x01010101u) >> 1) & 0x07070707u;
+    for (uint32_t i = 0; i < 256u; ++i) for (uint32_t j = 0; j < 8u; ++j) if ((i >> j) & 1u) t.w[512u + 2u * i + j / 4u] |= 255u << (8u * (j & 3u));
+    return t;
+}
+struct LaneS {
+    using Row = LaneF<21u>::Row;
+    uint32_t a, b, h, d, sn, ss, two, three;
+    float half_sum;
+    __device__ __forceinline__ LaneS(ExpOff o, uint32_t l, uint32_t base) {
+        a = base + o.a; b = base + o.b; h = base + o.h; d = base + o.d;
+        sn = 4u * (l & 3u); ss = 16u + 4u * ((l >> 1) & 1u); two = 2u; three = 3u; half_sum = 0.f;
+    }
+    __device__ __forceinline__ Row fetch(G<const uint8_t> w) const {
+        Row r;
+        __builtin_memcpy(&r.A, w + a, 4);
+        __builtin_memcpy(&r.B, w + b, 2);
+        __builtin_memcpy(&r.h, w + h, 4);
+        __builtin_memcpy(&r.d, w + d, 2);
+        return r;
+    }
+    __device__ __forceinline__ void prepare(const ActState& st) {
+        int32_t d0 = 0, d1 = 0, d2 = 0;
+#pragma unroll
+        for (uint32_t k = 0; k < 4u; ++k) dot3(0x01010101u, st.x0[k], st.x1[k], st.x2[k], d0, d1, d2);
+        half_sum = .5f * finish3(d0, d1, d2, 1.f);
+    }
+    __device__ __forceinline__ float eval(const Row& r, const ActState& st, Lds tab) const {
+        const uint32_t n = r.h >> sn, B = r.B;
+        const float dl = (half(r.d) * static_cast<float>(4u * ubfe(r.h, ss, 4u) + 2u)) * st.s0_eff;   // 2 (2 s + 1): the weights here are halves
+        const uint32_t m0 = lds_at<uint32_t>(tab, byte_shl<0>(r.A, two) | ((n << 10) & 0x400u));
+        const uint32_t m1 = lds_at<uint32_t>(tab, byte_shl<2>(r.A, two) | ((n << 9) & 0x400u));
+        const uint32_t m2 = lds_at<uint32_t>(tab, byte_shl<0>(B, two) | ((n << 8) & 0x400u));
+        const uint32_t m3 = lds_at<uint32_t>(tab, byte_shl<1>(B, two) | ((n << 7) & 0x400u));
+        const uint64_t s0 = lds_at<uint64_t>(tab, 2048u + byte_shl<1>(r.A, three)), s1 = lds_at<uint64_t>(tab, 2048u + byte_shl<3>(r.A, three));
+        int32_t d0 = 0, d1 = 0, d2 = 0;
+        dot3(m0 ^ uint32_t(s0), st.x0[0], st.x1[0], st.x2[0], d0, d1, d2);
+        dot3(m1 ^ uint32_t(s0 >> 32), st.x0[1], st.x1[1], st.x2[1], d0, d1, d2);
+        dot3(m2 ^ uint32_t(s1), st.x0[2], st.x1[2], st.x2[2], d0, d1, d2);
+        dot3(m3 ^ uint32_t(s1 >> 32), st.x0[3], st.x1[3], st.x2[3], d0, d1, d2);
+        constexpr float inv = 1.f / 252.f;
+        return dl * (fmaf(fmaf(float(d2), inv, float(d1)), inv, float(d0)) + half_sum);
+    }
+};
+}  // namespace hy41_dot4

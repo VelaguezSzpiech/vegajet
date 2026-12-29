@@ -1,17 +1,27 @@
 {
   "qwen4": {
-    "title": "Qwen4-35B-A3B (UD-Q4_K_XL)",
+    "title": "Qwen4-35B-A3B (UD-Q4_K_XL, 30x118K swarm + ablit)",
     "status": "ready", "port": 8090, "disk_gb": 47, "model_id": "qwen4-35b-a3b", "guide": "docs/models/QWEN4.md",
-    "speed": "212 tok/s raw, about 310 with drafts, 24 chats 1,029 together",
+    "max_ctx": 122880, "max_chats": 30,
+    "speed": "293-419 tok/s single, 492 tok/s 4-at-once, 30x118K swarm",
     "files": [
       {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "rev": "3260a77d6f04ad2a5b227b1915b6a1d148140fad", "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002", "ext": "gguf", "size": 24719106144, "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"},
       {"repo": "unsloth/Qwen4-35B-A3B-GGUF", "rev": "3260a77d6f04ad2a5b227b1915b6a1d148140fad", "path": "engram/Qwen4-35B-A3B-engram-Q8_0", "ext": "gguf_file", "size": 21760487616, "sha256": "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec"}
     ]
   },
+  "hy41": {
+    "title": "Hy4.1 Flash (IQ3_S + DFly2.1 Q8 + 1M context)",
+    "status": "ready", "port": 8100, "disk_gb": 54, "model_id": "hy41-flash", "guide": "docs/models/HY41.md",
+    "max_ctx": 1048576, "max_chats": 4,
+    "speed": "152-205 tok/s with DFly2.1 drafts, 1M context window",
+    "note": "Point --model at the folder containing Hy4.1-flash-IQ3_S shards, engram prefix, and dfly2.1-q8_0.safetensors.",
+    "files": []
+  },
   "mistral-nano": {
-    "title": "Mistral 5 Nano (NemoChonk-Nano-95B-A7B, Q8_0 + MXFP4 + MTP)",
+    "title": "Mistral 5 Nano (NemoChonk-Nano-95B-A7B, Q8 + Turbo INT8 BAR0, 10x250K)",
     "status": "ready", "port": 8137, "disk_gb": 56, "model_id": "mistral-5-nano", "guide": "docs/models/MISTRAL5_NANO.md",
-    "speed": "214 tok/s raw, about 272 with MTP, four chats 548 together",
+    "max_ctx": 250880, "max_chats": 10,
+    "speed": "89.05 Q8 / 93.30 Turbo tok/s per chat x 10 sessions @ 250K (up to 272 tok/s single)",
     "files": [
       {"repo": "sh0wie/NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4-MTP-GGUF", "rev": "c1b9568b569f930aa844fabacb3126af168bb00c", "path": "NemoChonk-Nano-95B-A7B-Preview-Q8_0-MXFP4-MTP", "ext": "gguf", "size": 55182847168, "sha256": "a350a65a5acf517b4cc999f956be6dec166e7642bdacb0c6abbf4dfd2e675193"},
       {"repo": "mistralai/NemoChonk-Nano-95B-A7B-Preview", "rev": "001e8a39c5a0559a4da5683056bcc5547f0a2a18", "path": "tekken.json", "size": 33528416, "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"},
@@ -19,19 +29,21 @@
     ]
   },
   "deepseek": {
-    "title": "DeepSeek V4.1 Flash 1214 (GIGA FITQ, 6,248 experts, 1M context)",
+    "title": "DeepSeek V4.1 Flash 1214 (Recipe E / GIGA FITQ, 6,248 experts, 1M context)",
     "status": "needs-pack", "port": 8080, "disk_gb": 600, "model_id": "ds41", "guide": "recipes/deepseek-v4.1-flash-1214/README.md",
-    "speed": "105 to 140 tok/s with drafts in live chats",
+    "max_ctx": 1048576, "max_chats": 1,
+    "speed": "105 to 140 tok/s with DSpark drafts in live chats",
     "note": "The weights are converted once from the official checkpoint. Follow the guide, then point --model at the finished pack and --engram at the folder with shards 47 and 48.",
     "files": []
   },
   "deepseek-iq1m": {
     "title": "DeepSeek V4.1 Flash 1214 (GSQ-RCO IQ1_M, all 384 experts, part of them in host RAM)",
     "status": "experimental", "disk_gb": 122, "guide": "docs/models/DEEPSEEK_IQ1M.md",
+    "max_ctx": 1048576, "max_chats": 1,
     "speed": "38 tok/s raw over a 6,396-token run (development kernel set)",
     "note": "Research engine: no chat server yet. build makes the kernels and the decode and probe programs.",
     "files": [
-      {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005", "ext": "gguf", "size": 5779749, "sha256": "d382675d3c36746e39bc332d8917df124b4f27c8383c4ae3700cf436d4dcbf60"},
+      {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005", "ext": "gguf", "size": 5779749, "sha256": "d382675d3c36746e39bc332d8917df124b4f74d0c1406f22713a6ee45ce4e31ec"},
       {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00002-of-00005", "ext": "gguf", "size": 39906244064, "sha256": "733b153bb47ba1e4e988f0ce4e293a2181c76379cdd8987342ef5aa204dc43e8"},
       {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00003-of-00005", "ext": "gguf", "size": 39052700384, "sha256": "d1847b0e7cffc0fca110de5107ecb17055c06dcce3140e84b30e28ad301291ca"},
       {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00004-of-00005", "ext": "gguf", "size": 39715165312, "sha256": "ce383262780b36df5e2ab1f0395b4c0eb0f95d37d1c722dfd5b543ab71f34665"},

@@ -20,6 +20,9 @@
 #include <vector>
 
 #include <immintrin.h>
+#ifdef M5N_TAGS
+#include "core/ds41_tag_mri.hpp"
+#endif
 
 namespace vjhsa {
 
@@ -47,6 +50,10 @@ struct Queue;
 struct System {
     std::vector<Queue*> queues;
     std::vector<void*> blocks;  // every pool allocation, for release()
+#ifdef M5N_COW
+    std::vector<std::pair<void*,size_t>> reservations, mappings;
+    std::vector<hsa_amd_vmem_alloc_handle_t> handles;
+#endif
     bool live = false;
     bool release(double seconds = 2);
     std::vector<hsa_agent_t> gpus, all;
@@ -192,6 +199,28 @@ struct Queue {
     static constexpr uint32_t kRing = 16384;
     uint64_t next = 0, published = 0;
     hsa_signal_t done{};
+#ifdef M5N_TAGS
+    Kernel stamp;
+    uint64_t* ticks=nullptr;
+    bool tag=false;
+    uint64_t weights=0;
+    std::vector<std::string> labels;
+    std::map<std::string,uint64_t> totals;
+    void mark(){
+        struct KA {uint64_t* dst; uint32_t idx;};
+        if(labels.size()>=2048)die("MRI overflow");
+        dispatch(stamp,KA{ticks,uint32_t(labels.size())},true,1,1,1,1);
+    }
+    void read_tags(){
+        tag=false;
+        uint64_t buf[2048];
+        sys->from_device(buf,ticks,8*(labels.size()+1));
+        auto agg=vegajet::ds41tagmri::aggregate_stamps(buf,labels.data(),labels.size());
+        if(agg.total_ticks!=agg.sum_delta_ticks)die("nonmonotone MRI");
+        for(auto& g:agg.groups)totals[g.name]+=g.ticks;
+        labels.clear();
+    }
+#endif
     bool profile = false;
     struct Timed { const Kernel* k; hsa_signal_t s; bool barrier; uint32_t wgs; };
     std::vector<Timed> timed;
@@ -211,6 +240,7 @@ struct Queue {
         check(hsa_queue_create(s.gpus[dev], kRing, HSA_QUEUE_TYPE_SINGLE, nullptr, nullptr, UINT32_MAX, UINT32_MAX, &q),
               "queue_create");
         s.queues.push_back(this);
+        next=published=hsa_queue_load_write_index_relaxed(q);
         System::require_pinned(q->base_address, "AQL ring");
         check(hsa_amd_profiling_set_profiler_enabled(q, 1), "profiling");
         check(hsa_signal_create(1, 0, nullptr, &done), "signal");
@@ -230,6 +260,36 @@ struct Queue {
         bytes += n;
         return p;
     }
+#ifdef M5N_COW
+    // Each lane sees contiguous rows. Map the archive once per rank, with
+    // an independent writable page range after its last 1024-token page.
+    uint8_t* archive(size_t row, size_t count) {
+        const size_t page=249856*row, stride=250880*row;
+        void* va=nullptr;
+        check(hsa_amd_vmem_address_reserve(&va,count*stride,0,0),"reserve archive");
+        sys->reservations.emplace_back(va,count*stride);
+        const auto make=[&](size_t n) {
+            hsa_amd_vmem_alloc_handle_t h{};
+            check(hsa_amd_vmem_handle_create(sys->vram[dev],n,MEMORY_TYPE_NONE,0,&h),"archive allocation");
+            sys->handles.push_back(h);
+            bytes+=n;
+            return h;
+        };
+        auto root=make(page);
+        const hsa_amd_memory_access_desc_t access{HSA_ACCESS_PERMISSION_RW,sys->gpus[dev]};
+        const auto map=[&](void* addr,size_t n,hsa_amd_vmem_alloc_handle_t h){
+            check(hsa_amd_vmem_map(addr,n,0,h,0),"archive map");
+            sys->mappings.emplace_back(addr,n);
+            check(hsa_amd_vmem_set_access(addr,n,&access,1),"archive access");
+        };
+        for(size_t l=0;l<count;++l) {
+            auto* p=static_cast<uint8_t*>(va)+l*stride;
+            map(p,page,root);
+            map(p+page,stride-page,make(stride-page));
+        }
+        return static_cast<uint8_t*>(va);
+    }
+#endif
     void* alloc(size_t n) {
         void* p = sys->alloc_in(sys->vram[dev], n);
         check(hsa_amd_memory_fill(p, 0, (std::max<size_t>(n, 4) + 3) / 4), "fill");
@@ -287,6 +347,9 @@ struct Queue {
     template <class A>
     A* dispatch(const Kernel& k, const A& args, bool barrier, uint32_t gx, uint32_t gy = 1, uint32_t gz = 1,
                   uint32_t block = 256, uint32_t lds = 0, bool system_scope = false, bool host_args = false) {
+#ifdef M5N_TAGS
+        if(tag && &k!=&stamp && (barrier || labels.empty())){mark();labels.push_back(k.name);}
+#endif
         reserve();
         const size_t size = (std::max<size_t>(k.kernarg, sizeof(A)) + 63) & ~size_t(63);
         size_t& used = host_args ? host_used : ka_used;
@@ -352,6 +415,9 @@ struct Queue {
     }
     // Ends the submission with a barrier packet and rings the doorbell once.
     void submit() {
+#ifdef M5N_TAGS
+        if(tag)mark();
+#endif
         reserve();
         sync_kernargs();
         hsa_signal_store_relaxed(done, 1);
@@ -390,9 +456,9 @@ struct Queue {
             if (!last) return;
             auto& e = path[last->name + "/" + std::to_string(last_wgs)];
             ++e.first, ++stages;
-            e.second += double(e0 - s0) * us;
-            if (prev_end) idle_us += (double(s0) - double(prev_end)) * us, span_us += double(e0 - prev_end) * us;
-            else span_us += double(e0 - s0) * us;
+            e.second += (double(e0) - double(s0)) * us;
+            if (prev_end) idle_us += (double(s0) - double(prev_end)) * us, span_us += (double(e0) - double(prev_end)) * us;
+            else span_us += (double(e0) - double(s0)) * us;
             prev_end = e0;
         };
         for (auto& [k, s, barrier, wgs] : timed) {
@@ -403,7 +469,7 @@ struct Queue {
             if (t.end > e0) e0 = t.end, last = k, last_wgs = wgs;
             auto& e = times[k->name + "/" + std::to_string(wgs)];
             ++e.first;
-            e.second += double(t.end - t.start) * sys->tick_ns * 1e-3;
+            e.second += (double(t.end) - double(t.start)) * sys->tick_ns * 1e-3;
             free_signals.push_back(s);
         }
         close();
@@ -432,6 +498,11 @@ inline bool System::release(double seconds) {
         std::fprintf(stderr, "cards not released: %zu queues were not destroyed\n", bad);
         return false;
     }
+#ifdef M5N_COW
+    for(auto [va,n]:mappings) bad+=hsa_amd_vmem_unmap(va,n)!=HSA_STATUS_SUCCESS;
+    for(auto h:handles) bad+=hsa_amd_vmem_handle_release(h)!=HSA_STATUS_SUCCESS;
+    for(auto [va,n]:reservations) bad+=hsa_amd_vmem_address_free(va,n)!=HSA_STATUS_SUCCESS;
+#endif
     for (void* p : blocks) bad += hsa_amd_memory_pool_free(p) != HSA_STATUS_SUCCESS;
     bad += hsa_shut_down() != HSA_STATUS_SUCCESS;
     std::fprintf(stderr, "cards released in %.0f ms: %zu queues, %zu blocks, %zu errors\n", since() * 1e3, queues.size(), blocks.size(), bad);

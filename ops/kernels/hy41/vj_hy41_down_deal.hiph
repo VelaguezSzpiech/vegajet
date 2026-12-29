@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Included by vj_hy41_down_rows.hip (VJ_DR_DEAL), inside its namespace: vj_hy41_down_deal_*, the same arguments and bits as vj_hy41_down_rows_*, for 3 and 4 rows.
+// What is different: (1) an expert that serves 3 or 4 rows is read and decoded once instead of twice; (2) the tasks of a strip are dealt to five teams by a table
+// (vj_hy41_down_rows_abi.hpp) instead of cut at equal cost; (3) for that a team is eight waves with 64 columns each. The sums keep the order of the one-row kernel.
+// The bytes of a task for this lane's output row, 64 columns = steps c 0..3 of 16 columns. n..: of the next task, asked for first because they are needed first.
+#if VJ_HY_FMT == 23
+struct Raw { uint4 q[2]; uint2 h, nh; };
+__device__ __forceinline__ void take(Raw& r) { r.h = r.nh; }
+__device__ __forceinline__ void fetch(Raw& r, G<const uint8_t> w, uint32_t at, uint32_t e, uint32_t i) {      // after step 2 i + 1
+    if (i == 1u) UN for (uint32_t j = 0; j < 2u; ++j) r.q[j] = rd<uint4>(w + e * 32u + 16u * j, at);
+    if (i == 0u) r.nh = rd<uint2>(w + 256u + (e >> 2) * 8u, at);
+}
+__device__ __forceinline__ void decode(const Raw& r, uint32_t c, Lds tab, uint32_t (&t)[8]) {
+    const uint32_t a = word(r.q[c >> 1], 2u * (c & 1u)), b = word(r.q[c >> 1], 2u * (c & 1u) + 1u), two = 2u;
+    t[0] = lds_at<uint32_t>(tab, shl<0>(a, two)), t[1] = lds_at<uint32_t>(tab, shl<1>(a, two));
+    t[2] = lds_at<uint32_t>(tab, shl<2>(a, two)), t[3] = lds_at<uint32_t>(tab, shl<3>(a, two));
+    t[4] = lds_at<uint32_t>(tab, shl<0>(b, two)), t[5] = lds_at<uint32_t>(tab, shl<1>(b, two));
+    t[6] = lds_at<uint32_t>(tab, shl<2>(b, two)), t[7] = lds_at<uint32_t>(tab, shl<3>(b, two));
+}
+__device__ __forceinline__ float scale(const Raw& r, uint32_t c, uint32_t e) {
+    const uint32_t s = (e & 3u) * 2u + (c >> 1);
+    const uint32_t ls = ubfe(r.h.y, 4u * s, 4u) | ubfe(r.h.x, 16u + 2u * s, 2u) << 4;
+    return simd::half(r.h.x) * static_cast<float>(static_cast<int>(ls) - 32);
+}
+#else
+#if VJ_HY_FMT == 18
+struct Raw { uint4 a; uint2 b, nb; uint32_t d, nd; };
+__device__ __forceinline__ void take(Raw& r) { r.b = r.nb, r.d = r.nd; }
+#else
+struct Raw { uint4 a, nh; uint2 b, nb; uint32_t h, d; };       // nh: the 14 bytes of the block's scales, signs' high bits and factor in one load of 16 at a multiple of 4
+__device__ __forceinline__ void take(Raw& r) { r.b = r.nb; }
+#endif
+__device__ __forceinline__ void fetch(Raw& r, G<const uint8_t> w, uint32_t at, uint32_t e, uint32_t i) {
+    const uint32_t blk = e >> 2;
+    if (i == 1u) r.a = rd<uint4>(w + e * 16u, at);
+    if (i != 0u) return;
+    r.nb = rd<uint2>(w + 128u + e * 8u, at);
+#if VJ_HY_FMT == 18
+    r.nd = rd<uint16_t>(w + 192u + blk * 2u, at);
+#else
+    r.nh = rd<uint4>(w + 192u + blk * 12u, at);                                 // block 1 lies at 206: its bytes stand two later in the load
+#endif
+}
+#if VJ_HY_FMT == 18
+__device__ __forceinline__ void decode(const Raw& r, uint32_t c, Lds tab, uint32_t (&t)[8]) {
+    const uint32_t A = word(r.a, c), code = (c >> 1 ? r.b.y : r.b.x) >> (16u * (c & 1u)), three = 3u;
+    const uint32_t s0 = lds_at<uint32_t>(tab, 2048u + 4u * (code & 127u)), s1 = lds_at<uint32_t>(tab, 2048u + 4u * ((code >> 7) & 127u));
+    const uint32_t o[4] = {shl<0>(A, three), shl<1>(A, three), shl<2>(A, three), shl<3>(A, three)};
+    uint64_t v[4];
+    UN for (uint32_t i = 0; i < 4u; ++i) v[i] = lds_at<uint64_t>(tab, o[i]);
+    const uint32_t signs = s0 | s1 >> 4;
+    UN for (uint32_t i = 0; i < 8u; ++i) t[i] = uint32_t(v[i >> 1] >> (32u * (i & 1u))) | ((signs << i) & 0x80008000u);
+}
+__device__ __forceinline__ float scale(const Raw& r, uint32_t c, uint32_t) {
+    const uint32_t b = c >> 1 ? r.b.y : r.b.x, e = ((b >> 14) & 3u) | (b >> 30) << 2;
+    return simd::half(r.d) * ((e + .5f) * .5f);
+}
+#else
+__device__ __forceinline__ void decode(const Raw& r, uint32_t c, Lds tab, uint32_t (&t)[8]) {
+    const uint32_t A = word(r.a, c), B2 = c >> 1 ? r.b.y : r.b.x, n = r.h >> (4u * c), three = 3u;
+    const uint32_t o[4] = {shl<0>(A, three) | ((n << 11) & 0x800u), shl<2>(A, three) | ((n << 10) & 0x800u),
+                           (c & 1u ? shl<2>(B2, three) : shl<0>(B2, three)) | ((n << 9) & 0x800u),
+                           (c & 1u ? shl<3>(B2, three) : shl<1>(B2, three)) | ((n << 8) & 0x800u)};
+    constexpr uint32_t m = 0x7fff7fffu;
+    UN for (uint32_t i = 0; i < 4u; ++i) {
+        const uint64_t v = lds_at<uint64_t>(tab, o[i]);
+        t[2u * i] = (uint32_t(v) & m) | ((A << (2u * i)) & ~m);
+        t[2u * i + 1u] = (uint32_t(v >> 32) & m) | ((A << (2u * i + 1u)) & ~m);
+    }
+}
+__device__ __forceinline__ float scale(const Raw& r, uint32_t c, uint32_t) {
+    return simd::half(r.d) * static_cast<float>(2u * ubfe(r.h, 16u + 4u * (c >> 1), 4u) + 1u);
+}
+#endif
+#endif
+#if VJ_HY_FMT == 21
+__device__ __forceinline__ void open(Raw& r, uint32_t e) {                       // three bytes from 3 (e & 3) + 2 blk on, factor in the last word
+    const uint32_t o = (e & 3u) * 3u + (e >> 2) * 2u, i = o >> 2;               // the same for the whole wave; i is 0, 1 or 2
+    const uint32_t x0 = r.nh.x, x1 = r.nh.y, x2 = r.nh.z, x3 = r.nh.w;          // values first: a choice between fields in memory would need scratch memory
+    const uint32_t lo = i == 0u ? x0 : i == 1u ? x1 : x2, hi = i == 0u ? x1 : i == 1u ? x2 : x3;
+    r.h = __builtin_amdgcn_alignbit(hi, lo, 8u * (o & 3u)), r.d = x3 >> (16u * (e >> 2));
+}
+#else
+__device__ __forceinline__ void open(Raw&, uint32_t) {}
+#endif
+typedef uint32_t X16 __attribute__((ext_vector_type(16), aligned(4)));
+__device__ __forceinline__ X16 askx(uint64_t p) { return *reinterpret_cast<const volatile __attribute__((address_space(4))) X16*>(p); }   // volatile: stays where it stands
+__device__ __forceinline__ void dot2s(uint32_t w, uint32_t xh, uint32_t xr, float& h, float& r) {
+    asm("v_dot2_f32_f16 %0, %1, %2, %0" : "+v"(h) : "v"(w), "s"(xh));
+    asm("v_dot2_f32_f16 %0, %1, %2, %0" : "+v"(r) : "v"(w), "s"(xr));
+}
+template <uint32_t N> struct Num { static constexpr uint32_t value = N; };
+struct Task { uint32_t p, id, pos; };
+__device__ __forceinline__ uint64_t xat(uint64_t x, uint32_t pos, uint32_t j, uint32_t col) {   // hidden: made again at every use instead of kept in scalar registers
+    asm volatile("" : "+s"(pos));
+    return x + (((pos >> (8u * j)) & 63u) * 2048u + col * 64u);
+}
+// Vector instructions per 16 columns, counted in the simulator: to decode, and for each row.
+#ifndef VJ_DEAL_DECODE
+#define VJ_DEAL_DECODE (VJ_HY_FMT == 23 ? 16u : 34u)
+#endif
+__constant__ constexpr Deals kDeals = make_deals(VJ_DEAL_DECODE, 23u);
+__device__ __forceinline__ uint64_t my_tasks(uint32_t counts, uint32_t team, uint32_t lane) {     // bit e: this team has task e of its strip
+    const DealAt a = deal_at(counts);
+    const auto* p = cp<uint64_t>(reinterpret_cast<uint64_t>(kDeals.d) + a.key * sizeof(Deal));
+    const Deal d{p[0], p[1]};
+    return __builtin_amdgcn_ballot_w64(lane < (counts & 255u) && deal_team(a, d, lane) == team);
+}
+// One task for P served rows, 64 columns. cur holds the activations of the first row and step; behind the last step stands what `after` points to (the next task).
+using Late = volatile __attribute__((address_space(4))) DownRowsKA;                 // arguments used once a task are read there
+template <uint32_t P, class F> __device__ __forceinline__ void work(Raw& raw, const Task& t, uint32_t strip, uint32_t e, uint64_t x, const Late* ka, uint64_t after, X16& cur, Lds tab, F ahead) {
+    float acc[2][P], sum[P];
+    uint32_t bo[P];
+    const uint64_t boost = ka->boost;
+    UN for (uint32_t j = 0; j < P; ++j) bo[j] = *reinterpret_cast<const volatile __attribute__((address_space(4))) uint32_t*>(boost + ((t.pos >> (8u * j)) & 63u) * 4u);
+    // Scalar loads and local memory share one wait counter, and with both under way a wait is for all of them. So the activations and the decoded weights of
+    // the next step are asked for together, right after the wait for this step's, and the products of this step cover both.
+    uint32_t w[8], nw[8];
+    open(raw, e);
+    decode(raw, 0u, tab, w);
+    UN for (uint32_t c = 0; c < 4u; ++c) {
+        const float dl = scale(raw, c, e);
+        FENCE
+        UN for (uint32_t j = 0; j < P; ++j) {
+            asm volatile("" : "+s"(cur));                                    // the wait stands here
+            if (j == 0u) UN for (uint32_t i = 0; i < 8u; ++i) asm volatile("" : "+v"(w[i]));
+            const X16 u = cur;
+            FENCE
+            if (j + 1u == P && c < 3u) decode(raw, c + 1u, tab, nw);
+            cur = askx(j + 1u < P ? xat(x, t.pos, j + 1u, e * 4u + c) : c < 3u ? xat(x, t.pos, 0u, e * 4u + c + 1u) : after);
+            if (j == 0u && (c & 1u)) ahead(c >> 1);
+            FENCE
+            float hi, lo;
+            asm("v_dot2_f32_f16 %0, %1, %2, 0" : "=v"(hi) : "v"(w[0]), "s"(u[0]));     // the first of the eight adds to a constant 0, no register to clear
+            asm("v_dot2_f32_f16 %0, %1, %2, 0" : "=v"(lo) : "v"(w[0]), "s"(u[8]));
+            UN for (uint32_t i = 1; i < 8u; ++i) dot2s(w[i], u[i], u[8u + i], hi, lo);
+            float v = dl * fmaf(lo, 1.f / 1024.f, hi);
+            uint32_t re = 0x3f800000u - (((bo[j] >> (e * 4u + c)) & 1u) << 27);   // 1 or 2^-16, in a scalar register
+            asm("" : "+s"(re));
+            v *= flt(re);
+            asm volatile("" : "+v"(v));                                      // the arithmetic of this step ends here, else hi and lo of all steps stay in registers
+            if (c & 1u) { v += acc[0][j]; if (c & 2u) sum[j] = v + acc[1][j]; else acc[1][j] = v; } else acc[0][j] = v;
+            FENCE
+        }
+        UN for (uint32_t i = 0; i < 8u; ++i) w[i] = nw[i];
+    }
+    take(raw);
+    uint32_t o = __builtin_amdgcn_mbcnt_hi(~0u, __builtin_amdgcn_mbcnt_lo(~0u, 0u)) * 4u;
+    asm volatile("" : "+v"(o));
+    UN for (uint32_t j = 0; j < P; ++j)
+        *reinterpret_cast<G<float>>(gp<uint8_t>(ka->part + ((strip * 64u + ((t.pos >> (8u * j)) & 63u)) * kDealWaves + e) * 256u) + o) = sum[j];
+}
+}  // namespace
+
+extern "C" __global__ __launch_bounds__(512 * kDealGroupTeams, 1) __attribute__((amdgpu_num_vgpr(VJ_DR_VGPR)))
+void VJ_HY_NAME(DownRowsKA k) {
+    const uint32_t counts = cp<uint32_t>(k.list)[0], D = counts & 255u, n2 = (counts >> 8) & 255u, n3 = (counts >> 16) & 255u, n4 = counts >> 24;
+    // equal for all waves of a group, before the first barrier: one scalar word for the whole group
+    const uint32_t bad = uint32_t(k.abi != kDownRowsAbi) | uint32_t(k.rows - 1u >= kDrMaxRows) | uint32_t(D - 1u >= kDrMaxExperts) | uint32_t(n2 > D) | uint32_t(n3 > n2)
+                       | uint32_t(n4 > n3) | uint32_t(blockIdx.x >= kDealGroups);
+    uint32_t leave;
+    asm volatile("v_readfirstlane_b32 %0, %1" : "=s"(leave) : "v"(bad));
+    if (leave != 0u) return;
+    __shared__ struct { uint32_t tab[kTabWords]; float half[kDealGroupTeams][4][64]; uint32_t last[kDealGroupTeams]; } m;
+    const uint32_t tid = threadIdx.x, lane = tid & 63u, wave = uni(tid >> 6), g = uni(blockIdx.x);
+    uint2 ent = {0u, 0u};
+    if (lane < D) ent = rd<uint2>(gp<const uint8_t>(k.list + 8u), lane * 8u);
+    if (tid < kTabWords / 4u) {
+        const uint4 v = rd<uint4>(gp<const uint8_t>(reinterpret_cast<uint64_t>(kTab.w)), tid * 16u);
+        __builtin_memcpy(m.tab + 4u * tid, &v, 16);
+    }
+    const uint32_t team = g * kDealGroupTeams + (wave >> 3), strip = deal_fifth(team), e = wave & 7u;
+    uint64_t left = my_tasks(counts, team - kDealTeams * strip, lane);
+    __syncthreads();                                                         // the table is complete. Before the first weights are asked for: a barrier waits for every load under way
+    const auto task = [&] {
+        const uint32_t i = __builtin_ctzll(left);
+        left &= left - 1u;
+        return Task{i < n4 ? 4u : i < n3 ? 3u : i < n2 ? 2u : 1u, lane_of(ent.x, i) & (512u - 1u), lane_of(ent.y, i) & 0x3f3f3f3fu};
+    };
+    const uint32_t row = lane * kUb;
+    const auto weights = [&](const Task& t) { return gp<const uint8_t>(k.w + uint64_t(t.id) * k.stride + strip * (64u * kUb)); };
+    const auto first = [&](const Task& t) { return k.x + uint64_t(t.pos & 63u) * 2048u + e * 256u; };
+    Raw raw{};
+    X16 cur{};
+    Task t{};
+    if (left != 0u) { t = task(); UN for (uint32_t i = 0; i < 2u; ++i) fetch(raw, weights(t), row, e, i); take(raw); cur = askx(first(t)); }
+    const Lds tab = lds_ptr(m.tab);
+    // One form for each number of served rows. Tasks are sorted by it, so each form runs once and the next one finds its registers full.
+    const auto run = [&](auto rows) {
+        constexpr uint32_t P = decltype(rows)::value;
+#pragma nounroll
+        while (t.p == P) {
+            Task u = t;
+            uint32_t span = ~0u;
+            u.p = 0u;
+            if (left != 0u) u = task(); else span = 0u;                      // behind the last task all lanes read one place that is in level 2
+            const uint64_t after = first(u), from = reinterpret_cast<uint64_t>(weights(u));
+            FENCE
+            work<P>(raw, t, strip, e, k.x, (Late*)__builtin_amdgcn_kernarg_segment_ptr(), after, cur, tab, [&](uint32_t i) { fetch(raw, gp<const uint8_t>(from), row & span, e, i); });
+            t = u;
+            asm volatile("" : "+s"(t.p));
+        }
+    };
+    run(Num<4>{}); run(Num<3>{}); run(Num<2>{}); run(Num<1>{});
+    // The group's partial sums are in level 2 before it counts itself; the group that completes a strip adds it up. Nobody waits for another group.
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __syncthreads();
+    const uint32_t lane2 = __builtin_amdgcn_mbcnt_hi(~0u, __builtin_amdgcn_mbcnt_lo(~0u, 0u));      // made again: kept over the products it costs registers
+    const auto* ka = (const volatile __attribute__((address_space(4))) DownRowsKA*)__builtin_amdgcn_kernarg_segment_ptr();
+    const uint32_t side = wave >> 3;                                          // team of the group; both may have the same strip, the one that counts last adds it up
+    if (e == 0u) {
+        const uint32_t c2 = *(const volatile __attribute__((address_space(4))) uint32_t*)ka->list;
+        const uint32_t mine = uint32_t(__builtin_popcountll(my_tasks(c2, team - kDealTeams * strip, lane2)));
+        if (lane2 == 0u) {
+            uint32_t last = 0u;
+            if (mine != 0u) {
+                const auto d = gp<uint32_t>(ka->done) + strip;
+                last = __atomic_fetch_add(d, mine, __ATOMIC_RELAXED) + mine == (c2 & 255u) ? 1u : 0u;
+                if (last) __atomic_store_n(d, 0u, __ATOMIC_RELAXED);
+            }
+            m.last[side] = last;
+        }
+    }
+    __syncthreads();
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    const uint32_t r = (wave >> 1) & 3u, upper = wave & 1u;
+    const bool on = uni(m.last[side]) != 0u && r < ka->rows;
+    float v = 0.f;
+    if (on) {
+        float f[4];                                                          // 8 slots, 8 eighths each; 16 values at a time, or they do not fit into 64 registers
+        const auto p = gp<const float>(ka->part) + ((strip * 64u + r * 16u + upper * 8u) * kDealWaves) * 64u + lane2;
+        float q[2][16];
+        UN for (uint32_t i = 0; i < 16u; ++i) q[0][i] = p[i * 64u];
+        UN for (uint32_t i = 0; i < 4u; ++i) {
+            if (i < 3u) UN for (uint32_t j = 0; j < 16u; ++j) q[1][j] = p[(16u * i + 16u + j) * 64u];
+            FENCE
+            float z[8];
+            UN for (uint32_t j = 0; j < 8u; ++j) z[j] = q[0][2u * j] + q[0][2u * j + 1u];      // a quarter of the columns
+            f[i] = (((z[0] + z[1]) + (z[2] + z[3])) + (z[4] + z[5])) + (z[6] + z[7]);
+            FENCE
+            UN for (uint32_t j = 0; j < 16u; ++j) q[0][j] = q[1][j];
+        }
+        v = (f[0] + f[1]) + (f[2] + f[3]);
+        if (upper) m.half[side][r][lane2] = v;
+    }
+    __syncthreads();
+    if (on && !upper) gp<float>(ka->out)[r * ka->y_step + strip * 64u + lane2] = v + m.half[side][r][lane2];
+}

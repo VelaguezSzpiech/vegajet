@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Grid-independent 256-thread roles. Caller supplies a group-uniform task,
+// valid device pointers and ready inputs. Activation loads use VMEM, not SMEM.
+#pragma once
+#include "ops/kernels/vj_hy41_simd.hiph"
+#include "ops/kernels/vj_hy41_q8_abi.hpp"
+#include "core/hy41_step_abi.hpp"
+namespace vegajet::hy41::q8role {
+using namespace vegajet::hy41::simd;
+// Native Q8 row: int8[256*nb], then fp16[8*nb]. F32 and BF16 remain row-major.
+// A lane holds the same 16 activations throughout its part of the tile.
+struct Block { uint32_t q[4]; uint16_t scale; };
+__device__ __forceinline__ Block load_block(G<const uint8_t> w,unsigned b,unsigned l,unsigned nb) {
+    Block r;
+    __builtin_memcpy(r.q,w+q8_off(b,l),16);
+    __builtin_memcpy(&r.scale,w+q8_scale_off(nb,b,l),2);
+    return r;
+}
+__device__ __forceinline__ void load_x4(float* dst,G<const float> src) { __builtin_memcpy(dst,src,16); }
+__device__ __forceinline__ void load_w4(uint32_t* dst,G<const uint8_t> src) { __builtin_memcpy(dst,src,16); }
+// nb = columns/256 in [1,24]. Write [first,first+n) of y, n in [0,32].
+// scratch: 32*nb floats; both barriers are unconditional and all threads return.
+// Use real matrix bases, not offsets already advanced by first.
+template<unsigned Fmt=kFmtQ8>
+__device__ __forceinline__ void rows(uint64_t w,uint64_t x,uint64_t y,unsigned nb,unsigned first,unsigned n,float* scratch) {
+    static_assert(Fmt==kFmtQ8 || Fmt==kFmtBf16 || Fmt==kFmtF32);
+    const unsigned t=threadIdx.x, l=t%16;
+    const unsigned shift=nb<=4?2:nb<=8?3:4;
+    // A partition always starts on a wave boundary (4, 8 or 16 chunks).
+    // Keep row counters and matrix bases scalar even across a caller's tile loop.
+#ifdef HY41_EMU
+    const unsigned wave=t>>6;
+#else
+    const unsigned wave=__builtin_amdgcn_readfirstlane(t>>6);
+#endif
+    const unsigned chunks=1u<<shift, step=16u>>shift, p=(wave*4)>>shift;
+    const unsigned stride=dense_unit_bytes(nb,Fmt);
+    for(unsigned base_b=(wave*4)&(chunks-1);base_b<nb;base_b+=chunks) {
+        const unsigned b=base_b+((t>>4)&3u);
+        if(p>=n || b>=nb) continue;
+        float a[16];
+#pragma unroll
+        for(unsigned j=0;j<4;++j) load_x4(a+4*j,gp<const float>(x)+256*b+dense_x_chunk(l,j,Fmt));
+        auto base=gp<const uint8_t>(w)+uint64_t(first+p)*stride;
+        Block r;
+        if constexpr(Fmt==kFmtQ8) r=load_block(base,b,l,nb);
+#pragma nounroll
+        for(unsigned i=p;i<n;i+=step) {
+            float v=0;
+            if constexpr(Fmt==kFmtQ8) {
+                // On the last iteration repeat the same block, never speculate outside the tile.
+                auto next=base+((i+step<n)?step*stride:0);
+                Block next_r=load_block(next,b,l,nb);
+                __builtin_amdgcn_sched_barrier(0);
+#pragma unroll
+                for(unsigned j=0;j<4;++j) v=dot4(r.q[j],a+j*4,v);
+                v=q8_scaled_dot(v,r.scale);
+                r=next_r; base=next;
+            } else {
+#pragma unroll
+                for(unsigned j=0;j<(Fmt==kFmtBf16?2:4);++j) {
+                    uint32_t q[4]; load_w4(q,base+dense_off(b,l,j,Fmt));
+#pragma unroll
+                    for(unsigned h=0;h<4;++h) {
+                        if constexpr(Fmt==kFmtBf16) {
+                            v=fmaf(flt(q[h]<<16),a[j*8+2*h],v);
+                            v=fmaf(flt(q[h]&0xffff0000u),a[j*8+2*h+1],v);
+                        } else v=fmaf(flt(q[h]),a[j*4+h],v);
+                    }
+                }
+                if(i+step<n) base+=step*stride;
+            }
+            v=sum16(v);
+            if(l==15) scratch[i*nb+b]=v;
+        }
+    }
+    __syncthreads();
+    if(t<n) {
+        float v=0;
+        for(unsigned b=0;b<nb;++b) v+=scratch[t*nb+b];
+        gp<float>(y)[first+t]=v;
+    }
+    __syncthreads();
+}
+// Absorb: nh*512*L/256 logical groups. Values: nh*16. No scratch;
+// caller synchronizes before consuming output or reusing the inputs.
+template<unsigned K, unsigned L, unsigned W>
+__device__ __forceinline__ float projection(uint64_t matrix, uint64_t input, unsigned row) {
+    static_assert((L==8 || L==16) && W%4==0 && 32%W==0 && K%(L*W)==0);
+    constexpr unsigned N=K/(L*W);
+    const unsigned lane=threadIdx.x%L;
+    auto w=gp<const uint8_t>(matrix)+row*q8_stride(K);
+    auto x=gp<const float>(input);
+    uint32_t q[N][W/4]; uint16_t scale[N];
+#pragma unroll
+    for(unsigned j=0;j<N;++j) {
+        const unsigned i=(j*L+lane)*W;
+        __builtin_memcpy(q[j],w+i,W);
+        __builtin_memcpy(&scale[j],w+K+2*(i/32),2);
+    }
+    float s=0;
+#pragma unroll
+    for(unsigned j=0;j<N;++j) {
+        float a[W];
+        __builtin_memcpy(a,x+(j*L+lane)*W,W*4);
+        float v=0;
+#pragma unroll
+        for(unsigned b=0;b<W/4;++b) v=dot4(q[j][b],a+4*b,v);
+        s=fmaf(v,simd::half(scale[j]),s);
+    }
+    if constexpr(L==8) return sum8(s);
+    return sum16(s);
+}
+template<unsigned L, unsigned W>
+__device__ __forceinline__ void absorb(AbsorbKA a,unsigned group) {
+    const unsigned t=threadIdx.x, r=(group*256+t)/L, h=r/kKvRank;
+    const uint64_t x=a.q+h*kHeadDim*4u;
+    auto out=gp<float>(a.qh)+h*kKvRow;
+    const float s=projection<kNope,L,W>(a.k_b,x,r);
+    if(t%L==L-1) out[r%kKvRank]=s;
+    if(group%(kKvRank*L/256)==0 && t<kRot/2) {
+        const auto cs=gp<const float>(a.rope)+2*t;
+        const auto q=gp<const float>(x)+kNope+2*t;
+        out[kKvRank+2*t]=q[0]*cs[0]-q[1]*cs[1];
+        out[kKvRank+2*t+1]=q[1]*cs[0]+q[0]*cs[1];
+    }
+}
+template<unsigned W>
+__device__ __forceinline__ void values(ValuesKA a,unsigned group) {
+    const unsigned t=threadIdx.x,r=(group*256+t)/16,h=r/kHeadDim;
+    const float s=projection<kKvRank,16,W>(a.v_b,a.lat+h*kKvRank*4u,r);
+    if(t%16==15) gp<float>(a.o)[r]=s*(1.f/(1.f+expf(-gp<const float>(a.gate)[r])));
+}
+} // namespace vegajet::hy41::q8role

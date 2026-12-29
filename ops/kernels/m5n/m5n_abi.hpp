@@ -76,8 +76,19 @@ struct NormArgs {  // grid M, block 256: out = gamma * RMSNorm(sum of nparts ran
 
 // ---- Sparse (DSA) attention. KV and indexer keys are replicated on every rank; Q heads are sharded (6/5/5).
 inline constexpr uint32_t kHeadDim = 256, kIdxDim = 128, kIdxHeads = 4, kAttnTopk = 2048;
-inline constexpr uint32_t kKvRow = 528;     // int8 k[256], int8 v[256], f32 ks[2], f32 vs[2] (one scale per 128)
-inline constexpr uint32_t kIkeyRow = 132;   // int8 q_or_k[128], f32 scale
+inline constexpr uint32_t kIqueryRow = 132;  // index queries always use Q8 with one FP32 scale
+#ifdef M5N_PACKED
+#if defined(M5N_V4)
+#error The uniform packed cache cannot use the legacy V4 side buffer
+#endif
+inline constexpr uint32_t kKvRow = 400;    // int8 K[256], int4 V[256], FP32 ks[2], vs[2]
+inline constexpr uint32_t kIkeyRow = 68;   // int4 K[128], FP32 scale
+#else
+inline constexpr uint32_t kKvRow = 528;    // int8 K[256], int8 V[256], FP32 ks[2], vs[2]
+inline constexpr uint32_t kIkeyRow = 132;  // int8 K[128], FP32 scale
+#endif
+inline constexpr uint32_t kKScaleOffset = kKvRow - 16u, kVScaleOffset = kKvRow - 8u;
+inline constexpr uint32_t kIkeyScaleOffset = kIkeyRow - 4u;
 inline constexpr uint32_t kQRow = 264;      // one attention query head: int8 q[256], f32 qs[2]
 inline constexpr uint32_t kChunk = 128;     // selected keys per attention workgroup
 inline constexpr uint32_t kMaxLocalHeads = 6;
@@ -96,7 +107,7 @@ struct IdxPrepArgs {  // grid M, block 256
     const float* q;   // [M][4][128] wq_b(LN(x))
     const float* wp;  // [M][4] weights_proj(x)
     uint8_t* ikey;    // indexer key cache, rows [pos, pos+M) written
-    uint8_t* iq;      // [M][4] kIkeyRow rows
+    uint8_t* iq;      // [M][4] kIqueryRow rows
     float* iw;        // [M][4] = wp / sqrt(512)
     uint32_t pos;
 };

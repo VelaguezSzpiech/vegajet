@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The 16 best of 512 experts by 512 lanes, one expert each: keys, order, ties and weights as choose16 (vj_hy41_choice.hiph) and vj_hy41_topk.
+// No branch and no local read inside a ranking loop: the keys go round by v_readlane, ties are a constant mask per round.
+//   1. rank among the 64 keys of the wave; the best 16 of each wave are candidates: list of 128, equal keys stand in the order of their ids
+//   2. a wave ranks 64 candidates against 32 of the list (4 parts x 2 halves = 8 waves), the four parts are added
+//   3. the 16 winners by rank; weights summed in that order
+// Barriers: 3 inside, one before (the logits must be there). choice512_clear() before that one: places that no key reaches (NaN) keep a valid expert.
+#pragma once
+#include "core/hy41_step_abi.hpp"
+// C512_STEP N: ranking loops of N rounds a pass instead of straight code. One group runs this code once, so every 64-byte line of it is a trip to the L2.
+#ifdef C512_STEP
+#define C512_STR(x) _Pragma(#x)
+#define C512_PRAGMA(n) C512_STR(clang loop unroll_count(n))
+#define C512_LOOP C512_PRAGMA(C512_STEP)
+#else
+#define C512_LOOP _Pragma("unroll")
+#endif
+namespace vegajet::hy41 {
+struct Choice512 { float key[128], prob[128]; uint32_t cand[128], part[4][128]; float best_p[kTopK]; uint32_t best_e[kTopK]; };
+__device__ __forceinline__ float c512_lane(float v, uint32_t j) {
+#ifdef HY41_EMU
+    return simd::flt(uint32_t(::emu::wave_exchange(uint64_t(simd::bits(v)))[j]));
+#else
+    return simd::flt(__builtin_amdgcn_readlane(simd::bits(v), j));
+#endif
+}
+__device__ __forceinline__ void choice512_clear(Choice512& s, uint32_t t) {
+    if (t < 128u) s.key[t] = -INFINITY, s.prob[t] = 0.0f, s.cand[t] = (t / kTopK) * 64u + t % kTopK;
+    if (t < kTopK) s.best_p[t] = 0.0f, s.best_e[t] = t;
+}
+// before(o, v, tie): o stands before v. A plain sum of two compares: v_cmp, v_cmp, one mask, one add with carry.
+__device__ __forceinline__ uint32_t c512_before(float o, float v, bool tie) { return uint32_t(int(o > v) | (int(o == v) & int(tie))); }
+// Returns for t < 16 the expert of rank t and its weight.
+__device__ __forceinline__ uint32_t choice512(uint32_t t, float logit, float bias, float scale, Choice512& s, float& weight) {
+#pragma clang fp contract(off)
+    const uint32_t lane = t & 63u, wave = t >> 6;
+    const float p = 1.0f / (1.0f + expf(-logit)), k = p + bias;
+    uint32_t rank = 0u;
+C512_LOOP
+    for (uint32_t j = 0u; j < 64u; ++j) rank += c512_before(c512_lane(k, j), k, j < lane);
+    if (rank < kTopK) { const uint32_t i = wave * kTopK + rank; s.key[i] = k, s.prob[i] = p, s.cand[i] = t; }
+    __syncthreads();
+    const uint32_t me = t & 127u, quarter = t >> 7;
+    const float v = s.key[me], other = s.key[quarter * 32u + (lane & 31u)];
+    rank = 0u;
+C512_LOOP
+    for (uint32_t j = 0u; j < 32u; ++j) rank += c512_before(c512_lane(other, j), v, quarter * 32u + j < me);
+    s.part[quarter][me] = rank;
+    __syncthreads();
+    if (t < 128u) {
+        const uint32_t r = s.part[0][t] + s.part[1][t] + s.part[2][t] + s.part[3][t], e = s.cand[t];
+        const float q = s.prob[t];
+        if (r < kTopK) s.best_p[r] = q, s.best_e[r] = e;
+    }
+    __syncthreads();
+    weight = 0.0f;
+    float sum = 0.0f;
+#ifdef C512_STEP                                               // the same sum in the same order, by readlane from one local read a lane; the whole wave is still there
+    const float mine = s.best_p[t & (kTopK - 1u)];
+#pragma nounroll
+    for (uint32_t j = 0u; j < kTopK; ++j) sum += c512_lane(mine, j);
+    if (t >= kTopK) return 0u;
+#else
+    if (t >= kTopK) return 0u;
+    float q[kTopK];
+#pragma unroll
+    for (uint32_t j = 0u; j < kTopK; ++j) q[j] = s.best_p[j];
+#pragma unroll
+    for (uint32_t j = 0u; j < kTopK; ++j) sum += q[j];
+#endif
+    weight = s.best_p[t] / fmaxf(sum, kRouterMinSum) * scale;
+    return s.best_e[t];
+}
+}  // namespace vegajet::hy41

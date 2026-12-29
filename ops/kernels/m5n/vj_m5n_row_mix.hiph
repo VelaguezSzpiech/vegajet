@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// One release flag per row, following the 6 KiB payload. Payload is still 3 fp16 values per work item.
+// The two banks alternate per layout; flags have no overlap with activation words.
+#include "ops/kernels/m5n/vj_m5n_overlap_m_body.hiph"
+namespace vegajet::m5n::row_fp16 {
+static_assert(sizeof(MixFastKA) == 280);
+__device__ static __forceinline__ void send_x(uint64_t* peer, const _Float16* x) {
+    const unsigned i = threadIdx.x;
+    _Float16 h[2] = {x[0], x[1]};
+    unsigned p;
+    __builtin_memcpy(&p, h, 4);
+    __builtin_nontemporal_store(p, (unsigned*)peer + i);
+    __builtin_nontemporal_store(x[2], (_Float16*)(peer + 512) + i);
+}
+__device__ static __forceinline__ bool fetch(const AllreduceKA& a, unsigned t, float* v) {
+    const unsigned i = threadIdx.x, at = t * 1024;
+    const unsigned f = 2 * 768;
+    const uint32_t p0 = a.me == 0 ? 1 : 0, p1 = a.me == 2 ? 1 : 2;
+    uint64_t *a0 = a.tx[p0] + at, *a1 = a.tx[p1] + at;
+    const uint64_t *r0 = a.rx[p0] + at, *r1 = a.rx[p1] + at;
+    _Float16 h[3];
+#pragma unroll
+    for (unsigned e = 0; e < 3; e++) {
+        h[e] = (_Float16)v[e];
+        v[e] = (float)h[e];
+    }
+    send_x(a0, h);
+    send_x(a1, h);
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+    __shared__ unsigned fail;
+    __syncthreads();
+    if (!i) {
+        __threadfence_system();
+        __atomic_store_n((uint32_t*)a0 + f, a.seq, __ATOMIC_RELEASE);
+        __atomic_store_n((uint32_t*)a1 + f, a.seq, __ATOMIC_RELEASE);
+        const uint64_t start = __builtin_amdgcn_s_memrealtime();
+        const uint32_t* b0 = (const uint32_t*)r0 + f;
+        const uint32_t* b1 = (const uint32_t*)r1 + f;
+        unsigned timeout = 0;
+        for (;;) {
+            VJ_OPAQUE(b0);
+            VJ_OPAQUE(b1);
+            const auto x = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint32_t*)b0);
+            const auto y = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint32_t*)b1);
+            if (x == a.seq && y == a.seq) break;
+            auto elapsed = __builtin_amdgcn_s_memrealtime() - start;
+            if (elapsed > 50000000ull || (elapsed > 1250ull && __atomic_load_n(a.status, __ATOMIC_RELAXED))) {
+                __atomic_store_n(a.status, 1u, __ATOMIC_RELAXED);
+                timeout = 1;
+                break;
+            }
+        }
+        fail = timeout;
+    }
+    __syncthreads();
+    if (fail) return false; // uniform across the workgroup, host rejects status before consuming results
+    asm volatile("buffer_wbinvl1_vol" ::: "memory");
+    _Float16 in[2][3];
+#pragma unroll
+    for (unsigned z = 0; z < 2; z++) {
+        const auto* p = z ? r1 : r0;
+        auto x = __builtin_nontemporal_load((const __attribute__((address_space(1))) uint32_t*)p + i);
+        __builtin_memcpy(in[z], &x, 4);
+        in[z][2] = __builtin_nontemporal_load((const __attribute__((address_space(1))) _Float16*)(p + 512) + i);
+    }
+#pragma unroll
+    for (unsigned e = 0; e < 3; e++) {
+        const float x0 = in[0][e], x1 = in[1][e];
+        v[e] = a.me == 0u ? 0.0f + v[e] + x0 + x1 : a.me == 1u ? 0.0f + x0 + v[e] + x1 : 0.0f + x0 + x1 + v[e];
+    }
+    return true;
+}
+}  // namespace vegajet::m5n::row_fp16

@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include <type_traits>
+
+template <unsigned D> __device__ __forceinline__ float index_pair(float a, float b) {
+#if defined(Q4_EMU) || !defined(__HIP_DEVICE_COMPILE__)
+    return a + vjred::lane_xor<D>(b);
+#else
+    // Leave DPP scheduling to LLVM. Inline asm hides the gfx906 src0 hazard.
+    constexpr int perm = D == 1 ? 0xB1 : 0x4E;
+    return a + __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, b), perm, 15, 15, true));
+#endif
+}
+// Reduce one block at a time; load the scale with the four code words.
+extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_index_dpp(const AttnSplitKA ka) {
+    constexpr unsigned B = 32;
+    const auto& a = ka.attn;
+    const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u, w = lane & 31u;
+    const uint32_t nb = (VJ_GLOBAL_PTR(const uint32_t, a.positions)[m] + 1u) >> 2;
+    const uint32_t first = (blockIdx.x * 4u + Q4_UNIFORM(threadIdx.x >> 6)) * B;
+    if (nb <= (a.idx_budget >> 2) || first >= nb)
+        return;
+    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+    const uint8_t* src = VJ_GLOBAL_PTR(const uint8_t, a.idx_k_pool) + (uint64_t(sid) * (a.max_seq >> 2) + first) * kPackIdx;
+    const float* iq = VJ_GLOBAL_PTR(const float, a.idx_qk) + m * 640u + w * 4u;
+    float* out = VJ_GLOBAL_PTR(float, ka.partial) + m * kQsaMaxBlocks;
+    float q[4][4];
+#pragma unroll
+    for (uint32_t h = 0; h < 4; ++h)
+#pragma unroll
+        for (uint32_t j = 0; j < 4; ++j)
+            q[h][j] = iq[(h ^ (lane & 3u)) * 128u + j];
+    const uint32_t half0 = (lane >> 5) * 4u, voff = half0 * kPackIdx + w * 4u;
+#pragma unroll 1
+    for (uint32_t i = 0; i < B && first + i < nb; i += 8u) {
+        const Srd keys = make_srd(src + i * kPackIdx, (nb - first - i) * kPackIdx);
+        uint32_t k[4];
+#pragma unroll
+        for (uint32_t u = 0; u < 4; ++u) {
+#ifdef Q4_EMU
+            if (first + i + half0 + u >= nb) {
+                k[u] = 0;
+                continue;
+            } // host SRD has no limit
+#endif
+            // Keep the entire relative address in the bounds-checked offset.
+            k[u] = buf_ld<uint32_t>(keys, voff + u * kPackIdx);
+        }
+        const uint32_t b = i + half0 + ((lane & 15u) >> 2);
+        uint32_t scale = 0;
+#ifdef Q4_EMU
+        if (first + b < nb)
+#endif
+            scale = buf_ld<uint32_t>(keys, (b - i) * kPackIdx + 128u);
+        Q4_SCHED_BARRIER();
+        float dot[4];
+#pragma unroll
+        for (uint32_t u = 0; u < 4; ++u) {
+            float v[4];
+#pragma unroll
+            for (uint32_t h = 0; h < 4; ++h) {
+                float d = q[h][0] * float(int8_t(k[u]));
+                d = fmaf(q[h][1], float(int8_t(k[u] >> 8)), d);
+                d = fmaf(q[h][2], float(int8_t(k[u] >> 16)), d);
+                v[h] = fmaf(q[h][3], float(int32_t(k[u]) >> 24), d);
+            }
+            float l = index_pair<1>(v[0], v[1]), r = index_pair<1>(v[2], v[3]);
+            dot[u] = index_pair<2>(l, r);
+        }
+        vjred::step<4, 16, 4>(dot, lane);
+        vjred::step<8, 16, 8>(dot, lane);
+        dot[0] += vjred::lane_xor<16>(dot[0]);
+        const float v0 = fmaxf(dot[0], 0.f), v1 = vjred::lane_xor<1>(v0), v2 = vjred::lane_xor<2>(v0), v3 = vjred::lane_xor<2>(v1);
+
+        if (!(lane & 19u) && first + b < nb) {
+            out[first + b] = (v0 + v1 + v2 + v3) * (f16_bits_to_f32(uint16_t(scale)) * 0.0883883476f);
+        }
+    }
+}
+
+// Aligned one-KV / eight-query shard. A wave consumes one complete or
+// padded group of four. Issue weights independently of head and tail tests.
+extern "C" __global__ __launch_bounds__(1024) void vj_q4_values_lane(const AttnSplitKA ka) {
+    constexpr unsigned Heads = 8, P = 2, Tile = 2;
+    static_assert(kAttnParts == 32 && kDenseScoreStride == 2052);
+    __shared__ float s_total[Heads][64];
+    const auto& a = ka.attn;
+    const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u, w = Q4_UNIFORM(threadIdx.x >> 6);
+    const uint32_t c = (blockIdx.x & 3u) * 64u + lane, row = m * 8u + (blockIdx.x >> 2) * Heads;
+    const auto R = reuse_attn_row(a, m);
+    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m];
+    const uint8_t* v = VJ_GLOBAL_PTR(const uint8_t, a.v_cache) + uint64_t(sid) * a.max_seq * kPackValue;
+    const Srd buf = make_srd(v, a.max_seq * kPackValue);
+    const float* weights = VJ_GLOBAL_PTR(const float, ka.scores) + row * kDenseScoreStride;
+    // Each wave visits at most 33 aligned groups of four, including the tail.
+    const uint32_t at = w * 8u + (lane & 1u) * 4u + (lane >> 1) * 128u;
+    const uint32_t token = at < R.n ? R.token(at) : 0u;
+    const uint32_t pre = token * kPackValue;
+#ifdef Q4_EMU
+    __shared__ uint32_t all[16][64];
+    all[w][lane] = pre;
+    __syncthreads();
+#endif
+    float part[P][Heads];
+#pragma unroll
+    for (uint32_t p = 0; p < P; ++p) {
+#pragma unroll
+        for (uint32_t h = 0; h < Heads; ++h)
+            part[p][h] = 0.f;
+#pragma unroll 1
+        for (uint32_t i = (w * P + p) * 4u; i < R.n; i += 4u * kAttnParts) {
+            const uint32_t j = (i >> 7) * 2 + p;
+#ifdef Q4_EMU
+            const uint32_t base = all[w][j];
+#else
+            const uint32_t base = __builtin_amdgcn_readlane(pre, j);
+#endif
+            float d[4];
+#pragma unroll
+            for (uint32_t u = 0; u < 4; ++u) {
+                const uint32_t offset = base + (i + u < R.n ? u * kPackValue : 0);
+                const uint32_t b = offset + (c >> 1), s = offset + 128 + 2 * (c >> 5);
+                const uint32_t code = buf_ld<uint8_t>(buf, b);
+                const uint16_t scale = buf_ld<uint16_t>(buf, s);
+                const int val = int32_t(code << (28u - 4u * (c & 1u))) >> 28;
+                d[u] = float(val) * f16_bits_to_f32(scale);
+            }
+#pragma unroll
+            for (uint32_t h = 0; h < Heads; ++h) {
+                const float* e = weights + h * kDenseScoreStride + i;
+                float x = part[p][h];
+#pragma unroll
+                for (uint32_t u = 0; u < 4; ++u)
+                    x = fmaf(e[u], d[u], x);
+                part[p][h] = x;
+            }
+        }
+    }
+    // Two heads at a time: each owner consumes all 32 parts in index order.
+    {
+        __shared__ float tile[Tile][32][64];
+#pragma unroll
+        for (uint32_t h = 0; h < 8; h += Tile) {
+            if (h)
+                __syncthreads();
+#pragma unroll
+            for (uint32_t u = 0; u < Tile; ++u) {
+                tile[u][w * 2][lane] = part[0][h + u];
+                tile[u][w * 2 + 1][lane] = part[1][h + u];
+            }
+            __syncthreads();
+            if (w >= h && w < h + Tile) {
+                float sum = 0.f;
+#pragma unroll 8
+                for (uint32_t j = 0; j < 32; ++j)
+                    sum += tile[w - h][j][lane];
+                s_total[w][lane] = sum;
+            }
+        }
+        __syncthreads();
+    }
+    if (w >= Heads)
+        return;
+    const uint32_t r = row + w, out = r * 256u + c;
+    const float gate = VJ_GLOBAL_PTR(const float, a.q_gate)[r * 512u + 256u + c];
+    quant32_halfwave((s_total[w][lane] / VJ_GLOBAL_PTR(const float, ka.partial)[r]) * sigmoid_dev(gate),
+                     VJ_GLOBAL_PTR(int8_t, a.out_xq) + out, (lane & 31u) ? nullptr : VJ_GLOBAL_PTR(float, a.out_xd) + (out >> 5),
+                     (lane & 31u) ? nullptr : VJ_GLOBAL_PTR(int32_t, a.out_xs) + (out >> 5));
+}
+
+#ifdef Q4_EMU
+template <uint32_t O> inline float attn_swap(float v, uint32_t) {
+    return vjred::lane_xor<O>(v);
+}
+#else
+template <uint32_t O> __device__ __forceinline__ float attn_swap(float v, uint32_t lane) {
+    // bound_ctrl set: with full masks no lane is out of range, and the move folds into the addition
+    auto dpp = []<int C>(float x, std::integral_constant<int, C>) {
+        return __builtin_bit_cast(float, __builtin_amdgcn_mov_dpp(__builtin_bit_cast(int, x), C, 0xF, 0xF, true));
+    };
+    if constexpr (O == 1u)
+        return dpp(v, std::integral_constant<int, 0xB1>{});
+    else if constexpr (O == 2u)
+        return dpp(v, std::integral_constant<int, 0x4E>{});
+    else if constexpr (O == 4u)
+        return dpp(dpp(v, std::integral_constant<int, 0x1B>{}), std::integral_constant<int, vjred::kHalfMirror>{});
+    else if constexpr (O == 8u)
+        return dpp(dpp(v, std::integral_constant<int, vjred::kMirror>{}), std::integral_constant<int, vjred::kHalfMirror>{});
+    else if constexpr (O == 16u)
+        return __builtin_bit_cast(float, __builtin_amdgcn_ds_swizzle(__builtin_bit_cast(int, v), 0x401F));
+    else
+        return __builtin_bit_cast(float, __builtin_amdgcn_ds_bpermute(int((lane ^ 32u) << 2), __builtin_bit_cast(int, v)));
+}
+#endif
+// Same tree and same bits as vjred::sum<8>(a, 64, lane).
+__device__ __forceinline__ float attn_sum8(float* a, uint32_t lane) {
+    const bool o1 = lane & 1u, o2 = lane & 2u, o4 = lane & 4u;
+#pragma unroll
+    for (uint32_t j = 0; j < 4u; ++j) {
+        const float keep = o1 ? a[2u * j + 1u] : a[2u * j];
+        a[j] = keep + attn_swap<1u>(o1 ? a[2u * j] : a[2u * j + 1u], lane);
+    }
+#pragma unroll
+    for (uint32_t j = 0; j < 2u; ++j) {
+        const float keep = o2 ? a[2u * j + 1u] : a[2u * j];
+        a[j] = keep + attn_swap<2u>(o2 ? a[2u * j] : a[2u * j + 1u], lane);
+    }
+    float v = (o4 ? a[1] : a[0]) + attn_swap<4u>(o4 ? a[0] : a[1], lane);
+    v += attn_swap<8u>(v, lane);
+    v += attn_swap<16u>(v, lane);
+    return v + attn_swap<32u>(v, lane);
+}
+
+// f16 half `Hi` of bits, times s. A product rounds the same as fma(a, b, -0), and that instruction reads the half in place.
+template <uint32_t Hi> __device__ __forceinline__ float attn_half_times(uint32_t bits, float s) {
+#ifdef Q4_EMU
+    return f16_bits_to_f32(uint16_t(bits >> (16u * Hi))) * s;
+#else
+    float v;
+    if constexpr (Hi)
+        asm("v_fma_mix_f32 %0, %1, %2, neg(0) op_sel:[1,0,0] op_sel_hi:[1,0,0]" : "=v"(v) : "v"(bits), "v"(s));
+    else
+        asm("v_fma_mix_f32 %0, %1, %2, neg(0) op_sel_hi:[1,0,0]" : "=v"(v) : "v"(bits), "v"(s));
+    return v;
+#endif
+}
+// Addresses that depend on the lane are worked out again where they are used instead of holding registers through the loop.
+#ifdef Q4_EMU
+#define ATTN_FORGET(v) ((void)0)
+#else
+#define ATTN_FORGET(v) asm("" : "+v"(v))
+#endif
+
+// Q8 2048x2048 full output. Same tree as vj_q4_out_rows. Each of the
+// first four waves publishes a chat to the opposite bank before the dots.
+extern "C" __global__ __launch_bounds__(640)
+#ifndef Q4_EMU
+    __attribute__((amdgpu_waves_per_eu(5)))
+#endif
+    void vj_q4_full_pipe(const GemvKA a) {
+    constexpr unsigned W = 10, T = 4, Pitch = 128;
+    __shared__ uint4 q[2][T][Pitch];
+    __shared__ float d[2][T][Pitch / 2];
+    const uint32_t wave = Q4_UNIFORM(threadIdx.x >> 6);
+    uint32_t lane = threadIdx.x & 63u;
+    const uint32_t M = a.M, cols = a.cols, stride = cols >> 4, r = blockIdx.x * 2 * W + wave * 2u;
+    const auto sw = make_srd(VJ_GLOBAL_PTR(const void, a.wq), a.rows * cols);
+    const auto sd = make_srd(VJ_GLOBAL_PTR(const void, a.wd), a.rows * stride);
+    const auto sx = make_srd(VJ_GLOBAL_PTR(const void, a.xq), M * cols);
+    const auto sc = make_srd(VJ_GLOBAL_PTR(const void, a.xd), M * (cols >> 3));
+    const uint32_t rr = r < a.rows ? r : 0;
+    const uint4 a0 = buf_ld<uint4, 3>(sw, lane * 16, rr * cols), a1 = buf_ld<uint4, 3>(sw, lane * 16, rr * cols + 1024);
+    const uint4 b0 = buf_ld<uint4, 3>(sw, lane * 16, (rr + 1) * cols), b1 = buf_ld<uint4, 3>(sw, lane * 16, (rr + 1) * cols + 1024);
+    uint32_t sa = buf_ld<uint16_t, 3>(sd, lane & ~1u, rr * stride), sb = buf_ld<uint16_t, 3>(sd, lane & ~1u, (rr + 1) * stride);
+    const uint32_t ha = buf_ld<uint16_t, 3>(sd, lane & ~1u, rr * stride + 64),
+                   hb = buf_ld<uint16_t, 3>(sd, lane & ~1u, (rr + 1) * stride + 64);
+    Q4_SCHED_BARRIER();
+    sa |= ha << 16;
+    sb |= hb << 16;
+    auto fetch = [&](uint32_t t, uint4& x, uint4& y, float& s) {
+        const uint32_t m = t + wave < M ? t + wave : t;
+        x = buf_ld<uint4>(sx, lane * 16, m * cols);
+        y = buf_ld<uint4>(sx, lane * 16, m * cols + 1024);
+        s = lane < stride / 2 ? buf_ld<float>(sc, lane * 4, m * (cols >> 3)) : 0.f;
+    };
+    auto publish = [&](uint32_t bank, const uint4& x, const uint4& y, float s) {
+        q[bank][wave][lane] = x;
+        q[bank][wave][lane + 64] = y;
+        if (lane < stride / 2)
+            d[bank][wave][lane] = s;
+    };
+    if (wave < T) {
+        uint4 x, y;
+        float s;
+        fetch(0, x, y, s);
+        publish(0, x, y, s);
+    }
+    Q4_SCHED_BARRIER();
+#pragma unroll 1
+    for (uint32_t t = 0, bank = 0; t < M; t += T, bank ^= 1u) {
+        __syncthreads();
+        ATTN_FORGET(lane);
+        uint4 x0{}, x1{};
+        float scale = 0;
+        const bool more = t + T < M && wave < T;
+        if (more) {
+            fetch(t + T, x0, x1, scale);
+            Q4_SCHED_BARRIER();
+            publish(bank ^ 1, x0, x1, scale);
+        }
+#pragma unroll 1
+        for (uint32_t h = 0; h < T && t + h < M; h += 4u) {
+            ATTN_FORGET(lane);
+            float acc[8];
+#pragma unroll
+            for (uint32_t j = 0; j < 4; ++j) {
+                const uint4 x = q[bank][h + j][lane];
+                const float s = d[bank][h + j][lane >> 1];
+                acc[j] = fmaf(attn_half_times<0>(sa, s), float(dot16_q8_i32(a0, x)), 0.f);
+                acc[j + 4] = fmaf(attn_half_times<0>(sb, s), float(dot16_q8_i32(b0, x)), 0.f);
+                Q4_SCHED_BARRIER();
+            }
+            {
+#pragma unroll
+                for (uint32_t j = 0; j < 4; ++j) {
+                    const uint4 x = q[bank][h + j][lane + 64];
+                    const float s = d[bank][h + j][32 + (lane >> 1)];
+                    acc[j] = fmaf(attn_half_times<1>(sa, s), float(dot16_q8_i32(a1, x)), acc[j]);
+                    acc[j + 4] = fmaf(attn_half_times<1>(sb, s), float(dot16_q8_i32(b1, x)), acc[j + 4]);
+                    Q4_SCHED_BARRIER();
+                }
+            }
+            ATTN_FORGET(lane);
+            const float dot = attn_sum8(acc, lane);
+            const uint32_t token = t + h + (lane & 3u), out = r + (lane >> 2);
+            if (lane < 8 && token < M && out < a.rows)
+                VJ_GLOBAL_PTR(float, a.y)[token * a.y_stride + out] = dot;
+        }
+    }
+}
+
+#undef ATTN_FORGET

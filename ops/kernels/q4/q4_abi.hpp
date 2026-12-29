@@ -2,6 +2,7 @@
 // Qwen4-35B-A3B engine ABI: model geometry, TP sharding, weight formats (Q8_G32, Q4_G32),
 // and host/device kernel argument structs for gfx906 (AMD MI50).
 #pragma once
+#include <cstdlib>
 #include <stdint.h>
 #include "ops/kernels/m5n/vj_m5n_glue_abi.hpp"
 
@@ -50,6 +51,11 @@ constexpr uint32_t kFullHeadDim = 256u;
 constexpr uint32_t kRopeDim = 64u;             // partial_rotary_factor = 0.25 -> 64 dims (32 NeoX pairs)
 constexpr float kRopeTheta = 10000000.0f;
 constexpr uint32_t kIdxQHeads = 4u;
+// Compressed attention cache (VJ_Q4_CACHE_PACKED): each vector is followed by its fp16 scale(s).
+constexpr uint32_t kPackKey = 260u;    // 256 x int8, scale, 2 free bytes; per position and K/V head
+constexpr uint32_t kPackValue = 144u;  // 256 x int4 (even channel in the low half), 8 scales, one per 32 channels
+constexpr uint32_t kPackIdx = 132u;    // 128 x int8, scale, 2 free bytes; per block of 4 positions
+constexpr uint32_t kRawRing = 64u;     // raw index keys: only the open block is read again, so a ring per chat is enough
 constexpr uint32_t kIdxDim = 128u;
 constexpr uint32_t kIdxPool = 4u;              // indexer_compress_ratio
 constexpr uint32_t kIdxBudget = 2048u;         // 512 blocks * 4 tokens
@@ -91,6 +97,7 @@ struct ShardSpec {
     uint32_t lin_v0 = 0u, lin_v = kLinVHeads;
     // Full attention: shard Q heads (6/5/5); 2 KV heads + 4-head indexer replicated
     uint32_t full_q0 = 0u, full_q = kFullQHeads;
+    uint32_t kv0 = 0u, kv = kFullKVHeads;  // K/V heads whose cache this card keeps
     // MoE + Shared expert: shard FF dim in multiples of 32 (192/160/160)
     uint32_t ff0 = 0u, ff = kFfExp;
     // LM head: shard vocab in multiples of 32 (82784/82784/82752)
@@ -116,6 +123,16 @@ inline ShardSpec make_shard(uint32_t rank, uint32_t ranks, uint32_t vocab = kVoc
     s.lin_v0  = qk_o[rank] * 2u; s.lin_v = qk_n[rank] * 2u;
     s.full_q0 = q_o[rank];  s.full_q = q_n[rank];
     s.ff0     = ff_o[rank]; s.ff     = ff_n[rank];
+    // VJ_Q4_KV_SPLIT: cards 0 and 2 take 8 query heads with one K/V head each, so the attention cache of a card halves. Card 1 has no
+    // full attention and takes the big share of everything else.
+    if (std::getenv("VJ_Q4_KV_SPLIT")) {
+        constexpr uint32_t n[3] = {5u, 6u, 5u}, o[3] = {0u, 5u, 11u};
+        s.lin_qk0 = o[rank]; s.lin_qk = n[rank];
+        s.lin_v0 = o[rank] * 2u; s.lin_v = n[rank] * 2u;
+        s.ff0 = o[rank] * 32u; s.ff = n[rank] * 32u;
+        s.full_q0 = rank == 0u ? 0u : 8u; s.full_q = rank == 1u ? 0u : 8u;
+        s.kv0 = rank == 2u ? 1u : 0u; s.kv = rank == 1u ? 0u : 1u;
+    }
     const uint32_t v_chunk = ((vocab / 3u) + 31u) & ~31u;
     s.voc0 = rank * v_chunk;
     s.voc  = (rank == 2u) ? (vocab - s.voc0) : v_chunk;
@@ -310,6 +327,8 @@ struct FullPrepKA {
     uint32_t q_heads;    // local Q heads (16 or 6/5/5)
     uint32_t max_seq;
     float eps;
+    uint32_t kv_n;       // compressed cache only: K/V heads in k_in, v_in and the cache
+    uint32_t pad0;
 };
 
 // Full GQA + QSA sparse attention kernel + sigmoid(gate) + Q8 quantize.
@@ -331,6 +350,7 @@ struct FullAttnKA {
     uint32_t max_seq;
     uint32_t idx_budget; // 2048 (configurable for unit tests!)
     uint32_t pad0;
+    uint32_t kv0, kv_n;  // compressed cache only: first K/V head in the cache and their number
 };
 
 // Short verify/draft batches can distribute the dense score pass across
@@ -345,7 +365,8 @@ struct DenseAttnKA {
 // Attention in two launches for any number of rows: scores of all visible keys, then values in kAttnParts partial sums.
 // Which part a key belongs to depends only on its place in the list, so every batch size gives the same bits.
 constexpr uint32_t kAttnParts = 32;
-constexpr uint32_t kQsaMaxBlocks = 8192;  // sparse attention: contexts up to 32768 tokens
+constexpr uint32_t kQsaMaxBlocks = 32768;  // sparse attention: contexts up to 131072 tokens (test build)
+constexpr uint32_t kQsaLdsBlocks = 8192;   // the old one-launch selection keeps its scores in LDS
 struct AttnSplitKA {
     FullAttnKA attn;
     uint64_t scores;  // [M, q_heads, kDenseScoreStride] f32

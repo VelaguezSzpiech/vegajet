@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+namespace {
+using namespace vegajet::hy41;
+using namespace vegajet::hy41::attn;
+// int8 copy of a key with its scale and bounds, as index_append writes it. k: value of lane t < 128, zero in the others. part, q: LDS, free here.
+DI void far_screen(uint64_t to, float k, uint32_t t, uint32_t w, float (&part)[4][4], float (&q)[128]) {
+    { const float m = wave_max(__builtin_fabsf(k)); if (!(t & 63u)) part[0][w] = m; }
+    __syncthreads();
+    const float top = fmaxf(part[0][0], part[0][1]), scale = top > 0.f ? top / 127.f : 1.f, r = __builtin_rintf(k / scale), d = k - r * scale;
+    { const float e = wave_sum(d * d), n = wave_sum(r * r); if (!(t & 63u)) part[1][w] = e, part[2][w] = n; }
+    __syncthreads();
+    if (t < 128u) q[t] = r;
+    __syncthreads();
+    if (t < 36u) {
+        uint32_t x = 0;
+        if (t < 32u) UN for (int j = 0; j < 4; j++) x |= (uint32_t(int(q[4u * t + j])) & 255u) << (8 * j);
+        const float f = t == 32u ? scale : t == 33u ? __builtin_sqrtf(part[1][0] + part[1][1]) * 1.00001f + 1e-6f * top : t == 34u ? __builtin_sqrtf(part[2][0] + part[2][1]) * scale * 1.00001f : 0.f;
+        gp<uint32_t>(to)[t] = t < 32u ? x : __builtin_bit_cast(uint32_t, f);
+    }
+}
+}  // namespace

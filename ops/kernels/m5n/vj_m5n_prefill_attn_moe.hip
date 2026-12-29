@@ -78,8 +78,7 @@ void vj_m5n_sattn_prep_qkvik(const float* qkvik, const float* kn_w, const float*
         const uint32_t kvb = b - 2u * nh;  // 0,1 = K halves, 2,3 = V halves
         const float* src = row + nh * kHeadDim + kvb * 128u;
         uint8_t* dst = kv + size_t(pos + t) * kKvRow;
-        const float sc = quant128(src[l], src[l + 64u], dst + kvb * 128u);
-        if (l == 0u) reinterpret_cast<float*>(dst + 512u)[kvb] = sc;
+        store_kv_block(dst, kvb, src[l], src[l + 64u]);
     } else {
         // LayerNorm(128, eps=1e-6) on ikf = row + nh*256 + 512, then quant128 directly into ikey[pos+t]!
         const float* src = row + nh * kHeadDim + 512u;
@@ -94,8 +93,7 @@ void vj_m5n_sattn_prep_qkvik(const float* qkvik, const float* kn_w, const float*
         const float y0 = d0 * inv * kn_w[l] + kn_b[l];
         const float y1 = d1 * inv * kn_w[l + 64u] + kn_b[l + 64u];
         uint8_t* dst = ikey + size_t(pos + t) * kIkeyRow;
-        const float sc = quant128(y0, y1, dst);
-        if (l == 0u) reinterpret_cast<float*>(dst + 128u)[0] = sc;
+        store_ikey(dst, y0, y1);
     }
 }
 
@@ -105,7 +103,7 @@ extern "C" __global__ __launch_bounds__(256)
 void vj_m5n_idx_prep_q(const float* q, const float* wp, uint8_t* iq, float* iw) {
     const uint32_t t = blockIdx.x, l = M5N_LANE, wave = threadIdx.x >> 6;
     const float* qs = q + (size_t(t) * kIdxHeads + wave) * kIdxDim;
-    uint8_t* qr = iq + (size_t(t) * kIdxHeads + wave) * kIkeyRow;
+    uint8_t* qr = iq + (size_t(t) * kIdxHeads + wave) * kIqueryRow;
     const float sc = quant128(qs[l], qs[l + 64u], qr);
     if (l == 0u) reinterpret_cast<float*>(qr + 128u)[0] = sc;
     if (wave == 0u && l < kIdxHeads)
