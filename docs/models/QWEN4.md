@@ -59,3 +59,5 @@ Iron Rule: there is no approved baseline for three cards, so its speed verdict i
 - Weights: `unsloth/Qwen4-35B-A3B-GGUF` revision 3260a77d6f04, UD-Q4_K_XL part 1 and the Q8_0 n-gram table (`engines/engines.json`).
 - Test against the running server: `python3 tools/q4/live/live_test.py`, ends with PASS.
 - `tools/q4/live/install.sh` is an optional installer with checksums for rigs that use the `gpuq` card queue; set `QWEN4_MODEL` to the weights folder.
+
+Experimental adapted-checkpoint port: [LastKV qualification and handoff](QWEN4_LASTKV.md).

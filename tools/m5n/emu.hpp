@@ -25,6 +25,9 @@ struct alignas(4) uint4 { uint32_t x, y, z, w; };
 
 namespace emu {
 inline emu_dim3 g_tid, g_bid;
+// Optional X tile selection used by the Q4 regression runner. All Y/Z rows
+// still execute; -1 is the unchanged full-grid default.
+inline int g_only = -1;
 struct Fiber { ucontext_t ctx; bool done; };
 inline ucontext_t g_main;
 inline std::vector<Fiber> g_fib;
@@ -70,6 +73,7 @@ void launch(uint32_t gx, uint32_t gy, uint32_t gz, uint32_t block, F f) {
     for (uint32_t z = 0; z < gz; ++z)
     for (uint32_t y = 0; y < gy; ++y)
     for (uint32_t x = 0; x < gx; ++x) {
+        if (g_only >= 0 && x != uint32_t(g_only)) continue;
         g_bid = {x, y, z};
         g_wg_count = 0;
         g_live = block;

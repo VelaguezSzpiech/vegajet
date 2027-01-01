@@ -22,6 +22,7 @@ public:
     // every: tokens between two snapshots. Most of a snapshot is the running state, so long prompts need them far apart.
     PrefixCache(Q4Instance& e, size_t bytes, uint32_t every = kSpan) : base_span(every), span(every), eng(e) {
         if (every < kAlign || every % kAlign) vjhsa::die("prefix cache: bad snapshot distance");
+        if (lk::enabled() && bytes) vjhsa::die("LastKV prefix snapshots have not been qualified");
         if (!bytes) return;
         for (uint32_t r = 0; r < eng.ranks; ++r) {
             size_t need = 0;
@@ -43,6 +44,7 @@ public:
     // Turns parking on. model: the files whose content decides the state. The key also covers the split and the cache format.
     // tag: everything outside the model files that decides what the numbers of a state are (engine build, kernels, lossy switches).
     void open_park(const std::string& folder, uint64_t budget, const std::vector<std::string>& model, uint64_t tag = 0) {
+        if(lk::enabled()) vjhsa::die("LastKV forbids mutable cache parking");
         uint64_t key = ParkStore::mix(1, &tag, sizeof tag);  // raise the 1 when the file layout changes what the state means
         for (const std::string& f : model) {
             std::vector<uint8_t> b(4u << 20);

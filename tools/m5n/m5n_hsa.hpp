@@ -253,8 +253,14 @@ struct Queue {
             host_ka[b] = static_cast<uint8_t*>(s.host_alloc(kHostKa));
         }
     }
+    // Optional per-rank payload ceiling; defaults to unrestricted for existing engines.
+    size_t arena_limit = SIZE_MAX;
+    void check_arena(size_t n) const {
+        if (n > arena_limit || bytes > arena_limit - n) die("requested device allocation exceeds rank arena");
+    }
     // VRAM that the CPU or another card writes while this card reads it: must bypass the local L2 (MTYPE_UC).
     void* alloc_uncached(size_t n) {
+        check_arena(n);
         void* p = sys->alloc_in(sys->vram[dev], n, HSA_AMD_MEMORY_POOL_UNCACHED_FLAG);
         check(hsa_amd_memory_fill(p, 0, (std::max<size_t>(n, 4) + 3) / 4), "fill");
         bytes += n;
@@ -291,6 +297,7 @@ struct Queue {
     }
 #endif
     void* alloc(size_t n) {
+        check_arena(n);
         void* p = sys->alloc_in(sys->vram[dev], n);
         check(hsa_amd_memory_fill(p, 0, (std::max<size_t>(n, 4) + 3) / 4), "fill");
         bytes += n;

@@ -7,6 +7,9 @@
 #include "ops/kernels/q4/q4_dev.hiph"
 
 using namespace vegajet::q4;
+#ifdef VJ_Q4_LONG_QSA
+#include "ops/kernels/q4/q4_long_select.hiph"
+#endif
 
 namespace {
 
@@ -368,7 +371,7 @@ __device__ __forceinline__ uint32_t qsa_scan(uint32_t count, uint32_t* waves) {
 
 // Nonnegative float scores sort by unsigned bits. Four descending radix
 // digits locate the exact cutoff and the number of equal scores to take.
-extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_qsa_select(const AttnSplitKA ka) {
+extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void VJ_Q4_QSA_SYMBOL(vj_q4_qsa_select)(const AttnSplitKA ka) {
     __shared__ uint32_t hist[4][256], waves[6][4], cut[4], left[4];
     const auto& a = ka.attn;
     const uint32_t m = blockIdx.x, t = threadIdx.x, k = a.idx_budget >> 2;
@@ -395,7 +398,14 @@ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_qsa_select(
         prefix = cut[pass]; rank = left[pass]; mask |= 255u << shift;
     }
     // Each thread owns kWords*32 neighbouring blocks, so the output stays ascending.
-    constexpr uint32_t kWords = kQsaMaxBlocks / (256u*32u);
+#ifdef VJ_Q4_LONG_QSA
+    if (nb > 32768u) {
+        q4_long_emit<256>(sc, nb, prefix, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+                          waves[4], waves[5], [](uint32_t n, uint32_t* w) { return qsa_scan(n, w); });
+        return;
+    }
+#endif
+    constexpr uint32_t kWords = 32768u / (256u*32u);
     uint32_t greater[kWords], equal[kWords], ties = 0, chosen = 0;
 #pragma unroll
     for (uint32_t w = 0; w < kWords; ++w) {
@@ -439,7 +449,7 @@ __device__ __forceinline__ uint32_t qsa_scan16(uint32_t count, uint32_t* waves) 
     return before;
 }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_qsa_select_wide(const AttnSplitKA ka) {
-    static_assert(kQsaMaxBlocks <= 1024u * 32u);
+    static_assert(kQsaMaxBlocks <= kFullQHeads * kAttnParts * 256u);
     __shared__ uint32_t hist[2048], waves[5][16], cut[3], left[3];
     const auto& a = ka.attn;
     const uint32_t m = blockIdx.x, t = threadIdx.x, k = a.idx_budget >> 2;
@@ -474,6 +484,13 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_qsa_select_wide(const A
         __syncthreads();
         prefix = cut[pass]; rank = left[pass]; mask |= last << shift;
     }
+#ifdef VJ_Q4_LONG_QSA
+    if (nb > 32768u) {
+        q4_long_emit<1024>(sc, nb, prefix, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+                           waves[3], waves[4], [](uint32_t n, uint32_t* w) { return qsa_scan16(n, w); });
+        return;
+    }
+#endif
     uint32_t greater = 0, equal = 0;
 #pragma unroll
     for (uint32_t i = 0; i < 32; i += 16) {
@@ -1079,7 +1096,10 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_kv_packed(const FullPrep
     const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[m], pos = VJ_GLOBAL_PTR(const uint32_t, a.positions)[m];
     const uint32_t in = (m * a.kv_n + hkv) * 256u + tid;
     const float k = VJ_GLOBAL_PTR(const float, a.k_in)[in], v = VJ_GLOBAL_PTR(const float, a.v_in)[in];
-    const uint64_t at = (uint64_t(sid) * a.max_seq + pos) * a.kv_n + hkv;
+    // Keep RoPE at the absolute position: only the consumer storage address wraps.
+    const uint32_t ring = a.pad0;
+    const uint32_t slot = ring && pos>=1024u ? 1024u+(pos-1024u)%ring : pos;
+    const uint64_t at = (uint64_t(sid) * (ring?1024u+ring:a.max_seq) + slot) * a.kv_n + hkv;
     pack_value(VJ_GLOBAL_PTR(uint8_t, a.v_cache) + at * kPackValue, v, tid);
     const float ss = vjred::sum64_dpp(k * k);
     if ((tid & 63u) == 0u) s_w[tid >> 6] = ss;

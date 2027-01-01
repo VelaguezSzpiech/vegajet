@@ -32,7 +32,7 @@
 #include "tools/q4/q4_moe.hpp"
 #include "tools/q4/q4_rows.hpp"
 #include "tools/q4/q4_heads.hpp"
-#include "core/card_memory.hpp"
+#include "tools/q4/lastkv/weights.hpp"
 
 namespace vegajet::q4 {
 
@@ -62,6 +62,7 @@ struct KernelSet {
     vjhsa::Kernel send_down_q5k, send_down_q6k, send_pack_q5k, send_pack_q6k;
     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
     vjhsa::Kernel lin_conv_check8, lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, verify_quad, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+    vjhsa::Kernel lastkv_step;
     vjhsa::Kernel scan_share, full_prep, full_prep_fused, idx_pool, idx_pool_k8, prep_round[2][2], kv_packed, query_packed, pool_packed, blocks_packed, scores_packed, values_packed, qsa_score, qsa_blocks, qsa_prefill, qsa_select, sparse_scores, sparse_values, shared_scores, attn_weights, shared_values, qsa_select_wide, full_attn, dense_scores, dense_values, attn_scores, scores_six, attn_values, values_pairs, values_check, values_first;
     vjhsa::Kernel router_pair, router_logits, router_logits_pair8, router_logits_m8, router_topk, router_fused_m1, router_wave, router_fused_m4;
     vjhsa::Kernel moe_up_q4_q8, moe_up_q4_q4, moe_up_q8_q8;
@@ -254,14 +255,14 @@ struct KernelSet {
         idx_pool = L("vj_q4_full_attn", "vj_q4_idx_pool");
         kv_packed = L("vj_q4_full_attn", "vj_q4_kv_packed"), query_packed = L("vj_q4_full_attn", "vj_q4_query_packed"), pool_packed = L("vj_q4_full_attn", "vj_q4_pool_packed");
         blocks_packed = L("vj_q4_full_attn", "vj_q4_blocks_packed"), scores_packed = L("vj_q4_full_attn", "vj_q4_scores_packed"), values_packed = L("vj_q4_full_attn", "vj_q4_values_packed");
-        if (scan_split()) scan_share = L("vj_q4_scan", "vj_q4_scan_share");
+        if (scan_split()) scan_share = L("vj_q4_scan", VJ_Q4_QSA_NAME(vj_q4_scan_share));
         idx_pool_k8 = L("vj_q4_full_attn", "vj_q4_idx_pool_k8");  // quality test of a compressed cache, see VJ_Q4_CACHE_ROUND
         prep_round[0][0] = L("vj_q4_full_attn", "vj_q4_full_prep_k8v8"), prep_round[0][1] = L("vj_q4_full_attn", "vj_q4_full_prep_fused_k8v8");
         prep_round[1][0] = L("vj_q4_full_attn", "vj_q4_full_prep_k8v4"), prep_round[1][1] = L("vj_q4_full_attn", "vj_q4_full_prep_fused_k8v4");
         qsa_score = L("vj_q4_full_attn", "vj_q4_qsa_score");
         qsa_blocks = L("vj_q4_full_attn", "vj_q4_qsa_blocks");
         qsa_prefill = L("vj_q4_full_attn", "vj_q4_qsa_prefill");
-        qsa_select = L("vj_q4_full_attn", "vj_q4_qsa_select");
+        qsa_select = L("vj_q4_full_attn", VJ_Q4_QSA_NAME(vj_q4_qsa_select));
         sparse_scores = L("vj_q4_full_attn", "vj_q4_sparse_scores");
         shared_scores = L("vj_q4_full_attn", "vj_q4_shared_scores");
         attn_weights = L("vj_q4_full_attn", "vj_q4_attn_weights");
@@ -270,6 +271,7 @@ struct KernelSet {
         sparse_values = L("vj_q4_full_attn", "vj_q4_sparse_values");
         full_attn = L("vj_q4_full_attn", "vj_q4_full_attn");
         dense_scores = L("vj_q4_full_attn", "vj_q4_dense_scores");
+        if(lk::enabled()) lastkv_step=L("vj_q4_lastkv","vj_lastkv_step");
         dense_values = L("vj_q4_full_attn", "vj_q4_dense_values");
         attn_scores = L("vj_q4_full_attn", "vj_q4_attn_scores");
         scores_six = L("vj_q4_full_attn", "vj_q4_scores_six");
@@ -451,17 +453,20 @@ struct RankState {
     // Compressed attention cache: 8-bit keys, 4-bit values. Fixed when the engine starts.
     const bool packed = std::getenv("VJ_Q4_CACHE_PACKED") != nullptr;
     template<class Take>
-    FullCache alloc_full_cache(const Take& A, size_t chats, size_t len, bool index = false) const {
-        const size_t heads = w.shard.kv;
+    FullCache alloc_full_cache(const Take& A, size_t chats, size_t len, bool index = false, int trunk = -1) const {
+        const bool shared=lk::enabled() && trunk>=0;
+        const size_t heads = shared && uint32_t(trunk)==lk::donor && w.shard.kv ? 2 : w.shard.kv;
+        const size_t kvlen=shared && uint32_t(trunk)!=lk::donor ? lk::rows : len;
         if (heads != kFullKVHeads && !packed) vjhsa::die("VJ_Q4_KV_SPLIT needs VJ_Q4_CACHE_PACKED");
         if (!heads) return index ? FullCache{0, 0, A(chats * kRawRing * 256u), A(chats * (len / 4u) * kPackIdx)} : FullCache{};
-        if (packed) return {A(chats * len * heads * kPackKey), A(chats * len * heads * kPackValue), A(chats * kRawRing * 256u), A(chats * (len / 4u) * kPackIdx)};
+        if (packed) return {A(chats * kvlen * heads * kPackKey), A(chats * kvlen * heads * kPackValue), A(chats * kRawRing * 256u), A(chats * (len / 4u) * kPackIdx)};
         return {A(chats * len * 1024u), A(chats * len * 1024u), A(chats * len * 256u), A(chats * (len / 4u) * 256u)};
     }
     GdnPolicy gdn;
     IndexCache index_cache;
     std::vector<FullCache> full_cache;
     FullCache mtp_cache;
+    std::vector<LastKVConsumerArgs> adapters;
     struct HeadCache { uint64_t k = 0, v = 0; };
     std::vector<HeadCache> mid_cache;  // VJ_Q4_HEAD_SPLIT, card 1: one K/V head per chat, see HeadPlan
     uint64_t ple_conv_cache = 0;
@@ -485,7 +490,7 @@ struct RankState {
                 lc.pend_gb = A(size_t(max_seqs) * 2u * kQ4MaxCheck * 2u * w.shard.lin_v * 4u);
                 lin_cache.push_back(lc);
             } else {
-                full_cache.push_back(alloc_full_cache(A, max_seqs, max_seq, scan_split()));
+                full_cache.push_back(alloc_full_cache(A, max_seqs, max_seq, scan_split(), int(il)));
                 if (heads_provisioned() && !w.shard.kv)
                     mid_cache.push_back({A(size_t(max_seqs) * max_seq * kPackKey), A(size_t(max_seqs) * max_seq * kPackValue)});
             }
@@ -510,18 +515,18 @@ struct RankState {
         vjhsa::check(hsa_agent_get_info(q.sys->gpus[q.dev], hsa_agent_info_t(HSA_AMD_AGENT_INFO_MEMORY_AVAIL), &free), "free card memory");
         const uint64_t one = chat_bytes(cfg, max_seq);
         constexpr uint64_t kKeepFree = 512u << 20;  // measured: 0.2 GiB goes to index lists and late kernels after this check (30 chats of 122,880 tokens)
-        vegajet::planning::CardMemory m({free});
-        m.add("kept free", {kKeepFree});
-        m.add("saved starts of chats", {saved});
-        auto all = m; all.add(std::to_string(max_seqs) + " chats of " + std::to_string(max_seq) + " tokens", {one * max_seqs});
-        const auto want = all.plan();
-        std::printf("card %u, still free after weights and buffers: %.3f GiB\n%s", w.shard.rank, double(free) / double(1u << 30), all.table(want).c_str());
-        std::fflush(stdout);
-        if (want.fits) return;
-        m.elastic("chats", {one}, 0, max_seqs);
-        const auto most = m.plan();
-        vjhsa::die("card " + std::to_string(w.shard.rank) + ": " + std::to_string(max_seqs) + " chats of " + std::to_string(max_seq) + " tokens do not fit, " +
-                   (most.fits ? "at most " + std::to_string(most.units[0]) + " do" : "not even the saved starts do") + ". Lower --chats, --max-seq or --cache-gb");
+        // A per-card calculation. Avoid overflowing a multiply before refusal.
+        uint64_t room=free;
+        if(lk::enabled()){
+            const uint64_t cap=(302ull<<30)/10u;
+            room=std::min(room,q.bytes>=cap?uint64_t(0):cap-q.bytes);
+        }
+        const uint64_t available=room<kKeepFree || room-kKeepFree<saved ? 0 : room-kKeepFree-saved;
+        const uint64_t most=one?available/one:0;
+        std::printf("rank %u: device bytes before caches=%zu, free=%llu, each chat=%llu, slots=%u, max=%llu\n",
+            w.shard.rank,q.bytes,(unsigned long long)free,(unsigned long long)one,max_seqs,(unsigned long long)most);
+        if(most<max_seqs) vjhsa::die("rank "+std::to_string(w.shard.rank)+": cannot fit requested chats in device arena");
+
     }
 
     void alloc_scratch_and_caches(const RefConfig& cfg, uint32_t max_seqs, uint32_t max_seq, bool use_ar, uint64_t saved = 0) {
@@ -625,6 +630,9 @@ struct RankState {
             if (scan_split()) scan_cells = static_cast<uint64_t*>(q.alloc_uncached(scan_bytes)), std::memset(scan_cells, 0, scan_bytes);
         }
 
+#ifdef VJ_Q4_LONG_QSA
+        if(lk::enabled() && w.shard.kv) lk::upload(q,adapters);
+#endif
         check_fit(cfg, max_seqs, max_seq, saved);
         take_caches(cfg, max_seqs, max_seq, A);
         gdn.init(q, lin_cache, w.shard.lin_v, max_seqs);
@@ -668,10 +676,13 @@ public:
     void init_synth(vjhsa::System& s, vegajet::m5n::HeatGuard& hg, const std::string& kdir,
                     const RefConfig& c, const std::vector<uint32_t>& devs, uint32_t n_seqs, uint32_t max_ctx,
                     uint64_t seed = 42ull, const RefModel* from_ref = nullptr) {
+        if(lk::enabled()) vjhsa::die("LastKV is not compatible with synthetic or ordinary weights");
         sys = &s; heat = &hg; cfg = c;
         ranks = uint32_t(devs.size());
         max_seqs = n_seqs; max_seq = max_ctx;
-        if (max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq: the sparse attention supports at most 131072 tokens");
+        if (max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq exceeds this build's QSA cap");
+        if (max_seq > 131072u && (!std::getenv("VJ_Q4_CACHE_PACKED") || std::getenv("VJ_Q4_OLD_QSA") || max_seq % kIdxPool))
+            vjhsa::die("experimental long QSA needs packed cache, radix selector and pool-aligned context");
         seq_tok_hist.assign(max_seqs, {});
         rs.resize(ranks);
         for (uint32_t r = 0; r < ranks; ++r) {
@@ -686,13 +697,20 @@ public:
                    const std::string& gguf_path, const std::string& ple_gguf_path,
                    const std::vector<uint32_t>& devs, uint32_t n_seqs, uint32_t max_ctx) {
         sys = &s; heat = &hg;
+        if(lk::enabled() && (devs.size()!=3 || !std::getenv("VJ_Q4_KV_SPLIT") ||
+           !std::getenv("VJ_Q4_CACHE_PACKED") || heads_provisioned() || std::getenv("VJ_Q4_SCAN_AHEAD") ||
+           std::getenv("VJ_Q4_INDEX_STRIDE") || std::getenv("VJ_Q4_INDEX_SHARE") || std::getenv("VJ_Q4_INDEX_MEASURE") || saved_bytes))
+            vjhsa::die("LastKV requires split TP3, packed KV, no shared/strided index, moving heads or prefix cache");
         shared_inputs.init(s);
         ranks = uint32_t(devs.size());
         max_seqs = n_seqs; max_seq = max_ctx;
-        if (max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq: the sparse attention supports at most 131072 tokens");
+        if (max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq exceeds this build's QSA cap");
+        if (max_seq > 131072u && (!std::getenv("VJ_Q4_CACHE_PACKED") || std::getenv("VJ_Q4_OLD_QSA") || max_seq % kIdxPool))
+            vjhsa::die("experimental long QSA needs packed cache, radix selector and pool-aligned context");
         seq_tok_hist.assign(max_seqs, {});
         rs.resize(ranks);
         for (uint32_t r = 0; r < ranks; ++r) {
+            if(lk::enabled()) rs[r].q.arena_limit=(302ull<<30)/10u;
             rs[r].q.create(s, devs[r]);
             rs[r].k.load_all(rs[r].q, kdir);
             load_gguf_rank(rs[r].q, gguf_path, ple_gguf_path, r, ranks, cfg, rs[r].w, r == 0 ? &host : nullptr);
@@ -1576,8 +1594,10 @@ public:
             rs[r].bar60 = prep_bar[r].first, rs[r].bar4 = prep_bar[r].second;
         }
     }
-    void dispatch_prep_packed(RankState& R, FullPrepKA a) {
-        a.kv_n = R.w.shard.kv;
+    void dispatch_prep_packed(RankState& R, FullPrepKA a,uint32_t layer=~0u) {
+        const bool shared=lk::enabled() && layer<10;
+        a.kv_n = shared && layer==lk::donor_ord ? 2u : R.w.shard.kv;
+        a.pad0 = shared && layer!=lk::donor_ord ? lk::ring : 0u;
         R.q.dispatch(R.k.kv_packed, a, true, a.kv_n, a.M, 1, 256);
         R.q.dispatch(R.k.query_packed, a, false, a.q_heads + 5u, a.M, 1, 256);
         R.q.dispatch(R.k.pool_packed, a, true, a.M, 1, 1, 128);
@@ -1657,10 +1677,27 @@ public:
                 R.q.dispatch(R.k.qsa_select_wide, ka, true, a.M, 1, 1, 1024);
             }
             if (!R.w.shard.kv) return;
+            if(lk::enabled() && !draft && layer!=lk::donor_ord){
+                LastKVStep s{a,R.adapters.at(layer)};
+                s.attn.kv0=R.w.shard.kv0;s.attn.kv_n=R.w.shard.kv;
+                auto& donor=R.full_cache.at(lk::donor_ord);
+                s.w.dk=reinterpret_cast<const void*>(donor.k);s.w.dv=reinterpret_cast<const void*>(donor.v);
+                s.w.scores=reinterpret_cast<float*>(R.dense_scores);
+                R.q.dispatch(R.k.lastkv_step,s,true,a.q_heads,a.M,1,128);
+                return;
+            }
             const uint32_t low = std::min(a.q_heads, 8u - (a.q_head0 & 7u));
             auto sets = [&](uint32_t h) { return (low + h - 1u) / h + (a.q_heads - low + h - 1u) / h; };
             ka.attn.pad0 = 8u, ka.attn.kv0 = R.w.shard.kv0, ka.attn.kv_n = R.w.shard.kv;
             ka.attn.positions = extended ? uint64_t(idx.state->visible) : a.positions;
+            if(lk::enabled() && layer==lk::donor_ord){
+                // Base packed kernels honor kv_n/kv0; optimized lane/fixed-head variants assume one.
+                ka.attn.kv0=0;ka.attn.kv_n=2;ka.attn.pad0=8;
+                R.q.dispatch(R.k.scores_packed,ka,true,sets(3),a.M,8,256);
+                R.q.dispatch(R.k.attn_weights,ka,true,a.q_heads,a.M,1,256);
+                R.q.dispatch(R.k.values_packed,ka,true,4u*sets(8),a.M,1,1024);
+                return;
+            }
             if (idx.use_four(ka.attn)) {
                 ka.attn.pad0 = 16u;
                 R.q.dispatch(idx.scores_four, ka, true, 2, a.M, ka.attn.pad0, 256);
@@ -1863,7 +1900,11 @@ public:
     }
 
     bool streams_needed = true;  // false: the caller promises that no draft follows a plain step
-    void at_all(int layer, const char* stage) { for (uint32_t r = 0; r < ranks; ++r) rs[r].q.at(layer, stage); }  // labels for the trace
+    // The distributed public queue can omit the optional layer-label tracer.
+    template<class Queue> static void trace_at(Queue& q,int l,const char* stage) {
+        if constexpr(requires { q.at(l,stage); }) q.at(l,stage);
+    }
+    void at_all(int layer, const char* stage) { for (uint32_t r = 0; r < ranks; ++r) trace_at(rs[r].q,layer, stage); }  // labels for the trace
 
     void record_step(const StepShape& shape) {
         const uint32_t M = shape.M, n_seqs = shape.n_seqs;
@@ -1875,7 +1916,7 @@ public:
         const bool owners = rows_use(shape);
         if (owners) own = row_bounds(M), ++own_steps;
         for (uint32_t r = 0; r < ranks; ++r) {
-            rs[r].q.at(-1, "begin");
+            trace_at(rs[r].q,-1, "begin");
             if (shared_inputs.prepared) {
                 auto& R=rs[r];
                 HostInputKA a{uint64_t(shared_inputs.pinned),R.ple_emb,R.res_hc,uint64_t(R.d_seq_ids),
@@ -1928,7 +1969,7 @@ public:
                 auto& R = rs[r];
                 const auto& L = R.w.layers[il];
 
-                R.q.at(int(il), "ngram");
+                trace_at(R.q,int(il), "ngram");
                 if (do_ple) {
                     if (R.w.ple.key_proj.fmt != kWFmtBF16) {
                         NormQ8KA pnq{R.ple_emb, 0, 0, R.mix_xq, R.mix_xd, R.mix_xs, M, kD, kD, 1, cfg.rms_eps, 0};
@@ -1964,7 +2005,7 @@ public:
                     R.q.dispatch(R.k.ple_conv, split, true, kHcDim / 128u, n_seqs, 1, 128);
                 }
 
-                R.q.at(int(il), is_full ? "full" : "linear");
+                trace_at(R.q,int(il), is_full ? "full" : "linear");
                 // HC attn pre-mix (norm already fused into previous layer's hc_combine when fused_prev_norm!)
                 if (own_attn) {
                     own_mix(r, L.hc_attn);
@@ -2037,7 +2078,7 @@ public:
                     const char* round = std::getenv("VJ_Q4_CACHE_ROUND");
                     if (R.packed) {
                         if (round && *round) vjhsa::die("VJ_Q4_CACHE_ROUND is for the fp16 cache only");
-                        dispatch_prep_packed(R, fpka);
+                        dispatch_prep_packed(R, fpka,full_i);
                     } else if (round && *round) {
                         if (std::strcmp(round, "8") && std::strcmp(round, "4")) vjhsa::die("VJ_Q4_CACHE_ROUND: 8 or 4 expected");
                         R.q.dispatch(R.k.prep_round[*round == '4'][fused_prep], fpka, true, R.w.shard.full_q + 7u, M, 1, 256);
@@ -2072,7 +2113,7 @@ public:
                                            index_plain(single_tok_per_seq, verify_mode, any_pend, compute_logits));
                 }
                 const auto& o = is_full ? L.full_o : L.lin_out;
-                R.q.at(int(il), "out");
+                trace_at(R.q,int(il), "out");
                 if (is_full && heads_now) {
                     dispatch_heads_out(r, L, full_i, shape);
                 } else if (early && r == 1) {
@@ -2113,7 +2154,7 @@ public:
             for (uint32_t r = 0; r < ranks; ++r) {
                 auto& R = rs[r];
                 const auto& L = R.w.layers[il];
-                R.q.at(int(il), "moe");
+                trace_at(R.q,int(il), "moe");
                 if (own_rows) {
                     own_mix(r, L.hc_ffn);
                     own_router(r, L);
@@ -2139,7 +2180,7 @@ public:
         if (compute_logits) {
             for (uint32_t r = 0; r < ranks; ++r) {
                 auto& R = rs[r];
-                R.q.at(-1, "head");
+                trace_at(R.q,-1, "head");
                 if (own_rows) own_mix(r, R.w.hc_head), dispatch_rows_share(r, M, false, false, false);
                 else dispatch_hc_mix(R, R.w.hc_head, M, false, have_mix); // norm fused in last layer's c2!
                 uint32_t head_parts = 64u;
@@ -2417,7 +2458,7 @@ public:
             MtpAddStreamsKA ma{R.mtp_eproj, R.mtp_hproj, R.res_hc, M, 0};
             R.q.dispatch(R.k.mtp_add_streams, ma, true, kHcDim / 256u, M, 1, 256);
 
-            R.q.at(-2, "draft_full");
+            trace_at(R.q,-2, "draft_full");
             // MTP full attention + QSA layer
             const auto& L = MP.layer;
             const bool merge_out = can_merge_out(L.full_o, &L.hc_ffn, live);
@@ -2451,7 +2492,7 @@ public:
                             live, R.w.shard.full_q, R.w.shard.full_q0, max_seq, budget(), 0};
             dispatch_full_attn(R, faka, shape.qsa, true);
             }
-            R.q.at(-2, "draft_out");
+            trace_at(R.q,-2, "draft_out");
             if (!merge_out) dispatch_gemv(R, L.full_o, 0, R.attn_xq, R.attn_xd, R.attn_xs, R.blk_out, live, L.full_o.cols, kD, true);
         }
         const uint32_t M = live;
@@ -2465,7 +2506,7 @@ public:
         for (uint32_t r = 0; r < ranks; ++r) {
             auto& R = rs[r];
             const auto& L = R.w.mtp.layer;
-            R.q.at(-2, "draft_moe");
+            trace_at(R.q,-2, "draft_moe");
             dispatch_hc_mix(R, L.hc_ffn, M, false, merge_out);
             dispatch_moe(R, L, M, merge_moe);
         }
@@ -2477,7 +2518,7 @@ public:
         for (uint32_t r = 0; r < ranks; ++r) {
             auto& R = rs[r];
             if (compute_logits) {
-                R.q.at(-2, "draft_head");
+                trace_at(R.q,-2, "draft_head");
                 dispatch_hc_mix(R, R.w.mtp.hc_head, M, false, merge_moe);
                 const bool compact = !R.w.draft_ids.empty();
                 uint32_t parts = 64;

@@ -359,6 +359,7 @@ int main(int argc, char** argv) {
     double cache_gb = 3;
     int drafts = 3, lookup = 7, port = 8090;
     bool turbo = std::getenv("VJ_Q4_TURBO") && std::string(std::getenv("VJ_Q4_TURBO")) == "1";
+    bool long_qsa = false; std::string lastkv;
     Parking park;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -382,11 +383,22 @@ int main(int argc, char** argv) {
         else if (a == "--park-gb") park.gb = std::stod(next());
         else if (a == "--park-idle-sec") park.idle_sec = std::stod(next());
         else if (a == "--park-min") park.min_tokens = uint32_t(std::stoul(next()));
+        else if (a == "--experimental-lastkv") lastkv=next();
+        else if (a == "--experimental-long-qsa") long_qsa = true;
         else if (a == "--turbo") turbo = true;
         else vjhsa::die("unknown arg: " + a);
     }
+    if(!lastkv.empty()) {
+        if(!long_qsa || kQsaMaxBlocks==32768u || cache_gb!=0 || !park.dir.empty() || drafts!=0 || lookup!=0 || turbo)
+            vjhsa::die("LastKV needs isolated long build, --experimental-long-qsa --cache-gb 0 --drafts 0 --lookup 0, no parking or turbo");
+        setenv("VJ_Q4_LASTKV_SIDECAR",lastkv.c_str(),1);
+    } else if(std::getenv("VJ_Q4_LASTKV_SIDECAR")) vjhsa::die("LastKV needs explicit --experimental-lastkv SIDECAR");
     if (gguf.empty()) vjhsa::die("--gguf is missing");
-    if (max_seq < 64 || max_seq > 122880u) vjhsa::die("--max-ctx must be 64..122880");
+    if (long_qsa && kQsaMaxBlocks == 32768u) vjhsa::die("requires an isolated VJ_Q4_LONG_QSA=1 build");
+    if (long_qsa) std::fprintf(stderr,"Experimental long QSA is a selector geometry, not evidence that a LastKV checkpoint is active.\n");
+    const auto ctx_cap = long_qsa ? kQsaMaxBlocks * kIdxPool : 122880u;
+    if (max_seq < 64 || max_seq > ctx_cap || (long_qsa && max_seq % kIdxPool))
+        vjhsa::die("context outside build limit or not pool-aligned for experimental long QSA");
     if (drafts < 0 || drafts > int(kQ4MaxCheck) - 1 || lookup < 0 || lookup > int(kQ4MaxCheck) - 1) vjhsa::die("--drafts and --lookup must be 0..7");
     if (max_chats < 1 || max_chats > 30) vjhsa::die("--max-chats must be 1..30");
     if (cache_gb < 0 || port < 0 || port > 65535) vjhsa::die("--cache-gb or --port is out of range");
@@ -421,7 +433,7 @@ int main(int argc, char** argv) {
     o.port = uint16_t(port);
     o.workers = max_chats;
     o.max_queue = 64;
-    o.model_id = "qwen4-35b-a3b";
+    o.model_id = lk::enabled()?"lastkv-qwen4-preview-experimental":"qwen4-35b-a3b";
     o.context_length = max_seq;
     o.default_max_tokens = int32_t(max_seq);
     o.allow_presence = false;

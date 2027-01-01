@@ -365,7 +365,17 @@ struct DenseAttnKA {
 // Attention in two launches for any number of rows: scores of all visible keys, then values in kAttnParts partial sums.
 // Which part a key belongs to depends only on its place in the list, so every batch size gives the same bits.
 constexpr uint32_t kAttnParts = 32;
-constexpr uint32_t kQsaMaxBlocks = 32768;  // sparse attention: contexts up to 131072 tokens (test build)
+// Long QSA is a separate build, never selected by the installed launcher.
+#ifdef VJ_Q4_LONG_QSA
+constexpr uint32_t kQsaMaxBlocks = 131072; // indexed 4-token blocks; 524288 tokens
+#define VJ_Q4_QSA_SYMBOL(name) name##_qsa512k_v1
+#else
+constexpr uint32_t kQsaMaxBlocks = 32768;
+#define VJ_Q4_QSA_SYMBOL(name) name
+#endif
+#define VJ_Q4_STRING_IMPL(name) #name
+#define VJ_Q4_STRING(name) VJ_Q4_STRING_IMPL(name)
+#define VJ_Q4_QSA_NAME(name) VJ_Q4_STRING(VJ_Q4_QSA_SYMBOL(name))
 constexpr uint32_t kQsaLdsBlocks = 8192;   // the old one-launch selection keeps its scores in LDS
 struct AttnSplitKA {
     FullAttnKA attn;

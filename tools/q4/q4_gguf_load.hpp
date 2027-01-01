@@ -27,6 +27,7 @@
 #include "tools/q4/q4_scan.hpp"
 #include "tools/q4/q4_heads.hpp"
 #include "tools/q4/q4_ref.hpp"
+#include "tools/q4/lastkv/layout.hpp"
 
 namespace vegajet::q4 {
 
@@ -465,6 +466,9 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
     std::vector<std::unique_ptr<vegajet::GgufFile>> shards;
     auto primary = std::make_unique<vegajet::GgufFile>();
     if (!primary->open(gguf_path)) vjhsa::die("open gguf " + gguf_path + ": " + primary->error());
+    std::string model_tag; primary->get_str("general.name",model_tag);
+    if ((model_tag==lk::model_tag)!=lk::enabled())
+        vjhsa::die("prepared LastKV GGUF and explicit --experimental-lastkv adapter must be used together");
     const uint32_t n_shards = primary->split_count();
     shards.push_back(std::move(primary));
     // Open any numbered sibling shard files (-00002-of-0000N.gguf) if present on disk
@@ -504,6 +508,7 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
 
     // Auto-detect sibling engram PLE file if --ple-gguf was not explicitly passed
     std::string resolved_ple = ple_gguf_path;
+    if(lk::enabled() && resolved_ple.empty()) vjhsa::die("LastKV requires explicit adapted PLE GGUF");
     if (resolved_ple.empty()) {
         std::filesystem::path pdir = std::filesystem::path(gguf_path).parent_path();
         std::filesystem::path cand = pdir / "Qwen4-35B-A3B-engram-Q8_0.gguf_file";
@@ -566,6 +571,12 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
             host_out->ple_gguf = std::make_unique<vegajet::GgufFile>();
             if (!host_out->ple_gguf->open(resolved_ple)) vjhsa::die("open PLE gguf: " + host_out->ple_gguf->error());
             const auto* tp = host_out->ple_gguf->tensor("per_layer_token_embd.weight");
+            if(lk::enabled()) {
+                std::string tag;
+                if(!host_out->ple_gguf->get_str("general.name",tag) || tag!=lk::model_tag || !tp ||
+                   tp->type!=uint32_t(vegajet::GgmlType::Q8_0) || tp->ne[0]!=128u || tp->ne[1]!=160003584u || tp->n_dims!=2u)
+                    vjhsa::die("LastKV requires matched, complete Q8_0 PLE table");
+            }
             if (!tp) vjhsa::die("per_layer_token_embd.weight missing in " + resolved_ple);
             host_out->ple_mmap_ptr = host_out->ple_gguf->tensor_data(*tp);
             host_out->has_ple = true;
@@ -812,8 +823,12 @@ inline void load_gguf_rank(vjhsa::Queue& q, const std::string& gguf_path, const 
             }
         } else {
             dl.full_q_gate = load_mat_rows(b + "attn_q.weight", range_rows(sh.full_q0 * 512u, sh.full_q * 512u), 0, kD);
-            dl.full_k = load_mat_rows(b + "attn_k.weight", range_rows(sh.kv0 * 256u, sh.kv * 256u), 0, kD);
-            dl.full_v = load_mat_rows(b + "attn_v.weight", range_rows(sh.kv0 * 256u, sh.kv * 256u), 0, kD);
+            // The trained query projections mix both donor heads. Regenerate the
+            // second donor head on each attention rank, not a PCIe history read.
+            const bool donor=lk::enabled() && il==lk::donor;
+            const auto kvrows=range_rows(donor?0u:sh.kv0*256u,donor?512u:sh.kv*256u);
+            dl.full_k = load_mat_rows(b + "attn_k.weight",kvrows,0,kD);
+            dl.full_v = load_mat_rows(b + "attn_v.weight",kvrows,0,kD);
             dl.full_o = load_mat_rows(b + "attn_output.weight", range_rows(0, kD), sh.full_q0 * 256u, sh.full_q * 256u);
             auto qn = load_f32_vec(b + "attn_q_norm.weight");
             auto kn = load_f32_vec(b + "attn_k_norm.weight");

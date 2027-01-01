@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// Each lane owns contiguous block IDs. Two block scans preserve ascending
+// IDs and break cutoff ties by lowest ID. No block-ID truncation or temp masks.
+template<unsigned Width, class Scan>
+__device__ __forceinline__ void q4_long_emit(const float* sc, uint32_t nb, uint32_t cut,
+        uint32_t rank, uint32_t* dst, uint32_t* eq_waves, uint32_t* out_waves, Scan scan) {
+    const uint32_t width = (nb + Width - 1u) / Width;
+    const uint32_t begin = threadIdx.x * width;
+    const uint32_t end = begin + width < nb ? begin + width : nb;
+    uint32_t equal = 0, greater = 0;
+    for (uint32_t i = begin; i < end; ++i) {
+        const uint32_t v = __builtin_bit_cast(uint32_t, sc[i]);
+        equal += v == cut; greater += v > cut;
+    }
+    const uint32_t before = scan(equal, eq_waves);
+    uint32_t keep = rank > before ? rank - before : 0;
+    if (keep > equal) keep = equal;
+    uint32_t at = scan(greater + keep, out_waves);
+    for (uint32_t i = begin; i < end; ++i) {
+        const uint32_t v = __builtin_bit_cast(uint32_t, sc[i]);
+        if (v > cut) dst[at++] = i;
+        else if (v == cut && keep) { dst[at++] = i; --keep; }
+    }
+}

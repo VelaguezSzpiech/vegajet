@@ -2,6 +2,9 @@
 #include "ops/kernels/q4/q4_dev.hiph"
 #include "ops/kernels/q4/q4_abi_attn.hpp"
 using namespace vegajet::q4;
+#ifdef VJ_Q4_LONG_QSA
+#include "ops/kernels/q4/q4_long_select.hiph"
+#endif
 
 // Runs on submission, never on speculative recording. A zero position is a dense
 // row to both scan and select: neither kernel touches its private top list.
@@ -356,7 +359,7 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_fixed_values(const Attn
 // Plane-permuted query: lane l stores head h^(l&3) in slot h. Thus
 // the first two levels of the usual XOR-reduction need no lane-wise mux.
 // Keys stay contiguous, with one bounded SRD and constant record offsets.
-extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_index_plane(const AttnSplitKA ka) {
+extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void VJ_Q4_QSA_SYMBOL(vj_q4_index_plane)(const AttnSplitKA ka) {
     const auto& a = ka.attn;
     const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u, w = lane & 31u;
     const uint32_t nb = (VJ_GLOBAL_PTR(const uint32_t, a.positions)[m] + 1u) >> 2;
@@ -490,8 +493,8 @@ __device__ __forceinline__ uint32_t cut_scan(uint32_t count, uint32_t* waves) {
 // A normal cut uses 11+11+6 bits after clipping the exponent range.
 // A clipped cutoff restarts at the full radix. When the complete cutoff
 // bin fits, the remaining bits cannot change the selected set.
-extern "C" __global__ __launch_bounds__(1024) void vj_q4_select_cut(const AttnSplitKA ka) {
-    static_assert(kQsaMaxBlocks <= 1024u * 32u);
+extern "C" __global__ __launch_bounds__(1024) void VJ_Q4_QSA_SYMBOL(vj_q4_select_cut)(const AttnSplitKA ka) {
+    static_assert(kQsaMaxBlocks <= kFullQHeads * kAttnParts * 256u);
     __shared__ uint32_t hist[2048], waves[6][16], cut[4], left[4], all[4];
     const auto& a = ka.attn;
     const uint32_t m = blockIdx.x, t = threadIdx.x, k = a.idx_budget >> 2;
@@ -551,6 +554,13 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_select_cut(const AttnSp
         mask = ~0u << shift;
         if (!shift || all[pass]) break;
     }
+#ifdef VJ_Q4_LONG_QSA
+    if (nb > 32768u) {
+        q4_long_emit<1024>(sc, nb, prefix, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+                           waves[4], waves[5], [](uint32_t n, uint32_t* w) { return cut_scan(n, w); });
+        return;
+    }
+#endif
     uint32_t greater = 0, equal = 0;
 #pragma unroll
     for (uint32_t i = 0; i < 32; i += 16) {

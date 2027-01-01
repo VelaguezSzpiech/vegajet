@@ -11,7 +11,7 @@ template <unsigned D> __device__ __forceinline__ float index_pair(float a, float
 #endif
 }
 // Reduce one block at a time; load the scale with the four code words.
-extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_index_dpp(const AttnSplitKA ka) {
+extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void VJ_Q4_QSA_SYMBOL(vj_q4_index_dpp)(const AttnSplitKA ka) {
     constexpr unsigned B = 32;
     const auto& a = ka.attn;
     const uint32_t m = blockIdx.y, lane = threadIdx.x & 63u, w = lane & 31u;

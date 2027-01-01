@@ -225,14 +225,14 @@ struct IndexCache {
         const char* path = std::getenv("VJ_Q4_ATTN_CO");
         std::map<std::string,hsa_executable_t> modules;
         auto load = [&](const char* name) { return q.load(path ? path : "vj_q4_attn.co",name,modules); };
-        if (packed && std::getenv("VJ_Q4_INDEX_PLANE")) plane = load("vj_q4_index_plane");
+        if (packed && std::getenv("VJ_Q4_INDEX_PLANE")) plane = load(VJ_Q4_QSA_NAME(vj_q4_index_plane));
         // Preload with 0 for an in-process A/B, enable with 1.
-        if (packed && std::getenv("VJ_Q4_INDEX_DPP")) index_dpp = load("vj_q4_index_dpp");
+        if (packed && std::getenv("VJ_Q4_INDEX_DPP")) index_dpp = load(VJ_Q4_QSA_NAME(vj_q4_index_dpp));
         if (packed && std::getenv("VJ_Q4_VALUES_LANE")) values_lane = load("vj_q4_values_lane");
         if (packed && std::getenv("VJ_Q4_FULL_PIPE")) full_pipe = load("vj_q4_full_pipe");
         if (packed && std::getenv("VJ_Q4_VALUES_FIXED")) fixed_values = load("vj_q4_fixed_values");
         if (packed && std::getenv("VJ_Q4_SCORES_FOUR")) scores_four = load("vj_q4_scores_four");
-        if (packed && std::getenv("VJ_Q4_SELECT_CUT")) other_select = load("vj_q4_select_cut");
+        if (packed && std::getenv("VJ_Q4_SELECT_CUT")) other_select = load(VJ_Q4_QSA_NAME(vj_q4_select_cut));
         if (packed && std::getenv("VJ_Q4_INDEX_LOCAL")) local_project = load("vj_q4_local_project");
         if (!s && !share && !measure) return;
         if (!packed || budget != kIdxBudget || n != layers) vjhsa::die("index reuse needs packed, 2048 budget, ten full layers");

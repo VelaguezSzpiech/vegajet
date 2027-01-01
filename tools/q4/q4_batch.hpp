@@ -50,7 +50,7 @@ public:
         const uint32_t sid = free_.back();
         free_.pop_back();
         ++reading_;
-        const bool with_mtp = !copy_only && !speed.retired;
+        const bool with_mtp = !lk::enabled() && !copy_only && !speed.retired;
         const int32_t first = cache.prefill(sid, prompt, kMaxBatch, with_mtp, [this] { if (!chats.empty()) round(); });
         --reading_;
         Chat& c = chats.emplace_back();
@@ -203,6 +203,7 @@ private:
 
     // Sets the drafts for the present number of chats. True: none at all.
     bool shape() {
+        if (lk::enabled()) { drafts=lookup=0; return true; }
         if (!by_count) return false;
         const size_t n = chats.size();
         const bool plain = n >= plain_from;
