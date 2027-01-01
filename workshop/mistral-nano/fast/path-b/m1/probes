@@ -1,0 +1,27 @@
+set -eu
+cd "$B/path-b/m1"; export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0
+d="$PWD"
+t=/srv/dev/opt/therock-7.12
+export LD_LIBRARY_PATH="$t/lib"
+grep -q '1 of 1 functions' ir2.log; grep -q 'PASS no 32-bit' loops.log
+python3 -IB - <<'PY'
+from pathlib import Path
+src=Path('../../joint/solo/lds/down/probe.hip').read_text()
+s=src[:src.index('#define GENERIC')].replace('#include "../solo.hip"','#include "ops/kernels/m5n/vj_m5n_solo.hip"\n#include "pair.hip"')+src[src.index('#define HIP_OK'):]
+a=s.index('            if(next)')
+z=s.index('#ifndef PROBE_ONLY',a)
+s=s[:a]+'''            if(next) pair_down<<<2*tiles,256,512>>>(stock);
+            else solo_down<<<tiles,256,1024>>>(stock);
+'''+s[z:]
+Path('probe.hip').write_text(s.replace('stock/slim','solo/pair'))
+PY
+ulimit -c 0
+for mode in sim cold;do
+ extra=();if [[ $mode == sim ]];then extra=(-DPROBE_ONLY);fi
+ bash "$B/verified-build" "Path B M1-pair-$mode" "$t/bin/hipcc" --offload-arch=gfx906 -fuse-cuid=none -O3 -std=c++17 -I. -I"$P" -I"$P/ops/kernels/m5n" -I"$P/tests/m5n_once" "${extra[@]}" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DONCE_M=1 -DSLIM_M=1 probe.hip -o "$d/$mode"
+done
+for m in 512 1280 1536 1600 1632 4096;do
+ SUMMARY="$d/$m.json" nice -n 16 /srv/dev/projects/irongate/sim/forecast "$d/sim" "$R/work" "$m" real 256 >"$m.log" 2>&1 || { tail -5 "$m.log";exit 1; }
+ grep -m1 'exact' "$m.log"
+done
+sha256sum cold co/pair.co pair.hip probe.hip >pair.sha256

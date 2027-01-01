@@ -1,0 +1,128 @@
+Whole draft step best6+tail3 case1 long, card0: 127 real launches (383 address-check counts = 127 plain + 256 stamped incl stamp kernels; 120 fewer than full7). waits = producer launch index:name; earliest start/end on unlimited-width DAG, us.
+  0 copy       waits[-] us=2.2 start=0 end=2
+  1 norm       waits[0:copy] us=10.7 start=2 end=13
+  2 norm       waits[-] us=12.2 start=0 end=12
+  3 mm1l8      waits[1:norm,2:norm] us=57.1 start=13 end=70
+  4 fuse       waits[0:copy,1:norm,3:mm1l8] us=2.1 start=70 end=72
+  5 norm       waits[4:fuse] us=12.5 start=72 end=85
+  6 mm7l8p     waits[5:norm] us=68.5 start=85 end=153
+  7 norm       waits[6:mm7l8p] us=5.1 start=153 end=158
+  8 mm7l8p     waits[7:norm] us=20.3 start=158 end=179
+  9 append     waits[5:norm] us=3.8 start=85 end=88
+ 10 q          waits[8:mm7l8p] us=14.2 start=179 end=193
+ 11 score      waits[9:append,10:q] us=71.0 start=193 end=264
+ 12 softmax    waits[11:score] us=11.4 start=264 end=275
+ 13 sum4       waits[9:append,12:softmax] us=73.8 start=275 end=349
+ 14 value      waits[6:mm7l8p,13:sum4] us=17.3 start=349 end=366
+ 15 mm7l       waits[14:value] us=60.6 start=366 end=427
+ 16 ar         waits[15:mm7l] us=46.9 start=427 end=474
+ 17 norm       waits[16:ar] us=9.4 start=474 end=483
+ 18 norm       waits[5:norm,17:norm] us=14.6 start=483 end=498
+ 19 mm7l8p     waits[18:norm] us=74.7 start=498 end=572
+ 20 silu       waits[19:mm7l8p] us=2.4 start=572 end=575
+ 21 mm7l8p     waits[20:silu] us=46.1 start=575 end=621
+ 22 ar         waits[21:mm7l8p] us=43.2 start=621 end=664
+ 23 norm       waits[18:norm,22:ar] us=15.5 start=664 end=680
+ 24 mm7l8p     waits[23:norm] us=65.3 start=680 end=745
+ 25 norm       waits[24:mm7l8p] us=5.1 start=745 end=750
+ 26 mm7l8p     waits[25:norm] us=20.8 start=750 end=771
+ 27 append     waits[23:norm] us=3.8 start=680 end=684
+ 28 q          waits[26:mm7l8p] us=13.9 start=771 end=785
+ 29 score      waits[27:append,28:q] us=71.2 start=785 end=856
+ 30 softmax    waits[29:score] us=11.5 start=856 end=868
+ 31 sum4       waits[27:append,30:softmax] us=73.9 start=868 end=941
+ 32 value      waits[24:mm7l8p,31:sum4] us=16.6 start=941 end=958
+ 33 mm7l       waits[32:value] us=57.0 start=958 end=1015
+ 34 ar         waits[33:mm7l] us=46.9 start=1015 end=1062
+ 35 norm       waits[34:ar] us=9.9 start=1062 end=1072
+ 36 norm       waits[23:norm,35:norm] us=14.7 start=1072 end=1087
+ 37 mm7l8p     waits[36:norm] us=74.7 start=1087 end=1161
+ 38 silu       waits[37:mm7l8p] us=2.2 start=1161 end=1164
+ 39 mm7l8p     waits[38:silu] us=46.2 start=1164 end=1210
+ 40 ar         waits[39:mm7l8p] us=40.5 start=1210 end=1250
+ 41 norm       waits[36:norm,40:ar] us=15.4 start=1250 end=1266
+ 42 mm7l8p     waits[41:norm] us=65.6 start=1266 end=1331
+ 43 norm       waits[42:mm7l8p] us=4.8 start=1331 end=1336
+ 44 mm7l8p     waits[43:norm] us=19.8 start=1336 end=1356
+ 45 append     waits[41:norm] us=3.8 start=1266 end=1269
+ 46 q          waits[44:mm7l8p] us=14.2 start=1356 end=1370
+ 47 score      waits[45:append,46:q] us=71.7 start=1370 end=1442
+ 48 softmax    waits[47:score] us=11.4 start=1442 end=1453
+ 49 sum4       waits[45:append,48:softmax] us=74.2 start=1453 end=1527
+ 50 value      waits[42:mm7l8p,49:sum4] us=16.6 start=1527 end=1544
+ 51 mm7l       waits[50:value] us=56.3 start=1544 end=1600
+ 52 ar         waits[51:mm7l] us=48.6 start=1600 end=1649
+ 53 norm       waits[52:ar] us=9.8 start=1649 end=1659
+ 54 norm       waits[41:norm,53:norm] us=14.7 start=1659 end=1673
+ 55 mm7l8p     waits[54:norm] us=74.6 start=1673 end=1748
+ 56 silu       waits[55:mm7l8p] us=2.2 start=1748 end=1750
+ 57 mm7l8p     waits[56:silu] us=47.2 start=1750 end=1797
+ 58 ar         waits[57:mm7l8p] us=40.0 start=1797 end=1837
+ 59 norm       waits[54:norm,58:ar] us=15.5 start=1837 end=1853
+ 60 mm7l8p     waits[59:norm] us=66.7 start=1853 end=1920
+ 61 norm       waits[60:mm7l8p] us=4.8 start=1920 end=1924
+ 62 mm7l8p     waits[61:norm] us=20.0 start=1924 end=1944
+ 63 append     waits[59:norm] us=4.0 start=1853 end=1857
+ 64 q          waits[62:mm7l8p] us=14.1 start=1944 end=1959
+ 65 score      waits[63:append,64:q] us=71.2 start=1959 end=2030
+ 66 softmax    waits[65:score] us=11.7 start=2030 end=2041
+ 67 sum4       waits[63:append,66:softmax] us=73.6 start=2041 end=2115
+ 68 value      waits[60:mm7l8p,67:sum4] us=16.8 start=2115 end=2132
+ 69 mm7l       waits[68:value] us=56.5 start=2132 end=2188
+ 70 ar         waits[69:mm7l] us=45.3 start=2188 end=2234
+ 71 norm       waits[70:ar] us=9.9 start=2234 end=2244
+ 72 norm       waits[59:norm,71:norm] us=14.6 start=2244 end=2258
+ 73 mm7l8p     waits[72:norm] us=77.3 start=2258 end=2335
+ 74 silu       waits[73:mm7l8p] us=2.2 start=2335 end=2338
+ 75 mm7l8p     waits[74:silu] us=46.2 start=2338 end=2384
+ 76 ar         waits[75:mm7l8p] us=48.5 start=2384 end=2432
+ 77 norm       waits[72:norm,76:ar] us=15.4 start=2432 end=2448
+ 78 mm7l8p     waits[77:norm] us=66.7 start=2448 end=2514
+ 79 norm       waits[78:mm7l8p] us=5.0 start=2514 end=2519
+ 80 mm7l8p     waits[79:norm] us=20.2 start=2519 end=2540
+ 81 append     waits[77:norm] us=3.8 start=2448 end=2452
+ 82 q          waits[80:mm7l8p] us=13.8 start=2540 end=2553
+ 83 score      waits[81:append,82:q] us=71.0 start=2553 end=2624
+ 84 softmax    waits[83:score] us=11.5 start=2624 end=2636
+ 85 sum4       waits[81:append,84:softmax] us=73.9 start=2636 end=2710
+ 86 value      waits[78:mm7l8p,85:sum4] us=16.6 start=2710 end=2726
+ 87 mm7l       waits[86:value] us=56.6 start=2726 end=2783
+ 88 ar         waits[87:mm7l] us=46.4 start=2783 end=2829
+ 89 norm       waits[88:ar] us=9.9 start=2829 end=2839
+ 90 norm       waits[77:norm,89:norm] us=14.7 start=2839 end=2854
+ 91 mm7l8p     waits[90:norm] us=73.9 start=2854 end=2928
+ 92 silu       waits[91:mm7l8p] us=2.2 start=2928 end=2930
+ 93 mm7l8p     waits[92:silu] us=45.9 start=2930 end=2976
+ 94 ar         waits[93:mm7l8p] us=42.1 start=2976 end=3018
+ 95 norm       waits[90:norm,94:ar] us=15.2 start=3018 end=3033
+ 96 shlds2     waits[95:norm] us=407.0 start=3033 end=3440
+ 97 embed      waits[-] us=2.2 start=0 end=2
+ 98 norm       waits[95:norm] us=12.0 start=3033 end=3045
+ 99 norm       waits[97:embed] us=9.8 start=2 end=12
+100 mm1l8      waits[98:norm,99:norm] us=49.4 start=3045 end=3095
+101 silu       waits[100:mm1l8] us=1.6 start=3095 end=3096
+102 mm1l8      waits[101:silu] us=7.0 start=3096 end=3104
+103 ar         waits[102:mm1l8] us=34.2 start=3104 end=3138
+104 head       waits[96:shlds2,103:ar] us=40.6 start=3440 end=3481
+105 conf       waits[95:norm,103:ar] us=8.0 start=3138 end=3146
+106 pick       waits[104:head] us=25.6 start=3481 end=3507
+107 embed      waits[106:pick] us=2.2 start=3507 end=3509
+108 norm       waits[95:norm] us=11.8 start=3033 end=3045
+109 norm       waits[107:embed] us=10.4 start=3509 end=3519
+110 mm1l8      waits[108:norm,109:norm] us=45.1 start=3519 end=3564
+111 silu       waits[110:mm1l8] us=1.8 start=3564 end=3566
+112 mm1l8      waits[111:silu] us=6.7 start=3566 end=3573
+113 ar         waits[112:mm1l8] us=28.0 start=3573 end=3601
+114 head       waits[96:shlds2,113:ar] us=41.4 start=3601 end=3642
+115 conf       waits[95:norm,113:ar] us=7.8 start=3601 end=3609
+116 pick       waits[114:head] us=26.2 start=3642 end=3669
+117 embed      waits[116:pick] us=2.2 start=3669 end=3671
+118 norm       waits[95:norm] us=12.0 start=3033 end=3045
+119 norm       waits[117:embed] us=10.4 start=3671 end=3681
+120 mm1l8      waits[118:norm,119:norm] us=44.0 start=3681 end=3725
+121 silu       waits[120:mm1l8] us=1.9 start=3725 end=3727
+122 mm1l8      waits[121:silu] us=7.0 start=3727 end=3734
+123 ar         waits[122:mm1l8] us=8.6 start=3734 end=3743
+124 head       waits[96:shlds2,123:ar] us=41.6 start=3743 end=3784
+125 conf       waits[95:norm,123:ar] us=8.0 start=3743 end=3751
+126 pick       waits[124:head] us=24.3 start=3784 end=3809

@@ -1,0 +1,954 @@
+diff --git a/core/ds41_iq1m_kfd_backend.cpp b/core/ds41_iq1m_kfd_backend.cpp
+index b0ac5811..86e5d7fa 100644
+--- a/core/ds41_iq1m_kfd_backend.cpp
++++ b/core/ds41_iq1m_kfd_backend.cpp
+@@ -90,6 +90,8 @@ void KfdTp3Backend::shutdown() {
+     flow6_mail_={}; flow6_state_={}; flow6_layout_={}; flow6_.reset();
+     if (flow6_aql_ka_.handle) dev_.release_buffer(flow6_aql_ka_);
+     flow6_aql_ka_ = {};
++    for (auto& v : flow6_aql_ka_vram_) { if (v.handle) dev_.release_buffer(v); v = {}; }
++    for (auto* v : {&flow6_ahead_host_, &flow6_ahead_mail_, &flow6_ahead_part0_}) { if (v->handle) dev_.release_buffer(*v); *v = {}; }
+     flow6_aql_cache_.clear();
+     flow6_pending_ffn_done_epoch_ = 0u;
+     flow6_queue_pipelined_ = false;
+@@ -1986,9 +1988,16 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+     }
+     if (flow6_aql_ka_.handle) dev_.release_buffer(flow6_aql_ka_);
+     flow6_aql_ka_ = {};
++    for (auto& v : flow6_aql_ka_vram_) { if (v.handle) dev_.release_buffer(v); v = {}; }
++    for (auto* v : {&flow6_ahead_host_, &flow6_ahead_mail_, &flow6_ahead_part0_}) { if (v->handle) dev_.release_buffer(*v); *v = {}; }
+     flow6_aql_cache_.clear();
++    {
++        const char* eo = std::getenv("VJ_FLOW_OPT");
++        flow6_arm_ = 0u;
++        flow6_arm_opt_ = eo ? static_cast<uint32_t>(std::strtoul(eo, nullptr, 0)) : 0u;
++    }
+     if (flow6_aql_replay_) {
+-        const uint64_t ka_bytes = uint64_t(FlowM6Layout::kMaxTokens) * 40ull *
++        const uint64_t ka_bytes = uint64_t(kFlowArms) * uint64_t(FlowM6Layout::kMaxTokens) * 40ull *
+                                   uint64_t(kFlowAqlLayerSlots) * uint64_t(kFlowAqlSlotBytes);
+         bool ka_ok = dev_.alloc_queue_gtt(0, ka_bytes, 0u, flow6_aql_ka_) && flow6_aql_ka_.host_ptr;
+         if (ka_ok) {
+@@ -1997,12 +2006,24 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+             ka_ok = dev_.map_to_gpus(flow6_aql_ka_, ids);
+         }
+         if (ka_ok) {
+-            flow6_aql_cache_.assign(size_t(FlowM6Layout::kMaxTokens) * 40u, FlowM6AqlEntry{});
++            flow6_aql_cache_.assign(size_t(kFlowArms) * size_t(FlowM6Layout::kMaxTokens) * 40u, FlowM6AqlEntry{});
+         } else {
+             if (flow6_aql_ka_.handle) (void)dev_.release_buffer(flow6_aql_ka_);
+             flow6_aql_ka_ = {};
+             flow6_aql_replay_ = false;
+         }
++        // VJ_FLOW_KA_VRAM=1 (for VJ_FLOW_OPT bit 1): the same argument slots in each card's own memory, uncached (UC), so a
++        // patched epoch can never be served from an old L2 line.
++        const char* ev = std::getenv("VJ_FLOW_KA_VRAM");
++        if (flow6_aql_replay_ && ev && std::strcmp(ev, "1") == 0) {
++            bool ok = true;
++            for (uint32_t r = 0u; r < kTpWorld; ++r)
++                ok = ok && dev_.alloc_vram(r, ka_bytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT,
++                                           flow6_aql_ka_vram_[r], false) && flow6_aql_ka_vram_[r].host_ptr &&
++                     dev_.flush_host_vram(r, flow6_aql_ka_vram_[r].host_ptr);
++            if (!ok) for (auto& v : flow6_aql_ka_vram_) { if (v.handle) dev_.release_buffer(v); v = {}; }
++            std::fprintf(stderr, "[flow] prebuilt arguments in card memory: %s\n", ok ? "available" : "REFUSED");
++        }
+     }
+     flow6_pb_hits_ = 0u;
+     flow6_pb_calls_ = 0u;
+@@ -2177,6 +2198,18 @@ bool KfdTp3Backend::enqueue_memcpy_cached(uint32_t rank, uint64_t dst_va, uint64
+                                             g.block_x, g.block_y, g.block_z, &ka, sizeof(ka), true);
+ }
+ 
++bool KfdTp3Backend::enqueue_memcpy_par(uint32_t rank, uint64_t dst_va, uint64_t src_va, size_t bytes) {
++    if (!flow6_par_copy_on() || rank >= kTpWorld || !bytes || dev_.drain_requested()) return false;
++    const auto* k = flow6_k_[rank].memcpy_u32;
++    struct { uint64_t dst, src, n_u32; } ka{dst_va, src_va, (bytes + 3u) / 4u};
++    const DispatchGrid g = make_workitem_grid(static_cast<uint32_t>((ka.n_u32 + 255u) / 256u), 1u);
++    dev_.set_dispatch_fences(kfd::kFenceScopeNone, kfd::kFenceScopeNone);
++    const bool ok = k && g.valid() && dev_.enqueue_kernel(rank, *k, g.grid_x, g.grid_y, g.grid_z,
++                                                          g.block_x, g.block_y, g.block_z, &ka, sizeof(ka), false);
++    dev_.set_dispatch_fences(kfd::kFenceScopeAgent, kfd::kFenceScopeAgent);
++    return ok;
++}
++
+ bool KfdTp3Backend::submit_flow6_prebaked_or_enqueue(uint32_t rank, uint64_t cache_key, bool publish_now) {
+     if (rank >= kTpWorld || flow6_pb_[rank].dispatches.empty() || dev_.drain_requested()) return false;
+     const auto& pb = flow6_pb_[rank];
+@@ -2205,6 +2238,23 @@ bool KfdTp3Backend::submit_flow6_prebaked_or_enqueue(uint32_t rank, uint64_t cac
+     return !publish_now || dev_.submit_batch(rank);
+ }
+ 
++bool KfdTp3Backend::flow6_ahead_alloc(uint64_t host_bytes, uint64_t mail_bytes, uint64_t part0_bytes) {
++#ifdef __linux__
++    std::vector<uint32_t> ids;
++    for (const auto& d : dev_.devices()) ids.push_back(d.gpu_id);
++    const bool ok = dev_.alloc_queue_gtt(0, host_bytes, 0u, flow6_ahead_host_) && flow6_ahead_host_.host_ptr &&
++                    dev_.map_to_gpus(flow6_ahead_host_, ids) &&
++                    dev_.alloc_vram(0, mail_bytes, KFD_IOC_ALLOC_MEM_FLAGS_PUBLIC | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT,
++                                    flow6_ahead_mail_, true) &&
++                    dev_.alloc_vram(0, part0_bytes, 0u, flow6_ahead_part0_, false);
++    if (!ok) std::fprintf(stderr, "[flow] step-ahead buffers refused\n");
++    return ok;
++#else
++    (void)host_bytes; (void)mail_bytes; (void)part0_bytes;
++    return false;
++#endif
++}
++
+ bool KfdTp3Backend::flow_m6_begin(const float* streams, uint32_t m_tokens) {
+     if (!flow_m6_enabled() || !streams || !m_tokens || m_tokens > FlowM6Layout::kMaxTokens ||
+         flow_.push || ready_mask_ || dev_.drain_requested())
+@@ -2213,6 +2263,7 @@ bool KfdTp3Backend::flow_m6_begin(const float* streams, uint32_t m_tokens) {
+     flow6_pending_ffn_done_epoch_ = 0u;
+     flow6_queue_pipelined_ = false;
+     flow6_layer_idx_ = 0u;
++    flow6_host_job_ = nullptr;
+     const size_t stream_bytes = size_t(m_tokens) * vjiqpost6::kStreamRowBytes;
+     const size_t carry_bytes = size_t(m_tokens) * 16u;
+     const size_t scratch_bytes = vjhcm6::kScratchBytes;
+@@ -2555,7 +2606,9 @@ bool KfdTp3Backend::flow_m6_ffn_finish_push_async(uint32_t m_tokens, uint64_t ne
+                                 n_u4, flag_va ? ep_ffn_done : 0u, n_wgs, 0u};
+         bool pushed = dev_.enqueue_kernel(r, *flow6_k_[r].gtt_pub_m6, n_wgs * 256u, 1u, 1u,
+                                           256u, 1u, 1u, &gp, sizeof(gp), true);
+-        if (pushed && r == 0u && new_win_dst_va) {
++        if (pushed && r == 0u && new_win_dst_va && flow6_par_copy_on()) {
++            pushed = enqueue_memcpy_par(0u, new_win_dst_va, flow6_layout_.new_win, size_t(m_tokens) * 528u);
++        } else if (pushed && r == 0u && new_win_dst_va) {
+             const auto* km = flow6_k_[0].memcpy_u32;
+             struct { uint64_t dst, src, n_u32; } ka{new_win_dst_va, flow6_layout_.new_win,
+                                                     (size_t(m_tokens) * 528u + 3u) / 4u};
+@@ -2578,6 +2631,7 @@ bool KfdTp3Backend::flow_m6_ffn_finish_push_async(uint32_t m_tokens, uint64_t ne
+         }
+         flow6_.commit_push(r);
+     }
++    dev_.timeline_mark("routed_submitted");
+     flow6_pending_ffn_done_epoch_ = ep_ffn_done;
+     flow6_queue_pipelined_ = true;
+     return true;
+@@ -2837,7 +2891,7 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+ 
+     const bool use_aql_cache = flow6_aql_replay_ && layer_slot < 40u &&
+                                flow6_aql_ka_.host_ptr != nullptr &&
+-                               flow6_aql_cache_.size() >= size_t(FlowM6Layout::kMaxTokens) * 40u;
++                               flow6_aql_cache_.size() >= size_t(kFlowArms) * size_t(FlowM6Layout::kMaxTokens) * 40u;
+     if (use_aql_cache) {
+         auto hash_mix = [](uint64_t h, uint64_t v) -> uint64_t {
+             h ^= v;
+@@ -2871,7 +2925,10 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+         key = hash_mix(key, ffn_s.router_w);
+         key = hash_mix(key, shared[0].gate_w);
+ 
+-        const size_t entry_idx = size_t(m - 1u) * 40u + layer_slot;
++        key = hash_mix(key, flow6_arm_opt_);
++        const size_t entry_idx = (size_t(flow6_arm_) * FlowM6Layout::kMaxTokens + size_t(m - 1u)) * 40u + layer_slot;
++        const bool ka_vram = (flow6_arm_opt_ & kFlowOptKaVram) != 0u;
++        if (ka_vram && !flow6_aql_ka_vram_[kTpWorld - 1u].host_ptr) return fail_drain("VJ_FLOW_OPT bit 1 needs VJ_FLOW_KA_VRAM=1");
+         auto& entry = flow6_aql_cache_[entry_idx];
+         ++flow6_aql_calls_;
+         if (entry.valid && entry.key == key) {
+@@ -2946,12 +3003,18 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+                 const uint32_t idx = entry.count[r];
+                 if (idx >= cap_for(r)) return false;
+                 const uint64_t off = layer_base_off + uint64_t(slot_base_for(r) + idx) * kFlowAqlSlotBytes;
+-                void* ka_h = static_cast<uint8_t*>(flow6_aql_ka_.host_ptr) + off;
+-                const uint64_t ka_va = flow6_aql_ka_.va + off;
++                const kfd::KfdBuffer& ka_buf = ka_vram ? flow6_aql_ka_vram_[r] : flow6_aql_ka_;
++                void* ka_h = static_cast<uint8_t*>(ka_buf.host_ptr) + off;
++                const uint64_t ka_va = ka_buf.va + off;
+                 if (!dev_.build_aql_template(r, *k, gx, gy, 1u, block, 1u, 1u,
+                                              ka_va, ka_h, args, arg_bytes, barrier, cur_sys[r],
+                                              entry.pkts[r][idx]))
+                     return false;
++                // VJ_FLOW_OPT bit 0: a launch without barrier bit also drops its cache fences. The barrier packet before it
++                // already did the acquire for the same inputs, the next barrier packet waits for it and acquires again.
++                if ((flow6_arm_opt_ & kFlowOptParNoFence) && !barrier && !cur_sys[r])
++                    entry.pkts[r][idx].header = kfd::make_aql_header(kfd::kPacketTypeKernelDispatch, false,
++                                                                     kfd::kFenceScopeNone, kfd::kFenceScopeNone);
+                 if (r == 0u) entry.r0_names[idx] = k->name.c_str();
+                 entry.count[r] = idx + 1u;
+                 out_ka_host = ka_h;
+@@ -3039,6 +3102,11 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+             entry.valid = true;
+         }
+         __atomic_thread_fence(__ATOMIC_RELEASE);
++        if (ka_vram)
++            for (uint32_t r = 0u; r < kTpWorld; ++r)
++                if (!dev_.flush_host_vram(r, static_cast<const uint8_t*>(flow6_aql_ka_vram_[r].host_ptr) +
++                                                 uint64_t(entry_idx) * uint64_t(kFlowAqlLayerSlots) * kFlowAqlSlotBytes))
++                    return fail_drain("flush_host_vram");
+         for (uint32_t r : {1u, 2u, 0u}) {
+             if (!dev_.enqueue_prebuilt_aql(r, entry.pkts[r], entry.count[r]))
+                 return fail_drain("enqueue_prebuilt_aql");
+@@ -3065,11 +3133,16 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+     }
+ 
+     chain_mark(chain_t_enq, flow6_chain_enq_us_);
++    dev_.timeline_mark("chain_enqueued");
+     // Ring all 3 doorbells simultaneously (queues stay open for routed FFN append!).
+     for (uint32_t r : {0u, 2u, 1u}) {
+         if (!scratch_[r].fence.submit(dev_, r)) return fail_drain("fence.submit");
+     }
+ 
++    if (flow6_host_job_) {
++        auto job = std::move(flow6_host_job_); flow6_host_job_ = nullptr;
++        if (!job()) return fail_drain("host job");
++    }
+     // Poll ONLY the 4-byte GTT host_ready word (bounded 5 s timeout) while GPUs run shared_gu/down_m6!
+     auto* ready_ptr = reinterpret_cast<const uint32_t*>(hp + FlowM6Layout::kStageHostReadyOff);
+     const auto t0 = std::chrono::steady_clock::now();
+@@ -3085,6 +3158,7 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+         if (dt_ms >= 5000) break;
+     }
+     if (!host_ok) return fail_drain("host_ready timeout");
++    dev_.timeline_mark("host_ready");
+ 
+     uint32_t statuses[FlowM6Layout::kMaxTokens + 1u]{};
+     std::memcpy(statuses, hp + FlowM6Layout::kStageStatusOff, FlowM6Layout::kStatusBytes);
+diff --git a/core/ds41_iq1m_kfd_backend.hpp b/core/ds41_iq1m_kfd_backend.hpp
+index 1cdda29e..b4fcd43f 100644
+--- a/core/ds41_iq1m_kfd_backend.hpp
++++ b/core/ds41_iq1m_kfd_backend.hpp
+@@ -3,6 +3,7 @@
+ // Connects Ds41Iq1mEngine to vegajet::kfd::Device, our 25 gated .hsaco objects, and
+ // vegajet::ram::Registered host arena + ram::Links<ram::Sdma> + ram::Cache.
+ #pragma once
++#include <functional>
+ #include "ds41_iq1m_ffn_fence.hpp"
+ #include "ds41_iq1m_flow_m6.hpp"
+ #include "ds41_iq1m_hc_carry.hpp"
+@@ -46,6 +47,17 @@ class KfdTp3Backend final : public ComputeBackend {
+ public:
+     KfdTp3Backend(kfd::Device& dev, ram::Registered* cold_arena = nullptr);
+     ~KfdTp3Backend() override;
++    bool flow6_ahead_alloc(uint64_t host_bytes, uint64_t mail_bytes, uint64_t part0_bytes);
++    // Copy without barrier bit and without cache fences: only for a source and target no running launch touches.
++    // The next barrier packet waits for it and acquires. Refuses (false) unless VJ_FLOW_OPT bit 12 is set.
++    bool flow6_par_copy_on() const { return (flow6_arm_opt_ & kFlowOptParCopies) != 0u; }
++    bool enqueue_memcpy_par(uint32_t rank, uint64_t dst_va, uint64_t src_va, size_t bytes);
++    void flow6_ahead_reset() { flow6_ahead_mask_ = 0u; }
++    bool flow6_is_pipelined() const { return flow6_queue_pipelined_; }
++    void flow6_set_host_job(std::function<bool()> job) { flow6_host_job_ = std::move(job); }
++    // A/B inside one process: arm = list slot (< 4), opt = VJ_FLOW_OPT bits used by that slot.
++    bool set_flow_arm(uint32_t arm, uint32_t opt) { if (arm >= kFlowArms) return false; flow6_arm_ = arm; flow6_arm_opt_ = opt; return true; }
++    kfd::Device& device() { return dev_; }
+     KfdTp3Backend(const KfdTp3Backend&) = delete;
+     KfdTp3Backend& operator=(const KfdTp3Backend&) = delete;
+ 
+@@ -422,6 +434,13 @@ private:
+     static constexpr uint32_t kFlowAqlPeerCap = 16u;
+     static constexpr uint32_t kFlowAqlLayerSlots = kFlowAqlR0Cap + 2u * kFlowAqlPeerCap; // 64 slots x 512 B = 32 KiB
+     static constexpr uint32_t kFlowAqlSlotBytes = 512u;
++    static constexpr uint32_t kFlowArms = 4u;            // prebuilt lists kept side by side, for alternating A/B steps
++    static constexpr uint32_t kFlowOptParNoFence = 1u;   // VJ_FLOW_OPT bits
++    static constexpr uint32_t kFlowOptKaVram = 2u;
++    static constexpr uint32_t kFlowOptEngramAhead = 4u; // Engram projections (token data only) first in each queue, injection in the chain
++    static constexpr uint32_t kFlowOptTapAhead = 8u;    // DSpark taps copied by the queue, averaged later on the host
++    static constexpr uint32_t kFlowOptParCopies = 0x1000u;  // task descriptors and new_win copy beside their neighbours
++    uint32_t flow6_arm_ = 0u, flow6_arm_opt_ = 0u;
+     struct FlowM6AqlEntry {
+         bool valid = false;
+         uint64_t key = 0;
+@@ -451,7 +470,12 @@ private:
+         vjiqp2p6::PubArgs* peer_pub_ob[2]{};
+         vjiqp2p6::WaitArgs* peer_wait_ffn[2]{};
+     };
++    // Step-ahead buffers: features + taps (GTT), peer Engram partials (rank 0, uncached, mapped everywhere), rank 0's own part.
++    kfd::KfdBuffer flow6_ahead_host_{}, flow6_ahead_mail_{}, flow6_ahead_part0_{};
++    uint32_t flow6_ahead_mask_ = 0u, flow6_ahead_parts_[2]{};   // bit L = projections of Engram layer L queued in this step
++    std::function<bool()> flow6_host_job_;                       // run once by the next chain between submit and poll
+     kfd::KfdBuffer flow6_aql_ka_{};
++    kfd::KfdBuffer flow6_aql_ka_vram_[kTpWorld]{};
+     std::vector<FlowM6AqlEntry> flow6_aql_cache_;
+     HcMirror mirror_state_{};
+     bool stripe_=false, balance_=false;
+diff --git a/core/ds41_iq1m_prefill_engine.hpp b/core/ds41_iq1m_prefill_engine.hpp
+index 730cde3d..8badf0ec 100644
+--- a/core/ds41_iq1m_prefill_engine.hpp
++++ b/core/ds41_iq1m_prefill_engine.hpp
+@@ -213,6 +213,31 @@ struct PrefillEngine {
+             return err="FlowVerify reservation or cursor",false;
+         e.max_reserved_ctx_=std::max<size_t>(e.max_reserved_ctx_,pos+n);
+ 
++        using FV=PrefillKfd::FlowVerify;
++        const bool no_engram=std::getenv("VJ_IQ_SKIP_ENGRAM")!=nullptr;
++        const bool engram_ahead=FV::opt(b,4u) && !no_engram;
++        const bool tap_ahead=FV::opt(b,8u) && ckpt && ckpt->capture_dspark_taps;
++        auto load_engram=[&](unsigned l,std::vector<float>& feat,std::vector<float>& row,uint32_t& dim) {
++            for (unsigned i=0;i<n;i++) {
++                if (!e.engram_provider_fn_(l,tokens[i],pos+i,row,&err) || row.empty()) return false;
++                if (!i) { dim=uint32_t(row.size()); feat.resize(size_t(n)*dim); }
++                else if (row.size()!=dim) return false;
++                std::memcpy(feat.data()+size_t(i)*dim,row.data(),size_t(dim)*sizeof(float));
++            }
++            return true;
++        };
++        FV::ahead_reset(b);
++        if (engram_ahead) for (unsigned s=0;s<2;s++) {
++            const unsigned l=s?14u:1u; auto& h=e.layer_h_[l];
++            if (!h.has_engram || !ws.flow_weights.engram_gate_va[s]) return fail("FlowVerify Engram ahead: layer shape");
++            std::vector<float> feat,row; uint32_t dim=0;
++            if (!load_engram(l,feat,row,dim)) return fail("FlowVerify Engram ahead: features");
++            FlowM6EngramSite es{};
++            for (unsigned r=0;r<3;r++) { es.ekv_w[r]=h.engram_kv[r]; es.col_off[r]=h.engram_col_off[r]; es.col_len[r]=h.engram_col_len[r]; }
++            es.ggml_type=h.engram_kv_type; es.feat_dim=dim; es.feat_m6=feat.data(); es.gate_w_host=h.engram_gate.data();
++            es.gate_w_va=ws.flow_weights.engram_gate_va[s]; es.eps=eps;
++            if (!FV::engram_ahead(b,es,s,n)) return fail("FlowVerify Engram ahead");
++        }
+         // Decode initial embeddings into contiguous 4-stream HC rows [n][4][H].
+         std::vector<float> streams(size_t(n)*4u*H);
+         for (unsigned i=0;i<n;i++) {
+@@ -274,6 +299,7 @@ struct PrefillEngine {
+             return true;
+         };
+ 
++        unsigned tap_queued=0,tap_done=0;
+         for (unsigned l=0;l<40;l++) {
+             auto& h=e.layer_h_[l];
+             const auto& freq=h.compress_ratio?e.compressed_inv_freq_:e.sliding_inv_freq_;
+@@ -286,7 +312,10 @@ struct PrefillEngine {
+                 return fail("FlowVerify layer shape");
+ 
+             // 1. Resident GPU Engram on layers 1 & 14 (0 stream D2H/H2D round-trips).
+-            if (h.has_engram && !std::getenv("VJ_IQ_SKIP_ENGRAM")) {
++            if (h.has_engram && engram_ahead && FV::pipelined(b)) {
++                if (!FV::engram_in_chain(b,l==1u?0u:1u,ws.flow_weights.engram_gate_va[l==1u?0:1],eps,n))
++                    return fail("FlowVerify Engram in chain");
++            } else if (h.has_engram && !no_engram) {
+                 uint32_t feat_dim=0;
+                 for (unsigned i=0;i<n;i++) {
+                     if (!e.engram_provider_fn_(l,tokens[i],pos+i,row_engram,&err) || row_engram.empty())
+@@ -333,8 +362,20 @@ struct PrefillEngine {
+                 const unsigned tap=l-37;
+                 float* tap_ptrs[PrefillKfd::FlowVerify::kMaxRows]{};
+                 for (unsigned i=0;i<n;i++) tap_ptrs[i]=ckpt->dspark_taps[i][tap].data();
+-                if (!PrefillKfd::FlowVerify::capture_dspark_tap(b,n,tap_ptrs))
+-                    return fail("FlowVerify DSpark tap capture");
++                if (tap_ahead && FV::pipelined(b)) {
++                    if (tap && !(tap_done & (1u<<(tap-1u)))) { // the previous tap is on the host: average it while the cards work
++                        FV::set_host_job(b,[&b,&tap_done,ckpt,tap,n]() {
++                            float* out[FV::kMaxRows]{};
++                            for (unsigned i=0;i<n;i++) out[i]=ckpt->dspark_taps[i][tap-1u].data();
++                            FV::tap_mean(b,tap-1u,n,out); tap_done|=1u<<(tap-1u); return true;
++                        });
++                    }
++                    if (!FV::tap_in_chain(b,tap,n)) return fail("FlowVerify DSpark tap in chain");
++                    tap_queued|=1u<<tap;
++                } else {
++                    if (!FV::capture_dspark_tap(b,n,tap_ptrs)) return fail("FlowVerify DSpark tap capture");
++                    tap_done|=1u<<tap;
++                }
+             }
+ 
+             // 3. Build RoPE cos/sin tables for this layer.
+@@ -600,7 +641,7 @@ struct PrefillEngine {
+                     const auto& nh = e.layer_h_[nl];
+                     const bool next_engram = nh.has_engram && !skip_engram_env;
+                     const bool next_tap = ckpt && ckpt->capture_dspark_taps && nl >= 37u;
+-                    if (!next_engram && !next_tap) {
++                    if ((!next_engram || engram_ahead) && (!next_tap || tap_ahead)) {
+                         const bool next_src = (nl == 2u || nl == 8u || nl == 14u || nl == 20u);
+                         uint32_t ncv_min = 0u, ncv_max = 0u;
+                         if (nh.compress_ratio) {
+@@ -720,6 +761,12 @@ struct PrefillEngine {
+             }
+         }
+ 
++        for (unsigned tap=0;tap<3;tap++) if ((tap_queued & ~tap_done) & (1u<<tap)) {
++            float* out[FV::kMaxRows]{};
++            for (unsigned i=0;i<n;i++) out[i]=ckpt->dspark_taps[i][tap].data();
++            FV::tap_mean(b,tap,n,out); tap_done|=1u<<tap;
++        }
++
+         // 4. Finish resident FlowM6 transaction (download streams + final pre-mix coeffs ONCE).
+         float final_pre[PrefillKfd::FlowVerify::kMaxRows*4]{};
+         if (!b.flow_m6_finish(streams.data(),final_pre)) return fail("FlowVerify flow_m6_finish");
+diff --git a/core/ds41_iq1m_prefill_flow_m6.hpp b/core/ds41_iq1m_prefill_flow_m6.hpp
+index 80172b47..201e7fe3 100644
+--- a/core/ds41_iq1m_prefill_flow_m6.hpp
++++ b/core/ds41_iq1m_prefill_flow_m6.hpp
+@@ -14,6 +14,8 @@
+ #include "core/ds41_iq1m_prefill_m6.hpp"
+ #include "core/ds41_iq1m_screen.hpp"
+ 
++#include <type_traits>
++#include <utility>
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+@@ -334,6 +336,185 @@ struct PrefillKfd::FlowVerify {
+         return b.dev_.download_from_vram(0u, dst, src, size_t(m) * kWinSlot);
+     }
+ 
++    // ---- Step-ahead work (VJ_FLOW_OPT bits 2 and 3) ----
++    // The Engram projections depend on the tokens only. They go first into every card's queue; the peers' parts land in
++    // rank 0's uncached mailbox before that peer raises any later FfnDone flag (same queue, barrier packets, gtt_pub_m6 as
++    // for the FFN partials). The injection itself (wait, post, engram_m6) then sits in rank 0's queue without a host wait.
++    struct Ahead {
++        static constexpr uint64_t kFeatBytes = 163840u;                                        // >= 6 rows x 6144 floats
++        static constexpr uint64_t kTapBytes = uint64_t(kMaxRows) * vjiqpost6::kStreamRowBytes; // 6 x 81,920
++        static constexpr uint64_t kTapOff = 2u * kFeatBytes;
++        static constexpr uint64_t kHostBytes = 2u * 1024u * 1024u;
++        static constexpr uint64_t kMailBytes = 4u * 1024u * 1024u;
++        static constexpr uint64_t kPart0Bytes = 2u * 1024u * 1024u;
++        static_assert(uint64_t(kMaxRows) * 6144u * 4u <= kFeatBytes);
++        static_assert(kTapOff + 3u * kTapBytes <= kHostBytes);
++        static_assert(4u * uint64_t(vjiqengram6::kRankPartialBytes) <= kMailBytes);
++        static_assert(2u * uint64_t(vjiqengram6::kRankPartialBytes) <= kPart0Bytes);
++        static_assert(uint64_t(kMaxRows) * vjiqengram6::kEkvRows * 4u <= vjiqengram6::kRankPartialBytes);
++        static constexpr uint64_t mail_off(uint32_t slot, uint32_t peer) {
++            return (uint64_t(slot) * 2u + peer - 1u) * vjiqengram6::kRankPartialBytes;
++        }
++    };
++    template <class B, class = void> struct has_ahead : std::false_type {};
++    template <class B> struct has_ahead<B, std::void_t<decltype(std::declval<B&>().flow6_ahead_reset())>> : std::true_type {};
++    template <class Backend> static void ahead_reset(Backend& b) { if constexpr (has_ahead<Backend>::value) b.flow6_ahead_reset(); }
++    template <class Backend> static bool pipelined(const Backend& b) {
++        if constexpr (has_ahead<Backend>::value) return b.flow6_is_pipelined(); else return false;
++    }
++    template <class Backend, class Job> static void set_host_job(Backend& b, Job job) {
++        if constexpr (has_ahead<Backend>::value) b.flow6_set_host_job(std::move(job));
++    }
++    template <class Backend>
++    static bool opt(const Backend& b, uint32_t bit) {
++        if constexpr (!has_ahead<Backend>::value) return false;
++        else return (b.flow6_arm_opt_ & bit) != 0u && b.flow6_interlayer_pipe_ && b.flow6_engram_m6_;
++    }
++    template <class Backend>
++    static bool ahead_buffers(Backend& b) {
++        if (b.flow6_ahead_host_.handle && b.flow6_ahead_mail_.handle && b.flow6_ahead_part0_.handle) return true;
++        return b.flow6_ahead_alloc(Ahead::kHostBytes, Ahead::kMailBytes, Ahead::kPart0Bytes);
++    }
++    // slot 0 = layer 1, slot 1 = layer 14. Call before flow_m6_begin; nothing else may be queued.
++    template <class Backend>
++    static bool engram_ahead(Backend& b, const FlowM6EngramSite& site, uint32_t slot, uint32_t m) {
++        if constexpr (has_ahead<Backend>::value) {
++        if (slot > 1u || !m || m > kMaxRows || !site.valid() || b.flow6_queue_pipelined_ || dev_drain_requested(b.dev_, 0) ||
++            !ahead_buffers(b))
++            return false;
++        auto* hp = static_cast<uint8_t*>(b.flow6_ahead_host_.host_ptr) + uint64_t(slot) * Ahead::kFeatBytes;
++        const uint64_t hva = b.flow6_ahead_host_.va + uint64_t(slot) * Ahead::kFeatBytes;
++        uint64_t off[3]{}, cursor = 0u;
++        for (uint32_t r = 0; r < 3u; ++r) {
++            if (!site.ekv_w[r] || !site.col_len[r]) continue;
++            const uint64_t row = uint64_t(site.col_len[r]) * 4u;
++            if (site.col_off[r] + site.col_len[r] > site.feat_dim || uint64_t(m) * row > uint64_t(kMaxRows) * kHidden * 4u ||
++                cursor + uint64_t(m) * row > Ahead::kFeatBytes)
++                return false;
++            off[r] = cursor;
++            for (uint32_t tok = 0; tok < m; ++tok)
++                std::memcpy(hp + cursor + tok * row, site.feat_m6 + size_t(tok) * site.feat_dim + site.col_off[r], row);
++            cursor = align_up(cursor + uint64_t(m) * row, 64ull);
++        }
++        __atomic_thread_fence(__ATOMIC_RELEASE);
++        using namespace ds41_iq1m_dense_abi;
++        const bool is_q5 = site.ggml_type == static_cast<uint32_t>(GgmlType::Q5_K);
++        const char* sym = is_q5 ? "vj_ds41_iq1m_dense_q5k_m6_f32" : "vj_ds41_iq1m_dense_q8_0_m6_f32";
++        if (!(is_q5 ? b.flow6_q5k_m6_ : b.flow6_q8_m6_)) return false;
++        uint32_t parts = 0u;
++        bool ok = true;
++        for (uint32_t r : {1u, 2u, 0u}) {
++            if (!site.ekv_w[r] || !site.col_len[r]) continue;
++            const auto& sc = b.scratch_[r];
++            const auto* k = b.kernel(r, sym);
++            const auto* kp = b.flow6_k_[r].gtt_pub_m6;
++            DenseF32Args a{};
++            a.w_ptr = site.ekv_w[r]; a.x_f32 = sc.x_f32;
++            a.y_out = r ? sc.ed_f32 : b.flow6_ahead_part0_.va + uint64_t(slot) * vjiqengram6::kRankPartialBytes;
++            a.rows = vjiqengram6::kEkvRows; a.cols = site.col_len[r]; a.m_tokens = m; a.n_groups = 1u;
++            a.x_stride = site.col_len[r]; a.y_stride = vjiqengram6::kEkvRows; a.add_to_out = 0u;
++            a.abi = kDenseAbiMagic;
++            const uint32_t wg_x = is_q5 ? ((vjiqengram6::kEkvRows + 15u) >> 4) : ((vjiqengram6::kEkvRows + 7u) >> 3);
++            set_sys_acquire(b.dev_, true, 0);
++            ok = ok && k && kp && b.enqueue_memcpy_async(r, sc.x_f32, hva + off[r], size_t(m) * site.col_len[r] * 4u);
++            set_sys_acquire(b.dev_, false, 0);
++            ok = ok && b.dev_.enqueue_kernel(r, *k, wg_x * 256u, 1u, 1u, 256u, 1u, 1u, &a, sizeof(a), true);
++            if (ok && r) {
++                const uint32_t n_u4 = m * (vjiqengram6::kEkvRows >> 2), n_wgs = (n_u4 + 255u) >> 8;
++                vjiqp2p6::GttPubArgs gp{b.flow6_ahead_mail_.va + Ahead::mail_off(slot, r), sc.ed_f32, 0ull, 0ull, n_u4, 0u, n_wgs, 0u};
++                ok = b.dev_.enqueue_kernel(r, *kp, n_wgs * 256u, 1u, 1u, 256u, 1u, 1u, &gp, sizeof(gp), true);
++            }
++            if (!ok) break;
++            b.dev_.ring_doorbell(r);
++            parts |= 1u << r;
++        }
++        if (!ok) {
++            for (uint32_t r = 0; r < 3u; ++r) { (void)b.dev_.submit_batch(r); (void)b.dev_.wait_idle(r); }
++            return false;
++        }
++        b.flow6_ahead_parts_[slot] = parts;
++        b.flow6_ahead_mask_ |= 1u << slot;
++        return true;
++        } else { return false; }
++    }
++    // Rank 0 only, in front of the next chain and without a host wait: wait for the peers' FFN partials, post, then the caller's
++    // kernel on the finished streams.
++    template <class Backend>
++    static bool chain_prefix(Backend& b, uint32_t m) {
++        bool consume_post = false;
++        if (!b.flow_m6_enabled() || !b.flow6_queue_pipelined_ || !b.flow6_pending_ffn_done_epoch_ || m != b.flow6_.m_tokens ||
++            !b.flow6_.can_engram_pull(consume_post) || !consume_post || dev_drain_requested(b.dev_, 0))
++            return false;
++        vjiqp2p6::WaitArgs w{{vjiqp2p6::slot_va(b.flow6_p2p_flags_va_, vjiqp2p6::kSlotR1FfnDone),
++                              vjiqp2p6::slot_va(b.flow6_p2p_flags_va_, vjiqp2p6::kSlotR2FfnDone), 0ull},
++                             b.flow6_p2p_flags_va_ + vjiqp2p6::kAbortStatusOff, b.flow6_pending_ffn_done_epoch_, 2u};
++        vjiqpost6::Args pa{b.flow6_mail_.va, b.flow6_layout_.streams, b.flow6_layout_.coeffs[1], 0ull, m, 0u};
++        const auto* kw = b.flow6_k_[0].p2p_wait_m6; const auto* kp = b.flow6_k_[0].post_m6;
++        bool ok = kw && kp && b.dev_.enqueue_kernel(0, *kw, 256u, 1u, 1u, 256u, 1u, 1u, &w, sizeof(w), true);
++        set_sys_acquire(b.dev_, true, 0);
++        ok = ok && b.dev_.enqueue_kernel(0, *kp, 20u * 256u, m, 1u, 256u, 1u, 1u, &pa, sizeof(pa), true);
++        set_sys_acquire(b.dev_, false, 0);
++        return ok;
++    }
++    template <class Backend>
++    static void commit_prefix(Backend& b) {
++        b.flow6_.commit_engram_inplace();        // streams complete: the chain starts without consuming a post ...
++        b.flow6_pending_ffn_done_epoch_ = 0u;    // ... and without waiting again; the queues stay open (pipelined)
++    }
++    template <class Backend>
++    static bool prefix_fail(Backend& b) {
++        for (uint32_t r = 0; r < 3u; ++r) (void)b.scratch_[r].fence.drain(b.dev_, r);
++        b.flow6_queue_pipelined_ = false; b.flow6_pending_ffn_done_epoch_ = 0u; b.flow6_.poisoned = true;
++        return false;
++    }
++    template <class Backend>
++    static bool engram_in_chain(Backend& b, uint32_t slot, uint64_t gate_va, float eps, uint32_t m) {
++        if constexpr (has_ahead<Backend>::value) {
++        const auto* ke = b.flow6_k_[0].engram_m6;
++        if (slot > 1u || !gate_va || !ke || !(b.flow6_ahead_mask_ & (1u << slot)) || !chain_prefix(b, m)) return prefix_fail(b);
++        const uint32_t parts = b.flow6_ahead_parts_[slot];
++        vjiqengram6::Args ea{};
++        ea.streams = b.flow6_layout_.streams; ea.gate_w = gate_va;
++        ea.part0 = (parts & 1u) ? b.flow6_ahead_part0_.va + uint64_t(slot) * vjiqengram6::kRankPartialBytes : 0ull;
++        ea.part1 = (parts & 2u) ? b.flow6_ahead_mail_.va + Ahead::mail_off(slot, 1u) : 0ull;
++        ea.part2 = (parts & 4u) ? b.flow6_ahead_mail_.va + Ahead::mail_off(slot, 2u) : 0ull;
++        ea.m_tokens = m; ea.eps = eps;
++        set_sys_acquire(b.dev_, true, 0);
++        const bool ok = b.dev_.enqueue_kernel(0, *ke, 4u * 256u, m, 1u, 256u, 1u, 1u, &ea, sizeof(ea), true);
++        set_sys_acquire(b.dev_, false, 0);
++        if (!ok) return prefix_fail(b);
++        b.flow6_ahead_mask_ &= ~(1u << slot);
++        commit_prefix(b);
++        return true;
++        } else { return false; }
++    }
++    // Tap = layer - 37. The copy is complete once host_ready of the same layer has been seen.
++    template <class Backend>
++    static bool tap_in_chain(Backend& b, uint32_t tap, uint32_t m) {
++        if constexpr (has_ahead<Backend>::value) {
++        if (tap > 2u || !ahead_buffers(b) || !chain_prefix(b, m) ||
++            !b.enqueue_memcpy_async(0, b.flow6_ahead_host_.va + Ahead::kTapOff + tap * Ahead::kTapBytes,
++                                    b.flow6_layout_.streams, size_t(m) * vjiqpost6::kStreamRowBytes))
++            return prefix_fail(b);
++        commit_prefix(b);
++        return true;
++        } else { return false; }
++    }
++    template <class Backend>
++    static void tap_mean(const Backend& b, uint32_t tap, uint32_t m, float* const out_rows[kMaxRows]) {
++        if constexpr (has_ahead<Backend>::value) {
++        __atomic_thread_fence(__ATOMIC_ACQUIRE);
++        const auto* src = reinterpret_cast<const float*>(static_cast<const uint8_t*>(b.flow6_ahead_host_.host_ptr) +
++                                                         Ahead::kTapOff + tap * Ahead::kTapBytes);
++        for (uint32_t i = 0; i < m; ++i) {
++            const float* hc = src + size_t(i) * 4u * kHidden;
++            float* dst = out_rows[i];
++            for (uint32_t j = 0; j < kHidden; ++j)
++                dst[j] = (hc[j] + hc[kHidden + j] + hc[2u * kHidden + j] + hc[3u * kHidden + j]) * 0.25f;
++        }
++        }
++    }
++
+     // Resident 2-wave GPU Engram for m = 1..6 supporting BOTH small test dims
+     // (delegating to b.flow_m6_engram) AND real DS4.1-1214 feat_dim = 6144
+     // (147,456 B at m = 6, working around flow_m6_engram's 65,536 B kGateStageOff).
+diff --git a/core/ds41_iq1m_prefill_m6.hpp b/core/ds41_iq1m_prefill_m6.hpp
+index 941c5e74..e3413200 100644
+--- a/core/ds41_iq1m_prefill_m6.hpp
++++ b/core/ds41_iq1m_prefill_m6.hpp
+@@ -625,6 +625,18 @@ struct PrefillKfd::M6Verify {
+         return b.enqueue_memcpy_async(r, dst, src, bytes);
+     }
+ 
++    // Task descriptors: with VJ_FLOW_OPT bit 12 the copy runs beside the shared expert (it touches neither x nor y).
++    template <class B>
++    static auto call_desc_copy(B& b, uint32_t r, bool chain_open, uint64_t dst, uint64_t src, size_t bytes, int)
++        -> decltype(b.enqueue_memcpy_par(r, dst, src, bytes)) {
++        return (chain_open && b.flow6_par_copy_on()) ? b.enqueue_memcpy_par(r, dst, src, bytes)
++                                                     : call_memcpy_fast(b, r, dst, src, bytes, 0);
++    }
++    template <class B>
++    static bool call_desc_copy(B& b, uint32_t r, bool, uint64_t dst, uint64_t src, size_t bytes, long) {
++        return call_memcpy_fast(b, r, dst, src, bytes, 0);
++    }
++
+     template <class B>
+     static auto call_resolve_kernel(const B& b, uint32_t r, const char* name, int)
+         -> decltype(b.resolve_flow6_kernel(r, name)) {
+@@ -761,7 +773,7 @@ struct PrefillKfd::M6Verify {
+                     auto* dst = static_cast<uint8_t*>(b.host_stage_.host_ptr) + hoff;
+                     pack_desc(dst, hot, r);
+                     __atomic_thread_fence(__ATOMIC_RELEASE);
+-                    if (!call_memcpy_fast(b, r, b.scratch_[r].ed_f32 + kFfnEdHotOff,
++                    if (!call_desc_copy(b, r, chain_open, b.scratch_[r].ed_f32 + kFfnEdHotOff,
+                                           b.host_stage_.va + hoff, kDescBytes, 0))
+                         return false;
+                     auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args) {
+@@ -788,7 +800,7 @@ struct PrefillKfd::M6Verify {
+                 auto* dst = static_cast<uint8_t*>(b.host_stage_.host_ptr) + hoff;
+                 pack_desc(dst, cold, r);
+                 __atomic_thread_fence(__ATOMIC_RELEASE);
+-                if (!call_memcpy_fast(b, r, b.scratch_[r].ed_f32 + kFfnEdColdOff,
++                if (!call_desc_copy(b, r, chain_open, b.scratch_[r].ed_f32 + kFfnEdColdOff,
+                                       b.host_stage_.va + hoff, kDescBytes, 0))
+                     return false;
+                 auto launch = [&](const char* name, uint32_t gx, uint32_t gy, const auto& args) {
+diff --git a/core/kfd_device.hpp b/core/kfd_device.hpp
+index e0099a15..1fb2b5f2 100644
+--- a/core/kfd_device.hpp
++++ b/core/kfd_device.hpp
+@@ -14,7 +14,9 @@
+ #include <functional>
+ #include <memory>
+ #include <cstddef>
++#include <array>
+ #include <cstdint>
++#include <cstdio>
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -574,6 +576,16 @@ class Device {
+     bool reload_all_hsacos(std::string* err = nullptr);
+     std::vector<std::string> loaded_module_names() const;
+     uint64_t reload_generation() const { return reload_generation_; }
++    // Step timeline (VJ_STEP_TIMELINE=1, measurement only): every AQL packet gets its own completion signal and the
++    // CP writes start and end time (queue property ENABLE_PROFILING). Costs nothing when off. A window holds at
++    // most ring_packets packets per rank; begin and dump need idle queues.
++    static bool timeline_on();
++    bool timeline_begin();
++    bool timeline_dump(std::FILE* f, unsigned step, unsigned rows, std::string* err = nullptr);
++    void timeline_mark(const char* label);
++    // Host writes through BAR0 into this card's memory are visible to its kernels when this returns. probe = one of the
++    // written addresses (read back for PCIe ordering). False when KFD offers no HDP flush page.
++    bool flush_host_vram(size_t gpu_idx, const volatile void* probe);
+     // Warm A/B code swap (judge Tier 3): record which kernels run while the model loads and in each sweep run
+     // (mark_dispatch_epoch() before every run), then reload every module whose file differs in `dir` (same file
+     // names). Refused unless each changed module passes kfd::swap_refusal (core/kfd_swap_guard.hpp): none of its
+@@ -860,6 +872,19 @@ class Device {
+     std::vector<KfdBuffer> p2p_flag_slices_;
+     AllReduceTransport transport_ = AllReduceTransport::HostPinnedUserptr;
+ 
++    struct TimelineRec { uint64_t kernel_object = 0, enq_ns = 0; uint32_t gx = 0, gy = 0, wx = 0; uint16_t header = 0; };
++    struct TimelineMark { const char* label; uint64_t ns; };
++    struct Timeline {
++        bool open = false;
++        std::array<KfdBuffer, kMaxGpus> pool{};
++        std::array<uint64_t, kMaxGpus> first{};
++        std::array<std::vector<TimelineRec>, kMaxGpus> rec;
++        std::vector<TimelineMark> marks;
++        std::array<std::array<uint64_t, 2>, kMaxGpus> clock0{};
++    } timeline_;
++    uint64_t timeline_signal(size_t gpu_idx, uint64_t idx, const AqlDispatchPacket& pkt, uint16_t header);
++    bool timeline_clock(size_t gpu_idx, uint64_t& gpu, uint64_t& host_ns);
++
+     uint64_t va_cursor_ = 0;
+     uint64_t va_limit_ = 0;
+     bool open_ = false;
+diff --git a/core/kfd_runtime.cpp b/core/kfd_runtime.cpp
+index a4b14c81..7206adfc 100644
+--- a/core/kfd_runtime.cpp
++++ b/core/kfd_runtime.cpp
+@@ -23,6 +23,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <ctime>
+ #include <filesystem>
+ #include <fstream>
+ #include <thread>
+@@ -570,6 +571,11 @@ bool Device::build_aql_template(size_t, const LoadedKernel&, uint32_t, uint32_t,
+                                 bool, bool, AqlDispatchPacket&) const { return false; }
+ bool Device::enqueue_prebuilt_aql(size_t, const AqlDispatchPacket*, size_t) { return false; }
+ bool Device::submit_batch(size_t) { return false; }
++bool Device::timeline_on() { return false; }
++bool Device::timeline_begin() { return false; }
++bool Device::timeline_dump(std::FILE*, unsigned, unsigned, std::string*) { return false; }
++void Device::timeline_mark(const char*) {}
++bool Device::flush_host_vram(size_t, const volatile void*) { return false; }
+ bool Device::submit_group(const uint32_t*, size_t, size_t, const std::function<bool(size_t)>&, bool) { return false; }
+ PrebakedStatus Device::submit_prebaked(size_t, const std::vector<AqlPrebakedDispatch>&, std::string*, bool, bool* reused,
+                                        bool, bool) {
+@@ -1422,6 +1428,16 @@ bool Device::ensure_hdp_flush_page(size_t gpu_idx) {
+     return true;
+ }
+ 
++bool Device::flush_host_vram(size_t gpu_idx, const volatile void* probe) {
++    if (teardown_pending_ || process_poisoned() || gpu_idx >= active_compute_ranks_ || !probe) return false;
++    if (!queues_[gpu_idx].hdp_flush && !ensure_hdp_flush_page(gpu_idx)) return false;
++    __builtin_ia32_sfence();
++    *queues_[gpu_idx].hdp_flush = 1u;
++    __sync_synchronize();
++    (void) *static_cast<const volatile uint32_t*>(probe);
++    return true;
++}
++
+ // VJ_AQL_TEMPLATE_SLOTS: extra 1 KiB kernarg slots per queue reserved for cached prebaked templates (default 14336,
+ // i.e. a 16 MiB pool: room for every DS41 verify width M=2..6 (~6.6k slots on rank 0), the raw replay slices and the
+ // DSpark proposal at once). 0 restores the legacy 2048-slot pool. Clamped to 63488 (64 MiB pool).
+@@ -1695,6 +1711,10 @@ bool Device::prepare_aql_queue(size_t gpu_idx) {
+     q.completion_sig = reinterpret_cast<AmdSignal*>(base_host + 0x200);
+     q.completion_sig->kind  = 1;
+     q.completion_sig->value = 0;
++    if (timeline_on()) { // amd_queue_t as ROCr fills it: offset of read_dispatch_id, then ENABLE_PROFILING (bit 3)
++        *reinterpret_cast<uint32_t*>(base_host + 0x88) = 0x80u;
++        *reinterpret_cast<uint32_t*>(base_host + 0xb4) |= 1u << 3;
++    }
+ 
+     q.kernarg_vram   = 0;
+     q.kernarg_dirty  = false;
+@@ -2123,6 +2143,7 @@ void Device::shutdown() {
+     (void) release_buffer(host_pinned_arena_);
+     if (kapatch_table_.handle) (void) release_buffer(kapatch_table_);
+     for (auto& b : raw_token_buffers_) (void) release_buffer(b);
++    for (auto& b : timeline_.pool) if (b.handle) (void) release_buffer(b);
+     if (refused()) return;
+     for (auto& a : vram_arenas_) {
+         for (auto& cb : a.chunks) (void) release_buffer(cb);
+@@ -2976,6 +2997,7 @@ bool Device::enqueue_kernel(size_t gpu_idx, const LoadedKernel& kernel,
+ 
+     const uint16_t acquire = aql_effective_acquire(disp_acquire_, first_in_window, q.kernarg_vram);
+     const uint16_t hdr = make_aql_header(kPacketTypeKernelDispatch, barrier, acquire, disp_release_);
++    if (timeline_.open) pkt->completion_signal = timeline_signal(gpu_idx, idx, *pkt, hdr);
+     if ((q.kernarg_vram || q.ring_vram || preparing_group_queue == &q) &&
+         q.deferred_hdr.size() == q.ring_packets)
+         q.deferred_hdr[slot] = hdr;  // aql_publish_packets or group commit
+@@ -3071,6 +3093,8 @@ bool Device::enqueue_prebuilt_aql(size_t gpu_idx, const AqlDispatchPacket* pkts,
+         for (auto* dst = ring + slot; dst != ring + slot + run; ++dst, ++src) {
+             aql_publish_header(&dst->header, kPacketTypeInvalid);
+             std::memcpy(reinterpret_cast<uint8_t*>(dst) + 2, reinterpret_cast<const uint8_t*>(src) + 2, 62);
++            if (timeline_.open)
++                dst->completion_signal = timeline_signal(gpu_idx, q.next_write_idx + uint64_t(src - pkts), *src, src->header);
+             if (defer_hdr) q.deferred_hdr[dst - ring] = src->header;
+             else aql_publish_header(&dst->header, src->header);
+         }
+@@ -3895,6 +3919,104 @@ bool Device::submit_group(const uint32_t* ranks, size_t n, size_t count,
+     return true;
+ }
+ 
++bool Device::timeline_on() {
++    static const bool on = [] { const char* e = std::getenv("VJ_STEP_TIMELINE"); return e && std::strcmp(e, "1") == 0; }();
++    return on;
++}
++
++static uint64_t timeline_now() {
++    timespec t{};
++    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
++    return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
++}
++
++// The driver reads the card clock first and the host clock (MONOTONIC_RAW) right after it.
++bool Device::timeline_clock(size_t gpu_idx, uint64_t& gpu, uint64_t& host_ns) {
++    uint64_t best = ~0ull;
++    for (int i = 0; i < 9; ++i) {
++        kfd_ioctl_get_clock_counters_args a{};
++        a.gpu_id = devices_[gpu_idx].gpu_id;
++        const uint64_t t0 = timeline_now();
++        if (kfd_ioctl(kfd_fd_, AMDKFD_IOC_GET_CLOCK_COUNTERS, &a) != 0) return false;
++        const uint64_t dt = timeline_now() - t0;
++        if (dt < best) { best = dt; gpu = a.gpu_clock_counter; host_ns = a.cpu_clock_counter; }
++    }
++    return true;
++}
++
++uint64_t Device::timeline_signal(size_t gpu_idx, uint64_t idx, const AqlDispatchPacket& pkt, uint16_t header) {
++    auto& q = queues_[gpu_idx];
++    const uint32_t slot = static_cast<uint32_t>(idx % q.ring_packets);
++    auto* sig = reinterpret_cast<AmdSignal*>(timeline_.pool[gpu_idx].host_ptr) + slot;
++    sig->kind = 1;
++    sig->start_ts = sig->end_ts = 0;
++    __atomic_store_n(&sig->value, 1LL, __ATOMIC_RELEASE);
++    timeline_.rec[gpu_idx][slot] = {pkt.kernel_object, timeline_now(), pkt.grid_size_x, pkt.grid_size_y,
++                                    pkt.workgroup_size_x, header};
++    return timeline_.pool[gpu_idx].va + uint64_t(slot) * sizeof(AmdSignal);
++}
++
++void Device::timeline_mark(const char* label) {
++    if (timeline_.open) timeline_.marks.push_back({label, timeline_now()});
++}
++
++bool Device::timeline_begin() {
++    if (!timeline_on() || timeline_.open || !active_compute_ranks_ || process_poisoned()) return false;
++    for (size_t r = 0; r < active_compute_ranks_; ++r) {
++        auto& q = queues_[r];
++        if (__atomic_load_n(&q.completion_sig->value, __ATOMIC_ACQUIRE) != 0 || q.staged_packets) return false;
++        if (!timeline_.pool[r].handle) {
++            if (!alloc_queue_gtt(r, uint64_t(q.ring_packets) * sizeof(AmdSignal), 0u, timeline_.pool[r])) return false;
++            timeline_.rec[r].resize(q.ring_packets);
++        }
++        timeline_.first[r] = q.next_write_idx;
++        if (!timeline_clock(r, timeline_.clock0[r][0], timeline_.clock0[r][1])) return false;
++    }
++    timeline_.marks.clear();
++    timeline_.marks.reserve(4096);
++    timeline_.open = true;
++    timeline_mark("begin");
++    return true;
++}
++
++bool Device::timeline_dump(std::FILE* f, unsigned step, unsigned rows, std::string* err) {
++    if (!timeline_.open || !f) return false;
++    timeline_mark("end");
++    timeline_.open = false;
++    auto fail = [&](const std::string& w) { if (err) *err = "timeline: " + w; return false; };
++    for (const auto& m : timeline_.marks)
++        std::fprintf(f, "M\t%u\t%u\t%s\t%llu\n", step, rows, m.label, (unsigned long long)m.ns);
++    for (size_t r = 0; r < active_compute_ranks_; ++r) {
++        auto& q = queues_[r];
++        const uint64_t n = q.next_write_idx - timeline_.first[r];
++        if (n > q.ring_packets) return fail("window of rank " + std::to_string(r) + " has " + std::to_string(n) + " packets");
++        uint64_t g1 = 0, h1 = 0;
++        if (!timeline_clock(r, g1, h1)) return fail("clock ioctl");
++        const auto [g0, h0] = timeline_.clock0[r];
++        std::fprintf(f, "C\t%u\t%zu\t%llu\t%llu\t%llu\t%llu\n", step, r, (unsigned long long)g0, (unsigned long long)h0,
++                     (unsigned long long)g1, (unsigned long long)h1);
++        std::unordered_map<uint64_t, const char*> names;
++        for (const auto& [name, k] : kernels_[r]) names[k.kd_gpu_va] = name.c_str();
++        const auto* sig = reinterpret_cast<const AmdSignal*>(timeline_.pool[r].host_ptr);
++        const auto* ring = reinterpret_cast<const AqlDispatchPacket*>(q.ring_buf.host_ptr);
++        for (uint64_t i = timeline_.first[r]; i < q.next_write_idx; ++i) {
++            const uint32_t slot = static_cast<uint32_t>(i % q.ring_packets);
++            const auto& c = timeline_.rec[r][slot];
++            const bool own = ring[slot].completion_signal == timeline_.pool[r].va + uint64_t(slot) * sizeof(AmdSignal);
++            if (!own) { // completion barrier of a batch
++                std::fprintf(f, "P\t%u\t%zu\t%llu\tBARRIER\t0\t0\t0\t0\t0\t0\t0\n", step, r, (unsigned long long)i);
++                continue;
++            }
++            const auto it = names.find(c.kernel_object);
++            std::fprintf(f, "P\t%u\t%zu\t%llu\t%s\t%u\t%u\t%u\t%u\t%llu\t%llu\t%llu\n", step, r, (unsigned long long)i,
++                         it == names.end() ? "?" : it->second, c.gx, c.gy, c.wx, unsigned(c.header),
++                         (unsigned long long)c.enq_ns, (unsigned long long)sig[slot].start_ts,
++                         (unsigned long long)sig[slot].end_ts);
++        }
++    }
++    return true;
++}
++
+ bool Device::submit_batch(size_t gpu_idx) {
+     if (!prepare_batch(gpu_idx)) return false;
+     auto& q = queues_[gpu_idx];
+diff --git a/tools/iq_prefill_decode.cpp b/tools/iq_prefill_decode.cpp
+index c41dfddf..7c98d45d 100644
+--- a/tools/iq_prefill_decode.cpp
++++ b/tools/iq_prefill_decode.cpp
+@@ -152,14 +152,37 @@ bool verify_sweep(KfdTp3Backend& b,RamEngine& session,Ds41Iq1mPlan plan,T1Input&
+     bool have_vlog[7]{};
+     std::vector<unsigned> sweep_m{1u,2u,3u,4u,6u};
+     if (const char* em=std::getenv("VJ_IQ_SWEEP_M")) {
+-        unsigned long v=std::strtoul(em,nullptr,10);
+-        if (v>=1ul && v<=6ul) sweep_m={unsigned(v)};
++        std::vector<unsigned> list; // one width or a list such as 1,6
++        for (const char* p=em;*p;) {
++            char* end=nullptr; const unsigned long v=std::strtoul(p,&end,10);
++            if (end==p || v<1ul || v>6ul) { err="bad VJ_IQ_SWEEP_M"; return false; }
++            list.push_back(unsigned(v)); p=*end==',' ? end+1 : end;
++            if (*end && *end!=',') { err="bad VJ_IQ_SWEEP_M"; return false; }
++        }
++        if (!list.empty()) sweep_m=list;
+     }
+     unsigned sweep_reps=3u;
+     if (const char* er=std::getenv("VJ_IQ_SWEEP_REPS")) {
+         unsigned long v=std::strtoul(er,nullptr,10);
+         if (v>=1ul && v<=61ul) sweep_reps=unsigned(v);
+     }
++    // VJ_IQ_SWEEP_OPTS=0,1: alternate VJ_FLOW_OPT values repetition by repetition; the outputs of the arms must be equal.
++    std::vector<uint32_t> arms;
++    if (const char* ea=std::getenv("VJ_IQ_SWEEP_OPTS")) {
++        for (const char* p=ea;*p;) {
++            char* end=nullptr; const unsigned long v=std::strtoul(p,&end,0);
++            if (end==p || (*end && *end!=',')) { err="bad VJ_IQ_SWEEP_OPTS"; return false; }
++            arms.push_back(uint32_t(v)); p=*end==',' ? end+1 : end;
++        }
++        if (arms.size()>4u) { err="VJ_IQ_SWEEP_OPTS: at most 4 arms"; return false; }
++    }
++    // VJ_STEP_TIMELINE=1: 8 more repetitions per width after the timed ones, with card times of every packet.
++    std::FILE* tl_file=nullptr;
++    if (kfd::Device::timeline_on()) {
++        const char* p=std::getenv("VJ_STEP_TIMELINE_FILE");
++        if (!p || !(tl_file=std::fopen(p,"w"))) { err="VJ_STEP_TIMELINE needs a writable VJ_STEP_TIMELINE_FILE"; return false; }
++    }
++    struct Closer { std::FILE* f; ~Closer() { if (f) std::fclose(f); } } tl_closer{tl_file};
+     for (unsigned m : sweep_m) {
+         const uint64_t calls0=b.flow_m6_chain_timed_calls();
+         const double enq0=b.flow_m6_chain_enqueue_us();
+@@ -167,7 +190,16 @@ bool verify_sweep(KfdTp3Backend& b,RamEngine& session,Ds41Iq1mPlan plan,T1Input&
+         std::vector<double> step_ms, rb_us;
+         PrefillEngine::Times last_t{};
+         ram::VerifyTraffic<> last_tr{};
+-        for (unsigned rep=0;rep<sweep_reps;++rep) {
++        const unsigned tl_reps=tl_file?8u:0u;
++        std::vector<double> tl_ms;
++        const unsigned n_arms=arms.empty()?1u:unsigned(arms.size());
++        std::vector<std::vector<double>> arm_ms(n_arms);
++        std::vector<float> arm_log; uint32_t arm_ids[6]{}; bool arm_equal=true;
++        for (unsigned rep=0;rep<sweep_reps*n_arms+tl_reps*n_arms;++rep) {
++            const bool tl=rep>=sweep_reps*n_arms;
++            const unsigned arm=rep%n_arms;
++            if (!arms.empty() && !b.set_flow_arm(arm,arms[arm])) { err="set_flow_arm failed"; return false; }
++            const bool cmp_arm=rep>0u && rep<2u*n_arms && n_arms>1u;
+             ::usleep(150000); // UPDATE 34 thermal rest before each card repetition
+             strict_paths.trace=rep==0u; // counts launches of the first repetition only
+             if (!tx.begin(e,b,length,m)) { err="VerifyTx::begin failed"; std::fprintf(stderr,"verify-sweep: begin failed m=%u\n",m); return false; }
+@@ -175,20 +207,26 @@ bool verify_sweep(KfdTp3Backend& b,RamEngine& session,Ds41Iq1mPlan plan,T1Input&
+             ram::VerifyTraffic<> tr{};
+             uint32_t argmax_ids[6]{};
+             if (!use_argmax && rep==0u) { vlog[m].assign(size_t(m)*vocab,0.f); have_vlog[m]=true; }
++            if (cmp_arm) arm_log.assign(size_t(m)*vocab,0.f);
+             auto emit=[&](unsigned pos,const std::vector<float>& v)->bool {
+                 if (v.size()!=vocab || !std::isfinite(v[0])) return false;
+                 if (!use_argmax && rep==0u) {
+                     if (pos<length || pos>=length+m) return false;
+                     std::memcpy(vlog[m].data()+size_t(pos-length)*vocab,v.data(),size_t(vocab)*sizeof(float));
++                } else if (!use_argmax && cmp_arm) {
++                    if (pos<length || pos>=length+m) return false;
++                    std::memcpy(arm_log.data()+size_t(pos-length)*vocab,v.data(),size_t(vocab)*sizeof(float));
+                 }
+                 return true;
+             };
++            if (tl && !b.device().timeline_begin()) { err="timeline begin refused"; return false; }
+             auto t0=Clock::now();
+             const bool ok=tx.step(e,b,session.image,text.ids.data()+length,emit,err,
+                                   nullptr,&t,true,&tr,true,
+                                   use_argmax ? argmax_ids : nullptr,
+                                   /*all_logits_emit=*/!use_argmax);
+             double s_us=std::chrono::duration<double,std::micro>(Clock::now()-t0).count();
++            if (tl && !b.device().timeline_dump(tl_file,1000u*arm+(rep-sweep_reps*n_arms)/n_arms,m,&err)) return false;
+             auto r0=Clock::now();
+             const bool rb_ok=tx.finish(e,b,0u,[&](unsigned p,unsigned k){ return p==length && k==0u; });
+             double r_us=std::chrono::duration<double,std::micro>(Clock::now()-r0).count();
+@@ -197,12 +235,27 @@ bool verify_sweep(KfdTp3Backend& b,RamEngine& session,Ds41Iq1mPlan plan,T1Input&
+                              m,rep,int(ok),int(rb_ok),e.seq_pos(),err.c_str());
+                 err="VerifyTx step/rollback failed"; return false;
+             }
++            if (use_argmax && rep==0u) std::memcpy(arm_ids,argmax_ids,sizeof arm_ids);
++            if (cmp_arm) arm_equal=arm_equal && (use_argmax ? std::memcmp(arm_ids,argmax_ids,sizeof arm_ids)==0
++                                                            : std::memcmp(arm_log.data(),vlog[m].data(),arm_log.size()*sizeof(float))==0);
++            if (tl) { tl_ms.push_back(s_us*0.001); continue; }
++            if (rep>=n_arms || sweep_reps==1u) arm_ms[arm].push_back(s_us*0.001); // the first step of an arm records its lists
+             step_ms.push_back(s_us*0.001);
+             rb_us.push_back(r_us);
+             last_t=t; last_tr=tr;
+         }
++        for (unsigned a=0;a<n_arms && n_arms>1u;++a) {
++            auto& v=arm_ms[a]; std::sort(v.begin(),v.end()); const size_t n=v.size();
++            std::fprintf(stderr,"MEASURED ARM m=%u pos=%u opt=%u reps=%zu min=%.3f p25=%.3f median=%.3f p75=%.3f ms outputs(%s) %s\n",
++                         m,length,arms[a],n,v[0],v[n/4],v[n/2],v[n*3/4],use_argmax?"argmax":"all logits, bit for bit",arm_equal?"EQUAL":"DIFFERENT");
++        }
+         std::sort(step_ms.begin(),step_ms.end());
+         std::sort(rb_us.begin(),rb_us.end());
++        if (!tl_ms.empty()) {
++            std::sort(tl_ms.begin(),tl_ms.end());
++            std::fprintf(stderr,"MEASURED TIMELINE m=%u pos=%u reps=%zu median=%.2f ms (with packet times), %.2f ms without\n",
++                         m,length,tl_ms.size(),tl_ms[tl_ms.size()/2],step_ms[step_ms.size()/2]);
++        }
+         if (std::getenv("VJ_FLOW_CHAIN_TIMING")) {
+             const uint64_t dc=b.flow_m6_chain_timed_calls()-calls0;
+             const double de=b.flow_m6_chain_enqueue_us()-enq0;

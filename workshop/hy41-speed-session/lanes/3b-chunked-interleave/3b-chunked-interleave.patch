@@ -1,0 +1,354 @@
+diff --git a/tools/hy41/slots/serve/native_serve.inc b/tools/hy41/slots/serve/native_serve.inc
+index a4b3025..1b7a62d 100644
+--- a/tools/hy41/slots/serve/native_serve.inc
++++ b/tools/hy41/slots/serve/native_serve.inc
+@@ -86,17 +86,19 @@ if (slot_owner) {
+                 continue;
+             }
+             if (action.task==Task::prefill) {
+-                server.load(action);
+                 const auto t=action.rows[0];
+                 const auto& q=owner.request(t.slot);
+-                if (read_once) for (uint32_t at=0;at<prompt_rest;at+=100) {
++                const auto from=q.prefill_done;
++                if (!q.prefill_started) server.load(action);
++                if (!from && read_once) for (uint32_t at=0;at<prompt_rest;at+=100) {
+                     if (vj_quiesce_requested()) die("quiesce during private prompt pause");
+                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                     server.pump();
+                 }
+-                if (!q.cancelled) cache.prepare(owner,action,0,emit,flush_ops);
++                if (!from && !q.cancelled) cache.prepare(owner,action,0,emit,flush_ops);
++                bool yielded=false;
+                 if (!q.cancelled) {
+-                    server.begin(t);
++                    if (!q.prefill_started) server.begin(t);
+                     read_once=true;
+                     Prompt::Times times;
+                     // width() requires a decode lease. Count the active wave here,
+@@ -107,13 +109,15 @@ if (slot_owner) {
+                     prompt.mri_epoch=action.epoch;
+                     prompt.mri_width=std::max(1u,width);
+                     prompt.mri_mode=prompt.mri_width>1 ? "joint" : "serial";
+-                    const auto best=prompt.read(q.tokens,times,0,[&](uint32_t done,double) {
++                    const auto best=prompt.read(q.tokens,times,from,[&](uint32_t done,double) {
+                         server.progress(t,done);
+                         pause_slots();
+                         return !q.cancelled;
+-                    });
++                    },action.stop_at);
+                     if (!weight_order.may(Order::decode)) die("private reader weights not in decode order");
+-                    if (best==UINT32_MAX && q.cancelled) {
++                    if (best==Prompt::kChunkYield) {
++                        yielded=true;
++                    } else if (best==UINT32_MAX && q.cancelled) {
+                         // Prompt::read stopped after a fully fenced reader tile.
+                     } else {
+                         if (best>=kVocab) die("private reader failed");
+@@ -127,7 +131,8 @@ if (slot_owner) {
+                     }
+                 }
+                 server.pump();
+-                owner.loaded(action);
++                if (yielded && !q.cancelled) owner.chunked(action,action.stop_at);
++                else owner.loaded(action);
+                 server.events(action);
+                 continue;
+             }
+diff --git a/tools/hy41/slots/stream.hpp b/tools/hy41/slots/stream.hpp
+index bd40ff9..d2a0767 100644
+--- a/tools/hy41/slots/stream.hpp
++++ b/tools/hy41/slots/stream.hpp
+@@ -9,6 +9,7 @@
+ #include <charconv>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdlib>
+ #include <deque>
+ #include <limits>
+ #include <optional>
+@@ -24,6 +25,9 @@ struct StreamRequest {
+     uint32_t first = 0, budget = 0;
+     std::vector<uint32_t> tokens, stop;
+     bool cancelled = false;
++    uint32_t prefill_done = 0;
++    bool prefill_started = false;
++    bool ready_for_decode() const { return prefill_done == first; }
+     uint32_t made() const { return uint32_t(tokens.size()) - first; }
+     uint32_t cached() const { return std::max(first, uint32_t(tokens.size() - 1)); }
+ };
+@@ -39,7 +43,7 @@ struct Lease {
+     uint64_t epoch = 0;
+     Task task = Task::idle;
+     std::array<RowTicket,4> rows{};
+-    uint32_t count = 0, target = 0;
++    uint32_t count = 0, target = 0, stop_at = 0; // absolute prefill frontier, zero to finish
+     bool operator==(const Lease&) const = default;
+ };
+ enum class Notice { accept, reject, start, move, token, length, stop, cancelled };
+@@ -55,7 +59,9 @@ class SlotOwner {
+         std::optional<StreamRequest> req;
+     };
+     static constexpr uint32_t no_slot = 4;
++    static constexpr uint32_t batch_rows = 128; // private service uses way 31
+     uint32_t capacity_, context_, format_;
++    uint32_t chunk_, burst_, decode_burst_remaining_ = 0;
+     std::array<Slot,4> slots_;
+     std::deque<StreamRequest> waiting_;
+     std::vector<Completion> events_;
+@@ -63,6 +69,15 @@ class SlotOwner {
+     uint64_t epoch_ = 0, last_ = 0;
+     bool yield_ = false, poison_ = false;
+ 
++    static uint32_t setting(const char* key, uint32_t fallback) {
++        const char* text=std::getenv(key);
++        if (!text || !*text) return fallback;
++        const char* end=text+std::string_view(text).size();
++        uint32_t value=0;
++        const auto [at,err]=std::from_chars(text,end,value);
++        if (err!=std::errc{} || at!=end) throw std::invalid_argument(key);
++        return value;
++    }
+     [[noreturn]] void fault(const char* reason) {
+         poison_ = true;
+         throw std::logic_error(reason);
+@@ -82,6 +97,7 @@ class SlotOwner {
+         lease_.epoch = advance(epoch_);
+     }
+     void done(uint32_t s, Notice cause) {
++        if (!request(s).ready_for_decode()) decode_burst_remaining_=0;
+         events_.push_back({cause,ticket(s),slots_[s].req->made()});
+         slots_[s].req.reset();
+     }
+@@ -92,7 +108,10 @@ class SlotOwner {
+ public:
+     static constexpr uint32_t max_pending = 12;
+     SlotOwner(uint32_t capacity, uint32_t context, uint32_t format = far::kFar5):
+-        capacity_(capacity), context_(context), format_(format_for(context, format)) {
++        capacity_(capacity), context_(context), format_(format_for(context, format)),
++        chunk_(setting("HY41_PREFILL_CHUNK",0)),
++        burst_(chunk_ ? std::max(1u,setting("HY41_DECODE_BURST",4)) : 0u) {
++        if (chunk_) chunk_=std::max(batch_rows,chunk_);
+         if (!valid_width(capacity) || !valid_context(context))
+             throw std::invalid_argument("unsupported private capacity or context");
+     }
+@@ -121,6 +140,7 @@ public:
+         // before subtracting so even an untrusted budget cannot wrap.
+         if (q.stop.size()!=2 || q.stop[0]!=120025 || q.stop[1]!=120000 ||
+             q.first != q.tokens.size() || q.first <= kTopPositions || q.first >= context_ ||
++            q.prefill_started || q.prefill_done ||
+             !q.budget || q.budget > context_-q.first || q.cancelled || pending() == max_pending ||
+             !std::ranges::all_of(q.stop, [](uint32_t t){return t<kVocab;}) ||
+             !std::ranges::all_of(q.tokens, [](uint32_t t){return t<kVocab;})) {
+@@ -158,39 +178,51 @@ public:
+         if (action.task==Task::transfer && s && action.target==s && !occupied(s) &&
+             action.rows[0].slot==0) return;
+         if (action.task==Task::prefill && action.target==action.rows[0].slot &&
+-            (s==action.target || (!s && !occupied(s))) && !request(action.target).made()) return;
++            !request(action.target).made()) {
++            // Slot zero holds the partial KV even when the ticket names another home.
++            if (!s && (!action.target || !occupied(0)) && !request(action.target).prefill_started) return;
++            if (s && s==action.target && !action.stop_at) return;
++        }
+         throw std::logic_error("non-vacant private destination");
+     }
+ 
+     Lease next() {
+         if (poison_ || lease_.task!=Task::idle) fault("slot transaction already outstanding");
+         sweep();
+-        uint32_t vacancy = no_slot, active = 0;
++        uint32_t vacancy=no_slot, reader=no_slot, active=0;
+         for (uint32_t s=0; s<capacity_; ++s) {
+-            if (occupied(s)) ++active;
+-            else vacancy=s;  // leave slot 0 available to the reader where possible
++            if (!occupied(s)) vacancy=s; // leave slot 0 available to the reader where possible
++            else if (request(s).ready_for_decode()) ++active;
++            else reader=s;
+         }
+-        if (!waiting_.empty() && vacancy!=no_slot && (!active || !yield_)) {
++        // A suspended reader owns both its destination and physical slot zero.
++        if (reader==no_slot && !waiting_.empty() && vacancy!=no_slot && (!active || !yield_)) {
+             if (occupied(0)) {
+-                // Keep the outgoing row leased through the copy fence. The
+-                // reader owns slot zero, so relocate its active session first.
++                // Keep the outgoing row leased through the copy fence.
+                 begin(Task::transfer);
+                 lease_.rows[0]=ticket(0);
+                 lease_.target=vacancy;
+-            } else {
+-                begin(Task::prefill);
+-                auto& slot=slots_[vacancy];
+-                advance(slot.generation);
+-                slot.req.emplace(std::move(waiting_.front()));
+-                waiting_.pop_front();
+-                lease_.rows[0]=ticket(vacancy);
+-                lease_.target=vacancy;
++                lease_.count=1;
++                return lease_;
+             }
++            auto& slot=slots_[vacancy];
++            advance(slot.generation);
++            slot.req.emplace(std::move(waiting_.front()));
++            waiting_.pop_front();
++            reader=vacancy;
++        }
++        if (reader!=no_slot && (!active || !decode_burst_remaining_)) {
++            begin(Task::prefill);
++            lease_.rows[0]=ticket(reader);
++            lease_.target=reader;
+             lease_.count=1;
++            const auto& q=request(reader);
++            if (active && chunk_ && chunk_<q.first-q.prefill_done)
++                lease_.stop_at=q.prefill_done+(chunk_/batch_rows)*batch_rows;
+         } else if (active) {
+             begin(Task::decode);
+             for (uint32_t s=0; s<capacity_; ++s)
+-                if (occupied(s)) lease_.rows[lease_.count++]=ticket(s);
++                if (occupied(s) && request(s).ready_for_decode()) lease_.rows[lease_.count++]=ticket(s);
+         }
+         return lease_;
+     }
+@@ -207,10 +239,29 @@ public:
+         lease_={};
+         sweep();
+     }
++    void chunked(const Lease& action, uint32_t new_done) {
++        check(action,Task::prefill);
++        auto& q=*slots_[action.target].req;
++        if (new_done!=action.stop_at || new_done<=q.prefill_done || new_done>=q.first)
++            fault("invalid private chunk frontier");
++        q.prefill_done=new_done;
++        q.prefill_started=true;
++        decode_burst_remaining_=burst_;
++        yield_=true;
++        lease_={};
++        sweep();
++    }
+     void loaded(const Lease& action) {
+         check(action,Task::prefill);
+         const auto s=action.target;
+-        if (!request(s).cancelled) events_.push_back({Notice::start,ticket(s)});
++        auto& q=*slots_[s].req;
++        if (!q.cancelled) {
++            if (action.stop_at) fault("incomplete private prompt");
++            q.prefill_done=q.first;
++            q.prefill_started=true;
++            events_.push_back({Notice::start,ticket(s)});
++        }
++        decode_burst_remaining_=0;
+         // Do not admit a continuous sequence of readers ahead of an active
+         // decoder. First token follows every prompt, even on cancelled loads.
+         yield_=true;
+@@ -260,6 +311,7 @@ public:
+             if (std::ranges::find(q.stop,winner)!=q.stop.end()) done(s,Notice::stop);
+             else if (q.made()==q.budget) done(s,Notice::length);
+         }
++        if (decode_burst_remaining_) --decode_burst_remaining_;
+         yield_=false;
+         lease_={};
+     }
+diff --git a/tools/hy41_prompt.cpp b/tools/hy41_prompt.cpp
+index 8fcb53a..e07abfc 100644
+--- a/tools/hy41_prompt.cpp
++++ b/tools/hy41_prompt.cpp
+@@ -216,9 +216,12 @@ void Prompt::attach(const std::vector<CardWeights>& w, const std::vector<StepBuf
+     p.attached = true;
+ }
+ void Prompt::rearrange(Order to) { p_->rearrange(to); }
+-uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from, const std::function<bool(uint32_t, double)>& progress) {
++uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from, const std::function<bool(uint32_t, double)>& progress, uint32_t stop_at) {
+     Impl& p = *p_; const uint32_t n = uint32_t(tok.size()), batches = (n + p.N - 1u) / p.N; if (!p.attached || !n || from % 64u || from >= n || batches * p.N > p.h.context) p.stop("a prompt of " + std::to_string(n) + " tokens does not fit"); use_way(p.way);
+-    const uint32_t first_batch = from / p.N, tag_most = pre::kRelayTagMost - 100000u; const auto us = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::micro>(b - a).count(); }; const auto t0 = Clock::now(); t = {}; t.batches = batches - first_batch;
++    const bool partial = stop_at && stop_at < n;
++    if (partial && (stop_at <= from || stop_at % p.N)) p.stop("invalid prompt chunk boundary");
++    const uint32_t end_batch = partial ? stop_at / p.N : batches;
++    const uint32_t first_batch = from / p.N, tag_most = pre::kRelayTagMost - 100000u; const auto us = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::micro>(b - a).count(); }; const auto t0 = Clock::now(); t = {}; t.batches = end_batch - first_batch;
+     p.parts = bool(breathe); p.settle = settle;
+     std::future<void> first = std::async(std::launch::async, [&] { p.read_rows(p.rows[first_batch & 1u], tok, from); });      // beside the switch
+     p.rearrange(Order::file, t.card_to_file_us); const auto t1 = Clock::now(); t.to_file_us = us(t0, t1);
+@@ -227,16 +230,15 @@ uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from,
+     if (!from) for (uint32_t c = 0; c < kCards; ++c) for (uint32_t l = 0; l < kLayers; ++l) if (!is_sparse(l)) p.fill0(c, p.b[c].window[l], kWindowRing * kCacheRowBytes); else p.fill0(c, p.b[c].sparse[l], uint64_t(near) * kCacheRowBytes), p.fill0(c, p.b[c].raw[l], kRawRing * 512u), p.fill0(c, p.b[c].keys[l], uint64_t(near / kPool) * kIdxDim * kIndexKeyBytes);
+     // far_pack preserves unused columns, but padded router lanes still read
+     // those columns before the 64-row expert tile planner runs.
+-    if (diagnostic::reset_padding()) for (uint32_t c = 0; c < kCards; ++c) {
++    if (!from && diagnostic::reset_padding()) for (uint32_t c = 0; c < kCards; ++c) {
+         const auto span = diagnostic::padded_span(n, p.b[c].far_format);
+         if (!span.bytes) continue;
+-        if (from > n / kPool * kPool ||
+-            span.offset + span.bytes > far::packed_bytes(p.h.context, p.b[c].far_format))
++        if (span.offset + span.bytes > far::packed_bytes(p.h.context, p.b[c].far_format))
+             p.stop("invalid packed padding range");
+         for (uint32_t l = 0; l < kLayers; ++l) if (is_sparse(l))
+             p.fill0(c, p.b[c].packed[l] + span.offset, span.bytes);
+     }
+-    p.go();
++    if (!from) p.go();
+ #ifdef HY41_PROMPT_PLANTS      // PLANT=4: one line past the own inbox, the engine's check has to refuse. 5: past the end of its memory without that check, the stand-in has to refuse
+     if (const char* q = std::getenv("PLANT"); q && (*q == '4' || *q == '5')) { const uint64_t over = *q == '4' ? box_bytes(p.N) + 128u : ((box_bytes(p.N) + 4096u + 4095u) & ~4095ull) + 128u; std::vector<uint8_t> x(over); std::printf("PLANTED: %llu bytes into an inbox of %llu\n", (unsigned long long)over, (unsigned long long)box_bytes(p.N)); if (*q == '4') p.up(0, p.b[0].inbox, x.data(), over); else if (!p.h.dev->upload_to_vram(0, p.b[0].inbox, x.data(), over)) p.stop("the stand-in refused the upload"); }
+ #endif
+@@ -253,10 +255,12 @@ uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from,
+     const std::string selected = watch ? "," + std::string(watch) + "," : "";
+     const bool intervals = std::getenv("HY41_PRE_INTERVALS") != nullptr || automatic;
+     auto edge = intervals ? Clock::now() : t1;
+-    for (uint32_t i = first_batch; i < batches; ++i) { hy41_heat::check();
++    for (uint32_t i = first_batch; i < end_batch; ++i) { hy41_heat::check();
++        // Bound lookahead, not the model's `more` flag or absolute stamp indices.
++        const bool prefetch = i + 1u < end_batch;
+         double rows = 0, submit = 0, fence = 0, pace = 0;
+         const uint32_t s = i & 1u, o = s ^ 1u; const bool more = i + 1u < batches; const auto& x = p.lists[s]; if (!x.error.empty()) p.stop(x.error); if (x.tag != p.tag) p.stop("list of another batch"); if (vj_quiesce_requested()) p.stop("interrupted before position " + std::to_string(i * p.N));
+-        std::future<void> ahead; if (more) ahead = std::async(std::launch::async, [&, i, o] { p.read_rows(p.rows[o], tok, (i + 1u) * p.N); if (!p.rows[o].error.empty()) return; uint64_t at = 0; for (const auto& q : Impl::inputs(p.b[0], p.rows[o])) { std::memcpy(static_cast<uint8_t*>(p.staged[o].host_ptr) + at, q.src->data(), q.src->size() * 4u); at += (q.src->size() * 4u + 255u) & ~255ull; } p.build(p.lists[o], o, (i + 1u) * p.N, real(i + 1u), wrapped(x.next), i + 2u < batches); });
++        std::future<void> ahead; if (prefetch) ahead = std::async(std::launch::async, [&, i, o] { p.read_rows(p.rows[o], tok, (i + 1u) * p.N); if (!p.rows[o].error.empty()) return; uint64_t at = 0; for (const auto& q : Impl::inputs(p.b[0], p.rows[o])) { std::memcpy(static_cast<uint8_t*>(p.staged[o].host_ptr) + at, q.src->data(), q.src->size() * 4u); at += (q.src->size() * 4u + 255u) & ~255ull; } p.build(p.lists[o], o, (i + 1u) * p.N, real(i + 1u), wrapped(x.next), i + 2u < batches); });
+         // Explicit "last" retains its legacy meaning (last non-tail batch).
+         // Auto includes the actual tail, even for a single-batch prompt.
+         const bool timed = automatic ? (i == 0 || !more) : watch &&
+@@ -267,7 +271,7 @@ uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from,
+         const auto b0 = Clock::now();
+         auto start = b0;
+         for (const rp::WindowSeg& g : x.segs) {
+-            if (more && &g == &x.segs.back()) { const auto w0 = Clock::now(); ahead.get(); rows = us(w0, Clock::now()); t.rows_wait_us += uint64_t(rows); if (!p.rows[o].error.empty()) p.stop(p.rows[o].error);      // inputs of the next batch into the other set: nobody reads it before this window ends
++            if (prefetch && &g == &x.segs.back()) { const auto w0 = Clock::now(); ahead.get(); rows = us(w0, Clock::now()); t.rows_wait_us += uint64_t(rows); if (!p.rows[o].error.empty()) p.stop(p.rows[o].error);      // inputs of the next batch into the other set: nobody reads it before this window ends
+                 for (uint32_t c = 0; c < kCards; ++c) { uint64_t at = 0; for (const auto& q : Impl::inputs(o ? p.b2[c] : p.b[c], p.rows[o])) { const uint64_t bytes = q.src->size() * 4u; if (!p.h.copies->into(c, q.dst, 0, bytes) || at + bytes > p.staged_bytes) p.stop("host inputs: " + p.h.copies->error); const CopyKA k{q.dst, p.staged[o].va + at, bytes / 4u}; p.launch(c, "vj_hy41_pre_copy", uint32_t((k.words + 255u) / 256u), 1, 256, &k, sizeof k); at += (bytes + 255u) & ~255ull; } } }
+             if (timed && &g == &x.segs.front())
+                 for (uint32_t c = 0; c < kCards; ++c) p.stamp_in(c, 0);
+@@ -321,6 +325,15 @@ uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from,
+             edge = end;  // charge this print to the next setup
+         }
+     }
++    const auto restore_decode = [&] {
++        const auto t2 = Clock::now(); t.prompt_us = us(t1, t2);
++        p.rearrange(Order::decode, t.card_to_decode_us);
++        t.to_decode_us = us(t2, Clock::now()); t.all_us = us(t0, Clock::now());
++    };
++    if (partial) {
++        restore_decode();
++        return kChunkYield;
++    }
+     const uint32_t row = real(batches - 1u) - 1u; std::vector<float> group(32u * kDim), one(kDim), card0;      // cur: [group][column][32 rows]
+     for (uint32_t c = 0; c < kCards; ++c) { const pre::ModelBuffers& q = (batches - 1u) & 1u ? p.b2[c] : p.b[c]; p.down(c, group.data(), q.cur + uint64_t(row / 32u) * 32u * kDim * 4u, group.size() * 4u); for (uint32_t k = 0; k < kDim; ++k) one[k] = group[k * 32u + row % 32u]; if (!c) card0 = one; else if (std::memcmp(card0.data(), one.data(), one.size() * 4u)) p.stop("the cards hold different last hidden values"); p.up(c, p.step[c].cur, one.data(), one.size() * 4u); }
+     for (uint32_t c = 0; c < kCards; ++c) {
+@@ -329,7 +342,8 @@ uint32_t Prompt::read(const std::vector<uint32_t>& tok, Times& t, uint32_t from,
+         t.rank_v[c] = best[c].v;
+         t.rank_id[c] = best[c].id;
+     }
+-    const auto t2 = Clock::now(); t.prompt_us = us(t1, t2); p.rearrange(Order::decode, t.card_to_decode_us); t.to_decode_us = us(t2, Clock::now()), t.all_us = us(t0, Clock::now()); uint32_t b = 0; for (uint32_t c = 1; c < kCards; ++c) if (best[c].v > best[b].v) b = c; t.best_value = best[b].v; return best[b].id;
++    restore_decode();
++    uint32_t b = 0; for (uint32_t c = 1; c < kCards; ++c) if (best[c].v > best[b].v) b = c; t.best_value = best[b].v; return best[b].id;
+ }
+ std::vector<LayerHash> Prompt::cache_hash(uint32_t c, uint32_t n) { return hy41::cache_hash(p_->step[c], n, p_->N, [&](void* dst, uint64_t va, uint64_t bytes) { p_->down(c, dst, va, bytes); }); }
+ // Every buffer of the weights through vj_hy41_repack_hash on the card, 1 MiB a wave, its words folded here to one number a buffer. The results lie in the scratch of the switch, which holds nothing between two switches.
+diff --git a/tools/hy41_prompt.hpp b/tools/hy41_prompt.hpp
+index 64686db..f27906b 100644
+--- a/tools/hy41_prompt.hpp
++++ b/tools/hy41_prompt.hpp
+@@ -50,7 +50,10 @@ public:
+     std::function<void(uint32_t)> breathe;
+     // settle(first), if set: called on idle cards before each piece of a switch of the weight order and may sleep. A switch moves the weights at full memory speed: 64 C became 72 C in one go (1M run, 2026-12-27).
+     std::function<void(bool)> settle;
+-    uint32_t read(const std::vector<uint32_t>& tokens, Times& t, uint32_t from = 0, const std::function<bool(uint32_t, double)>& progress = {});
++    // A non-final stop_at is an absolute batch boundary. Resume at that
++    // boundary with the same tokens and caches; no rank is available yet.
++    static constexpr uint32_t kChunkYield = UINT32_MAX - 1u;
++    uint32_t read(const std::vector<uint32_t>& tokens, Times& t, uint32_t from = 0, const std::function<bool(uint32_t, double)>& progress = {}, uint32_t stop_at = 0);
+     // Rows, raw rows and keys that positions 0 to n-1 have written, layer by layer (core/hy41_cache_hash.hpp).
+     std::vector<LayerHash> cache_hash(uint32_t card, uint32_t n);
+     // Hash on the host over the bytes of one part a layer (one piece of the experts, layer 0: d_gate) on the card. Same places, same order: same number.

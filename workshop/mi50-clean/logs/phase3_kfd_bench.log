@@ -1,0 +1,8 @@
+[kfd] AMDKFD_IOC_CREATE_QUEUE (AQL): Invalid argument
+  debug cargs: ring_va=0x77f202e80000 ring_sz=65536 wptr=0x77f202f2d000 rptr=0x77f202f2d040 eop=0x1210029000(4096) cwsr=0x77f1f13f8000(20930560) ctl=20480 gpu_id=4943 vm=[0x10000..0x7fffffffffff]
+[kfd] FATAL: Failed to create AQL queue on GPU 0
+FATAL: KfdRuntime::init failed
+=== MI50 Bare-Metal /dev/kfd HSA AQL Engine ===
+Detected gfx906 (90006) GPUs: N=2
+  GPU[0]: node=1 gpu_id=4943 renderD129 simds=240 vram=31.98 GiB p2p_links=0
+  GPU[1]: node=2 gpu_id=34443 renderD130 simds=240 vram=31.98 GiB p2p_links=0

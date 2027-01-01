@@ -1,0 +1,16 @@
+set -eu
+for dir in fanup fandown;do
+ sed -e '<email>@dotbias.hip@' -e 's/"PLANAR":\[0,1,2\],//' -e 's/"EXTRA":\[0,3,6\]/"EXTRA":[0,6]/' -e 's/"UPBLOCK":\[256,512\]/"UPBLOCK":[256]/' "t$dir" >"ts$dir"
+ v=fd;test "$dir" != fanup || v=fu
+ bash "ts$dir" "${v}bias" >"${v}bias.cc" 2>&1 || tail -c155 "${v}bias.cc"
+ head -1 "${v}bias.cc"
+done
+cp fanbest biaslist
+python3 -B - <<'PY' >>biaslist
+import json
+for d in 'fubias','fdbias':
+ for i,k in enumerate(json.load(open(d+'/autotune_results.json'))['compiled']):
+    if k['ok']: print(d+'/'+k['id']+'.hsaco',i+41,k['macros']['UPBLOCK'])
+PY
+cat biaslist
+LIST="$PWD/biaslist" bash fango biasA || tail -8 biasA.log

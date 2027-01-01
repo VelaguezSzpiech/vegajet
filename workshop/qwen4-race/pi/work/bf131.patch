@@ -1,0 +1,35 @@
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -64,10 +64,8 @@
+         const uint32_t r = row0 + (it << 2);
+         if (r >= a.rows) continue;
+         float acc = 0.0f;
+-#pragma unroll 1
+-        for (uint32_t t = 0u; t < n_iters; ++t) {
++        auto stripe = [&](uint32_t t, uint4 w8) {
+             const uint32_t blk = t * 64u + lane;
+-            const uint4 w8 = buf_ld<uint4, 3>(sw, blk << 4, r * (a.cols * 2u));
+             const float4 xa = s_x[blk << 1];
+             const float4 xb = s_x[(blk << 1) | 1u];
+             Q4_SCHED_BARRIER();
+@@ -79,6 +77,20 @@
+             acc = fmaf(bf16_bits_to_f32(uint16_t(w8.z >> 16)),     xb.y, acc);
+             acc = fmaf(bf16_bits_to_f32(uint16_t(w8.w & 0xFFFFu)), xb.z, acc);
+             acc = fmaf(bf16_bits_to_f32(uint16_t(w8.w >> 16)),     xb.w, acc);
++        };
++        // Request the whole K=2048 row before waiting on any stripe.
++        if (n_iters == 4u) {
++            uint4 w[4];
++#pragma unroll
++            for (uint32_t t = 0; t < 4u; ++t)
++                w[t] = buf_ld<uint4, 3>(sw, lane << 4, r * 4096u + t * 1024u);
++            Q4_SCHED_BARRIER();
++#pragma unroll
++            for (uint32_t t = 0; t < 4u; ++t) stripe(t, w[t]);
++        } else {
++#pragma unroll 1
++            for (uint32_t t = 0; t < n_iters; ++t)
++                stripe(t, buf_ld<uint4, 3>(sw, (t * 64u + lane) << 4, r * (a.cols * 2u)));
+         }
+         acc = vjred::sum64_dpp(acc);
+         if (lane == 0u) {

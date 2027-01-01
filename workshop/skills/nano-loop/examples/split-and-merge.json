@@ -1,0 +1,21 @@
+{
+ "about": "A big question: split it, answer the parts, let open points create new parts, then write and polish one result",
+ "vars": {"queue": [], "done": [], "report": null},
+ "steps": [
+  {"do": "if", "when": "cycle == 1", "why": "split the task once", "then": [
+    {"do": "ask", "times": 3, "want": "list", "as": "queue", "prompt": "MATERIAL\n{{context}}\n\nTASK\n{{task}}\n\nSplit the task into 4 to 8 independent questions that together answer it. Each line: {\"text\": \"the question\"}"},
+    {"do": "keep", "of": "queue", "as": "queue", "unique": "text", "top": 12}]},
+  {"do": "keep", "of": "queue", "top": 10, "as": "now", "rest": "queue"},
+  {"do": "ask", "each": "now", "into": "answer", "prompt": "MATERIAL\n{{context}}\n\nTASK\n{{task}}\n\nAnswer only this part, with the exact place in the material for every claim. Say what the material does not answer.\nPART: {{item}}"},
+  {"do": "ask", "each": "now", "into": "good", "want": "yes", "votes": 3, "prompt": "MATERIAL\n{{context}}\n\nPART: {{item}}\nANSWER: {{item.answer}}\n\nTry to refute the answer. Is it correct and fully supported by the material?"},
+  {"do": "keep", "of": "now", "where": "item.good >= 2 and item.answer", "as": "accepted", "rest": "weak"},
+  {"do": "add", "of": "accepted", "to": "done"},
+  {"do": "ask", "times": 2, "want": "list", "as": "more", "prompt": "TASK\n{{task}}\n\nANSWERED PARTS\n{{done.answer}}\n\nNOT ANSWERED\n{{weak}}\n\nWhich questions are still open and needed for the task? At most 3, none that is already answered. Each line: {\"text\": \"the question\"}"},
+  {"do": "add", "of": "more", "to": "queue"},
+  {"do": "keep", "of": "queue", "as": "queue", "unique": "text"},
+  {"do": "if", "when": "len(done) > 0", "then": [
+    {"do": "ask", "times": 4, "want": "answer", "as": "drafts", "prompt": "TASK\n{{task}}\n\nVERIFIED PARTS\n{{done.answer}}\n\nCURRENT REPORT\n{{report}}\n\nWrite the complete result of the task from the verified parts only. Name what stayed open."},
+    {"do": "duel", "of": "drafts", "best": "report", "criteria": "Answers the task completely, claims nothing beyond the verified parts, clear and short"}]}
+ ],
+ "until": "len(queue) == 0", "progress": "len(done)", "output": ["report", "done"]
+}

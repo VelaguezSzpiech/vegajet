@@ -1,0 +1,17 @@
+set -eu
+d="$B/gates/work/port"
+mkdir -p "$d"
+cd "$P"
+co() {
+ bash "$B/compile-co" "$d/long20_vj_m5n_$1" "ops/kernels/m5n/vj_m5n_$2.hip" "${@:3}"
+}
+co long_select long_select -DIDX_SHARDS=16 -DIDX_UNROLL=16 -DM5N_LONG_SWARM
+co r30_7 lanes_large -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_PACKED -DM5N_LOAD_SSE2 -DM5N_FAST_ARENA -DM5N_WAVE_SPLIT -DM5N_WIDE_PART=7
+for side in coarse fine; do
+ flags=(-DSCORE_SPLIT=2 -DSCORE_KEYS=64)
+ if [[ $side == fine ]]; then flags=(-DSCORE_SPLIT=1 -DSCORE_KEYS=128); fi
+ co packed_score_$side packed_score -DM5N_EX8 -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 "${flags[@]}" -DM5N_LONG_SWARM
+done
+cmp "$d/long20_vj_m5n_long_select.co" "$B/index/dynamic/v005.hsaco"
+python3 -B tools/vj_strict_gate.py --max-vgpr 48 --gate-bin-dir "$B/gates/bin" --src ops/kernels/m5n/vj_m5n_long_select.hip --kernarg-map tools/m5n/fast_abi.txt "$d"/*.co > "$B/index/port-strict.log" 2>&1 || { tail -12 "$B/index/port-strict.log"; exit 1; }
+cd "$B/gates/work/test-dyn16"; python3 -B "$R/work/irgate.py" ../port > "$B/index/port-iron.log"; cat "$B/index/port-iron.log"

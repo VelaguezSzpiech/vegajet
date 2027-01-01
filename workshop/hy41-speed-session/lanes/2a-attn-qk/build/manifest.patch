@@ -1,0 +1,19 @@
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1773,6 +1773,16 @@
+ vj_hy41_rmp_k2 stream
+ vj_hy41_rmp_k3 stream
+ vj_hy41_rmp_k4 stream
++# Independent-slot Q/K and attention (vj_hy41_indep_attn.hip)
++vj_hy41_rmqi_k2 stream
++vj_hy41_rmqi_k3 stream
++vj_hy41_rmqi_k4 stream
++vj_hy41_rmpi_sp_k2 stream
++vj_hy41_rmpi_sp_k3 stream
++vj_hy41_rmpi_sp_k4 stream
++vj_hy41_rmpi_win_k2 stream
++vj_hy41_rmpi_win_k3 stream
++vj_hy41_rmpi_win_k4 stream
+ vj_hy41_rmc_win_k2 stream
+ vj_hy41_rmc_win_k3 stream
+ vj_hy41_rmc_win_k4 stream

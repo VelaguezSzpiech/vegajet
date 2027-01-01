@@ -1,0 +1,10 @@
+set -eu
+test -x vj_m5n_engine
+test "$(ls long20_vj_m5n_reg*.co|wc -l)" = 23
+for m in $(seq 8 30);do
+ cmp reg$m.text ../reg1/prod/long20_reg$m.co.text
+ awk '$1=="direct" || $1=="ep" {if($7!=0||$5!=0||$2>48||$6>24576)exit 1; counted++}END{if(counted!=2)exit 1}' gate$m
+done
+grep 'exact pipe prefix: PASS' checks.log
+sha256sum vj_m5n_engine *.co ../wave/freq64.ids >SHA256SUMS
+sha256sum -c SHA256SUMS --quiet

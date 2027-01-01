@@ -1,0 +1,67 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0 PYTHONDONTWRITEBYTECODE=1 XDG_CACHE_HOME="$PWD/tmp"
+B=/srv/dev-bulk/builds/m5n/fast
+P=/srv/dev/projects/m5n-fast
+R=/srv/dev/opt/therock-7.12
+export PATH="$R/lib/llvm/bin:/opt/rocm/llvm/bin:$PATH"
+mkdir -p tmp
+
+printf 'vj_m5n_stage1_lanes_large=568\n' >tmp/abi
+HIP_FLAGS=(
+  --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17
+  -I"$P" -I"$P/ops/kernels/m5n"
+  -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -DM5N_PACKED
+  -DM5N_LOAD_SSE2 -DM5N_FAST_ARENA -DM5N_WAVE_SPLIT -DM5N_WIDE_PART=1
+)
+
+build_co() {
+  local name="$1" src="$2" check_gate="$3"
+  bash "$B/verified-build" "stageprobe-$name-hipcc" \
+    "$R/bin/hipcc" "${HIP_FLAGS[@]}" -x hip "$src" -o "tmp/$name.bundle"
+  bash "$B/verified-build" "stageprobe-$name-unbundle" \
+    clang-offload-bundler --type=o --unbundle --input="tmp/$name.bundle" \
+    --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="$name.co"
+  if [[ "$check_gate" == 1 ]]; then
+    llvm-objdump -d --mcpu=gfx906 "$name.co" >"tmp/$name.isa"
+    python3 -B "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src "$src" \
+      --kernarg-map tmp/abi --require-abi-set "$name.co" | tee "$name.gate"
+  fi
+}
+
+build_flush() {
+  bash "$B/verified-build" "stageprobe-flush-hipcc" \
+    "$R/bin/hipcc" --offload-arch=gfx906 --genco -fuse-cuid=none -O3 -std=c++17 \
+    -x hip flush.hip -o tmp/flush.bundle
+  bash "$B/verified-build" "stageprobe-flush-unbundle" \
+    clang-offload-bundler --type=o --unbundle --input="tmp/flush.bundle" \
+    --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --output="flush.co"
+}
+
+build_probe() {
+  bash "$B/verified-build" "stageprobe-extract" \
+    python3 -B extract.py "$B" "$P"
+  bash "$B/verified-build" "stageprobe-host" \
+    g++ -std=c++20 -O3 -Wall -Wextra -fno-strict-aliasing -ffp-contract=off \
+    -D__HIP_PLATFORM_AMD__ -DM5N_LONG_SWARM -DM5N_TEN -DM5N_WIDE30 \
+    -I"$PWD" -I"$P" -I"$R/include" \
+    probe.cpp "$P/core/gguf_reader.cpp" \
+    -L"$R/lib" -Wl,-rpath,"$R/lib" -lamdhip64 -o probe
+}
+
+if [[ $# -eq 0 ]]; then
+  targets=(stock stage flush probe)
+else
+  targets=("$@")
+fi
+
+for x in "${targets[@]}"; do
+  case "$x" in
+    stock) build_co stock "$B/agents/stageone/stock.hip" 1 ;;
+    stage) build_co stage "$B/agents/stageone/stage.hip" 1 ;;
+    flush) build_flush ;;
+    probe) build_probe ;;
+    *) echo "unknown target: $x" >&2; exit 1 ;;
+  esac
+done

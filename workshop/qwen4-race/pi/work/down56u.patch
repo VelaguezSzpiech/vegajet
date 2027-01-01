@@ -1,0 +1,60 @@
+diff --git a/ops/kernels/q4/vj_q4_gemv.hip b/ops/kernels/q4/vj_q4_gemv.hip
+index 9aa20798..ae804dd6 100644
+--- a/ops/kernels/q4/vj_q4_gemv.hip
++++ b/ops/kernels/q4/vj_q4_gemv.hip
+@@ -639 +639 @@ extern "C" __global__ __launch_bounds__(256) void vj_q4_gemv_m4_q8_4w(const Gemv
+-template<uint32_t TM, uint32_t Stage = 2>
++template<uint32_t TM, uint32_t Stage = 2, bool Ahead = false>
+@@ -660 +660,9 @@ __device__ __forceinline__ void hc_down_tile(const GemvKA& a) {
+-    if (Stage == 2u && TM == 4u && first + 2u + half < a.M) {
++    auto fetch_pair = [&](uint32_t m) {
++        const uint32_t token = m + (m+half < a.M ? half : 0u);
++        next = buf_ld<uint4>(sx, col*16u, token*a.x_stride);
++        if (col < 256u) next_d = buf_ld<float>(ss, col*4u, token*(a.x_stride >> 3));
++    };
++    if constexpr (Ahead) {
++        static_assert(Stage == 2 && TM == 8);
++        fetch_pair(first);
++    } else if (Stage == 2u && TM == 4u && first + 2u + half < a.M) {
+@@ -673 +681 @@ __device__ __forceinline__ void hc_down_tile(const GemvKA& a) {
+-            const bool prefetched = Stage == 2u && TM == 4u && i == 2u;
++            const bool prefetched = Ahead || (Stage == 2u && TM == 4u && i == 2u);
+@@ -678,0 +687,6 @@ __device__ __forceinline__ void hc_down_tile(const GemvKA& a) {
++        // Request the next pair while this pair is read from LDS and
++        // reduced. Keep just two rows in LDS, unlike the quad variant.
++        if constexpr (Ahead) {
++            if (i+2 < TM && m+2 < a.M) fetch_pair(m+2);
++            Q4_SCHED_BARRIER();
++        }
+@@ -697,0 +712,4 @@ __device__ __forceinline__ void hc_down_tile(const GemvKA& a) {
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_down_ahead8(const GemvKA a) {
++    hc_down_tile<8, 2, true>(a);
++}
++
+diff --git a/tests/test_q4_emu.cpp b/tests/test_q4_emu.cpp
+index ba4aada6..40943d25 100644
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -1334,0 +1335,5 @@ static void test_emu_mix_down_rows(uint32_t M, uint32_t C = kHcDim) {
++    if (M >= 5 && M <= 8) {
++        std::fill(many.begin(), many.end(), NAN);
++        emu::launch((R+3)/4, 1, 1, 1024, [&] { vj_q4_hc_down_ahead8(k); });
++        assert(!std::memcmp(old.data(), many.data(), old.size()*sizeof(float)));
++    }
+@@ -1660 +1665 @@ int main() {
+-    for (uint32_t m : {2u, 3u, 4u, 7u, 16u, 17u, 32u}) test_emu_mix_down_rows(m);
++    for (uint32_t m : {2u, 3u, 4u, 5u, 6u, 7u, 8u, 16u, 17u, 32u}) test_emu_mix_down_rows(m);
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index cb7bf2df..d679fef5 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -27 +27 @@ struct KernelSet {
+-    vjhsa::Kernel hc_down_tile1, hc_down_tile8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out16_pair, gemv_m4_q4;
++    vjhsa::Kernel hc_down_tile1, hc_down_tile8, hc_down_ahead8, hc_down_tile4, gemv_m1_q8, gemv_m1_q8_4w, gemv_m4_q8_4w, gemv_m1_q4, gemv_m4_q8, gemv_m8_q8, gemv_m16_q8, out16_pair, gemv_m4_q4;
+@@ -60,0 +61 @@ struct KernelSet {
++        hc_down_ahead8 = L("vj_q4_gemv", "vj_q4_hc_down_ahead8");
+@@ -560,0 +562 @@ public:
++        static const bool ahead8 = !std::getenv("VJ_Q4_OLD_DOWN_AHEAD8") && !std::getenv("VJ_Q4_DOWN_QUAD8");
+@@ -586,0 +589,2 @@ public:
++            } else if (W.fmt == kWFmtQ8 && W.cols == 8192u && W.rows <= 512u && M >= 5u && M <= 8u && ahead8) {
++                R.q.dispatch(R.k.hc_down_ahead8, ka, barrier, (W.rows+3u)/4u, 1, 1, 1024);

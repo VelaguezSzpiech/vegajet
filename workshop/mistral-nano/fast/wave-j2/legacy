@@ -1,0 +1,23 @@
+"""One fixed 640-history control, two index settings, two matched arithmetic paths."""
+import json,sys,hashlib
+from pathlib import Path
+import numpy as np
+root=Path(__file__).resolve().parent
+sys.path.insert(0,str(root))
+from quality import data,evaluate
+inputs=['control','q8w1','q8w2','q8w3','frozen-j2','batch-j2','exact-j2','exact-batch-j2']+['joint-j2w'+str(i) for i in range(1,5)]
+truth=np.fromfile(root.parent/'bench/truth.i32',dtype='<i4')
+z={}
+for s in inputs:
+ scores,order=data(s)
+ z[s]=np.argmax(scores,axis=1)[order]
+ if s=='control':assert np.array_equal(truth,z[s])
+print('All 640 forced histories in truth.i32, SHA256',hashlib.sha256(truth.tobytes()).hexdigest(),flush=True)
+for teach in ('exact-j2','exact-batch-j2','batch-j2'):
+ print('against',teach,' '.join(f'{k}={sum(v==z[teach])}'for k,v in z.items()),flush=True)
+np.savez(root/'forced.argmax.npz',**z)
+if '--top' not in sys.argv:
+ results={}
+ for ref,names in [('exact-j2',['control','q8w2']),('exact-batch-j2',['q8w2','batch-j2']),('batch-j2',inputs[-4:])]:
+  results[ref]=evaluate(ref,names)
+ (root/'matched_quality.json').write_text(json.dumps(results,indent=2))

@@ -1,0 +1,28 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/joint/dyn1/tests/route-sim",
+  "/srv/dev-bulk/builds/m5n/fast/team/route/real12.bin",
+  "2"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "vj_m5n_pick@2": {
+   "runs": 1,
+   "us": 7.268
+  },
+  "vj_m5n_group@1": {
+   "runs": 1,
+   "us": 3.153
+  },
+  "vj_m5n_direct_route@1": {
+   "runs": 1,
+   "us": 7.54
+  }
+ }
+}

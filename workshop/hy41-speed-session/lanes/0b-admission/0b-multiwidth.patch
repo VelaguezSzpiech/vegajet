@@ -1,0 +1,586 @@
+diff --git a/tools/hy41/slots/bounded.hpp b/tools/hy41/slots/bounded.hpp
+index a24b668..fc5b928 100644
+--- a/tools/hy41/slots/bounded.hpp
++++ b/tools/hy41/slots/bounded.hpp
+@@ -1,6 +1,5 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+-// Narrow diagnostic gate. The general RawBatch host proof can exercise more
+-// rows and longer contexts on CPU, but only two replicated states fit here.
++// Only checked replicated serving is eligible. The full room plan decides fit.
+ #pragma once
+ #include "native_batch.hpp"
+ #include "tools/hy41_determinism.hpp"
+@@ -8,11 +7,6 @@
+ #include <string_view>
+ 
+ namespace vegajet::hy41::slots {
+-constexpr uint64_t kSerialBytes[] = {28554136576ULL, 28487334144ULL, 28455893248ULL};
+-constexpr uint64_t kExtraBytes = 2340096000ULL;
+-constexpr uint64_t expected_taken(uint32_t c) {
+-    return c < kCards ? kSerialBytes[c] + kExtraBytes : UINT64_MAX;
+-}
+ 
+ template<class Cases>
+ bool bounded_admission(uint32_t width, uint32_t context, uint32_t format, bool checked,
+@@ -21,18 +15,12 @@ bool bounded_admission(uint32_t width, uint32_t context, uint32_t format, bool c
+         const auto* p = std::getenv(key);
+         return p && std::string_view(p) == value;
+     };
+-    if (!serving || striped || width != 4 || context != 247552 || format != far::kFar5 || !checked ||
++    if (!serving || striped || !valid_width(width) || !valid_context(context) || !valid_format(format) || !checked ||
+         !diagnostic::reset_padding() || !env_is("HY41_TRACE_COMMITTED", "2") ||
+         std::getenv("ROOM_COUNT") || std::getenv("HY41_BEST") ||
+         std::getenv("HY41_OVERLAY_BASE") || std::getenv("LD_PRELOAD") ||
+-        (serving ? !cases.empty() : cases.size() != width) ||
+-        (serving && (std::getenv("VJ_HY41_FAR_ONE") || std::getenv("VJ_HY41_EARLY_CHECK"))) || NativeState(context).bytes() != Geometry(context).state)
++        !cases.empty() || std::getenv("VJ_HY41_FAR_ONE") || std::getenv("VJ_HY41_EARLY_CHECK"))
+         return false;
+-    // Keep this stage confined to short, deep-reader, full diagnostic rows.
+-    // Prompt bytes and slot identities are independently pinned by the runner.
+-    for (const auto& c : cases)
+-        if (c.tokens.size() <= kTopPositions || c.tokens.size() > 3497 || c.gen != 12)
+-            return false;
+-    return true;
++    return NativeState(context, format).bytes() == uint64_t(Geometry(context, format).state);
+ }
+ }  // namespace vegajet::hy41::slots
+diff --git a/tools/hy41/slots/capacity.hpp b/tools/hy41/slots/capacity.hpp
+index 709cb0b..084148d 100644
+--- a/tools/hy41/slots/capacity.hpp
++++ b/tools/hy41/slots/capacity.hpp
+@@ -16,7 +16,13 @@ static_assert(kCards == 3 && kPool == 4 && kTopPositions == 2048);
+ constexpr Amount MiB = 1 << 20;
+ constexpr Amount aligned(Amount b) { return (b + 255) & ~Amount{255}; }
+ constexpr Amount ceil_div(Amount n, Amount d) { return (n + d - 1) / d; }
+-constexpr auto format_for(uint32_t c) { return far::kFar5; }
++constexpr bool valid_width(uint32_t width) { return width >= 2 && width <= 4; }
++constexpr bool valid_context(uint32_t c) { return c > kTopPositions && c <= kMaxContext && c % 128 == 0; }
++constexpr bool valid_format(uint32_t format) { return format == far::kFar5 || format == far::kFar8; }
++constexpr far::Format format_for(uint32_t /*context*/, uint32_t format = far::kFar5) {
++    if (!valid_format(format)) throw std::invalid_argument("unsupported native cache format");
++    return static_cast<far::Format>(format);
++}
+ constexpr Amount slot_fixed =
+     Amount{kWindowLayers} * kWindowRing * kCacheRowBytes +
+     Amount{kSparseLayers} * (far::kRegionBytes + kRawRing * kIdxDim * 4) + far::kStageBytes;
+@@ -29,11 +35,11 @@ inline bool valid_length(uint32_t prompt, uint32_t output, uint32_t context) {
+ struct Geometry {
+     uint32_t context;
+     Amount pools, record, tiles, packed, index, state;
+-    explicit Geometry(uint32_t c): context(c) {
++    explicit Geometry(uint32_t c, uint32_t format = far::kFar5): context(c) {
+         if (c <= kTopPositions || c > kMaxContext || c % kPool)
+             throw std::invalid_argument("unsupported far context");
+         pools = far::pools(c);
+-        record = far::record(format_for(c));
++        record = far::record(format_for(c, format));
+         tiles = key_row((c - 1) / kPool) + 1;
+         packed = kSparseLayers * aligned(pools * record);
+         index = kSparseLayers * (aligned(tiles * kIdxDim * kIndexKeyBytes) + aligned(tiles * kScreenBytes));
+diff --git a/tools/hy41/slots/native_batch.hpp b/tools/hy41/slots/native_batch.hpp
+index 65d46c4..21f4789 100644
+--- a/tools/hy41/slots/native_batch.hpp
++++ b/tools/hy41/slots/native_batch.hpp
+@@ -42,18 +42,15 @@ public:
+     uint32_t capacity() const { return capacity_; }
+     // A serving arena owns physical homes, never fictitious batch cases.
+     RawBatch(uint32_t count,uint32_t context,uint32_t format):
+-            reserve_(0),layout(context),capacity_(count) {
+-        if ((count!=2 && count!=4) || count>std::min(kSiteRowsMax,far::kRowsMax) ||
+-            context%128 || format!=far::kFar5)
++            reserve_(0), layout(context, format), capacity_(count) {
++        if (!valid_width(count) || count > std::min(kSiteRowsMax, far::kRowsMax))
+             throw std::invalid_argument("invalid serving arena");
+     }
+ 
+     template<typename Cases>
+     RawBatch(uint32_t count, uint32_t context, uint32_t format, const Cases& cases):
+-            reserve_(0), layout(context), capacity_(count) {
+-        if (!count || count > std::min(kSiteRowsMax, far::kRowsMax) || count != cases.size() ||
+-            context % 128 || format != format_for(context))
+-            throw std::invalid_argument("width, context, or native cache format");
++            RawBatch(count, context, format) {
++        if (count != cases.size()) throw std::invalid_argument("case count differs from width");
+         std::set<std::string> seen;
+         for (const auto& c : cases) {
+             if (c.name.empty() || c.name.size() > 96 ||
+@@ -163,7 +160,7 @@ public:
+         if (!m || m>=capacity() || card>=kCards || rows<=kTopPositions || rows>layout.context() ||
+             src.capacity != layout.context() || dst.capacity != layout.context() ||
+             far_src.context != layout.context() || far_dst.context != layout.context() ||
+-            far_src.format != format_for(layout.context()) || far_dst.format != far_src.format)
++            far_src.format != layout.format() || far_dst.format != far_src.format)
+             throw std::invalid_argument("unexpected private prefill copy");
+         std::map<std::string_view, uint32_t> next;
+         std::vector<CopyKA> plan;
+diff --git a/tools/hy41/slots/native_state.hpp b/tools/hy41/slots/native_state.hpp
+index 1b12f17..74152c7 100644
+--- a/tools/hy41/slots/native_state.hpp
++++ b/tools/hy41/slots/native_state.hpp
+@@ -22,8 +22,9 @@ class NativeState {
+     far::Buffers far_state_{};
+     static constexpr uint64_t bias = 256;  // leave address zero as the unbound sentinel
+ public:
+-    explicit NativeState(uint32_t context): context_(context) {
+-        const Geometry g(context);
++    explicit NativeState(uint32_t context, uint32_t format = far::kFar5): context_(context) {
++        if (!valid_context(context)) throw std::invalid_argument("invalid native context");
++        const Geometry g(context, format);
+         const auto place = [&](const char* name, uint64_t bytes) -> uint64_t {
+             if (!RowAlloc::shared(name)) return 0;
+             const auto offset = extent_;
+@@ -32,18 +33,19 @@ public:
+             return offset + bias;
+         };
+         state_ = alloc_step(place, context_, kLayers, false, true);
+-        far_state_ = far::alloc(place, context_, format_for(context_), kLayers);
++        far_state_ = far::alloc(place, context_, format, kLayers);
+         if (extent_ != uint64_t(g.state)) throw std::logic_error("HY41 private allocation drift");
+     }
+     const auto& spans() const { return spans_; }
+     uint64_t bytes() const { return extent_; }
+     uint32_t context() const { return context_; }
++    uint32_t format() const { return far_state_.format; }
+ 
+     // Only the original replicated KV layout may be bound to the existing
+     // kernels. A striped allocation is shorter and must never be treated as one.
+     void bind(StepBuffers& b, far::Buffers& f, uint64_t base, uint64_t allocated) const {
+         if (!base || base % 256 || allocated < extent_ || base > UINT64_MAX - extent_ ||
+-            b.capacity != context_ || f.context != context_ || f.format != format_for(context_))
++            b.capacity != context_ || f.context != context_ || f.format != format())
+             throw std::invalid_argument("private arena or context mismatch");
+         const auto addr = [&](uint64_t va) { return va ? base + (va - bias) : 0; };
+         for (size_t layer = 0; layer < kLayers; ++layer) {
+@@ -78,7 +80,7 @@ public:
+             if (span.kind == "sparse") span.bytes = uint64_t(kTopPositions) * kCacheRowBytes;
+             if (span.kind == "keys") span.bytes = uint64_t(owned) * kIdxDim * kIndexKeyBytes;
+             if (span.kind == "screen") span.bytes = uint64_t(owned) * kScreenBytes;
+-            if (span.kind == "far packed") span.bytes = far::packed_bytes(rows, format_for(context_));
++            if (span.kind == "far packed") span.bytes = far::packed_bytes(rows, format());
+             // The input stage is temporary and contains no committed history.
+             if (span.kind == "far stage") continue;
+             if (span.bytes && !visit(span)) return false;
+diff --git a/tools/hy41/slots/serve/stream_cache.hpp b/tools/hy41/slots/serve/stream_cache.hpp
+index 9d33b40..485bdce 100644
+--- a/tools/hy41/slots/serve/stream_cache.hpp
++++ b/tools/hy41/slots/serve/stream_cache.hpp
+@@ -6,13 +6,14 @@
+ #include "tools/hy41/slots/stream_state.hpp"
+ 
+ namespace vegajet::hy41::slots {
+-inline bool mapped_clear(const LayerStripes* stripes, uint32_t card, uint32_t slot, const CopyKA& op) {
++inline bool mapped_clear(const LayerStripes* stripes, uint32_t width, uint32_t card, uint32_t slot, const CopyKA& op) {
+     constexpr uint64_t block=4ull<<20;
+-    if (card>=kCards || slot>=4u || op.src || !op.words || op.words>block/4 ||
++    if (!valid_width(width) || card>=kCards || slot>=width || op.src || !op.words || op.words>block/4 ||
+         !op.dst || op.dst%256 || op.dst>UINT64_MAX-4*op.words)
+         throw std::invalid_argument("invalid private clear");
+     if (!stripes) return false;
+-    for (uint32_t m=1;m<4;++m)
++    if (width!=LayerStripes::width) throw std::invalid_argument("invalid striped width");
++    for (uint32_t m=1;m<width;++m)
+         for (uint32_t l=0;l<kLayers;++l) if (is_sparse(l)) {
+             const auto base=stripes->home(m,l);
+             const auto bytes=LayerStripes::layer_bytes;
+@@ -37,9 +38,8 @@ class StreamCache {
+     uint32_t active_=0;
+ public:
+     StreamCache(const RawBatch& storage,const LayerStripes* stripes,Rows& rows,uint32_t width):
+-        storage_(storage),stripes_(stripes),state_(rows,width),rows_(rows) {
+-        if (stripes_ || width!=4u || storage_.layout.context()!=SlotOwner::context ||
+-            storage_.capacity()!=width || storage_.width())
++        storage_(storage),stripes_(stripes),state_(rows,width,storage.layout),rows_(rows) {
++        if (stripes_ || storage_.capacity()!=width || storage_.width())
+             throw std::invalid_argument("incompatible private storage");
+     }
+ 
+@@ -52,10 +52,10 @@ public:
+         for (uint32_t m=0;m<action.count;++m)
+             if (action.rows[m]!=owner.ticket(owner.slot(m)) || !dirty_.at(owner.slot(m)))
+                 throw std::logic_error("uninitialized private cache");
++        state_.bind(rows_,owner);
+         const bool changed=active_!=action.count || bound_!=action.rows;
+         bound_=action.rows;
+         active_=action.count;
+-        state_.bind(rows_,owner);
+         return changed;
+     }
+     void restore() const { state_.restore(rows_); }
+@@ -64,21 +64,23 @@ public:
+     // persistent KV and scratch histories before touching a new request.
+     template<class Emit,class Finish>
+     void prepare(const SlotOwner& owner,const Lease& action,uint32_t slot,Emit emit,Finish finish) {
++        state_.check_owner(owner);
+         owner.check_destination(action,slot);
+         if (!dirty_.at(slot)) { dirty_[slot]=true; return; }
+         for (uint32_t c=0;c<kCards;++c) {
+             const auto plan=state_.clear_plan(storage_.layout,c,slot);
+-            for (const auto& op:plan) emit(c,op,mapped_clear(stripes_,c,slot,op));
++            for (const auto& op:plan) emit(c,op,mapped_clear(stripes_,owner.capacity(),c,slot,op));
+             finish(c);
+         }
+     }
+     template<class Emit,class Finish>
+     void copy(const SlotOwner& owner,const Lease& action,Emit emit,Finish finish) {
++        state_.check_owner(owner);
+         const uint32_t slot=action.target;
+         const auto src=action.rows[0].slot;
+         const uint32_t n=owner.request(src).cached();
+         owner.check_destination(action,slot);
+-        if (!slot || !dirty_.at(0) || !dirty_.at(slot) || n<=kTopPositions || n>=SlotOwner::context)
++        if (!slot || !dirty_.at(0) || !dirty_.at(slot) || n<=kTopPositions || n>=owner.context())
+             throw std::logic_error("invalid private snapshot request");
+         for (uint32_t c=0;c<kCards;++c) {
+             const auto& from=rows_[c].at(0);
+diff --git a/tools/hy41/slots/serve/stream_service.hpp b/tools/hy41/slots/serve/stream_service.hpp
+index 0a481d8..0d1a194 100644
+--- a/tools/hy41/slots/serve/stream_service.hpp
++++ b/tools/hy41/slots/serve/stream_service.hpp
+@@ -84,8 +84,8 @@ class StreamService {
+ public:
+     StreamService(SlotOwner& owner,StreamWire& pipe):owner_(owner),pipe_(pipe) {}
+     void ready() {
+-        log("READY capacity="+dec(owner_.capacity())+" context=247552 ns="+dec(stream_now()));
+-        say("READY 247552 "+dec(owner_.capacity()));
++        log("READY capacity="+dec(owner_.capacity())+" context="+dec(owner_.context())+" ns="+dec(stream_now()));
++        say("READY "+dec(owner_.context())+" "+dec(owner_.capacity()));
+     }
+     bool open() const { return open_; }
+     void pump(int wait_ms=0) {
+@@ -116,7 +116,7 @@ public:
+         a.name="ask-"+dec(t.id);
+         auto& z=a.trace.emplace(a.name.c_str(),q.tokens,true);
+         need(z.active && z.details,"private trace must include raw ranks and tiles");
+-        z.begin(q.tokens,SlotOwner::context,q.budget,5,false,0,"miss","off");
++        z.begin(q.tokens,owner_.context(),q.budget,owner_.format()==far::kFar8 ? 8u : 5u,false,0,"miss","off");
+     }
+     void progress(RowTicket t,uint32_t done) {
+         auto& a=tracks_.at(t.id);
+diff --git a/tools/hy41/slots/stream.hpp b/tools/hy41/slots/stream.hpp
+index dd6cee9..bd40ff9 100644
+--- a/tools/hy41/slots/stream.hpp
++++ b/tools/hy41/slots/stream.hpp
+@@ -3,7 +3,7 @@
+ // device transactions. The pipe reader can enqueue and cancel while a
+ // transaction is in flight. No callback may recycle a leased physical row.
+ #pragma once
+-#include "core/hy41_layout.hpp"
++#include "capacity.hpp"
+ #include <algorithm>
+ #include <array>
+ #include <charconv>
+@@ -55,7 +55,7 @@ class SlotOwner {
+         std::optional<StreamRequest> req;
+     };
+     static constexpr uint32_t no_slot = 4;
+-    uint32_t capacity_;
++    uint32_t capacity_, context_, format_;
+     std::array<Slot,4> slots_;
+     std::deque<StreamRequest> waiting_;
+     std::vector<Completion> events_;
+@@ -91,11 +91,14 @@ class SlotOwner {
+     }
+ public:
+     static constexpr uint32_t max_pending = 12;
+-    static constexpr uint32_t context = 247552;
+-    explicit SlotOwner(uint32_t capacity): capacity_(capacity) {
+-        if (capacity!=2 && capacity!=4) throw std::invalid_argument("unsupported private capacity");
++    SlotOwner(uint32_t capacity, uint32_t context, uint32_t format = far::kFar5):
++        capacity_(capacity), context_(context), format_(format_for(context, format)) {
++        if (!valid_width(capacity) || !valid_context(context))
++            throw std::invalid_argument("unsupported private capacity or context");
+     }
+     uint32_t capacity() const { return capacity_; }
++    uint32_t context() const { return context_; }
++    uint32_t format() const { return format_; }
+     uint32_t pending() const { return uint32_t(waiting_.size()); }
+     const StreamRequest& front() const {
+         if (waiting_.empty()) throw std::logic_error("empty slot queue");
+@@ -114,14 +117,11 @@ public:
+         if (poison_) fault("poisoned queue");
+         if (q.id>=1000000000000ull || q.id!=(last_ ? last_+1u : 100000000000ull)) fault("ambiguous request sequence");
+         last_ = q.id;
+-        // Restrict this diagnostic to the existing long-prompt Q5 reader.
+-        // Ineligible input receives a terminal error before any model work.
+-        if (q.first>context-24u ||
+-            (q.budget!=12 && q.budget!=24 && q.budget!=512 && q.budget!=4096) ||
+-            q.stop.size()!=2 || q.stop[0]!=120025 || q.stop[1]!=120000 ||
+-            q.first != q.tokens.size() || q.first <= kTopPositions || q.first >= context ||
+-            !q.budget || q.budget > context-q.first || q.cancelled ||
+-            q.stop.empty() || q.stop.size()>4 || pending() == max_pending ||
++        // The private reader accepts only deep, cold prompts. Check first
++        // before subtracting so even an untrusted budget cannot wrap.
++        if (q.stop.size()!=2 || q.stop[0]!=120025 || q.stop[1]!=120000 ||
++            q.first != q.tokens.size() || q.first <= kTopPositions || q.first >= context_ ||
++            !q.budget || q.budget > context_-q.first || q.cancelled || pending() == max_pending ||
+             !std::ranges::all_of(q.stop, [](uint32_t t){return t<kVocab;}) ||
+             !std::ranges::all_of(q.tokens, [](uint32_t t){return t<kVocab;})) {
+             events_.push_back({Notice::reject,{q.id,0,no_slot}});
+diff --git a/tools/hy41/slots/stream_state.hpp b/tools/hy41/slots/stream_state.hpp
+index 18d3c8b..6082c25 100644
+--- a/tools/hy41/slots/stream_state.hpp
++++ b/tools/hy41/slots/stream_state.hpp
+@@ -11,7 +11,7 @@ namespace vegajet::hy41::slots {
+ template<class RowSet>
+ class StreamState {
+     std::array<std::vector<RowSet>,kCards> home_;
+-    uint32_t width_;
++    uint32_t width_, context_, format_;
+     static void state(RowSet& dst, const RowSet& src) {
+         for (size_t l=0;l<kLayers;++l) {
+             dst.b.window[l]=src.b.window[l];
+@@ -25,20 +25,26 @@ class StreamState {
+     }
+ public:
+     using Rows=std::vector<RowSet>[kCards];
+-    explicit StreamState(const Rows& rows,uint32_t width):width_(width) {
+-        if (width!=2 && width!=4) throw std::invalid_argument("invalid row count");
++    StreamState(const Rows& rows,uint32_t width,const NativeState& layout):
++        width_(width),context_(layout.context()),format_(layout.format()) {
++        if (!valid_width(width)) throw std::invalid_argument("invalid row count");
+         for (uint32_t c=0;c<kCards;++c) {
+             if (rows[c].size()<width) throw std::invalid_argument("missing physical rows");
+             for (uint32_t m=0;m<width;++m) {
+                 const auto& q=rows[c][m];
+-                if (q.b.capacity!=SlotOwner::context || q.far.context!=SlotOwner::context ||
+-                    q.far.format!=far::kFar5) throw std::invalid_argument("invalid slot format");
++                if (q.b.capacity!=context_ || q.far.context!=context_ || q.far.format!=format_)
++                    throw std::invalid_argument("invalid slot format");
+                 home_[c].push_back(q);
+             }
+         }
+     }
++    void check_owner(const SlotOwner& owner) const {
++        if (owner.capacity()!=width_ || owner.context()!=context_ || owner.format()!=format_)
++            throw std::invalid_argument("incompatible private owner");
++    }
+     void bind(Rows& rows,const SlotOwner& owner) const {
+-        if (owner.capacity()!=width_ || !owner.width() || owner.width()>width_)
++        check_owner(owner);
++        if (!owner.width() || owner.width()>width_)
+             throw std::invalid_argument("invalid decode width");
+         for (uint32_t c=0;c<kCards;++c)
+             for (uint32_t i=0;i<owner.width();++i)
+@@ -53,7 +59,7 @@ public:
+     // padding, future index rows, and the staging tile. Public packed
+     // layers have a single writer. All other allocations are rank-local.
+     std::vector<CopyKA> clear_plan(const NativeState& layout,uint32_t card,uint32_t slot) const {
+-        if (layout.context()!=SlotOwner::context || card>=kCards || slot>=width_)
++        if (layout.context()!=context_ || layout.format()!=format_ || card>=kCards || slot>=width_)
+             throw std::invalid_argument("invalid clear plan");
+         const auto& q=home_[card][slot];
+         std::map<std::string_view,uint32_t> next;
+diff --git a/tools/hy41/slots/stream_wire.hpp b/tools/hy41/slots/stream_wire.hpp
+index 1aae333..b608504 100644
+--- a/tools/hy41/slots/stream_wire.hpp
++++ b/tools/hy41/slots/stream_wire.hpp
+@@ -13,7 +13,7 @@
+ 
+ namespace vegajet::hy41::slots {
+ class StreamWire {
+-    static constexpr size_t limit = 7u * SlotOwner::context + 256u;
++    static size_t limit(const SlotOwner& owner) { return 7u * owner.context() + 256u; }
+     StreamTags tags_;
+     std::string input_;
+     int in_, out_;
+@@ -48,7 +48,7 @@ public:
+         return StreamWire(in,out);
+     }
+     void command(SlotOwner& owner, std::string_view line) {
+-        if (line.empty() || line.size()>limit) throw std::invalid_argument("invalid private message length");
++        if (line.empty() || line.size()>limit(owner)) throw std::invalid_argument("invalid private message length");
+         const auto tag=StreamTags::peel(line);
+         const auto kind=part(line);
+         if (kind=="STOP") {
+@@ -68,7 +68,7 @@ public:
+         }
+         q.stop.push_back(number<uint32_t>(stops));
+         q.first=number<uint32_t>(part(line));
+-        if (q.first>=SlotOwner::context) throw std::invalid_argument("invalid prompt limit");
++        if (q.first>=owner.context()) throw std::invalid_argument("invalid prompt limit");
+         q.tokens.reserve(q.first);
+         for (uint32_t i=0;i<q.first;++i) q.tokens.push_back(number<uint32_t>(part(line)));
+         if (line!="off") throw std::invalid_argument("private mode requires cold prompts");
+@@ -87,7 +87,7 @@ public:
+                 input_.erase(0,end+1);
+                 if (++messages>=StreamTags::poll_limit) return true;
+             }
+-            if (input_.size()>limit) throw std::invalid_argument("unbounded private pipe frame");
++            if (input_.size()>limit(owner)) throw std::invalid_argument("unbounded private pipe frame");
+             if (reads==8) break;
+             pollfd p{in_,POLLIN,0};
+             const int ready=::poll(&p,1,reads || messages ? 0 : wait_ms);
+diff --git a/tools/hy41_engine.cpp b/tools/hy41_engine.cpp
+index 2262038..7c806d1 100644
+--- a/tools/hy41_engine.cpp
++++ b/tools/hy41_engine.cpp
+@@ -104,6 +104,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     std::vector<Case> cases;
+     std::unique_ptr<slots::RawBatch> raw_batch;
+     uint32_t raw_width = 0;
++    bool slot_mode = false, cli_no_draft = false;
+     std::unique_ptr<slots::SlotOwner> slot_owner;
+     std::optional<slots::StreamWire> slot_wire;
+     using Stripes = slots::LayerStripes;
+@@ -120,17 +121,21 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+         const std::string a = argv[i];
+         const auto next = [&] { if (++i >= argc) die(a + " needs a value"); return std::string(argv[i]); };
+         if (raw_width && a == "--arena") die("independent raw forbids overriding the arena");
+-        if (slot_owner && a=="--case") die("private serving cannot consume --case");
++        if (slot_mode && a=="--case") die("private serving cannot consume --case");
+         if (a=="--slot-width") {
+             if (i!=1) die("--slot-width must be the first option");
+             if (std::setvbuf(stdout,nullptr,_IOLBF,0) || std::signal(SIGPIPE,SIG_IGN)==SIG_ERR)
+                 die("private output setup failed");
+             try {
+                 raw_width=slots::raw_width(next());
+-                slot_owner=std::make_unique<slots::SlotOwner>(raw_width);
+-                if (raw_width!=4) die("need four replicated homes");
++                if (!slots::valid_width(raw_width)) die("need 2..4 replicated homes");
++                slot_mode=true;
+             } catch (const std::exception& e) { die(e.what()); }
+         }
++        else if (a == "--no-draft") {
++            if (!slot_mode || cli_no_draft) die("--no-draft requires --slot-width and may appear once");
++            cli_no_draft = true;
++        }
+         else if (a == "--independent-raw" || a == "--striped-raw") {
+             if (a == "--striped-raw") stripe_store = std::make_unique<Stripes>();
+             if (i != 1) die("--independent-raw must be the first option");
+@@ -170,7 +175,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+ #endif
+         else if (a == "--arena") arena = std::stod(next()); else if (a == "--draft") draft_file = next(); else if (a == "--draft-q8") draft_q8 = next(); else if (a == "--draft-arm") draft_arm = next();
+         else if (a == "--spec-conf") spec_conf = std::stof(next()); else if (a == "--serve") {
+-            if (slot_owner) {
++            if (slot_mode) {
+                 if (slot_wire) die("duplicate --serve");
+                 try { slot_wire.emplace(slots::StreamWire::pipes(next())); }
+                 catch (const std::exception& e) { die(e.what()); }
+@@ -306,14 +311,21 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     const bool any_join = std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.join; });
+     const uint32_t row_sets = std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.k != 0; }) ? kSiteRowsMax : 1u;   // every buffer of the step that is no cache exists so many times
+     if (row_sets > 1u && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.next; })) die("@next: no entry with @k beside it, its flag lies in the sums of row 1");
+-    // The private four-slot owner passes independent target rows only.
+-    const bool plain4 = slot_owner && raw_width == 4 && !stripe_store;
++    // --context and --cache can follow --serve. Freeze the final geometry once.
++    if (slot_mode) {
++        try { slot_owner = std::make_unique<slots::SlotOwner>(raw_width, context, cache_form); }
++        catch (const std::exception& e) { die(e.what()); }
++    }
++    const bool plain_multi = slot_owner && !stripe_store;
++    const bool plain4 = plain_multi;  // instrumentation in native_serve.inc
++    const bool no_draft = plain_multi && (raw_width == 4 || cli_no_draft);
+     // Q8 EngineDraft::open, 256-byte alignment, verified by the CPU counter.
+     constexpr uint64_t omitted[kCards] = {802902784,802886400,793219840};
+-    const bool any_draft = !plain4 && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.draft || a.spec; });
+-    const bool any_draft8 = !plain4 && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.draft8; });
+-    const bool any_draft16 = !plain4 && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return (a.draft || a.spec) && !a.draft8; });      // the BF16 form of the draft weights is loaded only for such an arm
+-    const bool any_spec = !plain4 && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.spec; });
++    const bool any_draft = !no_draft && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.draft || a.spec; });
++    const bool any_draft8 = !no_draft && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.draft8; });
++    const bool any_draft16 = !no_draft && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return (a.draft || a.spec) && !a.draft8; });      // the BF16 form of the draft weights is loaded only for such an arm
++    // Resident draft weights do not enable speculation on independent rows.
++    const bool any_spec = !plain_multi && std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.spec; });
+     if (any_draft && (draft_file.empty() || layers != kLayers)) die("@draft needs --draft FILE and all layers");
+     uint64_t site_counters[kCards]{}, card_inputs[kCards]{};
+     const bool any_card = std::any_of(arms.begin(), arms.end(), [](const ArmState& a) { return a.card; });
+@@ -334,22 +346,24 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+     if (any_q8s && context > kMirrored && !far_ctx) die("q8s is not enabled for striped context");
+     if (table.empty() == !no_table) die("give --table PART2, or --no-table for runs with zero Engram rows");
+     if (slot_owner && !slot_wire) die("--slot-width needs --serve IN:OUT");
++    if (plain_multi && any_draft8 && draft_q8.empty()) die("private Q8 draft needs --draft-q8 FILE");
+     if (cases.empty() && !serve.on() && !slot_owner) die("no --case");
+     if (raw_width) {
+         if (serve.on() || !far_ctx || start_pos || no_table || layers != kLayers || profile ||
+             !stamp_at.empty() || prompt_hash || arms.size() != 1 || order.size() != 1 ||
+             arms[0].k < raw_width || !arms[0].spec || !arms[0].draft8 || arms[0].mri ||
+             arms[0].dmri || arms[0].on.split_q || arms[0].kgate || arms[0].apart)
+-            die("independent raw requires one native Q8 draft-resident row arm and plain cases");
++            die("independent raw requires one native Q8 draft-capable row arm");
+         if (!slots::bounded_admission(raw_width, context, cache_form, check_bounds, cases, bool(stripe_store), bool(slot_owner)) ||
+             !router_bf16 || arena != 0 || prompt_way != 31 || prompt_rows != 128 || prompt_limit != 512)
+-            die("expected four replicated rows, Q5 247552 context, padding reset and detailed trace");
++            die("expected 2..4 replicated Q5/Q8 slots, aligned context, checked bounds, padding reset and detailed trace");
+         try {
+             if (slot_owner) raw_batch=std::make_unique<slots::RawBatch>(raw_width,context,cache_form);
+             else raw_batch=std::make_unique<slots::RawBatch>(raw_width,context,cache_form,cases);
+         }
+         catch (const std::exception& e) { die(e.what()); }
+-        std::printf("PRIVATE_MODE slots=%u replicated=%u draft_loaded=%u speculation=0 serving=%u\n", raw_width, unsigned(!stripe_store), unsigned(any_draft), unsigned(bool(slot_owner)));
++        std::printf("PRIVATE_MODE slots=%u replicated=%u draft_loaded=%u speculation=%u serving=%u\n",
++                    raw_width, unsigned(!stripe_store), unsigned(any_draft), unsigned(any_spec), unsigned(bool(slot_owner)));
+     }
+     // Kernels of the arm in packing order (tools/hy41_icache.py --emit), next kernels only where a mixing site follows.
+     // --code-list FILE[,FILE2[,FILE3]]: FILE for @site, FILE2 for @site2, FILE3 for @site3. Every arm needs the list of exactly its own kernels: one for more kernels cost 170 us a step.
+@@ -429,20 +443,27 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+         const uint64_t tiles = key_row((context - 1u) / kPool) + 1u, cache = kSparseLayers * (far::packed_bytes(context, cache_form) + tiles * (kIdxDim * uint64_t(kIndexKeyBytes) + kScreenBytes)) + kSiteRowsMax * (7u * far::kRegionBytes + 4ull * attn::scan_tmp(uint32_t(tiles)));
+         const uint64_t extra = stripe_store ? Stripes::total_extra() :
+             raw_batch ? (raw_width - 1u) * raw_batch->layout.bytes() : 0u;
+-        arena = plain4 ? 30.05 : std::min(30.05, arena + double(cache + extra) / double(kGiB));      // at most 30.2 GiB of a card in use, inboxes and queues included
++        arena = plain_multi ? 30.05 : std::min(30.05, arena + double(cache + extra) / double(kGiB));      // at most 30.2 GiB of a card in use, inboxes and queues included
+         std::printf("context %u: packed cache %s, %.3f GiB with its index on every card, arena %.2f GiB\n", context, cache_form == far::kFar8 ? "q8" : cache_form == far::kFar6 ? "q6" : "q5", double(cache) / double(kGiB), arena);
+     }
+     // VJ_VRAM_KERNARG=1 in the environment puts the kernel arguments into card memory: 0.7 to 1.9 us less per launch (MEASURED by lane q8 on one card).
+     // It becomes the default here once lane synth has shown equal results for a whole step.
+     const auto plan_room = [&](uint64_t capacity) {
+-        if (!plain4 && !any_draft) die("the merged program runs only with the draft model: arms without one are blocked (12-26)"); const uint32_t set = plain4 ? 1u : any_draft8 ? any_draft16 ? 2u : 1u : 0u; if (!plain4 && !any_draft && row_sets > 1u) die("the room of the merged program is not counted for arms with @k and without a draft model"); if (any_draft && !any_draft8) die("the room of the merged program is not counted for arms with the draft model as BF16 only");
++        if (!no_draft && !any_draft) die("the merged program requires a draft outside private target-only mode");
++        if (any_draft && !any_draft8) die("the room of the merged program is not counted for arms with the draft model as BF16 only");
++        const uint32_t set = any_draft16 ? 2u : 1u;
+ #ifdef HY41_PROMPT_PLANTS      // ROOM_COUNT=1: read off the numbers for the table, the check after loading is left out
+         prompt_count = std::getenv("ROOM_COUNT") != nullptr;
+ #endif
+         if (!kRoomDecode[set][0] && !prompt_count) die("the room of this set of arms is not counted");
+         Room room(capacity); std::vector<uint64_t> bytes(kCards), at{1ull << 40, 2ull << 40, 3ull << 40}; std::vector<CardWeights> none; ExpertPack as; as.want = [](uint32_t) { return true; }; as.gu = [](uint8_t*, const uint8_t*, const uint8_t*, uint32_t) {}; as.pair = [](uint8_t*, const uint8_t*, const uint8_t*, uint32_t, uint32_t) {}; as.down = [](uint8_t*, const uint8_t*, uint32_t) {};
+         if (!loader.plan([&](uint32_t c, uint64_t n, const std::string&) { const uint64_t v = at[c]; n = (((n + 3u) & ~3ull) + 255u) & ~255ull; at[c] += n, bytes[c] += n; return v; }, none, {0, 1, 2}, layers, kJoinShared | kJoinUpDown | kRouterBf16, kWhole, &as)) die("room: " + loader.error);
+-        for (uint32_t c = 0; c < kCards; ++c) prompt_weight_bytes[c] = bytes[c], room.add(c, "weights", bytes[c]), room.add(c, plain4 ? "target only" : "decode engine and draft model", kRoomDecode[set][c] - (plain4 ? omitted[c] : 0));
++        for (uint32_t c = 0; c < kCards; ++c) {
++            prompt_weight_bytes[c] = bytes[c];
++            room.add(c, "weights", bytes[c]);
++            room.add(c, no_draft ? "target only" : "decode engine and draft model",
++                     kRoomDecode[set][c] - (no_draft ? omitted[c] : 0));
++        }
+         if (far_ctx) {      // what a longer context takes behind the weights, beyond the counted 2048: the same allocations against a counter
+             uint64_t n = 0; const Alloc count = [&](const char*, uint64_t bytes) { n += (bytes + 255u) & ~255ull; return uint64_t(1) << 40; };
+             RowAlloc rows_far(count, row_sets), rows_near(count, row_sets);
+@@ -472,11 +493,17 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+             raw_capacity = ((raw_capacity - public_bytes) & ~(alignment - 1u)) + public_bytes;
+         }
+         plan_room(raw_capacity);
+-        for (uint32_t c = 0; c < kCards; ++c)
+-            if (!prompt_room->taken(c, raw_taken(c)) || raw_taken(c) + kRoomReserve > raw_capacity)
+-                die("private stripe reserve or plan mismatch: " + prompt_room->error);
+-        std::printf("BOUNDED_ROOM slots=%u context=%u bytes=%llu reserve=%llu\n", raw_width,context,
+-                    (unsigned long long)raw_capacity, (unsigned long long)kRoomReserve);
++        const uint64_t headroom = plain_multi ? (100ull << 20) : 0;
++        for (uint32_t c = 0; c < kCards; ++c) {
++            const uint64_t taken = raw_taken(c);
++            if (!prompt_room->taken(c, taken)) die(prompt_room->error);
++            if (taken + kRoomReserve + headroom > raw_capacity)
++                die("private room rank=" + std::to_string(c) + " taken=" + std::to_string(taken) +
++                    " required_free=" + std::to_string(kRoomReserve + headroom) +
++                    " capacity=" + std::to_string(raw_capacity));
++        }
++        std::printf("BOUNDED_ROOM slots=%u context=%u bytes=%llu reserve=%llu headroom=%llu\n", raw_width,context,
++                    (unsigned long long)raw_capacity, (unsigned long long)kRoomReserve, (unsigned long long)headroom);
+         std::fflush(stdout);
+     }
+     kfd::Device dev;
+@@ -1135,7 +1162,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+                 (unsigned long long)committed_bytes);
+             if (!prompt_count && !prompt_room->taken(c, committed_bytes)) die(prompt_room->error);
+             if (raw_batch && committed_bytes != raw_taken(c))
+-                die("private allocation differs from planned serial plus one KV cache"); }
++                die("private allocation differs from planned decode, prefill and slot caches"); }
+     }
+ #else
+     } else if (order_held != full) { order_held = full; if (full) weight_order.loaded(Order::decode); }      // an arm with experts in another order: this engine reads them again itself and cannot switch
+@@ -1159,7 +1186,7 @@ int main(int argc, char** argv) { hy41_heat::check(); std::jthread heartbeat(hy4
+         finish(c);
+     }
+     draft_quick = A.soon && A.k && !A.first8;                    // doorbells of the draft step behind 1, 4, 8, 48 .. launches, or behind 8, 48 ..
+-    if (!plain4 && (A.draft || A.spec)) { if (!drafter.use(A.draft8, A.drafth, A.draftl, A.drafts, A.draftj, A.draftk, A.draftw)) die(drafter.error); for (auto& x : draft_ready) x.ok = false;
++    if (!plain_multi && (A.draft || A.spec)) { if (!drafter.use(A.draft8, A.drafth, A.draftl, A.drafts, A.draftj, A.draftk, A.draftw)) die(drafter.error); for (auto& x : draft_ready) x.ok = false;
+         for (uint32_t c = 0; c < kCards; ++c) { fill0(c, draft_box[c].va, draft_box[c].size); finish(c); } }
+     if (A.on.engram2) for (uint32_t c = 0; c < kCards; ++c) {    // and for the boxes of the Engram products
+         const CopyKA k{inbox[c].va + kEngramAt, 0, kCards * kEngramBox / 4u};

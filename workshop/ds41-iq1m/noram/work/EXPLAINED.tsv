@@ -1,0 +1,2 @@
+N3	12-25 00:08	Stopped at load: the test tool was built with an old list of approved kernel files, without the two 8-bit expert kernels. Rebuilt with the current list; all 97 kernel files now pass the same check on the CPU.
+N4	12-25 00:19	Not a failure: the coordinator cancelled this waiting run during the owner's audit of necessary tests. It never started, nothing was changed.

@@ -1,0 +1,40 @@
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 52961dd8..931dae61 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -556,8 +556,9 @@ public:
+         if (max_seq > kQsaMaxBlocks * kIdxPool) vjhsa::die("--max-seq: the sparse attention supports at most 131072 tokens");
+         seq_tok_hist.assign(max_seqs, {});
+         rs.resize(ranks);
++        const auto placement = exchange_devices(s, devs);
+         for (uint32_t r = 0; r < ranks; ++r) {
+-            rs[r].q.create(s, devs[r]);
++            rs[r].q.create(s, placement[r]);
+             rs[r].k.load_all(rs[r].q, kdir);
+             load_gguf_rank(rs[r].q, gguf_path, ple_gguf_path, r, ranks, cfg, rs[r].w, r == 0 ? &host : nullptr);
+             rs[r].alloc_scratch_and_caches(cfg, max_seqs, max_seq, ranks > 1);
+diff --git a/tools/q4/q4_xchg.hpp b/tools/q4/q4_xchg.hpp
+index 8744add5..eac5bbb8 100644
+--- a/tools/q4/q4_xchg.hpp
++++ b/tools/q4/q4_xchg.hpp
+@@ -69,6 +69,20 @@ struct RawInputs {
+     }
+ };
+ 
++// Queue placement only. Keep the logical weight shards, cache ownership,
++// peer slots and reduction order unchanged. In packed TP3 the middle rank
++// usually finishes computing last; move its outbound traffic to a wide link.
++template<class System>
++inline std::vector<uint32_t> exchange_devices(const System& sys, const std::vector<uint32_t>& devs) {
++    auto out=devs;
++    const char* e=std::getenv("VJ_Q4_EARLY_X8");
++    if (out.size()!=3 || !e || std::strcmp(e,"1")) return out;
++    const auto middle=sys.pcie_min_width(out[1]);
++    if (middle<sys.pcie_min_width(out[0]) && middle<sys.pcie_min_width(out[2]))
++        std::swap(out[1],out[2]);
++    return out;
++}
++
+ // Fixed for the process. The untagged allocation has exactly one format,
+ // including during prefill, retries and prepared dispatches.
+ inline bool ar_int8_enabled() {

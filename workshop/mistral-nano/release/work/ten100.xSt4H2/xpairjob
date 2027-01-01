@@ -1,0 +1,4 @@
+set -eu
+gpuq verify
+export SINGLE=1
+exec ./xpair ../wavesplit/group_3072x1632.bin ../wavesplit/group_3072x4096.bin

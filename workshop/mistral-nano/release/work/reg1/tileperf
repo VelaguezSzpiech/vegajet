@@ -1,0 +1,8 @@
+import sys,collections
+tab=collections.defaultdict(list)
+for l in open(sys.argv[1]):
+ if l.startswith('FAIL'):print(l)
+ if not l.startswith('PASS'):continue
+ _,f,m,x,y,v,z=l.split();tab[f,int(m)].append((float(x),float(y),int(v),float(z)))
+for k,v in tab.items():
+ x,y,i,z=min(v,key=lambda a:a[1]);print(k[0][19:23],len(k[0]),k[1],x,y,i,round(y/x,2),z)

@@ -1,0 +1,67 @@
+{
+ "claim": "q_a + kv_a + index_k of one row with 8 instead of 4 waves a group: only 25 to 27 groups run on 60 units, and a wave goes down 12 records with two in flight. Two waves share them; the second keeps its products and adds them behind the sum of the first, so operations and order are those of today. Same arguments and bits (vj_hy41_lin_in4_w8, switch @wide).",
+ "baseline_us": 464,
+ "forecast_us": 344,
+ "inputs": [
+  {
+   "name": "q_a+kv_a in one plain step, 42 launches",
+   "value_us": 464,
+   "label": "DERIVED",
+   "source": "RAW-RACE.md, from real24trace: median 12.4 (30 window layers) and 12.6 us (12 sparse) with a stamp of about 1.6"
+  },
+  {
+   "name": "today alone, window / sparse layer",
+   "value_us": 12.73,
+   "label": "ESTIMATE",
+   "source": "simulator 3d90b9a1ce3b, sparse 12.74, plain/work/wide_cpu.log"
+  },
+  {
+   "name": "new form, window / sparse layer",
+   "value_us": 9.26,
+   "label": "ESTIMATE",
+   "source": "same log, sparse 9.60"
+  },
+  {
+   "name": "saving a step by the simulator",
+   "value_us": 142,
+   "label": "DERIVED",
+   "source": "30 x 3.47 + 12 x 3.14"
+  },
+  {
+   "name": "the same scaled to the card",
+   "value_us": 120,
+   "label": "DERIVED",
+   "source": "464 / (30 x 12.73 + 12 x 12.74) = 0.87 of the simulated time, times 142 = 123"
+  }
+ ],
+ "refuted_if": "in one load, the plain arm with and without @wide: the step falls by less than 60 us in the median, or one token or one best logit bit differs",
+ "iron_rule": [
+  [
+   "what-if",
+   "--hw",
+   "3x_mi50_gfx906",
+   "--model",
+   "hy41_iq3s_tp3",
+   "--workload",
+   "decode_short",
+   "--delta-ms",
+   "-0.120",
+   "--accepted",
+   "1.0",
+   "--target-tok-s",
+   "100"
+  ]
+ ],
+ "cpu_check": {
+  "log": "plain/work/wide_cpu.log"
+ },
+ "simulator": {
+  "version": "3d90b9a1ce3b",
+  "log": "plain/work/wide_cpu.log"
+ },
+ "impact": {
+  "rows": 1,
+  "note": "us per plain one-row step",
+  "step_us_saved": 120
+ }
+}

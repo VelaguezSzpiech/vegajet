@@ -1,0 +1,1150 @@
+diff --git a/cmake/hsaco_manifest.cmake b/cmake/hsaco_manifest.cmake
+index a475de3e..7cfa062c 100644
+--- a/cmake/hsaco_manifest.cmake
++++ b/cmake/hsaco_manifest.cmake
+@@ -762,7 +762,7 @@ vj_hsaco_register(NAME vj_ds41_iq1m_prepare SRC ops/kernels/vj_ds41_iq1m_prepare
+ vj_hsaco_register(NAME vj_ds41_iq1m_csa_f32 SRC ops/kernels/vj_ds41_csa.hip LANE ds41_step0 FLAGS -DVJ_DS41_CSA_PART=2 -DVJ_IQ_CSA_F32)
+ vj_hsaco_register(NAME vj_ds41_iq1m_dense_f32 SRC ops/kernels/vj_ds41_iq1m_dense_f32.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_dense_m6_f32 SRC ops/kernels/vj_ds41_iq1m_dense_m6_f32.hip LANE ds41_step0)
+-vj_hsaco_register(NAME vj_ds41_iq1m_dense_row1 SRC ops/kernels/vj_ds41_iq1m_dense_row1.hip LANE ds41_step0 FLAGS -DVJ_ROW1_VGPR=56 -DVJ_ROW1_WAVES=4 -DVJ_ROW1_Q8_VGPR=48 -DVJ_ROW1_Q8_WAVES=5)
++vj_hsaco_register(NAME vj_ds41_iq1m_dense_row1 SRC ops/kernels/vj_ds41_iq1m_dense_row1.hip LANE ds41_step0 FLAGS -DVJ_ROW1_VGPR=64 -DVJ_ROW1_WAVES=4 -DVJ_ROW1_Q8_VGPR=48 -DVJ_ROW1_Q8_WAVES=5)
+ vj_hsaco_register(NAME vj_ds41_iq1m_csa_m6_f32 SRC ops/kernels/vj_ds41_iq1m_csa_m6_f32.hip LANE ds41_step0)
+ vj_hsaco_register(NAME vj_ds41_iq1m_wave_score_m6 SRC ops/kernels/vj_ds41_iq1m_wave_score_m6.hip LANE ds41_step0 FLAGS -ffp-contract=off)
+ vj_hsaco_register(NAME vj_ds41_iq1m_gu_m1_f32_iq1s SRC ops/kernels/vj_ds41_iq1m_m1_f32.hip LANE ds41_step0 FLAGS -DVJ_IQ_TYPE=19 -DVJ_IQ_OP=0)
+diff --git a/core/ds41_iq1m_flow_m6.hpp b/core/ds41_iq1m_flow_m6.hpp
+index dc4c28d7..caf44785 100644
+--- a/core/ds41_iq1m_flow_m6.hpp
++++ b/core/ds41_iq1m_flow_m6.hpp
+@@ -1268,7 +1268,32 @@ struct FlowM6Dispatch {
+                 return false;
+         }
+ 
+-        // 6. Grouped OA (n_groups = 3/2/3, 16 rows/WG) -> OB (y_stride = kMailRowFloats = 5248!).
++        // 6. Grouped OA (n_groups = 3/2/3) -> OB (y_stride = kMailRowFloats = 5248!).
++        //    At M=1, fuse OA + OB + coalesced float4 write + optional P2P publish into ONE launch!
++        const uint64_t rank_dst = mail_va + uint64_t(r) * vjiqpost6::kMailRankBytes;
++        const bool use_local_push = (r > 0u && ob_local_push && y_f32_va != 0ull);
++        if (dense_m1(m) && !use_local_push && (rk.groups == 2u || rk.groups == 3u) &&
++            FlowM6Layout::kDim == 5120u && ws.csa_status != 0ull) {
++            const uint32_t kOaObG = (rk.groups == 2u) ? 180u : 240u; // 3/CU (ng=2) or 4/CU (ng=3) x 4w <= 16w/CU
++            DenseQ5kOaObRow1Args oo{};
++            oo.oa_ptr = rk.oa_w;
++            oo.ob_ptr = rk.ob_w;
++            oo.x_f32 = oq_va;
++            oo.oa_buf = oa_va;
++            oo.y_out = rank_dst;
++            oo.arrive_va = ws.csa_status + 16ull;
++            oo.gen_va = ws.csa_status + 20ull;
++            oo.pub_arrive_va = ob_pub_flag_va ? (ws.csa_status + 24ull) : 0ull;
++            oo.pub_flag_va = ob_pub_flag_va;
++            oo.n_groups = rk.groups;
++            oo.oa_rows = 1024u;
++            oo.ob_rows = FlowM6Layout::kDim;
++            oo.num_wgs = kOaObG;
++            oo.pub_epoch = ob_pub_epoch;
++            oo.abi = kDenseAbiMagic;
++            oo.pad0 = 0u;
++            return launch("vj_ds41_iq1m_dense_q5k_oa_ob_row1_f32", kOaObG * 256u, 1u, oo, 256u);
++        }
+         DenseF32Args oa{};
+         oa.w_ptr = rk.oa_w;
+         oa.x_f32 = oq_va;
+@@ -1282,11 +1307,9 @@ struct FlowM6Dispatch {
+         oa.abi = kDenseAbiMagic;
+         if (!launch_q5k_wide(launch, oa)) return false;
+ 
+-        // 6b. OB writes directly to flow6_mail_[0] on rank 0 (and at m=1 on peers where row1 is fast).
++        // 6b. OB writes directly to flow6_mail_[0] on rank 0 (and at m=1 fallback).
+         //     On peers at m >= 2 (ob_local_push), dense_q5k_m6_f32's 4B remote BAR0 writes stall (+138 us),
+         //     so write OB to local cached y_f32_va and push coalesced 16B uint4 + fused epoch flag via gtt_pub_m6.
+-        const uint64_t rank_dst = mail_va + uint64_t(r) * vjiqpost6::kMailRankBytes;
+-        const bool use_local_push = (r > 0u && ob_local_push && y_f32_va != 0ull);
+         DenseF32Args ob{};
+         ob.w_ptr = rk.ob_w;
+         ob.x_f32 = oa_va;
+@@ -1375,7 +1398,8 @@ struct FlowM6Dispatch {
+                                     uint32_t m, const FlowM6SharedOp& op,
+                                     EnqueueCopy copy, EnqueueKernel launch, SetSystemAcquire sys_acq,
+                                     bool use_q5k_m6 = true,
+-                                    const vjposthcm6::Args* overlap_hc_mix = nullptr) {
++                                    const vjposthcm6::Args* overlap_hc_mix = nullptr,
++                                    uint64_t sync_va = 0ull) {
+         if (r >= 3u || !m || m > FlowM6Layout::kMaxTokens || !op.valid()) return false;
+         const uint64_t x_src = (r == 0u) ? lay0.y_out : x_f32_va;
+         const bool pushed = lay0.y_peer != 0;
+@@ -1402,6 +1426,31 @@ struct FlowM6Dispatch {
+         gu.clamp = op.clamp;
+         gu.abi = kDenseAbiMagic;
+         if (dense_m1(m)) {
++            if (sync_va != 0ull && op.inter_slice == 768u && FlowM6Layout::kDim == 5120u) {
++                constexpr uint32_t kGdG = 120u; // 2 WGs/CU x 5w = 10w/CU <= 20w/CU (co-resident L2 barrier)
++                DenseQ5kGuDownRow1Args gd{};
++                gd.gate_ptr = op.gate_w;
++                gd.up_ptr = op.up_w;
++                gd.down_ptr = op.down_w;
++                gd.x_f32 = x_src;
++                gd.ea_buf = ea_f32_va;
++                gd.y_out = y_f32_va;
++                gd.arrive_va = sync_va + 8ull;
++                gd.gen_va = sync_va + 12ull;
++                gd.inter = op.inter_slice;
++                gd.hidden = FlowM6Layout::kDim;
++                gd.num_wgs = kGdG;
++                gd.clamp = op.clamp;
++                gd.abi = kDenseAbiMagic;
++                gd.pad0 = 0u;
++                if (!launch("vj_ds41_iq1m_dense_q5k_gu_down_row1_f32", kGdG * 320u, 1u, gd, 320u))
++                    return false;
++                if (r == 0u && overlap_hc_mix) {
++                    if (!call_nobarrier(launch, "vj_ds41_iq1m_hc_mix_m6", vjposthcm6::kMixGridWgs * 256u, 1u, *overlap_hc_mix, 0))
++                        return false;
++                }
++                return true;
++            }
+             bool gu_ok;
+             if (gu.cols == 5120u && op.inter_slice >= 120u) {
+                 constexpr uint32_t kGuG = 120u; // 2 WGs/CU x 5 waves (320 threads), exact 60-CU partition
+diff --git a/core/ds41_iq1m_kfd_backend.cpp b/core/ds41_iq1m_kfd_backend.cpp
+index 37c74e36..caa14d42 100644
+--- a/core/ds41_iq1m_kfd_backend.cpp
++++ b/core/ds41_iq1m_kfd_backend.cpp
+@@ -2019,6 +2019,8 @@ bool KfdTp3Backend::enable_flow_m6(const std::string& dir, std::string* err) {
+         kc.q5k_gu_m6 = kernel(r, "vj_ds41_iq1m_dense_q5k_gu_m6_f32");
+         kc.q5k_gu_m1 = kernel(r, "vj_ds41_iq1m_dense_q5k_gu_f32");
+         kc.q5k_gu_row1 = kernel(r, "vj_ds41_iq1m_dense_q5k_gu_row1_f32");
++        kc.q5k_gu_down_row1 = kernel(r, "vj_ds41_iq1m_dense_q5k_gu_down_row1_f32");
++        kc.q5k_oa_ob_row1 = kernel(r, "vj_ds41_iq1m_dense_q5k_oa_ob_row1_f32");
+         kc.csa_m6 = kernel(r, "vj_ds41_iq1m_csa_m6_f32");
+         kc.csa_m6_t3 = kernel(r, "vj_ds41_iq1m_csa_m6_f32_t3");
+         kc.csa_m1 = kernel(r, "vj_ds41_iq1m_csa_m1_f32");
+@@ -2079,6 +2081,8 @@ const kfd::LoadedKernel* KfdTp3Backend::resolve_flow6_kernel(uint32_t rank, cons
+     if (std::strcmp(name, "vj_ds41_iq1m_dense_q5k_row1_f32") == 0) return kc.q5k_row1;
+     if (std::strcmp(name, "vj_ds41_iq1m_dense_q5k_gu_f32") == 0) return kc.q5k_gu_m1;
+     if (std::strcmp(name, "vj_ds41_iq1m_dense_q5k_gu_row1_f32") == 0) return kc.q5k_gu_row1;
++    if (std::strcmp(name, "vj_ds41_iq1m_dense_q5k_gu_down_row1_f32") == 0) return kc.q5k_gu_down_row1;
++    if (std::strcmp(name, "vj_ds41_iq1m_dense_q5k_oa_ob_row1_f32") == 0) return kc.q5k_oa_ob_row1;
+     if (std::strcmp(name, "vj_ds41_iq1m_argmax_m6") == 0) return kc.argmax_m6;
+     if (std::strcmp(name, "vj_ds41_iq1m_engram_m6") == 0) return kc.engram_m6;
+     if (std::strcmp(name, "vj_ds41_iq1m_wave_score_m6") == 0) return kc.wave_score_m6;
+@@ -2382,7 +2386,7 @@ bool KfdTp3Backend::flow_m6_ffn_enqueue_shared(uint32_t rank, const FlowM6Shared
+     const bool ok = FlowM6Dispatch::enqueue_rank_shared(0u, tmp_lay, scratch_[rank].x_f32,
+                                                          scratch_[rank].ea_f32, scratch_[rank].y_f32,
+                                                          host_stage_.va, m_tokens, op, copy, launch, sys_acq,
+-                                                         flow6_q5k_m6_);
++                                                         flow6_q5k_m6_, nullptr, flow6_ws_layout_[rank].csa_status);
+     if (rank > 0u) dev_.set_dispatch_fences(kfd::kFenceScopeAgent, kfd::kFenceScopeAgent);
+     return ok;
+ }
+@@ -2552,6 +2556,9 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+         auto launch = make_launch(r);
+         auto sys_acq = make_sys_acq(r);
+         const bool ob_local = (m >= 2u && flow6_ob_local_push_);
++        const bool oa_ob_fused = FlowM6Dispatch::dense_m1(m) && (FlowM6Layout::kDim == 5120u) &&
++                                 (attn_c.rank[r].groups == 2u || attn_c.rank[r].groups == 3u);
++        const bool ob_fused_pub = ob_local || oa_ob_fused;
+         const uint32_t done_slot = (r == 1u) ? vjiqp2p6::kSlotR1AttnDone : vjiqp2p6::kSlotR2AttnDone;
+         const uint64_t done_flag_va = vjiqp2p6::slot_va(flow6_p2p_flags_va_, done_slot);
+         vjiqp2p6::WaitArgs w_in{{vjiqp2p6::slot_va(flow6_p2p_flags_va_, vjiqp2p6::kSlotAttnIn), 0ull, 0ull},
+@@ -2562,20 +2569,21 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+                                                     flow6_mail_.va, host_stage_.va, m, attn_c,
+                                                     copy, launch, sys_acq, flow6_csa_m6_t3_, flow6_csa_m1_,
+                                                     nullptr, ob_local,
+-                                                    ob_local ? done_flag_va : 0ull,
+-                                                    ob_local ? ep_attn_done : 0u))
++                                                    ob_fused_pub ? done_flag_va : 0ull,
++                                                    ob_fused_pub ? ep_attn_done : 0u))
+             return fail_drain("r1/2 attention");
+         vjiqp2p6::PubArgs p_done{{done_flag_va, 0ull, 0ull}, abort_va, ep_attn_done, 0u};
+         // Wake Ranks 1 & 2 on ep_ffn_y IMMEDIATELY after Rank 0 post_hc_m6 (overlaps rank0 peer push + shared_gu
+         // with Rank 0 router!).
+         vjiqp2p6::WaitArgs w_ffn{{vjiqp2p6::slot_va(flow6_p2p_flags_va_, vjiqp2p6::kSlotFfnIn), 0ull, 0ull},
+                                  abort_va, ep_ffn_y, 1u};
+-        if ((!ob_local && !launch("vj_ds41_iq1m_p2p_pub_m6", 256u, 1u, p_done)) ||
++        if ((!ob_fused_pub && !launch("vj_ds41_iq1m_p2p_pub_m6", 256u, 1u, p_done)) ||
+             !launch("vj_ds41_iq1m_p2p_wait_m6", 256u, 1u, w_ffn) ||
+             !FlowM6Dispatch::enqueue_rank_shared(r, flow6_layout_, scratch_[r].x_f32,
+                                                  scratch_[r].ea_f32, scratch_[r].y_f32,
+                                                  host_stage_.va, m, shared[r],
+-                                                 copy, launch, sys_acq, flow6_q5k_m6_))
++                                                 copy, launch, sys_acq, flow6_q5k_m6_,
++                                                 nullptr, flow6_ws_layout_[r].csa_status))
+             return fail_drain("r1/2 shared");
+     }
+ 
+@@ -2631,7 +2639,8 @@ bool KfdTp3Backend::flow_m6_chain_to_router(const FlowM6AttnSite& attn_s, const
+                                                  scratch_[0].ea_f32, scratch_[0].y_f32,
+                                                  host_stage_.va, m, shared[0],
+                                                  copy, launch, sys_acq, flow6_q5k_m6_,
+-                                                 use_split_y ? &ffn_mix_args : nullptr))
++                                                 use_split_y ? &ffn_mix_args : nullptr,
++                                                 flow6_ws_layout_[0].csa_status))
+             return fail_drain("rank0 router/shared");
+     }
+ 
+diff --git a/core/ds41_iq1m_kfd_backend.hpp b/core/ds41_iq1m_kfd_backend.hpp
+index 53752d75..8d0e040b 100644
+--- a/core/ds41_iq1m_kfd_backend.hpp
++++ b/core/ds41_iq1m_kfd_backend.hpp
+@@ -283,6 +283,8 @@ private:
+         const kfd::LoadedKernel* q5k_gu_m6 = nullptr;
+         const kfd::LoadedKernel* q5k_gu_m1 = nullptr;
+         const kfd::LoadedKernel* q5k_gu_row1 = nullptr;
++        const kfd::LoadedKernel* q5k_gu_down_row1 = nullptr;
++        const kfd::LoadedKernel* q5k_oa_ob_row1 = nullptr;
+         const kfd::LoadedKernel* csa_m6 = nullptr;
+         const kfd::LoadedKernel* csa_m6_t3 = nullptr;
+         const kfd::LoadedKernel* csa_m1 = nullptr;
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 5707813c..d094e369 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1268,6 +1268,8 @@ vj_ds41_iq1m_dense_q5k_row1_f32 tiled
+ vj_ds41_iq1m_dense_q5k_gu_row1_f32 tiled
+ vj_ds41_iq1m_dense_q8_0_row1_f32 stream
+ vj_ds41_iq1m_dense_q8_0_prep_row1_f32 stream
++vj_ds41_iq1m_dense_q5k_gu_down_row1_f32 tiled
++vj_ds41_iq1m_dense_q5k_oa_ob_row1_f32 tiled
+ vj_ds41_iq1m_dense_q8_0_m6_f32 tiled
+ vj_ds41_iq1m_csa_m6_union tiled
+ vj_ds41_iq1m_csa_m6_f32 tiled
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_abi.hpp b/ops/kernels/vj_ds41_iq1m_dense_abi.hpp
+index 72433cb7..66675748 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_abi.hpp
++++ b/ops/kernels/vj_ds41_iq1m_dense_abi.hpp
+@@ -132,4 +132,46 @@ struct alignas(8) DenseQ8PrepRow1Args {
+ };
+ static_assert(sizeof(DenseQ8PrepRow1Args) == 152, "DenseQ8PrepRow1Args ABI mismatch");
+ 
++// One-row Fused Shared-Expert Q5_K Gate+Up+SwiGLU + Down in ONE launch (co-resident L2 barrier).
++// Grid: x = num_wgs * 320, y = 1, block = 320 (num_wgs <= 120 = 2 WGs/CU x 5w <= 20w/CU).
++struct alignas(8) DenseQ5kGuDownRow1Args {
++    uint64_t gate_ptr;   // raw Q5_K [inter, hidden]
++    uint64_t up_ptr;     // raw Q5_K [inter, hidden]
++    uint64_t down_ptr;   // raw Q5_K [hidden, inter]
++    uint64_t x_f32;      // input FP32 [hidden]
++    uint64_t ea_buf;     // L2 scratch FP32 [inter]
++    uint64_t y_out;      // output FP32 [hidden]
++    uint64_t arrive_va;  // self-resetting uint32_t barrier arrival counter (zero-initialized)
++    uint64_t gen_va;     // monotonic uint32_t barrier generation counter (zero-initialized)
++    uint32_t inter;      // 768
++    uint32_t hidden;     // 5120
++    uint32_t num_wgs;    // e.g. 120 (<= 180)
++    float    clamp;      // 7.0f or 2.0f
++    uint32_t abi;        // kDenseAbiMagic
++    uint32_t pad0;       // 0
++};
++static_assert(sizeof(DenseQ5kGuDownRow1Args) == 88, "DenseQ5kGuDownRow1Args ABI mismatch");
++
++// One-row Fused Attention OA (ng x 1024 x 4096) + OB (5120 x ng*1024) + coalesced float4 write + P2P publish.
++// Grid: x = num_wgs * 256, y = 1, block = 256 (num_wgs multiple of n_groups, <= 240 = 4 WGs/CU x 4w <= 20w/CU).
++struct alignas(8) DenseQ5kOaObRow1Args {
++    uint64_t oa_ptr;        // raw Q5_K [n_groups][1024, 4096]
++    uint64_t ob_ptr;        // raw Q5_K [5120, n_groups * 1024]
++    uint64_t x_f32;         // input FP32 oq [n_groups * 4096]
++    uint64_t oa_buf;        // L2 scratch FP32 [n_groups * 1024]
++    uint64_t y_out;         // output FP32 [5120] (16B-aligned; coalesced float4 stores!)
++    uint64_t arrive_va;     // self-resetting uint32_t barrier arrival counter (zero-initialized)
++    uint64_t gen_va;        // monotonic uint32_t barrier generation counter (zero-initialized)
++    uint64_t pub_arrive_va; // optional self-resetting uint32_t P2P pub arrival counter (0 disables)
++    uint64_t pub_flag_va;   // optional P2P flag VA published by last WG after __threadfence_system (0 disables)
++    uint32_t n_groups;      // 2 or 3
++    uint32_t oa_rows;       // 1024
++    uint32_t ob_rows;       // 5120 (multiple of 4)
++    uint32_t num_wgs;       // multiple of n_groups, e.g. 180 or 240
++    uint32_t pub_epoch;     // monotonic epoch written to pub_flag_va
++    uint32_t abi;           // kDenseAbiMagic
++    uint32_t pad0;          // 0
++};
++static_assert(sizeof(DenseQ5kOaObRow1Args) == 104, "DenseQ5kOaObRow1Args ABI mismatch");
++
+ } // namespace vegajet::ds41_iq1m_dense_abi
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_row1.hip b/ops/kernels/vj_ds41_iq1m_dense_row1.hip
+index cb52c99d..46ef4904 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_row1.hip
++++ b/ops/kernels/vj_ds41_iq1m_dense_row1.hip
+@@ -62,6 +62,68 @@ __device__ __forceinline__ Q5Tuple fetch_q5(G<const uint8_t> base, uint32_t off,
+     return r;
+ }
+ 
++__device__ __forceinline__ uint32_t ld_u32_glc(G<const uint32_t> p) {
++#ifdef VJ_DENSE_HOST_CHECK
++    return *p;
++#else
++    return __hip_atomic_load(const_cast<G<uint32_t>>(p), __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
++#endif
++}
++
++__device__ __forceinline__ void ld_f32x8_glc(G<const float> p, float out[8]) {
++#ifdef VJ_DENSE_HOST_CHECK
++    __builtin_memcpy(out, p, 32);
++#else
++    using U4 = uint32_t __attribute__((ext_vector_type(4)));
++    const auto p4 = reinterpret_cast<G<const U4>>(reinterpret_cast<uint64_t>(p));
++    const U4 a = __builtin_nontemporal_load(p4);
++    const U4 b = __builtin_nontemporal_load(p4 + 1);
++    __builtin_memcpy(out, &a, 16);
++    __builtin_memcpy(out + 4, &b, 16);
++#endif
++}
++
++// Self-resetting co-resident generation barrier with bounded 5s s_memrealtime timeout (exact post_hc_m6 pattern).
++__device__ __forceinline__ bool coresident_barrier(
++    uint64_t arrive_va, uint64_t gen_va, uint32_t n_wgs, uint32_t s_gen, uint32_t& s_ok, uint32_t tid) {
++    __syncthreads();
++    if (!tid) {
++#ifndef VJ_DENSE_HOST_CHECK
++        asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
++        __threadfence();
++        const uint32_t target = s_gen + 1u;
++        auto* arr = as_global<uint32_t>(arrive_va);
++        auto* gen = as_global<uint32_t>(gen_va);
++        const uint32_t old = __hip_atomic_fetch_add(arr, 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
++        uint32_t ok = 1u;
++        if (old == n_wgs - 1u) {
++            __hip_atomic_store(arr, 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
++            __threadfence();
++            __hip_atomic_store(gen, target, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
++        } else {
++            const uint64_t t0 = __builtin_amdgcn_s_memrealtime();
++            constexpr uint64_t kTimeoutTicks = 500000000ull; // ~5 s at 100 MHz
++            uint32_t spin = 0u;
++            while (true) {
++                const uint32_t cur = ld_u32_glc(gen);
++                if (static_cast<int32_t>(cur - target) >= 0) break;
++                if ((spin & 63u) == 63u && (__builtin_amdgcn_s_memrealtime() - t0) >= kTimeoutTicks) {
++                    ok = 0u;
++                    break;
++                }
++                __builtin_amdgcn_s_sleep(1);
++                ++spin;
++            }
++        }
++        s_ok = ok;
++#else
++        s_ok = 1u;
++#endif
++    }
++    __syncthreads();
++    return s_ok != 0u;
++}
++
+ template <unsigned J>
+ __device__ __forceinline__ float ubyte_f32(uint32_t w) {
+     return static_cast<float>((w >> (8u * J)) & 255u);
+@@ -220,28 +282,28 @@ __device__ __forceinline__ float clamped_swiglu(float g, float u, float c) {
+     return (g * sig) * u;
+ }
+ 
++template <bool kFirst = false>
+ __device__ __forceinline__ float eval_q5_tuple(
+     const Q5Tuple& c, const float* x0, const float* x1, float s0, float s1,
+-    uint32_t ib, uint32_t shift, uint32_t start, uint32_t ext,
+-    float& prev_acc) {
++    uint32_t ib, uint32_t shift, uint32_t start, uint32_t ext, float& prev_acc) {
+     const uint32_t h0 = c.hi.x >> ib;
+     const uint32_t h1 = c.hi.y >> ib;
+     const uint32_t w0_lo = (c.lo.x & 0x0f0f0f0fu) | ((h0 << 4) & 0x10101010u);
+     float d0 = dot4_u8(w0_lo, x0, 0.f);
+-    prev_acc = dpp_add_xor1_nonop(prev_acc, d0);
++    if constexpr (!kFirst) prev_acc = dpp_add_xor1_nonop(prev_acc, d0);
+ 
+     const uint32_t w0_hi = (c.lo.y & 0x0f0f0f0fu) | ((h1 << 4) & 0x10101010u);
+     d0 = dot4_u8(w0_hi, x0 + 4, d0);
+-    prev_acc = dpp_add_xor2_nonop(prev_acc, d0);
++    if constexpr (!kFirst) prev_acc = dpp_add_xor2_nonop(prev_acc, d0);
+     __builtin_amdgcn_sched_barrier(0);
+ 
+     const uint32_t w1_lo = ((c.lo.x >> 4) & 0x0f0f0f0fu) | ((h0 << 3) & 0x10101010u);
+     float d1 = dot4_u8(w1_lo, x1, 0.f);
+-    prev_acc = dpp_add_shr4_nonop(prev_acc, d1);
++    if constexpr (!kFirst) prev_acc = dpp_add_shr4_nonop(prev_acc, d1);
+ 
+     const uint32_t w1_hi = ((c.lo.y >> 4) & 0x0f0f0f0fu) | ((h1 << 3) & 0x10101010u);
+     d1 = dot4_u8(w1_hi, x1 + 4, d1);
+-    prev_acc = dpp_add_shr8_nonop(prev_acc, d1);
++    if constexpr (!kFirst) prev_acc = dpp_add_shr8_nonop(prev_acc, d1);
+ 
+     const uint32_t base = 0x3f3fu ^ ext;
+     const uint32_t e = c.h.extra >> shift;
+@@ -312,16 +374,17 @@ void vj_ds41_iq1m_dense_q5k_row1_f32(DenseF32Args a) {
+     const float s0 = ((x0[0] + x0[1]) + (x0[2] + x0[3])) + ((x0[4] + x0[5]) + (x0[6] + x0[7]));
+     const float s1 = ((x1[0] + x1[1]) + (x1[2] + x1[3])) + ((x1[4] + x1[5]) + (x1[6] + x1[7]));
+ 
++    const uint32_t t8 = t << 3;
+     const uint32_t shift = (ib & 2u) << 3;
+     const uint32_t start = shift + ((ib & 4u) >> 1);
+     const uint32_t ext = (ib < 4u) ? 0u : 0x0f0fu;
+-    const uint32_t t8 = t << 3;
+ 
+     const uint32_t n_full = (side == 4u) ? (n & ~3u) : n;
+     const uint32_t step = side * row_bytes;
+     const uint32_t dslot = side * nblk;
+     uint32_t off = __mul24(rs, row_bytes) + __mul24(blk, 176u);
+     uint32_t slot = __mul24(rs, nblk) + blk;
++    const bool is_t15 = (t == 15u);
+ 
+     if (n_full > 0u) {
+         const uint32_t n_steps = (side == 4u) ? (n_full >> 2) : n_full;
+@@ -333,25 +396,25 @@ void vj_ds41_iq1m_dense_q5k_row1_f32(DenseF32Args a) {
+             off += step;
+             __builtin_amdgcn_sched_barrier(0);
+             float dummy = 0.f;
+-            prev_acc = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++            prev_acc = eval_q5_tuple<true>(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
+             uint32_t left = n_steps - 2u;
+             #pragma nounroll
+             while (left >= 2u) {
+-                // Phase A: UNCONDITIONAL prefetch t0 while evaluating t1 -> s_waitcnt vmcnt(3)!
++                // Phase A: UNCONDITIONAL prefetch t0 while evaluating t1 -> s_waitcnt vmcnt(2)!
+                 t0 = fetch_q5(w, off, t8);
+                 off += step;
+                 __builtin_amdgcn_sched_barrier(0);
+                 const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-                if (t == 15u) part[slot] = prev_acc;
++                if (is_t15) part[slot] = prev_acc;
+                 slot += dslot;
+                 prev_acc = accA;
+ 
+-                // Phase B: UNCONDITIONAL prefetch t1 while evaluating t0 -> s_waitcnt vmcnt(3)!
++                // Phase B: UNCONDITIONAL prefetch t1 while evaluating t0 -> s_waitcnt vmcnt(2)!
+                 t1 = fetch_q5(w, off, t8);
+                 off += step;
+                 __builtin_amdgcn_sched_barrier(0);
+                 const float accB = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-                if (t == 15u) part[slot] = prev_acc;
++                if (is_t15) part[slot] = prev_acc;
+                 slot += dslot;
+                 prev_acc = accB;
+ 
+@@ -362,28 +425,28 @@ void vj_ds41_iq1m_dense_q5k_row1_f32(DenseF32Args a) {
+                 off += step;
+                 __builtin_amdgcn_sched_barrier(0);
+                 const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-                if (t == 15u) part[slot] = prev_acc;
++                if (is_t15) part[slot] = prev_acc;
+                 slot += dslot;
+                 prev_acc = accA;
+                 __builtin_amdgcn_sched_barrier(0);
+                 const float accLast = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-                if (t == 15u) part[slot] = prev_acc;
++                if (is_t15) part[slot] = prev_acc;
+                 slot += dslot;
+                 prev_acc = accLast;
+             } else {
+                 __builtin_amdgcn_sched_barrier(0);
+                 const float accLast = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-                if (t == 15u) part[slot] = prev_acc;
++                if (is_t15) part[slot] = prev_acc;
+                 slot += dslot;
+                 prev_acc = accLast;
+             }
+         } else {
+             __builtin_amdgcn_sched_barrier(0);
+             float dummy = 0.f;
+-            prev_acc = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++            prev_acc = eval_q5_tuple<true>(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
+         }
+         prev_acc = reduce16_to15(prev_acc);
+-        if (t == 15u) part[slot] = prev_acc;
++        if (is_t15) part[slot] = prev_acc;
+     }
+ 
+     if (side == 4u && n_full < n) {
+@@ -393,12 +456,13 @@ void vj_ds41_iq1m_dense_q5k_row1_f32(DenseF32Args a) {
+         const uint32_t r_idx = n_full + t_rs;
+         const uint32_t safe_row = (r_idx < n) ? r_idx : 0u;
+         const uint32_t safe_off = __mul24(safe_row, row_bytes) + __mul24(t_blk, 176u);
+-        const Q5Tuple tail = fetch_q5(w, safe_off, t8);
++        const uint32_t tt = tid & 15u;
++        const Q5Tuple tail = fetch_q5(w, safe_off, tt << 3);
+         __builtin_amdgcn_sched_barrier(0);
+         float dummy = 0.f;
+-        float acc = eval_q5_tuple(tail, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++        float acc = eval_q5_tuple<true>(tail, x0, x1, s0, s1, ib, shift, start, ext, dummy);
+         acc = reduce16_to15(acc);
+-        if (t == 15u && r_idx < n) part[__mul24(r_idx, nblk) + t_blk] = acc;
++        if (tt == 15u && r_idx < n) part[__mul24(r_idx, nblk) + t_blk] = acc;
+     }
+ 
+     __syncthreads();
+@@ -444,44 +508,43 @@ void vj_ds41_iq1m_dense_q5k_gu_row1_f32(DenseQ5kGuF32Args a) {
+     const float s0 = ((x0[0] + x0[1]) + (x0[2] + x0[3])) + ((x0[4] + x0[5]) + (x0[6] + x0[7]));
+     const float s1 = ((x1[0] + x1[1]) + (x1[2] + x1[3])) + ((x1[4] + x1[5]) + (x1[6] + x1[7]));
+ 
++    const uint32_t t8 = t << 3;
+     const uint32_t shift = (ib & 2u) << 3;
+     const uint32_t start = shift + ((ib & 4u) >> 1);
+     const uint32_t ext = (ib < 4u) ? 0u : 0x0f0fu;
+-    const uint32_t t8 = t << 3;
+ 
+     uint32_t off = __mul24(blk, 176u);
+     uint32_t slot = blk;
++    const bool is_t15 = (t == 15u);
+ 
+     Q5Tuple cg = fetch_q5(wg, off, t8);
+     Q5Tuple cu = fetch_q5(wu, off, t8);
+     __builtin_amdgcn_sched_barrier(0);
+     float dummy = 0.f;
+-    float prev_acc = eval_q5_tuple(cg, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++    float prev_acc = eval_q5_tuple<true>(cg, x0, x1, s0, s1, ib, shift, start, ext, dummy);
+     #pragma nounroll
+     for (uint32_t i = 1u; i < n; ++i) {
+-        // Phase B of row i-1: UNCONDITIONAL prefetch gate[i] while evaluating up[i-1] -> vmcnt(3)!
+         off += row_bytes;
+         cg = fetch_q5(wg, off, t8);
+         __builtin_amdgcn_sched_barrier(0);
+         const float acc_u = eval_q5_tuple(cu, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-        if (t == 15u) part[slot] = prev_acc;
++        if (is_t15) part[slot] = prev_acc;
+         slot += nblk;
+         prev_acc = acc_u;
+ 
+-        // Phase A of row i: UNCONDITIONAL prefetch up[i] while evaluating gate[i] -> vmcnt(3)!
+         cu = fetch_q5(wu, off, t8);
+         __builtin_amdgcn_sched_barrier(0);
+         const float acc_g = eval_q5_tuple(cg, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-        if (t == 15u) part[slot] = prev_acc;
++        if (is_t15) part[slot] = prev_acc;
+         slot += nblk;
+         prev_acc = acc_g;
+     }
+     __builtin_amdgcn_sched_barrier(0);
+     const float acc_last = eval_q5_tuple(cu, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
+-    if (t == 15u) part[slot] = prev_acc;
++    if (is_t15) part[slot] = prev_acc;
+     slot += nblk;
+     prev_acc = reduce16_to15(acc_last);
+-    if (t == 15u) part[slot] = prev_acc;
++    if (is_t15) part[slot] = prev_acc;
+ 
+     __syncthreads();
+     if (tid < n) {
+@@ -903,3 +966,450 @@ void vj_ds41_iq1m_dense_q8_0_prep_row1_f32(DenseQ8PrepRow1Args a) {
+         }
+     }
+ }
++
++
++// =================================================================================================
++// 5. One-row Fused Shared-Expert Q5_K Gate+Up+SwiGLU + Down in ONE launch (co-resident L2 barrier).
++//    Grid: x = num_wgs * 320, y = 1, block = 320 (num_wgs <= 120 = 2 WGs/CU x 5w <= 20w/CU).
++//    Phase 1: shared_gu (768 x 5120, 20 sub-warps = 100% active) -> ea_buf[768] in L2.
++//    Barrier: self-resetting co-resident generation barrier (bounded 5s s_memrealtime timeout).
++//    Phase 2: shared_down (5120 x 768, 18 sub-warps = 6 rows x 3 blocks = 90% active) -> y_out[5120].
++// =================================================================================================
++extern "C" __global__ __launch_bounds__(320, VJ_ROW1_WAVES) __attribute__((amdgpu_num_vgpr(VJ_ROW1_VGPR)))
++void vj_ds41_iq1m_dense_q5k_gu_down_row1_f32(DenseQ5kGuDownRow1Args a) {
++    if (a.abi != kDenseAbiMagic || a.inter != 768u || a.hidden != 5120u || !a.num_wgs) return;
++    __shared__ float part[1024];
++    __shared__ uint32_t s_gen;
++    __shared__ uint32_t s_ok;
++
++    const uint32_t bx = __builtin_amdgcn_readfirstlane(blockIdx.x);
++    const uint32_t G = __builtin_amdgcn_readfirstlane(a.num_wgs);
++    if (bx >= G) return;
++
++    const uint32_t tid = threadIdx.x;
++    if (!tid) s_gen = ld_u32_glc(as_global<const uint32_t>(a.gen_va));
++
++    // ---- Phase 1: shared_gu (768 x 5120, nblk = 20, all 320 threads active) ----
++    {
++        const uint32_t t = tid & 15u;
++        const uint32_t ib = (t >> 2) << 1;
++        const uint32_t shift = (ib & 2u) << 3;
++        const uint32_t start = shift + ((ib & 4u) >> 1);
++        const uint32_t ext = (ib < 4u) ? 0u : 0x0f0fu;
++        const uint32_t t8 = t << 3;
++        const bool is_t15 = (t == 15u);
++        constexpr uint32_t nblk = 20u;
++        constexpr uint32_t row_bytes = nblk * 176u; // 3520
++        const uint32_t blk = tid >> 4;
++        uint32_t row0 = 0u, n = 0u;
++        partition_rows(a.inter, 1u, G, true, bx, row0, n);
++        if (n > 0u) {
++            const uint64_t row_base_off = static_cast<uint64_t>(row0) * row_bytes;
++            const auto wg = as_global<const uint8_t>(a.gate_ptr + row_base_off);
++            const auto wu = as_global<const uint8_t>(a.up_ptr + row_base_off);
++            const auto xp = as_global<const float>(a.x_f32) + (blk << 8);
++
++            float x0[8], x1[8];
++            __builtin_memcpy(x0, xp + ((t & 3u) << 3) + (ib << 5), 32);
++            __builtin_memcpy(x1, xp + ((t & 3u) << 3) + (ib << 5) + 32u, 32);
++            const float s0 = ((x0[0] + x0[1]) + (x0[2] + x0[3])) + ((x0[4] + x0[5]) + (x0[6] + x0[7]));
++            const float s1 = ((x1[0] + x1[1]) + (x1[2] + x1[3])) + ((x1[4] + x1[5]) + (x1[6] + x1[7]));
++
++            uint32_t off = (blk << 7) + (blk << 5) + (blk << 4);
++            uint32_t slot = blk;
++
++            Q5Tuple cg = fetch_q5(wg, off, t8);
++            Q5Tuple cu = fetch_q5(wu, off, t8);
++            __builtin_amdgcn_sched_barrier(0);
++            float dummy = 0.f;
++            float prev_acc = eval_q5_tuple<true>(cg, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++            #pragma nounroll
++            for (uint32_t i = 1u; i < n; ++i) {
++                off += row_bytes;
++                cg = fetch_q5(wg, off, t8);
++                __builtin_amdgcn_sched_barrier(0);
++                const float acc_u = eval_q5_tuple(cu, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                if (is_t15) part[slot] = prev_acc;
++                slot += nblk;
++                prev_acc = acc_u;
++
++                cu = fetch_q5(wu, off, t8);
++                __builtin_amdgcn_sched_barrier(0);
++                const float acc_g = eval_q5_tuple(cg, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                if (is_t15) part[slot] = prev_acc;
++                slot += nblk;
++                prev_acc = acc_g;
++            }
++            __builtin_amdgcn_sched_barrier(0);
++            const float acc_last = eval_q5_tuple(cu, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++            if (is_t15) part[slot] = prev_acc;
++            slot += nblk;
++            prev_acc = reduce16_to15(acc_last);
++            if (is_t15) part[slot] = prev_acc;
++        }
++        __syncthreads();
++        if (tid < n) {
++            float g = 0.f, u = 0.f;
++            const uint32_t g_base = (tid << 5) + (tid << 3); // tid * 40
++            const uint32_t u_base = g_base + nblk;
++            for (uint32_t b = 0u; b < nblk; ++b) {
++                g += part[g_base + b];
++                u += part[u_base + b];
++            }
++            as_global<float>(a.ea_buf)[row0 + tid] = clamped_swiglu(g, u, a.clamp);
++        }
++    }
++
++    // ---- Co-resident L2 Generation Barrier (ea_buf[768] = 3 KB hot in L2!) ----
++    if (!coresident_barrier(a.arrive_va, a.gen_va, G, s_gen, s_ok, tid)) return;
++
++    // ---- Phase 2: shared_down (5120 x 768, nblk = 3, side = 5 -> 5120 = 1024*5 EXACT, ZERO tail!) ----
++    constexpr uint32_t dn_nblk = 3u;
++    constexpr uint32_t dn_side = 5u;
++    constexpr uint32_t dn_row_bytes = dn_nblk * 176u; // 528
++    constexpr uint32_t dn_step = dn_side * dn_row_bytes; // 2640
++    constexpr uint32_t dn_dslot = dn_side * dn_nblk; // 15
++
++    // Partition 5120 = 1024 * 5 rows across G WGs (every WG has qn >= 2 exact 5-row steps, 0 tail!).
++    const uint32_t q_total = 1024u;
++    const uint32_t q_base = q_total / G;
++    const uint32_t q_rem = q_total - q_base * G;
++    const uint32_t q0 = bx * q_base + (bx < q_rem ? bx : q_rem);
++    const uint32_t qn = q_base + (bx < q_rem ? 1u : 0u);
++    const uint32_t dn_row0 = q0 * dn_side;
++    const uint32_t dn_n = qn * dn_side;
++
++    const uint32_t seg = tid >> 4;
++    if (seg < 15u && qn > 0u) {
++        const uint32_t tt = tid & 15u;
++        const uint32_t ib = (tt >> 2) << 1;
++        const uint32_t shift = (ib & 2u) << 3;
++        const uint32_t start = shift + ((ib & 4u) >> 1);
++        const uint32_t ext = (ib < 4u) ? 0u : 0x0f0fu;
++        const uint32_t t8 = tt << 3;
++        const bool is_t15 = (tt == 15u);
++        const uint32_t rs = __umul24(seg, 43u) >> 7; // exact seg / 3 for seg in [0..14]
++        const uint32_t blk = seg - __umul24(rs, 3u);
++        const auto wd = as_global<const uint8_t>(a.down_ptr + static_cast<uint64_t>(dn_row0) * dn_row_bytes);
++        const auto ep = as_global<const float>(a.ea_buf) + (blk << 8);
++        const uint32_t x_off = ((tt & 3u) << 3) + (ib << 5);
++        float x0[8], x1[8];
++        ld_f32x8_glc(ep + x_off, x0);
++        ld_f32x8_glc(ep + x_off + 32u, x1);
++        const float s0 = ((x0[0] + x0[1]) + (x0[2] + x0[3])) + ((x0[4] + x0[5]) + (x0[6] + x0[7]));
++        const float s1 = ((x1[0] + x1[1]) + (x1[2] + x1[3])) + ((x1[4] + x1[5]) + (x1[6] + x1[7]));
++
++        uint32_t off = __umul24(rs, dn_row_bytes) + __umul24(blk, 176u);
++        uint32_t slot = __umul24(rs, 3u) + blk;
++
++        Q5Tuple t0 = fetch_q5(wd, off, t8);
++        off += dn_step;
++        float prev_acc = 0.f;
++        if (qn >= 2u) {
++            Q5Tuple t1 = fetch_q5(wd, off, t8);
++            off += dn_step;
++            __builtin_amdgcn_sched_barrier(0);
++            float dummy = 0.f;
++            prev_acc = eval_q5_tuple<true>(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++            uint32_t left = qn - 2u;
++            #pragma nounroll
++            while (left >= 2u) {
++                t0 = fetch_q5(wd, off, t8);
++                off += dn_step;
++                __builtin_amdgcn_sched_barrier(0);
++                const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                if (is_t15) part[slot] = prev_acc;
++                slot += dn_dslot;
++                prev_acc = accA;
++
++                t1 = fetch_q5(wd, off, t8);
++                off += dn_step;
++                __builtin_amdgcn_sched_barrier(0);
++                const float accB = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                if (is_t15) part[slot] = prev_acc;
++                slot += dn_dslot;
++                prev_acc = accB;
++
++                left -= 2u;
++            }
++            if (left == 1u) {
++                t0 = fetch_q5(wd, off, t8);
++                off += dn_step;
++                __builtin_amdgcn_sched_barrier(0);
++                const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                if (is_t15) part[slot] = prev_acc;
++                slot += dn_dslot;
++                prev_acc = accA;
++                __builtin_amdgcn_sched_barrier(0);
++                const float accLast = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                if (is_t15) part[slot] = prev_acc;
++                slot += dn_dslot;
++                prev_acc = accLast;
++            } else {
++                __builtin_amdgcn_sched_barrier(0);
++                const float accLast = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                if (is_t15) part[slot] = prev_acc;
++                slot += dn_dslot;
++                prev_acc = accLast;
++            }
++        } else {
++            __builtin_amdgcn_sched_barrier(0);
++            float dummy = 0.f;
++            prev_acc = eval_q5_tuple<true>(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++        }
++        prev_acc = reduce16_to15(prev_acc);
++        if (is_t15) part[slot] = prev_acc;
++    }
++
++    __syncthreads();
++    if (tid < dn_n) {
++        const uint32_t base_slot = __umul24(tid, 3u);
++        as_global<float>(a.y_out)[dn_row0 + tid] = (part[base_slot] + part[base_slot + 1u]) + part[base_slot + 2u];
++    }
++}
++
++// =================================================================================================
++// 6. One-row Fused Attention OA (ng x 1024 x 4096) + OB (5120 x ng*1024) + Coalesced float4 Write
++//    + Fused Last-WG P2P Publish in ONE launch (co-resident L2 barrier).
++//    Grid: x = num_wgs * 256, y = 1, block = 256 (num_wgs multiple of ng, <= 240 = 4 WGs/CU x 4w <= 20w/CU).
++// =================================================================================================
++extern "C" __global__ __launch_bounds__(256, VJ_ROW1_WAVES) __attribute__((amdgpu_num_vgpr(VJ_ROW1_VGPR)))
++void vj_ds41_iq1m_dense_q5k_oa_ob_row1_f32(DenseQ5kOaObRow1Args a) {
++    if (a.abi != kDenseAbiMagic || (a.n_groups != 2u && a.n_groups != 3u) ||
++        a.oa_rows != 1024u || (a.ob_rows & 3u) != 0u || !a.num_wgs) return;
++    __shared__ float part[1024];
++    alignas(16) __shared__ float out_s[128];
++    __shared__ uint32_t s_gen;
++    __shared__ uint32_t s_ok;
++
++    const uint32_t bx = __builtin_amdgcn_readfirstlane(blockIdx.x);
++    const uint32_t G = __builtin_amdgcn_readfirstlane(a.num_wgs);
++    const uint32_t ng = __builtin_amdgcn_readfirstlane(a.n_groups);
++    if (bx >= G) return;
++
++    const uint32_t tid = threadIdx.x;
++    if (!tid) s_gen = ld_u32_glc(as_global<const uint32_t>(a.gen_va));
++
++    // ---- Phase 1: OA (ng groups x 1024 x 4096, nblk = 16, all 256 threads active) ----
++    {
++        const uint32_t t = tid & 15u;
++        const uint32_t ib = (t >> 2) << 1;
++        const uint32_t shift = (ib & 2u) << 3;
++        const uint32_t start = shift + ((ib & 4u) >> 1);
++        const uint32_t ext = (ib < 4u) ? 0u : 0x0f0fu;
++        const uint32_t t8 = t << 3;
++        const bool is_t15 = (t == 15u);
++        constexpr uint32_t oa_nblk = 16u;
++        constexpr uint32_t oa_row_bytes = oa_nblk * 176u; // 2816
++        const uint32_t g_per_grp = (ng == 2u) ? (G >> 1) : ((G * 0xAAABu) >> 17);
++        const uint32_t grp = (ng == 2u)
++            ? ((bx >= g_per_grp) ? 1u : 0u)
++            : ((bx >= (g_per_grp << 1)) ? 2u : (bx >= g_per_grp) ? 1u : 0u);
++        const uint32_t gbx = bx - grp * g_per_grp;
++
++        uint32_t row0 = 0u, n = 0u;
++        partition_rows(a.oa_rows, 1u, g_per_grp, true, gbx, row0, n);
++        if (n > 0u) {
++            const uint32_t blk = tid >> 4;
++            const auto w = as_global<const uint8_t>(a.oa_ptr + (static_cast<uint64_t>(grp) * a.oa_rows + row0) * oa_row_bytes);
++            const auto xp = as_global<const float>(a.x_f32) + (static_cast<uint64_t>(grp) * 4096u + (blk << 8));
++            float x0[8], x1[8];
++            __builtin_memcpy(x0, xp + ((t & 3u) << 3) + (ib << 5), 32);
++            __builtin_memcpy(x1, xp + ((t & 3u) << 3) + (ib << 5) + 32u, 32);
++            const float s0 = ((x0[0] + x0[1]) + (x0[2] + x0[3])) + ((x0[4] + x0[5]) + (x0[6] + x0[7]));
++            const float s1 = ((x1[0] + x1[1]) + (x1[2] + x1[3])) + ((x1[4] + x1[5]) + (x1[6] + x1[7]));
++
++            uint32_t off = (blk << 7) + (blk << 5) + (blk << 4);
++            uint32_t slot = blk;
++
++            Q5Tuple t0 = fetch_q5(w, off, t8);
++            off += oa_row_bytes;
++            float prev_acc = 0.f;
++            if (n >= 2u) {
++                Q5Tuple t1 = fetch_q5(w, off, t8);
++                off += oa_row_bytes;
++                __builtin_amdgcn_sched_barrier(0);
++                float dummy = 0.f;
++                prev_acc = eval_q5_tuple<true>(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++                uint32_t left = n - 2u;
++                #pragma nounroll
++                while (left >= 2u) {
++                    t0 = fetch_q5(w, off, t8);
++                    off += oa_row_bytes;
++                    __builtin_amdgcn_sched_barrier(0);
++                    const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                    if (is_t15) part[slot] = prev_acc;
++                    slot += oa_nblk;
++                    prev_acc = accA;
++
++                    t1 = fetch_q5(w, off, t8);
++                    off += oa_row_bytes;
++                    __builtin_amdgcn_sched_barrier(0);
++                    const float accB = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                    if (is_t15) part[slot] = prev_acc;
++                    slot += oa_nblk;
++                    prev_acc = accB;
++
++                    left -= 2u;
++                }
++                if (left == 1u) {
++                    t0 = fetch_q5(w, off, t8);
++                    off += oa_row_bytes;
++                    __builtin_amdgcn_sched_barrier(0);
++                    const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                    if (is_t15) part[slot] = prev_acc;
++                    slot += oa_nblk;
++                    prev_acc = accA;
++                    __builtin_amdgcn_sched_barrier(0);
++                    const float accLast = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                    if (is_t15) part[slot] = prev_acc;
++                    slot += oa_nblk;
++                    prev_acc = accLast;
++                } else {
++                    __builtin_amdgcn_sched_barrier(0);
++                    const float accLast = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++                    if (is_t15) part[slot] = prev_acc;
++                    slot += oa_nblk;
++                    prev_acc = accLast;
++                }
++            } else {
++                __builtin_amdgcn_sched_barrier(0);
++                float dummy = 0.f;
++                prev_acc = eval_q5_tuple<true>(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++            }
++            prev_acc = reduce16_to15(prev_acc);
++            if (is_t15) part[slot] = prev_acc;
++        }
++        __syncthreads();
++        if (tid < n) {
++            float s = 0.f;
++            const uint32_t base_slot = tid << 4;
++            for (uint32_t b = 0u; b < oa_nblk; ++b) s += part[base_slot + b];
++            as_global<float>(a.oa_buf)[(grp << 10) + row0 + tid] = s;
++        }
++    }
++
++    // ---- Co-resident L2 Generation Barrier (oa_buf[ng*1024] = 8-12 KB hot in L2!) ----
++    if (!coresident_barrier(a.arrive_va, a.gen_va, G, s_gen, s_ok, tid)) return;
++    const uint32_t tid2 = tid;
++
++    // ---- Phase 2: OB (5120 x ng*1024, partitioned in 4-row aligned units -> coalesced float4 writes!) ----
++    const uint32_t ob_nblk = __builtin_amdgcn_readfirstlane(ng << 2); // 8 (ng=2) or 12 (ng=3)
++    const uint32_t ob_side = __builtin_amdgcn_readfirstlane((ng == 2u) ? 2u : 1u);
++    const uint32_t ob_segs = __builtin_amdgcn_readfirstlane((ng == 2u) ? 16u : 12u);
++    const uint32_t ob_row_bytes = __builtin_amdgcn_readfirstlane(ob_nblk * 176u); // 1408 or 2112
++    const uint32_t ob_step = __builtin_amdgcn_readfirstlane(ob_side * ob_row_bytes);
++    const uint32_t ob_dslot = __builtin_amdgcn_readfirstlane(ob_side * ob_nblk);
++
++    uint32_t ob_row0 = 0u, ob_n = 0u;
++    partition_rows(a.ob_rows, 4u, G, true, bx, ob_row0, ob_n); // guaranteed multiples of 4!
++
++    const uint32_t seg = tid2 >> 4;
++    if (seg < ob_segs && ob_n > 0u) {
++        const uint32_t tt = tid2 & 15u;
++        const uint32_t ib = (tt >> 2) << 1;
++        const uint32_t shift = (ib & 2u) << 3;
++        const uint32_t start = shift + ((ib & 4u) >> 1);
++        const uint32_t ext = (ib < 4u) ? 0u : 0x0f0fu;
++        const uint32_t t8 = tt << 3;
++        const bool is_t15 = (tt == 15u);
++        const uint32_t rs = (ng == 2u) ? (seg >> 3) : 0u;
++        const uint32_t blk = (ng == 2u) ? (seg & 7u) : seg;
++        const auto wb = as_global<const uint8_t>(a.ob_ptr + static_cast<uint64_t>(ob_row0) * ob_row_bytes);
++        const auto op = as_global<const float>(a.oa_buf) + (blk << 8);
++        const uint32_t x_off = ((tt & 3u) << 3) + (ib << 5);
++        float x0[8], x1[8];
++        ld_f32x8_glc(op + x_off, x0);
++        ld_f32x8_glc(op + x_off + 32u, x1);
++        const float s0 = ((x0[0] + x0[1]) + (x0[2] + x0[3])) + ((x0[4] + x0[5]) + (x0[6] + x0[7]));
++        const float s1 = ((x1[0] + x1[1]) + (x1[2] + x1[3])) + ((x1[4] + x1[5]) + (x1[6] + x1[7]));
++
++        uint32_t off = (rs ? ob_row_bytes : 0u) + __mul24(blk, 176u);
++        uint32_t slot = (rs ? ob_nblk : 0u) + blk;
++        const uint32_t n_steps = (ng == 2u) ? (ob_n >> 1) : ob_n; // ob_n is multiple of 4 -> exact >= 2!
++
++        Q5Tuple t0 = fetch_q5(wb, off, t8);
++        off += ob_step;
++        Q5Tuple t1 = fetch_q5(wb, off, t8);
++        off += ob_step;
++        __builtin_amdgcn_sched_barrier(0);
++        float dummy = 0.f;
++        float prev_acc = eval_q5_tuple<true>(t0, x0, x1, s0, s1, ib, shift, start, ext, dummy);
++        uint32_t left = n_steps - 2u;
++        #pragma nounroll
++        while (left >= 2u) {
++            t0 = fetch_q5(wb, off, t8);
++            off += ob_step;
++            __builtin_amdgcn_sched_barrier(0);
++            const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++            if (is_t15) part[slot] = prev_acc;
++            slot += ob_dslot;
++            prev_acc = accA;
++
++            t1 = fetch_q5(wb, off, t8);
++            off += ob_step;
++            __builtin_amdgcn_sched_barrier(0);
++            const float accB = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++            if (is_t15) part[slot] = prev_acc;
++            slot += ob_dslot;
++            prev_acc = accB;
++
++            left -= 2u;
++        }
++        if (left == 1u) {
++            t0 = fetch_q5(wb, off, t8);
++            off += ob_step;
++            __builtin_amdgcn_sched_barrier(0);
++            const float accA = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++            if (is_t15) part[slot] = prev_acc;
++            slot += ob_dslot;
++            prev_acc = accA;
++            __builtin_amdgcn_sched_barrier(0);
++            const float accLast = eval_q5_tuple(t0, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++            if (is_t15) part[slot] = prev_acc;
++            slot += ob_dslot;
++            prev_acc = accLast;
++        } else {
++            __builtin_amdgcn_sched_barrier(0);
++            const float accLast = eval_q5_tuple(t1, x0, x1, s0, s1, ib, shift, start, ext, prev_acc);
++            if (is_t15) part[slot] = prev_acc;
++            slot += ob_dslot;
++            prev_acc = accLast;
++        }
++        prev_acc = reduce16_to15(prev_acc);
++        if (is_t15) part[slot] = prev_acc;
++    }
++
++    __syncthreads();
++    if (tid2 < ob_n) {
++        float s = 0.f;
++        const uint32_t base_slot = __mul24(tid2, ob_nblk);
++        for (uint32_t b = 0u; b < ob_nblk; ++b) s += part[base_slot + b];
++        out_s[tid2] = s;
++    }
++    __syncthreads();
++    // Coalesced 16-byte float4 writes to y_out (4x fewer BAR0 PCIe transactions on Ranks 1 & 2!).
++    if (tid2 < (ob_n >> 2)) {
++        using F4 = float __attribute__((ext_vector_type(4)));
++        const F4 v4 = reinterpret_cast<const F4*>(out_s)[tid2];
++        as_global<F4>(a.y_out)[(ob_row0 >> 2) + tid2] = v4;
++    }
++
++    // ---- Phase 3: Fused last-WG P2P publish (eliminates standalone p2p_pub_m6 on Ranks 1 & 2!) ----
++    if (a.pub_flag_va && a.pub_arrive_va) {
++        __syncthreads();
++        if (!tid2) {
++#ifndef VJ_DENSE_HOST_CHECK
++            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
++            __threadfence_system();
++            auto* pub_arr = as_global<uint32_t>(a.pub_arrive_va);
++            const uint32_t old = __hip_atomic_fetch_add(pub_arr, 1u, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
++            if (old == G - 1u) {
++                __hip_atomic_store(pub_arr, 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
++                __builtin_nontemporal_store(a.pub_epoch, as_global<uint32_t>(a.pub_flag_va));
++                asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
++            }
++#endif
++        }
++    }
++}
+diff --git a/tools/iq_attn_m6_probe.cpp b/tools/iq_attn_m6_probe.cpp
+index ce3145bd..2cff8c2e 100644
+--- a/tools/iq_attn_m6_probe.cpp
++++ b/tools/iq_attn_m6_probe.cpp
+@@ -10,6 +10,7 @@
+ #include "core/kfd_device.hpp"
+ #include "core/offload/ram_eviction.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_dense_abi.hpp"
++#include "ops/kernels/vj_ds41_iq1m_p2p_sync_m6.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_prepare.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_csa_m6_abi.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_index_m6_abi.hpp"
+@@ -523,6 +524,157 @@ static bool test_dense_gpu(kfd::Device& dev, uint32_t r) {
+                 if (!(rel <= 1e-6) || win_diff || peer_diff || !arr_ok) all_ok = false;
+             }
+         }
++
++        // Same-card A/B for fused shared_gu + shared_down (vj_ds41_iq1m_dense_q5k_gu_down_row1_f32)
++        const auto* k_gu_down = dev.get_kernel(r, "vj_ds41_iq1m_dense_q5k_gu_down_row1_f32");
++        if (k_row1 && k_gu_row1 && k_gu_down) {
++            constexpr uint32_t kInter = 768u, kHid = 5120u;
++            constexpr uint32_t kGuRb = (kHid / 256u) * 176u, kDnRb = (kInter / 256u) * 176u;
++            const size_t gu_bytes = size_t(kInter) * kGuRb;
++            const size_t dn_bytes = size_t(kHid) * kDnRb;
++            // Pack gate + up + down inside w_va (12 MiB: 2.70 + 2.70 + 2.70 = 8.11 MiB!)
++            std::vector<uint8_t> w_all(2u * gu_bytes + dn_bytes);
++            fill_q5_or_q8(w_all, true);
++            std::vector<float> x(kHid), y_sep(kHid), y_fus(kHid);
++            fill_f32(x, 1.0f / 524288.0f);
++            const uint64_t gate_va = w_va;
++            const uint64_t up_va   = w_va + gu_bytes;
++            const uint64_t down_va = w_va + 2u * gu_bytes;
++            const uint64_t ea_ref  = yref_va;
++            const uint64_t y_ref   = yref_va + 8192u;
++            const uint64_t ea_got  = ygot_va;
++            const uint64_t y_got   = ygot_va + 8192u;
++            const uint64_t sync_va = ygot_va + 65536u;
++            std::vector<uint32_t> zeros(16, 0u);
++            if (!dev.upload_to_vram(r, w_va, w_all.data(), w_all.size()) ||
++                !dev.upload_to_vram(r, x_va, x.data(), x.size() * 4) ||
++                !dev.upload_to_vram(r, sync_va, zeros.data(), 64)) return false;
++
++            DenseQ5kGuF32Args gu_a{gate_va, up_va, x_va, ea_ref, kInter, kHid, 1u, kHid, kInter, 2.0f, kDenseAbiMagic, 0x80000000u | 120u};
++            DenseF32Args dn_a{down_va, ea_ref, y_ref, kHid, kInter, 1u, 1u, kInter, kHid, (240u << 8) | 2u, kDenseAbiMagic};
++            const auto run_sep = [&](uint32_t n) {
++                for (uint32_t it = 0; it < n; ++it) {
++                    if (!dev.enqueue_kernel(r, *k_gu_row1, 120u * 320u, 1, 1, 320, 1, 1, &gu_a, sizeof(gu_a), true) ||
++                        !dev.enqueue_kernel(r, *k_row1, 240u * 192u, 1, 1, 192, 1, 1, &dn_a, sizeof(dn_a), true))
++                        return false;
++                }
++                return dev.submit_batch(r) && dev.wait_idle(r);
++            };
++            if (!run_sep(4)) return false;
++            heat_rest();
++            const double t0_sep = now_us();
++            if (!run_sep(kIters)) return false;
++            const double us_sep = (now_us() - t0_sep) / kIters;
++            if (!dev.download_from_vram(r, y_sep.data(), y_ref, kHid * 4)) return false;
++
++            for (uint32_t g : {60u, 120u, 180u}) {
++                if (!dev.upload_to_vram(r, sync_va, zeros.data(), 64)) return false;
++                DenseQ5kGuDownRow1Args gd{gate_va, up_va, down_va, x_va, ea_got, y_got,
++                                          sync_va, sync_va + 4u, kInter, kHid, g, 2.0f, kDenseAbiMagic, 0u};
++                const auto run_f = [&](uint32_t n) {
++                    for (uint32_t it = 0; it < n; ++it)
++                        if (!dev.enqueue_kernel(r, *k_gu_down, g * 320u, 1, 1, 320, 1, 1, &gd, sizeof(gd), true))
++                            return false;
++                    return dev.submit_batch(r) && dev.wait_idle(r);
++                };
++                if (!run_f(4)) return false;
++                heat_rest();
++                const double t0_f = now_us();
++                if (!run_f(kIters)) return false;
++                const double us_f = (now_us() - t0_f) / kIters;
++                uint32_t st[4]{};
++                if (!dev.download_from_vram(r, y_fus.data(), y_got, kHid * 4) ||
++                    !dev.download_from_vram(r, st, sync_va, 16)) return false;
++                double e2 = 0.0, n2 = 0.0;
++                for (uint32_t i = 0; i < kHid; ++i) { e2 += double(y_sep[i] - y_fus[i]) * double(y_sep[i] - y_fus[i]); n2 += double(y_sep[i]) * double(y_sep[i]); }
++                const double rel = n2 > 0 ? std::sqrt(e2 / n2) : 9.0;
++                const bool sync_ok = (st[0] == 0u && st[1] == 4u + kIters);
++                std::printf("MEASURED R0 shared_gu+down fused (%3u WGs): %6.2f us vs sep %6.2f us (save=%+6.2f us) relL2=%.2e sync=%s\n",
++                            g, us_f, us_sep, us_sep - us_f, rel, sync_ok ? "OK" : "FAIL");
++                if (!(rel <= 1e-6) || !sync_ok) all_ok = false;
++            }
++        }
++
++        // Same-card A/B for fused OA + OB + float4 + P2P publish (vj_ds41_iq1m_dense_q5k_oa_ob_row1_f32)
++        const auto* k_oa_ob = dev.get_kernel(r, "vj_ds41_iq1m_dense_q5k_oa_ob_row1_f32");
++        const auto* k_p2p_pub = dev.get_kernel(r, "vj_ds41_iq1m_p2p_pub_m6");
++        if (k_row1 && k_oa_ob) {
++            // Need up to 8.65 + 10.81 = 19.46 MiB for oa_w + ob_w -> allocate once for this test.
++            const uint64_t w_oa_va = w_va;
++            const uint64_t w_ob_va = arena.alloc(12ull << 20, 4096);
++            if (!w_ob_va) return false;
++            for (uint32_t ng : {3u, 2u}) {
++                const uint32_t oa_cols = 4096u, oa_rows = 1024u, ob_rows = 5120u, ob_cols = ng * 1024u;
++                const uint32_t oa_rb = (oa_cols / 256u) * 176u, ob_rb = (ob_cols / 256u) * 176u;
++                std::vector<uint8_t> w_oa(size_t(ng) * oa_rows * oa_rb), w_ob(size_t(ob_rows) * ob_rb);
++                fill_q5_or_q8(w_oa, true); fill_q5_or_q8(w_ob, true);
++                std::vector<float> x(ng * oa_cols), y_sep(ob_rows), y_fus(ob_rows);
++                fill_f32(x, 1.0f / 512.0f);
++                const uint64_t oa_ref  = yref_va;
++                const uint64_t y_ref   = yref_va + 16384u;
++                const uint64_t oa_got  = ygot_va;
++                const uint64_t y_got   = ygot_va + 16384u;
++                const uint64_t sync_va = ygot_va + 65536u;
++                std::vector<uint32_t> zeros(16, 0u);
++                if (!dev.upload_to_vram(r, w_oa_va, w_oa.data(), w_oa.size()) ||
++                    !dev.upload_to_vram(r, w_ob_va, w_ob.data(), w_ob.size()) ||
++                    !dev.upload_to_vram(r, x_va, x.data(), x.size() * 4)) return false;
++
++                const uint32_t oa_grp = (60u * 6u) / ng;
++                const uint32_t ob_waves = ob_cols / 1024u; // 3 or 2
++                DenseF32Args oa_a{w_oa_va, x_va, oa_ref, oa_rows, oa_cols, 1u, ng, ng * oa_cols, ob_cols, (oa_grp << 8) | 2u, kDenseAbiMagic};
++                DenseF32Args ob_a{w_ob_va, oa_ref, y_ref, ob_rows, ob_cols, 1u, 1u, ob_cols, ob_rows, (240u << 8) | 2u, kDenseAbiMagic};
++                vjiqp2p6::PubArgs pub_a{{sync_va + 32u, 0ull, 0ull}, 0ull, 9u, 0u};
++                for (int with_pub = 0; with_pub < (k_p2p_pub ? 2 : 1); ++with_pub) {
++                    const auto run_sep = [&](uint32_t n) {
++                        for (uint32_t it = 0; it < n; ++it) {
++                            if (!dev.enqueue_kernel(r, *k_row1, oa_grp * 256u, ng, 1, 256, 1, 1, &oa_a, sizeof(oa_a), true) ||
++                                !dev.enqueue_kernel(r, *k_row1, 240u * ob_waves * 64u, 1, 1, ob_waves * 64u, 1, 1, &ob_a, sizeof(ob_a), true))
++                                return false;
++                            if (with_pub && !dev.enqueue_kernel(r, *k_p2p_pub, 256u, 1, 1, 256, 1, 1, &pub_a, sizeof(pub_a), true))
++                                return false;
++                        }
++                        return dev.submit_batch(r) && dev.wait_idle(r);
++                    };
++                    if (!run_sep(4)) return false;
++                    heat_rest();
++                    const double t0_sep = now_us();
++                    if (!run_sep(kIters)) return false;
++                    const double us_sep = (now_us() - t0_sep) / kIters;
++                    if (!dev.download_from_vram(r, y_sep.data(), y_ref, ob_rows * 4)) return false;
++
++                    for (uint32_t g : {180u, 240u}) {
++                        if (!dev.upload_to_vram(r, sync_va, zeros.data(), 64)) return false;
++                        DenseQ5kOaObRow1Args oo{w_oa_va, w_ob_va, x_va, oa_got, y_got,
++                                                sync_va, sync_va + 4u,
++                                                with_pub ? (sync_va + 8u) : 0ull,
++                                                with_pub ? (sync_va + 16u) : 0ull,
++                                                ng, oa_rows, ob_rows, g, with_pub ? 9u : 0u, kDenseAbiMagic, 0u};
++                        const auto run_f = [&](uint32_t n) {
++                            for (uint32_t it = 0; it < n; ++it)
++                                if (!dev.enqueue_kernel(r, *k_oa_ob, g * 256u, 1, 1, 256, 1, 1, &oo, sizeof(oo), true))
++                                    return false;
++                            return dev.submit_batch(r) && dev.wait_idle(r);
++                        };
++                        if (!run_f(4)) return false;
++                        heat_rest();
++                        const double t0_f = now_us();
++                        if (!run_f(kIters)) return false;
++                        const double us_f = (now_us() - t0_f) / kIters;
++                        uint32_t st[8]{};
++                        if (!dev.download_from_vram(r, y_fus.data(), y_got, ob_rows * 4) ||
++                            !dev.download_from_vram(r, st, sync_va, 32)) return false;
++                        double e2 = 0.0, n2 = 0.0;
++                        for (uint32_t i = 0; i < ob_rows; ++i) { e2 += double(y_sep[i] - y_fus[i]) * double(y_sep[i] - y_fus[i]); n2 += double(y_sep[i]) * double(y_sep[i]); }
++                        const double rel = n2 > 0 ? std::sqrt(e2 / n2) : 9.0;
++                        const bool sync_ok = (st[0] == 0u && st[1] == 4u + kIters && st[2] == 0u && (!with_pub || st[4] == 9u));
++                        std::printf("MEASURED R0 oa+ob%s ng=%u fused (%3u WGs): %6.2f us vs sep %6.2f us (save=%+6.2f us) relL2=%.2e sync=%s\n",
++                                    with_pub ? "+pub" : "    ", ng, g, us_f, us_sep, us_sep - us_f, rel, sync_ok ? "OK" : "FAIL");
++                        if (!(rel <= 1e-6) || !sync_ok) all_ok = false;
++                    }
++                }
++            }
++        }
+     }
+     if (std::getenv("VJ_ROW1_ONLY")) return all_ok;
+     // One row: six-row kernel against the one-row kernel, exactly the grids the flow uses.
+@@ -1279,6 +1431,7 @@ int main(int argc, char** argv) {
+     std::string opt;
+     if (!dev.load_hsaco(0, dir + "/vj_ds41_iq1m_dense_row1.hsaco", &opt)) std::fprintf(stderr, "no row1 kernel: %s\n", opt.c_str());
+     (void)dev.load_hsaco(0, dir + "/vj_ds41_iq1m_prepare_m6.hsaco", &opt);
++    (void)dev.load_hsaco(0, dir + "/vj_ds41_iq1m_p2p_sync_m6.hsaco", &opt);
+     const bool ok_dense = test_dense_gpu(dev, 0);
+     if (std::getenv("VJ_ROW1_ONLY")) { std::printf("row1 only: %s\n", ok_dense ? "PASS" : "FAIL"); return ok_dense ? 0 : 1; }
+     const bool ok_csa   = test_csa_gpu(dev, 0);

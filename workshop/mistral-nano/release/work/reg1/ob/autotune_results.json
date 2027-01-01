@@ -1,0 +1,353 @@
+{
+  "compiled": [
+    {
+      "id": "v000",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 1,
+        "L1": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v000.hsaco",
+      "compile_ms": 1520.5,
+      "vgpr": 42,
+      "lds": 12800,
+      "text": 5352,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v001",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v001.hsaco",
+      "compile_ms": 1811.2,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5312,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 2,
+        "L1": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v002.hsaco",
+      "compile_ms": 1510.1,
+      "vgpr": 42,
+      "lds": 12800,
+      "text": 5292,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 2,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v003.hsaco",
+      "compile_ms": 1492.9,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5312,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v004",
+      "macros": {
+        "WIDTH": 14,
+        "ILP": 1,
+        "L1": 0
+      },
+      "ok": false,
+      "compile_ms": 1412.7,
+      "error": "opening                                        60   53  17920    0   5832    0     0     0  FAIL(vgpr=60>48)"
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "WIDTH": 14,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v005.hsaco",
+      "compile_ms": 1450.2,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5848,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v006",
+      "macros": {
+        "WIDTH": 14,
+        "ILP": 2,
+        "L1": 0
+      },
+      "ok": false,
+      "compile_ms": 1428.6,
+      "error": "opening                                        60   53  17920    0   5748    0     0     0  FAIL(vgpr=60>48)"
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "WIDTH": 14,
+        "ILP": 2,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v007.hsaco",
+      "compile_ms": 1485.7,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5848,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v008",
+      "macros": {
+        "WIDTH": 16,
+        "ILP": 1,
+        "L1": 0
+      },
+      "ok": false,
+      "compile_ms": 1357.9,
+      "error": "opening                                        60   53  20480    0   6040    0     0     0  FAIL(vgpr=60>48)"
+    },
+    {
+      "id": "v009",
+      "macros": {
+        "WIDTH": 16,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v009.hsaco",
+      "compile_ms": 1477.7,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 6068,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v010",
+      "macros": {
+        "WIDTH": 16,
+        "ILP": 2,
+        "L1": 0
+      },
+      "ok": false,
+      "compile_ms": 1811.8,
+      "error": "opening                                        60   53  20480    0   5956    0     0     0  FAIL(vgpr=60>48)"
+    },
+    {
+      "id": "v011",
+      "macros": {
+        "WIDTH": 16,
+        "ILP": 2,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v011.hsaco",
+      "compile_ms": 1498.6,
+      "vgpr": 45,
+      "lds": 8192,
+      "text": 6060,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v012",
+      "macros": {
+        "WIDTH": 20,
+        "ILP": 1,
+        "L1": 0
+      },
+      "ok": false,
+      "compile_ms": 1393.5,
+      "error": "1 warning generated when compiling for gfx906."
+    },
+    {
+      "id": "v013",
+      "macros": {
+        "WIDTH": 20,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v013.hsaco",
+      "compile_ms": 1506.6,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 6644,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v014",
+      "macros": {
+        "WIDTH": 20,
+        "ILP": 2,
+        "L1": 0
+      },
+      "ok": false,
+      "compile_ms": 1596.1,
+      "error": "1 warning generated when compiling for gfx906."
+    },
+    {
+      "id": "v015",
+      "macros": {
+        "WIDTH": 20,
+        "ILP": 2,
+        "L1": 1
+      },
+      "ok": false,
+      "compile_ms": 1417.2,
+      "error": "opening                                        48   80   8192   16   6720    0     0     0  FAIL(scratch=16,vgpr_spill=3)"
+    }
+  ],
+  "survivors": [
+    {
+      "id": "v001",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v001.hsaco",
+      "compile_ms": 1811.2,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5312,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v003",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 2,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v003.hsaco",
+      "compile_ms": 1492.9,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5312,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v005",
+      "macros": {
+        "WIDTH": 14,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v005.hsaco",
+      "compile_ms": 1450.2,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5848,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v007",
+      "macros": {
+        "WIDTH": 14,
+        "ILP": 2,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v007.hsaco",
+      "compile_ms": 1485.7,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 5848,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v009",
+      "macros": {
+        "WIDTH": 16,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v009.hsaco",
+      "compile_ms": 1477.7,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 6068,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v013",
+      "macros": {
+        "WIDTH": 20,
+        "ILP": 1,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v013.hsaco",
+      "compile_ms": 1506.6,
+      "vgpr": 39,
+      "lds": 8192,
+      "text": 6644,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v002",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 2,
+        "L1": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v002.hsaco",
+      "compile_ms": 1510.1,
+      "vgpr": 42,
+      "lds": 12800,
+      "text": 5292,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v000",
+      "macros": {
+        "WIDTH": 10,
+        "ILP": 1,
+        "L1": 0
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v000.hsaco",
+      "compile_ms": 1520.5,
+      "vgpr": 42,
+      "lds": 12800,
+      "text": 5352,
+      "x4_per_wait": 0.0
+    },
+    {
+      "id": "v011",
+      "macros": {
+        "WIDTH": 16,
+        "ILP": 2,
+        "L1": 1
+      },
+      "ok": true,
+      "hsaco": "/srv/dev-bulk/builds/m5n/release/work/reg1/ob/v011.hsaco",
+      "compile_ms": 1498.6,
+      "vgpr": 45,
+      "lds": 8192,
+      "text": 6060,
+      "x4_per_wait": 0.0
+    }
+  ]
+}

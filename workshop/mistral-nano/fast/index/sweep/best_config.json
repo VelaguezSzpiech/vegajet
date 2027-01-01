@@ -1,0 +1,14 @@
+{
+  "id": "v000",
+  "macros": {
+    "IDX_SHARDS": 8,
+    "IDX_UNROLL": 4
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/fast/index/sweep/v000.hsaco",
+  "compile_ms": 3279.3,
+  "vgpr": 26,
+  "lds": 8296,
+  "text": 3020,
+  "x4_per_wait": 0.0
+}

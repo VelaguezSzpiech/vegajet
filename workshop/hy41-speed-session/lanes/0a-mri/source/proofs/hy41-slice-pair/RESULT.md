@@ -1,0 +1,3 @@
+# Rejected on CPU before promotion
+
+MEASURED offline 16644 B LDS but 83 VGPR raw, 75 with explicit packing, 79 masking inactive rows at load, 78 masked on TheRock 7.12. No spills. Even 75 rounds to 76 registers: floor(256/76) = 3 waves/SIMD, 12 waves/CU, below the 16 needed for two 512-thread groups. The 210 us forecast depended on that residency; withdraw it. No GPU execution, no passing CPU claim. Source kept only as attn/work/slice-pair-rejected.hip; logs pair-{build,pack,mask,rock}.log. Do not retry by raising a gate. Keep the existing 16-wave slice for its real-engine baseline, distinct from ordered parity testing.

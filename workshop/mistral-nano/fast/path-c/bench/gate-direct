@@ -1,0 +1,6 @@
+set -eu -o pipefail
+bash compile
+cp tail.hsaco ../gate/work/modules/tail.co
+(cd ../gate/work;python3 -IB "$R/work/irgate.py" "$PWD/modules")|tee ../gate/iron2.log
+grep -q '1 of 1' ../gate/iron2.log
+bash sim 4 8 12 1 16

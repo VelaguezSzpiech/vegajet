@@ -1,0 +1,19 @@
+#!/bin/bash
+# few1-run.sh NAME   Small launches, Engram, head and layer 0 once for all rows (@few), gate with one weight read (@share), copied drafts.
+# --spec-conf 0.80 on the PRODUCT of the confidences: fixed by the coordinator at 14:50, before the run. Lane ffn chose 0.90 on tool and de (155 tok/s against 153 at 0.80, DERIVED, flat).
+R=/srv/dev/projects/hy41-flash; O=/srv/dev-bulk/builds/hy41/draft2/eng12; W=/srv/ai/work/hy4.1-flash-iq3_s-xylolabs; G=$R/ref/work/golden; n=$1
+(cd $O/mod && awk '{print $1"  "$3}' SHA256SUMS | sha256sum -c --quiet) || exit 3
+C=ffn+dense+slice+site4+early+screen+q8attn+engram+grids+q8s+units+iq2+beside+lin+split_r2+gu64@card@lines
+P=$C@site@ahead@two
+M=@many@attn@rsplit; S=@spec8h; X=$C@site3
+T=@ahead@two@ram; H=${C%%@*}; D=$H+down64@card@lines; J=$H+down64+join64@card@lines; A=$D@site$T@mix,$J@site2$T@mix,$J@site3$T@mix@query,$J@site4$T@mix@query@last
+cs=(--case en:$G/en.i32:192: --case code:$G/code.i32:192:)
+D=(--draft /srv/ai/work/hy4.1-flash-dfly2.1/model-00132-of-00132.safetensors --draft-q8 /srv/ai/work/hy41-draft-q8/dfly2.1-q8_0.safetensors --spec-conf 0.80 --rest 1500)
+hot() { curl -s -m 5 http://127.0.0.1:7799/api | python3 -I -c 'import json,sys; print(int(max(x["memory"] for x in json.load(sys.stdin)["cards"])))' 2>/dev/null; }
+m=; for i in $(seq 90); do m=$(hot); [ -n "$m" ] && [ "$m" -le 58 ] && break; m=; sleep 10; done
+[ -n "$m" ] || { echo "cards not at 58 C or less within 15 minutes: not started"; exit 6; }
+cd $R/draft2/work
+setsid ./pwlog.sh cards/$n-power.txt < /dev/null > /dev/null 2>&1 &
+exec $R/card.sh -d "Plain decoding: both expert steps in one launch, then with the faster attention query and the expert choice on top, English and code, answers must stay the same" -p hy41-split-join -c 0,1,2 -t 180 $n -- \
+  env VJ_CODE_VRAM=1 VJ_VRAM_KERNARG=1 $R/memguard.sh 20 $O/hy41_engine --model $W/Hy4.1-flash-IQ3_S-00001-of-00002.gguf --table $W/Hy4.1-flash-IQ3_S-00002-of-00002.gguf \
+  --table-copy /srv/ai/work/hy41-engram-half/layer1-prefix.bin --mod $O/mod --context 2048 --router-bf16 --code-list $O/pack-gu64-mix-down64.txt,$O/pack-gu64-mix-join.txt,$O/pack-join-query.txt,$O/pack-join-query-last.txt --arm $A "${cs[@]}"

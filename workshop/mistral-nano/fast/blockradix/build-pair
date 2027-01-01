@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export S=/srv/dev/projects/m5n-fast TMPDIR="$PWD"
+r=/srv/dev/opt/therock-7.12
+"$r/lib/llvm/bin/clang++" -DM5N_FAST_ARENA -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DM5N_RADIX -O2 -std=c++20 -Wall -I"$S" -I"$r/include" bench-parallel.cpp -o pair -L"$r/lib" -lhsa-runtime64 -pthread -Wl,-rpath,"$r/lib"

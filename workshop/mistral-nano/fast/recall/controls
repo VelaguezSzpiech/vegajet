@@ -1,0 +1,47 @@
+from pathlib import Path
+p=Path('tools/m5n/vj_m5n_engine.cpp')
+s=p.read_text()
+a="    void coarse_scan(Rank& s,const Block& b,const vm::LaneRows& span,uint32_t first=0){"
+b="""    bool index_reuse(const Block& b)const{
+#ifdef M5N_FAST_BENCH
+        if(bench_flags&1)return false;
+#endif
+        return b.reuse_previous;
+    }
+"""
+assert s.count(a)==1
+s=s.replace('b.reuse_previous','index_reuse(b)').replace(a,b+a)
+s=s.replace('std::min(diagnostic_budget,(last+1)/8u)','std::min(diagnostic_budget,((last+1)/64u)*8u)')
+p.write_text(s)
+p=Path('tools/m5n/m5n_fast_bench.inc');s=p.read_text()
+s=s.replace('if(op=="decode" || op=="recall")','if(op=="decode" || op=="recall" || op=="reverse")')
+a='            if(!m)raw_key=key;\n            e.save_raw=!m;\n            e.check_raw=m && raw_key==key;'
+b='''            if(op=="reverse") {
+                if(m || exact || n!=256)die("invalid reverse trace");
+                // Replay ordinary greedy decoding. Paired tokens are evidence
+                // only and are never fed to the model.
+                for(unsigned i=0;i<c;++i) {
+                    const auto path=std::to_string(stop)+"-"+std::to_string(c)+"-"+name+
+                                    ".paired."+std::to_string(i+1);
+                    e.raw_tokens[i]=ids(path);
+                    if(e.raw_tokens[i].size()!=n)die("short reverse trace");
+                }
+                raw_key.clear();
+                e.save_raw=false;
+                e.check_raw=true;
+            }else{
+                if(!m)raw_key=key;
+                e.save_raw=!m;
+                e.check_raw=m && raw_key==key;
+            }'''
+assert a in s
+p.write_text(s.replace(a,b))
+p=Path('tools/m5n/m5n_hsa.hpp');s=p.read_text()
+a='            const auto& key=labels[j];'
+# Keep separate barrier groups even when one entry point handles several matrices.
+b='''            auto& key=labels[j];
+            key+="#"+std::to_string(j);'''
+assert s.count(a)==1
+p.write_text(s.replace(a,b))
+p=Path('tools/m5n/fast_mri.py');s=p.read_text().replace("k=row['kernel'].removeprefix('vj_m5n_')","k=row['kernel'].removeprefix('vj_m5n_').split('#')[0]")
+p.write_text(s)

@@ -1,0 +1,295 @@
+diff --git a/core/ds41_iq1m_prefill_engine.hpp b/core/ds41_iq1m_prefill_engine.hpp
+index 730cde3d..1124e71f 100644
+--- a/core/ds41_iq1m_prefill_engine.hpp
++++ b/core/ds41_iq1m_prefill_engine.hpp
+@@ -449,6 +449,7 @@ struct PrefillEngine {
+             FlowM6FfnSite ffn_s{};
+             ffn_s.hc=h.hc_f;
+             ffn_s.router_w=h.router_w;
++            ffn_s.router_w_r1=h.router_w_r1;
+             ffn_s.iters=hc_iters;
+             ffn_s.hc_eps=hc_eps;
+             ffn_s.norm_eps=eps;
+diff --git a/core/ds41_iq1m_runtime.cpp b/core/ds41_iq1m_runtime.cpp
+index 16622968..8fc7262e 100644
+--- a/core/ds41_iq1m_runtime.cpp
++++ b/core/ds41_iq1m_runtime.cpp
+@@ -459,6 +459,7 @@ bool Ds41Iq1mEngine::load(const GgufShardSet& shards, const Ds41Iq1mPlan& plan,
+             std::vector<uint8_t> rb(static_cast<size_t>(tr->n_bytes()));
+             if (!shards.pread_tensor_range(*tr, 0, rb.size(), rb.data(), err)) return false;
+             lh.router_w = backend_.upload_dense(0, rb.data(), rb.size());
++            lh.router_w_r1 = backend_.upload_dense(1, rb.data(), rb.size());
+             lh.has_router = true;
+         }
+         if (const GgufTensorInfo* tb = shards.find_tensor(p + "exp_probs_b.bias")) {
+@@ -762,6 +763,7 @@ bool Ds41Iq1mEngine::adopt_preloaded(AdoptedImage img, const GgufShardSet* small
+         }
+         if (const auto* tr = find_d(p + "ffn_gate_inp.weight")) {
+             lh.router_w = tr->handle[0];
++            lh.router_w_r1 = tr->handle[1];
+             lh.has_router = (lh.router_w != 0);
+         }
+         adopt_f32(p + "exp_probs_b.bias", lh.router_bias);
+diff --git a/core/ds41_iq1m_runtime.hpp b/core/ds41_iq1m_runtime.hpp
+index 5c8c7a64..36514f91 100644
+--- a/core/ds41_iq1m_runtime.hpp
++++ b/core/ds41_iq1m_runtime.hpp
+@@ -352,7 +352,8 @@ private:
+         uint64_t shexp_gate[kTpWorld] = {0, 0, 0};
+         uint64_t shexp_up[kTpWorld] = {0, 0, 0};
+         uint64_t shexp_down[kTpWorld] = {0, 0, 0};
+-        uint64_t router_w = 0; // BF16 [hidden, n_experts] (replicated)
++        uint64_t router_w = 0;    // BF16 [hidden, n_experts] (rank 0, replicated)
++        uint64_t router_w_r1 = 0; // BF16 [hidden, n_experts] (rank 1, replicated)
+         std::vector<float> router_bias;
+         std::vector<float> ffn_norm;
+         uint32_t shexp_inter[kTpWorld] = {0, 0, 0};
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index 5a260dc8..31eb6309 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -758,6 +758,7 @@ vj_ds41_iq1m_prefill_q5x4 tiled
+ vj_ds41_iq1m_prefill_hc8 tiled
+ vj_ds41_iq1m_bf16_m6 stream
+ vj_ds41_iq1m_bf16_k4_m6 stream
++vj_ds41_iq1m_bf16_row1_pub_m1 stream
+ vj_ds41_iq1m_post_m6 stream
+ vj_ds41_iq1m_prepare_m6 stream
+ vj_ds41_iq1m_hc_m6 tiled
+diff --git a/ops/kernels/vj_ds41_iq1m_bf16_m6.hip b/ops/kernels/vj_ds41_iq1m_bf16_m6.hip
+index 84af2420..dd5f2d21 100644
+--- a/ops/kernels/vj_ds41_iq1m_bf16_m6.hip
++++ b/ops/kernels/vj_ds41_iq1m_bf16_m6.hip
+@@ -216,6 +216,67 @@ inline void vj_ds41_iq1m_bf16_k4_m6_cpu(DenseBf16Args a) {
+         }
+     }
+ }
++
++inline void vj_ds41_iq1m_bf16_row1_pub_m1_cpu(Bf16Row1PubArgs a) {
++    if (a.abi != kDenseAbiMagic || !a.rows || !a.n_wgs || a.rows_q > 8u) return;
++    constexpr uint32_t kCols = 5120u;
++    const auto* xp = bf_as_global<const float>(a.x_f32);
++    auto* yo = bf_as_global<float>(a.y_out);
++    auto dpp64 = [](float p[64]) -> float {
++        for (uint32_t s = 0; s < 64u; s += 2u) { float v = p[s] + p[s + 1u]; p[s] = p[s + 1u] = v; }
++        for (uint32_t s = 0; s < 64u; s += 4u) {
++            float v0 = p[s] + p[s + 2u], v1 = p[s + 1u] + p[s + 3u];
++            p[s] = p[s + 2u] = v0; p[s + 1u] = p[s + 3u] = v1;
++        }
++        for (uint32_t s = 0; s < 64u; s += 8u) {
++            float t[8];
++            for (uint32_t i = 0; i < 8u; ++i) t[i] = p[s + i] + p[s + (7u - i)];
++            for (uint32_t i = 0; i < 8u; ++i) p[s + i] = t[i];
++        }
++        for (uint32_t s = 0; s < 64u; s += 16u) {
++            float t[16];
++            for (uint32_t i = 0; i < 16u; ++i) t[i] = p[s + i] + p[s + ((i + 8u) & 15u)];
++            for (uint32_t i = 0; i < 16u; ++i) p[s + i] = t[i];
++        }
++        return (p[15] + p[31]) + (p[47] + p[63]);
++    };
++    for (uint32_t wg = 0; wg < a.n_wgs; ++wg) {
++        const uint32_t lr_cnt = (wg < a.rows_rem) ? (a.rows_q + 1u) : a.rows_q;
++        const uint32_t r0 = (wg < a.rows_rem)
++                                ? (wg * (a.rows_q + 1u))
++                                : (a.rows_rem * (a.rows_q + 1u) + (wg - a.rows_rem) * a.rows_q);
++        for (uint32_t lr = 0; lr < lr_cnt; ++lr) {
++            const uint32_t row = r0 + lr;
++            const auto* wp = bf_as_global<const uint32_t>(a.w_ptr + uint64_t(row) * (kCols * 2ull));
++            float wsum[5]{};
++            for (uint32_t wv = 0; wv < 5u; ++wv) {
++                float p[64]{};
++                for (uint32_t lane = 0; lane < 64u; ++lane) {
++                    float acc = 0.0f;
++                    for (uint32_t k = 0; k < 4u; ++k) {
++                        const uint32_t f_off = (wv << 10) + (k << 8) + (lane << 2);
++                        const uint32_t u0 = wp[f_off >> 1];
++                        const uint32_t u1 = wp[(f_off >> 1) + 1u];
++                        acc = fmaf(bf_bits_to_f32(u0 << 16), xp[f_off + 0u], acc);
++                        acc = fmaf(bf_bits_to_f32(u0 & 0xFFFF0000u), xp[f_off + 1u], acc);
++                        acc = fmaf(bf_bits_to_f32(u1 << 16), xp[f_off + 2u], acc);
++                        acc = fmaf(bf_bits_to_f32(u1 & 0xFFFF0000u), xp[f_off + 3u], acc);
++                    }
++                    p[lane] = acc;
++                }
++                wsum[wv] = dpp64(p);
++            }
++            yo[row] = ((wsum[0] + wsum[1]) + (wsum[2] + wsum[3])) + wsum[4];
++        }
++    }
++    if (a.gtt_dst) {
++        auto* gd = bf_as_global<float>(a.gtt_dst);
++        for (uint32_t i = 0; i < a.rows; ++i) gd[i] = yo[i];
++    }
++    if (a.flag_va) {
++        *bf_as_global<uint32_t>(a.flag_va) = a.epoch;
++    }
++}
+ #else
+ extern "C" __global__ __launch_bounds__(256, 6)
+ void vj_ds41_iq1m_bf16_m6(DenseBf16Args a) {
+@@ -590,4 +651,129 @@ void vj_ds41_iq1m_bf16_k4_m6(DenseBf16Args a) {
+         *out = a.add_to_out ? (*out + sum) : sum;
+     }
+ }
++
++// Stationary-activation 1-row BF16 x FP32 GEMV (cols=5120) + fused last-WG coalesced GTT publish.
++// 5 waves (320 threads) x 16 stationary FP32 activations/lane = 5120 cols (0 K-loop, 1 barrier, 1,468 B .text).
++// Grid: x = n_wgs * 320 (e.g. 60 WGs = 1 WG/CU for 384x5120 router), y = 1, block = 320.
++extern "C" __global__ __launch_bounds__(320, 5)
++void vj_ds41_iq1m_bf16_row1_pub_m1(const Bf16Row1PubArgs a) {
++    if (a.abi != kDenseAbiMagic) return;
++    const uint32_t tid = threadIdx.x;
++    const uint32_t wg = __builtin_amdgcn_readfirstlane(blockIdx.x);
++    if (wg >= a.n_wgs || a.rows_q > 8u) return;
++    const uint32_t wave = __builtin_amdgcn_readfirstlane(tid >> 6);
++    const uint32_t lane = __lane_id();
++
++    const uint32_t local_rows = (wg < a.rows_rem) ? (a.rows_q + 1u) : a.rows_q;
++    if (!local_rows) return;
++    const uint32_t r0 = (wg < a.rows_rem)
++                            ? (wg * (a.rows_q + 1u))
++                            : (a.rows_rem * (a.rows_q + 1u) + (wg - a.rows_rem) * a.rows_q);
++
++    const uint64_t x_wave = a.x_f32 + (static_cast<uint64_t>(wave) << 12);
++    const BfF4 x0 = bf_sgpr_ptr<BfF4>(x_wave + 0ull)[lane];
++    const BfF4 x1 = bf_sgpr_ptr<BfF4>(x_wave + 1024ull)[lane];
++    const BfF4 x2 = bf_sgpr_ptr<BfF4>(x_wave + 2048ull)[lane];
++    const BfF4 x3 = bf_sgpr_ptr<BfF4>(x_wave + 3072ull)[lane];
++
++    constexpr uint64_t kRowBytes = 5120ull * 2ull;
++    uint64_t w_addr = a.w_ptr + static_cast<uint64_t>(r0) * kRowBytes + (static_cast<uint64_t>(wave) << 11);
++
++    BfU2 w0 = bf_sgpr_ptr<BfU2>(w_addr + 0ull)[lane];
++    BfU2 w1 = bf_sgpr_ptr<BfU2>(w_addr + 512ull)[lane];
++    BfU2 w2 = bf_sgpr_ptr<BfU2>(w_addr + 1024ull)[lane];
++    BfU2 w3 = bf_sgpr_ptr<BfU2>(w_addr + 1536ull)[lane];
++
++    __shared__ float s_red[8][5];
++    __shared__ uint32_t s_last;
++
++    #pragma nounroll
++    for (uint32_t lr = 0u; lr < local_rows; ++lr) {
++        const bool has_next = (lr + 1u < local_rows);
++        const uint64_t nxt_addr = w_addr + kRowBytes;
++        BfU2 nw0{0u, 0u}, nw1{0u, 0u}, nw2{0u, 0u}, nw3{0u, 0u};
++        if (has_next) {
++            nw0 = bf_sgpr_ptr<BfU2>(nxt_addr + 0ull)[lane];
++            nw1 = bf_sgpr_ptr<BfU2>(nxt_addr + 512ull)[lane];
++        }
++        float acc = 0.0f;
++        acc = fmaf(bf_bits_to_f32(w0.x << 16), x0.x, acc);
++        acc = fmaf(bf_bits_to_f32(w0.x & 0xFFFF0000u), x0.y, acc);
++        acc = fmaf(bf_bits_to_f32(w0.y << 16), x0.z, acc);
++        acc = fmaf(bf_bits_to_f32(w0.y & 0xFFFF0000u), x0.w, acc);
++        acc = fmaf(bf_bits_to_f32(w1.x << 16), x1.x, acc);
++        acc = fmaf(bf_bits_to_f32(w1.x & 0xFFFF0000u), x1.y, acc);
++        acc = fmaf(bf_bits_to_f32(w1.y << 16), x1.z, acc);
++        acc = fmaf(bf_bits_to_f32(w1.y & 0xFFFF0000u), x1.w, acc);
++        if (has_next) {
++            nw2 = bf_sgpr_ptr<BfU2>(nxt_addr + 1024ull)[lane];
++            nw3 = bf_sgpr_ptr<BfU2>(nxt_addr + 1536ull)[lane];
++        }
++        acc = fmaf(bf_bits_to_f32(w2.x << 16), x2.x, acc);
++        acc = fmaf(bf_bits_to_f32(w2.x & 0xFFFF0000u), x2.y, acc);
++        acc = fmaf(bf_bits_to_f32(w2.y << 16), x2.z, acc);
++        acc = fmaf(bf_bits_to_f32(w2.y & 0xFFFF0000u), x2.w, acc);
++        acc = fmaf(bf_bits_to_f32(w3.x << 16), x3.x, acc);
++        acc = fmaf(bf_bits_to_f32(w3.x & 0xFFFF0000u), x3.y, acc);
++        acc = fmaf(bf_bits_to_f32(w3.y << 16), x3.z, acc);
++        acc = fmaf(bf_bits_to_f32(w3.y & 0xFFFF0000u), x3.w, acc);
++
++        asm("s_nop 1\n\t"
++            "v_add_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf\n\t"
++            "v_add_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf\n\t"
++            "v_add_f32_dpp %0, %0, %0 row_half_mirror row_mask:0xf bank_mask:0xf\n\t"
++            "v_add_f32_dpp %0, %0, %0 row_ror:8 row_mask:0xf bank_mask:0xf\n\t"
++            "v_add_f32_dpp %0, %0, %0 row_bcast:15 row_mask:0xa bank_mask:0xf\n\t"
++            "v_add_f32_dpp %0, %0, %0 row_bcast:31 row_mask:0x8 bank_mask:0xf"
++            : "+v"(acc));
++        if (lane == 63u) s_red[lr][wave] = acc;
++
++        w0 = nw0; w1 = nw1; w2 = nw2; w3 = nw3;
++        w_addr = nxt_addr;
++    }
++    __syncthreads();
++
++    if (tid < local_rows) {
++        const float sum = ((s_red[tid][0] + s_red[tid][1]) + (s_red[tid][2] + s_red[tid][3])) + s_red[tid][4];
++        bf_as_global<float>(a.y_out)[r0 + tid] = sum;
++    }
++
++    if (a.gtt_dst || a.flag_va) {
++        __threadfence();
++        __syncthreads();
++        if (!tid) {
++            const uint32_t old = __hip_atomic_fetch_add(bf_as_global<uint32_t>(a.arrive_va), 1u,
++                                                        __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
++            if (old == a.n_wgs - 1u) {
++                __hip_atomic_store(bf_as_global<uint32_t>(a.arrive_va), 0u,
++                                   __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
++                s_last = 1u;
++            } else {
++                s_last = 0u;
++            }
++        }
++        __syncthreads();
++        if (!s_last) return;
++        __threadfence();
++
++        using BfU4 = uint32_t __attribute__((ext_vector_type(4)));
++        if (a.gtt_dst) {
++            const uint32_t n_u4 = a.rows >> 2;
++            for (uint32_t i = tid; i < n_u4; i += 320u) {
++                const auto* p = reinterpret_cast<const uint32_t __attribute__((address_space(1)))*>(
++                    a.y_out + (static_cast<uint64_t>(i) << 4));
++                reinterpret_cast<BfU4 __attribute__((address_space(1)))*>(a.gtt_dst)[i] =
++                    BfU4{__builtin_nontemporal_load(p + 0u), __builtin_nontemporal_load(p + 1u),
++                         __builtin_nontemporal_load(p + 2u), __builtin_nontemporal_load(p + 3u)};
++            }
++            __syncthreads();
++        }
++        if (!tid && a.flag_va) {
++            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
++            __threadfence_system();
++            __builtin_nontemporal_store(a.epoch, bf_as_global<uint32_t>(a.flag_va));
++            asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
++        }
++    }
++}
+ #endif
+diff --git a/ops/kernels/vj_ds41_iq1m_bf16_m6.kernargs b/ops/kernels/vj_ds41_iq1m_bf16_m6.kernargs
+index 27a41ab4..66f32868 100644
+--- a/ops/kernels/vj_ds41_iq1m_bf16_m6.kernargs
++++ b/ops/kernels/vj_ds41_iq1m_bf16_m6.kernargs
+@@ -1,2 +1,3 @@
+ vj_ds41_iq1m_bf16_m6=56
+ vj_ds41_iq1m_bf16_k4_m6=56
++vj_ds41_iq1m_bf16_row1_pub_m1=72
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_abi.hpp b/ops/kernels/vj_ds41_iq1m_dense_abi.hpp
+index be7d0898..112d211c 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_abi.hpp
++++ b/ops/kernels/vj_ds41_iq1m_dense_abi.hpp
+@@ -104,4 +104,22 @@ struct alignas(8) DenseQ5kGuF32Args {
+ };
+ static_assert(sizeof(DenseQ5kGuF32Args) == 64, "DenseQ5kGuF32Args ABI mismatch");
+ 
++// Stationary-activation 1-row BF16 x FP32 GEMV (cols=5120) + fused last-WG coalesced GTT publish.
++// Grid: x = n_wgs * 320 (e.g. 60 WGs = 1 WG/CU for 384x5120 router), y = 1, block = 320 (5 waves).
++struct alignas(8) Bf16Row1PubArgs {
++    uint64_t w_ptr;            // raw BF16 [rows, 5120]
++    uint64_t x_f32;            // FP32 [5120]
++    uint64_t y_out;            // VRAM FP32 [rows] (16B aligned)
++    uint64_t gtt_dst;          // optional host GTT FP32 [rows] (16B aligned, 0 disables)
++    uint64_t flag_va;          // optional host GTT epoch flag VA (0 disables)
++    uint64_t arrive_va;        // optional 4B device atomic arrival counter (required if gtt_dst || flag_va)
++    uint32_t rows;             // e.g. 384 (router) or 512 (compressor); multiple of 4 when gtt_dst != 0
++    uint32_t n_wgs;            // launch WG count (e.g. 60, 96, or 120)
++    uint32_t rows_q;           // rows / n_wgs (<= 8)
++    uint32_t rows_rem;         // rows % n_wgs
++    uint32_t epoch;            // monotonic non-zero epoch written to *flag_va
++    uint32_t abi;              // kDenseAbiMagic
++};
++static_assert(sizeof(Bf16Row1PubArgs) == 72, "Bf16Row1PubArgs ABI mismatch");
++
+ } // namespace vegajet::ds41_iq1m_dense_abi

@@ -1,0 +1,12 @@
+set -eu
+gpuq verify
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+T=/srv/dev/opt/therock-7.12
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH="$T/lib" TMPDIR="$B/joint/pmc/tmp"
+cd "$B/joint/post-coll";ulimit -c 0
+sha256sum --quiet -c screen.sha256
+grep -q '2 of 2' iron.log; test "$(grep -c 'PASS(<=40' strict.log)" = 2
+for m in 4 8 12;do
+ for s in 4 8;do ./probe "$m" "$s";done
+done

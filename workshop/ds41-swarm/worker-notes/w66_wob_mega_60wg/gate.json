@@ -1,0 +1,56 @@
+{
+  "ok": true,
+  "status": "PASS",
+  "kernel": "vj_ds41_raw_wob_mega_59",
+  "vgpr": 35,
+  "sgpr": 56,
+  "lds": 8360,
+  "text": 15536,
+  "x4_per_wait": 0.387,
+  "hazards": 0,
+  "errors": [],
+  "banned_asm": [],
+  "audit_flags": [
+    "low_x4_per_wait=0.39"
+  ],
+  "audit_status": "FLAG(low_x4_per_wait=0.39)",
+  "kernels": [
+    {
+      "name": "vj_ds41_raw_wob_mega_59",
+      "vgpr": 35,
+      "sgpr": 56,
+      "lds": 8360,
+      "scratch": 0,
+      "text": 15536,
+      "kernarg_segment_size": 624,
+      "wavefront": 64,
+      "x4_per_wait": 0.387,
+      "hazards": 0,
+      "audit_status": "FLAG(low_x4_per_wait=0.39)",
+      "audit_flags": [
+        "low_x4_per_wait=0.39"
+      ],
+      "load_use_hazards": 0,
+      "terminal_hazards": 0,
+      "barrier_hazards": 0,
+      "load_use_min": 2,
+      "load_use_avg": 12.15,
+      "ins": 3049,
+      "vmem_loads": 102,
+      "vmem_x4": 24,
+      "vmcnt0_waits": 62,
+      "mul_u32": 0,
+      "errors": [],
+      "status": "PASS"
+    }
+  ],
+  "compile_ms": 1763.87,
+  "gate_ms": 123.08,
+  "total_ms": 1886.95,
+  "pch_build_ms": 0.0,
+  "pch_used": false,
+  "fallback": "pre-include macro define/undef before <hip/hip_runtime.h>",
+  "hsaco": "/srv/dev-bulk/vj-ds41-swarm/w66_wob_mega_60wg/vj_ds41_raw_wob_mega_59.hsaco",
+  "src": "/srv/dev-bulk/vj-ds41-swarm/w66_wob_mega_60wg/vj_ds41_raw_wob_mega_59.hip",
+  "out": "/srv/dev-bulk/vj-ds41-swarm/w66_wob_mega_60wg/vj_ds41_raw_wob_mega_59.hsaco"
+}

@@ -1,0 +1,23 @@
+Card access has changed, read /srv/dev/projects/qwen4-race/lanes/ACCESS.md: you run your own card jobs through `gpuq` now.
+Coordinator, 00:45. 383be4d1 is merged into qwen4/swarm-attn (off by default, waits for the quality test). Merge qwen4/swarm-attn into your branch first.
+Next task, more valuable than INT8 because it loses almost nothing: halve the traffic of the x8 link by splitting the sum. VJ_Q4_AR_SPLIT=1.
+- Vector halves: H0 belongs to card 0, H2 to card 2. Card 1 sends its H0 part only to card 0 and its H2 part only to card 2 (today it sends everything twice). Cards 0 and 2 swap the halves the other one needs (x16).
+- Card 0 adds all three parts of H0 in rank order, rounds the SUM to fp16, sends it to cards 1 and 2 and uses the rounded value itself. Card 2 does the same with H2. All cards hold the same bits.
+- Card 1 then receives one vector instead of two and sends one instead of two: DERIVED 38 us -> 19 us plus one more hop, about 15 us x 80 = 1.2 ms at 30 rows. The error is one fp16 rounding (2^-12), not 0.56 %.
+- Do it in small pieces (row by stripe), so that the second hop overlaps with the rest of the first. Two different cell areas, one for each hop, both separate from every other exchange. No group may wait for a group that has not started: show why there is no deadlock.
+- At the ten full-attention sites card 1's part is zero with VJ_Q4_KV_SPLIT: it need not send at all there, and cards 0 and 2 need not wait for it.
+- First DERIVE the time per hop from the measured numbers, then build. Decide by one whole-model run at 118K with 30:0 and 16:0, old and new in one load (env: switches; so choose the kernel at dispatch, not at loading).
+Coordinator: from now on hill climbing without stopping, read /srv/dev/projects/qwen4-race/lanes/CLIMB.md now. Test whole-model speed with lanes/ab.sh.
+Coordinator, 01:15: e7dd4719 is merged (f77b22e3). 25 of 30 texts change through one more fp16 rounding: I test the quality now. Your next climb per CLIMB.md: linear state (2.2 ms, now yours) and the host part, or the 8 us per site that the split still costs too much. Merge qwen4/swarm-attn first.
+
+OWNER ORDER, 02:05: go on climbing with the UPDATED simulator (Iron Rule d6476e8ccf61, /srv/dev/projects/irongate/sim/forecast; any private copy or replay clock is now obsolete).
+1. Every FORECAST made before 01:58 for a kernel in which some waves end before the last barrier was too low, or hung. Redo the forecast of your CURRENT kernels first and compare it with trace_launches.csv: which are now within 15 %? Largest remaining gap = your next question.
+2. Redo your open candidates with old and new kernel on the same version. A candidate that looked worse because the OLD kernel's forecast was too low gets a second chance: name it.
+3. If the run stops with "TIME INVALID", report it, never work around it. Results that depend on a partial bank_mask must be checked again.
+4. Then the next hypothesis per CLIMB.md. Note the simulator version beside each forecast in CLIMB.tsv.
+VJ_Q4_RAW_INPUTS=1 seen in your run: exact, warm pair 28.05 -> 27.41 ms at 30 chats, 18.37 -> 18.00 at 16. Very good. Commit it alone (no other open files in it) with the proof, then I merge.
+Coordinator, 03:40: new trace in ../../LEARNINGS.md (last lines). The exchange itself is 2.62 ms at 30 chats, half after attention, half after experts (waiting for the slowest card is counted with the work before it). 81 sites, about 32 us each: attack that.
+Coordinator, 04:15: AR_EARLY (cd9f9bea) is merged but stays off: at 118K it was slower in both pairs (+0.13, +0.38 ms at 30 chats). Measure exchange ideas at 118K from now on.
+Coordinator, 04:20: AR_SPLIT is only used above 8 rows, so the same chat gives another answer when few rows share the step (proof in LEARNINGS.md). Please make split + stripe work for 1 to 8 rows as well (q4_runtime.hpp, 'M > 8u'), same rounding for every row count, checked on the CPU: a row's result must have the same bits at M = 1, 4, 8, 9, 16, 30. If it is slower than the old path at 1 to 8 rows, report by how much. After your current card run, before new speed ideas.
+Coordinator, 06:25: before you commit PAR_RECORD, compare it on top of VJ_Q4_DRAFT_AHEAD=2 (merged as 397e177d, upload and recording already 0.06 instead of 0.57 ms at 20 chats). If nothing is left, park it and go back to the plain exchange at 30 chats (2.70 ms per step), that is where the goal is short.
+Coordinator, 08:45: new rule: DPP only through __builtin_amdgcn_mov_dpp, never inline assembly; run lanes/attn/work/dpp_guard10.py on the disassembly of each new module that uses it (see DEAD_ENDS.md, last line).

@@ -1,0 +1,11 @@
+[Unit]
+Description=Full MI50 fans while the GPU queue is long (gpuq-hyper)
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -B /srv/dev/projects/gpuq-hyper/hyper.py run
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+{
+  "hy41":  {"name": "Hy4.1 Flash", "dir": "/srv/dev/projects/hy41-flash", "card": "card.sh", "loop": "loop.py", "ledger": "CARD-LOG.tsv", "explained": "EXPLAINED.tsv", "ram_gib": 8,
+            "read": ["HANDOFF.md", "COMMON.md", "DEAD_ENDS.md"], "live": "vegajet-hy41"},
+  "ds41":  {"name": "DeepSeek V4.1 Flash", "dir": "/srv/dev/projects/ds41-iq1m", "card": "card.sh", "loop": "loop.py", "ledger": "CARD-LOG.tsv", "explained": "EXPLAINED.tsv", "ram_gib": 40,
+            "read": ["HANDOFF.md", "COMMON.md", "DEAD_ENDS.md"], "live": "vegajet-ds41"},
+  "qwen4": {"name": "Qwen4-35B-A3B", "dir": "/srv/dev/projects/qwen4-race", "ram_gib": 8,
+            "read": ["HANDOFF.md", "lanes/COMMON.md", "lanes/DEAD_ENDS.md", "lanes/SCORES.tsv"], "live": "vegajet-qwen4"},
+  "nano":  {"name": "Mistral 5 Nano", "dir": "/srv/dev-bulk/builds/m5n", "ram_gib": 8,
+            "read": ["HANDOFF.md", "TRIALS.md", "LEARNINGS.md"], "live": "nano-swarm"}
+}

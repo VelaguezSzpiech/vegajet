@@ -1,0 +1,13 @@
+# clstate trials
+- stp1: did not start, SHA256SUMS lacked the byte column. stp2: left the queue when --desc became required.
+- stp3: did not measure anything: the probe's own helper module ev.hsaco had no VGPR and was refused by the loader (vj_ds41_iq1m_state.hsaco loaded). Repaired, preflight passes.
+- s16, s16_1200: cancelled by me while waiting, never ran.
+- stp4 PASS card 2, MEASURED old/new bit-equal M1..6. M1 cold us: post attn 11.15/9.54, post FFN 16.50/15.12, mix 13.37/11.95, prepare 8.50/6.83; M6 13.22/10.20, 70.40/50.74, 23.79/19.63, 26.66/23.46. No overlap without barriers or fences. Router publish warm M1 12.04/12.40, M6 19.50/22.32. Not a whole-step speedup.
+- s16_1200b first admission: card 0 VRAM not drained, never started. Automatic retry waiting (833bb7af). Do not duplicate.
+- state-prepmix1 offline: pm1 spilled 20 B at 48 VGPR. pm2 staged x loads per k: 44 VGPR, 0 B private, 6652 B code; strict ABI and compiler gate PASS. CPU blk.7 PASS. Cancelled waiting pm1 under UPDATE 96 (188 us forecast, below 200 us); no measurement.
+- 2d399888 state-pushmix CPU PASS blk.21, M1+6 44/63 VGPR, no spills, strict ABI + compiler gate PASS. Preflight found adjacent probe/hsaco_gate.o stale; rebuilt CMake gate object paired with executable in pxrun, preflight PASS. px1 queued via card.sh. Not wired.
+- Round 2: 94030149 brought in 7 inherited proof corrections from clmega aa2d723d. Full merge-base gate PASS, not merely HEAD~2..HEAD.
+- 7d0a1a96 state-prepmix6, 5ee501ed cpu_check receipts. Guarded real blk.21 PASS with 12 QA/KV arrivals, invalid width negative, two orders. M6 63 VGPR, 864 B LDS, 8880 B text, private 0, compiler/strict ABI PASS. UPDATE 97 card gate forecast 392 us → history 0 us; speed run refused before queue, no speed credit. clmega asked to defer.
+- s16_1200b cancelled while waiting after CPU reproduction: obj/hsaco_gate.o lacked state_router; also old pause=20 would exit 2 at 1200. px1 cancelled in queue, no device run. Both in EXPLAINED.tsv.
+- w3 e5696434: CMake gate refreshed, per-arm PATH and reference reset, test_iq_prefill_flow_m6 PASS. Same mod/s2 as stp4. Diagnostic M6 router rejected an unrelated 4-wave pushmix template; actual 768-thread router 3 waves/SIMD, verified unchanged against exact stp4 SHA and ISA, tmp/w3router-stp4.log. Strict ABI PASS tmp/w3strict. --dry both positions PASS, preflight PASS. s16_1200c cancelled by coordinator before grant; no retry per UPDATE 99. mega4 all-on vs none failed scalar reference at both positions, no speed attribution.
+- 41cd7ca9 prepmix CPU switch only: rank-zero mock attention M1 9→8 and M6 10→9 launches, no device measurement. Both real layers PASS; full gate and mod/s4 preflight PASS. UPDATE 100 handover to dsmoe, no outstanding jobs.

@@ -1,0 +1,289 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_wave_score_m6.hip b/ops/kernels/vj_ds41_iq1m_wave_score_m6.hip
+index 978ffe19..8f4f3b04 100644
+--- a/ops/kernels/vj_ds41_iq1m_wave_score_m6.hip
++++ b/ops/kernels/vj_ds41_iq1m_wave_score_m6.hip
+@@ -26,6 +26,7 @@ __device__ __forceinline__ T __attribute__((address_space(1)))* as_global(uint64
+     return reinterpret_cast<T __attribute__((address_space(1)))*>(p);
+ }
+ 
++using F2 = float    __attribute__((ext_vector_type(2)));
+ using F4 = float    __attribute__((ext_vector_type(4)));
+ using U4 = uint32_t __attribute__((ext_vector_type(4)));
+ 
+@@ -75,7 +76,7 @@ __device__ __forceinline__ void sched_bar() {
+     __builtin_amdgcn_sched_barrier(0);
+ }
+ 
+-constexpr uint32_t kSelectM6KeyCap = 3072u; // 12 KiB key cache -> 15,392 B total LDS -> 4 WGs/CU
++constexpr uint32_t kSelectM6KeyCap = 15360u; // 60 KiB key cache -> 64,544 B LDS (M<=6 WGs across 60 CUs = 1 WG/CU!)
+ 
+ __device__ __forceinline__ uint32_t block_key8(
+     const float __attribute__((address_space(1)))* __restrict__ score,
+@@ -271,7 +272,7 @@ void vj_ds41_iq1m_wave_score_m6(WaveScoreM6Args a) {
+ //     Exact for DS4.1 MX4 queries (E2M1 * E8M0 per 32-dim block, from transform_query / idx_q_prep_m6):
+ //       2*E2M1 in [-12, +12] (signed int8), 32-dim dot exact in int32 via hardware v_dot4_i32_i8.
+ // =================================================================================================
+-extern "C" __global__ __launch_bounds__(256, 4)
++extern "C" __global__ __launch_bounds__(256, 5)
+ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+     if (a.abi != kIndexM6AbiMagic || !a.q_ptr || !a.keys_ptr || !a.weight_ptr || !a.out_ptr ||
+         !a.m_tokens || a.m_tokens > 6u || !a.n_max || a.q_stride < 4096u || a.w_stride < 32u) return;
+@@ -282,14 +283,13 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+     __shared__ union {
+         uint32_t raw_keys[128 * 17]; // 8,704 B: coalesced staging of 128 keys/half
+         struct {
+-            U4    q_i8[3][32][8];    // 12,288 B: [lm][h][blk*2 + half16] = 16 int8s (4 int8x4)
+-            float q_sc[3][32][4];    //  1,536 B: [lm][h][blk] = exact E8M0 block scale
+-            float w_c[3][32];        //    384 B: [lm][h] = head weights (0 VGPRs!)
++            U4    q_i8[2][32][8];    // 8,192 B: [lm][h][blk*2 + half16] = 16 int8s (4 int8x4)
++            F2    q_sc[2][32][2];    // 1,024 B: [lm][h][0..1] = 2x float2 E8M0 block scales
++            float w_c[2][32];        //   256 B: [lm][h] = head weights
+         } q;
+-    } lds;
++    } lds; // 9,472 B total -> breaks BOTH 5-WG/CU and 6-WG/CU LDS cliffs!
+ 
+     const uint32_t tid   = threadIdx.x;
+-    const uint32_t row   = base_row + tid;
+     const uint32_t n_wg  = (a.n_max - base_row < 256u) ? (a.n_max - base_row) : 256u;
+ 
+     // Phase 1: Coalesced HBM load of 256 keys in 2 halves of 128 keys -> decode once to 32 int8x4 VGPRs.
+@@ -301,14 +301,16 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+         const uint32_t h_off = half << 7;
+         const uint32_t h_cnt = (n_wg > h_off) ? ((n_wg - h_off < 128u) ? (n_wg - h_off) : 128u) : 0u;
+         if (h_cnt > 0u) {
++            uint32_t tid_k = tid;
++            asm("" : "+v"(tid_k));
+             const uint32_t h_base = base_row + h_off;
+             const uint32_t total_dw = (h_cnt << 4) + h_cnt;
+             const uint32_t __attribute__((address_space(1)))* __restrict__ src =
+                 as_global<const uint32_t>(a.keys_ptr) + ((static_cast<uint64_t>(h_base) << 4) + h_base);
+-            for (uint32_t j = tid; j < total_dw; j += 256u) lds.raw_keys[j] = src[j];
++            for (uint32_t j = tid_k; j < total_dw; j += 256u) lds.raw_keys[j] = src[j];
+             __syncthreads();
+-            if ((tid >> 7) == half) {
+-                const uint32_t lk = tid & 127u;
++            if ((tid_k >> 7) == half) {
++                const uint32_t lk = tid_k & 127u;
+                 const uint32_t sk = (lk < h_cnt) ? lk : 0u;
+                 const uint32_t koff = (sk << 4) + sk;
+                 #pragma unroll
+@@ -323,17 +325,16 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+         }
+     }
+ 
+-    // Phase 2: 1 or 2 passes of 3 tokens; all 32 heads x 3 tokens staged into 14.2 KiB LDS at once!
++    // Phase 2: 1..3 passes of 2 tokens (M=1..2 -> 1 pass, M=3..4 -> 2, M=5..6 -> 3), 9,472 B LDS.
+     const uint32_t M = a.m_tokens;
+-    const uint32_t n_passes = (M > 3u) ? 2u : 1u;
++    const uint32_t n_passes = (M + 1u) >> 1;
+ 
+     #pragma nounroll
+     for (uint32_t pass = 0u; pass < n_passes; ++pass) {
+         if (pass > 0u) __syncthreads();
+-        const uint32_t m_base = pass ? 3u : 0u;
++        const uint32_t m_base = pass << 1;
+ 
+-        // Stage all 32 heads x 3 tokens of MX4 FP32 queries -> exact (int8x4, E8M0 scale) in LDS.
+-        // Anchor tid_q inside pass so LLVM does not hoist 5 Q-staging address VGPRs across sdot4.
++        // 1-pass register-buffered L2 Q-staging: 4 back-to-back global_load_dwordx4 -> 0 second read!
+         {
+             uint32_t tid_q = tid;
+             asm("" : "+v"(tid_q));
+@@ -343,31 +344,35 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+             const uint32_t qb     = blk_id & 3u;
+             const float floor_v   = 6.0f * vj_csa::pow2i(-126);
+             #pragma nounroll
+-            for (uint32_t lm = 0u; lm < 3u; ++lm) {
++            for (uint32_t lm = 0u; lm < 2u; ++lm) {
+                 const uint32_t m = m_base + lm;
+                 if (m < M) {
+                     const float __attribute__((address_space(1)))* __restrict__ qp =
+                         as_global<const float>(a.q_ptr) + static_cast<uint64_t>(m) * a.q_stride +
+                         (blk_id << 5) + (half16 << 4);
++                    F4 v0, v1, v2, v3;
++                    __builtin_memcpy(&v0, qp + 0u,  sizeof(v0));
++                    __builtin_memcpy(&v1, qp + 4u,  sizeof(v1));
++                    __builtin_memcpy(&v2, qp + 8u,  sizeof(v2));
++                    __builtin_memcpy(&v3, qp + 12u, sizeof(v3));
+                     float amax = floor_v;
+-                    #pragma nounroll
+-                    for (uint32_t c = 0u; c < 4u; ++c) {
+-                        F4 v;
+-                        __builtin_memcpy(&v, qp + (c << 2), sizeof(v));
+-                        amax = fmaxf(amax, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
+-                    }
++                    amax = fmaxf(amax, fmaxf(fmaxf(fabsf(v0.x), fabsf(v0.y)), fmaxf(fabsf(v0.z), fabsf(v0.w))));
++                    amax = fmaxf(amax, fmaxf(fmaxf(fabsf(v1.x), fabsf(v1.y)), fmaxf(fabsf(v1.z), fabsf(v1.w))));
++                    amax = fmaxf(amax, fmaxf(fmaxf(fabsf(v2.x), fabsf(v2.y)), fmaxf(fabsf(v2.z), fabsf(v2.w))));
++                    amax = fmaxf(amax, fmaxf(fmaxf(fabsf(v3.x), fabsf(v3.y)), fmaxf(fabsf(v3.z), fabsf(v3.w))));
+                     amax = fmaxf(amax, __shfl_xor(amax, 1, 64));
+                     float scale_q;
+                     const uint8_t eb = vj_csa::e8m0_ceil_byte(amax * (1.0f / 6.0f), &scale_q);
+                     const float inv_s = vj_csa::u2f((255u - static_cast<uint32_t>(eb)) << 23);
+-                    uint32_t* q_dst = reinterpret_cast<uint32_t*>(&lds.q.q_i8[lm][qh][(qb << 1) | half16]);
+-                    #pragma nounroll
+-                    for (uint32_t c = 0u; c < 4u; ++c) {
+-                        F4 v;
+-                        __builtin_memcpy(&v, qp + (c << 2), sizeof(v));
+-                        q_dst[c] = pack_f4_to_i8x4(v, inv_s);
++                    U4 pk;
++                    pk.x = pack_f4_to_i8x4(v0, inv_s);
++                    pk.y = pack_f4_to_i8x4(v1, inv_s);
++                    pk.z = pack_f4_to_i8x4(v2, inv_s);
++                    pk.w = pack_f4_to_i8x4(v3, inv_s);
++                    lds.q.q_i8[lm][qh][(qb << 1) | half16] = pk;
++                    if (half16 == 0u) {
++                        reinterpret_cast<float*>(&lds.q.q_sc[lm][qh][0])[qb] = scale_q * 0.25f;
+                     }
+-                    if (half16 == 0u) lds.q.q_sc[lm][qh][qb] = scale_q * 0.25f;
+                     if (tid_q < 32u) {
+                         const float __attribute__((address_space(1)))* __restrict__ wp =
+                             as_global<const float>(a.weight_ptr) + static_cast<uint64_t>(m) * a.w_stride;
+@@ -378,9 +383,9 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+         }
+         __syncthreads();
+ 
+-        // Score all 3 tokens x 32 heads with wave-uniform broadcast LDS reads + hardware v_dot4_i32_i8!
++        // Score 2 tokens x 32 heads with prefetched F2 q_sc + w_c (0 q_sc/w_c LDS stalls!) + v_dot4!
+         #pragma nounroll
+-        for (uint32_t lm = 0u; lm < 3u; ++lm) {
++        for (uint32_t lm = 0u; lm < 2u; ++lm) {
+             const uint32_t m = m_base + lm;
+             if (m < M) {
+                 float sum = 0.0f;
+@@ -389,8 +394,9 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+                     const U4* qp = lds.q.q_i8[lm][h];
+                     U4 qA = qp[0];
+                     U4 qB = qp[1];
++                    const F2 qsc01 = lds.q.q_sc[lm][h][0];
+                     float dot = 0.0f;
+-                    // Block 0 (dims 0..31)
++                    // Block 0 (dims 0..31): qsc01 already in flight behind 8 v_dot4s!
+                     {
+                         int32_t acc = sdot4_i8(qA.x, k_i8[0], 0);
+                         acc = sdot4_i8(qA.y, k_i8[1], acc);
+@@ -404,16 +410,20 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+                         acc = sdot4_i8(qB.w, k_i8[7], acc);
+                         qB = qp[3];
+                         const float ks = vj_csa::e8m0_dec(static_cast<uint8_t>(k_sc_word));
+-                        dot = fmaf(static_cast<float>(acc), lds.q.q_sc[lm][h][0] * ks, 0.0f);
++                        dot = fmaf(static_cast<float>(acc), qsc01.x * ks, 0.0f);
+                         sched_bar();
+                     }
+-                    // Block 1 (dims 32..63)
++                    // Block 1 (dims 32..63): prefetch qsc23 + wc behind block 1 & 2 v_dot4s!
++                    F2 qsc23;
++                    float wc;
+                     {
+                         int32_t acc = sdot4_i8(qA.x, k_i8[8], 0);
+                         acc = sdot4_i8(qA.y, k_i8[9], acc);
+                         acc = sdot4_i8(qA.z, k_i8[10], acc);
+                         acc = sdot4_i8(qA.w, k_i8[11], acc);
+                         qA = qp[4];
++                        qsc23 = lds.q.q_sc[lm][h][1];
++                        wc    = lds.q.w_c[lm][h];
+                         sched_bar();
+                         acc = sdot4_i8(qB.x, k_i8[12], acc);
+                         acc = sdot4_i8(qB.y, k_i8[13], acc);
+@@ -421,7 +431,7 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+                         acc = sdot4_i8(qB.w, k_i8[15], acc);
+                         qB = qp[5];
+                         const float ks = vj_csa::e8m0_dec(static_cast<uint8_t>(k_sc_word >> 8));
+-                        dot = fmaf(static_cast<float>(acc), lds.q.q_sc[lm][h][1] * ks, dot);
++                        dot = fmaf(static_cast<float>(acc), qsc01.y * ks, dot);
+                         sched_bar();
+                     }
+                     // Block 2 (dims 64..95)
+@@ -438,7 +448,7 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+                         acc = sdot4_i8(qB.w, k_i8[23], acc);
+                         qB = qp[7];
+                         const float ks = vj_csa::e8m0_dec(static_cast<uint8_t>(k_sc_word >> 16));
+-                        dot = fmaf(static_cast<float>(acc), lds.q.q_sc[lm][h][2] * ks, dot);
++                        dot = fmaf(static_cast<float>(acc), qsc23.x * ks, dot);
+                         sched_bar();
+                     }
+                     // Block 3 (dims 96..127)
+@@ -453,10 +463,11 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+                         acc = sdot4_i8(qB.z, k_i8[30], acc);
+                         acc = sdot4_i8(qB.w, k_i8[31], acc);
+                         const float ks = vj_csa::e8m0_dec(static_cast<uint8_t>(k_sc_word >> 24));
+-                        dot = fmaf(static_cast<float>(acc), lds.q.q_sc[lm][h][3] * ks, dot);
++                        dot = fmaf(static_cast<float>(acc), qsc23.y * ks, dot);
+                     }
+-                    sum += fmaf(fmaxf(dot, 0.0f), lds.q.w_c[lm][h], 0.0f);
++                    sum += fmaf(fmaxf(dot, 0.0f), wc, 0.0f);
+                 }
++                const uint32_t row = base_row + tid;
+                 if (row < a.n[m]) {
+                     as_global<float>(a.out_ptr)[static_cast<uint64_t>(m) * a.out_stride + row] =
+                         sum * (1.0f / 64.0f);
+@@ -471,7 +482,7 @@ void vj_ds41_iq1m_wave_score_mx4_m6(WaveScoreM6Args a) {
+ // 2. 6-row parallel top-512 index selector + optional 2048x8 candidate mask builder/consumer.
+ //    Grid: x = m_tokens * 256 (M parallel WGs across M CUs), y = 1, block = 256.
+ // =================================================================================================
+-extern "C" __global__ __launch_bounds__(256, 4)
++extern "C" __global__ __launch_bounds__(256, 1)
+ void vj_ds41_iq1m_idx_select_m6(IdxSelectM6Args a) {
+     if (a.abi != kIndexM6AbiMagic || !a.score_ptr || !a.sel_ptr ||
+         !a.m_tokens || a.m_tokens > 6u || a.sel_stride < 512u ||
+@@ -549,9 +560,14 @@ void vj_ds41_iq1m_idx_select_m6(IdxSelectM6Args a) {
+                 bool keep = (key > thr) || (tie && (tie_seen + off + before < rem));
+                 if (key == 0x007fffffu) keep = false; // drop -inf blocks
+                 const uint32_t lo = b << 3;
+-                for (uint32_t i = 0u; i < 8u; ++i) {
+-                    const uint32_t pt = lo + i;
+-                    if (pt < n) cand_mask[pt] = keep ? 1u : 0u;
++                if (lo + 8u <= n) {
++                    const uint64_t mask8 = keep ? 0x0101010101010101ull : 0ull;
++                    __builtin_memcpy(cand_mask + lo, &mask8, sizeof(mask8));
++                } else {
++                    for (uint32_t i = 0u; i < 8u; ++i) {
++                        const uint32_t pt = lo + i;
++                        if (pt < n) cand_mask[pt] = keep ? 1u : 0u;
++                    }
+                 }
+             }
+             tie_seen += total;
+@@ -566,17 +582,16 @@ void vj_ds41_iq1m_idx_select_m6(IdxSelectM6Args a) {
+     }
+ 
+     // Phase B: top-min(512, n) ascending index selection with exact tie-breaking.
++    // Cache the first min(n, 15360) keys in LDS (100% for n<=15360; 93.75% for n=16384 -> 4.7x fewer global reads!).
+     const bool use_mask = ((a.flags & 2u) != 0u) && (cand_mask != nullptr);
+     const uint32_t kth = n < 512u ? n : 512u;
+-    const bool cache_pos = (n <= kSelectM6KeyCap);
+-    if (cache_pos) {
+-        for (uint32_t t = tid; t < n; t += 256u) {
+-            float f = score[t];
+-            if (use_mask && !cand_mask[t]) f = vj_csa::neg_inf_f();
+-            keys[t] = vj_csa::float_key(f);
+-        }
+-        __syncthreads();
++    const uint32_t n_cached = (n < kSelectM6KeyCap) ? n : kSelectM6KeyCap;
++    for (uint32_t t = tid; t < n_cached; t += 256u) {
++        float f = score[t];
++        if (use_mask && !cand_mask[t]) f = vj_csa::neg_inf_f();
++        keys[t] = vj_csa::float_key(f);
+     }
++    __syncthreads();
+     uint32_t prefix = 0u, remaining = kth;
+     for (int pass = 3; pass >= 0; --pass) {
+         hist[tid] = 0u;
+@@ -584,7 +599,7 @@ void vj_ds41_iq1m_idx_select_m6(IdxSelectM6Args a) {
+         const uint32_t sh = static_cast<uint32_t>(pass) << 3;
+         for (uint32_t t = tid; t < n; t += 256u) {
+             uint32_t key;
+-            if (cache_pos) {
++            if (t < n_cached) {
+                 key = keys[t];
+             } else {
+                 float f = score[t];
+@@ -610,7 +625,7 @@ void vj_ds41_iq1m_idx_select_m6(IdxSelectM6Args a) {
+         const bool valid = (t < n);
+         uint32_t key = 0u;
+         if (valid) {
+-            if (cache_pos) {
++            if (t < n_cached) {
+                 key = keys[t];
+             } else {
+                 float f = score[t];

@@ -1,0 +1,52 @@
+From 47190ac1e451ed29025dcda4e525add62b8846d3 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 18:16:03 +0100
+Subject: [PATCH] Price deep shared screen against M3 full four-row
+ verification, not accepted throughput
+
+---
+ proofs/hy41-deep-screen/p.json     | 10 ++++++++++
+ proofs/hy41-deep-screen/proof.json | 14 ++++++++++++++
+ 2 files changed, 24 insertions(+)
+ create mode 100644 proofs/hy41-deep-screen/p.json
+ create mode 100644 proofs/hy41-deep-screen/proof.json
+
+diff --git a/proofs/hy41-deep-screen/p.json b/proofs/hy41-deep-screen/p.json
+new file mode 100644
+index 00000000..642ceebf
+--- /dev/null
++++ b/proofs/hy41-deep-screen/p.json
+@@ -0,0 +1,10 @@
++{
++  "id":"hy41-deep-screen", "context":980144,
++  "changes":[{
++    "op":"index_scan", "before_us":659.376, "after_us":634.376,
++    "before":{"label":"MEASURED","source":"MRI 1227 card 0, 980K drafts width 4: 7912.516 us stamped across 12 layers, legacy scan also used by M3 at depth. Not a new M3 stamp."},
++    "after":{"label":"DERIVED","source":"Carry the full measured-minus-simulated gap. Per layer synthetic gfx906 M3 baseline 4x70.573 us minus shared 60.964 and 4x45.194 = 40.552 us. Reserve 15.552 us for the extra packet, overlap, peer and data differences. No launch credit."},
++    "launches_saved":0
++  }],
++  "refuted_if":"Any list, token, or logit mismatch, or matched plain four-row verify at 980K fails to improve by 300 us."
++}
+diff --git a/proofs/hy41-deep-screen/proof.json b/proofs/hy41-deep-screen/proof.json
+new file mode 100644
+index 00000000..f668fcc0
+--- /dev/null
++++ b/proofs/hy41-deep-screen/proof.json
+@@ -0,0 +1,14 @@
++{
++  "claim":"Opt-in VJ_HY41_SCREEN_ROWS=1. ESTIMATE for a complete four-row verify pass near 980K vs M3, not raw, a committed token, or wall rate.",
++  "baseline_us":23967, "forecast_us":23667,
++  "inputs":[
++    {"label":"MEASURED","source":"spd/work/cards/cert-bab54646-deep.log first 980K answer ask-0d0b89039cb6, 207 width-4 passes, median us", "value":23967},
++    {"label":"DERIVED","source":"Synthetic ISA simulator pos=980143 card 2 M4. 12 x (4 x 70.573 - 60.964 - 4 x 45.194) us. Local peer destinations; no sums across cards.","value":486.624},
++    {"label":"ESTIMATE","source":"Retain 25 us/layer; reserve the balance against extra launch, cache, real survivor distribution, peer and overlap uncertainty.","value":300}
++  ],
++  "impact":{"step_us_saved":300,"scope":"980K four-row verify pass"},
++  "refuted_if":"Any different token IDs, best logits or cells, or paired plain 980K M4 improvement below 300 us. Require raw and shorter widths not to regress separately.",
++  "iron_rule":[["prove","--hw","3x_mi50_gfx906","--model","hy41_iq3s_tp3","--proposal","p.json"]],
++  "cpu_check":{"log":"spf/work/cpu.log"},
++  "simulator":{"version":"d6476e8ccf61","log":"spf/work/sim.log"}
++}
+-- 
+2.43.0
+

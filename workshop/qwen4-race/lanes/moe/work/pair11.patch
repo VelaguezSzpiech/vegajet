@@ -1,0 +1,134 @@
+diff --git a/ops/kernels/q4/vj_q4_moe_l.hip b/ops/kernels/q4/vj_q4_moe_l.hip
+index d766641c..9bd0afa8 100644
+--- a/ops/kernels/q4/vj_q4_moe_l.hip
++++ b/ops/kernels/q4/vj_q4_moe_l.hip
+@@ -390,6 +390,61 @@ template<unsigned F> __device__ __forceinline__ void sixDown8(MoeGrpDownKA a,Tas
+ }
+ STRIDE8(vj_q4_six_dn5,kWFmtQ5K,MoeGrpDownKA,sixDown8,256,pad0)
+ STRIDE8(vj_q4_six_dn6,kWFmtQ6K,MoeGrpDownKA,sixDown8,256,pad0)
++// Two adjacent gate/up pairs per wave. Keep the activation in LDS for
++// both passes, then compute SiLU with two waves. No special tail is needed
++// on the 160- and 192-wide shards. The quantizer stays a separate launch.
++namespace {
++__device__ __forceinline__ GatePair8* pairs16() { __shared__ GatePair8 tile[128]; return tile; }
++template<unsigned F> __device__ __forceinline__ void pairUp16(MoeGrpUpKA a,Task8 task,unsigned) {
++    auto& [x,d,s]=tile8();
++    unsigned tid=threadIdx.x;
++#ifndef Q4_EMU
++    // Keep address VGPRs local to the current persistent task.
++    asm volatile("v_mov_b32 %0,%1" : "=v"(tid) : "v"(tid));
++#endif
++    unsigned lane=tid&63,wave=Q4_UNIFORM(tid>>6);
++    Plane8<F> p(a,task.e,a.ff*128);
++    uint4 x0{},x1{}; float dx=0.f; int sx=0;
++    if (wave<task.n) {
++        unsigned m=task.pick(wave)>>3;
++        auto src=make_srd(VJ_GLOBAL_PTR(const void,a.xq),kMaxBatch*kD);
++        x0=buf_ld<uint4>(src,lane*16,m*kD);
++        x1=buf_ld<uint4>(src,lane*16,m*kD+1024);
++        dx=buf_ld<float>(make_srd(VJ_GLOBAL_PTR(const void,a.xd),kMaxBatch*256),lane*4,m*256);
++        if constexpr (F!=kWFmtQ8) sx=buf_ld<int32_t>(make_srd(VJ_GLOBAL_PTR(const void,a.xs),kMaxBatch*256),lane*4,m*256);
++    }
++    Q4_SCHED_BARRIER();
++#pragma unroll
++    for (unsigned pass=0;pass<2;++pass) {
++        unsigned j=wave*2+pass,r=blockIdx.x*16+j;
++        auto g=p.load(lane,r*64),u=p.load(lane,(r+a.ff)*64);
++        if (!pass) {
++            Q4_SCHED_BARRIER();
++            if (wave<task.n) {
++                unsigned i=(lane>>1)+64*(lane&1);
++                x[wave][i]=x0; x[wave][i+32]=x1; d[wave][lane]=dx;
++                if constexpr (F!=kWFmtQ8) s[wave][lane]=sx;
++            }
++            __syncthreads();
++        }
++#pragma unroll 1
++        for (unsigned t=0;t<task.n;++t) {
++            auto l=x[t][lane],h=x[t][lane+64];
++            int sum=F==kWFmtQ8?0:s[t][lane];
++            float gate=streamSum64(g.dot(l,h,d[t][lane],sum));
++            float val=streamSum64(u.dot(l,h,d[t][lane],sum));
++            if (lane==63) pairs16()[t*16+j]={gate,val};
++        }
++    }
++    __syncthreads();
++    if (tid<16*task.n) {
++        auto v=pairs16()[tid];
++        VJ_GLOBAL_PTR(float,a.h_xq)[task.out(tid>>4)*a.ff+blockIdx.x*16+(tid&15)]=silu_dev(v.gate)*v.val;
++    }
++}
++}
++STRIDE8(vj_q4_pair16_up4,kWFmtQ4K,MoeGrpUpKA,pairUp16,512,single_pass)
++STRIDE8(vj_q4_pair16_up5,kWFmtQ5K,MoeGrpUpKA,pairUp16,512,single_pass)
+ #undef STRIDE8
+ #undef STRIDE_OCC
+ 
+diff --git a/tools/q4/q4_moe.hpp b/tools/q4/q4_moe.hpp
+index e74b9c89..9d4a9652 100644
+--- a/tools/q4/q4_moe.hpp
++++ b/tools/q4/q4_moe.hpp
+@@ -14,6 +14,8 @@ struct Moe8Kernels {
+     bool stream_loaded = false;
+     vjhsa::Kernel six_plan, six5, six6;
+     bool six_loaded = false;
++    vjhsa::Kernel pair4, pair5;
++    bool pair_loaded = false;
+     bool loaded = false, tail_loaded = false, tile_loaded = false, stride_loaded = false;
+ 
+     template<class Load> void load(Load& L) {
+@@ -40,8 +42,15 @@ struct Moe8Kernels {
+                     stream5 = L("vj_q4_moe_l", "vj_q4_stream_up5");
+                     stream_down6 = L("vj_q4_moe_l", "vj_q4_stream_dn6");
+                     stream_loaded = true;
+-                    if (std::getenv("VJ_Q4_MOE_SIX")) {
++                    const bool pair_requested = std::getenv("VJ_Q4_MOE_PAIR") != nullptr;
++                    if (pair_requested || std::getenv("VJ_Q4_MOE_SIX"))
+                         six_plan = L("vj_q4_moe_l", "vj_q4_six_plan");
++                    if (pair_requested) {
++                        pair4 = L("vj_q4_moe_l", "vj_q4_pair16_up4");
++                        pair5 = L("vj_q4_moe_l", "vj_q4_pair16_up5");
++                        pair_loaded = true;
++                    }
++                    if (std::getenv("VJ_Q4_MOE_SIX")) {
+                         six5 = L("vj_q4_moe_l", "vj_q4_six_dn5");
+                         six6 = L("vj_q4_moe_l", "vj_q4_six_dn6");
+                         six_loaded = true;
+@@ -77,6 +86,11 @@ struct Moe8Kernels {
+         return text && text[0] == '1' && !text[1];
+     }
+ 
++    bool paired() const {
++        const char* text = pair_loaded ? std::getenv("VJ_Q4_MOE_PAIR") : nullptr;
++        return text && text[0] == '1' && !text[1];
++    }
++
+     bool six() const {
+         const char* text = six_loaded ? std::getenv("VJ_Q4_MOE_SIX") : nullptr;
+         return text && text[0] == '1' && !text[1];
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index 43ae4933..755494d1 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -1137,7 +1137,8 @@ public:
+             const unsigned stride = use8 && tiled ? eight.stride(window.count) : 0u;
+             const bool stream = stride && eight.stream();
+             const bool six = stream && eight.six();
+-            if (!joint) R.q.dispatch(six ? eight.six_plan : use8 ? eight.plan : R.k.moe_plan, pka, true, 1, 1, 1, 256);
++            const bool paired = stream && eight.paired();
++            if (!joint) R.q.dispatch((paired || six) ? eight.six_plan : use8 ? eight.plan : R.k.moe_plan, pka, true, 1, 1, 1, 256);
+             const uint32_t max_tasks = window.count * cfg.top_k + (window.count + 3u) / 4u;
+ 
+             const bool use_f32_grp = !(L.exp_gate_up.fmt == kWFmtQ4 && L.sh_gate_up.fmt == kWFmtQ4) &&
+@@ -1158,7 +1159,10 @@ public:
+                 const auto& up5 = stream ? eight.stream5 : stride ? eight.stride5 : eight.epi5;
+                 const auto& down5 = six ? eight.six5 : stride_down ? eight.stride_down5 : eight.packed5;
+                 const auto& down6 = six ? eight.six6 : stream ? eight.stream_down6 : eight.packed6;
+-                R.q.dispatch(L.exp_gate_up.fmt == kWFmtQ4K ? up4 : up5, uka, true, ff / 8u, stride ? stride : max_tasks, 1, 512);
++                if (paired)
++                    R.q.dispatch(L.exp_gate_up.fmt == kWFmtQ4K ? eight.pair4 : eight.pair5, uka, true, ff / 16u, stride, 1, 512);
++                else
++                    R.q.dispatch(L.exp_gate_up.fmt == kWFmtQ4K ? up4 : up5, uka, true, ff / 8u, stride ? stride : max_tasks, 1, 512);
+                 R.q.dispatch(eight.quant, dka, true, window.count * 9u, 1, 1, 256);
+                 R.q.dispatch(L.exp_down.fmt == kWFmtQ5K ? down5 : down6, dka, true, six ? (kD+79u)/80u : kD / 64u, stride_down ? stride : max_tasks, 1, 256);
+             } else if (use8) {

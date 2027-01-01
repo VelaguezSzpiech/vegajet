@@ -1,0 +1,26 @@
+--- /srv/dev/projects/irongate/sim/emu.cpp	2026-12-25 11:03:52.569008314 +0100
++++ work/tmp/diag/emu.cpp	2026-12-26 01:17:13.965682374 +0100
+@@ -461,7 +461,12 @@
+     while (!q.empty() || [&] { if (loose) return false; for (auto& m : meet) for (auto& z : m.second.wait) q.push({now_, z.second}); loose = true; return !q.empty(); }()) {
+         if (gone) return false;
+         const auto [t, id] = q.top(); now_ = t; q.pop(); Tw& x = w[id]; Cu& c = cu[x.cu]; const Trace& tr = *x.tr;
+-        if (x.pc >= tr.ev.size()) { double e = t; for (double v : x.vm) e = std::max(e, v); end = std::max(end, e); --c.load[x.simd]; if (!--gs[x.group].left) { c.ldsb -= lds; g.drop(x.group); place(e); } x.vm = {}; x.lg = {}; continue; }
++        if (x.pc >= tr.ev.size()) { double e = t; for (double v : x.vm) e = std::max(e, v); end = std::max(end, e); --c.load[x.simd]; auto& s = gs[x.group]; if (!--s.left) { c.ldsb -= lds; g.drop(x.group); place(e); }
++            else if (s.parked.size() == s.left && !getenv("MIX_ORIGINAL")) {
++                for (u32 i : s.parked) q.push({std::max(s.t,e)+8,i});
++                s.parked.clear(); s.t = 0;
++            }
++            x.vm = {}; x.lg = {}; continue; }
+         const Ev z = tr.ev[x.pc]; const bool row = z.n & ROW; const Ev e = row ? Ev{z.op + x.sub, 0, 0} : Ev{z.op, z.at, z.n & ~SYNC}; const bool sync = !row && z.n & SYNC; const Op& o = P.ops[e.op]; auto step1 = [&] { if (row && ++x.sub < (z.n & ~ROW)) return; x.sub = 0; ++x.pc; }; double nxt = t + 4;
+         if (!ic[x.cu / 3].hit(u64(o.pc) >> 6)) { q.push({t + p.fetch, id}); continue; }
+         switch (o.unit) {
+@@ -490,6 +495,9 @@
+         step1(); R.instr += 1; q.push({nxt, id});
+     }
+     if (tlf) fclose(tlf);
++    u32 parked = 0, stuck = 0;
++    for(auto& s:gs) { parked += s.parked.size(); stuck += !s.parked.empty(); }
++    fprintf(stderr,"groups %u placed %u stuck %u parked %u\n",G,next,stuck,parked);
+     R.us = p.launch + end / p.clock; R.start_us = disp / p.clock; R.waves_simd = per; R.at_once = lds ? std::min<double>(per * 4 / nw, 65536 / lds) : per * 4 / nw; return true;
+ }
+ // ---- interface for isa.py / card.py ----

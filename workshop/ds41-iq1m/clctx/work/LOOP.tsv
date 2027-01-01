@@ -1,0 +1,74 @@
+12-25 18:10:11	1	MEASURE	clctx/work/cards/far4.log	1M, six rows, 59.33 ms: index scan of card 0 14.68 ms (layers 2/8/14 one launch per row), dense 6.8, attention core 5.1, scan of layer 20 on three cards 3.1
+12-25 18:10:11	1	RANK	wave_score	14.68	5.55	six launches read the same keys one after another in layers 2, 8, 14; one pass reads them once per group of rows, 262,144: 6.57 ms
+12-25 18:10:11	1	LOOKUP	DEAD_ENDS, LEARNED, TRIALS: nothing on a one-pass long scan; proof attn-wave-score-mx4-m6 (kernel exists, bit-exact for MX4 queries, 2,370 to 738 us at 262,144) was only used below 32,768 rows
+12-25 18:11:04	1	PROVE	idxbatch	10710
+12-25 18:11:04	1	CPU	idxbatch	10710
+12-25 18:11:04	1	CARD	far4	rc=0
+12-25 18:11:04	1	LEARN	9123	9205	one pass over the keys for two rows at 1M (six at 256K: 4,022 us saved); proof written after the run, so forecast is the sum of packet times, not a prediction
+12-25 18:36:04	2	MEASURE	clctx/work/traces/far4.p1047920.tsv	layer 20 six rows 6.55 ms (scan 3.04, radix 1.89, copies and waits 1.62), layers 2/8/14 2.24 ms each
+12-25 18:36:10	2	RANK	wave_score	6.55	1.55	layer 20 at 1M six rows: each card its third, own selection, card 0 merges
+12-25 18:36:10	2	LOOKUP	DEAD_ENDS, LEARNED, TRIALS searched for radix, split, distributed scoring: batched radix measured on one card (attn/work/cardlaunch_v9*), never switched on because six rows of scores do not fit the 5 MiB area; a third per card does
+12-25 18:45:16	2	PROVE	l20split	2370
+12-25 19:03:35	2	CPU	l20split	2370
+12-25 19:07:29	2	JOIN	cc761d6c
+12-25 19:07:29	3	MEASURE	clctx/work/traces/far4.p1047920.tsv	1M, six rows, packet times with idxbatch: layers 2/8/14 2.24 ms each (scan 1.60, radix 0.64), layer 20 6.55 ms (scan 3.04, radix 1.89, copies and waits 1.62): 13.3 ms together
+12-25 19:07:29	3	RANK	wave_score	13.28	3.99	layers 20, 2, 8, 14 at 1M, six rows: every card scores and selects from its own third, card 0 merges; target = 1.53 for layer 20 + 3 x 0.82 (DERIVED)
+12-25 19:07:29	3	LOOKUP	Same search as cycle 2 (radix, split, distributed scoring in DEAD_ENDS, LEARNED, TRIALS): batched radix measured on one card only (attn/work/cardlaunch_v9*), never switched on; nothing on a split of layers 2, 8, 14
+12-25 19:07:30	3	PROVE	l20split,idxsplit	6061
+12-25 19:07:30	3	CPU	l20split,idxsplit	6061
+12-25 19:34:52	3	CARD	split2-256k	rc=0
+12-25 19:34:52	3	LEARN	2100	3455	l20split+idxsplit, six rows, wall medians: 256K 3,455 us saved against 2,100 DERIVED, 1M 9,504 against 9,200. Packet times at 256K show 2,272 per step, the index cluster alone 2,553: layers 2/8/14 fall from 913 to 353 us each (forecast 380 after, but the 62 us of host gaps per layer were not counted), layer 20 from 1,446 to 573 (forecast 670 to 730). So about 450 us are model error (host gaps, smaller radix), the other about 0.9 ms is only in the untraced medians (4 repeats per arm) and not expl
+12-25 20:18:07	4	MEASURE	clctx/work/traces/split2-256k.p1200.tsv	one row at 262,064: no card works 2,216 us per step, 1,873 of it before and after the selections of the eight index layers (longchain_idle.log)
+12-25 20:18:07	4	RANK	host_wait	1.873	0.193	eight index layers, one row at 256K: selection queued inside the chain, no host in between; target = 1.873 less the 1.68 claimed
+12-25 20:18:07	4	LOOKUP	Precedent flow-chain-all40 (all40_p16_ab2: four source layers at position 16 chained, 0.8 ms); LEARNED cycle 3: 62 us host gap per layer; nothing in DEAD_ENDS on the long selection inside the chain
+12-25 20:18:08	4	PROVE	longchain	1503
+12-25 20:18:08	4	CPU	longchain	1503
+12-25 20:55:13	4	CARD	long6a-256k	rc=0
+12-25 20:55:13	4	LEARN	1680	1513	longchain, one row at 262,128, bit-equal 5/5 (long6a-256k): 15.056 -> 13.543 ms; gate credit 1,503. The forecast took all host waits as gain; long5a (kernels of the other layers, now longsum) gave 1,501, so those kernels bring nothing measurable. Idle 2,049 -> 44 us in that run, but the step gained only 1.5 ms
+12-25 21:01:16	5	MEASURE	clctx/work/traces/long6a-256k.p262128.tsv	one row, 262,128 against 1,200 words, longchain on: step 13,505 against 11,831 us (+1,674). Index on card 0 230 -> 1,809 us (+1,579): scan 73 -> 615, selection 0 -> 432, consumers 24-36 112 -> 674, ids and query 45 -> 88. No card works: 52 us. Cards 1 and 2 wait 1.7 to 1.8 ms longer
+12-25 21:32:34	5	RESULT	longchain,l20split,idxsplit	1500	1850	comb2, all long switches together against off, bit-equal in every row count and position. Saved ms per step, forecast in brackets: one row 256K 1.85 (1.5), 1M 3.76 (3.9); six rows 256K 9.74 (10.3), 1M 21.15 (21.2). Running decode 256K 63.1 to 73.1, 1M 54.4 to 68.4 words/s. The single gains add up within 6 percent, except one row at 256K, 23 percent better than forecast.
+12-25 23:24:28	5	RANK	attention_core	5520	2500	38 launches of csa_m6_f32_t3 at 1M, 3,650 us at 1,200: rows no token of the wave needs are computed; read once per token half
+12-25 23:24:28	5	LOOKUP	DEAD_ENDS csaquad and csasix: wrong values because bank_mask was read as lane mod 4 by kernel and simulator; csasix layout (one token, four heads per wave) reused with new row sums
+12-25 23:30:26	5	PROVE	csarows	3055
+12-25 23:30:38	5	CPU	csarows	3055
+12-25 23:46:20	5	RESULT	csarows	3055	2646	rows1a, one card: 1M picks, six rows 145.3 to 75.7 us per launch x 38 layers (DERIVED); at 1,200 0.58 ms against 1.14. The old kernel is simulated right (81.9/83.6, 145.9/145.3), the new one 17 to 21 percent too fast at 3 and 6 rows, near and far, so it is a price per instruction and no fixed cost. Not the scalar cache: the score loop has 3 scalar loads in 555 instructions, the value loop none. Likely, not proven: instruction fetch, 21 KB of long unrolled loops with 8-byte codes
+12-26 00:54:26	5	CARD	rows1b	rc=0
+12-26 00:54:26	5	LEARN	2911	2675	csarows within 64 registers, rows1b on one card at the 1M picks, six rows 145.4 to 74.9 us per launch x 38 layers; whole model rows3b saved 1.60 ms at six rows because its text shares more picks (forecast at those picks 1.57)
+12-26 00:54:26	6	MEASURE	clctx/work/traces/comb2.p1047920.tsv	one step at 1,047,920, card 0: selection 4 x 169 us at every row count, scans 634 us at one row and 2,424 at six, late scores 4 x 42 us per row
+12-26 00:54:38	6	RANK	index_scan	5.35	3.4	six rows at 1,047,920: scans 2,424 us, late scores 992, selections 676 of 5,347 in the index on card 0; one row 2.3 ms, 0.85 to gain there
+12-26 00:54:38	6	LOOKUP	DEAD_ENDS: 0 lines on the index kernels, read before the work (see NOTES); none covers queries in scalar registers, scoring lists without a copy, or selection by counting
+12-26 00:54:38	6	PROVE	idxscan	1408
+12-26 00:54:38	6	CPU	idxscan	1408
+12-26 02:13:59	6	CARD	idx1e	rc=75
+12-26 02:13:59	6	LEARN	1408	1463	idx1e on card 0, six rows at 1M, lower case (wide spread in the late lists): 3 x 210 + 400 + 4 x 108 us; narrow spread 2,093; whole model still open (idx1b)
+12-26 02:13:59	7	MEASURE	clctx/work/cards/idx1e.log	after idxscan, card 0 at 1M: the split layers 2, 8, 14 still select in eleven launches per cut, scans now 75/167/310 us
+12-26 02:14:03	7	RANK	index_scan	5.35	3.4	idxscan and idxcut together in the whole model at 1M, six rows: index 5.35 ms, 1,626 us claimed by both proofs
+12-26 02:14:03	7	LOOKUP	same two switches as cycle 6; DEAD_ENDS has no line on cut selection in two launches; astra3 tiled and recursive selectors are other kernels, below 0.5 ms
+12-26 02:14:03	7	PROVE	idxscan,idxcut	1631
+12-26 02:14:09	7	CPU	idxscan,idxcut	1631
+12-26 02:34:15	7	CARD	idx1b	rc=0
+12-26 02:34:15	7	LEARN	1660	2170	idx1b whole model at 1,047,856, draft mix; one row 1.06 as forecast, three rows 2.29 against 1.51; bit-equal at 1 to 6 rows, at 1,200 no change
+12-26 02:50:46	8	MEASURE	clctx/work/cards/idx1b.log	whole step at 1M, three rows 25.5 ms off, 23.2 on; parts so far measured one by one: p8 0.86, csarows 1.84, idxscan 2.29 ms
+12-26 02:50:47	8	RANK	index_scan	25.49	22.6	all finished switches together in the merged version; three rows at 1M 27.6 to 22.6 ms expected
+12-26 02:50:51	8	LOOKUP	read whole-model logs rows3b, rows3c, dmodel1, dmodel2, dmodel256, hill2, hill3, idx1b: each part bit-equal and faster alone or on top of another; no run yet with all of them together, none of idxscan at 256K
+12-26 02:51:07	8	PROVE	long-all	3192
+12-26 02:58:21	8	CPU	long-all	3192
+12-26 03:28:01	8	CARD	all1b	rc=90
+12-26 03:28:17	8	LEARN	5140	5200	all1b whole model, all finished switches together, draft mix at 1,047,856; at 262,064 4.11 ms against 3.69; one row 0.98 and 1.29 ms, more than forecast; parts add up without loss; 36 of 36 bit comparisons equal; rc=90 only from the activity text for three rows
+12-26 10:33:33	9	MEASURE	clprefill/work/cards/comb1m_a.log	same text at 1M: mean step today 27.84 ms; of the 8.4 ms saved by the combined run about 3.5 are RAM waiting, 0.4 p8, 2.22 the kernels now on by default
+12-26 10:33:33	9	RANK	decode_kernels_default	27.84	25.62	kernels of merge-dec2 alone against the staging set, not measured in the draft loop without p8 and extra slots; decides on the default
+12-26 10:33:33	9	LOOKUP	read combined-1m, long-all, iq1-experts-joint, all1b, whole1, idx1b: every kernel exact and faster alone, never run together in the draft loop without p8 and slots
+12-26 10:33:33	9	PROVE	kernels-1m	2523
+12-26 10:33:33	9	CPU	kernels-1m	2523
+12-26 11:08:15	9	CARD	kern1m_a	rc=0
+12-26 11:08:15	9	LEARN	nan	9130	NO RATIO: forecast 2,222 us and measurement price different changes. kern1m_a +45.9 % same text (40.0-52.0), bits equal, KEPT. Base staging lacked idxbatch, idxsplit20, idxsplitlow, longchain (0x702000000000000); the forecast came from the combined run, whose base had them. 9,130 us per step without RAM wait on the old arm's steps, DERIVED: 6.6 ms the four switches, 2.5 the forecast kernels (2.40 by its method). Baseline ordered wrongly, model not refuted
+12-26 17:17:03	10	MEASURE	main/work/cards/ms1_r1c.log	chat behind 1M with 36 slots: 5.9 and 3.6 ms per step wait for RAM experts, 18.1 and 13.9 of them; 374 MB of card memory unused
+12-26 17:17:18	10	RANK	chat_ram_expert_waits_at_1M	5.51	2.43	wait per draft step near 1M with 36 slots; 140 slots beside the tile buffers hold 0.88 of the measured saving of 188
+12-26 17:17:18	10	LOOKUP	read chat-slots-1m, slots-1m, slots-auto-1m, slots-two-1m, combined-1m: 64+124 kept in --spec; never offered to a chat because its reserve was not measured; seven chat runs give it now
+12-26 17:17:18	10	PROVE	chat-auto-1m	1307
+12-26 17:17:18	10	CPU	chat-auto-1m	1307
+12-26 19:17:55	10	CARD	cs4_s36	rc=0
+12-26 19:17:55	10	LEARN	3435	1916	cs1_s36/cs2_auto and cs4_s36/cs3_auto, chat behind 1M, same mix of rows: 1,792 and 2,039 us less wait per step (forecast 3,081 to 3,789, middle taken), factor 0.56, KEPT. DERIVED cause: the chat waits less to begin with (4,377 us with 36 slots, 5,506 in the forecast's run), and 140 slots took 44 % of it, not 56 %: RAM experts 16.5 to 8.7 (48 %), simulated 30.7 to 11.6 (62 %), other text. Gate claim was 2,040
+12-26 19:18:17	11	MEASURE	clctx/work/cards/cs4_s36.log	chat behind 1M with 36 slots, cs1_s36 and cs4_s36: 4,377 us per draft step wait for RAM experts, 16.5 of them; the default of 746a6dad still has 36 slots
+12-26 19:18:17	11	RANK	chat_ram_expert_waits_at_1M	4.38	2.84	wait per draft step near 1M with 36 slots; 92 slots beside the 8-bit reading, simulated 0.71 of the saving of 188, times the measured factor 0.56 = 1,540 us
+12-26 19:18:17	11	LOOKUP	read chat-auto-1m (cycle 10, KEPT with p8), slots-two-1m, slots-auto-1m and DEAD_ENDS.md: 140 slots do not fit beside the 144.2 MB Engram matrices of the 8-bit reading; splits and sizes in clctx/work/merge4/sweep91b.log, best 36+56

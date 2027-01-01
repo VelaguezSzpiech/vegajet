@@ -1,0 +1,142 @@
+#!/usr/bin/python3 -I
+"""GPUQ workstation client. No local locks or fallback allocation."""
+import argparse
+import json
+import os
+import socket
+import sys
+
+
+def main():
+    p = argparse.ArgumentParser(prog='gpuq',description='One system queue for MI50 physical cards 0,1,2. CPU work needs no reservation.',
+        epilog='Example: gpuq run --cards 1 --wait 30 --max-sec 120 --purpose test -- COMMAND. '
+               'Do not poll gpu.lock or FREE, nest gpuq run, or override visibility. See /etc/workstation/GPUQ.md.')
+    p.add_argument('--version',action='version',version='gpuq system 2026.12.13.2')
+    p.add_argument('--fixture',action='store_true',help=argparse.SUPPRESS)
+    sub = p.add_subparsers(dest='op',required=True)
+    for op, helptext in [('status','JSON admission, jobs, physical cards and blockers'),
+                         ('ledger','last 50 requests'),('verify','verify actual membership inside a job, no token')]:
+        sub.add_parser(op,help=helptext).add_argument('--json',action='store_true',help='JSON is the default')
+    sub.add_parser('cancel',help='cancel a waiting request by exact ID, never a running job').add_argument('id')
+    for op,helptext in [('run','queue once, execute and release on cgroup drain'),
+                        ('check','hardware preflight only, no reservation'),
+                        ('await-free','wait then release immediately, no reservation'),
+                        ('explain','read-only queue and preflight for selected cards, no reservation')]:
+        s = sub.add_parser(op,help=helptext,description=helptext)
+        group = s.add_mutually_exclusive_group()
+        group.add_argument('--cards', default='0,1,2',help='physical IDs e.g. 0,2 (default all three)')
+        group.add_argument('--exclusive',action='store_true',help='whole rig')
+        if op=='explain':
+            continue
+        s.add_argument('--wait',type=int,default=30,help='queue seconds, 0 fails fast, default 30, -1 = 3600, max 86400. Ignored for check')
+        s.add_argument('--max-sec',type=int,default=600,help='graceful stop after 1..1800 seconds, default 600 (21600 for campaigns)')
+        s.add_argument('--loads',type=int,default=1,help='declared model loads 1..4 (16 for campaigns)')
+        s.add_argument('--campaign',action='store_true',help='requires prior clearance and --reason')
+        for field in ('reason','purpose','session'):
+            s.add_argument('--'+field,default='',help='short label, omit secrets')
+        if op in ('run','await-free'):
+            s.add_argument('--quiet',action='store_true',help='suppress wait updates on stderr')
+        if op=='run':
+            s.add_argument('--stop-on-disconnect',action='store_true',
+                           help='request SIGINT for the foreground process group if the harness disconnects')
+            s.add_argument('--file',help='one bash -ec script, no command argument')
+            s.add_argument('command',nargs=argparse.REMAINDER)
+    args = vars(p.parse_args())
+    fixture = args.pop('fixture')
+    args.pop('json',None)
+    op = args['op']
+    if op in ('run','await-free'):
+        args['progress'] = not args.pop('quiet')
+    cmd = args.pop('command',[])
+    if cmd[:1]==['--']:
+        cmd = cmd[1:]
+    attached = args.pop('stop_on_disconnect', False)
+    path = args.pop('file',None)
+    if path:
+        if cmd:
+            p.error('give either --file or command')
+        with open(path) as f:
+            cmd = ['/bin/bash','-ec',f.read()]
+    if op=='run' and not cmd:
+        p.error('missing command after --')
+    if op=='explain':
+        args.update(op='status')
+    address = '/run/gpuq-fixture/control' if fixture else '/run/gpuq/control'
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(30)
+        s.connect(address)
+        data = json.dumps(args).encode()+b'\n'
+        if len(data)>8192:
+            p.error('request metadata too large')
+        s.sendall(data)
+        if op in ('run','await-free') and not args['progress']:
+            wait = args['wait']
+            s.settimeout(30+(3600 if wait==-1 else min(86400,max(0,wait))))
+        with s.makefile('rb') as f:
+            while True:
+                line = f.readline(1048576)
+                if not line:
+                    sys.exit('gpuq: disconnected; check gpuq status before retrying')
+                reply = json.loads(line)
+                if 'error' in reply:
+                    sys.exit('gpuq: '+reply['error'])
+                if 'waiting' in reply:
+                    print('gpuq: '+json.dumps(reply),file=sys.stderr,flush=True)
+                    continue
+                if 'ready' in reply:
+                    if op!='run':
+                        sys.exit('invalid handshake')
+                    launch = [cmd,os.getcwd(),dict(os.environ)]
+                    if attached:
+                        launch.append(True)
+                    packet = json.dumps(launch).encode()
+                    if len(packet)>4194304:
+                        sys.exit('gpuq: command and environment exceed 4 MiB')
+                    socket.send_fds(s,[b'F'],[0,1,2])
+                    s.sendall(len(packet).to_bytes(4,'big')+packet)
+                    s.settimeout(None)
+                elif 'exit' in reply:
+                    return reply['exit']
+                elif op=='explain':
+                    ids = args['cards'].split(',')
+                    if len(set(ids))!=len(ids) or set(ids)-{'0','1','2'}:
+                        p.error('expected distinct physical IDs from 0,1,2')
+                    wanted = sorted(map(int,ids))
+                    reply.update(requested=wanted,grants_ownership=False)
+                    reply['blocked_by'] = [r['id'] for r in reply['jobs'] if set(wanted).intersection(r['cards'])]
+                    if reply['mode'] not in ('managed','cpu-fixture'):
+                        result,rc = 'admission_closed',2
+                    elif reply['blocked_by']:
+                        result,rc = 'queue_conflict',3
+                    else:
+                        with socket.socket(socket.AF_UNIX) as probe:
+                            probe.settimeout(30)
+                            probe.connect(address)
+                            args.update(op='check',max_sec=600,wait=0,loads=1)
+                            probe.sendall(json.dumps(args).encode()+b'\n')
+                            with probe.makefile('rb') as stream:
+                                check = json.loads(stream.readline(1048576))
+                        if 'error' in check:
+                            result,rc = 'preflight_failed',4
+                            reply['detail'] = check['error']
+                        elif check.get('blocked_by'):
+                            result,rc = 'queue_conflict',3
+                            reply['blocked_by'] = check['blocked_by']
+                        elif check.get('cards')==wanted:
+                            result,rc = 'preflight_passed',0
+                        else:
+                            raise ValueError('invalid preflight reply')
+                    print(json.dumps(dict(reply,result=result),indent=2))
+                    return rc
+                else:
+                    print(json.dumps(reply, indent=2))
+                    return 0
+
+
+if __name__=='__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit('gpuq: interrupted; granted work can survive. Check gpuq status before retrying.')
+    except (OSError,ValueError,KeyError) as e:
+        sys.exit('gpuq: '+str(e)+'; check systemctl status gpuq gpuq-safety and gpuq status before retrying')

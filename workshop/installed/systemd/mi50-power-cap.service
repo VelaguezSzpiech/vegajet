@@ -1,0 +1,12 @@
+[Unit]
+Description=MI50 power cap from /etc/workstation/gpu-power.conf (amdgpu resets to 225 W at boot)
+After=systemd-modules-load.service
+Before=mi50-guard.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mi50-power-cap
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
