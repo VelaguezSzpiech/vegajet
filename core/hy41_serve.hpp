@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <poll.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -54,7 +56,22 @@ public:
     bool cancelled() { pump(0); for (size_t i; (i = in_buf_.find('\n')) != std::string::npos && in_buf_.rfind("STOP ", 0) == 0;) { if (in_buf_.substr(5, i - 5) == now_) cancelled_ = true; in_buf_.erase(0, i + 1); } return cancelled_ || gone_; }
     void say(const std::string& l) { const std::string s = l + "\n"; for (size_t at = 0; at < s.size();) { const ssize_t n = ::write(out_, s.data() + at, s.size() - at); if (n <= 0) { if (n < 0 && errno == EINTR) continue; gone_ = true; return; } at += size_t(n); } }
     // HY41_HEAT=FILE: "MEMORY JUNCTION" in degrees, kept fresh by the guard. Pauses belong between two passes, on idle cards.
-    static bool heat(int& m, int& j) { static const char* f = std::getenv("HY41_HEAT"); if (!f) return false; FILE* q = std::fopen(f, "r"); if (!q) return false; const bool ok = std::fscanf(q, "%d %d", &m, &j) == 2; std::fclose(q); return ok; }
+    static bool heat(int& m, int& j) {
+        const char* f = std::getenv("HY41_HEAT");
+        if (!f) return false;
+        FILE* q = std::fopen(f, "r");
+        if (!q) return false;
+        struct stat st {};
+        struct timespec now {};
+        bool ok = ::fstat(::fileno(q), &st) == 0 && ::clock_gettime(CLOCK_REALTIME, &now) == 0;
+        if (ok) {
+            const double age = double(now.tv_sec - st.st_mtim.tv_sec) +
+                               double(now.tv_nsec - st.st_mtim.tv_nsec) / 1e9;
+            ok = age >= 0.0 && age <= 2.0 && std::fscanf(q, "%d %d", &m, &j) == 2;
+        }
+        std::fclose(q);
+        return ok;
+    }
     // guarded.py stops the installed service at 90 C junction and 72 C HBM.
     static bool hot(bool pausing) {
         static const auto lim = m5n::HeatGuard::policy();

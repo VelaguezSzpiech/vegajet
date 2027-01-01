@@ -1,0 +1,5 @@
+{"kind": "begin", "at": "2027-01-01T22:54:45+00:00", "note": "Fail closed on stale HY4 thermal telemetry and bound shutdown of the owned engine process group."}
+{"kind": "result", "at": "2027-01-01T22:55:47+00:00", "note": "Exit 0: Fake sensors and isolated dummy process tree, plus host freshness reader", "scope": "cpu", "outcome": "pass", "evidence": "test_tools_thermal_process"}
+{"kind": "result", "at": "2027-01-01T22:56:09+00:00", "note": "Launcher help, build-script syntax and diff whitespace checks passed.", "scope": "cpu", "outcome": "pass", "evidence": "CLI help and shell syntax"}
+{"kind": "result", "at": "2027-01-01T22:56:25+00:00", "note": "Existing release privacy audit failed on the repository-wide working-tree baseline; history unavailable in shallow checkout. Reviewed scoped changed files separately before publication.", "scope": "static", "outcome": "fail", "evidence": "tools/privacy_audit.sh"}
+{"kind": "handoff", "at": "2027-01-01T22:56:25+00:00", "note": "Review draft and execute a separately authorized local thermal and lease qualification window before merging. CPU checks establish no rig speed gain."}

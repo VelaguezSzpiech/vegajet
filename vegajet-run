@@ -16,7 +16,9 @@ Layer 3 (pluggable tuned model packs):               qwen4, hy41, mistral-nano, 
   ./vegajet-run router [...]               single-endpoint localhost proxy with auto model switching & profiles
 
 Weights go to weights/<name> and builds to build/engines/<name> below $VEGAJET_HOME (default: this checkout)."""
-import argparse, glob, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
+import argparse, glob, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time
+
+from tools.thermal_process import monitor, publish_heat
 
 REPO = pathlib.Path(__file__).resolve().parent
 HOME = pathlib.Path(os.environ.get("VEGAJET_HOME") or REPO).resolve()
@@ -263,26 +265,23 @@ def serve(a):
     asked = []
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: asked.append(1))
-    p = subprocess.Popen(cmd, env=dict(env, VJ_ALLOW_GPU="1"), start_new_session=True)
-    code, sent, fails = None, 0, 0
-    while p.poll() is None:
-        try:
-            hot = [f"{k} {read(k)} C" for k in limit if read(k) >= limit[k]]
-            fails = 0
-        except (OSError, ValueError):
-            fails += 1
-            hot = ["no temperature readings"] if fails > 15 else []
-        if hot and code is None:
-            print("STOPPED: " + ", ".join(hot), file=sys.stderr)
-            code = 75
-        if (asked or code) and not sent:
-            sent = time.monotonic()
-            p.send_signal(signal.SIGINT)
-        elif sent and time.monotonic() - sent > 40:
-            p.terminate()
-            sent = time.monotonic()
-        time.sleep(0.2)
-    sys.exit(code if code is not None else 0 if asked else p.returncode)
+    def sample():
+        readings = {k: read(k) for k in watch}
+        hot = [f"{k} {v} C" for k, v in readings.items() if v >= limit[k]]
+        return hot, readings["mem"], readings["junction"]
+
+    # HY4's existing soft-pause reader needs fresh samples from this supervisor.
+    # A private per-launch directory prevents stale or shared heat files.
+    with tempfile.TemporaryDirectory(prefix="vegajet-heat-") as directory:
+        heat = str(pathlib.Path(directory, "heat")) if a.name == "hy41" else None
+        hot, mem, junction = sample()
+        if hot:
+            die("thermal stop before launch: " + ", ".join(hot), 75)
+        if heat:
+            env["HY41_HEAT"] = heat
+            publish_heat(heat, mem, junction)
+        p = subprocess.Popen(cmd, env=dict(env, VJ_ALLOW_GPU="1"), start_new_session=True)
+        sys.exit(monitor(p, sample, lambda: bool(asked), heat))
 
 
 # ---- information -----------------------------------------------------------------------------------------------------
