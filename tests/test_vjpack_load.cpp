@@ -11,6 +11,7 @@
 #include "core/sharder.hpp"
 #include "tests/test_common.hpp"
 #include "vegajet/vjpack_load.hpp"
+#include "vegajet/runtime_adapter.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -270,6 +271,25 @@ int main() {
     const std::vector<double> bw(2, 850.0);
     const Pack p = make_pack(2, bw);
     std::printf("fixture: %s, pack %s (%u ranks)\n", p.model.c_str(), p.path.c_str(), p.manifest.tp);
+
+    // Exercise the runtime feature gate on a production-writer v3 pack (not the v2 cache envelope).
+    {
+        runtime::LoadPlanRequest req{p.path, "cpu", 2, {"VJ-201"}, {}};
+        const auto& adapter = runtime::RuntimeAdapter::instance();
+        const auto plan = adapter.resolve_plan(req);
+        if (!plan.ok) for (const auto& e : plan.errors) std::fprintf(stderr, "%s\n", e.c_str());
+        expect(plan.ok && plan.steps.size() == 1 && contains(plan.steps[0].description, "format=3"),
+               "VJ-201 verifies a production v3 pack");
+        req.tp = 3;
+        expect(!adapter.resolve_plan(req).ok, "VJ-201 refuses v3 TP mismatch");
+        req.tp = 2;
+        std::fstream f(p.path, std::ios::binary | std::ios::in | std::ios::out);
+        f.seekg(-1, std::ios::end); char byte{}; f.get(byte);
+        f.seekp(-1, std::ios::end); f.put(char(byte ^ 1)); f.flush();
+        expect(!adapter.resolve_plan(req).ok, "VJ-201 rejects corrupted v3 trailing digest");
+        f.seekp(-1, std::ios::end); f.put(byte); f.close();
+
+    }
 
     // 3. A pack that matches this load opens and binds.
     load::Loaded pk;

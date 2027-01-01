@@ -38,6 +38,7 @@ struct LoadPlanRequest {
 struct HookValidationResult {
     bool ok = false;
     std::string diagnostic;
+    std::optional<std::string> description = std::nullopt;  // populated by a combined probe to avoid repeating I/O
 };
 
 // Descriptor and capability/description callbacks for a feature runtime hook.

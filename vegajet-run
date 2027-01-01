@@ -16,7 +16,7 @@ Layer 3 (pluggable tuned model packs):               qwen4, hy41, mistral-nano, 
   ./vegajet-run router [...]               single-endpoint localhost proxy with auto model switching & profiles
 
 Weights go to weights/<name> and builds to build/engines/<name> below $VEGAJET_HOME (default: this checkout)."""
-import argparse, glob, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
+import argparse, glob, hashlib, json, os, pathlib, re, shutil, signal, subprocess, sys, time
 
 REPO = pathlib.Path(__file__).resolve().parent
 HOME = pathlib.Path(os.environ.get("VEGAJET_HOME") or REPO).resolve()
@@ -90,6 +90,9 @@ def download(a):
     e, d = ENGINES[a.name], model_dir(a)
     if not e["files"]:
         die(e["note"] + " Guide: " + e["guide"])
+    for f in e["files"]:
+        if "sha256" in f and not (isinstance(f["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", f["sha256"])):
+            die(f"invalid pinned SHA-256 for {f['path']}; correct the catalog before downloading")
     d.mkdir(parents=True, exist_ok=True)
     todo = [f for f in e["files"] if not file_ok(d, f)]
     need = sum(f["size"] for f in todo) - sum(p.stat().st_size for p in d.glob("*.part"))

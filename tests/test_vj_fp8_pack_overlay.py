@@ -162,7 +162,24 @@ def run(root, packer):
     assert before == {p: p.read_bytes() for p in base.iterdir()}
 
 
+def sharing_roundtrip(root, packer):
+    src, out = root / 'sharing-src', root / 'sharing-pack'
+    src.mkdir()
+    config = dict(model_type='x', hidden_size=64, num_hidden_layers=2,
+                  num_attention_heads=4, num_key_value_heads=1, n_routed_experts=3,
+                  compress_ratios=[8, 8], kv_source_layer_ids=[0], index_source_layer_ids=[0])
+    (src / 'config.json').write_text(json.dumps(config))
+    bf16 = ('BF16', [64, 64], bytes(8192))
+    shard(src / 'model.safetensors', {f'layers.{i}.attn.wq_a.weight': bf16 for i in range(2)})
+    result = subprocess.run([packer, str(src), '--fmt', 'q3', '--no-fwht', '--out', str(out)],
+                            text=True, capture_output=True)
+    assert result.returncode == 0, (result.stderr, result.stdout)
+    structure = json.loads((out / 'pack.json').read_text())['structure']
+    assert structure['kv_source'] == [0, 0] and structure['index_source'] == [0, 0], structure
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         run(Path(tmp), sys.argv[1])
+        sharing_roundtrip(Path(tmp), sys.argv[1])
     print('test_vj_fp8_pack_overlay: ok')

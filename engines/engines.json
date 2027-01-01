@@ -43,7 +43,7 @@
     "speed": "38 tok/s raw over a 6,396-token run (development kernel set)",
     "note": "Research engine: no chat server yet. build makes the kernels and the decode and probe programs.",
     "files": [
-      {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005", "ext": "gguf", "size": 5779749, "sha256": "d382675d3c36746e39bc332d8917df124b4f74d0c1406f22713a6ee45ce4e31ec"},
+      {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005", "ext": "gguf", "size": 5779749, "sha256": "d382675d3c36746e39bc332d8917df124b4f27c8383c4ae3700cf436d4dcbf60"},
       {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00002-of-00005", "ext": "gguf", "size": 39906244064, "sha256": "733b153bb47ba1e4e988f0ce4e293a2181c76379cdd8987342ef5aa204dc43e8"},
       {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00003-of-00005", "ext": "gguf", "size": 39052700384, "sha256": "d1847b0e7cffc0fca110de5107ecb17055c06dcce3140e84b30e28ad301291ca"},
       {"repo": "ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "rev": "02631ea947c2548e52b520d72a8fe63d43804bf5", "path": "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00004-of-00005", "ext": "gguf", "size": 39715165312, "sha256": "ce383262780b36df5e2ab1f0395b4c0eb0f95d37d1c722dfd5b543ab71f34665"},

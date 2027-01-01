@@ -90,6 +90,9 @@ struct Structure {
     uint32_t hc_streams = 0, hc_iters = 0;
     uint32_t multimax_parts = 0;
     std::vector<LayerInfo> layers;
+    // Empty maps explicitly mean independent caches; older manifests may lack sharing evidence.
+    bool sharing_recorded = false;
+    std::vector<int32_t> kv_source, index_source;
 };
 
 struct Manifest {

@@ -256,6 +256,27 @@ bool from_manifest(const vjpack::manifest::Manifest& m, ops::ModelDesc& out, std
         out.attn_compress_ratio[L] = st.layers[L].compress;
     }
 
+    if (!st.sharing_recorded && std::any_of(out.attn_compress_ratio.begin(), out.attn_compress_ratio.end(),
+                                            [](uint32_t ratio) { return ratio != 0; })) {
+        if (err) *err = "compressed pack lacks cache-sharing metadata: rebuild its manifest from the source with vj_fp8_pack --rebuild-manifest";
+        return false;
+    }
+    out.attn_kv_source_layer_id = st.kv_source;
+    out.attn_index_source_layer_id = st.index_source;
+    if (!ops::validate_kv_share(out, err)) return false;
+    // Index ownership follows the same compression rules as cache ownership.
+    if (!st.index_source.empty()) {
+        std::vector<int64_t> owners;
+        for (size_t L = 0; L < st.index_source.size(); ++L)
+            if (st.index_source[L] == static_cast<int32_t>(L)) owners.push_back(static_cast<int64_t>(L));
+        std::vector<int32_t> expected;
+        if (!ops::assign_shared_sources(owners, out.attn_compress_ratio, expected, true, err)) return false;
+        if (expected != st.index_source) {
+            if (err) *err = "pack index ownership disagrees with compressed source layers";
+            return false;
+        }
+    }
+
     // Totals the manifest already carries: header rows of the head, expert and dense widths.
     uint64_t vocab = 0, expert_ff = 0, shared_ff = 0, dense_ff = 0;
     for (const auto& p : m.patterns) {

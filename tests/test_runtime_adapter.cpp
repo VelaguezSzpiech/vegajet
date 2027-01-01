@@ -96,6 +96,19 @@ int main() {
         require(canonical.find_hook("vj-400").has_value(), "case-insensitive hook lookup");
         require(!canonical.find_hook("VJ-999").has_value(), "missing hook returns nullopt");
 
+        // A combined probe supplies the diagnostic once, without an extra describe callback or repeated I/O.
+        {
+            RuntimeAdapter counter(vegajet::features::FeatureRegistry::instance(), RuntimeAdapter::InitMode::Empty);
+            unsigned probes = 0;
+            require(counter.register_hook({"VJ-201", HookStage::Load, false,
+                [&](const LoadPlanRequest&, const vegajet::features::BackendDescriptor&) {
+                    ++probes; return HookValidationResult{true, "", "one probe"};
+                }, {}}), "register combined probe");
+            auto checked = counter.resolve_plan(make_req("synthetic", "cpu", 1, {"VJ-201"}));
+            require(checked.ok && checked.steps[0].description == "one probe" && probes == 1,
+                    "combined validation and description runs once");
+        }
+
         // 2. Stage ordering and successful resolution on CPU backend with synthetic path.
         LoadPlanRequest req;
         req.model_path = "weights/sample_shard.vjpack";
@@ -173,6 +186,10 @@ int main() {
             require(vp_plan.ok && vp_plan.steps.size() == 1, "valid .vjpack resolves cleanly");
             require(vp_plan.steps[0].description.find("vjpack verified (ranks=2") != std::string::npos,
                     "VJ-201 verified .vjpack rank count");
+
+            vp_req.tp = 3;
+            require(!canonical.resolve_plan(vp_req).ok, "v2 cache rank mismatch refused");
+            vp_req.tp = 2;
 
             // Corrupt the .vjpack payload and verify VJ-201 fails closed.
             std::fstream corrupt(vjpack_path, std::ios::in | std::ios::out | std::ios::binary);

@@ -188,6 +188,9 @@ void fill_structure(vegajet::vjpack::manifest::Manifest& man, const SafetensorsS
     st.hc_streams = d.hc.streams;
     st.hc_iters = d.hc.iters;
     st.multimax_parts = d.multimax_parts;
+    st.sharing_recorded = true;
+    st.kv_source = d.attn_kv_source_layer_id;
+    st.index_source = d.attn_index_source_layer_id;
     st.layers.clear();
     for (size_t L = 0; L < d.mixer.size(); ++L) {
         vegajet::vjpack::manifest::LayerInfo li;

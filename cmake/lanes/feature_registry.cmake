@@ -51,6 +51,8 @@ else()
     target_compile_definitions(vegajet_core PUBLIC VEGAJET_VULKAN=0)
 endif()
 if(Python3_FOUND)
+    add_test(NAME test_engine_catalog_hashes COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_engine_catalog_hashes.py")
     # Argument validation for `vk-smoke` / `--backend vulkan --op`; device-independent.
     add_test(NAME feature_registry_cli COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_cli_args.py" "$<TARGET_FILE:vegajet>")

@@ -4,6 +4,7 @@
 #include "core/json_lite.hpp"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -182,7 +183,18 @@ bool Manifest::save(const std::string& dir, std::string* err) const {
         o += "[" + u64s(L.mixer) + ", " + u64s(L.hc) + ", " + u64s(L.kv_lora) + ", " + u64s(L.compress) +
              ", " + u64s(L.ffn) + "]";
     }
-    o += "]},\n";
+    o += "]";
+    if (st.sharing_recorded) {
+        auto append_sources = [&](const char* key, const std::vector<int32_t>& sources) {
+            o += ", " + json::quote(key) + ": [";
+            for (size_t i = 0; i < sources.size(); ++i)
+                o += (i ? ", " : "") + std::to_string(sources[i]);
+            o += "]";
+        };
+        append_sources("kv_source", st.kv_source);
+        append_sources("index_source", st.index_source);
+    }
+    o += "},\n";
     o += "  \"formats\": [";
     for (size_t i = 0; i < formats.size(); ++i) {
         const auto& f = formats[i];
@@ -334,6 +346,24 @@ bool Manifest::load(const std::string& dir, std::string* err) {
                 L.ffn = e.arr.size() > 4 ? static_cast<uint8_t>(num_of(&e.arr[4])) : 1;
                 structure.layers.push_back(L);
             }
+        }
+        const auto* kv_src = s2->get("kv_source");
+        const auto* idx_src = s2->get("index_source");
+        if (kv_src || idx_src) {
+            auto read_sources = [&](const json::Value* value, std::vector<int32_t>& out) {
+                if (!value || !value->is_array() || (!value->arr.empty() && value->arr.size() != structure.layers.size())) return false;
+                for (const auto& entry : value->arr) {
+                    if (!entry.is_number() || !std::isfinite(entry.num) || std::floor(entry.num) != entry.num ||
+                        entry.num < -1 || entry.num >= double(structure.layers.size())) return false;
+                    out.push_back(static_cast<int32_t>(entry.num));
+                }
+                return true;
+            };
+            if (!read_sources(kv_src, structure.kv_source) || !read_sources(idx_src, structure.index_source)) {
+                if (err) *err = "invalid cache/index sharing maps in pack.json";
+                return false;
+            }
+            structure.sharing_recorded = true;
         }
     }
     if (const json::Value* fs = v.get("formats"); fs && fs->is_array()) {

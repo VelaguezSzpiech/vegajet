@@ -3,6 +3,8 @@
 // that additionally folds tokens into the cache, hyper-connection mixing, a latent expert bank and a
 // part-wise output head. Also pins that a descriptor which uses none of them plans exactly as before.
 #include "ops/layer_plan.hpp"
+#include "core/model_desc_from_source.hpp"
+#include <filesystem>
 #include "tests/test_common.hpp"
 
 #include <cstdio>
@@ -165,6 +167,33 @@ void test_prefill_switches_the_attention_kernel() {
     VJ_CHECK(plan.count(OpKind::FlashLatent) == 6);
 }
 
+void test_manifest_cache_ownership() {
+    namespace mf = vegajet::vjpack::manifest;
+    mf::Manifest man;
+    man.arch = "fixture"; man.n_layer = 2; man.n_embd = 64;
+    man.n_head = 4; man.n_head_kv = 1; man.head_dim = 32;
+    man.n_expert = 4; man.n_expert_used = 2;
+    man.structure.qk_nope = 24; man.structure.qk_rope = 8;
+    man.structure.layers = {{uint8_t(MixerKind::Hca), 0, 1, 32, 8}, {uint8_t(MixerKind::Hca), 0, 1, 32, 8}};
+    mf::Pattern p; p.pattern = "lm_head.weight"; p.rows = 128; p.cols = 64; p.count = 1; p.bytes_each = 8192; man.patterns.push_back(p);
+    ModelDesc desc; std::string err;
+    VJ_CHECK(!vegajet::desc::from_manifest(man, desc, &err)); // legacy compressed pack not assumed independent
+    man.structure.sharing_recorded = true;
+    man.structure.kv_source = {0, 0}; man.structure.index_source = {0, 0};
+    auto dir = std::filesystem::temp_directory_path() / ("vj-sharing-" + std::to_string(getpid()));
+    VJ_CHECK(std::filesystem::create_directory(dir));
+    VJ_CHECK(man.save(dir.string(), &err));
+    mf::Manifest loaded;
+    VJ_CHECK(loaded.load(dir.string(), &err));
+    VJ_CHECK(vegajet::desc::from_manifest(loaded, desc, &err));
+    VJ_CHECK(desc.attn_kv_source_layer_id == man.structure.kv_source);
+    VJ_CHECK(desc.attn_index_source_layer_id == man.structure.index_source);
+    VJ_CHECK(vegajet::ops::owns_kv_cache(desc, 0) && !vegajet::ops::owns_kv_cache(desc, 1));
+    loaded.structure.kv_source = {1, 1};
+    VJ_CHECK(!vegajet::desc::from_manifest(loaded, desc, &err));
+    std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -173,6 +202,7 @@ int main() {
     test_latent_block_needs_a_latent();
     test_plain_model_unchanged();
     test_prefill_switches_the_attention_kernel();
+    test_manifest_cache_ownership();
     std::printf("test_layer_plan_latent: ok\n");
     return 0;
 }

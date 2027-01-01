@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "vegajet/runtime_adapter.hpp"
+#include "vegajet/vjpack_load.hpp"
+#include "core/hsaco_bundle.hpp"
+#include "vegajet/autopack.hpp"
 
 #include "backends/vulkan/vk_backend.hpp"
 #include "core/autopack/cache.hpp"
@@ -120,6 +123,7 @@ struct Vj201Probe {
     bool ok = false;
     bool on_disk = false;
     bool is_vjpack = false;
+    uint32_t pack_format = 0;
     std::string digest;
     size_t ranks = 0;
     size_t slices = 0;
@@ -127,6 +131,36 @@ struct Vj201Probe {
     std::string note;
     std::string error;
 };
+
+// Native v3 writer records group hashes and a whole-file trailing hash, not the generic upload
+// envelope's rank hashes. Reuse its structural loader and verify the actual writer's padded file.
+bool verify_native_pack_digest(const std::string& path, const pack::vjload::Loaded& native, std::string& err) {
+    bundle::Digest expected{};
+    if (!bundle::digest_from_hex(native.model_hash, expected) || !bundle::digest_from_hex(native.layout_hash, expected)) {
+        err = "invalid native model/layout digest"; return false;
+    }
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const auto size = in.tellg();
+    const auto align = pack::kBlobAlignmentBytes;
+    const auto bytes = native.rank_bytes.back();
+    const auto end = native.rank_offset.back() + ((bytes + align - 1) / align) * align;
+    if (size < 0 || uint64_t(size) != end + bundle::kSha256Bytes) {
+        err = "native pack length does not match padded rank extents"; return false;
+    }
+    in.seekg(0);
+    std::vector<uint8_t> chunk(1u << 20);
+    bundle::Sha256 sha;
+    for (uint64_t left = end; left;) {
+        const auto n = static_cast<std::streamsize>(std::min<uint64_t>(left, chunk.size()));
+        if (!in.read(reinterpret_cast<char*>(chunk.data()), n)) { err = "truncated native pack"; return false; }
+        sha.update(chunk.data(), static_cast<size_t>(n));
+        left -= static_cast<uint64_t>(n);
+    }
+    if (!in.read(reinterpret_cast<char*>(expected.data()), expected.size()) || sha.finish() != expected) {
+        err = "native pack trailing SHA-256 mismatch"; return false;
+    }
+    return true;
+}
 
 Vj201Probe probe_vj201(const LoadPlanRequest& req) {
     Vj201Probe out;
@@ -154,16 +188,45 @@ Vj201Probe probe_vj201(const LoadPlanRequest& req) {
 
     if (ends_with_ci(req.model_path, ".vjpack") || has_vjpack_magic(req.model_path)) {
         out.is_vjpack = true;
-        vegajet::pack::cache::Pack pack;
-        std::string why;
-        const auto lookup = vegajet::pack::cache::inspect(req.model_path, pack, why);
-        if (lookup != vegajet::pack::cache::Lookup::Hit) {
-            out.error = "VJ-201 vjpack inspect failed: " + why;
+        std::ifstream in(req.model_path, std::ios::binary);
+        unsigned char hdr[12] = {};
+        in.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+        if (in.gcount() != sizeof(hdr) || std::string_view(reinterpret_cast<char*>(hdr), 8) != "VJPACK\r\n") {
+            out.error = "VJ-201 invalid pack header";
             return out;
         }
-        out.digest = pack.identity.model_hash;
-        out.ranks = pack.ranks.size();
-        out.fits = true;
+        out.pack_format = uint32_t(hdr[8]) | uint32_t(hdr[9]) << 8 | uint32_t(hdr[10]) << 16 | uint32_t(hdr[11]) << 24;
+        std::string why;
+        if (out.pack_format == pack::cache::kVersion) {
+            pack::cache::Pack envelope;
+            const auto lookup = pack::cache::inspect(req.model_path, envelope, why);
+            if (lookup != pack::cache::Lookup::Hit) {
+                out.error = "VJ-201 vjpack inspect failed (v2 cache envelope): " + why;
+                return out;
+            }
+            out.digest = envelope.identity.model_hash;
+            out.ranks = envelope.ranks.size();
+        } else if (out.pack_format == 3) {
+            pack::vjload::Loaded native;
+            if (!pack::vjload::open_pack(req.model_path, native, why)) {
+                out.error = why;
+                return out;
+            }
+            out.digest = native.model_hash;
+            out.ranks = native.tp;
+            if (out.ranks == req.tp && !verify_native_pack_digest(req.model_path, native, why)) {
+                out.error = "VJ-201 weight pack verification failed: " + why;
+                return out;
+            }
+        } else {
+            out.error = "VJ-201 unsupported pack format " + std::to_string(out.pack_format);
+            return out;
+        }
+        if (out.ranks != req.tp) {
+            out.error = "VJ-201 pack ranks=" + std::to_string(out.ranks) + " differ from requested tp=" + std::to_string(req.tp);
+            return out;
+        }
+        // Integrity plus rank count is not actual GPU capacity or layout binding.
         out.ok = true;
         return out;
     }
@@ -180,11 +243,7 @@ Vj201Probe probe_vj201(const LoadPlanRequest& req) {
     out.slices = placed.slices.size();
     out.ranks = placed.cards.size();
     out.fits = placed.fits;
-    if (!placed.fits && !is_non_dense_placement_note(placed.error)) {
-        out.note = placed.error;
-    } else if (!placed.fits) {
-        out.note = placed.error;
-    }
+    if (!placed.fits) out.note = placed.error;
     out.ok = true;
     return out;
 }
@@ -486,6 +545,10 @@ std::string AdapterHook::describe(
     const LoadPlanRequest& request,
     const vegajet::features::BackendDescriptor& backend) const {
     if (!describe_fn) {
+        if (validate_fn) {
+            const auto result = validate_fn(request, backend);
+            if (result.description) return *result.description;
+        }
         return feature_id + " (" + stage_name(stage) + ")";
     }
     return describe_fn(request, backend);
@@ -510,17 +573,14 @@ void RuntimeAdapter::register_builtin_adapters() {
         "VJ-201",
         HookStage::Load,
         false,
-        [](const LoadPlanRequest& req, const vegajet::features::BackendDescriptor&) {
-            const auto probe = probe_vj201(req);
-            return HookValidationResult{probe.ok, probe.error};
-        },
         [](const LoadPlanRequest& req, const vegajet::features::BackendDescriptor& backend) {
             const auto probe = probe_vj201(req);
+            if (!probe.ok) return HookValidationResult{false, probe.error};
             std::ostringstream os;
             if (probe.is_vjpack) {
                 os << "vjpack verified (ranks=" << probe.ranks
-                   << ", model_hash=" << probe.digest.substr(0, 12)
-                   << ", tp=" << req.tp << ", backend=" << backend.name << ")";
+                   << ", format=" << probe.pack_format << ", model_hash=" << probe.digest.substr(0, 12)
+                   << ", tp=" << req.tp << ", backend=" << backend.name << "; integrity only, hardware/layout not bound)";
             } else if (probe.on_disk) {
                 os << "vjpack placement (model_hash=" << probe.digest.substr(0, 12)
                    << ", slices=" << probe.slices << ", ranks=" << probe.ranks
@@ -531,8 +591,9 @@ void RuntimeAdapter::register_builtin_adapters() {
                 os << "vjpack placement ready (key=" << probe.digest.substr(0, 12)
                    << ", tp=" << req.tp << ", backend=" << backend.name << ")";
             }
-            return os.str();
+            return HookValidationResult{true, "", os.str()};
         },
+        {},
     });
 
     // VJ-304: VJQ3_DOT8 / VJQ2_DOT8 sub-4-bit autopack plan & geometry check
@@ -540,12 +601,9 @@ void RuntimeAdapter::register_builtin_adapters() {
         "VJ-304",
         HookStage::PreLoad,
         false,
-        [](const LoadPlanRequest& req, const vegajet::features::BackendDescriptor&) {
-            const auto probe = probe_vj304(req);
-            return HookValidationResult{probe.ok, probe.error};
-        },
         [](const LoadPlanRequest& req, const vegajet::features::BackendDescriptor& backend) {
             const auto probe = probe_vj304(req);
+            if (!probe.ok) return HookValidationResult{false, probe.error};
             std::ostringstream os;
             os << "sub4 VJQ3_DOT8/VJQ2_DOT8 autopack (q3_bpw=3.5, q2_bpw=2.5, group=64"
                << ", env_bits=" << vegajet::quant::sub4_dot8_bits()
@@ -557,8 +615,9 @@ void RuntimeAdapter::register_builtin_adapters() {
                 if (!probe.note.empty()) os << ", status=" << probe.note;
             }
             os << ", tp=" << req.tp << ", backend=" << backend.name << ")";
-            return os.str();
+            return HookValidationResult{true, "", os.str()};
         },
+        {},
     });
 
     // VJ-306: Decayed hot-expert promoter & TransferStage invariant hook
@@ -802,7 +861,7 @@ ResolvedLoadPlan RuntimeAdapter::resolve_plan(const LoadPlanRequest& request) co
                 hook->stage,
                 feat->status,
                 hook->is_stub,
-                hook->describe(request, backend_res.backend),
+                check.description ? *check.description : hook->describe(request, backend_res.backend),
             });
         }
     }
