@@ -133,6 +133,10 @@ class Engine:
                     self.wire = a.independent and json.loads(line.split(" ",1)[1]).get("wire_prefix",False)
                     self.tail_ok = bool(self.archive) and json.loads(line.split(" ",1)[1]).get("tail_ok",False)
                     self.room = json.loads(line.split(" ", 1)[1])["positions"]
+                    if getattr(a, "ctx", None) is not None:
+                        if a.ctx > self.room:
+                            raise SystemExit(f"requested context {a.ctx} exceeds engine capacity {self.room}")
+                        self.room = a.ctx
                     break
             else:
                 raise SystemExit("the engine ended before it was ready")
@@ -404,6 +408,7 @@ def main():
     v = sub.add_parser("serve")
     v.add_argument("--profile", choices=("q8", "turbo"), help="production launcher label for /v1/models")
     v.add_argument("--lanes", type=int, default=4, choices=range(1, 9))
+    v.add_argument("--ctx", type=int, help="cap each chat at this many tokens (must fit the engine)")
     v.add_argument("--independent", action="store_true", help="ten private GPU contexts on the packed build")
     v.add_argument("--archive", help="NVMe shared prefix for the ten-lane build")
     v.add_argument("--depth",type=int,choices=(0,1,2,3),default=1)
@@ -423,6 +428,8 @@ def main():
     sub.add_parser("ask").add_argument("text")
     a = p.parse_args()
     if a.what == "serve":
+        if a.ctx is not None and a.ctx <= 0:
+            p.error("--ctx must be positive")
         if not a.depth and not a.independent:
             p.error("raw swarm comparison requires the independent build")
         if a.swarm:
