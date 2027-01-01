@@ -11,3 +11,12 @@ logs/
 rig-results/
 .grant_prep/
 .venv/
+# Local experiment database, raw runs and generated views (never build context)
+state/
+runs/
+docs/kb/EXPERIMENT_LEDGER.tsv
+docs/kb/DEAD_ENDS.md
+docs/kb/.EXPERIMENT_LEDGER.tsv.*
+docs/kb/.DEAD_ENDS.md.*
+.claude/
+.hermes/repo.lock

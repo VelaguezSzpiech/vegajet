@@ -8,11 +8,26 @@
 # Removed patch lines ("-...") are not scanned: they are content that no longer exists in any published
 # tree, and they are exactly what a cleanup commit shows as its diff, so scanning them would make a leak
 # impossible to remove. Added lines, context lines and every commit message are still scanned.
+# Default mode requires a complete Git checkout and a reviewed ancestor. --source-only is explicit
+# and works in a source distribution (e.g. Docker context), but does not certify history.
+# Diagnostics never print matching text, private terms, or raw git-log records.
 # Patterns are assembled from fragments so this script does not match itself.
 # The models-mount pattern only matches an absolute path (not preceded by a path character), so the repository's own
 # models/ directory and the public OpenAI-compatible model-list route are not findings.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+export LC_ALL=C
+mode=history
+case "${1:-}" in
+    '') ;;
+    --source-only) mode=source; shift ;;
+    *) echo 'usage: privacy_audit.sh [--source-only]' >&2; exit 2 ;;
+esac
+[[ $# == 0 ]] || { echo 'unexpected arguments' >&2; exit 2; }
+in_git=0
+if root=$(git rev-parse --show-toplevel 2>/dev/null); then
+    cd "$root"
+    in_git=1
+fi
 home='/ho''me/'
 mount='/mn''t/'
 bdf='(^|[^[:xdigit:]])[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]([^[:xdigit:]]|$)'
@@ -20,65 +35,108 @@ models="(^|[^[:alnum:]_./-])/mod""els([/\"'[:space:]]|$)"
 rom='\.r''om([^[:alnum:]]|$)'
 gguf='\.gg''uf([^[:alnum:]]|$)'
 copyleft_header='SPDX-License-Identifier:.*(LG''PL|(^|[^A])G''PL)-'
-re="${home}|${mount}|${models}|${bdf}|${rom}|${gguf}|${copyleft_header}"
+patterns=("$home" "$mount" "$models" "$bdf" "$rom" "$gguf" "$copyleft_header")
+categories=(private-home private-mount model-mount pci-address firmware-file model-file license-header)
+re=$(IFS='|'; echo "${patterns[*]}")
+
 # Materialize inputs so a Git failure or SIGPIPE cannot masquerade as a clean scan.
 tmp=$(mktemp -d)
+chmod 700 "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
 
-# Reviewed baseline: everything reachable from this commit is already public history and is not re-scanned.
-# A missing or malformed baseline file fails closed (no range would mean "nothing was checked").
-baseline_file=ops/privacy_baseline.txt
-if [[ ! -f $baseline_file ]]; then
-    echo "PRIVACY AUDIT: FAIL ($baseline_file missing: no reviewed baseline to scan from)"
-    exit 1
-fi
-base=$(sed -n 's/^baseline[[:space:]][[:space:]]*\([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' "$baseline_file" | head -n 1)
-if [[ -z $base ]]; then
-    echo "PRIVACY AUDIT: FAIL ($baseline_file has no 'baseline <full 40-hex sha>' line)"
-    exit 1
-fi
-if ! git rev-parse --verify -q HEAD > /dev/null; then
-    echo 'PRIVACY AUDIT: FAIL (HEAD is unborn: there is no commit to scan from)'
-    exit 1
-fi
-history=0
-if git cat-file -e "${base}^{commit}" 2> /dev/null; then history=1; fi
-
-git ls-files -co --exclude-standard -z > "$tmp/files"
-if [[ $history == 1 ]]; then
+if [[ $mode == history ]]; then
+    if [[ $in_git == 0 || $(git rev-parse --is-shallow-repository) == true ]]; then
+        echo 'PRIVACY AUDIT: FAIL (complete Git history required; use --source-only for an explicitly limited check)'
+        exit 1
+    fi
+    baseline_file=ops/privacy_baseline.txt
+    if [[ ! -f $baseline_file ]]; then
+        echo 'PRIVACY AUDIT: FAIL (reviewed baseline missing)'
+        exit 1
+    fi
+    base=$(sed -n 's/^baseline[[:space:]][[:space:]]*\([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' "$baseline_file" | head -n 1)
+    if [[ -z $base ]] || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+        echo 'PRIVACY AUDIT: FAIL (reviewed baseline is invalid or not an ancestor)'
+        exit 1
+    fi
     commits=$(git rev-list --count "${base}..HEAD")
     git log --no-color -p --format='commit %H' "${base}..HEAD" > "$tmp/patch_raw"
     awk '!/^-/' "$tmp/patch_raw" > "$tmp/patch"
     git log --no-color --format='commit %H%n%an <%ae>%n%cn <%ce>%n%B' "${base}..HEAD" > "$tmp/messages"
-else
-    echo "NOTE: baseline ${base} is not in this clone (shallow?), so only the working tree is scanned." \
-         'Bump ops/privacy_baseline.txt to a commit this clone has to restore the history scan.'
 fi
 
-# Optional newline-separated private literals supplied by the release owner, never committed.
-scan() {
-    local term rc
+if [[ $in_git == 1 ]]; then
+    git ls-files -co --exclude-standard -z > "$tmp/files"
+else
+    # In a source export, scan all files (including hidden ones); symlinks are rejected below.
+    find . -mindepth 1 ! -type d -print0 > "$tmp/files"
+fi
+
+# Optional newline-separated literals supplied locally. Never write these to audit diagnostics.
+label_for() {
+    local term
+    # A path can itself contain a private literal (or control characters). Suppress it too.
+    if [[ $1 =~ [[:cntrl:]] ]] || grep -Eq -- "$re" <<< "$1"; then
+        printf '[redacted path]'
+        return
+    fi
     while IFS= read -r term; do
         [[ -n $term ]] || continue
-        if LC_ALL=C grep -Fq -- "$term" "$1"; then echo 'private literal matched'; fail=1; else
-            rc=$?; [[ $rc == 1 ]] || exit "$rc"
-        fi
+        if [[ $1 == *"$term"* ]]; then printf '[redacted path]'; return; fi
     done <<< "${VJ_PRIVATE_TERMS:-}"
-    if LC_ALL=C grep -nIE -- "$re" "$1"; then fail=1; else
+    printf '%s' "$1"
+}
+
+# grep output is captured first; only numeric line positions can reach stdout.
+# Never pipe raw matching lines to logs (even on failure).
+report_matches() {
+    local flag=$1 pattern=$2 file=$3 label=$4 category=$5 rc line_no
+    if grep -n "$flag" -- "$pattern" "$file" > "$tmp/matches" 2>/dev/null; then
+        while IFS= read -r line_no; do
+            printf '%s:%s: %s\n' "$label" "$line_no" "$category"
+        done < <(cut -d : -f 1 "$tmp/matches" | grep -E '^[0-9]+$')
+        fail=1
+    else
+        rc=$?
+        [[ $rc == 1 ]] || exit "$rc"
+    fi
+}
+
+scan() {
+    local file=$1 label=$2 term i rc
+    while IFS= read -r term; do
+        [[ -n $term ]] || continue
+        report_matches -aF "$term" "$file" "$label" private-literal
+    done <<< "${VJ_PRIVATE_TERMS:-}"
+    # Fast path for files containing none of the public policy patterns.
+    if grep -IqE -- "$re" "$file" 2>/dev/null; then
+        for i in "${!patterns[@]}"; do
+            report_matches -IE "${patterns[$i]}" "$file" "$label" "${categories[$i]}"
+        done
+    else
         rc=$?; [[ $rc == 1 ]] || exit "$rc"
     fi
 }
 fail=0
-echo '== working tree'
+echo '== source files'
 while IFS= read -r -d '' path; do
-    [[ -f "$path" && ! -L "$path" ]] || { echo "unexpected non-file: $path"; exit 1; }
-    scan "$path"
+    label=$(label_for "$path")
+    if [[ ! -f "$path" || -L "$path" ]]; then
+        printf '%s: unexpected non-regular file\n' "$label"
+        exit 1
+    fi
+    scan "$path" "$label"
 done < "$tmp/files"
-if [[ $history == 1 ]]; then
-    echo "== git history ${base}..HEAD (${commits} commit(s)): added patches, messages and authors"
-    scan "$tmp/patch"
-    scan "$tmp/messages"
+if [[ $mode == history ]]; then
+    echo "== git history: added patches, messages and authors ($commits commit(s))"
+    scan "$tmp/patch" '[history patch]'
+    scan "$tmp/messages" '[history metadata]'
 else
-    echo '== git history: SKIPPED (baseline commit unavailable; working tree only)'
+    echo '== git history: NOT CHECKED (explicit source-only mode)'
 fi
-if [[ $fail == 0 ]]; then echo 'PRIVACY AUDIT: PASS'; else echo 'PRIVACY AUDIT: FAIL'; exit 1; fi
+if [[ $fail == 0 ]]; then
+    echo "PRIVACY AUDIT: PASS ($mode mode)"
+else
+    echo "PRIVACY AUDIT: FAIL ($mode mode)"
+    exit 1
+fi
