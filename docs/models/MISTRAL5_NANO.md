@@ -11,6 +11,8 @@ Own VegaJet engine (`tools/m5n`, kernels `ops/kernels/m5n`), no llama.cpp. Updat
 Programs use `http://127.0.0.1:8137/v1` (OpenAI style, no key, this computer only, model name `mistral-5-nano`).
 The weights have their own licence (Mistral 5 Ecosystem Open-Weight License); read `LICENSE.md` beside them.
 
+For the optional, unqualified R5d concise-reasoning adapter, see [native rsLoRA, A/B tests and limitations](NANO_RSLORA.md). It is never loaded automatically.
+
 ## Speed, measured 2026-12-28–29 on 3× MI50 (175 W, 1140 MHz)
 
 | Case | tokens/s | Quality / Notes |

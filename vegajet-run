@@ -235,8 +235,36 @@ def serve(a):
     if a.name == "deepseek-iq1m":
         die(ENGINES[a.name]["note"] + " Guide: " + ENGINES[a.name]["guide"])
     cmd, env = command(a)
+    if a.nano_rslora:
+        if a.name != "mistral-nano" or a.chats not in (1, 2, 3, 4, 8, 10):
+            die("--nano-rslora needs mistral-nano with 1-4, 8 or 10 chats")
+        # Give baseline and adapter identical, actually launchable lane arguments.
+        # Tolerate a newer launcher already selecting the GGUF and swarm arguments.
+        d = model_dir(a)
+        weights = next(f["path"] for f in ENGINES[a.name]["files"] if f["path"].endswith(".gguf"))
+        cmd[cmd.index("--model") + 1] = str(d / pathlib.Path(weights).name)
+        if a.chats in (8, 10):
+            if "--lanes" in cmd:
+                i = cmd.index("--lanes"); del cmd[i:i+2]
+            if "--swarm" not in cmd:
+                cmd.append("--swarm")
+            if a.chats == 10 and "--independent" not in cmd:
+                cmd.append("--independent")
+        if "--metrics" not in cmd:
+            cmd.append("--metrics")  # counts/timings only, useful for matched A/B
+        if a.nano_rslora != "off":
+            overlay = pathlib.Path(a.nano_rslora).resolve()
+            if not overlay.is_file() or overlay.suffix != ".vjoverlay":
+                die("--nano-rslora needs a compiled .vjoverlay (or off for A/B)")
+            # Passed intact through the stock Python server to its native child;
+            # command() filters inherited VJ_* flags so `off` really is base.
+            env["VJ_NANO_R5D_OVERLAY"] = str(overlay)
     if a.dry_run:
-        print(" ".join(cmd))
+        if "VJ_NANO_R5D_OVERLAY" in env:
+            import shlex
+            print("VJ_NANO_R5D_OVERLAY=" + shlex.quote(env["VJ_NANO_R5D_OVERLAY"]), shlex.join(cmd))
+        else:
+            print(" ".join(cmd))
         return
     if shutil.which("gpuq") and not os.environ.get("GPUQ_JOB_ID"):
         sec = int(a.hours * 3600)
@@ -362,6 +390,7 @@ def main():
             q.add_argument("--profile", help="named profile from engines/vegajet_profiles.json (coding-single|swarm-10|swarm-30|long-1m|turbo-swarm)")
             q.add_argument("--park-gb", type=float, default=12.0, help="qwen4: max parked KV cache GiB (capped <= 12)")
             q.add_argument("--turbo", action="store_true", help="mistral-nano: enable row-scaled INT8 BAR0 exchange")
+            q.add_argument("--nano-rslora", help="mistral-nano: compiled R5d adapter overlay, or off for matching baseline")
             q.add_argument("--stock", action="store_true", help="hy41: disable Unbound overlay")
             q.add_argument("--engram", help="deepseek: folder with checkpoint shards 47 and 48")
             q.add_argument("--dry-run", action="store_true", help="check the files and print the command, open no card")

@@ -43,6 +43,7 @@
 #include "ops/kernels/m5n/vj_m5n_cache_abi.hpp"
 #include "ops/kernels/m5n/vj_m5n_lanes_abi.hpp"
 #include "tools/m5n/m5n_resident.hpp"
+#include "tools/m5n/m5n_rslora.hpp"
 #include "tools/m5n/m5n_pages.hpp"
 #include "tools/m5n/m5n_draft_map.hpp"
 #include "ops/kernels/m5n/vj_m5n_glue_abi.hpp"
@@ -71,6 +72,7 @@ constexpr uint32_t D = vm::kDim, R = vm::kRanks;
 // ---------------------------------------------------------------- GGUF decode (lossless)
 struct Loader {
     GgufFile g;
+    vm::NanoRsLoRA adapter;
     std::map<std::string, const vm::TensorRule*> rule;
     vm::Plan plan;
     uint32_t rank = 0;
@@ -87,11 +89,13 @@ struct Loader {
         return *t;
     }
     const uint8_t* data(const std::string& n) {
-        const uint8_t* p = g.tensor_data(info(n));
-        if (!p) die("cannot map " + n + ": " + g.error());
+        auto& source = adapter.source(g, n);
+        const auto* desc = source.tensor(n);
+        const uint8_t* p = desc ? source.tensor_data(*desc) : nullptr;
+        if (!p) die("cannot map " + n + ": " + source.error());
         return p;
     }
-    void done(const std::string& n, const uint8_t* p) { g.release(p, info(n).n_bytes()); }
+    void done(const std::string& n, const uint8_t* p) { adapter.source(g, n).release(p, info(n).n_bytes()); }
 
     // Index ranges of this rank along the split axis (whole axis if replicated).
     std::vector<vm::Segment> segs(const std::string& n) {
@@ -760,9 +764,14 @@ struct Engine {
         k.draft_top2 = K("vj_m5n_draft_head", "vj_m5n_draft_cand_top2");
     }
 
-    void load(const std::string& gguf, const std::string& kdir, const std::vector<int>& devs, bool profile) {
-        sys.init();
+    void load(const std::string& gguf, const std::string& kdir, const std::vector<int>& devs, bool profile,
+              const std::string& overlay) {
         L.open(gguf);
+        if (!overlay.empty()) {
+            try { L.adapter.open(L.g, overlay); }
+            catch (const std::exception& e) { die(std::string("Nano rsLoRA: ") + e.what()); }
+        }
+        sys.init();
         for (uint32_t k = 0; k < R; ++k) {
             Rank& s = r[k];
             s.q.vram_kernarg = vram_kernarg;
@@ -3747,7 +3756,8 @@ int main(int argc, char** argv) {
     bool profile = false;
     std::string draft_map_file, snapshot_path; bool create_snapshot=false, wide_verify=false;
     bool retain = false, share_prefix = false;
-    std::string gguf, kdir, ids, prompts, dump, devices = "0,0,0";
+    std::string gguf, overlay, kdir, ids, prompts, dump, devices = "0,0,0";
+    if (const char* path = std::getenv("VJ_NANO_R5D_OVERLAY")) overlay = path;
     int n = 8, layers = vm::kBlocks, topk = mk::kAttnTopk;
     int lanes = 1, cache_mb = -1;  // -1: the default, 6144 with --serve, else none
     bool serve = false, cache_check = false;
@@ -3762,6 +3772,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--gguf" || a == "--pack") gguf = val();
+        else if (a == "--experimental-nano-rslora") overlay = val();
         else if (a == "--kernels") kdir = val();
         else if (a == "--ids") ids = val();
         else if (a == "--prompts") prompts = val();
@@ -3818,13 +3829,16 @@ int main(int argc, char** argv) {
         gguf = found;
     }
     if (gguf.empty() || (ids.empty() && prompts.empty() && !serve))
-        die("usage: vj_m5n_engine --gguf M.gguf --kernels DIR (--ids 1,2,3 [-n 8] [--dump DIR] | --prompts P.jsonl | --serve (request lines on standard input)) "
+        die("usage: vj_m5n_engine --gguf M.gguf [--experimental-nano-rslora FILE.vjoverlay] --kernels DIR (--ids 1,2,3 [-n 8] [--dump DIR] | --prompts P.jsonl | --serve (request lines on standard input)) "
             "[--prompt-cache MB (per card; 0: off)] [--cache-check] "
             "[--spec off|mtp] [--chunk C] [--shortlist N] [--min-k 1] [--max-k 3 (--lanes: 1)] [--draft-test] [--mtp-probe] [--fast-m] [--draft-screen] "
             "[--eos ID,..] [--lanes N (1..8 chats in one step, greedy; with --prompts or --serve) [--spec mtp, up to 8 chats [--draft-check]]] "
             "[--step-opts up-wide,router-quick,up-wide8,router-split,router-quick1,up-wide1,pre-gemm,pre-router-gemm | none] "
             "[--variants \"NAME=step-opts;spec;max-k;no-ahead,profile|NAME2=..\" [--variant-dir DIR]] "
             "[--profile] [--host-kernarg] [--no-ahead] [--legacy-prefill] [--legacy-kernels] [--devices 0,1,2] [--layers N (parity on a truncated model)]");
+    if (!overlay.empty() && (!snapshot_path.empty() || std::getenv("M5N_SESSION_DIR")))
+        die("Nano rsLoRA: persisted snapshots/sessions cannot be shared across adapters");
+    if (!overlay.empty() && layers != int(vm::kBlocks)) die("Nano rsLoRA requires the full trunk");
     if (spec != "off" && spec != "mtp") die("--spec off|mtp");
     const auto check_chunk = [](int c) {
         if (c < 1 || c > int(kMaxChunk)) die("chunk must be 1..32 (wider chunks are forbidden until the owner clears them)");
@@ -4028,7 +4042,7 @@ int main(int argc, char** argv) {
 #ifdef M5N_PACKED
     if (e.topk < dwindow) die("draft window exceeds --dsa-topk");
 #endif
-    e.load(gguf, kdir, devs, profile);
+    e.load(gguf, kdir, devs, profile, overlay);
 #ifdef M5N_PACKED
     if (!e.snapshot.path.empty()) {
         const auto model = vm::session_model_key(e.L.g.path());
