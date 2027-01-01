@@ -3,12 +3,35 @@
 #define Q4_EMU
 #define VJ_Q4_LONG_QSA 1
 #include "ops/kernels/q4/vj_q4_lastkv.hip"
+#include "ops/kernels/q4/vj_q4_full_attn.hip"
 #include <vector>
 #include <cstdlib>
 #include <iostream>
 using namespace vegajet::q4;
 static uint64_t A(const void* p){return uintptr_t(p);}
+// Exercise the real K8/V4 writer with absolute RoPE across wrap and sink.
+static bool producer() {
+    constexpr unsigned max=8192, nr=2;
+    std::vector<uint8_t> rk(2*lk::rows*nr*kPackKey+32,221),rv(2*lk::rows*nr*kPackValue+32,221);
+    std::vector<uint8_t> dk(2*max*nr*kPackKey,221),dv(2*max*nr*kPackValue,221);
+    std::vector<float> kn(256,1),k(nr*256),v(nr*256);
+    for(unsigned sid=0;sid<2;++sid) for(unsigned pos:{0u,1023u,1024u,5127u,5128u,5129u}) {
+        for(unsigned i=0;i<k.size();++i){k[i]=float(int((i+sid+pos)%79)-39)*.031f;v[i]=float(int((i*3+pos)%107)-53)*.027f;}
+        FullPrepKA a{};a.k_in=A(k.data());a.v_in=A(v.data());a.k_norm=A(kn.data());a.positions=A(&pos);a.seq_ids=A(&sid);
+        a.eps=1.e-6f;a.max_seq=max;a.M=1;a.kv_n=nr;
+        a.k_cache=A(dk.data());a.v_cache=A(dv.data());emu::launch(nr,1,1,256,[&]{vj_q4_kv_packed(a);});
+        a.pad0=lk::ring;a.k_cache=A(rk.data());a.v_cache=A(rv.data());emu::launch(nr,1,1,256,[&]{vj_q4_kv_packed(a);});
+        unsigned d=(sid*max+pos)*nr, r=(sid*lk::rows+(pos<lk::sink?pos:lk::sink+(pos-lk::sink)%lk::ring))*nr;
+        if(std::memcmp(&rk[r*kPackKey],&dk[d*kPackKey],nr*kPackKey) ||
+           std::memcmp(&rv[r*kPackValue],&dv[d*kPackValue],nr*kPackValue))return false;
+        // A write to another chat or a wrapped row must never mutate any chat's sink.
+        for(unsigned j=0;j<=sid;++j) if(std::memcmp(&rk[j*lk::rows*nr*kPackKey],&dk[j*max*nr*kPackKey],nr*kPackKey))return false;
+    }
+    for(size_t i=0;i<32;++i)if(rk[rk.size()-1-i]!=221||rv[rv.size()-1-i]!=221)return false;
+    return true;
+}
 int main(){
+ if(!producer())return 2;
  constexpr unsigned max=250004, sid=1, pos=250001, budget=4, block=400;
  std::vector<float> z(16*512*128,0), mix(512*512,0),scores(kDenseScoreStride,-1),q(512,0),qd(8,-999);
  std::vector<int8_t> qq(256,0);std::vector<int> qs(8,-1234);

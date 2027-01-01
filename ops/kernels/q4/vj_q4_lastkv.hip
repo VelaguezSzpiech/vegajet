@@ -21,15 +21,21 @@ extern "C" __global__ __launch_bounds__(128) void vj_lastkv_step(const LastKVSte
         token[i]=!sparse?i:(i<f.idx_budget?blocks[i/4]*4+i%4:nb*4+i-f.idx_budget);
     __syncthreads();
     LastKVConsumerArgs b=a.w;
+    // Make the HSA global address space explicit for parameter-sourced pointers.
+    // ids and output below are LDS pointers and must not go through this macro.
+#define VJ_LK_W(field) b.field=VJ_GLOBAL_PTR(const float,uintptr_t(a.w.field))
+    VJ_LK_W(nope); VJ_LK_W(ra); VJ_LK_W(rb); VJ_LK_W(mv);
+    VJ_LK_W(qw1); VJ_LK_W(qw3); VJ_LK_W(qw2); VJ_LK_W(ow1); VJ_LK_W(owq); VJ_LK_W(ow2);
+#undef VJ_LK_W
     const size_t row=size_t(m)*f.q_heads+h;
     b.ids=token;b.heads=16;b.dim=256;b.rotary=64;b.rank=128;b.chunk=lk::window;b.sink=lk::sink;
     b.ring=lk::ring;b.packed=1;b.first_head=f.q_head0+h;b.count_heads=1;b.position=p;b.selected_count=count;
     b.own_first=f.kv0;b.own_heads=f.kv_n;b.q=VJ_GLOBAL_PTR(const float,f.q_gate)+row*512;b.gate=b.q+256;
     b.ok=VJ_GLOBAL_PTR(const uint8_t,f.k_cache)+size_t(sid)*lk::rows*f.kv_n*kPackKey;
     b.ov=VJ_GLOBAL_PTR(const uint8_t,f.v_cache)+size_t(sid)*lk::rows*f.kv_n*kPackValue;
-    b.dk=static_cast<const uint8_t*>(a.w.dk)+size_t(sid)*f.max_seq*2*kPackKey;
-    b.dv=static_cast<const uint8_t*>(a.w.dv)+size_t(sid)*f.max_seq*2*kPackValue;
-    b.scores=a.w.scores+row*kDenseScoreStride;
+    b.dk=VJ_GLOBAL_PTR(const uint8_t,uintptr_t(a.w.dk))+size_t(sid)*f.max_seq*2*kPackKey;
+    b.dv=VJ_GLOBAL_PTR(const uint8_t,uintptr_t(a.w.dv))+size_t(sid)*f.max_seq*2*kPackValue;
+    b.scores=VJ_GLOBAL_PTR(float,uintptr_t(a.w.scores))+row*kDenseScoreStride;
     __shared__ float out[256];b.out=out;
     run(b,0,t,128,scratch);
     __syncthreads();
