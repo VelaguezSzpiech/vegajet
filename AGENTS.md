@@ -13,6 +13,7 @@ When sources disagree, the higher one wins:
 ## Rules
 - Use the [agent skills index](.agents/skills/README.md) to choose a parent guide, then follow its links to the references for your task.
   Treat skills as guidance, not permission to override rig policy or your assigned scope.
+- For implementation and test work in **any harness**, start a [public-safe run handoff](docs/kb/HANDOFFS.md) before the first change, append measured wins, failures and blockers as they happen, and finish with the next action. Link the record from the PR/report. In a restricted worker worktree the **coordinator** records outside the judged diff.
 - Use [`docs/kb/`](docs/kb/) for measured ceilings, experiment history, and known dead ends.
 - Run optimization work through `tools/vj_loop.py` ([LOOP](docs/kb/LOOP.md)); grade changes with `tools/vj_judge.py --tier N`.
 - Keep execution model-agnostic: derive decisions from metadata and descriptors, not model names.
