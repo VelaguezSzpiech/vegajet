@@ -325,6 +325,37 @@ int main() {
                     double(st.drafts_accepted) / std::max<uint64_t>(1, st.drafts_proposed), (unsigned long long)st.decode_steps,
                     (unsigned long long)steps, ctl.next_depth());
     }
+    // ---- fixed-slot context: a too-deep draft must never retire a request while reserving optional KV.
+    {
+        constexpr uint32_t cap = 16;
+        SchedulerConfig cfg{1, 64, 32, 64, 8, true, 0};
+        cfg.sequence_context = cap;
+        for (uint32_t len = 12; len <= cap; ++len) {
+            for (uint32_t max_new : {1u, 3u, 20u}) {
+                for (uint32_t eos_mod : {0u, 7u}) {
+                    auto prompt = rand_prompt(rng, len);
+                    auto run = [&](bool drafted) {
+                        auto c = cfg;
+                        c.speculative = drafted;
+                        evict::EvictController ctl(evict::ControllerConfig{4, 64, 6, 6, 3.0, 0.25},
+                                                   evict::CostModel{100, 5, 2});
+                        RequestScheduler s(c, drafted ? &ctl : nullptr);
+                        MockModel m;
+                        m.eos_mod = eos_mod;
+                        Driver d{s, m, drafted ? make_drafter(eos_mod, 1.0, 7) : Drafter{}, {}, 0};
+                        const auto id = d.submit(prompt, max_new);
+                        d.run_to_idle();
+                        d.verify(eos_mod, cap);
+                        return d.t.at(id);
+                    };
+                    const auto baseline = run(false);
+                    const auto drafted = run(true);
+                    VJ_CHECK(baseline.out == drafted.out && baseline.end == drafted.end);
+                }
+            }
+        }
+        std::printf("  fixed-slot context: raw/drafted output and terminal reason match\n");
+    }
     // ---- fuzz: 1,200 randomized sequences
     {
         SchedulerStats total;

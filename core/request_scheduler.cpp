@@ -139,6 +139,9 @@ void RequestScheduler::preempt(Req& r, StepPlan& plan) {
 bool RequestScheduler::reserve(Req& r, const int32_t* toks, uint32_t n, StepPlan& plan, std::vector<Delivery>& out,
                                bool allow_preempt) {
     if (cfg_.sequence_context && uint64_t(kv_.length(r.seq)) + n > cfg_.sequence_context) {
+        // Optional draft reservation must not retire the request: the caller
+        // can still reserve its single required decode input.
+        if (!allow_preempt) return false;
         finish(r, EndReason::ContextFull, out);
         return false;
     }
@@ -246,10 +249,16 @@ StepPlan RequestScheduler::schedule(const Drafter& drafter, std::vector<Delivery
         const uint32_t remaining = r.max_tokens - static_cast<uint32_t>(r.out.size());
         std::vector<int32_t> inputs{r.out.back()};
         if (cfg_.speculative && drafter && ctl_ && remaining > 1 && budget_ > 1) {
-            const uint32_t k = std::min<uint32_t>({ctl_->next_depth(), static_cast<uint32_t>(budget_ - 1), remaining - 1});
-            std::vector<int32_t> d = drafter(id, ctx_of(r), k);
-            if (d.size() > k) d.resize(k);
-            inputs.insert(inputs.end(), d.begin(), d.end());
+            uint32_t k = std::min<uint32_t>({ctl_->next_depth(), static_cast<uint32_t>(budget_ - 1), remaining - 1});
+            // The first input is required; any further input must fit before
+            // the sequence's hard context limit, regardless of free pool blocks.
+            if (cfg_.sequence_context)
+                k = std::min(k, L < cfg_.sequence_context ? cfg_.sequence_context - L - 1 : 0u);
+            if (k) {
+                std::vector<int32_t> d = drafter(id, ctx_of(r), k);
+                if (d.size() > k) d.resize(k);
+                inputs.insert(inputs.end(), d.begin(), d.end());
+            }
         }
         if (inputs.size() > 1 && !reserve(r, inputs.data(), static_cast<uint32_t>(inputs.size()), plan, out, false)) {
             ++st_.draft_drops;  // memory pressure: verify without drafts rather than preempt anyone

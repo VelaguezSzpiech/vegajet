@@ -1,0 +1,6 @@
+{"kind": "begin", "at": "2027-01-01T23:00:44+00:00", "note": "Optional drafts must fit the remaining input context without retiring a live request; retain raw parity."}
+{"kind": "result", "at": "2027-01-01T23:01:35+00:00", "note": "First manual test build was missing the tokenizer dependency at link; adding it for the complete CPU scheduler suite.", "scope": "cpu", "outcome": "fail", "evidence": "CPU scheduler link"}
+{"kind": "result", "at": "2027-01-01T23:02:12+00:00", "note": "Exit -6: Baseline fixed-slot draft regression against main", "scope": "cpu", "outcome": "fail", "evidence": "test_request_scheduler"}
+{"kind": "result", "at": "2027-01-01T23:03:06+00:00", "note": "Exit 0: Patched full CPU scheduler suite, fixed-slot raw and draft parity", "scope": "cpu", "outcome": "pass", "evidence": "test_request_scheduler"}
+{"kind": "result", "at": "2027-01-01T23:03:25+00:00", "note": "Repository-wide privacy audit still reports the inherited working-tree failure in the shallow checkout; scoped changes reviewed.", "scope": "static", "outcome": "fail", "evidence": "tools/privacy_audit.sh"}
+{"kind": "handoff", "at": "2027-01-01T23:03:25+00:00", "note": "Review fixed-slot context parity, then run a separately authorized local context-limit draft qualification when this shared scheduler is wired to a real drafter. No GPU or performance claim."}
