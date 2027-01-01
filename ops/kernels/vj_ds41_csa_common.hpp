@@ -43,6 +43,16 @@ typedef __attribute__((address_space(1))) int32_t csa_gi32;
 typedef __attribute__((address_space(1))) uint32_t csa_gu32;
 #endif
 
+// Clang (including the HIP device compiler) accepts these loop hints. Hosts
+// using GCC compile the identical math without an unsupported pragma.
+#if defined(__clang__)
+#define VJ_CSA_UNROLL _Pragma("unroll")
+#define VJ_CSA_UNROLL_1 _Pragma("unroll 1")
+#else
+#define VJ_CSA_UNROLL
+#define VJ_CSA_UNROLL_1
+#endif
+
 namespace vj_csa {
 
 #if defined(VJ_VERIFY_TREE) && !defined(VJ_DS41_CSA_CPU_EMU)
@@ -54,7 +64,7 @@ __device__ __forceinline__ void tree_load_pairs(csa_gcf32* src, float (&dst)[N])
     static_assert(N % 2 == 0);
     typedef float Pair __attribute__((ext_vector_type(2), aligned(4), may_alias));
     typedef __attribute__((address_space(1))) const Pair GlobalPair;
-#pragma unroll
+VJ_CSA_UNROLL
     for (unsigned j = 0; j < N / 2; ++j) {
         if (j) __atomic_signal_fence(__ATOMIC_ACQ_REL); // compiler only; no GLC or per-load waits
         const Pair v = reinterpret_cast<GlobalPair*>(src)[j];
@@ -334,7 +344,7 @@ VJ_CSA_HD float ikey_mx4_dot_lane8(QP q, WP words, uint32_t lane8, uint32_t D) {
     for (uint32_t j0 = 0u; j0 < nw; j0 += 4u) {
         const uint32_t sb = (D >> 1) + (j0 >> 2);  // scale byte index
         const float s = e8m0_dec((uint8_t)((uint32_t)words[sb >> 2] >> ((sb & 3u) << 3)));
-#pragma unroll
+VJ_CSA_UNROLL
         for (uint32_t i = 0u; i < 4u; ++i) {
             const uint32_t j = j0 + i;
             const float k = e2m1_dec_lut(((uint32_t)words[j] >> sh) & 15u) * s;
@@ -354,11 +364,11 @@ VJ_CSA_HD void ikey_mx4_dot4_lane8(QP q0, WP words, uint32_t lane8, uint32_t hl,
     static_assert(D % 128u == 0u, "dword-aligned MXFP4 ikey rows need D % 128 == 0");
     const uint32_t sh = lane8 << 2;
     const bool v1 = hl + 8u < heads, v2 = hl + 16u < heads, v3 = hl + 24u < heads;
-#pragma unroll 1
+VJ_CSA_UNROLL_1
     for (uint32_t j0 = 0u; j0 < (D >> 3); j0 += 4u) {
         const uint32_t sb = (D >> 1) + (j0 >> 2);
         const float s = e8m0_dec((uint8_t)((uint32_t)words[sb >> 2] >> ((sb & 3u) << 3)));
-#pragma unroll
+VJ_CSA_UNROLL
         for (uint32_t i = 0u; i < 4u; ++i) {
             const uint32_t j = j0 + i;
             const float k = e2m1_dec_lut(((uint32_t)words[j] >> sh) & 15u) * s;
@@ -447,3 +457,6 @@ VJ_CSA_HD uint32_t float_key(float f) {
 }
 
 }  // namespace vj_csa
+
+#undef VJ_CSA_UNROLL
+#undef VJ_CSA_UNROLL_1

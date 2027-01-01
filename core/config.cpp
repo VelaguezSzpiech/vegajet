@@ -65,9 +65,10 @@ Config load_config(std::vector<std::string>& args, ConfigEnv env) {
     std::vector<std::string> rest;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto& a = args[i];
-        if (a.rfind("--spec=", 0) == 0) cli["spec"] = a.substr(7);
+        if (a.rfind("--spec=", 0) == 0)
+            cli["spec"] = a.substr(7);
         else if (a == "--config" || a == "--host" || a == "--port" || a == "--api-key" || a == "--log-level" ||
-            a == "--spec" || a == "--role") {
+                 a == "--spec" || a == "--role") {
             if (i + 1 == args.size()) throw Error(ErrorCode::Usage, a + " needs a value");
             const std::string value = args[++i];
             if (a == "--config") {

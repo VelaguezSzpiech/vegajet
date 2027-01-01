@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -472,6 +473,53 @@ void run_decode_kl_gate() {
 } // namespace
 
 int main() {
+    // GU stages only the current 512-byte chunk. Model-wide block numbers
+    // must not offset the LDS address into the next token or outside the tile.
+    for (uint32_t t = 0; t < kMaxM; ++t) for (uint32_t lane = 0; lane < kDownPartialThreads; ++lane) {
+        const uint32_t offset = gu_activation_offset(t, lane);
+        check(offset - t * 512u == (lane % 16u) * 32u && offset + 32u <= (t + 1u) * 512u,
+              "GU LDS address stays in its token's current chunk");
+    }
+    for (uint32_t offset : {0u, 160u, 352u}) for (uint32_t c = 0; c < 512u; c += 32u) {
+        check(scale_index(512u, offset, c) == scale_index(512u, offset, c + 16u),
+              "aligned weight halves share one scale index");
+    }
+
+    // CPU replay of the exact new LDS indexing and ordered FMA helper against
+    // the old per-lane, all-token accumulator bank. Repeated and out-of-order
+    // routed slots deliberately revisit every token; no GPU is needed.
+    {
+        std::vector<float> partials(down_partial_count(), 0.0f);
+        std::vector<float> reference(down_partial_count(), 0.0f);
+        std::vector<bool> seen(down_partial_count(), false);
+        for (uint32_t t = 0; t < kMaxM; ++t) {
+            for (uint32_t lane = 0; lane < kDownPartialThreads; ++lane) {
+                const uint32_t i = down_partial_index(t, lane);
+                check(i < partials.size() && !seen[i], "one disjoint LDS word per token and lane");
+                seen[i] = true;
+            }
+        }
+        for (uint32_t slot = 0; slot < 64; ++slot) {
+            const uint32_t t = (slot * 5u + slot / 8u) % kMaxM;
+            for (uint32_t lane = 0; lane < kDownPartialThreads; ++lane) {
+                const float ca = float(int((slot + lane) % 17u) - 8) * 0.013f;
+                const float cb = float(int((slot * 3u + lane) % 19u) - 9) * 0.019f;
+                const int32_t da = int32_t((slot * 43u + lane * 7u) % 1024u) - 512;
+                const int32_t db = int32_t((slot * 29u + lane * 11u) % 1024u) - 512;
+                const uint32_t idx = down_partial_index(t, lane);
+                partials[idx] = down_partial_fma(partials[idx], ca, cb, da, db);
+                // Independent lane-major reference uses the prior update order.
+                float& r = reference[lane * kMaxM + t];
+                r = std::fma(ca, static_cast<float>(da), r);
+                r = std::fma(cb, static_cast<float>(db), r);
+            }
+        }
+        for (uint32_t t = 0; t < kMaxM; ++t) for (uint32_t lane = 0; lane < kDownPartialThreads; ++lane) {
+            const float a = partials[down_partial_index(t, lane)], b = reference[lane * kMaxM + t];
+            check(std::memcmp(&a, &b, sizeof(float)) == 0, "LDS partial update is bit-exact");
+        }
+    }
+
     Rng rng(0x51DEC0FFEEull);
 
     // FP32 source weights: gate/up [expert][ff][d], down [expert][d][ff].
@@ -604,7 +652,7 @@ int main() {
                               "GU grid is one column tile per workgroup row and one row per union expert");
                         check(disp.down_grid[0] == (kDModel + 15u) / 16u, "down grid is one workgroup per 16 rows");
                         check(disp.block == 256u, "block is the frozen 256 threads");
-                        check(disp.gu_lds_bytes == 25216u && disp.down_lds_bytes == 2048u,
+                        check(disp.gu_lds_bytes == 25216u && disp.down_lds_bytes == 10240u,
                               "static LDS matches the kernels");
                         // Watchpoint A: the TCC stagger is opt-in, so the default measures dedup + cache hints only.
                         check(!disp.stagger && disp.k_start_wg0 == 0u,

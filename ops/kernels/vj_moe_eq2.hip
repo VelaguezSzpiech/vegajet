@@ -89,8 +89,6 @@
 
 #include <stdint.h>
 
-#include "ops/kernels/vj_moe_eq2_desc.hpp"
-
 #if defined(__HIP__)
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
@@ -98,6 +96,10 @@
 #else
 #define EQ2_HD inline
 #endif
+
+// The descriptor needs the HIP qualifiers when compiling device code. The upstream
+// compiler provides those through the project runtime shim, not built-in keywords.
+#include "ops/kernels/vj_moe_eq2_desc.hpp"
 
 // `VJ_EQ2_UNROLL` is a device-only hint, but this translation unit is also compiled by a plain C++17 host compiler
 // for the acceptance test, where an unknown pragma is a warning and therefore an error under -Werror.
@@ -815,24 +817,38 @@ EQ2_HD void eq2_gu_tokens(const uint32_t* ew, uint32_t act_base, uint32_t blk, f
 //   live activation block do not fit the 64 VGPR / 102 SGPR budget on gfx906, and a single copy of the chunk loop is
 //   what keeps the wave-uniform address state small enough to avoid SGPR spills.
 // -------------------------------------------------------------------------------------------------------
-// Accumulates one decoded block against every routed token of the current expert. d_lo scales the block's group A
-// columns (0..15) and d_hi group B (16..31), which is the ABI's global 32-weight scale grid.
-EQ2_HD void eq2_gu_tokens(const uint32_t* ew, uint32_t act_base, uint32_t xd_base, uint32_t acc_off, uint32_t blk,
-                          uint32_t tid, uint32_t M, uint32_t mask, float d_lo, float d_hi) {
+// Accumulates one decoded block against every routed token. Both 16-column
+// halves share a scale under the ABI's validated 32-column alignment.
+EQ2_HD void eq2_gu_tokens(const uint32_t* ew, uint32_t act_base, uint32_t xd_base, uint32_t acc_off,
+                          uint32_t tid, uint32_t M, uint32_t mask, float d) {
     for (uint32_t t = 0; t < M; ++t) {
         if (((mask >> t) & 1u) == 0u) continue;
-        const uint32_t ab = act_base + t * kEq2ActSlice + blk * 32u;
-        const uint4 xa = eq2_ds_read_b128(ab);
-        const uint4 xb = eq2_ds_read_b128(ab + 16u);
-        const uint32_t act[8] = {xa.x, xa.y, xa.z, xa.w, xb.x, xb.y, xb.z, xb.w};
+        const uint32_t ab = act_base + gu_activation_offset(t, tid);
         const float xd = eq2_ds_read_f32(xd_base + t * 64u + (tid & 15u) * 4u);
         const float px = eq2_finite(xd) ? xd : 0.0f;
-        int32_t da, db;
-        eq2_dot_flat(ew, act, &da, &db);
+        const float scale = d * px;
         const uint32_t aoff = acc_off + (t * kEq2Threads + tid) * 4u;
         float acc = eq2_ds_read_f32(aoff);
-        acc = __builtin_fmaf(d_lo * px, static_cast<float>(da), acc);
-        acc = __builtin_fmaf(d_hi * px, static_cast<float>(db), acc);
+        // Finish group A before fetching group B; the two ordered FMAs and
+        // each group's integer dot order are unchanged, but only four
+        // activation dwords are live at once.
+        {
+            const uint4 x = eq2_ds_read_b128(ab);
+            int32_t d = eq2_sdot4(ew[0], x.x, 0);
+            d = eq2_sdot4(ew[1], x.y, d);
+            d = eq2_sdot4(ew[2], x.z, d);
+            d = eq2_sdot4(ew[3], x.w, d);
+            acc = __builtin_fmaf(scale, static_cast<float>(d), acc);
+        }
+        __builtin_amdgcn_sched_barrier(0);
+        {
+            const uint4 x = eq2_ds_read_b128(ab + 16u);
+            int32_t d = eq2_sdot4(ew[4], x.x, 0);
+            d = eq2_sdot4(ew[5], x.y, d);
+            d = eq2_sdot4(ew[6], x.z, d);
+            d = eq2_sdot4(ew[7], x.w, d);
+            acc = __builtin_fmaf(scale, static_cast<float>(d), acc);
+        }
         eq2_ds_write_f32(aoff, acc);
     }
 }
@@ -860,13 +876,11 @@ __device__ __forceinline__ void eq2_gu_body(const Eq2GuArgs& a) {
     const uint32_t d_model = a.d_model;
     const uint32_t nblk = eq2_blocks(d_model);
     const uint32_t nfull = d_model >> 5;
-    const uint32_t tail = d_model & 31u;
     const uint32_t nch = eq2_chunks(d_model);
     const uint32_t start = eq2_k_start(blockIdx.x, lay.num_k_tiles) % nch;
     const uint32_t nblkj = eq2_blocks(ff);
     const uint32_t M = p.M;
     const uint32_t cbytes = kQ3 ? 12u : 16u;   // code bytes per 32-weight block of this format
-    const uint32_t nwshort = tail >> 3;        // code words of a short Q4 remainder group (1..3)
 
     __shared__ uint32_t sm_act[kMaxM * (kEq2ActSlice / 4u)];
     __shared__ uint32_t sm_xd[kMaxM * 16u];
@@ -913,43 +927,36 @@ __device__ __forceinline__ void eq2_gu_body(const Eq2GuArgs& a) {
             __syncthreads();
 
             const uint32_t blk = ch * 16u + lane16;
-            // One decode path: a whole block, a short shard remainder and a Q3 block all expand to the same flat
-            // INT8 form and share the same dot and token loop; only the code offset differs.
-            if (jok && (blk < nfull || (blk == nfull && tail != 0u))) {
+            // Validated layouts admit whole 32-column groups only. Both
+            // half-block FMAs use the same global-aligned scale.
+            if (jok && blk < nfull) {
                 const uint32_t gc = blk * 32u;
                 const uint32_t goff = (rowoff + j) * stride + blk * cbytes;
                 const uint32_t soff = (rowoff + j) * sstride;
                 uint32_t ew[8];
-                // Gate first, then up: each plane's codes (and its two group scales) are read, expanded and consumed
+                // Gate first, then up: each plane's codes (and its shared group scale) are read, expanded and consumed
                 // before the next plane is touched, so only one 16 B code block and one 8-dword INT8 block are live.
                 {
                     const float dga = eq2_ld_scale_ok(rg_s, soff + eq2_scale_index(lay, gc) * 2u, aux);
-                    const float dgb = eq2_ld_scale_ok(rg_s, soff + eq2_scale_index(lay, gc + 16u) * 2u, aux);
                     const uint4 cg = eq2_ld_x4(rg, goff, aux);
                     const uint32_t bg[4] = {cg.x, cg.y, cg.z, cg.w};
                     if (kQ3) {
-                        // A shard's last block is a whole 12 B block whose weights past the shard end are zero.
                         eq2_expand_q3(bg, ew);
-                    } else if (blk < nfull) {
-                        eq2_expand_q4_block(bg, ew);
                     } else {
-                        eq2_expand_q4_short(bg, nwshort, ew);
+                        eq2_expand_q4_block(bg, ew);
                     }
-                    eq2_gu_tokens(ew, act_base, xd_base, acc_base, blk, tid, M, mask, dga, dgb);
+                    eq2_gu_tokens(ew, act_base, xd_base, acc_base, tid, M, mask, dga);
                 }
                 {
                     const float dua = eq2_ld_scale_ok(ru_s, soff + eq2_scale_index(lay, gc) * 2u, aux);
-                    const float dub = eq2_ld_scale_ok(ru_s, soff + eq2_scale_index(lay, gc + 16u) * 2u, aux);
                     const uint4 cu = eq2_ld_x4(ru, goff, aux);
                     const uint32_t bu[4] = {cu.x, cu.y, cu.z, cu.w};
                     if (kQ3) {
                         eq2_expand_q3(bu, ew);
-                    } else if (blk < nfull) {
-                        eq2_expand_q4_block(bu, ew);
                     } else {
-                        eq2_expand_q4_short(bu, nwshort, ew);
+                        eq2_expand_q4_block(bu, ew);
                     }
-                    eq2_gu_tokens(ew, act_base, xd_base, acc_up, blk, tid, M, mask, dua, dub);
+                    eq2_gu_tokens(ew, act_base, xd_base, acc_up, tid, M, mask, dua);
                 }
             }
             __syncthreads();
@@ -990,12 +997,12 @@ __device__ __forceinline__ void eq2_gu_body(const Eq2GuArgs& a) {
 }
 
 // -------------------------------------------------------------------------------------------------------
-// Down body: one 16-lane group per output row, runtime token accumulators, one weight pass per expert.
+// Down body: one 16-lane group per output row, runtime token partials in LDS, one weight pass per expert.
 //   grid = (ceil(d_model / 16), 1, 1), block = kEq2Threads.
 // -------------------------------------------------------------------------------------------------------
 EQ2_HD void eq2_down_hits(const uint32_t* ew, uint32_t act_base, uint32_t blk, uint32_t nh, uint32_t sbeg,
                           uint32_t hg, float dwa, float dwb, const Eq2ExpertUnionPlan& p, const float* top_w,
-                          const float* mid_d, uint32_t nblkj, float* acc) {
+                          const float* mid_d, uint32_t nblkj, uint32_t tid, volatile float* partials) {
     for (uint32_t hl = 0; hl < nh; ++hl) {
         const uint32_t s = sbeg + hg + hl;
         const uint32_t t = p.slots[s].token_idx;
@@ -1010,14 +1017,11 @@ EQ2_HD void eq2_down_hits(const uint32_t* ew, uint32_t act_base, uint32_t blk, u
         const float f = (eq2_finite(rwg) && eq2_finite(px)) ? rwg * px : 0.0f;
         const float ca = f * dwa;
         const float cb = f * dwb;
-        // The token index is wave-uniform; a compile-time compare keeps the accumulator in the VGPR file.
-        VJ_EQ2_UNROLL
-        for (uint32_t u = 0; u < kMaxM; ++u) {
-            if (u == t) {
-                acc[u] = __builtin_fmaf(ca, static_cast<float>(da), acc[u]);
-                acc[u] = __builtin_fmaf(cb, static_cast<float>(db), acc[u]);
-            }
-        }
+        // The slot's token index is runtime data. Keep only the selected
+        // partial live; every lane owns a disjoint LDS word. Volatile LDS
+        // accesses preserve sequential FP32 storage and let LLVM emit waits.
+        const uint32_t idx = down_partial_index(t, tid);
+        partials[idx] = down_partial_fma(partials[idx], ca, cb, da, db);
     }
 }
 
@@ -1032,24 +1036,25 @@ __device__ __forceinline__ void eq2_down_body(const Eq2DownArgs& a) {
     const bool rowok = row < a.d_model;
 
     const uint32_t ff = a.ff_local;
-    const uint32_t nfull = ff >> 5;
-    const uint32_t tail = ff & 31u;
-    const uint32_t nch = eq2_chunks(ff);
-    const uint32_t start = eq2_k_start(wg, a.lay.num_k_tiles) % nch;
     const uint32_t nblkj = eq2_blocks(ff);
     const uint32_t M = p.M;
-
+    // eq2_down_check admits only whole 32-column blocks and ff <= 512,
+    // exactly one staging chunk. Eliminate the unreachable remainder and
+    // multi-chunk branches rather than carrying their live state.
+    static_assert(kEq2MaxFf == kEq2ActSlice && kEq2Threads == kDownPartialThreads);
+    const uint32_t blk = lane16;
+    const bool live = rowok && blk < nblkj;
     __shared__ uint32_t sm_act[kEq2HitStage * (kEq2ActSlice / 4u)];
+    __shared__ float sm_acc[down_partial_count()];
     const uint32_t act_base = eq2_lds_addr(sm_act);
-
+    volatile float* partials = sm_acc;
     const __amdgpu_buffer_rsrc_t rw = eq2_srd(a.w_code);
     const __amdgpu_buffer_rsrc_t rw_s = eq2_srd(a.w_scale);
     const uint32_t w_stride = a.lay.code_row_stride;
     const uint32_t w_sstride = a.lay.scale_row_stride;
 
-    float acc[kMaxM];
     VJ_EQ2_UNROLL
-    for (uint32_t t = 0; t < kMaxM; ++t) acc[t] = 0.0f;
+    for (uint32_t t = 0; t < kMaxM; ++t) partials[down_partial_index(t, tid)] = 0.0f;
 
     for (uint32_t e = 0; e < p.n_union; ++e) {
         const ExpertEntry& ex = p.experts[e];
@@ -1057,54 +1062,39 @@ __device__ __forceinline__ void eq2_down_body(const Eq2DownArgs& a) {
         const uint32_t sbeg = ex.slot_begin;
         const uint32_t scnt = ex.slot_count;
         const uint32_t erow = ex.expert_id * a.lay.rows;
-        #pragma nounroll
-        for (uint32_t ci = 0; ci < nch; ++ci) {
-            const uint32_t ch = (ci + start) % nch;
-            const uint32_t blk = ch * 16u + lane16;
-            uint32_t ew[8];
-            uint32_t nw = 0;
-            float dwa = 0.0f, dwb = 0.0f;
-            if (rowok) {
-                const uint32_t voff = (erow + row) * w_stride;
-                if (blk < nfull) {
-                    const uint4 cw = eq2_ld_x4(rw, voff + blk * 16u, aux);
-                    const uint32_t bg[4] = {cw.x, cw.y, cw.z, cw.w};
-                    eq2_expand_q4_block(bg, ew);
-                    nw = 4u;
-                } else if (blk == nfull && tail != 0u) {
-                    const uint4 cw = eq2_ld_x4(rw, voff + blk * 16u, aux);
-                    const uint32_t bg[3] = {cw.x, cw.y, cw.z};
-                    eq2_expand_q4_short(bg, tail >> 3, ew);
-                    nw = tail >> 3;
-                }
-                if (nw != 0u) {
-                    const uint32_t gc = blk * 32u;
-                    dwa = eq2_ld_scale_ok(rw_s, (erow + row) * w_sstride + eq2_scale_index(a.lay, gc) * 2u, aux);
-                    dwb = eq2_ld_scale_ok(rw_s, (erow + row) * w_sstride +
-                                                     eq2_scale_index(a.lay, gc + 16u) * 2u, aux);
-                }
+        uint32_t ew[8];
+        float dwa = 0.0f, dwb = 0.0f;
+        if (live) {
+            const uint32_t voff = (erow + row) * w_stride;
+            const uint4 cw = eq2_ld_x4(rw, voff + blk * 16u, aux);
+            const uint32_t bg[4] = {cw.x, cw.y, cw.z, cw.w};
+            eq2_expand_q4_block(bg, ew);
+            const uint32_t gc = blk * 32u;
+            const uint32_t soff = (erow + row) * w_sstride;
+            dwa = eq2_ld_scale_ok(rw_s, soff + eq2_scale_index(a.lay, gc) * 2u, aux);
+            dwb = eq2_ld_scale_ok(rw_s, soff + eq2_scale_index(a.lay, gc + 16u) * 2u, aux);
+        }
+        // Same expert and slot order: one weight load per expert, reused for
+        // every hit. Only activation staging is shared across lanes.
+        VJ_EQ2_UNROLL_1
+        for (uint32_t hg = 0; hg < scnt; hg += kEq2HitStage) {
+            const uint32_t nh = (scnt - hg < kEq2HitStage) ? (scnt - hg) : kEq2HitStage;
+            if (tid < nh * 32u) {
+                const uint32_t hl = tid >> 5;
+                const uint32_t off = (tid & 31u) * 16u;
+                const uint32_t valid = (off < ff) ? (ff - off) : 0u;
+                eq2_stage16_plain(a.mid_q8, static_cast<uint64_t>(sbeg + hg + hl) * ff + off, valid,
+                                  act_base + hl * kEq2ActSlice + off);
             }
-            // Stage the INT8 intermediate of up to kEq2HitStage slots for this K chunk, then dot every one of them
-            // against the weight block already in registers: one weight pass per expert, no per-slot re-read.
-            for (uint32_t hg = 0; hg < scnt; hg += kEq2HitStage) {
-                const uint32_t nh = (scnt - hg < kEq2HitStage) ? (scnt - hg) : kEq2HitStage;
-                if (tid < nh * 32u) {
-                    const uint32_t hl = tid >> 5;
-                    const uint32_t off = ch * kEq2ActSlice + (tid & 31u) * 16u;
-                    const uint32_t valid = (off < ff) ? (ff - off) : 0u;
-                    eq2_stage16_plain(a.mid_q8, static_cast<uint64_t>(sbeg + hg + hl) * ff + off, valid,
-                                      act_base + hl * kEq2ActSlice + (tid & 31u) * 16u);
-                }
-                __syncthreads();
-                if (nw != 0u) eq2_down_hits(ew, act_base, blk, nh, sbeg, hg, dwa, dwb, p, a.top_w, a.mid_d, nblkj, acc);
-                __syncthreads();
-            }
+            __syncthreads();
+            if (live) eq2_down_hits(ew, act_base, blk, nh, sbeg, hg, dwa, dwb, p, a.top_w, a.mid_d, nblkj, tid, partials);
+            __syncthreads();
         }
     }
     VJ_EQ2_UNROLL
     for (uint32_t t = 0; t < kMaxM; ++t) {
         if (t >= M) continue;
-        const float s = eq2_sum16(acc[t]);
+        const float s = eq2_sum16(partials[down_partial_index(t, tid)]);
         if (lane16 == 0u && rowok) a.out[static_cast<uint64_t>(t) * a.d_model + row] = s;
     }
 }

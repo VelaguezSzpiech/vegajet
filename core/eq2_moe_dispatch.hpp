@@ -228,13 +228,13 @@ inline constexpr uint32_t kEq2TileCols = 32u;        // GU output columns per wo
 inline constexpr uint32_t kEq2DownRowsPerWg = 16u;   // down output rows per workgroup
 
 // GU: activations of all M tokens, their scale words, both accumulator planes, and the quantized product tile.
-// Down: the activation staging of kEq2HitStage routed slots.
+// Down: the activation staging of kEq2HitStage routed slots plus lane-private LDS partials.
 inline constexpr uint32_t eq2_gu_lds_bytes() {
     return kMaxM * kEq2ActSlice + kMaxM * 16u * 4u + 2u * kMaxM * kEq2Threads * 4u + kLdsTileBytes;
 }
-inline constexpr uint32_t eq2_down_lds_bytes() { return kEq2HitStage * kEq2ActSlice; }
+inline constexpr uint32_t eq2_down_lds_bytes() { return kEq2HitStage * kEq2ActSlice + down_partial_count() * sizeof(float); }
 
 static_assert(eq2_gu_lds_bytes() == 25216u, "GU kernel static LDS drifted from ops/kernels/vj_moe_eq2.hip");
-static_assert(eq2_down_lds_bytes() == 2048u, "down kernel static LDS drifted from ops/kernels/vj_moe_eq2.hip");
+static_assert(eq2_down_lds_bytes() == 10240u, "down kernel static LDS drifted from ops/kernels/vj_moe_eq2.hip");
 
 } // namespace vegajet::eq2

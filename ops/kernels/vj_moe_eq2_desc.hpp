@@ -34,6 +34,23 @@ inline constexpr uint32_t kMaxSlots = kMaxM * kMaxTopK;       // 64 (token, slot
 inline constexpr uint32_t kMaxUnion = kMaxSlots;              // dedup never yields more experts than slots
 inline constexpr uint32_t kMaxExpertId = 512;                 // planner domain (E = 128 / 256 / 512)
 
+// One lane-private partial per token in workgroup LDS. A token selected by a
+// routed slot is a runtime index, so this offset must not index a private array.
+inline constexpr uint32_t kDownPartialThreads = 256u;
+// Each staged GU activation slice contains 16 local 32-column blocks. Global
+// model block numbers address the input plane, never the chunk-local LDS.
+VJ_EQ2_HD constexpr uint32_t gu_activation_offset(uint32_t token, uint32_t lane) {
+    return token * 512u + (lane & 15u) * 32u;
+}
+VJ_EQ2_HD constexpr uint32_t down_partial_index(uint32_t token, uint32_t lane) {
+    return token * kDownPartialThreads + lane;
+}
+VJ_EQ2_HD constexpr uint32_t down_partial_count() { return kMaxM * kDownPartialThreads; }
+VJ_EQ2_HD inline float down_partial_fma(float old, float ca, float cb, int32_t da, int32_t db) {
+    const float a = __builtin_fmaf(ca, static_cast<float>(da), old);
+    return __builtin_fmaf(cb, static_cast<float>(db), a);
+}
+
 // ---------------------------------------------------------------------------------------------------
 // TP=3 sharding of a 512-column expert FFN plane -> 160 / 192 / 160.
 //
