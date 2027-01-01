@@ -1,0 +1,9 @@
+import sys,collections,statistics as st
+d=collections.defaultdict(list)
+for l in open(sys.argv[1]):
+ if l.startswith('FAIL'):print(l)
+ if not l.startswith('PASS'):continue
+ _,n,w,s,f,a,b,v,c=l.split()
+ d[int(n),s].append((float(v),f,float(a),float(b)))
+for key,res in d.items():
+ print(key, len(res), 'median pair best',max(res),'best abs',min(res,key=lambda r:r[-1]),'per 28L',round(max(res)[0]*.028,3))

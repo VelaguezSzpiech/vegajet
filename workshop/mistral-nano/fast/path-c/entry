@@ -1,0 +1,25 @@
+from pathlib import Path
+import json,re,statistics,collections
+from statistics import median
+d=json.loads(Path('turns.json').read_text())
+q=json.loads(Path('outcomes.json').read_text())
+def group(label,c,st):
+ vals=collections.defaultdict(list)
+ for r in d['runs']:
+    if r['spec']==label and r['role'] not in ['noise0','noise1'] and r['c']==c and r['stop']==st:
+        vals[r['name']].append(r)
+ def line(k,fn=median):
+    return '·'.join('%.1f'%fn(r[k] for r in vals[name]) for name in ['prose','code','edit'])
+ return line('tokens_s'),line('slowest',min)
+def interval(label,k):
+ vals=[r[k]for r in d['runs'] if r['spec']==label and r['role'] not in ['noise0','noise1']]
+ return '%.3f–%.3f'%(min(vals),max(vals))
+t=Path('health.log').read_text().splitlines();a=t[0].split();reg=a[7]
+mem='%.3f' % max(map(float,a[-4:-1]))
+temps="%.0f/%s"%(max(float(t[1].split()[3]),float(t[1].split()[-1])),t[1].split()[4])
+for label in ['turbo','tail10']:
+ data=[group(label,1,s)[0]for s in (8192,1047552)]
+ steps={int(row[0]):list(map(float,row[2:])) for row in (l.split() for l in Path('steps.log').read_text().splitlines()[1:]) if row[1]==label}
+ delta='·'.join('%.1f%%'%((y/x-1)*100)for x,y in zip(steps[8192],steps[1047552]))
+ e=q[label];assert e['passed']
+ print('| Track 2 MEASURED |',label,'|',' / '.join(data),'|',' min '.join(group(label,2,8192)),'|',' min '.join(group(label,4,8192)),'| M1/4/8/12',delta,'|',interval(label,'tokens_round'),'|',interval(label,'draft_ms'),'|',mem,'|',temps,'VrMem1',reg,'|',str(e['matches'])+'/640','%.6f'%e['KL'],'3/3 × 6,',e['tokens'],'verified | OPT-IN |')

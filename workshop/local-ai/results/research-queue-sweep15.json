@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "sweep": 15,
+  "created": "2026-11-08",
+  "goal": "Fastest possible way to run Ornith-1.5-122B on 1x MI50 32 GB + RTX 3070 8 GB + 62 GiB DDR4-3000. 30-40 queries, any engine, any config.",
+  "baseline_to_beat": "Flash-Next 26 t/s decode / 213 t/s prefill (Q2_0, ncmoe 10, measured ours)",
+  "deliverable": "results/ornith-122b-mi50-runbook.md",
+  "next_thread": "S15-8",
+  "threads": [
+    {"id": "S15-1", "question": "Which engines can run qwen35moe at all, and with what gfx906 status?", "depth": 2, "parent": null, "theme": "engine", "status": "done", "qid": "Q302,Q312,Q326,Q327,Q329,Q333", "note": "llama.cpp (native, MTP+cache present), Abyss (Strata-derived, documented, no layer split, RDNA-documented only), ds4/Xolotl (CUDA-first), vLLM-gfx906 (dead end), ik_llama.cpp (slower for MoE offload)"},
+    {"id": "S15-2", "question": "What is the measured offload ladder for UD-IQ3_XXS on a 32 GB card?", "depth": 3, "parent": "S15-1", "theme": "offload", "status": "done", "qid": "Q305,Q306,Q318,Q320", "note": "5090: n24=47.6/n22=51.0/n20=54.9 tg, 628 pp at n24; 32GB+64GB 3090 recipe: 30.4 t/s; published starting point n=38"},
+    {"id": "S15-3", "question": "Why is prefill degraded with --n-cpu-moe and what fixes it?", "depth": 3, "parent": "S15-1", "theme": "prefill", "status": "promoted", "qid": "Q321,Q325,Q332", "note": "GGML_OP_OFFLOAD_MIN_BATCH=32; selective routed-expert copy; -ub 2048 +59%; pp bounded by link_bw/batch; our gen3 x16 ~= their gen4 x8"},
+    {"id": "S15-4", "question": "Can the RTX 3070 accelerate this model, and by how much?", "depth": 3, "parent": "S15-1", "theme": "multi-gpu", "status": "promoted", "qid": "Q308,Q317,Q319,Q321,Q333", "note": "expert split to 2nd GPU only +8.5% vs CPU; but in-place compute (iGPU helper) +66% pp/+58% tg; HIP helper caches +65% in Strata; cross-vendor works via multi-gpu-llm-toolkit with silent-corruption risk"},
+    {"id": "S15-5", "question": "What is the best decoder-side acceleration (MTP / ngram / cache)?", "depth": 3, "parent": "S15-1", "theme": "decode", "status": "promoted", "qid": "Q311,Q314,Q315,Q320,Q325", "note": "MTP n-max 2 optimal on MI50; confidence gate reverses sign on creative text; --moe-cache-mib in our build (server only); Abyss NextN 92% accept"},
+    {"id": "S15-6", "question": "Does the sakuumomo/Strata pr/engine-hybrid-cuda-hip branch allow a HIP primary + CUDA helper (our exact pairing)?", "depth": 1, "parent": "S15-4", "theme": "multi-gpu", "status": "pending", "qid": "Q328,Q333", "note": "highest-value unverified path: Strata helper caches are CUDA-helper-only and measured +65% on HIP primaries"},
+    {"id": "S15-7", "question": "Is xxdoman/llama-mi50-rocm7.2 v5 (b11857 + expert cache + MTP) usable as-is on our ROCm, removing the build step?", "depth": 1, "parent": "S15-1", "theme": "engine", "status": "pending", "qid": "Q326", "note": "would collapse S15-2/S15-5 setup to a docker pull"},
+    {"id": "S15-8", "question": "Does --moe-cache-mib help at 56% expert VRAM residency, and does tuning GGML_OP_OFFLOAD_MIN_BATCH reduce batch-1 uploads?", "depth": 1, "parent": "S15-5", "theme": "tuning", "status": "ready", "qid": "Q314,Q325",
+     "note": "needs the 49.5 GB file (download in flight) and llama-server timing"}
+  ]
+}

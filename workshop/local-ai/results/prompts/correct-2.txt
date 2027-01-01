@@ -1,0 +1,1 @@
+A server has 3 replicas. Each replica fails independently with probability 0.2. The service is available if at least 2 replicas are up. Compute the exact availability, show the arithmetic term by term, and give the result as a fraction and as a percentage to 4 decimal places.

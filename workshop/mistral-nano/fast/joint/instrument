@@ -1,0 +1,61 @@
+from pathlib import Path
+import os
+p=Path('tools/m5n/vj_m5n_engine.cpp')
+s=p.read_text()
+def swap(a,b):
+ global s
+ assert s.count(a)==1,a
+ s=s.replace(a,b)
+a='#include "tools/m5n/m5n_fast_capture.inc"'
+swap(a,a+'\n#include "tools/m5n/m5n_fast_layer_probe.inc"')
+a='        for (auto& s : r) mixer_and_routed(s, blk(s));'
+swap(a,'''#ifdef M5N_FAST_BENCH
+        if(trace_row && index>=0) {
+            probe(index,"in",r[0].S,3*D);
+            probe(index,"norm",r[0].h,D);
+        }
+#endif
+'''+a+'''
+#ifdef M5N_FAST_BENCH
+        if(index>=0 && (trace_row || route_file.is_open()))probe_mixer(unsigned(index),moe);
+#endif''')
+a='\n    }\n\n    // Greedy argmax of rows'
+swap(a,'''
+#ifdef M5N_FAST_BENCH
+        if(trace_row && index>=0) {
+            if(ffn)probe(index,"ffn",r[0].part,D);
+            probe(index,"out",r[0].S,3*D);
+        }
+#endif'''+a)
+p.write_text(s)
+p=Path('tools/m5n/m5n_fast_offline.inc');s=p.read_text()
+a='    unsigned start[4]{};'
+swap(a,'''    const bool tracing=name.rfind("diff-",0)==0;
+    const bool routing=name.rfind("routes-",0)==0;
+    if(tracing)e.probe_file=create(path.string()+".probe");
+    auto begin_probe=[&](unsigned t){
+        e.probe_step=t;
+        e.trace_row=tracing && (t==1 || t==2 || t==8 || t==32 || t==80 || t==159);
+    };
+'''+a)
+a='                auto result=e.step_rows({{i,start[i]+t-1}},{wanted[i][t-1]},{});'
+swap(a,'                if(i==0 && tracing)begin_probe(t);\n'+a+'\n                if(tracing)e.probe_flush();')
+a='        for(unsigned t=1;t<n;t+=m){'
+swap(a,'        if(routing)e.route_file=create(path.string()+".routes");\n'+a)
+a='            const auto v=e.step_rows(rows,input,{});'
+swap(a,'            if(tracing || routing)begin_probe(t);\n'+a+'\n            if(tracing || routing)e.probe_flush();')
+a='    if(op!="screen")logits.close();'
+swap(a,'''    if(tracing){e.probe_file.close();if(!e.probe_file)die("layer log");}
+    if(routing){e.route_file.close();if(!e.route_file)die("route log");}
+'''+a)
+p.write_text(s)
+b=Path(os.environ['B']);p=b/'validate-plan.py';s=p.read_text()
+a="        create(f'{stop}-{name}.f32')"
+swap(a,a+"""
+        if name.startswith('diff-'):
+            extra+=100000000
+            create(f'{stop}-{name}.probe')
+        if name.startswith('routes-'):
+            extra+=5000000
+            create(f'{stop}-{name}.routes')""")
+p.write_text(s)

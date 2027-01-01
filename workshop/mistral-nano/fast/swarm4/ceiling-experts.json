@@ -1,0 +1,14 @@
+{
+  "min_gain_ms": 0.5,
+  "knee_ms": 0.35,
+  "layers": 1,
+  "bw_gbs": 840.0,
+  "mode": "roofline",
+  "bytes_per_layer": 2357913600,
+  "floor_total_ms": 2.807,
+  "measured_total_ms": 4.817,
+  "efficiency_pct": 58.27,
+  "ceiling_gain_ms": 2.01,
+  "verdict": "GO",
+  "reason": "Target bucket ceiling 2.010 ms >= 0.500 ms bar."
+}

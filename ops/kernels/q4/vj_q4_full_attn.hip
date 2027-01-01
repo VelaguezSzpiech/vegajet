@@ -422,7 +422,7 @@ extern "C" __global__ __launch_bounds__(256) Q4_SIX_WAVES void vj_q4_qsa_select(
 }
 
 // The same exact selection for long contexts: 16 waves, four scores per load, three digits of 11, 10 and 10 bits (bit 31 is 0).
-// Every thread owns 32 neighbouring blocks at the end, so the output is ascending as before.
+#include "ops/kernels/q4/q4_qsa_emit.hiph"
 __device__ __forceinline__ uint32_t qsa_scan16(uint32_t count, uint32_t* waves) {
     const uint32_t t = threadIdx.x, w = Q4_UNIFORM(t >> 6);
     uint32_t before = 0;
@@ -439,7 +439,6 @@ __device__ __forceinline__ uint32_t qsa_scan16(uint32_t count, uint32_t* waves) 
     return before;
 }
 extern "C" __global__ __launch_bounds__(1024) void vj_q4_qsa_select_wide(const AttnSplitKA ka) {
-    static_assert(kQsaMaxBlocks <= 1024u * 32u);
     __shared__ uint32_t hist[2048], waves[5][16], cut[3], left[3];
     const auto& a = ka.attn;
     const uint32_t m = blockIdx.x, t = threadIdx.x, k = a.idx_budget >> 2;
@@ -474,30 +473,8 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_qsa_select_wide(const A
         __syncthreads();
         prefix = cut[pass]; rank = left[pass]; mask |= last << shift;
     }
-    uint32_t greater = 0, equal = 0;
-#pragma unroll
-    for (uint32_t i = 0; i < 32; i += 16) {
-        if (t*32u + i >= nb) break;
-        uint4 q[4];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j) q[j] = reinterpret_cast<const uint4*>(sc + t*32u + i)[j];
-#pragma unroll
-        for (uint32_t j = 0; j < 4; ++j) {
-            const uint32_t v[4] = {q[j].x, q[j].y, q[j].z, q[j].w};
-#pragma unroll
-            for (uint32_t u = 0; u < 4; ++u) {
-                const uint32_t bit = i + j*4u + u;
-                if (t*32u + bit >= nb) continue;
-                greater |= uint32_t(v[u] > prefix) << bit;
-                equal |= uint32_t(v[u] == prefix) << bit;
-            }
-        }
-    }
-    uint32_t skip = qsa_scan16(__builtin_popcount(equal), waves[3]);
-    for (uint32_t e = equal; e && skip < rank; ++skip, e &= e-1u) greater |= e & -e;
-    uint32_t at = qsa_scan16(__builtin_popcount(greater), waves[4]);
-    uint32_t* dst = VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k;
-    for (uint32_t g = greater; g; g &= g-1u) dst[at++] = t*32u + __builtin_ctz(g);
+    qsa_emit(sc, nb, prefix, mask, rank, VJ_GLOBAL_PTR(uint32_t, a.top_blocks) + m*k,
+             [](uint32_t n, uint32_t i) { return qsa_scan16(n, waves[3 + i]); });
 }
 
 // 4. Online Flash-style GQA Attention + Sigmoid(gate) + Q8/xs Quantize!

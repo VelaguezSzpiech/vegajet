@@ -1,0 +1,8 @@
+[Unit]
+Description=PCIe link snapshot (after MI50 autosetup)
+After=mi50-autosetup.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pcie-link-snapshot.sh post-autosetup
+[Install]
+WantedBy=multi-user.target

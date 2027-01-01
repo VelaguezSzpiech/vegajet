@@ -1,0 +1,13 @@
+set -eu
+gpuq verify
+B=/srv/dev-bulk/builds/m5n/fast
+R=/srv/dev-bulk/builds/m5n/release
+T=/srv/dev/opt/therock-7.12
+export VJ_ALLOW_GPU=1 LD_LIBRARY_PATH="$T/lib" TMPDIR="$B/joint/pmc/tmp"
+cd "$B/joint/stageone/test";ulimit -c 0
+sha256sum --quiet -c screen.sha256
+grep -q '1 of 1' ../iron.log;grep -q 'PASS(<=40' stage.gate
+model=(/srv/ai/models/mistral/nemochonk-nano-95b-q8-mxfp4/*.gguf); cap="$B/bench/8192-prose.taps"
+for m in 4 8 12;do
+ ./probe screen "${model[0]}" "$cap" 0 "$m" "$((m==4 ? 1 : m==8 ? 2 : 4))" 31
+done

@@ -1,0 +1,11 @@
+{
+ "wall_s": 366.16673970222473,
+ "usage": {
+  "prompt_tokens": 40366,
+  "completion_tokens": 120,
+  "total_tokens": 40486,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ }
+}

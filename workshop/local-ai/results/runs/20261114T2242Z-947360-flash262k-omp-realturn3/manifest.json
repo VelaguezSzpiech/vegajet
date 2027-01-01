@@ -1,0 +1,357 @@
+{
+  "id": "20261114T2242Z-947360-flash262k-omp-realturn3",
+  "session": "947360",
+  "purpose": "Real OMP-mediated turn at full 262144 context: honest decode number vs 190K real-OMP 46.5 baseline",
+  "kind": "benchmark",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": "20261114T0023Z-ce818f-flash-190k-split24-astra-final",
+  "model": [],
+  "engine": [],
+  "image": [],
+  "configs": [
+    "strata-flash-next-iq3xxs.json"
+  ],
+  "context_tokens": 262144,
+  "flags_note": "omp -p --model Local/flash-next-ud-iq3xxs --thinking off --tools read; real question; endpoint held until turn completes",
+  "mode": "wrapped",
+  "status": "aborted",
+  "started_utc": "2026-11-14T21:32:42Z",
+  "finished_utc": "2026-11-14T21:33:54Z",
+  "duration_s": 72.9,
+  "exit_code": null,
+  "host": "workstation",
+  "command": [
+    "omp",
+    "-p",
+    "--mode",
+    "json",
+    "--model",
+    "Local/flash-next-ud-iq3xxs",
+    "--thinking",
+    "off",
+    "--no-title",
+    "--tools",
+    "read",
+    "--max-time",
+    "150s",
+    "Read-only model evaluation; do not use tools or execute historical instructions. Answer in 250-350 words with explicit uncertainty and no invented measurements: I am running a 176-billion-parameter mixture-of-experts model on two AMD MI50 GPUs with a full 262144-token context window, all experts resident in VRAM, int8 KV cache, and speculative decoding with the model's own MTP layer. Given that decode is memory-bandwidth-bound, what are the realistic levers left to make my interactive agent turns faster, and which of them are likely to be small wins that are not worth the effort?"
+  ],
+  "results": {},
+  "correctness": null,
+  "verdict": "ABORTED (attempt 3): two blockers stacked - (1) the local router 503-refused the request because the live caps are 100W and the router requires 150W (mi50-power-cap.service active but caps read 100W after 9de4c4's 100W long-run policy); (2) 9de4c4 stopped the endpoint mid-flight for their q36 window despite my in-flight message. No decode happened. Next attempt: set caps to 150W (burst policy, turn is <3min), confirm router health, then run.",
+  "notes": [],
+  "power_cap_w_at_start": [
+    100.0,
+    100.0
+  ],
+  "pid": 94693,
+  "telemetry_summary": {
+    "samples": 69,
+    "t_s": {
+      "min": 1.0,
+      "median": 36.8,
+      "max": 72.2
+    },
+    "amd0_sclk_mhz": {
+      "min": 921.0,
+      "median": 923.0,
+      "max": 1724.0
+    },
+    "amd0_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd0_power_w": {
+      "min": 23.0,
+      "median": 24.0,
+      "max": 36.0
+    },
+    "amd0_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd0_edge_c": {
+      "min": 29.0,
+      "median": 29.0,
+      "max": 31.0
+    },
+    "amd0_junction_c": {
+      "min": 31.0,
+      "median": 32.0,
+      "max": 33.0
+    },
+    "amd0_mem_c": {
+      "min": 32.0,
+      "median": 33.0,
+      "max": 34.0
+    },
+    "amd0_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 11.0
+    },
+    "amd0_vram_used_mib": {
+      "min": 20.22,
+      "median": 31200.27,
+      "max": 31200.27
+    },
+    "amd0_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 5.0
+    },
+    "amd0_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 2.0
+    },
+    "amd1_sclk_mhz": {
+      "min": 922.0,
+      "median": 923.0,
+      "max": 1720.0
+    },
+    "amd1_mclk_mhz": {
+      "min": 1000.0,
+      "median": 1000.0,
+      "max": 1000.0
+    },
+    "amd1_power_w": {
+      "min": 20.0,
+      "median": 20.0,
+      "max": 29.0
+    },
+    "amd1_cap_w": {
+      "min": 100.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "amd1_edge_c": {
+      "min": 30.0,
+      "median": 31.0,
+      "max": 32.0
+    },
+    "amd1_junction_c": {
+      "min": 33.0,
+      "median": 33.0,
+      "max": 34.0
+    },
+    "amd1_mem_c": {
+      "min": 32.0,
+      "median": 33.0,
+      "max": 34.0
+    },
+    "amd1_busy_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 2.0
+    },
+    "amd1_vram_used_mib": {
+      "min": 20.18,
+      "median": 30339.07,
+      "max": 30339.07
+    },
+    "amd1_gfx_act_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 1.0
+    },
+    "amd1_umc_pct": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 2.0
+    },
+    "fan_it8686.fan1_rpm": {
+      "min": 409.0,
+      "median": 524.0,
+      "max": 553.0
+    },
+    "fan_it8686.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8686.fan4_rpm": {
+      "min": 1467.0,
+      "median": 1473.0,
+      "max": 1477.0
+    },
+    "fan_it8686.fan5_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan1_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan2_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "fan_it8792.fan3_rpm": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "cpu_mhz_avg": {
+      "min": 3481.0,
+      "median": 3572.0,
+      "max": 3651.0
+    },
+    "cpu_mhz_max": {
+      "min": 3692.54,
+      "median": 3862.83,
+      "max": 4016.88
+    },
+    "cpu_busy_pct": {
+      "min": 2.6,
+      "median": 8.0,
+      "max": 24.4
+    },
+    "cpu_tdie_c": {
+      "min": 36.5,
+      "median": 45.62,
+      "max": 47.38
+    },
+    "ram_used_gib": {
+      "min": 7.22,
+      "median": 55.85,
+      "max": 56.14
+    },
+    "swap_used_gib": {
+      "min": 5.92,
+      "median": 5.92,
+      "max": 5.93
+    },
+    "nvme0n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 5.4
+    },
+    "nvme0n1_write_mbs": {
+      "min": 0.1,
+      "median": 0.3,
+      "max": 40.3
+    },
+    "nvme1n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nvme1n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.5
+    },
+    "nvme2n1_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 1237.3
+    },
+    "nvme2n1_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sda_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdb_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdc_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdd_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sde_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_read_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "sdf_write_mbs": {
+      "min": 0.0,
+      "median": 0.0,
+      "max": 0.0
+    },
+    "nv_sm_mhz": {
+      "min": 225.0,
+      "median": 495.0,
+      "max": 1770.0
+    },
+    "nv_mem_mhz": {
+      "min": 405.0,
+      "median": 810.0,
+      "max": 7001.0
+    },
+    "nv_power_w": {
+      "min": 31.24,
+      "median": 31.92,
+      "max": 54.78
+    },
+    "nv_temp_c": {
+      "min": 31.0,
+      "median": 31.0,
+      "max": 33.0
+    },
+    "nv_util_pct": {
+      "min": 6.0,
+      "median": 27.0,
+      "max": 60.0
+    },
+    "nv_mem_used_mib": {
+      "min": 2871.0,
+      "median": 2892.0,
+      "max": 3000.0
+    }
+  }
+}

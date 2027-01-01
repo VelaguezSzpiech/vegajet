@@ -1,0 +1,24 @@
+diff --git a/core/hy41_step_abi.hpp b/core/hy41_step_abi.hpp
+index bdb58fbd..fd4682b9 100644
+--- a/core/hy41_step_abi.hpp
++++ b/core/hy41_step_abi.hpp
+@@ -23,7 +23,7 @@ struct IndexQueryKA { uint64_t iq, rope; };
+ struct IndexScoreKA { uint64_t iq, w, keys, score; uint32_t n, pad; };            // grid ceil(n / 256)
+ struct IndexPickKA { uint64_t score, sel; uint32_t n, own; };                     // sel u32[512]: pools ascending, the own one last
+ struct ValuesKA { uint64_t lat, v_b, gate, o; uint32_t nh, pad; };
+-struct IndexStoreKA { uint64_t ik, k_norm, value, gate, ape, c_norm, pool_rope, raw, keys; uint32_t pos, pad; };
++struct IndexStoreKA { uint64_t ik, k_norm, value, gate, ape, c_norm, pool_rope, raw, keys; uint32_t pos, pad; uint64_t screen = 0, reset_sync = 0; };
+ struct EngramKA { uint64_t rows, norm, rn, kv, kv_b, gate, scale, gamma, streams; };
+ struct BeginKA { uint64_t embedding, streams; };
+ struct ArgmaxKA { uint64_t logits, best; uint32_t n, first; };   // best [M]{f32 value, u32 id}
+diff --git a/ops/kernels/hsaco_gates.txt b/ops/kernels/hsaco_gates.txt
+index abfcef34..4ccf4073 100644
+--- a/ops/kernels/hsaco_gates.txt
++++ b/ops/kernels/hsaco_gates.txt
+@@ -1472,3 +1472,6 @@ vj_hy41_index_append tiled
+ vj_hy41_index_scan tiled
+ vj_hy41_index_merge tiled
+ vj_hy41_index_merge_fast tiled
++vj_hy41_index_w_fast tiled
++vj_hy41_index_store_raw tiled
++vj_hy41_index_pool_screen tiled

@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+source /srv/dev-bulk/builds/m5n/fast/unified/env
+d=/srv/dev/opt/therock-7.12/lib/llvm/bin
+export PATH="$d:$PATH"
+test -s "$VJ_PCH"; [[ "$4" == 40 && "$5" == --kernarg-map ]]
+log="${2%.hsaco}.gate"
+bash "$B/verified-build" "Nano shared PCH compiler $2" "$VJ_FAST_LAB/compile_hsaco.sh" "$@" -include-pch "$VJ_PCH" -I"$P/ops/kernels/m5n" -x hip 2>&1 |tee "$log"
+python3 -IB "$P/tools/vj_strict_gate.py" --max-vgpr 40 --src "$1" --kernarg-map "$6" --require-abi-set "$2" |tee -a "$log"
+/opt/rocm/llvm/bin/llvm-readelf -SW "$2" | awk '/\.text +PROGBITS/{print $7}' | python3 -IB -c 'import sys; s=int(sys.stdin.read().strip(),16);assert 0<s<=24576,s;print(".text bytes",s)' |tee -a "$log"

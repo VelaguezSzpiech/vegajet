@@ -1,0 +1,12 @@
+# Run from lane root: bash build/compile '' attn duo lc ops pick
+set -eu
+source build/env
+for k in "$@"; do
+ f=vj_hy41_draft_batch${k:+_$k}
+ nice -n 15 hipcc --genco --offload-arch=gfx906 -O3 -ffp-contract=off -mllvm -disable-machine-licm -std=c++20 -I. -Iinclude ops/kernels/$f.hip -o $B/$f.bundle >$B/$f.log 2>&1 || { head -32 $B/$f.log; exit 1; }
+ /opt/rocm/llvm/bin/clang-offload-bundler --unbundle --type=o --targets=hipv4-amdgcn-amd-amdhsa--gfx906 --input=$B/$f.bundle --output=$B/$f.hsaco
+ /opt/rocm/llvm/bin/llvm-readelf -n $B/$f.hsaco >$B/$f.meta
+ /opt/rocm/llvm/bin/llvm-objdump -h -d $B/$f.hsaco >$B/$f.isa
+ grep -m1 ' .text ' $B/$f.isa
+ grep -E '^    \.(name|group_segment_fixed_size|private_segment_fixed_size|vgpr_count|vgpr_spill_count|sgpr_spill_count)' $B/$f.meta
+done

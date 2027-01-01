@@ -1,0 +1,26 @@
+{
+  "providers": {
+    "nano-local": {
+      "baseUrl": "http://127.0.0.1:8137/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "models": [
+        {
+          "id": "mistral-5-nano",
+          "name": "Nano long swarm",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "contextWindow": 250880,
+          "maxTokens": 4096,
+          "compat": {
+            "supportsDeveloperRole": false,
+            "supportsStore": false,
+            "supportsReasoningEffort": false
+          }
+        }
+      ]
+    }
+  }
+}

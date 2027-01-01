@@ -1,0 +1,48 @@
+{
+  "id": "20261115T1436Z-d40a54-ornith-moe",
+  "session": "d40a54",
+  "purpose": "MoE-path flags on top of g16t16 at 23.8K, MTP off",
+  "kind": "probe",
+  "uses_gpu": true,
+  "hypothesis": null,
+  "baseline_run": null,
+  "model": [
+    "$MNT/ai-active/LocalAI/models/ornith122b-ad-d4/Ornith-122B-AD-D4.gguf"
+  ],
+  "engine": [
+    "$MNT/coding/projects/ornith-real-omp-v2/ornith-mi50-real-omp-v2/build/gfx906-candidate/strata"
+  ],
+  "image": [],
+  "configs": [],
+  "context_tokens": 23820,
+  "flags_note": "g16t16 vs +MOE_OUT_4K vs +MOE_OUT_4K+EXP_MODE=8, MTP0 greedy 128, ctx 262144",
+  "mode": "wrapped",
+  "status": "running",
+  "started_utc": "2026-11-15T14:36:10Z",
+  "finished_utc": null,
+  "duration_s": null,
+  "exit_code": null,
+  "host": "workstation",
+  "command": [
+    "flock",
+    "-w",
+    "900",
+    "$HOME/local-ai/run/gpu.lock",
+    "env",
+    "OUT=$MNT/coding/projects/ornith-prefill-68222e/runs/20261115T1436Z-d40a54-ornith-moe",
+    "HSA_ENABLE_SDMA=0",
+    "bash",
+    "$MNT/coding/projects/ornith-prefill-68222e/bench-moe.sh"
+  ],
+  "results": {},
+  "correctness": null,
+  "verdict": null,
+  "notes": [
+    "POLICY: cap 150.0 W is above 100 W: burst of 3 min or less only, or approved: user instruction 2026-11-15: 150 W and all guards"
+  ],
+  "power_cap_w_at_start": [
+    150.0,
+    150.0
+  ],
+  "pid": 1307824
+}

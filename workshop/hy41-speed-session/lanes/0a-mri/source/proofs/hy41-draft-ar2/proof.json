@@ -1,0 +1,20 @@
+{
+ "claim": "Whole three-card DFly2.1 draft step tail3 plus wave-split all-reduce ar2: sender waves load own values before peer stores and issue no loads after; receiver waves have no peer stores and wait for peer cells (READ FIRST, SEND AFTERWARDS), same fixed card-order sum. Against best6+tail3 one load, short and long context.",
+ "baseline_us": 3976,
+ "forecast_us": 3729,
+ "inputs": [
+  {"value": 3975.5, "label": "MEASURED", "source": "draft/work/cards/whole10.log best6+tail3 case1 pos2048 median 3975.5 us (short 3255.4)"},
+  {"value": 519.2, "label": "MEASURED", "source": "draft/work/cards/whole10.log ar card0 long total 13 launches (tail3; 10 big layer sums ~45 us + 3 small lc sums)"},
+  {"value": 247, "label": "ESTIMATE", "source": "ar2: waves0-1 send and waves2-3 receive concurrently in one launch, no load after store in a wave; ESTIMATE 19 us saved per exchange x13 = 247 us"},
+  {"value": 3808.8, "label": "DERIVED", "source": "longest dependent chain from waits-for table of all127 launches, long case (sum kernels4004.3 us)"},
+  {"value": 0, "label": "DERIVED", "source": "gate/math_engine kernel_model: BF16 no fitted time; launches/bytes unchanged (extra? ar2 same launch count and grid doubled, same bytes)"}
+ ],
+ "iron_rule": [["inspect", "--hw", "3x_mi50_gfx906", "--model", "hy41_iq3s_tp3", "--workload", "all"]],
+ "refuted_if": "best6+tail3+ar2 is not at least 200 us faster than best6+tail3 at position 2048, or any arm checked tokens/conf differ from reference, or cards disagree, or stored-row verifier fails limits 2e-5/5e-5",
+ "impact": {"rows": 7, "parts": [{"op": "exchange", "layers": 13, "delta_us": 19}], "step_us_saved": 247},
+ "checks": {
+  "correct": "CPU emulator tests/test_hy41_draft_ex_emu.cpp: ar2 exact bitwise vs card-order sum scaled/plain, pack cells valid, failure paths PASS (work/gpu-cpu.log test_ex9). Existing all-kernel CPU proofs and whole10 stored-row VERIFY PASS (tail3 hidden1.222e-6/2.034e-6, conf<=4.089e-7/1.685e-7). Card job checks first3 tokens vs ref, cards equal, cross-arm tokens; verifier --slots 3 on stored rows enforces 2e-5/5e-5.",
+  "addresses": "tests/test_hy41_draft_addr.cpp: both cases x 8 arms incl best6+tail3+ar2 x 3 cards x stamped/plain PASS 22704 launches / 86448 addresses (work/addrcheck11.log); negatives reject cross-card, null, foreign pointer, pool index, null pool list"
+ },
+ "cpu_check": {"log": "draft/work/gpu-cpu.log"}
+}

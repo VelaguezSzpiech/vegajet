@@ -1,0 +1,6 @@
+## 12-25 13:45:12 ACCURACY DECISION ON gu64, FIXED BEFORE THE RUN (coordinator's rule, OPUS-LOOP.md)
+- Nudges: nudge=1, 2, 3, 4, 5, 6, 7, 8 (lowest bit of embedding value N at position 0), the same for all six texts en, de, code, tool, zero, own. No other nudge counts, none is exchanged, none is repeated because of its value.
+- Measure: per text the largest absolute logit difference to the unchanged base, over all 119k logits of the same 24 positions as in real26a (en 30-53, de 37-60, code 32-55, tool 219-242, zero 39-62, own 139-162). Median of eight = mean of the 4th and 5th value.
+- Pass: gu64's largest difference <= 3 x that median in EVERY text, and no best token changed by gu64 at any of the 144 positions. One failure: gu64 stays out.
+- Known before (honesty): gu64's six values (real26b: en 0.3651, de 0.0961, code 0.1426, tool 1.0641, zero 0.2129, own 0.3726) and of the 48 nudges only code nudge=1 (real26c). The other 47 are unknown. Older nudges (0, 7, 100, 500, 1000, 1700, 2400, 3071) do not count.
+- Loads: base and gu64 cannot run in one load, the engine refuses arms with different weight orders. So one load base + 48 nudges, one load gu64; the base is byte-equal between loads (real26a, real26c code, real27slide).

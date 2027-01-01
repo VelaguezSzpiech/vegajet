@@ -1,0 +1,3 @@
+12-25 13:03:08	1	MEASURE	clmega/work/traces/mega14-trace-p1200.tsv	six rows, us per layer card 0 / 2: q_b 55.8 / 54.6, O_A 49.0 / 45.0, O_B 54.4 / 49.1, sh_gu 35.4 / 34.9, qa_kv 35.5, sh_dn 22.9 / 18.9; head 505 per step
+12-25 13:05:13	1	RANK	dense_q5k_m6	10.1	5.5	six rows: dense launches of card 0 are 253 us per layer against a floor of about 100; 10.2 instructions per weight at 6 rows with activations in scalar registers
+12-25 13:05:13	1	LOOKUP	dsdense split v14/v23 (planar layout, reassociated, not bit-equal, 49.1 to 35.6 us, not wired); clunlock down_rows one row per lane, scalar activations 135 to 87 us on the card; cldense r64 six rows 49.2 to 46.4. New here: original layout, tree of the one-row kernel inside a lane, one wave per block, parts in card memory

@@ -1,0 +1,157 @@
+12-25 00:36:28	1	MEASURE	clprefill/work/cards/real3.log	1200 prompt tokens last logits only 3317.5 ms: experts 1635, attention 1000, router 302, prepare 288, index 88, head 4. No speed promotion: why10 failed on differing FP4 queries.
+12-25 00:36:28	1	RANK	prefill_gu	0.707	0.34	Per input token: routed GU 21220.1 us per layer/card x40 /1200 from serialized real3. Experts largest clean wall block.
+12-25 00:36:28	1	LOOKUP	real3 + probes4, pack1 in TRIALS, other lanes TRIALS and EXPLAINED, DEAD_ENDS_SEED and CARD-LOG: interleaving failed, row pairs reusing scalar activation registers untested.
+12-25 00:36:28	1	PROVE	iq-tile-rowpair	271
+12-25 00:36:28	1	DROP	Offline gfx906 strict gate rejects row pairs: Q1_0 K16 90 VGPR/25088 B, IQ1_S K16 109/28836; IQ1_S K8 83. K16 alone needs 64 accumulators before weights. Only Q1_0 K8 passes, insufficient credit.
+12-25 00:37:36	1	RANK	prefill_gu	0.707	0.34	real3 routed gate/up largest single component of expert wall; split the twenty block chain into five ordered groups.
+12-25 00:37:44	1	LOOKUP	DEAD_ENDS_SEED, all TRIALS/EXPLAINED, CARD-LOG and LEARNED: no ordered 4-wave 256-column split in tiled GU. pack1 interleave ineffective, rowpair failed VGPR. Avoid per-weight LDS.
+12-25 00:38:13	1	PROVE	iq-tile-block4	392
+12-25 00:40:12	1	DROP	All-width two-format contract rejected offline: IQ1_S K16 still 74 VGPR after bounding scalar staging. Keep only the separately priced Q1_0 K16/K8 subset, not the failed format.
+12-25 00:40:12	1	RANK	prefill_gu	0.707	0.34	Q1_0 K16 and K8 account for 9784.3 us per layer/card, 326 us per input of 707 diagnostic. Largest remaining passing subset.
+12-25 00:40:12	1	LOOKUP	TRIALS/EXPLAINED, DEAD_ENDS_SEED and LEARNED checked. Reject rowpair and IQ1_S K16. Q1_0 only B build at 63/39 VGPR; reprice before any probe.
+12-25 00:40:44	1	PROVE	iq-tile-block4-q1	317
+12-25 00:42:30	1	CPU	iq-tile-block4-q1	317
+12-25 00:47:07	1	CARD	block4q1	rc=0
+12-25 00:47:17	1	LEARN	494.4	-370.61	DROP. DERIVED six-input proxy from paired real Q1_0 probe, not full step. K16 1146.95->1375.53 us K8 620.98->714.51 us bit exact. Serial depth not limiting at full grid; zero future credit for depth-only split, charge LDS barriers.
+12-25 00:47:28	2	MEASURE	clprefill/work/cards/real3.log	Latest whole prompt remains 3317.5 ms/1200 (experts 1635, attention 1000). block4q1 paired real-weight K16 achieved 3.51 TMAC/s but split was 20% slower, no code retained.
+12-25 00:47:40	2	RANK	prefill_gu	0.707	0.34	Q1_0 K16 is 260 us/input of GU. Cut aggregate activation broadcasts, not dependency depth. Price the cost of spilling running sums to scratch explicitly.
+12-25 00:47:50	2	LOOKUP	Rowpair K16 exceeded VGPR. block4q1 real-weight base 3.51 TMAC/s revises old synthetic 3.01 upwards. Searched TRIALS, EXPLAINED, DEAD_ENDS_SEED, LEARNED and CARD-LOG.
+12-25 00:47:50	2	DROP	At 3.51 vs Down 4.75 TMAC/s halving activation loads gives only 203 us upper opportunity before charging 38 extra transfers of running sums per output and history discount (~130 us even with free transfers).
+12-25 00:48:18	2	RANK	prefill_gu	0.707	0.34	Double workgroups by combining gate and up job grids for long prompt products, no row pairs per lane and no K split.
+12-25 00:48:18	2	LOOKUP	real3 K16 Q1_0 432 launches IQ1_S 252; probes4 32 jobs at 3.01 and block4q1 64 real jobs 3.51 TMAC/s. Different cards and inputs, not a measured differential. No joint grid evidence in TRIALS, EXPLAINED, CARD-LOG, LEARNED.
+12-25 00:48:33	2	DROP	32 vs 64 jobs proxy gives 223.7/131.6 us per six inputs at K16 incl removed launches. History price 0 + 13.25 us; no measured evidence for smaller K. Do not book a full-grid gain.
+12-25 00:50:57	2	RANK	prefill_tiles	2.765	1	Amortize fixed tile costs, including expert tails. At 1200 use two 1024-capacity passes rather than three 512-capacity passes. Same ordered per-expert math.
+12-25 00:51:05	2	LOOKUP	real3 n128/1200 tile512 and needleB tile1024 used different prompts and heads, no paired width test in CARD-LOG, TRIALS, EXPLAINED, LEARNED, DEAD_ENDS. Existing 1024 layout passes bounds, 8k heat stop needs cooling.
+12-25 00:51:55	2	PROVE	iq-tile-width	474
+12-25 00:54:57	2	CPU	iq-tile-width	474
+12-25 01:26:04	2	CARD	width14	rc=0
+12-25 01:26:04	2	LEARN	740	588.05	MEASURED 3299.24 -> 3181.63 ms on fit-code 1200, four alternating pairs in one holder S302. Trace identical between widths, not vs M1. Fixed cost correction 117.61 ms total, experts only 83.7 ms not 148.53.
+12-25 01:26:16	3	MEASURE	clprefill/work/cards/width14.log	S302 1200 tile1024 median 3181.63 ms, experts 1541.17, attention 986.4, router 278.2, prepare 273.36, index 97.75, head 3.18. Verified equality to tile512 only.
+12-25 01:27:20	3	RANK	prefill_experts	1.284	0.51	width14 experts dominate, need to distinguish active products and peer copy from tier stalls and idle tails on each card before pricing next change.
+12-25 01:27:28	3	LOOKUP	No per-rank zero-sync timeline of full tile expert batches in TRIALS/EXPLAINED, CARD-LOG, LEARNED or DEAD_ENDS. real3 serialized launches are not wall shares; block4 refutes assuming a short chain wins.
+12-25 01:39:26	3	DROP	Cold transfers not the bottleneck: tl15 0.93 ms tier wait over 1200 prompt inputs, 4.65 us per six. No offload change.
+12-25 01:39:26	3	RANK	prefill_gu	0.688	0.34	tl15 rank0 GU 825.31 ms/1200, 14667 extra padded slots across all layers. Price eliminating padding before narrower job changes.
+12-25 01:39:35	3	LOOKUP	TRIALS, EXPLAINED, DEAD_ENDS, LEARNED, CARD-LOG: no exact padding elimination. tl15 P grids confirm 302667 generated vs 288000 valid slots. probes4 K8 and smaller rates decrease.
+12-25 01:39:35	3	DROP	Proportional padding share of 825.31+304.46 ms is 54.75 ms = 273.8 us/six before discount, under 176 us after history even ignoring extra launches.
+12-25 01:40:28	3	RANK	prefill_gu	0.688	0.34	tl15 Q1_0 K16 374 ms. Test feasibility of routing 16 jobs through 2 paired eights to avoid the rowpair VGPR rejection.
+12-25 01:40:34	3	LOOKUP	Rowpair K8 61V; TRIALS, EXPLAINED, CARD-LOG, LEARNED, DEAD_ENDS. New real data block4q1 K8 3.242, K16 3.511 TMAC/s; probes4 Down K8 4.53.
+12-25 01:40:35	3	DROP	Half excess K8 activation cost gives 3.779 TMAC/s. tl15 K16=373.63 K8=54.67 ms translates to 171.67 us per six inputs before discount. Not worth a run.
+12-25 01:40:35	3	RANK	prefill_attention	0.812	0.32	tl15 attention rank1 residual 290.6 ms vs 5.2 on rank0. Can rank1 take a third of one group from both x16 cards without changing FP32 order?
+12-25 01:40:42	3	LOOKUP	No token-by-group transfer in TRIALS/EXPLAINED/CARD-LOG/LEARNED or DEAD_ENDS. Preserve the 3/2/3 O_b reduction, avoid changing K partitions. x8 write 6.85 GB/s, S302 headroom rank1 527 MB.
+12-25 01:40:42	3	DROP	At best shift 1/9 of outer Qb+score+value+Oa ~617 ms, or 68.6 ms. Return 2x400x1024x4x40 bytes at x8 costs ~19.1 ms before launches. 247 us per six, under 159 after discount, and duplicate weights consume 519 MB of 527 MB headroom.
+12-25 01:42:05	3	RANK	prefill_attention	0.812	0.32	tl15 attention rank0 82.78 ms after O_b: send large owner-aligned output slabs directly through existing GEMM instead of serial peer copies.
+12-25 01:42:05	3	LOOKUP	DEAD_ENDS_SEED direct small BAR0 epilogue failed. TRIALS/EXPLAINED, CARD-LOG, LEARNED no tiled O_b owner-slice test. Different: thousands of independent WGs, 1024 rows and existing separate landed readback, not inline flag waits.
+12-25 01:42:49	3	PROVE	iq-tile-ob-owner	262
+12-25 01:48:35	3	CPU	iq-tile-ob-owner	262
+12-25 02:44:06	3	CARD	owner16	rc=0
+12-25 02:44:06	3	LEARN	409.2	188.9	owner16 S302 1200: median 3124.39 -> 3086.62 ms (-37.77 ms, 188.9 us per six inputs), bitEq=1. Attention -38 ms as located, but only 46 % of the forecast: one landed copy per peer stays and the x8 link of rank 1 still limits the direct stores. Experts 1511 ms unchanged. Keep the switch.
+12-25 02:55:50	4	MEASURE	clprefill/work/cards/gucold1.log	Joint build kernels at 256 jobs: gate/up Q1_0 K16 4.01 TMAC/s, 4.81 when all jobs read the same inputs, 4.28 with the same weights; IQ1_S 3.70 / 4.25 / 3.86; shared Q5_K 2.62 / 2.93 / 3.35. Cold inputs cost 13 to 17 percent.
+12-25 02:55:56	4	RANK	gate_up_cold_inputs	3.1	2.6	Per six prompt inputs: gate and up about 620 ms per 1200 tokens in the joint build (DERIVED from gucold1 rates and tl15 jobs), 13 to 17 percent less when inputs are not cold.
+12-25 02:55:56	4	LOOKUP	TRIALS, EXPLAINED, LEARNED, DEAD_ENDS: weight prefetch deeper than one load refuted (pipe2b, Down staged), index prefetch won 4 to 8 percent; no vector load for lines that scalar loads read. pack1 changed the line layout, not where lines come from.
+12-25 03:01:57	4	PROVE	iq-tile-x-ahead	226
+12-25 03:10:18	4	CPU	iq-tile-x-ahead	226
+12-25 03:38:16	4	CARD	joint20	rc=124
+12-25 03:38:16	4	LEARN	572	-60	joint20: whole prompt 2786.0 ms base against 2798.0 (gate/up and Down ahead), not faster; experts phase alone 1367 -> 1317 ms, 3-4 rounds. Host router phase 168-327 ms hides it (wall follows router, r 0.87): 24-thread loop on a loaded machine
+12-25 03:41:15	5	MEASURE	clprefill/work/cards/joint20.log	joint build 2786 ms per 1200: experts 1367, attention 889, router 240 (168-327), prepare 229, index 61
+12-25 03:41:15	5	RANK	prefill_router_host	1.2	0.7	Router phase 240 ms per 1200, 168 to 327, wall follows it; the 24-thread screen loop costs 64-185 ms on the loaded machine, 17 with four threads
+12-25 03:41:15	5	LOOKUP	LEARNED and proofs: flow-screen-avx2 and flow-screen-fast-m6 made the six-row screen faster per row; nobody touched the thread count of the 1200-row screen. No dead end found for host threads.
+12-25 03:42:01	5	PROVE	iq-tile-host-threads	320
+12-25 03:42:10	5	CPU	iq-tile-host-threads	320
+12-25 03:58:57	5	CARD	host21	rc=0
+12-25 03:58:57	5	LEARN	500	802	host21: 2942.8 -> 2782.5 ms per 1200, four rounds, no overlap, bit-identical, load about 24. Four threads instead of 24 in the router screen and index rows. Gain depends on the machine's load; on a quiet one the old loop was nearly as fast (router 165-189 ms)
+12-25 05:06:05	6	MEASURE	clprefill/work/cards/jtrace23.log	2745 ms per 1200: experts 1498, attention 887, begin 209, router 113; layer 39 alone 76, holes at the start of the experts about 200 per card
+12-25 05:06:05	6	RANK	prefill_start_and_last_layer	0.62	0.02	Start of the experts and last layer: 74 + 50 ms per prompt = 0.62 ms per six tokens; last layer computes 1,200 rows of which one is read
+12-25 05:06:05	6	LOOKUP	LEARNED and TRIALS: no entry for a shortened last layer or an earlier expert start; draft reads streams entering 37-39 only (cldraft prefill engine 304-311); K groups add in the same order
+12-25 05:10:03	6	PROVE	iq-tile-early-experts,iq-tile-last-layer	330
+12-25 05:10:03	6	CPU	iq-tile-early-experts,iq-tile-last-layer	330
+12-25 05:25:42	6	CARD	last28	rc=124
+12-25 05:25:42	6	LEARN	761	617	last28, paired per round, us per six inputs: early expert start 135 of 370 claimed (-27.0 ms, -23 to -30, 0.99 percent: below the 1 percent of its proof, refuted); last layer 370 of 251 (-73.9 ms, -65 to -76); host work beside the cards 112 of 140 (-22.4 ms, +5 to -24, not settled). Stopped by the time limit in round 4, arms 2 and 3 have three rounds; bit-identical, 16 steps after the prompt too.
+12-25 09:51:14	7	MEASURE	clprefill/work/scr/launch-ends.log	traced prompt: fixed parts of all launches 428 ms per card (T = a + b n): gate/up of routed experts about 140, q5k_3072 74, q5k_4096 71, bf16_5120 46, gu_q5k 31, q8_5120 26, Down 15
+12-25 09:51:14	7	RANK	prefill_launch_ends	2.1	1.6	Launches of one queue never overlap (ovl1), 428 ms per prompt are launch ends; five gate/up launches per wave, 120 waves; small ones cost about 100 ms
+12-25 09:51:14	7	LOOKUP	TRIALS, EXPLAINED, LEARNED: joined launches won for index-bf16-one-launch and mix pair at one and six rows, no entry for the prompt tile; K=32 and width refuted; last layer proved in last28 with early on, alone still open
+12-25 09:51:15	7	PROVE	iq-tile-last-layer,iq-tile-launch-ends	588
+12-25 09:51:15	7	CPU	iq-tile-last-layer,iq-tile-launch-ends	588
+12-25 12:21:33	7	JOIN	ac55c437
+12-25 12:21:34	8	RESULT	iq-tile-last-layer	391	356	side1 (clpipe's run, 3 pairs, exact): -71.3 [-74.3, -70.1] ms per prompt, forecast 78.2: experts -34, attention -21, router -13
+12-25 12:21:34	8	RESULT	iq-tile-launch-ends	624	583	side1, on top of the last layer: -116.6 [-118.7, -112.4] ms per prompt, forecast 124.8: experts -95, router -21, prepare -8, attention +9 in all pairs; bit 10 (output product in one launch) is the only change in the attention phase and the suspect
+12-25 12:51:07	8	MEASURE	clpipe/work/cards/side1.log	side1 arm fa, 2,460 ms: experts 1,175, attention 862, prepare 215, router 163, index 43; inside them (joint23.tsv, card 0) gate/up of the experts about 555 ms after joining, attention products 700
+12-25 12:51:07	8	RANK	prefill_tile_waits	6.2	5.9	16-row gate/up and Q5_K products of attention wait for scalar inputs: 72 to 87 percent of the vector units busy in the simulator
+12-25 12:51:07	8	LOOKUP	TRIALS, EXPLAINED, LEARNED: 'inputs ahead' for the vector kernels (_a) gained little; scalar look-ahead by 4 tokens not tried; K=32, K=8 for Q5_K and joining Down refuted; Q8_0 no gain
+12-25 14:42:34	8	DROP	Not refuted, set aside by the reset of the user: the scalar look-ahead rests on a forecast the simulator gets wrong for scalar loads (UPDATE 160); order now is the encoder-decoder shortcut first
+12-25 14:42:34	8	RANK	prefill_layers_20_39	5.8	0.7	fa24.tsv marks: layers 20-39 take 1,151 of 2,441 ms of a traced 1,200-token prompt; only the last row is read afterwards. Shortcut of the makers: these layers for the last 128 rows only (approximate, off by default)
+12-25 14:42:34	8	LOOKUP	TRIALS, EXPLAINED, LEARNED, DEAD_ENDS: no entry for the encoder-decoder shortcut; iq-tile-last-layer (same idea for layer 39, exact) measured -71 ms. Paper arXiv 2609.19969 2.2, 2.3.1, 3.2.2
+12-25 14:50:54	8	PROVE	iq-tile-ced	3198
+12-25 14:50:55	8	CPU	iq-tile-ced	3198
+12-25 18:11:55	8	CARD	ced5b	rc=0
+12-25 18:11:55	8	LEARN	3198	4715	Shortcut with replay 128, six texts of 1,200 tokens, one pass per arm: median 2,494 to 1,551 ms (-943, forecast -640 because only eleven kernels were counted and 15 percent taken off). Working setting is replay 384: 1,791 ms = 670 tok/s, 1 of 455 top-1 changed
+12-25 18:11:55	9	MEASURE	clpipe/work/fa24.tsv	layers 0-19, mean of the cards: Q5_K products 438 ms, routed gate/up 315, routed Down 143, score and value 92, BF16 router 54, Q8_0 25; with replay 384 layers 20-39 add about a third of theirs
+12-25 18:11:55	9	RANK	prefill_q5k_products	2.7	1.1	Q5_K products of attention and shared expert are the largest group of the 1,791 ms prompt (replay 384), about 540 ms on card 0; 8-bit activations approved for the prompt by the user, off by default
+12-25 18:11:55	9	LOOKUP	Hy4.1 prefill NOTES 79-83: v_dot4 issues like v_fmac, three planes 0.91x, two planes 1.7x; one plane not tried there because of its accuracy limit. DEAD_ENDS: no entry for one plane. ces: scale per 32 inputs from q8dot/err_real_weights.py
+12-25 18:24:53	9	RESULT	iq-tile-dot-q5k	5668	6445	dot1, one card, us saved by one launch of each of five shapes with the pack step: 2.53x to 2.85x against 2.44x to 2.61x simulated. Today's float kernels are slower on the card than simulated (1280: 2,764 against 2,206 us, scalar loads), the 8-bit kernels within 7 percent. Screen only: no prompt time measured yet
+12-25 23:20:14	9	DROP	Not refuted, set aside: iq-tile-dot-q5k is approximate and waits for its last quality run (qual5c); its speed is measured (RESULT dot1, qual1a). The MEASURE of this cycle, fa24.tsv, stays valid for the next block: the stage of the word memory in layers 1 and 14
+12-25 23:20:14	9	RANK	prompt:engram_layers_1_14	71.9	31.3	MEASURED 78.6 ms float until hcmix starts in layers 1 and 14 (fa24.tsv), minus 6.7 ms that 8-bit products took off prepare (qual1a.log) = 71.9; all three cards wait in this stage. Target 31.3 ms DERIVED in engram/proof.log with 8-bit products. Float alone: only 15.3 ms less
+12-25 23:20:15	9	LOOKUP	TRIALS and NOTES: switch 4 (host work beside the cards) -22.4 ms, one of three pairs slower, not settled; 8-bit engram only moved prepare by about 7 to 10 ms (qual1a). DEAD_ENDS: no entry for engram or word memory. LEARNED: overlap was faster in 4 of 9 cases, the credit is cut for it
+12-25 23:20:18	9	PROVE	iq-tile-engram-own	72
+12-25 23:20:18	9	CPU	iq-tile-engram-own	72
+12-25 23:27:26	9	CARD	own1	rc=0
+12-25 23:27:26	9	LEARN	162.4	232.5	own1, 4 of 4 rounds faster, bit-equal: with 1fe 1,300.6 to 1,250.5 ms (paired median 46.5 ms, forecast 40.6, claimed 32.5); float 28.3 ms against 15.3, because the stage took 77 ms and fell to 47. Ridden along: handover and fast start together 24.7 ms (1fe), 27.9 (float), forecast 26. All three: 980 tok/s with 1fe, 674 float
+12-25 23:27:41	10	MEASURE	clctx/work/traces/comb2.p1200.tsv	Six rows, us per launch and layer: q_b with state mix 55.5, output_a 48.6, output_b 54.1 (card 0), 39.7/36.0/35.4 (card 1), 54.2/45.0/49.1 (card 2). About 15 of 54 us are multiply-adds, 18 unpacking, addresses and tail, the rest idle (o_b)
+12-25 23:27:42	10	RANK	dense_q5k_m6	4.4	3	q_b, output_a, output_b at three rows, slowest card per layer, on the critical path: 4.4 ms DERIVED from the six-row launches and simulated ratios, no three-row trace exists. Target 3.0 ms from dq/pass.py
+12-25 23:27:42	10	LOOKUP	DEAD_ENDS dense layout p8: bit-equal, 53.6 us measured against 31.7 simulated, then a memory fault. Cause found: four times too many scalar cache requests (COMMON UPDATE 157 and 160, ops5) and a register race of scalar loads (LLVM SIInsertWaitcnts: scalar reads can go out of order). Lanes packing of dsdense -646 us at six rows needs another layout; no local memory in today's layout: no gain
+12-25 23:34:53	10	PROVE	dense-p8-lines	943
+12-25 23:34:53	10	CPU	dense-p8-lines	943
+12-25 23:37:12	10	CARD	dqlines1	rc=0
+12-25 23:37:12	10	LEARN	943	991	dqlines1 at three rows, card 0, bit-equal: 111.4 to 85.3 us per layer x 40 x 0.949. But 5 and 6 rows are slower (141.9 to 159.7, 150.6 to 164.3), so the draft mix (9/20/12/8/4) gives 0.66 to 0.70 ms per pass, below the 1 ms fixed before: dropped in this form. The calibration rested on one point and missed the jump between 4 and 5 rows
+12-26 00:08:05	11	MEASURE	clprefill/work/cards/dqlines1.log	Card 0, sum of q_b, output_a, output_b per layer at 2/3/4/5/6 rows: today 105.3/111.4/122.6/141.9/150.6 us, first p8-lines form 81.2/85.3/91.0/159.7/164.3. The jump between 4 and 5 rows is 19 to 27 us per launch
+12-26 00:08:05	11	RANK	dense_q5k_m6	4.4	3.3	q_b, output_a, output_b in draft passes; 4.4 ms at three rows on the critical path (cycle 10). 5 and 6 rows lose 0.6 to 0.8 ms per pass in the first form; new form 1.08 ms per pass over the mix
+12-26 00:08:05	11	LOOKUP	DEAD_ENDS dense-p8-lines and dense layout p8: older kernel with 4 times the scalar requests has the same time, so requests are not the cause. Both have 32 bytes per lane in scratch memory with 24 used. AMD L2 (TCC) documents: nothing on partly written lines found; a patent on fills after partial writes in ECC mode (US 2015/0012705), not AMD-specific. Fitted, not proven
+12-26 00:08:15	11	PROVE	dense-p8-whole-lines	1081
+12-26 00:08:15	11	CPU	dense-p8-whole-lines	1081
+12-26 00:12:19	11	CARD	dqwhole1	rc=0
+12-26 00:12:19	11	LEARN	1081	1099	dqwhole1, card 0, bit-equal, no fault: mix 9/20/12/8/4 gains 1,099 us per pass (cards 1 and 2 derived). Per layer today to new: 5 rows 147.4 to 117.4, 6 rows 150.0 to 118.1; the first form had 159.7 and 164.3. Scratch lines written whole removed the jump at 5 rows. Prefill, decode and probes: never leave 64-byte lines of scratch memory partly written
+12-26 00:22:24	12	MEASURE	clprefill/work/cards/dqwhole1.log	Card 0, sum of q_b, output_a, output_b per layer at 2/3/4/5/6 rows: today 105.2/111.5/122.4/147.4/150.0 us, p8 with whole scratch lines 82.7/84.8/89.6/117.4/118.1
+12-26 00:22:24	12	RANK	dense_q5k_m6	4.6	3.5	q_b, output_a, output_b in draft passes: 121.2 us per layer over the mix today x 40 x 0.949 = 4.6 ms; p8 measured on one card 3.5 ms. Open: does it arrive in the whole model, on all three cards, at 1,200 and 1M
+12-26 00:22:24	12	LOOKUP	clctx rowsmodel.sh as pattern for arms in one load; cap315 runs of main: 33.78 GB per card in the plan loaded without fault, so the second copy (1.21 GB) fits without moving experts; DEAD_ENDS r64: second copy dropped by the user as a product, here only for the comparison
+12-26 00:22:24	12	PROVE	dense-p8-whole-lines	1081
+12-26 00:34:08	12	CPU	dense-p8-whole-lines	1081
+12-26 01:34:16	12	CARD	dmodel256	rc=0
+12-26 01:35:39	12	LEARN	1060	893	Whole model, bit-equal, means of the draft mix over three positions. Forecast 1,064 / 1,045 / 1,071 us at 1,200 / 256K / 1M, measured 898 / 954 / 827 (dmodel2, dmodel256): 9 to 23 percent less than the replay of the one-card times. At 1,200 three runs gave 976, 898 and 1,539, the last with strong drift. Cause of the gap not proven: cards 1 and 2 were never measured alone, their ratios were taken from card 0. One row: only 1,200 shows a gain (238 to 344 us), 256K and 1M nothing. Take 10 to 25 per
+12-26 02:20:03	13	MEASURE	clrace3/work/cards/prose_p12k.log	today's drafts on prose: 191 words in 92 steps, 11.40 ms per word, 23.7 ms per step; dense and attention are the parts with a proven faster kernel
+12-26 02:20:03	13	RANK	dense_q5k_m6	23.68	22.54	running draft loop, ms per step over its own row mix, with dense p8 and csarows (both proven in the whole model, not yet in the loop)
+12-26 02:20:03	13	LOOKUP	TRIALS: dmodel2 and dmodel256 KEPT; astra2 hill2 and control1 csarows on top of p8 bit-equal; no dead end for either switch; bits 53 and 63 have one user each in this merge
+12-26 02:21:07	13	PROVE	drafts-p8-csarows	2163
+12-26 02:28:33	13	CPU	drafts-p8-csarows	2163
+12-26 02:46:05	13	CARD	prose1	rc=1
+12-26 02:46:05	13	LEARN	1143	1549	Draft loop on prose, whole model, at equal row mix; 92.6 to 100.4 tok/s (+8.4 percent, forecast +5.1). Words 192 of 192 equal in all four pairs, logit rows bit-equal at 12,480. NOT COMPLETE: bit comparison and plain are missing at 12,864, time ran out. Forecast used savings of 1,200 words; two to five rows save more here (1.78/2.79/3.38/4.30 ms), six rows less (0.80). Also fewer one-row steps, not forecast
+12-26 03:06:29	14	MEASURE	clprefill/work/cards/prose1.log	draft loop on prose with csarows and p8: 9.95 ms per word, 98/54/77/36/14/32 steps of 1 to 6 rows; the routed experts are the largest part with a proven faster kernel
+12-26 03:06:29	14	RANK	dense_q5k_m6	25.05	22.26	running draft loop, target pass of three rows today against dense p8 and csarows (prose1); the expert kernels take another 0.8 ms (whole1)
+12-26 03:06:29	14	LOOKUP	prose1 +8.4 percent, not complete; whole1 expert switches KEPT in the whole model, bit-equal, one row 118 us slower and therefore off there; draft rule bounds: no gain; no dead end for this combination
+12-26 03:06:30	14	PROVE	drafts-all-kernels	2163
+12-26 03:07:17	14	CPU	drafts-all-kernels	2163
+12-26 03:21:04	14	CARD	prose2	rc=1
+12-26 03:21:04	14	LEARN	1842	1947	Draft loop on prose with every new kernel: 81.7 to 91.5 tok/s, +12.1 percent (forecast +11.2); 1,947 us per step at equal row mix against 1,842 claimed for csarows and p8 alone. NOT KEPT: at 12,672 the new arm chooses another word at 46 and it is a JUMP (relL2 0.28, near ties so far at most 0.043). Logit rows bit-equal on TODAY's steps (191 of 191 at both places), the new arm's own steps were not repeated with today's switches: cause open, control run next
+12-26 03:42:31	15	MEASURE	clctx/work/cards/all1b.log	whole model at 262,064, 1 to 6 rows, today 13.76/22.12/26.38/31.21/36.51/36.02 ms, with p8, csarows and idxscan 12.79/19.31/22.91/26.19/30.61/32.09; running draft loop there not measured yet
+12-26 03:42:38	15	RANK	dense_q5k_m6	26.38	22.1	running draft loop at 262,336, target pass of three rows: today's long switches 26.38 ms, with p8, csarows and idxscan 22.91 (all1b), expert kernels another 0.82 (whole1)
+12-26 03:42:38	15	LOOKUP	all1b: all kernels together bit-equal and faster at 262,064 for 1 to 6 rows; prose2 +12.1 percent at 12K, not kept because of a jump; why2: the jump comes from the row layout, today's kernels give it too; DEAD_ENDS has no line against this combination; the finished kernels have not run in a draft loop at 256K yet
+12-26 03:42:38	15	PROVE	drafts-long-256k	2163
+12-26 03:44:53	15	CPU	drafts-long-256k	2163
+12-26 05:41:42	15	CARD	draft256b	rc=0
+12-26 05:41:42	15	LEARN	2892	2684	drafts-long-256k, draft256b: target step at equal rows 2,684 us shorter (forecast 2,892), bits equal 191 of 191 on both arms' steps at both places. Verdict of the rule: no writing speed, words per step 1.66 against 2.25 (12,480: 2.09, 2.20). Same text up to word 72: at 35 and 36 common places the new arm offers more rows at 8 and 10, never fewer: draft rule, about +11 % words per step there. After word 72 the texts differ and drafts are taken more often (80 against 65 %)
+12-26 05:41:42	16	MEASURE	clprefill/work/cards/draft256b.log	running draft loop at 262,336 by rows: today 14.39/23.31/27.74/31.34/38.40/39.85 ms, new 13.62/19.55/22.34/26.91/30.74/35.27; at 1,047,856 whole passes from all1b, today's 3 rows 27.48 ms
+12-26 05:41:42	16	RANK	dense_q5k_m6	27.48	22.45	running draft loop at 1,047,744, target pass of three rows: today's long switches 27.48 ms, with p8, csarows and idxscan 22.45 (all1b), expert kernels another 0.82 (whole1)
+12-26 05:41:42	16	LOOKUP	draft256b: same kernels in the draft loop at 262,336 save 2,684 us per step with equal bits; slots1m and slots1mb of clrace3 ran the draft loop at 1,047,744 (slots, not today against new); all1b has the passes at 1,047,856; DEAD_ENDS has no line against this combination
+12-26 05:41:42	16	PROVE	drafts-long-1m	2163
+12-26 05:41:43	16	CPU	drafts-long-1m	2163
+12-26 05:49:51	16	CARD	draft1m	rc=0
+12-26 05:52:28	16	LEARN	3659	1898	cause open: first new pass slow in stretches (47 of 90 steps about +3 to +4.5 ms, nearly fixed per step), second new pass normal (pair 2,731); not switches, p8 form, clock at 1 s samples, heat, or first-use packets; outside disturbance of host or PCIe is a GUESS
+12-26 06:24:44	17	MEASURE	clprefill/work/cards/draft1m.log	today's draft step at 1,047,744: 30.74 ms mean, of it 5.7 ms wait for 23.7 RAM experts; at 262,336 23.70 ms with 1.69 ms wait, at 12,672 23.09 ms with 1.50 ms wait
+12-26 06:24:44	17	RANK	dense_q5k_m6	30.74	24.29	running draft loop at 1,047,744, mean whole step: today with 36 slots against every kept kernel and 188 slots of two sizes together; 256K 23.70 to 20.88, 12K 23.09 to 21.14
+12-26 06:24:44	17	LOOKUP	slotstwo1 (64 to 188 slots, 2,330 us) and slots1mb (36 to 64, 2,220 us) had equal new kernels, draft1m/draft256b/prose1 the kernels at equal slots: never both together in one process, and never on one text. Away from 1M the unused K/V memory is lent as slots, so more slots bring 0 to 0.1 ms there (combined/forecast.log)
+12-26 06:31:37	17	PROVE	combined-12k,combined-256k,combined-1m	7725
+12-26 06:31:38	17	CPU	combined-12k,combined-256k,combined-1m	7725
+12-26 07:37:18	17	CARD	comb1m_b	rc=0
+12-26 07:37:18	17	LEARN	6448	6457	combined-1m/-256k/-12k, six pairs each, same text, all bits equal, all KEPT: +31.1/+22.2/+13.6 % (forecast 26.5/13.5/9.2). Us per step at base's mix: 1M 6,457 (6,448), 256K 3,810 (2,819), 12K 2,831 (1,947). Away from 1M the slots save 693 and 1,081 us of RAM wait, my simulation said 135 and 0; other drafting adds 3.2 points at 256K, 1.3 at 12K, 0.7 at 1M
+12-26 12:31:21	18	MEASURE	clprefill/work/rule2/steps2.log	whole stack on prose, draft arms: draft call 2.05 ms in nearly every step; not used in 10/54/56 % of steps on three novels, 35/24 % at 1M = 0.20/1.12/1.15/0.73/0.49 ms per step; wrong rows checked: together with it 2.5 to 2.9 ms per step
+12-26 12:31:34	18	RANK	dense_q5k_m6	22.17	20	whole draft step on prose at 1M with the stack, mean of the two places 23.9 and 24.7, short texts 25.4 / 19.2 / 18.1: could a better choice of rows save 1 ms or more per step; perfect choice 2.5 to 2.9
+12-26 12:31:34	18	LOOKUP	DEAD_ENDS: draft hidden behind the step, length by confidence (62 splits), run time of the draft model, other settings with prose1 times (all closed). New here: times of the whole stack, novels and 1M, unused drafts counted, the rule's own time table replayed
+12-26 12:31:34	18	DROP	rules that know only what is there before the step: at most 0.13 ms per step in the simulation, -0.43 to +0.18 from the logs when chosen on other texts; the rule's times are right; perfect skipping of unused drafts is 0.49 to 0.73 ms per step at 1M

@@ -1,0 +1,88 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_dense_f32.hip b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+index 3e52cd1..0edf5ac 100644
+--- a/ops/kernels/vj_ds41_iq1m_dense_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_dense_f32.hip
+@@ -178,10 +178,9 @@ __device__ __forceinline__ Q5Header load_header(GBytePtr p) {
+     return h;
+ }
+ 
+-template<bool Relay = false, bool Full = false>
++template<bool Joint = false, bool Full = false>
+ __device__ __forceinline__ float nibble_row(GBytePtr wp_base, uint32_t off,
+         const float __attribute__((address_space(1)))* xp, uint32_t nblk, uint32_t t) {
+-    static_assert(!(Relay && Full));
+     const uint32_t ib = (t >> 2) << 1;
+     const uint32_t l = t & 3u;
+     float even = 0.f, odd = 0.f;
+@@ -192,29 +191,21 @@ __device__ __forceinline__ float nibble_row(GBytePtr wp_base, uint32_t off,
+         return Tuple{load_header(wp_base + pos), ld_u32(high), ld_u32(high + 4),
+                      ld_u32(low), ld_u32(low + 4)};
+     };
+-    Tuple next;
+-    const auto step = [&](uint32_t b, bool more) {
+-        auto [h,h0,h1,q0,q1] = next;
++    #pragma nounroll
++    for (uint32_t b=0;b<nblk;b+=Full ? 2 : 1,off+=Full ? 352 : 176) {
++        auto [h,h0,h1,q0,q1] = fetch(off);
+         const X8 x0 = load_x(xp, b, ib*4 + l);
+         __builtin_amdgcn_sched_barrier(0);
+         h = pack_pair(h, ib);
+         __builtin_amdgcn_sched_barrier(0);
+-        even = nibble_dot<0,Full>(h, ib, x0, q0, q1, h0, h1, even);
++        X8 x1;
++        if constexpr (Joint) x1 = load_x(xp, b, ib*4 + l + 4);
+         __builtin_amdgcn_sched_barrier(0);
+-        const X8 x1 = load_x(xp, b, ib*4 + l + 4);
++        even = nibble_dot<0,Full>(h, ib, x0, q0, q1, h0, h1, even);
+         __builtin_amdgcn_sched_barrier(0);
+-        // Reuse the dead X0 registers. X1 precedes the next tuple in
+-        // the VM queue, so the odd dot need not wait for that tuple.
+-        off += Full ? 352 : 176;
+-        if (more) next = fetch(off);
++        if constexpr (!Joint) x1 = load_x(xp, b, ib*4 + l + 4);
+         __builtin_amdgcn_sched_barrier(0);
+         odd = nibble_dot<1,Full>(h, ib, x1, q0, q1, h0, h1, odd);
+-    };
+-    #pragma nounroll
+-    for (uint32_t b=0; b<nblk; b+=(Relay || Full) ? 2 : 1) {
+-        next=fetch(off);
+-        step(b,Relay);
+-        if constexpr (Relay) step(b+1,false);
+     }
+     even += __shfl_xor(even, 8); odd += __shfl_xor(odd, 8);
+     even += __shfl_xor(even, 4); odd += __shfl_xor(odd, 4);
+@@ -237,14 +228,15 @@ void vj_ds41_iq1m_dense_q5k_f32(DenseF32Args a) {
+     const uint32_t grp = y_id - tok * ng;
+     if (tok >= a.m_tokens) return;
+ 
+-    const uint32_t row_base = blockIdx.x << 4;
++    const bool paired=a.cols==2048 || a.cols==3072 || a.cols==4096;
++    const uint32_t row_base = blockIdx.x << (paired ? 3 : 4);
+     if (row_base >= a.rows) return;
+ 
+     const uint32_t tid = threadIdx.x;
+     const uint32_t wave_id = __builtin_amdgcn_readfirstlane(tid >> 6);
+     const uint32_t lane = tid & 63u;
+-    const uint32_t row_w0 = row_base + (wave_id << 2);
+-    const uint32_t row = row_w0 + (lane >> 4);
++    const uint32_t row_w0 = row_base + (wave_id << (paired ? 1 : 2));
++    const uint32_t row = row_w0 + (lane >> (paired ? 5 : 4));
+     if (row >= a.rows) return;
+     const uint32_t t = lane & 15u;
+ 
+@@ -259,9 +251,12 @@ void vj_ds41_iq1m_dense_q5k_f32(DenseF32Args a) {
+                                   static_cast<uint64_t>(grp) * a.cols;
+ 
+     const uint32_t off = (lane & 16u ? row_bytes : 0u) + (lane & 32u ? 2*row_bytes : 0u);
+-    const float acc = (nblk&1) ? nibble_row(wp_base, off, xp, nblk, t)
+-                              : nibble_row<true>(wp_base, off, xp, nblk, t);
+-    if (!t) {
++    // A half wave now holds two consecutive blocks of one row. The
++    // first segment accumulates both terms in order, then owns output.
++    const unsigned pair_off=(lane&32 ? row_bytes : 0)+(lane&16 ? 176 : 0);
++    const float acc = paired ? nibble_row<false,true>(wp_base,pair_off,xp+(lane&16 ? 256 : 0),nblk,t)
++                             : nibble_row<true>(wp_base,off,xp,nblk,t);
++    if (!(lane & (paired ? 31u : 15u))) {
+         auto* __restrict__ out = as_global<float>(a.y_out) +
+                                  static_cast<uint64_t>(tok) * a.y_stride +
+                                  static_cast<uint64_t>(grp) * a.rows;

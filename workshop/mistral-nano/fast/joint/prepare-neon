@@ -1,0 +1,7 @@
+set -eu
+cd "$B"
+cp joint/pmc/"$1".tsv agents/tile/pmc.tsv
+{ head -7 wave-j2/report.log; grep -E '^##|tile2d|once_strip|roll_strip|collapse|slim_down|TOTAL' wave-j2/MRI.md; sed -n '/copy 4$/,/strip 8$/p' wave-j2/parts.log|head -39; head -10 joint/pmc/NOTE.md; } > agents/tile/mri
+test -s agents/tile/pmc.tsv && grep -q 'once_strip4' agents/tile/pmc.tsv && grep -q 'once_strip8' agents/tile/pmc.tsv
+test $(wc -w < agents/tile/brief) -lt 159
+bash agents/run tile gemini-4-neon-high

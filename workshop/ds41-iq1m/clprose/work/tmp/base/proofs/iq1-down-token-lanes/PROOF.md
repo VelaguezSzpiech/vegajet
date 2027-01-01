@@ -1,0 +1,7 @@
+# M6 file-layout Down: token lanes — DROP
+
+MEASURED mega5-p16 arm 0: 30.269 ms, planar off. Last exclusive traces at 16/1200 give IQ1_S Down 3.391/3.513 ms. Do not mix the older instrumented totals with clean arm times. No credit for changing arithmetic.
+
+The m5 objects `vj_ds41_iq1m_down_m6_f32_{iq1s,iq1m,iq2xs}` use two DPP quads then three DS swizzles per 32-lane reduction, one LDS read2/write2 pair per two reductions (llvm-objdump-18 -d --mcpu=gfx906, static counts 36/6/6 and 18/3/3 twice). Alternative: after the quads each group of four holds the same partial. Half-mirror then row rotate by eight combines the same subtrees as XOR4,8. Broadcast lane 15 into the second row in each half-wave for XOR16. Lanes 16..21 of each half can retain one token each, accumulating the same two weighted FMAs in original task order. Final scatter could be costly; do not assume faster stores.
+
+DERIVED 320 groups × 4 waves × 36 slots × 2 reductions = 92,160 reductions. ESTIMATE proxy using main/work/cards/ops1.log: three b32 equivalents per reduction plus half a b64 read and half a two-word write, 92160 × (3×2.15 + (4.06 + 10.17/2)/2) / (60×1725) = 9.815 us/site before overlap and new instructions. These are not measurements of swizzle or sparse two-lane read2/write2. Do not substitute the 6.07-cycle arbitrary bpermute number. Same width only, 26+4+4 layers; not the six M1 fallback sites. Iron Rule ram-prove exit 2 HYPOTHESIS, history 7.91 us of 333.70. No implementation or card run. Revisit only with direct calibration.

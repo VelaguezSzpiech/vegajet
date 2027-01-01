@@ -1,0 +1,131 @@
+From 398ba277bec7caa10c725257d5b67a23dabc6ee5 Mon Sep 17 00:00:00 2001
+From: VegaJet Coordinator <vegajet@local>
+Date: Sun, 27 Dec 2026 15:29:48 +0100
+Subject: [PATCH] Hy41: test previous-list seeding and conservative interval
+ pruning on real HYG dumps offline
+
+---
+ tools/hy41_seed_replay.cpp | 111 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 111 insertions(+)
+ create mode 100644 tools/hy41_seed_replay.cpp
+
+diff --git a/tools/hy41_seed_replay.cpp b/tools/hy41_seed_replay.cpp
+new file mode 100644
+index 00000000..7d317cd9
+--- /dev/null
++++ b/tools/hy41_seed_replay.cpp
+@@ -0,0 +1,111 @@
++// SPDX-License-Identifier: AGPL-3.0-only
++// Offline p2112.hyg experiment only. Seed from a previous row's IDs, NEVER
++// its scores. A box can be pruned only if its FP32 upper endpoint is strictly
++// below the new 511th score. Compare the entire ordered result to exhaustive.
++#include "tools/hy41_golden.hpp"
++#include <algorithm>
++#include <array>
++#include <bit>
++#include <cmath>
++#include <set>
++using namespace std;
++namespace {
++constexpr int K = 511, D = 128;
++using Key = array<float,D>;
++struct Query {
++    const float* q;
++    const float* w;
++    // Exact score for lo==hi. Otherwise monotone FMA and ReLU: choose
++    // the upper dot for a positive head and the lower dot for a negative
++    // head. No reassociation or conversion to lower precision.
++    float bound(const float* lo, const float* hi) const {
++        float p[4] = {};
++        for (int h = 0; h < 16; ++h) {
++            float dot = 0;
++            for (int d = 0; d < D; ++d) {
++                float x = q[D*h+d];
++                dot = fma((x < 0) == (w[h] < 0) ? hi[d] : lo[d], x, dot);
++            }
++            p[h/4] = fma(fmax(dot,0.f),w[h],p[h/4]);
++        }
++        float s = (p[0]+p[1])+(p[2]+p[3]);
++        if (!isfinite(s)) throw runtime_error("nonfinite bound");
++        return s;
++    }
++};
++uint32_t order(float s) { auto u = bit_cast<uint32_t>(s); return u >> 31 ? ~u : u ^ 0x80000000u; }
++using Item = pair<uint32_t,int>;
++vector<Item> select(vector<Item> a) {
++    sort(a.begin(),a.end(),[](auto x, auto y) { return x.first == y.first ? x.second < y.second : x.first > y.first; });
++    if (a.size() > K) a.resize(K);
++    sort(a.begin(),a.end(),[](auto x, auto y) { return x.second < y.second; });
++    return a;
++}
++}
++int main(int argc,char** argv) {
++    if (argc != 2) return 2;
++    hy41::Golden dump(argv[1]);
++    unsigned rows = 0, rejected = 0, boxes = 0, seeded = 0, full = 0, changed = 0, mask_diff = 0;
++    for (int l : {0,1,5,9,13,17,21,25,29,33,37,41}) {
++        const auto& keys = dump.recs.at({"indexer_pool_k",l,2048});
++        vector<Item> previous;
++        for (int pos : {2047,2048,2111}) {
++            int n = pos/4;
++            const auto rec = [&](const char* name, size_t count) {
++                const auto& r = dump.recs.at({name,l,pos});
++                if (r.count() < count) throw runtime_error(name);
++                return r.f32();
++            };
++            Query q{rec("indexer_q",D*16),rec("indexer_weights",16)};
++            if (keys.count() < size_t(n)*D) return 2;
++            const auto key = [&](int i){ return keys.f32()+i*D; };
++            vector<float> exact(n);
++            vector<Item> all;
++            for (int i = 0; i < n; ++i) {
++                exact[i] = q.bound(key(i),key(i));
++                all.emplace_back(order(exact[i]),i);
++            }
++            const auto want = select(all);
++            const auto mask = rec("indexer_sel",n*4);
++            vector<int> visible;
++            for (int i = 0; i < n; ++i) if (isfinite(mask[4*i])) visible.push_back(i);
++            if (visible.size()!=K || !equal(visible.begin(),visible.end(),want.begin(),[](int i,Item x){return i==x.second;})) ++mask_diff;
++            if (!previous.empty()) {
++                vector<Item> candidates;
++                set<int> seen;
++                float cut = INFINITY;
++                for (auto [old,i] : previous) {
++                    if (i >= n) continue;
++                    float s = q.bound(key(i),key(i));
++                    candidates.emplace_back(order(s),i); seen.insert(i); cut = min(cut,s);
++                }
++                if (candidates.size() != K) cut = -INFINITY;
++                vector<int> rest;
++                for (int i = 0; i < n; ++i) if (!seen.count(i)) rest.push_back(i);
++                // Optimistic: even the boxes contain ONLY the unseeded keys;
++                // no build, indexing or gather overhead is charged.
++                const auto search = [&](auto&& self,int start,int end) -> void {
++                    if (end-start == 1) {
++                        int i = rest[start]; candidates.emplace_back(order(q.bound(key(i),key(i))),i); return;
++                    }
++                    Key lo, hi; lo.fill(INFINITY); hi.fill(-INFINITY);
++                    for (int j = start; j < end; ++j) for (int d = 0; d < D; ++d) {
++                        float x = key(rest[j])[d]; lo[d] = min(lo[d],x); hi[d] = max(hi[d],x);
++                    }
++                    ++boxes;
++                    float upper = q.bound(lo.data(),hi.data());
++                    for (int j = start; j < end; ++j) if (exact[rest[j]] > upper) throw runtime_error("invalid upper bound");
++                    if (upper < cut) { rejected += end-start; return; }
++                    int mid = (start+end)/2; self(self,start,mid); self(self,mid,end);
++                };
++                for (int i = 0; i < int(rest.size()); i += 8) search(search,i,min(i+8,int(rest.size())));
++                if (select(candidates) != want) throw runtime_error("ordered scores/IDs changed");
++                for (auto [score,i] : want) changed += !seen.count(i);
++                ++rows; full += n; seeded += seen.size();
++            }
++            previous = want;
++        }
++    }
++    printf("PASS ordered replay %u rows; historical %u seed_rescores %u changed_winners %u boxes %u pruned %u golden_mask_diffs %u/36\n",rows,full,seeded,changed,boxes,rejected,mask_diff);
++    return mask_diff != 0;
++}
+-- 
+2.43.0
+

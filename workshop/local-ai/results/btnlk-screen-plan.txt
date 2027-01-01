@@ -1,0 +1,19 @@
+# Bottleneck-table stage-1 screen plan (758efa, 2026-11-09).
+# Format: label | config.json | target-tokens | baseline-label-or-- | drop-cache | purpose
+# Fast profile: 4K depth, 96 new tokens, 2 request pairs, page cache warm. All arms are SMOKE.
+# The 32K arms are deliberately out of the screen; only arms that beat the noise get one later.
+
+# test 3 - storage path. ntfsd is the control the other two are compared against.
+t3-ntfsd-4k   | results/btnlk-configs/t3-ntfsd-4k.json   | 4096 | -           | 0 | screen test 3: Coder IQ1_M on $MNT/d ntfs3 + mmap (control)
+t3-ext4-4k    | results/btnlk-configs/t3-ext4-4k.json    | 4096 | t3-ntfsd-4k | 0 | screen test 3: same model on ext4 SSD
+t3-ram-4k     | results/btnlk-configs/t3-ram-4k.json     | 4096 | t3-ntfsd-4k | 0 | screen test 3: n-gram table in RAM (ple-io ram)
+
+# test 7 - MTP draft count. spec0 is the no-draft control.
+t7-spec0-4k   | results/btnlk-configs/t7-spec0-4k.json   | 4096 | t3-ntfsd-4k | 0 | screen test 7: MTP off (control)
+t7-spec1-4k   | results/btnlk-configs/t7-spec1-4k.json   | 4096 | t7-spec0-4k | 0 | screen test 7: MTP n 1
+t7-spec2-4k   | results/btnlk-configs/t7-spec2-4k.json   | 4096 | t7-spec0-4k | 0 | screen test 7: MTP n 2
+t7-spec3-4k   | results/btnlk-configs/t7-spec3-4k.json   | 4096 | t7-spec0-4k | 0 | screen test 7: MTP n 3
+
+# test 6 - n-gram table read path. default (direct) is already the t3-ntfsd control.
+t6-mmap-4k    | results/btnlk-configs/t6-mmap-4k.json    | 4096 | t3-ntfsd-4k | 0 | screen test 6: ple-io mmap
+t6-norowcache-4k | results/btnlk-configs/t6-norowcache-4k.json | 4096 | t3-ntfsd-4k | 0 | screen test 6: ple-row-cache 0

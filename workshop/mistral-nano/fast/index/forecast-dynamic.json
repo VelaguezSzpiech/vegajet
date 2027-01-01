@@ -1,0 +1,25 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "./probe",
+  "/srv/dev-bulk/builds/m5n/fast/scores.bin",
+  "131072",
+  "2048"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "control@1": {
+   "runs": 1,
+   "us": 485.085
+  },
+  "vj_m5n_long_select@1": {
+   "runs": 1,
+   "us": 210.077
+  }
+ }
+}

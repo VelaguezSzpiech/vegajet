@@ -1,0 +1,19 @@
+12-25 13:05:07	1	MEASURE	pre3/work/account.log	128 rows, us per token: dense Q8 794, experts 707, attention core 241, sites 137, router 125 (kernels MEASURED x layers); exchange about 397 on the x8 card (DERIVED, not in the sum)
+12-25 13:05:07	1	RANK	exchange	397	133	DERIVED, us per token: exchange 397 today on the x8 card; hidden inside the products it saves 264 (timeline B 2297 to 2033). It also opens the split by rows, which needs more gathers
+12-25 13:05:07	1	LOOKUP	TRIALS of all lanes and COMMON.md: launches without barriers in ONE queue did not overlap (flow, 0 %), so the sending waves sit inside the product launch; split: time the last cell, not the launch order; no lane has measured sending inside a product launch
+12-25 13:05:08	1	PROVE	pq2-overlap
+12-25 13:05:08	1	CPU	pq2-overlap
+12-25 13:09:23	1	CARD	ov1
+12-25 13:09:23	1	LEARN	ov1	122	379	Launch with sending at 96 rows, forecast 122 us, MEASURED 373 to 379 on all three cards against 174 to 176 for the product alone: refuted, nothing hidden (-14 to -16 % of the exchange). At 128 rows 22 to 28 % hidden on cards 0 and 1, -6 % on card 2. Data and bits right. The simulator has no link. Supposed cause, not measured: stores to the other cards fill the store path that the loads of the product need too
+12-25 13:17:24	2	MEASURE	pq2/work/cards/ov1.log	product of 1536 rows x 3072 columns, 96 rows of tokens: 174.6 us, 42 % of the arithmetic; pre3 account: dense Q8 794 us per token of 2059
+12-25 13:17:24	2	RANK	dense_Q8	794	500	us per token at 128 rows (MEASURED kernels x layers); arithmetic alone about 386 (DERIVED). The waves wait for x: at most 2.4 lines per cycle, 3.5 needed
+12-25 13:17:24	2	LOOKUP	prefill TRIALS.md line 29: deeper pipelining of the scalar loads, only simulated (380 to 345 us). micro32-c0: r2t16 unsplit 524 against 763 us. Split over the columns with two rows per lane: found in no TRIALS or NOTES of prefill, pre3, q8
+12-25 13:21:12	2	PROVE	pq2-two-rows
+12-25 13:46:09	2	CPU	pq2-two-rows
+12-25 14:03:34	2	CARD	rows2
+12-25 14:04:59	2	LEARN	rows2	530	865	Two rows per lane, same bits, card 0: large products slower (gate and q_a window +73 percent, out +35), small ones 3 to 20 percent faster only at 96 rows. Sum at 128 rows 865 against 705 us per token: refuted. The waves do not wait for lines of x; each weight was read and converted twice. Fit over 44 cases (10 percent mean error on left out cases): arithmetic at full speed + 1 us per MB of weights + 10 us per MB of partial sums (or 82 us per 1000 waves) + 3.9 us per chunk joined
+12-25 14:07:57	3	MEASURE	prefill/work/cards/v7-128-c0.log	Whole prefill, 128 rows: 2059 us per token of kernels on one card plus 402 us of exchange; experts, products of all rows and attention core hold most of it. No whole run on three cards yet
+12-25 14:07:57	3	RANK	rest	2599	2212	us per token at 128 rows, whole matrices against the split by rows with 64-byte lines (DERIVED, pq2/work/timeline.log, C)
+12-25 14:07:57	3	LOOKUP	TRIALS of prefill, pq2, balance: split by rows is measured for decode only; for prefill the split list has never run on cards. prefill's own whole engine failed once at start (eng3-b32, too many launches in one window) and is being repaired; its segments are in my engine already
+12-25 14:09:45	3	PROVE	pq2-split
+12-25 14:10:56	3	DROP	Stopped by the coordinator (owner: drafted decode first), not refuted. Split list and whole engine with --both are built; the CPU replay and the card run have not happened

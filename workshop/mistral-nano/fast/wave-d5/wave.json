@@ -1,0 +1,29 @@
+{
+  "name": "jointD5",
+  "bank": "bench-d5",
+  "plan": "jointD5.plan",
+  "base": "copy",
+  "specs": [
+    "merge",
+    "burst"
+  ],
+  "width": 1,
+  "contexts": [
+    8192,
+    1047552
+  ],
+  "arms": {
+    "copy": [
+      256,
+      3938
+    ],
+    "merge": [
+      450,
+      3938
+    ],
+    "burst": [
+      962,
+      3938
+    ]
+  }
+}

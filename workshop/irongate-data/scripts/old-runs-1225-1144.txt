@@ -1,0 +1,8 @@
+python3 $MNT/coding/projects/irongate/sim/record.py --summary /srv/dev/projects/ds41-iq1m/clprefill/work/mix/re-cut.json -- mix/cut3 pre33/mod 
+
+python3 $MNT/coding/projects/irongate/sim/record.py --summary /srv/dev/projects/ds41-iq1m/clrace2/work/rowm/out/m2_84.0.json -- /srv/dev/projects/ds41-iq1m/clrace2/work/rowm/probe /srv/dev/projects/ds41-iq1m/clmega/work/mod/m14/vj_ds41_iq1m_dense_row1.hsaco /s
+
+python3 $MNT/coding/projects/irongate/sim/record.py --summary /srv/dev/projects/hy41-flash/draft/work/sim20/r3_l/vj_hy41_draft_score_r3.json -- /srv/dev-bulk/builds/hy41/draft/tp/simstep /srv/dev-bulk/builds/hy41/draft/tp/mod /srv/dev-bulk/builds/hy41/draft/ca
+
+python3 /srv/dev/projects/irongate/sim/record.py --summary sim/v_gu_7.json --out sim/c5.jsonl -- /srv/dev/projects/ds41-iq1m/clunlock/work/opus/card4 /srv/dev/projects/ds41-iq1m/clunlock/work/opus/card4mod 1 /srv/dev/projects/ds41-iq1m/clunlock/work/opus/fix/L
+

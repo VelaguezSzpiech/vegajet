@@ -1,0 +1,13 @@
+{
+  "id": "v000",
+  "macros": {
+    "M5N_GROUP": 4
+  },
+  "ok": true,
+  "hsaco": "/srv/dev-bulk/builds/m5n/release/work/ten100.xSt4H2/route1/v000.hsaco",
+  "compile_ms": 1407.7,
+  "vgpr": 38,
+  "lds": 9248,
+  "text": 3444,
+  "x4_per_wait": 0.0
+}

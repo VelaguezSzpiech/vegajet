@@ -1,0 +1,604 @@
+diff --git a/ops/kernels/vj_ds41_iq1m_m1_f32.hip b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+index 07f5424..1df1673 100644
+--- a/ops/kernels/vj_ds41_iq1m_m1_f32.hip
++++ b/ops/kernels/vj_ds41_iq1m_m1_f32.hip
+@@ -1,427 +1,223 @@
+ // SPDX-License-Identifier: AGPL-3.0-only
+-// DS4.1 GSQ-RCO IQ1_M exact FP32-activation reference routed-expert M=1 kernels (gfx906):
+-//   * Fused Gate + Up + Clamped SwiGLU (vj_ds41_iq1m_gu_m1_f32_<type>)
+-//   * Fused Down + Weighted Combine    (vj_ds41_iq1m_down_m1_f32_<type>)
+-//
+-// Per COMMON.md UPDATE 13 Item B: exact FP32 activation path for the same packed IQ weights
+-// (zero activation quantization loss: relL2 < 1e-5 vs FP32 ggml oracle; zero act_quant launches;
+-// reuses IqSlotDesc verbatim across both 3/3/3 resident and 4/2/3 & 3/2/4 cold TP3 layouts).
+-//
+-// Compile with -DVJ_IQ_TYPE=<19|29|16|17|22> and -DVJ_IQ_OP=<0|1>:
+-//   <= 40 VGPRs, <= 9,216 B LDS (6 WGs/CU = 24 waves/CU), 0 spills, 0 flat loads,
+-//   0 v_mul_lo_u32 inside inner loops, 0 s_bfe_i64.
++// DS4.1 GSQ-RCO FP32 M1, both resident and RAM cuts. Each half-wave evaluates
++// a row, lane t consuming eight adjacent values per 256-weight superblock.
++#ifndef VJ_IQ_CPU_CHECK
+ #include <hip/hip_runtime.h>
++#endif
+ #include <stdint.h>
+-
+ #include "core/ggml_iq_tables.hpp"
+ #include "ops/kernels/vj_ds41_iq1m_abi.hpp"
+-
+ #ifndef VJ_IQ_TYPE
+ #define VJ_IQ_TYPE 19
+ #endif
+-
+ #ifndef VJ_IQ_OP
+ #define VJ_IQ_OP 0
+ #endif
+-
+ using namespace vegajet::ds41_iq1m_abi;
+ namespace iqt = vegajet::ggml_tables;
+-
+ namespace {
+-
+ #if VJ_IQ_TYPE == 19
+-constexpr uint32_t kBlkBytes = 50u;   // IQ1_S
++constexpr unsigned kBlkBytes = 50;
++#define GU vj_ds41_iq1m_gu_m1_f32_iq1s
++#define DOWN vj_ds41_iq1m_down_m1_f32_iq1s
+ #elif VJ_IQ_TYPE == 29
+-constexpr uint32_t kBlkBytes = 56u;   // IQ1_M
++constexpr unsigned kBlkBytes = 56;
++#define GU vj_ds41_iq1m_gu_m1_f32_iq1m
++#define DOWN vj_ds41_iq1m_down_m1_f32_iq1m
+ #elif VJ_IQ_TYPE == 16
+-constexpr uint32_t kBlkBytes = 66u;   // IQ2_XXS
++constexpr unsigned kBlkBytes = 66;
++#define GU vj_ds41_iq1m_gu_m1_f32_iq2xxs
++#define DOWN vj_ds41_iq1m_down_m1_f32_iq2xxs
+ #elif VJ_IQ_TYPE == 17
+-constexpr uint32_t kBlkBytes = 74u;   // IQ2_XS
++constexpr unsigned kBlkBytes = 74;
++#define GU vj_ds41_iq1m_gu_m1_f32_iq2xs
++#define DOWN vj_ds41_iq1m_down_m1_f32_iq2xs
+ #elif VJ_IQ_TYPE == 22
+-constexpr uint32_t kBlkBytes = 82u;   // IQ2_S
++constexpr unsigned kBlkBytes = 82;
++#define GU vj_ds41_iq1m_gu_m1_f32_iq2s
++#define DOWN vj_ds41_iq1m_down_m1_f32_iq2s
+ #else
+-#error "Unsupported VJ_IQ_TYPE"
++#error Unsupported IQ type
+ #endif
+-
+-template <typename T>
+-__device__ __forceinline__ T __attribute__((address_space(1)))* as_global(uint64_t p) {
+-    return reinterpret_cast<T __attribute__((address_space(1)))*>(p);
+-}
+-
+-using GBytePtr = const uint8_t __attribute__((address_space(1)))*;
+-
+-__device__ __forceinline__ float ld_f16(GBytePtr __restrict__ p) {
+-    const uint16_t h = static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+-    return static_cast<float>(__builtin_bit_cast(_Float16, h));
+-}
+-
+-__device__ __forceinline__ uint16_t ld_u16(GBytePtr __restrict__ p) {
+-    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+-}
+-
+-__device__ __forceinline__ uint32_t ld_u32(GBytePtr __restrict__ p) {
+-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+-           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+-}
+-
+-__device__ __forceinline__ uint32_t ksigns7(uint32_t e) {
+-    return e | ((static_cast<uint32_t>(__popc(e)) & 1u) << 7);
++#ifdef VJ_IQ_CPU_CHECK
++#define GLOBAL
++#else
++#define GLOBAL __attribute__((address_space(1)))
++#endif
++template<class T> __device__ __forceinline__ T GLOBAL* ptr(uint64_t a) {
++    return reinterpret_cast<T GLOBAL*>(a);
+ }
+-
+-__device__ __forceinline__ float sum32(float v) {
+-    v += __shfl_xor(v, 16);
+-    v += __shfl_xor(v, 8);
+-    v += __shfl_xor(v, 4);
+-    v += __shfl_xor(v, 2);
+-    v += __shfl_xor(v, 1);
++using Bytes = const uint8_t GLOBAL*;
++template<class T> __device__ __forceinline__ T read_bytes(Bytes p) {
++    T v;
++    __builtin_memcpy(&v,p,sizeof(v));
+     return v;
+ }
+-
+-__device__ __forceinline__ float clamped_swiglu(float g, float u, float c) {
+-    if (c > 0.0f) {
+-        g = fminf(c, g); // 1214: the gate is limited from above only
+-        u = fminf(c, fmaxf(-c, u));
+-    }
+-    const float sig = 1.0f / (1.0f + __expf(-g));
+-    return (g * sig) * u;
++struct alignas(16) X8 { float x[8]; };
++__device__ __forceinline__ X8 load_x(const float GLOBAL* p) {
++    // HC rows and backend scratch are aligned; all strides multiples of 256.
++    X8 v;
++    __builtin_memcpy(&v,reinterpret_cast<const X8 GLOBAL*>(p),sizeof(v));
++    return v;
+ }
+-
+-// Per-type LDS LUT + 256-float superblock activation staging (<= 9,216 B total -> 6 WGs/CU).
+ #if VJ_IQ_TYPE == 19 || VJ_IQ_TYPE == 29
+-struct IqF32Lds {
+-    uint16_t grid_u16[2048]; // 4,096 B
+-    float    x[256];         // 1,024 B -> 5,120 B total
+-};
+-__device__ __forceinline__ void load_lut(IqF32Lds& s, uint32_t tid) {
+-    for (uint32_t i = tid; i < 2048u; i += 256u) {
+-        s.grid_u16[i] = iqt::iq1s_grid_u16[i];
++struct SignedGrid {
++    uint16_t data[2048]{};
++    constexpr SignedGrid() {
++        for (unsigned i=0; i<2048; ++i)
++            for (unsigned j=0; j<16; j+=2)
++                data[i] |= (((iqt::iq1s_grid_u16[i] >> j) - 1u) & 3u) << j;
+     }
+-}
+-#elif VJ_IQ_TYPE == 16
+-struct IqF32Lds {
+-    uint64_t grid[256];      // 2,048 B
+-    float    x[256];         // 1,024 B -> 3,072 B total
+-};
+-__device__ __forceinline__ void load_lut(IqF32Lds& s, uint32_t tid) {
+-    s.grid[tid] = iqt::iq2xxs_grid[tid];
+-}
+-#elif VJ_IQ_TYPE == 17
+-struct IqF32Lds {
+-    uint64_t grid[512];      // 4,096 B
+-    float    x[256];         // 1,024 B -> 5,120 B total
+-};
+-__device__ __forceinline__ void load_lut(IqF32Lds& s, uint32_t tid) {
+-    s.grid[tid] = iqt::iq2xs_grid[tid];
+-    s.grid[tid + 256u] = iqt::iq2xs_grid[tid + 256u];
+-}
+-#elif VJ_IQ_TYPE == 22
+-struct IqF32Lds {
+-    uint64_t grid[1024];     // 8,192 B
+-    float    x[256];         // 1,024 B -> 9,216 B total (< 10,922 B -> 6 WGs/CU!)
+ };
+-__device__ __forceinline__ void load_lut(IqF32Lds& s, uint32_t tid) {
+-    for (uint32_t i = tid; i < 1024u; i += 256u) {
+-        s.grid[i] = iqt::iq2s_grid[i];
+-    }
+-}
++inline constexpr SignedGrid signed_grid{};
++struct Lut { uint16_t grid[2048]; };
++#else
++struct Lut { uint64_t grid[VJ_IQ_TYPE == 16 ? 256 : VJ_IQ_TYPE == 17 ? 512 : 1024]; };
+ #endif
+-
+-// Exact FP32 evaluation of 8 weights for lane t = 4*ib + l (ib in 0..7, l in 0..3).
+-__device__ __forceinline__ float eval_blk8_f32(GBytePtr __restrict__ blk,
+-                                               const IqF32Lds& s,
+-                                               uint32_t t, uint32_t ib, uint32_t l,
+-                                               float acc) {
+-    const uint32_t xb = t << 3;
+-#if VJ_IQ_TYPE == 19
+-    // IQ1_S: [0..1] f16 d, [2..33] qs[32], [34..49] qh[8] (u16)
+-    const float d = ld_f16(blk);
+-    const uint32_t qsb = blk[2u + t];
+-    const uint32_t qhb = ld_u16(blk + 34u + (ib << 1));
+-    const uint32_t shift = l + (l << 1);
+-    const uint32_t idx = qsb | (((qhb >> shift) & 7u) << 8);
+-    const uint32_t g16 = s.grid_u16[idx];
+-    const float dl = d * static_cast<float>((((qhb >> 12) & 7u) << 1) | 1u);
+-    const float delta = (qhb & 0x8000u) ? -0.125f : 0.125f;
+-
+-    float dot = 0.0f;
+-    float sx = 0.0f;
+-    #pragma unroll
+-    for (uint32_t j = 0u; j < 8u; ++j) {
+-        const float xj = s.x[xb + j];
+-        const int32_t w = static_cast<int32_t>((g16 >> (j << 1)) & 3u) - 1;
+-        dot = fmaf(static_cast<float>(w), xj, dot);
+-        sx += xj;
+-    }
+-    return fmaf(dl, fmaf(delta, sx, dot), acc);
+-
+-#elif VJ_IQ_TYPE == 29
+-    // IQ1_M: [0..31] qs[32], [32..47] qh[16], [48..55] scales[8]
+-    const uint32_t qsb = blk[t];
+-    const uint32_t qh_byte = blk[32u + (ib << 1) + (l >> 1)];
+-    const uint32_t nib = (l & 1u) ? (qh_byte >> 4) : (qh_byte & 0xFu);
+-    const uint32_t idx = qsb | ((nib & 7u) << 8);
+-    const float delta = (nib & 8u) ? -0.125f : 0.125f;
+-
+-    const uint32_t sw0 = ld_u32(blk + 48u);
+-    const uint32_t sw1 = ld_u32(blk + 52u);
+-    const uint16_t d16 = static_cast<uint16_t>(
+-        ((sw0 >> 12) & 0x000Fu) | ((sw0 >> 24) & 0x00F0u) |
+-        ((sw1 >> 4) & 0x0F00u) | ((sw1 >> 16) & 0xF000u));
+-    const float d = static_cast<float>(__builtin_bit_cast(_Float16, d16));
+-    const uint32_t sc_pair = (ib & 4u) ? sw1 : sw0;
+-    const uint32_t sc_word = (ib & 2u) ? (sc_pair >> 16) : sc_pair;
+-    const uint32_t sh = ((ib & 1u) ? 6u : 0u) + ((l & 2u) ? 3u : 0u);
+-    const float dl = d * static_cast<float>((((sc_word >> sh) & 7u) << 1) | 1u);
+-
+-    const uint32_t g16 = s.grid_u16[idx];
+-    float dot = 0.0f;
+-    float sx = 0.0f;
+-    #pragma unroll
+-    for (uint32_t j = 0u; j < 8u; ++j) {
+-        const float xj = s.x[xb + j];
+-        const int32_t w = static_cast<int32_t>((g16 >> (j << 1)) & 3u) - 1;
+-        dot = fmaf(static_cast<float>(w), xj, dot);
+-        sx += xj;
+-    }
+-    return fmaf(dl, fmaf(delta, sx, dot), acc);
+-
++__device__ __forceinline__ void init(Lut& s,unsigned tid) {
++    for (unsigned i=tid;i<sizeof(s.grid)/sizeof(s.grid[0]);i+=256) {
++#if VJ_IQ_TYPE == 19 || VJ_IQ_TYPE == 29
++        s.grid[i]=signed_grid.data[i];
+ #elif VJ_IQ_TYPE == 16
+-    // IQ2_XXS: [0..1] f16 d, [2..65] 8 x {aux0(4B), aux1(4B)}
+-    const float d = ld_f16(blk);
+-    const uint32_t idx = blk[2u + (ib << 3) + l];
+-    const uint32_t aux1 = ld_u32(blk + 6u + (ib << 3));
+-    const uint32_t sh7 = (l << 3) - l;
+-    const uint32_t signs = ksigns7((aux1 >> sh7) & 127u);
+-    const uint64_t g = s.grid[idx];
+-    const uint32_t g_lo = static_cast<uint32_t>(g);
+-    const uint32_t g_hi = static_cast<uint32_t>(g >> 32);
+-    const float db = d * fmaf(static_cast<float>(aux1 >> 28), 0.25f, 0.125f);
+-
+-    float dot = 0.0f;
+-    #pragma unroll
+-    for (uint32_t j = 0u; j < 4u; ++j) {
+-        const float xj = s.x[xb + j];
+-        const float mag = static_cast<float>((g_lo >> (j << 3)) & 0xFFu);
+-        dot = fmaf(mag, (signs & (1u << j)) ? -xj : xj, dot);
+-    }
+-    #pragma unroll
+-    for (uint32_t j = 0u; j < 4u; ++j) {
+-        const float xj = s.x[xb + 4u + j];
+-        const float mag = static_cast<float>((g_hi >> (j << 3)) & 0xFFu);
+-        dot = fmaf(mag, (signs & (1u << (j + 4u))) ? -xj : xj, dot);
+-    }
+-    return fmaf(db, dot, acc);
+-
++        s.grid[i]=iqt::iq2xxs_grid[i];
+ #elif VJ_IQ_TYPE == 17
+-    // IQ2_XS: [0..1] f16 d, [2..65] qs[32] (u16), [66..73] scales[8] (u8)
+-    const float d = ld_f16(blk);
+-    const uint32_t q16 = ld_u16(blk + 2u + (t << 1));
+-    const uint32_t idx = q16 & 511u;
+-    const uint32_t signs = ksigns7(q16 >> 9);
+-    const uint32_t sc = blk[66u + ib];
+-    const uint32_t s4 = (l & 2u) ? (sc >> 4) : (sc & 0xFu);
+-    const uint64_t g = s.grid[idx];
+-    const uint32_t g_lo = static_cast<uint32_t>(g);
+-    const uint32_t g_hi = static_cast<uint32_t>(g >> 32);
+-    const float db = d * fmaf(static_cast<float>(s4), 0.25f, 0.125f);
+-
+-    float dot = 0.0f;
+-    #pragma unroll
+-    for (uint32_t j = 0u; j < 4u; ++j) {
+-        const float xj = s.x[xb + j];
+-        const float mag = static_cast<float>((g_lo >> (j << 3)) & 0xFFu);
+-        dot = fmaf(mag, (signs & (1u << j)) ? -xj : xj, dot);
++        s.grid[i]=iqt::iq2xs_grid[i];
++#else
++        s.grid[i]=iqt::iq2s_grid[i];
++#endif
+     }
++}
++__device__ __forceinline__ float eval(Bytes p,const Lut& s,unsigned t,const X8& x,float acc) {
++    const unsigned ib=t>>2, l=t&3;
++#if VJ_IQ_TYPE == 19 || VJ_IQ_TYPE == 29
++#if VJ_IQ_TYPE == 19
++    const unsigned h=read_bytes<uint16_t>(p+34+2*ib);
++    const unsigned idx=p[2+t] | (((h>>(3*l))&7)<<8);
++    const float dl=float(read_bytes<_Float16>(p))*float(1+2*((h>>12)&7));
++    const float delta=(h&0x8000) ? -0.125f : 0.125f;
++#else
++    const unsigned h=p[32+(t>>1)]>>(4*(t&1));
++    const unsigned idx=p[t] | ((h&7)<<8);
++    const float delta=(h&8) ? -0.125f : 0.125f;
++    const unsigned a=read_bytes<uint32_t>(p+48), b=read_bytes<uint32_t>(p+52);
++    const uint16_t d=((a>>12)&15)|((a>>24)&240)|((b>>4)&3840)|((b>>16)&61440);
++    const unsigned sc=((ib&4)?b:a)>>((ib&2)*8+(ib&1)*6+(l>>1)*3);
++    const float dl=float(__builtin_bit_cast(_Float16,d))*float(1+2*(sc&7));
++#endif
++    const unsigned g=s.grid[idx];
++    float dot=0, sx=0;
+     #pragma unroll
+-    for (uint32_t j = 0u; j < 4u; ++j) {
+-        const float xj = s.x[xb + 4u + j];
+-        const float mag = static_cast<float>((g_hi >> (j << 3)) & 0xFFu);
+-        dot = fmaf(mag, (signs & (1u << (j + 4u))) ? -xj : xj, dot);
++    for (unsigned j=0;j<8;++j) {
++        const int w=static_cast<int32_t>(g<<(30-2*j))>>30;
++        dot=fmaf(float(w),x.x[j],dot);
++        sx+=x.x[j];
+     }
+-    return fmaf(db, dot, acc);
+-
+-#elif VJ_IQ_TYPE == 22
+-    // IQ2_S: [0..1] f16 d, [2..33] qs[32], [34..65] signs[32], [66..73] qh[8], [74..81] scales[8]
+-    const float d = ld_f16(blk);
+-    const uint32_t qsb = blk[2u + t];
+-    const uint32_t signs = blk[34u + t];
+-    const uint32_t qhb = blk[66u + ib];
+-    const uint32_t idx = qsb | (((qhb >> (l << 1)) & 3u) << 8);
+-    const uint32_t sc = blk[74u + ib];
+-    const uint32_t s4 = (l & 2u) ? (sc >> 4) : (sc & 0xFu);
+-    const uint64_t g = s.grid[idx];
+-    const uint32_t g_lo = static_cast<uint32_t>(g);
+-    const uint32_t g_hi = static_cast<uint32_t>(g >> 32);
+-    const float db = d * fmaf(static_cast<float>(s4), 0.25f, 0.125f);
+-
+-    float dot = 0.0f;
++    return fmaf(dl,fmaf(delta,sx,dot),acc);
++#else
++#if VJ_IQ_TYPE == 16
++    const unsigned aux=read_bytes<uint32_t>(p+6+8*ib);
++    const unsigned idx=p[2+8*ib+l], sign7=(aux>>(7*l))&127, scale=aux>>28;
++#else
++    const unsigned scale=(p[(VJ_IQ_TYPE==17?66:74)+ib]>>((l&2)*2))&15;
++#if VJ_IQ_TYPE == 17
++    const unsigned q=read_bytes<uint16_t>(p+2+2*t);
++    const unsigned idx=q&511, sign7=q>>9;
++#else
++    const unsigned idx=p[2+t] | (((p[66+ib]>>(2*l))&3)<<8);
++    const unsigned signs=p[34+t];
++#endif
++#endif
++#if VJ_IQ_TYPE != 22
++    const unsigned signs=sign7 | ((__popc(sign7)&1u)<<7);
++#endif
++    const float db=float(read_bytes<_Float16>(p))*fmaf(float(scale),0.25f,0.125f);
++    const uint64_t g=s.grid[idx];
++    float dot=0;
+     #pragma unroll
+-    for (uint32_t j = 0u; j < 4u; ++j) {
+-        const float xj = s.x[xb + j];
+-        const float mag = static_cast<float>((g_lo >> (j << 3)) & 0xFFu);
+-        dot = fmaf(mag, (signs & (1u << j)) ? -xj : xj, dot);
++    for (unsigned j=0;j<8;++j) {
++        const unsigned word=static_cast<unsigned>(g>>(j<4 ? 0 : 32));
++        const float mag=float((word>>(8*(j&3)))&255u);
++        dot=fmaf(mag,(signs&(1u<<j)) ? -x.x[j] : x.x[j],dot);
+     }
++    return fmaf(db,dot,acc);
++#endif
++}
++#ifndef VJ_IQ_CPU_CHECK
++__device__ __forceinline__ float sum32(float x) {
+     #pragma unroll
+-    for (uint32_t j = 0u; j < 4u; ++j) {
+-        const float xj = s.x[xb + 4u + j];
+-        const float mag = static_cast<float>((g_hi >> (j << 3)) & 0xFFu);
+-        dot = fmaf(mag, (signs & (1u << (j + 4u))) ? -xj : xj, dot);
++    for (unsigned i=16;i;i>>=1) x+=__shfl_xor(x,i);
++    return x;
++}
++__device__ __forceinline__ float swiglu(float g,float u,float c) {
++    if (c>0) {
++        g=fminf(c,g); // 1214: upper limit only
++        u=fminf(c,fmaxf(-c,u));
+     }
+-    return fmaf(db, dot, acc);
+-#endif
++    return (g*(1.0f/(1.0f+__expf(-g))))*u;
+ }
+-
++#endif
+ } // namespace
+-
+-#if VJ_IQ_TYPE == 19
+-#define VJ_IQ_GU_F32_NAME   vj_ds41_iq1m_gu_m1_f32_iq1s
+-#define VJ_IQ_DOWN_F32_NAME vj_ds41_iq1m_down_m1_f32_iq1s
+-#elif VJ_IQ_TYPE == 29
+-#define VJ_IQ_GU_F32_NAME   vj_ds41_iq1m_gu_m1_f32_iq1m
+-#define VJ_IQ_DOWN_F32_NAME vj_ds41_iq1m_down_m1_f32_iq1m
+-#elif VJ_IQ_TYPE == 16
+-#define VJ_IQ_GU_F32_NAME   vj_ds41_iq1m_gu_m1_f32_iq2xxs
+-#define VJ_IQ_DOWN_F32_NAME vj_ds41_iq1m_down_m1_f32_iq2xxs
+-#elif VJ_IQ_TYPE == 17
+-#define VJ_IQ_GU_F32_NAME   vj_ds41_iq1m_gu_m1_f32_iq2xs
+-#define VJ_IQ_DOWN_F32_NAME vj_ds41_iq1m_down_m1_f32_iq2xs
+-#elif VJ_IQ_TYPE == 22
+-#define VJ_IQ_GU_F32_NAME   vj_ds41_iq1m_gu_m1_f32_iq2s
+-#define VJ_IQ_DOWN_F32_NAME vj_ds41_iq1m_down_m1_f32_iq2s
++#ifndef VJ_IQ_CPU_CHECK
++#if VJ_IQ_OP == 0
++extern "C" __global__ __launch_bounds__(256,6) void GU(IqGuM1F32Args a) {
++    const unsigned slot=blockIdx.y;
++    if (a.abi!=kAbiMagic || slot>=a.n_slots) return;
++    const auto* sd=ptr<const IqSlotDesc>(a.slots_ptr)+slot;
++    const unsigned base=blockIdx.x*8, inter=sd->inter;
++    if (base>=inter) return;
++#else
++extern "C" __global__ __launch_bounds__(256,6) void DOWN(IqDownM1F32Args a) {
++    const unsigned base=blockIdx.x*8;
++    if (a.abi!=kAbiMagic || base>=a.hidden) return;
+ #endif
+-
++    __shared__ Lut lut;
++    const unsigned tid=threadIdx.x, t=tid&31;
++    init(lut,tid);
++    const unsigned even=base+2*__builtin_amdgcn_readfirstlane(tid>>6);
++    const unsigned odd=(tid>>5)&1, row=even+odd;
++    __syncthreads(); // only publication; no loop-carried shared state
+ #if VJ_IQ_OP == 0
+-// =================================================================================================
+-// Fused Gate + Up + Clamped SwiGLU (M=1, exact FP32 activations)
+-// =================================================================================================
+-extern "C" __global__ __launch_bounds__(256, 6)
+-void VJ_IQ_GU_F32_NAME(IqGuM1F32Args a) {
+-    if (a.abi != kAbiMagic) return;
+-    const uint32_t slot = blockIdx.y;
+-    if (slot >= a.n_slots) return;
+-
+-    const auto* __restrict__ sd_ptr = as_global<const IqSlotDesc>(a.slots_ptr) + slot;
+-    const uint32_t inter = sd_ptr->inter;
+-    const uint32_t row_base = blockIdx.x << 3;
+-    if (row_base >= inter) return;
+-
+-    const uint64_t gate_base = sd_ptr->gate_ptr;
+-    const uint64_t up_base   = sd_ptr->up_ptr;
+-
+-    __shared__ IqF32Lds smem;
+-    const uint32_t tid = threadIdx.x;
+-    load_lut(smem, tid);
+-
+-    const uint32_t wave_id = __builtin_amdgcn_readfirstlane(tid >> 6);
+-    const uint32_t lane = tid & 63u;
+-    const uint32_t half_w = lane >> 5;
+-    const uint32_t row_w0 = row_base + (wave_id << 1);
+-    const uint32_t row = row_w0 + half_w;
+-    const bool active = (row < inter);
+-
+-    const uint32_t t = lane & 31u;
+-    const uint32_t ib = t >> 2;
+-    const uint32_t l = t & 3u;
+-
+-    const uint32_t nblk = a.hidden >> 8;
+-    const uint32_t row_bytes = nblk * kBlkBytes;
+-    const uint64_t wave_off = static_cast<uint64_t>(row_w0) * row_bytes;
+-    GBytePtr __restrict__ gp_base = as_global<const uint8_t>(gate_base + wave_off);
+-    GBytePtr __restrict__ up_base_p = as_global<const uint8_t>(up_base + wave_off);
+-    const auto* __restrict__ xp = as_global<const float>(a.x_f32);
+-
+-    float acc_g = 0.0f;
+-    float acc_u = 0.0f;
+-    uint32_t blk_off = half_w ? row_bytes : 0u;
+-
++    if (row>=inter) return;
++    const unsigned n=a.hidden>>8, stride=n*kBlkBytes;
++    const uint64_t off=uint64_t(even)*stride;
++    const auto gp=ptr<const uint8_t>(sd->gate_ptr+off);
++    const auto up=ptr<const uint8_t>(sd->up_ptr+off);
++    const auto xp=ptr<const float>(a.x_f32);
++    float g=0,u=0;
++    unsigned j=odd ? stride : 0;
+     #pragma nounroll
+-    for (uint32_t b = 0u; b < nblk; ++b) {
+-        smem.x[tid] = xp[(b << 8) | tid];
+-        __syncthreads();
+-        if (active) {
+-            acc_g = eval_blk8_f32(gp_base + blk_off, smem, t, ib, l, acc_g);
+-            __builtin_amdgcn_sched_barrier(0);
+-            acc_u = eval_blk8_f32(up_base_p + blk_off, smem, t, ib, l, acc_u);
+-            blk_off += kBlkBytes;
+-        }
+-        __syncthreads();
+-    }
+-
+-    if (active) {
+-        acc_g = sum32(acc_g);
+-        acc_u = sum32(acc_u);
+-        if (t == 0u) {
+-            auto* __restrict__ out = as_global<float>(a.ea_out) +
+-                                     static_cast<uint64_t>(slot) * a.ea_stride_elems;
+-            out[row] = clamped_swiglu(acc_g, acc_u, a.clamp);
+-        }
++    for (unsigned b=0;b<n;++b,j+=kBlkBytes) {
++        const X8 x=load_x(xp+b*256+t*8);
++        g=eval(gp+j,lut,t,x,g);
++#if VJ_IQ_TYPE != 19 && VJ_IQ_TYPE != 29
++        __builtin_amdgcn_sched_barrier(0);
++#endif
++        u=eval(up+j,lut,t,x,u);
+     }
+-}
+-
++    g=sum32(g);
++    u=sum32(u);
++    if (!t) ptr<float>(a.ea_out)[uint64_t(slot)*a.ea_stride_elems+row]=swiglu(g,u,a.clamp);
+ #else
+-// =================================================================================================
+-// Fused Down + Weighted Combine across all n_slots experts (M=1, exact FP32 activations)
+-// =================================================================================================
+-extern "C" __global__ __launch_bounds__(256, 6)
+-void VJ_IQ_DOWN_F32_NAME(IqDownM1F32Args a) {
+-    if (a.abi != kAbiMagic) return;
+-    const uint32_t row_base = blockIdx.x << 3;
+-    if (row_base >= a.hidden) return;
+-
+-    __shared__ IqF32Lds smem;
+-    const uint32_t tid = threadIdx.x;
+-    load_lut(smem, tid);
+-
+-    const uint32_t wave_id = __builtin_amdgcn_readfirstlane(tid >> 6);
+-    const uint32_t lane = tid & 63u;
+-    const uint32_t half_w = lane >> 5;
+-    const uint32_t row_w0 = row_base + (wave_id << 1);
+-    const uint32_t row = row_w0 + half_w;
+-    const bool active = (row < a.hidden);
+-
+-    const uint32_t t = lane & 31u;
+-    const uint32_t ib = t >> 2;
+-    const uint32_t l = t & 3u;
+-
+-    const auto* __restrict__ slots = as_global<const IqSlotDesc>(a.slots_ptr);
+-    const auto* __restrict__ ea_base = as_global<const float>(a.ea_f32);
+-
+-    float total = 0.0f;
+-
++    if (row>=a.hidden) return;
++    const auto slots=ptr<const IqSlotDesc>(a.slots_ptr);
++    float total=0;
+     #pragma nounroll
+-    for (uint32_t s = 0u; s < a.n_slots; ++s) {
+-        const uint32_t inter = slots[s].inter;
+-        const uint64_t down_base = slots[s].down_ptr;
+-        const float weight = slots[s].weight;
+-
+-        const uint32_t nblk = inter >> 8;
+-        const uint32_t row_bytes = nblk * kBlkBytes;
+-        const uint64_t wave_off = static_cast<uint64_t>(row_w0) * row_bytes;
+-        GBytePtr __restrict__ dp_base = as_global<const uint8_t>(down_base + wave_off);
+-        const auto* __restrict__ eap = ea_base + static_cast<uint64_t>(s) * a.ea_stride_elems;
+-
+-        float acc = 0.0f;
+-        uint32_t blk_off = half_w ? row_bytes : 0u;
+-
++    for (unsigned i=0;i<a.n_slots;++i) {
++        const unsigned n=slots[i].inter>>8, stride=n*kBlkBytes;
++        const auto dp=ptr<const uint8_t>(slots[i].down_ptr+uint64_t(even)*stride);
++        const auto xp=ptr<const float>(a.ea_f32)+uint64_t(i)*a.ea_stride_elems;
++        float acc=0;
++        unsigned j=odd ? stride : 0;
+         #pragma nounroll
+-        for (uint32_t b = 0u; b < nblk; ++b) {
+-            smem.x[tid] = eap[(b << 8) | tid];
+-            __syncthreads();
+-            if (active) {
+-                acc = eval_blk8_f32(dp_base + blk_off, smem, t, ib, l, acc);
+-                blk_off += kBlkBytes;
+-            }
+-            __syncthreads();
+-        }
+-        total = fmaf(weight, acc, total);
++        for (unsigned b=0;b<n;++b,j+=kBlkBytes)
++            acc=eval(dp+j,lut,t,load_x(xp+b*256+t*8),acc);
++        total=fmaf(slots[i].weight,acc,total);
+     }
+-
+-    if (active) {
+-        total = sum32(total);
+-        if (t == 0u) {
+-            auto* __restrict__ out = as_global<float>(a.y_out);
+-            out[row] = a.add_to_out ? (out[row] + total) : total;
+-        }
++    total=sum32(total);
++    if (!t) {
++        auto out=ptr<float>(a.y_out);
++        out[row]=a.add_to_out ? out[row]+total : total;
+     }
++#endif
+ }
+ #endif

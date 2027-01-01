@@ -1,0 +1,151 @@
+diff --git a/ops/kernels/vj_hy41_down_deal.hiph b/ops/kernels/vj_hy41_down_deal.hiph
+index ede5131d..2a3722e4 100644
+--- a/ops/kernels/vj_hy41_down_deal.hiph
++++ b/ops/kernels/vj_hy41_down_deal.hiph
+@@ -108,7 +108,11 @@ __device__ __forceinline__ uint64_t my_tasks(uint32_t counts, uint32_t team, uin
+ }
+ // One task for P served rows, 64 columns. cur holds the activations of the first row and step; behind the last step stands what `after` points to (the next task).
+ using Late = volatile __attribute__((address_space(4))) DownRowsKA;                 // arguments used once a task are read there
+-template <uint32_t P, class F> __device__ __forceinline__ void work(Raw& raw, const Task& t, uint32_t strip, uint32_t e, uint64_t x, const Late* ka, uint64_t after, X16& cur, Lds tab, F ahead) {
++// Two waves have a quarter of the columns together. Each leaves its sums in group memory and counts itself; the one that comes second adds the two and stores them.
++// Nobody waits: with stores of their own the eighths would write 3.1 MB a launch, 15 % of all card memory traffic. A wave's accesses to group memory stay in order.
++struct Meet { float v[kDealMostRows][64]; uint32_t n[kDealMostTasks]; };
++struct Turn { uint32_t row, task; };
++template <uint32_t P, class F> __device__ __forceinline__ void work(Raw& raw, const Task& t, uint32_t strip, uint32_t e, uint64_t x, const Late* ka, uint64_t after, X16& cur, Lds tab, Meet* meet, Turn& turn, F ahead) {
+     float acc[2][P], sum[P];
+     uint32_t bo[P];
+     const uint64_t boost = ka->boost;
+@@ -130,8 +134,10 @@ template <uint32_t P, class F> __device__ __forceinline__ void work(Raw& raw, co
+             cur = askx(j + 1u < P ? xat(x, t.pos, j + 1u, e * 4u + c) : c < 3u ? xat(x, t.pos, 0u, e * 4u + c + 1u) : after);
+             if (j == 0u && (c & 1u)) ahead(c >> 1);
+             FENCE
+-            float hi = 0.f, lo = 0.f;
+-            UN for (uint32_t i = 0; i < 8u; ++i) dot2s(w[i], u[i], u[8u + i], hi, lo);
++            float hi, lo;
++            asm("v_dot2_f32_f16 %0, %1, %2, 0" : "=v"(hi) : "v"(w[0]), "s"(u[0]));     // the first of the eight adds to a constant 0, no register to clear
++            asm("v_dot2_f32_f16 %0, %1, %2, 0" : "=v"(lo) : "v"(w[0]), "s"(u[8]));
++            UN for (uint32_t i = 1; i < 8u; ++i) dot2s(w[i], u[i], u[8u + i], hi, lo);
+             float v = dl * fmaf(lo, 1.f / 1024.f, hi);
+             uint32_t re = 0x3f800000u - (((bo[j] >> (e * 4u + c)) & 1u) << 27);   // 1 or 2^-16, in a scalar register
+             asm("" : "+s"(re));
+@@ -145,21 +151,33 @@ template <uint32_t P, class F> __device__ __forceinline__ void work(Raw& raw, co
+     take(raw);
+     uint32_t o = __builtin_amdgcn_mbcnt_hi(~0u, __builtin_amdgcn_mbcnt_lo(~0u, 0u)) * 4u;
+     asm volatile("" : "+v"(o));
+-    UN for (uint32_t j = 0; j < P; ++j)
+-        *reinterpret_cast<G<float>>(gp<uint8_t>(ka->part + ((strip * 64u + ((t.pos >> (8u * j)) & 63u)) * kDealWaves + e) * 256u) + o) = sum[j];
++    const uint32_t me = o >> 2;
++    uint32_t second = 0u;
++    if (e & 1u) UN for (uint32_t j = 0; j < P; ++j) meet[1].v[turn.row + j][me] = sum[j];
++    else UN for (uint32_t j = 0; j < P; ++j) meet[0].v[turn.row + j][me] = sum[j];
++    __atomic_signal_fence(__ATOMIC_SEQ_CST);
++    if (me == 0u) second = __hip_atomic_fetch_add(&meet[0].n[turn.task], 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_WORKGROUP);
++    if (uni(second) != 0u) {
++        __atomic_signal_fence(__ATOMIC_SEQ_CST);
++        const Meet& other = meet[1u - (e & 1u)];
++        UN for (uint32_t j = 0; j < P; ++j) sum[j] += other.v[turn.row + j][me];
++        UN for (uint32_t j = 0; j < P; ++j)
++            *reinterpret_cast<G<float>>(gp<uint8_t>(ka->part + ((strip * 64u + ((t.pos >> (8u * j)) & 63u)) * 4u + (e >> 1)) * 256u) + o) = sum[j];
++    }
++    turn.row += P, ++turn.task;
+ }
+ }  // namespace
+ 
+-extern "C" __global__ __launch_bounds__(1024, 1) __attribute__((amdgpu_num_vgpr(VJ_DR_VGPR)))
++extern "C" __global__ __launch_bounds__(512 * kDealGroupTeams, 1) __attribute__((amdgpu_num_vgpr(VJ_DR_VGPR)))
+ void VJ_HY_NAME(DownRowsKA k) {
+     const uint32_t counts = cp<uint32_t>(k.list)[0], D = counts & 255u, n2 = (counts >> 8) & 255u, n3 = (counts >> 16) & 255u, n4 = counts >> 24;
+     // equal for all waves of a group, before the first barrier: one scalar word for the whole group
+     const uint32_t bad = uint32_t(k.abi != kDownRowsAbi) | uint32_t(k.rows - 1u >= kDrMaxRows) | uint32_t(D - 1u >= kDrMaxExperts) | uint32_t(n2 > D) | uint32_t(n3 > n2)
+-                       | uint32_t(n4 > n3) | uint32_t(blockIdx.x >= kDrGroups);
++                       | uint32_t(n4 > n3) | uint32_t(blockIdx.x >= kDealGroups);
+     uint32_t leave;
+     asm volatile("v_readfirstlane_b32 %0, %1" : "=s"(leave) : "v"(bad));
+     if (leave != 0u) return;
+-    __shared__ struct { uint32_t tab[kTabWords]; float half[2][4][64]; uint32_t last[2]; } m;
++    __shared__ struct { uint32_t tab[kTabWords]; float half[kDealGroupTeams][4][64]; uint32_t last[kDealGroupTeams]; Meet meet[kDealGroupTeams * kDealWaves]; } m;
+     const uint32_t tid = threadIdx.x, lane = tid & 63u, wave = uni(tid >> 6), g = uni(blockIdx.x);
+     uint2 ent = {0u, 0u};
+     if (lane < D) ent = rd<uint2>(gp<const uint8_t>(k.list + 8u), lane * 8u);
+@@ -167,6 +185,7 @@ void VJ_HY_NAME(DownRowsKA k) {
+         const uint4 v = rd<uint4>(gp<const uint8_t>(reinterpret_cast<uint64_t>(kTab.w)), tid * 16u);
+         __builtin_memcpy(m.tab + 4u * tid, &v, 16);
+     }
++    if (lane < kDealMostTasks) m.meet[wave].n[lane] = 0u;
+     const uint32_t team = g * kDealGroupTeams + (wave >> 3), strip = deal_fifth(team), e = wave & 7u;
+     uint64_t left = my_tasks(counts, team - kDealTeams * strip, lane);
+     __syncthreads();                                                         // the table is complete. Before the first weights are asked for: a barrier waits for every load under way
+@@ -178,6 +197,8 @@ void VJ_HY_NAME(DownRowsKA k) {
+     const uint32_t row = lane * kUb;
+     const auto weights = [&](const Task& t) { return gp<const uint8_t>(k.w + uint64_t(t.id) * k.stride + strip * (64u * kUb)); };
+     const auto first = [&](const Task& t) { return k.x + uint64_t(t.pos & 63u) * 2048u + e * 256u; };
++    Meet* const meet = &m.meet[wave & ~1u];
++    Turn turn{0u, 0u};
+     Raw raw{};
+     X16 cur{};
+     Task t{};
+@@ -194,7 +215,7 @@ void VJ_HY_NAME(DownRowsKA k) {
+             if (left != 0u) u = task(); else span = 0u;                      // behind the last task all lanes read one place that is in level 2
+             const uint64_t after = first(u), from = reinterpret_cast<uint64_t>(weights(u));
+             FENCE
+-            work<P>(raw, t, strip, e, k.x, (Late*)__builtin_amdgcn_kernarg_segment_ptr(), after, cur, tab, [&](uint32_t i) { fetch(raw, gp<const uint8_t>(from), row & span, e, i); });
++            work<P>(raw, t, strip, e, k.x, (Late*)__builtin_amdgcn_kernarg_segment_ptr(), after, cur, tab, meet, turn, [&](uint32_t i) { fetch(raw, gp<const uint8_t>(from), row & span, e, i); });
+             t = u;
+             asm volatile("" : "+s"(t.p));
+         }
+@@ -225,18 +246,12 @@ void VJ_HY_NAME(DownRowsKA k) {
+     const bool on = uni(m.last[side]) != 0u && r < ka->rows;
+     float v = 0.f;
+     if (on) {
+-        float f[4];                                                          // 8 slots, 8 eighths each; 16 values at a time, or they do not fit into 64 registers
+-        const auto p = gp<const float>(ka->part) + ((strip * 64u + r * 16u + upper * 8u) * kDealWaves) * 64u + lane2;
+-        float q[2][16];
+-        UN for (uint32_t i = 0; i < 16u; ++i) q[0][i] = p[i * 64u];
++        float q[32], f[4];                                                   // 8 slots, 4 quarters each
++        const auto p = gp<const float>(ka->part) + ((strip * 64u + r * 16u + upper * 8u) * 4u) * 64u + lane2;
++        UN for (uint32_t i = 0; i < 32u; ++i) q[i] = p[i * 64u];
+         UN for (uint32_t i = 0; i < 4u; ++i) {
+-            if (i < 3u) UN for (uint32_t j = 0; j < 16u; ++j) q[1][j] = p[(16u * i + 16u + j) * 64u];
+-            FENCE
+-            float z[8];
+-            UN for (uint32_t j = 0; j < 8u; ++j) z[j] = q[0][2u * j] + q[0][2u * j + 1u];      // a quarter of the columns
++            const float* z = q + 8u * i;
+             f[i] = (((z[0] + z[1]) + (z[2] + z[3])) + (z[4] + z[5])) + (z[6] + z[7]);
+-            FENCE
+-            UN for (uint32_t j = 0; j < 16u; ++j) q[0][j] = q[1][j];
+         }
+         v = (f[0] + f[1]) + (f[2] + f[3]);
+         if (upper) m.half[side][r][lane2] = v;
+diff --git a/ops/kernels/vj_hy41_down_rows_abi.hpp b/ops/kernels/vj_hy41_down_rows_abi.hpp
+index 034ea0a5..5b57b282 100644
+--- a/ops/kernels/vj_hy41_down_rows_abi.hpp
++++ b/ops/kernels/vj_hy41_down_rows_abi.hpp
+@@ -75,9 +75,12 @@ VJ_HY_FN constexpr uint32_t dr_first(const DrPlan& p, uint32_t share) { const Dr
+ // one strip together, and a table gives each team its tasks. Shares by the first unit of cost leave the busiest team up to 1.36 times the mean: it has only about four tasks. Here each class of tasks (4, 3, 2 rows)
+ // goes round the five teams; what is left over (0 to 4 of each class) and the tasks of one row, the smallest, go to the team with the least so far.
+ constexpr uint32_t kDealTeams = 5u, kDealKeys = 125u, kDealOnes = 20u;
+-constexpr uint32_t kDealWaves = 8u, kDealGroupTeams = 2u;
+-constexpr uint64_t kDealPart = uint64_t(kDrStrips) * 64u * kDealWaves * 256u;                   // f32[24][64][8][64], in place of kDrPart
+-static_assert(kDealTeams * kDrStrips == 60u * kDealGroupTeams);
++#ifndef VJ_DEAL_GROUP_TEAMS
++#define VJ_DEAL_GROUP_TEAMS 2u
++#endif
++constexpr uint32_t kDealWaves = 8u, kDealGroupTeams = VJ_DEAL_GROUP_TEAMS, kDealGroups = kDealTeams * kDrStrips / kDealGroupTeams;
++constexpr uint32_t kDealMostRows = 16u, kDealMostTasks = 14u;                   // of one team, over all lists: tests/test_hy41_down_deal.cpp
++static_assert(kDealGroups * kDealGroupTeams == kDealTeams * kDrStrips);
+ struct Deal { uint64_t extra, ones; };                          // 3 bits each: team of the n-th task left over, team of the n-th task of one row (from 15 on every five)
+ struct Deals { Deal d[kDealKeys]; };
+ constexpr Deals make_deals(uint32_t decode, uint32_t row) {
+diff --git a/tools/hy41_down_sim.py b/tools/hy41_down_sim.py
+index d3b3867e..499f91c6 100644
+--- a/tools/hy41_down_sim.py
++++ b/tools/hy41_down_sim.py
+@@ -18,7 +18,7 @@ def dr_list(ids, k):
+     return np.array(w + [0]*(130-len(w)), 'u4'), c
+ def launch(mod, name, layer, k=4, par=None, save=None, groups=60, wg=1024):
+     bb, n, ids = routes(layer); l, c = dr_list(ids, k); stride = 1536*2*bb; z = lambda b: np.zeros(b, 'u1')
+-    mem = [(W, z(n*stride)), (L, l.view('u1').copy()), (X, z(64*2048)), (B, z(256)), (P, z(24*64*8*256)), (D, z(96)), (Y, z(4*1536*4))]
++    mem = [(W, z((n+1)*stride)), (L, l.view('u1').copy()), (X, z(64*2048)), (B, z(256)), (P, z(48*64*8*256)), (D, z(192)), (Y, z(8*1536*4))]
+     ka = struct.pack('<7Q4I', W, L, X, B, P, D, Y, stride, 1536, k, 0x44524f57)
+     return card.launch(isa.Code(mod), name, ka, (groups*wg, 1, 1), (wg, 1, 1), mem, threads=4, par=par, save=save), c
+ WHAT = {'card memory x10': dict(dram=5600), 'level 2 x10': dict(l2=12000), 'level 1 x4': dict(l1=256), 'memory latency low': dict(lat_dram=60, lat_l2=50, lat_l1=40), 'scalar low': dict(lat_sm=4, lat_sm_miss=8),

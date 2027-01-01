@@ -1,0 +1,28 @@
+--- a/ops/kernels/q4/vj_q4_kquant.hip
++++ b/ops/kernels/q4/vj_q4_kquant.hip
+@@ -850,7 +850,12 @@
+     const int8_t* xq = VJ_GLOBAL_PTR(const int8_t, a.xq) + uint64_t(m_base) * kD;
+     const float* xd = VJ_GLOBAL_PTR(const float, a.xd) + uint64_t(m_base) * 64u;
+     const int32_t* xs = VJ_GLOBAL_PTR(const int32_t, a.xs) + uint64_t(m_base) * 64u;
+-    for (uint32_t i = tid; i < m_cur * 128u; i += waves*64u) s_xq[i] = reinterpret_cast<const uint4*>(xq)[i];
++    // A check wave consumes two vectors per lane on every vocab row.
++    // Separate the halves so each LDS vector read uses consecutive banks.
++    for (uint32_t i = tid; i < m_cur * 128u; i += waves*64u) {
++        const uint32_t dst = TM == 4u ? (i & ~127u) + ((i & 1u) << 6) + ((i & 127u) >> 1) : i;
++        s_xq[dst] = reinterpret_cast<const uint4*>(xq)[i];
++    }
+     for (uint32_t i = tid; i < m_cur * 64u; i += waves*64u) { s_xd[i] = xd[i]; s_xs[i] = xs[i]; }
+     __syncthreads();
+ 
+@@ -881,8 +886,9 @@
+ #pragma unroll (TM == 4u ? 4 : 1)
+         for (uint32_t t = 0u; t < TM; ++t) {
+             const uint32_t tc = t < m_cur ? t : 0u;
+-            const uint4 x0 = s_xq[tc * 128u + (lane << 1)];
+-            const uint4 x1 = s_xq[tc * 128u + ((lane << 1) | 1u)];
++            const uint32_t base = tc * 128u + (TM == 4u ? lane : lane << 1);
++            const uint4 x0 = s_xq[base];
++            const uint4 x1 = s_xq[base + (TM == 4u ? 64u : 1u)];
+             acc[t] = dot32_kquant<kWFmtQ6K>(wp, wh.x, wh.y, dm, x0, x1, s_xd[tc * 64u + lane], s_xs[tc * 64u + lane]);
+             Q4_SCHED_BARRIER();
+         }

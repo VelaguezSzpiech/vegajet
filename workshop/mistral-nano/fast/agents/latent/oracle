@@ -1,0 +1,28 @@
+All M2..12. Packed host: 256 threads; M groups; red.nchunk=1 always, 10 expert weights per token, 3 x 256 latent heads. Base per-thread reduce_row<1,true> + ar_cells<3> exactly, same float rounding, timeouts, cell writes, no altered flags. Keep the 12 wave norm and row order, affine, xq/xd and norm.out bit equal. Widths 1344/1376, padded stride up.y_q_cols from the argument. No out of bounds. 'ar', 'reduce_row' etc header interfaces are fixed; see provided reference for interface.
+442:__device__ __forceinline__ float reduce_row(const ReduceArgs& a, uint32_t t, uint32_t r) {
+443-    float x[kTopK * NC], w[kTopK];
+444-    uintptr_t part = reinterpret_cast<uintptr_t>(a.part);
+445-    if constexpr (Tight) {  // scalar base plus 32-bit byte offsets (the partials of all items are a few MB)
+446-        VJ_OPAQUE_S(part);
+447-        VJ_OPAQUE(r);
+448-    }
+449-#pragma unroll
+450-    for (uint32_t k = 0; k < kTopK; ++k) {
+451-        const uint32_t ref = a.tokref[t * kTopK + k];
+452-        const float* p = a.part + size_t(ref) * NC * kLatent + r;
+453-        w[k] = a.w[t * kTopK + k];
+454-#pragma unroll
+455-        for (uint32_t c = 0; c < NC; ++c)
+456-            x[k * NC + c] = Tight ? *VJ_GLOBAL_PTR(const float, part + ((ref * NC + c) * kLatent * 4u + r * 4u))
+457-                                  : p[size_t(c) * kLatent];
+458-    }
+459-    float v = 0.0f;
+460-#pragma unroll
+461-    for (uint32_t k = 0; k < kTopK; ++k) {
+462-        float s = 0.0f;
+463-#pragma unroll
+464-        for (uint32_t c = 0; c < NC; ++c) s += x[k * NC + c];
+465-        v += w[k] * s;
+466-    }
+467-    return v;
+468-}

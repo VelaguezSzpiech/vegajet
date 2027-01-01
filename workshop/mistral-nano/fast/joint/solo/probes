@@ -1,0 +1,32 @@
+set -eu
+cd "$B/joint/solo"; export TMPDIR="$PWD/tmp" VJ_ALLOW_GPU=0
+d="$PWD"
+t=/srv/dev/opt/therock-7.12
+export LD_LIBRARY_PATH="$t/lib"
+for style in lds sh; do
+ mkdir -p "$style/down"
+ if [[ $style == lds ]];then s=old/original.hip; else s=ops/kernels/m5n/vj_m5n_solo.hip;fi
+ cp "$s" "$style/solo.hip"
+ sed -e 's@ops/kernels/m5n/<email>@' -e 's/tiles+=dims\[j\]\/64/tiles+=dims[j]\/(256\/s)/' -e 's/once_strip4<<<tiles,256,256\*m\*4/solo4<<<tiles,256,8192/;s/once_strip8<<<tiles,512,512\*m\*4/solo8<<<tiles,256,8192/' "$P/tests/m5n_once/probe.hip" >"$style/probe.hip"
+ sed -e 's@ops/kernels/m5n/vj_m5n_slim_down.hip@../solo.hip@' -e 's/slim_down4<<<tiles,256,256\*m\*4/solo_down<<<tiles,256,1024/' ../slim/tests/probe.hip >"$style/down/probe.hip"
+ cp ../slim/tests/fixture.hpp "$style/down/fixture.hpp"
+done
+ulimit -c 0
+for label in "$@"; do
+ style=${label%?};p=${label: -1}
+ test -s "$label.co"
+ grep -q '^12 of 12 functions' iron-abi.log;grep -q "^$label PASS" loops.log
+ for mode in sim cold;do
+  extra=();if [[ $mode == sim ]];then extra=(-DPROBE_ONLY);fi
+  for k in up down; do
+   path="$style";if [[ $k == down ]]; then path="$style/down";fi
+   bash "$B/verified-build" "$label-$mode-$k" "$t/bin/hipcc" --offload-arch=gfx906 -fuse-cuid=none -O3 -std=c++17 -I. -I"$P" -I"$P/ops/kernels/m5n" -I"$P/tests/m5n_once" "${extra[@]}" -DM5N_LONG_SWARM -DM5N_PACKED -DM5N_TEN -DM5N_WIDE30 -DONCE_M=1 -DSLIM_M=1 -DPIPE="$p" "$path/probe.hip" -o "$d/$mode-$label-$k"
+  done
+ done
+ for m in 4 8 512 1280 1536 1600 1632 4096;do
+  k=down;n=256;if ((m<10));then k=up;n=64;fi
+  SUMMARY="$PWD/$label-$m.json" nice -n 16 /srv/dev/projects/irongate/sim/forecast "$PWD/sim-$label-$k" "$R/work" "$m" real "$n" >"$label-$m.log" 2>&1 || { tail -5 "$label-$m.log";exit 1; }
+  grep -m1 'exact' "$label-$m.log"
+ done
+ sha256sum cold-$label-* "$label.co" "$style/solo.hip" >"$label.sha256"
+done

@@ -1,0 +1,5 @@
+set -eu
+export TMPDIR="$B/view"
+d=/srv/dev/opt/therock-7.12
+"$d/lib/llvm/bin/clang++" -std=c++20 -O2 -Wall -DM5N_FAST_ARENA -I. -I"$d/include" tests/test_m5n_fast_view.cpp -L"$d/lib" -Wl,-rpath,"$d/lib" -lhsa-runtime64 -pthread -o "$B/view/test"
+bash "$B/protect" "shared arena standalone"

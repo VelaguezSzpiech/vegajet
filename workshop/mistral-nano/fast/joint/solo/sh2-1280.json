@@ -1,0 +1,30 @@
+{
+ "tool": "irongate-sim",
+ "model": "d6476e8ccf61",
+ "parameters": {},
+ "command": [
+  "/srv/dev-bulk/builds/m5n/fast/joint/solo/sim-sh2-down",
+  "/srv/dev-bulk/builds/m5n/release/work",
+  "1280",
+  "real",
+  "256"
+ ],
+ "rc": 0,
+ "stopped": false,
+ "failed": {},
+ "warnings": {},
+ "kernels": {
+  "base3@4": {
+   "runs": 1,
+   "us": 7.916
+  },
+  "reduce3@1": {
+   "runs": 1,
+   "us": 2.795
+  },
+  "solo_down@4": {
+   "runs": 1,
+   "us": 10.16
+  }
+ }
+}

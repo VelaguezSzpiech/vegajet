@@ -1,0 +1,156 @@
+diff --git a/ops/kernels/q4/vj_q4_hc_ple.hip b/ops/kernels/q4/vj_q4_hc_ple.hip
+index 507c509..67746ea 100644
+--- a/ops/kernels/q4/vj_q4_hc_ple.hip
++++ b/ops/kernels/q4/vj_q4_hc_ple.hip
+@@ -208,17 +208,17 @@ __device__ __forceinline__ void hc_up_mix_impl(const HcUpMixKA& a) {
+ 
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_hc_up_mix_q8(const HcUpMixKA a) { hc_up_mix_impl<false, 1u>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_hc_up_mix_q4(const HcUpMixKA a) { hc_up_mix_impl<true, 1u>(a); }
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_hc_up_mix_m4_q8(const HcUpMixKA a) { hc_up_mix_impl<false, 4u>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_hc_up_mix_m4_q4(const HcUpMixKA a) { hc_up_mix_impl<true, 4u>(a); }
+-extern "C" __global__ __launch_bounds__(256) void vj_q4_hc_up_mix_m8_q8(const HcUpMixKA a) { hc_up_mix_impl<false, 8u>(a); }
+ extern "C" __global__ __launch_bounds__(256) void vj_q4_hc_up_mix_m8_q4(const HcUpMixKA a) { hc_up_mix_impl<true, 8u>(a); }
+ 
+-// One Q8 row: four streams in parallel, four waves per stream. The
++// Reuse a Q8 weight tile for TM rows: four streams in parallel, four waves per stream. The
+ // 32-column tile is also the output quantization group. Row offsets vary
+ // within each wave, so include them in voffset (no scalar waterfall).
+-extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_streams(const HcUpMixKA a) {
+-    __shared__ uint4 q[16];
+-    __shared__ float d[8], gates[4][32];
++template<uint32_t TM>
++__device__ __forceinline__ void hc_up_streams(const HcUpMixKA& a) {
++    __shared__ uint4 q[TM][16];
++    __shared__ float d[TM][8], gates[TM][4][32];
++    const uint32_t first = blockIdx.y * TM;
+     const uint32_t t = threadIdx.x, s = t >> 8, j = (t >> 3) & 31u, g = t & 7u;
+     const uint32_t col = blockIdx.x * 32u + j;
+     const uint32_t b = (s * kD + col) * 8u + g;
+@@ -228,33 +228,46 @@ extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_streams(const HcU
+     const uint4 w1 = buf_ld<uint4, 3>(sq, b * 32u + 16u);
+     const uint16_t scale = buf_ld<uint16_t, 3>(sd, b * 2u);
+     Q4_SCHED_BARRIER();
+-    if (t < 256u) {
+-        const float* raw = VJ_GLOBAL_PTR(const float, a.raw);
+-        quant32_halfwave(silu_dev(raw[t] * .25f), reinterpret_cast<int8_t*>(q) + t,
+-                         (t & 31u) ? nullptr : &d[t >> 5], nullptr);
+-        if (!blockIdx.x && a.inject && t < kHc)
+-            VJ_GLOBAL_PTR(float, a.inject)[t] = 2.f * sigmoid_dev(raw[kHcLr + t] * .25f);
++    // 256 threads per input row. Only whole waves skip a tail row.
++#pragma unroll
++    for (uint32_t u = s; u < TM; u += 4u) {
++        const uint32_t m = first + u, k = t & 255u;
++        if (m >= a.M) continue;
++        const float* raw = VJ_GLOBAL_PTR(const float, a.raw) + m * a.raw_stride;
++        quant32_halfwave(silu_dev(raw[k] * .25f), reinterpret_cast<int8_t*>(q[u]) + k,
++                         (k & 31u) ? nullptr : &d[u][k >> 5], nullptr);
++        if (!blockIdx.x && a.inject && k < kHc)
++            VJ_GLOBAL_PTR(float, a.inject)[m*kHc+k] = 2.f * sigmoid_dev(raw[kHcLr+k] * .25f);
+     }
+     __syncthreads();
+-    const int32_t dot = dot16_q8_i32(w0, q[2*g]) + dot16_q8_i32(w1, q[2*g+1]);
+-    const float gate = vjred::sum8_dpp((f16_bits_to_f32(scale) * d[g]) * float(dot));
+-    if (!g) gates[s][j] = sigmoid_dev(gate);
++#pragma unroll 2
++    for (uint32_t u = 0; u < TM; ++u) {
++        if (first + u >= a.M) break;
++        const int32_t dot = dot16_q8_i32(w0, q[u][2*g]) + dot16_q8_i32(w1, q[u][2*g+1]);
++        const float gate = vjred::sum8_dpp((f16_bits_to_f32(scale) * d[u][g]) * float(dot));
++        if (!g) gates[u][s][j] = sigmoid_dev(gate);
++    }
+     __syncthreads();
+-    if (t < 64u) {
+-        const uint32_t i = blockIdx.x * 32u + (t & 31u);
++    const uint32_t u = t >> 5, lane = t & 31u, m = first + u;
++    if (t < ((TM+1u)/2u)*64u) {
++        const bool active = u < TM && m < a.M;
++        const uint32_t i = blockIdx.x * 32u + lane;
+         float v = 0.f;
+-        if (t < 32u) {
++        if (active) {
+ #pragma unroll
+             for (uint32_t r = 0; r < kHc; ++r)
+-                v = fmaf(VJ_GLOBAL_PTR(const float, a.xn)[r * kD + i], gates[r][t], v);
++                v = fmaf(VJ_GLOBAL_PTR(const float, a.xn)[m*kHcDim + r*kD + i], gates[u][r][lane], v);
+             v *= .25f;
+-            if (a.out_f32) VJ_GLOBAL_PTR(float, a.out_f32)[i] = v;
++            if (a.out_f32) VJ_GLOBAL_PTR(float, a.out_f32)[m*kD+i] = v;
+         }
+-        quant32_halfwave(v, t < 32u ? VJ_GLOBAL_PTR(int8_t, a.out_xq) + i : nullptr,
+-                         t ? nullptr : VJ_GLOBAL_PTR(float, a.out_xd) + blockIdx.x,
+-                         t ? nullptr : VJ_GLOBAL_PTR(int32_t, a.out_xs) + blockIdx.x);
++        quant32_halfwave(v, active ? VJ_GLOBAL_PTR(int8_t, a.out_xq) + m*kD+i : nullptr,
++                         active && !lane ? VJ_GLOBAL_PTR(float, a.out_xd) + m*64u+blockIdx.x : nullptr,
++                         active && !lane ? VJ_GLOBAL_PTR(int32_t, a.out_xs) + m*64u+blockIdx.x : nullptr);
+     }
+ }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_streams(const HcUpMixKA a) { hc_up_streams<1>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_mix_m4_q8(const HcUpMixKA a) { hc_up_streams<4>(a); }
++extern "C" __global__ __launch_bounds__(1024) void vj_q4_hc_up_mix_m8_q8(const HcUpMixKA a) { hc_up_streams<8>(a); }
+ 
+ // 4. Fused HC combine + optional next-site grouped RMSNorm & Q8/xs quantize!
+ // Grid: (4, M), block: 256 threads (1 WG per (stream s, row m)).
+diff --git a/tests/test_q4_emu.cpp b/tests/test_q4_emu.cpp
+index 398a8dd..055db6e 100644
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -91,6 +91,35 @@ static void test_emu_gemv_q8_q4() {
+     std::printf("test_emu_gemv_q8_q4 (M=1,4,6,8,16): PASS (max_diff < 1e-4)\n");
+ }
+ 
++static void test_emu_hc_streams() {
++    auto w = synth_qmat(kHcDim, kHcLr, kWFmtQ8, 8401, .02f);
++    for (uint32_t m : {3u, 4u, 9u, 32u}) {
++        const uint32_t stride = m == 9 ? 256 : 260;
++        auto raw = synth_f32(m*stride, 8402, -1.f, 1.f), xn = synth_f32(m*kHcDim, 8403, -1.f, 1.f);
++        std::vector<float> y(m*kD), ref(y), d(m*64), rd(d), inj(m*kHc), ri(inj);
++        std::vector<int8_t> q(m*kD), rq(q);
++        std::vector<int32_t> sums(m*64), rs(sums);
++        HcUpMixKA ka{addr(w.wq.data()), addr(w.wd.data()), addr(raw.data()), stride == 260 ? addr(inj.data()) : 0,
++                     addr(xn.data()), addr(y.data()), addr(q.data()), addr(d.data()), addr(sums.data()), m, stride, kWFmtQ8, 0};
++        // Sample distant tiles for long chunks, including the injection writer.
++        for (int tile : {0, 31, 63}) {
++            emu::g_only = tile;
++            if (m <= 4) emu::launch(64, 1, 1, 1024, [&] { vj_q4_hc_up_mix_m4_q8(ka); });
++            else emu::launch(64, (m+7)/8, 1, 1024, [&] { vj_q4_hc_up_mix_m8_q8(ka); });
++            for (uint32_t i = 0; i < m; ++i) {
++                HcUpMixKA one{ka.wq, ka.wd, addr(raw.data()+i*stride), ka.inject ? addr(ri.data()+i*kHc) : 0,
++                              addr(xn.data()+i*kHcDim), addr(ref.data()+i*kD), addr(rq.data()+i*kD), addr(rd.data()+i*64),
++                              addr(rs.data()+i*64), 1, stride, kWFmtQ8, 0};
++                emu::launch(64, 1, 1, 256, [&] { vj_q4_hc_up_mix_q8(one); });
++            }
++        }
++        emu::g_only = -1;
++        assert(!std::memcmp(y.data(), ref.data(), y.size()*sizeof(float)) && q == rq && sums == rs);
++        assert(!std::memcmp(d.data(), rd.data(), d.size()*sizeof(float)) && !std::memcmp(inj.data(), ri.data(), inj.size()*sizeof(float)));
++        std::printf("test_emu_hc_streams M=%u: BIT-EXACT PASS\n", m);
++    }
++}
++
+ static void test_emu_hc_and_ple() {
+     RefConfig cfg;
+     cfg.dense_fmt = kWFmtQ8;
+@@ -679,6 +708,7 @@ int main() {
+     test_emu_router_fused();
+     test_emu_mix_down_rows();
+     test_emu_gemv_q8_q4();
++    test_emu_hc_streams();
+     test_emu_hc_and_ple();
+     test_emu_lin_attn();
+     test_emu_full_attn_dense_and_sparse();
+diff --git a/tools/q4/q4_runtime.hpp b/tools/q4/q4_runtime.hpp
+index a3152d2..9a318ba 100644
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -557,9 +557,9 @@ public:
+                 if (H.up.fmt == kWFmtQ8) R.q.dispatch(R.k.hc_up_streams, uka, true, 64, 1, 1, 1024);
+                 else R.q.dispatch(R.k.hc_up_mix_q4, uka, true, 64, 1, 1, 256);
+             } else if (M >= 5u) {
+-                R.q.dispatch(H.up.fmt == kWFmtQ4 ? R.k.hc_up_mix_m8_q4 : R.k.hc_up_mix_m8_q8, uka, true, 64, (M + 7u) / 8u, 1, 256);
++                R.q.dispatch(H.up.fmt == kWFmtQ4 ? R.k.hc_up_mix_m8_q4 : R.k.hc_up_mix_m8_q8, uka, true, 64, (M + 7u) / 8u, 1, H.up.fmt == kWFmtQ4 ? 256 : 1024);
+             } else {
+-                R.q.dispatch(H.up.fmt == kWFmtQ4 ? R.k.hc_up_mix_m4_q4 : R.k.hc_up_mix_m4_q8, uka, true, 64, (M + 3u) / 4u, 1, 256);
++                R.q.dispatch(H.up.fmt == kWFmtQ4 ? R.k.hc_up_mix_m4_q4 : R.k.hc_up_mix_m4_q8, uka, true, 64, (M + 3u) / 4u, 1, H.up.fmt == kWFmtQ4 ? 256 : 1024);
+             }
+         }
+     }

@@ -1,0 +1,107 @@
+--- a/ops/kernels/q4/vj_q4_lin_attn.hip
++++ b/ops/kernels/q4/vj_q4_lin_attn.hip
+@@ -73,6 +73,53 @@
+     }
+ }
+ 
++// Verification: one pair of waves per row. Load the complete receptive
++// field before overwriting either the input or the four-slot history.
++// A single barrier protects both the in-place updates and the L2 sums.
++extern "C" __global__ __launch_bounds__(512) void vj_q4_lin_conv_check(const LinAttnStepKA a) {
++    __shared__ float sums[8];
++    const uint32_t t = threadIdx.x, h = blockIdx.x, u = Q4_UNIFORM(t >> 7);
++    const uint32_t c = h*kLinHeadDim + (t & 127u);
++    const uint32_t* starts = VJ_GLOBAL_PTR(const uint32_t, a.seq_starts);
++    const uint32_t first = starts[blockIdx.y], end = starts[blockIdx.y+1];
++    const uint32_t sid = VJ_GLOBAL_PTR(const uint32_t, a.seq_ids)[first];
++    const uint32_t* positions = VJ_GLOBAL_PTR(const uint32_t, a.positions) + first;
++    const uint32_t p = positions[0];
++    const bool active = first+u < end;
++    const bool norm = h < 2u*a.qk_heads;
++    const float* w = VJ_GLOBAL_PTR(const float, a.conv_w) + c*4u;
++    float* hist = VJ_GLOBAL_PTR(float, a.conv_state) + uint64_t(sid)*4u*a.conv_dim+c;
++    float* src = VJ_GLOBAL_PTR(float, a.qkv) + uint64_t(first)*a.qkv_stride+c;
++    float* snap = a.conv_snap ? VJ_GLOBAL_PTR(float, a.conv_snap)+uint64_t(sid)*7u*a.conv_dim+c : nullptr;
++    float x = 0.f, y = 0.f;
++    if (active) {
++        auto input = [&](uint32_t j) {
++            return j < 3u ? hist[((p+j+1u)&3u)*a.conv_dim] : src[(j-3u)*a.qkv_stride];
++        };
++        const float h0 = input(u), h1 = input(u+1), h2 = input(u+2);
++        x = src[u*a.qkv_stride];
++        y = silu_dev(fmaf(w[3], x, fmaf(w[2], h2, fmaf(w[1], h1, w[0]*h0))));
++        if (snap) {
++            if (!u) {
++                snap[0] = h0;
++                snap[a.conv_dim] = h1;
++                snap[2u*a.conv_dim] = h2;
++            }
++            snap[(3u+u)*a.conv_dim] = x;
++        }
++        if (norm) {
++            const float ss = vjred::sum64_dpp(y*y);
++            if (!(t&63u)) sums[t>>6] = ss;
++        }
++    }
++    __syncthreads();
++    if (active) {
++        if (norm) y *= rsqrtf(sums[u*2]+sums[u*2+1]+a.eps);
++        src[u*a.qkv_stride] = y;
++        hist[(positions[u]&3u)*a.conv_dim] = x;
++    }
++}
++
+ // 2. Per-head L2 norm on Q and K (2 * qk_heads heads of dim 128 per row m).
+ // Grid: (2 * qk_heads, M), block: 128 threads (2 waves, 1 thread per dim).
+ extern "C" __global__ __launch_bounds__(128) void vj_q4_lin_l2(const LinAttnStepKA a) {
+--- a/tools/q4/q4_runtime.hpp
++++ b/tools/q4/q4_runtime.hpp
+@@ -29,7 +29,7 @@
+     vjhsa::Kernel ple_gate, ple_conv, mtp_add_streams, lm_head_q8, lm_head_q4, lm_head_m4_q8, lm_head_m4_q4, lm_head_m8_q8, lm_head_m8_q4, argmax_final, allreduce;
+     vjhsa::Kernel rollback_conv, ar_hc_combine;
+     vjhsa::Kernel site_out, site_out_ar, site_moe_q5k, site_moe_ar_q5k, site_moe_q6k, site_moe_ar_q6k;
+-    vjhsa::Kernel lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
++    vjhsa::Kernel lin_conv_check, lin_conv, lin_l2, lin_gdn_m1, lin_gdn, lin_gdn_verify, lin_norm, lin_conv_gdn_m1;
+     vjhsa::Kernel full_prep, full_prep_fused, idx_pool, qsa_score, full_attn, dense_scores, dense_values, attn_scores, attn_values;
+     vjhsa::Kernel router_logits, router_logits_m8, router_topk, router_fused_m1, router_fused_m4;
+     vjhsa::Kernel moe_up_q4_q8, moe_up_q4_q4, moe_up_q8_q8;
+@@ -108,6 +108,7 @@
+         lin_gdn = L("vj_q4_lin_attn", "vj_q4_lin_gdn");
+         lin_gdn_verify = L("vj_q4_lin_attn", "vj_q4_lin_gdn_verify");
+         lin_norm = L("vj_q4_lin_attn", "vj_q4_lin_norm");
++        lin_conv_check = L("vj_q4_lin_attn", "vj_q4_lin_conv_check");
+         lin_conv_gdn_m1 = L("vj_q4_lin_attn", "vj_q4_lin_conv_gdn_m1");
+ 
+         full_prep = L("vj_q4_full_attn", "vj_q4_full_prep");
+@@ -978,7 +979,10 @@
+                         // Fused Conv1d + SiLU + L2 + GDN + RMSNorm + Sigmoid(z) + Q8 in ONE launch (-30 launches/step!)
+                         R.q.dispatch(R.k.lin_conv_gdn_m1, lka, true, R.w.shard.lin_v, n_seqs, 1, 1024);
+                     } else {
+-                        R.q.dispatch(R.k.lin_conv, lka, true, 2u * R.w.shard.lin_qk + R.w.shard.lin_v, n_seqs, 1, 128);
++                        static const bool parallel_conv = !std::getenv("VJ_Q4_OLD_CONV4");
++                        const bool short_check = parallel_conv && verify_mode && M <= 4u;
++                        R.q.dispatch(short_check ? R.k.lin_conv_check : R.k.lin_conv, lka, true,
++                                     2u * R.w.shard.lin_qk + R.w.shard.lin_v, n_seqs, 1, short_check ? 512 : 128);
+                         R.q.dispatch(verify_mode ? R.k.lin_gdn_verify : R.k.lin_gdn, lka, true, 32u * R.w.shard.lin_v, n_seqs, 1, 64);
+                         R.q.dispatch(R.k.lin_norm, lka, true, R.w.shard.lin_v, M, 1, 128);
+                     }
+--- a/tests/test_q4_emu.cpp
++++ b/tests/test_q4_emu.cpp
+@@ -721,7 +721,16 @@
+                          addr(sids.data()), addr(starts.data()), addr(poss.data()),
+                          addr(conv_snap.data()), addr(pk.data()), addr(pv.data()), addr(pgb.data()), addr(&pend_n),
+                          M, cfg.lin_qk_heads, cfg.lin_v_heads, cdim, cdim, vdim, kRmsEps, 1, vmode ? 1u : 0u, 0};
+-        emu::launch(2 * cfg.lin_qk_heads + cfg.lin_v_heads, 1, 1, 128, [&] { vj_q4_lin_conv(ka); });
++        if (vmode && M <= 4u) {
++            auto inputs = qkv, ring = conv_st, saved = conv_snap;
++            auto ref = ka;
++            ref.qkv = addr(inputs.data()); ref.conv_state = addr(ring.data()); ref.conv_snap = addr(saved.data());
++            emu::launch(2 * cfg.lin_qk_heads + cfg.lin_v_heads, 1, 1, 128, [&] { vj_q4_lin_conv(ref); });
++            emu::launch(2 * cfg.lin_qk_heads + cfg.lin_v_heads, 1, 1, 512, [&] { vj_q4_lin_conv_check(ka); });
++            assert(!std::memcmp(qkv.data(), inputs.data(), inputs.size()*sizeof(float)));
++            assert(!std::memcmp(conv_st.data(), ring.data(), ring.size()*sizeof(float)));
++            assert(!std::memcmp(conv_snap.data(), saved.data(), saved.size()*sizeof(float)));
++        } else emu::launch(2 * cfg.lin_qk_heads + cfg.lin_v_heads, 1, 1, 128, [&] { vj_q4_lin_conv(ka); });
+         if (vmode) emu::launch(32u * cfg.lin_v_heads, 1, 1, 64, [&] { vj_q4_lin_gdn_verify(ka); });
+         else emu::launch(32u * cfg.lin_v_heads, 1, 1, 64, [&] { vj_q4_lin_gdn(ka); });
+         emu::launch(cfg.lin_v_heads, ka.M, 1, 128, [&] { vj_q4_lin_norm(ka); });

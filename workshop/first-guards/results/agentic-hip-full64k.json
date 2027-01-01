@@ -1,0 +1,80 @@
+[
+ {
+  "turn": 1,
+  "file": "run-build-hip.ps1",
+  "prompt": 44986,
+  "cached": 0,
+  "new": 44986,
+  "pp": 772.5,
+  "gen": 500,
+  "tg": 44.8,
+  "wall": 69.5,
+  "draft_n": null,
+  "draft_acc": null
+ },
+ {
+  "turn": 2,
+  "file": "make-restore-point.ps1",
+  "prompt": 45160,
+  "cached": 44982,
+  "new": 178,
+  "pp": 341.3,
+  "gen": 500,
+  "tg": 45.1,
+  "wall": 11.7,
+  "draft_n": null,
+  "draft_acc": null
+ },
+ {
+  "turn": 3,
+  "file": "ram-info.ps1",
+  "prompt": 45374,
+  "cached": 45156,
+  "new": 218,
+  "pp": 353.1,
+  "gen": 500,
+  "tg": 44.7,
+  "wall": 11.9,
+  "draft_n": null,
+  "draft_acc": null
+ },
+ {
+  "turn": 4,
+  "file": "find-mi50-key.ps1",
+  "prompt": 45621,
+  "cached": 45370,
+  "new": 251,
+  "pp": 374.2,
+  "gen": 500,
+  "tg": 44.6,
+  "wall": 12.0,
+  "draft_n": null,
+  "draft_acc": null
+ },
+ {
+  "turn": 5,
+  "file": "fetch_drafters.py",
+  "prompt": 45897,
+  "cached": 45617,
+  "new": 280,
+  "pp": 404.9,
+  "gen": 500,
+  "tg": 19.9,
+  "wall": 25.9,
+  "draft_n": null,
+  "draft_acc": null
+ },
+ {
+  "turn": 6,
+  "file": "disk-health.ps1",
+  "prompt": 46169,
+  "cached": 45893,
+  "new": 276,
+  "pp": 408.8,
+  "gen": 500,
+  "tg": 44.8,
+  "wall": 11.9,
+  "draft_n": null,
+  "draft_acc": null
+ }
+]
