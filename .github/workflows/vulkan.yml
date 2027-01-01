@@ -30,7 +30,7 @@ jobs:
           cmake -S . -B build-vk -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DVEGAJET_CPU_ONLY=ON -DVEGAJET_VULKAN=ON -DCMAKE_CXX_FLAGS=-Werror
       - name: Build backend, oracle tests and the CLI
-        run: cmake --build build-vk -j2 --target vj_vk test_vk_ops test_vk_dense vegajet
+        run: cmake --build build-vk -j2 --target vj_vk test_vk_ops test_vk_dense test_vk_model_runner vegajet
       - name: Device inventory (recorded, not asserted)
         continue-on-error: true
         run: vulkaninfo --summary
@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           echo "ICD: $icd"
-          for test in test_vk_ops test_vk_dense; do
+          for test in test_vk_ops test_vk_dense test_vk_model_runner; do
             if VK_ICD_FILENAMES="$icd" "./build-vk/$test"; then
               echo "$test executed on lavapipe"
             else
@@ -61,6 +61,8 @@ jobs:
           grep -q 'vk-smoke: ok: 6 Vulkan registers' /tmp/smoke.txt
           ./build-vk/vegajet bench --backend vulkan --op gemv_q4 | tee /tmp/bench.txt
           grep -q 'bench --backend vulkan: ok: gemv_q4' /tmp/bench.txt
+      - name: Missing ICD must return explicit skip
+        run: ctest --test-dir build-vk -R '^test_vk_no_icd$' --output-on-failure --no-tests=error
       - name: ctest report for the rest of the suite
         if: always()
         continue-on-error: true
