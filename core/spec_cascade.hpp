@@ -80,6 +80,7 @@ constexpr const char* kDepthGovEnv        = "VJ_DS41_DEPTH_GOV";           // 0/
 constexpr const char* kDepthGovReprobeEnv = "VJ_DS41_DEPTH_GOV_REPROBE";  // hysteresis re-probe period N (default 8)
 constexpr const char* kDepthGovHystEnv    = "VJ_DS41_DEPTH_GOV_HYST";     // relative rate margin (default 0.05)
 constexpr const char* kDepthGovProbeEnv   = "VJ_DS41_DEPTH_GOV_PROBE";    // 1 = forced DSpark probe every N zero steps
+constexpr const char* kDepthGovRecoveryEnv = "VJ_DS41_DEPTH_GOV_RECOVERY"; // opt-in measured smart-v2 recovery
 constexpr const char* kDepthGovProbeKEnv  = "VJ_DS41_DEPTH_GOV_PROBE_K";  // probe depth (default 1)
 constexpr const char* kDepthGovRawMsEnv   = "VJ_DS41_DEPTH_GOV_RAW_MS";   // raw M=1 step cost override (default 9.37)
 constexpr const char* kDepthGovRawStepEnv = "VJ_DS41_DEPTH_GOV_RAW_STEP"; // 1 = scalar TargetSeed instead of verify
@@ -438,6 +439,7 @@ struct DepthCostConfig {
     bool     raw_step        = false;  // opt-in scalar k=0, including the root that enters zero
     bool     fixed_cost      = false;  // wall times are diagnostics only
     bool     smart_v2        = false;  // linear greedy M=1 verify only, armed by the engine
+    bool     recover_stale   = false;  // smart-v2 only: occasionally verify a confident paid probe to refresh stale costs
     bool     raw_ms_override = false;  // preserve an explicit RAW_MS even for the smart M=1 seed
 };
 struct DepthGovRow {
@@ -512,6 +514,8 @@ private:
     bool probe_due_ = false;
     uint32_t zero_streak_ = 0, since_reprobe_ = 0;
     uint64_t raw_steps_ = 0, probe_steps_ = 0, reprobes_ = 0;
+    uint64_t decision_step_ = 0, verify_step_[13] = {}, last_recovery_ = 0;
+    uint32_t recovery_interval_ = 0, pending_recovery_m_ = 0;
 };
 // Parse VJ_DS41_DEPTH_GOV (+ REPROBE / HYST / PROBE / PROBE_K / RAW_MS / RAW_STEP / FIXED_COST). Off unless set; the
 // zero-flag DS4.1 defaults promote VJ_DS41_DEPTH_GOV=1 under VJ_DS41_DSPARK=1 (explicit 0 still wins).
