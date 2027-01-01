@@ -134,8 +134,12 @@ class Handler(BaseHTTPRequestHandler):
         policy = ' off' if cache == 'off' else (' ' + cache + ':' + session.encode().hex() if session else '')
         room = E.context - len(ids)
         if room < 1: raise Bad(f'the text has {len(ids)} tokens, the context holds {E.context}')
-        new = min(room, int(q.get('max_completion_tokens') or q.get('max_tokens') or (32768 if chat else 256)))
-        if new < 1: raise Bad('max_tokens must be 1 or more')
+        # Explicit zero is invalid, not a request for the default budget.
+        # Null retains the optional-field behavior; the completion-specific field takes precedence.
+        requested = next((q[key] for key in ('max_completion_tokens', 'max_tokens') if q.get(key) is not None),
+                         32768 if chat else 256)
+        if type(requested) is not int or requested < 1: raise Bad('max_tokens must be an integer of 1 or more')
+        new = min(room, requested)
         i = ('chatcmpl-' if chat else 'cmpl-') + uuid.uuid4().hex; made = int(t0); stream = bool(q.get('stream')); P = Parser(T, think, tools); usage = {'prompt_tokens': len(ids), 'completion_tokens': 0, 'total_tokens': len(ids)}
         def chunk(d, end=None, **more):
             c = {'delta': d} if chat else {'text': d.get('content', '')}
@@ -163,7 +167,12 @@ class Handler(BaseHTTPRequestHandler):
                         for kind, v in P.feed(t):
                             if kind == 'tool':
                                 if stream: chunk({'tool_calls': [v]})
-                            elif go: go = put(kind, v)
+                            else:
+                                go = put(kind, v)
+                                if not go: break
+                        # Count the sampled token completing the delimiter, but never consume
+                        # later tokens from the same verifier batch (including tool-call pieces).
+                        if not go: break
                     if not go: break
                 elif w[0] == 'END':
                     if w[2] in ('gone', 'error'): raise RuntimeError('the engine has ended' if w[2] == 'gone' else 'the engine refused the request')
