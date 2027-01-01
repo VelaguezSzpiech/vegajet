@@ -1,6 +1,6 @@
 {
   "coding-single": {
-    "ctx": 131072, "chats": 1, "reasoning_effort": "high",
+    "ctx": 122880, "chats": 1, "reasoning_effort": "high",
     "max_thinking_tokens": 16384, "temperature": 0.2, "top_p": 0.95,
     "min_p": 0.05, "turbo": false, "park_gb": 0
   },
