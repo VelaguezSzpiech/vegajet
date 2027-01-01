@@ -4,9 +4,14 @@ Own VegaJet engine (`tools/m5n`, kernels `ops/kernels/m5n`), no llama.cpp. Updat
 
     ./vegajet-run build spine
     ./vegajet-run download mistral-nano             # 55 GB, checked
-    ./vegajet-run build mistral-nano --long-swarm   # 10x250K 20-bit kernel ABI
-    ./vegajet-run serve mistral-nano --chats 10 --ctx 250880 [--turbo]
+    ./vegajet-run build mistral-nano --long-swarm   # packed 10x250K ABI
+    ./vegajet-run serve mistral-nano --chats 10 --ctx 250880
+    # Optional: INT8 BAR0 is a separate compile-time variant, not a runtime toggle.
+    ./vegajet-run build mistral-nano --long-swarm --turbo
+    ./vegajet-run serve mistral-nano --chats 10 --ctx 250880 --turbo
     python3 tools/m5n/nano.py chat                  # in a second terminal; or: nano.py ask "question"
+
+The normal build supports 1–4 or 8 short-context chats; ten independent chats use a separate packed build. The launcher selects the corresponding build directory and refuses unsupported counts, missing builds and oversized contexts before acquiring cards. Rebuild once to populate the new variant-specific directories.
 
 Programs use `http://127.0.0.1:8137/v1` (OpenAI style, no key, this computer only, model name `mistral-5-nano`).
 The weights have their own licence (Mistral 5 Ecosystem Open-Weight License); read `LICENSE.md` beside them.
