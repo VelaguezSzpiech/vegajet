@@ -16,7 +16,7 @@ Layer 3 (pluggable tuned model packs):               qwen4, hy41, mistral-nano, 
   ./vegajet-run router [...]               single-endpoint localhost proxy with auto model switching & profiles
 
 Weights go to weights/<name> and builds to build/engines/<name> below $VEGAJET_HOME (default: this checkout)."""
-import argparse, glob, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
+import argparse, glob, hashlib, json, os, pathlib, shlex, shutil, signal, subprocess, sys, time
 
 REPO = pathlib.Path(__file__).resolve().parent
 HOME = pathlib.Path(os.environ.get("VEGAJET_HOME") or REPO).resolve()
@@ -25,6 +25,8 @@ for f in (f for e in ENGINES.values() for f in e["files"] if "ext" in f):
     f["path"] += "." + f["ext"]
 ROCM = os.environ.get("VEGAJET_ROCM_PATH") or os.environ.get("ROCM_PATH") or "/opt/rocm"
 CARDS = 3
+BUILD_MODELS = ('qwen4', 'hy41', 'mistral-nano', 'deepseek', 'deepseek-iq1m')
+SERVE_MODELS = BUILD_MODELS[:-1]
 
 
 def die(text, code=1):
@@ -38,6 +40,28 @@ def model_dir(a):
 
 def build_dir(name):
     return HOME / "build/engines" / name
+
+
+def mistral_build_dir(long_swarm=False, turbo=False):
+    return build_dir("mistral-nano-turbo" if turbo else "mistral-nano-long" if long_swarm else "mistral-nano")
+
+
+def validate_assets(d, files, dirs=(), executable=()):
+    missing = [str(d / name) for name in files if not (d / name).is_file()]
+    missing += [str(d / name) for name in dirs if not (d / name).is_dir()]
+    missing += [str(d / name) for name in executable if not os.access(d / name, os.X_OK)]
+    if missing:
+        die("missing required artifacts: " + ", ".join(missing))
+
+
+def hy41_assets(b, d):
+    validate_assets(b, ("hy41_serve.py", "hy41_text.py", "chat_template.jinja", "tokenizer.json",
+                        "page.html", "arm.txt", "one-base.txt", "k-attn.txt", "k-en3.txt", "k-walk.txt",
+                        "k-en3-rt.txt", "k-exp.txt", "k-one.txt"),
+                    dirs=("mod", "pmod"), executable=("hy41_flash",))
+    validate_assets(d, ("Hy4.1-flash-IQ3_S-00001-of-00002.gguf",
+                        "Hy4.1-flash-IQ3_S-00002-of-00002.gguf", "engram/layer1-prefix.bin",
+                        "dfly2.1/model-00132-of-00132.safetensors", "dfly2.1/dfly2.1-q8_0.safetensors"))
 
 
 def mi50():
@@ -89,7 +113,7 @@ def file_ok(d, f, full=False):
 def download(a):
     e, d = ENGINES[a.name], model_dir(a)
     if not e["files"]:
-        die(e["note"] + " Guide: " + e["guide"])
+        die(e.get("note", "No downloadable weights registered.") + " Guide: " + e.get("guide", "not available"))
     d.mkdir(parents=True, exist_ok=True)
     todo = [f for f in e["files"] if not file_ok(d, f)]
     need = sum(f["size"] for f in todo) - sum(p.stat().st_size for p in d.glob("*.part"))
@@ -148,7 +172,13 @@ def build_spine(out, jobs, env):
 
 
 def build(a):
-    out = build_dir(a.name)
+    if a.name != "spine" and a.name not in BUILD_MODELS:
+        die(f"no registered build runner for {a.name}")
+    if a.turbo and (a.name != "mistral-nano" or not a.long_swarm):
+        die("build --turbo requires mistral-nano --long-swarm")
+    if a.long_swarm and a.name != "mistral-nano":
+        die("--long-swarm applies only to mistral-nano")
+    out = mistral_build_dir(a.long_swarm, a.turbo) if a.name == "mistral-nano" else build_dir(a.name)
     out.mkdir(parents=True, exist_ok=True)
     (out / "BUILT").unlink(missing_ok=True)
     env = dict(os.environ, VEGAJET_ROCM_PATH=ROCM, JOBS=str(a.jobs))
@@ -165,8 +195,13 @@ def build(a):
     elif a.name == "hy41":
         run(["bash", REPO / "tools/hy41/build_hy41.sh", out], env=env)
     elif a.name == "mistral-nano":
+        # Select a coherent host/kernel ABI, never inherit an experimental mode.
+        env = {k: v for k, v in env.items() if not k.startswith("M5N_")}
+        env.update(M5N_LONG_SWARM=str(int(a.long_swarm)), M5N_PACKED=str(int(a.long_swarm)),
+                   M5N_INT8_ROWS=str(int(a.turbo)))
         if a.long_swarm:
-            env["M5N_LONG_SWARM"] = "1"
+            env.update(M5N_FUSED_ROWS="1", M5N_STACKED_SELECT="1", M5N_PACKED_SCORE="1",
+                       M5N_FULL_CHUNK="1")
         run(["bash", REPO / "tools/m5n/build_engine.sh", out], env=env)
     elif a.name == "deepseek":
         names = (REPO / "engines/deepseek/kernels.txt").read_text().split()
@@ -177,6 +212,10 @@ def build(a):
         run(["cmake", "-S", REPO, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVEGAJET_CPU_ONLY=ON"], env=env)
         run(["bash", REPO / "engines/build_iq1m.sh", out], env=env)
         tested_kernels("iq1m", out)
+    if a.name == "hy41":
+        # The public staging script cannot build or ship the tuned binary/assets.
+        print(f"Staged Hy4.1 frontend in {out}; install the required runtime assets there before serving.")
+        return
     (out / "BUILT").write_text("ok\n")
     print(f"OK: {a.name} is built in {out}")
 
@@ -184,11 +223,30 @@ def build(a):
 # ---- serve ------------------------------------------------------------------------------------------------------------
 def command(a):
     """The server's command line and environment. Switches of experiments never reach it."""
+    if a.name not in SERVE_MODELS:
+        die(f"no registered serve runner for {a.name}")
+    spec = ENGINES[a.name]
+    if a.ctx is not None and not 1 <= a.ctx <= spec["max_ctx"]:
+        die(f"--ctx must be in [1, {spec['max_ctx']}] for {a.name}")
+    if a.chats is None:
+        a.chats = 4 if a.name in ("qwen4", "mistral-nano") else 1
+    if not 1 <= a.chats <= spec["max_chats"]:
+        die(f"--chats must be in [1, {spec['max_chats']}] for {a.name}")
+    if a.turbo and (a.name != "mistral-nano" or a.chats != 10):
+        die("--turbo requires mistral-nano --chats 10")
     b, d = build_dir(a.name), model_dir(a)
+    if a.name == "mistral-nano":
+        if a.chats not in (1, 2, 3, 4, 8, 10):
+            die("mistral-nano supports 1–4, 8 or 10 chats")
+        b = mistral_build_dir(a.chats == 10, a.turbo)
+        cap = spec["max_ctx"] if a.chats == 10 else 8192 if a.chats == 8 else 32768 // a.chats
+        if a.ctx is not None and a.ctx > cap:
+            die(f"this mistral-nano build supports at most {cap} tokens per chat")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("VJ_", "VEGAJET_", "M5N_", "HY41_")) or k == "VJ_GPU_DEVICES"}
     port = str(a.port or ENGINES[a.name]["port"])
-    if not (b / "BUILT").exists():
-        die(f"not built yet: ./vegajet-run build {a.name}")
+    if a.name != "hy41" and not (b / "BUILT").exists():
+        extra = (" --long-swarm" if a.name == "mistral-nano" and a.chats == 10 else "") + (" --turbo" if a.turbo else "")
+        die(f"not built yet: ./vegajet-run build {a.name}{extra}")
     if a.name == "deepseek":
         if not (d / "pack.json").is_file():
             die(f"no pack in {d}. " + ENGINES[a.name]["note"] + " Guide: " + ENGINES[a.name]["guide"])
@@ -210,7 +268,8 @@ def command(a):
                 "--host", "127.0.0.1", "--model-id", "ds41", "--max-body-mib", "64", "--enable-thinking", "--reasoning-format", "auto", "--port", port], env
     if a.name == "hy41":
         ctx = str(a.ctx or 1048576)
-        cmd = [sys.executable, "-B", str(b / "hy41_serve.py"), "--port", port, "--ctx", ctx]
+        hy41_assets(b, d)
+        cmd = [sys.executable, "-B", str(b / "hy41_serve.py"), "--port", port, "--ctx", ctx, "--work-dir", str(d)]
         if a.stock:
             cmd.append("--stock")
         return cmd, env
@@ -222,21 +281,24 @@ def command(a):
         if a.park_gb <= 0 or a.park_gb > 12:
             die("--park-gb must be in (0, 12] GiB")
         return [str(b / "vj_q4_serve"), "--kdir", str(b), "--gguf", g, "--ple-gguf", p, "--port", port,
-                "--chats", str(min(a.chats, 30)), "--max-seq", str(a.ctx or 122880), "--effort", a.effort], env
-    # mistral-nano (Q8 default, --turbo selects row-scaled INT8 BAR0 exchange)
-    if a.turbo:
-        env["M5N_INT8_ROWS"] = "1"
-    return [sys.executable, str(REPO / "tools/m5n/nano.py"), "--port", port, "serve",
-            "--lanes", str(min(a.chats, 10)), "--engine", str(b / "vj_m5n_engine"),
-            "--model", str(d), "--tokenizer", str(d / "tekken.json")], env
+                "--chats", str(a.chats), "--max-seq", str(a.ctx or 122880), "--effort", a.effort,
+                "--park-gb", str(a.park_gb)], env
+    # 8 lanes use the normal build; 10 independent lanes require the packed build.
+    mode = ["--swarm", "--independent"] if a.chats == 10 else ["--swarm"] if a.chats == 8 else ["--lanes", str(a.chats)]
+    gguf = next(str(d / pathlib.Path(f["path"]).name) for f in spec["files"] if f["path"].endswith(".gguf"))
+    return [sys.executable, str(REPO / "tools/m5n/nano.py"), "--port", port, "serve", *mode,
+            "--profile", "turbo" if a.turbo else "q8", "--engine", str(b / "vj_m5n_engine"),
+            "--model", gguf, "--tokenizer", str(d / "tekken.json"),
+            *(["--ctx", str(a.ctx)] if a.ctx is not None else [])], env
 
 
 def serve(a):
-    if a.name == "deepseek-iq1m":
-        die(ENGINES[a.name]["note"] + " Guide: " + ENGINES[a.name]["guide"])
+    if a.name not in SERVE_MODELS:
+        e = ENGINES[a.name]
+        die(e.get("note", f"no registered serve runner for {a.name}") + " Guide: " + e.get("guide", "not available"))
     cmd, env = command(a)
     if a.dry_run:
-        print(" ".join(cmd))
+        print(shlex.join(cmd))
         return
     if shutil.which("gpuq") and not os.environ.get("GPUQ_JOB_ID"):
         sec = int(a.hours * 3600)
@@ -293,7 +355,14 @@ def show(a):
         a.name = n
         d = model_dir(a)
         have = (d / "pack.json").is_file() if n == "deepseek" else (bool(e["files"]) and all(file_ok(d, f) for f in e["files"]))
-        print(f"{n:14} {e['title']}\n{'':14} {e['status']}; weights: {'yes' if have else 'no'}; built: {'yes' if (build_dir(n) / 'BUILT').exists() else 'no'}\n{'':14} {e['speed']}\n{'':14} guide: {e['guide']}")
+        built = (build_dir(n) / 'BUILT').exists()
+        build_state = 'yes' if built else 'no'
+        if n == 'hy41':
+            build_state = 'staged (external runtime required)' if (build_dir(n) / 'hy41_serve.py').is_file() else 'no'
+        if n == 'mistral-nano':
+            build_state += f"; packed: {'yes' if (mistral_build_dir(True) / 'BUILT').exists() else 'no'}"
+            build_state += f"; turbo: {'yes' if (mistral_build_dir(True, True) / 'BUILT').exists() else 'no'}"
+        print(f"{n:14} {e['title']}\n{'':14} {e['status']}; weights: {'yes' if have else 'no'}; built: {build_state}\n{'':14} {e.get('speed', 'not benchmarked')}\n{'':14} guide: {e.get('guide', 'not available')}")
 
 
 def doctor(a):
@@ -353,14 +422,15 @@ def main():
             q.add_argument("--verify", action="store_true", help="also compare the checksums of files that are already there")
         if name == "build":
             q.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
-            q.add_argument("--long-swarm", action="store_true", help="mistral-nano: build 10x250K long-swarm 20-bit kernel ABI")
+            q.add_argument("--long-swarm", action="store_true", help="mistral-nano: build packed 10x250K long-swarm ABI")
+            q.add_argument("--turbo", action="store_true", help="mistral-nano --long-swarm: compile INT8 BAR0 variant")
         if name == "serve":
             q.add_argument("--port", type=int)
             q.add_argument("--ctx", type=int, help="context: qwen4 up to 122880, mistral-nano up to 250880, hy41/deepseek up to 1048576")
-            q.add_argument("--chats", type=int, default=4, help="concurrent chats (qwen4 up to 30, mistral-nano up to 10)")
-            q.add_argument("--effort", default="high", choices=("high", "xhigh", "low", "off"), help="qwen4: thinking")
+            q.add_argument("--chats", type=int, help="concurrent chats (qwen4 up to 30, mistral-nano up to 10)")
+            q.add_argument("--effort", choices=("high", "xhigh", "low", "off"), help="qwen4: thinking")
             q.add_argument("--profile", help="named profile from engines/vegajet_profiles.json (coding-single|swarm-10|swarm-30|long-1m|turbo-swarm)")
-            q.add_argument("--park-gb", type=float, default=12.0, help="qwen4: max parked KV cache GiB (capped <= 12)")
+            q.add_argument("--park-gb", type=float, help="qwen4: max parked KV cache GiB (capped <= 12)")
             q.add_argument("--turbo", action="store_true", help="mistral-nano: enable row-scaled INT8 BAR0 exchange")
             q.add_argument("--stock", action="store_true", help="hy41: disable Unbound overlay")
             q.add_argument("--engram", help="deepseek: folder with checkpoint shards 47 and 48")
@@ -372,20 +442,24 @@ def main():
         pf = REPO / "engines/vegajet_profiles.json"
         if not pf.is_file():
             die(f"profiles file missing: {pf}")
-        profs = json.loads(pf.read_text()).get("profiles", {})
+        doc = json.loads(pf.read_text())
+        profs = doc.get("profiles", doc)
         if a.profile not in profs:
             die(f"unknown profile {a.profile}; choose from: {', '.join(sorted(profs))}")
         pr = profs[a.profile]
         if a.ctx is None and pr.get("ctx"):
             a.ctx = int(pr["ctx"])
-        if pr.get("chats"):
+        if a.chats is None and pr.get("chats"):
             a.chats = int(pr["chats"])
-        if pr.get("reasoning_effort") in ("high", "xhigh", "low", "off"):
+        if a.effort is None and pr.get("reasoning_effort") in ("high", "xhigh", "low", "off"):
             a.effort = pr["reasoning_effort"]
         if pr.get("turbo"):
             a.turbo = True
-        if pr.get("park_gb"):
+        if a.park_gb is None and pr.get("park_gb"):
             a.park_gb = float(pr["park_gb"])
+    if a.what == "serve":
+        a.effort = a.effort or "high"
+        a.park_gb = 12.0 if a.park_gb is None else a.park_gb
     a.go(a)
 
 
